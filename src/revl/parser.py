@@ -2628,6 +2628,11 @@ class Parser:
         # issue #2197: set when an `isolate` names a realm placeholder; the
         # program records it as `Program.has_realm_placeholder`.
         self._saw_realm_placeholder = False
+        # issue #3474: depth of plain (non-lifecycle) `test`/`prop test` bodies
+        # being parsed. An `emit` keyword inside one is refused by name, the
+        # same way `load`/`call` are, instead of falling through to the
+        # generic "unexpected expression in fn body".
+        self._plain_test_depth = 0
         # issue #1938: the capability resource DIMENSIONS this program declares,
         # token -> {name: kind}. Filled by `_collect_capability_decls` BEFORE the
         # real pass (so a use may precede its declaration) and re-registered,
@@ -8399,15 +8404,21 @@ class Parser:
             raise self.err(tok.line, "a test name cannot be empty")
         self.expect("{")
         body = []
-        while True:
-            self._skip_semis()
-            if self.at("}"):
-                break
-            if lifecycle:
-                body.append(self.lifecycle_stmt())
-            else:
-                self._reject_lifecycle_stmt_here()
-                body.append(self.fn_stmt())
+        if not lifecycle:
+            self._plain_test_depth += 1
+        try:
+            while True:
+                self._skip_semis()
+                if self.at("}"):
+                    break
+                if lifecycle:
+                    body.append(self.lifecycle_stmt())
+                else:
+                    self._reject_lifecycle_stmt_here()
+                    body.append(self.fn_stmt())
+        finally:
+            if not lifecycle:
+                self._plain_test_depth -= 1
         self.expect("}")
         return TestDecl(name, body, line, lifecycle)
 
@@ -8759,12 +8770,16 @@ class Parser:
                                 'write e.g. `prop test "commutes" (a: Int, b: Int) { … }`')
         self.expect("{")
         body = []
-        while True:
-            self._skip_semis()
-            if self.at("}"):
-                break
-            self._reject_lifecycle_stmt_here()
-            body.append(self.fn_stmt())
+        self._plain_test_depth += 1
+        try:
+            while True:
+                self._skip_semis()
+                if self.at("}"):
+                    break
+                self._reject_lifecycle_stmt_here()
+                body.append(self.fn_stmt())
+        finally:
+            self._plain_test_depth -= 1
         self.expect("}")
         if not any(isinstance(stmt, AssertStmt) for stmt in body):
             raise self.err(line, f"prop test `{name}` asserts nothing",
@@ -9252,6 +9267,14 @@ class Parser:
             self.next()
             return ExprUn(tok.kind, self._unary(), tok.line)
         if tok.kind == "kw" and tok.value == "emit":
+            if self._plain_test_depth > 0:
+                raise self.err(
+                    tok.line,
+                    "`emit` is only allowed in a `lifecycle test` body",
+                    hint='a plain `test` block is pure (syntax-2.0 \u00a77); write '
+                         '`lifecycle test "name" { ... }` to drive a composition '
+                         '(\u00a77.1)',
+                )
             self.next()
             return EmitExpr(self._unary(), tok.line)
         if tok.kind == "kw" and tok.value == "try":

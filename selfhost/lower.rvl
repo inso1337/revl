@@ -24003,6 +24003,14 @@ fn stmt_parse_scan(ts: List[Token]) -> Verd {
           .concat("` is only allowed in a `lifecycle test` body")), ln)
       }
     }
+    // issue #3474: an `emit` ANYWHERE inside a plain `test` body (statement
+    // form or a `let` right-hand side) is the same named refusal the reference
+    // parser raises there (parser.py `_unary`'s emit arm under
+    // `_plain_test_depth`), not the generic "unexpected expression in fn
+    // body" the gate used to admit through.
+    if ((top == "test") && atw(ts, i, "emit")) {
+      return mk_verd(tagged("BAD", "`emit` is only allowed in a `lifecycle test` body"), ln)
+    }
     if (head && (top == "ltest") && at_word(ts, i, "swap")) {
       return mk_verd(tagged("BAD", "there is no `swap` statement"), ln)
     }
