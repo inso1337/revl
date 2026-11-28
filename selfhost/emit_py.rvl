@@ -136,192 +136,43 @@ use "../stdlib/list.rvl" { list_contains, list_sort, list_dedup }
 // reference wraps it in the E-Stop gate, which an inert runtime stub cannot
 // apply).
 use "../stdlib/json.rvl" { json_stringify }
+// ---------------------------------------------------------------- split (issue #3622)
+// The helper layer this entry calls lives in selfhost/emit_py_core.rvl,
+// split out so every selfhost/emit_py*.rvl stays under the gate crate's
+// MAX_SOURCE_BYTES; `emit_py_src` and the in-file tests stay here.
 
-// ------------------------------------------- NAVIGATION GAP CLOSED (item 188)
-// The ONE navigation primitive slices 1-2 could not express in pure revl was an
-// enumerator of a record's KEYS in insertion order. A components-and-services
-// document keys three of its sections BY NAME as records (`services` = name ->
-// service, a component's `requires` = local -> service, `provides` = key ->
-// service), and the SERVICES table + the `inject` list must iterate those keys;
-// `value_field`/`value_children` reach values, never keys. Slice 2 bridged that
-// with a local `@py record_keys` and flagged it for a value.rvl follow-up. Item
-// 188 SHIPPED that follow-up — `value_keys` (stdlib/value.rvl), the total
-// key-enumeration companion — so slice 3 `use`s it and the last navigation `@py`
-// block is GONE: every byte of IR navigation is now pure revl through `value_*`.
+use "./emit_py_core.rvl" {
+  annotated_bin,
+  annotated_un,
+  async_arrow,
+  bind_payload,
+  chain_spine,
+  chain_text,
+  dr_word_char,
+  expr,
+  field_read,
+  interp_is_float,
+  is_addsubmul,
+  is_checked_div,
+  is_checked_form,
+  is_some_var,
+  is_trivial_node,
+  list_index,
+  mangle,
+  mangle_with,
+  match_expr,
+  match_folds,
+  node_kind,
+  node_op,
+  node_operands,
+  opt_binder,
+  opt_reader,
+  opt_temp,
+  py_bin_op,
+  py_repr,
+  render_builtin
+}
 
-// ------------------------------------------------- host formatting (kept @py)
-// `py_repr` / `newline` / `mangle` are the item-180 "NOT obsoleted" set — host
-// char output and Python-keyword renaming, not IR navigation. `snake` / `pascal`
-// join them: identifier CASING is the same category (they mirror the reference's
-// pure string helpers `_snake` / `_pascal`, kin to `_mangle`).
-extern pure fn py_repr(v: Any) -> Str = @py { return repr(v) }
-  = @ts {
-    const pyFloat = (f: number): string => {
-      if (Number.isNaN(f)) return "nan";
-      if (!Number.isFinite(f)) return f < 0 ? "-inf" : "inf";
-      const [mant, exp] = Math.abs(f).toExponential().split("e");
-      const digits = mant.replace(".", "");
-      const decpt = parseInt(exp, 10) + 1;
-      let body: string;
-      if (decpt <= -4 || decpt > 16) {
-        const x = decpt - 1;
-        body = digits[0] + (digits.length > 1 ? "." + digits.slice(1) : "") + "e" + (x < 0 ? "-" : "+") + String(Math.abs(x)).padStart(2, "0");
-      } else if (decpt <= 0) {
-        body = "0." + "0".repeat(-decpt) + digits;
-      } else if (decpt >= digits.length) {
-        body = digits + "0".repeat(decpt - digits.length) + ".0";
-      } else {
-        body = digits.slice(0, decpt) + "." + digits.slice(decpt);
-      }
-      return f < 0 || Object.is(f, -0) ? "-" + body : body;
-    };
-    const unprintable = /[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Cn}\p{Zl}\p{Zp}\p{Zs}]/u;
-    const hex = (n: number, w: number): string => n.toString(16).padStart(w, "0");
-    const str = (s: string): string => {
-      const q = s.includes("'") && !s.includes("\"") ? "\"" : "'";
-      let o = q;
-      for (const ch of s) {
-        const cp = ch.codePointAt(0) as number;
-        if (ch === q || ch === "\\") o += "\\" + ch;
-        else if (cp === 0x0a) o += "\\n";
-        else if (cp === 0x0d) o += "\\r";
-        else if (cp === 0x09) o += "\\t";
-        else if (cp < 0x20 || cp === 0x7f) o += "\\x" + hex(cp, 2);
-        else if (cp < 0x7f) o += ch;
-        else if (unprintable.test(ch)) o += cp <= 0xff ? "\\x" + hex(cp, 2) : cp <= 0xffff ? "\\u" + hex(cp, 4) : "\\U" + hex(cp, 8);
-        else o += ch;
-      }
-      return o + q;
-    };
-    const rep = (x: any): string => {
-      if (x === null || x === undefined) return "None";
-      if (typeof x === "string") return str(x);
-      if (typeof x === "boolean") return x ? "True" : "False";
-      if (typeof x === "bigint") return x.toString();
-      if (typeof x === "number") return pyFloat(x);
-      if (Array.isArray(x)) return "[" + x.map(rep).join(", ") + "]";
-      return "{" + Object.keys(x).map((k) => str(k) + ": " + rep(x[k])).join(", ") + "}";
-    };
-    return rep(v);
-  }
-  = @rs {
-    fn py_float(f: f64) -> String {
-        if f.is_nan() { return String::from("nan"); }
-        if f.is_infinite() {
-            if f < 0.0 { return String::from("-inf"); }
-            return String::from("inf");
-        }
-        let negative = f.is_sign_negative();
-        let mag = f.abs();
-        let e = format!("{:e}", mag);
-        let (mant, exp_str) = match e.split_once('e') {
-            Some(parts) => parts,
-            None => (e.as_str(), "0"),
-        };
-        let exp: i32 = exp_str.parse().unwrap_or(0);
-        let digits: String = mant.chars().filter(|c| *c != '.').collect();
-        let dv: Vec<char> = digits.chars().collect();
-        let ndigits = dv.len() as i32;
-        let decpt = exp + 1;
-        let body: String;
-        if decpt <= -4 || decpt > 16 {
-            let mut m = String::new();
-            m.push(dv[0]);
-            if dv.len() > 1 {
-                m.push('.');
-                for c in &dv[1..] { m.push(*c); }
-            }
-            let e2 = decpt - 1;
-            let eabs = e2.abs();
-            let edig = if eabs < 10 { format!("0{}", eabs) } else { format!("{}", eabs) };
-            let esign = if e2 < 0 { "-" } else { "+" };
-            body = format!("{}e{}{}", m, esign, edig);
-        } else if decpt <= 0 {
-            let mut m = String::from("0.");
-            for _ in 0..(-decpt) { m.push('0'); }
-            m.push_str(&digits);
-            body = m;
-        } else if decpt >= ndigits {
-            let mut m = digits.clone();
-            for _ in 0..(decpt - ndigits) { m.push('0'); }
-            m.push_str(".0");
-            body = m;
-        } else {
-            let mut m = String::new();
-            for i in 0..decpt { m.push(dv[i as usize]); }
-            m.push('.');
-            for i in decpt..ndigits { m.push(dv[i as usize]); }
-            body = m;
-        }
-        if negative { format!("-{}", body) } else { body }
-    }
-    fn rstr(s: &str) -> String {
-        let has_sq = s.chars().any(|c| c as u32 == 0x27);
-        let has_dq = s.chars().any(|c| c as u32 == 0x22);
-        let q: u32 = if has_sq && !has_dq { 0x22 } else { 0x27 };
-        let mut o = String::new();
-        o.push(char::from_u32(q).unwrap());
-        for ch in s.chars() {
-            let cp = ch as u32;
-            if cp == q || cp == 0x5C {
-                o.push_str("\\");
-                o.push(ch);
-            } else if cp == 0x0A {
-                o.push_str("\\n");
-            } else if cp == 0x0D {
-                o.push_str("\\r");
-            } else if cp == 0x09 {
-                o.push_str("\\t");
-            } else if cp < 0x20 || cp == 0x7F {
-                o.push_str(&format!("\\x{:02x}", cp));
-            } else if cp < 0x7F {
-                o.push(ch);
-            } else if ch.is_control() || ch.is_whitespace() {
-                if cp <= 0xFF {
-                    o.push_str(&format!("\\x{:02x}", cp));
-                } else if cp <= 0xFFFF {
-                    o.push_str(&format!("\\u{:04x}", cp));
-                } else {
-                    o.push_str(&format!("\\U{:08x}", cp));
-                }
-            } else {
-                o.push(ch);
-            }
-        }
-        o.push(char::from_u32(q).unwrap());
-        o
-    }
-    fn rep(v: &serde_json::Value) -> String {
-        match v {
-            serde_json::Value::Null => String::from("None"),
-            serde_json::Value::Bool(b) => String::from(if *b { "True" } else { "False" }),
-            serde_json::Value::Number(n) => {
-                if let Some(i) = n.as_i64() {
-                    format!("{}", i)
-                } else if let Some(u) = n.as_u64() {
-                    format!("{}", u)
-                } else if let Some(f) = n.as_f64() {
-                    py_float(f)
-                } else {
-                    String::new()
-                }
-            }
-            serde_json::Value::String(s) => rstr(s),
-            serde_json::Value::Array(a) => {
-                let parts: Vec<String> = a.iter().map(|x| rep(x)).collect();
-                format!("[{}]", parts.join(", "))
-            }
-            serde_json::Value::Object(m) => {
-                let parts: Vec<String> = m.iter().map(|(k, x)| format!("{}: {}", rstr(k), rep(x))).collect();
-                format!("{{{}}}", parts.join(", "))
-            }
-        }
-    }
-    match v.downcast::<serde_json::Value>() {
-        Ok(j) => rep(&*j),
-        Err(_) => String::new(),
-    }
-  }
 // Lower-case hex SHA-256 of the UTF-8 bytes of `text` (`grammar_digest`).
 extern pure fn sha256_hex(text: Str) -> Str = @py {
     import hashlib
@@ -444,57 +295,6 @@ extern pure fn newline() -> Str = @py { return chr(10) }
   = @rs {
     String::from("\n")
   }
-// The A3 rename (mirrors backends/python/emit.py::_mangle): a valid revl
-// identifier that is a Python keyword emits and RUNS instead of crashing, and
-// one that names a Python builtin this emitter calls BARE (`len` for
-// `.length()`, `sorted`, `bytes`, ... the reference's `_EMITTED_BUILTINS`) is
-// lifted off it, because a module-scope `def len` would rebind the `len` every
-// emitted `.length()` calls and silently change its value. A pure function of
-// the name, so declaration and use sites agree without a table, and INJECTIVE:
-// escape a name iff the name or any name reachable from it by dropping trailing
-// `_` is a keyword or such a builtin, by exactly one `_`. That shifts the whole
-// ladder up a rung (`lambda` -> `lambda_`, `lambda_` -> `lambda__`, `len` ->
-// `len_`, `len_` -> `len__`) and leaves every other name verbatim.
-//
-// `mangle_kw` is the keyword-only rung (`_mangle_kw`), for the two sites whose
-// name cannot shadow a builtin and must keep its contract spelling: a provide
-// method's `def` (dispatched by its service-contract name) and a record field
-// annotation. `mangle_type` adds the module-scope classes the emitter writes
-// itself (`Ok`/`Err`, the router's two classes) for a type-name position.
-// With `temps`, a name the emitter binds itself (`_EMITTER_TEMPS` and
-// `_EMITTER_TEMP_RE`: `_bi`, `_fv`, `_ov<N>`, the `_revl*` namespace, ...) is
-// lifted the same way, so a user local cannot rebind a temporary (issue #2913).
-extern pure fn mangle_with(name: Str, builtins: Bool, types: Bool, temps: Bool) -> Str = @py {
-    import keyword
-    extra = set()
-    if builtins:
-        extra |= {
-            "AssertionError", "AttributeError", "Exception", "IndexError", "KeyError",
-            "OverflowError", "RuntimeError", "TypeError",
-            "abs", "bool", "bytes", "callable", "chr", "dict", "float", "getattr",
-            "globals", "hasattr", "hash", "int", "isinstance", "len", "list", "max",
-            "min", "next", "object", "ord", "range", "realm_label", "repr", "reversed",
-            "set", "setattr", "sorted", "str", "tuple", "type",
-        }
-    if types:
-        extra |= {"Ok", "Err", "_RevlNoLiveWorker", "_RevlRouter"}
-    import re
-    temp_names = {"_bi", "_fv", "_rc", "_f", "_r", "_inspect", "_body", "_run"}
-    temp_re = re.compile(
-        r"(?:_ov\d+|_effect_\d+|_timer_\d+(?:_h|_inflight|_cancel)?|_[A-Z0-9_]*_CONFIG"
-        r"|(?i:_+revl\w*))\Z")
-    def temp(n):
-        return temps and (n in temp_names or temp_re.match(n) is not None)
-    root = name
-    while root:
-        if (keyword.iskeyword(root) or keyword.issoftkeyword(root) or root in extra
-                or temp(root)):
-            return name + "_"
-        if not root.endswith("_"):
-            break
-        root = root[:-1]
-    return name
-}
 // issue #3538: the read of provision `key` off the context: attribute access,
 // or `getattr` for a python keyword (mirrors `_ctx_read`).
 extern pure fn ctx_read(key: Str) -> Str = @py {
@@ -597,7 +397,6 @@ extern pure fn ctx_read(key: Str) -> Str = @py {
     }
     name
   }
-fn mangle(name: Str) -> Str { return mangle_with(name, true, false, true) }
 fn mangle_kw(name: Str) -> Str { return mangle_with(name, false, false, false) }
 fn mangle_type(name: Str) -> Str { return mangle_with(name, true, true, true) }
 // an inline extern body's parameter (issue #3604): host code names it, so it
@@ -665,15 +464,6 @@ extern pure fn upper(s: Str) -> Str = @py { return s.upper() }
     s.to_uppercase()
   }
 
-// ---------------------------------------------------------------- small utils
-fn node_kind(n: Any) -> Str { return value_str(value_field(n, "kind")) }
-fn node_op(n: Any) -> Str { return value_str(value_field(n, "op")) }
-fn node_operands(n: Any) -> Str { return value_str(value_field(n, "operands")) }
-// The static type the frontend recorded for a `${...}` operand, if any. It is
-// written only for `Float` and `Bool` — the two whose host default rendering
-// is not revl's — so an absent key reads back as "".
-fn node_interp_type(n: Any) -> Str { return value_str(value_field(n, "interp_type")) }
-
 fn ind(n: Int) -> Str { return "    ".repeat(n) }
 
 fn line(indent: Int, text: Str) -> Str {
@@ -696,49 +486,8 @@ fn close_block(lines: List[Str], indent: Int) -> List[Str] {
   return lines.push(line(indent, "pass"))
 }
 
-fn is_addsubmul(op: Str) -> Bool {
-  return op == "+" || op == "-" || op == "*"
-}
-
 fn is_div_method(m: Str) -> Bool {
   return m == "div_trunc" || m == "div_floor" || m == "div_euclid"
-}
-
-// The reference's `_bounded` (item 436 F5): impose the Int/Int32 bound INLINE.
-// `_revl_i64(a + b)` entered a python frame for every bounded `+`/`-`/`*`, and
-// the calls nest; the range test is two comparisons against module constants,
-// so it inlines and the frame is paid only on the trapping path. One temp name
-// serves ANY nesting depth — the walrus sits in a conditional expression's
-// condition, which python evaluates before either branch, so an inner operation
-// has finished reading `_bi` before an outer one rebinds it.
-fn bounded(operation: Str, width: Str) -> Str {
-  return `(_bi if _REVL_I${width}_MIN <= (_bi := ${operation}) <= _REVL_I${width}_MAX else _revl_i${width}(_bi))`
-}
-
-// The reference's `_field_read` (item 436 F4): `p.x` INLINE, not through a
-// `_revl_field` call. Record literals are dicts and ADT payloads are objects, so
-// the read dispatches on the receiver's shape — but one `isinstance` needs no
-// python frame around it. `rereadable` says the target is already a stable name
-// that can be read twice with no re-eval or side effect — the caller bound it
-// (the `?.` chain has) or it is itself a bare variable — so the `_fv :=` re-read
-// temp is dropped (item 436 F4).
-fn field_read(target: Str, name: Str, rereadable: Bool, opt: Bool) -> Str {
-  var tmp = "_fv"
-  var got = `(_fv := ${target})`
-  if (rereadable) {
-    tmp = target
-    got = target
-  }
-  if (opt) {
-    return `(${tmp}.get(${name}) if isinstance(${got}, dict) else getattr(${tmp}, ${name}, None))`
-  }
-  return `(${tmp}[${name}] if isinstance(${got}, dict) else getattr(${tmp}, ${name}))`
-}
-
-// Is this node the bare `Some` constructor? (item 436 F8)
-fn is_some_var(n: Any) -> Bool {
-  if (node_kind(n) != "var") { return false }
-  return value_str(value_field(n, "name")) == "Some"
 }
 
 fn is_cmp_op(op: Str) -> Bool {
@@ -750,27 +499,6 @@ fn is_cmp_op(op: Str) -> Bool {
   if (op == ">") { return true }
   if (op == "<=") { return true }
   return op == ">="
-}
-
-// The _PY_BIN_OPS table (backends/python/emit.py): revl operator -> Python
-// operator. "" for an operator with no plain mapping (handled specially).
-fn py_bin_op(op: Str) -> Str {
-  if (op == "==") { return "==" }
-  if (op == "===") { return "==" }
-  if (op == "!=") { return "!=" }
-  if (op == "!==") { return "!=" }
-  if (op == "<") { return "<" }
-  if (op == ">") { return ">" }
-  if (op == "<=") { return "<=" }
-  if (op == ">=") { return ">=" }
-  if (op == "+") { return "+" }
-  if (op == "-") { return "-" }
-  if (op == "*") { return "*" }
-  if (op == "/") { return "/" }
-  if (op == "%") { return "%" }
-  if (op == "&&") { return "and" }
-  if (op == "||") { return "or" }
-  return ""
 }
 
 // ---------------------------------------------------- IR-wide `_uses_*` gates
@@ -809,24 +537,6 @@ fn uses_true_division(n: Any) -> Bool {
     if (uses_true_division(c)) { return true }
   }
   return false
-}
-
-// A List subscript `xs[i]` with the #549 negative-index guard inlined: the
-// list, then the index, each evaluated once (see `_list_index` in
-// backends/python/emit.py, whose three index shapes this mirrors). The target is
-// parenthesized unless it renders as an atom: a variable, a subscript or a list
-// display.
-fn list_index(target: Any, target_src: Str, idx: Any, index_src: Str) -> Str {
-  let k = node_kind(target)
-  var t = target_src
-  if (k != "var" && k != "name" && k != "index" && k != "list") { t = `(${target_src})` }
-  let ik = node_kind(idx)
-  if (ik == "lit") {
-    let lv = value_field(idx, "value")
-    if (value_kind(lv) == "int" && value_int(lv) >= 0) { return `${t}[${index_src}]` }
-  }
-  if (ik == "var" || ik == "name") { return `${t}[${index_src} if ${index_src} >= 0 else _revl_neg_index()]` }
-  return `${t}[_revl_i if (_revl_i := ${index_src}) >= 0 else _revl_neg_index()]`
 }
 
 // Does the IR read a List subscript `xs[i]` (guarded inline)? A
@@ -939,220 +649,6 @@ fn uses_i32_shl(n: Any) -> Bool {
   if (node_kind(n) == "bin" && node_op(n) == "<<") { return true }
   for (c of value_children(n)) {
     if (uses_i32_shl(c)) { return true }
-  }
-  return false
-}
-
-// -------------------------------------------------------------- expressions
-// `_is_float_expr` (backends/python/emit.py): syntactically-certain Float.
-// Is this `${...}` operand a `Float`? The node-local proof first (it answers for
-// hand-written IR in the backend-ir dialect, which carries no annotation), then
-// the type the frontend recorded — the only way to see a Float that arrives
-// through a parameter, a local, a field or a call.
-fn interp_is_float(node: Any) -> Bool {
-  if (is_float_expr(node)) { return true }
-  return node_interp_type(node) == "Float"
-}
-
-fn is_float_expr(node: Any) -> Bool {
-  let k = node_kind(node)
-  if (k == "lit") { return value_kind(value_field(node, "value")) == "float" }
-  if (k == "bin") { return node_op(node) == "/" || node_operands(node) == "Float" }
-  if (k == "un") {
-    if (node_op(node) != "-") { return false }
-    return is_float_expr(value_field(node, "operand"))
-  }
-  return false
-}
-
-fn commajoin(nodes: List[Any]) -> Str {
-  var parts = []
-  for (e of nodes) { parts = parts.push(expr(e)) }
-  return parts.join(", ")
-}
-
-// ----------------------------------------------- single-evaluation `??`/`?.`
-// The reference's `_opt_height` / `_opt_bind` (item 436 F7): `??`, `?.` and
-// `?.()` must evaluate their LEFT OPERAND ONCE, so a non-trivial operand is
-// bound with a walrus and the bound name is what the presence test and the
-// result both read. The temp is named after the opt-chain HEIGHT of the whole
-// node, which is strictly greater than every opt node beneath it: a chain
-// nested in an ARGUMENT therefore cannot clobber the one above it, and some
-// builtins (`join`, `indexOf`) render the argument before the receiver.
-fn opt_height(n: Any) -> Int {
-  var inner = 0
-  for (c of value_children(n)) {
-    let h = opt_height(c)
-    if (h > inner) { inner = h }
-  }
-  let k = node_kind(n)
-  if (k == "optfield" || k == "optcall" || (k == "bin" && node_op(n) == "??")) {
-    return inner + 1
-  }
-  return inner
-}
-
-// The reference's `_INLINE_TRIVIAL`: a read that is free to repeat and yields
-// the same value every time, so it keeps the plain double render.
-fn is_trivial_node(n: Any) -> Bool {
-  let k = node_kind(n)
-  return k == "var" || k == "name" || k == "lit" || k == "config" || k == "maplit"
-}
-
-fn opt_temp(node: Any) -> Str {
-  return `_ov${opt_height(node).to_str()}`
-}
-
-fn opt_binder(node: Any, target: Any, rendered: Str) -> Str {
-  if (is_trivial_node(target)) { return `(${rendered})` }
-  return `(${opt_temp(node)} := ${rendered})`
-}
-
-fn opt_reader(node: Any, target: Any, rendered: Str) -> Str {
-  if (is_trivial_node(target)) { return rendered }
-  return opt_temp(node)
-}
-
-// `_render_builtin`: the stdlib surface rendered as portable Python.
-fn render_builtin(method: Str, target: Str, args: List[Str], recv: Str) -> Str {
-  if (method == "length") { return `len(${target})` }
-  if (method == "push") { return `(${target} + [${args[0]}])` }
-  if (method == "slice") { return `${target}[${args[0]}:${args[1]}]` }
-  // Character access routes through `_revl_str_at`, which faults for an index
-  // outside `0 <= i < length()` — python's `s[i]` is END-RELATIVE, so a bare
-  // `s[-1]` would read the LAST code point where go, rust, java and ts all
-  // fault. Same guard, same reason, as the inline guard on a List subscript.
-  if (method == "charAt") { return `_revl_str_at(${target}, ${args[0]})` }
-  if (method == "charCodeAt") { return `ord(_revl_str_at(${target}, ${args[0]}))` }
-  // Codepoint-at-index scan (item 276, item 391 self-host port): the Unicode
-  // scalar at index i, returned directly. `ord(s[i])` allocates only the
-  // transient 1-char slice `ord` consumes — no persistent 1-char Str the
-  // self-host lexer would otherwise index a second time via `code0`.
-  if (method == "codepoint_at") { return `ord(_revl_str_at(${target}, ${args[0]}))` }
-  // The reverse of `codepoint_at` (issue #2285): a one-code-point Str for a
-  // Unicode scalar value, "" otherwise, through the `_revl_to_char` helper.
-  if (method == "to_char") { return `_revl_to_char(${target})` }
-  if (method == "concat") { return `(${target} + ${args[0]})` }
-  // A preamble helper, not a lambda built and applied at every evaluation
-  // (item 436 F6): one frame, no function-object allocation.
-  if (method == "indexOf") { return `_revl_index_of(${target}, ${args[0]})` }
-  if (method == "split") { return `_revl_split(${target}, ${args[0]})` }
-  if (method == "join") { return `${args[0]}.join(${target})` }
-  if (method == "repeat") { return `(${target} * ${args[0]})` }
-  if (method == "startsWith") { return `${target}.startswith(${args[0]})` }
-  if (method == "endsWith") { return `${target}.endswith(${args[0]})` }
-  // Single-character ASCII classification (item 233, item 391 self-host port):
-  // a native inline test, no revl-fn call and no 1-char `ord` round-trip.
-  // Chained string comparison is ASCII code-point order AND empty-safe
-  // (`"a" <= "" <= "z"` is False), so an empty receiver is false rather than
-  // faulting. `is_alpha`/`is_alnum` reference the receiver more than once, so a
-  // walrus binds it a single time (`_rc`) — correct even when the receiver has
-  // side effects, with no lambda-call overhead.
-  if (method == "is_digit") { return `("0" <= ${target} <= "9")` }
-  if (method == "is_alpha") {
-    return `(("a" <= (_rc := ${target}) <= "z") or ("A" <= _rc <= "Z"))`
-  }
-  if (method == "is_alnum") {
-    return `(("0" <= (_rc := ${target}) <= "9") or ("a" <= _rc <= "z") or ("A" <= _rc <= "Z"))`
-  }
-  // is_space: space, tab, LF, CR — tuple membership (a bare `in " \t\n\r"`
-  // would wrongly match the empty string, a substring of every str). revl plain
-  // strings carry no escapes, so the two-character `\t` written here IS the
-  // python escape the emitted source must contain.
-  if (method == "is_space") { return `(${target} in (" ", "\t", "\n", "\r"))` }
-  // trim (issue #3361): both ends, over exactly the is_space set; an explicit
-  // `strip` argument, never python's wider default set.
-  if (method == "trim") { return `(${target}).strip(" \t\n\r")` }
-  if (method == "set") { return `({**${target}, ${args[0]}: ${args[1]}})` }
-  if (method == "lookup") { return `${target}.get(${args[0]})` }
-  if (method == "has") { return `(${args[0]} in ${target})` }
-  if (method == "size") { return `len(${target})` }
-  if (method == "keys") { return `sorted(${target})` }
-  if (method == "remove") {
-    // issue #1632: Python refuses an assignment expression in a comprehension's
-    // iterable, and a receiver that is not a bare name carries one (the `_fv :=`
-    // field temp, a bounded `_bi :=`). The receiver and key are then passed as
-    // arguments, outside the comprehension; a plain receiver keeps the one-frame
-    // form.
-    if (target.indexOf(":=") >= 0) {
-      return "(lambda _revl_m, _revl_k: {kk: vv for kk, vv in _revl_m.items() if kk != _revl_k})".concat(`(${target}, ${args[0]})`)
-    }
-    if (!py_plain_key(args[0])) {
-      return "(lambda _revl_m, _revl_k: {kk: vv for kk, vv in _revl_m.items() if kk != _revl_k})".concat(`(${target}, ${args[0]})`)
-    }
-    return "{".concat(`kk: vv for kk, vv in ${target}.items() if kk != ${args[0]}`).concat("}")
-  }
-  if (method == "div_trunc") {
-    return bounded(`_revl_div_trunc(${target}, ${args[0]})`, "64")
-  }
-  if (method == "div_floor") { return bounded(target.concat(" // ").concat(args[0]), "64") }
-  if (method == "div_euclid") {
-    return bounded(`_revl_div_euclid(${target}, ${args[0]})`, "64")
-  }
-  if (method == "mod") { return `(${target} % abs(${args[0]}))` }
-  if (method == "to_int") {
-    // `recv == "?"` is the reference's `_RECV_VIA_OPT`: reached through `?.`,
-    // whose node carries no receiver tag, so the Int32-widen and Str-parse
-    // rows are told apart at runtime instead.
-    if (recv == "Str" || recv == "?") {
-      if (recv == "?") { return `_revl_opt_to_int(${target})` }
-      return `_revl_str_to_int(${target})`
-    }
-    return `(${target})`
-  }
-  if (method == "to_int32") { return `_revl_i32(${target})` }
-  // The total forms (docs/arithmetic.md, item 391 self-host port): the same
-  // value as the faulting operation, but an overflow (or a zero divisor)
-  // yields Err(reason) instead of raising: a pure fn cannot `fail`, so the
-  // error travels as a value. The helper is emitted into the preamble by
-  // `checked_block`.
-  if (is_checked_form(method)) { return `_revl_${method}(${target}, ${args[0]})` }
-  if (method == "to_str") {
-    // A Float `.to_str()` renders through `_revl_ftoa`, the same canonical
-    // ECMAScript Number::toString a `${aFloat}` interpolation uses, so
-    // `x.to_str()` and `${x}` agree byte-for-byte (`str(float)` would print
-    // python's `3.0`/`1e+30`, which diverges from every other tier). The tag
-    // is attached by `lower.rvl` solely for a Float receiver (item 548).
-    if (recv == "Float") { return `_revl_ftoa(${target})` }
-    if (recv == "?") { return `_revl_opt_to_str(${target})` }
-    return `str(${target})`
-  }
-  return `<<UNSUPPORTED-BUILTIN:${method}>>`
-}
-
-// `_arm_body_is_bind`: is this arm body EXACTLY the payload bind, `Some(v) =>
-// v`? `var` (a fn body) and `name` (a component body) are the two nodes that
-// are a bare local read, and both render as the identifier itself. `Some` and
-// `None` render specially, so a bind under either name is left to the binder.
-fn arm_body_is_bind(node: Any, bind: Str) -> Bool {
-  if (bind == "Some" || bind == "None") { return false }
-  if (value_kind(node) != "record") { return false }
-  let k = value_str(value_field(node, "kind"))
-  if (k == "var") { return value_str(value_field(node, "name")) == bind }
-  if (k == "name") { return value_str(value_field(node, "id")) == bind }
-  return false
-}
-
-// `_arm_body_mentions`: could this arm body read `bind`? Answered
-// CONSERVATIVELY — true if the name occurs anywhere in the subtree at all, as
-// a node value or an object key, whether or not it is in a position that reads
-// a local. A false positive costs the arm its binder-free spelling and nothing
-// else; a false negative would delete a live bind.
-fn arm_body_mentions(node: Any, bind: Str) -> Bool {
-  let k = value_kind(node)
-  if (k == "str") { return value_str(node) == bind }
-  if (k == "record") {
-    for (key of value_keys(node)) {
-      if (key == bind) { return true }
-      if (arm_body_mentions(value_field(node, key), bind)) { return true }
-    }
-    return false
-  }
-  if (k == "list") {
-    for (c of value_list(node)) {
-      if (arm_body_mentions(c, bind)) { return true }
-    }
-    return false
   }
   return false
 }
@@ -1367,470 +863,6 @@ fn as_async_block() -> List[Str] {
   return o
 }
 
-fn bind_payload(bind: Str, body: Str, payload: Str, node: Any, aw: Bool) -> Str {
-  if (arm_body_is_bind(node, bind)) { return payload }
-  if (!arm_body_mentions(node, bind)) { return body }
-  // The body reads the bind through `mangle`, so the binder is spelled the
-  // same way (issue #2913).
-  let py = mangle(bind)
-  // An awaited arm cannot use the one-shot lambda (a sync frame): a
-  // one-element comprehension is a scope that still admits `await`.
-  if (aw) {
-    return `[${body} for ${py} in (${payload},)][0]`
-  }
-  return `(lambda ${py}: ${body})(${payload})`
-}
-
-// `_match_expr` one arm: nested conditional inside a one-shot `lambda match: …`.
-fn match_branch(arm: Any, rest: Str, has_rest: Bool, head: Str, aw: Bool) -> Str {
-  let pattern = value_str(value_field(arm, "pattern"))
-  let bnode = value_field(arm, "body")
-  var body = expr(bnode)
-  if (pattern == "_") { return body }
-  let bind = value_str(value_field(arm, "bind"))
-  var cond = ""
-  if (pattern == "None") {
-    cond = `${head} is None`
-  } else {
-    if (pattern == "Some") {
-      cond = `${head} is not None`
-      if (bind != "") { body = bind_payload(bind, body, "match", bnode, aw) }
-    } else {
-      if (bind != "") { body = bind_payload(bind, body, "match.value", bnode, aw) }
-      cond = `isinstance(${head}, ${pattern})`
-    }
-  }
-  if (!has_rest) {
-    return `(${body} if ${cond} else (_ for _ in ()).throw(TypeError('non-exhaustive match')))`
-  }
-  return `(${body} if ${cond} else ${rest})`
-}
-
-// The scrutinee bind rides the FIRST arm's test rather than a one-shot
-// `lambda match: …` (item 436 F3): the lambda was a function object built and a
-// frame entered at every evaluation, to bind one name. `match` is a revl
-// keyword, so no user binding collides with the walrus target, and a nested
-// match inside an arm body may reuse the name — the outer chain has finished
-// reading `match` before any body runs. A leading wildcard arm (or no arm at
-// all) has no test to carry the bind, so those bind the SCRUTINEE with a
-// `((match := …), <chain>)[1]` tuple instead. That walrus is safe where a
-// payload bind's is not: its target is the revl keyword `match`, which no user
-// binding can be named (item 163).
-fn match_folds(arms: List[Any]) -> Bool {
-  if (arms.length() == 0) { return false }
-  return value_str(value_field(arms[0], "pattern")) != "_"
-}
-
-fn match_expr(scrutinee: Str, arms: List[Any], aw: Bool) -> Str {
-  let folds = match_folds(arms)
-  var result = ""
-  var has = false
-  var i = arms.length() - 1
-  while (i >= 0) {
-    let arm = arms[i]
-    var head = "match"
-    if (folds && i == 0) { head = `(match := ${scrutinee})` }
-    result = match_branch(arm, result, has, head, aw)
-    has = true
-    i -= 1
-  }
-  if (!has) {
-    result = "(_ for _ in ()).throw(TypeError('non-exhaustive match'))"
-  }
-  if (folds) { return result }
-  return `((match := ${scrutinee}), ${result})[1]`
-}
-
-// `_interp_fstring`: a `${…}` template as a Python string concatenation.
-fn interp_fstring(parts: List[Any]) -> Str {
-  var pieces = []
-  for (p of parts) {
-    let k = value_str(value_at(p, 0))
-    let v = value_at(p, 1)
-    if (k == "text") {
-      pieces = pieces.push(py_repr(v))
-    } else {
-      if (interp_is_float(v)) {
-        pieces = pieces.push(`_revl_ftoa(${expr(v)})`)
-      } else {
-        if (node_interp_type(v) == "Bool") {
-          // `str(True)` is `'True'`; revl spells its Bool literals `true` and
-          // `false`, and every other tier renders them that way.
-          pieces = pieces.push(`('true' if ${expr(v)} else 'false')`)
-        } else {
-          pieces = pieces.push(`str(${expr(v)})`)
-        }
-      }
-    }
-  }
-  if (pieces.length() == 0) { return "''" }
-  let inner = pieces.join(" + ")
-  return "(".concat(inner).concat(")")
-}
-
-fn render_record(fields: List[Any]) -> Str {
-  var parts = []
-  for (p of fields) {
-    parts = parts.push(`${py_repr(value_at(p, 0))}: ${expr(value_at(p, 1))}`)
-  }
-  let inner = parts.join(", ")
-  return "{".concat(inner).concat("}")
-}
-
-fn render_list(items: List[Any]) -> Str {
-  var parts = []
-  for (e of items) { parts = parts.push(expr(e)) }
-  let inner = parts.join(", ")
-  return "[".concat(inner).concat("]")
-}
-
-fn render_record_update(base: Str, updates: List[Any]) -> Str {
-  var parts = []
-  parts = parts.push(`**${base}`)
-  for (u of updates) {
-    parts = parts.push(`${py_repr(value_at(u, 0))}: ${expr(value_at(u, 1))}`)
-  }
-  let inner = parts.join(", ")
-  return "{".concat(inner).concat("}")
-}
-
-fn render_arrow(node: Any) -> Str {
-  var ps = []
-  for (p of value_list(value_field(node, "params"))) { ps = ps.push(mangle(value_str(p))) }
-  for (c of value_list(value_field(node, "captures"))) {
-    let cm = mangle(value_str(c))
-    ps = ps.push(`${cm}=${cm}`)
-  }
-  let lp = ps.join(", ")
-  return async_arrow(value_str(value_field(node, "__async_shape__")), `lambda ${lp}: ${expr(value_field(node, "body"))}`)
-}
-
-// `_py_async_arrow`'s three shapes, decided by `colour`: a tail call of an
-// async callable stays the plain lambda (its awaiting call site settles it), a
-// statically sync body is lifted through `_revl_as_async`, and a body with an
-// internal await, which the reference refuses, is named.
-fn async_arrow(shape: Str, lam: Str) -> Str {
-  if (shape == "wrap") { return `_revl_as_async(${lam})` }
-  if (shape == "mixed") { return "<<UNSUPPORTED-ARROW:async-mixed>>" }
-  return lam
-}
-
-// The reference's `_inline_div` (issue #3408): `a / b` with the nonzero divisor
-// inline and `_revl_div` kept as the tail for a zero one. Each operand runs
-// exactly once, the dividend before the divisor. A name or literal is read
-// again for free, anything else is bound by a walrus; see the reference for the
-// five shapes and why a dividend over 120 characters is bound, not repeated.
-fn is_div_trivial(n: Any) -> Bool {
-  let k = node_kind(n)
-  return k == "var" || k == "name" || k == "lit"
-}
-
-fn inline_div(node: Any, lb: Str, rb: Str) -> Str {
-  let left = value_field(node, "left")
-  let right = value_field(node, "right")
-  let left_trivial = is_div_trivial(left)
-  if (node_kind(right) == "lit") {
-    if (rb == "0" || rb == "0.0" || rb == "-0.0") { return `_revl_div(${lb}, ${rb})` }
-    return `(${lb} / ${rb})`
-  }
-  if (is_div_trivial(right)) {
-    if (left_trivial || (lb.length() <= 120 && lb.indexOf("_revl_dn") < 0 && lb.indexOf("_revl_div") < 0)) {
-      return `(${lb} / ${rb} if ${rb} else _revl_div(${lb}, ${rb}))`
-    }
-    return `(_revl_dn / ${rb} if (_revl_dn := ${lb}) is _revl_dn and ${rb} else _revl_div(_revl_dn, ${rb}))`
-  }
-  if (left_trivial) {
-    return `(${lb} / _revl_dd if (_revl_dd := ${rb}) else _revl_div(${lb}, _revl_dd))`
-  }
-  if (rb.indexOf("_revl_dn") >= 0) { return `_revl_div(${lb}, ${rb})` }
-  return `(_revl_dn / _revl_dd if (_revl_dn := ${lb}) is _revl_dn and (_revl_dd := ${rb}) else _revl_div(_revl_dn, _revl_dd))`
-}
-
-// THE one place the `operands` annotation becomes python (issue #2198). Two
-// renderers reach it: `render_bin`/`render_un` are the module-fn spine and
-// `cbin`/`cun` the component path. The component pair used to spell every
-// operator with the raw host form, and that is the whole reason a `provide`
-// method disagreed with a module `fn` on the same source: python's `%` FLOORS
-// (`-7 % 2` is `1`) where docs/arithmetic.md specifies the truncated `-1`, and
-// its `/` on two Ints had to be true division through `_revl_div`. The caller
-// renders its own operands (`expr` or `cexpr`), so recursion and the component
-// path's own rendering stay with the caller; the annotation decision is the
-// only thing shared, and `""` means "nothing special", never a guess.
-fn annotated_bin(node: Any, lb: Str, rb: Str) -> Str {
-  let op = node_op(node)
-  let opnd = node_operands(node)
-  if (is_addsubmul(op) && opnd == "Int") { return bounded(`${lb} ${op} ${rb}`, "64") }
-  if (is_addsubmul(op) && opnd == "Int32") { return bounded(`${lb} ${op} ${rb}`, "32") }
-  if (op == "/") { return inline_div(node, lb, rb) }
-  if (op == "%" && opnd == "Float") {
-    // The Float remainder is IEEE `fmod`, which has a VALUE at a zero
-    // divisor (NaN) where the Int one faults (issue #721).
-    return `_revl_frem(${lb}, ${rb})`
-  }
-  if (op == "%" && opnd == "Int") { return `_revl_rem(${lb}, ${rb})` }
-  return ""
-}
-
-// A chain of one operator lowers to a LEFT-DEEP tree, and the nested
-// rendering gave every operand one more level of brackets, so ~100 bounded
-// `+` overflowed CPython's parser stack at load (issue #3403). From this many
-// operators on (`_CHAIN_FLAT_MIN`, 16), the reference (`_chain_bin`) writes
-// the spine flat.
-
-// The flat-chain family of a node (`_chain_class`), `""` for none: bounded
-// Int/Int32 `+ - *`, plain `+ -`, plain `*`, `&&`, `||`. A widened node is
-// wrapped in `float(...)`, so it never joins a spine as a left operand. The
-// chain's own head may carry the key: `expr` wraps it and then renders the
-// SAME node, where the reference renders a copy without it, so `head` skips
-// the test.
-fn chain_class(n: Any, head: Bool) -> Str {
-  if (node_kind(n) != "bin" || (!head && value_str(value_field(n, "widen")) == "Float")) { return "" }
-  let op = node_op(n)
-  if (op == "&&" || op == "||") { return op }
-  if (!is_addsubmul(op)) { return "" }
-  let opnd = node_operands(n)
-  if (opnd == "Int" || opnd == "Int32") { return `bounded${opnd}` }
-  if (op == "*") { return "plain*" }
-  return "plain+-"
-}
-
-// The spine nodes of a long chain, bottom up (`_chain_spine`); empty when the
-// node heads fewer than `chain_flat_min()` operators of one family.
-fn chain_spine(n: Any) -> List[Any] {
-  let family = chain_class(n, true)
-  if (family == "") { return [] }
-  var down = [n]
-  var left = value_field(n, "left")
-  while (chain_class(left, false) == family) {
-    down = down.push(left)
-    left = value_field(left, "left")
-  }
-  if (down.length() < 16) { return [] }
-  var up = []
-  var i = down.length() - 1
-  while (i >= 0) {
-    up = up.push(down[i])
-    i -= 1
-  }
-  return up
-}
-
-// The flat text of a chain (`_chain_text`): `&&`/`||` as one python BoolOp,
-// plain `+ -` or `*` left-associated by python itself, bounded Int as a tuple
-// of inline-bounded steps over `_bi`, the previous step's value, whose last
-// element is the answer. Each right operand is bracketed, since another
-// operator now follows it.
-fn chain_text(steps: List[Any], leaf: Str, rights: List[Str]) -> Str {
-  let family = chain_class(steps[0], true)
-  if (family == "&&" || family == "||") {
-    var out = `(${leaf}`
-    let joiner = ` ${py_bin_op(family)} `
-    for (r of rights) { out = `${out}${joiner}(${r})` }
-    return `${out})`
-  }
-  if (family == "boundedInt" || family == "boundedInt32") {
-    var width = "64"
-    if (family == "boundedInt32") { width = "32" }
-    var parts = [bounded(`${leaf} ${node_op(steps[0])} ${rights[0]}`, width)]
-    var i = 1
-    while (i < steps.length()) {
-      parts = parts.push(bounded(`_bi ${node_op(steps[i])} ${rights[i]}`, width))
-      i += 1
-    }
-    return `(${parts.join(", ")})[-1]`
-  }
-  var flat = `(${leaf}`
-  var k = 0
-  while (k < steps.length()) {
-    flat = `${flat} ${node_op(steps[k])} (${rights[k]})`
-    k += 1
-  }
-  return `${flat})`
-}
-
-fn annotated_un(node: Any, ob: Str) -> Str {
-  let opnd = node_operands(node)
-  if (opnd == "Int") { return `_revl_i64(-${ob})` }
-  if (opnd == "Int32") { return `_revl_i32(-${ob})` }
-  return ""
-}
-
-fn render_bin(node: Any) -> Str {
-  let op = node_op(node)
-  if (op == "??") {
-    let left = value_field(node, "left")
-    let lhs = expr(left)
-    let rhs = expr(value_field(node, "right"))
-    if (is_trivial_node(left)) { return `(${rhs} if ${lhs} is None else ${lhs})` }
-    // the walrus binds in the presence test, which a conditional expression
-    // evaluates FIRST, so the `then` branch reads a value produced once
-    let name = opt_temp(node)
-    return `(${name} if (${name} := ${lhs}) is not None else ${rhs})`
-  }
-  let spine = chain_spine(node)
-  if (spine.length() > 0) {
-    let leaf = expr(value_field(spine[0], "left"))
-    var rights = []
-    for (s of spine) { rights = rights.push(expr(value_field(s, "right"))) }
-    return chain_text(spine, leaf, rights)
-  }
-  let lb = expr(value_field(node, "left"))
-  let rb = expr(value_field(node, "right"))
-  let ann = annotated_bin(node, lb, rb)
-  if (ann != "") { return ann }
-  if (op == "&" || op == "|" || op == "^") {
-    // Int32 bitwise AND/OR/XOR (item 366): for operands already in i32 range,
-    // python's `&`/`|`/`^` produce an in-range result, so no re-wrap is needed.
-    return `(${lb} ${op} ${rb})`
-  }
-  if (op == ">>") {
-    // Arithmetic (sign-extending) right shift; the count is taken mod 32
-    // (`& 31`), matching wasm/JS. python `>>` is arithmetic and the magnitude
-    // only shrinks, so the result stays in i32 range.
-    return `(${lb} >> (${rb} & 31))`
-  }
-  if (op == "<<") {
-    // Left shift wraps into 32-bit two's complement (a bit op, no trap): the
-    // count is taken mod 32 and the result is re-wrapped.
-    return `_revl_i32_wrap(${lb} << (${rb} & 31))`
-  }
-  let pop = py_bin_op(op)
-  return `(${lb} ${pop} ${rb})`
-}
-
-fn render_un(node: Any) -> Str {
-  let op = node_op(node)
-  if (op == "!") { return `(not ${expr(value_field(node, "operand"))})` }
-  if (op == "~") {
-    // Int32 bitwise complement (item 366): `~x == -x - 1`, which stays in i32
-    // range for any in-range `x`, so no re-wrap is needed.
-    return `(~${expr(value_field(node, "operand"))})`
-  }
-  if (op == "-") {
-    let ob = expr(value_field(node, "operand"))
-    let ann = annotated_un(node, ob)
-    if (ann != "") { return ann }
-    return `(-${ob})`
-  }
-  return `<<UNSUPPORTED-UN:${op}>>`
-}
-
-// The kind dispatch (post-widen), mirroring `_expr`'s branch order.
-fn expr_inner(node: Any) -> Str {
-  let kind = node_kind(node)
-  if (kind == "lit") { return py_repr(value_field(node, "value")) }
-  if (kind == "var") {
-    let nm = value_str(value_field(node, "name"))
-    if (nm == "None") { return "None" }
-    if (nm == "Some") { return "(lambda _v: _v)" }
-    return mangle(nm)
-  }
-  if (kind == "bin") { return render_bin(node) }
-  if (kind == "un") { return render_un(node) }
-  if (kind == "call") {
-    // `Some(x)` is the identity on this tier (item 436 F8): rendering the
-    // callee would build `(lambda _v: _v)` and apply it to hand back its
-    // argument. A BARE `Some` still needs the lambda (the `var` arm above).
-    let callee_node = value_field(node, "callee")
-    let call_args = value_list(value_field(node, "args"))
-    if (is_some_var(callee_node) && call_args.length() == 1) { return expr(call_args[0]) }
-    let callee = expr(callee_node)
-    let args = commajoin(call_args)
-    return `${callee}(${args})`
-  }
-  if (kind == "field") {
-    if (value_bool(value_field(node, "sized_length"))) { return `len(${expr(value_field(node, "target"))})` }
-    // issue #3407: a receiver this document built is a dict (`dr_stamp`).
-    if (value_bool(value_field(node, "__direct__"))) {
-      let got = expr(value_field(node, "target"))
-      if (value_bool(value_field(node, "opt"))) { return `${got}.get(${py_repr(value_field(node, "name"))})` }
-      return `${got}[${py_repr(value_field(node, "name"))}]`
-    }
-    // A bare-variable target reads twice with no re-eval, so it needs no
-    // `_fv :=` temp (item 436 F4: drop the measured `inline field _fv :=`).
-    let atom = node_kind(value_field(node, "target")) == "var"
-    return field_read(expr(value_field(node, "target")), py_repr(value_field(node, "name")), atom, value_bool(value_field(node, "opt")))
-  }
-  if (kind == "index") {
-    let idx = value_field(node, "index")
-    // A `Map` subscript reads by KEY (issue #957), never positionally.
-    if (!value_is_null(value_field(node, "key_type"))) {
-      return `_revl_map_index(${expr(value_field(node, "target"))}, ${expr(idx)})`
-    }
-    // A string-LITERAL key is a host/`Any` property read (`tc["fn"]`), not a
-    // List subscript — bare `[...]`. A List subscript carries the inline
-    // guard of `list_index`, which faults on a negative index (#549).
-    if (node_kind(idx) == "lit" && value_kind(value_field(idx, "value")) == "str") {
-      return `${expr(value_field(node, "target"))}[${expr(idx)}]`
-    }
-    return list_index(value_field(node, "target"), expr(value_field(node, "target")), idx, expr(idx))
-  }
-  if (kind == "if") {
-    return `(${expr(value_field(node, "then"))} if ${expr(value_field(node, "cond"))} else ${expr(value_field(node, "else"))})`
-  }
-  if (kind == "record") { return render_record(value_list(value_field(node, "fields"))) }
-  if (kind == "list") { return render_list(value_list(value_field(node, "items"))) }
-  if (kind == "len") { return `len(${expr(value_field(node, "target"))})` }
-  if (kind == "builtin") {
-    var args = []
-    for (a of value_list(value_field(node, "args"))) { args = args.push(expr(a)) }
-    return render_builtin(value_str(value_field(node, "method")), expr(value_field(node, "target")), args, value_str(value_field(node, "recv")))
-  }
-  // item 391 (self-host port): TAGGED ADT construction. A user variant case is
-  // emitted as a class (see `emit_types`), so building one is a plain
-  // constructor call on the case NAME — unmangled, exactly as the class is
-  // declared. The built-in `Result` (`Ok`/`Err`) is the same constructor call
-  // against the class the module IMPORTS from the runtime (issue #1932).
-  // `Opt`'s `Some`/`None` never reach here: they stay host-value/None and are
-  // handled by the `call`/`var` arms above.
-  if (kind == "adt") {
-    return `${value_str(value_field(node, "case"))}(${commajoin(value_list(value_field(node, "args")))})`
-  }
-  if (kind == "maplit") { return "{}" }
-  if (kind == "arrow") { return render_arrow(node) }
-  if (kind == "match") {
-    return match_expr(expr(value_field(node, "scrutinee")), value_list(value_field(node, "arms")), value_bool(value_field(node, "__awaited__")))
-  }
-  if (kind == "record_update") {
-    return render_record_update(expr(value_field(node, "base")), value_list(value_field(node, "updates")))
-  }
-  if (kind == "interp") { return interp_fstring(value_list(value_field(node, "parts"))) }
-  if (kind == "optfield") {
-    let tgt = value_field(node, "target")
-    let t = expr(tgt)
-    return `(None if ${opt_binder(node, tgt, t)} is None else ${field_read(opt_reader(node, tgt, t), py_repr(value_field(node, "name")), true, false)})`
-  }
-  if (kind == "optcall") {
-    // the method is a STDLIB builtin (the checker types an optcall through
-    // `builtin_check`), so it goes through the same table a plain `.m(..)`
-    // does. Rendering `payload.m(..)` put a method python values do not
-    // have on the receiver.
-    let tgt = value_field(node, "target")
-    let t = expr(tgt)
-    var args = []
-    for (a of value_list(value_field(node, "args"))) { args = args.push(expr(a)) }
-    let body = render_builtin(value_str(value_field(node, "method")), opt_reader(node, tgt, t), args, "?")
-    return `(None if ${opt_binder(node, tgt, t)} is None else ${body})`
-  }
-  return `<<UNSUPPORTED-EXPR:${kind}>>`
-}
-
-// The implicit Int -> Float coercion marker (docs/arithmetic.md): render the
-// conversion the reference makes visible, then dispatch the un-widened node.
-fn expr(node: Any) -> Str {
-  // An awaited call (see `colour`): the reference widens the SETTLED value,
-  // so a Float widen on the call wraps the whole `(await ...)`.
-  if (node_kind(node) == "__await__") {
-    let inner = value_field(node, "expr")
-    let settled = `(await ${expr_inner(inner)})`
-    return value_str(value_field(inner, "widen")) == "Float" ? `float(${settled})` : settled
-  }
-  if (value_str(value_field(node, "widen")) == "Float") {
-    return `float(${expr_inner(node)})`
-  }
-  return expr_inner(node)
-}
-
 // ------------------------------------------- in-place accumulation (436 F1)
 // `xs.push(v)` renders `(xs + [v])`, a WHOLE copy of the receiver, so
 // `var out = []; for (..) { out = out.push(..) }` is emitted O(n^2) where the
@@ -1917,42 +949,26 @@ fn assert_head(node: Any, text: Str) -> Str {
 // `_emit_assert`: bind each side of a comparison once and report both values.
 fn emit_assert(node: Any, indent: Int) -> List[Str] {
   var out = []
-  let e = value_field(node, "expr")
-  // `e` is the assert STEP: the expression lives under `expr`, and the source
-  // position/text under `src`/`line`/`file` (issue #3499: when present, the
-  // failure shows `file:line: assert <revl source>`, not the host code).
-  let ex = value_field(e, "expr")
-  let srcv = value_str(value_field_or(e, "src", ""))
-  let linev = value_int(value_field_or(e, "line", 0))
-  let filev = value_str(value_field_or(e, "file", ""))
-  var where = ""
-  if (srcv != "" && linev > 0 && filev != "") {
-    where = filev.concat(":").concat(linev.to_str()).concat(": ").concat(srcv)
-  }
+  // the assert STEP carries `expr` plus the `file`/`line`/`source` stamp
+  // (issue #3499: when present, the failure shows `file:line: assert <revl
+  // source>`, not the host code); `assert_head` renders the head either way.
+  let ex = value_field(node, "expr")
   if (node_kind(ex) == "bin" && is_cmp_op(node_op(ex))) {
     let pop = py_bin_op(node_op(ex))
     let left = expr(value_field(ex, "left"))
     let right = expr(value_field(ex, "right"))
     out = out.push(line(indent, `_revl_lhs = ${left}`))
     out = out.push(line(indent, `_revl_rhs = ${right}`))
-    var source = value_str(value_field(node, "source"))
+    var source = value_str(value_field_or(node, "source", ""))
     if (source == "") { source = `${left} ${pop} ${right}` }
     let shown = py_repr(assert_head(node, source))
-    var shown_text = `${left} ${pop} ${right}`
-    if (where != "") { shown_text = where }
-    let shown = py_repr(shown_text)
-    out = out.push(line(indent, `assert _revl_lhs ${pop} _revl_rhs, ${shown} + '\n  left  = ' + repr(_revl_lhs) + '\n  right = ' + repr(_revl_rhs)`))
+    out = out.push(line(indent, `assert _revl_lhs ${pop} _revl_rhs, ${shown} + '\\n  left  = ' + repr(_revl_lhs) + '\\n  right = ' + repr(_revl_rhs)`))
     return out
   }
-  let rendered = expr(e)
-  var source = value_str(value_field(node, "source"))
+  let rendered = expr(ex)
+  var source = value_str(value_field_or(node, "source", ""))
   if (source == "") { source = rendered }
   out = out.push(line(indent, `assert ${rendered}, ${py_repr(assert_head(node, source))}`))
-  if (where != "") {
-    out = out.push(line(indent, `assert ${expr(ex)}, ${py_repr(where)}`))
-    return out
-  }
-  out = out.push(line(indent, `assert ${expr(ex)}`))
   return out
 }
 
@@ -2205,24 +1221,6 @@ fn dr_calls(node: Any, fns: Map[Str, Any], ctx: Int) -> List[DrCall] {
   }
   for (child of value_children(node)) { found = found.concat(dr_calls(child, fns, ctx)) }
   return found
-}
-
-// A rendered key that is a bare name or a number: re-evaluating it per
-// comprehension entry costs nothing and has no effect (issue #3344). The
-// comprehension's own loop variables `kk` and `vv` are not plain: a user name
-// spelled that way would be captured by them.
-fn py_plain_key(key: Str) -> Bool {
-  if (key.length() == 0 || key == "kk" || key == "vv") { return false }
-  var i = 0
-  while (i < key.length()) {
-    if (!dr_word_char(key.slice(i, i + 1))) { return false }
-    i += 1
-  }
-  return true
-}
-
-fn dr_word_char(ch: Str) -> Bool {
-  return "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_".indexOf(ch) >= 0
 }
 
 // Add `delta` to the count of each word of `text` already in `counts`. A word
@@ -5017,22 +4015,6 @@ fn emit_types(types: Any) -> List[Str] {
     out = out.push("")
   }
   return out
-}
-
-// ---------------------------------------------- built-in Result (Ok/Err)
-// `_uses_builtin_result`: does the IR construct or match the built-in Result?
-// An `adt` typed `Result*`, a `match` arm on Ok/Err, or a total-form builtin
-// (which produces a Result). Recurses over every node exactly as the
-// reference `any(walk(v) …)` does.
-fn is_checked_div(m: Str) -> Bool {
-  return m == "checked_div_trunc" || m == "checked_div_floor"
-      || m == "checked_div_euclid" || m == "checked_mod"
-}
-// The reference's `_CHECKED_FORMS`: the total arithmetic forms, then the
-// total division forms.
-fn is_checked_form(m: Str) -> Bool {
-  return m == "checked_add" || m == "checked_sub" || m == "checked_mul"
-      || is_checked_div(m)
 }
 fn walk_result(n: Any) -> Bool {
   let k = node_kind(n)

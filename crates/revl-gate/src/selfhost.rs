@@ -616,6 +616,14 @@ pub struct TInf {
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct VCase {
+    ty: String,
+    ok: bool,
+    bound: String,
+    params: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TCall {
     hit: bool,
     r: TInf,
@@ -11464,7 +11472,7 @@ fn expr_has_emit(e: Expr) -> bool {
     Expr::Asset(_) => false,
     Expr::Bad(_) => false,
     Expr::Bin(b) => { let b = *b; (expr_has_emit(b.l.clone()) || expr_has_emit(b.r.clone())) },
-    Expr::Un(u) => { let u = *u; expr_has_emit(u.e) },
+    Expr::Un(u) => { let u = *u; if (u.op == "try") { false } else { expr_has_emit(u.e.clone()) } },
     Expr::Emit(u) => { let u = *u; true },
     Expr::Call(c) => { let c = *c; (expr_has_emit(c.target.clone()) || exprs_have_emit(&c.args, 0i64)) },
     Expr::Field(f) => { let f = *f; expr_has_emit(f.target.clone()) },
@@ -16178,7 +16186,7 @@ fn hm_check(v: &str, verb: &str, args: &[Expr], env: Vec<Bind>) -> String {
     let mut i = 0i64;
     while ((i < roles.revl_length()) && (i < args.revl_length())) {
         let r = tk_infer((args)[(i) as usize].clone(), env.clone());
-        let actual = if (r.v == "") { r.ty } else { String::from("") };
+        let actual = if (r.v == "") { r.ty.clone() } else { String::from("") };
         let expected = tenv_get(&env, &((if ((roles)[(i) as usize] == "key") { String::from("hmapk ") } else { String::from("hmapv ") }).revl_concat(&v)));
         if ((actual != "") && (!tk_compatible(expected.clone(), actual.clone()))) {
             return tk_mismatch(&((((((String::from("`").revl_concat(&verb)).revl_concat("` ")).revl_concat(&(roles)[(i) as usize])).revl_concat(" of the Map typed by `")).revl_concat(&decl)).revl_concat("`")), expected, actual.clone()).v;
@@ -21824,6 +21832,13 @@ fn tk_render(t: String) -> String {
     return out;
 }
 
+fn tk_arith_operand(op: &str, t: String, side: &str) -> TInf {
+    if ((op == "+") && (parse_head(t.clone()) == "List")) {
+        return tk_no("T1", &((((String::from("`+` does not join lists (got `").revl_concat(&tk_render(t))).revl_concat("` as the ")).revl_concat(&side)).revl_concat(" operand)")));
+    }
+    return tk_mismatch(&((String::from("operand of `").revl_concat(&op)).revl_concat("`")), if (op == "+") { String::from("Int, Float, Int32 or Str") } else { String::from("Int") }, t);
+}
+
 fn tk_mismatch(where__: &str, expected: String, actual: String) -> TInf {
     return tk_no("T1", &(((((where__.revl_concat(" expects `")).revl_concat(&tk_render(expected))).revl_concat("`, got `")).revl_concat(&tk_render(actual))).revl_concat("`")));
 }
@@ -22234,9 +22249,40 @@ fn tk_check(e: Expr, expected: String, env: Vec<Bind>, where__: &str) -> TInf {
     Expr::RecUpd(r) => { let r = *r; tk_check_recupd(r.base.clone(), &r.upds, expected.clone(), env.clone(), where__) },
     Expr::Lst(l) => if (parse_head(expected.clone()) == "List") { tk_check_list(&l.items, 0i64, expected.clone(), env.clone()) } else { tk_check_flat(e.clone(), expected.clone(), env.clone(), where__) },
     Expr::If(f) => { let f = *f; if (grec_mentioned(&expected, &env) || tk_settled(&expected)) { tk_check_if(f.cond.clone(), f.then_.clone(), f.els.clone(), expected.clone(), env.clone(), where__) } else { tk_check_flat(e.clone(), expected.clone(), env.clone(), where__) } },
-    Expr::Match(m) => { let m = *m; if grec_mentioned(&expected, &env) { tk_check_match(m, expected.clone(), env.clone(), where__) } else { tk_check_flat(e.clone(), expected.clone(), env.clone(), where__) } },
+    Expr::Match(m) => { let m = *m; if (grec_mentioned(&expected, &env) || tk_settled(&expected)) { tk_check_match(m, expected.clone(), env.clone(), where__) } else { tk_check_flat(e.clone(), expected.clone(), env.clone(), where__) } },
+    Expr::Call(c) => { let c = *c; tk_check_call(e.clone(), c, expected.clone(), env.clone(), where__) },
     _ => tk_check_flat(e.clone(), expected.clone(), env.clone(), where__),
 };
+}
+
+fn tk_check_call(e: Expr, c: CallN, expected: String, env: Vec<Bind>, where__: &str) -> TInf {
+    let n = match c.target.clone() {
+    Expr::Var(v) => v,
+    _ => String::from(""),
+};
+    if ((n == "") || (tenv_get(&env, &n) != "")) {
+        return tk_check_flat(e, expected, env, where__);
+    }
+    let adt = tagged_case_adt(&env, &n);
+    let params = vpar_of(&adt, &env);
+    let eargs = type_args(&expected);
+    if (((params.revl_length() == 0i64) || (adt != parse_head(expected.clone()))) || (eargs.revl_length() != params.revl_length())) {
+        return tk_check_flat(e, expected, env, where__);
+    }
+    let bound = tk_subst(vcase_mark(&adt, &params, tenv_get(&env, &(String::from("payload ").revl_concat(&n)))), &vcase_subst(&adt, &params, &eargs));
+    let mut start = 0i64;
+    if ((bound != "") && (c.args.revl_length() > 0i64)) {
+        let r = tk_check((c.args)[(0i64) as usize].clone(), bound.clone(), env.clone(), &((String::from("`").revl_concat(&n)).revl_concat("(...)` payload")));
+        if (r.v != "") {
+            return r;
+        }
+        start = 1i64;
+    }
+    let rest = tk_arg_walk(&c.args, start, env.clone(), vec![]);
+    if (rest.v != "") {
+        return rest.r;
+    }
+    return tk_ok(expected);
 }
 
 fn tk_nominal_literal_mismatch(expected: String, actual: &str, env: &[Bind]) -> String {
@@ -22334,20 +22380,21 @@ fn tk_check_match(m: MatchN, expected: String, env: Vec<Bind>, where__: &str) ->
     if (s.v != "") {
         return s;
     }
-    return tk_check_arms(&m.arms, 0i64, expected, env, where__);
+    return tk_check_arms(&m.arms, 0i64, expected, s.ty.clone(), env, where__);
 }
 
-fn tk_check_arms(arms: &[ArmN], i: i64, expected: String, env: Vec<Bind>, where__: &str) -> TInf {
+fn tk_check_arms(arms: &[ArmN], i: i64, expected: String, scrutTy: String, env: Vec<Bind>, where__: &str) -> TInf {
     if (i >= arms.revl_length()) {
         return tk_ok(expected);
     }
     let a = (arms)[(i) as usize].clone();
-    let inner = if (a.bind == "") { env.clone() } else { tenv_put(&env, a.bind.clone(), String::from("")) };
+    let pay = match_arm_payload_ty(scrutTy.clone(), &a.pat, &env);
+    let inner = if (a.bind == "") { env.clone() } else { tenv_put(&env, a.bind.clone(), pay.clone()) };
     let r = if a.isBlk { tk_check(a.blkTail.clone(), expected.clone(), tk_arm_lets_unknown(a.clone(), inner.clone()), where__) } else { tk_check(a.body.clone(), expected.clone(), inner.clone(), where__) };
     if (r.v != "") {
         return r;
     }
-    return tk_check_arms(arms, (i).checked_add(1i64).expect("revl: Int overflow"), expected, env, where__);
+    return tk_check_arms(arms, (i).checked_add(1i64).expect("revl: Int overflow"), expected, scrutTy, env, where__);
 }
 
 fn tk_arm_lets_unknown(a: ArmN, env: Vec<Bind>) -> Vec<Bind> {
@@ -22479,10 +22526,10 @@ fn tk_binop(op: &str, lt: String, rt: String, env: &[Bind]) -> TInf {
     }
     if (((((op == "+") || (op == "-")) || (op == "*")) || (op == "/")) || (op == "%")) {
         if ((lt != "") && (!is_numeric(&lt))) {
-            return tk_mismatch(&((String::from("operand of `").revl_concat(&op)).revl_concat("`")), String::from("Int"), lt);
+            return tk_arith_operand(op, lt, "left");
         }
         if ((rt != "") && (!is_numeric(&rt))) {
-            return tk_mismatch(&((String::from("operand of `").revl_concat(&op)).revl_concat("`")), String::from("Int"), rt);
+            return tk_arith_operand(op, rt, "right");
         }
         if (op == "/") {
             return tk_ok(if (is_numeric(&lt) && is_numeric(&rt)) { String::from("Float") } else { String::from("") });
@@ -22601,6 +22648,13 @@ fn tk_case_payload(c: CallN, env: &[Bind], argTys: &[String]) -> TInf {
     if (adt == "") {
         return tk_ok(String::from(""));
     }
+    let vc = vcase_type(&n, adt.clone(), if (argTys.revl_length() > 0i64) { (argTys)[(0i64) as usize].clone() } else { String::from("") }, env);
+    if (vc.params.revl_length() > 0i64) {
+        if (!vc.ok) {
+            return tk_mismatch(&((String::from("`").revl_concat(&n)).revl_concat("(...)` payload")), vc.bound.clone(), (argTys)[(0i64) as usize].clone());
+        }
+        return tk_ok(vc.ty.clone());
+    }
     let pl = tenv_get(env, &(String::from("payload ").revl_concat(&n)));
     if (((pl == "") || (argTys.revl_length() == 0i64)) || ((argTys)[(0i64) as usize] == "")) {
         return tk_ok(String::from(""));
@@ -22612,6 +22666,107 @@ fn tk_case_payload(c: CallN, env: &[Bind], argTys: &[String]) -> TInf {
         return tk_mismatch(&((String::from("`").revl_concat(&n)).revl_concat("(...)` payload")), pl, (argTys)[(0i64) as usize].clone());
     }
     return tk_ok(String::from(""));
+}
+
+fn vpar_of(adt: &str, env: &[Bind]) -> Vec<String> {
+    let r = tenv_get(env, &(String::from("vpar ").revl_concat(&adt)));
+    return if (r == "") { vec![] } else { r.revl_split(",") };
+}
+
+fn vcase_mark(adt: &str, params: &[String], payload: String) -> String {
+    let mut marks: Vec<Bind> = vec![];
+    let mut i = 0i64;
+    while (i < params.revl_length()) {
+        marks.push(Bind { name: (params)[(i) as usize].clone(), ty: ((String::from("?").revl_concat(&adt)).revl_concat(".")).revl_concat(&(params)[(i) as usize]) });
+        i = (i).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return tk_subst(payload, &marks);
+}
+
+fn vcase_unmark(t: String, adt: &str, params: &[String]) -> String {
+    let mut marks: Vec<Bind> = vec![];
+    let mut i = 0i64;
+    while (i < params.revl_length()) {
+        marks.push(Bind { name: ((String::from("?").revl_concat(&adt)).revl_concat(".")).revl_concat(&(params)[(i) as usize]), ty: (params)[(i) as usize].clone() });
+        i = (i).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return tk_subst(t, &marks);
+}
+
+fn vcase_subst(adt: &str, params: &[String], args: &[String]) -> Vec<Bind> {
+    if ((params.revl_length() == 0i64) || (params.revl_length() != args.revl_length())) {
+        return vec![];
+    }
+    let mut sub: Vec<Bind> = vec![];
+    let mut i = 0i64;
+    while (i < params.revl_length()) {
+        sub.push(Bind { name: ((String::from("?").revl_concat(&adt)).revl_concat(".")).revl_concat(&(params)[(i) as usize]), ty: ty_trim(&(args)[(i) as usize]) });
+        i = (i).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return sub;
+}
+
+fn vcase_type(nm: &str, adt: String, argT: String, env: &[Bind]) -> VCase {
+    let params = vpar_of(&adt, env);
+    if (params.revl_length() == 0i64) {
+        return VCase { ty: String::from(""), ok: true, bound: String::from(""), params: vec![] };
+    }
+    let marked = vcase_mark(&adt, &params, tenv_get(env, &(String::from("payload ").revl_concat(&nm))));
+    let mut sub: Vec<Bind> = vec![];
+    let mut ok = true;
+    let mut bound = marked.clone();
+    if ((marked != "") && (argT != "")) {
+        let u = tk_unify(marked.clone(), argT.clone(), sub.clone(), env);
+        bound = vcase_unmark(tk_subst(marked.clone(), &u.sub), &adt, &params);
+        sub = u.sub;
+        ok = tk_compat_env(bound.clone(), argT.clone(), env);
+    }
+    let mut out: Vec<String> = vec![];
+    let mut i = 0i64;
+    while (i < params.revl_length()) {
+        let b = tenv_get(&sub, &(((String::from("?").revl_concat(&adt)).revl_concat(".")).revl_concat(&(params)[(i) as usize])));
+        out.push(if (b == "") { String::from("Any") } else { b.clone() });
+        i = (i).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return VCase { ty: ty_render(adt, &out), ok: ok, bound: bound, params: params };
+}
+
+fn vcase_mentioned(t: String, env: &[Bind]) -> bool {
+    if ((t == "") || (t.revl_index_of("[") < 0i64)) {
+        return false;
+    }
+    return (vpar_of(&parse_head(t), env).revl_length() > 0i64);
+}
+
+fn vfill_any(keep: String, other: String) -> String {
+    let kh = parse_head(keep.clone());
+    let ka = type_args(&keep);
+    let oa = type_args(&other);
+    if (((kh == "") || (kh != parse_head(other.clone()))) || (ka.revl_length() != oa.revl_length())) {
+        return keep;
+    }
+    let mut out: Vec<String> = vec![];
+    let mut changed = false;
+    let mut i = 0i64;
+    while (i < ka.revl_length()) {
+        let f = if (((ka)[(i) as usize] == "Any") && ((oa)[(i) as usize] != "Any")) { (oa)[(i) as usize].clone() } else { vfill_any((ka)[(i) as usize].clone(), (oa)[(i) as usize].clone()) };
+        if (f != (ka)[(i) as usize]) {
+            changed = true;
+        }
+        out.push(f.clone());
+        i = (i).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return if changed { ty_render(kh, &out) } else { keep.clone() };
+}
+
+fn vcase_join_fill(a: String, b: String, env: &[Bind]) -> String {
+    if tk_compat_env(a.clone(), b.clone(), env) {
+        return vfill_any(a, b);
+    }
+    if tk_compat_env(b.clone(), a.clone(), env) {
+        return vfill_any(b, a);
+    }
+    return String::from("");
 }
 
 fn tk_ty_has_tparam(t: &str, env: &[Bind]) -> bool {
@@ -22700,7 +22855,7 @@ fn tk_call(c: CallN, env: Vec<Bind>) -> TInf {
         return nfc;
     }
     let cpl = tk_case_payload(c.clone(), &env, &a.tys);
-    if (cpl.v != "") {
+    if ((cpl.v != "") || (cpl.ty != "")) {
         return cpl;
     }
     let nmd = tk_named(c.clone(), &env, &a.tys);
@@ -22837,6 +22992,12 @@ fn tk_if(cond: Expr, then_: Expr, els: Expr, env: Vec<Bind>) -> TInf {
     }
     if (grec_mentioned(&a.ty, &env) || grec_mentioned(&b.ty, &env)) {
         return tk_if_join(a.ty.clone(), b.ty.clone(), &env);
+    }
+    if (((a.ty != "") && (b.ty != "")) && (vcase_mentioned(a.ty.clone(), &env) || vcase_mentioned(b.ty.clone(), &env))) {
+        let j = vcase_join_fill(a.ty.clone(), b.ty.clone(), &env);
+        if (j != "") {
+            return tk_ok(j);
+        }
     }
     if ((tk_settled(&a.ty) && tk_settled(&b.ty)) && (tk_join(a.ty.clone(), b.ty.clone(), &env) == "")) {
         return tk_if_join(a.ty.clone(), b.ty.clone(), &env);
@@ -23993,8 +24154,7 @@ fn tk_no_call() -> CallN {
 }
 
 fn tk_stdlib_surface() -> String {
-    return (((((String::from("charAt, charCodeAt, checked_add, checked_div_euclid, ").revl_concat("checked_div_floor, checked_div_trunc, checked_mod, checked_mul, ")).revl_concat("checked_sub, codepoint_at, concat, div_euclid, div_floor, ")).revl_concat("div_trunc, endsWith, field, has, indexOf, is_alnum, is_alpha, ")).revl_concat("is_digit, is_space, join, keys, length, list, lookup, mod, push, ")).revl_concat("remove, repeat, set, size, slice, split, startsWith, str, ")).revl_concat("to_char, to_int, to_int32, to_str");
-    return ((((String::from("charAt, charCodeAt, checked_div_euclid, checked_div_floor, ").revl_concat("checked_div_trunc, checked_mod, codepoint_at, concat, div_euclid, ")).revl_concat("div_floor, div_trunc, endsWith, field, has, indexOf, is_alnum, ")).revl_concat("is_alpha, is_digit, is_space, join, keys, length, list, lookup, ")).revl_concat("mod, push, remove, repeat, set, size, slice, split, startsWith, ")).revl_concat("str, to_char, to_int, to_int32, to_str, trim");
+    return (((((String::from("charAt, charCodeAt, checked_add, checked_div_euclid, ").revl_concat("checked_div_floor, checked_div_trunc, checked_mod, checked_mul, ")).revl_concat("checked_sub, codepoint_at, concat, div_euclid, div_floor, ")).revl_concat("div_trunc, endsWith, field, has, indexOf, is_alnum, is_alpha, ")).revl_concat("is_digit, is_space, join, keys, length, list, lookup, mod, push, ")).revl_concat("remove, repeat, set, size, slice, split, startsWith, str, ")).revl_concat("to_char, to_int, to_int32, to_str, trim");
 }
 
 fn tk_divides_by(m: &str) -> bool {
@@ -34909,6 +35069,11 @@ fn unlowered_body(res: IrRes) -> String {
     return if (res.why == "") { at.clone() } else { ((at.revl_concat(" (")).revl_concat(&res.why)).revl_concat(")") };
 }
 
+fn cir_bind_scope(sc: &[Bind], name: String, ty: String, safe: String) -> Vec<Bind> {
+    let sc1 = sc.revl_push(Bind { name: name.clone(), ty: ty.clone() });
+    return if (safe == name) { sc1.clone() } else { sc1.revl_push(Bind { name: String::from("rename ").revl_concat(&name), ty: safe.clone() }) };
+}
+
 fn cir_body(ts: Vec<Token>, i: i64, end: i64, cx: CCtx, provs: &[Bind], sc: Vec<Bind>, hostSc: Vec<String>, acc: String) -> IrRes {
     if ((i >= end) || atk(&ts, i, "}")) {
         return mk_irres(true, acc);
@@ -34948,7 +35113,8 @@ fn cir_body(ts: Vec<Token>, i: i64, end: i64, cx: CCtx, provs: &[Bind], sc: Vec<
         if (!atw(&ts, sp.i, "undo")) {
             return cir_fail(&ts, i);
         }
-        let sc2 = sc.revl_push(Bind { name: name.clone(), ty: instance_ty(&sp.comp) });
+        let safe = safe_name(name.clone(), &sc, &hostSc);
+        let sc2 = cir_bind_scope(&sc, name.clone(), instance_ty(&sp.comp), safe.clone());
         let und = expr_at(ts.clone(), (sp.i).checked_add(1i64).expect("revl: Int overflow"));
         if is_bad(und.e.clone()) {
             return cir_fail(&ts, i);
@@ -34957,7 +35123,7 @@ fn cir_body(ts: Vec<Token>, i: i64, end: i64, cx: CCtx, provs: &[Bind], sc: Vec<
         if (!ue.ok) {
             return cir_fail(&ts, i);
         }
-        let step = with_inverse((((((String::from("{\"step\": \"let-effect\", \"acquire\": ").revl_concat(&sp.js)).revl_concat(", \"undo\": ")).revl_concat(&ue.js)).revl_concat(", \"bind\": ")).revl_concat(&jstr(&name))).revl_concat("}"), "asserted");
+        let step = with_inverse((((((String::from("{\"step\": \"let-effect\", \"acquire\": ").revl_concat(&sp.js)).revl_concat(", \"undo\": ")).revl_concat(&ue.js)).revl_concat(", \"bind\": ")).revl_concat(&jstr(&safe))).revl_concat("}"), "asserted");
         let nacc = if (acc == "") { step.clone() } else { (acc.revl_concat(", ")).revl_concat(&step) };
         return cir_body(ts, und.i, end, cx, provs, sc2, hostSc, nacc.clone());
     }
@@ -34977,7 +35143,8 @@ fn cir_body(ts: Vec<Token>, i: i64, end: i64, cx: CCtx, provs: &[Bind], sc: Vec<
             if (!blk.ok) {
                 return cir_fail(&ts, i);
             }
-            let bsc = sc.revl_push(Bind { name: name.clone(), ty: value_ty(blk.acqE.clone(), cenv_ir(cx.clone(), &sc)) });
+            let bsafe = safe_name(name.clone(), &sc, &hostSc);
+            let bsc = cir_bind_scope(&sc, name.clone(), value_ty(blk.acqE.clone(), cenv_ir(cx.clone(), &sc)), bsafe.clone());
             let mut bstep = String::from("{\"step\": \"let-effect\", \"acquire\": ").revl_concat(&blk.acq);
             let mut bnext = bend;
             let mut binv = String::from("");
@@ -34998,7 +35165,7 @@ fn cir_body(ts: Vec<Token>, i: i64, end: i64, cx: CCtx, provs: &[Bind], sc: Vec<
                     return cir_fail(&ts, i);
                 }
             }
-            bstep = (bstep.revl_concat(", \"bind\": ")).revl_concat(&jstr(&name));
+            bstep = (bstep.revl_concat(", \"bind\": ")).revl_concat(&jstr(&bsafe));
             if (blk.setup != "") {
                 bstep = ((bstep.revl_concat(", \"setup\": [")).revl_concat(&blk.setup)).revl_concat("]");
             }
@@ -35017,7 +35184,8 @@ fn cir_body(ts: Vec<Token>, i: i64, end: i64, cx: CCtx, provs: &[Bind], sc: Vec<
         if (!atw(&ts, acq.i, "undo")) {
             return cir_fail(&ts, i);
         }
-        let sc2 = sc.revl_push(Bind { name: name.clone(), ty: value_ty(acq.e.clone(), cenv_ir(cx.clone(), &sc)) });
+        let safe = safe_name(name.clone(), &sc, &hostSc);
+        let sc2 = cir_bind_scope(&sc, name.clone(), value_ty(acq.e.clone(), cenv_ir(cx.clone(), &sc)), safe.clone());
         let hostSc2 = if starts_with__m2(&ae.js, "{\"kind\": \"host\"") { hostSc.revl_push(name.clone()) } else { hostSc.clone() };
         let und = expr_at(ts.clone(), (acq.i).checked_add(1i64).expect("revl: Int overflow"));
         if is_bad(und.e.clone()) {
@@ -35027,7 +35195,7 @@ fn cir_body(ts: Vec<Token>, i: i64, end: i64, cx: CCtx, provs: &[Bind], sc: Vec<
         if (!ue.ok) {
             return cir_fail(&ts, i);
         }
-        let step0 = (((((String::from("{\"step\": \"let-effect\", \"acquire\": ").revl_concat(&ae.js)).revl_concat(", \"undo\": ")).revl_concat(&ue.js)).revl_concat(", \"bind\": ")).revl_concat(&jstr(&name))).revl_concat("}");
+        let step0 = (((((String::from("{\"step\": \"let-effect\", \"acquire\": ").revl_concat(&ae.js)).revl_concat(", \"undo\": ")).revl_concat(&ue.js)).revl_concat(", \"bind\": ")).revl_concat(&jstr(&safe))).revl_concat("}");
         let step1 = with_inverse(step0.clone(), &site_effect_inverse(acq.e.clone(), &ae.js, und.e.clone(), &ue.js, &hostSc2, cx_at(cx.clone(), tkc(&ts, (acq.i).checked_add(1i64).expect("revl: Int overflow")).line)));
         let step = if isAsync { step_async(&step1) } else { step1.clone() };
         let nacc = if (acc == "") { step.clone() } else { (acc.revl_concat(", ")).revl_concat(&step) };
@@ -35705,8 +35873,7 @@ fn struct_field(t: &str, name: &str) -> String {
 }
 
 fn is_builtin_method(m: &str) -> bool {
-    return (((((((((((((((((((((((((((((((((((((((((m == "length") || (m == "push")) || (m == "slice")) || (m == "charAt")) || (m == "charCodeAt")) || (m == "codepoint_at")) || (m == "indexOf")) || (m == "concat")) || (m == "split")) || (m == "join")) || (m == "repeat")) || (m == "startsWith")) || (m == "endsWith")) || (m == "is_alnum")) || (m == "is_digit")) || (m == "is_alpha")) || (m == "is_space")) || (m == "div_trunc")) || (m == "div_floor")) || (m == "div_euclid")) || (m == "mod")) || (m == "to_int")) || (m == "to_int32")) || (m == "checked_add")) || (m == "checked_sub")) || (m == "checked_mul")) || (m == "checked_div_trunc")) || (m == "checked_div_floor")) || (m == "checked_div_euclid")) || (m == "checked_mod")) || (m == "set")) || (m == "lookup")) || (m == "has")) || (m == "size")) || (m == "keys")) || (m == "remove")) || (m == "to_str")) || (m == "to_char")) || (m == "field")) || (m == "str")) || (m == "list"));
-    return (((((((((((((((((((((((((((((((((((((((m == "length") || (m == "push")) || (m == "slice")) || (m == "charAt")) || (m == "charCodeAt")) || (m == "codepoint_at")) || (m == "indexOf")) || (m == "concat")) || (m == "split")) || (m == "join")) || (m == "repeat")) || (m == "startsWith")) || (m == "endsWith")) || (m == "is_alnum")) || (m == "is_digit")) || (m == "is_alpha")) || (m == "is_space")) || (m == "trim")) || (m == "div_trunc")) || (m == "div_floor")) || (m == "div_euclid")) || (m == "mod")) || (m == "to_int")) || (m == "to_int32")) || (m == "checked_div_trunc")) || (m == "checked_div_floor")) || (m == "checked_div_euclid")) || (m == "checked_mod")) || (m == "set")) || (m == "lookup")) || (m == "has")) || (m == "size")) || (m == "keys")) || (m == "remove")) || (m == "to_str")) || (m == "to_char")) || (m == "field")) || (m == "str")) || (m == "list"));
+    return ((((((((((((((((((((((((((((((((((((((((((m == "length") || (m == "push")) || (m == "slice")) || (m == "charAt")) || (m == "charCodeAt")) || (m == "codepoint_at")) || (m == "indexOf")) || (m == "concat")) || (m == "split")) || (m == "join")) || (m == "repeat")) || (m == "startsWith")) || (m == "endsWith")) || (m == "is_alnum")) || (m == "is_digit")) || (m == "is_alpha")) || (m == "is_space")) || (m == "trim")) || (m == "div_trunc")) || (m == "div_floor")) || (m == "div_euclid")) || (m == "mod")) || (m == "to_int")) || (m == "to_int32")) || (m == "checked_add")) || (m == "checked_sub")) || (m == "checked_mul")) || (m == "checked_div_trunc")) || (m == "checked_div_floor")) || (m == "checked_div_euclid")) || (m == "checked_mod")) || (m == "set")) || (m == "lookup")) || (m == "has")) || (m == "size")) || (m == "keys")) || (m == "remove")) || (m == "to_str")) || (m == "to_char")) || (m == "field")) || (m == "str")) || (m == "list"));
 }
 
 fn is_host_root(n: &str) -> bool {
@@ -35972,7 +36139,8 @@ fn infer_ctor(callee: Expr, args: &[Expr], env: Vec<Bind>) -> String {
     if adt.revl_starts_with("Opt") {
         return String::from("");
     }
-    return adt;
+    let vc = vcase_type(&nm, adt.clone(), arg0.clone(), &env);
+    return if (vc.params.revl_length() > 0i64) { vc.ty.clone() } else { adt.clone() };
 }
 
 fn infer_bare_case(n: &str, env: &[Bind]) -> String {
@@ -35983,7 +36151,8 @@ fn infer_bare_case(n: &str, env: &[Bind]) -> String {
     if (adt.revl_starts_with("Result") || adt.revl_starts_with("Opt")) {
         return String::from("");
     }
-    return adt;
+    let vc = vcase_type(n, adt.clone(), String::from(""), env);
+    return if (vc.params.revl_length() > 0i64) { vc.ty.clone() } else { adt.clone() };
 }
 
 fn infer_call_ty(c: CallN, env: Vec<Bind>) -> String {
@@ -36181,7 +36350,7 @@ fn infer_match_ty(m: MatchN, env: Vec<Bind>) -> String {
     let mut i = 0i64;
     while (i < m.arms.revl_length()) {
         let a = (m.arms)[(i) as usize].clone();
-        let pay = arm_payload(scrutTy.clone(), &a.pat, &env);
+        let pay = match_arm_payload_ty(scrutTy.clone(), &a.pat, &env);
         let mut inner = if (a.bind == "") { env.clone() } else { env_mut_put(&env, &a.bind, false) };
         if ((a.bind != "") && (pay != "")) {
             inner = tenv_put(&inner, a.bind.clone(), pay.clone());
@@ -36276,6 +36445,36 @@ fn arm_payload(scrutTy: String, pat: &str, env: &[Bind]) -> String {
             return tk_subst(payload, &sub);
         }
         return payload;
+    }
+    return String::from("");
+}
+
+fn match_arm_payload_ty(scrutTy: String, pat: &str, env: &[Bind]) -> String {
+    let adt = tenv_get(env, &(String::from("case ").revl_concat(&pat)));
+    if (adt != "") {
+        if (adt == scrutTy) {
+            return tenv_get(env, &(String::from("payload ").revl_concat(&pat)));
+        }
+        let params = vpar_of(&adt, env);
+        if ((params.revl_length() > 0i64) && (parse_head(scrutTy.clone()) == adt)) {
+            let sub = vcase_subst(&adt, &params, &type_args(&scrutTy));
+            if (sub.revl_length() > 0i64) {
+                return tk_subst(vcase_mark(&adt, &params, tenv_get(env, &(String::from("payload ").revl_concat(&pat)))), &sub);
+            }
+        }
+    }
+    let head = parse_head(scrutTy.clone());
+    let args = type_args(&scrutTy);
+    if (((head == "Opt") && (pat == "Some")) && (args.revl_length() >= 1i64)) {
+        return (args)[(0i64) as usize].clone();
+    }
+    if ((head == "Result") && (args.revl_length() == 2i64)) {
+        if (pat == "Ok") {
+            return (args)[(0i64) as usize].clone();
+        }
+        if (pat == "Err") {
+            return (args)[(1i64) as usize].clone();
+        }
     }
     return String::from("");
 }
@@ -36830,12 +37029,39 @@ fn grec_rows(ts: Vec<Token>, i: i64, j: i64, bend: i64, nm: &str, acc: Vec<Bind>
     return out;
 }
 
+fn variant_param_list(ts: &[Token], lb: i64, rb: i64) -> String {
+    if (rb <= (lb).checked_add(1i64).expect("revl: Int overflow")) {
+        return String::from("");
+    }
+    let mut ps: Vec<String> = vec![];
+    let mut k = (lb).checked_add(1i64).expect("revl: Int overflow");
+    while (k < rb) {
+        if (!atk(ts, k.clone(), "ident")) {
+            return String::from("");
+        }
+        ps.push(tkc(ts, k.clone()).text);
+        k = (k).checked_add(1i64).expect("revl: Int overflow");
+        if (k < rb) {
+            if (!atk(ts, k.clone(), ",")) {
+                return String::from("");
+            }
+            k = (k).checked_add(1i64).expect("revl: Int overflow");
+        }
+    }
+    return if (ps.revl_length() == 0i64) { String::from("") } else { ps.revl_join(",") };
+}
+
 fn decl_cases(ts: Vec<Token>, i: i64, a: CaseAcc, al: std::collections::HashMap<String, String>) -> CaseStep {
     let lineHi = type_decl_end(&ts, (i).checked_add(1i64).expect("revl: Int overflow"));
     let nm = tkc(&ts, (i).checked_add(1i64).expect("revl: Int overflow")).text;
     let mut j = (i).checked_add(2i64).expect("revl: Int overflow");
+    let mut pv = String::from("");
     if atk(&ts, j.clone(), "[") {
-        j = skip_brackets(&ts, j.clone());
+        let rb = skip_brackets(&ts, j.clone());
+        if (rb > (j).checked_add(1i64).expect("revl: Int overflow")) {
+            pv = variant_param_list(&ts, j.clone(), (rb).checked_sub(1i64).expect("revl: Int overflow"));
+        }
+        j = rb;
     }
     if (!atk(&ts, j, "=")) {
         return CaseStep { a: a, i: lineHi };
@@ -36860,6 +37086,9 @@ fn decl_cases(ts: Vec<Token>, i: i64, a: CaseAcc, al: std::collections::HashMap<
         if (tps.revl_length() > 0i64) {
             acc = CaseAcc { binds: acc.binds.revl_push(Bind { name: String::from("gpar ").revl_concat(&nm), ty: tps.revl_join(",") }), amb: acc.amb.clone() };
         }
+    }
+    if (pv != "") {
+        acc = CaseAcc { binds: tenv_put(&acc.binds, String::from("vpar ").revl_concat(&nm), pv.clone()), amb: acc.amb.clone() };
     }
     while (k < lineHi) {
         if atk(&ts, k, "ident") {
@@ -39010,20 +39239,6 @@ fn lir_one_stmt(ts: Vec<Token>, i: i64, hi: i64, env: Vec<Bind>, muts: Vec<Strin
             return mk_one(String::from(""), env, muts, hi);
         }
         let js = (((((((String::from("{\"step\":\"assert\",\"expr\":").revl_concat(&lir_expr(r.e.clone(), env.clone(), al.clone()))).revl_concat(",\"file\":")).revl_concat(&jstr(&t.file))).revl_concat(",\"line\":")).revl_concat(&(t.line).to_string())).revl_concat(",\"source\":")).revl_concat(&jstr(&span_text(&ts, (i).checked_add(1i64).expect("revl: Int overflow"), r.i)))).revl_concat("}");
-        return mk_one(js, env, muts, r.i);
-        let ops = split_and_chain(r.e.clone());
-        let asrc = asrc_of(al.clone(), t.line, asrc_end_line(&ts, r.i, t.line));
-        let mut js = String::from("");
-        let mut k = 0i64;
-        while (k < ops.revl_length()) {
-            let mut one = String::from("{\"step\":\"assert\",\"expr\":").revl_concat(&lir_expr((ops)[(k) as usize].clone(), env.clone(), al.clone()));
-            if (asrc != "") {
-                one = (((((one.revl_concat(",\"line\":")).revl_concat(&(t.line).to_string())).revl_concat(",\"src\":")).revl_concat(&jstr(&asrc))).revl_concat(",\"file\":")).revl_concat(&jstr(&mget_str(al.clone(), String::from("@srcfile"))));
-            }
-            one.push_str("}");
-            js = if (js == "") { one.clone() } else { (js.revl_concat(",")).revl_concat(&one) };
-            k = (k).checked_add(1i64).expect("revl: Int overflow");
-        }
         return mk_one(js, env, muts, r.i);
     }
     if ((t.kind == "kw") && ((t.text == "break") || (t.text == "continue"))) {
@@ -41261,10 +41476,7 @@ pub fn is_space(c: String) -> bool {
         return false;
     }
     let x = { c_revl_cs[(0i64) as usize] as u32 as i64 };
-    if (x == 32i64) {
-        return true;
-    }
-    return ((x >= 9i64) && (x <= 13i64));
+    return ((((x == 32i64) || (x == 9i64)) || (x == 10i64)) || (x == 13i64));
 }
 
 fn is_word_ch(c: &str) -> bool {
@@ -46151,7 +46363,7 @@ fn lower_to_ir_emits_the_services_table_for_a_simple_provider() {
 
 #[test]
 fn lower_to_ir_keeps_both_fns_around_a_one_line_named_test_block() {
-    assert!((lower_to_ir(String::from("fn one() -> Int { return 1 } test \"t\" { assert one() == 1 } fn two() -> Int { return 2 }")) == "{\"ir_version\": 3, \"services\": {}, \"components\": [], \"functions\": [{\"name\":\"one\",\"params\":[],\"returns\":\"Int\",\"public\":false,\"body\":[{\"step\":\"return\",\"expr\":{\"kind\":\"lit\",\"value\":1}}]},{\"name\":\"two\",\"params\":[],\"returns\":\"Int\",\"public\":false,\"body\":[{\"step\":\"return\",\"expr\":{\"kind\":\"lit\",\"value\":2}}]}], \"tests\": [{\"name\": \"t\", \"body\": [{\"step\":\"assert\",\"expr\":{\"kind\":\"bin\",\"op\":\"==\",\"left\":{\"kind\":\"call\",\"callee\":{\"kind\":\"var\",\"name\":\"one\"},\"args\":[]},\"right\":{\"kind\":\"lit\",\"value\":1}},\"file\":\"<string>\",\"line\":1,\"source\":\"one() == 1\",\"line\":1,\"src\":\"assert one() == 1 } fn two() -> Int { return 2\",\"file\":\"<string>\"}]}]}"));
+    assert!((lower_to_ir(String::from("fn one() -> Int { return 1 } test \"t\" { assert one() == 1 } fn two() -> Int { return 2 }")) == "{\"ir_version\": 3, \"services\": {}, \"components\": [], \"functions\": [{\"name\":\"one\",\"params\":[],\"returns\":\"Int\",\"public\":false,\"body\":[{\"step\":\"return\",\"expr\":{\"kind\":\"lit\",\"value\":1}}]},{\"name\":\"two\",\"params\":[],\"returns\":\"Int\",\"public\":false,\"body\":[{\"step\":\"return\",\"expr\":{\"kind\":\"lit\",\"value\":2}}]}], \"tests\": [{\"name\": \"t\", \"body\": [{\"step\":\"assert\",\"expr\":{\"kind\":\"bin\",\"op\":\"==\",\"left\":{\"kind\":\"call\",\"callee\":{\"kind\":\"var\",\"name\":\"one\"},\"args\":[]},\"right\":{\"kind\":\"lit\",\"value\":1}},\"file\":\"<string>\",\"line\":1,\"source\":\"one() == 1\"}]}]}"));
 }
 
 #[test]
