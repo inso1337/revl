@@ -296,7 +296,7 @@ generation N that reaches N+1. The list also says nothing about state that no
 | Registry and reflect store (against empty), disposables and event hooks (against the boot baseline) | yes, but only at `unload`, not at swap | `_teardown_report` |
 | Host resources paired open/close in the host trace | yes, but only at `unload`, not at swap | `_check_host_resources` |
 | Process-global registers of the Python runtime | no; finite, so enumerable in principle | module-level state in `backends/python/runtime.py`, for example `_revl_grammars`, `_REALM_LABELS`, `_LIVE_INSTANCES`, `_observers`, `_revl_digest_nonce` |
-| Driver-held runtime state | no | the driver object survives the swap, with its cordis `Context` (`driver.root`) and its ambient services |
+| Driver-held runtime state | no | the driver object survives the swap, with its cordis `Context` (`driver.root`) and its ambient service objects |
 | Threads and tasks a generation started | no | |
 | `os.environ`, `sys.modules`, open file descriptors | no | |
 | Host reach from a bare `@py` body (files, sockets, globals of other modules) | no, and not enumerable | |
