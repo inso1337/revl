@@ -19,6 +19,18 @@ raise site that uses this table and fails when one passes no sentence, names a
 code the table does not hold, or names a kind its code has no sentence for.
 
 A later refusal an author can meet adds its row here rather than a new shape.
+
+Every code here must be one `revl explain` answers for: a guarantee in
+`diagnostics.GUARANTEES`, or a row in `diagnostics.OTHER_CODES`. A refusal with
+a code of its own that has no guarantee passes that code through a named module
+constant (`NEEDS_UNMET_CODE = "NEEDS_UNMET"`, then `code=NEEDS_UNMET_CODE`),
+never as a literal `code="..."`. tests/test_explain_coverage_2028.py counts a
+literal `RevlError(code="X")` outside the guarantee catalogue as a reserved code,
+one the evolution curriculum keeps unanswerable on purpose, and fails if
+`OTHER_CODES` gives it a row. The constant keeps the code in the emitted roster,
+so its `OTHER_CODES` row is required. A code that already exists (`G2`, `G8`,
+`T3`, `G-RETAIN`) is passed as a literal, as before.
+`tests/test_untrusted_refusal_plain_3432.py` checks this table against the rule.
 """
 
 from __future__ import annotations

@@ -220,6 +220,20 @@ def test_every_shared_sentence_is_one_a_refusal_gives():
     assert sorted(rows - _used_kinds() - {("G2", "replace")}) == []
 
 
+def test_every_shared_code_is_one_revl_explain_answers_for():
+    """A product that shows the sentence can also offer the explanation. A new
+    code with no guarantee goes through a named module constant and gets an
+    `OTHER_CODES` row (see `revl.plain`'s docstring). A literal `code="X"` would
+    be reserved, which `revl explain` refuses on purpose."""
+    from revl import diagnostics
+    assert SHARED, "revl.plain.PLAIN is missing or empty"
+    unanswered = sorted(code for code in SHARED
+                        if not diagnostics.explain(code)["ok"])
+    assert unanswered == [], (
+        f"`revl explain` has no answer for {unanswered}: pass a new code "
+        "through a module constant and give it an OTHER_CODES row")
+
+
 # ------------------------------------------------------ (2) no internal terms
 
 # codes are matched case-sensitively (`G8`, `G-RETAIN`, `R2`), the words in
