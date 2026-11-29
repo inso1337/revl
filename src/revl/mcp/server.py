@@ -1126,8 +1126,16 @@ def _compile_candidate(source, files, manifest, modules, replacing, profile,
                 candidate = os.path.abspath("<candidate>.rvl")
                 virtual[candidate] = source
                 paths.insert(0, candidate)
+            # an operator's own `files` entry stays the operator's, exactly as
+            # in the `files` branch below; the inline candidate is not in
+            # `in_memory`, so it has no operator text and is wholly authored
             return compile_files(paths, manifest=manifest, replacing=replacing,
-                                 sources=virtual, profile=prof, report=into)
+                                 sources=virtual, profile=prof,
+                                 operator_sources=(
+                                     _operator_text_of(in_memory, providers)
+                                     if prof is not None and not co_roots
+                                     else None),
+                                 report=into)
         if source is not None:
             return compile_source(source, "<candidate>.rvl", manifest=manifest,
                                   replacing=replacing, modules=merged or None,
@@ -4818,6 +4826,38 @@ def _refuse_files_content_shape(arguments: dict) -> dict | None:
         fix=f"add `{key}` to `files`, or drop it from `files_content`",
         plain=f"`{key}` has text in `files_content` but is not listed in "
               "`files`; add it to `files` or drop it.")
+
+
+# the verbs whose result the session keeps: a load, an admission, a swap and
+# `revl_ship`, whose admit and swap stages are those verbs
+_HELD_CANDIDATE_VERBS = frozenset({"revl_load", "revl_admit", "revl_swap",
+                                   "revl_ship"})
+
+
+def _refuse_source_with_files(name: str | None, arguments: dict) -> dict | None:
+    """The usage refusal for `source` and `files` together on a verb whose
+    result the session keeps (issue #3477), else `None`.
+
+    The check verbs compile the two additively, the inline text first and then
+    `files` in order. What a load keeps is replayed from its origin by the
+    snapshot restore, the WAL recovery and the edit loop, and each of those
+    reads an inline origin as `source` alone, so a composition booted from
+    both would come back as a different one. Until they replay both, the
+    verbs that keep their result take one form."""
+    if name not in _HELD_CANDIDATE_VERBS:
+        return None
+    if arguments.get("source") is None or not arguments.get("files"):
+        return None
+    return _files_content_refusal(
+        f"`{name}` keeps the composition it admits, and a kept composition is "
+        "replayed from `source` or from `files`, not from both; `source` with "
+        "`files` is a check-only combination",
+        code="SOURCE_WITH_FILES_NOT_HELD",
+        fix="send the inline text as one more `files` entry with its text in "
+            "`files_content`, or drop `source` or `files`",
+        plain="`source` and `files` together can be checked but not loaded; "
+              "send the inline text as a `files` entry with `files_content`, "
+              "or send one of the two.")
 
 
 def _files_content_refusal(message: str, *, code: str, fix: str,
@@ -8594,6 +8634,7 @@ def _call_tool_in_scope(name: str, arguments: dict, record: bool) -> dict:
     # and run nothing, so neither can be used as an oracle.
     payload = (_jail_refusal(arguments, name)
                or _refuse_files_content_shape(arguments)
+               or _refuse_source_with_files(name, arguments)
                or _authoring_refusal(arguments))
     if payload is not None:
         return _canonicalised(payload, canonicalised)

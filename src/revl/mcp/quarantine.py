@@ -615,7 +615,7 @@ def _standalone_ir(arguments: dict, over_the_transport: bool = True) -> dict:
     already graded the same source under the same trust, so in practice the
     refusal fires there first; this keeps the door closed if the order ever
     changes. Lazy import: `server` imports this module."""
-    from .server import (candidate_modules,  # noqa: PLC0415 — cycle
+    from .server import (candidate_modules,  # noqa: PLC0415 - cycle
                          compile_under_authoring)
 
     source = arguments.get("source")

@@ -170,6 +170,18 @@ def test_an_entry_outside_the_root_is_refused_by_the_jail(fresh_server, escape):
     assert out["diagnostics"][0]["category"] == "admission"
 
 
+def test_a_key_that_symlinks_out_of_the_root_is_refused(fresh_server, tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "x.rvl").write_text(B, encoding="utf-8")
+    (fresh_server / "link.rvl").symlink_to(outside / "x.rvl")
+    out = _call("revl_check", {"files": ["a.rvl", "link.rvl"],
+                               "files_content": {"a.rvl": A, "link.rvl": B}})
+    assert out["ok"] is False, out
+    assert "outside the operator-sanctioned root" in _messages(out), out
+    assert "`link.rvl`" in _messages(out)
+
+
 # 5. the usage refusals, and the combinations
 def test_files_content_without_files_is_a_usage_refusal():
     out = _call("revl_check", {"files_content": {"a.rvl": A}})
@@ -198,6 +210,51 @@ def test_source_files_and_files_content_compile_the_inline_text_first():
                                "files_content": {"b.rvl": dup + B}})
     assert out["ok"] is False
     assert os.path.basename(out["diagnostics"][0].get("file") or "") == "b.rvl"
+
+
+@pytest.mark.parametrize("verb", ["revl_load", "revl_admit", "revl_swap",
+                                  "revl_ship"])
+def test_source_with_files_is_refused_where_the_result_is_kept(verb):
+    """A kept composition is replayed (snapshot restore, WAL recovery, the edit
+    loop) from `source` or from `files`; until those replay both, a verb that
+    keeps its result takes one form. The check verbs still take both."""
+    candidate = {"source": A, "files": ["b.rvl"],
+                 "files_content": {"b.rvl": B}}
+    out = _call(verb, dict(candidate))
+    assert out["ok"] is False, out
+    assert out["refusal"]["code"] == "SOURCE_WITH_FILES_NOT_HELD", out
+    assert out["refusal"]["category"] == "usage"
+    assert out["refusal"]["plain"].startswith("`source` and `files` together")
+    assert server.SESSION.recorded_loads == []
+    for check_verb in ("revl_check", "revl_plan"):
+        checked = _call(check_verb, dict(candidate))
+        assert checked.get("refusal", {}).get("code") != \
+            "SOURCE_WITH_FILES_NOT_HELD", (check_verb, checked)
+    assert _components(_call("revl_check", dict(candidate))) == \
+        ["OneClock", "TwoClock"]
+
+
+OPERATOR_HOST = ("service Ops { fn tick() -> Int }\n"
+                 "extern pure fn tock() -> Int = @py { return 1 }\n"
+                 "component OpsHost provides ops: Ops {\n"
+                 "  provide ops { fn tick() = tock() }\n"
+                 "}\n")
+
+
+def test_an_operator_file_beside_inline_source_stays_the_operators(
+        fresh_server):
+    """The operator's own `files` entry compiles unprofiled beside inline
+    `source`, as it does alone: only the text sent over the transport carries
+    the authoring profile."""
+    (fresh_server / "ops.rvl").write_text(OPERATOR_HOST, encoding="utf-8")
+    alone = _call("revl_check", {"files": ["ops.rvl"]})
+    assert alone["ok"] is True, alone
+    out = _call("revl_check", {"source": A, "files": ["ops.rvl"]})
+    assert out["ok"] is True, out
+    assert _components(out) == ["OneClock", "OpsHost"]
+    sent = _call("revl_check", {"source": A + OPERATOR_HOST.replace(
+        "Ops", "Sent").replace("tock", "tick2")})
+    assert sent["ok"] is False, "the same host body sent inline is refused"
 
 
 def test_files_content_with_modules_resolves_a_use_from_modules():
@@ -312,10 +369,11 @@ def test_keys_resolve_against_the_root_not_the_cwd(fresh_server, tmp_path,
 
 # 10. D6: the two refusals answer `revl explain`
 @pytest.mark.parametrize("code", ["FILES_CONTENT_WITHOUT_FILES",
-                                  "FILES_CONTENT_KEY_NOT_IN_FILES"])
+                                  "FILES_CONTENT_KEY_NOT_IN_FILES",
+                                  "SOURCE_WITH_FILES_NOT_HELD"])
 def test_revl_explain_answers_the_refusal_codes(code):
     revl = Path(sys.executable).with_name("revl")
     done = subprocess.run([str(revl), "explain", code], capture_output=True,
                           text=True, check=False)
     assert done.returncode == 0, done.stderr
-    assert re.search(r"files_content", done.stdout), done.stdout
+    assert re.search(r"files_content|`files`", done.stdout), done.stdout

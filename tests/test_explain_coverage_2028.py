@@ -194,9 +194,10 @@ def test_an_emitted_code_names_the_rewrite_that_satisfies_it():
     that answered "no diagnostic code" before #2028 plus every code a later
     slice adds to the roster (`UNKNOWN_ARTIFACT` and `STALE_ARTIFACT`, #2852;
     `MCP-ATTESTATION`, #2990; `UNKNOWN_REPAIR` and `STALE_REPAIR`, #2855; `SESSION_BUSY`, #3380; `SERVED_SURFACE_CHANGED`, #3430;
-    `FILES_CONTENT_WITHOUT_FILES` and `FILES_CONTENT_KEY_NOT_IN_FILES`, #3477)."""
+    `FILES_CONTENT_WITHOUT_FILES`, `FILES_CONTENT_KEY_NOT_IN_FILES` and
+    `SOURCE_WITH_FILES_NOT_HELD`, #3477)."""
     newly = sorted(COVERED - set(dg.GUARANTEES))
-    assert len(newly) == 36, newly
+    assert len(newly) == 37, newly
     for code in newly:
         if code == "REVL":
             continue        # the fallback: its guarantee is the honest "unknown"

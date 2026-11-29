@@ -45,9 +45,12 @@ in one small answer, instead of re-reading `revl_state` (issue #2854).
 ## How to read this
 
 **Source input.** Every verb that takes a candidate composition accepts the
-same input. `source` and `files` may be combined (the inline text compiles
-first, then `files` in order); `files_content` is text for `files`; `modules`
-is only for `use`:
+same input. `source` and `files` may be combined on the verbs that only
+check (the inline text compiles first, then `files` in order); a verb whose
+result the session keeps (`revl_load`, `revl_admit`, `revl_swap`, `revl_ship`)
+refuses the pair (`SOURCE_WITH_FILES_NOT_HELD`), so send the inline text as a
+`files` entry with `files_content` there. `files_content` is text for `files`;
+`modules` is only for `use`:
 
 - `source` - inline `.rvl` text (use this for a generated component; it is
   never written to disk).
@@ -176,6 +179,7 @@ emit.
 | `RUNTIME_REFUSED` | runtime | the verb's runtime could not do what the call asked |
 | `SESSION_REFUSED` | session | the call did not fit the state the session held |
 | `SESSION_TAKES_NO_CANDIDATE` | usage | `session: true` asks to check the composition the session holds, so the call may not carry a `source`/`files` candidate of its own |
+| `SOURCE_WITH_FILES_NOT_HELD` | usage | `source` and `files` together were sent to a verb whose result the session keeps, and a kept composition is replayed from one form |
 | `STALE_REPAIR` | session | `repairId` was minted before a load, swap, rollback or undo moved the session's unit of work, so the candidate it repairs no longer belongs to this unit |
 | `TEST_RUN_FAILED` | runtime | the test runner could not be started by this server's interpreter |
 | `TIMEOUT` | runtime | the selected tests did not finish inside the timeout |

@@ -73,6 +73,10 @@ REFUSALS: dict[str, Entry] = {
         "usage",
         "a `files_content` key names a path the call's `files` does not list, "
         "so its text has no place in the compile"),
+    "SOURCE_WITH_FILES_NOT_HELD": Entry(
+        "usage",
+        "`source` and `files` together were sent to a verb whose result the "
+        "session keeps, and a kept composition is replayed from one form"),
     "NO_CANDIDATE": Entry(
         "usage",
         "the call named no candidate and the session held no composition to "

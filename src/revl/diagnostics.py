@@ -341,6 +341,16 @@ OTHER_CODES = {
                    "have no order and no candidate to stand for",
         "fix": "list the files, in order, in `files` beside `files_content`",
     },
+    "SOURCE_WITH_FILES_NOT_HELD": {
+        "category": "usage",
+        "guarantee": "a composition the session keeps is replayed from the "
+                     "one form it was admitted from",
+        "meaning": "`source` and `files` together were sent to a verb that "
+                   "keeps its result (load, admit, swap, ship); they compile "
+                   "together only on the check verbs",
+        "fix": "send the inline text as one more `files` entry with its text "
+               "in `files_content`, or drop `source` or `files`",
+    },
     "FILES_CONTENT_KEY_NOT_IN_FILES": {
         "category": "usage",
         "guarantee": "every `files_content` key is a path `files` lists",
