@@ -20,8 +20,8 @@ readers with three different toolchains:
 - #2703 is `examples/app/`, a web service for an application developer, and
   its runtime half needs cordis-py.
 - #2707 is a Component Model bridge example for a Rust or wasm reader, and it
-  needs a decision about how the importer classifies a destructor before any
-  example can compile.
+  needs the importer to classify a destructor so that it can be an undo
+  (decision-2707-wit-destructor.md, option C) before any example can compile.
 
 Forcing them into one tree would make each one carry the others' toolchain and
 skip conditions. What they do share, and should share deliberately:
@@ -253,74 +253,97 @@ The hand-written sqlite driver follows that rule because its author read the
 body: `extern pure fn sq_close(conn: Conn)` (`examples/model_store_sqlite.rvl:116`)
 is the undo of `sq_open` (`:74`).
 
-**Slice 0, prerequisite: how the importer classifies a destructor. This is a
-maintainer decision, recorded here as an open question with a recommended
-default, not as a decision taken in this design.** Two rules are in tension:
+**Slice 0, prerequisite: how the importer classifies a destructor.** The
+recommended answer is option C of
+[decision-2707-wit-destructor.md](decision-2707-wit-destructor.md): the
+importer emits the destructor as an `acquire` extern with a terminal no-op
+undo, the stdlib's own spelling for a release that mutates host state
+(`stdlib/socket.rvl:118-123`, `stdlib/channel.rvl:100-104`, the `fs.rvl`
+restores at `:263-333`, with the reasoning at `fs.rvl:241-262`). For the
+`resource.wit` fixture the importer's output becomes (shown with
+`--backend py`; the default backend is wasm and both bodies follow
+`self.backend`):
 
-- The importer's rule (`import_wit.py:17-34`): every imported operation is
-  `emission` unless something explicitly and positively asserts otherwise,
-  and the only assertions are `/// @revl:pure` in the WIT or `--pure
-  <iface>.<func>` at import time, both recorded in the header as human
-  claims. A destructor runs in the other component; a blanket `pure` would
-  be a claim the importer makes for the user and would take the drop off the
-  emission fold and the G8 audit.
-- The teardown contract: an undo slot admits only a host-local, non-emitting
-  release (G5). An `emission` destructor can never be an undo, so under the
-  current rule no imported resource can ever be acquired.
+```revl
+extern acquire fn descriptor_drop(self: Descriptor) -> Unit undo descriptor_settled()
+  = @py { # drop the WIT resource descriptor here }
+extern pure fn descriptor_settled() -> Unit = @py { return None }
+```
 
-**Option A (recommended): keep `emission` as the default, extend the
-assertion channel to the destructor.** With `--pure <iface>.<resource>.drop`
-at import time, or a marker on the resource in the WIT (`/// @revl:pure-drop`
-on the `resource` block, since WIT has no destructor declaration to annotate),
-the importer emits `extern pure fn r_drop(self: R)` and records the assertion
-in the header as a human claim, exactly as it does for a pure method. Without
-the assertion the output is unchanged and the acquire stays unusable, which
-is the honest state: the user has not said the destructor is a local release.
-The example's WIT carries the marker. This matches the issue's constraint
-("destructor correctness stays a trusted statement") and keeps G8 intact.
-Code: `_is_pure` (`import_wit.py:795-803`) takes a `_Func`; the destructor
-has none, so the resource branch at ~905-916 needs its own lookup of the
-assertion, plus the unused-assertion check at ~976 must accept the new name.
+Why C, in the decision's terms. A destructor is not an operation a consumer
+calls at will; it is one half of the bracket the importer already builds, and
+the constructor is already emitted `acquire` without any assertion
+(`import_wit.py:907`). Classifying the release `acquire` claims no more about
+foreign code than that, and strictly less than `pure` would. It also fences:
+with `pure` or `local`, a plain `fn leak(d: Descriptor) -> Unit =
+descriptor_drop(d)` compiles beside the acquiring component, because the O1
+double-close check (`lower.py:13854`) covers activation and provide bodies,
+not plain `fn` bodies; with `acquire` that fn is refused ("`acquire` extern
+`descriptor_drop` cannot be called in the body of fn `leak`; its declared
+`undo` teardown would be dropped (G4)"), a bare `effect descriptor_drop(ctx)`
+in an activation body is refused by the no-site-undo rule, and once a site
+undo is written O1 refuses it as a double close. So the destructor can run in
+exactly one place, as the acquiring binding's own undo, which is the WIT
+contract. `emission`, what the importer emits today, is unusable as an undo
+under G5. The destructor's body stays trusted, not verified, which is the
+issue's constraint and what `docs/wit-bridge.md:164-168` already says. No WIT
+marker and no import flag is involved, so the example's WIT carries nothing
+extra and the drift test compares against a plain import.
 
-**Option B: default `pure`.** One word at `import_wit.py:914`. Unblocks every
-imported resource with no WIT change, at the cost of the importer asserting
-something about another component's code. If the maintainer wants this, the
-reason G8 does not apply to a destructor should be written on the issue first.
+Changes (the decision file's list, pinned here):
 
-The remaining changes are the same under either option:
-
-- `tests/test_import_wit.py:149` asserts the `emission` spelling; under A it
-  stays for the unasserted case and a sibling asserts the `pure` spelling
-  with the marker; under B it flips. Add the test that was missing: a
-  component that acquires the imported resource compiles.
-- `src/revl/export_wit.py` keys the destructor off the acquire's `undo` name
-  (~180-209), not off its class, so the exported WIT is identical before and
-  after (the review tested this); add one assertion pinning it.
-- `docs/wit-bridge.md` table row at 134 and `docs/import-wit.md:131` both
-  spell `extern emission fn r_drop`; update both to describe the assertion
-  (A) or the new default (B).
+- `src/revl/import_wit.py:914`: emit the two externs above. The `_settled`
+  name takes the resource's snake name so two imported files compiled
+  together do not collide (`compile_files` merges top-level names). A resource
+  method called `settled` does not collide: it becomes the service operation
+  `r_settled` and a `wit_<iface>_r_settled` extern, both distinct from the
+  top-level `extern pure fn r_settled()`. The collision that does exist is the
+  one `{snake}_new` and `{snake}_drop` already share (resource `wit-foo` in
+  interface `foo` plus a free function `settled`, `new` or `drop`), so the
+  importer gains one duplicate check over generated top-level extern names
+  covering all three. Header note: "destructor classified `acquire`
+  by the resource mapping, terminal undo `r_settled`". No change to
+  `_is_pure` or the unused-assertion check.
+- `tests/test_import_wit.py:149` asserts the `emission` spelling. Replace it
+  with the decision's `test_resource_destructor_is_acquire_with_terminal_undo`:
+  both spellings are in the output, a component that acquires the resource
+  compiles (fails today under G5), and the `leak` fn is refused with the G4
+  message.
+- `src/revl/export_wit.py` keys the resource block off the constructor's
+  acquire and its undo name (`:95-102`, `:201`), not off the destructor's
+  class, so the exported WIT is byte-identical before and after (diffed,
+  identical); add one assertion in `tests/test_export_wit.py` pinning that
+  the exported resource block is unchanged.
+- `docs/wit-bridge.md:134` and `docs/import-wit.md:131` both spell
+  `extern emission fn r_drop`; both spell the new output.
+- CHANGELOG: every committed import with a resource sees a two-line diff.
 
 Alternatives considered. A new `release` extern class: more honest in name,
 but the parser already carries five classes (`pure`, `acquire`, `emission`,
 `witnessed`, `local`, `parser.py:3649`) and a sixth touches the lowerers, the
-self-host checker and every tier; not justified by one importer. The existing
-`local` class also compiles as the undo (the review tested it), but per
-`docs/syntax-2.0.md:777-830` `local` means a durable write to local state
-that is recorded without being a crossing, "not pure"; a handle release is
-not a durable write, so `local` would misdescribe it.
+self-host checker and every tier; not justified by one importer, and if one
+lands later C migrates to it by one word. Keeping `emission` and extending
+the `--pure` assertion to the destructor: the importer would claim nothing,
+but the claim the user is asked to make is the one the stdlib rejects for a
+release (`fs.rvl:241-262`), it opens the plain-fn drop, and every imported
+resource stays unusable until the author edits WIT they may not own. Default
+`pure`: unblocks everything but states "no observable effect" about code the
+importer has not read, and the plain-fn drop compiles. `local`: compiles as
+the undo but means a durable write to local state
+(`docs/syntax-2.0.md:777-830`) and fences nothing.
 
-Review response (finding 1): accepted. The first draft chose option B as a
-decision; it is now an open question with A recommended, and the soundness
-point (G8, the importer must not assert for the user) is stated. Finding 7's
-line corrections (`:914`, `:149`, `:116`/`:74`, five classes at `:3649`,
-`docs/import-wit.md:131`) are applied above.
+Review response (finding 1 and the decision review): the first draft chose
+default `pure`; the second made it an open question with the assertion route
+recommended; this version adopts option C from the decision file, which the
+decision review marks sound. Finding 7's line corrections (`:914`, `:149`,
+`:116`/`:74`, five classes at `:3649`, `docs/import-wit.md:131`) stand.
 
 ### What the reader sees
 
 ```
 examples/wit/
   README.md                what it shows, how to run, what it does not show
-  render-context.wit       resource render-context { constructor(w, h); draw; size }, with the destructor assertion
+  render-context.wit       resource render-context { constructor(w, h); draw; size }, plain WIT, no markers beyond @revl:pure on size
   render_context.rvl       the `revl import wit --backend py` output, byte for byte, nothing appended
   render_context_app.rvl   Painter and Viewer, each acquiring a render context; compiled with the file above
   rust/
@@ -352,16 +375,18 @@ test; adding `--check` is an optional slice, not assumed.
    emission method `draw`, one `@revl:pure` query `size`, no free functions.
 2. Two source files, because a drift check and appended components cannot
    both hold on one file. `examples/wit/render_context.rvl` is the import
-   output with `--backend py` (the default is `@wasm`) and the destructor
-   assertion, byte for byte, with the drift test. `examples/wit/render_context_app.rvl`
-   holds `Painter` and `Viewer`, each acquiring its own
-   `render_context_new(...)` with `undo render_context_drop(ctx)`, `Viewer`
-   requiring `Painter`; it is compiled together with the import file. The
-   importer's `@py` bodies are host comments, so for the runtime order test
-   the test writes a copy of the import file into a temp dir with recording
-   bodies substituted for the two stubs (same signatures) and compiles that
-   copy with the app file; the committed files stay exactly the import output
-   and the app.
+   output with `--backend py` (the default is `@wasm`), byte for byte, with
+   the drift test; under option C it carries `render_context_drop` as an
+   `acquire` with the terminal undo `render_context_settled()`.
+   `examples/wit/render_context_app.rvl` holds `Painter` and `Viewer`, each
+   acquiring its own `render_context_new(...)` with
+   `undo render_context_drop(ctx)`, `Viewer` requiring `Painter`; it is
+   compiled together with the import file. The importer's `@py` bodies are
+   host comments, so for the runtime order test the test writes a copy of the
+   import file into a temp dir with recording bodies substituted for the
+   constructor and destructor stubs (same signatures) and compiles that copy
+   with the app file; the committed files stay exactly the import output and
+   the app.
 3. `tests/test_wit_render_context_2707.py`:
    - import, compile, export, compare IR shapes (the
      `test_import_export_round_trip_is_stable` shape in
@@ -381,12 +406,10 @@ test; adding `--check` is an optional slice, not assumed.
      `render_context_new` must be the inverse `render_context_drop` declares"
      (`src/revl/lower.py:13583`, issue #1859). Assert both; the second is the
      one the issue's acceptance means by "the teardown order test fails if
-     the undo is removed".
-
-Review response (findings 5, 6, 7): the layout is split into import output
-plus app file, the commands are the ones that exist, the text diff of
-exported WIT is dropped for the IR-shape comparison, and the mutant list has
-the #1859 refusal beside the parse error.
+     the undo is removed";
+   - the fence: a plain `fn leak(ctx: RenderContext) -> Unit =
+     render_context_drop(ctx)` beside the app file is refused with the G4
+     message, mirroring the importer's own test on the fixture.
 4. `examples/wit/rust/`: a dependency-free crate whose `RenderContext`
    implements `Drop` and pushes to a static event log; `tests/order.rs`
    creates two contexts and asserts reverse drop order. This is the "plain
@@ -399,6 +422,11 @@ the #1859 refusal beside the parse error.
    "may fail: no, G5-infallible by contract") and revl cannot see it; an
    asynchronously dropped resource is outside the mapping because a bracket
    inverse is synchronous.
+
+Review response (findings 5, 6, 7): the layout is split into import output
+plus app file, the commands are the ones that exist, the text diff of
+exported WIT is dropped for the IR-shape comparison, and the mutant list has
+the #1859 refusal beside the parse error.
 
 ### CI
 
@@ -419,13 +447,18 @@ equals a fresh import so the example cannot rot when the importer changes.
   proven separately; cross-boundary execution is a follow-up with its own
   issue. The example then claims exactly what the bridge claims, as the
   constraint requires.
-- Under option A the importer output changes only for a WIT that carries the
-  assertion; under option B every committed import with a resource sees a
-  one-word diff. Either way, note it in CHANGELOG.
-- The example's claims rest on the maintainer's answer to slice 0. If the
-  answer is "neither, a destructor stays `emission`", the example cannot be
-  written and #2707 should say so and close, with the bridge-doc paragraph
-  on destructor failure landing alone.
+- Option C changes importer output for every WIT with a resource (two lines
+  per resource); note it in CHANGELOG. The decision file lists what would
+  change the recommendation: a WIT whose destructor is an irreversible
+  crossing by design (then an explicit opt-out that leaves the resource
+  unacquirable with a named reason, not `emission` for everyone), a ruling
+  that `acquire ... undo settled()` is a workaround to retire rather than a
+  convention (then a `release` class, to which C migrates by one word), or O1
+  extended to plain `fn` bodies (which removes the fencing gap but leaves
+  `pure` misstating the effect).
+- If slice 0 is not taken, the example cannot be written; #2707 should then
+  say so and close, with the bridge-doc paragraph on destructor failure
+  landing alone.
 - G7 order is a derived property; make sure the test reads the derived order
   from the IR, not a hand-written list.
 
@@ -739,9 +772,9 @@ check in `_plan_swap`. The answer section now describes `compensationResidue`
    largest downstream effect: it answers the question the issue was opened
    for. Step 2 is downstream and already half built (#309); steps 3 and 4
    proceed on their own schedule.
-3. **#2707 slice 0**, the maintainer's answer on destructor classification
-   (option A recommended), then the importer change, tests and the two doc
-   rows. It unblocks the example.
+3. **#2707 slice 0**, the destructor classification (option C of the
+   decision file: `acquire` with a terminal `settled` undo), then the
+   importer change, tests and the two doc rows. It unblocks the example.
 4. **#2703 slice 2** (sqlite drivers for both stores), then slice 3 (audit
    view), then the README with slice 4's text. Each a separate PR as the
    issue asks.
