@@ -58,53 +58,53 @@
   "compile.rvl": {
    "python": {
     "kind": "frontend",
-    "message": "/Users/inso/Projects/revl-lanes/wt-3774/selfhost/emit_go.rvl:137: expected ident, found 'extern'"
+    "message": "selfhost/emit_go.rvl:137: expected ident, found 'extern'"
    },
    "typescript": {
     "kind": "frontend",
-    "message": "/Users/inso/Projects/revl-lanes/wt-3774/selfhost/emit_go.rvl:137: expected ident, found 'extern'"
+    "message": "selfhost/emit_go.rvl:137: expected ident, found 'extern'"
    },
    "rust": {
     "kind": "frontend",
-    "message": "/Users/inso/Projects/revl-lanes/wt-3774/selfhost/emit_go.rvl:137: expected ident, found 'extern'"
+    "message": "selfhost/emit_go.rvl:137: expected ident, found 'extern'"
    },
    "java": {
     "kind": "frontend",
-    "message": "/Users/inso/Projects/revl-lanes/wt-3774/selfhost/emit_go.rvl:137: expected ident, found 'extern'"
+    "message": "selfhost/emit_go.rvl:137: expected ident, found 'extern'"
    },
    "wasm": {
     "kind": "frontend",
-    "message": "/Users/inso/Projects/revl-lanes/wt-3774/selfhost/emit_go.rvl:137: expected ident, found 'extern'"
+    "message": "selfhost/emit_go.rvl:137: expected ident, found 'extern'"
    },
    "go": {
     "kind": "frontend",
-    "message": "/Users/inso/Projects/revl-lanes/wt-3774/selfhost/emit_go.rvl:137: expected ident, found 'extern'"
+    "message": "selfhost/emit_go.rvl:137: expected ident, found 'extern'"
    }
   },
   "emit_go.rvl": {
    "python": {
     "kind": "frontend",
-    "message": "/Users/inso/Projects/revl-lanes/wt-3774/selfhost/emit_go.rvl:137: expected ident, found 'extern'"
+    "message": "selfhost/emit_go.rvl:137: expected ident, found 'extern'"
    },
    "typescript": {
     "kind": "frontend",
-    "message": "/Users/inso/Projects/revl-lanes/wt-3774/selfhost/emit_go.rvl:137: expected ident, found 'extern'"
+    "message": "selfhost/emit_go.rvl:137: expected ident, found 'extern'"
    },
    "rust": {
     "kind": "frontend",
-    "message": "/Users/inso/Projects/revl-lanes/wt-3774/selfhost/emit_go.rvl:137: expected ident, found 'extern'"
+    "message": "selfhost/emit_go.rvl:137: expected ident, found 'extern'"
    },
    "java": {
     "kind": "frontend",
-    "message": "/Users/inso/Projects/revl-lanes/wt-3774/selfhost/emit_go.rvl:137: expected ident, found 'extern'"
+    "message": "selfhost/emit_go.rvl:137: expected ident, found 'extern'"
    },
    "wasm": {
     "kind": "frontend",
-    "message": "/Users/inso/Projects/revl-lanes/wt-3774/selfhost/emit_go.rvl:137: expected ident, found 'extern'"
+    "message": "selfhost/emit_go.rvl:137: expected ident, found 'extern'"
    },
    "go": {
     "kind": "frontend",
-    "message": "/Users/inso/Projects/revl-lanes/wt-3774/selfhost/emit_go.rvl:137: expected ident, found 'extern'"
+    "message": "selfhost/emit_go.rvl:137: expected ident, found 'extern'"
    }
   },
   "emit_go_comp.rvl": {

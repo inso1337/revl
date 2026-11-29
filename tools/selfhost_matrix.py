@@ -172,7 +172,14 @@ def changed_paths(base_ref: str, root: Path | None = None) -> list[str]:
 
 
 def _first_line(exc: BaseException) -> str:
-    return str(exc).splitlines()[0] if str(exc) else type(exc).__name__
+    """The message a cell records: its first line, with repository paths relative.
+
+    The frontend names the file it stopped in by the absolute path it was handed,
+    which is this machine's checkout; the ledger is committed, so it keeps the
+    path relative to the repository root.
+    """
+    line = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
+    return line.replace(str(ROOT) + "/", "")
 
 
 def measure() -> dict:

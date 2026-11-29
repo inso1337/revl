@@ -337,3 +337,21 @@ def test_the_support_table_names_the_digest_it_was_measured_at():
 def test_the_committed_support_block_names_the_committed_ledger_digest(ledger):
     doc = (ROOT / "docs" / "conformance.md").read_text(encoding="utf-8")
     assert f"recorded at source digest `{ledger['digest'][:12]}`" in doc
+
+
+# ------------------------------------------------- the ledger is portable
+
+def test_a_measured_message_names_files_relative_to_the_repository():
+    """The frontend reports the absolute path it compiled; the committed ledger
+    must not carry one checkout's directory."""
+    exc = RuntimeError(f"{sm.ROOT}/selfhost/a.rvl:7: expected ident, found 'extern'\nmore")
+    assert sm._first_line(exc) == "selfhost/a.rvl:7: expected ident, found 'extern'"
+    assert sm._first_line(RuntimeError()) == "RuntimeError"
+
+
+def test_the_committed_ledger_carries_no_absolute_path(ledger):
+    for name, row in ledger["cells"].items():
+        for tier, cell in row.items():
+            message = cell.get("message", "")
+            assert not message.startswith("/"), f"{name}::{tier}: {message}"
+            assert str(sm.ROOT) not in message, f"{name}::{tier}: {message}"
