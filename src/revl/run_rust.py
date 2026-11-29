@@ -118,12 +118,17 @@ def _load_order(ir: dict) -> list[str]:
     return manifest.get("loadOrder") or [c["name"] for c in ir.get("components") or []]
 
 
-def _spec(ir: dict, config: dict, files) -> dict:
+def _spec(ir: dict, config: dict, files,
+          estop_latch: str | None = None) -> dict:
     """The single-process, once-mode runner spec: every component placed
     locally, in load order, tear down and prove no residue on boot. Shape-
     compatible with the placement spec the runner already reads — this is just
-    the degenerate one-process placement (no proxies, no serve)."""
-    return {
+    the degenerate one-process placement (no proxies, no serve).
+
+    An armed E-Stop latch (issue #3220) travels in the spec as `estopLatch`, the
+    key the placement runner reads: the runner publishes it to its seams and
+    starts the idle watcher, so a halt written to it is honoured here as well."""
+    spec = {
         "name": "run",
         "backend": "rust",
         "files": [str(f) for f in files],
@@ -135,10 +140,14 @@ def _spec(ir: dict, config: dict, files) -> dict:
         "probe": [],
         "once": True,
     }
+    if estop_latch:
+        spec["estopLatch"] = estop_latch
+    return spec
 
 
 def run_rust(ir: dict, config: dict, files, once: bool = False,
-             interactive: bool = False, proof_out: dict | None = None) -> int:
+             interactive: bool = False, proof_out: dict | None = None,
+             estop_latch: str | None = None) -> int:
     """Emit → build → boot the composition on cordis-rs as a process, then run
     the once round-trip (LIFO teardown + no-residue proof) and exit.
 
@@ -175,7 +184,8 @@ def run_rust(ir: dict, config: dict, files, once: bool = False,
         proof = OnceProof("run")
 
         spec_file = tmp / "run.spec.json"
-        spec_file.write_text(json.dumps({**_spec(ir, config, files), SPEC_FLAG: True}),
+        spec_file.write_text(json.dumps({**_spec(ir, config, files, estop_latch),
+                                SPEC_FLAG: True}),
                              encoding="utf-8")
 
         print("== load composition (rust tier) ==", flush=True)

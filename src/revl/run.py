@@ -3193,9 +3193,10 @@ def _is_model_refusal(exc: BaseException) -> bool:
 #: The tiers whose SINGLE-PROCESS `revl run` path reads the E-Stop latch at
 #: its crossing seams (issue #3200). This is narrower than
 #: `revl.estop.TIERS_WITH_ESTOP`, which names the tiers whose PLACEMENT runners
-#: honour the latch: the rust, go and java single-process runs do not forward
+#: honour the latch: the go and java single-process runs do not forward
 #: `--estop-latch` to their runner yet, and ts and wasm have no seam at all.
-SINGLE_PROCESS_ESTOP_TIERS = frozenset({"py"})
+#: rust forwards it in the runner spec (issue #3220).
+SINGLE_PROCESS_ESTOP_TIERS = frozenset({"py", "rust"})
 
 
 def _estop_seam_problem(backend: str, flag_latch: str | None) -> str | None:
@@ -3524,7 +3525,9 @@ def run_command(args, hold_once: bool = False) -> int:
         interactive = sys.stdin.isatty()
         if backend == "rust":
             from .run_rust import run_rust  # noqa: PLC0415 — lazy: no cargo needed to compile/plan
-            return run_rust(ir, config, args.files, once=once, interactive=interactive)
+            from .estop import latch_path  # noqa: PLC0415 - lazy
+            return run_rust(ir, config, args.files, once=once, interactive=interactive,
+                            estop_latch=latch_path(getattr(args, "estop_latch", None)))
         if backend == "java":
             from .run_java import run_java  # noqa: PLC0415 — lazy: no JDK needed to compile/plan
             return run_java(ir, config, args.files, once=once, interactive=interactive)
