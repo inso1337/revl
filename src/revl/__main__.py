@@ -78,6 +78,7 @@ _run_attest = _deferred(".cli.observe", "_run_attest")
 _run_changelog = _deferred(".cli.observe", "_run_changelog")
 _run_dash = _deferred(".cli.observe", "_run_dash")
 _run_diff = _deferred(".cli.observe", "_run_diff")
+_run_context = _deferred(".cli.observe", "_run_context")
 _run_explain = _deferred(".cli.observe", "_run_explain")
 _run_history_query = _deferred(".cli.observe", "_run_history_query")
 _run_metrics = _deferred(".cli.observe", "_run_metrics")
@@ -914,8 +915,18 @@ def _run_audit(args, ir: dict) -> int:
             # backends: py, ts`). A bare emission carries no reach and prints
             # exactly as before — byte-compatible.
             reach = ext.get("reach")
-            reach_str = (f"  reach: {reach['kind']}({reach['target']})"
-                         if reach else "")
+            # issue #2971: `reach` now carries the item-373 confinement
+            # (`kind`/`target`) and/or the declared host-body reach
+            # (`caps`/`basis`). Print each half only when it is present, so an
+            # extern that writes only `reaches [...]` renders as
+            # `reach: reaches [fs]`, and the item-373 output is unchanged.
+            reach_parts = []
+            if reach and "kind" in reach:
+                reach_parts.append(f"{reach['kind']}({reach['target']})")
+            if reach and "caps" in reach:
+                reach_parts.append(f"reaches [{', '.join(reach['caps'])}]")
+            reach_str = (f"  reach: {'; '.join(reach_parts)}"
+                         if reach_parts else "")
             # item 484: the `deferred` modifier reads INSIDE the bracket, in the
             # same order the declaration is written (`extern emission deferred fn
             # outbox_deliver`), so a deferrable crossing is distinguishable from
@@ -1127,8 +1138,21 @@ def _run_emit(args) -> int:
               f"backend in this release (item 253)", file=sys.stderr)
         return 2
 
+    # issue #3531: the browser target loads a flat ./runtime.js beside the
+    # module, so a build outside this checkout names its own runtime copy.
+    runtime_import = getattr(args, "runtime_import", None)
+    if runtime_import is not None and args.backend != "typescript":
+        print("error: --runtime-import is only available for the typescript "
+              "backend in this release", file=sys.stderr)
+        return 2
+
     try:
-        rendered = module.emit(ir, target=target) if target is not None else module.emit(ir)
+        kwargs = {}
+        if target is not None:
+            kwargs["target"] = target
+        if runtime_import is not None:
+            kwargs["runtime_import"] = runtime_import
+        rendered = module.emit(ir, **kwargs)
     except (RevlError, ValueError) as error:
         # ValueError covers the emitter's own EmitError channel (a closed-
         # allowlist refusal travels here with its why-trace).
@@ -1638,6 +1662,8 @@ def _dispatch(args) -> int:
         return _run_emit(args)
     if args.command == "explain":
         return _run_explain(args)
+    if args.command == "context":
+        return _run_context(args)
     if args.command == "grammar":
         return _run_grammar(args)
     if args.command == "idiom":

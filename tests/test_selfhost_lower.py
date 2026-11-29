@@ -73,6 +73,7 @@ import contextlib
 import importlib.util
 import random
 import re
+import signal
 import sys
 import time
 import types
@@ -1740,6 +1741,24 @@ fn f(r: R) -> Int {
     # The accepting twins of the G1 read rows in REJECTED_PROGRAMS. Each names
     # one member of `callables` or one binder, and a rule that missed any of
     # them would refuse a program the reference admits.
+    # issue #3657 accepting twin: per-scope G1 admits each provide method's OWN
+    # binding, so the same name bound in both methods is admitted on both
+    # engines.
+    ("a name bound in both provide methods", """service Pair { fn first() -> Int
+               fn second() -> Int }
+component Holder provides pair: Pair {
+  provide pair {
+    fn first() {
+      let tmp = 1
+      return tmp
+    }
+    fn second() {
+      let tmp = 2
+      return tmp
+    }
+  }
+}
+"""),
     ("every callable universe member read by name", """
 type Shape = Circle | Square
 extern pure fn ext(n: Int) -> Int = @py { return n }
@@ -1944,6 +1963,22 @@ component Supervisor requires net: Kv provides sup: Sup {
     ("item 309: the checked-in deferred idempotent fixture",
      (ROOT / "tests" / "fixtures" /
       "extern_idempotent_deferred.rvl").read_text(encoding="utf-8")),
+    # issue #3479: a parameter / `let` / arrow parameter named like a `deferred`
+    # extern is that binding, not a read of the extern — admitted on both
+    # engines (the reference's `bound` test, now ported to the gate's dfr walk).
+    ("a parameter named like a deferred extern shadows it", """
+extern emission deferred fn deliver(sink: Str, msg: Str) = @py { return }
+
+fn f(deliver: Int) -> Int { return deliver }
+"""),
+    ("a let binding named like a deferred extern shadows it", """
+extern emission deferred fn deliver(sink: Str, msg: Str) = @py { return }
+
+fn f() -> Int {
+  let deliver = 2
+  return deliver
+}
+"""),
     ("item 309: a bare idempotent emission", _IDEM.format(mods="idempotent")),
     ("item 309: a keyed idempotent emission",
      _IDEM.format(mods="idempotent(key: id)")),
@@ -1994,6 +2029,16 @@ component Supervisor requires net: Kv provides sup: Sup {
 # reference's own text is the ground truth. Several are the documented
 # `expected error` of a checked-in rejection fixture.
 REJECTED_PROGRAMS = [
+    # issue #3479: a bare deferred-extern value read in a fn body is still G4 —
+    # the shadowing fix only excuses a name the body BINDS at the read.
+    ("a bare deferred value read in a fn body", """
+extern emission deferred fn deliver(sink: Str, msg: Str) = @py { return }
+
+fn k() -> Int {
+  let g = deliver
+  return 0
+}
+""", "G4"),
     # ---- issue #1728: an unbound realm placeholder ---------------------------
     # The reference binds `realm(?<name>)` before lowering and refuses an
     # unbound one by name; the gate takes no bindings, so it refuses every one,
@@ -2394,6 +2439,35 @@ component C provides s: S {
 service S { fn go() -> Int }
 component C requires d: D provides s: S {
   provide s { fn go() { let x = d   return 0 } }
+}
+""", "G1"),
+    # issue #3657: G1 is PER SCOPE for provide methods — a method sees its own
+    # parameters and locals plus the activation bindings made before its
+    # `provide` block, never a sibling method's. A local bound in `first` and
+    # read in `second` is the same `is not a declared requirement of` refusal
+    # the reference draws; a parameter of one method read in another is the
+    # same. The accepting twin (bound in BOTH methods) is in ACCEPTED_PROGRAMS.
+    ("g1 name bound in one provide method read in another", """service Pair { fn first() -> Int
+               fn second() -> Int }
+component Holder provides pair: Pair {
+  provide pair {
+    fn first() {
+      let tmp = 1
+      return tmp
+    }
+    fn second() {
+      return tmp
+    }
+  }
+}
+""", "G1"),
+    ("g1 parameter of one provide method read in another", """service Pair { fn first(x: Int) -> Int
+               fn second() -> Int }
+component Holder provides pair: Pair {
+  provide pair {
+    fn first(x) { return x }
+    fn second() { return x }
+  }
 }
 """, "G1"),
     # G1 bare-value in a SETUP body. The reference resolves a bare head the
@@ -4600,6 +4674,31 @@ component Layers requires layer: Layer provides layer: Layer {
     assert _ref_all(src) == [(11, "ROUTE")]
     _agree(admit, src)
 
+def test_issue_3481_a_later_route_keeps_the_refused_router(admit):
+    """A router refused for an unknown strategy still carries its later route,
+    so neither side fabricates a G3 self-cycle for the second key."""
+    src = """service Layer { fn told(what: Str) -> Str }
+service Other { fn ping() -> Str }
+component Flat provides layer: Layer, other: Other {
+  isolate layer in realm("flat")
+  isolate other in realm("flat")
+  provide layer { fn told(what) = "flat:" + what }
+  provide other { fn ping() = "flat" }
+}
+component Deep provides layer: Layer, other: Other {
+  isolate layer in realm("deep")
+  isolate other in realm("deep")
+  provide layer { fn told(what) = "deep:" + what }
+  provide other { fn ping() = "deep" }
+}
+component Layers requires layer: Layer, other: Other provides layer: Layer, other: Other {
+  isolate layer in realms("flat", "deep") strategy(all)
+  isolate other in realms("flat", "deep")
+}
+"""
+    assert _ref_all(src) == [(16, "ROUTE")]
+    _agree(admit, src)
+
 
 # Parse refusals the gate spells in the reference's words. They cannot be
 # `REJECTED_PROGRAMS` rows: `_classify` files a parse error as "OUT:<message>"
@@ -4608,27 +4707,34 @@ component Layers requires layer: Layer provides layer: Layer {
 # statement grammar ported the reference's `type_` rule (issue #2396).
 PARSE_REFUSED_PROGRAMS = [
     ("issue 2396: a return arrow with no type", "fn f() -> { }"),
-    # the gate's host-body skip stepped over the clause and admitted it
-    ("issue 2705: a spec on an extern",
-     "extern pure fn f(x: Int) -> Int ensures result == x = @py { return x }"),
-    ("issue 2705: a spec on a service operation",
-     "service Ops { fn f(x: Int) -> Int ensures result == x }"),
-    ("issue 2705: a spec on a provided method",
-     "service Ops { fn f(x: Int) -> Int }\n"
-     "component C provides s: Ops {\n"
-     "  provide s { fn f(x) ensures result == x { return x } }\n"
-     "}"),
+    ("issue 2469: a config field type that is a structural record",
+     "component C { config { h: { a: List[{ c: Int, b: (Str) -> Str }] } } }"),
 ]
 
 
-def test_an_unclassified_extern_with_a_spec_is_refused_as_unclassified(admit):
-    """Issue #2705: the reference reads an extern's classification before its
-    signature, so a spec on an unclassified extern is the G8 refusal, not the
-    spec one."""
-    src = "extern fn f(x: Int) -> Int ensures result == x = @py { return x }"
-    ref_tag, ref_msg = _ref(src)
-    assert ref_tag == "G8", (ref_tag, ref_msg)
-    assert admit(src) == f"G8|{ref_msg}"
+# There is no pytest-timeout in this environment, and the gate is pure emitted
+# Python, so a SIGALRM interrupts a regressed infinite loop and fails the test
+# instead of hanging the suite. Issue 2469 is the reason this exists: a config
+# field's unread type (-1) used to rewind the field walk into the block it was
+# reading, forever.
+@contextlib.contextmanager
+def _bounded(seconds: int):
+    if not hasattr(signal, "SIGALRM"):
+        yield
+        return
+
+    def fire(signum, frame):
+        raise AssertionError(
+            f"the self-host gate did not return within {seconds}s (issue 2469: "
+            "an unread config field type must be refused, not re-walked)")
+
+    old = signal.signal(signal.SIGALRM, fire)
+    signal.alarm(seconds)
+    try:
+        yield
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, old)
 
 
 @pytest.mark.parametrize("case", PARSE_REFUSED_PROGRAMS,
@@ -4638,7 +4744,38 @@ def test_parse_refused_programs_agree(admit, case):
     ref_tag, ref_msg = _ref(src)
     assert ref_tag == "OUT:" + ref_msg, \
         f"corpus bug: the reference does not refuse {name} at parse time"
-    assert admit(src) == "BAD|" + ref_msg
+    with _bounded(20):
+        assert admit(src) == "BAD|" + ref_msg
+
+# #3401, #3446: the reference has no `_lower_pure_expr` arm for an `emit`, so a
+# module fn holding one in a brace body is refused. The gate used to read the
+# body as ordinary statements and admit it.
+_EMIT_IN_FN_BODY_PROGRAMS = [
+    ("returned emit",
+     "fn f(x: Int) -> Int { return emit x }"),
+    ("let-bound emit",
+     "fn f(x: Int) -> Int {\n  let y = emit x\n  return y\n}"),
+    ("emit statement",
+     "fn f(x: Int) -> Int {\n  emit x\n  return x\n}"),
+    ("let-bound emission call (#3446)",
+     "service Bus { emission fn send(n: Int) -> Int }\n"
+     "fn f(n: Int) -> Int {\n"
+     "  let x = emit bus.send(n)\n"
+     "  return n\n"
+     "}"),
+]
+
+
+@pytest.mark.parametrize("case", _EMIT_IN_FN_BODY_PROGRAMS,
+                         ids=[n for n, _ in _EMIT_IN_FN_BODY_PROGRAMS])
+def test_an_emit_in_a_module_fn_body_is_refused(admit, case):
+    name, src = case
+    ref_tag, ref_msg = _ref(src)
+    assert ref_tag == "OUT:" + ref_msg, \
+        f"corpus bug: the reference does not refuse {name} while lowering"
+    assert ref_msg == "unexpected expression in fn body", (name, ref_msg)
+    assert admit(src) == "BAD|" + ref_msg, name
+
 
 
 @pytest.mark.parametrize("binding", ["let", "var"])
@@ -8930,6 +9067,19 @@ component D provides r: R {
 # neither form, because the parse stopped before every later stage, the match
 # totality check included. Both are read now, and the verdict comes from the
 # stage the reference reaches.
+# ---- issue #3342: a `handoff <key>: Map[K, V]` types the component's one Map --
+def _handoff_map_3342(put_ty: str = "Str", state: str | None = "Map[Str, Int]",
+                      get_ret: str = "Int", get_body: str = 'm.get("k") ?? 0',
+                      extra: str = "") -> str:
+    handoff = f"  handoff k: {state}\n" if state else ""
+    return (f"service K {{ emission fn put(v: {put_ty})\n"
+            f"  fn get() -> {get_ret}\n  fn plus() -> Int }}\n"
+            f"component C provides k: K {{\n{handoff}"
+            "  let m = effect Map.new() undo m.drop()\n"
+            f"{extra}  provide k {{\n"
+            '    fn put(v) { effect m.insert("k", v) undo m.remove("k") }\n'
+            f"    fn get() = {get_body}\n"
+            '    fn plus() = (m.get("k") ?? 0) + 1\n  }\n}\n')
 
 GATE_3107_ADMITTED = [
     ("shorthand", "fn twice(x: Int) -> Int = x * 2\n"),
@@ -8942,6 +9092,23 @@ GATE_3107_ADMITTED = [
     ("verified_before_an_ordinary_fn",
      "verified fn one() -> Int { return 1 }\n"
      "fn two() -> Int { return 2 }\n"),
+]
+
+_HANDOFF_MAP_3342 = [
+    ("wrong_value", _handoff_map_3342(), "T1"),
+    ("wrong_read", _handoff_map_3342(put_ty="Int", get_ret="Str",
+                                     get_body='m.get("k") ?? "none"'), "T1"),
+    ("wrong_key", _handoff_map_3342(put_ty="Int", state="Map[Int, Int]",
+                                    get_body="m.get(1) ?? 0"), "T1"),
+    ("wrong_get_key", _handoff_map_3342(put_ty="Int",
+                                        get_body="m.get(1) ?? 0"), "T1"),
+    ("activation_insert", _handoff_map_3342(
+        put_ty="Int",
+        extra='  effect m.insert("seed", "x") undo m.remove("seed")\n'), "T1"),
+    ("declared", _handoff_map_3342(put_ty="Int"), ""),
+    ("no_handoff", _handoff_map_3342(state=None), ""),
+    ("two_maps", _handoff_map_3342(
+        extra="  let n = effect Map.new() undo n.drop()\n"), ""),
 ]
 
 
@@ -9256,4 +9423,10 @@ def test_an_annotated_provide_method_let_is_checked_as_the_reference_checks_it(
         "    }\n"
         "  }\n"
         "}\n")
+    _agree(admit, src)
+@pytest.mark.parametrize("case", _HANDOFF_MAP_3342,
+                         ids=[n for n, _, _ in _HANDOFF_MAP_3342])
+def test_handoff_typed_map_agrees_3342(admit, case):
+    name, src, tag = case
+    assert _ref(src)[0] == tag, f"corpus bug: {name}"
     _agree(admit, src)

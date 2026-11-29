@@ -1305,13 +1305,23 @@ pub struct Token {
     kind: String,
     text: String,
     line: i64,
+    before: String,
+    raw: String,
+    file: String,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Tok {
+    kind: String,
+    text: String,
+    line: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Step {
     i: i64,
     line: i64,
-    tok: Token,
+    tok: Tok,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -1966,6 +1976,19 @@ fn value_int(v: Value) -> i64 {
                 _ => 0,
             },
             Err(_) => 0,
+        }
+}
+
+fn value_float(v: Value) -> f64 {
+    // a JSON number of either kind reads back through `as_f64` (an i64 or u64
+        // is converted with `as f64`, round-to-nearest); every other variant, a
+        // bool included, and a box that is not a serde_json::Value yield 0.0
+        match v.downcast::<serde_json::Value>() {
+            Ok(j) => match &*j {
+                serde_json::Value::Number(n) => n.as_f64().unwrap_or(0.0),
+                _ => 0.0,
+            },
+            Err(_) => 0.0,
         }
 }
 
@@ -2705,7 +2728,7 @@ fn builtin_return_type(node: Value, ctx_: Ctx__m1) -> String {
     if (((((((((m == "length") || (m == "charCodeAt")) || (m == "codepoint_at")) || (m == "indexOf")) || (m == "div_trunc")) || (m == "div_floor")) || (m == "div_euclid")) || (m == "mod")) || (m == "size")) {
         return String::from("Int");
     }
-    if ((((((m == "charAt") || (m == "join")) || (m == "repeat")) || (m == "str")) || (m == "to_str")) || (m == "to_char")) {
+    if (((((((m == "charAt") || (m == "join")) || (m == "repeat")) || (m == "str")) || (m == "to_str")) || (m == "to_char")) || (m == "trim")) {
         return String::from("Str");
     }
     if (((((((m == "startsWith") || (m == "endsWith")) || (m == "has")) || (m == "is_alnum")) || (m == "is_digit")) || (m == "is_alpha")) || (m == "is_space")) {
@@ -4077,6 +4100,9 @@ fn render_builtin(node: Value, ctx_: Ctx__m1) -> String {
     }
     if (method == "length") {
         return format!("{}.revl_length()", target);
+    }
+    if (method == "trim") {
+        return format!("{{ let _rc: &str = &{}; _rc.trim_matches(&[' ', '\\t', '\\n', '\\r'][..]).to_string() }}", target);
     }
     return format!("<<UNSUPPORTED-BUILTIN:{}>>", method);
 }
@@ -8350,7 +8376,7 @@ fn emit_comp_step(comp: Value, step: Value, ir: Value, ctx_: Ctx__m1, map_values
 fn emit_component(comp: Value, services: Value, ir: Value) -> Vec<String> {
     let name = value_str(value_field(comp.clone(), String::from("name")));
     let cname = mangle(name.clone());
-    let snk = snake(name.clone());
+    let snk = mangle(snake(name.clone()));
     let tables = build_type_tables(value_field(ir.clone(), String::from("types")));
     let fr = fr_map(ir.clone());
     let provs = value_field(comp.clone(), String::from("provides"));
@@ -8423,7 +8449,7 @@ fn emit_component(comp: Value, services: Value, ir: Value) -> Vec<String> {
 fn emit_component_new(comp: Value, services: Value, ir: Value) -> Vec<String> {
     let name = value_str(value_field(comp.clone(), String::from("name")));
     let cname = mangle(name.clone());
-    let snk = snake(name.clone());
+    let snk = mangle(snake(name.clone()));
     let tables = build_type_tables(value_field(ir.clone(), String::from("types")));
     let fr = fr_map(ir.clone());
     let provs = value_field(comp.clone(), String::from("provides"));
@@ -8949,7 +8975,7 @@ fn emit_bridge(ir: Value) -> Vec<String> {
     out.push(String::from("    match name {"));
     for comp in components.clone() {
         let snk = snake(value_str(value_field(comp.clone(), String::from("name"))));
-        out.push(format!("        \"{}\" => Some({}()),", snk, snk));
+        out.push(format!("        \"{}\" => Some({}()),", snk, mangle(snk.clone())));
     }
     out.push(String::from("        _ => None,"));
     out.push(String::from("    }"));
@@ -8982,7 +9008,7 @@ fn emit_bridge(ir: Value) -> Vec<String> {
         out.push(format!("            let ctx = _revl_isolate_ctx(ctx, \"{}\");", snk));
         if (fields.revl_length() > 0i64) {
             out.push(format!("            let _c = config.get(\"{}\").cloned().unwrap_or(serde_json::Value::Null);", pascal));
-            out.push(format!("            Some(ctx.plugin({}(), {}Config {{", snk, pascal));
+            out.push(format!("            Some(ctx.plugin({}(), {}Config {{", mangle(snk.clone()), pascal));
             for field in fields.clone() {
                 let fname = mangle(value_str(value_field(field.clone(), String::from("name"))));
                 let ftype = rust_type(value_field(field.clone(), String::from("type")));
@@ -9007,7 +9033,7 @@ fn emit_bridge(ir: Value) -> Vec<String> {
             }
             out.push(String::from("            }))"));
         } else {
-            out.push(format!("            Some(ctx.plugin({}(), ()))", snk));
+            out.push(format!("            Some(ctx.plugin({}(), ()))", mangle(snk.clone())));
         }
         out.push(String::from("        },"));
     }
@@ -9357,7 +9383,20 @@ fn tkc(ts: &[Token], i: i64) -> Token {
     if ((i >= 0i64) && (i < ts.revl_length())) {
         return (ts)[(i) as usize].clone();
     }
-    return Token { kind: String::from("eof"), text: String::from(""), line: 0i64 };
+    return mk_tok(String::from("eof"), String::from(""), 0i64);
+}
+
+fn span_text(ts: &[Token], start: i64, end: i64) -> String {
+    if (end <= start) {
+        return String::from("");
+    }
+    let mut out = (ts)[(start) as usize].raw.clone();
+    let mut k = (start).checked_add(1i64).expect("revl: Int overflow");
+    while (k < end) {
+        out = (out.revl_concat(&(ts)[(k) as usize].before)).revl_concat(&(ts)[(k) as usize].raw);
+        k = (k).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return out;
 }
 
 fn atk(ts: &[Token], i: i64, k: &str) -> bool {
@@ -10795,7 +10834,7 @@ fn ba_tail_start(ts: Vec<Token>, lo: i64, hi: i64) -> i64 {
 }
 
 fn ba_tok(kind: String, line: i64) -> Token {
-    return Token { kind: kind.clone(), text: kind.clone(), line: line };
+    return mk_tok(kind.clone(), kind.clone(), line);
 }
 
 fn ba_append(a: Vec<Token>, bs: &[Token]) -> Vec<Token> {
@@ -10812,7 +10851,7 @@ fn ba_one_line(xs: &[Token], line: i64) -> Vec<Token> {
     let mut out: Vec<Token> = vec![];
     let mut i = 0i64;
     while (i < xs.revl_length()) {
-        out.push(Token { kind: (xs)[(i) as usize].kind.clone(), text: (xs)[(i) as usize].text.clone(), line: line });
+        out.push(tok_reline((xs)[(i) as usize].clone(), line));
         i = (i).checked_add(1i64).expect("revl: Int overflow");
     }
     return out;
@@ -11355,6 +11394,9 @@ fn p_fn_v(ts: Vec<Token>, i: i64, pg: Prog, ver: bool) -> PStep {
         return PStep { pg: bad_prog(pg, String::from("unbalanced braces in fn body")), i: ts.revl_length() };
     }
     let body = p_stmts(ts.clone(), (rti).checked_add(1i64).expect("revl: Int overflow"), (bend).checked_sub(1i64).expect("revl: Int overflow"), vec![]);
+    if stmts_have_emit(&body, 0i64) {
+        return mk_step(bad_prog(pg, String::from("unexpected expression in fn body")), bend);
+    }
     let tot = tot_block(ts.clone(), rti, vec![]);
     return mk_step(push_fn(pg, FnD { name: nm, isEmExtern: false, isAsyncExtern: false, callees: body_callees(&body, 0i64, vec![]), asyncSlots: async_slots_of(&ps.ps), asyncParams: async_params_of(&ps.ps), params: ps.ps.clone(), body: body.clone(), cachePure: cachePure.clone(), line: tkc(&ts, i).line, caps: vec![], inv: String::from(""), isVerified: ver, totCalls: tot.calls.clone(), totOpaque: (!tot.ok) }), bend);
 }
@@ -11466,6 +11508,17 @@ fn parts_have_emit(xs: &[PartN], i: i64) -> bool {
         return false;
     }
     return (expr_has_emit((xs)[(i) as usize].e.clone()) || parts_have_emit(xs, (i).checked_add(1i64).expect("revl: Int overflow")));
+}
+
+fn stmts_have_emit(ss: &[Stmt], i: i64) -> bool {
+    if (i >= ss.revl_length()) {
+        return false;
+    }
+    let s = (ss)[(i) as usize].clone();
+    if (s.kind == "emit") {
+        return true;
+    }
+    return (expr_has_emit(s.e.clone()) || stmts_have_emit(ss, (i).checked_add(1i64).expect("revl: Int overflow")));
 }
 
 fn tot_no(acc: Vec<String>) -> TotR {
@@ -12234,9 +12287,36 @@ fn p_route_stmt(ts: Vec<Token>, i: i64, end: i64, provh: &[Bind], reqh: &[Bind],
         return p_comp_body(ts.clone(), skip_line(&ts, i), end, provh, reqh, cname, provs, setup, iso, rts, icept, hoff, action);
     }
     if ((rc.strat != "") && (!contains__m2(&known_strategies(), &rc.strat))) {
-        return mk_refuse(provs, setup, iso, rts.revl_push(Route { key: key.clone(), rlms: rc.rlms.clone(), strat: String::from("") }), tagged("ROUTE", &route_strategy_msg(&rc.strat, &key, cname)), &ts, i);
+        let rs = rts.revl_push(Route { key: key.clone(), rlms: rc.rlms.clone(), strat: String::from("") });
+        let all = route_stub_scan(&ts, rc.i, end, reqh, rs.clone());
+        return mk_refuse(provs, setup, iso, all, tagged("ROUTE", &route_strategy_msg(&rc.strat, &key, cname)), &ts, i);
     }
     return p_comp_body(ts, rc.i, end, provh, reqh, cname, provs, setup, iso, rts.revl_push(Route { key: key, rlms: rc.rlms.clone(), strat: rc.strat.clone() }), icept, hoff, action);
+}
+
+fn route_stub_scan(ts: &[Token], i: i64, end: i64, reqh: &[Bind], rts: Vec<Route>) -> Vec<Route> {
+    if (i >= end) {
+        return rts;
+    }
+    if atw(ts, i, "isolate") {
+        let kl = qkey_len(ts, (i).checked_add(1i64).expect("revl: Int overflow"));
+        if (atw(ts, ((i).checked_add(1i64).expect("revl: Int overflow")).checked_add(kl).expect("revl: Int overflow"), "in") && ati(ts, ((i).checked_add(2i64).expect("revl: Int overflow")).checked_add(kl).expect("revl: Int overflow"), "realms")) {
+            let key = qkey_text(ts, (i).checked_add(1i64).expect("revl: Int overflow"));
+            let rc = p_route_clause(ts, ((i).checked_add(2i64).expect("revl: Int overflow")).checked_add(kl).expect("revl: Int overflow"));
+            if rc.ok {
+                let nrs = if (bind_has(reqh, &key) && (!routes_has(&rts, &key, 0i64))) { rts.revl_push(Route { key: key.clone(), rlms: rc.rlms.clone(), strat: String::from("") }) } else { rts.clone() };
+                return route_stub_scan(ts, rc.i, end, reqh, nrs);
+            }
+        }
+        return route_stub_scan(ts, skip_line(ts, i), end, reqh, rts);
+    }
+    if atk(ts, i, "{") {
+        let e = close_brace(ts, i);
+        if (e != (0i64).checked_sub(1i64).expect("revl: Int overflow")) {
+            return route_stub_scan(ts, (e).checked_add(1i64).expect("revl: Int overflow"), end, reqh, rts);
+        }
+    }
+    return route_stub_scan(ts, (i).checked_add(1i64).expect("revl: Int overflow"), end, reqh, rts);
 }
 
 fn realm_of(iso: &[ProvKey], key: &str, i: i64) -> String {
@@ -12468,7 +12548,7 @@ fn emit_caps_reach(fs: &[FnD], include_values: bool) -> std::collections::HashMa
         i = 0i64;
         while (i < fs.revl_length()) {
             let f = (fs)[(i) as usize].clone();
-            let refs = if include_values { col_values_body(&f.body, 0i64, &names, f.callees.clone()) } else { f.callees };
+            let refs = if include_values { col_values_body(&f.body, 0i64, &names, f.callees.clone()) } else { f.callees.clone() };
             let reached = reached_caps(&refs, caps.clone(), 0i64, vec![]);
             let cur = caps_of(caps.clone(), f.name.clone());
             if ((reached.revl_length() > 0i64) && (!subset_of(&reached, &cur))) {
@@ -12817,7 +12897,7 @@ fn appr_local_caps(recv: Expr, op: &str, cx: Ctx__m2) -> Vec<String> {
     if ((decl.name == "") || (!decl.isEm)) {
         return vec![];
     }
-    return if (decl.caps.revl_length() > 0i64) { decl.caps } else { vec![String::from("*")] };
+    return if (decl.caps.revl_length() > 0i64) { decl.caps.clone() } else { vec![String::from("*")] };
 }
 
 fn appr_handle_caps(h: String, key: &str, op: &str, cx: Ctx__m2) -> Vec<String> {
@@ -12825,7 +12905,7 @@ fn appr_handle_caps(h: String, key: &str, op: &str, cx: Ctx__m2) -> Vec<String> 
     if (decl.name == "") {
         return vec![];
     }
-    return if (decl.caps.revl_length() > 0i64) { decl.caps } else { vec![String::from("*")] };
+    return if (decl.caps.revl_length() > 0i64) { decl.caps.clone() } else { vec![String::from("*")] };
 }
 
 fn appr_alias_caps(v: String, op: &str, cx: Ctx__m2) -> Vec<String> {
@@ -12851,7 +12931,7 @@ fn appr_req_caps(key: String, op: &str, cx: Ctx__m2) -> Vec<String> {
     if (decl.name == "") {
         return vec![String::from("*")];
     }
-    return if (decl.caps.revl_length() > 0i64) { decl.caps } else { vec![String::from("*")] };
+    return if (decl.caps.revl_length() > 0i64) { decl.caps.clone() } else { vec![String::from("*")] };
 }
 
 fn appr_name_caps(n: String, cx: Ctx__m2) -> Vec<String> {
@@ -12988,7 +13068,7 @@ fn alias_is_em(v: String, op: &str, cx: Ctx__m2) -> bool {
 }
 
 fn ctx_emit_pos(cx: Ctx__m2, pos: String) -> Ctx__m2 {
-    return Ctx__m2 { svcs: cx.svcs.clone(), ambOps: cx.ambOps.clone(), reqMap: cx.reqMap.clone(), caps: cx.caps.clone(), colored: cx.colored.clone(), emittingNames: cx.emittingNames.clone(), asyncExterns: cx.asyncExterns.clone(), scopeNames: cx.scopeNames.clone(), fnNames: cx.fnNames.clone(), compName: cx.compName.clone(), fnAsyncSlots: cx.fnAsyncSlots.clone(), underArrow: cx.underArrow, handles: cx.handles.clone(), provKeySvc: cx.provKeySvc.clone(), provAlias: cx.provAlias.clone(), svcTys: cx.svcTys.clone(), localArrows: cx.localArrows.clone(), acqWhere: if ((pos == "args") && (cx.emitPos == "head")) { String::from("this position") } else { cx.acqWhere }, emitPos: pos.clone(), appr: cx.appr.clone(), acqRoot: cx.acqRoot };
+    return Ctx__m2 { svcs: cx.svcs.clone(), ambOps: cx.ambOps.clone(), reqMap: cx.reqMap.clone(), caps: cx.caps.clone(), colored: cx.colored.clone(), emittingNames: cx.emittingNames.clone(), asyncExterns: cx.asyncExterns.clone(), scopeNames: cx.scopeNames.clone(), fnNames: cx.fnNames.clone(), compName: cx.compName.clone(), fnAsyncSlots: cx.fnAsyncSlots.clone(), underArrow: cx.underArrow, handles: cx.handles.clone(), provKeySvc: cx.provKeySvc.clone(), provAlias: cx.provAlias.clone(), svcTys: cx.svcTys.clone(), localArrows: cx.localArrows.clone(), acqWhere: if ((pos == "args") && (cx.emitPos == "head")) { String::from("this position") } else { cx.acqWhere.clone() }, emitPos: pos.clone(), appr: cx.appr.clone(), acqRoot: cx.acqRoot };
 }
 
 fn args_marked(marked: bool, cx: Ctx__m2) -> bool {
@@ -13169,7 +13249,7 @@ fn host_write_verb(e: Expr, names: &[String]) -> String {
     return match e {
     Expr::Call(c) => { let c = *c; match c.target {
     Expr::Field(fl) => { let fl = *fl; match fl.target.clone() {
-    Expr::Var(v) => if (contains__m2(names, &v) && (((fl.name == "insert") || (fl.name == "insert_if_absent")) || (fl.name == "remove"))) { fl.name } else { String::from("") },
+    Expr::Var(v) => if (contains__m2(names, &v) && (((fl.name == "insert") || (fl.name == "insert_if_absent")) || (fl.name == "remove"))) { fl.name.clone() } else { String::from("") },
     _ => String::from(""),
 } },
     _ => String::from(""),
@@ -13193,7 +13273,7 @@ fn second_arg(e: Expr) -> Expr {
 fn method_target(e: Expr, name: &str) -> Expr {
     return match e {
     Expr::Call(c) => { let c = *c; match c.target {
-    Expr::Field(f) => { let f = *f; if (f.name == name) { f.target } else { Expr::NullLit } },
+    Expr::Field(f) => { let f = *f; if (f.name == name) { f.target.clone() } else { Expr::NullLit } },
     _ => Expr::NullLit,
 } },
     _ => Expr::NullLit,
@@ -14583,6 +14663,10 @@ fn bare_declared(cx: Ctx__m2, name: &str) -> bool {
     return (contains__m2(&cx.scopeNames, name) || contains__m2(&cx.fnNames, name));
 }
 
+fn ctx_scope(cx: Ctx__m2, names: Vec<String>) -> Ctx__m2 {
+    return Ctx__m2 { svcs: cx.svcs.clone(), ambOps: cx.ambOps.clone(), reqMap: cx.reqMap.clone(), caps: cx.caps.clone(), colored: cx.colored.clone(), emittingNames: cx.emittingNames.clone(), asyncExterns: cx.asyncExterns.clone(), scopeNames: names, fnNames: cx.fnNames.clone(), compName: cx.compName.clone(), fnAsyncSlots: cx.fnAsyncSlots.clone(), underArrow: cx.underArrow, handles: cx.handles.clone(), provKeySvc: cx.provKeySvc.clone(), provAlias: cx.provAlias.clone(), svcTys: cx.svcTys.clone(), localArrows: cx.localArrows.clone(), acqWhere: cx.acqWhere.clone(), emitPos: cx.emitPos.clone(), acqRoot: cx.acqRoot, appr: cx.appr.clone() };
+}
+
 fn ctx_bind(cx: Ctx__m2, names: &[String]) -> Ctx__m2 {
     return Ctx__m2 { svcs: cx.svcs.clone(), ambOps: cx.ambOps.clone(), reqMap: cx.reqMap.clone(), caps: cx.caps.clone(), colored: cx.colored.clone(), emittingNames: cx.emittingNames.clone(), asyncExterns: cx.asyncExterns.clone(), scopeNames: union_into(cx.scopeNames.clone(), names), fnNames: cx.fnNames.clone(), compName: cx.compName.clone(), fnAsyncSlots: cx.fnAsyncSlots.clone(), underArrow: cx.underArrow, handles: cx.handles.clone(), provKeySvc: cx.provKeySvc.clone(), provAlias: cx.provAlias.clone(), svcTys: svc_shadow(cx.svcTys.clone(), names), localArrows: cx.localArrows.clone(), acqWhere: cx.acqWhere.clone(), emitPos: cx.emitPos.clone(), appr: cx.appr.clone(), acqRoot: cx.acqRoot };
 }
@@ -14604,7 +14688,7 @@ fn ctx_arrows(cx: Ctx__m2, m: std::collections::HashMap<String, ArrowN>) -> Ctx_
 }
 
 fn ctx_under_arrow(cx: Ctx__m2) -> Ctx__m2 {
-    return Ctx__m2 { svcs: cx.svcs.clone(), ambOps: cx.ambOps.clone(), reqMap: cx.reqMap.clone(), caps: cx.caps.clone(), colored: cx.colored.clone(), emittingNames: cx.emittingNames.clone(), asyncExterns: cx.asyncExterns.clone(), scopeNames: cx.scopeNames.clone(), fnNames: cx.fnNames.clone(), compName: cx.compName.clone(), fnAsyncSlots: cx.fnAsyncSlots.clone(), underArrow: true, handles: cx.handles.clone(), provKeySvc: cx.provKeySvc.clone(), provAlias: cx.provAlias.clone(), svcTys: cx.svcTys.clone(), localArrows: cx.localArrows.clone(), acqWhere: cx.acqWhere.clone(), emitPos: if (cx.emitPos == "args") { String::from("") } else { cx.emitPos }, appr: cx.appr.clone(), acqRoot: cx.acqRoot };
+    return Ctx__m2 { svcs: cx.svcs.clone(), ambOps: cx.ambOps.clone(), reqMap: cx.reqMap.clone(), caps: cx.caps.clone(), colored: cx.colored.clone(), emittingNames: cx.emittingNames.clone(), asyncExterns: cx.asyncExterns.clone(), scopeNames: cx.scopeNames.clone(), fnNames: cx.fnNames.clone(), compName: cx.compName.clone(), fnAsyncSlots: cx.fnAsyncSlots.clone(), underArrow: true, handles: cx.handles.clone(), provKeySvc: cx.provKeySvc.clone(), provAlias: cx.provAlias.clone(), svcTys: cx.svcTys.clone(), localArrows: cx.localArrows.clone(), acqWhere: cx.acqWhere.clone(), emitPos: if (cx.emitPos == "args") { String::from("") } else { cx.emitPos.clone() }, appr: cx.appr.clone(), acqRoot: cx.acqRoot };
 }
 
 fn field_check(target: Expr, marked: bool, cx: Ctx__m2, a: Ac) -> Ac {
@@ -15108,7 +15192,7 @@ fn dfr_callee_name(e: Expr) -> String {
 
 fn dfr_expr(e: Expr, dn: &[String], emissionValues: std::collections::HashMap<String, String>, where_: &str, inArrow: bool, calls: bool, bound: Vec<String>) -> String {
     return match e {
-    Expr::Var(n) => if contains__m2(dn, &n) { dfr_value_msg(&n, where_) } else { if ((mget_str(emissionValues.clone(), n.clone()) != "") && (!contains__m2(&bound, &n))) { emission_value_msg(&n, &mget_str(emissionValues.clone(), n.clone())) } else { String::from("") } },
+    Expr::Var(n) => if (contains__m2(dn, &n) && (!contains__m2(&bound, &n))) { dfr_value_msg(&n, where_) } else { if ((mget_str(emissionValues.clone(), n.clone()) != "") && (!contains__m2(&bound, &n))) { emission_value_msg(&n, &mget_str(emissionValues.clone(), n.clone())) } else { String::from("") } },
     Expr::Call(c) => { let c = *c; dfr_call(c.target.clone(), &c.args, dn, emissionValues.clone(), where_, inArrow, calls, bound.clone()) },
     Expr::OptCall(c) => { let c = *c; dfr_call(c.target.clone(), &c.args, dn, emissionValues.clone(), where_, inArrow, calls, bound.clone()) },
     Expr::Field(f) => { let f = *f; dfr_expr(f.target.clone(), dn, emissionValues.clone(), where_, inArrow, calls, bound.clone()) },
@@ -15269,7 +15353,7 @@ fn deferred_reach_refusal(ts: Vec<Token>, pg: Prog) -> Verd {
     while (i < pg.fns.revl_length()) {
         let f = (pg.fns)[(i) as usize].clone();
         if ((!f.isEmExtern) && (!f.isAsyncExtern)) {
-            let v = dfr_stmts(&f.body, 0i64, &dn, std::collections::HashMap::new(), &((String::from("the body of fn `").revl_concat(&f.name)).revl_concat("`")), true);
+            let v = dfr_scoped(&f.body, 0i64, &dn, std::collections::HashMap::new(), &((String::from("the body of fn `").revl_concat(&f.name)).revl_concat("`")), true, param_names(&f.params), &(vec![]));
             if (v.v != "") {
                 return v;
             }
@@ -16036,6 +16120,84 @@ fn hv_fam(env: &[Bind], v: &str) -> String {
     return tenv_get(env, &(String::from("host ").revl_concat(&v)));
 }
 
+fn hm_is_new(s: Stmt) -> bool {
+    if (hv_family(s.clone()) != "Map") {
+        return false;
+    }
+    return match s.e.clone() {
+    Expr::Call(c) => { let c = *c; match c.target {
+    Expr::Field(fl) => { let fl = *fl; (fl.name == "new") },
+    _ => false,
+} },
+    _ => false,
+};
+}
+
+fn hm_rows(env: Vec<Bind>, comp: CompD) -> Vec<Bind> {
+    let t = comp.hoff.ty;
+    if ((comp.hoff.name == "") || (t.revl_index_of("Map[") != 0i64)) {
+        return env;
+    }
+    let targs = tk_args(&t);
+    if (targs.revl_length() != 2i64) {
+        return env;
+    }
+    let mut bind = String::from("");
+    let mut n = 0i64;
+    let mut i = 0i64;
+    while (i < comp.setup.revl_length()) {
+        if hm_is_new((comp.setup)[(i) as usize].clone()) {
+            bind = (comp.setup)[(i) as usize].bind.clone();
+            n = (n).checked_add(1i64).expect("revl: Int overflow");
+        }
+        i = (i).checked_add(1i64).expect("revl: Int overflow");
+    }
+    if (n != 1i64) {
+        return env;
+    }
+    let decl = ((String::from("handoff ").revl_concat(&comp.hoff.name)).revl_concat(": ")).revl_concat(&tk_render(t.clone()));
+    return tenv_put(&tenv_put(&tenv_put(&env, String::from("hmapk ").revl_concat(&bind), (targs)[(0i64) as usize].clone()), String::from("hmapv ").revl_concat(&bind), (targs)[(1i64) as usize].clone()), String::from("hmapd ").revl_concat(&bind), decl);
+}
+
+fn hm_roles(verb: &str) -> Vec<String> {
+    if ((verb == "insert") || (verb == "insert_if_absent")) {
+        return vec![String::from("key"), String::from("value")];
+    }
+    if ((verb == "get") || (verb == "remove")) {
+        return vec![String::from("key")];
+    }
+    return vec![];
+}
+
+fn hm_check(v: &str, verb: &str, args: &[Expr], env: Vec<Bind>) -> String {
+    let decl = tenv_get(&env, &(String::from("hmapd ").revl_concat(&v)));
+    if (decl == "") {
+        return String::from("");
+    }
+    let roles = hm_roles(verb);
+    let mut i = 0i64;
+    while ((i < roles.revl_length()) && (i < args.revl_length())) {
+        let r = tk_infer((args)[(i) as usize].clone(), env.clone());
+        let actual = if (r.v == "") { r.ty } else { String::from("") };
+        let expected = tenv_get(&env, &((if ((roles)[(i) as usize] == "key") { String::from("hmapk ") } else { String::from("hmapv ") }).revl_concat(&v)));
+        if ((actual != "") && (!tk_compatible(expected.clone(), actual.clone()))) {
+            return tk_mismatch(&((((((String::from("`").revl_concat(&verb)).revl_concat("` ")).revl_concat(&(roles)[(i) as usize])).revl_concat(" of the Map typed by `")).revl_concat(&decl)).revl_concat("`")), expected, actual.clone()).v;
+        }
+        i = (i).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return String::from("");
+}
+
+fn hm_get_ty(c: CallN, env: &[Bind]) -> String {
+    return match c.target {
+    Expr::Field(f) => { let f = *f; match f.target.clone() {
+    Expr::Var(v) => if (((f.name == "get") && (hv_fam(env, &v) == "Map")) && (tenv_get(env, &(String::from("hmapv ").revl_concat(&v))) != "")) { (String::from("Opt[").revl_concat(&tenv_get(env, &(String::from("hmapv ").revl_concat(&v))))).revl_concat("]") } else { String::from("") },
+    _ => String::from(""),
+} },
+    _ => String::from(""),
+};
+}
+
 fn ct_sub_head(e: Expr, cx: Ctx__m2, env: Vec<Bind>) -> String {
     return match e.clone() {
     Expr::Call(c) => { let c = *c; match c.target.clone() {
@@ -16061,7 +16223,18 @@ fn hv_node(c: CallN, env: Vec<Bind>) -> String {
     Expr::Field(f) => { let f = *f; f.name },
     _ => String::from(""),
 };
-    return hv_check(&fam, &verb, &hv_arg_tys(&fam, &c.args, 0i64, env, vec![]));
+    let hv = hv_check(&fam, &verb, &hv_arg_tys(&fam, &c.args, 0i64, env.clone(), vec![]));
+    if ((hv != "") || (fam != "Map")) {
+        return hv;
+    }
+    let root_ = match c.target.clone() {
+    Expr::Field(f) => { let f = *f; match f.target.clone() {
+    Expr::Var(v) => v,
+    _ => String::from(""),
+} },
+    _ => String::from(""),
+};
+    return hm_check(&root_, &verb, &c.args, env);
 }
 
 fn hv_arg_tys(fam: &str, args: &[Expr], i: i64, env: Vec<Bind>, acc: Vec<String>) -> Vec<String> {
@@ -16069,7 +16242,7 @@ fn hv_arg_tys(fam: &str, args: &[Expr], i: i64, env: Vec<Bind>, acc: Vec<String>
         return acc;
     }
     let r = if (fam == "Map") { tk_ok(String::from("")) } else { tk_infer((args)[(i) as usize].clone(), env.clone()) };
-    return hv_arg_tys(fam, args, (i).checked_add(1i64).expect("revl: Int overflow"), env, acc.revl_push(if (r.v == "") { r.ty } else { String::from("") }));
+    return hv_arg_tys(fam, args, (i).checked_add(1i64).expect("revl: Int overflow"), env, acc.revl_push(if (r.v == "") { r.ty.clone() } else { String::from("") }));
 }
 
 fn hv_check(fam: &str, verb: &str, argTys: &[String]) -> String {
@@ -17434,12 +17607,13 @@ fn check_component(comp: CompD, cx: Ctx__m2, gtys: &[Bind], fns: &[FnD], ts: &[T
     let setupAlias = alias_in(&comp.setup, 0i64, cx.handles.clone(), std::collections::HashMap::new());
     let setupArrows = arrows_in(&comp.setup, 0i64, std::collections::HashMap::new());
     let setupSvcTys = svc_tys_in(&comp.setup, 0i64, svc_seed(cx.clone()), cx.clone());
-    let scx = ctx_svc(ctx_arrows(ctx_alias(cx.clone(), setupAlias.clone()), setupArrows.clone()), setupSvcTys.clone());
+    let compLocals = stmt_binds(&comp.setup, 0i64, vec![]);
+    let scx = ctx_scope(ctx_svc(ctx_arrows(ctx_alias(cx.clone(), setupAlias.clone()), setupArrows.clone()), setupSvcTys.clone()), compLocals.clone());
     let sa = walk_stmts(&comp.setup, 0i64, scx.clone(), empty_ac());
     if (sa.msg != "") {
         return mk_verd(tagged(&sa.tag, &sa.msg), body_line(&comp.setup, scx, comp.line));
     }
-    let setupTv = mth_type_verdict(&comp.setup, 0i64, ir_stratum_env(gtys), scx.clone(), String::from(""), "", comp.line);
+    let setupTv = mth_type_verdict(&comp.setup, 0i64, hm_rows(ir_stratum_env(gtys), comp.clone()), scx.clone(), String::from(""), "", comp.line);
     if (setupTv.v != "") {
         let eA1 = stmt_a1_verdict(comp.clone(), &comp.setup, 0i64, scx.clone());
         let eLn = stmt_a1_line(comp.clone(), &comp.setup, 0i64, scx.clone());
@@ -17448,7 +17622,7 @@ fn check_component(comp: CompD, cx: Ctx__m2, gtys: &[Bind], fns: &[FnD], ts: &[T
         }
         return setupTv;
     }
-    let setupTys = mth_body_tys(&comp.setup, 0i64, ir_stratum_env(gtys), scx.clone());
+    let setupTys = mth_body_tys(&comp.setup, 0i64, hm_rows(ir_stratum_env(gtys), comp.clone()), scx.clone());
     let setupSda = self_async_body(&comp.setup, 0i64);
     if (setupSda != "") {
         return mk_verd(tagged("A1", &setupSda), comp.line);
@@ -17459,7 +17633,6 @@ fn check_component(comp: CompD, cx: Ctx__m2, gtys: &[Bind], fns: &[FnD], ts: &[T
         return mk_verd(tagged("A1", &sA1), if (sl == 0i64) { comp.line } else { sl });
     }
     let pcx = cx.clone();
-    let compLocals = stmt_binds(&comp.setup, 0i64, vec![]);
     let g6Rows = g6_bind_rows(comp.clone());
     let mut pi = 0i64;
     while (pi < comp.provs.revl_length()) {
@@ -17476,7 +17649,7 @@ fn check_component(comp: CompD, cx: Ctx__m2, gtys: &[Bind], fns: &[FnD], ts: &[T
             if (sigv.v != "") {
                 return sigv;
             }
-            let mcx = ctx_svc(ctx_arrows(ctx_alias(pcx.clone(), alias_in(&pm.body, 0i64, pcx.handles.clone(), setupAlias.clone())), arrows_in(&pm.body, 0i64, setupArrows.clone())), svc_tys_in(&pm.body, 0i64, svc_param_tys(setupSvcTys.clone(), pm.clone(), decl.clone(), pcx.clone()), pcx.clone()));
+            let mcx = ctx_scope(ctx_svc(ctx_arrows(ctx_alias(pcx.clone(), alias_in(&pm.body, 0i64, pcx.handles.clone(), setupAlias.clone())), arrows_in(&pm.body, 0i64, setupArrows.clone())), svc_tys_in(&pm.body, 0i64, svc_param_tys(setupSvcTys.clone(), pm.clone(), decl.clone(), pcx.clone()), pcx.clone())), union_into(union_into(compLocals.clone(), &pm.params), &stmt_binds(&pm.body, 0i64, vec![])));
             let rb = mth_rebind(pm.clone(), &union_into(pm.params.clone(), &compLocals), 0i64);
             let a = walk_method_stmts(&pm.body, 0i64, mcx.clone(), empty_ac());
             if (a.msg != "") {
@@ -19128,7 +19301,7 @@ fn ends_expr(t: Token) -> bool {
 
 fn tkl(ts: &[Token], i: i64) -> Token {
     if (i < 0i64) {
-        return Token { kind: String::from("eof"), text: String::from(""), line: 0i64 };
+        return mk_tok(String::from("eof"), String::from(""), 0i64);
     }
     return tkc(ts, i);
 }
@@ -20067,6 +20240,10 @@ fn cfg_tparams(ts: &[Token], i: i64) -> Vec<String> {
     return out;
 }
 
+fn cfg_field_next(start: i64, cursor: i64) -> i64 {
+    return if (cursor > start) { cursor } else { (start).checked_add(1i64).expect("revl: Int overflow") };
+}
+
 fn cfg_rec_fields(ts: Vec<Token>, lo: i64, hi: i64) -> Vec<CfgField> {
     let mut k = lo;
     let mut out: Vec<CfgField> = vec![];
@@ -20075,7 +20252,7 @@ fn cfg_rec_fields(ts: Vec<Token>, lo: i64, hi: i64) -> Vec<CfgField> {
             let nm = tkc(&ts, k).text;
             let tr = type_at(ts.clone(), (k).checked_add(2i64).expect("revl: Int overflow"));
             out.push(CfgField { name: nm.clone(), ty: taint_strip(tr.ty.clone()), line: tkc(&ts, k).line });
-            k = tr.i;
+            k = cfg_field_next(k, tr.i);
             if atk(&ts, k, ",") {
                 k = (k).checked_add(1i64).expect("revl: Int overflow");
             }
@@ -20097,7 +20274,7 @@ fn cfg_var_cases(ts: Vec<Token>, lo: i64, hi: i64) -> Vec<CfgCaseD> {
             if atk(&ts, (k).checked_add(1i64).expect("revl: Int overflow"), "(") {
                 let tr = type_at(ts.clone(), (k).checked_add(2i64).expect("revl: Int overflow"));
                 payload = taint_strip(tr.ty.clone());
-                nk = tr.i;
+                nk = cfg_field_next(k, tr.i);
                 if atk(&ts, nk, ")") {
                     nk = (nk).checked_add(1i64).expect("revl: Int overflow");
                 }
@@ -20418,12 +20595,37 @@ fn cfg_fields_in(ts: Vec<Token>, lo: i64, hi: i64) -> Vec<CfgFld> {
             let tr = type_at(ts.clone(), (k).checked_add(2i64).expect("revl: Int overflow"));
             let dfl = ir_config_default(ts.clone(), tr.i);
             out.push(CfgFld { fname: nm.clone(), fty: taint_strip(tr.ty.clone()), line: tkc(&ts, k.clone()).line });
-            k = dfl.i;
+            k = cfg_field_next(k.clone(), dfl.i);
         } else {
             k = (k).checked_add(1i64).expect("revl: Int overflow");
         }
     }
     return out;
+}
+
+fn cfg_config_type_verd(ts: Vec<Token>, lo: i64, hi: i64) -> Verd {
+    let mut j = lo;
+    while ((j < hi) && (!(atw(&ts, j, "config") && atk(&ts, (j).checked_add(1i64).expect("revl: Int overflow"), "{")))) {
+        j = (j).checked_add(1i64).expect("revl: Int overflow");
+    }
+    if (j >= hi) {
+        return no_verd();
+    }
+    let ce = close_brace(&ts, (j).checked_add(1i64).expect("revl: Int overflow"));
+    let cend = if (ce == (0i64).checked_sub(1i64).expect("revl: Int overflow")) { hi } else { (ce).checked_sub(1i64).expect("revl: Int overflow") };
+    let mut k = (j).checked_add(2i64).expect("revl: Int overflow");
+    while (k < cend) {
+        if (atk(&ts, k.clone(), "ident") && atk(&ts, (k).checked_add(1i64).expect("revl: Int overflow"), ":")) {
+            let t = sg_type(ts.clone(), (k).checked_add(2i64).expect("revl: Int overflow"));
+            if (t.i == (0i64).checked_sub(1i64).expect("revl: Int overflow")) {
+                return mk_verd(tagged("BAD", &t.why), t.line);
+            }
+            k = if (t.i > k) { t.i } else { (k).checked_add(1i64).expect("revl: Int overflow") };
+        } else {
+            k = (k).checked_add(1i64).expect("revl: Int overflow");
+        }
+    }
+    return no_verd();
 }
 
 fn cfg_comp_owner(ts: Vec<Token>, i: i64) -> CfgOwner {
@@ -20603,7 +20805,7 @@ fn cfg_owner_verdict(os: &[CfgOwner], al: std::collections::HashMap<String, Stri
             if (wf.v != "") {
                 return wf;
             }
-            let t = if o.erase { alias_subst(f.fty.clone(), al.clone()) } else { f.fty };
+            let t = if o.erase { alias_subst(f.fty.clone(), al.clone()) } else { f.fty.clone() };
             let r = cfg_walk(&f.fname, &o.owner, &t, &t, svcs, decls, &(vec![]), &(vec![]));
             if (r != "") {
                 return mk_verd(r, f.line);
@@ -22482,6 +22684,10 @@ fn tk_call(c: CallN, env: Vec<Bind>) -> TInf {
     if (rq != "") {
         return tk_ok(rq);
     }
+    let hg = hm_get_ty(c.clone(), &env);
+    if (hg != "") {
+        return tk_ok(hg);
+    }
     if (ir_stratum(&env) && ct_host_object_call(c.target.clone(), env.clone())) {
         return tk_ok(String::from(""));
     }
@@ -23209,7 +23415,7 @@ fn tk_bsig_family(m: &str, th: String) -> String {
     if ((m == "push") || (m == "join")) {
         return String::from("List");
     }
-    if (((((((((((m == "charAt") || (m == "charCodeAt")) || (m == "codepoint_at")) || (m == "split")) || (m == "repeat")) || (m == "startsWith")) || (m == "endsWith")) || (m == "is_alnum")) || (m == "is_digit")) || (m == "is_alpha")) || (m == "is_space")) {
+    if ((((((((((((m == "charAt") || (m == "charCodeAt")) || (m == "codepoint_at")) || (m == "split")) || (m == "repeat")) || (m == "startsWith")) || (m == "endsWith")) || (m == "is_alnum")) || (m == "is_digit")) || (m == "is_alpha")) || (m == "is_space")) || (m == "trim")) {
         return String::from("Str");
     }
     if (((((((((((((m == "div_trunc") || (m == "div_floor")) || (m == "div_euclid")) || (m == "mod")) || (m == "to_int32")) || (m == "to_char")) || (m == "checked_add")) || (m == "checked_sub")) || (m == "checked_mul")) || (m == "checked_div_trunc")) || (m == "checked_div_floor")) || (m == "checked_div_euclid")) || (m == "checked_mod")) {
@@ -23522,7 +23728,7 @@ fn tk_arrow(a: ArrowN, env: Vec<Bind>) -> TInf {
     if (b.v != "") {
         return b;
     }
-    return tk_ok(tk_arrow_ty(&a.params, 0i64, &(vec![]), if (a.ret != "") { ret.clone() } else { if indep { b.ty } else { String::from("") } }, &env));
+    return tk_ok(tk_arrow_ty(&a.params, 0i64, &(vec![]), if (a.ret != "") { ret.clone() } else { if indep { b.ty.clone() } else { String::from("") } }, &env));
 }
 
 fn tk_arrow_env(ps: &[ParamN], i: i64, env: Vec<Bind>) -> Vec<Bind> {
@@ -23560,7 +23766,7 @@ fn tk_mark_ann(ty: String, env: &[Bind]) -> String {
     }
     let p = ty_parse(ty.clone());
     if (p.args.revl_length() == 0i64) {
-        return if (tenv_get(env, &tk_tparam_key(&p.head)) != "") { String::from("?").revl_concat(&p.head) } else { p.head };
+        return if (tenv_get(env, &tk_tparam_key(&p.head)) != "") { String::from("?").revl_concat(&p.head) } else { p.head.clone() };
     }
     let mut out: Vec<String> = vec![];
     let mut k = 0i64;
@@ -23788,6 +23994,7 @@ fn tk_no_call() -> CallN {
 
 fn tk_stdlib_surface() -> String {
     return (((((String::from("charAt, charCodeAt, checked_add, checked_div_euclid, ").revl_concat("checked_div_floor, checked_div_trunc, checked_mod, checked_mul, ")).revl_concat("checked_sub, codepoint_at, concat, div_euclid, div_floor, ")).revl_concat("div_trunc, endsWith, field, has, indexOf, is_alnum, is_alpha, ")).revl_concat("is_digit, is_space, join, keys, length, list, lookup, mod, push, ")).revl_concat("remove, repeat, set, size, slice, split, startsWith, str, ")).revl_concat("to_char, to_int, to_int32, to_str");
+    return ((((String::from("charAt, charCodeAt, checked_div_euclid, checked_div_floor, ").revl_concat("checked_div_trunc, checked_mod, codepoint_at, concat, div_euclid, ")).revl_concat("div_floor, div_trunc, endsWith, field, has, indexOf, is_alnum, ")).revl_concat("is_alpha, is_digit, is_space, join, keys, length, list, lookup, ")).revl_concat("mod, push, remove, repeat, set, size, slice, split, startsWith, ")).revl_concat("str, to_char, to_int, to_int32, to_str, trim");
 }
 
 fn tk_divides_by(m: &str) -> bool {
@@ -24634,7 +24841,7 @@ fn fb_walk(steps: &[FbStep], i: i64, scope: Vec<Bind>, tys: Vec<Bind>, ret: Stri
             return fb_type_refuse(r.v.clone(), s.line, scope, tys);
         }
         let tys0 = if (s.declTy == "") { tys.clone() } else { tenv_put(&tys, ba_dty(&s.name), s.declTy.clone()) };
-        let bound = if (s.declTy == "") { r.ty } else { s.declTy };
+        let bound = if (s.declTy == "") { r.ty.clone() } else { s.declTy.clone() };
         let tys2 = if (bound == "") { tys0.clone() } else { tenv_put(&tys0, s.name.clone(), bound.clone()) };
         let tys3 = if ((bound == "") && tk_def_unknown(s.value.clone(), &tys)) { tenv_put(&tys2, String::from("unk ").revl_concat(&s.name), String::from("1")) } else { tys2.clone() };
         let tysL = tenv_put(&tys3, nr_bnd(&s.name), String::from("1"));
@@ -24652,7 +24859,7 @@ fn fb_walk(steps: &[FbStep], i: i64, scope: Vec<Bind>, tys: Vec<Bind>, ret: Stri
         if (held == "let") {
             return fb_refuse("G6", &fb_reassign_msg(&s.name), s.line, scope, tys);
         }
-        let val = if (s.op == "=") { s.value } else { Expr::Bin(Box::new(BinN { op: s.op.clone(), l: Expr::Var(s.name.clone()), r: s.value.clone(), paren: false })) };
+        let val = if (s.op == "=") { s.value.clone() } else { Expr::Bin(Box::new(BinN { op: s.op.clone(), l: Expr::Var(s.name.clone()), r: s.value.clone(), paren: false })) };
         let r = tk_infer(val.clone(), tys.clone());
         if (r.v != "") {
             return fb_type_refuse(r.v.clone(), s.line, scope, tys);
@@ -24824,7 +25031,7 @@ fn fb_try_let(steps: &[FbStep], i: i64, s: FbStep, scope: Vec<Bind>, tys: Vec<Bi
     if (lo != "") {
         return fb_type_refuse(lo, s.line, scope, tys);
     }
-    let bound = if (s.declTy == "") { tv.ty } else { s.declTy };
+    let bound = if (s.declTy == "") { tv.ty.clone() } else { s.declTy.clone() };
     let tys2 = if (bound == "") { tys.clone() } else { tenv_put(&tys, s.name.clone(), bound.clone()) };
     let birth = if s.mutable { String::from("var") } else { String::from("let") };
     return fb_walk(steps, (i).checked_add(1i64).expect("revl: Int overflow"), tenv_put(&scope, s.name.clone(), birth), tenv_put(&tys2, nr_bnd(&s.name), String::from("1")), ret);
@@ -26210,7 +26417,7 @@ fn model_candidates_refusal(b: MBlock, a: MArm, cname: &str, rs: &[MRole], cs: &
     while (n < resolved.revl_length()) {
         let r = (rs)[((resolved)[(n) as usize].clone()) as usize].clone();
         if (!r.rprof) {
-            bare = if (bare == "") { r.rname } else { (bare.revl_concat(", ")).revl_concat(&r.rname) };
+            bare = if (bare == "") { r.rname.clone() } else { (bare.revl_concat(", ")).revl_concat(&r.rname) };
         }
         n = (n).checked_add(1i64).expect("revl: Int overflow");
     }
@@ -28438,7 +28645,7 @@ fn sg_fstmt(ts: Vec<Token>, i: i64, loops: i64, in_arm: bool) -> SgR {
 
 fn sg_type_text(ts: Vec<Token>, i: i64, e: i64) -> String {
     let r = type_at(ts.clone(), i);
-    return if (r.ok && (r.i == e)) { r.ty } else { String::from("") };
+    return if (r.ok && (r.i == e)) { r.ty.clone() } else { String::from("") };
 }
 
 fn sg_type(ts: Vec<Token>, i: i64) -> SgR {
@@ -29127,7 +29334,7 @@ fn sg_stmt(ts: Vec<Token>, i: i64, in_method: bool, in_async: bool, loops: i64) 
     let route = (at_word(&ts, i, "route") && at_word(&ts, (i).checked_add(1i64).expect("revl: Int overflow"), "model"));
     if ((((atw(&ts, i, "isolate") || atw(&ts, i, "intercept")) || atw(&ts, i, "handoff")) || atw(&ts, i, "provide")) || route) {
         if in_method {
-            return sg_err((String::from("`").revl_concat(&if route { String::from("route model") } else { t.text })).revl_concat("` is not allowed inside a method body"), ln);
+            return sg_err((String::from("`").revl_concat(&if route { String::from("route model") } else { t.text.clone() })).revl_concat("` is not allowed inside a method body"), ln);
         }
         if route {
             return sg_unk();
@@ -29415,8 +29622,64 @@ fn sg_scan(ts: Vec<Token>) -> Verd {
     return no_verd();
 }
 
+fn config_type_parse_scan(ts: Vec<Token>) -> Verd {
+    let mut j = 0i64;
+    let mut depth = 0i64;
+    let mut best = no_verd();
+    while ((j < ts.revl_length()) && (!atk(&ts, j, "eof"))) {
+        let k = tkc(&ts, j).kind;
+        if (k == "{") {
+            depth = (depth).checked_add(1i64).expect("revl: Int overflow");
+            j = (j).checked_add(1i64).expect("revl: Int overflow");
+        } else {
+            if (k == "}") {
+                depth = (depth).checked_sub(1i64).expect("revl: Int overflow");
+                j = (j).checked_add(1i64).expect("revl: Int overflow");
+            } else {
+                if (depth > 0i64) {
+                    j = (j).checked_add(1i64).expect("revl: Int overflow");
+                } else {
+                    if at_boot(&ts, j) {
+                        j = (j).checked_add(1i64).expect("revl: Int overflow");
+                    } else {
+                        if atw(&ts, j, "component") {
+                            let mut b = j;
+                            while (((b < ts.revl_length()) && (!atk(&ts, b, "{"))) && (!atk(&ts, b, "eof"))) {
+                                b = (b).checked_add(1i64).expect("revl: Int overflow");
+                            }
+                            if atk(&ts, b, "{") {
+                                let e = close_brace(&ts, b);
+                                let stop = if (e == (0i64).checked_sub(1i64).expect("revl: Int overflow")) { ts.revl_length() } else { e };
+                                let v = cfg_config_type_verd(ts.clone(), (b).checked_add(1i64).expect("revl: Int overflow"), (stop).checked_sub(1i64).expect("revl: Int overflow"));
+                                if (v.v != "") {
+                                    best = first_parse_verd(best.clone(), v.clone());
+                                }
+                                j = stop.clone();
+                            } else {
+                                j = (j).checked_add(1i64).expect("revl: Int overflow");
+                            }
+                        } else {
+                            if atw(&ts, j, "extern") {
+                                let se = p_extern(ts.clone(), j, empty_prog());
+                                let v = cfg_config_type_verd(ts.clone(), j, se.i);
+                                if (v.v != "") {
+                                    best = first_parse_verd(best.clone(), v.clone());
+                                }
+                                j = if (se.i > j) { se.i } else { (j).checked_add(1i64).expect("revl: Int overflow") };
+                            } else {
+                                j = (j).checked_add(1i64).expect("revl: Int overflow");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return best;
+}
+
 fn stmt_parse_scan(ts: Vec<Token>) -> Verd {
-    let tv = pt_types_scan(ts.clone());
+    let tv = first_parse_verd(config_type_parse_scan(ts.clone()), pt_types_scan(ts.clone()));
     if (tv.v != "") {
         return tv;
     }
@@ -29962,14 +30225,14 @@ fn parse_row(row: String, man: Manifest) -> Manifest {
         if (!ops.ok) {
             return man_bad(man, &((String::from("manifest service row `").revl_concat(&row)).revl_concat("` does not name an operation")));
         }
-        return Manifest { provs: man.provs.clone(), reqs: man.reqs.clone(), routes: man.routes.clone(), hands: man.hands.clone(), mnames: man.mnames.clone(), repl: man.repl.clone(), halted: man.halted, svcs: if contains__m2(&man.svcs, &sname) { man.svcs } else { man.svcs.revl_push(sname.clone()) }, svcsKnown: man.svcsKnown, svcOps: if ops.claimed { man.svcOps.revl_push(SvcOps { name: sname.clone(), ops: ops.xs.clone(), sigs: ops.sigs.clone() }) } else { man.svcOps }, bad: String::from("") };
+        return Manifest { provs: man.provs.clone(), reqs: man.reqs.clone(), routes: man.routes.clone(), hands: man.hands.clone(), mnames: man.mnames.clone(), repl: man.repl.clone(), halted: man.halted, svcs: if contains__m2(&man.svcs, &sname) { man.svcs.clone() } else { man.svcs.revl_push(sname.clone()) }, svcsKnown: man.svcsKnown, svcOps: if ops.claimed { man.svcOps.revl_push(SvcOps { name: sname.clone(), ops: ops.xs.clone(), sigs: ops.sigs.clone() }) } else { man.svcOps.clone() }, bad: String::from("") };
     }
     if (row.revl_slice(0i64, 1i64) == "-") {
         let name = row.revl_slice(1i64, row.revl_length());
         if (!bare_ident(&name, 0i64)) {
             return man_bad(man, &((String::from("manifest replacement row `").revl_concat(&row)).revl_concat("` does not name a component")));
         }
-        return Manifest { provs: man.provs.clone(), reqs: man.reqs.clone(), routes: man.routes.clone(), hands: man.hands.clone(), mnames: man.mnames.clone(), repl: if contains__m2(&man.repl, &name) { man.repl } else { man.repl.revl_push(name.clone()) }, halted: man.halted, svcs: man.svcs.clone(), svcsKnown: man.svcsKnown, svcOps: man.svcOps.clone(), bad: String::from("") };
+        return Manifest { provs: man.provs.clone(), reqs: man.reqs.clone(), routes: man.routes.clone(), hands: man.hands.clone(), mnames: man.mnames.clone(), repl: if contains__m2(&man.repl, &name) { man.repl.clone() } else { man.repl.revl_push(name.clone()) }, halted: man.halted, svcs: man.svcs.clone(), svcsKnown: man.svcsKnown, svcOps: man.svcOps.clone(), bad: String::from("") };
     }
     if ident_led(&row) {
         if (row.revl_index_of("=") != (0i64).checked_sub(1i64).expect("revl: Int overflow")) {
@@ -30852,22 +31115,134 @@ fn ir_caps_json(cs: &[String]) -> String {
     return out;
 }
 
-fn src_text(src: &str, src_revl_cs: &[char]) -> SrcText {
+fn src_text(src: &str) -> SrcText {
     let mut lines: Vec<String> = vec![];
     let mut start = 0i64;
     let mut i = 0i64;
     let mut nl = String::from("");
-    while (i < (src_revl_cs.len() as i64)) {
-        if ({ ({ src_revl_cs[(i) as usize].to_string() }).chars().nth((0i64) as usize).unwrap() as u32 as i64 } == 10i64) {
+    while (i < src.revl_length()) {
+        if ({ ({ src.chars().nth((i) as usize).unwrap().to_string() }).chars().nth((0i64) as usize).unwrap() as u32 as i64 } == 10i64) {
             if (nl == "") {
-                nl = { src_revl_cs[(i) as usize].to_string() };
+                nl = { src.chars().nth((i) as usize).unwrap().to_string() };
             }
-            lines.push({ let _rsn = src_revl_cs.len() as i64; let _rsa = { let x = (start) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn) }; let _rsb = { let x = (i) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn).max(_rsa) }; src_revl_cs.iter().skip(_rsa as usize).take((_rsb - _rsa) as usize).collect::<String>() });
+            lines.push(src.revl_slice(start, i));
             start = (i).checked_add(1i64).expect("revl: Int overflow");
         }
         i = (i).checked_add(1i64).expect("revl: Int overflow");
     }
-    return SrcText { lines: lines.revl_push({ let _rsn = src_revl_cs.len() as i64; let _rsa = { let x = (start) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn) }; let _rsb = { let x = ((src_revl_cs.len() as i64)) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn).max(_rsa) }; src_revl_cs.iter().skip(_rsa as usize).take((_rsb - _rsa) as usize).collect::<String>() }), nl: nl };
+    return SrcText { lines: lines.revl_push(src.revl_slice(start, src.revl_length())), nl: nl };
+}
+
+fn asrc_ws_cc(cc: i64) -> bool {
+    return ((((((cc == 32i64) || (cc == 9i64)) || (cc == 10i64)) || (cc == 13i64)) || (cc == 11i64)) || (cc == 12i64));
+}
+
+fn asrc_word_cc(cc: i64) -> bool {
+    return (((((cc >= 65i64) && (cc <= 90i64)) || ((cc >= 97i64) && (cc <= 122i64))) || ((cc >= 48i64) && (cc <= 57i64))) || (cc == 95i64));
+}
+
+fn asrc_word_at(line: &str) -> i64 {
+    let mut i = 0i64;
+    while ((i).checked_add(6i64).expect("revl: Int overflow") <= line.revl_length()) {
+        if (line.revl_slice(i, (i).checked_add(6i64).expect("revl: Int overflow")) == "assert") {
+            let b = if (i == 0i64) { 32i64 } else { { ({ line.chars().nth(((i).checked_sub(1i64).expect("revl: Int overflow")) as usize).unwrap().to_string() }).chars().nth((0i64) as usize).unwrap() as u32 as i64 } };
+            let a = if ((i).checked_add(6i64).expect("revl: Int overflow") >= line.revl_length()) { 32i64 } else { { ({ line.chars().nth(((i).checked_add(6i64).expect("revl: Int overflow")) as usize).unwrap().to_string() }).chars().nth((0i64) as usize).unwrap() as u32 as i64 } };
+            if ((!asrc_word_cc(b)) && (!asrc_word_cc(a))) {
+                return i;
+            }
+        }
+        i = (i).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return (0i64).checked_sub(1i64).expect("revl: Int overflow");
+}
+
+fn asrc_collapse(s: &str) -> String {
+    let mut out = String::from("");
+    let mut word = String::from("");
+    let mut i = 0i64;
+    while (i < s.revl_length()) {
+        let cc = { ({ s.chars().nth((i) as usize).unwrap().to_string() }).chars().nth((0i64) as usize).unwrap() as u32 as i64 };
+        if asrc_ws_cc(cc) {
+            if (word != "") {
+                out = if (out == "") { word.clone() } else { (out.revl_concat(" ")).revl_concat(&word) };
+                word = String::from("");
+            }
+        } else {
+            word.push_str(&({ s.chars().nth((i) as usize).unwrap().to_string() }));
+        }
+        i = (i).checked_add(1i64).expect("revl: Int overflow");
+    }
+    if (word != "") {
+        out = if (out == "") { word.clone() } else { (out.revl_concat(" ")).revl_concat(&word) };
+    }
+    return out;
+}
+
+fn asrc_rstrip_ch(s: &str, ch: &str) -> String {
+    let mut e = s.revl_length();
+    while ((e > 0i64) && ({ s.chars().nth(((e).checked_sub(1i64).expect("revl: Int overflow")) as usize).unwrap().to_string() } == ch)) {
+        e = (e).checked_sub(1i64).expect("revl: Int overflow");
+    }
+    return s.revl_slice(0i64, e);
+}
+
+fn asrc_rstrip_ws(s: &str) -> String {
+    let mut e = s.revl_length();
+    while ((e > 0i64) && asrc_ws_cc({ ({ s.chars().nth(((e).checked_sub(1i64).expect("revl: Int overflow")) as usize).unwrap().to_string() }).chars().nth((0i64) as usize).unwrap() as u32 as i64 })) {
+        e = (e).checked_sub(1i64).expect("revl: Int overflow");
+    }
+    return s.revl_slice(0i64, e);
+}
+
+fn asrc_count(s: &str, ch: &str) -> i64 {
+    let mut n = 0i64;
+    let mut i = 0i64;
+    while (i < s.revl_length()) {
+        if ({ s.chars().nth((i) as usize).unwrap().to_string() } == ch) {
+            n = (n).checked_add(1i64).expect("revl: Int overflow");
+        }
+        i = (i).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return n;
+}
+
+fn asrc_end_line(ts: &[Token], i: i64, dflt: i64) -> i64 {
+    let ln = tkc(ts, (i).checked_sub(1i64).expect("revl: Int overflow")).line;
+    return if (ln > 0i64) { ln } else { dflt };
+}
+
+fn asrc_of(al: std::collections::HashMap<String, String>, start_line: i64, end_line: i64) -> String {
+    if ((!al.contains_key(&String::from("@srclines"))) || (start_line < 1i64)) {
+        return String::from("");
+    }
+    let lines = src_text(&mget_str(al.clone(), String::from("@srclines"))).lines;
+    if ((start_line).checked_sub(1i64).expect("revl: Int overflow") >= lines.revl_length()) {
+        return String::from("");
+    }
+    let mut end = end_line;
+    if (end < start_line) {
+        end = start_line;
+    }
+    if (end > lines.revl_length()) {
+        end = lines.revl_length();
+    }
+    let mut first = (lines)[((start_line).checked_sub(1i64).expect("revl: Int overflow")) as usize].clone();
+    let at = asrc_word_at(&first);
+    if (at != (0i64).checked_sub(1i64).expect("revl: Int overflow")) {
+        first = first.revl_slice(at, first.revl_length());
+    }
+    let mut raw = first.clone();
+    let mut ln = start_line;
+    while (ln < end) {
+        raw = (raw.revl_concat(" ")).revl_concat(&(lines)[(ln) as usize]);
+        ln = (ln).checked_add(1i64).expect("revl: Int overflow");
+    }
+    let mut text = asrc_collapse(&raw);
+    text = asrc_rstrip_ws(&asrc_rstrip_ch(&text, ";"));
+    if (text.revl_ends_with("}") && (asrc_count(&text, "}") > asrc_count(&text, "{"))) {
+        text = asrc_rstrip_ws(&(text.revl_slice(0i64, (text.revl_length()).checked_sub(1i64).expect("revl: Int overflow"))));
+    }
+    return text;
 }
 
 fn ltrim_ws(s: &str) -> String {
@@ -31364,7 +31739,7 @@ fn sc_json_spec(sp: ScTy, env: std::collections::HashMap<String, ScTy>, seen: &[
             names.push((sp.fields)[(i) as usize].name.clone());
             i = (i).checked_add(1i64).expect("revl: Int overflow");
         }
-        return (((String::from("{\"type\": \"object\", \"properties\": {").revl_concat(&props)).revl_concat("}, \"required\": [")).revl_concat(&str_list_json(&sort_strs(&names)))).revl_concat("]}");
+        return (((String::from("{\"type\": \"object\", \"properties\": {").revl_concat(&props)).revl_concat("}, \"required\": [")).revl_concat(&str_list_json(&sort_strs(&names)))).revl_concat("], \"additionalProperties\": false}");
     }
     if (sp.kind == "variant") {
         let mut arms = String::from("");
@@ -31539,7 +31914,7 @@ fn gb_render(s: String, st: GbState) -> GbRes {
         let mut i = 0i64;
         while (i < arms.revl_length()) {
             let r = gb_ref((arms)[(i) as usize].clone(), cur.clone());
-            body = if (i == 0i64) { r.name } else { (body.revl_concat(" | ")).revl_concat(&r.name) };
+            body = if (i == 0i64) { r.name.clone() } else { (body.revl_concat(" | ")).revl_concat(&r.name) };
             cur = r.st;
             i = (i).checked_add(1i64).expect("revl: Int overflow");
         }
@@ -31921,7 +32296,7 @@ fn concat_binds(a: Vec<Bind>, b: &[Bind]) -> Vec<Bind> {
 }
 
 fn cenv(cx: CCtx, sc: &[Bind]) -> Vec<Bind> {
-    let base = if (cx.cfg == "") { cx.cases } else { tenv_put(&cx.cases, String::from("config"), cx.cfg.clone()) };
+    let base = if (cx.cfg == "") { cx.cases.clone() } else { tenv_put(&cx.cases, String::from("config"), cx.cfg.clone()) };
     return concat_binds(base, sc);
 }
 
@@ -32638,7 +33013,7 @@ fn comp_header_provs(ts: Vec<Token>, i: i64) -> Vec<Bind> {
             if ((atk(&ts, k.clone(), "ident") && atk(&ts, (k).checked_add(kl).expect("revl: Int overflow"), ":")) && atk(&ts, ((k).checked_add(kl).expect("revl: Int overflow")).checked_add(1i64).expect("revl: Int overflow"), "ident")) {
                 let rt = type_at(ts.clone(), ((k).checked_add(kl).expect("revl: Int overflow")).checked_add(1i64).expect("revl: Int overflow"));
                 if isProv {
-                    out.push(Bind { name: qkey_text(&ts, k.clone()), ty: if rt.ok { rt.ty } else { tkc(&ts, ((k).checked_add(kl).expect("revl: Int overflow")).checked_add(1i64).expect("revl: Int overflow")).text } });
+                    out.push(Bind { name: qkey_text(&ts, k.clone()), ty: if rt.ok { rt.ty.clone() } else { tkc(&ts, ((k).checked_add(kl).expect("revl: Int overflow")).checked_add(1i64).expect("revl: Int overflow")).text } });
                 }
                 k = if rt.ok { rt.i } else { ((k).checked_add(kl).expect("revl: Int overflow")).checked_add(2i64).expect("revl: Int overflow") };
             } else {
@@ -32714,7 +33089,7 @@ fn comp_config_fields(ts: Vec<Token>, i: i64) -> CfgFields {
             if (dfl.js == "null") {
                 req.push(nm.clone());
             }
-            k = if (dfl.i == tr.i) { tr.i } else { dfl.i };
+            k = cfg_field_next(k.clone(), dfl.i);
         } else {
             k = (k).checked_add(1i64).expect("revl: Int overflow");
         }
@@ -32741,7 +33116,7 @@ fn comp_config_struct(ts: Vec<Token>, lo: i64, hi: i64, al: std::collections::Ha
             let dfl = ir_config_default(ts.clone(), tr.i);
             let e = (nm.revl_concat(": ")).revl_concat(&taint_strip(alias_subst(tr.ty.clone(), al.clone())));
             out = if (out == "") { e.clone() } else { (out.revl_concat(", ")).revl_concat(&e) };
-            k = if (dfl.i == tr.i) { tr.i } else { dfl.i };
+            k = cfg_field_next(k.clone(), dfl.i);
         } else {
             k = (k).checked_add(1i64).expect("revl: Int overflow");
         }
@@ -33084,7 +33459,7 @@ fn cir_block_arm(a: ArmN, sc: Vec<Bind>, hostSc: &[String], cx: CCtx) -> IrRes {
             return mk_irres(false, String::from(""));
         }
         let safe = safe_name(s.name.clone(), &inner, hostSc);
-        let ty = if (s.ty != "") { s.ty } else { infer(s.value.clone(), cenv_ir(cx.clone(), &inner)) };
+        let ty = if (s.ty != "") { s.ty.clone() } else { infer(s.value.clone(), cenv_ir(cx.clone(), &inner)) };
         inner.push(Bind { name: s.name.clone(), ty: ty });
         if (safe != s.name) {
             inner.push(Bind { name: String::from("rename ").revl_concat(&s.name), ty: safe.clone() });
@@ -33126,7 +33501,7 @@ fn cir_format(parts: &[PartN], sc: Vec<Bind>, hostSc: &[String], cx: CCtx) -> Ir
                 return mk_irres(false, String::from(""));
             }
             tmpl = (tmpl.revl_concat("$")).revl_concat(&(n).to_string());
-            args = if (args == "") { v.js } else { (args.revl_concat(", ")).revl_concat(&v.js) };
+            args = if (args == "") { v.js.clone() } else { (args.revl_concat(", ")).revl_concat(&v.js) };
             n = (n).checked_add(1i64).expect("revl: Int overflow");
         }
         i = (i).checked_add(1i64).expect("revl: Int overflow");
@@ -33142,7 +33517,7 @@ fn cir_args(args: &[Expr], i: i64, sc: Vec<Bind>, hostSc: &[String], cx: CCtx, a
     if (!e.ok) {
         return mk_irres(false, String::from(""));
     }
-    let nacc = if (acc == "") { e.js } else { (acc.revl_concat(", ")).revl_concat(&e.js) };
+    let nacc = if (acc == "") { e.js.clone() } else { (acc.revl_concat(", ")).revl_concat(&e.js) };
     return cir_args(args, (i).checked_add(1i64).expect("revl: Int overflow"), sc, hostSc, cx, nacc);
 }
 
@@ -33273,7 +33648,7 @@ fn cir_fn_args(args: &[Expr], ptypes: &[String], i: i64, sc: Vec<Bind>, hostSc: 
     if (!e.ok) {
         return mk_irres(false, String::from(""));
     }
-    return cir_fn_args(args, ptypes, (i).checked_add(1i64).expect("revl: Int overflow"), sc, hostSc, cx, if (acc == "") { e.js } else { (acc.revl_concat(", ")).revl_concat(&e.js) });
+    return cir_fn_args(args, ptypes, (i).checked_add(1i64).expect("revl: Int overflow"), sc, hostSc, cx, if (acc == "") { e.js.clone() } else { (acc.revl_concat(", ")).revl_concat(&e.js) });
 }
 
 fn cir_async_arrow(e: Expr, ret: &str, sc: Vec<Bind>, hostSc: &[String], cx: CCtx) -> IrRes {
@@ -33445,7 +33820,7 @@ fn cir_guard_stmts(ts: Vec<Token>, lo: i64, hi: i64, cx: CCtx, sc: Vec<Bind>, ho
         if (!g.ok) {
             return mk_irres(false, String::from(""));
         }
-        let nacc = if (acc == "") { g.js } else { (acc.revl_concat(", ")).revl_concat(&g.js) };
+        let nacc = if (acc == "") { g.js.clone() } else { (acc.revl_concat(", ")).revl_concat(&g.js) };
         return cir_guard_stmts(ts, g.i, hi, cx, sc, hostSc, nacc.clone());
     }
     return mk_irres(false, String::from(""));
@@ -33462,7 +33837,7 @@ fn cir_emit_steps(ts: Vec<Token>, lo: i64, hi: i64, cx: CCtx, sc: Vec<Bind>, hos
     if (!em.ok) {
         return mk_irres(false, String::from(""));
     }
-    let nacc = if (acc == "") { em.js } else { (acc.revl_concat(", ")).revl_concat(&em.js) };
+    let nacc = if (acc == "") { em.js.clone() } else { (acc.revl_concat(", ")).revl_concat(&em.js) };
     return cir_emit_steps(ts, em.i, hi, cx, sc, hostSc, nacc);
 }
 
@@ -33606,7 +33981,7 @@ fn cir_method_stmts(ts: Vec<Token>, lo: i64, hi: i64, cx: CCtx, sc: Vec<Bind>, h
         if (!em.ok) {
             return cir_fail_why(&ts, lo, String::from("an `emit` step outside the producer's step surface"));
         }
-        let nacc = if (acc == "") { em.js } else { (acc.revl_concat(", ")).revl_concat(&em.js) };
+        let nacc = if (acc == "") { em.js.clone() } else { (acc.revl_concat(", ")).revl_concat(&em.js) };
         return cir_method_stmts(ts, em.i, hi, cx, sc, hostSc, nacc.clone(), top);
     }
     if atw(&ts, lo, "await") {
@@ -34046,7 +34421,9 @@ fn cir_setup_stmt(ts: Vec<Token>, lo: i64, cx: CCtx, sc: Vec<Bind>, hostSc: &[St
         if (!ae.ok) {
             return bad_setup();
         }
-        return SetupOne { ok: true, js: (String::from("{\"step\": \"assert\", \"expr\": ").revl_concat(&ae.js)).revl_concat("}"), e: Expr::Bad(String::from("")), isExpr: false, sc: sc, muts: muts, i: r.i };
+        let at = tkc(&ts, lo);
+        let js = (((((((String::from("{\"step\": \"assert\", \"expr\": ").revl_concat(&ae.js)).revl_concat(", \"file\": ")).revl_concat(&jstr(&at.file))).revl_concat(", \"line\": ")).revl_concat(&(at.line).to_string())).revl_concat(", \"source\": ")).revl_concat(&jstr(&span_text(&ts, (lo).checked_add(1i64).expect("revl: Int overflow"), r.i)))).revl_concat("}");
+        return SetupOne { ok: true, js: js, e: Expr::Bad(String::from("")), isExpr: false, sc: sc, muts: muts, i: r.i };
     }
     if atw(&ts, lo, "if") {
         let c = expr_at(ts.clone(), (lo).checked_add(1i64).expect("revl: Int overflow"));
@@ -34121,7 +34498,7 @@ fn cir_setup_stmts(ts: Vec<Token>, lo: i64, hi: i64, cx: CCtx, sc: Vec<Bind>, ho
         if (!st.ok) {
             return SetupR { ok: false, js: String::from(""), sc: sc, muts: muts };
         }
-        out = if (out == "") { st.js } else { (out.revl_concat(", ")).revl_concat(&st.js) };
+        out = if (out == "") { st.js.clone() } else { (out.revl_concat(", ")).revl_concat(&st.js) };
         scope = st.sc;
         mu = st.muts;
         j = st.i;
@@ -34149,7 +34526,7 @@ fn cir_effect_block(ts: Vec<Token>, lo: i64, hi: i64, cx: CCtx, sc: Vec<Bind>, h
             }
             return BlkR__m2 { ok: true, setup: setup, acq: ae.js.clone(), acqE: st.e.clone(), wit: is_witnessed_acq(st.e.clone(), cx) };
         }
-        setup = if (setup == "") { st.js } else { (setup.revl_concat(", ")).revl_concat(&st.js) };
+        setup = if (setup == "") { st.js.clone() } else { (setup.revl_concat(", ")).revl_concat(&st.js) };
         scope = st.sc;
         mu = st.muts;
         j = st.i;
@@ -34698,7 +35075,7 @@ fn cir_body(ts: Vec<Token>, i: i64, end: i64, cx: CCtx, provs: &[Bind], sc: Vec<
         if (!g.ok) {
             return cir_fail(&ts, i);
         }
-        let nacc = if (acc == "") { g.js } else { (acc.revl_concat(", ")).revl_concat(&g.js) };
+        let nacc = if (acc == "") { g.js.clone() } else { (acc.revl_concat(", ")).revl_concat(&g.js) };
         return cir_body(ts, g.i, end, cx, provs, sc, hostSc, nacc.clone());
     }
     if atw(&ts, i, "fail") {
@@ -34719,7 +35096,7 @@ fn cir_body(ts: Vec<Token>, i: i64, end: i64, cx: CCtx, provs: &[Bind], sc: Vec<
         if (!em.ok) {
             return cir_fail(&ts, i);
         }
-        let nacc = if (acc == "") { em.js } else { (acc.revl_concat(", ")).revl_concat(&em.js) };
+        let nacc = if (acc == "") { em.js.clone() } else { (acc.revl_concat(", ")).revl_concat(&em.js) };
         return cir_body(ts, em.i, end, cx, provs, sc, hostSc, nacc.clone());
     }
     if atw(&ts, i, "await") {
@@ -34786,7 +35163,7 @@ fn cir_body(ts: Vec<Token>, i: i64, end: i64, cx: CCtx, provs: &[Bind], sc: Vec<
         if (!q.ok) {
             return cir_fail(&ts, i);
         }
-        let pol = if (q.pol == "") { String::from("error") } else { q.pol };
+        let pol = if (q.pol == "") { String::from("error") } else { q.pol.clone() };
         if ((((((!atw(&ts, q.at, "undo")) || (!ati(&ts, (q.at).checked_add(1i64).expect("revl: Int overflow"), &name))) || (!atk(&ts, (q.at).checked_add(2i64).expect("revl: Int overflow"), "."))) || (!ati(&ts, (q.at).checked_add(3i64).expect("revl: Int overflow"), "close"))) || (!atk(&ts, (q.at).checked_add(4i64).expect("revl: Int overflow"), "("))) || (!atk(&ts, (q.at).checked_add(5i64).expect("revl: Int overflow"), ")"))) {
             return cir_fail(&ts, i);
         }
@@ -34977,7 +35354,7 @@ fn ir_meta_items(xs: &[Expr], i: i64, acc: &str) -> IrRes {
     if (!v.ok) {
         return mk_irres(false, String::from(""));
     }
-    return ir_meta_items(xs, (i).checked_add(1i64).expect("revl: Int overflow"), &(if (acc == "") { v.js } else { (acc.revl_concat(", ")).revl_concat(&v.js) }));
+    return ir_meta_items(xs, (i).checked_add(1i64).expect("revl: Int overflow"), &(if (acc == "") { v.js.clone() } else { (acc.revl_concat(", ")).revl_concat(&v.js) }));
 }
 
 fn ir_meta_fields(fs: &[InitN], i: i64, acc: String) -> IrRes {
@@ -35080,7 +35457,7 @@ fn ir_config(ts: Vec<Token>, lo: i64, hi: i64, al: std::collections::HashMap<Str
             }
             entry.push_str("}");
             out = if (out == "") { entry.clone() } else { (out.revl_concat(", ")).revl_concat(&entry) };
-            k = dfl.i;
+            k = cfg_field_next(k.clone(), dfl.i);
         } else {
             k = (k).checked_add(1i64).expect("revl: Int overflow");
         }
@@ -35111,7 +35488,7 @@ fn ir_component(ts: Vec<Token>, i: i64, fname: &str, al: std::collections::HashM
             let kl = qkey_len(&ts, k.clone());
             if ((atk(&ts, k.clone(), "ident") && atk(&ts, (k).checked_add(kl).expect("revl: Int overflow"), ":")) && atk(&ts, ((k).checked_add(kl).expect("revl: Int overflow")).checked_add(1i64).expect("revl: Int overflow"), "ident")) {
                 let rt = type_at(ts.clone(), ((k).checked_add(kl).expect("revl: Int overflow")).checked_add(1i64).expect("revl: Int overflow"));
-                let pair = Bind { name: qkey_text(&ts, k.clone()), ty: if rt.ok { rt.ty } else { tkc(&ts, ((k).checked_add(kl).expect("revl: Int overflow")).checked_add(1i64).expect("revl: Int overflow")).text } };
+                let pair = Bind { name: qkey_text(&ts, k.clone()), ty: if rt.ok { rt.ty.clone() } else { tkc(&ts, ((k).checked_add(kl).expect("revl: Int overflow")).checked_add(1i64).expect("revl: Int overflow")).text } };
                 if isReq {
                     reqs.push(pair.clone());
                 } else {
@@ -35329,6 +35706,7 @@ fn struct_field(t: &str, name: &str) -> String {
 
 fn is_builtin_method(m: &str) -> bool {
     return (((((((((((((((((((((((((((((((((((((((((m == "length") || (m == "push")) || (m == "slice")) || (m == "charAt")) || (m == "charCodeAt")) || (m == "codepoint_at")) || (m == "indexOf")) || (m == "concat")) || (m == "split")) || (m == "join")) || (m == "repeat")) || (m == "startsWith")) || (m == "endsWith")) || (m == "is_alnum")) || (m == "is_digit")) || (m == "is_alpha")) || (m == "is_space")) || (m == "div_trunc")) || (m == "div_floor")) || (m == "div_euclid")) || (m == "mod")) || (m == "to_int")) || (m == "to_int32")) || (m == "checked_add")) || (m == "checked_sub")) || (m == "checked_mul")) || (m == "checked_div_trunc")) || (m == "checked_div_floor")) || (m == "checked_div_euclid")) || (m == "checked_mod")) || (m == "set")) || (m == "lookup")) || (m == "has")) || (m == "size")) || (m == "keys")) || (m == "remove")) || (m == "to_str")) || (m == "to_char")) || (m == "field")) || (m == "str")) || (m == "list"));
+    return (((((((((((((((((((((((((((((((((((((((m == "length") || (m == "push")) || (m == "slice")) || (m == "charAt")) || (m == "charCodeAt")) || (m == "codepoint_at")) || (m == "indexOf")) || (m == "concat")) || (m == "split")) || (m == "join")) || (m == "repeat")) || (m == "startsWith")) || (m == "endsWith")) || (m == "is_alnum")) || (m == "is_digit")) || (m == "is_alpha")) || (m == "is_space")) || (m == "trim")) || (m == "div_trunc")) || (m == "div_floor")) || (m == "div_euclid")) || (m == "mod")) || (m == "to_int")) || (m == "to_int32")) || (m == "checked_div_trunc")) || (m == "checked_div_floor")) || (m == "checked_div_euclid")) || (m == "checked_mod")) || (m == "set")) || (m == "lookup")) || (m == "has")) || (m == "size")) || (m == "keys")) || (m == "remove")) || (m == "to_str")) || (m == "to_char")) || (m == "field")) || (m == "str")) || (m == "list"));
 }
 
 fn is_host_root(n: &str) -> bool {
@@ -35364,6 +35742,9 @@ fn builtin_ret(method: &str, recvTy: String) -> String {
         return String::from("Str");
     }
     if (method == "repeat") {
+        return String::from("Str");
+    }
+    if (method == "trim") {
         return String::from("Str");
     }
     if (((method == "startsWith") || (method == "endsWith")) || (method == "has")) {
@@ -35677,7 +36058,7 @@ fn arrow_fn_ty(a: ArrowN, env: Vec<Bind>) -> String {
         if (p.ty == "") {
             unknown.push(p.name.clone());
         }
-        pts.push(if (p.ty == "") { String::from("Any") } else { p.ty });
+        pts.push(if (p.ty == "") { String::from("Any") } else { p.ty.clone() });
         i = (i).checked_add(1i64).expect("revl: Int overflow");
     }
     let mut ps = String::from("");
@@ -37833,7 +38214,7 @@ fn own_one(ts: Vec<Token>, i: i64, hi: i64) -> OStepR {
             if (is_bad(pv.e.clone()) || (pv.i <= (pat.i).checked_add(1i64).expect("revl: Int overflow"))) {
                 return OStepR { step: ostep_destr(Expr::NullLit, pat.names.clone()), i: hi };
             }
-            let pnames = if (pat.rest == "") { pat.names } else { pat.names.revl_push(pat.rest.clone()) };
+            let pnames = if (pat.rest == "") { pat.names.clone() } else { pat.names.revl_push(pat.rest.clone()) };
             return OStepR { step: ostep_destr(pv.e.clone(), pnames), i: pv.i };
         }
         let name = tkc(&ts, (i).checked_add(1i64).expect("revl: Int overflow")).text;
@@ -38346,7 +38727,7 @@ fn is_null_lit(e: Expr) -> bool {
 
 fn try_operand(e: Expr) -> Expr {
     return match e {
-    Expr::Un(u) => { let u = *u; if (u.op == "try") { u.e } else { Expr::NullLit } },
+    Expr::Un(u) => { let u = *u; if (u.op == "try") { u.e.clone() } else { Expr::NullLit } },
     _ => Expr::NullLit,
 };
 }
@@ -38514,6 +38895,23 @@ fn lir_try_return(ts: Vec<Token>, at: i64, env: Vec<Bind>, muts: Vec<String>, re
     return mk_one(js, env, muts, r.i);
 }
 
+fn cat_exprs(xs: Vec<Expr>, ys: &[Expr]) -> Vec<Expr> {
+    let mut out = xs;
+    let mut i = 0i64;
+    while (i < ys.revl_length()) {
+        out.push((ys)[(i) as usize].clone());
+        i = (i).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return out;
+}
+
+fn split_and_chain(e: Expr) -> Vec<Expr> {
+    return match e.clone() {
+    Expr::Bin(b) => { let b = *b; if (b.op == "&&") { cat_exprs(split_and_chain(b.l.clone()), &split_and_chain(b.r.clone())) } else { vec![e.clone()] } },
+    _ => vec![e.clone()],
+};
+}
+
 fn lir_one_stmt(ts: Vec<Token>, i: i64, hi: i64, env: Vec<Bind>, muts: Vec<String>, ret: String, marks: std::collections::HashMap<String, i64>, births: std::collections::HashMap<String, String>, al: std::collections::HashMap<String, String>) -> StmtOne {
     if (lift_on(marks.clone()) && (!ba_block_head(&ts, i))) {
         let se = ba_extent(&ts, i, hi);
@@ -38611,7 +39009,22 @@ fn lir_one_stmt(ts: Vec<Token>, i: i64, hi: i64, env: Vec<Bind>, muts: Vec<Strin
         if (is_bad(r.e.clone()) || (r.i <= (i).checked_add(1i64).expect("revl: Int overflow"))) {
             return mk_one(String::from(""), env, muts, hi);
         }
-        return mk_one((String::from("{\"step\":\"assert\",\"expr\":").revl_concat(&lir_expr(r.e.clone(), env.clone(), al))).revl_concat("}"), env.clone(), muts, r.i);
+        let js = (((((((String::from("{\"step\":\"assert\",\"expr\":").revl_concat(&lir_expr(r.e.clone(), env.clone(), al.clone()))).revl_concat(",\"file\":")).revl_concat(&jstr(&t.file))).revl_concat(",\"line\":")).revl_concat(&(t.line).to_string())).revl_concat(",\"source\":")).revl_concat(&jstr(&span_text(&ts, (i).checked_add(1i64).expect("revl: Int overflow"), r.i)))).revl_concat("}");
+        return mk_one(js, env, muts, r.i);
+        let ops = split_and_chain(r.e.clone());
+        let asrc = asrc_of(al.clone(), t.line, asrc_end_line(&ts, r.i, t.line));
+        let mut js = String::from("");
+        let mut k = 0i64;
+        while (k < ops.revl_length()) {
+            let mut one = String::from("{\"step\":\"assert\",\"expr\":").revl_concat(&lir_expr((ops)[(k) as usize].clone(), env.clone(), al.clone()));
+            if (asrc != "") {
+                one = (((((one.revl_concat(",\"line\":")).revl_concat(&(t.line).to_string())).revl_concat(",\"src\":")).revl_concat(&jstr(&asrc))).revl_concat(",\"file\":")).revl_concat(&jstr(&mget_str(al.clone(), String::from("@srcfile"))));
+            }
+            one.push_str("}");
+            js = if (js == "") { one.clone() } else { (js.revl_concat(",")).revl_concat(&one) };
+            k = (k).checked_add(1i64).expect("revl: Int overflow");
+        }
+        return mk_one(js, env, muts, r.i);
     }
     if ((t.kind == "kw") && ((t.text == "break") || (t.text == "continue"))) {
         let js = (((String::from("{\"step\":").revl_concat(&jstr(&t.text))).revl_concat(",\"line\":")).revl_concat(&(t.line).to_string())).revl_concat("}");
@@ -38848,7 +39261,7 @@ fn lir_stmts(ts: Vec<Token>, lo: i64, hi: i64, env0: Vec<Bind>, muts0: Vec<Strin
                 i = hi;
             } else {
                 if (st.js != "") {
-                    out = if (out == "") { st.js } else { (out.revl_concat(",")).revl_concat(&st.js) };
+                    out = if (out == "") { st.js.clone() } else { (out.revl_concat(",")).revl_concat(&st.js) };
                 }
                 env = st.env;
                 muts = st.muts;
@@ -39048,7 +39461,7 @@ fn lift_arm(ts: Vec<Token>, p: i64, e: i64, m: i64, env: Vec<Bind>, marks: std::
                 return lift_fail();
             }
             if (st.js != "") {
-                body = if (body == "") { st.js } else { (body.revl_concat(",")).revl_concat(&st.js) };
+                body = if (body == "") { st.js.clone() } else { (body.revl_concat(",")).revl_concat(&st.js) };
             }
             benv = st.env;
             muts = st.muts;
@@ -39104,7 +39517,7 @@ fn lift_rw(ts: Vec<Token>, lo: i64, hi: i64, env: Vec<Bind>, marks: std::collect
             if (!a.ok) {
                 return LiftRw { toks: vec![], orig: vec![], blobs: vec![], ok: false };
             }
-            out = (out.revl_push(t.clone())).revl_push(Token { kind: String::from("ident"), text: lift_ph(i), line: t.line });
+            out = (out.revl_push(t.clone())).revl_push(mk_tok(String::from("ident"), lift_ph(i), t.line));
             orig = (orig.revl_push(i)).revl_push((0i64).checked_sub(1i64).expect("revl: Int overflow"));
             blobs.push(Bind { name: lift_ph_json(i), ty: a.blob.clone() });
             i = e.clone();
@@ -39269,7 +39682,7 @@ fn lift_expand(s: String, n: i64, helpers: String, names: std::collections::Hash
     let at = lift_next(inner.n, taken);
     let nm = if (pinned != "") { pinned.clone() } else { String::from("match_arm_").revl_concat(&(at).to_string()) };
     let hjs = (String::from("{\"name\":").revl_concat(&jstr(&nm))).revl_concat(&inner.js);
-    let hs = if (pinned != "") { inner.helpers } else { if (inner.helpers == "") { hjs.clone() } else { (inner.helpers.revl_concat(",")).revl_concat(&hjs) } };
+    let hs = if (pinned != "") { inner.helpers.clone() } else { if (inner.helpers == "") { hjs.clone() } else { (inner.helpers.revl_concat(",")).revl_concat(&hjs) } };
     let call = (((String::from("{\"kind\":\"call\",\"callee\":{\"kind\":\"var\",\"name\":").revl_concat(&jstr(&nm))).revl_concat("},\"args\":[")).revl_concat(&args)).revl_concat("]}");
     let tl = lift_expand(r2.revl_slice((ce).checked_add(4i64).expect("revl: Int overflow"), r2.revl_length()), if (pinned != "") { inner.n } else { (at).checked_add(1i64).expect("revl: Int overflow") }, hs, { let mut c = names.clone(); c.insert(key.clone(), nm.clone()); c }, taken, fixed.clone());
     return LiftOut { js: ((s.revl_slice(0i64, k)).revl_concat(&call)).revl_concat(&tl.js), helpers: tl.helpers.clone(), n: tl.n, names: tl.names.clone(), ok: (inner.ok && tl.ok) };
@@ -39332,7 +39745,7 @@ fn mark_tparams__m2(ty: String, tps: &[String]) -> String {
     }
     let p = ty_parse(ty.clone());
     if (p.args.revl_length() == 0i64) {
-        return if contains__m2(tps, &p.head) { String::from("?").revl_concat(&p.head) } else { p.head };
+        return if contains__m2(tps, &p.head) { String::from("?").revl_concat(&p.head) } else { p.head.clone() };
     }
     let mut out: Vec<String> = vec![];
     let mut k = 0i64;
@@ -39439,7 +39852,7 @@ fn fns_walk(ts: Vec<Token>, i: i64, acc: String, cases: Vec<Bind>, colored: &[St
     if ((t.text == "fn") || public_fn) {
         let fi = if public_fn { if pub_plain { (i).checked_add(1i64).expect("revl: Int overflow") } else { (i).checked_add(2i64).expect("revl: Int overflow") } } else { i };
         let f = lir_function_named(ts.clone(), fi.clone(), cases.clone(), public_fn.clone(), colored, sm.clone(), al.clone(), String::from(""), false, fnty);
-        let acc2 = if (f.js == "") { acc.clone() } else { if (acc == "") { f.js } else { (acc.revl_concat(",")).revl_concat(&f.js) } };
+        let acc2 = if (f.js == "") { acc.clone() } else { if (acc == "") { f.js.clone() } else { (acc.revl_concat(",")).revl_concat(&f.js) } };
         let mname = mget_str(monos.clone(), tkc(&ts, (fi).checked_add(1i64).expect("revl: Int overflow")).text);
         let mut cl = clones.clone();
         if (mname != "") {
@@ -39604,6 +40017,14 @@ fn ir_extern(ts: Vec<Token>, i: i64, decls: &[TaintDecl], al: std::collections::
         retDecl = alias_subst(tr.ty.clone(), al.clone());
         k = tr.i;
     }
+    let mut reachJson = String::from("");
+    let mut hasReach = false;
+    if (ati(&ts, k, "reaches") && atk(&ts, (k).checked_add(1i64).expect("revl: Int overflow"), "[")) {
+        let rc = ir_cap_list(&ts, (k).checked_add(1i64).expect("revl: Int overflow"));
+        reachJson = rc.js;
+        hasReach = true;
+        k = rc.i;
+    }
     let mut undoJson = String::from("");
     let mut hasUndo = false;
     let mut undoIdem = false;
@@ -39714,6 +40135,9 @@ fn ir_extern(ts: Vec<Token>, i: i64, decls: &[TaintDecl], al: std::collections::
     if (((cls == "witnessed") || (cls == "emission")) && hasCaps) {
         js = ((js.revl_concat(", \"capabilities\": [")).revl_concat(&capsJson)).revl_concat("]");
     }
+    if hasReach {
+        js = ((js.revl_concat(", \"reach\": {\"caps\": [")).revl_concat(&reachJson)).revl_concat("], \"basis\": \"declared\"}");
+    }
     if (hasCfg && (cfgJson != "")) {
         js = ((js.revl_concat(", \"config\": [")).revl_concat(&cfgJson)).revl_concat("]");
     }
@@ -39754,7 +40178,7 @@ fn externs_walk(ts: Vec<Token>, i: i64, acc: String, ok: bool, decls: &[TaintDec
         let ex = ir_extern(ts.clone(), i, decls, al.clone(), rows);
         let ni = p_extern(ts.clone(), i, empty_prog()).i;
         let ns = sec_of(bnd.clone(), fn_name_at(&ts, i));
-        let js = if (ex.ok && (ns.revl_length() > 0i64)) { (((ex.js.revl_slice(0i64, (ex.js.revl_length()).checked_sub(1i64).expect("revl: Int overflow"))).revl_concat(", \"secrets\": [")).revl_concat(&sec_names_json(&ns))).revl_concat("]}") } else { ex.js };
+        let js = if (ex.ok && (ns.revl_length() > 0i64)) { (((ex.js.revl_slice(0i64, (ex.js.revl_length()).checked_sub(1i64).expect("revl: Int overflow"))).revl_concat(", \"secrets\": [")).revl_concat(&sec_names_json(&ns))).revl_concat("]}") } else { ex.js.clone() };
         let acc2 = if ex.ok { if (acc == "") { js.clone() } else { (acc.revl_concat(", ")).revl_concat(&js) } } else { acc.clone() };
         return externs_walk(ts, ni, acc2, (ok && ex.ok), decls, al, bnd, rows);
     }
@@ -39864,7 +40288,7 @@ fn secret_exts(ts: Vec<Token>) -> Vec<SecExt> {
 }
 
 fn sec_ext_caps(e: SecExt) -> Vec<String> {
-    return if (e.caps.revl_length() > 0i64) { e.caps } else { vec![e.name.clone()] };
+    return if (e.caps.revl_length() > 0i64) { e.caps.clone() } else { vec![e.name.clone()] };
 }
 
 fn sec_serves(e: SecExt, cap: &str) -> bool {
@@ -40135,7 +40559,7 @@ fn types_walk(ts: Vec<Token>, i: i64, acc: String, al: std::collections::HashMap
     }
     if at_event(&ts, i) {
         let d = ir_event_decl(ts.clone(), i, al.clone());
-        let acc3 = if (d.js == "") { acc.clone() } else { if (acc == "") { d.js } else { (acc.revl_concat(", ")).revl_concat(&d.js) } };
+        let acc3 = if (d.js == "") { acc.clone() } else { if (acc == "") { d.js.clone() } else { (acc.revl_concat(", ")).revl_concat(&d.js) } };
         return types_walk(ts, d.i, acc3, al);
     }
     if at_qual_test(&ts, i) {
@@ -40153,7 +40577,7 @@ fn types_walk(ts: Vec<Token>, i: i64, acc: String, al: std::collections::HashMap
     }
     if (t.text == "type") {
         let d = ir_type_decl(ts.clone(), i, al.clone());
-        let acc2 = if (d.js == "") { acc.clone() } else { if (acc == "") { d.js } else { (acc.revl_concat(", ")).revl_concat(&d.js) } };
+        let acc2 = if (d.js == "") { acc.clone() } else { if (acc == "") { d.js.clone() } else { (acc.revl_concat(", ")).revl_concat(&d.js) } };
         return types_walk(ts, d.i, acc2, al);
     }
     if (t.text == "test") {
@@ -40335,7 +40759,8 @@ fn lir_life_step(ts: Vec<Token>, i: i64, hi: i64, env: Vec<Bind>, al: std::colle
         if (is_bad(r.e.clone()) || (r.i <= (i).checked_add(1i64).expect("revl: Int overflow"))) {
             return life_fail(env);
         }
-        return life_step((String::from("{\"step\": \"assert\", \"expr\": ").revl_concat(&lir_expr(r.e.clone(), env.clone(), al))).revl_concat("}"), r.i, env.clone());
+        let js = (((((((String::from("{\"step\": \"assert\", \"expr\": ").revl_concat(&lir_expr(r.e.clone(), env.clone(), al.clone()))).revl_concat(", \"file\": ")).revl_concat(&jstr(&t.file))).revl_concat(", \"line\": ")).revl_concat(&(t.line).to_string())).revl_concat(", \"source\": ")).revl_concat(&jstr(&span_text(&ts, (i).checked_add(1i64).expect("revl: Int overflow"), r.i)))).revl_concat("}");
+        return life_step(js, r.i, env);
     }
     return life_fail(env);
 }
@@ -40353,7 +40778,7 @@ fn lir_life_steps(ts: Vec<Token>, lo: i64, hi: i64, env0: Vec<Bind>, al: std::co
                 i = hi;
             } else {
                 if (st.js != "") {
-                    out = if (out == "") { st.js } else { (out.revl_concat(", ")).revl_concat(&st.js) };
+                    out = if (out == "") { st.js.clone() } else { (out.revl_concat(", ")).revl_concat(&st.js) };
                 }
                 env = st.env;
                 i = st.i;
@@ -40651,12 +41076,12 @@ fn ir_walk(ts: Vec<Token>, i: i64, a: IrAcc, fname: &str, al: std::collections::
     }
     if (t.text == "service") {
         let sv = ir_service(ts.clone(), i, al.clone(), st.clone());
-        let svcs2 = if (a.svcs == "") { sv.js } else { (a.svcs.revl_concat(", ")).revl_concat(&sv.js) };
+        let svcs2 = if (a.svcs == "") { sv.js.clone() } else { (a.svcs.revl_concat(", ")).revl_concat(&sv.js) };
         return ir_walk(ts.clone(), p_service(ts.clone(), i, empty_prog()).i, mk_iracc(svcs2, a.comps.clone(), (a.v3 || sv.v3), a.v2, a.col.clone(), a.sl.clone()), fname, al, st);
     }
     if (t.text == "component") {
         let cp = ir_component(ts.clone(), i, fname, al.clone(), a.col.clone(), a.sl.clone());
-        let comps2 = if (a.comps == "") { cp.js } else { (a.comps.revl_concat(", ")).revl_concat(&cp.js) };
+        let comps2 = if (a.comps == "") { cp.js.clone() } else { (a.comps.revl_concat(", ")).revl_concat(&cp.js) };
         return ir_walk(ts.clone(), p_component(ts.clone(), i, empty_prog()).i, mk_iracc(a.svcs.clone(), comps2, (a.v3 || cp.v3), (a.v2 || cp.v2), a.col.clone(), a.sl.clone()), fname, al, st);
     }
     return ir_walk(ts.clone(), skip_line(&ts, i), a, fname, al, st);
@@ -40680,28 +41105,28 @@ pub fn lower_to_ir_at(src: String, fname: String) -> String {
 }
 
 pub fn lower_to_ir_refs_at(src: String, fname: String, rows: Vec<String>) -> String {
-    let src_revl_cs: std::vec::Vec<char> = src.chars().collect();
-    let ts = lex_src(src.clone());
+    let ts = lex_src_at(src.clone(), fname.clone());
     let al = alias_map(ts.clone());
     let pg = parse_prog_ts(ts.clone());
     let slots = async_slots_map(&pg.fns);
     let colored = async_colored(&pg.fns, slots.clone());
     let plan = mono_plan(&pg.fns, colored.clone(), slots.clone(), al.clone());
+    let alx = { let mut c = ({ let mut c = plan.al.clone(); c.insert(String::from("@srcfile"), fname.clone()); c }).clone(); c.insert(String::from("@srclines"), src.clone()); c };
     let fnty = extern_callable_binds(ts.clone(), plan.al.clone(), if (plan.origins.revl_length() == 0i64) { vec![] } else { module_callable_fnty(ts.clone(), plan.al.clone()) });
-    let a = ir_walk(ts.clone(), 0i64, mk_iracc(String::from(""), String::from(""), false, false, plan.colored.clone(), slots.clone()), &fname, al.clone(), src_text(&src, &src_revl_cs));
+    let a = ir_walk(ts.clone(), 0i64, mk_iracc(String::from(""), String::from(""), false, false, plan.colored.clone(), slots.clone()), &fname, al.clone(), src_text(&src));
     let ver = if a.v3 { String::from("3") } else { if a.v2 { String::from("2") } else { String::from("1") } };
-    let fo = fns_walk(ts.clone(), 0i64, String::from(""), return_only_rows(ts.clone(), case_binds(ts.clone(), plan.al.clone()), plan.al.clone()), &plan.colored, own_program_summary(ts.clone()), plan.al.clone(), plan.monos.clone(), &plan.origins, &fnty, std::collections::HashMap::new());
+    let fo = fns_walk(ts.clone(), 0i64, String::from(""), return_only_rows(ts.clone(), case_binds(ts.clone(), plan.al.clone()), plan.al.clone()), &plan.colored, own_program_summary(ts.clone()), alx.clone(), plan.monos.clone(), &plan.origins, &fnty, std::collections::HashMap::new());
     let taken = lift_taken(&ts);
     let lx = lift_expand(fo.js.clone(), 0i64, String::from(""), std::collections::HashMap::new(), &taken, std::collections::HashMap::new());
-    let mut fnsjs = if lx.ok { lx.js } else { lift_unexpanded_fn() };
+    let mut fnsjs = if lx.ok { lx.js.clone() } else { lift_unexpanded_fn() };
     if (lx.ok && (lx.helpers != "")) {
-        fnsjs = if (fnsjs == "") { lx.helpers } else { (fnsjs.revl_concat(",")).revl_concat(&lx.helpers) };
+        fnsjs = if (fnsjs == "") { lx.helpers.clone() } else { (fnsjs.revl_concat(",")).revl_concat(&lx.helpers) };
     }
     let mut ci = 0i64;
     while (ci < plan.origins.revl_length()) {
         let cjs0 = mget_str(fo.clones.clone(), mget_str(plan.monos.clone(), (plan.origins)[(ci) as usize].clone()));
         let cx = lift_expand(cjs0.clone(), 0i64, String::from(""), std::collections::HashMap::new(), &taken, lx.names.clone());
-        let cjs = if cx.ok { cx.js } else { lift_unexpanded_fn() };
+        let cjs = if cx.ok { cx.js.clone() } else { lift_unexpanded_fn() };
         if (cjs != "") {
             fnsjs = if (fnsjs == "") { cjs.clone() } else { (fnsjs.revl_concat(", ")).revl_concat(&cjs) };
         }
@@ -40723,7 +41148,7 @@ pub fn lower_to_ir_refs_at(src: String, fname: String, rows: Vec<String>) -> Str
     if (bnd.rows.revl_length() > 0i64) {
         out = ((out.revl_concat(", \"secrets\": [")).revl_concat(&sec_rows_json(&bnd.rows))).revl_concat("]");
     }
-    let secs = test_secs_walk(ts.clone(), 0i64, TestSecs { tests: String::from(""), faults: String::from("") }, return_only_rows(ts.clone(), case_binds(ts.clone(), al.clone()), al.clone()), own_program_summary(ts.clone()), al.clone());
+    let secs = test_secs_walk(ts.clone(), 0i64, TestSecs { tests: String::from(""), faults: String::from("") }, return_only_rows(ts.clone(), case_binds(ts.clone(), al.clone()), al.clone()), own_program_summary(ts.clone()), alx.clone());
     if (secs.tests != "") {
         out = ((out.revl_concat(", \"tests\": [")).revl_concat(&secs.tests)).revl_concat("]");
     }
@@ -41144,6 +41569,18 @@ pub fn value_field_or(v: Value, name: String, default: Value) -> Value {
     return value_opt(v, name).unwrap_or_else(|| default);
 }
 
+pub fn mk_tok(kind: String, text: String, line: i64) -> Token {
+    return Token { kind: kind, text: text, line: line, before: String::from(""), raw: String::from(""), file: String::from("") };
+}
+
+pub fn tok_copy(t: Token) -> Token {
+    return Token { kind: t.kind.clone(), text: t.text.clone(), line: t.line, before: t.before.clone(), raw: t.raw.clone(), file: t.file.clone() };
+}
+
+pub fn tok_reline(t: Token, line: i64) -> Token {
+    return Token { kind: t.kind.clone(), text: t.text.clone(), line: line, before: t.before.clone(), raw: t.raw.clone(), file: t.file.clone() };
+}
+
 fn code0(c: &str) -> i64 {
     if (c == "") {
         return (0i64).checked_sub(1i64).expect("revl: Int overflow");
@@ -41442,10 +41879,14 @@ fn skip_dquote(source: &str, j: i64, n: i64, source_revl_cs: &[char]) -> i64 {
 fn skip_backtick(source: &str, j: i64, n: i64, source_revl_cs: &[char]) -> i64 {
     let mut k = (j).checked_add(1i64).expect("revl: Int overflow");
     while (k < n) {
-        if ({ source_revl_cs[(k.clone()) as usize] as u32 as i64 } == 96i64) {
-            return (k).checked_add(1i64).expect("revl: Int overflow");
+        if ({ source_revl_cs[(k.clone()) as usize] as u32 as i64 } == 92i64) {
+            k = (k).checked_add(2i64).expect("revl: Int overflow");
+        } else {
+            if ({ source_revl_cs[(k.clone()) as usize] as u32 as i64 } == 96i64) {
+                return (k).checked_add(1i64).expect("revl: Int overflow");
+            }
+            k = (k).checked_add(1i64).expect("revl: Int overflow");
         }
-        k = (k).checked_add(1i64).expect("revl: Int overflow");
     }
     return n;
 }
@@ -41538,6 +41979,16 @@ fn scan_template(source: &str, i: i64, source_revl_cs: &[char]) -> Scan {
                 handled = true;
             }
             if (!handled) {
+                if ((cc == 92i64) && ((j).checked_add(1i64).expect("revl: Int overflow") < n)) {
+                    let nx = { source_revl_cs[((j).checked_add(1i64).expect("revl: Int overflow")) as usize] as u32 as i64 };
+                    if ((nx == 96i64) || (nx == 92i64)) {
+                        buf.push_str(&({ source_revl_cs[((j).checked_add(1i64).expect("revl: Int overflow")) as usize].to_string() }));
+                        j = (j).checked_add(2i64).expect("revl: Int overflow");
+                        handled = true;
+                    }
+                }
+            }
+            if (!handled) {
                 if (cc == 10i64) {
                     nl = (nl).checked_add(1i64).expect("revl: Int overflow");
                 }
@@ -41599,7 +42050,7 @@ fn scan_host_body(source: &str, k: i64, source_revl_cs: &[char]) -> Scan {
 }
 
 fn step(source: &str, i: i64, line: i64, source_revl_cs: &[char]) -> Step {
-    let none = Token { kind: String::from(""), text: String::from(""), line: line };
+    let none = Tok { kind: String::from(""), text: String::from(""), line: line };
     let c = { source_revl_cs[(i) as usize].to_string() };
     let cc = { source_revl_cs[(i) as usize] as u32 as i64 };
     if (cc == 10i64) {
@@ -41615,46 +42066,46 @@ fn step(source: &str, i: i64, line: i64, source_revl_cs: &[char]) -> Step {
     let op = op_at(source, i, source_revl_cs);
     if (op != "") {
         let kind = if (op == "->") { String::from("arrow") } else { op.clone() };
-        return Step { i: (i).checked_add(op.revl_length()).expect("revl: Int overflow"), line: line, tok: Token { kind: kind, text: op.clone(), line: line } };
+        return Step { i: (i).checked_add(op.revl_length()).expect("revl: Int overflow"), line: line, tok: Tok { kind: kind, text: op.clone(), line: line } };
     }
     if (cc == 34i64) {
         if is_triple_at(source, i, source_revl_cs) {
             let ts = scan_triple(source, (i).checked_add(3i64).expect("revl: Int overflow"), source_revl_cs);
             if (ts.j == (0i64).checked_sub(1i64).expect("revl: Int overflow")) {
-                return Step { i: (source_revl_cs.len() as i64), line: line, tok: Token { kind: String::from("error"), text: String::from("unterminated triple string"), line: line } };
+                return Step { i: (source_revl_cs.len() as i64), line: line, tok: Tok { kind: String::from("error"), text: String::from("unterminated triple string"), line: line } };
             }
-            return Step { i: ts.j, line: (line).checked_add(ts.nl).expect("revl: Int overflow"), tok: Token { kind: String::from("string"), text: ts.out.clone(), line: line } };
+            return Step { i: ts.j, line: (line).checked_add(ts.nl).expect("revl: Int overflow"), tok: Tok { kind: String::from("string"), text: ts.out.clone(), line: line } };
         }
         let ss = scan_quoted(source, (i).checked_add(1i64).expect("revl: Int overflow"), 34i64, source_revl_cs);
         if (ss.j == (0i64).checked_sub(1i64).expect("revl: Int overflow")) {
-            return Step { i: (source_revl_cs.len() as i64), line: line, tok: Token { kind: String::from("error"), text: String::from("unterminated string"), line: line } };
+            return Step { i: (source_revl_cs.len() as i64), line: line, tok: Tok { kind: String::from("error"), text: String::from("unterminated string"), line: line } };
         }
         if dollar_interp(&ss.out) {
-            return Step { i: (source_revl_cs.len() as i64), line: line, tok: Token { kind: String::from("error"), text: String::from("plain string does not interpolate"), line: line } };
+            return Step { i: (source_revl_cs.len() as i64), line: line, tok: Tok { kind: String::from("error"), text: String::from("plain string does not interpolate"), line: line } };
         }
-        return Step { i: ss.j, line: line, tok: Token { kind: String::from("string"), text: ss.out.clone(), line: line } };
+        return Step { i: ss.j, line: line, tok: Tok { kind: String::from("string"), text: ss.out.clone(), line: line } };
     }
     if (cc == 96i64) {
         let st = scan_template(source, (i).checked_add(1i64).expect("revl: Int overflow"), source_revl_cs);
         if (st.j == (0i64).checked_sub(1i64).expect("revl: Int overflow")) {
-            return Step { i: (source_revl_cs.len() as i64), line: line, tok: Token { kind: String::from("error"), text: String::from("bad template"), line: line } };
+            return Step { i: (source_revl_cs.len() as i64), line: line, tok: Tok { kind: String::from("error"), text: String::from("bad template"), line: line } };
         }
-        return Step { i: st.j, line: (line).checked_add(st.nl).expect("revl: Int overflow"), tok: Token { kind: String::from("template"), text: st.out.clone(), line: line } };
+        return Step { i: st.j, line: (line).checked_add(st.nl).expect("revl: Int overflow"), tok: Tok { kind: String::from("template"), text: st.out.clone(), line: line } };
     }
     if is_alpha(&c) {
         let sw = scan_word(source, i, source_revl_cs);
         let kind2 = if (keywords().revl_index_of(&sw.out) != (0i64).checked_sub(1i64).expect("revl: Int overflow")) { String::from("kw") } else { String::from("ident") };
-        return Step { i: sw.j, line: line, tok: Token { kind: kind2, text: sw.out.clone(), line: line } };
+        return Step { i: sw.j, line: line, tok: Tok { kind: kind2, text: sw.out.clone(), line: line } };
     }
     if (cc == 39i64) {
         let sq = scan_quoted(source, (i).checked_add(1i64).expect("revl: Int overflow"), 39i64, source_revl_cs);
         if (sq.j == (0i64).checked_sub(1i64).expect("revl: Int overflow")) {
-            return Step { i: (source_revl_cs.len() as i64), line: line, tok: Token { kind: String::from("error"), text: String::from("unterminated string"), line: line } };
+            return Step { i: (source_revl_cs.len() as i64), line: line, tok: Tok { kind: String::from("error"), text: String::from("unterminated string"), line: line } };
         }
         if dollar_interp(&sq.out) {
-            return Step { i: (source_revl_cs.len() as i64), line: line, tok: Token { kind: String::from("error"), text: String::from("plain string does not interpolate"), line: line } };
+            return Step { i: (source_revl_cs.len() as i64), line: line, tok: Tok { kind: String::from("error"), text: String::from("plain string does not interpolate"), line: line } };
         }
-        return Step { i: sq.j, line: line, tok: Token { kind: String::from("string"), text: sq.out.clone(), line: line } };
+        return Step { i: sq.j, line: line, tok: Tok { kind: String::from("string"), text: sq.out.clone(), line: line } };
     }
     if is_digit(&c) {
         let nx = { let _rsn = source_revl_cs.len() as i64; let _rsa = { let x = ((i).checked_add(1i64).expect("revl: Int overflow")) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn) }; let _rsb = { let x = ((i).checked_add(2i64).expect("revl: Int overflow")) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn).max(_rsa) }; source_revl_cs.iter().skip(_rsa as usize).take((_rsb - _rsa) as usize).collect::<String>() };
@@ -41671,18 +42122,18 @@ fn step(source: &str, i: i64, line: i64, source_revl_cs: &[char]) -> Step {
             }
             let g = scan_grouped(source, (i).checked_add(2i64).expect("revl: Int overflow"), &valid, source_revl_cs);
             if (g.j == (0i64).checked_sub(1i64).expect("revl: Int overflow")) {
-                return Step { i: (source_revl_cs.len() as i64), line: line, tok: Token { kind: String::from("error"), text: String::from("bad numeric literal"), line: line } };
+                return Step { i: (source_revl_cs.len() as i64), line: line, tok: Tok { kind: String::from("error"), text: String::from("bad numeric literal"), line: line } };
             }
             let val = radix_value(&g.out, base);
             if (val == (0i64).checked_sub(1i64).expect("revl: Int overflow")) {
-                return Step { i: (source_revl_cs.len() as i64), line: line, tok: Token { kind: String::from("error"), text: String::from("int literal out of 64-bit range"), line: line } };
+                return Step { i: (source_revl_cs.len() as i64), line: line, tok: Tok { kind: String::from("error"), text: String::from("int literal out of 64-bit range"), line: line } };
             }
             let gj = g.j;
-            return Step { i: gj, line: line, tok: Token { kind: String::from("int"), text: (val).to_string(), line: line } };
+            return Step { i: gj, line: line, tok: Tok { kind: String::from("int"), text: (val).to_string(), line: line } };
         }
         let ip = scan_grouped(source, i, "0123456789", source_revl_cs);
         if (ip.j == (0i64).checked_sub(1i64).expect("revl: Int overflow")) {
-            return Step { i: (source_revl_cs.len() as i64), line: line, tok: Token { kind: String::from("error"), text: String::from("bad numeric literal"), line: line } };
+            return Step { i: (source_revl_cs.len() as i64), line: line, tok: Tok { kind: String::from("error"), text: String::from("bad numeric literal"), line: line } };
         }
         let mut j = ip.j;
         let mut isf = false;
@@ -41690,7 +42141,7 @@ fn step(source: &str, i: i64, line: i64, source_revl_cs: &[char]) -> Step {
         if (({ let _rsn = source_revl_cs.len() as i64; let _rsa = { let x = (j) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn) }; let _rsb = { let x = ((j).checked_add(1i64).expect("revl: Int overflow")) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn).max(_rsa) }; source_revl_cs.iter().skip(_rsa as usize).take((_rsb - _rsa) as usize).collect::<String>() } == ".") && is_digit(&({ let _rsn = source_revl_cs.len() as i64; let _rsa = { let x = ((j).checked_add(1i64).expect("revl: Int overflow")) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn) }; let _rsb = { let x = ((j).checked_add(2i64).expect("revl: Int overflow")) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn).max(_rsa) }; source_revl_cs.iter().skip(_rsa as usize).take((_rsb - _rsa) as usize).collect::<String>() }))) {
             let fr = scan_grouped(source, (j).checked_add(1i64).expect("revl: Int overflow"), "0123456789", source_revl_cs);
             if (fr.j == (0i64).checked_sub(1i64).expect("revl: Int overflow")) {
-                return Step { i: (source_revl_cs.len() as i64), line: line, tok: Token { kind: String::from("error"), text: String::from("bad numeric literal"), line: line } };
+                return Step { i: (source_revl_cs.len() as i64), line: line, tok: Tok { kind: String::from("error"), text: String::from("bad numeric literal"), line: line } };
             }
             fracpart = String::from(".").revl_concat(&fr.out);
             j = fr.j;
@@ -41709,7 +42160,7 @@ fn step(source: &str, i: i64, line: i64, source_revl_cs: &[char]) -> Step {
             if is_digit(&({ let _rsn = source_revl_cs.len() as i64; let _rsa = { let x = (k.clone()) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn) }; let _rsb = { let x = ((k).checked_add(1i64).expect("revl: Int overflow")) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn).max(_rsa) }; source_revl_cs.iter().skip(_rsa as usize).take((_rsb - _rsa) as usize).collect::<String>() })) {
                 let ex = scan_grouped(source, k.clone(), "0123456789", source_revl_cs);
                 if (ex.j == (0i64).checked_sub(1i64).expect("revl: Int overflow")) {
-                    return Step { i: (source_revl_cs.len() as i64), line: line, tok: Token { kind: String::from("error"), text: String::from("bad numeric literal"), line: line } };
+                    return Step { i: (source_revl_cs.len() as i64), line: line, tok: Tok { kind: String::from("error"), text: String::from("bad numeric literal"), line: line } };
                 }
                 exppart = (String::from("e").revl_concat(&signstr)).revl_concat(&ex.out);
                 j = ex.j;
@@ -41719,13 +42170,13 @@ fn step(source: &str, i: i64, line: i64, source_revl_cs: &[char]) -> Step {
         let jj = j;
         if isf {
             let ftext = (ip.out.revl_concat(&fracpart)).revl_concat(&exppart);
-            return Step { i: jj, line: line, tok: Token { kind: String::from("float"), text: ftext, line: line } };
+            return Step { i: jj, line: line, tok: Tok { kind: String::from("float"), text: ftext, line: line } };
         }
         let ival = radix_value(&ip.out, 10i64);
         if (ival == (0i64).checked_sub(1i64).expect("revl: Int overflow")) {
-            return Step { i: (source_revl_cs.len() as i64), line: line, tok: Token { kind: String::from("error"), text: String::from("int literal out of 64-bit range"), line: line } };
+            return Step { i: (source_revl_cs.len() as i64), line: line, tok: Tok { kind: String::from("error"), text: String::from("int literal out of 64-bit range"), line: line } };
         }
-        return Step { i: jj, line: line, tok: Token { kind: String::from("int"), text: (ival).to_string(), line: line } };
+        return Step { i: jj, line: line, tok: Tok { kind: String::from("int"), text: (ival).to_string(), line: line } };
     }
     if (cc == 64i64) {
         let nxt = { let _rsn = source_revl_cs.len() as i64; let _rsa = { let x = ((i).checked_add(1i64).expect("revl: Int overflow")) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn) }; let _rsb = { let x = ((i).checked_add(2i64).expect("revl: Int overflow")) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn).max(_rsa) }; source_revl_cs.iter().skip(_rsa as usize).take((_rsb - _rsa) as usize).collect::<String>() };
@@ -41743,41 +42194,47 @@ fn step(source: &str, i: i64, line: i64, source_revl_cs: &[char]) -> Step {
             if ((kb < n1) && ({ source_revl_cs[(kb.clone()) as usize].to_string() } == "{")) {
                 let hb = scan_host_body(source, kb.clone(), source_revl_cs);
                 if (hb.j == (0i64).checked_sub(1i64).expect("revl: Int overflow")) {
-                    return Step { i: (source_revl_cs.len() as i64), line: line, tok: Token { kind: String::from("error"), text: String::from("unterminated host body"), line: line } };
+                    return Step { i: (source_revl_cs.len() as i64), line: line, tok: Tok { kind: String::from("error"), text: String::from("unterminated host body"), line: line } };
                 }
                 let nl = count_nl(&({ let _rsn = source_revl_cs.len() as i64; let _rsa = { let x = (i) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn) }; let _rsb = { let x = (hb.j) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn).max(_rsa) }; source_revl_cs.iter().skip(_rsa as usize).take((_rsb - _rsa) as usize).collect::<String>() }));
-                return Step { i: hb.j, line: (line).checked_add(nl).expect("revl: Int overflow"), tok: Token { kind: String::from("hostbody"), text: (backend.revl_concat("{")).revl_concat(&hb.out), line: line } };
+                return Step { i: hb.j, line: (line).checked_add(nl).expect("revl: Int overflow"), tok: Tok { kind: String::from("hostbody"), text: (backend.revl_concat("{")).revl_concat(&hb.out), line: line } };
             }
         }
-        return Step { i: (i).checked_add(1i64).expect("revl: Int overflow"), line: line, tok: Token { kind: String::from("@"), text: String::from("@"), line: line } };
+        return Step { i: (i).checked_add(1i64).expect("revl: Int overflow"), line: line, tok: Tok { kind: String::from("@"), text: String::from("@"), line: line } };
     }
     if (singles().revl_index_of(&c) != (0i64).checked_sub(1i64).expect("revl: Int overflow")) {
-        return Step { i: (i).checked_add(1i64).expect("revl: Int overflow"), line: line, tok: Token { kind: c.clone(), text: c.clone(), line: line } };
+        return Step { i: (i).checked_add(1i64).expect("revl: Int overflow"), line: line, tok: Tok { kind: c.clone(), text: c.clone(), line: line } };
     }
-    return Step { i: (i).checked_add(1i64).expect("revl: Int overflow"), line: line, tok: Token { kind: String::from("error"), text: c, line: line } };
+    return Step { i: (i).checked_add(1i64).expect("revl: Int overflow"), line: line, tok: Tok { kind: String::from("error"), text: c, line: line } };
 }
 
 pub fn lex_src(source: String) -> Vec<Token> {
+    return lex_src_at(source, String::from(""));
+}
+
+pub fn lex_src_at(source: String, fname: String) -> Vec<Token> {
     let source_revl_cs: std::vec::Vec<char> = source.chars().collect();
     let mut out: Vec<Token> = vec![];
     let mut i = 0i64;
     let mut line = 1i64;
+    let mut prev = 0i64;
     let n = (source_revl_cs.len() as i64);
     while (i < n) {
         let s = step(&source, i, line, &source_revl_cs);
         if (s.tok.kind != "") {
-            out.push(s.tok.clone());
+            out.push(Token { kind: s.tok.kind.clone(), text: s.tok.text.clone(), line: s.tok.line, before: { let _rsn = source_revl_cs.len() as i64; let _rsa = { let x = (prev) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn) }; let _rsb = { let x = (i) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn).max(_rsa) }; source_revl_cs.iter().skip(_rsa as usize).take((_rsb - _rsa) as usize).collect::<String>() }, raw: { let _rsn = source_revl_cs.len() as i64; let _rsa = { let x = (i) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn) }; let _rsb = { let x = (s.i) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn).max(_rsa) }; source_revl_cs.iter().skip(_rsa as usize).take((_rsb - _rsa) as usize).collect::<String>() }, file: fname.clone() });
+            prev = s.i;
         }
         i = s.i;
         line = s.line;
     }
     let ll = line;
-    out.push(Token { kind: String::from("eof"), text: String::from(""), line: ll });
+    out.push(Token { kind: String::from("eof"), text: String::from(""), line: ll, before: { let _rsn = source_revl_cs.len() as i64; let _rsa = { let x = (prev) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn) }; let _rsb = { let x = (n) as i64; let x = if x < 0 { x + _rsn } else { x }; x.max(0).min(_rsn).max(_rsa) }; source_revl_cs.iter().skip(_rsa as usize).take((_rsb - _rsa) as usize).collect::<String>() }, raw: String::from(""), file: fname.clone() });
     return out;
 }
 
 fn eof_tok() -> Token {
-    return Token { kind: String::from("eof"), text: String::from(""), line: 0i64 };
+    return mk_tok(String::from("eof"), String::from(""), 0i64);
 }
 
 fn tk(ts: &[Token], i: i64) -> Token {
@@ -41830,7 +42287,7 @@ fn render_arms(xs: &[ArmN]) -> String {
     let mut i = 0i64;
     while (i < xs.revl_length()) {
         let a = (xs)[(i) as usize].clone();
-        let b = if (a.bind == "") { String::from("_") } else { a.bind };
+        let b = if (a.bind == "") { String::from("_") } else { a.bind.clone() };
         let body = if a.isBlk { render_arm_block(&a.blk, a.blkTail.clone()) } else { render(a.body.clone()) };
         out.push((((((String::from("(arm ").revl_concat(&a.pat)).revl_concat(" ")).revl_concat(&b)).revl_concat(" ")).revl_concat(&body)).revl_concat(")"));
         i = (i).checked_add(1i64).expect("revl: Int overflow");
@@ -41864,7 +42321,7 @@ fn render_params(xs: &[ParamN]) -> String {
     let mut i = 0i64;
     while (i < xs.revl_length()) {
         let p = (xs)[(i) as usize].clone();
-        let t = if (p.ty == "") { String::from("_") } else { p.ty };
+        let t = if (p.ty == "") { String::from("_") } else { p.ty.clone() };
         out.push((((String::from("(p ").revl_concat(&p.name)).revl_concat(" ")).revl_concat(&t)).revl_concat(")"));
         i = (i).checked_add(1i64).expect("revl: Int overflow");
     }
@@ -41909,7 +42366,7 @@ pub fn render(e: Expr) -> String {
     Expr::Arrow(a) => { let a = *a; (((String::from("(arrow ").revl_concat(&render_params(&a.params))).revl_concat(" ")).revl_concat(&render(a.body.clone()))).revl_concat(")") },
     Expr::Match(m) => { let m = *m; (((String::from("(match ").revl_concat(&render(m.scrut.clone()))).revl_concat(" ")).revl_concat(&render_arms(&m.arms))).revl_concat(")") },
     Expr::Templ(t) => (String::from("(templ ").revl_concat(&render_parts(&t.parts))).revl_concat(")"),
-    Expr::Hole(h) => (((String::from("(hole ").revl_concat(&if (h.ty == "") { String::from("_") } else { h.ty })).revl_concat(" ")).revl_concat(&if (h.msg == "") { String::from("_") } else { h.msg })).revl_concat(")"),
+    Expr::Hole(h) => (((String::from("(hole ").revl_concat(&if (h.ty == "") { String::from("_") } else { h.ty.clone() })).revl_concat(" ")).revl_concat(&if (h.msg == "") { String::from("_") } else { h.msg.clone() })).revl_concat(")"),
     Expr::RecUpd(r) => { let r = *r; (((String::from("(update ").revl_concat(&render(r.base.clone()))).revl_concat(" ")).revl_concat(&render_inits(&r.upds))).revl_concat(")") },
     Expr::Asset(p) => (String::from("(asset ").revl_concat(&p)).revl_concat(")"),
     Expr::Bad(m) => String::from("(bad)"),
@@ -45063,6 +45520,12 @@ fn a_typed_hole_in_an_extern_acquire_s_undo_is_not_refused() {
 }
 
 #[test]
+fn a_validated_record_response_schema_is_closed__issue__3196_() {
+    let ir = lower_to_ir(String::from("type Row = { name: Str } service S { emission validated fn get(p: Str) -> Row }"));
+    assert!(str_has(&ir, "\"response_schema\": {\"type\": \"object\", \"properties\": {\"name\": {\"type\": \"string\"}}, \"required\": [\"name\"], \"additionalProperties\": false}"));
+}
+
+#[test]
 fn a_verified_method_effect_with_a_site_undo_is_refused__t1_() {
     let v = admit_src(String::from("service W { fn put(k: Str) }\ncomponent Widget provides w: W {\n  let store = effect Map.new() undo store.drop()\n  provide w { fn put(k) {\n      verified effect store.insert(k, \"1\") undo store.remove(k)\n  } }\n}"));
     assert!((v == "T1|`verified effect` in a provide-method body is only allowed on a witnessed effect (issue #1897)"));
@@ -45688,7 +46151,7 @@ fn lower_to_ir_emits_the_services_table_for_a_simple_provider() {
 
 #[test]
 fn lower_to_ir_keeps_both_fns_around_a_one_line_named_test_block() {
-    assert!((lower_to_ir(String::from("fn one() -> Int { return 1 } test \"t\" { assert one() == 1 } fn two() -> Int { return 2 }")) == "{\"ir_version\": 3, \"services\": {}, \"components\": [], \"functions\": [{\"name\":\"one\",\"params\":[],\"returns\":\"Int\",\"public\":false,\"body\":[{\"step\":\"return\",\"expr\":{\"kind\":\"lit\",\"value\":1}}]},{\"name\":\"two\",\"params\":[],\"returns\":\"Int\",\"public\":false,\"body\":[{\"step\":\"return\",\"expr\":{\"kind\":\"lit\",\"value\":2}}]}], \"tests\": [{\"name\": \"t\", \"body\": [{\"step\":\"assert\",\"expr\":{\"kind\":\"bin\",\"op\":\"==\",\"left\":{\"kind\":\"call\",\"callee\":{\"kind\":\"var\",\"name\":\"one\"},\"args\":[]},\"right\":{\"kind\":\"lit\",\"value\":1}}}]}]}"));
+    assert!((lower_to_ir(String::from("fn one() -> Int { return 1 } test \"t\" { assert one() == 1 } fn two() -> Int { return 2 }")) == "{\"ir_version\": 3, \"services\": {}, \"components\": [], \"functions\": [{\"name\":\"one\",\"params\":[],\"returns\":\"Int\",\"public\":false,\"body\":[{\"step\":\"return\",\"expr\":{\"kind\":\"lit\",\"value\":1}}]},{\"name\":\"two\",\"params\":[],\"returns\":\"Int\",\"public\":false,\"body\":[{\"step\":\"return\",\"expr\":{\"kind\":\"lit\",\"value\":2}}]}], \"tests\": [{\"name\": \"t\", \"body\": [{\"step\":\"assert\",\"expr\":{\"kind\":\"bin\",\"op\":\"==\",\"left\":{\"kind\":\"call\",\"callee\":{\"kind\":\"var\",\"name\":\"one\"},\"args\":[]},\"right\":{\"kind\":\"lit\",\"value\":1}},\"file\":\"<string>\",\"line\":1,\"source\":\"one() == 1\",\"line\":1,\"src\":\"assert one() == 1 } fn two() -> Int { return 2\",\"file\":\"<string>\"}]}]}"));
 }
 
 #[test]

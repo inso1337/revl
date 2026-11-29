@@ -26,8 +26,10 @@ import functools
 import hashlib
 import io
 import pickle
+import re
 import sys
 import threading
+import types
 import weakref
 from fnmatch import fnmatchcase
 
@@ -40,6 +42,7 @@ from ..holes import summarize as summarize_holes
 from ..refusal import refusals
 from ..taint import REDACTED_SECRET
 from ..typecheck import compatible
+from . import arg_check as _arg_check
 from . import operator as _operator
 from . import quorum as _quorum
 from . import identity as _identity
@@ -295,13 +298,18 @@ class SessionError(RuntimeError):
     already knows (issue #2845): `target` (what to change), `edit` (the one
     edit), and `reason` (the rule that refused). It rides the MCP refusal
     payload through `server._session_error`, and it is structured only, so a
-    refusal's prose is unchanged."""
+    refusal's prose is unchanged.
+
+    An optional `plain` carries the author-facing sentence of the compile
+    refusal this error rewraps (issue #3432), so the rewrap does not drop it;
+    it rides the diagnostic beside the message."""
 
     def __init__(self, *args: object, code: str | None = None,
-                 repair: dict | None = None) -> None:
+                 repair: dict | None = None, plain: str | None = None) -> None:
         super().__init__(*args)
         self.code = code
         self.repair = repair
+        self.plain = plain
 
 
 def _unencodable_args(key: str, method: str, purpose: str,
@@ -957,6 +965,9 @@ class _Rendered:
     source: str
     code: object = None
     key: tuple | None = None
+    # issue #3597: the sha256 of `source` when a host offered it
+    # (`Session.offer_render`) and this session did not render it
+    offered: str | None = None
 
 
 class _RenderCache:
@@ -977,7 +988,7 @@ class _RenderCache:
 
     def __init__(self, size: int = RENDER_CACHE_SIZE) -> None:
         self.size = size
-        self._entries: list[tuple[tuple, str, object]] = []
+        self._entries: list[tuple[tuple, str, object, str | None]] = []
 
     def __len__(self) -> int:
         return len(self._entries)
@@ -990,22 +1001,42 @@ class _RenderCache:
         return (hashlib.sha256(document).digest(), emitter,
                 getattr(emitter, "emit", None))
 
-    def get(self, key: tuple | None) -> tuple[str, object] | None:
+    def get(self, key: tuple | None) -> tuple[str, object, str | None] | None:
         if key is None:
             return None
-        for index, (held, source, code) in enumerate(self._entries):
+        for index, (held, source, code, offered) in enumerate(self._entries):
             if _same_key(held, key):
                 self._entries.append(self._entries.pop(index))
-                return source, code
+                return source, code, offered
         return None
 
-    def put(self, key: tuple | None, source: str, code) -> None:
+    def put(self, key: tuple | None, source: str, code,
+            offered: str | None = None) -> None:
+        """Keep `source` and `code` under `key`. `offered` is the sha256 of
+        `source` when a host handed it in (issue #3597); it stays with the
+        entry for as long as the entry is kept."""
         if key is None or code is None:
             return
         self._entries = [entry for entry in self._entries
                          if not _same_key(entry[0], key)]
-        self._entries.append((key, source, code))
+        self._entries.append((key, source, code, offered))
         del self._entries[:-self.size]
+
+
+_SLO_COMPOSITION_LINE = re.compile(r"^[ \t]*composition\b", re.MULTILINE)
+_SLO_CLAUSE_HEAD = re.compile(r"^[ \t]*slo\s*\{", re.MULTILINE)
+
+
+def _declares_slo(text: str) -> bool:
+    """Whether `text` can declare a contract: a line starting `composition` and
+    a line starting `slo` followed by `{`, the clause head the parser reads
+    (issue #3597). A cheap pre-check, never the answer: a file that passes is
+    still parsed, and a file that fails it holds no `slo` block. A file that
+    only names `slow` or `slot` fails it. The clause head must start a line, as
+    the owner's direction says, so a whole composition written on one line is
+    not found by this pre-check."""
+    return bool(_SLO_COMPOSITION_LINE.search(text)
+                and _SLO_CLAUSE_HEAD.search(text))
 
 
 def _same_key(held: tuple, key: tuple) -> bool:
@@ -1357,6 +1388,9 @@ class Session:
         # issue #3383: the rendered text and compiled code of the last few
         # documents loaded or swapped in, so a swap back onto one skips both
         self._renders = _RenderCache()
+        # issue #3597: the sha256 of the offered text the generation being
+        # booted runs, for `_record_generation`; None when it rendered its own
+        self._render_offered: str | None = None
         # item 457: the emitted module of the live generation (set at load), so a
         # caller can rebuild native ADT/Result case instances from the canonical
         # wire encoding. None until a composition is loaded.
@@ -1371,6 +1405,9 @@ class Session:
         # the fact. All inert for a composition that declares no `slo` block.
         self._slo_ir: dict | None = None      # the document the contract is read off
         self._slo_composition: str | None = None  # the document a divert re-resolves
+        # issue #3597: the contract was named by `configure_slo`, so `load` and
+        # `swap` do not look for another
+        self._slo_explicit = False
         self._slo_latch: str | None = None    # where a pause/halt is written
         self._slo_signer: str | None = None   # the receipt's `signer` member
         self._slo_last: dict | None = None    # the last verdict this session took
@@ -1768,6 +1805,9 @@ class Session:
         # `unload` and `estop_report` still work, and the way back is
         # `revl recover`, never a resume.
         self._halted = False
+        # issue #3440: the wall-clock timer pump a served session runs while
+        # loaded (None unless `start_wall_clock` armed it; stopped by `unload`)
+        self._wall_pump = None
         # item 524 (awaitable teardown): the single retained close attempt. An
         # async host that closes from its own running loop cannot drive the
         # session's synchronous `_run` (`run_until_complete` refuses to nest a
@@ -1875,6 +1915,27 @@ class Session:
     @property
     def loaded(self) -> bool:
         return self._driver is not None
+
+    def start_wall_clock(self) -> bool:
+        """Issue #3440: drive the timer clock from the wall while this session
+        is held served (`revl serve`). The pump is a daemon thread because a
+        served session's loop runs only per request; a sync timer body fires
+        on the pump thread, the same envelope a host thread already uses.
+        Tests keep the virtual clock: nothing calls this but a serve entry
+        point. Returns True when a pump was armed."""
+        driver = self._driver
+        pump_cls = getattr(getattr(driver, "runtime", None), "WallClockPump", None)
+        if pump_cls is None:
+            return False
+        self.stop_wall_clock()
+        self._wall_pump = pump_cls().start()
+        return True
+
+    def stop_wall_clock(self) -> None:
+        pump = self._wall_pump
+        if pump is not None:
+            self._wall_pump = None
+            pump.stop()
 
     def _require(self):
         if self._frozen:
@@ -2488,9 +2549,45 @@ class Session:
         key = _RenderCache.key(driver.emit, ir)
         held = self._renders.get(key)
         if held is not None:
-            source, code = held
-            return _Rendered(source=source, code=code, key=key)
+            source, code, offered = held
+            return _Rendered(source=source, code=code, key=key,
+                             offered=offered)
         return _Rendered(source=self._render_or_refuse(driver, ir), key=key)
+
+    def offer_render(self, ir: dict, source: str, code=None) -> dict:
+        """Hand this session the text (and code) a host already built for `ir`,
+        so the next load or swap of that document skips the render (and, with
+        `code`, the compile too) (issue #3597).
+
+        The pair is kept under the key `_render_cached` reads: the document's
+        digest plus THIS session's own emitter, so a pair offered for another
+        document, or read by a session with another emitter, is never used.
+        Nothing else changes: every admission gate still runs on the load or
+        swap that picks it up, and each generation still gets its own module.
+        `code`, when None, is `source` compiled here; a source that does not
+        compile is refused and nothing is kept.
+
+        The host vouches that `source` is what the py emitter renders for `ir`;
+        the session keys it on the document but does not re-render to check.
+        The generation that runs it records `renderOffered`, the sha256 of
+        `source`, in its history entry. Returns that digest and whether `ir`
+        had a key (a document that cannot be keyed is not kept)."""
+        if not isinstance(source, str):
+            raise SessionError("offer_render: `source` must be the module text")
+        if code is not None and not isinstance(code, types.CodeType):
+            raise SessionError("offer_render: `code` must be a code object")
+        emit = _backend()[0]
+        key = _RenderCache.key(emit, ir)
+        if code is None:
+            try:
+                code = compile(source, "<revl-run offered>", "exec")
+            except (SyntaxError, ValueError) as exc:
+                raise SessionError(
+                    f"offer_render: the offered source does not compile "
+                    f"({exc})") from exc
+        digest = hashlib.sha256(source.encode("utf-8")).hexdigest()
+        self._renders.put(key, source, code, digest)
+        return {"renderOffered": digest, "kept": key is not None}
 
     def _prepare_module(self, ir: dict, rendered: _Rendered | None = None):
         """Emit the module and, when recording, instrument it before load.
@@ -2511,7 +2608,11 @@ class Session:
             module = self._emit_or_refuse(driver, ir, rendered.source,
                                           rendered.code)
             self._renders.put(rendered.key, rendered.source,
-                              getattr(driver, "emitted_code", None))
+                              getattr(driver, "emitted_code", None),
+                              rendered.offered)
+        # issue #3597: the generation `_record_generation` records next ran a
+        # text the host offered, or did not (every call settles it afresh)
+        self._render_offered = None if rendered is None else rendered.offered
         if self.recorder is not None:
             filename, source = driver.emitted
             self.recorder.register_source(filename, source)
@@ -2624,6 +2725,34 @@ class Session:
         # running composition untouched.
         self._check_cache_applicability(ir, new_map)
         old_ir = self.ir
+        # issue #3584: a successor that acquires an `effect lease` cannot be
+        # swapped in place while the running generation holds the same lease:
+        # the old generation's teardown runs the lease's own `undo l.revoke()`,
+        # which retires the grant the successor's activation needs, so the
+        # successor failed LeaseRefused AND the rollback failed the same way,
+        # leaving the key without a provider. Refuse here, before any teardown,
+        # so gen N keeps serving; unload + load raises the lease ticket instead
+        # (`_enforce_lease_gate` at load). A live grant that is NOT the running
+        # generation's own lease is not touched by its teardown, so a successor
+        # covered by such a grant still swaps.
+        running = {(lz["component"], lz["capability"])
+                   for lz in _collect_lease_requests(old_ir)}
+        for lz in _collect_lease_requests(ir):
+            cap = lz["capability"]
+            same_as_running = (lz["component"], cap) in running
+            live = self._live_lease_grant(lz["component"], cap) is not None
+            if same_as_running or not live:
+                why = ("the running generation's teardown would revoke that "
+                       "grant (the lease's own undo), so the successor could "
+                       "not activate and the rollback would fail too"
+                       if same_as_running else
+                       "no live standing grant covers it, so the lease needs "
+                       "a ticket first")
+                raise SessionError(
+                    f"swap refused before teardown: component "
+                    f"`{lz['component']}` acquires `effect lease` on {cap}, and "
+                    f"{why}. Unload and load instead: load raises the lease "
+                    "ticket, approve it, mint the grant, and re-load")
         # item 334 disclosure gate: an AGENT-authored successor crosses the
         # trust boundary, so gen N's live OPERATOR state must not carry onto it
         # through any channel that is not explicitly declared AND §5-typed on
@@ -3527,7 +3656,8 @@ class Session:
             message = error.message + (f" ({error.hint})" if error.hint else "")
             raise SessionError(
                 f"rollback refused: {message}. The running composition is "
-                f"untouched.", code=error.code) from error
+                f"untouched.", code=error.code,
+                plain=getattr(error, "plain", None)) from error
 
     def _live_state_or_reason(self) -> tuple[list[str], str | None]:
         """The components holding live state, or why that could not be read:
@@ -3607,7 +3737,8 @@ class Session:
         signed receipt rather than pretending to a stop it did not perform.
         """
         if composition is not None:
-            self._slo_bind(composition, root)
+            if self._slo_bind(composition, root):
+                self._slo_explicit = True
         if latch is not None:
             self._slo_latch = latch
         if signer is not None:
@@ -3664,10 +3795,12 @@ class Session:
         substring pre-check keeps a load that has no contract to find from
         re-parsing its own sources.
         """
+        if self._slo_explicit:
+            return          # issue #3597: `configure_slo` already bound one
         for path in (origin or {}).get("files") or []:
             try:
-                with open(path, encoding="utf-8") as handle:
-                    if "slo" not in handle.read():
+                with open(path, encoding="utf-8-sig") as handle:
+                    if not _declares_slo(handle.read()):
                         continue
                 if self._slo_bind(path):
                     return
@@ -3958,6 +4091,11 @@ class Session:
         }
         if agent_authored is not None:
             entry["agentAuthored"] = bool(agent_authored)
+        # consumed here: a generation recorded without a `_prepare_module`
+        # (an apply) must not carry the previous generation's digest
+        offered, self._render_offered = self._render_offered, None
+        if offered is not None:
+            entry["renderOffered"] = offered
         self._history.append(entry)
         # bounded retention: the oldest generations age out. `undo --to` below
         # the floor is refused (see `undo`) instead of reaching for one gone.
@@ -4059,7 +4197,11 @@ class Session:
                  # and `revl plan`'s E4 reads THESE bytes rather than a second
                  # derivation of them.
                  **({"sloReceipt": e["sloReceipt"]}
-                    if e.get("sloReceipt") is not None else {})}
+                    if e.get("sloReceipt") is not None else {}),
+                 # issue #3597: the sha256 of the host-offered module text the
+                 # generation ran. Additive and omit-by-default.
+                 **({"renderOffered": e["renderOffered"]}
+                    if e.get("renderOffered") is not None else {})}
                 for e in self._history
             ],
         }
@@ -4466,6 +4608,29 @@ class Session:
         running_ir = self.ir
         resulting_ir = artifact["resultingIR"]
         operations = artifact["operations"]
+
+        # issue #3534: at apply, the rows of the RESULTING composition are
+        # re-checked against the REPLACEMENT's declared config (and the
+        # session's host table folded in), before anything is torn down. A
+        # row or host value the new schema no longer admits refuses here,
+        # naming the row, the field and the declared type.
+        from ..composition import check_resulting_rows  # noqa: PLC0415
+        from ..errors import RevlError  # noqa: PLC0415
+        try:
+            _configure_rows_from_host(resulting_ir, self.config)
+            check_resulting_rows(resulting_ir, "<apply>")
+        except RevlError as error:
+            return {
+                "applied": False,
+                "failedAt": None,
+                "reason": f"config check at apply: {error}",
+                "steps": [],
+                "rolledBack": False,
+                "noResidue": True,  # nothing was applied, so nothing to roll back
+                "registry": {"baseline": driver.root.registry.size,
+                             "afterRollback": driver.root.registry.size},
+                "state": self.state(drain=True),
+            }
 
         registry_baseline = driver.root.registry.size
         result_module = self._emit_or_refuse(driver, resulting_ir)
@@ -6113,6 +6278,7 @@ class Session:
 
     @_one_turn
     def _reset(self) -> None:
+        self.stop_wall_clock()
         if self._driver is not None:
             self._driver.runtime.clear_session_owner()
         # item 330: drop the admit-crossing binding so a torn-down session is
@@ -6167,6 +6333,7 @@ class Session:
         self._slo_last = None
         self._slo_ir = None
         self._slo_composition = None
+        self._slo_explicit = False
         # the surface epoch resets with the generation: a fresh (unloaded) session
         # is at 0, and the next `load` moves it to 1 alongside the generation
         # (design 460 §3).
@@ -6697,10 +6864,27 @@ class Session:
     # -- interaction -------------------------------------------------------
 
     @_one_turn
+    def check_args(self, key: str, method: str, args: list | None = None) -> None:
+        """Refuse `args` that do not have the parameter types the service
+        declares for `key.method`, naming the method, the parameter and the path
+        of the first mismatch (`shapes.keep: b.h is missing`). Returns nothing
+        when they conform. `call` runs this on every call by default; an
+        embedder whose arguments are values the session returned can pass
+        `check=False` there and check only the calls that take data from outside
+        with this method (issue #3345)."""
+        self._require()
+        err = _arg_check.args_error(self.ir, key, method, args)
+        if err is not None:
+            raise SessionError(err, code="ARGS")
+
     def call(self, key: str, method: str, args: list | None = None,
-             *, raw: bool = False) -> dict:
+             *, raw: bool = False, check: bool = True) -> dict:
         """Invoke a provided service operation on the running composition —
         how an agent actually *tests* what it just loaded.
+
+        `check` (default on) refuses, before the method runs, arguments that do
+        not have the declared parameter types (`check_args`); `check=False` hands
+        them over as they are.
 
         `result` is rendered for JSON by `_plain` (best-effort, lossy for an ADT
         / `Result` case, which becomes its `repr`) — the shape the MCP wire and
@@ -6722,6 +6906,8 @@ class Session:
         target = getattr(service, method, None)
         if target is None or not callable(target):
             raise SessionError(f"`{key}.{method}` is not callable on the provided value")
+        if check:
+            self.check_args(key, method, args)
 
         # item 310: the seam-method cache gate. Active only for a `cache
         # capability`/`external` method under a policy with a ledger — a no-policy
@@ -11290,7 +11476,8 @@ class Session:
             raise SessionError(
                 f"the recorded turn no longer compiles against the restored base "
                 f"({error}); forward recovery does not resume it on stale "
-                f"authority (design 460 §2.1)") from None
+                f"authority (design 460 §2.1)",
+                plain=getattr(error, "plain", None)) from None
         merged = self._merged_turn_ir(turn_doc)
         return {"baseManifestHash": self._base_manifest_hash(),
                 "classMapDigest": self._class_map_digest(

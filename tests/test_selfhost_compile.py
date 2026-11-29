@@ -125,7 +125,14 @@ def compile_rvl() -> dict:
     """selfhost/compile.rvl — the ONE co-compiled artifact holding the whole
     native pipeline (lower + emit_py + emit_rust `use`d together). That this even
     compiles and execs is the SEAM-2-is-closed / 3-way-co-compilation proof."""
-    return _exec_selfhost("selfhost/compile.rvl")
+    ns = _exec_selfhost("selfhost/compile.rvl")
+    # The reference's parse_file stamps a file's CWD-relative spelling
+    # (src/revl/parser.py's `relpath_or_abs`), and an assert step's `file` key
+    # (issue #3499) reaches the py output verbatim, so the native driver's
+    # `path` argument is handed the same spelling here.
+    native_at = ns["compile_to_at"]
+    ns["compile_to_at"] = lambda s, t, p: native_at(s, t, os.path.relpath(p) if p else p)
+    return ns
 
 
 @pytest.fixture(scope="module")
@@ -134,6 +141,14 @@ def compile_to(compile_rvl):
     reference on the function surface) | "REFUSED|<TAG>|<msg>" | "UNKNOWN_TIER|<t>".
     Takes only the raw source string — no reference is in its chain."""
     return compile_rvl["compile_to"]
+
+
+@pytest.fixture(scope="module")
+def compile_to_at(compile_rvl):
+    """The path-taking native driver. A document's name is provenance the
+    emitters now print in assert diagnostics (issue #3499), so a byte-exact
+    comparison against `compile_files([path])` must pass the same path."""
+    return compile_rvl["compile_to_at"]
 
 
 @pytest.fixture(scope="module")
@@ -284,7 +299,7 @@ def _fixture_path(subdir: str, name: str) -> Path:
     "tier,subdir,name", NATIVE_CORPUS_PARAMS,
     ids=[f"{t}:{n}" for t, _, n in NATIVE_CORPUS])
 def test_native_compile_is_byte_identical_with_no_reference(
-        compile_to, reference_emit, tier, subdir, name):
+        compile_to_at, reference_emit, tier, subdir, name):
     """THE HEADLINE. The whole chain, end to end, on one function document:
     ``compile_to(source, tier)`` — which runs lower_to_ir + emit_<tier>_src, both
     native, in one co-compiled revl artifact — produces the target source
@@ -297,8 +312,9 @@ def test_native_compile_is_byte_identical_with_no_reference(
     path = _fixture_path(subdir, name)
     source = path.read_text(encoding="utf-8")
 
-    # native output — source string in, target bytes out; nothing else touched
-    got = compile_to(source, tier)
+    # native output — source string in, target bytes out; the corpus path is
+    # provenance the assert diagnostics print, not an input to the compiler
+    got = compile_to_at(source, tier, str(path.relative_to(ROOT)))
     assert not got.startswith(("REFUSED|", "UNKNOWN_TIER|")), (
         f"native driver did not emit for {tier}:{name}: {got[:80]!r}")
 
@@ -314,7 +330,7 @@ def test_native_compile_is_byte_identical_with_no_reference(
     "tier,subdir,name", COMPONENT_CORPUS,
     ids=[f"{t}:{n}" for t, _, n in COMPONENT_CORPUS])
 def test_native_compile_of_component_program_is_byte_identical(
-        compile_to, reference_emit, tier, subdir, name):
+        compile_to_at, reference_emit, tier, subdir, name):
     """THE CAPSTONE (roadmap item 262). The whole chain, end to end, on a COMPONENT
     or extern document: ``compile_to(source, tier)`` — lower_to_ir + emit_<tier>_src,
     both native, one co-compiled artifact — produces the target source BYTE-FOR-BYTE
@@ -330,7 +346,7 @@ def test_native_compile_of_component_program_is_byte_identical(
     path = _fixture_path(subdir, name)
     source = path.read_text(encoding="utf-8")
 
-    got = compile_to(source, tier)
+    got = compile_to_at(source, tier, str(path.relative_to(ROOT)))
     assert not got.startswith(("REFUSED|", "UNKNOWN_TIER|")), (
         f"native driver did not emit for {tier}:{name}: {got[:80]!r}")
 
@@ -464,7 +480,7 @@ WIRED_TIER_CORPUS = (
     "tier,subdir,name", WIRED_TIER_CORPUS,
     ids=[f"{t}:{n}" for t, _, n in WIRED_TIER_CORPUS])
 def test_native_compile_on_the_tiers_wired_by_item_146(
-        compile_to, reference_emit, tier, subdir, name):
+        compile_to_at, reference_emit, tier, subdir, name):
     """The three tiers item 146 gap 2 admitted, held to the same standard as the
     first three: ``compile_to(source, tier)`` — native frontend, native IR
     producer, native emitter, ONE co-compiled revl artifact — produces the target
@@ -473,7 +489,7 @@ def test_native_compile_on_the_tiers_wired_by_item_146(
     path = _fixture_path(subdir, name)
     source = path.read_text(encoding="utf-8")
 
-    got = compile_to(source, tier)
+    got = compile_to_at(source, tier, str(path.relative_to(ROOT)))
     assert not got.startswith(("REFUSED|", "UNKNOWN_TIER|")), (
         f"native driver did not emit for {tier}:{name}: {got[:80]!r}")
 
@@ -840,14 +856,6 @@ LOWER_GAP_DOCS: dict[str, tuple[str, ...]] = {
         # `stdlib_builtins.rvl` and the borrowed
         # `../emit_ts_corpus/property_edges.rvl` — left it with the
         # `sized_length` property form.)
-        # issue #3095: the native producer leaves the component's `let-effect`
-        # binder raw (`ctx` stays `ctx` in its IR), so the native emitter's
-        # binding ladder lands on `ctx_` while the reference frontend escaped
-        # the binder to `ctx_` and the ladder reaches `ctx__`. The java byte
-        # oracle in tests/test_selfhost_emit_java.py holds this document
-        # byte-exact on the REFERENCE IR, so the residual is the producer's
-        # `_safe_name` handling, not the emitter.
-        "comp_provide_ctx_bind.rvl",
     ),
     "rust": (
         # (`component_edges.rvl` left this list with issue #1818: its provide
@@ -962,7 +970,8 @@ def test_the_residual_is_located_in_lower_not_in_the_emitter(
             "IR, so this document is an EMITTER gap, not a lower.rvl gap — the "
             "emitter half of item 146 no longer holds over the enumerated corpus")
 
-        if compile_rvl["compile_to_at"](path.read_text(encoding="utf-8"), tier, str(path)) != want:
+        if compile_rvl["compile_to_at"](path.read_text(encoding="utf-8"), tier,
+                                        str(path.resolve().relative_to(ROOT))) != want:
             diverged.append(name)
 
     expected = list(LOWER_GAP_DOCS[tier])
@@ -974,6 +983,40 @@ def test_the_residual_is_located_in_lower_not_in_the_emitter(
         f"LOWER_GAP_DOCS[{tier!r}]): {closed}\n"
         f"  newly diverging (a lower.rvl regression, or a corpus document whose "
         f"IR surface lower.rvl does not cover yet): {opened}")
+
+
+# Issue #3350. A provider capture named like a host or emitter scaffolding
+# name (`ctx`, `cfg`, `err`) is a `let-effect` binder, and the reference
+# frontend escapes it (`_safe_name`) before any emitter's binding ladder runs.
+# The native producer wrote the spelling as the author had it, so the java
+# ladder landed one rung short of the reference's. Held on the tiers whose native
+# chain compiles this component: go refuses the host acquisition (a named
+# UNSUPPORTED refusal) and the reference refuses it on wasm, and the native ts
+# emitter ladders `ctx_` one rung short of the reference even from the
+# reference IR (issue #3573, pinned as a strict xfail).
+_CAPTURE_DOC = (
+    "service Store {\n  fn get(key: Str) -> Opt[Int]\n"
+    "  emission fn put(key: Str, value: Int)\n}\n"
+    "component Ledger provides store: Store {\n"
+    "  let NAME = effect Map.new() undo NAME.drop()\n"
+    "  provide store {\n"
+    "    fn get(key) = NAME.get(key)\n"
+    "    fn put(key, value) {\n"
+    "      effect NAME.insert(key, value)\n"
+    "      undo   NAME.remove(key)\n"
+    "    }\n  }\n}\n")
+
+
+@pytest.mark.parametrize("tier,name", [
+    pytest.param(tier, name, marks=pytest.mark.xfail(
+        strict=True, reason="issue #3573")) if (tier, name) == ("ts", "ctx")
+    else (tier, name)
+    for tier in ("py", "ts", "java", "rust") for name in ("ctx", "cfg", "err")])
+def test_a_provider_capture_named_like_scaffolding_compiles_natively_as_the_reference(
+        compile_to, reference_emit, tier, name):
+    source = "fn seed() -> Int {\n  return 0\n}\n" + _CAPTURE_DOC.replace("NAME", name)
+    want = reference_emit[tier](compile_source(source, "t.rvl"))
+    assert compile_to(source, tier) == want
 
 
 # Issue #2594. A component whose body holds one step the native IR producer
@@ -1670,14 +1713,15 @@ def test_native_driver_resolves_a_use_on_the_import_path(
     assert got == want
 
 
-def test_native_driver_does_not_yet_refuse_a_bare_private_call_3004(
+def test_native_driver_refuses_a_bare_private_call_3004_3544(
         compile_rvl, tmp_path, monkeypatch):
-    """Issue #3004, pinned self-host gap: the reference refuses a BARE call to
-    another module's non-`pub` fn as module-private (G1), as it refuses the
-    named import of it. The native driver does not yet: its module admission
-    (`ad_imports_refusal`, selfhost/compile.rvl) reads only the names a `use`
-    list spells, and selfhost/lower.rvl's name resolver switches off for a text
-    with a `use`. This test turns red when the rule is ported; flip it then."""
+    """Issues #3004/#3544: the reference refuses a BARE call to another
+    module's non-`pub` fn as module-private (G1), as it refuses the named
+    import of it. The native driver now refuses it the same way:
+    `ad_bare_private_refusal`/`ad_priv_rewrite` (selfhost/compile.rvl) check
+    the document's own IR and rewrite the gate's requirement sentence when the
+    name is a pure dependency's private declaration, because the gate's name
+    resolver switches off for a text with a `use`."""
     monkeypatch.delenv("REVL_IMPORT_PATH", raising=False)
     # `one` is imported so lib.rvl's pure declarations join the program; a
     # module reached only for a service contributes no fn at all
@@ -1690,7 +1734,89 @@ def test_native_driver_does_not_yet_refuse_a_bare_private_call_3004(
     with pytest.raises(RevlError, match="`helper` is module-private in"):
         compile_files([str(doc)])
     got = compile_rvl["compile_to_at"](doc.read_text(encoding="utf-8"), "py", str(doc))
-    assert "module-private" not in got, got[:300]
+    assert got.startswith("REFUSED|G1|"), got[:200]
+    assert "`helper` is module-private in" in got, got[:300]
+    assert "cannot be imported (G1)" in got, got[:300]
+
+
+def test_native_driver_refuses_a_bare_private_call_in_a_fn_body_3544(
+        compile_rvl, tmp_path, monkeypatch):
+    """Issue #3544, the fn-body shape: a bare `helper(one())` in a `fn` body is
+    module-private G1 on both engines — the driver used to emit it (the link
+    carried the extern in), because the gate's resolver is off for a `use`
+    text."""
+    monkeypatch.delenv("REVL_IMPORT_PATH", raising=False)
+    (tmp_path / "lib.rvl").write_text(
+        _LIB_STORE + "pub fn one() -> Int { return 1 }\n"
+        "fn helper(x: Int) -> Int { return x }\n", encoding="utf-8")
+    doc = tmp_path / "doc.rvl"
+    doc.write_text('use "./lib.rvl" { Store, one }\n\n'
+                   'pub fn f() -> Int { return helper(one()) }\n', encoding="utf-8")
+    with pytest.raises(RevlError, match="`helper` is module-private in"):
+        compile_files([str(doc)])
+    got = compile_rvl["compile_to_at"](doc.read_text(encoding="utf-8"), "py", str(doc))
+    assert got.startswith("REFUSED|G1|"), got[:200]
+    assert "`helper` is module-private in" in got, got[:300]
+
+
+def test_native_driver_refuses_a_bare_private_extern_call_3544(
+        compile_rvl, tmp_path, monkeypatch):
+    """Issue #3544, the extern shape: a bare call to a used module's non-`pub`
+    extern is module-private G1 — the driver used to LINK the extern in and
+    emit the call, a false accept the reference never makes."""
+    monkeypatch.delenv("REVL_IMPORT_PATH", raising=False)
+    (tmp_path / "lib.rvl").write_text(
+        _LIB_STORE
+        + "pub extern pure fn open(p: Str) -> Int = @py { return 1 }\n"
+        + "extern pure fn raw(p: Str) -> Int = @py { return 2 }\n",
+        encoding="utf-8")
+    doc = tmp_path / "doc.rvl"
+    doc.write_text('use "./lib.rvl" { Store, open }\n\n'
+                   'pub fn f() -> Int { return raw("x") + open("y") }\n',
+                   encoding="utf-8")
+    with pytest.raises(RevlError, match="`raw` is module-private in"):
+        compile_files([str(doc)])
+    got = compile_rvl["compile_to_at"](doc.read_text(encoding="utf-8"), "py", str(doc))
+    assert got.startswith("REFUSED|G1|"), got[:200]
+    assert "`raw` is module-private in" in got, got[:300]
+
+
+def test_native_driver_keeps_the_generic_g1_for_a_service_only_use_3544(
+        compile_rvl, tmp_path, monkeypatch):
+    """Issue #3544, the boundary: a module `use`d for its service ALONE is not
+    a pure dependency, so the reference does not put its private names in its
+    `module_private` map — a bare read of one draws the generic G1, which the
+    driver now spells too (not the module-private sentence)."""
+    monkeypatch.delenv("REVL_IMPORT_PATH", raising=False)
+    (tmp_path / "lib.rvl").write_text(
+        _LIB_STORE + "fn helper(x: Int) -> Int { return x }\n", encoding="utf-8")
+    doc = tmp_path / "doc.rvl"
+    doc.write_text('use "./lib.rvl" { Store }\n\n'
+                   'pub fn f() -> Int { return helper(1) }\n', encoding="utf-8")
+    with pytest.raises(RevlError, match="`helper` is not declared in this function"):
+        compile_files([str(doc)])
+    got = compile_rvl["compile_to_at"](doc.read_text(encoding="utf-8"), "py", str(doc))
+    assert got == "REFUSED|G1|`helper` is not declared in this function", got[:200]
+
+
+def test_native_driver_admits_a_pub_extern_call_3544(
+        compile_rvl, tmp_path, monkeypatch):
+    """Positive control for the bare-private check (over a linkable module —
+    externs and a service only): a call to an imported `pub extern` is
+    admitted and emitted, as the reference admits it."""
+    monkeypatch.delenv("REVL_IMPORT_PATH", raising=False)
+    (tmp_path / "lib.rvl").write_text(
+        _LIB_STORE
+        + "pub extern pure fn open(p: Str) -> Int = @py { return 1 }\n"
+        + "extern pure fn raw(p: Str) -> Int = @py { return 2 }\n",
+        encoding="utf-8")
+    doc = tmp_path / "doc.rvl"
+    doc.write_text('use "./lib.rvl" { Store, open }\n\n'
+                   'pub fn f() -> Int { return open("y") }\n', encoding="utf-8")
+    compile_files([str(doc)])
+    got = compile_rvl["compile_to_at"](doc.read_text(encoding="utf-8"), "py", str(doc))
+    assert not got.startswith("REFUSED"), got[:200]
+
 
 
 def test_native_import_check_passes_every_stdlib_and_truc_module(compile_rvl):
@@ -2540,14 +2666,16 @@ def test_native_gate_admits_the_whole_emit_surface(admit):
                 assert verdict == "", f"{key}: {verdict!r}"
 
 
-# Issue #2402: the reference checker now builds and matches values of a user
-# generic variant (`type Mb[T] = Jj(T) | Nn`); `selfhost/lower.rvl` does not
-# yet. The documents are the reference's own test table,
-# tests/test_generic_variant_construction.py, and each entry records what the
-# native chain gives for it on py, so the difference is NAMED rather than
-# passing for agreement. Same ratchet as NATIVE_GATE_GAPS: the day the
-# self-host follows the reference, these tests fail on the stale entry, and
-# the entry is DELETED rather than reworded.
+# Issue #2472: the self-host now follows the reference on user generic variant
+# construction and arm binding. `selfhost/lower.rvl` carries the declaration's
+# type parameters (`vpar <Name>`) and substitutes them at each use, the way
+# `selfhost/lower.rvl` already instantiated a generic RECORD, and the reference
+# does in `generic_case_type`, `applied_variant_spec` / `_scrutinee_spec` and
+# `_check_generic_case` (issue #2402). The documents are the reference's own
+# test table, tests/test_generic_variant_construction.py, so the pin table that
+# recorded the old difference is gone and the table itself is the test: every
+# ADMITTED document compiles BYTE-FOR-BYTE on py, every REFUSED document is
+# refused with the reference's own message.
 #
 # The reference ADMITS these and the native gate refuses them loudly, with the
 # message the reference gave before the fix (the bare head `Mb`).
@@ -2572,8 +2700,13 @@ GENERIC_VARIANT_LOUD_REFUSALS: dict[str, str] = {
 # over `Mb[Int]` binds `Int`, so returning it as `Str` is a mismatch); both
 # were admitted by the reference too before the fix. Each entry fails in either
 # direction, on the reference or on the gate.
-GENERIC_VARIANT_SILENT_ADMITS = ("arm_binds_second_parameter",
+GENERIC_VARIANT_SILENT_ADMITS = ("aggregate_missing_agreed",
+                                 "arm_binds_second_parameter",
                                  "arm_binds_substituted_payload")
+# The one remaining difference is #2981 and NOT a generic-variant construction:
+# while the self-host gate admits it, because the provided type has no declared
+# `cases` row to judge. Silent direction, tracked separately.
+GENERIC_VARIANT_SILENT_ADMITS = ("aggregate_missing_agreed",)
 
 
 def _generic_variant_docs():
@@ -2586,23 +2719,47 @@ def _generic_variant_silent_admit_doc(name):
     return _generic_variant_docs().REFUSED[name]
 
 
-@pytest.mark.parametrize("name", sorted(GENERIC_VARIANT_LOUD_REFUSALS))
-def test_generic_variant_program_is_refused_loudly_by_the_native_chain(
-        compile_to, name):
-    """Issue #2402: the reference admits it, the native chain refuses it with
-    the recorded REFUSED verdict. A change in either answer fails here."""
+@pytest.mark.parametrize("name", sorted(_generic_variant_docs().ADMITTED))
+def test_generic_variant_program_compiles_byte_identically(
+        compile_to, reference_emit, name):
+    """Issue #2472: every document the reference ADMITS compiles to the
+    reference's own py bytes through the native chain: the construction is
+    typed with its type arguments substituted (`Jj(1)` is `Mb[Int]`), the bare
+    nullary case is the `Any` placeholder, and the match arm binds the
+    substituted payload."""
     source = _generic_variant_docs().ADMITTED[name]
-    compile_source(source)  # the reference admits it
     got = compile_to(source, "py")
-    assert got == GENERIC_VARIANT_LOUD_REFUSALS[name], (
-        f"{name}: recorded as {GENERIC_VARIANT_LOUD_REFUSALS[name]!r}, now "
-        f"{got[:160]!r}. If the self-host now matches the reference, DELETE "
-        f"the entry and compare bytes instead.")
+    assert not got.startswith(("REFUSED|", "UNKNOWN_TIER|")), (
+        f"{name}: the native chain refuses a document the reference admits: "
+        f"{got[:200]!r}")
+    want = reference_emit["py"](compile_source(source))
+    assert got == want, (
+        f"{name}: the native chain diverged from the reference\n"
+        f"--- lengths ref={len(want)} got={len(got)} ---")
+
+
+@pytest.mark.parametrize("name", sorted(_generic_variant_docs().REFUSED))
+def test_generic_variant_misuse_is_refused_with_the_reference_message(
+        compile_to, name):
+    """Issue #2472: every document the reference REFUSES is refused by the
+    native chain with the reference's message VERBATIM — the whole sentence and
+    the position prefix, not a fragment: a wrong payload names the SUBSTITUTED
+    payload type, and an arm over `Mb[Int]` binds `Int`. The expected text is
+    the reference's own `RevlError`, minus its `<string>:<line>: ` prefix, so
+    the test cannot drift from the table it reads."""
+    source, _ = _generic_variant_docs().REFUSED[name]
+    with pytest.raises(RevlError) as refused:
+        compile_source(source)
+    reference = str(refused.value).split(": ", 1)[1]
+    got = compile_to(source, "py")
+    assert got == "REFUSED|T1|" + reference, (
+        f"{name}: the native verdict is {got[:220]!r}, the reference's message "
+        f"{reference!r}")
 
 
 @pytest.mark.parametrize("name", GENERIC_VARIANT_SILENT_ADMITS)
 def test_generic_variant_difference_is_a_known_silent_admit(compile_to, name):
-    """Issue #2402: the reference refuses it, the native chain still emits.
+    """Issues #2402 and #2981: the reference refuses it, the native chain still emits.
     Fails the day the native chain refuses too, so the entry is removed."""
     source, message = _generic_variant_silent_admit_doc(name)
     with pytest.raises(RevlError) as refused:
@@ -2785,12 +2942,12 @@ _SECRET_DOCS = [("py", "emit_py_corpus"), ("ts", "emit_ts_corpus")]
 
 @pytest.mark.parametrize("tier,subdir", _SECRET_DOCS, ids=[t for t, _ in _SECRET_DOCS])
 def test_native_compile_carries_the_declared_secret_marking(
-        compile_to, reference_emit, tier, subdir):
+        compile_to_at, reference_emit, tier, subdir):
     """A program declaring `Secret[T]` compiles natively to the same bytes the
     reference compile produces — markings included."""
     path = _fixture_path(subdir, "secrets.rvl")
     source = path.read_text(encoding="utf-8")
-    got = compile_to(source, tier)
+    got = compile_to_at(source, tier, str(path.relative_to(ROOT)))
     assert not got.startswith(("REFUSED|", "UNKNOWN_TIER|")), got[:80]
     want = reference_emit[tier](compile_files([str(path)]))
     assert got == want
@@ -4348,22 +4505,24 @@ def test_a_component_section_marker_is_not_a_dropped_component(compile_to):
 # tests/test_case_call_arity.py; `selfhost/*.rvl` does not count the arguments
 # yet. Each entry records what the native chain gives on py, so a difference
 # is NAMED rather than passing for agreement: "EMITS" is a silent admit (the
-# native chain writes target code), anything else is its verdict string. The
-# three generic documents are loud refusals, but with another message (the
-# bare head `Mb`, issue #2402). The day the self-host gives the reference's
-# refusal, the entry fails and is DELETED.
+# native chain writes target code), anything else is its verdict string.
+# The three generic documents used to be LOUD refusals with another message
+# (the bare head `Mb`, issue #2402). Issue #2472 typed the construction with
+# its type arguments substituted, which removed that accidental refusal: they
+# are now a VERDICT DOWNGRADE for these three documents, a silent admit where
+# the reference counts the arguments, exactly the one the non-generic
+# documents already have. Under-refusal is the direction this gate is allowed
+# to err in, and the entry is still a ratchet: the day the self-host counts
+# the arguments (issue #2447), each entry fails and is DELETED.
 CASE_ARITY_NATIVE_VERDICTS: dict[str, str] = {
     "argument_to_nullary": "EMITS",
     "argument_to_nullary_as_argument": "EMITS",
     "err_missing": "EMITS",
     "extra_payload": "EMITS",
     "extra_payload_in_let": "EMITS",
-    "generic_argument_to_nullary":
-        "REFUSED|T1|this function's return expects `Mb[Int]`, got `Mb`",
-    "generic_extra_payload":
-        "REFUSED|T1|this function's return expects `Mb[Int]`, got `Mb`",
-    "generic_missing_payload":
-        "REFUSED|T1|this function's return expects `Mb[Int]`, got `Mb`",
+    "generic_argument_to_nullary": "EMITS",
+    "generic_extra_payload": "EMITS",
+    "generic_missing_payload": "EMITS",
     "missing_payload": "EMITS",
     "none_argument": "EMITS",
     # issue #2594: the producer cannot lower this provide step, and the

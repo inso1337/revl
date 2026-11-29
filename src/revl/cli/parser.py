@@ -53,6 +53,19 @@ def _attempt_limit(text: str) -> int:
     return value
 
 
+def _token_budget(text: str) -> int:
+    """A positive token ceiling for `revl context --budget`."""
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            f"expected a whole number of tokens, got {text!r}") from None
+    if value < 1:
+        raise argparse.ArgumentTypeError(
+            "the budget must be at least 1 (omit the flag for no budget)")
+    return value
+
+
 def _add_exposure_arguments(sub) -> None:
     """The listener options every revl HTTP server shares (issue #1463,
     `revl.mcp.http_guard`): TLS, and the Host and Origin allowlists."""
@@ -201,6 +214,19 @@ class _Parser(argparse.ArgumentParser):
         return [found for found in super()._get_option_tuples(option_string)
                 if TRUST_EXPORTED not in found[0].option_strings]
 
+    def error(self, message):
+        # issue #3505: `revl check` is the first verb an author tries for
+        # "parse and admit, run nothing" (the MCP verb is `revl_check`), and
+        # argparse's invalid-choice refusal listed every verb with no pointer
+        # to the forms that DO check a file.
+        if message.startswith("argument command: invalid choice: 'check'"):
+            message += ("\nto check a file without running anything: "
+                        "`revl compile file.rvl` for a composition, or "
+                        "`revl test file.rvl --list` for a file with `test` "
+                        "blocks (a parse error is reported with file and line, "
+                        "the collected test names are listed, and nothing executes)")
+        super().error(message)
+
 
 def build_parser() -> argparse.ArgumentParser:
     """Assemble the full `revl` subcommand parser."""
@@ -239,6 +265,18 @@ def build_parser() -> argparse.ArgumentParser:
     exp = sub.add_parser("explain", help="what a diagnostic code means and how to fix it")
     exp.add_argument("code", help="a diagnostic code, e.g. G4 (case-insensitive)")
     exp.add_argument("--json", action="store_true", help="machine-readable output")
+
+    ctx = sub.add_parser(
+        "context",
+        help="the service declarations a component may call and must provide, "
+             "with no bodies (docs/context.md)")
+    ctx.add_argument("files", nargs="+", help="the .rvl files of the composition")
+    ctx.add_argument("--component", default=None,
+                     help="ground this component (default: every declared service)")
+    ctx.add_argument("--budget", type=_token_budget, default=None, metavar="TOKENS",
+                     help="shrink the pack to fit: docs off, then collapse, "
+                          "from the last service backwards")
+    ctx.add_argument("--json", action="store_true", help="machine-readable output")
 
     grammar = sub.add_parser(
         "grammar",
@@ -960,19 +998,41 @@ def build_parser() -> argparse.ArgumentParser:
         dest="receipts_command", metavar="{export,verify}")
     receipts_export = receipts_sub.add_parser(
         "export", help="sign a receipt per action and chain them")
-    receipts_export.add_argument(
-        "--actions", required=True, metavar="FILE",
+    receipts_source = receipts_export.add_mutually_exclusive_group(required=True)
+    receipts_source.add_argument(
+        "--actions", default=None, metavar="FILE",
         help='a JSON document of actions: a bare list or {"actions": [...], '
              '"session_verdict": "committed"|"aborted"}')
+    receipts_source.add_argument(
+        "--wal", default=None, metavar="FILE",
+        help="derive the actions from a write-ahead log (`revl run --wal`): "
+             "every emission crossing, every settled deferred emission and "
+             "every approval spend, in the order the log recorded them. "
+             "Needs --worker")
+    receipts_export.add_argument(
+        "--worker", default=None, metavar="NAME",
+        help="with --wal: the identity the receipts attribute the actions to "
+             "(the log holds none)")
+    receipts_export.add_argument(
+        "--task", default=None, metavar="NAME",
+        help="with --wal: the task the actions belong to (default: the "
+             "session name)")
+    receipts_export.add_argument(
+        "--policy-digest", default=None, metavar="HEX", dest="policy_digest",
+        help="with --wal: the 64-hex digest of the policy in force, bound as "
+             "given; omitted means the run had none")
     receipts_export.add_argument(
         "--session", required=True, metavar="NAME",
         help="the session the chain belongs to (one session per chain)")
     receipts_export.add_argument(
-        "--session-verdict", default="committed", metavar="VERDICT",
+        "--session-verdict", default=None, metavar="VERDICT",
         # mirrors action_receipt.SESSION_VERDICTS; kept a literal so parser
         # assembly stays import-light
         choices=("committed", "aborted"),
-        help="the session's verdict, bound into every receipt")
+        help="the session's verdict, bound into every receipt. With --actions "
+             "the default is committed; with --wal it is read from the log "
+             "(`commit-approved` or an `aborted` marker) and a log that says "
+             "neither is refused until this is given")
     receipts_export.add_argument(
         "--key", action="append", default=[], metavar="PATH",
         help="the signing key file. Falls back to REVL_RECEIPT_KEY_FILE (a "
@@ -1984,6 +2044,28 @@ def build_parser() -> argparse.ArgumentParser:
                           "FILE` rolls forward or back and states a checked verdict "
                           "(docs/crash-recovery.md). With --placement, each process "
                           "writes FILE.<process> and FILE is the run's index")
+    run.add_argument("--receipts-out", default=None, metavar="FILE",
+                     help="at teardown, write a signed, chained receipt per "
+                          "consequential action the run's WAL recorded: each "
+                          "emission crossing, and the deferred emissions that "
+                          "fired and approval spends the log holds (a plain "
+                          "`revl run` journals emission crossings; the others "
+                          "come from a session owner that writes them) "
+                          "(issue #2757, "
+                          "docs/design/570-action-receipt-chain.md). Requires "
+                          "--wal, --receipts-worker and a key; a chain that "
+                          "cannot be completed is not written and the run "
+                          "exits non-zero")
+    run.add_argument("--receipts-key", default=None, metavar="PATH",
+                     help="the receipt signing key file. Falls back to "
+                          "REVL_RECEIPT_KEY_FILE (a path) then "
+                          "REVL_RECEIPT_KEY (the secret); never hardcoded")
+    run.add_argument("--receipts-worker", default=None, metavar="NAME",
+                     help="the identity the receipts attribute the run's "
+                          "actions to (the log holds none)")
+    run.add_argument("--receipts-session", default=None, metavar="NAME",
+                     help="the session name the chain is bound to (default: "
+                          "the WAL file's name without its extension)")
     run.add_argument("--require-settled-wal", action="store_true",
                      help="refuse a new run while the WAL contains unresolved emissions")
     run.add_argument("--allow-unsynced-wal", action="store_true",
@@ -3021,6 +3103,14 @@ def build_parser() -> argparse.ArgumentParser:
                                "for the backend's native runtime")
     emit_cmd.add_argument("-o", "--output", default=None, metavar="PATH",
                           help="output path (default: stdout)")
+    emit_cmd.add_argument("--runtime-import", default=None, metavar="PATH",
+                          help="the import specifier the emitted module writes for the "
+                               "runtime (typescript backend only; default "
+                               "'../runtime.ts'). The browser target loads a flat "
+                               "'./runtime.js' beside the module, so a build outside "
+                               "this checkout passes `--runtime-import ./runtime.ts` "
+                               "and lists its own runtime copy as a strip input "
+                               "(docs/ts-runtime-contract.md, issue #3531)")
 
     verify_cmd = sub.add_parser(
         "verify",

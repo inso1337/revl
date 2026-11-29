@@ -136,6 +136,7 @@ CORPUS = [
     "str_borrows.rvl",  # fixpoint signatures, owned boundaries, &str call sites
     "borrow_boundaries.rvl",  # callbacks, escaping captures, nested-list needles
     "borrow_shadowing.rvl",  # later/sibling bindings cannot hide function values
+    "str_trim.rvl",  # Str.trim over the is_space set (issue #3361)
     "lengths.rvl",  # property length and scalar to_str, not just method length;
                     #   read-only List param borrow (`&[T]`) + call-site threading
                     #   (owned `&xs` and already-borrowed pass-through)
@@ -337,6 +338,9 @@ CORPUS = [
     "prelude_names.rvl",     # issue #1920: a service named `Box` takes the
                              #   type-name reservation (`Box_`), and a captured
                              #   `extern acquire` handle is held by value
+    "component_keyword_name.rvl",  # issue #3404: a component `Box` whose
+                             #   snake-case factory is the Rust keyword `box`
+                             #   emits `box_()`; the lookup key stays `box`
     "reserved_type_names.rvl",  # issue #2328: a user record `Box` and variant
                              #   `Vec` take the type-name reservation (`Box_`,
                              #   `Vec_`) at every position they are spelled
@@ -1103,14 +1107,16 @@ def test_selfhost_stages_cargo_build_and_run(tmp_path):
         # status=="ok" means it emitted, cargo-built, ran, and printed a median.
         assert res.build_ms is not None and res.run_ms is not None, stage.name
 
-    # emit_py is deliberately non-portable to rust (its CPython-only `py_repr`
-    # extern has no @rs body). Pin that it is an HONEST skip, not a silent build
-    # regression, so this stays a documented boundary rather than rot.
+    # emit_py does not emit to rust yet. Its host externs carry @rs bodies since
+    # #3143, so it no longer stops at `py_repr`; it stops at a record literal the
+    # rust tier cannot type (#2899). Pin that it is an HONEST skip, not a silent
+    # build regression, so this stays a documented boundary rather than rot.
     emit_py = next((s for s in stages if s.name == "emit_py"), None)
     assert emit_py is not None
     res = bench._build_stage(emit_py, tmp_path)
     assert res.status == "unmeasured"
-    assert "py_repr" in res.reason or "IR" in res.reason, res.reason
+    assert "has no @rs body" not in res.reason, res.reason
+    assert "cannot emit to rust" in res.reason or "IR" in res.reason, res.reason
 
 
 # --------------------------------------------------------------------------

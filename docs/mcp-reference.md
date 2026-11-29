@@ -108,6 +108,8 @@ they returned before:
 | `verdict` | `passed`, `failed` or `refused` |
 | `payloadKey` | the key in the same answer that carries the verb's substance: `selfCheck` for `revl_check`, `repaired` for `revl_apply_repair`, `tests` for `revl_test_run` |
 | `refusal` | present when `verdict` is `refused`: `code`, `category`, `message`, `location`, `repair` |
+| `payloadKey` | the key in the same answer that carries the verb's substance: `selfCheck` for `revl_check`, `tests` for `revl_test_run` |
+| `refusal` | present when `verdict` is `refused`: `code`, `category`, `message`, `location`, `repair`, and `plain` when the refusing diagnostic has one |
 
 `failed` is a verdict about what was checked: the call ran, and the composition
 did not compile (so `diagnostics` and `selfCheck` explain it) or the suite had a
@@ -118,6 +120,20 @@ refusal's `code` and `category` come from one registry,
 `revl.answer.REFUSALS`, and a converted handler can emit no code the registry
 does not hold: an unregistered code raises when the refusal is built, rather
 than reaching an answer.
+
+**The author's sentence (`plain`).** A refusal of the untrusted-author profile
+(new host code, a file read, a self-chosen realm, a self-minted declassifier,
+an ungranted service) carries `plain`: one sentence for the person who wrote
+the source, naming their own identifier and no code, item number or profile
+term, for example "This change may not carry its own code for the machine it
+runs on: remove `peek` and use what you have been given." A product shows that
+sentence to its user and keeps `code`, `message` and `hint` for whoever wants
+them. The sentences live in `revl.admit_profile.PLAIN`, one per refusal (issue
+#3432). It rides every diagnostic built from the compile refusal (`revl_check`,
+`revl_load`, `revl_swap` and `--json-diagnostics`), the answer's `refusal`, and
+the session refusals that rewrap one (a `revl_rollback` that would move a
+provider out of its realm). The in-language `admit(...)` verdict and the gate's
+`propose` result carry the refusal's `message` and `code` only.
 
 **Refusal codes.** The stable contract across the converted verbs. Message text
 stays free to improve; a script or an agent branches on the code and its
@@ -386,6 +402,7 @@ answering compiler's identity beside it. Under `revl mcp proxy` the `initialize`
 | `revl_query_dependents` | yes | no | `target` (source) |
 | `revl_query_reach` | yes | no | `component` (source) |
 | `revl_query_drift` | yes | no | `service` (source) |
+| `revl_context` | yes | no | - (source) |
 | `revl_live_query` | yes | no | `verb` |
 | `revl_history_emitted_between` | yes | no | `from`, `to` |
 | `revl_history_lifetime` | yes | no | `component` |
@@ -885,6 +902,31 @@ this tool is for asking about a construct before there is a hole in it.
   `{ok, idioms: [{name, summary}]}`. An unknown name
   is refused, listing the idioms. The same table is printed by
   [`revl idiom`](commands-reference.md#revl-idiom).
+
+---
+
+### `revl_context`
+
+WHAT CAN THIS COMPONENT SEE? The MCP twin of
+[`revl context`](commands-reference.md#revl-context): the service
+declarations a component must provide and may require, cut verbatim from the
+source with no provider body. Read it instead of the composition before
+writing a component ([context.md](context.md)). Built from the parse, so a
+component whose body does not check yet still grounds; a parse error is the
+usual structured refusal.
+
+- Inputs: `source` / `files` / `modules`; `component` (default: every declared
+  service); `budget` (a token ceiling: docs off, then collapse, from the last
+  service backwards, and never a dropped name). With neither `source` nor
+  `files` it reads the session's held working set and answers
+  `grounded: "session"`.
+- Answer: `{ok, component, header, services, pack, tokens, budget}`. Each
+  `services` row carries `role` (`provides`, `requires` or `declared`),
+  `key`, `service`, `providers`, `module`, `line`, `hash`, `clause`, `use`,
+  `operations` and `text`. `hash` is over the lexed tokens, so it ignores
+  comments and layout. `tokens: {pack, raw, rawFiles}` sets the pack beside
+  the files it was cut from: on a file of a few hundred tokens the file itself
+  can be the cheaper read. An unknown `component` is refused with `available`.
 
 ---
 

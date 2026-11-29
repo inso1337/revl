@@ -10,14 +10,14 @@ The verb set, in the order the parser declares it:
 
 <!-- docgen:cli-verbs begin -->
 ```text
-compile  explain  grammar  idiom  adapt  doctor  scaffold  composition
-layer  audit  goal  policy  simulate  diff  changelog  update  version
-migrate  contract  erase-report  retention-receipt  receipts  plan
-apply  undo  canary  promote  query  fmt  quarantine  analyze  test  mcp
-gen-types  docs  import  export  sourcemap  serve  run  dev  recover
-act  estop  slo  branch  compare  replay  why  metrics  trace  profile
-pool  attest  dash  repair  bundle  emit  verify  deploy  deploy-admit
-federation-apply  truc
+compile  explain  context  grammar  idiom  adapt  doctor  scaffold
+composition  layer  audit  goal  policy  simulate  diff  changelog
+update  version  migrate  contract  erase-report  retention-receipt
+receipts  plan  apply  undo  canary  promote  query  fmt  quarantine
+analyze  test  mcp  gen-types  docs  import  export  sourcemap  serve
+run  dev  recover  act  estop  slo  branch  compare  replay  why
+metrics  trace  profile  pool  attest  dash  repair  bundle  emit
+verify  deploy  deploy-admit  federation-apply  truc
 ```
 <!-- docgen:cli-verbs end -->
 
@@ -154,7 +154,10 @@ Parse, check, link, and lower `FILES` to a backend IR document.
   provenance and origins are recorded against (default: the working
   directory). Ignored for module arguments.
 - `--json-diagnostics` - on rejection, print a structured diagnostic (code,
-  guarantee, expected/actual, `fix` hint) instead of the human rendering.
+  guarantee, expected/actual, `fix` hint) instead of the human rendering. A
+  refusal of the untrusted-author profile also carries `plain`: one sentence
+  for the person who wrote the source, naming their own identifier and no
+  internal term, for a product to show in place of the message (issue #3432).
 - `--taint-strict` - derive taint sinks and sources with no annotation (item
   249, slice D): a shell/exec/terminal-scoped crossing refuses untrusted
   input, and a web/net/fs/model/input emission mints its origin. Additive: a
@@ -243,6 +246,29 @@ Every idiom compiles, admits for an untrusted author, and, with its internal
 revl idiom                      # the list
 revl idiom emission-method      # one idiom, as text
 revl idiom effect-undo --json
+```
+
+### `revl context`
+
+The service declarations a component must provide and may require, cut
+verbatim from the source with no provider body, so an agent grounds on
+signatures instead of reading the composition. Builds from the parse: a
+component whose body does not check yet still gets its pack. Each service
+carries the clause to write, its providers, the `use` line when it lives in a
+non-root module, and a hash that moves on a signature edit and never on a doc
+edit ([context.md](context.md)).
+
+- `FILES` - the composition's `.rvl` files, required.
+- `--component NAME` - ground this component. Without it, every service the
+  files load. An unknown name exits 1 and lists the components.
+- `--budget TOKENS` - shrink the pack to fit: docs off, then collapse, from the
+  last service backwards. Every service stays named; `fits: false` when even
+  the collapsed pack is over.
+- `--json` - the rows, the pack, and its token size beside the raw files.
+
+```bash
+revl context examples/mediator.rvl --component NotesConsumer
+revl context examples/app/notes.rvl --component NotesConsole --budget 200 --json
 ```
 
 ### `revl grammar`
@@ -1444,6 +1470,22 @@ Holds and opens a REPL by default; `--watch`, `--once`, or `--plan` change that.
   `--placement`, each process writes its own WAL (`FILE.<process>`) and FILE
   is the run's index; py processes only, unsandboxed, and no `revl swap`
   ([section 5d](crash-recovery.md#5d-recovering-a-placement-run-issue-1477)).
+- `--receipts-out FILE` - at teardown, write a signed, chained receipt per
+  consequential action the run's WAL recorded (issue #2757, see
+  [`revl receipts`](#revl-receipts)). A plain run journals emission crossings;
+  deferred emissions and approval spends are receipted when the log holds them.
+  Requires `--wal`, `--receipts-worker` and a key, and the single-process Python
+  backend; refused before anything boots otherwise. A chain that cannot be
+  completed is not written and the run exits non-zero, and a chain already at
+  the path is removed before the run. The verdict is `aborted` when the run
+  died, teardown failed or residue was left, and `committed` otherwise.
+- `--receipts-key PATH` - the receipt signing key file; falls back to
+  `REVL_RECEIPT_KEY_FILE` (a path) then `REVL_RECEIPT_KEY` (the secret), never
+  hardcoded.
+- `--receipts-worker NAME` - the identity the receipts attribute the run's
+  actions to.
+- `--receipts-session NAME` - the session the chain is bound to (default: the
+  WAL file's name without its extension).
 - `--require-settled-wal` - refuse a new run while the `--wal` file still
   holds unresolved emissions (crossings neither completed nor acknowledged
   with `revl recover --operator-resolved`); the run exits 1 and prints them.
@@ -2246,9 +2288,22 @@ anchoring option, is [design/570-action-receipt-chain.md](design/570-action-rece
   names `receipt_kind` (`effect-crossing` or `approval-use`), `task`,
   `component`, `capability`, `worker`, `input` and `result`; `bundle`,
   `policy`, `approval` and the two origins lists are optional.
+- `--wal FILE` - instead of `--actions`, derive the actions from a write-ahead
+  log (`revl run --wal`): every emission crossing, every deferred emission that
+  fired and every approval spend, in the order the log recorded them, with a
+  declared `Secret[T]` argument suppressed. Needs `--worker`. The rules, and
+  what is not covered, are section 12 of the design note.
+- `--worker NAME` - with `--wal`: the identity the receipts attribute the
+  actions to (the log holds none).
+- `--task NAME` - with `--wal`: the task the actions belong to (default: the
+  session name).
+- `--policy-digest HEX` - with `--wal`: the 64-hex digest of the policy in
+  force, bound as given; omitted means the run had none.
 - `--session NAME` - the session the chain belongs to (required).
 - `--session-verdict VERDICT` - `committed` or `aborted`, bound into every
-  receipt. Absence of the session commit marker is the abort verdict.
+  receipt. With `--actions` the default is `committed`. With `--wal` it is read
+  from the log (`commit-approved` or an `aborted` marker), and a log that says
+  neither is refused until this is given.
 - `--key PATH` - the signing key file; falls back to `REVL_RECEIPT_KEY_FILE` (a
   path) then `REVL_RECEIPT_KEY` (the secret), never a default in the tree.
 - `--salt HEX` - the 64-hex commitment salt; random when omitted.

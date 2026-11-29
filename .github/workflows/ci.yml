@@ -850,6 +850,15 @@ jobs:
       # table renders blank and nobody notices.
       - run: python3 tools/conformance.py --check-readme
         if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.shard == 1 }}
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+      # Issue #2899: the per-tier support table gained a self-host compile
+      # column whose data is a committed, measured ledger. This gate refuses a
+      # ledger whose self-host, stdlib or tier emitter sources have moved since
+      # the measurement, and a cell that does not emit with no issue or recorded
+      # scope decision behind it. It reads the ledger only, so it needs no
+      # backend toolchain.
+      - run: python3 tools/selfhost_matrix.py --check
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
       - run: python3 tools/selfhost_coverage.py --check
         if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.shard == 1 }}
       # Issue #301: differential oracles only prove the constructs their corpus
@@ -2951,9 +2960,11 @@ jobs:
           tests/test_run_go.py
           tests/test_run_ts_stdlib_fs_root.py
           tests/test_stdlib_version.py
+          tests/test_str_trim.py
           tests/test_total_field_surface.py
           tests/test_ts_block_arm_record_capture_2297.py
           tests/test_ts_seam_int_1566.py
+          tests/test_value_float.py
           tests/test_value_stdlib.py
           tests/test_verdict_test_count_2286.py
           -q

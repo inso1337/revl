@@ -189,9 +189,10 @@ def _sink_of(capabilities) -> str | None:
     before anything had looked at it)."""
     from . import ui_family as _uif  # noqa: PLC0415 - leaf module, no cycle
 
+    from .emission_analysis import cap_head  # noqa: PLC0415 - lazy, avoids cycle
     for cap in capabilities or ():
         token = str(cap).split("(", 1)[0]
-        head = token.split(".", 1)[0]
+        head = cap_head(str(cap))
         if head in _SINK_CLASS_SCOPES:
             if _uif.is_reserved(token) and not _uif.is_taint_sink(token):
                 continue
@@ -2999,6 +3000,27 @@ class _FlowChecker:
                     if _authority_dirty(at):
                         self._on_sink("an unnamed callable", kind, index, at,
                                       node, ("a first-class function value",))
+            # issue #3349: the same over-approximation for RETENTION. When the
+            # program declares a persistence crossing at all, every argument of
+            # an unnameable call is treated as reaching one: an expired
+            # `Retained[T, P]` value passed as an ARGUMENT (the closure body's
+            # own parameter is unqualified, so the direct sink check inside the
+            # arrow never sees the origin) must be refused here, at the call.
+            # The scope named is the declared persistence scope (sorted-first
+            # when several are declared): the unnameable callee may write to
+            # any of them, and the diagnostic must name a real one.
+            if (not self.infer and self.enforce
+                    and self.model.persistence_sinks
+                    and self.model.retention_as_of is not None):
+                _scopes = sorted(set(self.model.persistence_sinks.values()))
+                for index, at in enumerate(arg_taints):
+                    for _name in _retention_origins(at):
+                        _pol = self.model.retention_policies.get(_name)
+                        if _pol is not None and _pol.expired(
+                                self.model.retention_as_of):
+                            self._refuse_retention(
+                                "an unnameable call (a first-class function value)",
+                                _scopes[0], index, _pol, at, node)
             result = CLEAN
             for t in arg_taints:
                 result = _join(result, t)
@@ -3103,6 +3125,39 @@ class _FlowChecker:
         # and a parameter a callee's inferred signature reaches transitively.
         self._check_sinks(callee, arg_taints, node)
         self._check_declassifier_reach(callee, arg_taints, node)
+
+        # issue #3470: a `confidential` (`Secret[T]`) argument may enter a
+        # callable ONLY through a parameter declared `Secret[T]`
+        # (`model.confidential_params`). Passing it to a plain `T` parameter
+        # used to drop the origin at the call, so a one-line helper fn between
+        # the secret and a disclosure sink compiled. Refuse at the call site,
+        # naming the callee and — when the callee's inferred signature reaches
+        # one — the sink the value would reach inside it.
+        if (not self.infer and self.enforce
+                # externs, endorse/declassifiers and emission crossings have
+                # their own sink-kind refusals with their own messages; this
+                # check covers only plain user fns and provide methods.
+                and callee not in self.model.extern_names
+                and callee != "endorse"
+                and callee not in self.model.declassifiers
+                and not self._emission_callee(node)):
+            declared_conf = self.model.confidential_params.get(callee) or {}
+            sig = self.signatures.get(callee)
+            for index, at in enumerate(arg_taints):
+                if not _carries_confidential(at) or index in declared_conf:
+                    continue
+                sink_note = ""
+                if sig is not None:
+                    hit = sig.reaches_sink.get(index)
+                    if hit is not None:
+                        sink_note = (f", and `{callee}`'s parameter {index + 1} "
+                                     f"reaches the disclosure sink `{hit[0]}` "
+                                     f"inside its body")
+                self._refuse_confidential(
+                    callee,
+                    f"a plain parameter of `{callee}` (its type carries no "
+                    f"`Secret[T]` qualifier){sink_note}",
+                    index, at, node)
 
         # item 472 follow-up: the same retention refusal THROUGH a call. The
         # direct lookup above finds a sink the CALLER names; this finds one the
@@ -3280,6 +3335,9 @@ class _FlowChecker:
             return
         if step in ("while", "for"):
             self._loop(stmt, env)
+            return
+        if step == "if":
+            self._if(stmt, env)
             return
         if step in ("return", "emit", "expr", "fail"):
             self._emit_args = None
@@ -3495,6 +3553,52 @@ class _FlowChecker:
                 self.fn_refs.pop(name, None)
         else:
             self.fn_refs.pop(name, None)
+
+    def _if(self, stmt, env: dict) -> None:
+        """An `if` statement walked branch by branch (issue #3232): each arm
+        runs on its OWN copy of the environment, and the merge point JOINS
+        every binding across the arms and the fall-through — a branch
+        assignment must never overwrite a variable's taint, or a value tainted
+        on one path would reach a sink as clean on the other. The fall-through
+        entry env is one of the joined paths (it is the only path past an
+        if-without-else; with an else it is idempotent, since both arms start
+        from copies of it and `_join` is idempotent). `fn_refs` joins the same
+        way, keeping a reference only when every path agrees on it, so an
+        indirect call off a branch-bound name stays over-approximated."""
+        cond = stmt.get("cond")
+        if cond is not None:
+            self.taint_of(cond, env)  # visit the condition's sinks
+        paths = [dict(env)]
+        ref_paths = [dict(self.fn_refs)]
+        for slot in ("then", "else"):
+            body = stmt.get(slot)
+            if not body:
+                continue
+            branch_env = dict(env)
+            saved_refs = self.fn_refs
+            self.fn_refs = dict(saved_refs)
+            try:
+                self.run(body, branch_env)
+            finally:
+                branch_refs = self.fn_refs
+                self.fn_refs = saved_refs
+            paths.append(branch_env)
+            ref_paths.append(branch_refs)
+        merged: dict = {}
+        for path in paths:
+            for key, value in path.items():
+                old = merged.get(key)
+                merged[key] = value if old is None else _join(old, value)
+        merged_refs: dict = {}
+        for name in {n for refs in ref_paths for n in refs}:
+            values = {refs[name] for refs in ref_paths if name in refs}
+            if len(values) == 1:
+                (only,) = values
+                if only is not None:
+                    merged_refs[name] = only
+        env.clear()
+        env.update(merged)
+        self.fn_refs = merged_refs
 
     def _loop(self, stmt, env: dict) -> None:
         """A `while`/`for` body walked to a fixed point (Slice B3, body-local back
@@ -3919,7 +4023,8 @@ def _lattice_size(signatures: dict, scope_env: dict) -> int:
 
 
 def check_taint(program, fns, components, model: TaintModel,
-                filename: str, untrusted: bool = False) -> None:
+                filename: str, untrusted: bool = False,
+                tests: list | None = None) -> None:
     """Refuse any untrusted value that reaches a sink without a declassifier
     (G9). No-op — and byte-identical — when the program uses no qualifier and
     declares no `route` (a routed operation's parameters are request values, so
@@ -3992,6 +4097,27 @@ def check_taint(program, fns, components, model: TaintModel,
             fn_prov[fn["name"]] = (set(checker.declassified),
                                    list(checker.declassify_records),
                                    set(checker.reaches))
+
+    # issue #3471: a plain `test` body is the same callable scope a `fn` body
+    # is, so the flow verdict applies there too - a `Secret[T]` (or untrusted)
+    # value reaching a sink inside a `test` is refused exactly as in a `fn`.
+    # Lifecycle tests are excluded: their bodies are activation steps, not a
+    # pure expression scope.
+    if tests:
+        test_decls = {d.name: (program.decl_files.get(id(d), filename), d.line)
+                      for d in getattr(program, "tests", ()) or ()}
+        for t in tests:
+            if t.get("lifecycle"):
+                continue
+            tname = t.get("name") or ""
+            tfile, tline = test_decls.get(tname, (filename, 0))
+            tchecker = _FlowChecker(model, tfile, tline, signatures=signatures,
+                                    endorse_allowed=model.declared_endorse.get(
+                                        tname, frozenset()),
+                                    endorse_label=tname,
+                                    known_callables=known, any_sink=any_sink,
+                                    untrusted=untrusted, scope_env=scope_env)
+            tchecker.run(t.get("body") or [], {})
 
     # the fn -> fn call graph, walked only when a top-level fn actually declassifies
     # (empty otherwise, so an endorse-free program stays byte-identical). Lets a

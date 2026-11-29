@@ -1336,7 +1336,7 @@ def record_repair(filename: str, line: int, expected: str,
 
 def mismatch(filename: str, line: int, where: str,
              expected: str | None, actual: str | None,
-             *, why: str | None = None) -> RevlError:
+             *, why: str | None = None, extra_hint: str | None = None) -> RevlError:
     """The `T1` "these types disagree" refusal.
 
     `why` is the exception: it reports a case the checker could not decide
@@ -1383,6 +1383,8 @@ def mismatch(filename: str, line: int, where: str,
             "reason": "T1: a `Principal` is the only key to user-scoped data, "
                       "and `Auth.validate` is its sole producer",
         }
+    if extra_hint is not None:
+        hint = f"{hint} — {extra_hint}" if hint else extra_hint
     expected, actual = render_type(expected), render_type(actual)
     if why is not None:
         return RevlError(filename, line,
@@ -1733,9 +1735,23 @@ def _binop_type(op: str, lt: str | None, rt: str | None,
             return "Str" if (lt == "Str" and rt == "Str") else None
         # fall through to numeric
     if op in ("+", "-", "*", "/", "%"):
-        for t in (lt, rt):
+        for t, side in ((lt, "left"), (rt, "right")):
             if filename and t and t not in _NUMERIC:
-                raise mismatch(filename, line, f"operand of `{op}`", "Int", t)
+                # issue #3491: `+` is not arithmetic-only — `Str + Str`
+                # concatenates (the branch above) — and a List operand has a
+                # working form the refusal should name.
+                if op == "+" and parse_type(t)[0] == "List":
+                    raise RevlError(
+                        filename, line,
+                        f"`+` does not join lists (got `{render_type(t)}` as the "
+                        f"{side} operand)",
+                        hint="join two lists with `xs.concat(ys)`; add one element "
+                             "with `xs = xs.push(x)`",
+                        code="T1", category="type-mismatch",
+                        expected="Int, Float, Int32 or Str", actual=render_type(t),
+                    )
+                want = ("Int, Float, Int32 or Str" if op == "+" else "Int")
+                raise mismatch(filename, line, f"operand of `{op}`", want, t)
         if op == "/":
             # `/` is TRUE division and yields Float even on two Ints, because
             # §0 governs: `/` is spelled exactly as TypeScript spells it, and
@@ -1824,6 +1840,11 @@ _BUILTIN_SIG = {
     "is_digit": ("Str", [], "Bool"),
     "is_alpha": ("Str", [], "Bool"),
     "is_space": ("Str", [], "Bool"),
+    # Strip whitespace from both ends (issue #3361, docs/stdlib-2.0.md
+    # §Str.trim). The set is exactly `is_space`'s (space, tab, LF, CR), so a
+    # trimmed text is the same on every tier rather than each host's own
+    # notion of whitespace (JS `trim()` and python `strip()` disagree, #3265).
+    "trim": ("Str", [], "Str"),
     # Integer division and modulo, named rather than defaulted (§0 keeps `/`
     # and `%` meaning what TypeScript means by them; these say what they do).
     # docs/arithmetic.md gives the definitions and the divergence they close.
@@ -3789,8 +3810,31 @@ def check_ast(expr, expected: str | None, tenv: dict, types: dict,
         return
     if actual and not compatible(expected, actual, types):
         raise mismatch(filename, line, where, expected, actual,
-                       why=unresolved_nominal_reason(expected, actual, types))
+                       why=unresolved_nominal_reason(expected, actual, types),
+                       extra_hint=_int_division_hint(expr, expected, actual,
+                                                     tenv, types))
     refuse_nested_widening(expr, expected, actual, tenv, types, filename, where)
+
+
+def _int_division_hint(expr, expected: str | None, actual: str | None,
+                       tenv: dict, types: dict) -> str | None:
+    """Issue #3496: `/` on two `Int` operands is a `Float` (docs/arithmetic.md),
+    so a position expecting `Int` refuses it — and the refusal used to stop
+    there, leaving the author to discover `div_floor` by reading the stdlib.
+    When the mismatching expression is exactly that division, the refusal names
+    the integer-quotient forms."""
+    from .parser import ExprBin
+    if parse_type(expected)[0] != "Int" or parse_type(actual)[0] != "Float":
+        return None
+    if not isinstance(expr, ExprBin) or expr.op != "/":
+        return None
+    lt = infer_ast(expr.left, tenv, types, None)
+    rt = infer_ast(expr.right, tenv, types, None)
+    if lt and rt and parse_type(lt)[0] == "Int" and parse_type(rt)[0] == "Int":
+        return ("`/` on two `Int`s gives a `Float`; the integer quotient is "
+                "`a.div_floor(b)` (also `div_trunc`, `div_euclid`) "
+                "(docs/arithmetic.md)")
+    return None
 
 
 # ------------------------------------------------------- IR inference (components)
@@ -3938,6 +3982,14 @@ def _infer_ir(node, tenv: dict, types: dict, services: dict,
         if local_call is not None:
             return local_call
         target = node.get("target")
+        # issue #3342: a `get` off the host Map a `handoff` declaration types
+        # (lower._bind_handoff_map writes its value type under this key) is
+        # `Opt[V]`; every other host verb result stays opaque.
+        if isinstance(target, dict) and target.get("kind") == "name" \
+                and node.get("method") == "get":
+            handoff_value = tenv.get(f"handoff_map.{target.get('id')}")
+            if handoff_value is not None:
+                return f"Opt[{handoff_value}]"
         if isinstance(target, dict) and target.get("kind") == "req":
             svc = services.get(tenv.get(f"req.{target.get('name')}") or "")
             if svc is not None:
