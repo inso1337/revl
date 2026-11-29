@@ -1,0 +1,270 @@
+// The public notes app of examples/app/notes.rvl over a second persistence
+// driver: a real embedded sqlite database instead of the in-memory map (issue
+// #2703, slice 2).
+//
+// What changes across the swap is the driver component and nothing else:
+//
+//   * the model (`type Note`, `type NewNote`), the `NoteStore` service, the
+//     `NotesApi` routes and the `NotesHttp` handlers below are the same text as
+//     in examples/app/notes.rvl. tests/test_app_notes_sqlite_2703.py compares
+//     them byte for byte, and runs the same route assertions against both
+//     compositions;
+//   * `SqliteStore` provides the same `store: NoteStore` key that
+//     `MemoryStore` provides there, so the handlers cannot tell which driver
+//     answers them. The composition picks the driver by which file it loads:
+//     a document holds one provider per key, so the two drivers never sit in
+//     one document;
+//   * every SQL string lives inside the driver's `@py` extern bodies. Values
+//     are always bound parameters; table and column names come from
+//     `conn.ident`, which admits only the identifiers the declared model names
+//     (the pattern examples/model_store_sqlite.rvl uses).
+//
+// `create` is still a revertible `effect`: the INSERT undoes to a DELETE, so a
+// note written during activation is gone after teardown or abort.
+//
+// Limitation: the driver is `@py` externs over Python's `sqlite3`, so this file
+// runs on the py tier only, and the untrusted-author profile refuses it.
+
+use "stdlib/http.rvl" { ApiError, not_found_error }
+
+// ---------------------------------------------------------------- the model
+
+// The same row and payload types as examples/app/notes.rvl.
+type Note    = { id: Str, title: Str, body: Str }
+
+type NewNote = { title: Str, body: Str }
+
+// ---------------------------------------------------------------- persistence
+
+// The same persistence service as examples/app/notes.rvl.
+service NoteStore {
+  fn get(id: Str) -> Opt[Note]
+  fn all() -> List[Note]
+  fn size() -> Int
+  emission[store] fn create(row: Note)
+}
+
+// ---------------------------------------------------------------- the driver
+
+// The sqlite driver's host boundary. `sq_open` is an `acquire` extern: it
+// opens an `:memory:` database, creates the one declared table and returns the
+// connection, whose inverse `sq_close` runs on teardown.
+extern acquire fn sq_open() -> Conn undo sq_close(result) = @py {
+    import re
+    import sqlite3
+
+    # Identifiers cannot be bound, so they reach statement text only through
+    # `conn.ident(table, *columns)`, which checks them against this declared
+    # model: table `notes` with the `type Note` fields. Anything else is
+    # refused rather than interpolated.
+    declared = {"notes": ("id", "title", "body")}
+    plain = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
+
+    def refuse(name):
+        raise ValueError("refused table or column identifier: " + repr(name))
+
+    for table, columns in declared.items():
+        for name in (table,) + tuple(columns):
+            if not plain.match(name):
+                refuse(name)
+
+    class DeclaredConn(sqlite3.Connection):
+        def ident(self, table, *columns):
+            if table not in declared:
+                refuse(table)
+            for column in columns:
+                if column not in declared[table]:
+                    refuse(table + "." + column)
+            return [table] + list(columns)
+
+    conn = sqlite3.connect(":memory:", factory=DeclaredConn)
+    t, i, ti, b = conn.ident("notes", "id", "title", "body")
+    conn.execute("CREATE TABLE " + t + " (" + i + " TEXT PRIMARY KEY, "
+                 + ti + " TEXT, " + b + " TEXT)")
+    conn.commit()
+    return conn
+}
+
+extern pure fn sq_close(conn: Conn) -> Unit = @py {
+    conn.close()
+    return
+}
+
+// A point read: the row for `id`, or `None`.
+extern pure fn sq_get(conn: Conn, id: Str) -> Opt[Note] = @py {
+    t, i, ti, b = conn.ident("notes", "id", "title", "body")
+    row = conn.execute("SELECT " + i + ", " + ti + ", " + b + " FROM " + t
+                       + " WHERE " + i + " = ?", (id,)).fetchone()
+    if row is None:
+        return None
+    return {"id": row[0], "title": row[1], "body": row[2]}
+}
+
+// Every row, ascending by id: the same order the memory driver's key fold
+// gives.
+extern pure fn sq_all(conn: Conn) -> List[Note] = @py {
+    t, i, ti, b = conn.ident("notes", "id", "title", "body")
+    rows = conn.execute("SELECT " + i + ", " + ti + ", " + b + " FROM " + t
+                        + " ORDER BY " + i).fetchall()
+    return [{"id": r[0], "title": r[1], "body": r[2]} for r in rows]
+}
+
+extern pure fn sq_size(conn: Conn) -> Int = @py {
+    t = conn.ident("notes")[0]
+    return conn.execute("SELECT COUNT(*) FROM " + t).fetchone()[0]
+}
+
+// The row write and its inverse: `sq_insert` is the INSERT, `sq_remove` the
+// DELETE that `create` declares as its `undo`.
+extern pure fn sq_insert(conn: Conn, id: Str, title: Str, body: Str) -> Unit = @py {
+    t, i, ti, b = conn.ident("notes", "id", "title", "body")
+    conn.execute("INSERT INTO " + t + " (" + i + ", " + ti + ", " + b
+                 + ") VALUES (?, ?, ?)", (id, title, body))
+    conn.commit()
+    return
+}
+
+extern pure fn sq_remove(conn: Conn, id: Str) -> Unit = @py {
+    t, i = conn.ident("notes", "id")
+    conn.execute("DELETE FROM " + t + " WHERE " + i + " = ?", (id,))
+    conn.commit()
+    return
+}
+
+// The driver. It provides the same `store: NoteStore` key `MemoryStore`
+// provides in examples/app/notes.rvl. The connection is held for the
+// component's life and closed on teardown.
+component SqliteStore provides store: NoteStore {
+  let db = effect sq_open() undo sq_close(db)
+
+  provide store {
+    fn get(id) = sq_get(db, id)
+
+    fn all() = sq_all(db)
+
+    fn size() = sq_size(db)
+
+    // INSERT as a revertible effect whose inverse is the DELETE.
+    fn create(row) {
+      effect sq_insert(db, row.id, row.title, row.body)
+      undo   sq_remove(db, row.id)
+    }
+  }
+}
+
+// ---------------------------------------------------------------- pure helpers
+
+// The same helper as examples/app/notes.rvl.
+fn take(xs: List[Note], n: Int) -> List[Note] {
+  var out = []
+  var i = 0
+  for (x of xs) {
+    if (i < n) { out = out.push(x) }
+    i = i + 1
+  }
+  return out
+}
+
+// ---------------------------------------------------------------- the endpoints
+
+// The same routes and handlers as examples/app/notes.rvl.
+service NotesApi {
+  route get "/notes/{id}"
+  fn get_note(id: Str) -> Result[Note, ApiError]
+
+  route get "/notes"
+  fn list_notes(limit: Opt[Int]) -> Result[List[Note], ApiError]
+
+  route post "/notes"
+  emission[store] fn create_note(note: NewNote) -> Result[Note, ApiError]
+}
+
+component NotesHttp requires store: NoteStore provides notes_api: NotesApi {
+  provide notes_api {
+    // A miss is a typed 404 through `ApiError`, distinct from the routing-level
+    // `NotHandled` the router answers for an unmatched path.
+    fn get_note(id) {
+      return match store.get(id) {
+        Some(n) => Ok(n),
+        None    => Err(not_found_error("no note with that id")),
+      }
+    }
+
+    // `limit` absent is the whole list; present, it bounds the result. The bad
+    // non-integer `limit` never reaches here — the derived validator rejects it
+    // with a 400 naming the field before the handler runs.
+    fn list_notes(limit) {
+      return match limit {
+        Some(n) => Ok(take(store.all(), n)),
+        None    => Ok(store.all()),
+      }
+    }
+
+    // The server owns the id; the client supplied only a `NewNote`. Minting it
+    // from the store's row count keeps the id server-side and the payload typed.
+    // The `create` emission is revertible in the store, so a faulted activation
+    // leaves no row behind.
+    fn create_note(note) {
+      let id  = "note-" + store.size().to_str()
+      let row = { id: id, title: note.title, body: note.body }
+      emit store.create(row)
+      return Ok(row)
+    }
+  }
+}
+
+// ---------------------------------------------------------------- lifecycle
+
+// The CRUD lifecycle tests of examples/app/notes.rvl, with the same bodies;
+// only the `load` and `unload` target names the sqlite driver.
+lifecycle test "create then get returns the stored note" {
+  load SqliteStore
+  load NotesHttp
+  let created = call notes_api.create_note({ title: "first", body: "hello" })
+  assert created == Ok({ id: "note-0", title: "first", body: "hello" })
+  let got = call notes_api.get_note("note-0")
+  assert got == Ok({ id: "note-0", title: "first", body: "hello" })
+  unload NotesHttp
+  unload SqliteStore
+  assert no_residue
+}
+
+lifecycle test "get of an absent id is a typed 404 ApiError" {
+  load SqliteStore
+  load NotesHttp
+  let miss = call notes_api.get_note("nope")
+  assert miss == Err({ status: 404, code: "not_found",
+                       message: "no note with that id" })
+  unload NotesHttp
+  unload SqliteStore
+  assert no_residue
+}
+
+lifecycle test "list returns created rows and a reloaded store is empty" {
+  load SqliteStore
+  load NotesHttp
+  call notes_api.create_note({ title: "a", body: "1" })
+  call notes_api.create_note({ title: "b", body: "2" })
+  let all = call notes_api.list_notes(None)
+  assert all == Ok([{ id: "note-0", title: "a", body: "1" },
+                    { id: "note-1", title: "b", body: "2" }])
+  unload NotesHttp
+  unload SqliteStore
+  load SqliteStore
+  load NotesHttp
+  let empty = call notes_api.list_notes(None)
+  assert empty == Ok([])
+  unload NotesHttp
+  unload SqliteStore
+  assert no_residue
+}
+
+// An injected fault after a create: the INSERT's DELETE runs on abort, so the
+// composition reverts with nothing left behind.
+lifecycle test "an aborted create reverts residue-free on the sqlite driver" {
+  load SqliteStore
+  load NotesHttp
+  call notes_api.create_note({ title: "doomed", body: "x" })
+  abort
+  assert no_residue
+}

@@ -1,0 +1,197 @@
+// The authorized routes of examples/app/private_notes.rvl over the sqlite
+// driver (issue #2703, slice 2).
+//
+// The model (`type OwnedNote`), the `subject_of` read, the `OwnedNoteStore`
+// service, the pure visibility helpers, the `PrivateNotesApi` routes and the
+// `PrivateNotesHttp` handlers are the same text as in
+// examples/app/private_notes.rvl; tests/test_app_notes_sqlite_2703.py compares
+// them byte for byte and runs the same live route assertions against both
+// compositions. Only the store differs: `OwnedSqliteStore` provides the
+// `store: OwnedNoteStore` key that `OwnedMemoryStore` provides there. A
+// document holds one provider per key, so this file carries its own copy of the
+// handlers rather than loading private_notes.rvl beside a second store.
+//
+// Compose it with stdlib/auth.rvl as roots:
+//   compile_files(["examples/app/private_notes_sqlite.rvl", "stdlib/auth.rvl"])
+//
+// Every SQL string lives inside the driver's `@py` extern bodies; values are
+// bound parameters and identifiers come from `conn.ident`, checked against the
+// declared model. The owner filter of `mine` is a SQL `WHERE`, so the driver,
+// not a fold in revl, answers the scoped listing.
+//
+// Limitation: the driver and `subject_of` are `@py` externs, so this file runs
+// on the py tier only, and the untrusted-author profile refuses it (#2951 for
+// the principal accessor).
+
+use "stdlib/http.rvl" { ApiError, not_found_error }
+use "stdlib/auth.rvl" { Auth, Bearer }
+
+// The same row type as examples/app/private_notes.rvl.
+type OwnedNote = { id: Str, owner: Str, title: Str, body: Str }
+
+// The same host read of a principal's subject as
+// examples/app/private_notes.rvl.
+extern pure fn subject_of(who: Principal) -> Str = @py {
+    subject = who.get("subject") if isinstance(who, dict) else None
+    if not isinstance(subject, str) or not subject.strip():
+        raise ValueError("subject_of: not a principal with a subject")
+    return subject
+}
+
+// The same user-scoped store service as examples/app/private_notes.rvl.
+service OwnedNoteStore {
+  fn get(who: Principal, id: Str) -> Result[OwnedNote, ApiError]
+  fn mine(who: Principal) -> List[OwnedNote]
+}
+
+// The same pure read helpers as examples/app/private_notes.rvl.
+fn visible(found: Opt[OwnedNote], subject: Str) -> Result[OwnedNote, ApiError] {
+  return match found {
+    Some(n) => if (n.owner == subject) { Ok(n) }
+               else { Err(not_found_error("no note with that id")) },
+    None    => Err(not_found_error("no note with that id")),
+  }
+}
+
+fn owned_by(found: Opt[OwnedNote], subject: Str) -> Bool {
+  return match found {
+    Some(n) => n.owner == subject,
+    None    => false,
+  }
+}
+
+// ---------------------------------------------------------------- the driver
+
+// `sq_open` opens an `:memory:` database with the one declared table and
+// returns the connection; `sq_close` closes it on teardown.
+extern acquire fn sq_open() -> Conn undo sq_close(result) = @py {
+    import re
+    import sqlite3
+
+    # Identifiers reach statement text only through `conn.ident`, which checks
+    # them against this declared model: table `owned_notes` with the
+    # `type OwnedNote` fields. Anything else is refused.
+    declared = {"owned_notes": ("id", "owner", "title", "body")}
+    plain = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
+
+    def refuse(name):
+        raise ValueError("refused table or column identifier: " + repr(name))
+
+    for table, columns in declared.items():
+        for name in (table,) + tuple(columns):
+            if not plain.match(name):
+                refuse(name)
+
+    class DeclaredConn(sqlite3.Connection):
+        def ident(self, table, *columns):
+            if table not in declared:
+                refuse(table)
+            for column in columns:
+                if column not in declared[table]:
+                    refuse(table + "." + column)
+            return [table] + list(columns)
+
+    conn = sqlite3.connect(":memory:", factory=DeclaredConn)
+    t, i, o, ti, b = conn.ident("owned_notes", "id", "owner", "title", "body")
+    conn.execute("CREATE TABLE " + t + " (" + i + " TEXT PRIMARY KEY, " + o
+                 + " TEXT NOT NULL, " + ti + " TEXT, " + b + " TEXT)")
+    conn.commit()
+    return conn
+}
+
+extern pure fn sq_close(conn: Conn) -> Unit = @py {
+    conn.close()
+    return
+}
+
+// A point read by id, whoever owns the row: `visible` decides what the caller
+// may see, exactly as it does over the memory driver.
+extern pure fn sq_get(conn: Conn, id: Str) -> Opt[OwnedNote] = @py {
+    t, i, o, ti, b = conn.ident("owned_notes", "id", "owner", "title", "body")
+    row = conn.execute("SELECT " + i + ", " + o + ", " + ti + ", " + b + " FROM " + t
+                       + " WHERE " + i + " = ?", (id,)).fetchone()
+    if row is None:
+        return None
+    return {"id": row[0], "owner": row[1], "title": row[2], "body": row[3]}
+}
+
+// The rows one subject owns, ascending by id: the same order the memory
+// driver's key fold gives.
+extern pure fn sq_owned_by(conn: Conn, owner: Str) -> List[OwnedNote] = @py {
+    t, i, o, ti, b = conn.ident("owned_notes", "id", "owner", "title", "body")
+    rows = conn.execute("SELECT " + i + ", " + o + ", " + ti + ", " + b + " FROM " + t
+                        + " WHERE " + o + " = ? ORDER BY " + i, (owner,)).fetchall()
+    return [{"id": r[0], "owner": r[1], "title": r[2], "body": r[3]} for r in rows]
+}
+
+// The row write and its inverse DELETE.
+extern pure fn sq_insert(conn: Conn, id: Str, owner: Str, title: Str, body: Str) -> Unit = @py {
+    t, i, o, ti, b = conn.ident("owned_notes", "id", "owner", "title", "body")
+    conn.execute("INSERT INTO " + t + " (" + i + ", " + o + ", " + ti + ", " + b
+                 + ") VALUES (?, ?, ?, ?)", (id, owner, title, body))
+    conn.commit()
+    return
+}
+
+extern pure fn sq_remove(conn: Conn, id: Str) -> Unit = @py {
+    t, i = conn.ident("owned_notes", "id")
+    conn.execute("DELETE FROM " + t + " WHERE " + i + " = ?", (id,))
+    conn.commit()
+    return
+}
+
+// The driver. The same two owners' rows the memory driver seeds, each INSERT a
+// revertible effect whose DELETE runs on teardown.
+component OwnedSqliteStore provides store: OwnedNoteStore {
+  let db = effect sq_open() undo sq_close(db)
+
+  effect sq_insert(db, "pn-0", "alice", "plan", "alice only")
+  undo   sq_remove(db, "pn-0")
+  effect sq_insert(db, "pn-1", "bob", "todo", "bob only")
+  undo   sq_remove(db, "pn-1")
+
+  provide store {
+    fn get(who, id) = visible(sq_get(db, id), subject_of(who))
+
+    fn mine(who) = sq_owned_by(db, subject_of(who))
+  }
+}
+
+// ---------------------------------------------------------------- the endpoints
+
+// The same routes and handlers as examples/app/private_notes.rvl.
+service PrivateNotesApi {
+  route get "/private/notes/{id}"
+  fn get_private_note(bearer: Bearer, id: Str) -> Result[OwnedNote, ApiError]
+
+  route get "/private/notes"
+  fn list_private_notes(bearer: Bearer) -> Result[List[OwnedNote], ApiError]
+}
+
+component PrivateNotesHttp requires auth: Auth, store: OwnedNoteStore
+                           provides private_api: PrivateNotesApi {
+  provide private_api {
+    fn get_private_note(bearer, id) {
+      return match auth.validate(bearer) {
+        Err(e)  => Err(e),
+        Ok(who) => store.get(who, id),
+      }
+    }
+
+    fn list_private_notes(bearer) {
+      return match auth.validate(bearer) {
+        Err(e)  => Err(e),
+        Ok(who) => Ok(store.mine(who)),
+      }
+    }
+  }
+}
+
+// ---------------------------------------------------------------- lifecycle
+
+// The seeded rows are effects of the driver, so unloading it leaves nothing.
+lifecycle test "the seeded sqlite store reverts residue-free" {
+  load OwnedSqliteStore
+  unload OwnedSqliteStore
+  assert no_residue
+}
