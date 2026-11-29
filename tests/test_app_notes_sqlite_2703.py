@@ -158,19 +158,29 @@ def test_both_seeded_rows_are_inserts_undone_by_the_delete():
 
 
 def test_the_writes_revl_admits_as_acquire_are_declared_acquire():
-    """Every write is an `acquire` with a declared inverse, except the public
-    INSERT, which runs inside a provide method where revl admits no acquire
-    (#3838) and keeps its inverse at the call site."""
-    want = {NOTES_SQLITE: {"sq_close": "acquire", "sq_remove": "acquire",
-                           "sq_insert": "pure"},
-            PRIVATE_SQLITE: {"sq_close": "acquire", "sq_remove": "acquire",
-                             "sq_insert": "acquire"}}
+    """The class of every extern in both compositions. Every write is an
+    `acquire` with a declared inverse, except the public INSERT, which runs
+    inside a provide method where revl admits no acquire (#3838) and keeps its
+    inverse at the call site. The map is complete, so a new extern, or a write
+    labelled `pure`, fails here until it is listed."""
+    want = {
+        NOTES_SQLITE: {
+            "sq_open": "acquire", "sq_close": "acquire", "settled": "pure",
+            "sq_get": "pure", "sq_all": "pure", "sq_size": "pure",
+            "sq_insert": "pure", "sq_remove": "acquire"},
+        PRIVATE_SQLITE: {
+            "subject_of": "pure", "sq_open": "acquire", "sq_close": "acquire",
+            "settled": "pure", "sq_get": "pure", "sq_owned_by": "pure",
+            "sq_insert": "acquire", "sq_remove": "acquire",
+            "host_validate": "pure"},
+    }
     for app, classes in want.items():
         audit = json.loads(subprocess.run(
             [sys.executable, "-m", "revl", "audit", "--json", *_roots(app)],
             cwd=ROOT, capture_output=True, text=True, timeout=300, check=True,
             env={**os.environ, "PYTHONPATH": str(ROOT / "src")}).stdout)
         externs = {x["name"]: x for x in audit["externs"]}
+        assert {name: x["class"] for name, x in externs.items()} == classes, app.name
         for name, cls in classes.items():
             assert externs[name]["class"] == cls, (app.name, name)
             if cls == "acquire":
