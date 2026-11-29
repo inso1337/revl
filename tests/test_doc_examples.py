@@ -37,7 +37,10 @@ composition path instead: it must parse, and it must pass the document rules
 that path applies before it reads any row file (one composition per document
 and no layer beside it, `sole_composition`; a layer document holds exactly one
 layer and ONLY layer operations, 426 §6.1). The row and layer files a doc
-example names do not exist, so resolution itself is not run.
+example names do not exist, so resolution itself is not run. Any module
+declarations beside the composition (components, services, fns) are compiled
+on the module path with the composition and layer declarations blanked out,
+so a component in such a block is held to the same check as anywhere else.
 
 The convention is written up in docs/conformance.md ("Doc examples are
 compiled"), and every failure below reprints it, so an author who trips the
@@ -63,9 +66,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from revl import RevlError, compile_source  # noqa: E402
+from revl.compiler import _has_module_decls  # noqa: E402
 from revl.composition import sole_composition  # noqa: E402
 from revl.diagnostics import classify  # noqa: E402
-from revl.parser import parse_text  # noqa: E402
+from revl.parser import Parser, parse_text  # noqa: E402
 
 # Files whose snippets are swept. README plus every doc; a new doc is covered
 # the moment it is added, which is the point — an opt-in list would rot the
@@ -172,29 +176,71 @@ def _compile(source: str) -> dict | None:
 # The module path's refusal of a composition/layer document (issue #3532). A
 # plain block refused with exactly this is routed to the composition path.
 PRELINKER_REFUSAL = re.compile(
-    r"^this is a (composition|layer) document \(`")
+    r"^this is a (composition|layer) document \(`(composition|layer) [^`]*`\), "
+    r"not a module")
 
 # What a layer document may not declare (426 §6.1, `_load_layer`).
 LAYER_FOREIGN = ("components", "services", "externs", "fn_decls", "compositions")
 
 
+class _SpanParser(Parser):
+    """The parser, recording the source span of every top-level composition
+    and layer declaration it reads, so the module declarations beside them can
+    be compiled on their own."""
+
+    def __init__(self, source: str, filename: str):
+        super().__init__(source, filename)
+        self.spans: list[tuple[int, int]] = []
+
+    def _spanned(self, parse, *args):
+        first = self.pos
+        if (first > 0 and self.toks[first - 1].kind == "ident"
+                and self.toks[first - 1].value == "site"):
+            first -= 1  # `site layer ...`: the parser consumed `site` already
+        decl = parse(*args)
+        self.spans.append((self.toks[first].start, self.toks[self.pos - 1].end))
+        return decl
+
+    def composition_decl(self):
+        return self._spanned(super().composition_decl)
+
+    def layer_decl(self, site: bool):
+        return self._spanned(super().layer_decl, site)
+
+
+def _without_spans(body: str, spans: list[tuple[int, int]]) -> str:
+    """`body` with each span blanked, newlines kept so line numbers hold."""
+    chars = list(body)
+    for start, end in spans:
+        for i in range(start, end):
+            if chars[i] != "\n":
+                chars[i] = " "
+    return "".join(chars)
+
+
 def _check_prelinker_document(body: str) -> str | None:
     """None when a composition/layer document passes the composition path's
-    document rules, else what is wrong with it."""
+    document rules and its module declarations compile, else what is wrong."""
+    parser = _SpanParser(body, "<doc>")
     try:
-        program = parse_text(body, "<doc>")
+        program = parser.parse()
         if program.compositions:
             sole_composition(program, "<doc>")
-            return None
     except RevlError as error:
         return _render(classify(error))
-    foreign = [kind for kind in LAYER_FOREIGN if getattr(program, kind)]
-    if foreign:
-        return (f"a layer document contains ONLY layer operations (426 §6.1), "
-                f"but this one also declares {', '.join(foreign)}")
-    if len(program.layers) != 1:
-        return (f"one layer per document (426 §1.2), but this one declares "
-                f"{len(program.layers)}")
+    if program.layers and not program.compositions:
+        foreign = [kind for kind in LAYER_FOREIGN if getattr(program, kind)]
+        if foreign:
+            return (f"a layer document contains ONLY layer operations (426 §6.1), "
+                    f"but this one also declares {', '.join(foreign)}")
+        if len(program.layers) != 1:
+            return (f"one layer per document (426 §1.2), but this one declares "
+                    f"{len(program.layers)}")
+    if _has_module_decls(program):
+        diagnostic = _compile(_without_spans(body, parser.spans))
+        if diagnostic is not None:
+            return ("its module declarations, compiled without the composition "
+                    f"and layer declarations, do not compile: {_render(diagnostic)}")
     return None
 
 
@@ -424,6 +470,17 @@ def test_a_composition_document_that_breaks_the_document_rules_fails():
     message = _gate("", LAYER + "\n" + LAYER.replace("PgSwap", "Again"))
     assert message is not None
     assert "one layer per document" in message
+
+
+def test_a_composition_beside_a_rotted_component_fails():
+    message = _gate("", COMPOSITION + "\n"
+                    "component X requires db: Missing provides c: AlsoMissing {}")
+    assert message is not None
+    assert "unknown service `Missing`" in message
+
+
+def test_a_composition_beside_a_working_component_passes():
+    assert _gate("", COMPOSITION + "\n" + WORKING_FLAGSHIP) is None
 
 
 def test_a_composition_document_with_a_syntax_error_fails():
