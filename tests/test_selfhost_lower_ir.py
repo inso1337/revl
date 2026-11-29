@@ -534,18 +534,21 @@ def test_native_ir_types_a_constructor_in_scrutinee_position(lower_to_ir):
     assert [a["payload_type"] for a in ok_arms] == ["Int", "Any"]
     assert native == reference
 
-    # issue #2472: an INLINE user generic variant scrutinee (`match Jj(1)`) now
-    # types `Mb[Int]` rather than the bare head, and the reference's
-    # spelling-keyed `_arm_payload_type` stamps NO `payload_type` on its arms.
-    # The bare head used to match the case table's ADT exactly and stamped the
-    # declared `T` — a latent IR divergence this pins closed.
+    # issue #2472: an INLINE user generic variant scrutinee (`match Jj(1)`)
+    # types `Mb[Int]` rather than the bare head. Since #3051,
+    # `_variant_case_payload` substitutes the scrutinee's type arguments, so
+    # the `Jj(v)` arm binds `Int` (not the declared `T`) and the payload-less
+    # `Nn` arm carries none. The self-host lowering mirrors the substitution,
+    # so both producers agree (issue #3772).
     generic = (
         "type Mb[T] = Jj(T) | Nn\n"
         "fn inline() -> Int { return match Jj(1) { Jj(v) => v, Nn => 0 } }\n"
     )
     gen_ref = compile_source(generic)["functions"]
     gen_native = json.loads(lower_to_ir(generic))["functions"]
-    assert "payload_type" not in gen_ref[0]["body"][0]["expr"]["arms"][0]
+    gen_arms = gen_ref[0]["body"][0]["expr"]["arms"]
+    assert gen_arms[0]["payload_type"] == "Int"
+    assert "payload_type" not in gen_arms[1]
     assert gen_native == gen_ref
 
 
