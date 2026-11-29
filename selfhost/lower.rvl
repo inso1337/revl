@@ -1348,6 +1348,20 @@ fn fnd_with_inv(f: FnD, inv: Str) -> FnD {
            totCalls: f.totCalls, totOpaque: f.totOpaque }
 }
 
+// The same declaration seeded as a crossing (`isEmExtern`) or not, with the
+// capability scope dropped: the one-class closure `check_cache_fns` runs over
+// the `local` externs alone (issue #3406, lower.py `_emitting_capabilities`
+// with `classes=("local",)`, keyed by extern name).
+fn fnd_seeded(f: FnD, seed: Bool) -> FnD {
+  return { name: f.name, isEmExtern: seed, isAsyncExtern: f.isAsyncExtern,
+           callees: f.callees, asyncSlots: f.asyncSlots,
+           asyncParams: f.asyncParams, params: f.params, body: f.body,
+           cachePure: f.cachePure, cacheCls: f.cacheCls,
+           cacheInv: f.cacheInv, cacheTtl: f.cacheTtl,
+           line: f.line, caps: [], inv: f.inv, isVerified: f.isVerified,
+           totCalls: f.totCalls, totOpaque: f.totOpaque }
+}
+
 fn mk_msig(nm: Str, em: Bool, cs: List[Str], asy: Bool,
              ps: List[ParamN], ret: Str) -> MSig {
   return { name: nm, isEm: em, caps: cs, isAsync: asy, ps: ps, ret: ret }
@@ -2766,21 +2780,48 @@ fn spec_outside_fn_msg(where_: Str) -> Str {
     .concat(where_)
 }
 
-// Whether a method signature in `lo..hi` writes `ensures` after its return
-// type: a `fn NAME (` head whose `-> T` slot is followed by the clause.
-fn spec_sig_in(ts: List[Token], lo: Int, hi: Int) -> Bool {
+// What the signatures in `lo..hi` say about a spec, read IN SOURCE ORDER the way
+// the reference's parser meets them (it stops at the first error, and checks
+// `ensures` right after a signature's return type, before the next signature):
+//   0  no signature carries `ensures` before the scan runs out;
+//   1  a well-formed head whose return type is followed by `ensures`, with no
+//      malformed signature before it, so the reference's spec refusal is the
+//      first thing it raises;
+//   2  a malformed signature comes first (a parameter with no `: Type`, when
+//      `typed`, a parameter list or return type that does not parse), so the
+//      reference stops there with its own parse error and never reads a later
+//      `ensures` (issue #3406).
+// `typed` is the service operation's rule (`self.expect(":")` after every
+// parameter name); a provide method's parameter annotation is optional.
+fn spec_scan_in(ts: List[Token], lo: Int, hi: Int, typed: Bool) -> Int {
   var k = lo
   while (k < hi) {
     if (atw(ts, k, "fn") && atk(ts, k + 2, "(")) {
-      let cp = close_paren(ts, k + 2)
-      if (cp != 0 - 1 && ati(ts, ret_at(ts, cp), "ensures")) { return true }
+      let ps = params_at(ts, k + 3)
+      if (!ps.ok) { return 2 }
+      if (typed) {
+        var p = 0
+        while (p < ps.ps.length()) {
+          if (ps.ps[p].ty == "") { return 2 }
+          p += 1
+        }
+      }
+      if (atk(ts, ps.i, "arrow") && !type_at(ts, ps.i + 1).ok) { return 2 }
+      if (ati(ts, ret_at(ts, ps.i), "ensures")) { return 1 }
     }
     k += 1
   }
-  return false
+  return 0
 }
 
-// The same, over the `provide` blocks of a component body in `lo..hi`.
+// Whether a service operation's signature in `lo..hi` writes `ensures` after its
+// return type, with no malformed operation before it.
+fn spec_sig_in(ts: List[Token], lo: Int, hi: Int) -> Bool {
+  return spec_scan_in(ts, lo, hi, true) == 1
+}
+
+// The same, over the `provide` blocks of a component body in `lo..hi`: the
+// first block whose scan is decided (a spec, or a malformed method) settles it.
 fn spec_in_provides(ts: List[Token], lo: Int, hi: Int) -> Bool {
   var k = lo
   while (k < hi) {
@@ -2788,7 +2829,11 @@ fn spec_in_provides(ts: List[Token], lo: Int, hi: Int) -> Bool {
       var b = k + 1
       while (b < hi && !atk(ts, b, "{")) { b += 1 }
       let e = close_brace(ts, b)
-      if (e != 0 - 1 && spec_sig_in(ts, b, e)) { return true }
+      if (e != 0 - 1) {
+        let r = spec_scan_in(ts, b, e, false)
+        if (r == 1) { return true }
+        if (r == 2) { return false }
+      }
     }
     k += 1
   }
@@ -2806,6 +2851,20 @@ fn ext_classified_at(ts: List[Token], i: Int) -> Bool {
   return named && shaped
 }
 
+// Whether the header tail from `k` (what follows an extern's return type) names
+// `w` before the host body or the next declaration starts.
+fn ext_tail_names(ts: List[Token], k: Int, w: Str) -> Bool {
+  var j = k
+  while (j < ts.length() && !atk(ts, j, "=") && !atk(ts, j, "{")
+         && !atw(ts, j, "service") && !atw(ts, j, "component")
+         && !atw(ts, j, "extern") && !atw(ts, j, "fn") && !atw(ts, j, "pub")
+         && !atw(ts, j, "type") && !atk(ts, j, "eof")) {
+    if (atw(ts, j, w) || ati(ts, j, w)) { return true }
+    j += 1
+  }
+  return false
+}
+
 fn p_extern(ts: List[Token], i: Int, pg: Prog) -> PStep {
   var j = i + 1
   var isAcq = false
@@ -2814,12 +2873,24 @@ fn p_extern(ts: List[Token], i: Int, pg: Prog) -> PStep {
   var isWit = false
   var caps: List[Str] = []
   var sawCaps = false
+  // issue #3406: `local` (item 2146) is a CONTEXTUAL class word, read only right
+  // after `extern`, like `witnessed`. It takes no capability scope and every
+  // modifier below is refused on it by the reference (emission-only, or a parse
+  // refusal for the bracket), so a `local` followed by anything before `fn`
+  // stays refused here rather than admitted past those rules. The one modifier
+  // the reference admits on it is `async`.
+  var isLocal = false
+  if (ati(ts, j, "local")) {
+    isLocal = true
+    j += 1
+  }
   // item 309: `idempotent` (a reserved keyword) and its `idempotent(key: p)`
   // keyed form join the modifier slot; the key bracket is stepped over by the
   // `(` arm below, as the reach clause is.
-  while (atw(ts, j, "emission") || atw(ts, j, "acquire") || atw(ts, j, "pure")
+  while ((!isLocal && (atw(ts, j, "emission") || atw(ts, j, "acquire") || atw(ts, j, "pure")
          || atw(ts, j, "async") || ati(ts, j, "witnessed") || ati(ts, j, "deferred")
-         || atw(ts, j, "idempotent") || atk(ts, j, "[") || atk(ts, j, "(")) {
+         || atw(ts, j, "idempotent") || atk(ts, j, "[") || atk(ts, j, "(")))
+         || (isLocal && !isAsync && atw(ts, j, "async"))) {
     if (atw(ts, j, "emission")) { isEm = true }
     if (atw(ts, j, "acquire")) { isAcq = true }
     if (ati(ts, j, "witnessed")) { isWit = true }
@@ -2846,9 +2917,18 @@ fn p_extern(ts: List[Token], i: Int, pg: Prog) -> PStep {
   if (!atw(ts, j, "fn")) {
     return { pg: bad_prog(pg, "expected fn after extern"), i: skip_line(ts, j) }
   }
+  // issue #3406: the reference refuses `requires approval`, a `cache` clause and
+  // the `fn|async` colour marker on a `local` extern. None is judged here, so
+  // the declaration stays refused rather than admitted past them.
+  if (isLocal && atk(ts, j + 1, "|")) {
+    return { pg: bad_prog(pg, "expected fn after extern"), i: skip_line(ts, j) }
+  }
   let nm = tkc(ts, j + 1).text
   let ps = params_at(ts, j + 3)
   var k = ret_at(ts, ps.i)
+  if (isLocal && (ext_tail_names(ts, k, "requires") || ext_tail_names(ts, k, "cache"))) {
+    return { pg: bad_prog(pg, "expected fn after extern"), i: skip_line(ts, k) }
+  }
   // issue #2705: a spec is checked as a generated `prop test` that calls the
   // fn, which an extern cannot be; the reference refuses the clause at parse
   // (`parser.py::_spec_outside_fn`), in these words. The host-body skip below
@@ -10623,7 +10703,30 @@ fn first_module_fn(fns: List[FnD], i: Int, base: Ctx) -> Verd {
   return first_module_fn(fns, i + 1, base)
 }
 
-fn check_cache_fns(fns: List[FnD]) -> Verd {
+// The names the top-level `extern local fn` declarations declare (item 2146).
+fn local_extern_names(ts: List[Token]) -> List[Str] {
+  var out: List[Str] = []
+  var d = 0
+  var i = 0
+  while (i < ts.length()) {
+    if (atk(ts, i, "{")) {
+      d += 1
+    } else if (atk(ts, i, "}")) {
+      d -= 1
+    } else if (d == 0 && atw(ts, i, "extern") && ati(ts, i + 1, "local")) {
+      // `extern local [async] fn NAME`: the one modifier `p_extern` admits
+      let f = atw(ts, i + 2, "async") ? i + 3 : i + 2
+      if (atw(ts, f, "fn")) { out = out.push(tkc(ts, f + 1).text) }
+    }
+    i += 1
+  }
+  return out
+}
+
+// `locals` are the `local` extern names (`local_extern_names`): a `cache pure`
+// fn whose reach writes through one is refused after the crossing check, as the
+// reference's `_check_cache_declarations` orders them (issue #3406).
+fn check_cache_fns(fns: List[FnD], locals: List[Str]) -> Verd {
   var has_cache = false
   var n = 0
   while (n < fns.length()) {
@@ -10632,6 +10735,13 @@ fn check_cache_fns(fns: List[FnD]) -> Verd {
   }
   if (!has_cache) { return no_verd() }
   let caps = emit_caps_reach(fns, true)
+  var seeded: List[FnD] = []
+  var q = 0
+  while (q < fns.length()) {
+    seeded = seeded.push(fnd_seeded(fns[q], contains(locals, fns[q].name)))
+    q += 1
+  }
+  let writes = locals.length() > 0 ? emit_caps_reach(seeded, true) : Map.empty()
   var i = 0
   while (i < fns.length()) {
     let f = fns[i]
@@ -10664,6 +10774,12 @@ fn check_cache_fns(fns: List[FnD]) -> Verd {
       return mk_verd(tagged("G4", "the reach of fn `".concat(f.name)
         .concat("` crosses ").concat(crossed[0])
         .concat(": a crossing result is not pure")), f.line)
+    }
+    let written = sort_strs(caps_of(writes, f.name))
+    if (f.cachePure && written.length() > 0) {
+      return mk_verd(tagged("G4", "the reach of fn `".concat(f.name)
+        .concat("` writes through the `local` extern `").concat(written[0])
+        .concat("`: a durable write is not pure")), f.line)
     }
     i += 1
   }
@@ -15207,6 +15323,10 @@ fn ext_field_head_msg(nm: Str, slot: Str) -> Str {
     .concat("` must be a plain call to a declared fn or extern")
 }
 
+fn ext_local_inverse_msg(nm: Str) -> Str {
+  return "local extern `".concat(nm).concat("` cannot declare `undo` or `compensate`")
+}
+
 fn ext_pure_inverse_msg(nm: Str) -> Str {
   return "pure extern `".concat(nm).concat("` cannot declare `undo` or ")
     .concat("`compensate`")
@@ -15354,11 +15474,12 @@ fn ext_declared_names(ts: List[Token], pg: Prog) -> List[Str] {
 }
 
 // The classification word, "" when the word after `extern` is not one of the
-// four (`witnessed` is an ident — item 243's contextual keyword — so the kind
-// is the only difference between it and a stray name).
+// five (`witnessed` and `local` are idents, contextual keywords — item 243's and
+// item 2146's — so the kind is the only difference between them and a stray
+// name).
 fn ext_class_at(ts: List[Token], i: Int) -> Str {
   if (atw(ts, i, "pure") || atw(ts, i, "acquire") || atw(ts, i, "emission")
-      || ati(ts, i, "witnessed")) {
+      || ati(ts, i, "witnessed") || ati(ts, i, "local")) {
     return tkc(ts, i).text
   }
   return ""
@@ -15723,6 +15844,12 @@ fn ext_decl_verdict(ts: List[Token], i: Int, declared: List[Str],
   }
   if (cls == "pure" && (atw(ts, k, "undo") || atw(ts, k, "compensate"))) {
     return mk_verd(tagged("G4", ext_pure_inverse_msg(nm)), line)
+  }
+  // item 2146: a `local` write crosses no boundary, so neither inverse has a
+  // referent (`_lower_externs`, right after the `pure` rule)
+  if (cls == "local" && (ext_tail_names(ts, k, "undo")
+                         || ext_tail_names(ts, k, "compensate"))) {
+    return mk_verd(tagged("G4", ext_local_inverse_msg(nm)), line)
   }
   if (cls == "emission" && atw(ts, k, "undo")) {
     return mk_verd(tagged("G4", ext_emission_undo_msg(nm)), line)
@@ -17766,7 +17893,7 @@ fn ext_head(ts: List[Token], i: Int) -> ExtH {
   var j = i + 1
   var wit = false
   while (atw(ts, j, "emission") || atw(ts, j, "acquire") || atw(ts, j, "pure")
-         || atw(ts, j, "async") || ati(ts, j, "witnessed")
+         || atw(ts, j, "async") || ati(ts, j, "witnessed") || ati(ts, j, "local")
          || ati(ts, j, "deferred") || atw(ts, j, "idempotent")
          || atk(ts, j, "[") || atk(ts, j, "(")) {
     if (ati(ts, j, "witnessed")) { wit = true }
@@ -22656,7 +22783,7 @@ fn collect_nonlink(ts: List[Token], pg: Prog, hands: List[MHand],
   // trips nothing else in it.
   let extv = extern_decl_refusal(ts, pg)
   if (extv.v != "") { return { done: true, refs: [extv] } }
-  let cachev = check_cache_fns(pg.fns)
+  let cachev = check_cache_fns(pg.fns, local_extern_names(ts))
   if (cachev.v != "") { return { done: true, refs: [cachev] } }
   // issue #2397: `_validate_default_params` runs after the cache declarations
   let dpv = dp_refusal_at(ts, 0, nr_binds(ts, gtys), al)
@@ -28063,6 +28190,7 @@ fn es_no_undo_msg(head: Str) -> Str {
 // body, in source order, as the reference's parser raises it.
 fn effect_no_undo_scan(ts: List[Token]) -> Verd {
   let spans = model_comp_spans(ts)
+  let locals = local_extern_names(ts)
   var s = 0
   while (s < spans.length()) {
     var i = spans[s].slo
@@ -28072,6 +28200,16 @@ fn effect_no_undo_scan(ts: List[Token]) -> Verd {
         let head = es_dotted_acq(ts, i, spans[s].shi + 1)
         if (head != "") {
           return mk_verd(tagged("G4", es_no_undo_msg(head)), tkc(ts, h).line)
+        }
+        // issue #3406: an undo-less `effect` of a `local` extern's plain call.
+        // The reference decides it in `_lower_effect_step` and names the class
+        // (a `local` write is no acquisition), where the dotted shapes above
+        // are refused at parse. The gate keeps both in this one scan.
+        if (atk(ts, i + 1, "ident") && atk(ts, i + 2, "(")
+            && contains(locals, tkc(ts, i + 1).text)) {
+          return mk_verd(tagged("G4", "effect has no `undo` and `"
+            .concat(tkc(ts, i + 1).text).concat("` is a `local` extern")),
+            tkc(ts, h).line)
         }
       }
       i += 1

@@ -6264,6 +6264,10 @@ fn fnd_with_inv(f: FnD, inv: String) -> FnD {
     return FnD { name: f.name.clone(), isEmExtern: f.isEmExtern, isAsyncExtern: f.isAsyncExtern, callees: f.callees.clone(), asyncSlots: f.asyncSlots.clone(), asyncParams: f.asyncParams.clone(), params: f.params.clone(), body: f.body.clone(), cachePure: f.cachePure, cacheCls: f.cacheCls.clone(), cacheInv: f.cacheInv, cacheTtl: f.cacheTtl, line: f.line, caps: f.caps.clone(), inv: inv, isVerified: f.isVerified, totCalls: f.totCalls.clone(), totOpaque: f.totOpaque };
 }
 
+fn fnd_seeded(f: FnD, seed: bool) -> FnD {
+    return FnD { name: f.name.clone(), isEmExtern: seed, isAsyncExtern: f.isAsyncExtern, callees: f.callees.clone(), asyncSlots: f.asyncSlots.clone(), asyncParams: f.asyncParams.clone(), params: f.params.clone(), body: f.body.clone(), cachePure: f.cachePure, cacheCls: f.cacheCls.clone(), cacheInv: f.cacheInv, cacheTtl: f.cacheTtl, line: f.line, caps: vec![], inv: f.inv.clone(), isVerified: f.isVerified, totCalls: f.totCalls.clone(), totOpaque: f.totOpaque };
+}
+
 fn mk_msig(nm: String, em: bool, cs: Vec<String>, asy: bool, ps: Vec<ParamN>, ret: String) -> MSig {
     return MSig { name: nm, isEm: em, caps: cs, isAsync: asy, ps: ps, ret: ret };
 }
@@ -7342,18 +7346,37 @@ fn spec_outside_fn_msg(where__: &str) -> String {
     return String::from("a spec (`ensures`) is only supported on a top-level `fn`, not on ").revl_concat(&where__);
 }
 
-fn spec_sig_in(ts: Vec<Token>, lo: i64, hi: i64) -> bool {
+fn spec_scan_in(ts: Vec<Token>, lo: i64, hi: i64, typed: bool) -> i64 {
     let mut k = lo;
     while (k < hi) {
         if (atw(&ts, k, "fn") && atk(&ts, (k).checked_add(2i64).expect("revl: Int overflow"), "(")) {
-            let cp = close_paren(&ts, (k).checked_add(2i64).expect("revl: Int overflow"));
-            if ((cp != (0i64).checked_sub(1i64).expect("revl: Int overflow")) && ati(&ts, ret_at(ts.clone(), cp), "ensures")) {
-                return true;
+            let ps = params_at(ts.clone(), (k).checked_add(3i64).expect("revl: Int overflow"));
+            if (!ps.ok) {
+                return 2i64;
+            }
+            if typed {
+                let mut p = 0i64;
+                while (p < ps.ps.revl_length()) {
+                    if ((ps.ps)[(p) as usize].ty == "") {
+                        return 2i64;
+                    }
+                    p = (p).checked_add(1i64).expect("revl: Int overflow");
+                }
+            }
+            if (atk(&ts, ps.i, "arrow") && (!type_at(ts.clone(), (ps.i).checked_add(1i64).expect("revl: Int overflow")).ok)) {
+                return 2i64;
+            }
+            if ati(&ts, ret_at(ts.clone(), ps.i), "ensures") {
+                return 1i64;
             }
         }
         k = (k).checked_add(1i64).expect("revl: Int overflow");
     }
-    return false;
+    return 0i64;
+}
+
+fn spec_sig_in(ts: Vec<Token>, lo: i64, hi: i64) -> bool {
+    return (spec_scan_in(ts, lo, hi, true) == 1i64);
 }
 
 fn spec_in_provides(ts: Vec<Token>, lo: i64, hi: i64) -> bool {
@@ -7365,8 +7388,14 @@ fn spec_in_provides(ts: Vec<Token>, lo: i64, hi: i64) -> bool {
                 b = (b).checked_add(1i64).expect("revl: Int overflow");
             }
             let e = close_brace(&ts, b.clone());
-            if ((e != (0i64).checked_sub(1i64).expect("revl: Int overflow")) && spec_sig_in(ts.clone(), b.clone(), e)) {
-                return true;
+            if (e != (0i64).checked_sub(1i64).expect("revl: Int overflow")) {
+                let r = spec_scan_in(ts.clone(), b.clone(), e, false);
+                if (r == 1i64) {
+                    return true;
+                }
+                if (r == 2i64) {
+                    return false;
+                }
             }
         }
         k = (k).checked_add(1i64).expect("revl: Int overflow");
@@ -7381,6 +7410,17 @@ fn ext_classified_at(ts: &[Token], i: i64) -> bool {
     return (named && shaped);
 }
 
+fn ext_tail_names(ts: &[Token], k: i64, w: &str) -> bool {
+    let mut j = k;
+    while ((((((((((j < ts.revl_length()) && (!atk(ts, j, "="))) && (!atk(ts, j, "{"))) && (!atw(ts, j, "service"))) && (!atw(ts, j, "component"))) && (!atw(ts, j, "extern"))) && (!atw(ts, j, "fn"))) && (!atw(ts, j, "pub"))) && (!atw(ts, j, "type"))) && (!atk(ts, j, "eof"))) {
+        if (atw(ts, j, w) || ati(ts, j, w)) {
+            return true;
+        }
+        j = (j).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return false;
+}
+
 fn p_extern(ts: Vec<Token>, i: i64, pg: Prog) -> PStep {
     let mut j = (i).checked_add(1i64).expect("revl: Int overflow");
     let mut isAcq = false;
@@ -7389,7 +7429,12 @@ fn p_extern(ts: Vec<Token>, i: i64, pg: Prog) -> PStep {
     let mut isWit = false;
     let mut caps: Vec<String> = vec![];
     let mut sawCaps = false;
-    while ((((((((atw(&ts, j.clone(), "emission") || atw(&ts, j.clone(), "acquire")) || atw(&ts, j.clone(), "pure")) || atw(&ts, j.clone(), "async")) || ati(&ts, j.clone(), "witnessed")) || ati(&ts, j.clone(), "deferred")) || atw(&ts, j.clone(), "idempotent")) || atk(&ts, j.clone(), "[")) || atk(&ts, j.clone(), "(")) {
+    let mut isLocal = false;
+    if ati(&ts, j.clone(), "local") {
+        isLocal = true;
+        j = (j).checked_add(1i64).expect("revl: Int overflow");
+    }
+    while (((!isLocal) && ((((((((atw(&ts, j.clone(), "emission") || atw(&ts, j.clone(), "acquire")) || atw(&ts, j.clone(), "pure")) || atw(&ts, j.clone(), "async")) || ati(&ts, j.clone(), "witnessed")) || ati(&ts, j.clone(), "deferred")) || atw(&ts, j.clone(), "idempotent")) || atk(&ts, j.clone(), "[")) || atk(&ts, j.clone(), "("))) || ((isLocal && (!isAsync)) && atw(&ts, j.clone(), "async"))) {
         if atw(&ts, j.clone(), "emission") {
             isEm = true;
         }
@@ -7430,9 +7475,15 @@ fn p_extern(ts: Vec<Token>, i: i64, pg: Prog) -> PStep {
     if (!atw(&ts, j, "fn")) {
         return PStep { pg: bad_prog(pg, String::from("expected fn after extern")), i: skip_line(&ts, j) };
     }
+    if (isLocal && atk(&ts, (j).checked_add(1i64).expect("revl: Int overflow"), "|")) {
+        return PStep { pg: bad_prog(pg, String::from("expected fn after extern")), i: skip_line(&ts, j) };
+    }
     let nm = tkc(&ts, (j).checked_add(1i64).expect("revl: Int overflow")).text;
     let ps = params_at(ts.clone(), (j).checked_add(3i64).expect("revl: Int overflow"));
     let mut k = ret_at(ts.clone(), ps.i);
+    if (isLocal && (ext_tail_names(&ts, k, "requires") || ext_tail_names(&ts, k, "cache"))) {
+        return PStep { pg: bad_prog(pg, String::from("expected fn after extern")), i: skip_line(&ts, k) };
+    }
     if (ati(&ts, k, "ensures") && ext_classified_at(&ts, i)) {
         return PStep { pg: bad_prog(pg, spec_outside_fn_msg("an extern")), i: skip_line(&ts, k) };
     }
@@ -13652,7 +13703,31 @@ fn first_module_fn(fns: &[FnD], i: i64, base: Ctx__m2) -> Verd {
     return first_module_fn(fns, (i).checked_add(1i64).expect("revl: Int overflow"), base);
 }
 
-fn check_cache_fns(fns: &[FnD]) -> Verd {
+fn local_extern_names(ts: &[Token]) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    let mut d = 0i64;
+    let mut i = 0i64;
+    while (i < ts.revl_length()) {
+        if atk(ts, i, "{") {
+            d = (d).checked_add(1i64).expect("revl: Int overflow");
+        } else {
+            if atk(ts, i, "}") {
+                d = (d).checked_sub(1i64).expect("revl: Int overflow");
+            } else {
+                if (((d == 0i64) && atw(ts, i, "extern")) && ati(ts, (i).checked_add(1i64).expect("revl: Int overflow"), "local")) {
+                    let f = if atw(ts, (i).checked_add(2i64).expect("revl: Int overflow"), "async") { (i).checked_add(3i64).expect("revl: Int overflow") } else { (i).checked_add(2i64).expect("revl: Int overflow") };
+                    if atw(ts, f.clone(), "fn") {
+                        out.push(tkc(ts, (f).checked_add(1i64).expect("revl: Int overflow")).text);
+                    }
+                }
+            }
+        }
+        i = (i).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return out;
+}
+
+fn check_cache_fns(fns: &[FnD], locals: &[String]) -> Verd {
     let mut has_cache = false;
     let mut n = 0i64;
     while (n < fns.revl_length()) {
@@ -13665,6 +13740,13 @@ fn check_cache_fns(fns: &[FnD]) -> Verd {
         return no_verd();
     }
     let caps = emit_caps_reach(fns, true);
+    let mut seeded: Vec<FnD> = vec![];
+    let mut q = 0i64;
+    while (q < fns.revl_length()) {
+        seeded.push(fnd_seeded((fns)[(q) as usize].clone(), contains__m2(locals, &(fns)[(q) as usize].name)));
+        q = (q).checked_add(1i64).expect("revl: Int overflow");
+    }
+    let writes = if (locals.revl_length() > 0i64) { emit_caps_reach(&seeded, true) } else { std::collections::HashMap::new() };
     let mut i = 0i64;
     while (i < fns.revl_length()) {
         let f = (fns)[(i) as usize].clone();
@@ -13683,6 +13765,10 @@ fn check_cache_fns(fns: &[FnD]) -> Verd {
         let crossed = sort_strs(&caps_of(caps.clone(), f.name.clone()));
         if (f.cachePure && (crossed.revl_length() > 0i64)) {
             return mk_verd(tagged("G4", &((((String::from("the reach of fn `").revl_concat(&f.name)).revl_concat("` crosses ")).revl_concat(&(crossed)[(0i64) as usize])).revl_concat(": a crossing result is not pure"))), f.line);
+        }
+        let written = sort_strs(&caps_of(writes.clone(), f.name.clone()));
+        if (f.cachePure && (written.revl_length() > 0i64)) {
+            return mk_verd(tagged("G4", &((((String::from("the reach of fn `").revl_concat(&f.name)).revl_concat("` writes through the `local` extern `")).revl_concat(&(written)[(0i64) as usize])).revl_concat("`: a durable write is not pure"))), f.line);
         }
         i = (i).checked_add(1i64).expect("revl: Int overflow");
     }
@@ -17423,6 +17509,10 @@ fn ext_field_head_msg(nm: &str, slot: &str) -> String {
     return (((String::from("the `").revl_concat(&slot)).revl_concat("` slot of extern `")).revl_concat(&nm)).revl_concat("` must be a plain call to a declared fn or extern");
 }
 
+fn ext_local_inverse_msg(nm: &str) -> String {
+    return (String::from("local extern `").revl_concat(&nm)).revl_concat("` cannot declare `undo` or `compensate`");
+}
+
 fn ext_pure_inverse_msg(nm: &str) -> String {
     return ((String::from("pure extern `").revl_concat(&nm)).revl_concat("` cannot declare `undo` or ")).revl_concat("`compensate`");
 }
@@ -17563,7 +17653,7 @@ fn ext_declared_names(ts: &[Token], pg: Prog) -> Vec<String> {
 }
 
 fn ext_class_at(ts: &[Token], i: i64) -> String {
-    if (((atw(ts, i, "pure") || atw(ts, i, "acquire")) || atw(ts, i, "emission")) || ati(ts, i, "witnessed")) {
+    if ((((atw(ts, i, "pure") || atw(ts, i, "acquire")) || atw(ts, i, "emission")) || ati(ts, i, "witnessed")) || ati(ts, i, "local")) {
         return tkc(ts, i).text;
     }
     return String::from("");
@@ -17858,6 +17948,9 @@ fn ext_decl_verdict(ts: Vec<Token>, i: i64, declared: &[String], gtys: Vec<Bind>
     }
     if ((cls == "pure") && (atw(&ts, k, "undo") || atw(&ts, k, "compensate"))) {
         return mk_verd(tagged("G4", &ext_pure_inverse_msg(&nm)), line);
+    }
+    if ((cls == "local") && (ext_tail_names(&ts, k, "undo") || ext_tail_names(&ts, k, "compensate"))) {
+        return mk_verd(tagged("G4", &ext_local_inverse_msg(&nm)), line);
     }
     if ((cls == "emission") && atw(&ts, k, "undo")) {
         return mk_verd(tagged("G4", &ext_emission_undo_msg(&nm)), line);
@@ -19584,7 +19677,7 @@ fn ext_no_head() -> ExtH {
 fn ext_head(ts: Vec<Token>, i: i64) -> ExtH {
     let mut j = (i).checked_add(1i64).expect("revl: Int overflow");
     let mut wit = false;
-    while ((((((((atw(&ts, j.clone(), "emission") || atw(&ts, j.clone(), "acquire")) || atw(&ts, j.clone(), "pure")) || atw(&ts, j.clone(), "async")) || ati(&ts, j.clone(), "witnessed")) || ati(&ts, j.clone(), "deferred")) || atw(&ts, j.clone(), "idempotent")) || atk(&ts, j.clone(), "[")) || atk(&ts, j.clone(), "(")) {
+    while (((((((((atw(&ts, j.clone(), "emission") || atw(&ts, j.clone(), "acquire")) || atw(&ts, j.clone(), "pure")) || atw(&ts, j.clone(), "async")) || ati(&ts, j.clone(), "witnessed")) || ati(&ts, j.clone(), "local")) || ati(&ts, j.clone(), "deferred")) || atw(&ts, j.clone(), "idempotent")) || atk(&ts, j.clone(), "[")) || atk(&ts, j.clone(), "(")) {
         if ati(&ts, j.clone(), "witnessed") {
             wit = true;
         }
@@ -23714,7 +23807,7 @@ fn collect_nonlink(ts: Vec<Token>, pg: Prog, hands: &[MHand], wrefs: &[Verd], am
     if (extv.v != "") {
         return NoLink { done: true, refs: vec![extv.clone()] };
     }
-    let cachev = check_cache_fns(&pg.fns);
+    let cachev = check_cache_fns(&pg.fns, &local_extern_names(&ts));
     if (cachev.v != "") {
         return NoLink { done: true, refs: vec![cachev.clone()] };
     }
@@ -28941,6 +29034,7 @@ fn es_no_undo_msg(head: &str) -> String {
 
 fn effect_no_undo_scan(ts: &[Token]) -> Verd {
     let spans = model_comp_spans(ts);
+    let locals = local_extern_names(ts);
     let mut s = 0i64;
     while (s < spans.revl_length()) {
         let mut i = (spans)[(s) as usize].slo.clone();
@@ -28950,6 +29044,9 @@ fn effect_no_undo_scan(ts: &[Token]) -> Verd {
                 let head = es_dotted_acq(ts, i, ((spans)[(s) as usize].shi.clone()).checked_add(1i64).expect("revl: Int overflow"));
                 if (head != "") {
                     return mk_verd(tagged("G4", &es_no_undo_msg(&head)), tkc(ts, h).line);
+                }
+                if ((atk(ts, (i).checked_add(1i64).expect("revl: Int overflow"), "ident") && atk(ts, (i).checked_add(2i64).expect("revl: Int overflow"), "(")) && contains__m2(&locals, &tkc(ts, (i).checked_add(1i64).expect("revl: Int overflow")).text)) {
+                    return mk_verd(tagged("G4", &((String::from("effect has no `undo` and `").revl_concat(&tkc(ts, (i).checked_add(1i64).expect("revl: Int overflow")).text)).revl_concat("` is a `local` extern"))), tkc(ts, h).line);
                 }
             }
             i = (i).checked_add(1i64).expect("revl: Int overflow");
