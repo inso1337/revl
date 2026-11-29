@@ -1,0 +1,46 @@
+// Functional record update (docs/records.md §2) on the linear-memory record ABI.
+//
+// `{r | f = e, ..}` lowers to one `$record_clone` call — the base pointer and
+// its byte size `8 * field_count` — whose fresh copy lands on the depth-indexed
+// scratch exactly as a record literal's base pointer does; each replacement is
+// then widened into its declared slot (`8 * position`) in source order, and the
+// scratch is the value. The base is read once, before any replacement, and is
+// never written: a replacement that reads it sees the un-updated record.
+
+type Point = { x: Int, y: Int }
+type Item = { id: Int, tag: Str, hot: Bool, at: Point }
+type Row = { items: List[Int], n: Int }
+
+// One field of a parameter record: clone, one store at slot 0, done.
+fn moveX(p: Point) -> Point { return { p | x = 10 } }
+
+// Replacements that read the base: both loads address the PARAMETER, not the
+// clone, so the swap sees neither of its own stores.
+fn swap(p: Point) -> Point { return { p | x = p.y, y = p.x } }
+
+// Several fields of different kinds in one update, written out of declared
+// order: a pooled `Str`, a `Bool` from a negation, and a nested record field
+// whose own update is built on the deeper scratch (`__revl_tmp_n1`).
+fn relabel(it: Item) -> Item {
+  return { it | hot = !it.hot, tag = "b", at = { it.at | y = 0 } }
+}
+
+// A `List` field replaced by a literal: the list allocates one level down and
+// its pointer is widened into slot 0; the scalar replacement follows.
+fn refill(r: Row) -> Row { return { r | items = [4, 5], n = 2 } }
+
+// The base is a let-bound literal with no annotation: its type comes from the
+// field-name match, then flows into the update and out of it (§3: the result
+// has the base's type). The base stays intact after the update.
+fn viaLet() -> Int {
+  let p = { x: 1, y: 2 }
+  let q = { p | x = 5 }
+  return q.x * 100 + q.y * 10 + p.x
+}
+
+// An update as a record-literal field and as a call argument: the value flows
+// wherever the base record flows, with no re-annotation.
+fn nested(p: Point) -> Item {
+  return { id: 1, tag: "a", hot: true, at: { p | y = p.y + 1 } }
+}
+fn chain(p: Point) -> Point { return moveX({ p | y = 7 }) }

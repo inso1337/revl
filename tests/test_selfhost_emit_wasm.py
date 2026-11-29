@@ -162,6 +162,9 @@ CORPUS = [
                     # ($revl_brk_N/$revl_top_N, inner $revl_cnt_N so `for`'s
                     # continue still runs idx++), nested-if/nested-loop targeting,
                     # and the break-aware while(true) terminates-check (C4)
+    "recupdate.rvl", # issue #3830: functional record update `{r | f = e}` —
+                    # $record_clone of the base, then source-order slot stores
+                    # on the same depth-indexed scratch a record literal uses
 ]
 
 
@@ -248,7 +251,7 @@ def test_selfhosted_emitter_output_scaffold(emitted):
 @pytest.mark.parametrize("rel", [
     "widening.rvl", "folding.rvl", "variants.rvl", "scratch_names.rvl", "residuals.rvl",
     "shortcircuit.rvl", "helper_named_fns.rvl", "float_scalar.rvl", "float_slots.rvl",
-    "float_format.rvl", "../wasm_true_division_port_gap.rvl",
+    "float_format.rvl", "../wasm_true_division_port_gap.rvl", "recupdate.rvl",
 ])
 def test_supported_corpus_compiles_as_wasm(emitted, reference, tmp_path, rel):
     compiler = shutil.which("wat2wasm")

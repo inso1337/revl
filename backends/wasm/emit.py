@@ -272,28 +272,28 @@ def _finite_float(value):
 #
 # The tier's deliberate absences are listed here explicitly, each with a named
 # refusal in the emitter: host builtins (`Map`/`Pool`), the Map VALUE type
-# (`maplit` — no representation on this tier), functional record update
-# (docs/records.md §6), arrow values (the module has no closures), and
-# optional chaining (`?.` — unwrap with `match`/`??`). `req`/`config`/`host`/
-# `instance-get` are component-only and position-conditional on this tier (a
-# `req` is usable only as a call target, `config` only inside a spawn target
-# template, `instance-get` only in call position); the component dispatcher
-# handles those call/template forms and the value forms raise the named
-# position refusal. `hole` is refused at the document level by the pre-emit
-# walk.
+# (`maplit` — no representation on this tier), arrow values (the module has
+# no closures), and optional chaining (`?.` — unwrap with `match`/`??`).
+# `req`/`config`/`host`/`instance-get` are component-only and
+# position-conditional on this tier (a `req` is usable only as a call target,
+# `config` only inside a spawn target template, `instance-get` only in call
+# position); the component dispatcher handles those call/template forms and
+# the value forms raise the named position refusal. `hole` is refused at the
+# document level by the pre-emit walk.
 EXPR_DISPATCHERS: dict[str, frozenset[str]] = {
     "component": frozenset({
         "adt", "bin", "builtin", "call", "config", "field", "fn",
         "format", "if", "index", "instance-get", "interp", "len", "list",
-        "lit", "match", "name", "record", "req", "spawn", "un", "var",
+        "lit", "match", "name", "record", "record_update", "req", "spawn",
+        "un", "var",
     }),
     "fn": frozenset({
         "adt", "bin", "builtin", "call", "field", "if", "index", "interp",
-        "len", "list", "lit", "match", "record", "un", "var",
+        "len", "list", "lit", "match", "record", "record_update", "un", "var",
     }),
     "fn-infer": frozenset({
         "adt", "bin", "builtin", "call", "field", "if", "index", "interp",
-        "len", "list", "lit", "match", "record", "un", "var",
+        "len", "list", "lit", "match", "record", "record_update", "un", "var",
     }),
 }
 EXPR_REFUSED: dict[str, frozenset[str]] = {
@@ -303,14 +303,9 @@ EXPR_REFUSED: dict[str, frozenset[str]] = {
         "maplit",        # the Map value type has no representation here
         "optcall",       # `?.` — unwrap with `match`/`??`
         "optfield",      # `?.` — unwrap with `match`/`??`
-        "record_update", # docs/records.md §6 — lift into a helper fn
     }),
-    "fn": frozenset({
-        "arrow", "maplit", "optcall", "optfield", "record_update",
-    }),
-    "fn-infer": frozenset({
-        "arrow", "maplit", "optcall", "optfield", "record_update",
-    }),
+    "fn": frozenset({"arrow", "maplit", "optcall", "optfield"}),
+    "fn-infer": frozenset({"arrow", "maplit", "optcall", "optfield"}),
 }
 # kinds refused at the document level on every position
 EXPR_REFUSED_DOCUMENT: frozenset[str] = frozenset({"hole"})
@@ -939,8 +934,8 @@ class _ComponentEmitter:
     #: kinds the component path lowers itself, straight to i32 instructions.
     #: everything else that is a real expression goes to the v3 value engine.
     _DELEGATED = frozenset({
-        "if", "fn", "list", "record", "field", "index", "builtin", "len",
-        "adt", "match", "interp", "format", "arrow", "var",
+        "if", "fn", "list", "record", "record_update", "field", "index",
+        "builtin", "len", "adt", "match", "interp", "format", "arrow", "var",
     })
 
     def _expr(self, node: Any, scope: dict[str, str], where: str,
@@ -1110,11 +1105,6 @@ class _ComponentEmitter:
             return self._scalar_operator(node, scope, types, where)
         if kind in self._DELEGATED:
             return self._delegate(node, scope, types, where)
-        if kind == "record_update":
-            raise EmitError(
-                f"{where}: functional record update `{{r | f = e}}` is not "
-                "emitted by the wasm backend yet (implemented tiers: python, "
-                "typescript) — see docs/records.md §6; lift it into a helper fn instead")
         if kind == "maplit":
             raise EmitError(
                 f"{where}: the Map value type is not lowerable on this tier yet — "
@@ -3845,6 +3835,7 @@ class _V3Emitter:
             self._helper_heap_grow(),
             self._helper_alloc(),
             self._helper_alloc_str(),
+            self._helper_record_clone(),
             self._helper_int_to_str(),
             self._helper_str_concat(),
             self._helper_str_eq(),
@@ -3960,6 +3951,15 @@ class _V3Emitter:
     (local $p i32)
     (local.set $p (call $alloc (i32.add (local.get $len) (i32.const 4))))
     (i32.store (local.get $p) (local.get $len))
+    (local.get $p))"""
+
+    def _helper_record_clone(self) -> str:
+        # a fresh copy of the `$n` bytes of record at `$src`: the linear-memory
+        # half of a functional record update, whose field stores follow inline
+        return """  (func $record_clone (param $src i32) (param $n i32) (result i32)
+    (local $p i32)
+    (local.set $p (call $alloc (local.get $n)))
+    (memory.copy (local.get $p) (local.get $src) (local.get $n))
     (local.get $p))"""
 
     def _helper_int_to_str(self) -> str:
@@ -5198,6 +5198,8 @@ class _V3Emitter:
             return then_ty
         if kind == "record":
             return self._record_type(node, scope, expected)
+        if kind == "record_update":
+            return self._infer_type(node.get("base"), scope, expected)
         if kind == "list":
             return self._list_type(node, scope, expected)
         if kind == "interp":
@@ -5240,11 +5242,6 @@ class _V3Emitter:
             raise EmitError(
                 f"optional chaining (`?.`) is not yet lowerable on the wasm tier "
                 f"({kind!r}) — unwrap with `match` or `??` for now")
-        if kind == "record_update":
-            raise EmitError(
-                "functional record update `{r | f = e}` is not emitted by the "
-                "wasm backend yet (implemented tiers: python, typescript) — see "
-                "docs/records.md §6; lift it into a helper fn instead")
         raise EmitError(f"unsupported v3 expression kind {kind!r}")
 
     def _arrow_callee(self, callee: dict):
@@ -5494,6 +5491,8 @@ class _V3Emitter:
             return self._if_expr(node, scope, where, expected)
         if kind == "record":
             return self._record_expr(node, scope, where, expected)
+        if kind == "record_update":
+            return self._record_update_expr(node, scope, where, expected)
         if kind == "list":
             return self._list_expr(node, scope, where, expected)
         if kind == "interp":
@@ -5508,11 +5507,6 @@ class _V3Emitter:
             raise EmitError(
                 f"{where}: the Map value type is not lowerable on this tier yet — "
                 f"no representation here; use a hosted backend")
-        if kind == "record_update":
-            raise EmitError(
-                f"{where}: functional record update `{{r | f = e}}` is not "
-                "emitted by the wasm backend yet (implemented tiers: python, "
-                "typescript) — see docs/records.md §6; lift it into a helper fn instead")
         if kind in ("optfield", "optcall"):
             raise EmitError(
                 f"{where}: optional chaining (`?.`) is not yet lowerable on the "
@@ -6243,6 +6237,41 @@ class _V3Emitter:
                      f"(local.set ${tmp})"]
             for position, (name, value) in enumerate(field_values):
                 offset = _SLOT * position
+                address = (f"(i32.add (local.get ${tmp}) (i32.const {offset}))"
+                           if offset else f"(local.get ${tmp})")
+                lines.append(self._slot_store(address, value.wat, value.ty))
+            lines.append(f"(local.get ${tmp})")
+        finally:
+            self._release_tmp()
+        return _E("\n      ".join(lines), ty)
+
+    def _record_update_expr(self, node: dict, scope: _Scope, where: str,
+                            expected: str | None) -> _E:
+        """`{r | f = e, ..}` (docs/records.md §2): `r` once, cloned slot for
+        slot by `$record_clone`, then each replacement stored over its copy in
+        source order. The base is never written, and every replacement that
+        reads it sees the un-updated record."""
+        ty = self._infer_type(node.get("base"), scope, expected)
+        fields = self._record_fields(ty)
+        if fields is None:
+            raise EmitError(f"{where}: record update on non-record type {ty!r}")
+        # The clone's pointer takes this record's scratch before the base and
+        # the replacements are lowered, as a literal's does: a replacement that
+        # is itself an allocation lands on a deeper scratch.
+        tmp = self._acquire_tmp()
+        try:
+            base = self._expr(node.get("base"), scope, where, ty)
+            lines = [f"(call $record_clone {base.wat} (i32.const {_SLOT * len(fields)}))",
+                     f"(local.set ${tmp})"]
+            for raw_name, raw_value in node.get("updates") or []:
+                name = _ident(raw_name, f"{where}: record update field")
+                if name not in fields:
+                    raise EmitError(f"{where}: record {ty!r} has no field {name!r}")
+                value = self._expr(raw_value, scope, where, fields[name])
+                if _is_unit_type(value.ty):
+                    raise EmitError(f"{where}: record field {name!r} is void")
+                self._check_type(value.ty, f"{where}: field {name!r}")
+                offset = _SLOT * list(fields).index(name)
                 address = (f"(i32.add (local.get ${tmp}) (i32.const {offset}))"
                            if offset else f"(local.get ${tmp})")
                 lines.append(self._slot_store(address, value.wat, value.ty))
