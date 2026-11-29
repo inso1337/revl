@@ -241,3 +241,87 @@ def test_a_bare_inverse_call_from_a_plain_fn_is_refused():
         "extern acquire fn restore(w: W) -> Unit undo settled()",
         "extern pure fn restore(w: W) -> Unit")
     compile_source(pure, "t.rvl")  # no raise: a pure inverse is freely callable
+
+
+# ---------------------------------------------------------------------------
+# the syscall-time helpers do not trust their caller to have normalised
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def jail(tmp_path, monkeypatch):
+    """A workspace `Root` next to a directory `outside` holding one file."""
+    root = tmp_path / "Root"
+    root.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    secret = outside / "secret"
+    secret.write_text("S", encoding="utf-8")
+    monkeypatch.setenv(ws.WORKSPACE_ENV, str(root))
+    return root.resolve(), outside.resolve(), secret.resolve()
+
+
+def test_resolve_within_refuses_the_traversal_the_helpers_must_also_refuse(jail):
+    root, _, _ = jail
+    with pytest.raises(ws.ConfinementError) as ei:
+        ws.resolve_within(str(root) + "/../outside/secret")
+    assert ei.value.code == "EOUTSIDE"
+
+
+def test_remove_confined_refuses_an_unnormalised_path_out_of_the_root(jail):
+    root, _, secret = jail
+    with pytest.raises(ws.ConfinementError) as ei:
+        ws.remove_confined(str(root) + "/../outside/secret")
+    assert ei.value.code == "EOUTSIDE"
+    assert secret.exists()
+
+
+def test_read_pinned_confined_refuses_an_unnormalised_path_out_of_the_root(jail):
+    import hashlib
+    root, _, secret = jail
+    digest = hashlib.sha256(b"S").hexdigest()
+    with pytest.raises(ws.ConfinementError) as ei:
+        ws.read_pinned_confined(str(root) + "/../outside/secret", digest)
+    assert ei.value.code == "EOUTSIDE"
+
+
+def test_the_other_syscall_helpers_refuse_it_too(jail):
+    root, outside, secret = jail
+    sneaky = str(root) + "/../outside/"
+    with pytest.raises(ws.ConfinementError):
+        ws.mkdir_confined(sneaky + "newdir")
+    assert not (outside / "newdir").exists()
+    with pytest.raises(ws.ConfinementError):
+        ws.rmdir_confined(sneaky + "newdir")
+    (root / "src.txt").write_text("x", encoding="utf-8")
+    with pytest.raises(ws.ConfinementError):
+        ws.replace_confined(str(root / "src.txt"), sneaky + "dst")
+    with pytest.raises(ws.ConfinementError):
+        ws.replace_confined(sneaky + "secret", str(root / "dst"))
+    assert secret.exists() and not (outside / "dst").exists()
+
+
+@pytest.mark.parametrize("spelling", [
+    "{root}/sub/../a.txt",       # a `..` that stays inside the root
+    "{root}//a.txt",             # a doubled separator
+    "{root}/./a.txt",            # a `.` component
+    "{root}/sub/..",             # a leaf that is itself `..`
+    "{root}/sub/",               # a trailing separator
+])
+def test_a_path_resolve_within_would_change_is_refused_inside_the_root_too(
+        jail, spelling):
+    root, _, _ = jail
+    (root / "sub").mkdir()
+    (root / "a.txt").write_text("a", encoding="utf-8")
+    with pytest.raises(ws.ConfinementError) as ei:
+        ws.remove_confined(spelling.format(root=root))
+    assert ei.value.code == "EOUTSIDE"
+    assert (root / "a.txt").exists() and (root / "sub").exists()
+
+
+def test_a_resolved_path_still_works(jail):
+    root, _, _ = jail
+    (root / "a.txt").write_text("a", encoding="utf-8")
+    ws.mkdir_confined(ws.resolve_within("d"))
+    ws.remove_confined(ws.resolve_within("a.txt"))
+    ws.rmdir_confined(ws.resolve_within("d"))
+    assert not (root / "a.txt").exists() and not (root / "d").exists()

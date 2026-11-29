@@ -571,6 +571,22 @@ def _is_within(root: str, real: str) -> bool:
     return real == root or real.startswith(root + os.sep)
 
 
+def _refuse_unnormalised(path: str) -> None:
+    """Refuse a syscall-time path that `resolve_within` did not produce.
+
+    `resolve_within` returns an absolute, symlink-resolved, normalised path, so
+    a path that `os.path.normpath` would change, or that carries a `..`
+    component, was never admitted by it. The directory walk below uses
+    `os.path.relpath`, which collapses `..` and would then open the real parent
+    of the root: a string prefix test alone lets `<root>/../outside/x` through.
+    The pinned tier already refuses this in `_bound_path`."""
+    if (not isinstance(path, str) or ".." in path.split(os.sep)
+            or os.path.normpath(path) != path):
+        raise ConfinementError(
+            "EOUTSIDE", "syscall-time paths must be normalised paths inside "
+            "the session workspace root", _sanitized(path))
+
+
 def _bound_path(path: str) -> str:
     """Validate a label-relative namespace without consulting any pathname."""
     root = workspace_root()
@@ -990,9 +1006,11 @@ def _open_dirfd(real_dir: str) -> int:
     root = workspace_root()
     if _pinned_root is not None:
         real_dir = _bound_path(real_dir)
-    elif not _is_within(root, real_dir):
-        raise ConfinementError(
-            "EOUTSIDE", "path escapes the session workspace root", real_dir)
+    else:
+        _refuse_unnormalised(real_dir)
+        if not _is_within(root, real_dir):
+            raise ConfinementError(
+                "EOUTSIDE", "path escapes the session workspace root", real_dir)
     fd = _root_dirfd()
     try:
         rel = os.path.relpath(real_dir, root)
@@ -1014,6 +1032,8 @@ def _split(real: str) -> tuple[str, str]:
     root = workspace_root()
     if _pinned_root is not None:
         real = _bound_path(real)
+    else:
+        _refuse_unnormalised(real)
     if real == root:
         raise ConfinementError(
             "EWORKSPACE", "the workspace root itself is not a valid target", real)
