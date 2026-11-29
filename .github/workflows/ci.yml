@@ -2941,6 +2941,12 @@ jobs:
           backends/rust/test_unpinned_case_rust_2497.py
           tests/test_163_match_payload_bind_scope.py
           tests/test_2901_ts_literal_equality.py
+          tests/test_3471_secret_flow_in_test_bodies.py
+          tests/test_3472_escape_decoders.py
+          tests/test_3499_assert_failure_prints_source.py
+          tests/test_3501_base64_std_sha256_b64url.py
+          tests/test_3503_template_backslash_escapes.py
+          tests/test_3513_assert_and_chain_reports_operand.py
           tests/test_async_match_block_arm.py
           tests/test_cluster_c_emitter_hijack_553.py
           tests/test_component_arith_cross_tier_2198.py

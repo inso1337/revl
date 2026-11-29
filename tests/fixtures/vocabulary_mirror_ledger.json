@@ -27,6 +27,40 @@
     },
     {
       "sites": [
+        "src/revl/admission.py::_decl_refs",
+        "src/revl/decode_grammar.py::grammar_refusal_reason",
+        "src/revl/lower.py::_check_generatable",
+        "src/revl/resources.py::resource_taint",
+        "src/revl/type_schema.py::expressibility_reason",
+        "src/revl/type_schema.py::fully_expressible"
+      ],
+      "tokens": [
+        "cases",
+        "fields",
+        "kind",
+        "payload"
+      ],
+      "note": "FALSE POSITIVE. Five readers of the type-spec field names. The two `mcp/schema` members are the two halves of one predicate and mirror each other by design, but they share a module; the cross-module members are unrelated readers, so a one-sided edit here is correct and would red this entry with no defect behind it. Issue #1332 adds a fifth reader, `decode_grammar.grammar_refusal_reason` (item 513): it walks the same surface-type spec as `fully_expressible`, which it runs after, and reads the same four field names off it. Same judgement as the four -- there is no definition to import, because the field names belong to the type spec these functions all read, and the spec is written by `lower.py` and consumed by each of them independently. PR #3362 (commit 22a8100b9) adds a sixth reader, `admission._decl_refs`: the hand-off gate lists the type spellings a record or variant declaration is written in, reading the same four field names off a manifest's type declarations. Same judgement: the names belong to the declaration shape `lower.py` writes, and there is nothing to import."
+    },
+    {
+      "sites": [
+        "src/revl/admission.py::_render_decl",
+        "src/revl/lower.py::_lower_type_decls",
+        "src/revl/lower.py::_validate_declared_types",
+        "src/revl/typecheck.py::_walk_config_type"
+      ],
+      "tokens": [
+        "cases",
+        "fields",
+        "kind",
+        "name",
+        "params",
+        "payload"
+      ],
+      "note": "FALSE POSITIVE. Three readers of the type-declaration field names, two of them in one module. Nothing is re-declared. PR #3362 (commit 22a8100b9) adds a fourth, `admission._render_decl`, which prints one declaration for the state-handoff-drift refusal and so reads the same six field names. A reader, not a re-declaration."
+    },
+    {
+      "sites": [
         "src/revl/bundle.py::DEFAULT_BACKENDS",
         "src/revl/cli/parser.py::BUNDLE_BACKENDS",
         "tools/affected_tests.py::BACKEND_TIERS",
@@ -109,22 +143,6 @@
         "ts"
       ],
       "note": "The six backend names in their short spelling, declared twice. Same vocabulary as the `DEFAULT_BACKENDS` class under a different spelling, which is itself part of why both survive."
-    },
-    {
-      "sites": [
-        "src/revl/decode_grammar.py::grammar_refusal_reason",
-        "src/revl/lower.py::_check_generatable",
-        "src/revl/resources.py::resource_taint",
-        "src/revl/type_schema.py::expressibility_reason",
-        "src/revl/type_schema.py::fully_expressible"
-      ],
-      "tokens": [
-        "cases",
-        "fields",
-        "kind",
-        "payload"
-      ],
-      "note": "FALSE POSITIVE. Five readers of the type-spec field names. The two `mcp/schema` members are the two halves of one predicate and mirror each other by design, but they share a module; the cross-module members are unrelated readers, so a one-sided edit here is correct and would red this entry with no defect behind it. Issue #1332 adds a fifth reader, `decode_grammar.grammar_refusal_reason` (item 513): it walks the same surface-type spec as `fully_expressible`, which it runs after, and reads the same four field names off it. Same judgement as the four -- there is no definition to import, because the field names belong to the type spec these functions all read, and the spec is written by `lower.py` and consumed by each of them independently."
     },
     {
       "sites": [
@@ -306,6 +324,19 @@
         "/"
       ],
       "note": "The five arithmetic operators, declared by the formatter and by lowering and spelled again in the parser. An operator added to the language and not to one of these formats or lowers wrongly."
+    },
+    {
+      "sites": [
+        "src/revl/formatter.py::_canonical_ir",
+        "tools/selfhost_line_coverage.py::legacy_assert_variants"
+      ],
+      "tokens": [
+        "file",
+        "line",
+        "source",
+        "step"
+      ],
+      "note": "Two readers of the provenance keys lowering stamps on an `assert` step (issue #3499; PR #3723, commit 1afa3e863, added the second). `formatter._canonical_ir` drops all three so the IR identity gate ignores where an assertion sits; `selfhost_line_coverage.legacy_assert_variants` drops them, `file` and `line` selectively, to rebuild a pre-#3499 IR for the coverage measurement. Both follow the assert step's shape rather than declaring a vocabulary of their own. A fourth provenance key added to lowering would have to be added to both, and this entry is what says so."
     },
     {
       "sites": [
@@ -538,22 +569,6 @@
         "target"
       ],
       "note": "FALSE POSITIVE. Two unrelated functions that each read a lowered call node's fields out of the IR (issue #1562 added the first). Nothing is re-declared: the four strings are IR keys, not a closed vocabulary, so a reader that starts using a fifth field is a correct one-sided edit."
-    },
-    {
-      "sites": [
-        "src/revl/lower.py::_lower_type_decls",
-        "src/revl/lower.py::_validate_declared_types",
-        "src/revl/typecheck.py::_walk_config_type"
-      ],
-      "tokens": [
-        "cases",
-        "fields",
-        "kind",
-        "name",
-        "params",
-        "payload"
-      ],
-      "note": "FALSE POSITIVE. Three readers of the type-declaration field names, two of them in one module. Nothing is re-declared."
     },
     {
       "sites": [
