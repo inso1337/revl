@@ -101,8 +101,6 @@ Deliberately OUT (excluded from the corpus, deferred to Java Path B slice 6+):
     ``checked_*`` and ``div_floor``/``div_euclid``/``mod`` builtin methods stay
     behind loud ``<<UNSUPPORTED-checked-div:..>>`` / ``<<UNSUPPORTED-int-arith:..>>``
     markers;
-  * functional record-update ``{r | f = e}`` (the Java reference itself RAISES on
-    ``record_update`` — a structural exclusion);
   * externs / in-file ``test`` /
     lifecycle-test emission; the canonical Float->Str ``revlFtoa`` (float
     interpolation excluded); the ``_reject_fn_type`` refusal; local ``let``-bound
@@ -146,6 +144,9 @@ CORPUS = [
     "maps.rvl",      # the empty map literal and the Map/List generic type lowering
     # slice 2 (item 210) — the v3 typed-core
     "records.rvl",   # record decls, out-of-order literals, field access, nesting
+    "record_update.rvl",  # functional record update `{r | f = e}` (#3830): the per-field
+                          # `with_<f>` copy methods on the record classes and the chained
+                          # call at the site, in a fn and in a provide method
     "adts.rvl",      # sealed-interface variants, `adt` ctors, `match` (exhaustive/
                      # wildcard/partial-default/nested), the `final Owner` let
     "optmatch.rvl",  # the built-in Opt Some/None match (.map/.orElseGet)

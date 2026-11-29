@@ -1,0 +1,26 @@
+// Functional record update `{r | f = e}` (docs/records.md §2): one `with_<f>`
+// copy method per record field on the class, and one chained call per update
+// at the site, in source order. A named record with several fields, a
+// replacement that reads the base, several updates on one base, an update
+// whose base is a call (parenthesised receiver), a nested update, and an
+// update inside a component's provide method.
+type Point = { x: Int, y: Int }
+type Person = { name: Str, age: Int, active: Bool }
+
+fn moved(p: Point) -> Point { return { p | x = p.x + 1 } }
+fn swap(p: Point) -> Point { return { p | x = p.y, y = p.x } }
+fn retire(q: Person) -> Person { return { q | age = q.age + 1, active = false } }
+fn rename(q: Person, n: Str) -> Person { return { q | name = n } }
+fn mkpoint(a: Int, b: Int) -> Point { return { x: a, y: b } }
+fn fresh(n: Int) -> Point { return { mkpoint(n, n) | y = 0 } }
+fn twice(p: Point) -> Point { return { { p | x = 1 } | y = 2 } }
+
+service Nudge {
+  fn nudge(n: Int) -> Int
+}
+
+component Nudger provides nudge: Nudge {
+  provide nudge {
+    fn nudge(n) = { mkpoint(n, n) | x = n + 1 }.x
+  }
+}

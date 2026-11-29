@@ -8,7 +8,8 @@ Checked here:
   * the checker enforces all three type rules of §3 and refuses violations;
   * the python tier executes exactly — fresh value, original untouched;
   * the typescript tier emits the documented spread shape;
-  * rust/go/wasm/java refuse at emit time naming their tier;
+  * rust/go/wasm refuse at emit time naming their tier (java emits it:
+    backends/java/test_record_update_java_3830.py);
   * block arms parse, typecheck, and lower: the imperative subset (`var`,
     `while`, `if`, assignments) runs inside the arm and the arm still yields
     its final expression (roadmap 202); `return` and a non-expression tail
@@ -128,7 +129,7 @@ def test_typescript_emits_spread():
 # ---------------------------------------------------------------- refusals
 
 @pytest.mark.parametrize("backend,tier", [
-    ("rust", "rust"), ("java", "java"), ("go", "go"), ("wasm", "wasm"),
+    ("rust", "rust"), ("go", "go"), ("wasm", "wasm"),
 ])
 def test_deferred_tiers_refuse_naming_the_tier(backend, tier):
     sys.path.insert(0, str(ROOT / "backends" / backend))
