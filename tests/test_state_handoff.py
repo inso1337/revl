@@ -275,8 +275,8 @@ def test_nominal_drift_refusal_names_both_declarations():
 
 
 def test_secret_in_a_written_map_is_refused_control():
-    # already refused before the declared shapes were consulted
-    exc = _refusal(_cache("Map[Str, Secret[Str]]"),
+    # refused by the shape comparison; v1 does not read the Map
+    exc = _refusal(_cache("Map[Str, Secret[Str]]", get="None"),
                    _cache("Map[Str, Str]", version=2))
     _assert_drift(exc)
 

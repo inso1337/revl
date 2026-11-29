@@ -153,3 +153,34 @@ def test_the_declared_program_runs_and_plus_adds_one():
     session.call("k", "put", [41])
     assert session.call("k", "get", [])["result"] == 41
     assert session.call("k", "plus", [])["result"] == 42
+
+
+def test_a_read_off_a_secret_declared_handoff_map_is_confidential():
+    # v1 writes a Secret into the Secret-declared Map; v2 keeps the declaration,
+    # writes nothing Secret, and returns a read. The read is confidential.
+    state = "Map[Str, Secret[Str]]"
+    old = compile_source(_program(put_ty="Secret[Str]", state=state,
+                                  get_ret="Int", get_body="0", plus_body="1"),
+                         "t.rvl")
+    with pytest.raises(RevlError) as info:
+        compile_source(_program(state=state, get_ret="Opt[Str]",
+                                get_body='m.get("k")', plus_body="1"),
+                       "t.rvl", manifest=old, replacing=("C",))
+    assert info.value.code == "G-SECRET-FLOW"
+
+
+def test_a_read_off_a_secret_declared_handoff_map_is_confidential_beside_a_second_map():
+    # a second Map leaves the handoff Map untyped for the checker (see
+    # test_two_maps_are_not_typed_by_one_declaration); its read is still
+    # confidential
+    state = "Map[Str, Secret[Str]]"
+    second = "  let n = effect Map.new() undo n.drop()\n"
+    old = compile_source(_program(put_ty="Secret[Str]", state=state,
+                                  get_ret="Int", get_body="0", plus_body="1",
+                                  extra=second), "t.rvl")
+    with pytest.raises(RevlError) as info:
+        compile_source(_program(state=state, get_ret="Opt[Str]",
+                                get_body='m.get("k")', plus_body="1",
+                                extra=second),
+                       "t.rvl", manifest=old, replacing=("C",))
+    assert info.value.code == "G-SECRET-FLOW"

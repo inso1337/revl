@@ -566,6 +566,9 @@ class TaintModel:
     # `config.api_key` was seeded CLEAN and was therefore invisible to every §7
     # rule, the provide-method return crossing included.
     secret_config: dict[str, frozenset] = field(default_factory=dict)
+    # The components whose `handoff <key>: Map[K, V]` mentions `Secret[...]`:
+    # a read off that Map is confidential (`handoff_secret_seed`).
+    secret_handoff: set = field(default_factory=set)
     # issues #3122/#3128: the declarations that make a lowered bare call an
     # emission crossing. Lowering ERASES the `emit` marker on a call written in
     # value position (`let r = emit svc.op(x)`, a nested `emit`, a ternary arm),
@@ -651,7 +654,7 @@ class TaintModel:
         return bool(self.sources or self.sinks or self.untrusted_params
                     or self.declassifiers or self.declared_endorse
                     or self.secret_receivers or self.secret_config
-                    or self.retained_params or self.retention_policies
+                    or self.secret_handoff or self.retained_params or self.retention_policies
                     or self.derivations or self.model_routes)
 
 
@@ -1328,6 +1331,10 @@ def extract_and_normalize(program, taint_strict: bool = False) -> TaintModel:
         if requires:
             model.component_requires[comp.name] = {
                 local: service for (local, service, _line) in requires}
+        for stmt in getattr(comp, "body", ()) or ():
+            if (type(stmt).__name__ == "HandoffStmt"
+                    and mentions_secret(getattr(stmt, "state_type", None))):
+                model.secret_handoff.add(comp.name)
         confidential_fields: set = set()
         for cfield in getattr(comp, "config", ()) or ():
             # `mentions_secret`, not `top_qualifier`: a config field that holds
@@ -3789,11 +3796,37 @@ def _state_bindings(body) -> frozenset:
     return frozenset(names)
 
 
+def handoff_secret_seed(comp) -> dict:
+    """A read off a Secret-declared handoff Map is confidential.
+
+    When a component's `handoff <key>: Map[K, V]` mentions `Secret[...]` in K
+    or V, its Map state starts `confidential`, as a `Secret[T]` config field
+    does: what the Map holds was declared confidential whichever compilation
+    wrote it. The IR records the declaration but not which binding it names,
+    so every `Map.new()` acquisition of such a component is seeded. The result
+    seeds `_infer_state_env`; empty for any other component."""
+    if not isinstance(comp, dict):
+        return {}
+    handoff = comp.get("handoff")
+    if not isinstance(handoff, dict):
+        return {}
+    head, targs = parse_type(handoff.get("type") or "")
+    if head != "Map" or len(targs) != 2 or not any(map(mentions_secret, targs)):
+        return {}
+    seed = Taint(frozenset({CONFIDENTIAL_ORIGIN}),
+                 (f"handoff {handoff.get('key')}",))
+    return {s["bind"]: seed for s in comp.get("body") or ()
+            if isinstance(s, dict) and s.get("step") == "let-effect"
+            and isinstance(s.get("bind"), str)
+            and (s.get("acquire") or {}).get("fn") == "Map.new"}
+
+
 def _infer_state_env(body, model: TaintModel, source: str, line: int,
                      signatures: dict, state_names: frozenset,
                      known: frozenset, any_sink: bool,
                      secret_config: frozenset = frozenset(),
-                     scope_env: dict | None = None) -> dict:
+                     scope_env: dict | None = None,
+                     seed: dict | None = None) -> dict:
     """The per-component state environment (Slice B3), to a fixed point: seed each
     world from its activation binding, then join in every tainted write from every
     method (methods run in unknown order, so the join over all writers is the only
@@ -3801,8 +3834,9 @@ def _infer_state_env(body, model: TaintModel, source: str, line: int,
 
     `scope_env` (issue #1983) is the persistence-resource table a state read may
     mint from, so a value read out of a store and parked in a state world keeps
-    the origin the store was carrying."""
-    state_env: dict = {}
+    the origin the store was carrying. `seed` is a starting taint per world
+    (`handoff_secret_seed`)."""
+    state_env: dict = dict(seed or {})
     act_steps = [s for s in body
                  if isinstance(s, dict) and s.get("step") != "provide"]
     act = _FlowChecker(model, source, line, signatures=signatures, enforce=False,
@@ -3816,7 +3850,8 @@ def _infer_state_env(body, model: TaintModel, source: str, line: int,
         if seeded is not None and seeded.dirty:
             real = frozenset(o for o in seeded.origins if _param_index(o) is None)
             if real:
-                state_env[name] = Taint(real, seeded.via)
+                state_env[name] = _join(state_env.get(name, CLEAN),
+                                        Taint(real, seeded.via))
     # A WRITE INTO a state world from the activation body counts too. There are
     # two ways a world becomes tainted, and the loop above sees only the first:
     #
@@ -4163,7 +4198,8 @@ def check_taint(program, fns, components, model: TaintModel,
         secret_config = secret_config_fields(comp)
         state_env = (_infer_state_env(comp_body, model, source, line, signatures,
                                       state_names, known, any_sink,
-                                      secret_config, scope_env=scope_env)
+                                      secret_config, scope_env=scope_env,
+                                      seed=handoff_secret_seed(comp))
                      if state_names else {})
         reaches, declassified, records, approvals = _walk_component_methods(
             comp_body, model, source, line, signatures,
