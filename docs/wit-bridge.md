@@ -166,6 +166,11 @@ What WIT still cannot carry across this mapping is the `undo` itself as a
 revl has proven the destructor makes the acquire revertible (G4). That proof is
 metadata alongside the component, §2 again.
 
+A worked example, `examples/wit/`, imports a `render-context` resource, has two
+components acquire one each with the destructor as the `undo`, and runs the
+release last-first on the py runtime; a dependency-free Rust crate there is the
+reference implementation of the same WIT (`tests/test_wit_render_context_2707.py`).
+
 ## 4. Fixtures and verification
 
 - `tests/fixtures/wit/greeter.wit` — one `@revl:pure` op, one emission.
