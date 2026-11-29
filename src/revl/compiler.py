@@ -321,6 +321,17 @@ def _read_module_text(abs_path: str, *, raw_texts: dict[str, str] | None = None)
     return raw.replace("\r\n", "\n").replace("\r", "\n")
 
 
+def _bare_use_refusal(filename: str, line: int) -> RevlError:
+    """The refusal for a `use` nothing in memory answers (issue #3395): what a
+    bare `compile_source` says about any `use`, and what a closed-world compile
+    says about one its sources do not supply."""
+    return RevlError(filename, line,
+                     "`use` declarations need `modules=` (in-memory sources) or "
+                     "compile_files with a real source path",
+                     hint="a bare source string has no module directory from which "
+                          "to resolve the import")
+
+
 class _ModuleLoader:
     """Loads modules and resolves `use` with cycle detection.
 
@@ -336,6 +347,11 @@ class _ModuleLoader:
     because its keys are paths the CALLER wrote; for the other doors the
     admitting directory is the operator's, so a relative import inside it is
     the operator's own layout.
+
+    `closed_world` (issue #3395) makes `sources` the whole world: no module is
+    read from the disk, whichever directory or search-path entry a `use` names.
+    A `use` that `sources` does not answer is refused with the message the bare
+    `compile_source` gives. The default False keeps the historical fallback.
     """
 
     def __init__(self, sources: dict[str, str] | None = None,
@@ -343,7 +359,10 @@ class _ModuleLoader:
                  profiles: dict[str, AdmissionProfile | None] | None = None,
                  operator_sources: dict[str, str] | None = None,
                  *, disk_relative_use: bool = True,
-                 record_module_inputs: bool = False) -> None:
+                 record_module_inputs: bool = False,
+                 closed_world: bool = False) -> None:
+        # issue #3395: the supplied sources are the only modules there are.
+        self._closed_world = closed_world
         # issue #3152: whether a `use` in an in-memory module may resolve
         # relative to that module's own (caller-named) directory on disk. True
         # is the historical behaviour and every operator door keeps it; the
@@ -560,6 +579,8 @@ class _ModuleLoader:
             operator, os.path.abspath(importer_path))
 
     def _exists(self, path: str) -> bool:
+        if self._closed_world:
+            return self.has_source(path)
         return self.has_source(path) or os.path.exists(path)
 
     def resolve_use(self, importer_dir: str, importer_path: str, use: _ast.UseDecl,
@@ -620,6 +641,11 @@ class _ModuleLoader:
                     self._install_root_of.setdefault(os.path.abspath(candidate), base)
                 self._note_resolved_use(importer_path, use.path, candidate, f"search path {base}")
                 return candidate
+        if self._closed_world:
+            # Issue #3395: the same refusal the bare `compile_source` gives, so
+            # a caller that treats its sources as the whole world reads one
+            # message whether or not it supplied other modules.
+            raise _bare_use_refusal(importer_path, use.line)
         if not self._disk_relative_use:
             # Issue #3152: do not hand the caller the install tree either, and
             # keep the refusal independent of what sits beside the caller's key.
@@ -758,6 +784,13 @@ class _ModuleLoader:
                 # without it every component fell back to `paths[0]`
                 program = parse_text(virtual, abs_path)
             else:
+                if self._closed_world:
+                    raise RevlError(
+                        abs_path, 1,
+                        "this module is not among the in-memory sources, and "
+                        "`closed_world` reads nothing from disk",
+                        hint="supply it in `sources=` (or `modules=`), keyed by "
+                             "the path it is named by")
                 # issue #1779: read ONCE and parse that text, so the report
                 # below is the text that was compiled rather than a later
                 # re-read of a path that may have moved. The read goes through
@@ -1236,8 +1269,19 @@ def compile_source(source: str, filename: str = "<string>",
                    replacing: tuple[str, ...] = (),
                    modules: dict[str, str] | None = None,
                    profile: AdmissionProfile | None = None,
-                   report: dict | None = None) -> dict:
-    """Compile source text. Nothing is read from or written to the disk.
+                   report: dict | None = None,
+                   *, closed_world: bool = False) -> dict:
+    """Compile source text. A bare call reads nothing from and writes
+    nothing to the disk.
+
+    With `manifest=` or `modules=` the disk is read when a `use` is not
+    answered by the in-memory sources: the compile then resolves it the way
+    `compile_files` does (beside the source's path, then the search path and
+    the stdlib), and `report["disk_reads"]` lists what it read. `closed_world=True`
+    makes the in-memory sources the whole world: a `use` they do not answer is
+    refused with the message the bare call gives, and nothing is read from the
+    disk, so `report["disk_reads"]` stays empty. The default False keeps the
+    behaviour above. Nothing is ever written.
 
     `manifest` is the runtime-admission gate (see compile_files); `modules`
     supplies in-memory sources for `use` imports, keyed by the path the
@@ -1269,12 +1313,7 @@ def compile_source(source: str, filename: str = "<string>",
         _refuse_composition_document(program, filename)
         _refuse_prelinker_document(program, filename)   # issue #3532
         if program.uses:
-            use = program.uses[0]
-            raise RevlError(filename, use.line,
-                            "`use` declarations need `modules=` (in-memory sources) or "
-                            "compile_files with a real source path",
-                            hint="a bare source string has no module directory from which "
-                                 "to resolve the import")
+            raise _bare_use_refusal(filename, program.uses[0].line)
         # no-extern refusal first (structural, no IO), so an untrusted author's
         # refusal is unchanged and precedes any body-file concern (item 396).
         _enforce_source([program], profile)
@@ -1358,7 +1397,8 @@ def compile_source(source: str, filename: str = "<string>",
     for path, text in (modules or {}).items():
         virtual[os.path.abspath(path)] = text
     return compile_files([filename], manifest=manifest, replacing=replacing,
-                         sources=virtual, profile=profile, report=report)
+                         sources=virtual, profile=profile, report=report,
+                         closed_world=closed_world)
 
 
 def _refuse_unknown_ir_fields(manifest: dict, filename: str) -> None:
@@ -1429,7 +1469,8 @@ def compile_files(paths: list[str], manifest: dict | None = None,
                   profiles: dict[str, AdmissionProfile | None] | None = None,
                   operator_sources: dict[str, str] | None = None,
                   report: dict | None = None,
-                  *, disk_relative_use: bool = True) -> dict:
+                  *, disk_relative_use: bool = True,
+                  closed_world: bool = False) -> dict:
     """Compile a composition: all services and components across the files
     are checked and linked together (the composition manifest, DESIGN §4).
 
@@ -1441,6 +1482,13 @@ def compile_files(paths: list[str], manifest: dict | None = None,
     door whose source keys the CALLER wrote, such as the bridge gate
     (`gate_service.admit`): such a `use` resolves out of `sources` and the
     search path only, never from a file beside the caller-named key.
+
+    `closed_world` (issue #3395) makes `sources` the whole world: every path in
+    `paths` must be a key of `sources`, a `use` the sources do not answer is
+    refused (with the message a bare `compile_source` gives for any `use`), and
+    nothing is read from the disk, so `report["disk_reads"]` stays empty. It
+    differs from `disk_relative_use=False`, which still reads the search path
+    and the stdlib. The default False is the historical behaviour.
 
     `profiles` (roadmap item 426 S4, DESIGN §9.3 Part 2) makes the admission
     profile PER ROOT: a dict keyed by root path (any spelling in `paths`; both
@@ -1499,10 +1547,20 @@ def compile_files(paths: list[str], manifest: dict | None = None,
     under `.revl/export/` compiles that file as author-written, under the
     authoring profile.
     """
+    if closed_world:
+        held = {os.path.abspath(k) for k in (sources or {})}
+        for path in paths:
+            if os.path.abspath(path) not in held:
+                raise RevlError(
+                    path, 1,
+                    "this root is not among the in-memory sources, and "
+                    "`closed_world` reads nothing from disk",
+                    hint="supply it in `sources=`, keyed by its path")
     rule = _export_rule()
     if rule is not None and rule.applies(profile):
         def once(**kwargs) -> dict:
-            return _compile_files(paths, manifest, replacing, **kwargs)
+            return _compile_files(paths, manifest, replacing,
+                                  closed_world=closed_world, **kwargs)
 
         return rule.compile_files(once, paths, sources, profile, profiles,
                                   operator_sources, report,
@@ -1510,7 +1568,8 @@ def compile_files(paths: list[str], manifest: dict | None = None,
                                   disk_relative_use=disk_relative_use)
     return _compile_files(paths, manifest, replacing, sources, profile,
                           profiles, operator_sources, report,
-                          disk_relative_use=disk_relative_use)
+                          disk_relative_use=disk_relative_use,
+                          closed_world=closed_world)
 
 
 def _compile_files(paths: list[str], manifest: dict | None = None,
@@ -1520,7 +1579,8 @@ def _compile_files(paths: list[str], manifest: dict | None = None,
                    profiles: dict[str, AdmissionProfile | None] | None = None,
                    operator_sources: dict[str, str] | None = None,
                    report: dict | None = None,
-                   *, disk_relative_use: bool = True) -> dict:
+                   *, disk_relative_use: bool = True,
+                   closed_world: bool = False) -> dict:
     """One compile, exactly as the caller asked: `compile_files` above."""
     # item 426 S4: resolve the per-root profile map keyed by abspath. Every root
     # in `paths` gets an entry: its own profile from `profiles` (looked up by the
@@ -1546,6 +1606,7 @@ def _compile_files(paths: list[str], manifest: dict | None = None,
     loader = _ModuleLoader(sources, profile, profiles=per_root_profiles,
                            operator_sources=operator_sources,
                            disk_relative_use=disk_relative_use,
+                           closed_world=closed_world,
                            record_module_inputs=bool(report is not None
                                                      and report.get("record_module_inputs")))
     # item 396: mark every root abspath before loading, so the root-scoped
