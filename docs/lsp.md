@@ -33,8 +33,10 @@ Completion and rename are not offered yet (issue #2701 slices 2 and 3).
 Hover, definition and references share one rule. A name used on a line refers
 to the innermost enclosing `fn` or component binding of that name that is
 already bound on that line, and otherwise to the module declaration. A
-parameter, a `config` field or a `requires` binding is bound from its
-declaration line; a `let` is bound from its own line onward. So in
+parameter, a `config` field or a `requires` binding is bound from its own
+name onward; a `let` is bound from the line after it, so its right-hand side
+still sees the outer name (`let total = total(1)` calls the module `total`).
+So in
 
 ```revl reject
 fn pick(rows: List[Str], fallback: Str) -> Str {

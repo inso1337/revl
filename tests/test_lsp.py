@@ -277,6 +277,52 @@ def test_a_call_before_the_let_resolves_to_the_module_name():
     assert "fn pick(rows: List[Str]" in hover["contents"]["value"]
 
 
+def test_a_let_right_hand_side_resolves_to_the_module_name():
+    # `let total = total(1)`: the call on the right-hand side runs before the
+    # local exists, so it is the module `total`, and only later lines see the
+    # local
+    text = (
+        "fn total(n: Int) -> Int {\n"
+        "  return n\n"
+        "}\n"
+        "fn main() -> Int {\n"
+        "  let total = total(1)\n"
+        "  return total\n"
+        "}\n"
+    )
+    module = _starts(compute_references(text, "file:///m.rvl", Position(0, 3)))
+    assert module == [(0, 3), (4, 14)]
+    local = _starts(compute_references(text, "file:///m.rvl", Position(5, 9)))
+    assert local == [(4, 6), (5, 9)]
+    hover = compute_hover(text, Position(4, 16))
+    assert hover["contents"]["value"] == "```revl\nfn total(n: Int) -> Int\n```"
+    loc = compute_definition(text, "file:///m.rvl", Position(4, 16))
+    assert loc["range"]["start"] == {"line": 0, "character": 3}
+
+
+def test_a_one_line_body_sees_its_parameter():
+    text = "pub fn exported(n: Int) -> Int { return n + 1 }\n"
+    hover = compute_hover(text, Position(0, 40))
+    assert hover["contents"]["value"] == "```revl\nn: Int\n```"
+    assert _starts(compute_references(text, "file:///m.rvl", Position(0, 40))) == [
+        (0, 16), (0, 40)]
+
+
+def test_a_multi_line_let_pattern_names_its_bindings_where_they_are_written():
+    text = (
+        "type P = { a: Int, b: Int }\n"
+        "fn pair(p: P) -> Int {\n"
+        "  let {\n"
+        "    a,\n"
+        "    b\n"
+        "  } = p\n"
+        "  return a + b\n"
+        "}\n"
+    )
+    assert _starts(compute_references(text, "file:///m.rvl", Position(6, 13))) == [
+        (4, 4), (6, 13)]
+
+
 def test_references_without_declaration_omits_the_declaration_site():
     position = _at("return pick(", "pick")
     with_decl = _starts(compute_references(NAVIGATION, NAV_URI, position, True))

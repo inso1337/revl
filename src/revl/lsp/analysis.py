@@ -206,9 +206,12 @@ class Symbol:
     # The one-based line the name becomes visible: the declaration line for
     # globals and parameters, the `let` line for a local. Zero means `line`.
     bind_line: int = 0
-    # Zero-based column of the name on `bind_line`, taken from the lexer's
+    # Zero-based column of the name on `name_line`, taken from the lexer's
     # token span (the AST carries lines only).
     column: int = 0
+    # The one-based line the name token itself sits on: `bind_line`, except
+    # for a `let` pattern spread over several lines. Zero means `bind_line`.
+    name_line: int = 0
     # One-based last line of a top-level declaration (the line before the next
     # one, trailing blank lines trimmed); zero for a local.
     end_line: int = 0
@@ -216,6 +219,8 @@ class Symbol:
     def __post_init__(self) -> None:
         if not self.bind_line:
             self.bind_line = self.line
+        if not self.name_line:
+            self.name_line = self.bind_line
 
 
 @dataclass
@@ -254,19 +259,20 @@ class SymbolTable:
         """Each component's name with its scope (config, requires, lets)."""
         return list(self._component_scopes.items())
 
-    def resolve(self, name: str, at_line: int) -> Symbol | None:
-        """The declaration `name` refers to at a one-based line: the innermost
-        enclosing scope whose binding of `name` is visible by then (its
-        `bind_line` is at or before the line) wins, falling back to a
-        module-level declaration. A local therefore shadows a module name only
-        from its `let` onward."""
+    def resolve(self, name: str, at_line: int,
+                at_column: int | None = None) -> Symbol | None:
+        """The declaration `name` refers to at a one-based line and zero-based
+        column: the innermost enclosing scope whose binding of `name` is
+        visible there wins, falling back to a module-level declaration. A
+        local therefore shadows a module name only from its `let` onward.
+        Without a column, a binding is visible on its whole binding line."""
         best: Symbol | None = None
         best_start = -1
         for scope in self._scopes:
             if not scope.start <= at_line < scope.end:
                 continue
             local = scope.locals.get(name)
-            if local is None or local.bind_line > at_line:
+            if local is None or not _visible(local, at_line, at_column):
                 continue
             if scope.start > best_start:
                 best, best_start = local, scope.start
@@ -275,6 +281,22 @@ class SymbolTable:
     def declarations(self) -> list[Symbol]:
         """The module-level declarations in source order."""
         return sorted(self._globals.values(), key=lambda sym: (sym.line, sym.column))
+
+
+def _visible(local: Symbol, at_line: int, at_column: int | None) -> bool:
+    """Whether a local binding is in force at a position. After its binding
+    line it always is. On that line a parameter (or `config` field, or
+    `requires` binding) is bound from its own name token onward, while a `let`
+    binds only its name token: the rest of the statement, its right-hand side
+    included, still sees the outer name (`let total = total(1)` calls the
+    module `total`)."""
+    if at_line != local.bind_line:
+        return at_line > local.bind_line
+    if at_column is None:
+        return True
+    if local.kind == "let":
+        return local.name_line == at_line and at_column == local.column
+    return at_column >= local.column
 
 
 def build_symbols(text: str, filename: str = "<lsp>.rvl") -> SymbolTable:
@@ -332,11 +354,23 @@ def _place(table: SymbolTable, text: str, idents: list[_Ident]) -> None:
             return hit
         return find_symbol_column(text, symbol.bind_line, symbol.name) or 0
 
+    last_line = len(text.split("\n"))
     for scope in table._scopes:
         for symbol in scope.locals.values():
-            symbol.column = column_of(symbol)
+            if (symbol.bind_line, symbol.name) in first or symbol.kind != "let":
+                symbol.column = column_of(symbol)
+                continue
+            # a `let` pattern spread over several lines names its bindings on
+            # the lines after the `let`: the first token with the name there
+            stop = min(scope.end, last_line + 1)
+            later = next((line for line in range(symbol.bind_line + 1, stop)
+                          if (line, symbol.name) in first), None)
+            if later is None:
+                symbol.column = column_of(symbol)
+            else:
+                symbol.name_line = later
+                symbol.column = first[(later, symbol.name)]
     starts = table.starts
-    last_line = len(text.split("\n"))
     for symbol in table._globals.values():
         symbol.column = column_of(symbol)
         end = _next_after(symbol.line, starts)
@@ -492,7 +526,7 @@ def compute_hover(text: str, position: Position, filename: str = "<lsp>.rvl") ->
     if guarantee is not None:
         return _hover(guarantee, position.line, start, end)
 
-    symbol = build_symbols(text, filename).resolve(word, line1)
+    symbol = build_symbols(text, filename).resolve(word, line1, start)
     if symbol is not None:
         body = f"```revl\n{symbol.detail}\n```"
         return _hover(body, position.line, start, end)
@@ -543,8 +577,8 @@ def compute_definition(text: str, uri: str, position: Position,
     hit = word_at(text, position)
     if hit is None:
         return None
-    word, _start, _end = hit
-    symbol = build_symbols(text, filename).resolve(word, position.line + 1)
+    word, start, _end = hit
+    symbol = build_symbols(text, filename).resolve(word, position.line + 1, start)
     if symbol is None:
         return None
     decl_line = max(symbol.line - 1, 0)
@@ -616,7 +650,7 @@ def _declaration_range(text: str, symbol: Symbol) -> dict:
 
 
 def _name_span(symbol: Symbol) -> dict:
-    line0 = max(symbol.bind_line - 1, 0)
+    line0 = max(symbol.name_line - 1, 0)
     return _span(line0, symbol.column, symbol.column + len(symbol.name))
 
 
@@ -642,15 +676,15 @@ def compute_references(text: str, uri: str, position: Position,
     if any(ident.member and ident.line == line1 and ident.column == hit[1]
            for ident in table.idents):
         return []  # the cursor is on a member name, which declares nothing here
-    target = table.resolve(hit[0], line1)
+    target = table.resolve(hit[0], line1, hit[1])
     if target is None:
         return []
-    declaration = (target.bind_line - 1, target.column)
+    declaration = (target.name_line - 1, target.column)
     sites: set[tuple[int, int]] = set()
     for ident in table.idents:
         if ident.name != target.name or ident.member:
             continue
-        if table.resolve(ident.name, ident.line) is target:
+        if table.resolve(ident.name, ident.line, ident.column) is target:
             sites.add((ident.line - 1, ident.column))
     if include_declaration:
         sites.add(declaration)
