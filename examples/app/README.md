@@ -32,7 +32,11 @@ the cordis-py runtime (`sh backends/python/setup.sh`).
   the same model, services, routes and handlers as the memory files, byte for
   byte, and the same route assertions run against both
   (`tests/test_app_notes_sqlite_2703.py`). Every write is a revertible effect,
-  so a composition that is unloaded or aborted leaves no row behind.
+  so a composition that is unloaded or aborted leaves no row behind. Every
+  sqlite write is declared `acquire` with its inverse, except the public
+  driver's INSERT: it runs inside a provide method, where revl admits no
+  `acquire`, so it is declared `pure` with its inverse at the call site
+  (#3838). `AUDIT.md` shows it that way.
 - **The audit per route.** `AUDIT.md` lists, for every route, the credential
   it binds, the capabilities it may emit under and the host code it can reach
   through the providers it requires.
@@ -99,7 +103,7 @@ residue, and exits.
 
 ## Deploy
 
-Two steps: bundle the composition, then admit a deploy map for it.
+Two commands: bundle the composition, and check a deploy map.
 
 ```sh
 revl bundle examples/app/notes_sqlite.rvl --backend py --out /tmp/notes.revlbundle
@@ -107,12 +111,17 @@ printf '[processes.app]\ncomponents = ["SqliteStore", "NotesHttp"]\n' > /tmp/dep
 revl deploy /tmp/deploy.toml --dry-run
 ```
 
-`--dry-run` runs the admission plan and stops before anything starts. A map
-with no `[deploy]` table runs every process as a local child. To deploy the
-bundle itself, pass `--bundle /tmp/notes.revlbundle --key <verify key>`: admission
-re-hashes the bundle against its signed attestation and refuses an unsigned
-one. A bundle is signed through the Python API
-(`revl.deploy.make_deploy_attestation`); see `docs/deploy.md`.
+The two commands are not linked. The dry run checks only the map's processes
+and their placement (a map with no `[deploy]` table runs every process as a
+local child). It does not read the bundle or the source, so it does not check
+that the component names exist: a map naming `["NoSuchThing"]` is admitted
+too (#3857).
+
+The step that ties the map to the bundle is
+`revl deploy /tmp/deploy.toml --bundle /tmp/notes.revlbundle --key <verify key>`:
+admission re-hashes the bundle against its signed attestation and refuses an
+unsigned one. No command signs a bundle yet (#3852); it is signed through the
+Python API (`revl.deploy.make_deploy_attestation`), see `docs/deploy.md`.
 
 ## The audit
 
