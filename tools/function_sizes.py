@@ -18,6 +18,8 @@ each function over the limit (150 lines) as `{"recorded", "ceiling", "raised"}`:
   so a new function cannot inherit the old name's ceiling;
 * `recorded` is frozen (the test pins the stage-0 values); a function that
   enters the budget later enters with `recorded` equal to the limit and a raise.
+  An entry dropped by `--tighten` must also leave the frozen map, so a later
+  re-add counts as new.
 
 A function that shrinks never fails; `--tighten` lowers its ceiling to the
 measured size, and drops entries that are gone or back under the limit.
@@ -130,6 +132,11 @@ def frozen_errors(budget: dict, frozen: dict[str, dict[str, int]]) -> list[str]:
             elif got != limit or not any(not r.get("tightened") for r in entry.get("raised", [])):
                 errors.append(f"{rel}::{fn}: a new entry needs recorded {limit} and a "
                               "`raised` record {to, why, pr}")
+    for rel, names in frozen.items():
+        for fn in names:
+            if fn not in budget["files"].get(rel, {}):
+                errors.append(f"{rel}::{fn} left the budget; delete its FROZEN line in "
+                              "tests/test_function_size_budget.py so a re-add counts as new")
     return errors
 
 

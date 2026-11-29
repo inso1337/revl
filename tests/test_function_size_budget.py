@@ -256,6 +256,20 @@ def test_repository_holds_the_budget():
         "{to, why, pr} in tests/fixtures/function_size_budget.json.")
 
 
+def test_frozen_entry_dropped_from_budget_fails_until_unfrozen():
+    frozen = {"hot.py": {"big": 20}}
+    errors = fs.frozen_errors(_budget(), frozen)
+    assert len(errors) == 1 and "big left the budget; delete its FROZEN line" in errors[0]
+    assert fs.frozen_errors(_budget(), {"hot.py": {}}) == []
+
+
+def test_re_added_entry_after_drop_counts_as_new():
+    # `--tighten` dropped `big` and its FROZEN line went; a hand re-add with
+    # the old recorded value is a new entry and needs the limit plus a raise.
+    errors = fs.frozen_errors(_budget(big=_entry(20)), {"hot.py": {}})
+    assert len(errors) == 1 and "a new entry needs recorded 10" in errors[0]
+
+
 def test_recorded_values_are_frozen_at_stage_0():
     assert fs.frozen_errors(fs.load_budget(), FROZEN) == []
 
