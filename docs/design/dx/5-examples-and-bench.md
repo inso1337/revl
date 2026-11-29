@@ -76,10 +76,17 @@ shell sink. The capability-argument variant (`_sink_kind_for` in
 `src/revl/taint.py` returns "a capability name" for a `cap`-scoped sink) is a
 one-scenario addition if anyone wants it, not a blocker.
 
-**Recommendation.** Close #2691 referencing PR #2783. Optionally note the
+**Recommendation.** Run `make demo-escape` once on a clean main checkout
+(the PR said "Part of #2691", so the issue did not auto-close and nobody has
+re-run it since), then close #2691 referencing PR #2783. Optionally note the
 capability-name sink as a follow-up scenario in `demo/escape/README.md`.
 
 Size: done (S if the fourth scenario is wanted).
+
+Review response (finding 8): agreed; the clean-checkout run is the one step
+before closing. The scenario contents on main were read from the README and
+the PR body, not from `demo/escape/programs.py`; the pytest wrapper asserts
+each scenario is refused then admitted, so the run covers it.
 
 ## 2. #2703: the example web app, authorization, a driver, an audit view
 
@@ -134,9 +141,17 @@ bodies over the stdlib `sqlite3` `:memory:` connection, every SQL string
 inside the driver's extern bodies, `create` an `effect ... undo` DELETE. It
 provides the same `NoteStore` (and `OwnedNoteStore`) service bytes as the
 memory drivers; the composition picks the driver by which component it
-loads. New `tests/test_app_notes_sqlite_2703.py` parametrizes the existing
+loads. Two sqlite components, `SqliteStore` providing `store: NoteStore` and
+`OwnedSqliteStore` providing `store: OwnedNoteStore`, since
+`private_notes.rvl:82` has its own memory provider `OwnedMemoryStore` and the
+authorized routes need a second driver too. `private_notes.rvl` is otherwise
+untouched; the test composes it with the sqlite file instead of relying on
+its in-file provider, which means the two memory providers and the two sqlite
+providers must not be loaded in one document (G2, one provider per key).
+New `tests/test_app_notes_sqlite_2703.py` parametrizes the existing
 HTTP-routing assertions from `tests/test_app_notes_725.py` (the runtime-free
-`HttpComposedServer` stub path) and the `needs_cordis` lifecycle test over
+stub path: `HttpComposedServer` imported at line 56 and built over a stub
+session at line 346) and the `needs_cordis` lifecycle test over
 `{MemoryStore, SqliteStore}`, so the acceptance "the app's test suite runs
 against the memory and SQLite drivers with the same assertions" is one
 parametrize line, not a second suite. Also assert the model and service
