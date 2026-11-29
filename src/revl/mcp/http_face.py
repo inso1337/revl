@@ -39,8 +39,10 @@ from __future__ import annotations
 import dataclasses
 import ipaddress
 import json
+import logging
 import os
 import re
+import secrets
 import socket
 import sys
 import urllib.parse
@@ -677,9 +679,10 @@ class HttpComposedServer:
         except Exception as exc:  # the callee raised — a result, not a crash
             if _is_halt(exc):
                 return _SERVICE_UNAVAILABLE, _halted()
+            ref = _log_raised(key, op, exc)
             return _SERVER_ERROR, {"ok": False, "raised": True, "diagnostics": [{
                 "severity": "error", "code": "REVL", "category": "runtime",
-                "message": f"{type(exc).__name__}: {exc}"}]}
+                "message": _raised_message(ref), "ref": ref}]}
 
         # the placement bridge's exact reply shape, same encoder: a value
         # marshals identical bytes here as over the placement seam.
@@ -813,9 +816,10 @@ class HttpComposedServer:
         except Exception as exc:  # the callee raised — a result, not a crash
             if _is_halt(exc):
                 return HttpReply.json(_SERVICE_UNAVAILABLE, _halted())
+            ref = _log_raised(route.key, route.op, exc)
             return HttpReply.json(_SERVER_ERROR, {
-                "code": "internal_error",
-                "message": f"{type(exc).__name__}: {exc}"})
+                "code": "internal_error", "message": _raised_message(ref),
+                "ref": ref})
 
         # 3. map the handler's return per the return rules (item 457).
         return self._encode_return(route.response, result.get("result"))
@@ -995,6 +999,25 @@ def _halted() -> dict:
     return {"ok": False, "halted": True, "code": "halted",
             "message": ("this service was halted by its operator (E-Stop), and "
                         "the request was not run")}
+
+
+#: where a raised handler's detail goes: the server's log, never the reply
+_log = logging.getLogger("revl.serve.http")
+
+
+def _log_raised(key: str, op: str, exc: BaseException) -> str:
+    """Log the exception a handler raised, with its traceback, under a fresh
+    reference, and return the reference. The reply carries only the reference:
+    an exception message is whatever the program put in it (a path, a
+    connection string, part of a credential), so it stays on the server."""
+    ref = secrets.token_hex(8)
+    _log.error("%s.%s raised (ref %s): %s: %s", key, op, ref,
+               type(exc).__name__, exc, exc_info=exc)
+    return ref
+
+
+def _raised_message(ref: str) -> str:
+    return f"the operation failed with an internal error (ref {ref})"
 
 
 def _is_halt(exc: BaseException) -> bool:
@@ -1485,12 +1508,32 @@ def _is_loopback_host(host: str) -> bool:
         return False
 
 
-def dev_stub_bind_refusal(host: str, environ=None) -> str | None:
+#: the command-line opt-in the dev stub also needs. It is never read from the
+#: environment: a stray environment value alone must not turn auth off.
+AUTH_DEV_STUB_OPTION = "--insecure-dev-auth"
+
+
+def dev_stub_bind_refusal(host: str, environ=None, *,
+                          opted_in: bool = False) -> str | None:
     """Design 569 question 5 (issue #1554): the any-token auth stub never
-    listens on the network. With the dev flag set (to anything) and a bind
-    address that is not loopback, name the flag and the address; else None."""
+    listens on the network, and never runs by accident. With the dev flag set
+    (to anything), name it and refuse unless `opted_in` (the command line's
+    `--insecure-dev-auth`) and the bind address is loopback; else None.
+
+    Loopback alone is not enough: a service bound to loopback behind a reverse
+    proxy is reachable from the network, so the environment flag by itself
+    would turn authentication off without anyone having asked for that."""
     env = os.environ if environ is None else environ
-    if not env.get(AUTH_DEV_STUB_FLAG) or _is_loopback_host(host):
+    if not env.get(AUTH_DEV_STUB_FLAG):
+        return None
+    if not opted_in:
+        return (f"refusing to serve: {AUTH_DEV_STUB_FLAG} is set, and with it "
+                f"stdlib/auth accepts any bearer token as that user. To run the "
+                f"dev stub, also pass {AUTH_DEV_STUB_OPTION} on the command "
+                f"line (local development only); otherwise unset "
+                f"{AUTH_DEV_STUB_FLAG} and configure a real validator "
+                f"(REVL_AUTH_HS256_SECRET, REVL_AUTH_ISSUER, REVL_AUTH_AUDIENCE)")
+    if _is_loopback_host(host):
         return None
     return (f"refusing to serve on {host!r}: {AUTH_DEV_STUB_FLAG} is set, and "
             f"with it stdlib/auth accepts any bearer token as that user. The "
@@ -1508,7 +1551,8 @@ def serve_http(ir: dict, config: dict | None = None, *,
                operator: dict | None = None,
                origin: dict | None = None,
                refuse_ungated_emissions: bool = False,
-               wall_clock: bool = False) -> int:
+               wall_clock: bool = False,
+               insecure_dev_auth: bool = False) -> int:
     """Boot `ir` into a live session and serve its operations over HTTP.
 
     Booting is admission, so this loads through the same `Session.load` the MCP
@@ -1525,10 +1569,11 @@ def serve_http(ir: dict, config: dict | None = None, *,
     `refuse_ungated_emissions` (569 section 6) refuses, by name, an app request
     that reaches a class-(c) crossing while no approval policy is loaded.
 
-    The auth dev stub refuses a non-loopback bind before anything is loaded or
-    bound (`dev_stub_bind_refusal`), and the call returns 2.
+    The auth dev stub refuses to start without `insecure_dev_auth` (the
+    command line's `--insecure-dev-auth`), and on a non-loopback bind, before
+    anything is loaded or bound (`dev_stub_bind_refusal`); the call returns 2.
     """
-    refusal = dev_stub_bind_refusal(host)
+    refusal = dev_stub_bind_refusal(host, opted_in=insecure_dev_auth)
     if refusal is not None:
         print(f"error: {refusal}", file=sys.stderr)
         return 2
@@ -1589,6 +1634,10 @@ def serve_http(ir: dict, config: dict | None = None, *,
               "contract only — no safety claim about any callee.", file=sys.stderr)
         for withheld in face._withheld_ops.values():
             print(f"  withheld: {withheld.message()}", file=sys.stderr)
+        if os.environ.get(AUTH_DEV_STUB_FLAG):
+            print(f"  warning: {AUTH_DEV_STUB_FLAG} with {AUTH_DEV_STUB_OPTION}: "
+                  "stdlib/auth accepts ANY bearer token as that user; local "
+                  "development only", file=sys.stderr)
         if listener is not None:
             for line in listener.describe():
                 print(f"  {line}", file=sys.stderr)

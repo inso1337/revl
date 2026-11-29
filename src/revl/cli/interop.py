@@ -690,7 +690,9 @@ def _run_serve(args) -> int:
                                               if operator is not None else None),
                                       refuse_ungated_emissions=getattr(
                                           args, "refuse_ungated_emissions", False),
-                                      wall_clock=True)
+                                      wall_clock=True,
+                                      insecure_dev_auth=getattr(
+                                          args, "insecure_dev_auth", False))
             except (ExposureError, TransportError) as error:
                 print(f"error: {error}", file=sys.stderr)
                 return 1
@@ -738,6 +740,8 @@ def _serve_operator_options(args, http: bool):
         for flag, value in (("--approval-policy", getattr(args, "approval_policy", None)),
                             ("--refuse-ungated-emissions",
                              getattr(args, "refuse_ungated_emissions", False)),
+                            ("--insecure-dev-auth",
+                             getattr(args, "insecure_dev_auth", False)),
                             ("--operator-listen", listen),
                             ("--operator-profile", profile)):
             if value:

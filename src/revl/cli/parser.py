@@ -166,6 +166,11 @@ def _add_serve_operator_arguments(serve) -> None:
                             "reaches a class-(c) crossing, instead of letting it "
                             "fire unapproved. Opt-in; with --approval-policy the "
                             "policy holds such a crossing instead")
+    serve.add_argument("--insecure-dev-auth", action="store_true",
+                       help="--http: allow the any-token auth stub "
+                            "(REVL_AUTH_INSECURE_DEV_STUB) on a loopback bind. "
+                            "Local development only; with the stub set and "
+                            "without this flag, the server refuses to start")
     serve.add_argument("--operator-listen", default=None, metavar="HOST:PORT",
                        help="--http: also serve operators, on a second address, "
                             "over the MCP HTTP transport at /mcp against the same "
