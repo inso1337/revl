@@ -42,8 +42,9 @@ from pathlib import Path
 
 # v3 adds the model crossing's contract fields (`schemaDigest`,
 # `grammarDigest`, `residence`; issue #2694), the attested-run header on the
-# first event (`run`; issue #2730) and the `residue` event kind (issue #2730,
-# written by teardown). Additive: a v1 or v2 event still parses and
+# first event (`run`; issue #2730), the `residue` event kind (issue #2730,
+# written by teardown) and the `admission` event kind (issue #2730, written
+# when a gate refuses a candidate). Additive: a v1 or v2 event still parses and
 # every reader treats the new keys as optional.
 SCHEMA_VERSION = 3
 
@@ -52,6 +53,10 @@ LOAD = "load"          # a component came up (… -> ACTIVE)
 WITHDRAW = "withdraw"  # a component went down (ACTIVE -> DISPOSED/PENDING/FAILED)
 EMIT = "emit"          # (v2) an emission crossed an irreversible boundary at runtime
 RESIDUE = "residue"    # (v3, issue #2730) teardown ended with something not undone
+ADMISSION = "admission"  # (v3, issue #2730) a gate refused a candidate
+
+# the doors an admission event names (the `door` field)
+ADMISSION_DOORS = ("run", "swap", "load", "update")
 
 # cause kinds (the `cause.kind` field)
 BOOT = "boot"                          # root: the composition booted
@@ -172,6 +177,32 @@ def make_residue_event(seq: int, gen: int, checks: list[str], cause: dict,
         "event": RESIDUE,
         "checks": list(checks),
         "cause": cause,
+    }
+    if ts is not None:
+        record["ts"] = ts
+    return record
+
+
+def make_admission_event(seq: int, gen: int, code: str, category: str | None,
+                         door: str, ts: float | None = None) -> dict:
+    """One ``admission`` trace record (v3, issue #2730 slice 3): a gate that
+    would have changed state refused the candidate. `door` is where it was
+    refused (``run``, ``swap``, ``load`` or ``update``), `code` the refusal's
+    diagnostic code and `category` its category.
+
+    Like ``residue`` it names no `component` and carries no `transition`:
+    nothing moved. The refusal's message is deliberately not recorded, nor any
+    file name: a refusal can quote source, and the trace is a durable artifact.
+    A reader that does not model admission ignores the event."""
+    record = {
+        "v": SCHEMA_VERSION,
+        "seq": seq,
+        "gen": gen,
+        "event": ADMISSION,
+        "verdict": "refused",
+        "code": str(code),
+        "category": category,
+        "door": door,
     }
     if ts is not None:
         record["ts"] = ts

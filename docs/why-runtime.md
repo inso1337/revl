@@ -52,7 +52,8 @@ it:
  "cause":{"kind":"trigger","detail":"withdrawn by operator (revl run --withdraw PgDatabase)"},"ts":1235.1}
 ```
 
-Four `event` kinds (`load`, `withdraw`, the v2 `emit` and the v3 `residue`) and four `cause`
+Five `event` kinds (`load`, `withdraw`, the v2 `emit`, and the v3 `residue` and
+`admission`) and four `cause`
 kinds:
 
 | cause kind | on | means |
@@ -150,6 +151,25 @@ v1/v2 event is still a valid, fully-handled record.
 
   A reader that does not model residue ignores it. `revl metrics` counts it
   (docs/revl-metrics.md) and the OTel export maps it to an error span.
+
+* **`admission`** (a fifth `event` kind, issue #2730): a gate that would have
+  changed state refused a candidate. `door` says where: `run` (`revl run`
+  refused admission before booting), `swap`, `load` or `update` (a traced MCP
+  session refused `revl_swap`, `revl_load` or `revl_update_apply`). It carries
+  the refusal's `code` and `category`, never its text or a file name, and has
+  no `component`, no `transition` and no `cause`:
+
+  ```json
+  {"v":3,"seq":0,"gen":0,"event":"admission","verdict":"refused",
+   "code":"T3","category":"admission","door":"run","ts":0.0}
+  ```
+
+  `revl run --trace FILE` now writes the file on an admission refusal as well
+  as on boot: the file then holds that one event. It never carries the
+  attested-run header, because every admission refusal in `revl run` happens
+  before an attestation binds. `revl metrics` counts the events
+  (docs/revl-metrics.md) and the OTel export maps each to an error span named
+  `admission`.
 
 * **the attested-run header** (issue #2730): `revl run --trace FILE
   --attestation ATTESTATION.json` records the admission's identity on the

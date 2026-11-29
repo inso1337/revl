@@ -122,10 +122,11 @@ def _status_for(event_kind: str, target_state: str) -> str:
 
 
 def _status_of(event_kind: str, target_state: str) -> str:
-    """`_status_for`, plus the run-level ``residue`` event: teardown left
-    something not undone, so its span is an error span (it has no transition,
-    which would otherwise leave it unset)."""
-    if event_kind == wr.RESIDUE:
+    """`_status_for`, plus the run-level ``residue`` event (teardown left
+    something not undone) and ``admission`` event (a gate refused a candidate):
+    each is an error span (neither has a transition, which would otherwise
+    leave it unset)."""
+    if event_kind in (wr.RESIDUE, wr.ADMISSION):
         return STATUS_ERROR
     return _status_for(event_kind, target_state)
 
@@ -321,6 +322,11 @@ def build_spans(events: list[dict], *, run_name: str = "revl run") -> list[SpanM
             attributes.pop("revl.component", None)
             attributes["revl.residue.checks"] = [
                 str(c) for c in ev.get("checks") or []]
+        if event_kind == wr.ADMISSION:
+            # run-level: no component, no transition; the code and the door
+            attributes.pop("revl.component", None)
+            attributes["revl.admission.code"] = str(ev.get("code") or "")
+            attributes["revl.admission.door"] = str(ev.get("door") or "")
         if event_kind == wr.EMIT:
             attributes["revl.capability"] = ev.get("capability") or ""
             attributes["revl.emission.key"] = ev.get("key") or ""
