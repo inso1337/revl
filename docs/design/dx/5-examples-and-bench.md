@@ -160,16 +160,23 @@ declarations are byte-identical across the two driver files the way
 does. The frontend client is unchanged: it talks to routes, not drivers.
 
 **Slice 3, audit view.** `revl audit` already prints per-component boundaries
-(`emissions: store.create [store] ... capabilities: store`) and the IR
-carries the route table (`test_app_compiles_with_a_derived_route_table`).
-The view the issue asks for is routes to capabilities. Smallest honest shape:
-a new `tools/app_audit.py` that compiles the three roots, joins each `route`
-to its handler's component boundary from the same IR `revl audit --json`
-reads, and renders `examples/app/AUDIT.md` with a `--check` mode that
-byte-compares, the convention `tools/docgen.py --check` already uses. Add the
-check to the drift gates CI already runs. Do not add a new CLI flag until the
-rendering has settled in the tool; if it does, `revl audit --routes` is the
-follow-up.
+(`emissions: store.create [store] ... capabilities: store`); its `--json`
+document has the keys `manifest`, `boundary`, `externs`, `distributability`,
+`capability_registers`, `recovery_surface`, `cardinality`, and no routes. The
+route table lives in the compiled IR, on each service method:
+`ir["services"]["NotesApi"]["methods"][op]["route"]` with `method`, `path`
+and `bind` (read that way by
+`tests/test_app_notes_725.py::test_app_compiles_with_a_derived_route_table`,
+lines 226-245; written by `src/revl/lower.py:8717`). The view the issue asks
+for is routes to capabilities. Smallest honest shape: a new
+`tools/app_audit.py` that `compile_files` the three roots, takes each routed
+method, finds the component that provides that service, and joins it to that
+component's entry in `revl audit --json`'s `boundary`, then renders
+`examples/app/AUDIT.md` with a `--check` mode that byte-compares, the
+convention `tools/docgen.py --check` uses. The check joins the drift gates CI
+already runs at `.github/workflows/ci.yml:876-888` (`corpus_provenance.py
+--check`, `docgen.py --check`). Do not add a new CLI flag until the rendering
+has settled in the tool; if it does, `revl audit --routes` is the follow-up.
 
 **Slice 4, dev and deploy.** `revl dev` exists and is tested
 (`test_dev_runs_the_app_and_its_vite_frontend_under_one_command`), and
@@ -187,9 +194,18 @@ provenance or live audit panels.
 
 All compiler-side assertions run in the root `pytest tests/` job on every PR.
 Runtime assertions carry `needs_cordis` and run in the `frontend-cordis` job.
-`tools/app_audit.py --check` joins the existing drift gates. The affected-test
-selector (`tools/affected_tests.py`) already maps `examples/app/**` to the
-tests that name it.
+`tools/app_audit.py --check` joins the drift gates at `ci.yml:876-888`. The
+affected-test selector sends any change under `examples/` to the FULL gate
+(`tools/affected_tests.py:1666`, "reference IR / example ... changed ->
+full"), so a change to the example never runs a narrowed selection.
+
+Review response (finding 9): every citation the review could not verify is now
+pinned above: the stub path (`test_app_notes_725.py:56` and `:346`), the route
+table (IR service methods, not `revl audit --json`, which was wrong in the
+first draft), the drift gates (`ci.yml:876-888`), the selector rule
+(`affected_tests.py:1666`, FULL rather than "the tests that name it", also
+corrected), and the second sqlite provider for `OwnedNoteStore` that slice 2
+needs beside `private_notes.rvl:82`.
 
 ### Open questions and risks
 
@@ -217,10 +233,11 @@ not discussed.
 **A blocker, verified.** Importing `tests/fixtures/wit/resource.wit` yields
 `extern acquire fn descriptor_new(path: Str) -> Descriptor undo
 descriptor_drop(result)` and `extern emission fn descriptor_drop(self:
-Descriptor)` (`src/revl/import_wit.py` ~907-913). The generated file
-compiles because nothing in it calls the acquire. The moment a component
-does, `let ctx = effect descriptor_new("gpu0") undo descriptor_drop(ctx)`,
-the compiler refuses:
+Descriptor)` (`src/revl/import_wit.py:914`; the rule in the docstring at
+45-48 and the generated header note at 766). The generated file compiles
+because nothing in it calls the acquire. The moment a component does,
+`let ctx = effect descriptor_new("gpu0") undo descriptor_drop(ctx)`, the
+compiler refuses:
 
 ```
 the `undo` of this bracket calls `descriptor_drop`, which is an emission -
@@ -232,42 +249,80 @@ source. PR #2783's "not in this pass" note says the same. So the example the
 issue asks for cannot be written until the destructor's classification is
 decided. `docs/design/teardown-contract.md` (table at 44-58) is explicit: a
 bracket inverse "may emit in teardown: no (G5)", it is a host-local release.
-The hand-written sqlite driver already follows that rule:
-`extern pure fn sq_close(conn: Conn)` is the undo of `sq_open`
-(`examples/model_store_sqlite.rvl` 60-69).
+The hand-written sqlite driver follows that rule because its author read the
+body: `extern pure fn sq_close(conn: Conn)` (`examples/model_store_sqlite.rvl:116`)
+is the undo of `sq_open` (`:74`).
 
-**Decision (slice 0, prerequisite).** The importer emits a WIT destructor as
-the host-local release the teardown contract demands: `extern pure fn
-r_drop(self: R)`, with a generated comment saying it is the WIT destructor
-and is trusted, not verified. Rationale: a destructor releases a handle the
-same process acquired; it is the exact shape `sq_close` has today, and it is
-the only shape G5 admits in an undo slot. Changes:
+**Slice 0, prerequisite: how the importer classifies a destructor. This is a
+maintainer decision, recorded here as an open question with a recommended
+default, not as a decision taken in this design.** Two rules are in tension:
 
-- `src/revl/import_wit.py` ~913: `extern emission fn {snake}_drop` becomes
-  `extern pure fn {snake}_drop`; update the module docstring at 45-48 and the
-  header note at ~764.
-- `tests/test_import_wit.py::test_resource_maps_to_the_acquire_returned_handle_model`
-  line 13 asserts the `emission` spelling; flip it, and add the test that was
-  missing: a component that acquires the imported resource compiles.
+- The importer's rule (`import_wit.py:17-34`): every imported operation is
+  `emission` unless something explicitly and positively asserts otherwise,
+  and the only assertions are `/// @revl:pure` in the WIT or `--pure
+  <iface>.<func>` at import time, both recorded in the header as human
+  claims. A destructor runs in the other component; a blanket `pure` would
+  be a claim the importer makes for the user and would take the drop off the
+  emission fold and the G8 audit.
+- The teardown contract: an undo slot admits only a host-local, non-emitting
+  release (G5). An `emission` destructor can never be an undo, so under the
+  current rule no imported resource can ever be acquired.
+
+**Option A (recommended): keep `emission` as the default, extend the
+assertion channel to the destructor.** With `--pure <iface>.<resource>.drop`
+at import time, or a marker on the resource in the WIT (`/// @revl:pure-drop`
+on the `resource` block, since WIT has no destructor declaration to annotate),
+the importer emits `extern pure fn r_drop(self: R)` and records the assertion
+in the header as a human claim, exactly as it does for a pure method. Without
+the assertion the output is unchanged and the acquire stays unusable, which
+is the honest state: the user has not said the destructor is a local release.
+The example's WIT carries the marker. This matches the issue's constraint
+("destructor correctness stays a trusted statement") and keeps G8 intact.
+Code: `_is_pure` (`import_wit.py:795-803`) takes a `_Func`; the destructor
+has none, so the resource branch at ~905-916 needs its own lookup of the
+assertion, plus the unused-assertion check at ~976 must accept the new name.
+
+**Option B: default `pure`.** One word at `import_wit.py:914`. Unblocks every
+imported resource with no WIT change, at the cost of the importer asserting
+something about another component's code. If the maintainer wants this, the
+reason G8 does not apply to a destructor should be written on the issue first.
+
+The remaining changes are the same under either option:
+
+- `tests/test_import_wit.py:149` asserts the `emission` spelling; under A it
+  stays for the unasserted case and a sibling asserts the `pure` spelling
+  with the marker; under B it flips. Add the test that was missing: a
+  component that acquires the imported resource compiles.
 - `src/revl/export_wit.py` keys the destructor off the acquire's `undo` name
-  (~180-209), not off its class, so the round trip is unchanged; add one
-  assertion that the exported `resource` block is identical before and after.
-- `docs/wit-bridge.md` table row at 134: replace `extern emission fn r_drop`
-  with `extern pure fn r_drop`, and say why.
+  (~180-209), not off its class, so the exported WIT is identical before and
+  after (the review tested this); add one assertion pinning it.
+- `docs/wit-bridge.md` table row at 134 and `docs/import-wit.md:131` both
+  spell `extern emission fn r_drop`; update both to describe the assertion
+  (A) or the new default (B).
 
-Alternative considered: a new `release` extern class. More honest in name,
-but it touches the parser (`parser.py` 3213 lists the four classes), the
-lowerers, the self-host checker and every tier; not justified by one
-importer. If the project later wants a named release class, the importer
-flips a word.
+Alternatives considered. A new `release` extern class: more honest in name,
+but the parser already carries five classes (`pure`, `acquire`, `emission`,
+`witnessed`, `local`, `parser.py:3649`) and a sixth touches the lowerers, the
+self-host checker and every tier; not justified by one importer. The existing
+`local` class also compiles as the undo (the review tested it), but per
+`docs/syntax-2.0.md:777-830` `local` means a durable write to local state
+that is recorded without being a crossing, "not pure"; a handle release is
+not a durable write, so `local` would misdescribe it.
+
+Review response (finding 1): accepted. The first draft chose option B as a
+decision; it is now an open question with A recommended, and the soundness
+point (G8, the importer must not assert for the user) is stated. Finding 7's
+line corrections (`:914`, `:149`, `:116`/`:74`, five classes at `:3649`,
+`docs/import-wit.md:131`) are applied above.
 
 ### What the reader sees
 
 ```
 examples/wit/
   README.md                what it shows, how to run, what it does not show
-  render-context.wit       resource render-context { constructor(w, h); draw: func(...) -> u32; }
-  render_context.rvl       `revl import wit` output, committed, plus Painter and Viewer components
+  render-context.wit       resource render-context { constructor(w, h); draw; size }, with the destructor assertion
+  render_context.rvl       the `revl import wit --backend py` output, byte for byte, nothing appended
+  render_context_app.rvl   Painter and Viewer, each acquiring a render context; compiled with the file above
   rust/
     Cargo.toml             no dependencies
     src/lib.rs             a RenderContext with new, draw, Drop; a static log of events
@@ -275,36 +330,63 @@ examples/wit/
 ```
 
 ```
-$ revl import wit examples/wit/render-context.wit --check   # committed source is current
-$ revl compile examples/wit/render_context.rvl -o /tmp/rc.json
-$ revl export wit /tmp/rc.json | diff - examples/wit/render-context.wit   # round trip
-$ pytest tests/test_wit_render_context_2707.py -q
-$ cargo test --manifest-path examples/wit/rust/Cargo.toml                 # the Rust side
+$ revl import wit examples/wit/render-context.wit --backend py -o /tmp/fresh.rvl
+$ diff /tmp/fresh.rvl examples/wit/render_context.rvl            # committed import is current
+$ revl compile examples/wit/render_context.rvl examples/wit/render_context_app.rvl -o /tmp/rc.json
+$ revl export wit examples/wit/render_context.rvl --service RenderContext   # the WIT revl reconstructs
+$ pytest tests/test_wit_render_context_2707.py -q                 # round trip, drift, teardown order
+$ cargo test --manifest-path examples/wit/rust/Cargo.toml         # the Rust side
 ```
+
+The exported WIT is not byte-equal to the source WIT (the exporter adds doc
+comments and `@revl:*` markers; 55 diff lines on `resource.wit`), so the
+round-trip check is the IR-shape comparison
+`tests/test_export_wit.py:155-167` already makes, run by the pytest line, not
+a text diff. `revl import wit` has no `--check` flag (`--backend`, `--pure`,
+`-o`, `--json-diagnostics` only), so the drift check is the diff above or the
+test; adding `--check` is an optional slice, not assumed.
 
 ### Implementation plan (after slice 0)
 
 1. `examples/wit/render-context.wit`: one resource, a constructor, one
    emission method `draw`, one `@revl:pure` query `size`, no free functions.
-2. `examples/wit/render_context.rvl`: the import output, committed, with two
-   components appended, `Painter` and `Viewer`, each acquiring its own
+2. Two source files, because a drift check and appended components cannot
+   both hold on one file. `examples/wit/render_context.rvl` is the import
+   output with `--backend py` (the default is `@wasm`) and the destructor
+   assertion, byte for byte, with the drift test. `examples/wit/render_context_app.rvl`
+   holds `Painter` and `Viewer`, each acquiring its own
    `render_context_new(...)` with `undo render_context_drop(ctx)`, `Viewer`
-   requiring `Painter`. The extern bodies stay the importer's stubs plus `@py`
-   bodies that record `new`/`drop` into a module-level list, so the py
-   lifecycle driver can observe order.
+   requiring `Painter`; it is compiled together with the import file. The
+   importer's `@py` bodies are host comments, so for the runtime order test
+   the test writes a copy of the import file into a temp dir with recording
+   bodies substituted for the two stubs (same signatures) and compiles that
+   copy with the app file; the committed files stay exactly the import output
+   and the app.
 3. `tests/test_wit_render_context_2707.py`:
-   - import, compile, export, compare (the `test_import_export_round_trip_is_stable`
-     shape in `tests/test_export_wit.py` 155);
-   - the committed `.rvl` matches a fresh import (drift);
-   - teardown order: compile the two-component composition, read the IR's
-     derived LIFO teardown order (G7, the same source `revl why` and the E3
-     demo use) and assert `Viewer` releases before `Painter`; on the runtime
-     (`needs_cordis`) load, unload and assert the `@py` log reads
-     `new P, new V, drop V, drop P` with no residue, the
+   - import, compile, export, compare IR shapes (the
+     `test_import_export_round_trip_is_stable` shape in
+     `tests/test_export_wit.py:155-167`);
+   - the committed `render_context.rvl` equals a fresh `import_wit(...,
+     backend="py")` of the committed WIT (drift);
+   - teardown order: compile the two files, read the IR's derived LIFO
+     teardown order (G7, the same source `revl why` and the E3 demo use) and
+     assert `Viewer` releases before `Painter`; on the runtime
+     (`needs_cordis`) load the recording copy, unload, and assert the log
+     reads `new P, new V, drop V, drop P` with no residue, the
      `tests/test_lifecycle_abort.py` shape;
-   - removing the `undo` is refused: the grammar makes `undo` mandatory
-     (`parser.py` 16, "G4: undo is not optional"), so write the mutant as a
-     string edit and assert the refusal.
+   - two mutants, both refused: `undo` removed, which the grammar refuses as
+     a parse error (`parser.py` grammar comment, "G4: undo is not optional"),
+     and the stronger one, a site `undo` that is not the declared inverse
+     (`undo some_other_release(ctx)`), refused with "the `undo` of
+     `render_context_new` must be the inverse `render_context_drop` declares"
+     (`src/revl/lower.py:13583`, issue #1859). Assert both; the second is the
+     one the issue's acceptance means by "the teardown order test fails if
+     the undo is removed".
+
+Review response (findings 5, 6, 7): the layout is split into import output
+plus app file, the commands are the ones that exist, the text diff of
+exported WIT is dropped for the IR-shape comparison, and the mutant list has
+the #1859 refusal beside the parse error.
 4. `examples/wit/rust/`: a dependency-free crate whose `RenderContext`
    implements `Drop` and pushes to a static event log; `tests/order.rs`
    creates two contexts and asserts reverse drop order. This is the "plain
@@ -337,9 +419,13 @@ equals a fresh import so the example cannot rot when the importer changes.
   proven separately; cross-boundary execution is a follow-up with its own
   issue. The example then claims exactly what the bridge claims, as the
   constraint requires.
-- The classification decision in slice 0 changes importer output; any
-  downstream project that committed imported sources will see a one-word
-  diff. Note it in CHANGELOG.
+- Under option A the importer output changes only for a WIT that carries the
+  assertion; under option B every committed import with a resource sees a
+  one-word diff. Either way, note it in CHANGELOG.
+- The example's claims rest on the maintainer's answer to slice 0. If the
+  answer is "neither, a destructor stays `emission`", the example cannot be
+  written and #2707 should say so and close, with the bridge-doc paragraph
+  on destructor failure landing alone.
 - G7 order is a derived property; make sure the test reads the derived order
   from the IR, not a hand-written list.
 
@@ -367,60 +453,94 @@ acquire/undo pairing and capability bounds already in place, which is the
 ### What the reader sees
 
 ```
-$ python3 bench/run.py --runner mock --specs 31-web-handler,32-pipeline,33-game-loop,34-build --variants v2
+$ python3 bench/run.py --runner mock --specs 31-web-handler,32-pipeline,33-game-loop,34-build-system --variants v2
 $ python3 bench/rescore.py --run mock-declarations
-| spec            | admitted | mean retries | declaration refusals (G1/G4/G5/G8) | other |
-|-----------------|----------|--------------|------------------------------------|-------|
-| 31-web-handler  | 1/1      | 1.0          | 1  (G4 capability)                 | 0     |
+| spec            | admitted | mean retries | declaration refusals (G1/G4/G5/G8/G9) | other |
+|-----------------|----------|--------------|---------------------------------------|-------|
+| 31-web-handler  | 1/1      | 1.0          | 1  (G4 capability)                    | 0     |
 ...
 ```
 
-The mock run's deliberately wrong attempt shows under the declaration column;
-that is the acceptance check.
+The committed mock corpus's deliberately wrong declaration shows under the
+declaration column; that is the acceptance check.
 
 ### Implementation plan
 
-1. **Specs.** Append four specs to `bench/specs.json` as a family
-   `"family": "program"` (a new optional key; `run.py` ignores unknown keys):
+What `run.py` reads from a spec, verified: `spec["id"]`, `spec["brief"]`,
+`spec["services"]` (`bench/run.py:506`, `:519`, `:524`, `:412-414`); extra
+keys are ignored. What it does not allow without a code change: a new
+variant. `load_variant_prompt` (`run.py:104-120`) is an if-chain over
+`raw-ts`, `mcp`, `v1`, `v2`, `v2host` that raises `SystemExit("unknown
+variant")` for anything else, and `run_mock` (`run.py:410-415`) has one fixed
+broken shape. So the acceptance item "`run.py` runs them with no code change"
+holds only if the first slice adds specs and nothing else. The plan is cut
+along that line.
+
+1. **Specs, no `run.py` change (slice 1).** Append four specs to
+   `bench/specs.json` with an optional `"family": "program"` key:
    `31-web-handler` (a `route`d service over `stdlib/http.rvl` with a store
    requirement and an `emission[store]` create), `32-pipeline` (read from a
    source capability, transform, write to a sink capability, with undo on
-   the write), `33-game-loop` (a timer-driven tick, `stdlib` timer idiom,
+   the write), `33-game-loop` (a timer-driven tick, the stdlib timer idiom,
    state in a `Map` with undo), `34-build-system` (fs read, fs write, shell
    run with `Untrusted` inputs, so a G9 declaration is in play). Each brief
    says the capabilities and resources it may reach, so the declaration
-   failures are decidable. Each spec also carries a `scaffold` field: the
-   `revl scaffold` argument list that produces its skeleton, and the v2
-   prompt for this family includes the skeleton (`prompts/v2scaffold.md`,
-   concatenated like `v2host.md`). `run.py` runs them with no code change,
-   as the acceptance requires; the variant addition is a prompt file plus one
-   entry in the `prompts` lookup (`run.py` ~99-112).
-2. **Declaration column.** In `bench/rescore.py::render`, add a family
-   bucket beside the taxonomy: `DECLARATION_CODES = {"G1", "G4", "G5", "G8",
-   "G9"}` with categories `binding`, `capability`, `acquire`, `witnessed`,
-   `deferred`, `boundary`; everything else is "other". Report, per spec,
-   admission rate, mean retries (`green_at` already recorded on the summary
-   row), and the count of declaration refusals across attempts. Also read
-   the `autofixed` edits on the attempt row so a declaration fixed by the
-   compiler's own edit is reported as such, not as a model success. The
-   mapping lives in one constant in `bench/rescore.py` and is imported by
-   `demand.py`, so the two cannot drift.
-3. **Mock.** `bench/run.py::run_mock` attempt 1 is a G1 undeclared access.
-   Add a second mock shape for the `program` family: an `emission[db]`
-   declaration whose body emits through `bus` (the
-   `g4_capability_not_declared.rvl` shape), so the mock run lands one row in
-   the declaration column. Attempt 2 stays the minimal valid file.
+   failures are decidable. They run under the existing `v2` and `v2host`
+   variants with `--specs 31-web-handler,...`, exactly as the acceptance
+   says. The scaffold is used, as the issue asks, by putting the
+   `revl scaffold` skeleton for each program into the spec's `brief` text
+   under a "Start from this skeleton" heading: the brief is already the
+   task text the reminder interpolates (`run.py:506`), so the model sees the
+   skeleton with no variant and no code change.
+2. **Declaration column (slice 2, `rescore.py` only).** In
+   `bench/rescore.py::render` (173-210), add a family bucket beside the
+   taxonomy: `DECLARATION_CODES = {"G1", "G4", "G5", "G8", "G9"}` with
+   categories `binding`, `capability`, `acquire`, `witnessed`, `deferred`,
+   `boundary`, `taint`; everything else is "other". Report, per spec,
+   admission rate, mean retries (the attempt count to the first green,
+   derived from the attempt files `collect` already walks, 160-172), and
+   the count of declaration refusals across attempts. Read the `autofixed`
+   marker `run.py` writes on the attempt row (`run.py:763`,
+   `green_by_autofix` at `:787`) so a declaration fixed by the compiler's
+   own edit is reported as such, not as a model success. The mapping is one
+   constant in `bench/rescore.py` imported by `demand.py`, so the two cannot
+   drift. G9 is in the set and in the table header because `34-build-system`
+   puts untrusted input in front of a shell sink on purpose.
+3. **The mock corpus (slice 2, data).** The acceptance's third item, "a mock
+   run with a deliberately wrong declaration shows up under the declaration
+   column", is met without touching `run_mock`: commit
+   `bench/results/mock-declarations/` as a hand-written corpus in the shape
+   `run.py` writes (`<spec>/<variant>/attempt-1.rvl`, `attempt-2.rvl`,
+   `results.jsonl`), where attempt 1 of `31-web-handler` declares
+   `emission[store]` and emits through a second key (the
+   `g4_capability_not_declared.rvl` shape) and attempt 2 is admitted.
+   `rescore.py --run mock-declarations` is model-free and prints the column.
+   This is the same convention as `bench/results/hand-corpus/` and
+   `mock-pinned/`. Changing `run_mock` to generate that shape is a separate,
+   optional slice that would need the acceptance item relaxed on the issue;
+   not proposed here.
 4. **Report.** `bench/results/declarations-<model>/summary.md` with repeated
    runs (K reps, `compare_runs.py`), failures listed before passes, the
    compiler sha and the model pin from `bench/model_pin.py`. Published with
    the pinned local model the bench already uses; the constraint that single
-   runs are not comparable is met by publishing the K-rep table only.
+   runs are not comparable is met by publishing the K-rep table only. Run
+   once with and once without `--no-autofix`, as the README asks for any
+   published number.
 5. **Test.** New `tests/test_bench_declarations_2755.py`: the four specs
-   exist and compile their `services` block; the mock run over the family
-   produces a declaration-column count of at least one; a hand-written
-   attempt with a missing undo classifies as G4; `rescore.render` on a
-   fixture `results.jsonl` prints the column. No model, no network, the
-   `tests/test_demand_ranking.py` shape.
+   exist and their `services` block compiles; `rescore` over the committed
+   mock corpus reports a declaration count of at least one for
+   `31-web-handler`; hand-written sources with a missing inverse (G4
+   `acquire`), an undeclared requirement (G1 `binding`) and an unclassified
+   extern (G8 `boundary`) classify into the set and a type mismatch does not.
+   No model, no network, the `tests/test_demand_ranking.py` shape.
+
+Review response (finding 10): (a) accepted; the scaffold variant and the
+`run_mock` change were both `run.py` edits and are gone from the slice the
+acceptance covers. The skeleton rides in the brief, which `run.py` already
+reads; the mock corpus is committed data read by `rescore.py`. If the
+maintainer prefers a real `run_mock` shape, that is the optional slice above
+and needs the acceptance item restated. (b) accepted; G9 is in both the set
+and the header, with the reason.
 
 ### CI
 
@@ -435,8 +555,8 @@ reproduce line in the header as `rescore.render` already writes.
 - The v2 prompt (`bench/prompts/v2.md`) may not teach `route`, timers or
   `Untrusted`; four program specs need those. Check the prompt's coverage
   before writing briefs, or the family measures prompt gaps instead of
-  declaration skill. The scaffold variant is the mitigation: the skeleton
-  shows the forms.
+  declaration skill. The skeleton in the brief is the mitigation: it shows
+  the forms without a prompt change.
 - A game loop and a build system are not single `.rvl` files in the current
   bench shape; keep each spec one file with two or three components, which
   `compile_source` accepts.
@@ -456,37 +576,62 @@ run be admissible evidence, and if not, where is that written down?
 
 ### Answer, with evidence
 
-**Today, no, and the gap is unchanged on main.** The design study in the
-issue's second comment (pinned to fdaf2c3, 2026-10-11) found that
+**Today, no, and the gap is essentially unchanged on main.** The design study
+in the issue's second comment (pinned to fdaf2c3, 2026-10-11) found that
 `Session._cut_over` disposes the predecessor and loads the successor with no
-teardown report between. On main today `_cut_over` (`src/revl/mcp/session.py`
-~2861) still calls `driver._dispose_all(self.ir)` (~2882) and the 140 lines
-that follow contain no `_teardown_report`, no boundary digest and no residue
-verdict. What did land since is #3584 (2026-11-24), which refuses a
-lease-holding successor's swap before teardown: a refusal gate at the swap
-boundary now exists as a hook point, but it checks leases, not residue.
+teardown report between. On main today `swap` (`src/revl/mcp/session.py:2631`)
+calls `_plan_swap` (`:2694`) and then `_cut_over` (`:2700`); `_cut_over`
+(`:2861-3012`) calls `driver._dispose_all(self.ir)` at `:2882` and nothing in
+it takes a `_teardown_report` or a boundary digest. Two things did land since
+the study, and neither closes the gap:
+
+- PR #3698 (merged 2026-11-27, closing issue #3584) refuses a lease-holding
+  successor's swap. The check sits in `_plan_swap`, before any teardown, so
+  it is a pre-teardown refusal and cannot host a residue check, which by
+  definition runs after `_dispose_all`.
+- Issue #3381 added `said["compensationResidue"] = _drain_driver_residue(driver)`
+  after `_cut_over` returns (`:2704-2709`). `_drain_driver_residue` (`:277`)
+  takes the driver's `NotReversed` records of disposed frames: an `undo` that
+  did not put a key back. That is a real residue field on the swap answer,
+  and the first draft was wrong to say there was none. It covers one channel,
+  the declared inverses of the disposed generation. It is not the R4 report
+  (registry size, reflect store, disposables, event hooks against a boot
+  baseline) and it says nothing about runtime registers, threads, env or
+  unwitnessed host reach, so it does not make a same-process A/B admissible.
+
 `docs/swap.md` on main (238 lines) describes the drain and residue proof of
-the cross-process `revl swap` and lists its refusals; it says nothing about
-same-process differential evidence, so a downstream reader still finds an
-invitation and no answer.
+the cross-process `revl swap` and lists its refusals; it does not mention
+`compensationResidue` and says nothing about same-process differential
+evidence, so a downstream reader still finds an invitation and no answer.
 
 The soundness argument in the study holds: the emitted module is fresh per
-generation (`run.py` 1553 `_emit_module`), but `backends/python/runtime.py`
+generation (`run.py:1981` `_emit_module`), but `backends/python/runtime.py`
 holds process-global registers that the generation boundary does not reset,
 cordis caches are shared per driver, and any composition reaching the host
 through a bare `@py` body has an unenumerable footprint. The language can
-state that an undo exists (G4) and that LIFO order holds (G7); it cannot yet
-state that the process after N equals the process before N.
+state that an undo exists (G4), that LIFO order holds (G7) and now that no
+declared inverse failed (`compensationResidue`); it cannot yet state that the
+process after N equals the process before N.
 
-**Downstream state, also evidence.** The harness now has
-`tools/affected_targets.py` (H30): a conservative-superset selector copied
-from revl's `tools/affected_tests.py`, with `--run`. Its own docstring says
-`--affected / --only IS THE INNER LOOP, NEVER THE GATE`, and it describes the
-full gate as "minutes of wall clock" per lane. The 8 to 11.5 hour figure in
-the issue is the serial full gate under a machine-wide lock; the two numbers
-are not in conflict, they describe the gate and the inner loop. The first
-recommended step of the study (affected selection) therefore exists
-downstream but is deliberately not allowed to replace the gate.
+**Downstream state, also evidence.** Two of the study's recommendations
+already exist in the harness on origin/main:
+
+- `tools/affected_targets.py` (H30): a conservative-superset selector with
+  `--run`, whose docstring says `--affected / --only IS THE INNER LOOP, NEVER
+  THE GATE` and sizes the full gate at 29 compositions per backend plus
+  `verify_product.py` and the cassettes.
+- `tools/fork_arm.py` (issue #309, about 750 lines, with
+  `tools/test_fork_arm.py`): the fork-per-arm runner itself. Its docstring
+  states the same soundness argument as the study (a swap attaches no proof
+  obligation to the boundary, so the kernel separates the arms instead), it
+  runs the arms one after the other (#1666, merged), the shared-port problem
+  is closed (#1522), and `run_tests.py:1894-1899` runs its unit tests as a
+  gate job. The landing commit (2a623fd5, 2026-11-10) says "Nothing wires the
+  forked arms into a gate result yet", and #309 is still open.
+
+The 8 to 11.5 hour figure in the issue predates both tools; the current gate
+size is 29 compositions per backend, and the figure should be re-measured
+before any further gate work is sized.
 
 ### Concrete plan
 
@@ -496,31 +641,52 @@ Order follows the study, adjusted for what has landed.
    "Same-process differential evidence", stating: a swap disposes the
    predecessor and today attaches no proof that the predecessor's residue
    cannot reach the successor; a same-process A/B is therefore not admissible
-   evidence; the list of channels (runtime registers, cordis caches, threads,
-   env, unwitnessed host reach) and which of them revl can enumerate; and the
+   evidence; what the swap answer's `compensationResidue` field does cover
+   (declared inverses that did not put a key back, #3381) and does not; the
+   list of channels (runtime registers, cordis caches, threads, env,
+   unwitnessed host reach) and which of them revl can enumerate; and the
    refusal names the eventual verb will use (`RESIDUE_LEFT`, `UNVERIFIED`,
    `HOST_RESOURCE_UNPAIRED`, `ESCROW_OPEN`, `TICKET_OPEN`, `UNSCOPED_EXTERN`,
    `REGISTER_DRIFT`, `THREAD_LEFT`, `ENV_DRIFT`, `FS_UNWITNESSED`,
    `TIER_UNSUPPORTED`). This alone closes the question as asked; the issue
    says a written "not sound today" is a useful answer.
-2. **Fork-per-arm runner, downstream (M, harness).** In
-   `tools/run_tests.py`, import cordis and the runtime, compile and emit each
-   composition once, then fork a child per arm before the `Context()` is
-   built. Both arms start from byte-identical parent memory and the child is
-   discarded, so every channel in the study is closed by the kernel instead
-   of by an enumeration revl must keep complete. Measure the gate before and
-   after; this is where the 8 hours go, and it needs no language change. A
-   fork-safe import order (no threads before fork) is the one constraint.
+2. **Wire `tools/fork_arm.py` into a gate result, downstream (S to M,
+   harness #309).** The runner exists; what is missing is the step that
+   feeds its per-arm verdicts into `run_tests.py`'s pass/fail and records a
+   `fork_preflight` refusal as "measured cold instead", never as a pass.
+   Measure the gate before and after on the current 29-composition shape.
+   This needs no language change and is where the boot time goes.
 3. **Proof obligation at the swap boundary, revl (M).** `revl_swap {...,
-   proveBoundary: true}`: after `_dispose_all`, take `_teardown_report` plus
-   a boundary snapshot (digest of the enumerated runtime registers, thread
-   and task delta, `os.environ` delta, `sys.modules` keys outside the
-   generation namespace, open fds), refuse on any drift with the names
-   above, and carry `boundary: {noResidue, checks}` on the swap result. The
-   seven exit tests in the study's section 4 are the slice's tests, filed as
-   `tests/test_swap_boundary_2277.py`. Production hot-swap wants this
-   regardless of the differential question. The lease refusal from #3584 is
-   the place in `_cut_over` to add it.
+   proveBoundary: true}`. The seal runs inside `_cut_over`, between
+   `driver._dispose_all(self.ir)` (`:2882`) and the successor's load, and
+   nowhere earlier: a residue check before teardown measures nothing, so the
+   `_plan_swap` spot PR #3698 used is not available to it. The seal takes
+   the R4 `_teardown_report` plus a boundary snapshot (digest of the
+   enumerated runtime registers, thread and task delta, `os.environ` delta,
+   `sys.modules` keys outside the generation namespace, open fds) and
+   refuses on any drift with the names above.
+
+   What a refusal does, since the predecessor is already torn down: it goes
+   down the path `_cut_over` already has for any post-teardown failure,
+   `_abort_swap`, which reboots the predecessor so the running system keeps
+   serving. That reboot re-runs the predecessor's acquires in the very
+   process the seal just found dirty, so the rebooted generation is itself
+   not proven clean. The answer is therefore three-valued and the docs say
+   so: `swapped` with a boundary proof; `refused, predecessor rebooted,
+   process not proven clean` (the refusal name says which channel); or a
+   fault from the reboot itself, which is today's behaviour. The study's exit
+   test 1 ("`revl_call` still answers from the base generation") holds
+   through that reboot and should additionally assert the answer carries
+   `boundary.proven == false`.
+
+   On the result, `boundary: {noResidue, checks, refusals}` sits beside the
+   existing `compensationResidue` (`:2709`) and does not replace or restate
+   it: `compensationResidue` is the declared-inverse channel, `boundary` is
+   the process channels, and a reader needs both. The seven exit tests in the
+   study's section 4 are the slice's tests, filed as
+   `tests/test_swap_boundary_2277.py`, with the `boundary.proven` assertion
+   added to test 1. Production hot-swap wants this regardless of the
+   differential question.
 4. **`revl test --differential BASE HEAD` on py only (L, revl, later).**
    Only after 3, and only behind its refusals. Output stays a named test
    that fails at base and passes at head, with the proof object attached; a
@@ -536,36 +702,56 @@ fail on today's main.
 
 ### Open questions and risks
 
-- Whether the harness gate is still 8 to 11 hours: measure before step 2.
-  If affected selection plus the lock are the real cost, the fork runner's
-  payoff is boot time only.
+- Whether the harness gate is still 8 to 11 hours: measure before sizing
+  step 2 further. The gate is now 29 compositions per backend and the fork
+  runner exists; if the lock and the serial order are the real cost, the
+  remaining payoff is boot time only.
 - A boundary snapshot is only as complete as its enumerated register set; a
   register added later is a hole until enumerated. Pin the set with a test
   that scans `backends/python/runtime.py` for module-level mutable names and
   fails on an unlisted one, the `_SURVIVES_A_FAILED_LOAD` ratchet shape.
+- A refusal after teardown leaves the system on a rebooted predecessor in an
+  unproven process. That is no worse than today's post-teardown failure
+  path, but the docs must not let a reader read "refused" as "nothing
+  changed".
 - Compositions reaching the filesystem or network through bare `@py` bodies
   will refuse `UNSCOPED_EXTERN` under step 4; that is most downstream
   compositions. Step 4 may never pay for itself downstream, which is another
-  reason to do step 2 first.
+  reason to finish step 2 first.
 
-Size: step 1 S, step 2 M (downstream), step 3 M, step 4 L. Step 4 depends on
-3; nothing else depends on anything open.
+Size: step 1 S, step 2 S to M (downstream), step 3 M, step 4 L. Step 4
+depends on 3; nothing else depends on anything open.
+
+Review response (findings 2, 3, 4): all three accepted. Step 2 is restated as
+wiring the existing `tools/fork_arm.py` into a gate result (harness #309).
+Step 3 names the hook point after `_dispose_all` inside `_cut_over`, says a
+refusal goes down the existing `_abort_swap` reboot, states the three-valued
+answer, and corrects #3584 (an issue) to PR #3698 merged 2026-11-27 with its
+check in `_plan_swap`. The answer section now describes `compensationResidue`
+(#3381, `:2704-2709`), what it covers and what it does not, and step 3's
+`boundary` object sits beside it. `_emit_module` is cited at `run.py:1981`.
 
 ## 6. Suggested landing order
 
-1. **#2691: close.** Landed in PR #2783; no code.
+1. **#2691: close** after one clean `make demo-escape`. Landed in PR #2783;
+   no code.
 2. **#2277 step 1**, the `docs/swap.md` section. Smallest change with the
    largest downstream effect: it answers the question the issue was opened
-   for. Steps 2 to 4 proceed on their own schedule; step 2 is downstream.
-3. **#2707 slice 0**, the destructor classification in the importer. One
-   word plus tests and a doc row, and it unblocks the example.
-4. **#2703 slice 2** (sqlite driver), then slice 3 (audit view), then the
-   README with slice 4's text. Each a separate PR as the issue asks.
+   for. Step 2 is downstream and already half built (#309); steps 3 and 4
+   proceed on their own schedule.
+3. **#2707 slice 0**, the maintainer's answer on destructor classification
+   (option A recommended), then the importer change, tests and the two doc
+   rows. It unblocks the example.
+4. **#2703 slice 2** (sqlite drivers for both stores), then slice 3 (audit
+   view), then the README with slice 4's text. Each a separate PR as the
+   issue asks.
 5. **#2707 example**, tests and the Rust crate, then the destructor-failure
    section of the bridge doc.
-6. **#2755**, specs, column, mock, test, then the published K-rep table.
-   Last because it is the only one that needs a model run to deliver its
-   headline artifact, and because its prompt-coverage risk should be checked
-   against the v2 prompt first.
-7. **#2277 step 3**, the swap-boundary proof, when there is room for an M slice;
-   step 4 only after step 3 and after the downstream gate has been measured.
+6. **#2755**, specs first (no `run.py` change), then the column and the mock
+   corpus, the test, then the published K-rep table. Last because it is the
+   only one that needs a model run to deliver its headline artifact, and
+   because its prompt-coverage risk should be checked against the v2 prompt
+   first.
+7. **#2277 step 3**, the swap-boundary proof, when there is room for an M
+   slice; step 4 only after step 3 and after the downstream gate has been
+   measured.
