@@ -2,7 +2,8 @@
 
 Verified against this worktree at bb5be78cf with a read-only extract of
 `src/`, `stdlib/` and `tests/fixtures/wit/`; every "compiles" and "refused"
-below was run, not inferred.
+below was run, not inferred. Runs used `--backend py` unless stated; the
+importer's default is `wasm` (`import_wit.py:1043`).
 
 ## The question
 
@@ -41,12 +42,16 @@ five classes (`docs/syntax-2.0.md:620-624`):
   fn also compiles. It misnames the effect and fences nothing.
 - `acquire ... undo settled()`: a host-local effect that is effect-position
   bound. It compiles as the site undo, appears in `revl audit` as
-  `descriptor_drop (acquire, py)`, and the `leak` fn is refused with "`acquire`
-  extern `descriptor_drop` cannot be called in the body of fn `leak`; its
-  declared `undo` teardown would be dropped (G4)". An `effect descriptor_drop(ctx)`
-  in the activation body is refused by O1 as a double-close. The only place the
-  destructor can run is as the acquiring binding's own undo, which is the WIT
-  contract for a destructor.
+  `descriptor_drop (acquire, wasm)` (`(acquire, py)` under `--backend py`), and
+  the `leak` fn is refused with "`acquire` extern `descriptor_drop` cannot be
+  called in the body of fn `leak`; its declared `undo` teardown would be
+  dropped (G4)". In the activation body two rules close the hand call: a bare
+  `effect descriptor_drop(ctx)` is refused by the no-site-undo rule ("effect
+  has no site `undo`", `missing_undo_refusal`, `src/revl/parser.py:10287`, G4),
+  and `effect descriptor_drop(ctx) undo descriptor_settled()` is refused by O1
+  as a double-close (`lower.py:13854`). The only place the destructor can run
+  is as the acquiring binding's own undo, which is the WIT contract for a
+  destructor.
 
 ## The options
 
@@ -67,15 +72,19 @@ close(sock)`, `:721` `log_close`, `examples/model_store_sqlite.rvl:116`
 observable effect" about code it has not read, and the statement is false for
 any real destructor. The plain-`fn` drop compiles.
 
-**C. Default `acquire` with a terminal no-op undo.** The importer emits:
+**C. Default `acquire` with a terminal no-op undo.** The importer emits, with
+both bodies following `self.backend` as every other stub does
+(`_host_comment`, `import_wit.py:805`; markers at `:699`), so by default:
 
 ```revl
 extern acquire fn descriptor_drop(self: Descriptor) -> Unit undo descriptor_settled()
-  = @py { # drop the WIT resource descriptor here }
-extern pure fn descriptor_settled() -> Unit = @py { return None }
+  = @wasm { ;; drop the WIT resource descriptor here }
+extern pure fn descriptor_settled() -> Unit
+  = @wasm { ;; nothing to release after a drop }
 ```
 
-This is the stdlib's spelling for a release that mutates host state:
+and `= @py { # ... }` under `--backend py`. Both forms compile with an
+acquiring component. This is the stdlib's spelling for a release that mutates host state:
 `stdlib/socket.rvl:118-123` (`socket_shut`, the declared and the site undo of
 `socket_listen`, `:146`), `stdlib/channel.rvl:100-104` (`channel_shut`, `:121`),
 and the four `fs.rvl` restores (`:263-333`), with the reasoning written at
@@ -115,9 +124,17 @@ the reason `pure` and `local` lose. The example WIT carries no marker.
 
 Code, `import_wit.py:914`: emit the two externs above; `_settled` takes the
 resource's snake name so two imported files compiled together do not collide
-(`compile_files` merges top-level names). Header note: "destructor classified
-`acquire` by the resource mapping, terminal undo `r_settled`". No change to
-`_is_pure` or the unused-assertion check at `:972`. `docs/wit-bridge.md:134`
+(`compile_files` merges top-level names). A resource *method* named `settled`
+does not collide: it becomes the service operation `descriptor_settled` and the
+extern `wit_filesystem_descriptor_settled`, and a top-level `extern pure fn
+descriptor_settled()` compiles beside both with an acquiring component
+(verified). The collision class that does exist is the one `{snake}_new` and
+`{snake}_drop` already share: a resource `wit-foo` in interface `foo` plus a
+free function `settled` (or `new`, `drop`) yields two top-level
+`wit_foo_settled`. One duplicate check over the generated top-level extern
+names covers all three; it is a pre-existing gap, not new to C. Header note:
+"destructor classified `acquire` by the resource mapping, terminal undo
+`r_settled`". No change to `_is_pure` or the unused-assertion check at `:972`. `docs/wit-bridge.md:134`
 and `docs/import-wit.md:131`: spell the new output. CHANGELOG: every committed
 import with a resource sees a two-line diff.
 
@@ -137,11 +154,20 @@ def test_resource_destructor_is_acquire_with_terminal_undo(tmp_path):
     leak = "fn leak(d: Descriptor) -> Unit = descriptor_drop(d)\n"
     with pytest.raises(RevlError, match="cannot be called in the body of fn `leak`"):
         _compile(source + leak + app, tmp_path)           # the fence pure lacks
+
+
+def test_resource_method_named_settled_does_not_collide(tmp_path):
+    wit = ("package example:files@0.1.0;\ninterface filesystem {\n"
+           "  resource descriptor { constructor(path: string); settled: func() -> u64; }\n}\n")
+    source = import_wit(wit, backend="py")
+    assert "extern pure fn descriptor_settled() -> Unit" in source
+    assert "extern emission fn wit_filesystem_descriptor_settled(self: Descriptor)" in source
+    _compile(source + 'component P {\n  let c = effect descriptor_new("p") undo descriptor_drop(c)\n}\n', tmp_path)
 ```
 
-Fails today on the first assertion and on the G5 refusal of `app`. Add one
-assertion in `tests/test_export_wit.py` that the exported resource block is
-unchanged.
+The first fails today on its first assertion and on the G5 refusal of `app`.
+Add one assertion in `tests/test_export_wit.py` that the exported resource
+block is unchanged.
 
 ## What would change my mind
 
