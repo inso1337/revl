@@ -84,13 +84,15 @@ def test_no_handoff_emits_nothing_new():
 
 
 def test_incompatible_declared_shape_is_refused_at_admission():
-    """The declared-shape gate: a successor that accepts `Map[Str, Int]` for a
+    """The declared-shape gate: a successor that accepts `List[Str]` for a
     provider exporting `Map[Str, Str]` is refused when the candidate is
     admitted against the running manifest, so a refused shape never reaches a
-    swap and the predecessor keeps serving."""
+    swap and the predecessor keeps serving. (A `Map[Str, Int]` successor over
+    the Str-valued `Store` contradicts its own declaration and, since #3342,
+    is refused by its own checker before admission is reached.)"""
     running = compile_source(_cache("Map[Str, Str]"), "cache.rvl")
     with pytest.raises(RevlError, match="state hand-off on `cache` differs"):
-        compile_source(_cache("Map[Str, Int]", component="CacheV2", version=2),
+        compile_source(_cache("List[Str]", component="CacheV2", version=2),
                        "cache_v2.rvl", manifest=running, replacing=("Cache",))
     # the compatible successor is admitted, and is what the runtime test drives
     admitted = compile_source(_cache("Map[Str, Str]", component="CacheV2", version=2),
