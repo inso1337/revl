@@ -651,6 +651,42 @@ def test_native_ir_infers_nominal_record_field_operands(lower_to_ir):
     assert native == reference
 
 
+def test_native_ir_stamps_operands_over_a_generic_call(lower_to_ir):
+    """A call to a generic sibling fn types as the signature's result with the
+    type arguments the call binds substituted in (typecheck.py's `unify` and
+    `substitute`), so an operator over it stamps `operands`. The native env
+    bound the callee's name to its unmarked `(T) -> T` row and read `T` back,
+    which stamped nothing: `xs[0] + id(-1)` reached the go and rust emitters
+    as a host `+` where the reference emits the checked add. A type parameter
+    bound through `Opt[T]` and a partial binding (`pair`'s `A`) go the same
+    way, in a module fn and in a provide method alike."""
+    source = (
+        "fn id[T](x: T) -> T { return x }\n"
+        "fn some_of[T](x: T) -> Opt[T] { return Some(x) }\n"
+        "fn or_else[T](o: Opt[T], d: T) -> T {\n"
+        "  return match o { Some(v) => v, None => d }\n"
+        "}\n"
+        "fn pair[A, B](a: A, b: B) -> List[B] { return [b] }\n"
+        "fn f(xs: List[Int]) -> Int { return xs[0] + id(-1) }\n"
+        "fn g() -> Int { return or_else(some_of(9), 0) + pair(\"s\", 5)[0] }\n"
+        "service Calc { fn add(n: Int) -> Int }\n"
+        "component Adder provides calc: Calc {\n"
+        "  provide calc {\n"
+        "    fn add(n: Int) -> Int { return n + id(1) }\n"
+        "  }\n"
+        "}\n"
+    )
+    reference = compile_source(source)
+    native = json.loads(lower_to_ir(source))
+    fns = reference["functions"]
+    assert fns[4]["body"][0]["expr"]["operands"] == "Int"
+    assert fns[5]["body"][0]["expr"]["operands"] == "Int"
+    method = reference["components"][0]["body"][0]["methods"][0]
+    assert method["body"][0]["expr"]["operands"] == "Int"
+    assert native["functions"] == fns
+    assert native["components"] == reference["components"]
+
+
 @pytest.mark.parametrize("source", [
     "fn caller(x: Int) -> Int { let f = later return f(x) + 1 }\n"
     "pub fn later(x: Int) -> Int { return x }\n",

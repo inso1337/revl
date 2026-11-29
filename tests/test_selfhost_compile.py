@@ -820,15 +820,6 @@ LOWER_GAP_DOCS: dict[str, tuple[str, ...]] = {
         # combined path's `comp_provide_pure.rvl`.)
         # no other residual: the fully-native chain reproduces the rest of the
         # go corpus, except the entries below.
-        # issue #2495: the generic-function document. Emitter-exact from the
-        # reference IR (selfhost/emit_go.rvl mirrors the type-parameter list
-        # and the call binding); the native IR producer reads a call to a
-        # generic function back as its declared `T` because selfhost/lower.rvl
-        # does not bind the callee's type parameters from the arguments, so a
-        # `+` over such a call (`wrap(3).length() + or_else(some_of(9), 0)`,
-        # `xs[0] + id(-1)`) is written without the reference's
-        # `"operands": "Int"` annotation.
-        "generic_fn.rvl",
         # issue #2472: the native chain still refuses a user generic variant,
         # so both emitter corpus documents that declare one diverge through
         # the fully-native chain. The emitter half is byte-exact on the
@@ -900,18 +891,9 @@ LOWER_GAP_DOCS: dict[str, tuple[str, ...]] = {
         # because `cir_method_stmts` in selfhost/lower.rvl has no
         # `if`/`while`/`for` arm.
         "method_control_flow.rvl",
-        # issue #2495: the generic-function document. Emitter-exact from the
-        # reference IR (selfhost/emit_rust.rvl mirrors the type-parameter list
-        # and the call binding); the native IR producer reads a call to a
-        # generic function back as its declared `T` because selfhost/lower.rvl
-        # does not bind the callee's type parameters from the arguments, so a
-        # `+` over such a call (`wrap(3).length() + or_else(some_of(9), 0)`,
-        # `xs[0] + id(-1)`) is written without the reference's
-        # `"operands": "Int"` annotation.
-        "generic_fn.rvl",
         # The same generic `id` called from a provide method was listed here
-        # until issue #2603. Its residual was not the operand annotation above
-        # but the two header readers failing to match `fn apply[T](` and so
+        # until issue #2603. Its residual was not an operand annotation but
+        # the two header readers failing to match `fn apply[T](` and so
         # answering empty, which cost the callable its declared fn type.
         # Both now read through `fn_params_i` and this document reproduces
         # byte-exactly, so the ledger no longer carries it. A non-generic

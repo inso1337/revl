@@ -27859,7 +27859,8 @@ fn duration_ms_str(numText: Str, unit: Str) -> Str {
 //          is instead of widening twenty of them for one key; `cx_at` sets it
 //          at the statement boundaries, which is the same granularity a
 //          single-line statement gives the reference's own `op.line`.
-type CCtx = { reqs: List[Str], cases: List[Bind], fns: List[Bind],
+type CCtx = { reqs: List[Str], cases: List[Bind], sigs: List[Bind],
+              fns: List[Bind],
               fnps: List[Bind], wit: List[Str], al: Map[Str, Str],
               cprovs: List[Bind], cfg: Str, ln: Int, reqops: List[Bind],
               handles: Bool, xundo: Map[Str, Str], strreqs: List[Bind],
@@ -27867,7 +27868,8 @@ type CCtx = { reqs: List[Str], cases: List[Bind], fns: List[Bind],
 
 // `cx` re-stamped with the line of the statement now being lowered.
 fn cx_at(cx: CCtx, n: Int) -> CCtx {
-  return { reqs: cx.reqs, cases: cx.cases, fns: cx.fns, fnps: cx.fnps,
+  return { reqs: cx.reqs, cases: cx.cases, sigs: cx.sigs, fns: cx.fns,
+           fnps: cx.fnps,
            wit: cx.wit, al: cx.al, cprovs: cx.cprovs, cfg: cx.cfg, ln: n,
            reqops: cx.reqops, handles: cx.handles, xundo: cx.xundo,
            strreqs: cx.strreqs, col: cx.col, sl: cx.sl, aops: cx.aops }
@@ -27928,19 +27930,26 @@ fn concat_binds(a: List[Bind], b: List[Bind]) -> List[Bind] {
 // of that name would shadow it, exactly as the reference's `type_env` orders
 // them.
 fn cenv(cx: CCtx, sc: List[Bind]) -> List[Bind] {
-  let base = cx.cfg == "" ? cx.cases : tenv_put(cx.cases, "config", cx.cfg)
-  return concat_binds(base, sc)
+  return cenv_over(cx.cases, cx, sc)
 }
 
-// `cenv` plus the declared returns of the required services' operations
-// (`req_op_returns`), for the two sites where the reference types a lowered
-// node with the service-aware `infer_ir`: a field read's receiver (its
-// `sized_length` mark) and a provide method's returned value (its `widen`
-// mark). A `match` scrutinee keeps `cenv`: the reference types it with
-// `_expr_static_type`, which knows no service, so `match geo.circle(1)` writes
-// no arm `payload_type`. The keys hold a space, so no scope name shadows one.
+fn cenv_over(base: List[Bind], cx: CCtx, sc: List[Bind]) -> List[Bind] {
+  let rows = cx.cfg == "" ? base : tenv_put(base, "config", cx.cfg)
+  return concat_binds(rows, sc)
+}
+
+// `cenv` plus the module signature table (`sig_binds`, the reference's
+// `FNS_KEY`, which `infer_call_ty` instantiates a generic callee's result
+// from) and the declared returns of the required services' operations
+// (`req_op_returns`), for the sites where the reference types a lowered node
+// with the service-aware `infer_ir`: a field read's receiver (its
+// `sized_length` mark), typed arithmetic (its `operands` mark) and a provide
+// method's returned value (its `widen` mark). A `match` scrutinee keeps
+// `cenv`: the reference types it with `_expr_static_type`, which knows no
+// service, so `match geo.circle(1)` writes no arm `payload_type`. The keys
+// hold a space, so no scope name shadows one.
 fn cenv_ir(cx: CCtx, sc: List[Bind]) -> List[Bind] {
-  return concat_binds(cx.reqops, cenv(cx, sc))
+  return concat_binds(cx.reqops, cenv_over(cx.sigs, cx, sc))
 }
 
 // ================================================== effect statements (issue #1963)
@@ -31483,6 +31492,7 @@ fn ir_component(ts: List[Token], i: Int, fname: Str, al: Map[Str, Str],
   let reqSet = req_binding_names(reqs, 0, [])
   // the program-global facts the body reader needs beyond its lexical scope
   let cx = { reqs: reqSet, cases: case_binds(ts, al),
+             sigs: sig_binds(ts, case_binds(ts, al), al),
              reqops: req_op_returns(ts, reqs, al, []),
              fns: module_callable_sigs(ts),
              fnps: module_callable_ptypes(ts, al),
@@ -31966,9 +31976,36 @@ fn infer_bare_case(n: Str, env: List[Bind]) -> Str {
   return vc.params.length() > 0 ? vc.ty : adt
 }
 
+// A call to a declared GENERIC callee types as the signature's result with the
+// type parameters its arguments bind substituted in (typecheck.py's `unify`
+// and `substitute` over the `FNS_KEY` row): `xs[0] + id(-1)` sees `Int` on
+// both sides and stamps `operands`, where the `(T) -> T` row the name is bound
+// to answers `T` and stamps nothing. A parameter no argument binds keeps its
+// marker, as the reference's `substitute` leaves it; a definite conflict
+// answers unknown, as its `None` does. The callee must still be the
+// declaration's: a body that rebinds the name calls the local, which the
+// reference reads out of `tenv` first.
+fn infer_generic_call(n: Str, args: List[Expr], env: List[Bind]) -> Str {
+  let ps = sig_params(env, n)
+  var sub: List[Bind] = []
+  var i = 0
+  while (i < ps.length() && i < args.length()) {
+    let r = tk_unify(ps[i], infer(args[i], env), sub, env)
+    if (!r.ok) { return "" }
+    sub = r.sub
+    i += 1
+  }
+  return awaited_return_ty(tk_subst(tenv_get(env, sig_key("sigr", n)), sub))
+}
+
 fn infer_call_ty(c: CallN, env: List[Bind]) -> Str {
   let ctor = infer_ctor(c.target, c.args, env)
   if (ctor != "") { return ctor }
+  let n = match c.target { Var(v) => v, _ => "", }
+  if (n != "" && tenv_get(env, sig_key("sigg", n)) == "1"
+      && tenv_get(env, sig_key("sigv", n)) == tenv_get(env, n)) {
+    return infer_generic_call(n, c.args, env)
+  }
   return infer_callee(c.target, env)
 }
 
@@ -33845,11 +33882,13 @@ fn marked_tparam_names(s: Str) -> List[Str] {
 
 // `_return_only_tparams`, as one `rog <name>` row per declared callee whose
 // return mentions a type parameter no parameter does. The rows are read from
-// the signature table `sig_binds` builds, the reference's `FNS_KEY`.
+// the signature table `sig_binds` builds, the reference's `FNS_KEY`, and the
+// table itself stays in the body environment: `infer_call_ty` instantiates a
+// generic callee's result from its marked signature.
 fn return_only_rows(ts: List[Token], base: List[Bind],
                     al: Map[Str, Str]) -> List[Bind] {
   let sigs = sig_binds(ts, base, al)
-  var out = base
+  var out = sigs
   var i = base.length()
   while (i < sigs.length()) {
     let row = sigs[i]
