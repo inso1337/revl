@@ -7502,14 +7502,20 @@ def _lower_pure_stmt(stmt, scope: dict, callables: set, alias_fns: dict, body: l
         # issue #3513: one assert step per top-level `&&` operand, so a failure
         # reports the first false operand with its values exactly as a single
         # comparison does. Short-circuit semantics are unchanged: the first
-        # false operand's assert raises first. Every operand step carries the
-        # whole statement's file/line/source (issue #3499).
-        for operand in _split_and_chain(stmt.expr):
-            body.append(_assert_step(
+        # false operand's assert raises first. Each operand step carries the
+        # file and that operand's own line and source text (issues #3499,
+        # #3513), so the failure names the operand that was false.
+        operands = _split_and_chain(stmt.expr)
+        spans = getattr(stmt, "operands", None) or []
+        for k, operand in enumerate(operands):
+            step = _assert_step(
                 stmt,
                 _lower_pure_expr(operand, scope, callables, alias_fns, filename,
                                  type_env, types),
-                filename))
+                filename)
+            if len(spans) == len(operands):
+                step["line"], step["source"] = spans[k]
+            body.append(step)
     elif isinstance(stmt, BreakStmt):
         # item 379: additive step kind, no payload. The parser already refused a
         # `break` outside a loop, so lowering only records it; teardown is

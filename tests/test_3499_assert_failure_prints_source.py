@@ -20,8 +20,8 @@ Checked here (py tier via run_py, stdout captured):
   * a one-liner test block: `assert 1 == 2` with no trailing brace;
   * a record literal in the expression keeps its balanced braces;
   * a multi-line assert collapses to one line;
-  * a `&&` chain (split per #3513) shows the whole chain's source and the
-    failed operand's values;
+  * a `&&` chain (split per #3513) shows the failed operand's own source
+    and values;
   * the parser captures `source` on every assert statement.
 """
 
@@ -91,7 +91,9 @@ def test_and_chain_shows_chain_source_and_failed_operand_values(capsys):
     _, verdict, out = _run(
         'test "and" { assert 1 == 1 && 2 == 3 }\n', capsys)
     assert verdict == "fail"
-    assert "g.rvl:1: assert 1 == 1 && 2 == 3" in out, out
+    # the split step quotes the false operand itself (#3513), not the chain
+    assert "g.rvl:1: assert 2 == 3\n" in out, out
+    assert "1 == 1 &&" not in out, out
     assert "left  = 2" in out and "right = 3" in out, out
 
 

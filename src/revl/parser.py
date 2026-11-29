@@ -2278,6 +2278,10 @@ class AssertStmt:
     #: The revl text between `assert` and the expression's last token (issue
     #: #3499), empty when the statement was synthesised rather than parsed.
     source: str = ""
+    #: For a top-level `&&` chain, each operand's (start line, span text), left
+    #: to right (issue #3513): a failed operand names itself, not the chain.
+    #: Empty otherwise.
+    operands: list = field(default_factory=list)
 
 
 @dataclass
@@ -2648,6 +2652,64 @@ def _span_text(source: str, toks: list, start: int, end: int) -> str:
         out.append(source[base + tok.start:base + tok.end])
         prev = tok
     return "".join(out)
+
+
+_OPEN_BRACKETS = ("(", "[", "{")
+_CLOSE_BRACKETS = (")", "]", "}")
+
+
+def _strip_parens(toks: list, lo: int, hi: int) -> tuple[int, int]:
+    """[`lo`, `hi`) without the bracket pairs that wrap all of it."""
+    while hi - lo >= 2 and toks[lo].kind == "(" and toks[hi - 1].kind == ")":
+        depth = 0
+        for k in range(lo, hi):
+            if toks[k].kind in _OPEN_BRACKETS:
+                depth += 1
+            elif toks[k].kind in _CLOSE_BRACKETS:
+                depth -= 1
+            if depth == 0 and k < hi - 1:
+                return lo, hi  # `(a) && (b)`: the first `(` closes early
+        lo, hi = lo + 1, hi - 1
+    return lo, hi
+
+
+def _and_cut(toks: list, lo: int, hi: int) -> int:
+    """The last `&&` token outside brackets in [`lo`, `hi`), or -1: `&&` is
+    left-associative, so it is the one joining the root's two sides."""
+    depth, cut = 0, -1
+    for k in range(lo, hi):
+        kind = toks[k].kind
+        if kind in _OPEN_BRACKETS:
+            depth += 1
+        elif kind in _CLOSE_BRACKETS:
+            depth -= 1
+        elif kind == "&&" and depth == 0:
+            cut = k
+    return cut
+
+
+def _and_operand_spans(expr, source: str, toks: list, start: int,
+                       end: int) -> list:
+    """Each operand of a top-level `&&` chain as (start line, span text), in
+    the order the lowering's `_split_and_chain` flattens it (issue #3513), or
+    `[]` when `expr` is not one or its tokens do not line up with it."""
+    if not (isinstance(expr, ExprBin) and expr.op == "&&"):
+        return []
+    out: list = []
+
+    def walk(node, lo: int, hi: int) -> bool:
+        if isinstance(node, ExprBin) and node.op == "&&":
+            lo, hi = _strip_parens(toks, lo, hi)
+            cut = _and_cut(toks, lo, hi)
+            if cut <= lo or cut >= hi - 1:
+                return False
+            return walk(node.left, lo, cut) and walk(node.right, cut + 1, hi)
+        if hi <= lo:
+            return False
+        out.append((toks[lo].line, _span_text(source, toks, lo, hi)))
+        return True
+
+    return out if walk(expr, start, end) else []
 
 
 class Parser:
@@ -8589,7 +8651,9 @@ class Parser:
             start = self.pos
             expr = self.pure_expr()
             return AssertStmt(expr, tok.line,
-                              _span_text(self._source, self.toks, start, self.pos))
+                              _span_text(self._source, self.toks, start, self.pos),
+                              _and_operand_spans(expr, self._source, self.toks,
+                                                 start, self.pos))
         if tok.kind == "ident" and tok.value == "swap":
             # `swap C -> C2` cannot exist: G2 forbids two components in one
             # document from providing the same key, so a replacement provider
@@ -8920,7 +8984,9 @@ class Parser:
             start = self.pos
             expr = self.pure_expr()
             return AssertStmt(expr, tok.line,
-                              _span_text(self._source, self.toks, start, self.pos))
+                              _span_text(self._source, self.toks, start, self.pos),
+                              _and_operand_spans(expr, self._source, self.toks,
+                                                 start, self.pos))
         if tok.kind == "kw" and tok.value in ("break", "continue"):
             return self._loop_control_stmt(tok)
         if tok.kind == "ident" and self._assign_ahead():
