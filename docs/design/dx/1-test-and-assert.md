@@ -101,6 +101,68 @@ side emits it, because an unknown step there does not refuse: `life_fail`
 makes `lir_life_steps` stop at the step, and the selfhost body is silently
 shorter than the native one.
 
+**1.7 Every new refusal carries a code and a plain sentence** (the D3 contract
+of 2-language-surface.md: `plain=` on the `RevlError`, a code `revl explain`
+answers for, tests/test_explain_coverage_2028.py deriving the roster from every
+`code="..."` site). Checked against code: `GUARANTEES` has `G2`, `G4`, `G6`,
+`T1`; `OTHER_CODES` (src/revl/diagnostics.py 171) has `TIER_REFUSED` ("a tier
+lowers the document or says by name that it cannot") and no test-form code;
+the parser's existing test-body refusals ("`load` is only allowed in a
+`lifecycle test` body", the `assert call` hoist redirect) carry no code and no
+`plain` today, and `_plain(code, kind, name)` with a `PLAIN[code][kind]` table
+exists in src/revl/admit_profile.py 72-113. One new catalogue row is added,
+`TEST_FORM`, category `usage`:
+
+```
+"TEST_FORM": {
+    "category": "usage",
+    "guarantee": "test-only forms stay inside tests: `note`, `defer`, `assert fails`, "
+                 "`skip` and `lifecycle fixture` are admitted only where `revl test` "
+                 "runs them, with the shape the grammar gives them (syntax-2.0 §7)",
+    "meaning": "a test-only form was written outside a test body, or with a shape "
+               "the form does not take",
+    "fix": "move the statement into a `test` or `lifecycle test` body, or give the "
+           "form its one shape: `note(label, value)`, `defer f(x)`, `assert fails "
+           "f(x) [with \"text\"]`, `skip [when cond] \"reason\"`",
+},
+```
+
+Every refusal this group adds, its code, and its plain sentence (the
+`PLAIN[code][kind]` row, `{name}` is the author's identifier; the table lives
+beside the raise sites in parser.py and lower.py and is built with the same
+`_plain` shape):
+
+| refusal (issue) | code | kind | plain sentence |
+|---|---|---|---|
+| `note(...)` in a `fn` body (#3504) | TEST_FORM | note-outside | `note` records a value for a test only: move this line into a `test` body, or return the value from `{name}`. |
+| `note()` with no argument or more than two (#3504) | TEST_FORM | note-arity | `note` takes a value, or a label and a value: write `note("label", {name})`. |
+| `defer` outside a test body (#3461a) | TEST_FORM | defer-outside | `defer` runs a call when a test ends: move `defer {name}` into a `test` body. |
+| `defer` operand is not a call (#3461a) | TEST_FORM | defer-shape | `defer` takes a call to run when the test ends: write `defer {name}(...)`. |
+| `assert fails` outside a test body (#3462) | TEST_FORM | fails-outside | `assert fails` is a test check: move it into a `test` body, or make `{name}` return a `Result` and match on it. |
+| `assert fails` operand is not a call (#3462) | TEST_FORM | fails-shape | `assert fails` checks that one call raises: write `assert fails {name}(...)`. |
+| `assert a, b, c` (#3495) | TEST_FORM | message-arity | An `assert` takes one message after the comma: join the parts into one string. |
+| `skip` on a form that has no test name (#3449) | TEST_FORM | skip-place | `skip "reason"` goes after the test name (or after a `prop test`'s parameters), before `{`. |
+| second `lifecycle fixture` in a file (#3461c) | TEST_FORM | fixture-twice | A file has one `lifecycle fixture`: move the `load {name}` line into the first one. |
+| `return` in a lifecycle body (#3450) | TEST_FORM | return-in-lifecycle | A `lifecycle test` body has no `return`: delete it, or move the computation into a `fn`. |
+| `call` inside an assert condition or message (#3495; the existing redirect gains the code) | G6 | assert-call | An `assert` only observes: write `let {name} = call ...` on its own line, then assert over `{name}`. |
+| `load`/`unload` of a fixture component inside a test (#3461c) | G2 | fixture-load | `{name}` is loaded once for the whole file by `lifecycle fixture`: call through its key, and do not `load` or `unload` it in a test. |
+| non-`Str` assert message, non-`Str` note label (#3495, #3504) | T1 | existing `mismatch` | (the existing T1 sentence, with ``interpolate it: `${x}` `` as the hint) |
+| non-`Bool` `skip when` condition (#3449) | T1 | existing `_bool_cond` | (the existing T1 sentence) |
+| an acquire/deferred/emission extern behind `defer` or `assert fails` (#3461a, #3462) | G4 | existing `_walk` refusal | (the existing G4 sentence; no new site, the walk visits the new nodes) |
+| `skip when` on rust; `assert fails`, `defer`, `lifecycle fixture`, pure lifecycle statements on a tier that does not lower them (#3449, #3462, #3461, #3450) | TIER_REFUSED | per tier | This check is not available on the `{name}` tier yet: run it on py or ts, or drop the form for this tier. |
+
+The tier refusals are `EmitError`s, not `RevlError`s; `run_*` reports them as
+`fail: emitter refused: <text>` today. The slice that adds the first one also
+puts `"code": "TIER_REFUSED"` and `"plain"` on that verdict in `--report json`
+and the human line, so the code is lookable there too. The `print`-in-a-test
+hint change (#3504) edits an existing refusal; its code is whatever the
+language-surface group assigns to the foreign-idiom redirects, and the slice
+adds the `plain` sentence ``revl has no `print`; in a test, `note("label",
+value)` shows a value with the failure`` while it is there. The existing
+"`load` is only allowed in a `lifecycle test` body" family in
+`_reject_lifecycle_stmt_here` gains `TEST_FORM` with kind `lifecycle-outside`
+in the #3450 slice, since that slice rewrites the dispatch around it.
+
 ## 2. Per issue
 
 ### #3513  `assert a && b` reports no operand or value
@@ -208,8 +270,10 @@ with hint ``interpolate it: `${x}` ``. With an `&&` chain the message is
 attached to every operand step (only the first failing one evaluates it).
 Lifecycle bodies take the same form, and the message is as pure as the
 condition: `assert x == 1, call k.op()` gets the existing "a witnessed `call`
-cannot be evaluated inside an `assert`" refusal with its hoist hint.
-`assert a, b, c` is refused: ``an `assert` takes one message``.
+cannot be evaluated inside an `assert`" refusal with its hoist hint (code
+`G6`, kind `assert-call`, per 1.7). `assert a, b, c` is refused: ``an `assert`
+takes one message`` (`TEST_FORM`, kind `message-arity`). The non-`Str`
+message refusal is the existing `T1` mismatch.
 
 **Plan.**
 - src/revl/parser.py `fn_stmt` (8941) and `lifecycle_stmt` (8609): after
@@ -308,8 +372,9 @@ FAIL probe: l.rvl:5: assert status == 200
   `_lower_tests`), lower to `{"step": "note", "label": <Str expr>, "value":
   <expr>, "file", "line"}`; one or two arguments, label type-checked as `Str`,
   label defaulting to the value's source text via `_span_text`. In a `fn` body
-  the same shape falls through to the existing unknown-callable refusal, with
-  a hint ``note is a test-only form``. Thread an `in_test` flag into
+  the same shape is refused with `TEST_FORM`, kind `note-outside` (1.7), and
+  a wrong argument count with kind `note-arity`; a non-`Str` label is the
+  existing `T1` mismatch. Thread an `in_test` flag into
   `_reject_foreign_name` so the lowering-side `print` redirect matches the
   parser's.
 - backends/python/emit.py: module prelude gets `REVL_NOTES = []` and
@@ -397,11 +462,12 @@ FAIL extern raise: e.rvl:4: assert fails boom(1) with "refused"
 - src/revl/parser.py `fn_stmt`/`lifecycle_stmt`: after `assert`, if next is
   ident `fails` (contextual, like `no_residue`): parse `pure_expr()`, optional
   `with` + `pure_expr()`; `FailsStmt(call, match, line, source)`. Outside a
-  test body `fails` after `assert` is refused with a hint naming the test-only
-  rule.
+  test body `fails` after `assert` is refused with `TEST_FORM`, kind
+  `fails-outside` (1.7).
 - src/revl/lower.py: lower to `{"step": "assert_fails", "call": <expr>,
   "match": <Str expr>|absent, "file", "line", "source"}`; refuse a non-call
-  operand (``assert fails` takes a call``), type-check `match` as `Str`. The
+  operand (``assert fails` takes a call``, `TEST_FORM`, kind `fails-shape`),
+  type-check `match` as `Str` (existing `T1` mismatch). The
   call goes through the same G4 extern-reach walk as any test-body expression
   (`_walk`, 4466), so an acquire/deferred/emission extern is refused exactly
   as it would be in a plain `assert`.
@@ -426,8 +492,9 @@ else:
   (`catch (Throwable)`): mechanical but each needs a helper in the emitted
   prelude; land them as a follow-up and have each emitter raise its
   `EmitError("assert fails is not yet lowered on <tier>")`, which run_* already
-  reports as a tier failure with the reason (not a pass). wasm harness: no
-  host raise model; refuse the step the same way.
+  reports as a tier failure with the reason (not a pass), carrying
+  `TIER_REFUSED` per 1.7. wasm harness: no host raise model; refuse the step
+  the same way.
 - selfhost/parser.rvl, lower.rvl (`lir_one_stmt` and `lir_life_step`, new
   step kind added before the native side emits it), emit_py.rvl (`fn_stmt`
   and `lifecycle_step`), emit_ts.rvl. Grammar/docs/tree-sitter per 1.3.
@@ -466,7 +533,9 @@ test "cleanup" {
 
 `defer <call-expr>` runs at the end of the enclosing test body, LIFO, whether
 the body passed, failed or raised. Contextual word, test bodies (plain and
-lifecycle) only; refused in a `fn` body. The deferred call is a test-body
+lifecycle) only; refused in a `fn` body with `TEST_FORM`, kind
+`defer-outside`, and a non-call operand with kind `defer-shape` (1.7); a tier
+that does not lower it refuses with `TIER_REFUSED`. The deferred call is a test-body
 expression like any other: it is lowered with `_lower_pure_expr` in the test's
 scope and visited by the G4 extern-reach walk (`_walk`, lower.py 4466, applied
 to test bodies at 4598/4604), so an acquire, deferred or emission extern
@@ -543,7 +612,8 @@ overload the meaning. `lifecycle` is already the contextual modifier before
 issue and the host version both use.
 
 Rules, written down before any code:
-- At most one `lifecycle fixture { ... }` per file; body = `load` steps only
+- At most one `lifecycle fixture { ... }` per file (a second one is refused
+  with `TEST_FORM`, kind `fixture-twice`, 1.7); body = `load` steps only
   (`with` allowed) in v1; `call` steps for seeding are an open question for a
   second slice.
 - Its components are loaded once before the first lifecycle test of the file
@@ -562,7 +632,8 @@ Rules, written down before any code:
   later opt-in and is named as such, not promised.
 - A test may `call` keys the fixture provides; `load`/`unload` of a fixture
   component inside a test is refused: ``PgDatabase is loaded by the file's
-  `lifecycle fixture` ``.
+  `lifecycle fixture` `` (code `G2`, kind `fixture-load`, 1.7: a second load
+  would be a second live provider of its keys).
 - `assert no_residue` inside a test keeps its meaning for what the test
   itself loaded: the baseline is taken after the fixture load, which is not
   hiding the fixture's footprint but scoping the assertion to the test. The
@@ -664,9 +735,11 @@ prop test "sorted" (xs: List[Int]) skip "generator too slow here" { ... }
 - rust: unconditional skip emits `#[ignore = "<reason>"]` and `_cargo_passed`
   (255) also parses the `N ignored` field of the `test result:` line, so the
   skipped unit is counted as skipped, never as passed; conditional `skip when`
-  on rust is refused through the named by-design tier skip (cargo has no
-  runtime skip, and an early `return` would be counted as a pass, which fails
-  the acceptance).
+  on rust is refused through the named by-design tier skip with
+  `TIER_REFUSED` (1.7; cargo has no runtime skip, and an early `return` would
+  be counted as a pass, which fails the acceptance). A `skip` written where
+  no test name precedes it is `TEST_FORM`, kind `skip-place`; a non-`Bool`
+  `when` is the existing `T1` mismatch.
 - go: `t.Skip(reason)` and `_go_passed` (275) gains a `--- SKIP:` count. java:
   JUnit `Assumptions.assumeFalse(cond, reason)` and the java runner parses the
   skipped count from the JUnit summary; if its summary does not carry one,
@@ -723,9 +796,12 @@ lifecycle test "revoke redirects" {
 Rules: a `let` whose right side begins with `call` stays the lifecycle
 binding (checked and witnessed as today); any other right side is pure. A
 pure `if`/`for` body may not contain lifecycle statements (refused by
-`_reject_lifecycle_stmt_here`, which already exists for plain tests). `return`
-inside a lifecycle body is refused (``a lifecycle test body has no
-`return` ``). The `var` refusal at 8623 is dropped.
+`_reject_lifecycle_stmt_here`, which already exists for plain tests; that
+family gains `TEST_FORM`, kind `lifecycle-outside`). `return` inside a
+lifecycle body is refused (``a lifecycle test body has no `return` ``,
+`TEST_FORM`, kind `return-in-lifecycle`, 1.7). A tier whose lifecycle emitter
+cannot render a pure statement refuses with `TIER_REFUSED`. The `var` refusal
+at 8623 is dropped.
 
 **Plan.**
 - src/revl/parser.py `test_decl` lifecycle loop: dispatch on lookahead:
