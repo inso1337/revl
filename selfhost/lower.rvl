@@ -30057,26 +30057,47 @@ fn cir_method_stmts(ts: List[Token], lo: Int, hi: Int, cx: CCtx, sc: List[Bind],
     let mutable = atw(ts, lo, "var")
     let name = tkc(ts, lo + 1).text
     var j = lo + 2
-    if (atk(ts, j, ":")) { j = type_at(ts, j + 1).i }
+    var declared = ""
+    if (atk(ts, j, ":")) {
+      let tr = type_at(ts, j + 1)
+      declared = alias_subst(tr.ty, cx.al)
+      j = tr.i
+    }
     if (!atk(ts, j, "=")) { return cir_fail_why(ts, lo, "a `let`/`var` binding without `=`") }
     let r = expr_at(ts, j + 1)
     if (is_bad(r.e) || r.i <= j + 1) { return cir_fail_why(ts, lo, "a `let`/`var` binding whose value the producer cannot read") }
     let ve = cir_expr(r.e, sc, hostSc, cx_at(cx, tkc(ts, j + 1).line))
     if (!ve.ok) { return cir_fail_why(ts, lo, "a `let`/`var` binding whose value is outside the producer's expression surface") }
+    // an annotated binding pins its value as `_lower_provide` does: the
+    // empty-literal pin, then the generic-record one (no widen, no
+    // return-only-call pin on this path)
+    var value = ve.js
+    if (declared != "" && pins_empty_literal(value, declared)) {
+      value = value.slice(0, value.length() - 1)
+        .concat(", \"expected\": ").concat(jstr(declared)).concat("}")
+    }
+    let rec_pin = pins_record_expected(value, declared, cenv(cx, sc))
+    if (rec_pin != "") {
+      value = value.slice(0, value.length() - 1)
+        .concat(", \"expected\": ").concat(jstr(rec_pin)).concat("}")
+    }
     // the binder's escape (`_lower_provide`'s `_alloc_safe`, against the
     // parameters, the earlier locals and the component scope), carried to
     // the reads as a `rename` row: `let Some = step` binds `Some_` and the
     // call `Some(3)` on it reads the same id (issue #2490)
     let safe = safe_name(name, sc, hostSc)
     let step = "{\"step\": \"let\", \"name\": ".concat(jstr(safe)).concat(", \"value\": ")
-      .concat(ve.js).concat(", \"mutable\": ").concat(mutable ? "true" : "false").concat("}")
+      .concat(value).concat(", \"mutable\": ").concat(mutable ? "true" : "false").concat("}")
     let nacc = acc == "" ? step : acc.concat(", ").concat(step)
     // `var`-ness rides the SAME scope list under the reserved `mut <name>` key
     // the module-fn producer already uses, so the inverse-capture rule reads
     // the mutable set without a second threaded parameter. A `let` that SHADOWS
     // a `var` writes the key back, and `tenv_get`'s last-wins scan makes the
     // shadow win.
-    var sc1 = sc.push({ name: name, ty: value_ty(r.e, cenv_ir(cx, sc)) })
+    // An annotated binding holds its declared type, as the reference's
+    // `type_env` does, so a later read types from the annotation.
+    let bty = declared != "" ? declared : value_ty(r.e, cenv_ir(cx, sc))
+    var sc1 = sc.push({ name: name, ty: bty })
     if (safe != name) { sc1 = sc1.push({ name: "rename ".concat(name), ty: safe }) }
     let sc2 = env_mut_put(sc1, name, mutable)
     return cir_method_stmts(ts, r.i, hi, cx, sc2, hostSc, nacc, top)
@@ -33819,9 +33840,18 @@ fn apply_arg_markers(node: Str, expected: Str, actual: Str) -> Str {
 // to infer from. The reference pins every `maplit` (it only ever builds the
 // empty one) and a `list` that is empty AND declared at a `List[..]`; a
 // non-empty list, and a `List` annotation on anything else, carry nothing.
+// Both JSON spellings are read: the module-fn producer's compact one and the
+// component producer's spaced one.
 fn pins_empty_literal(node: Str, declared: Str) -> Bool {
-  if (node.startsWith("{\"kind\":\"maplit\"")) { return true }
-  return node == "{\"kind\":\"list\",\"items\":[]}" && declared.startsWith("List[")
+  if (ir_kind_is(node, "maplit")) { return true }
+  let empty = node == "{\"kind\":\"list\",\"items\":[]}" || node == "{\"kind\": \"list\", \"items\": []}"
+  return empty && declared.startsWith("List[")
+}
+
+// Is `node`'s top-level `kind` `k`, in either JSON spelling?
+fn ir_kind_is(node: Str, k: Str) -> Bool {
+  return node.startsWith("{\"kind\":\"".concat(k).concat("\""))
+    || node.startsWith("{\"kind\": \"".concat(k).concat("\""))
 }
 
 // `_pin_return_only_call` (issue #2545): an annotated `let`/`var` pins a call
@@ -33848,7 +33878,7 @@ fn pins_return_only_call(node: Str, env: List[Bind]) -> Bool {
 // checker inferred, and the native producer must answer the same type for the
 // byte-identical IR.
 fn pins_record_expected(node: Str, declared: Str, env: List[Bind]) -> Str {
-  if (declared == "" || !node.startsWith("{\"kind\":\"record\"")) { return "" }
+  if (declared == "" || !ir_kind_is(node, "record")) { return "" }
   let h = parse_head(declared)
   if (tenv_get(env, "grec ".concat(h)) == "") { return "" }
   let ps = tenv_get(env, "gpar ".concat(h))
