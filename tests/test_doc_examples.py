@@ -69,7 +69,7 @@ from revl import RevlError, compile_source  # noqa: E402
 from revl.compiler import _has_module_decls  # noqa: E402
 from revl.composition import sole_composition  # noqa: E402
 from revl.diagnostics import classify  # noqa: E402
-from revl.parser import Parser, parse_text  # noqa: E402
+from revl.parser import Parser  # noqa: E402
 
 # Files whose snippets are swept. README plus every doc; a new doc is covered
 # the moment it is added, which is the point — an opt-in list would rot the
