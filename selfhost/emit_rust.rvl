@@ -141,59 +141,18 @@ use "../stdlib/str.rvl" { trim }
 // MAX_SOURCE_BYTES; `emit_rust_src` and the in-file tests stay here.
 
 use "./emit_rust_core.rvl" {
-  Ctx,
-  Sout,
-  TypeTables,
-  borrow_slot,
-  borrow_str_arg,
-  build_type_tables,
-  by_value_tail,
-  checked_method,
-  component_needs_teardown,
-  compute_list_param_borrows,
-  compute_str_param_borrows,
-  config_default_lit,
-  constructor,
-  emit_component_auto,
-  fn_params_map,
-  generic_variant_params,
-  host_key,
-  in_revl_namespace,
-  ind,
-  is_fn_type,
-  is_word_char,
-  line,
-  list_element_type,
-  listed_used,
-  mangle,
-  map_get,
-  mentions_name,
-  mname,
-  newline,
-  node_kind,
-  node_op,
-  num_str,
-  ref_name,
-  ref_node_ident,
-  render_expr,
-  render_expr_to,
-  rust_type,
-  rust_type_t,
-  set_vt,
-  snake,
-  sorted_key,
-  split_generic,
-  str_in,
-  string_lit,
-  strip_spaces,
-  svc_ident,
-  type_ident,
-  type_words,
-  v3_bin_ops,
-  v3_infer_type,
-  v3_is_str,
-  value_ident
+  RsCtx, RsTypeTables, Sout, borrow_slot, borrow_str_arg, by_value_tail,
+  checked_method, component_needs_teardown, compute_list_param_borrows,
+  compute_str_param_borrows, config_default_lit, constructor,
+  emit_component_auto, fn_params_map, generic_variant_params, host_key,
+  in_revl_namespace, is_fn_type, list_element_type, listed_used, mentions_name,
+  mname, ref_name, ref_node_ident, render_expr, render_expr_to,
+  rs_build_type_tables, rs_ind, rs_is_word_char, rs_line, rs_mangle,
+  rs_sorted_key, rs_type_words, rust_type, rust_type_t, set_vt, snake,
+  split_generic, str_in, string_lit, strip_spaces, svc_ident, type_ident,
+  v3_bin_ops, v3_infer_type, v3_is_str, value_ident
 }
+use "./emit_shared.rvl" { map_get, newline, node_kind, node_op, num_str }
 
 
 // `_ident(name, "function name" | "extern name")`: the value positions at
@@ -206,10 +165,10 @@ fn fn_ident(name: Str) -> Str {
   var root = name
   while (root != "") {
     if (reserved.indexOf(root) >= 0) { return name.concat("_") }
-    if (!root.endsWith("_")) { return mangle(name) }
+    if (!root.endsWith("_")) { return rs_mangle(name) }
     root = root.slice(0, root.length() - 1)
   }
-  return mangle(name)
+  return rs_mangle(name)
 }
 
 // Trailing-whitespace trim, mirroring `"\n".join(out).rstrip()` before the final
@@ -225,7 +184,7 @@ fn rstrip(s: Str) -> Str {
   return s.slice(0, i)
 }
 // Advance the `for` ordinal (the next rendered `for` takes `fo`).
-fn set_fo(ctx: Ctx, fo: Int) -> Ctx {
+fn set_fo(ctx: RsCtx, fo: Int) -> RsCtx {
   return { vt: ctx.vt, fr: ctx.fr, ca: ctx.ca, cp: ctx.cp, rbf: ctx.rbf, tn: ctx.tn, rn: ctx.rn, fb: ctx.fb, bp: ctx.bp, flb: ctx.flb, lp: ctx.lp, ft: ctx.ft, mu: ctx.mu, mf: ctx.mf, fo: fo, fp: ctx.fp, tp: ctx.tp, dz: ctx.dz, cr: ctx.cr, rm: ctx.rm }
 }
 
@@ -237,7 +196,7 @@ fn phantom_params(spec: Any) -> List[Str] {
   for (case of value_list(value_field(spec, "cases"))) {
     let payload = value_field(case, "payload")
     if (!value_is_null(payload)) {
-      for (w of type_words(value_str(payload))) {
+      for (w of rs_type_words(value_str(payload))) {
         if (!list_contains(used, w)) { used = used.push(w) }
       }
     }
@@ -333,7 +292,7 @@ fn rust_type_pos(tv: Any, tnames: Map[Str, Str]) -> Str {
 // `push_str` is O(n) amortised. Only the APPEND direction qualifies: the target
 // must be the LEFT operand, since `s = p + s` is a prepend and `push_str` does
 // not express it.
-fn self_append_plus(target: Str, recv: Str, valnode: Any, ctx: Ctx) -> Str {
+fn self_append_plus(target: Str, recv: Str, valnode: Any, ctx: RsCtx) -> Str {
   if (node_op(valnode) != "+") { return "" }
   let ln = value_field(valnode, "left")
   let rn = value_field(valnode, "right")
@@ -355,7 +314,7 @@ fn self_append_plus(target: Str, recv: Str, valnode: Any, ctx: Ctx) -> Str {
 // the operand is certainly a `Str`, since `List.concat` takes a `List`. The
 // other in-place methods (`push`, `set`, `remove`) are not ported: their
 // builtins are named refusals below, so they cannot diverge silently.
-fn self_append_concat(target: Str, recv: Str, valnode: Any, ctx: Ctx) -> Str {
+fn self_append_concat(target: Str, recv: Str, valnode: Any, ctx: RsCtx) -> Str {
   if (node_kind(valnode) != "builtin") { return "" }
   if (value_str(value_field(valnode, "method")) != "concat") { return "" }
   let tn = value_field(valnode, "target")
@@ -533,7 +492,7 @@ fn movable_for_iterables(body: List[Any], mu: Map[Str, Str]) -> List[Int] {
 }
 
 // -------------------------------------------------------------- statements
-fn emit_stmts(nodes: List[Any], ctx: Ctx, indent: Int) -> Sout {
+fn emit_stmts(nodes: List[Any], ctx: RsCtx, indent: Int) -> Sout {
   var lines = []
   var c = ctx
   for (n of nodes) {
@@ -564,7 +523,7 @@ fn is_nested_empty_list_lit(n: Any) -> Bool {
 }
 
 // `_v3_stmt`: one fn-body step -> its emitted (indented) lines and threaded ctx.
-fn v3_stmt(node: Any, ctx: Ctx, indent: Int) -> Sout {
+fn v3_stmt(node: Any, ctx: RsCtx, indent: Int) -> Sout {
   let step = value_str(value_field(node, "step"))
   if (step == "let" || step == "assign") {
     let raw = value_str(value_field(node, "name"))
@@ -607,7 +566,7 @@ fn v3_stmt(node: Any, ctx: Ctx, indent: Int) -> Sout {
         // issue #2911: no later use constrains an empty `vec![]`.
         var annot = (ctx.dz.has(raw) && value == "vec![]") ? ": Vec<()>" : ""
         if (ctx.dz.has(raw) && node_kind(valnode) == "var" && ref_name(valnode) == "None") { annot = ": Option<Value>" }
-        out = out.push(line(indent, `${kw} ${nm}${annot} = ${value};`))
+        out = out.push(rs_line(indent, `${kw} ${nm}${annot} = ${value};`))
       }
     } else {
       // item 437(a): a self-appending `assign` (`s = s + p`) becomes an
@@ -615,41 +574,41 @@ fn v3_stmt(node: Any, ctx: Ctx, indent: Int) -> Sout {
       // NEW binding, so its RHS receiver is a different value that stays live.
       var ip = self_append_plus(raw, nm, valnode, ctx)
       if (ip == "") { ip = self_append_concat(raw, nm, valnode, ctx) }
-      if (ip != "") { out = out.push(line(indent, ip)) }
-      else { out = out.push(line(indent, `${nm} = ${value};`)) }
+      if (ip != "") { out = out.push(rs_line(indent, ip)) }
+      else { out = out.push(rs_line(indent, `${nm} = ${value};`)) }
     }
     return { lines: out, ctx: nctx }
   }
   if (step == "return") {
     let e = value_field(node, "expr")
     var out = []
-    if (value_is_null(e)) { out = out.push(line(indent, "return;")) }
+    if (value_is_null(e)) { out = out.push(rs_line(indent, "return;")) }
     else {
       let rctx = { vt: ctx.vt, fr: ctx.fr, ca: ctx.ca, cp: ctx.cp, rbf: ctx.rbf, tn: ctx.tn, rn: ctx.rn, fb: ctx.fb, bp: ctx.bp, flb: ctx.flb, lp: ctx.lp, ft: ctx.ft, mu: ctx.mu, mf: ctx.mf, fo: ctx.fo, fp: ctx.fp, tp: ctx.tp, dz: ctx.dz, cr: ctx.cr, rm: return_move_names(e) }
-      out = out.push(line(indent, `return ${render_expr_to(e, rctx, ctx.cr)};`))
+      out = out.push(rs_line(indent, `return ${render_expr_to(e, rctx, ctx.cr)};`))
     }
     return { lines: out, ctx: ctx }
   }
   if (step == "if") {
-    var out = [line(indent, `if ${render_expr(value_field(node, "cond"), ctx)} {`)]
+    var out = [rs_line(indent, `if ${render_expr(value_field(node, "cond"), ctx)} {`)]
     let thenR = emit_stmts(value_list(value_field(node, "then")), ctx, indent + 1)
     out = out.concat(thenR.lines)
     var c = thenR.ctx
     let els = value_list(value_field(node, "else"))
     if (els.length() > 0) {
-      out = out.push(line(indent, "} else {"))
+      out = out.push(rs_line(indent, "} else {"))
       let elseR = emit_stmts(els, c, indent + 1)
       out = out.concat(elseR.lines)
       c = elseR.ctx
     }
-    out = out.push(line(indent, "}"))
+    out = out.push(rs_line(indent, "}"))
     return { lines: out, ctx: c }
   }
   if (step == "while") {
-    var out = [line(indent, `while ${render_expr(value_field(node, "cond"), ctx)} {`)]
+    var out = [rs_line(indent, `while ${render_expr(value_field(node, "cond"), ctx)} {`)]
     let bodyR = emit_stmts(value_list(value_field(node, "body")), ctx, indent + 1)
     out = out.concat(bodyR.lines)
-    out = out.push(line(indent, "}"))
+    out = out.push(rs_line(indent, "}"))
     return { lines: out, ctx: bodyR.ctx }
   }
   if (step == "for") {
@@ -661,22 +620,22 @@ fn v3_stmt(node: Any, ctx: Ctx, indent: Int) -> Sout {
     if (ctx.mf.indexOf(ctx.fo) < 0) { iterable = by_value_tail(iterable_node, iterable, ctx) }
     var loop_ctx = set_fo(ctx, ctx.fo + 1)
     if (element_type != "") { loop_ctx = set_vt(loop_ctx, value_str(value_field(node, "bind")), element_type) }
-    var out = [line(indent, `for ${bind} in ${iterable} {`)]
+    var out = [rs_line(indent, `for ${bind} in ${iterable} {`)]
     let bodyR = emit_stmts(value_list(value_field(node, "body")), loop_ctx, indent + 1)
     out = out.concat(bodyR.lines)
-    out = out.push(line(indent, "}"))
+    out = out.push(rs_line(indent, "}"))
     return { lines: out, ctx: bodyR.ctx }
   }
   if (step == "expr") {
-    return { lines: [line(indent, `let _ = ${render_expr(value_field(node, "expr"), ctx)};`)], ctx: ctx }
+    return { lines: [rs_line(indent, `let _ = ${render_expr(value_field(node, "expr"), ctx)};`)], ctx: ctx }
   }
   if (step == "assert") {
-    return { lines: [line(indent, `assert!(${render_expr(value_field(node, "expr"), ctx)});`)], ctx: ctx }
+    return { lines: [rs_line(indent, `assert!(${render_expr(value_field(node, "expr"), ctx)});`)], ctx: ctx }
   }
   // item 379 / 391: bare loop control -> the host keyword (frame-neutral).
-  if (step == "break") { return { lines: [line(indent, "break;")], ctx: ctx } }
-  if (step == "continue") { return { lines: [line(indent, "continue;")], ctx: ctx } }
-  return { lines: [line(indent, `<<UNSUPPORTED-STEP:${step}>>`)], ctx: ctx }
+  if (step == "break") { return { lines: [rs_line(indent, "break;")], ctx: ctx } }
+  if (step == "continue") { return { lines: [rs_line(indent, "continue;")], ctx: ctx } }
+  return { lines: [rs_line(indent, `<<UNSUPPORTED-STEP:${step}>>`)], ctx: ctx }
 }
 
 // `_v3_fn_type_params` (issue #2495): the type parameters of a function
@@ -696,7 +655,7 @@ fn fn_type_params(fnode: Any, tn: Map[Str, Str]) -> List[Str] {
     return listed_used(names, surfaces)
   }
   for (surface of surfaces) {
-    for (word of type_words(surface)) {
+    for (word of rs_type_words(surface)) {
       if (word.length() == 1 && "ABCDEFGHIJKLMNOPQRSTUVWXYZ".indexOf(word) >= 0 && !tn.has(word) && found.indexOf(word) < 0) {
         found = found.push(word)
       }
@@ -724,13 +683,13 @@ fn body_nodes(node: Any) -> List[Any] {
 // wherever the surface type is not a scalar); `PartialEq` only when the body
 // compares two values with `==`/`!=` and one operand is typed by a type
 // parameter.
-fn fn_generics(body: List[Any], tparams: List[Str], ctx: Ctx) -> Str {
+fn fn_generics(body: List[Any], tparams: List[Str], ctx: RsCtx) -> Str {
   if (tparams.length() == 0) { return "" }
   var needs_eq = false
   for (node of body_nodes(body)) {
     if (node_kind(node) == "bin" && (node_op(node) == "==" || node_op(node) == "!=")) {
       for (side of [value_field(node, "left"), value_field(node, "right")]) {
-        for (w of type_words(v3_infer_type(side, ctx))) {
+        for (w of rs_type_words(v3_infer_type(side, ctx))) {
           if (tparams.indexOf(w) >= 0) { needs_eq = true }
         }
       }
@@ -768,7 +727,7 @@ fn with_tparams(tn: Map[Str, Str], tparams: List[Str]) -> Map[Str, Str] {
   return out
 }
 
-fn emit_v3_functions(functions: List[Any], fr: Map[Str, Str], tables: TypeTables) -> List[Str] {
+fn emit_v3_functions(functions: List[Any], fr: Map[Str, Str], tables: RsTypeTables) -> List[Str] {
   var out = []
   let borrow = compute_str_param_borrows(functions)
   let list_borrow = compute_list_param_borrows(functions)
@@ -818,7 +777,7 @@ fn emit_v3_functions(functions: List[Any], fr: Map[Str, Str], tables: TypeTables
     let generics = fn_generics(body, tparams, ctx)
     out = out.push(`${vis}fn ${name}${generics}(${ps.join(", ")}) -> ${returns} {`)
     if (body.length() == 0) {
-      out = out.push(line(1, "todo!()"))
+      out = out.push(rs_line(1, "todo!()"))
     } else {
       let r = emit_stmts(body, ctx, 1)
       out = out.concat(r.lines)
@@ -1053,7 +1012,7 @@ fn emit_v3_types(types: Any, tnames: Map[Str, Str]) -> List[Str] {
       out = out.push(`pub struct ${nm} {`)
       let fields = value_field(spec, "fields")
       for (field of value_keys(fields)) {
-        let fname = mangle(field)
+        let fname = rs_mangle(field)
         if (fname != field) {
           // `mangle` renamed a field that collides with a Rust keyword, but the
           // WIRE key is the source field name on every tier, so serde is told
@@ -1093,7 +1052,7 @@ fn emit_v3_types(types: Any, tnames: Map[Str, Str]) -> List[Str] {
         out = out.push(`pub enum ${nm}${generics} {`)
         let scope = with_tparams(tnames, raw_params)
         for (case of value_list(value_field(spec, "cases"))) {
-          let cname = mangle(value_str(value_field(case, "name")))
+          let cname = rs_mangle(value_str(value_field(case, "name")))
           let payload = value_field(case, "payload")
           if (value_is_null(payload)) { out = out.push(`    ${cname},`) }
           else {
@@ -1180,7 +1139,7 @@ fn emit_v3_externs(externs: List[Any], tnames: Map[Str, Str]) -> List[Str] {
     let name = fn_ident(value_str(value_field(ext, "name")))
     var ps = []
     for (p of value_list(value_field(ext, "params"))) {
-      ps = ps.push(`${mangle(value_str(value_field(p, "name")))}: ${rust_type_pos(value_field(p, "type"), tnames)}`)
+      ps = ps.push(`${rs_mangle(value_str(value_field(p, "name")))}: ${rust_type_pos(value_field(p, "type"), tnames)}`)
     }
     var returns = "()"
     if (!value_is_null(value_field(ext, "returns"))) {
@@ -1201,9 +1160,9 @@ fn emit_v3_externs(externs: List[Any], tnames: Map[Str, Str]) -> List[Str] {
       } else {
         out = out.push(`fn ${name}(${ps.join(", ")}) -> ${returns} {`)
         if (body == "") {
-          out = out.push(line(1, "// (empty @rs body)"))
+          out = out.push(rs_line(1, "// (empty @rs body)"))
         } else {
-          for (bl of body.split(newline())) { out = out.push(ind(1).concat(bl)) }
+          for (bl of body.split(newline())) { out = out.push(rs_ind(1).concat(bl)) }
         }
         out = out.push("}")
         out = out.push("")
@@ -1258,7 +1217,7 @@ fn emit_service_traits(services: Any, tnames: Map[Str, Str]) -> List[Str] {
       if (value_bool(value_field(method, "idempotent"))) {
         out = out.push("    /// idempotent: safe to re-deliver — the runtime may auto-retry a transient failure (item 44)")
       }
-      out = out.push(`    fn ${mangle(mname(mn))}(&self, ${ps.join(", ")}) -> ${ret};`)
+      out = out.push(`    fn ${rs_mangle(mname(mn))}(&self, ${ps.join(", ")}) -> ${ret};`)
     }
     out = out.push("}")
     out = out.push("")
@@ -3106,7 +3065,7 @@ fn bridge_serde_ok(rtype: Str) -> Bool {
     let at = from + i
     let prev = at == 0 ? "" : rtype.charAt(at - 1)
     let next = at + 5 >= rtype.length() ? "" : rtype.charAt(at + 5)
-    if (!is_word_char(prev) && !is_word_char(next)) { return false }
+    if (!rs_is_word_char(prev) && !rs_is_word_char(next)) { return false }
     from = at + 5
     i = rtype.slice(from, rtype.length()).indexOf("Value")
   }
@@ -3229,7 +3188,7 @@ fn emit_bridge(ir: Any) -> List[Str] {
   let services = value_field(ir, "services")
   if (value_keys(services).length() == 0) { return [] }
   let components = value_list(value_field(ir, "components"))
-  let tables = build_type_tables(value_field(ir, "types"))
+  let tables = rs_build_type_tables(value_field(ir, "types"))
   let tnames = tables.tn
   // provided: key -> service, over every comp's provisions. A key two
   // components provide (one per realm) is one entry, at its first position,
@@ -3272,7 +3231,7 @@ fn emit_bridge(ir: Any) -> List[Str] {
       let r = value_field(method, "returns")
       if (!value_is_null(r)) { ret = rust_type_t(r, tnames) }
       let deser = bridge_ret_deser("_v", ret)
-      out = out.push(`    fn ${mangle(mname(mn))}(&self, ${plist.join(", ")}) -> ${ret} {`)
+      out = out.push(`    fn ${rs_mangle(mname(mn))}(&self, ${plist.join(", ")}) -> ${ret} {`)
       if (deser == "<<NONE>>") {
         out = out.push(`        panic!("bridge proxy: unsupported return type for ${sname}.${mn}");`)
       } else {
@@ -3303,7 +3262,7 @@ fn emit_bridge(ir: Any) -> List[Str] {
       if (any_none) {
         out = out.push(`        "${mn}" => Err("${sname}.${mn} cannot be called across a seam: a parameter type has no wire form".to_string()),`)
       } else {
-        out = out.push(`        "${mn}" => Ok(${bridge_ret_ser(`svc.${mangle(mname(mn))}(${extracts.join(", ")})`, ret)}),`)
+        out = out.push(`        "${mn}" => Ok(${bridge_ret_ser(`svc.${rs_mangle(mname(mn))}(${extracts.join(", ")})`, ret)}),`)
       }
     }
     out = out.push(`        _ => Err(format!("method '{method}' is not exported for service ${sname}")),`)
@@ -3368,7 +3327,7 @@ fn emit_bridge(ir: Any) -> List[Str] {
   out = out.push("    match name {")
   for (comp of components) {
     let snk = snake(value_str(value_field(comp, "name")))
-    out = out.push(`        "${snk}" => Some(${mangle(snk)}()),`)
+    out = out.push(`        "${snk}" => Some(${rs_mangle(snk)}()),`)
   }
   out = out.push("        _ => None,")
   out = out.push("    }")
@@ -3412,9 +3371,9 @@ fn emit_bridge(ir: Any) -> List[Str] {
       // Typed `<Comp>Config` construction from the placement spec, each field
       // read out of the JSON with the right scalar accessor and defaulted.
       out = out.push(`            let _c = config.get("${pascal}").cloned().unwrap_or(serde_json::Value::Null);`)
-      out = out.push(`            Some(ctx.plugin(${mangle(snk)}(), ${pascal}Config {`)
+      out = out.push(`            Some(ctx.plugin(${rs_mangle(snk)}(), ${pascal}Config {`)
       for (field of fields) {
-        let fname = mangle(value_str(value_field(field, "name")))
+        let fname = rs_mangle(value_str(value_field(field, "name")))
         let ftype = rust_type(value_field(field, "type"))
         let dflt = config_default_lit(value_field(field, "default"), ftype)
         if (ftype == "String") {
@@ -3437,7 +3396,7 @@ fn emit_bridge(ir: Any) -> List[Str] {
       }
       out = out.push("            }))")
     } else {
-      out = out.push(`            Some(ctx.plugin(${mangle(snk)}(), ()))`)
+      out = out.push(`            Some(ctx.plugin(${rs_mangle(snk)}(), ()))`)
     }
     out = out.push("        },")
   }
@@ -3557,7 +3516,7 @@ fn deferred_test_markers(ir: Any) -> List[Str] {
 
 pub fn emit_rust_src(ir: Any) -> Str {
   let types = value_field(ir, "types")
-  let tables = build_type_tables(types)
+  let tables = rs_build_type_tables(types)
   let functions = value_list(value_field(ir, "functions"))
   let externs = value_list(value_field(ir, "externs"))
   var fr: Map[Str, Str] = Map.empty()
@@ -3777,7 +3736,7 @@ fn deferred_calls_in(node: Any, deferred: List[Str], cname: Str, acc: List[Str])
 // per-test bindings, so a test cannot move a value a function would not. A
 // lifecycle test is a script over a live composition, not pure statements; it
 // keeps its named marker (`deferred_test_markers`).
-fn emit_v3_tests(tests: List[Any], functions: List[Any], externs: List[Any], fr: Map[Str, Str], tables: TypeTables) -> List[Str] {
+fn emit_v3_tests(tests: List[Any], functions: List[Any], externs: List[Any], fr: Map[Str, Str], tables: RsTypeTables) -> List[Str] {
   var out = []
   // A test slug shares the module namespace with every top-level fn and extern
   // (both emit a bare `fn <name>`), so those names are taken first (#552 B7).
@@ -3859,31 +3818,31 @@ test "bin-op table maps the longest revl ops" {
 }
 
 test "rust indentation is four spaces per level" {
-  assert ind(0) == ""
-  assert ind(2) == "        "
-  assert line(1, "x") == "    x"
+  assert rs_ind(0) == ""
+  assert rs_ind(2) == "        "
+  assert rs_line(1, "x") == "    x"
 }
 
 test "the Rust rename is injective" {
-  assert mangle("match") == "match_"
-  assert mangle("impl") == "impl_"
-  assert mangle("value") == "value"
+  assert rs_mangle("match") == "match_"
+  assert rs_mangle("impl") == "impl_"
+  assert rs_mangle("value") == "value"
   // `match` and the equally legal revl identifier `match_` must not both land
   // on `match_`: the ladder shifts up a rung instead of collapsing.
-  assert mangle("match_") == "match__"
-  assert mangle("match__") == "match___"
+  assert rs_mangle("match_") == "match__"
+  assert rs_mangle("match__") == "match___"
   // the same for the one method rename this tier carries
   assert mname("drop") == "drop_"
   assert mname("drop_") == "drop__"
   assert mname("run") == "run"
   // a name with no reserved root is verbatim, trailing underscores and all
-  assert mangle("value_") == "value_"
+  assert rs_mangle("value_") == "value_"
 }
 
 test "sorted_key sorts field names by code point" {
-  assert sorted_key(["b", "a", "c"]) == "a,b,c"
-  assert sorted_key(["name", "age"]) == "age,name"
-  assert sorted_key(["x"]) == "x"
+  assert rs_sorted_key(["b", "a", "c"]) == "a,b,c"
+  assert rs_sorted_key(["name", "age"]) == "age,name"
+  assert rs_sorted_key(["x"]) == "x"
   assert str_lt("age", "name")
   assert !str_lt("name", "name")
 }

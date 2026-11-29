@@ -21,6 +21,7 @@ use "../stdlib/value.rvl" {
   value_children,
   value_keys
 }
+use "./emit_shared.rvl" { is_addsubmul, node_kind, node_op, node_operands }
 
 
 // ------------------------------------------- NAVIGATION GAP CLOSED (item 188)
@@ -353,20 +354,13 @@ pub extern pure fn mangle_with(name: Str, builtins: Bool, types: Bool, temps: Bo
     }
     name
   }
-pub fn mangle(name: Str) -> Str { return mangle_with(name, true, false, true) }
+pub fn py_mangle(name: Str) -> Str { return mangle_with(name, true, false, true) }
 
-// ---------------------------------------------------------------- small utils
-pub fn node_kind(n: Any) -> Str { return value_str(value_field(n, "kind")) }
-pub fn node_op(n: Any) -> Str { return value_str(value_field(n, "op")) }
-pub fn node_operands(n: Any) -> Str { return value_str(value_field(n, "operands")) }
 // The static type the frontend recorded for a `${...}` operand, if any. It is
 // written only for `Float` and `Bool` — the two whose host default rendering
 // is not revl's — so an absent key reads back as "".
 pub fn node_interp_type(n: Any) -> Str { return value_str(value_field(n, "interp_type")) }
 
-pub fn is_addsubmul(op: Str) -> Bool {
-  return op == "+" || op == "-" || op == "*"
-}
 
 // The reference's `_bounded` (item 436 F5): impose the Int/Int32 bound INLINE.
 // `_revl_i64(a + b)` entered a python frame for every bounded `+`/`-`/`*`, and
@@ -515,7 +509,7 @@ pub fn opt_reader(node: Any, target: Any, rendered: Str) -> Str {
 }
 
 // `_render_builtin`: the stdlib surface rendered as portable Python.
-pub fn render_builtin(method: Str, target: Str, args: List[Str], recv: Str) -> Str {
+pub fn py_render_builtin(method: Str, target: Str, args: List[Str], recv: Str) -> Str {
   if (method == "length") { return `len(${target})` }
   if (method == "push") { return `(${target} + [${args[0]}])` }
   if (method == "slice") { return `${target}[${args[0]}:${args[1]}]` }
@@ -663,7 +657,7 @@ pub fn bind_payload(bind: Str, body: Str, payload: Str, node: Any, aw: Bool) -> 
   if (!arm_body_mentions(node, bind)) { return body }
   // The body reads the bind through `mangle`, so the binder is spelled the
   // same way (issue #2913).
-  let py = mangle(bind)
+  let py = py_mangle(bind)
   // An awaited arm cannot use the one-shot lambda (a sync frame): a
   // one-element comprehension is a scope that still admits `await`.
   if (aw) {
@@ -759,7 +753,7 @@ pub fn interp_fstring(parts: List[Any]) -> Str {
   return "(".concat(inner).concat(")")
 }
 
-pub fn render_record(fields: List[Any]) -> Str {
+fn render_record(fields: List[Any]) -> Str {
   var parts = []
   for (p of fields) {
     parts = parts.push(`${py_repr(value_at(p, 0))}: ${expr(value_at(p, 1))}`)
@@ -768,7 +762,7 @@ pub fn render_record(fields: List[Any]) -> Str {
   return "{".concat(inner).concat("}")
 }
 
-pub fn render_list(items: List[Any]) -> Str {
+fn render_list(items: List[Any]) -> Str {
   var parts = []
   for (e of items) { parts = parts.push(expr(e)) }
   let inner = parts.join(", ")
@@ -785,11 +779,11 @@ pub fn render_record_update(base: Str, updates: List[Any]) -> Str {
   return "{".concat(inner).concat("}")
 }
 
-pub fn render_arrow(node: Any) -> Str {
+fn render_arrow(node: Any) -> Str {
   var ps = []
-  for (p of value_list(value_field(node, "params"))) { ps = ps.push(mangle(value_str(p))) }
+  for (p of value_list(value_field(node, "params"))) { ps = ps.push(py_mangle(value_str(p))) }
   for (c of value_list(value_field(node, "captures"))) {
-    let cm = mangle(value_str(c))
+    let cm = py_mangle(value_str(c))
     ps = ps.push(`${cm}=${cm}`)
   }
   let lp = ps.join(", ")
@@ -946,7 +940,7 @@ pub fn annotated_un(node: Any, ob: Str) -> Str {
   return ""
 }
 
-pub fn render_bin(node: Any) -> Str {
+fn render_bin(node: Any) -> Str {
   let op = node_op(node)
   if (op == "??") {
     let left = value_field(node, "left")
@@ -989,7 +983,7 @@ pub fn render_bin(node: Any) -> Str {
   return `(${lb} ${pop} ${rb})`
 }
 
-pub fn render_un(node: Any) -> Str {
+fn render_un(node: Any) -> Str {
   let op = node_op(node)
   if (op == "!") { return `(not ${expr(value_field(node, "operand"))})` }
   if (op == "~") {
@@ -1014,7 +1008,7 @@ pub fn expr_inner(node: Any) -> Str {
     let nm = value_str(value_field(node, "name"))
     if (nm == "None") { return "None" }
     if (nm == "Some") { return "(lambda _v: _v)" }
-    return mangle(nm)
+    return py_mangle(nm)
   }
   if (kind == "bin") { return render_bin(node) }
   if (kind == "un") { return render_un(node) }
@@ -1065,7 +1059,7 @@ pub fn expr_inner(node: Any) -> Str {
   if (kind == "builtin") {
     var args = []
     for (a of value_list(value_field(node, "args"))) { args = args.push(expr(a)) }
-    return render_builtin(value_str(value_field(node, "method")), expr(value_field(node, "target")), args, value_str(value_field(node, "recv")))
+    return py_render_builtin(value_str(value_field(node, "method")), expr(value_field(node, "target")), args, value_str(value_field(node, "recv")))
   }
   // item 391 (self-host port): TAGGED ADT construction. A user variant case is
   // emitted as a class (see `emit_types`), so building one is a plain
@@ -1100,7 +1094,7 @@ pub fn expr_inner(node: Any) -> Str {
     let t = expr(tgt)
     var args = []
     for (a of value_list(value_field(node, "args"))) { args = args.push(expr(a)) }
-    let body = render_builtin(value_str(value_field(node, "method")), opt_reader(node, tgt, t), args, "?")
+    let body = py_render_builtin(value_str(value_field(node, "method")), opt_reader(node, tgt, t), args, "?")
     return `(None if ${opt_binder(node, tgt, t)} is None else ${body})`
   }
   return `<<UNSUPPORTED-EXPR:${kind}>>`

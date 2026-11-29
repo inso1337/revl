@@ -37,7 +37,7 @@ from revl.lexer import _HOST_TRIVIA, _match_brace  # noqa: E402
 
 SELFHOST = ROOT / "selfhost"
 FILES = ["compile", "emit_go", "emit_go_core", "emit_java", "emit_py", "emit_py_core",
-         "emit_rust", "emit_rust_core", "emit_ts", "emit_wasm", "lower"]
+         "emit_rust", "emit_rust_core", "emit_shared", "emit_ts", "emit_wasm", "lower"]
 
 _DECL = re.compile(
     r"^(?:pub )?extern (?:pure )?fn (\w+)\(([^)]*)\)\s*->\s*([^\n=]+?)\s*(?==|\n|$)", re.M)
@@ -133,6 +133,9 @@ PARAMS = MANGLE + ["case", "_revl_ctx", "__revlx", "_REVL", "revl_x", "_x", "x",
 
 def _samples(name: str, params: list, tier: str) -> list[list]:
     strs = STRS + (TS_ONLY_STRS if tier == "ts" else [])
+    # a sibling's helper renamed apart from its twins carries its tier as a
+    # prefix (`go_camel`, `rs_mangle`): the probe set is the bare name's
+    name = {"go_camel": "camel", "rs_mangle": "mangle"}.get(name, name)
     if name in ("tab", "newline", "stdlib_mark", "flag_char"):
         return [[]]
     if name == "num_str":

@@ -274,6 +274,9 @@ SELFHOST_ORACLE_TESTS = {
     "emit_rust": ("tests/test_selfhost_emit_rust.py",),
     # The Rust emitter is split across files (issue #3621); one oracle covers all.
     "emit_rust_core": ("tests/test_selfhost_emit_rust.py",),
+    # The helpers the go, py and rust siblings share; every one of their oracles.
+    "emit_shared": ("tests/test_selfhost_emit_go.py", "tests/test_selfhost_emit_py.py",
+                    "tests/test_selfhost_emit_rust.py"),
     "emit_ts": ("tests/test_selfhost_emit_ts.py",),
     "emit_wasm": ("tests/test_selfhost_emit_wasm.py",),
     "lexer": ("tests/test_selfhost_lexer.py",),
@@ -301,9 +304,15 @@ SELFHOST_ORACLE_TESTS = {
 # self-host edit selects its oracle and the gate covering it does not run, which
 # is a gate that cannot fire for the change most likely to trip it. It costs
 # under two seconds.
+#
+# The `pub`-name rule of the self-host program (issue #3777) is here for the
+# same reason: a helper two modules both export is a whole-program refusal that
+# no per-file oracle compiles. The rule test is static and runs in well under a
+# second; the whole-program compile it guards is marked slow.
 SELFHOST_ALWAYS = (
     "tests/test_selfhost_line_coverage.py",
     "tests/test_no_embedded_frontend_document_1120.py",
+    "tests/test_selfhost_pub_names_3777.py",
 )
 
 # The text-mode `open()` encoding guard (issue #2648) walks every `.py` in the
