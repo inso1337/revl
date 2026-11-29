@@ -1769,7 +1769,9 @@ class Session:
         # that call returns (a turn is never wired mid-call, exactly as the
         # self-evolution loop never swaps synchronously). Empty in every session
         # that does not admit, so nothing changes for one that does not.
-        self._pending_admits: list[dict] = []
+        # Each entry is `(turn_doc, bundle)`, in admission order; a later turn
+        # is decided against the composition widened by the ones before it.
+        self._pending_admits: list[tuple[dict, dict]] = []
         # design 460 §4 (two-phase admission, Slice 2 — same-process half): the
         # applied set keyed by a turn's CONTENT decision key, so re-wiring the
         # identical turn plugs once and returns the recorded keys. This closes the
@@ -6417,6 +6419,9 @@ class Session:
         # here — a halt is process-global and only an operator (or a fresh
         # process) lifts it, which is why `unload` under a halt still strands.
         self._halted = False
+        # a turn queued by a call that never drained belongs to the composition
+        # being torn down; it must not shape the next admission surface.
+        self._pending_admits = []
 
     # -- the per-turn admit+run crossing (roadmap item 330) ----------------
 
@@ -6469,8 +6474,14 @@ class Session:
                 "composition first, so the turn's crossings have a frame to "
                 "register into")
         profile = AdmissionProfile.untrusted_author(granted or ())
+        # the composition this turn is decided against: the running one widened
+        # by every turn already queued in this call, so two turns admitted in one
+        # call are checked against each other exactly as two admitted in separate
+        # calls are. Nothing is queued outside a call that drives the loop, and
+        # the surface is then the running composition itself.
+        surface = self._admission_surface()
         try:
-            turn_doc = compile_source(source, filename, manifest=self.ir,
+            turn_doc = compile_source(source, filename, manifest=surface,
                                       modules=modules, profile=profile)
         except RevlError as error:
             # the refusal is the repair signal — returned as a verdict, the
@@ -6478,7 +6489,7 @@ class Session:
             return AdmitVerdict(False, message=str(error),
                                 code=getattr(error, "code", None))
 
-        running = {c["name"] for c in (self.ir or {}).get("components") or []}
+        running = {c["name"] for c in surface.get("components") or []}
         clash = sorted(c["name"] for c in turn_doc["components"]
                        if c["name"] in running)
         if clash:
@@ -6853,13 +6864,29 @@ class Session:
             sort_keys=True, separators=(",", ":"))
         return "sha256:" + hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
-    def _merged_turn_ir(self, turn_doc: dict) -> dict:
+    def _admission_surface(self) -> dict:
+        """The composition an admit is decided against: the running ir, widened in
+        order by each turn queued in this call and not yet wired (`admit` queues a
+        turn admitted from inside a live call and `_drain_pending_admits` wires
+        it when the call returns). With nothing queued this is `self.ir` itself.
+        Each queued turn was compiled over the surface before it, so the last
+        one's manifest already lists the base and every queued turn, and it is
+        the manifest the drain leaves on the session."""
+        surface = self.ir or {}
+        for queued, _bundle in self._pending_admits:
+            surface = self._merged_turn_ir(queued, base=surface)
+        return surface
+
+    def _merged_turn_ir(self, turn_doc: dict, *,
+                        base: dict | None = None) -> dict:
         """The composition that WILL be live once `turn_doc` is wired: the running
-        ir widened by the turn's components, services and externs, over the turn's
-        manifest (which already describes base + turn). A fresh dict over fresh
-        containers, so building it cannot mutate the running composition — a gate
-        that refuses leaves nothing behind."""
-        base = self.ir or {}
+        ir (or `base`, the running ir already widened by the turns queued ahead of
+        this one) widened by the turn's components, services and externs, over the
+        turn's manifest (which already describes base + turn). A fresh dict over
+        fresh containers, so building it cannot mutate the running composition — a
+        gate that refuses leaves nothing behind."""
+        if base is None:
+            base = self.ir or {}
         merged = dict(base)
         merged["components"] = list(base.get("components") or []) \
             + list(turn_doc.get("components") or [])

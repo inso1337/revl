@@ -288,6 +288,12 @@ also folds in the full agent story and the standing correctness debt.
   with a `SessionError` (code `ARGS`). `call(..., check=False)` skips the check
   for arguments the session returned, and `Session.check_args(key, method, args)`
   checks without calling (#3345).
+- Turns admitted through the in-language `admit` crossing during one call are
+  decided against each other, as turns admitted in separate calls are: a second
+  provider of a key, a redeclared service or a repeated component name is
+  refused, and the session manifest after the call lists every wired turn.
+  The same turn source admitted twice in one call is refused as a repeated
+  component name, as it already was across two calls (#3346).
 
 ### Placement and interop
 
