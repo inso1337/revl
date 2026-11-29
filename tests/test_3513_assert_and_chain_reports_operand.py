@@ -25,6 +25,8 @@ Checked here (py tier via run_py):
 from __future__ import annotations
 
 import sys
+
+import pytest
 from pathlib import Path
 
 
@@ -32,7 +34,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from revl.compiler import compile_source  # noqa: E402
-from revl.test import run_py  # noqa: E402
+from revl.test import run_py, run_ts  # noqa: E402
 
 
 def _run(src: str, capsys):
@@ -53,7 +55,9 @@ def test_issue_repro_reports_the_false_operand_with_values(capsys):
         "  assert a == 1 && b == 2\n"
         "}\n", capsys)
     assert verdict == "fail"
-    assert "b == 2" in out, out
+    # the failure line quotes the false operand alone, not the whole chain
+    assert "f.rvl:5: assert b == 2\n" in out, out
+    assert "a == 1 &&" not in out, out
     assert "left  = 1" in out and "right = 2" in out, out
 
 
@@ -87,7 +91,7 @@ def test_single_comparison_unchanged(capsys):
     steps = [s for t in ir["tests"] for s in t["body"] if s["step"] == "assert"]
     assert len(steps) == 1
     assert steps[0]["step"] == "assert" and "expr" in steps[0]
-    assert steps[0]["line"] == 1 and steps[0]["src"] == "assert 1 == 2"
+    assert steps[0]["line"] == 1 and steps[0]["source"] == "1 == 2"
 
 
 def test_and_chain_splits_into_one_step_per_operand(capsys):
@@ -105,3 +109,59 @@ def test_bare_bool_operand_in_chain_stays_plain(capsys):
     assert verdict == "fail"
     steps = [s for t in ir["tests"] for s in t["body"] if s["step"] == "assert"]
     assert len(steps) == 2
+
+
+def _chain_program(x: int, y: int) -> str:
+    return (
+        "fn ex() -> Int { return %d }\n"
+        "fn ey() -> Int { return %d }\n"
+        "test \"pick\" {\n"
+        "  let x = ex()\n"
+        "  let y = ey()\n"
+        "  assert x == 1 && y == 1\n"
+        "}\n" % (x, y))
+
+
+def test_each_operand_names_itself_on_py(capsys):
+    """Which operand was false is in the failure line: two programs failing
+    on different operands of the same chain print different lines."""
+    _, verdict, first = _run(_chain_program(2, 1), capsys)
+    assert verdict == "fail"
+    _, verdict, second = _run(_chain_program(1, 2), capsys)
+    assert verdict == "fail"
+    assert "f.rvl:6: assert x == 1\n" in first, first
+    assert "y == 1" not in first, first
+    assert "f.rvl:6: assert y == 1\n" in second, second
+    assert "x == 1" not in second, second
+
+
+def test_each_operand_names_itself_on_ts(capsys):
+    """The same two programs on the ts tier (vitest's report on stdout)."""
+    outs = []
+    for x, y in ((2, 1), (1, 2)):
+        verdict, detail = run_ts(compile_source(_chain_program(x, y), "f.rvl"))
+        out = capsys.readouterr().out
+        if verdict == "skip":
+            pytest.skip(detail)
+        assert verdict == "fail", detail
+        # vitest also prints a code frame holding every `expect`; the
+        # failure itself is its `AssertionError:` line
+        failed = [ln.strip() for ln in (out + detail).splitlines()
+                  if ln.strip().startswith("AssertionError:")]
+        assert failed, out + detail
+        outs.append("\n".join(failed))
+    first, second = outs
+    assert "f.rvl:6: assert x == 1" in first and "y == 1" not in first, first
+    assert "f.rvl:6: assert y == 1" in second and "x == 1" not in second, second
+
+
+def test_parenthesised_chain_operands_keep_their_own_text(capsys):
+    """A parenthesised `&&` inside the chain flattens like the rest, and each
+    of its operands still quotes its own text and line."""
+    ir, verdict, out = _run(
+        "test \"p\" { assert (1 == 1 && 2 == 2) &&\n  3 == 4 }\n", capsys)
+    assert verdict == "fail"
+    steps = [s for t in ir["tests"] for s in t["body"] if s["step"] == "assert"]
+    assert [(s["line"], s["source"]) for s in steps] == [
+        (1, "1 == 1"), (1, "2 == 2"), (2, "3 == 4")]
+    assert "f.rvl:2: assert 3 == 4\n" in out, out

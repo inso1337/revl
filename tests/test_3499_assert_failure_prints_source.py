@@ -7,11 +7,11 @@ no file:line — with two field accesses it was unreadable, and in a file with
 many same-shaped asserts the failing one had to be matched back to source by
 eye. The values (left/right) were already printed.
 
-The parser now captures the raw source text of each `assert` statement
-(`AssertStmt.src`, sliced from the `assert` keyword to the end of the
-expression, whitespace-collapsed, one unbalanced trailing `}` trimmed for the
-one-liner `test "x" { assert ... }` form), the lowering carries it with the
-line and file on the assert IR step, and the py emitter shows
+The parser captures the source text of each asserted expression
+(`AssertStmt.source`, the token span after the `assert` keyword, so the
+one-liner `test "x" { assert ... }` form never takes the closing brace; a gap
+between tokens that holds a line break reads as one space), the lowering
+carries it with the line and file on the assert IR step (`source`), and the py emitter shows
 `FAIL inline: g.rvl:4: assert r.status == 303` followed by `left`/`right`.
 The lowered host expression is no longer shown.
 
@@ -20,9 +20,9 @@ Checked here (py tier via run_py, stdout captured):
   * a one-liner test block: `assert 1 == 2` with no trailing brace;
   * a record literal in the expression keeps its balanced braces;
   * a multi-line assert collapses to one line;
-  * a `&&` chain (split per #3513) shows the whole chain's source and the
-    failed operand's values;
-  * the parser captures `src` on every assert statement.
+  * a `&&` chain (split per #3513) shows the failed operand's own source
+    and values;
+  * the parser captures `source` on every assert statement.
 """
 
 from __future__ import annotations
@@ -71,8 +71,8 @@ def test_one_liner_test_block_trims_the_closing_brace(capsys):
 
 def test_record_literal_in_expression_keeps_its_braces():
     program = parse_text('test "rec" { assert { a: 1 } == { a: 1 } }\n', "g.rvl")
-    srcs = [s.src for s in program.tests[0].body if getattr(s, "src", None)]
-    assert srcs == ["assert { a: 1 } == { a: 1 }"]
+    srcs = [s.source for s in program.tests[0].body if getattr(s, "source", None)]
+    assert srcs == ["{ a: 1 } == { a: 1 }"]
 
 
 def test_multiline_assert_collapses_to_one_line(capsys):
@@ -91,14 +91,16 @@ def test_and_chain_shows_chain_source_and_failed_operand_values(capsys):
     _, verdict, out = _run(
         'test "and" { assert 1 == 1 && 2 == 3 }\n', capsys)
     assert verdict == "fail"
-    assert "g.rvl:1: assert 1 == 1 && 2 == 3" in out, out
+    # the split step quotes the false operand itself (#3513), not the chain
+    assert "g.rvl:1: assert 2 == 3\n" in out, out
+    assert "1 == 1 &&" not in out, out
     assert "left  = 2" in out and "right = 3" in out, out
 
 
 def test_parser_captures_src_on_every_assert():
     program = parse_text(ISSUE_REPRO, "g.rvl")
-    srcs = [s.src for s in program.tests[0].body if getattr(s, "src", None)]
-    assert srcs == ["assert r.status == 303"]
+    srcs = [s.source for s in program.tests[0].body if getattr(s, "source", None)]
+    assert srcs == ["r.status == 303"]
 
 
 def test_assert_step_carries_line_src_file(capsys):
@@ -106,5 +108,5 @@ def test_assert_step_carries_line_src_file(capsys):
     steps = [s for t in ir["tests"] for s in t["body"] if s["step"] == "assert"]
     assert len(steps) == 1
     assert steps[0]["line"] == 4
-    assert steps[0]["src"] == "assert r.status == 303"
+    assert steps[0]["source"] == "r.status == 303"
     assert steps[0]["file"] == "g.rvl"

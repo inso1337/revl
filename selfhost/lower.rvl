@@ -464,13 +464,16 @@ fn tkc(ts: List[Token], i: Int) -> Token {
 // The exact source text between token indexes [start, end): the first token's
 // spelling, then each following token's preceding gap and spelling. `lex_src`
 // records both, so a lowering path holding only the token stream can still
-// quote the author's assertion (issue #3499).
+// quote the author's assertion (issue #3499). A gap holding a line break is
+// one space, so a span that crosses lines reads on one line, as the
+// reference's `_span_text` does.
 fn span_text(ts: List[Token], start: Int, end: Int) -> Str {
   if (end <= start) { return "" }
   var out = ts[start].raw
   var k = start + 1
   while (k < end) {
-    out = out.concat(ts[k].before).concat(ts[k].raw)
+    let gap = ts[k].before
+    out = out.concat(gap.indexOf("\n") != 0 - 1 ? " " : gap).concat(ts[k].raw)
     k += 1
   }
   return out
@@ -35145,6 +35148,70 @@ fn cat_exprs(xs: List[Expr], ys: List[Expr]) -> List[Expr] {
   return out
 }
 
+// The bracket depth change of token `kd`: +1 opens, -1 closes, 0 otherwise.
+fn and_depth_step(kd: Str) -> Int {
+  if (kd == "(" || kd == "[" || kd == "{") { return 1 }
+  if (kd == ")" || kd == "]" || kd == "}") { return 0 - 1 }
+  return 0
+}
+
+// How many `( ... )` pairs wrap all of [lo, hi) (the reference's
+// `_strip_parens`): `(a) && (b)` is wrapped by none, its first `(` closing early.
+fn and_wrap_layers(ts: List[Token], lo: Int, hi: Int) -> Int {
+  var a = lo
+  var b = hi
+  while (b - a >= 2 && tkc(ts, a).kind == "(" && tkc(ts, b - 1).kind == ")") {
+    var depth = 0
+    var k = a
+    while (k < b - 1) {
+      depth += and_depth_step(tkc(ts, k).kind)
+      if (depth == 0) { return a - lo }
+      k += 1
+    }
+    a += 1
+    b -= 1
+  }
+  return a - lo
+}
+
+// The last `&&` token outside brackets in [lo, hi), or -1 (the reference's
+// `_and_cut`): `&&` is left-associative, so it joins the root's two sides.
+fn and_cut(ts: List[Token], lo: Int, hi: Int) -> Int {
+  var depth = 0
+  var cut = 0 - 1
+  var k = lo
+  while (k < hi) {
+    let kd = tkc(ts, k).kind
+    depth += and_depth_step(kd)
+    if (kd == "&&" && depth == 0) { cut = k }
+    k += 1
+  }
+  return cut
+}
+
+// issue #3513: each `&&` operand's token span, flattened as [lo0, hi0, lo1,
+// hi1, ...] in `split_and_chain`'s order (the reference's
+// `_and_operand_spans`), or [] when the tokens do not line up with `e`.
+fn and_spans(ts: List[Token], e: Expr, lo: Int, hi: Int) -> List[Int] {
+  let parts = match e {
+    Bin(b) => b.op == "&&" ? [b.l, b.r] : [],
+    _ => [],
+  }
+  if (parts.length() == 0) { return hi > lo ? [lo, hi] : [] }
+  let w = and_wrap_layers(ts, lo, hi)
+  let a = lo + w
+  let z = hi - w
+  let cut = and_cut(ts, a, z)
+  if (cut <= a || cut >= z - 1) { return [] }
+  let left = and_spans(ts, parts[0], a, cut)
+  let right = and_spans(ts, parts[1], cut + 1, z)
+  if (left.length() == 0 || right.length() == 0) { return [] }
+  var out = left
+  var k = 0
+  while (k < right.length()) { out = out.push(right[k])  k += 1 }
+  return out
+}
+
 // issue #3513: a top-level `&&` chain flattens into its operands, left to
 // right, exactly as the reference's `_split_and_chain` does; anything else is
 // a single-element list.
@@ -35271,10 +35338,26 @@ fn lir_one_stmt(ts: List[Token], i: Int, hi: Int, env: List[Bind],
   if (t.kind == "kw" && t.text == "assert") {
     let r = expr_at(ts, i + 1)
     if (is_bad(r.e) || r.i <= i + 1) { return mk_one("", env, muts, hi) }
-    let js = "{\"step\":\"assert\",\"expr\":".concat(lir_expr(r.e, env, al))
-      .concat(",\"file\":").concat(jstr(t.file))
-      .concat(",\"line\":").concat(t.line.to_str())
-      .concat(",\"source\":").concat(jstr(span_text(ts, i + 1, r.i))).concat("}")
+    // issue #3513: one assert step per top-level `&&` operand, so a failure
+    // reports the first false operand with its values (the reference's
+    // `_split_and_chain`). Each operand step carries the file and that
+    // operand's own line and source text (the reference's
+    // `_and_operand_spans`), so the failure names the operand that was false.
+    let ops = split_and_chain(r.e)
+    let spans = and_spans(ts, r.e, i + 1, r.i)
+    let split = ops.length() > 1 && spans.length() == 2 * ops.length()
+    var js = ""
+    var k = 0
+    while (k < ops.length()) {
+      let op_lo = split ? spans[2 * k] : i + 1
+      let op_hi = split ? spans[2 * k + 1] : r.i
+      let one = "{\"step\":\"assert\",\"expr\":".concat(lir_expr(ops[k], env, al))
+        .concat(",\"file\":").concat(jstr(t.file))
+        .concat(",\"line\":").concat((split ? tkc(ts, op_lo).line : t.line).to_str())
+        .concat(",\"source\":").concat(jstr(span_text(ts, op_lo, op_hi))).concat("}")
+      js = js == "" ? one : js.concat(",").concat(one)
+      k += 1
+    }
     return mk_one(js, env, muts, r.i)
   }
   // item 379 / 391: bare loop control. Additive step kinds, no payload but a
@@ -40813,6 +40896,18 @@ test "lower_to_ir renames a predeclared parameter in the signature (issue #1633)
   // and the Go the fully-native chain emitted did not build.
   assert lower_to_ir("fn f(len: Int, error: Int) -> Int { return len + error }")
     == "{\"ir_version\": 3, \"services\": {}, \"components\": [], \"functions\": [{\"name\":\"f\",\"params\":[{\"name\": \"len_\", \"type\": \"Int\"}, {\"name\": \"error\", \"type\": \"Int\"}],\"returns\":\"Int\",\"public\":false,\"body\":[{\"step\":\"return\",\"expr\":{\"kind\":\"bin\",\"op\":\"+\",\"left\":{\"kind\":\"var\",\"name\":\"len_\"},\"right\":{\"kind\":\"var\",\"name\":\"error\"},\"operands\":\"Int\"}}]}]}"
+}
+
+test "lower_to_ir splits an assert `&&` chain, each step quoting its own operand" {
+  // issue #3513: one step per top-level operand, each with that operand's
+  // start line and span text, as the reference's `_and_operand_spans` does
+  let ir = lower_to_ir("""fn one() -> Int { return 1 }
+test "t" { assert (one() == 1 && true) &&
+  one() == 2 }""")
+  assert ir.indexOf("\"line\":2,\"source\":\"one() == 1\"") != 0 - 1
+  assert ir.indexOf("\"line\":2,\"source\":\"true\"") != 0 - 1
+  assert ir.indexOf("\"line\":3,\"source\":\"one() == 2\"") != 0 - 1
+  assert ir.indexOf("&&\\n") == 0 - 1
 }
 
 test "lower_to_ir_refs drops the root key for a user-origin ref (issue #2089)" {
