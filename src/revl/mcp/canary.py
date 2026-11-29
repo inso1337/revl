@@ -223,6 +223,13 @@ def _walk_steps(nodes, timeline, replay, origin: str, slot=None) -> None:
         elif step == "await":
             timeline._add(replay.KIND_BOUNDARY, "await", None,
                           detail={"origin": origin, "slot": slot})
+        elif step == "if":
+            # issue #3339: a bracket registers under an `if` arm, so the arms'
+            # steps are part of what a generation records. They are read in
+            # source order, so a bracket that moves into or out of an arm
+            # still shows as a step that appeared or went away.
+            _walk_steps(node.get("then"), timeline, replay, origin, slot)
+            _walk_steps(node.get("else"), timeline, replay, origin, slot)
         elif step == "provide":
             key = node.get("name")
             timeline._add(replay.KIND_PROVISION, f"provide {key}: {node.get('service')}",

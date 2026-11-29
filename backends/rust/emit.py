@@ -5377,7 +5377,19 @@ def _ui_scoped_method_body(env: "_Env", method: dict, scope: tuple, ret: str,
     out.append("        _revl_ui.close(&self.ctx, _revl_out)")
 
 
-def _method_body_lines(env: _Env, method: dict, out: list[str], indent: int) -> None:
+def _registers_under_control(step: dict) -> bool:
+    """Whether an `if` step holds a registering bracket (`effect`/`let-effect`)
+    in one of its arms (issue #3339). Such an arm renders through the method
+    step renderer, which owns the registration; an arm that registers nothing
+    keeps the shared pure renderer, so its output is unchanged."""
+    return any(inner.get("step") in ("effect", "let-effect")
+               for arm in ("then", "else")
+               for inner in _iter_method_steps(step.get(arm)))
+
+
+def _method_body_lines(env: _Env, method: dict, out: list[str], indent: int,
+                       steps: list | None = None, rename: dict | None = None,
+                       body_locals: set | None = None, prefix: str = "") -> None:
     """Lower effect/emit/return steps in a provide-method body.
 
     Effectful methods get an `Arc<Context>` on the impl struct, so the method
@@ -5385,15 +5397,23 @@ def _method_body_lines(env: _Env, method: dict, out: list[str], indent: int) -> 
     forget (`let _ = self.ctx.effect(...)`), matching the TS backend's
     `ctx.effect(() => ...)` which also cannot propagate a Rust `Result` through
     a non-`Result` method signature.
+
+    The keyword arguments render one arm of an `if` that registers (issue
+    #3339) with its own copy of the scope, so a binding made in the arm does
+    not leak past it; *prefix* keeps a registration's label unique across arms
+    (`3.then.0`).
     """
     pad = "    " * indent
-    rename = _method_scope_rename(env)
+    if steps is None:
+        steps = method.get("body") or []
+        rename = _method_scope_rename(env)
+        body_locals = set()
     # Method-body locals bound so far (`let key = ...`). A `move` undo closure
     # that reads one must capture a *clone* of it, because the acquire it pairs
     # with may have already consumed the original by value (a host-Map
     # `insert(key, ..)` moves its key without a call-site clone) — item 114.
-    body_locals: set[str] = set()
-    for index, step in enumerate(method.get("body") or []):
+    for position, step in enumerate(steps):
+        index = f"{prefix}{position}" if prefix else position
         kind = step.get("step")
         if kind == "return":
             if step.get("expr") is None:
@@ -5572,6 +5592,22 @@ def _method_body_lines(env: _Env, method: dict, out: list[str], indent: int) -> 
                 )
         elif kind == "await":
             raise EmitError("await steps are not allowed inside method bodies (A1)")
+        elif kind == "if" and _registers_under_control(step):
+            # issue #3339: an `if` whose arm registers renders each arm through
+            # this renderer, so a bracket registers where it executes. Rust
+            # blocks are statements, so the arm keeps its own scope and an
+            # untaken arm registers nothing.
+            cond = _expr(step["cond"], env, rename)
+            out.append(f"{pad}if {cond} {{")
+            _method_body_lines(env, method, out, indent + 1,
+                               step.get("then") or [], dict(rename),
+                               set(body_locals), f"{index}.then.")
+            if step.get("else"):
+                out.append(f"{pad}}} else {{")
+                _method_body_lines(env, method, out, indent + 1, step["else"],
+                                   dict(rename), set(body_locals),
+                                   f"{index}.else.")
+            out.append(f"{pad}}}")
         elif kind in ("if", "while", "for", "break", "continue"):
             # issue #548: a top-level `if`/`while`/`for` may sit beside the
             # effect/emit steps of an effectful method (e.g. a guard that

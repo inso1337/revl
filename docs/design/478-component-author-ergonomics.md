@@ -127,9 +127,11 @@ its own PR series. Listed in the review's own priority order.
    half-registers and the activation frame still owns every inverse, registered
    at the method's top level. A guard-then-emit method (a top-level `if` that
    `return`s early, then a top-level `emit`) is the realistic shape this
-   admits. REMAINDER: a conditional/looped teardown-registering step needs the
-   teardown contract amended; its note is
-   `docs/design/3339-registration-under-control-flow.md` (issue #3339).
+   admits. SLICE 1 OF ITS REMAINDER LANDED (issue #3339): a bracket
+   (`effect`, `let x = effect ...`) registers under an `if` arm, exactly when
+   the arm runs. REMAINDER: a looped teardown-registering step, `await`, timer
+   and approval under control flow, and a compensated `emit`; the design is
+   `docs/design/3339-registration-under-control-flow.md`.
 
 9. **`while`/`for` in provide-method bodies (review item 1).** LANDED for the
    PURE case alongside item 8. `while`/`for` STATEMENTS now compute values in a

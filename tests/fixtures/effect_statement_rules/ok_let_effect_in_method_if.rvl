@@ -1,0 +1,17 @@
+// Admitted (issue #3339): a bound compare-and-set bracket inside a provide-method
+// `if` arm, and the same bind name in the sibling arm.
+service W { fn put(k: Str) -> Bool }
+component C provides w: W {
+  let store = effect Map.new() undo store.drop()
+  provide w { fn put(k) {
+      var won = false
+      if (k == "a") {
+        let ok = effect store.insert_if_absent(k, "1") undo store.remove(k)
+        won = ok
+      } else {
+        let ok = effect store.insert_if_absent(k, "2") undo store.remove(k)
+        won = !ok
+      }
+      return won
+  } }
+}

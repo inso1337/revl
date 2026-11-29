@@ -28967,6 +28967,14 @@ fn es_teardown_in_flow_msg() -> String {
     return String::from("a teardown-registering step (`effect`/`let-effect`/`await`) is not allowed inside a provide-method `if`/`while`/`for` body");
 }
 
+fn es_teardown_in_loop_msg() -> String {
+    return String::from("a teardown-registering step (`effect`/`let-effect`/`await`) is not allowed inside a provide-method `while`/`for` body");
+}
+
+fn es_verified_in_flow_msg() -> String {
+    return String::from("a `verified effect` is not allowed inside a provide-method `if`/`while`/`for` body");
+}
+
 fn es_wit_verd(ts: &[Token], i: i64, hi: i64, wit: &[String]) -> Verd {
     let h = es_effect_head(ts, i);
     if (h == (0i64).checked_sub(1i64).expect("revl: Int overflow")) {
@@ -28982,12 +28990,38 @@ fn es_wit_verd(ts: &[Token], i: i64, hi: i64, wit: &[String]) -> Verd {
     return mk_verd(tagged("G4", &es_wit_site_undo_msg(&c.text)), tkc(ts, h).line);
 }
 
-fn es_flow_block_verd(ts: &[Token], lo: i64, hi: i64) -> Verd {
+fn es_in_inner_loop(ts: &[Token], lo: i64, i: i64) -> bool {
+    let mut j = (lo).checked_add(1i64).expect("revl: Int overflow");
+    while (j < i) {
+        if (((atw(ts, j.clone(), "while") || atw(ts, j.clone(), "for")) && es_head_at(ts, j.clone())) && atk(ts, (j).checked_add(1i64).expect("revl: Int overflow"), "(")) {
+            let p = close_paren(ts, (j).checked_add(1i64).expect("revl: Int overflow"));
+            if ((p != (0i64).checked_sub(1i64).expect("revl: Int overflow")) && atk(ts, p, "{")) {
+                let e = close_brace(ts, p);
+                if (((e != (0i64).checked_sub(1i64).expect("revl: Int overflow")) && (p < i)) && (i < e)) {
+                    return true;
+                }
+            }
+        }
+        j = (j).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return false;
+}
+
+fn es_flow_block_verd(ts: &[Token], lo: i64, hi: i64, lp: bool, wit: &[String]) -> Verd {
     let mut i = (lo).checked_add(1i64).expect("revl: Int overflow");
     while (i < (hi).checked_sub(1i64).expect("revl: Int overflow")) {
         let h = es_effect_head(ts, i.clone());
         if (h != (0i64).checked_sub(1i64).expect("revl: Int overflow")) {
-            return mk_verd(tagged("T1", &es_teardown_in_flow_msg()), tkc(ts, h).line);
+            if (lp || es_in_inner_loop(ts, lo, i.clone())) {
+                return mk_verd(tagged("T1", &es_teardown_in_loop_msg()), tkc(ts, h).line);
+            }
+            if atw(ts, h, "verified") {
+                return mk_verd(tagged("T1", &es_verified_in_flow_msg()), tkc(ts, h).line);
+            }
+            let w = es_wit_verd(ts, i.clone(), (hi).checked_sub(1i64).expect("revl: Int overflow"), wit);
+            if (w.v != "") {
+                return w;
+            }
         }
         if (atw(ts, i.clone(), "await") && es_head_at(ts, i.clone())) {
             return mk_verd(tagged("T1", &es_teardown_in_flow_msg()), tkc(ts, i.clone()).line);
@@ -28997,7 +29031,7 @@ fn es_flow_block_verd(ts: &[Token], lo: i64, hi: i64) -> Verd {
     return no_verd();
 }
 
-fn es_flow_at(ts: &[Token], i: i64, hi: i64) -> EsFlow {
+fn es_flow_at(ts: &[Token], i: i64, hi: i64, wit: &[String]) -> EsFlow {
     let mut j = (i).checked_add(1i64).expect("revl: Int overflow");
     if (!atk(ts, j.clone(), "(")) {
         return EsFlow { v: no_verd(), end: (i).checked_add(1i64).expect("revl: Int overflow") };
@@ -29010,20 +29044,20 @@ fn es_flow_at(ts: &[Token], i: i64, hi: i64) -> EsFlow {
     if (e == (0i64).checked_sub(1i64).expect("revl: Int overflow")) {
         return EsFlow { v: no_verd(), end: hi };
     }
-    let v = es_flow_block_verd(ts, j, e);
+    let v = es_flow_block_verd(ts, j, e, (atw(ts, i, "while") || atw(ts, i, "for")), wit);
     if (v.v != "") {
         return EsFlow { v: v, end: e };
     }
     if (atw(ts, i, "if") && atw(ts, e, "else")) {
         if atw(ts, (e).checked_add(1i64).expect("revl: Int overflow"), "if") {
-            return es_flow_at(ts, (e).checked_add(1i64).expect("revl: Int overflow"), hi);
+            return es_flow_at(ts, (e).checked_add(1i64).expect("revl: Int overflow"), hi, wit);
         }
         if atk(ts, (e).checked_add(1i64).expect("revl: Int overflow"), "{") {
             let e2 = close_brace(ts, (e).checked_add(1i64).expect("revl: Int overflow"));
             if (e2 == (0i64).checked_sub(1i64).expect("revl: Int overflow")) {
                 return EsFlow { v: no_verd(), end: hi };
             }
-            return EsFlow { v: es_flow_block_verd(ts, (e).checked_add(1i64).expect("revl: Int overflow"), e2), end: e2 };
+            return EsFlow { v: es_flow_block_verd(ts, (e).checked_add(1i64).expect("revl: Int overflow"), e2, false, wit), end: e2 };
         }
     }
     return EsFlow { v: no_verd(), end: e };
@@ -29034,7 +29068,7 @@ fn es_method_body(ts: &[Token], lo: i64, hi: i64, wit: &[String]) -> Verd {
     let mut i = (lo).checked_add(1i64).expect("revl: Int overflow");
     while (i < (hi).checked_sub(1i64).expect("revl: Int overflow")) {
         if (((depth == 0i64) && es_head_at(ts, i.clone())) && ((atw(ts, i.clone(), "if") || atw(ts, i.clone(), "while")) || atw(ts, i.clone(), "for"))) {
-            let f = es_flow_at(ts, i.clone(), (hi).checked_sub(1i64).expect("revl: Int overflow"));
+            let f = es_flow_at(ts, i.clone(), (hi).checked_sub(1i64).expect("revl: Int overflow"), wit);
             if (f.v.v != "") {
                 return f.v;
             }
@@ -46032,15 +46066,27 @@ fn a_successor_that_cannot_hold_the_running_state_is_refused__handoff_() {
 }
 
 #[test]
-fn a_teardown_registering_step_in_a_provide_method_if_carries_its_own_line() {
+fn a_teardown_registering_step_in_a_provide_method_loop_carries_its_own_line() {
     let v = admit_all(String::from("service W { fn put(k: Str) }\ncomponent C provides w: W {\n  let store = effect Map.new() undo store.drop()\n  provide w { fn put(k) {\n      var n = 0\n      while (n < 2) {\n        effect store.insert(k, \"1\") undo store.remove(k)\n        n += 1\n      }\n  } }\n}"));
-    assert!((v == "7|T1|a teardown-registering step (`effect`/`let-effect`/`await`) is not allowed inside a provide-method `if`/`while`/`for` body"));
+    assert!((v == "7|T1|a teardown-registering step (`effect`/`let-effect`/`await`) is not allowed inside a provide-method `while`/`for` body"));
 }
 
 #[test]
-fn a_teardown_registering_step_in_a_provide_method_if_is_refused__t1_() {
-    let v = admit_src(String::from("service W { fn put(k: Str) }\ncomponent C provides w: W {\n  let store = effect Map.new() undo store.drop()\n  provide w { fn put(k) {\n      if (k == \"a\") {\n        effect store.insert(k, \"1\") undo store.remove(k)\n      }\n  } }\n}"));
-    assert!((v == "T1|a teardown-registering step (`effect`/`let-effect`/`await`) is not allowed inside a provide-method `if`/`while`/`for` body"));
+fn a_bracket_in_a_provide_method_if_arm_is_admitted() {
+    let v = admit_src(String::from("service W { fn put(k: Str) }\ncomponent C provides w: W {\n  let store = effect Map.new() undo store.drop()\n  provide w { fn put(k) {\n      if (k == \"a\") {\n        effect store.insert(k, \"1\") undo store.remove(k)\n      } else {\n        effect store.insert(k, \"2\") undo store.remove(k)\n      }\n  } }\n}"));
+    assert!((v == ""));
+}
+
+#[test]
+fn a_bracket_in_a_loop_nested_in_a_provide_method_if_arm_is_refused__t1_() {
+    let v = admit_src(String::from("service W { fn put(k: Str) }\ncomponent C provides w: W {\n  let store = effect Map.new() undo store.drop()\n  provide w { fn put(k) {\n      if (k == \"a\") {\n        var n = 0\n        while (n < 2) {\n          effect store.insert(k, \"1\") undo store.remove(k)\n          n += 1\n        }\n      }\n  } }\n}"));
+    assert!((v == "T1|a teardown-registering step (`effect`/`let-effect`/`await`) is not allowed inside a provide-method `while`/`for` body"));
+}
+
+#[test]
+fn a_verified_effect_in_a_provide_method_if_arm_is_refused__t1_() {
+    let v = admit_src(String::from("service W { fn put(k: Str) }\ncomponent C provides w: W {\n  let store = effect Map.new() undo store.drop()\n  provide w { fn put(k) {\n      if (k == \"a\") {\n        verified effect store.insert(k, \"1\") undo store.remove(k)\n      }\n  } }\n}"));
+    assert!((v == "T1|a `verified effect` is not allowed inside a provide-method `if`/`while`/`for` body"));
 }
 
 #[test]

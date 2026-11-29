@@ -28089,6 +28089,17 @@ fn es_teardown_in_flow_msg() -> Str {
   return "a teardown-registering step (`effect`/`let-effect`/`await`) is not allowed inside a provide-method `if`/`while`/`for` body"
 }
 
+// A bracket under a `while`/`for` body: one registration per iteration is the
+// next slice of issue #3339, so the loop half of the refusal stays.
+fn es_teardown_in_loop_msg() -> Str {
+  return "a teardown-registering step (`effect`/`let-effect`/`await`) is not allowed inside a provide-method `while`/`for` body"
+}
+
+// A `verified effect` under control flow stays refused (issue #3339, Q2).
+fn es_verified_in_flow_msg() -> Str {
+  return "a `verified effect` is not allowed inside a provide-method `if`/`while`/`for` body"
+}
+
 // The witnessed-site-undo refusal for the effect statement at `i` (a top-level
 // one), or no verdict.
 fn es_wit_verd(ts: List[Token], i: Int, hi: Int, wit: List[Str]) -> Verd {
@@ -28102,14 +28113,44 @@ fn es_wit_verd(ts: List[Token], i: Int, hi: Int, wit: List[Str]) -> Verd {
   return mk_verd(tagged("G4", es_wit_site_undo_msg(c.text)), tkc(ts, h).line)
 }
 
-// The first teardown-registering step inside the control-flow block `{lo ..
-// hi}` (`hi` just past its `}`), at any depth inside it.
-fn es_flow_block_verd(ts: List[Token], lo: Int, hi: Int) -> Verd {
+// Whether the token at `i` sits inside a `while`/`for` block that opens after
+// `lo` (a loop nested in the `if` block being scanned).
+fn es_in_inner_loop(ts: List[Token], lo: Int, i: Int) -> Bool {
+  var j = lo + 1
+  while (j < i) {
+    if ((atw(ts, j, "while") || atw(ts, j, "for")) && es_head_at(ts, j)
+        && atk(ts, j + 1, "(")) {
+      let p = close_paren(ts, j + 1)
+      if (p != 0 - 1 && atk(ts, p, "{")) {
+        let e = close_brace(ts, p)
+        if (e != 0 - 1 && p < i && i < e) { return true }
+      }
+    }
+    j += 1
+  }
+  return false
+}
+
+// The first refused teardown-registering step inside the control-flow block
+// `{lo .. hi}` (`hi` just past its `}`), at any depth inside it. `lp` says the
+// block is a `while`/`for` body. A bracket (`effect`/`let-effect`) registers
+// where it runs, so an `if` arm admits it (issue #3339, slice 1); a loop body,
+// a loop nested in the arm, a `verified effect` and an `await` stay refused.
+fn es_flow_block_verd(ts: List[Token], lo: Int, hi: Int, lp: Bool, wit: List[Str]) -> Verd {
   var i = lo + 1
   while (i < hi - 1) {
     let h = es_effect_head(ts, i)
     if (h != 0 - 1) {
-      return mk_verd(tagged("T1", es_teardown_in_flow_msg()), tkc(ts, h).line)
+      if (lp || es_in_inner_loop(ts, lo, i)) {
+        return mk_verd(tagged("T1", es_teardown_in_loop_msg()), tkc(ts, h).line)
+      }
+      if (atw(ts, h, "verified")) {
+        return mk_verd(tagged("T1", es_verified_in_flow_msg()), tkc(ts, h).line)
+      }
+      // an admitted bracket is judged like a top-level one: a witnessed extern
+      // takes no site `undo`
+      let w = es_wit_verd(ts, i, hi - 1, wit)
+      if (w.v != "") { return w }
     }
     if (atw(ts, i, "await") && es_head_at(ts, i)) {
       return mk_verd(tagged("T1", es_teardown_in_flow_msg()), tkc(ts, i).line)
@@ -28124,21 +28165,21 @@ fn es_flow_block_verd(ts: List[Token], lo: Int, hi: Int) -> Verd {
 // past it, carried as a Verd whose `line` is the verdict's and a separate end.
 type EsFlow = { v: Verd, end: Int }
 
-fn es_flow_at(ts: List[Token], i: Int, hi: Int) -> EsFlow {
+fn es_flow_at(ts: List[Token], i: Int, hi: Int, wit: List[Str]) -> EsFlow {
   var j = i + 1
   if (!atk(ts, j, "(")) { return { v: no_verd(), end: i + 1 } }
   j = close_paren(ts, j)
   if (j == 0 - 1 || !atk(ts, j, "{")) { return { v: no_verd(), end: i + 1 } }
   var e = close_brace(ts, j)
   if (e == 0 - 1) { return { v: no_verd(), end: hi } }
-  let v = es_flow_block_verd(ts, j, e)
+  let v = es_flow_block_verd(ts, j, e, atw(ts, i, "while") || atw(ts, i, "for"), wit)
   if (v.v != "") { return { v: v, end: e } }
   if (atw(ts, i, "if") && atw(ts, e, "else")) {
-    if (atw(ts, e + 1, "if")) { return es_flow_at(ts, e + 1, hi) }
+    if (atw(ts, e + 1, "if")) { return es_flow_at(ts, e + 1, hi, wit) }
     if (atk(ts, e + 1, "{")) {
       let e2 = close_brace(ts, e + 1)
       if (e2 == 0 - 1) { return { v: no_verd(), end: hi } }
-      return { v: es_flow_block_verd(ts, e + 1, e2), end: e2 }
+      return { v: es_flow_block_verd(ts, e + 1, e2, false, wit), end: e2 }
     }
   }
   return { v: no_verd(), end: e }
@@ -28153,7 +28194,7 @@ fn es_method_body(ts: List[Token], lo: Int, hi: Int, wit: List[Str]) -> Verd {
   while (i < hi - 1) {
     if (depth == 0 && es_head_at(ts, i)
         && (atw(ts, i, "if") || atw(ts, i, "while") || atw(ts, i, "for"))) {
-      let f = es_flow_at(ts, i, hi - 1)
+      let f = es_flow_at(ts, i, hi - 1, wit)
       if (f.v.v != "") { return f.v }
       i = f.end
     } else {
@@ -39575,7 +39616,7 @@ test "a successor that cannot hold the running state is refused (handoff)" {
     == "G2|state hand-off on `db` differs from the running manifest: `OldStore` accepts `Int`, but `OldStore` exports `Str` — the successor cannot hold the predecessor's state, and dropping it on the swap would be residue"
 }
 
-test "a teardown-registering step in a provide-method if carries its own line" {
+test "a teardown-registering step in a provide-method loop carries its own line" {
   let v = admit_all("""service W { fn put(k: Str) }
 component C provides w: W {
   let store = effect Map.new() undo store.drop()
@@ -39587,21 +39628,54 @@ component C provides w: W {
       }
   } }
 }""")
-  assert v == "7|T1|a teardown-registering step (`effect`/`let-effect`/`await`) is not allowed inside a provide-method `if`/`while`/`for` body"
+  assert v == "7|T1|a teardown-registering step (`effect`/`let-effect`/`await`) is not allowed inside a provide-method `while`/`for` body"
 }
 
 // issue #1963: the effect-statement rules (the section above `witnessed_extern_names`).
-test "a teardown-registering step in a provide-method if is refused (T1)" {
+// issue #3339: a bracket under `if` registers where it runs and is admitted.
+test "a bracket in a provide-method if arm is admitted" {
   let v = admit_src("""service W { fn put(k: Str) }
 component C provides w: W {
   let store = effect Map.new() undo store.drop()
   provide w { fn put(k) {
       if (k == "a") {
         effect store.insert(k, "1") undo store.remove(k)
+      } else {
+        effect store.insert(k, "2") undo store.remove(k)
       }
   } }
 }""")
-  assert v == "T1|a teardown-registering step (`effect`/`let-effect`/`await`) is not allowed inside a provide-method `if`/`while`/`for` body"
+  assert v == ""
+}
+
+test "a bracket in a loop nested in a provide-method if arm is refused (T1)" {
+  let v = admit_src("""service W { fn put(k: Str) }
+component C provides w: W {
+  let store = effect Map.new() undo store.drop()
+  provide w { fn put(k) {
+      if (k == "a") {
+        var n = 0
+        while (n < 2) {
+          effect store.insert(k, "1") undo store.remove(k)
+          n += 1
+        }
+      }
+  } }
+}""")
+  assert v == "T1|a teardown-registering step (`effect`/`let-effect`/`await`) is not allowed inside a provide-method `while`/`for` body"
+}
+
+test "a verified effect in a provide-method if arm is refused (T1)" {
+  let v = admit_src("""service W { fn put(k: Str) }
+component C provides w: W {
+  let store = effect Map.new() undo store.drop()
+  provide w { fn put(k) {
+      if (k == "a") {
+        verified effect store.insert(k, "1") undo store.remove(k)
+      }
+  } }
+}""")
+  assert v == "T1|a `verified effect` is not allowed inside a provide-method `if`/`while`/`for` body"
 }
 
 test "a typed hole in a host acquisition's undo is not refused" {
