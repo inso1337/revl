@@ -386,6 +386,31 @@ def test_near_miss_binding_does_not_shadow_the_saga_stack():
     assert 'saga.push({ name: "saga_.undo"' in got
 
 
+@pytest.mark.parametrize("name", [
+    "fetch", "Date", "process", "host", "revlFoo", "class", "new", "undefined",
+    "fetch_", "class_",
+])
+def test_renamed_binding_is_read_by_its_declared_spelling_in_the_undo(name):
+    """Issue #3391: a `let` whose name the emitter renames (a host global, a
+    keyword, emitter scaffolding) is declared under the renamed spelling, so
+    the undo's call and its recorded args must read that same spelling. A read
+    of the source name reaches the host's own value (`fetch`), or a spelling
+    nothing declares (`class___`)."""
+    src = (
+        "extern pure fn zqClose(h: RHandle) = @ts { return }\n"
+        "extern acquire fn zqOpen(n: Int) -> RHandle undo zqClose(result)"
+        ' = @ts { return "h" }\n'
+        "component Job {\n"
+        f"  let {name} = effect zqOpen(0) undo zqClose({name})\n"
+        "}\n"
+    )
+    got = EMIT.emit(compile_source(src, "renamed_binding.rvl"), target="temporal")
+    declared = re.search(rf"let ({_TS_IDENT}): unknown = undefined", got).group(1)
+    assert f"if ({declared} !== undefined) {{ await zqClose({declared}) }}" in got
+    assert f"args: () => [{declared}]" in got
+    assert f"{declared} = await zqOpen(0n)" in got
+
+
 # The host globals the emitted workflow module itself reads: `Date.now()` in
 # the abort path, `String`/`Set`/`Array`/`Object` in the redaction helpers,
 # and `Promise`, which the async functions read as a value once compiled
