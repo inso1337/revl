@@ -11,56 +11,6 @@
    "out_of_scope": "#2899 records Map in the value representation as a design question, not a fix"
   },
   {
-   "cell": "compile.rvl::go",
-   "reason": "extern `module_path` has no @go body",
-   "issue": 3143
-  },
-  {
-   "cell": "compile.rvl::java",
-   "reason": "extern `module_path` has no @java body",
-   "issue": 3143
-  },
-  {
-   "cell": "compile.rvl::rust",
-   "reason": "extern `module_path` has no @rs body",
-   "issue": 3143
-  },
-  {
-   "cell": "compile.rvl::typescript",
-   "reason": "extern `module_path` has no @ts body",
-   "issue": 3143
-  },
-  {
-   "cell": "compile.rvl::wasm",
-   "reason": "extern `json_parse` has no @wasm body",
-   "issue": 3143
-  },
-  {
-   "cell": "emit_go.rvl::go",
-   "reason": "extern `tab` has no @go body",
-   "issue": 3143
-  },
-  {
-   "cell": "emit_go.rvl::java",
-   "reason": "extern `tab` has no @java body",
-   "issue": 3143
-  },
-  {
-   "cell": "emit_go.rvl::rust",
-   "reason": "extern `tab` has no @rs body",
-   "issue": 3143
-  },
-  {
-   "cell": "emit_go.rvl::typescript",
-   "reason": "extern `tab` has no @ts body",
-   "issue": 3143
-  },
-  {
-   "cell": "emit_go.rvl::wasm",
-   "reason": "the wasm value representation has no Any",
-   "out_of_scope": "#2899 records Any in the value representation as a design question, not a fix"
-  },
-  {
    "cell": "emit_java.rvl::go",
    "reason": "extern `json_dumps` has no @go body",
    "issue": 3143
@@ -68,16 +18,6 @@
   {
    "cell": "emit_java.rvl::java",
    "reason": "extern `json_dumps` has no @java body",
-   "issue": 3143
-  },
-  {
-   "cell": "emit_java.rvl::rust",
-   "reason": "extern `json_dumps` has no @rs body",
-   "issue": 3143
-  },
-  {
-   "cell": "emit_java.rvl::typescript",
-   "reason": "extern `json_dumps` has no @ts body",
    "issue": 3143
   },
   {
@@ -121,11 +61,6 @@
    "issue": 3143
   },
   {
-   "cell": "emit_rust.rvl::typescript",
-   "reason": "extern `string_lit` has no @ts body",
-   "issue": 3143
-  },
-  {
    "cell": "emit_rust.rvl::wasm",
    "reason": "the wasm value representation has no Any",
    "out_of_scope": "#2899 records Any in the value representation as a design question, not a fix"
@@ -143,11 +78,6 @@
   {
    "cell": "emit_ts.rvl::rust",
    "reason": "extern `json_dumps` has no @rs body",
-   "issue": 3143
-  },
-  {
-   "cell": "emit_ts.rvl::typescript",
-   "reason": "extern `json_dumps` has no @ts body",
    "issue": 3143
   },
   {
@@ -181,11 +111,6 @@
    "out_of_scope": "#2899 records Any in the value representation as a design question, not a fix"
   },
   {
-   "cell": "lexer.rvl::wasm",
-   "reason": "unsupported builtin method 'is_alnum'",
-   "issue": 3619
-  },
-  {
    "cell": "lower.rvl::go",
    "reason": "extern `sc_sha256` has no @go body",
    "issue": 3143
@@ -196,18 +121,8 @@
    "issue": 3143
   },
   {
-   "cell": "lower.rvl::typescript",
-   "reason": "extern `sc_sha256` has no @ts body",
-   "issue": 3143
-  },
-  {
    "cell": "lower.rvl::wasm",
    "reason": "unsupported builtin method 'is_alpha'",
-   "issue": 3619
-  },
-  {
-   "cell": "parser.rvl::wasm",
-   "reason": "unsupported builtin method 'is_digit'",
    "issue": 3619
   },
   {
@@ -219,6 +134,121 @@
    "cell": "types.rvl::wasm",
    "reason": "the wasm value representation has no Map",
    "out_of_scope": "#2899 records Map in the value representation as a design question, not a fix"
+  },
+  {
+   "cell": "emit_go_comp.rvl::typescript",
+   "reason": "extern `tab` has no @ts body",
+   "issue": 3143
+  },
+  {
+   "cell": "emit_go_comp.rvl::rust",
+   "reason": "extern `tab` has no @rs body",
+   "issue": 3143
+  },
+  {
+   "cell": "emit_go_comp.rvl::java",
+   "reason": "extern `tab` has no @java body",
+   "issue": 3143
+  },
+  {
+   "cell": "emit_go_comp.rvl::wasm",
+   "reason": "the wasm value representation has no Any",
+   "out_of_scope": "#2899 records Any in the value representation as a design question, not a fix"
+  },
+  {
+   "cell": "emit_go_comp.rvl::go",
+   "reason": "extern `tab` has no @go body",
+   "issue": 3143
+  },
+  {
+   "cell": "emit_go_core.rvl::typescript",
+   "reason": "extern `tab` has no @ts body",
+   "issue": 3143
+  },
+  {
+   "cell": "emit_go_core.rvl::rust",
+   "reason": "extern `tab` has no @rs body",
+   "issue": 3143
+  },
+  {
+   "cell": "emit_go_core.rvl::java",
+   "reason": "extern `tab` has no @java body",
+   "issue": 3143
+  },
+  {
+   "cell": "emit_go_core.rvl::wasm",
+   "reason": "extern `stdlib_mark` has no @wasm body",
+   "issue": 3143
+  },
+  {
+   "cell": "emit_go_core.rvl::go",
+   "reason": "extern `tab` has no @go body",
+   "issue": 3143
+  },
+  {
+   "cell": "emit_go_module.rvl::typescript",
+   "reason": "extern `tab` has no @ts body",
+   "issue": 3143
+  },
+  {
+   "cell": "emit_go_module.rvl::rust",
+   "reason": "extern `tab` has no @rs body",
+   "issue": 3143
+  },
+  {
+   "cell": "emit_go_module.rvl::java",
+   "reason": "extern `tab` has no @java body",
+   "issue": 3143
+  },
+  {
+   "cell": "emit_go_module.rvl::wasm",
+   "reason": "the wasm value representation has no Any",
+   "out_of_scope": "#2899 records Any in the value representation as a design question, not a fix"
+  },
+  {
+   "cell": "emit_go_module.rvl::go",
+   "reason": "extern `tab` has no @go body",
+   "issue": 3143
+  },
+  {
+   "cell": "emit_py_core.rvl::typescript",
+   "reason": "extern `mangle_with` has no @ts body",
+   "issue": 3143
+  },
+  {
+   "cell": "emit_py_core.rvl::rust",
+   "reason": "extern `mangle_with` has no @rs body",
+   "issue": 3143
+  },
+  {
+   "cell": "emit_py_core.rvl::java",
+   "reason": "extern `py_repr` has no @java body",
+   "issue": 3143
+  },
+  {
+   "cell": "emit_py_core.rvl::wasm",
+   "reason": "extern `mangle_with` has no @wasm body",
+   "issue": 3143
+  },
+  {
+   "cell": "emit_py_core.rvl::go",
+   "reason": "extern `py_repr` has no @go body",
+   "issue": 3143
+  },
+  {
+   "cell": "emit_rust_core.rvl::java",
+   "reason": "extern `string_lit` has no @java body",
+   "issue": 3143
+  },
+  {
+   "cell": "emit_rust_core.rvl::wasm",
+   "reason": "extern `mangle` has no @wasm body",
+   "issue": 3143
+  },
+  {
+   "cell": "emit_rust_core.rvl::go",
+   "reason": "extern `string_lit` has no @go body",
+   "issue": 3143
   }
  ]
 }
