@@ -327,6 +327,53 @@ declare, `<app caller>`), `--allow-origin` does not exist for it, and it refuses
 the app face's port. See `revl serve` in
 [commands-reference.md](commands-reference.md).
 
+## Embedding: a host exposes its session
+
+A process that embeds revl and already runs a `Session` in-process can put this
+same transport on that session, with no face and no `revl mcp serve` (issue
+#3459). The operator listener above is the special case of it whose session is
+the face's.
+
+```python
+from revl.mcp.host_listener import SessionListener
+from revl.mcp.http_guard import Exposure
+
+listener = SessionListener(session, exposure=Exposure("127.0.0.1", 0),
+                           profile_path="ops.profile",   # or registry=...
+                           auth="bearer",                # or "mtls"
+                           around_dispatch=pause_loop)   # optional
+host, port = listener.start()       # MCP at http://host:port/mcp
+with listener.host_turn():          # the host's own work on the session
+    session.swap(ir)
+listener.stop()                     # the compiler server's SESSION is put back
+```
+
+It is off by default: nothing listens until a host constructs one and calls
+`start()`. Identity, the profile, the settle window, the placeholder between
+requests, `revl_estop` and the rules of the next section are exactly as for
+`revl mcp serve --http`. A profile is required, and there is no allowed origin.
+
+- **Authoring trust is shared.** `AUTHORING` is one value in the compiler
+  server, read by the host's own in-process calls and by every operator on the
+  listener. The listener never writes it; the host sets it once at start-up
+  with `server.set_authoring_trust(...)`, as `revl mcp serve` does from its
+  flags. No verb reaches that function, so an operator cannot widen it. The
+  default is the untrusted author with no grants.
+- **No fork.** `revl_fork` and `revl_fork_confirm` are refused with
+  `HOST_NO_FORK`, also through the `revl_verbs` hatch and also for an operator
+  granted `fork`: the host holds this session object, and a fork would move the
+  verbs to a branch the host never sees. Change it in place with `revl_swap`
+  and `revl_undo`.
+- **Lock order.** There is one lock, the dispatch lock. `host_turn()` holds it
+  around the host's code; a request runs under it and calls
+  `around_dispatch(fn)` inside it. So the lock is always first, then whatever
+  `around_dispatch` takes. `around_dispatch` must never wait on a code path
+  that enters `host_turn()`, or the two deadlock. A session drives its event
+  loop with `run_until_complete`; a host whose loop is already running pauses it
+  in `around_dispatch`, which revl does not do for it.
+- A long host turn blocks every operator request for its length, as in "The
+  one lock" above.
+
 ## Where it may listen
 
 These rules are shared with `revl serve --http` (`http_guard`):
