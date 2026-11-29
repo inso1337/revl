@@ -911,7 +911,7 @@ code dependency).
 9. #3451 stdlib/regex.rvl. (L)
 
 Items 2 to 6 are independent of each other after 1 and can run in parallel
-lanes; 7 and 8 are independent; 9 goes last.
+slices; 7 and 8 are independent; 9 goes last.
 
 ## Already done or to be merged
 
