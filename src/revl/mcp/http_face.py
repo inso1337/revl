@@ -51,7 +51,7 @@ from ..gate import gate_version
 from .approval import ApprovalRequired
 from .http_guard import (DispatchLock, Exposure, Listener, check_exposure,
                          request_refusal)
-from .composed import ComposedServer
+from .composed import ComposedServer, stopping, unload_served
 from .session import ApprovalRefused, SessionError
 from .surface import AUTHORITY_CATEGORY, DeclaredTypes
 
@@ -1606,10 +1606,13 @@ def serve_http(ir: dict, config: dict | None = None, *,
     except KeyboardInterrupt:
         pass
     finally:
-        _stop = getattr(session, "stop_wall_clock", None)
-        if _stop is not None:
-            _stop()
-        if listener is not None:
-            listener.stop()
-        httpd.server_close()
-    return 0
+        with stopping():
+            _stop = getattr(session, "stop_wall_clock", None)
+            if _stop is not None:
+                _stop()
+            if listener is not None:
+                listener.stop()
+            httpd.server_close()
+            # issue #3437: a stop is a teardown, so every `undo` runs
+            clean = unload_served(session, label="revl serve --http")
+    return 0 if clean else 1

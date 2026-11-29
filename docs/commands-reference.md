@@ -1429,6 +1429,16 @@ the two commands have precisely the same semantics.
 Boot a composition on a Cordis runtime and stream the lifecycle/host trace.
 Holds and opens a REPL by default; `--watch`, `--once`, or `--plan` change that.
 
+On the `py` tier a held run (the REPL, and `--watch`) stops cleanly on SIGTERM
+and SIGINT as well as on `:q` or end of input: every `undo` runs in order, the
+residue proof prints, and the process exits 0 (nonzero as for any failed
+teardown). A second signal while the teardown is still running forces the exit
+with status 128 plus the signal number. `revl serve --http` and `revl serve
+--mcp` tear the served composition down on SIGTERM and SIGINT too (every
+`undo`, then the residue proof on stderr); there a second signal during the
+teardown forces the exit the same way. A signal while the composition is
+still booting is not handled yet.
+
 - `FILES` (required). A file under `.revl/export/` compiles under the
   authoring profile unless `--trust-exported` is given; see
   [Files under `.revl/export/`](#files-under-revlexport).

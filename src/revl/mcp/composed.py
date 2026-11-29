@@ -26,7 +26,10 @@ plus a config-to-boot story (:func:`serve_composition`) so a standalone
 from __future__ import annotations
 
 import json
+import os
+import signal
 import sys
+from contextlib import contextmanager
 
 from . import identity as _identity
 from .approval import ApprovalRequired, two_step_payload
@@ -206,6 +209,60 @@ def _error(request_id, code: int, message: str) -> dict:
             "error": {"code": code, "message": message}}
 
 
+@contextmanager
+def stopping():
+    """Issue #3437: signals while a served composition is being torn down.
+
+    The stop is already under way, so another signal means the operator will
+    not wait: it forces the exit (128 + the signal). Without this a teardown
+    stuck in a blocking `undo` would make the process unstoppable, and the
+    interrupt the serve loops use would land inside the teardown and skip the
+    undos still to run. Off the main thread nothing can be installed and
+    nothing changes."""
+    def on_signal(signum, _frame):
+        try:
+            sys.stdout.flush()
+            sys.stderr.flush()
+        finally:
+            os._exit(128 + signum)
+
+    previous = {}
+    try:
+        for signum in (signal.SIGINT, signal.SIGTERM):
+            previous[signum] = signal.signal(signum, on_signal)
+    except ValueError:
+        yield
+        return
+    try:
+        yield
+    finally:
+        for signum, before in previous.items():
+            signal.signal(signum, before)
+
+
+def unload_served(session, *, label: str) -> bool:
+    """Issue #3437: the end of a served composition is its teardown. Every
+    `undo` runs, in order, and the residue proof is reported on stderr (stdout
+    may be the protocol stream). True when nothing was left behind. A session
+    double without `unload`, and a forked parent that was retired at the fork,
+    have nothing to tear down."""
+    unload = getattr(session, "unload", None)
+    if unload is None or getattr(session, "_frozen", False):
+        return True
+    try:
+        report = unload()
+    except Exception as exc:  # noqa: BLE001 - the stop must still finish and say so
+        print(f"{label}: teardown failed: {type(exc).__name__}: {exc}",
+              file=sys.stderr, flush=True)
+        return False
+    clean = (bool(report.get("noResidue", True))
+             and not report.get("compensationResidue"))
+    print(f"{label}: teardown: "
+          + ("no residue" if clean else "RESIDUE LEFT"),
+          file=sys.stderr, flush=True)
+    return clean
+
+
 def serve_composition(ir: dict, config: dict | None = None, *,
                       composition: str = "revl", stdin=None, stdout=None,
                       declared: DeclaredTypes | None = None,
@@ -233,9 +290,17 @@ def serve_composition(ir: dict, config: dict | None = None, *,
     for withheld in server._withheld.values():
         # stderr: stdout is the protocol stream
         print(f"revl serve --mcp: withheld: {withheld.message()}", file=sys.stderr)
+    code = 0
     try:
-        return server.serve(stdin, stdout)
+        code = server.serve(stdin, stdout)
+    except KeyboardInterrupt:
+        # SIGINT, or the SIGTERM the CLI turns into one: an orderly stop
+        pass
     finally:
-        _stop = getattr(session, "stop_wall_clock", None)
-        if _stop is not None:
-            _stop()
+        with stopping():
+            _stop = getattr(session, "stop_wall_clock", None)
+            if _stop is not None:
+                _stop()
+            if not unload_served(session, label="revl serve --mcp"):
+                code = code or 1
+    return code

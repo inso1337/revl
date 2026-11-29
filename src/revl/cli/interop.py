@@ -695,8 +695,9 @@ def _run_serve(args) -> int:
                 print(f"error: {error}", file=sys.stderr)
                 return 1
         from ..mcp.composed import serve_composition  # noqa: PLC0415
-        return serve_composition(ir, config, composition=args.composition,
-                                 declared=declared, wall_clock=True)
+        with _sigterm_unwinds():
+            return serve_composition(ir, config, composition=args.composition,
+                                     declared=declared, wall_clock=True)
     except SessionError as error:
         print(f"error: {error}", file=sys.stderr)
         return 3
