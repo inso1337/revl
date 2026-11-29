@@ -462,6 +462,30 @@ def test_a_match_arm_and_an_arrow_bind_their_names():
         (5, 14), (5, 22)]
 
 
+def test_an_arrow_with_a_return_annotation_binds_from_its_own_name():
+    text = (
+        "fn walk(n: Int) -> Int {\n"
+        "  let step = (item): Int => item + n\n"
+        "  return step(n)\n"
+        "}\n"
+        "\n"
+        "fn item(n: Int) -> Int {\n"
+        "  return n + 1\n"
+        "}\n"
+    )
+    uri = "file:///m.rvl"
+    # the use resolves to the binder, not to the module fn
+    assert compute_definition(text, uri, Position(1, 28))["range"]["start"] == {
+        "line": 1, "character": 14}
+    assert _starts(compute_references(text, uri, Position(1, 28))) == [(1, 14), (1, 28)]
+    # before the binder's own name, `item` is still the module fn
+    for column in (0, 2):
+        details = {item["label"]: item["detail"]
+                   for item in compute_completions(text, Position(1, column))
+                   if item["kind"] != 14}
+        assert details["item"] == "fn item(n: Int) -> Int"
+
+
 # ------------------------------------------------------------ completion
 
 def _labels(items: list[dict]) -> list[str]:

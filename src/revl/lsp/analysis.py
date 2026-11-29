@@ -371,9 +371,11 @@ def _ident_tokens(text: str, filename: str) -> list[_Ident]:
 def _binder_sites(tokens) -> set[int]:
     """Indexes of the `ident` tokens written where a binder is introduced:
     `for (x of xs)`, the parenthesised group right before a `=>` (a match arm's
-    `Some(v)` or an arrow's `(a, b)`), and a bare name right before `=>`."""
+    `Some(v)` or an arrow's `(a, b)`, also when a return annotation sits
+    between, as in `(a): Int => ...`), and a bare name right before `=>`."""
     sites: set[int] = set()
     opens: list[int] = []  # indexes of the `(` tokens still open
+    annotated: set[int] = set()  # the `=>` of an arrow with a return annotation
     for index, token in enumerate(tokens):
         kind = token.kind
         if kind == "ident" and index >= 2 and tokens[index - 1].kind == "(" \
@@ -384,12 +386,47 @@ def _binder_sites(tokens) -> set[int]:
         elif kind == ")" and opens:
             start = opens.pop()
             after = tokens[index + 1] if index + 1 < len(tokens) else None
+            arrow = None
             if after is not None and after.kind == "=>":
+                arrow = index + 1
+            elif after is not None and after.kind == ":":
+                arrow = _annotation_arrow(tokens, index + 2)
+                if arrow is not None:
+                    annotated.add(arrow)
+            if arrow is not None:
                 sites.update(i for i in range(start + 1, index)
                              if tokens[i].kind == "ident")
-        elif kind == "=>" and index and tokens[index - 1].kind == "ident":
+        elif kind == "=>" and index not in annotated and index \
+                and tokens[index - 1].kind == "ident":
             sites.add(index - 1)
     return sites
+
+
+_TYPE_KINDS = frozenset({"ident", ".", "?", "arrow"})
+
+
+def _annotation_arrow(tokens, index: int) -> int | None:
+    """The index of the `=>` that ends the type starting at `index`, when the
+    tokens there read as a type (names, `.`, `?`, `->`, and balanced brackets
+    with commas inside them) and a `=>` follows it; else None. A ternary's
+    `c ? (x) : (y)` reads as a type too, but no `=>` follows it."""
+    depth = 0
+    seen = False
+    while index < len(tokens):
+        kind = tokens[index].kind
+        if kind in ("(", "["):
+            depth += 1
+        elif kind in (")", "]"):
+            depth -= 1
+            if depth < 0:
+                return None
+        elif kind == "," and depth:
+            pass
+        elif kind not in _TYPE_KINDS:
+            return index if kind == "=>" and seen and not depth else None
+        seen = True
+        index += 1
+    return None
 
 
 def _place(table: SymbolTable, text: str, idents: list[_Ident]) -> None:

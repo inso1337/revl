@@ -207,6 +207,13 @@ const INLINE: &[(&str, &str)] = &[
         "fn walk(xs: List[Int]) -> Int {\n  for (item of xs) {\n    return item\n  }\n\
          \x20 return 0\n}\n\nfn item(n: Int) -> Int {\n  return n + 1\n}\n",
     ),
+    // the same, for an arrow whose return annotation sits between its `)` and
+    // its `=>`: the binder scans must read past `: Int`
+    (
+        "clean_annotated_arrow_binder_shadows_fn",
+        "fn walk(n: Int) -> Int {\n  let step = (item): Int => item + n\n  return step(n)\n}\n\n\
+         fn item(n: Int) -> Int {\n  return n + 1\n}\n",
+    ),
 ];
 
 // ------------------------------------------------------------------ the tests

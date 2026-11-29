@@ -133,7 +133,7 @@ enum Mark {
     Open(char),
     Close(char),
     Arrow,
-    Other,
+    Other(char),
 }
 
 /// Words and the brackets and `=>` around them, skipping string literals
@@ -154,7 +154,7 @@ fn marks(text: &str) -> Vec<Mark> {
                 i += if chars[i] == '\\' { 2 } else { 1 };
             }
             i += 1;
-            out.push(Mark::Other);
+            out.push(Mark::Other('"'));
         } else if c.is_ascii_alphabetic() || c == '_' {
             let start = i;
             while i < chars.len() && is_word(chars[i]) {
@@ -172,7 +172,7 @@ fn marks(text: &str) -> Vec<Mark> {
                     i += 1;
                     continue;
                 }
-                _ => Mark::Other,
+                _ => Mark::Other(c),
             });
             i += 1;
         }
@@ -183,7 +183,8 @@ fn marks(text: &str) -> Vec<Mark> {
 /// Every name a `for`, a match arm, an arrow or a `let` pattern binds, which
 /// the reference records as a local and `revl_gate::symbols` does not:
 /// `for (x of xs)`, the words in a parenthesised group right before `=>`
-/// (`Some(v) =>`, `(a, b) =>`), a word right before `=>`, and every word of a
+/// (`Some(v) =>`, `(a, b) =>`, also past a return annotation as in
+/// `(a): Int =>`), a word right before `=>`, and every word of a
 /// `let {...}` or `let [...]` pattern however many lines it spans. An
 /// over-approximation, like the gate's own local list: an extra name only
 /// sends the request to the reference.
@@ -226,7 +227,10 @@ fn binder_names(text: &str) -> Vec<String> {
             Mark::Open('(') => opens.push(index),
             Mark::Close(')') => {
                 if let Some(start) = opens.pop() {
-                    if marks.get(index + 1) == Some(&Mark::Arrow) {
+                    let arrow = marks.get(index + 1) == Some(&Mark::Arrow)
+                        || (marks.get(index + 1) == Some(&Mark::Other(':'))
+                            && annotation_arrow(&marks, index + 2).is_some());
+                    if arrow {
                         names.extend((start + 1..index).filter_map(|i| word(i).map(str::to_string)));
                     }
                 }
@@ -242,6 +246,27 @@ fn binder_names(text: &str) -> Vec<String> {
     names.sort();
     names.dedup();
     names
+}
+
+/// The index of the `=>` that ends the type starting at `index`, when the
+/// marks there read as a type (words, `.`, `?`, `->`, and balanced brackets
+/// with commas inside them) and a `=>` follows it.
+fn annotation_arrow(marks: &[Mark], mut index: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut seen = false;
+    while let Some(mark) = marks.get(index) {
+        match mark {
+            Mark::Open('(' | '[') => depth += 1,
+            Mark::Close(')' | ']') => depth = depth.checked_sub(1)?,
+            Mark::Other(',') if depth > 0 => {}
+            Mark::Word(_) | Mark::Other('.' | '?' | '-' | '>') => {}
+            Mark::Arrow if seen && depth == 0 => return Some(index),
+            _ => return None,
+        }
+        seen = true;
+        index += 1;
+    }
+    None
 }
 
 /// `textDocument/definition` answered natively: the declaration's own line, and
@@ -382,9 +407,10 @@ mod tests {
                       fn walk(xs: List[Int]) -> Int {\n  for (item of xs) {\n  }\n\
                       let got = match first(xs) {\n    Some(hit) => hit,\n  }\n\
                       let f = (one, two) => one\n  let g = lone => lone\n\
+                      let h = (ret): List[Int?] => ret\n\
                       let {\n    deep\n  } = row\n  return 0\n}\n";
         let names = binder_names(source);
-        for bound in ["item", "hit", "one", "two", "lone", "deep"] {
+        for bound in ["item", "hit", "one", "two", "lone", "deep", "ret"] {
             assert!(names.iter().any(|name| name == bound), "{bound} missing from {names:?}");
         }
         assert!(!names.iter().any(|name| name == "walk"));
