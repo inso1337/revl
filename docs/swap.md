@@ -187,8 +187,9 @@ A swap disposes the predecessor's frame, which walks every undo record the
 frame holds, so the cost grows with the number of records. A provide method that
 writes a host `Map` keeps one record per distinct key, not one per call, on the
 python and typescript tiers (`docs/replay.md` section 4.6 states which writes
-qualify), so a component called every frame costs the same to swap after ten
-minutes as after one tick.
+qualify), so a component called every frame over a fixed set of keys costs the same to
+swap after ten minutes as after one tick. A key that varies per call, or a
+computed key, still holds one record per call.
 
 ## Scripted (non-interactive) swaps
 

@@ -232,7 +232,10 @@ inverse (the list-append form), an `asserted` or declared inverse, a method
 `let-effect` (which is also how `insert_if_absent` is written), a forward write
 that touches more than one key, and any record registered between two
 coalescible ones. A recorded timeline (section 5) keeps its own per-step list
-and is not bounded by this.
+and is not bounded by this; on the python tier no record is coalesced while a
+timeline is recorded. Releasing a record means one undo runs where several
+would have, so a map closed before its frame is disposed logs one failure per
+key instead of one per call; the world and the residue are the same.
 
 ## 5. How the recording is obtained
 

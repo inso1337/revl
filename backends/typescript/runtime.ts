@@ -1615,7 +1615,9 @@ export class Frame {
   }
 
   /** Take a cordis effect off its fiber without running its disposers; whether
-   *  it was one. Anything else is left alone and kept as before. */
+   *  it was one. Anything else is left alone and kept as before. The released
+   *  wrapper is dropped by the caller (the emitter discards it), so nothing can
+   *  call it and run its inverse. */
   private releaseUnrun(effect: unknown): boolean {
     const fiber = (this.ctx as any).fiber
     return typeof effect === 'function' && fiber?._disposables?.delete(effect) === true
