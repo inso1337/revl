@@ -9,8 +9,9 @@
 // shows up on the G8 audit surface like every other host boundary.
 //
 // `admit(source, granted)` returns a JSON verdict `Str`:
-//   {"admitted": true,  "keys": ["turn", ...], "message": null,  "code": null}
-//   {"admitted": false, "keys": [],            "message": "...refusal...", "code": "G8"|"R2"|...}
+//   {"admitted": true,  "keys": ["turn", ...], "message": null,  "code": null, "plain": null}
+//   {"admitted": false, "keys": [],            "message": "...refusal...", "code": "G8"|"R2"|...,
+//    "plain": "...one sentence for the turn's author..."}
 // A REFUSAL is the repair signal — handed back as data, never raised — and the
 // running composition is untouched. On admission the turn's handle stays on the
 // session and its provided keys are callable in the enclosing composition; its

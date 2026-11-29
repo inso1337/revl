@@ -128,12 +128,15 @@ the source, naming their own identifier and no code, item number or profile
 term, for example "This change may not carry its own code for the machine it
 runs on: remove `peek` and use what you have been given." A product shows that
 sentence to its user and keeps `code`, `message` and `hint` for whoever wants
-them. The sentences live in `revl.admit_profile.PLAIN`, one per refusal (issue
-#3432). It rides every diagnostic built from the compile refusal (`revl_check`,
+them. The sentences live in `revl.admit_profile.PLAIN` for the profile's own
+refusals (issue #3432) and in `revl.plain.PLAIN` for the other refusals an
+untrusted author can meet (issue #3498). It rides every diagnostic built from the compile refusal (`revl_check`,
 `revl_load`, `revl_swap` and `--json-diagnostics`), the answer's `refusal`, and
 the session refusals that rewrap one (a `revl_rollback` that would move a
-provider out of its realm). The in-language `admit(...)` verdict and the gate's
-`propose` result carry the refusal's `message` and `code` only.
+provider out of its realm). The in-language `admit(...)` verdict, the gate's
+`admit` and `propose` results and a `GateError` over a refusal carry it as
+`plain` beside `message` and `code`. The gate's `Verdict.to_json()`, the wire
+shape shared with the native gate, does not.
 
 **Refusal codes.** The stable contract across the converted verbs. Message text
 stays free to improve; a script or an agent branches on the code and its

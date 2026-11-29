@@ -2143,6 +2143,7 @@ class _FlowChecker:
                  f"grant. The tainting path is {chain}.",
             code="G9", category="taint-flow",
             navigate=self._sink_navigate(sink_name, kind, concrete_origins),
+            plain=_plain("G9", "flow", sink_name),
         )
 
     def _on_persistence(self, sink_name: str, scope: str, arg_taints: list,
@@ -2307,6 +2308,7 @@ class _FlowChecker:
                 raise RevlError(
                     self.filename, self._line_of(node), message,
                     hint=hint, code=_mr.CODE, category=_mr.CATEGORY,
+                    plain=_plain("G-MODEL-PLACE", "ceiling", crossing),
                 )
 
     def _check_model_reach(self, crossing: str, capability: str, node) -> None:
@@ -2353,6 +2355,7 @@ class _FlowChecker:
         raise RevlError(
             self.filename, self._line_of(node), message,
             hint=hint, code=_mr.CODE, category=_mr.CATEGORY,
+            plain=_plain("G-MODEL-PLACE", "reach", crossing),
         )
 
     def _refuse_secret(self, sink_name: str, kind: str, index: int | None,
@@ -2382,6 +2385,7 @@ class _FlowChecker:
                  f"reflecting path is {chain} "
                  "(docs/design/256-capability-bound-secrets.md §4).",
             code="G-SECRET", category="taint-secret",
+            plain=_plain("G-SECRET", "flow", sink_name),
         )
 
     def _refuse_confidential(self, sink_name: str, kind: str, index: int | None,
@@ -2412,6 +2416,7 @@ class _FlowChecker:
                  f"declared point. The disclosing path is {chain} "
                  "(docs/design/256-capability-bound-secrets.md §7).",
             code="G-SECRET-FLOW", category="taint-secret-flow",
+            plain=_plain("G-SECRET-FLOW", "flow", sink_name),
         )
 
     def _refuse_retention(self, sink_name: str, scope: str, index: int,
@@ -2462,7 +2467,8 @@ class _FlowChecker:
             f"retention deadline may not be written to durable storage "
             f"(G-RETAIN)." + made + f" The retaining path is {chain}",
             hint=_retention_hint(policy, scope),
-            code="G-RETAIN", category="retention")
+            code="G-RETAIN", category="retention",
+            plain=_plain("G-RETAIN", "past_deadline", sink_name))
 
     def _sink_navigate(self, sink_name: str, kind: str, origins: list) -> dict:
         """The taint-sink family's nearest allowed (item 274, design §2.1),
@@ -2580,6 +2586,7 @@ class _FlowChecker:
                      "as a revl value (docs/design/256-capability-bound-secrets.md "
                      "§4a.3).",
                 code="G-SECRET", category="taint-secret",
+                plain=_plain("G-SECRET", "endorse", "endorse[secret]"),
             )
         # the declared-slot authorisation: the enclosing fn / operation must
         # declare `endorse[<origin>]`, or the downgrade is refused at admission —
@@ -2599,6 +2606,7 @@ class _FlowChecker:
                      f"today. A declared endorse is auditable and "
                      f"policy-forbiddable (item 249, Slice C).",
                 code="G9", category="taint-declassify",
+                plain=_plain("G9", "undeclared_endorse", f"endorse[{origin}]"),
             )
         # record the downgraded origin on the audit surface (Decision 5).
         value_taint = arg_taints[0] if arg_taints else CLEAN

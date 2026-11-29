@@ -26,7 +26,8 @@ from pathlib import Path
 
 import pytest
 
-from revl import admit_profile, compiler, holes, realm_placeholders, taint
+from revl import (admit_profile, compiler, diagnostics, holes, model_route,
+                  realm_placeholders, taint)
 from revl.admit_profile import AdmissionProfile
 from revl.compiler import compile_files
 from revl.diagnostics import report
@@ -57,7 +58,18 @@ AUTHOR_FACING = [
     (taint, "_refuse_retention_declaration"),  # a write past its deadline
     (taint, "_resolve_policy_label"),        # `Retained[T]` with no rule
     (taint, "_derivation_of"),               # a malformed `derives` clause
+    (taint, "_on_sink"),                     # unchecked input reaches a sink
+    (taint, "_endorse"),                     # a downgrade not declared
+    (taint, "_refuse_secret"),               # a bound key leaves its code
+    (taint, "_refuse_confidential"),         # a `Secret[T]` value is disclosed
+    (taint, "_refuse_retention"),            # a kept value stored past its date
+    (taint, "_check_model_ceiling"),         # private data to a far model
+    (taint, "_check_model_reach"),           # a model the action does not list
 ]
+
+#: The one code the roster passes by name rather than as a literal: the model
+#: placement guarantee, which `model_route` owns and several modules raise.
+_CODE_CONSTANTS = {"_mr": model_route}
 
 _SOURCE = (
     "service Compute { fn run(x: Str) -> Str }\n"
@@ -157,12 +169,27 @@ def test_the_author_facing_roster_reads_real_raise_sites():
     # fails above, an emptied one here
     for module, function in AUTHOR_FACING:
         assert _function_raise_sites(module, function), (module, function)
-    assert len(_author_facing_sites()) >= 12
+    assert len(_author_facing_sites()) >= 20
+
+
+def _code_of(call: ast.Call) -> str | None:
+    """The code a raise names: a literal, or `<module>.CODE` of a module in
+    `_CODE_CONSTANTS` whose code is a guarantee (a guarantee is never hidden
+    from the curriculum, which counts literal codes only). Else None."""
+    code = _keyword(call, "code")
+    if isinstance(code, ast.Constant) and isinstance(code.value, str):
+        return code.value
+    if (isinstance(code, ast.Attribute) and code.attr == "CODE"
+            and isinstance(code.value, ast.Name)
+            and code.value.id in _CODE_CONSTANTS):
+        named = _CODE_CONSTANTS[code.value.id].CODE
+        return named if named in diagnostics.GUARANTEES else None
+    return None
 
 
 def test_every_author_facing_refusal_names_a_literal_code():
     bare = [(where, call.lineno) for where, call in _author_facing_sites()
-            if not isinstance(_keyword(call, "code"), ast.Constant)]
+            if _code_of(call) is None]
     assert bare == [], f"refusals with no literal code=: {bare}"
 
 
@@ -175,9 +202,9 @@ def test_every_author_facing_refusal_passes_its_plain_sentence():
 def test_every_author_facing_site_names_its_own_code_and_a_known_kind():
     wrong = []
     for where, call in _author_facing_sites():
-        code = _keyword(call, "code")
+        code = _code_of(call)
         plain = _keyword(call, "plain")
-        if not (isinstance(code, ast.Constant) and isinstance(plain, ast.Call)
+        if not (code is not None and isinstance(plain, ast.Call)
                 and isinstance(plain.func, ast.Name)
                 and plain.func.id == "_plain" and len(plain.args) == 3
                 and all(isinstance(a, ast.Constant) or isinstance(a, ast.IfExp)
@@ -188,13 +215,13 @@ def test_every_author_facing_site_names_its_own_code_and_a_known_kind():
         kind = plain.args[1]
         kinds = ([kind.value] if isinstance(kind, ast.Constant)
                  else [kind.body.value, kind.orelse.value])
-        if said != code.value:
+        if said != code:
             wrong.append((where, call.lineno,
-                          f"code={code.value} but _plain names {said}"))
+                          f"code={code} but _plain names {said}"))
         for k in kinds:
-            if k not in SHARED.get(code.value, {}):
+            if k not in SHARED.get(code, {}):
                 wrong.append((where, call.lineno,
-                              f"{code.value} has no sentence kind {k!r}"))
+                              f"{code} has no sentence kind {k!r}"))
     assert wrong == []
 
 
@@ -221,17 +248,15 @@ def test_every_shared_sentence_is_one_a_refusal_gives():
 
 
 def test_every_shared_code_is_one_revl_explain_answers_for():
-    """A product that shows the sentence can also offer the explanation. A new
-    code with no guarantee goes through a named module constant and gets an
-    `OTHER_CODES` row (see `revl.plain`'s docstring). A literal `code="X"` would
-    be reserved, which `revl explain` refuses on purpose."""
-    from revl import diagnostics
+    """A product that shows the sentence can also offer the explanation. Every
+    code the table holds today is an existing guarantee; a refusal that needs
+    a new code is an open question (see `revl.plain`'s docstring)."""
     assert SHARED, "revl.plain.PLAIN is missing or empty"
     unanswered = sorted(code for code in SHARED
                         if not diagnostics.explain(code)["ok"])
     assert unanswered == [], (
-        f"`revl explain` has no answer for {unanswered}: pass a new code "
-        "through a module constant and give it an OTHER_CODES row")
+        f"`revl explain` has no answer for {unanswered}; see the open "
+        "question in revl.plain's docstring before adding a new code")
 
 
 # ------------------------------------------------------ (2) no internal terms

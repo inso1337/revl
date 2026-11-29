@@ -20,17 +20,14 @@ code the table does not hold, or names a kind its code has no sentence for.
 
 A later refusal an author can meet adds its row here rather than a new shape.
 
-Every code here must be one `revl explain` answers for: a guarantee in
-`diagnostics.GUARANTEES`, or a row in `diagnostics.OTHER_CODES`. A refusal with
-a code of its own that has no guarantee passes that code through a named module
-constant (`NEEDS_UNMET_CODE = "NEEDS_UNMET"`, then `code=NEEDS_UNMET_CODE`),
-never as a literal `code="..."`. tests/test_explain_coverage_2028.py counts a
-literal `RevlError(code="X")` outside the guarantee catalogue as a reserved code,
-one the evolution curriculum keeps unanswerable on purpose, and fails if
-`OTHER_CODES` gives it a row. The constant keeps the code in the emitted roster,
-so its `OTHER_CODES` row is required. A code that already exists (`G2`, `G8`,
-`T3`, `G-RETAIN`) is passed as a literal, as before.
-`tests/test_untrusted_refusal_plain_3432.py` checks this table against the rule.
+Every code here is one `revl explain` answers for: an existing guarantee
+(`G2`, `G8`, `G9`, `T3`, `G-RETAIN`, `G-SECRET`, `G-SECRET-FLOW`,
+`G-MODEL-PLACE`). A refusal that needs a new code of its own is an open
+question for the maintainer: tests/test_explain_coverage_2028.py and the
+evolution curriculum count a literal `RevlError(code="X")` outside the
+guarantee catalogue as a reserved code that `revl explain` must refuse, and
+whether a code with an `OTHER_CODES` row counts as explained in the curriculum
+is not settled. Settle that before adding one here.
 """
 
 from __future__ import annotations
@@ -56,7 +53,35 @@ PLAIN: dict[str, dict[str, str]] = {
     },
     "G8": {
         "use": "This change may only import files kept beside it: `{name}` "
-               "reaches outside, so send that file with the change instead.",
+               "reaches outside, so send that file with the change, or use an "
+               "installed module by its usual name.",
+    },
+    "G9": {
+        "flow": "`{name}` would act on input nobody has checked yet: check it "
+                "first with a check you have been given, then pass on the "
+                "checked value.",
+        "undeclared_endorse": "`{name}` marks input as safe, but the function "
+                              "it is in does not say it may: add `{name}` to "
+                              "that function's own declaration, or remove it.",
+    },
+    "G-SECRET": {
+        "flow": "A secret key reaches `{name}`, and a key may never leave the "
+                "code it was given to: stop passing it on.",
+        "endorse": "`{name}` cannot be written: a secret key can never be "
+                   "marked as safe to share, so remove it.",
+    },
+    "G-SECRET-FLOW": {
+        "flow": "A private value reaches `{name}`, which could show it to "
+                "others: pass it only where the receiver is marked "
+                "`Secret[T]`.",
+    },
+    "G-MODEL-PLACE": {
+        "ceiling": "`{name}` would send private data to a model it may not "
+                   "reach: send it to a model kept on this machine, or leave "
+                   "the private data out.",
+        "reach": "`{name}` uses a model this action does not list: add that "
+                 "model to the action's `route model` list, or use one it "
+                 "lists.",
     },
     "G-RETAIN": {
         "past_deadline": "`{name}` would store data past the date it may be "

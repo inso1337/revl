@@ -62,7 +62,7 @@ _HOLE_PLAIN = ("This change is not finished: `hole \"look it up\"` on line 3 "
                "sending it.")
 _USE_PLAIN = ("This change may only import files kept beside it: "
               "`use \"../outside.rvl\"` reaches outside, so send that file "
-              "with the change instead.")
+              "with the change, or use an installed module by its usual name.")
 
 
 @pytest.fixture
@@ -106,6 +106,17 @@ def test_a_retention_label_with_no_rule_carries_its_sentence():
     assert "with no retention policy" in refused.value.message
     assert refused.value.code == "G-RETAIN"
     assert "`keep`" in refused.value.plain
+
+
+def test_an_unchecked_input_flow_refusal_carries_its_sentence():
+    from revl.compiler import compile_files
+    with pytest.raises(RevlError) as refused:
+        compile_files([str(_ROOT / "examples" / "rejections"
+                           / "g9_closure_capture_launders_taint.rvl")])
+    assert refused.value.code == "G9"
+    assert refused.value.plain == (
+        "`run` would act on input nobody has checked yet: check it first "
+        "with a check you have been given, then pass on the checked value.")
 
 
 def test_a_sentence_naming_a_second_fact_is_built():
