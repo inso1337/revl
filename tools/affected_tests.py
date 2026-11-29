@@ -269,7 +269,11 @@ SELFHOST_ORACLE_TESTS = {
     "emit_go_module": ("tests/test_selfhost_emit_go.py",),
     "emit_java": ("tests/test_selfhost_emit_java.py",),
     "emit_py": ("tests/test_selfhost_emit_py.py",),
+    # The Python emitter is split across files (issue #3622); one oracle covers all.
+    "emit_py_core": ("tests/test_selfhost_emit_py.py",),
     "emit_rust": ("tests/test_selfhost_emit_rust.py",),
+    # The Rust emitter is split across files (issue #3621); one oracle covers all.
+    "emit_rust_core": ("tests/test_selfhost_emit_rust.py",),
     "emit_ts": ("tests/test_selfhost_emit_ts.py",),
     "emit_wasm": ("tests/test_selfhost_emit_wasm.py",),
     "lexer": ("tests/test_selfhost_lexer.py",),

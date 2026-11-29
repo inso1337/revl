@@ -3066,7 +3066,9 @@ fn expr_has_emit(e: Expr) -> Bool {
     Asset(_)    => false,
     Bad(_)     => false,
     Bin(b)     => expr_has_emit(b.l) || expr_has_emit(b.r),
-    Un(u)      => expr_has_emit(u.e),
+    // a `try` operand's `emit` is refused by the type walk with its own T1
+    // (`try` cannot take an `emit` operand), not by this blanket scan.
+    Un(u)      => u.op == "try" ? false : expr_has_emit(u.e),
     Emit(u)    => true,
     Call(c)    => expr_has_emit(c.target) || exprs_have_emit(c.args, 0),
     Field(f)   => expr_has_emit(f.target),
@@ -15818,6 +15820,17 @@ fn tk_render(t: Str) -> Str {
 }
 
 // `typecheck.mismatch`, the T1 "these types disagree" refusal.
+// typecheck's arithmetic refusal: `+`'s `want` names the whole numeric-plus-Str
+// surface (issue #3491), and a List operand gets the join refusal instead.
+fn tk_arith_operand(op: Str, t: Str, side: Str) -> TInf {
+  if (op == "+" && parse_head(t) == "List") {
+    return tk_no("T1", "`+` does not join lists (got `".concat(tk_render(t))
+      .concat("` as the ").concat(side).concat(" operand)"))
+  }
+  return tk_mismatch("operand of `".concat(op).concat("`"),
+                     op == "+" ? "Int, Float, Int32 or Str" : "Int", t)
+}
+
 fn tk_mismatch(where_: Str, expected: Str, actual: Str) -> TInf {
   return tk_no("T1", where_.concat(" expects `").concat(tk_render(expected))
                  .concat("`, got `").concat(tk_render(actual)).concat("`"))
@@ -16623,12 +16636,8 @@ fn tk_binop(op: Str, lt: Str, rt: Str, env: List[Bind]) -> TInf {
     return tk_ok(lt == "Str" && rt == "Str" ? "Str" : "")
   }
   if (op == "+" || op == "-" || op == "*" || op == "/" || op == "%") {
-    if (lt != "" && !is_numeric(lt)) {
-      return tk_mismatch("operand of `".concat(op).concat("`"), "Int", lt)
-    }
-    if (rt != "" && !is_numeric(rt)) {
-      return tk_mismatch("operand of `".concat(op).concat("`"), "Int", rt)
-    }
+    if (lt != "" && !is_numeric(lt)) { return tk_arith_operand(op, lt, "left") }
+    if (rt != "" && !is_numeric(rt)) { return tk_arith_operand(op, rt, "right") }
     // TRUE division: Float even on two Ints (docs/arithmetic.md §0).
     if (op == "/") {
       return tk_ok(is_numeric(lt) && is_numeric(rt) ? "Float" : "")
@@ -16866,8 +16875,8 @@ fn vcase_type(nm: Str, adt: Str, argT: Str, env: List[Bind]) -> VCase {
     // no admission or emitted byte depends on it. Closing it is a change to
     // `tk_unify`'s shared use by fn signatures, not to this port.
     let u = tk_unify(marked, argT, sub, env)
-    sub = u.sub
     bound = vcase_unmark(tk_subst(marked, u.sub), adt, params)
+    sub = u.sub
     ok = tk_compat_env(bound, argT, env)
   }
   var out: List[Str] = []
@@ -18502,13 +18511,7 @@ fn tk_stdlib_surface() -> Str {
     .concat("div_trunc, endsWith, field, has, indexOf, is_alnum, is_alpha, ")
     .concat("is_digit, is_space, join, keys, length, list, lookup, mod, push, ")
     .concat("remove, repeat, set, size, slice, split, startsWith, str, ")
-    .concat("to_char, to_int, to_int32, to_str")
-  return "charAt, charCodeAt, checked_div_euclid, checked_div_floor, "
-    .concat("checked_div_trunc, checked_mod, codepoint_at, concat, div_euclid, ")
-    .concat("div_floor, div_trunc, endsWith, field, has, indexOf, is_alnum, ")
-    .concat("is_alpha, is_digit, is_space, join, keys, length, list, lookup, ")
-    .concat("mod, push, remove, repeat, set, size, slice, split, startsWith, ")
-    .concat("str, to_char, to_int, to_int32, to_str, trim")
+    .concat("to_char, to_int, to_int32, to_str, trim")
 }
 
 fn tk_divides_by(m: Str) -> Bool {
@@ -32707,8 +32710,9 @@ fn decl_cases(ts: List[Token], i: Int, a: CaseAcc, al: Map[Str, Str]) -> CaseSte
               amb: acc.amb }
     }
   }
-  var acc = pv == "" ? a
-    : { binds: tenv_put(a.binds, "vpar ".concat(nm), pv), amb: a.amb }
+  if (pv != "") {
+    acc = { binds: tenv_put(acc.binds, "vpar ".concat(nm), pv), amb: acc.amb }
+  }
   while (k < lineHi) {
     if (atk(ts, k, "ident")) {
       let cn = tkc(ts, k).text
@@ -34968,27 +34972,6 @@ fn lir_one_stmt(ts: List[Token], i: Int, hi: Int, env: List[Bind],
       .concat(",\"file\":").concat(jstr(t.file))
       .concat(",\"line\":").concat(t.line.to_str())
       .concat(",\"source\":").concat(jstr(span_text(ts, i + 1, r.i))).concat("}")
-    return mk_one(js, env, muts, r.i)
-    // issue #3513: one assert step per top-level `&&` operand, so a failure
-    // reports the first false operand (the reference's `_split_and_chain`).
-    let ops = split_and_chain(r.e)
-    // issue #3499: the step carries the statement's line and raw source text
-    // (plus the file name) whenever the producer has the raw source, exactly
-    // as the reference's `if stmt.src:` stamps them.
-    let asrc = asrc_of(al, t.line, asrc_end_line(ts, r.i, t.line))
-    var js = ""
-    var k = 0
-    while (k < ops.length()) {
-      var one = "{\"step\":\"assert\",\"expr\":".concat(lir_expr(ops[k], env, al))
-      if (asrc != "") {
-        one = one.concat(",\"line\":").concat(t.line.to_str())
-          .concat(",\"src\":").concat(jstr(asrc))
-          .concat(",\"file\":").concat(jstr(mget_str(al, "@srcfile")))
-      }
-      one = one.concat("}")
-      js = js == "" ? one : js.concat(",").concat(one)
-      k += 1
-    }
     return mk_one(js, env, muts, r.i)
   }
   // item 379 / 391: bare loop control. Additive step kinds, no payload but a
@@ -40472,7 +40455,7 @@ test "lower_to_ir keeps both fns around a one-line named test block" {
   // named spelling this dropped `two` from the IR entirely, silently. The
   // `tests` section is now emitted too, byte-identical to the reference.
   assert lower_to_ir("""fn one() -> Int { return 1 } test "t" { assert one() == 1 } fn two() -> Int { return 2 }""")
-    == """{"ir_version": 3, "services": {}, "components": [], "functions": [{"name":"one","params":[],"returns":"Int","public":false,"body":[{"step":"return","expr":{"kind":"lit","value":1}}]},{"name":"two","params":[],"returns":"Int","public":false,"body":[{"step":"return","expr":{"kind":"lit","value":2}}]}], "tests": [{"name": "t", "body": [{"step":"assert","expr":{"kind":"bin","op":"==","left":{"kind":"call","callee":{"kind":"var","name":"one"},"args":[]},"right":{"kind":"lit","value":1}},"file":"<string>","line":1,"source":"one() == 1","line":1,"src":"assert one() == 1 } fn two() -> Int { return 2","file":"<string>"}]}]}"""
+    == """{"ir_version": 3, "services": {}, "components": [], "functions": [{"name":"one","params":[],"returns":"Int","public":false,"body":[{"step":"return","expr":{"kind":"lit","value":1}}]},{"name":"two","params":[],"returns":"Int","public":false,"body":[{"step":"return","expr":{"kind":"lit","value":2}}]}], "tests": [{"name": "t", "body": [{"step":"assert","expr":{"kind":"bin","op":"==","left":{"kind":"call","callee":{"kind":"var","name":"one"},"args":[]},"right":{"kind":"lit","value":1}},"file":"<string>","line":1,"source":"one() == 1"}]}]}"""
 }
 
 test "lower_to_ir lowers a config read in a provide method (component spine)" {

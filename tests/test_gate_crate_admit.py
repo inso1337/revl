@@ -107,9 +107,19 @@ _CROSS_CHECK_EXCLUSIONS = {
     "selfhost/emit_wasm.rvl":
         "99 KB. >20 s debug measured; larger than parser.rvl (#333).",
     "selfhost/emit_rust.rvl":
-        "101 KB. >20 s debug measured; larger than parser.rvl (#333).",
+        "192 KB entry of the split Rust emitter (#3621). The whole emitter was "
+        "excluded at 101 KB; the entry is 6x parser.rvl, which costs 90 s "
+        "release (#333).",
+    "selfhost/emit_rust_core.rvl":
+        "185 KB, moved out of emit_rust.rvl (#3621), which was excluded for "
+        "the same reason. Larger than parser.rvl, 90 s release (#333).",
     "selfhost/emit_py.rvl":
-        "105 KB. >20 s debug measured; larger than parser.rvl (#333).",
+        "248 KB entry of the split Python emitter (#3622). The whole emitter "
+        "was excluded at 105 KB; the entry is 8x parser.rvl, which costs 90 s "
+        "release (#333).",
+    "selfhost/emit_py_core.rvl":
+        "48 KB, moved out of emit_py.rvl (#3622), which was excluded for the "
+        "same reason. Larger than parser.rvl, 90 s release (#333).",
     "selfhost/emit_ts.rvl":
         "133 KB. >20 s debug measured; larger than parser.rvl (#333).",
     "selfhost/emit_java.rvl":
