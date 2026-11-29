@@ -130,9 +130,16 @@ extern acquire fn sq_open() -> Conn undo sq_close(result) = @py {
     return conn
 }
 
-extern pure fn sq_close(conn: Conn) -> Unit = @py {
+// Closing is a write, so it is declared `acquire` with an inverse. Nothing
+// reopens a closed connection, so the inverse is `settled`, which does
+// nothing.
+extern acquire fn sq_close(conn: Conn) -> Unit undo settled() = @py {
     conn.close()
     return
+}
+
+extern pure fn settled() -> Unit = @py {
+    return None
 }
 
 // A point read by id, whoever owns the row: `visible` decides what the caller
@@ -155,16 +162,19 @@ extern pure fn sq_owned_by(conn: Conn, owner: Str) -> List[OwnedNote] = @py {
     return [{"id": r[0], "owner": r[1], "title": r[2], "body": r[3]} for r in rows]
 }
 
-// The row write and its inverse DELETE.
-extern pure fn sq_insert(conn: Conn, id: Str, owner: Str, title: Str, body: Str) -> Unit = @py {
+// The row write and its inverse DELETE. The INSERT is an `acquire` whose
+// result is the handle the DELETE needs, since an inverse sees only the
+// result. Both run in the activation body, where an `acquire` is admitted.
+extern acquire fn sq_insert(conn: Conn, id: Str, owner: Str, title: Str, body: Str) -> Inserted undo sq_remove(result) = @py {
     t, i, o, ti, b = conn.ident("owned_notes", "id", "owner", "title", "body")
     conn.execute("INSERT INTO " + t + " (" + i + ", " + o + ", " + ti + ", " + b
                  + ") VALUES (?, ?, ?, ?)", (id, owner, title, body))
     conn.commit()
-    return
+    return {"conn": conn, "id": id}
 }
 
-extern pure fn sq_remove(conn: Conn, id: Str) -> Unit = @py {
+extern acquire fn sq_remove(row: Inserted) -> Unit undo settled() = @py {
+    conn, id = row["conn"], row["id"]
     t, i = conn.ident("owned_notes", "id")
     conn.execute("DELETE FROM " + t + " WHERE " + i + " = ?", (id,))
     conn.commit()
@@ -176,10 +186,10 @@ extern pure fn sq_remove(conn: Conn, id: Str) -> Unit = @py {
 component OwnedSqliteStore provides store: OwnedNoteStore {
   let db = effect sq_open() undo sq_close(db)
 
-  effect sq_insert(db, "pn-0", "alice", "plan", "alice only")
-  undo   sq_remove(db, "pn-0")
-  effect sq_insert(db, "pn-1", "bob", "todo", "bob only")
-  undo   sq_remove(db, "pn-1")
+  let seed0 = effect sq_insert(db, "pn-0", "alice", "plan", "alice only")
+  undo   sq_remove(seed0)
+  let seed1 = effect sq_insert(db, "pn-1", "bob", "todo", "bob only")
+  undo   sq_remove(seed1)
 
   provide store {
     fn get(who, id) = visible(sq_get(db, id), subject_of(who))

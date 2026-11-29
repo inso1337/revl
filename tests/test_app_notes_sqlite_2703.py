@@ -151,10 +151,30 @@ def test_the_public_create_is_an_insert_undone_by_the_delete():
 
 def test_both_seeded_rows_are_inserts_undone_by_the_delete():
     comp = _component(compile_files(_roots(PRIVATE_SQLITE)), "OwnedSqliteStore")
-    effects = _effects(comp["body"])
-    assert [(e["acquire"]["name"], (e.get("undo") or {}).get("name"),
-             e["acquire"]["args"][1].get("value")) for e in effects] == [
-        ("sq_insert", "sq_remove", "pn-0"), ("sq_insert", "sq_remove", "pn-1")]
+    seeds = [s for s in comp["body"] if s.get("step") == "let-effect"
+             and s["acquire"]["name"] == "sq_insert"]
+    assert [((s.get("undo") or {}).get("name"), s["acquire"]["args"][1].get("value"))
+            for s in seeds] == [("sq_remove", "pn-0"), ("sq_remove", "pn-1")]
+
+
+def test_the_writes_revl_admits_as_acquire_are_declared_acquire():
+    """Every write is an `acquire` with a declared inverse, except the public
+    INSERT, which runs inside a provide method where revl admits no acquire
+    (#3838) and keeps its inverse at the call site."""
+    want = {NOTES_SQLITE: {"sq_close": "acquire", "sq_remove": "acquire",
+                           "sq_insert": "pure"},
+            PRIVATE_SQLITE: {"sq_close": "acquire", "sq_remove": "acquire",
+                             "sq_insert": "acquire"}}
+    for app, classes in want.items():
+        audit = json.loads(subprocess.run(
+            [sys.executable, "-m", "revl", "audit", "--json", *_roots(app)],
+            cwd=ROOT, capture_output=True, text=True, timeout=300, check=True,
+            env={**os.environ, "PYTHONPATH": str(ROOT / "src")}).stdout)
+        externs = {x["name"]: x for x in audit["externs"]}
+        for name, cls in classes.items():
+            assert externs[name]["class"] == cls, (app.name, name)
+            if cls == "acquire":
+                assert externs[name]["inverse"] == "declared", (app.name, name)
 
 
 # ------------------------------------------------- file-backed undo teeth

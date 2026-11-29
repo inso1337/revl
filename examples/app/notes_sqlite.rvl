@@ -116,9 +116,16 @@ extern acquire fn sq_open() -> Conn undo sq_close(result) = @py {
     return conn
 }
 
-extern pure fn sq_close(conn: Conn) -> Unit = @py {
+// Closing is a write, so it is declared `acquire` with an inverse. Nothing
+// reopens a closed connection, so the inverse is `settled`, which does
+// nothing.
+extern acquire fn sq_close(conn: Conn) -> Unit undo settled() = @py {
     conn.close()
     return
+}
+
+extern pure fn settled() -> Unit = @py {
+    return None
 }
 
 // A point read: the row for `id`, or `None`.
@@ -146,7 +153,10 @@ extern pure fn sq_size(conn: Conn) -> Int = @py {
 }
 
 // The row write and its inverse: `sq_insert` is the INSERT, `sq_remove` the
-// DELETE that `create` declares as its `undo`.
+// DELETE that `create` declares as its `undo`. The INSERT stays `pure`
+// because it runs inside the `create` provide method, where revl admits no
+// `acquire` and no `witnessed` write with this shape (#3838); its inverse is
+// still declared at the call site, and `sq_remove` is declared `acquire`.
 extern pure fn sq_insert(conn: Conn, id: Str, title: Str, body: Str) -> Unit = @py {
     t, i, ti, b = conn.ident("notes", "id", "title", "body")
     conn.execute("INSERT INTO " + t + " (" + i + ", " + ti + ", " + b
@@ -155,7 +165,7 @@ extern pure fn sq_insert(conn: Conn, id: Str, title: Str, body: Str) -> Unit = @
     return
 }
 
-extern pure fn sq_remove(conn: Conn, id: Str) -> Unit = @py {
+extern acquire fn sq_remove(conn: Conn, id: Str) -> Unit undo settled() = @py {
     t, i = conn.ident("notes", "id")
     conn.execute("DELETE FROM " + t + " WHERE " + i + " = ?", (id,))
     conn.commit()
