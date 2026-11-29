@@ -52,6 +52,7 @@ service NoteStore {
 extern acquire fn sq_open() -> Conn undo sq_close(result) = @py {
     import re
     import sqlite3
+    import threading
 
     # Identifiers cannot be bound, so they reach statement text only through
     # `conn.ident(table, *columns)`, which checks them against this declared
@@ -77,7 +78,37 @@ extern acquire fn sq_open() -> Conn undo sq_close(result) = @py {
                     refuse(table + "." + column)
             return [table] + list(columns)
 
-    conn = sqlite3.connect(":memory:", factory=DeclaredConn)
+        # The HTTP listener answers each request on its own thread, so the
+        # connection is opened with `check_same_thread=False` and every
+        # statement runs under one lock, its rows read before the lock is
+        # released.
+        def execute(self, sql, params=()):
+            with lock:
+                cur = sqlite3.Connection.execute(self, sql, params)
+                return Rows(cur.fetchall(), cur.lastrowid)
+
+        def commit(self):
+            with lock:
+                sqlite3.Connection.commit(self)
+
+        def close(self):
+            with lock:
+                sqlite3.Connection.close(self)
+
+    class Rows:
+        def __init__(self, rows, lastrowid):
+            self.rows, self.lastrowid = rows, lastrowid
+
+        def fetchone(self):
+            return self.rows[0] if self.rows else None
+
+        def fetchall(self):
+            return self.rows
+
+    lock = threading.Lock()
+
+    conn = sqlite3.connect(":memory:", factory=DeclaredConn,
+                           check_same_thread=False)
     t, i, ti, b = conn.ident("notes", "id", "title", "body")
     conn.execute("CREATE TABLE " + t + " (" + i + " TEXT PRIMARY KEY, "
                  + ti + " TEXT, " + b + " TEXT)")

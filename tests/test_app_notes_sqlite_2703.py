@@ -16,14 +16,21 @@ sqlite database. The checks here:
   same answers on both drivers, and unload residue-free; the authorized routes
   serve an owner their own notes, answer another owner's note exactly as an
   absent one, and answer a missing credential 401, on both drivers; and
+* the INSERTs carry the DELETE as their undo in the IR, and a file-backed
+  build of each driver shows the rows gone after teardown, while a build whose
+  DELETE does nothing leaves them behind;
+* one route per composition answers over a real socket through the threaded
+  HTTP listener, on both drivers; and
 * the sqlite files' own lifecycle tests pass under `revl test`.
 """
 
 import importlib.util
 import json
 import os
+import socket
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -32,7 +39,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from revl import compile_files  # noqa: E402
-from revl.mcp.http_face import HttpComposedServer  # noqa: E402
+from revl.mcp.http_face import HttpComposedServer, build_http_server  # noqa: E402
 
 APP_DIR = ROOT / "examples" / "app"
 NOTES = APP_DIR / "notes.rvl"
@@ -121,6 +128,108 @@ def test_the_sqlite_files_keep_sql_inside_extern_bodies():
             if not in_py and not line.lstrip().startswith("//"):
                 for word in ("SELECT ", "INSERT ", "DELETE ", "CREATE TABLE"):
                     assert word not in line, (app.name, line)
+
+
+def _component(ir: dict, name: str) -> dict:
+    return next(c for c in ir["components"] if c["name"] == name)
+
+
+def _effects(steps: list) -> list:
+    return [s for s in steps if s.get("step") == "effect"]
+
+
+def test_the_public_create_is_an_insert_undone_by_the_delete():
+    comp = _component(compile_files(_roots(NOTES_SQLITE)), "SqliteStore")
+    provide = next(s for s in comp["body"]
+                   if s.get("step") == "provide" and s.get("name") == "store")
+    create = next(m for m in provide["methods"] if m["name"] == "create")
+    effects = _effects(create["body"])
+    assert len(effects) == 1
+    assert effects[0]["acquire"]["name"] == "sq_insert"
+    assert (effects[0].get("undo") or {}).get("name") == "sq_remove"
+
+
+def test_both_seeded_rows_are_inserts_undone_by_the_delete():
+    comp = _component(compile_files(_roots(PRIVATE_SQLITE)), "OwnedSqliteStore")
+    effects = _effects(comp["body"])
+    assert [(e["acquire"]["name"], (e.get("undo") or {}).get("name"),
+             e["acquire"]["args"][1].get("value")) for e in effects] == [
+        ("sq_insert", "sq_remove", "pn-0"), ("sq_insert", "sq_remove", "pn-1")]
+
+
+# ------------------------------------------------- file-backed undo teeth
+
+# Each driver turned file-backed by mechanical rewrites of its own source (the
+# connection opens a temp file, the schema statement gains IF NOT EXISTS), with
+# one lifecycle test in place of the file's own. A file outlives the
+# connection, so what the undo left is read after the run; a fresh `:memory:`
+# database on reload could not tell a DELETE that ran from one that did not.
+_LIFECYCLE_MARKER = (
+    "// ---------------------------------------------------------------- lifecycle")
+_DELETE_LINE = 'conn.execute("DELETE FROM " + t + " WHERE " + i + " = ?", (id,))'
+
+_TEETH = {
+    "public": (NOTES_SQLITE, "notes", '''
+lifecycle test "an aborted create leaves no row in the file" {
+  load SqliteStore
+  load NotesHttp
+  call notes_api.create_note({ title: "doomed", body: "x" })
+  abort
+  assert no_residue
+}
+'''),
+    "private": (PRIVATE_SQLITE, "owned_notes", '''
+lifecycle test "the seeded rows leave the file on teardown" {
+  load OwnedSqliteStore
+  unload OwnedSqliteStore
+  assert no_residue
+}
+'''),
+}
+
+
+def _swap_once(src: str, old: str, new: str) -> str:
+    assert src.count(old) == 1, old
+    return src.replace(old, new)
+
+
+def _run_file_backed(tmp_path: Path, which: str, broken: bool) -> tuple:
+    app, table, test = _TEETH[which]
+    db = tmp_path / "notes.db"
+    src = app.read_text(encoding="utf-8")
+    src = src[:src.index(_LIFECYCLE_MARKER)]
+    src = _swap_once(src, 'sqlite3.connect(":memory:",', f"sqlite3.connect({json.dumps(db.as_posix())},")
+    src = _swap_once(src, '"CREATE TABLE "', '"CREATE TABLE IF NOT EXISTS "')
+    if broken:
+        src = _swap_once(src, _DELETE_LINE, "pass")
+    path = tmp_path / app.name
+    path.write_text(src + test, encoding="utf-8")
+    roots = [str(path)] + ([str(AUTH)] if which == "private" else [])
+    result = _revl_test(roots)
+    import sqlite3
+
+    conn = sqlite3.connect(str(db))
+    try:
+        rows = conn.execute("SELECT id FROM " + table + " ORDER BY id").fetchall()
+    finally:
+        conn.close()
+    return result, [r[0] for r in rows]
+
+
+@needs_runtime
+@pytest.mark.parametrize("which", sorted(_TEETH))
+def test_the_undo_deletes_the_rows_the_driver_wrote(tmp_path, which):
+    result, rows = _run_file_backed(tmp_path, which, broken=False)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert rows == []
+
+
+@needs_runtime
+@pytest.mark.parametrize("which, left", [
+    ("private", ["pn-0", "pn-1"]), ("public", ["note-0"])])
+def test_a_delete_that_does_nothing_leaves_the_rows_and_is_seen(tmp_path, which, left):
+    _result, rows = _run_file_backed(tmp_path, which, broken=True)
+    assert rows == left
 
 
 # ---------------------------------------------------- routing, runtime-free
@@ -274,6 +383,56 @@ def test_live_private_routes_scope_notes_the_same_on_both_drivers(dev_stub, app,
     assert driver in disposed
 
 
+def _http_get(port: int, path: str, token=None) -> tuple:
+    auth = b"" if token is None else b"Authorization: Bearer " + token.encode() + b"\r\n"
+    payload = (b"GET " + path.encode() + b" HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+               + auth + b"Connection: close\r\n\r\n")
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+        sock.settimeout(5)
+        sock.sendall(payload)
+        blob = b""
+        while chunk := sock.recv(65536):
+            blob += chunk
+    head, _, body = blob.partition(b"\r\n\r\n")
+    return int(head.split()[1]), json.loads(body) if body else None
+
+
+@needs_runtime
+@pytest.mark.parametrize("app, driver, path, token, want", [
+    (NOTES, "MemoryStore", "/notes", None, []),
+    (NOTES_SQLITE, "SqliteStore", "/notes", None, []),
+    (PRIVATE, "OwnedMemoryStore", "/private/notes", "bob", ["pn-1"]),
+    (PRIVATE_SQLITE, "OwnedSqliteStore", "/private/notes", "bob", ["pn-1"]),
+], ids=["public-memory", "public-sqlite", "private-memory", "private-sqlite"])
+def test_a_route_answers_over_a_socket_on_both_drivers(dev_stub, app, driver, path,
+                                                        token, want):
+    """The listener answers each request on its own thread, not the one that
+    opened the store, so this is where a connection bound to one thread fails."""
+    session, face = _live(app)
+    httpd = build_http_server(face, "127.0.0.1", 0)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    try:
+        for _ in range(2):
+            status, body = _http_get(httpd.server_address[1], path, token)
+            assert status == 200, body
+            assert [n["id"] for n in body] == want
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        thread.join(timeout=5)
+        report = session.unload()
+    assert report["noResidue"] is True
+
+
+def _revl_test(roots: list) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, "-m", "revl", "test", *roots],
+        cwd=ROOT, capture_output=True, text=True, timeout=300,
+        env={**os.environ, "PYTHONPATH": str(ROOT / "src")},
+    )
+
+
 @needs_runtime
 @pytest.mark.parametrize("app, passes", [
     (NOTES_SQLITE, [
@@ -284,11 +443,7 @@ def test_live_private_routes_scope_notes_the_same_on_both_drivers(dev_stub, app,
     (PRIVATE_SQLITE, ["the seeded sqlite store reverts residue-free"]),
 ], ids=["public", "private"])
 def test_the_sqlite_lifecycle_tests_pass(app, passes):
-    result = subprocess.run(
-        [sys.executable, "-m", "revl", "test", *_roots(app)],
-        cwd=ROOT, capture_output=True, text=True, timeout=300,
-        env={**os.environ, "PYTHONPATH": str(ROOT / "src")},
-    )
+    result = _revl_test(_roots(app))
     assert result.returncode == 0, result.stdout + result.stderr
     for title in passes:
         assert f"PASS {title}" in result.stdout
