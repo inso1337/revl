@@ -9148,7 +9148,8 @@ component D provides r: R {
 # ---- issue #3342: a `handoff <key>: Map[K, V]` types the component's one Map --
 def _handoff_map_3342(put_ty: str = "Str", state: str | None = "Map[Str, Int]",
                       get_ret: str = "Int", get_body: str = 'm.get("k") ?? 0',
-                      extra: str = "") -> str:
+                      extra: str = "",
+                      plus_body: str = '(m.get("k") ?? 0) + 1') -> str:
     handoff = f"  handoff k: {state}\n" if state else ""
     return (f"service K {{ emission fn put(v: {put_ty})\n"
             f"  fn get() -> {get_ret}\n  fn plus() -> Int }}\n"
@@ -9157,7 +9158,7 @@ def _handoff_map_3342(put_ty: str = "Str", state: str | None = "Map[Str, Int]",
             f"{extra}  provide k {{\n"
             '    fn put(v) { effect m.insert("k", v) undo m.remove("k") }\n'
             f"    fn get() = {get_body}\n"
-            '    fn plus() = (m.get("k") ?? 0) + 1\n  }\n}\n')
+            f"    fn plus() = {plus_body}\n  }}\n}}\n")
 
 GATE_3107_ADMITTED = [
     ("shorthand", "fn twice(x: Int) -> Int = x * 2\n"),
@@ -9187,6 +9188,13 @@ _HANDOFF_MAP_3342 = [
     ("no_handoff", _handoff_map_3342(state=None), ""),
     ("two_maps", _handoff_map_3342(
         extra="  let n = effect Map.new() undo n.drop()\n"), ""),
+    # K and V are checked with qualifiers erased, as every other type is
+    ("secret_value", _handoff_map_3342(
+        put_ty="Secret[Str]", state="Map[Str, Secret[Str]]",
+        get_ret="Int", get_body="0", plus_body="1"), ""),
+    ("plain_into_secret", _handoff_map_3342(
+        put_ty="Int", state="Map[Str, Secret[Str]]",
+        get_ret="Opt[Secret[Str]]", get_body='m.get("k")', plus_body="1"), "T1"),
 ]
 
 

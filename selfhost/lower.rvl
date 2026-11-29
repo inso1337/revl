@@ -9135,8 +9135,9 @@ fn hm_rows(env: List[Bind], comp: CompD) -> List[Bind] {
   }
   if (n != 1) { return env }
   let decl = "handoff ".concat(comp.hoff.name).concat(": ").concat(tk_render(t))
-  return tenv_put(tenv_put(tenv_put(env, "hmapk ".concat(bind), targs[0]),
-                           "hmapv ".concat(bind), targs[1]),
+  // K and V with qualifiers erased, as the base checker sees every type
+  return tenv_put(tenv_put(tenv_put(env, "hmapk ".concat(bind), taint_strip(targs[0])),
+                           "hmapv ".concat(bind), taint_strip(targs[1])),
                   "hmapd ".concat(bind), decl)
 }
 

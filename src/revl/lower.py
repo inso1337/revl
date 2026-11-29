@@ -1363,7 +1363,10 @@ def _handoff_map_binding(body: list) -> tuple[str, str, str, str] | None:
             if isinstance(s, LetEffect) and s.bind and _is_map_new(s.acquire)]
     if len(maps) != 1:
         return None
-    return (maps[0], targs[0], targs[1],
+    # K and V reach the base checker with qualifiers erased, as every other
+    # type does (`Secret[Str]` is a `Str` to it); the declaration text keeps
+    # the spelling the program wrote.
+    return (maps[0], strip_qualifiers(targs[0]), strip_qualifiers(targs[1]),
             f"handoff {decl.key}: {render_type(decl.state_type)}")
 
 

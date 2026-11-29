@@ -28,7 +28,7 @@ from revl import RevlError, compile_source  # noqa: E402
 
 def _program(*, put_ty: str = "Str", state: str | None = "Map[Str, Int]",
              get_ret: str = "Int", get_body: str = 'm.get("k") ?? 0',
-             extra: str = "") -> str:
+             extra: str = "", plus_body: str = '(m.get("k") ?? 0) + 1') -> str:
     handoff = f"  handoff k: {state}\n" if state else ""
     return (
         f"service K {{ emission fn put(v: {put_ty})\n"
@@ -41,7 +41,7 @@ def _program(*, put_ty: str = "Str", state: str | None = "Map[Str, Int]",
         "  provide k {\n"
         '    fn put(v) { effect m.insert("k", v) undo m.remove("k") }\n'
         f"    fn get() = {get_body}\n"
-        '    fn plus() = (m.get("k") ?? 0) + 1\n'
+        f"    fn plus() = {plus_body}\n"
         "  }\n"
         "}\n")
 
@@ -94,6 +94,34 @@ def test_an_activation_body_insert_is_held_to_the_declaration_too():
 
 def test_the_declared_program_compiles():
     compile_source(_program(put_ty="Int"), "t.rvl")
+
+
+def test_a_secret_value_is_written_into_a_secret_map():
+    # K and V are checked with qualifiers erased, as every other type is: a
+    # `Secret[Str]` parameter is a `Str` to the base checker, and so is the
+    # declared `Secret[Str]` slot it is inserted into.
+    compile_source(_program(put_ty="Secret[Str]", state="Map[Str, Secret[Str]]",
+                            get_ret="Int", get_body="0",
+                            plus_body="1"), "t.rvl")
+
+
+def test_a_secret_read_back_passes_the_checker_and_meets_the_flow_pass():
+    # `get` is `Opt[Secret[Str]]` to the checker (no T1); returning it across
+    # the service bridge is the flow pass's refusal, as for any Secret.
+    err = _refusal(_program(put_ty="Secret[Str]", state="Map[Str, Secret[Str]]",
+                            get_ret="Opt[Secret[Str]]", get_body='m.get("k")',
+                            plus_body="1"))
+    assert err.code == "G-SECRET-FLOW"
+
+
+def test_a_plain_value_written_into_a_secret_map_is_still_held_to_v():
+    err = _refusal(_program(put_ty="Int", state="Map[Str, Secret[Str]]",
+                            get_ret="Opt[Secret[Str]]", get_body='m.get("k")',
+                            plus_body="1"))
+    assert err.line == 8
+    assert err.message == ("`insert` value of the Map typed by "
+                           "`handoff k: Map[Str, Secret[Str]]` expects `Str`, "
+                           "got `Int`")
 
 
 def test_a_map_with_no_handoff_declaration_is_unchanged():
