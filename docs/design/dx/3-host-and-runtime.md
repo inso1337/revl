@@ -218,6 +218,65 @@ Each plan says which emitters it touches. Grammar and checker changes are
 Runtime-only changes (the serve path, `revl call`, doctor) are py-side Python
 and need no selfhost work.
 
+### D5. Every new refusal carries a code and a plain sentence
+
+The sibling design (2-language-surface.md, D3) sets the contract: every
+`RevlError` an author can meet carries `plain=` (one sentence, names the
+author's identifier, says what to write instead, none of the words
+`tests/test_untrusted_refusal_plain_3432.py` forbids) and a `code` that `revl
+explain` answers for, either an existing family or a new `diagnostics.
+OTHER_CODES` row with `category`, `guarantee`, `meaning`, `fix`
+(`tests/test_explain_coverage_2028.py` derives the roster from every
+`code="..."` in the tree, so a code without a row fails there). Preflight
+refusals in `run.py` are strings printed as `error: ...` today, with no code;
+the new ones below are raised as `RevlError` and rendered by the same path,
+so they join the contract. Route lowering refusals (`lower.py` ~5085-5200) and
+the R0 and undo-scope refusals (~5340, ~3473) carry no `code=` today either;
+the ones this group touches gain one.
+
+New rows for `OTHER_CODES`:
+
+| code | category | refusals |
+|---|---|---|
+| `CONFIG_SOURCE` | environment | a `from env`/`from arg` clause outside a `boot` component; a source value that does not parse as the field's type; a required field whose source is unset; one field arriving by two doors; a program flag no field declares (#3506, #3767) |
+| `UNKNOWN_OPERATION` | entry | `revl call` with a key or operation the IR does not serve (#3438) |
+| `ROUTE_SHAPE` | boundary | two `Bytes` parameters, `Bytes` on `get`/`head`, a missing or misplaced `Line` parameter, a `stream`/`ws` operation not returning `Result[Unit, ApiError]` (#3540) |
+| `ROUTE_UNWIRED` | environment | a `stream`/`ws` route served with no row providing the face's `Wire` (#3540) |
+| `NEEDS_UNMET` | environment | a `spec` with no `dist` on py (compile time); a module missing or a version outside `spec` on the selected tier (preflight) (#3443) |
+
+Existing families reused where honest: `G-SECRET` for `Secret[T] ... from
+arg`, a `Secret` parameter on `revl call`'s argv, and a `Secret` member under
+`decode`/`encode`; `T1` for a `revl call` argument that does not match the
+declared parameter type; `G4` with category `validated` for a `decode`/`encode`
+type the expressibility gate refuses (the code the `validated` boundary raises
+at `lower.py` ~4866); `G4` with category `reversibility` for the R0 and
+undo-scope refusals of #3515; `TIER_REFUSED` for `revl call` and `decode` on a
+tier that lacks them; `SESSION_BUSY` unchanged.
+
+Plain sentences, one per refusal, in the table module 2-language-surface.md D3
+introduces (keyed by code and kind), for example:
+
+- `CONFIG_SOURCE`, two doors: "`smtp_port` arrives both from `CLOUD_SMTP_PORT`
+  and from the environment file; keep one."
+- `CONFIG_SOURCE`, unknown flag: "no config field is declared `from arg
+  "--colour"`; declare one in the boot component or drop the flag."
+- `G-SECRET`, from arg: "`signing` is a secret, and a command-line flag is
+  visible to every process; read it `from env` or from the environment file."
+- `UNKNOWN_OPERATION`: "`launcher` has no operation `stop`; it provides
+  `start`."
+- `ROUTE_SHAPE`, two raw: "`upload` names two `Bytes` parameters; the request
+  body binds to one."
+- `ROUTE_UNWIRED`: "`VoiceApi.speech` is a `route stream`, but no row in this
+  composition provides `Wire`; add `row @lines from "stdlib/http_wire.rvl"`."
+- `NEEDS_UNMET`, preflight: "`transcribe` needs the module `faster_whisper`
+  on this tier and it is not installed."
+- `G4` reversibility, R0: "`put_row` can fail and must be reversible: declare
+  it `witnessed`, return `Result[Witness, Error]`, and undo with the witness,
+  as `stdlib/fs.rvl` `write` does."
+
+Each issue's implementation names its rows; the tests of each issue assert
+the code and that `plain` is set and free of the forbidden words.
+
 ---
 
 ## #3515: a reversible host write that can fail
@@ -283,8 +342,10 @@ after a crash only the WAL survives, and closure-captured arguments are not in
 it.
 
 **Implementation.**
-- `src/revl/lower.py`: the two hints (R0 at ~5340, scope at ~3473 and ~3481).
-  Mirror in `selfhost/lower.rvl` (~15185 and the R0 site near ~15370);
+- `src/revl/lower.py`: the two hints (R0 at ~5340, scope at ~3473 and ~3481),
+  and both refusals gain `code="G4", category="reversibility"` and the D5
+  `plain=` sentence (they carry no code today, so `revl explain` cannot name
+  them). Mirror in `selfhost/lower.rvl` (~15185 and the R0 site near ~15370);
   regenerate the gate crate (`tools/build_gate_crate.py`) and the js/wasm
   gates.
 - `docs/syntax-2.0.md` §6.1 gains a subsection "a fallible, reversible host
@@ -403,6 +464,12 @@ question, suggested as an opt-in flag `--scrub-env`.
   byte-identical).
 - `grammar/revl.ebnf|.gbnf|.lark`, `docs/syntax-2.0.md` §6.2,
   `docs/environment-binding.md` (a fifth rule: "declared sources").
+- `src/revl/diagnostics.py`: `OTHER_CODES["CONFIG_SOURCE"]` (D5). The parse
+  refusals (`from` outside `boot`, `Secret from arg`) raise `RevlError` with
+  `code="CONFIG_SOURCE"` and `code="G-SECRET"`; the preflight refusals (type
+  parse, unset required, two doors) are raised as `RevlError(code=
+  "CONFIG_SOURCE")` from `_read_declared_sources` and `_env_contract_problem`
+  instead of returned as strings, each with its `plain=` sentence.
 - Emitters: none. The field reaches the component as config exactly as today.
 
 **Tests.** `tests/test_3506_config_from_env.py`, following
@@ -518,6 +585,11 @@ approval ceilings and the commit manifest apply unchanged.
 - `src/revl/mcp/arg_check.py`: `parse_cli_args(declared_params, positional,
   named) -> list` turning text into typed values from the declared types,
   refusing a `Secret[...]` parameter; `args_error` is then the check.
+- Codes (D5): `OTHER_CODES["UNKNOWN_OPERATION"]` for an unresolved
+  `key.method`; `T1` for an argument that does not match its declared type
+  (the `args_error` text with `plain=` naming the parameter); `G-SECRET` for a
+  `Secret` parameter on argv; `TIER_REFUSED` for a non-py `--backend` until
+  the seam slice lands. All four exit 2 and are raised before boot.
 - Tiers: py in process first. For ts/rust/go/java/wasm the bridge seam already
   carries `{"key","method","args"}`; `call` on those tiers is a follow-up slice
   that sends one call over the seam after `--once`-style boot
@@ -597,7 +669,9 @@ per field, no secret on argv. Part 2 changes nothing here.
 - Part 1: `src/revl/cli/parser.py` `run`, `serve`, `call` take
   `argparse.REMAINDER` after `--`; `src/revl/run.py` `_read_declared_sources`
   (from #3506) parses the vector against the `from arg` fields; refusals as
-  above. `audit_diff.py` source column shows `arg:--profile`.
+  above, each `code="CONFIG_SOURCE"` with its `plain=` sentence (D5), and the
+  `Secret from arg` parse refusal `code="G-SECRET"`. `audit_diff.py` source
+  column shows `arg:--profile`.
 - Part 2: the slow-call watchdog lands with #3444; the rest is design C.
 - Docs: `docs/mcp-http-transport.md` gains "one call at a time" with the
   timer-driven shape and a pointer to design C.
@@ -676,18 +750,43 @@ caller binding, the accumulator and the turn behave as today.
   the `_SessionTurn` per call on the owner thread, not around `run_forever`,
   so the loop idles holding nothing between calls, an embedder's other session
   can take the turn while the face is idle, and a second thread still gets
-  the named `SESSION_BUSY` after `_TURN_TIMEOUT` as today. This is the one
-  decision in the slice that needs the owner's confirmation, because the
-  turn's comment says every drive of a session loop takes it; the proposal is
-  that "drive" means "one call", which is what `run_until_complete` meant.
-  `_run` keeps refusing a drive from inside its own running loop. No separate
-  `loop_owner_thread` guard: `_SessionTurn` already is that guard.
-- `interop._sigterm_unwinds` becomes `loop.add_signal_handler(SIGTERM, ...)`.
-  `mcp/composed.py` `serve_composition` (stdio MCP) already runs on the main
-  thread; it adopts `acall` for parity.
-- The slow-call watchdog (a loop task that reports a call older than
-  `--slow-call-seconds`) lands here; it is the honest signal for #3767 part 2
-  until design C.
+  the named `SESSION_BUSY` after `_TURN_TIMEOUT` as today. Taking it inside a
+  coroutine must not block the loop: `_SessionTurn.__enter__` calls
+  `_TURN_LOCK.acquire(timeout=_TURN_TIMEOUT)` (~127), which would freeze the
+  owner loop for up to 30 s while another session holds the turn. `acall`
+  therefore uses a new `_SessionTurn.enter_async()`: the same holder and
+  lending checks, then `_TURN_LOCK.acquire(blocking=False)` retried with
+  `await asyncio.sleep(0.05)` until `_TURN_TIMEOUT` has elapsed, then the
+  same `SessionError(..., code="SESSION_BUSY")` with the same text. This is
+  the one decision in the slice that needs the owner's confirmation, because
+  the turn's comment says every drive of a session loop takes it; the
+  proposal is that "drive" means "one call", which is what
+  `run_until_complete` meant. `_run` keeps refusing a drive from inside its
+  own running loop. No separate `loop_owner_thread` guard: `_SessionTurn`
+  already is that guard.
+- `interop._sigterm_unwinds` is kept as it is: `signal.signal(SIGTERM,
+  interrupt)` raising `KeyboardInterrupt` into the main thread (#1553). A
+  loop signal handler would not do: `loop.add_signal_handler` runs its
+  callback as a loop callback, which cannot run while a sync host body blocks
+  the owner loop, so a stuck call would ignore SIGTERM. With the loop on the
+  main thread the raise lands inside the blocked body's frame, propagates
+  out of `run_forever`, and `serve_http`'s `finally` tears the session down
+  (LIFO undo, `HaltLatch` removed) exactly as the `run_until_complete` path
+  does today. A SIGTERM between calls interrupts `run_forever` at its
+  selector wait, same outcome. `mcp/composed.py` `serve_composition` (stdio
+  MCP) already runs on the main thread; it adopts `acall` for parity.
+- The slow-call watchdog runs on its own daemon thread, not as a loop task:
+  under D2 a sync host body blocks the owner loop thread, so a loop task
+  would only observe the stall after the call returned. `dispatch_one`
+  records `(started_at, key.method)` in a plain attribute before awaiting
+  the call and clears it after; the watchdog thread wakes every second,
+  and when the recorded call is older than `--slow-call-seconds` (default
+  30) writes the warning to stderr once per call ("`poller.run` has held
+  the session for 30 s; every other route waits"). The thread touches no
+  session state and takes no lock, so it cannot deadlock with the body.
+  This is the honest signal for #3767 part 2 until design C.
+- Codes and plain sentences per D5: `SESSION_BUSY` is unchanged; the
+  watchdog line is a warning, not a refusal, and carries none.
 - Doc table.
 
 **Tests.** `tests/test_3444_host_body_thread.py` (cordis, py): a body returning
@@ -696,8 +795,15 @@ caller binding, the accumulator and the turn behave as today.
 `act`) all report `true`. The serve case fails today (`false`, Thread-N). A
 second test: two concurrent GETs to a served session complete one after the
 other (single flight kept), and the operator-listener tests of
-`tests/test_serve_http_operator_listener_1553.py` still pass. A third: the
-slow-call warning appears for a sync body that sleeps past the deadline.
+`tests/test_serve_http_operator_listener_1553.py` still pass. A third: a
+routed sync body that sleeps 3 s under `--slow-call-seconds 1`; the test
+reads the server's stderr while the request is still open and asserts the
+warning has arrived before the response does (a loop-task watchdog fails
+this: the warning would only appear after the body returns). A fourth: send
+SIGTERM to a served process while a routed sync body is blocked in
+`time.sleep`; the process exits within the grace period with the teardown
+trace on stderr and no `HaltLatch` directory left (fails with a loop signal
+handler, passes with the kept `signal.signal` raise).
 
 **Open questions and risks.** The turn decision above. Hosts that embed a
 `Session` from their own running loop (`_require_distinct_loop`, items
@@ -836,6 +942,11 @@ extends to `Bytes`). Open lines are owned by one `acquire` and die with it.
   `ws`), `serve_http` preflight (the no-row refusal),
   `served_surface`/`export_openapi.py` (the OpenAPI export names bytes and
   event streams).
+- Codes (D5): `OTHER_CODES["ROUTE_SHAPE"]` on the lowering refusals (two
+  `Bytes`, `Bytes` on `get`/`head`, `Line` missing or misplaced, wrong return
+  type), with `plain=` naming the operation; `OTHER_CODES["ROUTE_UNWIRED"]`
+  on the serve preflight refusal, raised as `RevlError` from `serve_http`
+  before the session is loaded.
 - Depends on design C for the `take` loop and on #3357's provider code
   (present on py and ts).
 
@@ -1069,8 +1180,11 @@ gates, grammar, `schema/`; `src/revl/run.py` `_needs_problem(ir, backend)`
 beside `_required_config_problem`, called from `run_command`,
 `interop._run_serve`, `revl call`; `src/revl/doctor.py` `check_needs(prober,
 ir, tiers)` and `doctor_command` accepting files; `src/revl/audit_diff.py`
-needs rows; `docs/syntax-2.0.md` §6. Emitters: none (the clause emits
-nothing).
+needs rows; `docs/syntax-2.0.md` §6. Codes (D5): `OTHER_CODES["NEEDS_UNMET"]`
+on both the compile-time refusal (`spec` without `dist` on py, raised in
+`lower.py` with `plain=` naming the extern) and the preflight refusal
+(`_needs_problem` raises `RevlError(code="NEEDS_UNMET")` naming the extern,
+the module and the tier). Emitters: none (the clause emits nothing).
 
 **Tests.** `tests/test_3443_needs.py`: (1) an extern with `needs { py:
 ["no_such_module_3443"] }`: `python -m revl run --once` exits 1 before "==
@@ -1171,8 +1285,13 @@ re-materialised from or into plain JSON).
   integer/number/boolean/null, `const`, `oneOf`, `nullable`,
   `additionalProperties`, `contentEncoding`).
 - rust/go/java/wasm: emit a refusal "decode is not available on <tier> yet"
-  (named, like other tier refusals) in the first slice; follow with the
-  runtime pieces.
+  (`code="TIER_REFUSED"`, like other tier refusals) in the first slice;
+  follow with the runtime pieces.
+- Codes (D5): the expressibility refusals reuse `code="G4",
+  category="validated"` with the gate's messages and a `plain=` naming the
+  type and the offending member ("`Assessment.scores` is a `Map[Int, Str]`;
+  JSON object keys are text, so key it by `Str`"); a `Secret` member is
+  `code="G-SECRET"`.
 - `selfhost/emit_py.rvl`, `selfhost/emit_ts.rvl` mirror the emission for the
   differential oracle.
 
