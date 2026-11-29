@@ -88,6 +88,20 @@ component Store provides files: Files {
 """
 
 
+# R0 for a return that is not a `Result`: no fallible-write advice.
+ACQUIRE_INT = """
+extern pure fn g(h: Int) -> Unit = @py { return } = @ts { return }
+extern acquire fn f(x: Str) -> Int undo g(result) = @py { return 1 } = @ts { return 1 }
+"""
+
+# An emission's `compensate` slot shares the scope rule but has no inverse to
+# witness: it keeps the plain hint.
+COMPENSATE_NO_SCOPE = """
+extern pure fn g(h: Str) = @py { return None }
+extern emission fn notify(x: Str) compensate g(x) = @py { return None }
+"""
+
+
 def _refusal(src: str) -> RevlError:
     with pytest.raises(RevlError) as info:
         compile_source(src, "issue_3515.rvl")
@@ -103,8 +117,24 @@ def test_refusal_names_witnessed_and_fs(src):
     assert "witnessed" in hint, hint
     assert "stdlib/fs.rvl" in hint, hint
     assert err.code == "G4"
-    assert err.category == "reversibility"
+    assert err.category == "acquire"
     assert err.plain and "witnessed" in err.plain
+
+
+def test_r0_on_a_non_result_return_gives_no_witnessed_advice():
+    err = _refusal(ACQUIRE_INT)
+    assert "(item 308, R0)" in err.message
+    assert "witnessed" not in (err.hint or "")
+    assert "Result" not in err.plain and "Int" in err.plain
+    assert err.code == "G4" and err.category == "acquire"
+
+
+def test_compensate_slot_keeps_the_plain_scope_hint():
+    err = _refusal(COMPENSATE_NO_SCOPE)
+    assert err.message.endswith("runs with no variables in scope")
+    assert "witnessed" not in (err.hint or "")
+    assert "undo" not in err.plain and "compensate" in err.plain
+    assert err.code == "G4"
 
 
 def test_refusal_messages_unchanged():
@@ -130,10 +160,15 @@ def test_hand_rolled_shape_compiles_on_py_and_ts():
     py = _load("python").emit(ir)
     ts = _load("typescript").emit(ir)
     assert "put_row" in py and "restore_row" in py
-    assert "put_row" in ts or "putRow" in ts
+    assert "put_row" in ts and "restore_row" in ts
 
 
 def test_fs_stdlib_shape_compiles():
     path = str(ROOT / "store_3515.rvl")
     ir = compile_files([path], sources={path: FS_STORE})
-    assert ir
+    externs = {e["name"]: e for e in ir["externs"]}
+    for name, inverse in (("write", "restore"), ("rm", "unrm")):
+        assert externs[name]["class"] == "witnessed"
+        undo = externs[name]["undo"]
+        assert undo["callee"]["name"] == inverse
+        assert undo["args"] == [{"kind": "var", "name": "result"}]

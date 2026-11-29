@@ -669,7 +669,7 @@ oversold:
   the target by name is the race the fd exists to avoid, so the ts preimage is
   a copy through the fd rather than an O(1) clone.
 
-## How it runs, and the one surface that is deferred
+## How it runs
 
 The runtime path is fully live: the fs bodies, the confinement guard, and the
 transactional teardown all run on the cordis-py tier
@@ -679,19 +679,16 @@ a clean commit, reverts both residue-free on an abort, refuses an out-of-root
 write, and its crossings are enumerated by the WAL discharge descriptors and
 `revl recover`.
 
-One surface is deferred to a later frontend slice: the cross-module call-site
-syntax. lower.py admits `effect write(...)` when `write` is a witnessed extern
-declared in the same file, but the parser recognizes a missing-`undo` witnessed
-call from a per-file set of witnessed names (`parser.py`, `_witnessed_names`)
-that is populated only from same-file `extern` declarations. An imported
-witnessed extern is therefore unknown at parse time, so `use "stdlib/fs.rvl"
-{ write }` followed by `effect write(...)` in a consumer does not yet parse.
-Teaching the parser that an imported name is witnessed is a frontend change
-that belongs with the lower.py / item 245 commit-UX work, not with this
-runtime-consuming item. Until it lands, a consumer builds the witnessed call
-site as the IR lower.py already emits (the demo and tests do exactly this over
-the real module bodies), and every other part of the feature is exercised for
-real.
+A consumer calls the module's externs across files the same way. `use
+"stdlib/fs.rvl" { write, rm, ... }` followed by `effect write(...)` or
+`effect rm(...)` compiles: the parser admits a bare-name call with no site
+`undo` and leaves the check to lower.py, which runs on the merged program after
+imports are resolved (item 315, `parser.py`), so the imported `write` and `rm`
+lower as class `witnessed` with their declared `undo restore(result)` and
+`undo unrm(result)`
+(`tests/test_3515_witnessed_hint.py::test_fs_stdlib_shape_compiles`). The
+refusal stays: a call that omits `undo` on an extern that turns out not to be
+witnessed is refused there with the same G4 message.
 
 ## Running it
 
