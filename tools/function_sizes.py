@@ -87,7 +87,7 @@ def measure(source: str) -> dict[str, tuple[int, int]]:
 
 
 def load_budget(path: Path = BUDGET) -> dict:
-    return json.loads(path.read_text())
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def ceiling_errors(name: str, entry: dict) -> list[str]:
@@ -145,7 +145,7 @@ def check(budget: dict, root: Path = ROOT) -> list[str]:
     limit = budget.get("limit", LIMIT)
     errors: list[str] = []
     for rel, entries in budget["files"].items():
-        sizes = measure((root / rel).read_text())
+        sizes = measure((root / rel).read_text(encoding="utf-8"))
         for fn, entry in entries.items():
             errors += ceiling_errors(f"{rel}::{fn}", entry)
             if fn not in sizes:
@@ -166,7 +166,7 @@ def tighten(budget: dict, root: Path = ROOT) -> dict:
     """Lower every ceiling to the measured size; never raise one."""
     limit = budget.get("limit", LIMIT)
     for rel, entries in budget["files"].items():
-        sizes = measure((root / rel).read_text())
+        sizes = measure((root / rel).read_text(encoding="utf-8"))
         for fn in list(entries):
             lines = sizes.get(fn, (0, 0))[0]
             if lines <= limit:
@@ -181,7 +181,7 @@ def snapshot(files: list[str], root: Path = ROOT, limit: int = LIMIT) -> dict:
     """A fresh budget recording every function over the limit."""
     out: dict = {"limit": limit, "files": {}}
     for rel in files:
-        sizes = measure((root / rel).read_text())
+        sizes = measure((root / rel).read_text(encoding="utf-8"))
         out["files"][rel] = {
             fn: {"recorded": n, "ceiling": n, "raised": []}
             for fn, (n, _) in sorted(sizes.items(), key=lambda kv: -kv[1][0]) if n > limit
@@ -190,7 +190,7 @@ def snapshot(files: list[str], root: Path = ROOT, limit: int = LIMIT) -> dict:
 
 
 def write_budget(budget: dict, path: Path = BUDGET) -> None:
-    path.write_text(json.dumps(budget, indent=1) + "\n")
+    path.write_text(json.dumps(budget, indent=1) + "\n", encoding="utf-8")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -208,7 +208,7 @@ def main(argv: list[str] | None = None) -> int:
     budget = load_budget(args.budget)
     if args.report:
         for rel in budget["files"]:
-            sizes = measure((ROOT / rel).read_text())
+            sizes = measure((ROOT / rel).read_text(encoding="utf-8"))
             top = sorted(sizes.items(), key=lambda kv: -kv[1][0])[:5]
             print(rel + ": " + "; ".join(f"{fn} {n}/{b}" for fn, (n, b) in top))
         return 0

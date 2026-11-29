@@ -131,7 +131,7 @@ def _fn(name: str, body_lines: int, indent: str = "") -> str:
 
 
 def _tree(tmp_path: Path, source: str) -> Path:
-    (tmp_path / "hot.py").write_text(source)
+    (tmp_path / "hot.py").write_text(source, encoding="utf-8")
     return tmp_path
 
 
@@ -275,7 +275,7 @@ def test_recorded_values_are_frozen_at_stage_0():
 
 
 def test_budget_file_is_well_formed():
-    budget = json.loads((ROOT / "tests" / "fixtures" / "function_size_budget.json").read_text())
+    budget = json.loads((ROOT / "tests" / "fixtures" / "function_size_budget.json").read_text(encoding="utf-8"))
     for rel, entries in budget["files"].items():
         assert (ROOT / rel).is_file(), rel
         for fn, entry in entries.items():
