@@ -785,33 +785,83 @@ def _pad(a: tuple[int, ...], n: int) -> tuple[int, ...]:
     return a + (0,) * (n - len(a))
 
 
+def _wanted(want: str) -> tuple[tuple[int, ...], bool]:
+    """The numeric prefix a clause writes and whether it ends in a wildcard:
+    `1.4.*` -> ((1, 4), True), `1.x` -> ((1,), True), `1.2` -> ((1, 2), False)."""
+    out: list[int] = []
+    for part in want.split("+")[0].split("."):
+        if part in ("*", "x", "X"):
+            return tuple(out), True
+        m = re.match(r"\d+", part)
+        if not m:
+            break
+        out.append(int(m.group()))
+        if m.group() != part:
+            break
+    return tuple(out), False
+
+
+def _bump(w: tuple[int, ...]) -> tuple[int, ...]:
+    """The first release past every version `w` prefixes: (1, 2) -> (1, 3)."""
+    return w[:-1] + (w[-1] + 1,)
+
+
+# A pre-release tag: PEP 440 `a`/`b`/`rc`/`dev` after a digit, or a semver
+# `-tag` before any `+build`.
+_PRE = re.compile(r"(?i)\d(a|b|c|rc|alpha|beta|pre|preview|dev)\d*\b|\.dev\d*")
+
+
+def _is_pre(version: str) -> bool:
+    core = version.split("+")[0]
+    return bool(_PRE.search(core)) or "-" in core.lstrip("v")
+
+
 def _one_clause(op: str, want: str, have: tuple[int, ...]) -> bool:
-    w = _release(want.replace("*", "0").replace("x", "0"))
+    w, wild = _wanted(want)
+    if not w:
+        # `*` or `x`: any version (and `!= *` none).
+        return op != "!="
     n = max(len(w), len(have), 3)
     h, wp = _pad(have, n), _pad(w, n)
+    prefix = h[:len(w)] == w
     if op == "^":
-        # semver caret: the left-most non-zero component is fixed.
-        lead = next((i for i, x in enumerate(wp) if x), len(wp) - 1)
-        return h >= wp and h[:lead + 1] == wp[:lead + 1]
+        # semver caret: fixed up to the left-most non-zero written component
+        # (`^1.2.3` fixes 1, `^0.2.3` fixes 0.2, `^0.0.3` fixes 0.0.3, `^0.x` 0).
+        lead = next((i for i, x in enumerate(w) if x), len(w) - 1)
+        return h >= wp and h[:lead + 1] == w[:lead + 1]
     if op == "~=":
         # PEP 440: `~=1.4.5` is `>= 1.4.5, == 1.4.*`.
         keep = max(len(w) - 1, 1)
-        return h >= wp and h[:keep] == wp[:keep]
+        return h >= wp and h[:keep] == w[:keep]
     if op == "~":
         # semver: `~1.2.3` and `~1.2` fix major.minor, `~1` the major.
         keep = min(len(w), 2)
-        return h >= wp and h[:keep] == wp[:keep]
-    return {">=": h >= wp, ">": h > wp, "<=": h <= wp, "<": h < wp,
-            "!=": h != wp, "==": h == wp, "=": h == wp, "": h == wp}[op]
+        return h >= wp and h[:keep] == w[:keep]
+    if op in ("", "="):
+        # a bare or `=` version is a semver X-range when partial or wild:
+        # `1`, `1.x` and `1.2` admit every release they prefix.
+        return prefix if (wild or len(w) < 3) else h == wp
+    if op in ("==", "!="):
+        # PEP 440: `== 1.4.*` is a prefix match; `== 1.2` without a wildcard
+        # is 1.2.0 exactly (zero padding).
+        match = prefix if wild else h == wp
+        return match if op == "==" else not match
+    if wild:
+        # `<= 1.x` is `< 2`, `> 1.x` is `>= 2`; `>= 1.x` and `< 1.x` read
+        # the padded lower bound.
+        top = _pad(_bump(w), n)
+        return {">=": h >= wp, ">": h >= top, "<=": h < top, "<": h < wp}[op]
+    return {">=": h >= wp, ">": h > wp, "<=": h <= wp, "<": h < wp}[op]
 
 
 def version_satisfies(version: str, spec: str) -> bool | None:
     """Whether `version` satisfies `spec`, or None when the spec cannot be read.
 
     Covers the comparators a declaration writes in practice on both tiers
-    (`>=`, `>`, `<=`, `<`, `==`, `!=`, `~=`, `^`, `~`, a bare version), joined
-    by `,` or spaces (all must hold) and `||` (any group). Pre-release tags are
-    compared on their numeric release only."""
+    (`>=`, `>`, `<=`, `<`, `==`, `!=`, `~=`, `^`, `~`, a bare version, the
+    wildcards `*` and `x`), joined by `,` or spaces (all must hold) and `||`
+    (any group). A pre-release satisfies a range only when the range itself
+    names a pre-release."""
     have = _release(version)
     if not have:
         return None
@@ -823,11 +873,17 @@ def version_satisfies(version: str, spec: str) -> bool | None:
             return None
         parsed = []
         for clause in clauses:
+            if clause in ("*", "x", "X"):
+                parsed.append(("", clause))
+                continue
             m = _CMP.fullmatch(clause)
             if not m:
                 return None
             parsed.append((m.group(1) or "", m.group(2)))
         groups.append(all(_one_clause(op, want, have) for op, want in parsed))
+    if _is_pre(version) and not any(_is_pre(w) for w in re.split(r"[\s,|]+", spec)
+                                     if re.match(r"[\^~<>=!v]*\d", w)):
+        return False
     return any(groups)
 
 
@@ -840,12 +896,19 @@ def _needs_subject(ext: str, pkg: dict) -> str:
 def _check_py_need(prober: Prober, ext: str, pkg: dict) -> Check:
     name = f"needs {ext} py: {pkg['module']}"
     subject = _needs_subject(ext, pkg)
-    if not prober.module_available(pkg["module"]):
+    # Never import the package: `find_spec("pkg.sub")` imports `pkg` (runs its
+    # `__init__`), and a check before a run must not run the code it checks.
+    # A top-level `find_spec` only locates, so a dotted name is probed by its
+    # top-level package and the row says the submodule was not probed.
+    top = pkg["module"].split(".")[0]
+    if not prober.module_available(top):
         return Check(name, MISSING, None, f"{subject} on py: not installed")
+    found = ("module found" if top == pkg["module"] else
+             f"package `{top}` found (submodule `{pkg['module']}` not probed)")
     dist, spec = pkg.get("dist"), pkg.get("spec")
     version = prober.dist_version(dist) if dist else None
     if spec is None:
-        return Check(name, OK, version, "module found")
+        return Check(name, OK, version, found)
     if version is None:
         return Check(name, MISSING, None,
                      f"{subject} on py: `{dist}` has no installed version")
@@ -855,7 +918,7 @@ def _check_py_need(prober: Prober, ext: str, pkg: dict) -> Check:
     if not ok:
         return Check(name, MISSING, version,
                      f"{subject} on py: found {version}, which `{spec}` excludes")
-    return Check(name, OK, version, f"module found; {dist} {version} satisfies {spec}")
+    return Check(name, OK, version, f"{found}; {dist} {version} satisfies {spec}")
 
 
 def _check_ts_need(prober: Prober, ext: str, pkg: dict, base: Path) -> Check:

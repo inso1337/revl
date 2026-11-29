@@ -151,6 +151,23 @@ def test_an_unavailable_tier_is_a_warn_not_silence():
     ("1.2.9", "~1.2.3", True), ("1.3.0", "~1.2.3", False),
     ("3.1", ">=1, <2 || >= 3", True), ("8.3.4", ">=7.0,!=8.3.4", False),
     ("1.0", "nonsense", None),
+    # wildcards and partial versions are prefix ranges, on both tiers
+    ("1.4.5", "== 1.4.*", True), ("1.5.0", "== 1.4.*", False),
+    ("1.4.5", "!= 1.4.*", False),
+    ("1.5.0", "1.x", True), ("2.0.0", "1.x", False),
+    ("1.5.0", "1", True), ("2.0.0", "1", False),
+    ("1.2.7", "1.2", True), ("1.3.0", "1.2", False),
+    ("1.2.0", "1.2.0", True), ("1.2.1", "1.2.0", False),
+    ("1.2.0", "==1.2", True), ("1.2.7", "==1.2", False),
+    ("1.9.0", "<=1.x", True), ("2.0.0", "<=1.x", False),
+    ("2.0.0", ">1.x", True), ("1.9.0", ">1.x", False),
+    ("0.5.0", "^0.x", True), ("1.0.0", "^0.x", False),
+    ("1.0.0", "~1.x", True), ("2.0.0", "~1.x", False),
+    ("3.0.0", "*", True), ("3.0.0", "x", True),
+    # a pre-release satisfies a range only when the range names one
+    ("1.2.0rc1", ">= 1.0", False), ("1.2.0-beta.1", "^1", False),
+    ("1.2.0rc1", ">= 1.2.0rc1", True),
+    ("1.2.0+local", ">= 1", True), ("1.2.0.post1", ">= 1.2", True),
 ])
 def test_version_satisfies(version, spec, expected):
     assert doctor.version_satisfies(version, spec) is expected
@@ -250,3 +267,78 @@ def test_serve_refuses_a_missing_module_before_boot(tmp_path):
     proc = _revl(tmp_path, _app('{ py: ["no_such_module_3443"] }'), "serve", "--mcp")
     assert proc.returncode == 1, (proc.stdout, proc.stderr)
     assert "`one` needs `no_such_module_3443` on py: not installed" in proc.stderr
+
+
+
+# ------------------------------------------------- doctor never imports
+
+_EVIL = "evilpkg_3443"
+
+
+def _evil_package(tmp_path: Path) -> Path:
+    """A package whose `__init__` (and submodule) writes a marker when run."""
+    pkg = tmp_path / "site" / _EVIL
+    pkg.mkdir(parents=True)
+    marker = tmp_path / "marker"
+    body = f"open({str(marker)!r}, 'w').write('ran')\n"
+    (pkg / "__init__.py").write_text(body, encoding="utf-8")
+    (pkg / "sub.py").write_text(body, encoding="utf-8")
+    return marker
+
+
+def _with_site(tmp_path: Path) -> dict:
+    import os  # noqa: PLC0415
+    site = str(tmp_path / "site")
+    return {**os.environ, "PYTHONPATH": os.pathsep.join(
+        p for p in (site, os.environ.get("PYTHONPATH", "")) if p)}
+
+
+@pytest.mark.parametrize("module", [_EVIL, f"{_EVIL}.sub"])
+def test_doctor_and_the_run_preflight_never_import_the_package(tmp_path, module):
+    marker = _evil_package(tmp_path)
+    env = _with_site(tmp_path)
+    app = tmp_path / "app.rvl"
+    app.write_text(_app(f'{{ py: ["{module}", "no_such_module_3443"] }}'),
+                   encoding="utf-8")
+    doc = subprocess.run(
+        [sys.executable, "-m", "revl", "doctor", str(app), "--json", "--no-smoke"],
+        capture_output=True, text=True, cwd=tmp_path, env=env, check=False)
+    assert doc.returncode == 0, doc.stderr
+    rows = {r["name"]: r for r in _need_rows(json.loads(doc.stdout))}
+    row = rows[f"needs one py: {module}"]
+    assert row["status"] == "ok", row
+    if "." in module:
+        assert "not probed" in row["detail"], row
+    run = subprocess.run(
+        [sys.executable, "-m", "revl", "run", "--once", str(app)],
+        stdin=subprocess.DEVNULL, capture_output=True, text=True,
+        cwd=tmp_path, env=env, timeout=120, check=False)
+    assert "no_such_module_3443" in run.stderr, run.stderr
+    assert not marker.exists(), "a needs check ran the package's code"
+
+
+def test_watch_reload_refuses_an_edit_with_an_unmet_need(tmp_path):
+    """`--watch`: an edit whose `needs` this interpreter cannot meet is
+    rejected like a config-breaking one, leaving the running generation."""
+    import asyncio  # noqa: PLC0415
+    from revl.run import _Driver  # noqa: PLC0415
+
+    app = tmp_path / "app.rvl"
+    app.write_text(_app('{ py: ["no_such_module_3443"] }'), encoding="utf-8")
+    logged: list[tuple] = []
+
+    class _Stub:
+        config: dict = {}
+        _log = staticmethod(lambda *a: logged.append(a))
+        ir = None
+
+        async def _dispose_all(self, _ir):  # pragma: no cover - never reached
+            raise AssertionError("a refused edit must not tear anything down")
+
+        def _emit_module(self, _ir):  # pragma: no cover - never reached
+            raise AssertionError("a refused edit must not be deployed")
+
+    asyncio.run(_Driver._reload(_Stub(), [str(app)]))
+    text = "\n".join(str(part) for entry in logged for part in entry)
+    assert "`one` needs `no_such_module_3443` on py: not installed" in text
+    assert "running composition untouched" in text

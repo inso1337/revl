@@ -3069,6 +3069,11 @@ class _Driver:
             if problem is not None:
                 raise RevlError(files[0] if files else "<composition>", 0,
                                 problem)
+            # issue #3443: an edit that declares a package this interpreter
+            # lacks is refused like one whose config cannot be met.
+            unmet = _needs_problem(ir, "py", files)
+            if unmet is not None:
+                raise unmet
         except RevlError as exc:
             for i, text in enumerate(str(exc).splitlines()):
                 self._log("reject", "REJECTED" if i == 0 else "", text)
