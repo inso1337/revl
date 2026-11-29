@@ -854,6 +854,8 @@ pub fn v3_infer_type(node: Any, ctx: Ctx) -> Str {
     let rn = map_get(ctx.rbf, sorted_key(names))
     if (resolved(rn)) { return rn }
   }
+  // the update's type IS its base's (docs/records.md §3)
+  if (k == "record_update") { return v3_infer_type(value_field(node, "base"), ctx) }
   if (k == "match") {
     for (arm of value_list(value_field(node, "arms"))) {
       let aty = v3_infer_type(value_field(arm, "body"), ctx)
@@ -1657,6 +1659,25 @@ pub fn render_record(node: Any, ctx: Ctx) -> Str {
   return `${tn} { ${body.join(", ")} }`
 }
 
+// `{r | f = e}` (docs/records.md §2): the base is copied into the `revl_rec`
+// temp (`by_value_arg`: a clone of a reused non-Copy name, a move of a fresh
+// temporary), then each named field is assigned on the copy in order, so a
+// replacement reads the ORIGINAL base and several updates apply to one base.
+// Each field value flows into its declared type, as a literal's does; no user
+// identifier renders to `revl_rec` (`in_revl_namespace`).
+pub fn render_record_update(node: Any, ctx: Ctx) -> Str {
+  let bnode = value_field(node, "base")
+  let bty = v3_infer_type(bnode, ctx)
+  var out = `{ let mut revl_rec = ${by_value_arg(bnode, render_expr(bnode, ctx), ctx)};`
+  for (u of value_list(value_field(node, "updates"))) {
+    let k = value_str(value_at(u, 0))
+    let vnode = value_at(u, 1)
+    let r = by_value_arg(vnode, render_expr_to(vnode, ctx, map_get(ctx.ft, `${bty}.${k}`)), ctx)
+    out = out.concat(` revl_rec.${mangle(k)} = ${r};`)
+  }
+  return out.concat(" revl_rec }")
+}
+
 // `_v3_match_expr`: a `match` as Rust. Arms carry a literal FOUR-space indent
 // (not the surrounding statement's pad — the reference builds the arm lines with
 // a fixed `    ` prefix and the enclosing `_v3_stmt` only pads the first line);
@@ -1771,6 +1792,7 @@ pub fn render_inner(node: Any, ctx: Ctx) -> Str {
   if (kind == "call") { return render_call(node, ctx) }
   if (kind == "field") { return render_field(node, ctx) }
   if (kind == "record") { return render_record(node, ctx) }
+  if (kind == "record_update") { return render_record_update(node, ctx) }
   if (kind == "match") { return render_match(node, ctx) }
   if (kind == "index") { return render_index(node, ctx) }
   if (kind == "if") {

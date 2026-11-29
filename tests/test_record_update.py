@@ -8,7 +8,8 @@ Checked here:
   * the checker enforces all three type rules of §3 and refuses violations;
   * the python tier executes exactly — fresh value, original untouched;
   * the typescript tier emits the documented spread shape;
-  * rust/go/wasm/java refuse at emit time naming their tier;
+  * the rust tier copies the base into a temp and assigns the fields on it;
+  * go/wasm/java refuse at emit time naming their tier;
   * block arms parse, typecheck, and lower: the imperative subset (`var`,
     `while`, `if`, assignments) runs inside the arm and the arm still yields
     its final expression (roadmap 202); `return` and a non-expression tail
@@ -125,10 +126,28 @@ def test_typescript_emits_spread():
     assert "{ ...p, x:" in out
 
 
+# ---------------------------------------------------------------------- rust
+
+def test_rust_copies_the_base_then_assigns():
+    """The base is read again by the replacement, so it is cloned into the
+    temp; the field is assigned on the copy; the copy is the value."""
+    sys.path.insert(0, str(ROOT / "backends" / "rust"))
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "rsemit_record_update", ROOT / "backends" / "rust" / "emit.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        out = module.emit(compile_source(POINT + MOVE))
+    finally:
+        sys.path.remove(str(ROOT / "backends" / "rust"))
+    assert "{ let mut revl_rec = p.clone(); revl_rec.x = " in out
+    assert out.count("revl_rec }") == 1
+
+
 # ---------------------------------------------------------------- refusals
 
 @pytest.mark.parametrize("backend,tier", [
-    ("rust", "rust"), ("java", "java"), ("go", "go"), ("wasm", "wasm"),
+    ("java", "java"), ("go", "go"), ("wasm", "wasm"),
 ])
 def test_deferred_tiers_refuse_naming_the_tier(backend, tier):
     sys.path.insert(0, str(ROOT / "backends" / backend))

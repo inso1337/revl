@@ -10,3 +10,63 @@ fn label_of(n: Named) -> Str { return n.label }
 fn wrap(s: Str, p: Point) -> Named { return { label: s, at: p } }
 fn first_x(ps: List[Point]) -> Int { return ps[0].x }
 fn relabel(n: Named, s: Str) -> Named { return { label: s, at: n.at } }
+
+// Functional record update `{r | f = e}` (docs/records.md §2, issue #3830): the
+// base is evaluated first, then each replacement left to right, and the result
+// is a FRESH value: the base is untouched and several updates apply to the same
+// base. The rust lowering copies the base into a `revl_rec` temp (a clone when
+// the body still reads it, a move otherwise) and assigns the named fields on
+// the copy, so a replacement that reads the base (`p.x + dx`) sees the
+// original, and a field value takes the same by-value clone a record literal's
+// does. Covered: a bare-name base read again by a replacement, a single-use
+// base (moved), a call-valued base, a nested update, a `let`-bound update read
+// back, a user name spelled like the temp, an update inside a provide method,
+// and a traced base/replacement order.
+type Trace = { base: Str, first: Str, second: Str }
+
+// appends `tag` to a process-wide trace and answers the trace so far, so the
+// order the emitted update evaluates its parts in is a value a test can read
+extern local fn mark(tag: Str) -> Str = @rs {
+    static TRACE: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let mut trace = TRACE.lock().unwrap();
+    trace.push(tag);
+    trace.join(",")
+}
+
+fn empty_trace(base: Str) -> Trace { return { base: base, first: "", second: "" } }
+
+fn moved(p: Point, dx: Int) -> Point { return { p | x = p.x + dx } }
+fn renamed(n: Named, s: Str) -> Named { return { n | label = s } }
+fn swapped(p: Point) -> Point { return { p | x = p.y, y = p.x } }
+fn from_origin(x: Int) -> Point { return { origin() | x = x } }
+fn moved_twice(p: Point, dx: Int) -> Point { return { { p | x = p.x + dx } | y = p.y + dx } }
+fn moved_label(n: Named, s: Str) -> Str {
+  let m = { n | label = s, at = origin() }
+  return m.label
+}
+fn keep_base(p: Point) -> List[Point] {
+  let q = { p | x = 9 }
+  return [p, q]
+}
+// a user name spelled like the emitter's temp renders escaped (`revl_rec_`),
+// so the replacement reads the parameter, not the copy under construction
+fn clash(p: Point, revl_rec: Point) -> Point { return { p | x = revl_rec.y } }
+fn traced() -> Trace {
+  return { empty_trace(mark("base")) | first = mark("first"), second = mark("second") }
+}
+
+service Mover {
+  fn nudge(p: Point) -> Point
+  fn toward(p: Point, revl_rec: Point) -> Point
+}
+
+component Nudger provides mover: Mover {
+  provide mover {
+    fn nudge(p) {
+      return { p | y = p.y + 1 }
+    }
+    fn toward(p, revl_rec) {
+      return { p | x = revl_rec.x }
+    }
+  }
+}
