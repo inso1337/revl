@@ -240,6 +240,9 @@ CORPUS = [
     # an untyped `[]` typed from the method's declared return and its pin, and
     # a user variant held at its interface type by a later match
     "comp_provide_empty_list.rvl",
+    # issue #3830: functional record update `{r | f = e}` as a typed struct
+    # copy, in fn bodies and in a provide-method body
+    "record_update.rvl",
 ]
 
 # The combined-path and live-path documents, which import stc-go and are built
@@ -1043,16 +1046,6 @@ component Fulfiller requires ship: Ship { }
         "now costing the byte agreements it exists to buy"
     )
     assert got == reference.emit(ir)
-
-
-def test_record_update_is_a_reference_refusal(emitted, reference):
-    """`tests/fixtures/emit_go_refusals/record_update.rvl`: the reference
-    refuses functional record update by name, and the port names the node."""
-    path = ROOT / "tests" / "fixtures" / "emit_go_refusals" / "record_update.rvl"
-    ir = compile_files([str(path)])
-    with pytest.raises(reference.EmitError, match="record.update"):
-        reference.emit(ir)
-    assert "<<UNSUPPORTED-EXPR:record_update>>" in emitted["emit_go_src"](ir)
 
 
 def test_a_fault_test_the_reference_refuses_is_named_here_too(emitted, reference):

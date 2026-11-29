@@ -109,7 +109,7 @@ EXPR_DISPATCHERS: dict[str, frozenset[str]] = {
     "fn": frozenset({
         "adt", "arrow", "bin", "builtin", "call", "field", "if", "index",
         "interp", "len", "list", "lit", "maplit", "match", "name", "optcall",
-        "optfield", "record", "un", "var",
+        "optfield", "record", "record_update", "un", "var",
     }),
 }
 EXPR_REFUSED: dict[str, frozenset[str]] = {
@@ -121,12 +121,10 @@ EXPR_REFUSED: dict[str, frozenset[str]] = {
         "optcall",    # `?.` has no lowering in the stc-go world yet
         "optfield",   # `?.` has no lowering in the stc-go world yet
         "record",     # needs a declared record type the v1/v2 tier carries none of
-        "record_update",
+        "record_update",  # the copy needs that same declared struct type
     }),
     # kinds the fn dispatcher deliberately refuses
-    "fn": frozenset({
-        "record_update",  # docs/records.md §6 — "lift it into a helper fn instead"
-    }),
+    "fn": frozenset(),
 }
 # kinds refused at the document level on every position
 EXPR_REFUSED_DOCUMENT: frozenset[str] = frozenset({"hole"})
@@ -1016,10 +1014,29 @@ def _expr(node, env: _Env, expected=None) -> str:
             f"tier has no match/arrow/`?.` lowering in component bodies) - "
             f"lift it into a helper fn instead")
     if kind == "record_update":
-        raise EmitError(
-            "functional record update `{r | f = e}` is not emitted by the go "
-            "backend yet (implemented tiers: python, typescript) - see "
-            "docs/records.md §6; lift it into a helper fn instead")
+        # functional record update (docs/records.md §2), v3 typed-core only as
+        # `record` above. Go structs are values, so `_r := base` is the copy:
+        # the base is evaluated once, then each replacement left to right,
+        # inside an IIFE so the update stays an expression.
+        if not (_V3_MODE and _V3_TYPED_COMPONENTS and _V3_TYPES):
+            raise EmitError(
+                "record_update is not lowerable in the stc-go component world "
+                "(ir_version 1/2 documents carry no record/ADT types, and this "
+                "tier has no record lowering in component bodies) - "
+                "lift it into a helper fn instead")
+        base_node = node.get("base")
+        tt = _comp_infer(base_node, env)
+        if not (isinstance(tt, str) and tt in _V3_TYPES
+                and _V3_TYPES[tt].get("kind") == "record"):
+            raise EmitError(
+                "functional record update needs the base's declared record "
+                "type, which this position does not name - bind the base to "
+                "a typed local first")
+        assigns = "".join(
+            "_r.%s = %s; " % (_v3_field_ident(k), _expr(v, env))
+            for k, v in node.get("updates") or [])
+        return ("func() %s { _r := %s; %sreturn _r }()"
+                % (_go_type(tt), _expr(base_node, env), assigns))
     raise EmitError("unsupported expr kind: %r" % (kind,))
 
 
@@ -1554,6 +1571,9 @@ def _comp_infer(node, env: _Env):
                 and _V3_TYPES[tt].get("kind") == "record":
             return (_V3_TYPES[tt].get("fields") or {}).get(node.get("name"))
         return None
+    if k == "record_update":
+        # a copy of the base keeps its type
+        return _comp_infer(node.get("base"), env)
     return None
 
 
@@ -7055,6 +7075,9 @@ def _go_v3_infer_type(node, ctx: _V3GoCtx):
         if spec and spec.get("kind") == "record":
             return (spec.get("fields") or {}).get(node.get("name"))
         return None
+    if kind == "record_update":
+        # a copy of the base keeps its type
+        return _go_v3_infer_type(node.get("base"), ctx)
     if kind == "index":
         # a Map subscript answers the map's declared VALUE type (#957); without
         # it the binding is untyped and a later `.length()`/`.slice()` on it
@@ -8078,10 +8101,25 @@ def _go_v3_expr(node, ctx: _V3GoCtx, expected=None) -> str:
         return f"revlStrLen({target})" if rt == "Str" else f"revlListLen({target})"
 
     if kind == "record_update":
-        raise EmitError(
-            "functional record update `{r | f = e}` is not emitted by the go "
-            "backend yet (implemented tiers: python, typescript) - see "
-            "docs/records.md §6; lift it into a helper fn instead")
+        # functional record update (docs/records.md §2): a copy of the base
+        # with the named fields replaced. Go structs are values, so `_r :=
+        # base` is the copy: the base is evaluated once, then each replacement
+        # left to right, inside an IIFE so the update stays an expression. The
+        # base's record type names the struct and types each replacement.
+        base_node = node.get("base")
+        raw_type = _go_v3_infer_type(base_node, ctx) or expected
+        spec = ctx.types.get(raw_type) if isinstance(raw_type, str) else None
+        if not spec or spec.get("kind") != "record":
+            raise EmitError(
+                "functional record update needs the base's declared record "
+                "type, which this position does not name - bind the base to "
+                "a typed local first")
+        field_types = spec.get("fields") or {}
+        assigns = "".join(
+            f"_r.{_v3_field_ident(k)} = {_go_v3_expr(v, ctx, field_types.get(k))}; "
+            for k, v in node.get("updates") or [])
+        return (f"func() {_go_v3_type(raw_type, ctx.types)} {{ _r := "
+                f"{_go_v3_expr(base_node, ctx)}; {assigns}return _r }}()")
 
     if kind == "record":
         fields = node.get("fields") or []
