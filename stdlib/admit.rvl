@@ -11,7 +11,8 @@
 // `admit(source, granted)` returns a JSON verdict `Str`:
 //   {"admitted": true,  "keys": ["turn", ...], "message": null,  "code": null, "plain": null}
 //   {"admitted": false, "keys": [],            "message": "...refusal...", "code": "G8"|"R2"|...,
-//    "plain": "...one sentence for the turn's author..."}
+//    "plain": "...one sentence for the turn's author..."|null}
+// `plain` is null on a refusal whose site gives no sentence for the author.
 // A REFUSAL is the repair signal — handed back as data, never raised — and the
 // running composition is untouched. On admission the turn's handle stays on the
 // session and its provided keys are callable in the enclosing composition; its
