@@ -43,6 +43,7 @@ import os
 import re
 import socket
 import sys
+import threading
 import urllib.parse
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -1576,6 +1577,19 @@ def serve_http(ir: dict, config: dict | None = None, *,
             raise
     bound_host, bound_port = httpd.server_address[:2]
     scheme = "https" if httpd.tls_context is not None else "http"
+    # issue #3444: the session's loop idles on this thread, the process main
+    # thread, so every host body runs where `revl run` runs it; the listener
+    # takes a thread of its own, and each handler submits its call to the loop
+    # and waits (`Session._run`). A listener that stops ends the serve.
+    run_owner_loop = getattr(session, "run_owner_loop", None)
+    listening: threading.Thread | None = None
+
+    def _listen() -> None:
+        try:
+            httpd.serve_forever()
+        finally:
+            session.stop_owner_loop()
+
     try:
         # inside the try: a SIGTERM (turned into KeyboardInterrupt) that lands
         # while these lines print must still reach the `finally` that stops
@@ -1602,7 +1616,12 @@ def serve_http(ir: dict, config: dict | None = None, *,
             print("  warning: the approval policy holds every class-(c) crossing an "
                   "app request reaches, and without --operator-listen nothing can "
                   "answer its ticket, so those requests stay pending", file=sys.stderr)
-        httpd.serve_forever()
+        if run_owner_loop is None:
+            httpd.serve_forever()   # a test double session without a loop
+        else:
+            listening = threading.Thread(target=_listen, name="revl-http-listener",
+                                         daemon=True)
+            run_owner_loop(then=listening.start)
     except KeyboardInterrupt:
         pass
     finally:
@@ -1611,5 +1630,15 @@ def serve_http(ir: dict, config: dict | None = None, *,
             _stop()
         if listener is not None:
             listener.stop()
+        if listening is not None and listening.is_alive():
+            httpd.shutdown()
         httpd.server_close()
+        if run_owner_loop is not None and getattr(session, "loaded", False):
+            # issue #3444: a SIGTERM reaches this `finally` on the main thread
+            # with the loop stopped, so the composition is torn down LIFO here
+            # (its undo ran nowhere before) and the verdict is printed
+            report = session.unload()
+            print("revl serve --http: torn down, noResidue="
+                  f"{str(report.get('noResidue', False)).lower()}",
+                  file=sys.stderr)
     return 0

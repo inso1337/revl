@@ -18,6 +18,7 @@ call — between tool calls the composition is simply idle.
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import contextlib
 import contextvars
 import copy
@@ -88,6 +89,13 @@ def _busy(session, why: str) -> SessionError:
         code="SESSION_BUSY")
 
 
+def _close_unawaited(coro) -> None:
+    """Close a coroutine a refusal kept from running, so it never warns."""
+    close = getattr(coro, "close", None)
+    if close is not None:
+        close()
+
+
 class _SessionTurn:
     """The process's session turn for one session (issue #3380)."""
 
@@ -102,9 +110,13 @@ class _SessionTurn:
         held = _TURN_HOLDER
         me = threading.get_ident()
         if held["thread"] == me:
+            # nested unless this thread is the one running the session's
+            # loop (inside a body or a loop callback): issue #3444 keys this
+            # on the running loop, not on `loop.is_running()`, which is true
+            # on every thread while the owner thread idles the loop
             loop = self.session._loop
             if held["session"] is self.session and not (
-                    loop is not None and loop.is_running()):
+                    loop is not None and asyncio._get_running_loop() is loop):
                 self.nested = True
                 return self
             raise _busy(self.session, f"{held['label']} holds the process's "
@@ -184,11 +196,16 @@ def _lend_turn():
     held = _TURN_HOLDER
     me = threading.get_ident()
     with _TURN_BORROW:
-        lending = (held["thread"] == me and held["lend"] is None
-                   and not held["borrowed"])
+        # a holder lends; so does a borrower (a body on the owner loop, issue
+        # #3444), whose own borrow is put back when the block ends; a thread
+        # already lending lends nothing more
+        lending = held["thread"] == me and (held["lend"] is None
+                                            or held["borrowed"])
         if lending:
+            borrow = ((held["lend"], held["lender"]) if held["borrowed"]
+                      else None)
             token = object()
-            held.update(lend=token, lender=me)
+            held.update(lend=token, lender=me, borrowed=False)
     if not lending:
         yield
         return
@@ -203,8 +220,12 @@ def _lend_turn():
         _TURN_LENT.reset(reset)
         with _TURN_BORROW:
             outlived = held["borrowed"] or held["thread"] != me
-            # an orphan keeps `lender`, so this thread is refused at once
-            held.update(lend=None, lender=me if outlived else None)
+            if borrow is not None and not outlived:
+                # the lender was itself a borrower: its borrow is back
+                held.update(lend=borrow[0], lender=borrow[1], borrowed=True)
+            else:
+                # an orphan keeps `lender`, so this thread is refused at once
+                held.update(lend=None, lender=me if outlived else None)
         if outlived:
             raise SessionError(
                 f"{held['label']} still runs under the session turn "
@@ -1384,6 +1405,11 @@ class Session:
 
     def __init__(self) -> None:
         self._loop: asyncio.AbstractEventLoop | None = None
+        # issue #3444: the thread idling in `run_owner_loop`, and the future
+        # whose result ends that idle; None otherwise
+        self._owner_thread: int | None = None
+        self._owner_stop: asyncio.Future | None = None
+        self._owner_tasks: set = set()   # the drives in flight on that loop
         self._driver = None
         # issue #3383: the rendered text and compiled code of the last few
         # documents loaded or swapped in, so a swap back onto one skips both
@@ -1845,30 +1871,197 @@ class Session:
     # -- plumbing ----------------------------------------------------------
 
     def _run(self, coro):
+        loop = self._loop
+        if loop is not None and asyncio._get_running_loop() is loop:
+            # issue #3444: a sync drive from a callback or a body on this
+            # loop's own thread cannot nest `run_until_complete`; refused by
+            # name instead of asyncio's "already running"
+            _close_unawaited(coro)
+            raise _busy(self, "it is driven from inside its own running loop, "
+                        "which is re-entry")
         turn = _SessionTurn(self)
         try:
             turn.__enter__()
         except SessionError:
-            close = getattr(coro, "close", None)
-            if close is not None:
-                close()        # refused before it ran: never awaited, by design
+            _close_unawaited(coro)   # refused before it ran: never awaited
             raise
         try:
-            if self._loop is None:
-                # issue #3380: a new loop registers its self-pipe reader with a
-                # copy of the current context, which here holds this session's
-                # owner, and the owner reaches back to the session. Made under
-                # an empty context, the loop holds no such reference, so a
-                # session dropped while loaded can still be collected.
-                self._loop = contextvars.Context().run(asyncio.new_event_loop)
-                # a session dropped while still loaded never reaches `_reset`;
-                # close its loop when it is collected rather than leave that to
-                # the loop's own finalizer and its ResourceWarning (issue #1720)
-                weakref.finalize(self, _close_abandoned_loop, self._loop)
+            loop = self._loop_for_drive()
+            if self._owner_thread is not None and loop.is_running():
+                # issue #3444: another thread owns this loop (`run_owner_loop`),
+                # so the drive is submitted to it and waited for here
+                return self._drive_on_owner(coro)
             self._own_host_trace()
-            return self._loop.run_until_complete(coro)
+            return loop.run_until_complete(coro)
         finally:
             turn.__exit__(None, None, None)
+
+    def _loop_for_drive(self) -> asyncio.AbstractEventLoop:
+        if self._loop is None:
+            # issue #3380: a new loop registers its self-pipe reader with a
+            # copy of the current context, which here holds this session's
+            # owner, and the owner reaches back to the session. Made under
+            # an empty context, the loop holds no such reference, so a
+            # session dropped while loaded can still be collected.
+            self._loop = contextvars.Context().run(asyncio.new_event_loop)
+            # a session dropped while still loaded never reaches `_reset`;
+            # close its loop when it is collected rather than leave that to
+            # the loop's own finalizer and its ResourceWarning (issue #1720)
+            weakref.finalize(self, _close_abandoned_loop, self._loop)
+        return self._loop
+
+    # -- the owner thread (issue #3444) -------------------------------------
+
+    def run_owner_loop(self, then=None) -> None:
+        """Idle this session's loop on the calling thread, which owns it until
+        `stop_owner_loop` (issue #3444).
+
+        `revl serve --http` calls this on the process main thread after the
+        load, so activation and every call run on the same thread under every
+        command: while it runs, a drive from any other thread (`call` from an
+        HTTP handler, an operator verb from the listener) is submitted to this
+        loop and waited for (`_drive_on_owner`), and a drive from this thread's
+        own callbacks is refused as re-entry. One call at a time is the
+        caller's lock (`http_guard.DispatchLock`), as before; the session turn
+        (#3380) is taken per call by the thread that submits it and lent to
+        this one for the drive, so the loop idles holding nothing between
+        calls. `then` runs on the loop once it is running (the HTTP listener's
+        start), so no request can arrive before the loop is."""
+        if self._owner_thread is not None:
+            raise _busy(self, "another thread already owns its loop")
+        loop = self._loop_for_drive()
+        if loop.is_running():
+            raise _busy(self, "its loop is already running")
+        # the idle is a drive of one future, not `run_forever`: a stop that
+        # lands after this returns is then a no-op on a done future, where a
+        # late `loop.stop()` would end the next `run_until_complete` early
+        self._owner_thread = threading.get_ident()
+        self._owner_stop = stop = loop.create_future()
+        if then is not None:
+            loop.call_soon(then)
+        try:
+            interrupt = loop.run_until_complete(stop)
+        finally:
+            self._owner_thread = None
+            self._owner_stop = None
+            # a drive still pending (a body awaiting something) must not
+            # resume inside the teardown's own drives: cancelled here, and
+            # the cancellation lands first thing in the next drive
+            for task in list(self._owner_tasks):
+                task.cancel()
+        if interrupt is not None:
+            # a SIGTERM raised into a body's frame by `_owner_drive`: it ends
+            # the serve as one raised at the idle wait does
+            raise interrupt
+
+    def stop_owner_loop(self) -> None:
+        """Ask the owner thread to leave `run_owner_loop`, from any thread. A
+        drive in flight finishes its current step first; a drive still pending
+        is answered with `SESSION_BUSY` and cancelled by the teardown's
+        `_close_loop`. A no-op when nothing owns the loop."""
+        self._end_owner_loop(None)
+
+    def _end_owner_loop(self, interrupt) -> bool:
+        stop, loop = self._owner_stop, self._loop
+        if stop is None or loop is None or loop.is_closed():
+            return False
+
+        def end() -> None:
+            if not stop.done():
+                stop.set_result(interrupt)
+
+        try:
+            loop.call_soon_threadsafe(end)
+        except RuntimeError:
+            return False   # closed between the check and the call
+        return True
+
+    def _drive_on_owner(self, coro):
+        """Run `coro` on the owner thread's loop and wait for it, under the
+        session turn this thread holds (issue #3444).
+
+        The turn is lent (`_lend_turn`) and the task borrows it with a copy of
+        this thread's context, so the body sees the same context-local session
+        owner `call` set here. The wait is bounded by the loop: when the owner
+        thread leaves `run_owner_loop` with the drive still pending, the
+        caller gets a refusal instead of waiting on a loop nobody runs."""
+        loop = self._loop
+        done: concurrent.futures.Future = concurrent.futures.Future()
+        gave_up = None
+        try:
+            with _lend_turn():
+                token = _TURN_LENT.get()
+                if token is None or token is not _TURN_HOLDER["lend"]:
+                    _close_unawaited(coro)
+                    raise _busy(self, "its owner loop cannot borrow this "
+                                "thread's session turn from inside another lend")
+                context = contextvars.copy_context()
+
+                def submit() -> None:
+                    if done.cancelled():
+                        _close_unawaited(coro)   # the caller gave up first
+                        return
+                    loop.create_task(self._owner_drive(coro, done),
+                                     context=context)
+
+                try:
+                    loop.call_soon_threadsafe(submit)
+                except RuntimeError as exc:
+                    _close_unawaited(coro)
+                    raise _busy(self, f"its owner loop is closed ({exc})") from exc
+                grace = 5   # polls after the owner left, for the teardown's cancel
+                while True:
+                    try:
+                        return done.result(timeout=0.2)
+                    except concurrent.futures.TimeoutError:
+                        if self._owner_thread is not None:
+                            continue
+                        grace -= 1
+                        if grace <= 0:
+                            done.cancel()
+                            gave_up = SessionError(
+                                f"{_turn_label(self)} did not finish its call: "
+                                "the owner thread left the session's loop while "
+                                "it was pending (issue #3444)", code="SESSION_BUSY")
+                            raise gave_up
+        except SessionError as exc:
+            if gave_up is not None and exc is not gave_up:
+                # the lend's own complaint: its borrower, the pending task,
+                # is still out there; the caller's answer is the give-up
+                raise gave_up from exc
+            raise
+
+    async def _owner_drive(self, coro, done: concurrent.futures.Future) -> None:
+        if done.cancelled():
+            _close_unawaited(coro)
+            return
+        result = failure = None
+        task = asyncio.current_task()
+        self._owner_tasks.add(task)
+        try:
+            with _SessionTurn(self):   # the lent turn, borrowed for the drive
+                self._own_host_trace()
+                result = await coro
+        except Exception as exc:  # noqa: BLE001 - handed to the waiting thread
+            failure = exc
+        except BaseException as exc:
+            # cancelled by `_close_loop`, or a SIGTERM raised into the body's
+            # frame on the main thread: the waiter is told, and the interrupt
+            # ends the owner's idle rather than sitting unretrieved on a task
+            failure = SessionError(
+                f"{_turn_label(self)} did not finish its call: the served "
+                f"session is shutting down ({type(exc).__name__}, issue #3444)",
+                code="SESSION_BUSY")
+            if (isinstance(exc, asyncio.CancelledError)
+                    or not self._end_owner_loop(exc)):
+                raise
+        finally:
+            self._owner_tasks.discard(task)
+            if not done.done():
+                if failure is None:
+                    done.set_result(result)
+                else:
+                    done.set_exception(failure)
 
     def _own_host_trace(self) -> None:
         """Route the host stubs' trace to THIS session's driver while it runs
