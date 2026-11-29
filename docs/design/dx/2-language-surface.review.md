@@ -1,6 +1,6 @@
 # Review: docs/design/dx/2-language-surface.md
 
-Read against /Users/inso/Projects/revl-lanes/wt-dx-designs at 98554738e (origin/main f529585c2 plus the design commits). Paths are relative to that worktree.
+Read against origin/main f529585c2 plus the design commits (98554738e). Paths are relative to the repo root.
 
 Verdict: fix first. The plan is sound in shape, but two slices would break valid programs or the self-host build as written, and one wrapper is missing.
 
