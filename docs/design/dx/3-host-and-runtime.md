@@ -186,11 +186,22 @@ caller identity binding written as session attributes, the single effect
 accumulator whose LIFO and `step_back` assume one call's steps, and the
 process session turn of #3380).
 
+The operator listener's verbs (`load`, `swap`, `fork`, `fork_confirm`,
+`commit_confirm`) run on the owner loop too. Today they reach the session from
+the listener thread through `dispatching()` and drive it with `_run`, which
+is `run_until_complete` and cannot run while the owner loop is in
+`run_forever`; under D2 each verb gets a coroutine form the listener submits
+to the owner loop under the same single-flight lock, bound as the operator.
+A verb that boots a second session (`fork_confirm`'s branch) does so on a
+worker thread under `_lend_turn`. The session turn (#3380) is taken once per
+call on the owner thread and held across two calls nowhere
+(`decision-3444-session-turn.md`).
+
 Concurrent calls on one session are a separate design that has to land before
 #3540: a per-call transaction scope in the accumulator, a contextvar caller
-binding in place of the session attributes, and a decision on the turn. It is
-listed in the landing order as "design C" and sized L; nothing in this group
-depends on it except #3540.
+binding in place of the session attributes, and which operations may overlap.
+It is listed in the landing order as "design C" and sized L; nothing in this
+group depends on it except #3540.
 
 ### D3. Effects stay declared and reversible; nothing new is added where a shape already exists
 
@@ -717,18 +728,37 @@ one call at a time. The documented table (new section in
 
 Acceptance item 2 of the issue (a component declares that it owns the main
 thread, calls are marshalled onto it, two such components refuse the boot) is
-an open question for the owner, not declined here. With the session loop on
-the main thread, every body already runs there, but a toolkit loop such as a
-macOS Tk `mainloop()` cannot run as-is: it would hold the session loop
-forever. The two shapes on the table are (a) no declaration: the toolkit is
-pumped from an `async` body (`root.update()` on a short `await`), or the
-activation hands the toolkit the running asyncio loop; or (b) `component ...
-owns main thread`: the session loop moves to a worker thread for that
-composition, the declared component's activation runs on the main thread and
-owns it, and calls into that component are marshalled through a queue the
-toolkit drains; a second declaration refuses the boot. (b) is the issue's
-ask and is M on its own; this slice ships (a) as documentation and leaves
-item 2 open until the owner decides.
+deferred: see `decision-3444-main-thread.md`. Two shapes were weighed, (a) no
+declaration and the toolkit pumped from the session loop, (b) `component ...
+owns main thread` with the session loop moved to a worker; (b) would put the
+main thread inside the toolkit's loop, so a SIGTERM would never reach a sync
+body blocked on the worker, which is the guarantee this slice adds, and no
+composition in the tree or the product needs a toolkit today. The declaration
+is not added; the trigger that reopens it and the constraints a future (b)
+must keep are recorded in the decision file.
+
+The documented pattern is (a). With the session loop idling in `run_forever`
+on the main thread between calls, an activation can hand the toolkit the
+running loop and schedule a repeating pump:
+
+```revl sketch
+component Window provides ui: Ui {
+  // the activation takes asyncio.get_running_loop() and schedules a 10 ms
+  // `call_later` pump of root.update(); each tick re-schedules itself
+  let root = effect window_open() undo window_close(root)
+  provide ui { ... }
+}
+```
+
+Two rules go with it. A sync body freezes the window for its duration; the
+slow-call watchdog below is the signal for that. And a pumped toolkit callback
+(a button handler `root.update()` fires between calls) runs on the owner loop
+outside `dispatch_one`'s lock, outside the caller binding and outside the
+turn, so it may only submit a call through the face (an `acall` under single
+flight, from the loop via `loop.create_task(server.dispatch_one(...))`) and
+must never run component code directly; otherwise it would touch the
+per-process runtime slots while an embedded sibling holds the turn. The doc
+table section states both rules beside the example.
 
 **Fit with the guarantees.** None changed; single flight is kept, so the
 caller binding, the accumulator and the turn behave as today.
@@ -757,24 +787,65 @@ caller binding, the accumulator and the turn behave as today.
   therefore uses a new `_SessionTurn.enter_async()`: the same holder and
   lending checks, then `_TURN_LOCK.acquire(blocking=False)` retried with
   `await asyncio.sleep(0.05)` until `_TURN_TIMEOUT` has elapsed, then the
-  same `SessionError(..., code="SESSION_BUSY")` with the same text. This is
-  the one decision in the slice that needs the owner's confirmation, because
-  the turn's comment says every drive of a session loop takes it; the
-  proposal is that "drive" means "one call", which is what
-  `run_until_complete` meant. `_run` keeps refusing a drive from inside its
-  own running loop. No separate `loop_owner_thread` guard: `_SessionTurn`
-  already is that guard.
+  same `SessionError(..., code="SESSION_BUSY")` with the same text. The
+  polling form is kept on purpose: `loop.run_in_executor(None,
+  _TURN_LOCK.acquire, True, _TURN_TIMEOUT)` was considered and rejected,
+  because a cancelled waiter leaves the executor thread to take the lock
+  with nobody left to release it, after which every session in the process
+  gets `SESSION_BUSY`, and the pending executor thread can hold shutdown for
+  up to `_TURN_TIMEOUT`, breaking the SIGTERM grace period. Decided per
+  `decision-3444-session-turn.md`: the turn is taken once per call, "every
+  drive of a session's loop" means one call, which is what
+  `run_until_complete` meant and what `revl serve` does today, and the turn
+  is held across two drives nowhere, so an embedder's second session, the
+  offloaded teardown worker, the `_close_loop` drain and a forked branch's
+  boot can all take it between served calls. The re-entry refusal stays in
+  `_SessionTurn.__enter__`, keyed on a contextvar `_IN_CALL` that `acall`
+  sets for the duration of the call instead of on `loop.is_running()`
+  (which is true throughout a served call under D2 and would refuse every
+  `_one_turn` verb reached on the owner thread): a same-session `_one_turn`
+  verb entered from inside a running call is refused before it can change
+  state, which is what `_one_turn` exists for. `_run` keeps refusing a sync
+  drive from inside its own running loop. No separate `loop_owner_thread`
+  guard: `_SessionTurn` already is that guard.
 - `interop._sigterm_unwinds` is kept as it is: `signal.signal(SIGTERM,
   interrupt)` raising `KeyboardInterrupt` into the main thread (#1553). A
   loop signal handler would not do: `loop.add_signal_handler` runs its
   callback as a loop callback, which cannot run while a sync host body blocks
   the owner loop, so a stuck call would ignore SIGTERM. With the loop on the
-  main thread the raise lands inside the blocked body's frame, propagates
-  out of `run_forever`, and `serve_http`'s `finally` tears the session down
-  (LIFO undo, `HaltLatch` removed) exactly as the `run_until_complete` path
-  does today. A SIGTERM between calls interrupts `run_forever` at its
-  selector wait, same outcome. `mcp/composed.py` `serve_composition` (stdio
+  main thread the raise lands inside the blocked body's frame and propagates
+  out of `run_forever` into `serve_http`'s `finally`. That `finally`
+  (~1608-1614) only stops the wall clock, stops the operator listener and
+  closes the HTTP server today; neither it nor its caller
+  (`interop._run_serve` ~679-693) unloads the session, so the LIFO undo after
+  a SIGTERM is work in this slice, not existing behaviour: the `finally`
+  gains `session.unload()` (bounded, on the main thread, the loop no longer
+  running), followed by the `HaltLatch` removal the #1553 docstring promises.
+  A SIGTERM between calls interrupts `run_forever` at its selector wait and
+  reaches the same `finally`. `mcp/composed.py` `serve_composition` (stdio
   MCP) already runs on the main thread; it adopts `acall` for parity.
+- Operator listener verbs. Today the `--operator-listen` thread
+  (`src/revl/mcp/server.py` ~3466 for `fork_confirm`) reaches the session
+  through `dispatching()` and drives it with `_run`, that is
+  `run_until_complete` (`fork_confirm` at `session.py` ~6095 rewinds with
+  `self._run(timeline.step_back(...))`). Under D2 the session loop is in
+  `run_forever` on the main thread, so that raises "This event loop is
+  already running" from the listener thread, and on the owner thread `_run`
+  is refused as re-entry; the existing async forms (`aclose`, `aabort`,
+  `acommit_confirm`) call `_require_distinct_loop` (~5025-5042), which
+  refuses exactly when the caller's running loop is the session loop. So
+  every operator verb gets an owner-loop coroutine form (`aload`, `aswap`,
+  `afork_confirm`, `acommit_confirm` without the distinct-loop requirement
+  when submitted from another thread), and the listener submits it with
+  `run_coroutine_threadsafe` under the same single-flight lock as an app
+  call, bound as the operator through `as_caller`. `afork_confirm` is the
+  hard one: the branch is a second `Session` whose `restore` boots a second
+  loop, which the owner thread cannot start; the branch therefore boots on
+  a worker thread under `_lend_turn` (~163) while the owner coroutine awaits
+  the worker's future, then the face's `_follow` points at the branch. Until
+  this lands, `fork_confirm` is refused under `revl serve` with a named
+  `SESSION_BUSY`-family message rather than the asyncio error; the slice is
+  not complete without it, and test (d) below depends on it.
 - The slow-call watchdog runs on its own daemon thread, not as a loop task:
   under D2 a sync host body blocks the owner loop thread, so a loop task
   would only observe the stall after the call returned. `dispatch_one`
@@ -802,8 +873,22 @@ warning has arrived before the response does (a loop-task watchdog fails
 this: the warning would only appear after the body returns). A fourth: send
 SIGTERM to a served process while a routed sync body is blocked in
 `time.sleep`; the process exits within the grace period with the teardown
-trace on stderr and no `HaltLatch` directory left (fails with a loop signal
-handler, passes with the kept `signal.signal` raise).
+trace on stderr and no `HaltLatch` directory left (fails today because the
+`finally` never unloads, fails with a loop signal handler, passes with the
+kept `signal.signal` raise plus the unload). A fifth, the pump pattern: an
+activation hands a fake toolkit (a py object counting `update()` calls) to a
+10 ms `call_later` pump on the running loop; after 300 ms a routed GET
+reports `is_main` true and `updates > 0`, and a second GET 300 ms later a
+larger count (fails on today's per-request loop). Alongside it a parser test
+that `component X owns main thread { }` is refused with `code="SYNTAX"`, so
+the absence of the declaration is a recorded choice. Turn tests, in
+`tests/test_3444_session_turn_per_call.py` from the #3380 probe source: (a)
+face idle, a second `Session` on the test thread calls within 1 s; (b) a
+routed call blocked on an `Event`, the sibling's call pending, completes
+within 1 s of the event; (c) 200 served and 200 sibling calls interleaved,
+both counting `(200, 0, 0, 0)`; (d) `fork` on the served session, one
+sibling call, `fork_confirm` through the operator listener: `forked` is true
+and the branch answers a call (depends on the owner-loop verb forms above).
 
 **Open questions and risks.** The turn decision above. Hosts that embed a
 `Session` from their own running loop (`_require_distinct_loop`, items
@@ -814,8 +899,15 @@ loop, which for an embedder is the embedder's thread.
 L part). Shared with the #3767 slow-call watchdog.
 
 **Review response.** Finding 1 accepted: this slice is "owner thread + single
-flight"; concurrency is design C. Finding 11 accepted: acceptance item 2 is
-recorded as an open question with both shapes, not declined.
+flight"; concurrency is design C. Finding 11 accepted, then settled:
+acceptance item 2 is deferred by `decision-3444-main-thread.md`, the pump
+pattern and the pumped-callback rule are documented above. From the review of
+the two decision files: the turn is once per call with the `enter_async`
+polling kept and the executor wait rejected; the re-entry refusal stays in
+`__enter__` keyed on a call contextvar; the operator listener verbs get
+owner-loop coroutine forms with the forked branch booting on a worker under
+`_lend_turn`; the unload after SIGTERM is named as new work, since
+`serve_http`'s `finally` does not unload today.
 
 ---
 
@@ -826,11 +918,14 @@ Named here so #3540 and #3767 part 2 have a dependency to point at. Scope:
 have separate LIFO ranges and `step_back`/abort act on one call's steps; (2)
 the caller identity as a contextvar read by the approval gate, replacing the
 `session.operator*` attributes written by `CallerBinding._apply`; (3) the
-#3380 turn: whether the owner loop holds it for the life of the serve or per
-call, and what an embedder with a second session sees; (4) which operations
-may overlap (`async`-declared only, or any) and the reentrancy review of
-`cache pure`, the seam cache and `served_surface_check` (#3430). Size L. It
-lands after #3444 and before #3540.
+#3380 turn is already answered by `decision-3444-session-turn.md` (once per
+call; an embedder's second session sees bounded waiting, then
+`SESSION_BUSY`, as today), so C only has to say how two overlapping calls on
+one owner loop share that one per-call turn, and close the `WallClockPump`
+gap (it calls `Clock.advance` from a daemon thread with no turn); (4) which
+operations may overlap (`async`-declared only, or any) and the reentrancy
+review of `cache pure`, the seam cache and `served_surface_check` (#3430).
+Size L. It lands after #3444 and before #3540.
 
 ---
 
@@ -1332,8 +1427,9 @@ is restricted to expressible types, and a test pins agreement with the
 3. #3438 `revl call` with operation resolution, `--gate`, no secrets on argv
    (M). Independent; the py tier first.
 4. #3767 part 1 `from arg` (S). On top of #3506's helpers.
-5. #3444 owner thread, single flight, turn per call, slow-call watchdog
-   (M-L). Acceptance item 2 stays open for the owner.
+5. #3444 owner thread, single flight, turn per call, owner-loop operator
+   verbs, unload on SIGTERM, slow-call watchdog (M-L). Acceptance item 2
+   deferred, see `decision-3444-main-thread.md`.
 6. #3511 `stdlib/shell.rvl` row and verbs (M-L). Independent; decide the
    argv capability question and the pgid residue question before starting.
 7. #3611 `decode`/`encode` (M-L). Independent.
@@ -1346,7 +1442,8 @@ is restricted to expressible types, and a test pins agreement with the
 Merges and closures to propose: #3515 is answered by `witnessed` and
 `stdlib/fs.rvl` once the hints land (close). #3767 part 2 and #3540 point 6
 are design C; keep #3767 for the flags and record part 2 as depending on C.
-#3444 acceptance item 2 is an owner decision recorded above. #3438's "wrongly
+#3444 acceptance item 2 is deferred by `decision-3444-main-thread.md`, with
+the reopening trigger recorded there. #3438's "wrongly
 typed argument refused before boot" is `arg_check.args_error` after the
 operation is resolved, already the MCP seam's check, so the acceptance test is
 cheap.
