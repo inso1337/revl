@@ -27,11 +27,16 @@ from revl import RevlError, compile_source  # noqa: E402
 
 def _cache(state_type: str = "Map[Str, Str]", *, version: int = 1,
            name: str = "Cache", get: str = "m.get(k)",
-           put: str = "effect m.insert(k, v) undo m.remove(k)") -> str:
+           put: str = "effect m.insert(k, v) undo m.remove(k)",
+           value: str = "Str") -> str:
+    # `value` is the Store's value type. Since #3342 a `Map[K, V]` handoff
+    # types the component's Map, so a Map handoff whose V is not Str needs a
+    # Store carrying that V, or the body contradicts its own declaration and
+    # is refused by its checker before admission is reached.
     return f"""
 service Store {{
-  fn get(k: Str) -> Opt[Str]
-  fn put(k: Str, v: Str)
+  fn get(k: Str) -> Opt[{value}]
+  fn put(k: Str, v: {value})
   fn version() -> Int
 }}
 component {name} provides cache: Store {{
@@ -179,8 +184,9 @@ def test_cold_key_no_running_export_is_admitted():
 # changed shape, and the swap is refused instead of threading the old value
 # into a record that cannot hold it.
 
-def _with_decls(decls: str, state_type: str, *, version: int = 1) -> str:
-    return decls + "\n" + _cache(state_type, version=version)
+def _with_decls(decls: str, state_type: str, *, version: int = 1,
+                value: str = "Str") -> str:
+    return decls + "\n" + _cache(state_type, version=version, value=value)
 
 
 def _refusal(old_src: str, new_src: str):
@@ -229,8 +235,9 @@ def test_nominal_record_secret_field_declassified_is_refused():
 
 def test_nested_nominal_record_changed_is_refused():
     state = "Map[Str, List[St]]"
-    exc = _refusal(_with_decls("type St = { a: Int }", state),
-                   _with_decls("type St = { a: Str }", state, version=2))
+    exc = _refusal(_with_decls("type St = { a: Int }", state, value="List[St]"),
+                   _with_decls("type St = { a: Str }", state, version=2,
+                               value="List[St]"))
     _assert_drift(exc)
 
 
@@ -316,6 +323,7 @@ def test_nested_nominal_record_unchanged_is_admitted_through_a_json_round_trip()
 
     decl = "type Msg = { role: Str, text: Str }"
     state = "Map[Str, List[Msg]]"
-    old = json.loads(json.dumps(compile_source(_with_decls(decl, state), "c.rvl")))
-    compile_source(_with_decls(decl, state, version=2), "c.rvl",
+    old = json.loads(json.dumps(compile_source(
+        _with_decls(decl, state, value="List[Msg]"), "c.rvl")))
+    compile_source(_with_decls(decl, state, version=2, value="List[Msg]"), "c.rvl",
                    manifest=old, replacing=("Cache",))
