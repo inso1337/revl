@@ -850,7 +850,6 @@ jobs:
       # table renders blank and nobody notices.
       - run: python3 tools/conformance.py --check-readme
         if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.shard == 1 }}
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
       # Issue #2899: the per-tier support table gained a self-host compile
       # column whose data is a committed, measured ledger. This gate refuses a
       # ledger whose self-host, stdlib or tier emitter sources have moved since
