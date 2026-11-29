@@ -152,12 +152,19 @@ bucketed by the refusal's code (`by_code`) and by the door it was offered at
   bind the composition). The trace then holds that one event, with no run
   header: every such refusal precedes a bound attestation.
 - `swap`, `load`, `update`: a traced MCP session refused `revl_swap`,
-  `revl_load` or `revl_update_apply` at a gate. Any answer with `ok: false`
-  whose first error diagnostic carries a code is counted (the G1 to G9 link
-  rules whatever category they classify as, A1 to A6, T1 to T3, `PRELUDE`, the
-  swap gate's own codes), except the server's own refusals (categories
-  `usage`, `session`, `internal`) and operator denials (a refusal code with no
-  diagnostic code).
+  `revl_load` or `revl_update_apply` at a gate. Exactly these refusals count:
+  - a compiler gate code on the first error diagnostic: G1 to G9 (whatever
+    category it classifies as; a provision conflict is `linking`), A1 to A6,
+    T1 to T3, `PRELUDE`. Recorded under that code.
+  - a `REVL` refusal by the swap gate's blast radius or by a capability
+    lease. Recorded as `REVL:blast-radius` or `REVL:lease`, so `by_code`
+    still names the cause.
+  - the served-surface change refusal, `SERVED_SURFACE_CHANGED`.
+
+  Everything else is a refusal of the call, not of the candidate, and is not
+  counted: usage errors, a path outside the `--root` jail, a `files` path that
+  does not exist, a parse error (`SYNTAX`), the server's own session and
+  internal refusals, quarantine refusals and operator denials.
 
 Not counted: `revl_check` and `revl_admit`. They are questions that change
 nothing, and counting them would let any caller add rejections to the running
@@ -222,6 +229,6 @@ attestation (`revl attest --verify`).
   metrics.
 
 The document `compute_metrics` returns has stable top-level keys `events`,
-`emissions`, `failures`, `residue`, `admission_rejections`, `lifecycleDuration` — exactly what `--json` prints,
+`emissions`, `failures`, `residue`, `admission_rejections`, `lifecycleDuration`: exactly what `--json` prints,
 plus the optional `run` block described above, present only on an attested
 trace.

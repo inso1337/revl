@@ -194,7 +194,7 @@ OTHER_CODES = {
 
     # ---- the gate's verdicts about a run
     "POLICY": {
-        "category": "admission",
+        "category": "policy",
         "guarantee": "a `revl run --policy` binds the composition: a run whose "
                      "boundary reach the policy forbids is refused before "
                      "anything boots",

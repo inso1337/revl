@@ -19,7 +19,7 @@ the numbers a supervisor actually watches:
    (one ``residue`` event each, issue #2730), by the residue check that failed.
 4. **admission rejections**: how many candidates a state-changing gate refused
    (one ``admission`` event each, issue #2730), by code and by door.
-5. **average lifecycle duration** — per component, the mean of
+5. **average lifecycle duration**: per component, the mean of
    ``withdraw.ts − load.ts`` over each component's load→withdraw lifecycles
    (paired by component **and** generation), plus the lifecycle count.
 

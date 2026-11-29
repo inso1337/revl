@@ -99,6 +99,19 @@ def test_run_refused_by_policy_records_policy(tmp_path, capsys, monkeypatch):
         "POLICY", "policy", "run")
 
 
+def test_unwritable_trace_still_prints_the_refusal(tmp_path, capsys):
+    src = tmp_path / "holed.rvl"
+    src.write_text(HOLED)
+    trace = tmp_path / "missing-dir" / "t.jsonl"
+    code = main(["run", str(src), "--trace", str(trace)])
+    err = capsys.readouterr().err
+    assert code == 1
+    assert "Traceback" not in err
+    assert "cannot write the trace" in err
+    assert "lifecycle stage: admission" in err
+    assert not trace.exists()
+
+
 def test_metrics_count_admission_rejections():
     refused = [why_runtime.make_admission_event(0, 0, "T3", "admission", "run")]
     metrics = compute_metrics(refused)
@@ -138,9 +151,10 @@ def test_build_spans_maps_admission_to_an_error_span():
 
 def test_explain_knows_the_new_codes():
     from revl.diagnostics import OTHER_CODES
-    for code in ("POLICY", "ATTESTATION"):
+    # the row's category is the one the recorded refusal carries
+    for code, category in (("POLICY", "policy"), ("ATTESTATION", "admission")):
         row = OTHER_CODES[code]
-        assert row["category"] == "admission"
+        assert row["category"] == category
         assert row["meaning"] and row["fix"] and row["guarantee"]
 
 
@@ -196,6 +210,56 @@ def test_session_swap_gate_refusal_is_recorded_and_questions_are_not(server):
 
 
 @needs_runtime
+def test_refusals_of_the_call_are_not_rejections(server, tmp_path, monkeypatch):
+    """A missing `files` path, a path outside the `--root` jail and a parse
+    error refuse the call, not a candidate the gate weighed."""
+    assert _call(server, "revl_load", {"source": CLEAN})["ok"] is True
+    driver = server.SESSION._driver
+    driver.tracing = True
+    missing = _call(server, "revl_swap", {"files": [str(tmp_path / "no.rvl")]})
+    assert missing["ok"] is False, missing
+    parse = _call(server, "revl_swap", {"source": "component {{{"})
+    assert parse["ok"] is False, parse
+    assert parse["diagnostics"][0]["code"] == "SYNTAX", parse
+    root = tmp_path / "root"
+    root.mkdir()
+    outside = tmp_path / "outside.rvl"
+    outside.write_text(CLEAN)
+    saved = server.AUTHORING
+    server.set_authoring_trust(roots=(str(root),), host_code=True)
+    try:
+        jailed = _call(server, "revl_swap", {"files": [str(outside)]})
+    finally:
+        server.AUTHORING = saved
+    assert jailed["ok"] is False, jailed
+    assert "outside the operator-sanctioned" in json.dumps(jailed)
+    assert _admission_events(driver._events) == []
+
+
+@needs_runtime
+def test_a_lease_refusal_records_its_cause(server, monkeypatch):
+    """A swap the lease gate refuses is a rejection, recorded as `REVL:lease`
+    so `by_code` says why. The enforcing lease is forced here: what a lease
+    fences is the lease tests' subject."""
+    from revl.mcp import leases
+    from revl.why import CHAIN, TraceStep, WhyTrace
+    assert _call(server, "revl_load", {"source": CLEAN})["ok"] is True
+    driver = server.SESSION._driver
+    driver.tracing = True
+    why = WhyTrace(kind="component-lease", subject="bob", shape=CHAIN,
+                   steps=[TraceStep("C", "component", None, None, "leased")])
+    refusal = leases.LeaseRefusal("bob", "C", "alice", 0.0, why,
+                                  "operator `bob` may not replace `C`")
+    monkeypatch.setattr(server._leases, "check_swap",
+                        lambda session, arguments, now=None: refusal)
+    refused = _call(server, "revl_swap", {"source": CLEAN})
+    assert refused["ok"] is False, refused
+    (event,) = _admission_events(driver._events)
+    assert (event["code"], event["category"], event["door"]) == (
+        "REVL:lease", "lease", "swap")
+
+
+@needs_runtime
 def test_untraced_session_records_nothing(server):
     assert _call(server, "revl_load", {"source": CLEAN})["ok"] is True
     driver = server.SESSION._driver
@@ -220,6 +284,19 @@ def test_gate_record_filter():
     for excluded in ("usage", "session", "internal"):
         assert pick("revl_swap", payload("REVL", excluded)) is None
     assert pick("revl_swap", {"ok": True}) is None
+    # the call's own refusals: not a candidate the gate weighed
+    assert pick("revl_swap", payload("REVL", "check")) is None
+    assert pick("revl_swap", payload("REVL", "admission")) is None
+    assert pick("revl_swap", payload("SYNTAX", "parse")) is None
+    assert pick("revl_swap", payload("REVL", "quarantine")) is None
+    # a lease or blast-radius refusal keeps its cause in the code
+    assert pick("revl_swap", payload("REVL", "lease")) == (
+        "REVL:lease", "lease", "swap")
+    assert pick("revl_swap", payload("REVL", "blast-radius"))[0] == "REVL:blast-radius"
+    served = {"ok": False, "code": "SERVED_SURFACE_CHANGED",
+              "diagnostics": [{"severity": "error", "code": "REVL",
+                               "category": "session"}]}
+    assert pick("revl_swap", served)[0] == "SERVED_SURFACE_CHANGED"
     # an operator denial: a refusal code and no diagnostic code
     assert pick("revl_swap", {"ok": False, "refusal_code": "DENIED",
                               "diagnostics": [{"severity": "error"}]}) is None

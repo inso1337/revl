@@ -3148,10 +3148,16 @@ def _fail_admission(args, exc_text: str, code: str, category: str,
     header."""
     trace_path = getattr(args, "trace", None)
     if trace_path:
-        why_runtime.write_trace(
-            [why_runtime.make_admission_event(0, 0, code, category, door,
-                                              ts=time.monotonic())],
-            trace_path)
+        try:
+            why_runtime.write_trace(
+                [why_runtime.make_admission_event(0, 0, code, category, door,
+                                                  ts=time.monotonic())],
+                trace_path)
+        except OSError as exc:
+            # the refusal is the answer; a trace that cannot be written must
+            # not replace it
+            print(f"note: cannot write the trace {trace_path}: "
+                  f"{exc.strerror or exc}", file=sys.stderr)
     return _fail(exc_text, lifecycle.ADMISSION)
 
 
