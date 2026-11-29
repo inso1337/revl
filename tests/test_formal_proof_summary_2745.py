@@ -137,8 +137,10 @@ def test_the_real_corpus_satisfies_the_rule(dc, real_census):
     assert all(c["rows"] > 0 for c in real_census.values())
     # `g1class` is the class the model gave a root (issue #2744): a name, not
     # an accepted or refused verdict, so it is compared but not graded.
+    # `splits` is the split-step crash cut's observation (a tuple, like
+    # `dispositions`), also compared and not graded.
     assert set(real_census) | {"refused", "dispositions", "recoveries",
-                               "g8surface", "g5reg", "g1class"} \
+                               "g8surface", "g5reg", "g1class", "splits"} \
         == set(dc.Verdicts._fields)
 
 
