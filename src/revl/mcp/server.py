@@ -2599,6 +2599,12 @@ def _tool_edit(arguments: dict, verify=None, caller: str = "revl_edit",
         if decision.gated and not decision.allowed:
             return {**_refused_by_operator(decision), "loaded": False,
                     "edited": False, "swapped": False}
+        # the load half answers to the load verb's one-form rule too
+        refusal = _refuse_source_with_files("revl_load", load_arguments,
+                                            shown=caller)
+        if refusal is not None:
+            return {**refusal, "loaded": False, "edited": False,
+                    "swapped": False}
         loaded = _tool_load(load_arguments, compiled)
         if not loaded.get("ok"):
             return {**loaded, "loaded": False, "edited": False, "swapped": False}
@@ -4834,7 +4840,8 @@ _HELD_CANDIDATE_VERBS = frozenset({"revl_load", "revl_admit", "revl_swap",
                                    "revl_ship"})
 
 
-def _refuse_source_with_files(name: str | None, arguments: dict) -> dict | None:
+def _refuse_source_with_files(name: str | None, arguments: dict,
+                              shown: str | None = None) -> dict | None:
     """The usage refusal for `source` and `files` together on a verb whose
     result the session keeps (issue #3477), else `None`.
 
@@ -4843,13 +4850,18 @@ def _refuse_source_with_files(name: str | None, arguments: dict) -> dict | None:
     snapshot restore, the WAL recovery and the edit loop, and each of those
     reads an inline origin as `source` alone, so a composition booted from
     both would come back as a different one. Until they replay both, the
-    verbs that keep their result take one form."""
+    verbs that keep their result take one form.
+
+    `shown` is the verb the caller actually called, when the load is the
+    first half of another one (`revl_edit`, `revl_change` on an empty
+    session)."""
     if name not in _HELD_CANDIDATE_VERBS:
         return None
     if arguments.get("source") is None or not arguments.get("files"):
         return None
     return _files_content_refusal(
-        f"`{name}` keeps the composition it admits, and a kept composition is "
+        f"`{shown or name}` keeps the composition it admits, and a kept "
+        "composition is "
         "replayed from `source` or from `files`, not from both; `source` with "
         "`files` is a check-only combination",
         code="SOURCE_WITH_FILES_NOT_HELD",

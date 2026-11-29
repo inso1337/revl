@@ -234,6 +234,22 @@ def test_source_with_files_is_refused_where_the_result_is_kept(verb):
         ["OneClock", "TwoClock"]
 
 
+@pytest.mark.parametrize("verb, intent", [
+    ("revl_edit", {"edits": [{"find": "return 7", "replace": "return 8"}]}),
+    ("revl_change", {"withdraw": {"component": "OneClock"}}),
+    ("revl_change", {"withdraw": {"component": "OneClock"}, "commit": True}),
+])
+def test_an_edit_that_loads_first_takes_the_one_form_rule_too(verb, intent):
+    """On an empty session these verbs load the carried candidate first,
+    through the load handler, so the load half refuses the pair the way
+    `revl_load` does and nothing is loaded."""
+    out = _call(verb, {"source": A, "files": ["b.rvl"], **intent})
+    assert out["ok"] is False, out
+    assert out["refusal"]["code"] == "SOURCE_WITH_FILES_NOT_HELD", out
+    assert f"`{verb}`" in out["refusal"]["message"]
+    assert server.SESSION.recorded_loads == []
+
+
 OPERATOR_HOST = ("service Ops { fn tick() -> Int }\n"
                  "extern pure fn tock() -> Int = @py { return 1 }\n"
                  "component OpsHost provides ops: Ops {\n"
