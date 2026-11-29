@@ -6,46 +6,6 @@ use std::sync::Arc;
 use cordis::Value;
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct Ctx__m1 {
-    vt: std::collections::HashMap<String, String>,
-    fr: std::collections::HashMap<String, String>,
-    ca: std::collections::HashMap<String, String>,
-    cp: std::collections::HashMap<String, String>,
-    rbf: std::collections::HashMap<String, String>,
-    tn: std::collections::HashMap<String, String>,
-    rn: std::collections::HashMap<String, String>,
-    fb: std::collections::HashMap<String, Vec<i64>>,
-    bp: std::collections::HashMap<String, String>,
-    flb: std::collections::HashMap<String, Vec<i64>>,
-    lp: std::collections::HashMap<String, String>,
-    ft: std::collections::HashMap<String, String>,
-    mu: std::collections::HashMap<String, String>,
-    mf: Vec<i64>,
-    fo: i64,
-    fp: std::collections::HashMap<String, Vec<String>>,
-    tp: Vec<String>,
-    dz: std::collections::HashMap<String, String>,
-    cr: String,
-    rm: std::collections::HashMap<String, String>,
-}
-
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct TypeTables {
-    ca: std::collections::HashMap<String, String>,
-    cp: std::collections::HashMap<String, String>,
-    rbf: std::collections::HashMap<String, String>,
-    tn: std::collections::HashMap<String, String>,
-    ft: std::collections::HashMap<String, String>,
-}
-
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct Sout {
-    lines: Vec<String>,
-    #[serde(rename = "ctx")]
-    ctx_: Ctx__m1,
-}
-
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MovSt {
     seen: std::collections::HashMap<String, i64>,
     ord: i64,
@@ -64,25 +24,6 @@ pub struct BoxEdge {
 pub struct BoxedEdges {
     cases: std::collections::HashMap<String, std::collections::HashMap<String, bool>>,
     fields: std::collections::HashMap<String, std::collections::HashMap<String, bool>>,
-}
-
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct IcSt {
-    defs: Vec<String>,
-    names: std::collections::HashMap<String, String>,
-    counter: i64,
-}
-
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct IcRes {
-    text: String,
-    st: IcSt,
-}
-
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct InjectR {
-    inject: String,
-    defs: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -1309,6 +1250,65 @@ pub struct TestSecs {
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Ctx {
+    vt: std::collections::HashMap<String, String>,
+    fr: std::collections::HashMap<String, String>,
+    ca: std::collections::HashMap<String, String>,
+    cp: std::collections::HashMap<String, String>,
+    rbf: std::collections::HashMap<String, String>,
+    tn: std::collections::HashMap<String, String>,
+    rn: std::collections::HashMap<String, String>,
+    fb: std::collections::HashMap<String, Vec<i64>>,
+    bp: std::collections::HashMap<String, String>,
+    flb: std::collections::HashMap<String, Vec<i64>>,
+    lp: std::collections::HashMap<String, String>,
+    ft: std::collections::HashMap<String, String>,
+    mu: std::collections::HashMap<String, String>,
+    mf: Vec<i64>,
+    fo: i64,
+    fp: std::collections::HashMap<String, Vec<String>>,
+    tp: Vec<String>,
+    dz: std::collections::HashMap<String, String>,
+    cr: String,
+    rm: std::collections::HashMap<String, String>,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct TypeTables {
+    ca: std::collections::HashMap<String, String>,
+    cp: std::collections::HashMap<String, String>,
+    rbf: std::collections::HashMap<String, String>,
+    tn: std::collections::HashMap<String, String>,
+    ft: std::collections::HashMap<String, String>,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Sout {
+    lines: Vec<String>,
+    #[serde(rename = "ctx")]
+    ctx_: Ctx,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct IcSt {
+    defs: Vec<String>,
+    names: std::collections::HashMap<String, String>,
+    counter: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct IcRes {
+    text: String,
+    st: IcSt,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct InjectR {
+    inject: String,
+    defs: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Token {
     kind: String,
     text: String,
@@ -1535,7 +1535,7 @@ pub struct TyR {
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct BlkR__m8 {
+pub struct BlkR__m9 {
     i: i64,
     blk: Vec<ArmLetN>,
     tail: Expr,
@@ -1596,6 +1596,71 @@ pub struct WfR {
 pub struct UniR {
     ok: bool,
     subst: std::collections::HashMap<String, String>,
+}
+
+fn sc_sha256(data: String) -> String {
+    const K: [u32; 64] = [
+            0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+            0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+            0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+            0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+            0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+            0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+            0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+            0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+        ];
+        let bytes = data.as_bytes();
+        let mut h: [u32; 8] = [
+            0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+        ];
+        let mut msg = bytes.to_vec();
+        let bits = (bytes.len() as u64).wrapping_mul(8);
+        msg.push(0x80);
+        while msg.len() % 64 != 56 { msg.push(0); }
+        msg.extend_from_slice(&bits.to_be_bytes());
+        for block in msg.chunks(64) {
+            let mut w = [0u32; 64];
+            for i in 0..16 {
+                w[i] = u32::from_be_bytes([block[4 * i], block[4 * i + 1], block[4 * i + 2], block[4 * i + 3]]);
+            }
+            for i in 16..64 {
+                let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+                let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+                w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+            }
+            let mut v = h;
+            for i in 0..64 {
+                let s1 = v[4].rotate_right(6) ^ v[4].rotate_right(11) ^ v[4].rotate_right(25);
+                let ch = (v[4] & v[5]) ^ (!v[4] & v[6]);
+                let t1 = v[7].wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
+                let s0 = v[0].rotate_right(2) ^ v[0].rotate_right(13) ^ v[0].rotate_right(22);
+                let maj = (v[0] & v[1]) ^ (v[0] & v[2]) ^ (v[1] & v[2]);
+                let t2 = s0.wrapping_add(maj);
+                v = [t1.wrapping_add(t2), v[0], v[1], v[2], v[3].wrapping_add(t1), v[4], v[5], v[6]];
+            }
+            for i in 0..8 { h[i] = h[i].wrapping_add(v[i]); }
+        }
+        let mut out = String::with_capacity(64);
+        for b in h.iter() { out.push_str(&format!("{:08x}", b)); }
+        out
+}
+
+fn json_parse(s: String) -> Value {
+    Value::new(serde_json::from_str::<serde_json::Value>(&s).unwrap_or(serde_json::Value::Null))
+}
+
+fn json_stringify(v: Value) -> String {
+    v.downcast::<serde_json::Value>().map(|j| serde_json::to_string(&*j).unwrap_or_default()).unwrap_or_default()
+}
+
+fn json_try_parse(s: String) -> Result<Value, String> {
+    // `Result[Any, Str]` is native `Result<Value, String>`. The Ok payload is
+        // the same boxed `serde_json::Value` json_parse produces; the decode error
+        // is stringified into the Err channel instead of collapsed to Null.
+        match serde_json::from_str::<serde_json::Value>(&s) {
+            Ok(j) => Ok(Value::new(j)),
+            Err(e) => Err(e.to_string()),
+        }
 }
 
 fn string_lit(v: Value) -> String {
@@ -1760,71 +1825,6 @@ fn camel(name: String) -> String {
             }
         }
         out
-}
-
-fn sc_sha256(data: String) -> String {
-    const K: [u32; 64] = [
-            0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
-            0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
-            0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
-            0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
-            0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
-            0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
-            0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-            0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
-        ];
-        let bytes = data.as_bytes();
-        let mut h: [u32; 8] = [
-            0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
-        ];
-        let mut msg = bytes.to_vec();
-        let bits = (bytes.len() as u64).wrapping_mul(8);
-        msg.push(0x80);
-        while msg.len() % 64 != 56 { msg.push(0); }
-        msg.extend_from_slice(&bits.to_be_bytes());
-        for block in msg.chunks(64) {
-            let mut w = [0u32; 64];
-            for i in 0..16 {
-                w[i] = u32::from_be_bytes([block[4 * i], block[4 * i + 1], block[4 * i + 2], block[4 * i + 3]]);
-            }
-            for i in 16..64 {
-                let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
-                let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
-                w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
-            }
-            let mut v = h;
-            for i in 0..64 {
-                let s1 = v[4].rotate_right(6) ^ v[4].rotate_right(11) ^ v[4].rotate_right(25);
-                let ch = (v[4] & v[5]) ^ (!v[4] & v[6]);
-                let t1 = v[7].wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
-                let s0 = v[0].rotate_right(2) ^ v[0].rotate_right(13) ^ v[0].rotate_right(22);
-                let maj = (v[0] & v[1]) ^ (v[0] & v[2]) ^ (v[1] & v[2]);
-                let t2 = s0.wrapping_add(maj);
-                v = [t1.wrapping_add(t2), v[0], v[1], v[2], v[3].wrapping_add(t1), v[4], v[5], v[6]];
-            }
-            for i in 0..8 { h[i] = h[i].wrapping_add(v[i]); }
-        }
-        let mut out = String::with_capacity(64);
-        for b in h.iter() { out.push_str(&format!("{:08x}", b)); }
-        out
-}
-
-fn json_parse(s: String) -> Value {
-    Value::new(serde_json::from_str::<serde_json::Value>(&s).unwrap_or(serde_json::Value::Null))
-}
-
-fn json_stringify(v: Value) -> String {
-    v.downcast::<serde_json::Value>().map(|j| serde_json::to_string(&*j).unwrap_or_default()).unwrap_or_default()
-}
-
-fn json_try_parse(s: String) -> Result<Value, String> {
-    // `Result[Any, Str]` is native `Result<Value, String>`. The Ok payload is
-        // the same boxed `serde_json::Value` json_parse produces; the decode error
-        // is stringified into the Err channel instead of collapsed to Null.
-        match serde_json::from_str::<serde_json::Value>(&s) {
-            Ok(j) => Ok(Value::new(j)),
-            Err(e) => Err(e.to_string()),
-        }
 }
 
 fn value_kind(v: Value) -> String {
@@ -2014,29 +2014,8 @@ pub fn emit_rust_from_ir(ir_text: String) -> String {
     return emit_rust_src(json_parse(ir_text));
 }
 
-fn in_revl_namespace(name: &str) -> bool {
-    if (name.revl_starts_with("REVL_") || name.revl_starts_with("_REVL")) {
-        return true;
-    }
-    if (name.revl_starts_with("_revl") || name.revl_starts_with("revl_")) {
-        return true;
-    }
-    if ((name.revl_length() < 5i64) || (!name.revl_starts_with("revl"))) {
-        return false;
-    }
-    let c = { name.chars().nth((4i64) as usize).unwrap() as u32 as i64 };
-    return ((c >= 65i64) && (c <= 90i64));
-}
-
-fn value_ident(name: String) -> String {
-    if in_revl_namespace(&name) {
-        return name.revl_concat("_");
-    }
-    return mangle(name);
-}
-
 fn fn_ident(name: String) -> String {
-    if in_revl_namespace(&name) {
+    if in_revl_namespace(name.clone()) {
         return name.revl_concat("_");
     }
     let reserved = vec![String::from("Ok"), String::from("Err"), String::from("Some"), String::from("None")];
@@ -2053,40 +2032,6 @@ fn fn_ident(name: String) -> String {
     return mangle(name);
 }
 
-fn mname(n: String) -> String {
-    let mut root_ = n.clone();
-    while (root_.revl_length() > 0i64) {
-        if ((((((((root_ == "drop") || (root_ == "clone")) || (root_ == "deref")) || (root_ == "deref_mut")) || (root_ == "as_ref")) || (root_ == "as_mut")) || (root_ == "borrow")) || (root_ == "borrow_mut")) {
-            return n.revl_concat("_");
-        }
-        if ({ root_.chars().nth(((root_.revl_length()).checked_sub(1i64).expect("revl: Int overflow")) as usize).unwrap().to_string() } != "_") {
-            return n;
-        }
-        root_ = root_.revl_slice(0i64, (root_.revl_length()).checked_sub(1i64).expect("revl: Int overflow"));
-    }
-    return n;
-}
-
-fn ind(n: i64) -> String {
-    return String::from("    ").revl_repeat(n);
-}
-
-fn line(indent: i64, text: &str) -> String {
-    return ind(indent).revl_concat(&text);
-}
-
-fn node_kind(n: Value) -> String {
-    return value_str(value_field(n, String::from("kind")));
-}
-
-fn node_op(n: Value) -> String {
-    return value_str(value_field(n, String::from("op")));
-}
-
-fn node_operands(n: Value) -> String {
-    return value_str(value_field(n, String::from("operands")));
-}
-
 fn rstrip__m1(s: &str) -> String {
     let mut i = s.revl_length();
     let mut go = true;
@@ -2101,287 +2046,8 @@ fn rstrip__m1(s: &str) -> String {
     return s.revl_slice(0i64, i);
 }
 
-fn strip_spaces(s: &str) -> String {
-    let mut a = 0i64;
-    let mut b = s.revl_length();
-    let mut go = true;
-    while (go && (a < b)) {
-        if ({ s.chars().nth((a) as usize).unwrap() as u32 as i64 } == 32i64) {
-            a = (a).checked_add(1i64).expect("revl: Int overflow");
-        } else {
-            go = false;
-        }
-    }
-    go = true;
-    while (go && (b > a)) {
-        if ({ s.chars().nth(((b).checked_sub(1i64).expect("revl: Int overflow")) as usize).unwrap() as u32 as i64 } == 32i64) {
-            b = (b).checked_sub(1i64).expect("revl: Int overflow");
-        } else {
-            go = false;
-        }
-    }
-    return s.revl_slice(a, b);
-}
-
-fn is_atomic(kind: &str) -> bool {
-    if (kind == "var") {
-        return true;
-    }
-    if (kind == "name") {
-        return true;
-    }
-    if (kind == "field") {
-        return true;
-    }
-    if (kind == "index") {
-        return true;
-    }
-    if (kind == "call") {
-        return true;
-    }
-    if (kind == "lit") {
-        return true;
-    }
-    if (kind == "req") {
-        return true;
-    }
-    if (kind == "config") {
-        return true;
-    }
-    return (kind == "host");
-}
-
-fn v3_bin_ops(op: &str) -> String {
-    if (op == "==") {
-        return String::from("==");
-    }
-    if (op == "===") {
-        return String::from("==");
-    }
-    if (op == "!=") {
-        return String::from("!=");
-    }
-    if (op == "!==") {
-        return String::from("!=");
-    }
-    if (op == "<") {
-        return String::from("<");
-    }
-    if (op == ">") {
-        return String::from(">");
-    }
-    if (op == "<=") {
-        return String::from("<=");
-    }
-    if (op == ">=") {
-        return String::from(">=");
-    }
-    if (op == "+") {
-        return String::from("+");
-    }
-    if (op == "-") {
-        return String::from("-");
-    }
-    if (op == "*") {
-        return String::from("*");
-    }
-    if (op == "/") {
-        return String::from("/");
-    }
-    if (op == "%") {
-        return String::from("%");
-    }
-    if (op == "&&") {
-        return String::from("&&");
-    }
-    if (op == "||") {
-        return String::from("||");
-    }
-    if (op == "&") {
-        return String::from("&");
-    }
-    if (op == "|") {
-        return String::from("|");
-    }
-    if (op == "^") {
-        return String::from("^");
-    }
-    if (op == "<<") {
-        return String::from("<<");
-    }
-    if (op == ">>") {
-        return String::from(">>");
-    }
-    return String::from("");
-}
-
-fn checked_method(op: &str) -> String {
-    if (op == "+") {
-        return String::from("checked_add");
-    }
-    if (op == "-") {
-        return String::from("checked_sub");
-    }
-    return String::from("checked_mul");
-}
-
-fn is_addsubmul(op: &str) -> bool {
-    return (((op == "+") || (op == "-")) || (op == "*"));
-}
-
-fn is_builtin_ctor(name: &str) -> bool {
-    return ((((name == "Some") || (name == "None")) || (name == "Ok")) || (name == "Err"));
-}
-
-fn map_get(m: std::collections::HashMap<String, String>, k: String) -> String {
-    return match m.get(&k).cloned() {
-    Some(v) => v,
-    None => String::from(""),
-    _ => unreachable!(),
-};
-}
-
-fn set_vt(ctx_: Ctx__m1, k: String, v: String) -> Ctx__m1 {
-    return Ctx__m1 { vt: { let mut c = ctx_.vt.clone(); c.insert(k, v); c }, fr: ctx_.fr.clone(), ca: ctx_.ca.clone(), cp: ctx_.cp.clone(), rbf: ctx_.rbf.clone(), tn: ctx_.tn.clone(), rn: ctx_.rn.clone(), fb: ctx_.fb.clone(), bp: ctx_.bp.clone(), flb: ctx_.flb.clone(), lp: ctx_.lp.clone(), ft: ctx_.ft.clone(), mu: ctx_.mu.clone(), mf: ctx_.mf.clone(), fo: ctx_.fo, fp: ctx_.fp.clone(), tp: ctx_.tp.clone(), dz: ctx_.dz.clone(), cr: ctx_.cr.clone(), rm: ctx_.rm.clone() };
-}
-
-fn set_rn(ctx_: Ctx__m1, rn: std::collections::HashMap<String, String>) -> Ctx__m1 {
-    return Ctx__m1 { vt: ctx_.vt.clone(), fr: ctx_.fr.clone(), ca: ctx_.ca.clone(), cp: ctx_.cp.clone(), rbf: ctx_.rbf.clone(), tn: ctx_.tn.clone(), rn: rn, fb: ctx_.fb.clone(), bp: ctx_.bp.clone(), flb: ctx_.flb.clone(), lp: ctx_.lp.clone(), ft: ctx_.ft.clone(), mu: ctx_.mu.clone(), mf: ctx_.mf.clone(), fo: ctx_.fo, fp: ctx_.fp.clone(), tp: ctx_.tp.clone(), dz: ctx_.dz.clone(), cr: ctx_.cr.clone(), rm: ctx_.rm.clone() };
-}
-
-fn set_vts(ctx_: Ctx__m1, vt: std::collections::HashMap<String, String>) -> Ctx__m1 {
-    return Ctx__m1 { vt: vt, fr: ctx_.fr.clone(), ca: ctx_.ca.clone(), cp: ctx_.cp.clone(), rbf: ctx_.rbf.clone(), tn: ctx_.tn.clone(), rn: ctx_.rn.clone(), fb: ctx_.fb.clone(), bp: ctx_.bp.clone(), flb: ctx_.flb.clone(), lp: ctx_.lp.clone(), ft: ctx_.ft.clone(), mu: ctx_.mu.clone(), mf: ctx_.mf.clone(), fo: ctx_.fo, fp: ctx_.fp.clone(), tp: ctx_.tp.clone(), dz: ctx_.dz.clone(), cr: ctx_.cr.clone(), rm: ctx_.rm.clone() };
-}
-
-fn set_fo(ctx_: Ctx__m1, fo: i64) -> Ctx__m1 {
-    return Ctx__m1 { vt: ctx_.vt.clone(), fr: ctx_.fr.clone(), ca: ctx_.ca.clone(), cp: ctx_.cp.clone(), rbf: ctx_.rbf.clone(), tn: ctx_.tn.clone(), rn: ctx_.rn.clone(), fb: ctx_.fb.clone(), bp: ctx_.bp.clone(), flb: ctx_.flb.clone(), lp: ctx_.lp.clone(), ft: ctx_.ft.clone(), mu: ctx_.mu.clone(), mf: ctx_.mf.clone(), fo: fo, fp: ctx_.fp.clone(), tp: ctx_.tp.clone(), dz: ctx_.dz.clone(), cr: ctx_.cr.clone(), rm: ctx_.rm.clone() };
-}
-
-fn resolved(name: &str) -> bool {
-    return ((name != "") && (name != "<<AMBIG>>"));
-}
-
-fn sorted_key(names: Vec<String>) -> String {
-    return list_sort(names).revl_join(",");
-}
-
-fn build_type_tables(types: Value) -> TypeTables {
-    let mut ca = std::collections::HashMap::new();
-    let mut cp = std::collections::HashMap::new();
-    let mut rbf = std::collections::HashMap::new();
-    let mut tn = std::collections::HashMap::new();
-    let mut ft = std::collections::HashMap::new();
-    for name in value_keys(types.clone()) {
-        let spec = value_field(types.clone(), name.clone());
-        let kind = value_str(value_field(spec.clone(), String::from("kind")));
-        let mut entry = String::from("1");
-        let params = value_list(value_field(spec.clone(), String::from("params")));
-        if ((kind == "variant") && (params.revl_length() > 0i64)) {
-            let mut pnames: Vec<String> = vec![];
-            for p in params.clone() {
-                pnames.push(value_str(p.clone()));
-            }
-            entry = String::from("g:").revl_concat(&pnames.revl_join(","));
-        }
-        tn.insert(name.clone(), entry);
-        if (kind == "record") {
-            let fields = value_field(spec.clone(), String::from("fields"));
-            for f in value_keys(fields.clone()) {
-                ft.insert(format!("{}.{}", name, f), value_str(value_field(fields.clone(), f.clone())));
-            }
-            let key = sorted_key(value_keys(fields.clone()));
-            if rbf.contains_key(&key) {
-                rbf.insert(key.clone(), String::from("<<AMBIG>>"));
-            } else {
-                rbf.insert(key.clone(), name.clone());
-            }
-        }
-        if (kind == "variant") {
-            for case in value_list(value_field(spec.clone(), String::from("cases"))) {
-                let cn = value_str(value_field(case.clone(), String::from("name")));
-                let mut pres = String::from("n");
-                if (!value_is_null(value_field(case.clone(), String::from("payload")))) {
-                    pres = String::from("y");
-                }
-                cp.insert(cn.clone(), pres);
-                if ca.contains_key(&cn) {
-                    ca.insert(cn.clone(), String::from("<<AMBIG>>"));
-                } else {
-                    ca.insert(cn.clone(), name.clone());
-                }
-            }
-        }
-    }
-    return TypeTables { ca: ca.clone(), cp: cp.clone(), rbf: rbf.clone(), tn: tn.clone(), ft: ft.clone() };
-}
-
-fn record_type_for_fields(ctx_: Ctx__m1, names: Vec<String>) -> String {
-    let name = map_get(ctx_.rbf, sorted_key(names.clone()));
-    if (!resolved(&name)) {
-        return format!("<<UNSUPPORTED-record>>");
-    }
-    return type_ident(name);
-}
-
-fn is_fn_type(name: &str) -> bool {
-    return name.revl_starts_with("(");
-}
-
-fn type_map(name: &str) -> String {
-    if (name == "Str") {
-        return String::from("String");
-    }
-    if (name == "Int") {
-        return String::from("i64");
-    }
-    if (name == "Int32") {
-        return String::from("i32");
-    }
-    if (name == "Float") {
-        return String::from("f64");
-    }
-    if (name == "Bool") {
-        return String::from("bool");
-    }
-    if (name == "Bytes") {
-        return String::from("Vec<u8>");
-    }
-    if (name == "Unit") {
-        return String::from("()");
-    }
-    return String::from("");
-}
-
-fn split_generic(inner: &str) -> Vec<String> {
-    let mut parts: Vec<String> = vec![];
-    let mut depth = 0i64;
-    let mut start = 0i64;
-    let mut i = 0i64;
-    while (i < inner.revl_length()) {
-        let ch = { inner.chars().nth((i) as usize).unwrap().to_string() };
-        if ((ch == "[") || (ch == "(")) {
-            depth = (depth).checked_add(1i64).expect("revl: Int overflow");
-        } else {
-            if ((ch == "]") || (ch == ")")) {
-                depth = (depth).checked_sub(1i64).expect("revl: Int overflow");
-            } else {
-                if ((ch == ",") && (depth == 0i64)) {
-                    parts.push(strip_spaces(&(inner.revl_slice(start, i))));
-                    start = (i).checked_add(1i64).expect("revl: Int overflow");
-                }
-            }
-        }
-        i = (i).checked_add(1i64).expect("revl: Int overflow");
-    }
-    parts.push(strip_spaces(&(inner.revl_slice(start, inner.revl_length()))));
-    return parts;
-}
-
-fn list_element_type(t: &str) -> String {
-    if (t.revl_starts_with("List[") && t.revl_ends_with("]")) {
-        return t.revl_slice(5i64, (t.revl_length()).checked_sub(1i64).expect("revl: Int overflow"));
-    }
-    return String::from("");
+fn set_fo(ctx_: Ctx, fo: i64) -> Ctx {
+    return Ctx { vt: ctx_.vt.clone(), fr: ctx_.fr.clone(), ca: ctx_.ca.clone(), cp: ctx_.cp.clone(), rbf: ctx_.rbf.clone(), tn: ctx_.tn.clone(), rn: ctx_.rn.clone(), fb: ctx_.fb.clone(), bp: ctx_.bp.clone(), flb: ctx_.flb.clone(), lp: ctx_.lp.clone(), ft: ctx_.ft.clone(), mu: ctx_.mu.clone(), mf: ctx_.mf.clone(), fo: fo, fp: ctx_.fp.clone(), tp: ctx_.tp.clone(), dz: ctx_.dz.clone(), cr: ctx_.cr.clone(), rm: ctx_.rm.clone() };
 }
 
 fn phantom_params(spec: Value) -> Vec<String> {
@@ -2389,7 +2055,7 @@ fn phantom_params(spec: Value) -> Vec<String> {
     for case in value_list(value_field(spec.clone(), String::from("cases"))) {
         let payload = value_field(case.clone(), String::from("payload"));
         if (!value_is_null(payload.clone())) {
-            for w in type_words(&value_str(payload.clone())) {
+            for w in type_words(value_str(payload.clone())) {
                 if (!list_contains(used.clone(), w.clone())) {
                     used.push(w.clone());
                 }
@@ -2405,72 +2071,6 @@ fn phantom_params(spec: Value) -> Vec<String> {
     return out;
 }
 
-fn generic_variant_params(tnames: std::collections::HashMap<String, String>, head: String) -> Vec<String> {
-    let entry = map_get(tnames.clone(), head.clone());
-    if (!entry.revl_starts_with("g:")) {
-        return vec![];
-    }
-    return split_generic(&(entry.revl_slice(2i64, entry.revl_length())));
-}
-
-fn is_list_type(t: &str) -> bool {
-    return (t.revl_starts_with("List[") && t.revl_ends_with("]"));
-}
-
-fn rust_type_t(tv: Value, tnames: std::collections::HashMap<String, String>) -> String {
-    let name = value_str(tv.clone());
-    if (name == "") {
-        return String::from("Value");
-    }
-    if is_fn_type(&name) {
-        return String::from("<<UNSUPPORTED-fn-type>>");
-    }
-    let tm = type_map(&name);
-    if (tm != "") {
-        return tm;
-    }
-    if tnames.contains_key(&name) {
-        return type_ident(name);
-    }
-    if name.revl_ends_with("]") {
-        let lb = name.revl_index_of("[");
-        if (lb > 0i64) {
-            let head = name.revl_slice(0i64, lb);
-            let inner = name.revl_slice((lb).checked_add(1i64).expect("revl: Int overflow"), (name.revl_length()).checked_sub(1i64).expect("revl: Int overflow"));
-            if (head == "List") {
-                return format!("Vec<{}>", rust_type_t(Value::new(serde_json::Value::from(inner)), tnames));
-            }
-            if (head == "Opt") {
-                return format!("Option<{}>", rust_type_t(Value::new(serde_json::Value::from(inner)), tnames));
-            }
-            if (head == "Map") {
-                let ps = split_generic(&inner);
-                return format!("std::collections::HashMap<{}, {}>", rust_type_t(Value::new(serde_json::Value::from((ps)[(0i64) as usize].clone())), tnames.clone()), rust_type_t(Value::new(serde_json::Value::from((ps)[(1i64) as usize].clone())), tnames.clone()));
-            }
-            if (head == "Result") {
-                let ps = split_generic(&inner);
-                return format!("Result<{}, {}>", rust_type_t(Value::new(serde_json::Value::from((ps)[(0i64) as usize].clone())), tnames.clone()), rust_type_t(Value::new(serde_json::Value::from((ps)[(1i64) as usize].clone())), tnames.clone()));
-            }
-            let gparams = generic_variant_params(tnames.clone(), head.clone());
-            if (gparams.revl_length() > 0i64) {
-                let args = split_generic(&inner);
-                if (args.revl_length() == gparams.revl_length()) {
-                    let mut rendered: Vec<String> = vec![];
-                    for a in args {
-                        rendered.push(rust_type_t(Value::new(serde_json::Value::from(a.clone())), tnames.clone()));
-                    }
-                    return format!("{}<{}>", type_ident(head), rendered.revl_join(", "));
-                }
-            }
-        }
-    }
-    return String::from("Value");
-}
-
-fn rust_type(tv: Value) -> String {
-    return rust_type_t(tv, std::collections::HashMap::new());
-}
-
 fn split_fn_params(name: &str) -> Vec<String> {
     let mut depth = 0i64;
     let mut i = 0i64;
@@ -2482,11 +2082,11 @@ fn split_fn_params(name: &str) -> Vec<String> {
             if ((ch == "]") || (ch == ")")) {
                 depth = (depth).checked_sub(1i64).expect("revl: Int overflow");
                 if (depth == 0i64) {
-                    let inner = strip_spaces(&(name.revl_slice(1i64, i)));
+                    let inner = strip_spaces(name.revl_slice(1i64, i));
                     if (inner == "") {
                         return vec![];
                     }
-                    return split_generic(&inner);
+                    return split_generic(inner);
                 }
             }
         }
@@ -2506,9 +2106,9 @@ fn split_fn_ret(name: &str) -> String {
             if ((ch == "]") || (ch == ")")) {
                 depth = (depth).checked_sub(1i64).expect("revl: Int overflow");
                 if (depth == 0i64) {
-                    let rest = strip_spaces(&(name.revl_slice((i).checked_add(1i64).expect("revl: Int overflow"), name.revl_length())));
+                    let rest = strip_spaces(name.revl_slice((i).checked_add(1i64).expect("revl: Int overflow"), name.revl_length()));
                     if rest.revl_starts_with("->") {
-                        return strip_spaces(&(rest.revl_slice(2i64, rest.revl_length())));
+                        return strip_spaces(rest.revl_slice(2i64, rest.revl_length()));
                     }
                     return String::from("");
                 }
@@ -2520,16 +2120,16 @@ fn split_fn_ret(name: &str) -> String {
 }
 
 fn erase_async_ret(ret: String) -> String {
-    let r = strip_spaces(&ret);
+    let r = strip_spaces(ret.clone());
     if (r.revl_starts_with("Async[") && r.revl_ends_with("]")) {
-        return strip_spaces(&(r.revl_slice(6i64, (r.revl_length()).checked_sub(1i64).expect("revl: Int overflow"))));
+        return strip_spaces(r.revl_slice(6i64, (r.revl_length()).checked_sub(1i64).expect("revl: Int overflow")));
     }
     return ret;
 }
 
 fn rust_type_pos(tv: Value, tnames: std::collections::HashMap<String, String>) -> String {
     let name = value_str(tv.clone());
-    if is_fn_type(&name) {
+    if is_fn_type(name.clone()) {
         let mut ps: Vec<String> = vec![];
         for p in split_fn_params(&name) {
             ps.push(rust_type_t(Value::new(serde_json::Value::from(p.clone())), tnames.clone()));
@@ -2539,310 +2139,7 @@ fn rust_type_pos(tv: Value, tnames: std::collections::HashMap<String, String>) -
     return rust_type_t(tv, tnames);
 }
 
-fn rust_v3_lit(node: Value) -> String {
-    let v = value_field(node.clone(), String::from("value"));
-    let k = value_kind(v.clone());
-    if (k == "null") {
-        return String::from("None");
-    }
-    if (k == "bool") {
-        if value_bool(v.clone()) {
-            return String::from("true");
-        }
-        return String::from("false");
-    }
-    if (k == "str") {
-        return (String::from("String::from(").revl_concat(&string_lit(v))).revl_concat(")");
-    }
-    if (k == "int") {
-        return num_str(v).revl_concat("i64");
-    }
-    if (k == "float") {
-        return num_str(v).revl_concat("f64");
-    }
-    return String::from("<<UNSUPPORTED-LIT>>");
-}
-
-fn v3_is_float(node: Value) -> bool {
-    let k = node_kind(node.clone());
-    if (k == "lit") {
-        return (value_kind(value_field(node, String::from("value"))) == "float");
-    }
-    if (k == "bin") {
-        return ((node_op(node.clone()) == "/") || (node_operands(node.clone()) == "Float"));
-    }
-    if (k == "un") {
-        if (node_op(node.clone()) != "-") {
-            return false;
-        }
-        return v3_is_float(value_field(node, String::from("operand")));
-    }
-    return false;
-}
-
-fn ref_name(node: Value) -> String {
-    let k = node_kind(node.clone());
-    if ((k == "var") || (k == "req")) {
-        return value_str(value_field(node, String::from("name")));
-    }
-    if (k == "name") {
-        let idv = value_str(value_field(node.clone(), String::from("id")));
-        if (idv != "") {
-            return idv;
-        }
-        return value_str(value_field(node, String::from("name")));
-    }
-    return String::from("");
-}
-
-fn v3_is_str(node: Value, ctx_: Ctx__m1) -> bool {
-    let k = node_kind(node.clone());
-    if (k == "lit") {
-        return (value_kind(value_field(node, String::from("value"))) == "str");
-    }
-    if (k == "interp") {
-        return true;
-    }
-    if ((k == "name") || (k == "var")) {
-        return (map_get(ctx_.vt.clone(), ref_name(node)) == "Str");
-    }
-    if ((k == "bin") && (node_op(node.clone()) == "+")) {
-        return (v3_is_str(value_field(node.clone(), String::from("left")), ctx_.clone()) || v3_is_str(value_field(node.clone(), String::from("right")), ctx_.clone()));
-    }
-    if ((k == "call") && (!value_is_null(value_field(node.clone(), String::from("callee"))))) {
-        let callee = value_field(node.clone(), String::from("callee"));
-        if (node_kind(callee.clone()) != "var") {
-            return false;
-        }
-        let cn = value_str(value_field(callee.clone(), String::from("name")));
-        return (v3_subst(map_get(ctx_.fr.clone(), cn.clone()), v3_generic_call(cn.clone(), &value_list(value_field(node.clone(), String::from("args"))), ctx_.clone(), value_str(value_field(node.clone(), String::from("expected"))))) == "Str");
-    }
-    if (k == "fn") {
-        let fnm = value_str(value_field(node.clone(), String::from("name")));
-        let nb = v3_generic_call(fnm.clone(), &value_list(value_field(node.clone(), String::from("args"))), ctx_.clone(), value_str(value_field(node.clone(), String::from("expected"))));
-        let ret = if (({ let mut ks: std::vec::Vec<String> = nb.keys().cloned().collect(); ks.sort(); ks }).revl_length() > 0i64) { v3_subst(map_get(ctx_.fr.clone(), fnm.clone()), nb.clone()) } else { map_get(ctx_.fr.clone(), fnm.clone()) };
-        return (ret == "Str");
-    }
-    if (k == "field") {
-        let target_ty = v3_infer_type(value_field(node.clone(), String::from("target")), ctx_.clone());
-        if (target_ty == "") {
-            return false;
-        }
-        return (map_get(ctx_.ft.clone(), format!("{}.{}", target_ty, value_str(value_field(node, String::from("name"))))) == "Str");
-    }
-    if (k == "index") {
-        return (list_element_type(&v3_infer_type(value_field(node, String::from("target")), ctx_)) == "Str");
-    }
-    return false;
-}
-
-fn v3_infer_type(node: Value, ctx_: Ctx__m1) -> String {
-    let k = node_kind(node.clone());
-    if (((k == "name") || (k == "var")) || (k == "req")) {
-        return map_get(ctx_.vt.clone(), ref_name(node));
-    }
-    if (k == "lit") {
-        let lv = value_field(node.clone(), String::from("value"));
-        if (value_kind(lv.clone()) == "bool") {
-            return String::from("Bool");
-        }
-        if (value_kind(lv.clone()) == "int") {
-            return String::from("Int");
-        }
-    }
-    if (k == "adt") {
-        return map_get(ctx_.ca.clone(), value_str(value_field(node, String::from("case"))));
-    }
-    if (k == "fn") {
-        let fnm = value_str(value_field(node.clone(), String::from("name")));
-        let declared = map_get(ctx_.fr.clone(), fnm.clone());
-        let nb = v3_generic_call(fnm.clone(), &value_list(value_field(node.clone(), String::from("args"))), ctx_.clone(), value_str(value_field(node.clone(), String::from("expected"))));
-        if (({ let mut ks: std::vec::Vec<String> = nb.keys().cloned().collect(); ks.sort(); ks }).revl_length() > 0i64) {
-            return v3_subst(declared, nb);
-        }
-        if ctx_.fr.contains_key(&fnm) {
-            return declared;
-        }
-    }
-    if ((k == "call") && (!value_is_null(value_field(node.clone(), String::from("callee"))))) {
-        let callee = value_field(node.clone(), String::from("callee"));
-        if (node_kind(callee.clone()) == "var") {
-            let cn = value_str(value_field(callee.clone(), String::from("name")));
-            if ctx_.ca.contains_key(&cn) {
-                return map_get(ctx_.ca.clone(), cn);
-            }
-            if ctx_.fr.contains_key(&cn) {
-                return v3_subst(map_get(ctx_.fr.clone(), cn.clone()), v3_generic_call(cn.clone(), &value_list(value_field(node.clone(), String::from("args"))), ctx_.clone(), value_str(value_field(node.clone(), String::from("expected")))));
-            }
-        }
-    }
-    if (k == "list") {
-        return String::from("List");
-    }
-    if (k == "index") {
-        let vty = value_str(value_field(node.clone(), String::from("value_type")));
-        if (vty != "") {
-            return vty;
-        }
-        let inner = list_element_type(&v3_infer_type(value_field(node.clone(), String::from("target")), ctx_.clone()));
-        if (inner != "") {
-            return inner;
-        }
-    }
-    if (k == "field") {
-        let bty = v3_infer_type(value_field(node.clone(), String::from("target")), ctx_.clone());
-        if (bty != "") {
-            let fty = map_get(ctx_.ft.clone(), format!("{}.{}", bty, value_str(value_field(node.clone(), String::from("name")))));
-            if (fty != "") {
-                return fty;
-            }
-        }
-    }
-    if (k == "record") {
-        let mut names: Vec<String> = vec![];
-        for f in value_list(value_field(node.clone(), String::from("fields"))) {
-            names.push(value_str(value_at(f.clone(), 0i64)));
-        }
-        let rn = map_get(ctx_.rbf.clone(), sorted_key(names.clone()));
-        if resolved(&rn) {
-            return rn;
-        }
-    }
-    if (k == "match") {
-        for arm in value_list(value_field(node.clone(), String::from("arms"))) {
-            let aty = v3_infer_type(value_field(arm.clone(), String::from("body")), ctx_.clone());
-            if (aty != "") {
-                return aty;
-            }
-        }
-    }
-    if (k == "builtin") {
-        let bt = builtin_return_type(node.clone(), ctx_.clone());
-        if (bt != "") {
-            return bt;
-        }
-    }
-    if v3_is_str(node.clone(), ctx_.clone()) {
-        return String::from("Str");
-    }
-    if v3_is_float(node.clone()) {
-        return String::from("Float");
-    }
-    return String::from("");
-}
-
-fn builtin_return_type(node: Value, ctx_: Ctx__m1) -> String {
-    let m = value_str(value_field(node.clone(), String::from("method")));
-    if (((((((((m == "length") || (m == "charCodeAt")) || (m == "codepoint_at")) || (m == "indexOf")) || (m == "div_trunc")) || (m == "div_floor")) || (m == "div_euclid")) || (m == "mod")) || (m == "size")) {
-        return String::from("Int");
-    }
-    if (((((((m == "charAt") || (m == "join")) || (m == "repeat")) || (m == "str")) || (m == "to_str")) || (m == "to_char")) || (m == "trim")) {
-        return String::from("Str");
-    }
-    if (((((((m == "startsWith") || (m == "endsWith")) || (m == "has")) || (m == "is_alnum")) || (m == "is_digit")) || (m == "is_alpha")) || (m == "is_space")) {
-        return String::from("Bool");
-    }
-    if ((m == "split") || (m == "keys")) {
-        return String::from("List[Str]");
-    }
-    if (m == "to_int32") {
-        return String::from("Int32");
-    }
-    if (m == "field") {
-        return String::from("Any");
-    }
-    if (m == "list") {
-        return String::from("List[Any]");
-    }
-    if (((m == "checked_add") || (m == "checked_sub")) || (m == "checked_mul")) {
-        return String::from("Result[Int, Str]");
-    }
-    if ((((m == "checked_div_trunc") || (m == "checked_div_floor")) || (m == "checked_div_euclid")) || (m == "checked_mod")) {
-        return String::from("Result[Int, Str]");
-    }
-    if (((((m == "slice") || (m == "concat")) || (m == "push")) || (m == "set")) || (m == "remove")) {
-        return v3_infer_type(value_field(node, String::from("target")), ctx_);
-    }
-    return String::from("");
-}
-
-fn borrowed_str_lit(node: Value) -> String {
-    if (node_kind(node.clone()) != "lit") {
-        return String::from("");
-    }
-    let v = value_field(node.clone(), String::from("value"));
-    if (value_kind(v.clone()) != "str") {
-        return String::from("");
-    }
-    return string_lit(v);
-}
-
-fn strip_index_clone(node: Value, rendered: &str) -> String {
-    if (!rendered.revl_ends_with(".clone()")) {
-        return String::from("");
-    }
-    let k = node_kind(node.clone());
-    if (k == "index") {
-        return rendered.revl_slice(0i64, (rendered.revl_length()).checked_sub(8i64).expect("revl: Int overflow"));
-    }
-    if ((k == "field") && (node_kind(value_field(node.clone(), String::from("target"))) == "index")) {
-        return rendered.revl_slice(0i64, (rendered.revl_length()).checked_sub(8i64).expect("revl: Int overflow"));
-    }
-    return String::from("");
-}
-
-fn eq_operand_borrowable(node: Value, ctx_: Ctx__m1) -> bool {
-    let t = v3_infer_type(node.clone(), ctx_.clone());
-    return ((t == "") || (t == "Str"));
-}
-
-fn borrow_str_arg(arg_node: Value, rendered: String, ctx_: Ctx__m1) -> String {
-    let lit = borrowed_str_lit(arg_node.clone());
-    if (lit != "") {
-        return lit;
-    }
-    if ctx_.bp.contains_key(&ref_name(arg_node.clone())) {
-        return rendered;
-    }
-    let mut r = rendered.clone();
-    let place = strip_index_clone(arg_node.clone(), &r);
-    if (place != "") {
-        r = place.clone();
-    }
-    if is_atomic(&node_kind(arg_node.clone())) {
-        return format!("&{}", r);
-    }
-    return format!("&({})", r);
-}
-
-fn mentions_name(v: Value, name: &str) -> bool {
-    let k = value_kind(v.clone());
-    if (k == "record") {
-        let nk = node_kind(v.clone());
-        if (((nk == "var") || (nk == "name")) || (nk == "req")) {
-            if (ref_name(v.clone()) == name) {
-                return true;
-            }
-        }
-        for key in value_keys(v.clone()) {
-            if mentions_name(value_field(v.clone(), key.clone()), name) {
-                return true;
-            }
-        }
-        return false;
-    }
-    if (k == "list") {
-        for child in value_list(v.clone()) {
-            if mentions_name(child.clone(), name) {
-                return true;
-            }
-        }
-        return false;
-    }
-    return false;
-}
-
-fn self_append_plus(target: &str, recv: &str, valnode: Value, ctx_: Ctx__m1) -> String {
+fn self_append_plus(target: String, recv: &str, valnode: Value, ctx_: Ctx) -> String {
     if (node_op(valnode.clone()) != "+") {
         return String::from("");
     }
@@ -2857,13 +2154,13 @@ fn self_append_plus(target: &str, recv: &str, valnode: Value, ctx_: Ctx__m1) -> 
     if ((!v3_is_str(ln.clone(), ctx_.clone())) && (!v3_is_str(rn.clone(), ctx_.clone()))) {
         return String::from("");
     }
-    if mentions_name(rn.clone(), target) {
+    if mentions_name(rn.clone(), target.clone()) {
         return String::from("");
     }
     return format!("{}.push_str({});", recv, borrow_str_arg(rn.clone(), render_expr(rn.clone(), ctx_.clone()), ctx_.clone()));
 }
 
-fn self_append_concat(target: String, recv: &str, valnode: Value, ctx_: Ctx__m1) -> String {
+fn self_append_concat(target: String, recv: &str, valnode: Value, ctx_: Ctx) -> String {
     if (node_kind(valnode.clone()) != "builtin") {
         return String::from("");
     }
@@ -2878,7 +2175,7 @@ fn self_append_concat(target: String, recv: &str, valnode: Value, ctx_: Ctx__m1)
         return String::from("");
     }
     let args = value_list(value_field(valnode.clone(), String::from("args")));
-    if ((args.revl_length() != 1i64) || mentions_name((args)[(0i64) as usize].clone(), &target)) {
+    if ((args.revl_length() != 1i64) || mentions_name((args)[(0i64) as usize].clone(), target.clone())) {
         return String::from("");
     }
     let an = (args)[(0i64) as usize].clone();
@@ -2890,112 +2187,10 @@ fn self_append_concat(target: String, recv: &str, valnode: Value, ctx_: Ctx__m1)
     if (recv_ty == "Str") {
         return format!("{}.push_str({});", recv, borrow_str_arg(an, rendered, ctx_));
     }
-    if (strip_spaces(&((recv_ty.revl_split("[")))[(0i64) as usize]) == "List") {
+    if (strip_spaces(((recv_ty.revl_split("[")))[(0i64) as usize].clone()) == "List") {
         return format!("{}.extend(({}).iter().cloned());", recv, rendered);
     }
     return String::from("");
-}
-
-fn is_copy_type(ty: &str) -> bool {
-    let head = strip_spaces(&((ty.revl_split("[")))[(0i64) as usize]);
-    return (((head == "Int") || (head == "Bool")) || (head == "Float"));
-}
-
-fn by_value_field_clone(arg_node: Value, rendered: &str, ctx_: Ctx__m1) -> String {
-    if (node_kind(arg_node.clone()) != "field") {
-        return String::from("");
-    }
-    let mut chain: Vec<String> = vec![];
-    let mut cur = arg_node.clone();
-    while (node_kind(cur.clone()) == "field") {
-        chain.push(value_str(value_field(cur.clone(), String::from("name"))));
-        cur = value_field(cur.clone(), String::from("target"));
-    }
-    let root_ = ref_node_ident(cur.clone());
-    if ((root_ == "") || (!ctx_.mu.contains_key(&root_))) {
-        return String::from("");
-    }
-    let mut ty = map_get(ctx_.vt.clone(), root_.clone());
-    let mut i = (chain.revl_length()).checked_sub(1i64).expect("revl: Int overflow");
-    while (i >= 0i64) {
-        if (ty != "") {
-            ty = map_get(ctx_.ft.clone(), format!("{}.{}", ty, (chain)[(i) as usize]));
-        }
-        i = (i).checked_sub(1i64).expect("revl: Int overflow");
-    }
-    if ((ty != "") && is_copy_type(&ty)) {
-        return String::from("");
-    }
-    return format!("{}.clone()", rendered);
-}
-
-fn by_value_arg(arg_node: Value, rendered: String, ctx_: Ctx__m1) -> String {
-    let fc = by_value_field_clone(arg_node.clone(), &rendered, ctx_.clone());
-    if (fc != "") {
-        return fc;
-    }
-    let name = ref_name(arg_node.clone());
-    if (name == "") {
-        return rendered;
-    }
-    if ctx_.bp.contains_key(&name) {
-        return format!("{}.to_string()", rendered);
-    }
-    let ty = map_get(ctx_.vt.clone(), name.clone());
-    if (ty != "") {
-        if is_fn_type(&ty) {
-            return String::from("&").revl_concat(&rendered);
-        }
-        if is_copy_type(&ty) {
-            return rendered;
-        }
-        if ctx_.rm.contains_key(&name) {
-            return rendered;
-        }
-        return rendered.revl_concat(".clone()");
-    }
-    if ctx_.mu.contains_key(&name) {
-        return rendered.revl_concat(".clone()");
-    }
-    return rendered;
-}
-
-fn by_value_tail(node: Value, rendered: String, ctx_: Ctx__m1) -> String {
-    let name = ref_name(node.clone());
-    if (name == "") {
-        return rendered;
-    }
-    if ctx_.bp.contains_key(&name) {
-        return format!("{}.to_string()", rendered);
-    }
-    let ty = map_get(ctx_.vt.clone(), name.clone());
-    if ((ty != "") && is_copy_type(&ty)) {
-        return rendered;
-    }
-    if ctx_.mu.contains_key(&name) {
-        return rendered.revl_concat(".clone()");
-    }
-    return rendered;
-}
-
-fn by_value_reuse(arg_node: Value, rendered: String, ctx_: Ctx__m1) -> String {
-    let fc = by_value_field_clone(arg_node.clone(), &rendered, ctx_.clone());
-    if (fc != "") {
-        return fc;
-    }
-    return by_value_tail(arg_node, rendered, ctx_);
-}
-
-fn ref_node_ident(node: Value) -> String {
-    let k = node_kind(node.clone());
-    if (((k != "var") && (k != "name")) && (k != "req")) {
-        return String::from("");
-    }
-    let idv = value_str(value_field(node.clone(), String::from("id")));
-    if (idv != "") {
-        return idv;
-    }
-    return value_str(value_field(node, String::from("name")));
 }
 
 fn subtree_refs(node: Value) -> Vec<String> {
@@ -3042,7 +2237,7 @@ fn decl_site_names(node: Value) -> Vec<String> {
         if (node_kind(node.clone()) == "arrow") {
             keys = vec![String::from("params")];
         } else {
-            if str_in(value_keys(node.clone()), "pattern") {
+            if str_in(value_keys(node.clone()), String::from("pattern")) {
                 keys = vec![String::from("bind")];
             }
         }
@@ -3097,7 +2292,7 @@ fn loop_repeated_reads(node: Value) -> Vec<String> {
                 }
             }
             for r in reads {
-                if ((!str_in(bound.clone(), &r)) && (!str_in(out.clone(), &r))) {
+                if ((!str_in(bound.clone(), r.clone())) && (!str_in(out.clone(), r.clone()))) {
                     out.push(r.clone());
                 }
             }
@@ -3200,1122 +2395,7 @@ fn movable_for_iterables(body: Vec<Value>, mu: std::collections::HashMap<String,
     return st.mov;
 }
 
-fn str_readonly_arg_builtin(method: &str) -> bool {
-    return ((((((method == "concat") || (method == "indexOf")) || (method == "split")) || (method == "join")) || (method == "startsWith")) || (method == "endsWith"));
-}
-
-fn borrow_slot(borrow: std::collections::HashMap<String, Vec<i64>>, name: String, index: i64) -> bool {
-    let slots = (borrow.get(&name).cloned()).unwrap_or_else(|| vec![]);
-    return (slots.revl_index_of(&index) >= 0i64);
-}
-
-fn str_param_readonly(node: Value, name: &str, safe: bool, borrow: std::collections::HashMap<String, Vec<i64>>) -> bool {
-    if (value_kind(node.clone()) == "list") {
-        for item in value_list(node.clone()) {
-            if (!str_param_readonly(item.clone(), name, safe, borrow.clone())) {
-                return false;
-            }
-        }
-        return true;
-    }
-    if (value_kind(node.clone()) != "record") {
-        return true;
-    }
-    let k = node_kind(node.clone());
-    if (((k == "var") || (k == "name")) || (k == "req")) {
-        let mut ident = value_str(value_field(node.clone(), String::from("id")));
-        if (ident == "") {
-            ident = value_str(value_field(node.clone(), String::from("name")));
-        }
-        if (ident == name) {
-            return safe;
-        }
-        return true;
-    }
-    if (k == "builtin") {
-        if (!str_param_readonly(value_field(node.clone(), String::from("target")), name, true, borrow.clone())) {
-            return false;
-        }
-        let arg_safe = str_readonly_arg_builtin(&value_str(value_field(node.clone(), String::from("method"))));
-        for a in value_list(value_field(node.clone(), String::from("args"))) {
-            if (!str_param_readonly(a.clone(), name, arg_safe, borrow.clone())) {
-                return false;
-            }
-        }
-        return true;
-    }
-    if (k == "len") {
-        return str_param_readonly(value_field(node, String::from("target")), name, true, borrow);
-    }
-    if (k == "interp") {
-        for part in value_list(value_field(node.clone(), String::from("parts"))) {
-            if (!str_param_readonly(value_at(part.clone(), 1i64), name, true, borrow.clone())) {
-                return false;
-            }
-        }
-        return true;
-    }
-    if (k == "bin") {
-        let op = node_op(node.clone());
-        let ok = (((op == "==") || (op == "!=")) || (op == "+"));
-        return (str_param_readonly(value_field(node.clone(), String::from("left")), name, ok.clone(), borrow.clone()) && str_param_readonly(value_field(node.clone(), String::from("right")), name, ok.clone(), borrow.clone()));
-    }
-    if (k == "arrow") {
-        return (!mentions_name(value_field(node, String::from("body")), name));
-    }
-    let mut callee_name = String::from("");
-    if (k == "fn") {
-        callee_name = value_str(value_field(node.clone(), String::from("name")));
-    }
-    if (k == "call") {
-        let callee = value_field(node.clone(), String::from("callee"));
-        if (node_kind(callee.clone()) == "var") {
-            callee_name = value_str(value_field(callee.clone(), String::from("name")));
-        }
-    }
-    if ((callee_name != "") && borrow.contains_key(&callee_name)) {
-        let args = value_list(value_field(node.clone(), String::from("args")));
-        let mut i = 0i64;
-        while (i < args.revl_length()) {
-            if (!str_param_readonly((args)[(i) as usize].clone(), name, borrow_slot(borrow.clone(), callee_name.clone(), i), borrow.clone())) {
-                return false;
-            }
-            i = (i).checked_add(1i64).expect("revl: Int overflow");
-        }
-        return true;
-    }
-    for key in value_keys(node.clone()) {
-        if (!str_param_readonly(value_field(node.clone(), key.clone()), name, false, borrow.clone())) {
-            return false;
-        }
-    }
-    return true;
-}
-
-fn collect_fn_value_refs(node: Value, functions: std::collections::HashMap<String, String>, bound: std::collections::HashMap<String, String>, used: std::collections::HashMap<String, String>) -> std::collections::HashMap<String, String> {
-    let mut out = used;
-    if (value_kind(node.clone()) == "record") {
-        let direct = ((node_kind(node.clone()) == "call") && functions.contains_key(&ref_name(value_field(node.clone(), String::from("callee")))));
-        let ident = ref_name(node.clone());
-        if (ident != "") {
-            if (functions.contains_key(&ident) && (!bound.contains_key(&ident))) {
-                out.insert(ident.clone(), String::from("1"));
-            }
-            return out;
-        }
-        let mut body_bound = bound.clone();
-        if (value_str(value_field(node.clone(), String::from("step"))) == "for") {
-            body_bound.insert(value_str(value_field(node.clone(), String::from("bind"))), String::from("1"));
-        }
-        if (node_kind(node.clone()) == "arrow") {
-            for name in value_list(value_field(node.clone(), String::from("params"))) {
-                body_bound.insert(value_str(name.clone()), String::from("1"));
-            }
-        }
-        for key in value_keys(node.clone()) {
-            if ((!direct) || (key != "callee")) {
-                let mut scope = bound.clone();
-                if (key == "body") {
-                    scope = body_bound.clone();
-                }
-                out = collect_fn_value_refs(value_field(node.clone(), key.clone()), functions.clone(), scope.clone(), out.clone());
-            }
-        }
-    }
-    if (value_kind(node.clone()) == "list") {
-        let mut local_bound = bound.clone();
-        for item in value_list(node.clone()) {
-            out = collect_fn_value_refs(item.clone(), functions.clone(), local_bound.clone(), out.clone());
-            let step = value_str(value_field(item.clone(), String::from("step")));
-            if ((step == "let") || (step == "let_pattern")) {
-                local_bound.insert(value_str(value_field(item.clone(), String::from("name"))), String::from("1"));
-                for name in value_list(value_field(item.clone(), String::from("names"))) {
-                    local_bound.insert(value_str(name.clone()), String::from("1"));
-                }
-                local_bound.insert(value_str(value_field(item.clone(), String::from("rest"))), String::from("1"));
-            }
-        }
-    }
-    return out;
-}
-
-fn fn_value_refs(functions: Vec<Value>) -> std::collections::HashMap<String, String> {
-    let mut names = std::collections::HashMap::new();
-    for f in functions.clone() {
-        names.insert(value_str(value_field(f.clone(), String::from("name"))), String::from("1"));
-    }
-    let mut used = std::collections::HashMap::new();
-    for f in functions {
-        let mut bound = std::collections::HashMap::new();
-        for p in value_list(value_field(f.clone(), String::from("params"))) {
-            bound.insert(value_str(value_field(p.clone(), String::from("name"))), String::from("1"));
-        }
-        let body = value_field(f.clone(), String::from("body"));
-        used = collect_fn_value_refs(body.clone(), names.clone(), bound.clone(), used.clone());
-    }
-    return used;
-}
-
-fn compute_str_param_borrows(functions: Vec<Value>) -> std::collections::HashMap<String, Vec<i64>> {
-    let mut borrow = std::collections::HashMap::new();
-    let enabled = contains_stdlib(Value::new(serde_json::Value::Array((functions.clone()).iter().map(|_e| _e.downcast::<serde_json::Value>().map(|_j| (*_j).clone()).unwrap_or(serde_json::Value::Null)).collect::<Vec<serde_json::Value>>())));
-    let mut value_refs = std::collections::HashMap::new();
-    if enabled {
-        value_refs = fn_value_refs(functions.clone());
-    }
-    for f in functions.clone() {
-        let mut slots: Vec<i64> = vec![];
-        let params = value_list(value_field(f.clone(), String::from("params")));
-        let mut i = 0i64;
-        while (i < params.revl_length()) {
-            if (((enabled && (!value_bool(value_field(f.clone(), String::from("public"))))) && (!value_refs.contains_key(&value_str(value_field(f.clone(), String::from("name")))))) && (value_str(value_field((params)[(i) as usize].clone(), String::from("type"))) == "Str")) {
-                slots.push(i);
-            }
-            i = (i).checked_add(1i64).expect("revl: Int overflow");
-        }
-        borrow.insert(value_str(value_field(f.clone(), String::from("name"))), slots.clone());
-    }
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for f in functions.clone() {
-            let fname = value_str(value_field(f.clone(), String::from("name")));
-            let slots = (borrow.get(&fname).cloned()).unwrap_or_else(|| vec![]);
-            let params = value_list(value_field(f.clone(), String::from("params")));
-            let mut kept: Vec<i64> = vec![];
-            for i in slots.clone() {
-                let pname = value_str(value_field((params)[(i) as usize].clone(), String::from("name")));
-                if str_param_readonly(value_field(f.clone(), String::from("body")), &pname, false, borrow.clone()) {
-                    kept.push(i);
-                }
-            }
-            if (kept.revl_length() != slots.revl_length()) {
-                borrow.insert(fname.clone(), kept.clone());
-                changed = true;
-            }
-        }
-    }
-    return borrow;
-}
-
-fn list_param_escapes(node: Value, candidates: std::collections::HashMap<String, String>, safe: bool, borrow: std::collections::HashMap<String, Vec<i64>>, names: std::collections::HashMap<String, String>, acc: std::collections::HashMap<String, String>) -> std::collections::HashMap<String, String> {
-    let vk = value_kind(node.clone());
-    let mut out = acc;
-    if (vk == "list") {
-        for item in value_list(node.clone()) {
-            out = list_param_escapes(item.clone(), candidates.clone(), safe, borrow.clone(), names.clone(), out.clone());
-        }
-        return out;
-    }
-    if (vk != "record") {
-        return out;
-    }
-    let k = node_kind(node.clone());
-    if (((k == "var") || (k == "name")) || (k == "req")) {
-        let mut ident = value_str(value_field(node.clone(), String::from("id")));
-        if (ident == "") {
-            ident = value_str(value_field(node.clone(), String::from("name")));
-        }
-        if (candidates.contains_key(&ident) && (!safe)) {
-            out.insert(ident.clone(), String::from("1"));
-        }
-        return out;
-    }
-    if ((k == "len") || (k == "index")) {
-        return list_param_escapes(value_field(node, String::from("target")), candidates, true, borrow, names, out);
-    }
-    if (k == "builtin") {
-        let method = value_str(value_field(node.clone(), String::from("method")));
-        let read = ((method == "length") || (method == "at"));
-        out = list_param_escapes(value_field(node.clone(), String::from("target")), candidates.clone(), true, borrow.clone(), names.clone(), out.clone());
-        for a in value_list(value_field(node.clone(), String::from("args"))) {
-            out = list_param_escapes(a.clone(), candidates.clone(), read.clone(), borrow.clone(), names.clone(), out.clone());
-        }
-        return out;
-    }
-    let mut callee_name = String::from("");
-    if (k == "fn") {
-        callee_name = value_str(value_field(node.clone(), String::from("name")));
-    }
-    if (k == "call") {
-        let callee = value_field(node.clone(), String::from("callee"));
-        if (node_kind(callee.clone()) == "var") {
-            callee_name = value_str(value_field(callee.clone(), String::from("name")));
-        }
-    }
-    if ((callee_name != "") && names.contains_key(&callee_name)) {
-        let args = value_list(value_field(node.clone(), String::from("args")));
-        let mut i = 0i64;
-        while (i < args.revl_length()) {
-            out = list_param_escapes((args)[(i) as usize].clone(), candidates.clone(), borrow_slot(borrow.clone(), callee_name.clone(), i), borrow.clone(), names.clone(), out.clone());
-            i = (i).checked_add(1i64).expect("revl: Int overflow");
-        }
-        return out;
-    }
-    for key in value_keys(node.clone()) {
-        out = list_param_escapes(value_field(node.clone(), key.clone()), candidates.clone(), false, borrow.clone(), names.clone(), out.clone());
-    }
-    return out;
-}
-
-fn compute_list_param_borrows(functions: Vec<Value>) -> std::collections::HashMap<String, Vec<i64>> {
-    let mut names = std::collections::HashMap::new();
-    for f in functions.clone() {
-        names.insert(value_str(value_field(f.clone(), String::from("name"))), String::from("1"));
-    }
-    let mut borrow = std::collections::HashMap::new();
-    for f in functions.clone() {
-        let mut slots: Vec<i64> = vec![];
-        let params = value_list(value_field(f.clone(), String::from("params")));
-        let mut i = 0i64;
-        while (i < params.revl_length()) {
-            if ((!value_bool(value_field(f.clone(), String::from("public")))) && is_list_type(&value_str(value_field((params)[(i) as usize].clone(), String::from("type"))))) {
-                slots.push(i);
-            }
-            i = (i).checked_add(1i64).expect("revl: Int overflow");
-        }
-        borrow.insert(value_str(value_field(f.clone(), String::from("name"))), slots.clone());
-    }
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for f in functions.clone() {
-            let fname = value_str(value_field(f.clone(), String::from("name")));
-            let slots = (borrow.get(&fname).cloned()).unwrap_or_else(|| vec![]);
-            let params = value_list(value_field(f.clone(), String::from("params")));
-            let mut candidates = std::collections::HashMap::new();
-            for i in slots.clone() {
-                candidates.insert(value_str(value_field((params)[(i) as usize].clone(), String::from("name"))), String::from("1"));
-            }
-            if (slots.revl_length() > 0i64) {
-                let escaped = list_param_escapes(value_field(f.clone(), String::from("body")), candidates.clone(), false, borrow.clone(), names.clone(), std::collections::HashMap::new());
-                let mut kept: Vec<i64> = vec![];
-                for i in slots.clone() {
-                    if (!escaped.contains_key(&value_str(value_field((params)[(i) as usize].clone(), String::from("name"))))) {
-                        kept.push(i);
-                    }
-                }
-                if (kept.revl_length() != slots.revl_length()) {
-                    borrow.insert(fname.clone(), kept.clone());
-                    changed = true;
-                }
-            }
-        }
-    }
-    return borrow;
-}
-
-fn borrow_list_arg(arg_node: Value, rendered: String, ctx_: Ctx__m1) -> String {
-    if ctx_.lp.contains_key(&ref_name(arg_node.clone())) {
-        return rendered;
-    }
-    let mut r = rendered.clone();
-    let place = strip_index_clone(arg_node.clone(), &r);
-    if (place != "") {
-        r = place.clone();
-    }
-    if is_atomic(&node_kind(arg_node.clone())) {
-        return format!("&{}", r);
-    }
-    return format!("&({})", r);
-}
-
-fn call_arg(callee: String, index: i64, node: Value, rendered: String, ctx_: Ctx__m1) -> String {
-    if borrow_slot(ctx_.fb.clone(), callee.clone(), index) {
-        return borrow_str_arg(node, rendered, ctx_);
-    }
-    if borrow_slot(ctx_.flb.clone(), callee.clone(), index) {
-        return borrow_list_arg(node, rendered, ctx_);
-    }
-    return by_value_arg(node, rendered, ctx_);
-}
-
-fn constructor(ctx_: Ctx__m1, name: String, args: &[String]) -> String {
-    let adt = map_get(ctx_.ca.clone(), name.clone());
-    if resolved(&adt) {
-        if (map_get(ctx_.cp.clone(), name.clone()) == "n") {
-            return format!("{}::{}", type_ident(adt), name);
-        }
-        return format!("{}::{}({})", type_ident(adt), name, (args)[(0i64) as usize]);
-    }
-    if (name == "None") {
-        return String::from("None");
-    }
-    if (((name == "Some") || (name == "Ok")) || (name == "Err")) {
-        return format!("{}({})", name, (args)[(0i64) as usize]);
-    }
-    return format!("<<UNSUPPORTED-ctor:{}>>", name);
-}
-
-fn match_pattern(ctx_: Ctx__m1, arm: Value) -> String {
-    let pattern = value_str(value_field(arm.clone(), String::from("pattern")));
-    if (pattern == "_") {
-        return String::from("_");
-    }
-    let bind = value_str(value_field(arm.clone(), String::from("bind")));
-    let adt = map_get(ctx_.ca, pattern.clone());
-    let mut prefix = String::from("");
-    if resolved(&adt) {
-        prefix = format!("{}::{}", type_ident(adt.clone()), pattern);
-    } else {
-        if is_builtin_ctor(&pattern) {
-            prefix = pattern.clone();
-        } else {
-            return format!("<<UNSUPPORTED-match:{}>>", pattern);
-        }
-    }
-    if (bind != "") {
-        return format!("{}({})", prefix, value_ident(bind));
-    }
-    return prefix;
-}
-
-fn render_var(node: Value, ctx_: Ctx__m1) -> String {
-    let name = value_str(value_field(node.clone(), String::from("name")));
-    let mangled = value_ident(name.clone());
-    let adt = map_get(ctx_.ca, name.clone());
-    if resolved(&adt) {
-        return format!("{}::{}", type_ident(adt), mangled);
-    }
-    if is_builtin_ctor(&name) {
-        return name;
-    }
-    return mangled;
-}
-
-fn render_bin(node: Value, ctx_: Ctx__m1) -> String {
-    let op = node_op(node.clone());
-    if (op == "??") {
-        let ln = value_field(node.clone(), String::from("left"));
-        let mut left = render_expr(ln.clone(), ctx_.clone());
-        if (!is_atomic(&node_kind(ln.clone()))) {
-            left = format!("({})", left);
-        }
-        return format!("{}.unwrap_or_else(|| {})", left, render_expr(value_field(node, String::from("right")), ctx_));
-    }
-    if (op == "+") {
-        let lf = value_field(node.clone(), String::from("left"));
-        let rf = value_field(node.clone(), String::from("right"));
-        if (v3_is_str(lf.clone(), ctx_.clone()) || v3_is_str(rf.clone(), ctx_.clone())) {
-            return format!("format!(\"{{}}{{}}\", {}, {})", render_expr(lf, ctx_.clone()), render_expr(rf, ctx_.clone()));
-        }
-    }
-    let opr = v3_bin_ops(&op);
-    if (opr == "") {
-        return format!("<<UNSUPPORTED-BIN:{}>>", op);
-    }
-    let ln = value_field(node.clone(), String::from("left"));
-    let rn = value_field(node.clone(), String::from("right"));
-    let mut left = render_expr(ln.clone(), ctx_.clone());
-    let mut right = render_expr(rn.clone(), ctx_.clone());
-    if ((op == "==") || (op == "!=")) {
-        let llit = borrowed_str_lit(ln.clone());
-        let rlit = borrowed_str_lit(rn.clone());
-        if ((rlit != "") && eq_operand_borrowable(ln.clone(), ctx_.clone())) {
-            right = rlit.clone();
-        }
-        if ((llit != "") && eq_operand_borrowable(rn.clone(), ctx_.clone())) {
-            left = llit.clone();
-        }
-        let lplace = strip_index_clone(ln.clone(), &left);
-        if (lplace != "") {
-            left = lplace.clone();
-        }
-        let rplace = strip_index_clone(rn.clone(), &right);
-        if (rplace != "") {
-            right = rplace.clone();
-        }
-    }
-    let opnd = node_operands(node.clone());
-    if (is_addsubmul(&op) && (opnd == "Int")) {
-        return format!("({}).{}({}).expect(\"revl: Int overflow\")", left, checked_method(&op), right);
-    }
-    if (is_addsubmul(&op) && (opnd == "Int32")) {
-        return format!("({}).{}({}).expect(\"revl: Int32 overflow\")", left, checked_method(&op), right);
-    }
-    if ((op == "%") && ((opnd == "Int") || (opnd == "Int32"))) {
-        return format!("({}).wrapping_rem({})", left, right);
-    }
-    if ((op == "/") && ((opnd == "Int") || (opnd == "Int32"))) {
-        return format!("(({}) as f64 / ({}) as f64)", left, right);
-    }
-    if ((op == "<<") || (op == ">>")) {
-        return format!("({} {} (({}) & 31))", left, opr, right);
-    }
-    return format!("({} {} {})", left, opr, right);
-}
-
-fn render_un(node: Value, ctx_: Ctx__m1) -> String {
-    let op = node_op(node.clone());
-    let operand = render_expr(value_field(node.clone(), String::from("operand")), ctx_.clone());
-    if (op == "!") {
-        return format!("(!{})", operand);
-    }
-    if (op == "~") {
-        return format!("(!{})", operand);
-    }
-    if (op == "-") {
-        let opnd = node_operands(node.clone());
-        if (opnd == "Int") {
-            return format!("({}).checked_neg().expect(\"revl: Int overflow\")", operand);
-        }
-        if (opnd == "Int32") {
-            return format!("({}).checked_neg().expect(\"revl: Int32 overflow\")", operand);
-        }
-        return format!("(-{})", operand);
-    }
-    return format!("<<UNSUPPORTED-UN:{}>>", op);
-}
-
-fn render_component_call(node: Value, ctx_: Ctx__m1) -> String {
-    let target = value_field(node.clone(), String::from("target"));
-    let method = mangle(mname(value_str(value_field(node.clone(), String::from("method")))));
-    let arg_nodes = value_list(value_field(node.clone(), String::from("args")));
-    let mut arg_exprs: Vec<String> = vec![];
-    for a in arg_nodes.clone() {
-        arg_exprs.push(render_expr(a.clone(), ctx_.clone()));
-    }
-    let tkind = node_kind(target.clone());
-    let mut tname = String::from("");
-    if (tkind == "req") {
-        tname = value_str(value_field(target.clone(), String::from("name")));
-    } else {
-        tname = ref_name(target.clone());
-    }
-    let recv_ty = map_get(ctx_.vt.clone(), tname.clone());
-    let raw_method = value_str(value_field(node.clone(), String::from("method")));
-    let mut bv: Vec<String> = vec![];
-    let mut i = 0i64;
-    if (recv_ty.revl_starts_with("Map[") && ((raw_method == "get") || (raw_method == "remove"))) {
-        while (i < arg_exprs.revl_length()) {
-            if (i == 0i64) {
-                bv.push(format!("&{}", (arg_exprs)[(0i64) as usize]));
-            } else {
-                bv.push((arg_exprs)[(i) as usize].clone());
-            }
-            i = (i).checked_add(1i64).expect("revl: Int overflow");
-        }
-    } else {
-        if recv_ty.revl_starts_with("Map[") {
-            while (i < arg_nodes.revl_length()) {
-                bv.push(by_value_reuse((arg_nodes)[(i) as usize].clone(), (arg_exprs)[(i) as usize].clone(), ctx_.clone()));
-                i = (i).checked_add(1i64).expect("revl: Int overflow");
-            }
-        } else {
-            while (i < arg_nodes.revl_length()) {
-                bv.push(by_value_arg((arg_nodes)[(i) as usize].clone(), (arg_exprs)[(i) as usize].clone(), ctx_.clone()));
-                i = (i).checked_add(1i64).expect("revl: Int overflow");
-            }
-        }
-    }
-    let mut recv = String::from("");
-    if (tkind == "req") {
-        recv = mangle(value_str(value_field(target.clone(), String::from("name"))));
-        if ctx_.rn.contains_key(&value_str(value_field(target.clone(), String::from("name")))) {
-            recv = map_get(ctx_.rn.clone(), value_str(value_field(target.clone(), String::from("name"))));
-        }
-    } else {
-        recv = render_expr(target.clone(), ctx_.clone());
-    }
-    return format!("{}.{}({})", recv, method, bv.revl_join(", "));
-}
-
-fn render_call(node: Value, ctx_: Ctx__m1) -> String {
-    return render_call_to(node, ctx_, String::from(""));
-}
-
-fn render_call_to(node: Value, ctx_: Ctx__m1, expected: String) -> String {
-    let callee_node = value_field(node.clone(), String::from("callee"));
-    if value_is_null(callee_node.clone()) {
-        return render_component_call(node, ctx_);
-    }
-    let arg_nodes = value_list(value_field(node.clone(), String::from("args")));
-    let ckind = node_kind(callee_node.clone());
-    let mut callee_name = String::from("");
-    if (ckind == "var") {
-        callee_name = value_str(value_field(callee_node.clone(), String::from("name")));
-    }
-    let pinned = value_str(value_field(node.clone(), String::from("expected")));
-    let bound = v3_generic_call(callee_name.clone(), &arg_nodes, ctx_.clone(), if (pinned != "") { pinned.clone() } else { expected });
-    let mut arg_exprs: Vec<String> = vec![];
-    let mut ai = 0i64;
-    while (ai < arg_nodes.revl_length()) {
-        let a = (arg_nodes)[(ai) as usize].clone();
-        arg_exprs.push(render_expr_to(a.clone(), ctx_.clone(), arg_expected(callee_name.clone(), bound.clone(), ai, a.clone(), ctx_.clone())));
-        ai = (ai).checked_add(1i64).expect("revl: Int overflow");
-    }
-    if (ckind == "field") {
-        return String::from("<<UNSUPPORTED-method-call>>");
-    }
-    if ((callee_name != "") && (is_builtin_ctor(&callee_name) || ctx_.ca.contains_key(&callee_name))) {
-        let mut cargs: Vec<String> = vec![];
-        let mut ci = 0i64;
-        while (ci < arg_nodes.revl_length()) {
-            cargs.push(by_value_arg((arg_nodes)[(ci) as usize].clone(), (arg_exprs)[(ci) as usize].clone(), ctx_.clone()));
-            ci = (ci).checked_add(1i64).expect("revl: Int overflow");
-        }
-        return constructor(ctx_, callee_name, &cargs);
-    }
-    let mut callee = render_expr(callee_node.clone(), ctx_.clone());
-    if (!is_atomic(&ckind)) {
-        callee = format!("({})", callee);
-    }
-    let mut bv: Vec<String> = vec![];
-    let mut i = 0i64;
-    while (i < arg_nodes.revl_length()) {
-        bv.push(call_arg(callee_name.clone(), i, (arg_nodes)[(i) as usize].clone(), (arg_exprs)[(i) as usize].clone(), ctx_.clone()));
-        i = (i).checked_add(1i64).expect("revl: Int overflow");
-    }
-    if (ckind == "var") {
-        callee.push_str(&turbofish(callee_name.clone(), bound.clone(), ctx_.clone()));
-    }
-    return format!("{}({})", callee, bv.revl_join(", "));
-}
-
-fn render_index(node: Value, ctx_: Ctx__m1) -> String {
-    let tn = value_field(node.clone(), String::from("target"));
-    let mut target = render_expr(tn.clone(), ctx_.clone());
-    if (!is_atomic(&node_kind(tn.clone()))) {
-        target = format!("({})", target);
-    }
-    return format!("({})[({}) as usize].clone()", target, render_expr(value_field(node, String::from("index")), ctx_));
-}
-
-fn render_list(node: Value, ctx_: Ctx__m1) -> String {
-    let mut parts: Vec<String> = vec![];
-    for it in value_list(value_field(node.clone(), String::from("items"))) {
-        parts.push(by_value_reuse(it.clone(), render_expr(it.clone(), ctx_.clone()), ctx_.clone()));
-    }
-    return (String::from("vec![").revl_concat(&parts.revl_join(", "))).revl_concat("]");
-}
-
-fn render_arrow(node: Value, ctx_: Ctx__m1) -> String {
-    let mut ps: Vec<String> = vec![];
-    let declared = value_list(value_field(node.clone(), String::from("param_types")));
-    let mut vt = ctx_.vt;
-    let mut rn = ctx_.rn;
-    let mut bp = ctx_.bp;
-    let mut lp = ctx_.lp;
-    let mut i = 0i64;
-    for p in value_list(value_field(node.clone(), String::from("params"))) {
-        let name = value_str(p.clone());
-        let mut ptype = String::from("");
-        if (i < declared.revl_length()) {
-            ptype = value_str((declared)[(i) as usize].clone());
-        }
-        vt.insert(name.clone(), ptype.clone());
-        rn.remove(&name);
-        bp.remove(&name);
-        lp.remove(&name);
-        let mut param = value_ident(name.clone());
-        if ((ptype != "") && (!is_fn_type(&ptype))) {
-            param = format!("{}: {}", param, rust_type_t(Value::new(serde_json::Value::from(ptype.clone())), ctx_.tn.clone()));
-        }
-        ps.push(param.clone());
-        i = (i).checked_add(1i64).expect("revl: Int overflow");
-    }
-    let inner = Ctx__m1 { vt: vt.clone(), fr: ctx_.fr.clone(), ca: ctx_.ca.clone(), cp: ctx_.cp.clone(), rbf: ctx_.rbf.clone(), tn: ctx_.tn.clone(), rn: rn.clone(), fb: ctx_.fb.clone(), bp: bp.clone(), flb: ctx_.flb.clone(), lp: lp.clone(), ft: ctx_.ft.clone(), mu: ctx_.mu.clone(), mf: ctx_.mf.clone(), fo: ctx_.fo, fp: ctx_.fp.clone(), tp: ctx_.tp.clone(), dz: ctx_.dz.clone(), cr: ctx_.cr.clone(), rm: ctx_.rm.clone() };
-    return format!("move |{}| {{ {} }}", ps.revl_join(", "), render_expr(value_field(node, String::from("body")), inner));
-}
-
-fn render_field(node: Value, ctx_: Ctx__m1) -> String {
-    let tn = value_field(node.clone(), String::from("target"));
-    let mut target = render_expr(tn.clone(), ctx_.clone());
-    let sized = value_bool(value_field(node.clone(), String::from("sized_length")));
-    if ((node_kind(tn.clone()) == "index") && target.revl_ends_with(".clone()")) {
-        let place = target.revl_slice(0i64, (target.revl_length()).checked_sub(8i64).expect("revl: Int overflow"));
-        return if sized { format!("{}.revl_length()", place) } else { format!("{}.{}.clone()", place, mangle(value_str(value_field(node, String::from("name"))))) };
-    }
-    if (!is_atomic(&node_kind(tn.clone()))) {
-        target = format!("({})", target);
-    }
-    return if sized { format!("{}.revl_length()", target) } else { format!("{}.{}", target, mangle(value_str(value_field(node, String::from("name"))))) };
-}
-
-fn render_record(node: Value, ctx_: Ctx__m1) -> String {
-    let fields = value_list(value_field(node.clone(), String::from("fields")));
-    let mut names: Vec<String> = vec![];
-    for f in fields.clone() {
-        names.push(value_str(value_at(f.clone(), 0i64)));
-    }
-    let tn = record_type_for_fields(ctx_.clone(), names.clone());
-    let mut body: Vec<String> = vec![];
-    for f in fields {
-        let k = value_str(value_at(f.clone(), 0i64));
-        let vnode = value_at(f.clone(), 1i64);
-        let r = by_value_arg(vnode.clone(), render_expr(vnode.clone(), ctx_.clone()), ctx_.clone());
-        body.push(format!("{}: {}", mangle(k.clone()), r));
-    }
-    return format!("{} {{ {} }}", tn, body.revl_join(", "));
-}
-
-fn render_match(node: Value, ctx_: Ctx__m1) -> String {
-    let snode = value_field(node.clone(), String::from("scrutinee"));
-    let scrut = by_value_reuse(snode.clone(), render_expr(snode.clone(), ctx_.clone()), ctx_.clone());
-    let arms = value_list(value_field(node.clone(), String::from("arms")));
-    let mut lines = vec![format!("match {} {{", scrut)];
-    let mut hasWild = false;
-    for arm in arms {
-        let pat = match_pattern(ctx_.clone(), arm.clone());
-        if (value_str(value_field(arm.clone(), String::from("pattern"))) == "_") {
-            hasWild = true;
-        }
-        let body = render_expr(value_field(arm.clone(), String::from("body")), ctx_.clone());
-        lines.push(format!("    {} => {},", pat, body));
-    }
-    if (!hasWild) {
-        lines.push(String::from("    _ => unreachable!(),"));
-    }
-    lines.push(String::from("}"));
-    return lines.revl_join(&newline());
-}
-
-fn escape_braces(s: &str) -> String {
-    let mut out = String::from("");
-    let mut i = 0i64;
-    while (i < s.revl_length()) {
-        let ch = { s.chars().nth((i) as usize).unwrap().to_string() };
-        if (ch == "{") {
-            out.push_str("{{");
-        } else {
-            if (ch == "}") {
-                out.push_str("}}");
-            } else {
-                out.push_str(&ch);
-            }
-        }
-        i = (i).checked_add(1i64).expect("revl: Int overflow");
-    }
-    return out;
-}
-
-fn render_interp(node: Value, ctx_: Ctx__m1) -> String {
-    let mut fmt: Vec<String> = vec![];
-    let mut args: Vec<String> = vec![];
-    for part in value_list(value_field(node.clone(), String::from("parts"))) {
-        let k = value_str(value_at(part.clone(), 0i64));
-        let v = value_at(part.clone(), 1i64);
-        if (k == "text") {
-            fmt.push(escape_braces(&value_str(v.clone())));
-        } else {
-            fmt.push(String::from("{}"));
-            if v3_is_float(v.clone()) {
-                args.push(format!("revl_ftoa({})", render_expr(v.clone(), ctx_.clone())));
-            } else {
-                let r = render_expr(v.clone(), ctx_.clone());
-                let place = strip_index_clone(v.clone(), &r);
-                if (place != "") {
-                    args.push(place.clone());
-                } else {
-                    args.push(r.clone());
-                }
-            }
-        }
-    }
-    let joined = fmt.revl_join("");
-    if (args.revl_length() == 0i64) {
-        return format!("format!({})", string_lit(Value::new(serde_json::Value::from(joined))));
-    }
-    return format!("format!({}, {})", string_lit(Value::new(serde_json::Value::from(joined))), args.revl_join(", "));
-}
-
-fn render_inner(node: Value, ctx_: Ctx__m1) -> String {
-    let kind = node_kind(node.clone());
-    if (kind == "lit") {
-        return rust_v3_lit(node);
-    }
-    if (kind == "name") {
-        let idv = value_str(value_field(node.clone(), String::from("id")));
-        if ctx_.rn.contains_key(&idv) {
-            return map_get(ctx_.rn.clone(), idv);
-        }
-        return value_ident(idv);
-    }
-    if (kind == "var") {
-        return render_var(node, ctx_);
-    }
-    if (kind == "req") {
-        let orig = value_str(value_field(node.clone(), String::from("name")));
-        if ctx_.rn.contains_key(&orig) {
-            return map_get(ctx_.rn.clone(), orig);
-        }
-        return mangle(orig);
-    }
-    if (kind == "config") {
-        let mut base = String::from("config");
-        if ctx_.rn.contains_key(&String::from("config")) {
-            base = map_get(ctx_.rn.clone(), String::from("config"));
-        }
-        return format!("{}.{}.clone()", base, mangle(value_str(value_field(node, String::from("field")))));
-    }
-    if (kind == "fn") {
-        let raw = value_str(value_field(node.clone(), String::from("name")));
-        let fname = value_ident(raw.clone());
-        let anodes = value_list(value_field(node.clone(), String::from("args")));
-        let mut parts: Vec<String> = vec![];
-        let mut i = 0i64;
-        while (i < anodes.revl_length()) {
-            parts.push(call_arg(raw.clone(), i, (anodes)[(i) as usize].clone(), render_expr((anodes)[(i) as usize].clone(), ctx_.clone()), ctx_.clone()));
-            i = (i).checked_add(1i64).expect("revl: Int overflow");
-        }
-        return format!("{}({})", fname, parts.revl_join(", "));
-    }
-    if (kind == "adt") {
-        let mut aa: Vec<String> = vec![];
-        for a in value_list(value_field(node.clone(), String::from("args"))) {
-            aa.push(by_value_arg(a.clone(), render_expr(a.clone(), ctx_.clone()), ctx_.clone()));
-        }
-        return constructor(ctx_, value_str(value_field(node, String::from("case"))), &aa);
-    }
-    if (kind == "bin") {
-        return render_bin(node, ctx_);
-    }
-    if (kind == "un") {
-        return render_un(node, ctx_);
-    }
-    if (kind == "call") {
-        return render_call(node, ctx_);
-    }
-    if (kind == "field") {
-        return render_field(node, ctx_);
-    }
-    if (kind == "record") {
-        return render_record(node, ctx_);
-    }
-    if (kind == "match") {
-        return render_match(node, ctx_);
-    }
-    if (kind == "index") {
-        return render_index(node, ctx_);
-    }
-    if (kind == "if") {
-        let tn = value_field(node.clone(), String::from("then"));
-        let en = value_field(node.clone(), String::from("else"));
-        return format!("if {} {{ {} }} else {{ {} }}", render_expr(value_field(node, String::from("cond")), ctx_.clone()), by_value_tail(tn.clone(), render_expr(tn.clone(), ctx_.clone()), ctx_.clone()), by_value_tail(en.clone(), render_expr(en.clone(), ctx_.clone()), ctx_.clone()));
-    }
-    if (kind == "list") {
-        return render_list(node, ctx_);
-    }
-    if (kind == "maplit") {
-        return String::from("std::collections::HashMap::new()");
-    }
-    if (kind == "arrow") {
-        return render_arrow(node, ctx_);
-    }
-    if (kind == "len") {
-        let target = render_expr(value_field(node.clone(), String::from("target")), ctx_.clone());
-        return format!("{}.revl_length()", target);
-    }
-    if (kind == "builtin") {
-        return render_builtin(node, ctx_);
-    }
-    if (kind == "interp") {
-        return render_interp(node, ctx_);
-    }
-    if (kind == "host") {
-        return render_host(node, ctx_);
-    }
-    if (kind == "subscribe") {
-        return render_subscribe(node, ctx_);
-    }
-    return format!("<<UNSUPPORTED-EXPR:{}>>", kind);
-}
-
-fn checked_div_expr(method: &str, target: &str, arg: &str) -> String {
-    let mut ok = String::from("a / b");
-    if (method == "checked_div_floor") {
-        ok = String::from("{ let q = a / b; if a % b != 0 && ((a < 0) != (b < 0)) { q - 1 } else { q } }");
-    }
-    if (method == "checked_div_euclid") {
-        ok = String::from("a.div_euclid(b)");
-    }
-    if (method == "checked_mod") {
-        ok = String::from("if b == -1 { 0 } else { a.rem_euclid(b).abs() }");
-    }
-    let mut overflow = format!("else if a == i64::MIN && b == -1 {{ Err::<i64, String>(\"revl: Int overflow\".to_string()) }} ");
-    if (method == "checked_mod") {
-        overflow = String::from("");
-    }
-    return format!("{{ let a = ({}); let b = ({}); if b == 0 {{ Err::<i64, String>(\"revl: division by zero\".to_string()) }} {}else {{ Ok::<i64, String>({}) }} }}", target, arg, overflow, ok);
-}
-
-fn checked_arith_expr(method: &str, target: &str, arg: &str) -> String {
-    return format!("{{ let a = ({}); let b = ({}); match a.{}(b) {{ Some(v) => Ok::<i64, String>(v), None => Err::<i64, String>(\"revl: Int overflow\".to_string()) }} }}", target, arg, method);
-}
-
-fn render_builtin(node: Value, ctx_: Ctx__m1) -> String {
-    let method = value_str(value_field(node.clone(), String::from("method")));
-    let target_node = value_field(node.clone(), String::from("target"));
-    let mut target = render_expr(target_node.clone(), ctx_.clone());
-    let tplace = strip_index_clone(target_node.clone(), &target);
-    if (tplace != "") {
-        target = tplace.clone();
-    }
-    if (!is_atomic(&node_kind(target_node.clone()))) {
-        target = format!("({})", target);
-    }
-    let args = value_list(value_field(node.clone(), String::from("args")));
-    if str_readonly_arg_builtin(&method) {
-        let recv_type = v3_infer_type(target_node.clone(), ctx_.clone());
-        let mut refs: Vec<String> = vec![];
-        for a in args.clone() {
-            let mut r = render_expr(a.clone(), ctx_.clone());
-            let iplace = strip_index_clone(a.clone(), &r);
-            if (iplace != "") {
-                r = iplace.clone();
-            }
-            if (((method == "indexOf") && (recv_type != "Str")) && ctx_.bp.contains_key(&ref_name(a.clone()))) {
-                r = format!("{}.to_string()", r);
-            }
-            let lit = borrowed_str_lit(a.clone());
-            if ((lit != "") && ((method != "indexOf") || (recv_type == "Str"))) {
-                refs.push(lit.clone());
-            } else {
-                refs.push(format!("&{}", r));
-            }
-        }
-        let mut helper = method.clone();
-        if (method == "indexOf") {
-            helper = String::from("index_of");
-        }
-        if (method == "startsWith") {
-            helper = String::from("starts_with");
-        }
-        if (method == "endsWith") {
-            helper = String::from("ends_with");
-        }
-        return format!("{}.revl_{}({})", target, helper, refs.revl_join(", "));
-    }
-    let mut rendered: Vec<String> = vec![];
-    for a in args {
-        let mut r = render_expr(a.clone(), ctx_.clone());
-        if (((method != "lookup") && (method != "has")) && (method != "remove")) {
-            r = by_value_reuse(a.clone(), r.clone(), ctx_.clone());
-        }
-        rendered.push(r.clone());
-    }
-    if (((method == "checked_add") || (method == "checked_sub")) || (method == "checked_mul")) {
-        return checked_arith_expr(&method, &target, &(rendered)[(0i64) as usize]);
-    }
-    if ((((method == "checked_div_trunc") || (method == "checked_div_floor")) || (method == "checked_div_euclid")) || (method == "checked_mod")) {
-        return checked_div_expr(&method, &target, &(rendered)[(0i64) as usize]);
-    }
-    if (method == "to_str") {
-        return format!("({}).to_string()", target);
-    }
-    if (method == "to_char") {
-        return format!("{{ let _cp: i64 = {}; if _cp < 0 || _cp > 0x10FFFF {{ String::new() }} else {{ char::from_u32(_cp as u32).map(|c| c.to_string()).unwrap_or_default() }} }}", target);
-    }
-    if (method == "length") {
-        return format!("{}.revl_length()", target);
-    }
-    if (method == "trim") {
-        return format!("{{ let _rc: &str = &{}; _rc.trim_matches(&[' ', '\\t', '\\n', '\\r'][..]).to_string() }}", target);
-    }
-    return format!("<<UNSUPPORTED-BUILTIN:{}>>", method);
-}
-
-fn render_host(node: Value, ctx_: Ctx__m1) -> String {
-    if (!value_is_null(value_field(node.clone(), String::from("replay")))) {
-        return String::from("<<UNSUPPORTED-host-replay>>");
-    }
-    let fname = value_str(value_field(node.clone(), String::from("fn")));
-    let parts = fname.revl_split(".");
-    let root_ = (parts)[(0i64) as usize].clone();
-    let mut method = String::from("");
-    let mut pi = 1i64;
-    while (pi < parts.revl_length()) {
-        if (pi > 1i64) {
-            method.push_str(".");
-        }
-        method.push_str(&(parts)[(pi) as usize]);
-        pi = (pi).checked_add(1i64).expect("revl: Int overflow");
-    }
-    let mut rendered: Vec<String> = vec![];
-    for a in value_list(value_field(node.clone(), String::from("args"))) {
-        rendered.push(render_expr(a.clone(), ctx_.clone()));
-    }
-    return format!("{}::{}({})", root_, mname(method), rendered.revl_join(", "));
-}
-
-fn hex4(n: i64) -> String {
-    let digits = String::from("0123456789abcdef");
-    let mut out = String::from("");
-    let mut shift = 4096i64;
-    while (shift >= 1i64) {
-        let d = { let (a, b) = ((({ let (a, b) = ((n), (shift)); let q = a / b; if a % b != 0 && ((a < 0) != (b < 0)) { q - 1 } else { q } })), (16i64)); if b == -1 { 0 } else { a.rem_euclid(b).abs() } };
-        out.push_str(&(digits.revl_slice(d, (d).checked_add(1i64).expect("revl: Int overflow"))));
-        shift = { let (a, b) = ((shift), (16i64)); let q = a / b; if a % b != 0 && ((a < 0) != (b < 0)) { q - 1 } else { q } };
-    }
-    return out;
-}
-
-fn json_str(s: &str) -> String {
-    let mut out = String::from("\"");
-    let mut i = 0i64;
-    let n = s.revl_length();
-    while (i < n) {
-        let cp = { s.chars().nth((i) as usize).unwrap() as u32 as i64 };
-        if (cp == 92i64) {
-            out.push_str("\\\\");
-        } else {
-            if (cp == 34i64) {
-                out.push_str("\\\"");
-            } else {
-                if (cp == 8i64) {
-                    out.push_str("\\b");
-                } else {
-                    if (cp == 12i64) {
-                        out.push_str("\\f");
-                    } else {
-                        if (cp == 10i64) {
-                            out.push_str("\\n");
-                        } else {
-                            if (cp == 13i64) {
-                                out.push_str("\\r");
-                            } else {
-                                if (cp == 9i64) {
-                                    out.push_str("\\t");
-                                } else {
-                                    if ((cp >= 32i64) && (cp <= 126i64)) {
-                                        out.push_str(&(s.revl_slice(i, (i).checked_add(1i64).expect("revl: Int overflow"))));
-                                    } else {
-                                        if (cp < 65536i64) {
-                                            out = (out.revl_concat("\\u")).revl_concat(&hex4(cp));
-                                        } else {
-                                            let rest = (cp).checked_sub(65536i64).expect("revl: Int overflow");
-                                            out = (out.revl_concat("\\u")).revl_concat(&hex4((55296i64).checked_add({ let (a, b) = ((rest), (1024i64)); let q = a / b; if a % b != 0 && ((a < 0) != (b < 0)) { q - 1 } else { q } }).expect("revl: Int overflow")));
-                                            out = (out.revl_concat("\\u")).revl_concat(&hex4((56320i64).checked_add({ let (a, b) = ((rest), (1024i64)); if b == -1 { 0 } else { a.rem_euclid(b).abs() } }).expect("revl: Int overflow")));
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        i = (i).checked_add(1i64).expect("revl: Int overflow");
-    }
-    return out.revl_concat("\"");
-}
-
-fn json_dumps(v: Value) -> String {
-    let k = value_kind(v.clone());
-    if (k == "null") {
-        return String::from("null");
-    }
-    if (k == "bool") {
-        if value_bool(v.clone()) {
-            return String::from("true");
-        }
-        return String::from("false");
-    }
-    if (k == "int") {
-        return num_str(v);
-    }
-    if (k == "str") {
-        return json_str(&value_str(v));
-    }
-    if (k == "list") {
-        let mut parts: Vec<String> = vec![];
-        for item in value_list(v.clone()) {
-            parts.push(json_dumps(item.clone()));
-        }
-        return format!("[{}]", parts.revl_join(", "));
-    }
-    if (k == "record") {
-        let mut parts: Vec<String> = vec![];
-        for key in value_keys(v.clone()) {
-            parts.push(format!("{}: {}", json_str(&key), json_dumps(value_field(v.clone(), key.clone()))));
-        }
-        return format!("{{{}}}", parts.revl_join(", "));
-    }
-    return format!("<<UNSUPPORTED-json-kind:{}>>", k);
-}
-
-fn stream_head(node: Value, ctx_: Ctx__m1) -> String {
-    if (node_kind(node.clone()) == "stream-merge") {
-        let mut parts: Vec<String> = vec![];
-        for src in value_list(value_field(node.clone(), String::from("sources"))) {
-            parts.push(format!("&{}", stream_head(src.clone(), ctx_.clone())));
-        }
-        return format!("Stream::merge({})", parts.revl_join(", "));
-    }
-    return render_expr(node, ctx_);
-}
-
-fn stream_stage_arrow(stage: Value, ctx_: Ctx__m1) -> String {
-    let fnode = value_field(stage.clone(), String::from("fn"));
-    let params = value_list(value_field(fnode.clone(), String::from("params")));
-    if ((node_kind(fnode.clone()) != "arrow") || (params.revl_length() != 1i64)) {
-        return format!("<<UNSUPPORTED-stream-stage-arrow:{}>>", value_str(value_field(stage, String::from("stage"))));
-    }
-    let raw = value_str((params)[(0i64) as usize].clone());
-    let pname = value_ident(raw.clone());
-    let mut ret = String::from("String");
-    if (value_str(value_field(stage.clone(), String::from("stage"))) == "filter") {
-        ret = String::from("bool");
-    }
-    let body = render_expr(value_field(fnode.clone(), String::from("body")), set_rn(ctx_.clone(), { let mut c = ctx_.rn.clone(); c.insert(raw.clone(), pname.clone()); c }));
-    return format!("|{}: String| -> {} {{ {} }}", pname, ret, body);
-}
-
-fn stream_chain(head: Value, stages: Vec<Value>, ctx_: Ctx__m1) -> String {
-    let mut out = stream_head(head.clone(), ctx_.clone());
-    for stage in stages {
-        let kind = value_str(value_field(stage.clone(), String::from("stage")));
-        if (kind == "take") {
-            out = format!("Stream::take(&{}, {}usize)", out, value_int(value_field(stage.clone(), String::from("count"))));
-        } else {
-            if ((kind == "map") || (kind == "filter")) {
-                out = format!("Stream::{}(&{}, {})", kind, out, stream_stage_arrow(stage.clone(), ctx_.clone()));
-            } else {
-                out = format!("<<UNSUPPORTED-stream-combinator:{}>>", kind);
-            }
-        }
-    }
-    return out;
-}
-
-fn render_subscribe(node: Value, ctx_: Ctx__m1) -> String {
-    if (!value_is_null(value_field(node.clone(), String::from("replay")))) {
-        return String::from("<<UNSUPPORTED-stream-replay>>");
-    }
-    if (!value_is_null(value_field(node.clone(), String::from("drain")))) {
-        return String::from("<<UNSUPPORTED-stream-drain>>");
-    }
-    let mut policy = value_str(value_field(node.clone(), String::from("policy")));
-    if (policy == "") {
-        policy = String::from("error");
-    }
-    let capacity = value_int(value_opt(node.clone(), String::from("buffer")).unwrap_or_else(|| Value::new(serde_json::Value::from(0i64))));
-    let stream = stream_chain(value_field(node.clone(), String::from("stream")), value_list(value_field(node.clone(), String::from("stages"))), ctx_.clone());
-    return format!("Stream::subscribe(&{}, {}, {}usize)", stream, string_lit(Value::new(serde_json::Value::from(policy))), capacity);
-}
-
-fn render_expr(node: Value, ctx_: Ctx__m1) -> String {
-    let w = value_str(value_field(node.clone(), String::from("widen")));
-    if (w == "Float") {
-        return format!("({} as f64)", render_inner(node, ctx_));
-    }
-    if (w == "Int") {
-        return format!("({} as i64)", render_inner(node, ctx_));
-    }
-    return render_inner(node, ctx_);
-}
-
-fn render_expr_to(node: Value, ctx_: Ctx__m1, expected: String) -> String {
-    if ((expected == "") || (value_str(value_field(node.clone(), String::from("widen"))) != "")) {
-        return render_expr(node, ctx_);
-    }
-    if ((node_kind(node.clone()) == "call") && (!value_is_null(value_field(node.clone(), String::from("callee"))))) {
-        return render_call_to(node, ctx_, expected);
-    }
-    return render_expr(node, ctx_);
-}
-
-fn emit_stmts(nodes: Vec<Value>, ctx_: Ctx__m1, indent: i64) -> Sout {
+fn emit_stmts(nodes: Vec<Value>, ctx_: Ctx, indent: i64) -> Sout {
     let mut lines = vec![];
     let mut c = ctx_;
     for n in nodes {
@@ -4346,7 +2426,7 @@ fn is_nested_empty_list_lit(n: Value) -> bool {
     return true;
 }
 
-fn v3_stmt(node: Value, ctx_: Ctx__m1, indent: i64) -> Sout {
+fn v3_stmt(node: Value, ctx_: Ctx, indent: i64) -> Sout {
     let step = value_str(value_field(node.clone(), String::from("step")));
     if ((step == "let") || (step == "assign")) {
         let raw = value_str(value_field(node.clone(), String::from("name")));
@@ -4377,19 +2457,19 @@ fn v3_stmt(node: Value, ctx_: Ctx__m1, indent: i64) -> Sout {
                         if ((ctx_.dz.contains_key(&raw) && (node_kind(valnode.clone()) == "var")) && (ref_name(valnode.clone()) == "None")) {
                             annot = String::from(": Option<Value>");
                         }
-                        out.push(line(indent, &(format!("{} {}{} = {};", kw, nm, annot, value))));
+                        out.push(line(indent, format!("{} {}{} = {};", kw, nm, annot, value)));
                     }
                 }
             }
         } else {
-            let mut ip = self_append_plus(&raw, &nm, valnode.clone(), ctx_.clone());
+            let mut ip = self_append_plus(raw.clone(), &nm, valnode.clone(), ctx_.clone());
             if (ip == "") {
                 ip = self_append_concat(raw.clone(), &nm, valnode.clone(), ctx_.clone());
             }
             if (ip != "") {
-                out.push(line(indent, &ip));
+                out.push(line(indent, ip.clone()));
             } else {
-                out.push(line(indent, &(format!("{} = {};", nm, value))));
+                out.push(line(indent, format!("{} = {};", nm, value)));
             }
         }
         return Sout { lines: out, ctx_: nctx };
@@ -4398,40 +2478,40 @@ fn v3_stmt(node: Value, ctx_: Ctx__m1, indent: i64) -> Sout {
         let e = value_field(node.clone(), String::from("expr"));
         let mut out: Vec<String> = vec![];
         if value_is_null(e.clone()) {
-            out.push(line(indent, "return;"));
+            out.push(line(indent, String::from("return;")));
         } else {
-            let rctx = Ctx__m1 { vt: ctx_.vt.clone(), fr: ctx_.fr.clone(), ca: ctx_.ca.clone(), cp: ctx_.cp.clone(), rbf: ctx_.rbf.clone(), tn: ctx_.tn.clone(), rn: ctx_.rn.clone(), fb: ctx_.fb.clone(), bp: ctx_.bp.clone(), flb: ctx_.flb.clone(), lp: ctx_.lp.clone(), ft: ctx_.ft.clone(), mu: ctx_.mu.clone(), mf: ctx_.mf.clone(), fo: ctx_.fo, fp: ctx_.fp.clone(), tp: ctx_.tp.clone(), dz: ctx_.dz.clone(), cr: ctx_.cr.clone(), rm: return_move_names(e.clone()) };
-            out.push(line(indent, &(format!("return {};", render_expr_to(e.clone(), rctx.clone(), ctx_.cr.clone())))));
+            let rctx = Ctx { vt: ctx_.vt.clone(), fr: ctx_.fr.clone(), ca: ctx_.ca.clone(), cp: ctx_.cp.clone(), rbf: ctx_.rbf.clone(), tn: ctx_.tn.clone(), rn: ctx_.rn.clone(), fb: ctx_.fb.clone(), bp: ctx_.bp.clone(), flb: ctx_.flb.clone(), lp: ctx_.lp.clone(), ft: ctx_.ft.clone(), mu: ctx_.mu.clone(), mf: ctx_.mf.clone(), fo: ctx_.fo, fp: ctx_.fp.clone(), tp: ctx_.tp.clone(), dz: ctx_.dz.clone(), cr: ctx_.cr.clone(), rm: return_move_names(e.clone()) };
+            out.push(line(indent, format!("return {};", render_expr_to(e.clone(), rctx.clone(), ctx_.cr.clone()))));
         }
         return Sout { lines: out, ctx_: ctx_ };
     }
     if (step == "if") {
-        let mut out = vec![line(indent, &(format!("if {} {{", render_expr(value_field(node.clone(), String::from("cond")), ctx_.clone()))))];
+        let mut out = vec![line(indent, format!("if {} {{", render_expr(value_field(node.clone(), String::from("cond")), ctx_.clone())))];
         let thenR = emit_stmts(value_list(value_field(node.clone(), String::from("then"))), ctx_.clone(), (indent).checked_add(1i64).expect("revl: Int overflow"));
         out.extend((thenR.lines).iter().cloned());
         let mut c = thenR.ctx_;
         let els = value_list(value_field(node.clone(), String::from("else")));
         if (els.revl_length() > 0i64) {
-            out.push(line(indent, "} else {"));
+            out.push(line(indent, String::from("} else {")));
             let elseR = emit_stmts(els.clone(), c.clone(), (indent).checked_add(1i64).expect("revl: Int overflow"));
             out.extend((elseR.lines).iter().cloned());
             c = elseR.ctx_;
         }
-        out.push(line(indent, "}"));
+        out.push(line(indent, String::from("}")));
         return Sout { lines: out, ctx_: c };
     }
     if (step == "while") {
-        let mut out = vec![line(indent, &(format!("while {} {{", render_expr(value_field(node.clone(), String::from("cond")), ctx_.clone()))))];
+        let mut out = vec![line(indent, format!("while {} {{", render_expr(value_field(node.clone(), String::from("cond")), ctx_.clone())))];
         let bodyR = emit_stmts(value_list(value_field(node.clone(), String::from("body"))), ctx_.clone(), (indent).checked_add(1i64).expect("revl: Int overflow"));
         out.extend((bodyR.lines).iter().cloned());
-        out.push(line(indent, "}"));
+        out.push(line(indent, String::from("}")));
         return Sout { lines: out, ctx_: bodyR.ctx_.clone() };
     }
     if (step == "for") {
         let bind = value_ident(value_str(value_field(node.clone(), String::from("bind"))));
         let iterable_node = value_field(node.clone(), String::from("iterable"));
         let iterable_type = v3_infer_type(iterable_node.clone(), ctx_.clone());
-        let element_type = list_element_type(&iterable_type);
+        let element_type = list_element_type(iterable_type.clone());
         let mut iterable = render_expr(iterable_node.clone(), ctx_.clone());
         if (ctx_.mf.revl_index_of(&ctx_.fo) < 0i64) {
             iterable = by_value_tail(iterable_node.clone(), iterable.clone(), ctx_.clone());
@@ -4440,47 +2520,25 @@ fn v3_stmt(node: Value, ctx_: Ctx__m1, indent: i64) -> Sout {
         if (element_type != "") {
             loop_ctx = set_vt(loop_ctx.clone(), value_str(value_field(node.clone(), String::from("bind"))), element_type.clone());
         }
-        let mut out = vec![line(indent, &(format!("for {} in {} {{", bind, iterable)))];
+        let mut out = vec![line(indent, format!("for {} in {} {{", bind, iterable))];
         let bodyR = emit_stmts(value_list(value_field(node.clone(), String::from("body"))), loop_ctx.clone(), (indent).checked_add(1i64).expect("revl: Int overflow"));
         out.extend((bodyR.lines).iter().cloned());
-        out.push(line(indent, "}"));
+        out.push(line(indent, String::from("}")));
         return Sout { lines: out, ctx_: bodyR.ctx_.clone() };
     }
     if (step == "expr") {
-        return Sout { lines: vec![line(indent, &(format!("let _ = {};", render_expr(value_field(node, String::from("expr")), ctx_.clone()))))], ctx_: ctx_.clone() };
+        return Sout { lines: vec![line(indent, format!("let _ = {};", render_expr(value_field(node, String::from("expr")), ctx_.clone())))], ctx_: ctx_.clone() };
     }
     if (step == "assert") {
-        return Sout { lines: vec![line(indent, &(format!("assert!({});", render_expr(value_field(node, String::from("expr")), ctx_.clone()))))], ctx_: ctx_.clone() };
+        return Sout { lines: vec![line(indent, format!("assert!({});", render_expr(value_field(node, String::from("expr")), ctx_.clone())))], ctx_: ctx_.clone() };
     }
     if (step == "break") {
-        return Sout { lines: vec![line(indent, "break;")], ctx_: ctx_ };
+        return Sout { lines: vec![line(indent, String::from("break;"))], ctx_: ctx_ };
     }
     if (step == "continue") {
-        return Sout { lines: vec![line(indent, "continue;")], ctx_: ctx_ };
+        return Sout { lines: vec![line(indent, String::from("continue;"))], ctx_: ctx_ };
     }
-    return Sout { lines: vec![line(indent, &(format!("<<UNSUPPORTED-STEP:{}>>", step)))], ctx_: ctx_ };
-}
-
-fn type_words(surface: &str) -> Vec<String> {
-    let mut out: Vec<String> = vec![];
-    let mut word = String::from("");
-    let mut i = 0i64;
-    while (i < surface.revl_length()) {
-        let ch = { surface.chars().nth((i) as usize).unwrap().to_string() };
-        if is_word_char(&ch) {
-            word.push_str(&ch);
-        } else {
-            if (word != "") {
-                out.push(word.clone());
-            }
-            word = String::from("");
-        }
-        i = (i).checked_add(1i64).expect("revl: Int overflow");
-    }
-    if (word != "") {
-        out.push(word.clone());
-    }
-    return out;
+    return Sout { lines: vec![line(indent, format!("<<UNSUPPORTED-STEP:{}>>", step))], ctx_: ctx_ };
 }
 
 fn fn_type_params(fnode: Value, tn: std::collections::HashMap<String, String>) -> Vec<String> {
@@ -4499,7 +2557,7 @@ fn fn_type_params(fnode: Value, tn: std::collections::HashMap<String, String>) -
         return listed_used(names, surfaces);
     }
     for surface in surfaces {
-        for word in type_words(&surface) {
+        for word in type_words(surface) {
             if ((((word.revl_length() == 1i64) && (String::from("ABCDEFGHIJKLMNOPQRSTUVWXYZ").revl_index_of(&word) >= 0i64)) && (!tn.contains_key(&word))) && (found.revl_index_of(&word) < 0i64)) {
                 found.push(word.clone());
             }
@@ -4524,7 +2582,7 @@ fn body_nodes(node: Value) -> Vec<Value> {
     return out;
 }
 
-fn fn_generics(body: Vec<Value>, tparams: Vec<String>, ctx_: Ctx__m1) -> String {
+fn fn_generics(body: Vec<Value>, tparams: Vec<String>, ctx_: Ctx) -> String {
     if (tparams.revl_length() == 0i64) {
         return String::from("");
     }
@@ -4532,7 +2590,7 @@ fn fn_generics(body: Vec<Value>, tparams: Vec<String>, ctx_: Ctx__m1) -> String 
     for node in body_nodes(Value::new(serde_json::Value::Array((body.clone()).iter().map(|_e| _e.downcast::<serde_json::Value>().map(|_j| (*_j).clone()).unwrap_or(serde_json::Value::Null)).collect::<Vec<serde_json::Value>>()))) {
         if ((node_kind(node.clone()) == "bin") && ((node_op(node.clone()) == "==") || (node_op(node.clone()) == "!="))) {
             for side in vec![value_field(node.clone(), String::from("left")), value_field(node.clone(), String::from("right"))] {
-                for w in type_words(&v3_infer_type(side, ctx_.clone())) {
+                for w in type_words(v3_infer_type(side, ctx_.clone())) {
                     if (tparams.revl_index_of(&w) >= 0i64) {
                         needs_eq = true;
                     }
@@ -4549,42 +2607,6 @@ fn fn_generics(body: Vec<Value>, tparams: Vec<String>, ctx_: Ctx__m1) -> String 
         items.push(format!("{}: {}", t, bounds));
     }
     return format!("<{}>", items.revl_join(", "));
-}
-
-fn fn_params_map(functions: Vec<Value>) -> std::collections::HashMap<String, Vec<String>> {
-    let mut fp = std::collections::HashMap::new();
-    for fnode in functions {
-        let mut ps: Vec<String> = vec![];
-        for p in value_list(value_field(fnode.clone(), String::from("params"))) {
-            ps.push(value_str(value_field(p.clone(), String::from("type"))));
-        }
-        fp.insert(value_str(value_field(fnode.clone(), String::from("name"))), ps.clone());
-        let listed = value_list(value_field(fnode.clone(), String::from("type_params")));
-        if (listed.revl_length() > 0i64) {
-            let mut names: Vec<String> = vec![];
-            for t in listed.clone() {
-                names.push(value_str(t.clone()));
-            }
-            fp.insert(String::from("@tp ").revl_concat(&value_str(value_field(fnode.clone(), String::from("name")))), names.clone());
-        }
-    }
-    return fp;
-}
-
-fn listed_used(listed: Vec<String>, surfaces: Vec<String>) -> Vec<String> {
-    let mut used: Vec<String> = vec![];
-    for surface in surfaces {
-        for word in type_words(&surface) {
-            used.push(word);
-        }
-    }
-    let mut names: Vec<String> = vec![];
-    for n in listed {
-        if (used.revl_index_of(&n) >= 0i64) {
-            names.push(n.clone());
-        }
-    }
-    return names;
 }
 
 fn dead_lets(body: Vec<Value>) -> std::collections::HashMap<String, String> {
@@ -4605,173 +2627,6 @@ fn dead_lets(body: Vec<Value>) -> std::collections::HashMap<String, String> {
         }
     }
     return dz;
-}
-
-fn v3_subst(surface: String, mapping: std::collections::HashMap<String, String>) -> String {
-    if (({ let mut ks: std::vec::Vec<String> = mapping.keys().cloned().collect(); ks.sort(); ks }).revl_length() == 0i64) {
-        return surface;
-    }
-    let mut out = String::from("");
-    let mut word = String::from("");
-    let mut i = 0i64;
-    while (i < surface.revl_length()) {
-        let ch = { surface.chars().nth((i) as usize).unwrap().to_string() };
-        if is_word_char(&ch) {
-            word.push_str(&ch);
-        } else {
-            if (word != "") {
-                out.push_str(&((mapping.get(&word).cloned()).unwrap_or_else(|| word)));
-            }
-            word = String::from("");
-            out.push_str(&ch);
-        }
-        i = (i).checked_add(1i64).expect("revl: Int overflow");
-    }
-    if (word != "") {
-        out.push_str(&((mapping.get(&word).cloned()).unwrap_or_else(|| word)));
-    }
-    return out;
-}
-
-fn v3_unify(pattern: String, actual: String, params: &[String], bound: std::collections::HashMap<String, String>) -> std::collections::HashMap<String, String> {
-    let p = trim(pattern.clone());
-    let a = trim(actual.clone());
-    if (params.revl_index_of(&p) >= 0i64) {
-        if ((bound.get(&p).cloned()).unwrap_or_else(|| String::from("")) == "") {
-            return { let mut c = bound.clone(); c.insert(p.clone(), a.clone()); c };
-        }
-        return bound;
-    }
-    let pl = p.revl_index_of("[");
-    let al = a.revl_index_of("[");
-    if (((((pl > 0i64) && p.revl_ends_with("]")) && (al > 0i64)) && a.revl_ends_with("]")) && (p.revl_slice(0i64, pl) == a.revl_slice(0i64, al))) {
-        let ps = split_generic(&(p.revl_slice((pl).checked_add(1i64).expect("revl: Int overflow"), (p.revl_length()).checked_sub(1i64).expect("revl: Int overflow"))));
-        let as__ = split_generic(&(a.revl_slice((al).checked_add(1i64).expect("revl: Int overflow"), (a.revl_length()).checked_sub(1i64).expect("revl: Int overflow"))));
-        if (ps.revl_length() == as__.revl_length()) {
-            let mut b = bound.clone();
-            let mut i = 0i64;
-            while (i < ps.revl_length()) {
-                b = v3_unify((ps)[(i) as usize].clone(), (as__)[(i) as usize].clone(), params, b.clone());
-                i = (i).checked_add(1i64).expect("revl: Int overflow");
-            }
-            return b;
-        }
-    }
-    return bound;
-}
-
-fn callee_tparams(name: String, ctx_: Ctx__m1) -> Vec<String> {
-    let mut found: Vec<String> = vec![];
-    let mut surfaces = (ctx_.fp.get(&name).cloned()).unwrap_or_else(|| vec![]);
-    surfaces.push(map_get(ctx_.fr.clone(), name.clone()));
-    let listed = (ctx_.fp.get(&String::from("@tp ").revl_concat(&name)).cloned()).unwrap_or_else(|| vec![]);
-    if (listed.revl_length() > 0i64) {
-        return listed_used(listed.clone(), surfaces.clone());
-    }
-    for surface in surfaces {
-        for word in type_words(&surface) {
-            if ((((word.revl_length() == 1i64) && (String::from("ABCDEFGHIJKLMNOPQRSTUVWXYZ").revl_index_of(&word) >= 0i64)) && ((!ctx_.tn.contains_key(&word)) || (ctx_.tp.revl_index_of(&word) >= 0i64))) && (found.revl_index_of(&word) < 0i64)) {
-                found.push(word.clone());
-            }
-        }
-    }
-    return found;
-}
-
-fn v3_generic_call(name: String, arg_nodes: &[Value], ctx_: Ctx__m1, expected: String) -> std::collections::HashMap<String, String> {
-    let mut bound = std::collections::HashMap::new();
-    let tparams = callee_tparams(name.clone(), ctx_.clone());
-    if (tparams.revl_length() == 0i64) {
-        return bound;
-    }
-    let params = (ctx_.fp.get(&name).cloned()).unwrap_or_else(|| vec![]);
-    let mut i = 0i64;
-    while ((i < params.revl_length()) && (i < arg_nodes.revl_length())) {
-        let actual = v3_infer_type((arg_nodes)[(i) as usize].clone(), ctx_.clone());
-        let mut mentions = false;
-        for w in type_words(&actual) {
-            if (tparams.revl_index_of(&w) >= 0i64) {
-                mentions = true;
-            }
-        }
-        if ((actual != "") && (!mentions)) {
-            bound = v3_unify((params)[(i) as usize].clone(), actual.clone(), &tparams, bound.clone());
-        }
-        i = (i).checked_add(1i64).expect("revl: Int overflow");
-    }
-    let mut unbound = false;
-    for t in tparams.clone() {
-        if (!bound.contains_key(&t)) {
-            unbound = true;
-        }
-    }
-    if ((expected != "") && unbound) {
-        bound = v3_unify(map_get(ctx_.fr.clone(), name.clone()), expected.clone(), &tparams, bound.clone());
-    }
-    return bound;
-}
-
-fn return_only_tparams(name: String, ctx_: Ctx__m1) -> Vec<String> {
-    let tparams = callee_tparams(name.clone(), ctx_.clone());
-    let mut used: Vec<String> = vec![];
-    for p in (ctx_.fp.get(&name).cloned()).unwrap_or_else(|| vec![]) {
-        for w in type_words(&p) {
-            used.push(w);
-        }
-    }
-    let mut out: Vec<String> = vec![];
-    for t in tparams {
-        if (used.revl_index_of(&t) < 0i64) {
-            out.push(t.clone());
-        }
-    }
-    return out;
-}
-
-fn turbofish(name: String, bound: std::collections::HashMap<String, String>, ctx_: Ctx__m1) -> String {
-    let only = return_only_tparams(name.clone(), ctx_.clone());
-    if (only.revl_length() == 0i64) {
-        return String::from("");
-    }
-    for t in only.clone() {
-        if (!bound.contains_key(&t)) {
-            return String::from("");
-        }
-    }
-    let mut items: Vec<String> = vec![];
-    for t in callee_tparams(name.clone(), ctx_.clone()) {
-        if (only.revl_index_of(&t) >= 0i64) {
-            items.push(rust_type_t(Value::new(serde_json::Value::from(map_get(bound.clone(), t.clone()))), ctx_.tn.clone()));
-        } else {
-            items.push(String::from("_"));
-        }
-    }
-    return format!("::<{}>", items.revl_join(", "));
-}
-
-fn arg_expected(callee: String, bound: std::collections::HashMap<String, String>, idx: i64, arg: Value, ctx_: Ctx__m1) -> String {
-    if ((node_kind(arg.clone()) != "call") || value_is_null(value_field(arg.clone(), String::from("callee")))) {
-        return String::from("");
-    }
-    let inner = value_field(arg.clone(), String::from("callee"));
-    if (node_kind(inner.clone()) != "var") {
-        return String::from("");
-    }
-    if (return_only_tparams(value_str(value_field(inner.clone(), String::from("name"))), ctx_.clone()).revl_length() == 0i64) {
-        return String::from("");
-    }
-    let params = (ctx_.fp.get(&callee).cloned()).unwrap_or_else(|| vec![]);
-    if (idx >= params.revl_length()) {
-        return String::from("");
-    }
-    let outer = callee_tparams(callee.clone(), ctx_.clone());
-    let slot = if (outer.revl_length() > 0i64) { v3_subst((params)[(idx) as usize].clone(), bound.clone()) } else { (params)[(idx) as usize].clone() };
-    for w in type_words(&slot) {
-        if (outer.revl_index_of(&w) >= 0i64) {
-            return String::from("");
-        }
-    }
-    return slot;
 }
 
 fn with_tparams(tn: std::collections::HashMap<String, String>, tparams: Vec<String>) -> std::collections::HashMap<String, String> {
@@ -4811,14 +2666,14 @@ fn emit_v3_functions(functions: Vec<Value>, fr: std::collections::HashMap<String
                 bp.insert(pname.clone(), String::from("1"));
             } else {
                 if borrow_slot(list_borrow.clone(), raw.clone(), i) {
-                    ptype = format!("&[{}]", rust_type_pos(Value::new(serde_json::Value::from(strip_spaces(&list_element_type(&raw_type)))), tn.clone()));
+                    ptype = format!("&[{}]", rust_type_pos(Value::new(serde_json::Value::from(strip_spaces(list_element_type(raw_type.clone())))), tn.clone()));
                     lp.insert(pname.clone(), String::from("1"));
                 }
             }
             ps.push(format!("{}: {}", value_ident(pname.clone()), ptype));
             i = (i).checked_add(1i64).expect("revl: Int overflow");
         }
-        let ctx_ = Ctx__m1 { vt: vt.clone(), fr: fr.clone(), ca: tables.ca.clone(), cp: tables.cp.clone(), rbf: tables.rbf.clone(), tn: tn.clone(), rn: std::collections::HashMap::new(), fb: borrow.clone(), bp: bp.clone(), flb: list_borrow.clone(), lp: lp.clone(), ft: tables.ft.clone(), mu: reused_names(body.clone()), mf: movable_for_iterables(body.clone(), reused_names(body.clone())), fo: 0i64, fp: fp.clone(), tp: tparams.clone(), dz: dead_lets(body.clone()), cr: value_str(value_field(fnode.clone(), String::from("returns"))), rm: std::collections::HashMap::new() };
+        let ctx_ = Ctx { vt: vt.clone(), fr: fr.clone(), ca: tables.ca.clone(), cp: tables.cp.clone(), rbf: tables.rbf.clone(), tn: tn.clone(), rn: std::collections::HashMap::new(), fb: borrow.clone(), bp: bp.clone(), flb: list_borrow.clone(), lp: lp.clone(), ft: tables.ft.clone(), mu: reused_names(body.clone()), mf: movable_for_iterables(body.clone(), reused_names(body.clone())), fo: 0i64, fp: fp.clone(), tp: tparams.clone(), dz: dead_lets(body.clone()), cr: value_str(value_field(fnode.clone(), String::from("returns"))), rm: std::collections::HashMap::new() };
         let mut returns = String::from("()");
         if (!value_is_null(value_field(fnode.clone(), String::from("returns")))) {
             returns = rust_type_pos(value_field(fnode.clone(), String::from("returns")), tn.clone());
@@ -4830,7 +2685,7 @@ fn emit_v3_functions(functions: Vec<Value>, fr: std::collections::HashMap<String
         let generics = fn_generics(body.clone(), tparams.clone(), ctx_.clone());
         out.push(format!("{}fn {}{}({}) -> {} {{", vis, name, generics, ps.revl_join(", "), returns));
         if (body.revl_length() == 0i64) {
-            out.push(line(1i64, "todo!()"));
+            out.push(line(1i64, String::from("todo!()")));
         } else {
             let r = emit_stmts(body.clone(), ctx_.clone(), 1i64);
             out.extend((r.lines).iter().cloned());
@@ -4855,10 +2710,10 @@ fn inline_cycle_target(ftype: String, types: Value) -> String {
         let head = t.revl_slice(0i64, lb);
         let inner = t.revl_slice((lb).checked_add(1i64).expect("revl: Int overflow"), (t.revl_length()).checked_sub(1i64).expect("revl: Int overflow"));
         if (head == "Opt") {
-            t = strip_spaces(&inner);
+            t = strip_spaces(inner.clone());
         } else {
             if (head == "Result") {
-                for part in split_generic(&inner) {
+                for part in split_generic(inner.clone()) {
                     let target = inline_cycle_target(part.clone(), types.clone());
                     if (target != "") {
                         return target;
@@ -5174,7 +3029,7 @@ fn emit_v3_externs(externs: Vec<Value>, tnames: std::collections::HashMap<String
             } else {
                 out.push(format!("fn {}({}) -> {} {{", name, ps.revl_join(", "), returns));
                 if (body == "") {
-                    out.push(line(1i64, "// (empty @rs body)"));
+                    out.push(line(1i64, String::from("// (empty @rs body)")));
                 } else {
                     for bl in body.revl_split(&newline()) {
                         out.push(ind(1i64).revl_concat(&bl));
@@ -6907,1064 +4762,6 @@ fn stream_event_host_lines() -> Vec<String> {
     return o;
 }
 
-fn provide_methods(body: Vec<Value>, key: &str) -> Vec<Value> {
-    for s in body {
-        if ((value_str(value_field(s.clone(), String::from("step"))) == "provide") && (value_str(value_field(s.clone(), String::from("name"))) == key)) {
-            return value_list(value_field(s, String::from("methods")));
-        }
-    }
-    return vec![];
-}
-
-fn service_param_type(svc_method: Value, pname: &str) -> Value {
-    for mp in value_list(value_field(svc_method.clone(), String::from("params"))) {
-        if (value_str(value_field(mp.clone(), String::from("name"))) == pname) {
-            return value_field(mp, String::from("type"));
-        }
-    }
-    return Value::new(serde_json::Value::from(String::from("Value")));
-}
-
-fn pure_method_statements(method: Value, ctx_: Ctx__m1) -> String {
-    let steps = value_list(value_field(method.clone(), String::from("body")));
-    if (steps.revl_length() == 1i64) {
-        let s0 = (steps)[(0i64) as usize].clone();
-        if ((value_str(value_field(s0.clone(), String::from("step"))) == "return") && (!value_is_null(value_field(s0.clone(), String::from("expr"))))) {
-            return render_expr(value_field(s0, String::from("expr")), ctx_);
-        }
-    }
-    return pure_stmts(steps, ctx_, method_param_names(method)).revl_join(" ");
-}
-
-fn method_param_names(method: Value) -> Vec<String> {
-    let mut out: Vec<String> = vec![];
-    for p in value_list(value_field(method.clone(), String::from("params"))) {
-        out.push(value_str(p.clone()));
-    }
-    return out;
-}
-
-fn pure_stmts(steps: Vec<Value>, ctx_: Ctx__m1, params: Vec<String>) -> Vec<String> {
-    let mut parts: Vec<String> = vec![];
-    let mut c = ctx_;
-    for step in steps {
-        let kind = value_str(value_field(step.clone(), String::from("step")));
-        if (kind == "let") {
-            let nm = value_str(value_field(step.clone(), String::from("name")));
-            let cshadow = set_rn(c.clone(), { let mut c = c.rn.clone(); c.insert(nm.clone(), value_ident(nm.clone())); c });
-            let mut mut_ = String::from("");
-            if value_bool(value_field(step.clone(), String::from("mutable"))) {
-                mut_ = String::from("mut ");
-            }
-            parts.push(format!("let {}{} = {};", mut_, value_ident(nm.clone()), render_expr(value_field(step.clone(), String::from("value")), cshadow.clone())));
-            c = cshadow.clone();
-        } else {
-            parts.push(pure_stmt(step.clone(), &kind, c.clone(), params.clone()));
-        }
-    }
-    return parts;
-}
-
-fn params_cloned(rn: std::collections::HashMap<String, String>, params: Vec<String>) -> std::collections::HashMap<String, String> {
-    let mut out = rn;
-    for p in params {
-        out.insert(p.clone(), format!("{}.clone()", value_ident(p.clone())));
-    }
-    return out;
-}
-
-fn pure_stmt(step: Value, kind: &str, c: Ctx__m1, params: Vec<String>) -> String {
-    if (kind == "assign") {
-        return format!("{} = {};", value_ident(value_str(value_field(step.clone(), String::from("name")))), render_expr(value_field(step.clone(), String::from("value")), c));
-    }
-    if (kind == "return") {
-        let e = value_field(step.clone(), String::from("expr"));
-        if value_is_null(e.clone()) {
-            return String::from("return;");
-        }
-        return format!("return {};", render_expr(e, c));
-    }
-    if (kind == "if") {
-        let cond = render_expr(value_field(step.clone(), String::from("cond")), c.clone());
-        let then = pure_stmts(value_list(value_field(step.clone(), String::from("then"))), c.clone(), params.clone()).revl_join(" ");
-        let mut out = format!("if {} {{ {} }}", cond, then);
-        let els = value_list(value_field(step.clone(), String::from("else")));
-        if (els.revl_length() > 0i64) {
-            out.push_str(&(format!(" else {{ {} }}", pure_stmts(els.clone(), c.clone(), params.clone()).revl_join(" "))));
-        }
-        return out;
-    }
-    if (kind == "while") {
-        let cond = render_expr(value_field(step.clone(), String::from("cond")), c.clone());
-        return format!("while {} {{ {} }}", cond, pure_stmts(value_list(value_field(step, String::from("body"))), c, params).revl_join(" "));
-    }
-    if (kind == "for") {
-        let bind = value_str(value_field(step.clone(), String::from("bind")));
-        let inner = set_rn(c.clone(), { let mut c = c.rn.clone(); c.insert(bind.clone(), value_ident(bind.clone())); c });
-        let iterable = render_expr(value_field(step.clone(), String::from("iterable")), c.clone());
-        let body = pure_stmts(value_list(value_field(step.clone(), String::from("body"))), inner.clone(), params.clone()).revl_join(" ");
-        return format!("for {} in {}.iter().cloned() {{ {} }}", value_ident(bind), iterable, body);
-    }
-    if (kind == "emit") {
-        return format!("let _ = {};", render_expr(value_field(step, String::from("expr")), set_rn(c.clone(), params_cloned(c.rn.clone(), params))));
-    }
-    if (kind == "break") {
-        return String::from("break;");
-    }
-    if (kind == "continue") {
-        return String::from("continue;");
-    }
-    return format!("<<UNSUPPORTED-method-step:{}>>", kind);
-}
-
-fn binds(comp: Value) -> Vec<String> {
-    let mut out: Vec<String> = vec![];
-    for s in value_list(value_field(comp.clone(), String::from("body"))) {
-        if (value_str(value_field(s.clone(), String::from("step"))) == "let-effect") {
-            out.push(value_str(value_field(s.clone(), String::from("bind"))));
-        }
-    }
-    return out;
-}
-
-fn activation_ctx(tables: TypeTables, fr: std::collections::HashMap<String, String>, map_values: std::collections::HashMap<String, String>, functions: Vec<Value>) -> Ctx__m1 {
-    let mut c = plain_ctx(tables.clone(), fr.clone(), functions.clone());
-    for b in { let mut ks: std::vec::Vec<String> = map_values.keys().cloned().collect(); ks.sort(); ks } {
-        c = set_vt(c.clone(), b.clone(), format!("Map[{}]", map_get(map_values.clone(), b.clone())));
-    }
-    return c;
-}
-
-fn plain_ctx(tables: TypeTables, fr: std::collections::HashMap<String, String>, functions: Vec<Value>) -> Ctx__m1 {
-    return Ctx__m1 { vt: std::collections::HashMap::new(), fr: fr, ca: tables.ca.clone(), cp: tables.cp.clone(), rbf: tables.rbf.clone(), tn: tables.tn.clone(), rn: std::collections::HashMap::new(), fb: std::collections::HashMap::new(), bp: std::collections::HashMap::new(), flb: std::collections::HashMap::new(), lp: std::collections::HashMap::new(), ft: tables.ft.clone(), mu: std::collections::HashMap::new(), mf: vec![], fo: 0i64, fp: fn_params_map(functions), tp: vec![], dz: std::collections::HashMap::new(), cr: String::from(""), rm: std::collections::HashMap::new() };
-}
-
-fn map_value_expr_type(node: Value, var_types: std::collections::HashMap<String, String>, comp: Value, services: Value, functions: Vec<Value>, ctx_: Ctx__m1) -> String {
-    if (value_kind(node.clone()) != "record") {
-        return String::from("");
-    }
-    let kind = node_kind(node.clone());
-    if ((kind == "name") || (kind == "var")) {
-        let mut nm = value_str(value_field(node.clone(), String::from("id")));
-        if (nm == "") {
-            nm = value_str(value_field(node.clone(), String::from("name")));
-        }
-        return map_get(var_types, nm);
-    }
-    if (kind == "lit") {
-        let k = value_kind(value_field(node.clone(), String::from("value")));
-        if (k == "bool") {
-            return String::from("Bool");
-        }
-        if (k == "int") {
-            return String::from("Int");
-        }
-        if (k == "float") {
-            return String::from("Float");
-        }
-        if (k == "str") {
-            return String::from("Str");
-        }
-        return String::from("");
-    }
-    if ((kind == "format") || (kind == "interp")) {
-        return String::from("Str");
-    }
-    if (kind == "list") {
-        let items = value_list(value_field(node.clone(), String::from("items")));
-        if (items.revl_length() == 0i64) {
-            return String::from("");
-        }
-        let first = map_value_expr_type((items)[(0i64) as usize].clone(), var_types.clone(), comp.clone(), services.clone(), functions.clone(), ctx_.clone());
-        if (first == "") {
-            return String::from("");
-        }
-        return format!("List[{}]", first);
-    }
-    if (kind == "builtin") {
-        let method = value_str(value_field(node.clone(), String::from("method")));
-        let args = value_list(value_field(node.clone(), String::from("args")));
-        if ((method == "push") && (args.revl_length() > 0i64)) {
-            let elem = map_value_expr_type((args)[(0i64) as usize].clone(), var_types.clone(), comp.clone(), services.clone(), functions.clone(), ctx_.clone());
-            if (elem != "") {
-                return format!("List[{}]", elem);
-            }
-        }
-        if (((((method == "length") || (method == "charCodeAt")) || (method == "codepoint_at")) || (method == "indexOf")) || (method == "to_int")) {
-            return String::from("Int");
-        }
-        if ((((((method == "charAt") || (method == "join")) || (method == "repeat")) || (method == "to_str")) || (method == "to_char")) || (method == "slice")) {
-            return String::from("Str");
-        }
-        if (method == "split") {
-            return String::from("List[Str]");
-        }
-        if (method == "concat") {
-            return map_value_expr_type(value_field(node, String::from("target")), var_types, comp, services, functions, ctx_);
-        }
-        return String::from("");
-    }
-    if (kind == "fn") {
-        let nm = value_str(value_field(node.clone(), String::from("name")));
-        for f in functions.clone() {
-            if (value_str(value_field(f.clone(), String::from("name"))) == nm) {
-                let r = value_field(f.clone(), String::from("returns"));
-                if value_is_null(r.clone()) {
-                    return String::from("");
-                }
-                return value_str(r);
-            }
-        }
-        return String::from("");
-    }
-    if (kind == "call") {
-        let target = value_field(node.clone(), String::from("target"));
-        if (node_kind(target.clone()) == "req") {
-            let svc = map_get(reqs_map(comp.clone()), value_str(value_field(target.clone(), String::from("name"))));
-            if ((svc != "") && (!value_is_null(value_field(services.clone(), svc.clone())))) {
-                let decl = value_field(value_field(value_field(services.clone(), svc.clone()), String::from("methods")), value_str(value_field(node.clone(), String::from("method"))));
-                let r = value_field(decl.clone(), String::from("returns"));
-                if value_is_null(r.clone()) {
-                    return String::from("");
-                }
-                return value_str(r);
-            }
-        }
-        return String::from("");
-    }
-    if (kind == "record") {
-        let mut names: Vec<String> = vec![];
-        for f in value_list(value_field(node.clone(), String::from("fields"))) {
-            names.push(value_str(value_at(f.clone(), 0i64)));
-        }
-        let tn = record_type_for_fields(ctx_.clone(), names.clone());
-        if tn.revl_starts_with("<<") {
-            return String::from("");
-        }
-        return tn;
-    }
-    if (kind == "adt") {
-        return value_str(value_field(node, String::from("type")));
-    }
-    if ((kind == "bin") && (node_op(node.clone()) == "??")) {
-        let right = map_value_expr_type(value_field(node.clone(), String::from("right")), var_types.clone(), comp.clone(), services.clone(), functions.clone(), ctx_.clone());
-        if ((right != "") && (right.revl_index_of("Never") < 0i64)) {
-            return right;
-        }
-        return String::from("");
-    }
-    return String::from("");
-}
-
-fn is_map_value_writer(method: &str) -> bool {
-    return ((method == "insert") || (method == "insert_if_absent"));
-}
-
-fn is_map_cas(acq: Value) -> bool {
-    return ((node_kind(acq.clone()) == "call") && is_map_cas_verb(&value_str(value_field(acq.clone(), String::from("method")))));
-}
-
-fn is_map_cas_verb(method: &str) -> bool {
-    return (method == "insert_if_absent");
-}
-
-fn map_expr_inserts(node: Value, bind: &str, var_types: std::collections::HashMap<String, String>, comp: Value, services: Value, functions: Vec<Value>, ctx_: Ctx__m1, acc: Vec<String>) -> Vec<String> {
-    if ((value_kind(node.clone()) != "record") && (value_kind(node.clone()) != "list")) {
-        return acc;
-    }
-    let mut out = acc.clone();
-    if ((value_kind(node.clone()) == "record") && (node_kind(node.clone()) == "call")) {
-        let target = value_field(node.clone(), String::from("target"));
-        if (((node_kind(target.clone()) == "name") && (value_str(value_field(target.clone(), String::from("id"))) == bind)) && is_map_value_writer(&value_str(value_field(node.clone(), String::from("method"))))) {
-            let args = value_list(value_field(node.clone(), String::from("args")));
-            if (args.revl_length() >= 2i64) {
-                let t = map_value_expr_type((args)[(1i64) as usize].clone(), var_types.clone(), comp.clone(), services.clone(), functions.clone(), ctx_.clone());
-                if ((t != "") && (t.revl_index_of("Never") < 0i64)) {
-                    out.push(t.clone());
-                }
-            }
-        }
-        for a in value_list(value_field(node.clone(), String::from("args"))) {
-            out = map_expr_inserts(a.clone(), bind, var_types.clone(), comp.clone(), services.clone(), functions.clone(), ctx_.clone(), out.clone());
-        }
-        return map_expr_inserts(target, bind, var_types, comp, services, functions, ctx_, out);
-    }
-    for child in value_children(node.clone()) {
-        out = map_expr_inserts(child.clone(), bind, var_types.clone(), comp.clone(), services.clone(), functions.clone(), ctx_.clone(), out.clone());
-    }
-    return out;
-}
-
-fn map_insert_candidates(step: Value, bind: &str, var_types: std::collections::HashMap<String, String>, comp: Value, services: Value, functions: Vec<Value>, ctx_: Ctx__m1, acc: Vec<String>) -> Vec<String> {
-    let mut out = acc;
-    let kind = value_str(value_field(step.clone(), String::from("step")));
-    if ((kind == "effect") || (kind == "let-effect")) {
-        out = map_expr_inserts(value_field(step.clone(), String::from("acquire")), bind, var_types.clone(), comp.clone(), services.clone(), functions.clone(), ctx_.clone(), out.clone());
-        out = map_expr_inserts(value_field(step.clone(), String::from("undo")), bind, var_types.clone(), comp.clone(), services.clone(), functions.clone(), ctx_.clone(), out.clone());
-        for nested in value_list(value_field(step.clone(), String::from("setup"))) {
-            out = map_insert_candidates(nested.clone(), bind, var_types.clone(), comp.clone(), services.clone(), functions.clone(), ctx_.clone(), out.clone());
-        }
-        return out;
-    }
-    if ((kind == "let") || (kind == "assign")) {
-        return map_expr_inserts(value_field(step, String::from("value")), bind, var_types, comp, services, functions, ctx_, out);
-    }
-    if (kind == "return") {
-        return map_expr_inserts(value_field(step, String::from("expr")), bind, var_types, comp, services, functions, ctx_, out);
-    }
-    if (kind == "if") {
-        for nested in value_list(value_field(step.clone(), String::from("then"))) {
-            out = map_insert_candidates(nested.clone(), bind, var_types.clone(), comp.clone(), services.clone(), functions.clone(), ctx_.clone(), out.clone());
-        }
-        for nested in value_list(value_field(step.clone(), String::from("else"))) {
-            out = map_insert_candidates(nested.clone(), bind, var_types.clone(), comp.clone(), services.clone(), functions.clone(), ctx_.clone(), out.clone());
-        }
-    }
-    return out;
-}
-
-fn map_value_surface_type(comp: Value, bind: &str, services: Value, functions: Vec<Value>, ctx_: Ctx__m1) -> String {
-    let mut cands = vec![];
-    for step in value_list(value_field(comp.clone(), String::from("body"))) {
-        if (value_str(value_field(step.clone(), String::from("step"))) == "provide") {
-            let svc = value_field(services.clone(), value_str(value_field(step.clone(), String::from("service"))));
-            if (!value_is_null(svc.clone())) {
-                for method in value_list(value_field(step.clone(), String::from("methods"))) {
-                    let decl = value_field(value_field(svc.clone(), String::from("methods")), value_str(value_field(method.clone(), String::from("name"))));
-                    let mut vt = std::collections::HashMap::new();
-                    for mp in value_list(value_field(decl.clone(), String::from("params"))) {
-                        vt.insert(value_str(value_field(mp.clone(), String::from("name"))), value_str(value_field(mp.clone(), String::from("type"))));
-                    }
-                    for bs in value_list(value_field(method.clone(), String::from("body"))) {
-                        cands = map_insert_candidates(bs.clone(), bind, vt.clone(), comp.clone(), services.clone(), functions.clone(), ctx_.clone(), cands.clone());
-                    }
-                }
-            }
-        } else {
-            cands = map_insert_candidates(step.clone(), bind, std::collections::HashMap::new(), comp.clone(), services.clone(), functions.clone(), ctx_.clone(), cands.clone());
-        }
-    }
-    if (cands.revl_length() == 0i64) {
-        return String::from("");
-    }
-    return (cands)[(0i64) as usize].clone();
-}
-
-fn component_map_values(comp: Value, services: Value, functions: Vec<Value>, ctx_: Ctx__m1, tnames: std::collections::HashMap<String, String>) -> std::collections::HashMap<String, String> {
-    let mut out = std::collections::HashMap::new();
-    for step in value_list(value_field(comp.clone(), String::from("body"))) {
-        if (value_str(value_field(step.clone(), String::from("step"))) != "let-effect") {
-            continue;
-        }
-        let acq = value_field(step.clone(), String::from("acquire"));
-        if (node_kind(acq.clone()) != "host") {
-            continue;
-        }
-        if (!value_str(value_field(acq.clone(), String::from("fn"))).revl_starts_with("Map.")) {
-            continue;
-        }
-        let bind = value_str(value_field(step.clone(), String::from("bind")));
-        let surface = map_value_surface_type(comp.clone(), &bind, services.clone(), functions.clone(), ctx_.clone());
-        if (surface == "") {
-            out.insert(bind.clone(), String::from("String"));
-        } else {
-            out.insert(bind.clone(), rust_type_t(Value::new(serde_json::Value::from(surface.clone())), tnames.clone()));
-        }
-    }
-    return out;
-}
-
-fn held_bind_type(comp: Value, bind: &str, services: Value, ctx_: Ctx__m1) -> String {
-    for s in value_list(value_field(comp.clone(), String::from("body"))) {
-        if ((value_str(value_field(s.clone(), String::from("step"))) == "let-effect") && (value_str(value_field(s.clone(), String::from("bind"))) == bind)) {
-            let acq = value_field(s.clone(), String::from("acquire"));
-            let k = node_kind(acq.clone());
-            if ((((k == "host") || (k == "spawn")) || (k == "subscribe")) || is_map_cas(acq.clone())) {
-                return String::from("");
-            }
-            let surface = provide_let_type(acq.clone(), ctx_.clone(), comp.clone(), services.clone());
-            if ((surface == "") || (surface == "Unit")) {
-                return String::from("");
-            }
-            return rust_type_t(Value::new(serde_json::Value::from(surface)), ctx_.tn.clone());
-        }
-    }
-    return String::from("");
-}
-
-fn bind_field_type(comp: Value, bind: String, map_values: std::collections::HashMap<String, String>, services: Value, ctx_: Ctx__m1) -> String {
-    let held = held_bind_type(comp.clone(), &bind, services.clone(), ctx_.clone());
-    if (held != "") {
-        return held;
-    }
-    return format!("Arc<{}>", host_of(comp, bind, map_values));
-}
-
-fn host_of(comp: Value, bind: String, map_values: std::collections::HashMap<String, String>) -> String {
-    for s in value_list(value_field(comp.clone(), String::from("body"))) {
-        if ((value_str(value_field(s.clone(), String::from("step"))) == "let-effect") && (value_str(value_field(s.clone(), String::from("bind"))) == bind)) {
-            let acq = value_field(s.clone(), String::from("acquire"));
-            if (value_str(value_field(acq.clone(), String::from("kind"))) == "spawn") {
-                return String::from("RevlSpawnHandle");
-            }
-            if is_map_cas(acq.clone()) {
-                return String::from("bool");
-            }
-            let mut host = ((value_str(value_field(acq.clone(), String::from("fn"))).revl_split(".")))[(0i64) as usize].clone();
-            if (host == "") {
-                host = String::from("Value");
-            }
-            if (host == "Map") {
-                let mut v = map_get(map_values.clone(), bind.clone());
-                if (v == "") {
-                    v = String::from("String");
-                }
-                return format!("Map<{}>", v);
-            }
-            return host;
-        }
-    }
-    return String::from("Value");
-}
-
-fn has_config(comp: Value) -> bool {
-    return (value_list(value_field(comp, String::from("config"))).revl_length() > 0i64);
-}
-
-fn references_config(node: Value) -> bool {
-    let k = value_kind(node.clone());
-    if (k == "record") {
-        if (value_str(value_field(node.clone(), String::from("kind"))) == "config") {
-            return true;
-        }
-    }
-    for child in value_children(node.clone()) {
-        if references_config(child.clone()) {
-            return true;
-        }
-    }
-    return false;
-}
-
-fn provision_uses_config(comp: Value, key: &str) -> bool {
-    if (!has_config(comp.clone())) {
-        return false;
-    }
-    for m in provide_methods(value_list(value_field(comp.clone(), String::from("body"))), key) {
-        if references_config(m.clone()) {
-            return true;
-        }
-    }
-    return false;
-}
-
-fn component_provide_uses_config(comp: Value) -> bool {
-    if (!has_config(comp.clone())) {
-        return false;
-    }
-    for key in value_keys(value_field(comp.clone(), String::from("provides"))) {
-        if provision_uses_config(comp.clone(), &key) {
-            return true;
-        }
-    }
-    return false;
-}
-
-fn config_struct_field(comp: Value, key: &str) -> Vec<String> {
-    if (!provision_uses_config(comp.clone(), key)) {
-        return vec![];
-    }
-    return vec![format!("    config: {}Config,", mangle(value_str(value_field(comp, String::from("name")))))];
-}
-
-fn config_ctor_field(comp: Value, key: &str) -> Vec<String> {
-    if (!provision_uses_config(comp.clone(), key)) {
-        return vec![];
-    }
-    return vec![String::from("config: __revl_provide_config.clone()")];
-}
-
-fn emit_provide_config_local(comp: Value, indent: i64) -> Vec<String> {
-    if (!component_provide_uses_config(comp.clone())) {
-        return vec![];
-    }
-    return vec![line(indent, "let __revl_provide_config = config.clone();")];
-}
-
-fn default_for_rust_type(ftype: &str) -> String {
-    if (ftype == "String") {
-        return String::from("String::new()");
-    }
-    if (ftype == "i64") {
-        return String::from("0i64");
-    }
-    if (ftype == "i32") {
-        return String::from("0i32");
-    }
-    if (ftype == "f64") {
-        return String::from("0f64");
-    }
-    if (ftype == "bool") {
-        return String::from("false");
-    }
-    if (ftype == "Vec<u8>") {
-        return String::from("Vec::new()");
-    }
-    if (ftype == "()") {
-        return String::from("()");
-    }
-    return String::from("Default::default()");
-}
-
-fn config_default_lit(dv: Value, ftype: &str) -> String {
-    let k = value_kind(dv.clone());
-    if (k == "null") {
-        return default_for_rust_type(ftype);
-    }
-    if (k == "bool") {
-        if value_bool(dv.clone()) {
-            return String::from("true");
-        }
-        return String::from("false");
-    }
-    if (k == "str") {
-        return format!("String::from({})", string_lit(dv));
-    }
-    if (k == "int") {
-        return format!("{}i64", num_str(dv));
-    }
-    if (k == "float") {
-        return format!("{}f64", num_str(dv));
-    }
-    return String::from("<<UNSUPPORTED-CONFIG-DEFAULT>>");
-}
-
-fn config_ty(comp: Value) -> String {
-    if (!has_config(comp.clone())) {
-        return String::from("()");
-    }
-    return format!("{}Config", mangle(value_str(value_field(comp, String::from("name")))));
-}
-
-fn emit_config_struct_lines(comp: Value) -> Vec<String> {
-    let fields = value_list(value_field(comp.clone(), String::from("config")));
-    if (fields.revl_length() == 0i64) {
-        return vec![];
-    }
-    let cname = mangle(value_str(value_field(comp.clone(), String::from("name"))));
-    let mut out: Vec<String> = vec![];
-    out.push(String::from("#[derive(Clone)]"));
-    out.push(format!("struct {}Config {{", cname));
-    for field in fields.clone() {
-        out.push(format!("    {}: {},", mangle(value_str(value_field(field.clone(), String::from("name")))), rust_type(value_field(field.clone(), String::from("type")))));
-    }
-    out.push(String::from("}"));
-    out.push(String::from(""));
-    out.push(format!("impl Default for {}Config {{", cname));
-    out.push(String::from("    fn default() -> Self {"));
-    out.push(String::from("        Self {"));
-    for field in fields {
-        let fname = mangle(value_str(value_field(field.clone(), String::from("name"))));
-        let ftype = rust_type(value_field(field.clone(), String::from("type")));
-        out.push(format!("            {}: {},", fname, config_default_lit(value_field(field.clone(), String::from("default")), &ftype)));
-    }
-    out.push(String::from("        }"));
-    out.push(String::from("    }"));
-    out.push(String::from("}"));
-    out.push(String::from(""));
-    return out;
-}
-
-fn emit_config_application(comp: Value, cty: &str, indent: i64) -> Vec<String> {
-    if (cty == "()") {
-        return vec![];
-    }
-    let pad = ind(indent);
-    let mut out = vec![format!("{}let config = {} {{", pad, cty)];
-    for field in value_list(value_field(comp.clone(), String::from("config"))) {
-        let fname = mangle(value_str(value_field(field.clone(), String::from("name"))));
-        out.push(format!("{}    {}: config.{}.clone(),", pad, fname, fname));
-    }
-    out.push(format!("{}    ..Default::default()", pad));
-    out.push(format!("{}}};", pad));
-    return out;
-}
-
-fn rust_inject(reqs: Vec<String>) -> String {
-    if (reqs.revl_length() == 0i64) {
-        return String::from("Inject::none()");
-    }
-    let mut parts: Vec<String> = vec![];
-    for r in reqs {
-        parts.push(string_lit(Value::new(serde_json::Value::from(r.clone()))));
-    }
-    return format!("Inject::new([{}])", parts.revl_join(", "));
-}
-
-fn type_reserved() -> Vec<String> {
-    return vec![String::from("Arc"), String::from("Box"), String::from("Clone"), String::from("Copy"), String::from("Debug"), String::from("Default"), String::from("Drop"), String::from("Eq"), String::from("Err"), String::from("EventContract"), String::from("Fn"), String::from("FnMut"), String::from("FnOnce"), String::from("From"), String::from("Into"), String::from("Iterator"), String::from("Job"), String::from("JobHandle"), String::from("JobToken"), String::from("Map"), String::from("None"), String::from("Ok"), String::from("Option"), String::from("PartialEq"), String::from("Pool"), String::from("PoolState"), String::from("Result"), String::from("RevlClock"), String::from("RevlListOps"), String::from("RevlListSearchOps"), String::from("RevlPendingCompensation"), String::from("RevlSpawnHandle"), String::from("RevlStrListOps"), String::from("RevlStrOps"), String::from("RevlTeardown"), String::from("RevlTimer"), String::from("RevlWal"), String::from("Send"), String::from("Sized"), String::from("Some"), String::from("Stream"), String::from("StreamInner"), String::from("StreamNext"), String::from("StreamRegistry"), String::from("StreamState"), String::from("String"), String::from("Subscription"), String::from("SubscriptionInner"), String::from("SubscriptionState"), String::from("Sync"), String::from("ToString"), String::from("Value"), String::from("Vec")];
-}
-
-fn svc_ident(name: String) -> String {
-    return type_ident(name);
-}
-
-fn type_ident(name: String) -> String {
-    let reserved = type_reserved();
-    let mut root_ = name.clone();
-    while (root_ != "") {
-        if (reserved.revl_index_of(&root_) >= 0i64) {
-            return name.revl_concat("_");
-        }
-        if (!root_.revl_ends_with("_")) {
-            return mangle(name);
-        }
-        root_ = root_.revl_slice(0i64, (root_.revl_length()).checked_sub(1i64).expect("revl: Int overflow"));
-    }
-    return mangle(name);
-}
-
-fn require_ty(svc: String) -> String {
-    if svc.revl_starts_with("Stream[") {
-        return String::from("<<UNSUPPORTED-REQUIRED-STREAM>>");
-    }
-    return svc_ident(svc);
-}
-
-fn emit_req_bindings(reqs: Value, indent: i64) -> Vec<String> {
-    let pad = ind(indent);
-    let mut out: Vec<String> = vec![];
-    for key in value_keys(reqs.clone()) {
-        let local = key_binding(&key);
-        let svc = require_ty(value_str(value_field(reqs.clone(), key.clone())));
-        out.push(format!("{}let {} = ctx.require::<Box<dyn {}>>({})?;", pad, mangle(host_key(key.clone())), svc, string_lit(Value::new(serde_json::Value::from(key.clone())))));
-    }
-    return out;
-}
-
-fn iter_method_steps(steps: Vec<Value>) -> Vec<Value> {
-    let mut out: Vec<Value> = vec![];
-    for step in steps {
-        out.push(step.clone());
-        let k = value_str(value_field(step.clone(), String::from("step")));
-        if (k == "if") {
-            out.extend((iter_method_steps(value_list(value_field(step.clone(), String::from("then"))))).iter().cloned());
-            out.extend((iter_method_steps(value_list(value_field(step.clone(), String::from("else"))))).iter().cloned());
-        }
-        if ((k == "while") || (k == "for")) {
-            out.extend((iter_method_steps(value_list(value_field(step.clone(), String::from("body"))))).iter().cloned());
-        }
-    }
-    return out;
-}
-
-fn component_has_effectful_methods(comp: Value) -> bool {
-    for step in value_list(value_field(comp.clone(), String::from("body"))) {
-        if (value_str(value_field(step.clone(), String::from("step"))) == "provide") {
-            for method in value_list(value_field(step.clone(), String::from("methods"))) {
-                if method_has_effectful_steps(method.clone()) {
-                    return true;
-                }
-            }
-        }
-    }
-    return false;
-}
-
-fn method_has_effectful_steps(method: Value) -> bool {
-    for bs in iter_method_steps(value_list(value_field(method.clone(), String::from("body")))) {
-        let k = value_str(value_field(bs.clone(), String::from("step")));
-        if (((k == "effect") || (k == "emit")) || (k == "let-effect")) {
-            return true;
-        }
-    }
-    return false;
-}
-
-fn component_uses_await(comp: Value) -> bool {
-    for step in value_list(value_field(comp.clone(), String::from("body"))) {
-        if (value_str(value_field(step.clone(), String::from("step"))) == "await") {
-            return true;
-        }
-    }
-    return false;
-}
-
-fn is_subscription_bind(comp: Value, name: &str) -> bool {
-    if (name == "") {
-        return false;
-    }
-    for step in value_list(value_field(comp.clone(), String::from("body"))) {
-        if (((value_str(value_field(step.clone(), String::from("step"))) == "let-effect") && (node_kind(value_field(step.clone(), String::from("acquire"))) == "subscribe")) && (value_str(value_field(step.clone(), String::from("bind"))) == name)) {
-            return true;
-        }
-    }
-    return false;
-}
-
-fn is_stream_next(comp: Value, expr: Value) -> bool {
-    if (node_kind(expr.clone()) != "call") {
-        return false;
-    }
-    if (value_str(value_field(expr.clone(), String::from("method"))) != "next") {
-        return false;
-    }
-    let target = value_field(expr.clone(), String::from("target"));
-    let mut name = value_str(value_field(target.clone(), String::from("id")));
-    if (name == "") {
-        name = value_str(value_field(target.clone(), String::from("name")));
-    }
-    return is_subscription_bind(comp, &name);
-}
-
-fn method_scope_rename(comp: Value, services: Value, ctx_: Ctx__m1) -> std::collections::HashMap<String, String> {
-    let mut rn = std::collections::HashMap::new();
-    for b in binds(comp.clone()) {
-        if (held_bind_type(comp.clone(), &b, services.clone(), ctx_.clone()) != "") {
-            rn.insert(b.clone(), format!("self.{}.clone()", value_ident(b.clone())));
-        } else {
-            rn.insert(b.clone(), format!("self.{}", value_ident(b.clone())));
-        }
-    }
-    for raw in value_keys(value_field(comp.clone(), String::from("requires"))) {
-        rn.insert(key_binding(&raw), format!("self.{}", mangle(host_key(raw.clone()))));
-    }
-    if has_config(comp.clone()) {
-        rn.insert(String::from("config"), String::from("self.config"));
-    }
-    return rn;
-}
-
-fn method_undo_rename(comp: Value, method: Value) -> std::collections::HashMap<String, String> {
-    let mut rn = std::collections::HashMap::new();
-    for b in binds(comp.clone()) {
-        rn.insert(b.clone(), format!("{}_undo", b));
-    }
-    for raw in value_keys(value_field(comp.clone(), String::from("requires"))) {
-        let req = key_binding(&raw);
-        rn.insert(req.clone(), format!("{}_undo", req));
-    }
-    for p in value_list(value_field(method.clone(), String::from("params"))) {
-        let pn = value_str(p.clone());
-        rn.insert(pn.clone(), format!("{}_undo", pn));
-    }
-    return rn;
-}
-
-fn method_undo_clones(comp: Value, method: Value, indent: i64) -> Vec<String> {
-    let pad = ind(indent);
-    let mut out: Vec<String> = vec![];
-    for b in binds(comp.clone()) {
-        out.push(format!("{}let {}_undo = self.{}.clone();", pad, b, value_ident(b.clone())));
-    }
-    for raw in value_keys(value_field(comp.clone(), String::from("requires"))) {
-        let req = key_binding(&raw);
-        out.push(format!("{}let {}_undo = self.{}.clone();", pad, req, mangle(host_key(raw.clone()))));
-    }
-    for p in value_list(value_field(method.clone(), String::from("params"))) {
-        let pn = value_str(p.clone());
-        out.push(format!("{}let {}_undo = {}.clone();", pad, pn, value_ident(pn.clone())));
-    }
-    return out;
-}
-
-fn bare_param(node: Value, method: Value) -> String {
-    let k = node_kind(node.clone());
-    let mut out = String::from("");
-    if ((k == "var") || (k == "name")) {
-        let ident = ref_ident(node.clone());
-        for p in value_list(value_field(method.clone(), String::from("params"))) {
-            if (value_str(p.clone()) == ident) {
-                out = ident.clone();
-            }
-        }
-    }
-    return out;
-}
-
-fn ref_ident(node: Value) -> String {
-    let mut ident = value_str(value_field(node.clone(), String::from("id")));
-    if (ident == "") {
-        ident = value_str(value_field(node.clone(), String::from("name")));
-    }
-    return ident;
-}
-
-fn expr_var_names(node: Value, acc: std::collections::HashMap<String, String>) -> std::collections::HashMap<String, String> {
-    let mut m = acc;
-    if (value_kind(node.clone()) == "record") {
-        let k = node_kind(node.clone());
-        if (((k == "var") || (k == "name")) || (k == "req")) {
-            let ident = ref_ident(node.clone());
-            if (ident != "") {
-                m.insert(ident.clone(), String::from("1"));
-            }
-        }
-    }
-    for child in value_children(node.clone()) {
-        m = expr_var_names(child.clone(), m.clone());
-    }
-    return m;
-}
-
-fn acquire_moved_locals(node: Value, vt: std::collections::HashMap<String, String>, acc: std::collections::HashMap<String, String>) -> std::collections::HashMap<String, String> {
-    let mut m = acc;
-    if (value_kind(node.clone()) == "record") {
-        if ((node_kind(node.clone()) == "bin") && (value_str(value_field(node.clone(), String::from("op"))) == "??")) {
-            let left = value_field(node.clone(), String::from("left"));
-            let lk = node_kind(left.clone());
-            if ((lk == "var") || (lk == "name")) {
-                let ident = ref_ident(left.clone());
-                if (ident != "") {
-                    m.insert(ident.clone(), String::from("1"));
-                }
-            }
-        }
-        if ((node_kind(node.clone()) == "call") && value_is_null(value_field(node.clone(), String::from("callee")))) {
-            let recv = ref_ident(value_field(node.clone(), String::from("target")));
-            let mth = value_str(value_field(node.clone(), String::from("method")));
-            if ((map_get(vt.clone(), recv.clone()).revl_starts_with("Map[") && (mth != "get")) && (mth != "remove")) {
-                for arg in value_list(value_field(node.clone(), String::from("args"))) {
-                    let ak = node_kind(arg.clone());
-                    if ((ak == "var") || (ak == "name")) {
-                        let ident = ref_ident(arg.clone());
-                        if (ident != "") {
-                            m.insert(ident.clone(), String::from("1"));
-                        }
-                    }
-                }
-            }
-        }
-    }
-    for child in value_children(node.clone()) {
-        m = acquire_moved_locals(child.clone(), vt.clone(), m.clone());
-    }
-    return m;
-}
-
-fn undo_reclone_locals(acq: Value, undonode: Value, body_locals: std::collections::HashMap<String, String>, vt: std::collections::HashMap<String, String>) -> Vec<String> {
-    let mut out: Vec<String> = vec![];
-    let refs = expr_var_names(undonode.clone(), std::collections::HashMap::new());
-    let moved = acquire_moved_locals(acq.clone(), vt.clone(), std::collections::HashMap::new());
-    for local in { let mut ks: std::vec::Vec<String> = body_locals.keys().cloned().collect(); ks.sort(); ks } {
-        if (refs.contains_key(&local) && moved.contains_key(&local)) {
-            out.push(local.clone());
-        }
-    }
-    return list_sort(out);
-}
-
-fn provide_let_type(value: Value, ctx_: Ctx__m1, comp: Value, services: Value) -> String {
-    let inferred = v3_infer_type(value.clone(), ctx_.clone());
-    if (inferred != "") {
-        return inferred;
-    }
-    if ((node_kind(value.clone()) == "call") && value_is_null(value_field(value.clone(), String::from("callee")))) {
-        let target = value_field(value.clone(), String::from("target"));
-        if (node_kind(target.clone()) == "req") {
-            let svc = map_get(reqs_map(comp.clone()), value_str(value_field(target.clone(), String::from("name"))));
-            if ((svc != "") && (!value_is_null(value_field(services.clone(), svc.clone())))) {
-                let sm = value_field(value_field(value_field(services.clone(), svc.clone()), String::from("methods")), value_str(value_field(value.clone(), String::from("method"))));
-                let r = value_field(sm.clone(), String::from("returns"));
-                if (!value_is_null(r.clone())) {
-                    return value_str(r);
-                }
-            }
-        }
-    }
-    return String::from("");
-}
-
-fn reqs_map(comp: Value) -> std::collections::HashMap<String, String> {
-    let mut m = std::collections::HashMap::new();
-    let rq = value_field(comp.clone(), String::from("requires"));
-    for k in value_keys(rq.clone()) {
-        m.insert(key_binding(&k), value_str(value_field(rq.clone(), k.clone())));
-    }
-    return m;
-}
-
-fn method_body_lines(comp: Value, method: Value, services: Value, ctx_: Ctx__m1, indent: i64) -> Sout {
-    let pad = ind(indent);
-    let name = value_str(value_field(comp.clone(), String::from("name")));
-    let mnm = value_str(value_field(method.clone(), String::from("name")));
-    let scope = method_scope_rename(comp.clone(), services.clone(), ctx_.clone());
-    let mut c = set_rn(ctx_.clone(), scope.clone());
-    let mut out: Vec<String> = vec![];
-    let mut index = 0i64;
-    let mut body_locals = std::collections::HashMap::new();
-    for step in value_list(value_field(method.clone(), String::from("body"))) {
-        let kind = value_str(value_field(step.clone(), String::from("step")));
-        if (kind == "return") {
-            let e = value_field(step.clone(), String::from("expr"));
-            if value_is_null(e.clone()) {
-                out.push(format!("{}return;", pad));
-            } else {
-                out.push(format!("{}return {};", pad, render_expr(e.clone(), c.clone())));
-            }
-        } else {
-            if ((kind == "effect") || (kind == "emit")) {
-                let mut undoR = method_undo_rename(comp.clone(), method.clone());
-                let mut acqR = scope.clone();
-                for p in value_list(value_field(method.clone(), String::from("params"))) {
-                    let pn = value_str(p.clone());
-                    acqR.insert(pn.clone(), format!("{}.clone()", value_ident(pn.clone())));
-                }
-                if (kind == "emit") {
-                    out.push(format!("{}let _ = {};", pad, render_expr(value_field(step.clone(), String::from("expr")), set_rn(c.clone(), acqR.clone()))));
-                    let cnode = value_field(step.clone(), String::from("compensate"));
-                    if (!value_is_null(cnode.clone())) {
-                        out.extend((method_undo_clones(comp.clone(), method.clone(), indent)).iter().cloned());
-                        for local in undo_reclone_locals(value_field(step.clone(), String::from("expr")), cnode.clone(), body_locals.clone(), c.vt.clone()) {
-                            out.push(format!("{}let {}_undo = {}.clone();", pad, local, local));
-                            undoR.insert(local.clone(), format!("{}_undo", local));
-                        }
-                        out.push(format!("{}let _revl_teardown = revl_teardown_of(&self.ctx);", pad));
-                        out.extend((compensation_registration(cnode.clone(), c.clone(), undoR.clone(), format!("{}.{}.compensate.{}", name, mnm, num_str(Value::new(serde_json::Value::from(index)))), "self.ctx", false, indent)).iter().cloned());
-                    }
-                } else {
-                    let label = string_lit(Value::new(serde_json::Value::from(format!("{}.{}.{}.{}", name, mnm, kind, num_str(Value::new(serde_json::Value::from(index)))))));
-                    let mut acqnode = value_field(step.clone(), String::from("acquire"));
-                    if value_is_null(acqnode.clone()) {
-                        acqnode = value_field(step.clone(), String::from("expr"));
-                    }
-                    out.extend((method_undo_clones(comp.clone(), method.clone(), indent)).iter().cloned());
-                    let undonode = value_field(step.clone(), String::from("undo"));
-                    for local in undo_reclone_locals(acqnode.clone(), undonode.clone(), body_locals.clone(), c.vt.clone()) {
-                        out.push(format!("{}let {}_undo = {}.clone();", pad, local, local));
-                        undoR.insert(local.clone(), format!("{}_undo", local));
-                    }
-                    let acq = render_expr(acqnode.clone(), set_rn(c.clone(), acqR.clone()));
-                    out.push(format!("{}let _ = {};", pad, acq));
-                    let undox = render_expr(undonode.clone(), set_rn(c.clone(), undoR.clone()));
-                    out.push(format!("{}let _ = self.ctx.effect({}, move || {{ {}; Ok(()) }});", pad, label, undox));
-                }
-            } else {
-                if ((kind == "let") || (kind == "assign")) {
-                    let nm = value_str(value_field(step.clone(), String::from("name")));
-                    let inferred = provide_let_type(value_field(step.clone(), String::from("value")), c.clone(), comp.clone(), services.clone());
-                    let param = bare_param(value_field(step.clone(), String::from("value")), method.clone());
-                    if (kind == "let") {
-                        let cshadow = set_rn(c.clone(), { let mut c = c.rn.clone(); c.insert(nm.clone(), value_ident(nm.clone())); c });
-                        let mut cvalue = cshadow.clone();
-                        if (param != "") {
-                            cvalue = set_rn(cshadow.clone(), { let mut c = cshadow.rn.clone(); c.insert(param.clone(), format!("{}.clone()", value_ident(param.clone()))); c });
-                        }
-                        let mut mut_ = String::from("");
-                        if value_bool(value_field(step.clone(), String::from("mutable"))) {
-                            mut_ = String::from("mut ");
-                        }
-                        out.push(format!("{}let {}{} = {};", pad, mut_, value_ident(nm.clone()), render_expr(value_field(step.clone(), String::from("value")), cvalue.clone())));
-                        c = cshadow.clone();
-                    } else {
-                        let mut cvalue = c.clone();
-                        if (param != "") {
-                            cvalue = set_rn(c.clone(), { let mut c = c.rn.clone(); c.insert(param.clone(), format!("{}.clone()", value_ident(param.clone()))); c });
-                        }
-                        out.push(format!("{}{} = {};", pad, value_ident(nm.clone()), render_expr(value_field(step.clone(), String::from("value")), cvalue.clone())));
-                    }
-                    if (inferred != "") {
-                        c = set_vt(c.clone(), nm.clone(), inferred.clone());
-                    }
-                    if ((kind == "let") && (nm != "")) {
-                        body_locals.insert(nm.clone(), String::from("1"));
-                    }
-                } else {
-                    if (((((kind == "if") || (kind == "while")) || (kind == "for")) || (kind == "break")) || (kind == "continue")) {
-                        for ln in pure_stmts(vec![step.clone()], c.clone(), method_param_names(method.clone())) {
-                            out.push(format!("{}{}", pad, ln));
-                        }
-                    } else {
-                        out.push(format!("{}<<UNSUPPORTED-method-step:{}>>", pad, kind));
-                    }
-                }
-            }
-        }
-        index = (index).checked_add(1i64).expect("revl: Int overflow");
-    }
-    return Sout { lines: out, ctx_: c };
-}
-
-fn fr_map(ir: Value) -> std::collections::HashMap<String, String> {
-    let mut fr = std::collections::HashMap::new();
-    for fnode in value_list(value_field(ir.clone(), String::from("functions"))) {
-        let r = value_field(fnode.clone(), String::from("returns"));
-        if (!value_is_null(r.clone())) {
-            fr.insert(value_str(value_field(fnode.clone(), String::from("name"))), value_str(r.clone()));
-        }
-    }
-    for ext in value_list(value_field(ir.clone(), String::from("externs"))) {
-        let en = value_str(value_field(ext.clone(), String::from("name")));
-        let er = value_field(ext.clone(), String::from("returns"));
-        if ((!value_is_null(er.clone())) && (!fr.contains_key(&en))) {
-            fr.insert(en.clone(), value_str(er.clone()));
-        }
-    }
-    return fr;
-}
-
-fn emit_provide_methods(comp: Value, services: Value, key: &str, srv: String, tables: TypeTables, fr: std::collections::HashMap<String, String>, borrow: std::collections::HashMap<String, Vec<i64>>, list_borrow: std::collections::HashMap<String, Vec<i64>>, effectful: bool, use_mname: bool, map_values: std::collections::HashMap<String, String>, functions: Vec<Value>) -> Vec<String> {
-    let body = value_list(value_field(comp.clone(), String::from("body")));
-    let svc_methods = value_field(value_field(services.clone(), srv.clone()), String::from("methods"));
-    let mut out: Vec<String> = vec![];
-    for method in provide_methods(body.clone(), key) {
-        let orig = value_str(value_field(method.clone(), String::from("name")));
-        let mn = mangle(mname(orig.clone()));
-        let svc_method = value_field(svc_methods.clone(), orig.clone());
-        let mut ps: Vec<String> = vec![];
-        let mut vt = std::collections::HashMap::new();
-        for b in { let mut ks: std::vec::Vec<String> = map_values.keys().cloned().collect(); ks.sort(); ks } {
-            vt.insert(b.clone(), format!("Map[{}]", map_get(map_values.clone(), b.clone())));
-        }
-        for pn in value_list(value_field(method.clone(), String::from("params"))) {
-            let pname = value_str(pn.clone());
-            let ptype = service_param_type(svc_method.clone(), &pname);
-            ps.push(format!("{}: {}", value_ident(pname.clone()), rust_type_t(ptype.clone(), tables.tn.clone())));
-            vt.insert(pname.clone(), value_str(ptype.clone()));
-        }
-        let mut ret = String::from("()");
-        let r = value_field(svc_method.clone(), String::from("returns"));
-        if (!value_is_null(r.clone())) {
-            ret = rust_type_t(r.clone(), tables.tn.clone());
-        }
-        let ctx_ = Ctx__m1 { vt: vt.clone(), fr: fr.clone(), ca: tables.ca.clone(), cp: tables.cp.clone(), rbf: tables.rbf.clone(), tn: tables.tn.clone(), rn: std::collections::HashMap::new(), fb: borrow.clone(), bp: std::collections::HashMap::new(), flb: list_borrow.clone(), lp: std::collections::HashMap::new(), ft: tables.ft.clone(), mu: std::collections::HashMap::new(), mf: vec![], fo: 0i64, fp: fn_params_map(functions.clone()), tp: vec![], dz: std::collections::HashMap::new(), cr: String::from(""), rm: std::collections::HashMap::new() };
-        if (effectful && method_has_effectful_steps(method.clone())) {
-            out.push(format!("    fn {}(&self, {}) -> {} {{", mn, ps.revl_join(", "), ret));
-            let bl = method_body_lines(comp.clone(), method.clone(), services.clone(), ctx_.clone(), 2i64);
-            out.extend((bl.lines).iter().cloned());
-            out.push(String::from("    }"));
-        } else {
-            let ctxr = set_rn(ctx_.clone(), method_scope_rename(comp.clone(), services.clone(), ctx_.clone()));
-            out.push(format!("    fn {}(&self, {}) -> {} {{ {} }}", mn, ps.revl_join(", "), ret, pure_method_statements(method.clone(), ctxr.clone())));
-        }
-    }
-    return out;
-}
-
-fn emit_provide_construction(comp: Value, step: Value, effectful: bool, indent: i64) -> Vec<String> {
-    let pad = ind(indent);
-    let name = value_str(value_field(comp.clone(), String::from("name")));
-    let key = value_str(value_field(step.clone(), String::from("name")));
-    let svc = value_str(value_field(step.clone(), String::from("service")));
-    let struct_ = format!("{}{}", name, camel(host_key(key.clone())));
-    let plocal = if (key.revl_index_of("::") < 0i64) { key.clone() } else { host_key(key.clone()) };
-    let mut fields: Vec<String> = vec![];
-    for b in binds(comp.clone()) {
-        fields.push(format!("{}: {}.clone()", value_ident(b.clone()), value_ident(b.clone())));
-    }
-    for local in value_keys(value_field(comp.clone(), String::from("requires"))) {
-        fields.push(format!("{}: {}.clone()", mangle(host_key(local.clone())), mangle(host_key(local.clone()))));
-    }
-    fields.extend((config_ctor_field(comp.clone(), &key)).iter().cloned());
-    if effectful {
-        fields.push(String::from("ctx: Arc::new(ctx.clone())"));
-    }
-    let mut out: Vec<String> = vec![];
-    out.push(format!("{}let {}_box: Box<dyn {}> = Box::new({} {{ {} }});", pad, plocal, svc_ident(svc.clone()), struct_, fields.revl_join(", ")));
-    out.push(format!("{}ctx.provide({}, {}_box)?;", pad, string_lit(Value::new(serde_json::Value::from(key.clone()))), plocal));
-    return out;
-}
-
 fn collect_realm_labels(components: Vec<Value>) -> std::collections::HashMap<String, String> {
     let mut seen = std::collections::HashMap::new();
     for comp in components {
@@ -8014,45 +4811,6 @@ fn revl_realm_helper_(components: Vec<Value>) -> Vec<String> {
     return out;
 }
 
-fn witnessed_acquire(ir: Value, acq: Value) -> bool {
-    if (node_kind(acq.clone()) != "fn") {
-        return false;
-    }
-    let nm = value_str(value_field(acq.clone(), String::from("name")));
-    for ext in value_list(value_field(ir.clone(), String::from("externs"))) {
-        if ((value_str(value_field(ext.clone(), String::from("class"))) == "witnessed") && (value_str(value_field(ext.clone(), String::from("name"))) == nm)) {
-            return true;
-        }
-    }
-    return false;
-}
-
-fn body_has_compensation(steps: Vec<Value>) -> bool {
-    for s in steps {
-        if ((value_str(value_field(s.clone(), String::from("step"))) == "emit") && (!value_is_null(value_field(s.clone(), String::from("compensate"))))) {
-            return true;
-        }
-    }
-    return false;
-}
-
-fn component_needs_teardown(comp: Value) -> bool {
-    let body = value_list(value_field(comp.clone(), String::from("body")));
-    if body_has_compensation(body.clone()) {
-        return true;
-    }
-    for step in body {
-        if (value_str(value_field(step.clone(), String::from("step"))) == "provide") {
-            for m in value_list(value_field(step.clone(), String::from("methods"))) {
-                if body_has_compensation(value_list(value_field(m.clone(), String::from("body")))) {
-                    return true;
-                }
-            }
-        }
-    }
-    return false;
-}
-
 fn uses_teardown(ir: Value) -> bool {
     for comp in value_list(value_field(ir.clone(), String::from("components"))) {
         if component_needs_teardown(comp.clone()) {
@@ -8069,595 +4827,6 @@ fn declared_compensate_marker(ir: Value) -> Vec<String> {
         }
     }
     return vec![];
-}
-
-fn step_let_binds(steps: Vec<Value>) -> Vec<String> {
-    let mut out: Vec<String> = vec![];
-    for s in steps {
-        let k = value_str(value_field(s.clone(), String::from("step")));
-        if (k == "let-effect") {
-            out.push(value_str(value_field(s.clone(), String::from("bind"))));
-        }
-        if (k == "if") {
-            out.extend((step_let_binds(value_list(value_field(s.clone(), String::from("then"))))).iter().cloned());
-            out.extend((step_let_binds(value_list(value_field(s.clone(), String::from("else"))))).iter().cloned());
-        }
-    }
-    return out;
-}
-
-fn str_in(xs: Vec<String>, x: &str) -> bool {
-    for y in xs {
-        if (y == x) {
-            return true;
-        }
-    }
-    return false;
-}
-
-fn sorted_common(xs: Vec<String>, ys: Vec<String>) -> Vec<String> {
-    let mut out: Vec<String> = vec![];
-    for x in xs {
-        if (str_in(ys.clone(), &x) && (!str_in(out.clone(), &x))) {
-            out.push(x.clone());
-        }
-    }
-    return list_sort(out);
-}
-
-fn compensation_registration(node: Value, ctx_: Ctx__m1, rn: std::collections::HashMap<String, String>, label_text: String, ctx_expr: &str, propagate: bool, indent: i64) -> Vec<String> {
-    let pad = ind(indent);
-    let call = render_expr(node.clone(), set_rn(ctx_.clone(), rn.clone()));
-    let label = string_lit(Value::new(serde_json::Value::from(label_text.clone())));
-    let mut tail = String::from(";");
-    let mut lead = String::from("let _ = ");
-    if propagate {
-        tail = String::from("?;");
-        lead = String::from("");
-    }
-    let mut o: Vec<String> = vec![];
-    o.push(format!("{}let _revl_state = _revl_teardown.clone();", pad));
-    o.push(format!("{}let _revl_call: Box<dyn FnOnce() + Send> = Box::new(move || {{ let _ = {}; }});", pad, call));
-    o.push(format!("{}{}{}.effect({}, move || {{", pad, lead, ctx_expr, label));
-    o.push(format!("{}    if !_revl_state.committed.load(std::sync::atomic::Ordering::Acquire) {{", pad));
-    o.push(format!("{}        _revl_state.phase2.lock().unwrap().push(", pad));
-    o.push(format!("{}            RevlPendingCompensation {{ label: {}.to_string(), call: _revl_call }});", pad, label));
-    o.push(format!("{}    }}", pad));
-    o.push(format!("{}    Ok(())", pad));
-    o.push(format!("{}}}){}", pad, tail));
-    return o;
-}
-
-fn teardown_begin(comp: Value) -> String {
-    let label = string_lit(Value::new(serde_json::Value::from(format!("{}.teardown.phase2", value_str(value_field(comp.clone(), String::from("name")))))));
-    return format!("            let (ctx, _revl_teardown) = revl_teardown_begin(&ctx, {})?;", label);
-}
-
-fn emit_let_effect_step(comp: Value, step: Value, ir: Value, ctx_: Ctx__m1, map_values: std::collections::HashMap<String, String>, indent: i64) -> Vec<String> {
-    let pad = ind(indent);
-    let mut out: Vec<String> = vec![];
-    let raw_bind = value_str(value_field(step.clone(), String::from("bind")));
-    let bind = value_ident(raw_bind.clone());
-    let acq_node = value_field(step.clone(), String::from("acquire"));
-    if (value_list(value_field(step.clone(), String::from("setup"))).revl_length() > 0i64) {
-        out.push(format!("{}<<UNSUPPORTED-let-effect-setup:{}>>", pad, raw_bind));
-    }
-    if witnessed_acquire(ir.clone(), acq_node.clone()) {
-        out.push(format!("{}<<UNSUPPORTED-let-effect-witnessed:{}>>", pad, raw_bind));
-        return out;
-    }
-    if is_map_cas(acq_node.clone()) {
-        out.push(format!("{}<<UNSUPPORTED-let-effect-cas:{}>>", pad, raw_bind));
-        return out;
-    }
-    let mut acq_src = render_expr(acq_node.clone(), ctx_.clone());
-    if ((node_kind(acq_node.clone()) == "host") && (value_str(value_field(acq_node.clone(), String::from("fn"))) == "Map.new")) {
-        let mut v = map_get(map_values.clone(), raw_bind.clone());
-        if (v == "") {
-            v = String::from("String");
-        }
-        acq_src = format!("Map::<{}>::new()", v);
-    }
-    if (held_bind_type(comp.clone(), &raw_bind, value_field(ir.clone(), String::from("services")), ctx_.clone()) != "") {
-        out.push(format!("{}let {} = {};", pad, bind, acq_src));
-    } else {
-        out.push(format!("{}let {} = Arc::new({});", pad, bind, acq_src));
-    }
-    let undo_name = format!("{}_undo", bind);
-    out.push(format!("{}let {} = {}.clone();", pad, undo_name, bind));
-    let mut undoR = std::collections::HashMap::new();
-    undoR.insert(raw_bind.clone(), undo_name.clone());
-    for raw in value_keys(value_field(comp.clone(), String::from("requires"))) {
-        let req = key_binding(&raw);
-        out.push(format!("{}let {}_undo = {}.clone();", pad, req, mangle(host_key(raw.clone()))));
-        undoR.insert(req.clone(), format!("{}_undo", req));
-    }
-    let undox = render_expr(value_field(step.clone(), String::from("undo")), set_rn(ctx_.clone(), undoR.clone()));
-    let label = string_lit(Value::new(serde_json::Value::from(format!("{}.{}.undo", value_str(value_field(comp.clone(), String::from("name"))), raw_bind))));
-    out.push(format!("{}ctx.effect({}, move || {{ {}; Ok(()) }})?;", pad, label, undox));
-    return out;
-}
-
-fn count_stream_events(steps: Vec<Value>) -> i64 {
-    let mut n = 0i64;
-    for s in steps {
-        let k = value_str(value_field(s.clone(), String::from("step")));
-        if ((k == "stream-iter") && (!value_is_null(value_field(s.clone(), String::from("event"))))) {
-            n = (n).checked_add(1i64).expect("revl: Int overflow");
-        }
-        if (k == "if") {
-            n = (n).checked_add(count_stream_events(value_list(value_field(s.clone(), String::from("then"))))).expect("revl: Int overflow");
-            n = (n).checked_add(count_stream_events(value_list(value_field(s.clone(), String::from("else"))))).expect("revl: Int overflow");
-        }
-    }
-    return n;
-}
-
-fn count_timers(steps: Vec<Value>) -> i64 {
-    let mut n = 0i64;
-    for s in steps {
-        let k = value_str(value_field(s.clone(), String::from("step")));
-        if (k == "timer") {
-            n = (n).checked_add(1i64).expect("revl: Int overflow");
-        }
-        if (k == "if") {
-            n = (n).checked_add(count_timers(value_list(value_field(s.clone(), String::from("then"))))).expect("revl: Int overflow");
-            n = (n).checked_add(count_timers(value_list(value_field(s.clone(), String::from("else"))))).expect("revl: Int overflow");
-        }
-    }
-    return n;
-}
-
-fn emit_comp_step(comp: Value, step: Value, ir: Value, ctx_: Ctx__m1, map_values: std::collections::HashMap<String, String>, indent: i64, tbase: i64, sbase: i64, abinds: Vec<String>) -> Vec<String> {
-    let pad = ind(indent);
-    let kind = value_str(value_field(step.clone(), String::from("step")));
-    let name = value_str(value_field(comp.clone(), String::from("name")));
-    let mut out: Vec<String> = vec![];
-    if (kind == "let-effect") {
-        return emit_let_effect_step(comp, step, ir, ctx_, map_values, indent);
-    }
-    if (kind == "effect") {
-        if (value_list(value_field(step.clone(), String::from("setup"))).revl_length() > 0i64) {
-            out.push(format!("{}<<UNSUPPORTED-effect-setup:{}>>", pad, name));
-        }
-        if witnessed_acquire(ir.clone(), value_field(step.clone(), String::from("acquire"))) {
-            out.push(format!("{}<<UNSUPPORTED-effect-witnessed:{}>>", pad, name));
-            return out;
-        }
-        let acq_src = render_expr(value_field(step.clone(), String::from("acquire")), ctx_.clone());
-        let mut undoR = std::collections::HashMap::new();
-        for raw in value_keys(value_field(comp.clone(), String::from("requires"))) {
-            let req = key_binding(&raw);
-            out.push(format!("{}let {}_undo = {}.clone();", pad, req, mangle(host_key(raw.clone()))));
-            undoR.insert(req.clone(), format!("{}_undo", req));
-        }
-        let undox = render_expr(value_field(step.clone(), String::from("undo")), set_rn(ctx_.clone(), undoR.clone()));
-        out.push(format!("{}let _ = {};", pad, acq_src));
-        out.push(format!("{}ctx.effect({}, move || {{ {}; Ok(()) }})?;", pad, string_lit(Value::new(serde_json::Value::from(format!("{}.effect", name)))), undox));
-        return out;
-    }
-    if (kind == "await") {
-        let expr = value_field(step.clone(), String::from("expr"));
-        let rendered = render_expr(expr.clone(), ctx_.clone());
-        if ((node_kind(expr.clone()) == "host") && (value_str(value_field(expr.clone(), String::from("fn"))) == "Job.run")) {
-            out.push(format!("{}{}.await;", pad, rendered));
-            return out;
-        }
-        if is_stream_next(comp.clone(), expr.clone()) {
-            out.push(format!("{}{}.map_err(|e| cordis::CordisError::with_message(cordis::ErrorCode::Plugin, e))?;", pad, rendered));
-            return out;
-        }
-        out.push(format!("{}{};", pad, rendered));
-        return out;
-    }
-    if (kind == "timer") {
-        let mut schedule = String::from("revl_schedule_after");
-        if (value_str(value_field(step.clone(), String::from("mode"))) == "every") {
-            schedule = String::from("revl_schedule_every");
-        }
-        let interval = value_int(value_field(step.clone(), String::from("interval_ms")));
-        let n = (tbase).checked_add(1i64).expect("revl: Int overflow");
-        let mut tR = std::collections::HashMap::new();
-        for raw in value_keys(value_field(comp.clone(), String::from("requires"))) {
-            let req = key_binding(&raw);
-            out.push(format!("{}let {}_t{} = {}.clone();", pad, req, n, mangle(host_key(raw.clone()))));
-            tR.insert(req.clone(), format!("{}_t{}", req, n));
-        }
-        out.push(format!("{}let _revl_timer_{} = {}({}, move || {{", pad, n, schedule, interval));
-        let tctx = set_rn(ctx_.clone(), tR.clone());
-        for em in value_list(value_field(step.clone(), String::from("body"))) {
-            if (value_str(value_field(em.clone(), String::from("step"))) != "emit") {
-                out.push(format!("{}    <<UNSUPPORTED-timer-body:{}>>", pad, value_str(value_field(em.clone(), String::from("step")))));
-            } else {
-                out.push(format!("{}    let _ = {};", pad, render_expr(value_field(em.clone(), String::from("expr")), tctx.clone())));
-            }
-        }
-        out.push(format!("{}}});", pad));
-        out.push(format!("{}ctx.effect({}, move || {{ revl_cancel(_revl_timer_{}); Ok(()) }})?;", pad, string_lit(Value::new(serde_json::Value::from(format!("{}.timer.undo", name)))), n));
-        return out;
-    }
-    if (kind == "stream-iter") {
-        let subject = render_expr(value_field(step.clone(), String::from("subject")), ctx_.clone());
-        let raw_bind = value_str(value_field(step.clone(), String::from("bind")));
-        let bind = value_ident(raw_bind.clone());
-        let body = value_list(value_field(step.clone(), String::from("body")));
-        if (body.revl_length() == 0i64) {
-            return vec![format!("{}<<UNSUPPORTED-stream-iter-empty:{}>>", pad, name)];
-        }
-        let contract = value_field(step.clone(), String::from("event"));
-        let mut bodyctx = ctx_.clone();
-        let mut gate = String::from("");
-        let mut ename = String::from("");
-        let mut where__ = String::from("");
-        let mut evname = String::from("");
-        if (!value_is_null(contract.clone())) {
-            evname = value_str(value_field(contract.clone(), String::from("name")));
-            ename = type_ident(evname.clone());
-            let key = value_str(value_field(contract.clone(), String::from("key")));
-            let window = value_int(value_field(contract.clone(), String::from("window")));
-            if (window < 1i64) {
-                return vec![format!("{}<<UNSUPPORTED-stream-event-window:{}>>", pad, evname)];
-            }
-            gate = format!("_revl_event{}", (sbase).checked_add(1i64).expect("revl: Int overflow"));
-            where__ = string_lit(Value::new(serde_json::Value::from(format!("{}: on {}", name, evname))));
-            out.push(format!("{}let mut {} = Stream::contract({}, {}, {}, {});", pad, gate, string_lit(Value::new(serde_json::Value::from(evname.clone()))), string_lit(Value::new(serde_json::Value::from(json_dumps(value_field(contract.clone(), String::from("schema")))))), string_lit(Value::new(serde_json::Value::from(key.clone()))), window));
-            bodyctx = set_vts(ctx_.clone(), { let mut c = ctx_.vt.clone(); c.insert(raw_bind.clone(), evname.clone()); c });
-        }
-        out.push(format!("{}loop {{", pad));
-        out.push(format!("{}    match {}.next().map_err(|e| cordis::CordisError::with_message(cordis::ErrorCode::Plugin, e))? {{", pad, subject));
-        out.push(format!("{}        StreamNext::Closed => break,", pad));
-        out.push(format!("{}        StreamNext::Item({}) => {{", pad, bind));
-        if (!value_is_null(contract.clone())) {
-            out.push(format!("{}            match {}.admit(&{}, {}) {{", pad, gate, bind, where__));
-            out.push(format!("{}                Ok(true) => {{}}", pad));
-            out.push(format!("{}                Ok(false) => continue,", pad));
-            out.push(format!("{}                Err({}_err) => return Err(cordis::CordisError::with_message(cordis::ErrorCode::Plugin, {}_err)),", pad, gate, gate));
-            out.push(format!("{}            }}", pad));
-            out.push(format!("{}            let {}_value = match serde_json::from_str::<serde_json::Value>(&{}) {{", pad, gate, bind));
-            out.push(format!("{}                    Ok(v) => v,", pad));
-            out.push(format!("{}                    Err({}_decode_err) => return Err(cordis::CordisError::with_message(cordis::ErrorCode::Plugin, format!(\"{{}}: event {{}} item is not a JSON value: {{}}\", {}, {}, {}_decode_err))),", pad, gate, where__, string_lit(Value::new(serde_json::Value::from(evname.clone()))), gate));
-            out.push(format!("{}                }};", pad));
-            out.push(format!("{}            let {}: {} = match serde_json::from_value::<{}>({}_value) {{", pad, bind, ename, ename, gate));
-            out.push(format!("{}                Ok(v) => v,", pad));
-            out.push(format!("{}                Err({}_decode_err) => return Err(cordis::CordisError::with_message(cordis::ErrorCode::Plugin, format!(\"{{}}: event {{}} item failed its schema: {{}}\", {}, {}, {}_decode_err))),", pad, gate, where__, string_lit(Value::new(serde_json::Value::from(evname.clone()))), gate));
-            out.push(format!("{}            }};", pad));
-        }
-        out.push(format!("{}            let _ = &{};", pad, bind));
-        for nested in body {
-            out.extend((emit_comp_step(comp.clone(), nested.clone(), ir.clone(), bodyctx.clone(), map_values.clone(), (indent).checked_add(3i64).expect("revl: Int overflow"), tbase, sbase, abinds.clone())).iter().cloned());
-        }
-        out.push(format!("{}        }}", pad));
-        out.push(format!("{}    }}", pad));
-        out.push(format!("{}}}", pad));
-        return out;
-    }
-    if (kind == "emit") {
-        out.push(format!("{}let _ = {};", pad, render_expr(value_field(step.clone(), String::from("expr")), ctx_.clone())));
-        let cnode = value_field(step.clone(), String::from("compensate"));
-        if (!value_is_null(cnode.clone())) {
-            let mut cR = std::collections::HashMap::new();
-            for raw in value_keys(value_field(comp.clone(), String::from("requires"))) {
-                let req = key_binding(&raw);
-                out.push(format!("{}let {}_comp = {}.clone();", pad, req, mangle(host_key(raw.clone()))));
-                cR.insert(req.clone(), format!("{}_comp", req));
-            }
-            for local in sorted_common({ let mut ks: std::vec::Vec<String> = expr_var_names(cnode.clone(), std::collections::HashMap::new()).keys().cloned().collect(); ks.sort(); ks }, abinds.clone()) {
-                out.push(format!("{}let {}_comp = {}.clone();", pad, local, local));
-                cR.insert(local.clone(), format!("{}_comp", local));
-            }
-            out.extend((compensation_registration(cnode.clone(), ctx_.clone(), cR.clone(), format!("{}.compensate", name), "ctx", true, indent)).iter().cloned());
-        }
-        return out;
-    }
-    if (kind == "fail") {
-        let msg = render_expr(value_field(step.clone(), String::from("message")), ctx_.clone());
-        out.push(format!("{}return Err(cordis::CordisError::with_message(cordis::ErrorCode::Plugin, {}));", pad, msg));
-        return out;
-    }
-    if (kind == "if") {
-        out.push(format!("{}if {} {{", pad, render_expr(value_field(step.clone(), String::from("cond")), ctx_.clone())));
-        let mut tb = tbase;
-        let mut sb = sbase;
-        let mut ab = abinds.clone();
-        for nested in value_list(value_field(step.clone(), String::from("then"))) {
-            out.extend((emit_comp_step(comp.clone(), nested.clone(), ir.clone(), ctx_.clone(), map_values.clone(), (indent).checked_add(1i64).expect("revl: Int overflow"), tb, sb, ab.clone())).iter().cloned());
-            tb = (tb).checked_add(count_timers(vec![nested.clone()])).expect("revl: Int overflow");
-            sb = (sb).checked_add(count_stream_events(vec![nested.clone()])).expect("revl: Int overflow");
-            ab.extend((step_let_binds(vec![nested.clone()])).iter().cloned());
-        }
-        let alt = value_list(value_field(step.clone(), String::from("else")));
-        if (alt.revl_length() > 0i64) {
-            out.push(format!("{}}} else {{", pad));
-            for nested in alt {
-                out.extend((emit_comp_step(comp.clone(), nested.clone(), ir.clone(), ctx_.clone(), map_values.clone(), (indent).checked_add(1i64).expect("revl: Int overflow"), tb, sb, ab.clone())).iter().cloned());
-                tb = (tb).checked_add(count_timers(vec![nested.clone()])).expect("revl: Int overflow");
-                sb = (sb).checked_add(count_stream_events(vec![nested.clone()])).expect("revl: Int overflow");
-                ab.extend((step_let_binds(vec![nested.clone()])).iter().cloned());
-            }
-        }
-        out.push(format!("{}}}", pad));
-        return out;
-    }
-    return vec![format!("<<UNSUPPORTED-comp-step:{}>>", kind)];
-}
-
-fn emit_component(comp: Value, services: Value, ir: Value) -> Vec<String> {
-    let name = value_str(value_field(comp.clone(), String::from("name")));
-    let cname = mangle(name.clone());
-    let snk = mangle(snake(name.clone()));
-    let tables = build_type_tables(value_field(ir.clone(), String::from("types")));
-    let fr = fr_map(ir.clone());
-    let provs = value_field(comp.clone(), String::from("provides"));
-    let reqs = value_field(comp.clone(), String::from("requires"));
-    let body = value_list(value_field(comp.clone(), String::from("body")));
-    let cty = config_ty(comp.clone());
-    let functions = value_list(value_field(ir.clone(), String::from("functions")));
-    let map_values = component_map_values(comp.clone(), services.clone(), functions.clone(), plain_ctx(tables.clone(), fr.clone(), functions.clone()), tables.tn.clone());
-    let mut out = emit_config_struct_lines(comp.clone());
-    for key in value_keys(provs.clone()) {
-        let srv = value_str(value_field(provs.clone(), key.clone()));
-        let struct_ = format!("{}{}", cname, camel(host_key(key.clone())));
-        out.push(format!("struct {} {{", struct_));
-        for b in binds(comp.clone()) {
-            out.push(format!("    {}: {},", value_ident(b.clone()), bind_field_type(comp.clone(), b.clone(), map_values.clone(), services.clone(), plain_ctx(tables.clone(), fr.clone(), functions.clone()))));
-        }
-        for local in value_keys(reqs.clone()) {
-            out.push(format!("    {}: Arc<Box<dyn {}>>,", mangle(host_key(local.clone())), require_ty(value_str(value_field(reqs.clone(), local.clone())))));
-        }
-        out.extend((config_struct_field(comp.clone(), &key)).iter().cloned());
-        out.push(String::from("}"));
-        out.push(format!("impl {} for {} {{", svc_ident(srv.clone()), struct_));
-        out.extend((emit_provide_methods(comp.clone(), services.clone(), &key, srv.clone(), tables.clone(), fr.clone(), compute_str_param_borrows(functions.clone()), compute_list_param_borrows(functions.clone()), false, false, map_values.clone(), functions.clone())).iter().cloned());
-        out.push(String::from("}"));
-        out.push(String::from(""));
-    }
-    let mut plugin_open = format!("    cordis::plugin_sync::<{}, _>(", cty);
-    let mut closure_open = String::from("        |ctx, config| {");
-    if component_uses_await(comp.clone()) {
-        plugin_open = format!("    cordis::plugin_async::<{}, _, _>(", cty);
-        closure_open = String::from("        |ctx, config| async move {");
-    }
-    out.push(format!("pub fn {}() -> cordis::PluginHandle {{", snk));
-    out.push(plugin_open);
-    out.push(format!("        {},", string_lit(Value::new(serde_json::Value::from(name.clone())))));
-    out.push(format!("        cordis::{},", rust_inject(value_keys(reqs.clone()))));
-    out.push(closure_open);
-    let teardown = component_needs_teardown(comp.clone());
-    if teardown {
-        out.push(teardown_begin(comp.clone()));
-    }
-    out.extend((emit_config_application(comp.clone(), &cty, 3i64)).iter().cloned());
-    out.extend((emit_provide_config_local(comp.clone(), 3i64)).iter().cloned());
-    out.extend((emit_req_bindings(reqs.clone(), 3i64)).iter().cloned());
-    let mut tb = 0i64;
-    let mut sb = 0i64;
-    let mut ab: Vec<String> = vec![];
-    for step in body {
-        let kind = value_str(value_field(step.clone(), String::from("step")));
-        if (kind == "provide") {
-            out.extend((emit_provide_construction(comp.clone(), step.clone(), false, 3i64)).iter().cloned());
-        } else {
-            out.extend((emit_comp_step(comp.clone(), step.clone(), ir.clone(), activation_ctx(tables.clone(), fr.clone(), map_values.clone(), functions.clone()), map_values.clone(), 3i64, tb, sb, ab.clone())).iter().cloned());
-            tb = (tb).checked_add(count_timers(vec![step.clone()])).expect("revl: Int overflow");
-            sb = (sb).checked_add(count_stream_events(vec![step.clone()])).expect("revl: Int overflow");
-            ab.extend((step_let_binds(vec![step.clone()])).iter().cloned());
-        }
-    }
-    if teardown {
-        out.push(String::from("            _revl_teardown.committed.store(true, std::sync::atomic::Ordering::Release);"));
-    }
-    out.push(String::from("            Ok(cordis::PluginOutput::none())"));
-    out.push(String::from("        },"));
-    out.push(String::from("    )"));
-    out.push(String::from("}"));
-    out.push(String::from(""));
-    return out;
-}
-
-fn emit_component_new(comp: Value, services: Value, ir: Value) -> Vec<String> {
-    let name = value_str(value_field(comp.clone(), String::from("name")));
-    let cname = mangle(name.clone());
-    let snk = mangle(snake(name.clone()));
-    let tables = build_type_tables(value_field(ir.clone(), String::from("types")));
-    let fr = fr_map(ir.clone());
-    let provs = value_field(comp.clone(), String::from("provides"));
-    let reqs = value_field(comp.clone(), String::from("requires"));
-    let body = value_list(value_field(comp.clone(), String::from("body")));
-    let cty = config_ty(comp.clone());
-    let has_eff = component_has_effectful_methods(comp.clone());
-    let functions = value_list(value_field(ir.clone(), String::from("functions")));
-    let map_values = component_map_values(comp.clone(), services.clone(), functions.clone(), plain_ctx(tables.clone(), fr.clone(), functions.clone()), tables.tn.clone());
-    let mut out = emit_config_struct_lines(comp.clone());
-    for key in value_keys(provs.clone()) {
-        let srv = value_str(value_field(provs.clone(), key.clone()));
-        let struct_ = format!("{}{}", cname, camel(host_key(key.clone())));
-        out.push(format!("struct {} {{", struct_));
-        for b in binds(comp.clone()) {
-            out.push(format!("    {}: {},", value_ident(b.clone()), bind_field_type(comp.clone(), b.clone(), map_values.clone(), services.clone(), plain_ctx(tables.clone(), fr.clone(), functions.clone()))));
-        }
-        for local in value_keys(reqs.clone()) {
-            out.push(format!("    {}: Arc<Box<dyn {}>>,", mangle(host_key(local.clone())), require_ty(value_str(value_field(reqs.clone(), local.clone())))));
-        }
-        out.extend((config_struct_field(comp.clone(), &key)).iter().cloned());
-        if has_eff {
-            out.push(String::from("    ctx: Arc<cordis::Context>,"));
-        }
-        out.push(String::from("}"));
-        out.push(format!("impl {} for {} {{", svc_ident(srv.clone()), struct_));
-        out.extend((emit_provide_methods(comp.clone(), services.clone(), &key, srv.clone(), tables.clone(), fr.clone(), compute_str_param_borrows(functions.clone()), compute_list_param_borrows(functions.clone()), true, true, map_values.clone(), functions.clone())).iter().cloned());
-        out.push(String::from("}"));
-        out.push(String::from(""));
-    }
-    let gate = intercept_inject(comp.clone(), &cname);
-    out.extend((gate.defs).iter().cloned());
-    let mut plugin_open = format!("    cordis::plugin_sync::<{}, _>(", cty);
-    let mut closure_open = String::from("        |ctx, config| {");
-    if component_uses_await(comp.clone()) {
-        plugin_open = format!("    cordis::plugin_async::<{}, _, _>(", cty);
-        closure_open = String::from("        |ctx, config| async move {");
-    }
-    out.push(format!("pub fn {}() -> cordis::PluginHandle {{", snk));
-    out.push(plugin_open);
-    out.push(format!("        {},", string_lit(Value::new(serde_json::Value::from(name.clone())))));
-    out.push(format!("        cordis::{},", gate.inject));
-    out.push(closure_open);
-    let teardown = component_needs_teardown(comp.clone());
-    if teardown {
-        out.push(teardown_begin(comp.clone()));
-    }
-    out.extend((emit_config_application(comp.clone(), &cty, 3i64)).iter().cloned());
-    out.extend((emit_provide_config_local(comp.clone(), 3i64)).iter().cloned());
-    out.extend((emit_req_bindings(reqs.clone(), 3i64)).iter().cloned());
-    let mut tb = 0i64;
-    let mut sb = 0i64;
-    let mut ab: Vec<String> = vec![];
-    for step in body {
-        let kind = value_str(value_field(step.clone(), String::from("step")));
-        if (kind == "provide") {
-            out.extend((emit_provide_construction(comp.clone(), step.clone(), has_eff, 3i64)).iter().cloned());
-        } else {
-            out.extend((emit_comp_step(comp.clone(), step.clone(), ir.clone(), activation_ctx(tables.clone(), fr.clone(), map_values.clone(), functions.clone()), map_values.clone(), 3i64, tb, sb, ab.clone())).iter().cloned());
-            tb = (tb).checked_add(count_timers(vec![step.clone()])).expect("revl: Int overflow");
-            sb = (sb).checked_add(count_stream_events(vec![step.clone()])).expect("revl: Int overflow");
-            ab.extend((step_let_binds(vec![step.clone()])).iter().cloned());
-        }
-    }
-    if teardown {
-        out.push(String::from("            _revl_teardown.committed.store(true, std::sync::atomic::Ordering::Release);"));
-    }
-    out.push(String::from("            Ok(cordis::PluginOutput::none())"));
-    out.push(String::from("        },"));
-    out.push(String::from("    )"));
-    out.push(String::from("}"));
-    out.push(String::from(""));
-    return out;
-}
-
-fn ic_type(v: Value, base: &str, path: String, st: IcSt) -> IcRes {
-    let k = value_kind(v.clone());
-    if (k == "record") {
-        let cached = map_get(st.names.clone(), path.clone());
-        if (cached != "") {
-            return IcRes { text: cached, st: st };
-        }
-        let n = (st.counter).checked_add(1i64).expect("revl: Int overflow");
-        let name = format!("{}Intercept{}", base, (n).to_string());
-        let mut s = IcSt { defs: st.defs.clone(), names: { let mut c = st.names.clone(); c.insert(path.clone(), name.clone()); c }, counter: n.clone() };
-        let mut lines = vec![String::from("#[derive(Clone)]"), format!("struct {} {{", name)];
-        for key in value_keys(v.clone()) {
-            let r = ic_type(value_field(v.clone(), key.clone()), &name, format!("{}/{}", path, key), s.clone());
-            s = r.st;
-            lines.push(format!("    {}: {},", key, r.text));
-        }
-        lines.push(String::from("}"));
-        return IcRes { text: name, st: IcSt { defs: (s.defs.revl_concat(&lines)).revl_push(String::from("")), names: s.names.clone(), counter: s.counter } };
-    }
-    if (k == "list") {
-        let items = value_list(v.clone());
-        if (items.revl_length() == 0i64) {
-            return IcRes { text: String::from("Vec<()>"), st: st };
-        }
-        let first = ic_type((items)[(0i64) as usize].clone(), base, format!("{}/0", path), st.clone());
-        let mut s = first.st;
-        let mut i = 1i64;
-        while (i < items.revl_length()) {
-            let r = ic_type((items)[(i) as usize].clone(), base, format!("{}/{}", path, (i).to_string()), s.clone());
-            s = r.st;
-            if (r.text != first.text) {
-                return IcRes { text: String::from("<<UNSUPPORTED-intercept-array>>"), st: s };
-            }
-            i = (i).checked_add(1i64).expect("revl: Int overflow");
-        }
-        return IcRes { text: format!("Vec<{}>", first.text), st: s };
-    }
-    if (k == "bool") {
-        return IcRes { text: String::from("bool"), st: st };
-    }
-    if (k == "int") {
-        return IcRes { text: String::from("i64"), st: st };
-    }
-    if (k == "float") {
-        return IcRes { text: String::from("f64"), st: st };
-    }
-    if (k == "null") {
-        return IcRes { text: String::from("()"), st: st };
-    }
-    return IcRes { text: String::from("String"), st: st };
-}
-
-fn ic_lit(v: Value, base: &str, path: String, st: IcSt) -> IcRes {
-    let k = value_kind(v.clone());
-    if (k == "record") {
-        let t = ic_type(v.clone(), base, path.clone(), st.clone());
-        let mut s = t.st;
-        let mut fields: Vec<String> = vec![];
-        for key in value_keys(v.clone()) {
-            let r = ic_lit(value_field(v.clone(), key.clone()), base, format!("{}/{}", path, key), s.clone());
-            s = r.st;
-            fields.push(format!("{}: {}", key, r.text));
-        }
-        return IcRes { text: format!("{} {{ {} }}", t.text, fields.revl_join(", ")), st: s };
-    }
-    if (k == "list") {
-        let mut s = st.clone();
-        let mut parts: Vec<String> = vec![];
-        let mut i = 0i64;
-        for item in value_list(v.clone()) {
-            let r = ic_lit(item.clone(), base, format!("{}/{}", path, (i).to_string()), s.clone());
-            s = r.st;
-            parts.push(r.text.clone());
-            i = (i).checked_add(1i64).expect("revl: Int overflow");
-        }
-        return IcRes { text: format!("vec![{}]", parts.revl_join(", ")), st: s };
-    }
-    if (k == "bool") {
-        if value_bool(v.clone()) {
-            return IcRes { text: String::from("true"), st: st };
-        }
-        return IcRes { text: String::from("false"), st: st };
-    }
-    if (k == "int") {
-        return IcRes { text: format!("{}i64", num_str(v)), st: st };
-    }
-    if (k == "float") {
-        return IcRes { text: format!("{}f64", num_str(v)), st: st };
-    }
-    if (k == "null") {
-        return IcRes { text: String::from("()"), st: st };
-    }
-    return IcRes { text: format!("String::from({})", string_lit(v)), st: st };
-}
-
-fn intercept_inject(comp: Value, cname: &str) -> InjectR {
-    let reqs = value_field(comp.clone(), String::from("requires"));
-    let itc = value_field(comp.clone(), String::from("intercept"));
-    if (value_keys(itc.clone()).revl_length() == 0i64) {
-        return InjectR { inject: rust_inject(value_keys(reqs)), defs: vec![] };
-    }
-    let mut inject = String::from("Inject::none()");
-    let mut defs = vec![];
-    for key in value_keys(reqs.clone()) {
-        if str_in(value_keys(itc.clone()), &key) {
-            let base = format!("{}{}", cname, camel(host_key(key.clone())));
-            let empty = IcSt { defs: vec![], names: std::collections::HashMap::new(), counter: 0i64 };
-            let t = ic_type(value_field(itc.clone(), key.clone()), &base, String::from(""), empty.clone());
-            let l = ic_lit(value_field(itc.clone(), key.clone()), &base, String::from(""), t.st);
-            defs.extend((l.st.defs).iter().cloned());
-            inject.push_str(&(format!(".require_with({}, {})", string_lit(Value::new(serde_json::Value::from(key.clone()))), l.text)));
-        } else {
-            inject.push_str(&(format!(".require({})", string_lit(Value::new(serde_json::Value::from(key.clone()))))));
-        }
-    }
-    return InjectR { inject: inject, defs: defs };
-}
-
-fn emit_component_auto(comp: Value, services: Value, ir: Value) -> Vec<String> {
-    let iso = (value_keys(value_field(comp.clone(), String::from("isolate"))).revl_length() > 0i64);
-    let itc = (value_keys(value_field(comp.clone(), String::from("intercept"))).revl_length() > 0i64);
-    if (((!iso) && (!itc)) && (!component_has_effectful_methods(comp.clone()))) {
-        return emit_component(comp, services, ir);
-    }
-    return emit_component_new(comp, services, ir);
 }
 
 fn replaced_at(xs: Vec<String>, at: i64, v: String) -> Vec<String> {
@@ -8681,17 +4850,13 @@ fn bridge_serde_ok(rtype: &str) -> bool {
         let at = (from).checked_add(i).expect("revl: Int overflow");
         let prev = if (at == 0i64) { String::from("") } else { { rtype.chars().nth(((at).checked_sub(1i64).expect("revl: Int overflow")) as usize).unwrap().to_string() } };
         let next = if ((at).checked_add(5i64).expect("revl: Int overflow") >= rtype.revl_length()) { String::from("") } else { { rtype.chars().nth(((at).checked_add(5i64).expect("revl: Int overflow")) as usize).unwrap().to_string() } };
-        if ((!is_word_char(&prev)) && (!is_word_char(&next))) {
+        if ((!is_word_char(prev)) && (!is_word_char(next))) {
             return false;
         }
         from = (at).checked_add(5i64).expect("revl: Int overflow");
         i = (rtype.revl_slice(from, rtype.revl_length())).revl_index_of("Value");
     }
     return true;
-}
-
-fn is_word_char(ch: &str) -> bool {
-    return ((ch != "") && (String::from("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_").revl_index_of(&ch) >= 0i64));
 }
 
 fn split_result(raw: String) -> Vec<String> {
@@ -9020,7 +5185,7 @@ fn emit_bridge(ir: Value) -> Vec<String> {
             for field in fields.clone() {
                 let fname = mangle(value_str(value_field(field.clone(), String::from("name"))));
                 let ftype = rust_type(value_field(field.clone(), String::from("type")));
-                let dflt = config_default_lit(value_field(field.clone(), String::from("default")), &ftype);
+                let dflt = config_default_lit(value_field(field.clone(), String::from("default")), ftype.clone());
                 if (ftype == "String") {
                     out.push(format!("                {}: _c.get(\"{}\").and_then(|v| v.as_str()).map(|s| s.to_string()).unwrap_or_else(|| {}),", fname, fname, dflt));
                 } else {
@@ -9070,26 +5235,6 @@ fn module_header(version: i64) -> Vec<String> {
 
 fn stdlib_helpers() -> Vec<String> {
     return vec![String::from("trait RevlStrOps {"), String::from("    fn revl_length(&self) -> i64;"), String::from("    fn revl_slice(&self, a: i64, b: i64) -> String;"), String::from("    fn revl_index_of(&self, needle: &str) -> i64;"), String::from("    fn revl_concat(&self, other: &str) -> String;"), String::from("    fn revl_split(&self, sep: &str) -> Vec<String>;"), String::from("    fn revl_repeat(&self, n: i64) -> String;"), String::from("    fn revl_starts_with(&self, prefix: &str) -> bool;"), String::from("    fn revl_ends_with(&self, suffix: &str) -> bool;"), String::from("}"), String::from("impl RevlStrOps for str {"), String::from("    fn revl_length(&self) -> i64 { self.chars().count() as i64 }"), String::from("    fn revl_slice(&self, a: i64, b: i64) -> String {"), String::from("        // JS/Python slice: a negative bound counts from the end, then"), String::from("        // both bounds clamp into range (docs/stdlib-2.0.md §slice)."), String::from("        let n = self.chars().count() as i64;"), String::from("        let a2 = { let x = if a < 0 { a + n } else { a }; x.max(0).min(n) };"), String::from("        let b2 = { let x = if b < 0 { b + n } else { b }; x.max(0).min(n).max(a2) };"), String::from("        self.chars().skip(a2 as usize).take((b2 - a2) as usize).collect()"), String::from("    }"), String::from("    fn revl_index_of(&self, needle: &str) -> i64 {"), String::from("        match self.find(needle) {"), String::from("            Some(b) => self[..b].chars().count() as i64,"), String::from("            None => -1,"), String::from("        }"), String::from("    }"), String::from("    fn revl_concat(&self, other: &str) -> String { format!(\"{}{}\", self, other) }"), String::from("    fn revl_split(&self, sep: &str) -> Vec<String> {"), String::from("        if sep.is_empty() {"), String::from("            self.chars().map(|c| c.to_string()).collect()"), String::from("        } else {"), String::from("            self.split(sep).map(|s| s.to_string()).collect()"), String::from("        }"), String::from("    }"), String::from("    fn revl_repeat(&self, n: i64) -> String { self.repeat(n.max(0) as usize) }"), String::from("    fn revl_starts_with(&self, prefix: &str) -> bool { self.starts_with(prefix) }"), String::from("    fn revl_ends_with(&self, suffix: &str) -> bool { self.ends_with(suffix) }"), String::from("}"), String::from("trait RevlStrListOps {"), String::from("    fn revl_join(&self, sep: &str) -> String;"), String::from("}"), String::from("impl RevlStrListOps for Vec<String> {"), String::from("    fn revl_join(&self, sep: &str) -> String { self.join(sep) }"), String::from("}"), String::from("impl RevlStrListOps for [String] {"), String::from("    fn revl_join(&self, sep: &str) -> String { self.join(sep) }"), String::from("}"), String::from("trait RevlListOps<T> {"), String::from("    fn revl_length(&self) -> i64;"), String::from("    fn revl_slice(&self, a: i64, b: i64) -> Vec<T>;"), String::from("    fn revl_concat(&self, other: &Vec<T>) -> Vec<T>;"), String::from("    fn revl_push(&self, item: T) -> Vec<T>;"), String::from("}"), String::from("trait RevlListSearchOps<T> {"), String::from("    fn revl_index_of(&self, needle: &T) -> i64;"), String::from("}"), String::from("impl<T: Clone> RevlListOps<T> for Vec<T> {"), String::from("    fn revl_length(&self) -> i64 { self.len() as i64 }"), String::from("    fn revl_slice(&self, a: i64, b: i64) -> Vec<T> {"), String::from("        // JS/Python slice: a negative bound counts from the end, then"), String::from("        // both bounds clamp into range, never panic (docs §slice)."), String::from("        let len = self.len() as i64;"), String::from("        let a2 = { let x = if a < 0 { a + len } else { a }; x.max(0).min(len) as usize };"), String::from("        let b2 = { let x = if b < 0 { b + len } else { b }; (x.max(0).min(len) as usize).max(a2) };"), String::from("        self[a2..b2].to_vec()"), String::from("    }"), String::from("    fn revl_concat(&self, other: &Vec<T>) -> Vec<T> {"), String::from("        let mut _v = self.clone(); _v.extend(other.iter().cloned()); _v"), String::from("    }"), String::from("    fn revl_push(&self, item: T) -> Vec<T> {"), String::from("        let mut _v = self.clone(); _v.push(item); _v"), String::from("    }"), String::from("}"), String::from("impl<T: Clone + PartialEq> RevlListSearchOps<T> for Vec<T> {"), String::from("    fn revl_index_of(&self, needle: &T) -> i64 {"), String::from("        self.iter().position(|x| x == needle).map(|i| i as i64).unwrap_or(-1)"), String::from("    }"), String::from("}"), String::from("impl<T: Clone> RevlListOps<T> for [T] {"), String::from("    fn revl_length(&self) -> i64 { self.len() as i64 }"), String::from("    fn revl_slice(&self, a: i64, b: i64) -> Vec<T> {"), String::from("        // JS/Python slice: negative bounds count from the end (docs §slice)."), String::from("        let len = self.len() as i64;"), String::from("        let a2 = { let x = if a < 0 { a + len } else { a }; x.max(0).min(len) as usize };"), String::from("        let b2 = { let x = if b < 0 { b + len } else { b }; (x.max(0).min(len) as usize).max(a2) };"), String::from("        self[a2..b2].to_vec()"), String::from("    }"), String::from("    fn revl_concat(&self, other: &Vec<T>) -> Vec<T> { let mut out = self.to_vec(); out.extend(other.iter().cloned()); out }"), String::from("    fn revl_push(&self, item: T) -> Vec<T> { let mut out = self.to_vec(); out.push(item); out }"), String::from("}"), String::from("impl<T: Clone + PartialEq> RevlListSearchOps<T> for [T] {"), String::from("    fn revl_index_of(&self, needle: &T) -> i64 { self.iter().position(|x| x == needle).map_or(-1, |i| i as i64) }"), String::from("}")];
-}
-
-fn contains_stdlib(v: Value) -> bool {
-    if value_is_null(v.clone()) {
-        return false;
-    }
-    if ((node_kind(v.clone()) == "builtin") || (node_kind(v.clone()) == "len")) {
-        return true;
-    }
-    for k in value_keys(v.clone()) {
-        if contains_stdlib(value_field(v.clone(), k.clone())) {
-            return true;
-        }
-    }
-    for x in value_list(v.clone()) {
-        if contains_stdlib(x.clone()) {
-            return true;
-        }
-    }
-    return false;
 }
 
 fn uses_stdlib(ir: Value) -> bool {
@@ -9247,22 +5392,6 @@ fn required_stream_markers(ir: Value) -> Vec<String> {
     return out;
 }
 
-fn host_key(key: String) -> String {
-    if (key.revl_index_of("::") < 0i64) {
-        return key;
-    }
-    let mut parts: Vec<String> = vec![];
-    for part in key.revl_split("::") {
-        parts.push((part.revl_split("_")).revl_join("_u"));
-    }
-    return parts.revl_join("__");
-}
-
-fn key_binding(key: &str) -> String {
-    let parts = key.revl_split("::");
-    return (parts)[((parts.revl_length()).checked_sub(1i64).expect("revl: Int overflow")) as usize].clone();
-}
-
 fn host_key_collision_markers(ir: Value) -> Vec<String> {
     let mut seen = std::collections::HashMap::new();
     let mut out: Vec<String> = vec![];
@@ -9354,7 +5483,7 @@ fn emit_v3_tests(tests: Vec<Value>, functions: Vec<Value>, externs: Vec<Value>, 
                 out.push(String::from("    // (empty test body)"));
             } else {
                 let mu = reused_names(body.clone());
-                let ctx_ = Ctx__m1 { vt: std::collections::HashMap::new(), fr: fr.clone(), ca: tables.ca.clone(), cp: tables.cp.clone(), rbf: tables.rbf.clone(), tn: tables.tn.clone(), rn: std::collections::HashMap::new(), fb: borrow.clone(), bp: std::collections::HashMap::new(), flb: list_borrow.clone(), lp: std::collections::HashMap::new(), ft: tables.ft.clone(), mu: mu.clone(), mf: movable_for_iterables(body.clone(), mu.clone()), fo: 0i64, fp: fp.clone(), tp: vec![], dz: dead_lets(body.clone()), cr: String::from(""), rm: std::collections::HashMap::new() };
+                let ctx_ = Ctx { vt: std::collections::HashMap::new(), fr: fr.clone(), ca: tables.ca.clone(), cp: tables.cp.clone(), rbf: tables.rbf.clone(), tn: tables.tn.clone(), rn: std::collections::HashMap::new(), fb: borrow.clone(), bp: std::collections::HashMap::new(), flb: list_borrow.clone(), lp: std::collections::HashMap::new(), ft: tables.ft.clone(), mu: mu.clone(), mf: movable_for_iterables(body.clone(), mu.clone()), fo: 0i64, fp: fp.clone(), tp: vec![], dz: dead_lets(body.clone()), cr: String::from(""), rm: std::collections::HashMap::new() };
                 out.extend((emit_stmts(body.clone(), ctx_.clone(), 1i64).lines).iter().cloned());
             }
             out.push(String::from("}"));
@@ -41377,6 +37506,3879 @@ fn mset(arms: &str) -> String {
     return (String::from("model role fast on_device device gpu memory 6144 quant q4_k_m\nmodel role small on_device device cpu memory 512 quant int8\nmodel role slow off_device device cpu memory 512 quant int8\nmodel role bare on_device\nservice Answer { fn classify(text: Str) -> Str }\ncomponent Classifier provides out: Answer {\n  route model on classify { ").revl_concat(&arms)).revl_concat(" }\n  provide out { fn classify(text) = text }\n}");
 }
 
+pub fn in_revl_namespace(name: String) -> bool {
+    let name_revl_cs: std::vec::Vec<char> = name.chars().collect();
+    if (name.revl_starts_with("REVL_") || name.revl_starts_with("_REVL")) {
+        return true;
+    }
+    if (name.revl_starts_with("_revl") || name.revl_starts_with("revl_")) {
+        return true;
+    }
+    if (((name_revl_cs.len() as i64) < 5i64) || (!name.revl_starts_with("revl"))) {
+        return false;
+    }
+    let c = { name_revl_cs[(4i64) as usize] as u32 as i64 };
+    return ((c >= 65i64) && (c <= 90i64));
+}
+
+pub fn value_ident(name: String) -> String {
+    if in_revl_namespace(name.clone()) {
+        return name.revl_concat("_");
+    }
+    return mangle(name);
+}
+
+pub fn mname(n: String) -> String {
+    let mut root_ = n.clone();
+    while (root_.revl_length() > 0i64) {
+        if ((((((((root_ == "drop") || (root_ == "clone")) || (root_ == "deref")) || (root_ == "deref_mut")) || (root_ == "as_ref")) || (root_ == "as_mut")) || (root_ == "borrow")) || (root_ == "borrow_mut")) {
+            return n.revl_concat("_");
+        }
+        if ({ root_.chars().nth(((root_.revl_length()).checked_sub(1i64).expect("revl: Int overflow")) as usize).unwrap().to_string() } != "_") {
+            return n;
+        }
+        root_ = root_.revl_slice(0i64, (root_.revl_length()).checked_sub(1i64).expect("revl: Int overflow"));
+    }
+    return n;
+}
+
+pub fn ind(n: i64) -> String {
+    return String::from("    ").revl_repeat(n);
+}
+
+pub fn line(indent: i64, text: String) -> String {
+    return ind(indent).revl_concat(&text);
+}
+
+pub fn node_kind(n: Value) -> String {
+    return value_str(value_field(n, String::from("kind")));
+}
+
+pub fn node_op(n: Value) -> String {
+    return value_str(value_field(n, String::from("op")));
+}
+
+pub fn node_operands(n: Value) -> String {
+    return value_str(value_field(n, String::from("operands")));
+}
+
+pub fn strip_spaces(s: String) -> String {
+    let mut a = 0i64;
+    let mut b = s.revl_length();
+    let mut go = true;
+    while (go && (a < b)) {
+        if ({ s.chars().nth((a) as usize).unwrap() as u32 as i64 } == 32i64) {
+            a = (a).checked_add(1i64).expect("revl: Int overflow");
+        } else {
+            go = false;
+        }
+    }
+    go = true;
+    while (go && (b > a)) {
+        if ({ s.chars().nth(((b).checked_sub(1i64).expect("revl: Int overflow")) as usize).unwrap() as u32 as i64 } == 32i64) {
+            b = (b).checked_sub(1i64).expect("revl: Int overflow");
+        } else {
+            go = false;
+        }
+    }
+    return s.revl_slice(a, b);
+}
+
+pub fn is_atomic(kind: String) -> bool {
+    if (kind == "var") {
+        return true;
+    }
+    if (kind == "name") {
+        return true;
+    }
+    if (kind == "field") {
+        return true;
+    }
+    if (kind == "index") {
+        return true;
+    }
+    if (kind == "call") {
+        return true;
+    }
+    if (kind == "lit") {
+        return true;
+    }
+    if (kind == "req") {
+        return true;
+    }
+    if (kind == "config") {
+        return true;
+    }
+    return (kind == "host");
+}
+
+pub fn v3_bin_ops(op: String) -> String {
+    if (op == "==") {
+        return String::from("==");
+    }
+    if (op == "===") {
+        return String::from("==");
+    }
+    if (op == "!=") {
+        return String::from("!=");
+    }
+    if (op == "!==") {
+        return String::from("!=");
+    }
+    if (op == "<") {
+        return String::from("<");
+    }
+    if (op == ">") {
+        return String::from(">");
+    }
+    if (op == "<=") {
+        return String::from("<=");
+    }
+    if (op == ">=") {
+        return String::from(">=");
+    }
+    if (op == "+") {
+        return String::from("+");
+    }
+    if (op == "-") {
+        return String::from("-");
+    }
+    if (op == "*") {
+        return String::from("*");
+    }
+    if (op == "/") {
+        return String::from("/");
+    }
+    if (op == "%") {
+        return String::from("%");
+    }
+    if (op == "&&") {
+        return String::from("&&");
+    }
+    if (op == "||") {
+        return String::from("||");
+    }
+    if (op == "&") {
+        return String::from("&");
+    }
+    if (op == "|") {
+        return String::from("|");
+    }
+    if (op == "^") {
+        return String::from("^");
+    }
+    if (op == "<<") {
+        return String::from("<<");
+    }
+    if (op == ">>") {
+        return String::from(">>");
+    }
+    return String::from("");
+}
+
+pub fn checked_method(op: String) -> String {
+    if (op == "+") {
+        return String::from("checked_add");
+    }
+    if (op == "-") {
+        return String::from("checked_sub");
+    }
+    return String::from("checked_mul");
+}
+
+pub fn is_addsubmul(op: String) -> bool {
+    return (((op == "+") || (op == "-")) || (op == "*"));
+}
+
+pub fn is_builtin_ctor(name: String) -> bool {
+    return ((((name == "Some") || (name == "None")) || (name == "Ok")) || (name == "Err"));
+}
+
+pub fn map_get(m: std::collections::HashMap<String, String>, k: String) -> String {
+    return match m.get(&k).cloned() {
+    Some(v) => v,
+    None => String::from(""),
+    _ => unreachable!(),
+};
+}
+
+pub fn set_vt(ctx_: Ctx, k: String, v: String) -> Ctx {
+    return Ctx { vt: { let mut c = ctx_.vt.clone(); c.insert(k, v); c }, fr: ctx_.fr.clone(), ca: ctx_.ca.clone(), cp: ctx_.cp.clone(), rbf: ctx_.rbf.clone(), tn: ctx_.tn.clone(), rn: ctx_.rn.clone(), fb: ctx_.fb.clone(), bp: ctx_.bp.clone(), flb: ctx_.flb.clone(), lp: ctx_.lp.clone(), ft: ctx_.ft.clone(), mu: ctx_.mu.clone(), mf: ctx_.mf.clone(), fo: ctx_.fo, fp: ctx_.fp.clone(), tp: ctx_.tp.clone(), dz: ctx_.dz.clone(), cr: ctx_.cr.clone(), rm: ctx_.rm.clone() };
+}
+
+pub fn set_rn(ctx_: Ctx, rn: std::collections::HashMap<String, String>) -> Ctx {
+    return Ctx { vt: ctx_.vt.clone(), fr: ctx_.fr.clone(), ca: ctx_.ca.clone(), cp: ctx_.cp.clone(), rbf: ctx_.rbf.clone(), tn: ctx_.tn.clone(), rn: rn, fb: ctx_.fb.clone(), bp: ctx_.bp.clone(), flb: ctx_.flb.clone(), lp: ctx_.lp.clone(), ft: ctx_.ft.clone(), mu: ctx_.mu.clone(), mf: ctx_.mf.clone(), fo: ctx_.fo, fp: ctx_.fp.clone(), tp: ctx_.tp.clone(), dz: ctx_.dz.clone(), cr: ctx_.cr.clone(), rm: ctx_.rm.clone() };
+}
+
+pub fn set_vts(ctx_: Ctx, vt: std::collections::HashMap<String, String>) -> Ctx {
+    return Ctx { vt: vt, fr: ctx_.fr.clone(), ca: ctx_.ca.clone(), cp: ctx_.cp.clone(), rbf: ctx_.rbf.clone(), tn: ctx_.tn.clone(), rn: ctx_.rn.clone(), fb: ctx_.fb.clone(), bp: ctx_.bp.clone(), flb: ctx_.flb.clone(), lp: ctx_.lp.clone(), ft: ctx_.ft.clone(), mu: ctx_.mu.clone(), mf: ctx_.mf.clone(), fo: ctx_.fo, fp: ctx_.fp.clone(), tp: ctx_.tp.clone(), dz: ctx_.dz.clone(), cr: ctx_.cr.clone(), rm: ctx_.rm.clone() };
+}
+
+pub fn resolved(name: String) -> bool {
+    return ((name != "") && (name != "<<AMBIG>>"));
+}
+
+pub fn sorted_key(names: Vec<String>) -> String {
+    return list_sort(names).revl_join(",");
+}
+
+pub fn build_type_tables(types: Value) -> TypeTables {
+    let mut ca = std::collections::HashMap::new();
+    let mut cp = std::collections::HashMap::new();
+    let mut rbf = std::collections::HashMap::new();
+    let mut tn = std::collections::HashMap::new();
+    let mut ft = std::collections::HashMap::new();
+    for name in value_keys(types.clone()) {
+        let spec = value_field(types.clone(), name.clone());
+        let kind = value_str(value_field(spec.clone(), String::from("kind")));
+        let mut entry = String::from("1");
+        let params = value_list(value_field(spec.clone(), String::from("params")));
+        if ((kind == "variant") && (params.revl_length() > 0i64)) {
+            let mut pnames: Vec<String> = vec![];
+            for p in params.clone() {
+                pnames.push(value_str(p.clone()));
+            }
+            entry = String::from("g:").revl_concat(&pnames.revl_join(","));
+        }
+        tn.insert(name.clone(), entry);
+        if (kind == "record") {
+            let fields = value_field(spec.clone(), String::from("fields"));
+            for f in value_keys(fields.clone()) {
+                ft.insert(format!("{}.{}", name, f), value_str(value_field(fields.clone(), f.clone())));
+            }
+            let key = sorted_key(value_keys(fields.clone()));
+            if rbf.contains_key(&key) {
+                rbf.insert(key.clone(), String::from("<<AMBIG>>"));
+            } else {
+                rbf.insert(key.clone(), name.clone());
+            }
+        }
+        if (kind == "variant") {
+            for case in value_list(value_field(spec.clone(), String::from("cases"))) {
+                let cn = value_str(value_field(case.clone(), String::from("name")));
+                let mut pres = String::from("n");
+                if (!value_is_null(value_field(case.clone(), String::from("payload")))) {
+                    pres = String::from("y");
+                }
+                cp.insert(cn.clone(), pres);
+                if ca.contains_key(&cn) {
+                    ca.insert(cn.clone(), String::from("<<AMBIG>>"));
+                } else {
+                    ca.insert(cn.clone(), name.clone());
+                }
+            }
+        }
+    }
+    return TypeTables { ca: ca.clone(), cp: cp.clone(), rbf: rbf.clone(), tn: tn.clone(), ft: ft.clone() };
+}
+
+pub fn record_type_for_fields(ctx_: Ctx, names: Vec<String>) -> String {
+    let name = map_get(ctx_.rbf, sorted_key(names.clone()));
+    if (!resolved(name.clone())) {
+        return format!("<<UNSUPPORTED-record>>");
+    }
+    return type_ident(name);
+}
+
+pub fn is_fn_type(name: String) -> bool {
+    return name.revl_starts_with("(");
+}
+
+pub fn type_map(name: String) -> String {
+    if (name == "Str") {
+        return String::from("String");
+    }
+    if (name == "Int") {
+        return String::from("i64");
+    }
+    if (name == "Int32") {
+        return String::from("i32");
+    }
+    if (name == "Float") {
+        return String::from("f64");
+    }
+    if (name == "Bool") {
+        return String::from("bool");
+    }
+    if (name == "Bytes") {
+        return String::from("Vec<u8>");
+    }
+    if (name == "Unit") {
+        return String::from("()");
+    }
+    return String::from("");
+}
+
+pub fn split_generic(inner: String) -> Vec<String> {
+    let mut parts: Vec<String> = vec![];
+    let mut depth = 0i64;
+    let mut start = 0i64;
+    let mut i = 0i64;
+    while (i < inner.revl_length()) {
+        let ch = { inner.chars().nth((i) as usize).unwrap().to_string() };
+        if ((ch == "[") || (ch == "(")) {
+            depth = (depth).checked_add(1i64).expect("revl: Int overflow");
+        } else {
+            if ((ch == "]") || (ch == ")")) {
+                depth = (depth).checked_sub(1i64).expect("revl: Int overflow");
+            } else {
+                if ((ch == ",") && (depth == 0i64)) {
+                    parts.push(strip_spaces(inner.revl_slice(start, i)));
+                    start = (i).checked_add(1i64).expect("revl: Int overflow");
+                }
+            }
+        }
+        i = (i).checked_add(1i64).expect("revl: Int overflow");
+    }
+    parts.push(strip_spaces(inner.revl_slice(start, inner.revl_length())));
+    return parts;
+}
+
+pub fn list_element_type(t: String) -> String {
+    if (t.revl_starts_with("List[") && t.revl_ends_with("]")) {
+        return t.revl_slice(5i64, (t.revl_length()).checked_sub(1i64).expect("revl: Int overflow"));
+    }
+    return String::from("");
+}
+
+pub fn generic_variant_params(tnames: std::collections::HashMap<String, String>, head: String) -> Vec<String> {
+    let entry = map_get(tnames.clone(), head.clone());
+    if (!entry.revl_starts_with("g:")) {
+        return vec![];
+    }
+    return split_generic(entry.revl_slice(2i64, entry.revl_length()));
+}
+
+pub fn is_list_type(t: String) -> bool {
+    return (t.revl_starts_with("List[") && t.revl_ends_with("]"));
+}
+
+pub fn rust_type_t(tv: Value, tnames: std::collections::HashMap<String, String>) -> String {
+    let name = value_str(tv.clone());
+    if (name == "") {
+        return String::from("Value");
+    }
+    if is_fn_type(name.clone()) {
+        return String::from("<<UNSUPPORTED-fn-type>>");
+    }
+    let tm = type_map(name.clone());
+    if (tm != "") {
+        return tm;
+    }
+    if tnames.contains_key(&name) {
+        return type_ident(name);
+    }
+    if name.revl_ends_with("]") {
+        let lb = name.revl_index_of("[");
+        if (lb > 0i64) {
+            let head = name.revl_slice(0i64, lb);
+            let inner = name.revl_slice((lb).checked_add(1i64).expect("revl: Int overflow"), (name.revl_length()).checked_sub(1i64).expect("revl: Int overflow"));
+            if (head == "List") {
+                return format!("Vec<{}>", rust_type_t(Value::new(serde_json::Value::from(inner)), tnames));
+            }
+            if (head == "Opt") {
+                return format!("Option<{}>", rust_type_t(Value::new(serde_json::Value::from(inner)), tnames));
+            }
+            if (head == "Map") {
+                let ps = split_generic(inner.clone());
+                return format!("std::collections::HashMap<{}, {}>", rust_type_t(Value::new(serde_json::Value::from((ps)[(0i64) as usize].clone())), tnames.clone()), rust_type_t(Value::new(serde_json::Value::from((ps)[(1i64) as usize].clone())), tnames.clone()));
+            }
+            if (head == "Result") {
+                let ps = split_generic(inner.clone());
+                return format!("Result<{}, {}>", rust_type_t(Value::new(serde_json::Value::from((ps)[(0i64) as usize].clone())), tnames.clone()), rust_type_t(Value::new(serde_json::Value::from((ps)[(1i64) as usize].clone())), tnames.clone()));
+            }
+            let gparams = generic_variant_params(tnames.clone(), head.clone());
+            if (gparams.revl_length() > 0i64) {
+                let args = split_generic(inner.clone());
+                if (args.revl_length() == gparams.revl_length()) {
+                    let mut rendered: Vec<String> = vec![];
+                    for a in args {
+                        rendered.push(rust_type_t(Value::new(serde_json::Value::from(a.clone())), tnames.clone()));
+                    }
+                    return format!("{}<{}>", type_ident(head), rendered.revl_join(", "));
+                }
+            }
+        }
+    }
+    return String::from("Value");
+}
+
+pub fn rust_type(tv: Value) -> String {
+    return rust_type_t(tv, std::collections::HashMap::new());
+}
+
+pub fn rust_v3_lit(node: Value) -> String {
+    let v = value_field(node.clone(), String::from("value"));
+    let k = value_kind(v.clone());
+    if (k == "null") {
+        return String::from("None");
+    }
+    if (k == "bool") {
+        if value_bool(v.clone()) {
+            return String::from("true");
+        }
+        return String::from("false");
+    }
+    if (k == "str") {
+        return (String::from("String::from(").revl_concat(&string_lit(v))).revl_concat(")");
+    }
+    if (k == "int") {
+        return num_str(v).revl_concat("i64");
+    }
+    if (k == "float") {
+        return num_str(v).revl_concat("f64");
+    }
+    return String::from("<<UNSUPPORTED-LIT>>");
+}
+
+pub fn v3_is_float(node: Value) -> bool {
+    let k = node_kind(node.clone());
+    if (k == "lit") {
+        return (value_kind(value_field(node, String::from("value"))) == "float");
+    }
+    if (k == "bin") {
+        return ((node_op(node.clone()) == "/") || (node_operands(node.clone()) == "Float"));
+    }
+    if (k == "un") {
+        if (node_op(node.clone()) != "-") {
+            return false;
+        }
+        return v3_is_float(value_field(node, String::from("operand")));
+    }
+    return false;
+}
+
+pub fn ref_name(node: Value) -> String {
+    let k = node_kind(node.clone());
+    if ((k == "var") || (k == "req")) {
+        return value_str(value_field(node, String::from("name")));
+    }
+    if (k == "name") {
+        let idv = value_str(value_field(node.clone(), String::from("id")));
+        if (idv != "") {
+            return idv;
+        }
+        return value_str(value_field(node, String::from("name")));
+    }
+    return String::from("");
+}
+
+pub fn v3_is_str(node: Value, ctx_: Ctx) -> bool {
+    let k = node_kind(node.clone());
+    if (k == "lit") {
+        return (value_kind(value_field(node, String::from("value"))) == "str");
+    }
+    if (k == "interp") {
+        return true;
+    }
+    if ((k == "name") || (k == "var")) {
+        return (map_get(ctx_.vt.clone(), ref_name(node)) == "Str");
+    }
+    if ((k == "bin") && (node_op(node.clone()) == "+")) {
+        return (v3_is_str(value_field(node.clone(), String::from("left")), ctx_.clone()) || v3_is_str(value_field(node.clone(), String::from("right")), ctx_.clone()));
+    }
+    if ((k == "call") && (!value_is_null(value_field(node.clone(), String::from("callee"))))) {
+        let callee = value_field(node.clone(), String::from("callee"));
+        if (node_kind(callee.clone()) != "var") {
+            return false;
+        }
+        let cn = value_str(value_field(callee.clone(), String::from("name")));
+        return (v3_subst(map_get(ctx_.fr.clone(), cn.clone()), v3_generic_call(cn.clone(), value_list(value_field(node.clone(), String::from("args"))), ctx_.clone(), value_str(value_field(node.clone(), String::from("expected"))))) == "Str");
+    }
+    if (k == "fn") {
+        let fnm = value_str(value_field(node.clone(), String::from("name")));
+        let nb = v3_generic_call(fnm.clone(), value_list(value_field(node.clone(), String::from("args"))), ctx_.clone(), value_str(value_field(node.clone(), String::from("expected"))));
+        let ret = if (({ let mut ks: std::vec::Vec<String> = nb.keys().cloned().collect(); ks.sort(); ks }).revl_length() > 0i64) { v3_subst(map_get(ctx_.fr.clone(), fnm.clone()), nb.clone()) } else { map_get(ctx_.fr.clone(), fnm.clone()) };
+        return (ret == "Str");
+    }
+    if (k == "field") {
+        let target_ty = v3_infer_type(value_field(node.clone(), String::from("target")), ctx_.clone());
+        if (target_ty == "") {
+            return false;
+        }
+        return (map_get(ctx_.ft.clone(), format!("{}.{}", target_ty, value_str(value_field(node, String::from("name"))))) == "Str");
+    }
+    if (k == "index") {
+        return (list_element_type(v3_infer_type(value_field(node, String::from("target")), ctx_)) == "Str");
+    }
+    return false;
+}
+
+pub fn v3_infer_type(node: Value, ctx_: Ctx) -> String {
+    let k = node_kind(node.clone());
+    if (((k == "name") || (k == "var")) || (k == "req")) {
+        return map_get(ctx_.vt.clone(), ref_name(node));
+    }
+    if (k == "lit") {
+        let lv = value_field(node.clone(), String::from("value"));
+        if (value_kind(lv.clone()) == "bool") {
+            return String::from("Bool");
+        }
+        if (value_kind(lv.clone()) == "int") {
+            return String::from("Int");
+        }
+    }
+    if (k == "adt") {
+        return map_get(ctx_.ca.clone(), value_str(value_field(node, String::from("case"))));
+    }
+    if (k == "fn") {
+        let fnm = value_str(value_field(node.clone(), String::from("name")));
+        let declared = map_get(ctx_.fr.clone(), fnm.clone());
+        let nb = v3_generic_call(fnm.clone(), value_list(value_field(node.clone(), String::from("args"))), ctx_.clone(), value_str(value_field(node.clone(), String::from("expected"))));
+        if (({ let mut ks: std::vec::Vec<String> = nb.keys().cloned().collect(); ks.sort(); ks }).revl_length() > 0i64) {
+            return v3_subst(declared, nb);
+        }
+        if ctx_.fr.contains_key(&fnm) {
+            return declared;
+        }
+    }
+    if ((k == "call") && (!value_is_null(value_field(node.clone(), String::from("callee"))))) {
+        let callee = value_field(node.clone(), String::from("callee"));
+        if (node_kind(callee.clone()) == "var") {
+            let cn = value_str(value_field(callee.clone(), String::from("name")));
+            if ctx_.ca.contains_key(&cn) {
+                return map_get(ctx_.ca.clone(), cn);
+            }
+            if ctx_.fr.contains_key(&cn) {
+                return v3_subst(map_get(ctx_.fr.clone(), cn.clone()), v3_generic_call(cn.clone(), value_list(value_field(node.clone(), String::from("args"))), ctx_.clone(), value_str(value_field(node.clone(), String::from("expected")))));
+            }
+        }
+    }
+    if (k == "list") {
+        return String::from("List");
+    }
+    if (k == "index") {
+        let vty = value_str(value_field(node.clone(), String::from("value_type")));
+        if (vty != "") {
+            return vty;
+        }
+        let inner = list_element_type(v3_infer_type(value_field(node.clone(), String::from("target")), ctx_.clone()));
+        if (inner != "") {
+            return inner;
+        }
+    }
+    if (k == "field") {
+        let bty = v3_infer_type(value_field(node.clone(), String::from("target")), ctx_.clone());
+        if (bty != "") {
+            let fty = map_get(ctx_.ft.clone(), format!("{}.{}", bty, value_str(value_field(node.clone(), String::from("name")))));
+            if (fty != "") {
+                return fty;
+            }
+        }
+    }
+    if (k == "record") {
+        let mut names: Vec<String> = vec![];
+        for f in value_list(value_field(node.clone(), String::from("fields"))) {
+            names.push(value_str(value_at(f.clone(), 0i64)));
+        }
+        let rn = map_get(ctx_.rbf.clone(), sorted_key(names.clone()));
+        if resolved(rn.clone()) {
+            return rn;
+        }
+    }
+    if (k == "match") {
+        for arm in value_list(value_field(node.clone(), String::from("arms"))) {
+            let aty = v3_infer_type(value_field(arm.clone(), String::from("body")), ctx_.clone());
+            if (aty != "") {
+                return aty;
+            }
+        }
+    }
+    if (k == "builtin") {
+        let bt = builtin_return_type(node.clone(), ctx_.clone());
+        if (bt != "") {
+            return bt;
+        }
+    }
+    if v3_is_str(node.clone(), ctx_.clone()) {
+        return String::from("Str");
+    }
+    if v3_is_float(node.clone()) {
+        return String::from("Float");
+    }
+    return String::from("");
+}
+
+pub fn builtin_return_type(node: Value, ctx_: Ctx) -> String {
+    let m = value_str(value_field(node.clone(), String::from("method")));
+    if (((((((((m == "length") || (m == "charCodeAt")) || (m == "codepoint_at")) || (m == "indexOf")) || (m == "div_trunc")) || (m == "div_floor")) || (m == "div_euclid")) || (m == "mod")) || (m == "size")) {
+        return String::from("Int");
+    }
+    if (((((((m == "charAt") || (m == "join")) || (m == "repeat")) || (m == "str")) || (m == "to_str")) || (m == "to_char")) || (m == "trim")) {
+        return String::from("Str");
+    }
+    if (((((((m == "startsWith") || (m == "endsWith")) || (m == "has")) || (m == "is_alnum")) || (m == "is_digit")) || (m == "is_alpha")) || (m == "is_space")) {
+        return String::from("Bool");
+    }
+    if ((m == "split") || (m == "keys")) {
+        return String::from("List[Str]");
+    }
+    if (m == "to_int32") {
+        return String::from("Int32");
+    }
+    if (m == "field") {
+        return String::from("Any");
+    }
+    if (m == "list") {
+        return String::from("List[Any]");
+    }
+    if (((m == "checked_add") || (m == "checked_sub")) || (m == "checked_mul")) {
+        return String::from("Result[Int, Str]");
+    }
+    if ((((m == "checked_div_trunc") || (m == "checked_div_floor")) || (m == "checked_div_euclid")) || (m == "checked_mod")) {
+        return String::from("Result[Int, Str]");
+    }
+    if (((((m == "slice") || (m == "concat")) || (m == "push")) || (m == "set")) || (m == "remove")) {
+        return v3_infer_type(value_field(node, String::from("target")), ctx_);
+    }
+    return String::from("");
+}
+
+pub fn borrowed_str_lit(node: Value) -> String {
+    if (node_kind(node.clone()) != "lit") {
+        return String::from("");
+    }
+    let v = value_field(node.clone(), String::from("value"));
+    if (value_kind(v.clone()) != "str") {
+        return String::from("");
+    }
+    return string_lit(v);
+}
+
+pub fn strip_index_clone(node: Value, rendered: String) -> String {
+    if (!rendered.revl_ends_with(".clone()")) {
+        return String::from("");
+    }
+    let k = node_kind(node.clone());
+    if (k == "index") {
+        return rendered.revl_slice(0i64, (rendered.revl_length()).checked_sub(8i64).expect("revl: Int overflow"));
+    }
+    if ((k == "field") && (node_kind(value_field(node.clone(), String::from("target"))) == "index")) {
+        return rendered.revl_slice(0i64, (rendered.revl_length()).checked_sub(8i64).expect("revl: Int overflow"));
+    }
+    return String::from("");
+}
+
+pub fn eq_operand_borrowable(node: Value, ctx_: Ctx) -> bool {
+    let t = v3_infer_type(node.clone(), ctx_.clone());
+    return ((t == "") || (t == "Str"));
+}
+
+pub fn borrow_str_arg(arg_node: Value, rendered: String, ctx_: Ctx) -> String {
+    let lit = borrowed_str_lit(arg_node.clone());
+    if (lit != "") {
+        return lit;
+    }
+    if ctx_.bp.contains_key(&ref_name(arg_node.clone())) {
+        return rendered;
+    }
+    let mut r = rendered.clone();
+    let place = strip_index_clone(arg_node.clone(), r.clone());
+    if (place != "") {
+        r = place.clone();
+    }
+    if is_atomic(node_kind(arg_node.clone())) {
+        return format!("&{}", r);
+    }
+    return format!("&({})", r);
+}
+
+pub fn mentions_name(v: Value, name: String) -> bool {
+    let k = value_kind(v.clone());
+    if (k == "record") {
+        let nk = node_kind(v.clone());
+        if (((nk == "var") || (nk == "name")) || (nk == "req")) {
+            if (ref_name(v.clone()) == name) {
+                return true;
+            }
+        }
+        for key in value_keys(v.clone()) {
+            if mentions_name(value_field(v.clone(), key.clone()), name.clone()) {
+                return true;
+            }
+        }
+        return false;
+    }
+    if (k == "list") {
+        for child in value_list(v.clone()) {
+            if mentions_name(child.clone(), name.clone()) {
+                return true;
+            }
+        }
+        return false;
+    }
+    return false;
+}
+
+pub fn is_copy_type(ty: String) -> bool {
+    let head = strip_spaces(((ty.revl_split("[")))[(0i64) as usize].clone());
+    return (((head == "Int") || (head == "Bool")) || (head == "Float"));
+}
+
+pub fn by_value_field_clone(arg_node: Value, rendered: String, ctx_: Ctx) -> String {
+    if (node_kind(arg_node.clone()) != "field") {
+        return String::from("");
+    }
+    let mut chain: Vec<String> = vec![];
+    let mut cur = arg_node.clone();
+    while (node_kind(cur.clone()) == "field") {
+        chain.push(value_str(value_field(cur.clone(), String::from("name"))));
+        cur = value_field(cur.clone(), String::from("target"));
+    }
+    let root_ = ref_node_ident(cur.clone());
+    if ((root_ == "") || (!ctx_.mu.contains_key(&root_))) {
+        return String::from("");
+    }
+    let mut ty = map_get(ctx_.vt.clone(), root_.clone());
+    let mut i = (chain.revl_length()).checked_sub(1i64).expect("revl: Int overflow");
+    while (i >= 0i64) {
+        if (ty != "") {
+            ty = map_get(ctx_.ft.clone(), format!("{}.{}", ty, (chain)[(i) as usize]));
+        }
+        i = (i).checked_sub(1i64).expect("revl: Int overflow");
+    }
+    if ((ty != "") && is_copy_type(ty.clone())) {
+        return String::from("");
+    }
+    return format!("{}.clone()", rendered);
+}
+
+pub fn by_value_arg(arg_node: Value, rendered: String, ctx_: Ctx) -> String {
+    let fc = by_value_field_clone(arg_node.clone(), rendered.clone(), ctx_.clone());
+    if (fc != "") {
+        return fc;
+    }
+    let name = ref_name(arg_node.clone());
+    if (name == "") {
+        return rendered;
+    }
+    if ctx_.bp.contains_key(&name) {
+        return format!("{}.to_string()", rendered);
+    }
+    let ty = map_get(ctx_.vt.clone(), name.clone());
+    if (ty != "") {
+        if is_fn_type(ty.clone()) {
+            return String::from("&").revl_concat(&rendered);
+        }
+        if is_copy_type(ty.clone()) {
+            return rendered;
+        }
+        if ctx_.rm.contains_key(&name) {
+            return rendered;
+        }
+        return rendered.revl_concat(".clone()");
+    }
+    if ctx_.mu.contains_key(&name) {
+        return rendered.revl_concat(".clone()");
+    }
+    return rendered;
+}
+
+pub fn by_value_tail(node: Value, rendered: String, ctx_: Ctx) -> String {
+    let name = ref_name(node.clone());
+    if (name == "") {
+        return rendered;
+    }
+    if ctx_.bp.contains_key(&name) {
+        return format!("{}.to_string()", rendered);
+    }
+    let ty = map_get(ctx_.vt.clone(), name.clone());
+    if ((ty != "") && is_copy_type(ty.clone())) {
+        return rendered;
+    }
+    if ctx_.mu.contains_key(&name) {
+        return rendered.revl_concat(".clone()");
+    }
+    return rendered;
+}
+
+pub fn by_value_reuse(arg_node: Value, rendered: String, ctx_: Ctx) -> String {
+    let fc = by_value_field_clone(arg_node.clone(), rendered.clone(), ctx_.clone());
+    if (fc != "") {
+        return fc;
+    }
+    return by_value_tail(arg_node, rendered, ctx_);
+}
+
+pub fn ref_node_ident(node: Value) -> String {
+    let k = node_kind(node.clone());
+    if (((k != "var") && (k != "name")) && (k != "req")) {
+        return String::from("");
+    }
+    let idv = value_str(value_field(node.clone(), String::from("id")));
+    if (idv != "") {
+        return idv;
+    }
+    return value_str(value_field(node, String::from("name")));
+}
+
+pub fn str_readonly_arg_builtin(method: String) -> bool {
+    return ((((((method == "concat") || (method == "indexOf")) || (method == "split")) || (method == "join")) || (method == "startsWith")) || (method == "endsWith"));
+}
+
+pub fn borrow_slot(borrow: std::collections::HashMap<String, Vec<i64>>, name: String, index: i64) -> bool {
+    let slots = (borrow.get(&name).cloned()).unwrap_or_else(|| vec![]);
+    return (slots.revl_index_of(&index) >= 0i64);
+}
+
+pub fn str_param_readonly(node: Value, name: String, safe: bool, borrow: std::collections::HashMap<String, Vec<i64>>) -> bool {
+    if (value_kind(node.clone()) == "list") {
+        for item in value_list(node.clone()) {
+            if (!str_param_readonly(item.clone(), name.clone(), safe, borrow.clone())) {
+                return false;
+            }
+        }
+        return true;
+    }
+    if (value_kind(node.clone()) != "record") {
+        return true;
+    }
+    let k = node_kind(node.clone());
+    if (((k == "var") || (k == "name")) || (k == "req")) {
+        let mut ident = value_str(value_field(node.clone(), String::from("id")));
+        if (ident == "") {
+            ident = value_str(value_field(node.clone(), String::from("name")));
+        }
+        if (ident == name) {
+            return safe;
+        }
+        return true;
+    }
+    if (k == "builtin") {
+        if (!str_param_readonly(value_field(node.clone(), String::from("target")), name.clone(), true, borrow.clone())) {
+            return false;
+        }
+        let arg_safe = str_readonly_arg_builtin(value_str(value_field(node.clone(), String::from("method"))));
+        for a in value_list(value_field(node.clone(), String::from("args"))) {
+            if (!str_param_readonly(a.clone(), name.clone(), arg_safe, borrow.clone())) {
+                return false;
+            }
+        }
+        return true;
+    }
+    if (k == "len") {
+        return str_param_readonly(value_field(node, String::from("target")), name, true, borrow);
+    }
+    if (k == "interp") {
+        for part in value_list(value_field(node.clone(), String::from("parts"))) {
+            if (!str_param_readonly(value_at(part.clone(), 1i64), name.clone(), true, borrow.clone())) {
+                return false;
+            }
+        }
+        return true;
+    }
+    if (k == "bin") {
+        let op = node_op(node.clone());
+        let ok = (((op == "==") || (op == "!=")) || (op == "+"));
+        return (str_param_readonly(value_field(node.clone(), String::from("left")), name.clone(), ok.clone(), borrow.clone()) && str_param_readonly(value_field(node.clone(), String::from("right")), name.clone(), ok.clone(), borrow.clone()));
+    }
+    if (k == "arrow") {
+        return (!mentions_name(value_field(node, String::from("body")), name));
+    }
+    let mut callee_name = String::from("");
+    if (k == "fn") {
+        callee_name = value_str(value_field(node.clone(), String::from("name")));
+    }
+    if (k == "call") {
+        let callee = value_field(node.clone(), String::from("callee"));
+        if (node_kind(callee.clone()) == "var") {
+            callee_name = value_str(value_field(callee.clone(), String::from("name")));
+        }
+    }
+    if ((callee_name != "") && borrow.contains_key(&callee_name)) {
+        let args = value_list(value_field(node.clone(), String::from("args")));
+        let mut i = 0i64;
+        while (i < args.revl_length()) {
+            if (!str_param_readonly((args)[(i) as usize].clone(), name.clone(), borrow_slot(borrow.clone(), callee_name.clone(), i), borrow.clone())) {
+                return false;
+            }
+            i = (i).checked_add(1i64).expect("revl: Int overflow");
+        }
+        return true;
+    }
+    for key in value_keys(node.clone()) {
+        if (!str_param_readonly(value_field(node.clone(), key.clone()), name.clone(), false, borrow.clone())) {
+            return false;
+        }
+    }
+    return true;
+}
+
+pub fn collect_fn_value_refs(node: Value, functions: std::collections::HashMap<String, String>, bound: std::collections::HashMap<String, String>, used: std::collections::HashMap<String, String>) -> std::collections::HashMap<String, String> {
+    let mut out = used;
+    if (value_kind(node.clone()) == "record") {
+        let direct = ((node_kind(node.clone()) == "call") && functions.contains_key(&ref_name(value_field(node.clone(), String::from("callee")))));
+        let ident = ref_name(node.clone());
+        if (ident != "") {
+            if (functions.contains_key(&ident) && (!bound.contains_key(&ident))) {
+                out.insert(ident.clone(), String::from("1"));
+            }
+            return out;
+        }
+        let mut body_bound = bound.clone();
+        if (value_str(value_field(node.clone(), String::from("step"))) == "for") {
+            body_bound.insert(value_str(value_field(node.clone(), String::from("bind"))), String::from("1"));
+        }
+        if (node_kind(node.clone()) == "arrow") {
+            for name in value_list(value_field(node.clone(), String::from("params"))) {
+                body_bound.insert(value_str(name.clone()), String::from("1"));
+            }
+        }
+        for key in value_keys(node.clone()) {
+            if ((!direct) || (key != "callee")) {
+                let mut scope = bound.clone();
+                if (key == "body") {
+                    scope = body_bound.clone();
+                }
+                out = collect_fn_value_refs(value_field(node.clone(), key.clone()), functions.clone(), scope.clone(), out.clone());
+            }
+        }
+    }
+    if (value_kind(node.clone()) == "list") {
+        let mut local_bound = bound.clone();
+        for item in value_list(node.clone()) {
+            out = collect_fn_value_refs(item.clone(), functions.clone(), local_bound.clone(), out.clone());
+            let step = value_str(value_field(item.clone(), String::from("step")));
+            if ((step == "let") || (step == "let_pattern")) {
+                local_bound.insert(value_str(value_field(item.clone(), String::from("name"))), String::from("1"));
+                for name in value_list(value_field(item.clone(), String::from("names"))) {
+                    local_bound.insert(value_str(name.clone()), String::from("1"));
+                }
+                local_bound.insert(value_str(value_field(item.clone(), String::from("rest"))), String::from("1"));
+            }
+        }
+    }
+    return out;
+}
+
+pub fn fn_value_refs(functions: Vec<Value>) -> std::collections::HashMap<String, String> {
+    let mut names = std::collections::HashMap::new();
+    for f in functions.clone() {
+        names.insert(value_str(value_field(f.clone(), String::from("name"))), String::from("1"));
+    }
+    let mut used = std::collections::HashMap::new();
+    for f in functions {
+        let mut bound = std::collections::HashMap::new();
+        for p in value_list(value_field(f.clone(), String::from("params"))) {
+            bound.insert(value_str(value_field(p.clone(), String::from("name"))), String::from("1"));
+        }
+        let body = value_field(f.clone(), String::from("body"));
+        used = collect_fn_value_refs(body.clone(), names.clone(), bound.clone(), used.clone());
+    }
+    return used;
+}
+
+pub fn compute_str_param_borrows(functions: Vec<Value>) -> std::collections::HashMap<String, Vec<i64>> {
+    let mut borrow = std::collections::HashMap::new();
+    let enabled = contains_stdlib(Value::new(serde_json::Value::Array((functions.clone()).iter().map(|_e| _e.downcast::<serde_json::Value>().map(|_j| (*_j).clone()).unwrap_or(serde_json::Value::Null)).collect::<Vec<serde_json::Value>>())));
+    let mut value_refs = std::collections::HashMap::new();
+    if enabled {
+        value_refs = fn_value_refs(functions.clone());
+    }
+    for f in functions.clone() {
+        let mut slots: Vec<i64> = vec![];
+        let params = value_list(value_field(f.clone(), String::from("params")));
+        let mut i = 0i64;
+        while (i < params.revl_length()) {
+            if (((enabled && (!value_bool(value_field(f.clone(), String::from("public"))))) && (!value_refs.contains_key(&value_str(value_field(f.clone(), String::from("name")))))) && (value_str(value_field((params)[(i) as usize].clone(), String::from("type"))) == "Str")) {
+                slots.push(i);
+            }
+            i = (i).checked_add(1i64).expect("revl: Int overflow");
+        }
+        borrow.insert(value_str(value_field(f.clone(), String::from("name"))), slots.clone());
+    }
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for f in functions.clone() {
+            let fname = value_str(value_field(f.clone(), String::from("name")));
+            let slots = (borrow.get(&fname).cloned()).unwrap_or_else(|| vec![]);
+            let params = value_list(value_field(f.clone(), String::from("params")));
+            let mut kept: Vec<i64> = vec![];
+            for i in slots.clone() {
+                let pname = value_str(value_field((params)[(i) as usize].clone(), String::from("name")));
+                if str_param_readonly(value_field(f.clone(), String::from("body")), pname.clone(), false, borrow.clone()) {
+                    kept.push(i);
+                }
+            }
+            if (kept.revl_length() != slots.revl_length()) {
+                borrow.insert(fname.clone(), kept.clone());
+                changed = true;
+            }
+        }
+    }
+    return borrow;
+}
+
+pub fn list_param_escapes(node: Value, candidates: std::collections::HashMap<String, String>, safe: bool, borrow: std::collections::HashMap<String, Vec<i64>>, names: std::collections::HashMap<String, String>, acc: std::collections::HashMap<String, String>) -> std::collections::HashMap<String, String> {
+    let vk = value_kind(node.clone());
+    let mut out = acc;
+    if (vk == "list") {
+        for item in value_list(node.clone()) {
+            out = list_param_escapes(item.clone(), candidates.clone(), safe, borrow.clone(), names.clone(), out.clone());
+        }
+        return out;
+    }
+    if (vk != "record") {
+        return out;
+    }
+    let k = node_kind(node.clone());
+    if (((k == "var") || (k == "name")) || (k == "req")) {
+        let mut ident = value_str(value_field(node.clone(), String::from("id")));
+        if (ident == "") {
+            ident = value_str(value_field(node.clone(), String::from("name")));
+        }
+        if (candidates.contains_key(&ident) && (!safe)) {
+            out.insert(ident.clone(), String::from("1"));
+        }
+        return out;
+    }
+    if ((k == "len") || (k == "index")) {
+        return list_param_escapes(value_field(node, String::from("target")), candidates, true, borrow, names, out);
+    }
+    if (k == "builtin") {
+        let method = value_str(value_field(node.clone(), String::from("method")));
+        let read = ((method == "length") || (method == "at"));
+        out = list_param_escapes(value_field(node.clone(), String::from("target")), candidates.clone(), true, borrow.clone(), names.clone(), out.clone());
+        for a in value_list(value_field(node.clone(), String::from("args"))) {
+            out = list_param_escapes(a.clone(), candidates.clone(), read.clone(), borrow.clone(), names.clone(), out.clone());
+        }
+        return out;
+    }
+    let mut callee_name = String::from("");
+    if (k == "fn") {
+        callee_name = value_str(value_field(node.clone(), String::from("name")));
+    }
+    if (k == "call") {
+        let callee = value_field(node.clone(), String::from("callee"));
+        if (node_kind(callee.clone()) == "var") {
+            callee_name = value_str(value_field(callee.clone(), String::from("name")));
+        }
+    }
+    if ((callee_name != "") && names.contains_key(&callee_name)) {
+        let args = value_list(value_field(node.clone(), String::from("args")));
+        let mut i = 0i64;
+        while (i < args.revl_length()) {
+            out = list_param_escapes((args)[(i) as usize].clone(), candidates.clone(), borrow_slot(borrow.clone(), callee_name.clone(), i), borrow.clone(), names.clone(), out.clone());
+            i = (i).checked_add(1i64).expect("revl: Int overflow");
+        }
+        return out;
+    }
+    for key in value_keys(node.clone()) {
+        out = list_param_escapes(value_field(node.clone(), key.clone()), candidates.clone(), false, borrow.clone(), names.clone(), out.clone());
+    }
+    return out;
+}
+
+pub fn compute_list_param_borrows(functions: Vec<Value>) -> std::collections::HashMap<String, Vec<i64>> {
+    let mut names = std::collections::HashMap::new();
+    for f in functions.clone() {
+        names.insert(value_str(value_field(f.clone(), String::from("name"))), String::from("1"));
+    }
+    let mut borrow = std::collections::HashMap::new();
+    for f in functions.clone() {
+        let mut slots: Vec<i64> = vec![];
+        let params = value_list(value_field(f.clone(), String::from("params")));
+        let mut i = 0i64;
+        while (i < params.revl_length()) {
+            if ((!value_bool(value_field(f.clone(), String::from("public")))) && is_list_type(value_str(value_field((params)[(i) as usize].clone(), String::from("type"))))) {
+                slots.push(i);
+            }
+            i = (i).checked_add(1i64).expect("revl: Int overflow");
+        }
+        borrow.insert(value_str(value_field(f.clone(), String::from("name"))), slots.clone());
+    }
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for f in functions.clone() {
+            let fname = value_str(value_field(f.clone(), String::from("name")));
+            let slots = (borrow.get(&fname).cloned()).unwrap_or_else(|| vec![]);
+            let params = value_list(value_field(f.clone(), String::from("params")));
+            let mut candidates = std::collections::HashMap::new();
+            for i in slots.clone() {
+                candidates.insert(value_str(value_field((params)[(i) as usize].clone(), String::from("name"))), String::from("1"));
+            }
+            if (slots.revl_length() > 0i64) {
+                let escaped = list_param_escapes(value_field(f.clone(), String::from("body")), candidates.clone(), false, borrow.clone(), names.clone(), std::collections::HashMap::new());
+                let mut kept: Vec<i64> = vec![];
+                for i in slots.clone() {
+                    if (!escaped.contains_key(&value_str(value_field((params)[(i) as usize].clone(), String::from("name"))))) {
+                        kept.push(i);
+                    }
+                }
+                if (kept.revl_length() != slots.revl_length()) {
+                    borrow.insert(fname.clone(), kept.clone());
+                    changed = true;
+                }
+            }
+        }
+    }
+    return borrow;
+}
+
+pub fn borrow_list_arg(arg_node: Value, rendered: String, ctx_: Ctx) -> String {
+    if ctx_.lp.contains_key(&ref_name(arg_node.clone())) {
+        return rendered;
+    }
+    let mut r = rendered.clone();
+    let place = strip_index_clone(arg_node.clone(), r.clone());
+    if (place != "") {
+        r = place.clone();
+    }
+    if is_atomic(node_kind(arg_node.clone())) {
+        return format!("&{}", r);
+    }
+    return format!("&({})", r);
+}
+
+pub fn call_arg(callee: String, index: i64, node: Value, rendered: String, ctx_: Ctx) -> String {
+    if borrow_slot(ctx_.fb.clone(), callee.clone(), index) {
+        return borrow_str_arg(node, rendered, ctx_);
+    }
+    if borrow_slot(ctx_.flb.clone(), callee.clone(), index) {
+        return borrow_list_arg(node, rendered, ctx_);
+    }
+    return by_value_arg(node, rendered, ctx_);
+}
+
+pub fn constructor(ctx_: Ctx, name: String, args: Vec<String>) -> String {
+    let adt = map_get(ctx_.ca.clone(), name.clone());
+    if resolved(adt.clone()) {
+        if (map_get(ctx_.cp.clone(), name.clone()) == "n") {
+            return format!("{}::{}", type_ident(adt), name);
+        }
+        return format!("{}::{}({})", type_ident(adt), name, (args)[(0i64) as usize]);
+    }
+    if (name == "None") {
+        return String::from("None");
+    }
+    if (((name == "Some") || (name == "Ok")) || (name == "Err")) {
+        return format!("{}({})", name, (args)[(0i64) as usize]);
+    }
+    return format!("<<UNSUPPORTED-ctor:{}>>", name);
+}
+
+pub fn match_pattern(ctx_: Ctx, arm: Value) -> String {
+    let pattern = value_str(value_field(arm.clone(), String::from("pattern")));
+    if (pattern == "_") {
+        return String::from("_");
+    }
+    let bind = value_str(value_field(arm.clone(), String::from("bind")));
+    let adt = map_get(ctx_.ca, pattern.clone());
+    let mut prefix = String::from("");
+    if resolved(adt.clone()) {
+        prefix = format!("{}::{}", type_ident(adt.clone()), pattern);
+    } else {
+        if is_builtin_ctor(pattern.clone()) {
+            prefix = pattern.clone();
+        } else {
+            return format!("<<UNSUPPORTED-match:{}>>", pattern);
+        }
+    }
+    if (bind != "") {
+        return format!("{}({})", prefix, value_ident(bind));
+    }
+    return prefix;
+}
+
+pub fn render_var(node: Value, ctx_: Ctx) -> String {
+    let name = value_str(value_field(node.clone(), String::from("name")));
+    let mangled = value_ident(name.clone());
+    let adt = map_get(ctx_.ca, name.clone());
+    if resolved(adt.clone()) {
+        return format!("{}::{}", type_ident(adt), mangled);
+    }
+    if is_builtin_ctor(name.clone()) {
+        return name;
+    }
+    return mangled;
+}
+
+pub fn render_bin(node: Value, ctx_: Ctx) -> String {
+    let op = node_op(node.clone());
+    if (op == "??") {
+        let ln = value_field(node.clone(), String::from("left"));
+        let mut left = render_expr(ln.clone(), ctx_.clone());
+        if (!is_atomic(node_kind(ln.clone()))) {
+            left = format!("({})", left);
+        }
+        return format!("{}.unwrap_or_else(|| {})", left, render_expr(value_field(node, String::from("right")), ctx_));
+    }
+    if (op == "+") {
+        let lf = value_field(node.clone(), String::from("left"));
+        let rf = value_field(node.clone(), String::from("right"));
+        if (v3_is_str(lf.clone(), ctx_.clone()) || v3_is_str(rf.clone(), ctx_.clone())) {
+            return format!("format!(\"{{}}{{}}\", {}, {})", render_expr(lf, ctx_.clone()), render_expr(rf, ctx_.clone()));
+        }
+    }
+    let opr = v3_bin_ops(op.clone());
+    if (opr == "") {
+        return format!("<<UNSUPPORTED-BIN:{}>>", op);
+    }
+    let ln = value_field(node.clone(), String::from("left"));
+    let rn = value_field(node.clone(), String::from("right"));
+    let mut left = render_expr(ln.clone(), ctx_.clone());
+    let mut right = render_expr(rn.clone(), ctx_.clone());
+    if ((op == "==") || (op == "!=")) {
+        let llit = borrowed_str_lit(ln.clone());
+        let rlit = borrowed_str_lit(rn.clone());
+        if ((rlit != "") && eq_operand_borrowable(ln.clone(), ctx_.clone())) {
+            right = rlit.clone();
+        }
+        if ((llit != "") && eq_operand_borrowable(rn.clone(), ctx_.clone())) {
+            left = llit.clone();
+        }
+        let lplace = strip_index_clone(ln.clone(), left.clone());
+        if (lplace != "") {
+            left = lplace.clone();
+        }
+        let rplace = strip_index_clone(rn.clone(), right.clone());
+        if (rplace != "") {
+            right = rplace.clone();
+        }
+    }
+    let opnd = node_operands(node.clone());
+    if (is_addsubmul(op.clone()) && (opnd == "Int")) {
+        return format!("({}).{}({}).expect(\"revl: Int overflow\")", left, checked_method(op), right);
+    }
+    if (is_addsubmul(op.clone()) && (opnd == "Int32")) {
+        return format!("({}).{}({}).expect(\"revl: Int32 overflow\")", left, checked_method(op), right);
+    }
+    if ((op == "%") && ((opnd == "Int") || (opnd == "Int32"))) {
+        return format!("({}).wrapping_rem({})", left, right);
+    }
+    if ((op == "/") && ((opnd == "Int") || (opnd == "Int32"))) {
+        return format!("(({}) as f64 / ({}) as f64)", left, right);
+    }
+    if ((op == "<<") || (op == ">>")) {
+        return format!("({} {} (({}) & 31))", left, opr, right);
+    }
+    return format!("({} {} {})", left, opr, right);
+}
+
+pub fn render_un(node: Value, ctx_: Ctx) -> String {
+    let op = node_op(node.clone());
+    let operand = render_expr(value_field(node.clone(), String::from("operand")), ctx_.clone());
+    if (op == "!") {
+        return format!("(!{})", operand);
+    }
+    if (op == "~") {
+        return format!("(!{})", operand);
+    }
+    if (op == "-") {
+        let opnd = node_operands(node.clone());
+        if (opnd == "Int") {
+            return format!("({}).checked_neg().expect(\"revl: Int overflow\")", operand);
+        }
+        if (opnd == "Int32") {
+            return format!("({}).checked_neg().expect(\"revl: Int32 overflow\")", operand);
+        }
+        return format!("(-{})", operand);
+    }
+    return format!("<<UNSUPPORTED-UN:{}>>", op);
+}
+
+pub fn render_component_call(node: Value, ctx_: Ctx) -> String {
+    let target = value_field(node.clone(), String::from("target"));
+    let method = mangle(mname(value_str(value_field(node.clone(), String::from("method")))));
+    let arg_nodes = value_list(value_field(node.clone(), String::from("args")));
+    let mut arg_exprs: Vec<String> = vec![];
+    for a in arg_nodes.clone() {
+        arg_exprs.push(render_expr(a.clone(), ctx_.clone()));
+    }
+    let tkind = node_kind(target.clone());
+    let mut tname = String::from("");
+    if (tkind == "req") {
+        tname = value_str(value_field(target.clone(), String::from("name")));
+    } else {
+        tname = ref_name(target.clone());
+    }
+    let recv_ty = map_get(ctx_.vt.clone(), tname.clone());
+    let raw_method = value_str(value_field(node.clone(), String::from("method")));
+    let mut bv: Vec<String> = vec![];
+    let mut i = 0i64;
+    if (recv_ty.revl_starts_with("Map[") && ((raw_method == "get") || (raw_method == "remove"))) {
+        while (i < arg_exprs.revl_length()) {
+            if (i == 0i64) {
+                bv.push(format!("&{}", (arg_exprs)[(0i64) as usize]));
+            } else {
+                bv.push((arg_exprs)[(i) as usize].clone());
+            }
+            i = (i).checked_add(1i64).expect("revl: Int overflow");
+        }
+    } else {
+        if recv_ty.revl_starts_with("Map[") {
+            while (i < arg_nodes.revl_length()) {
+                bv.push(by_value_reuse((arg_nodes)[(i) as usize].clone(), (arg_exprs)[(i) as usize].clone(), ctx_.clone()));
+                i = (i).checked_add(1i64).expect("revl: Int overflow");
+            }
+        } else {
+            while (i < arg_nodes.revl_length()) {
+                bv.push(by_value_arg((arg_nodes)[(i) as usize].clone(), (arg_exprs)[(i) as usize].clone(), ctx_.clone()));
+                i = (i).checked_add(1i64).expect("revl: Int overflow");
+            }
+        }
+    }
+    let mut recv = String::from("");
+    if (tkind == "req") {
+        recv = mangle(value_str(value_field(target.clone(), String::from("name"))));
+        if ctx_.rn.contains_key(&value_str(value_field(target.clone(), String::from("name")))) {
+            recv = map_get(ctx_.rn.clone(), value_str(value_field(target.clone(), String::from("name"))));
+        }
+    } else {
+        recv = render_expr(target.clone(), ctx_.clone());
+    }
+    return format!("{}.{}({})", recv, method, bv.revl_join(", "));
+}
+
+pub fn render_call(node: Value, ctx_: Ctx) -> String {
+    return render_call_to(node, ctx_, String::from(""));
+}
+
+pub fn render_call_to(node: Value, ctx_: Ctx, expected: String) -> String {
+    let callee_node = value_field(node.clone(), String::from("callee"));
+    if value_is_null(callee_node.clone()) {
+        return render_component_call(node, ctx_);
+    }
+    let arg_nodes = value_list(value_field(node.clone(), String::from("args")));
+    let ckind = node_kind(callee_node.clone());
+    let mut callee_name = String::from("");
+    if (ckind == "var") {
+        callee_name = value_str(value_field(callee_node.clone(), String::from("name")));
+    }
+    let pinned = value_str(value_field(node.clone(), String::from("expected")));
+    let bound = v3_generic_call(callee_name.clone(), arg_nodes.clone(), ctx_.clone(), if (pinned != "") { pinned.clone() } else { expected });
+    let mut arg_exprs: Vec<String> = vec![];
+    let mut ai = 0i64;
+    while (ai < arg_nodes.revl_length()) {
+        let a = (arg_nodes)[(ai) as usize].clone();
+        arg_exprs.push(render_expr_to(a.clone(), ctx_.clone(), arg_expected(callee_name.clone(), bound.clone(), ai, a.clone(), ctx_.clone())));
+        ai = (ai).checked_add(1i64).expect("revl: Int overflow");
+    }
+    if (ckind == "field") {
+        return String::from("<<UNSUPPORTED-method-call>>");
+    }
+    if ((callee_name != "") && (is_builtin_ctor(callee_name.clone()) || ctx_.ca.contains_key(&callee_name))) {
+        let mut cargs: Vec<String> = vec![];
+        let mut ci = 0i64;
+        while (ci < arg_nodes.revl_length()) {
+            cargs.push(by_value_arg((arg_nodes)[(ci) as usize].clone(), (arg_exprs)[(ci) as usize].clone(), ctx_.clone()));
+            ci = (ci).checked_add(1i64).expect("revl: Int overflow");
+        }
+        return constructor(ctx_, callee_name, cargs);
+    }
+    let mut callee = render_expr(callee_node.clone(), ctx_.clone());
+    if (!is_atomic(ckind.clone())) {
+        callee = format!("({})", callee);
+    }
+    let mut bv: Vec<String> = vec![];
+    let mut i = 0i64;
+    while (i < arg_nodes.revl_length()) {
+        bv.push(call_arg(callee_name.clone(), i, (arg_nodes)[(i) as usize].clone(), (arg_exprs)[(i) as usize].clone(), ctx_.clone()));
+        i = (i).checked_add(1i64).expect("revl: Int overflow");
+    }
+    if (ckind == "var") {
+        callee.push_str(&turbofish(callee_name.clone(), bound.clone(), ctx_.clone()));
+    }
+    return format!("{}({})", callee, bv.revl_join(", "));
+}
+
+pub fn render_index(node: Value, ctx_: Ctx) -> String {
+    let tn = value_field(node.clone(), String::from("target"));
+    let mut target = render_expr(tn.clone(), ctx_.clone());
+    if (!is_atomic(node_kind(tn.clone()))) {
+        target = format!("({})", target);
+    }
+    return format!("({})[({}) as usize].clone()", target, render_expr(value_field(node, String::from("index")), ctx_));
+}
+
+pub fn render_list(node: Value, ctx_: Ctx) -> String {
+    let mut parts: Vec<String> = vec![];
+    for it in value_list(value_field(node.clone(), String::from("items"))) {
+        parts.push(by_value_reuse(it.clone(), render_expr(it.clone(), ctx_.clone()), ctx_.clone()));
+    }
+    return (String::from("vec![").revl_concat(&parts.revl_join(", "))).revl_concat("]");
+}
+
+pub fn render_arrow(node: Value, ctx_: Ctx) -> String {
+    let mut ps: Vec<String> = vec![];
+    let declared = value_list(value_field(node.clone(), String::from("param_types")));
+    let mut vt = ctx_.vt;
+    let mut rn = ctx_.rn;
+    let mut bp = ctx_.bp;
+    let mut lp = ctx_.lp;
+    let mut i = 0i64;
+    for p in value_list(value_field(node.clone(), String::from("params"))) {
+        let name = value_str(p.clone());
+        let mut ptype = String::from("");
+        if (i < declared.revl_length()) {
+            ptype = value_str((declared)[(i) as usize].clone());
+        }
+        vt.insert(name.clone(), ptype.clone());
+        rn.remove(&name);
+        bp.remove(&name);
+        lp.remove(&name);
+        let mut param = value_ident(name.clone());
+        if ((ptype != "") && (!is_fn_type(ptype.clone()))) {
+            param = format!("{}: {}", param, rust_type_t(Value::new(serde_json::Value::from(ptype.clone())), ctx_.tn.clone()));
+        }
+        ps.push(param.clone());
+        i = (i).checked_add(1i64).expect("revl: Int overflow");
+    }
+    let inner = Ctx { vt: vt.clone(), fr: ctx_.fr.clone(), ca: ctx_.ca.clone(), cp: ctx_.cp.clone(), rbf: ctx_.rbf.clone(), tn: ctx_.tn.clone(), rn: rn.clone(), fb: ctx_.fb.clone(), bp: bp.clone(), flb: ctx_.flb.clone(), lp: lp.clone(), ft: ctx_.ft.clone(), mu: ctx_.mu.clone(), mf: ctx_.mf.clone(), fo: ctx_.fo, fp: ctx_.fp.clone(), tp: ctx_.tp.clone(), dz: ctx_.dz.clone(), cr: ctx_.cr.clone(), rm: ctx_.rm.clone() };
+    return format!("move |{}| {{ {} }}", ps.revl_join(", "), render_expr(value_field(node, String::from("body")), inner));
+}
+
+pub fn render_field(node: Value, ctx_: Ctx) -> String {
+    let tn = value_field(node.clone(), String::from("target"));
+    let mut target = render_expr(tn.clone(), ctx_.clone());
+    let sized = value_bool(value_field(node.clone(), String::from("sized_length")));
+    if ((node_kind(tn.clone()) == "index") && target.revl_ends_with(".clone()")) {
+        let place = target.revl_slice(0i64, (target.revl_length()).checked_sub(8i64).expect("revl: Int overflow"));
+        return if sized { format!("{}.revl_length()", place) } else { format!("{}.{}.clone()", place, mangle(value_str(value_field(node, String::from("name"))))) };
+    }
+    if (!is_atomic(node_kind(tn.clone()))) {
+        target = format!("({})", target);
+    }
+    return if sized { format!("{}.revl_length()", target) } else { format!("{}.{}", target, mangle(value_str(value_field(node, String::from("name"))))) };
+}
+
+pub fn render_record(node: Value, ctx_: Ctx) -> String {
+    let fields = value_list(value_field(node.clone(), String::from("fields")));
+    let mut names: Vec<String> = vec![];
+    for f in fields.clone() {
+        names.push(value_str(value_at(f.clone(), 0i64)));
+    }
+    let tn = record_type_for_fields(ctx_.clone(), names.clone());
+    let mut body: Vec<String> = vec![];
+    for f in fields {
+        let k = value_str(value_at(f.clone(), 0i64));
+        let vnode = value_at(f.clone(), 1i64);
+        let r = by_value_arg(vnode.clone(), render_expr(vnode.clone(), ctx_.clone()), ctx_.clone());
+        body.push(format!("{}: {}", mangle(k.clone()), r));
+    }
+    return format!("{} {{ {} }}", tn, body.revl_join(", "));
+}
+
+pub fn render_match(node: Value, ctx_: Ctx) -> String {
+    let snode = value_field(node.clone(), String::from("scrutinee"));
+    let scrut = by_value_reuse(snode.clone(), render_expr(snode.clone(), ctx_.clone()), ctx_.clone());
+    let arms = value_list(value_field(node.clone(), String::from("arms")));
+    let mut lines = vec![format!("match {} {{", scrut)];
+    let mut hasWild = false;
+    for arm in arms {
+        let pat = match_pattern(ctx_.clone(), arm.clone());
+        if (value_str(value_field(arm.clone(), String::from("pattern"))) == "_") {
+            hasWild = true;
+        }
+        let body = render_expr(value_field(arm.clone(), String::from("body")), ctx_.clone());
+        lines.push(format!("    {} => {},", pat, body));
+    }
+    if (!hasWild) {
+        lines.push(String::from("    _ => unreachable!(),"));
+    }
+    lines.push(String::from("}"));
+    return lines.revl_join(&newline());
+}
+
+pub fn escape_braces(s: String) -> String {
+    let mut out = String::from("");
+    let mut i = 0i64;
+    while (i < s.revl_length()) {
+        let ch = { s.chars().nth((i) as usize).unwrap().to_string() };
+        if (ch == "{") {
+            out.push_str("{{");
+        } else {
+            if (ch == "}") {
+                out.push_str("}}");
+            } else {
+                out.push_str(&ch);
+            }
+        }
+        i = (i).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return out;
+}
+
+pub fn render_interp(node: Value, ctx_: Ctx) -> String {
+    let mut fmt: Vec<String> = vec![];
+    let mut args: Vec<String> = vec![];
+    for part in value_list(value_field(node.clone(), String::from("parts"))) {
+        let k = value_str(value_at(part.clone(), 0i64));
+        let v = value_at(part.clone(), 1i64);
+        if (k == "text") {
+            fmt.push(escape_braces(value_str(v.clone())));
+        } else {
+            fmt.push(String::from("{}"));
+            if v3_is_float(v.clone()) {
+                args.push(format!("revl_ftoa({})", render_expr(v.clone(), ctx_.clone())));
+            } else {
+                let r = render_expr(v.clone(), ctx_.clone());
+                let place = strip_index_clone(v.clone(), r.clone());
+                if (place != "") {
+                    args.push(place.clone());
+                } else {
+                    args.push(r.clone());
+                }
+            }
+        }
+    }
+    let joined = fmt.revl_join("");
+    if (args.revl_length() == 0i64) {
+        return format!("format!({})", string_lit(Value::new(serde_json::Value::from(joined))));
+    }
+    return format!("format!({}, {})", string_lit(Value::new(serde_json::Value::from(joined))), args.revl_join(", "));
+}
+
+pub fn render_inner(node: Value, ctx_: Ctx) -> String {
+    let kind = node_kind(node.clone());
+    if (kind == "lit") {
+        return rust_v3_lit(node);
+    }
+    if (kind == "name") {
+        let idv = value_str(value_field(node.clone(), String::from("id")));
+        if ctx_.rn.contains_key(&idv) {
+            return map_get(ctx_.rn.clone(), idv);
+        }
+        return value_ident(idv);
+    }
+    if (kind == "var") {
+        return render_var(node, ctx_);
+    }
+    if (kind == "req") {
+        let orig = value_str(value_field(node.clone(), String::from("name")));
+        if ctx_.rn.contains_key(&orig) {
+            return map_get(ctx_.rn.clone(), orig);
+        }
+        return mangle(orig);
+    }
+    if (kind == "config") {
+        let mut base = String::from("config");
+        if ctx_.rn.contains_key(&String::from("config")) {
+            base = map_get(ctx_.rn.clone(), String::from("config"));
+        }
+        return format!("{}.{}.clone()", base, mangle(value_str(value_field(node, String::from("field")))));
+    }
+    if (kind == "fn") {
+        let raw = value_str(value_field(node.clone(), String::from("name")));
+        let fname = value_ident(raw.clone());
+        let anodes = value_list(value_field(node.clone(), String::from("args")));
+        let mut parts: Vec<String> = vec![];
+        let mut i = 0i64;
+        while (i < anodes.revl_length()) {
+            parts.push(call_arg(raw.clone(), i, (anodes)[(i) as usize].clone(), render_expr((anodes)[(i) as usize].clone(), ctx_.clone()), ctx_.clone()));
+            i = (i).checked_add(1i64).expect("revl: Int overflow");
+        }
+        return format!("{}({})", fname, parts.revl_join(", "));
+    }
+    if (kind == "adt") {
+        let mut aa: Vec<String> = vec![];
+        for a in value_list(value_field(node.clone(), String::from("args"))) {
+            aa.push(by_value_arg(a.clone(), render_expr(a.clone(), ctx_.clone()), ctx_.clone()));
+        }
+        return constructor(ctx_, value_str(value_field(node, String::from("case"))), aa);
+    }
+    if (kind == "bin") {
+        return render_bin(node, ctx_);
+    }
+    if (kind == "un") {
+        return render_un(node, ctx_);
+    }
+    if (kind == "call") {
+        return render_call(node, ctx_);
+    }
+    if (kind == "field") {
+        return render_field(node, ctx_);
+    }
+    if (kind == "record") {
+        return render_record(node, ctx_);
+    }
+    if (kind == "match") {
+        return render_match(node, ctx_);
+    }
+    if (kind == "index") {
+        return render_index(node, ctx_);
+    }
+    if (kind == "if") {
+        let tn = value_field(node.clone(), String::from("then"));
+        let en = value_field(node.clone(), String::from("else"));
+        return format!("if {} {{ {} }} else {{ {} }}", render_expr(value_field(node, String::from("cond")), ctx_.clone()), by_value_tail(tn.clone(), render_expr(tn.clone(), ctx_.clone()), ctx_.clone()), by_value_tail(en.clone(), render_expr(en.clone(), ctx_.clone()), ctx_.clone()));
+    }
+    if (kind == "list") {
+        return render_list(node, ctx_);
+    }
+    if (kind == "maplit") {
+        return String::from("std::collections::HashMap::new()");
+    }
+    if (kind == "arrow") {
+        return render_arrow(node, ctx_);
+    }
+    if (kind == "len") {
+        let target = render_expr(value_field(node.clone(), String::from("target")), ctx_.clone());
+        return format!("{}.revl_length()", target);
+    }
+    if (kind == "builtin") {
+        return render_builtin(node, ctx_);
+    }
+    if (kind == "interp") {
+        return render_interp(node, ctx_);
+    }
+    if (kind == "host") {
+        return render_host(node, ctx_);
+    }
+    if (kind == "subscribe") {
+        return render_subscribe(node, ctx_);
+    }
+    return format!("<<UNSUPPORTED-EXPR:{}>>", kind);
+}
+
+pub fn checked_div_expr(method: String, target: String, arg: String) -> String {
+    let mut ok = String::from("a / b");
+    if (method == "checked_div_floor") {
+        ok = String::from("{ let q = a / b; if a % b != 0 && ((a < 0) != (b < 0)) { q - 1 } else { q } }");
+    }
+    if (method == "checked_div_euclid") {
+        ok = String::from("a.div_euclid(b)");
+    }
+    if (method == "checked_mod") {
+        ok = String::from("if b == -1 { 0 } else { a.rem_euclid(b).abs() }");
+    }
+    let mut overflow = format!("else if a == i64::MIN && b == -1 {{ Err::<i64, String>(\"revl: Int overflow\".to_string()) }} ");
+    if (method == "checked_mod") {
+        overflow = String::from("");
+    }
+    return format!("{{ let a = ({}); let b = ({}); if b == 0 {{ Err::<i64, String>(\"revl: division by zero\".to_string()) }} {}else {{ Ok::<i64, String>({}) }} }}", target, arg, overflow, ok);
+}
+
+pub fn checked_arith_expr(method: String, target: String, arg: String) -> String {
+    return format!("{{ let a = ({}); let b = ({}); match a.{}(b) {{ Some(v) => Ok::<i64, String>(v), None => Err::<i64, String>(\"revl: Int overflow\".to_string()) }} }}", target, arg, method);
+}
+
+pub fn render_builtin(node: Value, ctx_: Ctx) -> String {
+    let method = value_str(value_field(node.clone(), String::from("method")));
+    let target_node = value_field(node.clone(), String::from("target"));
+    let mut target = render_expr(target_node.clone(), ctx_.clone());
+    let tplace = strip_index_clone(target_node.clone(), target.clone());
+    if (tplace != "") {
+        target = tplace.clone();
+    }
+    if (!is_atomic(node_kind(target_node.clone()))) {
+        target = format!("({})", target);
+    }
+    let args = value_list(value_field(node.clone(), String::from("args")));
+    if str_readonly_arg_builtin(method.clone()) {
+        let recv_type = v3_infer_type(target_node.clone(), ctx_.clone());
+        let mut refs: Vec<String> = vec![];
+        for a in args.clone() {
+            let mut r = render_expr(a.clone(), ctx_.clone());
+            let iplace = strip_index_clone(a.clone(), r.clone());
+            if (iplace != "") {
+                r = iplace.clone();
+            }
+            if (((method == "indexOf") && (recv_type != "Str")) && ctx_.bp.contains_key(&ref_name(a.clone()))) {
+                r = format!("{}.to_string()", r);
+            }
+            let lit = borrowed_str_lit(a.clone());
+            if ((lit != "") && ((method != "indexOf") || (recv_type == "Str"))) {
+                refs.push(lit.clone());
+            } else {
+                refs.push(format!("&{}", r));
+            }
+        }
+        let mut helper = method.clone();
+        if (method == "indexOf") {
+            helper = String::from("index_of");
+        }
+        if (method == "startsWith") {
+            helper = String::from("starts_with");
+        }
+        if (method == "endsWith") {
+            helper = String::from("ends_with");
+        }
+        return format!("{}.revl_{}({})", target, helper, refs.revl_join(", "));
+    }
+    let mut rendered: Vec<String> = vec![];
+    for a in args {
+        let mut r = render_expr(a.clone(), ctx_.clone());
+        if (((method != "lookup") && (method != "has")) && (method != "remove")) {
+            r = by_value_reuse(a.clone(), r.clone(), ctx_.clone());
+        }
+        rendered.push(r.clone());
+    }
+    if (((method == "checked_add") || (method == "checked_sub")) || (method == "checked_mul")) {
+        return checked_arith_expr(method, target, (rendered)[(0i64) as usize].clone());
+    }
+    if ((((method == "checked_div_trunc") || (method == "checked_div_floor")) || (method == "checked_div_euclid")) || (method == "checked_mod")) {
+        return checked_div_expr(method, target, (rendered)[(0i64) as usize].clone());
+    }
+    if (method == "to_str") {
+        return format!("({}).to_string()", target);
+    }
+    if (method == "to_char") {
+        return format!("{{ let _cp: i64 = {}; if _cp < 0 || _cp > 0x10FFFF {{ String::new() }} else {{ char::from_u32(_cp as u32).map(|c| c.to_string()).unwrap_or_default() }} }}", target);
+    }
+    if (method == "length") {
+        return format!("{}.revl_length()", target);
+    }
+    if (method == "trim") {
+        return format!("{{ let _rc: &str = &{}; _rc.trim_matches(&[' ', '\\t', '\\n', '\\r'][..]).to_string() }}", target);
+    }
+    return format!("<<UNSUPPORTED-BUILTIN:{}>>", method);
+}
+
+pub fn render_host(node: Value, ctx_: Ctx) -> String {
+    if (!value_is_null(value_field(node.clone(), String::from("replay")))) {
+        return String::from("<<UNSUPPORTED-host-replay>>");
+    }
+    let fname = value_str(value_field(node.clone(), String::from("fn")));
+    let parts = fname.revl_split(".");
+    let root_ = (parts)[(0i64) as usize].clone();
+    let mut method = String::from("");
+    let mut pi = 1i64;
+    while (pi < parts.revl_length()) {
+        if (pi > 1i64) {
+            method.push_str(".");
+        }
+        method.push_str(&(parts)[(pi) as usize]);
+        pi = (pi).checked_add(1i64).expect("revl: Int overflow");
+    }
+    let mut rendered: Vec<String> = vec![];
+    for a in value_list(value_field(node.clone(), String::from("args"))) {
+        rendered.push(render_expr(a.clone(), ctx_.clone()));
+    }
+    return format!("{}::{}({})", root_, mname(method), rendered.revl_join(", "));
+}
+
+pub fn hex4(n: i64) -> String {
+    let digits = String::from("0123456789abcdef");
+    let mut out = String::from("");
+    let mut shift = 4096i64;
+    while (shift >= 1i64) {
+        let d = { let (a, b) = ((({ let (a, b) = ((n), (shift)); let q = a / b; if a % b != 0 && ((a < 0) != (b < 0)) { q - 1 } else { q } })), (16i64)); if b == -1 { 0 } else { a.rem_euclid(b).abs() } };
+        out.push_str(&(digits.revl_slice(d, (d).checked_add(1i64).expect("revl: Int overflow"))));
+        shift = { let (a, b) = ((shift), (16i64)); let q = a / b; if a % b != 0 && ((a < 0) != (b < 0)) { q - 1 } else { q } };
+    }
+    return out;
+}
+
+pub fn json_str(s: String) -> String {
+    let mut out = String::from("\"");
+    let mut i = 0i64;
+    let n = s.revl_length();
+    while (i < n) {
+        let cp = { s.chars().nth((i) as usize).unwrap() as u32 as i64 };
+        if (cp == 92i64) {
+            out.push_str("\\\\");
+        } else {
+            if (cp == 34i64) {
+                out.push_str("\\\"");
+            } else {
+                if (cp == 8i64) {
+                    out.push_str("\\b");
+                } else {
+                    if (cp == 12i64) {
+                        out.push_str("\\f");
+                    } else {
+                        if (cp == 10i64) {
+                            out.push_str("\\n");
+                        } else {
+                            if (cp == 13i64) {
+                                out.push_str("\\r");
+                            } else {
+                                if (cp == 9i64) {
+                                    out.push_str("\\t");
+                                } else {
+                                    if ((cp >= 32i64) && (cp <= 126i64)) {
+                                        out.push_str(&(s.revl_slice(i, (i).checked_add(1i64).expect("revl: Int overflow"))));
+                                    } else {
+                                        if (cp < 65536i64) {
+                                            out = (out.revl_concat("\\u")).revl_concat(&hex4(cp));
+                                        } else {
+                                            let rest = (cp).checked_sub(65536i64).expect("revl: Int overflow");
+                                            out = (out.revl_concat("\\u")).revl_concat(&hex4((55296i64).checked_add({ let (a, b) = ((rest), (1024i64)); let q = a / b; if a % b != 0 && ((a < 0) != (b < 0)) { q - 1 } else { q } }).expect("revl: Int overflow")));
+                                            out = (out.revl_concat("\\u")).revl_concat(&hex4((56320i64).checked_add({ let (a, b) = ((rest), (1024i64)); if b == -1 { 0 } else { a.rem_euclid(b).abs() } }).expect("revl: Int overflow")));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        i = (i).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return out.revl_concat("\"");
+}
+
+pub fn json_dumps(v: Value) -> String {
+    let k = value_kind(v.clone());
+    if (k == "null") {
+        return String::from("null");
+    }
+    if (k == "bool") {
+        if value_bool(v.clone()) {
+            return String::from("true");
+        }
+        return String::from("false");
+    }
+    if (k == "int") {
+        return num_str(v);
+    }
+    if (k == "str") {
+        return json_str(value_str(v));
+    }
+    if (k == "list") {
+        let mut parts: Vec<String> = vec![];
+        for item in value_list(v.clone()) {
+            parts.push(json_dumps(item.clone()));
+        }
+        return format!("[{}]", parts.revl_join(", "));
+    }
+    if (k == "record") {
+        let mut parts: Vec<String> = vec![];
+        for key in value_keys(v.clone()) {
+            parts.push(format!("{}: {}", json_str(key.clone()), json_dumps(value_field(v.clone(), key.clone()))));
+        }
+        return format!("{{{}}}", parts.revl_join(", "));
+    }
+    return format!("<<UNSUPPORTED-json-kind:{}>>", k);
+}
+
+pub fn stream_head(node: Value, ctx_: Ctx) -> String {
+    if (node_kind(node.clone()) == "stream-merge") {
+        let mut parts: Vec<String> = vec![];
+        for src in value_list(value_field(node.clone(), String::from("sources"))) {
+            parts.push(format!("&{}", stream_head(src.clone(), ctx_.clone())));
+        }
+        return format!("Stream::merge({})", parts.revl_join(", "));
+    }
+    return render_expr(node, ctx_);
+}
+
+pub fn stream_stage_arrow(stage: Value, ctx_: Ctx) -> String {
+    let fnode = value_field(stage.clone(), String::from("fn"));
+    let params = value_list(value_field(fnode.clone(), String::from("params")));
+    if ((node_kind(fnode.clone()) != "arrow") || (params.revl_length() != 1i64)) {
+        return format!("<<UNSUPPORTED-stream-stage-arrow:{}>>", value_str(value_field(stage, String::from("stage"))));
+    }
+    let raw = value_str((params)[(0i64) as usize].clone());
+    let pname = value_ident(raw.clone());
+    let mut ret = String::from("String");
+    if (value_str(value_field(stage.clone(), String::from("stage"))) == "filter") {
+        ret = String::from("bool");
+    }
+    let body = render_expr(value_field(fnode.clone(), String::from("body")), set_rn(ctx_.clone(), { let mut c = ctx_.rn.clone(); c.insert(raw.clone(), pname.clone()); c }));
+    return format!("|{}: String| -> {} {{ {} }}", pname, ret, body);
+}
+
+pub fn stream_chain(head: Value, stages: Vec<Value>, ctx_: Ctx) -> String {
+    let mut out = stream_head(head.clone(), ctx_.clone());
+    for stage in stages {
+        let kind = value_str(value_field(stage.clone(), String::from("stage")));
+        if (kind == "take") {
+            out = format!("Stream::take(&{}, {}usize)", out, value_int(value_field(stage.clone(), String::from("count"))));
+        } else {
+            if ((kind == "map") || (kind == "filter")) {
+                out = format!("Stream::{}(&{}, {})", kind, out, stream_stage_arrow(stage.clone(), ctx_.clone()));
+            } else {
+                out = format!("<<UNSUPPORTED-stream-combinator:{}>>", kind);
+            }
+        }
+    }
+    return out;
+}
+
+pub fn render_subscribe(node: Value, ctx_: Ctx) -> String {
+    if (!value_is_null(value_field(node.clone(), String::from("replay")))) {
+        return String::from("<<UNSUPPORTED-stream-replay>>");
+    }
+    if (!value_is_null(value_field(node.clone(), String::from("drain")))) {
+        return String::from("<<UNSUPPORTED-stream-drain>>");
+    }
+    let mut policy = value_str(value_field(node.clone(), String::from("policy")));
+    if (policy == "") {
+        policy = String::from("error");
+    }
+    let capacity = value_int(value_opt(node.clone(), String::from("buffer")).unwrap_or_else(|| Value::new(serde_json::Value::from(0i64))));
+    let stream = stream_chain(value_field(node.clone(), String::from("stream")), value_list(value_field(node.clone(), String::from("stages"))), ctx_.clone());
+    return format!("Stream::subscribe(&{}, {}, {}usize)", stream, string_lit(Value::new(serde_json::Value::from(policy))), capacity);
+}
+
+pub fn render_expr(node: Value, ctx_: Ctx) -> String {
+    let w = value_str(value_field(node.clone(), String::from("widen")));
+    if (w == "Float") {
+        return format!("({} as f64)", render_inner(node, ctx_));
+    }
+    if (w == "Int") {
+        return format!("({} as i64)", render_inner(node, ctx_));
+    }
+    return render_inner(node, ctx_);
+}
+
+pub fn render_expr_to(node: Value, ctx_: Ctx, expected: String) -> String {
+    if ((expected == "") || (value_str(value_field(node.clone(), String::from("widen"))) != "")) {
+        return render_expr(node, ctx_);
+    }
+    if ((node_kind(node.clone()) == "call") && (!value_is_null(value_field(node.clone(), String::from("callee"))))) {
+        return render_call_to(node, ctx_, expected);
+    }
+    return render_expr(node, ctx_);
+}
+
+pub fn type_words(surface: String) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    let mut word = String::from("");
+    let mut i = 0i64;
+    while (i < surface.revl_length()) {
+        let ch = { surface.chars().nth((i) as usize).unwrap().to_string() };
+        if is_word_char(ch.clone()) {
+            word.push_str(&ch);
+        } else {
+            if (word != "") {
+                out.push(word.clone());
+            }
+            word = String::from("");
+        }
+        i = (i).checked_add(1i64).expect("revl: Int overflow");
+    }
+    if (word != "") {
+        out.push(word.clone());
+    }
+    return out;
+}
+
+pub fn fn_params_map(functions: Vec<Value>) -> std::collections::HashMap<String, Vec<String>> {
+    let mut fp = std::collections::HashMap::new();
+    for fnode in functions {
+        let mut ps: Vec<String> = vec![];
+        for p in value_list(value_field(fnode.clone(), String::from("params"))) {
+            ps.push(value_str(value_field(p.clone(), String::from("type"))));
+        }
+        fp.insert(value_str(value_field(fnode.clone(), String::from("name"))), ps.clone());
+        let listed = value_list(value_field(fnode.clone(), String::from("type_params")));
+        if (listed.revl_length() > 0i64) {
+            let mut names: Vec<String> = vec![];
+            for t in listed.clone() {
+                names.push(value_str(t.clone()));
+            }
+            fp.insert(String::from("@tp ").revl_concat(&value_str(value_field(fnode.clone(), String::from("name")))), names.clone());
+        }
+    }
+    return fp;
+}
+
+pub fn listed_used(listed: Vec<String>, surfaces: Vec<String>) -> Vec<String> {
+    let mut used: Vec<String> = vec![];
+    for surface in surfaces {
+        for word in type_words(surface.clone()) {
+            used.push(word);
+        }
+    }
+    let mut names: Vec<String> = vec![];
+    for n in listed {
+        if (used.revl_index_of(&n) >= 0i64) {
+            names.push(n.clone());
+        }
+    }
+    return names;
+}
+
+pub fn v3_subst(surface: String, mapping: std::collections::HashMap<String, String>) -> String {
+    let surface_revl_cs: std::vec::Vec<char> = surface.chars().collect();
+    if (({ let mut ks: std::vec::Vec<String> = mapping.keys().cloned().collect(); ks.sort(); ks }).revl_length() == 0i64) {
+        return surface;
+    }
+    let mut out = String::from("");
+    let mut word = String::from("");
+    let mut i = 0i64;
+    while (i < (surface_revl_cs.len() as i64)) {
+        let ch = { surface_revl_cs[(i) as usize].to_string() };
+        if is_word_char(ch.clone()) {
+            word.push_str(&ch);
+        } else {
+            if (word != "") {
+                out.push_str(&((mapping.get(&word).cloned()).unwrap_or_else(|| word)));
+            }
+            word = String::from("");
+            out.push_str(&ch);
+        }
+        i = (i).checked_add(1i64).expect("revl: Int overflow");
+    }
+    if (word != "") {
+        out.push_str(&((mapping.get(&word).cloned()).unwrap_or_else(|| word)));
+    }
+    return out;
+}
+
+pub fn v3_unify(pattern: String, actual: String, params: Vec<String>, bound: std::collections::HashMap<String, String>) -> std::collections::HashMap<String, String> {
+    let p = trim(pattern.clone());
+    let a = trim(actual.clone());
+    if (params.revl_index_of(&p) >= 0i64) {
+        if ((bound.get(&p).cloned()).unwrap_or_else(|| String::from("")) == "") {
+            return { let mut c = bound.clone(); c.insert(p.clone(), a.clone()); c };
+        }
+        return bound;
+    }
+    let pl = p.revl_index_of("[");
+    let al = a.revl_index_of("[");
+    if (((((pl > 0i64) && p.revl_ends_with("]")) && (al > 0i64)) && a.revl_ends_with("]")) && (p.revl_slice(0i64, pl) == a.revl_slice(0i64, al))) {
+        let ps = split_generic(p.revl_slice((pl).checked_add(1i64).expect("revl: Int overflow"), (p.revl_length()).checked_sub(1i64).expect("revl: Int overflow")));
+        let as__ = split_generic(a.revl_slice((al).checked_add(1i64).expect("revl: Int overflow"), (a.revl_length()).checked_sub(1i64).expect("revl: Int overflow")));
+        if (ps.revl_length() == as__.revl_length()) {
+            let mut b = bound.clone();
+            let mut i = 0i64;
+            while (i < ps.revl_length()) {
+                b = v3_unify((ps)[(i) as usize].clone(), (as__)[(i) as usize].clone(), params.clone(), b.clone());
+                i = (i).checked_add(1i64).expect("revl: Int overflow");
+            }
+            return b;
+        }
+    }
+    return bound;
+}
+
+pub fn callee_tparams(name: String, ctx_: Ctx) -> Vec<String> {
+    let mut found: Vec<String> = vec![];
+    let mut surfaces = (ctx_.fp.get(&name).cloned()).unwrap_or_else(|| vec![]);
+    surfaces.push(map_get(ctx_.fr.clone(), name.clone()));
+    let listed = (ctx_.fp.get(&String::from("@tp ").revl_concat(&name)).cloned()).unwrap_or_else(|| vec![]);
+    if (listed.revl_length() > 0i64) {
+        return listed_used(listed.clone(), surfaces.clone());
+    }
+    for surface in surfaces {
+        for word in type_words(surface) {
+            if ((((word.revl_length() == 1i64) && (String::from("ABCDEFGHIJKLMNOPQRSTUVWXYZ").revl_index_of(&word) >= 0i64)) && ((!ctx_.tn.contains_key(&word)) || (ctx_.tp.revl_index_of(&word) >= 0i64))) && (found.revl_index_of(&word) < 0i64)) {
+                found.push(word.clone());
+            }
+        }
+    }
+    return found;
+}
+
+pub fn v3_generic_call(name: String, arg_nodes: Vec<Value>, ctx_: Ctx, expected: String) -> std::collections::HashMap<String, String> {
+    let mut bound = std::collections::HashMap::new();
+    let tparams = callee_tparams(name.clone(), ctx_.clone());
+    if (tparams.revl_length() == 0i64) {
+        return bound;
+    }
+    let params = (ctx_.fp.get(&name).cloned()).unwrap_or_else(|| vec![]);
+    let mut i = 0i64;
+    while ((i < params.revl_length()) && (i < arg_nodes.revl_length())) {
+        let actual = v3_infer_type((arg_nodes)[(i) as usize].clone(), ctx_.clone());
+        let mut mentions = false;
+        for w in type_words(actual.clone()) {
+            if (tparams.revl_index_of(&w) >= 0i64) {
+                mentions = true;
+            }
+        }
+        if ((actual != "") && (!mentions)) {
+            bound = v3_unify((params)[(i) as usize].clone(), actual.clone(), tparams.clone(), bound.clone());
+        }
+        i = (i).checked_add(1i64).expect("revl: Int overflow");
+    }
+    let mut unbound = false;
+    for t in tparams.clone() {
+        if (!bound.contains_key(&t)) {
+            unbound = true;
+        }
+    }
+    if ((expected != "") && unbound) {
+        bound = v3_unify(map_get(ctx_.fr.clone(), name.clone()), expected.clone(), tparams.clone(), bound.clone());
+    }
+    return bound;
+}
+
+pub fn return_only_tparams(name: String, ctx_: Ctx) -> Vec<String> {
+    let tparams = callee_tparams(name.clone(), ctx_.clone());
+    let mut used: Vec<String> = vec![];
+    for p in (ctx_.fp.get(&name).cloned()).unwrap_or_else(|| vec![]) {
+        for w in type_words(p) {
+            used.push(w);
+        }
+    }
+    let mut out: Vec<String> = vec![];
+    for t in tparams {
+        if (used.revl_index_of(&t) < 0i64) {
+            out.push(t.clone());
+        }
+    }
+    return out;
+}
+
+pub fn turbofish(name: String, bound: std::collections::HashMap<String, String>, ctx_: Ctx) -> String {
+    let only = return_only_tparams(name.clone(), ctx_.clone());
+    if (only.revl_length() == 0i64) {
+        return String::from("");
+    }
+    for t in only.clone() {
+        if (!bound.contains_key(&t)) {
+            return String::from("");
+        }
+    }
+    let mut items: Vec<String> = vec![];
+    for t in callee_tparams(name.clone(), ctx_.clone()) {
+        if (only.revl_index_of(&t) >= 0i64) {
+            items.push(rust_type_t(Value::new(serde_json::Value::from(map_get(bound.clone(), t.clone()))), ctx_.tn.clone()));
+        } else {
+            items.push(String::from("_"));
+        }
+    }
+    return format!("::<{}>", items.revl_join(", "));
+}
+
+pub fn arg_expected(callee: String, bound: std::collections::HashMap<String, String>, idx: i64, arg: Value, ctx_: Ctx) -> String {
+    if ((node_kind(arg.clone()) != "call") || value_is_null(value_field(arg.clone(), String::from("callee")))) {
+        return String::from("");
+    }
+    let inner = value_field(arg.clone(), String::from("callee"));
+    if (node_kind(inner.clone()) != "var") {
+        return String::from("");
+    }
+    if (return_only_tparams(value_str(value_field(inner.clone(), String::from("name"))), ctx_.clone()).revl_length() == 0i64) {
+        return String::from("");
+    }
+    let params = (ctx_.fp.get(&callee).cloned()).unwrap_or_else(|| vec![]);
+    if (idx >= params.revl_length()) {
+        return String::from("");
+    }
+    let outer = callee_tparams(callee.clone(), ctx_.clone());
+    let slot = if (outer.revl_length() > 0i64) { v3_subst((params)[(idx) as usize].clone(), bound.clone()) } else { (params)[(idx) as usize].clone() };
+    for w in type_words(slot.clone()) {
+        if (outer.revl_index_of(&w) >= 0i64) {
+            return String::from("");
+        }
+    }
+    return slot;
+}
+
+pub fn provide_methods(body: Vec<Value>, key: String) -> Vec<Value> {
+    for s in body {
+        if ((value_str(value_field(s.clone(), String::from("step"))) == "provide") && (value_str(value_field(s.clone(), String::from("name"))) == key)) {
+            return value_list(value_field(s, String::from("methods")));
+        }
+    }
+    return vec![];
+}
+
+pub fn service_param_type(svc_method: Value, pname: String) -> Value {
+    for mp in value_list(value_field(svc_method.clone(), String::from("params"))) {
+        if (value_str(value_field(mp.clone(), String::from("name"))) == pname) {
+            return value_field(mp, String::from("type"));
+        }
+    }
+    return Value::new(serde_json::Value::from(String::from("Value")));
+}
+
+pub fn pure_method_statements(method: Value, ctx_: Ctx) -> String {
+    let steps = value_list(value_field(method.clone(), String::from("body")));
+    if (steps.revl_length() == 1i64) {
+        let s0 = (steps)[(0i64) as usize].clone();
+        if ((value_str(value_field(s0.clone(), String::from("step"))) == "return") && (!value_is_null(value_field(s0.clone(), String::from("expr"))))) {
+            return render_expr(value_field(s0, String::from("expr")), ctx_);
+        }
+    }
+    return pure_stmts(steps, ctx_, method_param_names(method)).revl_join(" ");
+}
+
+pub fn method_param_names(method: Value) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for p in value_list(value_field(method.clone(), String::from("params"))) {
+        out.push(value_str(p.clone()));
+    }
+    return out;
+}
+
+pub fn pure_stmts(steps: Vec<Value>, ctx_: Ctx, params: Vec<String>) -> Vec<String> {
+    let mut parts: Vec<String> = vec![];
+    let mut c = ctx_;
+    for step in steps {
+        let kind = value_str(value_field(step.clone(), String::from("step")));
+        if (kind == "let") {
+            let nm = value_str(value_field(step.clone(), String::from("name")));
+            let cshadow = set_rn(c.clone(), { let mut c = c.rn.clone(); c.insert(nm.clone(), value_ident(nm.clone())); c });
+            let mut mut_ = String::from("");
+            if value_bool(value_field(step.clone(), String::from("mutable"))) {
+                mut_ = String::from("mut ");
+            }
+            parts.push(format!("let {}{} = {};", mut_, value_ident(nm.clone()), render_expr(value_field(step.clone(), String::from("value")), cshadow.clone())));
+            c = cshadow.clone();
+        } else {
+            parts.push(pure_stmt(step.clone(), kind.clone(), c.clone(), params.clone()));
+        }
+    }
+    return parts;
+}
+
+pub fn params_cloned(rn: std::collections::HashMap<String, String>, params: Vec<String>) -> std::collections::HashMap<String, String> {
+    let mut out = rn;
+    for p in params {
+        out.insert(p.clone(), format!("{}.clone()", value_ident(p.clone())));
+    }
+    return out;
+}
+
+pub fn pure_stmt(step: Value, kind: String, c: Ctx, params: Vec<String>) -> String {
+    if (kind == "assign") {
+        return format!("{} = {};", value_ident(value_str(value_field(step.clone(), String::from("name")))), render_expr(value_field(step.clone(), String::from("value")), c));
+    }
+    if (kind == "return") {
+        let e = value_field(step.clone(), String::from("expr"));
+        if value_is_null(e.clone()) {
+            return String::from("return;");
+        }
+        return format!("return {};", render_expr(e, c));
+    }
+    if (kind == "if") {
+        let cond = render_expr(value_field(step.clone(), String::from("cond")), c.clone());
+        let then = pure_stmts(value_list(value_field(step.clone(), String::from("then"))), c.clone(), params.clone()).revl_join(" ");
+        let mut out = format!("if {} {{ {} }}", cond, then);
+        let els = value_list(value_field(step.clone(), String::from("else")));
+        if (els.revl_length() > 0i64) {
+            out.push_str(&(format!(" else {{ {} }}", pure_stmts(els.clone(), c.clone(), params.clone()).revl_join(" "))));
+        }
+        return out;
+    }
+    if (kind == "while") {
+        let cond = render_expr(value_field(step.clone(), String::from("cond")), c.clone());
+        return format!("while {} {{ {} }}", cond, pure_stmts(value_list(value_field(step, String::from("body"))), c, params).revl_join(" "));
+    }
+    if (kind == "for") {
+        let bind = value_str(value_field(step.clone(), String::from("bind")));
+        let inner = set_rn(c.clone(), { let mut c = c.rn.clone(); c.insert(bind.clone(), value_ident(bind.clone())); c });
+        let iterable = render_expr(value_field(step.clone(), String::from("iterable")), c.clone());
+        let body = pure_stmts(value_list(value_field(step.clone(), String::from("body"))), inner.clone(), params.clone()).revl_join(" ");
+        return format!("for {} in {}.iter().cloned() {{ {} }}", value_ident(bind), iterable, body);
+    }
+    if (kind == "emit") {
+        return format!("let _ = {};", render_expr(value_field(step, String::from("expr")), set_rn(c.clone(), params_cloned(c.rn.clone(), params))));
+    }
+    if (kind == "break") {
+        return String::from("break;");
+    }
+    if (kind == "continue") {
+        return String::from("continue;");
+    }
+    return format!("<<UNSUPPORTED-method-step:{}>>", kind);
+}
+
+pub fn binds(comp: Value) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for s in value_list(value_field(comp.clone(), String::from("body"))) {
+        if (value_str(value_field(s.clone(), String::from("step"))) == "let-effect") {
+            out.push(value_str(value_field(s.clone(), String::from("bind"))));
+        }
+    }
+    return out;
+}
+
+pub fn activation_ctx(tables: TypeTables, fr: std::collections::HashMap<String, String>, map_values: std::collections::HashMap<String, String>, functions: Vec<Value>) -> Ctx {
+    let mut c = plain_ctx(tables.clone(), fr.clone(), functions.clone());
+    for b in { let mut ks: std::vec::Vec<String> = map_values.keys().cloned().collect(); ks.sort(); ks } {
+        c = set_vt(c.clone(), b.clone(), format!("Map[{}]", map_get(map_values.clone(), b.clone())));
+    }
+    return c;
+}
+
+pub fn plain_ctx(tables: TypeTables, fr: std::collections::HashMap<String, String>, functions: Vec<Value>) -> Ctx {
+    return Ctx { vt: std::collections::HashMap::new(), fr: fr, ca: tables.ca.clone(), cp: tables.cp.clone(), rbf: tables.rbf.clone(), tn: tables.tn.clone(), rn: std::collections::HashMap::new(), fb: std::collections::HashMap::new(), bp: std::collections::HashMap::new(), flb: std::collections::HashMap::new(), lp: std::collections::HashMap::new(), ft: tables.ft.clone(), mu: std::collections::HashMap::new(), mf: vec![], fo: 0i64, fp: fn_params_map(functions), tp: vec![], dz: std::collections::HashMap::new(), cr: String::from(""), rm: std::collections::HashMap::new() };
+}
+
+pub fn map_value_expr_type(node: Value, var_types: std::collections::HashMap<String, String>, comp: Value, services: Value, functions: Vec<Value>, ctx_: Ctx) -> String {
+    if (value_kind(node.clone()) != "record") {
+        return String::from("");
+    }
+    let kind = node_kind(node.clone());
+    if ((kind == "name") || (kind == "var")) {
+        let mut nm = value_str(value_field(node.clone(), String::from("id")));
+        if (nm == "") {
+            nm = value_str(value_field(node.clone(), String::from("name")));
+        }
+        return map_get(var_types, nm);
+    }
+    if (kind == "lit") {
+        let k = value_kind(value_field(node.clone(), String::from("value")));
+        if (k == "bool") {
+            return String::from("Bool");
+        }
+        if (k == "int") {
+            return String::from("Int");
+        }
+        if (k == "float") {
+            return String::from("Float");
+        }
+        if (k == "str") {
+            return String::from("Str");
+        }
+        return String::from("");
+    }
+    if ((kind == "format") || (kind == "interp")) {
+        return String::from("Str");
+    }
+    if (kind == "list") {
+        let items = value_list(value_field(node.clone(), String::from("items")));
+        if (items.revl_length() == 0i64) {
+            return String::from("");
+        }
+        let first = map_value_expr_type((items)[(0i64) as usize].clone(), var_types.clone(), comp.clone(), services.clone(), functions.clone(), ctx_.clone());
+        if (first == "") {
+            return String::from("");
+        }
+        return format!("List[{}]", first);
+    }
+    if (kind == "builtin") {
+        let method = value_str(value_field(node.clone(), String::from("method")));
+        let args = value_list(value_field(node.clone(), String::from("args")));
+        if ((method == "push") && (args.revl_length() > 0i64)) {
+            let elem = map_value_expr_type((args)[(0i64) as usize].clone(), var_types.clone(), comp.clone(), services.clone(), functions.clone(), ctx_.clone());
+            if (elem != "") {
+                return format!("List[{}]", elem);
+            }
+        }
+        if (((((method == "length") || (method == "charCodeAt")) || (method == "codepoint_at")) || (method == "indexOf")) || (method == "to_int")) {
+            return String::from("Int");
+        }
+        if ((((((method == "charAt") || (method == "join")) || (method == "repeat")) || (method == "to_str")) || (method == "to_char")) || (method == "slice")) {
+            return String::from("Str");
+        }
+        if (method == "split") {
+            return String::from("List[Str]");
+        }
+        if (method == "concat") {
+            return map_value_expr_type(value_field(node, String::from("target")), var_types, comp, services, functions, ctx_);
+        }
+        return String::from("");
+    }
+    if (kind == "fn") {
+        let nm = value_str(value_field(node.clone(), String::from("name")));
+        for f in functions.clone() {
+            if (value_str(value_field(f.clone(), String::from("name"))) == nm) {
+                let r = value_field(f.clone(), String::from("returns"));
+                if value_is_null(r.clone()) {
+                    return String::from("");
+                }
+                return value_str(r);
+            }
+        }
+        return String::from("");
+    }
+    if (kind == "call") {
+        let target = value_field(node.clone(), String::from("target"));
+        if (node_kind(target.clone()) == "req") {
+            let svc = map_get(reqs_map(comp.clone()), value_str(value_field(target.clone(), String::from("name"))));
+            if ((svc != "") && (!value_is_null(value_field(services.clone(), svc.clone())))) {
+                let decl = value_field(value_field(value_field(services.clone(), svc.clone()), String::from("methods")), value_str(value_field(node.clone(), String::from("method"))));
+                let r = value_field(decl.clone(), String::from("returns"));
+                if value_is_null(r.clone()) {
+                    return String::from("");
+                }
+                return value_str(r);
+            }
+        }
+        return String::from("");
+    }
+    if (kind == "record") {
+        let mut names: Vec<String> = vec![];
+        for f in value_list(value_field(node.clone(), String::from("fields"))) {
+            names.push(value_str(value_at(f.clone(), 0i64)));
+        }
+        let tn = record_type_for_fields(ctx_.clone(), names.clone());
+        if tn.revl_starts_with("<<") {
+            return String::from("");
+        }
+        return tn;
+    }
+    if (kind == "adt") {
+        return value_str(value_field(node, String::from("type")));
+    }
+    if ((kind == "bin") && (node_op(node.clone()) == "??")) {
+        let right = map_value_expr_type(value_field(node.clone(), String::from("right")), var_types.clone(), comp.clone(), services.clone(), functions.clone(), ctx_.clone());
+        if ((right != "") && (right.revl_index_of("Never") < 0i64)) {
+            return right;
+        }
+        return String::from("");
+    }
+    return String::from("");
+}
+
+pub fn is_map_value_writer(method: String) -> bool {
+    return ((method == "insert") || (method == "insert_if_absent"));
+}
+
+pub fn is_map_cas(acq: Value) -> bool {
+    return ((node_kind(acq.clone()) == "call") && is_map_cas_verb(value_str(value_field(acq.clone(), String::from("method")))));
+}
+
+pub fn is_map_cas_verb(method: String) -> bool {
+    return (method == "insert_if_absent");
+}
+
+pub fn map_expr_inserts(node: Value, bind: String, var_types: std::collections::HashMap<String, String>, comp: Value, services: Value, functions: Vec<Value>, ctx_: Ctx, acc: Vec<String>) -> Vec<String> {
+    if ((value_kind(node.clone()) != "record") && (value_kind(node.clone()) != "list")) {
+        return acc;
+    }
+    let mut out = acc.clone();
+    if ((value_kind(node.clone()) == "record") && (node_kind(node.clone()) == "call")) {
+        let target = value_field(node.clone(), String::from("target"));
+        if (((node_kind(target.clone()) == "name") && (value_str(value_field(target.clone(), String::from("id"))) == bind)) && is_map_value_writer(value_str(value_field(node.clone(), String::from("method"))))) {
+            let args = value_list(value_field(node.clone(), String::from("args")));
+            if (args.revl_length() >= 2i64) {
+                let t = map_value_expr_type((args)[(1i64) as usize].clone(), var_types.clone(), comp.clone(), services.clone(), functions.clone(), ctx_.clone());
+                if ((t != "") && (t.revl_index_of("Never") < 0i64)) {
+                    out.push(t.clone());
+                }
+            }
+        }
+        for a in value_list(value_field(node.clone(), String::from("args"))) {
+            out = map_expr_inserts(a.clone(), bind.clone(), var_types.clone(), comp.clone(), services.clone(), functions.clone(), ctx_.clone(), out.clone());
+        }
+        return map_expr_inserts(target, bind, var_types, comp, services, functions, ctx_, out);
+    }
+    for child in value_children(node.clone()) {
+        out = map_expr_inserts(child.clone(), bind.clone(), var_types.clone(), comp.clone(), services.clone(), functions.clone(), ctx_.clone(), out.clone());
+    }
+    return out;
+}
+
+pub fn map_insert_candidates(step: Value, bind: String, var_types: std::collections::HashMap<String, String>, comp: Value, services: Value, functions: Vec<Value>, ctx_: Ctx, acc: Vec<String>) -> Vec<String> {
+    let mut out = acc;
+    let kind = value_str(value_field(step.clone(), String::from("step")));
+    if ((kind == "effect") || (kind == "let-effect")) {
+        out = map_expr_inserts(value_field(step.clone(), String::from("acquire")), bind.clone(), var_types.clone(), comp.clone(), services.clone(), functions.clone(), ctx_.clone(), out.clone());
+        out = map_expr_inserts(value_field(step.clone(), String::from("undo")), bind.clone(), var_types.clone(), comp.clone(), services.clone(), functions.clone(), ctx_.clone(), out.clone());
+        for nested in value_list(value_field(step.clone(), String::from("setup"))) {
+            out = map_insert_candidates(nested.clone(), bind.clone(), var_types.clone(), comp.clone(), services.clone(), functions.clone(), ctx_.clone(), out.clone());
+        }
+        return out;
+    }
+    if ((kind == "let") || (kind == "assign")) {
+        return map_expr_inserts(value_field(step, String::from("value")), bind, var_types, comp, services, functions, ctx_, out);
+    }
+    if (kind == "return") {
+        return map_expr_inserts(value_field(step, String::from("expr")), bind, var_types, comp, services, functions, ctx_, out);
+    }
+    if (kind == "if") {
+        for nested in value_list(value_field(step.clone(), String::from("then"))) {
+            out = map_insert_candidates(nested.clone(), bind.clone(), var_types.clone(), comp.clone(), services.clone(), functions.clone(), ctx_.clone(), out.clone());
+        }
+        for nested in value_list(value_field(step.clone(), String::from("else"))) {
+            out = map_insert_candidates(nested.clone(), bind.clone(), var_types.clone(), comp.clone(), services.clone(), functions.clone(), ctx_.clone(), out.clone());
+        }
+    }
+    return out;
+}
+
+pub fn map_value_surface_type(comp: Value, bind: String, services: Value, functions: Vec<Value>, ctx_: Ctx) -> String {
+    let mut cands = vec![];
+    for step in value_list(value_field(comp.clone(), String::from("body"))) {
+        if (value_str(value_field(step.clone(), String::from("step"))) == "provide") {
+            let svc = value_field(services.clone(), value_str(value_field(step.clone(), String::from("service"))));
+            if (!value_is_null(svc.clone())) {
+                for method in value_list(value_field(step.clone(), String::from("methods"))) {
+                    let decl = value_field(value_field(svc.clone(), String::from("methods")), value_str(value_field(method.clone(), String::from("name"))));
+                    let mut vt = std::collections::HashMap::new();
+                    for mp in value_list(value_field(decl.clone(), String::from("params"))) {
+                        vt.insert(value_str(value_field(mp.clone(), String::from("name"))), value_str(value_field(mp.clone(), String::from("type"))));
+                    }
+                    for bs in value_list(value_field(method.clone(), String::from("body"))) {
+                        cands = map_insert_candidates(bs.clone(), bind.clone(), vt.clone(), comp.clone(), services.clone(), functions.clone(), ctx_.clone(), cands.clone());
+                    }
+                }
+            }
+        } else {
+            cands = map_insert_candidates(step.clone(), bind.clone(), std::collections::HashMap::new(), comp.clone(), services.clone(), functions.clone(), ctx_.clone(), cands.clone());
+        }
+    }
+    if (cands.revl_length() == 0i64) {
+        return String::from("");
+    }
+    return (cands)[(0i64) as usize].clone();
+}
+
+pub fn component_map_values(comp: Value, services: Value, functions: Vec<Value>, ctx_: Ctx, tnames: std::collections::HashMap<String, String>) -> std::collections::HashMap<String, String> {
+    let mut out = std::collections::HashMap::new();
+    for step in value_list(value_field(comp.clone(), String::from("body"))) {
+        if (value_str(value_field(step.clone(), String::from("step"))) != "let-effect") {
+            continue;
+        }
+        let acq = value_field(step.clone(), String::from("acquire"));
+        if (node_kind(acq.clone()) != "host") {
+            continue;
+        }
+        if (!value_str(value_field(acq.clone(), String::from("fn"))).revl_starts_with("Map.")) {
+            continue;
+        }
+        let bind = value_str(value_field(step.clone(), String::from("bind")));
+        let surface = map_value_surface_type(comp.clone(), bind.clone(), services.clone(), functions.clone(), ctx_.clone());
+        if (surface == "") {
+            out.insert(bind.clone(), String::from("String"));
+        } else {
+            out.insert(bind.clone(), rust_type_t(Value::new(serde_json::Value::from(surface.clone())), tnames.clone()));
+        }
+    }
+    return out;
+}
+
+pub fn held_bind_type(comp: Value, bind: String, services: Value, ctx_: Ctx) -> String {
+    for s in value_list(value_field(comp.clone(), String::from("body"))) {
+        if ((value_str(value_field(s.clone(), String::from("step"))) == "let-effect") && (value_str(value_field(s.clone(), String::from("bind"))) == bind)) {
+            let acq = value_field(s.clone(), String::from("acquire"));
+            let k = node_kind(acq.clone());
+            if ((((k == "host") || (k == "spawn")) || (k == "subscribe")) || is_map_cas(acq.clone())) {
+                return String::from("");
+            }
+            let surface = provide_let_type(acq.clone(), ctx_.clone(), comp.clone(), services.clone());
+            if ((surface == "") || (surface == "Unit")) {
+                return String::from("");
+            }
+            return rust_type_t(Value::new(serde_json::Value::from(surface)), ctx_.tn.clone());
+        }
+    }
+    return String::from("");
+}
+
+pub fn bind_field_type(comp: Value, bind: String, map_values: std::collections::HashMap<String, String>, services: Value, ctx_: Ctx) -> String {
+    let held = held_bind_type(comp.clone(), bind.clone(), services.clone(), ctx_.clone());
+    if (held != "") {
+        return held;
+    }
+    return format!("Arc<{}>", host_of(comp, bind, map_values));
+}
+
+pub fn host_of(comp: Value, bind: String, map_values: std::collections::HashMap<String, String>) -> String {
+    for s in value_list(value_field(comp.clone(), String::from("body"))) {
+        if ((value_str(value_field(s.clone(), String::from("step"))) == "let-effect") && (value_str(value_field(s.clone(), String::from("bind"))) == bind)) {
+            let acq = value_field(s.clone(), String::from("acquire"));
+            if (value_str(value_field(acq.clone(), String::from("kind"))) == "spawn") {
+                return String::from("RevlSpawnHandle");
+            }
+            if is_map_cas(acq.clone()) {
+                return String::from("bool");
+            }
+            let mut host = ((value_str(value_field(acq.clone(), String::from("fn"))).revl_split(".")))[(0i64) as usize].clone();
+            if (host == "") {
+                host = String::from("Value");
+            }
+            if (host == "Map") {
+                let mut v = map_get(map_values.clone(), bind.clone());
+                if (v == "") {
+                    v = String::from("String");
+                }
+                return format!("Map<{}>", v);
+            }
+            return host;
+        }
+    }
+    return String::from("Value");
+}
+
+pub fn has_config(comp: Value) -> bool {
+    return (value_list(value_field(comp, String::from("config"))).revl_length() > 0i64);
+}
+
+pub fn references_config(node: Value) -> bool {
+    let k = value_kind(node.clone());
+    if (k == "record") {
+        if (value_str(value_field(node.clone(), String::from("kind"))) == "config") {
+            return true;
+        }
+    }
+    for child in value_children(node.clone()) {
+        if references_config(child.clone()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+pub fn provision_uses_config(comp: Value, key: String) -> bool {
+    if (!has_config(comp.clone())) {
+        return false;
+    }
+    for m in provide_methods(value_list(value_field(comp.clone(), String::from("body"))), key.clone()) {
+        if references_config(m.clone()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+pub fn component_provide_uses_config(comp: Value) -> bool {
+    if (!has_config(comp.clone())) {
+        return false;
+    }
+    for key in value_keys(value_field(comp.clone(), String::from("provides"))) {
+        if provision_uses_config(comp.clone(), key.clone()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+pub fn config_struct_field(comp: Value, key: String) -> Vec<String> {
+    if (!provision_uses_config(comp.clone(), key.clone())) {
+        return vec![];
+    }
+    return vec![format!("    config: {}Config,", mangle(value_str(value_field(comp, String::from("name")))))];
+}
+
+pub fn config_ctor_field(comp: Value, key: String) -> Vec<String> {
+    if (!provision_uses_config(comp.clone(), key.clone())) {
+        return vec![];
+    }
+    return vec![String::from("config: __revl_provide_config.clone()")];
+}
+
+pub fn emit_provide_config_local(comp: Value, indent: i64) -> Vec<String> {
+    if (!component_provide_uses_config(comp.clone())) {
+        return vec![];
+    }
+    return vec![line(indent, String::from("let __revl_provide_config = config.clone();"))];
+}
+
+pub fn default_for_rust_type(ftype: String) -> String {
+    if (ftype == "String") {
+        return String::from("String::new()");
+    }
+    if (ftype == "i64") {
+        return String::from("0i64");
+    }
+    if (ftype == "i32") {
+        return String::from("0i32");
+    }
+    if (ftype == "f64") {
+        return String::from("0f64");
+    }
+    if (ftype == "bool") {
+        return String::from("false");
+    }
+    if (ftype == "Vec<u8>") {
+        return String::from("Vec::new()");
+    }
+    if (ftype == "()") {
+        return String::from("()");
+    }
+    return String::from("Default::default()");
+}
+
+pub fn config_default_lit(dv: Value, ftype: String) -> String {
+    let k = value_kind(dv.clone());
+    if (k == "null") {
+        return default_for_rust_type(ftype);
+    }
+    if (k == "bool") {
+        if value_bool(dv.clone()) {
+            return String::from("true");
+        }
+        return String::from("false");
+    }
+    if (k == "str") {
+        return format!("String::from({})", string_lit(dv));
+    }
+    if (k == "int") {
+        return format!("{}i64", num_str(dv));
+    }
+    if (k == "float") {
+        return format!("{}f64", num_str(dv));
+    }
+    return String::from("<<UNSUPPORTED-CONFIG-DEFAULT>>");
+}
+
+pub fn config_ty(comp: Value) -> String {
+    if (!has_config(comp.clone())) {
+        return String::from("()");
+    }
+    return format!("{}Config", mangle(value_str(value_field(comp, String::from("name")))));
+}
+
+pub fn emit_config_struct_lines(comp: Value) -> Vec<String> {
+    let fields = value_list(value_field(comp.clone(), String::from("config")));
+    if (fields.revl_length() == 0i64) {
+        return vec![];
+    }
+    let cname = mangle(value_str(value_field(comp.clone(), String::from("name"))));
+    let mut out: Vec<String> = vec![];
+    out.push(String::from("#[derive(Clone)]"));
+    out.push(format!("struct {}Config {{", cname));
+    for field in fields.clone() {
+        out.push(format!("    {}: {},", mangle(value_str(value_field(field.clone(), String::from("name")))), rust_type(value_field(field.clone(), String::from("type")))));
+    }
+    out.push(String::from("}"));
+    out.push(String::from(""));
+    out.push(format!("impl Default for {}Config {{", cname));
+    out.push(String::from("    fn default() -> Self {"));
+    out.push(String::from("        Self {"));
+    for field in fields {
+        let fname = mangle(value_str(value_field(field.clone(), String::from("name"))));
+        let ftype = rust_type(value_field(field.clone(), String::from("type")));
+        out.push(format!("            {}: {},", fname, config_default_lit(value_field(field.clone(), String::from("default")), ftype.clone())));
+    }
+    out.push(String::from("        }"));
+    out.push(String::from("    }"));
+    out.push(String::from("}"));
+    out.push(String::from(""));
+    return out;
+}
+
+pub fn emit_config_application(comp: Value, cty: String, indent: i64) -> Vec<String> {
+    if (cty == "()") {
+        return vec![];
+    }
+    let pad = ind(indent);
+    let mut out = vec![format!("{}let config = {} {{", pad, cty)];
+    for field in value_list(value_field(comp.clone(), String::from("config"))) {
+        let fname = mangle(value_str(value_field(field.clone(), String::from("name"))));
+        out.push(format!("{}    {}: config.{}.clone(),", pad, fname, fname));
+    }
+    out.push(format!("{}    ..Default::default()", pad));
+    out.push(format!("{}}};", pad));
+    return out;
+}
+
+pub fn rust_inject(reqs: Vec<String>) -> String {
+    if (reqs.revl_length() == 0i64) {
+        return String::from("Inject::none()");
+    }
+    let mut parts: Vec<String> = vec![];
+    for r in reqs {
+        parts.push(string_lit(Value::new(serde_json::Value::from(r.clone()))));
+    }
+    return format!("Inject::new([{}])", parts.revl_join(", "));
+}
+
+pub fn type_reserved() -> Vec<String> {
+    return vec![String::from("Arc"), String::from("Box"), String::from("Clone"), String::from("Copy"), String::from("Debug"), String::from("Default"), String::from("Drop"), String::from("Eq"), String::from("Err"), String::from("EventContract"), String::from("Fn"), String::from("FnMut"), String::from("FnOnce"), String::from("From"), String::from("Into"), String::from("Iterator"), String::from("Job"), String::from("JobHandle"), String::from("JobToken"), String::from("Map"), String::from("None"), String::from("Ok"), String::from("Option"), String::from("PartialEq"), String::from("Pool"), String::from("PoolState"), String::from("Result"), String::from("RevlClock"), String::from("RevlListOps"), String::from("RevlListSearchOps"), String::from("RevlPendingCompensation"), String::from("RevlSpawnHandle"), String::from("RevlStrListOps"), String::from("RevlStrOps"), String::from("RevlTeardown"), String::from("RevlTimer"), String::from("RevlWal"), String::from("Send"), String::from("Sized"), String::from("Some"), String::from("Stream"), String::from("StreamInner"), String::from("StreamNext"), String::from("StreamRegistry"), String::from("StreamState"), String::from("String"), String::from("Subscription"), String::from("SubscriptionInner"), String::from("SubscriptionState"), String::from("Sync"), String::from("ToString"), String::from("Value"), String::from("Vec")];
+}
+
+pub fn svc_ident(name: String) -> String {
+    return type_ident(name);
+}
+
+pub fn type_ident(name: String) -> String {
+    let reserved = type_reserved();
+    let mut root_ = name.clone();
+    while (root_ != "") {
+        if (reserved.revl_index_of(&root_) >= 0i64) {
+            return name.revl_concat("_");
+        }
+        if (!root_.revl_ends_with("_")) {
+            return mangle(name);
+        }
+        root_ = root_.revl_slice(0i64, (root_.revl_length()).checked_sub(1i64).expect("revl: Int overflow"));
+    }
+    return mangle(name);
+}
+
+pub fn require_ty(svc: String) -> String {
+    if svc.revl_starts_with("Stream[") {
+        return String::from("<<UNSUPPORTED-REQUIRED-STREAM>>");
+    }
+    return svc_ident(svc);
+}
+
+pub fn emit_req_bindings(reqs: Value, indent: i64) -> Vec<String> {
+    let pad = ind(indent);
+    let mut out: Vec<String> = vec![];
+    for key in value_keys(reqs.clone()) {
+        let local = key_binding(key.clone());
+        let svc = require_ty(value_str(value_field(reqs.clone(), key.clone())));
+        out.push(format!("{}let {} = ctx.require::<Box<dyn {}>>({})?;", pad, mangle(host_key(key.clone())), svc, string_lit(Value::new(serde_json::Value::from(key.clone())))));
+    }
+    return out;
+}
+
+pub fn iter_method_steps(steps: Vec<Value>) -> Vec<Value> {
+    let mut out: Vec<Value> = vec![];
+    for step in steps {
+        out.push(step.clone());
+        let k = value_str(value_field(step.clone(), String::from("step")));
+        if (k == "if") {
+            out.extend((iter_method_steps(value_list(value_field(step.clone(), String::from("then"))))).iter().cloned());
+            out.extend((iter_method_steps(value_list(value_field(step.clone(), String::from("else"))))).iter().cloned());
+        }
+        if ((k == "while") || (k == "for")) {
+            out.extend((iter_method_steps(value_list(value_field(step.clone(), String::from("body"))))).iter().cloned());
+        }
+    }
+    return out;
+}
+
+pub fn component_has_effectful_methods(comp: Value) -> bool {
+    for step in value_list(value_field(comp.clone(), String::from("body"))) {
+        if (value_str(value_field(step.clone(), String::from("step"))) == "provide") {
+            for method in value_list(value_field(step.clone(), String::from("methods"))) {
+                if method_has_effectful_steps(method.clone()) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+pub fn method_has_effectful_steps(method: Value) -> bool {
+    for bs in iter_method_steps(value_list(value_field(method.clone(), String::from("body")))) {
+        let k = value_str(value_field(bs.clone(), String::from("step")));
+        if (((k == "effect") || (k == "emit")) || (k == "let-effect")) {
+            return true;
+        }
+    }
+    return false;
+}
+
+pub fn component_uses_await(comp: Value) -> bool {
+    for step in value_list(value_field(comp.clone(), String::from("body"))) {
+        if (value_str(value_field(step.clone(), String::from("step"))) == "await") {
+            return true;
+        }
+    }
+    return false;
+}
+
+pub fn is_subscription_bind(comp: Value, name: String) -> bool {
+    if (name == "") {
+        return false;
+    }
+    for step in value_list(value_field(comp.clone(), String::from("body"))) {
+        if (((value_str(value_field(step.clone(), String::from("step"))) == "let-effect") && (node_kind(value_field(step.clone(), String::from("acquire"))) == "subscribe")) && (value_str(value_field(step.clone(), String::from("bind"))) == name)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+pub fn is_stream_next(comp: Value, expr: Value) -> bool {
+    if (node_kind(expr.clone()) != "call") {
+        return false;
+    }
+    if (value_str(value_field(expr.clone(), String::from("method"))) != "next") {
+        return false;
+    }
+    let target = value_field(expr.clone(), String::from("target"));
+    let mut name = value_str(value_field(target.clone(), String::from("id")));
+    if (name == "") {
+        name = value_str(value_field(target.clone(), String::from("name")));
+    }
+    return is_subscription_bind(comp, name);
+}
+
+pub fn method_scope_rename(comp: Value, services: Value, ctx_: Ctx) -> std::collections::HashMap<String, String> {
+    let mut rn = std::collections::HashMap::new();
+    for b in binds(comp.clone()) {
+        if (held_bind_type(comp.clone(), b.clone(), services.clone(), ctx_.clone()) != "") {
+            rn.insert(b.clone(), format!("self.{}.clone()", value_ident(b.clone())));
+        } else {
+            rn.insert(b.clone(), format!("self.{}", value_ident(b.clone())));
+        }
+    }
+    for raw in value_keys(value_field(comp.clone(), String::from("requires"))) {
+        rn.insert(key_binding(raw.clone()), format!("self.{}", mangle(host_key(raw.clone()))));
+    }
+    if has_config(comp.clone()) {
+        rn.insert(String::from("config"), String::from("self.config"));
+    }
+    return rn;
+}
+
+pub fn method_undo_rename(comp: Value, method: Value) -> std::collections::HashMap<String, String> {
+    let mut rn = std::collections::HashMap::new();
+    for b in binds(comp.clone()) {
+        rn.insert(b.clone(), format!("{}_undo", b));
+    }
+    for raw in value_keys(value_field(comp.clone(), String::from("requires"))) {
+        let req = key_binding(raw.clone());
+        rn.insert(req.clone(), format!("{}_undo", req));
+    }
+    for p in value_list(value_field(method.clone(), String::from("params"))) {
+        let pn = value_str(p.clone());
+        rn.insert(pn.clone(), format!("{}_undo", pn));
+    }
+    return rn;
+}
+
+pub fn method_undo_clones(comp: Value, method: Value, indent: i64) -> Vec<String> {
+    let pad = ind(indent);
+    let mut out: Vec<String> = vec![];
+    for b in binds(comp.clone()) {
+        out.push(format!("{}let {}_undo = self.{}.clone();", pad, b, value_ident(b.clone())));
+    }
+    for raw in value_keys(value_field(comp.clone(), String::from("requires"))) {
+        let req = key_binding(raw.clone());
+        out.push(format!("{}let {}_undo = self.{}.clone();", pad, req, mangle(host_key(raw.clone()))));
+    }
+    for p in value_list(value_field(method.clone(), String::from("params"))) {
+        let pn = value_str(p.clone());
+        out.push(format!("{}let {}_undo = {}.clone();", pad, pn, value_ident(pn.clone())));
+    }
+    return out;
+}
+
+pub fn bare_param(node: Value, method: Value) -> String {
+    let k = node_kind(node.clone());
+    let mut out = String::from("");
+    if ((k == "var") || (k == "name")) {
+        let ident = ref_ident(node.clone());
+        for p in value_list(value_field(method.clone(), String::from("params"))) {
+            if (value_str(p.clone()) == ident) {
+                out = ident.clone();
+            }
+        }
+    }
+    return out;
+}
+
+pub fn ref_ident(node: Value) -> String {
+    let mut ident = value_str(value_field(node.clone(), String::from("id")));
+    if (ident == "") {
+        ident = value_str(value_field(node.clone(), String::from("name")));
+    }
+    return ident;
+}
+
+pub fn expr_var_names(node: Value, acc: std::collections::HashMap<String, String>) -> std::collections::HashMap<String, String> {
+    let mut m = acc;
+    if (value_kind(node.clone()) == "record") {
+        let k = node_kind(node.clone());
+        if (((k == "var") || (k == "name")) || (k == "req")) {
+            let ident = ref_ident(node.clone());
+            if (ident != "") {
+                m.insert(ident.clone(), String::from("1"));
+            }
+        }
+    }
+    for child in value_children(node.clone()) {
+        m = expr_var_names(child.clone(), m.clone());
+    }
+    return m;
+}
+
+pub fn acquire_moved_locals(node: Value, vt: std::collections::HashMap<String, String>, acc: std::collections::HashMap<String, String>) -> std::collections::HashMap<String, String> {
+    let mut m = acc;
+    if (value_kind(node.clone()) == "record") {
+        if ((node_kind(node.clone()) == "bin") && (value_str(value_field(node.clone(), String::from("op"))) == "??")) {
+            let left = value_field(node.clone(), String::from("left"));
+            let lk = node_kind(left.clone());
+            if ((lk == "var") || (lk == "name")) {
+                let ident = ref_ident(left.clone());
+                if (ident != "") {
+                    m.insert(ident.clone(), String::from("1"));
+                }
+            }
+        }
+        if ((node_kind(node.clone()) == "call") && value_is_null(value_field(node.clone(), String::from("callee")))) {
+            let recv = ref_ident(value_field(node.clone(), String::from("target")));
+            let mth = value_str(value_field(node.clone(), String::from("method")));
+            if ((map_get(vt.clone(), recv.clone()).revl_starts_with("Map[") && (mth != "get")) && (mth != "remove")) {
+                for arg in value_list(value_field(node.clone(), String::from("args"))) {
+                    let ak = node_kind(arg.clone());
+                    if ((ak == "var") || (ak == "name")) {
+                        let ident = ref_ident(arg.clone());
+                        if (ident != "") {
+                            m.insert(ident.clone(), String::from("1"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for child in value_children(node.clone()) {
+        m = acquire_moved_locals(child.clone(), vt.clone(), m.clone());
+    }
+    return m;
+}
+
+pub fn undo_reclone_locals(acq: Value, undonode: Value, body_locals: std::collections::HashMap<String, String>, vt: std::collections::HashMap<String, String>) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    let refs = expr_var_names(undonode.clone(), std::collections::HashMap::new());
+    let moved = acquire_moved_locals(acq.clone(), vt.clone(), std::collections::HashMap::new());
+    for local in { let mut ks: std::vec::Vec<String> = body_locals.keys().cloned().collect(); ks.sort(); ks } {
+        if (refs.contains_key(&local) && moved.contains_key(&local)) {
+            out.push(local.clone());
+        }
+    }
+    return list_sort(out);
+}
+
+pub fn provide_let_type(value: Value, ctx_: Ctx, comp: Value, services: Value) -> String {
+    let inferred = v3_infer_type(value.clone(), ctx_.clone());
+    if (inferred != "") {
+        return inferred;
+    }
+    if ((node_kind(value.clone()) == "call") && value_is_null(value_field(value.clone(), String::from("callee")))) {
+        let target = value_field(value.clone(), String::from("target"));
+        if (node_kind(target.clone()) == "req") {
+            let svc = map_get(reqs_map(comp.clone()), value_str(value_field(target.clone(), String::from("name"))));
+            if ((svc != "") && (!value_is_null(value_field(services.clone(), svc.clone())))) {
+                let sm = value_field(value_field(value_field(services.clone(), svc.clone()), String::from("methods")), value_str(value_field(value.clone(), String::from("method"))));
+                let r = value_field(sm.clone(), String::from("returns"));
+                if (!value_is_null(r.clone())) {
+                    return value_str(r);
+                }
+            }
+        }
+    }
+    return String::from("");
+}
+
+pub fn reqs_map(comp: Value) -> std::collections::HashMap<String, String> {
+    let mut m = std::collections::HashMap::new();
+    let rq = value_field(comp.clone(), String::from("requires"));
+    for k in value_keys(rq.clone()) {
+        m.insert(key_binding(k.clone()), value_str(value_field(rq.clone(), k.clone())));
+    }
+    return m;
+}
+
+pub fn method_body_lines(comp: Value, method: Value, services: Value, ctx_: Ctx, indent: i64) -> Sout {
+    let pad = ind(indent);
+    let name = value_str(value_field(comp.clone(), String::from("name")));
+    let mnm = value_str(value_field(method.clone(), String::from("name")));
+    let scope = method_scope_rename(comp.clone(), services.clone(), ctx_.clone());
+    let mut c = set_rn(ctx_.clone(), scope.clone());
+    let mut out: Vec<String> = vec![];
+    let mut index = 0i64;
+    let mut body_locals = std::collections::HashMap::new();
+    for step in value_list(value_field(method.clone(), String::from("body"))) {
+        let kind = value_str(value_field(step.clone(), String::from("step")));
+        if (kind == "return") {
+            let e = value_field(step.clone(), String::from("expr"));
+            if value_is_null(e.clone()) {
+                out.push(format!("{}return;", pad));
+            } else {
+                out.push(format!("{}return {};", pad, render_expr(e.clone(), c.clone())));
+            }
+        } else {
+            if ((kind == "effect") || (kind == "emit")) {
+                let mut undoR = method_undo_rename(comp.clone(), method.clone());
+                let mut acqR = scope.clone();
+                for p in value_list(value_field(method.clone(), String::from("params"))) {
+                    let pn = value_str(p.clone());
+                    acqR.insert(pn.clone(), format!("{}.clone()", value_ident(pn.clone())));
+                }
+                if (kind == "emit") {
+                    out.push(format!("{}let _ = {};", pad, render_expr(value_field(step.clone(), String::from("expr")), set_rn(c.clone(), acqR.clone()))));
+                    let cnode = value_field(step.clone(), String::from("compensate"));
+                    if (!value_is_null(cnode.clone())) {
+                        out.extend((method_undo_clones(comp.clone(), method.clone(), indent)).iter().cloned());
+                        for local in undo_reclone_locals(value_field(step.clone(), String::from("expr")), cnode.clone(), body_locals.clone(), c.vt.clone()) {
+                            out.push(format!("{}let {}_undo = {}.clone();", pad, local, local));
+                            undoR.insert(local.clone(), format!("{}_undo", local));
+                        }
+                        out.push(format!("{}let _revl_teardown = revl_teardown_of(&self.ctx);", pad));
+                        out.extend((compensation_registration(cnode.clone(), c.clone(), undoR.clone(), format!("{}.{}.compensate.{}", name, mnm, num_str(Value::new(serde_json::Value::from(index)))), String::from("self.ctx"), false, indent)).iter().cloned());
+                    }
+                } else {
+                    let label = string_lit(Value::new(serde_json::Value::from(format!("{}.{}.{}.{}", name, mnm, kind, num_str(Value::new(serde_json::Value::from(index)))))));
+                    let mut acqnode = value_field(step.clone(), String::from("acquire"));
+                    if value_is_null(acqnode.clone()) {
+                        acqnode = value_field(step.clone(), String::from("expr"));
+                    }
+                    out.extend((method_undo_clones(comp.clone(), method.clone(), indent)).iter().cloned());
+                    let undonode = value_field(step.clone(), String::from("undo"));
+                    for local in undo_reclone_locals(acqnode.clone(), undonode.clone(), body_locals.clone(), c.vt.clone()) {
+                        out.push(format!("{}let {}_undo = {}.clone();", pad, local, local));
+                        undoR.insert(local.clone(), format!("{}_undo", local));
+                    }
+                    let acq = render_expr(acqnode.clone(), set_rn(c.clone(), acqR.clone()));
+                    out.push(format!("{}let _ = {};", pad, acq));
+                    let undox = render_expr(undonode.clone(), set_rn(c.clone(), undoR.clone()));
+                    out.push(format!("{}let _ = self.ctx.effect({}, move || {{ {}; Ok(()) }});", pad, label, undox));
+                }
+            } else {
+                if ((kind == "let") || (kind == "assign")) {
+                    let nm = value_str(value_field(step.clone(), String::from("name")));
+                    let inferred = provide_let_type(value_field(step.clone(), String::from("value")), c.clone(), comp.clone(), services.clone());
+                    let param = bare_param(value_field(step.clone(), String::from("value")), method.clone());
+                    if (kind == "let") {
+                        let cshadow = set_rn(c.clone(), { let mut c = c.rn.clone(); c.insert(nm.clone(), value_ident(nm.clone())); c });
+                        let mut cvalue = cshadow.clone();
+                        if (param != "") {
+                            cvalue = set_rn(cshadow.clone(), { let mut c = cshadow.rn.clone(); c.insert(param.clone(), format!("{}.clone()", value_ident(param.clone()))); c });
+                        }
+                        let mut mut_ = String::from("");
+                        if value_bool(value_field(step.clone(), String::from("mutable"))) {
+                            mut_ = String::from("mut ");
+                        }
+                        out.push(format!("{}let {}{} = {};", pad, mut_, value_ident(nm.clone()), render_expr(value_field(step.clone(), String::from("value")), cvalue.clone())));
+                        c = cshadow.clone();
+                    } else {
+                        let mut cvalue = c.clone();
+                        if (param != "") {
+                            cvalue = set_rn(c.clone(), { let mut c = c.rn.clone(); c.insert(param.clone(), format!("{}.clone()", value_ident(param.clone()))); c });
+                        }
+                        out.push(format!("{}{} = {};", pad, value_ident(nm.clone()), render_expr(value_field(step.clone(), String::from("value")), cvalue.clone())));
+                    }
+                    if (inferred != "") {
+                        c = set_vt(c.clone(), nm.clone(), inferred.clone());
+                    }
+                    if ((kind == "let") && (nm != "")) {
+                        body_locals.insert(nm.clone(), String::from("1"));
+                    }
+                } else {
+                    if (((((kind == "if") || (kind == "while")) || (kind == "for")) || (kind == "break")) || (kind == "continue")) {
+                        for ln in pure_stmts(vec![step.clone()], c.clone(), method_param_names(method.clone())) {
+                            out.push(format!("{}{}", pad, ln));
+                        }
+                    } else {
+                        out.push(format!("{}<<UNSUPPORTED-method-step:{}>>", pad, kind));
+                    }
+                }
+            }
+        }
+        index = (index).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return Sout { lines: out, ctx_: c };
+}
+
+pub fn fr_map(ir: Value) -> std::collections::HashMap<String, String> {
+    let mut fr = std::collections::HashMap::new();
+    for fnode in value_list(value_field(ir.clone(), String::from("functions"))) {
+        let r = value_field(fnode.clone(), String::from("returns"));
+        if (!value_is_null(r.clone())) {
+            fr.insert(value_str(value_field(fnode.clone(), String::from("name"))), value_str(r.clone()));
+        }
+    }
+    for ext in value_list(value_field(ir.clone(), String::from("externs"))) {
+        let en = value_str(value_field(ext.clone(), String::from("name")));
+        let er = value_field(ext.clone(), String::from("returns"));
+        if ((!value_is_null(er.clone())) && (!fr.contains_key(&en))) {
+            fr.insert(en.clone(), value_str(er.clone()));
+        }
+    }
+    return fr;
+}
+
+pub fn emit_provide_methods(comp: Value, services: Value, key: String, srv: String, tables: TypeTables, fr: std::collections::HashMap<String, String>, borrow: std::collections::HashMap<String, Vec<i64>>, list_borrow: std::collections::HashMap<String, Vec<i64>>, effectful: bool, use_mname: bool, map_values: std::collections::HashMap<String, String>, functions: Vec<Value>) -> Vec<String> {
+    let body = value_list(value_field(comp.clone(), String::from("body")));
+    let svc_methods = value_field(value_field(services.clone(), srv.clone()), String::from("methods"));
+    let mut out: Vec<String> = vec![];
+    for method in provide_methods(body.clone(), key.clone()) {
+        let orig = value_str(value_field(method.clone(), String::from("name")));
+        let mn = mangle(mname(orig.clone()));
+        let svc_method = value_field(svc_methods.clone(), orig.clone());
+        let mut ps: Vec<String> = vec![];
+        let mut vt = std::collections::HashMap::new();
+        for b in { let mut ks: std::vec::Vec<String> = map_values.keys().cloned().collect(); ks.sort(); ks } {
+            vt.insert(b.clone(), format!("Map[{}]", map_get(map_values.clone(), b.clone())));
+        }
+        for pn in value_list(value_field(method.clone(), String::from("params"))) {
+            let pname = value_str(pn.clone());
+            let ptype = service_param_type(svc_method.clone(), pname.clone());
+            ps.push(format!("{}: {}", value_ident(pname.clone()), rust_type_t(ptype.clone(), tables.tn.clone())));
+            vt.insert(pname.clone(), value_str(ptype.clone()));
+        }
+        let mut ret = String::from("()");
+        let r = value_field(svc_method.clone(), String::from("returns"));
+        if (!value_is_null(r.clone())) {
+            ret = rust_type_t(r.clone(), tables.tn.clone());
+        }
+        let ctx_ = Ctx { vt: vt.clone(), fr: fr.clone(), ca: tables.ca.clone(), cp: tables.cp.clone(), rbf: tables.rbf.clone(), tn: tables.tn.clone(), rn: std::collections::HashMap::new(), fb: borrow.clone(), bp: std::collections::HashMap::new(), flb: list_borrow.clone(), lp: std::collections::HashMap::new(), ft: tables.ft.clone(), mu: std::collections::HashMap::new(), mf: vec![], fo: 0i64, fp: fn_params_map(functions.clone()), tp: vec![], dz: std::collections::HashMap::new(), cr: String::from(""), rm: std::collections::HashMap::new() };
+        if (effectful && method_has_effectful_steps(method.clone())) {
+            out.push(format!("    fn {}(&self, {}) -> {} {{", mn, ps.revl_join(", "), ret));
+            let bl = method_body_lines(comp.clone(), method.clone(), services.clone(), ctx_.clone(), 2i64);
+            out.extend((bl.lines).iter().cloned());
+            out.push(String::from("    }"));
+        } else {
+            let ctxr = set_rn(ctx_.clone(), method_scope_rename(comp.clone(), services.clone(), ctx_.clone()));
+            out.push(format!("    fn {}(&self, {}) -> {} {{ {} }}", mn, ps.revl_join(", "), ret, pure_method_statements(method.clone(), ctxr.clone())));
+        }
+    }
+    return out;
+}
+
+pub fn emit_provide_construction(comp: Value, step: Value, effectful: bool, indent: i64) -> Vec<String> {
+    let pad = ind(indent);
+    let name = value_str(value_field(comp.clone(), String::from("name")));
+    let key = value_str(value_field(step.clone(), String::from("name")));
+    let svc = value_str(value_field(step.clone(), String::from("service")));
+    let struct_ = format!("{}{}", name, camel(host_key(key.clone())));
+    let plocal = if (key.revl_index_of("::") < 0i64) { key.clone() } else { host_key(key.clone()) };
+    let mut fields: Vec<String> = vec![];
+    for b in binds(comp.clone()) {
+        fields.push(format!("{}: {}.clone()", value_ident(b.clone()), value_ident(b.clone())));
+    }
+    for local in value_keys(value_field(comp.clone(), String::from("requires"))) {
+        fields.push(format!("{}: {}.clone()", mangle(host_key(local.clone())), mangle(host_key(local.clone()))));
+    }
+    fields.extend((config_ctor_field(comp.clone(), key.clone())).iter().cloned());
+    if effectful {
+        fields.push(String::from("ctx: Arc::new(ctx.clone())"));
+    }
+    let mut out: Vec<String> = vec![];
+    out.push(format!("{}let {}_box: Box<dyn {}> = Box::new({} {{ {} }});", pad, plocal, svc_ident(svc.clone()), struct_, fields.revl_join(", ")));
+    out.push(format!("{}ctx.provide({}, {}_box)?;", pad, string_lit(Value::new(serde_json::Value::from(key.clone()))), plocal));
+    return out;
+}
+
+pub fn witnessed_acquire(ir: Value, acq: Value) -> bool {
+    if (node_kind(acq.clone()) != "fn") {
+        return false;
+    }
+    let nm = value_str(value_field(acq.clone(), String::from("name")));
+    for ext in value_list(value_field(ir.clone(), String::from("externs"))) {
+        if ((value_str(value_field(ext.clone(), String::from("class"))) == "witnessed") && (value_str(value_field(ext.clone(), String::from("name"))) == nm)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+pub fn body_has_compensation(steps: Vec<Value>) -> bool {
+    for s in steps {
+        if ((value_str(value_field(s.clone(), String::from("step"))) == "emit") && (!value_is_null(value_field(s.clone(), String::from("compensate"))))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+pub fn component_needs_teardown(comp: Value) -> bool {
+    let body = value_list(value_field(comp.clone(), String::from("body")));
+    if body_has_compensation(body.clone()) {
+        return true;
+    }
+    for step in body {
+        if (value_str(value_field(step.clone(), String::from("step"))) == "provide") {
+            for m in value_list(value_field(step.clone(), String::from("methods"))) {
+                if body_has_compensation(value_list(value_field(m.clone(), String::from("body")))) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+pub fn step_let_binds(steps: Vec<Value>) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for s in steps {
+        let k = value_str(value_field(s.clone(), String::from("step")));
+        if (k == "let-effect") {
+            out.push(value_str(value_field(s.clone(), String::from("bind"))));
+        }
+        if (k == "if") {
+            out.extend((step_let_binds(value_list(value_field(s.clone(), String::from("then"))))).iter().cloned());
+            out.extend((step_let_binds(value_list(value_field(s.clone(), String::from("else"))))).iter().cloned());
+        }
+    }
+    return out;
+}
+
+pub fn str_in(xs: Vec<String>, x: String) -> bool {
+    for y in xs {
+        if (y == x) {
+            return true;
+        }
+    }
+    return false;
+}
+
+pub fn sorted_common(xs: Vec<String>, ys: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for x in xs {
+        if (str_in(ys.clone(), x.clone()) && (!str_in(out.clone(), x.clone()))) {
+            out.push(x.clone());
+        }
+    }
+    return list_sort(out);
+}
+
+pub fn compensation_registration(node: Value, ctx_: Ctx, rn: std::collections::HashMap<String, String>, label_text: String, ctx_expr: String, propagate: bool, indent: i64) -> Vec<String> {
+    let pad = ind(indent);
+    let call = render_expr(node.clone(), set_rn(ctx_.clone(), rn.clone()));
+    let label = string_lit(Value::new(serde_json::Value::from(label_text.clone())));
+    let mut tail = String::from(";");
+    let mut lead = String::from("let _ = ");
+    if propagate {
+        tail = String::from("?;");
+        lead = String::from("");
+    }
+    let mut o: Vec<String> = vec![];
+    o.push(format!("{}let _revl_state = _revl_teardown.clone();", pad));
+    o.push(format!("{}let _revl_call: Box<dyn FnOnce() + Send> = Box::new(move || {{ let _ = {}; }});", pad, call));
+    o.push(format!("{}{}{}.effect({}, move || {{", pad, lead, ctx_expr, label));
+    o.push(format!("{}    if !_revl_state.committed.load(std::sync::atomic::Ordering::Acquire) {{", pad));
+    o.push(format!("{}        _revl_state.phase2.lock().unwrap().push(", pad));
+    o.push(format!("{}            RevlPendingCompensation {{ label: {}.to_string(), call: _revl_call }});", pad, label));
+    o.push(format!("{}    }}", pad));
+    o.push(format!("{}    Ok(())", pad));
+    o.push(format!("{}}}){}", pad, tail));
+    return o;
+}
+
+pub fn teardown_begin(comp: Value) -> String {
+    let label = string_lit(Value::new(serde_json::Value::from(format!("{}.teardown.phase2", value_str(value_field(comp.clone(), String::from("name")))))));
+    return format!("            let (ctx, _revl_teardown) = revl_teardown_begin(&ctx, {})?;", label);
+}
+
+pub fn emit_let_effect_step(comp: Value, step: Value, ir: Value, ctx_: Ctx, map_values: std::collections::HashMap<String, String>, indent: i64) -> Vec<String> {
+    let pad = ind(indent);
+    let mut out: Vec<String> = vec![];
+    let raw_bind = value_str(value_field(step.clone(), String::from("bind")));
+    let bind = value_ident(raw_bind.clone());
+    let acq_node = value_field(step.clone(), String::from("acquire"));
+    if (value_list(value_field(step.clone(), String::from("setup"))).revl_length() > 0i64) {
+        out.push(format!("{}<<UNSUPPORTED-let-effect-setup:{}>>", pad, raw_bind));
+    }
+    if witnessed_acquire(ir.clone(), acq_node.clone()) {
+        out.push(format!("{}<<UNSUPPORTED-let-effect-witnessed:{}>>", pad, raw_bind));
+        return out;
+    }
+    if is_map_cas(acq_node.clone()) {
+        out.push(format!("{}<<UNSUPPORTED-let-effect-cas:{}>>", pad, raw_bind));
+        return out;
+    }
+    let mut acq_src = render_expr(acq_node.clone(), ctx_.clone());
+    if ((node_kind(acq_node.clone()) == "host") && (value_str(value_field(acq_node.clone(), String::from("fn"))) == "Map.new")) {
+        let mut v = map_get(map_values.clone(), raw_bind.clone());
+        if (v == "") {
+            v = String::from("String");
+        }
+        acq_src = format!("Map::<{}>::new()", v);
+    }
+    if (held_bind_type(comp.clone(), raw_bind.clone(), value_field(ir.clone(), String::from("services")), ctx_.clone()) != "") {
+        out.push(format!("{}let {} = {};", pad, bind, acq_src));
+    } else {
+        out.push(format!("{}let {} = Arc::new({});", pad, bind, acq_src));
+    }
+    let undo_name = format!("{}_undo", bind);
+    out.push(format!("{}let {} = {}.clone();", pad, undo_name, bind));
+    let mut undoR = std::collections::HashMap::new();
+    undoR.insert(raw_bind.clone(), undo_name.clone());
+    for raw in value_keys(value_field(comp.clone(), String::from("requires"))) {
+        let req = key_binding(raw.clone());
+        out.push(format!("{}let {}_undo = {}.clone();", pad, req, mangle(host_key(raw.clone()))));
+        undoR.insert(req.clone(), format!("{}_undo", req));
+    }
+    let undox = render_expr(value_field(step.clone(), String::from("undo")), set_rn(ctx_.clone(), undoR.clone()));
+    let label = string_lit(Value::new(serde_json::Value::from(format!("{}.{}.undo", value_str(value_field(comp.clone(), String::from("name"))), raw_bind))));
+    out.push(format!("{}ctx.effect({}, move || {{ {}; Ok(()) }})?;", pad, label, undox));
+    return out;
+}
+
+pub fn count_stream_events(steps: Vec<Value>) -> i64 {
+    let mut n = 0i64;
+    for s in steps {
+        let k = value_str(value_field(s.clone(), String::from("step")));
+        if ((k == "stream-iter") && (!value_is_null(value_field(s.clone(), String::from("event"))))) {
+            n = (n).checked_add(1i64).expect("revl: Int overflow");
+        }
+        if (k == "if") {
+            n = (n).checked_add(count_stream_events(value_list(value_field(s.clone(), String::from("then"))))).expect("revl: Int overflow");
+            n = (n).checked_add(count_stream_events(value_list(value_field(s.clone(), String::from("else"))))).expect("revl: Int overflow");
+        }
+    }
+    return n;
+}
+
+pub fn count_timers(steps: Vec<Value>) -> i64 {
+    let mut n = 0i64;
+    for s in steps {
+        let k = value_str(value_field(s.clone(), String::from("step")));
+        if (k == "timer") {
+            n = (n).checked_add(1i64).expect("revl: Int overflow");
+        }
+        if (k == "if") {
+            n = (n).checked_add(count_timers(value_list(value_field(s.clone(), String::from("then"))))).expect("revl: Int overflow");
+            n = (n).checked_add(count_timers(value_list(value_field(s.clone(), String::from("else"))))).expect("revl: Int overflow");
+        }
+    }
+    return n;
+}
+
+pub fn emit_comp_step(comp: Value, step: Value, ir: Value, ctx_: Ctx, map_values: std::collections::HashMap<String, String>, indent: i64, tbase: i64, sbase: i64, abinds: Vec<String>) -> Vec<String> {
+    let pad = ind(indent);
+    let kind = value_str(value_field(step.clone(), String::from("step")));
+    let name = value_str(value_field(comp.clone(), String::from("name")));
+    let mut out: Vec<String> = vec![];
+    if (kind == "let-effect") {
+        return emit_let_effect_step(comp, step, ir, ctx_, map_values, indent);
+    }
+    if (kind == "effect") {
+        if (value_list(value_field(step.clone(), String::from("setup"))).revl_length() > 0i64) {
+            out.push(format!("{}<<UNSUPPORTED-effect-setup:{}>>", pad, name));
+        }
+        if witnessed_acquire(ir.clone(), value_field(step.clone(), String::from("acquire"))) {
+            out.push(format!("{}<<UNSUPPORTED-effect-witnessed:{}>>", pad, name));
+            return out;
+        }
+        let acq_src = render_expr(value_field(step.clone(), String::from("acquire")), ctx_.clone());
+        let mut undoR = std::collections::HashMap::new();
+        for raw in value_keys(value_field(comp.clone(), String::from("requires"))) {
+            let req = key_binding(raw.clone());
+            out.push(format!("{}let {}_undo = {}.clone();", pad, req, mangle(host_key(raw.clone()))));
+            undoR.insert(req.clone(), format!("{}_undo", req));
+        }
+        let undox = render_expr(value_field(step.clone(), String::from("undo")), set_rn(ctx_.clone(), undoR.clone()));
+        out.push(format!("{}let _ = {};", pad, acq_src));
+        out.push(format!("{}ctx.effect({}, move || {{ {}; Ok(()) }})?;", pad, string_lit(Value::new(serde_json::Value::from(format!("{}.effect", name)))), undox));
+        return out;
+    }
+    if (kind == "await") {
+        let expr = value_field(step.clone(), String::from("expr"));
+        let rendered = render_expr(expr.clone(), ctx_.clone());
+        if ((node_kind(expr.clone()) == "host") && (value_str(value_field(expr.clone(), String::from("fn"))) == "Job.run")) {
+            out.push(format!("{}{}.await;", pad, rendered));
+            return out;
+        }
+        if is_stream_next(comp.clone(), expr.clone()) {
+            out.push(format!("{}{}.map_err(|e| cordis::CordisError::with_message(cordis::ErrorCode::Plugin, e))?;", pad, rendered));
+            return out;
+        }
+        out.push(format!("{}{};", pad, rendered));
+        return out;
+    }
+    if (kind == "timer") {
+        let mut schedule = String::from("revl_schedule_after");
+        if (value_str(value_field(step.clone(), String::from("mode"))) == "every") {
+            schedule = String::from("revl_schedule_every");
+        }
+        let interval = value_int(value_field(step.clone(), String::from("interval_ms")));
+        let n = (tbase).checked_add(1i64).expect("revl: Int overflow");
+        let mut tR = std::collections::HashMap::new();
+        for raw in value_keys(value_field(comp.clone(), String::from("requires"))) {
+            let req = key_binding(raw.clone());
+            out.push(format!("{}let {}_t{} = {}.clone();", pad, req, n, mangle(host_key(raw.clone()))));
+            tR.insert(req.clone(), format!("{}_t{}", req, n));
+        }
+        out.push(format!("{}let _revl_timer_{} = {}({}, move || {{", pad, n, schedule, interval));
+        let tctx = set_rn(ctx_.clone(), tR.clone());
+        for em in value_list(value_field(step.clone(), String::from("body"))) {
+            if (value_str(value_field(em.clone(), String::from("step"))) != "emit") {
+                out.push(format!("{}    <<UNSUPPORTED-timer-body:{}>>", pad, value_str(value_field(em.clone(), String::from("step")))));
+            } else {
+                out.push(format!("{}    let _ = {};", pad, render_expr(value_field(em.clone(), String::from("expr")), tctx.clone())));
+            }
+        }
+        out.push(format!("{}}});", pad));
+        out.push(format!("{}ctx.effect({}, move || {{ revl_cancel(_revl_timer_{}); Ok(()) }})?;", pad, string_lit(Value::new(serde_json::Value::from(format!("{}.timer.undo", name)))), n));
+        return out;
+    }
+    if (kind == "stream-iter") {
+        let subject = render_expr(value_field(step.clone(), String::from("subject")), ctx_.clone());
+        let raw_bind = value_str(value_field(step.clone(), String::from("bind")));
+        let bind = value_ident(raw_bind.clone());
+        let body = value_list(value_field(step.clone(), String::from("body")));
+        if (body.revl_length() == 0i64) {
+            return vec![format!("{}<<UNSUPPORTED-stream-iter-empty:{}>>", pad, name)];
+        }
+        let contract = value_field(step.clone(), String::from("event"));
+        let mut bodyctx = ctx_.clone();
+        let mut gate = String::from("");
+        let mut ename = String::from("");
+        let mut where__ = String::from("");
+        let mut evname = String::from("");
+        if (!value_is_null(contract.clone())) {
+            evname = value_str(value_field(contract.clone(), String::from("name")));
+            ename = type_ident(evname.clone());
+            let key = value_str(value_field(contract.clone(), String::from("key")));
+            let window = value_int(value_field(contract.clone(), String::from("window")));
+            if (window < 1i64) {
+                return vec![format!("{}<<UNSUPPORTED-stream-event-window:{}>>", pad, evname)];
+            }
+            gate = format!("_revl_event{}", (sbase).checked_add(1i64).expect("revl: Int overflow"));
+            where__ = string_lit(Value::new(serde_json::Value::from(format!("{}: on {}", name, evname))));
+            out.push(format!("{}let mut {} = Stream::contract({}, {}, {}, {});", pad, gate, string_lit(Value::new(serde_json::Value::from(evname.clone()))), string_lit(Value::new(serde_json::Value::from(json_dumps(value_field(contract.clone(), String::from("schema")))))), string_lit(Value::new(serde_json::Value::from(key.clone()))), window));
+            bodyctx = set_vts(ctx_.clone(), { let mut c = ctx_.vt.clone(); c.insert(raw_bind.clone(), evname.clone()); c });
+        }
+        out.push(format!("{}loop {{", pad));
+        out.push(format!("{}    match {}.next().map_err(|e| cordis::CordisError::with_message(cordis::ErrorCode::Plugin, e))? {{", pad, subject));
+        out.push(format!("{}        StreamNext::Closed => break,", pad));
+        out.push(format!("{}        StreamNext::Item({}) => {{", pad, bind));
+        if (!value_is_null(contract.clone())) {
+            out.push(format!("{}            match {}.admit(&{}, {}) {{", pad, gate, bind, where__));
+            out.push(format!("{}                Ok(true) => {{}}", pad));
+            out.push(format!("{}                Ok(false) => continue,", pad));
+            out.push(format!("{}                Err({}_err) => return Err(cordis::CordisError::with_message(cordis::ErrorCode::Plugin, {}_err)),", pad, gate, gate));
+            out.push(format!("{}            }}", pad));
+            out.push(format!("{}            let {}_value = match serde_json::from_str::<serde_json::Value>(&{}) {{", pad, gate, bind));
+            out.push(format!("{}                    Ok(v) => v,", pad));
+            out.push(format!("{}                    Err({}_decode_err) => return Err(cordis::CordisError::with_message(cordis::ErrorCode::Plugin, format!(\"{{}}: event {{}} item is not a JSON value: {{}}\", {}, {}, {}_decode_err))),", pad, gate, where__, string_lit(Value::new(serde_json::Value::from(evname.clone()))), gate));
+            out.push(format!("{}                }};", pad));
+            out.push(format!("{}            let {}: {} = match serde_json::from_value::<{}>({}_value) {{", pad, bind, ename, ename, gate));
+            out.push(format!("{}                Ok(v) => v,", pad));
+            out.push(format!("{}                Err({}_decode_err) => return Err(cordis::CordisError::with_message(cordis::ErrorCode::Plugin, format!(\"{{}}: event {{}} item failed its schema: {{}}\", {}, {}, {}_decode_err))),", pad, gate, where__, string_lit(Value::new(serde_json::Value::from(evname.clone()))), gate));
+            out.push(format!("{}            }};", pad));
+        }
+        out.push(format!("{}            let _ = &{};", pad, bind));
+        for nested in body {
+            out.extend((emit_comp_step(comp.clone(), nested.clone(), ir.clone(), bodyctx.clone(), map_values.clone(), (indent).checked_add(3i64).expect("revl: Int overflow"), tbase, sbase, abinds.clone())).iter().cloned());
+        }
+        out.push(format!("{}        }}", pad));
+        out.push(format!("{}    }}", pad));
+        out.push(format!("{}}}", pad));
+        return out;
+    }
+    if (kind == "emit") {
+        out.push(format!("{}let _ = {};", pad, render_expr(value_field(step.clone(), String::from("expr")), ctx_.clone())));
+        let cnode = value_field(step.clone(), String::from("compensate"));
+        if (!value_is_null(cnode.clone())) {
+            let mut cR = std::collections::HashMap::new();
+            for raw in value_keys(value_field(comp.clone(), String::from("requires"))) {
+                let req = key_binding(raw.clone());
+                out.push(format!("{}let {}_comp = {}.clone();", pad, req, mangle(host_key(raw.clone()))));
+                cR.insert(req.clone(), format!("{}_comp", req));
+            }
+            for local in sorted_common({ let mut ks: std::vec::Vec<String> = expr_var_names(cnode.clone(), std::collections::HashMap::new()).keys().cloned().collect(); ks.sort(); ks }, abinds.clone()) {
+                out.push(format!("{}let {}_comp = {}.clone();", pad, local, local));
+                cR.insert(local.clone(), format!("{}_comp", local));
+            }
+            out.extend((compensation_registration(cnode.clone(), ctx_.clone(), cR.clone(), format!("{}.compensate", name), String::from("ctx"), true, indent)).iter().cloned());
+        }
+        return out;
+    }
+    if (kind == "fail") {
+        let msg = render_expr(value_field(step.clone(), String::from("message")), ctx_.clone());
+        out.push(format!("{}return Err(cordis::CordisError::with_message(cordis::ErrorCode::Plugin, {}));", pad, msg));
+        return out;
+    }
+    if (kind == "if") {
+        out.push(format!("{}if {} {{", pad, render_expr(value_field(step.clone(), String::from("cond")), ctx_.clone())));
+        let mut tb = tbase;
+        let mut sb = sbase;
+        let mut ab = abinds.clone();
+        for nested in value_list(value_field(step.clone(), String::from("then"))) {
+            out.extend((emit_comp_step(comp.clone(), nested.clone(), ir.clone(), ctx_.clone(), map_values.clone(), (indent).checked_add(1i64).expect("revl: Int overflow"), tb, sb, ab.clone())).iter().cloned());
+            tb = (tb).checked_add(count_timers(vec![nested.clone()])).expect("revl: Int overflow");
+            sb = (sb).checked_add(count_stream_events(vec![nested.clone()])).expect("revl: Int overflow");
+            ab.extend((step_let_binds(vec![nested.clone()])).iter().cloned());
+        }
+        let alt = value_list(value_field(step.clone(), String::from("else")));
+        if (alt.revl_length() > 0i64) {
+            out.push(format!("{}}} else {{", pad));
+            for nested in alt {
+                out.extend((emit_comp_step(comp.clone(), nested.clone(), ir.clone(), ctx_.clone(), map_values.clone(), (indent).checked_add(1i64).expect("revl: Int overflow"), tb, sb, ab.clone())).iter().cloned());
+                tb = (tb).checked_add(count_timers(vec![nested.clone()])).expect("revl: Int overflow");
+                sb = (sb).checked_add(count_stream_events(vec![nested.clone()])).expect("revl: Int overflow");
+                ab.extend((step_let_binds(vec![nested.clone()])).iter().cloned());
+            }
+        }
+        out.push(format!("{}}}", pad));
+        return out;
+    }
+    return vec![format!("<<UNSUPPORTED-comp-step:{}>>", kind)];
+}
+
+pub fn emit_component(comp: Value, services: Value, ir: Value) -> Vec<String> {
+    let name = value_str(value_field(comp.clone(), String::from("name")));
+    let cname = mangle(name.clone());
+    let snk = mangle(snake(name.clone()));
+    let tables = build_type_tables(value_field(ir.clone(), String::from("types")));
+    let fr = fr_map(ir.clone());
+    let provs = value_field(comp.clone(), String::from("provides"));
+    let reqs = value_field(comp.clone(), String::from("requires"));
+    let body = value_list(value_field(comp.clone(), String::from("body")));
+    let cty = config_ty(comp.clone());
+    let functions = value_list(value_field(ir.clone(), String::from("functions")));
+    let map_values = component_map_values(comp.clone(), services.clone(), functions.clone(), plain_ctx(tables.clone(), fr.clone(), functions.clone()), tables.tn.clone());
+    let mut out = emit_config_struct_lines(comp.clone());
+    for key in value_keys(provs.clone()) {
+        let srv = value_str(value_field(provs.clone(), key.clone()));
+        let struct_ = format!("{}{}", cname, camel(host_key(key.clone())));
+        out.push(format!("struct {} {{", struct_));
+        for b in binds(comp.clone()) {
+            out.push(format!("    {}: {},", value_ident(b.clone()), bind_field_type(comp.clone(), b.clone(), map_values.clone(), services.clone(), plain_ctx(tables.clone(), fr.clone(), functions.clone()))));
+        }
+        for local in value_keys(reqs.clone()) {
+            out.push(format!("    {}: Arc<Box<dyn {}>>,", mangle(host_key(local.clone())), require_ty(value_str(value_field(reqs.clone(), local.clone())))));
+        }
+        out.extend((config_struct_field(comp.clone(), key.clone())).iter().cloned());
+        out.push(String::from("}"));
+        out.push(format!("impl {} for {} {{", svc_ident(srv.clone()), struct_));
+        out.extend((emit_provide_methods(comp.clone(), services.clone(), key.clone(), srv.clone(), tables.clone(), fr.clone(), compute_str_param_borrows(functions.clone()), compute_list_param_borrows(functions.clone()), false, false, map_values.clone(), functions.clone())).iter().cloned());
+        out.push(String::from("}"));
+        out.push(String::from(""));
+    }
+    let mut plugin_open = format!("    cordis::plugin_sync::<{}, _>(", cty);
+    let mut closure_open = String::from("        |ctx, config| {");
+    if component_uses_await(comp.clone()) {
+        plugin_open = format!("    cordis::plugin_async::<{}, _, _>(", cty);
+        closure_open = String::from("        |ctx, config| async move {");
+    }
+    out.push(format!("pub fn {}() -> cordis::PluginHandle {{", snk));
+    out.push(plugin_open);
+    out.push(format!("        {},", string_lit(Value::new(serde_json::Value::from(name.clone())))));
+    out.push(format!("        cordis::{},", rust_inject(value_keys(reqs.clone()))));
+    out.push(closure_open);
+    let teardown = component_needs_teardown(comp.clone());
+    if teardown {
+        out.push(teardown_begin(comp.clone()));
+    }
+    out.extend((emit_config_application(comp.clone(), cty.clone(), 3i64)).iter().cloned());
+    out.extend((emit_provide_config_local(comp.clone(), 3i64)).iter().cloned());
+    out.extend((emit_req_bindings(reqs.clone(), 3i64)).iter().cloned());
+    let mut tb = 0i64;
+    let mut sb = 0i64;
+    let mut ab: Vec<String> = vec![];
+    for step in body {
+        let kind = value_str(value_field(step.clone(), String::from("step")));
+        if (kind == "provide") {
+            out.extend((emit_provide_construction(comp.clone(), step.clone(), false, 3i64)).iter().cloned());
+        } else {
+            out.extend((emit_comp_step(comp.clone(), step.clone(), ir.clone(), activation_ctx(tables.clone(), fr.clone(), map_values.clone(), functions.clone()), map_values.clone(), 3i64, tb, sb, ab.clone())).iter().cloned());
+            tb = (tb).checked_add(count_timers(vec![step.clone()])).expect("revl: Int overflow");
+            sb = (sb).checked_add(count_stream_events(vec![step.clone()])).expect("revl: Int overflow");
+            ab.extend((step_let_binds(vec![step.clone()])).iter().cloned());
+        }
+    }
+    if teardown {
+        out.push(String::from("            _revl_teardown.committed.store(true, std::sync::atomic::Ordering::Release);"));
+    }
+    out.push(String::from("            Ok(cordis::PluginOutput::none())"));
+    out.push(String::from("        },"));
+    out.push(String::from("    )"));
+    out.push(String::from("}"));
+    out.push(String::from(""));
+    return out;
+}
+
+pub fn emit_component_new(comp: Value, services: Value, ir: Value) -> Vec<String> {
+    let name = value_str(value_field(comp.clone(), String::from("name")));
+    let cname = mangle(name.clone());
+    let snk = mangle(snake(name.clone()));
+    let tables = build_type_tables(value_field(ir.clone(), String::from("types")));
+    let fr = fr_map(ir.clone());
+    let provs = value_field(comp.clone(), String::from("provides"));
+    let reqs = value_field(comp.clone(), String::from("requires"));
+    let body = value_list(value_field(comp.clone(), String::from("body")));
+    let cty = config_ty(comp.clone());
+    let has_eff = component_has_effectful_methods(comp.clone());
+    let functions = value_list(value_field(ir.clone(), String::from("functions")));
+    let map_values = component_map_values(comp.clone(), services.clone(), functions.clone(), plain_ctx(tables.clone(), fr.clone(), functions.clone()), tables.tn.clone());
+    let mut out = emit_config_struct_lines(comp.clone());
+    for key in value_keys(provs.clone()) {
+        let srv = value_str(value_field(provs.clone(), key.clone()));
+        let struct_ = format!("{}{}", cname, camel(host_key(key.clone())));
+        out.push(format!("struct {} {{", struct_));
+        for b in binds(comp.clone()) {
+            out.push(format!("    {}: {},", value_ident(b.clone()), bind_field_type(comp.clone(), b.clone(), map_values.clone(), services.clone(), plain_ctx(tables.clone(), fr.clone(), functions.clone()))));
+        }
+        for local in value_keys(reqs.clone()) {
+            out.push(format!("    {}: Arc<Box<dyn {}>>,", mangle(host_key(local.clone())), require_ty(value_str(value_field(reqs.clone(), local.clone())))));
+        }
+        out.extend((config_struct_field(comp.clone(), key.clone())).iter().cloned());
+        if has_eff {
+            out.push(String::from("    ctx: Arc<cordis::Context>,"));
+        }
+        out.push(String::from("}"));
+        out.push(format!("impl {} for {} {{", svc_ident(srv.clone()), struct_));
+        out.extend((emit_provide_methods(comp.clone(), services.clone(), key.clone(), srv.clone(), tables.clone(), fr.clone(), compute_str_param_borrows(functions.clone()), compute_list_param_borrows(functions.clone()), true, true, map_values.clone(), functions.clone())).iter().cloned());
+        out.push(String::from("}"));
+        out.push(String::from(""));
+    }
+    let gate = intercept_inject(comp.clone(), cname.clone());
+    out.extend((gate.defs).iter().cloned());
+    let mut plugin_open = format!("    cordis::plugin_sync::<{}, _>(", cty);
+    let mut closure_open = String::from("        |ctx, config| {");
+    if component_uses_await(comp.clone()) {
+        plugin_open = format!("    cordis::plugin_async::<{}, _, _>(", cty);
+        closure_open = String::from("        |ctx, config| async move {");
+    }
+    out.push(format!("pub fn {}() -> cordis::PluginHandle {{", snk));
+    out.push(plugin_open);
+    out.push(format!("        {},", string_lit(Value::new(serde_json::Value::from(name.clone())))));
+    out.push(format!("        cordis::{},", gate.inject));
+    out.push(closure_open);
+    let teardown = component_needs_teardown(comp.clone());
+    if teardown {
+        out.push(teardown_begin(comp.clone()));
+    }
+    out.extend((emit_config_application(comp.clone(), cty.clone(), 3i64)).iter().cloned());
+    out.extend((emit_provide_config_local(comp.clone(), 3i64)).iter().cloned());
+    out.extend((emit_req_bindings(reqs.clone(), 3i64)).iter().cloned());
+    let mut tb = 0i64;
+    let mut sb = 0i64;
+    let mut ab: Vec<String> = vec![];
+    for step in body {
+        let kind = value_str(value_field(step.clone(), String::from("step")));
+        if (kind == "provide") {
+            out.extend((emit_provide_construction(comp.clone(), step.clone(), has_eff, 3i64)).iter().cloned());
+        } else {
+            out.extend((emit_comp_step(comp.clone(), step.clone(), ir.clone(), activation_ctx(tables.clone(), fr.clone(), map_values.clone(), functions.clone()), map_values.clone(), 3i64, tb, sb, ab.clone())).iter().cloned());
+            tb = (tb).checked_add(count_timers(vec![step.clone()])).expect("revl: Int overflow");
+            sb = (sb).checked_add(count_stream_events(vec![step.clone()])).expect("revl: Int overflow");
+            ab.extend((step_let_binds(vec![step.clone()])).iter().cloned());
+        }
+    }
+    if teardown {
+        out.push(String::from("            _revl_teardown.committed.store(true, std::sync::atomic::Ordering::Release);"));
+    }
+    out.push(String::from("            Ok(cordis::PluginOutput::none())"));
+    out.push(String::from("        },"));
+    out.push(String::from("    )"));
+    out.push(String::from("}"));
+    out.push(String::from(""));
+    return out;
+}
+
+pub fn ic_type(v: Value, base: String, path: String, st: IcSt) -> IcRes {
+    let k = value_kind(v.clone());
+    if (k == "record") {
+        let cached = map_get(st.names.clone(), path.clone());
+        if (cached != "") {
+            return IcRes { text: cached, st: st };
+        }
+        let n = (st.counter).checked_add(1i64).expect("revl: Int overflow");
+        let name = format!("{}Intercept{}", base, (n).to_string());
+        let mut s = IcSt { defs: st.defs.clone(), names: { let mut c = st.names.clone(); c.insert(path.clone(), name.clone()); c }, counter: n.clone() };
+        let mut lines = vec![String::from("#[derive(Clone)]"), format!("struct {} {{", name)];
+        for key in value_keys(v.clone()) {
+            let r = ic_type(value_field(v.clone(), key.clone()), name.clone(), format!("{}/{}", path, key), s.clone());
+            s = r.st;
+            lines.push(format!("    {}: {},", key, r.text));
+        }
+        lines.push(String::from("}"));
+        return IcRes { text: name, st: IcSt { defs: (s.defs.revl_concat(&lines)).revl_push(String::from("")), names: s.names.clone(), counter: s.counter } };
+    }
+    if (k == "list") {
+        let items = value_list(v.clone());
+        if (items.revl_length() == 0i64) {
+            return IcRes { text: String::from("Vec<()>"), st: st };
+        }
+        let first = ic_type((items)[(0i64) as usize].clone(), base.clone(), format!("{}/0", path), st.clone());
+        let mut s = first.st;
+        let mut i = 1i64;
+        while (i < items.revl_length()) {
+            let r = ic_type((items)[(i) as usize].clone(), base.clone(), format!("{}/{}", path, (i).to_string()), s.clone());
+            s = r.st;
+            if (r.text != first.text) {
+                return IcRes { text: String::from("<<UNSUPPORTED-intercept-array>>"), st: s };
+            }
+            i = (i).checked_add(1i64).expect("revl: Int overflow");
+        }
+        return IcRes { text: format!("Vec<{}>", first.text), st: s };
+    }
+    if (k == "bool") {
+        return IcRes { text: String::from("bool"), st: st };
+    }
+    if (k == "int") {
+        return IcRes { text: String::from("i64"), st: st };
+    }
+    if (k == "float") {
+        return IcRes { text: String::from("f64"), st: st };
+    }
+    if (k == "null") {
+        return IcRes { text: String::from("()"), st: st };
+    }
+    return IcRes { text: String::from("String"), st: st };
+}
+
+pub fn ic_lit(v: Value, base: String, path: String, st: IcSt) -> IcRes {
+    let k = value_kind(v.clone());
+    if (k == "record") {
+        let t = ic_type(v.clone(), base.clone(), path.clone(), st.clone());
+        let mut s = t.st;
+        let mut fields: Vec<String> = vec![];
+        for key in value_keys(v.clone()) {
+            let r = ic_lit(value_field(v.clone(), key.clone()), base.clone(), format!("{}/{}", path, key), s.clone());
+            s = r.st;
+            fields.push(format!("{}: {}", key, r.text));
+        }
+        return IcRes { text: format!("{} {{ {} }}", t.text, fields.revl_join(", ")), st: s };
+    }
+    if (k == "list") {
+        let mut s = st.clone();
+        let mut parts: Vec<String> = vec![];
+        let mut i = 0i64;
+        for item in value_list(v.clone()) {
+            let r = ic_lit(item.clone(), base.clone(), format!("{}/{}", path, (i).to_string()), s.clone());
+            s = r.st;
+            parts.push(r.text.clone());
+            i = (i).checked_add(1i64).expect("revl: Int overflow");
+        }
+        return IcRes { text: format!("vec![{}]", parts.revl_join(", ")), st: s };
+    }
+    if (k == "bool") {
+        if value_bool(v.clone()) {
+            return IcRes { text: String::from("true"), st: st };
+        }
+        return IcRes { text: String::from("false"), st: st };
+    }
+    if (k == "int") {
+        return IcRes { text: format!("{}i64", num_str(v)), st: st };
+    }
+    if (k == "float") {
+        return IcRes { text: format!("{}f64", num_str(v)), st: st };
+    }
+    if (k == "null") {
+        return IcRes { text: String::from("()"), st: st };
+    }
+    return IcRes { text: format!("String::from({})", string_lit(v)), st: st };
+}
+
+pub fn intercept_inject(comp: Value, cname: String) -> InjectR {
+    let reqs = value_field(comp.clone(), String::from("requires"));
+    let itc = value_field(comp.clone(), String::from("intercept"));
+    if (value_keys(itc.clone()).revl_length() == 0i64) {
+        return InjectR { inject: rust_inject(value_keys(reqs)), defs: vec![] };
+    }
+    let mut inject = String::from("Inject::none()");
+    let mut defs = vec![];
+    for key in value_keys(reqs.clone()) {
+        if str_in(value_keys(itc.clone()), key.clone()) {
+            let base = format!("{}{}", cname, camel(host_key(key.clone())));
+            let empty = IcSt { defs: vec![], names: std::collections::HashMap::new(), counter: 0i64 };
+            let t = ic_type(value_field(itc.clone(), key.clone()), base.clone(), String::from(""), empty.clone());
+            let l = ic_lit(value_field(itc.clone(), key.clone()), base.clone(), String::from(""), t.st);
+            defs.extend((l.st.defs).iter().cloned());
+            inject.push_str(&(format!(".require_with({}, {})", string_lit(Value::new(serde_json::Value::from(key.clone()))), l.text)));
+        } else {
+            inject.push_str(&(format!(".require({})", string_lit(Value::new(serde_json::Value::from(key.clone()))))));
+        }
+    }
+    return InjectR { inject: inject, defs: defs };
+}
+
+pub fn emit_component_auto(comp: Value, services: Value, ir: Value) -> Vec<String> {
+    let iso = (value_keys(value_field(comp.clone(), String::from("isolate"))).revl_length() > 0i64);
+    let itc = (value_keys(value_field(comp.clone(), String::from("intercept"))).revl_length() > 0i64);
+    if (((!iso) && (!itc)) && (!component_has_effectful_methods(comp.clone()))) {
+        return emit_component(comp, services, ir);
+    }
+    return emit_component_new(comp, services, ir);
+}
+
+pub fn is_word_char(ch: String) -> bool {
+    return ((ch != "") && (String::from("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_").revl_index_of(&ch) >= 0i64));
+}
+
+pub fn contains_stdlib(v: Value) -> bool {
+    if value_is_null(v.clone()) {
+        return false;
+    }
+    if ((node_kind(v.clone()) == "builtin") || (node_kind(v.clone()) == "len")) {
+        return true;
+    }
+    for k in value_keys(v.clone()) {
+        if contains_stdlib(value_field(v.clone(), k.clone())) {
+            return true;
+        }
+    }
+    for x in value_list(v.clone()) {
+        if contains_stdlib(x.clone()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+pub fn host_key(key: String) -> String {
+    if (key.revl_index_of("::") < 0i64) {
+        return key;
+    }
+    let mut parts: Vec<String> = vec![];
+    for part in key.revl_split("::") {
+        parts.push((part.revl_split("_")).revl_join("_u"));
+    }
+    return parts.revl_join("__");
+}
+
+pub fn key_binding(key: String) -> String {
+    let parts = key.revl_split("::");
+    return (parts)[((parts.revl_length()).checked_sub(1i64).expect("revl: Int overflow")) as usize].clone();
+}
+
 pub fn str_lt(a: String, b: String) -> bool {
     let la = a.revl_length();
     let lb = b.revl_length();
@@ -41818,7 +41820,7 @@ fn is_alnum(c: &str) -> bool {
     return { let _rc: &str = &c; ("0" <= _rc && _rc <= "9") || ("a" <= _rc && _rc <= "z") || ("A" <= _rc && _rc <= "Z") };
 }
 
-fn is_space__m7(c: &str) -> bool {
+fn is_space__m8(c: &str) -> bool {
     if (code0(c) == 10i64) {
         return false;
     }
@@ -42058,7 +42060,7 @@ fn is_py_space(c: &str, cc: i64) -> bool {
     return false;
 }
 
-fn trim__m7(s: &str) -> String {
+fn trim__m8(s: &str) -> String {
     let mut a = 0i64;
     let mut b = s.revl_length();
     while ((a < b) && is_ws(&(s.revl_slice(a, (a).checked_add(1i64).expect("revl: Int overflow"))))) {
@@ -42176,7 +42178,7 @@ fn scan_template(source: &str, i: i64, source_revl_cs: &[char]) -> Scan {
                     let lines2 = (nl).checked_add(inner.nl).expect("revl: Int overflow");
                     return Scan { j: (0i64).checked_sub(1i64).expect("revl: Int overflow"), out: String::from(""), nl: lines2 };
                 }
-                let body = trim__m7(&inner.out);
+                let body = trim__m8(&inner.out);
                 if (body == "") {
                     let lines3 = (nl).checked_add(inner.nl).expect("revl: Int overflow");
                     return Scan { j: (0i64).checked_sub(1i64).expect("revl: Int overflow"), out: String::from(""), nl: lines3 };
@@ -43381,7 +43383,7 @@ fn blk_arm_ahead(ts: &[Token], i: i64) -> bool {
     return (!(at(ts, (i).checked_add(1i64).expect("revl: Int overflow"), "ident") && at(ts, (i).checked_add(2i64).expect("revl: Int overflow"), ":")));
 }
 
-fn p_blk_arm(ts: &[Token], i: i64, d: i64) -> BlkR__m8 {
+fn p_blk_arm(ts: &[Token], i: i64, d: i64) -> BlkR__m9 {
     let mut j = (i).checked_add(1i64).expect("revl: Int overflow");
     let mut xs: Vec<ArmLetN> = vec![];
     let mut ok = true;
@@ -43429,13 +43431,13 @@ fn p_blk_arm(ts: &[Token], i: i64, d: i64) -> BlkR__m8 {
         }
     }
     if ((((!ok) || at(ts, j, "}")) || at(ts, j, "eof")) || at_kw(ts, j, "if")) {
-        return BlkR__m8 { i: (0i64).checked_sub(1i64).expect("revl: Int overflow"), blk: vec![], tail: Expr::NullLit, ok: false };
+        return BlkR__m9 { i: (0i64).checked_sub(1i64).expect("revl: Int overflow"), blk: vec![], tail: Expr::NullLit, ok: false };
     }
     let t = p_expr_d(ts, j, d);
     if ((is_bad(t.e.clone()) || (t.i <= j)) || (!at(ts, t.i, "}"))) {
-        return BlkR__m8 { i: (0i64).checked_sub(1i64).expect("revl: Int overflow"), blk: vec![], tail: Expr::NullLit, ok: false };
+        return BlkR__m9 { i: (0i64).checked_sub(1i64).expect("revl: Int overflow"), blk: vec![], tail: Expr::NullLit, ok: false };
     }
-    return BlkR__m8 { i: (t.i).checked_add(1i64).expect("revl: Int overflow"), blk: xs, tail: t.e.clone(), ok: true };
+    return BlkR__m9 { i: (t.i).checked_add(1i64).expect("revl: Int overflow"), blk: xs, tail: t.e.clone(), ok: true };
 }
 
 fn p_arms(ts: &[Token], i: i64, d: i64) -> Arms {
@@ -43895,7 +43897,7 @@ fn builtin_type_names() -> Vec<String> {
     return vec![String::from("Int"), String::from("Int32"), String::from("Float"), String::from("Str"), String::from("Bool"), String::from("Bytes"), String::from("Unit"), String::from("Opt"), String::from("List"), String::from("Map"), String::from("Result"), String::from("Any"), String::from("Never"), String::from("Value")];
 }
 
-fn starts_with__m9(s: &str, p: &str) -> bool {
+fn starts_with__m10(s: &str, p: &str) -> bool {
     if (p.revl_length() > s.revl_length()) {
         return false;
     }
@@ -43941,7 +43943,7 @@ fn split_top_ty(text: &str) -> Vec<String> {
 }
 
 fn split_fn_type(name: &str) -> FnParse {
-    if (!starts_with__m9(name, "(")) {
+    if (!starts_with__m10(name, "(")) {
         return FnParse { ok: false, params: vec![], returns: String::from("") };
     }
     let mut depth = 0i64;
@@ -43960,7 +43962,7 @@ fn split_fn_type(name: &str) -> FnParse {
                     j = (j).checked_add(1i64).expect("revl: Int overflow");
                 }
                 let rest = name.revl_slice(j.clone(), n);
-                if (!starts_with__m9(&rest, "->")) {
+                if (!starts_with__m10(&rest, "->")) {
                     return FnParse { ok: false, params: vec![], returns: String::from("") };
                 }
                 let inner = trim(name.revl_slice(1i64, i));
@@ -44022,7 +44024,7 @@ pub fn structural_parse(name: String) -> StructParse {
         return StructParse { is_rec: false, fields: vec![] };
     }
     let s = trim(name.clone());
-    if (!(starts_with__m9(&s, "{") && (s.revl_slice((s.revl_length()).checked_sub(1i64).expect("revl: Int overflow"), s.revl_length()) == "}"))) {
+    if (!(starts_with__m10(&s, "{") && (s.revl_slice((s.revl_length()).checked_sub(1i64).expect("revl: Int overflow"), s.revl_length()) == "}"))) {
         return StructParse { is_rec: false, fields: vec![] };
     }
     let inner = trim(s.revl_slice(1i64, (s.revl_length()).checked_sub(1i64).expect("revl: Int overflow")));
@@ -44090,7 +44092,7 @@ pub fn is_wildcard(name: String) -> bool {
     if (name == poison()) {
         return true;
     }
-    return starts_with__m9(&name, &tparam_mark());
+    return starts_with__m10(&name, &tparam_mark());
 }
 
 pub fn render_type(name: String) -> String {
@@ -44555,7 +44557,7 @@ pub fn unify(param: String, actual: String, subst: std::collections::HashMap<Str
         return UniR { ok: true, subst: subst };
     }
     let p = parse_type(param.clone());
-    if (starts_with__m9(&p.head, &tparam_mark()) && (p.args.revl_length() == 0i64)) {
+    if (starts_with__m10(&p.head, &tparam_mark()) && (p.args.revl_length() == 0i64)) {
         if is_wildcard(actual.clone()) {
             return UniR { ok: true, subst: subst };
         }
@@ -44760,19 +44762,19 @@ fn rust_type_covers_the_scalar_and_generic_surface() {
 
 #[test]
 fn bin_op_table_maps_the_longest_revl_ops() {
-    assert!((v3_bin_ops("===") == "=="));
-    assert!((v3_bin_ops("!==") == "!="));
-    assert!((v3_bin_ops("&&") == "&&"));
-    assert!((v3_bin_ops("||") == "||"));
-    assert!((checked_method("+") == "checked_add"));
-    assert!((checked_method("*") == "checked_mul"));
+    assert!((v3_bin_ops(String::from("===")) == "=="));
+    assert!((v3_bin_ops(String::from("!==")) == "!="));
+    assert!((v3_bin_ops(String::from("&&")) == "&&"));
+    assert!((v3_bin_ops(String::from("||")) == "||"));
+    assert!((checked_method(String::from("+")) == "checked_add"));
+    assert!((checked_method(String::from("*")) == "checked_mul"));
 }
 
 #[test]
 fn rust_indentation_is_four_spaces_per_level() {
     assert!((ind(0i64) == ""));
     assert!((ind(2i64) == "        "));
-    assert!((line(1i64, "x") == "    x"));
+    assert!((line(1i64, String::from("x")) == "    x"));
 }
 
 #[test]
@@ -44816,11 +44818,11 @@ fn constructor_lowers_user_variants_and_built_ins() {
     cp.insert(String::from("Node"), String::from("y"));
     ca.insert(String::from("Leaf"), String::from("Tree"));
     cp.insert(String::from("Leaf"), String::from("n"));
-    let ctx_ = Ctx__m1 { vt: std::collections::HashMap::new(), fr: std::collections::HashMap::new(), ca: ca.clone(), cp: cp.clone(), rbf: std::collections::HashMap::new(), tn: std::collections::HashMap::new(), rn: std::collections::HashMap::new(), fb: std::collections::HashMap::new(), bp: std::collections::HashMap::new(), flb: std::collections::HashMap::new(), lp: std::collections::HashMap::new(), ft: std::collections::HashMap::new(), mu: std::collections::HashMap::new(), mf: vec![], fo: 0i64, fp: std::collections::HashMap::new(), tp: vec![], dz: std::collections::HashMap::new(), cr: String::from(""), rm: std::collections::HashMap::new() };
-    assert!((constructor(ctx_.clone(), String::from("Node"), &(vec![String::from("x")])) == "Tree::Node(x)"));
-    assert!((constructor(ctx_.clone(), String::from("Leaf"), &(vec![])) == "Tree::Leaf"));
-    assert!((constructor(ctx_.clone(), String::from("Some"), &(vec![String::from("v")])) == "Some(v)"));
-    assert!((constructor(ctx_.clone(), String::from("None"), &(vec![])) == "None"));
+    let ctx_ = Ctx { vt: std::collections::HashMap::new(), fr: std::collections::HashMap::new(), ca: ca.clone(), cp: cp.clone(), rbf: std::collections::HashMap::new(), tn: std::collections::HashMap::new(), rn: std::collections::HashMap::new(), fb: std::collections::HashMap::new(), bp: std::collections::HashMap::new(), flb: std::collections::HashMap::new(), lp: std::collections::HashMap::new(), ft: std::collections::HashMap::new(), mu: std::collections::HashMap::new(), mf: vec![], fo: 0i64, fp: std::collections::HashMap::new(), tp: vec![], dz: std::collections::HashMap::new(), cr: String::from(""), rm: std::collections::HashMap::new() };
+    assert!((constructor(ctx_.clone(), String::from("Node"), vec![String::from("x")]) == "Tree::Node(x)"));
+    assert!((constructor(ctx_.clone(), String::from("Leaf"), vec![]) == "Tree::Leaf"));
+    assert!((constructor(ctx_.clone(), String::from("Some"), vec![String::from("v")]) == "Some(v)"));
+    assert!((constructor(ctx_.clone(), String::from("None"), vec![]) == "None"));
 }
 
 #[test]
