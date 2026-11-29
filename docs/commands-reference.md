@@ -3326,9 +3326,12 @@ options apply to `--http` only; with `--mcp` they are refused.
   at a time, so a health check that is a declared route waits behind any slow
   handler. With this option the listener answers `GET`/`HEAD PATH` itself,
   before that queue and without the session: `200` with `{"ok": true,
-  "live": true}`, `503` after an E-Stop, `405` for other methods. It shows
+  "live": true, "halted": false}`, and `405` for other methods. It shows
   that the process is up and accepting requests, NOT that the session can
-  serve one. The Host and Origin checks still apply. `GET /` lists it as
+  serve one. After an E-Stop it still answers `200`, with `"halted": true`,
+  so a probe that restarts a process on a failed liveness check does not
+  restart (and so un-halt) a process an operator stopped; every other route
+  answers `503`. The Host and Origin checks still apply. `GET /` lists it as
   `health`. A path that the manifest, a canonical operation path or a
   declared route already answers refuses the start (exit 2), before the
   load.

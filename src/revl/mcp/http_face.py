@@ -754,14 +754,15 @@ class HttpComposedServer:
         """The liveness answer, made without the dispatch lock or the session:
         it says this process is up and accepting requests, NOT that the
         session can serve one (a handler may hold the lock for as long as it
-        runs). `503` after an operator's E-Stop, as every other route."""
+        runs). After an operator's E-Stop it is still `200`, with `halted`
+        true: a probe that restarts a process whose liveness fails would
+        otherwise restart, and so un-halt, a process an operator stopped."""
         if method not in ("GET", "HEAD"):
             return HttpReply.json(_METHOD_NOT_ALLOWED, _err(
                 f"`{self.health_path}` is the liveness route: GET or HEAD",
                 code="method"))
-        if self.halted():
-            return HttpReply.json(_SERVICE_UNAVAILABLE, _halted())
-        return HttpReply.json(_OK, {"ok": True, "live": True})
+        return HttpReply.json(_OK, {"ok": True, "live": True,
+                                    "halted": self.halted()})
 
     def _serve_route(self, route: "_Route", match, query: dict, body: bytes,
                      headers) -> HttpReply:
@@ -971,8 +972,10 @@ def health_path_refusal(ir: dict, path: str, composition: str) -> str | None:
     if not path.startswith("/"):
         problem = "it must start with `/`"
     elif "?" in path or "#" in path or not all(
-            c.isprintable() and not c.isspace() and c not in "{}" for c in path):
-        problem = "it must be a plain path, with no query, template or space"
+            c.isascii() and c.isprintable() and not c.isspace()
+            and c not in "{}" for c in path):
+        problem = ("it must be a plain ASCII path, with no query, template "
+                   "or space")
     elif clean == "/":
         problem = "`/` is the manifest"
     elif clean.startswith(f"/{composition}/"):
@@ -1711,7 +1714,7 @@ def serve_http(ir: dict, config: dict | None = None, *,
         for withheld in face._withheld_ops.values():
             print(f"  withheld: {withheld.message()}", file=sys.stderr)
         if face.health_path is not None:
-            print(f"  liveness: GET {face.health_path}, answered without waiting "
+            print(f"  liveness: GET/HEAD {face.health_path}, answered without waiting "
                   "for a request in flight; it shows the process is up, not "
                   "that the session can serve", file=sys.stderr)
         if os.environ.get(AUTH_DEV_STUB_FLAG):

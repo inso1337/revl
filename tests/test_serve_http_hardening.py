@@ -303,7 +303,8 @@ def test_the_health_route_answers_while_a_handler_holds_the_lock(tmp_path):
             # before: this waited behind the handler and timed out
             status, body = _request(port, "/healthz")
             assert status == 200
-            assert json.loads(body) == {"ok": True, "live": True}
+            assert json.loads(body) == {"ok": True, "live": True,
+                                        "halted": False}
             assert _request(port, "/healthz", "HEAD") == (200, b"")
         finally:
             session.release.set()
@@ -317,12 +318,34 @@ def test_the_health_route_only_takes_get_and_head(tmp_path):
         assert _request(port, "/healthz", "POST")[0] == 405
 
 
-def test_the_health_route_says_503_after_a_halt(tmp_path):
+def test_a_halted_process_is_still_live(tmp_path):
+    # a liveness probe that restarts on failure must not un-halt the process
     session = _Blocking(_compiled(tmp_path))
     face = HttpComposedServer(session, health_path="/healthz")
     session.halted = True
     with _listening(face) as port:
-        assert _request(port, "/healthz")[0] == 503
+        status, body = _request(port, "/healthz")
+        assert status == 200 and json.loads(body)["halted"] is True
+        # every other route still refuses
+        assert _request(port, "/note/n1")[0] == 503
+
+
+class _Binding:
+    """The operator listener's binding, as far as the health route uses it:
+    a lock that is never taken here."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+
+
+def test_the_operator_latch_halt_shows_without_the_lock(tmp_path):
+    face = HttpComposedServer(_Blocking(_compiled(tmp_path)),
+                              health_path="/healthz")
+    binding = _Binding()
+    face.attach_operator(binding, caller=object(), halted=lambda: True)
+    with binding.lock:   # held, as by a request in flight
+        reply = face.health_reply("GET")
+    assert reply.status == 200 and json.loads(reply.body)["halted"] is True
 
 
 def test_without_the_option_there_is_no_health_route(tmp_path):
@@ -340,7 +363,8 @@ def test_the_manifest_names_the_health_route(tmp_path):
 
 
 @pytest.mark.parametrize("path", ["healthz", "/", "/note/abc", "/note/{id}",
-                                  "/app/notes/size", "/a b", "/h?x"])
+                                  "/app/notes/size", "/a b", "/h?x",
+                                  "/sant\u00e9"])
 def test_a_health_path_that_is_malformed_or_taken_is_refused(tmp_path, path):
     ir = _compiled(tmp_path)
     assert http_face.health_path_refusal(ir, path, "app") is not None

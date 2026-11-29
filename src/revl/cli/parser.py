@@ -177,7 +177,8 @@ def _add_serve_operator_arguments(serve) -> None:
                             "lock and without the session, so a health check "
                             "never waits behind a slow request. Liveness only: "
                             "it shows the process is up, not that the session "
-                            "can serve. 503 after an E-Stop")
+                            "can serve. Still 200 after an E-Stop, with "
+                            "\"halted\": true")
     serve.add_argument("--operator-listen", default=None, metavar="HOST:PORT",
                        help="--http: also serve operators, on a second address, "
                             "over the MCP HTTP transport at /mcp against the same "
