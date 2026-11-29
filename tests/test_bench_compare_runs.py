@@ -28,6 +28,10 @@ honest:
  10. Run stamps are compared across the two sweep files, never between two
      reps of one process, and a line that is not a JSON object is refused
      with its line number.
+ 11. A `proc_id` shared across the files refuses whatever `started_at` says,
+     and `--reps K` refuses a rep outside range(K).
+ 12. Equality is type-strict (`1` is not `true`), and a field recorded as
+     empty in one run and absent in the other is a difference.
 """
 
 import json
@@ -552,3 +556,251 @@ def test_sweep_non_object_line_is_refused_with_its_line_number(
     err = capsys.readouterr().err
     assert "fresh.jsonl line 1" in err
     assert "expected a JSON object" in err
+
+
+# Looser-than-documented comparisons (issue 3389).
+
+
+def test_pair_shared_proc_id_with_another_started_at_is_refused(
+        tmp_path, capsys):
+    a = write(tmp_path, "a.jsonl",
+              [record(proc_id="7_1", started_at="2026-10-19T19:40:29+00:00")],
+              stamp=False)
+    b = write(tmp_path, "b.jsonl",
+              [record(proc_id="7_1", tokens_out=999,
+                      started_at="2026-10-19T19:40:30+00:00")], stamp=False)
+
+    assert compare_runs.main(["--runs", a, b, "--index", "0"]) == 2
+    err = capsys.readouterr().err
+    assert "share proc_id '7_1'" in err
+    assert "one process wrote both" in err
+
+
+def test_pair_shared_proc_id_with_started_at_removed_is_refused(
+        tmp_path, capsys):
+    a = write(tmp_path, "a.jsonl",
+              [record(proc_id="7_1", started_at="2026-10-19T19:40:29+00:00")],
+              stamp=False)
+    b = write(tmp_path, "b.jsonl",
+              [record(proc_id="7_1", tokens_out=999)], stamp=False)
+
+    assert compare_runs.main(["--runs", a, b, "--index", "0"]) == 2
+    assert "share proc_id '7_1'" in capsys.readouterr().err
+
+
+def test_sweep_shared_proc_id_with_another_started_at_is_refused(
+        tmp_path, capsys):
+    orig = write(tmp_path, "orig.jsonl",
+                 [record(rep=0, proc_id="7_1",
+                         started_at="2026-10-19T19:40:29+00:00")],
+                 stamp=False)
+    fresh = write(tmp_path, "fresh.jsonl",
+                  [record(rep=0, proc_id="7_1", tokens_out=999,
+                          started_at="2026-10-19T19:40:30+00:00")],
+                  stamp=False)
+
+    assert compare_sweep.main(["--orig", orig, "--fresh", fresh]) == 2
+    assert "share proc_id '7_1'" in capsys.readouterr().err
+
+
+def test_sweep_shared_proc_id_with_started_at_removed_is_refused(
+        tmp_path, capsys):
+    orig = write(tmp_path, "orig.jsonl",
+                 [record(rep=0, proc_id="7_1",
+                         started_at="2026-10-19T19:40:29+00:00")],
+                 stamp=False)
+    fresh = write(tmp_path, "fresh.jsonl",
+                  [record(rep=0, proc_id="7_1", tokens_out=999)],
+                  stamp=False)
+
+    assert compare_sweep.main(["--orig", orig, "--fresh", fresh]) == 2
+    assert "share proc_id '7_1'" in capsys.readouterr().err
+
+
+def test_sweep_reps_refuses_a_rep_outside_range(tmp_path, capsys):
+    rows = [record(rep=i) for i in range(4)]
+    orig = write(tmp_path, "orig.jsonl", rows)
+    fresh = write(tmp_path, "fresh.jsonl", [record(rep=i) for i in range(4)])
+
+    assert compare_sweep.main(
+        ["--orig", orig, "--fresh", fresh, "--reps", "3"]) == 2
+    captured = capsys.readouterr()
+    assert "holds reps outside range(3): [3]" in captured.err
+    assert "both sweeps cover" not in captured.out
+
+
+@pytest.mark.parametrize("extra", [-1, "2", None, 2.0, 5])
+def test_sweep_reps_refuses_a_rep_that_is_not_an_in_range_integer(
+        tmp_path, capsys, extra):
+    orig = write(tmp_path, "orig.jsonl",
+                 [record(rep=0), record(rep=1), record(rep=extra)])
+    fresh = write(tmp_path, "fresh.jsonl",
+                  [record(rep=0), record(rep=1), record(rep=extra,
+                                                        tokens_out=1)])
+
+    assert compare_sweep.main(
+        ["--orig", orig, "--fresh", fresh, "--reps", "2"]) == 2
+    err = capsys.readouterr().err
+    assert "holds reps outside range(2): [%r]" % (extra,) in err
+
+
+def test_sweep_reps_true_does_not_stand_in_for_rep_one(tmp_path, capsys):
+    orig = write(tmp_path, "orig.jsonl", [record(rep=0), record(rep=True)])
+    fresh = write(tmp_path, "fresh.jsonl", [record(rep=0), record(rep=1)])
+
+    assert compare_sweep.main(
+        ["--orig", orig, "--fresh", fresh, "--reps", "2"]) == 2
+    assert "reps missing: [1]" in capsys.readouterr().err
+
+
+def test_sweep_rep_one_against_rep_one_point_zero_is_not_a_position_match(
+        tmp_path, capsys):
+    orig = write(tmp_path, "orig.jsonl", [record(rep=1.0)])
+    fresh = write(tmp_path, "fresh.jsonl", [record(rep=1)])
+
+    assert compare_sweep.main(["--orig", orig, "--fresh", fresh]) == 2
+    assert "IDENTITY MISMATCH on rep" in capsys.readouterr().out
+
+
+def test_pair_token_type_and_empty_against_missing_are_reported_as_moved(
+        tmp_path, capsys):
+    a = write(tmp_path, "a.jsonl", [record(tokens_out=1, write_tokens=[])])
+    gone = record(tokens_out=True)
+    del gone["write_tokens"]
+    b = write(tmp_path, "b.jsonl", [gone])
+
+    assert compare_runs.main(["--runs", a, b, "--index", "0"]) == 0
+    out = capsys.readouterr().out
+    assert "tokens_out" in out.split("token counts also moved", 1)[1]
+    assert "write_tokens" in out.split("token counts also moved", 1)[1]
+
+
+def test_sweep_token_type_difference_is_reported_as_moved(tmp_path, capsys):
+    orig = write(tmp_path, "orig.jsonl", [record(rep=0, tokens_out=1)])
+    fresh = write(tmp_path, "fresh.jsonl", [record(rep=0, tokens_out=True)])
+
+    assert compare_sweep.main(["--orig", orig, "--fresh", fresh]) == 0
+    assert "tokens moved (reported, not counted): tokens_out" in (
+        capsys.readouterr().out)
+
+
+def test_sweep_equal_empty_token_fields_are_not_reported_as_moved(
+        tmp_path, capsys):
+    orig = write(tmp_path, "orig.jsonl", [record(rep=0, write_tokens=[])])
+    fresh = write(tmp_path, "fresh.jsonl", [record(rep=0, write_tokens=[])])
+
+    assert compare_sweep.main(["--orig", orig, "--fresh", fresh]) == 0
+    assert "tokens moved" not in capsys.readouterr().out
+
+
+def test_pair_null_against_empty_list_is_a_difference(tmp_path, capsys):
+    a = write(tmp_path, "a.jsonl", [record(named_breaks=None)])
+    b = write(tmp_path, "b.jsonl", [record(named_breaks=[])])
+
+    assert compare_runs.main(["--runs", a, b, "--index", "0"]) == 1
+    assert "DIFFERED  named_breaks" in capsys.readouterr().out
+
+
+def test_sweep_without_reps_repeats_that_the_count_was_not_checked(
+        tmp_path, capsys):
+    orig = write(tmp_path, "orig.jsonl", [record(rep=0), record(rep=2)])
+    fresh = write(tmp_path, "fresh.jsonl", [record(rep=0), record(rep=2)])
+
+    assert compare_sweep.main(["--orig", orig, "--fresh", fresh]) == 0
+    tail = capsys.readouterr().out.rstrip().splitlines()[-6:]
+    assert any("Rep count: not checked" in line for line in tail)
+
+
+def test_sweep_with_reps_does_not_repeat_the_unchecked_note(tmp_path, capsys):
+    orig = write(tmp_path, "orig.jsonl", [record(rep=0)])
+    fresh = write(tmp_path, "fresh.jsonl", [record(rep=0)])
+
+    assert compare_sweep.main(
+        ["--orig", orig, "--fresh", fresh, "--reps", "1"]) == 0
+    assert "Rep count: not checked" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("first,second", [(1, True), (0, False), (1, 1.0)])
+def test_pair_a_type_difference_is_a_difference(
+        tmp_path, capsys, first, second):
+    a = write(tmp_path, "a.jsonl", [record(withdrew=first)])
+    b = write(tmp_path, "b.jsonl", [record(withdrew=second)])
+
+    assert compare_runs.main(["--runs", a, b, "--index", "0"]) == 1
+    out = capsys.readouterr().out
+    assert "DIFFERED  withdrew" in out
+    assert "NOT reproduced" in out
+
+
+@pytest.mark.parametrize("first,second", [(1, True), (0, False), (1, 1.0)])
+def test_sweep_a_type_difference_is_a_difference(
+        tmp_path, capsys, first, second):
+    orig = write(tmp_path, "orig.jsonl", [record(rep=0, withdrew=first)])
+    fresh = write(tmp_path, "fresh.jsonl", [record(rep=0, withdrew=second)])
+
+    assert compare_sweep.main(["--orig", orig, "--fresh", fresh]) == 1
+    out = capsys.readouterr().out
+    assert "DIFFERED withdrew" in out
+    assert "0 of 1 positions reproduced" in out
+
+
+def test_a_type_difference_inside_the_call_sequence_is_a_difference(
+        tmp_path, capsys):
+    a = write(tmp_path, "a.jsonl", [record(call_log=[{"n": 1}])])
+    b = write(tmp_path, "b.jsonl", [record(call_log=[{"n": True}])])
+
+    assert compare_runs.main(["--runs", a, b, "--index", "0"]) == 1
+    assert "the action sequence changed" in capsys.readouterr().out
+
+
+def test_a_rep_stored_as_a_bool_is_not_the_integer_index(tmp_path, capsys):
+    a = write(tmp_path, "a.jsonl", [record(rep=False)])
+    b = write(tmp_path, "b.jsonl", [record(rep=0)])
+
+    with pytest.raises(SystemExit) as exc:
+        compare_runs.main(["--runs", a, b, "--index", "0"])
+    assert exc.value.code == 2
+    assert "holds no record with rep=0" in capsys.readouterr().err
+
+
+def test_pair_empty_list_against_missing_field_is_a_difference(
+        tmp_path, capsys):
+    a = write(tmp_path, "a.jsonl", [record(named_breaks=[])])
+    absent = record()
+    del absent["named_breaks"]
+    b = write(tmp_path, "b.jsonl", [absent])
+
+    assert compare_runs.main(["--runs", a, b, "--index", "0"]) == 1
+    out = capsys.readouterr().out
+    assert "DIFFERED  named_breaks" in out
+    assert "no outcome field was empty in every run" in out
+
+
+def test_pair_empty_list_in_every_run_is_still_excluded(tmp_path, capsys):
+    a = write(tmp_path, "a.jsonl", [record(named_breaks=[])])
+    b = write(tmp_path, "b.jsonl", [record(named_breaks=[])])
+
+    assert compare_runs.main(["--runs", a, b, "--index", "0"]) == 0
+    assert "excluded 1 empty in every run: named_breaks" in (
+        capsys.readouterr().out)
+
+
+def test_sweep_empty_list_against_missing_field_is_a_difference(
+        tmp_path, capsys):
+    orig = write(tmp_path, "orig.jsonl", [record(rep=0, named_breaks=[])])
+    absent = record(rep=0)
+    del absent["named_breaks"]
+    fresh = write(tmp_path, "fresh.jsonl", [absent])
+
+    assert compare_sweep.main(["--orig", orig, "--fresh", fresh]) == 1
+    out = capsys.readouterr().out
+    assert "DIFFERED named_breaks" in out
+    assert "0 of 1 positions reproduced" in out
+
+
+def test_stamp_docstrings_do_not_cite_lines_of_a_file_outside_the_repo():
+    for module in (compare_runs, compare_sweep):
+        doc = module.__doc__
+        assert "withdraw_k8_xmodel_resume" not in doc
+        assert "at line" not in doc
+        assert "lines 120" not in doc

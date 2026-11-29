@@ -22,18 +22,24 @@ positions present in only one file is INCOMPLETE (exit 2): a partial sweep
 cannot answer a control defined over all K positions. Two files that lack the
 SAME position cannot be told apart from complete ones without the expected
 count, so `--reps K` refuses (exit 2) when either file does not cover
-range(K); without it the output says the rep count was not checked. A
-position with no populated outcome field is refused rather than counted as
-reproduced.
+range(K) or holds a rep outside it; without it the output says, in its closing
+lines too, that the rep count was not checked. `--reps` stays optional because
+the tool has no other way to know K. A position with no populated outcome field
+is refused rather than counted as reproduced.
 
 Freshness is checked, not asserted: the same file twice, two names for one
-byte-identical file, or a run stamp shared across the two files are refused.
-The tool cannot prove the runs did not overlap, and says so. The driver writes
-`proc_id` once per process and `started_at` per rep at one-second resolution
-(see compare_runs.py for the file and lines), so two reps of one sweep share
-`proc_id` by design and may share `started_at`. Stamps are therefore compared
-only between a record of the original and a record of the fresh sweep, never
-between two records of one file.
+byte-identical file, or a `proc_id` shared across the two files are refused.
+Different processes never share a `proc_id`, so a shared one means one process
+wrote both sweeps. The tool cannot prove the runs did not overlap, and says so.
+The driver writes `proc_id` once per process and `started_at` per rep at
+one-second resolution (compare_runs.py describes the stamp), so two reps of one
+sweep share `proc_id` by design and may share `started_at`. Stamps are
+therefore compared only between a record of the original and a record of the
+fresh sweep, never between two records of one file.
+
+Equality is type-strict, as in compare_runs.py: `1` is not `true`, and an
+outcome field recorded as `[]` in one run and absent in the other is a
+difference, not a skip.
 
 Usage:
   python3 bench/compare_sweep.py --orig ORIGINAL.jsonl --fresh FRESH.jsonl
@@ -45,9 +51,10 @@ Exit codes:
   1  at least one position did not reproduce (report per position)
   2  refused: unreadable or duplicate positions, a line that is not a JSON
      object, no shared position, a position missing from one file or (with
-     --reps) from range(K), the same file or identical bytes, a run stamp
-     shared across the two files, an identity field absent or different, or a
-     position with nothing populated to compare
+     --reps) from range(K) or a rep outside it, the same file or identical
+     bytes, a run stamp or `proc_id` shared across the two files, an identity
+     field absent or different, or a position with nothing populated to
+     compare
 """
 
 from __future__ import annotations
@@ -59,7 +66,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from compare_runs import (  # noqa: E402
     ADVISORY, CALL_SEQ, FIELD_SET_NAME, IDENTITY, OUTCOME, TOKENS,
-    distinct_files, file_digest, has_sequence, is_empty, stamp_refusal)
+    classify, distinct_files, file_digest, has_sequence, is_empty, same_value,
+    stamp_refusal)
 from compare_runs import load as load_records  # noqa: E402
 
 
@@ -99,7 +107,14 @@ def cross_stamp_refusal(orig, fresh, orig_name, fresh_name):
 
 
 def uncovered(by_rep, reps):
-    return [i for i in range(reps) if i not in by_rep]
+    present = {rep for rep in by_rep if type(rep) is int}
+    return [i for i in range(reps) if i not in present]
+
+
+def outside(by_rep, reps):
+    """Reps the file holds that are not an integer in range(reps)."""
+    return sorted((rep for rep in by_rep
+                   if not (type(rep) is int and 0 <= rep < reps)), key=str)
 
 
 def has_stamps(by_rep):
@@ -149,6 +164,14 @@ def main(argv=None):
                     "A partial sweep cannot answer the control.\n"
                     % (name, a.reps, gaps))
                 return 2
+            extra = outside(by_rep, a.reps)
+            if extra:
+                sys.stderr.write(
+                    "refusing: %s holds reps outside range(%d): %s. Those "
+                    "positions are not part of the %d-rep control, so the "
+                    "files do not match the sweep they claim to be.\n"
+                    % (name, a.reps, extra, a.reps))
+                return 2
 
     refusal = cross_stamp_refusal(orig, fresh, Path(a.orig).name,
                                   Path(a.fresh).name)
@@ -186,9 +209,10 @@ def main(argv=None):
         ro, rf = orig[i], fresh[i]
         bad = [f for f in IDENTITY
                if (is_empty(ro.get(f)) and is_empty(rf.get(f)))
-               or ro.get(f) != rf.get(f)]
+               or not same_value(ro.get(f), rf.get(f))]
         bad += [f for f in ADVISORY
-                if ro.get(f) and rf.get(f) and ro.get(f) != rf.get(f)]
+                if ro.get(f) and rf.get(f)
+                and not same_value(ro.get(f), rf.get(f))]
         if bad:
             identity_bad = True
             print("\nposition %r: IDENTITY MISMATCH on %s, not compared"
@@ -197,9 +221,10 @@ def main(argv=None):
         matched, differed, skipped = [], [], []
         for f in OUTCOME:
             x, y = ro.get(f), rf.get(f)
-            if is_empty(x) and is_empty(y):
+            status = classify([x, y])
+            if status == "skipped":
                 skipped.append(f)
-            elif x == y:
+            elif status == "matched":
                 matched.append(f)
             else:
                 differed.append((f, x, y))
@@ -214,7 +239,7 @@ def main(argv=None):
         seq_lacking = [name for name, rec in (("orig", ro), ("fresh", rf))
                        if seq_present and not has_sequence(rec)]
         seq_matched = (seq_present and not seq_lacking
-                       and ro.get(CALL_SEQ) == rf.get(CALL_SEQ))
+                       and same_value(ro.get(CALL_SEQ), rf.get(CALL_SEQ)))
         if seq_present:
             sequence_present += 1
             if seq_matched:
@@ -256,8 +281,7 @@ def main(argv=None):
                   "the")
             print("       agent did the same work and only its batching changed.")
         moved = [(f, ro.get(f), rf.get(f)) for f in TOKENS
-                 if ro.get(f) != rf.get(f)
-                 and not (is_empty(ro.get(f)) and is_empty(rf.get(f)))]
+                 if not same_value(ro.get(f), rf.get(f))]
         if moved:
             print("  tokens moved (reported, not counted): %s"
                   % ", ".join(f for f, _, _ in moved))
@@ -281,6 +305,11 @@ def main(argv=None):
         print("Freshness: distinct files and digests; one file records no run "
               "stamps, so")
         print("           shared stamps cannot be ruled out from the records.")
+    if a.reps is None:
+        print("Rep count: not checked, so two files that lack the same rep "
+              "look complete.")
+        print("           Pass --reps K to refuse a sweep that does not cover "
+              "range(K).")
     if missing:
         print("\nINCOMPLETE: %d position(s) present in only one sweep (%s). A "
               "partial" % (len(missing), missing))
