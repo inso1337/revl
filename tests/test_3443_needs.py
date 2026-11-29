@@ -164,13 +164,28 @@ def test_an_unavailable_tier_is_a_warn_not_silence():
     ("0.5.0", "^0.x", True), ("1.0.0", "^0.x", False),
     ("1.0.0", "~1.x", True), ("2.0.0", "~1.x", False),
     ("3.0.0", "*", True), ("3.0.0", "x", True),
-    # a pre-release satisfies a range only when the range names one
-    ("1.2.0rc1", ">= 1.0", False), ("1.2.0-beta.1", "^1", False),
-    ("1.2.0rc1", ">= 1.2.0rc1", True),
+    # py: an installed pre-release is compared like any release (PEP 440)
+    ("1.2.0rc1", ">= 1.0", True), ("1.2.0rc1", ">= 1.2.0rc1", True),
+    ("2.0rc1", ">= 1.0", True), ("2.0rc1", "> 1.4", True), ("2.0rc1", "!= 1.2", True),
+    ("2.0.dev3", ">= 1.0", True), ("2.0.dev3", "> 1.4", True), ("2.0.dev3", "!= 1.2", True),
+    ("2.5.0.dev20240901", ">= 1.0", True), ("2.5.0.dev20240901", "> 1.4", True),
+    ("2.5.0.dev20240901", "!= 1.2", True),
     ("1.2.0+local", ">= 1", True), ("1.2.0.post1", ">= 1.2", True),
+    # exact equality compares the suffix too
+    ("1.4.5.post1", "==1.4.5", False), ("1.4.5", "==1.4.5", True),
+    ("1.4.5+local", "==1.4.5", True), ("1.4.5.post1", "!=1.4.5", True),
 ])
 def test_version_satisfies(version, spec, expected):
     assert doctor.version_satisfies(version, spec) is expected
+
+
+@pytest.mark.parametrize("version, spec, expected", [
+    # ts (npm semver): a pre-release satisfies a range only when it names one
+    ("1.2.0-beta.1", "^1", False), ("1.2.0-beta.1", ">= 1.0", False),
+    ("1.2.0-beta.1", ">= 1.2.0-beta.0", True), ("1.5.0", "^1", True),
+])
+def test_version_satisfies_on_ts(version, spec, expected):
+    assert doctor.version_satisfies(version, spec, "ts") is expected
 
 
 def test_selfhost_lowers_needs_like_the_reference():

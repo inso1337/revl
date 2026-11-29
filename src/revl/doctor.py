@@ -816,7 +816,15 @@ def _is_pre(version: str) -> bool:
     return bool(_PRE.search(core)) or "-" in core.lstrip("v")
 
 
-def _one_clause(op: str, want: str, have: tuple[int, ...]) -> bool:
+def _suffix(version: str) -> str:
+    """What follows the numeric release, local part dropped: `1.4.5.post1` ->
+    `post1`, `1.4.5+local` -> ``. Exact equality compares it too."""
+    core = version.strip().lstrip("vV").split("+")[0]
+    return re.sub(r"^\d+(\.\d+)*", "", core).lstrip(".-_").lower()
+
+
+def _one_clause(op: str, want: str, have: tuple[int, ...],
+                version: str = "") -> bool:
     w, wild = _wanted(want)
     if not w:
         # `*` or `x`: any version (and `!= *` none).
@@ -840,11 +848,12 @@ def _one_clause(op: str, want: str, have: tuple[int, ...]) -> bool:
     if op in ("", "="):
         # a bare or `=` version is a semver X-range when partial or wild:
         # `1`, `1.x` and `1.2` admit every release they prefix.
-        return prefix if (wild or len(w) < 3) else h == wp
+        return (prefix if (wild or len(w) < 3)
+                else h == wp and _suffix(version) == _suffix(want))
     if op in ("==", "!="):
         # PEP 440: `== 1.4.*` is a prefix match; `== 1.2` without a wildcard
-        # is 1.2.0 exactly (zero padding).
-        match = prefix if wild else h == wp
+        # is 1.2.0 exactly (zero padding), and `== 1.4.5` is not 1.4.5.post1.
+        match = prefix if wild else (h == wp and _suffix(version) == _suffix(want))
         return match if op == "==" else not match
     if wild:
         # `<= 1.x` is `< 2`, `> 1.x` is `>= 2`; `>= 1.x` and `< 1.x` read
@@ -854,14 +863,16 @@ def _one_clause(op: str, want: str, have: tuple[int, ...]) -> bool:
     return {">=": h >= wp, ">": h > wp, "<=": h <= wp, "<": h < wp}[op]
 
 
-def version_satisfies(version: str, spec: str) -> bool | None:
+def version_satisfies(version: str, spec: str, tier: str = "py") -> bool | None:
     """Whether `version` satisfies `spec`, or None when the spec cannot be read.
 
     Covers the comparators a declaration writes in practice on both tiers
     (`>=`, `>`, `<=`, `<`, `==`, `!=`, `~=`, `^`, `~`, a bare version, the
     wildcards `*` and `x`), joined by `,` or spaces (all must hold) and `||`
-    (any group). A pre-release satisfies a range only when the range itself
-    names a pre-release."""
+    (any group). On ts (npm semver) a pre-release satisfies a range only when
+    the range itself names a pre-release; on py an installed pre-release is
+    compared like any release, as PEP 440 accepts one already present.
+    Epochs (`1!2.0`) are not handled."""
     have = _release(version)
     if not have:
         return None
@@ -880,8 +891,8 @@ def version_satisfies(version: str, spec: str) -> bool | None:
             if not m:
                 return None
             parsed.append((m.group(1) or "", m.group(2)))
-        groups.append(all(_one_clause(op, want, have) for op, want in parsed))
-    if _is_pre(version) and not any(_is_pre(w) for w in re.split(r"[\s,|]+", spec)
+        groups.append(all(_one_clause(op, want, have, version) for op, want in parsed))
+    if tier == "ts" and _is_pre(version) and not any(_is_pre(w) for w in re.split(r"[\s,|]+", spec)
                                      if re.match(r"[\^~<>=!v]*\d", w)):
         return False
     return any(groups)
@@ -941,7 +952,7 @@ def _check_ts_need(prober: Prober, ext: str, pkg: dict, base: Path) -> Check:
     if not isinstance(version, str):
         return Check(name, MISSING, None,
                      f"{subject} on ts: its package.json has no version")
-    ok = version_satisfies(version, spec)
+    ok = version_satisfies(version, spec, "ts")
     if ok is None:
         return Check(name, WARN, version, f"{subject} on ts: cannot read `{spec}`")
     if not ok:
