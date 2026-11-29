@@ -603,7 +603,7 @@ def _run_serve(args) -> int:
     """
     from ..run import (  # noqa: PLC0415
         _env_contract_problem, _load_config, _load_env, _merge_env,
-        _required_config_problem,
+        _needs_problem, _required_config_problem,
     )
 
     mcp = bool(getattr(args, "mcp", False))
@@ -659,6 +659,12 @@ def _run_serve(args) -> int:
     problem = _required_config_problem(ir, config)
     if problem is not None:
         print(f"error: {problem}", file=sys.stderr)
+        return 1
+    # issue #3443: the declared packages, the same preflight `revl run` makes;
+    # `revl serve` boots the py tier in this interpreter.
+    unmet = _needs_problem(ir, "py", getattr(args, "files", None))
+    if unmet is not None:
+        print(f"error: {unmet.message}\n  {unmet.hint}", file=sys.stderr)
         return 1
 
     from ..mcp.session import SessionError  # noqa: PLC0415

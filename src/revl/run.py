@@ -464,6 +464,42 @@ def _merge_env(ir: dict, env: dict, config: dict) -> dict:
 
 
 
+def _needs_problem(ir: dict, backend: str, files) -> RevlError | None:
+    """The first declared package the selected tier cannot satisfy, as a
+    refusal, or ``None`` (issue #3443).
+
+    An extern's `needs { py: [...], ts: [...] }` names what its host bodies
+    import; checking it here, before any runtime is imported, turns a missing
+    package into one sentence at boot instead of an ImportError at the first
+    call. Only the selected tier's packages are checked (py resolves in this
+    interpreter, which is the one the py tier boots in; ts reads the nearest
+    `node_modules` above the first file), with the same rules `revl doctor
+    FILE` reports. A spec that cannot be read is doctor's WARN, not a refusal.
+    """
+    tier = backend
+    if tier not in ("py", "ts") or not any(
+            (ext.get("needs") or {}).get(tier) for ext in ir.get("externs") or []):
+        return None
+    from . import doctor  # noqa: PLC0415 - lazy: only a declared need pays for it
+    from .lower import NEEDS_UNMET_CODE  # noqa: PLC0415
+    first = files[0] if files else "<composition>"
+    base = Path(first).resolve().parent
+    for check in doctor.check_needs(doctor.Prober(), ir, {tier}, base):
+        if check.status is not doctor.MISSING:
+            continue
+        ext = check.name.split()[1]
+        module = check.name.split(": ", 1)[1]
+        return RevlError(
+            first, 0, check.detail,
+            hint=f"install it for the {tier} tier, or run `revl doctor "
+                 f"{first}` to list every declared package",
+            code=NEEDS_UNMET_CODE,
+            plain=f"`{ext}` needs the package `{module}`, which is not "
+                  f"installed at a version it accepts; install it and run "
+                  f"again.")
+    return None
+
+
 def _required_config_problem(ir: dict, config: dict) -> str | None:
     """The mis-hosted required-config fields, as a diagnostic, or ``None``.
 
@@ -3512,6 +3548,12 @@ def run_command(args, hold_once: bool = False) -> int:
     problem = _required_config_problem(ir, config)
     if problem is not None:
         return _fail(problem, lifecycle.CONFIG)
+
+    unmet = _needs_problem(ir, backend, getattr(args, "files", None))
+    if unmet is not None:
+        # the IR carries no extern line, so the message (which names the
+        # extern, the package and the tier) is printed without a `file:0:`.
+        return _fail(f"{unmet.message}\n  {unmet.hint}", lifecycle.CONFIG)
 
     if backend in ("rust", "java", "ts", "wasm", "go"):
         # each non-py tier boots as a separate process over the bridge seam, not

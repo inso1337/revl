@@ -11,6 +11,7 @@ at compile time (NEEDS_UNMET).
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import subprocess
 import sys
@@ -173,3 +174,79 @@ def test_audit_lists_needs_per_extern():
     ir = compile_source(_extern('{ py: [{ module: "a", dist: "a-dist", spec: ">= 1" }, "b"] }'))
     entry = audit_report(ir)["externs"][0]
     assert entry["needs"] == ir["externs"][0]["needs"]
+
+
+# ------------------------------------------------ the preflight before boot
+
+def _app(needs: str) -> str:
+    return ("pub extern pure fn one() -> Int\n"
+            f"  needs {needs}\n"
+            "  = @py { return 1 }\n"
+            "service Run { fn once() -> Int }\n"
+            "component R provides run: Run {\n"
+            "  provide run {\n"
+            "    fn once() = one()\n"
+            "  }\n"
+            "}\n")
+
+
+def _revl(tmp_path: Path, source: str, *argv: str) -> subprocess.CompletedProcess:
+    app = tmp_path / "app.rvl"
+    app.write_text(source, encoding="utf-8")
+    return subprocess.run(
+        [sys.executable, "-m", "revl", *argv, str(app)],
+        stdin=subprocess.DEVNULL, capture_output=True, text=True,
+        cwd=tmp_path, timeout=120, check=False)
+
+
+_HAS_CORDIS = importlib.util.find_spec("cordis") is not None
+
+
+def _passed_the_preflight(proc: subprocess.CompletedProcess) -> None:
+    """The needs preflight let the run through: no refusal on stderr, and the
+    run reached the boot (with cordis, the load banner; without it, the boot
+    stage's own cordis refusal, which comes after the preflight)."""
+    assert "not installed" not in proc.stderr or "cordis" in proc.stderr, proc.stderr
+    assert "excludes" not in proc.stderr, proc.stderr
+    if _HAS_CORDIS:
+        assert "== load composition ==" in proc.stdout, (proc.stdout, proc.stderr)
+    else:
+        assert "lifecycle stage: boot" in proc.stderr, proc.stderr
+
+
+def test_run_refuses_a_missing_module_before_boot(tmp_path):
+    proc = _revl(tmp_path, _app('{ py: ["no_such_module_3443"] }'), "run", "--once")
+    assert proc.returncode == 1, (proc.stdout, proc.stderr)
+    assert "== load composition ==" not in proc.stdout
+    assert "`one` needs `no_such_module_3443` on py: not installed" in proc.stderr
+    assert "lifecycle stage: config" in proc.stderr
+
+
+def test_run_boots_past_a_present_module(tmp_path):
+    _passed_the_preflight(_revl(tmp_path, _app('{ py: ["json"] }'), "run", "--once"))
+
+
+def test_run_checks_the_version_spec(tmp_path):
+    ok = _revl(tmp_path, _app('{ py: [{ module: "pytest", dist: "pytest", spec: ">= 1" }] }'),
+               "run", "--once")
+    _passed_the_preflight(ok)
+    bad = _revl(tmp_path, _app('{ py: [{ module: "pytest", dist: "pytest", spec: ">= 999" }] }'),
+                "run", "--once")
+    assert bad.returncode == 1, (bad.stdout, bad.stderr)
+    assert "== load composition ==" not in bad.stdout
+    assert f"found {pytest.__version__}, which `>= 999` excludes" in bad.stderr
+
+
+def test_run_on_another_tier_does_not_check_py_needs():
+    from revl.run import _needs_problem  # noqa: PLC0415
+    ir = compile_source(_app('{ py: ["no_such_module_3443"] }'))
+    assert _needs_problem(ir, "rust", ["app.rvl"]) is None
+    err = _needs_problem(ir, "py", ["app.rvl"])
+    assert err.code == "NEEDS_UNMET"
+    assert "`one`" in err.plain and "no_such_module_3443" in err.plain
+
+
+def test_serve_refuses_a_missing_module_before_boot(tmp_path):
+    proc = _revl(tmp_path, _app('{ py: ["no_such_module_3443"] }'), "serve", "--mcp")
+    assert proc.returncode == 1, (proc.stdout, proc.stderr)
+    assert "`one` needs `no_such_module_3443` on py: not installed" in proc.stderr
