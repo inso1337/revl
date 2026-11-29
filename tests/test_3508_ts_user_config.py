@@ -86,3 +86,6 @@ def test_a_ts_run_rewrites_no_fixture_module(tmp_path):
     touched = sorted(p.name for p, m in before.items()
                      if p.exists() and p.stat().st_mtime_ns != m)
     assert touched == [], f"fixture modules rewritten by a user run: {touched}"
+    after = {p for p in GENERATED.glob("*") if p.is_file()}
+    assert after == set(before), (
+        f"files added or removed by a user run: {sorted(p.name for p in after ^ set(before))}")
