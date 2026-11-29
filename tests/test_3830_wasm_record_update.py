@@ -17,9 +17,9 @@ Checked here:
   * both emit paths emit `(call $record_clone` and carry the helper once;
   * a document with no update keeps its preamble free of the helper;
   * on wasmtime: the updated value, the untouched base, several updates
-    reading one base, and the evaluation order (base first, then each
-    replacement left to right) — read off the trap kind when two operands
-    fault differently.
+    reading one base, the evaluation order (base first, then each
+    replacement left to right), read off the trap kind when two operands
+    fault differently, and the component module's provide method.
 """
 import re
 import shutil
@@ -138,6 +138,14 @@ def module(tmp_path_factory) -> Path:
     return path
 
 
+@pytest.fixture(scope="module")
+def component(tmp_path_factory) -> Path:
+    path = tmp_path_factory.mktemp("recupdate") / "mover.wat"
+    modules = EMIT.emit(compile_source(COMPONENT_SRC))
+    path.write_text(str(modules["MoverImpl"]), encoding="utf-8")
+    return path
+
+
 def _invoke(module: Path, fn: str, *args: int) -> subprocess.CompletedProcess:
     return subprocess.run(
         ["wasmtime", "--invoke", fn, str(module), *map(str, args)],
@@ -191,3 +199,8 @@ def test_replacements_are_evaluated_left_to_right(module):
     assert "integer divide by zero" in _trap(module, "leftToRight", 0, 9)
     assert "unreachable" in _trap(module, "leftToRight", 2, 9)
     assert _value(module, "leftToRight", 2, 0) == 4
+
+
+@needs_wasmtime
+def test_component_method_updates_a_record(component):
+    assert _value(component, "provide:mover.bump", 5) == 6

@@ -1,7 +1,7 @@
 // Functional record update (docs/records.md §2) on the linear-memory record ABI.
 //
-// `{r | f = e, ..}` lowers to one `$record_clone` call — the base pointer and
-// its byte size `8 * field_count` — whose fresh copy lands on the depth-indexed
+// `{r | f = e, ..}` lowers to one `$record_clone` call (the base pointer and
+// its byte size `8 * field_count`) whose fresh copy lands on the depth-indexed
 // scratch exactly as a record literal's base pointer does; each replacement is
 // then widened into its declared slot (`8 * position`) in source order, and the
 // scratch is the value. The base is read once, before any replacement, and is

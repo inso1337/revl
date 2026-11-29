@@ -272,8 +272,8 @@ def _finite_float(value):
 #
 # The tier's deliberate absences are listed here explicitly, each with a named
 # refusal in the emitter: host builtins (`Map`/`Pool`), the Map VALUE type
-# (`maplit` — no representation on this tier), arrow values (the module has
-# no closures), and optional chaining (`?.` — unwrap with `match`/`??`).
+# (`maplit`, no representation on this tier), arrow values (the module has
+# no closures), and optional chaining (`?.`, unwrap with `match`/`??`).
 # `req`/`config`/`host`/`instance-get` are component-only and
 # position-conditional on this tier (a `req` is usable only as a call target,
 # `config` only inside a spawn target template, `instance-get` only in call

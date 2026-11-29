@@ -162,7 +162,7 @@ CORPUS = [
                     # ($revl_brk_N/$revl_top_N, inner $revl_cnt_N so `for`'s
                     # continue still runs idx++), nested-if/nested-loop targeting,
                     # and the break-aware while(true) terminates-check (C4)
-    "recupdate.rvl", # issue #3830: functional record update `{r | f = e}` —
+    "recupdate.rvl", # issue #3830: functional record update `{r | f = e}`:
                     # $record_clone of the base, then source-order slot stores
                     # on the same depth-indexed scratch a record literal uses
 ]
