@@ -19,9 +19,10 @@ activation hands the toolkit the running asyncio loop and schedules a
 repeating pump (`root.update()` on a `call_later`), or an `async` extern body
 awaits between pumps. Both compile today: `extern emission async fn ... = @py
 { ... }` is an existing form (`tests/test_async_arrow_polymorphism.py:44-46`),
-an async extern's body is awaited as the step itself
-(`backends/python/emit.py:3323-3333`), and the py runtime awaits coroutine
-bodies (`backends/python/runtime.py:2431`). It depends on #3444 landing as
+the emitter awaits an async step's body in place (`backends/python/emit.py:3251`,
+`:3323-3333`), and the py runtime's crossing gate awaits the coroutine body
+after its E-stop check (`backends/python/runtime.py:3695-3699`). It depends on
+#3444 landing as
 designed: today a served session's loop runs only per request
 (`src/revl/mcp/session.py:1927-1930`), so a `call_later` pump stalls between
 calls; under D2 the loop idles in `run_forever` on the main thread
@@ -44,9 +45,12 @@ handler can be installed nowhere else (`src/revl/cli/interop.py:706-714`, the
 docstring's own words: "off the main thread, where no handler can be
 installed"). The design relies on that: SIGTERM becomes a `KeyboardInterrupt`
 raised inside the blocked body's frame, which propagates out of `run_forever`
-into `serve_http`'s `finally` (`src/revl/mcp/http_face.py:1606-1614`), and
-LIFO undo runs (`3-host-and-runtime.md:767-775`; pinned by the fourth test at
-`:802-806`). Under (b) the main thread is inside the toolkit's C loop and the
+into `serve_http`'s `finally`. Today that `finally`
+(`src/revl/mcp/http_face.py:1608-1614`) stops the wall clock, the listener and
+the server and does not unload the session, and neither does its caller
+(`src/revl/cli/interop.py:679-693`); the unload, and with it the LIFO undo, is
+work the #3444 slice adds there and pins with its fourth test
+(`3-host-and-runtime.md:802-806`). Under (b) the main thread is inside the toolkit's C loop and the
 session loop is on a worker. A SIGTERM then lands in the toolkit frame, never
 in a body blocked on the worker, so a stuck sync body ignores SIGTERM: the
 exact failure the design rejected a loop signal handler for. Teardown also
@@ -78,6 +82,22 @@ Undo. Under (a) nothing changes. Under (b) undo runs only after the toolkit
 loop exits and the worker loop is reachable again (a closed window ends
 `mainloop()` and returns from X's activation, and teardown must still be
 driven). Definable, but all new code on the one path that proves a clean world.
+
+Toolkit callbacks under (a). A button handler that `root.update()` fires runs
+on the owner thread between calls, outside `dispatch_one`'s lock, the caller
+binding (`http_face.py:489`, `as_caller`) and the turn, and while an embedded
+sibling holds the turn it would touch the per-process runtime slots. The rule:
+a callback may only submit a call through the face (an HTTP request, or
+`dispatch_one` scheduled as a task on the loop), never call an operation or a
+host object directly. Enforcement today is partial: a synchronous
+`session.call` from a callback goes through `_run`, which cannot nest a loop
+("Cannot run the event loop while another loop is running",
+`session.py:4818-4822`), so it fails, but with asyncio's text, and a direct
+host-object call is not gated at all. The slice documents the rule next to
+pattern (a) and turns the nested-drive failure into the named `SESSION_BUSY`
+refusal `_run` already gives a drive from inside its own running loop
+(`3-host-and-runtime.md:764-765`); the direct host-object case stays a
+documented rule, as every other host-thread envelope is today.
 
 ## Demand
 
@@ -125,7 +145,14 @@ other tiers refuse the declaration at compile time with a named code.
 - Add pattern (a) to the doc table section with a compiled example: an
   activation that takes `asyncio.get_running_loop()` and schedules a repeating
   `call_later` pump; note that a sync body freezes the window for its duration
-  and that the slow-call watchdog (`:778-787`) is the signal for that.
+  and that the slow-call watchdog (`:778-787`) is the signal for that. State
+  the callback rule beside it: a callback submits through the face only.
+- `:767-775`: "exactly as the `run_until_complete` path does today" overstates
+  today: `serve_http`'s `finally` does not unload. Write the unload into the
+  implementation list as new work in that `finally`, which the fourth test
+  (`:802-806`) already assumes.
+- Implementation list: `_run`'s nested-drive refusal answers with the named
+  `SESSION_BUSY` instead of asyncio's text.
 - Landing order step 5 (`:1335-1336`) and the closures paragraph (`:1349`):
   "item 2 deferred, see decision-3444-main-thread.md" instead of "stays open".
 - Nothing in D2, the turn decision, `acall`, the watchdog or the four tests
@@ -139,10 +166,10 @@ to a `call_later` pump of 10 ms on the running loop, served with `serve
 --http`. After 300 ms a routed GET reports `is_main=True` and `updates > 0`;
 after another 300 ms a second GET reports a larger count (the pump runs
 between calls, which fails on today's per-request loop and passes under D2).
-Alongside it, a parser test that `component X owns main thread { }` is
-refused with the ordinary unexpected-token error, so the absence of the
-declaration is a recorded choice and anyone adding the syntax must revisit
-this file and the doc together.
+A second case pins the callback rule: a pump callback that calls
+`session.call` directly gets `SESSION_BUSY` (fails today with asyncio's
+"Cannot run the event loop" text), and one that schedules `dispatch_one` on
+the loop completes under the app caller binding.
 
 ## What would change my mind
 
