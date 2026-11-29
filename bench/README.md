@@ -8,7 +8,9 @@ The experiment prescribed by [docs/syntax-2.0.md §10](../docs/syntax-2.0.md):
 
 ## Layout
 
-- `specs.json` — 30 component specs, each expressible in all three variants.
+- `specs.json` — 30 component specs, each expressible in all three variants,
+  then specs 31-34 (`"family": "program"`), multi-component programs in 2.0
+  syntax that run by id under `v2` and `v2host` only (issue #2755).
   A spec gives the model a brief plus service interfaces to use verbatim;
   scoring is compile-rate, so interfaces are pinned but implementations are
   the model's.
@@ -113,7 +115,7 @@ component is refused at compile, G4 + the no-residue proof), so the raw-ts leak
 rate is precisely what that gate catches:
 
 ```sh
-python3 bench/run.py --runner cline --variants raw-ts          # 30 specs, real model
+python3 bench/run.py --runner cline --variants raw-ts --specs 30   # 30 specs, real model
 python3 bench/score_raw_ts.py --run <label> --cycles 6         # free re-score
 ```
 
@@ -135,9 +137,13 @@ non-interactively, using whatever provider it is configured with:
 ```bash
 python3 bench/run.py --runner mock                     # pipeline self-check, no model
 python3 bench/run.py --runner cline --specs 3          # cheap pilot
-python3 bench/run.py --runner cline                    # full 30 × 3 matrix
+python3 bench/run.py --runner cline --specs 30         # full 30 × 3 matrix
 python3 bench/run.py --runner cline -m some-model      # another model (cline -m)
 ```
+
+`--specs 30` is the original task set: specs 31-34 are appended after it and
+written in 2.0 syntax, so run them by id under `v2` and `v2host`
+(`--specs 31-web-handler,32-pipeline,33-game-loop,34-build-system --variants v2,v2host`).
 
 Useful flags:
 
@@ -310,7 +316,7 @@ cd backends/typescript && npm ci && cd ../..
 cd bench/mcp_host && npm ci && cd ../..
 python3 bench/run.py --runner local --base-url http://127.0.0.1:11434/v1 \
     --model hf.co/ornith-ai/Ornith-1.5-35B-A3B-GGUF:Q4_K_M \
-    --variants v2,raw-ts,mcp --timeout 3600 --label <label>
+    --variants v2,raw-ts,mcp --specs 30 --timeout 3600 --label <label>
 python3 bench/framework_bench.py --three-host-from <label> --write --check
 ```
 

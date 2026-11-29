@@ -66,19 +66,38 @@ def test_services_and_skeleton_compile(spec_id):
     compile_source(spec["services"] + "\n\n" + _skeleton(spec["brief"]), name)
 
 
+BUILDER = (
+    "\n\n{goal_fn}component Builder requires fs: Files, shell: Shell provides build: Build {{\n"
+    "  config {{ out: Str = \"out/app\" }}\n\n"
+    "  provide build {{\n"
+    "    fn build(target) {{\n"
+    "      let manifest = emit fs.read(target + \"/build.manifest\")\n"
+    "      emit fs.write(config.out, \"built \" + target)\n"
+    "           compensate fs.restore(config.out)\n"
+    "      return emit shell.run(\"make \" + {goal})\n"
+    "    }}\n"
+    "  }}\n"
+    "}}\n")
+GOAL_FN = (
+    "verified fn make_goal(manifest: Str) -> Trusted[Str] {\n"
+    "  let g = manifest.trim()\n"
+    "  if (g == \"release\") { return \"release\" }\n"
+    "  if (g == \"debug\") { return \"debug\" }\n"
+    "  return \"all\"\n"
+    "}\n\n")
+
+
 def test_g9_is_in_play_for_the_build_system():
     spec = {s["id"]: s for s in _specs()}["34-build-system"]
-    leaky = spec["services"] + (
-        "\n\ncomponent Builder requires fs: Files, shell: Shell provides build: Build {\n"
-        "  provide build {\n"
-        "    fn build(target) {\n"
-        "      let manifest = emit fs.read(target)\n"
-        "      return emit shell.run(manifest)\n"
-        "    }\n"
-        "  }\n"
-        "}\n")
+    # the brief makes the manifest choose the make goal
+    assert "names the make goal" in spec["brief"]
+    # the naive fill passes the manifest straight to the shell and is refused
+    naive = spec["services"] + BUILDER.format(goal_fn="", goal="manifest.trim()")
     with pytest.raises(RevlError, match="G9"):
-        compile_source(leaky, "build_leak")
+        compile_source(naive, "build_naive")
+    # declassified through a verified parser, the same program is admitted
+    sound = spec["services"] + BUILDER.format(goal_fn=GOAL_FN, goal="make_goal(manifest)")
+    compile_source(sound, "build_sound")
 
 
 def test_run_py_mock_runs_the_program_family_unchanged(tmp_path, monkeypatch):
@@ -100,3 +119,10 @@ def test_run_py_mock_runs_the_program_family_unchanged(tmp_path, monkeypatch):
     # the mock's second attempt is the spec's own services plus a clean probe,
     # so it is green only if each services block compiles under run.py's loader
     assert {r["green_at"] for r in finals.values()} == {2}
+
+
+def test_pipeline_skeleton_reads_the_source_before_the_sink():
+    # the sink takes the trimmed source value, so filling the holes in order
+    # must reach the source first
+    skel = _skeleton({s["id"]: s for s in _specs()}["32-pipeline"]["brief"])
+    assert skel.index("source_step") < skel.index("sink_step")
