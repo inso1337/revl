@@ -22,10 +22,13 @@ from dataclasses import dataclass
 from ..compiler import compile_source
 from ..diagnostics import classify, explain
 from ..errors import RevlError
-from ..lexer import lex
+from ..lexer import KEYWORDS, lex
 from ..parser import (
+    ExprArrow,
+    ExprMatch,
     ExternDecl,
     FnDecl,
+    ForStmt,
     LetPatternStmt,
     LetStmt,
     Parser,
@@ -201,10 +204,11 @@ class Symbol:
     """A declared name the editor can hover, jump to, outline or find."""
     name: str
     line: int          # one-based, the declaration site
-    kind: str          # fn | extern | type | service | component | param | let
+    kind: str          # fn | extern | type | service | component | param | let | bind
     detail: str        # the signature/type shown on hover
     # The one-based line the name becomes visible: the declaration line for
-    # globals and parameters, the `let` line for a local. Zero means `line`.
+    # globals and parameters, the `let` line for a local, the line of the name
+    # itself for a `for`, match-arm or arrow binder. Zero means `line`.
     bind_line: int = 0
     # Zero-based column of the name on `name_line`, taken from the lexer's
     # token span (the AST carries lines only).
@@ -232,12 +236,18 @@ class _Scope:
 
 @dataclass
 class _Ident:
-    """One `ident` token: its name, one-based line, zero-based column, and
-    whether it follows `.` or `?.` (a member name, not a binding use)."""
+    """One `ident` token: its name, one-based line, zero-based column, whether
+    it follows `.` or `?.` (a member name, not a binding use), whether a `:`
+    follows it (a parameter, field or `requires` name), and whether it sits
+    where a binder is written: after `for (`, or inside the parentheses of a
+    match-arm pattern or an arrow's parameter list (the group a `=>`
+    follows), or right before a `=>`."""
     name: str
     line: int
     column: int
     member: bool
+    typed: bool = False
+    binder: bool = False
 
 
 class SymbolTable:
@@ -278,6 +288,20 @@ class SymbolTable:
                 best, best_start = local, scope.start
         return best or self._globals.get(name)
 
+    def visible(self, at_line: int, at_column: int | None = None) -> list[Symbol]:
+        """Every name in force at a position: the innermost enclosing scope's
+        locals already bound there (in source order), then the module
+        declarations they do not shadow (in source order)."""
+        inner: _Scope | None = None
+        for scope in self._scopes:
+            if scope.start <= at_line < scope.end and (inner is None or scope.start > inner.start):
+                inner = scope
+        local = [] if inner is None else sorted(
+            (sym for sym in inner.locals.values() if _visible(sym, at_line, at_column)),
+            key=lambda sym: (sym.name_line, sym.column))
+        taken = {sym.name for sym in local}
+        return local + [sym for sym in self.declarations() if sym.name not in taken]
+
     def declarations(self) -> list[Symbol]:
         """The module-level declarations in source order."""
         return sorted(self._globals.values(), key=lambda sym: (sym.line, sym.column))
@@ -296,6 +320,7 @@ def _visible(local: Symbol, at_line: int, at_column: int | None) -> bool:
         return True
     if local.kind == "let":
         return local.name_line == at_line and at_column == local.column
+    # a parameter, field, `requires` binding, or a `for`/match/arrow binder
     return at_column >= local.column
 
 
@@ -329,24 +354,56 @@ def _ident_tokens(text: str, filename: str) -> list[_Ident]:
     for index, char in enumerate(text):
         if char == "\n":
             line_starts.append(index + 1)
+    binders = _binder_sites(tokens)
     out: list[_Ident] = []
-    previous = None
-    for token in tokens:
+    for index, token in enumerate(tokens):
         if token.kind == "ident" and token.start >= 0 and 0 < token.line <= len(line_starts):
             column = token.start + shift - line_starts[token.line - 1]
+            previous = tokens[index - 1] if index else None
+            following = tokens[index + 1] if index + 1 < len(tokens) else None
             member = previous is not None and previous.kind in (".", "?.")
-            out.append(_Ident(str(token.value), token.line, column, member))
-        previous = token
+            typed = following is not None and following.kind == ":"
+            out.append(_Ident(str(token.value), token.line, column, member,
+                              typed, index in binders))
     return out
+
+
+def _binder_sites(tokens) -> set[int]:
+    """Indexes of the `ident` tokens written where a binder is introduced:
+    `for (x of xs)`, the parenthesised group right before a `=>` (a match arm's
+    `Some(v)` or an arrow's `(a, b)`), and a bare name right before `=>`."""
+    sites: set[int] = set()
+    opens: list[int] = []  # indexes of the `(` tokens still open
+    for index, token in enumerate(tokens):
+        kind = token.kind
+        if kind == "ident" and index >= 2 and tokens[index - 1].kind == "(" \
+                and tokens[index - 2].kind == "kw" and tokens[index - 2].value == "for":
+            sites.add(index)
+        elif kind == "(":
+            opens.append(index)
+        elif kind == ")" and opens:
+            start = opens.pop()
+            after = tokens[index + 1] if index + 1 < len(tokens) else None
+            if after is not None and after.kind == "=>":
+                sites.update(i for i in range(start + 1, index)
+                             if tokens[i].kind == "ident")
+        elif kind == "=>" and index and tokens[index - 1].kind == "ident":
+            sites.add(index - 1)
+    return sites
 
 
 def _place(table: SymbolTable, text: str, idents: list[_Ident]) -> None:
     """Give every symbol its name column (the first `ident` token with that
     name on its binding line, else the whole-word text match) and every
-    top-level declaration its last line."""
+    top-level declaration its last line. A parameter takes the first such
+    token a `:` follows, so `fn pick(pick: Int)` puts the parameter on its own
+    name rather than on the function's."""
     first: dict[tuple[int, str], int] = {}
+    typed: dict[tuple[int, str], int] = {}
     for ident in idents:
         first.setdefault((ident.line, ident.name), ident.column)
+        if ident.typed:
+            typed.setdefault((ident.line, ident.name), ident.column)
 
     def column_of(symbol: Symbol) -> int:
         hit = first.get((symbol.bind_line, symbol.name))
@@ -356,13 +413,19 @@ def _place(table: SymbolTable, text: str, idents: list[_Ident]) -> None:
 
     last_line = len(text.split("\n"))
     for scope in table._scopes:
+        stop = min(scope.end, last_line + 1)
         for symbol in scope.locals.values():
+            if symbol.kind == "bind":
+                _place_binder(symbol, idents, stop)
+                continue
+            if symbol.kind == "param" and (symbol.bind_line, symbol.name) in typed:
+                symbol.column = typed[(symbol.bind_line, symbol.name)]
+                continue
             if (symbol.bind_line, symbol.name) in first or symbol.kind != "let":
                 symbol.column = column_of(symbol)
                 continue
             # a `let` pattern spread over several lines names its bindings on
             # the lines after the `let`: the first token with the name there
-            stop = min(scope.end, last_line + 1)
             later = next((line for line in range(symbol.bind_line + 1, stop)
                           if (line, symbol.name) in first), None)
             if later is None:
@@ -378,6 +441,18 @@ def _place(table: SymbolTable, text: str, idents: list[_Ident]) -> None:
         while end > symbol.line and not line_text(text, end - 1).strip():
             end -= 1
         symbol.end_line = max(end, symbol.line)
+
+
+def _place_binder(symbol: Symbol, idents: list[_Ident], stop: int) -> None:
+    """A `for`, match-arm or arrow binder is visible from its own name token:
+    the first binder site with its name at or after the statement's line. A
+    binder whose site the scan cannot find keeps the statement's line."""
+    for ident in idents:
+        if symbol.bind_line <= ident.line < stop and ident.binder \
+                and ident.name == symbol.name:
+            symbol.bind_line = symbol.name_line = ident.line
+            symbol.column = ident.column
+            return
 
 
 def _collect(program: Program) -> SymbolTable:
@@ -441,11 +516,27 @@ def _next_after(line: int, starts: list[int]) -> int:
 
 
 def _add_lets(body, locals_: dict[str, Symbol]) -> None:
-    """Record every `let` binding reachable in a statement body. A first
-    binding wins so the declaration site is the one hover and definition land
-    on, not a later shadow."""
+    """Record every `let` binding and every `for`, match-arm and arrow binder
+    reachable in a statement body. A first binding wins so the declaration
+    site is the one hover and definition land on, not a later shadow."""
     for stmt in _walk_lets(body):
-        if isinstance(stmt, LetStmt):
+        if isinstance(stmt, ForStmt):
+            if isinstance(stmt.bind, str):
+                locals_.setdefault(stmt.bind, Symbol(stmt.bind, stmt.line, "bind",
+                                                     f"for {stmt.bind}"))
+        elif isinstance(stmt, ExprMatch):
+            for arm in stmt.arms:
+                if not isinstance(arm, (list, tuple)) or len(arm) < 2:
+                    continue
+                pattern, bind = arm[0], arm[1]
+                if isinstance(bind, str) and bind != "_":
+                    locals_.setdefault(bind, Symbol(bind, stmt.line, "bind",
+                                                    f"{pattern}({bind})"))
+        elif isinstance(stmt, ExprArrow):
+            for name in stmt.params:
+                if isinstance(name, str) and name != "_":
+                    locals_.setdefault(name, Symbol(name, stmt.line, "bind", name))
+        elif isinstance(stmt, LetStmt):
             if stmt.name not in locals_:
                 detail = f"let {stmt.name}: {stmt.type}" if stmt.type else f"let {stmt.name}"
                 locals_[stmt.name] = Symbol(stmt.name, stmt.line, "let", detail)
@@ -455,11 +546,12 @@ def _add_lets(body, locals_: dict[str, Symbol]) -> None:
 
 
 def _walk_lets(node):
-    """Yield every LetStmt/LetPatternStmt anywhere under a statement body,
-    descending into nested blocks generically so a `let` inside an `if` or
-    `for` is still in scope. The AST carries no columns, so this is name-and-
-    line resolution; columns come from the lexer (`_ident_tokens`)."""
-    if isinstance(node, (LetStmt, LetPatternStmt)):
+    """Yield every node that binds a name (`let`, a `let` pattern, `for`, a
+    `match`, an arrow) anywhere under a statement body, descending into nested
+    blocks and expressions generically so a binding inside an `if` or a `for`
+    is still in scope. The AST carries no columns, so this is name-and-line
+    resolution; columns come from the lexer (`_ident_tokens`)."""
+    if isinstance(node, (LetStmt, LetPatternStmt, ForStmt, ExprMatch, ExprArrow)):
         yield node
     if isinstance(node, (list, tuple)):
         for item in node:
@@ -472,7 +564,7 @@ def _walk_lets(node):
 
 
 def _pattern_names(pattern):
-    for attr in ("fields", "names", "elements", "items"):
+    for attr in ("fields", "names", "elements", "items", "binds"):
         seq = getattr(pattern, attr, None)
         if isinstance(seq, (list, tuple)):
             for item in seq:
@@ -482,6 +574,9 @@ def _pattern_names(pattern):
                     name = getattr(item, "name", None) or getattr(item, "bind", None)
                     if isinstance(name, str):
                         yield name
+    rest = getattr(pattern, "rest", None)  # `let [a, ...more] = xs`
+    if isinstance(rest, str) and rest != "_":
+        yield rest
 
 
 def _fn_signature(fn: FnDecl) -> str:
@@ -693,3 +788,38 @@ def compute_references(text: str, uri: str, position: Position,
     width = len(target.name)
     return [{"uri": uri, "range": _span(line0, col, col + width)}
             for line0, col in sorted(sites)]
+
+
+# ---------------------------------------------------------------- completion
+
+# LSP CompletionItemKind for each symbol kind; locals of every sort are Variable
+_COMPLETION_KIND = {"fn": 3, "extern": 3, "type": 22, "service": 8, "component": 7}
+_VARIABLE = 6
+_KEYWORD = 14
+# the lexer's reserved words, in a stable order
+_KEYWORDS = tuple(sorted(KEYWORDS))
+
+
+def compute_completions(text: str, position: Position,
+                        filename: str = "<lsp>.rvl") -> list[dict]:
+    """Completion at a position: an LSP `CompletionItem` for every name in
+    force there (`SymbolTable.visible`: the enclosing fn or component's locals
+    already bound at the cursor, then the module declarations), each with its
+    hover detail, followed by the lexer's keywords. The client filters by the
+    prefix typed. A document that does not parse offers the keywords alone."""
+    table = build_symbols(text, filename)
+    items: list[dict] = []
+    seen: set[str] = set()
+    for symbol in table.visible(position.line + 1, position.character):
+        if symbol.name in seen:
+            continue
+        seen.add(symbol.name)
+        items.append({
+            "label": symbol.name,
+            "kind": _COMPLETION_KIND.get(symbol.kind, _VARIABLE),
+            "detail": symbol.detail,
+        })
+    for word in _KEYWORDS:
+        if word not in seen:
+            items.append({"label": word, "kind": _KEYWORD})
+    return items

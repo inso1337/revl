@@ -2,7 +2,8 @@
 
 The MCP server (`revl.mcp`) is the agent-facing language server; this package
 is its counterpart for a person in an editor: inline diagnostics, hover,
-go-to-definition, quick fixes, the document outline and find-references over
+go-to-definition, quick fixes, the document outline, find-references and
+completion over
 the same compiler surfaces, spoken as LSP (`docs/lsp.md`).
 
 Slice 1 is deliberately small: three capabilities, each reusing machinery
@@ -16,6 +17,7 @@ from __future__ import annotations
 
 from .analysis import (
     compute_code_actions,
+    compute_completions,
     compute_definition,
     compute_diagnostics,
     compute_document_symbols,
@@ -34,6 +36,7 @@ __all__ = [
     "compute_hover",
     "compute_definition",
     "compute_code_actions",
+    "compute_completions",
     "compute_document_symbols",
     "compute_references",
     "Fix",

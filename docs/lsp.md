@@ -25,16 +25,18 @@ the disk.
 | `textDocument/codeAction` | quick fixes for the diagnostics that have a verified mechanical rewrite |
 | `textDocument/documentSymbol` | the outline, in source order: `fn` and `extern` as Function, `type` as Struct, `service` as Interface, `component` as Class with its `config` fields and `requires` bindings as Property children |
 | `textDocument/references` | every use of the symbol under the cursor in the same document; `context.includeDeclaration` decides whether the declaration site is listed |
+| `textDocument/completion` | the names in force at the cursor (the enclosing `fn` or component's parameters and locals already bound there, then the module declarations), each with its hover detail, then the language's keywords; the editor filters by what was typed |
 
-Completion and rename are not offered yet (issue #2701 slices 2 and 3).
+Rename is not offered yet (issue #2701 slice 3).
 
 ## How a name is resolved
 
 Hover, definition and references share one rule. A name used on a line refers
 to the innermost enclosing `fn` or component binding of that name that is
 already bound on that line, and otherwise to the module declaration. A
-parameter, a `config` field or a `requires` binding is bound from its own
-name onward; a `let` is bound from the line after it, so its right-hand side
+parameter, a `config` field, a `requires` binding, a `for (x of xs)` binder,
+a match arm's `Some(v)` binder and an arrow's `(a, b) =>` parameters are bound
+from their own name onward; a `let` is bound from the line after it, so its right-hand side
 still sees the outer name (`let total = total(1)` calls the module `total`).
 So in
 
@@ -58,8 +60,13 @@ answers every position while the author renames one side.)
 References come from the lexer's tokens, so text in comments, strings and
 templates never counts, and a name after `.` or `?.` is a member, not a use.
 Positions are line-granular inside a declaration: a scope runs from its
-declaration to the next top-level declaration, and the first `let` of a name
-in a scope is the one every use of that name resolves to.
+declaration to the next top-level declaration, and the first binding of a name
+in a scope is the one every later use of that name resolves to, so a `for`
+binder named like a module function still shadows it after the loop.
+
+Completion reads the same table, so a document that does not parse (a call
+whose parenthesis is not closed yet, say) offers the keywords alone until it
+parses again.
 
 ## Setup
 
