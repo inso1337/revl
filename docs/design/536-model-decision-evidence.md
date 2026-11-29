@@ -198,6 +198,9 @@ The member has three parts:
   "host-reported"}`. revl cannot measure the reasoning channel, so the count
   is the host's report and the tag says so; a host that reported a span but
   not its size gives `None`.
+  A reported count of zero with no returned text is recorded as
+  `none-reported` with no stored count, so a reported zero and no report give
+  the same record; an explicit `hidden` with a zero count is refused.
 * `digest` is the SHA-256 of the returned reasoning text, and ONLY that. The
   text itself is never written. Over an input whose `origins` carry `secret`
   or `confidential` the digest is refused, because it is the same cross-run
