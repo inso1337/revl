@@ -27924,32 +27924,29 @@ fn concat_binds(a: List[Bind], b: List[Bind]) -> List[Bind] {
 }
 
 // The inference environment for a component expression: the program's case
-// table, then this component's `config` record, then the lexical scope, so a
+// table with the module signature table over it (`sig_binds`, the reference's
+// `FNS_KEY`, which `infer_call_ty` instantiates a generic callee's result
+// from), then this component's `config` record, then the lexical scope, so a
 // bound name's declared type is found first (`tenv_get` reads from the end).
 // `config` sits under the scope because it is a header declaration and a local
 // of that name would shadow it, exactly as the reference's `type_env` orders
 // them.
 fn cenv(cx: CCtx, sc: List[Bind]) -> List[Bind] {
-  return cenv_over(cx.cases, cx, sc)
+  let base = cx.cfg == "" ? cx.sigs : tenv_put(cx.sigs, "config", cx.cfg)
+  return concat_binds(base, sc)
 }
 
-fn cenv_over(base: List[Bind], cx: CCtx, sc: List[Bind]) -> List[Bind] {
-  let rows = cx.cfg == "" ? base : tenv_put(base, "config", cx.cfg)
-  return concat_binds(rows, sc)
-}
-
-// `cenv` plus the module signature table (`sig_binds`, the reference's
-// `FNS_KEY`, which `infer_call_ty` instantiates a generic callee's result
-// from) and the declared returns of the required services' operations
+// `cenv` plus the declared returns of the required services' operations
 // (`req_op_returns`), for the sites where the reference types a lowered node
 // with the service-aware `infer_ir`: a field read's receiver (its
 // `sized_length` mark), typed arithmetic (its `operands` mark) and a provide
 // method's returned value (its `widen` mark). A `match` scrutinee keeps
-// `cenv`: the reference types it with `_expr_static_type`, which knows no
-// service, so `match geo.circle(1)` writes no arm `payload_type`. The keys
-// hold a space, so no scope name shadows one.
+// `cenv`: the reference types it with `_expr_static_type`, which reads the
+// signatures but knows no service, so `match some_of(n)` writes the arm's
+// `payload_type` and `match geo.circle(1)` writes none. The keys hold a
+// space, so no scope name shadows one.
 fn cenv_ir(cx: CCtx, sc: List[Bind]) -> List[Bind] {
-  return concat_binds(cx.reqops, cenv_over(cx.sigs, cx, sc))
+  return concat_binds(cx.reqops, cenv(cx, sc))
 }
 
 // ================================================== effect statements (issue #1963)
@@ -31491,8 +31488,8 @@ fn ir_component(ts: List[Token], i: Int, fname: Str, al: Map[Str, Str],
   let hi = end == 0 - 1 ? j + 1 : end - 1
   let reqSet = req_binding_names(reqs, 0, [])
   // the program-global facts the body reader needs beyond its lexical scope
-  let cx = { reqs: reqSet, cases: case_binds(ts, al),
-             sigs: sig_binds(ts, case_binds(ts, al), al),
+  let cases = case_binds(ts, al)
+  let cx = { reqs: reqSet, sigs: sig_binds(ts, cases, al), cases: cases,
              reqops: req_op_returns(ts, reqs, al, []),
              fns: module_callable_sigs(ts),
              fnps: module_callable_ptypes(ts, al),

@@ -659,7 +659,11 @@ def test_native_ir_stamps_operands_over_a_generic_call(lower_to_ir):
     which stamped nothing: `xs[0] + id(-1)` reached the go and rust emitters
     as a host `+` where the reference emits the checked add. A type parameter
     bound through `Opt[T]` and a partial binding (`pair`'s `A`) go the same
-    way, in a module fn and in a provide method alike."""
+    way, in a module fn and in a provide method alike, and so does a generic
+    call in scrutinee position: the arm's `payload_type` is read off the
+    substituted result (`_expr_static_type` is `infer_ast`, which reads the
+    signature table), so a component `match some_of(n)` binds `Int`, not
+    `T`."""
     source = (
         "fn id[T](x: T) -> T { return x }\n"
         "fn some_of[T](x: T) -> Opt[T] { return Some(x) }\n"
@@ -669,10 +673,13 @@ def test_native_ir_stamps_operands_over_a_generic_call(lower_to_ir):
         "fn pair[A, B](a: A, b: B) -> List[B] { return [b] }\n"
         "fn f(xs: List[Int]) -> Int { return xs[0] + id(-1) }\n"
         "fn g() -> Int { return or_else(some_of(9), 0) + pair(\"s\", 5)[0] }\n"
-        "service Calc { fn add(n: Int) -> Int }\n"
+        "service Calc { fn add(n: Int) -> Int fn bump(n: Int) -> Int }\n"
         "component Adder provides calc: Calc {\n"
         "  provide calc {\n"
         "    fn add(n: Int) -> Int { return n + id(1) }\n"
+        "    fn bump(n: Int) -> Int {\n"
+        "      return match some_of(n) { Some(v) => v + 1, None => 0 }\n"
+        "    }\n"
         "  }\n"
         "}\n"
     )
@@ -681,8 +688,11 @@ def test_native_ir_stamps_operands_over_a_generic_call(lower_to_ir):
     fns = reference["functions"]
     assert fns[4]["body"][0]["expr"]["operands"] == "Int"
     assert fns[5]["body"][0]["expr"]["operands"] == "Int"
-    method = reference["components"][0]["body"][0]["methods"][0]
-    assert method["body"][0]["expr"]["operands"] == "Int"
+    methods = reference["components"][0]["body"][0]["methods"]
+    assert methods[0]["body"][0]["expr"]["operands"] == "Int"
+    some_arm = methods[1]["body"][0]["expr"]["arms"][0]
+    assert some_arm["payload_type"] == "Int"
+    assert some_arm["body"]["operands"] == "Int"
     assert native["functions"] == fns
     assert native["components"] == reference["components"]
 
