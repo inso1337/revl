@@ -1923,6 +1923,31 @@ class Session:
     def loaded(self) -> bool:
         return self._driver is not None
 
+    @property
+    def module(self):
+        """Issue #3614: the emitted module of the composition currently loaded,
+        for a host that must call a pure function of it by name (a rule written
+        in revl that decides whether a run may start) without reading a private
+        attribute.
+
+        - None before `load`, after a `load` that failed, and after any
+          teardown that resets the session (`unload`, `abort`, a resolved
+          `aclose`).
+        - After a live `swap` (so also `rollback` and `undo`) it is the module
+          of the composition now running; a swap that was rejected and rolled
+          back leaves the predecessor's composition (re-emitted after a
+          teardown, so a new object, not the pre-swap one).
+        - A completed `apply` replaces it with the module of the resulting
+          composition; an `apply` that rolled back leaves it untouched.
+        - Components an admitted turn adds are wired from a module of their own
+          and are not part of this one: it keeps the module of the last whole
+          composition loaded, swapped or applied.
+
+        A read handle: call its pure functions and its case classes; do not
+        mutate it. The session replaces the object on the next load or swap, so
+        read the property again rather than caching the module across them."""
+        return self._module
+
     def start_wall_clock(self) -> bool:
         """Issue #3440: drive the timer clock from the wall while this session
         is held served (`revl serve`). The pump is a daemon thread because a
@@ -2900,7 +2925,8 @@ class Session:
         # aborted (it was made permanent — the swap-owner-scoping data-loss bug).
         self._install_session_owner(ir)
         try:
-            self._run(driver._load(ir, self._prepare_module(ir, plan.rendered)))
+            module = self._prepare_module(ir, plan.rendered)
+            self._run(driver._load(ir, module))
             # item 334 (EDGE 1): the POST-ACTIVATION HEALTH GATE. `driver._load`
             # returns WITHOUT raising for the two most likely candidate faults —
             # item 372 makes a mid-body FAILED activation "honest and observable"
@@ -2913,6 +2939,8 @@ class Session:
             # which routes to `_abort_swap` (revert to gen N, keep serving gen N).
             self._assert_successor_activated(ir, plan.pre_resolved,
                                              plan.pre_pending)
+            # issue #3614: the successor is the composition now running.
+            self._module = module
         except BaseException as exc:
             # item 372: the successor's activation did not complete — roll the
             # whole swap back to the predecessor (which activated cleanly) so the
@@ -3218,8 +3246,10 @@ class Session:
         self._install_session_owner(old_ir)
         try:
             rendered = self._render_cached(driver, old_ir)
-            self._run(driver._load(old_ir,
-                                   self._prepare_module(old_ir, rendered)))
+            module = self._prepare_module(old_ir, rendered)
+            self._run(driver._load(old_ir, module))
+            # issue #3614: the reloaded predecessor is the composition running.
+            self._module = module
         finally:
             driver.runtime.clear_session_owner()
         for name, info in pre.items():
@@ -4697,6 +4727,8 @@ class Session:
             }
 
         self.previous = None  # a completed apply is not a swap to roll back to
+        # issue #3614: the resulting composition is what runs now.
+        self._module = result_module
         # A completed apply is a new admitted generation, and its disclosure
         # provenance is the RESULTING composition: the live call/act ticket
         # reads `SESSION.origin`, so a body the apply installed or changed has
@@ -6314,6 +6346,7 @@ class Session:
         # trace the measurement reads lives on the driver.
         self._seal_generation()
         self._driver = None
+        self._module = None  # issue #3614: no composition, no module
         self._close_loop()
         # issue #1720: a plain unload left the generation's WAL file open, and
         # the next `load` opens a new recorder and log, so every recorded load
