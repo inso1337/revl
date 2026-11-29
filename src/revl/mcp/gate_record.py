@@ -11,12 +11,15 @@ admission decisions below, and only those; anything else (a usage error, a
 path outside the `--root` jail, a file that does not exist, a parse error, the
 server's own faults) is a refusal of the call, not of the candidate:
 
-- the first error diagnostic carries a compiler gate code: G1 to G9 (whatever
-  category the compiler gives it: a provision conflict is `linking`), A1 to
-  A6, T1 to T3 or `PRELUDE`. Recorded under that code.
+- the first error diagnostic carries a gate code: any guarantee code in
+  `diagnostics.GUARANTEES` (the G, A and T rules and the named guarantees
+  such as G-SECRET-FLOW, whatever category the compiler gives them: a
+  provision conflict is `linking`), the admission profile's R2 or the
+  termination checks L1 and L4. Recorded under that code.
 - the first error diagnostic is a `REVL` refusal by the swap gate's own
-  blast radius (`blast-radius`) or by a capability lease (`lease`). Recorded
-  as `REVL:<category>`, so `by_code` still names the cause.
+  blast radius (`blast-radius`), a capability lease (`lease`) or a required
+  quarantine (`quarantine`). Recorded as `REVL:<category>`, so `by_code`
+  still names the cause.
 - the answer's own `code` is the served-surface change (#3430). Recorded
   under that code.
 
@@ -31,7 +34,7 @@ the answer.
 
 from __future__ import annotations
 
-import re
+from ..diagnostics import GUARANTEES
 
 # the state-changing verbs and the door each one records
 DOORS = {
@@ -40,11 +43,13 @@ DOORS = {
     "revl_update_apply": "update",
 }
 
-# compiler gate codes, recorded as themselves
-_GATE_CODE = re.compile(r"^(G[1-9]|A[1-6]|T[1-3]|PRELUDE)$")
+# the gate codes, recorded as themselves: every guarantee the compiler
+# checks (derived, so a new guarantee is counted without an edit here), the
+# admission profile's routing rule and the termination checks
+GATE_CODES = frozenset(GUARANTEES) | {"R2", "L1", "L4"}
 
 # a `REVL` diagnostic in one of these categories is an admission decision
-_GATE_CATEGORIES = frozenset({"blast-radius", "lease"})
+_GATE_CATEGORIES = frozenset({"blast-radius", "lease", "quarantine"})
 
 # an answer-level code that is the swap gate refusing the candidate
 _GATE_ANSWER_CODES = frozenset({"SERVED_SURFACE_CHANGED"})
@@ -76,7 +81,7 @@ def admission_of(verb: str, payload) -> tuple[str, str | None, str] | None:
         return None
     code = str(diagnostic.get("code") or "")
     category = diagnostic.get("category")
-    if _GATE_CODE.match(code):
+    if code in GATE_CODES:
         return code, category, door
     if code == "REVL" and category in _GATE_CATEGORIES:
         return f"REVL:{category}", category, door

@@ -153,18 +153,21 @@ bucketed by the refusal's code (`by_code`) and by the door it was offered at
   header: every such refusal precedes a bound attestation.
 - `swap`, `load`, `update`: a traced MCP session refused `revl_swap`,
   `revl_load` or `revl_update_apply` at a gate. Exactly these refusals count:
-  - a compiler gate code on the first error diagnostic: G1 to G9 (whatever
-    category it classifies as; a provision conflict is `linking`), A1 to A6,
-    T1 to T3, `PRELUDE`. Recorded under that code.
-  - a `REVL` refusal by the swap gate's blast radius or by a capability
-    lease. Recorded as `REVL:blast-radius` or `REVL:lease`, so `by_code`
-    still names the cause.
+  - a gate code on the first error diagnostic: every guarantee `revl
+    explain` lists (G1 to G9, the A rules, T1 to T3, `T-UNRESOLVED`,
+    `G-SECRET`, `G-SECRET-FLOW`, `G-RETAIN`, `G-COUNCIL-SPLIT`,
+    `G-MODEL-PLACE`, whatever category it classifies as; a provision
+    conflict is `linking`), the admission profile's `R2`, and the termination
+    checks `L1` and `L4`. Recorded under that code.
+  - a `REVL` refusal by the swap gate's blast radius, a capability lease or a
+    required quarantine. Recorded as `REVL:blast-radius`, `REVL:lease` or
+    `REVL:quarantine`, so `by_code` still names the cause.
   - the served-surface change refusal, `SERVED_SURFACE_CHANGED`.
 
   Everything else is a refusal of the call, not of the candidate, and is not
   counted: usage errors, a path outside the `--root` jail, a `files` path that
   does not exist, a parse error (`SYNTAX`), the server's own session and
-  internal refusals, quarantine refusals and operator denials.
+  internal refusals and operator denials.
 
 Not counted: `revl_check` and `revl_admit`. They are questions that change
 nothing, and counting them would let any caller add rejections to the running

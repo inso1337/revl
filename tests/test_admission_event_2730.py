@@ -268,6 +268,16 @@ def test_untraced_session_records_nothing(server):
     assert _admission_events(driver._events) == []
 
 
+def test_every_guarantee_code_is_counted():
+    from revl.diagnostics import GUARANTEES
+    from revl.mcp import gate_record
+    for code in GUARANTEES:
+        payload = {"ok": False, "diagnostics": [
+            {"severity": "error", "code": code, "category": "x"}]}
+        assert gate_record.admission_of("revl_swap", payload) == (
+            code, "x", "swap"), code
+
+
 def test_gate_record_filter():
     from revl.mcp import gate_record
 
@@ -288,7 +298,12 @@ def test_gate_record_filter():
     assert pick("revl_swap", payload("REVL", "check")) is None
     assert pick("revl_swap", payload("REVL", "admission")) is None
     assert pick("revl_swap", payload("SYNTAX", "parse")) is None
-    assert pick("revl_swap", payload("REVL", "quarantine")) is None
+    # a required quarantine judges the candidate itself
+    assert pick("revl_swap", payload("REVL", "quarantine")) == (
+        "REVL:quarantine", "quarantine", "swap")
+    assert pick("revl_swap", payload("G-SECRET-FLOW", "secret"))[0] == "G-SECRET-FLOW"
+    assert pick("revl_load", payload("R2", "admission"))[0] == "R2"
+    assert pick("revl_swap", payload("L1", "termination"))[0] == "L1"
     # a lease or blast-radius refusal keeps its cause in the code
     assert pick("revl_swap", payload("REVL", "lease")) == (
         "REVL:lease", "lease", "swap")
