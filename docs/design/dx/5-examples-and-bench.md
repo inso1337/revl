@@ -4,9 +4,11 @@ Issues: #2691 (escape demo), #2703 (web app: authorization, driver, audit),
 #2707 (WIT resource whose destructor is the undo), #2755 (benchmark for
 declaration soundness), #2277 (can a swap produce differential evidence).
 
-Read against the local checkout at 55f2b234d (2026-10-04) plus origin/main as
-of 2026-11-29 through the GitHub API where the checkout lags. Every path below
-is a real file unless marked "new".
+Read against revl origin/main f529585c2 (2026-11-29) and revl-harness
+origin/main of the same day. Compiler runs used that tree with bytecode
+writing off. Every path below is a real file unless marked "new". An
+independent review of the first draft is in `5-examples-and-bench.review.md`;
+each finding is answered in place below.
 
 ## 0. Shared decisions
 
@@ -18,8 +20,8 @@ readers with three different toolchains:
 - #2703 is `examples/app/`, a web service for an application developer, and
   its runtime half needs cordis-py.
 - #2707 is a Component Model bridge example for a Rust or wasm reader, and it
-  needs a decision about extern classification before any example can
-  compile.
+  needs a decision about how the importer classifies a destructor before any
+  example can compile.
 
 Forcing them into one tree would make each one carry the others' toolchain and
 skip conditions. What they do share, and should share deliberately:
