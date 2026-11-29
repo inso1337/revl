@@ -273,7 +273,7 @@ OTHER_CODES = {
         "fix": "admit the turn again against the live generation to get a "
                "handle onto it",
     },
-    "ARGSESSION_BUSY": {
+    "SESSION_BUSY": {
         "category": "session",
         "guarantee": "one session runs at a time per process",
         "meaning": "another session's step held the process's session turn: "
@@ -282,6 +282,9 @@ OTHER_CODES = {
                    "(issue #3380)",
         "fix": "drive each session's steps one at a time, and keep a session "
                "step out of another session's method body",
+    },
+    "ARGS": {
+        "category": "session",
         "guarantee": "a call's arguments have the parameter types the service "
                      "declares",
         "meaning": "an argument of `Session.call` does not have the declared "
