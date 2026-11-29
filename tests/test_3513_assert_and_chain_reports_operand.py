@@ -87,7 +87,7 @@ def test_single_comparison_unchanged(capsys):
     steps = [s for t in ir["tests"] for s in t["body"] if s["step"] == "assert"]
     assert len(steps) == 1
     assert steps[0]["step"] == "assert" and "expr" in steps[0]
-    assert steps[0]["line"] == 1 and steps[0]["src"] == "assert 1 == 2"
+    assert steps[0]["line"] == 1 and steps[0]["source"] == "1 == 2"
 
 
 def test_and_chain_splits_into_one_step_per_operand(capsys):

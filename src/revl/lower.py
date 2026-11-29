@@ -7303,6 +7303,14 @@ def _assert_step(stmt, lowered: dict, filename: str) -> dict:
             "source": getattr(stmt, "source", "")}
 
 
+def _split_and_chain(expr) -> list:
+    """Flatten a top-level `&&` chain into its operands, left to right
+    (issue #3513). Anything else is a single-element list."""
+    if isinstance(expr, ExprBin) and expr.op == "&&":
+        return _split_and_chain(expr.left) + _split_and_chain(expr.right)
+    return [expr]
+
+
 def _lower_pure_stmt(stmt, scope: dict, callables: set, alias_fns: dict, body: list, filename: str,
                      type_env: dict | None = None, types: dict | None = None,
                      expected_return: str | None = None) -> None:
@@ -7491,11 +7499,17 @@ def _lower_pure_stmt(stmt, scope: dict, callables: set, alias_fns: dict, body: l
         body.append({"step": "expr", "expr": _lower_pure_expr(stmt.expr, scope, callables, alias_fns, filename, type_env, types)})
     elif isinstance(stmt, AssertStmt):
         _bool_cond(stmt.expr, type_env, types, filename, "assert")
-        body.append(_assert_step(
-            stmt,
-            _lower_pure_expr(stmt.expr, scope, callables, alias_fns, filename,
-                             type_env, types),
-            filename))
+        # issue #3513: one assert step per top-level `&&` operand, so a failure
+        # reports the first false operand with its values exactly as a single
+        # comparison does. Short-circuit semantics are unchanged: the first
+        # false operand's assert raises first. Every operand step carries the
+        # whole statement's file/line/source (issue #3499).
+        for operand in _split_and_chain(stmt.expr):
+            body.append(_assert_step(
+                stmt,
+                _lower_pure_expr(operand, scope, callables, alias_fns, filename,
+                                 type_env, types),
+                filename))
     elif isinstance(stmt, BreakStmt):
         # item 379: additive step kind, no payload. The parser already refused a
         # `break` outside a loop, so lowering only records it; teardown is

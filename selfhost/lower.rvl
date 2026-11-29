@@ -464,13 +464,16 @@ fn tkc(ts: List[Token], i: Int) -> Token {
 // The exact source text between token indexes [start, end): the first token's
 // spelling, then each following token's preceding gap and spelling. `lex_src`
 // records both, so a lowering path holding only the token stream can still
-// quote the author's assertion (issue #3499).
+// quote the author's assertion (issue #3499). A gap holding a line break is
+// one space, so a span that crosses lines reads on one line, as the
+// reference's `_span_text` does.
 fn span_text(ts: List[Token], start: Int, end: Int) -> Str {
   if (end <= start) { return "" }
   var out = ts[start].raw
   var k = start + 1
   while (k < end) {
-    out = out.concat(ts[k].before).concat(ts[k].raw)
+    let gap = ts[k].before
+    out = out.concat(gap.indexOf("\n") != 0 - 1 ? " " : gap).concat(ts[k].raw)
     k += 1
   }
   return out
@@ -35270,10 +35273,21 @@ fn lir_one_stmt(ts: List[Token], i: Int, hi: Int, env: List[Bind],
   if (t.kind == "kw" && t.text == "assert") {
     let r = expr_at(ts, i + 1)
     if (is_bad(r.e) || r.i <= i + 1) { return mk_one("", env, muts, hi) }
-    let js = "{\"step\":\"assert\",\"expr\":".concat(lir_expr(r.e, env, al))
-      .concat(",\"file\":").concat(jstr(t.file))
+    // issue #3513: one assert step per top-level `&&` operand, so a failure
+    // reports the first false operand with its values (the reference's
+    // `_split_and_chain`). Every operand step carries the whole statement's
+    // file, line and source, so the failure line quotes what the author wrote.
+    let ops = split_and_chain(r.e)
+    let site = ",\"file\":".concat(jstr(t.file))
       .concat(",\"line\":").concat(t.line.to_str())
       .concat(",\"source\":").concat(jstr(span_text(ts, i + 1, r.i))).concat("}")
+    var js = ""
+    var k = 0
+    while (k < ops.length()) {
+      let one = "{\"step\":\"assert\",\"expr\":".concat(lir_expr(ops[k], env, al)).concat(site)
+      js = js == "" ? one : js.concat(",").concat(one)
+      k += 1
+    }
     return mk_one(js, env, muts, r.i)
   }
   // item 379 / 391: bare loop control. Additive step kinds, no payload but a
