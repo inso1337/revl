@@ -1,0 +1,422 @@
+{
+ "limit": 150,
+ "files": {
+  "src/revl/lower.py": {
+   "_lower_provide": {
+    "recorded": 1019,
+    "ceiling": 1019,
+    "raised": []
+   },
+   "_check_and_lower": {
+    "recorded": 829,
+    "ceiling": 829,
+    "raised": []
+   },
+   "_lower_externs": {
+    "recorded": 762,
+    "ceiling": 762,
+    "raised": []
+   },
+   "_lower_component": {
+    "recorded": 745,
+    "ceiling": 745,
+    "raised": []
+   },
+   "_lower_component_pure_expr_node": {
+    "recorded": 737,
+    "ceiling": 737,
+    "raised": []
+   },
+   "_lower_pure_expr_node": {
+    "recorded": 468,
+    "ceiling": 468,
+    "raised": []
+   },
+   "_lower_component._dispatch_action": {
+    "recorded": 310,
+    "ceiling": 310,
+    "raised": []
+   },
+   "_link": {
+    "recorded": 288,
+    "ceiling": 288,
+    "raised": []
+   },
+   "_walk_inverse_emissions": {
+    "recorded": 259,
+    "ceiling": 259,
+    "raised": []
+   },
+   "Env.__init__": {
+    "recorded": 252,
+    "ceiling": 252,
+    "raised": []
+   },
+   "_refuse_effect_position_bound_externs_in_fn_body": {
+    "recorded": 215,
+    "ceiling": 215,
+    "raised": []
+   },
+   "_check_spawn_attenuation": {
+    "recorded": 209,
+    "ceiling": 209,
+    "raised": []
+   },
+   "_lower_pure_stmt": {
+    "recorded": 204,
+    "ceiling": 204,
+    "raised": []
+   },
+   "_check_cache_declarations": {
+    "recorded": 195,
+    "ceiling": 195,
+    "raised": []
+   },
+   "_lower_subscribe_step": {
+    "recorded": 187,
+    "ceiling": 187,
+    "raised": []
+   },
+   "_check_kernel_boundary": {
+    "recorded": 169,
+    "ceiling": 169,
+    "raised": []
+   },
+   "_lower_fns": {
+    "recorded": 162,
+    "ceiling": 162,
+    "raised": []
+   },
+   "_method_route_ir": {
+    "recorded": 153,
+    "ceiling": 153,
+    "raised": []
+   }
+  },
+  "backends/python/emit.py": {
+   "emit": {
+    "recorded": 591,
+    "ceiling": 591,
+    "raised": []
+   },
+   "_ComponentEmitter._expr": {
+    "recorded": 462,
+    "ceiling": 462,
+    "raised": []
+   },
+   "_expr": {
+    "recorded": 236,
+    "ceiling": 236,
+    "raised": []
+   },
+   "_emit_externs": {
+    "recorded": 188,
+    "ceiling": 188,
+    "raised": []
+   },
+   "_render_builtin": {
+    "recorded": 173,
+    "ceiling": 173,
+    "raised": []
+   },
+   "_ComponentEmitter._method_step": {
+    "recorded": 171,
+    "ceiling": 171,
+    "raised": []
+   },
+   "_ComponentEmitter._body_step": {
+    "recorded": 160,
+    "ceiling": 160,
+    "raised": []
+   },
+   "_ComponentEmitter.__init__": {
+    "recorded": 158,
+    "ceiling": 158,
+    "raised": []
+   }
+  },
+  "backends/rust/emit.py": {
+   "_render_expr": {
+    "recorded": 646,
+    "ceiling": 646,
+    "raised": []
+   },
+   "_emit_host_stubs": {
+    "recorded": 393,
+    "ceiling": 393,
+    "raised": []
+   },
+   "_emit_step": {
+    "recorded": 372,
+    "ceiling": 372,
+    "raised": []
+   },
+   "_revl_record_preamble": {
+    "recorded": 253,
+    "ceiling": 253,
+    "raised": []
+   },
+   "_emit_bridge": {
+    "recorded": 216,
+    "ceiling": 216,
+    "raised": []
+   },
+   "_method_body_lines": {
+    "recorded": 207,
+    "ceiling": 207,
+    "raised": []
+   },
+   "_emit_component_new": {
+    "recorded": 205,
+    "ceiling": 205,
+    "raised": []
+   },
+   "_revl_teardown_preamble": {
+    "recorded": 199,
+    "ceiling": 199,
+    "raised": []
+   },
+   "_revl_timer_preamble": {
+    "recorded": 177,
+    "ceiling": 177,
+    "raised": []
+   },
+   "_v3_builtin": {
+    "recorded": 172,
+    "ceiling": 172,
+    "raised": []
+   },
+   "_emit_v3_lifecycle_tests": {
+    "recorded": 171,
+    "ceiling": 171,
+    "raised": []
+   },
+   "_V3Ctx.__init__": {
+    "recorded": 154,
+    "ceiling": 154,
+    "raised": []
+   }
+  },
+  "src/revl/parser.py": {
+   "Parser.stmt": {
+    "recorded": 371,
+    "ceiling": 371,
+    "raised": []
+   },
+   "Parser.extern_decl": {
+    "recorded": 315,
+    "ceiling": 315,
+    "raised": []
+   },
+   "Parser._parse_program": {
+    "recorded": 242,
+    "ceiling": 242,
+    "raised": []
+   },
+   "Parser.service": {
+    "recorded": 222,
+    "ceiling": 222,
+    "raised": []
+   },
+   "Parser.effect_form": {
+    "recorded": 190,
+    "ceiling": 190,
+    "raised": []
+   },
+   "Parser._primary": {
+    "recorded": 189,
+    "ceiling": 189,
+    "raised": []
+   },
+   "Parser.remote_row_decl": {
+    "recorded": 187,
+    "ceiling": 187,
+    "raised": []
+   }
+  },
+  "src/revl/__main__.py": {
+   "_run_audit": {
+    "recorded": 502,
+    "ceiling": 502,
+    "raised": []
+   },
+   "_dispatch": {
+    "recorded": 264,
+    "ceiling": 264,
+    "raised": []
+   }
+  },
+  "backends/typescript/emit.py": {
+   "_expr": {
+    "recorded": 596,
+    "ceiling": 596,
+    "raised": []
+   },
+   "_component_step": {
+    "recorded": 253,
+    "ceiling": 253,
+    "raised": []
+   },
+   "_component": {
+    "recorded": 219,
+    "ceiling": 219,
+    "raised": []
+   },
+   "_ts_builtin": {
+    "recorded": 174,
+    "ceiling": 174,
+    "raised": []
+   },
+   "_emit_ts_lifecycle_tests": {
+    "recorded": 165,
+    "ceiling": 165,
+    "raised": []
+   },
+   "_method_body": {
+    "recorded": 158,
+    "ceiling": 158,
+    "raised": []
+   }
+  },
+  "backends/go/emit.py": {
+   "_emit_v3_combined": {
+    "recorded": 406,
+    "ceiling": 406,
+    "raised": []
+   },
+   "_go_v3_expr": {
+    "recorded": 389,
+    "ceiling": 389,
+    "raised": []
+   },
+   "_emit": {
+    "recorded": 356,
+    "ceiling": 356,
+    "raised": []
+   },
+   "_emit_component_step": {
+    "recorded": 351,
+    "ceiling": 351,
+    "raised": []
+   },
+   "_expr": {
+    "recorded": 340,
+    "ceiling": 340,
+    "raised": []
+   },
+   "_emit_stc_lifecycle_tests": {
+    "recorded": 234,
+    "ceiling": 234,
+    "raised": []
+   },
+   "_emit_v3_go": {
+    "recorded": 215,
+    "ceiling": 215,
+    "raised": []
+   },
+   "_emit_component": {
+    "recorded": 193,
+    "ceiling": 193,
+    "raised": []
+   },
+   "_emit_method_body": {
+    "recorded": 183,
+    "ceiling": 183,
+    "raised": []
+   },
+   "_emit_go_bridge": {
+    "recorded": 180,
+    "ceiling": 180,
+    "raised": []
+   },
+   "_go_v3_builtin": {
+    "recorded": 173,
+    "ceiling": 173,
+    "raised": []
+   },
+   "_go_v3_stmt": {
+    "recorded": 152,
+    "ceiling": 152,
+    "raised": []
+   }
+  },
+  "backends/java/emit.py": {
+   "_expr": {
+    "recorded": 377,
+    "ceiling": 377,
+    "raised": []
+   },
+   "_pin_record_targets": {
+    "recorded": 269,
+    "ceiling": 269,
+    "raised": []
+   },
+   "_emit_revl_frame_runtime": {
+    "recorded": 269,
+    "ceiling": 269,
+    "raised": []
+   },
+   "_emit_component_modern": {
+    "recorded": 267,
+    "ceiling": 267,
+    "raised": []
+   },
+   "_stdlib_helper_source": {
+    "recorded": 197,
+    "ceiling": 197,
+    "raised": []
+   },
+   "_emit_component": {
+    "recorded": 166,
+    "ceiling": 166,
+    "raised": []
+   },
+   "_method_body_lines": {
+    "recorded": 161,
+    "ceiling": 161,
+    "raised": []
+   }
+  },
+  "src/revl/mcp/session.py": {
+   "Session.__init__": {
+    "recorded": 459,
+    "ceiling": 459,
+    "raised": []
+   },
+   "Session._mint_grant": {
+    "recorded": 317,
+    "ceiling": 317,
+    "raised": []
+   },
+   "Session._wire_turn": {
+    "recorded": 264,
+    "ceiling": 264,
+    "raised": []
+   },
+   "Session._boot": {
+    "recorded": 172,
+    "ceiling": 172,
+    "raised": []
+   }
+  },
+  "src/revl/cli/parser.py": {
+   "build_parser": {
+    "recorded": 3097,
+    "ceiling": 3097,
+    "raised": []
+   }
+  },
+  "src/revl/placement.py": {
+   "run_placement": {
+    "recorded": 1870,
+    "ceiling": 1870,
+    "raised": []
+   },
+   "run_placement.do_swap": {
+    "recorded": 353,
+    "ceiling": 353,
+    "raised": []
+   }
+  }
+ }
+}
