@@ -1,0 +1,334 @@
+{
+  "ir_version": 3,
+  "services": {
+    "Kv": {
+      "methods": {
+        "put": {
+          "params": [
+            {
+              "name": "k",
+              "type": "Str"
+            },
+            {
+              "name": "v",
+              "type": "Str"
+            }
+          ],
+          "returns": "Str",
+          "emission": false
+        },
+        "tag": {
+          "params": [
+            {
+              "name": "k",
+              "type": "Str"
+            },
+            {
+              "name": "v",
+              "type": "Str"
+            }
+          ],
+          "returns": "Str",
+          "emission": false
+        },
+        "set": {
+          "params": [
+            {
+              "name": "k",
+              "type": "Str"
+            },
+            {
+              "name": "v",
+              "type": "Str"
+            }
+          ],
+          "returns": "Str",
+          "emission": false
+        }
+      }
+    }
+  },
+  "components": [
+    {
+      "name": "Cache",
+      "source": "method_effect_coalesce.rvl",
+      "config": [],
+      "requires": {},
+      "provides": {
+        "kv": "Kv"
+      },
+      "body": [
+        {
+          "step": "let-effect",
+          "acquire": {
+            "kind": "host",
+            "fn": "Map.new",
+            "args": []
+          },
+          "undo": {
+            "kind": "call",
+            "target": {
+              "kind": "name",
+              "id": "store"
+            },
+            "method": "drop",
+            "args": []
+          },
+          "bind": "store"
+        },
+        {
+          "step": "provide",
+          "name": "kv",
+          "service": "Kv",
+          "methods": [
+            {
+              "name": "put",
+              "params": [
+                "k",
+                "v"
+              ],
+              "body": [
+                {
+                  "step": "let",
+                  "name": "was",
+                  "value": {
+                    "kind": "call",
+                    "target": {
+                      "kind": "name",
+                      "id": "store"
+                    },
+                    "method": "get",
+                    "args": [
+                      {
+                        "kind": "name",
+                        "id": "k"
+                      }
+                    ]
+                  },
+                  "mutable": false
+                },
+                {
+                  "step": "effect",
+                  "acquire": {
+                    "kind": "call",
+                    "target": {
+                      "kind": "name",
+                      "id": "store"
+                    },
+                    "method": "insert",
+                    "args": [
+                      {
+                        "kind": "name",
+                        "id": "k"
+                      },
+                      {
+                        "kind": "name",
+                        "id": "v"
+                      }
+                    ]
+                  },
+                  "undo": {
+                    "kind": "match",
+                    "scrutinee": {
+                      "kind": "name",
+                      "id": "was"
+                    },
+                    "arms": [
+                      {
+                        "pattern": "Some",
+                        "bind": "p",
+                        "body": {
+                          "kind": "call",
+                          "target": {
+                            "kind": "name",
+                            "id": "store"
+                          },
+                          "method": "insert",
+                          "args": [
+                            {
+                              "kind": "name",
+                              "id": "k"
+                            },
+                            {
+                              "kind": "name",
+                              "id": "p"
+                            }
+                          ]
+                        }
+                      },
+                      {
+                        "pattern": "None",
+                        "bind": null,
+                        "body": {
+                          "kind": "call",
+                          "target": {
+                            "kind": "name",
+                            "id": "store"
+                          },
+                          "method": "remove",
+                          "args": [
+                            {
+                              "kind": "name",
+                              "id": "k"
+                            }
+                          ]
+                        }
+                      }
+                    ]
+                  },
+                  "inverse": "table"
+                },
+                {
+                  "step": "return",
+                  "expr": {
+                    "kind": "name",
+                    "id": "v"
+                  }
+                }
+              ]
+            },
+            {
+              "name": "tag",
+              "params": [
+                "k",
+                "v"
+              ],
+              "body": [
+                {
+                  "step": "effect",
+                  "acquire": {
+                    "kind": "call",
+                    "target": {
+                      "kind": "name",
+                      "id": "store"
+                    },
+                    "method": "insert",
+                    "args": [
+                      {
+                        "kind": "builtin",
+                        "method": "concat",
+                        "target": {
+                          "kind": "name",
+                          "id": "k"
+                        },
+                        "args": [
+                          {
+                            "kind": "lit",
+                            "value": "!"
+                          }
+                        ]
+                      },
+                      {
+                        "kind": "name",
+                        "id": "v"
+                      }
+                    ]
+                  },
+                  "undo": {
+                    "kind": "call",
+                    "target": {
+                      "kind": "name",
+                      "id": "store"
+                    },
+                    "method": "remove",
+                    "args": [
+                      {
+                        "kind": "builtin",
+                        "method": "concat",
+                        "target": {
+                          "kind": "name",
+                          "id": "k"
+                        },
+                        "args": [
+                          {
+                            "kind": "lit",
+                            "value": "!"
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  "inverse": "table"
+                },
+                {
+                  "step": "return",
+                  "expr": {
+                    "kind": "name",
+                    "id": "v"
+                  }
+                }
+              ]
+            },
+            {
+              "name": "set",
+              "params": [
+                "k",
+                "v"
+              ],
+              "body": [
+                {
+                  "step": "effect",
+                  "acquire": {
+                    "kind": "call",
+                    "target": {
+                      "kind": "name",
+                      "id": "store"
+                    },
+                    "method": "insert",
+                    "args": [
+                      {
+                        "kind": "name",
+                        "id": "k"
+                      },
+                      {
+                        "kind": "name",
+                        "id": "v"
+                      }
+                    ]
+                  },
+                  "undo": {
+                    "kind": "call",
+                    "target": {
+                      "kind": "name",
+                      "id": "store"
+                    },
+                    "method": "remove",
+                    "args": [
+                      {
+                        "kind": "name",
+                        "id": "k"
+                      }
+                    ]
+                  },
+                  "inverse": "table"
+                },
+                {
+                  "step": "return",
+                  "expr": {
+                    "kind": "name",
+                    "id": "v"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "manifest": {
+    "components": [
+      {
+        "name": "Cache",
+        "file": "method_effect_coalesce.rvl",
+        "inject": [],
+        "provides": [
+          "kv"
+        ]
+      }
+    ],
+    "loadOrder": [
+      "Cache"
+    ]
+  }
+}

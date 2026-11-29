@@ -29,11 +29,11 @@ export const TenantAStore = {
           return store.get(k)
         },
         set(k: string, v: string) {
-          ctx.effect(() => {
+          $revl_frame.adopt(ctx.effect(() => {
             $revl_frame.journalBegin()
             store.insert(k, v)
             return $revl_frame.guard(() => store.remove(k))
-          })
+          }))
         },
       } satisfies Kv)
     }, "TenantAStore.body")
@@ -56,11 +56,11 @@ export const TenantBStore = {
           return store.get(k)
         },
         set(k: string, v: string) {
-          ctx.effect(() => {
+          $revl_frame.adopt(ctx.effect(() => {
             $revl_frame.journalBegin()
             store.insert(k, v)
             return $revl_frame.guard(() => store.remove(k))
-          })
+          }))
         },
       } satisfies Kv)
     }, "TenantBStore.body")
