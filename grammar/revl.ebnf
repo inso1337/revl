@@ -12,9 +12,7 @@ r_component = "component" ident { r__header_clause } [ "liveness" r__duration_li
 r_type_decl = "type" ident [ "[" { ident [ "," ] } "]" ] "=" "{" { r__record_key_name ":" r_type_ [ "," ] } "}" | "type" ident [ "[" { ident [ "," ] } "]" ] "=" r_type_ | "type" ident [ "[" { ident [ "," ] } "]" ] "=" { ident [ "(" r_type_ ")" ] "|" } ident r__type_suffix | "type" ident [ "[" { ident [ "," ] } "]" ] "=" { ident [ "(" r_type_ ")" ] "|" } ident [ "(" r_type_ ")" ] ;
 r__endorse_slot = { "endorse" "[" ident { "," ident } "]" } ;
 r_fn_decl = "fn" ident r__type_param_list "(" { r__name ":" r_type_ [ "=" r_pure_expr ] [ "," ] } ")" [ "->" r_type_ ] [ r__derives_clause ] [ r__ensures_clause ] [ r__cache_clause ] "=" r__reject_equals_block_body r_pure_expr | "fn" ident r__type_param_list "(" { r__name ":" r_type_ [ "=" r_pure_expr ] [ "," ] } ")" [ "->" r_type_ ] [ r__derives_clause ] [ r__ensures_clause ] [ r__cache_clause ] "{" { r__skip_semis r_fn_stmt } r__skip_semis "}" ;
-r_extern_decl = "extern" ("pure" | "acquire" | "emission" | "witnessed" | "local" | "witnessed" | "local") [ r__capability_list ] [ r__reach_clause ] { ("async" | "deferred" | "validated" | "retry" r__retry_budget | "idempotent" [ r__idempotency_key_clause ]) } "fn" [ "|" "async" ] ident r__type_param_list "(" { r__name ":" r_type_ [ "," ] } ")" [ "->" r_type_ ] [ r__derives_clause ] [ r__cache_clause ] [ "undo" { ("idempotent" | "pure") } r_pure_expr ] [ "compensate" r_pure_expr ] [ "requires" "approval" ] [ r_config_block ] { "=" (host_body | "@" ident ("ref" ident "from" string | "file" string)) } ;
-r_fn_decl = "fn" ident r__type_param_list "(" { r__name ":" r_type_ [ "=" r_pure_expr ] [ "," ] } ")" [ "->" r_type_ ] [ r__cache_clause ] "=" r__reject_equals_block_body r_pure_expr | "fn" ident r__type_param_list "(" { r__name ":" r_type_ [ "=" r_pure_expr ] [ "," ] } ")" [ "->" r_type_ ] [ r__cache_clause ] "{" { r__skip_semis r_fn_stmt } r__skip_semis "}" ;
-r_extern_decl = "extern" ("pure" | "acquire" | "emission" | "witnessed" | "local" | "witnessed" | "local") [ r__capability_list ] [ r__reach_clause ] { ("async" | "deferred" | "validated" | "retry" r__retry_budget | "idempotent" [ r__idempotency_key_clause ]) } "fn" [ "|" "async" ] ident r__type_param_list "(" { r__name ":" r_type_ [ "," ] } ")" [ "->" r_type_ ] [ r__reaches_clause ] [ r__cache_clause ] [ "undo" { ("idempotent" | "pure") } r_pure_expr ] [ "compensate" r_pure_expr ] [ "requires" "approval" ] [ r_config_block ] { "=" (host_body | "@" ident ("ref" ident "from" string | "file" string)) } ;
+r_extern_decl = "extern" ("pure" | "acquire" | "emission" | "witnessed" | "local" | "witnessed" | "local") [ r__capability_list ] [ r__reach_clause ] { ("async" | "deferred" | "validated" | "retry" r__retry_budget | "idempotent" [ r__idempotency_key_clause ]) } "fn" [ "|" "async" ] ident r__type_param_list "(" { r__name ":" r_type_ [ "," ] } ")" [ "->" r_type_ ] [ r__derives_clause ] [ r__reaches_clause ] [ r__cache_clause ] [ "undo" { ("idempotent" | "pure") } r_pure_expr ] [ "compensate" r_pure_expr ] [ "requires" "approval" ] [ r_config_block ] { "=" (host_body | "@" ident ("ref" ident "from" string | "file" string)) } ;
 r_test_decl = "test" string "{" { r__skip_semis (r_lifecycle_stmt | r__reject_lifecycle_stmt_here r_fn_stmt) } r__skip_semis "}" ;
 r_fault_test_decl = "fault" "test" string "for" ident [ "with" "{" { r__name ":" r_literal [ "," ] } "}" ] "{" { r__skip_semis ("fail" r__expect_word__opsb1d6b9 r__fault_injection_point | "assert" r__fault_assertion) } r__skip_semis "}" ;
 r_event_decl = "event" ident r__event_contract "{" { r__record_key_name ":" r_type_ [ "," ] } "}" ;
@@ -35,7 +33,7 @@ r__within_clause = "within" r__clause_record__within_fields r__interpret_within 
 r__doc_above = "" ;
 r__header_clause = ("requires" | "provides") { r__provision_key ":" r__capability_annotation [ "carrying" r__carry_tokens ] "," } r__provision_key ":" r__capability_annotation [ "carrying" r__carry_tokens ] ;
 r__duration_literal = int [ "ms" | "s" | "m" | "h" ] ;
-r_config_block = "config" "{" { r__name ":" r_type_ r__config_bound [ "=" r_literal ] [ "," ] } "}" ;
+r_config_block = "config" "{" { r__name ":" r_type_ r__config_bound [ "=" r_literal ] r__config_source [ "," ] } "}" ;
 r__misplaced_header_clause = "" ;
 r_stmt__in_method_off = ("let" | "var") ident [ ":" r_type_ ] "=" [ "verified" ] r_effect_form | ("let" | "var") ident [ ":" r_type_ ] "=" [ "verified" ] r_subscribe_form | ("let" | "var") ident [ ":" r_type_ ] "=" [ "verified" ] r__await_approval_expr | ("let" | "var") ident [ ":" r_type_ ] "=" [ "verified" ] r_pure_expr [ r__acting_clause ] | "verified" r_effect_form | r_effect_form | r_event_handler | r_stream_iter | r_timer | "fail" r_pure_expr | r_component_if | "emit" r__emit_stmt | "await" "emit" r__emit_stmt | "await" r_pure_expr | "return" | "return" r_pure_expr | "isolate" r__provision_key "in" r_realms_route | "isolate" r__provision_key "in" r_realm_placeholder | "isolate" r__provision_key "in" r_realm_label | r_model_route_stmt | "intercept" r__provision_key "with" r_record_literal | "handoff" r__provision_key ":" r_type_ | r_provide ;
 r__record_key_name = ident | "component" | "config" | "in" | "intercept" | "isolate" | "realm" | "requires" | "with" ;
@@ -78,7 +76,8 @@ r__interpret_within = "" ;
 r__provision_key = ident ":" ":" ident | ident ;
 r__capability_annotation = ident | "Stream" "[" r_type_ "]" [ r__parse_replay_qual ] ;
 r__carry_tokens = "(" { ident { "." ident } [ "," ] } ")" ;
-r__config_bound = [ ("under" | "in") string | ("under" | "in") "[" { r_literal [ "," ] } "]" ] ;
+r__config_bound = [ "not" | [ "not" ] ("under" | "in") string | [ "not" ] ("under" | "in") "[" { r_literal [ r__config_range ] [ "," ] } "]" ] ;
+r__config_source = [ "from" ("env" | "arg") string ] ;
 r_effect_form = "effect" [ "await" ] r_spawn_expr "undo" r_pure_expr | "effect" [ "await" ] "lease" r__lease_acquire "undo" r_pure_expr | "effect" [ "await" ] [ "shared" | "transfer" ] ("{" { r__skip_semis r_fn_stmt } r__skip_semis "}" | r_pure_expr) [ r__parse_replay_qual ] | "effect" [ "await" ] [ "shared" | "transfer" ] ("{" { r__skip_semis r_fn_stmt } r__skip_semis "}" | r_pure_expr) [ r__parse_replay_qual ] "undo" r_pure_expr ;
 r_subscribe_form = "subscribe" (r__stream_merge r__stream_chain | ident r__stream_chain | r_pure_expr) r__subscribe_quals "undo" r_pure_expr ;
 r__await_approval_expr = "await" "approval" "[" r__capability_token "]" [ "{" { r__record_key_name ":" r_pure_expr [ "," ] } "}" ] ;
@@ -109,6 +108,7 @@ r__slo_response = [ "on" "breach" ("divert" | "halt" | "pause") | "on" "breach" 
 r__layer_config_block = "{" { r__name ":" r_row_config_value [ "," ] } "}" ;
 r__clause_value = r__clause_capability | r__clause_capability_list | r__clause_verb_list | r__clause_verb | r__clause_tenant | r__clause_ceiling_map | r__clause_scope_map ;
 r__parse_replay_qual = ("replay" | "policy" | "buffer" | "drain") "(" (int | "from" ":" r_pure_expr) ")" ;
+r__config_range = "." "." r_literal ;
 r_spawn_expr = "spawn" ident [ "with" "{" { r__name ":" r_pure_expr [ "," ] } "}" ] [ "as" string ] ;
 r__lease_acquire = ident { "." ident } r__capability_params { ("ttl" | "uses") (r__duration_ms | int) } ;
 r__stream_merge = "merge" "(" r__stream_operand { "," r__stream_operand } ")" ;

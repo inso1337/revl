@@ -257,6 +257,35 @@ class ActingClause:
     line: int
 
 
+# Issue #3506: the code of a refusal about where a boot contract field's value
+# comes from (`from env` / `from arg`). Named here and imported by `run`, which
+# raises the preflight refusals of the same family.
+CONFIG_SOURCE_CODE = "CONFIG_SOURCE"
+
+# The plain sentence of each config-field refusal raised here, keyed by
+# (code, kind); `{name}` is the field.
+CONFIG_PLAIN = {
+    "CONFIG_SOURCE": {
+        "outside_boot": "`{name}` reads its value from outside the program, "
+                        "and only the boot component's settings can: move "
+                        "`{name}` there, or drop the `from` part.",
+    },
+    "G-SECRET": {
+        "from_arg": "`{name}` is a secret, and a command-line flag is visible "
+                    "to every process; read it `from env` or from the "
+                    "environment file.",
+    },
+    "T1": {
+        "range": "The range on `{name}` must be two whole numbers, low first, "
+                 "as in `in [1..65535]`.",
+    },
+}
+
+
+def _config_plain(code: str, kind: str, name: str) -> str:
+    return CONFIG_PLAIN[code][kind].format(name=name)
+
+
 @dataclass
 class ConfigField:
     name: str
@@ -278,7 +307,15 @@ class ConfigField:
     # The bound is checked at ADMISSION against the value the host injects, so
     # an environment-supplied path or provider identity cannot silently widen
     # what the composition reaches at run time (docs/environment-binding.md).
+    # Issue #3506: an `in` item may also be a closed Int range
+    # `{"kind": "range", "lo": <int>, "hi": <int>}`, and `not` before the bound
+    # adds `"negated": True` (the value is admitted when it is OUTSIDE).
     bound: dict | None = None
+    # issue #3506: where a boot contract field's value is read from, when it is
+    # not the `--env` file: `{"kind": "env", "name": "<VARIABLE>"}` (a process
+    # environment variable) or `{"kind": "arg", "name": "--flag"}` (a program
+    # flag). `None` everywhere else, so every existing field lowers unchanged.
+    source: dict | None = None
 
 
 @dataclass
@@ -6547,7 +6584,9 @@ class Parser:
             if self.at("="):
                 self.next()
                 default = self.literal()
-            fields.append(ConfigField(fname, ftype, default, fline, bound=bound))
+            source = self._config_source(boot, owner, fname, ftype)
+            fields.append(ConfigField(fname, ftype, default, fline, bound=bound,
+                                      source=source))
             if self.at(","):
                 self.next()
         self.expect("}")
@@ -6567,7 +6606,18 @@ class Parser:
         `in` is already a keyword (realm placement); `under` is contextual and is
         recognised only in this slot, so the lexer (and the generated gate
         crate's frontier table) is untouched."""
+        # issue #3506: `not under "<p>"` / `not in [...]` admits the value when
+        # it is outside the prefix or the set.
+        negated = False
+        if self.at("ident", "not"):
+            self.next()
+            negated = True
         if not (self.at("ident", "under") or self.at("kw", "in")):
+            if negated:
+                raise self.err(self.peek().line,
+                               f"config field `{fname}`: `not` must be followed by "
+                               "`under` or `in`",
+                               hint='write `not under "<prefix>"` or `not in [...]`')
             return None
         tok = self.peek()
         if not boot:
@@ -6586,12 +6636,16 @@ class Parser:
                 raise self.err(tok.line, "`under` prefix cannot be empty",
                                hint="an empty prefix confines nothing — name the directory "
                                     "the injected path must stay inside (item 350)")
-            return {"kind": "under", "prefix": prefix}
+            return {"kind": "under", "prefix": prefix,
+                    **({"negated": True} if negated else {})}
         self.next()  # `in`
         self.expect("[", what="`[` after `in` in a config bound")
         values: list = []
         while not self.at("]"):
-            values.append(self.literal())
+            item = self.literal()
+            if self.at(".") and self.peek_ahead(1).kind == ".":
+                item = self._config_range(item, fname, tok.line)
+            values.append(item)
             if self.at(","):
                 self.next()
         self.expect("]")
@@ -6602,7 +6656,70 @@ class Parser:
                 hint="an empty admissible set admits nothing, so the composition could "
                      "never boot — list the values the host may inject (item 350)",
             )
-        return {"kind": "in", "values": values}
+        return {"kind": "in", "values": values,
+                **({"negated": True} if negated else {})}
+
+    def _config_range(self, lo, fname: str, line: int) -> dict:
+        """`lo..hi` inside an `in [...]` bound (issue #3506): a closed `Int`
+        interval. `1..65535` lexes as int, `.`, `.`, int, so no lexer change."""
+        self.expect(".")
+        self.expect(".")
+        hi = self.literal()
+        ints = all(isinstance(v, int) and not isinstance(v, bool) for v in (lo, hi))
+        if not ints or lo > hi:
+            raise self.err(
+                line,
+                f"config field `{fname}` declares a range that is not `<low>..<high>` "
+                "over two integers",
+                hint="a range in an `in [...]` bound is a closed Int interval, low end "
+                     "first: `in [1..65535]`",
+                code="T1",
+                plain=_config_plain("T1", "range", fname))
+        return {"kind": "range", "lo": lo, "hi": hi}
+
+    def _config_source(self, boot: bool, owner: str, fname: str,
+                       ftype: str) -> dict | None:
+        """The optional `from env "<NAME>"` / `from arg "--flag"` clause of a
+        config field (issue #3506), after the default.
+
+        Legal only in a `boot` component, for the reason a bound is: the source
+        is part of the environment contract, which only the boot component
+        declares. `from` and `env`/`arg` are contextual in this slot only, so
+        the lexer is untouched. A `Secret[T]` field may not come from a program
+        flag: argv is readable by every process of the account."""
+        if not self.at("ident", "from"):
+            return None
+        tok = self.next()
+        if not (self.at("ident", "env") or self.at("ident", "arg")):
+            raise self.err(tok.line,
+                           f"config field `{fname}`: expected `env` or `arg` after `from`",
+                           hint='write `from env "NAME"` (an environment variable) '
+                                'or `from arg "--flag"` (a program flag)')
+        kind = self.next().value
+        what = "a variable name string" if kind == "env" else "a flag string"
+        name = self.expect("string", what=f"{what} after `from {kind}`").value
+        if not name:
+            raise self.err(tok.line, f"config field `{fname}` names an empty source",
+                           hint=f"name the {'variable' if kind == 'env' else 'flag'} "
+                                "the value is read from")
+        if not boot:
+            raise self.err(
+                tok.line,
+                f"config field `{fname}` declares `from {kind}` outside a `boot` component",
+                hint="only the boot component's config is filled by the host: move "
+                     f"`{fname}` into `boot component {owner or '<Boot>'}`'s config "
+                     f"block, or drop `from {kind}`",
+                code=CONFIG_SOURCE_CODE,
+                plain=_config_plain(CONFIG_SOURCE_CODE, "outside_boot", fname))
+        if kind == "arg" and ftype.replace(" ", "").startswith("Secret["):
+            raise self.err(
+                tok.line,
+                f"config field `{fname}` is a secret and cannot be read `from arg`",
+                hint="a secret cannot arrive on the command line; use `from env` or "
+                     "the `--env` file",
+                code="G-SECRET",
+                plain=_config_plain("G-SECRET", "from_arg", fname))
+        return {"kind": kind, "name": name}
 
     def row_config_value(self):
         """A row config value: a literal, or `[literal, ...]` (issue #3357).

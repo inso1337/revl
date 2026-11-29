@@ -766,6 +766,11 @@ def _run_audit(args, ir: dict) -> int:
             bound = row.get("bound")
             if not bound:
                 shape = "unbounded"
+            elif bound.get("negated") or any(
+                    isinstance(v, dict) for v in bound.get("values") or []):
+                # issue #3506: `not` and `lo..hi` ranges, spelled as written
+                from .run import _bound_render  # noqa: PLC0415
+                shape = _bound_render(bound)
             elif bound.get("kind") == "under":
                 shape = f'under "{bound.get("prefix")}"'
             else:
@@ -773,6 +778,9 @@ def _run_audit(args, ir: dict) -> int:
             marks = ["required" if row["required"] else "optional", shape]
             if row["secret"]:
                 marks.append("secret")
+            source = row.get("source")
+            if source:
+                marks.append(f'from {source.get("kind")} "{source.get("name")}"')
             print(f"  {row['name']}: {row['type']}  ({', '.join(marks)})")
         if not contract["fields"]:
             print("  — (declares no fields: the host injects nothing)")

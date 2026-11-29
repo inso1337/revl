@@ -893,11 +893,21 @@ boot component HarnessBoot provides env: Env {
 - A config field in a boot component may carry an **admission bound**, checked
   against the injected value: `under "<prefix>"` confines a `Str` path, `in
   [lit, …]` enumerates the admissible values. A bound is refused on an ordinary
-  component, where nothing would enforce it. This is the authority rule: an
+  component, where nothing would enforce it. `not` before a bound admits what
+  the bound would refuse (`not under "revl-sp-admin"`, `not in ["root"]`), and
+  an `in` item may be a closed Int range (`in [1..65535]`). This is the authority rule: an
   environment value adds no capability, but where it lands in a resource-scoped
   position it *spells* the scope (a data dir is the path reached, a provider
   identity is the destination posted to), so an unbounded one widens the real
   reach while the declared capability set is unchanged.
+- A field may name the **source** it is read from, after its default:
+  `smtp_port: Int in [1..65535] = 587 from env "CLOUD_SMTP_PORT"`. The order is
+  name, type, optional bound, optional default, optional source. `revl run`
+  reads only the declared variables, with the same type, bound and default
+  rules, and refuses a field that also arrives through the `--env` file.
+  `from arg "--flag"` is reserved for a program flag; a `Secret[T]` field may
+  not be `from arg`. `from`, `env`, `arg` and `not` are contextual in this slot
+  only, and a source is legal only in a boot component.
 - **At most one** boot component per composition (two contracts cannot both be
   the exhaustive one), and a boot component **cannot be spawned** (a spawn's
   `with { … }` config bypasses the bounds).

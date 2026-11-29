@@ -398,6 +398,20 @@ OTHER_CODES = {
                "bodies may change), or restart `revl serve` to serve the new "
                "surface",
     },
+    # ---- the environment contract's declared sources
+    "CONFIG_SOURCE": {
+        "category": "environment",
+        "guarantee": "a boot contract field's value arrives through exactly one "
+                     "declared door, typed and bounded",
+        "meaning": "a config field's `from env`/`from arg` source was refused: "
+                   "declared outside a `boot` component, unset with no default, "
+                   "not readable as the field's type, or arriving through a "
+                   "second door as well (the --env file, or `REVL_SECRET_<NAME>` "
+                   "for a declared secret) (issue #3506)",
+        "fix": "move the field into the boot component, set the named variable "
+               "to a value of the declared type or give the field a default, "
+               "and keep one source per field",
+    },
     # ---- the HTTP face's routed error bodies
     "method": {
         "category": "http",

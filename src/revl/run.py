@@ -34,6 +34,7 @@ import hmac
 import itertools
 import json
 import os
+import re
 import signal
 import sys
 import time
@@ -47,6 +48,7 @@ from ._paths import backends_root, python_backend_emitter
 from .compiler import compile_files
 from .holes import refuse_admission
 from .errors import RevlError
+from .parser import CONFIG_SOURCE_CODE
 from .refusal import refusals
 from . import lifecycle
 from . import diagnostics
@@ -321,10 +323,31 @@ _ENV_TYPE_CHECKS = {
 def _bound_render(bound: dict) -> str:
     """A bound, as the author wrote it — for a diagnostic. Author-written source,
     never an injected value, so it is always safe to print."""
+    neg = "not " if bound.get("negated") else ""
     if bound.get("kind") == "under":
-        return f'under "{bound.get("prefix")}"'
-    values = ", ".join(json.dumps(v) for v in bound.get("values") or [])
-    return f"in [{values}]"
+        return f'{neg}under "{bound.get("prefix")}"'
+    values = ", ".join(_bound_item_render(v) for v in bound.get("values") or [])
+    return f"{neg}in [{values}]"
+
+
+def _bound_item_render(item) -> str:
+    """One `in [...]` item as written: a literal, or a `lo..hi` range (#3506)."""
+    if isinstance(item, dict) and item.get("kind") == "range":
+        return f"{item.get('lo')}..{item.get('hi')}"
+    return json.dumps(item)
+
+
+def _in_bound_admits(value, items) -> bool:
+    """Whether `value` is one of an `in [...]` bound's items: equal to a literal,
+    or an integer inside a closed `lo..hi` range (issue #3506)."""
+    for item in items or []:
+        if isinstance(item, dict) and item.get("kind") == "range":
+            if (isinstance(value, int) and not isinstance(value, bool)
+                    and item.get("lo") <= value <= item.get("hi")):
+                return True
+        elif value == item:
+            return True
+    return False
 
 
 def _under_violation(value, prefix: str) -> str | None:
@@ -357,14 +380,19 @@ def _under_violation(value, prefix: str) -> str | None:
     return "the value resolves outside the prefix"
 
 
-def _env_contract_problem(ir: dict, env: dict, config: dict) -> str | None:
+def _env_contract_problem(ir: dict, env: dict, config: dict, environ=None,
+                          program_args=None) -> str | None:
     """The environment-contract violations, as one diagnostic, or ``None``.
 
     Enforces rules 1, 2 and 4 above (rule 3 is the existing
     :func:`_required_config_problem`, which sees the merged config). Never
     echoes an injected value: a contract field may be a credential, and a
     diagnostic is the one place a preflight could leak one. Field names, types
-    and author-written bounds are source, so they are named freely."""
+    and author-written bounds are source, so they are named freely.
+
+    With `environ` (issue #3506), the fields declared `from env`/`from arg` are
+    read from it too: one door per field is checked first and raises, and the
+    values read are held to the same type and bound rules."""
     boot = _boot_component(ir)
     if boot is None:
         if env:
@@ -383,7 +411,12 @@ def _env_contract_problem(ir: dict, env: dict, config: dict) -> str | None:
         problems.append(
             f"{name} is the boot component: its values arrive through --env, not --config"
         )
+    if environ is not None:
+        _one_door_per_field(ir, boot, env, environ, program_args)
     problems.extend(_contract_violations(boot, env))
+    if environ is not None and not problems:
+        problems.extend(_contract_violations(
+            boot, _read_declared_sources(ir, environ, program_args)))
     if not problems:
         return None
     rendered = "\n".join(f"  - {entry}" for entry in problems)
@@ -433,6 +466,23 @@ def _contract_violations(boot: dict, env: dict) -> list[str]:
         bound = field.get("bound")
         if not bound:
             continue
+        if bound.get("negated"):
+            # issue #3506: `not under` refuses a value that starts with the
+            # prefix as text, or that sits inside it as a path; `not in`
+            # refuses a value that is one of the items.
+            if bound.get("kind") == "under":
+                prefix = bound.get("prefix") or ""
+                inside = (not isinstance(value, str) or value.startswith(prefix)
+                          or _under_violation(value, prefix) is None)
+                if inside:
+                    problems.append(
+                        f'"{key}" is declared `{_bound_render(bound)}` and the '
+                        "injected value starts with that prefix")
+            elif _in_bound_admits(value, bound.get("values")):
+                problems.append(
+                    f'"{key}" is declared `{_bound_render(bound)}` and the injected '
+                    "value is one of them")
+            continue
         if bound.get("kind") == "under":
             why = _under_violation(value, bound.get("prefix") or "")
             if why is not None:
@@ -440,7 +490,7 @@ def _contract_violations(boot: dict, env: dict) -> list[str]:
                     f'"{key}" is declared `{_bound_render(bound)}` and the injected '
                     f"value is outside it: {why}"
                 )
-        elif value not in (bound.get("values") or []):
+        elif not _in_bound_admits(value, bound.get("values")):
             problems.append(
                 f'"{key}" is declared `{_bound_render(bound)}` and the injected '
                 "value is not one of them"
@@ -448,18 +498,173 @@ def _contract_violations(boot: dict, env: dict) -> list[str]:
     return problems
 
 
-def _merge_env(ir: dict, env: dict, config: dict) -> dict:
+# ── issue #3506: declared sources (`from env "NAME"`, `from arg "--flag"`) ──
+
+# The plain sentence of each declared-source refusal, keyed by (code, kind);
+# `{name}` is the field, `{door}` the variable or flag it is declared from.
+SOURCE_PLAIN = {
+    CONFIG_SOURCE_CODE: {
+        "two_doors": "`{name}` arrives both from `{door}` and from the "
+                     "environment file; keep one.",
+        "secret_two_doors": "`{name}` arrives both from `{door}` and from "
+                            "another source; keep one.",
+        "unreadable": "`{door}` does not hold a value of the type `{name}` "
+                      "declares; set it to one.",
+        "untyped": "`{name}` has a type that cannot be read from text; make it "
+                   "Str, Int, Float or Bool, or give it through the "
+                   "environment file.",
+        "unset": "`{name}` has no default and `{door}` is not set; set it, or "
+                 "give `{name}` a default.",
+    },
+}
+
+
+def _source_plain(kind: str, name: str, door: str = "") -> str:
+    return SOURCE_PLAIN[CONFIG_SOURCE_CODE][kind].format(name=name, door=door)
+
+
+def _source_refusal(kind: str, field: str, door: str, message: str,
+                    hint: str) -> RevlError:
+    return RevlError("<env>", 0, message, hint, code=CONFIG_SOURCE_CODE,
+                     category="environment",
+                     plain=_source_plain(kind, field, door))
+
+
+def _source_door(source: dict) -> str:
+    """How a declared source is named in a diagnostic: the variable, or the flag."""
+    return source.get("name") or ""
+
+
+def _source_text(source: dict, environ, program_args) -> str | None:
+    """The raw text a declared source holds, or None when it is unset."""
+    if source.get("kind") == "env":
+        return (environ or {}).get(source.get("name"))
+    if source.get("kind") == "arg":
+        return (program_args or {}).get(source.get("name"))
+    return None
+
+
+def _parse_source_text(text: str, type_name: str):
+    """A source's text as the field's declared type, or raise ValueError.
+    Never echoed by a caller: the text may be a credential."""
+    if type_name == "Str":
+        return text
+    if type_name == "Int":
+        if not re.fullmatch(r"[+-]?[0-9]+", text):
+            raise ValueError("not an integer")
+        return int(text)
+    if type_name == "Float":
+        if not re.fullmatch(r"[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?",
+                            text):
+            raise ValueError("not a number")
+        return float(text)
+    if type_name == "Bool":
+        if text in ("true", "false"):
+            return text == "true"
+        raise ValueError("not true or false")
+    raise TypeError(type_name)
+
+
+def _read_declared_sources(ir: dict, environ, program_args=None) -> dict:
+    """The boot contract values read from each field's declared source, keyed
+    by field name (issue #3506). Only the declared names are read.
+
+    A set source is parsed as the field's type; a parse failure refuses naming
+    the field and the source, never the text. An unset source leaves the field
+    at its default; unset with no default refuses here, naming the source.
+    Bounds are checked by :func:`_env_contract_problem` over the result."""
+    boot = _boot_component(ir)
+    if boot is None:
+        return {}
+    values: dict = {}
+    for field in boot.get("config") or []:
+        source = field.get("source")
+        if not source:
+            continue
+        name, door = field["name"], _source_door(source)
+        type_name = field.get("type") or ""
+        if type_name not in _ENV_TYPE_CHECKS:
+            raise _source_refusal(
+                "untyped", name, door,
+                f"`{name}` is declared `from {source.get('kind')} \"{door}\"`, "
+                f"and its type {type_name or '?'} cannot be read from text",
+                "a field read from a variable or a flag is Str, Int, Float or "
+                "Bool; give a field of another type through --env FILE")
+        text = _source_text(source, environ, program_args)
+        if text is None:
+            if field.get("default") is None:
+                raise _source_refusal(
+                    "unset", name, door,
+                    f"`{name}` is declared `from {source.get('kind')} \"{door}\"`, "
+                    f"has no default, and `{door}` is not set",
+                    f"set `{door}`, or give `{name}` a default")
+            continue
+        try:
+            values[name] = _parse_source_text(text, type_name)
+        except ValueError:
+            raise _source_refusal(
+                "unreadable", name, door,
+                f"`{name}` is declared {type_name} `from {source.get('kind')} "
+                f"\"{door}\"`, and the value of `{door}` does not read as {type_name}",
+                f"set `{door}` to a value of type {type_name}") from None
+    return values
+
+
+def _one_door_per_field(ir: dict, boot: dict, env: dict, environ,
+                        program_args=None) -> None:
+    """Rule 1 read per field (issue #3506): a field with a declared source may
+    not also arrive through the `--env` file, and a `Secret` field whose name is
+    also a declared secret may not arrive both from `REVL_SECRET_<NAME>` and
+    from another door. Raises naming the doors, never a value."""
+    secrets = {row.get("name") for row in _secret_rows(ir)}
+    for field in boot.get("config") or []:
+        name = field["name"]
+        source = field.get("source")
+        if source and name in env:
+            door = _source_door(source)
+            raise _source_refusal(
+                "two_doors", name, door,
+                f"`{name}` is declared `from {source.get('kind')} \"{door}\"` "
+                "and also arrives through --env FILE",
+                f"drop `{name}` from the --env file, or drop its `from` clause")
+        if not (field.get("secret") and name in secrets):
+            continue
+        secret_var = "REVL_SECRET_" + name.upper()
+        if secret_var not in (environ or {}):
+            continue
+        others = []
+        if name in env:
+            others.append("--env FILE")
+        if source and source.get("name") != secret_var \
+                and _source_text(source, environ, program_args) is not None:
+            others.append(f"`{_source_door(source)}`")
+        if others:
+            raise _source_refusal(
+                "secret_two_doors", name, secret_var,
+                f"secret `{name}` arrives both from `{secret_var}` and from "
+                + " and ".join(others),
+                "keep one source for the secret")
+
+
+def _merge_env(ir: dict, env: dict, config: dict, environ=None,
+               program_args=None) -> dict:
     """The config map with the injected environment values seated in the boot
     component's table. Returns `config` unchanged when the composition declares
     no boot component, so a boot-free run is byte-identical.
 
     Called only AFTER :func:`_env_contract_problem` returned None, so every value
-    here is declared, typed and within its bound."""
+    here is declared, typed and within its bound. With `environ`, the values
+    read from declared sources (issue #3506) are seated beside the file's; the
+    one-door check means the two never name the same field."""
     boot = _boot_component(ir)
-    if boot is None or not env:
+    if boot is None:
+        return config
+    sourced = (_read_declared_sources(ir, environ, program_args)
+               if environ is not None else {})
+    if not env and not sourced:
         return config
     merged = dict(config)
-    merged[boot["name"]] = {**(merged.get(boot["name"]) or {}), **env}
+    merged[boot["name"]] = {**(merged.get(boot["name"]) or {}), **env, **sourced}
     return merged
 
 
@@ -712,6 +917,19 @@ def unserved_key_reason(ir: dict, key: str) -> str | None:
     return None
 
 
+def _plan_sources(comp: dict) -> str:
+    """Where each boot contract field is read from (issue #3506): `env:<NAME>`,
+    `arg:<--flag>` or `file` (the --env file). Empty unless a field declares a
+    source, so every other plan is unchanged."""
+    fields = comp.get("config") or []
+    if not comp.get("boot") or not any(f.get("source") for f in fields):
+        return ""
+    return ", ".join(
+        f"{f['name']} <- " + (f"{f['source']['kind']}:{f['source']['name']}"
+                              if f.get("source") else "file")
+        for f in fields)
+
+
 def _print_plan(ir: dict, config: dict, backend: str) -> None:
     order = _load_order(ir)
     by_name = {c["name"]: c for c in _components(ir)}
@@ -726,6 +944,9 @@ def _print_plan(ir: dict, config: dict, backend: str) -> None:
         print(f"  requires: {requires}")
         print(f"  provides: {provides}")
         print(f"  config:   {cfg if cfg else '(none)'}")
+        sources = _plan_sources(comp)
+        if sources:
+            print(f"  sources:  {sources}")
     # item 379: document-global config externs are configured at the same seam,
     # so list them alongside components when a composition declares any.
     for ext in _config_externs(ir):
@@ -3457,7 +3678,10 @@ def run_command(args, hold_once: bool = False) -> int:
     # field, or a value outside its declared bound refuses the boot here, with
     # the diagnostic available on an interpreter that has no cordis at all (the
     # same reason the required-config preflight lives here).
-    problem = _env_contract_problem(ir, env, config)
+    try:
+        problem = _env_contract_problem(ir, env, config, environ=os.environ)
+    except RevlError as exc:
+        return _fail(str(exc), lifecycle.CONFIG)
     if problem is not None:
         return _fail(problem, lifecycle.CONFIG)
     # issue #3596: the host `--config` table is checked and folded the way a
@@ -3472,7 +3696,7 @@ def run_command(args, hold_once: bool = False) -> int:
                                       required=False)
     except RevlError as exc:
         return _fail(str(exc), lifecycle.CONFIG)
-    config = _merge_env(ir, env, config)
+    config = _merge_env(ir, env, config, environ=os.environ)
 
     # issue #1461: `--providers FILE` binds the composition's model crossings to
     # runtime adapters. Checked here, before the plan and before any runtime is

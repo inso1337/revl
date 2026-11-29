@@ -606,7 +606,11 @@ def _ir_config_field(field) -> dict:
             # environment-contract field. Absent unless declared, so every
             # existing config field's IR entry is byte-identical.
             **({"bound": getattr(field, "bound", None)}
-               if getattr(field, "bound", None) else {})}
+               if getattr(field, "bound", None) else {}),
+            # issue #3506: the declared source (`from env` / `from arg`) of a
+            # boot contract field. Absent unless declared.
+            **({"source": getattr(field, "source", None)}
+               if getattr(field, "source", None) else {})}
 
 # ── IR expression-kind schema (roadmap item 76a) ─────────────────────────────
 # The complete set of expression kinds this frontend can lower, split by the

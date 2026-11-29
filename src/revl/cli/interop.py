@@ -642,11 +642,15 @@ def _run_serve(args) -> int:
     # item 350: the environment contract, checked with the same rules `revl run`
     # applies — serving a composition is booting it, so the boot component's
     # `--env` door and its declared bounds hold here too.
-    problem = _env_contract_problem(ir, env, config)
+    try:
+        problem = _env_contract_problem(ir, env, config, environ=os.environ)
+    except RevlError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
     if problem is not None:
         print(f"error: {problem}", file=sys.stderr)
         return 1
-    config = _merge_env(ir, env, config)
+    config = _merge_env(ir, env, config, environ=os.environ)
 
     if not (ir.get("components") or []):
         print("nothing to serve: no components in the composition", file=sys.stderr)
