@@ -1,0 +1,31 @@
+service World {
+  fn score() -> Int
+  emission[world] fn tick()
+}
+
+service Display {
+  emission[display] fn show(msg: Str)
+}
+
+component GameState provides world: World {
+  let state = effect Map.new() undo Map.drop()
+
+  provide world {
+    fn score() = state.size()
+    fn tick() {
+      let n: Int = state.size()
+      let key = "tick-" + n.to_str()
+      effect state.insert(key, "1")
+      undo   state.remove(key)
+    }
+  }
+}
+
+component GameLoop requires world: World, display: Display {
+  every 100ms {
+    emit world.tick()
+  }
+  every 1s {
+    emit display.show("frame")
+  }
+}

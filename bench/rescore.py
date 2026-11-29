@@ -10,6 +10,10 @@ The headline number is **first-pass compile rate** — `attempt-1.rvl` only,
 the file the model produced before it ever saw a compiler message. Later
 attempts are the error-feedback loop and are not what this measures.
 
+Each run also gets a per-spec table over every attempt that counts the
+declaration-family refusals (DECLARATION_CODES) apart from all others, with
+admission, autofix admission and mean retries beside them.
+
 Usage:
   python3 bench/rescore.py                                   # default run
   python3 bench/rescore.py --run baseline-deepseek-v4-pro
@@ -38,6 +42,22 @@ RESULTS = BENCH / "results"
 # pipeline self-checks and partial pilots, not scoreable corpora.
 MODEL_RUNS = ["typed-deepseek-v4-pro", "baseline-deepseek-v4-pro"]
 VARIANTS = ["v1", "v2", "v2host"]
+
+# The declaration family (issue #2755): refusals about what a program declares
+# rather than how it is spelled or typed. G1 an undeclared requirement, G4 a
+# missing or wrong undo, an unmarked emission or an emission through a key the
+# declaration does not name, G5 a deferred or witnessed obligation, G8 an
+# unclassified boundary, G9 untrusted input reaching a trusted sink (spec
+# 34-build-system puts one in front of the shell on purpose). The family is
+# decided by the code alone; the category the compiler attaches is shown beside
+# it. demand.py imports this constant, so the two scripts cannot drift.
+DECLARATION_CODES = frozenset({"G1", "G4", "G5", "G8", "G9"})
+
+
+def refusal_family(code: str) -> str:
+    """`declaration` for a code in DECLARATION_CODES, `other` for the rest
+    (types, syntax, crashes and the unclassified `REVL` fallback)."""
+    return "declaration" if code in DECLARATION_CODES else "other"
 
 
 def compiler_sha(root: Path) -> str:
@@ -170,6 +190,120 @@ def collect(run: str, attempt: int) -> list[tuple[str, str, Path]]:
     return cells
 
 
+def _attempt_number(path: Path) -> int:
+    return int(path.stem.split("-", 1)[1])
+
+
+def _autofixed_attempts(run_dir: Path) -> set[tuple[str, str, int]]:
+    """(spec, variant, attempt) for every attempt row run.py marked as repaired
+    by the compiler's own verified edits (the `autofixed` key, non-empty)."""
+    path = run_dir / "results.jsonl"
+    if not path.is_file():
+        return set()
+    marked = set()
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        row = json.loads(line)
+        if row.get("summary") or not row.get("autofixed"):
+            continue
+        marked.add((row["spec"], row["variant"], int(row["attempt"])))
+    return marked
+
+
+def collect_cells(run: str) -> list[tuple[str, str, list[Path], dict[int, Path]]]:
+    """Every (spec, variant) cell of a run with all its attempt files in order,
+    and the compiler-patched `autofix-N.rvl` files run.py kept beside them for
+    the attempts its results.jsonl marks `autofixed`."""
+    run_dir = RESULTS / run
+    if not run_dir.is_dir():
+        raise SystemExit(f"no such run: {run_dir}")
+    marked = _autofixed_attempts(run_dir)
+    cells = []
+    for spec_dir in sorted(p for p in run_dir.iterdir() if p.is_dir()):
+        for variant in VARIANTS:
+            vdir = spec_dir / variant
+            attempts = sorted(vdir.glob("attempt-*.rvl"), key=_attempt_number)
+            if not attempts:
+                continue
+            fixes = {}
+            for path in attempts:
+                n = _attempt_number(path)
+                fixed = vdir / f"autofix-{n}.rvl"
+                if (spec_dir.name, variant, n) in marked and fixed.is_file():
+                    fixes[n] = fixed
+            cells.append((spec_dir.name, variant, attempts, fixes))
+    return cells
+
+
+def score_cell(attempts: list[Path], fixes: dict[int, Path],
+               compile_source, RevlError, classify) -> dict:
+    """Walk one cell's attempts in order, as the retry loop produced them.
+
+    Every refused attempt is the model's own text and counts as one refusal,
+    in its family. The cell is admitted at the first attempt that compiles; if
+    instead the compiler's verified edit of a refused attempt compiles, the
+    cell is admitted by autofix, which is not a model success."""
+    refusals, admitted_at, by_autofix = [], None, False
+    for path in attempts:
+        n = _attempt_number(path)
+        result = score_one(path, compile_source, RevlError, classify)
+        if result["ok"]:
+            admitted_at = n
+            break
+        refusals.append({"attempt": n, "code": result["code"],
+                         "category": result["category"],
+                         "family": refusal_family(result["code"])})
+        if n in fixes and score_one(fixes[n], compile_source, RevlError,
+                                    classify)["ok"]:
+            admitted_at, by_autofix = n, True
+            break
+    return {"admitted_at": admitted_at, "by_autofix": by_autofix,
+            "refusals": refusals}
+
+
+def declaration_cells(run: str, compile_source, RevlError, classify) -> list[dict]:
+    """score_cell over every cell of `run`, after the same noSelfScore check
+    the first-pass table gets, over every file the walk may compile."""
+    cells = collect_cells(run)
+    files = [(spec, variant, p) for spec, variant, attempts, fixes in cells
+             for p in [*attempts, *fixes.values()]]
+    assert_model_free(files, compile_source, RevlError, classify)
+    return [{"spec": spec, "variant": variant,
+             **score_cell(attempts, fixes, compile_source, RevlError, classify)}
+            for spec, variant, attempts, fixes in cells]
+
+
+def render_declarations(run: str, cells: list[dict]) -> list[str]:
+    """Per spec: admission, mean retries and refusals split by family."""
+    header = "/".join(sorted(DECLARATION_CODES))
+    lines = [f"### declaration refusals, all attempts ({run})", "",
+             "admitted: cells whose model-written attempt compiled. via autofix: "
+             "cells admitted only by the compiler's own verified edit. mean "
+             "retries: refused attempts before admission, over admitted cells.",
+             "",
+             f"| spec | admitted | via autofix | mean retries "
+             f"| declaration refusals ({header}) | other |",
+             "|---|---|---|---|---|---|"]
+    for spec in sorted({c["spec"] for c in cells}):
+        mine = [c for c in cells if c["spec"] == spec]
+        by_model = sum(1 for c in mine if c["admitted_at"] and not c["by_autofix"])
+        by_fix = sum(1 for c in mine if c["by_autofix"])
+        admitted = [c for c in mine if c["admitted_at"]]
+        retries = (f"{sum(c['admitted_at'] - 1 for c in admitted) / len(admitted):.1f}"
+                   if admitted else "—")
+        refused = [r for c in mine for r in c["refusals"]]
+        decl = [r for r in refused if r["family"] == "declaration"]
+        kinds = Counter(f"{r['code']} {r['category']}" for r in decl)
+        decl_cell = str(len(decl))
+        if decl:
+            decl_cell += " (" + ", ".join(
+                k if v == 1 else f"{k} ×{v}" for k, v in sorted(kinds.items())) + ")"
+        lines.append(f"| {spec} | {by_model}/{len(mine)} | {by_fix}/{len(mine)} "
+                     f"| {retries} | {decl_cell} | {len(refused) - len(decl)} |")
+    return lines
+
+
 def render(run: str, rows: list[dict], sha: str, attempt: int) -> list[str]:
     lines = [f"## {run} — attempt-{attempt} re-score",
              f"compiler: `{sha}`  ·  reproduce: `python3 bench/rescore.py --run {run}`",
@@ -240,6 +374,8 @@ def main() -> int:
                          "path": str(path.relative_to(ROOT)), **result})
         all_rows += rows
         out += render(run, rows, sha, args.attempt) + [""]
+        out += render_declarations(
+            run, declaration_cells(run, compile_source, RevlError, classify)) + [""]
 
     print("\n".join(out))
     if args.json:

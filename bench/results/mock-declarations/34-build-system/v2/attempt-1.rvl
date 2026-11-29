@@ -1,0 +1,26 @@
+service Files {
+  emission[fs] fn read(path: Str) -> Untrusted[Str]
+  emission[fs] fn write(path: Str, contents: Str)
+  emission[fs] fn restore(path: Str)
+}
+
+service Shell {
+  emission[shell] fn run(cmd: Trusted[Str]) -> Int
+}
+
+service Build {
+  emission[fs, shell] fn build(target: Str) -> Int
+}
+
+component Builder requires fs: Files, shell: Shell provides build: Build {
+  config { out: Str = "out/app" }
+
+  provide build {
+    fn build(target) {
+      let manifest = emit fs.read(target + "/build.manifest")
+      emit fs.write(config.out, "built " + target)
+           compensate fs.restore(config.out)
+      return emit shell.run("make " + manifest.trim())
+    }
+  }
+}
