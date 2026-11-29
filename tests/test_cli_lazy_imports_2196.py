@@ -28,6 +28,7 @@ DEFERRED = (
     "revl.composition",
     "revl.import_openapi",
     "revl.distribute",
+    "revl.cli.audit",
     "revl.cli.change",
     "revl.cli.interop",
     "revl.cli.observe",

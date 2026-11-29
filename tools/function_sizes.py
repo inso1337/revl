@@ -48,6 +48,8 @@ HOT_SPOTS = [
     "src/revl/parser.py", "src/revl/__main__.py", "backends/typescript/emit.py",
     "backends/go/emit.py", "backends/java/emit.py", "src/revl/mcp/session.py",
     "src/revl/cli/parser.py", "src/revl/placement.py",
+    # stage 3 moved `_run_audit` here from `__main__.py`
+    "src/revl/cli/audit.py",
 ]
 
 _BRANCHES = (ast.If, ast.For, ast.AsyncFor, ast.While, ast.Try, ast.With,

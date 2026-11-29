@@ -75,8 +75,12 @@ FROZEN = {
         "Parser.remote_row_decl": 187,
     },
     "src/revl/__main__.py": {
-        "_run_audit": 502,
         "_dispatch": 264,
+    },
+    # Stage 3 moved `_run_audit` out of `__main__.py` unchanged: the frozen
+    # value follows the function, so the move does not reset its history.
+    "src/revl/cli/audit.py": {
+        "_run_audit": 502,
     },
     "backends/typescript/emit.py": {
         "_expr": 596,
