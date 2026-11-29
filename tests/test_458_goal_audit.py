@@ -214,3 +214,30 @@ def test_cli_goal_audit_no_contract(tmp_path):
     code, out = _run_cli(["goal", "audit", "--json", str(src)])
     assert code == 0
     assert json.loads(out) is None
+
+
+def test_cli_goal_audit_reads_a_composition_through_its_rows(tmp_path):
+    """Issue #3532: the module compiler refuses a pure composition document, so
+    `goal audit` admits one through the composition path, the way `revl audit`
+    does. A row providing the goal service is audited over the resolved rows,
+    and a capability only another row reaches is named as UNOBSERVED."""
+    (tmp_path / "done.rvl").write_text(
+        "service Done { fn tests_pass() -> Criterion  fn no_secret() -> Guard }\n"
+        "component Contract provides done: Done {\n"
+        "  provide done {\n"
+        "    fn tests_pass() = Some(true)\n"
+        "    fn no_secret()  = Some(false)\n"
+        "  }\n"
+        "}\n")
+    (tmp_path / "worker.rvl").write_text(
+        'extern emission fn gwsend(h: Str) -> Int = @py { return 0 }\n'
+        'component Worker {\n  emit gwsend("api.stripe.com")\n}\n')
+    net = tmp_path / "net.rvl"
+    net.write_text('composition Net {\n'
+                   '  row @c from "done.rvl" provides done\n'
+                   '  row @w from "worker.rvl" provides nothing\n'
+                   '}\n')
+    code, out = _run_cli(["goal", "audit", "--json", str(net)])
+    assert code == 0
+    report = json.loads(out)
+    assert [e["token"] for e in report["unobserved"]] == ["gwsend"]

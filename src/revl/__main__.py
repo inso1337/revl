@@ -1804,9 +1804,8 @@ def _dispatch(args) -> int:
     # `_composition_document` resolves it instead, and refuses by name for the
     # shapes it cannot.
     #
-    # `goal` is deliberately absent from this set: `goal audit`'s zero exit
-    # over a composition with no termination contract is item 441/458's own
-    # decision, and widening the document it is made over belongs to that item.
+    # `goal` is in this set (issue #3532): `goal audit` over a composition reads
+    # its resolved rows, and with no goal service still exits 0 (458 S2).
     ir = None
     if args.command in _RESOLVES_A_COMPOSITION:
         resolved = _composition_document(args)

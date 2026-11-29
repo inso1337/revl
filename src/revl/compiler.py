@@ -1178,12 +1178,26 @@ def _canonicalize_identical_module_copies(
         loader._cache[path] = canonical(module)
 
 
+def _has_module_decls(program) -> bool:
+    return any((program.services, program.components, program.type_decls,
+                program.event_decls, program.fn_decls, program.externs,
+                program.secrets, program.retentions, program.model_roles,
+                program.model_councils, program.tests, program.fault_tests,
+                program.prop_tests, program.capability_decls))
+
+
 def _refuse_composition_document(program, filename: str) -> None:
-    """Issue #3532: a composition document (a `composition`/`layer` declaration)
-    is not a module. The module compiler admits no rows from it and used to
-    answer OK with zero components, so the session verbs (revl_check,
-    revl_load, ...) saw an empty document with no error and no warning.
-    Refuse by name and point at the composition admission path."""
+    """Issue #3532: a composition document (a `composition`/`layer` declaration
+    and no module declaration) is not a module. The module compiler admits no
+    rows from it and used to answer OK with zero components, so the session
+    verbs (revl_check, revl_load, ...) saw an empty document with no error and
+    no warning. Refuse by name and point at the composition admission path.
+
+    A file that mixes module declarations with a composition keeps the module
+    path: its components are not empty, so it never reaches the zero-component
+    answer this guards against."""
+    if _has_module_decls(program):
+        return
     decl = None
     kind = ""
     if program.compositions:
@@ -1200,35 +1214,6 @@ def _refuse_composition_document(program, filename: str) -> None:
         hint="admit it through the composition path (`revl audit` / `revl run` "
              "over the document, or `admit_composition` / `compile_composition`), "
              "where its rows, layers and row config are resolved")
-
-
-def _has_module_decls(program) -> bool:
-    return any((program.services, program.components, program.type_decls,
-                program.event_decls, program.fn_decls, program.externs,
-                program.secrets, program.retentions, program.model_roles,
-                program.model_councils, program.tests, program.fault_tests,
-                program.prop_tests, program.capability_decls))
-
-
-def _refuse_prelinker_document(program, filename: str) -> None:
-    """Issue #3532: a composition/layer document reaching the MODULE compile
-    path used to return OK with zero components — the lowerer never reads those
-    decls, so the session verbs checked and planned an empty document. Refuse
-    by name instead; rows are admitted through the composition path (`revl run`
-    / `revl audit` / `revl compile` resolving the document, `admit_composition`).
-    A file that mixes module decls with a composition keeps the module path
-    (its components are not empty)."""
-    for decls, kind in ((program.compositions, "composition"),
-                        (program.layers, "layer")):
-        if decls and not _has_module_decls(program):
-            decl = decls[0]
-            raise RevlError(
-                filename, getattr(decl, "line", 1),
-                f"this is a {kind} document (`{kind} {decl.name}`), not a module — "
-                f"the module compiler admits no components from it",
-                hint=f"admit it through the composition path: `revl run` / `revl audit` "
-                     f"/ `revl compile` resolve {kind} documents, or "
-                     f"`admit_composition` (src/revl/composition.py)")
 
 
 def compile_source(source: str, filename: str = "<string>",
@@ -1266,8 +1251,7 @@ def compile_source(source: str, filename: str = "<string>",
             # issue #2547: text read from a file under `.revl/export/`
             profile = rule.source_profile(filename, profile)
         program = Parser(source, filename).parse()
-        _refuse_composition_document(program, filename)
-        _refuse_prelinker_document(program, filename)   # issue #3532
+        _refuse_composition_document(program, filename)   # issue #3532
         if program.uses:
             use = program.uses[0]
             raise RevlError(filename, use.line,
@@ -1557,8 +1541,6 @@ def _compile_files(paths: list[str], manifest: dict | None = None,
     # be refused by name, never compiled to an empty document.
     for module in root_modules:
         _refuse_composition_document(module.program, module.path)
-    for module, path in zip(root_modules, paths):   # issue #3532
-        _refuse_prelinker_document(module.program, path)
     _canonicalize_identical_module_copies(loader, root_modules)
 
     merged = Program(filename=paths[0] if paths else "<none>")
