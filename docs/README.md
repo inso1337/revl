@@ -76,5 +76,5 @@ an exhaustive listing. `ls docs/` has more.
 
 - [truc.md](truc.md): truc, the component manager: fetch, resolve and publish components, each admitted through revl's gate
 - [../crates/revl-gate/README.md](../crates/revl-gate/README.md) · [../crates/revl-gate-wasm/README.md](../crates/revl-gate-wasm/README.md): the native and WebAssembly gate crates
-- [../crates/revl-lsp/README.md](../crates/revl-lsp/README.md): the language server
+- [lsp.md](lsp.md) · [../crates/revl-lsp/README.md](../crates/revl-lsp/README.md): editor support and the language server
 - [../LICENSING.md](../LICENSING.md): which files are AGPL-3.0-only and which are MIT · [../CHANGELOG.md](../CHANGELOG.md): what changed in each release

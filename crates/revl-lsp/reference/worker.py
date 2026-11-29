@@ -21,6 +21,11 @@ order:
       -> {"ok": true, "result": Location | null}
     {"op": "codeAction", "text": ..., "filename": ..., "uri": ..., "range": R}
       -> {"ok": true, "result": [CodeAction, ...]}
+    {"op": "documentSymbol", "text": ..., "filename": ..., "uri": ...}
+      -> {"ok": true, "result": [DocumentSymbol, ...]}
+    {"op": "references", "text": ..., "filename": ..., "uri": ..., "line": N,
+     "character": N, "includeDeclaration": B}
+      -> {"ok": true, "result": [Location, ...]}
     {"op": "version"}
       -> {"ok": true, "result": {"language": ..., "python": ...}}
 
@@ -60,7 +65,9 @@ def _dispatch(request: dict):
         compute_code_actions,
         compute_definition,
         compute_diagnostics,
+        compute_document_symbols,
         compute_hover,
+        compute_references,
     )
     from revl.lsp.document import Position
 
@@ -81,6 +88,12 @@ def _dispatch(request: dict):
                  "end": {"line": 0, "character": 0}}
         return compute_code_actions(text, request.get("uri"),
                                     request.get("range") or empty, filename)
+    if op == "documentSymbol":
+        return compute_document_symbols(text, filename)
+    if op == "references":
+        position = Position(request.get("line", 0), request.get("character", 0))
+        return compute_references(text, request.get("uri"), position,
+                                  request.get("includeDeclaration", True), filename)
     if op == "version":
         return {"language": _language_version(), "python": sys.version.split()[0]}
     raise ValueError(f"unknown op: {op!r}")

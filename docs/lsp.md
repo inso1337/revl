@@ -1,0 +1,75 @@
+# Editor support
+
+revl ships two language servers that speak the same protocol and give the same
+answers:
+
+- `python -P -m revl.lsp`, the reference server (`src/revl/lsp/`). The `-P` is
+  PYTHONSAFEPATH, which keeps a file in the opened workspace from shadowing a
+  module the server imports (issue #317).
+- `revl-lsp`, the single-binary server (`crates/revl-lsp/`). It owns the
+  protocol in rust and asks the reference front end for every analysis answer
+  except the navigation it can give natively. Its replies are byte-identical
+  to the reference server's over the agreement corpus
+  (`crates/revl-lsp/tests/reference_agreement.rs`).
+
+Both read the document over stdio with full-document sync and never write to
+the disk.
+
+## Capabilities
+
+| request | answer |
+|---|---|
+| `textDocument/publishDiagnostics` (pushed on open and edit) | every refusal the compiler reports, with its code (`G1`, `REVL`, ...) and its hint |
+| `textDocument/hover` | the guarantee and fix behind a diagnostic under the cursor, else the signature or type of the symbol |
+| `textDocument/definition` | the declaration of the symbol under the cursor, in the same document |
+| `textDocument/codeAction` | quick fixes for the diagnostics that have a verified mechanical rewrite |
+| `textDocument/documentSymbol` | the outline, in source order: `fn` and `extern` as Function, `type` as Struct, `service` as Interface, `component` as Class with its `config` fields and `requires` bindings as Property children |
+| `textDocument/references` | every use of the symbol under the cursor in the same document; `context.includeDeclaration` decides whether the declaration site is listed |
+
+Completion and rename are not offered yet (issue #2701 slices 2 and 3).
+
+## How a name is resolved
+
+Hover, definition and references share one rule. A name used on a line refers
+to the innermost enclosing `fn` or component binding of that name that is
+already bound on that line, and otherwise to the module declaration. A
+parameter, a `config` field or a `requires` binding is bound from its
+declaration line; a `let` is bound from its own line onward. So in
+
+```revl reject
+fn pick(rows: List[Str], fallback: Str) -> Str {
+  return fallback
+}
+
+fn label() -> Str {
+  let first = pick(["a"], "b")   // the module `pick`
+  let pick = first
+  return pick                    // the local `pick`
+}
+```
+
+the call on the first line of `label` is a reference to the module `pick`, and
+the last line's `pick` is the local. (The compiler refuses this program, since
+the backends disagree on which `pick` such a call names; the editor still
+answers every position while the author renames one side.)
+
+References come from the lexer's tokens, so text in comments, strings and
+templates never counts, and a name after `.` or `?.` is a member, not a use.
+Positions are line-granular inside a declaration: a scope runs from its
+declaration to the next top-level declaration, and the first `let` of a name
+in a scope is the one every use of that name resolves to.
+
+## Setup
+
+Any editor with a generic LSP client can run either server over stdio for
+`*.rvl` files. With the reference server, point the client at the interpreter
+that has `revl` installed:
+
+```sh
+python -P -m revl.lsp
+```
+
+With the binary, build it with `cargo build --release` in `crates/revl-lsp/`
+and point the client at `target/release/revl-lsp`. `crates/revl-lsp/README.md`
+describes how the binary finds the reference front end and what it answers
+natively.

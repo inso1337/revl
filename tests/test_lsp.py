@@ -9,6 +9,7 @@ through the `Content-Length` framing to prove the loop parses and serializes.
 from __future__ import annotations
 
 import io
+from pathlib import Path
 
 import pytest
 
@@ -17,7 +18,9 @@ from revl.lsp import (
     Position,
     compute_definition,
     compute_diagnostics,
+    compute_document_symbols,
     compute_hover,
+    compute_references,
 )
 from revl.lsp import protocol
 
@@ -140,6 +143,11 @@ def test_initialize_advertises_the_slice_one_capabilities():
     assert caps["hoverProvider"] is True
     assert caps["definitionProvider"] is True
     assert caps["textDocumentSync"] == 1
+    # issue #2701 slice 1: the outline and find-references
+    assert caps["documentSymbolProvider"] is True
+    assert caps["referencesProvider"] is True
+    assert "completionProvider" not in caps
+    assert "renameProvider" not in caps
 
 
 def test_did_open_publishes_diagnostics():
@@ -189,6 +197,144 @@ def test_unknown_request_is_a_method_not_found_error():
     server = LspServer()
     out = server.handle({"jsonrpc": "2.0", "id": 9, "method": "textDocument/rename"})
     assert out[0]["error"]["code"] == -32601
+
+
+# ------------------------------------------------------------ outline and references
+#
+# issue #2701 slice 1. The fixture has one of each declaration kind and a
+# component whose method calls the module `pick` before `let pick` shadows it.
+
+NAVIGATION = (Path(__file__).parent / "fixtures" / "lsp" / "navigation.rvl").read_text()
+NAV_URI = "file:///navigation.rvl"
+
+
+def _at(needle: str, word: str, text: str = NAVIGATION) -> Position:
+    """The position of `word` inside the first line containing `needle`."""
+    for line, row in enumerate(text.split("\n")):
+        if needle in row:
+            return Position(line, row.index(needle) + needle.index(word))
+    raise AssertionError(f"{needle!r} is not in the fixture")
+
+
+def _starts(locations: list[dict]) -> list[tuple[int, int]]:
+    return [(loc["range"]["start"]["line"], loc["range"]["start"]["character"])
+            for loc in locations]
+
+
+def test_document_symbol_lists_declarations_in_source_order():
+    symbols = compute_document_symbols(NAVIGATION)
+    assert [(s["name"], s["kind"]) for s in symbols] == [
+        ("Row", 23), ("Clock", 11), ("parse_port", 12), ("pick", 12),
+        ("shown", 12), ("Labeler", 11), ("Picker", 5), ("again", 12),
+    ]
+    pick = symbols[3]
+    decl = _at("fn pick(", "pick")
+    assert pick["detail"] == "fn pick(rows: List[Str], fallback: Str) -> Str"
+    assert pick["selectionRange"] == {
+        "start": {"line": decl.line, "character": decl.character},
+        "end": {"line": decl.line, "character": decl.character + 4}}
+    # the range runs from the declaration line to its closing brace, not into
+    # the blank line before the next declaration
+    assert pick["range"]["start"] == {"line": decl.line, "character": 0}
+    assert pick["range"]["end"] == {"line": decl.line + 2, "character": 1}
+    picker = symbols[6]
+    assert [(c["name"], c["kind"], c["detail"]) for c in picker["children"]] == [
+        ("clock", 7, "clock: Clock"), ("tag", 7, "tag: Str")]
+    tag = _at("config { tag", "tag")
+    assert picker["children"][1]["selectionRange"]["start"] == {
+        "line": tag.line, "character": tag.character}
+    assert all("children" not in s for s in symbols if s["kind"] != 5)
+
+
+def test_document_symbol_of_a_document_that_does_not_parse_is_empty():
+    assert compute_document_symbols("fn broken( {\n") == []
+
+
+def test_references_for_a_function_exclude_shadowing_locals():
+    found = _starts(compute_references(NAVIGATION, NAV_URI, _at("fn pick(", "pick")))
+    before_let = _at("let first = pick(", "pick")
+    module_call = _at("return pick(", "pick")
+    decl = _at("fn pick(", "pick")
+    assert found == [(decl.line, decl.character),
+                     (before_let.line, before_let.character),
+                     (module_call.line, module_call.character)]
+    # asking from a use finds the same set
+    assert _starts(compute_references(NAVIGATION, NAV_URI, module_call)) == found
+
+
+def test_references_for_the_shadowing_local_are_its_own_uses():
+    let_site = _at("let pick = first", "pick")
+    use = _at("let later = pick", "pick")
+    found = _starts(compute_references(NAVIGATION, NAV_URI, use))
+    assert found == [(let_site.line, let_site.character), (use.line, use.character)]
+
+
+def test_a_call_before_the_let_resolves_to_the_module_name():
+    loc = compute_definition(NAVIGATION, NAV_URI, _at("let first = pick(", "pick"))
+    decl = _at("fn pick(", "pick")
+    assert loc["range"]["start"] == {"line": decl.line, "character": decl.character}
+    hover = compute_hover(NAVIGATION, _at("let first = pick(", "pick"))
+    assert "fn pick(rows: List[Str]" in hover["contents"]["value"]
+
+
+def test_references_without_declaration_omits_the_declaration_site():
+    position = _at("return pick(", "pick")
+    with_decl = _starts(compute_references(NAVIGATION, NAV_URI, position, True))
+    without = _starts(compute_references(NAVIGATION, NAV_URI, position, False))
+    decl = _at("fn pick(", "pick")
+    assert (decl.line, decl.character) in with_decl
+    assert without == [hit for hit in with_decl if hit != (decl.line, decl.character)]
+
+
+def test_references_skip_comments_strings_and_member_names():
+    text = (
+        "// pick is mentioned here\n"
+        "fn pick(n: Int) -> Int {\n"
+        "  return n\n"
+        "}\n"
+        "fn main(row: Row) -> Str {\n"
+        "  let x = pick(1)\n"
+        "  return \"pick\" + row.pick\n"
+        "}\n"
+    )
+    found = _starts(compute_references(text, "file:///m.rvl", Position(1, 3)))
+    assert found == [(1, 3), (5, 10)]
+    # asking from the member name itself finds nothing
+    assert compute_references(text, "file:///m.rvl", Position(6, 23)) == []
+
+
+def test_references_off_an_identifier_or_unknown_name_are_empty():
+    assert compute_references(CLEAN, "file:///m.rvl", Position(2, 0)) == []
+    assert compute_references(CLEAN, "file:///m.rvl", Position(1, 2)) == []
+
+
+def test_document_symbol_and_references_requests_over_a_tracked_document():
+    server = LspServer()
+    server.handle({
+        "jsonrpc": "2.0", "method": "textDocument/didOpen",
+        "params": {"textDocument": {"uri": NAV_URI, "text": NAVIGATION}},
+    })
+    out = server.handle({
+        "jsonrpc": "2.0", "id": 11, "method": "textDocument/documentSymbol",
+        "params": {"textDocument": {"uri": NAV_URI}},
+    })
+    assert out[0]["result"] == compute_document_symbols(NAVIGATION, "/navigation.rvl")
+    position = _at("return pick(", "pick")
+    out = server.handle({
+        "jsonrpc": "2.0", "id": 12, "method": "textDocument/references",
+        "params": {"textDocument": {"uri": NAV_URI},
+                   "position": {"line": position.line, "character": position.character},
+                   "context": {"includeDeclaration": False}},
+    })
+    assert out[0]["id"] == 12
+    assert out[0]["result"] == compute_references(NAVIGATION, NAV_URI, position, False)
+    # an unopened document has no outline and no references
+    out = server.handle({
+        "jsonrpc": "2.0", "id": 13, "method": "textDocument/references",
+        "params": {"textDocument": {"uri": "file:///absent.rvl"},
+                   "position": {"line": 0, "character": 0}},
+    })
+    assert out[0]["result"] == []
 
 
 # ------------------------------------------------------------ stdio framing

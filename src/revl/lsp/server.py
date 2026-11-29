@@ -1,8 +1,9 @@
 """The human-facing language server: JSON-RPC method dispatch over open text
 documents.
 
-Slice 1 answers three requests — `textDocument/hover`,
-`textDocument/definition` — and pushes `textDocument/publishDiagnostics` on
+It answers `textDocument/hover`, `textDocument/definition`,
+`textDocument/codeAction`, `textDocument/documentSymbol` and
+`textDocument/references`, and pushes `textDocument/publishDiagnostics` on
 every open and edit. The document lifecycle (`didOpen`/`didChange`/`didClose`)
 keeps a full-text mirror per URI; the analysis is stateless over that text.
 
@@ -31,7 +32,9 @@ from .analysis import (
     compute_code_actions,
     compute_definition,
     compute_diagnostics,
+    compute_document_symbols,
     compute_hover,
+    compute_references,
 )
 from .document import Position
 
@@ -102,6 +105,10 @@ class LspServer:
             return [protocol.response(request_id, self._definition(params))]
         if method == "textDocument/codeAction":
             return [protocol.response(request_id, self._code_action(params))]
+        if method == "textDocument/documentSymbol":
+            return [protocol.response(request_id, self._document_symbol(params))]
+        if method == "textDocument/references":
+            return [protocol.response(request_id, self._references(params))]
 
         if request_id is None:
             return []  # an unknown notification is ignored, per the spec
@@ -116,6 +123,9 @@ class LspServer:
                 "definitionProvider": True,
                 # quick fixes for the diagnostics fixgen can rewrite (item 287)
                 "codeActionProvider": {"codeActionKinds": ["quickfix"]},
+                # the outline and find-references within one document (#2701)
+                "documentSymbolProvider": True,
+                "referencesProvider": True,
             },
             "serverInfo": SERVER_INFO,
         }
@@ -165,6 +175,23 @@ class LspServer:
         if uri not in self._documents:
             return None
         return compute_definition(self._documents[uri], uri, position, _filename(uri))
+
+    def _document_symbol(self, params: dict):
+        uri = _str(_dict(params.get("textDocument")).get("uri"))
+        if uri not in self._documents:
+            return []
+        return compute_document_symbols(self._documents[uri], _filename(uri))
+
+    def _references(self, params: dict):
+        uri, position = _locate(params)
+        if uri not in self._documents:
+            return []
+        include = _dict(params.get("context")).get("includeDeclaration")
+        # the spec makes `context` required; a client that omits it, or sends
+        # something other than a bool, gets the declaration too
+        include = include if isinstance(include, bool) else True
+        return compute_references(self._documents[uri], uri, position, include,
+                                  _filename(uri))
 
     def _code_action(self, params: dict):
         uri = _str(_dict(params.get("textDocument")).get("uri"))

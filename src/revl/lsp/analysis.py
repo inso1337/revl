@@ -7,7 +7,8 @@ re-implements a check, a message, or a symbol table:
     its first rejection, each `RevlError` mapped through `diagnostics.classify`;
   * hover text for a diagnostic is `diagnostics.explain` — the same GUARANTEES
     and FIXES `revl explain` prints;
-  * hover and go-to-definition over declared names read the parser's AST.
+  * hover, go-to-definition, the outline and find-references over declared
+    names read the parser's AST, with name columns from the lexer's tokens.
 
 The module deals only in plain data (dicts and small dataclasses). The wire
 protocol lives in `protocol`/`server`; keeping the analysis pure makes every
@@ -21,6 +22,7 @@ from dataclasses import dataclass
 from ..compiler import compile_source
 from ..diagnostics import classify, explain
 from ..errors import RevlError
+from ..lexer import lex
 from ..parser import (
     ExternDecl,
     FnDecl,
@@ -30,7 +32,7 @@ from ..parser import (
     Program,
     TypeDecl,
 )
-from .document import Position, find_symbol_column, word_at
+from .document import Position, find_symbol_column, line_text, word_at
 
 # LSP DiagnosticSeverity
 _SEVERITY = {"error": 1, "warning": 2, "information": 3, "hint": 4}
@@ -196,11 +198,24 @@ def _ranges_overlap(a: dict, b: dict) -> bool:
 
 @dataclass
 class Symbol:
-    """A declared name the editor can hover or jump to."""
+    """A declared name the editor can hover, jump to, outline or find."""
     name: str
     line: int          # one-based, the declaration site
     kind: str          # fn | extern | type | service | component | param | let
     detail: str        # the signature/type shown on hover
+    # The one-based line the name becomes visible: the declaration line for
+    # globals and parameters, the `let` line for a local. Zero means `line`.
+    bind_line: int = 0
+    # Zero-based column of the name on `bind_line`, taken from the lexer's
+    # token span (the AST carries lines only).
+    column: int = 0
+    # One-based last line of a top-level declaration (the line before the next
+    # one, trailing blank lines trimmed); zero for a local.
+    end_line: int = 0
+
+    def __post_init__(self) -> None:
+        if not self.bind_line:
+            self.bind_line = self.line
 
 
 @dataclass
@@ -210,25 +225,56 @@ class _Scope:
     locals: dict[str, Symbol]
 
 
+@dataclass
+class _Ident:
+    """One `ident` token: its name, one-based line, zero-based column, and
+    whether it follows `.` or `?.` (a member name, not a binding use)."""
+    name: str
+    line: int
+    column: int
+    member: bool
+
+
 class SymbolTable:
     """Declared names from one parsed program, keyed for resolution by name and
     cursor line. Globals are the module's declarations; each fn/component adds a
     lexical scope of parameters and `let` bindings over its span."""
 
-    def __init__(self, globals_: dict[str, Symbol], scopes: list[_Scope]) -> None:
+    def __init__(self, globals_: dict[str, Symbol], scopes: list[_Scope],
+                 idents: list[_Ident] | None = None,
+                 component_scopes: dict[str, _Scope] | None = None) -> None:
         self._globals = globals_
         self._scopes = scopes
+        self.idents = idents or []
+        self._component_scopes = component_scopes or {}
+        # one-based lines of every top-level declaration, ascending
+        self.starts: list[int] = []
+
+    def component_scopes(self) -> list[tuple[str, _Scope]]:
+        """Each component's name with its scope (config, requires, lets)."""
+        return list(self._component_scopes.items())
 
     def resolve(self, name: str, at_line: int) -> Symbol | None:
-        """The declaration `name` refers to at a one-based line — the innermost
-        enclosing scope wins, falling back to a module-level declaration."""
+        """The declaration `name` refers to at a one-based line: the innermost
+        enclosing scope whose binding of `name` is visible by then (its
+        `bind_line` is at or before the line) wins, falling back to a
+        module-level declaration. A local therefore shadows a module name only
+        from its `let` onward."""
         best: Symbol | None = None
         best_start = -1
         for scope in self._scopes:
-            if scope.start <= at_line < scope.end and name in scope.locals:
-                if scope.start > best_start:
-                    best, best_start = scope.locals[name], scope.start
+            if not scope.start <= at_line < scope.end:
+                continue
+            local = scope.locals.get(name)
+            if local is None or local.bind_line > at_line:
+                continue
+            if scope.start > best_start:
+                best, best_start = local, scope.start
         return best or self._globals.get(name)
+
+    def declarations(self) -> list[Symbol]:
+        """The module-level declarations in source order."""
+        return sorted(self._globals.values(), key=lambda sym: (sym.line, sym.column))
 
 
 def build_symbols(text: str, filename: str = "<lsp>.rvl") -> SymbolTable:
@@ -239,7 +285,65 @@ def build_symbols(text: str, filename: str = "<lsp>.rvl") -> SymbolTable:
         program = Parser(text, filename).parse()
     except RevlError:
         return SymbolTable({}, [])
-    return _collect(program)
+    table = _collect(program)
+    idents = _ident_tokens(text, filename)
+    _place(table, text, idents)
+    table.idents = idents
+    return table
+
+
+def _ident_tokens(text: str, filename: str) -> list[_Ident]:
+    """Every `ident` token with its column, from the lexer's half-open source
+    spans. String, template and comment contents are not `ident` tokens, so
+    they never count as a use of a name."""
+    try:
+        tokens = lex(text, filename)
+    except RevlError:
+        return []
+    # `lex` drops a leading byte-order mark; positions here are in the text
+    # the editor sent, which still has it
+    shift = 1 if text.startswith("\ufeff") else 0
+    line_starts = [0]
+    for index, char in enumerate(text):
+        if char == "\n":
+            line_starts.append(index + 1)
+    out: list[_Ident] = []
+    previous = None
+    for token in tokens:
+        if token.kind == "ident" and token.start >= 0 and 0 < token.line <= len(line_starts):
+            column = token.start + shift - line_starts[token.line - 1]
+            member = previous is not None and previous.kind in (".", "?.")
+            out.append(_Ident(str(token.value), token.line, column, member))
+        previous = token
+    return out
+
+
+def _place(table: SymbolTable, text: str, idents: list[_Ident]) -> None:
+    """Give every symbol its name column (the first `ident` token with that
+    name on its binding line, else the whole-word text match) and every
+    top-level declaration its last line."""
+    first: dict[tuple[int, str], int] = {}
+    for ident in idents:
+        first.setdefault((ident.line, ident.name), ident.column)
+
+    def column_of(symbol: Symbol) -> int:
+        hit = first.get((symbol.bind_line, symbol.name))
+        if hit is not None:
+            return hit
+        return find_symbol_column(text, symbol.bind_line, symbol.name) or 0
+
+    for scope in table._scopes:
+        for symbol in scope.locals.values():
+            symbol.column = column_of(symbol)
+    starts = table.starts
+    last_line = len(text.split("\n"))
+    for symbol in table._globals.values():
+        symbol.column = column_of(symbol)
+        end = _next_after(symbol.line, starts)
+        end = last_line if end == 1 << 30 else end - 1
+        while end > symbol.line and not line_text(text, end - 1).strip():
+            end -= 1
+        symbol.end_line = max(end, symbol.line)
 
 
 def _collect(program: Program) -> SymbolTable:
@@ -262,15 +366,20 @@ def _collect(program: Program) -> SymbolTable:
         globals_[comp.name] = Symbol(comp.name, comp.line, "component", f"component {comp.name}")
         starts.append(comp.line)
 
-    scopes = _scopes_of(program, sorted(starts))
-    return SymbolTable(globals_, scopes)
+    scopes, component_scopes = _scopes_of(program, sorted(starts))
+    table = SymbolTable(globals_, scopes, component_scopes=component_scopes)
+    table.starts = sorted(starts)
+    return table
 
 
-def _scopes_of(program: Program, starts: list[int]) -> list[_Scope]:
+def _scopes_of(program: Program,
+               starts: list[int]) -> tuple[list[_Scope], dict[str, _Scope]]:
     """A lexical scope per fn/component: parameters (or config/requires) plus
     every `let` binding in the body, spanning from the declaration line to the
-    next top-level declaration."""
+    next top-level declaration. Components are also returned by name, for
+    the outline's children."""
     scopes: list[_Scope] = []
+    component_scopes: dict[str, _Scope] = {}
     for fn in program.fn_decls:
         locals_ = {p.name: Symbol(p.name, p.line, "param", f"{p.name}: {p.type}")
                    for p in fn.params}
@@ -284,8 +393,10 @@ def _scopes_of(program: Program, starts: list[int]) -> list[_Scope]:
         for local, service, line in comp.requires:
             locals_[local] = Symbol(local, line, "param", f"{local}: {service}")
         _add_lets(comp.body, locals_)
-        scopes.append(_Scope(comp.line, _next_after(comp.line, starts), locals_))
-    return scopes
+        scope = _Scope(comp.line, _next_after(comp.line, starts), locals_)
+        scopes.append(scope)
+        component_scopes[comp.name] = scope
+    return scopes, component_scopes
 
 
 def _next_after(line: int, starts: list[int]) -> int:
@@ -313,7 +424,7 @@ def _walk_lets(node):
     """Yield every LetStmt/LetPatternStmt anywhere under a statement body,
     descending into nested blocks generically so a `let` inside an `if` or
     `for` is still in scope. The AST carries no columns, so this is name-and-
-    line resolution, not span resolution — enough for slice 1's three verbs."""
+    line resolution; columns come from the lexer (`_ident_tokens`)."""
     if isinstance(node, (LetStmt, LetPatternStmt)):
         yield node
     if isinstance(node, (list, tuple)):
@@ -439,3 +550,112 @@ def compute_definition(text: str, uri: str, position: Position,
     decl_line = max(symbol.line - 1, 0)
     col = find_symbol_column(text, symbol.line, symbol.name) or 0
     return {"uri": uri, "range": _span(decl_line, col, col + len(symbol.name))}
+
+
+# ---------------------------------------------------------------- document symbols
+
+# LSP SymbolKind for each declaration kind the outline lists
+_SYMBOL_KIND = {"fn": 12, "extern": 12, "type": 23, "service": 11, "component": 5}
+_PROPERTY = 7
+
+
+def compute_document_symbols(text: str, filename: str = "<lsp>.rvl") -> list[dict]:
+    """The document outline: an LSP `DocumentSymbol` per module declaration in
+    source order. A fn and an extern are `Function`, a type `Struct`, a
+    service `Interface`, a component `Class` whose `config` fields and
+    `requires` bindings are its `Property` children. A document that does not
+    parse has no outline (its diagnostics say why)."""
+    table = build_symbols(text, filename)
+    children = _component_children(table)
+    out: list[dict] = []
+    for symbol in table.declarations():
+        kind = _SYMBOL_KIND.get(symbol.kind)
+        if kind is None:
+            continue
+        entry = {
+            "name": symbol.name,
+            "detail": symbol.detail,
+            "kind": kind,
+            "range": _declaration_range(text, symbol),
+            "selectionRange": _name_span(symbol),
+        }
+        if symbol.kind == "component":
+            entry["children"] = [
+                {
+                    "name": child.name,
+                    "detail": child.detail,
+                    "kind": _PROPERTY,
+                    "range": _name_span(child),
+                    "selectionRange": _name_span(child),
+                }
+                for child in children.get(symbol.name, [])
+            ]
+        out.append(entry)
+    return out
+
+
+def _component_children(table: SymbolTable) -> dict[str, list[Symbol]]:
+    """Each component's config fields and requires bindings, in source order."""
+    out: dict[str, list[Symbol]] = {}
+    for name, scope in table.component_scopes():
+        params = [sym for sym in scope.locals.values() if sym.kind == "param"]
+        out[name] = sorted(params, key=lambda sym: (sym.line, sym.column))
+    return out
+
+
+def _declaration_range(text: str, symbol: Symbol) -> dict:
+    """From the first non-blank character of the declaration line to the end
+    of its last line."""
+    head = line_text(text, symbol.line - 1)
+    tail = line_text(text, symbol.end_line - 1).rstrip()
+    start = len(head) - len(head.lstrip())
+    return {
+        "start": {"line": symbol.line - 1, "character": start},
+        "end": {"line": symbol.end_line - 1, "character": len(tail)},
+    }
+
+
+def _name_span(symbol: Symbol) -> dict:
+    line0 = max(symbol.bind_line - 1, 0)
+    return _span(line0, symbol.column, symbol.column + len(symbol.name))
+
+
+# ---------------------------------------------------------------- references
+
+def compute_references(text: str, uri: str, position: Position,
+                       include_declaration: bool = True,
+                       filename: str = "<lsp>.rvl") -> list[dict]:
+    """Find-references within the document: every use of the symbol under the
+    cursor as an LSP `Location`, in source order.
+
+    Each `ident` token with the same name is resolved at its own line by the
+    same rule hover and definition use, and kept when it resolves to the very
+    declaration the cursor does. A local that shadows a module name is
+    therefore a different symbol, and a module call before the shadowing `let`
+    is still the module's. A name after `.` or `?.` is a member, not a use.
+    The declaration site is included only when `include_declaration` is set."""
+    hit = word_at(text, position)
+    if hit is None:
+        return []
+    table = build_symbols(text, filename)
+    line1 = position.line + 1
+    if any(ident.member and ident.line == line1 and ident.column == hit[1]
+           for ident in table.idents):
+        return []  # the cursor is on a member name, which declares nothing here
+    target = table.resolve(hit[0], line1)
+    if target is None:
+        return []
+    declaration = (target.bind_line - 1, target.column)
+    sites: set[tuple[int, int]] = set()
+    for ident in table.idents:
+        if ident.name != target.name or ident.member:
+            continue
+        if table.resolve(ident.name, ident.line) is target:
+            sites.add((ident.line - 1, ident.column))
+    if include_declaration:
+        sites.add(declaration)
+    else:
+        sites.discard(declaration)
+    width = len(target.name)
+    return [{"uri": uri, "range": _span(line0, col, col + width)}
+            for line0, col in sorted(sites)]
