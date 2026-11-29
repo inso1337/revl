@@ -122,6 +122,7 @@ from . import authoring_loop as _authoring_loop
 from .schema import tools_from_ir
 from . import ambient as _ambient
 from . import brief as _brief
+from . import gate_record as _gate_record
 from . import identity as _identity
 from . import disclosure as _disclosure
 from . import remedy as _remedy
@@ -8357,8 +8358,10 @@ def handle(message: dict) -> dict | None:
         # keeping a second copy of session state. Recording changes nothing in
         # the payload. The hatch records the verb it called, so a call through
         # `revl_verbs` is indistinguishable from a direct one here too.
-        _brief.observe(SESSION, _called_verb(name, params.get("arguments") or {}),
-                       payload)
+        called = _called_verb(name, params.get("arguments") or {})
+        _brief.observe(SESSION, called, payload)
+        # issue #2730: a gate's refusal of a swap/load/update is on the trace
+        _gate_record.observe(SESSION, called, payload)
         payload = _ambient.stamp(payload, state)
         result = {
             "content": [{"type": "text", "text": json.dumps(_actionable_first(payload), indent=2)}],
