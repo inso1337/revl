@@ -1808,7 +1808,11 @@ def _dispatch(args) -> int:
     # its resolved rows, and with no goal service still exits 0 (458 S2).
     ir = None
     if args.command in _RESOLVES_A_COMPOSITION:
-        resolved = _composition_document(args)
+        # `goal` is a command group: name the subcommand an operator runs, so a
+        # refusal's hint is a command line that works (`revl goal audit X`).
+        resolved = _composition_document(
+            args, label=(f"goal {args.goal_command}"
+                         if args.command == "goal" else None))
         if isinstance(resolved, int):
             return resolved
         ir = resolved

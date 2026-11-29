@@ -62,3 +62,36 @@ def test_the_composition_path_still_admits():
     import inspect
     src = inspect.getsource(admit_composition)
     assert "compile_files" in src  # row files, never the composition document
+
+
+# A file that mixes a composition with module declarations keeps the module path
+# only when it declares a COMPONENT: anything else still compiles to zero
+# components, the answer #3532 refuses.
+TYPE_ALIAS_BESIDE = "type T = Int\n" + COMPOSITION
+BARE_SERVICE_BESIDE = "service S { fn f() -> Int }\n" + COMPOSITION
+COMPONENT_BESIDE = ("service S { fn f() -> Int }\n"
+                    "component C provides s: S { provide s { fn f() = 0 } }\n"
+                    + COMPOSITION)
+
+
+@pytest.mark.parametrize("source", [TYPE_ALIAS_BESIDE, BARE_SERVICE_BESIDE],
+                         ids=["type-alias", "bare-service"])
+def test_a_composition_beside_no_component_is_refused(source, tmp_path):
+    with pytest.raises(RevlError) as err:
+        compile_source(source, "demo.rvl")
+    assert "zero components" in str(err.value)
+    from revl import compile_files
+    path = tmp_path / "demo.rvl"
+    path.write_text(source)
+    with pytest.raises(RevlError) as err:
+        compile_files([str(path)])
+    assert "zero components" in str(err.value)
+
+
+def test_a_composition_beside_a_component_keeps_the_module_path(tmp_path):
+    ir = compile_source(COMPONENT_BESIDE, "demo.rvl")
+    assert [c["name"] for c in ir["components"]] == ["C"]
+    from revl import compile_files
+    path = tmp_path / "demo.rvl"
+    path.write_text(COMPONENT_BESIDE)
+    assert [c["name"] for c in compile_files([str(path)])["components"]] == ["C"]

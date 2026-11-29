@@ -241,3 +241,19 @@ def test_cli_goal_audit_reads_a_composition_through_its_rows(tmp_path):
     assert code == 0
     report = json.loads(out)
     assert [e["token"] for e in report["unobserved"]] == ["gwsend"]
+
+
+def test_cli_goal_audit_refusal_names_the_subcommand(tmp_path, capsys):
+    """A composition shape `goal audit` cannot resolve is refused naming the
+    command an operator runs, `revl goal audit`, so the hint is a command line
+    that works."""
+    for name in ("a", "b"):
+        (tmp_path / f"{name}.rvl").write_text(
+            f'composition {name.upper()} {{\n'
+            f'  row @c from "c.rvl" provides nothing\n}}\n')
+    code, _ = _run_cli(["goal", "audit", str(tmp_path / "a.rvl"),
+                        str(tmp_path / "b.rvl")])
+    assert code == 1
+    err = capsys.readouterr().err
+    assert "`revl goal audit` was given 2 composition documents" in err
+    assert "run `revl goal audit` over one composition document" in err

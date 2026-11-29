@@ -1178,14 +1178,6 @@ def _canonicalize_identical_module_copies(
         loader._cache[path] = canonical(module)
 
 
-def _has_module_decls(program) -> bool:
-    return any((program.services, program.components, program.type_decls,
-                program.event_decls, program.fn_decls, program.externs,
-                program.secrets, program.retentions, program.model_roles,
-                program.model_councils, program.tests, program.fault_tests,
-                program.prop_tests, program.capability_decls))
-
-
 def _refuse_composition_document(program, filename: str) -> None:
     """Issue #3532: a composition document (a `composition`/`layer` declaration
     and no module declaration) is not a module. The module compiler admits no
@@ -1193,10 +1185,11 @@ def _refuse_composition_document(program, filename: str) -> None:
     verbs (revl_check, revl_load, ...) saw an empty document with no error and
     no warning. Refuse by name and point at the composition admission path.
 
-    A file that mixes module declarations with a composition keeps the module
+    A file that declares a component beside its composition keeps the module
     path: its components are not empty, so it never reaches the zero-component
-    answer this guards against."""
-    if _has_module_decls(program):
+    answer this guards against. Any other module declaration (a type alias, a
+    bare service, an extern) still compiles to zero components and is refused."""
+    if program.components:
         return
     decl = None
     kind = ""
