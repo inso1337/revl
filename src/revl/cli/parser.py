@@ -171,6 +171,13 @@ def _add_serve_operator_arguments(serve) -> None:
                             "(REVL_AUTH_INSECURE_DEV_STUB) on a loopback bind. "
                             "Local development only; with the stub set and "
                             "without this flag, the server refuses to start")
+    serve.add_argument("--health-path", default=None, metavar="PATH",
+                       help="--http: answer GET/HEAD PATH with 200 {\"ok\": true, "
+                            "\"live\": true} before the one-at-a-time dispatch "
+                            "lock and without the session, so a health check "
+                            "never waits behind a slow request. Liveness only: "
+                            "it shows the process is up, not that the session "
+                            "can serve. 503 after an E-Stop")
     serve.add_argument("--operator-listen", default=None, metavar="HOST:PORT",
                        help="--http: also serve operators, on a second address, "
                             "over the MCP HTTP transport at /mcp against the same "

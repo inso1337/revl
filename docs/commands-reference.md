@@ -3322,6 +3322,16 @@ options apply to `--http` only; with `--mcp` they are refused.
   durable. Without `--operator-listen` nothing can answer a ticket, so those
   requests stay pending (a warning says so at start). Without this option there
   is no policy, and a class-(c) crossing an app request reaches fires unapproved.
+- `--health-path PATH` - opt-in liveness route. The face serves one request
+  at a time, so a health check that is a declared route waits behind any slow
+  handler. With this option the listener answers `GET`/`HEAD PATH` itself,
+  before that queue and without the session: `200` with `{"ok": true,
+  "live": true}`, `503` after an E-Stop, `405` for other methods. It shows
+  that the process is up and accepting requests, NOT that the session can
+  serve one. The Host and Origin checks still apply. `GET /` lists it as
+  `health`. A path that the manifest, a canonical operation path or a
+  declared route already answers refuses the start (exit 2), before the
+  load.
 - `--insecure-dev-auth` - opt-in, local development only. Allows the
   any-token auth stub (`REVL_AUTH_INSECURE_DEV_STUB`) on a loopback bind;
   without it the stub refuses the start. It does nothing when the stub is not

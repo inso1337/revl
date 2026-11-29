@@ -392,8 +392,18 @@ class HttpComposedServer:
 
     def __init__(self, session, composition: str = "revl", decode=None, *,
                  public=(), declared: DeclaredTypes | None = None,
-                 decoder_for=None, refuse_ungated_emissions: bool = False) -> None:
+                 decoder_for=None, refuse_ungated_emissions: bool = False,
+                 health_path: str | None = None) -> None:
         self.composition = composition
+        # the liveness route the listener answers itself, before the dispatch
+        # lock and without the session (`health_reply`); None serves none
+        if health_path is not None:
+            refusal = health_path_refusal(session.ir or {}, health_path,
+                                          composition)
+            if refusal is not None:
+                raise ValueError(refusal)
+            health_path = _clean_path(health_path)
+        self.health_path = health_path
         self._composed = ComposedServer(session, composition=composition,
                                         declared=declared)
         self.session = session
@@ -556,7 +566,8 @@ class HttpComposedServer:
         return "c" if reach.get("class") == "c" else "none"
 
     # -- route table (item 457) -------------------------------------------
-    def _build_routes(self, ir: dict) -> list["_Route"]:
+    @staticmethod
+    def _build_routes(ir: dict) -> list["_Route"]:
         services = ir.get("services") or {}
         routes: list[_Route] = []
         for component in ir.get("components") or []:
@@ -617,6 +628,7 @@ class HttpComposedServer:
                 for r in self._routes_457
                 if (r.key, r.op) not in self._withheld_ops
             ],
+            **({"health": self.health_path} if self.health_path else {}),
             # D-424c.8: LOCAL contract only. This face is typed and bounded on
             # THIS side; it makes no safety claim about what any callee it
             # reaches ultimately runs, and there is no verified-remote badge. A
@@ -700,11 +712,13 @@ class HttpComposedServer:
         field and the handler is never invoked), then maps the handler's return
         per the return rules. A path that matches a template with the wrong method
         is `405`; a path no route and no canonical operation matches is `404`."""
+        if self.is_health(path):
+            return self.health_reply(method)
         if self.halted():
             # issue #1553: after an operator's E-Stop nothing is dispatched,
             # including a request that was queued behind the one in flight
             return HttpReply.json(_SERVICE_UNAVAILABLE, _halted())
-        clean = path.split("?", 1)[0].rstrip("/") or "/"
+        clean = _clean_path(path)
         query = urllib.parse.parse_qs(path.split("?", 1)[1]) \
             if "?" in path else {}
 
@@ -731,6 +745,23 @@ class HttpComposedServer:
         # no route matched — the canonical fourth-quadrant path, wrapped as JSON.
         status, payload = self.dispatch(method, path, body)
         return HttpReply.json(status, payload)
+
+    # -- the liveness route ------------------------------------------------
+    def is_health(self, path: str) -> bool:
+        return self.health_path is not None and _clean_path(path) == self.health_path
+
+    def health_reply(self, method: str) -> HttpReply:
+        """The liveness answer, made without the dispatch lock or the session:
+        it says this process is up and accepting requests, NOT that the
+        session can serve one (a handler may hold the lock for as long as it
+        runs). `503` after an operator's E-Stop, as every other route."""
+        if method not in ("GET", "HEAD"):
+            return HttpReply.json(_METHOD_NOT_ALLOWED, _err(
+                f"`{self.health_path}` is the liveness route: GET or HEAD",
+                code="method"))
+        if self.halted():
+            return HttpReply.json(_SERVICE_UNAVAILABLE, _halted())
+        return HttpReply.json(_OK, {"ok": True, "live": True})
 
     def _serve_route(self, route: "_Route", match, query: dict, body: bytes,
                      headers) -> HttpReply:
@@ -922,6 +953,39 @@ class HttpComposedServer:
         return HttpReply(status, _text_body_bytes(text),
                          "text/plain; charset=utf-8", extra_headers,
                          status_text)
+
+
+def _clean_path(path: str) -> str:
+    """`path` without its query and trailing slashes, the form every route
+    lookup on this face compares."""
+    return path.split("?", 1)[0].rstrip("/") or "/"
+
+
+def health_path_refusal(ir: dict, path: str, composition: str) -> str | None:
+    """Why `path` cannot be the `--health-path` liveness route, or None. It
+    must be a plain absolute path that no declared route, no canonical
+    operation path and not the manifest (`GET /`) already answers: the
+    liveness route is answered before routing, so it would hide them."""
+    problem = None
+    clean = _clean_path(path) if path.startswith("/") else path
+    if not path.startswith("/"):
+        problem = "it must start with `/`"
+    elif "?" in path or "#" in path or not all(
+            c.isprintable() and not c.isspace() and c not in "{}" for c in path):
+        problem = "it must be a plain path, with no query, template or space"
+    elif clean == "/":
+        problem = "`/` is the manifest"
+    elif clean.startswith(f"/{composition}/"):
+        problem = f"`/{composition}/` is where the canonical operation paths live"
+    else:
+        for route in HttpComposedServer._build_routes(ir):
+            if route.regex.match(clean):
+                problem = (f"the declared route `{route.method} {route.template}` "
+                           f"({route.key}.{route.op}) answers it")
+                break
+    if problem is None:
+        return None
+    return f"--health-path {path!r} cannot be served: {problem}"
 
 
 def _opt_inner(type_name: str | None) -> str | None:
@@ -1359,6 +1423,11 @@ def _make_handler(server: HttpComposedServer, exposure=None):
                     refusal.message, code=refusal.reason)), close=True)
                 return
             body = self.rfile.read(length) if length else b""
+            if server.is_health(self.path):
+                # answered here, never behind `dispatching()`: a handler can
+                # hold the lock for as long as its slowest outbound call
+                self._write(server.health_reply(method))
+                return
             if server.halted():
                 # issue #1553: refused before it waits for the lock
                 self._write(HttpReply.json(_SERVICE_UNAVAILABLE, _halted()))
@@ -1551,7 +1620,8 @@ def serve_http(ir: dict, config: dict | None = None, *,
                origin: dict | None = None,
                refuse_ungated_emissions: bool = False,
                wall_clock: bool = False,
-               insecure_dev_auth: bool = False) -> int:
+               insecure_dev_auth: bool = False,
+               health_path: str | None = None) -> int:
     """Boot `ir` into a live session and serve its operations over HTTP.
 
     Booting is admission, so this loads through the same `Session.load` the MCP
@@ -1568,11 +1638,17 @@ def serve_http(ir: dict, config: dict | None = None, *,
     `refuse_ungated_emissions` (569 section 6) refuses, by name, an app request
     that reaches a class-(c) crossing while no approval policy is loaded.
 
+    `health_path` serves a liveness route the listener answers before the
+    dispatch lock (`HttpComposedServer.health_reply`); a path a route or the
+    canonical surface already answers refuses the start, before the load.
+
     The auth dev stub refuses to start without `insecure_dev_auth` (the
     command line's `--insecure-dev-auth`), and on a non-loopback bind, before
     anything is loaded or bound (`dev_stub_bind_refusal`); the call returns 2.
     """
     refusal = dev_stub_bind_refusal(host, opted_in=insecure_dev_auth)
+    if refusal is None and health_path is not None:
+        refusal = health_path_refusal(ir, health_path, composition)
     if refusal is not None:
         print(f"error: {refusal}", file=sys.stderr)
         return 2
@@ -1609,7 +1685,8 @@ def serve_http(ir: dict, config: dict | None = None, *,
     decode = _live_decoder(session)
     face = HttpComposedServer(session, composition=composition, decode=decode,
                               declared=declared, decoder_for=_live_decoder,
-                              refuse_ungated_emissions=refuse_ungated_emissions)
+                              refuse_ungated_emissions=refuse_ungated_emissions,
+                              health_path=health_path)
     httpd = build_http_server(face, host, port, exposure=exposure)
     if listener is not None:
         listener.face = face
@@ -1633,6 +1710,10 @@ def serve_http(ir: dict, config: dict | None = None, *,
               "contract only — no safety claim about any callee.", file=sys.stderr)
         for withheld in face._withheld_ops.values():
             print(f"  withheld: {withheld.message()}", file=sys.stderr)
+        if face.health_path is not None:
+            print(f"  liveness: GET {face.health_path}, answered without waiting "
+                  "for a request in flight; it shows the process is up, not "
+                  "that the session can serve", file=sys.stderr)
         if os.environ.get(AUTH_DEV_STUB_FLAG):
             print(f"  warning: {AUTH_DEV_STUB_FLAG} with {AUTH_DEV_STUB_OPTION}: "
                   "stdlib/auth accepts ANY bearer token as that user; local "

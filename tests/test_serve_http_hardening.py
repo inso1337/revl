@@ -1,5 +1,5 @@
-"""`revl serve --http`: what a raised handler tells the client, and the second
-opt-in the any-token auth stub needs.
+"""`revl serve --http`: what a raised handler tells the client, the second
+opt-in the any-token auth stub needs, and a liveness route that does not wait.
 
 1. A handler that raised was answered `500` with ``f"{type(exc).__name__}:
    {exc}"`` in the body, on the canonical path and on a routed one alike. An
@@ -16,13 +16,22 @@ opt-in the any-token auth stub needs.
    also needs `--insecure-dev-auth` on the command line, which nothing reads
    from the environment; without it the server refuses to start.
 
+3. The face serves one request at a time (`http_guard.DispatchLock`), so a
+   health check that is a declared route waited behind any slow handler.
+   `--health-path` adds a liveness route the listener answers itself, before
+   the lock and without the session: it proves the process is up, not that
+   the session can serve.
+
 Runtime-free: a stub session stands in for the booted composition (the harness
 `tests/test_serve_http.py` and `tests/test_auth_validator_1554.py` use).
 """
 
+import contextlib
+import http.client
 import json
 import logging
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -33,8 +42,10 @@ sys.path.insert(0, str(ROOT / "src"))
 from revl import compile_files  # noqa: E402
 from revl.__main__ import main  # noqa: E402
 from revl.mcp.http_face import (  # noqa: E402
-    AUTH_DEV_STUB_FLAG, HttpComposedServer, dev_stub_bind_refusal,
+    AUTH_DEV_STUB_FLAG, HttpComposedServer, build_http_server,
+    dev_stub_bind_refusal,
 )
+from revl.mcp import http_face  # noqa: E402
 
 SECRET = "postgres://svc:hunter2@db.internal/prod"
 
@@ -220,3 +231,150 @@ def test_the_refusal_needs_the_command_line_not_the_environment():
     assert dev_stub_bind_refusal("127.0.0.1", env, opted_in=True) is None
     assert dev_stub_bind_refusal("0.0.0.0", env, opted_in=True) is not None
     assert dev_stub_bind_refusal("0.0.0.0", {}) is None
+
+
+# --------------------------------------- 3. a liveness route that never waits
+
+class _Blocking:
+    """A session whose call holds the dispatch lock until `release` is set,
+    the way a handler making a slow outbound call does."""
+
+    def __init__(self, ir):
+        self.ir = ir
+        self.entered = threading.Event()
+        self.release = threading.Event()
+        self.halted = False
+
+    def call(self, key, method, args, *, raw=False):
+        self.entered.set()
+        assert self.release.wait(10), "the test never released the handler"
+        return {"result": _Ok(args[0]), "trace": []}
+
+    def state(self, drain: bool = False):
+        return {"loaded": True}
+
+
+class _Ok:
+    __slots__ = ("value",)
+
+    def __init__(self, value=None):
+        self.value = value
+
+
+def _compiled(tmp_path):
+    app = tmp_path / "app.rvl"
+    app.write_text(APP, encoding="utf-8")
+    return compile_files([str(app)])
+
+
+@contextlib.contextmanager
+def _listening(face):
+    httpd = build_http_server(face, "127.0.0.1", 0)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield httpd.server_address[1]
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        thread.join(timeout=2)
+
+
+def _request(port, path, method="GET", timeout=2.0):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
+    try:
+        conn.request(method, path)
+        reply = conn.getresponse()
+        return reply.status, reply.read()
+    finally:
+        conn.close()
+
+
+def test_the_health_route_answers_while_a_handler_holds_the_lock(tmp_path):
+    session = _Blocking(_compiled(tmp_path))
+    face = HttpComposedServer(session, health_path="/healthz")
+    with _listening(face) as port:
+        slow = threading.Thread(target=_request, args=(port, "/note/n1"),
+                                kwargs={"timeout": 10}, daemon=True)
+        slow.start()
+        try:
+            assert session.entered.wait(5)
+            assert face.dispatch_lock.locked()
+            # before: this waited behind the handler and timed out
+            status, body = _request(port, "/healthz")
+            assert status == 200
+            assert json.loads(body) == {"ok": True, "live": True}
+            assert _request(port, "/healthz", "HEAD") == (200, b"")
+        finally:
+            session.release.set()
+            slow.join(timeout=5)
+
+
+def test_the_health_route_only_takes_get_and_head(tmp_path):
+    face = HttpComposedServer(_Blocking(_compiled(tmp_path)),
+                              health_path="/healthz")
+    with _listening(face) as port:
+        assert _request(port, "/healthz", "POST")[0] == 405
+
+
+def test_the_health_route_says_503_after_a_halt(tmp_path):
+    session = _Blocking(_compiled(tmp_path))
+    face = HttpComposedServer(session, health_path="/healthz")
+    session.halted = True
+    with _listening(face) as port:
+        assert _request(port, "/healthz")[0] == 503
+
+
+def test_without_the_option_there_is_no_health_route(tmp_path):
+    face = HttpComposedServer(_Blocking(_compiled(tmp_path)))
+    assert face.dispatch_http("GET", "/healthz", b"", {}).status == 404
+    assert "health" not in face._manifest()
+
+
+def test_the_manifest_names_the_health_route(tmp_path):
+    face = HttpComposedServer(_Blocking(_compiled(tmp_path)),
+                              health_path="/healthz/")
+    assert face.health_path == "/healthz"
+    assert face._manifest()["health"] == "/healthz"
+    assert face.dispatch_http("GET", "/healthz?x=1", b"", {}).status == 200
+
+
+@pytest.mark.parametrize("path", ["healthz", "/", "/note/abc", "/note/{id}",
+                                  "/app/notes/size", "/a b", "/h?x"])
+def test_a_health_path_that_is_malformed_or_taken_is_refused(tmp_path, path):
+    ir = _compiled(tmp_path)
+    assert http_face.health_path_refusal(ir, path, "app") is not None
+    with pytest.raises(ValueError):
+        HttpComposedServer(_Blocking(ir), composition="app", health_path=path)
+
+
+def test_a_free_health_path_is_accepted(tmp_path):
+    assert http_face.health_path_refusal(_compiled(tmp_path), "/healthz", "app") is None
+
+
+def test_serve_refuses_a_taken_health_path_before_loading(no_network, capsys):
+    binds, app = no_network
+    assert _serve(app, "127.0.0.1", "--health-path", "/note/x") == 2
+    assert "--health-path" in capsys.readouterr().err
+    assert binds == [] and _FakeSession.loads == []
+
+
+def test_serve_wires_the_health_path(no_network, monkeypatch, capsys):
+    binds, app = no_network
+    seen = []
+    real = HttpComposedServer.__init__
+
+    def spy(self, *args, **kwargs):
+        seen.append(kwargs.get("health_path"))
+        real(self, *args, **kwargs)
+
+    monkeypatch.setattr(HttpComposedServer, "__init__", spy)
+    assert _serve(app, "127.0.0.1", "--health-path", "/healthz") == 0
+    assert seen == ["/healthz"] and binds == ["127.0.0.1"]
+    assert "not that the session can serve" in capsys.readouterr().err
+
+
+def test_the_health_path_is_an_http_option(no_network, capsys):
+    _, app = no_network
+    assert main(["serve", "--mcp", "--health-path", "/healthz", app]) == 2
+    assert "--health-path" in capsys.readouterr().err
