@@ -3,7 +3,9 @@ documents.
 
 It answers `textDocument/hover`, `textDocument/definition`,
 `textDocument/codeAction`, `textDocument/documentSymbol`,
-`textDocument/references` and `textDocument/completion`, and pushes `textDocument/publishDiagnostics` on
+`textDocument/references`, `textDocument/completion`,
+`textDocument/prepareRename` and `textDocument/rename`, and pushes
+`textDocument/publishDiagnostics` on
 every open and edit. The document lifecycle (`didOpen`/`didChange`/`didClose`)
 keeps a full-text mirror per URI; the analysis is stateless over that text.
 
@@ -35,7 +37,10 @@ from .analysis import (
     compute_diagnostics,
     compute_document_symbols,
     compute_hover,
+    compute_prepare_rename,
     compute_references,
+    compute_rename,
+    RenameRefused,
 )
 from .document import Position
 
@@ -112,6 +117,10 @@ class LspServer:
             return [protocol.response(request_id, self._references(params))]
         if method == "textDocument/completion":
             return [protocol.response(request_id, self._completion(params))]
+        if method == "textDocument/prepareRename":
+            return [self._renaming(request_id, self._prepare_rename, params)]
+        if method == "textDocument/rename":
+            return [self._renaming(request_id, self._rename, params)]
 
         if request_id is None:
             return []  # an unknown notification is ignored, per the spec
@@ -131,6 +140,8 @@ class LspServer:
                 "referencesProvider": True,
                 # names in force at the cursor, then the keywords (#2701)
                 "completionProvider": {"resolveProvider": False, "triggerCharacters": []},
+                # a rename that refuses whatever it cannot do exactly (#2701)
+                "renameProvider": {"prepareProvider": True},
             },
             "serverInfo": SERVER_INFO,
         }
@@ -203,6 +214,27 @@ class LspServer:
         if uri not in self._documents:
             return []
         return compute_completions(self._documents[uri], position, _filename(uri))
+
+    def _renaming(self, request_id, answer, params: dict) -> dict:
+        """A rename reply: the answer, or the refusal as a `RequestFailed`
+        error whose message says why."""
+        try:
+            return protocol.response(request_id, answer(params))
+        except RenameRefused as refusal:
+            return protocol.error(request_id, refusal.code, refusal.message)
+
+    def _prepare_rename(self, params: dict):
+        uri, position = _locate(params)
+        if uri not in self._documents:
+            return None
+        return compute_prepare_rename(self._documents[uri], position, _filename(uri))
+
+    def _rename(self, params: dict):
+        uri, position = _locate(params)
+        if uri not in self._documents:
+            return None
+        return compute_rename(self._documents[uri], uri, position,
+                              _str(params.get("newName"), ""), _filename(uri))
 
     def _code_action(self, params: dict):
         uri = _str(_dict(params.get("textDocument")).get("uri"))

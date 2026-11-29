@@ -1,6 +1,6 @@
 //! The item-336 exit test: the native binary's `publishDiagnostics`, `hover`,
-//! `definition`, `documentSymbol`, `references` and `completion` are
-//! byte-identical to
+//! `definition`, `documentSymbol`, `references`, `completion`, `prepareRename`
+//! and `rename` (with its refusals) are byte-identical to
 //! `python -P -m revl.lsp` over a corpus (the `-P` is the PYTHONSAFEPATH safety bit; the test script
 //! `tools/affected_tests.py` runs both halves under `-P` so the CWD-shadowing
 //! window issue #317 names cannot drift a result).
@@ -214,6 +214,18 @@ const INLINE: &[(&str, &str)] = &[
         "fn walk(n: Int) -> Int {\n  let step = (item): Int => item + n\n  return step(n)\n}\n\n\
          fn item(n: Int) -> Int {\n  return n + 1\n}\n",
     ),
+    // rename refusals the reference sends as errors: a record field label that
+    // resolves like a use, a name used inside a template, a record pattern
+    (
+        "clean_rename_field_label",
+        "type Row = { id: Int, name: Str }\n\nfn make(id: Int) -> Row {\n\
+         \x20 let made: Row = { id: id, name: \"x\" }\n  return made\n}\n",
+    ),
+    (
+        "clean_rename_template_and_pattern",
+        "type Row = { name: Str }\n\nfn greet(who: Str, row: Row) -> Str {\n\
+         \x20 let {name} = row\n  return `hi ${who} ${name}`\n}\n",
+    ),
 ];
 
 // ------------------------------------------------------------------ the tests
@@ -271,6 +283,21 @@ fn binary_matches_the_reference_byte_for_byte() {
         "the compared stream carries too few outlines, references or completions \
          to prove anything: {outlines} outlines, {references} reference locations, \
          {completions_with_locals} completion lists naming a local"
+    );
+    // renames that edited, and renames refused with the reference's sentence
+    let renames = replies
+        .iter()
+        .filter(|m| m["result"].get("changes").is_some())
+        .count();
+    let refusals = replies
+        .iter()
+        .filter(|m| m["error"]["code"] == json!(-32803))
+        .filter(|m| m["error"]["message"].as_str().is_some_and(|s| s.ends_with('.')))
+        .count();
+    assert!(
+        renames >= 20 && refusals >= 20,
+        "the compared stream carries too few renames to prove anything: \
+         {renames} edits, {refusals} refusals"
     );
     let squiggles: usize = replies
         .iter()
@@ -439,7 +466,9 @@ fn native_navigation_answers_and_never_disagrees() {
         .filter(|m| matches!(m["method"].as_str(),
                              Some("textDocument/documentSymbol"
                                   | "textDocument/references"
-                                  | "textDocument/completion")))
+                                  | "textDocument/completion"
+                                  | "textDocument/prepareRename"
+                                  | "textDocument/rename")))
         .filter_map(|m| m["id"].as_i64())
         .collect();
     let native: Vec<(i64, Value)> = by_id(&parse_stream(&context.run_binary_native_only(&input)))
@@ -549,7 +578,21 @@ fn build_session(context: &Context) -> Vec<Value> {
                 json!({"textDocument": {"uri": uri},
                        "position": {"line": line, "character": character}}),
             ));
-            id += 2;
+            // rename answers an edit, a refusal (an error, not a result) or null
+            messages.push(request(
+                id + 2,
+                "textDocument/prepareRename",
+                json!({"textDocument": {"uri": uri},
+                       "position": {"line": line, "character": character}}),
+            ));
+            messages.push(request(
+                id + 3,
+                "textDocument/rename",
+                json!({"textDocument": {"uri": uri},
+                       "position": {"line": line, "character": character},
+                       "newName": "renamed_here"}),
+            ));
+            id += 4;
             messages.push(request(
                 id,
                 "textDocument/hover",
@@ -599,7 +642,7 @@ fn build_session(context: &Context) -> Vec<Value> {
         ));
         id += 1;
     }
-    messages.push(request(id, "textDocument/rename", json!({})));
+    messages.push(request(id, "textDocument/signatureHelp", json!({})));
     messages.push(request(id + 1, "shutdown", json!({})));
     messages.push(notification("exit", json!({})));
     messages

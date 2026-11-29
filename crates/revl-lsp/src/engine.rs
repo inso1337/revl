@@ -247,6 +247,36 @@ impl Engine {
         }))
     }
 
+    /// `{"answer": Range | null}` or `{"refused": {code, message}}`.
+    pub fn prepare_rename(
+        &mut self,
+        text: &str,
+        filename: &str,
+        line: i64,
+        character: i64,
+    ) -> Result<Value, String> {
+        self.request(json!({
+            "op": "prepareRename", "text": text, "filename": filename,
+            "line": line, "character": character,
+        }))
+    }
+
+    /// `{"answer": WorkspaceEdit | null}` or `{"refused": {code, message}}`.
+    pub fn rename(
+        &mut self,
+        text: &str,
+        filename: &str,
+        uri: &Value,
+        line: i64,
+        character: i64,
+        new_name: &str,
+    ) -> Result<Value, String> {
+        self.request(json!({
+            "op": "rename", "text": text, "filename": filename, "uri": uri,
+            "line": line, "character": character, "newName": new_name,
+        }))
+    }
+
     /// `{language, python}` of the reference this binary is analysing with —
     /// the skew surface, so a client can tell a stale pairing from a current
     /// one before trusting the binary's greens.

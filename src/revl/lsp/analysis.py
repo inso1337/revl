@@ -7,8 +7,9 @@ re-implements a check, a message, or a symbol table:
     its first rejection, each `RevlError` mapped through `diagnostics.classify`;
   * hover text for a diagnostic is `diagnostics.explain` — the same GUARANTEES
     and FIXES `revl explain` prints;
-  * hover, go-to-definition, the outline and find-references over declared
-    names read the parser's AST, with name columns from the lexer's tokens.
+  * hover, go-to-definition, the outline, find-references, completion and
+    rename over declared names read the parser's AST, with name columns from
+    the lexer's tokens.
 
 The module deals only in plain data (dicts and small dataclasses). The wire
 protocol lives in `protocol`/`server`; keeping the analysis pure makes every
@@ -17,6 +18,7 @@ capability callable — and assertable — from a unit test without a socket.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 from ..compiler import compile_source
@@ -33,6 +35,7 @@ from ..parser import (
     LetStmt,
     Parser,
     Program,
+    RecordPattern,
     TypeDecl,
 )
 from .document import Position, find_symbol_column, line_text, word_at
@@ -219,6 +222,11 @@ class Symbol:
     # One-based last line of a top-level declaration (the line before the next
     # one, trailing blank lines trimmed); zero for a local.
     end_line: int = 0
+    # A `pub` declaration: files that import it name it too.
+    public: bool = False
+    # Bound by a record pattern (`let {id} = row`), whose name is also the
+    # field it reads.
+    field: bool = False
 
     def __post_init__(self) -> None:
         if not self.bind_line:
@@ -248,6 +256,7 @@ class _Ident:
     member: bool
     typed: bool = False
     binder: bool = False
+    after: str = ""  # the token before it: its kind, or the keyword itself
 
 
 class SymbolTable:
@@ -264,6 +273,33 @@ class SymbolTable:
         self._component_scopes = component_scopes or {}
         # one-based lines of every top-level declaration, ascending
         self.starts: list[int] = []
+        # the parse failure behind an empty table, if that is why it is empty
+        self.parse_error: RevlError | None = None
+        # (one-based line, source) of every `${...}` part of a backtick template
+        self.templates: list[tuple[int, str]] = []
+
+    def scope_of(self, symbol: Symbol) -> _Scope | None:
+        """The fn or component scope that binds `symbol`; None for a module
+        declaration."""
+        for scope in self._scopes:
+            if any(local is symbol for local in scope.locals.values()):
+                return scope
+        return None
+
+    def is_component_scope(self, scope: _Scope) -> bool:
+        return any(own is scope for own in self._component_scopes.values())
+
+    def scopes_at(self, at_line: int) -> list[_Scope]:
+        return [scope for scope in self._scopes if scope.start <= at_line < scope.end]
+
+    def global_named(self, name: str) -> Symbol | None:
+        return self._globals.get(name)
+
+    def all_symbols(self) -> list[Symbol]:
+        out = list(self._globals.values())
+        for scope in self._scopes:
+            out.extend(scope.locals.values())
+        return out
 
     def component_scopes(self) -> list[tuple[str, _Scope]]:
         """Each component's name with its scope (config, requires, lets)."""
@@ -330,13 +366,32 @@ def build_symbols(text: str, filename: str = "<lsp>.rvl") -> SymbolTable:
     while hover and definition simply resolve nothing."""
     try:
         program = Parser(text, filename).parse()
-    except RevlError:
-        return SymbolTable({}, [])
+    except RevlError as exc:
+        table = SymbolTable({}, [])
+        table.parse_error = exc
+        return table
     table = _collect(program)
     idents = _ident_tokens(text, filename)
     _place(table, text, idents)
     table.idents = idents
+    table.templates = _template_parts(text, filename)
     return table
+
+
+def _template_parts(text: str, filename: str) -> list[tuple[int, str]]:
+    """The source of every `${...}` part of a backtick template, with the
+    template's line. These are uses of names the `ident` tokens do not show."""
+    try:
+        tokens = lex(text, filename)
+    except RevlError:
+        return []
+    out: list[tuple[int, str]] = []
+    for token in tokens:
+        if token.kind == "template" and isinstance(token.value, list):
+            for part in token.value:
+                if isinstance(part, tuple) and len(part) == 2 and part[0] == "expr":
+                    out.append((token.line, str(part[1])))
+    return out
 
 
 def _ident_tokens(text: str, filename: str) -> list[_Ident]:
@@ -364,7 +419,10 @@ def _ident_tokens(text: str, filename: str) -> list[_Ident]:
             member = previous is not None and previous.kind in (".", "?.")
             typed = following is not None and following.kind == ":"
             out.append(_Ident(str(token.value), token.line, column, member,
-                              typed, index in binders))
+                              typed, index in binders,
+                              "" if previous is None
+                              else str(previous.value) if previous.kind == "kw"
+                              else previous.kind))
     return out
 
 
@@ -497,13 +555,16 @@ def _collect(program: Program) -> SymbolTable:
     starts: list[int] = []  # top-level decl lines, to bound scope spans
 
     for fn in program.fn_decls:
-        globals_[fn.name] = Symbol(fn.name, fn.line, "fn", _fn_signature(fn))
+        globals_[fn.name] = Symbol(fn.name, fn.line, "fn", _fn_signature(fn),
+                                   public=bool(fn.public))
         starts.append(fn.line)
     for ext in program.externs:
-        globals_[ext.name] = Symbol(ext.name, ext.line, "extern", _extern_signature(ext))
+        globals_[ext.name] = Symbol(ext.name, ext.line, "extern", _extern_signature(ext),
+                                    public=bool(ext.public))
         starts.append(ext.line)
     for td in program.type_decls:
-        globals_[td.name] = Symbol(td.name, td.line, "type", _type_signature(td))
+        globals_[td.name] = Symbol(td.name, td.line, "type", _type_signature(td),
+                                   public=bool(td.public))
         starts.append(td.line)
     for svc in program.services:
         globals_[svc.name] = Symbol(svc.name, svc.line, "service", f"service {svc.name}")
@@ -578,8 +639,10 @@ def _add_lets(body, locals_: dict[str, Symbol]) -> None:
                 detail = f"let {stmt.name}: {stmt.type}" if stmt.type else f"let {stmt.name}"
                 locals_[stmt.name] = Symbol(stmt.name, stmt.line, "let", detail)
         elif isinstance(stmt, LetPatternStmt):
+            field = isinstance(stmt.pattern, RecordPattern)
             for name in _pattern_names(stmt.pattern):
-                locals_.setdefault(name, Symbol(name, stmt.line, "let", f"let {name}"))
+                locals_.setdefault(name, Symbol(name, stmt.line, "let", f"let {name}",
+                                                field=field))
 
 
 def _walk_lets(node):
@@ -860,3 +923,249 @@ def compute_completions(text: str, position: Position,
         if word not in seen:
             items.append({"label": word, "kind": _KEYWORD})
     return items
+
+
+# ---------------------------------------------------------------- rename
+
+# LSP `RequestFailed`: the request was well formed and the server declined it.
+# A rename refusal carries this code and one plain sentence; the LSP wire has
+# no place for a diagnostic code.
+RENAME_REFUSED = -32803
+
+_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+_DECLARED_BY = {"fn": "fn", "extern": "extern", "type": "type", "service": "service",
+                "component": "component", "let": "let"}
+
+
+def _described(symbol: Symbol) -> str:
+    """How a refusal names a binding: `let pick`, `fn pick`, the parameter
+    `pick`, the binder `pick`."""
+    keyword = _DECLARED_BY.get(symbol.kind)
+    if keyword is not None:
+        return f"`{keyword} {symbol.name}`"
+    return f"the {'binder' if symbol.kind == 'bind' else 'parameter'} `{symbol.name}`"
+
+
+# keywords a declared name follows; a same-named token after one that the
+# table does not record as a declaration is a declaration rename cannot track
+_DECLARING = frozenset({"fn", "let", "var", "type", "service", "component", "provide",
+                        "provides", "requires", "effect", "test", "use", "as", "realm",
+                        "subscribe", "intercept", "handoff", "acquire"})
+
+
+class RenameRefused(Exception):
+    """A rename the analysis declines, with the sentence that says why."""
+
+    code = RENAME_REFUSED
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.message = message
+
+
+@dataclass
+class _RenamePlan:
+    table: SymbolTable
+    target: Symbol
+    span: dict                       # the identifier under the cursor
+    sites: list[tuple[int, int]]     # zero-based (line, column), source order
+    low: int                         # the target's scope, one-based, half-open
+    high: int
+
+
+def compute_prepare_rename(text: str, position: Position,
+                           filename: str = "<lsp>.rvl") -> dict | None:
+    """`textDocument/prepareRename`: the range of the identifier under the
+    cursor when renaming it is safe, None when the cursor is on no name.
+    Raises `RenameRefused` when the name is one rename declines."""
+    plan = _rename_plan(text, position, filename)
+    return None if plan is None else plan.span
+
+
+def compute_rename(text: str, uri: str, position: Position, new_name: str,
+                   filename: str = "<lsp>.rvl") -> dict | None:
+    """`textDocument/rename`: a `WorkspaceEdit` replacing the declaration and
+    every reference, or None when the cursor is on no name.
+
+    Rename is conservative: it raises `RenameRefused` rather than produce an
+    edit that could change what any other line means. It refuses a document
+    that does not parse; an `extern`, a `service`, a `pub` declaration, a
+    component or a part of its header (other files name those); a name this
+    document does not declare; a record-pattern binding (its name is also the
+    field it reads); a same-named token that resolves to another binding whose
+    scope overlaps, or to none inside the scope; a same-named record field
+    label or untracked parameter; a use inside a `${...}` template; and a new
+    name that is not an identifier or that a binding or use already takes in
+    the scopes the edit touches."""
+    plan = _rename_plan(text, position, filename)
+    if plan is None:
+        return None
+    old = plan.target.name
+    if new_name != old:
+        _check_new_name(plan, new_name)
+    edits = [{"range": _span(line0, col, col + len(old)), "newText": new_name}
+             for line0, col in plan.sites]
+    return {"changes": {uri: edits}}
+
+
+def _rename_plan(text: str, position: Position, filename: str) -> _RenamePlan | None:
+    hit = word_at(text, position)
+    if hit is None or hit[0] in KEYWORDS:
+        return None
+    word, start, end = hit
+    table = build_symbols(text, filename)
+    if table.parse_error is not None:
+        raise RenameRefused(
+            f"`{word}` cannot be renamed while the document does not parse "
+            f"(line {table.parse_error.line}); fix that error first.")
+    line1 = position.line + 1
+    cursor = next((ident for ident in table.idents
+                   if ident.line == line1 and ident.column == start), None)
+    if cursor is None:
+        return None  # inside a string, a template or a comment
+    if cursor.member:
+        raise RenameRefused(
+            f"`{word}` on line {line1} is a member name after `.`, which this "
+            "document does not declare, so rename cannot reach its declaration.")
+    target = table.resolve(word, line1, start)
+    if target is None:
+        raise RenameRefused(
+            f"`{word}` is not declared in this document, so rename cannot reach "
+            "its declaration.")
+    scope = table.scope_of(target)
+    _refuse_kind(table, target, scope)
+    low, high = (scope.start, scope.end) if scope is not None else (1, 1 << 30)
+    declared = {(sym.name_line, sym.column) for sym in table.all_symbols()}
+    if (target.name_line, target.column) not in {
+            (ident.line, ident.column) for ident in table.idents
+            if ident.name == target.name and not ident.member}:
+        raise RenameRefused(
+            f"`{word}` is bound on line {target.bind_line}, but rename cannot find "
+            "its name there, so it would miss the declaration.")
+    sites: set[tuple[int, int]] = {(target.name_line - 1, target.column)}
+    for ident in table.idents:
+        if ident.name != target.name or ident.member:
+            continue
+        inside = low <= ident.line < high
+        if inside and ident.after in _DECLARING and (ident.line, ident.column) not in declared:
+            raise RenameRefused(
+                f"`{word}` on line {ident.line} names a declaration rename does not "
+                "track (a second binding, a `service` or `provide` method, or a "
+                "`provides` key), so renaming could change what that line means; "
+                "rename it by hand.")
+        if inside and _is_label(ident, declared):
+            raise RenameRefused(
+                f"`{word}` on line {ident.line} is a record field label or a "
+                "parameter rename does not track, so renaming could change what "
+                "that line means; rename it by hand.")
+        other = table.resolve(ident.name, ident.line, ident.column)
+        if other is target:
+            sites.add((ident.line - 1, ident.column))
+            continue
+        if other is None:
+            if inside:
+                raise RenameRefused(
+                    f"`{word}` on line {ident.line} is used where this binding is "
+                    "not yet in force, so rename cannot tell which name it means; "
+                    "rename it by hand.")
+            continue
+        other_scope = table.scope_of(other)
+        other_low, other_high = ((other_scope.start, other_scope.end)
+                                 if other_scope is not None else (1, 1 << 30))
+        if other_low < high and low < other_high:
+            raise RenameRefused(
+                f"`{word}` is also bound by {_described(other)} on line "
+                f"{other.name_line}, so renaming it would change what that line "
+                "means; rename one of them first.")
+    for line, source in table.templates:
+        if low <= line < high and _mentions(source, target.name):
+            raise RenameRefused(
+                f"`{word}` is used inside a `${{...}}` template on line {line}, "
+                "which rename cannot see into; rename it by hand.")
+    return _RenamePlan(table, target, _span(position.line, start, end),
+                       sorted(sites), low, high)
+
+
+def _refuse_kind(table: SymbolTable, target: Symbol, scope: _Scope | None) -> None:
+    name, line = target.name, target.line
+    if target.kind == "extern":
+        raise RenameRefused(
+            f"`{name}` is an `extern` declared on line {line}, whose name the "
+            "host side binds, so rename refuses it.")
+    if target.kind == "service":
+        raise RenameRefused(
+            f"`{name}` is a `service` declared on line {line}, a contract other "
+            "files implement and require by name, so rename refuses it.")
+    if target.public:
+        raise RenameRefused(
+            f"`{name}` is declared `pub` on line {line}, so files that import it "
+            "name it too; rename refuses it.")
+    if target.kind == "component":
+        raise RenameRefused(
+            f"`{name}` is a component declared on line {line}, which compositions "
+            "in other files name, so rename refuses it.")
+    if target.kind == "param" and scope is not None and table.is_component_scope(scope):
+        raise RenameRefused(
+            f"`{name}` on line {line} is part of a component's header, which "
+            "compositions in other files read, so rename refuses it.")
+    if target.field:
+        raise RenameRefused(
+            f"`{name}` is bound by the record pattern on line {target.bind_line}, "
+            "which also names the field it reads, so renaming it would read "
+            "another field; rename it by hand.")
+
+
+def _is_label(ident: _Ident, declared: set[tuple[int, int]]) -> bool:
+    """A name followed by `:` right after `{`, `(` or `,` that declares
+    nothing the table records: a record field label, or the parameter of a
+    signature the table does not track (a service or `provide` method)."""
+    return (ident.typed and not ident.binder and ident.after in ("{", "(", ",")
+            and (ident.line, ident.column) not in declared)
+
+
+def _mentions(source: str, name: str) -> bool:
+    return re.search(rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])",
+                     source) is not None
+
+
+def _check_new_name(plan: _RenamePlan, new: str) -> None:
+    old, table = plan.target.name, plan.table
+    if not new:
+        raise RenameRefused(f"`{old}` cannot be renamed to an empty name.")
+    if not _IDENTIFIER.fullmatch(new) or new in KEYWORDS:
+        raise RenameRefused(
+            f"`{new}` is not an identifier, so `{old}` cannot be renamed to it.")
+    taken = table.global_named(new)
+    if taken is not None:
+        raise RenameRefused(
+            f"`{new}` is already bound by {_described(taken)} on line "
+            f"{taken.name_line}, so renaming `{old}` to it would capture that "
+            "name; choose another name.")
+    # the scopes the edit touches: the target's own, or for a module
+    # declaration every fn or component it is used in
+    ranges: list[tuple[int, int]] = []
+    if table.scope_of(plan.target) is not None:
+        ranges.append((plan.low, plan.high))
+    else:
+        for line0, _col in plan.sites:
+            ranges.extend((scope.start, scope.end) for scope in table.scopes_at(line0 + 1))
+    for low, high in ranges:
+        for scope in table.scopes_at(low):
+            bound = scope.locals.get(new)
+            if bound is not None:
+                raise RenameRefused(
+                    f"`{new}` is already bound by {_described(bound)} on line "
+                    f"{bound.name_line}, so renaming `{old}` to it would capture "
+                    "that name; choose another name.")
+        for ident in table.idents:
+            if ident.name == new and not ident.member and low <= ident.line < high:
+                raise RenameRefused(
+                    f"`{new}` is already used on line {ident.line}, so renaming "
+                    f"`{old}` to it would capture that use; choose another name.")
+        for line, source in table.templates:
+            if low <= line < high and _mentions(source, new):
+                raise RenameRefused(
+                    f"`{new}` is already used inside a `${{...}}` template on line "
+                    f"{line}, so renaming `{old}` to it would capture that use; "
+                    "choose another name.")

@@ -120,6 +120,13 @@ impl LspServer {
             "textDocument/completion" => {
                 vec![protocol::response(&request_id, self.completion(params))]
             }
+            "textDocument/prepareRename" => vec![self.rename(&request_id, params, None)],
+            "textDocument/rename" => {
+                // a `newName` that is missing or not a string is the empty
+                // name, which the reference refuses, as `_str(..., "")` does
+                let new_name = params.get("newName").and_then(Value::as_str).unwrap_or("");
+                vec![self.rename(&request_id, params, Some(new_name.to_string()))]
+            }
             // A revl extension, not part of the reference's surface: the
             // version triple a client compares against its expected pin before
             // trusting this binary's greens. The reference answers "method not
@@ -348,6 +355,31 @@ impl LspServer {
             .unwrap_or_else(|_| json!([]))
     }
 
+    /// `prepareRename` (no new name) or `rename`. Reference-only, like
+    /// references, whose sites it edits. A refusal is the reference's
+    /// `RequestFailed` error with its sentence; an unopened document or a
+    /// worker failure is a `null` answer, which renames nothing.
+    fn rename(&mut self, request_id: &Value, params: &Value, new_name: Option<String>) -> Value {
+        let (uri, line, character) = locate(params);
+        let Some(text) = self.documents.get(&key_of(&uri)).cloned() else {
+            return protocol::response(request_id, Value::Null);
+        };
+        let filename = filename_of(&uri);
+        let reply = match &new_name {
+            None => self.engine.prepare_rename(&text, &filename, line, character),
+            Some(name) => self.engine.rename(&text, &filename, &uri, line, character, name),
+        };
+        let Ok(reply) = reply else {
+            return protocol::response(request_id, Value::Null);
+        };
+        if let Some(refused) = reply.get("refused") {
+            let code = refused.get("code").and_then(Value::as_i64).unwrap_or(-32803);
+            let message = refused.get("message").and_then(Value::as_str).unwrap_or("");
+            return protocol::error(request_id, code, message);
+        }
+        protocol::response(request_id, reply.get("answer").cloned().unwrap_or(Value::Null))
+    }
+
     /// The skew surface: what a client compares against its expected pin before
     /// trusting this binary's greens.
     ///
@@ -411,6 +443,7 @@ fn initialize_result() -> Value {
             "referencesProvider": true,
             // names in force at the cursor, then the keywords (#2701)
             "completionProvider": {"resolveProvider": false, "triggerCharacters": []},
+            "renameProvider": {"prepareProvider": true},
         },
         "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
     })
@@ -482,7 +515,7 @@ mod tests {
         assert_eq!(capabilities["referencesProvider"], true);
         assert_eq!(capabilities["completionProvider"],
                    json!({"resolveProvider": false, "triggerCharacters": []}));
-        assert!(capabilities.get("renameProvider").is_none());
+        assert_eq!(capabilities["renameProvider"], json!({"prepareProvider": true}));
         assert_eq!(replies[0]["result"]["serverInfo"]["name"], SERVER_NAME);
     }
 
@@ -517,7 +550,7 @@ mod tests {
     }
 
     #[test]
-    fn outline_references_and_completion_of_an_unopened_document_are_empty() {
+    fn outline_references_completion_and_rename_of_an_unopened_document_are_empty() {
         let mut server = LspServer::new();
         let replies = server.handle(&json!({"jsonrpc": "2.0", "id": 4,
                                             "method": "textDocument/documentSymbol",
@@ -534,6 +567,12 @@ mod tests {
                                             "method": "textDocument/completion",
                                             "params": params}));
         assert_eq!(replies[0]["result"], json!([]));
+        for (id, method) in [(7, "textDocument/prepareRename"), (8, "textDocument/rename")] {
+            let replies = server.handle(&json!({"jsonrpc": "2.0", "id": id, "method": method,
+                                                "params": params}));
+            assert_eq!(replies[0]["result"], Value::Null);
+            assert!(replies[0].get("error").is_none());
+        }
     }
 
     #[test]

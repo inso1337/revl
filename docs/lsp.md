@@ -26,8 +26,8 @@ the disk.
 | `textDocument/documentSymbol` | the outline, in source order: `fn` and `extern` as Function, `type` as Struct, `service` as Interface, `component` as Class with its `config` fields and `requires` bindings as Property children |
 | `textDocument/references` | every use of the symbol under the cursor in the same document; `context.includeDeclaration` decides whether the declaration site is listed |
 | `textDocument/completion` | the names in force at the cursor (the enclosing `fn` or component's parameters and locals already bound there, then the module declarations), each with its hover detail, then the language's keywords; the editor filters by what was typed |
-
-Rename is not offered yet (issue #2701 slice 3).
+| `textDocument/prepareRename` | the range of the name under the cursor when it can be renamed, else the refusal below |
+| `textDocument/rename` | one edit per reference plus the declaration, in the same document, else the refusal below |
 
 ## How a name is resolved
 
@@ -66,7 +66,39 @@ binder named like a module function still shadows it after the loop.
 
 Completion reads the same table, so a document that does not parse (a call
 whose parenthesis is not closed yet, say) offers the keywords alone until it
-parses again.
+parses again. Because a binder stays in force to the end of its function,
+completion also offers an arrow's or a match arm's binder outside it.
+
+## Rename
+
+Rename edits only what it can edit exactly. When it cannot, it renames
+nothing and answers with a `RequestFailed` (-32803) error whose message is one
+sentence naming the name and the line that blocks it, for example
+
+```text
+`pick` is also bound by `let pick` on line 33, so renaming it would change what that line means; rename one of them first.
+```
+
+It refuses:
+
+- any name while the document does not parse;
+- an `extern` or a `service`, a `pub` declaration, a component, and a
+  component's `config` fields and `requires` bindings, because other files
+  name them;
+- a name this document does not declare (a builtin, an imported name, a
+  member after `.`);
+- a name bound by a record pattern (`let {id} = row`), which is also the field
+  it reads;
+- a name another binding with an overlapping scope also uses, on either side:
+  a local named like a module declaration, or a binder named like a module
+  function, since scopes run to the end of the function;
+- a name used where the binding is not yet in force, written as a record
+  field label or as the parameter of a signature the table does not track, or
+  declared again where the table does not record it (a second `let` in the
+  same scope, a `service` or `provide` method, a `provides` key);
+- a name used inside a `${...}` template, which is not a token rename sees;
+- a new name that is not an identifier, or that a module declaration, a
+  binding or a use already takes in the scopes the edit touches.
 
 ## Setup
 
