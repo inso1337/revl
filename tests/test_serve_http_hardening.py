@@ -125,6 +125,37 @@ def test_a_canonical_operation_that_raised_leaks_nothing(face, caplog):
     assert ref in logged and SECRET in logged
 
 
+class _DeniedWrite(_Raising):
+    """A handler that fails to append to a server-side log file: the
+    exception names the file's path."""
+
+    def call(self, key, method, args, *, raw=False):
+        raise PermissionError(13, "Permission denied",
+                              "/var/lib/svc/logs/requests.jsonl")
+
+
+def test_a_permission_error_naming_a_path_is_not_echoed(tmp_path, caplog):
+    caplog.set_level(logging.ERROR, logger="revl.serve.http")
+    app = tmp_path / "app.rvl"
+    app.write_text(APP, encoding="utf-8")
+    face = HttpComposedServer(_DeniedWrite(compile_files([str(app)])),
+                              composition="app", public={("notes", "size")})
+    routed = face.dispatch_http("GET", "/note/n1", b"", {})
+    status, canonical = face.dispatch("POST", "/app/notes/size", b"[]")
+    for code, text in ((routed.status, routed.body.decode("utf-8")),
+                       (status, json.dumps(canonical))):
+        assert code == 500
+        for leaked in ("/var/lib/svc", "requests.jsonl", "PermissionError",
+                       "Errno", "Permission denied"):
+            assert leaked not in text, (leaked, text)
+    assert json.loads(routed.body)["code"] == "internal_error"
+    # the server log keeps the whole exception, under the client's ref
+    logged = _logged(caplog)
+    assert json.loads(routed.body)["ref"] in logged
+    assert "/var/lib/svc/logs/requests.jsonl" in logged
+    assert "PermissionError" in logged
+
+
 def test_each_failure_gets_its_own_reference(face):
     first = json.loads(face.dispatch_http("GET", "/note/a", b"", {}).body)
     second = json.loads(face.dispatch_http("GET", "/note/b", b"", {}).body)
