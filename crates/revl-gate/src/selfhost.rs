@@ -26060,6 +26060,9 @@ fn stmt_parse_scan(ts: Vec<Token>) -> Verd {
                 return mk_verd(tagged("BAD", &((String::from("`").revl_concat(&word)).revl_concat("` is only allowed in a `lifecycle test` body"))), ln);
             }
         }
+        if ((top == "test") && atw(&ts, i, "emit")) {
+            return mk_verd(tagged("BAD", "`emit` is only allowed in a `lifecycle test` body"), ln);
+        }
         if ((head && (top == "ltest")) && at_word(&ts, i, "swap")) {
             return mk_verd(tagged("BAD", "there is no `swap` statement"), ln);
         }
