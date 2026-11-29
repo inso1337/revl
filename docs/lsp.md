@@ -60,9 +60,10 @@ answers every position while the author renames one side.)
 References come from the lexer's tokens, so text in comments, strings and
 templates never counts, and a name after `.` or `?.` is a member, not a use.
 Positions are line-granular inside a declaration: a scope runs from its
-declaration to the next top-level declaration, and the first binding of a name
-in a scope is the one every later use of that name resolves to, so a `for`
-binder named like a module function still shadows it after the loop.
+declaration to the next top-level item (a declaration, a `use`, a `test`),
+and the first binding of a name in a scope is the one every later use of that
+name resolves to, so a `for` binder named like a module function still shadows
+it after the loop.
 
 Completion reads the same table, so a document that does not parse (a call
 whose parenthesis is not closed yet, say) offers the keywords alone until it
@@ -86,19 +87,23 @@ It refuses:
   component's `config` fields and `requires` bindings, because other files
   name them;
 - a name this document does not declare (a builtin, an imported name, a
-  member after `.`);
+  member after `.`), and a binding named like a builtin (`Some`, `Ok`, `Str`)
+  or an imported name, since a use past the binding's own loop, arm or arrow
+  may mean the other one;
 - a name bound by a record pattern (`let {id} = row`), which is also the field
   it reads;
 - a name another binding with an overlapping scope also uses, on either side:
   a local named like a module declaration, or a binder named like a module
   function, since scopes run to the end of the function;
+- a name two `for`, match-arm or arrow binders bind in one scope;
 - a name used where the binding is not yet in force, written as a record
   field label or as the parameter of a signature the table does not track, or
   declared again where the table does not record it (a second `let` in the
   same scope, a `service` or `provide` method, a `provides` key);
 - a name used inside a `${...}` template, which is not a token rename sees;
-- a new name that is not an identifier, or that a module declaration, a
-  binding or a use already takes in the scopes the edit touches.
+- a new name that is not an identifier, a builtin or imported name, or one
+  that a module declaration, a binding or a use already takes in the scopes
+  the edit touches.
 
 ## Setup
 

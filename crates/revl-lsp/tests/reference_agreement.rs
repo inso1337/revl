@@ -221,6 +221,14 @@ const INLINE: &[(&str, &str)] = &[
         "type Row = { id: Int, name: Str }\n\nfn make(id: Int) -> Row {\n\
          \x20 let made: Row = { id: id, name: \"x\" }\n  return made\n}\n",
     ),
+    // a binder named like a builtin, and a `test` block that ends the fn's
+    // scope, so its own `total` is not the fn's
+    (
+        "clean_rename_builtin_binder_and_test",
+        "fn f(xs: List[Int]) -> Opt[Int] {\n  var total = 0\n  for (Some of xs) {\n\
+         \x20   total = total + Some\n  }\n  return Some(total)\n}\n\n\
+         test \"walks\" {\n  for (total of [1, 2]) {\n    assert total > 0\n  }\n}\n",
+    ),
     (
         "clean_rename_template_and_pattern",
         "type Row = { name: Str }\n\nfn greet(who: Str, row: Row) -> Str {\n\

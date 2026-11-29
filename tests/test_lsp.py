@@ -655,6 +655,65 @@ def test_rename_refuses_a_binder_named_like_a_module_function():
     assert "the binder `item` on line 2" in message
 
 
+def _offset(text: str, needle: str, word: str) -> Position:
+    index = text.index(needle) + needle.index(word)
+    line = text.count("\n", 0, index)
+    return Position(line, index - (text.rfind("\n", 0, index) + 1))
+
+
+@pytest.mark.parametrize("text, needle, word, says", [
+    # a binder stays in force to the end of the function, so the builtin call
+    # after the loop would be edited with it
+    ("fn f(xs: List[Int]) -> Opt[Int] {\n  var total = 0\n  for (Some of xs) {\n"
+     "    total = total + Some\n  }\n  return Some(total)\n}\n",
+     "for (Some", "Some", "is also a builtin name"),
+    ("fn f(xs: List[Int]) -> Result[Int, Str] {\n  let g = (Ok) => Ok + 1\n"
+     "  return Ok(g(1))\n}\n", "(Ok)", "Ok", "is also a builtin name"),
+    ("fn f(xs: List[Int]) -> Int {\n  var total = 0\n  for (Str of xs) {\n"
+     "    total = total + Str\n  }\n  let s: Str = \"a\"\n  return total\n}\n",
+     "for (Str", "Str", "is also a builtin name"),
+    ('use "stdlib/http.rvl" { not_found_error }\n\nfn f(xs: List[Str]) -> Int {\n'
+     "  var total = 0\n  for (not_found_error of xs) {\n"
+     "    total = total + not_found_error.length\n  }\n"
+     '  let e = not_found_error("x")\n  return total\n}\n',
+     "for (not_found_error", "not_found_error", "is also imported by the `use` on line 1"),
+    # two binders of one name: the table folds the second into the first
+    ("fn f(xs: List[Int], ys: List[Int]) -> Int {\n  var total = 0\n"
+     "  for (x of xs) {\n    total = total + x\n  }\n  for (x of ys) {\n"
+     "    total = total - x\n  }\n  return total\n}\n",
+     "for (x of xs", "x", "is bound again by a binder on line 6"),
+    ("fn f(r: Result[Int, Str], q: Result[Int, Str]) -> Int {\n"
+     "  let a = match r { Ok(v) => v, Err(e) => 0 }\n"
+     "  let b = match q { Ok(v) => v + 1, Err(e) => 1 }\n  return a + b\n}\n",
+     "Ok(v) => v,", "v", "is bound again by a binder on line 3"),
+])
+def test_rename_refuses_a_binding_it_cannot_tell_from_another(text, needle, word, says):
+    message = _refusal(lambda: compute_rename(text, "file:///p.rvl",
+                                              _offset(text, needle, word), "each"))
+    assert message.startswith(f"`{word}` ") and says in message
+
+
+def test_rename_refuses_a_new_name_that_is_a_builtin_or_an_import():
+    text = ("fn wrap(a: Int) -> Opt[Int] {\n  return None\n}\n\nfn g() -> Opt[Int] {\n"
+            "  return wrap(1)\n}\n\nfn h() -> Opt[Int] {\n  return Some(5)\n}\n")
+    message = _refusal(lambda: compute_rename(text, "file:///p.rvl", Position(0, 3), "Some"))
+    assert message == ("`Some` is a builtin name, so renaming `wrap` to it would capture "
+                       "its uses; choose another name.")
+    imported = 'use "stdlib/str.rvl" { trim }\n\n' + text
+    message = _refusal(lambda: compute_rename(imported, "file:///p.rvl", Position(2, 3), "trim"))
+    assert message.startswith("`trim` is imported by the `use` on line 1")
+
+
+def test_a_test_block_ends_the_scope_before_it():
+    text = ("fn f(n: Int) -> Int {\n  return n + 1\n}\n\ntest \"walks\" {\n"
+            "  for (n of [1, 2]) {\n    assert f(n) > n\n  }\n}\n")
+    edit = compute_rename(text, "file:///p.rvl", Position(0, 5), "m")
+    assert _edits(edit, "file:///p.rvl") == [(0, 5, "m"), (1, 9, "m")]
+    text = ("fn pick(a: Int) -> Int {\n  return a + 1\n}\n\ntest \"pick\" {\n"
+            "  let q = 1\n  assert pick(q) == 2\n}\n")
+    message = _refusal(lambda: compute_rename(text, "file:///p.rvl", Position(0, 3), "q"))
+    assert message.startswith("`q` is already bound by `let q` on line 6")
+
 def test_rename_refuses_while_the_document_does_not_parse():
     text = "fn f(n: Int) -> Int {\n  return g(n\n}\n"
     message = _refusal(lambda: compute_prepare_rename(text, Position(0, 5)))

@@ -25,6 +25,7 @@ from ..compiler import compile_source
 from ..diagnostics import classify, explain
 from ..errors import RevlError
 from ..lexer import KEYWORDS, lex
+from ..lower import _ALIASABLE_BUILTINS, _BUILTIN_CONSTRUCTORS, _DECLASSIFY_BUILTINS
 from ..parser import (
     ExprArrow,
     ExprMatch,
@@ -277,6 +278,8 @@ class SymbolTable:
         self.parse_error: RevlError | None = None
         # (one-based line, source) of every `${...}` part of a backtick template
         self.templates: list[tuple[int, str]] = []
+        # each name a `use` imports, with the line of its `use`
+        self.imported: dict[str, int] = {}
 
     def scope_of(self, symbol: Symbol) -> _Scope | None:
         """The fn or component scope that binds `symbol`; None for a module
@@ -573,9 +576,20 @@ def _collect(program: Program) -> SymbolTable:
         globals_[comp.name] = Symbol(comp.name, comp.line, "component", f"component {comp.name}")
         starts.append(comp.line)
 
-    scopes, component_scopes = _scopes_of(program, sorted(starts))
+    # every other top-level item (a `use`, a `test`, an event, a secret, ...)
+    # also ends the declaration before it
+    for name in getattr(program, "__dataclass_fields__", {}):
+        items = getattr(program, name)
+        if isinstance(items, list):
+            starts.extend(item.line for item in items
+                          if isinstance(getattr(item, "line", None), int))
+    starts = sorted(set(starts))
+    scopes, component_scopes = _scopes_of(program, starts)
     table = SymbolTable(globals_, scopes, component_scopes=component_scopes)
-    table.starts = sorted(starts)
+    table.starts = starts
+    for use in program.uses:
+        for name in (use.names or []) + ([use.alias] if use.alias else []):
+            table.imported.setdefault(name, use.line)
     return table
 
 
@@ -603,6 +617,13 @@ def _scopes_of(program: Program,
         scope = _Scope(comp.line, _next_after(comp.line, starts), locals_)
         scopes.append(scope)
         component_scopes[comp.name] = scope
+    # a `test` or `prop test` body binds its own names (a prop test's
+    # parameters are its generated inputs)
+    for test in list(program.tests) + list(program.prop_tests):
+        locals_ = {p.name: Symbol(p.name, p.line, "param", f"{p.name}: {p.type}")
+                   for p in getattr(test, "params", [])}
+        _add_lets(test.body, locals_)
+        scopes.append(_Scope(test.line, _next_after(test.line, starts), locals_))
     return scopes, component_scopes
 
 
@@ -947,6 +968,10 @@ def _described(symbol: Symbol) -> str:
     return f"the {'binder' if symbol.kind == 'bind' else 'parameter'} `{symbol.name}`"
 
 
+# names the language itself binds, from the compiler's own tables: the builtin
+# constructors and declassifier, and the builtin types
+_BUILTIN_NAMES = frozenset(_BUILTIN_CONSTRUCTORS | _DECLASSIFY_BUILTINS | _ALIASABLE_BUILTINS)
+
 # keywords a declared name follows; a same-named token after one that the
 # table does not record as a declaration is a declaration rename cannot track
 _DECLARING = frozenset({"fn", "let", "var", "type", "service", "component", "provide",
@@ -1035,6 +1060,18 @@ def _rename_plan(text: str, position: Position, filename: str) -> _RenamePlan | 
             "its declaration.")
     scope = table.scope_of(target)
     _refuse_kind(table, target, scope)
+    # a binding named like a builtin or an import: a token the table resolves
+    # to the binding may mean the other one (a binder stays in force to the
+    # end of its function, past the loop, arm or arrow that binds it)
+    if target.name in _BUILTIN_NAMES:
+        raise RenameRefused(
+            f"`{word}` is also a builtin name, which rename cannot tell apart from "
+            "this binding, so rename refuses it.")
+    if target.name in table.imported:
+        raise RenameRefused(
+            f"`{word}` is also imported by the `use` on line "
+            f"{table.imported[target.name]}, which rename cannot tell apart from "
+            "this binding, so rename refuses it.")
     low, high = (scope.start, scope.end) if scope is not None else (1, 1 << 30)
     declared = {(sym.name_line, sym.column) for sym in table.all_symbols()}
     if (target.name_line, target.column) not in {
@@ -1060,6 +1097,13 @@ def _rename_plan(text: str, position: Position, filename: str) -> _RenamePlan | 
                 "parameter rename does not track, so renaming could change what "
                 "that line means; rename it by hand.")
         other = table.resolve(ident.name, ident.line, ident.column)
+        if other is target and ident.binder and (ident.line, ident.column) != (
+                target.name_line, target.column):
+            # a second `for`, arm or arrow binding of the name: the table folds
+            # it into the first, so the two cannot be told apart
+            raise RenameRefused(
+                f"`{word}` is bound again by a binder on line {ident.line}, which "
+                "rename cannot tell apart from this binding; rename it by hand.")
         if other is target:
             sites.add((ident.line - 1, ident.column))
             continue
@@ -1136,6 +1180,14 @@ def _check_new_name(plan: _RenamePlan, new: str) -> None:
     if not _IDENTIFIER.fullmatch(new) or new in KEYWORDS:
         raise RenameRefused(
             f"`{new}` is not an identifier, so `{old}` cannot be renamed to it.")
+    if new in _BUILTIN_NAMES:
+        raise RenameRefused(
+            f"`{new}` is a builtin name, so renaming `{old}` to it would capture "
+            "its uses; choose another name.")
+    if new in table.imported:
+        raise RenameRefused(
+            f"`{new}` is imported by the `use` on line {table.imported[new]}, so "
+            f"renaming `{old}` to it would capture its uses; choose another name.")
     taken = table.global_named(new)
     if taken is not None:
         raise RenameRefused(
