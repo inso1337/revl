@@ -7316,6 +7316,44 @@ def _split_and_chain(expr) -> list:
     return [expr]
 
 
+#: the stdlib methods that read as mutation but are persistent: each returns a
+#: NEW container and leaves the receiver untouched (ownership._WRITE_METHODS is
+#: the same table from the ownership side). As a bare statement the returned
+#: value is discarded, so on every tier the call compiled and changed nothing
+#: (issue #3448: `xs.push(1)` on a `var` list was accepted and appended nothing).
+_DISCARDED_WRITE_METHODS = frozenset({"push", "set", "remove"})
+
+
+def _refuse_discarded_write(stmt, lowered: dict, filename: str) -> None:
+    """Refuse a bare `xs.push(x)` / `m.set(k, v)` / `m.remove(k)` statement.
+
+    The lowered node is kind "builtin" only when the checker PROVED the receiver
+    is a List/Map, so a host-object `.push` keeps its own meaning and its own
+    diagnostic (an opaque receiver is refused by `builtin_check` in `infer_ast`
+    first - t24 stays HOST-METHOD). A frontend refusal fires before any emit,
+    so the answer is the same on every tier by construction.
+    """
+    if (lowered.get("kind") != "builtin"
+            or lowered.get("method") not in _DISCARDED_WRITE_METHODS):
+        return
+    method = lowered["method"]
+    target = lowered.get("target") or {}
+    recv = target.get("name") if target.get("kind") == "var" else None
+    if recv is not None:
+        spelling = f"`{recv} = {recv}.{method}(...)`"
+    else:
+        spelling = f"`let ys = <receiver>.{method}(...)`"
+    raise RevlError(
+        filename, stmt.line,
+        f"stdlib `{method}` is persistent: it returns a new value and does not "
+        f"change its receiver, so as a bare statement the result is discarded and "
+        f"the call does nothing on every tier (issue #3448)",
+        hint=f"rebind the receiver instead - {spelling} - or bind the result "
+             f"with `let`; a bare `{method}(...)` statement is refused because it "
+             f"compiles and has no effect",
+        code="G6", category="purity")
+
+
 def _lower_pure_stmt(stmt, scope: dict, callables: set, alias_fns: dict, body: list, filename: str,
                      type_env: dict | None = None, types: dict | None = None,
                      expected_return: str | None = None) -> None:
@@ -7501,7 +7539,9 @@ def _lower_pure_stmt(stmt, scope: dict, callables: set, alias_fns: dict, body: l
                      "iterable": iterable, "body": inner_body})
     elif isinstance(stmt, ExprStmt):
         infer_ast(stmt.expr, type_env, types, filename)
-        body.append({"step": "expr", "expr": _lower_pure_expr(stmt.expr, scope, callables, alias_fns, filename, type_env, types)})
+        lowered = _lower_pure_expr(stmt.expr, scope, callables, alias_fns, filename, type_env, types)
+        _refuse_discarded_write(stmt, lowered, filename)
+        body.append({"step": "expr", "expr": lowered})
     elif isinstance(stmt, AssertStmt):
         _bool_cond(stmt.expr, type_env, types, filename, "assert")
         # issue #3513: one assert step per top-level `&&` operand, so a failure
@@ -11711,6 +11751,7 @@ def _lower_component_setup_stmt(stmt, env: Env, scope: dict[str, str], callables
         expr = _lower_component_pure_expr(stmt.expr, env, scope, callables,
                                           pure_only=True)
         _sweep(expr, stmt.line)
+        _refuse_discarded_write(stmt, expr, filename)
         out.append({"step": "expr", "expr": expr})
     elif isinstance(stmt, IfStmt):
         cond = _lower_component_pure_expr(stmt.cond, env, scope, callables,
