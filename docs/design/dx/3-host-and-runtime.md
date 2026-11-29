@@ -248,7 +248,7 @@ component Store {
 For a write the stdlib does not cover, the same shape by hand, with the
 inverse declared as `fs.rvl` declares its own:
 
-```revl sketch
+```revl
 pub type RowWitness = { key: Str, before: Opt[Str] }      // WAL-serialisable data
 pub type KvError = { code: Str, message: Str }
 
@@ -482,7 +482,7 @@ revl call FILES... key.method [ARG...] [--arg name=value]... [--args-json FILE|-
 - Program arguments for the boot contract (D1) follow `--`:
   `revl call app.rvl launcher.start bad -- --profile prod`.
 
-```revl sketch
+```revl
 service Launcher { fn start(name: Str) -> Result[Int, Str] }
 ```
 ```
