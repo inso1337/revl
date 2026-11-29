@@ -17,7 +17,7 @@ revl refuses.)
 | `charAt(i)` | 1 | Str | 1-char string | `x[i]` | `x.charAt(i)` |
 | `charCodeAt(i)` | 1 | Str | code point at i | `ord(x[i])` | `x.charCodeAt(i)` |
 | `codepoint_at(i)` | 1 | Str | code point at i, returned directly (item 276) | `ord(x[i])` | `x.charCodeAt(i)` |
-| `indexOf(v)` | 1 | Str, List | first index, `-1` if absent | inline dispatch helper | `x.indexOf(v)` |
+| `indexOf(v)` / `indexOf(v, from)` | 1 or 2 | Str, List (`from`: Str only) | first index, `-1` if absent | inline dispatch helper | `x.indexOf(v)` |
 | `concat(y)` | 1 | Str, List | joined copy | `x + y` | `x.concat(y)` |
 | `split(sep)` | 1 | Str | pieces between separators; `""` → 1-char strings; trailing empties kept | inline dispatch | `x.split(sep)` |
 | `join(sep)` | 1 | List[Str] | elements joined by sep | `sep.join(x)` | `x.join(sep)` |
@@ -95,6 +95,14 @@ revl refuses.)
 - `charAt`/`charCodeAt` are Str-only, and the checker enforces it: a non-Str
   receiver is refused with ``builtin `charAt` needs a Str receiver, got
   `List[Int]` `` (`src/revl/typecheck.py`).
+- `Str.indexOf(needle, from)` (issue #3512) searches from the code-point offset
+  `from` and answers an index into the WHOLE text, `-1` when the needle does
+  not occur at or after `from`, so a scan over every occurrence needs no
+  `slice` of the tail and no `+ n` on the result. `from` clamps into
+  `[0, length]` (a negative value starts at 0, a value past the end starts at
+  the end) and an empty needle answers the clamped offset, the same on every
+  tier. The second argument is Str-only and an `Int`: `List.indexOf` takes one
+  argument, and a second one on a List receiver is refused by the checker.
 - Type dispatch for `indexOf` is a Python-side inline helper because
   `str.find`/`list.index` disagree about absence; both backends return `-1`.
 - `split` is pinned to the JS shape on every backend: `"a,,b".split(",")`

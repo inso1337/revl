@@ -18027,6 +18027,24 @@ fn tk_bargs(specs: List[Str], argTys: List[Str], i: Int, elem: Str, th: Str,
   return tk_bargs(specs, argTys, i + 1, elem, th, self_, method, env)
 }
 
+// `Str.indexOf(needle, from)` (issue #3512): the optional second argument is a
+// Str-only start offset, an Int in code points. `recv` "" is the unknown
+// receiver (`builtin_check` with target_type None), which skips the Str-only
+// refusal and still checks the offset's type.
+fn tk_index_from_check(method: Str, recv: Str, argTys: List[Str],
+                       env: List[Bind]) -> TInf {
+  if (method != "indexOf" || argTys.length() != 2) { return tk_ok("") }
+  if (recv != "" && tkp_head(recv) != "Str") {
+    return tk_no("T1",
+      "builtin `indexOf` takes a start offset only on a Str receiver, got `"
+        .concat(tk_render(recv)).concat("`"))
+  }
+  if (argTys[1] != "" && !tk_compat_env("Int", argTys[1], env)) {
+    return tk_mismatch("builtin `indexOf` start offset", "Int", argTys[1])
+  }
+  return tk_ok("")
+}
+
 // `builtin_check`: type a stdlib method call. The receiver type is KNOWN at
 // every call site below — the unknown-receiver reading is `tk_low`'s.
 fn tk_builtin_check(method: Str, recv: Str, argTys: List[Str],
@@ -18075,6 +18093,8 @@ fn tk_builtin_check(method: Str, recv: Str, argTys: List[Str],
         .concat("` (join concatenates string elements; map to `Str` first, ")
         .concat("e.g. `xs.map(n => n.to_str()).join(sep)`)"))
   }
+  let from_r = tk_index_from_check(method, recv, argTys, env)
+  if (from_r.v != "") { return from_r }
   let m = tk_bargs(specs, argTys, 0, elem, th0, self_, method, env)
   if (m.v != "") { return m }
   return tk_ok(builtin_ret(method, self_))
@@ -18215,6 +18235,8 @@ fn tk_method(c: CallN, env: List[Bind], argTys: List[Str],
 fn tk_unknown_recv_check(method: Str, argTys: List[Str], env: List[Bind]) -> TCall {
   if (tk_bsig_multi(method)) { return tk_miss() }
   if (tk_bsig_family(method, "") == "") { return tk_miss() }
+  let from_r = tk_index_from_check(method, "", argTys, env)
+  if (from_r.v != "") { return tk_hit(from_r) }
   let m = tk_bargs(tk_bsig_params(method), argTys, 0, "", "", "", method, env)
   if (m.v != "") { return tk_hit(m) }
   // the row's RESULT, with the receiver-dependent spellings unresolved:
@@ -18635,7 +18657,8 @@ fn tk_low_method(c: CallN, env: List[Bind]) -> Str {
   }
   if (!tk_low_stdlib_proven(recv)) { return "" }
   let arity = tk_builtin_arity(f.name)
-  if (c.args.length() != arity) {
+  // `Str.indexOf(needle, from)` (issue #3512): the one optional second argument.
+  if (c.args.length() != arity && !(f.name == "indexOf" && c.args.length() == 2)) {
     return tagged("TYPE", "builtin `".concat(f.name).concat("` takes ")
       .concat(arity.to_str()).concat(" argument(s), ")
       .concat(c.args.length().to_str()).concat(" given"))

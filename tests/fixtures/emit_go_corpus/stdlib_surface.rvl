@@ -68,6 +68,8 @@ fn list_ops(xs: List[Int]) -> Int {
   return more.length() + some.indexOf(4)
 }
 fn nested_index(xss: List[List[Int]]) -> Int { return xss.indexOf([1]) }
+// issue #3512: `Str.indexOf(needle, from)` searches from a code-point offset.
+fn find_from(s: Str, sub: Str, from: Int) -> Int { return s.indexOf(sub, from + 1) }
 fn divisions(a: Int, b: Int) -> Int {
   return a.div_trunc(b) + a.div_floor(b) + a.div_euclid(b) + a.mod(b)
 }

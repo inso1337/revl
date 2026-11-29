@@ -442,6 +442,10 @@ pub fn render_builtin(method: Str, target: Str, args: List[Str], recv: Str) -> S
   if (method == "concat") { return `(${target} + ${args[0]})` }
   // A preamble helper, not a lambda built and applied at every evaluation
   // (item 436 F6): one frame, no function-object allocation.
+  // `Str.indexOf(needle, from)` (issue #3512): `from` clamps inside the helper.
+  if (method == "indexOf" && args.length() == 2) {
+    return `_revl_str_index_from(${target}, ${args[0]}, ${args[1]})`
+  }
   if (method == "indexOf") { return `_revl_index_of(${target}, ${args[0]})` }
   if (method == "split") { return `_revl_split(${target}, ${args[0]})` }
   if (method == "join") { return `${args[0]}.join(${target})` }

@@ -2266,6 +2266,21 @@ def builtin_check(method: str, target_type: str | None, arg_types: list,
             f"(join concatenates string elements; map to `Str` first, e.g. "
             f"`xs.map(n => n.to_str()).join(sep)`)",
             code="T1", category="type-mismatch")
+    # `Str.indexOf(needle, from)` (issue #3512): the optional second argument
+    # is a Str-only start offset, an Int in code points. A List receiver has
+    # no such form (its offset would be an element index, a different
+    # contract), so a second argument on one is refused rather than ignored.
+    if method == "indexOf" and len(arg_types) == 2:
+        if filename and target_type is not None and thead != "Str":
+            raise RevlError(
+                filename, line,
+                f"builtin `indexOf` takes a start offset only on a Str "
+                f"receiver, got `{render_type(target_type)}`",
+                code="T1", category="type-mismatch")
+        if filename and arg_types[1] and not compatible("Int", arg_types[1], types):
+            raise mismatch(filename, line, "builtin `indexOf` start offset",
+                           "Int", arg_types[1],
+                           why=unresolved_nominal_reason("Int", arg_types[1], types))
     for spec, actual in zip(params, arg_types):
         expected = {"@elem": elem, "@member": elem if thead == "List" else ("Str" if thead == "Str" else None), "@self": target_type}.get(spec, spec)
         if filename and expected and actual \

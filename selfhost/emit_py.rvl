@@ -596,6 +596,20 @@ fn uses_builtin_method(n: Any, name: Str) -> Bool {
   return false
 }
 
+// `_scan_uses`: a `indexOf` with a start offset (2 args) pulls in the clamping
+// helper too (issue #3512).
+fn uses_index_from(n: Any) -> Bool {
+  let k = node_kind(n)
+  if ((k == "builtin" || k == "optcall") && value_str(value_field(n, "method")) == "indexOf"
+      && value_list(value_field(n, "args")).length() == 2) {
+    return true
+  }
+  for (c of value_children(n)) {
+    if (uses_index_from(c)) { return true }
+  }
+  return false
+}
+
 // `_uses_opt_to_int`: a `to_int` reached through `?.`, whose node carries no
 // receiver type, so the payload-dispatching wrapper is emitted too.
 fn uses_opt_to_int(n: Any) -> Bool {
@@ -1904,6 +1918,17 @@ fn index_of_block() -> List[Str] {
   o = o.push("    if isinstance(v, str):")
   o = o.push("        return v.find(n)")
   o = o.push("    return v.index(n) if n in v else -1")
+  o = o.push("")
+  return o
+}
+
+// Str.indexOf(needle, from) (issue #3512): `from` clamps into [0, len(v)], so an
+// empty needle answers the clamped offset (py find() answers -1 past the end).
+fn index_from_block() -> List[Str] {
+  var o = []
+  o = o.push("def _revl_str_index_from(v, n, f):")
+  o = o.push("    \"\"\"Str.indexOf(needle, from): `from` clamps into [0, len(v)], so an empty needle answers the clamped offset, the way the other tiers do (py find() answers -1 past the end).\"\"\"")
+  o = o.push("    return v.find(n, min(max(f, 0), len(v)))")
   o = o.push("")
   return o
 }
@@ -5034,6 +5059,7 @@ pub fn emit_py_src(source_ir: Any) -> Str {
   if (uses_builtin_method(ir, "div_euclid")) { out = out.concat(div_euclid_block()) }
   if (uses_builtin_method(ir, "to_char")) { out = out.concat(to_char_block()) }
   if (uses_builtin_method(ir, "indexOf")) { out = out.concat(index_of_block()) }
+  if (uses_index_from(ir)) { out = out.concat(index_from_block()) }
   if (uses_builtin_method(ir, "split")) { out = out.concat(split_block()) }
   if (uses_builtin_method(ir, "to_int")) {
     out = out.concat(str_to_int_block())

@@ -105,11 +105,13 @@ pub fn contains(s: Str, sub: Str) -> Bool {
   return s.indexOf(sub) >= 0
 }
 
-// First index of `sub` in `s`, or `-1` if absent. A thin, named alias of the
-// base `Str.indexOf` so a self-host stage can `use` it beside the rest of the
-// kit rather than mixing method- and free-function spellings.
-pub fn index_of(s: Str, sub: Str) -> Int {
-  return s.indexOf(sub)
+// First index of `sub` in `s` at or after the code-point offset `from`, or `-1`
+// if absent (issue #3512). A thin, named alias of the base `Str.indexOf` so a
+// self-host stage can `use` it beside the rest of the kit rather than mixing
+// method- and free-function spellings. `from` defaults to 0 and clamps into
+// `[0, s.length()]`; the answer indexes the whole of `s`.
+pub fn index_of(s: Str, sub: Str, from: Int = 0) -> Int {
+  return s.indexOf(sub, from)
 }
 
 // LAST index of `sub` in `s`, or `-1` if absent. Generalises the hand-rolled

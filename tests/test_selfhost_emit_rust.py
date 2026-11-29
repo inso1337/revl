@@ -137,6 +137,7 @@ CORPUS = [
     "borrow_boundaries.rvl",  # callbacks, escaping captures, nested-list needles
     "borrow_shadowing.rvl",  # later/sibling bindings cannot hide function values
     "str_trim.rvl",  # Str.trim over the is_space set (issue #3361)
+    "str_index_from.rvl",  # Str.indexOf(needle, from) (issue #3512)
     "lengths.rvl",  # property length and scalar to_str, not just method length;
                     #   read-only List param borrow (`&[T]`) + call-site threading
                     #   (owned `&xs` and already-borrowed pass-through)

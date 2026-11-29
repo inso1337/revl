@@ -8515,6 +8515,8 @@ def _v3_builtin(method: str, target: str, args: list[str],
     if method == "codepoint_at":
         return f"{{ {target}.chars().nth(({args[0]}) as usize).unwrap() as u32 as i64 }}"
     if method == "indexOf":
+        if len(args) == 2:
+            return f"{target}.revl_index_from({ref(0)}, {args[1]})"
         return f"{target}.revl_index_of({ref(0)})"
     if method == "split":
         return f"{target}.revl_split({ref(0)})"
@@ -8669,6 +8671,7 @@ def _stdlib_helper_traits() -> list[str]:
         "    fn revl_length(&self) -> i64;",
         "    fn revl_slice(&self, a: i64, b: i64) -> String;",
         "    fn revl_index_of(&self, needle: &str) -> i64;",
+        "    fn revl_index_from(&self, needle: &str, from: i64) -> i64;",
         "    fn revl_concat(&self, other: &str) -> String;",
         "    fn revl_split(&self, sep: &str) -> Vec<String>;",
         "    fn revl_repeat(&self, n: i64) -> String;",
@@ -8697,6 +8700,20 @@ def _stdlib_helper_traits() -> list[str]:
         "    fn revl_index_of(&self, needle: &str) -> i64 {",
         "        match self.find(needle) {",
         "            Some(b) => self[..b].chars().count() as i64,",
+        "            None => -1,",
+        "        }",
+        "    }",
+        # `from` is a code-point offset (issue #3512): clamp it into
+        # [0, length], find the byte offset of that code point, search the
+        # tail with `find` and add the offset back.
+        "    fn revl_index_from(&self, needle: &str, from: i64) -> i64 {",
+        "        let k = from.max(0) as usize;",
+        "        let (cp, b) = match self.char_indices().enumerate().nth(k) {",
+        "            Some((i, (b, _))) => (i, b),",
+        "            None => (self.chars().count(), self.len()),",
+        "        };",
+        "        match self[b..].find(needle) {",
+        "            Some(at) => (cp + self[b..b + at].chars().count()) as i64,",
         "            None => -1,",
         "        }",
         "    }",

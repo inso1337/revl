@@ -2996,6 +2996,8 @@ class _ComponentEmitter:
             # splits/joins/searches keeps a byte-identical helper preamble.
             if "$str_index_of" in rendered:
                 lines.append(self.v3._helper_str_index_of())
+            if "$str_find_from" in rendered:
+                lines.append(self.v3._helper_str_find_from())
             # Str ordering and List.indexOf (issue #3145), same demand rule.
             for token, helper in (("$str_cmp", self.v3._helper_str_cmp),
                                   ("$list_index_of_str", self.v3._helper_list_index_of_str),
@@ -4974,6 +4976,69 @@ class _V3Emitter:
         (br $scan)))
     (i32.const -1))"""
 
+    def _helper_str_find_from(self) -> str:
+        # Str.indexOf(needle, from) (issue #3512): `from` is a code-point
+        # offset, clamped into [0, length] by the advance loop (a negative
+        # value never enters it, a large one stops at the end). It first walks
+        # `from` code points to a byte offset, then runs the same byte scan as
+        # `$str_index_of` from there and adds the code points skipped. An empty
+        # needle answers the clamped offset. The i32 result is sign-extended
+        # by the call site.
+        return """  (func $str_find_from (param $s i32) (param $needle i32) (param $from i64) (result i32)
+    (local $ls i32) (local $ln i32) (local $i i32) (local $j i32) (local $ok i32)
+    (local $cp i32) (local $b i32) (local $start i32)
+    (local.set $ls (i32.load (local.get $s)))
+    (local.set $ln (i32.load (local.get $needle)))
+    (local.set $i (i32.const 0))
+    (local.set $cp (i32.const 0))
+    (block $advdone
+      (loop $adv
+        (br_if $advdone (i32.ge_u (local.get $i) (local.get $ls)))
+        (br_if $advdone (i64.ge_s (i64.extend_i32_u (local.get $cp)) (local.get $from)))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (block $skipdone
+          (loop $skip
+            (br_if $skipdone (i32.ge_u (local.get $i) (local.get $ls)))
+            (local.set $b (i32.load8_u (i32.add (i32.add (local.get $s) (i32.const 4)) (local.get $i))))
+            (br_if $skipdone (i32.ne (i32.and (local.get $b) (i32.const 0xC0)) (i32.const 0x80)))
+            (local.set $i (i32.add (local.get $i) (i32.const 1)))
+            (br $skip)))
+        (local.set $cp (i32.add (local.get $cp) (i32.const 1)))
+        (br $adv)))
+    (if (i32.eqz (local.get $ln)) (then (return (local.get $cp))))
+    (local.set $start (local.get $i))
+    (block $notfound
+      (loop $scan
+        (br_if $notfound
+          (i32.gt_u (i32.add (local.get $i) (local.get $ln)) (local.get $ls)))
+        (local.set $ok (i32.const 1))
+        (local.set $j (i32.const 0))
+        (block $cmpdone
+          (loop $cmp
+            (br_if $cmpdone (i32.ge_u (local.get $j) (local.get $ln)))
+            (if (i32.ne
+                  (i32.load8_u (i32.add (i32.add (local.get $s) (i32.const 4))
+                                        (i32.add (local.get $i) (local.get $j))))
+                  (i32.load8_u (i32.add (i32.add (local.get $needle) (i32.const 4)) (local.get $j))))
+              (then (local.set $ok (i32.const 0)) (br $cmpdone)))
+            (local.set $j (i32.add (local.get $j) (i32.const 1)))
+            (br $cmp)))
+        (if (local.get $ok)
+          (then
+            (local.set $j (local.get $start))
+            (block $cpdone
+              (loop $cploop
+                (br_if $cpdone (i32.ge_u (local.get $j) (local.get $i)))
+                (local.set $b (i32.load8_u (i32.add (i32.add (local.get $s) (i32.const 4)) (local.get $j))))
+                (if (i32.ne (i32.and (local.get $b) (i32.const 0xC0)) (i32.const 0x80))
+                  (then (local.set $cp (i32.add (local.get $cp) (i32.const 1)))))
+                (local.set $j (i32.add (local.get $j) (i32.const 1)))
+                (br $cploop)))
+            (return (local.get $cp))))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $scan)))
+    (i32.const -1))"""
+
     def _helper_str_split(self) -> str:
         # Str.split(sep) → List[Str]. JS-shape (docs/stdlib-2.0.md §split):
         # trailing empties are kept ("a,".split(",") → ["a",""]) and the
@@ -6106,6 +6171,15 @@ class _V3Emitter:
                     f"List[Bool] have one); use a hosted backend")
             target = self._expr(target_node, scope, where, target_ty)
             arg = self._expr(args[0], scope, where, "Str")
+            if len(args) == 2:
+                # Str.indexOf(needle, from) (issue #3512): `from` is an Int
+                # (an i64 here), clamped inside the helper.
+                if target_ty != "Str":
+                    raise EmitError(
+                        f"{where}: indexOf with a start offset is Str-only")
+                frm = self._expr(args[1], scope, where, "Int")
+                return _E(f"{target.wat}\n      {arg.wat}\n      {frm.wat}\n      "
+                          f"(call $str_find_from)\n      (i64.extend_i32_s)", "Int")
             return _E(f"{target.wat}\n      {arg.wat}\n      (call $str_index_of)\n      (i64.extend_i32_s)", "Int")
         if method == "split":
             # Str.split(sep) → List[Str]: a fresh list of freshly allocated
@@ -7051,6 +7125,7 @@ class _V3Emitter:
         # actually calls one, so every split/join/indexOf-free module stays
         # byte-identical to before.
         uses_index_of = any("$str_index_of" in block for block in all_blocks)
+        uses_find_from = any("$str_find_from" in block for block in all_blocks)
         uses_str_cmp = any("$str_cmp" in block for block in all_blocks)
         uses_list_index_of_str = any("$list_index_of_str" in block
                                      for block in all_blocks)
@@ -7073,6 +7148,8 @@ class _V3Emitter:
                 lines.append(self._helper_f64_mod())
             if uses_index_of:
                 lines.append(self._helper_str_index_of())
+            if uses_find_from:
+                lines.append(self._helper_str_find_from())
             if uses_str_cmp:
                 lines.append(self._helper_str_cmp())
             if uses_list_index_of_str:

@@ -657,6 +657,8 @@ fn comp_builtin(method: Str, recv: Str, target: Str, args: List[Str]) -> Str {
   var text = ""
   if (method == "length") { text = `revl${kind}Len(${target})` }
   if (list_contains(one, method)) { text = `revl${kind}${upper_first(method)}(${target}, ${a0})` }
+  // `Str.indexOf(needle, from)` (issue #3512): the offset form is Str-only.
+  if (method == "indexOf" && args.length() == 2) { text = `revlStrIndexFrom(${target}, ${a0}, ${a1})` }
   if (method == "slice") { text = `revl${kind}Slice(${target}, ${a0}, ${a1})` }
   if (method == "push") { text = `revlListPush(${target}, ${a0})` }
   if (method == "join") { text = `revlJoin(${target}, ${a0})` }

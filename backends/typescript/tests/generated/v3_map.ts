@@ -93,6 +93,14 @@ function revlIndexOf(x: string | unknown[], v: unknown): bigint {
   for (let i = 0; i < x.length; i++) { if (revlEq(x[i], v)) return BigInt(i) }
   return -1n
 }
+function revlStrIndexFrom(x: string, v: string, from: bigint): bigint {
+  const c = revlCps(x)
+  const n = c.length
+  const k = from < 0n ? 0 : from > BigInt(n) ? n : Number(from)
+  const off = typeof c === "string" ? k : c.slice(0, k).join("").length
+  const at = x.indexOf(v, off)
+  return BigInt(at < 0 ? -1 : typeof c === "string" ? at : Array.from(x.slice(0, at)).length)
+}
 
 function revlIndex<T>(xs: T[], i: number): T {
   if (i < 0) { throw new Error("revl: negative list index") }

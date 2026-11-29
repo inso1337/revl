@@ -10,7 +10,10 @@ fn build(s: Str, t: Str) -> Str {
   let i = s.endsWith("y")
   let j = s.repeat(3)
   let k = s.indexOf(t)
+  let k2 = s.indexOf(".", 2)
   return a
 }
 fn interp(name: Str, n: Int) -> Str { return `hi ${name} count ${n} end` }
 fn nested(a: Int, b: Int) -> Str { return `${a} plus ${b}` }
+// issue #3512: `Str.indexOf(needle, from)` searches from a code-point offset.
+fn next_sep(line: Str, sep: Str, i: Int) -> Int { return line.slice(2, line.length()).indexOf(sep, i + 1) }

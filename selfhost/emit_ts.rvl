@@ -1160,6 +1160,9 @@ fn render_builtin(method: Str, target: Str, args: List[Str], arg_nodes: List[Any
   }
   if (method == "to_int32") { return { text: `revlI32(Number(${target}))`, counter: counter } }
   if (method == "concat") { return { text: `${target}.concat(${args[0]})`, counter: counter } }
+  if (method == "indexOf" && args.length() == 2) {
+    return { text: `revlStrIndexFrom(${target}, ${args[0]}, ${args[1]})`, counter: counter }
+  }
   if (method == "indexOf") { return { text: `revlIndexOf(${target}, ${args[0]})`, counter: counter } }
   // docs/stdlib-2.0.md §split: an empty separator splits by CODE POINT. Native
   // `String.prototype.split("")` walks UTF-16 code UNITS, so an astral scalar
@@ -4379,6 +4382,16 @@ fn revl_str_helper() -> Str {
   // this tier while py/go/rust/java answered its index.
   o = o.push("  for (let i = 0; i < x.length; i++) { if (revlEq(x[i], v)) return BigInt(i) }")
   o = o.push("  return -1n")
+  o = o.push("}")
+  // `Str.indexOf(needle, from)` (issue #3512), a code-point offset clamped into
+  // [0, length]; mirrors `revlStrIndexFrom` in backends/typescript/emit.py.
+  o = o.push("function revlStrIndexFrom(x: string, v: string, from: bigint): bigint {")
+  o = o.push("  const c = revlCps(x)")
+  o = o.push("  const n = c.length")
+  o = o.push("  const k = from < 0n ? 0 : from > BigInt(n) ? n : Number(from)")
+  o = o.push(`  const off = typeof c === "string" ? k : c.slice(0, k).join("").length`)
+  o = o.push("  const at = x.indexOf(v, off)")
+  o = o.push(`  return BigInt(at < 0 ? -1 : typeof c === "string" ? at : Array.from(x.slice(0, at)).length)`)
   o = o.push("}")
   return o.join(newline())
 }

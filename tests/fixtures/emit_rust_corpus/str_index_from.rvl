@@ -1,0 +1,4 @@
+// issue #3512: `Str.indexOf(needle, from)` searches from a code-point offset;
+// the offset is an `i64` by value, the needle a `&str` (a literal or a borrow).
+fn find_dot(s: Str, from: Int) -> Int { return s.indexOf(".", from) }
+fn find_sub(s: Str, needle: Str, from: Int) -> Int { return s.indexOf(needle, from + 1) }

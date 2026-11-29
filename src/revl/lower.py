@@ -323,6 +323,13 @@ def _stdlib_fn_pointer(method: str, recv_t: str | None) -> str | None:
     return f"use `{call}` from {mod}"
 
 
+def _builtin_arity_ok(method: str, n: int) -> bool:
+    """Does a builtin call with `n` arguments match its arity? `Str.indexOf`
+    takes an optional start offset (issue #3512), so 1 or 2; every other
+    builtin takes exactly its table entry."""
+    return n == _BUILTIN_METHODS[method] or (method == "indexOf" and n == 2)
+
+
 _BUILTIN_METHODS = {
     "length": 0, "push": 1, "slice": 2, "charAt": 1,
     "charCodeAt": 1, "codepoint_at": 1, "indexOf": 1, "concat": 1,
@@ -8222,7 +8229,10 @@ def _lower_pure_expr_node(expr, scope: dict, callables: set, alias_fns: dict,
             if _is_wildcard(recv_t):
                 _refuse_unpinned_stdlib_method(method, recv_t, filename,
                                                expr.line)
-            if len(expr.args) != arity:
+            # `Str.indexOf(needle, from)` (issue #3512): the one builtin with
+            # an optional trailing argument. The Str-only rule for the second
+            # argument is the checker's (`builtin_check`).
+            if not _builtin_arity_ok(method, len(expr.args)):
                 raise RevlError(filename, expr.line,
                                 f"builtin `{method}` takes {arity} argument(s), "
                                 f"{len(expr.args)} given")
@@ -11237,7 +11247,7 @@ def _lower_component_pure_expr_node(expr, env: Env, scope: dict[str, str],
                     if _is_wildcard(recv_t):
                         _refuse_unpinned_stdlib_method(method, recv_t,
                                                        filename, line)
-                if len(args) != _BUILTIN_METHODS[method]:
+                if not _builtin_arity_ok(method, len(args)):
                     raise RevlError(filename, line,
                                     f"builtin `{method}` takes {_BUILTIN_METHODS[method]} "
                                     f"argument(s), {len(args)} given")
@@ -11351,7 +11361,7 @@ def _lower_component_pure_expr_node(expr, env: Env, scope: dict[str, str],
             recv_t = infer_ir(target, env.type_env, env.types, env.services)
             if _is_wildcard(recv_t):
                 _refuse_unpinned_stdlib_method(method, recv_t, filename, line)
-            if len(args) != _BUILTIN_METHODS[method]:
+            if not _builtin_arity_ok(method, len(args)):
                 raise RevlError(filename, line,
                                 f"builtin `{method}` takes {_BUILTIN_METHODS[method]} "
                                 f"argument(s), {len(args)} given")

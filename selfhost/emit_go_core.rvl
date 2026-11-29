@@ -2520,6 +2520,8 @@ fn builtin_text(method: Str, rt: Str, target: Str, args: List[Str], alias: Str) 
     if (is_str) { return `revlStrSlice(${target}, ${args[0]}, ${args[1]})` }
     return `revlListSlice(${target}, ${args[0]}, ${args[1]})`
   }
+  // `Str.indexOf(needle, from)` (issue #3512): the offset form is Str-only.
+  if (method == "indexOf" && args.length() == 2) { return `revlStrIndexFrom(${target}, ${args[0]}, ${args[1]})` }
   if (method == "indexOf") { return index_of_text(rt, target, args[0]) }
   if (method == "split") { return `revlStrSplit(${target}, ${args[0]})` }
   if (method == "join") { return `revlJoin(${target}, ${args[0]})` }

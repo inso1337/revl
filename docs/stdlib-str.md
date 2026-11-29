@@ -46,7 +46,7 @@ fault.
 | `lstrip(s)` | `Str -> Str` | strip leading ASCII whitespace |
 | `rstrip(s)` | `Str -> Str` | strip trailing ASCII whitespace |
 | `contains(s, sub)` | `(Str, Str) -> Bool` | does `s` contain `sub`; `""` is contained in every string |
-| `index_of(s, sub)` | `(Str, Str) -> Int` | first index of `sub`, or `-1` (named alias of `Str.indexOf`) |
+| `index_of(s, sub, from = 0)` | `(Str, Str, Int) -> Int` | first index of `sub` at or after code-point offset `from`, or `-1` (named alias of `Str.indexOf`); `from` clamps into `[0, length]` |
 | `last_index_of(s, sub)` | `(Str, Str) -> Int` | **last** index of `sub`, or `-1`; `""` → `s.length()` (Python `rfind`) |
 | `ident_tokens(s)` | `Str -> List[Str]` | maximal identifier runs, i.e. `re.findall(r"[A-Za-z_]\w*", s)` (ASCII `\w`) |
 | `split_top(s, sep)` | `(Str, Str) -> List[Str]` | split on single-char `sep` at bracket depth 0 (`[]` and `()`), each part trimmed; `""` → `[]` |

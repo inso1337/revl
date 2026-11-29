@@ -18,6 +18,7 @@ service Text {
   fn cut(s: Str) -> Str
   fn cutL(xs: List[Int]) -> List[Int]
   fn find(s: Str) -> Int
+  fn findFrom(s: Str, from: Int) -> Int
   fn findL(xs: List[Int]) -> Int
   fn words(s: Str) -> List[Str]
   fn glue(xs: List[Str]) -> Str
@@ -50,6 +51,7 @@ component Texts provides text: Text {
     fn cut(s) = s.slice(0, 2)
     fn cutL(xs) = xs.slice(1, 2)
     fn find(s) = s.indexOf("a")
+    fn findFrom(s, from) = s.indexOf("a", from)
     fn findL(xs) = xs.indexOf(3)
     fn words(s) = s.split(" ")
     fn glue(xs) = xs.join(",")

@@ -3761,6 +3761,8 @@ def _ts_builtin(method, target: str, args: list, arg_nodes: list, ctx: "_Ctx",
     if method == "concat":
         return f"{target}.concat({args[0]})"
     if method == "indexOf":
+        if len(args) == 2:
+            return f"revlStrIndexFrom({target}, {args[0]}, {args[1]})"
         return f"revlIndexOf({target}, {args[0]})"
     if method == "split":
         # docs/stdlib-2.0.md §split: an empty separator splits by CODE POINT.
@@ -5222,7 +5224,9 @@ _REVL_EQ_HELPER = """function revlEq(a: unknown, b: unknown): boolean {
 # one content compare and nothing else. The cache retains at most eight strings
 # and their arrays for the module's lifetime, and an array is never handed to a
 # mutating caller (`slice` copies). `revlIndexOf` deliberately stays on its own
-# `Array.from`: its argument is a fresh substring per call.
+# `Array.from`: its argument is a fresh substring per call. `revlStrIndexFrom`
+# (issue #3512) does use the cache: its offset is walked over the receiver, which
+# a scan hands in again at every hit.
 #
 # `revlCharAt`/`revlCharCodeAt` THROW for an index outside `0 <= i < length()`
 # (docs/stdlib-2.0.md §Str.codepoint_at). `revlCharAt` used to hand back `""`,
@@ -5285,6 +5289,14 @@ function revlIndexOf(x: string | unknown[], v: unknown): bigint {
   }
   for (let i = 0; i < x.length; i++) { if (revlEq(x[i], v)) return BigInt(i) }
   return -1n
+}
+function revlStrIndexFrom(x: string, v: string, from: bigint): bigint {
+  const c = revlCps(x)
+  const n = c.length
+  const k = from < 0n ? 0 : from > BigInt(n) ? n : Number(from)
+  const off = typeof c === "string" ? k : c.slice(0, k).join("").length
+  const at = x.indexOf(v, off)
+  return BigInt(at < 0 ? -1 : typeof c === "string" ? at : Array.from(x.slice(0, at)).length)
 }"""
 
 _STR_METHOD_NAMES = {"length", "slice", "charAt", "charCodeAt", "codepoint_at",

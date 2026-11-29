@@ -13,6 +13,8 @@ fn slen(s: Str) -> Int { return s.length() }
 fn head(s: Str) -> Str { return s.slice(0, 1) }
 fn catS(a: Str, b: Str) -> Str { return a.concat(b) }
 fn findS(s: Str, sub: Str) -> Int { return s.indexOf(sub) }
+// issue #3512: `Str.indexOf(needle, from)` searches from a code-point offset.
+fn findFromS(s: Str, sub: Str, from: Int) -> Int { return s.indexOf(sub, from) }
 fn parts(s: Str, sep: Str) -> List[Str] { return s.split(sep) }
 fn glue(xs: List[Str], sep: Str) -> Str { return xs.join(sep) }
 fn rep(s: Str, n: Int) -> Str { return s.repeat(n) }

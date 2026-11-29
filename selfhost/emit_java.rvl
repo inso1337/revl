@@ -1086,6 +1086,7 @@ fn v3_builtin(method: Str, target: Str, args: List[Str], recv: Str) -> Str {
   if (method == "div_floor" || method == "div_euclid" || method == "mod") {
     return `<<UNSUPPORTED-int-arith:${method}>>`
   }
+  if (method == "indexOf" && args.length() == 2) { return `revlIndexOf(${target}, ${args[0]}, ${args[1]})` }
   if (method == "indexOf") { return `revlIndexOf(${target}, ${args[0]})` }
   if (method == "split") { return `revlSplit(${target}, ${args[0]})` }
   if (method == "join") { return `revlJoin(${target}, ${args[0]})` }
@@ -3018,6 +3019,15 @@ fn stdlib_group_lines(name: Str) -> List[Str] {
       "private static long revlIndexOf(String s, String needle) {",
       "    int i = s.indexOf(needle);",
       "    return i < 0 ? -1 : s.codePointCount(0, i);",
+      "}",
+      "// Str.indexOf(needle, from) (issue #3512): `from` is a code-point offset,",
+      "// clamped into [0, length]; the answer is a code-point index.",
+      "private static long revlIndexOf(String s, String needle, long from) {",
+      "    int n = s.codePointCount(0, s.length());",
+      "    int k = (int) Math.min(Math.max(from, 0L), (long) n);",
+      "    int off = s.offsetByCodePoints(0, k);",
+      "    int i = s.indexOf(needle, off);",
+      "    return i < 0 ? -1 : k + s.codePointCount(off, i);",
       "}",
       "private static <T> long revlIndexOf(java.util.List<T> xs, T v) { return xs.indexOf(v); }",
     ]

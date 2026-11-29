@@ -7930,6 +7930,29 @@ def test_the_call_and_signature_layer_reaches_a_module_fn_body(admit):
         assert admit(src) == expected, src
 
 
+def test_indexof_start_offset_is_str_only_and_int_typed(admit):
+    """Issue #3512: `Str.indexOf(needle, from)` is the one builtin with an
+    optional second argument. The twin of `typecheck.builtin_check` admits it on
+    a Str receiver and refuses it on a List one, and refuses a non-Int offset,
+    with the reference's text."""
+    ok = 'fn f(s: Str, i: Int) -> Int { return s.indexOf(".", i + 1) }\n'
+    assert _ref(ok) == ("", "")
+    assert admit(ok) == ""
+    cases = [
+        ("fn f(xs: List[Int]) -> Int { return xs.indexOf(1, 0) }\n",
+         "T1|builtin `indexOf` takes a start offset only on a Str receiver, "
+         "got `List[Int]`"),
+        ('fn f(s: Str) -> Int { return s.indexOf("a", "b") }\n',
+         "T1|builtin `indexOf` start offset expects `Int`, got `Str`"),
+        ('fn f(s: Str) -> Int { return s.indexOf("a", 1, 2) }\n',
+         "TYPE|builtin `indexOf` takes 1 argument(s), 3 given"),
+    ]
+    for src, expected in cases:
+        ref_tag, ref_msg = _ref(src)
+        assert f"{ref_tag}|{ref_msg}" == expected, f"the probe drifted:\n{src}"
+        assert admit(src) == expected, src
+
+
 def test_a_defaulted_parameter_list_is_marked_sigd_so_its_arity_is_not_counted(admit):
     """A signature carrying a DEFAULT (item 187) builds a `sigd` row and its
     arity window is never counted: a call omitting the default must not be

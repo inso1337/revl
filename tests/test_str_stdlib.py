@@ -151,7 +151,7 @@ def test_module_file_is_the_documented_surface():
         "pub fn lstrip(s: Str) -> Str",
         "pub fn rstrip(s: Str) -> Str",
         "pub fn contains(s: Str, sub: Str) -> Bool",
-        "pub fn index_of(s: Str, sub: Str) -> Int",
+        "pub fn index_of(s: Str, sub: Str, from: Int = 0) -> Int",
         "pub fn last_index_of(s: Str, sub: Str) -> Int",
         "pub fn ident_tokens(s: Str) -> List[Str]",
         "pub fn split_top(s: Str, sep: Str) -> List[Str]",

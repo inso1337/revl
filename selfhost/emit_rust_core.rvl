@@ -1830,7 +1830,9 @@ pub fn render_builtin(node: Any, ctx: Ctx) -> Str {
   if (str_readonly_arg_builtin(method)) {
     let recv_type = v3_infer_type(target_node, ctx)
     var refs = []
+    var arg_i = 0
     for (a of args) {
+      arg_i = arg_i + 1
       var r = render_expr(a, ctx)
       // item 437d: these builtins take `&arg`, so an index-read argument only
       // needs a borrow — strip the element `.clone()` and let `&` borrow the
@@ -1838,18 +1840,23 @@ pub fn render_builtin(node: Any, ctx: Ctx) -> Str {
       // needle path below never applies to it; the two are disjoint.
       let iplace = strip_index_clone(a, r)
       if (iplace != "") { r = iplace }
-      if (method == "indexOf" && recv_type != "Str" && ctx.bp.has(ref_name(a))) {
+      let by_value = method == "indexOf" && arg_i == 2
+      if (!by_value && method == "indexOf" && recv_type != "Str" && ctx.bp.has(ref_name(a))) {
         // The List overload needs &String rather than the string overload's &str;
         // any receiver not known to be a Str (a bare `List` literal type, an
         // untyped field or call) takes it, as the reference does.
         r = `${r}.to_string()`
       }
       let lit = borrowed_str_lit(a)
-      if (lit != "" && (method != "indexOf" || recv_type == "Str")) { refs = refs.push(lit) }
+      // `Str.indexOf(needle, from)` (issue #3512): `from` is an `i64` passed by
+      // value, not a `&str` slot.
+      if (by_value) { refs = refs.push(r) }
+      else if (lit != "" && (method != "indexOf" || recv_type == "Str")) { refs = refs.push(lit) }
       else { refs = refs.push(`&${r}`) }
     }
     var helper = method
     if (method == "indexOf") { helper = "index_of" }
+    if (method == "indexOf" && args.length() == 2) { helper = "index_from" }
     if (method == "startsWith") { helper = "starts_with" }
     if (method == "endsWith") { helper = "ends_with" }
     return `${target}.revl_${helper}(${refs.join(", ")})`

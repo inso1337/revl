@@ -1642,6 +1642,8 @@ def _v3_builtin(method: object, target: str, args: list[str],
     if method == "mod":
         return f"revlMod({target}, {args[0]})"
     if method == "indexOf":
+        if len(args) == 2:
+            return f"revlIndexOf({target}, {args[0]}, {args[1]})"
         return f"revlIndexOf({target}, {args[0]})"
     if method == "split":
         return f"revlSplit({target}, {args[0]})"
@@ -1748,6 +1750,15 @@ def _stdlib_helper_source() -> list[str]:
         "private static long revlIndexOf(String s, String needle) {",
         "    int i = s.indexOf(needle);",
         "    return i < 0 ? -1 : s.codePointCount(0, i);",
+        "}",
+        "// Str.indexOf(needle, from) (issue #3512): `from` is a code-point offset,",
+        "// clamped into [0, length]; the answer is a code-point index.",
+        "private static long revlIndexOf(String s, String needle, long from) {",
+        "    int n = s.codePointCount(0, s.length());",
+        "    int k = (int) Math.min(Math.max(from, 0L), (long) n);",
+        "    int off = s.offsetByCodePoints(0, k);",
+        "    int i = s.indexOf(needle, off);",
+        "    return i < 0 ? -1 : k + s.codePointCount(off, i);",
         "}",
         "private static <T> long revlIndexOf(java.util.List<T> xs, T v) { return xs.indexOf(v); }",
         "// charAt/charCodeAt are Str-only; the index and the returned scalar",
