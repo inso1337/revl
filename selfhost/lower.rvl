@@ -24904,7 +24904,8 @@ fn lex_dollar_scan(ts: List[Token]) -> Verd {
     let t = tkc(ts, i)
     if (t.kind == "error" && t.text == "plain string does not interpolate") {
       return mk_verd(tagged("BAD", "a plain `\"...\"` string does not interpolate "
-        .concat("— the `$").concat("{...}` is emitted as literal text")), t.line)
+        .concat("— a complete `$")
+        .concat("{...}` in it is refused, not emitted literally (issue #3502)")), t.line)
     }
     i += 1
   }

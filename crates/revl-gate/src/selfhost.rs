@@ -26416,7 +26416,7 @@ fn lex_dollar_scan(ts: &[Token]) -> Verd {
     while (i < ts.revl_length()) {
         let t = tkc(ts, i);
         if ((t.kind == "error") && (t.text == "plain string does not interpolate")) {
-            return mk_verd(tagged("BAD", &((String::from("a plain `\"...\"` string does not interpolate ").revl_concat("— the `$")).revl_concat("{...}` is emitted as literal text"))), t.line);
+            return mk_verd(tagged("BAD", &((String::from("a plain `\"...\"` string does not interpolate ").revl_concat("— a complete `$")).revl_concat("{...}` in it is refused, not emitted literally (issue #3502)"))), t.line);
         }
         i = (i).checked_add(1i64).expect("revl: Int overflow");
     }
