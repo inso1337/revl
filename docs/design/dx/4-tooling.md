@@ -91,6 +91,23 @@ main, every function the audit named has grown 5 to 25 percent in seven weeks
 and none of the "smallest refactor" rows has landed, so the ratchet comes
 first.
 
+**D6. Every new refusal follows the plain-sentence contract of
+`2-language-surface.md` D3.** A refusal an author or operator can meet carries
+a `plain` sentence (one, two at most, naming the author's own identifier, no
+code, no issue number, no compiler file name) beside its code, and every new
+code has a `diagnostics.OTHER_CODES` row (`category`, `guarantee`, `meaning`,
+`fix`) so `revl explain <code>` answers. `tests/test_explain_coverage_2028.py`
+derives its roster from every `code="..."` string in the tree; a `refusal_code`
+on a session refusal is not in that scan, but the row is added anyway so the
+operator can ask `revl explain` about it. The MCP server attaches the sentence
+with `_plain_field` (`server.py:1303`). The new codes in this document:
+`FILES_CONTENT_WITHOUT_FILES`, `FILES_CONTENT_KEY_NOT_IN_FILES` (#3477),
+`HOST_NO_FORK` (#3459), `POLICY` and `ATTESTATION` (#2730 trace events, which
+are `code=` strings the roster scans). The LSP rename refusal (#2701) is an
+LSP `ResponseError` whose message is written to the same plain rule; it has no
+diagnostic code because the LSP wire carries none, and `revl explain` is not
+involved.
+
 ## 2. #3477: `revl_check` over several in-memory files compiled together
 
 **Problem.** `_SOURCE_INPUT` (`server.py:5835`) offers `source` (one file),
@@ -105,20 +122,52 @@ spreads it (`revl_check`, `revl_plan`, `revl_admit`, `revl_load`, `revl_swap`,
 ```json
 "files_content": {
   "type": "object",
-  "description": "in-memory text for entries of `files`, keyed by the same path spelling. A `files` entry with text here is compiled from it and never read from disk; the others are read from disk as before. `files` keeps the order. Files listed here are compiled TOGETHER as one program (no `use` between them); `modules` stays the map for `use` imports."
+  "description": "in-memory text for entries of `files`, keyed by the path as written in `files` (relative paths resolve against the sanctioned root, as `files` do). A `files` entry with text here is compiled from it and never read from disk; the others are read from disk as before. `files` keeps the order. Files listed here are compiled TOGETHER as one program (no `use` between them); `modules` stays the map for `use` imports."
 }
 ```
 
 Rules: `files` carries the order and the names, `files_content` the text, so
 nothing new has to be ordered. `files_content` without `files` is a usage
 refusal (`FILES_CONTENT_WITHOUT_FILES`, the `MODULES_WITHOUT_CANDIDATE` shape)
-and a key not listed in `files` is a usage refusal naming it. `source` +
-`files` + `files_content` compiles `<candidate>.rvl` first, then `files` in
-order. A `files` entry is jailed exactly as today (`_PATH_ARGUMENTS`, relative
-against the sanctioned root, absolute outside every root refused), whether or
-not its text is in memory, so an agent cannot name `/etc/anything` as a
-diagnostic path. A key that names a file on disk shadows it for this compile,
-which is what `compile_files(..., sources=)` already does for `modules`.
+and a key not listed in `files` is a usage refusal naming it
+(`FILES_CONTENT_KEY_NOT_IN_FILES`). Both carry a `plain` sentence and a
+`revl explain` row (D6). `source` + `files` + `files_content` compiles
+`<candidate>.rvl` first, then `files` in order. A `files` entry is jailed
+exactly as today (`_PATH_ARGUMENTS`, relative against the sanctioned root,
+absolute outside every root refused), whether or not its text is in memory, so
+an agent cannot name `/etc/anything` as a diagnostic path. A key that names a
+file on disk shadows it for this compile, which is what
+`compile_files(..., sources=)` already does for `modules`.
+
+**Keys resolve against the sanctioned roots, at the jail, like `files`.**
+Before any handler runs, the path jail rewrites every relative `files` entry
+in place to the absolute path it names inside a sanctioned root
+(`_absolutise_path_arguments`, `server.py:339`, through `_root_resolved`,
+`:313`, which joins the spelling to each root in the operator's order and
+never consults the process cwd; issue #2038). `files_content` is a dict, not a
+path argument, so its keys would otherwise reach the handler as the caller
+wrote them, and an `os.path.abspath(key)` there would resolve against the cwd:
+under `--root` a relative key would never equal its rewritten `files` entry,
+the match would fail or be refused, and the disk file would be read. So the
+jail step at `:612` gains one more rewrite, right after
+`_absolutise_path_arguments`: `_absolutise_source_map_keys(arguments, roots,
+unadmitted)` rewrites each top-level `files_content` key through
+`_root_resolved` (an absolute key gets `_within_roots`'s realpath rule, a
+relative key the root join) and appends a key no root admits to `unadmitted`,
+so it is refused with the caller's own spelling by the same message `files`
+gets. From that point on both `files` entries and `files_content` keys are
+root-resolved absolute paths, "the same spelling" is plain equality, and every
+later reader (`_compile_candidate`'s `in_memory` map, `_collect_module_keys` at
+`:491`, whose `os.path.abspath` on an already absolute key is the identity,
+and `_files_source`) sees the one resolved form. The rewrite applies at the top
+level of a tool call only (the depth rule of `_collect_path_arguments`, #2033):
+a snapshot's nested `sources.files_content` is already keyed by the absolute
+paths `persist._materialize` wrote and is left as it is.
+
+**Review response (final review, point 1).** Fixed: the keys are rewritten by
+the same `_root_resolved` rule at the same place as `files`, and the handler
+never calls `os.path.abspath` on a caller key. Test 9 runs the server with a
+cwd that is not the root.
 
 **Why this name.** The review found that `sources`, the first draft's choice,
 is the top-level key of a `revl_restore` snapshot (`snap.get("sources")`,
@@ -153,15 +202,28 @@ test.
     `_refuse_files_content_shape(arguments)` in the usage-refusal family
     (`:4563` onward) for the two usage cases above, run from `_tool_check`,
     `_tool_plan`, `_tool_admit`, `_tool_swap` and the load path before
-    `compile_under_authoring`.
+    `compile_under_authoring`. Each refusal is a `_session_error(...,
+    category="usage", refusal_code=..., **_plain_field(...))` (the helper at
+    `:1303`) with these sentences: `FILES_CONTENT_WITHOUT_FILES`: "`files_content`
+    gives text for entries of `files`; list the files, in order, in `files`
+    too." `FILES_CONTENT_KEY_NOT_IN_FILES`: "`<key>` has text in
+    `files_content` but is not listed in `files`; add it to `files` or drop
+    it." Both codes get a `diagnostics.OTHER_CODES` row (`category: "usage"`,
+    `guarantee`, `meaning`, `fix`), so `revl explain FILES_CONTENT_WITHOUT_FILES`
+    answers (D6).
+  - The jail (`:612`): `_absolutise_source_map_keys` as described above,
+    beside `_absolutise_path_arguments`; `_SOURCE_MAP_ARGUMENTS` itself is
+    unchanged.
   - `compile_under_authoring(source, files, ..., files_content=None)` (`:790`)
-    and `_compile_candidate(...)` (`:1052`): merge `{abspath(k): v}` into
-    `in_memory` beside the providers and `modules`, after
-    `_refuse_provider_displacement` (`:991`) has checked the new keys against
-    operator providers as it checks `modules` keys. In `_compile_once`
-    (`:1080`) the co-root branch becomes additive: `paths = ([candidate] if
-    source) + [abspath(f) for f in files] + co_root_paths`, replacing today's
-    `if source ... elif files` (`:1084-1091`). Both arms of the two-compile
+    and `_compile_candidate(...)` (`:1052`): merge `files_content` into
+    `in_memory` beside the providers and `modules`, keyed by the already
+    root-resolved keys the jail wrote (no `os.path.abspath` on a caller key),
+    after `_refuse_provider_displacement` (`:991`) has checked the new keys
+    against operator providers as it checks `modules` keys. In
+    `_compile_once` (`:1080`) the co-root branch becomes additive: `paths =
+    ([candidate] if source) + list(files) + co_root_paths` (the `files`
+    entries are absolute by then), replacing today's `if source ... elif
+    files` (`:1084-1091`). Both arms of the two-compile
     shape (the decision compile under `profile` and the composition compile
     with providers as co-roots, `:1111-1115`) go through `_compile_once`, so
     both see the in-memory roots. The single-`source` case with no `files`
@@ -229,6 +291,19 @@ test.
 8. Two-compile shape: with an operator `--provider`, a `files_content` root
    that `use`s its own `modules` entry compiles in both arms (the issue #316
    shape).
+9. The cwd is not the root: `set_authoring_trust(roots=(root,))` with
+   `monkeypatch.chdir(elsewhere)`; `elsewhere/a.rvl` and `root/a.rvl` both
+   exist on disk with texts that would each fail differently; `revl_check
+   {"files": ["a.rvl", "b.rvl"], "files_content": {"a.rvl": ..., "b.rvl": ...}}`
+   compiles the in-memory text (green), the answer's file names are
+   `root/a.rvl` and `root/b.rvl`, and a second call with `files_content`
+   holding only `a.rvl` reads `root/b.rvl`, never `elsewhere/b.rvl`. Fails on a
+   design that used `os.path.abspath` on the keys: the match misses and the
+   disk text is compiled.
+10. D6: the two usage refusals carry `plain` and `refusal_code`;
+    `revl explain FILES_CONTENT_WITHOUT_FILES` and `revl explain
+    FILES_CONTENT_KEY_NOT_IN_FILES` answer with the catalogue rows;
+    `tests/test_explain_coverage_2028.py` passes.
 
 **Review response (finding 7).** Fixed: the origin vocabulary is reused so
 snapshot, restore and WAL round-trip without new keys (test 6), the co-root
@@ -319,9 +394,11 @@ the session lock).
 - `host_turn()`: a context manager over `self.transport.binding.lock`.
 - `HostDispatcher(ServerDispatcher)` in the new module: `handle(message)`
   first reads `params.name` of a `tools/call` and refuses `revl_fork` and
-  `revl_fork_confirm` with a JSON-RPC error naming the reason (a faceless
-  listener's host holds its own session reference, so a fork cannot be
-  followed); then returns `around(lambda: server.handle(message))` when
+  `revl_fork_confirm` with the server's refusal payload (`_session_error(...,
+  category="session", refusal_code="HOST_NO_FORK", **_plain_field("this
+  session belongs to a host process that holds it directly, so it cannot be
+  forked here; change it in place with `revl_swap`, or ask the host to fork"))`,
+  plus an `OTHER_CODES` row for `HOST_NO_FORK`, per D6); then returns `around(lambda: server.handle(message))` when
   `around_dispatch` was given, else `server.handle(message)`. The refusal is
   by tool name, not through `before=`: `CallerBinding.as_caller`
   (`http_transport.py:245-256`) passes `before(session)` only, with no verb.
@@ -459,9 +536,13 @@ symbol is not declared in this document; any `ident` token with the same name
 anywhere in the document resolves to a different symbol whose scope overlaps
 the renamed symbol's scope (the shadowing case: renaming either side would
 change what the other side's tokens mean); or `newName` is already visible at
-any reference site (capture). The refusal message names the line that blocks
-it. What remains is the set of renames whose edit is the full reference set
-plus the declaration, and nothing else in the file can be affected.
+any reference site (capture). The refusal is an LSP `ResponseError` whose
+message follows D6's plain rule: one sentence naming the identifier and the
+line that blocks it, for example "`pick` is also bound by `let pick` on line
+14, so renaming it would change what that line means; rename the `let` first."
+No diagnostic code, since the LSP wire carries none. What remains is the set
+of renames whose edit is the full reference set plus the declaration, and
+nothing else in the file can be affected.
 
 **Review response (finding 4).** Fixed: binding lines and columns are
 recorded (from the lexer's token spans, since the parser has none), resolution
@@ -607,7 +688,13 @@ codes it covers are listed; a G2 swap refusal is tested.
   when `args.trace` is set, writes a one-event trace with
   `why_runtime.write_trace`, then calls `_fail`. The code is `exc.code` for
   the `RevlError` from `refuse_admission`, `POLICY` for the policy refusals,
-  `ATTESTATION` for the bind failure.
+  `ATTESTATION` for the bind failure. `POLICY` and `ATTESTATION` are new
+  `code=` strings, so each gets a `diagnostics.OTHER_CODES` row (`category:
+  "admission"`, the guarantee being the `--policy` gate and the attestation
+  binding rule respectively, with `meaning` and `fix`), and
+  `tests/test_explain_coverage_2028.py` stays green (D6). They are counts in a
+  trace, not refusals an author reads, so they carry no `plain` sentence; the
+  refusal the operator sees is the existing `_fail` text, unchanged.
 - MCP session: one hook beside `_brief.observe` in `server.handle`
   (`server.py:8354`): `_gate_record.observe(SESSION, verb, payload)` in a new
   `src/revl/mcp/gate_record.py`, which applies the filter above for `verb in
