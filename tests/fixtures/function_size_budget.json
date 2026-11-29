@@ -235,14 +235,16 @@
    }
   },
   "src/revl/__main__.py": {
-   "_run_audit": {
-    "recorded": 502,
-    "ceiling": 502,
-    "raised": []
-   },
    "_dispatch": {
     "recorded": 264,
     "ceiling": 264,
+    "raised": []
+   }
+  },
+  "src/revl/cli/audit.py": {
+   "_run_audit": {
+    "recorded": 502,
+    "ceiling": 502,
     "raised": []
    }
   },
