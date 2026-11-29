@@ -113,7 +113,160 @@ fn span(line: i64, start: usize, end: usize) -> Value {
 /// `None` for "ask the reference".
 fn resolve<'a>(table: &'a Symbols, text: &str, line: i64, character: i64) -> Option<&'a Symbol> {
     let (word, _start, _end) = word_at(text, line, character)?;
-    table.get(&word)
+    lookup(table, text, &word)
+}
+
+/// The table's declaration for a word, unless a binder the table does not
+/// track may shadow it: then the reference decides.
+fn lookup<'a>(table: &'a Symbols, text: &str, word: &str) -> Option<&'a Symbol> {
+    if binder_names(text).iter().any(|name| name == word) {
+        return None;
+    }
+    table.get(word)
+}
+
+/// A token of the binder scan: an identifier or keyword, or one of the
+/// punctuation marks the scan reads.
+#[derive(PartialEq)]
+enum Mark {
+    Word(String),
+    Open(char),
+    Close(char),
+    Arrow,
+    Other(char),
+}
+
+/// Words and the brackets and `=>` around them, skipping string literals
+/// and `//` comments. Coarse on purpose: it only has to find binders.
+fn marks(text: &str) -> Vec<Mark> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '/' && chars.get(i + 1) == Some(&'/') {
+            while i < chars.len() && chars[i] != '\n' {
+                i += 1;
+            }
+        } else if c == '"' {
+            i += 1;
+            while i < chars.len() && chars[i] != '"' {
+                i += if chars[i] == '\\' { 2 } else { 1 };
+            }
+            i += 1;
+            out.push(Mark::Other('"'));
+        } else if c.is_ascii_alphabetic() || c == '_' {
+            let start = i;
+            while i < chars.len() && is_word(chars[i]) {
+                i += 1;
+            }
+            out.push(Mark::Word(chars[start..i].iter().collect()));
+        } else if c == '=' && chars.get(i + 1) == Some(&'>') {
+            out.push(Mark::Arrow);
+            i += 2;
+        } else {
+            out.push(match c {
+                '(' | '[' | '{' => Mark::Open(c),
+                ')' | ']' | '}' => Mark::Close(c),
+                _ if c.is_whitespace() => {
+                    i += 1;
+                    continue;
+                }
+                _ => Mark::Other(c),
+            });
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Every name a `for`, a match arm, an arrow or a `let` pattern binds, which
+/// the reference records as a local and `revl_gate::symbols` does not:
+/// `for (x of xs)`, the words in a parenthesised group right before `=>`
+/// (`Some(v) =>`, `(a, b) =>`, also past a return annotation as in
+/// `(a): Int =>`), a word right before `=>`, and every word of a
+/// `let {...}` or `let [...]` pattern however many lines it spans. An
+/// over-approximation, like the gate's own local list: an extra name only
+/// sends the request to the reference.
+fn binder_names(text: &str) -> Vec<String> {
+    let marks = marks(text);
+    let word = |index: usize| match marks.get(index) {
+        Some(Mark::Word(text)) => Some(text.as_str()),
+        _ => None,
+    };
+    let mut names: Vec<String> = Vec::new();
+    let mut opens: Vec<usize> = Vec::new();
+    for (index, mark) in marks.iter().enumerate() {
+        match mark {
+            Mark::Word(text) if text == "for" => {
+                if marks.get(index + 1) == Some(&Mark::Open('(')) {
+                    if let Some(bound) = word(index + 2) {
+                        names.push(bound.to_string());
+                    }
+                }
+            }
+            Mark::Word(text) if text == "let" => {
+                if let Some(Mark::Open(open)) = marks.get(index + 1) {
+                    let close = if *open == '{' { '}' } else { ']' };
+                    let mut depth = 0usize;
+                    for later in &marks[index + 1..] {
+                        match later {
+                            Mark::Open(_) => depth += 1,
+                            Mark::Close(c) => {
+                                depth = depth.saturating_sub(1);
+                                if depth == 0 && *c == close {
+                                    break;
+                                }
+                            }
+                            Mark::Word(bound) => names.push(bound.clone()),
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            Mark::Open('(') => opens.push(index),
+            Mark::Close(')') => {
+                if let Some(start) = opens.pop() {
+                    let arrow = marks.get(index + 1) == Some(&Mark::Arrow)
+                        || (marks.get(index + 1) == Some(&Mark::Other(':'))
+                            && annotation_arrow(&marks, index + 2).is_some());
+                    if arrow {
+                        names.extend((start + 1..index).filter_map(|i| word(i).map(str::to_string)));
+                    }
+                }
+            }
+            Mark::Arrow => {
+                if let Some(bound) = index.checked_sub(1).and_then(word) {
+                    names.push(bound.to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// The index of the `=>` that ends the type starting at `index`, when the
+/// marks there read as a type (words, `.`, `?`, `->`, and balanced brackets
+/// with commas inside them) and a `=>` follows it.
+fn annotation_arrow(marks: &[Mark], mut index: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut seen = false;
+    while let Some(mark) = marks.get(index) {
+        match mark {
+            Mark::Open('(' | '[') => depth += 1,
+            Mark::Close(')' | ']') => depth = depth.checked_sub(1)?,
+            Mark::Other(',') if depth > 0 => {}
+            Mark::Word(_) | Mark::Other('.' | '?' | '-' | '>') => {}
+            Mark::Arrow if seen && depth == 0 => return Some(index),
+            _ => return None,
+        }
+        seen = true;
+        index += 1;
+    }
+    None
 }
 
 /// `textDocument/definition` answered natively: the declaration's own line, and
@@ -155,7 +308,7 @@ pub fn answerable(published: Option<&Value>) -> bool {
 /// The SYMBOL half of `textDocument/hover`, answered natively.
 pub fn hover(table: &Symbols, text: &str, line: i64, character: i64) -> Option<Value> {
     let (word, start, end) = word_at(text, line, character)?;
-    let symbol = table.get(&word)?;
+    let symbol = lookup(table, text, &word)?;
     let detail = symbol.detail.as_ref()?;
     Some(json!({
         "contents": {"kind": "markdown", "value": format!("```revl\n{detail}\n```")},
@@ -246,6 +399,29 @@ mod tests {
         // a cursor just past `service` still names it, not the next word
         assert_eq!(word_at(SOURCE, 0, 7).unwrap().0, "service");
         assert!(word_at(SOURCE, 0, 16).is_none()); // the `{`
+    }
+
+    #[test]
+    fn binders_the_gate_does_not_track_send_the_name_to_the_reference() {
+        let source = "fn item(n: Int) -> Int {\n  return n\n}\n\
+                      fn walk(xs: List[Int]) -> Int {\n  for (item of xs) {\n  }\n\
+                      let got = match first(xs) {\n    Some(hit) => hit,\n  }\n\
+                      let f = (one, two) => one\n  let g = lone => lone\n\
+                      let h = (ret): List[Int?] => ret\n\
+                      let {\n    deep\n  } = row\n  return 0\n}\n";
+        let names = binder_names(source);
+        for bound in ["item", "hit", "one", "two", "lone", "deep", "ret"] {
+            assert!(names.iter().any(|name| name == bound), "{bound} missing from {names:?}");
+        }
+        assert!(!names.iter().any(|name| name == "walk"));
+        assert!(!names.iter().any(|name| name == "first"));
+        // `item` is declared as a fn, but a `for` binds it too: no native answer
+        let table = table_for(source);
+        let uri = json!("file:///a.rvl");
+        assert!(definition(&table, source, &uri, 0, 3).is_none());
+        assert!(hover(&table, source, 0, 3).is_none());
+        // ... while a name no binder takes is still answered natively
+        assert!(definition(&table, source, &uri, 3, 3).is_some());
     }
 
     #[test]

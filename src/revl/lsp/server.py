@@ -2,8 +2,8 @@
 documents.
 
 It answers `textDocument/hover`, `textDocument/definition`,
-`textDocument/codeAction`, `textDocument/documentSymbol` and
-`textDocument/references`, and pushes `textDocument/publishDiagnostics` on
+`textDocument/codeAction`, `textDocument/documentSymbol`,
+`textDocument/references` and `textDocument/completion`, and pushes `textDocument/publishDiagnostics` on
 every open and edit. The document lifecycle (`didOpen`/`didChange`/`didClose`)
 keeps a full-text mirror per URI; the analysis is stateless over that text.
 
@@ -30,6 +30,7 @@ import sys
 from . import protocol
 from .analysis import (
     compute_code_actions,
+    compute_completions,
     compute_definition,
     compute_diagnostics,
     compute_document_symbols,
@@ -109,6 +110,8 @@ class LspServer:
             return [protocol.response(request_id, self._document_symbol(params))]
         if method == "textDocument/references":
             return [protocol.response(request_id, self._references(params))]
+        if method == "textDocument/completion":
+            return [protocol.response(request_id, self._completion(params))]
 
         if request_id is None:
             return []  # an unknown notification is ignored, per the spec
@@ -126,6 +129,8 @@ class LspServer:
                 # the outline and find-references within one document (#2701)
                 "documentSymbolProvider": True,
                 "referencesProvider": True,
+                # names in force at the cursor, then the keywords (#2701)
+                "completionProvider": {"resolveProvider": False, "triggerCharacters": []},
             },
             "serverInfo": SERVER_INFO,
         }
@@ -192,6 +197,12 @@ class LspServer:
         include = include if isinstance(include, bool) else True
         return compute_references(self._documents[uri], uri, position, include,
                                   _filename(uri))
+
+    def _completion(self, params: dict):
+        uri, position = _locate(params)
+        if uri not in self._documents:
+            return []
+        return compute_completions(self._documents[uri], position, _filename(uri))
 
     def _code_action(self, params: dict):
         uri = _str(_dict(params.get("textDocument")).get("uri"))
