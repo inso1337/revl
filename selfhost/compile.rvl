@@ -376,6 +376,60 @@ extern pure fn display_path(path: Str) -> Str = @py {
     except ValueError:
         return os.path.abspath(path)
 }
+  = @ts {
+    // `os.path.relpath` is lexical: both the path and the working directory are
+    // normalised and the common prefix dropped. `relpath("")` raises, and the py
+    // arm then answers `abspath("")`, the working directory itself.
+    const nodePath = (process as any).getBuiltinModule("node:path");
+    if (path === "") return process.cwd();
+    const rel = nodePath.relative(process.cwd(), nodePath.resolve(path));
+    return rel === "" ? "." : rel;
+  }
+  = @rs {
+    fn lexical_abs(p: &std::path::Path) -> std::path::PathBuf {
+        let joined = if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            std::env::current_dir().unwrap_or_default().join(p)
+        };
+        let mut out = std::path::PathBuf::new();
+        for c in joined.components() {
+            match c {
+                std::path::Component::ParentDir => {
+                    out.pop();
+                }
+                std::path::Component::CurDir => {}
+                other => out.push(other.as_os_str()),
+            }
+        }
+        out
+    }
+    // `os.path.relpath` is lexical: both the path and the working directory are
+    // normalised and the common prefix dropped. `relpath("")` raises, and the py
+    // arm then answers `abspath("")`, the working directory itself.
+    let cwd = lexical_abs(std::path::Path::new("."));
+    if path.is_empty() {
+        return cwd.to_string_lossy().into_owned();
+    }
+    let target = lexical_abs(std::path::Path::new(&path));
+    let t: Vec<std::path::Component> = target.components().collect();
+    let c: Vec<std::path::Component> = cwd.components().collect();
+    let mut i = 0;
+    while i < t.len() && i < c.len() && t[i] == c[i] {
+        i += 1;
+    }
+    let mut parts: Vec<String> = Vec::new();
+    for _ in i..c.len() {
+        parts.push(String::from(".."));
+    }
+    for comp in &t[i..] {
+        parts.push(comp.as_os_str().to_string_lossy().into_owned());
+    }
+    if parts.is_empty() {
+        return String::from(".");
+    }
+    parts.join("/")
+  }
 
 // Issue #2089: the SECOND host crossing, and the reason the first one cannot
 // double for it. An extern's `= @backend ref SYM from "PATH"` arm lowers to the

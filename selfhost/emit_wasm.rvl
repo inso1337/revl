@@ -74,8 +74,6 @@ use "../stdlib/str.rvl" { str_utf8_bytes }
 // The literal-body host numeral: `_expr` renders an Int literal's numeral as
 // `str(value)`. Sourced here so the text is exactly Python's.
 extern pure fn num_str(v: Any) -> Str = @py { return str(v) }
-// Bit-exact WAT hexadecimal literal formatting, like the reference's float.hex.
-extern pure fn float_hex(v: Any) -> Str = @py { return float.hex(v) }
   = @ts {
     const pyFloat = (f: number): string => {
       if (Number.isNaN(f)) return "nan";
@@ -170,6 +168,59 @@ extern pure fn float_hex(v: Any) -> Str = @py { return float.hex(v) }
         },
         Err(_) => String::new(),
     }
+  }
+// Bit-exact WAT hexadecimal literal formatting, like the reference's float.hex.
+extern pure fn float_hex(v: Any) -> Str = @py { return float.hex(v) }
+  = @ts {
+    // `float.hex`: the sign, `0x1.` and the 13 hex digits of the fraction, then
+    // `p` and the signed unbiased exponent; a subnormal reads `0x0.<frac>p-1022`
+    // and a zero `0x0.0p+0`, both as CPython spells them.
+    const f = typeof v === "bigint" ? Number(v) : (v as number);
+    if (Number.isNaN(f)) return "nan";
+    if (!Number.isFinite(f)) return f < 0 ? "-inf" : "inf";
+    const dv = new DataView(new ArrayBuffer(8));
+    dv.setFloat64(0, f);
+    const hi = dv.getUint32(0);
+    const lo = dv.getUint32(4);
+    const sign = hi >>> 31 ? "-" : "";
+    const e = (hi >>> 20) & 0x7ff;
+    const frac = (hi & 0xfffff).toString(16).padStart(5, "0") + lo.toString(16).padStart(8, "0");
+    if (e === 0) {
+      if (frac === "0000000000000") return sign + "0x0.0p+0";
+      return sign + "0x0." + frac + "p-1022";
+    }
+    const x = e - 1023;
+    return sign + "0x1." + frac + "p" + (x < 0 ? "-" : "+") + String(Math.abs(x));
+  }
+  = @rs {
+    // `float.hex`: the sign, `0x1.` and the 13 hex digits of the fraction, then
+    // `p` and the signed unbiased exponent; a subnormal reads `0x0.<frac>p-1022`
+    // and a zero `0x0.0p+0`, both as CPython spells them.
+    let f: f64 = match v.downcast::<serde_json::Value>() {
+        Ok(j) => match &*j {
+            serde_json::Value::Number(n) => n.as_f64().unwrap_or(0.0),
+            _ => 0.0,
+        },
+        Err(_) => 0.0,
+    };
+    if f.is_nan() {
+        return String::from("nan");
+    }
+    if f.is_infinite() {
+        return String::from(if f < 0.0 { "-inf" } else { "inf" });
+    }
+    let bits = f.to_bits();
+    let sign = if bits >> 63 == 1 { "-" } else { "" };
+    let e = ((bits >> 52) & 0x7ff) as i32;
+    let frac = bits & ((1u64 << 52) - 1);
+    if e == 0 {
+        if frac == 0 {
+            return format!("{}0x0.0p+0", sign);
+        }
+        return format!("{}0x0.{:013x}p-1022", sign, frac);
+    }
+    let x = e - 1023;
+    format!("{}0x1.{:013x}p{}{}", sign, frac, if x < 0 { "-" } else { "+" }, x.abs())
   }
 // A real newline — the line SEPARATOR (`"\n".join(lines)` in the reference).
 extern pure fn newline() -> Str = @py { return chr(10) }

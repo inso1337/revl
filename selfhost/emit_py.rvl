@@ -309,29 +309,15 @@ extern pure fn ctx_read(key: Str) -> Str = @py {
       "class", "continue", "def", "del", "elif", "else", "except", "finally", "for",
       "from", "global", "if", "import", "in", "is", "lambda", "nonlocal", "not", "or",
       "pass", "raise", "return", "try", "while", "with", "yield",
-      "_", "case", "match", "type",
     ];
-    const builtinNames = [
-      "AssertionError", "AttributeError", "Exception", "IndexError", "KeyError",
-      "OverflowError", "RuntimeError", "TypeError",
-      "abs", "bool", "bytes", "callable", "chr", "dict", "float", "getattr",
-      "globals", "hasattr", "hash", "int", "isinstance", "len", "list", "max",
-      "min", "next", "object", "ord", "range", "realm_label", "repr", "reversed",
-      "set", "setattr", "sorted", "str", "tuple", "type",
-    ];
-    const typeNames = ["Ok", "Err", "_RevlNoLiveWorker", "_RevlRouter"];
-    const tempNames = ["_bi", "_fv", "_rc", "_f", "_r", "_inspect", "_body", "_run"];
-    const tempRe = /^(?:_ov\d+|_effect_\d+|_timer_\d+(?:_h|_inflight|_cancel)?|_[A-Z0-9_]*_CONFIG|_+[rR][eE][vV][lL][\p{L}\p{N}_]*)$/u;
-    const isTemp = (n: string): boolean => temps && (tempNames.includes(n) || tempRe.test(n));
-    let root = name;
-    while (root !== "") {
-      if (keywords.includes(root) || (builtins && builtinNames.includes(root)) || (types && typeNames.includes(root)) || isTemp(root)) {
-        return name + "_";
-      }
-      if (!root.endsWith("_")) break;
-      root = root.slice(0, -1);
+    if (keywords.includes(key)) {
+      // Python's repr of a str: single quotes unless the text holds one and no
+      // double quote, with the backslash and the chosen quote escaped.
+      const q = key.includes("'") && !key.includes('"') ? '"' : "'";
+      const body = key.replace(/\\/g, "\\\\").replace(new RegExp(q, "g"), "\\" + q);
+      return "getattr(_revl_ctx, " + q + body + q + ")";
     }
-    return name;
+    return "_revl_ctx." + key;
   }
   = @rs {
     let keywords = [
@@ -339,63 +325,21 @@ extern pure fn ctx_read(key: Str) -> Str = @py {
         "class", "continue", "def", "del", "elif", "else", "except", "finally", "for",
         "from", "global", "if", "import", "in", "is", "lambda", "nonlocal", "not", "or",
         "pass", "raise", "return", "try", "while", "with", "yield",
-        "_", "case", "match", "type",
     ];
-    let builtin_names = [
-        "AssertionError", "AttributeError", "Exception", "IndexError", "KeyError",
-        "OverflowError", "RuntimeError", "TypeError",
-        "abs", "bool", "bytes", "callable", "chr", "dict", "float", "getattr",
-        "globals", "hasattr", "hash", "int", "isinstance", "len", "list", "max",
-        "min", "next", "object", "ord", "range", "realm_label", "repr", "reversed",
-        "set", "setattr", "sorted", "str", "tuple", "type",
-    ];
-    let type_names = ["Ok", "Err", "_RevlNoLiveWorker", "_RevlRouter"];
-    let temp_names = ["_bi", "_fv", "_rc", "_f", "_r", "_inspect", "_body", "_run"];
-    let digits_to_end = |s: &str| -> bool { !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()) };
-    let is_temp = |n: &str| -> bool {
-        if temp_names.contains(&n) { return true; }
-        if let Some(rest) = n.strip_prefix("_ov") {
-            if digits_to_end(rest) { return true; }
-        }
-        if let Some(rest) = n.strip_prefix("_effect_") {
-            if digits_to_end(rest) { return true; }
-        }
-        if let Some(rest) = n.strip_prefix("_timer_") {
-            for suffix in ["_h", "_inflight", "_cancel", ""] {
-                if let Some(d) = rest.strip_suffix(suffix) {
-                    if digits_to_end(d) { return true; }
-                }
+    if keywords.contains(&key.as_str()) {
+        // Python's repr of a str: single quotes unless the text holds one and no
+        // double quote, with the backslash and the chosen quote escaped.
+        let q = if key.contains('\'') && !key.contains('"') { '"' } else { '\'' };
+        let mut body = String::new();
+        for ch in key.chars() {
+            if ch == '\\' || ch == q {
+                body.push('\\');
             }
+            body.push(ch);
         }
-        if n.len() >= 8 && n.starts_with("_") && n.ends_with("_CONFIG") {
-            let mid = &n[1..n.len() - 7];
-            if mid.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_') { return true; }
-        }
-        let stripped = n.trim_start_matches('_');
-        if stripped.len() < n.len() {
-            let head: String = stripped.chars().take(4).collect();
-            if head.to_lowercase() == "revl" {
-                let tail: String = stripped.chars().skip(4).collect();
-                if tail.chars().all(|c| c.is_alphanumeric() || c == '_') { return true; }
-            }
-        }
-        false
-    };
-    let mut root: &str = name.as_str();
-    while !root.is_empty() {
-        let hit = keywords.contains(&root)
-            || (builtins && builtin_names.contains(&root))
-            || (types && type_names.contains(&root))
-            || (temps && is_temp(root));
-        if hit {
-            return format!("{}_", name);
-        }
-        if !root.ends_with('_') {
-            break;
-        }
-        root = &root[..root.len() - 1];
+        return format!("getattr(_revl_ctx, {}{}{})", q, body, q);
     }
-    name
+    format!("_revl_ctx.{}", key)
   }
 fn mangle_kw(name: Str) -> Str { return mangle_with(name, false, false, false) }
 fn mangle_type(name: Str) -> Str { return mangle_with(name, true, true, true) }
@@ -411,6 +355,34 @@ extern pure fn host_param_refusal(name: Str) -> Str = @py {
         return "scaffolding"
     return ""
 }
+  = @ts {
+    const keywords = [
+      "False", "None", "True", "and", "as", "assert", "async", "await", "break",
+      "class", "continue", "def", "del", "elif", "else", "except", "finally", "for",
+      "from", "global", "if", "import", "in", "is", "lambda", "nonlocal", "not", "or",
+      "pass", "raise", "return", "try", "while", "with", "yield",
+      "_", "case", "match", "type",
+    ];
+    if (keywords.includes(name)) return "keyword";
+    if (name.startsWith("_") && name.replace(/^_+/, "").startsWith("revl")) return "scaffolding";
+    return "";
+  }
+  = @rs {
+    let keywords = [
+        "False", "None", "True", "and", "as", "assert", "async", "await", "break",
+        "class", "continue", "def", "del", "elif", "else", "except", "finally", "for",
+        "from", "global", "if", "import", "in", "is", "lambda", "nonlocal", "not", "or",
+        "pass", "raise", "return", "try", "while", "with", "yield",
+        "_", "case", "match", "type",
+    ];
+    if keywords.contains(&name.as_str()) {
+        return String::from("keyword");
+    }
+    if name.starts_with('_') && name.trim_start_matches('_').starts_with("revl") {
+        return String::from("scaffolding");
+    }
+    String::new()
+  }
 // `_snake` / `_pascal` verbatim (backends/python/emit.py): the component's apply
 // fn name is `_<snake>_apply`, a provision class is `_<Pascal>`.
 extern pure fn snake(name: Str) -> Str = @py {

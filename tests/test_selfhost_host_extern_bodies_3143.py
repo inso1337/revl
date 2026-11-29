@@ -36,8 +36,8 @@ sys.path.insert(0, str(ROOT / "src"))
 from revl.lexer import _HOST_TRIVIA, _match_brace  # noqa: E402
 
 SELFHOST = ROOT / "selfhost"
-FILES = ["compile", "emit_go", "emit_go_core", "emit_java", "emit_py", "emit_rust", "emit_ts",
-         "emit_wasm", "lower"]
+FILES = ["compile", "emit_go", "emit_go_core", "emit_java", "emit_py", "emit_py_core",
+         "emit_rust", "emit_rust_core", "emit_ts", "emit_wasm", "lower"]
 
 _DECL = re.compile(
     r"^(?:pub )?extern (?:pure )?fn (\w+)\(([^)]*)\)\s*->\s*([^\n=]+?)\s*(?==|\n|$)", re.M)
@@ -118,6 +118,17 @@ DEDENT = ["", "    a\n    b", "    a\n  b", "\t a\n \tb", "  a\n\n  b\n   \n  c"
           "  a\r\n  b", "  \n  x", "   \n", " a\n  b\n c", "\tx\n\ty\n", "  a\n  \n",
           "  a\n \n"]
 HASH = ["", "abc", "é日本😀", "a" * 1000, "x" * 55, "y" * 56, "z" * 64, "w" * 119]
+FLOATS = [v for v in NUMS if isinstance(v, float)] + [2.2250738585072014e-308, 4.9e-324,
+                                                       1.0, -1.0, 2.0, 0.5, 65536.0]
+# `display_path` is `os.path.relpath` from the working directory; the probes are
+# spelled off that directory so the three tiers see the same tree.
+_CWD = os.getcwd()
+PATHS = [os.path.join(_CWD, "selfhost", "compile.rvl"), "selfhost/compile.rvl",
+         "./selfhost/../selfhost/compile.rvl", os.path.join(_CWD, "a", "..", "b.rvl"),
+         os.path.join(os.path.dirname(_CWD), "x.rvl"), _CWD, ".", "", "a/", "/",
+         "/tmp/x.rvl", "../.."]
+# plain parameter names beside the keyword, soft-keyword and scaffolding ones
+PARAMS = MANGLE + ["case", "_revl_ctx", "__revlx", "_REVL", "revl_x", "_x", "x", "async", "await"]
 
 
 def _samples(name: str, params: list, tier: str) -> list[list]:
@@ -126,6 +137,12 @@ def _samples(name: str, params: list, tier: str) -> list[list]:
         return [[]]
     if name == "num_str":
         return [[v] for v in NUMS]
+    if name == "float_hex":
+        return [[v] for v in FLOATS]
+    if name == "display_path":
+        return [[p] for p in PATHS]
+    if name in ("ctx_read", "host_param_refusal"):
+        return [[n] for n in PARAMS]
     if name in ("json_dumps", "py_repr"):
         extra = TS_ONLY_STRS if tier == "ts" and name == "py_repr" else []
         return [[v] for v in JSONV + extra]
