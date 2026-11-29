@@ -15,7 +15,7 @@ Three things have to hold, and this file pins all three:
 (b) a timeout on the vitest path is a NAMED failure that names the composition,
     the bound and the variable, not a raw `TimeoutExpired` traceback;
 (c) with nothing exported, both bounds are exactly what they were (180s outer,
-    60s inner in `backends/typescript/vitest.config.ts`).
+    60s inner in `backends/typescript/vitest.shared.ts`).
 
 The inner bound lives in a `.ts` file, so (c) is pinned by reading the
 derivation out of it and checking the arithmetic: 180s/3 is exactly 60000ms.
@@ -40,7 +40,7 @@ from revl import test as T  # noqa: E402
 from revl.compiler import compile_files  # noqa: E402
 
 EXAMPLE = ROOT / "examples" / "outcome.rvl"
-CONFIG = ROOT / "backends" / "typescript" / "vitest.config.ts"
+CONFIG = ROOT / "backends" / "typescript" / "vitest.shared.ts"
 
 
 class _World:
