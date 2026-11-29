@@ -121,7 +121,7 @@ def test_removing_the_undo_is_refused(tmp_path):
         'effect render_context_new(320, 240) undo render_context_drop(ctx)',
         'effect render_context_new(320, 240)')
     assert app != _app()
-    with pytest.raises(RevlError):
+    with pytest.raises(RevlError, match="effect has no site `undo`"):
         _compile(tmp_path, _fresh_import(), app)
 
 
