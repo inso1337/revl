@@ -97,7 +97,12 @@ or the word `try`.
 #3489 gave the eleven admit_profile.py refusals a `plain=` sentence, and
 `RevlError` already carries the field (src/revl/errors.py:50, structured only,
 so rendered text is unchanged) and `diagnostics.classify` projects it
-(src/revl/diagnostics.py:693). The contract this group adopts:
+(src/revl/diagnostics.py:693). The contract this group adopts, and the one
+every design under docs/design/dx adopts for its own refusals: any new
+`RevlError` raise site introduced by any of those designs follows rules 1 to 5
+below, whichever group it lands in. In particular, every new code needs an
+`OTHER_CODES` row or an existing catalogue row (rule 4), or
+tests/test_explain_coverage_2028.py fails on that design's slice.
 
 1. Every `RevlError` an author can meet from source they wrote carries
    `plain=`. One sentence, two at most. It names the author's own identifier in
@@ -122,7 +127,8 @@ so rendered text is unchanged) and `diagnostics.classify` projects it
    tests/test_explain_coverage_2028.py derives the roster from every
    `code="..."` string in the tree, so a new code without an entry fails
    there. New codes this group introduces: `DROPPED_VALUE` (#3448),
-   `FALSE_ESCAPE` (#3434), `EFFECT_ANNOTATION` (#3439). Also register `SYNTAX`:
+   `FALSE_ESCAPE` (#3434), `EFFECT_ANNOTATION` (#3439), `CONFINEMENT` (#3498,
+   for `_confine_use`). Also register `SYNTAX`:
    `classify` assigns it by message pattern (src/revl/diagnostics.py:658) but
    `OTHER_CODES` has no row, so `revl explain SYNTAX` answers "unknown" today.
    Confirm that before fixing it; it rides with the #3498 slice.
