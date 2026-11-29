@@ -26,6 +26,7 @@ from ..diagnostics import classify, explain
 from ..errors import RevlError
 from ..lexer import KEYWORDS, lex
 from ..lower import _ALIASABLE_BUILTINS, _BUILTIN_CONSTRUCTORS, _DECLASSIFY_BUILTINS
+from ..typecheck import _BUILTIN_TYPE_NAMES
 from ..parser import (
     ExprArrow,
     ExprMatch,
@@ -970,7 +971,8 @@ def _described(symbol: Symbol) -> str:
 
 # names the language itself binds, from the compiler's own tables: the builtin
 # constructors and declassifier, and the builtin types
-_BUILTIN_NAMES = frozenset(_BUILTIN_CONSTRUCTORS | _DECLASSIFY_BUILTINS | _ALIASABLE_BUILTINS)
+_BUILTIN_NAMES = frozenset(_BUILTIN_CONSTRUCTORS | _DECLASSIFY_BUILTINS
+                           | _ALIASABLE_BUILTINS | _BUILTIN_TYPE_NAMES)
 
 # keywords a declared name follows; a same-named token after one that the
 # table does not record as a declaration is a declaration rename cannot track

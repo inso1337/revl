@@ -672,6 +672,9 @@ def _offset(text: str, needle: str, word: str) -> Position:
     ("fn f(xs: List[Int]) -> Int {\n  var total = 0\n  for (Str of xs) {\n"
      "    total = total + Str\n  }\n  let s: Str = \"a\"\n  return total\n}\n",
      "for (Str", "Str", "is also a builtin name"),
+    ("fn f(xs: List[Int]) -> Int {\n  var total = 0\n  for (Value of xs) {\n"
+     "    total = total + Value\n  }\n  let e: Opt[Value] = None\n  return total\n}\n",
+     "for (Value", "Value", "is also a builtin name"),
     ('use "stdlib/http.rvl" { not_found_error }\n\nfn f(xs: List[Str]) -> Int {\n'
      "  var total = 0\n  for (not_found_error of xs) {\n"
      "    total = total + not_found_error.length\n  }\n"
@@ -699,6 +702,10 @@ def test_rename_refuses_a_new_name_that_is_a_builtin_or_an_import():
     message = _refusal(lambda: compute_rename(text, "file:///p.rvl", Position(0, 3), "Some"))
     assert message == ("`Some` is a builtin name, so renaming `wrap` to it would capture "
                        "its uses; choose another name.")
+    for builtin in ("Str", "Value"):
+        typed = "fn g(a: Int) -> Int {\n  let d: Opt[Value] = None\n  return a\n}\n"
+        message = _refusal(lambda: compute_rename(typed, "file:///p.rvl", Position(0, 5), builtin))
+        assert message.startswith(f"`{builtin}` is a builtin name")
     imported = 'use "stdlib/str.rvl" { trim }\n\n' + text
     message = _refusal(lambda: compute_rename(imported, "file:///p.rvl", Position(2, 3), "trim"))
     assert message.startswith("`trim` is imported by the `use` on line 1")
