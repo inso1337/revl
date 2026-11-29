@@ -36,7 +36,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from revl.lexer import _HOST_TRIVIA, _match_brace  # noqa: E402
 
 SELFHOST = ROOT / "selfhost"
-FILES = ["compile", "emit_go", "emit_java", "emit_py", "emit_rust", "emit_ts",
+FILES = ["compile", "emit_go", "emit_go_core", "emit_java", "emit_py", "emit_rust", "emit_ts",
          "emit_wasm", "lower"]
 
 _DECL = re.compile(
@@ -335,7 +335,8 @@ def test_go_float_literals_are_num_str_wrapped():
     `"revlF(" + num_str(v) + ")"`, which is the same text because `repr` and
     `str` agree for an int and a float."""
     assert all(repr(v) == str(v) for v in NUMS)
-    go = (SELFHOST / "emit_go.rvl").read_text(encoding="utf-8")
+    # emit_go.rvl is an entry file; the wrappers live in its used sibling.
+    go = (SELFHOST / "emit_go_core.rvl").read_text(encoding="utf-8")
     for name in ("float_lit", "widen_float_lit"):
         assert f'fn {name}(v: Any) -> Str {{ return "revlF(".concat(num_str(v)).concat(")") }}' in go
         assert f"extern pure fn {name}" not in go
