@@ -40843,18 +40843,6 @@ test "lower_to_ir keeps both fns around a one-line named test block" {
     == """{"ir_version": 3, "services": {}, "components": [], "functions": [{"name":"one","params":[],"returns":"Int","public":false,"body":[{"step":"return","expr":{"kind":"lit","value":1}}]},{"name":"two","params":[],"returns":"Int","public":false,"body":[{"step":"return","expr":{"kind":"lit","value":2}}]}], "tests": [{"name": "t", "body": [{"step":"assert","expr":{"kind":"bin","op":"==","left":{"kind":"call","callee":{"kind":"var","name":"one"},"args":[]},"right":{"kind":"lit","value":1}},"file":"<string>","line":1,"source":"one() == 1"}]}]}"""
 }
 
-test "lower_to_ir splits an assert `&&` chain, each step quoting its own operand" {
-  // issue #3513: one step per top-level operand, each with that operand's
-  // start line and span text, as the reference's `_and_operand_spans` does
-  let ir = lower_to_ir("""fn one() -> Int { return 1 }
-test "t" { assert (one() == 1 && true) &&
-  one() == 2 }""")
-  assert ir.indexOf("\"line\":2,\"source\":\"one() == 1\"") != 0 - 1
-  assert ir.indexOf("\"line\":2,\"source\":\"true\"") != 0 - 1
-  assert ir.indexOf("\"line\":3,\"source\":\"one() == 2\"") != 0 - 1
-  assert ir.indexOf("&&\\n") == 0 - 1
-}
-
 test "lower_to_ir lowers a config read in a provide method (component spine)" {
   assert lower_to_ir("""service Conf { fn get() -> Str } component S provides conf: Conf { config { name: Str } provide conf { fn get() = config.name } }""")
     == """{"ir_version": 1, "services": {"Conf": {"methods": {"get": {"params": [], "returns": "Str", "emission": false}}}}, "components": [{"name": "S", "source": "<string>", "config": [{"name": "name", "type": "Str", "default": null}], "requires": {}, "provides": {"conf": "Conf"}, "body": [{"step": "provide", "name": "conf", "service": "Conf", "methods": [{"name": "get", "params": [], "body": [{"step": "return", "expr": {"kind": "config", "field": "name"}}]}]}]}]}"""
@@ -40907,6 +40895,18 @@ test "lower_to_ir renames a predeclared parameter in the signature (issue #1633)
   // and the Go the fully-native chain emitted did not build.
   assert lower_to_ir("fn f(len: Int, error: Int) -> Int { return len + error }")
     == "{\"ir_version\": 3, \"services\": {}, \"components\": [], \"functions\": [{\"name\":\"f\",\"params\":[{\"name\": \"len_\", \"type\": \"Int\"}, {\"name\": \"error\", \"type\": \"Int\"}],\"returns\":\"Int\",\"public\":false,\"body\":[{\"step\":\"return\",\"expr\":{\"kind\":\"bin\",\"op\":\"+\",\"left\":{\"kind\":\"var\",\"name\":\"len_\"},\"right\":{\"kind\":\"var\",\"name\":\"error\"},\"operands\":\"Int\"}}]}]}"
+}
+
+test "lower_to_ir splits an assert `&&` chain, each step quoting its own operand" {
+  // issue #3513: one step per top-level operand, each with that operand's
+  // start line and span text, as the reference's `_and_operand_spans` does
+  let ir = lower_to_ir("""fn one() -> Int { return 1 }
+test "t" { assert (one() == 1 && true) &&
+  one() == 2 }""")
+  assert ir.indexOf("\"line\":2,\"source\":\"one() == 1\"") != 0 - 1
+  assert ir.indexOf("\"line\":2,\"source\":\"true\"") != 0 - 1
+  assert ir.indexOf("\"line\":3,\"source\":\"one() == 2\"") != 0 - 1
+  assert ir.indexOf("&&\\n") == 0 - 1
 }
 
 test "lower_to_ir_refs drops the root key for a user-origin ref (issue #2089)" {

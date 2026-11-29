@@ -46776,15 +46776,6 @@ fn lower_to_ir_keeps_both_fns_around_a_one_line_named_test_block() {
 }
 
 #[test]
-fn lower_to_ir_splits_an_assert______chain__each_step_quoting_its_own_operand() {
-    let ir = lower_to_ir(String::from("fn one() -> Int { return 1 }\ntest \"t\" { assert (one() == 1 && true) &&\n  one() == 2 }"));
-    assert!((ir.revl_index_of("\"line\":2,\"source\":\"one() == 1\"") != (0i64).checked_sub(1i64).expect("revl: Int overflow")));
-    assert!((ir.revl_index_of("\"line\":2,\"source\":\"true\"") != (0i64).checked_sub(1i64).expect("revl: Int overflow")));
-    assert!((ir.revl_index_of("\"line\":3,\"source\":\"one() == 2\"") != (0i64).checked_sub(1i64).expect("revl: Int overflow")));
-    assert!((ir.revl_index_of("&&\\n") == (0i64).checked_sub(1i64).expect("revl: Int overflow")));
-}
-
-#[test]
 fn lower_to_ir_lowers_a_config_read_in_a_provide_method__component_spine_() {
     assert!((lower_to_ir(String::from("service Conf { fn get() -> Str } component S provides conf: Conf { config { name: Str } provide conf { fn get() = config.name } }")) == "{\"ir_version\": 1, \"services\": {\"Conf\": {\"methods\": {\"get\": {\"params\": [], \"returns\": \"Str\", \"emission\": false}}}}, \"components\": [{\"name\": \"S\", \"source\": \"<string>\", \"config\": [{\"name\": \"name\", \"type\": \"Str\", \"default\": null}], \"requires\": {}, \"provides\": {\"conf\": \"Conf\"}, \"body\": [{\"step\": \"provide\", \"name\": \"conf\", \"service\": \"Conf\", \"methods\": [{\"name\": \"get\", \"params\": [], \"body\": [{\"step\": \"return\", \"expr\": {\"kind\": \"config\", \"field\": \"name\"}}]}]}]}]}"));
 }
@@ -46827,6 +46818,15 @@ fn lower_to_ir_marks_sized_length_on_a_field_of_a_required_service_s_returned_re
 #[test]
 fn lower_to_ir_renames_a_predeclared_parameter_in_the_signature__issue__1633_() {
     assert!((lower_to_ir(String::from("fn f(len: Int, error: Int) -> Int { return len + error }")) == "{\"ir_version\": 3, \"services\": {}, \"components\": [], \"functions\": [{\"name\":\"f\",\"params\":[{\"name\": \"len_\", \"type\": \"Int\"}, {\"name\": \"error\", \"type\": \"Int\"}],\"returns\":\"Int\",\"public\":false,\"body\":[{\"step\":\"return\",\"expr\":{\"kind\":\"bin\",\"op\":\"+\",\"left\":{\"kind\":\"var\",\"name\":\"len_\"},\"right\":{\"kind\":\"var\",\"name\":\"error\"},\"operands\":\"Int\"}}]}]}"));
+}
+
+#[test]
+fn lower_to_ir_splits_an_assert______chain__each_step_quoting_its_own_operand() {
+    let ir = lower_to_ir(String::from("fn one() -> Int { return 1 }\ntest \"t\" { assert (one() == 1 && true) &&\n  one() == 2 }"));
+    assert!((ir.revl_index_of("\"line\":2,\"source\":\"one() == 1\"") != (0i64).checked_sub(1i64).expect("revl: Int overflow")));
+    assert!((ir.revl_index_of("\"line\":2,\"source\":\"true\"") != (0i64).checked_sub(1i64).expect("revl: Int overflow")));
+    assert!((ir.revl_index_of("\"line\":3,\"source\":\"one() == 2\"") != (0i64).checked_sub(1i64).expect("revl: Int overflow")));
+    assert!((ir.revl_index_of("&&\\n") == (0i64).checked_sub(1i64).expect("revl: Int overflow")));
 }
 
 #[test]
