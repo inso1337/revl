@@ -635,7 +635,7 @@ function sidecarDirReal(kind: string, create: boolean): string {
       'EOUTSIDE',
       `the \`${name}\` sidecar directory is a symlink; the reversal machinery `
       + 'must live inside the session workspace root',
-      realpathish(p),
+      p,
     )
   }
   if (!st.isDirectory()) {

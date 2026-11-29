@@ -373,8 +373,9 @@ def _binding_cases(case, base, ws):
                 with pytest.raises(ws.FsOpError):
                     ws.open_confined_write(path)
             (root / ws.PREIMAGE_DIRNAME).symlink_to(other, target_is_directory=True)
-            with pytest.raises(ws.FsOpError):
+            with pytest.raises(ws.FsOpError) as refused:
                 ws.preimage_dir()
+            assert refused.value.path == str(root / ws.PREIMAGE_DIRNAME)
             for kind in ws.SIDECAR_KINDS:
                 with pytest.raises(ws.FsOpError):
                     ws.resolve_sidecar(str(other / "donor"), kind)
