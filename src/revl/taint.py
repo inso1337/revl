@@ -45,6 +45,7 @@ from dataclasses import dataclass, field
 
 from . import retention as _retention
 from .errors import RevlError
+from .plain import plain as _plain
 from .typecheck import parse_type, format_type, FN_HEAD, is_function_type
 
 
@@ -729,7 +730,8 @@ def _refuse_retention_declaration(filename: str, ext, index: int, policy,
         f"{as_of.isoformat().replace('+00:00', 'Z')} — data past its retention "
         f"deadline may not be written to durable storage (G-RETAIN)." + made,
         hint=_retention_hint(policy, scope),
-        code="G-RETAIN", category="retention")
+        code="G-RETAIN", category="retention",
+        plain=_plain("G-RETAIN", "past_deadline", ext.name))
 
 
 def _resolve_policy_label(label: str, policies, filename: str, name: str,
@@ -749,7 +751,9 @@ def _resolve_policy_label(label: str, policies, filename: str, name: str,
             hint="write `Retained[T, <policy>]` naming a `retention "
                  "<policy> { ... }` declaration — a retention qualifier "
                  "with no policy carries no deadline, no residence and no "
-                 "deleters, so nothing could enforce it (item 472)")
+                 "deleters, so nothing could enforce it (item 472)",
+            code="G-RETAIN", category="retention",
+            plain=_plain("G-RETAIN", "no_policy", name))
     policy = policies.get(label)
     if policy is None:
         declared = ", ".join(f"`{k}`" for k in sorted(policies)) or "none"
@@ -758,7 +762,9 @@ def _resolve_policy_label(label: str, policies, filename: str, name: str,
             f"`{name}` names retention policy `{label}`, which this program "
             f"does not declare",
             hint=f"declared policies: {declared}. Add `retention {label} "
-                 "{ until: ..., residence: ..., deleters: ... }` (item 472)")
+                 "{ until: ..., residence: ..., deleters: ... }` (item 472)",
+            code="G-RETAIN", category="retention",
+            plain=_plain("G-RETAIN", "unknown_policy", name, policy=label))
     return policy
 
 
@@ -791,7 +797,8 @@ def _derivation_of(decl, policies, filename: str):
             hint=f"the vocabulary is closed: {known}. A class no erasure path "
                  "can enumerate would read as a guarantee without being one "
                  "(item 472, issue #2695)",
-            code="G-RETAIN", category="retention")
+            code="G-RETAIN", category="retention",
+            plain=_plain("G-RETAIN", "derives_kind", name, kind=clause.kind))
     params = {p.name: p.type for p in decl.params}
     if clause.source not in params:
         declared = ", ".join(f"`{p}`" for p in params) or "none"
@@ -802,7 +809,9 @@ def _derivation_of(decl, policies, filename: str):
             hint=f"it declares {declared}; a derivation names the parameter "
                  "that carries the retained value the derivative is made from "
                  "(issue #2695)",
-            code="G-RETAIN", category="retention")
+            code="G-RETAIN", category="retention",
+            plain=_plain("G-RETAIN", "derives_input", name,
+                         source=clause.source))
     label = retained_policy(params[clause.source])
     if label is None:
         raise RevlError(
@@ -813,7 +822,9 @@ def _derivation_of(decl, policies, filename: str):
                  "<policy>]` — a derivation names the RETAINED value it is made "
                  "from, because that is where the policy, the deadline and the "
                  "covered derivative classes come from (issue #2695)",
-            code="G-RETAIN", category="retention")
+            code="G-RETAIN", category="retention",
+            plain=_plain("G-RETAIN", "derives_unkept", name,
+                         source=clause.source))
     policy = _resolve_policy_label(label, policies, filename, name, line)
     if not policy.covers_derivative(clause.kind):
         covered = ", ".join(f"`{k}`" for k in policy.derivatives) or "none"
@@ -827,7 +838,9 @@ def _derivation_of(decl, policies, filename: str):
                  "derivative the policy does not cover is refused HERE rather "
                  "than reported `not-covered` at erasure time, because the "
                  "receipt could not claim it erased (item 472, issue #2695)",
-            code="G-RETAIN", category="retention")
+            code="G-RETAIN", category="retention",
+            plain=_plain("G-RETAIN", "derives_uncovered", name,
+                         kind=clause.kind, policy=policy.name))
     if retained_policy(getattr(decl, "returns", None)) is not None:
         raise RevlError(
             filename, line,
@@ -838,7 +851,8 @@ def _derivation_of(decl, policies, filename: str):
                  "two: keep `derives <class> of <param>` and a bare return "
                  "type, or keep `Retained[T, <policy>]` and no derivation "
                  "(issue #2695)",
-            code="G-RETAIN", category="retention")
+            code="G-RETAIN", category="retention",
+            plain=_plain("G-RETAIN", "derives_twice", name))
     return _retention.Derivation(callee=name, kind=clause.kind,
                                  source=clause.source, policy=policy.name,
                                  line=clause.line)

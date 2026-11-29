@@ -39,6 +39,7 @@ from .._paths import backends_root, python_backend_emitter, venv_python
 from ..gate import _ir_referenced_names
 from ..holes import collect as collect_holes
 from ..holes import summarize as summarize_holes
+from ..plain import plain as _plain_sentence
 from ..refusal import refusals
 from ..taint import REDACTED_SECRET
 from ..typecheck import compatible
@@ -583,20 +584,24 @@ class AdmitVerdict:
     uniformly with every other crossing in the session.
     """
 
-    __slots__ = ("admitted", "message", "handle", "keys", "code")
+    __slots__ = ("admitted", "message", "handle", "keys", "code", "plain")
 
     def __init__(self, admitted: bool, *, message: str | None = None,
                  handle: "AdmitHandle | None" = None,
-                 keys: tuple[str, ...] = (), code: str | None = None) -> None:
+                 keys: tuple[str, ...] = (), code: str | None = None,
+                 plain: str | None = None) -> None:
         self.admitted = admitted
         self.message = message
         self.handle = handle
         self.keys = tuple(keys)
         self.code = code
+        # issue #3498: the refusal's sentence for the turn's author
+        self.plain = plain
 
     def as_dict(self) -> dict:
         return {"admitted": self.admitted, "message": self.message,
-                "keys": list(self.keys), "code": self.code}
+                "keys": list(self.keys), "code": self.code,
+                "plain": self.plain}
 
 
 class AdmitHandle:
@@ -6476,7 +6481,8 @@ class Session:
             # the refusal is the repair signal — returned as a verdict, the
             # running composition untouched, never raised into the turn.
             return AdmitVerdict(False, message=str(error),
-                                code=getattr(error, "code", None))
+                                code=getattr(error, "code", None),
+                                plain=getattr(error, "plain", None))
 
         running = {c["name"] for c in (self.ir or {}).get("components") or []}
         clash = sorted(c["name"] for c in turn_doc["components"]
@@ -6487,7 +6493,8 @@ class Session:
                 f"component(s) {', '.join(clash)}. An admitted turn composes "
                 f"granted providers into the running composition; it does not "
                 f"swap them (item 330 is additive-only — hot-swap is `revl_swap`, "
-                f"a separate, operator-gated verb)."))
+                f"a separate, operator-gated verb)."),
+                plain=_plain_sentence("G2", "replace", clash[0]))
 
         keys = tuple(k for c in turn_doc["components"]
                      for k in (c.get("provides") or {}))
