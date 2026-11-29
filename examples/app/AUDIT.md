@@ -62,9 +62,9 @@ distributability (interop-bridge §4: which services may cross a process seam):
 
 | route | operation | handler | credential | emits under | reaches |
 | --- | --- | --- | --- | --- | --- |
-| `GET /notes/{id}` | `notes_api.get_note` | `NotesHttp` | none | none | `store` from `SqliteStore`: host code `sq_all` (pure, py), `sq_close` (pure, py), `sq_get` (pure, py), `sq_insert` (pure, py), `sq_open` (acquire, py), `sq_remove` (pure, py), `sq_size` (pure, py) |
-| `GET /notes` | `notes_api.list_notes` | `NotesHttp` | none | none | `store` from `SqliteStore`: host code `sq_all` (pure, py), `sq_close` (pure, py), `sq_get` (pure, py), `sq_insert` (pure, py), `sq_open` (acquire, py), `sq_remove` (pure, py), `sq_size` (pure, py) |
-| `POST /notes` | `notes_api.create_note` | `NotesHttp` | none | `store` | `store` from `SqliteStore`: host code `sq_all` (pure, py), `sq_close` (pure, py), `sq_get` (pure, py), `sq_insert` (pure, py), `sq_open` (acquire, py), `sq_remove` (pure, py), `sq_size` (pure, py) |
+| `GET /notes/{id}` | `notes_api.get_note` | `NotesHttp` | none | none | `store` from `SqliteStore`: host code `sq_all` (pure, py), `sq_close` (acquire, py), `sq_get` (pure, py), `sq_insert` (pure, py), `sq_open` (acquire, py), `sq_remove` (acquire, py), `sq_size` (pure, py) |
+| `GET /notes` | `notes_api.list_notes` | `NotesHttp` | none | none | `store` from `SqliteStore`: host code `sq_all` (pure, py), `sq_close` (acquire, py), `sq_get` (pure, py), `sq_insert` (pure, py), `sq_open` (acquire, py), `sq_remove` (acquire, py), `sq_size` (pure, py) |
+| `POST /notes` | `notes_api.create_note` | `NotesHttp` | none | `store` | `store` from `SqliteStore`: host code `sq_all` (pure, py), `sq_close` (acquire, py), `sq_get` (pure, py), `sq_insert` (pure, py), `sq_open` (acquire, py), `sq_remove` (acquire, py), `sq_size` (pure, py) |
 
 <details><summary>full <code>revl audit</code> output</summary>
 
@@ -74,7 +74,7 @@ composition (providers first): SqliteStore -> NotesHttp
 component SqliteStore  (examples/app/notes_sqlite.rvl)
   requires: —
   provides: store
-  boundary: host code: sq_all (pure, py), sq_close (pure, py), sq_get (pure, py), sq_insert (pure, py), sq_open (acquire, py), sq_remove (pure, py), sq_size (pure, py)
+  boundary: host code: sq_all (pure, py), sq_close (acquire, py), sq_get (pure, py), sq_insert (pure, py), sq_open (acquire, py), sq_remove (acquire, py), sq_size (pure, py)
 
 component NotesHttp  (examples/app/notes_sqlite.rvl)
   requires: store
@@ -83,12 +83,13 @@ component NotesHttp  (examples/app/notes_sqlite.rvl)
 
 externs (verbatim host code — unchecked inside, typed at the boundary):
   sq_open  [acquire]  backends: py
-  sq_close  [pure]  backends: py
+  sq_close  [acquire]  backends: py
+  settled  [pure]  backends: py
   sq_get  [pure]  backends: py
   sq_all  [pure]  backends: py
   sq_size  [pure]  backends: py
   sq_insert  [pure]  backends: py
-  sq_remove  [pure]  backends: py
+  sq_remove  [acquire]  backends: py
 
 distributability (interop-bridge §4: which services may cross a process seam):
   NoteStore  address-space-bound  get: not async fn; all: not async fn; size: not async fn; create: emission (sync)
@@ -98,7 +99,7 @@ retention surface (item 308 F10 — report-only: a host body may keep a handle i
   sq_all     [pure]  extern  param 0 `conn`: Conn (carries Conn)
   sq_get     [pure]  extern  param 0 `conn`: Conn (carries Conn)
   sq_insert  [pure]  extern  param 0 `conn`: Conn (carries Conn)
-  sq_remove  [pure]  extern  param 0 `conn`: Conn (carries Conn)
+  sq_remove  [acquire]  extern  param 0 `conn`: Conn (carries Conn)
   sq_size    [pure]  extern  param 0 `conn`: Conn (carries Conn)
   a declared inverse is excluded — teardown closing a handle is the contract working, not a retention hazard
 ```
@@ -152,8 +153,8 @@ distributability (interop-bridge §4: which services may cross a process seam):
 
 | route | operation | handler | credential | emits under | reaches |
 | --- | --- | --- | --- | --- | --- |
-| `GET /private/notes/{id}` | `private_api.get_private_note` | `PrivateNotesHttp` | `bearer` header | none | `auth` from `AuthProvider`: host code `host_validate` (pure, py)<br>`store` from `OwnedSqliteStore`: host code `sq_close` (pure, py), `sq_get` (pure, py), `sq_insert` (pure, py), `sq_open` (acquire, py), `sq_owned_by` (pure, py), `sq_remove` (pure, py), `subject_of` (pure, py) |
-| `GET /private/notes` | `private_api.list_private_notes` | `PrivateNotesHttp` | `bearer` header | none | `auth` from `AuthProvider`: host code `host_validate` (pure, py)<br>`store` from `OwnedSqliteStore`: host code `sq_close` (pure, py), `sq_get` (pure, py), `sq_insert` (pure, py), `sq_open` (acquire, py), `sq_owned_by` (pure, py), `sq_remove` (pure, py), `subject_of` (pure, py) |
+| `GET /private/notes/{id}` | `private_api.get_private_note` | `PrivateNotesHttp` | `bearer` header | none | `auth` from `AuthProvider`: host code `host_validate` (pure, py)<br>`store` from `OwnedSqliteStore`: host code `sq_close` (acquire, py), `sq_get` (pure, py), `sq_insert` (acquire, py), `sq_open` (acquire, py), `sq_owned_by` (pure, py), `sq_remove` (acquire, py), `subject_of` (pure, py) |
+| `GET /private/notes` | `private_api.list_private_notes` | `PrivateNotesHttp` | `bearer` header | none | `auth` from `AuthProvider`: host code `host_validate` (pure, py)<br>`store` from `OwnedSqliteStore`: host code `sq_close` (acquire, py), `sq_get` (pure, py), `sq_insert` (acquire, py), `sq_open` (acquire, py), `sq_owned_by` (pure, py), `sq_remove` (acquire, py), `subject_of` (pure, py) |
 
 <details><summary>full <code>revl audit</code> output</summary>
 
@@ -163,7 +164,7 @@ composition (providers first): OwnedSqliteStore -> AuthProvider -> PrivateNotesH
 component OwnedSqliteStore  (examples/app/private_notes_sqlite.rvl)
   requires: —
   provides: store
-  boundary: host code: sq_close (pure, py), sq_get (pure, py), sq_insert (pure, py), sq_open (acquire, py), sq_owned_by (pure, py), sq_remove (pure, py), subject_of (pure, py)
+  boundary: host code: sq_close (acquire, py), sq_get (pure, py), sq_insert (acquire, py), sq_open (acquire, py), sq_owned_by (pure, py), sq_remove (acquire, py), subject_of (pure, py)
 
 component PrivateNotesHttp  (examples/app/private_notes_sqlite.rvl)
   requires: auth, store
@@ -178,11 +179,12 @@ component AuthProvider  (stdlib/auth.rvl)
 externs (verbatim host code — unchecked inside, typed at the boundary):
   subject_of  [pure]  backends: py
   sq_open  [acquire]  backends: py
-  sq_close  [pure]  backends: py
+  sq_close  [acquire]  backends: py
+  settled  [pure]  backends: py
   sq_get  [pure]  backends: py
   sq_owned_by  [pure]  backends: py
-  sq_insert  [pure]  backends: py
-  sq_remove  [pure]  backends: py
+  sq_insert  [acquire]  backends: py
+  sq_remove  [acquire]  backends: py
   host_validate  [pure]  backends: py
 
 distributability (interop-bridge §4: which services may cross a process seam):
@@ -192,9 +194,8 @@ distributability (interop-bridge §4: which services may cross a process seam):
 
 retention surface (item 308 F10 — report-only: a host body may keep a handle it is handed; revl cannot see inside one):
   sq_get       [pure]  extern  param 0 `conn`: Conn (carries Conn)
-  sq_insert    [pure]  extern  param 0 `conn`: Conn (carries Conn)
+  sq_insert    [acquire]  extern  param 0 `conn`: Conn (carries Conn)
   sq_owned_by  [pure]  extern  param 0 `conn`: Conn (carries Conn)
-  sq_remove    [pure]  extern  param 0 `conn`: Conn (carries Conn)
   a declared inverse is excluded — teardown closing a handle is the contract working, not a retention hazard
 ```
 
