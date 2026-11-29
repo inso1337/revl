@@ -503,11 +503,11 @@ component Relay requires bus: Bus provides sink: Sink {
     assert "teardown contract" in text
 
 
-def test_emit_inside_a_loop_body_is_refused():
-    # item 379's frame-neutrality invariant is enforced whole-IR
-    # (`_validate_no_loop_scoped_registration`) and again in all six emitters
-    # (`_guard_frame_neutral_loop`) over the `emit` STEP KIND, so a loop-scoped
-    # crossing keeps its refusal — and gets the accurate message at lowering.
+def test_bare_emit_inside_a_loop_body_is_admitted():
+    # issue #3340: a bare crossing registers nothing, so a loop does not change
+    # what it leaves on the frame. The statement spelling is admitted in a loop
+    # exactly as the value spelling always was; the whole matrix (compensated
+    # crossings refused, in both spellings) is in test_3340_looped_emit_rule.py.
     src = """
 service Log { emission fn write(line: Str) }
 service Sink { emission[log] fn dump(lines: List[Str]) }
@@ -519,13 +519,13 @@ component C requires log: Log provides sink: Sink {
   }
 }
 """
-    with pytest.raises(RevlError) as ei:
-        compile_source(src, "x.rvl")
-    assert "`while`/`for` body" in str(ei.value)
+    body = _emit_steps(src, "C", "dump")
+    assert [s["step"] for s in body[0]["body"]] == ["emit"]
 
 
-def test_emit_inside_an_if_nested_in_a_loop_is_refused():
-    # the same invariant read through an `if`: loop-scoped is loop-scoped.
+def test_emit_inside_an_if_nested_in_a_loop_is_admitted():
+    # the same rule read through an `if`: a bare crossing is a crossing wherever
+    # it sits.
     src = """
 service Log { emission fn write(line: Str) }
 service Sink { emission[log] fn dump(lines: List[Str]) }
@@ -533,6 +533,24 @@ component C requires log: Log provides sink: Sink {
   provide sink {
     fn dump(lines) {
       for (line of lines) { if (line.length() > 0) { emit log.write(line) } }
+    }
+  }
+}
+"""
+    body = _emit_steps(src, "C", "dump")
+    assert [s["step"] for s in body[0]["body"][0]["then"]] == ["emit"]
+
+
+def test_emit_with_compensate_inside_a_loop_body_is_refused():
+    # a compensation is a first-class entry on the activation frame, so a looped
+    # one registers once per iteration: refused (issue #3340, #3339).
+    src = """
+service Bus { emission fn publish(topic: Str)  emission fn retract(topic: Str) }
+service Sink { emission[bus] fn dump(lines: List[Str]) }
+component C requires bus: Bus provides sink: Sink {
+  provide sink {
+    fn dump(lines) {
+      for (line of lines) { emit bus.publish(line) compensate bus.retract(line) }
     }
   }
 }
