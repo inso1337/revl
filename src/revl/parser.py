@@ -33,7 +33,6 @@ import sys
 
 from . import ui_family
 from .errors import RevlError, foreign_increment_refusal
-from .errors import RevlError
 from .lexer import Token, lex
 
 
@@ -776,7 +775,6 @@ class ModelRouteArm:
     another arm, and an arm that does not write it is ordered by `candidates`
     alone. SYNTAX ONLY, as above: `revl.model_route` decides whether the arm
     it is written on can be ranked at all."""
-    `revl.model_route`."""
     origin: str
     role: str
     line: int
@@ -1087,12 +1085,6 @@ class RemoteRowDecl:
     self-host lexer needs no sync and no program using any of those words as an
     ordinary name is broken. `in` and `realm` are already keywords and are
     reused verbatim from `isolate`.
-    `remote`, `at`, `host`, `through`, `on_failure` and `redirect` are
-    CONTEXTUAL keywords,
-    recognised only in this one position inside a `composition` block. The
-    lexer's KEYWORDS set is untouched, so the self-host lexer needs no sync and
-    no program using any of those words as an ordinary name is broken. `in` and
-    `realm` are already keywords and are reused verbatim from `isolate`.
     """
     label: str
     key: str                       # the provision key the row claims
@@ -1512,7 +1504,6 @@ class LayerOp:
     concept the gate does not have.
     """
     op: str                   # "add" | "remove" | "replace" | "configure" | "resolve" | "place" | "grant"
-    op: str                   # "add" | "remove" | "replace" | "configure" | "resolve" | "place"
     line: int
     address: Address | None = None
     row: RowDecl | None = None                    # add / replace
@@ -1661,7 +1652,6 @@ class Derivation:
 class ExternDecl:
     name: str
     classification: str  # 'pure' | 'acquire' | 'emission' | 'witnessed' | 'local'
-    classification: str  # 'pure' | 'acquire' | 'emission' | 'witnessed'
     params: list[FnParam]
     returns: str | None
     undo: object | None
@@ -1724,6 +1714,19 @@ class ExternDecl:
     # (both checked in lower) — so a weakened reach (confined -> unconfined) is a
     # reviewable diff, not a buried host-body comment.
     reach: tuple[str, str] | None = None
+    # issue #2971: the DECLARED host-body reach, spelled `reaches [...]` after
+    # the return type and shaped like item 519's `model role` clause. It is not
+    # the item-373 confinement above: `reach` bounds WHERE an emission crosses,
+    # `reaches` states what an opaque host body may reach at all, which is the
+    # fact a consumer needs to narrow on. `None` means the clause was OMITTED,
+    # which is UNDECLARED and therefore UNKNOWN, never empty; `()` is a written
+    # `reaches []` and `("*",)` is the unbounded spelling `reaches [*]`. Tokens
+    # are canonicalized through `_capability_params`, so they share the one
+    # capability namespace. Lowering refuses a claim that omits the extern's own
+    # `emission[X]`/`witnessed[X]` scope and records the rest as
+    # `{"caps": [...], "basis": "declared"}` (docs/design/1729-extern-reach-
+    # declaration.md); `basis` is reserved for a future `verified` value.
+    reaches: tuple[str, ...] | None = None
     # item 379 / option (b) of docs/design/378-sync-extern-service-reach.md: a
     # typed `config { field: T = default, ... }` block, the same shape a
     # `ComponentDecl` carries (parser.py:284), letting a document-global extern
@@ -2272,6 +2275,13 @@ class ExprStmt:
 class AssertStmt:
     expr: object
     line: int
+    #: The revl text between `assert` and the expression's last token (issue
+    #: #3499), empty when the statement was synthesised rather than parsed.
+    source: str = ""
+    # issue #3499: the raw source text of the whole `assert ...` statement, so
+    # a failed test prints the revl source, not the lowered host expression.
+    # Captured at parse; None when the text is unavailable.
+    src: str | None = None
 
 
 @dataclass
@@ -2619,6 +2629,19 @@ def _component_header(name: str, requires: list, provides: list,
     return " ".join(parts) + " {"
 
 
+def _span_text(source: str, toks: list, start: int, end: int) -> str:
+    """The source between token indexes [`start`, `end`) (issue #3499)."""
+    if end <= start:
+        return ""
+    first, last = toks[start], toks[end - 1]
+    if first.start < 0 or last.end < first.start:
+        return ""
+    # `lex` drops a leading BOM before counting offsets; keep this source slice
+    # on the same origin.
+    base = 1 if source.startswith("\ufeff") else 0
+    return source[base + first.start:base + last.end]
+
+
 class Parser:
     def __init__(self, source: str, filename: str, line_offset: int = 0):
         self.filename = filename
@@ -2627,6 +2650,7 @@ class Parser:
         # every checker diagnostic on them carry the line the fragment occupies
         # in the real file instead of line 1 (issue #313).
         self.toks = lex(source, filename, line_offset=line_offset)
+        self._source = source
         # issue #1952: the lexer drops `//` comments, so the raw text is kept
         # (already split into lines, so a file with many operations is scanned
         # once, not once per operation) to recover the comment block directly
@@ -2638,6 +2662,11 @@ class Parser:
         # issue #2197: set when an `isolate` names a realm placeholder; the
         # program records it as `Program.has_realm_placeholder`.
         self._saw_realm_placeholder = False
+        # issue #3474: depth of plain (non-lifecycle) `test`/`prop test` bodies
+        # being parsed. An `emit` keyword inside one is refused by name, the
+        # same way `load`/`call` are, instead of falling through to the
+        # generic "unexpected expression in fn body".
+        self._plain_test_depth = 0
         # issue #1938: the capability resource DIMENSIONS this program declares,
         # token -> {name: kind}. Filled by `_collect_capability_decls` BEFORE the
         # real pass (so a use may precede its declaration) and re-registered,
@@ -2740,7 +2769,8 @@ class Parser:
                 # wanted reads as a parser confusion, not a naming mistake
                 hint = (f"`{tok.value}` is a reserved keyword — it cannot "
                         "name a field, variable, parameter, or method; "
-                        "pick another name")
+                        "pick another name (the full list is the last section "
+                        "of `revl grammar --prompt`)")
             raise RevlError(self.filename, tok.line,
                             f"expected {wanted}, found {got}", hint)
         return self.next()
@@ -2748,6 +2778,35 @@ class Parser:
     def err(self, line: int, message: str, hint: str | None = None,
             **fields) -> RevlError:
         return RevlError(self.filename, line, message, hint, **fields)
+
+    def _assert_source(self, start_line: int) -> str | None:
+        """The raw source text of an `assert` statement (issue #3499): from the
+        `assert` keyword's line through the line the parsed expression ended on
+        (the token just consumed), whitespace-collapsed. Read off `self._src_lines`
+        the same way `_doc_above` reads comment blocks. `None` only if the token
+        stream is empty."""
+        if self.pos <= 0:
+            return None
+        end = self.toks[self.pos - 1].line
+        if end < start_line:
+            end = start_line
+        if start_line - 1 >= len(self._src_lines):
+            return None
+        lines = list(self._src_lines[start_line - 1:end])
+        # start at the `assert` keyword itself, not the line start: the line may
+        # carry the enclosing `test "..." {` opener
+        m = re.search(r"\bassert\b", lines[0])
+        if m is not None:
+            lines[0] = lines[0][m.start():]
+        raw = "\n".join(lines)
+        text = " ".join(raw.split())
+        text = text.rstrip(";").rstrip()
+        # a one-liner `test "x" { assert ... }` captures the closing brace too;
+        # drop exactly one unbalanced trailing `}` (a record literal in the
+        # expression keeps its own balanced braces)
+        if text.endswith("}") and text.count("}") > text.count("{"):
+            text = text[:-1].rstrip()
+        return text
 
     def _doc_above(self, line: int, floor: int | None = None) -> str | None:
         """The comment block directly above `line` (issue #1952).
@@ -2788,8 +2847,6 @@ class Parser:
             return None
         block.reverse()
         return "\n".join(block)
-    def err(self, line: int, message: str, hint: str | None = None) -> RevlError:
-        return RevlError(self.filename, line, message, hint)
 
     # -- item 157: `;` as an optional statement separator/terminator
 
@@ -2926,8 +2983,6 @@ class Parser:
         line 1711 of `selfhost/emit_go.rvl` (as it was before the file was split)
         with a template complaint at line 1341: the wrong kind of error, 370
         lines from the statement that caused it.
-        `selfhost/emit_go.rvl:1711` with a template complaint at line 1341:
-        the wrong kind of error, 370 lines from the statement that caused it.
         Keeping the reword inside the tail costs the item-365 case nothing,
         since its failures land on the very next token after the stray close,
         and it leaves every failure outside the tail with the diagnostic the
@@ -3379,21 +3434,27 @@ class Parser:
         return DeviceProfileClause(device, memory.value, quant, dline)
 
     def _model_role_reach(self) -> tuple:
-        """`reaches [<cap>, ...]` on a `model role` (roadmap item 519).
+        """`reaches [<cap>, ...]` on a `model role` (roadmap item 519)."""
+        return self._reaches_clause("a role")
 
-        The capability tokens a call to this role can itself reach. Spelled
-        with the `emission [...]` / `witnessed [...]` bracket so a reader meets
-        one capability-list grammar, and funnelled through `_capability_params`
-        so `model.complete(calls=3)` validates and canonicalizes at the one
-        canonical point every other token list uses.
+    def _reaches_clause(self, owner: str) -> tuple:
+        """`reaches [<cap>, ...]` -- one grammar for model roles and externs.
 
-        Two spellings the emission list does not carry, both meaningful here:
-        `reaches [*]` is the DECLARED unbounded role, and `reaches []` is the
-        role that declares it reaches nothing. Omitting the clause is neither.
-        It leaves the reach UNDECLARED, and what that means is decided in
-        `revl.model_route`, not here. `reaches` is a CONTEXTUAL identifier read
-        only in this slot, so the lexer's KEYWORDS table and the self-hosted
-        lexer that mirrors it need no sync."""
+        Item 519 spells a model role's reach this way; issue #2971 gives an
+        extern declaration the same clause, so one capability-list reader serves
+        both. Tokens are funnelled through `_capability_params`, so
+        `model.complete(calls=3)` or `fs.write(path="/tmp")` validates and
+        canonicalizes at the one canonical point every other token list uses.
+
+        Two spellings the emission list does not carry, both meaningful:
+        `reaches [*]` is the DECLARED unbounded reach, and `reaches []` declares
+        it reaches nothing. Omitting the clause is neither: it leaves the reach
+        UNDECLARED, and what that means is decided by the consumer
+        (`revl.model_route` for a role, the IR `reach` key for an extern).
+        `reaches` is a CONTEXTUAL identifier read only in this slot, so the
+        lexer's KEYWORDS table and the self-hosted lexer that mirrors it need no
+        sync. `owner` names the declaration kind in the duplicate diagnostic.
+        """
         self.expect("ident", value="reaches")
         self.expect("[", what="`[` after `reaches`")
         names: list[str] = []
@@ -3412,7 +3473,7 @@ class Parser:
                 raise self.err(
                     tok.line,
                     f"duplicate capability `{names[-1]}` in `reaches [...]`",
-                    hint="a role's reach is a set; name each capability once")
+                    hint=f"{owner}'s reach is a set; name each capability once")
             if self.at(","):
                 self.next()
         self.expect("]")
@@ -3559,7 +3620,6 @@ class Parser:
                 prefer_resident = True
             arms.append(ModelRouteArm(origin, role, origin_tok.line,
                                       tuple(alternates), prefer_resident))
-                                      tuple(alternates)))
             if self.at(","):
                 self.next()
         self.expect("}")
@@ -3598,11 +3658,6 @@ class Parser:
             # the HINT instead — that field is the reference's own and is not
             # mirrored — and the message catches up in the same slice that
             # mirrors `local` into the gate.
-        # 243) is a CONTEXTUAL keyword recognised only in this classification
-        # slot, so the self-hosted lexer's KEYWORDS set needs no sync and no
-        # program that used `witnessed` as an ordinary name is broken.
-        if self.peek().value not in ("pure", "acquire", "emission", "witnessed") \
-                or (not self.at("kw") and not self.at("ident", "witnessed")):
             raise self.err(
                 line,
                 "unclassified extern — expected `pure`, `acquire`, `emission`, or "
@@ -3613,8 +3668,6 @@ class Parser:
                      "accumulator auto-registers (docs/design/243-witnessed-externs.md), "
                      "and `local` is a durable write to local state that crosses no "
                      "boundary and so asks no owner (docs/syntax-2.0.md §6.1)",
-                     "and `witnessed` is a reversible mutation whose declared `undo` the "
-                     "accumulator auto-registers (docs/design/243-witnessed-externs.md)",
             )
         classification = self.next().value
         # Capability scope, `witnessed[fs]` / `emission[gateway.send]`
@@ -3627,7 +3680,6 @@ class Parser:
         # so the parse is still refused on them and the surface stays honest;
         # `local` (item 2146) writes durable local state and leaves the system
         # nowhere either, so it names no capability and is refused alike.
-        # so the parse is still refused on them and the surface stays honest.
         capabilities: tuple[str, ...] = ()
         if self.at("["):
             if classification not in ("witnessed", "emission"):
@@ -3754,6 +3806,18 @@ class Parser:
                          "receipt can name each (issue #2695)")
         if self.at("ident", "ensures"):
             raise self._spec_outside_fn("an extern")
+        # issue #2971: the declared host-body reach, after the return type on
+        # every extern class and before the trailing clauses. Spelled exactly
+        # like item 519's `model role ... reaches [...]`, so one capability-list
+        # grammar covers both. `reaches` is a CONTEXTUAL identifier read only in
+        # this slot, so the lexer's KEYWORDS set needs no sync; `(` after the
+        # return type is the item-373 `(confined: ...)` clause and stays illegal
+        # here, so the lookahead is unambiguous. `None` (absent) is UNDECLARED
+        # and never empty; lower records it as `{"caps", "basis"}` only when
+        # written.
+        reaches: tuple[str, ...] | None = None
+        if self.at("ident", "reaches"):
+            reaches = self._reaches_clause("an extern")
         # item 310: the `cache` trailing clause, after the return type and before
         # the teardown clauses (design §Surface: "before `=` or `undo`"). Grammar-
         # legal but admission-refused for externs until the interior-crossing slice
@@ -3884,13 +3948,12 @@ class Parser:
         return ExternDecl(name, classification, params, returns, undo, compensate, bodies, public, line,
                           capabilities=capabilities, type_params=type_params, async_=async_,
                           deferred=deferred, requires_approval=requires_approval,
-                          reach=reach, config=config, colour_poly=colour_poly,
+                          reach=reach, reaches=reaches, config=config, colour_poly=colour_poly,
                           undo_idempotent=undo_idempotent, undo_read=undo_read,
                           idempotent=idempotent,
                           idempotency_key=idempotency_key, cache=cache,
                           validated=validated, retry=retry_budget,
                           derivation=derivation)
-                          validated=validated, retry=retry_budget)
 
     def _retry_budget(self) -> int:
         """The positive integer literal after a `retry` modifier (item 257 §5.2).
@@ -4190,8 +4253,6 @@ class Parser:
         with `confined:` and `idempotent(key: ...)`, the name is NOT resolved
         here - lower checks it against the declaration's actual parameter list.
         The parse funnels through `cap_order.make_cap`, the ONE canonical point: it
-        Values are STATIC literals (a string or a non-negative integer). The
-        parse funnels through `cap_order.make_cap`, the ONE canonical point: it
         validates against the CLOSED parameter registry (an unknown name like
         `pth=` refuses HERE, at parse, never silently inert), canonicalizes a
         path value (trailing slash dropped, `.`/`..`/`//`/`"/"` refused), refuses
@@ -4208,7 +4269,6 @@ class Parser:
         `_capability_decl` validated it, and `cap_order` reads the order back off
         the canonical VALUE — so a bound spelling round-trips through every fold
         that re-reads it."""
-        single point."""
         if not self.at("("):
             return token
         from . import cap_order  # noqa: PLC0415 - lazy, avoids an import cycle
@@ -4218,9 +4278,6 @@ class Parser:
         while not self.at(")"):
             name = self.expect("ident", what="a capability parameter name").value
             if self.at("="):
-            self.expect("=", what="`=` after a capability parameter name")
-            vtok = self.peek()
-            if vtok.kind in ("string", "int"):
                 self.next()
                 vtok = self.peek()
                 if vtok.kind in ("string", "int"):
@@ -4256,36 +4313,15 @@ class Parser:
                              "resolves the per-instance value), or `host=host` for "
                              "an argument-bound destination")
                 raw.append((name, value))
-                value: object = vtok.value
-            elif vtok.kind == "kw" and vtok.value == "config":
-                # a per-instance value (item 294 Slice 2): `path=config.job_root`
-                # names a config field the spawn site's `with { }` block binds to
-                # a literal; opaque to the static order until then.
-                self.next()
-                self.expect(".", what="`.` after `config` in a per-instance "
-                                      "capability value")
-                field = self.expect(
-                    "ident", what="a config field name after `config.`").value
-                value = cap_order.Symbol("config." + field)
             else:
                 # issue #1985: `network.call(host)` - the positional shorthand for
                 # `host=host`, where the destination IS the argument `host`.
                 raw.append((name, cap_order.Symbol(name)))
-                raise self.err(
-                    vtok.line,
-                    "a capability parameter value must be a string literal, an "
-                    "integer, or a per-instance `config.<field>` value, found "
-                    f"{vtok.value!r}",
-                    hint='write `path="/data/incoming"`, `calls=10`, or '
-                         "`path=config.job_root` (a spawn `with { }` binding "
-                         "resolves the per-instance value)")
-            raw.append((name, value))
             if self.at(","):
                 self.next()
         self.expect(")")
         try:
             return cap_order.make_cap(token, raw, declared).to_str()
-            return cap_order.make_cap(token, raw).to_str()
         except cap_order.CapError as exc:
             raise self.err(line, str(exc), hint=exc.hint) from exc
 
@@ -4808,7 +4844,6 @@ class Parser:
             while (self.at("kw") and self.peek().value in ("emission", "async", "commutative", "idempotent")) \
                     or self.at("ident", "endorse") or self.at("ident", "validated") \
                     or self.at("ident", "retry") or self.at("ident", "witnessed"):
-                    or self.at("ident", "retry"):
                 if self.at("ident", "endorse"):
                     endorse_origins = endorse_origins | self._endorse_slot()
                     continue
@@ -5388,7 +5423,6 @@ class Parser:
                     "expected `slo`, `row`, `remote`, `host`, `seam`, `place`, "
                     f"`grant`, `use`, `stack`, `site`, or `}}` in composition "
                     f"{name}, "
-                    f"`use`, `stack`, `site`, or `}}` in composition {name}, "
                     f"found {tok.value!r}",
                     hint="a composition document declares rows: "
                          '`row @label from "path.rvl" provides key`, '
@@ -5397,7 +5431,6 @@ class Parser:
                          '`seam @label on key("k") observe with @observer`, or '
                          'places one: `place @label on process "p" backend rust`, '
                          'or grants one its reach: `grant @label with { key }`. '
-                         'places one: `place @label on process "p" backend rust`. '
                          'It may also declare the service-level objectives the '
                          'rollout must hold, and what a live breach of each '
                          'one does: `slo { p95_latency: 250ms on breach divert '
@@ -5409,7 +5442,6 @@ class Parser:
                                site=site, remotes=remotes, hosts=hosts,
                                seams=seams, places=places, grants=grants,
                                slo=slo,
-                               seams=seams, places=places, slo=slo,
                                slo_responses=slo_responses,
                                slo_windows=slo_windows)
 
@@ -6067,12 +6099,10 @@ class Parser:
             f"expected `add`, `remove`, `replace`, `configure`"
             f"{', `resolve`, `place`, `grant`' if site else ''}, `touches`, "
             f"or `}}` in "
-            f"{', `resolve`, `place`' if site else ''}, `touches`, or `}}` in "
             f"layer `{layer}`, found {tok.value!r}",
             hint="there are four operations and no more (426 §3.2)"
                  + (", plus the site layer's `resolve`, `place` and `grant`"
                     if site else "")
-                 + (", plus the site layer's `resolve` and `place`" if site else "")
                  + ". There is no positional operation: load order is derived "
                    "from the wiring, not declared, so no layer gets to reorder "
                    "anything")
@@ -6097,7 +6127,6 @@ class Parser:
             seen.add(field_name)
             self.expect(":")
             out.append((field_name, self.row_config_value(), fline))
-            out.append((field_name, self.literal(), fline))
             if self.at(","):
                 self.next()
         self.expect("}")
@@ -6112,8 +6141,6 @@ class Parser:
         at host("h:port") [pinned "<sha256-hex>"] [through <ident>]
         [on_failure(withdraw|result)] [redirect(refuse|same_origin)]
         [long_running]`
-        at host("h:port") [through <ident>] [on_failure(withdraw|result)]
-        [redirect(refuse|same_origin)] [long_running]`
 
         Item 424 D-424c.1, slice C2. Every word this clause introduces is a
         CONTEXTUAL keyword read only here (`remote`, `at`, `host`, `through`,
@@ -6296,7 +6323,6 @@ class Parser:
                              long_running=long_running,
                              long_running_line=long_running_line,
                              host_line=host_line, pin=pin, pin_line=pin_line)
-                             host_line=host_line)
 
     def host_row_decl(self, composition: str) -> HostRowDecl:
         """`host @label provides <key>: <Service> [in realm("r")]`
@@ -6476,7 +6502,6 @@ class Parser:
             seen.add(field_name)
             self.expect(":")
             out.append((field_name, self.row_config_value(), fline))
-            out.append((field_name, self.literal(), fline))
             if self.at(","):
                 self.next()
         self.expect("}")
@@ -6670,7 +6695,6 @@ class Parser:
                     )
                 acquire, undo, line, setup, is_async, mode, replay = \
                     self.effect_form(tok.line, bind=bind)
-                    self.effect_form(tok.line)
                 return LetEffect(bind, acquire, undo, line, setup, verified_effect,
                                  is_async, mode=mode, replay=replay)
             # item 130: `let sub = subscribe <stream> undo sub.close()` — a
@@ -6922,8 +6946,6 @@ class Parser:
                 name = self.realm_placeholder()
                 self._saw_realm_placeholder = True
                 return IsolateStmt(key, f"?{name}", tok.line, placeholder=name)
-                realms, strategy = self.realms_route()
-                return RouteStmt(key, realms, strategy, tok.line)
             return IsolateStmt(key, self.realm_label(), tok.line)
         if tok.kind == "ident" and tok.value == "route" \
                 and self.peek_ahead(1).kind == "ident" \
@@ -7117,7 +7139,6 @@ class Parser:
         return EmitStmt(expr, line, compensate, approval, is_async, acting)
 
     def effect_form(self, line: int, bind: str | None = None):
-    def effect_form(self, line: int):
         self.expect("kw", "effect")
         # item 308 (issue #96): the ownership mode a plain acquisition may carry
         # is threaded out as the final tuple element; `owned` for spawn/lease and
@@ -7304,8 +7325,6 @@ class Parser:
             message, hint, fields = missing_undo_refusal(_describe_expr(acquire),
                                                          bind=bind)
             raise self.err(line, message, hint=hint, **fields)
-            message, hint = missing_undo_refusal(_describe_expr(acquire))
-            raise self.err(line, message, hint=hint)
         self.next()
         undo = self.pure_expr()
         return acquire, undo, line, setup, is_async, mode, replay
@@ -7996,7 +8015,6 @@ class Parser:
         return label
 
     def realms_route(self) -> tuple[list[str], str | None, list]:
-    def realms_route(self) -> tuple[list[str], str | None]:
         """`realms("w1", "w2", ...) [strategy(<ident>)]` — the multi-realm bind
         (item 162), the plural of `realm("<label>")`. Same static-string-literal
         rule as `realm_label` (a realm is not config-derived, else G2 would be
@@ -8010,9 +8028,6 @@ class Parser:
         until `realm_placeholders.bind` replaces it. Two placeholders are not
         refused here for sharing a name: what they mean is the binding's, so
         the repeat is checked after binding, against the bound realms."""
-        unsound). Returns the ordered realm list and the strategy name (or
-        `None`). The order is preserved as written — a router's rotation is
-        defined over the list in declaration order."""
         line = self.expect("ident", "realms").line
         self.expect("(")
         if self.at(")"):
@@ -8088,7 +8103,6 @@ class Parser:
             strategy = self.expect("ident", what="a strategy name").value
             self.expect(")")
         return realms, strategy, held
-        return realms, strategy
 
     def record_literal(self) -> dict:
         """`{ field: literal | [literal, ...], ... }` — static metadata (v2)."""
@@ -8383,7 +8397,6 @@ class Parser:
             eq = self.next()
             # issue #2187: same stray-`=` shape as the provide-method `=` above
             self._reject_equals_block_body(eq.line, name)
-            self.next()
             body = [ReturnStmt(self.pure_expr(), line)]
             return FnDecl(name, params, returns, body, public, line, verified,
                           source=self.filename, type_params=type_params,
@@ -8391,7 +8404,6 @@ class Parser:
                           ensures=ensures,
                           idents=_idents_between(self.toks, start, self.pos),
                           derivation=derivation)
-                          endorse_origins=endorse_origins, cache=cache)
         self.expect("{")
         body = []
         while True:
@@ -8465,7 +8477,6 @@ class Parser:
             f"a spec (`ensures`) is only supported on a top-level `fn`, not on {where}",
             hint="state the claim on a top-level `fn` and call that from here "
                  "(docs/function-specs.md)")
-                      endorse_origins=endorse_origins, cache=cache)
 
     def test_decl(self, lifecycle: bool = False) -> TestDecl:
         line = self.expect("kw", "test").line
@@ -8475,15 +8486,21 @@ class Parser:
             raise self.err(tok.line, "a test name cannot be empty")
         self.expect("{")
         body = []
-        while True:
-            self._skip_semis()
-            if self.at("}"):
-                break
-            if lifecycle:
-                body.append(self.lifecycle_stmt())
-            else:
-                self._reject_lifecycle_stmt_here()
-                body.append(self.fn_stmt())
+        if not lifecycle:
+            self._plain_test_depth += 1
+        try:
+            while True:
+                self._skip_semis()
+                if self.at("}"):
+                    break
+                if lifecycle:
+                    body.append(self.lifecycle_stmt())
+                else:
+                    self._reject_lifecycle_stmt_here()
+                    body.append(self.fn_stmt())
+        finally:
+            if not lifecycle:
+                self._plain_test_depth -= 1
         self.expect("}")
         return TestDecl(name, body, line, lifecycle)
 
@@ -8590,7 +8607,12 @@ class Parser:
             # anything else is a pure Bool expression over the test's `let`
             # bindings; an unbound bare word is caught in lowering, where the
             # binding scope is known, and reported as an unknown assertion
-            return AssertStmt(self.pure_expr(), tok.line)
+            start = self.pos
+            expr = self.pure_expr()
+            return AssertStmt(expr, tok.line,
+                              _span_text(self._source, self.toks, start, self.pos))
+            expr = self.pure_expr()
+            return AssertStmt(expr, tok.line, self._assert_source(tok.line))
         if tok.kind == "ident" and tok.value == "swap":
             # `swap C -> C2` cannot exist: G2 forbids two components in one
             # document from providing the same key, so a replacement provider
@@ -8835,12 +8857,16 @@ class Parser:
                                 'write e.g. `prop test "commutes" (a: Int, b: Int) { … }`')
         self.expect("{")
         body = []
-        while True:
-            self._skip_semis()
-            if self.at("}"):
-                break
-            self._reject_lifecycle_stmt_here()
-            body.append(self.fn_stmt())
+        self._plain_test_depth += 1
+        try:
+            while True:
+                self._skip_semis()
+                if self.at("}"):
+                    break
+                self._reject_lifecycle_stmt_here()
+                body.append(self.fn_stmt())
+        finally:
+            self._plain_test_depth -= 1
         self.expect("}")
         if not any(isinstance(stmt, AssertStmt) for stmt in body):
             raise self.err(line, f"prop test `{name}` asserts nothing",
@@ -8914,7 +8940,12 @@ class Parser:
             return self.for_stmt()
         if tok.kind == "kw" and tok.value == "assert":
             self.next()
-            return AssertStmt(self.pure_expr(), tok.line)
+            start = self.pos
+            expr = self.pure_expr()
+            return AssertStmt(expr, tok.line,
+                              _span_text(self._source, self.toks, start, self.pos))
+            expr = self.pure_expr()
+            return AssertStmt(expr, tok.line, self._assert_source(tok.line))
         if tok.kind == "kw" and tok.value in ("break", "continue"):
             return self._loop_control_stmt(tok)
         if tok.kind == "ident" and self._assign_ahead():
@@ -9257,7 +9288,6 @@ class Parser:
 
     def _eq(self):
         return self._bin(self._cmp, EQUALITY_OPS)
-        return self._bin(self._cmp, ("==", "===", "!=", "!=="))
 
     def _cmp(self):
         return self._bin(self._shift, ("<", ">", "<=", ">="))
@@ -9329,6 +9359,14 @@ class Parser:
             self.next()
             return ExprUn(tok.kind, self._unary(), tok.line)
         if tok.kind == "kw" and tok.value == "emit":
+            if self._plain_test_depth > 0:
+                raise self.err(
+                    tok.line,
+                    "`emit` is only allowed in a `lifecycle test` body",
+                    hint='a plain `test` block is pure (syntax-2.0 \u00a77); write '
+                         '`lifecycle test "name" { ... }` to drive a composition '
+                         '(\u00a77.1)',
+                )
             self.next()
             return EmitExpr(self._unary(), tok.line)
         if tok.kind == "kw" and tok.value == "try":
@@ -9934,19 +9972,11 @@ class Parser:
             sign = "-"
         if sign is None:
             return
-        word = "increment" if sign == "+" else "decrement"
         # postfix `--` errors on the token PAST the operator pair; point the
         # diagnostic back at the operator itself.
         line = toks[i - 1].line if sign == "-" else tok.line
         raise foreign_increment_refusal(
             self.filename, line, f"{sign}{sign}")
-        raise self.err(
-            line,
-            f"revl has no `{sign}{sign}` {word} operator — expressions are pure "
-            "(syntax-2.0 §3.3)",
-            hint=f"mutate a `var` with `{sign}= 1` (write `i {sign}= 1`), inside "
-                 "a `while`/`for` loop body",
-        )
 
     def _arrow_body(self):
         """The body of an arrow `=> …`. A closure body is a single pure
@@ -10131,7 +10161,6 @@ class Parser:
                 # names the `=` before the record-literal parse misreports the
                 # statement keyword as a bad field name.
                 self._reject_equals_block_body(eq.line, mname)
-                self.next()
                 body = [ReturnStmt(self.pure_expr(), mline)]
             else:
                 self.expect("{")
@@ -10263,8 +10292,6 @@ def missing_undo_refusal(head: str, declared: tuple[str, str] | None = None,
     Returns `(message, hint, fields)`: the prose both positions share, and the
     structured `acquire` / `declaredClass` / `repairs` a record carries
     (issue #2684).
-def missing_undo_refusal(head: str, declared: tuple[str, str] | None = None) -> tuple[str, str]:
-    """The ONE rendering of G4's bare-acquisition refusal: `(message, hint)`.
 
     Two positions raise it and neither may drift from the other. The parser
     refuses at the point it can prove the acquisition is not a bare name
@@ -10299,7 +10326,6 @@ def missing_undo_refusal(head: str, declared: tuple[str, str] | None = None) -> 
 
     `bind` is the name the acquisition is bound to, where the caller has it
     (`let pool = effect …`). It only sharpens the `site-undo` repair's text."""
-    is the right one for every refusal it still raises."""
     spelling = head.strip("`")
     handle = bind or "<name>"
     if declared_local:
@@ -10379,7 +10405,6 @@ def missing_undo_refusal(head: str, declared: tuple[str, str] | None = None) -> 
                            "declared `emission`, and mark its call `emit`: an "
                            "emission is admitted as irreversible"},
             ]))
-        return message, hint
     return (
         f"effect has no `undo` and {head} is not pure",
         f"write `effect {spelling}(...) undo <expr>`, or mark the call `emit` "
@@ -10397,7 +10422,6 @@ def missing_undo_refusal(head: str, declared: tuple[str, str] | None = None) -> 
                        "`emission`, and mark its call `emit`: an emission is "
                        "admitted as irreversible"},
         ]))
-        f"if it deliberately crosses the system boundary (G4)")
 
 
 def _dotted_path(expr) -> str | None:
@@ -10413,8 +10437,6 @@ def _dotted_path(expr) -> str | None:
 
 
 def parse_file(path: str) -> Program:
-    import os
-
     with open(path, encoding="utf-8") as handle:
         return parse_text(handle.read(), path)
 
@@ -10427,7 +10449,6 @@ def parse_text(text: str, path: str) -> Program:
     reports the text it compiled, and the session anchors knowledge records to
     it). `parse_file` is this, one read earlier, and is byte-identical."""
     program = Parser(text, path).parse()
-        program = Parser(handle.read(), path).parse()
     # provenance is recorded relative to the invocation cwd so IR documents
     # stay machine-independent when compiled from the project root; a file on
     # another Windows drive has no relative path and keeps its absolute one
@@ -10435,8 +10456,6 @@ def parse_text(text: str, path: str) -> Program:
     from ._paths import relpath_or_abs  # noqa: PLC0415
 
     source = relpath_or_abs(path)
-    # stay machine-independent when compiled from the project root
-    source = os.path.relpath(path)
     for component in program.components:
         component.source = source
     for composition in program.compositions:

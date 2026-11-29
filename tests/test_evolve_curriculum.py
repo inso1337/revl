@@ -62,6 +62,25 @@ def curriculum(derived):
     return tool, tool.tasks_of(derivations)
 
 
+def _without_rung(derivations, rung):
+    """The same sources with every signal and task on `rung` removed.
+
+    A staged `hard` test needs `hard` to be exactly what it stages. A source
+    that stamps both `medium` and `hard` (construct-reach does, since slice 2:
+    `compile` is one curated directory and `gate_census` is the whole census)
+    must keep feeding `medium` or the gate would red for the wrong reason, so
+    it is trimmed rather than dropped.
+    """
+    import dataclasses
+
+    tool = _tool()
+    return [dataclasses.replace(
+        d,
+        signals=tuple(s for s in d.signals if tool.tier(s) != rung),
+        tasks=tuple(t for t in d.tasks if t.tier != rung))
+        for d in derivations]
+
+
 # --------------------------------------------------------------------------- #
 # 1. Derived, not invented.                                                     #
 # --------------------------------------------------------------------------- #
@@ -93,8 +112,6 @@ def test_every_rung_is_reachable_and_the_population_is_measured(derived):
     tree, not about the ladder: the census-bypass half of `hard` is 0 at HEAD
     because the recorded gate bypasses were all closed, while the probe half
     fills it from the out-of-slice bucket.
-    tree, not about the ladder: `hard` is 0 at HEAD because the recorded gate
-    bypasses it derives from were all closed.
     """
     tool, derivations = derived
     counts = tool.populations(tool.tasks_of(derivations))
@@ -229,16 +246,11 @@ def _refuses_every_named_program(tasks):
 
 def test_hard_tasks_name_a_program_the_reference_refuses(curriculum):
     """Holds over whatever hard tasks HEAD has.
-    """Holds over whatever census tasks HEAD has, which is currently none.
 
     The census half is currently empty, because the bypasses it derives from
     were closed, so its teeth are shown on a constructed baseline in
     `test_a_recorded_bypass_fills_the_hard_rung_and_removing_it_empties_it`.
     The probe half is populated at HEAD and is re-derived here directly.
-    The assertion is not allowed to be vacuous just because it is empty here,
-    so its teeth are shown on a constructed baseline in
-    `test_a_recorded_bypass_fills_the_hard_rung_and_removing_it_empties_it`
-    rather than by requiring the tree to still have an open gate bypass.
     """
     _, tasks = curriculum
     _refuses_every_named_program(
@@ -319,8 +331,9 @@ def test_a_staged_probe_fills_the_hard_rung_and_removing_it_empties_it(
     and this test does not depend on a recorded bypass being absent at HEAD.
     """
     tool, live = derived
-    others = [d for d in live if d.source not in
-              ("census-bypass", "cross-tier-probes")]
+    others = _without_rung(
+        [d for d in live
+         if d.source not in ("census-bypass", "cross-tier-probes")], "hard")
     reachable = [tool.adapter_census_bypass(_staged_baseline(tmp_path, ()))]
 
     program = "examples/rejections/t13_unknown_match_case.rvl"
@@ -386,7 +399,6 @@ def test_a_malformed_census_record_is_refused_with_its_path(tmp_path):
     (cases / "case.json").write_text('{"case": 3}')
     with pytest.raises(ValueError, match="case.json"):
         tool.adapter_cross_tier_probe(cases)
-        [t for t in tasks if t.task_id.startswith("census/")])
 
 
 # A baseline entry is a recorded divergence, so it cannot be conjured from
@@ -404,7 +416,6 @@ def _staged_baseline(tmp_path, cases):
     import json
     live = json.loads((ROOT / "tools" / "gate_reference_census_baseline.json")
                       .read_text(encoding="utf-8"))
-                      .read_text())
     staged = tmp_path / "baseline.json"
     staged.write_text(json.dumps(
         {**live, "buckets": {"false-admit/TYPE": list(cases)} if cases else {}}))
@@ -428,9 +439,9 @@ def test_a_recorded_bypass_fills_the_hard_rung_and_removing_it_empties_it(
     assert {t.tier for t in filled.tasks} == {"hard"}
     assert _refuses_every_named_program(filled.tasks) == len(_STAGED_BYPASSES)
 
-    others = [d for d in live
-              if d.source not in ("census-bypass", "cross-tier-probes")]
-    others = [d for d in live if d.source != "census-bypass"]
+    others = _without_rung(
+        [d for d in live
+         if d.source not in ("census-bypass", "cross-tier-probes")], "hard")
     with_entries = others + [filled]
     assert tool.populations(tool.tasks_of(with_entries))["hard"] == \
         len(_STAGED_BYPASSES)
@@ -471,6 +482,101 @@ def test_medium_tasks_name_a_dispatch_the_reference_really_has(curriculum):
                 f"{task.task_id}: {emitter} never names {value}"
             checked += 1
     assert checked > 10, "too few dispatches confirmed against the emitter source"
+
+
+def _stub_reach(tool, monkeypatch, report, recorded=None):
+    """Feed the construct-reach adapter a report this test owns.
+
+    The real `survey()` runs the census's gate over every corpus document, so a
+    test that only needs the SHAPE of a report stages one instead: it is the
+    same dict the adapter reads, and what changes between runs is one value.
+    """
+    import types
+
+    real = tool._load("_ec_reach_real", "tools/oracle_construct_reach.py")
+    stub = types.SimpleNamespace(
+        survey=lambda: report, _blind_spots=lambda: {},
+        _dispositions=lambda: recorded or {}, triage=real.triage)
+    original = tool._load
+    monkeypatch.setattr(
+        tool, "_load",
+        lambda name, rel: stub if name == "_ec_reach" else original(name, rel))
+
+
+def _staged_row(corpus, unreached, reference=("a", "b")):
+    return {"corpus": list(corpus), "reference": list(reference),
+            "reached": {}, "unreached": list(unreached)}
+
+
+def test_the_ledger_oracles_are_tasks_with_the_rung_their_own_corpus_gives(
+        derived):
+    """Slice 2 on the real tree: `compile` and `gate_census` entries.
+
+    Re-derived by a different route than the adapter takes. The adapter reads
+    `survey()`; this reads the committed ledger file, which `oracle_construct_
+    reach.py --check` holds equal to it, so a task for an entry that is not in
+    the ledger, or an entry with no task, fails here.
+    """
+    import json
+
+    tool, derivations = derived
+    ledger = json.loads((ROOT / "tests" / "fixtures"
+                         / "oracle_construct_reach_ledger.json")
+                        .read_text(encoding="utf-8"))
+    tasks = {t.task_id: t for t in tool.tasks_of(derivations)}
+    for oracle, rung in (("compile", "medium"), ("gate_census", "hard")):
+        assert ledger[oracle], f"{oracle} has no ledger entry; test is vacuous"
+        for construct in ledger[oracle]:
+            task = tasks[f"reach/{oracle}/{construct}"]
+            assert task.tier == rung, (task.task_id, task.tier)
+            assert task.artifact == "tools/oracle_construct_reach.py"
+            assert "recorded disposition" in task.gap, \
+                f"{task.task_id} hides the ledger's written decision"
+        mine = {i for i in tasks if i.startswith(f"reach/{oracle}/")}
+        assert mine == {f"reach/{oracle}/{c}" for c in ledger[oracle]}
+
+
+def test_a_ledger_oracle_that_leaves_the_report_is_refused_by_name(
+        derived, monkeypatch):
+    """The slice-2 vacuity oracle. The emitter oracles keep stamping `medium`,
+    so a report that silently dropped `compile` and `gate_census` would read as
+    two oracles with nothing unreached. It is an error instead, and `check`
+    names the source."""
+    tool, _ = derived
+    row = _staged_row(["tests/fixtures/emit_py_corpus/a.rvl"], ["tests"])
+    _stub_reach(tool, monkeypatch, {"compile": row})
+    broken = tool.derive(["construct-reach"])[0]
+    assert broken.signals == () and broken.tasks == ()
+    assert "gate_census" in broken.error and "KeyError" in broken.error
+    assert any("'construct-reach' could not be derived" in p
+               for p in tool.check([broken]))
+
+
+def test_a_ledger_oracle_row_with_nothing_unreached_still_declares_its_rung(
+        derived, monkeypatch):
+    """And the empty direction: both rows present, nothing owed. No tasks, and
+    both signals declared, so an emptied ledger is a measurement and the rung
+    stays reachable."""
+    tool, _ = derived
+    one = ["tests/fixtures/emit_py_corpus/a.rvl"]
+    many = ["examples/a.rvl", "stdlib/b.rvl"]
+    _stub_reach(tool, monkeypatch, {"compile": _staged_row(one, []),
+                                    "gate_census": _staged_row(many, [])})
+    quiet = tool.derive(["construct-reach"])[0]
+    assert quiet.tasks == () and quiet.error == ""
+    assert quiet.rungs() == {"medium", "hard"}
+
+    _stub_reach(tool, monkeypatch, {
+        "compile": _staged_row(one, ["tests"]),
+        "gate_census": _staged_row(many, ["BOOT"])},
+        recorded={"compile": {"tests": "UNPORTED."},
+                  "gate_census": {"BOOT": "OUT OF CORPUS."}})
+    owed = tool.derive(["construct-reach"])[0]
+    by_id = {t.task_id: t for t in owed.tasks}
+    assert by_id["reach/compile/tests"].tier == "medium"
+    assert by_id["reach/gate_census/BOOT"].tier == "hard"
+    assert "UNPORTED." in by_id["reach/compile/tests"].gap
+    assert owed.signals == quiet.signals          # the same measurement
 
 
 # --------------------------------------------------------------------------- #
@@ -702,20 +808,20 @@ def test_check_reds_on_a_source_that_ran_and_measured_nothing(derived):
     signal is named, and the rung it fed reds as unreachable. Both sources that
     feed `hard` are blinded: `hard` is reachable only while one of them keeps
     stamping it.
-    signal is named, and the rung it fed reds as unreachable.
     """
     tool, derivations = derived
     import dataclasses
+    # Every source that stamps `hard` at HEAD, read off the measurement rather
+    # than named, so a source added later that also lands on `hard` cannot make
+    # this test pass for the wrong reason (the rung staying reachable).
+    feeders = [d.source for d in derivations if "hard" in d.rungs()]
+    assert {"census-bypass", "cross-tier-probes"} <= set(feeders), feeders
     blinded = [dataclasses.replace(d, signals=(), tasks=())
-               if d.source in ("census-bypass", "cross-tier-probes") else d
-               for d in derivations]
-               if d.source == "census-bypass" else d for d in derivations]
+               if d.source in feeders else d for d in derivations]
     problems = tool.check(blinded)
-    for source in ("census-bypass", "cross-tier-probes"):
+    for source in feeders:
         assert any(f"'{source}' ran and measured no signal" in p
                    for p in problems), problems
-    assert any("'census-bypass' ran and measured no signal" in p
-               for p in problems), problems
     assert any("tier 'hard' is unreachable" in p for p in problems), problems
     assert tool.empty_rungs(blinded) == {}, \
         "a source that measured nothing must not be reported as merely empty"
@@ -778,19 +884,10 @@ def test_an_empty_rung_and_a_source_that_could_not_run_do_not_print_the_same_thi
     source that still reaches `hard` and finds nothing, so the restricted run
     over it is the empty case; the unrestricted run is green because the probe
     source now populates `hard`.
-    Two different events reach the reader of a `--check` run today: `hard` is
-    empty because the bypasses behind it were closed, and a source that cannot
-    read its artifacts. They are held apart by prefix and by exit code, and
-    both halves are read off real runs rather than asserted.
     """
     green = _cli("--check")
     assert green.returncode == 0
     assert "CURRICULUM-EMPTY" not in green.stderr, green.stderr[-2000:]
-    empty = [ln for ln in green.stderr.splitlines()
-             if ln.startswith("CURRICULUM-EMPTY")]
-    assert len(empty) == 1, green.stderr[-2000:]
-    assert "tier 'hard' has 0 tasks at HEAD" in empty[0]
-    assert "census-bypass" in empty[0], "the empty rung does not say who feeds it"
     assert "CURRICULUM-RED" not in green.stderr
 
     empty = _cli("--check", "--adapter", "census-bypass")
@@ -801,7 +898,6 @@ def test_an_empty_rung_and_a_source_that_could_not_run_do_not_print_the_same_thi
     assert len(hard) == 1, empty.stderr[-2000:]
     assert "census-bypass" in hard[0], \
         "the empty rung does not say who feeds it"
-    assert "  hard       0  empty, and reachable" in green.stdout, green.stdout[:400]
 
     red = _cli("--check", "--adapter", "unexplained-refusal")
     assert red.returncode == 1

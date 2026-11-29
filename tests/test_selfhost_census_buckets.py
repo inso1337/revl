@@ -37,15 +37,29 @@ CASES = ROOT / "docs" / "census-artifact" / "cases" / "selfhost"
 # A change here is a change in what the gate says about the file.
 BUCKETS = {
     "checker.rvl": ["frontier-declined"],
-    "compile.rvl": ["no-objection-out-of-slice"],
+    # Re-recorded by d49c0af: the frontier scan sees 1035 items at one bracket
+    # level (bound 1024), so it declines the file before admission. The file is
+    # 138 KB, under MAX_SOURCE_BYTES, so this is not a size-class move.
+    "compile.rvl": ["frontier-declined"],
     "emit_go.rvl": ["refuse-out-of-slice/BAD"],
     "emit_go_comp.rvl": ["refuse-out-of-slice/BAD"],
     "emit_go_core.rvl": ["refuse-out-of-slice/BAD"],
     "emit_go_module.rvl": ["refuse-out-of-slice/BAD"],
     "emit_java.rvl": ["refuse-out-of-slice/BAD"],
-    "emit_py.rvl": ["frontier-declined"],
-    "emit_rust.rvl": ["frontier-declined"],
-    "emit_ts.rvl": ["refuse-out-of-slice/BAD"],
+    # emit_py.rvl was split (issue #3622): the entry is under the bound again
+    # and is examined like the other emitters, so its record moved from
+    # frontier-declined to refuse-out-of-slice/BAD; the new sibling records the
+    # same. emit_ts.rvl crossed the bound on main without a census re-run; its
+    # record now says frontier-declined (it still needs its own split).
+    "emit_py.rvl": ["refuse-out-of-slice/BAD"],
+    "emit_py_core.rvl": ["refuse-out-of-slice/BAD"],
+    # emit_rust.rvl was split (issue #3621): the entry is under the bound
+    # again and examined like the other emitters, so its record moved from
+    # frontier-declined to refuse-out-of-slice/BAD; the new sibling records
+    # the same.
+    "emit_rust.rvl": ["refuse-out-of-slice/BAD"],
+    "emit_rust_core.rvl": ["refuse-out-of-slice/BAD"],
+    "emit_ts.rvl": ["frontier-declined"],
     "emit_wasm.rvl": ["refuse-out-of-slice/BAD"],
     "lexer.rvl": ["agree-admit"],
     "lower.rvl": ["frontier-declined"],
@@ -53,10 +67,9 @@ BUCKETS = {
     "types.rvl": ["no-objection-out-of-slice"],
 }
 
-# Files larger than `MAX_SOURCE_BYTES` today. emit_rust.rvl and emit_py.rvl are to
-# be split the way emit_go.rvl was; lower.rvl is the gate crate's own source.
-# Never add a name: split the file.
-OVER_THE_LIMIT = {"emit_py.rvl", "emit_rust.rvl", "lower.rvl"}
+# Files larger than `MAX_SOURCE_BYTES` today. lower.rvl is the gate crate's own
+# source. Never add a name: split the file.
+OVER_THE_LIMIT = {"lower.rvl"}
 
 
 def _max_source_bytes() -> int:

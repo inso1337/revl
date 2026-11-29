@@ -28,6 +28,7 @@ import RevL.Theorems.G4_WitnessedSiteUndo
 import RevL.Theorems.A5_CompensationAccompaniesEmission
 import RevL.Theorems.G9Coverage
 import RevL.Theorems.G1Coverage
+import RevL.Theorems.Cardinality
 
 /-!
 Formal oracle — the differential harness's Lean side (formal/STATUS.md,
@@ -62,10 +63,13 @@ proved model itself**, not from a private restatement of it (roadmap item
     over one scope's seed names and its bind/enter/leave events (the `BE`
     rows); `bindingRowB_iff` PROVES it equals `RevL.G6Binding.BindingOK`
     (G6 binding uniqueness, issue #1812);
-  * `G1 … access=` is `accessRowB`, which IS `RevL.G1Access.accessB` over
-    the component's declared requirements (its `M` row) and its access
-    roots (the `GA` rows); `accessRowB_iff` PROVES it equals
-    `RevL.G1Access.AccessOK` (G1 declared access, issue #1807);
+  * `G1 … access=` is `accessRowB`, which IS `RevL.G1Access.componentAccessB`
+    over the component's declared requirements (its `M` row), the names each
+    scope binds and the roots it uses (the `GAS`/`GAL`/`GAU` rows);
+    `accessRowB_iff` PROVES it equals `RevL.G1Access.ComponentAccessOK`,
+    `G1S … access=` is the same rule over one scope (`scopeAccessRowB_iff`)
+    and `G1R … class=` is the class the model gave one root
+    (`RevL.G1Access.classify`, G1 declared access, issues #1807 and #2744);
   * `A1 … async=` is `asyncRowB`, which IS `RevL.A1Async.siteB` over one
     site's kind and heads, the file's async names (the `AN` rows) and its
     `fn` call graph (the `FN` rows); `asyncRowB_iff` PROVES it equals
@@ -82,7 +86,6 @@ proved model itself**, not from a private restatement of it (roadmap item
     `attenuatesB` over the component's held set and a consulted role's
     reach (`ME`, `MRC`), with `modelReachB_iff` (G-MODEL-PLACE, issue
     #1811).
-    both directions of the rule (issues 1167 and #1172).
 
 The components are `RevL.Manifest.LComponent` values built from the `M`
 rows, so `slots`/`needs` — the `(key, realm)` slot the linker's
@@ -101,7 +104,6 @@ overstated:
    restatement: the `DF` row decides `RevL.G4Deferred.deferredB`, issue
    #1742; nor is the fifth, the EMISSION VALUE rule: the `EV` row decides
    `RevL.G4EmissionValue.emissionValueB`, issues #2842 and #2834.) `g4OK` is the MARKER rule; the G4 model
-   guarantee. `g4OK` is the MARKER rule; the G4 model
    (`RevL.Theorems.G4_InverseOrEmit` over `RevL.Syntax.Stmt`) is indexed
    by statement syntax, and the export carries call FACTS — receiver,
    service, method, marker context — so no model definition takes its
@@ -167,7 +169,6 @@ Fact rows in (tab-separated, one fact per line):
   A <file> <comp> <cap>                      activation emit-step surface,
                                              named by the DECLARED boundary
   F <file> <comp> <key> <svc> <meth> <cap> <bound> <via>
-  F <file> <comp> <key> <svc> <meth> <cap> <bound>
                                              provide-method emission reach.
                                              TWO spellings of the same
                                              crossing: `cap` is the declared
@@ -194,9 +195,6 @@ Fact rows in (tab-separated, one fact per line):
                                              via). `A` and `K` feed the fold
                                              alone and carry the boundary
                                              spelling only
-                                             `emission[...]`). `A` and `K`
-                                             feed the fold alone and carry
-                                             the boundary spelling only
   S <file> <comp> <child>                    activation spawn edge
   H <file> <comp> <var> <child>              spawn handle var
   U <file> <comp> <ctx> <root> <svc> <meth>  call fact + marker context:
@@ -255,11 +253,11 @@ Fact rows in (tab-separated, one fact per line):
                                              through a requirement, a handle
                                              or an alias, or a provide-block
                                              implementation (issue #1809)
-  GA <file> <comp> <root>                    one ACCESS root: a call head's
-                                             root that is no binding, module
-                                             callable, import, host family or
-                                             constructor, or an `intercept`
-                                             target (G1, issue #1807)
+  GAS <file> <comp> <scope>                  one scope of a component (G1,
+                                             issues #1807 and #2744)
+  GAU <file> <comp> <scope> <root> <kind>    one root the scope uses, with what
+                                             the file alone resolves it to
+  GAL <file> <comp> <scope> <name>           one name the scope itself binds
   DR <file> <fn|test|component> <owner> <extern> <call|arrow|value>
                                              one reach of a `deferred` emission
                                              extern and where it sits: a call,
@@ -335,6 +333,18 @@ Fact rows in (tab-separated, one fact per line):
                                              `every … in` iteration — the four
                                              forms `lower._dispatch_action`
                                              refuses after a provision
+  CT <file> <comp> <token> <node> <nil|cross|seq|branch|loop> <a> <b>
+                                             one node of one capability's
+                                             crossing command. `seq`/`branch`
+                                             name their two children, `loop`
+                                             carries its iteration ceiling in
+                                             `a` and its body in `b`, and
+                                             `nil`/`cross` carry `-` in both
+                                             (item 260, issue #2743)
+  CR <file> <comp> <token> <root> <bound>    a crossing command's root node
+                                             and the FINITE number
+                                             `src/revl/cardinality.py`
+                                             reports for that capability
 
 Capabilities arrive DECOMPOSED (Z/Y), from `src/revl/cap_order.parse_cap`
 — the checker's own parser. Nothing here re-reads the capability grammar.
@@ -390,8 +400,16 @@ Verdict rows out:
                                                    one scope:
                                                    `RevL.G6Binding.bindingB`
   G1 <file> <comp> <access=ok|fail>                G1 declared access:
-                                                   `RevL.G1Access.accessB`
-                                                   over the `GA` roots
+                                                   `RevL.G1Access.componentAccessB`
+                                                   over the scopes' `GAS`,
+                                                   `GAU` and `GAL` rows
+  G1S <file> <comp> <scope> <access=ok|fail>       the same rule over one
+                                                   scope
+  G1R <file> <comp> <scope> <root> <class=...>     the class of one root in
+                                                   one scope: `bound`,
+                                                   `callable`, `imported`,
+                                                   `host`, `ctor`, `declared`
+                                                   or `undeclared`
   G1C <file> <comp> <scope> <coverage=ok|fail>     G1 declared-access
                                                    coverage over one scope:
                                                    `RevL.G1Coverage.coversAccessBodyB`
@@ -1658,8 +1676,6 @@ def parseF (f : List String) : Option FRow :=
   match f with
   | ["F", path, comp, key, svc, meth, cap, bound, via] =>
       some ⟨path, comp, key, svc, meth, cap, bound, via⟩
-  | ["F", path, comp, key, svc, meth, cap, bound] =>
-      some ⟨path, comp, key, svc, meth, cap, bound⟩
   | _ => none
 
 def parseK (f : List String) : Option KRow :=
@@ -1880,7 +1896,6 @@ declaration-versus-reach bound. -/
 def methodBoundOK (t : CapTable)
                    (bounds : List (String × String × String × List String))
                    (svc meth : String) (reach : List (String × String)) : Bool :=
-                   (svc meth : String) (caps : List String) : Bool :=
   let b := bounds.find? (fun x => x.1 == svc && x.2.1 == meth)
   let mode := match b with | some x => x.2.2.1 | none => "plain"
   let entries := match b with | some x => x.2.2.2 | none => []
@@ -1892,8 +1907,6 @@ def methodBoundOK (t : CapTable)
         || ((reach.filter (fun r => r.1 == k)).map (·.2)).all
              (fun via => via != "*" && entries.contains via)
   else keys.isEmpty
-    (caps.map (capToken t)).all fun tk => entries.contains tk
-  else caps.isEmpty
 
 /-- Component -> capability set, as an association list. -/
 abbrev CapMap := List (String × List String)
@@ -2190,34 +2203,130 @@ theorem bindingRowB_iff (seed : List String) (evs : List RevL.G6Binding.Ev) :
 
 end BindingUnique
 
-/-! ## Deciding G1 declared access (issue #1807)
+/-! ## Deciding G1 declared access (issues #1807 and #2744)
 
-A `GA` row is one access root of a component: a call head's root the
-checker can only resolve through a requirement. The verdict is the model's
-`RevL.G1Access.accessB` over the component's declared requirements (its `M`
-row) and its roots, and `accessRowB_iff` is the bridge to
-`RevL.G1Access.AccessOK`. -/
+The rule is stated PER SCOPE (`RevL.G1Access.ScopeAccessOK`): a scope is the
+activation or one provide method, and a root it uses is `bound` (a binding of
+THAT scope), what the file alone resolves it to (`callable`, `imported`,
+`host`, `ctor`), `declared` or `undeclared`. The classification is the
+model's `RevL.G1Access.classify`, not the exporter's, and every root's class
+is printed (`G1R`) and compared as well as the verdict it feeds (`G1S`, `G1`).
+
+Three kinds of export row, deliberately not folded into one:
+
+* `GAS` is one scope of a component;
+* `GAU` is one root a scope uses, with what the FILE alone resolves it to
+  (`none`, `callable`, `imported`, `host`, `ctor`, or `key` for an `intercept`
+  target, which no binding shadows);
+* `GAL` is one name the scope itself binds.
+
+`scopeAccessRowB_iff` bridges the printed per-scope verdict to
+`RevL.G1Access.ScopeAccessOK`, and `accessRowB_iff` the printed component
+verdict to `RevL.G1Access.ComponentAccessOK`; `className_inj` is what makes a
+printed class name the class. -/
 
 section KeyAccess
 
-structure GARow where
+/-- One scope of a component, as the export carries it. -/
+structure GASRow where
   path : String
   comp : String
-  root : String
+  scope : String
 
-def parseGA (f : List String) : Option GARow :=
+def parseGAS (f : List String) : Option GASRow :=
   match f with
-  | ["GA", path, comp, root] => some ⟨path, comp, root⟩
+  | ["GAS", path, comp, scope] => some ⟨path, comp, scope⟩
   | _ => none
 
-/-- **Access decider**: the model's judgment over one component. -/
-def accessRowB (declared roots : List String) : Bool :=
-  RevL.G1Access.accessB declared roots
+/-- What the file alone resolves a root to, as the export spells it. `none`
+for a spelling the model does not carry, so an unmodelled kind can never
+agree. -/
+def parseFileKind : String → Option RevL.G1Access.FileKind
+  | "none" => some .none
+  | "callable" => some .callable
+  | "imported" => some .imported
+  | "host" => some .host
+  | "ctor" => some .ctor
+  | "key" => some .key
+  | _ => none
+
+/-- One root a scope uses. -/
+structure GAURow where
+  path : String
+  comp : String
+  scope : String
+  root : String
+  kind : RevL.G1Access.FileKind
+
+def parseGAU (f : List String) : Option GAURow :=
+  match f with
+  | ["GAU", path, comp, scope, root, kind] =>
+      (parseFileKind kind).map fun k => ⟨path, comp, scope, root, k⟩
+  | _ => none
+
+/-- One name a scope binds. -/
+structure GALRow where
+  path : String
+  comp : String
+  scope : String
+  name : String
+
+def parseGAL (f : List String) : Option GALRow :=
+  match f with
+  | ["GAL", path, comp, scope, name] => some ⟨path, comp, scope, name⟩
+  | _ => none
+
+/-- **Per-scope decider**: the model's judgment over one scope. -/
+def scopeAccessRowB (declared locals : List String)
+    (uses : List RevL.G1Access.Use) : Bool :=
+  RevL.G1Access.scopeAccessB declared locals uses
+
+/-- **The per-scope verdict is the model's rule.** -/
+theorem scopeAccessRowB_iff (declared locals : List String)
+    (uses : List RevL.G1Access.Use) :
+    scopeAccessRowB declared locals uses = true ↔
+      RevL.G1Access.ScopeAccessOK declared locals uses :=
+  RevL.G1Access.scopeAccessB_iff declared locals uses
+
+/-- **Component decider**: every scope is admitted. -/
+def accessRowB (declared : List String)
+    (scopes : List (List String × List RevL.G1Access.Use)) : Bool :=
+  RevL.G1Access.componentAccessB declared scopes
 
 /-- **The `G1` verdict is the model's rule.** -/
-theorem accessRowB_iff (declared roots : List String) :
-    accessRowB declared roots = true ↔ RevL.G1Access.AccessOK declared roots :=
-  RevL.G1Access.accessB_iff declared roots
+theorem accessRowB_iff (declared : List String)
+    (scopes : List (List String × List RevL.G1Access.Use)) :
+    accessRowB declared scopes = true ↔
+      RevL.G1Access.ComponentAccessOK declared scopes :=
+  RevL.G1Access.componentAccessB_iff declared scopes
+
+/-- The spelling a class is printed under. -/
+def className : RevL.G1Access.RootClass → String
+  | .bound => "bound"
+  | .callable => "callable"
+  | .imported => "imported"
+  | .host => "host"
+  | .ctor => "ctor"
+  | .declared => "declared"
+  | .undeclared => "undeclared"
+
+/-- **A printed class name IS the class**: two classes print alike only if
+they are the same class, so the compared `G1R` column cannot hide a
+difference of classification behind a shared spelling. -/
+theorem className_inj (a b : RevL.G1Access.RootClass) :
+    className a = className b → a = b := by
+  cases a <;> cases b <;> simp [className]
+
+/-- The three kinds of access row of one export. -/
+structure G1ScopeRows where
+  gas : List GASRow
+  gau : List GAURow
+  gal : List GALRow
+
+def parseG1ScopeRows (fields : List (List String)) : G1ScopeRows :=
+  { gas := fields.filterMap parseGAS
+    gau := fields.filterMap parseGAU
+    gal := fields.filterMap parseGAL }
 
 end KeyAccess
 
@@ -2967,14 +3076,31 @@ def bindingVerdicts (p : String) (berows : List BERow) : String := Id.run do
     out := out ++ s!"BU\t{p}\t{k.1}\t{k.2}\tbinding={buv}\n"
   return out
 
-/-- G1 verdicts (declared access, issue #1807), one per component: the
-model's rule over its declared requirements and its access roots. -/
-def accessVerdicts (p : String) (fm : List MRow) (garows : List GARow) : String := Id.run do
+/-- G1 verdicts (declared access, issues #1807 and #2744). One `G1R` per root a
+scope uses (its class, the model's `classify`), one `G1S` per scope (no root
+is undeclared) and one `G1` per component (every scope is admitted), all over
+the component's declared requirements (its `M` row), the names each scope binds
+and the roots it uses. -/
+def accessVerdicts (p : String) (fm : List MRow) (rs : G1ScopeRows) : String := Id.run do
   let mut out := ""
-  let pga := garows.filter (fun r => r.path == p)
+  let gas := rs.gas.filter (fun r => r.path == p)
+  let gau := rs.gau.filter (fun r => r.path == p)
+  let gal := rs.gal.filter (fun r => r.path == p)
   for m in fm do
-    let roots := (pga.filter (fun r => r.comp == m.name)).map (·.root)
-    let g1v := if accessRowB m.requires roots then "ok" else "fail"
+    let mut scopes : List (List String × List RevL.G1Access.Use) := []
+    for sc in gas.filter (fun r => r.comp == m.name) do
+      let locals := (gal.filter (fun r => r.comp == m.name && r.scope == sc.scope)).map
+        (·.name)
+      let uses : List RevL.G1Access.Use :=
+        (gau.filter (fun r => r.comp == m.name && r.scope == sc.scope)).map
+          (fun r => (r.root, r.kind))
+      scopes := scopes ++ [(locals, uses)]
+      let ok := if scopeAccessRowB m.requires locals uses then "ok" else "fail"
+      out := out ++ s!"G1S\t{p}\t{m.name}\t{sc.scope}\taccess={ok}\n"
+      for u in uses do
+        let cls := className (RevL.G1Access.classify m.requires locals u.2 u.1)
+        out := out ++ s!"G1R\t{p}\t{m.name}\t{sc.scope}\t{u.1}\tclass={cls}\n"
+    let g1v := if accessRowB m.requires scopes then "ok" else "fail"
     out := out ++ s!"G1\t{p}\t{m.name}\taccess={g1v}\n"
   return out
 
@@ -3447,6 +3573,133 @@ def g1covMutantVerdicts (rs : G1CoverageRows) (ms : List G1MRow) :
 
 end G1Coverage
 
+/-! ## Deciding the emission cardinality bound (item 260, issue #2743)
+
+The `CARD` row compares the number `RevL.Cardinality.bound` gives for a
+crossing command against the number `src/revl/cardinality.py` reports. The
+command arrives as `CT` nodes (one per node of the shape: a sequence, a
+branch, a bounded loop, a crossing, or nothing) and a `CR` claim (the root
+node and the checker's finite bound). `buildCardCmd` rebuilds the command,
+`cardRowB` decides `bound cmd = reported`, and `cardRowB_iff` proves the
+printed Bool is exactly that statement, not a private restatement of it.
+The reference side (`diff_corpus._card_fold`) folds the same nodes
+independently, so a drift in either the model or the shipped analysis shows
+up as a `CARD … fail` or as a reference/formal mismatch. -/
+
+section CardinalityBound
+
+/-- One `CT` row: one node of one capability's exported crossing command. -/
+structure CTRow where
+  path : String
+  comp : String
+  token : String
+  id : Nat
+  kind : String
+  a : String
+  b : String
+
+def parseCT (f : List String) : Option CTRow :=
+  match f with
+  | ["CT", path, comp, token, id, kind, a, b] =>
+      id.toNat?.map fun n => ⟨path, comp, token, n, kind, a, b⟩
+  | _ => none
+
+/-- One `CR` row: a command's root node and the finite number the checker
+reported for that capability. -/
+structure CRRow where
+  path : String
+  comp : String
+  token : String
+  root : Nat
+  bound : Nat
+
+def parseCR (f : List String) : Option CRRow :=
+  match f with
+  | ["CR", path, comp, token, root, bound] =>
+      (root.toNat?).bind fun r => (bound.toNat?).map fun b =>
+        ⟨path, comp, token, r, b⟩
+  | _ => none
+
+/-- Rebuild the crossing command from its nodes. The fuel is the node count
+plus one, so a duplicated or cyclic table is a `none` (and therefore a
+`fail`) rather than a hang. -/
+def buildCardCmd (nodes : List CTRow) (root : Nat) :
+    Option RevL.Cardinality.Cmd :=
+  let rec go (fuel : Nat) (id : Nat) : Option RevL.Cardinality.Cmd :=
+    match fuel with
+    | 0 => none
+    | fuel + 1 =>
+      match nodes.find? (fun r => r.id == id) with
+      | none => none
+      | some r =>
+        match r.kind with
+        | "nil" => some .nil
+        | "cross" => some .cross
+        | "seq" =>
+          match r.a.toNat?, r.b.toNat? with
+          | some la, some rb =>
+            match go fuel la, go fuel rb with
+            | some left, some right => some (.seq left right)
+            | _, _ => none
+          | _, _ => none
+        | "branch" =>
+          match r.a.toNat?, r.b.toNat? with
+          | some la, some rb =>
+            match go fuel la, go fuel rb with
+            | some left, some right => some (.branch left right)
+            | _, _ => none
+          | _, _ => none
+        | "loop" =>
+          match r.a.toNat?, r.b.toNat? with
+          | some count, some bodyId =>
+            match go fuel bodyId with
+            | some body => some (.loop count body)
+            | none => none
+          | _, _ => none
+        | _ => none
+  go (nodes.length + 1) root
+
+/-- **The cardinality row's decider**: does the model's `bound` over the
+rebuilt command equal the number the checker reported? -/
+def cardRowB (nodes : List CTRow) (root bound : Nat) : Bool :=
+  match buildCardCmd nodes root with
+  | none => false
+  | some cmd => decide (RevL.Cardinality.bound cmd = bound)
+
+/-- **`cardRowB` is exactly the model's statement**: the Bool is `true`
+exactly when some rebuilt command has `bound` equal to the reported number.
+A decider that returned a constant would fail one side of this. -/
+theorem cardRowB_iff (nodes : List CTRow) (root bound : Nat) :
+    cardRowB nodes root bound = true ↔
+      ∃ cmd, buildCardCmd nodes root = some cmd ∧
+        RevL.Cardinality.bound cmd = bound := by
+  unfold cardRowB
+  cases buildCardCmd nodes root with
+  | none => simp
+  | some cmd => simp [decide_eq_true_eq]
+
+/-- The `CT` nodes and `CR` claims of one export. -/
+structure CardRows where
+  nodes : List CTRow
+  claims : List CRRow
+
+def parseCardRows (fields : List (List String)) : CardRows :=
+  { nodes := fields.filterMap parseCT
+    claims := fields.filterMap parseCR }
+
+/-- One `CARD` row per `CR` claim in the file, so a failed capability is
+NAMED rather than hidden in a file-level verdict. -/
+def cardVerdicts (p : String) (rs : CardRows) : String := Id.run do
+  let mut out := ""
+  for c in rs.claims.filter (fun r => r.path == p) do
+    let nodes := rs.nodes.filter (fun r => r.path == p
+                              && r.comp == c.comp && r.token == c.token)
+    let v := if cardRowB nodes c.root c.bound then "ok" else "fail"
+    out := out ++ s!"CARD\t{p}\t{c.comp}\t{c.token}\tcard={v}\n"
+  return out
+
+end CardinalityBound
+
 def main (args : List String) : IO UInt32 := do
   match args with
   | [inPath, outPath] =>
@@ -3484,7 +3737,7 @@ def main (args : List String) : IO UInt32 := do
     let arrows' := fields.filterMap parseAR
     let axrows := fields.filterMap parseAX
     let berows := fields.filterMap parseBE
-    let garows := fields.filterMap parseGA
+    let g1scopes := parseG1ScopeRows fields
     let anrows := fields.filterMap parseAN
     let asrows := fields.filterMap parseAS
     let agrows := fields.filterMap parseAG
@@ -3495,6 +3748,7 @@ def main (args : List String) : IO UInt32 := do
     let gcrow := parseG9CoverageRows fields
     let g1covrows := parseG1CoverageRows fields
     let g1mrows := fields.filterMap parseG1M
+    let cardrows := parseCardRows fields
     let retainrows := parseGRetainRows fields
     let invrows := parseG4InvRows fields
     let swrows := parseSWRows fields
@@ -3691,7 +3945,6 @@ def main (args : List String) : IO UInt32 := do
               (·.cap)))
         owns
       let closed := closeN (edges.length + 1) edges base
-      let closed := closeN (edges.length + 1) edges owns
       -- G verdicts (marker rule) per component
       for cn in fm.map (·.name) do
         let markerOK := g4OK ems (uu.filter (fun r => r.comp == cn))
@@ -3727,10 +3980,6 @@ def main (args : List String) : IO UInt32 := do
                                  && r.svc == k.2.2.1 && r.meth == k.2.2.2))
                      |>.map (fun r => (r.bound, r.via)) |>.eraseDups
         let ok := methodBoundOK capTable bounds k.2.2.1 k.2.2.2 reach
-        let caps := (uf.filter (fun r => r.comp == k.1 && r.key == k.2.1
-                                && r.svc == k.2.2.1 && r.meth == k.2.2.2))
-                    |>.map (·.bound) |>.eraseDups
-        let ok := methodBoundOK capTable bounds k.2.2.1 k.2.2.2 caps
         let pv := if ok then "ok" else "fail"
         out := out ++ s!"P\t{p}\t{k.1}\t{k.2.1}\t{k.2.2.1}\t{k.2.2.2}\tbound={pv}\n"
       -- MPV / MAV verdicts (G-MODEL-PLACE, issue #1811)
@@ -3743,6 +3992,8 @@ def main (args : List String) : IO UInt32 := do
       out := out ++ gcVerdicts p gcrow
       -- G1C verdicts (G1 declared-access coverage, issue #2744)
       out := out ++ g1covVerdicts p g1covrows
+      -- CARD verdicts (emission cardinality bound, item 260, issue #2743)
+      out := out ++ cardVerdicts p cardrows
       -- RETAIN verdicts (G-RETAIN on the corpus, issue #1811 group 3)
       out := out ++ gretainVerdicts p retainrows
       -- INV verdicts (the G4 inverse rule on the corpus, issue #2097)
@@ -3838,7 +4089,7 @@ def main (args : List String) : IO UInt32 := do
       -- BU, G1, A1/A1S and PL/IC/MS verdicts (issues #1812, #1807, #1808,
       -- #1809), in helpers so `main` stays within the elaboration budget.
       out := out ++ bindingVerdicts p berows
-      out := out ++ accessVerdicts p fm garows
+      out := out ++ accessVerdicts p fm g1scopes
       out := out ++ asyncVerdicts p fnrows anrows asrows agrows
       out := out ++ declVerdicts p fm brows psrows itrows mcrows
     -- A5 verdicts (compensation accompanies an emission, issue #2114),
@@ -3921,6 +4172,8 @@ runs, proved equivalent to the judgment the theorems are about. -/
 #print axioms RevLOracle.approvalRowB_iff
 #print axioms RevLOracle.bindingRowB_iff
 #print axioms RevLOracle.accessRowB_iff
+#print axioms RevLOracle.scopeAccessRowB_iff
+#print axioms RevLOracle.className_inj
 #print axioms RevLOracle.asyncRowB_iff
 #print axioms RevLOracle.sigRowB_iff
 #print axioms RevLOracle.preludeRowB_iff
@@ -3940,3 +4193,4 @@ runs, proved equivalent to the judgment the theorems are about. -/
 #print axioms RevLOracle.a5RowBAll_iff
 #print axioms RevLOracle.gcRowB_iff
 #print axioms RevLOracle.accessCoverageRowB_iff
+#print axioms RevLOracle.cardRowB_iff

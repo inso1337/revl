@@ -27,10 +27,8 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, fields, is_dataclass
-from dataclasses import dataclass
 
 from ..parser import ExprCall, ExprField, ExprVar, LetEffect, Parser, Program
-from ..parser import Parser, Program
 from ..errors import RevlError
 from .analysis import compute_diagnostics
 from .document import find_symbol_column, line_text, lines_of
@@ -53,7 +51,6 @@ class Fix:
 
 def generate_fix(text: str, diagnostic: dict, filename: str = "<lsp>.rvl",
                  *, verify=None) -> Fix | None:
-def generate_fix(text: str, diagnostic: dict, filename: str = "<lsp>.rvl") -> Fix | None:
     """The shared engine: one diagnostic (an LSP ``Diagnostic``) + its source
     to a verified ``Fix``, or None when no safe mechanical rewrite applies.
 
@@ -68,8 +65,6 @@ def generate_fix(text: str, diagnostic: dict, filename: str = "<lsp>.rvl") -> Fi
     in-memory modules the check compiled with. It returns the patched
     program's diagnostics, or None when the patch could not be checked (the
     compile stopped before the refusal's line), which drops the candidate."""
-    away (``_resolves``). That check is the honesty gate — a candidate that does
-    not actually resolve the rejection is dropped, not returned."""
     generator = _GENERATORS.get(diagnostic.get("code"))
     if generator is None:
         return None
@@ -103,11 +98,9 @@ def _resolves(original: dict, patched: str, filename: str) -> bool:
 
 def _resolves_against(original: dict, diagnostics: list[dict]) -> bool:
     """``_resolves`` over diagnostics a caller already computed (see `verify`)."""
-    to remain — this fix resolved *its* diagnostic, which is all it claims."""
     original_code = original.get("code")
     original_line = original["range"]["start"]["line"]
     for diag in diagnostics:
-    for diag in compute_diagnostics(patched, filename):
         code = diag.get("code")
         line = diag["range"]["start"]["line"]
         if code == original_code and line == original_line:
@@ -402,6 +395,78 @@ def _site_inverse(bind: str | None, target: str | None,
     return None
 
 
+_G4_RELEASE_HANDLE = re.compile(
+    r"^the `undo` of `let (?P<bind>[A-Za-z_]\w*) = effect [^`]+` must release "
+    r"THAT handle: write `undo (?P<inverse>[A-Za-z_][\w.]*\(\))`")
+_TRAILING_UNDO = re.compile(
+    r"\bundo\s+(?P<expr>[A-Za-z_][\w.]*\s*\([^()]*\))\s*$")
+
+
+def _g4_release_handle(text: str, diagnostic: dict, filename: str) -> Fix | None:
+    """G4: a host acquisition's `undo` that does not release the bound handle.
+
+    The refusal names the one inverse in its message (write `undo
+    store.drop()`), so the repair replaces the call after `undo` with it:
+    `let store = effect Map.new() undo Map.drop()` becomes `... undo
+    store.drop()`. Only the single-line shape is rewritten: the `let`, the
+    acquisition and exactly one trailing `undo <call>` on the refused line.
+    A multi-line acquisition, a second `undo` or a comment on the line
+    declines."""
+    first_line = (diagnostic.get("message", "").splitlines() or [""])[0]
+    match = _G4_RELEASE_HANDLE.match(first_line)
+    if match is None:
+        return None
+    line0 = diagnostic["range"]["start"]["line"]
+    row = line_text(text, line0)
+    if "//" in row or len(re.findall(r"\bundo\b", row)) != 1:
+        return None
+    site = re.search(rf"\blet\s+{re.escape(match.group('bind'))}\s*=\s*effect\b", row)
+    trailing = _TRAILING_UNDO.search(row)
+    if site is None or trailing is None or trailing.start() < site.end():
+        return None
+    acquire = row[site.end():trailing.start()]
+    if acquire.count("(") != acquire.count(")"):
+        return None
+    inverse = match.group("inverse")
+    start, end = trailing.span("expr")
+    edit = _replace_edit(line0, start, end, inverse)
+    return Fix("G4", f"Release the bound handle: `undo {inverse}`", [edit])
+
+
+def _fix_g4(text: str, diagnostic: dict, filename: str) -> Fix | None:
+    """G4 dispatch: the wrong-handle `undo` when the message names it, else
+    the missing-undo site repair."""
+    first_line = (diagnostic.get("message", "").splitlines() or [""])[0]
+    if _G4_RELEASE_HANDLE.match(first_line):
+        return _g4_release_handle(text, diagnostic, filename)
+    return _g4_site_undo(text, diagnostic, filename)
+
+
+_PROVIDER_EMISSION = re.compile(r"^expected fn, found 'emission'")
+
+
+def _fix_syntax_provider_emission(text: str, diagnostic: dict,
+                                  filename: str) -> Fix | None:
+    """SYNTAX: `emission fn` inside a `provide` block.
+
+    Provider methods are plain `fn`; emission-ness comes from the service
+    declaration. The repair deletes the one `emission ` before `fn` on the
+    refused line. Every other SYNTAX refusal (a top-level `emission fn`
+    included) has a different message and gets nothing; a line with zero or
+    several `emission fn` spellings declines."""
+    first_line = (diagnostic.get("message", "").splitlines() or [""])[0]
+    if not _PROVIDER_EMISSION.match(first_line):
+        return None
+    line0 = diagnostic["range"]["start"]["line"]
+    row = line_text(text, line0)
+    hits = list(re.finditer(r"\bemission\s+(?=fn\b)", row))
+    if len(hits) != 1:
+        return None
+    start, end = hits[0].span()
+    edit = _replace_edit(line0, start, end, "")
+    return Fix("SYNTAX", "Provider methods are plain `fn`: drop `emission`", [edit])
+
+
 def _walk_nodes(value, seen: set[int] | None = None):
     """Yield dataclass nodes in the parser tree without following cycles."""
     if value is None or isinstance(value, (str, bytes, int, float, bool)):
@@ -450,8 +515,9 @@ def _parse(text: str, filename: str) -> Program | None:
 _GENERATORS = {
     "T2": _fix_t2_null,
     "A9": _fix_a9_provide_key,
-    "G4": _g4_site_undo,
+    "G4": _fix_g4,
     "REVL": _fix_zero_arg_sized_receiver,
+    "SYNTAX": _fix_syntax_provider_emission,
 }
 
 #: The diagnostic codes with a mechanical generator at all. The engine still
@@ -952,12 +1018,10 @@ _REPAIR_GENERATORS = {
 
 def fix_code(rejection: dict, source: str, filename: str = "<lsp>.rvl",
              *, diagnostic: dict | None = None, verify=None) -> dict:
-def fix_code(rejection: dict, source: str, filename: str = "<lsp>.rvl") -> dict:
     """The agent-facing front door: a structured rejection (``diagnostics.classify``)
     plus its source to an applyable ``fix_code`` payload.
 
     On success: ``{ok, code, title, edits}``, the same verified edits the LSP
-    On success: ``{ok, code, title, edits}`` — the same verified edits the LSP
     code-action carries. When no safe mechanical fix exists: ``{ok: False,
     code, reason}``; the prose ``fix`` from item 286 remains the guidance. The
     rejection carries a code and a line but no span, so the ranged diagnostic is
@@ -968,16 +1032,13 @@ def fix_code(rejection: dict, source: str, filename: str = "<lsp>.rvl") -> dict:
     must not recompile the text on its own (the MCP repair path, issue #2684
     review); ``verify`` is passed through to `generate_fix`, so the patched
     candidate is checked by the caller's profile-aware compiler."""
-    the one shared engine."""
     code = rejection.get("code")
     if diagnostic is None:
         diagnostic = _match_diagnostic(source, rejection, filename)
-    diagnostic = _match_diagnostic(source, rejection, filename)
     if diagnostic is None:
         return {"ok": False, "code": code,
                 "reason": "the rejection was not reproduced from this source"}
     fix = generate_fix(source, diagnostic, filename, verify=verify)
-    fix = generate_fix(source, diagnostic, filename)
     if fix is None:
         return {"ok": False, "code": code, "reason": "no mechanical fix for this diagnostic"}
     return {"ok": True, "code": fix.code, "title": fix.title, "edits": fix.edits}

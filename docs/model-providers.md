@@ -118,12 +118,10 @@ Fields every provider accepts:
 | `model` | the provider's model name | required |
 | `base_url` | the endpoint | per provider |
 | `api_key_env` | the NAME of the environment variable holding the credential, in upper case (`[A-Z_][A-Z0-9_]*`, at most 64 characters) | none (required for `anthropic` and `gemini`) |
-| `api_key_env` | the NAME of the environment variable holding the credential | none (required for `anthropic` and `gemini`) |
 | `max_tokens` | output token cap | 1024 |
 | `temperature` | sampling temperature | 0 |
 | `timeout` | seconds for one request: the deadline for the whole call, and the limit on each connect step | 120 |
 | `max_reply_bytes` | the most bytes of a reply that are read; a larger reply is refused | 8388608 (8 MiB) |
-| `timeout` | seconds per request | 120 |
 | `residence` | `off_device` to narrow a loopback endpoint (see below) | derived from the endpoint |
 | `reaches` | capability tokens the endpoint's model can reach on its own | `[]` |
 | `structured_output` | how a `validated` operation's grammar is attached (see "Structured output") | per provider |
@@ -150,8 +148,6 @@ What the configuration check refuses, without repeating the value:
   characters, is one), so a message about an unset credential variable says
   "the variable named in `api_key_env`" for the role and never prints the
   name;
-- an `api_key_env` that is not an environment variable name (the usual cause is
-  pasting the key itself there);
 - a `base_url` with user info (`https://user:key@host`) or a query string
   (`?key=...`);
 - a credential sent over plain `http://` to a host that is not this machine.
@@ -200,7 +196,6 @@ passes; each connect step (name lookup, connect, the TLS handshake) is also
 limited to `timeout` on its own. A reply that is not usable (undecodable JSON,
 an integer of thousands of digits, nesting too deep, or a `message` of the
 wrong type) is a `ProviderError` naming the role, never a raw exception.
-the endpoint the prompt reaches.
 
 ## Residence of an endpoint
 
@@ -261,12 +256,11 @@ mode, whether it claims, and each gap below.
 | `openai-compatible` `json-schema` | every type `validated` admits, on a server whose JSON Schema engine supports `type`, `properties`, `required`, `additionalProperties`, `items`, `anyOf`, `oneOf` and `const` (llama.cpp, Ollama, vLLM, SGLang) | hosted OpenAI strict mode refuses a non-object root (a variant, `Str`, `List`, ...) and `oneOf` with HTTP 400, which is loud, not silent. `Bytes` is a plain string in this dialect (base64 is not constrained) |
 | `openai-compatible` `gbnf` | every type, on llama.cpp's server | a server that ignores `grammar` (Ollama does, silently) is caught by the claim check, and byte for byte with llguidance installed |
 | `anthropic` `tool` | none: tool input is schema-guided, not grammar-constrained | every type. A root that is not an object is wrapped as `{"value": ...}` and unwrapped on return |
-| `gemini` `response-schema` | `Str`, `Int`, `Float`, `Bool`, `List`, `Opt` (as `nullable`), a variant's tag (a one-value `enum`), a tagged variant (`anyOf`, disjoint by tag), member order (`propertyOrdering`) | a record or variant arm: `additionalProperties: false` has no form, so extra members are not excluded by the decoder. A type containing `Map[Str, V]` has no `responseSchema` form at all, so only `responseMimeType: application/json` is sent |
+| `gemini` `response-schema` | `Str`, `Int`, `Float`, `Bool`, `List`, `Opt` (as `nullable`), a variant's tag (a one-value `enum`), a tagged variant (`anyOf`, disjoint by tag), member order (`propertyOrdering`) | a record or variant arm: `additionalProperties: false` has no form, so extra members are not excluded by the decoder. The response validator refuses such a member (issue #3196), so the gap costs a retry rather than admitting the value. A type containing `Map[Str, V]` has no `responseSchema` form at all, so only `responseMimeType: application/json` is sent |
 
 ### The local grammar engine (optional)
 
 From a checkout of the repository, `pip install ".[constrain]"` installs [llguidance](https://github.com/guidance-ai/llguidance).
-`pip install "revl[constrain]"` installs [llguidance](https://github.com/guidance-ai/llguidance).
 It is never required. When it is installed:
 
 - every derived GBNF grammar a `gbnf` binding would claim is compiled by it

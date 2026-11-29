@@ -64,6 +64,7 @@ untrusted or partially-shaped document cannot fault.
 | `value_len(v)` | `Value -> Int` | length of list/record/str; a str counts CODE POINTS, never UTF-16 units (docs/strings.md); scalar/null → `0` |
 | `value_str(v)` | `Value -> Str` | as string; non-str → `""` |
 | `value_int(v)` | `Value -> Int` | as int (bool excluded); non-int → `0` |
+| `value_float(v)` | `Value -> Float` | a float as itself, an int as the Float of the same value (so `json_parse("3")` and `json_parse("3.0")` read back equal; an int past the Float range is the signed infinity on py and ts; rust refuses the document); anything else, bool included → `0.0` (issue #3343) |
 | `value_bool(v)` | `Value -> Bool` | as bool; non-bool → `false` |
 
 ```revl
@@ -183,6 +184,16 @@ would move behind their own stdlib surfaces — a `repr`/format module — not t
 one.) `selfhost/*` is owned by item 171 and was not edited here; the mapping
 above is the specification for that rewrite.
 
+### NaN and infinity from a parsed `Value` (`value_float`)
+
+`json_parse` refuses the `NaN`, `Infinity` and `-Infinity` tokens on every
+tier (RFC 8259 section 6), so no NaN comes out of a parsed document. An
+out-of-range number literal such as `1e400` is different: py `json.loads` and
+the ts parser read it as an infinity, while rust's `serde_json` refuses the
+document. So on py and ts an infinity can come out of a parsed `Value`, and
+`value_float` returns it unchanged. A `Value` built in revl from a NaN or
+infinite Float reads back as that Float.
+
 ## Tier status
 
 `Value` erases to each host's dynamic representation, exactly as
@@ -197,7 +208,6 @@ go/java are the additive follow-up.
 | go | `any` (type-switch discrimination) | **deferred** — add `@go` bodies |
 | java | a provider's JSON tree (Jackson/Gson) | **deferred** — needs a provider on the classpath |
 | wasm | — | **no dynamic `Value` representation**: the tier has no `Any` boxing (it carries Int/Int32/Float/Bool/Str/List/record values natively; Map is a stated limit), the same reason `json.rvl` cannot erase |
-| wasm | — | **no representation**: the substrate value model (Int/Bool/Str/List) holds no Float/Map/record, same limit as `json.rvl` |
 
 Adding a tier is purely additive: append its `@<backend>` body to each accessor
 in `stdlib/value.rvl` (the emitter refuses an extern with no body for its tier,

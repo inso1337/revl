@@ -273,7 +273,7 @@ OTHER_CODES = {
         "fix": "admit the turn again against the live generation to get a "
                "handle onto it",
     },
-    "SESSION_BUSY": {
+    "ARGSESSION_BUSY": {
         "category": "session",
         "guarantee": "one session runs at a time per process",
         "meaning": "another session's step held the process's session turn: "
@@ -282,6 +282,16 @@ OTHER_CODES = {
                    "(issue #3380)",
         "fix": "drive each session's steps one at a time, and keep a session "
                "step out of another session's method body",
+        "guarantee": "a call's arguments have the parameter types the service "
+                     "declares",
+        "meaning": "an argument of `Session.call` does not have the declared "
+                   "parameter type (a record missing a field, a value of the "
+                   "wrong kind, too many or too few arguments), so the call "
+                   "was refused before the method ran (issue #3345)",
+        "fix": "pass a value of the declared type: the message names the "
+               "method, the parameter and the path of the first mismatch; a "
+               "caller whose arguments came from the session itself can pass "
+               "`check=False`",
     },
     "STALE_ARTIFACT": {
         "category": "session",
@@ -371,6 +381,19 @@ OTHER_CODES = {
         "fix": "read `crossings`: either the widening is intended (accept it as "
                "the recorded change) or the candidate reaches further than it "
                "should",
+    },
+    "SERVED_SURFACE_CHANGED": {
+        "category": "session",
+        "guarantee": "a served composition is swapped only into a successor "
+                     "its face can serve",
+        "meaning": "the successor adds, drops or moves a route of `revl serve "
+                   "--http`, or changes a served operation's signature or a "
+                   "type it names; the face binds them at boot, so the swap "
+                   "was refused and the running generation is untouched "
+                   "(issue #3430)",
+        "fix": "swap a successor that keeps the served surface (operation "
+               "bodies may change), or restart `revl serve` to serve the new "
+               "surface",
     },
     # ---- the HTTP face's routed error bodies
     "method": {
@@ -601,16 +624,6 @@ def explain(code: str) -> dict:
         record["fix"] = entry["fix"]
     if known in REPAIR_KINDS:
         record["repairs"] = list(REPAIR_KINDS[known])
-    payload. Unknown codes answer with the roster rather than nothing, so a
-    typo is one command from the right code."""
-    normalized = (code or "").strip().upper()
-    if normalized not in GUARANTEES:
-        return {"ok": False, "code": normalized,
-                "message": f"no diagnostic code `{normalized}`",
-                "known": sorted(GUARANTEES)}
-    record = {"ok": True, "code": normalized, "guarantee": GUARANTEES[normalized]}
-    if normalized in FIXES:
-        record["fix"] = FIXES[normalized]
     return record
 
 
@@ -628,7 +641,6 @@ _PATTERNS: list[tuple[re.Pattern, str, str]] = [
     (re.compile(r"cannot reassign|already (declared|bound)"), "G6", "binding"),
     (re.compile(r"is not declared in this (function|component)"), "G1", "binding"),
     (re.compile(r"is not a declared requirement"), "G1", "requirement"),
-    (re.compile(r"is not a declared requirement"), "G1", "binding"),
     (re.compile(r"acquisition after `provide`"), "A2", "ordering"),
     (re.compile(r"no builtin method"), "T1", "stdlib"),
     (re.compile(r"verified fn .* is not total"), "G7", "totality"),
@@ -669,17 +681,18 @@ def classify(error: RevlError) -> dict:
     record = {
         "severity": "error",
         "code": effective,
-        "code": code or "REVL",
         "category": category or "check",
         # relativize at the JSON boundary so no raise site can leak the
         # loader-resolved absolute path (issue #2222)
         "file": relpath_or_abs(error.filename),
-        "file": error.filename,
         "line": error.line,
         "message": error.message,
     }
     if error.hint:
         record["hint"] = error.hint
+    if getattr(error, "plain", None):
+        # issue #3432: the sentence a product shows the author
+        record["plain"] = error.plain
     expected = getattr(error, "expected", None)
     actual = getattr(error, "actual", None)
     if expected is not None or actual is not None:
@@ -701,7 +714,6 @@ def classify(error: RevlError) -> dict:
         declared = OTHER_CODES.get(effective, {}).get("guarantee")
         if declared is not None:
             record["guarantee"] = declared
-        record["guarantee"] = GUARANTEES[code]
     if getattr(error, "fix", None):
         # a rewrite specific to this rejection (a corrected line) outranks the
         # per-code one: the code's fix is written for its commonest shape
@@ -781,7 +793,6 @@ def obligations(holes: list[dict]) -> dict:
 
 def report(error: RevlError, *, sources: dict[str, str] | None = None,
            verifier=None, widens_authority: bool = False) -> dict:
-def report(error: RevlError) -> dict:
     """A failed compile as an agent-consumable document.
 
     A multi-refusal compile raises a `RevlErrors` carrier (item 386) whose
@@ -972,7 +983,6 @@ def _compiled_text(error: RevlError, sources: dict[str, str]) -> str | None:
     if name in sources:
         return sources[name]
     return sources.get(os.path.abspath(name))
-    return {"ok": False, "diagnostics": [classify(e) for e in errors]}
 
 
 def ok(**payload) -> dict:

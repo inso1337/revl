@@ -214,7 +214,6 @@ def _call(tool: str, arguments: dict) -> dict:
 
 
 def test_initialize_and_tools_list(all_mcp_tools):
-def test_initialize_and_tools_list():
     init = handle({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
     assert init["result"]["serverInfo"]["name"] == "revl"
     listed = handle({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
@@ -274,6 +273,8 @@ def test_initialize_and_tools_list():
                           "revl_history_lifetime",
                           # tiered disclosure: the discovery verb (issue #1697)
                           "revl_verbs",
+                          # declarations-only grounding (docs/context.md)
+                          "revl_context",
                           # backwards replay (docs/replay.md)
                           "revl_timeline", "revl_inspect_step", "revl_step_back",
                           "revl_replay_forward", "revl_replay_bisect",
@@ -297,7 +298,6 @@ def test_initialize_and_tools_list():
                           # the operator update surface (docs/updates.md)
                           "revl_update_check", "revl_update_apply",
                           "revl_update_status", "revl_update_rollback"}
-                          "revl_scaffold", "revl_fmt", "revl_explain"}
     # inspection tools are read-only; the ones that move a running system say so
     assert tools["revl_check"]["annotations"]["readOnlyHint"] is True
     assert tools["revl_swap"]["annotations"]["destructiveHint"] is True

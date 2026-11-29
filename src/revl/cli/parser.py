@@ -10,7 +10,6 @@ import argparse
 from .._run_backends import KNOWN_BACKENDS, RUNNABLE_BACKENDS
 from .._update_consents import UPDATE_OPERATOR_CONSENTS
 from ..tiers import tier_metavar, tier_type
-from ..run import KNOWN_BACKENDS, RUNNABLE_BACKENDS
 
 # The backends `revl bundle` can emit (the emitter package names under
 # backends/). Kept as a literal here so parser assembly stays import-light —
@@ -51,6 +50,19 @@ def _attempt_limit(text: str) -> int:
     if value < 1:
         raise argparse.ArgumentTypeError(
             "the attempt limit must be at least 1 (omit the flag for no limit)")
+    return value
+
+
+def _token_budget(text: str) -> int:
+    """A positive token ceiling for `revl context --budget`."""
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            f"expected a whole number of tokens, got {text!r}") from None
+    if value < 1:
+        raise argparse.ArgumentTypeError(
+            "the budget must be at least 1 (omit the flag for no budget)")
     return value
 
 
@@ -202,11 +214,23 @@ class _Parser(argparse.ArgumentParser):
         return [found for found in super()._get_option_tuples(option_string)
                 if TRUST_EXPORTED not in found[0].option_strings]
 
+    def error(self, message):
+        # issue #3505: `revl check` is the first verb an author tries for
+        # "parse and admit, run nothing" (the MCP verb is `revl_check`), and
+        # argparse's invalid-choice refusal listed every verb with no pointer
+        # to the forms that DO check a file.
+        if message.startswith("argument command: invalid choice: 'check'"):
+            message += ("\nto check a file without running anything: "
+                        "`revl compile file.rvl` for a composition, or "
+                        "`revl test file.rvl --list` for a file with `test` "
+                        "blocks (a parse error is reported with file and line, "
+                        "the collected test names are listed, and nothing executes)")
+        super().error(message)
+
 
 def build_parser() -> argparse.ArgumentParser:
     """Assemble the full `revl` subcommand parser."""
     parser = _Parser(prog="revl")
-    parser = argparse.ArgumentParser(prog="revl")
     sub = parser.add_subparsers(dest="command", required=True)
 
     cmd = sub.add_parser("compile", help="compile .rvl files to a backend IR document")
@@ -241,6 +265,18 @@ def build_parser() -> argparse.ArgumentParser:
     exp = sub.add_parser("explain", help="what a diagnostic code means and how to fix it")
     exp.add_argument("code", help="a diagnostic code, e.g. G4 (case-insensitive)")
     exp.add_argument("--json", action="store_true", help="machine-readable output")
+
+    ctx = sub.add_parser(
+        "context",
+        help="the service declarations a component may call and must provide, "
+             "with no bodies (docs/context.md)")
+    ctx.add_argument("files", nargs="+", help="the .rvl files of the composition")
+    ctx.add_argument("--component", default=None,
+                     help="ground this component (default: every declared service)")
+    ctx.add_argument("--budget", type=_token_budget, default=None, metavar="TOKENS",
+                     help="shrink the pack to fit: docs off, then collapse, "
+                          "from the last service backwards")
+    ctx.add_argument("--json", action="store_true", help="machine-readable output")
 
     grammar = sub.add_parser(
         "grammar",
@@ -355,7 +391,6 @@ def build_parser() -> argparse.ArgumentParser:
                                "application like 'Map[Str, Str]' names a host "
                                "family whose Unit-returning operations a Unit "
                                "method's fill spec lists")
-                               "(default: <Service>Resource)")
     scaffold.add_argument("--no-effect", action="store_true",
                           help="omit the acquire/undo effect block")
     scaffold.add_argument("-o", "--out", default=None, metavar="PATH",
@@ -615,8 +650,6 @@ def build_parser() -> argparse.ArgumentParser:
         "simulate",
         help="preview a policy change, or re-run a component change, over "
              "recorded history (item 468, issue #2713)")
-        help="preview what a change would have done to recorded history "
-             "(item 468)")
     simulate_sub = simulate_cmd.add_subparsers(dest="simulate_command",
                                                required=True)
     sim_policy = simulate_sub.add_parser(
@@ -965,19 +998,41 @@ def build_parser() -> argparse.ArgumentParser:
         dest="receipts_command", metavar="{export,verify}")
     receipts_export = receipts_sub.add_parser(
         "export", help="sign a receipt per action and chain them")
-    receipts_export.add_argument(
-        "--actions", required=True, metavar="FILE",
+    receipts_source = receipts_export.add_mutually_exclusive_group(required=True)
+    receipts_source.add_argument(
+        "--actions", default=None, metavar="FILE",
         help='a JSON document of actions: a bare list or {"actions": [...], '
              '"session_verdict": "committed"|"aborted"}')
+    receipts_source.add_argument(
+        "--wal", default=None, metavar="FILE",
+        help="derive the actions from a write-ahead log (`revl run --wal`): "
+             "every emission crossing, every settled deferred emission and "
+             "every approval spend, in the order the log recorded them. "
+             "Needs --worker")
+    receipts_export.add_argument(
+        "--worker", default=None, metavar="NAME",
+        help="with --wal: the identity the receipts attribute the actions to "
+             "(the log holds none)")
+    receipts_export.add_argument(
+        "--task", default=None, metavar="NAME",
+        help="with --wal: the task the actions belong to (default: the "
+             "session name)")
+    receipts_export.add_argument(
+        "--policy-digest", default=None, metavar="HEX", dest="policy_digest",
+        help="with --wal: the 64-hex digest of the policy in force, bound as "
+             "given; omitted means the run had none")
     receipts_export.add_argument(
         "--session", required=True, metavar="NAME",
         help="the session the chain belongs to (one session per chain)")
     receipts_export.add_argument(
-        "--session-verdict", default="committed", metavar="VERDICT",
+        "--session-verdict", default=None, metavar="VERDICT",
         # mirrors action_receipt.SESSION_VERDICTS; kept a literal so parser
         # assembly stays import-light
         choices=("committed", "aborted"),
-        help="the session's verdict, bound into every receipt")
+        help="the session's verdict, bound into every receipt. With --actions "
+             "the default is committed; with --wal it is read from the log "
+             "(`commit-approved` or an `aborted` marker) and a log that says "
+             "neither is refused until this is given")
     receipts_export.add_argument(
         "--key", action="append", default=[], metavar="PATH",
         help="the signing key file. Falls back to REVL_RECEIPT_KEY_FILE (a "
@@ -1260,7 +1315,6 @@ def build_parser() -> argparse.ArgumentParser:
     test.add_argument("--backend", default="py",
                       type=tier_type(None, extra=("all",)),
                       metavar=tier_metavar(None, ("all",)),
-                      choices=("py", "ts", "rust", "java", "wasm", "go", "all"),
                       help="tier to run the `test` blocks on (default: py); "
                            "`all` runs every tier whose toolchain is present")
     test.add_argument("--sweep", action="store_true",
@@ -1352,7 +1406,6 @@ def build_parser() -> argparse.ArgumentParser:
     # that raised a ticket cannot approve it. `advisory` is the pre-#1706 `auto`
     # (the raiser may approve), and `off` the pre-#1706 default: no policy, so a
     # class-(c) crossing fires unprompted.
-    # no checked inverse). Off by default — omit for byte-identical behaviour.
     mcp_serve.add_argument("--approval-policy", default=None, metavar="MODE",
                            choices=("auto", "advisory", "off"),
                            help="the effect-class approval gate (item 246). `auto` "
@@ -1366,12 +1419,6 @@ def build_parser() -> argparse.ArgumentParser:
                                 "issue #1706). `off`: no gate, so a class-(c) "
                                 "crossing fires unprompted (the default before "
                                 "issue #1706)")
-                           choices=("auto",),
-                           help="enable the auto-approve policy (item 246): class "
-                                "(a)/(b) crossings auto-approve, class (c) prompts "
-                                "per call via the ticket two-step. Requires "
-                                "`record: true` at load. Omit for no policy "
-                                "(today's behaviour)")
     # roadmap 425 F3 / 427 F5: whether an approved crossing's CALLER-SUPPLIED
     # resource value (`host=`, `path=`, `table=`) is written into the durable
     # cross-session approval WAL. Defaults to `withheld` — an operator who never
@@ -1543,7 +1590,6 @@ def build_parser() -> argparse.ArgumentParser:
     mcp_import.add_argument("--backend", default="ts",
                             type=tier_type(("ts", "py")),
                             metavar=tier_metavar(("ts", "py")),
-    mcp_import.add_argument("--backend", default="ts", choices=("ts", "py"),
                             help="host block backend for the generated externs")
     mcp_import.add_argument("--undo", action="append", default=[],
                             metavar="TOOL=INVERSE[:result]",
@@ -1644,7 +1690,6 @@ def build_parser() -> argparse.ArgumentParser:
     imp_wit.add_argument("--backend", default="wasm",
                          type=tier_type(("wasm", "ts", "py", "rust")),
                          metavar=tier_metavar(("wasm", "ts", "py", "rust")),
-                         choices=("wasm", "ts", "py", "rust"),
                          help="host block backend for the generated extern stubs "
                               "(default: wasm)")
     imp_wit.add_argument(
@@ -1666,7 +1711,6 @@ def build_parser() -> argparse.ArgumentParser:
     imp_api.add_argument("--backend", default="ts",
                      type=tier_type(("ts", "py", "rust")),
                      metavar=tier_metavar(("ts", "py", "rust")),
-    imp_api.add_argument("--backend", default="ts", choices=("ts", "py", "rust"),
                          help="host block backend for the generated extern stubs "
                               "(default: ts)")
     imp_api.add_argument("--service", default=None,
@@ -1732,7 +1776,6 @@ def build_parser() -> argparse.ArgumentParser:
     imp_cordis.add_argument("--backend", default="ts",
                         type=tier_type(("ts", "py", "rust")),
                         metavar=tier_metavar(("ts", "py", "rust")),
-    imp_cordis.add_argument("--backend", default="ts", choices=("ts", "py", "rust"),
                             help="host block backend for the generated extern stubs "
                                  "(default: ts)")
     imp_cordis.add_argument("--service", default=None,
@@ -1764,7 +1807,6 @@ def build_parser() -> argparse.ArgumentParser:
     imp_a2a.add_argument("--backend", default="ts",
                          type=tier_type(("ts", "py")),
                          metavar=tier_metavar(("ts", "py")),
-    imp_a2a.add_argument("--backend", default="ts", choices=("ts", "py"),
                          help="host block backend for the generated externs "
                               "(default: ts)")
     imp_a2a.add_argument("--service", default=None,
@@ -1954,7 +1996,6 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--backend", default="py",
                      type=tier_type(KNOWN_BACKENDS),
                      metavar=tier_metavar(KNOWN_BACKENDS),
-    run.add_argument("--backend", default="py", choices=KNOWN_BACKENDS,
                      help="target runtime tier (default: py). All tiers run: "
                           f"{', '.join(RUNNABLE_BACKENDS)} — py boots in-process, "
                           "the rest each boot as a separate process over the bridge "
@@ -1982,11 +2023,6 @@ def build_parser() -> argparse.ArgumentParser:
                           "is rejected. With --backend wasm it also enforces the "
                           "item-289 least-authority chain over the emitted host "
                           "imports (docs/boundary-policy.md)")
-                     help="boundary policy file (item 33). With --backend wasm it "
-                          "enforces the item-289 least-authority chain (host "
-                          "imports subset-of declared caps subset-of policy-allowed) "
-                          "before booting; a wasm cell exceeding the allow-list is "
-                          "refused (docs/boundary-policy.md)")
     run.add_argument("--watch", action="store_true",
                      help="watch the sources and recompile on change; a rejected edit is refused, the run keeps going")
     run.add_argument("--record", action="store_true",
@@ -2008,11 +2044,32 @@ def build_parser() -> argparse.ArgumentParser:
                           "FILE` rolls forward or back and states a checked verdict "
                           "(docs/crash-recovery.md). With --placement, each process "
                           "writes FILE.<process> and FILE is the run's index")
+    run.add_argument("--receipts-out", default=None, metavar="FILE",
+                     help="at teardown, write a signed, chained receipt per "
+                          "consequential action the run's WAL recorded: each "
+                          "emission crossing, and the deferred emissions that "
+                          "fired and approval spends the log holds (a plain "
+                          "`revl run` journals emission crossings; the others "
+                          "come from a session owner that writes them) "
+                          "(issue #2757, "
+                          "docs/design/570-action-receipt-chain.md). Requires "
+                          "--wal, --receipts-worker and a key; a chain that "
+                          "cannot be completed is not written and the run "
+                          "exits non-zero")
+    run.add_argument("--receipts-key", default=None, metavar="PATH",
+                     help="the receipt signing key file. Falls back to "
+                          "REVL_RECEIPT_KEY_FILE (a path) then "
+                          "REVL_RECEIPT_KEY (the secret); never hardcoded")
+    run.add_argument("--receipts-worker", default=None, metavar="NAME",
+                     help="the identity the receipts attribute the run's "
+                          "actions to (the log holds none)")
+    run.add_argument("--receipts-session", default=None, metavar="NAME",
+                     help="the session name the chain is bound to (default: "
+                          "the WAL file's name without its extension)")
     run.add_argument("--require-settled-wal", action="store_true",
                      help="refuse a new run while the WAL contains unresolved emissions")
     run.add_argument("--allow-unsynced-wal", action="store_true",
                      help="explicitly permit fsync failures; WAL durability is not guaranteed")
-                          "(docs/crash-recovery.md)")
     run.add_argument("--trace", default=None, metavar="FILE",
                      help="write a causal lifecycle trace (JSONL) — every "
                           "transition carries the cause chain behind it, "
@@ -2118,7 +2175,6 @@ def build_parser() -> argparse.ArgumentParser:
                               "whose process WALs are recovered together")
     recover.add_argument("--operator-resolved", type=int, action="append", default=[],
                          metavar="SEQ", help="acknowledge a reconciled crossing by sequence")
-                         help="a write-ahead log written by `revl run --wal`")
     recover.add_argument("--restore", default=None, metavar="SNAPSHOT.json",
                          help="on roll-forward, the item-15 snapshot to re-admit "
                               "so recovery resumes the persisted generation")
@@ -2381,7 +2437,6 @@ def build_parser() -> argparse.ArgumentParser:
              "because a crossing's capability token is not on the WAL")
     replay_cmd.add_argument(
         "--candidate", action="append", nargs="+", default=None, metavar="FILE",
-        "--candidate", nargs="+", default=None, metavar="FILE",
         help="the candidate composition to resolve each recorded crossing's "
              "capability token from, and to admit under --under. Repeat it to "
              "compare competing compositions with --probe. Compiled statically: "
@@ -2394,8 +2449,6 @@ def build_parser() -> argparse.ArgumentParser:
              "and newly allowed counts, the first dangerous crossing and the "
              "bounds. Ordering evidence only; a clean row admits nothing and a "
              "refusal does not fail the command")
-             "capability token from, and to admit under --under. Compiled "
-             "statically: no live effect fires")
     replay_cmd.add_argument("--json", action="store_true",
                             help="machine-readable output")
 
@@ -2799,9 +2852,6 @@ def build_parser() -> argparse.ArgumentParser:
                                  "run are kept, so a restart does not run one "
                                  "again (default: a fresh temporary directory "
                                  "that is removed on exit, which forgets them)")
-                            help="where artifacts are written and run "
-                                 "(default: a fresh temporary directory that "
-                                 "is removed on exit)")
     pool_serve.add_argument("--timeout", type=float, default=300.0,
                             metavar="SECONDS",
                             help="how long one artifact may run (default: 300)")
@@ -2838,15 +2888,12 @@ def build_parser() -> argparse.ArgumentParser:
              "--verify one. With --anchor, sign a chain-neutral record over a "
              "set of named digests instead (docs/revl-attest.md, "
              "docs/revl-anchor.md)")
-             "--verify one (docs/revl-attest.md)")
     attest_cmd.add_argument(
         "target", metavar="TARGET", nargs="?",
-        "target", metavar="TARGET",
         help="what to attest: a composition (a `.rvl` source, a compiled IR, "
              "or an `audit --json` document). With --verify, the attestation "
              "JSON to check instead. With --anchor, optional: when given, its "
              "canonical composition hash is added under the name 'composition'")
-             "JSON to check instead")
     attest_cmd.add_argument(
         "--verify", action="store_true",
         help="verify mode: TARGET is an attestation JSON — check its signature "
@@ -3012,8 +3059,6 @@ def build_parser() -> argparse.ArgumentParser:
     bundle_cmd.add_argument(
         "--backend", action="append", default=[],
         type=tier_type(spelling="dir"), metavar=tier_metavar(),
-        "--backend", action="append", default=[], metavar="BACKEND",
-        choices=list(BUNDLE_BACKENDS),
         help="a backend to emit into the bundle; repeatable. Omit to emit every "
              f"backend ({', '.join(BUNDLE_BACKENDS)}). An emitter that is absent "
              "here is omitted quietly (exit 0); an emitter that REFUSES this IR "
@@ -3050,7 +3095,6 @@ def build_parser() -> argparse.ArgumentParser:
     emit_cmd.add_argument("--backend", default="typescript",
                           type=tier_type(spelling="dir"),
                           metavar=tier_metavar(),
-                          choices=list(BUNDLE_BACKENDS),
                           help="the backend emitter to render (default: typescript)")
     emit_cmd.add_argument("--target", default=None, metavar="TARGET",
                           help="a rendering of the backend's emitter, orthogonal "
@@ -3059,6 +3103,14 @@ def build_parser() -> argparse.ArgumentParser:
                                "for the backend's native runtime")
     emit_cmd.add_argument("-o", "--output", default=None, metavar="PATH",
                           help="output path (default: stdout)")
+    emit_cmd.add_argument("--runtime-import", default=None, metavar="PATH",
+                          help="the import specifier the emitted module writes for the "
+                               "runtime (typescript backend only; default "
+                               "'../runtime.ts'). The browser target loads a flat "
+                               "'./runtime.js' beside the module, so a build outside "
+                               "this checkout passes `--runtime-import ./runtime.ts` "
+                               "and lists its own runtime copy as a strip input "
+                               "(docs/ts-runtime-contract.md, issue #3531)")
 
     verify_cmd = sub.add_parser(
         "verify",
@@ -3087,15 +3139,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="with --anchor: a named digest the verifier holds; the anchor may "
              "not commit to a different value for that name, or omit it. "
              "Repeatable")
-             "(item 305, docs/bundle.md)")
-    verify_cmd.add_argument("bundle", metavar="BUNDLE",
-                            help="a bundle written by `revl bundle`: either the "
-                                 ".revlbundle directory or a one-file bundle "
-                                 "(--one-file); both verify identically")
     verify_cmd.add_argument("--json", action="store_true",
                             help="machine-readable tier-by-tier report, or the "
                                  "anchor verdict with --anchor")
-                            help="machine-readable tier-by-tier report")
 
     # `revl deploy MAP [--dry-run]` — admit a deploy map (roadmap item 118,
     # docs/design/118-revl-deploy.md §1.1). With --dry-run it is the deploy
@@ -3142,7 +3188,6 @@ def build_parser() -> argparse.ArgumentParser:
     deploy_cmd.add_argument(
         "--backend", default="python",
         type=tier_type(spelling="dir"), metavar=tier_metavar(),
-        "--backend", metavar="NAME", default="python",
         help="the receiver backend whose emitted artifact bytes the chain is "
              "re-hashed over when --bundle is given (default: python)")
     deploy_cmd.add_argument(

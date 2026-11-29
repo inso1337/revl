@@ -7,11 +7,8 @@
 #    (formal/scripts/oracle_summary.py, issue #2739);
 # 4. lake build over the Lean package;
 # 5. CheckAxioms.lean's `#print axioms` output through the axioms gate
-# 3. lake build over the Lean package;
-# 4. CheckAxioms.lean's `#print axioms` output through the axioms gate
 #    (no sorryAx, no project-defined axioms, no missing theorem);
 # 6. the same axioms gate over harness/Oracle.lean's own `#print axioms`
-# 5. the same axioms gate over harness/Oracle.lean's own `#print axioms`
 #    block — that file is outside the RevL library root, so it is outside
 #    CheckAxioms.lean and outside the layering gate, and its bridge
 #    theorems are what make the differential oracle bite;
@@ -22,7 +19,6 @@
 # guarantee, oracle rows, accepted and refused documents per row kind) is
 # appended to it on every exit, a failure or a skip included
 # (formal/scripts/proof_summary.py, issue #2745).
-# 6. the harness census (formal/harness/diff_corpus.py).
 #
 # Steps 1 and 2 need no toolchain and always run. Item 418 step 8: the
 # axioms gate cannot tell a load-bearing theorem from a vacuous one, and
@@ -31,8 +27,6 @@
 #
 # A missing elan/lake skips LOUDLY, with exit code 77, never a false green,
 # matching the pre-merge discipline in the Makefile. This lives in a script, not
-# A missing elan/lake skips LOUDLY — never a false green — matching the
-# pre-merge discipline in the Makefile. This lives in a script, not
 # Makefile recipe lines, because each recipe line is its own shell: an
 # `exit 0` skip-guard inside the Makefile cannot stop the target.
 set -e
@@ -71,8 +65,6 @@ fi
 if ! command -v lake >/dev/null 2>&1; then
   echo "SKIP (loud): elan/lake not installed, so the formal proofs were NOT checked"
   exit 77
-  echo "SKIP (loud): elan/lake not installed — the formal proofs were NOT checked"
-  exit 0
 fi
 
 lake build
@@ -159,6 +151,14 @@ python3 scripts/axioms_gate.py \
   RevL.CapCeilings.no_star_amplification \
   RevL.CapCeilings.parameter_widening_refused \
   RevL.CapCeilings.ceiling_check_not_subsumed \
+  RevL.Cardinality.runs_le_bound \
+  RevL.Cardinality.cardinality_not_vacuous \
+  RevL.Cardinality.witness_seq_runs \
+  RevL.Cardinality.witness_branch_runs \
+  RevL.Cardinality.witness_branch_other_arm_runs \
+  RevL.Cardinality.witness_loop_runs \
+  RevL.Cardinality.body_bound_bounds_runs \
+  RevL.Cardinality.witness_body_runs \
   RevL.R4.residue_is_exactly_what_remains \
   RevL.R4.abort_leaves_no_residue \
   RevL.R4.residue_complete \
@@ -361,6 +361,16 @@ python3 scripts/axioms_gate.py \
   RevL.G1Access.declaring_admits \
   RevL.G1Access.fixtures_decided \
   RevL.G1Access.g1_access_not_vacuous \
+  RevL.G1Access.classify_ok_iff \
+  RevL.G1Access.scopeAccessB_iff \
+  RevL.G1Access.componentAccessB_iff \
+  RevL.G1Access.scopeAccess_iff_roots_declared \
+  RevL.G1Access.undeclared_root_refuses_scope \
+  RevL.G1Access.scope_access_mono \
+  RevL.G1Access.other_scope_local_does_not_resolve \
+  RevL.G1Access.same_use_two_classes \
+  RevL.G1Access.file_kinds_resolve_without_a_requirement \
+  RevL.G1Access.g1_scope_access_not_vacuous \
   RevL.G1Coverage.coversAccessB_iff \
   RevL.G1Coverage.scopeParamNames_eq \
   RevL.G1Coverage.coversAccessBodyB_iff \
@@ -490,7 +500,6 @@ python3 scripts/axioms_gate.py \
   RevL.Fanout.over_fired_witnessed_member_is_undone \
   RevL.Fanout.over_fired_emission_is_residue \
   RevL.A5.witness_bites < .axioms.out
-  RevL.A2.a2_not_vacuous < .axioms.out
 
 # The oracle's bridge theorems (harness/Oracle.lean) are outside the RevL
 # library root, so CheckAxioms.lean cannot reach them and the layering gate
@@ -546,6 +555,8 @@ python3 scripts/axioms_gate.py \
   RevLOracle.approvalRowB_iff \
   RevLOracle.bindingRowB_iff \
   RevLOracle.accessRowB_iff \
+  RevLOracle.scopeAccessRowB_iff \
+  RevLOracle.className_inj \
   RevLOracle.asyncRowB_iff \
   RevLOracle.sigRowB_iff \
   RevLOracle.preludeRowB_iff \
@@ -557,10 +568,10 @@ python3 scripts/axioms_gate.py \
   RevLOracle.g9RowB_iff \
   RevLOracle.gcRowB_iff \
   RevLOracle.accessCoverageRowB_iff \
+  RevLOracle.cardRowB_iff \
   RevLOracle.retainRowB_iff RevLOracle.gretainRowB_iff \
   RevLOracle.g4InvRowB_iff RevLOracle.g4invRowB_iff \
   RevLOracle.swRowB_iff RevLOracle.swRowBAll_iff \
   RevLOracle.a5RowB_iff RevLOracle.a5RowBAll_iff < .oracle-axioms.out
-  RevLOracle.a2OKB_iff < .oracle-axioms.out
 
 python3 harness/diff_corpus.py

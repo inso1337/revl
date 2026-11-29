@@ -55,7 +55,6 @@ each emitter refuses an extern that has no body for its tier):
 | java | — | — | the tier refuses with `extern `json_parse` has no @java body — not portable to this backend`; a provider's Jackson/Gson plugs in here when one is on the `javac` classpath |
 | go | `json.Unmarshal([]byte(s), &v)` | `json.NewEncoder` with `SetEscapeHTML(false)` | **runs** (item 140): `Any` erases to Go's `any`; the @go body reaches `encoding/json` through `//revl:import` directives the emitter hoists into the module's import block. Encodes compact with `<`/`>`/`&` raw for the canonical form (item 385). `go test` runs the round-trip (backends/go/scenarios/emitted/jsonwire/). Record caveat: unexported struct fields marshal to `{}` — see the canonical-form section. |
 | wasm | — | — | the tier has no dynamic `Any`/`Value` representation (it carries Int/Int32/Float/Bool/Str/List/record values natively, and Map is a stated limit), so a JSON value cannot be erased there |
-| wasm | — | — | the substrate value model (Int/Bool/Str/List) cannot hold Float/Map/records, so a JSON value has no representation there |
 
 The refusal message is the built-in honesty gate, the same shape the
 conformance corpus's three bodyless externs already ride (docs/conformance.md):
@@ -116,9 +115,6 @@ strings or object keys spell it (the count exceeds the bigints parked), it
 serializes once more under a prefix whose run of `0`s has a length no spelling
 in the first output has. That is at most two passes whatever the data holds, and
 user text is never rewritten. Regression: `backends/typescript/tests/
-(`"@@revlBigInt:<n>@@"`) and the enclosing body then strips those quotes, which
-is how the digits land unquoted; with no bigint in the value the body returns
-the builtin result unchanged. Regression: `backends/typescript/tests/
 fr3_json_int.test.ts` (runtime, under vitest) cross-checked against the py tier
 in `tests/test_json_stdlib.py::test_ts_int_serialization_matches_py_tier`,
 covering a small, a negative, and a beyond-2^53 `Int`.
@@ -151,6 +147,15 @@ self-consistency):
 - **Key order** is record-declaration / insertion order (py dict, ts object).
 - **Booleans/null** spelled `true`/`false`/`null`; **ints** exact, incl. beyond
   2^53 (py int, ts bigint replacer, go int64 — see the two Int/bigint notes).
+- **An absent `Opt` member keeps its key as `null`** on py and ts (issue
+  #3642): ts represents `None` as `undefined`, which `JSON.stringify` drops
+  from an object, so the @ts replacer maps `undefined` to `null` — the same
+  bytes py's `json.dumps(None)` writes. **Go caveat:** go lowers an Opt to the
+  two-value `RevlOpt` struct (item 434 (d)), which `encoding/json` marshals as
+  `{"Value":"","Ok":false}` rather than `null`, on every Opt value — pinned by
+  `test_go_opt_still_marshals_as_the_revlopt_struct` until the go prelude
+  teaches `RevlOpt` a `MarshalJSON` (its own roadmap item, like the record
+  caveat before item 390).
 - **Floats**: values that share a decimal form across Python and JS (`1.5`,
   `-0.25`) are byte-identical. A **whole-number float** (`1.0` vs `1`), `-0.0`,
   or an extreme-exponent float can still format differently between the two
@@ -184,6 +189,16 @@ answered `Err`/`null`. Python's `json.loads` was the sole exception —
 where three tiers returned a decode error. The @py body now passes a
 `parse_constant` that raises, so `json_parse` and `json_try_parse` agree
 across tiers (`json_try_parse("NaN")` is `Err` everywhere).
+
+A **number past the Float range** (`1e400`, or an integer literal so large
+its float conversion overflows) is refused the same way on every tier
+(issue #3465): `serde_json` errors on it, and the @py body's `parse_float`/
+`parse_int` hooks and the @ts parser's `num()` both fail the parse, so
+`json_try_parse("1e400")` is `Err` on py, ts and rust alike. Before, py and
+ts decoded it to the signed infinity while rust refused the document, so the
+same input read on two tiers gave two different program states. Numbers
+inside the Float range still parse (py/ts keep an integer literal exact,
+matching item 311's bigint rule); only the unrepresentable ones are refused.
 
 A **string** escape has the mirror hazard, and there three of the four tiers
 were wrong. RFC 8259 §7 lets a string spell a code point as `\uXXXX`, and a

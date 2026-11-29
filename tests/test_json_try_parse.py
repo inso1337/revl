@@ -28,7 +28,6 @@ Checked here:
   * byte-compat: `json_try_parse(valid).value` equals `json_parse(valid)`;
   * the emitter IMPORTS `Ok`/`Err` (issue #1932: the shared runtime owns the
     built-in Result cases) for a program that only CALLS a
-  * the emitter defines `Ok`/`Err` for a program that only CALLS a
     Result-returning extern, with no surface `match`/`adt` naming them;
   * `parse_engine_output` — the harness's per-engine final-answer extraction
     (revl-harness src/components/engine_run.rvl) — rewritten as a PURE revl fn
@@ -250,11 +249,45 @@ def test_ts_ok_err_channels_match_py(pair_ir):
     assert _run_ts(pair_ir, 'console.log(JSON.stringify(is_ok("not json")));') is False
 
 
+# ------------------------- issue #3465: numbers past the Float range
+
+# Every tier refuses the document (serde_json errors on rust): a float
+# literal that decodes to an infinity and an integer literal whose float
+# conversion overflows. Both shapes below are refused on py AND ts.
+_OUT_OF_RANGE = (
+    "1e400",           # float literal past the range
+    "-1e400",
+    "1" + "0" * 400,   # integer literal past the range
+    '{"x": [1e400]}',   # nested
+)
+
+# In range: still accepted on every tier (py keeps the integer exact).
+_IN_RANGE = ("1e308", "1" + "0" * 30, "-1.5e-300", "123456789012345678901234567890")
+
+
+def test_py_refuses_numbers_past_the_float_range(pair_ir):
+    ns = _exec_py(pair_ir)
+    for doc in _OUT_OF_RANGE:
+        assert ns["is_ok"](doc) is False, doc
+        with pytest.raises(Exception):
+            ns["raising"](doc)
+    for doc in _IN_RANGE:
+        assert ns["is_ok"](doc) is True, doc
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not on PATH")
+def test_ts_refuses_numbers_past_the_float_range_like_py(pair_ir):
+    for doc in _OUT_OF_RANGE:
+        assert _run_ts(pair_ir,
+                       f"console.log(JSON.stringify(is_ok({json.dumps(doc)})));") is False, doc
+    for doc in _IN_RANGE:
+        assert _run_ts(pair_ir,
+                       f"console.log(JSON.stringify(is_ok({json.dumps(doc)})));") is True, doc
+
+
 # --------------------------------------- the Ok/Err import (issue #1932)
-# ------------------------------------------------- the Ok/Err emit gate
 
 def test_result_returning_extern_imports_ok_err_cases():
-def test_result_returning_extern_emits_ok_err_classes():
     """A program that only CALLS a Result-returning extern — with no surface
     `match` or `adt` naming Ok/Err — still has the built-in Result cases in
     scope, so the extern body's `Ok(..)`/`Err(..)` resolve. Regression for the
@@ -263,9 +296,6 @@ def test_result_returning_extern_emits_ok_err_classes():
     Since issue #1932 the names are IMPORTED from the shared runtime instead of
     being re-declared per module, so one class object serves every emitted
     module and a `Result` can cross a module boundary."""
-    `match` or `adt` naming Ok/Err — still gets the built-in Result classes
-    emitted, so the extern body's `Ok(..)`/`Err(..)` resolve. Regression for the
-    `_uses_builtin_result` gate extension (item 362)."""
     ir = _compile(
         'use "stdlib/json.rvl" { json_try_parse }\n'
         "fn passthrough(s: Str) -> Result[Any, Str] { return json_try_parse(s) }\n")
@@ -276,8 +306,6 @@ def test_result_returning_extern_emits_ok_err_classes():
     assert {"Ok", "Err"} <= names, imports[0]
     assert "class Ok:" not in py
     assert "class Err:" not in py
-    assert "class Ok:" in py
-    assert "class Err:" in py
 
 
 # ----------------------------------------- the payoff: parse_engine_output

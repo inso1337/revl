@@ -264,6 +264,9 @@ def test_test_block_lowers_and_emits_runnable_python():
                         },
                         "right": {"kind": "lit", "value": 3},
                     },
+                    "file": "<string>",
+                    "line": 5,
+                    "source": "add(1, 2) == 3",
                 }
             ],
         }
@@ -490,7 +493,6 @@ def test_components_2_emits_fail_as_runtime_l_raise():
     )
     generated = emit.emit(ir)
     assert "raise _revl_fail_error('at least one replica required')" in generated
-    assert "raise RuntimeError('at least one replica required')" in generated
     assert "scratch = Map.new()" in generated
     assert "yield lambda: scratch.drop()" in generated
 

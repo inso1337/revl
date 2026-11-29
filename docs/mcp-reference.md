@@ -7,7 +7,6 @@ query verbs appended to it).
 
 <!-- docgen:mcp-verb-count begin -->
 The server has exactly the verbs below, one section each (`python3 tools/docgen.py --show mcp-verb-count` counts them). By default `tools/list` advertises the core tier and `revl_verbs` returns the rest - or calls one, given `name` and `args`; see "Find a verb".
-The advertised list is exactly the 56 verbs below, one section each.
 <!-- docgen:mcp-verb-count end -->
 
 Start the server with `revl mcp serve` (see [commands-reference.md](commands-reference.md#revl-mcp)
@@ -33,13 +32,10 @@ order, and each verb on it opens its description with "Authoring loop step N of
    what a swap would do. For the test impact of changed repository files, pass
    their paths to `revl_affected_tests`; it returns the same selection as the
    pre-merge selector, including `FULL` and a reason when it cannot narrow.
-   or removing a component. `revl_edit` returns it in `blastRadius` for the
-   components it touches, and `revl_plan` shows what a swap would do.
 5. **check:** `revl_check` returns `selfCheck`, every guarantee G1-G9 as pass or
    fail with the code and the fix. Called with no candidate it checks the
    composition the session holds, so the loop can verify what steps 1-4 built
    without re-sending it.
-   fail with the code and the fix.
 6. **commit:** `revl_admit` against the running manifest, then `revl_swap`.
    `revl_edit` re-admits and swaps on its own. On a cold start, use `revl_load`.
 
@@ -56,7 +52,6 @@ same three-way input, and you pass exactly one form:
 - `files` - an array of `.rvl` paths, absolute or relative. A relative path
   resolves against the operator's sanctioned root(s), not the server's cwd; an
   absolute one outside every root is refused.
-- `files` - an array of `.rvl` paths.
 - `modules` - in-memory sources for `use` imports, keyed by the path the import
   names, so a multi-module candidate is checked without touching the
   filesystem.
@@ -113,6 +108,8 @@ they returned before:
 | `verdict` | `passed`, `failed` or `refused` |
 | `payloadKey` | the key in the same answer that carries the verb's substance: `selfCheck` for `revl_check`, `repaired` for `revl_apply_repair`, `tests` for `revl_test_run` |
 | `refusal` | present when `verdict` is `refused`: `code`, `category`, `message`, `location`, `repair` |
+| `payloadKey` | the key in the same answer that carries the verb's substance: `selfCheck` for `revl_check`, `tests` for `revl_test_run` |
+| `refusal` | present when `verdict` is `refused`: `code`, `category`, `message`, `location`, `repair`, and `plain` when the refusing diagnostic has one |
 
 `failed` is a verdict about what was checked: the call ran, and the composition
 did not compile (so `diagnostics` and `selfCheck` explain it) or the suite had a
@@ -123,6 +120,20 @@ refusal's `code` and `category` come from one registry,
 `revl.answer.REFUSALS`, and a converted handler can emit no code the registry
 does not hold: an unregistered code raises when the refusal is built, rather
 than reaching an answer.
+
+**The author's sentence (`plain`).** A refusal of the untrusted-author profile
+(new host code, a file read, a self-chosen realm, a self-minted declassifier,
+an ungranted service) carries `plain`: one sentence for the person who wrote
+the source, naming their own identifier and no code, item number or profile
+term, for example "This change may not carry its own code for the machine it
+runs on: remove `peek` and use what you have been given." A product shows that
+sentence to its user and keeps `code`, `message` and `hint` for whoever wants
+them. The sentences live in `revl.admit_profile.PLAIN`, one per refusal (issue
+#3432). It rides every diagnostic built from the compile refusal (`revl_check`,
+`revl_load`, `revl_swap` and `--json-diagnostics`), the answer's `refusal`, and
+the session refusals that rewrap one (a `revl_rollback` that would move a
+provider out of its realm). The in-language `admit(...)` verdict and the gate's
+`propose` result carry the refusal's `message` and `code` only.
 
 **Refusal codes.** The stable contract across the converted verbs. Message text
 stays free to improve; a script or an agent branches on the code and its
@@ -198,7 +209,6 @@ it starts, names the unavailable verbs on stderr and in the `initialize`
 instructions, and each of those verbs answers with
 `{"ok": false, "refused": true, "unavailable": "cordis-py runtime", "next": ...}`,
 `next` being the operator step that fixes it. A few verbs keep working with less: `revl_ship` cannot
-`next` being the fix. A few verbs keep working with less: `revl_ship` cannot
 `apply`, `revl_gauntlet` and `revl_quarantine` skip their substrate battery,
 and the history verbs answer only from an inline `timeline`/`trace`. The lists
 live in `src/revl/mcp/runtime_gate.py`, and `revl doctor` reports which case
@@ -347,7 +357,6 @@ answering compiler's identity beside it. Under `revl mcp proxy` the `initialize`
 | `revl_export` | no | yes | - |
 | `revl_change` | no | yes | - (source) |
 | `revl_source` | yes | no | - (source) |
-| `revl_edit` | no | yes | `edits` |
 | `revl_gauntlet` | yes | no | - (source) |
 | `revl_test_run` | no | no | `selection`, `cwd` |
 | `revl_quarantine` | yes | no | - (source) |
@@ -379,7 +388,6 @@ answering compiler's identity beside it. Under `revl mcp proxy` the `initialize`
 | `revl_timeline` | yes | no | - |
 | `revl_inspect_step` | yes | no | `at` |
 | `revl_step_back` | no | yes | - |
-| `revl_step_back` | no | yes | `to` |
 | `revl_replay_bisect` | yes | no | `assert` |
 | `revl_replay_forward` | no | yes | `from` |
 | `revl_grammar` | yes | no | - |
@@ -394,6 +402,7 @@ answering compiler's identity beside it. Under `revl mcp proxy` the `initialize`
 | `revl_query_dependents` | yes | no | `target` (source) |
 | `revl_query_reach` | yes | no | `component` (source) |
 | `revl_query_drift` | yes | no | `service` (source) |
+| `revl_context` | yes | no | - (source) |
 | `revl_live_query` | yes | no | `verb` |
 | `revl_history_emitted_between` | yes | no | `from`, `to` |
 | `revl_history_lifetime` | yes | no | `component` |
@@ -578,8 +587,6 @@ guarantee:
   a red one elsewhere.
 - `note`: why a draft with holes is not admissible, the unmet-requirement
   warning, or why rows are `unchecked`.
-- `note`: why a draft with holes is not admissible, or why rows are
-  `unchecked`.
 
 - Inputs: `source` / `files` / `modules`, or none at all (see below);
   `artifactId` names text the session already holds in place of `source` (see
@@ -704,7 +711,6 @@ store.
   its prose repair says `known: false`.
 
 `payloadKey` is `repaired`.
-- Inputs: `source` / `files` / `modules`.
 
 ### `revl_admit`
 
@@ -750,8 +756,6 @@ which tests and pre-merge gates cover the paths.
 
 It reports a plan; it does not execute tests. Run the selected targets or
 `sh tools/pre_merge.sh --affected` before opening a PR.
-- Inputs: `source` / `files` / `modules`; `manifest` (omit to plan against the
-  loaded session, or against nothing for a cold start); `replacing`.
 
 ### `revl_ship`
 
@@ -773,15 +777,12 @@ The acting, cross-host half of `revl_ship`: drive an admission-gated
 cross-machine reconfiguration of the running composition onto a second host
 (`via = ssh`) through the same leg `revl deploy` uses ([deploy.md](deploy.md),
 roadmap item 476, issue #830). Runs the deploy-map admission gate first -
-roadmap item 476, issue #830). Runs the deploy-map admission gate first —
 refusing a machine boundary without a pinned host key (`known_hosts`), an
 unknown `via`, a network provider, and so on - and reports the plan. Without
-unknown `via`, a network provider, and so on — and reports the plan. Without
 `apply`, or with `apply: false`, this is a REHEARSAL: it admits and plans and
 mutates NOTHING on either host. With `apply: true` it stages the attested
 bundle under each pinned host key and drives the coordinated
 PREPARE/COMMIT/ABORT protocol - the far host re-hashes the bytes it runs, the
-PREPARE/COMMIT/ABORT protocol — the far host re-hashes the bytes it runs, the
 conductor verifies the signed admission and COMMIT receipts, and a remote the
 conductor cannot settle on ABORT is `unresolved`, never a false rollback. The
 crossing is irreversible, so `apply: true` is additionally refused without the
@@ -790,8 +791,6 @@ identical re-issue after a yes fires exactly once.
 
 Host, port, `known_hosts`, `host_key`, `remote_bundle` and the runner flags
 (`extra_args`) are keys of the `[processes.<p>.deploy]` table inside `placement`, not top-level
-Host, port, `known_hosts`, `host_key`, `remote_bundle` and the ssh options are
-keys of the `[processes.<p>.deploy]` table inside `placement`, not top-level
 arguments. A `via = ssh` target needs `host`, `known_hosts` (the PINNED
 host-key file) and `remote_bundle` (the path on the far host the bundle is
 staged to and re-hashed); `host_key` is a conductor-side copy of the far host's
@@ -901,11 +900,33 @@ this tool is for asking about a construct before there is a hole in it.
   (issue #2115). The submit-ready fills are a hole's
   `fillable.producers[].write`. With no `name` it returns
   `{ok, idioms: [{name, summary}]}`. An unknown name
-- Inputs (optional): `name`, an idiom such as `emission-method`, `effect-undo`
-  or `spawn`, returns `{ok, idiom: {name, summary, rules, fill, example}}`.
-  With no `name` it returns `{ok, idioms: [{name, summary}]}`. An unknown name
   is refused, listing the idioms. The same table is printed by
   [`revl idiom`](commands-reference.md#revl-idiom).
+
+---
+
+### `revl_context`
+
+WHAT CAN THIS COMPONENT SEE? The MCP twin of
+[`revl context`](commands-reference.md#revl-context): the service
+declarations a component must provide and may require, cut verbatim from the
+source with no provider body. Read it instead of the composition before
+writing a component ([context.md](context.md)). Built from the parse, so a
+component whose body does not check yet still grounds; a parse error is the
+usual structured refusal.
+
+- Inputs: `source` / `files` / `modules`; `component` (default: every declared
+  service); `budget` (a token ceiling: docs off, then collapse, from the last
+  service backwards, and never a dropped name). With neither `source` nor
+  `files` it reads the session's held working set and answers
+  `grounded: "session"`.
+- Answer: `{ok, component, header, services, pack, tokens, budget}`. Each
+  `services` row carries `role` (`provides`, `requires` or `declared`),
+  `key`, `service`, `providers`, `module`, `line`, `hash`, `clause`, `use`,
+  `operations` and `text`. `hash` is over the lexed tokens, so it ignores
+  comments and layout. `tokens: {pack, raw, rawFiles}` sets the pack beside
+  the files it was cut from: on a file of a few hundred tokens the file itself
+  can be the cheaper read. An unknown `component` is refused with `available`.
 
 ---
 
@@ -939,7 +960,6 @@ form is still a verdict on the rewrite.
 
 - Inputs: `source` (required); `filename`; `migrate`; `handle` (true: answer
   with `artifactId` instead of `formatted`).
-- Inputs: `source` (required); `filename`; `migrate`.
 
 ### `revl_explain`
 
@@ -949,8 +969,6 @@ already carries the code. Every code the compiler, the gate, the session and
 the HTTP faces emit has an entry - not only the design catalogue's, and
 barring the curriculum's reserved set noted below - and an unknown code
 answers with the roster of known ones rather than with nothing.
-already carries the code. An unknown code answers with the roster of known ones
-rather than with nothing.
 
 - Inputs: `code` (required; a diagnostic code such as `G4`, case-insensitive).
 
@@ -1001,7 +1019,6 @@ never boots while a hole remains.
   activation). With a draft held and no source: boots the draft. With the
   approval gate on (the `revl mcp serve` default since issue #1706) an
   omitted `record` records, and `record: false` is refused.
-  activation).
 
 ### `revl_call`
 
@@ -1097,8 +1114,6 @@ that edited server-side with `revl_edit` need not re-serialize the whole file.
 A swap that lands, inline or by name, carries `blastRadius` in the shape
 `revl_edit` gives it below, read off the composition that was running before
 the swap (issue #1704).
-the source the server already holds - so an agent that edited server-side with
-`revl_edit` need not re-serialize the whole file.
 
 A swap that lands also carries `compensationResidue`, in the shape `unload`
 gives it: one record for each key an `undo` of a disposed frame did not put
@@ -1113,7 +1128,6 @@ its `noResidue` is then false.
   `service` (the WIT interface name the quarantine tier groups the
   candidate's functions under, when a policy arms it; default: the sole
   declared service, else `Candidate`).
-- Inputs: `source` / `files` / `modules` (all optional); `replacing`.
 
 ### `revl_edit`
 
@@ -1264,9 +1278,6 @@ A swapped edit, a draft edit with open holes and a proposal (`commit: false`)
 all carry `blastRadius`, which makes preflight automatic. It is read off the
 composition that is running when the edit arrives. Its `touched` names
 components, where the top-level `touched` above names symbols:
-A swapped edit and a draft edit with open holes both carry `blastRadius`, which
-makes preflight automatic. It is read off the composition that is running when
-the edit arrives:
 - `touched`: the components whose definition changed, plus added and removed
   ones. Shifted source lines alone do not count. A component also counts when a
   service it provides or requires changed its declaration.
@@ -1805,8 +1816,6 @@ edit still reaches it. The answer is
   `comments`; `proposal` (true: read your speculative proposal, issue #1696);
   `files` / `source` when nothing is loaded, with `modules` for an inline
   `source`'s `use` imports.
-  replacement}` / `{anchor, replacement, count?}`); `target` (which server-side
-  buffer to edit, omit for the main inline source); `replacing`.
 
 ### `revl_unload`
 
@@ -1824,12 +1833,10 @@ runtime can move an action between classes
 ([245-session-commit.md](design/245-session-commit.md), Decision 2):
 
 - **(a) witnessed-revertible** - an `effect` over a `witnessed` extern (item
-- **(a) witnessed-revertible** — an `effect` over a `witnessed` extern (item
   243). Runs freely mid-session; its declared inverse is registered on the
   activation frame. On commit it discharges (the mutation persists); on abort it
   replays (the mutation reverts).
 - **(b) deferrable** - an `emission` extern declared `deferred`
-- **(b) deferrable** — an `emission` extern declared `deferred`
   (`extern emission deferred fn send(...)`). The call does NOT fire the host
   body; it ENQUEUES a descriptor on the session's deferral queue and returns
   Unit. On commit the queue flushes FIFO (each host body fires once); on abort
@@ -1837,7 +1844,6 @@ runtime can move an action between classes
   exact by construction. A deferred emission must return Unit, may not declare
   `compensate` or `async`, and may not appear in a teardown slot (all checked).
 - **(c) immediate** - a plain `emission` extern. Fires at the call. On abort it
-- **(c) immediate** — a plain `emission` extern. Fires at the call. On abort it
   has already crossed; `compensate` (item 247) may offset it.
 
 The commit is two-step and hash-bound. `revl_commit` derives its gate target
@@ -1900,7 +1906,6 @@ when the live state was read and nothing was lost. If the live state cannot be
 read, `note` says so and the rollback still runs. A rollback the activation
 gate refuses after the teardown restarts the running generation cold too: the
 refusal carries `stateDropped` for the state that restart discarded.
-Restore the generation that was running before the last swap. No inputs.
 
 ### `revl_undo`
 
@@ -2367,7 +2372,6 @@ reaches PAUSES for a human ack (`awaiting-ack`) instead of swapping; an
 ineligible component halts. An untrusted candidate (inline `source` or
 `modules`) that removes a surviving provider's realm placement is `rejected`
 with `blockedBy: realm` and a G9 diagnostic, `apply: false` included. Returns the INCIDENT DOSSIER reconstructed from the
-ineligible component halts. Returns the INCIDENT DOSSIER reconstructed from the
 causal trace ([repair-loop.md](repair-loop.md)).
 
 - Inputs: `component` (required); `trace` (item-27 lifecycle events) or
@@ -2380,7 +2384,6 @@ causal trace ([repair-loop.md](repair-loop.md)).
   (take the reuse match over a supplied `candidate`; default: only when none
   is supplied); `limit` (how many registry candidates the reuse check ranks,
   default 5).
-  but does not swap); `registry` (dir for the reuse check).
 
 ### `revl_canary`
 
@@ -2533,11 +2536,6 @@ change, the undo it ran (`via`, through the same gates as any call) and the
 with `undoDepth: 0`. The answer carries the `"disk": {"inSync", "stale"}` block
 (issue #2037), naming the retracted change disk still holds and pointing at
 `revl_export` when the revert is not yet durable.
-Unwind the accumulator to step k by running the registered inverses from the top
-down, newest first - leaving the component LIVE, not torn down. Refuses if the
-range crosses an emission with no `compensate`; `force` crosses anyway and
-reports what was crossed. The guarantee is "the inverses ran in order", never
-"state was restored".
 
 With `to`, unwind the accumulator to step k by running the registered inverses
 from the top down, newest first - leaving the component LIVE, not torn down.
@@ -2547,7 +2545,6 @@ order", never "state was restored".
 
 - Inputs: none (revert the last change); or `to` (`-1` unwinds everything),
   `component`, `force`.
-- Inputs: `to` (required; `-1` unwinds everything); `component`; `force`.
 
 ### `revl_replay_bisect`
 

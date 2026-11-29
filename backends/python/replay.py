@@ -415,7 +415,6 @@ class Step:
                  "detail", "origin", "undo", "undone", "undone_by", "crossed",
                  "compensation", "note", "error", "scope", "undo_idempotent",
                  "inverse_op", "within", "wal_seq")
-                 "inverse_op")
 
     def __init__(self, index: int, kind: str, label: str, effect: Optional[str],
                  origin: dict, file=None, lineno=None, source=None,
@@ -643,7 +642,6 @@ class Timeline:
             if adjacent is not None and adjacent.compensation is None:
                 return adjacent
         return None
-            self._wal.append_step(step, self.component)
 
     # -- recording ---------------------------------------------------------
 
@@ -736,7 +734,6 @@ class Timeline:
 
     def record_yield(self, value: Any, effect_label: Optional[str],
                      emission: Optional[Step] = None) -> tuple:
-    def record_yield(self, value: Any, effect_label: Optional[str]) -> tuple:
         """Classify one yield out of a recorded effect generator.
 
         Returns ``(step, value_to_yield)``.  For anything with an inverse the
@@ -803,7 +800,6 @@ class Timeline:
             if emission is None:
                 emission = (self._emission_sites.get((file, lineno - 1))
                             if lineno else None)
-            emission = self._emission_sites.get((file, lineno - 1)) if lineno else None
             if emission is not None:
                 step = self._add(
                     KIND_COMPENSATION, f"compensate {emission.label}", effect_label,
@@ -1477,12 +1473,10 @@ class _ServiceProxy:
                     "_revl_transparent_frame" in frame.f_code.co_varnames:
                 frame = frame.f_back
             step = timeline.record_emission(
-            timeline.record_emission(
                 key, name, args, service,
                 (frame.f_code.co_filename, frame.f_lineno)
                 if frame is not None else (None, None))
             return _call_within(_crossing_ref(timeline, step), attr, args, kwargs)
-            return attr(*args, **kwargs)
 
         return emission
 
@@ -1682,7 +1676,6 @@ class _RecordingContext:
                                  outcome, error, observed=observed)
 
     def _revl_record_extern(self, name: str, args: tuple) -> Step:
-    def _revl_record_extern(self, name: str, args: tuple) -> None:
         """Record a DIRECT free host-extern emission (`emit announce(msg)`, a
         kind-3/4 crossing) on THIS component's timeline (item 414).
 
@@ -1712,7 +1705,6 @@ class _RecordingContext:
                 "_revl_transparent_frame" in frame.f_code.co_varnames:
             frame = frame.f_back
         return object.__getattribute__(self, "_revl_timeline").record_emission(
-        object.__getattribute__(self, "_revl_timeline").record_emission(
             name, name, tuple(args), None,
             (frame.f_code.co_filename, frame.f_lineno)
             if frame is not None else (None, None))
@@ -1807,6 +1799,10 @@ class Recorder:
         self._ir = ir or {}
         self._origin: dict = {"phase": "activation"}
         self.wal: Optional[WriteAheadLog] = None  # crash-recovery WAL (item 47)
+        # issue #2757: the receipt writer's observer, carried across a WAL that
+        # is opened or replaced (a `--watch` reload) so no generation's crossings
+        # go unaccounted. None means no receipts were asked for.
+        self._wal_observer: Optional[Callable] = None
         # item 256 Slice 3: the declared `Secret[T]` surface of this composition,
         # read off the IR's lowering-time marking. Rebuilt whenever the IR is
         # replaced (a swap re-instruments against a new generation).
@@ -1895,7 +1891,6 @@ class Recorder:
 
     def open_wal(self, path: str, generation: Optional[int] = None, *,
                  allow_unsynced: bool = False) -> "WriteAheadLog":
-    def open_wal(self, path: str, generation: Optional[int] = None) -> "WriteAheadLog":
         """Open a durable write-ahead log; every step recorded from now on is
         appended to it as it commits.
 
@@ -1920,11 +1915,24 @@ class Recorder:
         if self.wal is not None:  # a prior generation's log (e.g. --watch reload)
             self.wal.close()
         self.wal = WriteAheadLog(path, self._ir, generation,
-                                 allow_unsynced=allow_unsynced).open()
-        self.wal = WriteAheadLog(path, self._ir, generation).open()
+                                 allow_unsynced=allow_unsynced)
+        # attach BEFORE open(): the header and generation records `open()` writes
+        # name the composition a receipt's bundle digest comes from
+        self.wal.attach_observer(self._wal_observer)
+        self.wal.open()
         for timeline in self.timelines.values():
             timeline.attach_wal(self.wal, self._ir)
         return self.wal
+
+    def engage_receipts(self, observer: "Optional[Callable]") -> None:
+        """Hand every record the run's WAL makes durable to ``observer`` (issue
+        #2757), or with None stop. Opt-in: a run that never engages writes what
+        it wrote before. Call it BEFORE :meth:`open_wal` so the log's own header
+        is observed; called after, it covers the records from here on, and the
+        observer must treat the missing header as a missing bundle digest."""
+        self._wal_observer = observer
+        if self.wal is not None:
+            self.wal.attach_observer(observer)
 
     def commit_wal(self, components: Optional[list] = None) -> None:
         """Mark activation complete WITHOUT closing the WAL. The marker's
@@ -2220,7 +2228,6 @@ def _last_newline_offset(handle, size: int) -> int:
 
 
 def _seal_torn_tail(path: str, *, allow_unsynced: bool = False) -> None:
-def _seal_torn_tail(path: str) -> None:
     """Truncate a never-acknowledged partial trailing write so the WAL ends at a
     clean record boundary before it is appended to (issue #535).
 
@@ -2259,8 +2266,6 @@ def _seal_torn_tail(path: str) -> None:
                     "write-ahead log fsync failed while sealing the torn tail; "
                     "the log is not known to be durable"
                 ) from error
-        except (OSError, ValueError):  # pragma: no cover — e.g. a pipe target
-            pass
 
 
 def _next_seq(path: str) -> int:
@@ -2374,7 +2379,6 @@ class WriteAheadLog:
     def __init__(self, path: str, ir: Optional[dict] = None,
                  generation: Optional[int] = None, *,
                  allow_unsynced: bool = False) -> None:
-                 generation: Optional[int] = None) -> None:
         self.path = path
         self._allow_unsynced = allow_unsynced
         self._ir = ir
@@ -2391,6 +2395,12 @@ class WriteAheadLog:
         # `(decisionId, ordinal)` regardless of where the crossing landed in seq.
         self._admit_decision_id: Optional[str] = None
         self._admit_ordinal = 0
+        # issue #2757: an optional OBSERVER of every record once it is durable.
+        # The signed receipt writer (`revl.action_receipt_writer`) holds the key
+        # and this module is stdlib-only, so it reaches here as a bare callable,
+        # the same shape the model-decision sink takes. None (the default) is a
+        # log that behaves, byte for byte, as it did before.
+        self._observer: Optional[Callable] = None
         # item 256 Slice 3: the log is plaintext at rest for the life of the run
         # and is created 0644, so a `Secret[T]` argument is redacted before it
         # reaches `_write`, not after. Built from the same IR marking the
@@ -2408,7 +2418,6 @@ class WriteAheadLog:
         # this generation's records append onto a clean newline boundary instead
         # of merging into it and corrupting the file mid-flight (issue #535).
         _seal_torn_tail(self.path, allow_unsynced=self._allow_unsynced)
-        _seal_torn_tail(self.path)
         # Resume this session's monotonic seq space from whatever is already on
         # disk. On the first open the log is new (or empty) and this is 0; on a
         # --watch reload the same file already carries the prior generation's
@@ -2442,9 +2451,6 @@ class WriteAheadLog:
                          "composition": composition_digest(self._ir)})
         if self._allow_unsynced:
             self._write({"record": "durability-opt-out", "fromSeq": self._seq})
-            self._write({"record": "header", "walVersion": WAL_VERSION,
-                         "generation": self._generation,
-                         "guarantee": WAL_GUARANTEE})
         return self
 
     def __enter__(self) -> "WriteAheadLog":
@@ -2465,6 +2471,17 @@ class WriteAheadLog:
             self._handle.close()
             self._handle = None
 
+    def attach_observer(self, observer: "Optional[Callable]") -> None:
+        """Hand every record this log makes durable to ``observer(record)``, or,
+        with None, stop (issue #2757).
+
+        The observer sees a record only AFTER it is durable, so it never
+        accounts for a write that was cut back out (issue #2345). It must be
+        total: this log does not catch what it raises, because an observer that
+        can fail silently is exactly an accountability gap. The record it is
+        handed is the one written, by reference, and it must not mutate it."""
+        self._observer = observer
+
     def _write(self, record: dict) -> None:
         if self._handle is None:
             raise ReplayError("write-ahead log is not open — call open() first")
@@ -2480,6 +2497,8 @@ class WriteAheadLog:
                 # reader acts on a record the run was told had failed.
                 _drop_unsynced_tail(self._handle, start)
                 raise ReplayError("write-ahead log fsync failed") from error
+        if self._observer is not None:
+            self._observer(record)
 
     def record_emission_outcome(self, seq: Optional[int], outcome: str,
                                  *, detail: Optional[dict] = None,
@@ -2499,8 +2518,6 @@ class WriteAheadLog:
         if ceiling:
             record["ceiling"] = ceiling
         self._write(record)
-        except (OSError, ValueError):  # pragma: no cover — e.g. a pipe target
-            pass
 
     def append_step(self, step: "Step", component: str) -> dict:
         """Write one committed effect ahead of it mattering."""
@@ -2559,7 +2576,6 @@ class WriteAheadLog:
             undo_idempotent: bool = False,
             register: Optional[str] = None,
             offsets: Optional[int] = None) -> dict:
-            register: Optional[str] = None) -> dict:
         """Append the WAL discharge-descriptor for one witnessed (`transactional`)
         inverse or one `compensation` (docs/design/teardown-contract.md, "WAL
         descriptor"; owned by the witnessed-wal-recover slice on the py tier).
@@ -2596,7 +2612,6 @@ class WriteAheadLog:
         # record says so with `null` rather than a list that looks complete.
         safe_args = (None if args is None
                      else confidential.redact_args(args, secret, _describe))
-        safe_args = confidential.redact_args(args, secret, _describe)
         safe_witness = _describe(witness)
         record = {
             "record": "discharge-descriptor",
@@ -2787,7 +2802,6 @@ class WriteAheadLog:
     def record_approval_consumed(self, request_id: str, *,
                                  use: int | None = None,
                                  scope: str | None = None) -> dict:
-                                 use: int | None = None) -> dict:
         """Append one SPEND, durably, BEFORE the authorized crossing runs (item
         246, Decision 3: consume-before-fire). A crash between this record and
         the fire leaves consumed-but-unfired, which is fail-closed: a fresh
@@ -2822,16 +2836,6 @@ class WriteAheadLog:
             record["use"] = use
         if scope is not None:
             record["scope"] = scope
-    def record_approval_consumed(self, request_id: str) -> dict:
-        """Append the single-use SPEND, durably, BEFORE the extern body runs
-        (item 246, Decision 3: consume-before-fire). A crash between this record
-        and the emission leaves consumed-but-unfired — an owed action that needs a
-        FRESH approval, which is fail-closed: the world saw at most one fire on
-        this yes. The later emission record names the same ``requestId``; the
-        audit joins the spend and the emission on it."""
-        record = {"record": "approval-consumed", "requestId": request_id}
-        if use is not None:
-            record["use"] = use
         self._write(record)
         return record
 
@@ -3055,13 +3059,6 @@ class WriteAheadLog:
         runtime path's single-use spends. A spend with no matching emission is
         an owed or ambiguous crossing, never a silent gap. Consumes no seq: it
         names a fact about a fire that already happened."""
-                                 component: str) -> dict:
-        """Append the ``approval-emission`` record AFTER a typed-approval crossing
-        fires (item 246, Decision 3), naming the same ``requestId`` the spend
-        did. The audit joins the ``approval-consumed`` spend and this emission on
-        ``requestId``: a spend with no matching emission is a visible owed action
-        (crossing unverified), never a silent gap. Consumes no seq — it names a
-        fact about a fire that already happened."""
         record = {"record": "approval-emission", "requestId": request_id,
                   "capability": capability, "component": component}
         if use is not None:
@@ -3344,10 +3341,6 @@ class WriteAheadLog:
         as this one's (issue #3147).  A trailing half-written line (a genuine
         ``kill -9`` can leave one) is tolerated and reported as ``torn`` rather
         than crashing the recovery that exists to handle exactly that.
-        ``complete`` is whether the terminal ``activation-complete`` marker is
-        present.  A trailing half-written line (a genuine ``kill -9`` can leave
-        one) is tolerated and reported as ``torn`` rather than crashing the
-        recovery that exists to handle exactly that.
 
         Two integrity gates run first (item 413), fail-closed via
         :class:`WALIntegrityError`: a header ``walVersion`` outside

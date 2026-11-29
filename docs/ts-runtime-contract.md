@@ -4,7 +4,6 @@ What an emitted TypeScript module may assume about the environment it runs in,
 and how that assumption is gated (issue #295). The browser target (issue #3294)
 extends the same contract to a page: what it may assume there, which parts of
 the runtime and cordis are portable, and the browser-engine test that holds it.
-and how that assumption is gated (issue #295).
 
 ## Why this document exists
 
@@ -92,10 +91,6 @@ An emitted ts module runs as an **ES module on plain node**, from inside
    `@ts` extern body sits inside a function and cannot add a module-level
    `import`, so load a node builtin by calling `process.getBuiltinModule`
    synchronously with no import:
-   `__filename`. Reach for `import.meta.url` / `import.meta.dirname`. To load a
-   node builtin from inside a verbatim `@ts` extern body — which sits in a
-   function and cannot add a module-level `import` — call
-   `process.getBuiltinModule` synchronously with no import:
    `const fs = process.getBuiltinModule("node:fs")`. That works on plain node
    (>= 22.3) and under vitest alike. `createRequire` from `node:module` is the
    emitter-level machinery for a `@ts ref`, not something a body can reach:
@@ -183,8 +178,11 @@ tier gets from node are not in a page:
    The script erases types with the TypeScript compiler the package already
    depends on, and rewrites every relative `.ts` specifier to the JavaScript
    file it resolves to. Outputs land flat in `<out-dir>`, so the default
-   emission (`import ... from '../runtime.ts'`) becomes `./runtime.js`, beside
-   the module. A relative `.ts` specifier that resolves to a file the step was
+   emission (`import ... from '../runtime.ts'`, the `--runtime-import` default)
+   becomes `./runtime.js`, beside the module. A build outside this checkout
+   cannot pass `../runtime.ts` as a strip input; it passes
+   `revl emit --backend ts --runtime-import ./runtime.ts ...` and lists its own
+   `runtime.ts` copy instead (issue #3531). A relative `.ts` specifier that resolves to a file the step was
    not given fails the step, because the page could not load it either. The
    step also refuses, by name, what it cannot rewrite or erase: an enum or a
    namespace that is not `declare`d (a `declare`d one is erased and kept), a

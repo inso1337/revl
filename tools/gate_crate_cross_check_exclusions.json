@@ -10,7 +10,9 @@
     "selfhost/emit_go_module.rvl",
     "selfhost/emit_java.rvl",
     "selfhost/emit_py.rvl",
+    "selfhost/emit_py_core.rvl",
     "selfhost/emit_rust.rvl",
+    "selfhost/emit_rust_core.rvl",
     "selfhost/emit_ts.rvl",
     "selfhost/emit_wasm.rvl",
     "selfhost/parser.rvl"

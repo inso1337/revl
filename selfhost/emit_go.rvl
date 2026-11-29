@@ -41,10 +41,6 @@
 //     the item 434 (e) string builders and the item 445 destructive
 //     self-rebind), return, if/else, while (with the item 434 (c) code-point
 //     scan as `range`), for, break/continue, expr, assert.
-//   * statements: let (with the int64/float64 and interface/two-value pins),
-//     assign (with the item 434 (e) string builders and the item 445
-//     destructive self-rebind), return, if/else, while (with the item 434 (c)
-//     code-point scan as `range`), for, break/continue, expr, assert.
 //   * expressions: the scalar algebra, structural `==` through `revlEq`, the
 //     `??` coalesce, built-in Opt/Result construction and `match`, user ADT
 //     construction and type-switch `match`, records and field access, lists,
@@ -118,13 +114,12 @@
 // A cross-file name is `pub`; everything else stays module-private. Keep each
 // file under 256 KiB: tests/test_selfhost_census_buckets.py fails when a
 // self-host file crosses it or its census bucket moves unrecorded.
+// (`str(value)`, which `float_lit` wraps), and `go_string` (the reference
+// `_go_string` Go-literal escaper, kin to py's `py_repr`).
 use "../stdlib/value.rvl" {
   value_is_null, value_field, value_list, value_str, value_keys
-  value_kind, value_is_null, value_field,
-  value_list, value_at, value_str, value_int, value_bool, value_keys
 }
 use "../stdlib/str.rvl" { rstrip, str_tab }
-use "../stdlib/str.rvl" { split_top, rstrip, trim, str_tab }
 // The list kit (item 194): `list_sort` is the codepoint-lexicographic `sorted(..)`
 // the reference uses to canonicalise a record's field set into a `record_by_fields`
 // key — no re-hand-roll (byte-fuzz-pinned against Python `sorted()`).
@@ -140,17 +135,126 @@ use "./emit_go_core.rvl" {
 // tabs and the module is `"\n".join(out)`; both are char output, the item-180
 // "NOT obsoleted" category (rust's emitter bridges `newline()` the same way).
 extern pure fn tab() -> Str = @py { return chr(9) }
+  = @ts {
+    return "\t";
+  }
+  = @rs {
+    String::from("\t")
+  }
 extern pure fn newline() -> Str = @py { return chr(10) }
+  = @ts {
+    return "\n";
+  }
+  = @rs {
+    String::from("\n")
+  }
 // The literal-body host numerals: `_go_v3_lit` renders an int as `str(value)`.
 extern pure fn num_str(v: Any) -> Str = @py { return str(v) }
+  = @ts {
+    const pyFloat = (f: number): string => {
+      if (Number.isNaN(f)) return "nan";
+      if (!Number.isFinite(f)) return f < 0 ? "-inf" : "inf";
+      const [mant, exp] = Math.abs(f).toExponential().split("e");
+      const digits = mant.replace(".", "");
+      const decpt = parseInt(exp, 10) + 1;
+      let body: string;
+      if (decpt <= -4 || decpt > 16) {
+        const x = decpt - 1;
+        body = digits[0] + (digits.length > 1 ? "." + digits.slice(1) : "") + "e" + (x < 0 ? "-" : "+") + String(Math.abs(x)).padStart(2, "0");
+      } else if (decpt <= 0) {
+        body = "0." + "0".repeat(-decpt) + digits;
+      } else if (decpt >= digits.length) {
+        body = digits + "0".repeat(decpt - digits.length) + ".0";
+      } else {
+        body = digits.slice(0, decpt) + "." + digits.slice(decpt);
+      }
+      return f < 0 || Object.is(f, -0) ? "-" + body : body;
+    };
+    if (typeof v === "bigint") return v.toString();
+    if (typeof v === "number") return pyFloat(v);
+    if (typeof v === "boolean") return v ? "True" : "False";
+    if (v === null || v === undefined) return "None";
+    return String(v);
+  }
+  = @rs {
+    fn py_float(f: f64) -> String {
+        if f.is_nan() { return String::from("nan"); }
+        if f.is_infinite() {
+            if f < 0.0 { return String::from("-inf"); }
+            return String::from("inf");
+        }
+        let negative = f.is_sign_negative();
+        let mag = f.abs();
+        let e = format!("{:e}", mag);
+        let (mant, exp_str) = match e.split_once('e') {
+            Some(parts) => parts,
+            None => (e.as_str(), "0"),
+        };
+        let exp: i32 = exp_str.parse().unwrap_or(0);
+        let digits: String = mant.chars().filter(|c| *c != '.').collect();
+        let dv: Vec<char> = digits.chars().collect();
+        let ndigits = dv.len() as i32;
+        let decpt = exp + 1;
+        let body: String;
+        if decpt <= -4 || decpt > 16 {
+            let mut m = String::new();
+            m.push(dv[0]);
+            if dv.len() > 1 {
+                m.push('.');
+                for c in &dv[1..] { m.push(*c); }
+            }
+            let e2 = decpt - 1;
+            let eabs = e2.abs();
+            let edig = if eabs < 10 { format!("0{}", eabs) } else { format!("{}", eabs) };
+            let esign = if e2 < 0 { "-" } else { "+" };
+            body = format!("{}e{}{}", m, esign, edig);
+        } else if decpt <= 0 {
+            let mut m = String::from("0.");
+            for _ in 0..(-decpt) { m.push('0'); }
+            m.push_str(&digits);
+            body = m;
+        } else if decpt >= ndigits {
+            let mut m = digits.clone();
+            for _ in 0..(decpt - ndigits) { m.push('0'); }
+            m.push_str(".0");
+            body = m;
+        } else {
+            let mut m = String::new();
+            for i in 0..decpt { m.push(dv[i as usize]); }
+            m.push('.');
+            for i in decpt..ndigits { m.push(dv[i as usize]); }
+            body = m;
+        }
+        if negative { format!("-{}", body) } else { body }
+    }
+    match v.downcast::<serde_json::Value>() {
+        Ok(j) => match &*j {
+            serde_json::Value::Number(n) => {
+                if let Some(i) = n.as_i64() {
+                    format!("{}", i)
+                } else if let Some(u) = n.as_u64() {
+                    format!("{}", u)
+                } else if let Some(f) = n.as_f64() {
+                    py_float(f)
+                } else {
+                    String::new()
+                }
+            }
+            _ => String::new(),
+        },
+        Err(_) => String::new(),
+    }
+  }
 // A Float literal: the reference renders it as `revlF({value!r})` — Python's
 // repr of the float, so the numeral text is exactly the reference's. The call
 // is what keeps the literal out of Go's CONSTANT world, where a fold has no
 // signed zero and no infinity (issue #721).
-extern pure fn float_lit(v: Any) -> Str = @py { return "revlF(%r)" % v }
+// `repr(float)` is `str(float)`, so it is `num_str`'s text, and `repr(int)` is
+// `str(int)` too: one numeral spelling for every tier, no per-tier body.
+fn float_lit(v: Any) -> Str { return "revlF(".concat(num_str(v)).concat(")") }
 // The same call around an Int literal that a `widen` marker sends to Float:
 // `float64(3)` is still a Go constant.
-extern pure fn widen_float_lit(v: Any) -> Str = @py { return "revlF(%r)" % v }
+fn widen_float_lit(v: Any) -> Str { return "revlF(".concat(num_str(v)).concat(")") }
 // `_go_string` verbatim: a Go double-quoted string literal escaped FROM code
 // points (docs/strings.md) — printable ASCII/BMP verbatim, a `\uXXXX` (4 hex)
 // for a BMP non-ASCII scalar and `\UXXXXXXXX` (8 hex) for an astral one. A
@@ -186,6 +290,55 @@ use "./emit_go_module.rvl" {
   is_extra_linebreak, is_import_directive, list_index_of_eq,
   map_index_helper, map_preamble, opt_preamble, overflow32_preamble,
   overflow_preamble, parse_int_helper, result_preamble, stdlib_preamble
+  = @ts {
+    const hex = (n: number, w: number): string => n.toString(16).padStart(w, "0");
+    const s = typeof v === "string" ? v : String(v);
+    let out = "\"";
+    for (const ch of s) {
+      const cp = ch.codePointAt(0) as number;
+      if (cp === 0x22) out += "\\\"";
+      else if (cp === 0x5c) out += "\\\\";
+      else if (cp === 0x0a) out += "\\n";
+      else if (cp === 0x0d) out += "\\r";
+      else if (cp === 0x09) out += "\\t";
+      else if (cp >= 0x20 && cp <= 0x7e) out += ch;
+      else if (cp <= 0xffff) out += "\\u" + hex(cp, 4);
+      else out += "\\U" + hex(cp, 8);
+    }
+    return out + "\"";
+  }
+  = @rs {
+    let s = match v.downcast::<serde_json::Value>() {
+        Ok(j) => match &*j {
+            serde_json::Value::String(t) => t.clone(),
+            _ => String::new(),
+        },
+        Err(_) => String::new(),
+    };
+    let mut out = String::from("\"");
+    for ch in s.chars() {
+        let cp = ch as u32;
+        if cp == 0x22 {
+            out.push_str("\\\"");
+        } else if cp == 0x5C {
+            out.push_str("\\\\");
+        } else if cp == 0x0A {
+            out.push_str("\\n");
+        } else if cp == 0x0D {
+            out.push_str("\\r");
+        } else if cp == 0x09 {
+            out.push_str("\\t");
+        } else if cp >= 0x20 && cp <= 0x7E {
+            out.push(ch);
+        } else if cp <= 0xFFFF {
+            out.push_str(&format!("\\u{:04x}", cp));
+        } else {
+            out.push_str(&format!("\\U{:08x}", cp));
+        }
+    }
+    out.push_str("\"");
+    out
+  }
 
 // The reference sets `ctx.used_stdlib` as a side effect of RENDERING a stdlib
 // node (a builtin, a `len`, a `??`, an optional chain), and the helper text those
@@ -197,8 +350,40 @@ use "./emit_go_module.rvl" {
 // source, and the one place rendered text is turned back into data (the
 // `assert` message) strips it first.
 extern pure fn stdlib_mark() -> Str = @py { return chr(1) }
-fn strip_marks(s: Str) -> Str { return s.split(stdlib_mark()).join("") }
+  = @ts {
+    return "\x01";
+  }
+  = @rs {
+    String::from("\u{1}")
+  }
 fn marked(text: Str) -> Str { return stdlib_mark().concat(text) }
+
+// The component tier's `_COMP_NEEDS_*` flags, carried the same way. Each is
+// U+0002 and a one-letter tag in front of the helper text that sets it, so a
+// Str literal that spells a helper call (`"revlAdd("`) sets nothing, as on the
+// reference: `a` the checked Int trio, `d` revlDiv, `m` math.Mod, `n` the
+// Int32 narrow, `s` strconv, `t` a component frame (the teardown preamble).
+extern pure fn flag_char() -> Str = @py { return chr(2) }
+  = @ts {
+    return "\x02";
+  }
+  = @rs {
+    String::from("\u{2}")
+  }
+fn flag(tag: Str) -> Str { return flag_char().concat(tag) }
+fn flagged(tag: Str, text: Str) -> Str { return flag(tag).concat(text) }
+fn strip_marks(s: Str) -> Str {
+  var t = s.split(stdlib_mark()).join("")
+  if (t.indexOf(flag_char()) < 0) { return t }
+  for (tag of ["a", "d", "i", "m", "n", "s", "t"]) { t = t.split(flag(tag)).join("") }
+  return t
+}
+use "./emit_go_comp.rvl" {
+  colour_clone_markers, combined_ok, components_in_slice,
+  deferred_emission_markers, deferred_test_markers, emit_comp_section,
+  emit_live_module, has_text, host_runtime_for, ir_has_method, ir_text_has,
+  ir_text_is, live_tier_markers, takes_live_path, teardown_preamble,
+  text_has_any, uncarried_components
 fn replace_all(s: Str, needle: Str, repl: Str) -> Str { return s.split(needle).join(repl) }
 
 // ---------------------------------------------------------------- small utils
@@ -219,18 +404,12 @@ fn node_step(n: Any) -> Str { return value_str(value_field(n, "step")) }
 fn v3_ident(name: Str) -> Str {
   var root = name
   while (root.length() > 0) {
-    if (is_go_reserved(root)) { return name.concat("_") }
+    if (is_go_reserved(root) || has_revl_prefix(root)) { return name.concat("_") }
     if (root.charAt(root.length() - 1) != "_") { return name }
     root = root.slice(0, root.length() - 1)
   }
   return name
 }
-use "./emit_go_comp.rvl" {
-  colour_clone_markers, combined_ok, components_in_slice,
-  deferred_emission_markers, deferred_test_markers, emit_comp_section,
-  emit_live_module, has_text, host_runtime_for, ir_has_method, ir_text_has,
-  ir_text_is, live_tier_markers, takes_live_path, teardown_preamble,
-  text_has_any, uncarried_components
 
 fn is_go_reserved(name: Str) -> Bool {
   if (name == "break" || name == "case" || name == "chan" || name == "const") { return true }
@@ -246,13 +425,35 @@ fn is_go_reserved(name: Str) -> Bool {
   if (name == "RevlFrame" || name == "RevlTimer" || name == "RevlTeardownRecord") { return true }
   if (name == "Stream" || name == "Subscription" || name == "EventContract") { return true }
   if (name == "RevlSpawnHandle") { return true }
-  // The predeclared identifiers the emitted code spells by bare name, which a
-  // user binding of the same name would shadow.
+  // The WHOLE predeclared set (issue #3161), the same set
+  // `backends/go/emit.py::_GO_RESERVED` carries: the emitted code spells
+  // `recover`, `close`, `cap`, `clear` and `uint64` in places, and a later
+  // helper can spell any other universe-block name. Reserving the set once is
+  // what keeps the two implementations byte-identical.
   if (name == "any" || name == "append" || name == "bool" || name == "byte") { return true }
-  if (name == "comparable" || name == "copy" || name == "delete" || name == "error") { return true }
-  if (name == "float64" || name == "int" || name == "int32" || name == "int64") { return true }
-  if (name == "len" || name == "make" || name == "panic" || name == "rune") { return true }
-  return name == "string" || name == "uint32"
+  if (name == "cap" || name == "clear" || name == "close" || name == "comparable") { return true }
+  if (name == "complex" || name == "complex64" || name == "complex128") { return true }
+  if (name == "copy" || name == "delete" || name == "error") { return true }
+  if (name == "float32" || name == "float64" || name == "imag") { return true }
+  if (name == "int" || name == "int8" || name == "int16" || name == "int32" || name == "int64") { return true }
+  if (name == "len" || name == "make" || name == "max" || name == "min" || name == "new") { return true }
+  if (name == "panic" || name == "print" || name == "println" || name == "real" || name == "recover") { return true }
+  if (name == "rune" || name == "string") { return true }
+  if (name == "uint" || name == "uint8" || name == "uint16" || name == "uint32" || name == "uint64") { return true }
+  return name == "uintptr"
+}
+
+// The reference's `_REVL_HELPER_PREFIX_RE` (issue #3168): the go emitter's own
+// helpers are spelled `revl<Upper>`, `REVL_`, `_revl` or `_REVL`, and a user
+// binding of that shape would shadow a bare helper call inside its function.
+// Escaped by the same one-rung ladder as a reserved word.
+fn has_revl_prefix(name: Str) -> Bool {
+  if (name.startsWith("REVL_") || name.startsWith("_REVL")) { return true }
+  if (name.startsWith("_revl")) { return true }
+  if (name.length() < 5) { return false }
+  if (!name.startsWith("revl")) { return false }
+  let c = name.charCodeAt(4)
+  return c >= 65 && c <= 90
 }
 
 // `_camel` verbatim (item 390): snake_or_lower / `-` -> UpperCamel, keeping the
@@ -262,6 +463,25 @@ fn is_go_reserved(name: Str) -> Bool {
 extern pure fn camel(name: Str) -> Str = @py {
     return "".join(p[:1].upper() + p[1:] for p in str(name).replace("-", "_").split("_") if p)
 }
+  = @ts {
+    return name.replace(/-/g, "_").split("_").filter((p) => p !== "").map((p) => {
+      const first = String.fromCodePoint(p.codePointAt(0) as number);
+      return first.toUpperCase() + p.slice(first.length);
+    }).join("");
+  }
+  = @rs {
+    let mut out = String::new();
+    for part in name.replace("-", "_").split("_") {
+        let mut cs = part.chars();
+        if let Some(first) = cs.next() {
+            for uc in first.to_uppercase() {
+                out.push(uc);
+            }
+            out.push_str(cs.as_str());
+        }
+    }
+    out
+  }
 
 // `_v3_field_ident`: a record struct field name, EXPORTED (UpperCamel) on every
 // path (item 390) so `encoding/json` marshals it — an unexported field made
@@ -350,18 +570,22 @@ type Ctx = {
   vt: Map[Str, Str], fr: Map[Str, Str], er: Map[Str, Str],
   signatures: List[Any],
   ca: Map[Str, Str], cp: Map[Str, Str], rbf: Map[Str, Str], rf: Map[Str, Str],
-  variants: List[Str], tnames: List[Str],
+  variants: List[Str], tnames: List[Str], gv: Map[Str, Str],
   rt: Str, builders: Map[Str, Str], builder_seq: Int,
   reserved: Map[Str, Str], strings_alias: Str,
   sc: Map[Str, Str], scan_seq: Int, body: List[Any], tn: Str,
-  fh: Map[Str, Str]
+  fh: Map[Str, Str],
+  // issue #2898: the untyped-empty-list analysis of this body, and the
+  // binding keys in emission order (`keys`/`key_i` thread the emitter's
+  // cursor through them, since revl has no node identity).
+  et: Map[Str, Str], keys: List[Str], key_i: Int
 }
 // The user-type tables, built once from the document's `types` and shared by
 // every function's ctx (the reference builds one `_V3GoCtx` for the function list,
 // reusing the same type tables).
 type TypeTables = {
   ca: Map[Str, Str], cp: Map[Str, Str], rbf: Map[Str, Str], rf: Map[Str, Str],
-  variants: List[Str], tnames: List[Str]
+  variants: List[Str], tnames: List[Str], gv: Map[Str, Str]
 }
 // A statement-emission result: the lines produced AND the threaded ctx, since
 // revl has no shared mutable state and a `let` inside an `if`/`while`/`for` block
@@ -377,27 +601,62 @@ fn set_vt(ctx: Ctx, k: Str, v: Str) -> Ctx {
     vt: ctx.vt.set(k, v), fr: ctx.fr, er: ctx.er,
     signatures: ctx.signatures,
     ca: ctx.ca, cp: ctx.cp, rbf: ctx.rbf, rf: ctx.rf, variants: ctx.variants,
-    tnames: ctx.tnames, rt: ctx.rt,
+    tnames: ctx.tnames, gv: ctx.gv, rt: ctx.rt,
     builders: ctx.builders, builder_seq: ctx.builder_seq,
     reserved: ctx.reserved, strings_alias: ctx.strings_alias,
     sc: ctx.sc, scan_seq: ctx.scan_seq, body: ctx.body, tn: ctx.tn,
-    fh: ctx.fh
+    fh: ctx.fh,
+    et: ctx.et, keys: ctx.keys, key_i: ctx.key_i
   }
 }
 
 // The scan-loop state, threaded like `vt`: the cursor table in force and the
 // per-function rune counter.
+fn set_fh(ctx: Ctx, fh: Map[Str, Str]) -> Ctx {
+  return {
+    vt: ctx.vt, fr: ctx.fr, er: ctx.er,
+    signatures: ctx.signatures,
+    ca: ctx.ca, cp: ctx.cp, rbf: ctx.rbf, rf: ctx.rf, variants: ctx.variants,
+    tnames: ctx.tnames, gv: ctx.gv, rt: ctx.rt,
+    builders: ctx.builders, builder_seq: ctx.builder_seq,
+    reserved: ctx.reserved, strings_alias: ctx.strings_alias,
+    sc: ctx.sc, scan_seq: ctx.scan_seq, body: ctx.body, tn: ctx.tn,
+    fh: fh,
+    et: ctx.et, keys: ctx.keys, key_i: ctx.key_i
+  }
+}
 fn with_scan(ctx: Ctx, sc: Map[Str, Str], seq: Int) -> Ctx {
   return {
     vt: ctx.vt, fr: ctx.fr, er: ctx.er,
     signatures: ctx.signatures,
     ca: ctx.ca, cp: ctx.cp, rbf: ctx.rbf, rf: ctx.rf, variants: ctx.variants,
-    tnames: ctx.tnames, rt: ctx.rt,
+    tnames: ctx.tnames, gv: ctx.gv, rt: ctx.rt,
     builders: ctx.builders, builder_seq: ctx.builder_seq,
     reserved: ctx.reserved, strings_alias: ctx.strings_alias,
     sc: sc, scan_seq: seq, body: ctx.body, tn: ctx.tn,
-    fh: ctx.fh
+    fh: ctx.fh,
+    et: ctx.et, keys: ctx.keys, key_i: ctx.key_i
   }
+}
+
+// `ctx.var_types` replaced wholesale: the untyped-empty-list analysis types a
+// body's locals forward through a scratch copy, and renders every inference
+// against that view.
+fn with_vt_map(ctx: Ctx, vt: Map[Str, Str]) -> Ctx {
+  return {
+    vt: vt, fr: ctx.fr, er: ctx.er, signatures: ctx.signatures,
+    ca: ctx.ca, cp: ctx.cp, rbf: ctx.rbf, rf: ctx.rf, variants: ctx.variants,
+    tnames: ctx.tnames, gv: ctx.gv, rt: ctx.rt,
+    builders: ctx.builders, builder_seq: ctx.builder_seq,
+    reserved: ctx.reserved, strings_alias: ctx.strings_alias,
+    sc: ctx.sc, scan_seq: ctx.scan_seq, body: ctx.body, tn: ctx.tn,
+    fh: ctx.fh, et: ctx.et, keys: ctx.keys, key_i: ctx.key_i
+  }
+}
+
+// Attach an untyped-empty-list analysis to the context that renders its body.
+fn set_scan(ctx: Ctx, scan: HintScan) -> Ctx {
+  return { ctx | et = scan.et, keys = scan.order, key_i = 0 }
 }
 
 fn collect_reserved(node: Any, reserved: Map[Str, Str]) -> Map[Str, Str] {
@@ -443,6 +702,10 @@ fn build_type_tables(types: Any) -> TypeTables {
   var rbf: Map[Str, Str] = Map.empty()
   var rf: Map[Str, Str] = Map.empty()
   var variants: List[Str] = []
+  // issue #2471: a generic variant's type parameters, comma-joined, so the
+  // ctx-aware type renderer can spell an applied instantiation (`Mb[Int]` ->
+  // `Mb[int64]`). Every other declared type has no entry.
+  var gv: Map[Str, Str] = Map.empty()
   let tnames = value_keys(types)
   for (name of tnames) {
     let spec = value_field(types, name)
@@ -458,6 +721,12 @@ fn build_type_tables(types: Any) -> TypeTables {
     }
     if (kind == "variant") {
       variants = variants.push(name)
+      let params = value_list(value_field(spec, "params"))
+      if (params.length() > 0) {
+        var pnames: List[Str] = []
+        for (p of params) { pnames = pnames.push(value_str(p)) }
+        gv = gv.set(name, pnames.join(","))
+      }
       for (case of value_list(value_field(spec, "cases"))) {
         let cn = value_str(value_field(case, "name"))
         let payload = value_field(case, "payload")
@@ -466,7 +735,7 @@ fn build_type_tables(types: Any) -> TypeTables {
       }
     }
   }
-  return { ca: ca, cp: cp, rbf: rbf, rf: rf, variants: variants, tnames: tnames }
+  return { ca: ca, cp: cp, rbf: rbf, rf: rf, variants: variants, tnames: tnames, gv: gv }
 }
 
 // `_V3GoCtx.record_type_for_fields`: a record literal's nominal struct type, from
@@ -543,7 +812,7 @@ fn prim_go(t: Str) -> Str {
 }
 
 // `_go_v3_type`: a surface type -> its Go spelling. "" for None/""/Unit.
-fn go_type(tv: Any) -> Str {
+fn go_type(tv: Any, gv: Map[Str, Str]) -> Str {
   let raw = value_str(tv)
   if (raw == "" || raw == "Unit") { return "" }
   let t = trim_str(raw)
@@ -553,13 +822,18 @@ fn go_type(tv: Any) -> Str {
   // of an unpinned Opt/Result type parameter. Both are Go's `any`, and the
   // second must not reach `v3_ident`, which escapes a USER `any` to `any_`.
   if (t == "Any" || t == "any") { return "any" }
+  // issue #1923: `Value` — the stdlib erased-dynamic type (stdlib/value.rvl) — is
+  // a reserved builtin that is never declared, so it fell through to `v3_ident`
+  // and printed the surface spelling into a record field (`Value Value`), which
+  // `go build` rejected with `undefined: Value`. Erase it to `any`, as for `Any`.
+  if (t == "Value") { return "any" }
   let ft = split_fn_type(t)
   if (ft.length() > 0) {
     let np = ft.length()
     var ps = []
     var i = 0
-    while (i < np - 1) { ps = ps.push(go_type(ft[i])); i = i + 1 }
-    let ret = go_type(erase_async(ft[np - 1]))
+    while (i < np - 1) { ps = ps.push(go_type(ft[i], gv)); i = i + 1 }
+    let ret = go_type(erase_async(ft[np - 1]), gv)
     let head = "func(".concat(ps.join(", ")).concat(") ").concat(ret)
     return rstrip(head)
   }
@@ -567,21 +841,183 @@ fn go_type(tv: Any) -> Str {
     let lb = t.indexOf("[")
     let head = t.slice(0, lb)
     let inner = t.slice(lb + 1, t.length() - 1)
-    if (head == "List") { return "[]".concat(go_type(inner)) }
-    if (head == "Opt") { return `RevlOpt[${go_type(inner)}]` }
+    if (head == "List") { return "[]".concat(go_type(inner, gv)) }
+    if (head == "Opt") { return `RevlOpt[${go_type(inner, gv)}]` }
     if (head == "Result") {
       let ps = split_top(inner, ",")
-      return `RevlResult[${go_type(ps[0])}, ${go_type(ps[1])}]`
+      return `RevlResult[${go_type(ps[0], gv)}, ${go_type(ps[1], gv)}]`
     }
     if (head == "Map") {
       let ps = split_top(inner, ",")
-      return `map[${go_type(ps[0])}]${go_type(ps[1])}`
+      return `map[${go_type(ps[0], gv)}]${go_type(ps[1], gv)}`
     }
+  }
+  let av = applied_variant(t, gv)
+  if (av.generic) {
+    // issue #2471: `Mb[Int]` is the Go instantiation `Mb[int64]`
+    var rendered: List[Str] = []
+    for (a of av.args) {
+      let got = go_type(a, gv)
+      rendered = rendered.push(got == "" ? "struct{}" : got)
+    }
+    return `${v3_ident(av.head)}[${rendered.join(", ")}]`
   }
   return v3_ident(t)
 }
 
 fn contains_ch(s: Str, ch: Str) -> Bool { return s.indexOf(ch) >= 0 }
+
+// ================================================ user generic variants (#2471)
+// A user generic variant (`type Mb[T] = Jj(T) | Nn`) lowers to Go generics:
+// `type Mb[T any] interface { isMb(T) }` with one `MbJj[T any]` struct per case.
+// Every use names the instantiation (`Mb[int64]`, `MbJj[int64]{Value: ..}`,
+// `case MbJj[int64]:`), because Go cannot infer a type argument from a composite
+// literal or from the position a value flows into.
+type AppliedVariant = { generic: Bool, head: Str, params: List[Str], args: List[Str] }
+
+// The generic variants a document declares: head -> comma-joined parameters.
+fn gv_of(types: Any) -> Map[Str, Str] {
+  var gv: Map[Str, Str] = Map.empty()
+  for (name of value_keys(types)) {
+    let spec = value_field(types, name)
+    if (value_str(value_field(spec, "kind")) == "variant") {
+      let params = value_list(value_field(spec, "params"))
+      if (params.length() > 0) {
+        var pnames: List[Str] = []
+        for (p of params) { pnames = pnames.push(value_str(p)) }
+        gv = gv.set(name, pnames.join(","))
+      }
+    }
+  }
+  return gv
+}
+
+fn generic_params(gv: Map[Str, Str], head: Str) -> List[Str] {
+  let raw = map_get(gv, head)
+  if (raw == "") { return [] }
+  return split_generic_args(raw)
+}
+
+// `_v3_generic_variant`: `(head, params, args)` for an applied generic user
+// variant (`Mb[Int]`), else a non-generic answer. A bare head of a generic
+// variant answers its parameters as `any`.
+fn applied_variant(surface: Str, gv: Map[Str, Str]) -> AppliedVariant {
+  let s = trim_str(surface)
+  var head = s
+  var args: List[Str] = []
+  let lb = s.indexOf("[")
+  if (lb > 0 && s.endsWith("]")) {
+    head = trim_str(s.slice(0, lb))
+    args = split_generic_args(trim_str(s.slice(lb + 1, s.length() - 1)))
+  }
+  let params = generic_params(gv, head)
+  if (params.length() == 0) { return { generic: false, head: s, params: [], args: [] } }
+  var bound = args
+  if (bound.length() != params.length()) {
+    bound = []
+    for (p of params) { bound = bound.push("any") }
+  }
+  return { generic: true, head: head, params: params, args: bound }
+}
+
+fn pair_map(params: List[Str], args: List[Str]) -> Map[Str, Str] {
+  var out: Map[Str, Str] = Map.empty()
+  var i = 0
+  while (i < params.length() && i < args.length()) { out = out.set(params[i], args[i]); i = i + 1 }
+  return out
+}
+
+// `_go_v3_applied_variant`: the instantiation (`Mb[Int]`) a construction of
+// `case` builds, when its variant is generic, else "". The type arguments come
+// from the flow target when it names the same variant, else from the payload
+// argument; a parameter neither pins stays `any`.
+fn construct_instance(ctx: Ctx, case: Str, expected: Str, arg_nodes: List[Any]) -> Str {
+  let adt = map_get(ctx.ca, case)
+  let av = applied_variant(adt, ctx.gv)
+  if (!av.generic) { return "" }
+  var bound: Map[Str, Str] = Map.empty()
+  let want = applied_variant(expected, ctx.gv)
+  if (want.generic && want.head == av.head) {
+    var i = 0
+    while (i < av.params.length() && i < want.args.length()) {
+      if (want.args[i] != "any") { bound = bound.set(av.params[i], want.args[i]) }
+      i = i + 1
+    }
+  }
+  let payload = map_get(ctx.cp, case)
+  if (arg_nodes.length() > 0 && payload != "") {
+    bound = v3_unify(payload, infer_type(arg_nodes[0], ctx), av.params, bound)
+  }
+  var args: List[Str] = []
+  for (p of av.params) { args = args.push(bound.lookup(p) ?? "any") }
+  return `${av.head}[${args.join(", ")}]`
+}
+
+// `_go_v3_variant_payload`: the case payload with a generic variant's
+// parameters substituted (`T` -> `Int` for `Mb[Int]`).
+fn variant_payload(ctx: Ctx, case: Str, expected: Str, arg_nodes: List[Any]) -> Str {
+  let payload = map_get(ctx.cp, case)
+  let inst = construct_instance(ctx, case, expected, arg_nodes)
+  if (inst == "") { return payload }
+  let av = applied_variant(inst, ctx.gv)
+  return v3_subst(payload, pair_map(av.params, av.args))
+}
+
+// `_go_v3_type_args`: `[int64]` for the instantiation `Mb[Int]`, "" for a
+// non-generic type: the suffix a case struct takes (`MbJj[int64]`).
+fn variant_type_args(instance: Str, gv: Map[Str, Str]) -> Str {
+  let av = applied_variant(instance, gv)
+  if (!av.generic) { return "" }
+  let rendered = go_type(instance, gv)
+  let head = v3_ident(av.head)
+  return rendered.slice(head.length(), rendered.length())
+}
+
+// `_v3_refuse_unbound`: a construction whose type argument nothing pins is
+// refused by name (the reference raises EmitError). Go infers no type argument
+// from where a value flows later, and `any` is a different instantiation
+// (`Mb[any]` is not `Mb[int64]`), so the package would not build.
+fn unbound_refusal(instance: Str, case: Str, gv: Map[Str, Str]) -> Str {
+  let av = applied_variant(instance, gv)
+  if (!av.generic) { return "" }
+  var free: List[Str] = []
+  var i = 0
+  while (i < av.params.length()) {
+    if (av.args[i] == "any") { free = free.push(av.params[i]) }
+    i = i + 1
+  }
+  if (free.length() == 0) { return "" }
+  return `<<UNSUPPORTED-GENERIC-VARIANT-UNBOUND:${case}:${free.join(",")}>>`
+}
+
+// `_v3_has_unbound_arg`: does the surface carry an unbound (`any`) type
+// argument of a generic variant at ANY depth? `Mb[Mb[any]]` does, `Mb[any]`
+// does, `List[Mb[Int]]` does not (issue #2497).
+fn has_unbound_arg(surface: Str, gv: Map[Str, Str]) -> Bool {
+  let s = trim_str(surface)
+  let av = applied_variant(s, gv)
+  if (av.generic && list_contains(av.args, "any")) { return true }
+  if (contains_ch(s, "[") && s.endsWith("]")) {
+    let inner = trim_str(s.slice(s.indexOf("[") + 1, s.length() - 1))
+    for (a of split_generic_args(inner)) {
+      if (has_unbound_arg(a, gv)) { return true }
+    }
+  }
+  return false
+}
+
+// `_v3_list_elem`: the element type of an unpinned list literal, the first item
+// type with no unbound generic variant argument at any depth (`[Nn, Jj(4)]` is
+// a `List[Mb[Int]]`; `[Jj(Nn), Jj(Jj(1)), Nn]` is a
+// `List[Mb[Mb[Int]]]`, issue #2497), else the first item type known at all.
+fn list_elem(item_types: List[Str], gv: Map[Str, Str]) -> Str {
+  var known: List[Str] = []
+  for (t of item_types) { if (t != "") { known = known.push(t) } }
+  for (t of known) {
+    if (!has_unbound_arg(t, gv)) { return t }
+  }
+  return known.length() > 0 ? known[0] : ""
+}
 
 // `_go_v3_lit`: a v3 literal.
 fn go_v3_lit(node: Any) -> Str {
@@ -623,10 +1059,12 @@ fn infer_type(node: Any, ctx: Ctx) -> Str {
     let pin = value_str(value_field(node, "expected"))
     if (pin.startsWith("List[") && pin.endsWith("]")) { return pin }
     let items = value_list(value_field(node, "items"))
-    if (items.length() > 0) {
-      let elem = infer_type(items[0], ctx)
-      if (elem != "") { return `List[${elem}]` }
-    }
+    var item_types: List[Str] = []
+    for (it of items) { item_types = item_types.push(infer_type(it, ctx)) }
+    // issue #2471: the first item whose generic variant arguments are all
+    // bound (`[Nn, Jj(4)]` is a `List[Mb[Int]]`)
+    let elem = list_elem(item_types, ctx.gv)
+    if (elem != "") { return `List[${elem}]` }
     return ""
   }
   if (k == "index") {
@@ -650,6 +1088,9 @@ fn infer_type(node: Any, ctx: Ctx) -> Str {
     if (node_kind(callee) == "var") {
       let nm = value_str(value_field(callee, "name"))
       if (is_builtin_ctor(nm)) { return infer_ctor(nm, value_list(value_field(node, "args")), ctx) }
+      // issue #2495: `id(p)` answers the instantiation, not `T`
+      let g = go_generic_call(nm, value_list(value_field(node, "args")), ctx, value_str(value_field(node, "expected")))
+      if (g.generic) { return v3_subst(map_get(ctx.fr, nm), g.mapping) }
       let fr = map_get(ctx.fr, nm)
       if (fr != "") { return fr }
       let er = map_get(ctx.er, nm)
@@ -705,6 +1146,10 @@ fn infer_type(node: Any, ctx: Ctx) -> Str {
   if (k == "adt") {
     let adt_case = value_str(value_field(node, "case"))
     if (is_builtin_ctor(adt_case)) { return infer_ctor(adt_case, value_list(value_field(node, "args")), ctx) }
+    // issue #2471: a generic variant construction answers its instantiation,
+    // from its flow target or its payload
+    let inst = construct_instance(ctx, adt_case, "", value_list(value_field(node, "args")))
+    if (inst != "") { return inst }
     let a = map_get(ctx.ca, adt_case)
     if (resolved(a)) { return a }
     return ""
@@ -731,7 +1176,7 @@ fn builtin_ret_type(method: Str, recv: Str) -> Str {
   if (method == "div_trunc" || method == "div_floor" || method == "div_euclid" || method == "mod") { return "Int" }
   // `to_int` is BOTH the Int32 widen and the Str parse (FR-9).
   if (method == "to_int") { return recv == "Str" ? "Opt[Int]" : "Int" }
-  if (method == "to_str") { return "Str" }
+  if (method == "to_str" || method == "to_char") { return "Str" }
   if (method == "to_int32") { return "Int32" }
   if (method == "startsWith" || method == "endsWith") { return "Bool" }
   if (is_checked_div(method)) { return "Result[Int, Str]" }
@@ -838,7 +1283,7 @@ fn render_bin(node: Any, ctx: Ctx) -> Str {
         // Neither side is fully concrete (`Ok(g(2)) == Ok(2)`): fill each
         // side's erased type arguments from the other, so both emit as ONE
         // instantiation (issue #1631).
-        let merged = fill_erased(lt, rt)
+        let merged = fill_erased(lt, rt, ctx.gv)
         if (merged != lt || merged != rt) { exp = merged }
       }
       let el = render_expr(value_field(node, "left"), ctx, exp)
@@ -912,8 +1357,14 @@ fn render_call(node: Any, ctx: Ctx, expected: Str) -> Str {
   if (value_is_null(callee)) { return "<<UNSUPPORTED-EXPR:component-call>>" }
   let cn = value_str(value_field(callee, "name"))
   var param_types = []
+  var declared = []
+  var g = { generic: false, params: [], mapping: Map.empty(), tparams: [] }
   if (node_kind(callee) == "var") {
-    if (resolved(map_get(ctx.ca, cn))) { param_types = [map_get(ctx.cp, cn)] }
+    // issue #2471: a generic variant construction reached as a call renders
+    // its arguments against the substituted payload type
+    if (resolved(map_get(ctx.ca, cn))) {
+      param_types = [variant_payload(ctx, cn, expected, value_list(value_field(node, "args")))]
+    }
     else if (!is_builtin_ctor(cn)) {
       for (sig of ctx.signatures) {
         if (value_str(value_field(sig, "name")) == cn) {
@@ -922,6 +1373,13 @@ fn render_call(node: Any, ctx: Ctx, expected: Str) -> Str {
           }
         }
       }
+      // issue #2495: a slot typed by the callee's type parameter flows the
+      // instantiation the arguments bind, and an `Int` literal in a bare
+      // `T` slot is spelled `int64(..)`
+      declared = param_types
+      let pinned = value_str(value_field(node, "expected"))
+      g = go_generic_call(cn, value_list(value_field(node, "args")), ctx, pinned != "" ? pinned : expected)
+      if (g.generic) { param_types = g.params }
     }
   }
   var args = []
@@ -929,7 +1387,9 @@ fn render_call(node: Any, ctx: Ctx, expected: Str) -> Str {
   for (a of value_list(value_field(node, "args"))) {
     var flow = ""
     if (i < param_types.length()) { flow = param_types[i] }
-    args = args.push(render_expr(a, ctx, flow))
+    var rendered = render_expr(a, ctx, flow)
+    if (g.generic && i < declared.length()) { rendered = typed_generic_arg(a, rendered, declared[i], g.tparams) }
+    args = args.push(rendered)
     i = i + 1
   }
   if (node_kind(callee) == "var") {
@@ -941,7 +1401,8 @@ fn render_call(node: Any, ctx: Ctx, expected: Str) -> Str {
   }
   let host = host_constructor(callee, ctx)
   if (host != "") { return `${host}(${args.join(", ")})` }
-  let csrc = render_expr(callee, ctx, "")
+  // issue #2545: a return-only type parameter is written at the call
+  let csrc = render_expr(callee, ctx, "").concat(explicit_instantiation(cn, g, ctx))
   return `${csrc}(${args.join(", ")})`
 }
 
@@ -976,7 +1437,7 @@ fn render_index(node: Any, ctx: Ctx) -> Str {
   if (!value_is_null(value_field(node, "key_type"))) { return `revlMapIndex(${target}, ${index})` }
   // `v[k]` on a statically `Any` receiver: Go's index operator is
   // type-directed, so the read goes through reflection (issue #1356).
-  if (go_type(infer_type(tn, ctx)) == "any") { return `revlAnyIndex(${target}, ${index})` }
+  if (go_type(infer_type(tn, ctx), ctx.gv) == "any") { return `revlAnyIndex(${target}, ${index})` }
   return `${target}[${index}]`
 }
 
@@ -987,9 +1448,13 @@ fn render_list(node: Any, ctx: Ctx, expected: Str) -> Str {
     elem = pin.slice(5, pin.length() - 1)
   }
   let items = value_list(value_field(node, "items"))
-  if (elem == "" && items.length() > 0) { elem = infer_type(items[0], ctx) }
+  if (elem == "" && items.length() > 0) {
+    var item_types: List[Str] = []
+    for (it of items) { item_types = item_types.push(infer_type(it, ctx)) }
+    elem = list_elem(item_types, ctx.gv)
+  }
   var goelem = "any"
-  if (elem != "") { goelem = go_type(elem) }
+  if (elem != "") { goelem = go_type(elem, ctx.gv) }
   var parts = []
   for (it of items) { parts = parts.push(render_expr(it, ctx, elem)) }
   return `[]${goelem}{${parts.join(", ")}}`
@@ -1017,13 +1482,13 @@ fn render_arrow(node: Any, ctx: Ctx) -> Str {
   var ps = []
   i = 0
   while (i < names.length()) {
-    var gt = go_type(declared[i])
+    var gt = go_type(declared[i], ctx.gv)
     if (gt == "") { gt = "any" }
     ps = ps.push(`${v3_ident(value_str(names[i]))} ${gt}`)
     i = i + 1
   }
   let body = render_expr(value_field(node, "body"), bodyctx, "")
-  let bodyt = go_type(infer_type(value_field(node, "body"), bodyctx))
+  let bodyt = go_type(infer_type(value_field(node, "body"), bodyctx), ctx.gv)
   var ret = ""
   if (bodyt != "") { ret = " ".concat(bodyt) }
   let rendered = `func(${ps.join(", ")})${ret} { return ${body} }`
@@ -1041,7 +1506,7 @@ fn render_arrow(node: Any, ctx: Ctx) -> Str {
     var sigs = []
     i = 0
     while (i < names.length()) {
-      var st = go_type(declared[i])
+      var st = go_type(declared[i], ctx.gv)
       if (st == "") { st = "any" }
       sigs = sigs.push(st)
       i = i + 1
@@ -1131,7 +1596,14 @@ fn double_pct(s: Str) -> Str {
 fn render_construct(ctx: Ctx, case: Str, args: List[Str], expected: Str, arg_nodes: List[Any]) -> Str {
   let adt = map_get(ctx.ca, case)
   if (resolved(adt)) {
-    let struct = `${v3_ident(adt)}${case}`
+    // issue #2471: a generic variant construction names its instantiation
+    // (`MbJj[int64]{..}`); one whose type argument nothing pins is refused by
+    // name, since Go infers no type argument from a later use
+    let inst = construct_instance(ctx, case, expected, arg_nodes)
+    let refusal = unbound_refusal(inst, case, ctx.gv)
+    if (refusal != "") { return refusal }
+    var struct = `${v3_ident(adt)}${case}`
+    if (inst != "") { struct = struct + variant_type_args(inst, ctx.gv) }
     if (map_get(ctx.cp, case) == "") {
       if (args.length() > 0) { return `<<UNSUPPORTED-CTOR-ARITY:${case}>>` }
       return `${struct}{}`
@@ -1152,7 +1624,7 @@ fn render_construct(ctx: Ctx, case: Str, args: List[Str], expected: Str, arg_nod
         if (it != "") { inner = it }
       }
     }
-    var got = go_type(inner)
+    var got = go_type(inner, ctx.gv)
     if (got == "") { got = "any" }
     if (case == "None") {
       if (args.length() > 0) { return "<<UNSUPPORTED-CTOR-ARITY:None>>" }
@@ -1175,9 +1647,9 @@ fn render_construct(ctx: Ctx, case: Str, args: List[Str], expected: Str, arg_nod
         if (case == "Ok") { ok = side } else { err = side }
       }
     }
-    var got_ok = go_type(ok)
+    var got_ok = go_type(ok, ctx.gv)
     if (got_ok == "") { got_ok = "any" }
-    var got_err = go_type(err)
+    var got_err = go_type(err, ctx.gv)
     if (got_err == "") { got_err = "any" }
     var payload = ""
     if (args.length() > 0) { payload = args[0] }
@@ -1217,6 +1689,17 @@ fn render_record(node: Any, ctx: Ctx) -> Str {
   return `${tn}{${body.join(", ")}}`
 }
 
+// `_v3_infer_arm_body`: an arm body's type with its binder in scope, typed as the
+// arm's payload (the scrutinee for a wildcard), else as nothing, never as an
+// outer binding of the same name (issue #3075).
+fn infer_arm_body(arm: Any, st: Str, ctx: Ctx) -> Str {
+  let body = value_field(arm, "body")
+  let bind = value_str(value_field(arm, "bind"))
+  if (bind == "" || bind == "_") { return infer_type(body, ctx) }
+  let bound = value_str(value_field(arm, "pattern")) == "_" ? st : value_str(value_field(arm, "payload_type"))
+  return infer_type(body, with_vt_map(ctx, bound == "" ? ctx.vt.remove(bind) : ctx.vt.set(bind, bound)))
+}
+
 // `_go_v3_match`: a `match` over a user variant as a Go type switch wrapped in an
 // IIFE (`func() T { switch _m := scrut.(type) { .. } }()`). The switch/case/body
 // lines carry a LITERAL one/two-tab indent (the reference builds them with a
@@ -1231,11 +1714,11 @@ fn render_match(node: Any, ctx: Ctx, expected: Str) -> Str {
   let st = infer_type(scrut_node, ctx)
   let arms = value_list(value_field(node, "arms"))
   var exp_t = ""
-  if (expected != "") { exp_t = go_type(expected) }
+  if (expected != "") { exp_t = go_type(expected, ctx.gv) }
   if (exp_t == "") {
     var i = 0
     while (i < arms.length() && exp_t == "") {
-      exp_t = go_type(infer_type(value_field(arms[i], "body"), ctx))
+      exp_t = go_type(infer_arm_body(arms[i], st, ctx), ctx.gv)
       i = i + 1
     }
   }
@@ -1276,7 +1759,7 @@ fn render_match(node: Any, ctx: Ctx, expected: Str) -> Str {
   var lines = [`func() ${exp_t} {`]
   var switch_operand = scrutinee
   if (node_kind(scrut_node) != "var" && node_kind(scrut_node) != "name") {
-    let iface_t = st == "" ? "any" : go_type(st)
+    let iface_t = st == "" ? "any" : go_type(st, ctx.gv)
     lines = lines.push(line(1, `var _s ${iface_t} = ${scrutinee}`))
     switch_operand = "_s"
   }
@@ -1292,12 +1775,23 @@ fn render_match(node: Any, ctx: Ctx, expected: Str) -> Str {
     } else {
       var adt = st
       if (!resolved(adt)) { adt = map_get(ctx.ca, pattern) }
-      lines = lines.push(line(1, `case ${v3_ident(adt)}${pattern}:`))
+      // issue #2471: the case struct of an applied generic variant is
+      // instantiated like the scrutinee (`MbJj[int64]` under `Mb[Int]`), and
+      // the bound payload takes the substituted type
+      let av = applied_variant(adt, ctx.gv)
+      var case_type = `${v3_ident(adt)}${pattern}`
+      var payload_type = map_get(ctx.cp, pattern)
+      if (av.generic) {
+        let inst = `${av.head}[${av.args.join(", ")}]`
+        case_type = `${v3_ident(av.head)}${pattern}${variant_type_args(inst, ctx.gv)}`
+        payload_type = v3_subst(payload_type, pair_map(av.params, av.args))
+      }
+      lines = lines.push(line(1, `case ${case_type}:`))
       let bindn = value_field(arm, "bind")
       var armctx = ctx
       if (!value_is_null(bindn) && value_str(bindn) != "" && value_str(bindn) != "_") {
         let bind = value_str(bindn)
-        armctx = set_vt(ctx, bind, map_get(ctx.cp, pattern))
+        armctx = set_vt(ctx, bind, payload_type)
         lines = lines.push(line(2, `${v3_ident(bind)} := _m.Value`))
         // a payload bound but never read in the arm body is a Go
         // `declared and not used` build error; pin it so an unused
@@ -1328,6 +1822,8 @@ fn is_interface(surface: Str, ctx: Ctx) -> Bool {
   if (s == "any") { return true }
   if (s.startsWith("Opt[") && s.endsWith("]")) { return true }
   if (s.startsWith("Result[") && s.endsWith("]")) { return true }
+  // issue #2471: an applied generic user variant (`Mb[Int]`) is an interface
+  if (applied_variant(s, ctx.gv).generic) { return true }
   return list_contains(ctx.variants, s)
 }
 
@@ -1421,8 +1917,21 @@ fn fn_value_ret(surface: Str) -> Str {
 // `_v3_fill_erased`: `surface` with each erased top-level `any` type argument
 // of a built-in Opt/Result filled from `declared`, a type of the same family
 // (else `surface` unchanged).
-fn fill_erased(surface: Str, declared: Str) -> Str {
+fn fill_erased(surface: Str, declared: Str, gv: Map[Str, Str]) -> Str {
   if (surface == "" || declared == "") { return surface }
+  // issue #2471: `Mb[any]` takes the type arguments of a same-head hint
+  // (`Mb[Int]`), exactly as Opt/Result fill an erased argument
+  let hv = applied_variant(surface, gv)
+  let wv = applied_variant(declared, gv)
+  if (hv.generic && wv.generic && hv.head == wv.head) {
+    var merged_gv: List[Str] = []
+    var gi = 0
+    while (gi < hv.args.length() && gi < wv.args.length()) {
+      merged_gv = merged_gv.push(hv.args[gi] == "any" ? wv.args[gi] : hv.args[gi])
+      gi = gi + 1
+    }
+    return `${hv.head}[${merged_gv.join(", ")}]`
+  }
   for (head of ["Opt[", "Result["]) {
     if (surface.startsWith(head) && surface.endsWith("]")
         && declared.startsWith(head) && declared.endsWith("]")) {
@@ -1444,14 +1953,14 @@ fn fill_erased(surface: Str, declared: Str) -> Str {
 // The `let` arm's flow refinement: a bare `None` infers nothing and is an `Opt`
 // of what it flows into; an Opt/Result value with an erased type argument
 // takes the missing part from the binding's flow hint.
-fn flow_typed(valnode: Any, inferred: Str, hint: Str) -> Str {
+fn flow_typed(valnode: Any, inferred: Str, hint: Str, gv: Map[Str, Str]) -> Str {
   var t = inferred
   let vk = node_kind(valnode)
   if (t == "" && (vk == "var" || vk == "name") && ref_name(valnode) == "None") {
-    let filled = fill_erased("Opt[any]", hint)
+    let filled = fill_erased("Opt[any]", hint, gv)
     if (filled != "Opt[any]") { t = filled }
   }
-  if (has_any_word(t)) { t = fill_erased(t, hint) }
+  if (has_any_word(t)) { t = fill_erased(t, hint, gv) }
   return t
 }
 
@@ -1470,36 +1979,736 @@ fn declared_params(signatures: List[Any], name: Str) -> List[Str] {
   return fn_params.length() > 0 ? fn_params : ext_params
 }
 
-// `_v3_flow_hints`: `{binding: declared type}` for each local a body hands on
-// whole. `return x` flows into the declared return, `f(x)` into `f`'s declared
-// parameter; the first occurrence in document order wins.
-fn flow_hints(body: List[Any], ret_type: Str, signatures: List[Any]) -> Map[Str, Str] {
-  var hints: Map[Str, Str] = Map.empty()
-  for (n of walk_nodes(body)) {
-    if (node_step(n) == "return" && ret_type != "") {
-      let e = value_field(n, "expr")
-      if (node_kind(e) == "var") {
-        let x = value_str(value_field(e, "name"))
-        if (!hints.has(x)) { hints = hints.set(x, ret_type) }
+// The declared parameter types of the FUNCTION `name`, and nothing for an
+// extern of that name: the reference's `function_params`/`function_tparams`
+// tables are built from functions only, so an extern never reads as a
+// generic callee (issue #2495).
+fn function_params(signatures: List[Any], name: Str) -> List[Str] {
+  var fn_params = []
+  for (sig of signatures) {
+    if (value_str(value_field(sig, "name")) == name && value_is_null(value_field(sig, "bodies"))) {
+      var ps = []
+      for (p of value_list(value_field(sig, "params"))) { ps = ps.push(value_str(value_field(p, "type"))) }
+      fn_params = ps
+    }
+  }
+  return fn_params
+}
+
+// `_v3_split_generic`: `A, B` at top-level commas (depth-aware).
+fn split_generic_args(inner: Str) -> List[Str] {
+  var out: List[Str] = []
+  var depth = 0
+  var cur = ""
+  var i = 0
+  while (i < inner.length()) {
+    let ch = inner.charAt(i)
+    if (ch == "[") { depth = depth + 1 }
+    if (ch == "]") { depth = depth - 1 }
+    if (ch == "," && depth == 0) { out = out.push(trim_str(cur)); cur = "" }
+    else { cur = cur.concat(ch) }
+    i = i + 1
+  }
+  if (trim_str(cur) != "") { out = out.push(trim_str(cur)) }
+  return out
+}
+
+// `_v3_subst`: `surface` with each whole-word type parameter replaced from
+// `mapping`.
+fn v3_subst(surface: Str, mapping: Map[Str, Str]) -> Str {
+  if (mapping.keys().length() == 0) { return surface }
+  var out = ""
+  var word = ""
+  var i = 0
+  while (i < surface.length()) {
+    let ch = surface.charAt(i)
+    if (is_word_char(ch)) { word = word.concat(ch) }
+    else {
+      if (word != "") { out = out.concat(mapping.lookup(word) ?? word) }
+      word = ""
+      out = out.concat(ch)
+    }
+    i = i + 1
+  }
+  if (word != "") { out = out.concat(mapping.lookup(word) ?? word) }
+  return out
+}
+
+// `_v3_unify`: bind the type parameters `pattern` mentions from the matching
+// parts of `actual` (`List[T]` against `List[Int]` binds `T` to `Int`); an
+// `any` actual binds nothing.
+fn v3_unify(pattern: Str, actual: Str, params: List[Str], bound: Map[Str, Str]) -> Map[Str, Str] {
+  let p = trim_str(pattern)
+  let a = trim_str(actual)
+  if (list_contains(params, p)) {
+    if (a != "any" && (bound.lookup(p) ?? "") == "") { return bound.set(p, a) }
+    return bound
+  }
+  let pl = p.indexOf("[")
+  let al = a.indexOf("[")
+  if (pl > 0 && p.endsWith("]") && al > 0 && a.endsWith("]") && p.slice(0, pl) == a.slice(0, al)) {
+    let ps = split_generic_args(p.slice(pl + 1, p.length() - 1))
+    let as_ = split_generic_args(a.slice(al + 1, a.length() - 1))
+    if (ps.length() == as_.length()) {
+      var b = bound
+      var i = 0
+      while (i < ps.length()) { b = v3_unify(ps[i], as_[i], params, b); i = i + 1 }
+      return b
+    }
+  }
+  return bound
+}
+
+// The type parameters of a callee's signature, by the rule `fn_type_params`
+// applies to a definition (the reference's `function_tparams` table).
+fn callee_tparams(name: Str, ctx: Ctx) -> List[Str] {
+  var found: List[Str] = []
+  var surfaces = function_params(ctx.signatures, name)
+  surfaces = surfaces.push(map_get(ctx.fr, name))
+  // issue #2545: the callee's explicit list, when it wrote one
+  for (sig of ctx.signatures) {
+    if (value_str(value_field(sig, "name")) == name && value_is_null(value_field(sig, "bodies"))) {
+      let listed = listed_type_params(sig, surfaces)
+      if (listed.given) { return listed.names }
+    }
+  }
+  for (surface of surfaces) {
+    for (word of type_words(surface)) {
+      if (word.length() == 1 && "ABCDEFGHIJKLMNOPQRSTUVWXYZ".indexOf(word) >= 0 && !list_contains(ctx.tnames, word) && !list_contains(found, word)) {
+        found = found.push(word)
       }
     }
-    if (node_kind(n) == "call") {
-      let callee = value_field(n, "callee")
-      if (node_kind(callee) == "var") {
-        let params = declared_params(signatures, value_str(value_field(callee, "name")))
-        let args = value_list(value_field(n, "args"))
-        var i = 0
-        while (i < args.length() && i < params.length()) {
-          if (node_kind(args[i]) == "var" && params[i] != "") {
-            let x = value_str(value_field(args[i], "name"))
-            if (!hints.has(x)) { hints = hints.set(x, params[i]) }
+  }
+  return found
+}
+
+// `_go_v3_generic_call` (issue #2495): for a call to a generic function, the
+// parameter types with each type parameter replaced by what the arguments
+// bind it to, the binding itself, and the callee's type parameters. A
+// parameter nothing binds becomes `any`, as an unpinned Opt/Result parameter
+// does: Go infers a type argument from a typed argument, never from where
+// the result flows. `generic` is false for every other callee.
+type GenericCall = { generic: Bool, params: List[Str], mapping: Map[Str, Str], tparams: List[Str] }
+// A type parameter the arguments leave unbound is then bound from `expected`,
+// the type the result flows into (a `let` annotation, a parameter, a return),
+// by unifying the declared return against it (issue #2545).
+fn go_generic_call(name: Str, arg_nodes: List[Any], ctx: Ctx, expected: Str) -> GenericCall {
+  let tparams = callee_tparams(name, ctx)
+  if (tparams.length() == 0) { return { generic: false, params: [], mapping: Map.empty(), tparams: [] } }
+  let params = function_params(ctx.signatures, name)
+  var bound: Map[Str, Str] = Map.empty()
+  var i = 0
+  while (i < params.length() && i < arg_nodes.length()) {
+    let actual = infer_type(arg_nodes[i], ctx)
+    var mentions = false
+    for (w of type_words(actual)) { if (list_contains(tparams, w)) { mentions = true } }
+    if (actual != "" && !mentions) { bound = v3_unify(params[i], actual, tparams, bound) }
+    i = i + 1
+  }
+  var unbound = false
+  for (t of tparams) { if (!bound.has(t)) { unbound = true } }
+  if (expected != "" && unbound) { bound = v3_unify(map_get(ctx.fr, name), expected, tparams, bound) }
+  var mapping: Map[Str, Str] = Map.empty()
+  for (t of tparams) { mapping = mapping.set(t, bound.lookup(t) ?? "any") }
+  var subst: List[Str] = []
+  for (p of params) { subst = subst.push(v3_subst(p, mapping)) }
+  return { generic: true, params: subst, mapping: mapping, tparams: tparams }
+}
+
+// `_go_v3_explicit_instantiation` (issue #2545): `[int64]` for a call whose
+// callee has a type parameter only its return mentions, once the expected
+// type binds it; else "". The list runs up to the last return-only parameter
+// (Go infers the trailing rest) and is written only when every parameter in
+// it is bound.
+fn explicit_instantiation(name: Str, g: GenericCall, ctx: Ctx) -> Str {
+  if (!g.generic) { return "" }
+  let params = function_params(ctx.signatures, name)
+  var used: List[Str] = []
+  for (p of params) { for (w of type_words(p)) { used = used.push(w) } }
+  var last = 0 - 1
+  var i = 0
+  while (i < g.tparams.length()) {
+    if (!list_contains(used, g.tparams[i])) { last = i }
+    i = i + 1
+  }
+  if (last < 0) { return "" }
+  var items: List[Str] = []
+  var j = 0
+  while (j <= last) {
+    let b = g.mapping.lookup(g.tparams[j]) ?? "any"
+    if (b == "any") { return "" }
+    items = items.push(go_type(b, ctx.gv))
+    j = j + 1
+  }
+  return `[${items.join(", ")}]`
+}
+
+// `_go_v3_typed_generic_arg`: an `Int` literal passed where a generic
+// callee's parameter is a bare type parameter is spelled `int64(1)`: Go
+// infers a type argument from an untyped constant as `int`, not the `int64`
+// a revl `Int` is (issue #2495).
+fn typed_generic_arg(arg: Any, rendered: Str, declared: Str, tparams: List[Str]) -> Str {
+  if (!list_contains(tparams, trim_str(declared))) { return rendered }
+  if (node_kind(arg) == "lit" && value_kind(value_field(arg, "value")) == "int" && value_str(value_field(arg, "widen")) == "") {
+    return `int64(${rendered})`
+  }
+  return rendered
+}
+
+// --------------------------------------------- untyped empty lists (#2898)
+// The reference types a `let x = []` from where the binding flows (a declared
+// return, a parameter, a record field, another binding it is assigned to, or
+// what is pushed or concatenated into it), refuses the shapes it cannot type,
+// and keys that evidence by BINDING (issue #2915): two `let out` in disjoint
+// sibling blocks are two bindings, each with its own element type. revl has no
+// node identity, so this port does not rename a copy of the body the way
+// `_v3_binding_keys` does. It re-derives each binding's key (`out`, `out#2`,
+// ...) by the same fresh-name rule, resolves every reference through the scope
+// in force where it stands, and records the let keys in body order so the
+// statement emitter can take its own let's key off that list.
+
+fn fresh_binding(name: Str, seen: Map[Str, Str]) -> Str {
+  if (!seen.has(name)) { return name }
+  var n = 2
+  while (seen.has(`${name}#${n}`)) { n = n + 1 }
+  return `${name}#${n}`
+}
+
+fn is_empty_list_lit(n: Any) -> Bool {
+  return node_kind(n) == "list" && value_list(value_field(n, "items")).length() == 0
+}
+
+// `_list_pin`: the `List[T]` an annotated `var x: List[T] = []` threads onto its
+// itemless literal.
+fn empty_list_pin(n: Any) -> Str {
+  let pin = value_str(value_field(n, "expected"))
+  return pin.startsWith("List[") && pin.endsWith("]") ? pin : ""
+}
+
+// An untyped itemless list literal: the shape this whole analysis types.
+fn untyped_empty_list(n: Any) -> Bool {
+  return is_empty_list_lit(n) && empty_list_pin(n) == ""
+}
+
+// `_empty_list_type.is_list`: a fully concrete List surface (`List[any]` is the
+// erased fallback, not evidence).
+fn is_list_surface(t: Str) -> Bool {
+  return t.startsWith("List[") && t.endsWith("]") && !has_any_word(t)
+}
+
+// `_local_ref`: the local a bare reference names.
+fn local_ref_of(node: Any) -> Str {
+  if (value_kind(node) != "record") { return "" }
+  let k = node_kind(node)
+  if (k == "var" || k == "name") { return ref_name(node) }
+  return ""
+}
+
+// `_self_concat`: the argument of an `out = out.concat(arg)` assignment, else
+// `[]` (so a caller can tell the shape without an erased maybe value).
+fn self_concat_of(step: Any) -> List[Any] {
+  let value = value_field(step, "value")
+  var args: List[Any] = []
+  if (node_step(step) == "assign" && node_kind(value) == "builtin"
+      && value_str(value_field(value, "method")) == "concat"
+      && local_ref_of(value_field(value, "target")) == value_str(value_field(step, "name"))) {
+    let items = value_list(value_field(value, "args"))
+    if (items.length() == 1) { args = items }
+  }
+  return args
+}
+
+fn map_list_get(m: Map[Str, List[Str]], k: Str) -> List[Str] {
+  return match m.lookup(k) { Some(v) => v, None => [] }
+}
+
+// `_FlowHints` plus the binding-key bookkeeping and the two list-only analyses
+// (`_only_sized_or_appended`, `_empty_list_class`). Those read the body as
+// evidence about a binding, so the scan records the read POSITIONS and write
+// KINDS instead of the reference's node identities.
+//   primary        [key, declared] flow targets, in document order
+//   assign_offers  [key, type] assigned-list evidence (`out = xs`)
+//   pushed_ev      [key, type] evidence of a push or a self-concat
+//   aliases        [target, source] a bare `out = res`
+//   concat_aliases [target, source] the argument of `out = out.concat(a)`
+//   push_aliases   [target, source, "element"] any `out.push(x)` node
+//   writes         [target, kind, source] an assignment to a local
+//   reads          [key, position, other] a reference and how it is read
+type HintAcc = {
+  seen: Map[Str, Str], order: List[Str], empties: List[Str],
+  fh: Map[Str, Str], targets: Map[Str, List[Str]], pushed: Map[Str, Str],
+  primary: List[Any], assign_offers: List[Any], pushed_ev: List[Any],
+  aliases: List[Any], concat_aliases: List[Any], push_aliases: List[Any],
+  writes: List[Any], reads: List[Any], scratch: Map[Str, Str]
+}
+type HintWalk = { scope: Map[Str, Str], acc: HintAcc }
+// What the body's analysis hands the statement emitter: the first-offer hints,
+// the binding keys in emission order, and each untyped empty list's declared
+// type ("" marks a refusal).
+type HintScan = { hints: Map[Str, Str], order: List[Str], et: Map[Str, Str] }
+
+fn empty_acc(scope: Map[Str, Str]) -> HintAcc {
+  return {
+    seen: scope, order: [], empties: [],
+    fh: Map.empty(), targets: Map.empty(), pushed: Map.empty(),
+    primary: [], assign_offers: [], pushed_ev: [],
+    aliases: [], concat_aliases: [], push_aliases: [],
+    writes: [], reads: [], scratch: Map.empty()
+  }
+}
+
+// `_FlowHints.offer`: `declared` is always a target of `name`, and the first
+// offer fixes `name`'s own type.
+fn hint_offer(acc: HintAcc, name: Str, declared: Str) -> HintAcc {
+  var a = acc
+  let seen = map_list_get(a.targets, name)
+  if (!list_contains(seen, declared)) {
+    a = { a | targets = a.targets.set(name, seen.push(declared)) }
+  }
+  if (!a.fh.has(name)) { a = { a | fh = a.fh.set(name, declared) } }
+  return a
+}
+
+fn add_read(acc: HintAcc, key: Str, kind: Str, other: Str) -> HintAcc {
+  return { acc | reads = acc.reads.push([key, kind, other]) }
+}
+
+// The `let`-body flow analysis must type the locals FORWARD in document order
+// (`_push_evidence`'s scratch): a binding in scope is spelled by its source
+// name, but its type lives under its binding key.
+fn scoped_infer(node: Any, scope: Map[Str, Str], scratch: Map[Str, Str], ctx: Ctx) -> Str {
+  var vt: Map[Str, Str] = ctx.vt
+  for (nm of scope.keys()) {
+    let k = map_get(scope, nm)
+    if (scratch.has(k)) { vt = vt.set(nm, map_get(scratch, k)) }
+  }
+  return infer_type(node, with_vt_map(ctx, vt))
+}
+
+// Walk an expression: record the read position every binding reference
+// occupies, the flow target a call or record literal declares, and the `push`
+// aliases `_flow_through_assigns` carries.
+fn scan_expr_pos(node: Any, scope: Map[Str, Str], acc: HintAcc, ctx: Ctx, pos: Str, other: Str) -> HintAcc {
+  if (value_kind(node) == "list") {
+    var la = acc
+    for (child of value_list(node)) { la = scan_expr_pos(child, scope, la, ctx, "other", "") }
+    return la
+  }
+  if (value_kind(node) != "record") { return acc }
+  let ref = local_ref_of(node)
+  if (ref != "") {
+    if (!scope.has(ref)) { return acc }
+    return add_read(acc, map_get(scope, ref), pos, other)
+  }
+  var a = acc
+  let k = node_kind(node)
+  if (k == "builtin" && value_str(value_field(node, "method")) == "length") {
+    a = scan_expr_pos(value_field(node, "target"), scope, a, ctx, "length", "")
+    return scan_expr(value_field(node, "args"), scope, a, ctx)
+  }
+  if (k == "builtin" && value_str(value_field(node, "method")) == "push") {
+    let target = local_ref_of(value_field(node, "target"))
+    let args = value_list(value_field(node, "args"))
+    if (target != "" && scope.has(target) && args.length() > 0) {
+      let src = local_ref_of(args[0])
+      if (src != "" && scope.has(src)) {
+        a = { a | push_aliases = a.push_aliases.push([map_get(scope, target), map_get(scope, src), "element"]) }
+      }
+    }
+  }
+  if (k == "call") { a = scan_call_offers(node, scope, a, ctx) }
+  if (k == "record") { a = scan_record_offers(node, scope, a, ctx) }
+  // a match arm's binder and an arrow's parameters bind over their own body
+  // (`_v3_binding_keys` gives each a fresh key), so a bind that shadows an
+  // empty-list binding is not a use of the outer one
+  if (k == "match") {
+    a = scan_expr_pos(value_field(node, "scrutinee"), scope, a, ctx, "other", "")
+    for (arm of value_list(value_field(node, "arms"))) {
+      var inner = scope
+      let bind = value_str(value_field(arm, "bind"))
+      if (has_bind(bind)) {
+        let key = fresh_binding(bind, a.seen)
+        a = { a | seen = a.seen.set(key, "1") }
+        inner = scope.set(bind, key)
+      }
+      a = scan_expr_pos(value_field(arm, "body"), inner, a, ctx, "other", "")
+    }
+    return a
+  }
+  if (k == "arrow") {
+    var fscope = scope
+    for (pn of value_list(value_field(node, "params"))) {
+      let pname = value_str(pn)
+      if (has_bind(pname)) {
+        let key = fresh_binding(pname, a.seen)
+        a = { a | seen = a.seen.set(key, "1") }
+        fscope = fscope.set(pname, key)
+      }
+    }
+    return scan_expr_pos(value_field(node, "body"), fscope, a, ctx, "other", "")
+  }
+  for (child of value_children(node)) {
+    a = scan_expr_pos(child, scope, a, ctx, "other", "")
+  }
+  return a
+}
+
+fn scan_expr(node: Any, scope: Map[Str, Str], acc: HintAcc, ctx: Ctx) -> HintAcc {
+  return scan_expr_pos(node, scope, acc, ctx, "other", "")
+}
+
+fn scan_call_offers(n: Any, scope: Map[Str, Str], acc: HintAcc, ctx: Ctx) -> HintAcc {
+  let callee = value_field(n, "callee")
+  if (node_kind(callee) != "var") { return acc }
+  let cn = value_str(value_field(callee, "name"))
+  var params = declared_params(ctx.signatures, cn)
+  let args = value_list(value_field(n, "args"))
+  // issue #2495: a generic callee's `T` is no flow target; the instantiation
+  // the other arguments bind is
+  let g = go_generic_call(cn, args, ctx, value_str(value_field(n, "expected")))
+  if (g.generic) { params = g.params }
+  var a = acc
+  var i = 0
+  while (i < args.length() && i < params.length()) {
+    if (node_kind(args[i]) == "var" && params[i] != "") {
+      let nm = value_str(value_field(args[i], "name"))
+      if (scope.has(nm)) { a = { a | primary = a.primary.push([map_get(scope, nm), params[i]]) } }
+    }
+    i = i + 1
+  }
+  return a
+}
+
+fn scan_record_offers(n: Any, scope: Map[Str, Str], acc: HintAcc, ctx: Ctx) -> HintAcc {
+  let fields = value_list(value_field(n, "fields"))
+  var names: List[Str] = []
+  for (f of fields) { names = names.push(value_str(value_at(f, 0))) }
+  let raw = map_get(ctx.rbf, sorted_key(names))
+  var a = acc
+  if (resolved(raw)) {
+    for (f of fields) {
+      let field = value_str(value_at(f, 0))
+      let src = local_ref_of(value_at(f, 1))
+      let declared = map_get(ctx.rf, `${raw}.${field}`)
+      if (src != "" && declared != "" && scope.has(src)) {
+        a = { a | primary = a.primary.push([map_get(scope, src), declared]) }
+      }
+    }
+  }
+  return a
+}
+
+fn scan_stmts(stmts: List[Any], scope: Map[Str, Str], acc: HintAcc, ctx: Ctx) -> HintWalk {
+  var sc = scope
+  var a = acc
+  for (st of stmts) {
+    let r = scan_stmt(st, sc, a, ctx)
+    sc = r.scope
+    a = r.acc
+  }
+  return { scope: sc, acc: a }
+}
+
+fn scan_stmt(st: Any, scope: Map[Str, Str], acc: HintAcc, ctx: Ctx) -> HintWalk {
+  let step = node_step(st)
+  var a = acc
+  if (step == "let") {
+    let raw = value_str(value_field(st, "name"))
+    let valnode = value_field(st, "value")
+    var key = raw
+    if (has_bind(raw)) {
+      key = fresh_binding(raw, a.seen)
+      a = { a | seen = a.seen.set(key, "1"), order = a.order.push(key) }
+      if (untyped_empty_list(valnode)) {
+        a = { a | empties = a.empties.push(key) }
+      }
+    }
+    // the value is read against the scope BEFORE this binding joins it
+    a = scan_expr(valnode, scope, a, ctx)
+    let pin = empty_list_pin(valnode)
+    if (pin != "") {
+      if (!a.scratch.has(key)) { a = { a | scratch = a.scratch.set(key, pin) } }
+    } else if (!is_empty_list_lit(valnode)) {
+      let t = scoped_infer(valnode, scope, a.scratch, ctx)
+      if (t != "" && !has_any_word(t) && !a.scratch.has(key)) {
+        a = { a | scratch = a.scratch.set(key, t) }
+      }
+    }
+    let bound = has_bind(raw) ? scope.set(raw, key) : scope
+    return { scope: bound, acc: a }
+  }
+  if (step == "assign") {
+    let raw = value_str(value_field(st, "name"))
+    let target = scope.has(raw) ? map_get(scope, raw) : raw
+    let val = value_field(st, "value")
+    let concat = self_concat_of(st)
+    if (is_empty_list_lit(val)) {
+      a = { a | writes = a.writes.push([target, "empty", ""]) }
+      return { scope: scope, acc: a }
+    }
+    if (node_kind(val) == "builtin" && value_str(value_field(val, "method")) == "push") {
+      let args = value_list(value_field(val, "args"))
+      let tref = local_ref_of(value_field(val, "target"))
+      let key = tref != "" && scope.has(tref) ? map_get(scope, tref) : ""
+      if (key != "" && args.length() > 0) {
+        let src = local_ref_of(args[0])
+        if (src != "" && scope.has(src)) {
+          a = { a | push_aliases = a.push_aliases.push([key, map_get(scope, src), "element"]) }
+        }
+      }
+      // `_only_sized_or_appended` allows the receiver only for a UNIQUE self
+      // rebind (`out = out.push(x)`); `_push_evidence` types it without that.
+      if (tref == raw && tref != "") {
+        if (value_bool(value_field(st, "unique"))) {
+          a = { a | writes = a.writes.push([target, "selfpush", ""]) }
+          a = add_read(a, target, "selfpush", "")
+        } else {
+          a = { a | writes = a.writes.push([target, "other", ""]) }
+          a = scan_expr(value_field(val, "target"), scope, a, ctx)
+        }
+        for (arg of args) { a = scan_expr(arg, scope, a, ctx) }
+        if (args.length() > 0) {
+          let elem = scoped_infer(args[0], scope, a.scratch, ctx)
+          if (elem != "" && !has_any_word(elem)) {
+            a = { a | pushed_ev = a.pushed_ev.push([target, `List[${elem}]`]) }
           }
-          i = i + 1
+        }
+      } else {
+        a = { a | writes = a.writes.push([target, "other", ""]) }
+        for (arg of args) { a = scan_expr(arg, scope, a, ctx) }
+        a = scan_expr(value_field(val, "target"), scope, a, ctx)
+        // `_push_evidence`'s general arm: a push on ANOTHER receiver still
+        // types the assigned binding from the value's List type
+        let t = scoped_infer(val, scope, a.scratch, ctx)
+        if (is_list_surface(t)) { a = { a | assign_offers = a.assign_offers.push([target, t]) } }
+      }
+      return { scope: scope, acc: a }
+    }
+    if (concat.length() == 1) {
+      let src = local_ref_of(concat[0])
+      let srckey = src != "" ? (scope.has(src) ? map_get(scope, src) : src) : ""
+      a = { a | writes = a.writes.push([target, "concat", srckey]) }
+      if (srckey != "") { a = { a | concat_aliases = a.concat_aliases.push([target, srckey]) } }
+      a = add_read(a, target, "concat", srckey)
+      if (srckey != "") { a = add_read(a, srckey, "concatarg", target) }
+      else { a = scan_expr(concat[0], scope, a, ctx) }
+      let t = scoped_infer(concat[0], scope, a.scratch, ctx)
+      if (is_list_surface(t)) { a = { a | pushed_ev = a.pushed_ev.push([target, t]) } }
+      return { scope: scope, acc: a }
+    }
+    let src = local_ref_of(val)
+    let srckey = src != "" ? (scope.has(src) ? map_get(scope, src) : src) : ""
+    if (srckey != "") {
+      a = { a | writes = a.writes.push([target, "ref", srckey]) }
+      a = { a | aliases = a.aliases.push([target, srckey]) }
+      a = add_read(a, srckey, "assignval", target)
+    } else {
+      a = { a | writes = a.writes.push([target, "other", ""]) }
+      a = scan_expr(val, scope, a, ctx)
+    }
+    let t = scoped_infer(val, scope, a.scratch, ctx)
+    if (is_list_surface(t)) { a = { a | assign_offers = a.assign_offers.push([target, t]) } }
+    return { scope: scope, acc: a }
+  }
+  if (step == "return") {
+    let e = value_field(st, "expr")
+    if (ctx.rt != "" && node_kind(e) == "var") {
+      let nm = value_str(value_field(e, "name"))
+      if (scope.has(nm)) { a = { a | primary = a.primary.push([map_get(scope, nm), ctx.rt]) } }
+    }
+    a = scan_expr(e, scope, a, ctx)
+    return { scope: scope, acc: a }
+  }
+  if (step == "if") {
+    a = scan_expr(value_field(st, "cond"), scope, a, ctx)
+    let thenR = scan_stmts(value_list(value_field(st, "then")), scope, a, ctx)
+    let elseR = scan_stmts(value_list(value_field(st, "else")), scope, thenR.acc, ctx)
+    return { scope: scope, acc: elseR.acc }
+  }
+  if (step == "while") {
+    a = scan_expr(value_field(st, "cond"), scope, a, ctx)
+    let bodyR = scan_stmts(value_list(value_field(st, "body")), scope, a, ctx)
+    return { scope: scope, acc: bodyR.acc }
+  }
+  if (step == "for") {
+    let raw = value_str(value_field(st, "bind"))
+    let it = scoped_infer(value_field(st, "iterable"), scope, a.scratch, ctx)
+    a = scan_expr(value_field(st, "iterable"), scope, a, ctx)
+    var inner = scope
+    if (has_bind(raw)) {
+      let key = fresh_binding(raw, a.seen)
+      a = { a | seen = a.seen.set(key, "1") }
+      if (it.startsWith("List[") && it.endsWith("]") && !a.scratch.has(key)) {
+        a = { a | scratch = a.scratch.set(key, it.slice(5, it.length() - 1)) }
+      }
+      inner = scope.set(raw, key)
+    }
+    let bodyR = scan_stmts(value_list(value_field(st, "body")), inner, a, ctx)
+    return { scope: scope, acc: bodyR.acc }
+  }
+  a = scan_expr(value_field(st, "expr"), scope, a, ctx)
+  a = scan_expr(value_field(st, "cond"), scope, a, ctx)
+  return { scope: scope, acc: a }
+}
+
+// `_flow_through_assigns`: extend the first-offer hints across aliases. Go
+// assigns only between identical types, so a source is declared as its target
+// is; every offer is recorded, but only a NEW binding makes progress.
+fn flow_through(acc: HintAcc) -> HintAcc {
+  var a = acc
+  var changed = true
+  let edges = a.aliases.concat(a.concat_aliases).concat(a.push_aliases)
+  while (changed) {
+    changed = false
+    for (e of edges) {
+      let target = value_str(value_at(e, 0))
+      let source = value_str(value_at(e, 1))
+      if (!a.fh.has(target)) { continue }
+      var want = map_get(a.fh, target)
+      if (value_list(e).length() > 2) {
+        if (!(want.startsWith("List[") && want.endsWith("]"))) { continue }
+        want = want.slice(5, want.length() - 1)
+      }
+      let fresh = !a.fh.has(source)
+      a = hint_offer(a, source, want)
+      if (fresh) { changed = true }
+    }
+  }
+  return a
+}
+
+// `_empty_list_class`: `name` and every untyped empty-list binding it is
+// assigned to or from, directly or through a chain.
+fn empty_class(name: Str, empties: List[Str], edges: List[Any]) -> List[Str] {
+  var group = [name]
+  var changed = true
+  while (changed) {
+    changed = false
+    for (e of edges) {
+      let a = value_str(value_at(e, 0))
+      let b = value_str(value_at(e, 1))
+      if (a != b && list_contains(empties, a) && list_contains(empties, b)) {
+        let ina = list_contains(group, a)
+        let inb = list_contains(group, b)
+        if (ina != inb) {
+          group = group.push(ina ? b : a)
+          changed = true
         }
       }
     }
   }
-  return hints
+  return group
+}
+
+fn group_order(name: Str, group: List[Str]) -> List[Str] {
+  var rest: List[Str] = []
+  for (m of group) { if (m != name) { rest = rest.push(m) } }
+  return [name].concat(list_sort(rest))
+}
+
+fn evidence_targets(order: List[Str], targets: Map[Str, List[Str]]) -> List[Str] {
+  var found: List[Str] = []
+  for (m of order) {
+    for (t of map_list_get(targets, m)) {
+      if (is_list_surface(t) && !list_contains(found, t)) { found = found.push(t) }
+    }
+  }
+  return found
+}
+
+fn evidence_pushed(order: List[Str], pushed: Map[Str, Str]) -> List[Str] {
+  var found: List[Str] = []
+  for (m of order) {
+    let t = map_get(pushed, m)
+    if (is_list_surface(t) && !list_contains(found, t)) { found = found.push(t) }
+  }
+  return found
+}
+
+// `_only_sized_or_appended`: every read of a group member is a `.length()`, an
+// allowed alias position, or (with `appends`) its own unique push receiver, and
+// every write is one of those or another `[]`.
+fn group_ok(group: List[Str], writes: List[Any], reads: List[Any], appends: Bool) -> Bool {
+  for (w of writes) {
+    let target = value_str(value_at(w, 0))
+    if (list_contains(group, target)) {
+      let kind = value_str(value_at(w, 1))
+      let source = value_str(value_at(w, 2))
+      var ok = kind == "empty"
+      if (kind == "ref") { ok = list_contains(group, source) }
+      if (kind == "concat") { ok = source != "" && list_contains(group, source) }
+      if (kind == "selfpush") { ok = appends }
+      if (!ok) { return false }
+    }
+  }
+  for (r of reads) {
+    let key = value_str(value_at(r, 0))
+    if (list_contains(group, key)) {
+      let kind = value_str(value_at(r, 1))
+      let other = value_str(value_at(r, 2))
+      var ok = kind == "length"
+      if (kind == "assignval") { ok = list_contains(group, other) }
+      if (kind == "concat") { ok = other != "" && list_contains(group, other) }
+      if (kind == "concatarg") { ok = other != "" && list_contains(group, other) }
+      if (kind == "selfpush") { ok = appends }
+      if (!ok) { return false }
+    }
+  }
+  return true
+}
+
+// `_empty_list_type`: one untyped empty list's declared type, "" for a refusal.
+// `_empty_list_type`: the whole decision, from the facts one body walk
+// collected. `appends` is true on the pure tier (a unique self rebind lowers to
+// `append`) and false in a provide method.
+fn decide_empty_parts(name: Str, empties: List[Str], aliases: List[Any],
+                      targets: Map[Str, List[Str]], pushed: Map[Str, Str],
+                      writes: List[Any], reads: List[Any],
+                      fallback: Str, appends: Bool) -> Str {
+  let group = empty_class(name, empties, aliases)
+  let order = group_order(name, group)
+  // the declared-target pass is consulted first, the weaker push evidence only
+  // when it found nothing; either pass with two types is a refusal
+  let by_targets = evidence_targets(order, targets)
+  let by_pushed = evidence_pushed(order, pushed)
+  let found = by_targets.length() > 0 ? by_targets : by_pushed
+  if (found.length() > 1) { return "" }
+  if (found.length() == 1) { return found[0] }
+  if (group_ok(group, writes, reads, appends)) { return fallback }
+  return ""
+}
+
+fn decide_empty(name: Str, acc: HintAcc, fallback: Str, appends: Bool) -> Str {
+  return decide_empty_parts(name, acc.empties, acc.aliases.concat(acc.concat_aliases),
+                            acc.targets, acc.pushed, acc.writes, acc.reads,
+                            fallback, appends)
+}
+
+// The three evidence passes, applied in the reference's order: primary offers,
+// then assignment aliases, then the push/assignment evidence.
+fn finish_scan(acc: HintAcc, fallback: Str, appends: Bool) -> HintScan {
+  var a = acc
+  for (o of a.primary) {
+    a = hint_offer(a, value_str(value_at(o, 0)), value_str(value_at(o, 1)))
+  }
+  a = flow_through(a)
+  for (o of a.assign_offers) {
+    a = hint_offer(a, value_str(value_at(o, 0)), value_str(value_at(o, 1)))
+  }
+  for (o of a.pushed_ev) {
+    let k = value_str(value_at(o, 0))
+    if (!a.pushed.has(k)) { a = { a | pushed = a.pushed.set(k, value_str(value_at(o, 1))) } }
+  }
+  var et: Map[Str, Str] = Map.empty()
+  for (k of a.empties) { et = et.set(k, decide_empty(k, a, fallback, appends)) }
+  return { hints: a.fh, order: a.order, et: et }
+}
+
+// `_v3_flow_hints` + the untyped-empty-list analysis, in one body walk.
+fn flow_hints(body: List[Any], ret_type: Str, ctx: Ctx) -> HintScan {
+  var scope: Map[Str, Str] = Map.empty()
+  for (k of ctx.vt.keys()) { scope = scope.set(k, k) }
+  return finish_scan(scan_stmts(body, scope, empty_acc(scope), ctx).acc, "List[any]", true)
 }
 
 // The kind dispatch, mirroring `_go_v3_expr`'s branch order (post-widen).
@@ -1514,8 +2723,10 @@ fn render_inner(node: Any, ctx: Ctx, expected: Str) -> Str {
   }
   if (kind == "adt") {
     let case = value_str(value_field(node, "case"))
-    let payload = map_get(ctx.cp, case)
     let arg_nodes = value_list(value_field(node, "args"))
+    // issue #2471: a generic variant's payload takes the construction's
+    // substituted type arguments as each argument's flow target
+    let payload = variant_payload(ctx, case, expected, arg_nodes)
     var aa = []
     for (a of arg_nodes) { aa = aa.push(render_expr(a, ctx, payload)) }
     return render_construct(ctx, case, aa, expected, arg_nodes)
@@ -1531,8 +2742,8 @@ fn render_inner(node: Any, ctx: Ctx, expected: Str) -> Str {
   if (kind == "arrow") { return render_arrow(node, ctx) }
   if (kind == "if") {
     var expt = ""
-    if (expected != "") { expt = go_type(expected) }
-    else { expt = go_type(infer_type(value_field(node, "then"), ctx)) }
+    if (expected != "") { expt = go_type(expected, ctx.gv) }
+    else { expt = go_type(infer_type(value_field(node, "then"), ctx), ctx.gv) }
     if (expt == "") { expt = "any" }
     let cond = render_expr(value_field(node, "cond"), ctx, "")
     let then = render_expr(value_field(node, "then"), ctx, expected)
@@ -1548,7 +2759,7 @@ fn render_inner(node: Any, ctx: Ctx, expected: Str) -> Str {
     if (infer_type(tn, ctx) == "Str") { return marked(`revlStrLen(${target})`) }
     return marked(`revlListLen(${target})`)
   }
-  if (kind == "maplit") { return render_maplit(node, expected) }
+  if (kind == "maplit") { return render_maplit(node, ctx, expected) }
   if (kind == "builtin") { return render_builtin(node, ctx) }
   if (kind == "optfield" || kind == "optcall") { return render_optchain(node, ctx, kind) }
   return `<<UNSUPPORTED-EXPR:${kind}>>`
@@ -1595,6 +2806,9 @@ fn builtin_text(method: Str, rt: Str, target: Str, args: List[Str], alias: Str) 
   if (method == "repeat") { return `revlStrRepeat(${target}, ${args[0]})` }
   if (method == "charAt") { return `revlStrCharAt(${target}, ${args[0]})` }
   if (method == "charCodeAt" || method == "codepoint_at") { return `revlStrCharCodeAt(${target}, ${args[0]})` }
+  // The reverse of `codepoint_at` (issue #2285): the reference's `_GO_TO_CHAR`
+  // closure applied to the receiver, so it is evaluated once.
+  if (method == "to_char") { return `func(n int64) string { if n < 0 || n > 0x10FFFF || (n >= 0xD800 && n <= 0xDFFF) { return "" }; return string(rune(n)) }(${target})` }
   return builtin_text_tail(method, rt, target, args, alias)
 }
 
@@ -1658,7 +2872,7 @@ fn render_optchain(node: Any, ctx: Ctx, kind: Str) -> Str {
   let tt = infer_type(tn, ctx)
   if (!(tt.startsWith("Opt[") && tt.endsWith("]"))) { return `<<UNSUPPORTED-EXPR:${kind}-receiver>>` }
   let payload = tt.slice(4, tt.length() - 1)
-  let go_payload = go_type(payload)
+  let go_payload = go_type(payload, ctx.gv)
   var ret_surface = ""
   var body = ""
   if (kind == "optfield") {
@@ -1673,7 +2887,7 @@ fn render_optchain(node: Any, ctx: Ctx, kind: Str) -> Str {
     body = builtin_call(method, payload, "_x", args, ctx.strings_alias)
   }
   var go_ret = "any"
-  if (ret_surface != "") { go_ret = go_type(ret_surface) }
+  if (ret_surface != "") { go_ret = go_type(ret_surface, ctx.gv) }
   return marked(`revlOptMap(${target}, func(_x ${go_payload}) ${go_ret} { return ${body} })`)
 }
 
@@ -1681,12 +2895,12 @@ fn render_optchain(node: Any, ctx: Ctx, kind: Str) -> Str {
 // positionally, so the literal needs its expected Map type (the flow target,
 // else the annotation the frontend threaded onto the node); the reference
 // refuses an unpinned one, and so does this port, by name.
-fn render_maplit(node: Any, expected: Str) -> Str {
+fn render_maplit(node: Any, ctx: Ctx, expected: Str) -> Str {
   var exp = expected
   if (exp == "") { exp = value_str(value_field(node, "expected")) }
   if (exp.startsWith("Map[") && exp.endsWith("]")) {
     let kv = split_top(exp.slice(4, exp.length() - 1), ",")
-    return `map[${go_type(kv[0])}]${go_type(kv[1])}{}`
+    return `map[${go_type(kv[0], ctx.gv)}]${go_type(kv[1], ctx.gv)}{}`
   }
   return "<<UNSUPPORTED-EXPR:maplit-unpinned>>"
 }
@@ -1915,11 +3129,12 @@ fn with_builders(ctx: Ctx, builders: Map[Str, Str], seq: Int) -> Ctx {
   return {
     vt: ctx.vt, fr: ctx.fr, er: ctx.er, signatures: ctx.signatures,
     ca: ctx.ca, cp: ctx.cp, rbf: ctx.rbf, rf: ctx.rf, variants: ctx.variants,
-    tnames: ctx.tnames, rt: ctx.rt,
+    tnames: ctx.tnames, gv: ctx.gv, rt: ctx.rt,
     builders: builders, builder_seq: seq,
     reserved: ctx.reserved, strings_alias: ctx.strings_alias,
     sc: ctx.sc, scan_seq: ctx.scan_seq, body: ctx.body, tn: ctx.tn,
-    fh: ctx.fh
+    fh: ctx.fh,
+    et: ctx.et, keys: ctx.keys, key_i: ctx.key_i
   }
 }
 
@@ -1930,11 +3145,12 @@ fn with_reserved(ctx: Ctx, reserved: Map[Str, Str]) -> Ctx {
   return {
     vt: ctx.vt, fr: ctx.fr, er: ctx.er, signatures: ctx.signatures,
     ca: ctx.ca, cp: ctx.cp, rbf: ctx.rbf, rf: ctx.rf, variants: ctx.variants,
-    tnames: ctx.tnames, rt: ctx.rt,
+    tnames: ctx.tnames, gv: ctx.gv, rt: ctx.rt,
     builders: ctx.builders, builder_seq: ctx.builder_seq,
     reserved: reserved, strings_alias: ctx.strings_alias,
     sc: ctx.sc, scan_seq: ctx.scan_seq, body: ctx.body, tn: ctx.tn,
-    fh: ctx.fh
+    fh: ctx.fh,
+    et: ctx.et, keys: ctx.keys, key_i: ctx.key_i
   }
 }
 
@@ -1979,22 +3195,39 @@ fn v3_stmt(node: Any, ctx: Ctx, indent: Int, preceding: List[Any]) -> Sout {
     let raw = value_str(value_field(node, "name"))
     let nm = v3_ident(raw)
     let valnode = value_field(node, "value")
-    let inferred = flow_typed(valnode, infer_type(valnode, ctx), map_get(ctx.fh, raw))
-    var nctx = ctx
-    if (inferred != "") { nctx = set_vt(ctx, raw, inferred) }
+    // the binding's key: the analysis renamed the body's bindings, this port
+    // keeps the source names and takes the matching key off `keys`
+    var key = raw
+    if (has_bind(raw) && ctx.key_i < ctx.keys.length()) { key = ctx.keys[ctx.key_i] }
+    var inferred = flow_typed(valnode, infer_type(valnode, ctx), map_get(ctx.fh, key), ctx.gv)
+    var nctx = { ctx | key_i = ctx.key_i + (has_bind(raw) ? 1 : 0) }
+    if (inferred == "" && is_empty_list_lit(valnode)) {
+      // `_empty_list_type`: where the binding flows decides, else what is
+      // pushed into it, else the slice main gave it when it is only sized or
+      // appended; anything else is refused by name (#2898). This port has no
+      // refusal channel, so a refusal is one named marker.
+      inferred = map_get(ctx.et, key)
+      if (inferred == "") {
+        return { lines: [line(indent, "<<UNSUPPORTED-EMPTY-LIST-TYPE>>")], ctx: nctx }
+      }
+    }
+    if (inferred != "") { nctx = set_vt(nctx, raw, inferred) }
     let value = render_expr(valnode, ctx, inferred)
     var got = ""
-    if (inferred != "") { got = go_type(inferred) }
+    if (inferred != "") { got = go_type(inferred, ctx.gv) }
     var out = []
     // A variant / Opt / Result binding holds its declared (interface or
     // two-value struct) type, not the concrete case `:=` would infer (item 280).
     let pinned = inferred != "" && is_interface(inferred, ctx)
     if (got == "int64" || got == "float64" || pinned) {
       out = out.push(line(indent, `var ${nm} ${got} = ${value}`))
+    } else if (nm == "_") {
+      // the blank identifier declares nothing (issue #3074)
+      out = out.push(line(indent, `_ = ${value}`))
     } else {
       out = out.push(line(indent, `${nm} := ${value}`))
     }
-    out = out.push(line(indent, `_ = ${nm}`))
+    if (nm != "_") { out = out.push(line(indent, `_ = ${nm}`)) }
     return { lines: out, ctx: nctx }
   }
   if (step == "assign") {
@@ -2106,8 +3339,34 @@ fn v3_stmt(node: Any, ctx: Ctx, indent: Int, preceding: List[Any]) -> Sout {
 // variant is a sealed interface (`isX()` seal) plus one struct per case (nullary
 // `struct{}`, payload `struct { Value T }`) with the seal method. Each decl is
 // followed by a blank line, exactly as the reference does.
+// `_emit_v3_go_generic_variant`: a generic user variant as Go generics (issue
+// #2471): the interface and every case struct take the variant's type
+// parameters, and the marker method names them, so `MbJj[int64]` is an
+// `Mb[int64]` and not an `Mb[string]`.
+fn emit_generic_variant(gname: Str, spec: Any, gv: Map[Str, Str]) -> List[Str] {
+  var params: List[Str] = []
+  for (p of value_list(value_field(spec, "params"))) { params = params.push(v3_ident(value_str(p))) }
+  var decls: List[Str] = []
+  for (p of params) { decls = decls.push(`${p} any`) }
+  let decl = decls.join(", ")
+  let uses = params.join(", ")
+  let marker = `is${gname}`
+  var out = [`// ${gname} is a sealed generic sum type (revl ADT); ${marker}() seals it.`,
+             `type ${gname}[${decl}] interface { ${marker}(${uses}) }`]
+  for (case of value_list(value_field(spec, "cases"))) {
+    let cstruct = `${gname}${value_str(value_field(case, "name"))}`
+    let payload = value_field(case, "payload")
+    if (value_is_null(payload)) { out = out.push(`type ${cstruct}[${decl}] struct{}`) }
+    else { out = out.push(`type ${cstruct}[${decl}] struct { Value ${go_type(payload, gv)} }`) }
+    out = out.push(`func (${cstruct}[${uses}]) ${marker}(${uses}) {}`)
+  }
+  out = out.push("")
+  return out
+}
+
 fn emit_v3_types(types: Any) -> List[Str] {
   var out = []
+  let gv = gv_of(types)
   for (name of value_keys(types)) {
     let spec = value_field(types, name)
     let kind = value_str(value_field(spec, "kind"))
@@ -2116,24 +3375,29 @@ fn emit_v3_types(types: Any) -> List[Str] {
       out = out.push(`type ${gname} struct {`)
       let fields = value_field(spec, "fields")
       for (field of value_keys(fields)) {
-        out = out.push(line(1, `${v3_field_ident(field)} ${go_type(value_field(fields, field))} ${json_tag(field)}`))
+        out = out.push(line(1, `${v3_field_ident(field)} ${go_type(value_field(fields, field), gv)} ${json_tag(field)}`))
       }
       out = out.push("}")
       out = out.push("")
     } else {
       if (kind == "variant") {
-        let marker = `is${gname}`
-        out = out.push(`// ${gname} is a sealed sum type (revl ADT); ${marker}() seals it.`)
-        out = out.push(`type ${gname} interface { ${marker}() }`)
-        for (case of value_list(value_field(spec, "cases"))) {
-          let cname = value_str(value_field(case, "name"))
-          let cstruct = `${gname}${cname}`
-          let payload = value_field(case, "payload")
-          if (value_is_null(payload)) { out = out.push(`type ${cstruct} struct{}`) }
-          else { out = out.push(`type ${cstruct} struct { Value ${go_type(payload)} }`) }
-          out = out.push(`func (${cstruct}) ${marker}() {}`)
+        let params = value_list(value_field(spec, "params"))
+        if (params.length() > 0) {
+          out = out.concat(emit_generic_variant(gname, spec, gv))
+        } else {
+          let marker = `is${gname}`
+          out = out.push(`// ${gname} is a sealed sum type (revl ADT); ${marker}() seals it.`)
+          out = out.push(`type ${gname} interface { ${marker}() }`)
+          for (case of value_list(value_field(spec, "cases"))) {
+            let cname = value_str(value_field(case, "name"))
+            let cstruct = `${gname}${cname}`
+            let payload = value_field(case, "payload")
+            if (value_is_null(payload)) { out = out.push(`type ${cstruct} struct{}`) }
+            else { out = out.push(`type ${cstruct} struct { Value ${go_type(payload, gv)} }`) }
+            out = out.push(`func (${cstruct}) ${marker}() {}`)
+          }
+          out = out.push("")
         }
-        out = out.push("")
       } else {
         out = out.push(`<<UNSUPPORTED-TYPE:${kind}>>`)
       }
@@ -2211,31 +3475,143 @@ fn config_bind(ext: Any) -> Str {
   return `_revl_config := _revlExternConfig(${name}, []string{${required.join(", ")}}, map[string]any{${defaults.join(", ")}})`
 }
 
-// Only ever handed one character of a line.
+// Only ever handed one character of a line. The whitespace Python's `\s` and
+// `strip()` read, not only ASCII: the C0 separators (28-31), NEL, NBSP, Ogham
+// space, U+2000-U+200A, U+2028/2029, U+202F, U+205F and U+3000. A line break
+// among them never reaches here: `has_extra_linebreak` marks that extern first.
 fn is_ws_char(ch: Str) -> Bool {
   let c = ch.charCodeAt(0)
-  return c == 32 || (c >= 9 && c <= 13)
+  return c == 32 || (c >= 9 && c <= 13) || (c >= 28 && c <= 31) || c == 133 || c == 160
+    || c == 5760 || (c >= 8192 && c <= 8202) || c == 8232 || c == 8233 || c == 8239
+    || c == 8287 || c == 12288
 }
 
-// `_GO_IMPORT_DIRECTIVE` (`^\s*//revl:import\s+(.+?)\s*$`): `[path]` for a
-// directive line (the path may be empty, and the line is dropped either way),
-// `[]` for an ordinary body line.
-fn import_directive(l: Str) -> List[Str] {
-  var a = 0
-  while (a < l.length() && is_ws_char(l.charAt(a))) { a = a + 1 }
-  let t = l.slice(a, l.length())
-  if (!t.startsWith("//revl:import")) { return [] }
-  let rest = t.slice(13, t.length())
-  if (rest.length() < 2 || !is_ws_char(rest.charAt(0))) { return [] }
-  var path = trim(rest)
+// `_GO_IMPORT_DIRECTIVE_WORD` (`^//revl:import(?:\s|$)` on the stripped line):
+// whether a body line is a `//revl:import` directive, that is whether its first
+// whitespace-separated word is the directive's name. A longer word
+// (`//revl:imported`) is an ordinary comment.
+fn is_import_directive(l: Str) -> Bool {
+  let words = ws_words(l)
+  return words.length() > 0 && words[0] == "//revl:import"
+}
+
+// The whitespace-separated words of `s`.
+fn ws_words(s: Str) -> List[Str] {
+  var out: List[Str] = []
+  var word = ""
+  var i = 0
+  while (i < s.length()) {
+    let ch = s.charAt(i)
+    if (is_ws_char(ch)) {
+      if (word != "") { out = out.push(word) }
+      word = ""
+    } else { word = word.concat(ch) }
+    i = i + 1
+  }
+  if (word != "") { out = out.push(word) }
+  return out
+}
+
+// `[A-Za-z_]\w*|\.`: an import alias. `is_word_char` is ASCII only, so a
+// non-ASCII alias is refused here where Python's `\w` would take it.
+fn is_import_alias(w: Str) -> Bool {
+  var all_word = w != ""
+  var i = 0
+  while (i < w.length()) {
+    all_word = all_word && is_word_char(w.charAt(i))
+    i = i + 1
+  }
+  let first = w == "" ? 0 : w.charCodeAt(0)
+  return w == "." || (all_word && !(first >= 48 && first <= 57))
+}
+
+// `"[^"\s]+"|[^"\s]+`: an import path, quoted or bare (a word has no space).
+fn is_import_path(w: Str) -> Bool {
+  let quoted = w.startsWith("\"")
+  let inner = quoted && w.length() >= 2 ? w.slice(1, w.length() - 1) : w
+  return w != "" && (!quoted || (w.length() >= 3 && w.endsWith("\""))) && inner.indexOf("\"") < 0
+}
+
+// `_GO_LANGUAGE_KEYWORDS`: none can name an import.
+fn is_go_language_keyword(w: Str) -> Bool {
+  return list_contains(["break", "case", "chan", "const", "continue", "default",
+    "defer", "else", "fallthrough", "for", "func", "go", "goto", "if", "import",
+    "interface", "map", "package", "range", "return", "select", "struct",
+    "switch", "type", "var"], w)
+}
+
+// `_go_import_spec`: the Go import spec (`"time"`, `tm "time"`, `. "strings"`)
+// a directive line asks for, as `[spec]`; `[]` for a line the reference
+// refuses with an EmitError (it does not parse as `//revl:import [alias]
+// <path>`, or its alias is a Go keyword).
+fn import_spec(l: Str) -> List[Str] {
+  let words = ws_words(l)
+  let n = words.length() - 1
+  let one = n == 1 && is_import_path(words[1])
+  let two = n == 2 && is_import_alias(words[1]) && is_import_path(words[2]) && !is_go_language_keyword(words[1])
+  let path = n == 2 ? words[2] : (n == 1 ? words[1] : "")
+  let quoted = path.startsWith("\"") ? path : `"${path}"`
+  let spec = one ? quoted : (two ? `${words[1]} ${quoted}` : "")
+  return spec == "" ? [] : [spec]
+}
+
+// `_go_import_name`: the file-scope name an import spec binds: its alias, else
+// the last element of its path.
+fn import_name(spec: Str) -> Str {
+  let t = trim(spec)
+  let sp = t.indexOf(" ")
+  if (sp >= 0) { return t.slice(0, sp) }
+  var path = t
   while (path.startsWith("\"")) { path = path.slice(1, path.length()) }
   while (path.endsWith("\"")) { path = path.slice(0, path.length() - 1) }
-  return [path]
+  let parts = path.split("/")
+  return parts[parts.length() - 1]
+}
+
+// `_go_refuse_extern_alias_clash`: the alias of a hoisted aliased spec that the
+// module's import block already binds to a different spec (one the preamble
+// imports, or another directive's), else "". The same spec twice is one import.
+// `preamble` holds the block's lines so far, indented, the hoisted specs
+// included (`hoisted` is the list of them, to pick the aliased ones).
+fn import_alias_clash(preamble: List[Str], hoisted: List[Str]) -> Str {
+  var specs: List[Str] = []
+  for (l of preamble) { if (trim(l) != "") { specs = specs.push(trim(l)) } }
+  for (spec of list_sort(hoisted)) {
+    if (spec.indexOf(" ") >= 0) {
+      let alias = import_name(spec)
+      if (alias != "_" && alias != ".") {
+        for (other of list_sort(specs)) {
+          if (other != spec && import_name(other) == alias) { return alias }
+        }
+      }
+    }
+  }
+  return ""
+}
+
+type Hoisted = { kept: List[Str], specs: List[Str], bad: Bool }
+
+// `_hoist_go_imports`: the body lines a Go extern keeps, and the import specs
+// its `//revl:import` directives hoist. `bad` when a directive is one the
+// reference refuses.
+fn hoist_imports(body: Str) -> Hoisted {
+  var kept: List[Str] = []
+  var specs: List[Str] = []
+  var bad = false
+  if (body != "") {
+    for (bl of body.split(newline())) {
+      if (is_import_directive(bl)) {
+        let spec = import_spec(bl)
+        if (spec.length() == 0) { bad = true } else { specs = specs.push(spec[0]) }
+      } else { kept = kept.push(bl) }
+    }
+  }
+  return { kept: kept, specs: specs, bad: bad }
 }
 
 type Eout = { lines: List[Str], imports: List[Str] }
 
-fn emit_externs(externs: List[Any]) -> Eout {
+fn emit_externs(externs: List[Any], gv: Map[Str, Str]) -> Eout {
   var out = []
   var imports = []
   var any_config = false
@@ -2248,18 +3624,18 @@ fn emit_externs(externs: List[Any]) -> Eout {
     var args = []
     for (p of value_list(value_field(ext, "params"))) {
       let pname = v3_ident(value_str(value_field(p, "name")))
-      ps = ps.push(`${pname} ${go_type(value_field(p, "type"))}`)
+      ps = ps.push(`${pname} ${go_type(value_field(p, "type"), gv)}`)
       args = args.push(pname)
     }
     let params = ps.join(", ")
     let arg_list = args.join(", ")
-    let ret = go_type(value_field(ext, "returns"))
+    let ret = go_type(value_field(ext, "returns"), gv)
     var sigret = ""
     if (ret != "") { sigret = " ".concat(ret) }
     let bodies = value_field(ext, "bodies")
     let go_body = value_field(bodies, "go")
     if (value_is_null(go_body)) {
-      out = out.push(`<<EXTERN-NO-GO-BODY:${name}>>`)
+      out = out.push(`<<UNSUPPORTED-EXTERN-NO-GO-BODY:${name}>>`)
       out = out.push("")
     } else {
       let body = trim(value_str(go_body))
@@ -2267,39 +3643,102 @@ fn emit_externs(externs: List[Any]) -> Eout {
         out = out.push(`<<UNSUPPORTED-EXTERN-linebreak:${name}>>`)
         out = out.push("")
       } else {
-        // The wrapper needs a result to hand back, so a `Unit` extern takes no
-        // marking (the reference gates on `ret` too).
-        if (value_bool(value_field(ext, "secret_return")) && ret != "") {
+        let scan = hoist_imports(body)
+        if (scan.bad) {
+          out = out.push(`<<UNSUPPORTED-EXTERN-IMPORT-DIRECTIVE:${name}>>`)
+          out = out.push("")
+        } else {
+          // The wrapper needs a result to hand back, so a `Unit` extern takes no
+          // marking (the reference gates on `ret` too).
+          if (value_bool(value_field(ext, "secret_return")) && ret != "") {
+            out = out.push(`func ${name}(${params})${sigret} {`)
+            out = out.push(line(1, `return revlSecretResult(revlSecret_${name}(${arg_list}))`))
+            out = out.push("}")
+            out = out.push("")
+            name = "revlSecret_".concat(name)
+          }
           out = out.push(`func ${name}(${params})${sigret} {`)
-          out = out.push(line(1, `return revlSecretResult(revlSecret_${name}(${arg_list}))`))
+          if (has_config(ext)) { out = out.push(line(1, config_bind(ext))) }
+          let kept = scan.kept
+          imports = imports.concat(scan.specs)
+          if (kept.length() == 0) {
+            out = out.push(line(1, "// (empty extern body)"))
+          } else {
+            for (bl of kept) { out = out.push(tab().concat(rstrip(bl))) }
+          }
           out = out.push("}")
           out = out.push("")
-          name = "revlSecret_".concat(name)
         }
-        out = out.push(`func ${name}(${params})${sigret} {`)
-        if (has_config(ext)) { out = out.push(line(1, config_bind(ext))) }
-        var kept = []
-        if (body != "") {
-          for (bl of body.split(newline())) {
-            let directive = import_directive(bl)
-            if (directive.length() == 0) { kept = kept.push(bl) }
-            else { if (directive[0] != "") { imports = imports.push(directive[0]) } }
-          }
-        }
-        if (kept.length() == 0) {
-          out = out.push(line(1, "// (empty extern body)"))
-        } else {
-          for (bl of kept) { out = out.push(tab().concat(rstrip(bl))) }
-        }
-        out = out.push("}")
-        out = out.push("")
       }
     }
   }
   return { lines: out, imports: imports }
 }
 
+// `_V3_TYPE_WORD.findall`: the identifier words of a surface type, in order.
+fn type_words(surface: Str) -> List[Str] {
+  var out: List[Str] = []
+  var word = ""
+  var i = 0
+  while (i < surface.length()) {
+    let ch = surface.charAt(i)
+    if (is_word_char(ch)) { word = word.concat(ch) }
+    else {
+      if (word != "") { out = out.push(word) }
+      word = ""
+    }
+    i = i + 1
+  }
+  if (word != "") { out = out.push(word) }
+  return out
+}
+
+// issue #2545: an explicit list (`fn first[Elem](xs: List[Elem]) -> Elem`)
+// rides the IR as `type_params` and is used instead of the heuristic, in
+// declaration order: with one the checker turns the heuristic off. A listed
+// name no parameter or return mentions is dropped, as nothing at a call could
+// bind it. `given` is false when the function wrote no list.
+type ListedTparams = { given: Bool, names: List[Str] }
+fn listed_type_params(fnode: Any, surfaces: List[Str]) -> ListedTparams {
+  let listed = value_list(value_field(fnode, "type_params"))
+  if (listed.length() == 0) { return { given: false, names: [] } }
+  var used: List[Str] = []
+  for (surface of surfaces) {
+    for (word of type_words(surface)) { used = used.push(word) }
+  }
+  var names: List[Str] = []
+  for (t of listed) {
+    let n = value_str(t)
+    if (list_contains(used, n)) { names = names.push(n) }
+  }
+  return { given: true, names: names }
+}
+
+// `_v3_fn_type_params` (issue #2495): the type parameters of a function
+// signature, in first-use order. The IR carries the author's spelling
+// (`fn id[T](x: T) -> T` arrives as params typed `T`, with no parameter
+// list), so the emitter applies the checker's implicit rule: a single
+// uppercase name that no `type` declares is a type parameter.
+fn fn_type_params(fnode: Any, tnames: List[Str]) -> List[Str] {
+  var found: List[Str] = []
+  var surfaces: List[Str] = []
+  for (p of value_list(value_field(fnode, "params"))) { surfaces = surfaces.push(value_str(value_field(p, "type"))) }
+  surfaces = surfaces.push(value_str(value_field(fnode, "returns")))
+  let listed = listed_type_params(fnode, surfaces)
+  if (listed.given) { return listed.names }
+  for (surface of surfaces) {
+    for (word of type_words(surface)) {
+      if (word.length() == 1 && "ABCDEFGHIJKLMNOPQRSTUVWXYZ".indexOf(word) >= 0 && !list_contains(tnames, word) && !list_contains(found, word)) {
+        found = found.push(word)
+      }
+    }
+  }
+  return found
+}
+
 // `_emit_v3_go_functions`: each module fn as a Go `func`, blank-line separated.
+// A generic function carries its type parameters as Go type parameters,
+// `func id[T any](x T) T` (issue #2495).
 fn emit_functions(functions: List[Any], fr: Map[Str, Str], er: Map[Str, Str], t: TypeTables, signatures: List[Any], strings_alias: Str) -> Fout {
   var out = []
   var uses_strings = false
@@ -2312,22 +3751,32 @@ fn emit_functions(functions: List[Any], fr: Map[Str, Str], er: Map[Str, Str], t:
     let rt = value_str(value_field(fnode, "returns"))
     let reserved = collect_reserved(fnode, Map.empty())
     let body = value_list(value_field(fnode, "body"))
-    let ctx = {
+    let ctx0 = {
       vt: vt, fr: fr, er: er, signatures: signatures,
       ca: t.ca, cp: t.cp, rbf: t.rbf, rf: t.rf, variants: t.variants, tnames: t.tnames,
-      rt: rt, builders: Map.empty(), builder_seq: 0,
+      gv: t.gv, rt: rt, builders: Map.empty(), builder_seq: 0,
       reserved: reserved, strings_alias: strings_alias,
       sc: Map.empty(), scan_seq: 0, body: body, tn: "",
-      fh: flow_hints(body, rt, signatures)
+      fh: Map.empty(),
+      et: Map.empty(), keys: [], key_i: 0
     }
+    let scan = flow_hints(body, rt, ctx0)
+    let ctx = set_scan(set_fh(ctx0, scan.hints), scan)
     var ps = []
     for (p of params) {
-      ps = ps.push(`${v3_ident(value_str(value_field(p, "name")))} ${go_type(value_field(p, "type"))}`)
+      ps = ps.push(`${v3_ident(value_str(value_field(p, "name")))} ${go_type(value_field(p, "type"), t.gv)}`)
     }
-    let ret = go_type(value_field(fnode, "returns"))
+    let ret = go_type(value_field(fnode, "returns"), t.gv)
     var sigret = ""
     if (ret != "") { sigret = " ".concat(ret) }
-    out = out.push(`func ${name}(${ps.join(", ")})${sigret} {`)
+    var type_params = ""
+    let tparams = fn_type_params(fnode, t.tnames)
+    if (tparams.length() > 0) {
+      var items: List[Str] = []
+      for (tp of tparams) { items = items.push(`${tp} any`) }
+      type_params = `[${items.join(", ")}]`
+    }
+    out = out.push(`func ${name}${type_params}(${ps.join(", ")})${sigret} {`)
     let r = emit_stmts(body, ctx, 1)
     if (r.ctx.builder_seq > 0) { uses_strings = true }
     last_reserved = r.ctx.reserved
@@ -2389,14 +3838,17 @@ fn emit_tests(tests: List[Any], fr: Map[Str, Str], er: Map[Str, Str], t: TypeTab
     let tname = test_name(value_str(value_field(tcase, "name")), used)
     used = used.push(tname)
     let body = value_list(value_field(tcase, "body"))
-    let ctx = {
+    let ctx0 = {
       vt: Map.empty(), fr: fr, er: er, signatures: signatures,
       ca: t.ca, cp: t.cp, rbf: t.rbf, rf: t.rf, variants: t.variants, tnames: t.tnames,
-      rt: "", builders: Map.empty(), builder_seq: 0,
+      gv: t.gv, rt: "", builders: Map.empty(), builder_seq: 0,
       reserved: res, strings_alias: strings_alias,
       sc: Map.empty(), scan_seq: 0, body: body, tn: "revlT",
-      fh: flow_hints(body, "", signatures)
+      fh: Map.empty(),
+      et: Map.empty(), keys: [], key_i: 0
     }
+    let scan = flow_hints(body, "", ctx0)
+    let ctx = set_scan(set_fh(ctx0, scan.hints), scan)
     // `revlT` (not `t`) so a user binding named `t` can't shadow it.
     out = out.push(`func ${tname}(revlT *testing.T) {`)
     let r = emit_stmts(body, ctx, 1)
@@ -3277,6 +4729,35 @@ fn deferred_test_markers(ir: Any) -> List[Str] {
   return out
 }
 
+// `_refuse_deferred_emissions`: a CALL to a `deferred` emission extern, in any
+// position inside a component, needs a session owner runtime this tier does
+// not have, so the reference refuses the document. The port names each
+// reached call, component first, on every path (issue #2316). A declared but
+// never-called deferred extern is not named, as on the reference.
+fn deferred_emission_markers(ir: Any) -> List[Str] {
+  // Read through `list_contains` and `flag_of`, like the other declines:
+  // tools/selfhost_coverage.py reads an inline comparison as a port.
+  var deferred = []
+  for (e of value_list(value_field(ir, "externs"))) {
+    if (list_contains(["emission"], value_str(value_field(e, "class"))) && flag_of(e, "deferred")) {
+      deferred = deferred.push(value_str(value_field(e, "name")))
+    }
+  }
+  var out = []
+  if (deferred.length() == 0) { return out }
+  for (c of value_list(value_field(ir, "components"))) {
+    let cname = value_str(value_field(c, "name"))
+    for (n of walk_nodes(c)) {
+      let name = value_str(value_field(n, "name"))
+      let mark = `<<UNSUPPORTED-DEFERRED-EMISSION:${cname}.${name}>>`
+      if (node_kind(n) == "fn" && list_contains(deferred, name) && !list_contains(out, mark)) {
+        out = out.push(mark)
+      }
+    }
+  }
+  return out
+}
+
 // ------------------------------------------------------- the IR text probes
 // The reference gates the Opt / Result / Map preambles on substrings of
 // `json.dumps({types, functions, externs, tests})`. A probe that only names
@@ -3375,7 +4856,6 @@ pub fn emit_go_src(ir: Any) -> Str {
 // runtime, the Opt/Result gates and the component section after the body.
 fn emit_module(ir: Any, combined: Bool) -> Str {
   var banner = [
-  let banner = [
     "// Code generated by backends/go/emit.py — DO NOT EDIT.",
     "// revl -> cordis-go (ir_version 3, pure typed-core tier): ordinary Go.",
     "package emitted",
@@ -3430,7 +4910,6 @@ fn emit_module(ir: Any, combined: Bool) -> Str {
   if (value_keys(types).length() > 0) { type_lines = emit_v3_types(types) }
   var ext: Eout = { lines: [], imports: [] }
   if (externs.length() > 0) { ext = emit_externs(externs, tables.gv) }
-  if (externs.length() > 0) { ext = emit_externs(externs) }
   let emitted_functions = emit_functions(functions, fr, er, tables, functions.concat(externs), strings_alias)
   let emitted_tests = emit_tests(value_list(value_field(ir, "tests")), fr, er, tables,
                                  functions.concat(externs), strings_alias, emitted_functions.reserved)
@@ -3443,7 +4922,6 @@ fn emit_module(ir: Any, combined: Bool) -> Str {
   var comp_frem = false
   var comp_teardown = false
   var comp_result = false
-  let used_stdlib = has_text(marked_lines, stdlib_mark())
   var fnlines = []
   for (l of marked_lines) { fnlines = fnlines.push(strip_marks(l)) }
   var body = type_lines.concat(ext.lines).concat(fnlines)
@@ -3473,14 +4951,11 @@ fn emit_module(ir: Any, combined: Bool) -> Str {
     comp_result = has_text(comp_lines, "RevlResult[")
     body = body.concat(comp_lines)
   }
-  let body = type_lines.concat(ext.lines).concat(fnlines)
   let rendered = fnlines.join(newline())
   let uses_fmt = rendered.indexOf("fmt.Sprintf(") >= 0
   let uses_strconv = rendered.indexOf("strconv.Format") >= 0 || comp_strconv
-  let uses_strconv = rendered.indexOf("strconv.Format") >= 0
   let uses_strings = emitted_functions.uses_strings || emitted_tests.uses_strings
   let uses_float_rem = rendered.indexOf("math.Mod(") >= 0 || comp_frem
-  let uses_float_rem = rendered.indexOf("math.Mod(") >= 0
   let uses_float_lit = rendered.indexOf("revlF(") >= 0
   let uses_any_index = rendered.indexOf("revlAnyIndex(") >= 0
   let uses_reflect = uses_any_index || rendered.indexOf("revlEq(") >= 0 || rendered.indexOf("revlListIndexOfEq(") >= 0
@@ -3488,7 +4963,6 @@ fn emit_module(ir: Any, combined: Bool) -> Str {
   let uses_parse_int = rendered.indexOf("revlParseInt(") >= 0
   let uses_int_arith = text_has_any(rendered, ["revlDivTrunc(", "revlDivFloor(", "revlDivEuclid(", "revlMod("])
   let uses_ovf32 = flags.ovf32 || rendered.indexOf("revlToI32(") >= 0 || comp_ovf32
-  let uses_ovf32 = flags.ovf32 || rendered.indexOf("revlToI32(") >= 0
   let sections = [types, value_field(ir, "functions"), value_field(ir, "externs"), value_field(ir, "tests")]
   var used_map = false
   var used_opt = uses_parse_int
@@ -3499,7 +4973,6 @@ fn emit_module(ir: Any, combined: Bool) -> Str {
     // The total forms produce a Result without the source ever spelling
     // `Result[`: a node whose `method` is one of them puts Result in too.
     if (ir_text_has(sec, ["Result["]) || ir_has_method(sec, ["checked_add", "checked_sub", "checked_mul", "checked_div_trunc", "checked_div_floor", "checked_div_euclid", "checked_mod"])) { used_result = true }
-    if (ir_text_has(sec, ["Result[", "checked_div_", "checked_mod"])) { used_result = true }
   }
   if (used_map) { used_opt = true }
   if (comp_result) { used_result = true }
@@ -3507,8 +4980,6 @@ fn emit_module(ir: Any, combined: Bool) -> Str {
   // without `Opt[`/`Result[` spelled in the IR; the combined one does not.
   if (!combined && (has_text(body, "RevlOpt[") || has_text(body, "RevlSome[") || has_text(body, "RevlNone["))) { used_opt = true }
   if (!combined && (has_text(body, "RevlResult[") || has_text(body, "RevlOk[") || has_text(body, "RevlErr["))) { used_result = true }
-  if (has_text(body, "RevlOpt[") || has_text(body, "RevlSome[") || has_text(body, "RevlNone[")) { used_opt = true }
-  if (has_text(body, "RevlResult[") || has_text(body, "RevlOk[") || has_text(body, "RevlErr[")) { used_result = true }
   let used_map_index = has_text(body, "revlMapIndex(")
   // Past this slice of the combined path: an aliased `strings` import (the
   // combined module imports it plain), a `//revl:import` an extern hoists
@@ -3541,7 +5012,6 @@ fn emit_module(ir: Any, combined: Bool) -> Str {
   } else {
     for (spec of ext.imports) { imports = imports.push(line(1, spec)) }
   }
-  for (path of ext.imports) { imports = imports.push(line(1, `"${path}"`)) }
   var unique = []
   for (imp of imports) { if (!list_contains(unique, imp)) { unique = unique.push(imp) } }
 
@@ -3562,7 +5032,6 @@ fn emit_module(ir: Any, combined: Bool) -> Str {
   }
   if (uses_any_index) { out = out.concat(any_index_helper()) }
   if (flags.fdiv || comp_fdiv) {
-  if (flags.fdiv) {
     out = out.push("func revlDiv(a, b float64) float64 { return a / b }")
     out = out.push("")
   }
@@ -3572,7 +5041,6 @@ fn emit_module(ir: Any, combined: Bool) -> Str {
   }
   if (uses_ftoa) { out = out.concat(ftoa_helper(strings_alias)).push("") }
   if (flags.ovf || comp_ovf) { out = out.concat(overflow_preamble()) }
-  if (flags.ovf) { out = out.concat(overflow_preamble()) }
   if (uses_ovf32) { out = out.concat(overflow32_preamble()) }
   if (uses_int_arith) { out = out.concat(int_arith_preamble()) }
   if (used_opt) { out = out.concat(opt_preamble()) }
@@ -3587,7 +5055,6 @@ fn emit_module(ir: Any, combined: Bool) -> Str {
   out = out.concat(colour_clone_markers(externs))
   // What this file did not carry, named — never dropped on the floor.
   if (!combined) { out = out.concat(uncarried_components(ir)) }
-  out = out.concat(uncarried_components(ir))
   // The deferred in-file test section: one named marker per test instead of
   // silence (issue #1123).
   let test_markers = deferred_test_markers(ir)
@@ -3604,12 +5071,6 @@ test "go_type covers the scalar and generic surface" {
   assert go_type("List[Int]", Map.empty()) == "[]int64"
   assert go_type("Map[Str, Int]", Map.empty()) == "map[string]int64"
   assert go_type("Opt[Str]", Map.empty()) == "RevlOpt[string]"
-  assert go_type("Int") == "int64"
-  assert go_type("Str") == "string"
-  assert go_type("Bool") == "bool"
-  assert go_type("List[Int]") == "[]int64"
-  assert go_type("Map[Str, Int]") == "map[string]int64"
-  assert go_type("Opt[Str]") == "RevlOpt[string]"
 }
 
 test "the go bin-op table maps the longest revl ops" {
@@ -3654,13 +5115,11 @@ fn typed_ctx() -> Ctx {
     vt: Map.empty(), fr: Map.empty(), er: Map.empty(),
     ca: ca, cp: cp, rbf: rbf, rf: Map.empty(), variants: ["Tree"], tnames: ["Tree", "Point"],
     gv: Map.empty(), rt: "", signatures: [],
-    rt: "", signatures: [],
     builders: Map.empty(), builder_seq: 0,
     reserved: Map.empty(), strings_alias: "strings",
     sc: Map.empty(), scan_seq: 0, body: [], tn: "",
     fh: Map.empty(),
     et: Map.empty(), keys: [], key_i: 0
-    fh: Map.empty()
   }
 }
 
@@ -3688,11 +5147,9 @@ test "a declared Secret[T] extern return wraps its verbatim body" {
   // end-to-end byte check lives in the corpus.
   let plain = emit_externs([{ name: "tag", params: [], returns: "Str",
                               bodies: { go: `return "n"` } }], Map.empty()).lines
-                              bodies: { go: `return "n"` } }]).lines
   assert plain.join("|") == `func tag() string {|${str_tab()}return "n"|}|`
   let stamped = emit_externs([{ name: "mint", params: [], returns: "Str",
                                 secret_return: true, bodies: { go: `return "s"` } }], Map.empty()).lines
-                                secret_return: true, bodies: { go: `return "s"` } }]).lines
   assert stamped[0] == "func mint() string {"
   assert stamped[1] == str_tab().concat("return revlSecretResult(revlSecret_mint())")
   assert stamped[4] == "func revlSecret_mint() string {"
@@ -3729,10 +5186,6 @@ test "a hoisted alias the import block already binds is a clash" {
   assert import_alias_clash([line(1, `"fmt"`), line(1, `fmt "strings"`)], [`fmt "strings"`]) == "fmt"
   assert import_alias_clash([line(1, `tm "time"`)], [`tm "time"`]) == ""
   assert import_alias_clash([line(1, `_ "embed"`), line(1, `_ "x/y"`)], [`_ "embed"`, `_ "x/y"`]) == ""
-  assert import_directive("//revl:import encoding/json") == ["encoding/json"]
-  assert import_directive(`${str_tab()}//revl:import "bytes"  `) == ["bytes"]
-  assert import_directive("return x") == []
-  assert import_directive("//revl:importx") == []
 }
 
 test "a body Python splitlines would break differently takes a marker" {
@@ -3748,9 +5201,6 @@ test "go_type passes user record/variant names through" {
   assert go_type("Point", Map.empty()) == "Point"
   assert go_type("List[Point]", Map.empty()) == "[]Point"
   assert go_type("Opt[Point]", Map.empty()) == "RevlOpt[Point]"
-  assert go_type("Point") == "Point"
-  assert go_type("List[Point]") == "[]Point"
-  assert go_type("Opt[Point]") == "RevlOpt[Point]"
 }
 
 // --------------------------------------------------------------- component wrap

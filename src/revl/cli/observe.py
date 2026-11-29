@@ -33,7 +33,6 @@ def _run_explain(args) -> int:
         print(f"  category: {record['category']}")
     if record.get("guarantee") and record.get("meaning"):
         print(f"  {record['meaning']}")
-    print(f"{record['code']}  {record['guarantee']}")
     if record.get("fix"):
         print(f"  fix: {record['fix']}")
     if record.get("repairs"):
@@ -41,6 +40,33 @@ def _run_explain(args) -> int:
         # listed by kind so an author knows what `repairs` will carry on a
         # refusal of this code.
         print(f"  repairs: {', '.join(record['repairs'])}")
+    return 0
+
+
+def _run_context(args) -> int:
+    """`revl context FILE... [--component X]`: the declarations an edit may
+    depend on and nothing else, so an agent grounds on signatures instead of
+    reading the composition (docs/context.md)."""
+    from ..context import context
+    try:
+        record = context(args.files, component=args.component, budget=args.budget)
+    except RevlError as error:
+        if args.json:
+            # the structured diagnostic the MCP verb answers with
+            from ..diagnostics import report
+            print(json.dumps(report(error), indent=2))
+        else:
+            print(f"error: {error}", file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(record, indent=2))
+        return 0 if record["ok"] else 1
+    if not record["ok"]:
+        diagnostic = record["diagnostics"][0]
+        print(f"error: {diagnostic['message']}", file=sys.stderr)
+        print(f"components: {', '.join(diagnostic['available'])}", file=sys.stderr)
+        return 1
+    print(record["pack"], end="")
     return 0
 
 
@@ -125,13 +151,11 @@ def _run_dash(args) -> int:
                       and not getattr(args, "trust_exported", False) else None)
     resolved = _composition_document(args, label="dash",
                                      read_report=compile_report)
-    resolved = _composition_document(args, label="dash")
     if isinstance(resolved, int):
         return resolved
     try:
         ir = (compile_files(args.files, report=compile_report)
               if resolved is None else resolved)
-        ir = compile_files(args.files) if resolved is None else resolved
     except RevlError as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
@@ -175,7 +199,6 @@ def _run_dash(args) -> int:
         prev_audit=prev_audit, accepted=set(args.accept),
         accept_all=args.accept_all, policy=policy, mcp_scope=args.mcp_scope,
         rejected=args.rejected, profile=profile)
-        accept_all=args.accept_all, policy=policy, mcp_scope=args.mcp_scope)
 
     if args.json:
         print(json.dumps(board.snapshot(), indent=2))

@@ -25,7 +25,6 @@
           "capabilities": [
             "db"
           ]
-          "emission": true
         }
       }
     }

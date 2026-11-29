@@ -6,7 +6,6 @@
 service Database {
   fn query(sql: Str) -> List[Row]
   emission[db] fn execute(sql: Str) -> Int
-  emission fn execute(sql: Str) -> Int
 }
 
 service Cache {
@@ -14,7 +13,6 @@ service Cache {
   // emission: `put` writes the cache log through `db` (a service
   // declaration is an upper bound on what its providers may do)
   emission[db] fn put(key: Str, value: Str)
-  emission fn put(key: Str, value: Str)
 }
 
 // revl:behavior begin

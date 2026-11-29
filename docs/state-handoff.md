@@ -43,6 +43,32 @@ resource vector; it therefore declares **at most one** hand-off, whose type
 describes that whole vector (thread several pieces of state through one record
 or `Map`).
 
+### The declaration types the Map it names (issue #3342)
+
+When the declared type is `Map[K, V]` and the component acquires exactly one
+host Map (`let m = effect Map.new() undo m.drop()`), the declaration also
+types that Map for the checker. `m.insert(k, v)` and
+`m.insert_if_absent(k, v)` are checked against `K` and `V`, `m.get(k)` and
+`m.remove(k)` against `K`, and `m.get(k)` has type `Opt[V]`. So if the
+`Cache` above served a `Store` whose `put` took `v: Int`, its `put` would be
+refused at the `insert` line:
+
+```
+cache.rvl:10: `insert` value of the Map typed by `handoff cache: Map[Str, Str]` expects `Str`, got `Int`
+```
+
+and a method declared `-> Int` that returns `m.get(k) ?? 0` off that Map is
+refused at its own line, as any other method whose body disagrees with its
+declared result. Without this, the wrong value was stored, carried across the
+swap, and failed at run time in a later expression.
+
+The result of `m.remove(k)` is not typed in this slice: it stays opaque, as
+before.
+
+A Map with no `handoff` declaration, and a component that acquires more than
+one Map (the declaration does not say which one it names), are not typed: their
+values stay on the host frontier, as before.
+
 The field is **additive**: a component with no `handoff` lowers byte-identically
 to before, and `ir_version` stays **3**. In the IR it is
 `component["handoff"] = {"key": <key>, "type": <type>}`.
@@ -75,6 +101,17 @@ state hand-off on `cache` differs from the running manifest: `CacheV2` accepts
 `Map[Str, Int]`, but `Cache` exports `Map[Str, Str]` — the successor cannot hold
 the predecessor's state, and dropping it on the swap would be residue
 ```
+
+A shape spelled with a declared record or variant name means what **its own
+version** declares. The running version's declarations come from the running
+manifest's `types`, the candidate's from its own text, and a name both shapes
+mention whose declaration (or any declaration it reaches) differs between the
+two is a different shape even though the spelling is the same: `St` going from
+`{ a: Int }` to `{ a: Int, b: Int }`, a field changing type, `Secret[Str]`
+becoming `Str`, or a variant gaining a case is refused, and the refusal prints
+both declarations. This is deliberately strict: it compares declarations for
+identity, so a harmless widening of a record is refused too and has to be
+migrated explicitly. `revl migrate` reports the same verdict.
 
 Refusing is the sound move: silently dropping the predecessor's state on a swap
 would be **residue**, which G7/the erase-report forbid.
@@ -121,7 +158,6 @@ On a **verified** swap the exported value is threaded from old to new through
    spans realms starts cold for an agent-authored successor, with `reason:
    "multi-realm"`. An operator-written successor of such a frame still
    migrates.
-   *what it provides*.
 2. **Restore, after load.** `_restore_provider_state` re-seats each captured
    vector onto the successor's provider fiber through the resources'
    `__revl_restore__` protocol — **check the whole cohort, then apply**, so a
@@ -245,7 +281,3 @@ runs the reverse hand-off.
   start, the opt-out, the realm cases and the rollback, executed on cordis-ts)
   and `backends/typescript/test_handoff_ts.py` (the emitted declaration and
   tracking, inert emission, admission refusal and acceptance).
-  `_restore_provider_state`, and the extended `_abort_swap`);
-* tests — `tests/test_state_handoff.py` (grammar, lowering, the gate; no runtime)
-  and `tests/test_state_handoff_exec.py` (the warm start and the rollback, on
-  cordis-py).

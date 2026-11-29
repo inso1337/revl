@@ -424,6 +424,7 @@ class HttpComposedServer:
         # for the manifest so the fourth quadrant's compiler-derived
         # readOnly/emission classification rides this transport too.
         public = set(public)
+        self._public = frozenset(public)
         self._by_path: dict[str, tuple[str, str, list[str]]] = {}
         self._hints: dict[str, dict] = {}
         for tool in self._composed._advertised:
@@ -441,6 +442,12 @@ class HttpComposedServer:
         # item 457: the declared HTTP routes, resolved from the IR `route` entry.
         self._routes_457: list[_Route] = self._build_routes(session.ir or {})
         self.frontier = gate_version().get("frontier", "")
+        # issue #3430: the routes, the public surface and the declared types are
+        # bound here, at boot, and a body-only swap keeps them. A successor that
+        # would change what this face serves is refused by the session, before
+        # the running generation is touched.
+        self._surface = served_surface(session.ir or {}, self._public)
+        self._guard(session)
 
     # -- the operator listener (issue #1553) -------------------------------
     def attach_operator(self, binding, *, caller, halted, before=None) -> None:
@@ -484,10 +491,28 @@ class HttpComposedServer:
             self._follow(session)
             yield
 
+    def _guard(self, session) -> None:
+        if session is not None and hasattr(session, "served_surface_check"):
+            session.served_surface_check = self.surface_change
+
+    def surface_change(self, ir: dict) -> str | None:
+        """Why this face cannot serve `ir`, or None when it can: a successor
+        that adds, drops or moves a route, changes a served operation's
+        parameters, return or route bindings, or a type they name (issue
+        #3430). Operation bodies are free to change."""
+        changed = _surface_diff(self._surface, served_surface(ir, self._public))
+        if not changed:
+            return None
+        return ("the successor changes what `revl serve --http` serves ("
+                + ", ".join(changed) + "): the face's routes and public surface "
+                "are bound at boot, so the running composition is untouched; "
+                "restart `revl serve` to serve the new surface (issue #3430)")
+
     def _follow(self, session) -> None:
         if session is None or session is self.session:
             return
         self.session = session
+        self._guard(session)
         self._composed.session = session
         if self._decoder_for is not None:
             self._decode = self._decoder_for(session) or (lambda v: v)
@@ -569,7 +594,6 @@ class HttpComposedServer:
                 # guarantee, carried onto HTTP): read-only iff the checker
                 # proved the body mutates nothing — a `witnessed[C]` write is
                 # a mutation with an inverse, so it is false there too.
-                # refused unreverted mutation.
                 "readOnly": annotations.get("readOnlyHint") is True,
                 "emission": provenance.get("classification") == "emission",
             })
@@ -858,7 +882,6 @@ class HttpComposedServer:
         could not be encoded used to close the connection with no status line.
         A body that does encode is still written byte for byte as the handler
         produced it."""
-        headers and body, sent as-is."""
         enc = _encode_value(value)
         if not isinstance(enc, dict):
             return HttpReply.json(_SERVER_ERROR, {
@@ -895,10 +918,6 @@ class HttpComposedServer:
         return HttpReply(status, _text_body_bytes(text),
                          "text/plain; charset=utf-8", extra_headers,
                          status_text)
-        content_type = "application/json" if kind == "Json" else \
-            "text/plain; charset=utf-8"
-        return HttpReply(status, str(payload).encode("utf-8"),
-                         content_type, extra_headers, status_text)
 
 
 def _opt_inner(type_name: str | None) -> str | None:
@@ -1369,6 +1388,48 @@ def build_http_server(server: HttpComposedServer, host: str, port: int, *,
     return Listener(exposure, _make_handler(server, exposure))
 
 
+def served_surface(ir: dict, public=frozenset()) -> dict:
+    """What a face serves from `ir`, keyed by `key.op`: each routed or public
+    operation's signature (its service method entry, route included) and the
+    definitions of the types it names, transitively. Operation bodies live in
+    the components and are not part of it (issue #3430)."""
+    services = ir.get("services") or {}
+    types = ir.get("types") or {}
+    surface = {}
+    for component in ir.get("components") or []:
+        for key, service_name in (component.get("provides") or {}).items():
+            methods = (services.get(service_name) or {}).get("methods") or {}
+            for op_name, op in methods.items():
+                if not op.get("route") and (key, op_name) not in public:
+                    continue
+                surface[f"{key}.{op_name}"] = json.dumps(
+                    {"op": op, "types": _named_types(op, types)},
+                    sort_keys=True, default=str)
+    return surface
+
+
+def _named_types(value, types: dict) -> dict:
+    """The definitions in `types` that `value` names, closed over theirs."""
+    found: dict = {}
+    pending = [json.dumps(value, sort_keys=True, default=str)]
+    while pending:
+        text = pending.pop()
+        for name in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", text):
+            if name in types and name not in found:
+                found[name] = types[name]
+                pending.append(json.dumps(types[name], sort_keys=True,
+                                          default=str))
+    return found
+
+
+def _surface_diff(before: dict, after: dict) -> list[str]:
+    added = sorted(set(after) - set(before))
+    dropped = sorted(set(before) - set(after))
+    changed = sorted(k for k in set(before) & set(after) if before[k] != after[k])
+    return ([f"adds `{k}`" for k in added] + [f"drops `{k}`" for k in dropped]
+            + [f"changes `{k}`" for k in changed])
+
+
 def _served_ops(face: "HttpComposedServer") -> set:
     """Every `(key, op)` the face serves: its public canonical operations and
     its routed ones, less the withheld."""
@@ -1446,7 +1507,8 @@ def serve_http(ir: dict, config: dict | None = None, *,
                approval_policy: str | None = None,
                operator: dict | None = None,
                origin: dict | None = None,
-               refuse_ungated_emissions: bool = False) -> int:
+               refuse_ungated_emissions: bool = False,
+               wall_clock: bool = False) -> int:
     """Boot `ir` into a live session and serve its operations over HTTP.
 
     Booting is admission, so this loads through the same `Session.load` the MCP
@@ -1491,6 +1553,13 @@ def serve_http(ir: dict, config: dict | None = None, *,
     # an approval policy needs its spend durable (item 246, Decision 2)
     session.load(ir, config or {}, record=approval_policy is not None,
                  origin=origin)
+    # issue #3440: while the composition is served live, drive the timer
+    # clock from the wall so `every` timers fire (stopped in the finally).
+    # getattr: a test double session may not carry the pump methods.
+    if wall_clock:
+        _start = getattr(session, "start_wall_clock", None)
+        if _start is not None:
+            _start()
     # item 457: wire the live module's decoder so a routed handler binding a typed
     # `Request` (whose `method`/`body` are variants) sees native case instances.
     decode = _live_decoder(session)
@@ -1507,28 +1576,6 @@ def serve_http(ir: dict, config: dict | None = None, *,
             raise
     bound_host, bound_port = httpd.server_address[:2]
     scheme = "https" if httpd.tls_context is not None else "http"
-    print(f"revl serve --http: {composition} on {scheme}://{bound_host}:{bound_port}",
-          file=sys.stderr)
-    print(f"  gate frontier: {face.frontier}", file=sys.stderr)
-    served = len(face._by_path) + sum(
-        (r.key, r.op) not in face._withheld_ops for r in face._routes_457)
-    print(f"  {served} public operation(s); GET / for the manifest. LOCAL "
-          "contract only — no safety claim about any callee.", file=sys.stderr)
-    for withheld in face._withheld_ops.values():
-        print(f"  withheld: {withheld.message()}", file=sys.stderr)
-    if listener is not None:
-        for line in listener.describe():
-            print(f"  {line}", file=sys.stderr)
-    if refuse_ungated_emissions and approval_policy is None:
-        refused = sorted(f"{key}.{op}" for key, op in _served_ops(face)
-                         if face.ungated_class(key, op) != "none")
-        print(f"  --refuse-ungated-emissions: {len(refused)} public operation(s) "
-              f"reach a class-(c) crossing and are refused"
-              + (f": {', '.join(refused)}" if refused else ""), file=sys.stderr)
-    if approval_policy is not None and listener is None:
-        print("  warning: the approval policy holds every class-(c) crossing an "
-              "app request reaches, and without --operator-listen nothing can "
-              "answer its ticket, so those requests stay pending", file=sys.stderr)
     try:
         # inside the try: a SIGTERM (turned into KeyboardInterrupt) that lands
         # while these lines print must still reach the `finally` that stops
@@ -1559,6 +1606,9 @@ def serve_http(ir: dict, config: dict | None = None, *,
     except KeyboardInterrupt:
         pass
     finally:
+        _stop = getattr(session, "stop_wall_clock", None)
+        if _stop is not None:
+            _stop()
         if listener is not None:
             listener.stop()
         httpd.server_close()

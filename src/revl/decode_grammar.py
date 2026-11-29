@@ -31,7 +31,6 @@ walk over the surface type. The surface type is consulted only for the
 One gate at compile time, and one rule the gate already enforces.
 
 1. `fully_expressible` (item 257, `revl.type_schema`) is the gate. A type with no
-1. `fully_expressible` (item 257, `revl.mcp.schema`) is the gate. A type with no
    exact schema has no grammar either. It is inherited unchanged and is never
    widened here. A context-free grammar *can* express a recursive type, which
    the inline schema cannot, so the grammar domain is naturally wider than the
@@ -78,7 +77,6 @@ import hashlib
 import json
 
 from .type_schema import _parse_type
-from .mcp.schema import _parse_type
 
 #: The grammar dialect this module emits. GBNF (llama.cpp's grammar format) is
 #: the one constrained-decoding dialect with implementations across local
@@ -410,9 +408,10 @@ def _wire_json_schema(schema: dict) -> dict:
       `Opt` for.
     * an object with `properties` is closed (`additionalProperties: false`) and
       every property is required. The GBNF derivation renders a record as a
-      closed object with every member present, so a wire schema that left the
-      object open would let an honouring provider emit an extra member that the
-      grammar's language excludes.
+      closed object with every member present, and the record branch of
+      `json_schema_for` closes a record too (issue #3196); the rewrite makes the
+      same guarantee for any object reaching here, so a wire schema can never let
+      an honouring provider emit an extra member the grammar's language excludes.
     * `contentEncoding: base64` is dropped and the node stays a plain string.
       This is the one place the dialects genuinely differ and it is not papered
       over: a `Bytes` field is base64-constrained under `gbnf` and merely

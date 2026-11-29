@@ -445,6 +445,8 @@ UNGATED = {
     "revl_fmt": "formats source text",
     "revl_explain": "renders a diagnostic",
     "revl_grammar": "returns the grammar",
+    "revl_context": "reads declarations out of the given or held source; "
+                    "parses only, changes nothing",
     "revl_idiom": "returns a fixed example document",
     "revl_affected_tests": "runs the read-only selector under sanctioned roots",
     "revl_verbs": "returns the server's own verb schemas (issue #1697)",
@@ -456,8 +458,6 @@ UNGATED = {
     "revl_state": "reports session state",
     "revl_estop_report": "reports a halt that already happened",
     "revl_distillation_offers": "proposes rules; installs none",
-    "revl_quorum": "reads one multi-party decision graph and its receipt; "
-                   "decides nothing and mints nothing (item 471)",
     "revl_query_reach": "static query",
     "revl_query_dependents": "static query",
     "revl_query_emitters": "static query",
@@ -503,10 +503,6 @@ COMPILER_DOOR_EXCEPTIONS = {
                    "action touches; lowers no host body and boots nothing, and "
                    "the source it compiles has already passed the pre-dispatch "
                    "authoring gate",
-    "persist.py": "the snapshot re-admission; its agent-facing caller "
-                  "(`revl_restore`) runs its own profiled decision compile "
-                  "first (`server._restore_authoring_refusal`), and its other "
-                  "caller is the operator's own `--restore`",
     "query_tools.py": "read-only static queries — compile only, never loads, "
                       "boots or swaps",
 }

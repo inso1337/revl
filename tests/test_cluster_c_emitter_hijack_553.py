@@ -394,8 +394,6 @@ def test_java_reserves_injected_type_names(name: str):
 #          scope (since issue #1932 the module IMPORTS the cases from the shared
 #          runtime instead, so the same hijack hazard is now an import shadow),
 #          guarded only by the set of user VARIANT CASE names — a user
-#   py   : `_emit_builtin_result` injects `class Ok:` / `class Err:` at module
-#          scope, guarded only by the set of user VARIANT CASE names — a user
 #          `type Ok` is not in it. Python class redefinition is silent and the
 #          later class wins, so the user's `Ok` replaced the runtime's
 #          constructor and the emitted test crashed with
@@ -449,7 +447,6 @@ _JAVA_INJECTED_TYPE_HOST_ROOTS = ["Pool", "Job"]
 # test` that holds the emission on the live path.
 _ACCESSOR_LIFECYCLE = (
     (ROOT / "backends" / "go" / "scenarios" / "accessor.rvl").read_text(encoding="utf-8")
-    (ROOT / "backends" / "go" / "scenarios" / "accessor.rvl").read_text()
     + """
 lifecycle test "accessor" {
   load App
@@ -1003,7 +1000,9 @@ _A3_PLAIN_DIGEST = {
     # driver's runtime-helper imports to the same sigil and its load handle to
     # `$revl_f`. A program with no lifecycle test, or a binding outside that
     # driver, is unchanged.
-    "typescript": "ed679cf45dd83655fa7d7a8935ef7e63a53cf8d8033f502e5364a5edf9a95f77",
+    # issue #3499 made a failing assert name its source line, so every
+    # test-bearing module moves; this fixture carries two tests.
+    "typescript": "157c0a333e96cd7938a90924816999d0318ddcd36af65969b53b662b5bdb5390",
     "java": "954352a27d29f3ce72adbad77ae1ff2921899db6c2255d91a4f454c165149310",
 }
 

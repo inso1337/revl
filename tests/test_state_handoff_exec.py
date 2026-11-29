@@ -79,7 +79,6 @@ def test_state_crosses_to_a_compatible_successor():
         candidate = compile_source(_cache(version=2), "cache.rvl",
                                    manifest=session.ir, replacing=("Cache",))
         state = session.swap(candidate, origin={"source": _cache(version=2)}, agent_authored=False)
-        state = session.swap(candidate, origin={"source": _cache(version=2)})
 
         # the swap reports what state it carried across
         assert state.get("handoff") == {
@@ -103,7 +102,7 @@ def test_incompatible_handoff_is_refused_at_admission_state_intact():
 
         # admission refuses the incompatible successor — the swap never runs
         with pytest.raises(RevlError, match="state hand-off on `cache` differs"):
-            compile_source(_cache("Map[Str, Int]", version=2), "cache.rvl",
+            compile_source(_cache("List[Str]", version=2), "cache.rvl",
                            manifest=session.ir, replacing=("Cache",))
 
         # still the old provider, entries intact — nothing dropped
@@ -114,7 +113,6 @@ def test_incompatible_handoff_is_refused_at_admission_state_intact():
         ok = compile_source(_cache(version=2), "cache.rvl",
                             manifest=session.ir, replacing=("Cache",))
         session.swap(ok, origin={"source": _cache(version=2)}, agent_authored=False)
-        session.swap(ok, origin={"source": _cache(version=2)})
         assert session.call("cache", "version", [])["result"] == 2
         assert session.call("cache", "get", ["bob"])["result"] == "99"
     finally:
@@ -131,7 +129,6 @@ def test_successor_without_handoff_starts_cold():
         candidate = compile_source(src2, "cache.rvl",
                                    manifest=session.ir, replacing=("Cache",))
         state = session.swap(candidate, origin={"source": src2}, agent_authored=False)
-        state = session.swap(candidate, origin={"source": src2})
         assert "handoff" not in state           # nothing threaded
         assert session.call("cache", "version", [])["result"] == 2
         assert session.call("cache", "get", ["alice"])["result"] is None  # cold
@@ -154,7 +151,6 @@ component G provides greeter: Greeter {
         candidate = compile_source(src2, "g.rvl",
                                    manifest=session.ir, replacing=("G",))
         state = session.swap(candidate, origin={"source": src2}, agent_authored=False)
-        state = session.swap(candidate, origin={"source": src2})
         assert "handoff" not in state
         assert session.call("greeter", "hi", [])["result"] == 2
     finally:

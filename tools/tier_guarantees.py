@@ -1,7 +1,6 @@
 """The guarantee x tier support matrix, derived rather than authored.
 
     python3 tools/tier_guarantees.py [--json] [--show] [--check]
-    python3 tools/tier_guarantees.py [--json] [--check]
 
 `tools/conformance.py` answers "does every CONSTRUCT survive every tier?".
 This answers the question an adopter actually asks before shipping: **what is
@@ -167,14 +166,6 @@ ACKNOWLEDGED: dict[str, str] = {
           "computer-use reversibility registry's (`src/revl/ui_family.py`); "
           "it is stated and witnessed in `formal/STATUS.md`'s A5 row "
           "(issue #2114).",
-    "A5": "compensation accompanies an emission by construction: the grammar "
-          "attaches `compensate` to the `emit` that carries it, so a violating "
-          "program is not expressible and cannot be written as a fixture.",
-    "G-SECRET": "the confidentiality fixtures in `examples/rejections/` are "
-                "refused under `G-SECRET-FLOW` (the disclosure-sink half). "
-                "`G-SECRET` (the capability-reach half) is enforced in "
-                "`src/revl/taint.py` and exercised by the per-tier secret "
-                "registry suites, not by a fixture this corpus compiles.",
     "T3": "an open hole is refused at the ADMISSION gate rather than by "
           "`compile_files`, so a hole fixture compiles here and is refused one "
           "stage later; the reproducers live with the gate "
@@ -247,7 +238,6 @@ def guarantee_codes() -> list[str]:
     each, so the table reads the way `docs/guarantees.md` does.
     """
     from revl.diagnostics import GUARANTEES  # noqa: PLC0415: needs sys.path
-    from revl.diagnostics import GUARANTEES  # noqa: PLC0415 — needs sys.path
 
     def key(code: str) -> tuple:
         m = re.fullmatch(r"([GAT])(\d+)", code)
@@ -390,7 +380,6 @@ def _selfhost_admit():
 
 
 def selfhost_verdicts(index: dict[str, list[str]]) -> dict[str, tuple]:
-def selfhost_verdicts(index: dict[str, list[str]]) -> dict[str, tuple[str, str]]:
     """code -> (verdict, reason) for the `revl` column.
 
     `admit_src` answers `"<TAG>|<message>"` or `""` for no objection. Three
@@ -424,7 +413,6 @@ def selfhost_verdicts(index: dict[str, list[str]]) -> dict[str, tuple[str, str]]
             "matrix with an unmeasured column rather than render it blank.")
 
     out: dict[str, tuple[str, str] | tuple[str, str, list[str]]] = {}
-    out: dict[str, tuple[str, str]] = {}
     for code, paths in index.items():
         agreed = 0
         # each reproducer the gate does NOT refuse under this code, with what
@@ -460,15 +448,10 @@ def selfhost_verdicts(index: dict[str, list[str]]) -> dict[str, tuple[str, str]]
             out[code] = (PROVED, "the self-host gate refuses every reproducer "
                                  f"for {code} under {spelling}")
         elif agreed:
-            rest = ("answers under " + ", ".join(sorted(other_tags))
-                    if other_tags else "admits")
             out[code] = (DIVERGENCE,
                          f"the self-host gate refuses every other {code} "
                          f"reproducer, and not these",
                          sorted(missed))
-                         f"the self-host gate agrees on {agreed} of "
-                         f"{len(paths)} {code} reproducers; the rest it "
-                         f"{rest}")
         else:
             answered = ("answers every " + code + " reproducer under "
                         + ", ".join(sorted(other_tags)) if other_tags
@@ -507,7 +490,6 @@ def parity_divergences(host_tiers: tuple[str, ...]) -> dict[tuple[str, str], str
     out: dict[tuple[str, str], str] = {}
     # The main file plus docs/roadmap-archive/ (tools/roadmap_source.py).
     for record in markers.tier_parity_records(markers.read_roadmap(ROADMAP).text,
-    for record in markers.tier_parity_records(ROADMAP.read_text(encoding="utf-8"),
                                               backends):
         codes: set[str] = set()
         for subject in record["subjects"]:
@@ -596,7 +578,6 @@ def _short(tier: str) -> str:
     from revl.tiers import short_tier  # noqa: PLC0415: needs sys.path
 
     return short_tier(tier)
-    return {"python": "py", "typescript": "ts"}.get(tier, tier)
 
 
 def matrix() -> dict:
@@ -607,7 +588,6 @@ def matrix() -> dict:
         {"tiers": [...], "rows": [{"code", "text", "evidence", "sites",
                                    "cells": {tier: {"verdict", "why",
                                                     "names"?}}}, ...],
-                                   "cells": {tier: {"verdict", "why"}}}, ...],
          "acknowledged": {...}}
     """
     tiers = host_tiers()
@@ -672,12 +652,10 @@ def matrix() -> dict:
             row["cells"][short] = {"verdict": DIVERGENCE, "why": why}
 
         verdict, why, *names = selfhost.get(
-        verdict, why = selfhost.get(
             code, (UNIMPLEMENTED, "no reproducer reaches the self-host gate, "
                                   "so its verdict on this code is unmeasured"))
         if not paths:
             verdict, why, names = base[0], base[1], []
-            verdict, why = base[0], base[1]
         row["cells"][SELFHOST_TIER] = {"verdict": verdict, "why": why}
         if names:
             row["cells"][SELFHOST_TIER]["names"] = names[0]
@@ -786,24 +764,9 @@ def markdown(data: dict | None = None) -> str:
         link = f"[`{evidence}`](../{evidence})" if evidence else "–"
         out.append(f"| `{row['code']}` | " + " | ".join(cells) + f" | {link} |")
 
-    out.append("")
-    out.append("| tier | " + " | ".join(_CELL[v].replace("**", "")
-                                        for v in (PROVED, DIVERGENCE,
-                                                  NO_REPRODUCER, UNIMPLEMENTED))
-               + " |")
-    out.append("|---|---|---|---|---|")
-    for tier in tiers:
-        counts = {v: 0 for v in _CELL}
-        for row in data["rows"]:
-            counts[row["cells"][tier]["verdict"]] += 1
-        out.append(f"| {tier} | " + " | ".join(
-            str(counts[v]) for v in (PROVED, DIVERGENCE, NO_REPRODUCER,
-                                     UNIMPLEMENTED)) + " |")
-
     explained: list[str] = []
     for row in data["rows"]:
         seen: dict[tuple[str, str, tuple[str, ...]], list[str]] = {}
-        seen: dict[str, list[str]] = {}
         for tier in tiers:
             cell = row["cells"][tier]
             if cell["verdict"] == PROVED:
@@ -812,10 +775,6 @@ def markdown(data: dict | None = None) -> str:
                    tuple(cell.get("names", ())))
             seen.setdefault(key, []).append(tier)
         for (verdict, detail, names), where in seen.items():
-            why = cell["why"].rstrip(".")
-            seen.setdefault(f"{cell['verdict']}: {why}", []).append(tier)
-        for why, where in seen.items():
-            verdict, _, detail = why.partition(": ")
             explained.append(f"- `{row['code']}` on {', '.join(where)} "
                              f"{_PHRASE[verdict]} "
                              f"{detail[:1].upper()}{detail[1:]}"
@@ -823,7 +782,6 @@ def markdown(data: dict | None = None) -> str:
             # one reproducer per line, sorted, so a branch that moves one
             # program's verdict touches that program's line only
             explained.extend(f"  - {name}" for name in names)
-                             f"{detail[:1].upper()}{detail[1:]}.")
     if explained:
         out.append("")
         out.append("**Why a cell is not `proved`.** Every non-`proved` cell "
@@ -926,13 +884,19 @@ def support_matrix(*, report: dict | None = None,
     """Derive the adopter-facing evidence table from the checks that run it.
 
     Emit counts and the self-host agreement come from `tools/conformance.py`.
-    Compile/execution coverage comes from its validator registries and CI steps.
+    The per-tier self-host emit column comes from the measured ledger in
+    `tools/selfhost_matrix.py`. Compile/execution coverage comes from its
+    validator registries and CI steps.
     Durable recovery is discovered from crash-test modules and the CI test
     collection. Missing evidence is always `unmeasured`, never a positive cell.
     """
     import conformance  # noqa: PLC0415, tools/ is already on sys.path
+    import selfhost_matrix  # noqa: PLC0415, tools/ is already on sys.path
     from validate import EXECUTORS, VALIDATORS  # noqa: PLC0415
 
+    emit_ledger = selfhost_matrix.load()
+    emit_evidence = [selfhost_matrix.LEDGER.relative_to(ROOT).as_posix(),
+                     "tools/selfhost_matrix.py"]
     tests_root = tests_root or ROOT / "tests"
     if report is None:
         report = conformance.run()
@@ -1032,6 +996,24 @@ def support_matrix(*, report: dict | None = None,
             selfhost_detail = (f"shared revl measure: {exact}/{total} byte-identical; "
                                f"{frontier} frontier limits; {selfhost_gaps} gaps")
 
+        # The issue #2899 column: does this tier's own emitter emit the
+        # self-host sources? It is per tier, unlike the one shared `revl`
+        # pipeline above, which is why the two columns exist. It records the
+        # emitter run only; a tier toolchain build is not part of this measure.
+        emit_counts = selfhost_matrix.tier_counts(emit_ledger, tier)
+        if emit_counts is None:
+            selfhost_emit_status = UNMEASURED
+            selfhost_emit_detail = ("the self-host emit ledger does not measure "
+                                    "this tier")
+            selfhost_emit_evidence = []
+        else:
+            emitted, emit_total = emit_counts
+            selfhost_emit_status = (PROVED if emitted == emit_total
+                                    else DIVERGENCE)
+            noun = "file" if emit_total == 1 else "files"
+            selfhost_emit_detail = (f"{emitted}/{emit_total} self-host {noun} emit")
+            selfhost_emit_evidence = emit_evidence
+
         rows.append({
             "tier": short,
             "emits": {"status": emit_status, "detail": emit_detail,
@@ -1045,6 +1027,9 @@ def support_matrix(*, report: dict | None = None,
                                    "detail": selfhost_detail,
                                    "evidence": ["tools/conformance.py"]
                                    if selfhost_row else []},
+            "selfhost_emits": {"status": selfhost_emit_status,
+                               "detail": selfhost_emit_detail,
+                               "evidence": selfhost_emit_evidence},
         })
 
     return {"tiers": [_short(tier) for tier in conformance.TIERS], "rows": rows}
@@ -1058,10 +1043,15 @@ def support_markdown(data: dict | None = None) -> str:
            "A `proved` cell names the check wired for that tier; `divergence` names a "
            "known gap; `unmeasured` means no matching check runs. The self-host "
            "agreement is one shared `revl` pipeline, so its measured count repeats "
-           "across the host-tier rows.",
+           "across the host-tier rows. The self-host emit column is per tier: it "
+           "counts the `selfhost/*.rvl` files that tier's own reference emitter "
+           "emits, measured by `tools/selfhost_matrix.py` and committed in its "
+           "ledger; it is the emitter run only, not a tier toolchain build, and every "
+           "non-emitting file is acknowledged there with an issue or a recorded scope "
+           "decision.",
            "",
-           "| tier | emits and compiles | executes | durable recovery | self-host agreement |",
-           "|---|---|---|---|---|"]
+           "| tier | emits and compiles | executes | durable recovery | self-host agreement | self-host emit |",
+           "|---|---|---|---|---|---|"]
 
     def cell(value: dict) -> str:
         details = value["detail"]
@@ -1072,7 +1062,8 @@ def support_markdown(data: dict | None = None) -> str:
     for row in data["rows"]:
         out.append("| " + row["tier"] + " | " + " | ".join(
             cell(row[key]) for key in
-            ("emits", "executes", "durable_recovery", "selfhost_agreement")) + " |")
+            ("emits", "executes", "durable_recovery", "selfhost_agreement",
+             "selfhost_emits")) + " |")
     return "\n".join(out)
 
 

@@ -171,12 +171,8 @@ wasm lowers `<`, `<=`, `>` and `>=` on two `Str` values through `$str_cmp`, a
 byte comparison over the UTF-8 form. Bytes ordered as unsigned values are
 code-point order, so it matches the reference on the boundary above (issue
 #3145); a `Str` compared with a non-`Str` is still refused by name.
-wasm refuses `<` on a `Str` by name (*"relational operator '<' is only
-lowerable for Int/Int32"*) and keeps refusing it. A tier that cannot match the
-reference should say so; a silent wrong answer is the worse outcome.
 
 ### Literal syntax: two escapes, plus a triple-quoted verbatim form (item 85)
-### Literal syntax — no escapes, plus a triple-quoted verbatim form (item 85)
 
 A plain double-quoted string `"..."` has exactly **two escape sequences** (item
 183): `\"` is a literal `"`, and `\\` is one literal `\`. So `"a\"b"` is the
@@ -184,21 +180,26 @@ three characters `a`, `"`, `b`, and `"a\\b"` is the three characters `a`, `\`,
 `b`. Every other backslash sequence stays verbatim: `"a\nb"` is the four
 characters `a`, `\`, `n`, `b` (a backslash and an `n`), not a newline.
 
-A `$` is an **ordinary literal character** too (item 203): every `$`-shape
-inside a plain string (`$name`, `$$`, and the WAT/target fragments the
-self-host tiers emit like `"call $int_add"`) is literal text, because in
-A plain double-quoted string `"..."` has **no escape sequences**: `"a\nb"` is
-the five literal characters `a`, `\`, `n`, `b` (a backslash and an `n`), not a
-newline. A `$` is an **ordinary literal character** too (item 203): every
-`$`-shape inside a plain string — `$name`, `$$`, and the WAT/target fragments
-the self-host tiers emit like `"call $int_add"` — is literal text, because in
-2.0 interpolation lives *only* in backtick templates (`` `${name}` ``). The old
-1.x meanings (`$name` = interpolation, `$$` = an escaped dollar) are gone; a 1.x
-file still migrates with `revl fmt --migrate`, which rewrites `"$name"` to a
-template under a migrate-specific gate (a deliberate literal→interpolation
-upgrade — see `formatter.ir_equivalent` with `token_preserving=False`, `revl.fmt`,
-and tests/test_fmt.py), no longer relying on the lexer to reject the input.
-A single-quoted `"` string may not span lines.
+A `$` is an **ordinary literal character** too (item 203) in every shape but
+one: `$name`, `$$`, a lone `$`, and the WAT/target fragments the self-host
+tiers emit like `"call $int_add"` are all literal text, because in 2.0
+interpolation lives *only* in backtick templates (`` `${name}` ``). The old
+1.x meanings (`$name` = interpolation, `$$` = an escaped dollar) are gone; a
+1.x file still migrates with `revl fmt --migrate`, which rewrites `"$name"` to
+a template under a migrate-specific gate (a deliberate literal→interpolation
+upgrade — see `formatter.ir_equivalent` with `token_preserving=False`,
+`revl.fmt`, and tests/test_fmt.py), no longer relying on the lexer to reject
+the input.
+
+**The one exception is a complete `${...}` shape, which is refused** (item 380,
+issue #3502). In practice it is a forgotten-backtick interpolation, and
+accepting it silently made `"hi ${name}"` compile to the literal characters —
+a wrong answer, not literal text. The message says the shape is refused and
+names both working spellings: for literal `${...}` text use a triple-quoted
+string, `"""echo ${HOME}"""`; for interpolation use a backtick template,
+`` `hi ${name}` ``. A `${` without a closing `}` (the ts emitter's `"${"`
+fragment), a bare `$`, and a plain string that also carries a backtick are not
+refused. A single-quoted `'...'` string may not span lines.
 
 For multi-line content there is a **triple-quoted** form, `"""..."""`:
 
@@ -207,17 +208,32 @@ For multi-line content there is a **triple-quoted** form, `"""..."""`:
   `\\` (`\n` is a backslash and an `n`), and no `${...}` interpolation (`$` is
   an ordinary character). When you need interpolation, use a backtick
   template; when you need a verbatim block, use `"""`.
-  newlines and all. There is still no escape processing (`\n` is a backslash
-  and an `n`) and no `${...}` interpolation (`$` is an ordinary character) — the
-  same no-escape rule as `"..."`, extended over line breaks. When you need
-  interpolation, use a backtick template; when you need a verbatim block, use
-  `"""`.
 - **Closing.** Only `"""` closes the string. A lone `"` or `""` inside the body
   is ordinary text, so most quoted content needs no care.
 - **Leading newline.** A single newline immediately after the opening `"""` is
   stripped, so a literal that opens on its own line does not begin with a blank
   line (the Python/Swift/Kotlin convention). Any further blank lines are kept.
 - **Empty.** `""""""` is the empty string.
+
+### A backtick template is verbatim except for `${...}` (issue #3503)
+
+A template body has **no escape processing at all**: not `\\`, not `\"`, not
+`\$`. A backslash is a backslash, so write exactly the characters you want.
+This is the rule; it differs from the plain string's two escapes on purpose:
+
+- `"\\(".concat(name)` is the plain-string spelling of the regex `\(x`: `\\`
+  there is one backslash.
+- `` `\\(${name}` `` is the template spelling of `\\(x`: **two** backslashes, an
+  escaped backslash followed by an open group — not the same pattern.
+- To build `\(x` in a template, write the single backslash literally:
+  `` `\(${name}` ``.
+
+Moving a string between `"..."` and a template therefore changes every
+backslash in it (the plain form has `\"` and `\\`; the template form has none).
+Re-read the backslashes when you do. A backtick cannot be escaped — it closes
+the template — so splice one in with `` `${"`"}` ``, or keep that text in a
+triple-quoted string. A literal `${` has the same problem; write it in a
+triple-quoted string (or splice it with `${"${"}`).
 
 Both forms produce the same IR string node — a triple-quoted literal is just a
 `Str` whose value may contain newlines — so this is a **lexer-only** feature:
@@ -227,6 +243,16 @@ hand-written escapers), emitting a valid single-line literal on all six tiers.
 Nothing downstream of the lexer changed. The motivating use is an agent
 authoring a real multi-line `.rvl` component from inside the lighthouse
 workload without string concatenation.
+
+### Template escapes (issue #3503)
+
+A backtick template has **the same two escapes as a plain string**, adapted to
+its delimiter: `` \` `` is a literal backtick (and does not close the template),
+and `\\` is one literal backslash. Every other backslash sequence stays
+verbatim, exactly as in `"..."`. So the two single-line forms differ **only** in
+interpolation: `` `\\(x` `` is the two characters `\(` just as `"\\("` is —
+moving a string into a template to interpolate one name does not change any
+backslash in it. A bare `$` stays literal; only a complete `${...}` interpolates.
 
 ### The float-rendering sub-decision — **ECMAScript `Number::toString`**
 

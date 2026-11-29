@@ -25,7 +25,6 @@ from collections import deque
 from . import holes, ownership
 from ._paths import stdlib_root
 from .errors import RevlError, RevlErrors, foreign_increment_refusal
-from .errors import RevlError, RevlErrors
 from .hostfile import _contained
 from .why import CHAIN, SET, TraceStep, WhyTrace
 from .typecheck import (
@@ -39,7 +38,6 @@ from .typecheck import (
     PRINCIPAL_PRODUCER_HINT,
     arrow_annotations,
     arrow_depends_on_unknown_param,
-    _SIZED_HEADS,
     check_ast,
     check_function_value_arity,
     function_value_result,
@@ -73,6 +71,8 @@ from .typecheck import (
     mismatch,
     pin_hole,
     null_error,
+    fields_hint,
+    nominal_record_fields,
     parse_type,
     POISON,
     refuse_nested_widening,
@@ -99,7 +99,6 @@ from .decode_grammar import (
     grammar_refusal_reason,
 )
 from .type_schema import (
-from .mcp.schema import (
     _parse_type as _schema_parse_type,
     expressibility_reason,
     fully_expressible,
@@ -286,6 +285,44 @@ def _reject_foreign_name(name, filename, line):
 # compile error — never a verbatim pass-through to whatever the host object
 # happens to have. Names are chosen to be collision-free with the v1 host
 # stub objects (open/close/query/execute/new/get/insert/remove/drop).
+#: issue #3500: the stdlib free functions a refused method call can use
+#: instead, keyed by module. `xs.contains(x)` on a list points at
+#: `list_contains(xs, x)` from stdlib/list.rvl; `s.contains(part)` on a string
+#: at `contains(s, part)` from stdlib/str.rvl. tests/test_3500_* pins this
+#: table against the modules' actual `pub fn` exports.
+_STDLIB_FREE_FNS = {
+    "stdlib/list.rvl": frozenset({
+        "list_contains", "list_sort", "list_dedup", "list_reverse",
+        "list_map", "list_filter", "list_reduce",
+    }),
+    "stdlib/str.rvl": frozenset({
+        "contains", "index_of", "last_index_of", "trim", "lstrip", "rstrip",
+    }),
+}
+
+
+def _stdlib_fn_pointer(method: str, recv_t: str | None) -> str | None:
+    """The hint text naming the stdlib free function for a refused method, or
+    None. A `List` receiver maps `m` to `list_m` in stdlib/list.rvl, a `Str`
+    receiver to `m` (camelCase to snake_case) in stdlib/str.rvl; any other
+    receiver family has no such module."""
+    head, _args = parse_type(recv_t or "")
+    snake = re.sub(r"(?<!^)(?=[A-Z])", "_", method).lower()
+    if head == "List":
+        cand, mod, arg = f"list_{snake}", "stdlib/list.rvl", "xs"
+    elif head == "Str":
+        cand, mod, arg = snake, "stdlib/str.rvl", "s"
+    else:
+        return None
+    if cand not in _STDLIB_FREE_FNS.get(mod, ()):
+        return None
+    if method == "contains":
+        call = f"{cand}({arg}, {'x' if head == 'List' else 'part'})"
+    else:
+        call = f"{cand}({arg})"
+    return f"use `{call}` from {mod}"
+
+
 _BUILTIN_METHODS = {
     "length": 0, "push": 1, "slice": 2, "charAt": 1,
     "charCodeAt": 1, "codepoint_at": 1, "indexOf": 1, "concat": 1,
@@ -297,6 +334,9 @@ _BUILTIN_METHODS = {
     # §Str.is_alnum): Str-only, no argument. Cuts the self-host lexer's
     # per-byte revl-fn-call + code-point-range tax to a native inline test.
     "is_alnum": 0, "is_digit": 0, "is_alpha": 0, "is_space": 0,
+    # Both-ends whitespace strip over exactly the `is_space` set (issue #3361,
+    # docs/stdlib-2.0.md §Str.trim): Str-only, no argument, Str result.
+    "trim": 0,
     # Integer division and modulo. `/` and `%` keep the meaning TypeScript
     # gives them (§0); these name what they do, so no tier has to guess and
     # none can quietly pick its host's convention (docs/arithmetic.md).
@@ -314,9 +354,6 @@ _BUILTIN_METHODS = {
     # deliberately absent from _DIVIDES_BY below — a literal zero argument is
     # refused for the faulting operations only.
     "checked_add": 1, "checked_sub": 1, "checked_mul": 1,
-    # The total forms (docs/arithmetic.md): a zero divisor is the *point*
-    # here, so these are deliberately absent from _DIVIDES_BY below — a
-    # literal zero argument is refused for the faulting operations only.
     "checked_div_trunc": 1, "checked_div_floor": 1,
     "checked_div_euclid": 1, "checked_mod": 1,
     # The Map value type (docs/stdlib-2.0.md §Map). Names disjoint from the
@@ -524,7 +561,6 @@ IR_TOPLEVEL_FIELDS = frozenset({
 
 def _ir_params(named_types, secret_params=(), trusted_params=(),
                untrusted_params=()) -> list:
-def _ir_params(named_types, secret_params=()) -> list:
     """The IR `params` list for a declaration, carrying the `Secret[T]` marking.
 
     `named_types` yields `(name, type)` pairs; `secret_params` is the index set
@@ -545,7 +581,6 @@ def _ir_params(named_types, secret_params=()) -> list:
     parameters are carried the same way (`trusted`, `untrusted`), so a unit
     compiled against this IR as a manifest still sees the sink and the
     untrusted input. Absent unless declared."""
-    document stays byte-identical."""
     secret = frozenset(secret_params or ())
     trusted = frozenset(trusted_params or ())
     untrusted = frozenset(untrusted_params or ())
@@ -553,7 +588,6 @@ def _ir_params(named_types, secret_params=()) -> list:
              **({"secret": True} if index in secret else {}),
              **({"trusted": True} if index in trusted else {}),
              **({"untrusted": True} if index in untrusted else {})}
-             **({"secret": True} if index in secret else {})}
             for index, (name, type_name) in enumerate(named_types)]
 
 
@@ -829,14 +863,36 @@ def _is_dunder_name(name: str) -> bool:
     return bool(re.match(r"^__\w+__$", name))
 
 
+def _is_mangled_name(name: str) -> bool:
+    """True if a Python class body would rewrite `name` (issue #3135).
+
+    Python mangles every identifier that starts with two underscores and does not
+    end with two (`__a` becomes `_Class__a`), for a `def`, an attribute read, a
+    keyword argument or a dataclass field written inside a class body. A service
+    method, record field or config field named that way is emitted unchanged, so
+    the emitted name stops being the contract name and a call written as
+    `r.__a()` can reach a different method (`_S__a`) of the same service. A name
+    that ends with two underscores is left alone by Python; the ones with a
+    middle are the dunders `_is_dunder_name` refuses already. Only the member
+    positions are decided here; a top-level `fn` with such a name is a separate
+    case (issue #3582)."""
+    return name.startswith("__") and not name.endswith("__")
+
+
 def _reject_dunder_name(name: str, kind: str, owner: str,
                         filename: str, line: int) -> None:
-    """Refuse a dunder / prototype name in a `kind` (`field`/`method`/`config
-    field`) position, naming its `owner` (a record, service or component, or
-    a record literal or update). A no-op for every ordinary name, so nothing
-    that compiled before is affected."""
-    field`) position, naming its `owner` (record / service / component). A no-op
-    for every ordinary name, so nothing that compiled before is affected."""
+    """Refuse a dunder / prototype name, or a name Python would mangle, in a
+    `kind` (`field`/`method`/`config field`) position, naming its `owner`
+    (record / service / component, or a record literal or update). A no-op for
+    every ordinary name, so nothing that compiled before is affected."""
+    if _is_mangled_name(name):
+        raise RevlError(
+            filename, line,
+            f"{kind} `{name}` in {owner} is not allowed: a name that starts "
+            f"with two underscores and does not end with two is rewritten by "
+            f"Python's private name mangling inside a class body, so the "
+            f"emitted code would reach a different member than the source "
+            f"names — rename it (issue #3135)")
     if _is_dunder_name(name):
         raise RevlError(
             filename, line,
@@ -859,7 +915,6 @@ _UntrustedMark = _UntrustedProfile()
 class Env:
     def __init__(self, component: ComponentDecl, services: dict[str, ServiceDecl], filename: str,
                  types: dict | None = None, module_fns: list[FnDecl] | None = None):
-                 types: dict | None = None):
         self.component = component
         self.services = services
         self.filename = filename
@@ -1014,6 +1069,14 @@ class Env:
         # a pass-through that only fails at the host runtime (item 401, the
         # item-84 crash shape).
         self.host_locals: dict[str, str] = {}
+        # issue #3342: the host Map a `handoff <key>: Map[K, V]` declaration
+        # types. `handoff_map_bind` is the SOURCE name of the component's one
+        # `Map.new()` acquisition (set before the body is lowered, see
+        # `_handoff_map_binding`); `handoff_maps` maps that acquisition's safe
+        # IR name to `(K, V, "<the declaration>")` once it is bound, so its
+        # verbs are held to K and V (`_check_handoff_map_verb`).
+        self.handoff_map_bind: tuple[str, str, str, str] | None = None
+        self.handoff_maps: dict[str, tuple[str, str, str]] = {}
         # HOST HANDLES (issue #1968). An activation `let <x> = effect <acq>
         # undo <...>` whose acquisition yields a HOST family value binds a
         # handle, not a stdlib value. `host_locals` above carries the family
@@ -1224,17 +1287,14 @@ def _compared_arg_types(args: list, env: "Env", filename: str | None,
 
 
 def _check_host_verb(family: str, verb: str, arg_types: list,
-def _check_host_verb(family: str, verb: str, argc: int,
                      filename: str | None, line: int) -> None:
     """Admit a verb call on a host-provenance local (item 401, issue #2491).
-    """Admit a verb call on a host-provenance local (item 401).
 
     The known surface is the family's stub verbs (`_HOST_FAMILIES`, derived
     from `_HOST_ARG_SIG`) plus, for a host Map, the iteration verbs
     (`_HOST_MAP_ITER_VERBS`). A verb in neither is refused with the same named
     HOST-METHOD diagnostic the constructor-tracked receiver path uses, naming
     the FULL surface, so a typo or a value-Map method wrongly aimed at a host
-    the FULL surface — so a typo or a value-Map method wrongly aimed at a host
     Map (`store.lookup(k)`, which no host runtime backs) is a compile error
     here rather than an unchecked pass-through that only crashes at the host
     runtime (the item-84 shape).
@@ -1250,14 +1310,6 @@ def _check_host_verb(family: str, verb: str, argc: int,
 
     The types come from `_host_arg_types`: a host Map's arguments, and any
     argument whose inference fails, are not compared.
-    Only the VERB NAME and ARITY are checked, never the argument TYPES: a host
-    Map's key and value are generically typed on the tiers that genericized it
-    (`Map[V]`; items 113/176), the checker's `["Str","Str"]` row is the known
-    frontier/emitter disagreement the host boundary already carries opaquely
-    (`_HOST_ARG_SIG` header; docs/design/397-insert-if-absent.md), and the
-    pre-item-401 pass-through type-checked nothing here. Enforcing the row's
-    `Str` would reject valid programs (`m.insert(k, double(v))` with a non-Str
-    value/key), which is a separate frontier decision, not item 401's.
     """
     family_surface = _HOST_FAMILIES.get(family, {})
     iter_verbs = _HOST_MAP_ITER_VERBS if family == "Map" else {}
@@ -1265,10 +1317,6 @@ def _check_host_verb(family: str, verb: str, argc: int,
         host_family_check(family, verb, arg_types, filename, line)
         return
     if verb not in iter_verbs:
-        arity = len(family_surface[verb])
-    elif verb in iter_verbs:
-        arity = iter_verbs[verb]
-    else:
         if filename:
             surface = ", ".join(sorted(set(family_surface) | set(iter_verbs)))
             raise RevlError(
@@ -1281,16 +1329,83 @@ def _check_host_verb(family: str, verb: str, argc: int,
         return
     arity = iter_verbs[verb]
     if filename and len(arg_types) != arity:
-    if filename and argc != arity:
         raise RevlError(
             filename, line,
             f"host `{family}.{verb}` takes {arity} argument"
             f"{'' if arity == 1 else 's'}, got {len(arg_types)}",
             hint=f"the signature is `.{verb}()`",
-            f"{'' if arity == 1 else 's'}, got {argc}",
-            hint=f"the signature is `.{verb}("
-                 f"{', '.join(family_surface.get(verb, [])) if verb in family_surface else ''})`",
             code="HOST-ARITY", category="host-boundary")
+
+
+def _is_map_new(expr) -> bool:
+    """True for the surface `Map.new()` (the host Map acquisition)."""
+    return (isinstance(expr, ExprCall) and isinstance(expr.callee, ExprField)
+            and isinstance(expr.callee.target, ExprVar)
+            and expr.callee.target.name == "Map" and expr.callee.name == "new")
+
+
+def _handoff_map_binding(body: list) -> tuple[str, str, str, str] | None:
+    """The host Map a component's `handoff` declaration types (issue #3342).
+
+    `handoff <key>: Map[K, V]` states what the provider's live state is, and a
+    component holds one resource vector. When that vector has exactly ONE host
+    Map (`let m = effect Map.new() undo ...` at the top of the body), the
+    declaration names it: the result is `(bind, K, V, declaration)`. With no
+    Map acquisition, several, or a handoff type that is not a `Map[K, V]`,
+    nothing is typed and the Map stays on the audit surface, as before."""
+    decl = next((s for s in body if isinstance(s, HandoffStmt)), None)
+    if decl is None:
+        return None
+    head, targs = parse_type(decl.state_type)
+    if head != "Map" or len(targs) != 2:
+        return None
+    maps = [s.bind for s in body
+            if isinstance(s, LetEffect) and s.bind and _is_map_new(s.acquire)]
+    if len(maps) != 1:
+        return None
+    return (maps[0], targs[0], targs[1],
+            f"handoff {decl.key}: {render_type(decl.state_type)}")
+
+
+def _bind_handoff_map(env: "Env", bind: str, safe: str, acquire: dict) -> None:
+    """Record the handoff-typed Map once its acquisition is bound (#3342).
+
+    The value type also goes in the type env under `handoff_map.<safe>`, so
+    `infer_ir` types a `get` off it as `Opt[V]`."""
+    hm = getattr(env, "handoff_map_bind", None)
+    if hm is None or hm[0] != bind or acquire.get("fn") != "Map.new":
+        return
+    env.handoff_maps[safe] = (hm[1], hm[2], hm[3])
+    env.type_env[f"handoff_map.{safe}"] = hm[2]
+
+
+#: issue #3342: which argument of a host Map verb is a key and which a value.
+_HANDOFF_MAP_ARG_ROLES: dict[str, tuple[str, ...]] = {
+    "insert": ("key", "value"),
+    "insert_if_absent": ("key", "value"),
+    "get": ("key",),
+    "remove": ("key",),
+}
+
+
+def _check_handoff_map_verb(env: "Env", safe: str, verb: str, args: list,
+                            filename: str | None, line: int) -> None:
+    """Hold a verb on the handoff-typed Map to the declared K and V (#3342).
+
+    A store of the wrong type into `Map[Str, Int]` is the T1 mismatch the
+    checker gives any other declared boundary, naming the declaration. An
+    argument whose type the checker cannot infer is not judged."""
+    typed = getattr(env, "handoff_maps", {}).get(safe)
+    roles = _HANDOFF_MAP_ARG_ROLES.get(verb)
+    if typed is None or roles is None or not filename:
+        return
+    key_t, val_t, decl = typed
+    for role, actual in zip(roles, _compared_arg_types(args, env, filename, line)):
+        expected = key_t if role == "key" else val_t
+        if actual and not compatible(expected, actual, env.types):
+            raise mismatch(filename, line,
+                           f"`{verb}` {role} of the Map typed by `{decl}`",
+                           expected, actual)
 
 
 # item 395 / Stage 5 gate of docs/design/378-sync-extern-service-reach.md: the
@@ -1435,40 +1550,6 @@ def _resolve_type_aliases(program: Program, filename: str) -> None:
         return resolved.get(head, head)
 
     _subst_annotations(program, subst)
-    # every declaration site that carries a type annotation; kept in step with
-    # `_validate_declared_types` below, which enumerates the same surface
-    for fn in program.fn_decls:
-        for p in fn.params:
-            p.type = subst(p.type)
-        fn.returns = subst(fn.returns)
-    for ext in program.externs:
-        for p in ext.params:
-            p.type = subst(p.type)
-        ext.returns = subst(ext.returns)
-    for svc in program.services:
-        for m in svc.methods.values():
-            m.params = [(pname, subst(ptype)) for pname, ptype in m.params]
-            m.returns = subst(m.returns)
-    for decl in program.type_decls:
-        for fld in decl.fields:
-            fld.type = subst(fld.type)
-        for case in decl.cases:
-            case.payload = subst(case.payload)
-    for comp in program.components:
-        for cfg in comp.config:
-            cfg.type = subst(cfg.type)
-        for stmt in comp.body:
-            if not isinstance(stmt, ProvideStmt):
-                continue
-            for method in stmt.methods:
-                method.param_types = [subst(t) for t in method.param_types]
-                method.returns = subst(method.returns)
-                _subst_body_annotations(method.body, subst)
-    for fn in program.fn_decls:
-        _subst_body_annotations(fn.body, subst)
-    for test in program.tests:
-        _subst_body_annotations(test.body, subst)
-
     program.type_decls = [d for d in program.type_decls if d.name not in aliases]
 
 
@@ -1497,8 +1578,6 @@ _ANNOTATION_FIELDS: dict[type, tuple[str, ...]] = {
     ExprHole: ("type",),                  # `hole[Handler]`
     HandoffStmt: ("state_type",),         # `handoff kv: Handler`
 }
-def _subst_body_annotations(stmts: list, subst) -> None:
-    """Expand type aliases in the annotations a *body* can carry.
 
 # Fields the sweep leaves AS WRITTEN, by node kind. An extern's `config` block
 # keeps its alias names: `examples/rejections/g4_extern_config_alias_opaque.rvl`
@@ -1507,87 +1586,7 @@ def _subst_body_annotations(stmts: list, subst) -> None:
 _UNSWEPT_FIELDS: dict[type, tuple[str, ...]] = {
     ExternDecl: ("config",),
 }
-    `let g: Handler = …` and `(v: Handler) => …` are type annotations like any
-    other, but they live inside statements rather than at a declaration site,
-    so the declaration sweep above cannot reach them — and an alias that
-    survived here would reach the checker as an undeclared type name."""
-    def walk_expr(expr) -> None:
-        if isinstance(expr, ExprArrow):
-            # the author's annotations — `(v: Handler): Handler => …`. The
-            # checker's resolved fields are still empty here (alias expansion
-            # runs before checking, which is the whole point: an alias must not
-            # reach the checker as an undeclared type name).
-            expr.written_param_types = [subst(t) for t in expr.written_param_types]
-            expr.written_returns = subst(expr.written_returns)
-            walk_expr(expr.body)
-        elif isinstance(expr, ExprBin):
-            walk_expr(expr.left)
-            walk_expr(expr.right)
-        elif isinstance(expr, ExprUn):
-            walk_expr(expr.operand)
-        elif isinstance(expr, ExprCall):
-            walk_expr(expr.callee)
-            for arg in expr.args:
-                walk_expr(arg)
-        elif isinstance(expr, (ExprField, ExprOptField)):
-            walk_expr(expr.target)
-        elif isinstance(expr, ExprOptCall):
-            walk_expr(expr.target)
-            for arg in expr.args:
-                walk_expr(arg)
-        elif isinstance(expr, ExprIndex):
-            walk_expr(expr.target)
-            walk_expr(expr.index)
-        elif isinstance(expr, ExprIf):
-            walk_expr(expr.cond)
-            walk_expr(expr.then)
-            walk_expr(expr.otherwise)
-        elif isinstance(expr, ExprRecord):
-            for _, value in expr.fields:
-                walk_expr(value)
-        elif isinstance(expr, ExprRecordUpdate):
-            walk_expr(expr.base)
-            for _, value in expr.updates:
-                walk_expr(value)
-        elif isinstance(expr, ExprList):
-            for item in expr.items:
-                walk_expr(item)
-        elif isinstance(expr, ExprMatch):
-            walk_expr(expr.scrutinee)
-            for _, _, body in expr.arms:
-                walk_expr(body)
-                if isinstance(body, ExprBlockArm):
-                    for stmt in body.stmts:
-                        walk_expr(stmt.value)
-                    walk_expr(body.tail)
-        elif isinstance(expr, Interp):
-            for kind, part in expr.parts:
-                if kind == "expr":
-                    walk_expr(part)
 
-    def walk_stmt(stmt) -> None:
-        if isinstance(stmt, LetStmt):
-            stmt.type = subst(stmt.type)
-            walk_expr(stmt.value)
-        elif isinstance(stmt, (LetPatternStmt, AssignStmt)):
-            walk_expr(stmt.value)
-        elif isinstance(stmt, (ExprStmt, AssertStmt, FailStmt, AwaitStmt)):
-            walk_expr(stmt.expr)
-        elif isinstance(stmt, ReturnStmt):
-            if stmt.expr is not None:
-                walk_expr(stmt.expr)
-        elif isinstance(stmt, IfStmt):
-            walk_expr(stmt.cond)
-            for child in list(stmt.then) + list(stmt.otherwise or []):
-                walk_stmt(child)
-        elif isinstance(stmt, WhileStmt):
-            walk_expr(stmt.cond)
-            for child in stmt.body:
-                walk_stmt(child)
-        elif isinstance(stmt, ForStmt):
-            walk_expr(stmt.iterable)
-            for child in stmt.body:
-                walk_stmt(child)
 
 def _subst_annotations(root, subst) -> None:
     """Apply `subst` to every written type annotation under `root`, in place.
@@ -1629,8 +1628,6 @@ def _subst_annotations(root, subst) -> None:
                 walk(getattr(node, fld.name))
 
     walk(root)
-    for stmt in stmts:
-        walk_stmt(stmt)
 
 
 def _validate_delegate_service(filename: str, line: int, ptype: str | None,
@@ -1848,7 +1845,6 @@ def _lower_type_decls(program: Program, filename: str) -> dict:
                 decl_file, decl.line,
                 f"duplicate type `{decl.name}` (also declared in {first_file}:{first_line})")
         declared_at[decl.name] = (decl_file, decl.line)
-            raise RevlError(filename, decl.line, f"duplicate type `{decl.name}`")
         if decl.name == PRINCIPAL:
             # item 457 S2 (docs/design/457-endpoint-one-definition.md,
             # "Authorization: explicit, and not derivable"): `Principal` is the
@@ -1859,7 +1855,6 @@ def _lower_type_decls(program: Program, filename: str) -> dict:
             # opacity is enforced, not merely conventional.
             raise RevlError(
                 decl_file, decl.line,
-                filename, decl.line,
                 "`Principal` is the reserved opaque authorization principal and "
                 "cannot be declared as a revl type",
                 hint=PRINCIPAL_PRODUCER_HINT, code="G4", category="route")
@@ -1871,7 +1866,6 @@ def _lower_type_decls(program: Program, filename: str) -> dict:
             # exhaustiveness rule over that constructor would then be checking
             # a type the program had already opted out of.
             raise model_answer.reserved_name_error(decl_file, decl.line,
-            raise model_answer.reserved_name_error(filename, decl.line,
                                                    decl.name)
         if decl.fields:
             fields: dict[str, str] = {}
@@ -1881,10 +1875,8 @@ def _lower_type_decls(program: Program, filename: str) -> dict:
                 # reserved-word renaming `_safe_name` applies at binding sites.
                 _reject_dunder_name(field.name, "field", f"record `{decl.name}`",
                                     decl_file, field.line)
-                                    filename, field.line)
                 if field.name in fields:
                     raise RevlError(decl_file, field.line,
-                    raise RevlError(filename, field.line,
                                     f"duplicate field `{field.name}` in record `{decl.name}`")
                 fields[field.name] = field.type
             types[decl.name] = {"params": decl.params, "kind": "record", "fields": fields}
@@ -1894,7 +1886,6 @@ def _lower_type_decls(program: Program, filename: str) -> dict:
             for case in decl.cases:
                 if case.name in seen:
                     raise RevlError(decl_file, case.line,
-                    raise RevlError(filename, case.line,
                                     f"duplicate case `{case.name}` in type `{decl.name}`")
                 seen.add(case.name)
                 cases.append({"name": case.name, "payload": case.payload})
@@ -2364,26 +2355,22 @@ def _lower_fns(program: Program, filename: str, types: dict | None = None) -> li
     # of different types share the name-keyed `_signature_table` entry, so the
     # first body would be checked against the second's shape and the duplicate
     # would surface as that body's type error instead (issue #1908).
-    # two modules, and the diagnostic must show both resolved paths.
     seen: dict[str, str] = {}
-    # Install the block-arm lift sink for the duration of fn-body lowering: a
-    # statement-block match arm is lambda-lifted into a synthetic helper fn
-    # (`_lift_block_arm`) collected here, then appended to `fns` below. `taken`
-    # seeds the fresh-name search so a helper never shadows a user fn/extern.
-    # setdefault installs the sink into `types` for the duration of fn-body
-    # lowering (drained below); `_lift_block_arm` reads it back via
-    # `types.get(LIFT_SINK)`, so the return value is not needed here.
-    types.setdefault(LIFT_SINK, {
-        "fns": [],
-        "n": 0,
-        "taken": ({fn.name for fn in program.fn_decls}
-                  | {ext.name for ext in program.externs}),
-    })
     for decl in program.fn_decls:
-        # In a multi-file composition `filename` is only the first source
-        # (paths[0]); a fn parsed from a LATER file carries its own `source`, so
-        # its diagnostics must name that file, not paths[0] (roadmap 312).
         decl_file = decl.source or filename
+        if decl.name.startswith("__") and not decl.name.endswith("__"):
+            # Python rewrites a name starting with two underscores inside a
+            # class body (`__h` -> `_C__h`), so a call written in a provided
+            # method would raise NameError instead of reaching the module-level
+            # def (issue #3582). Refuse the spelling here, where one diagnostic
+            # covers every tier.
+            raise RevlError(decl_file, decl.line,
+                            f"top-level function `{decl.name}` is refused: Python rewrites a "
+                            f"name starting with two underscores inside a class body "
+                            f"(`_C{decl.name}`), so a call from a provided method would not "
+                            f"reach it (issue #3582)",
+                            hint="rename the function; a name ending with two underscores "
+                                 "(like `__h__`) is not mangled")
         if decl.name in seen:
             first_file = seen[decl.name]
             if os.path.abspath(first_file) == os.path.abspath(decl_file):
@@ -2446,7 +2433,6 @@ def _lower_fns(program: Program, filename: str, types: dict | None = None) -> li
                                   | set(module_callables)
                                   | (frozenset() if scoped else extern_names))
             body_callables[id(module_callables)] = callables
-        callables = _HOST_CALLABLES | _BUILTIN_CONSTRUCTORS | _DECLASSIFY_BUILTINS | set(module_callables) | {ext.name for ext in program.externs}
         alias_fns = program.fn_alias_scopes.get(id(decl), {})
         check_list_index_bounds(decl.body, decl_file)
         body: list[dict] = []
@@ -2530,9 +2516,6 @@ def _signature_table(program: Program, types: dict | None = None) -> dict:
     `_lower_fns`/`_lower_externs` emit the author's spelling. An explicit
     list does reach it, as the fn's `type_params` (issue #2545), and an
     implicit and an explicit function differ by that key alone."""
-    Marked types never reach the IR — this table is the checker's view, and
-    `_lower_fns`/`_lower_externs` emit the author's spelling, byte-identical
-    whether a parameter was implicit or explicit."""
     declared = {name: spec for name, spec in (types or {}).items()
                 if not name.startswith("__")}
     sigs: dict = {}
@@ -2547,7 +2530,6 @@ def _signature_table(program: Program, types: dict | None = None) -> dict:
         explicit = validate_explicit_tparams(
             getattr(decl, "type_params", ()) or (), declared,
             decl_file, decl.line)
-            program.filename, decl.line)
         tparams = collect_tparams(raw_params + [decl.returns], declared,
                                   explicit=explicit)
         # default-value expressions (roadmap item 187), aligned with `params`.
@@ -2789,7 +2771,6 @@ def _variant_case_payload(types: dict, type_name: str | None, case_name: str) ->
     """
     head, args = parse_type(type_name)
     spec = types.get(head or "")
-    spec = types.get(type_name or "")
     if spec is None or spec.get("kind") != "variant":
         return None
     params = spec.get("params") or []
@@ -2802,7 +2783,6 @@ def _variant_case_payload(types: dict, type_name: str | None, case_name: str) ->
             if payload is None:
                 return None
             return substitute(payload, subst)
-            return case["payload"]
     return None
 
 
@@ -2843,15 +2823,7 @@ def _check_match_exhaustiveness(expr: ExprMatch, type_env: dict, types: dict, fi
     # `Agreed` case. The one thing the general rule cannot serve, without
     # changing what it admits for programs that have nothing to do with
     # councils, is:
-    # rule below and separately from it. Two reasons, both of which the
-    # general rule cannot serve without changing what it admits for programs
-    # that have nothing to do with councils:
     #
-    #   * the scrutinee is `Aggregate[Str]`, and the general rule looks the
-    #     scrutinee up in `types` by its whole spelling, so it finds nothing
-    #     for any APPLIED generic. `Aggregate[T]` is never written without an
-    #     argument, so under the general rule alone the answer type would be
-    #     the one ADT in the language with no exhaustiveness at all;
     #   * a `_` arm satisfies the general rule and must not satisfy this one.
     #     `Split` is the case the construct exists to make un-ignorable, and a
     #     catch-all that swallows it is `on_tie allow` moved from the
@@ -2862,7 +2834,6 @@ def _check_match_exhaustiveness(expr: ExprMatch, type_env: dict, types: dict, fi
         expr.line)
     type_head, _ = parse_type(type_name)
     spec = types.get(type_head or "")
-    spec = types.get(type_name or "")
     if spec is None or spec.get("kind") != "variant":
         return
     # An arm naming something that is not a case of the scrutinee's ADT has no
@@ -2882,7 +2853,6 @@ def _check_match_exhaustiveness(expr: ExprMatch, type_env: dict, types: dict, fi
                      "a catch-all — a bare name is not a binding pattern "
                      "(syntax-2.0 §3.3); check the spelling or add the case to "
                      f"`type {type_head}`",
-                     f"`type {type_name}`",
             )
     covered = {pattern for pattern, _, _ in expr.arms if pattern != "_"}
     if "_" in {pattern for pattern, _, _ in expr.arms}:
@@ -3327,15 +3297,24 @@ class _LaxScope(dict):
 
     Host blocks are verbatim text; their undo/compensate expressions are
     host-level names (e.g. `close(socket)`) and are not checked against revl
-    function scope.
+    function scope. A name this program DOES declare as a callable is not a
+    host-level local, though: excluding it keeps the callable reference
+    verbatim, so a predeclared spelling such as `Map` stays `Map` instead of
+    being renamed to `Map_` here and then renamed AGAIN by the emitter (issue
+    #3392).
     """
 
+    def __init__(self, callables=frozenset()):
+        super().__init__()
+        self._callables = frozenset(callables)
+
     def __contains__(self, key) -> bool:
-        return True
+        return key not in self._callables
 
 
-def _lower_extern_expr(expr, filename: str) -> dict:
-    return _lower_pure_expr(expr, _LaxScope(), set(), {}, filename)
+def _lower_extern_expr(expr, filename: str, callables=None) -> dict:
+    return _lower_pure_expr(expr, _LaxScope(callables or ()),
+                            set(callables or ()), {}, filename)
 
 
 _SITE_INVERSE_GUIDANCE = (
@@ -3352,10 +3331,6 @@ _SITE_INVERSE_GUIDANCE = (
     "<inverse>(result)` is the one that replays, once per acquisition, with "
     "`result` bound to the handle that was actually acquired, on the abort "
     "path only (docs/design/243-witnessed-externs.md, issue #2102)")
-    "not in scope, declare the extern `witnessed` and drop the site `undo`, "
-    "so its DECLARED `undo <inverse>(result)` is the one that replays, once "
-    "per acquisition, with `result` bound to the handle that was actually "
-    "acquired (docs/design/243-witnessed-externs.md)")
 
 
 def _site_inverse_refusal(err: RevlError, slot: str) -> RevlError:
@@ -3426,8 +3401,6 @@ def _lower_site_inverse(expr, env: "Env", *, slot: str):
     the acquisition cannot be bound and `result` is not in scope, so the
     handle cannot be named and the release must be written the way it can be —
     a call naming the values the acquisition was given. So the slot rides
-    the acquisition cannot be bound and `result` is not in scope, so the only
-    move that releases the acquired handle is `witnessed`. So the slot rides
     on `env` for the duration of the lowering - the same idiom `_lower_expr`
     already uses for the expression mode - and `_check_component_call` renders
     the slot-naming, spelling-listing refusal while it is set, the generic one
@@ -3579,7 +3552,6 @@ def _check_deferred_extern(decl, filename: str) -> None:
     1. `deferred` only on an `emission`. `pure` has nothing to defer; `acquire`
        and `witnessed` must run mid-session (their return is the resource or the
        witness); `local` (item 2146) has no remote to hand a queued action to.
-       witness).
     2. A deferred emission returns `Unit`. The call completes before the action
        fires, so no value can flow back; a non-Unit return would be a lie the
        program could branch on. This is also the mechanical (b)/(c) boundary: an
@@ -3597,7 +3569,6 @@ def _check_deferred_extern(decl, filename: str) -> None:
             f"`{decl.classification}`",
             hint="a `pure` extern has nothing to defer, a `local` extern writes "
                  "local state and has no remote to queue to, and an `acquire` or "
-            hint="a `pure` extern has nothing to defer, and an `acquire` or "
                  "`witnessed` extern must run mid-session — its return is the "
                  "resource or the witness (docs/design/245-session-commit.md)",
             code="G4", category="deferred")
@@ -4432,10 +4403,6 @@ def _refuse_effect_position_bound_externs_in_fn_body(
     effect machinery exists only in effect position (a bare call from a plain
     fn/test body would silently drop it), plus first-class emission values in
     module function bodies:
-        program: Program, filename: str) -> None:
-    """One walk over every `fn`/`test` body, refusing the three extern kinds
-    whose effect machinery exists only in effect position — a bare call from a
-    plain fn/test body would silently drop it:
 
     * `witnessed` (rule 1, docs/design/243-witnessed-externs.md): the teardown
       accumulator that auto-registers the declared inverse exists only in a
@@ -4480,16 +4447,6 @@ def _refuse_effect_position_bound_externs_in_fn_body(
         ExprArrow, ExprBlockArm, ExprCall, ExprMatch, ExprVar, ForStmt,
         LetPatternStmt, LetStmt,
     )
-    These were three sequential passes, each re-walking the identical set of
-    fn/test bodies (P-9, #543). Folded into one traversal here. Diagnostic order
-    is preserved verbatim: the walk records the FIRST violation of each kind (in
-    the same fn-then-test, definition-order recursion the passes used) and then
-    reports them witnessed-before-(acquire/deferred) — exactly what running the
-    witnessed pass to completion before the teardown pass produced. An extern
-    carries one classification, so the `witnessed` and `acquire` sets are
-    disjoint; `acquire` is checked before `deferred`, matching the original
-    first-`if`-raises order."""
-    from .parser import ExprCall, ExprVar
 
     witnessed = _witnessed_extern_names(program)
     acquire_undo = {
@@ -4498,7 +4455,6 @@ def _refuse_effect_position_bound_externs_in_fn_body(
     deferred = {ext.name for ext in program.externs if ext.deferred}
     emission_values = emission_values or {}
     if not witnessed and not acquire_undo and not deferred and not emission_values:
-    if not witnessed and not acquire_undo and not deferred:
         return
 
     first_witnessed: RevlError | None = None
@@ -4515,8 +4471,11 @@ def _refuse_effect_position_bound_externs_in_fn_body(
         if isinstance(node, ExprArrow):
             in_arrow = True
         if isinstance(node, ExprVar) and node.name in deferred \
-                and first_teardown is None:
-            # a value, not a call: the callee position is skipped below
+                and node.name not in bound and first_teardown is None:
+            # a value, not a call: the callee position is skipped below. A name
+            # the body binds in scope at the read (a parameter, a `let`, a
+            # `for` or arrow binder, a match payload) is that binding, not the
+            # extern (issue #3479, same rule as the emission/acquire checks).
             first_teardown = _deferred_value_refusal(node.name, where,
                                                      filename, node.line)
         if check_emission_values and isinstance(node, ExprVar) \
@@ -4554,9 +4513,6 @@ def _refuse_effect_position_bound_externs_in_fn_body(
             first_acquire_value = _acquire_value_refusal(
                 node.name, f"in {where}", filename, node.line)
         if calls and isinstance(node, ExprCall) and isinstance(node.callee, ExprVar):
-    def _walk(node, where: str):
-        nonlocal first_witnessed, first_teardown
-        if isinstance(node, ExprCall) and isinstance(node.callee, ExprVar):
             name = node.callee.name
             if first_witnessed is None and name in witnessed:
                 first_witnessed = RevlError(
@@ -4589,8 +4545,6 @@ def _refuse_effect_position_bound_externs_in_fn_body(
                     filename, node.line,
                     f"`deferred` emission extern `{name}` cannot be called "
                     f"{route}; a fn/test body has no session commit for the "
-                    f"`deferred` emission extern `{name}` cannot be called in "
-                    f"{where}; a fn/test body has no session commit for the "
                     f"deferral to fire at (G4)",
                     hint="a deferred emission enqueues onto the session deferral "
                          "queue and fires at commit; that queue exists only inside "
@@ -4614,14 +4568,12 @@ def _refuse_effect_position_bound_externs_in_fn_body(
         elif isinstance(node, ExprBlockArm):
             _sub(node.stmts + [node.tail])
         elif hasattr(node, "__dataclass_fields__"):
-        if hasattr(node, "__dataclass_fields__"):
             for f in type(node).__dataclass_fields__:
                 child = getattr(node, f)
                 if f == "callee" and isinstance(node, ExprCall) \
                         and isinstance(child, ExprVar):
                     continue  # the callee position is a CALL, judged above
                 _sub(child)
-                _walk(getattr(node, f), where)
         elif isinstance(node, (list, tuple)):
             # a statement list is a block: a `let` binds from the next
             # statement to the block's end (issue #3354)
@@ -4632,7 +4584,6 @@ def _refuse_effect_position_bound_externs_in_fn_body(
                     inner = inner | {x.name}
                 elif isinstance(x, LetPatternStmt):
                     inner = inner | set(_pattern_binds(x.pattern))
-                _walk(x, where)
 
     for fn in program.fn_decls:
         # the diagnostic names the file the fn is in, not the compile's first
@@ -4641,8 +4592,6 @@ def _refuse_effect_position_bound_externs_in_fn_body(
               check_acquire_values=True,
               filename=getattr(fn, "source", "") or filename,
               bound=frozenset(p.name for p in fn.params))
-        for stmt in fn.body:
-            _walk(stmt, f"the body of fn `{fn.name}`")
     for test in program.tests:
         for stmt in test.body:
             _walk(stmt, f"the body of test `{test.name}`",
@@ -4653,7 +4602,6 @@ def _refuse_effect_position_bound_externs_in_fn_body(
         for comp in program.components:
             _walk(comp.body, f"component `{comp.name}`", calls=False,
                   check_emission_values=False)
-            _walk(stmt, f"the body of test `{test.name}`")
 
     if first_witnessed is not None:
         raise first_witnessed
@@ -4932,7 +4880,6 @@ def _validated_response_ir(name: str, returns: str | None, is_emission: bool,
     # rather than an author-facing refusal, because on a type the gate above
     # accepted it cannot fire. `decode_grammar._admits_null` and
     # `type_schema.admits_json_null` are the same predicate over the same surface
-    # `mcp.schema.admits_json_null` are the same predicate over the same surface
     # positions (`Opt` inner, `List` element, `Map` value, record field, variant
     # payload), so every shape this walk refuses `fully_expressible` refused one
     # line up. Measured over 1872 constructed types (issue #1348): 0 reach here,
@@ -5311,7 +5258,8 @@ def _check_argument_bound_scopes(where: str, source: str, line: int,
 
 
 def _lower_externs(program: Program, filename: str, types: dict,
-                   fns: list | None = None) -> list:
+                   fns: list | None = None,
+                   callables: set | None = None) -> list:
     externs: list[dict] = []
     # name -> first declaring file, so a cross-module duplicate names BOTH files
     # (roadmap 394), same as `_lower_fns`. Externs carry provenance in
@@ -5531,6 +5479,44 @@ def _lower_externs(program: Program, filename: str, types: dict,
                          "emission is bounded to has to be caller-supplied data the host "
                          "body cannot swap for a literal, or the reach claim is "
                          "unreviewable (item 373)",
+                )
+        # issue #2971: the `reaches [...]` host-body declaration is a CLAIM about
+        # opaque host code, so the compiler checks the one fact it holds: the
+        # claim may not omit a capability the declaration ALREADY says the
+        # crossing joins. An `emission[X]`/`witnessed[X]` scope is that fact,
+        # and a `reaches` that drops it would narrow the declaration against
+        # itself, which is the unsound direction. `reaches [*]` is the declared
+        # unbounded spelling and omits nothing. An extern with no scope has no
+        # compiler-known boundary, so its claim stays the author's declaration
+        # (`basis: "declared"`; docs/design/1729-extern-reach-declaration.md).
+        if (decl.reaches is not None and decl.capabilities
+                and "*" not in decl.reaches):
+            from . import cap_order  # noqa: PLC0415 - lazy, avoids an import cycle
+            try:
+                scope_caps = [cap_order.parse_cap(c) for c in decl.capabilities]
+                reach_caps = [cap_order.parse_cap(c) for c in decl.reaches]
+                missing = [c.to_str() for c in
+                           cap_order.covers_set(reach_caps, scope_caps)]
+            except cap_order.CapError:
+                # A token whose dimensions were declared by a `capability`
+                # declaration is canonical but not re-parsable without that
+                # declaration (the same limit `_model_reach_caps` degrades
+                # around). Fall back to exact membership: it refuses a claim
+                # that plainly does not name the scope, without turning a
+                # capability the registry cannot re-read into an internal error.
+                missing = [c for c in decl.capabilities if c not in decl.reaches]
+            if missing:
+                named = ", ".join(f"`{c}`" for c in missing)
+                raise RevlError(
+                    decl_file, decl.line,
+                    f"extern `{decl.name}` declares a `reaches [...]` that omits "
+                    f"{named}, the capability scope it already declares",
+                    hint="the `emission[X]`/`witnessed[X]` scope says which "
+                         "boundary the crossing joins; a `reaches [...]` that does "
+                         "not COVER it narrows the declaration against itself, "
+                         "which is the unsound direction. Name the scoped "
+                         "capability in `reaches [...]`, or write `reaches [*]` "
+                         "for an unbounded claim (issue #2971)",
                 )
         # issue #1985: the same rule for the emission SCOPE's own destination
         # claim - `emission[network.call(host=host)]` names the declaration's
@@ -5866,6 +5852,22 @@ def _lower_externs(program: Program, filename: str, types: dict,
             if body.source_path is not None:
                 body_files[body.backend] = {"path": body.source_path,
                                             "sha256": body.sha256}
+        # issue #2971: `reach` carries BOTH declared-reach facts when present:
+        # the item-373 confinement (`kind`/`target`, unchanged for an extern that
+        # does not write `reaches`) and the declared host-body reach (`caps`/
+        # `basis`, present only when `reaches [...]` was written). Absent when
+        # neither clause was written, so every existing extern's IR stays
+        # byte-identical; a consumer reads an absent key as UNKNOWN, never as
+        # empty. `basis: "declared"` is the honest tier: the claim about opaque
+        # host code is the author's, and a future `verified` value (#2708) is
+        # what a consumer would need to narrow without trusting the author.
+        reach_ir: dict | None = None
+        if decl.reach is not None:
+            reach_ir = {"kind": decl.reach[0], "target": decl.reach[1]}
+        if decl.reaches is not None:
+            reach_ir = dict(reach_ir or {})
+            reach_ir["caps"] = list(decl.reaches)
+            reach_ir["basis"] = "declared"
         entry: dict = {
             "name": decl.name,
             "class": decl.classification,
@@ -5910,12 +5912,10 @@ def _lower_externs(program: Program, filename: str, types: dict,
             # byte-identical. A crossing reaching this extern needs a covering
             # `with e` edge or lowering refuses (Decision 3).
             **({"requires_approval": True} if decl.requires_approval else {}),
-            # item 373: the reach clause, recorded as `{"kind", "target"}`. Absent
-            # unless the author wrote it, so every existing extern's IR is
-            # byte-identical (a bare emission is "unconfined" = no key). `revl
-            # audit` prints it and `audit --diff` reads it to flag a weakening.
-            **({"reach": {"kind": decl.reach[0], "target": decl.reach[1]}}
-               if decl.reach is not None else {}),
+            # item 373 / issue #2971: the reach facts, each present only when its
+            # clause was written. `revl audit` prints the confinement; an absent
+            # key is undeclared (unknown), never reaching nothing.
+            **({"reach": reach_ir} if reach_ir is not None else {}),
             # item 309: the idempotency register, ADDITIVE. Absent unless the
             # author declared one of the three surfaces, so every existing
             # extern's IR is byte-identical. `undo_idempotent` marks an
@@ -6011,11 +6011,12 @@ def _lower_externs(program: Program, filename: str, types: dict,
                                          reach_witness, filename)
             _check_extern_undo(decl.undo, decl.name, "undo", types, filename,
                                result_type=undo_result_type)
-            entry["undo"] = _lower_extern_expr(decl.undo, filename)
+            entry["undo"] = _lower_extern_expr(decl.undo, filename, callables)
         if decl.compensate is not None:
             _check_extern_undo(decl.compensate, decl.name, "compensate",
                                types, filename)
-            entry["compensate"] = _lower_extern_expr(decl.compensate, filename)
+            entry["compensate"] = _lower_extern_expr(
+                decl.compensate, filename, callables)
         externs.append(entry)
     return externs
 
@@ -6167,8 +6168,6 @@ def _cache_token_resolves(token: str, crossable: set[str]) -> bool:
         try:
             if cap_order.covers(cap_order.parse_stored_cap(declared),
                                 cap_order.parse_stored_cap(token)):
-            if cap_order.covers(cap_order.parse_cap(declared),
-                                cap_order.parse_cap(token)):
                 return True
         except cap_order.CapError:
             continue
@@ -6252,7 +6251,6 @@ def _check_cache_declarations(program: Program, externs: list, types: dict,
                               emitting_caps: dict, filename: str,
                               untrusted: bool = False,
                               local_writes: dict | None = None) -> None:
-                              untrusted: bool = False) -> None:
     """The item-310 admission checks, run once the emission fixed point and the
     type/extern tables are known. Refuses in every case the seam-method slice
     cannot soundly cache; the surviving declarations flow their `cache` metadata
@@ -6485,9 +6483,6 @@ def _lower_tests(program: Program, filename: str, types: dict,
     merged_callables = (_HOST_CALLABLES | _BUILTIN_CONSTRUCTORS | _DECLASSIFY_BUILTINS
                         | {fn.name for fn in program.fn_decls}
                         | {ext.name for ext in program.externs})
-    callables = (_HOST_CALLABLES | _BUILTIN_CONSTRUCTORS | _DECLASSIFY_BUILTINS
-                 | {fn.name for fn in program.fn_decls}
-                 | {ext.name for ext in program.externs})
     tests: list[dict] = []
     seen: set[str] = set()
     scoped: dict = {}
@@ -6500,25 +6495,21 @@ def _lower_tests(program: Program, filename: str, types: dict,
         decl_file = program.decl_files.get(id(decl), filename)
         if decl.name in seen:
             raise RevlError(decl_file, decl.line, f"duplicate test `{decl.name}`")
-            raise RevlError(filename, decl.line, f"duplicate test `{decl.name}`")
         seen.add(decl.name)
         if decl.lifecycle:
             tests.append({
                 "name": decl.name,
                 "lifecycle": True,
                 "body": _lower_lifecycle_body(decl, program, services or {}, decl_file,
-                "body": _lower_lifecycle_body(decl, program, services or {}, filename,
                                               callables, types),
             })
             continue
         scope: dict[str, bool] = {}
         type_env: dict[str, str] = {}
         check_list_index_bounds(decl.body, decl_file)
-        check_list_index_bounds(decl.body, filename)
         body: list[dict] = []
         for stmt in decl.body:
             _lower_pure_stmt(stmt, scope, callables, {}, body, decl_file, type_env, types)
-            _lower_pure_stmt(stmt, scope, callables, {}, body, filename, type_env, types)
         tests.append({"name": decl.name, "body": body})
     return tests
 
@@ -6618,32 +6609,20 @@ def _lower_prop_tests(program: Program, filename: str, types: dict,
     spec_fns = [fn for fn in program.fn_decls
                 if getattr(fn, "ensures", None) is not None]
     if not program.prop_tests and not spec_fns:
-    """Lower `prop test` blocks to IR prop units (docs/prop-test.md)."""
-    if not program.prop_tests:
         return []
     merged_callables = (_HOST_CALLABLES | _BUILTIN_CONSTRUCTORS | _DECLASSIFY_BUILTINS
                         | {fn.name for fn in program.fn_decls}
                         | {ext.name for ext in program.externs})
-    callables = (_HOST_CALLABLES | _BUILTIN_CONSTRUCTORS | _DECLASSIFY_BUILTINS
-                 | {fn.name for fn in program.fn_decls}
-                 | {ext.name for ext in program.externs})
     units: list[dict] = []
     seen: set[str] = set()
     scoped: dict = {}
 
     def _unit(name, params, stmts, decl_file, callables, provenance=None):
-    for decl in program.prop_tests:
-        if decl.name in seen:
-            raise RevlError(filename, decl.line, f"duplicate prop test `{decl.name}`")
-        seen.add(decl.name)
         scope: dict[str, bool] = {}
         type_env: dict[str, str] = {}
         for param in params:
             check_type_wellformed(decl_file, param.line, param.type)
             _check_generatable(decl_file, param.line, param.type, types, name)
-        for param in decl.params:
-            check_type_wellformed(filename, param.line, param.type)
-            _check_generatable(filename, param.line, param.type, types, decl.name)
             scope[param.name] = False
             type_env[param.name] = param.type
         body: list[dict] = []
@@ -6653,14 +6632,8 @@ def _lower_prop_tests(program: Program, filename: str, types: dict,
                              type_env, types)
         unit = {
             "name": name,
-        check_list_index_bounds(decl.body, filename)
-        for stmt in decl.body:
-            _lower_pure_stmt(stmt, scope, callables, {}, body, filename, type_env, types)
-        units.append({
-            "name": decl.name,
             "params": [{"name": _predeclared_mangle(p.name), "type": p.type}
                        for p in params],
-                       for p in decl.params],
             "body": body,
         }
         if provenance:
@@ -6697,7 +6670,6 @@ def _lower_prop_tests(program: Program, filename: str, types: dict,
         units.append(_unit(name, fn.params, stmts, decl_file, callables,
                            {"spec_of": fn.name, "spec": spec.text,
                             "spec_file": decl_file}))
-        })
     return units
 
 
@@ -6737,19 +6709,16 @@ def _lower_fault_tests(program: Program, components: list, filename: str) -> lis
         decl_file = program.decl_files.get(id(decl), filename)
         if decl.name in seen:
             raise RevlError(decl_file, decl.line, f"duplicate fault test `{decl.name}`")
-            raise RevlError(filename, decl.line, f"duplicate fault test `{decl.name}`")
         seen.add(decl.name)
         component = by_name.get(decl.component)
         if component is None:
             known = ", ".join(sorted(by_name)) or "(none in this composition)"
             raise RevlError(decl_file, decl.line,
-            raise RevlError(filename, decl.line,
                             f"fault test `{decl.name}` names unknown component `{decl.component}`",
                             hint=f"components in this composition: {known}")
         body = component.get("body") or []
         if not body:
             raise RevlError(decl_file, decl.line,
-            raise RevlError(filename, decl.line,
                             f"component `{decl.component}` has an empty activation body — "
                             f"there is no point at which it can fail")
         if decl.at_effect is not None:
@@ -6759,7 +6728,6 @@ def _lower_fault_tests(program: Program, components: list, filename: str) -> lis
                 known = ", ".join(f"`{b}`" for b in bindings) or "(none)"
                 raise RevlError(
                     decl_file, decl.line,
-                    filename, decl.line,
                     f"fault test `{decl.name}`: component `{decl.component}` has no "
                     f"`let … effect` step bound to `{decl.at_effect}`",
                     hint=f"effect bindings in `{decl.component}`: {known}")
@@ -6768,7 +6736,6 @@ def _lower_fault_tests(program: Program, components: list, filename: str) -> lis
             if step > len(body):
                 raise RevlError(
                     decl_file, decl.line,
-                    filename, decl.line,
                     f"fault test `{decl.name}`: `fail at step {step}` is past the end of "
                     f"`{decl.component}` (its activation body has {len(body)} step(s))")
         known_config = {field.get("name") for field in component.get("config") or []}
@@ -6777,14 +6744,12 @@ def _lower_fault_tests(program: Program, components: list, filename: str) -> lis
                 fields = ", ".join(sorted(known_config)) or "(none)"
                 raise RevlError(
                     decl_file, decl.line,
-                    filename, decl.line,
                     f"fault test `{decl.name}`: `{decl.component}` has no config field `{key}`",
                     hint=f"config fields of `{decl.component}`: {fields}")
         asserts: list[str] = []
         for kind, line in decl.asserts:
             if kind not in _FAULT_ASSERTS:  # pragma: no cover — parser gates the spelling
                 raise RevlError(decl_file, line, f"unknown fault-test assertion `{kind}`")
-                raise RevlError(filename, line, f"unknown fault-test assertion `{kind}`")
             if kind not in asserts:
                 asserts.append(kind)
         unit = {
@@ -6899,9 +6864,11 @@ def _lower_lifecycle_body(decl: TestDecl, program: Program, services: dict, file
                          "after `assert` is a Bool expression over this test's `let` bindings",
                 )
             _bool_cond(expr, type_env, types, filename, "assert")
-            body.append({"step": "assert",
-                         "expr": _lower_pure_expr(expr, scope, callables, {}, filename,
-                                                  type_env, types)})
+            body.append(_assert_step(
+                stmt,
+                _lower_pure_expr(expr, scope, callables, {}, filename,
+                                 type_env, types),
+                filename))
         else:  # pragma: no cover — the lifecycle grammar produces nothing else
             raise RevlError(filename, getattr(stmt, "line", decl.line),
                             "unexpected statement in a lifecycle test body")
@@ -7317,6 +7284,18 @@ def _lower_try_return(stmt, scope: dict, callables: set, alias_fns: dict,
     body.append({"step": "return", "expr": value})
 
 
+def _assert_step(stmt, lowered: dict, filename: str) -> dict:
+    """The `assert` step, carrying where and what the author wrote.
+
+    `file`/`line`/`source` are additive: the emitters that predate them fall
+    back to the expression they render, and no checker reads them. `source`
+    is the parser's exact span (issue #3499), empty for a synthetic node.
+    """
+    return {"step": "assert", "expr": lowered, "file": filename or "",
+            "line": getattr(stmt, "line", 0) or 0,
+            "source": getattr(stmt, "source", "")}
+
+
 def _lower_pure_stmt(stmt, scope: dict, callables: set, alias_fns: dict, body: list, filename: str,
                      type_env: dict | None = None, types: dict | None = None,
                      expected_return: str | None = None) -> None:
@@ -7358,8 +7337,6 @@ def _lower_pure_stmt(stmt, scope: dict, callables: set, alias_fns: dict, body: l
             # would let a private same-named function from another file type
             # this local instead (issue #2590).
             type_env[stmt.name] = inferred
-            if inferred is not None:
-                type_env[stmt.name] = inferred
             actual_declared = None
         lowered_value = _lower_pure_expr(stmt.value, scope, callables, alias_fns, filename, type_env, types)
         # an annotated `let x: Float = 3` is a coercion site too (docs/arithmetic.md)
@@ -7378,7 +7355,6 @@ def _lower_pure_stmt(stmt, scope: dict, callables: set, alias_fns: dict, body: l
             raise RevlError(filename, stmt.line, f"`{stmt.name}` is not declared in this function",
                             hint="declare it with `let` (single-assignment) or `var` (mutable)",
                             code="G1", category="binding")
-                            hint="declare it with `let` (single-assignment) or `var` (mutable)")
         if not scope[stmt.name]:
             raise RevlError(filename, stmt.line,
                             f"cannot reassign `{stmt.name}` — it is `let` (single-assignment)",
@@ -7498,8 +7474,6 @@ def _lower_pure_stmt(stmt, scope: dict, callables: set, alias_fns: dict, body: l
         # unknown.  Preserve that binding so inference cannot fall through to
         # a same-named project-wide module function (issue #2590).
         inner_type_env[stmt.bind] = element_type
-        if element_type is not None:
-            inner_type_env[stmt.bind] = element_type
         inner_body = []
         for s in stmt.body:
             _lower_pure_stmt(s, inner_scope, callables, alias_fns, inner_body, filename, inner_type_env, types, expected_return)
@@ -7510,7 +7484,11 @@ def _lower_pure_stmt(stmt, scope: dict, callables: set, alias_fns: dict, body: l
         body.append({"step": "expr", "expr": _lower_pure_expr(stmt.expr, scope, callables, alias_fns, filename, type_env, types)})
     elif isinstance(stmt, AssertStmt):
         _bool_cond(stmt.expr, type_env, types, filename, "assert")
-        body.append({"step": "assert", "expr": _lower_pure_expr(stmt.expr, scope, callables, alias_fns, filename, type_env, types)})
+        body.append(_assert_step(
+            stmt,
+            _lower_pure_expr(stmt.expr, scope, callables, alias_fns, filename,
+                             type_env, types),
+            filename))
     elif isinstance(stmt, BreakStmt):
         # item 379: additive step kind, no payload. The parser already refused a
         # `break` outside a loop, so lowering only records it; teardown is
@@ -7543,7 +7521,13 @@ def _lower_let_pattern_stmt(stmt: LetPatternStmt, scope: dict, callables: set, a
                                      "(Disjoint sibling blocks may reuse a name, since "
                                      "only one is live.)")
         value_type = _expr_static_type(stmt.value, type_env, types)
-        spec = types.get(value_type or "")
+        # The declared-type table is keyed by the head name, so an applied
+        # generic (`Box[Int]`) resolves through `nominal_record_fields`, which
+        # substitutes the type arguments into the declared field types
+        # (issue #3592: looking the full spelling up used to miss, and the
+        # field check with it).
+        head, _ = parse_type(value_type)
+        spec = types.get(head or "")
         # A structural value (an anonymous record literal, or a name bound to
         # one) is checked against its own shape, the same way a record update
         # on it is (issue #3536): naming a field it lacks used to compile.
@@ -7552,13 +7536,13 @@ def _lower_let_pattern_stmt(stmt: LetPatternStmt, scope: dict, callables: set, a
         if struct is not None:
             fields = struct
         elif spec is not None:
-        if spec is not None:
             if spec.get("kind") != "record":
                 raise RevlError(
                     filename, stmt.line,
                     f"record destructuring requires a record, but `{render_type(value_type)}` is not a record",
                 )
-            fields = spec.get("fields", {})
+            resolved = nominal_record_fields(value_type, types)
+            fields = resolved if resolved is not None else spec.get("fields", {})
         if fields is not None:
             for name in names:
                 if name not in fields:
@@ -7566,10 +7550,8 @@ def _lower_let_pattern_stmt(stmt: LetPatternStmt, scope: dict, callables: set, a
                         filename, pattern.line,
                         f"record destructuring names `{name}`, which is not a field of "
                         f"`{render_type(value_type)}`",
-                        hint=f"fields: {', '.join(f'`{f}`' for f in sorted(fields))}",
+                        hint=fields_hint(fields),
                     )
-                    raise RevlError(filename, pattern.line,
-                                    f"`{name}` is not a field of record `{render_type(value_type)}`")
         elif value_type is not None and parse_type(value_type)[0] in _BUILTIN_NONRECORD:
             raise RevlError(
                 filename, stmt.line,
@@ -7580,8 +7562,6 @@ def _lower_let_pattern_stmt(stmt: LetPatternStmt, scope: dict, callables: set, a
             scope[name] = stmt.mutable
             if spec is not None and struct is None:
                 type_env[name] = fields[name]
-            if spec is not None:
-                type_env[name] = spec.get("fields", {})[name]
         body.append({
             "step": "let_pattern",
             "pattern": "record",
@@ -8111,10 +8091,21 @@ def _lower_pure_expr_node(expr, scope: dict, callables: set, alias_fns: dict,
         if expr.name not in scope and expr.name not in callables:
             _reject_foreign_name(expr.name, filename, expr.line)  # item 384
             _reject_module_private(expr.name, filename, expr.line, types)
+            # issue #3492: `P { ... }` (the Rust/Go/Swift spelling) names a
+            # declared TYPE, not a value — the G1 text sent authors to declare
+            # a variable named `P`. Say how a record is actually built.
+            spec = types.get(expr.name) if isinstance(types, dict) else None
+            if isinstance(spec, dict) and spec.get("kind") == "record":
+                raise RevlError(
+                    filename, expr.line,
+                    f"`{expr.name}` is a type, not a value — a record is built "
+                    f"from a typed binding",
+                    hint=f"write `let p: {expr.name} = {{ ... }}` — the type goes "
+                         f"on the binding, not in front of the literal",
+                    code="G1", category="binding")
             raise RevlError(filename, expr.line, f"`{expr.name}` is not declared in this function",
                             hint="declare it with `let`/`var` or add it as a parameter (G1)",
                             code="G1", category="binding")
-                            hint="declare it with `let`/`var` or add it as a parameter (G1)")
         # issue #320: an in-scope value binding that spells a host predeclared
         # name is renamed to match its (mangled) declaration; a callable
         # reference (module fn / extern / host) is left verbatim.
@@ -8148,27 +8139,6 @@ def _lower_pure_expr_node(expr, scope: dict, callables: set, alias_fns: dict,
                 # operand, exactly as a call argument does.
                 _mark_equality_widen(expr.op, node["left"], node["right"],
                                      lt, rt)
-        if expr.op in _TYPED_ARITH_OPS:
-            left_type = infer_ast(expr.left, type_env, types, None)
-            right_type = infer_ast(expr.right, type_env, types, None)
-            if left_type == "Int32" and right_type == "Int32":
-                # Int32 arithmetic traps at the i32 edge, the same discipline
-                # `Int` has at i64 (docs/arithmetic.md). `/` still yields Float
-                # and `%` is width-agnostic; only `+ - *` need the i32 helper.
-                node["operands"] = "Int32"
-            elif left_type == "Int" and right_type == "Int":
-                node["operands"] = "Int"
-            elif "Float" in (left_type, right_type):
-                node["operands"] = "Float"
-        elif expr.op in _RELATIONAL_OPS:
-            # `Str` ordering is by code point on every tier that lowers it;
-            # ts and java need to be told the operands are strings to get
-            # there (see _RELATIONAL_OPS). Only `Str` is marked: every other
-            # relational operand is a scalar its host already orders the same
-            # way revl does.
-            if (infer_ast(expr.left, type_env, types, None) == "Str"
-                    and infer_ast(expr.right, type_env, types, None) == "Str"):
-                node["operands"] = "Str"
         return node
     if isinstance(expr, ExprUn):
         if expr.op == "try":
@@ -8186,12 +8156,6 @@ def _lower_pure_expr_node(expr, scope: dict, callables: set, alias_fns: dict,
                 "-", infer_ast(expr.operand, type_env, types, None), unary=True)
             if annotation is not None:
                 node["operands"] = annotation
-            operand_type = infer_ast(expr.operand, type_env, types, None)
-            if operand_type in ("Int", "Int32"):
-                # `-x` is `0 - x`; on Int32, `0 - Int32.MIN` overflows the i32
-                # range just as `0 - Int.MIN` overflows i64, so the bound is
-                # re-imposed at the tier (docs/arithmetic.md).
-                node["operands"] = operand_type
         return node
     if isinstance(expr, ExprCall):
         _callee = expr.callee
@@ -8228,14 +8192,23 @@ def _lower_pure_expr_node(expr, scope: dict, callables: set, alias_fns: dict,
                 return _lower_pure_expr(desugar_list_transform(expr), scope,
                                         callables, alias_fns, filename,
                                         type_env, types)
+            recv_t = _expr_static_type(expr.callee.target, type_env, types)
             arity = _BUILTIN_METHODS.get(method)
             if arity is None:
+                hint = ("records carry data, not methods; call functions as `f(x)`, "
+                        "and call arrows through a `let` binding")
+                # issue #3500: the refusal is right that there is no such
+                # method; name the stdlib FUNCTION that does the work when one
+                # exists, so the answer is in the refusal instead of behind the
+                # thirty-eight-name surface list.
+                pointer = _stdlib_fn_pointer(method, recv_t)
+                if pointer is not None:
+                    hint = f"{pointer}; {hint}"
                 raise RevlError(
                     filename, expr.line,
                     f"no builtin method `{method}` on values — the stdlib surface is "
                     f"{', '.join(sorted(_BUILTIN_METHODS))} (docs/stdlib-2.0.md)",
-                    hint="records carry data, not methods; call functions as `f(x)`, "
-                         "and call arrows through a `let` binding",
+                    hint=hint,
                 )
             # The stdlib-named-method sliver (roadmap 75(b)): only a receiver
             # the checker can *prove* is a stdlib value (Str/List/Int/Int32/
@@ -8246,7 +8219,6 @@ def _lower_pure_expr_node(expr, scope: dict, callables: set, alias_fns: dict,
             # Refuse it like any other host-boundary method (HOST-METHOD); the
             # fence then closes to exactly "host-object results are on the
             # audit surface" (G8).
-            recv_t = _expr_static_type(expr.callee.target, type_env, types)
             if _is_wildcard(recv_t):
                 _refuse_unpinned_stdlib_method(method, recv_t, filename,
                                                expr.line)
@@ -8313,7 +8285,6 @@ def _lower_pure_expr_node(expr, scope: dict, callables: set, alias_fns: dict,
                 sig = {"params": local_fn[0]} if local_fn else None
             else:
                 sig = (types.get(FNS_KEY) or {}).get(callee_name)
-            sig = (types.get(FNS_KEY) or {}).get(expr.callee.name)
             if sig is not None and sig.get("params"):
                 params = list(sig["params"])
                 if sig.get("tparams"):
@@ -8332,7 +8303,6 @@ def _lower_pure_expr_node(expr, scope: dict, callables: set, alias_fns: dict,
                 # parameter's default expression. Lower each default here and
                 # mark the Int->Float widening on it exactly as a written
                 # argument would get, so a `Float = 0` default emits correctly.
-                sig = types.get(FNS_KEY, {}).get(expr.callee.name) or {}
                 defaults = sig.get("defaults") or []
                 for i in range(len(lowered_args), len(params)):
                     dexpr = defaults[i] if i < len(defaults) else None
@@ -8346,9 +8316,6 @@ def _lower_pure_expr_node(expr, scope: dict, callables: set, alias_fns: dict,
                     dnode = _lower_pure_expr(dexpr, scope,
                                              sig.get("default_callables", callables),
                                              alias_fns, filename, type_env, types)
-                    dexpr = defaults[i]
-                    dnode = _lower_pure_expr(dexpr, scope, callables, alias_fns,
-                                             filename, type_env, types)
                     _mark_widen(params[i], infer_ast(dexpr, type_env, types, None),
                                 dnode)
                     lowered_args.append(dnode)
@@ -8436,10 +8403,6 @@ def _lower_pure_expr_node(expr, scope: dict, callables: set, alias_fns: dict,
             # issue #2588: an unknown parameter type is recorded as unknown,
             # not dropped, so the name cannot fall through to a top-level fn
             _bind_typed_local(inner_type_env, param, ptype or None)
-            if ptype:
-                inner_type_env[param] = ptype
-            else:
-                inner_type_env.pop(param, None)
         captures = sorted(_mutable_free_vars(expr.body, scope, set(expr.params)))
         _b1_capture_check(expr, type_env, types, filename, expr.line)
         node = {"kind": "arrow",
@@ -8486,9 +8449,6 @@ def _lower_pure_expr_node(expr, scope: dict, callables: set, alias_fns: dict,
                 # typed as any top-level `fn ch` of the compile, a private
                 # one in a file this one never imports included.
                 _bind_typed_local(inner_type_env, bind, payload_type)
-                inner_type_env.pop(bind, None)
-                if payload_type is not None:
-                    inner_type_env[bind] = payload_type
             arm = {
                 "pattern": pattern,
                 "bind": _predeclared_mangle(bind) if bind is not None else None,
@@ -8703,7 +8663,6 @@ def _validate_default_params(program: Program, types: dict,
             if bad:
                 raise RevlError(
                     decl_file, p.line,
-                    program.filename, p.line,
                     f"default for parameter `{p.name}` calls `{bad[0]}`, which "
                     "is effectful",
                     hint="a default value must be a pure expression — it is "
@@ -8713,10 +8672,8 @@ def _validate_default_params(program: Program, types: dict,
                     code="G6", category="purity",
                 )
             dt = infer_ast(default, {}, types, decl_file)
-            dt = infer_ast(default, {}, types, program.filename)
             if dt is not None and not compatible(p.type, dt, types):
                 raise mismatch(decl_file, p.line,
-                raise mismatch(program.filename, p.line,
                                f"default for parameter `{p.name}`", p.type, dt)
 
 
@@ -8744,14 +8701,9 @@ def _component_header_stub(comp: ComponentDecl, filename: str) -> dict:
     from .parser import RouteStmt
     requires = {local for local, _svc, _line in comp.requires}
     stub = {
-    holes) skip it. `isolate`/`routes` are body statements, so a stub carries
-    none: its provisions sit in the shared realm, which is exactly enough to
-    stop the route-check fabrication and keep G2/G3 sound over its keys."""
-    return {
         "name": comp.name,
         "source": comp.source or filename,
         "requires": requires,
-        "requires": {local for local, _svc, _line in comp.requires},
         "provides": {key for key, _svc, _line in comp.provides},
         "body": [],
         "poisoned": True,
@@ -9010,10 +8962,6 @@ def _binder_names(node, out: list) -> None:
     `call ... as`). Traversal is generic over the AST dataclasses so a binder
     form added to the grammar is covered without a second edit here; only the
     RECOGNITION is enumerated.
-    parameter, a match-arm payload, and the component-body binders (an effect
-    `let`, an approval `let`, a lifecycle `call ... as`). Traversal is generic
-    over the AST dataclasses so a binder form added to the grammar is covered
-    without a second edit here; only the RECOGNITION is enumerated.
     """
     if isinstance(node, (list, tuple)):
         for item in node:
@@ -9046,7 +8994,6 @@ def _binder_names(node, out: list) -> None:
         # component scan here keeps refusing the module `fn`/extern pairing at
         # this earlier site (pinned in
         # tests/test_2544_provide_param_shadows_module_fn.py).
-    elif isinstance(node, (ForStmt, LetEffect, LetApprovalStmt, CallStmt)):
         if isinstance(node.bind, str):
             out.append((node.bind, node.line))
     elif isinstance(node, ExprArrow):
@@ -9075,6 +9022,116 @@ def _called_names(node, out: set) -> None:
         out.add(node.callee.name)
     for field in dataclasses.fields(node):
         _called_names(getattr(node, field.name, None), out)
+
+
+def _refuse_case_name_collisions(program: Program, filename: str) -> None:
+    """Refuse a module-scope declaration whose name is also an ADT case name
+    (issue #3138).
+
+    The checker keeps constructors and functions apart, so it happily admitted
+    a module `fn Hit` beside the case `Hit(Int)` of some `type T`: `Hit(5)`
+    resolved to the constructor and the enclosing function was typed `T`. The
+    python emitter then wrote `class Hit(T)` and, later in the module,
+    `def Hit(x)`, so the `def` replaced the class and the call the checker
+    typed `T` returned whatever the user's function returned. The ts tier wrote
+    two `export function Hit` and the emitted module did not load. An `extern`
+    and a `component` collide the same way: every tier emits both under one
+    value name and the later definition wins.
+
+    A `type` declaration is different. Its class is written once, in
+    declaration order, and a case class written AFTER it rebinds the name to
+    the case, which is the reading the checker uses: record values are dicts,
+    so the record class is only an annotation, and a case's `__eq__` resolves
+    the case name at call time. A type written BEFORE the ADT that names a
+    case after it is therefore admitted, and the OpenAPI importer's documented
+    `type U = A(A) | B(B)` output (records first, unions after) keeps
+    compiling. A type written AFTER the ADT rebinds the name away from the
+    case class, so the case's construction and equality would use the type,
+    and it is refused.
+
+    A `service` is not a module-scope value binding on either tier (python
+    keeps it in the SERVICES table, typescript emits an interface), so a
+    service named like a case is not this defect and stays admitted.
+
+    The cross-module form (a case in one module, a `type`/`fn`/`extern` of that
+    name in another) is refused earlier by
+    `compiler._reject_cross_module_case_collisions` (issue #1145), which
+    deliberately leaves the single-file form here.
+
+    Runs after `_resolve_type_aliases`, so a transparent alias (which emits no
+    binding and whose right-hand side is not a constructor) is not read as a
+    case. `type Tag = Tag(Str)` (a type named after its own single case, the
+    newtype spelling) is one declaration, not two, and keeps compiling: the
+    python tier's `class Tag(Tag)` resolves the base before the case rebinds
+    the name.
+    """
+    type_index = {id(decl): index
+                  for index, decl in enumerate(program.type_decls)}
+    cases: dict[str, tuple[str, str, int, int]] = {}
+    for decl in program.type_decls:
+        decl_file = program.decl_files.get(id(decl), filename)
+        for case in decl.cases:
+            # a case repeated inside one type is refused by `_lower_type_decls`;
+            # keep the first site so the citation is stable.
+            cases.setdefault(case.name, (decl.name, decl_file, case.line,
+                                         type_index[id(decl)]))
+    if not cases:
+        return
+    # (kind, name, line, file, decl) for everything the emitters place at
+    # module scope under the declaration's own name. A service is deliberately
+    # absent: it has no module-scope value binding on any tier. The decl object
+    # is kept so the type rules can ask the type about its OWN cases.
+    others: list[tuple[str, str, int, str, object]] = []
+    for decl in program.type_decls:
+        others.append(("a type", decl.name, decl.line,
+                       program.decl_files.get(id(decl), filename), decl))
+    for decl in program.fn_decls:
+        others.append(("a function", decl.name, decl.line,
+                       decl.source or program.decl_files.get(id(decl), filename),
+                       decl))
+    for decl in program.externs:
+        others.append(("an extern", decl.name, decl.line,
+                       program.decl_files.get(id(decl), filename), decl))
+    for decl in program.components:
+        others.append(("a component", decl.name, decl.line,
+                       decl.source or filename, decl))
+    hint = ("a case name and a module-scope declaration are each emitted as one "
+            "symbol per tier, so the declaration can replace the constructor a "
+            "call was typed against (the python tier's later `def` replaces the "
+            "class, and the ts tier declares the name twice); rename one of the "
+            "two (issue #3138)")
+    for kind, name, line, decl_file, decl in others:
+        case = cases.get(name)
+        if case is None:
+            continue
+        type_name, case_file, case_line, case_owner_index = case
+        if kind == "a type":
+            # `type Tag = Tag(Str)` is the newtype spelling: the type
+            # declaration and its OWN case are one declaration, and the python
+            # tier emits `class Tag:` before `class Tag(Tag):`, which resolves
+            # the base before the case rebinds the name. Ask this type about
+            # its own case list, not about whichever type claimed the name
+            # first: two ADTs may share a case name.
+            if any(c.name == name for c in decl.cases):
+                continue
+            # The type class is written before the ADT's case class, so the
+            # case rebinds the name to itself, the reading the checker uses.
+            if type_index[id(decl)] < case_owner_index:
+                continue
+        if os.path.abspath(decl_file) != os.path.abspath(case_file):
+            raise RevlError(
+                case_file, case_line,
+                f"`{name}` is already declared as {kind} in "
+                f"{os.path.abspath(decl_file)}:{line}", hint=hint)
+        if case_line <= line:
+            raise RevlError(
+                decl_file, line,
+                f"`{name}` is already declared as a case of `{type_name}` "
+                f"on line {case_line}", hint=hint)
+        raise RevlError(
+            decl_file, case_line,
+            f"`{name}` is already declared as {kind} on line {line}",
+            hint=hint)
 
 
 def _refuse_callable_shadowing(program: Program, filename: str) -> None:
@@ -9138,12 +9195,6 @@ def _refuse_callable_shadowing(program: Program, filename: str) -> None:
     # components and `test`/prop-test blocks resolve against their module's
     # `fn_scopes` entry when `compile_files` recorded one (`_block_callables`),
     # else against the whole merged program, so their visible set is that one.
-        # exactly the namespace `_lower_fns` resolves this body's bare names in
-        visible = set(program.fn_scopes.get(id(decl), declared)) | externs
-        check(decl, visible & declared, decl.source or filename)
-    # components and `test`/prop-test blocks resolve against the whole merged
-    # program (`component_callables` in `check_and_lower`), so their visible
-    # set is that same one.
     for decl in (list(program.components) + list(program.tests)
                  + list(program.prop_tests)):
         scope = program.fn_scopes.get(id(decl))
@@ -9153,7 +9204,6 @@ def _refuse_callable_shadowing(program: Program, filename: str) -> None:
             per_scope[id(scope)] = visible
         check(decl, declared if scope is None else visible,
               getattr(decl, "source", "") or filename)
-        check(decl, declared, getattr(decl, "source", "") or filename)
 
 
 def _check_ui_target_binding(program: Program, types: dict, filename: str) -> None:
@@ -9588,7 +9638,6 @@ def check_and_lower(program: Program, ambient: dict | None = None,
             ir = _check_and_lower(program, ambient, taint_strict, untrusted)
             _check_fn_extern_collisions(program)
             return ir
-            return _check_and_lower(program, ambient, taint_strict, untrusted)
         except RecursionError:
             raise RevlError(
                 program.filename, 0,
@@ -9710,6 +9759,11 @@ def _check_and_lower(program: Program, ambient: dict | None = None,
     _validate_declared_types(program, program.filename)
     _check_principal_producers(program, program.filename)
     types = _lower_type_decls(program, program.filename)
+    # issue #3138: a module-scope declaration may not reuse an ADT case name.
+    # After the type table (and the alias erasure before it), before any body is
+    # lowered: the emitters place both under one name, so the checker's type and
+    # the emitted value would diverge.
+    _refuse_case_name_collisions(program, program.filename)
     # item 521 slice 4: the computer-use target record and the signatures
     # that carry it. Checked here because the obligation is a program-level
     # fact (a verb declared in one place, a record declared in another) and
@@ -9730,7 +9784,8 @@ def _check_and_lower(program: Program, ambient: dict | None = None,
         types[EVENTS_KEY] = events
     _refuse_callable_shadowing(program, program.filename)
     fns = _lower_fns(program, program.filename, types)
-    externs = _lower_externs(program, program.filename, types, fns)
+    externs = _lower_externs(program, program.filename, types, fns,
+                             component_callables)
     # item 256 Slice 1: cross-index the bound secrets against the extern emission
     # capabilities - refuse a wasm-only or nowhere-bound secret and a name/param
     # collision, annotate each bound extern with the secret names it receives, and
@@ -9767,9 +9822,6 @@ def _check_and_lower(program: Program, ambient: dict | None = None,
         fns, externs, exclude=set(_async_callables(fns, externs)))
     _refuse_effect_position_bound_externs_in_fn_body(
         program, program.filename, emission_values=emission_value_externs)
-    # commit queue. Reported witnessed-before-teardown, as when these were three
-    # sequential passes.
-    _refuse_effect_position_bound_externs_in_fn_body(program, program.filename)
     _refuse_host_acquire_in_component_reachable_fn(program, program.filename)
     # Slice 2: the set every component's effect-position lowering consults to
     # tell a witnessed acquisition from an ordinary one (docs/design/243-
@@ -9802,7 +9854,6 @@ def _check_and_lower(program: Program, ambient: dict | None = None,
     _check_cache_declarations(program, externs, types, emitting_caps,
                               program.filename, untrusted=untrusted,
                               local_writes=local_writes)
-                              program.filename, untrusted=untrusted)
 
     # item 187: default-parameter values must be pure and well-typed. Checked
     # here, once the emission fixed point is known, so an effectful default is
@@ -9895,8 +9946,6 @@ def _check_and_lower(program: Program, ambient: dict | None = None,
                 - _bound_names(entry.get("body") or []),
                 fn_async_params, name, _fn_decls_by_name.get(name),
                 program.filename)
-        _refuse_leaky_pure_arrow(entry.get("body") or [], async_colored,
-                                 _fn_decls_by_name.get(name), program.filename)
         if name in async_colored:
             entry["async"] = True
 
@@ -9961,7 +10010,6 @@ def _check_and_lower(program: Program, ambient: dict | None = None,
                                             _block_callables(program, comp,
                                                              component_callables),
                                             types, emitting_fns,
-                                            component_callables, types, emitting_fns,
                                             emitting_caps, emission_evidence, spawn_reg,
                                             async_colored, witnessed_externs,
                                             colour_polymorphic, sync_monomorphs,
@@ -9982,7 +10030,6 @@ def _check_and_lower(program: Program, ambient: dict | None = None,
                                                 emission_value_externs),
                                             errors=errors, untrusted=untrusted,
                                             module_fns=program.fn_decls)
-                                            errors=errors, untrusted=untrusted)
             if comp.source:
                 _retarget_holes(lowered_comp, comp.source)
             # async coloring (docs/design/async-extern.md §3, "Component
@@ -10034,18 +10081,26 @@ def _check_and_lower(program: Program, ambient: dict | None = None,
     # byte-identical to before.
     _collect(_synthesize_sync_monomorphs, fns, sync_monomorphs)
 
+    # `test` bodies are lowered here: after the component loop, so a broken
+    # component still reports itself first (lifecycle tests check against the
+    # component declarations), and BEFORE the taint verdict, so a plain `test`
+    # body is flow-checked exactly like a `fn` body (issue #3471: the
+    # disclosure-sink check applies inside a `test` too).
+    tests = _collect(_lower_tests, program, program.filename, types, services)
+
     # Taint/provenance verdict (item 249, Slice A): refuse any untrusted-origin
     # value that reaches a `Trusted[T]` sink without a declassifier on its path
     # (G9). No-op and byte-identical when the program declared no qualifier.
     _collect(check_taint, program, fns, live_components, taint_model,
-             program.filename, untrusted=untrusted)
+             program.filename, untrusted=untrusted, tests=tests)
 
     # state hand-off admission (roadmap item 53): a candidate provider that
     # *accepts* a `handoff` on a key some running provider *exports* must accept
     # a §5-compatible shape — else the swap would drop the predecessor's state.
     # No-op unless the ambient carries running hand-offs (a swap against a
     # stateful running provider), so a fresh compile is unaffected.
-    _collect(_admit_handoff_replacement, program, live_components, ambient)
+    _collect(_admit_handoff_replacement, program, live_components, ambient,
+             types=types)
 
     # withdrawn-provision admission (roadmap item 186 / issue #86): a
     # replacement that drops a provision a RETAINED running component still
@@ -10088,7 +10143,6 @@ def _check_and_lower(program: Program, ambient: dict | None = None,
                                  emitting_caps=emitting_caps,
                                  lines={c.name: c.line
                                         for c in program.components})
-                                 program.filename, untrusted=untrusted)
 
     # The MODEL ROLE in that same product (item 519): a component's effective
     # ceiling is the union of what it holds and what the model role it routes
@@ -10108,7 +10162,6 @@ def _check_and_lower(program: Program, ambient: dict | None = None,
                              emitting_caps=emitting_caps,
                              lines={c.name: c.line
                                     for c in program.components})
-                             program.filename)
 
     # Emission budgets, static check (item 260 §3.2): a declared `budget.requests`
     # / `calls` ceiling that the proved cardinality max exceeds is a red compile,
@@ -10173,9 +10226,8 @@ def _check_and_lower(program: Program, ambient: dict | None = None,
     _collect(_check_evaluator_boundary, live_components, services,
              program.filename, manifest=manifest)
 
-    # lifecycle tests are lowered last: they check against the component
-    # declarations, so a broken component must report itself first
-    tests = _collect(_lower_tests, program, program.filename, types, services)
+    # (`test` bodies were lowered above, ahead of the taint verdict - issue
+    # #3471; the ordering against broken components is unchanged.)
     prop_tests = _collect(_lower_prop_tests, program, program.filename, types, services)
 
     # item 387: a plain `test`/`prop test` body is a pure SYNC context. Finish
@@ -10279,7 +10331,6 @@ def _check_and_lower(program: Program, ambient: dict | None = None,
                             m.params, getattr(m, "secret_params", ()),
                             getattr(m, "trusted_params", ()),
                             getattr(m, "untrusted_params", ())),
-                            m.params, getattr(m, "secret_params", ())),
                         "returns": m.returns,
                         # issue #1937: the qualifier stripped off `returns`
                         # (`Untrusted` or `Secret`), so a unit compiled against
@@ -10465,7 +10516,6 @@ def _component_req_call(env: Env, root: str, method: str, args: list, line: int)
         raise RevlError(env.filename, line,
                         f"`{root}` is not a declared requirement of {env.component.name}",
                         code="G1", category="requirement")
-                        f"`{root}` is not a declared requirement of {env.component.name}")
     # item 130: a required `Stream[T]` is a requirement but not a service, so a
     # method call on it is refused by name before the service table is indexed.
     if root in env.stream_requires:
@@ -10492,7 +10542,6 @@ def _component_req_call(env: Env, root: str, method: str, args: list, line: int)
         # checks a `let` initializer gives it (issue #2483)
         actual = infer_ir(arg, env.type_env, env.types, env.services,
                           env.filename, line)
-        actual = infer_ir(arg, env.type_env, env.types, env.services)
         if ptype and actual and not compatible(ptype, actual, env.types):
             raise mismatch(env.filename, line,
                            f"`{root}.{method}` argument `{pname}`", ptype, actual)
@@ -10705,7 +10754,6 @@ def _check_component_call(node: dict, env: Env, filename: str, line: int) -> Non
     to carry the position: `_lower_site_inverse` names the inverse slot on
     `env` for the duration of that slot's lowering, and a mismatch raised
     while it is set is re-rendered with the slot named and the legal
-    while it is set is re-rendered with the slot named and the two legal
     spellings listed. The MESSAGE is the stratum checker's verbatim either
     way, so the T1 shape consumers classify on never depends on position;
     only the HINT does, because at a site `undo` the generic hint offers
@@ -10846,7 +10894,6 @@ def _lower_component_pure_expr_node(expr, env: Env, scope: dict[str, str],
     # (`_lower_pure_expr`, issue #320): a parameter or `let` named `Ok` or
     # `Some` is the value, so its call is the generic tail's `call` on the
     # scope's (renamed) `name` node, never a constructor (issue #2490).
-    # the pure-fn path; Opt's Some/None stay untagged.
     cases = env.types.get(CASES_KEY) or {}
     if isinstance(expr, ExprCall) and isinstance(expr.callee, ExprVar) \
             and expr.callee.name not in scope \
@@ -10927,7 +10974,6 @@ def _lower_component_pure_expr_node(expr, env: Env, scope: dict[str, str],
                 "pattern": pattern,
                 "bind": inner.get(bind) if bind is not None else None,
                 "body": arm_body,
-                "body": _lower_component_pure_expr(body, env, inner, callables, pure_only),
             }
             # the payload type a match arm binds, when the scrutinee's static
             # type is recoverable — the same key the pure-fn lowering
@@ -11021,7 +11067,6 @@ def _lower_component_pure_expr_node(expr, env: Env, scope: dict[str, str],
                         code="G1", category="binding",
                         fix="declare it with `let` in the effect block, or use a "
                             "requirement/config field")
-                             "requirement/config field (G1)")
     if isinstance(expr, ExprField):
         if isinstance(expr.target, ExprVar) and expr.target.name == "config":
             if expr.name not in env.config_fields:
@@ -11146,7 +11191,6 @@ def _lower_component_pure_expr_node(expr, env: Env, scope: dict[str, str],
                 host_check(f"{root}.{method}",
                            [infer_ir(a, env.type_env, env.types, env.services,
                                      filename, line)
-                           [infer_ir(a, env.type_env, env.types, env.services)
                             for a in args],
                            filename, line)
                 return {"kind": "host", "fn": f"{root}.{method}", "args": args}
@@ -11163,8 +11207,9 @@ def _lower_component_pure_expr_node(expr, env: Env, scope: dict[str, str],
                 _check_host_verb(
                     family, method,
                     _host_arg_types(family, args, env, filename, line),
-                    env.host_locals[scope[root]], method, len(args),
                     filename, line)
+                _check_handoff_map_verb(env, scope[root], method, args,
+                                        filename, line)
                 return {"kind": "call",
                         "target": {"kind": "name", "id": scope[root]},
                         "method": method, "args": args}
@@ -11220,25 +11265,12 @@ def _lower_component_pure_expr_node(expr, env: Env, scope: dict[str, str],
                 # non-builtin here is a typo/misuse, not a host method.
                 # Receivers of unknown/host type infer to None and stay lenient
                 # (host provenance is exempt — docs/stdlib-2.0.md).
-                # A method on a local that is a *known* stdlib-bearing value
-                # (Str/List/Bytes) must be a builtin — builtins were already
-                # handled above, so a non-builtin here is a typo/misuse, not a
-                # host method. Receivers of unknown/host type infer to None and
-                # stay lenient (host provenance is exempt — docs/stdlib-2.0.md).
                 recv_t = infer_ir({"kind": "name", "id": scope[root]},
                                   env.type_env, env.types, env.services)
                 _refuse_value_method(method, recv_t, filename, line,
                                      host_handle=scope[root] in env.host_handles)
                 _refuse_record_method(method, recv_t, env, filename, line)
                 node = {"kind": "call",
-                if parse_type(recv_t)[0] in _SIZED_HEADS:
-                    raise RevlError(
-                        filename, line,
-                        f"no builtin method `{method}` on `{recv_t}` — the stdlib surface is "
-                        f"{', '.join(sorted(_BUILTIN_METHODS))} (docs/stdlib-2.0.md)",
-                        hint="records carry data, not methods; call functions as `f(x)` (G6)",
-                    )
-                return {"kind": "call",
                         "target": {"kind": "name", "id": scope[root]},
                         "method": method, "args": args}
                 _refuse_unmarked_local_crossing(node, f"{root}.{method}", env,
@@ -11253,12 +11285,9 @@ def _lower_component_pure_expr_node(expr, env: Env, scope: dict[str, str],
             # scope binds is a value, not the constructor (issue #2490): it
             # takes the generic tail below, a `call` on its `name` node.
             if name not in scope and _tagged_case(name, env.types) is not None:
-            # runtimes do not define (they are not functions).
-            if _tagged_case(name, env.types) is not None:
                 info = (env.types.get(CASES_KEY) or {})[name]
                 return {"kind": "adt", "type": info["adt"], "case": name, "args": args}
             if name not in scope and name in _BUILTIN_CONSTRUCTORS:
-            if name in _BUILTIN_CONSTRUCTORS:
                 return {"kind": "call", "callee": {"kind": "var", "name": name},
                         "args": args}
             # `callables` holds the constructors too, so a scoped one must not
@@ -11273,7 +11302,6 @@ def _lower_component_pure_expr_node(expr, env: Env, scope: dict[str, str],
             if name in callables and not (
                     name in scope
                     and _component_scope_value_is_callee(name, env, scope)):
-            if name in callables:
                 # item 187: fill omitted trailing arguments with their default
                 # expressions before async coercion, so the module-fn call the
                 # emitters see is fully supplied (no per-tier default handling).
@@ -11285,8 +11313,6 @@ def _lower_component_pure_expr_node(expr, env: Env, scope: dict[str, str],
                         d, env, scope,
                         callee_sig.get("default_callables", callables),
                         pure_only))
-                    lambda d: _lower_component_pure_expr(d, env, scope,
-                                                         callables, pure_only))
                 node = {"kind": "fn", "name": name,
                         "args": _coerce_async_args(name, filled, env, line)}
                 _check_component_call(node, env, filename, line)
@@ -11391,7 +11417,6 @@ def _lower_component_pure_expr_node(expr, env: Env, scope: dict[str, str],
                 node, _receiver_spelling(expr.callee) or callee_node.get("name"),
                 env, filename, line)
         return node
-        return {"kind": "call", "callee": callee_node, "args": args}
     if isinstance(expr, ExprBin):
         _refuse_foreign_increment(expr, filename, env.type_env, env.types)
         node = {"kind": "bin", "op": expr.op,
@@ -11412,13 +11437,6 @@ def _lower_component_pure_expr_node(expr, env: Env, scope: dict[str, str],
         # again: without it the arithmetic family was silently missing here and
         # each backend fell back to its host operator (issue #2198).
         if expr.op in _ANNOTATED_BIN_OPS or expr.op in EQUALITY_OPS:
-        # A provide-method body is a second renderer on every tier, so a
-        # comparison written there must mean what the same comparison means in
-        # a module `fn` — the lesson item 458's `&&`/`||` fix already paid for.
-        # `env.type_env` carries the method's parameter types (the service
-        # signature is their source of truth, A6); an operand it cannot type
-        # is simply left unannotated, never guessed.
-        if expr.op in _RELATIONAL_OPS:
             tenv = getattr(env, "type_env", None) or {}
             lt = infer_ir(node["left"], tenv, env.types, env.services)
             rt = infer_ir(node["right"], tenv, env.types, env.services)
@@ -11431,9 +11449,6 @@ def _lower_component_pure_expr_node(expr, env: Env, scope: dict[str, str],
                 # stratum sets; the two strata cannot disagree about `==`.
                 _mark_equality_widen(expr.op, node["left"], node["right"],
                                      lt, rt)
-            if (infer_ast(expr.left, tenv, env.types, None) == "Str"
-                    and infer_ast(expr.right, tenv, env.types, None) == "Str"):
-                node["operands"] = "Str"
         return node
     if isinstance(expr, ExprUn):
         if expr.op == "try":
@@ -11444,7 +11459,6 @@ def _lower_component_pure_expr_node(expr, env: Env, scope: dict[str, str],
                 hint="match on the `Result` instead",
                 code="T1", category="type-mismatch")
         node = {"kind": "un", "op": expr.op,
-        return {"kind": "un", "op": expr.op,
                 "operand": _lower_component_pure_expr(expr.operand, env, scope, callables,
                                                       pure_only)}
         # Unary minus is arithmetic on this stratum too, and carried the same
@@ -11558,11 +11572,9 @@ def _lower_component_pure_expr_node(expr, env: Env, scope: dict[str, str],
                 "body": body}
         # item 75(a) §4/§5.3: the same complete-signature condition as the
         # pure-fn path. Stratum 3 does not *resolve* an arrow yet (slice 3), but
-        # pure-fn path. Stratum 3 does not *check* an arrow yet (slice 3), but
         # the grammar and the R3 fix land everywhere at once — there is one
         # parser and one lowering contract. Its written return annotation is
         # checked here, after rule C1 (issue #2515).
-        # parser and one lowering contract.
         _assert_colour_is_positional(expr, filename)
         _check_arrow_return_annotation(expr, body, env, filename)
         if _arrow_signature_known(expr):
@@ -11636,7 +11648,6 @@ def _lower_component_setup_stmt(stmt, env: Env, scope: dict[str, str], callables
                             hint="declare it with `let`/`var` first (G1)",
                             code="G1", category="binding",
                             fix="declare it with `let`/`var` in the effect block")
-                            hint="declare it with `let`/`var` first (G1)")
         if stmt.name not in mutables:
             raise RevlError(filename, stmt.line,
                             f"cannot reassign `{stmt.name}` — it is `let` (single-assignment)",
@@ -11678,7 +11689,7 @@ def _lower_component_setup_stmt(stmt, env: Env, scope: dict[str, str], callables
         assert_t = _sweep(expr, stmt.line)
         if assert_t is not None and assert_t != "Bool":
             raise mismatch(filename, stmt.line, "`assert`", "Bool", assert_t)
-        out.append({"step": "assert", "expr": expr})
+        out.append(_assert_step(stmt, expr, filename))
     else:
         raise RevlError(filename, getattr(stmt, "line", 0),
                         "unsupported statement in effect block setup",
@@ -12153,11 +12164,9 @@ def _refuse_leaky_arrow(node, env, source: str, line: int = 0) -> None:
         # a nested arrow is reported there rather than at line 0
         for value in node.values():
             _refuse_leaky_arrow(value, env, source, line)
-            _refuse_leaky_arrow(value, env, source)
     elif isinstance(node, list):
         for value in node:
             _refuse_leaky_arrow(value, env, source, line)
-            _refuse_leaky_arrow(value, env, source)
 
 
 def _coerce_async_args(callee_name, args, env, line):
@@ -12536,7 +12545,6 @@ def _admit_sync_test_bodies(tests, prop_tests, async_colored, colour_polymorphic
 
 def _refuse_leaky_pure_arrow(node, async_colored, decl, filename,
                              async_params: frozenset = frozenset()) -> None:
-def _refuse_leaky_pure_arrow(node, async_colored, decl, filename) -> None:
     """The module-fn twin of `_refuse_leaky_arrow`: a sync-typed arrow whose
     body reaches an async callable (a colored name — pure fns have no req keys)
     is the item-92 leak. Admitted (async-flagged) arrows are skipped.
@@ -12546,7 +12554,6 @@ def _refuse_leaky_pure_arrow(node, async_colored, decl, filename) -> None:
     a call to a colored name is, so a sync arrow that wraps it is the same
     leak (issue #2842). An arrow's own parameters shadow those names inside
     its body."""
-    is the item-92 leak. Admitted (async-flagged) arrows are skipped."""
     if isinstance(node, dict):
         if node.get("kind") == "arrow":
             own = {p for p in (node.get("params") or []) if isinstance(p, str)}
@@ -12555,7 +12562,6 @@ def _refuse_leaky_pure_arrow(node, async_colored, decl, filename) -> None:
             called: set = set()
             _calls_in(node.get("body"), called, stop_async_arrows=True)
             hit = sorted(called & ((async_colored or set()) | async_params))
-            hit = sorted(called & (async_colored or set()))
             if hit:
                 raise RevlError(
                     (decl.source if decl is not None else None) or filename,
@@ -12571,7 +12577,6 @@ def _refuse_leaky_pure_arrow(node, async_colored, decl, filename) -> None:
                 )
         for value in node.values():
             _refuse_leaky_pure_arrow(value, async_colored, decl, filename, async_params)
-            _refuse_leaky_pure_arrow(value, async_colored, decl, filename)
     elif isinstance(node, list):
         for value in node:
             _refuse_leaky_pure_arrow(value, async_colored, decl, filename, async_params)
@@ -12658,7 +12663,6 @@ def _refuse_untrusted_call_in_async_param_fn(node, in_sync: bool,
         for value in node:
             _refuse_untrusted_call_in_async_param_fn(
                 value, in_sync, trusted, async_params, fn_name, decl, filename)
-            _refuse_leaky_pure_arrow(value, async_colored, decl, filename)
 
 
 # item 130 rule 3.5 — the IR kinds a `map`/`filter` transform may NOT contain.
@@ -13679,11 +13683,9 @@ def _lower_effect_step(acquire: dict, undo_expr, env: "Env", filename: str, line
             declared_local = True
         message, hint, fields = missing_undo_refusal(
             head, declared, declared_local, bind=bind)
-        message, hint = missing_undo_refusal(head, declared)
         raise RevlError(
             filename, line, message, hint=hint,
             code="G4", category="witnessed", **fields
-            code="G4", category="witnessed",
         )
     else:
         # G5 (docs/design/teardown-contract.md): a bracket inverse may NOT emit
@@ -13725,11 +13727,6 @@ def _lower_effect_step(acquire: dict, undo_expr, env: "Env", filename: str, line
 #     across a same-realm swap, where the bracket migrates; the only honest
 #     future for a handoff of resource-carrying state). Design decided; the
 #     implementation slice is next.
-# Deferred, each with its landing place named in the design doc:
-#   TODO(308-followup): `shared` mode (a 294 lease binding); `shared`/`transfer`
-#     are reserved contextual keywords, not implemented in v1.
-#   TODO(308-followup): explicit `transfer` (a source marker that moves the
-#     bracket; the only honest future for a handoff of resource-carrying state).
 #
 # F10 (the retaining-extern audit) SHIPPED as `resources.retention_surface`,
 # read by `revl audit` and its `--json` document: report-only, because the
@@ -13835,10 +13832,6 @@ def _walk_value_nodes(node):
 # per acquisition, with `result` bound to what the acquisition returned — on
 # the abort path only, so it is the right fix only when the resource is meant
 # to persist (docs/design/243-witnessed-externs.md, item 318).
-# The spelling that DOES release exactly the acquired handle at a seam is
-# `witnessed`: its declared inverse auto-registers on the enclosing activation's
-# transactional accumulator, once per acquisition, with `result` bound to what
-# the acquisition returned (docs/design/243-witnessed-externs.md, item 318).
 _O1_HINT_ACTIVATION = (
     "let teardown run the inverse; if a resource must end early, that is an "
     "explicit-release surface revl does not have yet (only the acquiring "
@@ -13854,10 +13847,6 @@ _O1_HINT_SEAM = (
     "the site `undo`, whose DECLARED `undo <inverse>(result)` auto-registers "
     "on the enclosing activation's transactional accumulator, once per "
     "acquisition, on the abort path only "
-    "scope in a site `undo`. To release exactly what a seam acquires, declare "
-    "the extern `witnessed` and drop the site `undo`: its DECLARED `undo "
-    "<inverse>(result)` auto-registers on the enclosing activation's "
-    "transactional accumulator, once per acquisition "
     "(docs/design/243-witnessed-externs.md). Early release is an "
     "explicit-release surface revl does not have yet")
 
@@ -14811,7 +14800,6 @@ def _ownership_walk_method(steps, env: "Env", filename: str, line: int) -> None:
     taint, _ = _resource_ctx(env.types)
     body = steps or []
     for at, st in enumerate(body):
-    for st in steps or []:
         if not isinstance(st, dict):
             continue
         stp = st.get("step")
@@ -15244,8 +15232,6 @@ def _lower_component(comp: ComponentDecl, services: dict[str, ServiceDecl], file
                      untrusted: bool = False,
                      module_fns: list[FnDecl] | None = None) -> dict:
     env = Env(comp, services, filename, types, module_fns)
-                     untrusted: bool = False) -> dict:
-    env = Env(comp, services, filename, types)
     env.untrusted = untrusted
     env.emitting_fns = emitting_fns or set()
     env.extern_class = extern_class or {}
@@ -15410,6 +15396,7 @@ def _lower_component(comp: ComponentDecl, services: dict[str, ServiceDecl], file
             # verb surface (item 401).
             if acquire.get("kind") == "host":
                 env.host_locals[safe] = str(acquire["fn"]).partition(".")[0]
+                _bind_handoff_map(env, stmt.bind, safe, acquire)
             acquired_type = infer_ir(acquire, env.type_env, env.types, env.services)
             # item 397: a result-declared host verb (a Bool CAS like
             # `insert_if_absent`) types its bind from the frontier's result
@@ -15639,6 +15626,7 @@ def _lower_component(comp: ComponentDecl, services: dict[str, ServiceDecl], file
     # legal, so it is the one place the `setup` statements can carry an index
     # this pass has to bound (item 485)
     check_list_index_bounds(comp.body, filename)
+    env.handoff_map_bind = _handoff_map_binding(comp.body)
     for stmt in comp.body:
         # the G1 coverage observation (issue #2744): the loop REACHES this
         # activation statement here, before any branch decides what it lowers
@@ -15984,8 +15972,9 @@ def _crosses_computer_use(body: list, env: "Env") -> bool:
     verb. Additive: a method that crosses none carries no key, so every other
     program's IR is byte-identical."""
     from . import ui_family  # noqa: PLC0415 - leaf module, no cycle
+    from .emission_analysis import cap_head  # noqa: PLC0415 - lazy, avoids cycle
     _, caps = _method_emissions(body, env)
-    return any(cap.split(".", 1)[0] in ui_family.ROOTS for cap in caps
+    return any(cap_head(cap) in ui_family.ROOTS for cap in caps
                if isinstance(cap, str))
 
 
@@ -16323,9 +16312,6 @@ def _lower_provide(stmt: ProvideStmt, provides: dict[str, str], provided_keys: s
                 # is a coercion site, marked as a pure fn's `return` is
                 # (docs/arithmetic.md), so every tier emits the conversion
                 _mark_widen(decl.returns, actual, lowered_return)
-                check_ir(lowered_return, decl.returns, env.type_env,
-                         env.types, env.services, filename, ms.line,
-                         f"`{method.name}` returns")
                 lowered_return = _inject_opt(decl.returns, actual, lowered_return)
             out.append({"step": "return", "expr": lowered_return})
 
@@ -16505,21 +16491,6 @@ def _lower_provide(stmt: ProvideStmt, provides: dict[str, str], provided_keys: s
             verified_here = getattr(mstmt, "verified", False)
             if verified_here and not isinstance(mstmt, EffectStmt):
                 raise _verified_method_refusal(filename, mstmt.line)
-            if getattr(mstmt, "verified", False):
-                # `verified effect` is inverse round-trip tested by activating
-                # the component and tearing it down (roadmap item 26); that
-                # round-trip is only well-defined for an *activation-body*
-                # effect, whose inverse the fiber's teardown runs. A
-                # method-body effect runs per request, so it has no such
-                # closed activate/teardown window — reject rather than accept
-                # a marker the runner cannot honour.
-                raise RevlError(
-                    filename, mstmt.line,
-                    "`verified effect` is only allowed in a component activation body",
-                    hint="inverse round-trip testing activates the component and tears it "
-                         "down; a provide-method effect runs per request and has no such "
-                         "window (docs/verified-effect.md). Drop `verified`, or move the "
-                         "effect to the activation body.")
             if isinstance(mstmt, LetEffect) and not isinstance(mstmt.acquire, SpawnExpr):
                 # item 397: the NARROW lift of the phase-1 spawn-only rule. A
                 # let-effect in a provide-method body is additionally admitted
@@ -16549,7 +16520,6 @@ def _lower_provide(stmt: ProvideStmt, provides: dict[str, str], provided_keys: s
                              "host verb (a Bool compare-and-set like "
                              "`insert_if_absent`) may be bound here",
                         code="G4", category="acquire")
-                             "`insert_if_absent`) may be bound here")
                 _check_rebind(mstmt.bind, mstmt.line)
                 safe = _safe_name(mstmt.bind,
                                   set(env.params.values()) | set(method_locals.values())
@@ -16611,7 +16581,6 @@ def _lower_provide(stmt: ProvideStmt, provides: dict[str, str], provided_keys: s
                 with _acquire_position(env, mstmt.acquire):
                     acquire = _lower_expr(mstmt.acquire, env, mode="setup")
                 step = _lower_effect_step(
-                mbody.append(_lower_effect_step(
                     acquire, mstmt.undo, env, filename, mstmt.line,
                     bind=None, raw_acquire=mstmt.acquire)
                 if verified_here:
@@ -16625,7 +16594,6 @@ def _lower_provide(stmt: ProvideStmt, provides: dict[str, str], provided_keys: s
                         raise _verified_method_refusal(filename, mstmt.line)
                     step["verified"] = True
                 mbody.append(step)
-                    bind=None, raw_acquire=mstmt.acquire))
             elif isinstance(mstmt, EmitStmt):
                 mbody.append(_lower_emit_step(mstmt, env))
             elif isinstance(mstmt, AwaitStmt):
@@ -16688,7 +16656,6 @@ def _lower_provide(stmt: ProvideStmt, provides: dict[str, str], provided_keys: s
                     f"returns `{render_type(decl.returns)}`, but this body never "
                     f"returns a value",
                     hint=f"{_method_return_remedy(decl.returns)} — a "
-                    hint=f"end the body with `return <{render_type(decl.returns)}>` — a "
                          f"provider must produce what its service promises, or "
                          f"consumers bound to `{svc.name}` receive nothing (rust E0308, "
                          'java "missing return statement")',
@@ -16800,7 +16767,6 @@ def _lower_provide(stmt: ProvideStmt, provides: dict[str, str], provided_keys: s
                         code="G4", category="emission-capability",
                     )
         elif not decl.emission:
-        if not decl.emission:
             caused_steps: dict[str, list] = {}
             caused, caps_used = _method_emissions(mbody, env, caused_steps)
             if caused:
@@ -16855,8 +16821,6 @@ def _lower_provide(stmt: ProvideStmt, provides: dict[str, str], provided_keys: s
             caused, used = _method_emissions(mbody, env, scopes_out=scopes)
             extra = _admit_required_scopes(sorted(used - set(decl.capabilities)),
                                            decl.capabilities, scopes)
-            caused, used = _method_emissions(mbody, env)
-            extra = sorted(used - set(decl.capabilities))
             if extra:
                 declared = ", ".join(decl.capabilities)
                 offending = ", ".join(
@@ -17025,7 +16989,6 @@ def _lower_provide(stmt: ProvideStmt, provides: dict[str, str], provided_keys: s
         if ui_unit:
             lowered["unit"] = "ui"
         methods.append(lowered)
-        methods.append({"name": method.name, "params": safe_params, "body": mbody})
 
     missing = set(svc.methods) - implemented
     if missing:
@@ -17152,7 +17115,6 @@ def _check_intent_refinement(stmt: EmitStmt, node: dict, env: Env) -> None:
                  "(item 470)",
             code="G4", category="intent-refinement")
     crossed = _resolved_crossed_caps(node, env)
-    crossed = _emit_crossed_caps(node, env)
     if not crossed or "*" in crossed:
         # The crossing names no capability this check can compare: a bare
         # `emission` operation, or a shape whose boundary set the per-crossing
@@ -17162,10 +17124,6 @@ def _check_intent_refinement(stmt: EmitStmt, node: dict, env: Env) -> None:
         # was built to close. A provision call off a spawn handle and a call
         # through a service-typed receiver ARE named, at the op's declared
         # scope (`_resolved_crossed_caps`, issue #1508).
-        # resolution cannot pin down (a provision call off a spawn handle, a
-        # service-typed local, an unclassified extern). Either way no declared
-        # object can be SHOWN to cover it, and reading the unnameable as the
-        # declared one is the direction the whole kernel was built to close.
         _refuse_unnameable_crossing(clause, where, filename, stmt.line, "`emit`")
     for token in crossed:
         _refine_one_crossing(token, clause, acting, where, filename, stmt.line,
@@ -17229,7 +17187,6 @@ def _check_let_intent_refinement(stmt, value, env: Env) -> None:
                  "unstated (item 470)",
             code="G4", category="intent-refinement")
     crossed = _resolved_crossed_caps(value, env)
-    crossed = _emit_crossed_caps(value, env)
     if not crossed or "*" in crossed:
         _refuse_unnameable_crossing(clause, where, filename, stmt.line, "`let`")
     for token in crossed:
@@ -17296,7 +17253,6 @@ def _refine_one_crossing(token: str, clause, acting, where: str,
     try:
         action = _intent.Action.from_cap(
             _cap_order.parse_stored_cap(token),
-            _cap_order.parse_cap(token),
             verb=acting.verb, tenant=acting.tenant, scopes=acting.scopes)
     except _cap_order.CapError as exc:  # pragma: no cover - parse validated
         raise RevlError(filename, line, str(exc),
@@ -17515,16 +17471,6 @@ def _approval_crossed_caps(node: dict, env: Env) -> list:
     `emit helper(1)` carried `charge`'s crossing past the floor that
     `emit charge(1)` meets."""
     crossed = _resolved_crossed_caps(node, env)
-    floor. `_emit_crossed_caps` resolves the HEAD: a `req` service emission or a
-    direct host emission extern. A marked call to a module `fn` that reaches an
-    emission extern crosses what that `fn` reaches, so its tokens come from the
-    emission fixed point (`env.emitting_caps`). Without this, `emit helper(1)`
-    carried `charge`'s crossing past the floor that `emit charge(1)` meets.
-
-    Kept apart from `_emit_crossed_caps` on purpose: item 470's refinement reads
-    that function and refuses a crossing it cannot name, and widening it would
-    change that judgment too."""
-    crossed = _emit_crossed_caps(node, env)
     if not crossed and node.get("kind") == "fn":
         reached = (getattr(env, "emitting_caps", None) or {}).get(node.get("name"))
         crossed = sorted(reached or ())
@@ -17534,7 +17480,6 @@ def _approval_crossed_caps(node: dict, env: Env) -> list:
 def _require_declared_approval(node: dict, edge_scope: str | None, env: Env,
                                line: int, value_form: bool = False,
                                slot: str | None = None) -> None:
-                               line: int, value_form: bool = False) -> None:
     """The declaration-owned approval floor over one marked crossing (item 246,
     Decision 3): every token it crosses that an extern declared `requires
     approval` for must be covered by the crossing's `with` edge.
@@ -18147,7 +18092,6 @@ def _instance_get_decl(node: dict, services: dict):
     if not (isinstance(recv, dict) and recv.get("kind") == "instance-get"):
         return None
     svc = services.get(recv.get("service"))
-    svc = env.services.get(recv.get("service"))
     if svc is None:
         return None
     decl = svc.methods.get(callee.get("name"))
@@ -18430,7 +18374,6 @@ def _is_emission_call(node: dict, env: Env) -> bool:
         # a field or element read off a service-typed local (issue #1509)
         decl = _service_receiver_decl(node, env)
         return decl is not None and decl.emission
-        return inst is not None and inst[1].emission
     if target.get("kind") == "name":
         # a call whose receiver is a service-typed local or parameter. A value
         # of a service type is a boundary handle — only a provision read or a
@@ -18449,7 +18392,6 @@ def _is_emission_call(node: dict, env: Env) -> bool:
         # service rather than from a service literally named "Delegate".
         if head == DELEGATE_HEAD and len(targs) == 1:
             head = targs[0]
-        head, _ = parse_type((getattr(env, "type_env", None) or {}).get(target.get("id")) or "")
         svc = env.services.get(head)
         decl = svc.methods.get(node.get("method")) if svc is not None else None
         return decl is not None and decl.emission
@@ -18506,11 +18448,9 @@ def _lower_lease_step(stmt: "LetEffect", env: Env, filename: str) -> dict:
         "lease": {"capability": acq.capability,
                   "ttlMs": acq.ttl_ms, "uses": acq.uses,
                   **({"key": binds_key} if binds_key else {})},
-                  "ttlMs": acq.ttl_ms, "uses": acq.uses},
         "acquire": {"kind": "lease-acquire", "capability": acq.capability,
                     "ttlMs": acq.ttl_ms, "uses": acq.uses, "line": acq.line,
                     **({"key": binds_key} if binds_key else {})},
-                    "ttlMs": acq.ttl_ms, "uses": acq.uses, "line": acq.line},
         "undo": {"kind": "lease-revoke", "handle": safe, "line": acq.line},
     }
     return step
@@ -18871,7 +18811,6 @@ def _lower_postfix(expr: Postfix, env: Env, mode: str):
         host_check(f"{head}.{call.name}",
                    [infer_ir(a, env.type_env, env.types, env.services,
                              env.filename, expr.line)
-                   [infer_ir(a, env.type_env, env.types, env.services)
                     for a in host_args],
                    env.filename, expr.line)
         node = {"kind": "host", "fn": f"{head}.{call.name}", "args": host_args}
@@ -18926,7 +18865,6 @@ def _lower_postfix(expr: Postfix, env: Env, mode: str):
                 # raising mode, as `_component_req_call` (issue #2483)
                 actual = infer_ir(arg, env.type_env, env.types, env.services,
                                   env.filename, op.line)
-                actual = infer_ir(arg, env.type_env, env.types, env.services)
                 if ptype and actual and not compatible(ptype, actual, env.types):
                     raise mismatch(env.filename, op.line,
                                    f"`{node['name']}.{op.name}` argument `{pname}`",
@@ -18947,8 +18885,9 @@ def _lower_postfix(expr: Postfix, env: Env, mode: str):
             _check_host_verb(
                 family, op.name,
                 _host_arg_types(family, host_args, env, env.filename, op.line),
-                env.host_locals[node["id"]], op.name, len(host_args),
                 env.filename, op.line)
+            _check_handoff_map_verb(env, node["id"], op.name, host_args,
+                                    env.filename, op.line)
         node = {
             "kind": "call",
             "target": node,
@@ -19414,7 +19353,6 @@ def _cap_keyed(key: str, cap_str: str) -> "object":
     del key  # the boundary is the declared token, never the local wiring key
     try:
         return cap_order.parse_stored_cap(cap_str)
-        return cap_order.parse_cap(cap_str)
     except cap_order.CapError:
         return cap_order.Cap("*", ())
 
@@ -19445,7 +19383,6 @@ def _collect_emit_caps_pairs(node, caps: set, requires_map: dict,
                              services: dict,
                              emitting: "frozenset | None" = None,
                              named: "set | None" = None) -> None:
-                             services: dict) -> None:
     """`_collect_emit_caps`, resolved to structured `Cap`s through the bridge.
 
     Every emission crossing the body makes, in every position (issue #1562):
@@ -19466,8 +19403,6 @@ def _collect_emit_caps_pairs(node, caps: set, requires_map: dict,
     (`_emitting_capabilities`); the fold element for one is the unnameable `*`
     and carries no token of its own (issue #1193, the model-reach crossing
     edge)."""
-    Same traversal (emit STEPS only), so a parameter-free body yields the same
-    set of elements as today, spelled as bare `Cap`s."""
     if isinstance(node, dict):
         if node.get("step") == "emit":
             caps.update(_emit_step_caps_pairs(node, requires_map, services))
@@ -19479,7 +19414,6 @@ def _collect_emit_caps_pairs(node, caps: set, requires_map: dict,
         for value in node.values():
             _collect_emit_caps_pairs(value, caps, requires_map, services,
                                      emitting, named)
-            _collect_emit_caps_pairs(value, caps, requires_map, services)
     elif isinstance(node, list):
         for value in node:
             _collect_emit_caps_pairs(value, caps, requires_map, services,
@@ -19505,7 +19439,6 @@ def _is_value_crossing(node: dict, requires_map: dict, services: dict,
         return bool(decl is not None and decl.emission)
     inst = _instance_get_decl(node, services)
     return bool(inst is not None and inst[1].emission)
-            _collect_emit_caps_pairs(value, caps, requires_map, services)
 
 
 def _spawn_reached_surface_pairs(components: list[dict],
@@ -19513,16 +19446,13 @@ def _spawn_reached_surface_pairs(components: list[dict],
                                  emitting: "frozenset | None" = None,
                                  named: "dict | None" = None
                                  ) -> dict[str, set]:
-                                 services: dict) -> dict[str, set]:
     """Per-component actual capability reach as structured `(T, P)` pairs,
     resolved through the bridge: the boundaries a component's own code crosses
     (the key-and-valuation of every `emit` step, and with `emitting` of every
     crossing in value position too, `*` for a host emission), so a
-    (the key-and-valuation of every `emit` step, `*` for a host emission), so a
     parameterized crossing survives into the attenuation fold as its valuation
     rather than degrading to a bare wiring key. `named`, when given, maps each
     component to the emitting externs and `fn`s it crosses by name."""
-    rather than degrading to a bare wiring key."""
     surface: dict[str, set] = {}
     for comp in components:
         requires_map = comp.get("requires") or {}
@@ -19530,7 +19460,6 @@ def _spawn_reached_surface_pairs(components: list[dict],
         names: "set | None" = None if named is None else set()
         _collect_emit_caps_pairs(comp.get("body") or [], caps, requires_map,
                                  services, emitting, names)
-                                 services)
         surface[comp["name"]] = caps
         if named is not None:
             named[comp["name"]] = names
@@ -19720,7 +19649,6 @@ def _declares_calls_ceiling(services: dict) -> bool:
             for capstr in (m.capabilities or ()):
                 try:
                     _, ceils = cap_order.split_ceilings(cap_order.parse_stored_cap(capstr))
-                    _, ceils = cap_order.split_ceilings(cap_order.parse_cap(capstr))
                 except cap_order.CapError:
                     continue
                 if "calls" in ceils:
@@ -19767,12 +19695,10 @@ def _check_declared_ceilings(components: list[dict], services: dict,
         entry = report[cname]
         for token, cell in entry["per_capability"].items():
             _, ceils = cap_order.split_ceilings(cap_order.parse_stored_cap(token))
-            _, ceils = cap_order.split_ceilings(cap_order.parse_cap(token))
             declared = ceils.get("calls")
             if declared is None:
                 continue
             bare = cap_order.split_ceilings(cap_order.parse_stored_cap(token))[0].to_str()
-            bare = cap_order.split_ceilings(cap_order.parse_cap(token))[0].to_str()
             line = comp_line.get(cname, 1)
             src = comp_src.get(cname) or filename
             if cell["kind"] == "bounded" and cell["bound"] > declared:
@@ -19868,7 +19794,6 @@ def _ceiling_attenuation_check(held: set, child_reach: set) -> "list[dict]":
                 # name `p` is not passed; `split_ceilings` has already
                 # canonicalized both sides to `int`.
                 if narrow is None or not cap_order._param_leq(narrow, wide):
-                if narrow is None or not cap_order._param_leq(p, narrow, wide):
                     fails.append({"cap": c, "param": p,
                                   "child": narrow, "parent": wide})
             if not fails:
@@ -19908,7 +19833,6 @@ def _check_kernel_boundary(components: list[dict], services: dict,
     WHICH WAY IT FAILS. Toward refusing, at both unknowns, and the reading of
     each is `kernel_boundary`'s rather than this function's: the unnameable `*`
     is disjoint from nothing (`cap_order.disjoint`'s own rule), and a `svc:`
-    is disjoint from nothing (`cap_order.disjoint`'s own rule), and a `key:`
     element - a boundary whose declaration names no capability token - is an
     UNDECLARED reach, which is not an empty one. The second is decided against
     the DECLARATIONS (`_undeclared_elements`), not read off the token, because
@@ -19917,11 +19841,6 @@ def _check_kernel_boundary(components: list[dict], services: dict,
     profile (`untrusted`), which is what "a generated component" means here;
     the first-party tree is the subject of the loop, not a candidate passing
     through admission, and a DECLARED kernel token is refused on both sides.
-    UNDECLARED reach, which is not an empty one. That second reading is scoped
-    to a candidate admitted under the untrusted-author profile (`untrusted`),
-    which is what "a generated component" means here; the first-party tree is
-    the subject of the loop, not a candidate passing through admission, and a
-    DECLARED kernel token is refused on both sides.
 
     `manifest` is item 519's product record if it is present. Its
     `model_reach[].effective` is the per-edge ceiling statement, consumed
@@ -19991,7 +19910,6 @@ def _check_kernel_boundary(components: list[dict], services: dict,
         hits = _kb.offending(effective,
                              undeclared_reaches_kernel=bool(untrusted),
                              undeclared=undeclared)
-                             undeclared_reaches_kernel=bool(untrusted))
         if hits:
             first_member, first_element = hits[0]
             members = []
@@ -20031,18 +19949,6 @@ def _check_kernel_boundary(components: list[dict], services: dict,
                            f"on `{_cap_render(first_element)}`'s method, the "
                            f"repair issue #1265 sequenced before this arm - so "
                            f"the reach can be compared with the kernel's")
-            if _kb._undeclared(first_element):
-                why = (f"`{comp['name']}` reaches an unnameable host boundary, "
-                       f"and an unnameable reach is not an empty one: nothing "
-                       f"in this composition states that it stops short of the "
-                       f"kernel, so it is not provably disjoint from it. An "
-                       f"authority surrogate that declares no reach lands here "
-                       f"too, because an omitted declaration is not a proof of "
-                       f"narrowness (item 519)")
-                fix = ("name the boundary - give the crossing a declared "
-                       "capability, or give the model role it routes through "
-                       "a `reaches [...]` clause - so the reach can be "
-                       "compared with the kernel's, or drop the crossing")
             else:
                 why = (f"`{comp['name']}` holds "
                        f"`{_cap_render(first_element)}`, which is the kernel's "
@@ -20218,7 +20124,6 @@ def _model_reach_caps(role) -> set:
             continue
         try:
             out.add(cap_order.parse_stored_cap(token))
-            out.add(cap_order.parse_cap(token))
         except cap_order.CapError:
             out.add(cap_order.Cap("*", ()))
     return out
@@ -20226,16 +20131,12 @@ def _model_reach_caps(role) -> set:
 
 def _consults_a_model(held: set) -> bool:
     """Whether a role has a ceiling to widen over this component (519).
-    """Whether a component holds a boundary that could be a model call (519).
 
     THE EXEMPTION IS "REACHES NOTHING", NOT "HOLDS NO MODEL TOKEN". A role
     steers a component by choosing among the boundaries the component can
     reach, so a component that reaches none has no ceiling for a role to widen
     (docs/design/541-model-in-attenuation.md, section 3.1). That is the whole
     of the exemption, and `held` non-empty is exactly it.
-    A sound over-approximation, in the direction the rest of this file takes:
-    a held boundary counts unless its DECLARED capability token proves it is
-    some other boundary. Three shapes count -
 
     This used to read the held tokens instead and count a component only when
     one of them was `model.*`, the unnameable `*`, or a `svc:` element
@@ -20246,13 +20147,6 @@ def _consults_a_model(held: set) -> bool:
     because `net` is not spelled `model.` anything. Whether the author wrote a
     `route model` block is the declaration that a model steers this component;
     the spelling of what it holds is not.
-    * a token whose head is `model` (the declared model crossing, item 343 -
-      the same token `revl.taint` reads for the origin ceiling);
-    * the unnameable `*` (a host emission or a first-class dispatch, which no
-      `emission[...]` list can name and which may therefore be a model call);
-    * a `svc:` element (`_UNDECLARED_NS`, item 561) - a boundary whose
-      declaration names no capability token at all, so nothing rules a model
-      call out.
 
     The gate reads the HELD set rather than the component's own emit steps
     because a provider body crosses through a `requires` key, and it is the
@@ -20427,21 +20321,6 @@ def _spawn_base_with_model(base: dict, components: list[dict], services: dict,
         return base
     return {name: set(caps) | reach_of.get(name, set())
             for name, caps in base.items()}
-    A component whose held boundaries are all declared non-model tokens
-    consults no model, and a `route model` block over it places a call it
-    cannot make. That is not an exemption: a role steers a component by
-    choosing among the boundaries the component can reach, so a component that
-    reaches none has no ceiling for a role to widen. The gate reads the HELD
-    set rather than the component's own emit steps because a provider body
-    crosses through a `requires` key, and it is the key's service that declares
-    the `model.*` token - the body only names the key."""
-    for cap in held:
-        token = cap.token
-        if token == "*" or token.startswith(_UNDECLARED_NS):
-            return True
-        if token == "model" or token.startswith("model."):
-            return True
-    return False
 
 
 def _check_model_attenuation(components: list[dict], services: dict,
@@ -20450,7 +20329,6 @@ def _check_model_attenuation(components: list[dict], services: dict,
                              emitting: "frozenset | None" = None,
                              emitting_caps: "dict | None" = None,
                              lines: "dict | None" = None) -> list[dict]:
-                             filename: str) -> list[dict]:
     """The model role in the capability attenuation product (item 519).
 
     A model is an AUTHORITY SURROGATE: it picks which capability the component
@@ -20470,7 +20348,6 @@ def _check_model_attenuation(components: list[dict], services: dict,
     `fs.write(path="/tmp")` is refused.
 
     WHICH WAY IT FAILS. Toward refusing, at every unknown. A role that declares
-    WHICH WAY IT FAILS. Toward refusing, at both unknowns. A role that declares
     no `reaches [...]` clause reaches the unnameable `*`
     (`model_route.UNDECLARED_REACH`), which no held set covers - reading
     silence as "reaches nothing" would make an unknown model inert in the
@@ -20482,48 +20359,27 @@ def _check_model_attenuation(components: list[dict], services: dict,
     by its `model.<role>` token is an edge whether or not a `route model`
     block names the role (`_model_reach_edges`), so leaving the block out is
     not a way out of the product.
-    crossing whose declared token does not PROVE it is some other boundary
-    counts as a model call (`_consults_a_model`).
 
     SCOPE. The roles a component's `route model` block NAMES, and the roles
     its crossings are placed on (slice 2), against what that component holds,
     where what it holds includes every crossing its body makes in every
     position (issue #1562's reading). A named role no crossing reaches is
     still folded in, which over-approximates in the refusing direction.
-    SCOPE. Slice 1 of `docs/design/541-model-in-attenuation.md`: the roles a
-    component's `route model` block NAMES, against what that component holds.
-    Which role a given crossing actually reaches is item 512's slice 4 (the
-    crossing carries a `model.<role>` token), and until it lands every named
-    role is folded in, which over-approximates in the refusing direction.
-    "Names" means every candidate of an item-515 ordered set and not only its
-    head: a fallback the scheduler may pick is a role the component routes
-    through, so folding only the head would let the first fallback widen a
-    ceiling the head respects.
 
     Returns the per-edge product record for the audit surface; raises on a
     widening. Inert - not even a fold - for a program that declares no role."""
     if not roles:
-    widening. Inert - not even a fold - for a program that declares no role,
-    which is every program on the tree today."""
-    if not roles or not routes:
         return []
     from . import cap_order  # noqa: PLC0415 - lazy, avoids an import cycle
     crossed_names: dict = {}
     base = _spawn_reached_surface_pairs(components, services, emitting,
                                         crossed_names)
-    base = _spawn_reached_surface_pairs(components, services)
     product: list[dict] = []
     for comp in components:
         actions = (routes or {}).get(comp["name"]) or {}
         held, edges = _model_consult(comp, actions, base, services, roles,
                                      crossed_names, emitting_caps, lines)
         if not edges:
-        actions = routes.get(comp["name"])
-        if not actions:
-            continue
-        own = base.get(comp["name"], set())
-        held = _strip_ceilings(_held_capabilities_pairs(comp, own, services))
-        if not _consults_a_model(held):
             continue
         where = comp.get("source") or filename
         held_str = _model_held_str(held)
@@ -20597,73 +20453,6 @@ def _check_model_attenuation(components: list[dict], services: dict,
                 # the one slice 1 recorded, and `kernel_boundary` reads by key
                 row["crossing"] = edge["crossing"]
             product.append(row)
-        held_str = ", ".join(f"`{s}`" for s in _cap_sorted_strs(held)) \
-            or "no capabilities"
-        for action in sorted(actions):
-            for origin in sorted(actions[action]):
-                placement = actions[action][origin]
-                # EVERY candidate of an item-515 ordered set, not just the
-                # head: a fallback the scheduler may pick is a role the
-                # component routes through, and a reach checked only on the
-                # head would be widened by the first fallback. A one-role arm
-                # has a one-tuple here, so a program written against item 512
-                # folds exactly what it folded before.
-                for name in placement.get("candidates", (placement["role"],)):
-                    role = roles[name]
-                    reach = _strip_ceilings(_model_reach_caps(role))
-                    extra = cap_order.covers_set(held, reach)
-                    if extra:
-                        extra = sorted(extra, key=lambda c: c.to_str())
-                        offending = ", ".join(_cap_offending(c) for c in extra)
-                        if role.reach_declared:
-                            why = (f"model role `{role.name}` declares "
-                                   f"`reaches [{', '.join(role.reach_tokens)}]` on "
-                                   f"line {role.line}")
-                            fix = (f"narrow `{role.name}`'s `reaches [...]` to what "
-                                   f"`{comp['name']}` holds, or add the matching "
-                                   f"`requires` to `{comp['name']}` so it holds what "
-                                   f"the model it consults can reach")
-                        else:
-                            why = (f"model role `{role.name}` (line {role.line}) "
-                                   f"declares no reach, so its reach is the "
-                                   f"unnameable `*`")
-                            fix = (f"declare it - `model role {role.name} "
-                                   f"{role.residence} reaches [...]` - naming the "
-                                   f"capabilities a call to it can reach; an "
-                                   f"undeclared reach is not an empty one, because "
-                                   f"a model that steers a component is exactly the "
-                                   f"one whose reach must be written down")
-                        raise RevlError(
-                            where, placement.get("line", comp.get("line", 1)),
-                            f"`{comp['name']}` routes `{action}` ({origin}) through "
-                            f"model role `{role.name}`, which reaches {offending}, "
-                            f"but `{comp['name']}` holds only {held_str} - a "
-                            f"component's effective ceiling is the pair's, so a "
-                            f"model may not reach past the component that consults "
-                            f"it (G-MODEL-PLACE)",
-                            hint=f"{why}. A model role is an authority surrogate: it "
-                                 f"chooses which capability the component reaches "
-                                 f"for, so routing through it widens the component's "
-                                 f"effective ceiling to the union "
-                                 f"(docs/capability-attenuation.md, item 519). "
-                                 f"{fix}",
-                            code=_model_route.CODE,
-                            category="capability-attenuation",
-                        )
-                    product.append({
-                        "component": comp["name"],
-                        "action": action,
-                        "origin": origin,
-                        "role": role.name,
-                        "residence": role.residence,
-                        "holds": _cap_sorted_strs(held),
-                        "reaches": _cap_sorted_strs(reach),
-                        "effective": _cap_sorted_strs(held),
-                        "attenuated": _cap_sorted_strs(
-                            {c for c in held
-                             if not cap_order.covered_by_any(reach, c)}),
-                        "reach_declared": role.reach_declared,
-                    })
     # `role` joins the sort key only to keep an ordered candidate set stable;
     # a one-role arm produces one record per (component, action, origin), so
     # the order is the one item 519 shipped.
@@ -20680,7 +20469,6 @@ def _check_spawn_attenuation(components: list[dict], services: dict,
                              routes: "dict | None" = None,
                              emitting_caps: "dict | None" = None,
                              lines: "dict | None" = None) -> list[dict]:
-                             untrusted: bool = False) -> list[dict]:
     """Capability attenuation on spawn (item 66, extended by item 294): a
     spawned child's capability set must be a **checked subset** of its
     spawner's (monotone shrinkage, the direction §5 admits for purity). A spawn
@@ -20740,7 +20528,6 @@ def _check_spawn_attenuation(components: list[dict], services: dict,
     what the spawner is measured against is still what it HOLDS (see
     `_spawn_base_with_model`). Inert - byte-identical - for a program that
     declares no role."""
-    symbol stays refused (fail closed), never admitted."""
     edges = spawn_reg.get("edges") or []
     if not edges:
         return []
@@ -20752,8 +20539,6 @@ def _check_spawn_attenuation(components: list[dict], services: dict,
         _spawn_base_with_model(base, components, services, roles, routes,
                                emitting, emitting_caps, lines, crossed_names),
         edges)
-    base = _spawn_reached_surface_pairs(components, services)
-    reachable = _spawn_surface_closure(base, edges)
 
     chain: list[dict] = []
     seen: set = set()

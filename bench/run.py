@@ -26,6 +26,7 @@ Usage:
 """
 
 import argparse
+import contextlib
 import datetime
 import json
 import math
@@ -106,20 +107,15 @@ def load_variant_prompt(variant: str) -> str:
         return (BENCH / "prompts" / "raw-ts.md").read_text(encoding="utf-8")
     if variant == MCP_VARIANT:
         return (BENCH / "prompts" / "mcp.md").read_text(encoding="utf-8")
-        return (BENCH / "prompts" / "raw-ts.md").read_text()
     if variant == "v1":
         return (BENCH / "prompts" / "v1.md").read_text(encoding="utf-8")
-        return (BENCH / "prompts" / "v1.md").read_text()
     if variant == "v2":
         return (BENCH / "prompts" / "v2.md").read_text(encoding="utf-8")
-        return (BENCH / "prompts" / "v2.md").read_text()
     if variant == "v2host":
         return (
             (BENCH / "prompts" / "v2.md").read_text(encoding="utf-8")
-            (BENCH / "prompts" / "v2.md").read_text()
             + "\n\n"
             + (BENCH / "prompts" / "v2host.md").read_text(encoding="utf-8")
-            + (BENCH / "prompts" / "v2host.md").read_text()
         )
     raise SystemExit(f"unknown variant {variant!r}")
 
@@ -157,17 +153,7 @@ def compile_check(code: str, name: str):
     lazy import inside the compiler resolved to the new one, so
     `except RevlError` stopped catching the compiler's own refusals."""
     global _GRADED_BY
-    reported rather than crashing the run."""
-    src = str(COMPILER_ROOT / "src")
-    saved_path = list(sys.path)
-    saved = {m: mod for m, mod in sys.modules.items() if _is_revl(m)}
-    if src in sys.path:
-        sys.path.remove(src)
-    sys.path.insert(0, src)
-    for mod in saved:
-    for mod in [m for m in list(sys.modules) if m == "revl" or m.startswith("revl.")]:
-        del sys.modules[mod]
-    try:
+    with _fresh_revl():
         try:
             import revl  # noqa: PLC0415
             from revl import RevlError, compile_source  # noqa: PLC0415
@@ -181,24 +167,83 @@ def compile_check(code: str, name: str):
             return False, str(exc)
         except Exception as exc:
             return False, f"[compiler crash] {type(exc).__name__}: {exc}"
+
+
+@contextlib.contextmanager
+def _fresh_revl():
+    """Import `revl` fresh from COMPILER_ROOT for the duration of the block,
+    then put the process's own `revl` modules and `sys.path` back (see
+    `compile_check`)."""
+    src = str(COMPILER_ROOT / "src")
+    saved_path = list(sys.path)
+    saved = {m: mod for m, mod in sys.modules.items() if _is_revl(m)}
+    if src in sys.path:
+        sys.path.remove(src)
+    sys.path.insert(0, src)
+    for mod in saved:
+        del sys.modules[mod]
+    try:
+        yield
     finally:
         for mod in [m for m in sys.modules if _is_revl(m)]:
             del sys.modules[mod]
         sys.modules.update(saved)
         sys.path[:] = saved_path
-        from revl import RevlError, compile_source
-    except Exception as exc:  # compiler tree mid-edit
-        return False, f"[compiler import failed] {exc}"
-    try:
-        compile_source(code, name)
-        return True, None
-    except RevlError as exc:
-        return False, str(exc)
-    except Exception as exc:
-        return False, f"[compiler crash] {type(exc).__name__}: {exc}"
 
 
-# --- runners ---------------------------------------------------------------
+# A bound on the edits applied to one candidate. Each edit is verified only
+# against its own refusal, so this stops fixes that trade refusals elsewhere
+# in the file back and forth.
+AUTOFIX_MAX_EDITS = 8
+
+
+def next_fix(code: str, name: str):
+    """The first verified edit the compiler offers for a refused candidate, as
+    `(record, patched_code)`, or None when no diagnostic carries one.
+
+    The edit comes from `revl.lsp.fixgen.generate_fix`, the engine behind the
+    LSP quick fix and `fix_code`: it applies its candidate edit and recompiles
+    before returning it, so it never hands back an edit that leaves the
+    refusal in place (docs/fix-code.md, "verified or nothing"). It is imported
+    from the same compiler tree `compile_check` grades with."""
+    with _fresh_revl():
+        try:
+            from revl.lsp.analysis import compute_diagnostics  # noqa: PLC0415
+            from revl.lsp.fixgen import apply_edits, generate_fix  # noqa: PLC0415
+        except Exception as exc:  # compiler tree mid-edit
+            print(f"  !! autofix unavailable: {type(exc).__name__}: {exc}",
+                  file=sys.stderr)
+            return None
+        try:
+            for diagnostic in compute_diagnostics(code, name):
+                fix = generate_fix(code, diagnostic, name)
+                if fix is not None:
+                    patched = apply_edits(code, fix.edits)
+                    if patched != code:
+                        return ({"code": fix.code, "title": fix.title,
+                                 "edits": fix.edits}, patched)
+        except Exception as exc:  # a fix crash is no fix, never a lost run
+            print(f"  !! autofix crashed: {type(exc).__name__}: {exc}",
+                  file=sys.stderr)
+        return None
+
+
+def autofix(code: str, name: str, ok: bool, error):
+    """Apply the compiler's verified edits to a refused candidate, one at a
+    time with a recompile after each, until it is clean or no diagnostic
+    carries an edit. Returns `(code, ok, error, applied)`; `applied` lists
+    each edit as `{code, title, edits}` and is empty when nothing applied, in
+    which case the candidate comes back unchanged."""
+    applied = []
+    while not ok and len(applied) < AUTOFIX_MAX_EDITS:
+        found = next_fix(code, name)
+        if found is None:
+            break
+        record, code = found
+        applied.append(record)
+        ok, error = compile_check(code, name)
+    return code, ok, error, applied
+
 
 def run_cline(system: str, prompt: str, model: str | None, provider: str | None,
               timeout: int, inline_system: bool):
@@ -459,12 +504,10 @@ def run_one_probed(spec: dict, system: str, run_dir: Path, args,
                       args.raw_ts_cycles),
     }[variant]
     task = reminder.format(brief=spec["brief"], services=spec["services"])
-    task = RAW_TS_REMINDER.format(brief=spec["brief"], services=spec["services"])
     t0 = time.time()
     try:
         if args.runner == "mock":
             reply = mock(spec)
-            reply = run_mock_raw_ts(spec)
         elif args.runner == "local":
             reply = run_local(system, task, args.model, args.base_url,
                               args.timeout, args.max_tokens)
@@ -474,26 +517,19 @@ def run_one_probed(spec: dict, system: str, run_dir: Path, args,
     except Exception as exc:
         print(f"  !! {spec['id']}/{variant}: runner error: {exc}", file=sys.stderr)
         return {"spec": spec["id"], "variant": variant, "summary": True,
-        print(f"  !! {spec['id']}/{RAW_TS_VARIANT}: runner error: {exc}", file=sys.stderr)
-        return {"spec": spec["id"], "variant": RAW_TS_VARIANT, "summary": True,
                 "status": "error", "leaked": True, "leaked_categories": [],
                 "error": f"[runner error] {exc}", "duration_s": round(time.time() - t0, 2)}
     dur = round(time.time() - t0, 2)
     code = extract_code(reply["text"])
     adir = run_dir / spec["id"] / variant
-    adir = run_dir / spec["id"] / RAW_TS_VARIANT
     adir.mkdir(parents=True, exist_ok=True)
     (adir / "attempt-1.ts").write_text(code, encoding="utf-8")
     rec = probe(code, cycles, f"{run_dir.name}__{spec['id']}")
-    (adir / "attempt-1.ts").write_text(code)
-    rec = probe_source(code, cycles=args.raw_ts_cycles, name=f"{run_dir.name}__{spec['id']}")
     flag = {"clean": "clean", "leaked": "LEAK", "error": "error"}[rec["status"]]
     extra = (" — " + ", ".join(rec["leaked_categories"])) if rec["leaked_categories"] \
         else (f" — {rec['error']}" if rec.get("error") else "")
     print(f"  {spec['id']}/{variant}: {flag}{extra}")
     return {"spec": spec["id"], "variant": variant, "summary": True,
-    print(f"  {spec['id']}/{RAW_TS_VARIANT}: {flag}{extra}")
-    return {"spec": spec["id"], "variant": RAW_TS_VARIANT, "summary": True,
             "model": reply.get("model"), "duration_s": dur,
             "cost": reply.get("cost"), "cost_total": reply.get("cost") or 0.0,
             "tokens_in": reply.get("tokens_in"),
@@ -562,8 +598,12 @@ def main():
     ap.add_argument("--raw-ts-cycles", type=int, default=DEFAULT_CYCLES,
                     help="load/unload cycles for the probe-scored hosts, raw-ts "
                          f"and mcp (default {DEFAULT_CYCLES})")
-                    help="mount/unmount cycles for the raw-ts residue probe "
-                         f"(default {DEFAULT_CYCLES}); only used by the raw-ts variant")
+    ap.add_argument("--no-autofix", dest="autofix", action="store_false",
+                    help="re-ask the model on every refusal, even one the "
+                         "compiler carries a verified edit for. By default "
+                         "those edits are applied (and recorded as "
+                         "`autofixed`) before the model is asked again; run "
+                         "once with and once without to report both arms.")
     args = ap.parse_args()
 
     if args.runner == "local" and args.model is None:
@@ -576,7 +616,6 @@ def main():
             raise SystemExit(f"no src/revl under {COMPILER_ROOT}")
 
     all_specs = json.loads((BENCH / "specs.json").read_text(encoding="utf-8"))["specs"]
-    all_specs = json.loads((BENCH / "specs.json").read_text())["specs"]
     if args.specs == "all":
         specs = all_specs
     elif args.specs.isdigit():
@@ -631,16 +670,12 @@ def main():
             # compile-rate. The revl compile-rate path below is left untouched.
             if variant in PROBED_VARIANTS:
                 raw = run_one_probed(spec, system, run_dir, args, variant)
-            if variant == RAW_TS_VARIANT:
-                raw = run_one_raw_ts(spec, system, run_dir, args)
                 rows.append(raw)
                 if variant == RAW_TS_VARIANT:
                     raw_rows.append(raw)
                 results_path.write_text(
                     "\n".join(json.dumps(r) for r in rows) + "\n",
                     encoding="utf-8")
-                raw_rows.append(raw)
-                results_path.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
                 continue
 
             task = OUTPUT_REMINDER.format(brief=spec["brief"], services=spec["services"])
@@ -651,6 +686,7 @@ def main():
             turn_count_total, turn_count_seen = 0, False
             tokens_in_complete, turn_count_complete = True, True
             invocation_count = 0
+            applied = None  # the autofix edits on the latest attempt
             for attempt in range(1, args.max_iters + 1):
                 invocation_count += 1
                 t0 = time.time()
@@ -694,8 +730,19 @@ def main():
                 adir.mkdir(parents=True, exist_ok=True)
                 (adir / f"attempt-{attempt}.rvl").write_text(
                     code, encoding="utf-8")
-                (adir / f"attempt-{attempt}.rvl").write_text(code)
                 ok, error = compile_check(code, f"{spec['id']}.rvl")
+                applied = None
+                if args.autofix:
+                    # The compiler's own verified edits go in before the model
+                    # is re-asked: a refusal it can repair costs no model turn.
+                    # attempt-N.rvl stays the model's text; the patched file
+                    # sits beside it (outside the attempt-*.rvl glob rescoring
+                    # reads).
+                    code, ok, error, applied = autofix(
+                        code, f"{spec['id']}.rvl", ok, error)
+                    if applied:
+                        (adir / f"autofix-{attempt}.rvl").write_text(
+                            code, encoding="utf-8")
                 rows.append({"spec": spec["id"], "variant": variant,
                              "model": model_seen, "attempt": attempt, "ok": ok,
                              "error": error, "duration_s": dur,
@@ -712,8 +759,12 @@ def main():
                              "reasoning_chars": reply.get("reasoning_chars"),
                              "answer_from_reasoning": reply.get("answer_from_reasoning"),
                              "finish_reason": reply.get("finish_reason")})
+                if applied is not None:
+                    rows[-1]["autofixed"] = applied
                 status = "green" if ok else "red"
                 print(f"  {spec['id']}/{variant} attempt {attempt}: {status}"
+                      + (f" (autofixed: {', '.join(a['code'] for a in applied)})"
+                         if applied else "")
                       + (f" — {error.splitlines()[0][:100]}" if error else ""))
                 if ok:
                     green_at = attempt
@@ -732,10 +783,11 @@ def main():
                          # beside iterations-to-green (bench/tokens.py). None when
                          # the provider reported no token usage.
                          "tokens_to_green": tokens_total if tokens_seen else None})
+            if args.autofix:
+                rows[-1]["green_by_autofix"] = bool(green_at and applied)
             results_path.write_text(
                 "\n".join(json.dumps(r) for r in rows) + "\n",
                 encoding="utf-8")
-            results_path.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
 
     write_summary(run_dir, rows, raw_rows, args)
     print(f"\nresults: {results_path}\nsummary: {run_dir / 'summary.md'}")
@@ -749,8 +801,6 @@ def scoring_compiler() -> str:
     if path is None:
         mod = sys.modules.get("revl")
         path = getattr(mod, "__file__", None) if mod else None
-    mod = sys.modules.get("revl")
-    path = getattr(mod, "__file__", None) if mod else None
     if not path:
         return "revl was never imported"
     parent = Path(path).parent
@@ -769,10 +819,12 @@ def scoring_compiler() -> str:
 def write_summary(run_dir: Path, rows: list, raw_rows: list, args):
     finals = [r for r in rows if r.get("summary")
               and r["variant"] not in PROBED_VARIANTS]
-    finals = [r for r in rows if r.get("summary") and r["variant"] != RAW_TS_VARIANT]
     lines = ["# syntax-2.0 acceptance benchmark — run summary", "",
              f"runner: `{args.runner}`" + (f" · model: `{args.model}`" if args.model else ""),
              f"max iterations: {args.max_iters}",
+             # whether a verified compiler edit was applied before a re-ask
+             # (`--no-autofix` turns it off); the two arms are separate runs
+             f"autofix: {'on' if getattr(args, 'autofix', False) else 'off'}",
              # Which compiler graded this. An editable install of revl registers
              # a meta-path finder that is consulted before sys.path, so a run
              # launched from the wrong interpreter can score against a different
@@ -781,16 +833,13 @@ def write_summary(run_dir: Path, rows: list, raw_rows: list, args):
              f"scored by: `{scoring_compiler()}`", ""]
     revl_variants = [v for v in args.variants.split(",")
                      if v not in PROBED_VARIANTS]
-    revl_variants = [v for v in args.variants.split(",") if v != RAW_TS_VARIANT]
     if revl_variants:
         lines += ["## revl variants — compile-gated (residue refused at compile)", "",
                   "| variant | specs | first-pass compile | green ≤ max iters | "
                   "mean compile attempts | mean model turns to green | "
                   "mean tokens_in to green | "
-                  "mean output tokens-to-green | cost |",
-                  "|---|---|---|---|---:|---:|---:|---:|---:|"]
-                  "| variant | specs | first-pass compile | green ≤ max iters | mean iters-to-green | mean tokens-to-green | cost |",
-                  "|---|---|---|---|---|---|---|"]
+                  "mean output tokens-to-green | cost | green via autofix |",
+                  "|---|---|---|---|---:|---:|---:|---:|---:|---:|"]
     for variant in revl_variants:
         vs = [r for r in finals if r["variant"] == variant]
         if not vs:
@@ -816,9 +865,14 @@ def write_summary(run_dir: Path, rows: list, raw_rows: list, args):
         mean_tokens_in = (f"{sum(tokens_in) / len(tokens_in):.0f}"
                           if tokens_in else "—")
         cost = sum(r.get("cost_total") or 0 for r in vs)
+        # cells whose green attempt needed a compiler edit; "—" for a run
+        # with autofix off (its rows carry no `green_by_autofix`)
+        by_fix = [r for r in vs if "green_by_autofix" in r]
+        via_fix = (f"{sum(1 for r in by_fix if r['green_by_autofix'])}/{n}"
+                   if by_fix else "—")
         lines.append(f"| {variant} | {n} | {first}/{n} ({100 * first / n:.0f}%) "
                      f"| {len(green)}/{n} | {mean_iters} | {mean_turns} | "
-                     f"{mean_tokens_in} | {mean_toks} | ${cost:.2f} |")
+                     f"{mean_tokens_in} | {mean_toks} | ${cost:.2f} | {via_fix} |")
 
     invocation_rows = [r for r in rows
                        if not r.get("summary")
@@ -844,7 +898,6 @@ def write_summary(run_dir: Path, rows: list, raw_rows: list, args):
                 f"{turns if turns is not None else '—'} | "
                 f"{tokens_in if tokens_in is not None else '—'} | {per_turn} |"
             )
-                     f"| {len(green)}/{n} | {mean_iters} | {mean_toks} | ${cost:.2f} |")
     unsolved = [(r["spec"], r["variant"]) for r in finals if not r["green_at"]]
     if unsolved:
         lines += ["", "Unsolved: " + ", ".join(f"{s}/{v}" for s, v in unsolved)]
@@ -865,7 +918,6 @@ def write_summary(run_dir: Path, rows: list, raw_rows: list, args):
 
     (run_dir / "summary.md").write_text(
         "\n".join(lines) + "\n", encoding="utf-8")
-    (run_dir / "summary.md").write_text("\n".join(lines) + "\n")
 
 
 if __name__ == "__main__":

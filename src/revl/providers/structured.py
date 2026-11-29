@@ -55,8 +55,6 @@ THE LOCAL ENGINE (optional)
 ---------------------------
 With `llguidance` installed (`pip install '.[constrain]'` from a checkout), two
 things are checked that are otherwise not:
-With `llguidance` installed (`pip install revl[constrain]`), two things are
-checked that are otherwise not:
 
 * a derived GBNF grammar is compiled by a real grammar engine before an
   adapter sends it, and an adapter will not claim a grammar that engine
@@ -181,7 +179,8 @@ def _gemini_node(node, gaps: list):
         if extra is False:
             gaps.append("a closed object: `responseSchema` has no "
                         "`additionalProperties: false`, so extra members are "
-                        "not excluded by the decoder")
+                        "not excluded by the decoder and the response validator "
+                        "refuses them (issue #3196)")
     return out
 
 

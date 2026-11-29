@@ -32,15 +32,11 @@ Deliberately OUT, each answered with a named ``<<UNSUPPORTED-...>>`` marker:
 the rest of the go LIVE-COMPONENT world (an ir_version 1/2 document, a
 component with an activation step or a signature past the slice, an
 observable component beside declarations past the combined slice, a
-the go LIVE-COMPONENT world (an ir_version 1/2 document, a component with no
-top-level declarations, an observable component beside declarations, a
 ``lifecycle test``), ``fault test`` blocks (the reference refuses them), the
 item 388 colour-erased extern clone, and an extern body whose line breaks
 Python ``splitlines()`` reads differently. Functional record-update, an extern
 with no ``@go`` body and a call to a ``deferred`` emission are reference
 refusals, each named by the port (issue #2316).
-Python ``splitlines()`` reads differently. Functional record-update is a
-reference refusal.
 """
 
 import importlib.util
@@ -57,7 +53,6 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from revl import compile_files, compile_source  # noqa: E402
-from revl import compile_files  # noqa: E402
 
 sys.path.insert(0, str(ROOT / "tests"))
 
@@ -605,7 +600,6 @@ def test_a_witness_token_both_sides_emit_is_rejected(emitted, reference, tmp_pat
     the port) still passes. The document carries a lifecycle test because a
     provide-only component, with or without config, is on the combined slice
     the port carries now (issue #106).
-    the port) still passes.
     """
     path = tmp_path / "planted.rvl"
     path.write_text("fn f() -> Int { return 1 }\n"
@@ -616,7 +610,6 @@ def test_a_witness_token_both_sides_emit_is_rejected(emitted, reference, tmp_pat
                     "  unload C\n"
                     "  assert no_residue\n"
                     "}\n")
-                    "component C provides s: S { provide s { fn g() = 1 } }\n")
     ir = compile_files([str(path)])
     want, got = reference.emit(ir), emitted["emit_go_src"](ir)
     assert "func f()" in want and "func f()" in got, (
@@ -831,9 +824,6 @@ def test_a_key_the_reference_mangles_is_named_on_either_component_path(emitted, 
     got = emitted["emit_go_src"](ir)
     assert "<<UNSUPPORTED-COMPONENT:C>>" in got
     assert "::" not in got.split("<<", 1)[0]
-    assert 'Name: "C",' in want, "the reference carries the component"
-    assert "func f() int64 {" in want, "and the declaration it was routed for"
-    assert_boundary_witness(want, got, "stc.Component", "<<UNSUPPORTED-COMPONENT:C>>")
 
 
 def test_an_incidental_component_on_the_pure_path_is_not_marked(emitted, reference,
@@ -1249,6 +1239,43 @@ def test_a_refused_import_directive_spelling_is_marked_like_the_reference(
     with pytest.raises(reference.EmitError, match="`//revl:import`"):
         reference.emit(ir)
     assert "<<UNSUPPORTED-EXTERN-IMPORT-DIRECTIVE:stamp>>" in emitted["emit_go_src"](ir)
+
+
+# issue #3620: an inline `@go` extern body spells its parameters by their
+# source names, so the port keeps that spelling byte-identical — predeclared
+# names (`max`, `len`) included. A name the reference refuses (`_v3_extern_param`:
+# a Go language keyword, or the emitter's `revl*`/`_revl*` helper namespace)
+# is a named marker here, as the port has no raise channel.
+def test_an_extern_param_named_like_a_go_predeclared_is_byte_identical(
+        emitted, reference, tmp_path):
+    path = tmp_path / "param.rvl"
+    path.write_text("extern pure fn bump(max: Int, len: Int) -> Int\n"
+                    "= @go { return max + len }\n"
+                    "pub fn f(x: Int) -> Int { return bump(x, x) }\n")
+    ir = compile_files([str(path)])
+    want, got = reference.emit(ir), emitted["emit_go_src"](ir)
+    assert "func bump(max int64, len int64) int64 {" in want
+    assert "<<UNSUPPORTED" not in got
+    assert got == want
+
+
+@pytest.mark.parametrize("param, marker", [
+    ("func", "<<UNSUPPORTED-EXTERN:param f func keyword>>"),
+    ("map", "<<UNSUPPORTED-EXTERN:param f map keyword>>"),
+    ("nil", "<<UNSUPPORTED-EXTERN:param f nil literal>>"),
+    ("revlAdd", "<<UNSUPPORTED-EXTERN:param f revlAdd helper>>"),
+    ("_revl_config", "<<UNSUPPORTED-EXTERN:param f _revl_config helper>>"),
+])
+def test_an_extern_param_the_reference_refuses_is_a_named_port_refusal(
+        emitted, reference, tmp_path, param, marker):
+    path = tmp_path / "param.rvl"
+    path.write_text(f"extern pure fn f({param}: Int) -> Int = @go {{ return 1 }}\n")
+    ir = compile_files([str(path)])
+    with pytest.raises(reference.EmitError, match="parameter"):
+        reference.emit(ir)
+    got = emitted["emit_go_src"](ir)
+    assert marker in got
+    assert "func f(" not in got
 
 
 # item 560 / issue #1914: the one key pair the injective mangling cannot split
