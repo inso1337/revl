@@ -356,6 +356,14 @@ also folds in the full agent story and the standing correctness debt.
   and ts (#2355). The go runner awaits each dispose in held-mode teardown before
   it reports DOWN (#2338, closes #2336). An unsupported proxy service is fatal on
   the rust runner (#2340, closes #2335).
+- `revl import wit`: a resource destructor imports as
+  `extern acquire fn r_drop(self: R) -> Unit undo r_settled()` plus
+  `extern pure fn r_settled() -> Unit`, instead of `extern emission fn r_drop`,
+  which G5 refused as the constructor's `undo`. A component can now acquire an
+  imported resource, and the destructor runs only as that binding's `undo`.
+  Every committed import with a resource sees a two-line diff. Two WIT items
+  that generate the same top-level extern name are refused at import time
+  (`WIT_NAME_COLLISION`). Part of #2707.
 
 ### Security hardening
 

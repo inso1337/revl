@@ -143,6 +143,16 @@ def test_a_resource_exports_to_a_wit_resource_block(tmp_path):
     assert "tell: func() -> s64;" in wit
     # a free function returning the handle stays a free function
     assert "open: func(path: string) -> descriptor;" in wit
+    # the destructor's classification does not reach the WIT: the block is
+    # keyed off the constructor's acquire, so it is exactly this
+    assert ("  resource descriptor {\n"
+            "    constructor(path: string);\n"
+            "    /// @revl:emission (WIT carries no effect; verified alongside)\n"
+            "    read: func(len: s64) -> list<s64>;\n"
+            "    /// @revl:pure\n"
+            "    tell: func() -> s64;\n"
+            "  }\n") in wit
+    assert "unit" not in wit and "settled" not in wit and "drop" not in wit
 
 
 # --------------------------------------------------------------- round trips

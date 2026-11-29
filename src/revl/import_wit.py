@@ -44,8 +44,11 @@ one-to-one:
     identity lives host-side; revl carries a proxy);
   * its constructor + implicit destructor -> `extern acquire fn R_new(...) -> R
     undo R_drop(result)` (`result` is the undo slot's one implicit binding:
-    the acquired handle) plus a declared `R_drop` extern, so the resource's
-    release is a *tracked inverse* (G4);
+    the acquired handle) plus a declared `extern acquire fn R_drop(self: R)
+    -> Unit undo R_settled()` and `extern pure fn R_settled() -> Unit`, so the
+    resource's release is a *tracked inverse* (G4) that can run only as that
+    undo (a completed drop releases nothing further, hence the terminal
+    `R_settled`);
   * `borrow<R>` / `own<R>` in a signature -> the handle type `R` (a resource
     reference, not a copy);
   * each method `m: func(...)` -> a service operation `R_m(self: R, ...)`,
@@ -70,6 +73,10 @@ from .lexer import KEYWORDS
 
 #: WIT primitive -> revl surface type. `u64` is mapped to `Int` on the
 #: roadmap's instruction; values above 2^63-1 do not survive the trip, which
+#: The refusal code for two WIT items that generate one top-level extern
+#: name (`revl explain WIT_NAME_COLLISION`).
+NAME_COLLISION_CODE = "WIT_NAME_COLLISION"
+
 #: the generated header states rather than hides. `char` widens to `Str`
 #: (revl has no character type) — safe inbound, lossy to validate outbound.
 _PRIMITIVES = {
@@ -710,6 +717,7 @@ class _Generator:
         self.names = _Names()
         self.notes: list[str] = []
         self.services: dict[str, int] = {}
+        self.externs: dict[str, tuple[int, str]] = {}
 
     # -- types -------------------------------------------------------------
     def resolve(self, ref: tuple, line: int, seen: tuple = ()) -> str:
@@ -834,6 +842,7 @@ class _Generator:
             if not with_bodies:
                 continue
             extern = f"{extern_prefix}{op}"
+            self._claim_extern(extern, func.line, f"`{iface_name}.{func.name}`")
             target = (f'{self.doc.package or "<package>"}/{iface_name}#{func.name}')
             externs.append(
                 f"extern {'pure' if assertion else 'emission'} fn {extern}({sig}){returns}\n"
@@ -858,6 +867,26 @@ class _Generator:
                      "service namespace)")
         self.services[name] = line
         return name
+
+    def _claim_extern(self, name: str, line: int, what: str) -> None:
+        """Every generated top-level extern name is claimed once. A resource's
+        `{snake}_new`, `{snake}_drop` and `{snake}_settled` share revl's one
+        top-level namespace with the `wit_{iface}_{op}` operation externs, so
+        resource `wit-foo` beside a free function `new` in interface `foo`
+        would generate `wit_foo_new` twice."""
+        if name in self.externs:
+            first_line, first = self.externs[name]
+            raise RevlError(
+                self.filename, line,
+                f"{first} (line {first_line}) and {what} both generate the "
+                f"extern `{name}`",
+                hint="rename one of them in the WIT: generated externs share "
+                     "revl's one top-level namespace",
+                code=NAME_COLLISION_CODE,
+                plain=f"{first[:1].upper()}{first[1:]} and {what} in this WIT file would both "
+                      f"become `{name}` in revl. Rename one of them in the "
+                      "WIT file and import it again.")
+        self.externs[name] = (line, what)
 
     def block(self, wit_name: str, line: int, funcs: list[_Func], *,
               suffix: str = "", provided: bool = True,
@@ -908,12 +937,30 @@ class _Generator:
                 f" undo {snake}_drop(result)\n"
                 f"  = @{self.backend} {{ "
                 f"{self._host_comment(f'construct the WIT resource {res.name} here')} }}")
+            # The destructor is the release half of the bracket, not an
+            # operation a consumer calls at will: `acquire` with a terminal
+            # undo, the stdlib's spelling for a release (socket_shut,
+            # channel_shut). `emission` would be refused as the bracket's undo
+            # (G5), and `acquire` keeps it callable only as that undo (G4, O1).
             acquire_externs.append(
                 f"// the WIT destructor for {res.name}: the declared inverse "
-                "the `undo` above calls\n"
-                f"extern emission fn {snake}_drop(self: {revl})\n"
+                "the `undo` above calls; a completed drop releases nothing "
+                f"further, so its own undo is `{snake}_settled()`\n"
+                f"extern acquire fn {snake}_drop(self: {revl}) -> Unit"
+                f" undo {snake}_settled()\n"
                 f"  = @{self.backend} {{ "
                 f"{self._host_comment(f'drop the WIT resource {res.name} here')} }}")
+            acquire_externs.append(
+                f"extern pure fn {snake}_settled() -> Unit\n"
+                f"  = @{self.backend} {{ "
+                f"{self._host_comment('nothing to release after a drop')} }}")
+            what = f"resource `{res.name}`"
+            for suffix in ("new", "drop", "settled"):
+                self._claim_extern(f"{snake}_{suffix}", res.line, what)
+            self.notes.append(
+                f"resource `{res.name}`: destructor `{snake}_drop` classified "
+                "`acquire` by the resource mapping, terminal undo "
+                f"`{snake}_settled`")
             if res.ctor_params is None:
                 self.notes.append(
                     f"WIT `resource {res.name}` declares no constructor; the "

@@ -357,6 +357,15 @@ OTHER_CODES = {
                "--attestation-pin-out`), or restart and reconnect the "
                "upstream so it attests again",
     },
+    "WIT_NAME_COLLISION": {
+        "category": "import",
+        "guarantee": "`revl import wit` emits each generated top-level extern "
+                     "name once, so its output compiles (docs/import-wit.md)",
+        "meaning": "two WIT items generate the same top-level extern: a "
+                   "resource's `r_new`, `r_drop` or `r_settled` and an "
+                   "operation's `wit_<interface>_<op>` share one namespace",
+        "fix": "rename one of the two items in the WIT and import it again",
+    },
     "REVL": {
         "category": "unclassified",
         "guarantee": UNCLASSIFIED,
