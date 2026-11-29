@@ -276,20 +276,27 @@ host-resource checks). The swap answer does not carry that report.
 
 The swap answer carries `compensationResidue` (issue #3381), taken by
 `_drain_driver_residue` after `_cut_over` returns. It lists the `NotReversed`
-records of the frames disposed at this swap: an `undo` that ran and did not put
-its key back. An empty list means every *declared* inverse of the disposed
-generation reported success. It says nothing about state that no `undo`
-declares.
+records of the frames disposed at this swap: an inverse that did not put its
+key back, raised, or was not attempted. An empty list means no inverse that ran
+at this swap failed or was skipped. It does not mean every inverse of the
+disposed generation ran: inside a session the predecessor is disposed while its
+session owner's verdict is still pending, so its transactional and compensation
+inverses are escrowed (`_hold_for_session` in `backends/python/runtime.py`)
+instead of run, and `_install_session_owner` carries that escrow and the
+deferral queue into the successor's owner. Those inverses are state of
+generation N that reaches N+1. The list also says nothing about state that no
+`undo` declares.
 
 ### The channels, and which ones revl can enumerate
 
 | Channel | Enumerated by revl today | Where |
 |---|---|---|
-| Declared inverses of the disposed generation | yes, on the swap answer | `compensationResidue` |
-| Registry, reflect store, disposables, event hooks against the boot baseline | yes, but only at `unload`, not at swap | `_teardown_report` |
+| Declared inverses that ran at this swap | yes, on the swap answer | `compensationResidue` |
+| Escrowed inverses and the deferral queue of the predecessor | no; carried into the successor's owner | `_install_session_owner` |
+| Registry and reflect store (against empty), disposables and event hooks (against the boot baseline) | yes, but only at `unload`, not at swap | `_teardown_report` |
 | Host resources paired open/close in the host trace | yes, but only at `unload`, not at swap | `_check_host_resources` |
 | Process-global registers of the Python runtime | no; finite, so enumerable in principle | module-level state in `backends/python/runtime.py`, for example `_revl_grammars`, `_REALM_LABELS`, `_LIVE_INSTANCES`, `_observers`, `_revl_digest_nonce` |
-| Driver-held runtime state | no | the driver object survives the swap |
+| Driver-held runtime state | no | the driver object survives the swap, with its cordis `Context` (`driver.root`) and its ambient services |
 | Threads and tasks a generation started | no | |
 | `os.environ`, `sys.modules`, open file descriptors | no | |
 | Host reach from a bare `@py` body (files, sockets, globals of other modules) | no, and not enumerable | |
@@ -302,8 +309,9 @@ on any row marked "no" above. That is why the A/B is not admissible.
 ### What a downstream gate should do
 
 - Keep the cold arm: each of base and head compiled and booted in its own
-  process. Forking one process per arm is sound for the same reason: the
-  operating system, not the swap, separates the arms.
+  process. Forking one process per arm is sound for the same reason, the
+  operating system rather than the swap separating the arms, but only when the
+  parent that forks has loaded no generation itself.
 - Treat a same-process swap result as "not measured", never as a pass.
 - Use `revl_swap` for what it is built for: changing a running system without a
   gap. Read `compensationResidue` on every swap answer, and call `unload` when a
@@ -318,5 +326,5 @@ it, on the Python tier only, that refuses rather than answer whenever a channel
 cannot be checked. The refusal names planned for it are `RESIDUE_LEFT`,
 `UNVERIFIED`, `HOST_RESOURCE_UNPAIRED`, `ESCROW_OPEN`, `TICKET_OPEN`,
 `UNSCOPED_EXTERN`, `REGISTER_DRIFT`, `THREAD_LEFT`, `ENV_DRIFT`,
-`FS_UNWITNESSED` and `TIER_UNSUPPORTED`. None of them is emitted today. Until
+`FS_UNWITNESSED` and `TIER_UNSUPPORTED`. None of them is emitted by swap today. Until
 that lands, this section's answer stands.
