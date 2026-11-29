@@ -39,8 +39,8 @@ import json
 from dataclasses import dataclass, field
 
 from .audit_diff import (
-    audit_report, diff_backends, diff_capability_scopes, diff_cardinality,
-    diff_inverses, diff_reach, diff_recovery, diff_registers)
+    audit_report, diff_backends, diff_bodies, diff_capability_scopes,
+    diff_cardinality, diff_inverses, diff_reach, diff_recovery, diff_registers)
 from .composition_diff import diff as composition_diff
 
 # --------------------------------------------------------------------------
@@ -109,6 +109,7 @@ CONSUMED_PATHS: dict[tuple, tuple[str, str]] = {
     # the differ whose source `test_every_consumed_path_*` asserts reads the leaf.
     ("boundary", _STAR, "capabilities"): ("audit_diff", "_capability_scopes"),
     ("externs", _STAR, "backends"): ("audit_diff", "diff_backends"),
+    ("externs", _STAR, "body_digests"): ("audit_diff", "diff_bodies"),
     ("externs", _STAR, "inverse"): ("audit_diff", "diff_inverses"),
     # the per-component copy of the same two facts: `boundary[*].externs[*]`
     # repeats each reached extern's effect `class` and derived `inverse`, from the
@@ -402,6 +403,14 @@ def _classify_audit_surfaces(before_audit: dict,
         lines.append(ChangelogLine(
             fact=f"backend.removed:{name}:{backend}", category="added",
             text=f"extern {name} dropped its {backend} host body"))
+    # issue #3182: a body replaced under the same backend set is new host code.
+    for token in diff_bodies(before_audit, after_audit)["bodies_replaced"]:
+        _kind, name, backend = token.split(":", 2)
+        lines.append(ChangelogLine(
+            fact=f"body.replaced:{name}:{backend}", category="breaking",
+            lede=True,
+            text=(f"extern {name} replaced its {backend} host body "
+                  f"(different host code)")))
 
     # recovery_surface: a dropped inverse turns a reversible effect irreversible.
     recovery = diff_recovery(before_audit, after_audit)

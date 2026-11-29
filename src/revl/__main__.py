@@ -645,7 +645,7 @@ def _run_audit(args, ir: dict) -> int:
     boundary = _boundary(ir)
     from .distribute import distributability  # noqa: PLC0415 - lazy, issue #2196
     distribution = distributability(ir)
-    from .audit_diff import extern_backends  # noqa: PLC0415
+    from .audit_diff import extern_backends, extern_body_digests  # noqa: PLC0415
     from .cardinality import cardinality  # noqa: PLC0415
     card = cardinality(ir)
     manifest = ir.get("manifest") or {}
@@ -658,6 +658,10 @@ def _run_audit(args, ir: dict) -> int:
          # item 396: a ref-only extern crosses on its ref tier, so the shared
          # helper unions the ref backends in (`audit_report` calls the same one).
          "backends": extern_backends(ext),
+         # issue #3182: a digest per host body or ref pin (`audit_report` calls
+         # the same helper). Absent when the extern has no host code.
+         **({"body_digests": digests}
+            if (digests := extern_body_digests(ext)) else {}),
          # item 373: carry the reach onto the audit extern entry so the surface
          # can name what a crossing is bounded to. Absent unless declared, so the
          # `--json` audit of every existing composition is byte-identical.
