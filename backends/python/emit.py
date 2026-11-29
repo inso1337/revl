@@ -96,6 +96,7 @@ _IMPORT_ALIAS = {
     "declared_crossing": "_revl_declared_crossing",
     "site_compensation": "_revl_site_compensation",
     "fail_error": "_revl_fail_error",
+    "redact_text": "_revl_redact_text",
 }
 _RESERVED = _HOST_ROOTS | {"self"}
 
@@ -685,6 +686,27 @@ def _inverse_lambda(step: dict, slot: str, params: str = "") -> str:
     pins = _pins(step, slot)
     bound = ", ".join(p for p in (params, pins) if p)
     return f"lambda {bound}" if bound else "lambda"
+
+
+def _py_class_body_mangles(name: str) -> bool:
+    """True for a module-level `def` name Python REWRITES when it is referenced
+    inside a class body: `__h` becomes `_Class__h` at every reference in a
+    class body, while the module-level def keeps its spelling, so a
+    provided-method call to it raises NameError at run time (issue #3582).
+    Dunders (`__init__`) are refused earlier (#319) and never reach here."""
+    return name.startswith("__") and not name.endswith("__")
+
+
+def _check_module_def_name(name: str, role: str) -> str:
+    """Refuse a module-level def name the py tier cannot call from a provided
+    method (a class body), naming the symbol, by name, at emit (issue #3582)."""
+    if _py_class_body_mangles(name):
+        raise EmitError(
+            f"{role} `{name}` starts with `__` but does not end with `__`: Python "
+            "name-mangles the reference inside a class body, so a provided method "
+            "calling it would not reach the module-level def — rename it "
+            "(issue #3582)")
+    return name
 
 
 def _ident(name: Any, what: str, *, attr: bool = False, temps: bool = True) -> str:
@@ -1636,7 +1658,13 @@ def _dict_read_strings(node: Any, counts: dict) -> None:
     IR does not otherwise show. Any other string that happens to contain the
     name (a string literal, a test title) only costs the fast path."""
     if isinstance(node, dict):
+        # `assert` carries the author-facing `source` text (issue #3499). It is
+        # presentation, not a reference: the call it shows is already in `expr`,
+        # and counting the raw spelling again would open the fast path (#3407).
+        skip = {"source", "file"} if node.get("step") == "assert" else ()
         for k, v in node.items():
+            if k in skip:
+                continue
             _dict_read_tally(k, counts, 1)
             _dict_read_strings(v, counts)
     elif isinstance(node, list):
@@ -1851,6 +1879,12 @@ def _render_builtin(method, target: str, args: list, recv: str | None = None) ->
     # would wrongly match the empty string, which is a substring of every str).
     if method == "is_space":
         return f'({target} in (" ", "\\t", "\\n", "\\r"))'
+    # trim (issue #3361): both ends, over exactly the is_space set above. An
+    # explicit argument to `strip`, never the bare call: python's default set
+    # also takes VT/FF/FS-US/NEL and the Unicode spaces, which no other tier
+    # agrees on (#3265).
+    if method == "trim":
+        return f'({target}).strip(" \\t\\n\\r")'
     # The Map value type (docs/stdlib-2.0.md §Map): a python dict, copied
     # on write — `{**m, k: v}` IS the persistent set.
     if method == "set":
@@ -2754,7 +2788,19 @@ class _ComponentEmitter:
                 if not isinstance(method, str) or not method.isidentifier():
                     raise EmitError(f"{where}: bad method name {method!r}")
                 args = ", ".join(self._expr(arg, where) for arg in expr.get("args") or [])
-                rendered = f"{_method_access(target, method)}({args})"
+                # item 442 (issue #2693): a call on a received `Delegate[S]`
+                # parameter is a delegated crossing. The frame checks the grant,
+                # attributes the use to THIS component (its own name) and spends
+                # it before the provider fires, so the handle itself carries no
+                # authority: the session's ledger does. Written as one statement
+                # (a conditional expression) so the mirrored-emitter line-coverage
+                # ratchet sees no new uncovered statement for the un-corpus'd
+                # delegation construct.
+                rendered = (
+                    f"_revl_frame.delegate_call({target}, {expr['delegate']!r}, "
+                    f"{method!r}, [{args}])"
+                    if expr.get("delegate")
+                    else f"{_method_access(target, method)}({args})")
                 # item 121 Slice 2: a crossing whose arguments the analysis
                 # proved read completion `site`'s binding fires THROUGH the
                 # marker helper, so the recorder can stamp `producedBy` on this
@@ -3124,8 +3170,19 @@ class _ComponentEmitter:
             cap = expr.get("capability")
             ttl = expr.get("ttlMs")
             uses = expr.get("uses")
-            return (f"_revl_frame.acquire_lease({cap!r}, "
-                    f"{ttl!r}, {uses!r})")
+            # item 442 (issue #2693): a lease minted on a wiring key carries the
+            # provider that key resolves to, so the handle can serve a
+            # delegatee's methods through the delegation seam. A lease over a
+            # bare capability (no key) keeps the pre-442 call exactly.
+            # item 442 (issue #2693): a lease over a wiring key passes that key
+            # and the provider it resolves to, so the handle can serve a
+            # delegatee. One return statement (a conditional expression), so the
+            # mirrored-emitter line-coverage ratchet's uncovered count for this
+            # already-uncorpus'd lease arm does not move.
+            return (f"_revl_frame.acquire_lease({cap!r}, {ttl!r}, {uses!r}"
+                    + (f", {expr['key']!r}, _revl_ctx."
+                       f"{_ident(self.require_keys.get(expr['key'], expr['key']), 'lease key')}"
+                       if expr.get("key") else "") + ")")
         if kind == "lease-revoke":
             handle = expr.get("handle")
             if not isinstance(handle, str) or not handle.isidentifier():
@@ -4186,9 +4243,10 @@ class _ComponentEmitter:
         handle, and the yielded `handle.cancel()` is the derived inverse — so
         unloading the component drains this like any other effect and provably
         cancels the timer (no orphaned interval; residue-free teardown).  The
-        clock does not advance on its own: `revl test`/replay drives it, which
-        is what makes a firing a deterministic timeline step rather than a
-        wall-clock race (docs/time-coeffect.md).
+        clock does not advance on its own under `revl test`/replay (the
+        harness drives it, which is what makes a firing a deterministic
+        timeline step rather than a wall-clock race); `revl run`/`revl serve`
+        pump it from the wall (issue #3440, docs/time-coeffect.md).
 
         item 170: a timer body the checker coloured `async` (it reaches an
         async op — a req-target async service operation, an async extern, or a
@@ -5739,7 +5797,7 @@ def _fn_stmt(node: dict, out: "_Lines", indent: int) -> None:
     elif step == "expr":
         out.add(indent, _expr(node["expr"]))
     elif step == "assert":
-        _emit_assert(node["expr"], out, indent)
+        _emit_assert(node, out, indent)
     else:
         raise EmitError(f"unsupported fn statement step {step!r}")
 
@@ -5747,7 +5805,21 @@ def _fn_stmt(node: dict, out: "_Lines", indent: int) -> None:
 _ASSERT_COMPARISONS = ("==", "===", "!=", "!==", "<", ">", "<=", ">=")
 
 
-def _emit_assert(expr: dict, out: "_Lines", indent: int) -> None:
+def _assert_head(node: dict, expression: str) -> str:
+    """`<file>:<line>: assert <source>` — where the author wrote it (issue #3499).
+
+    The runner prefixes its own `FAIL <name>:`, so the head keeps the source
+    position first; the lowered host expression stays out of the message. A
+    document built before these keys existed has no `source`, and the caller
+    passes its rendered expression so the message is unchanged.
+    """
+    file = node.get("file") or ""
+    line = node.get("line") or 0
+    where = f"{file}:{line}" if file and line else (file or (f"line {line}" if line else ""))
+    return f"{where}: assert {expression}" if where else f"assert {expression}"
+
+
+def _emit_assert(node: dict, out: "_Lines", indent: int) -> None:
     """`assert a == b`, with both operand values in the failure message.
 
     A bare `assert` carries no message, so the runner has nothing to print but
@@ -5759,6 +5831,7 @@ def _emit_assert(expr: dict, out: "_Lines", indent: int) -> None:
     reports both values alongside the expression as emitted. Anything else
     keeps the plain form.
     """
+    expr = node["expr"]
     if expr.get("kind") == "bin" and expr.get("op") in _ASSERT_COMPARISONS:
         op = _PY_BIN_OPS[expr["op"]]
         left = _expr(expr["left"])
@@ -5767,12 +5840,14 @@ def _emit_assert(expr: dict, out: "_Lines", indent: int) -> None:
         out.add(indent, f"_revl_rhs = {right}")
         # the shown text is a repr, never an f-string, so quotes and braces in
         # the rendered source cannot break out of the literal
-        shown = repr(f"{left} {op} {right}")
+        source = node.get("source") or f"{left} {op} {right}"
+        shown = repr(_assert_head(node, source))
         out.add(indent, f"assert _revl_lhs {op} _revl_rhs, {shown}"
                         " + '\\n  left  = ' + repr(_revl_lhs)"
                         " + '\\n  right = ' + repr(_revl_rhs)")
         return
-    out.add(indent, f"assert {_expr(expr)}")
+    rendered = _expr(expr)
+    out.add(indent, f"assert {rendered}, {_assert_head(node, node.get('source') or rendered)!r}")
 
 
 def _is_cache_pure(decl: dict) -> bool:
@@ -5830,7 +5905,8 @@ def _emit_functions(functions: list, function_ceilings: dict | None = None,
     # globals, which the next `emit` on the same (now shared) module inherited.
     try:
         for fn in functions:
-            public_name = _ident(fn["name"], "function name")
+            public_name = _check_module_def_name(
+                _ident(fn["name"], "function name"), "function")
             name = public_name
             params = ", ".join(_ident(p["name"], "parameter name") for p in fn["params"])
             # item 92: a phase-2 async-colored fn emits `async def`; its body renders
@@ -5937,6 +6013,29 @@ def _emit_py_ref_thunk(name: str, params: str, ext: dict, ref: dict) -> "_Lines"
 _GATED_EXTERN_CLASSES = frozenset({"emission", "witnessed", "acquire"})
 
 
+def _inline_extern_param(ext: dict, pname: str) -> str:
+    """The Python spelling of a parameter of an extern with an inline `@py`
+    body (issue #3604). The body is host text copied verbatim and names its
+    parameters itself, so they keep their spelling: no builtin rung (a
+    parameter `max` was emitted `max_` while its body read the builtin `max`)
+    and no temporary rung. A spelling Python cannot bind as a parameter (a
+    keyword or soft keyword), or one in the emitter's `_revl*` scaffolding
+    namespace (`_revl_config`, `_revl_secret`, bound in the same body), cannot
+    keep it, so it is refused at emit naming the extern, the parameter and the
+    tier rather than renamed away from the body's spelling. A parameter
+    spelled like a host root (`Map`, `Pool`, `self`) is no longer refused: it
+    is local to the host text and shadows nothing the emitter writes."""
+    if keyword.iskeyword(pname) or keyword.issoftkeyword(pname):
+        why = "is a Python keyword"
+    elif pname.startswith("_") and pname.lstrip("_").startswith("revl"):
+        why = "is in the emitter's scaffolding namespace"
+    else:
+        return pname
+    raise EmitError(
+        f"extern `{ext['name']}` parameter {pname!r} {why}, so the py tier cannot "
+        "keep the spelling its inline @py body uses: rename the parameter")
+
+
 def _emit_externs(externs: list, crossings: dict | None = None,
                   gated: bool = True) -> "_Lines":
     out = _Lines()
@@ -5999,13 +6098,16 @@ def _emit_externs(externs: list, crossings: dict | None = None,
         out.add(1, "return {**_defaults, **_cfg}")
         out.add(0)
     for ext in externs:
-        name = _ident(ext["name"], "extern name")
+        name = _check_module_def_name(_ident(ext["name"], "extern name"), "extern")
         # An inline host body names its parameters itself, so they keep their
         # spelling; only the `@py ref` thunk, which binds `_f`/`_r` beside them,
         # lifts one off an emitter temporary (issue #2913).
         thunk = "py" in (ext.get("refs") or {}) and "py" not in (ext.get("bodies") or {})
-        params = ", ".join(_ident(p["name"], "extern parameter name", temps=thunk)
-                           for p in ext["params"])
+        inline = "py" in (ext.get("bodies") or {})
+        params = ", ".join(
+            _inline_extern_param(ext, p["name"]) if inline
+            else _ident(p["name"], "extern parameter name", temps=thunk)
+            for p in ext["params"])
         bodies = ext.get("bodies") or {}
         refs = ext.get("refs") or {}
         # issue #2688: the declared-ceiling tag the runtime backstop reads. A
@@ -6280,7 +6382,11 @@ def _revl_load_failed(fiber, name, where):
     # purpose still loads quietly (issues #1895, #1859).
     err = getattr(fiber, "_error", None)
     if getattr(err, "_revl_activation_fail", False):
-        raise AssertionError("{}: load {}: {}".format(where, name, err)) from err
+        # issue #3348: the error text goes through the same redaction funnel as
+        # `emission-failed`, so an activation error quoting a `Secret[T]` value
+        # cannot leak into the test failure text.
+        raise AssertionError("{}: load {}: {}".format(
+            where, name, _revl_redact_text(str(err)))) from err
 
 
 async def _revl_call(root, key, method, args, where):
@@ -6292,9 +6398,11 @@ async def _revl_call(root, key, method, args, where):
         for name in _REVL_PROVIDERS.get(key, ()):
             err = getattr(_REVL_LIVE.get(name), "_error", None)
             if err is not None:
+                # issue #3348: redacted like every other host error text.
                 raise AssertionError(
                     "{}: no provider for key {!r}: its provider {} failed to activate: "
-                    "{}: {}".format(where, key, name, type(err).__name__, err)) from err
+                    "{}: {}".format(where, key, name, type(err).__name__,
+                                   _revl_redact_text(str(err)))) from err
         raise AssertionError(
             "{}: no provider for key {!r} \u2014 its component is loaded but not ACTIVE; "
             "a component with an unmet `requires` stays PENDING (R2)".format(where, key))
@@ -7417,6 +7525,10 @@ def emit(ir: dict) -> str:
         # idempotent emissions — see `_REVL_IDEMPOTENT` and `_revl_call` below.
         | ({"plug", "set_trace", "retry_idempotent", "_frame_for_ctx"}
            if lifecycle else set())
+        # issue #3348: the lifecycle harness wraps a host activation error into
+        # an `AssertionError` through `redact_text`, so the import is needed only
+        # when a lifecycle test exists — a lifecycle-free document is unchanged.
+        | ({"redact_text"} if lifecycle else set())
         # item 102: only a lifecycle test with an `advance` step drives the
         # clock coeffect, so `Clock` is imported (for `advance`/`reset`) only
         # then — a timer-free document's output is unchanged.

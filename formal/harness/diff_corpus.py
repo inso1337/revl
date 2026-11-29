@@ -38,6 +38,19 @@ Pipeline (formal/STATUS.md, "differential oracle"):
    recomputing it. See `teardown_scenarios` / `teardown_observation`, and
    `teardown_coverage` for the non-vacuity ratchet that keeps the row
    from agreeing over shapes the corpus never reaches.
+2c. the IR rows (issue #2739) read a document rather than a program. `JR`
+   facts are the `provides` and sparse `isolate` columns of the IR a file
+   LOWERS to (`revl.compiler.compile_files`, the door `checker_code` uses),
+   the fields the backends consume, and whether the document's own
+   `manifest.templates` names each component. The model decides
+   `RevL.G2.IRDisjoint` over the document's static composition, G2 stated on
+   the document rather than on the AST the `V` row reads, and the `IRS` row
+   decides that the document's slots are a permutation of the composition's,
+   the hypothesis `RevL.G2.source_linkOK_ir_disjoint` takes beside `LinkOK`.
+   A lowering that drops or moves a realm is then a gate failure
+   (`ir_alignment`), not something a backend discovers at run time, and a
+   file the checker accepts that produces no `JR` row is one too.
+
 3. compute reference verdicts here AND run the Lean oracle
    (`formal/harness/Oracle.lean`) over the same TSV, then diff them. This
    is the HARD gate, and since item 418 step 6 the two sides are no longer
@@ -114,9 +127,17 @@ from revl import lower  # the lowering walk, observed (issue #2744)
 from revl import recovery
 from revl import taint  # the shipped walk, observed (issue #2108)
 from revl import ui_family  # the shipped computer-use reversibility registry
+from revl._paths import stdlib_root
 from revl.compiler import compile_files
 from revl.diagnostics import classify
 from revl.errors import RevlError
+# The shipped cardinality analysis (item 260, issue #2743), whose report is
+# the CARD row's right-hand side. Nothing else is imported from it: the
+# reference rebuilds the crossing command and derives the retry multiplier
+# and the arrow-binding shape from the IR itself (`_card_retry`,
+# `_card_arrow_names`), so a change to the checker's arithmetic or to its
+# helpers is a CARD finding and not a silent agreement.
+from revl.cardinality import cardinality
 from revl.typecheck import _HOST_ACQUIRE_VERBS  # the shipped acquire-verb table
 from revl.typecheck import parse_type  # the shipped type-head splitter
 # The config-is-data tables (item 378), imported rather than restated: the
@@ -2150,10 +2171,13 @@ def _gc_params(field: str) -> list[str]:
 
 
 def g9coverage_rows(rel: str, prog) -> list[str]:
-    """The `GB`/`GP`/`GW` rows of one modeled file (issue #2108).
+    """The `GB`/`GP`/`GW` rows of one modeled file (issue #2108), plus the
+    `CT`/`CR` rows of the same compile (item 260, issue #2743).
 
     `GB`/`GP` come from the parse plus the taint model; `GW` from a real
-    `compile_files` run with the walk observed. Also fills `_GC_ROWS` (the
+    `compile_files` run with the walk observed. The IR that run produced is
+    also handed to `cardinality_rows`, so the checker is compiled ONCE per
+    modeled file and both rows read the same run. Also fills `_GC_ROWS` (the
     per-component comparison the ratchet re-runs under shortening) and
     `_GC_CENSUS`/`_GC_UNOBSERVED`.
 
@@ -2162,17 +2186,21 @@ def g9coverage_rows(rel: str, prog) -> list[str]:
     dropped, and it is NOT a coverage failure — see `g9coverage_coverage`."""
     try:
         with _gc_observation(rel, gc_provide_keys(prog)[0]) as rec:
-            compile_files([str(REPO / rel)])
+            doc = compile_files([str(REPO / rel)])
     except RevlError:
         _GC_CENSUS["refused"] = _GC_CENSUS.get("refused", 0) + 1
+        _CARD_CENSUS["refused"] = _CARD_CENSUS.get("refused", 0) + 1
         return []
+    # The same compile carries the IR the CARD row (item 260, issue #2743)
+    # reads its crossing counts off, so one checker run feeds both rows.
+    card_rows = cardinality_rows(rel, doc)
     if rec.model is None:
         # The checker short-circuits before the taint pass: no walk, no claim.
         _GC_CENSUS["no_walk"] = _GC_CENSUS.get("no_walk", 0) + 1
-        return []
+        return card_rows
     if not any(rec.active):
         _GC_CENSUS["inactive"] = _GC_CENSUS.get("inactive", 0) + 1
-        return []
+        return card_rows
     _GC_CENSUS["active"] = _GC_CENSUS.get("active", 0) + 1
     _GC_CENSUS["walk_calls"] = _GC_CENSUS.get("walk_calls", 0) + rec.calls
     _GC_CENSUS["scopes"] = _GC_CENSUS.get("scopes", 0) + sum(
@@ -2206,7 +2234,7 @@ def g9coverage_rows(rel: str, prog) -> list[str]:
     _GC_ROWS[rel] = per_file
     _GC_CENSUS["components"] = _GC_CENSUS.get("components", 0) + len(per_file)
     _GC_CENSUS.setdefault("findings", []).extend(problems)
-    return rows
+    return rows + card_rows
 
 
 def g9coverage_coverage() -> list[str]:
@@ -2316,6 +2344,519 @@ def g9coverage_coverage() -> list[str]:
               "stripping a parameter and adding a scope — coverage of the "
               "checker's walk ON THE CORPUS")
     return findings
+
+# ---------------------------------------- emission cardinality bound (item 260)
+#
+# THE `CARD` ROW, and what it is for. `src/revl/cardinality.py` reports, per
+# component and capability, how many times one activation can cross that
+# capability, or `unbounded` when it cannot prove a finite number. The paper
+# (`docs/research/papers/P08-static-cost-ceilings-cardinality-slo.md`) carried
+# that analysis with no Lean theorem behind it, and said so. Issue #2743 asks
+# for the count to be proved and for a row that checks the proof's fold
+# against the number the shipped checker reports.
+#
+# `RevL.Cardinality.bound` is the proof's fold over a small crossing syntax:
+# a sequence sums, a branch takes the worse arm, a bounded loop multiplies its
+# body by the iteration ceiling. The exporter below turns the checker's IR
+# into that syntax, one command per (component, capability) for every
+# capability the checker reports a FINITE bound for:
+#
+#   CT <file> <comp> <token> <node> <nil|cross|seq|branch|loop> <a> <b>
+#       one node of the command. `seq`/`branch` name their two children,
+#       `loop` carries the iteration ceiling in `a` and its body in `b`, and
+#       `nil`/`cross` carry `-` in both.
+#   CR <file> <comp> <token> <root> <bound>
+#       the command's root node and the number the checker REPORTED for that
+#       capability (`cardinality(ir)[comp]["per_capability"][token]["bound"]`).
+#   CARD <file> <comp> <token> <card=ok|fail>
+#       the oracle's OUTPUT: the Lean model's `bound` over the exported
+#       command equals the reported number (`RevLOracle.cardRowB`), and the
+#       reference folds the same rows independently (`_card_fold`).
+#
+# WHAT IS INDEPENDENT, AND WHAT IS NOT. The checker's report is the shipped
+# `cardinality()`. The exported command is built from the IR by
+# `_card_steps`/`_card_expr`, and the number the row compares is the fold of
+# that command, computed twice (Lean `bound`, Python `_card_fold`). Derived
+# here and not taken from the checker: the sum and the max, the retry
+# multiplier (`_card_retry`, read from the service method's `retry` in the
+# IR) and the recognition of an arrow binding (`_card_arrow_names`). NOT
+# independent: the traversal follows `cardinality.count_steps` and
+# `count_expr` arm for arm (which nodes are `if`, `match`, a `req` call, a
+# spawn-handle call), and which method declares which capability token is
+# read from the same IR table. A bug in what counts as a crossing, or in
+# where a branch sits, is shared by both sides and is not found by this row.
+#
+# THE ROW GOES RED. A `CARD` row whose fold differs from the reported bound is
+# a fatal finding (`cardinality_coverage`), naming the file, component and
+# capability. Both sides print `fail` for it and so agree with each other, so
+# the differential alone would count it as agreement; the finding is what
+# turns it into a red gate.
+#
+# WHAT IS OUT OF THE ROW, AND COUNTED. The exporter builds a tree only for
+# the shapes it can mirror faithfully: a crossing in an `if` arm, a
+# `match`, a `req`-target emission call, a spawn-handle provision call and
+# the retry multiplier. A crossing reached through an `fn` call, a
+# first-class arrow, a value-position callable or a loop is left to the
+# checker's classification, which reports it `unbounded`; the exporter
+# does the same (`_card_steps` returns None) and `_CARD_CENSUS["unmodelled"]`
+# counts it, so the row cannot silently claim a count for a shape it could
+# not build. Rows the checker itself reports `unbounded` for are counted in
+# `_CARD_CENSUS["unbounded"]` and carry no `CR`: there is no finite number to
+# compare, and the theorem says nothing about an unbounded body.
+#
+# THE LOOP CASE IS NOT ON THE CORPUS. Every loop that reaches the token is
+# declined above, so no exported command contains a `loop` node: the loop
+# multiply is proved in Lean (`RevL.Cardinality.runs_le_bound`, witnessed by
+# `witness_loop_runs`) and is not exercised by this row.
+#
+# THE RATCHET. `cardinality_coverage` fails the gate unless the corpus
+# exercises both combinators (a sequence and a branch), the row has rows at
+# all, and ADDING ONE CROSSING to a row's command flips that row's verdict
+# from ok to fail. The mutation is on the Python side only: it runs the
+# serializer, the reference rebuild and `_card_fold`, so a fold or rebuild
+# that ignored the exported count fails it. `RevLOracle.cardRowB_iff` is what
+# rules out a constant Lean decider, which this mutation cannot reach.
+
+#: One exported command per (file, component, token): the tree and the
+#: checker's reported bound. Read by `cardinality_coverage`.
+_CARD_ROWS: dict = {}
+
+#: How the cardinality pass classified the corpus, so a corpus that stopped
+#: reaching the row fails the ratchet instead of passing vacuously.
+_CARD_CENSUS: dict = {}
+
+#: Bounded reports whose command this mirror could not build (an `fn`/arrow
+#: reach or a loop). Counted and reported, never silently agreed with.
+_CARD_UNMODELLED: dict = {}
+
+
+def _card_seq(items: list) -> tuple:
+    """Fold crossing shapes in evaluation order. `("n",)` (nothing) is
+    dropped so a sequence carries only the parts that cross."""
+    items = [i for i in items if i != ("n",)]
+    if not items:
+        return ("n",)
+    out = items[-1]
+    for item in reversed(items[:-1]):
+        out = ("s", item, out)
+    return out
+
+
+def _card_branch(a: tuple, b: tuple) -> tuple:
+    """The worse arm. Two identical arms collapse to one: the bound does not
+    depend on which branch was taken, only on the worse count."""
+    if a == b:
+        return a
+    return ("b", a, b)
+
+
+def _card_crosses(tree: tuple) -> bool:
+    """Whether a shape contains a crossing at all. Used to decide whether a
+    loop body is in this row's fragment: a loop that reaches a crossing is
+    what the checker calls `unbounded`, so no finite tree may claim it."""
+    kind = tree[0]
+    if kind == "x":
+        return True
+    if kind in ("s", "b"):
+        return _card_crosses(tree[1]) or _card_crosses(tree[2])
+    if kind == "l":
+        return _card_crosses(tree[2])
+    return False
+
+
+def _card_fold(tree: tuple) -> int:
+    """The REFERENCE fold: the same arithmetic `RevL.Cardinality.bound`
+    proves, written once in Python for the corpus half. It is deliberately a
+    separate implementation from `src/revl/cardinality.py`'s fold; that is
+    what makes the three-way agreement a check."""
+    kind = tree[0]
+    if kind == "n":
+        return 0
+    if kind == "x":
+        return 1
+    if kind == "s":
+        return _card_fold(tree[1]) + _card_fold(tree[2])
+    if kind == "b":
+        return max(_card_fold(tree[1]), _card_fold(tree[2]))
+    return tree[1] * _card_fold(tree[2])
+
+
+def _card_retry(spec: dict) -> int:
+    """How many times one crossing of a service method may fire per
+    activation: the first attempt plus the declared `retry` ceiling. Read off
+    the IR's method spec here and not off the checker's `_retry_mult`, so a
+    change to the checker's multiplier disagrees with this row."""
+    return (spec.get("retry") or 0) + 1
+
+
+def _card_arrow_binding(step) -> bool:
+    """A `let` or an assignment whose value is an arrow literal: an arrow
+    bound to a name, counted at its invocations and not where it is written."""
+    if not isinstance(step, dict) or step.get("step") not in ("let", "assign"):
+        return False
+    value = step.get("value")
+    return isinstance(value, dict) and value.get("kind") == "arrow"
+
+
+def _card_arrow_names(node, out: set) -> None:
+    """The names a component body binds an arrow to, by `let` or assignment,
+    at any depth."""
+    if isinstance(node, dict):
+        if _card_arrow_binding(node):
+            out.add(node.get("name"))
+        for child in node.values():
+            _card_arrow_names(child, out)
+    elif isinstance(node, list):
+        for child in node:
+            _card_arrow_names(child, out)
+
+
+def _card_steps(steps, token: str, requires: dict, services: dict,
+                arrows: set):
+    """One body (a list of IR steps) as a crossing shape for `token`, or
+    `None` when the shape is outside this row's fragment.
+
+    Mirrors `cardinality.count_steps`: an `if` sums its condition and takes
+    the worse arm; a loop only contributes when it does not reach the token;
+    a `provide` block is the sequence of its method bodies; an arrow binding
+    is counted at its invocations, not where it is written. Unlike the
+    checker, a loop that reaches the crossing, an `fn`, an arrow or a
+    value-position callable make the WHOLE command unmodelled (`None`)
+    instead of contributing an uncountable crossing."""
+    out: list = []
+    for step in steps or []:
+        kind = step.get("step")
+        if kind == "if":
+            cond = _card_expr(step.get("cond"), token, requires, services, arrows)
+            then = _card_steps(step.get("then") or [], token, requires,
+                               services, arrows)
+            els = _card_steps(step.get("else") or step.get("otherwise") or [],
+                              token, requires, services, arrows)
+            if cond is None or then is None or els is None:
+                return None
+            out.append(("s", cond, _card_branch(then, els)))
+        elif kind in ("while", "for"):
+            body = _card_steps(step.get("body") or [], token, requires,
+                               services, arrows)
+            if body is None:
+                return None
+            if _card_crosses(body):
+                # The checker's count_steps sums a component-body loop
+                # defensively, but its own reach pass calls a crossing behind
+                # a loop `unbounded`; a finite row may not carry it.
+                return None
+            out.append(("n",))
+        elif kind == "provide":
+            for method in step.get("methods") or []:
+                sub = _card_steps(method.get("body") or [], token, requires,
+                                  services, arrows)
+                if sub is None:
+                    return None
+                out.append(sub)
+        elif _card_arrow_binding(step):
+            continue
+        else:
+            sub = _card_expr(step, token, requires, services, arrows)
+            if sub is None:
+                return None
+            out.append(sub)
+    return _card_seq(out)
+
+
+def _card_expr(node, token: str, requires: dict, services: dict,
+               arrows: set):
+    """One expression (or step, through `_card_steps`' default arm) as a
+    crossing shape for `token`, or `None` outside the fragment.
+
+    The two crossing arms are `cardinality.count_expr`'s: a `req`-target
+    emission call and a spawn-handle provision call, each multiplied by the
+    declared retry ceiling. Branch nodes take the worse arm; every other
+    child is evaluated and therefore sums."""
+    if isinstance(node, dict):
+        kind = node.get("kind")
+        if kind in ("fn", "arrow"):
+            # A callee body this mirror does not follow. The checker reaches
+            # it through the fn/arrow pass and reports the token `unbounded`
+            # when it crosses, so a bounded row cannot need it.
+            return None
+        if kind == "name" and node.get("id") in arrows:
+            # A bound arrow in value position: the checker's `_arrow_escape`
+            # reports the token `unbounded`, so there is no finite row here,
+            # and a row must not count it as nothing.
+            return None
+        total: list = []
+        if kind == "call":
+            callee = node.get("callee")
+            if isinstance(callee, dict) and (callee.get("id") in arrows
+                                             or callee.get("name") in arrows):
+                # A call to a bound arrow: the checker follows the body
+                # (issue #1757) and can report a FINITE count, so declining
+                # is the only honest answer this mirror can give.
+                return None
+            target = node.get("target")
+            if isinstance(target, dict) and target.get("kind") == "req":
+                svc = requires.get(target.get("name"))
+                spec = (((services.get(svc) or {}).get("methods") or {})
+                        .get(node.get("method")) or {})
+                if spec.get("emission"):
+                    declared = spec.get("capabilities")
+                    tokens = sorted(declared) if declared is not None else ["*"]
+                    if token in tokens:
+                        total.extend([("x",)] * _card_retry(spec))
+            callee = node.get("callee")
+            if isinstance(callee, dict) and callee.get("kind") == "field":
+                recv = callee.get("target")
+                if isinstance(recv, dict) \
+                        and recv.get("kind") == "instance-get":
+                    svc = recv.get("service")
+                    spec = (((services.get(svc) or {}).get("methods") or {})
+                            .get(callee.get("name")) or {})
+                    if spec.get("emission"):
+                        declared = spec.get("capabilities")
+                        tokens = (sorted(declared)
+                                  if declared is not None else ["*"])
+                        if token in tokens:
+                            total.extend([("x",)] * _card_retry(spec))
+        if kind == "match":
+            scrutinee = _card_expr(node.get("scrutinee"), token, requires,
+                                   services, arrows)
+            arms = [_card_expr(arm.get("body"), token, requires, services, arrows)
+                    for arm in node.get("arms") or []]
+            if scrutinee is None or any(arm is None for arm in arms):
+                return None
+            worst = ("n",)
+            for arm in arms:
+                worst = _card_branch(worst, arm)
+            return _card_seq([scrutinee, worst])
+        if kind == "if":
+            cond = _card_expr(node.get("cond"), token, requires, services, arrows)
+            then = _card_expr(node.get("then"), token, requires, services, arrows)
+            els = _card_expr(node.get("otherwise"), token, requires, services, arrows)
+            if cond is None or then is None or els is None:
+                return None
+            return _card_seq([cond, _card_branch(then, els)])
+        for value in node.values():
+            sub = _card_expr(value, token, requires, services, arrows)
+            if sub is None:
+                return None
+            total.append(sub)
+        return _card_seq(total)
+    if isinstance(node, list):
+        subs = [_card_expr(item, token, requires, services, arrows) for item in node]
+        if any(sub is None for sub in subs):
+            return None
+        return _card_seq(subs)
+    return ("n",)
+
+
+def _card_emit_rows(out: list, rel: str, comp: str, token: str,
+                    counter: list, tree: tuple) -> int:
+    """Serialize one command, node ids allocated parent first. Returns the
+    node's id; the top call's return is the command's root."""
+    node_id = counter[0]
+    counter[0] += 1
+    kind = tree[0]
+    if kind in ("n", "x"):
+        out.append("\t".join(["CT", rel, comp, token, str(node_id),
+                              "nil" if kind == "n" else "cross", "-", "-"]))
+        return node_id
+    if kind in ("s", "b"):
+        left = _card_emit_rows(out, rel, comp, token, counter, tree[1])
+        right = _card_emit_rows(out, rel, comp, token, counter, tree[2])
+        out.append("\t".join(["CT", rel, comp, token, str(node_id),
+                              "seq" if kind == "s" else "branch",
+                              str(left), str(right)]))
+        return node_id
+    body = _card_emit_rows(out, rel, comp, token, counter, tree[2])
+    out.append("\t".join(["CT", rel, comp, token, str(node_id), "loop",
+                          str(tree[1]), str(body)]))
+    return node_id
+
+
+def cardinality_rows(rel: str, doc: dict) -> list[str]:
+    """The `CT`/`CR` rows of one modeled file whose IR is `doc`.
+
+    One (component, capability) pair per capability the checker reports a
+    finite bound for. A report the mirror cannot build a command for is
+    counted in `_CARD_CENSUS`, not turned into a guessed row."""
+    try:
+        report = cardinality(doc)
+    except Exception as exc:  # noqa: BLE001 - a harness failure is a finding
+        _CARD_CENSUS.setdefault("failures", []).append(f"{rel}: {exc!r}")
+        return []
+    comps = {c.get("name"): c for c in doc.get("components") or []}
+    services = doc.get("services") or {}
+    rows: list[str] = []
+    for comp_name, entry in sorted(report.items()):
+        comp = comps.get(comp_name)
+        if comp is None:
+            _CARD_CENSUS.setdefault("findings", []).append(
+                f"{rel}: the report names component {comp_name!r} the IR "
+                "does not carry")
+            continue
+        requires = comp.get("requires") or {}
+        arrows: set = set()
+        _card_arrow_names(comp.get("body") or [], arrows)
+        for token, info in sorted(entry["per_capability"].items()):
+            if info.get("kind") != "bounded":
+                _CARD_CENSUS["unbounded"] = \
+                    _CARD_CENSUS.get("unbounded", 0) + 1
+                continue
+            tree = _card_steps(comp.get("body") or [], token, requires,
+                               services, arrows)
+            if tree is None:
+                _CARD_CENSUS["unmodelled"] = \
+                    _CARD_CENSUS.get("unmodelled", 0) + 1
+                _CARD_UNMODELLED.setdefault(rel, []).append(
+                    f"{comp_name}.{token}")
+                continue
+            counter = [0]
+            node_rows: list[str] = []
+            root = _card_emit_rows(node_rows, rel, comp_name, token, counter,
+                                   tree)
+            rows.extend(node_rows)
+            rows.append("\t".join(["CR", rel, comp_name, token, str(root),
+                                   str(info["bound"])]))
+            _CARD_ROWS[(rel, comp_name, token)] = (tree, info["bound"])
+            _CARD_CENSUS["rows"] = _CARD_CENSUS.get("rows", 0) + 1
+    return rows
+
+
+def _card_from_rows(nodes: dict, node_id: int, fuel: int | None = None):
+    """Rebuild a command from its `CT` nodes, or None for a malformed tree.
+    `fuel` bounds the recursion so a hostile/duplicated row cannot loop."""
+    if fuel is None:
+        fuel = len(nodes) + 1
+    if fuel == 0:
+        return None
+    row = nodes.get(node_id)
+    if row is None:
+        return None
+    kind = row[0]
+    if kind in ("nil", "cross"):
+        return ("n",) if kind == "nil" else ("x",)
+    if kind in ("seq", "branch"):
+        try:
+            left_id, right_id = int(row[1]), int(row[2])
+        except (IndexError, ValueError):
+            return None
+        left = _card_from_rows(nodes, left_id, fuel - 1)
+        right = _card_from_rows(nodes, right_id, fuel - 1)
+        if left is None or right is None:
+            return None
+        return (kind[0] if kind == "seq" else "b", left, right)
+    if kind == "loop":
+        try:
+            count, body_id = int(row[1]), int(row[2])
+        except (IndexError, ValueError):
+            return None
+        body = _card_from_rows(nodes, body_id, fuel - 1)
+        if body is None:
+            return None
+        return ("l", count, body)
+    return None
+
+
+def _card_shape_counts(tree: tuple, out: dict) -> None:
+    """Tally the combinators a corpus row exercises, for the ratchet."""
+    kind = tree[0]
+    if kind in ("s", "b"):
+        out[kind] = out.get(kind, 0) + 1
+        _card_shape_counts(tree[1], out)
+        _card_shape_counts(tree[2], out)
+    elif kind == "l":
+        out["l"] = out.get("l", 0) + 1
+        _card_shape_counts(tree[2], out)
+
+
+def cardinality_coverage(reference: dict | None = None,
+                         formal: dict | None = None) -> list[str]:
+    """The findings of the `CT`/`CR`/`CARD` rows (item 260, issue #2743).
+
+    A DISAGREEMENT IS A FINDING. A row whose fold differs from the number the
+    checker reported is one fatal finding, naming the file, component and
+    capability. The reference and the Lean oracle compute the same
+    `fold == reported`, so both print `fail` and the differential counts that
+    as agreement; this is what makes the row able to go red when the shipped
+    analysis and the model disagree. `reference` and `formal` are the two
+    sides' `CARD` verdict maps (`Verdicts.cards`), so a row either side calls
+    `fail` is a finding even when the Python fold here says `ok`.
+
+    The row also has to fail when there is nothing to decide, when the corpus
+    never exercises a combinator, and when the fold stops reading the count.
+    The last is a MUTATION: adding one crossing to EVERY row's exported
+    command must make the reference rebuild and fold differ from the reported
+    bound. The mutation is on the Python side only (serializer, rebuild,
+    `_card_fold`); `RevLOracle.cardRowB_iff` is what rules out a constant
+    Lean decider.
+
+    The `unmodelled` and `unbounded` counts are printed, never silently
+    dropped: a corpus that moved every row out of the fragment would otherwise
+    still pass.
+    """
+    findings = [f"cardinality: {p}"
+                for p in _CARD_CENSUS.get("findings", [])]
+    findings.extend(f"cardinality: {p}"
+                    for p in _CARD_CENSUS.get("failures", []))
+    if not _CARD_ROWS:
+        findings.append(
+            "cardinality: no CARD row at all - the row would decide nothing")
+        return findings
+    bad: dict = {}
+    for key, (tree, bound) in sorted(_CARD_ROWS.items()):
+        counted = _card_fold(tree)
+        if counted != bound:
+            bad[key] = (f"the model counts {counted} and the checker "
+                        f"reports {bound}")
+    for side, verdicts in (("reference", reference), ("formal", formal)):
+        for key, verdict in sorted((verdicts or {}).items()):
+            if verdict != "ok" and key not in bad:
+                bad[key] = f"the {side} row is `{verdict}`"
+    for (rel, comp, token), why in sorted(bad.items()):
+        findings.append(
+            f"cardinality: {rel}: {comp}: capability {token!r}: {why}, so "
+            "the model and the shipped analysis disagree")
+    shapes: dict = {}
+    for _key, (tree, _bound) in sorted(_CARD_ROWS.items()):
+        _card_shape_counts(tree, shapes)
+    if not shapes.get("s"):
+        findings.append(
+            "cardinality: no exported command has a sequence, so the row "
+            "never decides that crossings add")
+    if not shapes.get("b"):
+        findings.append(
+            "cardinality: no exported command has a branch, so the row never "
+            "decides that a bound takes the worse arm")
+    unflipped = []
+    for (rel, comp, token), (tree, bound) in sorted(_CARD_ROWS.items()):
+        if (rel, comp, token) in bad:
+            continue    # already a finding; the mutation says nothing new
+        # Mutate the EXPORTED command by adding one crossing and run it back
+        # through the same serializer and reference rebuild the real row uses,
+        # so a broken serializer or rebuild fails this too.
+        mutated = ("s", tree, ("x",))
+        counter = [0]
+        node_rows: list[str] = []
+        root = _card_emit_rows(node_rows, rel, comp, token, counter, mutated)
+        nodes = {int(r.split("\t")[4]): r.split("\t")[5:] for r in node_rows}
+        rebuilt = _card_from_rows(nodes, root)
+        if rebuilt is None or _card_fold(rebuilt) == bound:
+            unflipped.append(f"{rel}: {comp}: {token!r}")
+    if unflipped:
+        findings.append(
+            "cardinality: adding one crossing to an exported command "
+            f"changes no verdict for {len(unflipped)} row(s), the first "
+            f"being {unflipped[0]} - the row does not read the count")
+    if not findings:
+        print(f"cardinality: {len(_CARD_ROWS)} bounded capability rows, "
+              f"{shapes.get('s', 0)} sequences and {shapes.get('b', 0)} "
+              f"branches exercised, no row disagreeing with the checker, "
+              f"each verdict flipping under one added crossing; "
+              f"unbounded={_CARD_CENSUS.get('unbounded', 0)} "
+              f"unmodelled={_CARD_CENSUS.get('unmodelled', 0)} "
+              f"refused-files={_CARD_CENSUS.get('refused', 0)}")
+    return findings
+
 
 # ---------------------------------------- G-RETAIN (issue #1811 group 3)
 #
@@ -3435,15 +3976,36 @@ def checker_message(rel: str) -> str:
         return e.message
 
 
-# ---------------------------------------- declared access (issue #1807)
+# ---------------------------------------- declared access (issues #1807, #2744)
 #
 # The checker refuses a call head whose root names no declared requirement
 # (G1, "`db` is not a declared requirement of C"). The model states the rule
-# over a component's ACCESS roots (`RevL.G1Access.AccessOK`); the exporter
-# carries them, one `GA <file> <comp> <root>` row each: every call head's
-# root, at every nesting depth, less the roots the checker resolves without a
-# requirement. The requirements themselves are NOT dropped here, so the
-# model is what checks a root against the declared ones.
+# PER SCOPE (`RevL.G1Access.ScopeAccessOK`, issue #2744): a scope is the
+# activation, or one provide method `<key>.<method>`, and a root it uses is
+# `bound` (a binding of THAT scope), `callable`, `imported`, `host` or `ctor`
+# (what the FILE alone resolves it to), `declared` (a requirement) or
+# `undeclared`. The CLASSIFICATION belongs to the model: the exporter ships
+# facts, the oracle and the reference each classify, and the class of every
+# root is compared.
+#
+#   GAS  <file> <comp> <scope>                a scope of the component
+#   GAU  <file> <comp> <scope> <root> <kind>  a root the scope uses, with what
+#                                             the file alone resolves it to
+#                                             (none | callable | imported |
+#                                             host | ctor | key)
+#   GAL  <file> <comp> <scope> <name>         a name the scope itself binds
+#
+# `key` is an `intercept` target, which only a requirement can resolve.
+# Verdicts (the oracle's output, not export rows):
+#
+#   G1R  <file> <comp> <scope> <root> class=<class>   the class of each root
+#   G1S  <file> <comp> <scope> access=ok|fail         no root is undeclared
+#   G1   <file> <comp> access=ok|fail                 every scope is `ok`
+#
+# Binding is read per SCOPE and not per statement (see `G1_KeyAccess.lean`):
+# a name bound anywhere in a scope, in a nested block included, counts for the
+# whole scope, and an activation binding made before a `provide` block counts
+# for that block's methods.
 
 #: The builtin constructors every program can name.
 _BUILTIN_CTORS = frozenset({"Ok", "Err", "Some", "None"})
@@ -3453,11 +4015,11 @@ _BINDING_NODES = ("LetStmt", "LetEffect", "ForStmt", "LetApprovalStmt",
                   "StreamIterStmt", "CallStmt")
 
 
-def _component_locals(comp) -> set[str]:
-    """Every name a binding puts in view anywhere in the component: `let`,
-    `var`, `let ... = effect`, a loop or stream binder, an approval, a
-    provide method's parameters, an arrow's parameters and a `match` arm's
-    binder. Read component-wide, not per scope (see `G1_KeyAccess.lean`)."""
+def _bound_names(nodes) -> set[str]:
+    """Every name a binding puts in view anywhere in `nodes`, a statement or
+    a list of statements: `let`, `var`, `let ... = effect`, a loop or stream
+    binder, an approval, an arrow's parameters and a `match` arm's binder.
+    Read per SCOPE, not per statement (see `G1_KeyAccess.lean`)."""
     out: set[str] = set()
 
     def walk(node) -> None:
@@ -3477,9 +4039,6 @@ def _component_locals(comp) -> set[str]:
             for arm in node.arms:
                 if len(arm) > 1 and isinstance(arm[1], str):
                     out.add(arm[1])
-        if isinstance(node, ProvideStmt):
-            for pm in node.methods:
-                out.update(pm.params)
         if dataclasses.is_dataclass(node) and not isinstance(node, type):
             for f in dataclasses.fields(node):
                 walk(getattr(node, f.name))
@@ -3487,7 +4046,7 @@ def _component_locals(comp) -> set[str]:
             for x in node:
                 walk(x)
 
-    walk(comp.body)
+    walk(nodes)
     return out
 
 
@@ -3503,29 +4062,42 @@ def _pattern_names(pattern, out: set[str]) -> None:
             _pattern_names(x, out)
 
 
-def _file_resolved_names(prog) -> set[str]:
-    """The roots a call head may name without a requirement, file-wide: a
-    module `fn` or `extern`, a name or namespace a `use` imports, a host
-    family, and a type or variant constructor."""
-    names = {f.name for f in prog.fn_decls} | {e.name for e in prog.externs}
-    for use in prog.uses:
-        names.update(use.names or ())
-        if use.alias:
-            names.add(use.alias)
+def _file_root_kinds(prog) -> dict[str, str]:
+    """What the FILE alone resolves a root to, without a requirement and
+    whatever a scope binds: a module `fn` or `extern` (`callable`), a host
+    family (`host`), a name or namespace a `use` imports (`imported`), and a
+    type or variant constructor (`ctor`). The exporter reads the file; a name a
+    file gives two readings takes the last of constructor, imported, host and
+    callable, which the corpus checks only through admit versus refuse."""
+    kinds: dict[str, str] = {}
+    for name in _BUILTIN_CTORS:
+        kinds[name] = "ctor"
     for td in prog.type_decls:
-        names.add(td.name)
-        names.update(case.name for case in td.cases or ())
-    return names | set(_HOST_CALLABLES) | _BUILTIN_CTORS
+        kinds[td.name] = "ctor"
+        for case in td.cases or ():
+            kinds[case.name] = "ctor"
+    for use in prog.uses:
+        for name in use.names or ():
+            kinds[name] = "imported"
+        if use.alias:
+            kinds[use.alias] = "imported"
+    for name in _HOST_CALLABLES:
+        kinds[name] = "host"
+    for name in {f.name for f in prog.fn_decls} | {e.name for e in prog.externs}:
+        kinds[name] = "callable"
+    return kinds
 
 
-#: Per component, which kinds of root the export dropped: `(file, comp) ->
-#: set of "local" / "callable" / "host"`. Read by `access_coverage`.
-_ACCESS_DROPPED: dict = {}
+#: What the REFERENCE classified for each scope, as `(file, comp, scope) ->
+#: {root: class}`. Filled by `reference_from_tsv`, read by `access_coverage`,
+#: so the ratchet reads the reference's own classification and not the
+#: exporter's.
+_ACCESS_CLASSES: dict = {}
 
 
 def _value_names(node) -> set[str]:
-    """The root of every name the component reads (`ExprVar`), dotted names
-    by their first segment."""
+    """The root of every name read in `node` (`ExprVar`), dotted names by
+    their first segment."""
     out: set[str] = set()
 
     def walk(n) -> None:
@@ -3545,39 +4117,59 @@ def _value_names(node) -> set[str]:
     return out
 
 
-def access_rows(rel: str, comp, roots: set[str], resolved: set[str],
-                callables: set[str]) -> list[str]:
-    """The `GA` rows of one component from the call-head roots it makes and
-    the names it reads in value position (`nope + v` in a provide body is
-    refused as `nope` is not a declared requirement, issue #1699's block-arm
-    fixture), less the roots the checker resolves without a requirement."""
-    local = _component_locals(comp)
+def access_rows(rel: str, comp, scope_heads: dict[str, set[str]],
+                file_kinds: dict[str, str]) -> list[str]:
+    """The `GAS`/`GAU`/`GAL` rows of one component, one group per scope.
+
+    A scope uses the roots of its call heads and the names it reads in value
+    position (`nope + v` in a provide body is refused as `nope` is not a
+    declared requirement, issue #1699's block-arm fixture), and binds the
+    names `_bound_names` finds in its own statements. A provide method also
+    sees its parameters and the activation bindings made before its `provide`
+    block; it does NOT see a name another method binds. An `intercept` target
+    that is not a provision is a `key` use of the activation scope: a
+    dependency key (Def. 30), which no binding shadows. One on a provision is
+    a different refusal (issue #1809)."""
     provided = {key for key, _svc, _line in comp.provides}
-    access: set[str] = set()
-    dropped: set[str] = set()
-    for root in set(roots) | (_value_names(comp.body) - {"config"}):
-        if not root or root.startswith("@"):
-            continue  # a receiver written in place: its own heads are walked
-        if root in local:
-            dropped.add("local")
-        elif root in callables:
-            dropped.add("callable")
-        elif root in _HOST_CALLABLES:
-            dropped.add("host")
-        elif root not in resolved:
-            access.add(root)
+    activation = [s for s in comp.body if not isinstance(s, ProvideStmt)]
+    scopes: list[tuple[str, list, set[str]]] = []
+    seen: list = []   # the activation statements before the current provide
     for stmt in comp.body:
-        if type(stmt).__name__ == "InterceptStmt" and stmt.key not in provided:
-            # an `intercept` target is a dependency key (Def. 30); one on a
-            # provision is a different refusal (issue #1809)
-            access.add(stmt.key)
-    _ACCESS_DROPPED[(rel, comp.name)] = dropped
-    return ["\t".join(["GA", rel, comp.name, root]) for root in sorted(access)]
+        if isinstance(stmt, ProvideStmt):
+            before = _bound_names(seen)
+            for pm in stmt.methods:
+                label = f"{stmt.key}.{pm.name}"
+                bound = _bound_names(pm.body) | set(pm.params or []) | before
+                scopes.append((label, pm.body or [], bound))
+        else:
+            seen.append(stmt)
+    rows: list[str] = []
+    if activation:
+        scopes.insert(0, ("activation", activation, _bound_names(activation)))
+    for label, stmts, bound in scopes:
+        roots = set(scope_heads.get(label, set())) | (_value_names(stmts)
+                                                       - {"config"})
+        uses: dict[str, str] = {}
+        for root in sorted(roots):
+            if not root or root.startswith("@"):
+                continue  # a receiver written in place: its own heads are walked
+            uses[root] = file_kinds.get(root, "none")
+        if label == "activation":
+            for stmt in activation:
+                if type(stmt).__name__ == "InterceptStmt" \
+                        and stmt.key not in provided:
+                    uses[stmt.key] = "key"
+        rows.append("\t".join(["GAS", rel, comp.name, label]))
+        for root, kind in sorted(uses.items()):
+            rows.append("\t".join(["GAU", rel, comp.name, label, root, kind]))
+        for name in sorted(bound):
+            rows.append("\t".join(["GAL", rel, comp.name, label, name]))
+    return rows
 
 
 # ----------------------------- declared-access COVERAGE (issue #2744)
 #
-# THE VISITING HALF OF G1, which the `GA`/`G1` row above cannot state. G1 is
+# THE VISITING HALF OF G1, which the `G1` row above cannot state. G1 is
 # enforced by name resolution DURING lowering (`lower.py`'s own guarantee map:
 # "G1 undeclared access -> `_lower_postfix` name resolution"), so the walk that
 # resolves roots is the lowering walk itself. `RevL.G1Coverage.coversAccessBodyB`
@@ -4829,8 +5421,112 @@ def _a2_step(stmt: object) -> str:
 
 
 
+#: Files the checker ACCEPTED whose lowered document produced no `JR` row, and
+#: the components of used modules each lowered document carried that are not
+#: the file's own. Both are reset by `export` and read by `ir_coverage`.
+_IR_UNLOWERED: list[str] = []
+_IR_FOREIGN: dict[str, int] = {}
+
+
+def _declared_in(source: object, rel: str) -> bool:
+    """Whether a lowered component's `source` is the file `rel`. The IR names
+    the declaring file relative to the invocation (issue #2072), so both sides
+    are resolved against the working directory the way the checker's own
+    output is."""
+    if not isinstance(source, str) or not source:
+        return False
+    return (os.path.realpath(os.path.abspath(source))
+            == os.path.realpath(str(REPO / rel)))
+
+
+def ir_fact_rows(rel: str, lowered: dict) -> tuple[list[str], int]:
+    """The `JR` facts: one row per component of a LOWERED IR document (issue
+    #2739), carrying `provides`, the sparse `isolate` map and a role. These
+    are the fields the backends consume and the model's V row never read,
+    because it reads the parsed AST. A lowering that drops or moves a realm
+    therefore shows up as a slot mismatch in the oracle instead of only in a
+    backend at run time.
+
+    The role is the DOCUMENT's own: a component is a `template` exactly when
+    the lowered `manifest.templates` names it, which is the list `lower._link`
+    uses to keep a spawn target out of the static composition. Lowering still
+    lists the template in `components`, because the backends instantiate it,
+    so it is the role column and not the row that carries the exclusion.
+
+    The rows are the file's own components, selected by each entry's
+    `source`. A component declared by a `use`d module is another file's
+    composition, as the model's V row treats it, and is returned as the second
+    value so the census can say how many the rows do not cover. `-` is the
+    export's empty column (the same spelling the `EX` rows use), so `parseJR`
+    can tell `no keys` from a key named the empty string."""
+    templates = set((lowered.get("manifest") or {}).get("templates") or ())
+    rows: list[str] = []
+    foreign = 0
+    for entry in lowered.get("components") or ():
+        name = entry.get("name")
+        if name is None:
+            continue
+        if not _declared_in(entry.get("source"), rel):
+            foreign += 1
+            continue
+        provides = ",".join((entry.get("provides") or {}).keys()) or "-"
+        isolate = ",".join(
+            f"{k}={v}" for k, v in
+            sorted((entry.get("isolate") or {}).items())) or "-"
+        role = "template" if name in templates else "member"
+        rows.append("\t".join(["JR", rel, name, provides, isolate, role]))
+    return rows, foreign
+
+
+def _resolve_use_file(path: Path, use_path: str) -> Path | None:
+    """The file a `use` path names, resolved in the compiler's own order
+    (`revl.compiler._Loader.resolve_use`): relative to the importing file
+    first, then each `REVL_IMPORT_PATH` entry, then the revl stdlib's parent
+    (so a bare `use \"stdlib/wire.rvl\"` reaches the repo's stdlib)."""
+    candidates = [path.parent / use_path]
+    for entry in os.environ.get("REVL_IMPORT_PATH", "").split(os.pathsep):
+        if entry.strip():
+            candidates.append(Path(entry.strip()) / use_path)
+    candidates.append(stdlib_root().parent / use_path)
+    for cand in candidates:
+        if cand.is_file():
+            return cand
+    return None
+
+
+def _used_module_services(path: Path, prog) -> dict:
+    """The services a file's NAMED `use` imports bring into its service table
+    (issue #3640). `compile_files` merges exactly these into the composition
+    service table — a service is referred to by its interface name, not a
+    module-qualified path, so an alias (`use \"m.rvl\" as m`) imports none —
+    and this exporter must see the same table or a crossing into a used
+    module's service (`emit wire.take(...)` under `requires wire: Wire` with
+    `use \"stdlib/wire.rvl\" { Wire }`) gets no (cap, bound) pair and no F row.
+    A name the file itself declares wins, as the merged program's own
+    declaration does."""
+    out: dict = {}
+    for use in prog.uses:
+        if use.names is None:
+            continue
+        used_path = _resolve_use_file(path, use.path)
+        if used_path is None:
+            continue
+        try:
+            used = Parser(used_path.read_text(encoding="utf-8"),
+                          str(used_path)).parse()
+        except RevlError:
+            continue
+        for name in use.names:
+            svc = next((s for s in used.services if s.name == name), None)
+            if svc is not None and svc.name not in out:
+                out[svc.name] = svc
+    return out
+
+
 def export() -> tuple[list[str], dict[str, dict], dict[str, object]]:
     """Parse the corpus; return (tsv rows, per-file facts, census)."""
+    _IR_UNLOWERED.clear()
+    _IR_FOREIGN.clear()
     tsv: list[str] = []
     file_facts: dict[str, dict] = {}
     caps_seen: set[str] = set()
@@ -4864,6 +5560,11 @@ def export() -> tuple[list[str], dict[str, dict], dict[str, object]]:
             tsv.append("\t".join(["N", rel]))
             continue
         svc_objs = {svc.name: svc for svc in prog.services}
+        # issue #3640: services from `use`d modules enter the table exactly as
+        # compile_files merges them, so crossings into them get bounds and F
+        # rows (the file's own declarations win a name clash).
+        for _n, _svc in _used_module_services(path, prog).items():
+            svc_objs.setdefault(_n, _svc)
         services = {n: {m: md.emission for m, md in s.methods.items()}
                     for n, s in svc_objs.items()}
         bounds = _bound_index(svc_objs)
@@ -4902,7 +5603,7 @@ def export() -> tuple[list[str], dict[str, dict], dict[str, object]]:
                     for name, vals in fn_values.items()}
         tsv.append("\t".join(["PG", rel, str(len(prog.fn_decls))]))
         extern_class_of = {e.name: e.classification for e in prog.externs}
-        resolved_names = _file_resolved_names(prog)
+        file_root_kinds = _file_root_kinds(prog)
         # model roles and councils (issue #1811), file-wide
         model_roles, model_councils = _model_tables(prog, str(path))
         file_has_mp = False
@@ -4917,8 +5618,6 @@ def export() -> tuple[list[str], dict[str, dict], dict[str, object]]:
         # async names (AN, issue #1808), file-wide
         for name in async_names(prog):
             tsv.append("\t".join(["AN", rel, name]))
-        file_callables = {f.name for f in prog.fn_decls} \
-            | {e.name for e in prog.externs}
         # The service operations a bracket inverse READS as a value
         # (`undo dispatch1(w.task.run)`, issue #1792), each declared in the
         # `Prog` below as an `emission` boundary named `<Service>.<op>`. No
@@ -5130,6 +5829,10 @@ def export() -> tuple[list[str], dict[str, dict], dict[str, object]]:
             terms: list[tuple[int, str, list[str], list[str]]] = []
             head_roots: set[str] = set()
             head_calls: list[tuple[str, str]] = []
+            # the call-head roots of each SCOPE (issue #2744): the activation,
+            # or one provide method `<key>.<method>`
+            scope_heads: dict[str, set[str]] = {}
+            cur_scope = ["activation"]
 
             def _term_heads(node: object, ctx: str = "plain") -> list[str]:
                 found: list[tuple[str, str, str]] = []
@@ -5193,6 +5896,8 @@ def export() -> tuple[list[str], dict[str, dict], dict[str, object]]:
             def _record(local_calls: list[tuple[str, str, str]]) -> bool:
                 saw_raw = False
                 head_roots.update(root for root, _chain, _ctx in local_calls)
+                scope_heads.setdefault(cur_scope[0], set()).update(
+                    root for root, _chain, _ctx in local_calls)
                 head_calls.extend((root, chain) for root, chain, _c in local_calls)
                 for root, chain, ctx in local_calls:
                     res = _resolve_emission(root, chain, require_map, handles,
@@ -5238,6 +5943,7 @@ def export() -> tuple[list[str], dict[str, dict], dict[str, object]]:
             # dispatches a bound value. A method sees the activation's lets
             # and its own, its parameters shadowing both.
             inv_lets: dict[str, object] = {}
+            cur_scope[0] = "activation"
             for stmt in c.body:
                 if not isinstance(stmt, ProvideStmt):
                     classify_stmt(stmt)
@@ -5245,6 +5951,7 @@ def export() -> tuple[list[str], dict[str, dict], dict[str, object]]:
             for stmt in c.body:
                 if isinstance(stmt, ProvideStmt):
                     for pm in stmt.methods:
+                        cur_scope[0] = f"{stmt.key}.{pm.name}"
                         inv_lets = {k: v for k, v in act_lets.items()
                                     if k not in pm.params}
                         for inner in pm.body:
@@ -5273,9 +5980,9 @@ def export() -> tuple[list[str], dict[str, dict], dict[str, object]]:
             # async-colour facts (AS/AG, issue #1808)
             tsv.extend(async_rows(rel, c, _AsyncCtx(
                 require_map, handles, psvc, aliases), svc_objs, psvc))
-            # declared-access facts (GA, issue #1807)
-            tsv.extend(access_rows(rel, c, head_roots, resolved_names,
-                                   file_callables))
+            # declared-access facts (GAS/GAU/GAL, issues #1807 and #2744),
+            # per scope
+            tsv.extend(access_rows(rel, c, scope_heads, file_root_kinds))
             for idx, kind, heads, inverse in terms:
                 tsv.append("\t".join(["I", rel, c.name, str(idx), kind,
                                        ",".join(heads), ",".join(inverse)]))
@@ -5297,6 +6004,25 @@ def export() -> tuple[list[str], dict[str, dict], dict[str, object]]:
         for name, caps in sorted(op_boundaries.items()):
             tsv.append("\t".join(["EX", rel, name, "emission", "-", "-",
                                    ",".join(caps)]))
+        # IR facts (JR, issue #2739): the provision slots the LOWERED IR
+        # document carries. Lowered the way `checker_code` does, through
+        # `compile_files`, so a file with a `use` resolves and the document is
+        # the one every CLI verb gets; `check_and_lower` on the bare parse
+        # refused four such files and the rows silently skipped them. A file
+        # the checker refuses has no document and so no row; a file it
+        # ACCEPTS that yields none is a gate failure (`ir_coverage`), not an
+        # absence.
+        try:
+            lowered = compile_files([str(REPO / rel)])
+        except RevlError:
+            lowered = None
+        if lowered is not None:
+            jr, foreign = ir_fact_rows(rel, lowered)
+            if not jr:
+                _IR_UNLOWERED.append(rel)
+            if foreign:
+                _IR_FOREIGN[rel] = foreign
+            tsv.extend(jr)
         file_facts[rel] = ff
     # Z/Y decomposition rows go FIRST so the oracle can build its table in
     # one pass; the harness refuses a capability the checker cannot re-read.
@@ -5305,7 +6031,7 @@ def export() -> tuple[list[str], dict[str, dict], dict[str, object]]:
     # the shape of one activation's stack and the verdict it unwound under
     # (`teardown_scenario_rows`). Both sides read them from this same TSV.
     return (cap_decomposition_rows(caps_seen) + tsv + teardown_scenario_rows()
-            + recovery_scenario_rows(),
+            + recovery_scenario_rows() + split_scenario_rows(),
             file_facts, {
         "files": files, "components": comps, "statements": stmts,
         "refusals": refusals, "componentless": componentless,
@@ -5630,7 +6356,22 @@ _WAL_DEPTH = 2
 #: then roll back. `aborted` is not a decision — it is the in-process abort's
 #: COMPLETION record, which is what tells a completed abort from a crashed one
 #: for a fenced inverse (item 309 follow-up).
-_WAL_TRAILERS = ("none", "aborted", "complete", "approved", "forkfrozen")
+_WAL_TRAILERS = ("none", "aborted", "complete", "approved", "both",
+                 "forkfrozen")
+
+#: The trailers after which a queued emission can have a flush outcome: only a
+#: session that was approved flushes its queue, so `commit-approved` is the
+#: point after which each fire leaves a `flushed` record (its host body
+#: returned), a `flush-residue` record (it raised), or nothing (the process
+#: died first). `both` is the whole commit: approved, the flush, then the
+#: terminal marker. `complete` alone carries no approval, so its queue was
+#: never flushed and is dropped.
+_WAL_FLUSH_TRAILERS = ("approved", "both")
+
+#: What one queued emission's flush left behind: nothing, `flushed`, or
+#: `flush-residue`. One letter per `deferred-emission` record in the log, in
+#: queue order, is part of the scenario's name.
+_WAL_FLUSH_STATES = "nfr"
 
 
 def _wal_logs() -> list:
@@ -5651,17 +6392,39 @@ def _wal_logs() -> list:
             base = [(shape[1], seq) for shape, seq in zip(content, seqs)]
             failing = [seq for shape, seq in zip(content, seqs)
                        if shape[0] == _WAL_FAILING_SHAPE]
+            queued = [seq for shape, seq in zip(content, seqs)
+                      if shape[0] == "dq"]
             code = "".join(shape[0] for shape in content)
             for dis_name, dis in (("d0", ()), ("d1", (seqs[:1],)), ("dA", (seqs,))):
                 for fen_name, fen in (("f0", ()), ("fA", tuple(seqs))):
                     for trailer in _WAL_TRAILERS:
-                        records = list(base)
-                        records += [(("discharge", tuple(d)), None) for d in dis]
-                        records += [(("fence",), s) for s in fen]
-                        if trailer != "none":
-                            records.append((("marker", trailer), None))
-                        name = f"a8r4/{code}/{dis_name}/{fen_name}/{trailer}"
-                        out.append((name, records, failing))
+                        # a flush outcome exists only after an approval, and
+                        # only for a queued emission: every other scenario
+                        # carries one state, `n` per queued emission
+                        flushed_after = trailer in _WAL_FLUSH_TRAILERS
+                        states = (itertools.product(_WAL_FLUSH_STATES,
+                                                    repeat=len(queued))
+                                  if flushed_after and queued
+                                  else [("n",) * len(queued)])
+                        for state in states:
+                            records = list(base)
+                            records += [(("discharge", tuple(d)), None) for d in dis]
+                            records += [(("fence",), s) for s in fen]
+                            if trailer in _WAL_FLUSH_TRAILERS:
+                                records.append((("marker", "approved"), None))
+                            for flush, seq in zip(state, queued):
+                                if flush == "f":
+                                    records.append((("flushed",), seq))
+                                elif flush == "r":
+                                    records.append((("flushresidue",), seq))
+                            if trailer == "both":
+                                records.append((("marker", "complete"), None))
+                            elif trailer not in ("none", "approved"):
+                                records.append((("marker", trailer), None))
+                            flush_name = "".join(state) or "-"
+                            name = (f"a8r4/{code}/{dis_name}/{fen_name}/"
+                                    f"{flush_name}/{trailer}")
+                            out.append((name, records, failing))
     return out
 
 
@@ -5680,6 +6443,10 @@ def recovery_scenario_rows() -> list:
                             f"{int(spec[2])}\t{int(spec[3])}")
             elif kind == "deferred":
                 rows.append(f"L\t{name}\tdeferred\t{seq}")
+            elif kind == "flushed":
+                rows.append(f"L\t{name}\tflushed\t{seq}")
+            elif kind == "flushresidue":
+                rows.append(f"L\t{name}\tflushresidue\t{seq}")
             elif kind == "discharge":
                 rows.append(f"L\t{name}\tdischarge\t"
                             + ",".join(str(s) for s in spec[1]))
@@ -5768,6 +6535,12 @@ def _wal_record_json(spec: tuple, seq) -> dict:
         return {"record": "deferred-emission", "seq": seq,
                 "call": {"receiver": f"r{seq}", "method": "fire", "args": []},
                 "origin": {"key": f"k{seq}", "method": str(seq), "args": []}}
+    if kind == "flushed":
+        return {"record": "flushed", "seq": seq}
+    if kind == "flushresidue":
+        return {"record": "flush-residue", "seq": seq,
+                "error": {"type": "RuntimeError",
+                          "message": "the host body raised at flush"}}
     if kind == "discharge":
         return {"record": "discharge", "discharged": list(spec[1])}
     if kind == "fence":
@@ -5793,9 +6566,52 @@ _WAL_VERDICTS = {"rolled-back": "rolledBack", "rolled-forward": "rolledForward",
 _RECOVERY_MARKS: dict = {}
 
 
+def _recover_records(records: list, world: "_ProbeWorld") -> dict:
+    """Write `records` as a real WAL and run `revl.recovery.recover` over it
+    against `world`; return recover's report. Nothing here decides anything."""
+    handle, path = tempfile.mkstemp(suffix=".wal", prefix="revl-oracle-")
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as out:
+            out.write(json.dumps({"record": "header", "walVersion": WAL_VERSION,
+                                  "generation": 1,
+                                  "guarantee": WAL_GUARANTEE}) + "\n")
+            for spec, seq in records:
+                out.write(json.dumps(_wal_record_json(spec, seq)) + "\n")
+        return recovery.recover(path, world=world)
+    finally:
+        os.unlink(path)
+
+
+def _rolled_back_residue(report: dict, name: str) -> list:
+    """The seq of every record in a roll-back's `residue.outstanding`, read off
+    the merged residue schema's own `crossing.method`."""
+    residue = []
+    for rec in report["residue"]["outstanding"]:
+        seq = (rec.get("crossing") or {}).get("method")
+        if seq is None:  # pragma: no cover, every record carries a crossing
+            raise SystemExit(
+                f"differential oracle: unnamed residue record in {name}")
+        residue.append(int(seq))
+    return residue
+
+
+def _flush_reading(report: dict) -> tuple:
+    """The roll-forward's reading of the deferral queue, as `(flushed seqs,
+    owed seqs)` in the order recover lists them: the activation-complete route
+    carries them under `deferrals`, the approved-window route under `flushed` /
+    `owedFlushes`. Both walk the `deferred-emission` records in log order."""
+    deferrals = report.get("deferrals")
+    if deferrals is not None:
+        flushed, owed = deferrals["flushed"], deferrals["owed"]
+    else:
+        flushed, owed = report["flushed"], report["owedFlushes"]
+    return ([int(e["seq"]) for e in flushed], [int(e["seq"]) for e in owed])
+
+
 def recovery_observation(name: str, records: list, failing: list) -> tuple:
     """Write one scenario's records as a real WAL and run `revl.recovery`
-    over it; report `(outcome, applied seqs, residue seqs)`.
+    over it; report `(outcome, applied seqs, residue seqs, flushed seqs, owed
+    seqs)`.
 
     Nothing here decides anything. The outcome is recover's own verdict, the
     applied set is what it actually put through `World.apply_inverse` /
@@ -5805,39 +6621,26 @@ def recovery_observation(name: str, records: list, failing: list) -> tuple:
 
     The residue column is `None` for a verdict other than `rolled-back`:
     `RevL.Lemmas.reported` models the ROLL-BACK path's surface and R4 is
-    stated under `outcome L = .rolledBack`, so the roll-forward window's
-    `flush-residue` is a surface neither side claims and is not compared.
+    stated under `outcome L = .rolledBack`. The flushed and owed columns are
+    the roll-forward's own surface, the reading of the deferral queue
+    (`RevL.Lemmas.deferralView`), so they are `None` outside a roll-forward.
     """
-    handle, path = tempfile.mkstemp(suffix=".wal", prefix="revl-oracle-")
-    try:
-        with os.fdopen(handle, "w", encoding="utf-8") as out:
-            out.write(json.dumps({"record": "header", "walVersion": WAL_VERSION,
-                                  "generation": 1,
-                                  "guarantee": WAL_GUARANTEE}) + "\n")
-            for spec, seq in records:
-                out.write(json.dumps(_wal_record_json(spec, seq)) + "\n")
-        world = _ProbeWorld(failing)
-        report = recovery.recover(path, world=world)
-    finally:
-        os.unlink(path)
+    world = _ProbeWorld(failing)
+    report = _recover_records(records, world)
 
     verdict = _WAL_VERDICTS.get(report["verdict"])
-    if verdict is None:  # pragma: no cover — the corpus supplies no session
+    if verdict is None:  # pragma: no cover, the corpus supplies no session
         raise SystemExit(
             f"differential oracle: recover returned {report['verdict']!r} for "
             f"{name}, which is outside the model's three outcomes")
-    residue = None
-    if verdict == "rolledBack":
-        residue = []
-        for rec in report["residue"]["outstanding"]:
-            seq = (rec.get("crossing") or {}).get("method")
-            if seq is None:  # pragma: no cover — every record carries a crossing
-                raise SystemExit(
-                    f"differential oracle: unnamed residue record in {name}")
-            residue.append(int(seq))
+    residue = (_rolled_back_residue(report, name)
+               if verdict == "rolledBack" else None)
+    flushed = owed = None
+    if verdict == "rolledForward":
+        flushed, owed = _flush_reading(report)
     _RECOVERY_MARKS[name] = _recovery_marks(report, world, records)
-    return verdict, sorted(world.applied), (None if residue is None
-                                            else sorted(residue))
+    return (verdict, sorted(world.applied),
+            None if residue is None else sorted(residue), flushed, owed)
 
 
 def _recovery_marks(report: dict, world: "_ProbeWorld", records: list) -> frozenset:
@@ -5863,6 +6666,20 @@ def _recovery_marks(report: dict, world: "_ProbeWorld", records: list) -> frozen
         marks.add("moot")
     if report.get("droppedDeferred"):
         marks.add("dropped")
+    if report["verdict"] == "rolled-forward":
+        deferrals = report.get("deferrals")
+        owed = (deferrals["owed"] if deferrals is not None
+                else report.get("owedFlushes") or [])
+        flushed = (deferrals["flushed"] if deferrals is not None
+                   else report.get("flushed") or [])
+        if flushed:
+            marks.add("flush-confirmed")
+        if any(o.get("outcome") == "failed" for o in owed):
+            marks.add("flush-raised")
+        if any(o.get("outcome") == "not-attempted" for o in owed):
+            marks.add("flush-unattempted")
+        if deferrals is not None and deferrals["dropped"]:
+            marks.add("flush-dropped")
     if report.get("compensationsReissued"):
         marks.add("compensation-reissued")
     marks |= {f"residue:{k}" for k in kinds if k}
@@ -5912,7 +6729,7 @@ def recovery_coverage(observed: dict) -> list[str]:
         row = observed.get(name)
         if row is None:
             return [f"recovery coverage: no observation for {name}"]
-        outcome, applied, _residue = row
+        outcome, applied, _residue, _flushed, _owed = row
         seen_outcomes.add(outcome)
         seen_marks |= _RECOVERY_MARKS.get(name, frozenset())
         if outcome == "rolledForward":
@@ -5924,9 +6741,10 @@ def recovery_coverage(observed: dict) -> list[str]:
     if seen_outcomes != want_outcomes:
         findings.append(f"recovery coverage: outcomes {sorted(seen_outcomes)} "
                         f"!= {sorted(want_outcomes)}")
-    if forward_routes != {"complete", "approved"}:
+    if forward_routes != {"complete", "approved", "both"}:
         findings.append("recovery coverage: roll-forward routes "
-                        f"{sorted(forward_routes)} != ['approved', 'complete']")
+                        f"{sorted(forward_routes)} != "
+                        "['approved', 'both', 'complete']")
     if empty_rollback is None:
         findings.append("recovery coverage: NO roll-back that applied nothing "
                         "over a non-empty log — the row would agree vacuously")
@@ -5935,6 +6753,8 @@ def recovery_coverage(observed: dict) -> list[str]:
         "abort-resolved", "moot", "dropped", "compensation-reissued",
         "clean-abort", "residue:unreconstructible", "residue:fenced-residue",
         "residue:restore-residue", "residue:compensation-residue",
+        # issue #2740: the roll-forward's reading of the deferral queue
+        "flush-confirmed", "flush-raised", "flush-unattempted", "flush-dropped",
     }
     for mark in sorted(want_marks - seen_marks):
         findings.append(f"recovery coverage: NO witness of `{mark}` — the row "
@@ -5943,6 +6763,198 @@ def recovery_coverage(observed: dict) -> list[str]:
         print(f"recovery coverage: {len(observed)} WAL scenarios, all 3 outcomes "
               f"x 2 roll-forward routes x {len(want_marks)} reference "
               f"behaviours; empty-rollback={empty_rollback}")
+    return findings
+
+
+# --------------------------------------- A8 split-step crash cuts (issue #2740)
+#
+# `RevL.Lemmas.SemStep.witnessed` appends the descriptor and creates the
+# referent in one step. The runtime does not: the emitted call site runs the
+# forward extern and only on its `Ok` branch registers the inverse, and
+# `Frame.transactional` writes the discharge-descriptor
+# (`backends/python/emit.py` `_witnessed_step`, `runtime.py`). Between the two
+# there is a window in which the mutation is in the world and no record names
+# it. `RevL.Lemmas.SplitStep` splits the step into `mutate` then `record`, and
+# every crash cut of a split run is one configuration of it.
+#
+# The corpus is therefore not a list of logs somebody chose: it is every crash
+# cut of every body over `W` (a witnessed mutation with a declared-idempotent
+# inverse), `U` (the same, undeclared) and `E` (an emission), up to three
+# steps. The model side runs `splitRun` for `cut` steps. The reference side
+# performs the same actions in the order the runtime performs them against a
+# `DictWorld` that survives the crash, writes the records that reached the log
+# into a real WAL, and runs `revl.recovery.recover` over it.
+
+#: The step codes a split body is spelled in, and the longest body.
+_SPLIT_STEPS = ("W", "U", "E")
+_SPLIT_DEPTH = 3
+
+#: What the REFERENCE was seen to do, per split scenario, for the non-vacuity
+#: ratchet. Evidence the row BITES, not a claim either side makes.
+_SPLIT_MARKS: dict = {}
+
+#: The order the reference performs a witnessed step in: `runtime` (the extern
+#: returns, then the descriptor is written, as the emitted call site orders
+#: them) or `record-first`, the MUTANT in which the descriptor is written ahead
+#: of the extern. `REVL_FORMAL_SPLIT_ORDER=record-first sh formal/scripts/
+#: run_gate.sh` runs the whole differential with the mutant reference, which is
+#: how the SK row is shown to fail: the model's `SplitStep` is the real order,
+#: so the two sides disagree at every cut inside a window.
+_SPLIT_ORDER = os.environ.get("REVL_FORMAL_SPLIT_ORDER", "runtime")
+if _SPLIT_ORDER not in ("runtime", "record-first"):  # pragma: no cover
+    raise SystemExit("REVL_FORMAL_SPLIT_ORDER must be `runtime` or `record-first`")
+
+
+def _split_actions(codes: tuple, order: str = "") -> list:
+    """The actions of one split body, in the order the runtime performs them.
+
+    A witnessed step is two actions: the forward extern returns (the referent
+    is in the world) and then the descriptor is written. An emission is one:
+    the crossing and its `effect` record. `order="record-first"` is the
+    MUTANT, the descriptor written ahead of the extern, which is what the
+    window would be if the runtime logged first. It is only ever chosen on
+    purpose, by an explicit argument or `REVL_FORMAL_SPLIT_ORDER`, so a test
+    or a run can show the row tells the two orders apart. This function does
+    not run the runtime: the order is anchored to the emitted call site by
+    `tests/test_formal_split_window_2740.py`, and what the row compares is the
+    MODEL's split run against what `recover` does over the cut."""
+    order = order or _SPLIT_ORDER
+    actions: list = []
+    for index, code in enumerate(codes):
+        seq = index + 1
+        if code in ("W", "U"):
+            record = ("record", ("descriptor", "transactional", code == "W"), seq)
+            mutate = ("mutate", seq)
+            actions += [record, mutate] if order == "record-first" \
+                else [mutate, record]
+        elif code == "E":
+            actions.append(("emit", seq))
+        else:  # pragma: no cover, the step table is closed
+            raise SystemExit(f"differential oracle: unknown split step {code!r}")
+    return actions
+
+
+def _split_scenarios() -> list:
+    """Every crash cut of every split body: `(name, step codes, cut)`. A cut of
+    `k` is the process dying after the first `k` actions, so `0` is a crash
+    before anything ran and the full length is a crash after the last record
+    and before any teardown."""
+    out: list = []
+    for depth in range(1, _SPLIT_DEPTH + 1):
+        for codes in itertools.product(_SPLIT_STEPS, repeat=depth):
+            for cut in range(len(_split_actions(codes)) + 1):
+                out.append((f"a8split/{''.join(codes)}/{cut}", codes, cut))
+    return out
+
+
+def split_scenario_rows() -> list:
+    """The SK fact rows: one per crash cut. Nothing decided."""
+    return [f"SK\t{name}\t{','.join(codes)}\t{cut}"
+            for name, codes, cut in _split_scenarios()]
+
+
+def split_observation(name: str, codes: tuple, cut: int,
+                      order: str = "") -> tuple:
+    """Run the first `cut` actions of a split body, crash, and let
+    `revl.recovery.recover` read what survived.
+
+    The world is a `DictWorld` whose referents persist across the crash, which
+    is what "the mutation landed" means; the WAL holds only the records the
+    actions wrote. Reports `(outcome, applied seqs, residue seqs, remaining
+    seqs)`, the last being the referents still in the world after recover.
+    Nothing here decides anything: every column is read off what recover did."""
+    world = _ProbeWorld([])
+    records: list = []
+    for action in _split_actions(codes, order)[:cut]:
+        if action[0] == "mutate":
+            world.seed(f"r{action[1]}:")
+        elif action[0] == "record":
+            records.append((action[1], action[2]))
+        else:  # emit: the crossing lands and its `effect` record is written
+            world.seed(f"r{action[1]}:")
+            records.append((("effect", True, False, False), action[1]))
+    report = _recover_records(records, world)
+    verdict = _WAL_VERDICTS.get(report["verdict"])
+    if verdict is None:  # pragma: no cover, the corpus supplies no session
+        raise SystemExit(
+            f"differential oracle: recover returned {report['verdict']!r} for "
+            f"{name}, which is outside the model's three outcomes")
+    residue = (_rolled_back_residue(report, name)
+               if verdict == "rolledBack" else None)
+    remaining = sorted(int(k[1:-1]) for k in world.state if k.startswith("r"))
+    order = order or _SPLIT_ORDER
+    if order == _SPLIT_ORDER:
+        # a probe in the OTHER order (a test showing the row tells the two
+        # apart) must not overwrite what the configured sweep observed
+        _SPLIT_MARKS[name] = _split_marks(codes, cut, order, world, remaining,
+                                          residue)
+    return (verdict, tuple(sorted(world.applied)),
+            None if residue is None else tuple(sorted(residue)),
+            tuple(remaining))
+
+
+def _split_marks(codes: tuple, cut: int, order: str, world: "_ProbeWorld",
+                 remaining: list, residue) -> frozenset:
+    """The behaviours one split cut was SEEN to exercise, off the reference's
+    own outcome. Evidence for `split_coverage`, never a compared verdict."""
+    marks = set()
+    actions = _split_actions(codes, order)
+    done = actions[:cut]
+    mutated = {a[1] for a in done if a[0] == "mutate"}
+    recorded = {a[2] for a in done if a[0] == "record"}
+    orphans = (mutated - recorded) & set(remaining)
+    emitted = {a[1] for a in done if a[0] == "emit"}
+    if orphans:
+        marks.add("orphan-survives")
+        if emitted:
+            marks.add("orphan-beside-emission")
+        if any(codes[seq - 1] == "U" for seq in orphans):
+            marks.add("orphan-undeclared")
+        if any(codes[seq - 1] == "W" for seq in orphans):
+            marks.add("orphan-declared")
+    if world.applied and not remaining:
+        marks.add("exact-revert")
+    if world.applied and orphans:
+        marks.add("revert-beside-orphan")
+    if not done:
+        marks.add("empty-cut")
+    return frozenset(marks)
+
+
+def split_coverage(observed: dict) -> list[str]:
+    """The non-vacuity ratchet for the SK row (issue #2740).
+
+    Each clause is a behaviour of the REFERENCE, never of the model, that a
+    plausible defect would remove, so the row cannot agree over a corpus that
+    never reaches the window:
+
+      * a crash INSIDE the window leaves a referent that recover neither
+        applied nor reported, for a declared and for an undeclared inverse,
+        and beside an emission, which is the case where the residue column and
+        the surviving world differ;
+      * a crash OUTSIDE the window reverts exactly, and one reverts the
+        referents it can see while the orphan stays;
+      * a crash before anything ran leaves nothing.
+
+    Returns findings, which the caller treats as gate failures."""
+    want = {"orphan-survives", "orphan-declared", "orphan-undeclared",
+            "orphan-beside-emission", "exact-revert", "revert-beside-orphan",
+            "empty-cut"}
+    scenarios = _split_scenarios()
+    findings: list[str] = []
+    seen: set = set()
+    for name, _codes, _cut in scenarios:
+        if observed.get(name) is None:
+            return [f"split coverage: no observation for {name}"]
+        seen |= _SPLIT_MARKS.get(name, frozenset())
+    for mark in sorted(want - seen):
+        findings.append(f"split coverage: NO witness of `{mark}`, the row "
+                        "would agree over a branch the corpus never reaches")
+    if not findings:
+        print(f"split coverage: {len(scenarios)} crash cuts of "
+              f"{len(_SPLIT_STEPS)}^1..{_SPLIT_DEPTH} bodies, {len(want)} "
+              "reference behaviours, every cut inside the window leaving the "
+              "mutated referent in the world")
     return findings
 
 
@@ -6638,37 +7650,89 @@ def async_coverage() -> list[str]:
     return findings
 
 
-#: What the REFERENCE decided for each component's access: (admitted, access
-#: roots). Filled by `reference_from_tsv`, read by `access_coverage`.
+#: What the REFERENCE decided for each component's access: (admitted, the
+#: classes its roots fell in). Filled by `reference_from_tsv`, read by
+#: `access_coverage`.
 _ACCESS_ROWS: dict = {}
+
+#: The facts each component's classification was made from, as
+#: `(file, comp) -> (declared, [(scope, bound names, {root: file kind})])`.
+#: Filled by `reference_from_tsv`, read by `access_coverage`, which re-decides
+#: the component with its bindings POOLED to show the per-scope reading bites.
+_ACCESS_FACTS: dict = {}
+
+
+def _g1_classify(declared: set, bound: set, kind: str, root: str) -> str:
+    """`RevL.G1Access.classify` respelled in Python, so the reference's
+    classification is an INDEPENDENT recomputation of the model's: a binding of
+    the scope shadows what the file resolves, an `intercept` target (`key`) is
+    never shadowed, and a root nothing else resolves is a declared requirement
+    or is undeclared."""
+    if kind == "key":
+        return "declared" if root in declared else "undeclared"
+    if root in bound:
+        return "bound"
+    if kind in ("callable", "imported", "host", "ctor"):
+        return kind
+    return "declared" if root in declared else "undeclared"
 
 
 def access_coverage() -> list[str]:
-    """The non-vacuity ratchet for the `G1` row (issue #1807).
+    """The non-vacuity ratchet for the `G1` row (issues #1807 and #2744).
 
     A row that only ever saw requirement roots could not tell the rule from
-    "every head is a requirement". The corpus must carry:
+    "every head is a requirement", and a classification that was never moved
+    off the component could not tell a per-scope reading from a pooled one.
+    The corpus must carry:
 
       * a component REFUSED for an undeclared access root
         (`examples/rejections/g1_undeclared_access.rvl`);
       * an ADMITTED component with an access root that is declared;
-      * an ADMITTED component whose dropped roots include a local, a module
-        callable and a host family, so each exclusion is exercised where the
-        checker admits.
+      * an ADMITTED component whose roots include a binding of the scope, a
+        module callable and a host family, so each exclusion is exercised
+        where the checker admits;
+      * a component REFUSED only because a name is bound in ANOTHER scope:
+        re-deciding it with every scope's bindings pooled (the component-wide
+        reading the first slice carried) ADMITS it, so the per-scope
+        classification is shown to change a verdict, and
+      * an ADMITTED component in which one name is `bound` in one scope and
+        classifies differently in another, so the scopes' bindings are
+        shown not to leak into each other where the checker admits.
 
     Returns findings, treated as gate failures."""
-    witnesses = {"refused": None, "declared": None, "excluded": None}
-    for key, (ok, roots) in sorted(_ACCESS_ROWS.items()):
+    witnesses = {"refused": None, "declared": None, "excluded": None,
+                 "pooled": None, "separate": None}
+    for key, (ok, classes) in sorted(_ACCESS_ROWS.items()):
         if not ok:
             witnesses["refused"] = witnesses["refused"] or key
-        if ok and roots:
+        if ok and "declared" in classes:
             witnesses["declared"] = witnesses["declared"] or key
-        if ok and {"local", "callable", "host"} <= _ACCESS_DROPPED.get(key, set()):
+        if ok and {"bound", "callable", "host"} <= classes:
             witnesses["excluded"] = witnesses["excluded"] or key
+        declared, scopes = _ACCESS_FACTS.get(key, (set(), []))
+        pooled: set = set()
+        for _scope, bound, _uses in scopes:
+            pooled |= bound
+        pooled_ok = all(_g1_classify(declared, pooled, kind, root) != "undeclared"
+                        for _scope, _bound, uses in scopes
+                        for root, kind in uses.items())
+        if not ok and pooled_ok:
+            witnesses["pooled"] = witnesses["pooled"] or key
+        classes_of: dict[str, set] = {}
+        for _s, bound, uses in scopes:
+            for root, kind in uses.items():
+                classes_of.setdefault(root, set()).add(
+                    _g1_classify(declared, bound, kind, root))
+        if ok and any("bound" in c and len(c) > 1 for c in classes_of.values()):
+            witnesses["separate"] = witnesses["separate"] or key
     labels = {"refused": "a component refused for an undeclared access root",
               "declared": "an admitted component with a declared access root",
-              "excluded": "an admitted component dropping a local, a callable "
-                          "and a host family"}
+              "excluded": "an admitted component using a binding of its scope, "
+                          "a callable and a host family",
+              "pooled": "a component refused only because a name is bound in "
+                        "another scope, which pooled bindings would admit",
+              "separate": "an admitted component in which one name is bound "
+                          "in one scope and classifies differently in another"}
     findings = [f"access coverage: NO witness of {labels[k]} — the G1 row "
                 "would agree vacuously" for k, w in witnesses.items() if w is None]
     if not findings:
@@ -6731,7 +7795,10 @@ class Verdicts(NamedTuple):
     """One side's verdicts. `files` are V rows (disjoint, closed, link),
     `comps` G rows, `providers` P rows, `spawns` W rows, `refused` X rows,
     `dispositions` D rows (G7 teardown: replayed / discharged / stranded),
-    `recoveries` O rows (A8/R4 crash recovery: outcome / applied / residue),
+    `recoveries` O rows (A8/R4 crash recovery: outcome / applied / residue /
+    the roll-forward's flushed and owed emissions), `splits` SK rows (A8
+    split-step crash cuts: outcome / applied / residue / the world recovery
+    leaves, issue #2740),
     `confinements` C rows (G6: a reconstructed statement's reach surface is
     within its component's declared context), `g8surface` S8 rows (G8: a
     statement's boundary surface over the reconstructed `Prog`), `g5reg` U5
@@ -6805,7 +7872,13 @@ class Verdicts(NamedTuple):
     a5: dict[tuple[str, str, str], str]
     gc: dict[tuple[str, str, str], str]
     g1cov: dict[tuple[str, str, str], str]
+    g1scope: dict[tuple[str, str, str], str]
+    g1class: dict[tuple[str, str, str, str], str]
     ev: dict[str, str]
+    ir_disjoint: dict[str, str]
+    ir_kept: dict[str, str]
+    splits: dict[str, tuple]
+    cards: dict[tuple[str, str, str], str]
 
     def total(self) -> int:
         return (len(self.files) + len(self.comps) + len(self.providers)
@@ -6823,8 +7896,10 @@ class Verdicts(NamedTuple):
                 + len(self.councils) + len(self.g9) + len(self.retain)
                 + len(self.inv)
                 + len(self.sw) + len(self.a5) + len(self.gc)
-                + len(self.g1cov)
-                + len(self.ev))
+                + len(self.g1cov) + len(self.g1scope)
+                + len(self.g1class)
+                + len(self.ev) + len(self.ir_disjoint) + len(self.ir_kept) + len(self.splits)
+                + len(self.cards))
 
 
 
@@ -6843,6 +7918,7 @@ def parse_verdicts(text: str) -> Verdicts:
     refused: dict[str, str] = {}
     dispositions: dict[str, tuple[tuple, tuple, tuple]] = {}
     recoveries: dict[str, tuple] = {}
+    splits: dict[str, tuple] = {}
     confinements: dict[tuple[str, str, str], str] = {}
     g8surface: dict[tuple[str, str, str], object] = {}
     g5reg: dict[tuple[str, str, str], object] = {}
@@ -6869,7 +7945,12 @@ def parse_verdicts(text: str) -> Verdicts:
     a5: dict[tuple[str, str, str], str] = {}
     gc: dict[tuple[str, str, str], str] = {}
     g1cov: dict[tuple[str, str, str], str] = {}
+    g1scope: dict[tuple[str, str, str], str] = {}
+    g1class: dict[tuple[str, str, str, str], str] = {}
     ev: dict[str, str] = {}
+    ir_disjoint: dict[str, str] = {}
+    ir_kept: dict[str, str] = {}
+    cards: dict[tuple[str, str, str], str] = {}
 
     for line in text.splitlines():
         parts = line.split("\t")
@@ -6896,18 +7977,38 @@ def parse_verdicts(text: str) -> Verdicts:
                 tuple(sorted(_cols(parts[3]))),
                 tuple(sorted(_cols(parts[4]))),
             )
-        elif parts[0] == "O" and len(parts) == 5:
+        elif parts[0] == "O" and len(parts) == 7:
             # `replayed` is compared as a SET: the model walks the log in
             # append order and `_roll_back` walks each record family
             # newest-first, and neither order is a claim the other makes (the
             # ordered LIFO claim is G7's, checked by the D row). `residue` is
             # `n/a` outside a roll-back, which is the model's own scope.
+            # `flushed` and `owed` are the roll-forward's reading of the
+            # deferral queue, `n/a` outside a roll-forward, and ORDERED: both
+            # sides list the queue in log order.
             body = parts[4].split("=", 1)[1]
+            fbody = parts[5].split("=", 1)[1]
+            obody = parts[6].split("=", 1)[1]
             recoveries[parts[1]] = (
                 parts[2].split("=", 1)[1],
                 tuple(sorted(int(x) for x in _cols(parts[3]))),
                 None if body == "n/a" else tuple(sorted(int(x)
                                                         for x in _cols(parts[4]))),
+                None if fbody == "n/a" else tuple(int(x) for x in _cols(parts[5])),
+                None if obody == "n/a" else tuple(int(x) for x in _cols(parts[6])),
+            )
+        elif parts[0] == "SK" and len(parts) == 6:
+            # A8 split-step crash cut (issue #2740): outcome, the applied set,
+            # the residue, and the world a recovery run leaves, each a SET of
+            # seqs. `remaining` is where the crash window shows: a mutation
+            # whose record was never written is in it.
+            body = parts[4].split("=", 1)[1]
+            splits[parts[1]] = (
+                parts[2].split("=", 1)[1],
+                tuple(sorted(int(x) for x in _cols(parts[3]))),
+                None if body == "n/a" else tuple(sorted(int(x)
+                                                        for x in _cols(parts[4]))),
+                tuple(sorted(int(x) for x in _cols(parts[5]))),
             )
         elif parts[0] == "C" and len(parts) == 5:
             # G6 confinement: (file, comp, statement index) -> ok|fail.
@@ -6944,6 +8045,12 @@ def parse_verdicts(text: str) -> Verdicts:
         elif parts[0] == "EV" and len(parts) == 3:
             # G4 emission value (issues #2842, #2834): file -> ok|fail.
             ev[parts[1]] = parts[2].split("=", 1)[1]
+        elif parts[0] == "IRD" and len(parts) == 3:
+            # G2 over the IR image (issue #2739): file -> ok|fail.
+            ir_disjoint[parts[1]] = parts[2].split("=", 1)[1]
+        elif parts[0] == "IRS" and len(parts) == 3:
+            # G2 over the IR image: the IR keeps the composition's slots.
+            ir_kept[parts[1]] = parts[2].split("=", 1)[1]
         elif parts[0] == "AP" and len(parts) == 5:
             # The approval floor: (file, comp, crossing ord) -> ok|fail.
             approvals[(parts[1], parts[2], parts[3])] = \
@@ -7038,11 +8145,28 @@ def parse_verdicts(text: str) -> Verdicts:
             # as many statements as a scope the body declares, or seeded a
             # different parameter set than that scope declares.
             g1cov[(parts[1], parts[2], parts[3])] = parts[4].split("=", 1)[1]
+        elif parts[0] == "G1S" and len(parts) == 5:
+            # G1 per scope (issue #2744): (file, component, scope) -> ok|fail,
+            # no root the scope uses is undeclared.
+            g1scope[(parts[1], parts[2], parts[3])] = parts[4].split("=", 1)[1]
+        elif parts[0] == "G1R" and len(parts) == 6:
+            # G1 per root (issue #2744): (file, component, scope, root) -> the
+            # CLASS the model gave it, so the classification is compared and
+            # not only the verdict it feeds.
+            g1class[(parts[1], parts[2], parts[3], parts[4])] = \
+                parts[5].split("=", 1)[1]
         elif parts[0] == "G1CM" and len(parts) == 5:
             # G1 coverage under a shortening (issue #2744): not a corpus
             # verdict, the Lean half of `g1coverage_coverage`'s ratchet, which
             # reads these rows from the oracle's output itself.
             continue
+        elif parts[0] == "CARD" and len(parts) == 5:
+            # Emission cardinality bound (item 260, issue #2743):
+            # (file, component, capability token) -> ok|fail. The KEY is the
+            # capability, because the checker reports one finite count per
+            # capability and the model's command is drawn for that token.
+            cards[(parts[1], parts[2], parts[3])] = \
+                parts[4].split("=", 1)[1]
         else:
             raise SystemExit(f"differential oracle: malformed verdict row {line!r}")
     return Verdicts(files, comps, providers, spawns, refused, dispositions,
@@ -7050,7 +8174,7 @@ def parse_verdicts(text: str) -> Verdicts:
                     a2, deferred, approvals, bindings, access,
                     async_sites, async_sigs, preludes, intercepts, methods,
             places, model_reach, councils, g9, retain, inv, sw, a5, gc, g1cov,
-            ev)
+            g1scope, g1class, ev, ir_disjoint, ir_kept, splits, cards)
 
 
 
@@ -7058,6 +8182,81 @@ def _slots(provides: list[str], realms: dict[str, str]) -> list[tuple[str, str]]
     """`RevL.Manifest.slots` — the `(key, realm)` pairs a component fills.
     An unisolated key sits in the shared realm (the empty string)."""
     return [(k, realms.get(k, "")) for k in provides]
+
+
+def _ir_reference(mrows: list[list[str]],
+                  jrrows: list[list[str]]) -> tuple[dict, dict]:
+    """The REFERENCE verdicts for the IRD/IRS rows (issue #2739).
+
+    Recomputed from the same two fact sets the oracle decides: the lowered
+    document's `JR` rows (`provides`, `isolate`, and a role read from the
+    document's own `manifest.templates`) and the model's own component facts
+    (`M`). The document's static composition is its `member` rows.
+    `disjoint` is Nodup over those slots, G2 read off the document instead of
+    the AST. `kept` is multiset equality between those slots and the model's
+    own composition's, the hypothesis `source_linkOK_ir_disjoint` takes: the
+    half that fails when a lowering drops, adds, duplicates or moves a realm.
+    The model's composition is the `M` rows its own role column calls a
+    `member`, the same set the oracle's `comps` is.
+
+    Also fills `_IR_ROWS` for `ir_coverage`: what the corpus exercised, kept
+    beside the compared verdict the way `_CONFIG_FIELDS` is."""
+    def csv(s: str) -> list[str]:
+        return [] if s == "-" else [x for x in s.split(",") if x]
+
+    def realms(s: str) -> dict[str, str]:
+        out: dict[str, str] = {}
+        for pair in csv(s):
+            k, v = pair.split("=", 1)
+            out[k] = v
+        return out
+
+    src: dict[str, list[tuple[str, str]]] = {}
+    for r in mrows:
+        if r[6] == "template":
+            # The model's composition excludes a spawn target, as the linker
+            # does (`lower._link`); the document side excludes it by its own
+            # `templates` list, so the two exclusions are compared, not shared.
+            continue
+        rel, provs, rl = r[1], csv(r[4]), realms(r[5])
+        src.setdefault(rel, []).extend((k, rl.get(k, "")) for k in provs)
+    members: dict[str, list[tuple[str, str]]] = {}
+    every: dict[str, list[tuple[str, str]]] = {}
+    templates: dict[str, int] = {}
+    for r in jrrows:
+        rel, provs, rl, role = r[1], csv(r[3]), realms(r[4]), r[5]
+        mine = [(k, rl.get(k, "")) for k in provs]
+        every.setdefault(rel, []).extend(mine)
+        if role == "template":
+            templates[rel] = templates.get(rel, 0) + 1
+        else:
+            members.setdefault(rel, []).extend(mine)
+
+    disjoint: dict[str, str] = {}
+    kept: dict[str, str] = {}
+    _IR_ROWS.clear()
+    for rel in every:
+        slots = members.get(rel, [])
+        disjoint[rel] = "ok" if len(slots) == len(set(slots)) else "fail"
+        kept[rel] = ("ok" if sorted(slots) == sorted(src.get(rel, []))
+                     else "fail")
+        # a spawn template whose slots would collide if it were composed: the
+        # case the document's `templates` list exists to keep out
+        collides = len(every[rel]) != len(set(every[rel]))
+        _IR_ROWS[rel] = {
+            "components": sum(1 for r in jrrows if r[1] == rel),
+            "templates": templates.get(rel, 0),
+            "slots": slots,
+            "realms": sum(1 for _k, rl in slots if rl != ""),
+            "template_collision": collides and disjoint[rel] == "ok",
+        }
+    return disjoint, kept
+
+
+#: What the REFERENCE read out of the lowered IR documents, for `ir_coverage`:
+#: file -> {"components", "templates", "slots", "realms",
+#: "template_collision"}. Filled by `_ir_reference`.
+_IR_ROWS: dict[str, dict] = {}
 
 
 def _link_ok(comps: list[tuple[list[str], list[str], dict[str, str]]]) -> bool:
@@ -7110,6 +8309,7 @@ def reference_from_tsv(tsv: list[str]) -> Verdicts:
     X rows carry a parse refusal through."""
     rows = [r.split("\t") for r in tsv]
     mrows = [r for r in rows if r and r[0] == "M" and len(r) == 7]
+    jrrows = [r for r in rows if r and r[0] == "JR" and len(r) == 6]
     xrows = [r for r in rows if r and r[0] == "X" and len(r) == 3]
     urows = [r for r in rows if r and r[0] == "U" and len(r) == 7]
     brows = [r for r in rows if r and r[0] == "B" and len(r) == 5]
@@ -7481,6 +8681,8 @@ def reference_from_tsv(tsv: list[str]) -> Verdicts:
     # longer of the two lists, so a walk that opened FEWER scopes still yields
     # a named `fail` for the missing one.
     g1cov: dict[tuple[str, str, str], str] = {}
+    g1scope: dict[tuple[str, str, str], str] = {}
+    g1class: dict[tuple[str, str, str, str], str] = {}
     g1_bodies: dict[tuple[str, str], list] = {}
     g1_walks: dict[tuple[str, str], list] = {}
     g1_order: list[tuple[str, str]] = []
@@ -7552,9 +8754,18 @@ def reference_from_tsv(tsv: list[str]) -> Verdicts:
     _RECOVERY_MARKS.clear()
     recoveries: dict[str, tuple] = {}
     for name, records, failing in _wal_logs():
-        outcome, applied, residue = recovery_observation(name, records, failing)
+        outcome, applied, residue, flushed, owed = recovery_observation(
+            name, records, failing)
         recoveries[name] = (outcome, tuple(applied),
-                            None if residue is None else tuple(residue))
+                            None if residue is None else tuple(residue),
+                            None if flushed is None else tuple(flushed),
+                            None if owed is None else tuple(owed))
+    # SK rows: the split-step crash cuts, run through the real WAL reader and
+    # `recover` in the order the runtime writes them.
+    splits: dict[str, tuple] = {}
+    _SPLIT_MARKS.clear()
+    for name, codes, cut in _split_scenarios():
+        splits[name] = split_observation(name, codes, cut)
 
     # C rows: G6 confinement, computed INDEPENDENTLY of admission. A
     # component's declared context is its require locals (M) together with the
@@ -7790,20 +9001,48 @@ def reference_from_tsv(tsv: list[str]) -> Verdicts:
         _BINDING_ROWS[key] = (ok, sum(1 for k, _n in events if k == "bind"),
                               any(k == "enter" for k, _n in events))
 
-    # G1 verdicts (declared access, issue #1807), recomputed from the M and
-    # GA rows: every access root of a component is one of its requires.
-    access_roots: dict[tuple[str, str], set[str]] = {}
+    # G1 verdicts (declared access, issues #1807 and #2744), recomputed from
+    # the M, GAS, GAU and GAL rows. The CLASSIFICATION is recomputed here in
+    # Python (`_g1_classify`), per scope: a root is `bound` where THAT scope
+    # binds it, resolves to what the file says it is, or is a declared
+    # requirement or undeclared. A scope is admitted when no root is
+    # undeclared, and a component when every scope is.
+    g1_scopes: dict[tuple[str, str], list[str]] = {}
+    g1_uses: dict[tuple[str, str, str], dict[str, str]] = {}
+    g1_bound: dict[tuple[str, str, str], set[str]] = {}
     for r in rows:
-        if r and r[0] == "GA" and len(r) == 4:
-            access_roots.setdefault((r[1], r[2]), set()).add(r[3])
+        if not r:
+            continue
+        if r[0] == "GAS" and len(r) == 4:
+            g1_scopes.setdefault((r[1], r[2]), []).append(r[3])
+        elif r[0] == "GAU" and len(r) == 6:
+            g1_uses.setdefault((r[1], r[2], r[3]), {})[r[4]] = r[5]
+        elif r[0] == "GAL" and len(r) == 5:
+            g1_bound.setdefault((r[1], r[2], r[3]), set()).add(r[4])
     _ACCESS_ROWS.clear()
+    _ACCESS_FACTS.clear()
     for r in mrows:
         key = (r[1], r[2])
         declared = {x for x in r[3].split(",") if x}
-        roots = access_roots.get(key, set())
-        ok = roots <= declared
+        ok = True
+        seen_classes: set[str] = set()
+        facts = []
+        for label in g1_scopes.get(key, []):
+            skey = (r[1], r[2], label)
+            bound = g1_bound.get(skey, set())
+            uses = g1_uses.get(skey, {})
+            scope_ok = True
+            for root, kind in sorted(uses.items()):
+                cls = _g1_classify(declared, bound, kind, root)
+                g1class[(r[1], r[2], label, root)] = cls
+                seen_classes.add(cls)
+                scope_ok = scope_ok and cls != "undeclared"
+            g1scope[skey] = "ok" if scope_ok else "fail"
+            ok = ok and scope_ok
+            facts.append((label, bound, uses))
         access[key] = "ok" if ok else "fail"
-        _ACCESS_ROWS[key] = (ok, len(roots))
+        _ACCESS_ROWS[key] = (ok, seen_classes)
+        _ACCESS_FACTS[key] = (declared, facts)
 
     # A1 verdicts (async colour, issue #1808), recomputed from the AN, FN and
     # AS rows with a true fixed point, and the AG signature rows.
@@ -7857,12 +9096,42 @@ def reference_from_tsv(tsv: list[str]) -> Verdicts:
         _PRELUDE_ROWS[key] = (steps, targets_by.get(key, set()), provides,
                               calls_by.get(key, set()))
 
+    ir_disjoint, ir_kept = _ir_reference(mrows, jrrows)
+    # CARD rows (item 260, issue #2743), recomputed from the CT nodes with
+    # the reference fold `_card_fold`: the verdict is `ok` exactly when the
+    # model's count over the exported command equals the number the checker
+    # reported on its CR row. This is the same comparison the Lean decider
+    # (`RevLOracle.cardRowB`) makes from the same rows; a tree that cannot be
+    # rebuilt, or a count that differs, is a `fail`.
+    card_nodes: dict = {}
+    card_claims: dict = {}
+    for r in rows:
+        if not r:
+            continue
+        if r[0] == "CT" and len(r) == 8:
+            try:
+                node_id = int(r[4])
+            except ValueError:
+                continue
+            card_nodes.setdefault((r[1], r[2], r[3]), {})[node_id] = r[5:]
+        elif r[0] == "CR" and len(r) == 6:
+            try:
+                card_claims[(r[1], r[2], r[3])] = (int(r[4]), int(r[5]))
+            except ValueError:
+                continue
+    cards: dict[tuple[str, str, str], str] = {}
+    for key, (root, claimed) in card_claims.items():
+        tree = _card_from_rows(card_nodes.get(key) or {}, root)
+        cards[key] = ("ok" if tree is not None and _card_fold(tree) == claimed
+                      else "fail")
+
     return Verdicts(files, comps, providers, spawns, refused, dispositions,
                     recoveries, confinements, g8surface, g5reg, a9,
                     configs, a2, deferred, approvals, bindings, access,
                     async_sites, async_sigs, preludes, intercepts, methods,
                     places, model_reach, councils, g9, retain, inv, sw, a5,
-                    gc, g1cov, ev)
+                    gc, g1cov, g1scope, g1class, ev, ir_disjoint, ir_kept, splits,
+                    cards)
 
 
 #: What the REFERENCE decided for each config field, for the CD row's
@@ -9058,7 +10327,8 @@ def write_status(ledger: bool = False) -> int:
 #: label). The label names the row and its guarantee for the job summary.
 #: `refused` (parse refusals, refusals by definition), `dispositions` and
 #: `recoveries` (execution outcomes), `g8surface` and `g5reg` (a surface and a
-#: count) carry no accept/refuse verdict and are not graded (issue #2745).
+#: count) and `g1class` (the class the model gave a root, issue #2744) carry no
+#: accept/refuse verdict and are not graded (issue #2745).
 ROW_KINDS = (
     ("files", "V link (G2, G3)"),
     ("comps", "G marker (G4)"),
@@ -9087,7 +10357,11 @@ ROW_KINDS = (
     ("a5", "A5 compensation"),
     ("gc", "GC walk coverage (G9)"),
     ("g1cov", "G1C access coverage (G1)"),
+    ("g1scope", "G1S access per scope (G1)"),
     ("ev", "EV emission value (G4)"),
+    ("ir_disjoint", "IRD provision disjointness over the IR (G2)"),
+    ("ir_kept", "IRS IR keeps the composition's slots (G2)"),
+    ("cards", "CARD cardinality bound (item 260)"),
 )
 
 #: Row kinds whose corpus is one-sided today, as field -> (the side that has no
@@ -9108,6 +10382,18 @@ ONE_SIDED: dict[str, tuple[str, str]] = {
     "g1cov": ("refused", "a document the checker refuses completes no "
               "lowering walk, so it has no row; the refusing side is the "
               "Lean coversAccessB_refuses_* theorems"),
+    "ir_disjoint": ("refused", "a row is exported only for a document that "
+                    "LOWERED, so every document is one the checker admitted; "
+                    "the refusing side is the Lean isolate_entry_is_load_"
+                    "bearing mutation witness"),
+    "ir_kept": ("refused", "a row is exported only for a document that "
+                "lowered, and a kept=ok row is the admitted side by "
+                "construction; the failing side is the Lean "
+                "isolate_entry_is_load_bearing mutation witness"),
+    "cards": ("refused", "a row is exported only for a capability the checker "
+              "reports a FINITE bound for, so every document is accepted; the "
+              "refusing side is the Lean cardinality_not_vacuous theorem and "
+              "the one-crossing mutation in cardinality_coverage"),
 }
 
 
@@ -9178,6 +10464,165 @@ def print_row_census(census: dict[str, dict]) -> None:
               f"{c['accepted']} accepted and {c['refused']} refused documents")
 
 
+#: The bucket every document lands in when BOTH sides admit it: the checker
+#: accepts and every model row is `ok`, so neither side refused it.
+_REFUSED_BY_NEITHER = "agree-accept"
+
+
+def agreed_subset(align: dict[str, int], parse_refused: int,
+                  componentless: int) -> dict:
+    """The agreed subset as numbers (issue #2739).
+
+    `checker_alignment` files every MODELED corpus document in exactly one
+    bucket, so the buckets partition those documents. The subset on which the
+    model and the shipped checker are claimed to agree is the `agree-*` half:
+    the model DECIDES each of those documents and the checker's verdict is the
+    same, whether the agreement is an admission (`agree-accept`, where neither
+    side refuses) or a refusal (`agree-G4` and the rest). The complement is
+    named beside it rather than left to be inferred from the bucket table:
+
+    - each `out-of-fragment*` bucket is a checker refusal under a rule the
+      model states no row about, so the model has no fact to agree or
+      disagree with;
+    - `out-of-scope` is a refusal outside the guarantee backbone by explicit
+      rule, not a hole;
+    - a `missed-*` / `formal-*` document is a DISAGREEMENT, and every one of
+      them fails the gate;
+    - the parse refusals and the componentless documents are outside the
+      model entirely.
+
+    Returned as counts rather than a string so the printed line and the
+    tests read the same partition.
+    """
+    decided = {k: n for k, n in align.items() if k.startswith("agree-")}
+    no_fact = {k: n for k, n in align.items()
+               if k.startswith("out-of-fragment")}
+    disagree = {k: n for k, n in align.items()
+                if k.startswith(("missed-", "formal-"))}
+    out_of_scope = {k: n for k, n in align.items() if k == "out-of-scope"}
+    return {
+        "decided": decided,
+        "refused_by_neither": align.get(_REFUSED_BY_NEITHER, 0),
+        "no_fact": no_fact,
+        "disagree": disagree,
+        "out_of_scope": out_of_scope,
+        "parse_refused": parse_refused,
+        "componentless": componentless,
+    }
+
+
+def format_agreed_subset(a: dict) -> str:
+    """One printed line stating the agreed subset (issue #2739)."""
+    decided = sum(a["decided"].values())
+    refused = decided - a["refused_by_neither"]
+    parts = [
+        f"agreed subset: {decided} corpus documents the model decides and the "
+        f"checker agrees with ({refused} refused by the checker, "
+        f"{a['refused_by_neither']} refused by neither side)"
+    ]
+    if a["no_fact"]:
+        parts.append("the model has no fact about " + ", ".join(
+            f"{k} {n}" for k, n in sorted(a["no_fact"].items())))
+    if a["out_of_scope"]:
+        parts.append("outside the guarantee backbone by explicit rule: "
+                     + ", ".join(f"{k} {n}" for k, n in sorted(
+                         a["out_of_scope"].items())))
+    if a["disagree"]:
+        parts.append("DISAGREEING (the gate fails): " + ", ".join(
+            f"{k} {n}" for k, n in sorted(a["disagree"].items())))
+    parts.append(f"outside the model entirely: {a['parse_refused']} parse "
+                 f"refusals and {a['componentless']} componentless documents")
+    return "; ".join(parts)
+
+
+def ir_alignment(ref: "Verdicts") -> list[str]:
+    """The IR rows against the composition they were lowered from (issue
+    #2739). Returns gate failures.
+
+    The `IRS` row is where a lowering defect lands: the document the backends
+    consume must carry the same `(key, realm)` provision slots as the source
+    composition the model checked, which is the `hk` hypothesis
+    `RevL.G2.source_linkOK_ir_disjoint` takes beside `LinkOK`. Where it holds,
+    `ir_disjoint_iff_source_disjoint` makes the `IRD` row the model's own
+    V-row disjointness for the same file, so the two must agree there; where
+    it does not, the file is already a finding and a second one would only
+    restate it. A file the checker refuses has no IR row; its refusal is the
+    `V`/`X` row's business, not this one's. A file the checker ACCEPTS that
+    has none is a finding here, because absence is how a lowering that stops
+    emitting a file's components would otherwise pass."""
+    findings: list[str] = []
+    for rel in _IR_UNLOWERED:
+        findings.append(
+            f"IR rows missing ({rel}): the checker accepted the file and its "
+            "lowered document carries none of the file's components, so the "
+            "IRD/IRS rows read nothing")
+    for rel, kept in sorted(ref.ir_kept.items()):
+        if kept != "ok":
+            findings.append(
+                f"IR drift ({rel}): the lowered document's provision slots are "
+                "not the composition's, so the IR the backends consume is not "
+                "the one the model proved")
+            continue
+        source = ref.files.get(rel)
+        disjoint = ref.ir_disjoint.get(rel)
+        if source is not None and disjoint != source[0]:
+            findings.append(
+                f"IR G2 drift ({rel}): the IR says disjoint={disjoint} but the "
+                f"model's V row says disjoint={source[0]}")
+    return findings
+
+
+def ir_coverage() -> list[str]:
+    """The non-vacuity ratchet for the IR rows (issue #2739).
+
+    A pair of rows that only ever said `ok` over an empty or realm-free
+    document would certify nothing about the IR image, so the corpus must
+    carry a realm-pinned slot, a composition that provides one key in two
+    realms (the case the slot distinction exists for), and a document whose
+    spawn templates would collide if the document's own `templates` list did
+    not keep them out of the static composition. Also names the components of
+    used modules the rows do not cover, so the claim is not wider than the
+    rows."""
+    findings: list[str] = []
+    if not _IR_ROWS:
+        return ["ir coverage: no IRD/IRS rows at all. The IR rows are vacuous"]
+    components = sum(v["components"] for v in _IR_ROWS.values())
+    slots = sum(len(v["slots"]) for v in _IR_ROWS.values())
+    realms = sum(v["realms"] for v in _IR_ROWS.values())
+    templates = sum(v["templates"] for v in _IR_ROWS.values())
+    collisions = sum(1 for v in _IR_ROWS.values() if v["template_collision"])
+    spread = 0
+    for v in _IR_ROWS.values():
+        by_key: dict[str, set] = {}
+        for k, r in v["slots"]:
+            by_key.setdefault(k, set()).add(r)
+        spread += sum(1 for rs in by_key.values() if len(rs) > 1)
+    if components == 0:
+        findings.append("ir coverage: no IR components. The IR rows are "
+                        "vacuous")
+    if realms == 0:
+        findings.append("ir coverage: NO realm-pinned slot in any lowered "
+                        "document. The isolate column is never exercised")
+    if spread == 0:
+        findings.append("ir coverage: NO composition provides one key in two "
+                        "realms, so the slot distinction is never exercised")
+    if collisions == 0:
+        findings.append("ir coverage: NO document whose spawn templates would "
+                        "collide if composed, so the document's own "
+                        "`templates` list is never load-bearing")
+    if not findings:
+        foreign = sum(_IR_FOREIGN.values())
+        print(f"ir coverage: {len(_IR_ROWS)} lowered documents, "
+              f"{components} components ({templates} spawn templates), "
+              f"{slots} static slots, {realms} realm-pinned, "
+              f"{spread} keys provided in two realms, "
+              f"{collisions} documents kept disjoint only by their templates "
+              f"list; {foreign} components of used modules in "
+              f"{len(_IR_FOREIGN)} documents are another file's composition "
+              "and carry no row")
+    return findings
+
+
 def main() -> int:
     tsv, file_facts, census = export()
     refusals: dict[str, str] = census["refusals"]
@@ -9243,10 +10688,16 @@ def main() -> int:
             ("retain", ref.retain, formal.retain),
             ("g9_coverage", ref.gc, formal.gc),
             ("g1_coverage", ref.g1cov, formal.g1cov),
+            ("g1_scope", ref.g1scope, formal.g1scope),
+            ("g1_class", ref.g1class, formal.g1class),
             ("inv", ref.inv, formal.inv),
             ("sw", ref.sw, formal.sw),
             ("a5", ref.a5, formal.a5),
-            ("emission_value", ref.ev, formal.ev)):
+            ("emission_value", ref.ev, formal.ev),
+            ("ir_disjoint", ref.ir_disjoint, formal.ir_disjoint),
+            ("ir_kept", ref.ir_kept, formal.ir_kept),
+            ("split", ref.splits, formal.splits),
+            ("cardinality", ref.cards, formal.cards)):
 
         for key, want in refmap.items():
             got = gotmap.get(key)
@@ -9282,14 +10733,20 @@ def main() -> int:
         f"{len(ref.g9)} taint walks + "
         f"{len(ref.gc)} coverage scopes + "
         f"{len(ref.g1cov)} access-coverage scopes + "
+        f"{len(ref.g1scope)} access scopes + "
+        f"{len(ref.g1class)} access root classes + "
         f"{len(ref.retain)} retention refusals + "
         f"{len(ref.inv)} inverse refusals + "
-        f"{len(ref.sw)} witnessed-site refusals) — "
+        f"{len(ref.sw)} witnessed-site refusals + "
+        f"{len(ref.ir_disjoint)} IR documents (G2)): "
+        f"{len(ref.splits)} split-step crash cuts): "
+        f"{len(ref.cards)} cardinality bounds): "
 
         f"{compared - len(mismatches)} agree, {len(mismatches)} mismatch(es)"
     )
     mismatches.extend(teardown_coverage(ref.dispositions))
     mismatches.extend(recovery_coverage(ref.recoveries))
+    mismatches.extend(split_coverage(ref.splits))
     mismatches.extend(attenuation_coverage())
     mismatches.extend(confinement_coverage())
     mismatches.extend(prog_coverage())
@@ -9313,6 +10770,9 @@ def main() -> int:
     mismatches.extend(g4inverse_coverage())
     mismatches.extend(sw_coverage())
     mismatches.extend(a5_coverage())
+    mismatches.extend(ir_alignment(ref))
+    mismatches.extend(ir_coverage())
+    mismatches.extend(cardinality_coverage(ref.cards, formal.cards))
     mismatches.extend(polarity_coverage(polarity))
 
     for m in mismatches[:10]:
@@ -9321,6 +10781,11 @@ def main() -> int:
         print(f"  ... and {len(mismatches) - 10} more")
 
     fatal = checker_alignment(file_facts, componentless, formal, tsv, refusals)
+    # The agreed subset, printed rather than left for a reader to reconstruct
+    # from the bucket table (issue #2739). It reads `_ALIGN`, which
+    # `checker_alignment` has just filled, so it must follow that call.
+    print(format_agreed_subset(
+        agreed_subset(_ALIGN, len(refusals), len(componentless))))
     # The two buckets that record an absence rather than a disagreement, held
     # to their committed membership so they can fail at all.
     fatal.extend(out_of_fragment_ratchet(_ALIGN_SAMPLES))

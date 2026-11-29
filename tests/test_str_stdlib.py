@@ -21,9 +21,12 @@ every tier the day it lands and adds no new primitive. This suite proves:
 import importlib.util
 import random
 import re
+import shutil
 import sys
+import tempfile
 import textwrap
 import types
+import uuid
 from pathlib import Path
 
 import pytest
@@ -42,7 +45,8 @@ CONSUMER = """\
 use "stdlib/str.rvl" {
   is_space, trim, lstrip, rstrip, contains, index_of, last_index_of,
   ident_tokens, split_top, dedent, str_utf8_bytes,
-  str_newline, str_tab, str_char, str_crlf
+  str_newline, str_tab, str_char, str_crlf,
+  lower, upper, lines, slice_from
 }
 
 fn t_str_utf8_bytes(s: Str) -> List[Int] { return str_utf8_bytes(s) }
@@ -57,6 +61,7 @@ fn t_str_char_code(code: Int) -> Int { return str_char(code).charCodeAt(0) }
 fn t_join_newline(parts: List[Str]) -> Str { return parts.join(str_newline()) }
 fn t_is_space(c: Str) -> Bool { return is_space(c) }
 fn t_trim(s: Str) -> Str { return trim(s) }
+fn t_is_space_builtin(c: Str) -> Bool { return c.is_space() }
 fn t_lstrip(s: Str) -> Str { return lstrip(s) }
 fn t_rstrip(s: Str) -> Str { return rstrip(s) }
 fn t_contains(s: Str, sub: Str) -> Bool { return contains(s, sub) }
@@ -65,6 +70,10 @@ fn t_last_index_of(s: Str, sub: Str) -> Int { return last_index_of(s, sub) }
 fn t_ident_tokens(s: Str) -> List[Str] { return ident_tokens(s) }
 fn t_split_top(s: Str, sep: Str) -> List[Str] { return split_top(s, sep) }
 fn t_dedent(s: Str) -> Str { return dedent(s) }
+fn t_lower(s: Str) -> Str { return lower(s) }
+fn t_upper(s: Str) -> Str { return upper(s) }
+fn t_lines(s: Str) -> List[Str] { return lines(s) }
+fn t_slice_from(s: Str, i: Int) -> Str { return slice_from(s, i) }
 
 // a tiny end-to-end use of the kit: normalise a type spelling's argument list
 // (exactly the checker/emit_py hand-rolled `split_type`/`split_types` shape).
@@ -129,7 +138,7 @@ def test_module_imports_and_is_pure_revl(consumer_ir):
     for pub in ("is_space", "trim", "lstrip", "rstrip", "contains", "index_of",
                 "last_index_of", "ident_tokens", "split_top", "dedent",
                 "str_utf8_bytes", "str_newline", "str_tab", "str_char",
-                "str_crlf"):
+                "str_crlf", "lower", "upper", "lines", "slice_from"):
         assert pub in names, pub
     assert consumer_ir["ir_version"] == 3
 
@@ -152,6 +161,10 @@ def test_module_file_is_the_documented_surface():
         "pub fn str_tab() -> Str",
         "pub fn str_char(code: Int) -> Str",
         "pub fn str_crlf() -> Str",
+        "pub fn lower(s: Str) -> Str",
+        "pub fn upper(s: Str) -> Str",
+        "pub fn lines(s: Str) -> List[Str]",
+        "pub fn slice_from(s: Str, i: Int) -> Str",
     ):
         assert sig in text, sig
     # no @py / per-tier extern bodies in CODE — the pure-revl guarantee. (The
@@ -171,9 +184,39 @@ def test_module_file_is_the_documented_surface():
     ("   ", ""),                 # all whitespace
     ("\t\n hi \r\n", "hi"),      # mixed ASCII whitespace
     ("  a b  ", "a b"),          # interior space kept
+    ("\x0bhi\x0c", "\x0bhi\x0c"),  # VT / FF kept, as the builtin keeps them
 ])
 def test_trim(ns, s, exp):
-    assert ns["t_trim"](s) == exp == s.strip()
+    assert ns["t_trim"](s) == exp
+
+
+@pytest.mark.parametrize("c", [" ", "\t", "\n", "\r", "\x0b", "\x0c", "x", ""])
+def test_free_is_space_agrees_with_the_builtin(ns, c):
+    # Issue #3466: the free helper and the method are one contract. VT/FF are
+    # outside it, so neither spelling calls them whitespace.
+    assert ns["t_is_space"](c) == ns["t_is_space_builtin"](c)
+
+
+def test_free_and_builtin_is_space_agree_in_a_compiled_consumer():
+    # Self-contained (own temp dir, no pytest tmp_path) so a receipt can run
+    # this node against both commits without the module fixture.
+    d = Path(tempfile.gettempdir()) / f"revl-str-3466-{uuid.uuid4().hex}"
+    d.mkdir()  # explicit 0o777; tempfile.mkdtemp's 0o700 is unwritable confined
+    try:
+        shutil.copyfile(STDLIB, d / "str.rvl")
+        main = d / "main.rvl"
+        main.write_text(
+            'use "str.rvl" { is_space }\n'
+            "fn free(c: Str) -> Bool { return is_space(c) }\n"
+            "fn method(c: Str) -> Bool { return c.is_space() }\n",
+            encoding="utf-8")
+        ns = _exec_python(compile_files([str(main)]))
+        for c in (" ", "\t", "\n", "\r"):
+            assert ns["free"](c) is ns["method"](c) is True, c
+        for c in ("\x0b", "\x0c"):
+            assert ns["free"](c) is ns["method"](c) is False, c
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
 
 
 @pytest.mark.parametrize("s", ["  hi  ", "", "   ", "\t x \n", "x"])
@@ -258,7 +301,7 @@ def test_type_args_end_to_end(ns):
 
 @pytest.mark.parametrize("c,exp", [
     (" ", True), ("\t", True), ("\n", True), ("\r", True),
-    ("\x0b", True), ("\x0c", True),     # VT / FF, in Python's ASCII strip set
+    ("\x0b", False), ("\x0c", False),   # VT / FF are not in the builtin set
     ("x", False), ("0", False), ("", False),   # empty is total -> False
 ])
 def test_is_space(ns, c, exp):
@@ -399,6 +442,66 @@ def test_str_char_printable_ascii_round_trips(ns, code):
 def test_str_char_beyond_ascii_round_trips(ns, code):
     assert ns["t_str_char"](code) == chr(code)
     assert ns["t_str_char_code"](code) == code
+
+
+# ------------------------------------------------- issue #3452: case and lines
+
+@pytest.mark.parametrize("s,exp", [
+    ("AbC", "abc"),
+    ("", ""),
+    ("aBc9-_", "abc9-_"),        # digits/punct pass through; ASCII only
+    ("\u00c9A", "\u00c9a"),    # non-ASCII passes through unchanged (stated ASCII)
+])
+def test_lower(ns, s, exp):
+    assert ns["t_lower"](s) == exp
+
+
+@pytest.mark.parametrize("s,exp", [
+    ("aBc9", "ABC9"),
+    ("", ""),
+    ("AbC-_", "ABC-_"),
+])
+def test_upper(ns, s, exp):
+    assert ns["t_upper"](s) == exp
+
+
+def _crlf_text(ns):
+    # real CR and LF code points, built through str_char (a plain revl string
+    # carries no escapes): "a" CR LF "b" CR "c".
+    cr = ns["t_str_char"](13)
+    lf = ns["t_str_char"](10)
+    return "a" + cr + lf + "b" + cr + "c"
+
+
+def test_lines_splits_lf_crlf_and_lone_cr(ns):
+    ls = ns["t_lines"](_crlf_text(ns))
+    assert ls == ["a", "b", "c"]          # the issue's acceptance: three elements
+
+
+def test_lines_semantics_match_splitlines(ns):
+    cr = ns["t_str_char"](13)
+    lf = ns["t_str_char"](10)
+    assert ns["t_lines"]("") == []
+    assert ns["t_lines"]("x" + lf + lf) == ["x", ""]
+    assert ns["t_lines"]("x" + cr) == ["x"]
+    assert ns["t_lines"]("x" + cr + lf) == ["x"]
+
+
+def test_str_char_13_is_a_real_cr(ns):
+    ch = ns["t_str_char"](13)
+    assert len(ch) == 1                   # the issue's acceptance
+    assert ord(ch[0]) == 13
+
+
+@pytest.mark.parametrize("s,i,exp", [
+    ("hello", 2, "llo"),
+    ("hello", 0, "hello"),
+    ("hello", 5, ""),
+    ("hello", 99, ""),                    # clamped, not a fault
+    ("hello", -5, "hello"),               # clamped at 0
+])
+def test_slice_from(ns, s, i, exp):
+    assert ns["t_slice_from"](s, i) == exp
 
 
 @pytest.mark.parametrize("code", [-1, 0xD800, 0xDFFF, 0x110000])

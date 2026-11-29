@@ -523,10 +523,10 @@ def grammar_honoured_error(value, schema, path: str = "$"):
     escaping are already gone and no recogniser can see them. What is NOT gone is
     member order, because Python preserves a JSON object's key order on load --
     and member order is exactly the thing the GBNF derivation pins (§5) and the
-    thing item 257's validator is blind to. So this check is precisely the DELTA
-    between the two derivations, which makes it the only part worth checking
-    separately: everything else the grammar says about a value, the validator has
-    already said.
+    thing item 257's validator is blind to. Closure and member presence are not
+    part of the delta: the validator requires every declared member and refuses
+    an undeclared one (issue #3196). So the value-observable addition here is
+    member ORDER, which makes it the part worth checking separately.
 
     It is therefore necessary and not sufficient, and §9.5 says so plainly rather
     than letting "the grammar was honoured" read as a proof.
@@ -600,12 +600,15 @@ def _grammar_claim_error(value, schema, grammar):
         # describe member order, and refusing a provider that honoured exactly
         # what it was handed is the false reject §5 forbids.
         #
-        # There is still a residue, and missing it would have been fail-open.
-        # The artifact the provider was handed is the WIRE schema, which is
-        # strictly tighter than the schema item 257 validates against: it closes
-        # the nested objects 257 leaves open and requires every member. So a
-        # json-schema claim is judged against the artifact that was actually
-        # handed over, not against the looser one the validator uses. §10.3.
+        # The claim is judged against the artifact the provider was actually
+        # handed: the WIRE schema, not the (nullable-spelled) schema item 257
+        # validates against. When this seam landed the wire schema was strictly
+        # tighter than the validator's, closing nested records 257 left open, so
+        # skipping this check would have been fail-open. Issue #3196 closed the
+        # record branch of the derived schema, so at value level the two now
+        # agree and this is the named artifact re-checked rather than a stricter
+        # residue. It stays because a claim must be checked against the artifact
+        # it names even when the two derivations coincide. §10.3.
         return _json_schema_error(value, wire.get("schema") or {}, "$")
     return grammar_honoured_error(value, schema)
 
@@ -1837,13 +1840,44 @@ def revl_prompt_digest(args, arg_origins, taint_engaged: bool) -> "Optional[dict
 
 
 def _revl_hop_text(value):
-    """Issue #2527 backstop: redact a host-reported leaf when it is text.
+    """Issue #2527 backstop: redact every host-reported leaf that is text.
 
     A number passes through untouched, so the ordinary shape of
     `tokensIn`/`tokensOut`/`cost.amount` is byte-identical; a caller that hands
     a string into one of those numeric slots still cannot carry a registered
-    secret into either sink."""
+    secret into either sink. A dict, list or tuple is rebuilt recursively
+    (keys included): the provider wires pass the endpoint's JSON through as
+    `usage.get(...)`, so a structured value is a real shape, and redacting
+    only top-level strings would let the secret survive one level down. The
+    rebuilt containers preserve their type and every non-secret value."""
+    if isinstance(value, str):
+        return confidential.redact_text(value)
+    if isinstance(value, dict):
+        return {_revl_hop_text(key): _revl_hop_text(item)
+                for key, item in value.items()}
+    if isinstance(value, list):
+        return [_revl_hop_text(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_revl_hop_text(item) for item in value)
+    return value
+
+
+def redact_text(value):
+    """The text funnel for error text a residue record carries (issue #3348):
+    the same `confidential.redact_text` scrub `fail_error` (#3141) and the
+    `emission-failed` rows (#3279) apply, so a host inverse or flush that
+    raises quoting a registered `Secret[T]` value cannot write the secret into
+    a compensation/flush residue row or the teardown report. Exact-valued: an
+    error that quotes no registered secret is byte-identical."""
     return confidential.redact_text(value) if isinstance(value, str) else value
+
+
+def _error_record(error) -> dict:
+    """`{"type", "message"}` for one recorded error, the message scrubbed
+    through `redact_text` (issue #3348). Every residue/WAL site that records a
+    host error's text routes through this, so none of them can leak a
+    `Secret[T]` the error quoted."""
+    return {"type": type(error).__name__, "message": redact_text(str(error))}
 
 
 def revl_model_hop(*, model, tokens_in, tokens_out, cost, latency_seconds,
@@ -1871,9 +1905,11 @@ def revl_model_hop(*, model, tokens_in, tokens_out, cost, latency_seconds,
     and the numeric slots `tokensIn`/`tokensOut`/`cost.amount` if a caller
     hands them text) is funnelled through `confidential.redact_text` before it
     can reach the trace or the WAL's model-decision record, the same
-    exact-value scrub the console trace applies at `_record`. A host body that
-    echoed a registered `Secret[T]` value into one of them would otherwise put
-    it in the trace. The match is exact against values a declared `Secret[T]`
+    exact-value scrub the console trace applies at `_record`. A structured
+    value in a usage slot is rebuilt leaf by leaf, so a secret nested in a
+    dict or list cannot pass through untouched. A host body that echoed a
+    registered `Secret[T]` value into one of them would otherwise put it in
+    the trace. The match is exact against values a declared `Secret[T]`
     marking registered, so a run with no secret is byte-identical. The WAL's
     read (`revl_host_usage`) refuses a non-numeric usage before it gets here;
     this backstop is what keeps the TRACE clean for a caller that does not go
@@ -4232,8 +4268,7 @@ class Frame:
                 self.compensation_residue.append(_residue_record(
                     entry, outcome="failed", attempted_flag=True,
                     attempted={"phase": 2},
-                    error={"type": type(entry.error).__name__,
-                           "message": str(entry.error)}))
+                    error=_error_record(entry.error)))
 
     def _record_phase1_residue(self, disposer: Any, error: BaseException) -> None:
         """Record ONE Phase-1 inverse that raised, into the merged residue
@@ -4252,7 +4287,7 @@ class Frame:
             method=_inverse_label(disposer),
             outcome="failed", attempted_flag=True,
             attempted={"phase": 1},
-            error={"type": type(error).__name__, "message": str(error)}))
+            error=_error_record(error)))
 
     def _strand_registered(self, reason: str) -> list:
         """Enumerate every entry this frame can NAME at halt time, as
@@ -4874,7 +4909,7 @@ class Frame:
             "unit": unit.name,
             "failedStep": unit.failed_step,
             "crossed": list(unit.crossed),
-            "error": {"type": type(error).__name__, "message": str(error)},
+            "error": _error_record(error),
         }
         if self._halted:
             run.update(ran=[], replayed=[], residue=[], halted=True)
@@ -4961,14 +4996,21 @@ class Frame:
         return {"capability": capability, "requestId": entry.get("requestId"),
                 "passthrough": False}
 
-    def acquire_lease(self, capability: str, ttl_ms: Any, uses: Any) -> Any:
+    def acquire_lease(self, capability: str, ttl_ms: Any, uses: Any,
+                      key: "str | None" = None, provider: Any = None) -> Any:
         """`let l = effect lease <cap> …` at runtime (item 294 Slice 2). The
         standing grant was already minted from the operator's approved ticket by
         the load-time lease gate; this resolves the live lease grant for THIS
         component and capability cone and returns the handle whose `.revoke()`
         retires it on teardown. Fails closed when no session owner backs the lease
         (an ungated raw run) — the load gate refuses that upstream, and this is the
-        defensive twin so no self-mint ever happens with no ticket behind it."""
+        defensive twin so no self-mint ever happens with no ticket behind it.
+
+        Item 442 (issue #2693): a lease over a wiring key registers the key and
+        the provider it resolves to with the SESSION, not on the handle. The
+        handle is a value a delegatee may read fields of, so it carries no
+        authority: `delegate_call` asks the session's ledger for the provider by
+        request id, after the grant has been checked and spent."""
         owner = self._owner
         acquire = getattr(owner, "lease_acquire", None) if owner is not None \
             else None
@@ -4979,14 +5021,82 @@ class Frame:
                 "lease is not a lease (item 294, honest sentence 2). A lease "
                 "must be acquired under an approval policy that raised and "
                 "approved its ticket")
-        request_id = acquire(self.name, capability, ttl_ms, uses)
+        request_id = acquire(self.name, capability, ttl_ms, uses, key, provider)
         if request_id is None:
             raise LeaseRefused(
                 capability,
                 "no live standing grant was minted for this lease — the "
                 "operator ticket for the lease was not approved (fail-closed: "
                 "a lease never self-mints)")
-        return LeaseHandle(capability, request_id, owner.lease_revoke)
+        return LeaseHandle(capability, request_id, owner.lease_revoke,
+                           key=key, holder=self.name)
+
+    def delegate_call(self, handle: Any, service: str, method: str,
+                      args: list) -> Any:
+        """The delegatee's crossing through a received delegated reference
+        (item 442, issue #2693): decide the crossing (which spends the grant and
+        any other authority the provider method's reach needs), attribute the use
+        to THIS component, then fire the provider.
+
+        The handle is a lookup key, never a bearer token. The provider object
+        lives in the session (`lease_provider`), so reading fields off the handle
+        yields no authority; the session checks that the handle's key really
+        exposes `service` before anything is spent, resolves the bound method
+        before anything is spent, then runs the ordinary class-(c) decision for
+        the provider operation. That decision is what keeps a provider method
+        reaching a SECOND class-(c) capability from firing it under the lease's
+        consent: it prompts for the uncovered capability instead.
+
+        The E-Stop is checked before the spend, exactly as `approval_crossing`
+        does, so a halted session leaves no consumed-but-unfired use."""
+        owner = self._owner
+        begin = getattr(owner, "delegate_begin", None) if owner is not None \
+            else None
+        lookup = getattr(owner, "lease_provider", None) if owner is not None \
+            else None
+        if begin is None or lookup is None:
+            raise LeaseRefused(
+                f"{service}.{method}",
+                "no session grant ledger backs this delegated reference: a "
+                "delegation is enforced by the receiver's own ledger and is "
+                "never a bearer token (item 442, issue #2693)")
+        request_id = getattr(handle, "request_id", None)
+        key = getattr(handle, "key", None)
+        if request_id is None or key is None:
+            raise LeaseRefused(
+                f"{service}.{method}",
+                "this value is not a delegatable lease: it names no grant or "
+                "wiring key, so there is nothing to look up and nothing to "
+                "fire (item 442, issue #2693)")
+        bound = lookup(request_id)
+        if bound is None:
+            raise LeaseRefused(
+                f"{key}.{method}",
+                "this lease registered no provider with the session, so it "
+                "cannot be delegated (a lease over a bare capability has no "
+                "provider; item 442, issue #2693)")
+        provider, provider_service = bound
+        if provider_service != service:
+            raise LeaseRefused(
+                f"{key}.{method}",
+                f"the delegated reference exposes `{provider_service}`, not "
+                f"the `{service}` the call was typed against: the handle and "
+                f"the parameter disagree (item 442, issue #2693)")
+        fn = getattr(provider, method, None)
+        if not callable(fn):
+            raise LeaseRefused(
+                f"{key}.{method}",
+                f"the provider behind this delegated reference has no "
+                f"`{method}` to fire (item 442, issue #2693)")
+        # item 443: before the spend, exactly as the approval crossing does.
+        _estop_check(f"{key}.{method}")
+        spends = begin(request_id, self.name, key, method, list(args),
+                       getattr(handle, "holder", None))
+        result = fn(*args)
+        fired = getattr(owner, "delegate_fired", None)
+        if spends and fired is not None:
+            fired(spends)
+        return result
 
     def approval_crossing(self, handle: Any, capability: str,
                           fire: Callable[[], Any]) -> Any:
@@ -5617,15 +5727,26 @@ class LeaseHandle:
     the session minted from the approved ticket (by `requestId`) and carries the
     single scoped revoke exemption: `l.revoke()` retires THAT grant (its own,
     always-safe: revoking your own authority only narrows), riding the LIFO
-    teardown. It names no other grant."""
+    teardown. It names no other grant.
 
-    __slots__ = ("capability", "request_id", "_revoke_cb")
+    Item 442 (issue #2693): a lease minted on a WIRING KEY also carries that key
+    and the component that acquired it, so the same value is a delegated
+    reference when it is handed to another component. It deliberately carries NO
+    provider object: a delegatee may read fields off a value, so the thing that
+    can fire the host body lives in the session's ledger, looked up by request id
+    only AFTER the grant has been checked and spent. The handle is a lookup key,
+    never a bearer token."""
+
+    __slots__ = ("capability", "request_id", "_revoke_cb", "key", "holder")
 
     def __init__(self, capability: str, request_id: str,
-                 revoke_cb: "Callable[[str], Any]") -> None:
+                 revoke_cb: "Callable[[str], Any]", key: "str | None" = None,
+                 holder: "str | None" = None) -> None:
         self.capability = capability
         self.request_id = request_id
         self._revoke_cb = revoke_cb
+        self.key = key
+        self.holder = holder
 
     def revoke(self) -> Any:
         return self._revoke_cb(self.request_id)
@@ -5924,6 +6045,17 @@ class SessionOwner:
         # holds for every existing composition.
         self.lease_acquire: Optional[Callable[..., Any]] = None
         self.lease_revoke: Optional[Callable[[str], Any]] = None
+        # item 442 (issue #2693): the delegated-crossing seam. `lease_provider`
+        # resolves the provider a lease registered (by grant request id), never
+        # from the handle; `delegate_begin` validates and decides the crossing,
+        # spending the lease grant and any other authority the provider method's
+        # reach needs, and attributes the use to the subject; `delegate_fired`
+        # pairs the spends with their emission records after the provider
+        # returns. All three are None (and inert) unless the session installs
+        # them.
+        self.lease_provider: Optional[Callable[[str], Any]] = None
+        self.delegate_begin: Optional[Callable[..., Any]] = None
+        self.delegate_fired: Optional[Callable[[list], Any]] = None
 
     def _wal(self) -> Optional[Any]:
         return self._wal_getter() if self._wal_getter is not None else None
@@ -6261,7 +6393,7 @@ class SessionOwner:
                     wal.record_flushed(d.seq)
             except BaseException as error:  # noqa: BLE001 — best-effort, recorded
                 d.error = error
-                info = {"type": type(error).__name__, "message": str(error)}
+                info = _error_record(error)
                 residue.append({"seq": d.seq, **info})
                 self.flush_residue.append({"seq": d.seq, "error": info})
                 self.prompts["residue"] += 1
@@ -6339,8 +6471,7 @@ class SessionOwner:
                 self.compensation_residue.append(_residue_record(
                     entry, kind=_RESTORE_RESIDUE, outcome="failed",
                     attempted_flag=True, attempted={"phase": 1},
-                    error={"type": type(error).__name__,
-                           "message": str(error)}))
+                    error=_error_record(error)))
             # a restore that raised did not run to completion, so the `aborted`
             # record does not name it as replayed
             if entry.replayed and entry.seq is not None \
@@ -6355,8 +6486,7 @@ class SessionOwner:
                 self.compensation_residue.append(_residue_record(
                     entry, outcome="failed", attempted_flag=True,
                     attempted={"phase": 2},
-                    error={"type": type(entry.error).__name__,
-                           "message": str(entry.error)}))
+                    error=_error_record(entry.error)))
         self._escrow = []
         # collect the seqs the live frames replayed too (their inverses ran
         # during the driver's unload)
@@ -6453,9 +6583,18 @@ def _flush_config_trace(name: str) -> Optional[dict]:
     resolved, defaulted, secret_fields = _pending_config
     _pending_config = None
     RESOLVED_CONFIG[name] = resolved
+    def _dump(value):
+        try:
+            return json.dumps(value)
+        except TypeError:
+            # issue #3595: a variant config value is a native case instance at
+            # runtime; the trace line carries its wire form instead.
+            import bridge  # noqa: PLC0415 — same backend dir as runtime
+            return json.dumps(bridge._encode_value(value))
+
     body = ", ".join(
         f"{key}=" + (f'"{confidential.REDACTED}"' if key in secret_fields
-                     else json.dumps(resolved[key]))
+                     else _dump(resolved[key]))
         for key in sorted(resolved))
     tail = f" [defaults: {', '.join(defaulted)}]" if defaulted else ""
     _record(f"{name}.config {{{body}}}{tail}")
@@ -7989,8 +8128,10 @@ class Stream:
 # `Clock.advance(ms)` — `revl test`/replay drives it — so a firing is a
 # deterministic step in the timeline (`fires on the 3rd tick`), never a race,
 # and the fault sweep (item 30) can inject "fail at the third firing". A
-# production driver would pump `advance` from a real monotonic source; the
-# reference tier keeps it explicit so tests are reproducible.
+# production driver pumps `advance` from a real monotonic source (issue #3440:
+# `pump_clock_from_wall` under `revl run`, `WallClockPump` under `revl serve`);
+# `revl test`/replay keeps the explicit harness-driven clock so tests are
+# reproducible.
 
 
 class TimerHandle:
@@ -8146,6 +8287,71 @@ def schedule_every(interval_ms: int, body: Callable[[], Any]) -> TimerHandle:
 def schedule_after(interval_ms: int, body: Callable[[], Any]) -> TimerHandle:
     """Arm a one-shot delayed timer against the clock coeffect (`after`)."""
     return TimerHandle("after", interval_ms, body)
+
+
+def _wall_elapsed_ms(anchor: float) -> int:
+    """Wall-clock milliseconds since `anchor`, mapped onto the logical clock's
+    unit (issue #3440)."""
+    return int((time.monotonic() - anchor) * 1000)
+
+
+async def pump_clock_from_wall(stop: "asyncio.Event", poll_s: float = 0.02) -> None:
+    """Drive :meth:`Clock.advance` from a real monotonic source (issue #3440).
+
+    Runs as a task on the composition's OWN event loop (`revl run`), so a
+    firing — sync inline, async spawned — happens on that loop exactly as a
+    test-driven `advance` does; the virtual clock of `revl test`/replay is
+    untouched because nothing here runs unless a host starts this task. Wall
+    time is mapped onto the logical clock by an anchor: each pass advances by
+    the wall-ms elapsed since the anchor minus what the clock already holds,
+    so a timer fires on its tick (`next_due`), not on a fixed slice.
+    """
+    anchor = time.monotonic()
+    while not stop.is_set():
+        elapsed_ms = _wall_elapsed_ms(anchor)
+        now = Clock.now()
+        if elapsed_ms > now:
+            Clock.advance(elapsed_ms - now)
+        due = Clock.next_due()
+        wait = poll_s if due is None else min(due / 1000.0, poll_s)
+        try:
+            await asyncio.wait_for(stop.wait(), wait)
+        except asyncio.TimeoutError:
+            pass
+
+
+class WallClockPump:
+    """Thread-based wall-clock driver for hosts whose event loop does not run
+    continuously (issue #3440, `revl serve`): a daemon thread maps
+    `time.monotonic()` onto :meth:`Clock.advance` until :meth:`stop`."""
+
+    def __init__(self, poll_s: float = 0.02) -> None:
+        self._poll_s = poll_s
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._anchor = 0.0
+
+    def start(self) -> "WallClockPump":
+        if self._thread is not None:
+            return self
+        self._anchor = time.monotonic()
+        self._thread = threading.Thread(target=self._run, name="revl-wall-clock",
+                                        daemon=True)
+        self._thread.start()
+        return self
+
+    def _run(self) -> None:
+        while not self._stop.wait(self._poll_s):
+            elapsed_ms = _wall_elapsed_ms(self._anchor)
+            now = Clock.now()
+            if elapsed_ms > now:
+                Clock.advance(elapsed_ms - now)
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=2.0)
+            self._thread = None
 
 
 # ---------------------------------------------------------------------------

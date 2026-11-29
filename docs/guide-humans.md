@@ -267,6 +267,7 @@ below; the exhaustive per-command flag reference is
 |---|---|---|
 | `revl compile FILES` | parse → check → link → IR (`-o OUT`, `--json-diagnostics`) | [commands-reference.md](commands-reference.md#revl-compile) · [backend-ir-v1.md](backend-ir-v1.md) |
 | `revl explain CODE` | what a diagnostic code guarantees and how to fix it | [commands-reference.md](commands-reference.md#revl-explain) · [why-traces.md](why-traces.md) |
+| `revl context FILES` | the service declarations a component may call and must provide, with no bodies (`--component`, `--budget`, `--json`) | [commands-reference.md](commands-reference.md#revl-context) · [context.md](context.md) |
 | `revl idiom` | the minimal admitted example of one construct and the rules that make it correct | [commands-reference.md](commands-reference.md#revl-idiom) |
 | `revl grammar` | the language surface, sized for a prompt (`--prompt` prints the full pinnable grammar, `--format lark\|gbnf\|ebnf` a grammar derived from the parser for constrained decoding) | [commands-reference.md](commands-reference.md#revl-grammar) · [syntax-2.0.md](syntax-2.0.md) |
 | `revl doctor` | diagnose each backend tier, runtime and dependency (OK/WARN/MISSING + version), then smoke-test every available tier (`--json`, `--no-smoke`, `--smoke-timeout`) | [commands-reference.md](commands-reference.md#revl-doctor) |
@@ -280,7 +281,7 @@ below; the exhaustive per-command flag reference is
 | `revl goal audit FILES` | the termination-contract blind-spot report: the class-(c) capabilities the run reaches that no criterion in its contract observes (`--json`) | [441-goal-contracts.md](design/441-goal-contracts.md) |
 | `revl analyze FILES` | Petri-net reachability liveness: derive a net from the composition and report any reachable deadlock, naming the stranded activation (report-only; `--ir`, `--json`) | [analyze-liveness.md](analyze-liveness.md) |
 | `revl diff PREV CURR` | semantic composition diff: components added/removed/changed, emissions gained/lost, provide/require edges, the PR-review tool for agent-generated compositions | [revl-diff.md](revl-diff.md) |
-| `revl migrate OLD NEW --against COMP` | plan one component version change against the real consumers: movable/needs-adapter/blocked per consumer, authority widening, state hand-off, old-version removability (read-only) | [commands-reference.md](commands-reference.md#revl-migrate) |
+| `revl migrate OLD NEW --against COMP` | plan one component version change against the real consumers: movable/needs-adapter/blocked per consumer, authority widening, state hand-off, old-version removability, and with `--policy` the boundary policy's verdict on the composition after the change (read-only) | [commands-reference.md](commands-reference.md#revl-migrate) |
 | `revl version PREV CURR` | derive the required semver bump from the interface diff against a previous composition | [derived-versioning.md](derived-versioning.md) |
 | `revl changelog --from OLD --to NEW` | the release note derived from the interface, structural and authority delta, with the semver headline | [derived-versioning.md](derived-versioning.md) |
 | `revl update check` | compare the running toolchain with the newest release on a GitHub release feed, its manifest and compatibility statement (exit 10 when an update is available, `--json`) | [updates.md](updates.md) |

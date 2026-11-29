@@ -110,6 +110,14 @@ fn helper() -> Int { ... }                        // default: module-private
   (`` `raw` is module-private in `m.rvl` and cannot be imported (G1) ``). The
   files compiled together as roots (a composition's rows and the files it
   `use`s) keep one shared namespace.
+- **A name a `use` list imports may not also be declared in the importing
+  module (issue #3364).** `use "./kit.rvl" { dice }` beside `fn dice(...)` in
+  the same file is the same collision as two declarations of `dice`, and is
+  refused at the local declaration: `` `dice` is imported from ./kit.rvl on
+  line 1 and declared on line 4; rename one of them ``. It covers the `fn` and
+  `extern` names a list imports; `use "./kit.rvl" as kit` names nothing locally,
+  so a local `dice` and `kit.dice` coexist. A diagnostic shows a name as the
+  author wrote it, never with the `__m<N>` suffix the module-privacy pass adds.
 - Import cycles between modules are a compile error (distinct from G3, which
   governs runtime component graphs).
 - **Resolution (roadmap 319).** `use` resolves the path relative to the
@@ -615,6 +623,16 @@ extern emission fn send(sock: Socket, data: Bytes)
   inverse that replays on abort only), `local` (a durable write to local state,
   which takes no `undo`/`compensate` and no capability scope). An unclassified
   extern does not parse.
+- An extern may state what its opaque host body can reach, as a clause after
+  the return type:
+  `extern pure fn read(p: Str) -> Str reaches [fs.read] = @py { ... }`.
+  `reaches [*]` declares the unbounded reach and `reaches []` declares that it
+  reaches nothing; omitting the clause is UNDECLARED, which a consumer reads as
+  UNKNOWN and never as empty. A claim must cover the extern's own
+  `emission[X]`/`witnessed[X]` scope. It is a declaration, not a sandbox: the
+  IR carries `reach: {"caps": [...], "basis": "declared"}`, and only a consumer
+  that already trusts the author's host body may narrow on it
+  (docs/design/1729-extern-reach-declaration.md).
 - Inside a host block the model writes *real* TypeScript or Python. The
   place full fluency is wanted is exactly the place checking was never
   promised.
@@ -905,6 +923,10 @@ test "put then get roundtrips" {
 - `test` blocks compile to the backend's native test idiom and run in
   `revl test`; for an AI author this closes the generate→check→run loop
   inside one file.
+- the taint/flow rules apply inside a `test` body exactly as in a `fn` body
+  (issue #3471): a `Secret[T]` or untrusted value reaching a sink there is
+  refused with the same code as in a `fn`; comparing a secret to an expected
+  value, or handing it to a declared `Secret[T]` receiver, stays legal;
 - `verified` is the opt-in strictness tier (from DESIGN §6): totality for
   functions, algebraic-law property tests for effect inverses
   (`verified effect` requires the checker to find or generate the

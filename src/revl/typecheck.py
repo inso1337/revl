@@ -814,6 +814,14 @@ def render_type(type_name: str | None) -> str | None:
     return type_name.replace(_TPARAM, "") if type_name else type_name
 
 
+def fields_hint(fields: dict) -> str:
+    """The `fields: ...` hint of a field-listing refusal. A record with no
+    fields says so, instead of printing an empty list (issue #3592)."""
+    if not fields:
+        return "the record declares no fields"
+    return f"fields: {', '.join(f'`{f}`' for f in sorted(fields))}"
+
+
 def unify(param: str | None, actual: str | None, subst: dict,
           types: dict | None = None) -> bool:
     """Match a (marked) parameter type against an argument type, growing
@@ -1336,7 +1344,7 @@ def record_repair(filename: str, line: int, expected: str,
 
 def mismatch(filename: str, line: int, where: str,
              expected: str | None, actual: str | None,
-             *, why: str | None = None) -> RevlError:
+             *, why: str | None = None, extra_hint: str | None = None) -> RevlError:
     """The `T1` "these types disagree" refusal.
 
     `why` is the exception: it reports a case the checker could not decide
@@ -1383,6 +1391,8 @@ def mismatch(filename: str, line: int, where: str,
             "reason": "T1: a `Principal` is the only key to user-scoped data, "
                       "and `Auth.validate` is its sole producer",
         }
+    if extra_hint is not None:
+        hint = f"{hint} — {extra_hint}" if hint else extra_hint
     expected, actual = render_type(expected), render_type(actual)
     if why is not None:
         return RevlError(filename, line,
@@ -1501,6 +1511,108 @@ def nested_widening_error(filename: str, line: int, op: str,
              f"build both sides with the same element type{example}",
         code="T1", category="type-mismatch",
         expected=left, actual=right)
+
+
+def nested_widening_flow_error(filename: str, line: int, where: str,
+                               expected: str | None, actual: str | None,
+                               inner: tuple[str, str]) -> RevlError:
+    """A value whose declared type nests a widening the position needs
+    (issue #2937): `List[Int]` into a `List[Float]` slot."""
+    want, got = render_type(expected), render_type(actual)
+    a, b = render_type(inner[0]), render_type(inner[1])
+    narrow, wide = (a, b) if _rank(a) < _rank(b) else (b, a)
+    if wide == "Float":
+        example = ("build it with `Float` elements (`3.0`, not `3`), or "
+                   "convert each element where you mean to")
+    else:
+        example = (f"build it with `{wide}` elements, or convert each "
+                   "element where you mean to (`.to_int()`)")
+    return RevlError(
+        filename, line,
+        f"{where} expects `{want}`, got `{got}`; the `{narrow}` inside is not "
+        f"widened to `{wide}` (only a bare value widens), so the tiers would "
+        "not agree on the program",
+        hint=example, code="T1", category="type-mismatch",
+        expected=want, actual=got)
+
+
+def _site_children(expr, expected: str | None, tenv: dict, types: dict):
+    """The parts of a constructor written at a value-flow site, each with the
+    type it is held to, or None when `expr` is a value rather than a
+    constructor.
+
+    A literal list, record or option is checked against the expected type
+    part by part, where each part is its own coercion site (issue #2938);
+    only a value that already carries its type (a variable, a field read, a
+    call result) has nothing to convert it elementwise. `Opt`'s payload,
+    `Result`'s two slots and a plain variant case are entered, so
+    `Some(ns)` is judged on `ns`."""
+    from .parser import ExprAsset, ExprCall, ExprIf, ExprList, ExprLit, \
+        ExprRecord, ExprVar
+
+    if isinstance(expr, ExprLit):
+        return []
+    ehead, eargs = parse_type(expected)
+    if isinstance(expr, ExprList):
+        if ehead == "List" and len(eargs) == 1:
+            return [(item, eargs[0]) for item in expr.items]
+        return []
+    if isinstance(expr, ExprRecord) and not isinstance(expr, ExprAsset):
+        slots = structural_fields(expected)
+        if slots is None:
+            slots = nominal_record_fields(expected, types)
+        return [(value, slots[name]) for name, value in expr.fields
+                if slots and name in slots]
+    if isinstance(expr, ExprIf):
+        return [(expr.then, expected), (expr.otherwise, expected)]
+    if isinstance(expr, ExprCall) and isinstance(expr.callee, ExprVar) \
+            and len(expr.args) == 1 and expr.callee.name not in tenv:
+        name = expr.callee.name
+        if name == "Some" and ehead == "Opt" and len(eargs) == 1:
+            return [(expr.args[0], eargs[0])]
+        if name in ("Ok", "Err") and ehead == "Result" and len(eargs) == 2:
+            return [(expr.args[0], eargs[0] if name == "Ok" else eargs[1])]
+        case = (types.get(CASES_KEY) or {}).get(name)
+        if case is not None:
+            payload = case.get("payload")
+            if generic_variant_params(case["adt"], types):
+                return None  # its payload type is bound by this very call
+            if payload:
+                return [(expr.args[0], payload)]
+            return []
+    return None
+
+
+def refuse_nested_widening(expr, expected: str | None, actual: str | None,
+                           tenv: dict, types: dict, filename: str | None,
+                           where: str) -> None:
+    """Refuse a value that would need its elements converted (issue #2937).
+
+    `compatible` recurses into type arguments, so a `List[Int]` value is
+    admitted where a `List[Float]` is declared (and `Opt[Int]` for
+    `Opt[Float]`, a record or a generic record the same way). The widening
+    marker sits on one node and cannot reach an element, so nothing converts
+    it: python and TypeScript ran the program (TypeScript with `bigint`
+    elements where `number` is declared), while go and java did not build.
+    Converting would copy every value that crosses a call, `let` or `return`,
+    so the checker refuses it, as it does inside `==` (`nested_widening`).
+    A constructor written at the site is entered and its parts judged on
+    their own."""
+    if not filename or not expected or not actual:
+        return
+    children = _site_children(expr, expected, tenv, types)
+    if children is not None:
+        for child, child_expected in children:
+            if child_expected is None:
+                continue
+            child_actual = infer_ast(child, tenv, types, None)
+            refuse_nested_widening(child, child_expected, child_actual, tenv,
+                                   types, filename, where)
+        return
+    inner = nested_widening(expected, actual, types)
+    if inner:
+        raise nested_widening_flow_error(
+            filename, getattr(expr, "line", 0), where, expected, actual, inner)
 
 
 def opt_escape_error(filename: str, line: int, what: str, target: str,
@@ -1631,9 +1743,23 @@ def _binop_type(op: str, lt: str | None, rt: str | None,
             return "Str" if (lt == "Str" and rt == "Str") else None
         # fall through to numeric
     if op in ("+", "-", "*", "/", "%"):
-        for t in (lt, rt):
+        for t, side in ((lt, "left"), (rt, "right")):
             if filename and t and t not in _NUMERIC:
-                raise mismatch(filename, line, f"operand of `{op}`", "Int", t)
+                # issue #3491: `+` is not arithmetic-only — `Str + Str`
+                # concatenates (the branch above) — and a List operand has a
+                # working form the refusal should name.
+                if op == "+" and parse_type(t)[0] == "List":
+                    raise RevlError(
+                        filename, line,
+                        f"`+` does not join lists (got `{render_type(t)}` as the "
+                        f"{side} operand)",
+                        hint="join two lists with `xs.concat(ys)`; add one element "
+                             "with `xs = xs.push(x)`",
+                        code="T1", category="type-mismatch",
+                        expected="Int, Float, Int32 or Str", actual=render_type(t),
+                    )
+                want = ("Int, Float, Int32 or Str" if op == "+" else "Int")
+                raise mismatch(filename, line, f"operand of `{op}`", want, t)
         if op == "/":
             # `/` is TRUE division and yields Float even on two Ints, because
             # §0 governs: `/` is spelled exactly as TypeScript spells it, and
@@ -1722,6 +1848,11 @@ _BUILTIN_SIG = {
     "is_digit": ("Str", [], "Bool"),
     "is_alpha": ("Str", [], "Bool"),
     "is_space": ("Str", [], "Bool"),
+    # Strip whitespace from both ends (issue #3361, docs/stdlib-2.0.md
+    # §Str.trim). The set is exactly `is_space`'s (space, tab, LF, CR), so a
+    # trimmed text is the same on every tier rather than each host's own
+    # notion of whitespace (JS `trim()` and python `strip()` disagree, #3265).
+    "trim": ("Str", [], "Str"),
     # Integer division and modulo, named rather than defaulted (§0 keeps `/`
     # and `%` meaning what TypeScript means by them; these say what they do).
     # docs/arithmetic.md gives the definitions and the divergence they close.
@@ -2658,7 +2789,7 @@ def _infer_ast(expr, tenv: dict, types: dict, filename: str | None = None) -> st
                         filename, line,
                         f"record update names `{name}`, which is not a field of "
                         f"`{render_type(base_t)}`",
-                        hint=f"fields: {', '.join(f'`{f}`' for f in sorted(declared))}",
+                        hint=fields_hint(declared),
                     )
                 check_ast(value, declared.get(name), tenv, types, filename,
                           f"update of field `{name}`")
@@ -2678,7 +2809,7 @@ def _infer_ast(expr, tenv: dict, types: dict, filename: str | None = None) -> st
                     filename, line,
                     f"record update names `{name}`, which is not a field of "
                     f"`{render_type(base_t)}`",
-                    hint=f"fields: {', '.join(f'`{f}`' for f in sorted(declared))}",
+                    hint=fields_hint(declared),
                 )
             check_ast(value, declared.get(name), tenv, types, filename,
                       f"update of field `{name}`")
@@ -2735,6 +2866,10 @@ def _infer_ast(expr, tenv: dict, types: dict, filename: str | None = None) -> st
                                    case["payload"], arg_types[0],
                                    why=unresolved_nominal_reason(
                                        case["payload"], arg_types[0], types))
+                if case["payload"] and arg_types and expr.args:
+                    refuse_nested_widening(
+                        expr.args[0], case["payload"], arg_types[0], tenv,
+                        types, filename, f"`{name}(...)` payload")
                 # A case call with NO argument. With a filename,
                 # `check_case_call_arity` above refuses it at a payload case
                 # (issue #2447). Without one (an inference-only probe) it still
@@ -2798,6 +2933,11 @@ def _infer_ast(expr, tenv: dict, types: dict, filename: str | None = None) -> st
                                 raise mismatch(filename, line,
                                                f"argument {i + 1} of `{name}(...)`", p, a,
                                                why=unresolved_nominal_reason(p, a, types))
+                        for i, (p, a, arg) in enumerate(
+                                zip(params, arg_types, expr.args)):
+                            refuse_nested_widening(
+                                arg, p, a, tenv, types, filename,
+                                f"argument {i + 1} of `{name}(...)`")
                     return sig["returns"]
                 # generic: instantiate the signature against this call's
                 # arguments rather than letting every `T` position pass
@@ -2811,8 +2951,12 @@ def _infer_ast(expr, tenv: dict, types: dict, filename: str | None = None) -> st
                     raise mismatch(filename, line,
                                    f"argument {i + 1} of `{name}(...)`", bound, a,
                                    why=unresolved_nominal_reason(bound, a, types))
-                _check_arrow_args(expr.args, [substitute(p, subst) for p in params],
-                                  tenv, types, filename, f"`{name}(...)`")
+                inst = [substitute(p, subst) for p in params]
+                _check_arrow_args(expr.args, inst, tenv, types, filename,
+                                  f"`{name}(...)`")
+                for i, (p, a, arg) in enumerate(zip(inst, arg_types, expr.args)):
+                    refuse_nested_widening(arg, p, a, tenv, types, filename,
+                                           f"argument {i + 1} of `{name}(...)`")
                 return substitute(sig["returns"], subst)
         if isinstance(expr.callee, ExprField):
             # a constructor form (`Map.new()`, `Pool.open(..)`) infers the
@@ -3308,8 +3452,12 @@ def call_function_value(expr, fn_type: str, what: str, arg_types: list,
     check_function_value_arity(what, fn_type, params, len(expr.args),
                                filename, line)
     _check_arrow_args(expr.args, params, tenv, types, filename, what)
-    return function_value_result(what, params, returns, arg_types, types,
-                                 filename, line)
+    result = function_value_result(what, params, returns, arg_types, types,
+                                   filename, line)
+    for i, (p, a, arg) in enumerate(zip(params, arg_types, expr.args)):
+        refuse_nested_widening(arg, p, a, tenv, types, filename,
+                               f"argument {i + 1} of {what}")
+    return result
 
 
 def local_function_call_type(node: dict, tenv: dict, types: dict,
@@ -3624,7 +3772,7 @@ def check_ast(expr, expected: str | None, tenv: dict, types: dict,
                         filename, line,
                         f"record update names `{name}`, which is not a field of "
                         f"`{render_type(base_t)}`",
-                        hint=f"fields: {', '.join(f'`{f}`' for f in sorted(declared))}",
+                        hint=fields_hint(declared),
                     )
                 check_ast(value, declared.get(name), tenv, types, filename,
                           f"update of field `{name}` of `{render_type(base_t)}`")
@@ -3670,7 +3818,31 @@ def check_ast(expr, expected: str | None, tenv: dict, types: dict,
         return
     if actual and not compatible(expected, actual, types):
         raise mismatch(filename, line, where, expected, actual,
-                       why=unresolved_nominal_reason(expected, actual, types))
+                       why=unresolved_nominal_reason(expected, actual, types),
+                       extra_hint=_int_division_hint(expr, expected, actual,
+                                                     tenv, types))
+    refuse_nested_widening(expr, expected, actual, tenv, types, filename, where)
+
+
+def _int_division_hint(expr, expected: str | None, actual: str | None,
+                       tenv: dict, types: dict) -> str | None:
+    """Issue #3496: `/` on two `Int` operands is a `Float` (docs/arithmetic.md),
+    so a position expecting `Int` refuses it — and the refusal used to stop
+    there, leaving the author to discover `div_floor` by reading the stdlib.
+    When the mismatching expression is exactly that division, the refusal names
+    the integer-quotient forms."""
+    from .parser import ExprBin
+    if parse_type(expected)[0] != "Int" or parse_type(actual)[0] != "Float":
+        return None
+    if not isinstance(expr, ExprBin) or expr.op != "/":
+        return None
+    lt = infer_ast(expr.left, tenv, types, None)
+    rt = infer_ast(expr.right, tenv, types, None)
+    if lt and rt and parse_type(lt)[0] == "Int" and parse_type(rt)[0] == "Int":
+        return ("`/` on two `Int`s gives a `Float`; the integer quotient is "
+                "`a.div_floor(b)` (also `div_trunc`, `div_euclid`) "
+                "(docs/arithmetic.md)")
+    return None
 
 
 # ------------------------------------------------------- IR inference (components)
@@ -3818,6 +3990,14 @@ def _infer_ir(node, tenv: dict, types: dict, services: dict,
         if local_call is not None:
             return local_call
         target = node.get("target")
+        # issue #3342: a `get` off the host Map a `handoff` declaration types
+        # (lower._bind_handoff_map writes its value type under this key) is
+        # `Opt[V]`; every other host verb result stays opaque.
+        if isinstance(target, dict) and target.get("kind") == "name" \
+                and node.get("method") == "get":
+            handoff_value = tenv.get(f"handoff_map.{target.get('id')}")
+            if handoff_value is not None:
+                return f"Opt[{handoff_value}]"
         if isinstance(target, dict) and target.get("kind") == "req":
             svc = services.get(tenv.get(f"req.{target.get('name')}") or "")
             if svc is not None:
@@ -3920,7 +4100,7 @@ def _infer_ir(node, tenv: dict, types: dict, services: dict,
                     filename, line,
                     f"record update names `{name}`, which is not a field of "
                     f"`{render_type(base_t)}`",
-                    hint=f"fields: {', '.join(f'`{f}`' for f in sorted(declared))}",
+                    hint=fields_hint(declared),
                 )
             ftype = declared.get(name)
             if filename and vt and ftype and not compatible(ftype, vt, types):

@@ -136,6 +136,7 @@ CORPUS = [
     "str_borrows.rvl",  # fixpoint signatures, owned boundaries, &str call sites
     "borrow_boundaries.rvl",  # callbacks, escaping captures, nested-list needles
     "borrow_shadowing.rvl",  # later/sibling bindings cannot hide function values
+    "str_trim.rvl",  # Str.trim over the is_space set (issue #3361)
     "lengths.rvl",  # property length and scalar to_str, not just method length;
                     #   read-only List param borrow (`&[T]`) + call-site threading
                     #   (owned `&xs` and already-borrowed pass-through)
@@ -337,6 +338,9 @@ CORPUS = [
     "prelude_names.rvl",     # issue #1920: a service named `Box` takes the
                              #   type-name reservation (`Box_`), and a captured
                              #   `extern acquire` handle is held by value
+    "component_keyword_name.rvl",  # issue #3404: a component `Box` whose
+                             #   snake-case factory is the Rust keyword `box`
+                             #   emits `box_()`; the lookup key stays `box`
     "reserved_type_names.rvl",  # issue #2328: a user record `Box` and variant
                              #   `Vec` take the type-name reservation (`Box_`,
                              #   `Vec_`) at every position they are spelled
@@ -908,6 +912,56 @@ def test_selfhosted_emitter_component_bridge_scaffold(emitted):
     assert "<<UNSUPPORTED" not in src and "<<NONE>>" not in src
 
 
+_BRIDGE_KEYWORD_PARAMS = """
+service S { fn add(impl: Int, ref: Int, mod: Int) -> Int }
+
+component C provides s: S {
+  provide s {
+    fn add(impl, ref, mod) = impl + ref + mod
+  }
+}
+"""
+
+
+def _bridge_keyword_params_ir(tmp_path):
+    source = tmp_path / "bridge_keyword_params_3415.rvl"
+    source.write_text(_BRIDGE_KEYWORD_PARAMS, encoding="utf-8")
+    return compile_files([str(source)])
+
+
+def test_selfhosted_bridge_proxy_escapes_keyword_params(emitted, reference, tmp_path):
+    """The bridge proxy declaration and its argument vector share the
+    `value_ident` spelling used by service traits and provide methods."""
+    ir = _bridge_keyword_params_ir(tmp_path)
+    want = reference.emit(ir)
+    got = emitted["emit_rust_src"](ir)
+
+    assert got == want
+    assert "fn add(&self, impl_: i64, ref_: i64, mod_: i64) -> i64 {" in got
+    assert (
+        'vec![serde_json::json!(impl_), serde_json::json!(ref_), '
+        'serde_json::json!(mod_)]'
+    ) in got
+
+
+@pytest.mark.skipif(shutil.which("cargo") is None, reason="cargo not installed")
+def test_bridge_keyword_params_compile_under_cargo(reference, tmp_path):
+    """Compile the emitted module with rustc through Cargo; raw Rust keywords
+    in either the proxy declaration or argument vector are rejected."""
+    ir = _bridge_keyword_params_ir(tmp_path)
+    source = reference.emit(ir)
+    crate = tmp_path / "crate"
+    (crate / "src").mkdir(parents=True)
+    (crate / "Cargo.toml").write_text(
+        reference.cargo_toml("revl_bridge_keyword_params_3415"), encoding="utf-8"
+    )
+    (crate / "src" / "lib.rs").write_text(source, encoding="utf-8")
+    result = subprocess.run(
+        ["cargo", "build", "--quiet"], cwd=crate, capture_output=True, text=True
+    )
+    assert result.returncode == 0, result.stderr[-4000:]
+
+
 def test_selfhosted_emitter_effectful_component_scaffold(emitted):
     """Pin the effectful/config/req surface (slice 4, item 218): the
     `_emit_component_new` path (effect/undo, `emit`, the `ctx: Arc<Context>`
@@ -1053,14 +1107,16 @@ def test_selfhost_stages_cargo_build_and_run(tmp_path):
         # status=="ok" means it emitted, cargo-built, ran, and printed a median.
         assert res.build_ms is not None and res.run_ms is not None, stage.name
 
-    # emit_py is deliberately non-portable to rust (its CPython-only `py_repr`
-    # extern has no @rs body). Pin that it is an HONEST skip, not a silent build
-    # regression, so this stays a documented boundary rather than rot.
+    # emit_py does not emit to rust yet. Its host externs carry @rs bodies since
+    # #3143, so it no longer stops at `py_repr`; it stops at a record literal the
+    # rust tier cannot type (#2899). Pin that it is an HONEST skip, not a silent
+    # build regression, so this stays a documented boundary rather than rot.
     emit_py = next((s for s in stages if s.name == "emit_py"), None)
     assert emit_py is not None
     res = bench._build_stage(emit_py, tmp_path)
     assert res.status == "unmeasured"
-    assert "py_repr" in res.reason or "IR" in res.reason, res.reason
+    assert "has no @rs body" not in res.reason, res.reason
+    assert "cannot emit to rust" in res.reason or "IR" in res.reason, res.reason
 
 
 # --------------------------------------------------------------------------

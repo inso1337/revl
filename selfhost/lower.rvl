@@ -231,7 +231,7 @@
 // tag and the message; for the code-less refusals ("SPAWN"/"HANDOFF"/"ROUTE" and
 // the code-less "G1"/"PRELUDE" families) the message text is the ground truth.
 
-use "./lexer.rvl" { Token, lex_src }
+use "./lexer.rvl" { Token, lex_src, lex_src_at, mk_tok, tok_reline }
 use "./parser.rvl" { Expr, ParamN, InitN, ArmN, PartN, CallN, FieldN,
                     is_bad, expr_at, params_at, fn_params_at, param_defaults_at, ParamDflt,
                     type_at, nesting_limit,
@@ -293,6 +293,7 @@ use "./types.rvl" { WfR, check_type_wellformed, int_str }
 type FnD = { name: Str, isEmExtern: Bool, isAsyncExtern: Bool,
              callees: List[Str], asyncSlots: List[Int], asyncParams: List[Str],
              params: List[ParamN], body: List[Stmt], cachePure: Bool,
+             cacheCls: Str, cacheInv: Bool, cacheTtl: Bool,
              line: Int, caps: List[Str],
              inv: Str, isVerified: Bool, totCalls: List[Str], totOpaque: Bool }
 
@@ -457,7 +458,22 @@ type Prog = { fns: List[FnD], svcs: List[SvcD], comps: List[CompD], bad: Str }
 // by tools/fuzz_frontend.py; the reproducer is `fn t])->t[`.
 fn tkc(ts: List[Token], i: Int) -> Token {
   if (i >= 0 && i < ts.length()) { return ts[i] }
-  return { kind: "eof", text: "", line: 0 }
+  return mk_tok("eof", "", 0)
+}
+
+// The exact source text between token indexes [start, end): the first token's
+// spelling, then each following token's preceding gap and spelling. `lex_src`
+// records both, so a lowering path holding only the token stream can still
+// quote the author's assertion (issue #3499).
+fn span_text(ts: List[Token], start: Int, end: Int) -> Str {
+  if (end <= start) { return "" }
+  var out = ts[start].raw
+  var k = start + 1
+  while (k < end) {
+    out = out.concat(ts[k].before).concat(ts[k].raw)
+    k += 1
+  }
+  return out
 }
 
 fn atk(ts: List[Token], i: Int, k: Str) -> Bool { return tkc(ts, i).kind == k }
@@ -1317,6 +1333,7 @@ fn mk_fnd(nm: Str, em: Bool, asy: Bool, cs: List[Str], slots: List[Int],
           cps: List[Str], ver: Bool) -> FnD {
   return { name: nm, isEmExtern: em, isAsyncExtern: asy, callees: cs,
            asyncSlots: slots, asyncParams: aps, params: ps, body: bd, cachePure: false,
+           cacheCls: "", cacheInv: false, cacheTtl: false,
            line: ln, caps: cps, inv: "", isVerified: ver, totCalls: [],
            totOpaque: false }
 }
@@ -1325,7 +1342,8 @@ fn fnd_with_inv(f: FnD, inv: Str) -> FnD {
   return { name: f.name, isEmExtern: f.isEmExtern, isAsyncExtern: f.isAsyncExtern,
            callees: f.callees, asyncSlots: f.asyncSlots,
            asyncParams: f.asyncParams, params: f.params, body: f.body,
-           cachePure: f.cachePure,
+           cachePure: f.cachePure, cacheCls: f.cacheCls,
+           cacheInv: f.cacheInv, cacheTtl: f.cacheTtl,
            line: f.line, caps: f.caps, inv: inv, isVerified: f.isVerified,
            totCalls: f.totCalls, totOpaque: f.totOpaque }
 }
@@ -2315,7 +2333,7 @@ fn ba_tail_start(ts: List[Token], lo: Int, hi: Int) -> Int {
 }
 
 fn ba_tok(kind: Str, line: Int) -> Token {
-  return { kind: kind, text: kind, line: line }
+  return mk_tok(kind, kind, line)
 }
 
 fn ba_append(a: List[Token], bs: List[Token]) -> List[Token] {
@@ -2334,7 +2352,7 @@ fn ba_one_line(xs: List[Token], line: Int) -> List[Token] {
   var out: List[Token] = []
   var i = 0
   while (i < xs.length()) {
-    out = out.push({ kind: xs[i].kind, text: xs[i].text, line: line })
+    out = out.push(tok_reline(xs[i], line))
     i += 1
   }
   return out
@@ -2939,8 +2957,32 @@ fn p_fn_v(ts: List[Token], i: Int, pg: Prog, ver: Bool) -> PStep {
   if (ati(ts, rti, "ensures")) {
     return mk_step(bad_prog(pg, fn_spec_unsupported()), rti)
   }
-  let cachePure = ati(ts, rti, "cache") && atw(ts, rti + 1, "pure")
-  if (cachePure) { rti += 2 }
+  // issue #3402: read the WHOLE item-310 trailing clause (class plus the
+  // `invalidated_by`/`ttl` freshness sub-clauses), not only `cache pure`. A
+  // plain `fn` carrying `cache capability`/`cache external` used to stop at
+  // the class word and fall through to `expected { after fn signature`; now
+  // the clause is consumed whole and its class rides in the FnD, so
+  // `check_cache_fns` answers with the reference's G4 sentences.
+  var cacheCls = ""
+  var cacheInv = false
+  var cacheTtl = false
+  if (ati(ts, rti, "cache")) {
+    // an unknown class word is the parser's `_cache_clause` refusal, raised
+    // BEFORE the clause is stepped (issue #3402): `cache_class_miss` spells
+    // it with the reference's `found <tok.value!r>`.
+    let cbad0 = cache_class_miss(ts, rti)
+    if (cbad0 != "") { return mk_step(bad_prog(pg, cbad0), rti) }
+    let cend = cache_clause_end(ts, rti)
+    var ck = rti + 2
+    while (ck < cend) {
+      if (ati(ts, ck, "invalidated_by")) { cacheInv = true }
+      if (ati(ts, ck, "ttl")) { cacheTtl = true }
+      ck += 1
+    }
+    cacheCls = tkc(ts, rti + 1).text
+    rti = cend
+  }
+  let cachePure = cacheCls == "pure"
   let dmiss = dp_order_miss(param_defaults_at(ts, fn_params_i(ts, i)), 0, false)
   if (dmiss != "") {
     return mk_step(bad_prog(pg, "parameter `".concat(dmiss)
@@ -2964,7 +3006,7 @@ fn p_fn_v(ts: List[Token], i: Int, pg: Prog, ver: Bool) -> PStep {
                                 callees: body_callees(ebody, 0, []),
                                 asyncSlots: async_slots_of(ps.ps),
                                 asyncParams: async_params_of(ps.ps),
-                                params: ps.ps, body: ebody, cachePure: cachePure,
+                                params: ps.ps, body: ebody, cachePure: cachePure, cacheCls: cacheCls, cacheInv: cacheInv, cacheTtl: cacheTtl,
                                 line: tkc(ts, i).line, caps: [], inv: "",
                                 isVerified: ver, totCalls: calls_in(sh.e, []),
                                 totOpaque: false }), sh.i)
@@ -2977,13 +3019,16 @@ fn p_fn_v(ts: List[Token], i: Int, pg: Prog, ver: Bool) -> PStep {
     return { pg: bad_prog(pg, "unbalanced braces in fn body"), i: ts.length() }
   }
   let body = p_stmts(ts, rti + 1, bend - 1, [])
+  if (stmts_have_emit(body, 0)) {
+    return mk_step(bad_prog(pg, "unexpected expression in fn body"), bend)
+  }
   let tot = tot_block(ts, rti, [])
   return mk_step(push_fn(pg, { name: nm, isEmExtern: false,
                               isAsyncExtern: false,
                               callees: body_callees(body, 0, []),
                               asyncSlots: async_slots_of(ps.ps),
                               asyncParams: async_params_of(ps.ps),
-                              params: ps.ps, body: body, cachePure: cachePure,
+                              params: ps.ps, body: body, cachePure: cachePure, cacheCls: cacheCls, cacheInv: cacheInv, cacheTtl: cacheTtl,
                               line: tkc(ts, i).line, caps: [], inv: "",
                               isVerified: ver, totCalls: tot.calls,
                               totOpaque: !tot.ok }), bend)
@@ -3008,6 +3053,9 @@ fn cache_class_miss(ts: List[Token], k: Int) -> Str {
 // spell (a float, a string, an integer with a leading zero or a separator).
 fn py_word_repr(t: Token) -> Str {
   if (t.kind == "eof") { return "None" }
+  // a punctuation token's kind IS the character ("(" , ")" , "@"), so its
+  // python repr is the quoted char (issue #3402: `found ')'`).
+  if (t.kind.length() == 1) { return "'".concat(t.text).concat("'") }
   if ((t.kind == "ident") || (t.kind == "kw")) { return "'".concat(t.text).concat("'") }
   if ((t.kind != "int") || (t.text == "")) { return "" }
   if ((t.text.length() > 1) && (t.text.charAt(0) == "0")) { return "" }
@@ -3048,7 +3096,9 @@ fn expr_has_emit(e: Expr) -> Bool {
     Asset(_)    => false,
     Bad(_)     => false,
     Bin(b)     => expr_has_emit(b.l) || expr_has_emit(b.r),
-    Un(u)      => expr_has_emit(u.e),
+    // a `try` operand's `emit` is refused by the type walk with its own T1
+    // (`try` cannot take an `emit` operand), not by this blanket scan.
+    Un(u)      => u.op == "try" ? false : expr_has_emit(u.e),
     Emit(u)    => true,
     Call(c)    => expr_has_emit(c.target) || exprs_have_emit(c.args, 0),
     Field(f)   => expr_has_emit(f.target),
@@ -3083,6 +3133,16 @@ fn arms_have_emit(xs: List[ArmN], i: Int) -> Bool {
 fn parts_have_emit(xs: List[PartN], i: Int) -> Bool {
   if (i >= xs.length()) { return false }
   return expr_has_emit(xs[i].e) || parts_have_emit(xs, i + 1)
+}
+
+// Whether an `emit` sits anywhere in a brace body. `_lower_pure_expr` has no
+// arm for one, so the reference refuses a module fn holding an emit in value
+// position (`return emit x`, `let y = emit x`) or as a step (#3401, #3446).
+fn stmts_have_emit(ss: List[Stmt], i: Int) -> Bool {
+  if (i >= ss.length()) { return false }
+  let s = ss[i]
+  if (s.kind == "emit") { return true }
+  return expr_has_emit(s.e) || stmts_have_emit(ss, i + 1)
 }
 
 // ------------------------------------------------ verified totality edges
@@ -4100,10 +4160,12 @@ fn p_route_stmt(ts: List[Token], i: Int, end: Int, provh: List[Bind],
                        setup, iso, rts, icept, hoff, action)
   }
   if (rc.strat != "" && !contains(known_strategies(), rc.strat)) {
-    // issue #3360: the route is kept, as lower.py's header stub keeps it, so
+    // issues #3360/#3481: the refused route is kept, and every later route over
+    // a required key is carried too, as lower.py's header stub carries them, so
     // the refused router is still a router and draws no G3 self-cycle
-    return mk_refuse(provs, setup, iso,
-      rts.push({ key: key, rlms: rc.rlms, strat: "" }),
+    let rs = rts.push({ key: key, rlms: rc.rlms, strat: "" })
+    let all = route_stub_scan(ts, rc.i, end, reqh, rs)
+    return mk_refuse(provs, setup, iso, all,
       tagged("ROUTE", route_strategy_msg(rc.strat, key, cname)), ts, i)
   }
   return p_comp_body(ts, rc.i, end, provh, reqh, cname, provs, setup, iso,
@@ -4111,6 +4173,37 @@ fn p_route_stmt(ts: List[Token], i: Int, end: Int, provh: List[Bind],
                      icept, hoff, action)
 }
 
+
+// Issue #3481: when a route is refused for an unknown strategy, the reference's
+// header stub still carries every OTHER multi-realm route over a required key
+// from the parsed component body, so the refused component remains a router and
+// no G3 self-cycle is fabricated. Scan the rest of the body for those routes
+// before returning the strategy refusal. Only top-level statements are read; a
+// brace (a `provide` block or a setup guard) is skipped whole, as `comp.body`
+// holds the component's own statements rather than a nested block's.
+fn route_stub_scan(ts: List[Token], i: Int, end: Int, reqh: List[Bind],
+                   rts: List[Route]) -> List[Route] {
+  if (i >= end) { return rts }
+  if (atw(ts, i, "isolate")) {
+    let kl = qkey_len(ts, i + 1)
+    if (atw(ts, i + 1 + kl, "in") && ati(ts, i + 2 + kl, "realms")) {
+      let key = qkey_text(ts, i + 1)
+      let rc = p_route_clause(ts, i + 2 + kl)
+      if (rc.ok) {
+        let nrs = bind_has(reqh, key) && !routes_has(rts, key, 0)
+          ? rts.push({ key: key, rlms: rc.rlms, strat: "" })
+          : rts
+        return route_stub_scan(ts, rc.i, end, reqh, nrs)
+      }
+    }
+    return route_stub_scan(ts, skip_line(ts, i), end, reqh, rts)
+  }
+  if (atk(ts, i, "{")) {
+    let e = close_brace(ts, i)
+    if (e != 0 - 1) { return route_stub_scan(ts, e + 1, end, reqh, rts) }
+  }
+  return route_stub_scan(ts, i + 1, end, reqh, rts)
+}
 // The realm a component resolves `key` in: its isolate binding, else shared.
 fn realm_of(iso: List[ProvKey], key: Str, i: Int) -> Str {
   if (i >= iso.length()) { return "" }
@@ -4271,8 +4364,13 @@ fn p_top(ts: List[Token], i: Int, pg: Prog) -> Prog {
   // `skip_line`: the reference's top-level loop resumes at the next token.
   if (at_secret(ts, i)) { return p_top(ts, secret_end(ts, i), pg) }
   if (t.kind != "kw") {
+    // issue #3402: the reference's top-level else (parser.py) names the token
+    // with python's `{tok.value!r}`; `py_word_repr` is that repr for every kind
+    // it can spell, punctuation included.
+    let found = py_word_repr(t)
     return p_top(ts, skip_line(ts, i),
-                 bad_prog(pg, "unexpected token at top level"))
+                 bad_prog(pg, found == "" ? "unexpected token at top level"
+                   : "expected a top-level declaration, found ".concat(found)))
   }
   // Issue #3107: `verified fn` and `pub verified fn`, both admitted by the
   // reference (`parser.py::fn_decl`). The prefix is stepped over by every other
@@ -7164,6 +7262,24 @@ fn bare_declared(cx: Ctx, name: Str) -> Bool {
 
 // The same context with extra local names in scope (an arrow's parameters, or
 // a match arm's binding) — they are declared names inside the sub-expression.
+// The same context with the scope-name set REPLACED (not widened): issue
+// #3657. A body resolves names against the scope it is lowered in — the
+// activation body's own bindings for setup, and the activation bindings plus
+// the method's own parameters and locals for a provide method — never a
+// sibling method's. `ctx_bind` widens (arrow/match-arm sub-scopes); this one
+// sets the body's base scope.
+fn ctx_scope(cx: Ctx, names: List[Str]) -> Ctx {
+  return { svcs: cx.svcs, ambOps: cx.ambOps, reqMap: cx.reqMap,
+           caps: cx.caps, colored: cx.colored,
+           emittingNames: cx.emittingNames, asyncExterns: cx.asyncExterns,
+           scopeNames: names, fnNames: cx.fnNames,
+           compName: cx.compName, fnAsyncSlots: cx.fnAsyncSlots,
+           underArrow: cx.underArrow, handles: cx.handles,
+           provKeySvc: cx.provKeySvc, provAlias: cx.provAlias, svcTys: cx.svcTys,
+           localArrows: cx.localArrows, acqWhere: cx.acqWhere,
+           emitPos: cx.emitPos, acqRoot: cx.acqRoot, appr: cx.appr }
+}
+
 fn ctx_bind(cx: Ctx, names: List[Str]) -> Ctx {
   return { svcs: cx.svcs, ambOps: cx.ambOps, reqMap: cx.reqMap,
            caps: cx.caps, colored: cx.colored,
@@ -7893,8 +8009,11 @@ fn dfr_callee_name(e: Expr) -> Str {
 fn dfr_expr(e: Expr, dn: List[Str], emissionValues: Map[Str, Str], where: Str,
             inArrow: Bool, calls: Bool, bound: List[Str]) -> Str {
   return match e {
-    // issue #3354: a local in scope (`bound`) shadows an emission extern
-    Var(n) => contains(dn, n) ? dfr_value_msg(n, where)
+    // issue #3354: a local in scope (`bound`) shadows an emission extern.
+    // issue #3479: the same holds for a `deferred` extern — a parameter, `let`,
+    // `for` or arrow binder, or match payload in scope at the read is that
+    // binding, not the extern, exactly as the reference's `bound` test reads.
+    Var(n) => contains(dn, n) && !contains(bound, n) ? dfr_value_msg(n, where)
       : (mget_str(emissionValues, n) != "" && !contains(bound, n)
          ? emission_value_msg(n, mget_str(emissionValues, n)) : ""),
     Call(c) => dfr_call(c.target, c.args, dn, emissionValues, where, inArrow, calls, bound),
@@ -8002,9 +8121,9 @@ fn dfr_stmts(ss: List[Stmt], i: Int, dn: List[Str],
 
 // `dfr_stmts` with the names in scope (issue #3354), kept as `evl_stmts` keeps
 // them: a binding statement binds from the next statement to the end of its
-// block, and `marks` holds the scope's length at each open block. Only the
-// emission-value check reads `bound`; the deferred checks stay by name, as the
-// reference's are.
+// block, and `marks` holds the scope's length at each open block. Both the
+// emission-value and the deferred checks read `bound` (issue #3479: the
+// reference's `bound` test shadows a same-named extern in either class).
 fn dfr_scoped(ss: List[Stmt], i: Int, dn: List[Str],
               emissionValues: Map[Str, Str], where: Str,
               calls: Bool, bound: List[Str], marks: List[Int]) -> Verd {
@@ -8057,8 +8176,9 @@ fn deferred_reach_refusal(ts: List[Token], pg: Prog) -> Verd {
   while (i < pg.fns.length()) {
     let f = pg.fns[i]
     if (!f.isEmExtern && !f.isAsyncExtern) {
-      let v = dfr_stmts(f.body, 0, dn, Map.empty(),
-                        "the body of fn `".concat(f.name).concat("`"), true)
+      let v = dfr_scoped(f.body, 0, dn, Map.empty(),
+                         "the body of fn `".concat(f.name).concat("`"), true,
+                         param_names(f.params), [])
       if (v.v != "") { return v }
     }
     i += 1
@@ -8988,6 +9108,77 @@ fn hv_fam(env: List[Bind], v: Str) -> Str {
   return tenv_get(env, "host ".concat(v))
 }
 
+// Issue #3342 (`lower._handoff_map_binding`): a `handoff <key>: Map[K, V]`
+// declaration types the component's host Map when the activation body
+// acquires exactly ONE (`let m = effect Map.new() undo ...`). The rows
+// `hmapk <m>`, `hmapv <m>` and `hmapd <m>` carry K, V and the declaration's
+// spelling; with no Map, several, or a non-Map handoff type nothing is added.
+fn hm_is_new(s: Stmt) -> Bool {
+  if (hv_family(s) != "Map") { return false }
+  return match s.e {
+    Call(c) => match c.target { Field(fl) => fl.name == "new", _ => false, },
+    _ => false,
+  }
+}
+
+fn hm_rows(env: List[Bind], comp: CompD) -> List[Bind] {
+  let t = comp.hoff.ty
+  if (comp.hoff.name == "" || t.indexOf("Map[") != 0) { return env }
+  let targs = tk_args(t)
+  if (targs.length() != 2) { return env }
+  var bind = ""
+  var n = 0
+  var i = 0
+  while (i < comp.setup.length()) {
+    if (hm_is_new(comp.setup[i])) { bind = comp.setup[i].bind  n += 1 }
+    i += 1
+  }
+  if (n != 1) { return env }
+  let decl = "handoff ".concat(comp.hoff.name).concat(": ").concat(tk_render(t))
+  return tenv_put(tenv_put(tenv_put(env, "hmapk ".concat(bind), targs[0]),
+                           "hmapv ".concat(bind), targs[1]),
+                  "hmapd ".concat(bind), decl)
+}
+
+// `lower._check_handoff_map_verb`: a key or value argument held to K or V.
+fn hm_roles(verb: Str) -> List[Str] {
+  if (verb == "insert" || verb == "insert_if_absent") { return ["key", "value"] }
+  if (verb == "get" || verb == "remove") { return ["key"] }
+  return []
+}
+
+fn hm_check(v: Str, verb: Str, args: List[Expr], env: List[Bind]) -> Str {
+  let decl = tenv_get(env, "hmapd ".concat(v))
+  if (decl == "") { return "" }
+  let roles = hm_roles(verb)
+  var i = 0
+  while (i < roles.length() && i < args.length()) {
+    let r = tk_infer(args[i], env)
+    let actual = r.v == "" ? r.ty : ""
+    let expected = tenv_get(env, (roles[i] == "key" ? "hmapk " : "hmapv ").concat(v))
+    if (actual != "" && !tk_compatible(expected, actual)) {
+      return tk_mismatch("`".concat(verb).concat("` ").concat(roles[i])
+                           .concat(" of the Map typed by `").concat(decl).concat("`"),
+                         expected, actual).v
+    }
+    i += 1
+  }
+  return ""
+}
+
+// `infer_ir`'s #3342 arm: a `get` off the handoff-typed Map is `Opt[V]`.
+fn hm_get_ty(c: CallN, env: List[Bind]) -> Str {
+  return match c.target {
+    Field(f) => match f.target {
+      Var(v) => f.name == "get" && hv_fam(env, v) == "Map"
+        && tenv_get(env, "hmapv ".concat(v)) != ""
+        ? "Opt[".concat(tenv_get(env, "hmapv ".concat(v))).concat("]") : "",
+      _ => "",
+    },
+    _ => "",
+  }
+}
+
 // A `subscribe` head (`parser.py::_stream_chain`): past a bare stream name,
 // every `.<stage>(<arg>)` link is a `StreamStage`, so the link itself is no
 // call to judge, while its argument (a `map`/`filter` arrow) is lowered like
@@ -9012,7 +9203,10 @@ fn hv_node(c: CallN, env: List[Bind]) -> Str {
   }
   if (fam == "") { return "" }
   let verb = match c.target { Field(f) => f.name, _ => "", }
-  return hv_check(fam, verb, hv_arg_tys(fam, c.args, 0, env, []))
+  let hv = hv_check(fam, verb, hv_arg_tys(fam, c.args, 0, env, []))
+  if (hv != "" || fam != "Map") { return hv }
+  let root = match c.target { Field(f) => match f.target { Var(v) => v, _ => "", }, _ => "", }
+  return hm_check(root, verb, c.args, env)
 }
 
 // `_host_arg_types`: a host Map's arguments are not compared (its key and
@@ -9200,6 +9394,15 @@ fn mth_type_verdict(body: List[Stmt], i: Int, env: List[Bind], cx: Ctx,
   if (r.v != "") { return mk_verd(r.v, ln) }
   let rq = s.edge == "subscribe" ? ct_sub_head(s.e, cx, env) : ct_scan(s.e, cx, env)
   if (rq != "") { return mk_verd(rq, ln) }
+  // issue #3212: an ANNOTATED binding is a checking position against what it
+  // writes (`_do_let`'s `check_ir`), after the sweep above and before the name
+  // is bound. A crossing binding is not one: its type is the boundary's.
+  if (s.bind != "" && s.bindTy != "" && !ct_crossing(s) && !is_bad(s.e)
+      && tk_solid(s.bindTy, env) != "") {
+    let lc = tk_check(s.e, s.bindTy, env, "`let ".concat(s.bind).concat(": ")
+      .concat(tk_render(s.bindTy)).concat("`"))
+    if (lc.v != "") { return mk_verd(lc.v, ln) }
+  }
   var next = env
   if (s.bind != "") {
     // the type a binding takes: its own annotation first, then the declared
@@ -10424,7 +10627,7 @@ fn check_cache_fns(fns: List[FnD]) -> Verd {
   var has_cache = false
   var n = 0
   while (n < fns.length()) {
-    if (fns[n].cachePure) { has_cache = true }
+    if (fns[n].cachePure || fns[n].cacheCls != "") { has_cache = true }
     n += 1
   }
   if (!has_cache) { return no_verd() }
@@ -10432,6 +10635,30 @@ fn check_cache_fns(fns: List[FnD]) -> Verd {
   var i = 0
   while (i < fns.length()) {
     let f = fns[i]
+    // issue #3402: the reference's `_check_cache_freshness` runs on every
+    // cached fn BEFORE the plain-fn class check, and `_check_cache_declarations`
+    // walks `program.fn_decls` in declaration order, so the per-fn order below
+    // is the reference's: freshness rules first (pure+cadence, capability+inval,
+    // external+no-bound), then class-vs-plain-fn.
+    if (f.cacheCls == "pure" && (f.cacheInv || f.cacheTtl)) {
+      return mk_verd(tagged("G4", "`cache pure` on fn `".concat(f.name)
+        .concat("` cannot declare a freshness bound")), f.line)
+    }
+    if (f.cacheCls == "capability" && f.cacheInv) {
+      return mk_verd(tagged("G4", "`cache capability` on fn `".concat(f.name)
+        .concat("` cannot declare `invalidated_by`")), f.line)
+    }
+    if (f.cacheCls == "external" && !f.cacheInv && !f.cacheTtl) {
+      return mk_verd(tagged("G4", "cache external requires a freshness bound: "
+        .concat("declare `invalidated_by <token>` and/or `ttl <duration>`: an ")
+        .concat("external result changes without notice, so an unbounded cache ")
+        .concat("serves the past as the present")), f.line)
+    }
+    if (f.cacheCls == "capability" || f.cacheCls == "external") {
+      return mk_verd(tagged("G4", "`cache ".concat(f.cacheCls)
+        .concat("` on fn `").concat(f.name)
+        .concat("` is not allowed on a plain `fn`")), f.line)
+    }
     let crossed = sort_strs(caps_of(caps, f.name))
     if (f.cachePure && crossed.length() > 0) {
       return mk_verd(tagged("G4", "the reach of fn `".concat(f.name)
@@ -10613,7 +10840,13 @@ fn check_component(comp: CompD, cx: Ctx, gtys: List[Bind],
   // the service-typed locals (issue #1509) are per body too, over a seed that
   // types every spawn-handle read
   let setupSvcTys = svc_tys_in(comp.setup, 0, svc_seed(cx), cx)
-  let scx = ctx_svc(ctx_arrows(ctx_alias(cx, setupAlias), setupArrows), setupSvcTys)
+  // issue #3657: name resolution is PER SCOPE. The activation body resolves
+  // against its OWN bindings only — a provide method is lowered after setup
+  // (the reference restores `env.locals` around each method), so a method's
+  // parameters and locals are not in scope here.
+  let compLocals = stmt_binds(comp.setup, 0, [])
+  let scx = ctx_scope(ctx_svc(ctx_arrows(ctx_alias(cx, setupAlias), setupArrows),
+                              setupSvcTys), compLocals)
   let sa = walk_stmts(comp.setup, 0, scx, empty_ac())
   if (sa.msg != "") {
     return mk_verd(tagged(sa.tag, sa.msg), body_line(comp.setup, scx, comp.line))
@@ -10624,7 +10857,7 @@ fn check_component(comp: CompD, cx: Ctx, gtys: List[Bind],
   // is held to its service signature exactly as a method-body call is. The
   // environment it leaves behind is what every provide method starts from — the
   // reference lowers setup first and restores to that map after each method.
-  let setupTv = mth_type_verdict(comp.setup, 0, ir_stratum_env(gtys), scx,
+  let setupTv = mth_type_verdict(comp.setup, 0, hm_rows(ir_stratum_env(gtys), comp), scx,
                                  "", "", comp.line)
   if (setupTv.v != "") {
     // the per-statement A1 rules below are raised while the statements are
@@ -10637,7 +10870,7 @@ fn check_component(comp: CompD, cx: Ctx, gtys: List[Bind],
     }
     return setupTv
   }
-  let setupTys = mth_body_tys(comp.setup, 0, ir_stratum_env(gtys), scx)
+  let setupTys = mth_body_tys(comp.setup, 0, hm_rows(ir_stratum_env(gtys), comp), scx)
   // rule C1 on the component lowering path (`_assert_colour_is_positional`): a
   // self-declared arrow colour in setup is refused as it is anywhere else.
   let setupSda = self_async_body(comp.setup, 0)
@@ -10652,8 +10885,8 @@ fn check_component(comp: CompD, cx: Ctx, gtys: List[Bind],
   }
   let pcx = cx
   // the component-scope names a provide-method binding may not reuse
-  // (`_check_rebind`'s `env.locals`): the activation body's own `let`s.
-  let compLocals = stmt_binds(comp.setup, 0, [])
+  // (`_check_rebind`'s `env.locals`): the activation body's own `let`s
+  // (computed above, before the setup walk, for its per-scope G1).
   // the component-wide binder set item 445's G6 scan sees, so the #2544 guard
   // does not answer T1 for a method parameter when another binder of that name
   // (anywhere in the component) makes the reference spell G6.
@@ -10678,10 +10911,14 @@ fn check_component(comp: CompD, cx: Ctx, gtys: List[Bind],
       // is lowered.
       let sigv = a6_annotation_verdict(pv, mi, decl, gtys)
       if (sigv.v != "") { return sigv }
-      let mcx = ctx_svc(ctx_arrows(
+      // issue #3657: a provide method sees the activation bindings made
+      // before its `provide` block, its OWN parameters and its OWN locals —
+      // never a sibling method's (the reference's reading is per scope).
+      let mcx = ctx_scope(ctx_svc(ctx_arrows(
         ctx_alias(pcx, alias_in(pm.body, 0, pcx.handles, setupAlias)),
         arrows_in(pm.body, 0, setupArrows)),
-        svc_tys_in(pm.body, 0, svc_param_tys(setupSvcTys, pm, decl, pcx), pcx))
+        svc_tys_in(pm.body, 0, svc_param_tys(setupSvcTys, pm, decl, pcx), pcx)),
+        union_into(union_into(compLocals, pm.params), stmt_binds(pm.body, 0, [])))
       // `_check_rebind`, run by the reference DURING the body lowering: it
       // interleaves with the walk below statement by statement, so the earlier
       // SOURCE LINE wins (both are read in statement order). A walk verdict with
@@ -12681,7 +12918,7 @@ fn ends_expr(t: Token) -> Bool {
 // this. `tkc` itself is left alone: its other callers never index backwards,
 // and widening it would be a behaviour change outside this slice.
 fn tkl(ts: List[Token], i: Int) -> Token {
-  if (i < 0) { return { kind: "eof", text: "", line: 0 } }
+  if (i < 0) { return mk_tok("eof", "", 0) }
   return tkc(ts, i)
 }
 
@@ -13740,6 +13977,18 @@ fn cfg_tparams(ts: List[Token], i: Int) -> List[Str] {
   return out
 }
 
+// The scan cursor after one `<name>: <Type> [= <default>]` row, ALWAYS ahead of
+// `start`. A type the token grammar cannot read (a structural record spelling,
+// which the reference's `type_` refuses at parse time) answers -1, and
+// `ir_config_default` hands that straight back: following it rewinds the scan
+// into the block it is reading, where it spins forever (issue 2469, a hang
+// where the reference refused the same source at once). The parse-stage
+// `config_type_parse_scan` refuses the shape by name; these token readers stay
+// total on their own too, because `lower_to_ir` can be driven without the gate.
+fn cfg_field_next(start: Int, cursor: Int) -> Int {
+  return cursor > start ? cursor : start + 1
+}
+
 fn cfg_rec_fields(ts: List[Token], lo: Int, hi: Int) -> List[CfgField] {
   var k = lo
   var out: List[CfgField] = []
@@ -13749,7 +13998,7 @@ fn cfg_rec_fields(ts: List[Token], lo: Int, hi: Int) -> List[CfgField] {
       let tr = type_at(ts, k + 2)
       out = out.push({ name: nm, ty: taint_strip(tr.ty),
                        line: tkc(ts, k).line })
-      k = tr.i
+      k = cfg_field_next(k, tr.i)
       if (atk(ts, k, ",")) { k += 1 }
     } else { k += 1 }
   }
@@ -13767,7 +14016,7 @@ fn cfg_var_cases(ts: List[Token], lo: Int, hi: Int) -> List[CfgCaseD] {
       if (atk(ts, k + 1, "(")) {
         let tr = type_at(ts, k + 2)
         payload = taint_strip(tr.ty)
-        nk = tr.i
+        nk = cfg_field_next(k, tr.i)
         if (atk(ts, nk, ")")) { nk += 1 }
       }
       out = out.push({ cname: nm, payload: payload, line: tkc(ts, k).line })
@@ -14141,10 +14390,34 @@ fn cfg_fields_in(ts: List[Token], lo: Int, hi: Int) -> List[CfgFld] {
       let tr = type_at(ts, k + 2)
       let dfl = ir_config_default(ts, tr.i)
       out = out.push({ fname: nm, fty: taint_strip(tr.ty), line: tkc(ts, k).line })
-      k = dfl.i
+      k = cfg_field_next(k, dfl.i)
     } else { k += 1 }
   }
   return out
+}
+
+// The reference's PARSE-stage refusal for one config block, or none: each
+// `<name>: <Type>` row is read with `sg_type` (`parser.py::type_` ported), so a
+// type this grammar cannot read — a structural record spelling, `config { h:
+// { … } }` — is refused with the reference's own message instead of being
+// carried on as an empty type. `type_at` cannot read those either, and its -1
+// is what rewound the config walks; this refusal is the named verdict the
+// reference gives the same source (issue 2469).
+fn cfg_config_type_verd(ts: List[Token], lo: Int, hi: Int) -> Verd {
+  var j = lo
+  while (j < hi && !(atw(ts, j, "config") && atk(ts, j + 1, "{"))) { j += 1 }
+  if (j >= hi) { return no_verd() }
+  let ce = close_brace(ts, j + 1)
+  let cend = ce == 0 - 1 ? hi : ce - 1
+  var k = j + 2
+  while (k < cend) {
+    if (atk(ts, k, "ident") && atk(ts, k + 1, ":")) {
+      let t = sg_type(ts, k + 2)
+      if (t.i == 0 - 1) { return mk_verd(tagged("BAD", t.why), t.line) }
+      k = t.i > k ? t.i : k + 1
+    } else { k += 1 }
+  }
+  return no_verd()
 }
 
 fn cfg_comp_owner(ts: List[Token], i: Int) -> CfgOwner {
@@ -15606,6 +15879,17 @@ fn tk_render(t: Str) -> Str {
 }
 
 // `typecheck.mismatch`, the T1 "these types disagree" refusal.
+// typecheck's arithmetic refusal: `+`'s `want` names the whole numeric-plus-Str
+// surface (issue #3491), and a List operand gets the join refusal instead.
+fn tk_arith_operand(op: Str, t: Str, side: Str) -> TInf {
+  if (op == "+" && parse_head(t) == "List") {
+    return tk_no("T1", "`+` does not join lists (got `".concat(tk_render(t))
+      .concat("` as the ").concat(side).concat(" operand)"))
+  }
+  return tk_mismatch("operand of `".concat(op).concat("`"),
+                     op == "+" ? "Int, Float, Int32 or Str" : "Int", t)
+}
+
 fn tk_mismatch(where_: Str, expected: Str, actual: Str) -> TInf {
   return tk_no("T1", where_.concat(" expects `").concat(tk_render(expected))
                  .concat("`, got `").concat(tk_render(actual)).concat("`"))
@@ -15688,6 +15972,22 @@ fn tk_struct_field(t: Str, name: Str) -> Str {
 }
 
 fn tk_is_fn_ty(t: Str) -> Bool { return t.length() > 0 && t.charAt(0) == "(" }
+
+// The field shape a destructuring pattern is checked against: the structural
+// spelling itself, an applied generic instantiated through `grec_shape`
+// (`Box[Int]` against `type Box[T] = { v: T }` is `{v: Int}`, issue #3592), or
+// the nominal record's `field` rows (`tk_nominal_shape_at`). "" when the
+// value's type is not a record this walk can read — the silent direction,
+// matching the reference's `fields is None`.
+fn tk_pat_shape(vt: Str, env: List[Bind]) -> Str {
+  if (tk_is_struct(vt)) { return vt }
+  if (tk_generic_record(vt, env)) { return grec_shape(vt, env) }
+  return tk_nominal_shape_at(parse_head(vt), env, 0)
+}
+
+fn tk_shape_has(shape: Str, name: Str) -> Bool {
+  return tk_struct_field(shape, name) != ""
+}
 
 // The built-in type heads: nothing spelled with one is ever a declared record.
 fn tk_builtin_head(h: Str) -> Bool {
@@ -16085,11 +16385,61 @@ fn tk_check(e: Expr, expected: Str, env: List[Bind], where_: Str) -> TInf {
     If(f)     => grec_mentioned(expected, env) || tk_settled(expected)
                    ? tk_check_if(f.cond, f.then_, f.els, expected, env, where_)
                    : tk_check_flat(e, expected, env, where_),
-    Match(m)  => grec_mentioned(expected, env)
+    // issue #2472: a settled expectation checks each arm too, with the arm's
+    // payload binding in scope. Inferring the JOINED arm type and checking
+    // that once misses disagreeing arms: when arms conflict the join is
+    // unknown, so a single flat check silently passes (`Jj(x) => x` over
+    // `Mb[Int]` in a function returning `Str` was admitted).
+    Match(m)  => grec_mentioned(expected, env) || tk_settled(expected)
                    ? tk_check_match(m, expected, env, where_)
                    : tk_check_flat(e, expected, env, where_),
+    // issue #2472: `check_ast`'s generic-case arm, ahead of the flat
+    // comparison, so a wrong payload is named at the payload and not at the
+    // whole construction.
+    Call(c)   => tk_check_call(e, c, expected, env, where_),
     _         => tk_check_flat(e, expected, env, where_),
   }
+}
+
+// Issue #2472: the reference's `_check_generic_case` arm of `check_ast`. A
+// case call in CHECK position against an instantiation of the SAME generic
+// ADT checks its argument against the SUBSTITUTED declared payload, so
+// `Jj("x")` for `Mb[Int]` is refused as "`Jj(...)` payload expects `Int`, got
+// `Str`" and a nested `Jj(Jj("x"))` meets `Mb[Mb[Int]]` from the outside in.
+// The remaining arguments are inferred, exactly as the reference's loop does.
+// Anything else falls through to the flat comparison.
+fn tk_check_call(e: Expr, c: CallN, expected: Str, env: List[Bind],
+                 where_: Str) -> TInf {
+  let n = match c.target { Var(v) => v, _ => "", }
+  // A body-rebound callee is not the case. The bail is BROADER than
+  // `_check_generic_case`'s `is_function_type(tenv.get(name))`: the reference
+  // only skips the generic-case arm for a function-typed binding, and refuses
+  // a call on a NON-function one through `refuse_call_on_non_function` (issue
+  // #2544), a path this walk does not port. Narrowing it here would move that
+  // unported refusal's message onto this arm, so the broader bail keeps the
+  // silent direction the #2544 gap already has.
+  if (n == "" || tenv_get(env, n) != "") {
+    return tk_check_flat(e, expected, env, where_)
+  }
+  let adt = tagged_case_adt(env, n)
+  let params = vpar_of(adt, env)
+  let eargs = type_args(expected)
+  if (params.length() == 0 || adt != parse_head(expected)
+      || eargs.length() != params.length()) {
+    return tk_check_flat(e, expected, env, where_)
+  }
+  let bound = tk_subst(vcase_mark(adt, params, tenv_get(env, "payload ".concat(n))),
+                       vcase_subst(adt, params, eargs))
+  var start = 0
+  if (bound != "" && c.args.length() > 0) {
+    let r = tk_check(c.args[0], bound, env,
+                     "`".concat(n).concat("(...)` payload"))
+    if (r.v != "") { return r }
+    start = 1
+  }
+  let rest = tk_arg_walk(c.args, start, env, [])
+  if (rest.v != "") { return rest.r }
+  return tk_ok(expected)
 }
 
 // Issue #2405 (gap 5): the reference's `compatible` resolves a declared
@@ -16189,18 +16539,23 @@ fn tk_check_match(m: MatchN, expected: Str, env: List[Bind], where_: Str) -> TIn
   if (v != "") { return { ty: "", v: v } }
   let s = tk_infer(m.scrut, env)
   if (s.v != "") { return s }
-  return tk_check_arms(m.arms, 0, expected, env, where_)
+  return tk_check_arms(m.arms, 0, expected, s.ty, env, where_)
 }
 
-fn tk_check_arms(arms: List[ArmN], i: Int, expected: Str, env: List[Bind],
-                 where_: Str) -> TInf {
+// Issue #2472: each arm's payload binder takes the case's declared payload with
+// the SCRUTINEE's type arguments substituted (`match_arm_payload` over
+// `_scrutinee_spec`'s applied spec), so `Jj(x) => x` over `Mb[Int]` checks `x`
+// as `Int`. Before, every binder was left unknown and the arm could not refuse.
+fn tk_check_arms(arms: List[ArmN], i: Int, expected: Str, scrutTy: Str,
+                 env: List[Bind], where_: Str) -> TInf {
   if (i >= arms.length()) { return tk_ok(expected) }
   let a = arms[i]
-  let inner = a.bind == "" ? env : tenv_put(env, a.bind, "")
+  let pay = match_arm_payload_ty(scrutTy, a.pat, env)
+  let inner = a.bind == "" ? env : tenv_put(env, a.bind, pay)
   let r = a.isBlk ? tk_check(a.blkTail, expected, tk_arm_lets_unknown(a, inner), where_)
                   : tk_check(a.body, expected, inner, where_)
   if (r.v != "") { return r }
-  return tk_check_arms(arms, i + 1, expected, env, where_)
+  return tk_check_arms(arms, i + 1, expected, scrutTy, env, where_)
 }
 
 // A block arm's value is its tail; the names its lets bind are left unknown.
@@ -16356,12 +16711,8 @@ fn tk_binop(op: Str, lt: Str, rt: Str, env: List[Bind]) -> TInf {
     return tk_ok(lt == "Str" && rt == "Str" ? "Str" : "")
   }
   if (op == "+" || op == "-" || op == "*" || op == "/" || op == "%") {
-    if (lt != "" && !is_numeric(lt)) {
-      return tk_mismatch("operand of `".concat(op).concat("`"), "Int", lt)
-    }
-    if (rt != "" && !is_numeric(rt)) {
-      return tk_mismatch("operand of `".concat(op).concat("`"), "Int", rt)
-    }
+    if (lt != "" && !is_numeric(lt)) { return tk_arith_operand(op, lt, "left") }
+    if (rt != "" && !is_numeric(rt)) { return tk_arith_operand(op, rt, "right") }
     // TRUE division: Float even on two Ints (docs/arithmetic.md §0).
     if (op == "/") {
       return tk_ok(is_numeric(lt) && is_numeric(rt) ? "Float" : "")
@@ -16480,15 +16831,25 @@ fn tk_case_payload(c: CallN, env: List[Bind], argTys: List[Str]) -> TInf {
   if (tenv_get(env, n) != "") { return tk_ok("") }
   let adt = tagged_case_adt(env, n)
   if (adt == "") { return tk_ok("") }
+  // issue #2472: a GENERIC variant's case BINDS the declaration's parameters
+  // from the argument, so the construction's type is the applied one
+  // (`Jj(1)` is `Mb[Int]`, not the bare head `Mb`) and a payload that does not
+  // fit is refused with the SUBSTITUTED payload type.
+  let vc = vcase_type(n, adt, argTys.length() > 0 ? argTys[0] : "", env)
+  if (vc.params.length() > 0) {
+    if (!vc.ok) {
+      return tk_mismatch("`".concat(n).concat("(...)` payload"), vc.bound,
+                         argTys[0])
+    }
+    return tk_ok(vc.ty)
+  }
   let pl = tenv_get(env, "payload ".concat(n))
   if (pl == "" || argTys.length() == 0 || argTys[0] == "") { return tk_ok("") }
-  // A GENERIC case (`type Mb[T] = Jj(T)`) unifies its payload against the
-  // argument, so `Jj(1)` and `Jj("s")` are both admitted. The case row holds
-  // the parameter's own spelling, which is not a concrete type to compare
+  // A case whose declared payload still mentions an UNSUBSTITUTED type
+  // parameter of something this walk cannot instantiate (an undeclared
+  // one-letter nominal, a fn's own `T`) is not a concrete type to compare
   // against; refusing there would be a false refusal with the wrong sentence,
-  // the one direction the gate may not err in (the wider `Mb[Int]` vs `Mb`
-  // readings are recorded elsewhere). An argument that still carries a type
-  // parameter is the same silence.
+  // the one direction the gate may not err in.
   if (tk_ty_has_tparam(pl, env) || tk_ty_has_tparam(argTys[0], env)) {
     return tk_ok("")
   }
@@ -16496,6 +16857,147 @@ fn tk_case_payload(c: CallN, env: List[Bind], argTys: List[Str]) -> TInf {
     return tk_mismatch("`".concat(n).concat("(...)` payload"), pl, argTys[0])
   }
   return tk_ok("")
+}
+
+// --------------------------- user generic variants (issue #2472)
+//
+// The self-host port of the reference's `generic_case_type`,
+// `applied_variant_spec`, `_scrutinee_spec` and `_check_generic_case`
+// (src/revl/typecheck.py, issue #2402). A declared variant's type parameters
+// ride beside its cases in the same type environment, under `vpar <Name>`
+// (comma-joined), the variant half of the generic record's `gpar` row; every
+// reader below substitutes them at the use. The LOWERING's `arm_payload` is
+// deliberately NOT one of them: the reference's `_arm_payload_type` is keyed by
+// the scrutinee's whole spelling and emits no `payload_type` for an applied
+// user generic, and the emitted IR has to keep agreeing with it.
+fn vpar_of(adt: Str, env: List[Bind]) -> List[Str] {
+  let r = tenv_get(env, "vpar ".concat(adt))
+  return r == "" ? [] : r.split(",")
+}
+
+// The case's declared payload with the variant's parameters replaced by
+// MARKERS (`?Mb.T`), so a type parameter of an enclosing generic fn that
+// happens to share the name cannot be captured by a substitution meant for the
+// variant (`generic_case_type`'s `markers`).
+fn vcase_mark(adt: Str, params: List[Str], payload: Str) -> Str {
+  var marks: List[Bind] = []
+  var i = 0
+  while (i < params.length()) {
+    marks = marks.push({ name: params[i],
+                         ty: "?".concat(adt).concat(".").concat(params[i]) })
+    i += 1
+  }
+  return tk_subst(payload, marks)
+}
+
+// The inverse of `vcase_mark`, for a diagnostic: a marker the unifier left
+// unbound is reported with the declaration's own name, as the reference's
+// `render_type` does.
+fn vcase_unmark(t: Str, adt: Str, params: List[Str]) -> Str {
+  var marks: List[Bind] = []
+  var i = 0
+  while (i < params.length()) {
+    marks = marks.push({ name: "?".concat(adt).concat(".").concat(params[i]),
+                         ty: params[i] })
+    i += 1
+  }
+  return tk_subst(t, marks)
+}
+
+// The parameter-to-argument substitution of an APPLIED variant, keyed by the
+// marker spelling. Empty when the arity disagrees, which is the silent answer:
+// the reference's `applied_variant_spec` resolves nothing then.
+fn vcase_subst(adt: Str, params: List[Str], args: List[Str]) -> List[Bind] {
+  if (params.length() == 0 || params.length() != args.length()) { return [] }
+  var sub: List[Bind] = []
+  var i = 0
+  while (i < params.length()) {
+    sub = sub.push({ name: "?".concat(adt).concat(".").concat(params[i]),
+                     ty: ty_trim(args[i]) })
+    i += 1
+  }
+  return sub
+}
+
+type VCase = { ty: Str, ok: Bool, bound: Str, params: List[Str] }
+
+// The type a GENERIC case construction has, and whether its payload fits.
+// `Jj(1)` for `type Mb[T] = Jj(T) | Nn` is `Mb[Int]`: the declared payload
+// unifies with the argument and binds `T`. A parameter the case does not
+// mention (every parameter of a bare `Nn`) is the `Any` placeholder the
+// built-in constructors already use (`None` is `Opt[Any]`), which a join fills
+// from a sibling and a declared boundary accepts. `ok == false` is the
+// reference's payload refusal, and `bound` the substituted declared payload it
+// names: the message carries the parameter's own spelling, never the marker.
+// An empty `params` means the ADT is not a declared generic variant.
+fn vcase_type(nm: Str, adt: Str, argT: Str, env: List[Bind]) -> VCase {
+  let params = vpar_of(adt, env)
+  if (params.length() == 0) {
+    return { ty: "", ok: true, bound: "", params: [] }
+  }
+  let marked = vcase_mark(adt, params, tenv_get(env, "payload ".concat(nm)))
+  var sub: List[Bind] = []
+  var ok = true
+  var bound = marked
+  if (marked != "" && argT != "") {
+    // `tk_unify` for a parameter that occurs MORE than once inside one payload
+    // widens the two bindings with `tk_join` (the compatible-directional join),
+    // where the reference's `unify` calls `join`, which fills an `Any`
+    // placeholder from the sibling. The self-host therefore keeps the less
+    // precise of the two (`Result[Int, Any]` where the reference says
+    // `Result[Int, Int]`). That is the SILENT direction: `Any` is more
+    // permissive, `ty` is only read here and by `infer_ctor`'s annotation, and
+    // no admission or emitted byte depends on it. Closing it is a change to
+    // `tk_unify`'s shared use by fn signatures, not to this port.
+    let u = tk_unify(marked, argT, sub, env)
+    bound = vcase_unmark(tk_subst(marked, u.sub), adt, params)
+    sub = u.sub
+    ok = tk_compat_env(bound, argT, env)
+  }
+  var out: List[Str] = []
+  var i = 0
+  while (i < params.length()) {
+    let b = tenv_get(sub, "?".concat(adt).concat(".").concat(params[i]))
+    out = out.push(b == "" ? "Any" : b)
+    i += 1
+  }
+  return { ty: ty_render(adt, out), ok: ok, bound: bound, params: params }
+}
+
+// Whether `t` is an APPLIED user generic variant (`Mb[Int]`), the shape whose
+// unresolved parameter is the `Any` placeholder a join may fill.
+fn vcase_mentioned(t: Str, env: List[Bind]) -> Bool {
+  if (t == "" || t.indexOf("[") < 0) { return false }
+  return vpar_of(parse_head(t), env).length() > 0
+}
+
+// The reference's `join` when the two sides are compatible: the kept side with
+// every type argument that is only the unresolved placeholder `Any` replaced by
+// the other side's argument in the same position (`_fill_unknown_args`). `Nn`
+// alone is `Mb[Any]`, so `if (c) { Nn } else { Jj(1) }` is `Mb[Int]`.
+fn vfill_any(keep: Str, other: Str) -> Str {
+  let kh = parse_head(keep)
+  let ka = type_args(keep)
+  let oa = type_args(other)
+  if (kh == "" || kh != parse_head(other) || ka.length() != oa.length()) {
+    return keep
+  }
+  var out: List[Str] = []
+  var changed = false
+  var i = 0
+  while (i < ka.length()) {
+    let f = ka[i] == "Any" && oa[i] != "Any" ? oa[i] : vfill_any(ka[i], oa[i])
+    if (f != ka[i]) { changed = true }
+    out = out.push(f)
+    i += 1
+  }
+  return changed ? ty_render(kh, out) : keep
+}
+
+fn vcase_join_fill(a: Str, b: Str, env: List[Bind]) -> Str {
+  if (tk_compat_env(a, b, env)) { return vfill_any(a, b) }
+  if (tk_compat_env(b, a, env)) { return vfill_any(b, a) }
+  return ""
 }
 
 // Whether a type spelling still mentions an UNSUBSTITUTED type parameter: a
@@ -16603,6 +17105,8 @@ fn tk_call(c: CallN, env: List[Bind]) -> TInf {
   // The requirement call's own ARGUMENT rule is untouched: it lives in
   // `ct_args`, which infers each argument itself against the service's declared
   // parameter type, exactly where `_component_req_call` does.
+  let hg = hm_get_ty(c, env)
+  if (hg != "") { return tk_ok(hg) }
   if (ir_stratum(env) && ct_host_object_call(c.target, env)) { return tk_ok("") }
   let a = tk_arg_walk(c.args, 0, env, [])
   if (a.v != "") { return a.r }
@@ -16620,7 +17124,9 @@ fn tk_call(c: CallN, env: List[Bind]) -> TInf {
   // is unknown or a body-rebound name shadows the constructor, which is the
   // reference's own gradual silence.
   let cpl = tk_case_payload(c, env, a.tys)
-  if (cpl.v != "") { return cpl }
+  // A refusal, or (issue #2472) the APPLIED type of a generic case
+  // construction, which the annotation engine would answer as the bare head.
+  if (cpl.v != "" || cpl.ty != "") { return cpl }
   // docs/design/457 T2b: a bare-name callee against the signature table, and a
   // method callee against the host stub surface / `_BUILTIN_SIG`. Both MISS
   // rather than guess where the premise they need is not proven, and the
@@ -16783,6 +17289,16 @@ fn tk_if(cond: Expr, then_: Expr, els: Expr, env: List[Bind]) -> TInf {
   if (b.v != "") { return b }
   if (grec_mentioned(a.ty, env) || grec_mentioned(b.ty, env)) {
     return tk_if_join(a.ty, b.ty, env)
+  }
+  // issue #2472: an APPLIED user generic's unresolved parameter is the `Any`
+  // placeholder (`Nn` is `Mb[Any]`), which the sibling branch fills
+  // (`_fill_unknown_args`): `if (c) { Nn } else { Jj(1) }` is `Mb[Int]`. Only
+  // a pair whose `join` exists is decided here; a disagreement keeps the
+  // annotation engine's unknown, which is the silent direction.
+  if (a.ty != "" && b.ty != ""
+      && (vcase_mentioned(a.ty, env) || vcase_mentioned(b.ty, env))) {
+    let j = vcase_join_fill(a.ty, b.ty, env)
+    if (j != "") { return tk_ok(j) }
   }
   // issue #2405 (gap 2): two branches of known, unknown-free types that no
   // `join` meets draw the reference's refusal; the annotation engine's join
@@ -17404,7 +17920,7 @@ fn tk_bsig_family(m: Str, th: Str) -> Str {
   if (m == "charAt" || m == "charCodeAt" || m == "codepoint_at" || m == "split"
       || m == "repeat" || m == "startsWith" || m == "endsWith"
       || m == "is_alnum" || m == "is_digit" || m == "is_alpha"
-      || m == "is_space") { return "Str" }
+      || m == "is_space" || m == "trim") { return "Str" }
   if (m == "div_trunc" || m == "div_floor" || m == "div_euclid" || m == "mod"
       || m == "to_int32" || m == "to_char" || m == "checked_add"
       || m == "checked_sub" || m == "checked_mul" || m == "checked_div_trunc"
@@ -18070,7 +18586,7 @@ fn tk_stdlib_surface() -> Str {
     .concat("div_trunc, endsWith, field, has, indexOf, is_alnum, is_alpha, ")
     .concat("is_digit, is_space, join, keys, length, list, lookup, mod, push, ")
     .concat("remove, repeat, set, size, slice, split, startsWith, str, ")
-    .concat("to_char, to_int, to_int32, to_str")
+    .concat("to_char, to_int, to_int32, to_str, trim")
 }
 
 fn tk_divides_by(m: Str) -> Bool {
@@ -18926,12 +19442,14 @@ fn fb_walk(steps: List[FbStep], i: Int, scope: List[Bind], tys: List[Bind],
   let s = steps[i]
   if (s.kind == "bail") { return fb_clean(scope, tys) }
   // docs/design/457 T3b: `_lower_let_pattern_stmt`'s RECORD branch, in its own
-  // order — the per-name scope guard first, then the value's type. Only the two
-  // arms that spell "requires a record" are ported: a DECLARED type whose
-  // `types` entry is not a record (the variant rows `adt_case_row` builds), and
-  // a builtin non-record head (`_BUILTIN_NONRECORD`). The unknown-field and
-  // element-type arms need the field table at a precision this walk does not
-  // hold, so they stay silent. The block ends here either way: the binder is not
+  // order — the per-name scope guard first, then the value's type. The two
+  // arms that spell "requires a record" are ported (a DECLARED type whose
+  // `types` entry is not a record — the variant rows `adt_case_row` builds —
+  // and a builtin non-record head, `_BUILTIN_NONRECORD`), and so is the
+  // unknown-field arm (issue #3592): every pattern name must be a field of the
+  // value's record shape, structural, nominal or applied generic alike. A type
+  // whose field table this walk cannot read stays silent (the reference's
+  // `fields is None`). The block ends here either way: the binder is not
   // threaded on, so no statement after it is judged.
   if (s.kind == "letpat") {
     let names = split_top_commas(s.name)
@@ -18943,6 +19461,18 @@ fn fb_walk(steps: List[FbStep], i: Int, scope: List[Bind], tys: List[Bind],
     if (tk_nonrecord_value(vt, tys)) {
       return fb_type_refuse(tagged("TYPE", tk_destructure_msg(vt)), s.line,
                             scope, tys)
+    }
+    let fshape = tk_pat_shape(vt, tys)
+    if (fshape != "") {
+      var k = 0
+      while (k < names.length()) {
+        if (!tk_shape_has(fshape, names[k])) {
+          return fb_type_refuse(tagged("TYPE", "record destructuring names `"
+            .concat(names[k]).concat("`, which is not a field of `")
+            .concat(tk_render(vt)).concat("`")), s.line, scope, tys)
+        }
+        k += 1
+      }
     }
     return fb_clean(scope, tys)
   }
@@ -22083,6 +22613,12 @@ fn collect_nonlink(ts: List[Token], pg: Prog, hands: List[MHand],
   let gtys = sig_binds(ts, case_binds(ts, al), al)
   let cfgv = config_data_refusal(ts, pg)
   if (cfgv.v != "") { return { done: true, refs: [cfgv] } }
+  // issue #3396: the typed-EVENT contracts, `_lower_event_decls`, which the
+  // reference runs after `_validate_declared_types` (the config-data walk
+  // closes that function) and before `_refuse_callable_shadowing`, and which
+  // RAISES - so this is a fail-fast phase, alone in the sink.
+  let evdv = event_decls_walk(ts, 0, al)
+  if (evdv.v != "") { return { done: true, refs: [evdv] } }
   // the SHADOWED MODULE CALLABLE (item 391): `_refuse_callable_shadowing` runs
   // after the type section and BEFORE `_lower_fns`, so it precedes the binding
   // discipline below and every phase that follows it.
@@ -22263,6 +22799,99 @@ fn collect_nonlink(ts: List[Token], pg: Prog, hands: List[MHand],
   // one, so collecting it here, ahead of the link rows, orders the same.
   refs = append_verds(refs, test_refusals(ts, nr_binds(ts, gtys), al))
   return { done: false, refs: refs }
+}
+
+// issue #3396: the typed-EVENT contract checks, mirroring the reference's
+// `_lower_event_decls` (lower.py), which RAISES on the first bad `event`
+// declaration after `_validate_declared_types` and before
+// `_refuse_callable_shadowing` - so the phase sits in `collect_nonlink` right
+// after the config-data walk and ahead of the shadowed-callable one. Three
+// checks per declaration, in the reference's order: the key names a declared
+// field, the key's type is a serializable scalar, and the event's record is
+// `fully_expressible` (an event handler validates every delivered item at
+// the boundary, so an inexact shape is refused, not shipped vacuous). All
+// three carry code G4; the message is the reference's sentence, with the
+// expressibility one built from `sc_expressible_reason`.
+fn event_decl_refusal(ts: List[Token], i: Int, al: Map[Str, Str]) -> Verd {
+  let line = tkc(ts, i).line
+  let name = tkc(ts, i + 1).text
+  let j = i + 2
+  if (!atk(ts, j, "(")) { return no_verd() }
+  if (!ati(ts, j + 1, "key") || !atk(ts, j + 2, ":") || !atk(ts, j + 3, "ident")) {
+    return no_verd()
+  }
+  let key = tkc(ts, j + 3).text
+  let d = sc_event_decl(ts, i, al)
+  if (d.ty.kind == "") { return no_verd() }
+  let fs = d.ty.fields
+  var names: List[Str] = []
+  var keyTy = ""
+  var found = false
+  var p = 0
+  while (p < fs.length()) {
+    names = names.push(fs[p].name)
+    if (fs[p].name == key) { found = true; keyTy = fs[p].ty }
+    p += 1
+  }
+  if (!found) {
+    let listed = names.length() == 0 ? "(none)" : join_comma(sort_strs(names), 0, "")
+    return mk_verd(tagged("G4", "`event ".concat(name)
+      .concat("` declares `key: ").concat(key)
+      .concat("`, but `").concat(key)
+      .concat("` is not one of its fields (").concat(listed).concat(")")), line)
+  }
+  if (keyTy != "Str" && keyTy != "Int") {
+    return mk_verd(tagged("G4", "`event ".concat(name).concat("` key `")
+      .concat(key).concat("` has type `").concat(keyTy)
+      .concat("`, which is not scalar-serializable")), line)
+  }
+  let env = schema_env(ts, 0, Map.empty(), al)
+  if (!sc_expressible(name, env, [])) {
+    let reason = sc_expressible_reason(name, env, [])
+    let why = reason == "" ? "is not expressible" : reason
+    return mk_verd(tagged("G4", "`event ".concat(name).concat("` ").concat(why)
+      .concat(", so its delivered items cannot be checked against a schema")), line)
+  }
+  return no_verd()
+}
+
+// The top-level walk, stepped exactly as `wf_decls_walk` steps (whole
+// declarations, so an `event`-shaped token inside a body is never mistaken
+// for a declaration head), reporting the first bad `event` in declaration
+// order - the order `_lower_event_decls` iterates `program.event_decls` in.
+fn event_decls_walk(ts: List[Token], i: Int, al: Map[Str, Str]) -> Verd {
+  if (i >= ts.length() || atk(ts, i, "eof")) { return no_verd() }
+  let t = tkc(ts, i)
+  if (at_boot(ts, i)) { return event_decls_walk(ts, i + 1, al) }
+  if (at_event(ts, i)) {
+    let v = event_decl_refusal(ts, i, al)
+    if (v.v != "") { return v }
+    return event_decls_walk(ts, event_decl_end(ts, i), al)
+  }
+  if (t.kind != "kw") { return event_decls_walk(ts, skip_line(ts, i), al) }
+  if (at_pub_prefix(ts, i)) { return event_decls_walk(ts, i + 1, al) }
+  if (t.text == "use") { return event_decls_walk(ts, skip_line(ts, i), al) }
+  if (t.text == "test") {
+    let e = test_block_end(ts, i)
+    if (e != 0 - 1) { return event_decls_walk(ts, e, al) }
+    return event_decls_walk(ts, skip_line(ts, i), al)
+  }
+  if (t.text == "type") { return event_decls_walk(ts, cfg_one_type(ts, i).i, al) }
+  if (t.text == "extern") {
+    let step = p_extern(ts, i, empty_prog())
+    return event_decls_walk(ts, step.i > i ? step.i : skip_line(ts, i), al)
+  }
+  if (t.text == "fn") {
+    let step = p_fn(ts, i, empty_prog())
+    return event_decls_walk(ts, step.i > i ? step.i : skip_line(ts, i), al)
+  }
+  if (t.text == "service") {
+    return event_decls_walk(ts, p_service(ts, i, empty_prog()).i, al)
+  }
+  if (t.text == "component") {
+    return event_decls_walk(ts, p_component(ts, i, empty_prog()).i, al)
+  }
+  return event_decls_walk(ts, skip_line(ts, i), al)
 }
 
 fn collect_refusals(ts: List[Token], pg: Prog) -> List[Verd] {
@@ -23918,10 +24547,57 @@ fn sg_scan(ts: List[Token]) -> Verd {
   return no_verd()
 }
 
+// The reference parses a config block while it reads the DECLARATION that owns
+// it, so a field type its `type_()` cannot read is a parse refusal reported
+// before any admission check. The self-host's `p_component` steps over the
+// block structurally and `type_at` cannot read a structural record, so this
+// scan reads those blocks itself: every top-level component and extern, at
+// brace depth 0 (a composition's row may spell `component … config { … }` on a
+// continuation line, and a row's config carries VALUES, not types, so it must
+// not be read here). The earliest refusal by line wins, matching declaration
+// order; each one is `sg_type`'s message, i.e. the reference's (issue 2469).
+fn config_type_parse_scan(ts: List[Token]) -> Verd {
+  var j = 0
+  var depth = 0
+  var best = no_verd()
+  while (j < ts.length() && !atk(ts, j, "eof")) {
+    let k = tkc(ts, j).kind
+    if (k == "{") {
+      depth += 1
+      j += 1
+    } else if (k == "}") {
+      depth -= 1
+      j += 1
+    } else if (depth > 0) {
+      j += 1
+    } else if (at_boot(ts, j)) {
+      j += 1
+    } else if (atw(ts, j, "component")) {
+      var b = j
+      while (b < ts.length() && !atk(ts, b, "{") && !atk(ts, b, "eof")) { b += 1 }
+      if (atk(ts, b, "{")) {
+        let e = close_brace(ts, b)
+        let stop = e == 0 - 1 ? ts.length() : e
+        let v = cfg_config_type_verd(ts, b + 1, stop - 1)
+        if (v.v != "") { best = first_parse_verd(best, v) }
+        j = stop
+      } else { j += 1 }
+    } else if (atw(ts, j, "extern")) {
+      let se = p_extern(ts, j, empty_prog())
+      let v = cfg_config_type_verd(ts, j, se.i)
+      if (v.v != "") { best = first_parse_verd(best, v) }
+      j = se.i > j ? se.i : j + 1
+    } else {
+      j += 1
+    }
+  }
+  return best
+}
+
 // The first statement-level parse error of `ts` the reference parser raises
 // and `parse_prog` does not, as a verdict.
 fn stmt_parse_scan(ts: List[Token]) -> Verd {
-  let tv = pt_types_scan(ts)
+  let tv = first_parse_verd(config_type_parse_scan(ts), pt_types_scan(ts))
   if (tv.v != "") { return tv }
   var kinds: List[Str] = []
   var pds: List[Int] = []
@@ -23993,6 +24669,14 @@ fn stmt_parse_scan(ts: List[Token]) -> Verd {
         return mk_verd(tagged("BAD", "`".concat(word)
           .concat("` is only allowed in a `lifecycle test` body")), ln)
       }
+    }
+    // issue #3474: an `emit` ANYWHERE inside a plain `test` body (statement
+    // form or a `let` right-hand side) is the same named refusal the reference
+    // parser raises there (parser.py `_unary`'s emit arm under
+    // `_plain_test_depth`), not the generic "unexpected expression in fn
+    // body" the gate used to admit through.
+    if ((top == "test") && atw(ts, i, "emit")) {
+      return mk_verd(tagged("BAD", "`emit` is only allowed in a `lifecycle test` body"), ln)
     }
     if (head && (top == "ltest") && at_word(ts, i, "swap")) {
       return mk_verd(tagged("BAD", "there is no `swap` statement"), ln)
@@ -24205,8 +24889,34 @@ fn running_name_folds(ts: List[Token], pg: Prog, svcs: List[Str],
     fold_running("component", comp_decl_lines(pg.comps), kept))
 }
 
+// issue #3402: the reference lexes the whole text before anything else, and
+// `_reject_dollar_interpolation` (src/revl/lexer.py) is a LEXER refusal, so a
+// plain `"..."` carrying a complete `${...}` is refused before the parser
+// runs. This lexer already emits an `error` token for the shape; what was
+// missing is the reference's sentence on the wire (the gate used to fall
+// through to `bad expression body of fn`). The message's `$` and `{` sit in
+// separate literals so this file's own lexer does not read the sentence as
+// the very `${...}` shape it refuses (item 380).
+fn lex_dollar_scan(ts: List[Token]) -> Verd {
+  var i = 0
+  while (i < ts.length()) {
+    let t = tkc(ts, i)
+    if (t.kind == "error" && t.text == "plain string does not interpolate") {
+      return mk_verd(tagged("BAD", "a plain `\"...\"` string does not interpolate "
+        .concat("— the `$").concat("{...}` is emitted as literal text")), t.line)
+    }
+    i += 1
+  }
+  return no_verd()
+}
+
 pub fn admit_src(src: Str) -> Str {
   let ts = lex_src(src)
+  // issue #3402: a lexer-stage refusal runs ahead of every parse-stage one,
+  // including the item-384 foreign redirect (the reference lexes before it
+  // parses at all).
+  let lxd = lex_dollar_scan(ts)
+  if (lxd.v != "") { return lxd.v }
   // item 384: the foreign-construct redirects run first — the reference's
   // parser half fires before any admission check, and no program that reaches
   // an admission refusal carries one of these spellings.
@@ -24266,6 +24976,8 @@ pub fn admit_src(src: Str) -> Str {
 // it unambiguously.
 pub fn admit_all(src: Str) -> Str {
   let ts = lex_src(src)
+  let lxd = lex_dollar_scan(ts)
+  if (lxd.v != "") { return fmt_all([lxd]) }
   let fgn = foreign_scan_ts(ts)
   if (fgn != "") { return fmt_all([mk_verd(tagged("FOREIGN", fgn), 0)]) }
   if (nesting_depth(ts) > nesting_limit()) {
@@ -25870,6 +26582,21 @@ fn taint_source_qualifier(ty: Str) -> Str {
   return ""
 }
 
+// The IR's `"returns_qualifiers"` key for a declared return that holds BOTH
+// qualifiers (issue #3238), `, "returns_qualifiers": ["Untrusted", "Secret"]`,
+// else "": the reference's `taint.source_qualifiers`, stamped only when it finds
+// more than one. The primary stays in `returns_qualifier`; this is the full set,
+// so a unit compiled against the manifest mints both origins.
+fn taint_source_qualifiers_json(ty: Str) -> Str {
+  let top = taint_top_qualifier(ty)
+  if (top != "" && top != "Untrusted" && top != "Secret") { return "" }
+  if (ty == "" || ty_parse(ty).head == "Retained") { return "" }
+  if (taint_holds_qualifier(ty, "Untrusted") && taint_holds_qualifier(ty, "Secret")) {
+    return ", \"returns_qualifiers\": [\"Untrusted\", \"Secret\"]"
+  }
+  return ""
+}
+
 // A service operation's `params` list: `ir_params_json` plus the issue #1937
 // stamps `"trusted": true` / `"untrusted": true`, read off the DECLARED types
 // `raw` (before alias substitution, as the reference's `extract_and_normalize`
@@ -25925,6 +26652,97 @@ fn src_text(src: Str) -> SrcText {
     i += 1
   }
   return { lines: lines.push(src.slice(start, src.length())), nl: nl }
+}
+
+// issue #3499: the reference parser captures the raw source text of every
+// `assert` statement (`_assert_source`), so a failed assert prints
+// `file:line: assert <revl source>` instead of the lowered host expression.
+// The token stream cannot rebuild that text (comments are not tokens and
+// string tokens keep their inner whitespace), so `lower_to_ir_refs_at` rides
+// the raw source and the file name on the alias map under reserved `@` keys
+// no identifier can spell; `asrc_of` slices them here exactly as the reference
+// does: lines [start_line, end_line] (1-based, inclusive), the first line cut
+// at the first `\bassert\b`, whitespace-collapsed, trailing `;`/whitespace
+// stripped, one unbalanced trailing `}` dropped. `""` when the keys are
+// absent (a direct call with a hand-built map), which keeps the step keys
+// absent exactly as the reference's `if stmt.src:` does.
+fn asrc_ws_cc(cc: Int) -> Bool {
+  return cc == 32 || cc == 9 || cc == 10 || cc == 13 || cc == 11 || cc == 12
+}
+fn asrc_word_cc(cc: Int) -> Bool {
+  return (cc >= 65 && cc <= 90) || (cc >= 97 && cc <= 122) || (cc >= 48 && cc <= 57) || cc == 95
+}
+// the first `\bassert\b` of `line`, or -1
+fn asrc_word_at(line: Str) -> Int {
+  var i = 0
+  while (i + 6 <= line.length()) {
+    if (line.slice(i, i + 6) == "assert") {
+      let b = i == 0 ? 32 : line.charAt(i - 1).charCodeAt(0)
+      let a = i + 6 >= line.length() ? 32 : line.charAt(i + 6).charCodeAt(0)
+      if (!asrc_word_cc(b) && !asrc_word_cc(a)) { return i }
+    }
+    i += 1
+  }
+  return 0 - 1
+}
+// `" ".join(s.split())` over the ASCII whitespace set
+fn asrc_collapse(s: Str) -> Str {
+  var out = ""
+  var word = ""
+  var i = 0
+  while (i < s.length()) {
+    let cc = s.charAt(i).charCodeAt(0)
+    if (asrc_ws_cc(cc)) {
+      if (word != "") { out = out == "" ? word : out.concat(" ").concat(word)  word = "" }
+    } else { word = word.concat(s.charAt(i)) }
+    i += 1
+  }
+  if (word != "") { out = out == "" ? word : out.concat(" ").concat(word) }
+  return out
+}
+fn asrc_rstrip_ch(s: Str, ch: Str) -> Str {
+  var e = s.length()
+  while (e > 0 && s.charAt(e - 1) == ch) { e -= 1 }
+  return s.slice(0, e)
+}
+fn asrc_rstrip_ws(s: Str) -> Str {
+  var e = s.length()
+  while (e > 0 && asrc_ws_cc(s.charAt(e - 1).charCodeAt(0))) { e -= 1 }
+  return s.slice(0, e)
+}
+fn asrc_count(s: Str, ch: Str) -> Int {
+  var n = 0
+  var i = 0
+  while (i < s.length()) {
+    if (s.charAt(i) == ch) { n += 1 }
+    i += 1
+  }
+  return n
+}
+// the 1-based line of the expression's last token (token `i` is one past it)
+fn asrc_end_line(ts: List[Token], i: Int, dflt: Int) -> Int {
+  let ln = tkc(ts, i - 1).line
+  return ln > 0 ? ln : dflt
+}
+fn asrc_of(al: Map[Str, Str], start_line: Int, end_line: Int) -> Str {
+  if (!al.has("@srclines") || start_line < 1) { return "" }
+  let lines = src_text(mget_str(al, "@srclines")).lines
+  if (start_line - 1 >= lines.length()) { return "" }
+  var end = end_line
+  if (end < start_line) { end = start_line }
+  if (end > lines.length()) { end = lines.length() }
+  var first = lines[start_line - 1]
+  let at = asrc_word_at(first)
+  if (at != 0 - 1) { first = first.slice(at, first.length()) }
+  var raw = first
+  var ln = start_line
+  while (ln < end) { raw = raw.concat(" ").concat(lines[ln])  ln += 1 }
+  var text = asrc_collapse(raw)
+  text = asrc_rstrip_ws(asrc_rstrip_ch(text, ";"))
+  if (text.endsWith("}") && asrc_count(text, "}") > asrc_count(text, "{")) {
+    text = asrc_rstrip_ws(text.slice(0, text.length() - 1))
+  }
+  return text
 }
 
 // `lstrip()` for the doc recovery below: the leading whitespace Python strips,
@@ -26064,12 +26882,14 @@ fn ir_methods(ts: List[Token], i: Int, end: Int, acc: Str, v3: Bool, al: Map[Str
   var term = ""
   // issue #1937: the qualifier stripped off the return (`Untrusted`/`Secret`)
   var retQual = ""
+  var retQuals = ""
   // the declared return, for the validated response derivation below
   var rawRet = ""
   var nexti = ps.i
   if (atk(ts, ps.i, "arrow")) {
     let tr = type_at(ts, ps.i + 1)
     retQual = taint_source_qualifier(tr.ty)
+    retQuals = taint_source_qualifiers_json(tr.ty)
     rawRet = taint_strip(alias_subst(tr.ty, al))
     if (rawRet == "Criterion") {
       term = "criterion"
@@ -26088,6 +26908,7 @@ fn ir_methods(ts: List[Token], i: Int, end: Int, acc: Str, v3: Bool, al: Map[Str
   if (retQual != "") {
     mj = mj.concat(", \"returns_qualifier\": ").concat(jstr(retQual))
   }
+  mj = mj.concat(retQuals)
   mj = mj.concat(ir_doc_key(st, dline, dstarts))
   if (term != "") {
     mj = mj.concat(", \"termination\": ").concat(jstr(term))
@@ -26361,6 +27182,72 @@ fn sc_expressible_spec(sp: ScTy, env: ScEnv, seen: List[Str]) -> Bool {
   return false
 }
 
+// `type_schema.py::expressibility_reason`, phrased for the first offending
+// position exactly as the reference phrases it ("" when expressible). The
+// boolean `sc_expressible` stays authoritative; this only words the refusal,
+// and issue #3396 needs the wording on the event path: the reference builds
+// its G4 sentence as `event <N>` + reason + ", so its delivered items ...".
+fn sc_expressible_reason(ty: Str, env: ScEnv, seen: List[Str]) -> Str {
+  if (ty == "") { return "has no declared type to validate" }
+  if (sc_scalar(ty)) { return "" }
+  let p = ty_parse(ty)
+  if (p.head == "List" && p.args.length() == 1) {
+    return sc_expressible_reason(p.args[0], env, seen)
+  }
+  if (p.head == "Opt" && p.args.length() == 1) {
+    if (sc_admits_null(p.args[0])) {
+      return "reaches `".concat(ty).concat("`, whose inner type `").concat(p.args[0])
+        .concat("` already accepts `null`, so the outer `Opt` has no JSON document")
+        .concat(" of its own and both layers derive the same schema (declare a named")
+        .concat(" variant that gives each absence a tag)")
+    }
+    return sc_expressible_reason(p.args[0], env, seen)
+  }
+  if (p.head == "Map" && p.args.length() == 2) {
+    if (p.args[0] != "Str") {
+      return "reaches `".concat(ty).concat("`, whose key type `").concat(p.args[0])
+        .concat("` is not expressible (JSON object keys are strings; use a `Str` key)")
+    }
+    return sc_expressible_reason(p.args[1], env, seen)
+  }
+  if (p.head == "Result" && p.args.length() == 2) {
+    return "reaches an untagged `".concat(ty)
+      .concat("`, which cannot name its constructor at a validating boundary")
+      .concat(" (declare a named tagged variant instead)")
+  }
+  if (contains(seen, ty)) {
+    return "is recursive (`".concat(ty).concat("` reaches `").concat(ty)
+      .concat("`), which an inline schema cannot express (the `$ref`/`$defs` route")
+      .concat(" is a later slice; §3.3)")
+  }
+  let sp = sc_at(env, ty)
+  if (sp.kind == "") {
+    return "reaches `".concat(ty).concat("`, which has no JSON-Schema derivation")
+  }
+  let inner = seen.concat([ty])
+  if (sp.kind == "record") {
+    var i = 0
+    while (i < sp.fields.length()) {
+      let r = sc_expressible_reason(sp.fields[i].ty, env, inner)
+      if (r != "") { return r }
+      i += 1
+    }
+    return ""
+  }
+  if (sp.kind == "variant") {
+    var i = 0
+    while (i < sp.cases.length()) {
+      if (sp.cases[i].payload != "") {
+        let r = sc_expressible_reason(sp.cases[i].payload, env, inner)
+        if (r != "") { return r }
+      }
+      i += 1
+    }
+    return ""
+  }
+  return "reaches `".concat(ty).concat("`, which has no JSON-Schema derivation")
+}
+
 fn sc_stub(ty: Str) -> Str { return "{\"x-revlType\": ".concat(jstr(ty)).concat("}") }
 
 fn sc_json(ty: Str, env: ScEnv, seen: List[Str]) -> Str {
@@ -26393,8 +27280,9 @@ fn sc_json(ty: Str, env: ScEnv, seen: List[Str]) -> Str {
   return sc_json_spec(sc_at(env, ty), env, seen.concat([ty]))
 }
 
-// The `properties` order is the declaration order and `required` is SORTED —
-// `json_schema_for` builds a Python dict and `sorted(fields)` a list.
+// The `properties` order is the declaration order, `required` is SORTED and the
+// record is CLOSED — `json_schema_for` builds a Python dict (in that key order)
+// and `sorted(fields)` a list; issue #3196 added `additionalProperties: false`.
 fn sc_json_spec(sp: ScTy, env: ScEnv, seen: List[Str]) -> Str {
   if (sp.kind == "record") {
     var props = ""
@@ -26407,7 +27295,8 @@ fn sc_json_spec(sp: ScTy, env: ScEnv, seen: List[Str]) -> Str {
       i += 1
     }
     return "{\"type\": \"object\", \"properties\": {".concat(props)
-      .concat("}, \"required\": [").concat(str_list_json(sort_strs(names))).concat("]}")
+      .concat("}, \"required\": [").concat(str_list_json(sort_strs(names)))
+      .concat("], \"additionalProperties\": false}")
   }
   if (sp.kind == "variant") {
     var arms = ""
@@ -26825,6 +27714,65 @@ extern pure fn sc_sha256(data: Str) -> Str
     let mut out = String::with_capacity(64);
     for b in h.iter() { out.push_str(&format!("{:08x}", b)); }
     out
+  }
+  = @ts {
+    // A self-contained pure-JS SHA-256 (no host import), on the UTF-8 bytes of
+    // `data`. TextEncoder is a WHATWG global on every ts host. Verified against
+    // node:crypto and the NIST vectors sha256("") / sha256("abc").
+    const K = new Uint32Array([
+      0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+      0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+      0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+      0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+      0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+      0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+      0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+      0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+    ]);
+    const bytes = new TextEncoder().encode(data);
+    const bitLen = bytes.length * 8;
+    const withOne = bytes.length + 1;
+    const total = withOne + ((56 - (withOne % 64) + 64) % 64) + 8;
+    const msg = new Uint8Array(total);
+    msg.set(bytes);
+    msg[bytes.length] = 0x80;
+    const hi = Math.floor(bitLen / 0x100000000);
+    const lo = bitLen >>> 0;
+    msg[total - 8] = (hi >>> 24) & 0xff; msg[total - 7] = (hi >>> 16) & 0xff;
+    msg[total - 6] = (hi >>> 8) & 0xff;  msg[total - 5] = hi & 0xff;
+    msg[total - 4] = (lo >>> 24) & 0xff; msg[total - 3] = (lo >>> 16) & 0xff;
+    msg[total - 2] = (lo >>> 8) & 0xff;  msg[total - 1] = lo & 0xff;
+    let h0 = 0x6a09e667, h1 = 0xbb67ae85, h2 = 0x3c6ef372, h3 = 0xa54ff53a;
+    let h4 = 0x510e527f, h5 = 0x9b05688c, h6 = 0x1f83d9ab, h7 = 0x5be0cd19;
+    const w = new Uint32Array(64);
+    const rotr = (x: number, n: number) => (x >>> n) | (x << (32 - n));
+    for (let off = 0; off < total; off += 64) {
+      for (let i = 0; i < 16; i++) {
+        w[i] = ((msg[off + i * 4] << 24) | (msg[off + i * 4 + 1] << 16) |
+                (msg[off + i * 4 + 2] << 8) | (msg[off + i * 4 + 3])) >>> 0;
+      }
+      for (let i = 16; i < 64; i++) {
+        const s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >>> 3);
+        const s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >>> 10);
+        w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+      }
+      let a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7;
+      for (let i = 0; i < 64; i++) {
+        const S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+        const ch = (e & f) ^ (~e & g);
+        const t1 = (h + S1 + ch + K[i] + w[i]) >>> 0;
+        const S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+        const maj = (a & b) ^ (a & c) ^ (b & c);
+        const t2 = (S0 + maj) >>> 0;
+        h = g; g = f; f = e; e = (d + t1) >>> 0; d = c; c = b; b = a; a = (t1 + t2) >>> 0;
+      }
+      h0 = (h0 + a) >>> 0; h1 = (h1 + b) >>> 0; h2 = (h2 + c) >>> 0; h3 = (h3 + d) >>> 0;
+      h4 = (h4 + e) >>> 0; h5 = (h5 + f) >>> 0; h6 = (h6 + g) >>> 0; h7 = (h7 + h) >>> 0;
+    }
+    const words = [h0, h1, h2, h3, h4, h5, h6, h7];
+    let hex = "";
+    for (const x of words) hex += (x >>> 0).toString(16).padStart(8, "0");
+    return hex;
   }
 
 // The four keys a validated operation adds, in the reference's order, or "".
@@ -27843,7 +28791,7 @@ fn comp_config_fields(ts: List[Token], i: Int) -> CfgFields {
       let dfl = ir_config_default(ts, tr.i)
       all = all.push(nm)
       if (dfl.js == "null") { req = req.push(nm) }
-      k = dfl.i == tr.i ? tr.i : dfl.i
+      k = cfg_field_next(k, dfl.i)
     } else { k += 1 }
   }
   return { all: all, required: req }
@@ -27868,7 +28816,7 @@ fn comp_config_struct(ts: List[Token], lo: Int, hi: Int, al: Map[Str, Str]) -> S
       let dfl = ir_config_default(ts, tr.i)
       let e = nm.concat(": ").concat(taint_strip(alias_subst(tr.ty, al)))
       out = out == "" ? e : out.concat(", ").concat(e)
-      k = dfl.i == tr.i ? tr.i : dfl.i
+      k = cfg_field_next(k, dfl.i)
     } else { k += 1 }
   }
   return out == "" ? "" : "{".concat(out).concat("}")
@@ -29380,8 +30328,12 @@ fn cir_setup_stmt(ts: List[Token], lo: Int, cx: CCtx, sc: List[Bind],
     if (is_bad(r.e) || r.i <= lo + 1) { return bad_setup() }
     let ae = cir_expr(r.e, sc, hostSc, cx)
     if (!ae.ok) { return bad_setup() }
-    return { ok: true,
-             js: "{\"step\": \"assert\", \"expr\": ".concat(ae.js).concat("}"),
+    let at = tkc(ts, lo)
+    let js = "{\"step\": \"assert\", \"expr\": ".concat(ae.js)
+      .concat(", \"file\": ").concat(jstr(at.file))
+      .concat(", \"line\": ").concat(at.line.to_str())
+      .concat(", \"source\": ").concat(jstr(span_text(ts, lo + 1, r.i))).concat("}")
+    return { ok: true, js: js,
              e: Bad(""), isExpr: false, sc: sc, muts: muts, i: r.i }
   }
   if (atw(ts, lo, "if")) {
@@ -29910,6 +30862,15 @@ fn unlowered_body(res: IrRes) -> Str {
   return res.why == "" ? at : at.concat(" (").concat(res.why).concat(")")
 }
 
+// A component `let-effect` binder: the reference's `Env.bind_local` runs the
+// name through `_safe_name` against the component's earlier binders, and the
+// scope carries the escape to every later read as a `rename` row (issue #3350:
+// a provider capture named `ctx` binds `ctx_`, as the reference IR has it).
+fn cir_bind_scope(sc: List[Bind], name: Str, ty: Str, safe: Str) -> List[Bind] {
+  let sc1 = sc.push({ name: name, ty: ty })
+  return safe == name ? sc1 : sc1.push({ name: "rename ".concat(name), ty: safe })
+}
+
 // A component activation body -> its `body` step list. `config` is a header
 // declaration, skipped structurally; the accumulated `sc` threads `let-effect`
 // binds into later steps.
@@ -29952,7 +30913,8 @@ fn cir_body(ts: List[Token], i: Int, end: Int, cx: CCtx,
     // the handle's INSTANCE provenance (the reference's `env.type_env[h] =
     // "Instance[C]"`): a later `<h>.<key>` is the target component's provision
     // and not a record field, and only a key that component PROVIDES resolves.
-    let sc2 = sc.push({ name: name, ty: instance_ty(sp.comp) })
+    let safe = safe_name(name, sc, hostSc)
+    let sc2 = cir_bind_scope(sc, name, instance_ty(sp.comp), safe)
     let und = expr_at(ts, sp.i + 1)
     if (is_bad(und.e)) { return cir_fail(ts, i) }
     let ue = cir_expr(und.e, sc2, hostSc, cx_at(cx, tkc(ts, sp.i + 1).line))
@@ -29963,7 +30925,7 @@ fn cir_body(ts: List[Token], i: Int, end: Int, cx: CCtx,
     // issue #2086: `bind` is appended LAST, after the inverse's own keys, as
     // `_lower_effect_step` does (`step["bind"] = bind` after the body is built).
     let step = with_inverse("{\"step\": \"let-effect\", \"acquire\": ".concat(sp.js)
-      .concat(", \"undo\": ").concat(ue.js).concat(", \"bind\": ").concat(jstr(name)).concat("}"),
+      .concat(", \"undo\": ").concat(ue.js).concat(", \"bind\": ").concat(jstr(safe)).concat("}"),
       "asserted")
     let nacc = acc == "" ? step : acc.concat(", ").concat(step)
     return cir_body(ts, und.i, end, cx, provs, sc2, hostSc, nacc)
@@ -29988,7 +30950,8 @@ fn cir_body(ts: List[Token], i: Int, end: Int, cx: CCtx,
       if (!blk.ok) { return cir_fail(ts, i) }
       // typed by the tail acquisition over the OUTER scope: the reference
       // infers it after dropping the block's setup-let types (issue #2198)
-      let bsc = sc.push({ name: name, ty: value_ty(blk.acqE, cenv_ir(cx, sc)) })
+      let bsafe = safe_name(name, sc, hostSc)
+      let bsc = cir_bind_scope(sc, name, value_ty(blk.acqE, cenv_ir(cx, sc)), bsafe)
       var bstep = "{\"step\": \"let-effect\", \"acquire\": ".concat(blk.acq)
       var bnext = bend
       // issue #1859: an absent `undo` records NO key, exactly as the reference
@@ -30006,7 +30969,7 @@ fn cir_body(ts: List[Token], i: Int, end: Int, cx: CCtx,
       } else {
         if (!blk.wit) { return cir_fail(ts, i) }
       }
-      bstep = bstep.concat(", \"bind\": ").concat(jstr(name))
+      bstep = bstep.concat(", \"bind\": ").concat(jstr(bsafe))
       if (blk.setup != "") {
         bstep = bstep.concat(", \"setup\": [").concat(blk.setup).concat("]")
       }
@@ -30019,7 +30982,8 @@ fn cir_body(ts: List[Token], i: Int, end: Int, cx: CCtx,
     let ae = cir_expr(acq.e, sc, hostSc, cx_at(cx, tkc(ts, aq0).line))
     if (!ae.ok) { return cir_fail(ts, i) }
     if (!atw(ts, acq.i, "undo")) { return cir_fail(ts, i) }
-    let sc2 = sc.push({ name: name, ty: value_ty(acq.e, cenv_ir(cx, sc)) })
+    let safe = safe_name(name, sc, hostSc)
+    let sc2 = cir_bind_scope(sc, name, value_ty(acq.e, cenv_ir(cx, sc)), safe)
     // host provenance (the reference's `env.host_locals`): a bind whose
     // acquisition lowered to a host node keeps the host verb surface, so every
     // later `name.<verb>(…)` is a `call` and not a stdlib builtin.
@@ -30030,7 +30994,7 @@ fn cir_body(ts: List[Token], i: Int, end: Int, cx: CCtx,
     let ue = cir_expr(und.e, sc2, hostSc2, cx_at(cx, tkc(ts, acq.i + 1).line))
     if (!ue.ok) { return cir_fail(ts, i) }
     let step0 = "{\"step\": \"let-effect\", \"acquire\": ".concat(ae.js)
-      .concat(", \"undo\": ").concat(ue.js).concat(", \"bind\": ").concat(jstr(name)).concat("}")
+      .concat(", \"undo\": ").concat(ue.js).concat(", \"bind\": ").concat(jstr(safe)).concat("}")
     let step1 = with_inverse(step0, site_effect_inverse(acq.e, ae.js, und.e, ue.js,
       hostSc2, cx_at(cx, tkc(ts, acq.i + 1).line)))
     let step = isAsync ? step_async(step1) : step1
@@ -30461,7 +31425,7 @@ fn ir_config(ts: List[Token], lo: Int, hi: Int, al: Map[Str, Str]) -> Str {
       if (taint_mentions_secret(tr.ty)) { entry = entry.concat(", \"secret\": true") }
       entry = entry.concat("}")
       out = out == "" ? entry : out.concat(", ").concat(entry)
-      k = dfl.i
+      k = cfg_field_next(k, dfl.i)
     } else { k += 1 }
   }
   return out
@@ -30741,6 +31705,7 @@ fn is_builtin_method(m: Str) -> Bool {
     || m == "concat" || m == "split"
     || m == "join" || m == "repeat" || m == "startsWith" || m == "endsWith"
     || m == "is_alnum" || m == "is_digit" || m == "is_alpha" || m == "is_space"
+    || m == "trim"
     || m == "div_trunc" || m == "div_floor" || m == "div_euclid" || m == "mod"
     || m == "to_int" || m == "to_int32" || m == "checked_add" || m == "checked_sub"
     || m == "checked_mul" || m == "checked_div_trunc"
@@ -30780,6 +31745,8 @@ fn builtin_ret(method: Str, recvTy: Str) -> Str {
   if (method == "split") { return "List[Str]" }
   if (method == "join") { return "Str" }
   if (method == "repeat") { return "Str" }
+  // Both-ends whitespace strip over the is_space set (issue #3361).
+  if (method == "trim") { return "Str" }
   if (method == "startsWith" || method == "endsWith" || method == "has") { return "Bool" }
   // `mod` is the named integer remainder that rides the same Int-family dispatch
   // as its `div_*` siblings (issue #549). Without it here `a.mod(b)` inferred as
@@ -30931,11 +31898,22 @@ fn infer_method(recv: Expr, method: Str, env: List[Bind]) -> Str {
   return builtin_ret(method, infer(recv, env))
 }
 
+// item 92 / issue #3422: calling an async-typed value yields the UNWRAPPED T -
+// the tier-level await is implicit, and no expression ever has type `Async[T]`
+// (the reference's `_call_result` rule). Without this the operand stamp on
+// `cb() + k` (left operand a call through a `() -> Async[Int]` parameter) saw
+// `Async[Int]` instead of `Int` and stamped nothing, so the native chain
+// emitted an unbounded `+` where the reference emitted the bounded one.
+fn awaited_return_ty(ret: Str) -> Str {
+  let args = type_args(ret)
+  return parse_head(ret) == "Async" && args.length() == 1 ? args[0] : ret
+}
+
 fn infer_callee(callee: Expr, env: List[Bind]) -> Str {
   return match callee {
     Field(f) => is_empty_map_callee(callee) ? "Map[Str, Never]"
       : infer_method(f.target, f.name, env),
-    _ => function_return_ty(infer(callee, env)),
+    _ => awaited_return_ty(function_return_ty(infer(callee, env))),
   }
 }
 
@@ -30968,17 +31946,23 @@ fn infer_ctor(callee: Expr, args: List[Expr], env: List[Bind]) -> Str {
     return ""
   }
   if (adt.startsWith("Opt")) { return "" }
-  return adt
+  // issue #2472: a GENERIC case construction's type is the APPLIED one
+  // (`Jj(1)` is `Mb[Int]`), as `infer_ast`'s `generic_case_type` answers.
+  let vc = vcase_type(nm, adt, arg0, env)
+  return vc.params.length() > 0 ? vc.ty : adt
 }
 
 // A NULLARY user case used as a bare value (`let s = C0_0`) types as its ADT.
 // The guard is the one `lir_expr`'s `Var` arm uses to decide the node is an
 // `adt` rather than a `var`, so the type and the node agree by construction.
+// A generic ADT's bare case names no parameter, so its type is the `Any`
+// placeholder (`Nn` is `Mb[Any]`, as `None` is `Opt[Any]`; issue #2472).
 fn infer_bare_case(n: Str, env: List[Bind]) -> Str {
   let adt = tagged_case_adt(env, n)
   if (adt == "" || tenv_get(env, "payload ".concat(n)) != "") { return "" }
   if (adt.startsWith("Result") || adt.startsWith("Opt")) { return "" }
-  return adt
+  let vc = vcase_type(n, adt, "", env)
+  return vc.params.length() > 0 ? vc.ty : adt
 }
 
 fn infer_call_ty(c: CallN, env: List[Bind]) -> Str {
@@ -31207,7 +32191,9 @@ fn infer_match_ty(m: MatchN, env: List[Bind]) -> Str {
   var i = 0
   while (i < m.arms.length()) {
     let a = m.arms[i]
-    let pay = arm_payload(scrutTy, a.pat, env)
+    // issue #2472: the checker's arm payload (`match_arm_payload` over the
+    // applied spec), so an arm over `Mb[Int]` binds `Int` rather than nothing.
+    let pay = match_arm_payload_ty(scrutTy, a.pat, env)
     var inner = a.bind == "" ? env : env_mut_put(env, a.bind, false)
     if (a.bind != "" && pay != "") { inner = tenv_put(inner, a.bind, pay) }
     let bt = infer(a.body, inner)
@@ -31300,6 +32286,38 @@ fn arm_payload(scrutTy: Str, pat: Str, env: List[Bind]) -> Str {
       return tk_subst(payload, sub)
     }
     return payload
+  }
+  return ""
+}
+
+// Issue #2472: the CHECKER's arm payload, `match_arm_payload` over
+// `_scrutinee_spec`. It differs from the lowering's `arm_payload` in exactly
+// one way: an APPLIED user generic resolves through its declared head with the
+// type arguments substituted (`Jj(x)` over `Mb[Int]` binds `x: Int`). The
+// reference keeps the two apart too: `_arm_payload_type` is keyed by the
+// scrutinee's whole spelling, so the emitted arm carries no `payload_type` for
+// an applied generic, while `infer_ast`/`check_ast` bind the substituted one.
+// `""` is the reference's unknown: an undeclared head, a wrong arity, or a
+// non-variant.
+fn match_arm_payload_ty(scrutTy: Str, pat: Str, env: List[Bind]) -> Str {
+  let adt = tenv_get(env, "case ".concat(pat))
+  if (adt != "") {
+    if (adt == scrutTy) { return tenv_get(env, "payload ".concat(pat)) }
+    let params = vpar_of(adt, env)
+    if (params.length() > 0 && parse_head(scrutTy) == adt) {
+      let sub = vcase_subst(adt, params, type_args(scrutTy))
+      if (sub.length() > 0) {
+        return tk_subst(vcase_mark(adt, params,
+                                   tenv_get(env, "payload ".concat(pat))), sub)
+      }
+    }
+  }
+  let head = parse_head(scrutTy)
+  let args = type_args(scrutTy)
+  if (head == "Opt" && pat == "Some" && args.length() >= 1) { return args[0] }
+  if (head == "Result" && args.length() == 2) {
+    if (pat == "Ok") { return args[0] }
+    if (pat == "Err") { return args[1] }
   }
   return ""
 }
@@ -31922,6 +32940,27 @@ fn grec_rows(ts: List[Token], i: Int, j: Int, bend: Int, nm: Str,
   return out
 }
 
+// Issue #2472: a declared VARIANT's type parameters, from the `[T, U]` between
+// its name and its `=`. `lb` is the `[` and `rb` the `]`. Comma-joined, the
+// same shape as the generic record's `gpar` row, because every reader of it is
+// the same substitution. "" where the list cannot be taken whole, which leaves
+// the variant unresolved rather than guessed.
+fn variant_param_list(ts: List[Token], lb: Int, rb: Int) -> Str {
+  if (rb <= lb + 1) { return "" }
+  var ps: List[Str] = []
+  var k = lb + 1
+  while (k < rb) {
+    if (!atk(ts, k, "ident")) { return "" }
+    ps = ps.push(tkc(ts, k).text)
+    k += 1
+    if (k < rb) {
+      if (!atk(ts, k, ",")) { return "" }
+      k += 1
+    }
+  }
+  return ps.length() == 0 ? "" : ps.join(",")
+}
+
 fn decl_cases(ts: List[Token], i: Int, a: CaseAcc, al: Map[Str, Str]) -> CaseStep {
   // the WHOLE declaration, not its first line. A variant is routinely written
   // over several lines (`pub type Method =` then one `| Case` per line), and a
@@ -31933,7 +32972,12 @@ fn decl_cases(ts: List[Token], i: Int, a: CaseAcc, al: Map[Str, Str]) -> CaseSte
   let lineHi = type_decl_end(ts, i + 1)
   let nm = tkc(ts, i + 1).text
   var j = i + 2
-  if (atk(ts, j, "[")) { j = skip_brackets(ts, j) }
+  var pv = ""
+  if (atk(ts, j, "[")) {
+    let rb = skip_brackets(ts, j)
+    if (rb > j + 1) { pv = variant_param_list(ts, j, rb - 1) }
+    j = rb
+  }
   if (!atk(ts, j, "=")) { return { a: a, i: lineHi } }
   j += 1
   if (atk(ts, j, "{")) {
@@ -31951,6 +32995,10 @@ fn decl_cases(ts: List[Token], i: Int, a: CaseAcc, al: Map[Str, Str]) -> CaseSte
     return { a: { binds: fields, amb: a.amb }, i: bend }
   }
   if (!is_variant_rhs(ts, j, lineHi)) { return { a: a, i: lineHi } }
+  // issue #2472: a GENERIC variant's parameters (`vpar <Name>`, comma-joined)
+  // are what its case constructors and its applied match arms substitute. A
+  // list this reading cannot take whole records nothing, which leaves the
+  // variant unresolved, the silent direction.
   var k = j
   var acc = a
   // issue #2325: a generic variant's parameters, under the same `gpar <Name>`
@@ -31962,6 +33010,9 @@ fn decl_cases(ts: List[Token], i: Int, a: CaseAcc, al: Map[Str, Str]) -> CaseSte
       acc = { binds: acc.binds.push({ name: "gpar ".concat(nm), ty: tps.join(",") }),
               amb: acc.amb }
     }
+  }
+  if (pv != "") {
+    acc = { binds: tenv_put(acc.binds, "vpar ".concat(nm), pv), amb: acc.amb }
   }
   while (k < lineHi) {
     if (atk(ts, k, "ident")) {
@@ -34085,6 +35136,23 @@ fn lir_try_return(ts: List[Token], at: Int, env: List[Bind], muts: List[Str],
   return mk_one(js, env, muts, r.i)
 }
 
+fn cat_exprs(xs: List[Expr], ys: List[Expr]) -> List[Expr] {
+  var out = xs
+  var i = 0
+  while (i < ys.length()) { out = out.push(ys[i])  i += 1 }
+  return out
+}
+
+// issue #3513: a top-level `&&` chain flattens into its operands, left to
+// right, exactly as the reference's `_split_and_chain` does; anything else is
+// a single-element list.
+fn split_and_chain(e: Expr) -> List[Expr] {
+  return match e {
+    Bin(b) => b.op == "&&" ? cat_exprs(split_and_chain(b.l), split_and_chain(b.r)) : [e],
+    _ => [e],
+  }
+}
+
 fn lir_one_stmt(ts: List[Token], i: Int, hi: Int, env: List[Bind],
                 muts: List[Str], ret: Str, marks: Map[Str, Int],
                 births: Map[Str, Str], al: Map[Str, Str]) -> StmtOne {
@@ -34201,8 +35269,11 @@ fn lir_one_stmt(ts: List[Token], i: Int, hi: Int, env: List[Bind],
   if (t.kind == "kw" && t.text == "assert") {
     let r = expr_at(ts, i + 1)
     if (is_bad(r.e) || r.i <= i + 1) { return mk_one("", env, muts, hi) }
-    return mk_one("{\"step\":\"assert\",\"expr\":".concat(lir_expr(r.e, env, al)).concat("}"),
-                  env, muts, r.i)
+    let js = "{\"step\":\"assert\",\"expr\":".concat(lir_expr(r.e, env, al))
+      .concat(",\"file\":").concat(jstr(t.file))
+      .concat(",\"line\":").concat(t.line.to_str())
+      .concat(",\"source\":").concat(jstr(span_text(ts, i + 1, r.i))).concat("}")
+    return mk_one(js, env, muts, r.i)
   }
   // item 379 / 391: bare loop control. Additive step kinds, no payload but a
   // `line` for diagnostics (the reference `_lower_pure_stmt` carries `line` on
@@ -34696,7 +35767,7 @@ fn lift_rw(ts: List[Token], lo: Int, hi: Int, env: List[Bind], marks: Map[Str, I
       if (lift_under_arm(opens, scrut)) { return { toks: [], orig: [], blobs: [], ok: false } }
       let a = lift_arm(ts, i, e, mget_int(scrut, b.to_str()) - 1, env, marks, births, al)
       if (!a.ok) { return { toks: [], orig: [], blobs: [], ok: false } }
-      out = out.push(t).push({ kind: "ident", text: lift_ph(i), line: t.line })
+      out = out.push(t).push(mk_tok("ident", lift_ph(i), t.line))
       orig = orig.push(i).push(0 - 1)
       blobs = blobs.push({ name: lift_ph_json(i), ty: a.blob })
       i = e
@@ -35247,8 +36318,9 @@ fn ir_extern(ts: List[Token], i: Int, decls: List[TaintDecl], al: Map[Str, Str],
   }
   // The modifier slot, in any order as the reference's `extern_decl` reads
   // it: `async`, `deferred` (item 245) and `idempotent` with its optional
-  // `(key: p)` role (item 309). `validated`/`retry` and the reach clause stay
-  // outside the covered surface.
+  // `(key: p)` role (item 309). `validated`/`retry` and the item-373
+  // `(confined: ...)` reach clause stay outside the covered surface; issue
+  // #2971's `reaches [...]` lands after the return type and IS covered.
   var isAsync = false
   var isDeferred = false
   var isIdem = false
@@ -35285,6 +36357,19 @@ fn ir_extern(ts: List[Token], i: Int, decls: List[TaintDecl], al: Map[Str, Str],
     retJson = jstr(taint_strip(alias_subst(tr.ty, al)))
     retDecl = alias_subst(tr.ty, al)
     k = tr.i
+  }
+  // issue #2971: `reaches [...]` after the return type, the item-519-shaped
+  // declared host-body reach. `*` is the unbounded spelling and `[]` is the
+  // declared-empty one; an OMITTED clause writes no key, so absence reads as
+  // unknown and never as empty. The covered surface spells the tokens the way
+  // the reference's `_capability_params` canonicalizes them.
+  var reachJson = ""
+  var hasReach = false
+  if (ati(ts, k, "reaches") && atk(ts, k + 1, "[")) {
+    let rc = ir_cap_list(ts, k + 1)
+    reachJson = rc.js
+    hasReach = true
+    k = rc.i
   }
   // Teardown slots. `undo [idempotent] [pure] <inverse>` (items 243/309/440) and
   // `compensate <inverse>` lower their inverse EXPRESSION with the same
@@ -35439,6 +36524,14 @@ fn ir_extern(ts: List[Token], i: Int, decls: List[TaintDecl], al: Map[Str, Str],
   // keyed on (a bare `emission` writes none — name-as-capability).
   if ((cls == "witnessed" || cls == "emission") && hasCaps) {
     js = js.concat(", \"capabilities\": [").concat(capsJson).concat("]")
+  }
+  // issue #2971: the declared host-body reach, item 519's clause on an extern.
+  // Present ONLY when `reaches [...]` was written, so an omitted clause leaves
+  // no key and a consumer reads UNKNOWN rather than empty. `basis` is
+  // `declared`; a future `verified` value is reserved for #2708's enforcement.
+  if (hasReach) {
+    js = js.concat(", \"reach\": {\"caps\": [").concat(reachJson)
+      .concat("], \"basis\": \"declared\"}")
   }
   // an EMPTY block writes no key: the reference gates the entry on a non-empty
   // `decl.config`, so `config { }` stays byte-identical to no block at all.
@@ -36134,8 +37227,12 @@ fn lir_life_step(ts: List[Token], i: Int, hi: Int, env: List[Bind],
     }
     let r = expr_at(ts, i + 1)
     if (is_bad(r.e) || r.i <= i + 1) { return life_fail(env) }
-    return life_step("{\"step\": \"assert\", \"expr\": "
-      .concat(lir_expr(r.e, env, al)).concat("}"), r.i, env)
+    let js = "{\"step\": \"assert\", \"expr\": "
+      .concat(lir_expr(r.e, env, al))
+      .concat(", \"file\": ").concat(jstr(t.file))
+      .concat(", \"line\": ").concat(t.line.to_str())
+      .concat(", \"source\": ").concat(jstr(span_text(ts, i + 1, r.i))).concat("}")
+    return life_step(js, r.i, env)
   }
   return life_fail(env)
 }
@@ -36498,7 +37595,7 @@ pub fn lower_to_ir_at(src: Str, fname: Str) -> Str {
 // containing root, `sha256` of the bytes, install-origin `root` kind) is the
 // driver's `ref_probe`; this entry only stamps what it is handed.
 pub fn lower_to_ir_refs_at(src: Str, fname: Str, rows: List[Str]) -> Str {
-  let ts = lex_src(src)
+  let ts = lex_src_at(src, fname)
   // The transparent aliases this program declares, resolved ONCE and threaded
   // into every declaration reader below. `_resolve_type_aliases` runs once over
   // the whole program on the reference side too, ahead of the type table and the
@@ -36523,6 +37620,13 @@ pub fn lower_to_ir_refs_at(src: Str, fname: Str, rows: List[Str]) -> Str {
   // `_synthesize_sync_monomorphs`). The recolour reaches the component reader
   // too, which reads the same `colored`.
   let plan = mono_plan(pg.fns, colored, slots, al)
+  // issue #3499: the raw source and the file name ride the alias map under
+  // reserved `@` keys (no identifier can spell them, and `alias_subst` only
+  // ever looks type heads up), so the assert-step renderer in the `lir` chain
+  // reads them off the `al` every statement renderer already takes, without
+  // widening a signature. Built on `plan.al` so the `@mono:` redirect rows
+  // `mono_plan` stamps into it survive.
+  let alx = plan.al.set("@srcfile", fname).set("@srclines", src)
   // Issue #2945: the body environment a module `fn` is lowered under types a
   // sibling `fn` through `case_binds` but had no row for an `extern`, so a call
   // to one lowered as unknown. The extern rows join the callable table here,
@@ -36535,7 +37639,7 @@ pub fn lower_to_ir_refs_at(src: Str, fname: Str, rows: List[Str]) -> Str {
   let a = ir_walk(ts, 0, mk_iracc("", "", false, false, plan.colored, slots), fname, al, src_text(src))
   let ver = a.v3 ? "3" : (a.v2 ? "2" : "1")
   let fo = fns_walk(ts, 0, "", return_only_rows(ts, case_binds(ts, plan.al), plan.al), plan.colored, own_program_summary(ts),
-                    plan.al, plan.monos, plan.origins, fnty, Map.empty())
+                    alx, plan.monos, plan.origins, fnty, Map.empty())
   // issue #2317: the lifted block-arm helpers join after every module fn and
   // before the `_revl_sync` clones; a clone calls its origin's helpers.
   let taken = lift_taken(ts)
@@ -36569,7 +37673,7 @@ pub fn lower_to_ir_refs_at(src: Str, fname: Str, rows: List[Str]) -> Str {
   // section writes no key at all (a document with no test in it stays
   // byte-identical to what this producer emitted before).
   let secs = test_secs_walk(ts, 0, { tests: "", faults: "" }, return_only_rows(ts, case_binds(ts, al), al),
-                            own_program_summary(ts), al)
+                            own_program_summary(ts), alx)
   if (secs.tests != "") { out = out.concat(", \"tests\": [").concat(secs.tests).concat("]") }
   if (secs.faults != "") {
     out = out.concat(", \"fault_tests\": [").concat(secs.faults).concat("]")
@@ -38521,6 +39625,14 @@ component C provides s: S {
   assert v == ""
 }
 
+test "a validated record response schema is closed (issue #3196)" {
+  // the reference record branch emits `additionalProperties: false`, so the
+  // self-host producer must too: the grammar and the wire schema always closed
+  // the record, and the validator is what accepted an undeclared member.
+  let ir = lower_to_ir("type Row = { name: Str } service S { emission validated fn get(p: Str) -> Row }")
+  assert str_has(ir, "\"response_schema\": {\"type\": \"object\", \"properties\": {\"name\": {\"type\": \"string\"}}, \"required\": [\"name\"], \"additionalProperties\": false}")
+}
+
 test "a verified method effect with a site undo is refused (T1)" {
   let v = admit_src("""service W { fn put(k: Str) }
 component Widget provides w: W {
@@ -39644,7 +40756,7 @@ test "lower_to_ir keeps both fns around a one-line named test block" {
   // named spelling this dropped `two` from the IR entirely, silently. The
   // `tests` section is now emitted too, byte-identical to the reference.
   assert lower_to_ir("""fn one() -> Int { return 1 } test "t" { assert one() == 1 } fn two() -> Int { return 2 }""")
-    == """{"ir_version": 3, "services": {}, "components": [], "functions": [{"name":"one","params":[],"returns":"Int","public":false,"body":[{"step":"return","expr":{"kind":"lit","value":1}}]},{"name":"two","params":[],"returns":"Int","public":false,"body":[{"step":"return","expr":{"kind":"lit","value":2}}]}], "tests": [{"name": "t", "body": [{"step":"assert","expr":{"kind":"bin","op":"==","left":{"kind":"call","callee":{"kind":"var","name":"one"},"args":[]},"right":{"kind":"lit","value":1}}}]}]}"""
+    == """{"ir_version": 3, "services": {}, "components": [], "functions": [{"name":"one","params":[],"returns":"Int","public":false,"body":[{"step":"return","expr":{"kind":"lit","value":1}}]},{"name":"two","params":[],"returns":"Int","public":false,"body":[{"step":"return","expr":{"kind":"lit","value":2}}]}], "tests": [{"name": "t", "body": [{"step":"assert","expr":{"kind":"bin","op":"==","left":{"kind":"call","callee":{"kind":"var","name":"one"},"args":[]},"right":{"kind":"lit","value":1}},"file":"<string>","line":1,"source":"one() == 1"}]}]}"""
 }
 
 test "lower_to_ir lowers a config read in a provide method (component spine)" {

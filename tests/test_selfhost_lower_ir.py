@@ -534,6 +534,20 @@ def test_native_ir_types_a_constructor_in_scrutinee_position(lower_to_ir):
     assert [a["payload_type"] for a in ok_arms] == ["Int", "Any"]
     assert native == reference
 
+    # issue #2472: an INLINE user generic variant scrutinee (`match Jj(1)`) now
+    # types `Mb[Int]` rather than the bare head, and the reference's
+    # spelling-keyed `_arm_payload_type` stamps NO `payload_type` on its arms.
+    # The bare head used to match the case table's ADT exactly and stamped the
+    # declared `T` — a latent IR divergence this pins closed.
+    generic = (
+        "type Mb[T] = Jj(T) | Nn\n"
+        "fn inline() -> Int { return match Jj(1) { Jj(v) => v, Nn => 0 } }\n"
+    )
+    gen_ref = compile_source(generic)["functions"]
+    gen_native = json.loads(lower_to_ir(generic))["functions"]
+    assert "payload_type" not in gen_ref[0]["body"][0]["expr"]["arms"][0]
+    assert gen_native == gen_ref
+
 
 def test_native_ir_types_a_map_lookup(lower_to_ir):
     """Item 391 — `lookup` was the one `_BUILTIN_SIG` row the self-host method
@@ -951,9 +965,13 @@ def test_native_ir_matches_reference_services(lower_to_ir, rel):
     ("Result[Untrusted[Str], Str]", "Untrusted"),
     ("Opt[Secret[Str]]", "Secret"),
     ("Result[Untrusted[Str], Secret[Str]]", "Untrusted"),
+    ("Result[Secret[Str], Untrusted[Str]]", "Untrusted"),
+    ("Secret[Result[Untrusted[Str], Str]]", "Secret"),
     ("Secret[Str]", "Secret"),
     ("Result[Str, Str]", None),
     ("Opt[(Secret[Str]) -> Int]", None),
+    ("Trusted[Result[Untrusted[Str], Secret[Str]]]", None),
+    ("Result[Untrusted[Str], (Secret[Str]) -> Int]", "Untrusted"),
 ])
 def test_native_ir_stamps_a_nested_return_qualifier_like_the_reference(
         lower_to_ir, returns, qual):
@@ -967,6 +985,11 @@ def test_native_ir_stamps_a_nested_return_qualifier_like_the_reference(
     assert native["services"] == reference["services"]
     assert reference["services"]["W"]["methods"]["get"].get(
         "returns_qualifier") == qual
+    # issue #3238: a return holding both stamps the full set beside the primary
+    both = "Untrusted" in returns and "Secret" in returns \
+        and "->" not in returns and not returns.startswith("Trusted")
+    assert reference["services"]["W"]["methods"]["get"].get(
+        "returns_qualifiers") == (["Untrusted", "Secret"] if both else None)
 
 
 @pytest.mark.parametrize("rel", CORPUS)
@@ -1073,6 +1096,23 @@ def test_no_native_ir_document_carries_a_manifest(lower_to_ir):
         assert "manifest" not in native, rel
 
 
+def _without_assert_sites(value):
+    """Strip the reference-only `assert` source metadata (issue #3499).
+
+    The reference emitter reads `file`/`line`/`source` off an assert step to
+    name the author's line. The native/selfhost producer has no source spans,
+    so the parity claim below is over the lowered semantics both sides share.
+    """
+    if isinstance(value, dict):
+        if value.get("step") == "assert":
+            return {k: _without_assert_sites(v) for k, v in value.items()
+                    if k not in ("file", "line", "source")}
+        return {k: _without_assert_sites(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_without_assert_sites(v) for v in value]
+    return value
+
+
 @pytest.mark.parametrize("rel", CORPUS)
 def test_native_ir_matches_reference_bodies_where_covered(lower_to_ir, rel):
     """Where the native producer emits a component `body` (item 242: the FULL
@@ -1086,7 +1126,8 @@ def test_native_ir_matches_reference_bodies_where_covered(lower_to_ir, rel):
     for comp in native["components"]:
         if "body" in comp:
             covered += 1
-            assert comp["body"] == ref_by_name[comp["name"]]["body"], comp["name"]
+            assert (_without_assert_sites(comp["body"])
+                    == _without_assert_sites(ref_by_name[comp["name"]]["body"])), comp["name"]
     if rel == "services_basic.rvl":
         # the capstone-intersection document: both its components carry a body
         assert covered == 2
@@ -1153,7 +1194,8 @@ def test_native_ir_matches_reference_functions(lower_to_ir, rel):
     src = (CORPUS_DIR / rel).read_text(encoding="utf-8")
     native = json.loads(lower_to_ir(src))
     reference = compile_source(src)
-    assert native.get("functions") == reference.get("functions")
+    assert (_without_assert_sites(native.get("functions"))
+            == _without_assert_sites(reference.get("functions")))
 
 
 @pytest.mark.parametrize("rel", CORPUS)
@@ -1757,6 +1799,36 @@ def test_the_host_acquisition_oracle_is_not_vacuous(lower_to_ir):
     assert native != corrupted
 
 
+# Issue #3350: a component `let-effect` binder goes through the reference's
+# `_safe_name` (`Env.bind_local`), so a provider capture spelled like a host
+# name (`ctx`) is declared as `ctx_` and every later read, in the `undo` and in
+# the provide methods, is `ctx_`. The producer wrote the source spelling.
+_CAPTURE_SOURCE = """service Store {{ fn get(key: Str) -> Opt[Int] }}
+component Ledger provides store: Store {{
+  let {name} = effect Map.new() undo {name}.drop()
+  provide store {{
+    fn get(key) = {name}.get(key)
+  }}
+}}
+"""
+
+
+@pytest.mark.parametrize("name,want", [("ctx", "ctx_"), ("self", "self_"),
+                                       ("frame", "frame_"), ("store", "store")])
+def test_native_ir_escapes_a_component_let_effect_binder_as_the_reference(
+        lower_to_ir, name, want):
+    source = _CAPTURE_SOURCE.format(name=name)
+    reference = compile_source(source)["components"][0]
+    native = json.loads(lower_to_ir(source))["components"][0]
+    step = reference["body"][0]
+    assert step["bind"] == want
+    assert step["undo"]["target"] == {"kind": "name", "id": want}
+    read = reference["body"][1]["methods"][0]["body"][0]["expr"]
+    assert read["target"] == {"kind": "name", "id": want}
+    assert "body" in native, "the component body is dropped"
+    assert native == reference
+
+
 _REALM_SOURCE = """service Store { fn put(key: Str, val: Str) }
 service Reader { fn read(key: Str) -> Str }
 component AuditReader requires store: Store provides reader: Reader {
@@ -1848,6 +1920,35 @@ def test_the_idempotent_fixture_lowers_to_the_reference(lower_to_ir):
     assert [e.get("register") for e in reference["externs"]] == ["declared",
                                                                  "keyed"]
     assert native["externs"] == reference["externs"]
+
+
+def test_declared_extern_reach_lowers_to_the_reference(lower_to_ir):
+    """Issue #2971: `reaches [...]` after the extern return type lowers to the
+    reference's `reach: {"caps", "basis"}` key in the self-host producer. The
+    clause sits outside the item-241 covered surface until the producer reads
+    it, so before this the declaration either dropped the whole `externs`
+    section or emitted an entry without the key."""
+    source = (
+        "extern emission[fs] fn write(p: Str) -> Int\n"
+        "reaches [fs]\n"
+        "= @py { return 1 }\n"
+        "extern pure fn env(n: Str) -> Str\n"
+        "reaches [*]\n"
+        "= @py { return n }\n"
+        "extern pure fn none(n: Int) -> Int\n"
+        "reaches []\n"
+        "= @py { return n }\n"
+        "extern pure fn plain(n: Int) -> Int\n"
+        "= @py { return n }\n")
+    reference = compile_source(source)
+    native = json.loads(lower_to_ir(source))
+    assert "externs" in native, "the externs section was dropped"
+    assert native["externs"] == reference["externs"]
+    reaches = {e["name"]: e.get("reach") for e in native["externs"]}
+    assert reaches["write"] == {"caps": ["fs"], "basis": "declared"}
+    assert reaches["env"] == {"caps": ["*"], "basis": "declared"}
+    assert reaches["none"] == {"caps": [], "basis": "declared"}
+    assert reaches["plain"] is None
 
 
 # ------------------------------------------- issue #2012: bound secrets

@@ -66,6 +66,7 @@ regenerated rather than edited.
 | bench-selfhost.md | live-owned (not audited) | 49 |  |
 | boundary-policy.md | needs-work | 27 |  |
 | bundle.md | needs-work | 0 |  |
+| call-budget-proposal.md | current | 0 |  |
 | capabilities.md | needs-work | 46 |  |
 | capability-attenuation.md | needs-work | 25 |  |
 | capability-realm-placement.md | needs-work | 11 |  |
@@ -78,6 +79,7 @@ regenerated rather than edited.
 | composition-layers.md | needs-work | 20 |  |
 | composition-rows.md | needs-work | 24 |  |
 | conformance.md | needs-work | 0 |  |
+| context.md | needs-work | 0 |  |
 | contract-errata.md | needs-work | 56 | yes |
 | crash-recovery.md | needs-work | 51 |  |
 | dash.md | current | 0 |  |
@@ -95,6 +97,7 @@ regenerated rather than edited.
 | fault-tests.md | needs-work | 71 |  |
 | federation.md | current | 16 |  |
 | fix-code.md | needs-work | 10 |  |
+| float-math-proposal.md | current | 0 |  |
 | fmt.md | needs-work | 1 |  |
 | frontend-assets.md | needs-work | 13 |  |
 | function-specs.md | needs-work | 0 |  |
@@ -169,10 +172,11 @@ regenerated rather than edited.
 | stdlib-2.0.md | current | 0 | yes |
 | stdlib-json.md | needs-work | 56 |  |
 | stdlib-list.md | current | 14 |  |
+| stdlib-memory.md | current | 0 |  |
 | stdlib-str.md | current | 13 |  |
 | stdlib-value.md | current | 26 |  |
 | stdlib-version.md | needs-work | 0 |  |
-| strings.md | needs-work | 39 |  |
+| strings.md | needs-work | 43 |  |
 | substrate-boundary.md | needs-work | 0 |  |
 | swap.md | needs-work | 19 |  |
 | syntax-2.0.md | needs-work | 0 |  |

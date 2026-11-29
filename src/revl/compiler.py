@@ -35,7 +35,7 @@ from .lower import IR_SCHEMA_REVISIONS, IR_TOPLEVEL_FIELDS, check_and_lower
 from .lower import _same_file_two_copies
 from .parser import ExternDecl, FnDecl, Parser, Program, ServiceDecl, TypeDecl, parse_text
 from .type_arity import check_declared_type_arity as _check_declared_type_arity
-from .typecheck import format_type, parse_type
+from .typecheck import _BUILTIN_TYPE_NAMES, format_type, parse_type
 
 
 # issue #2547: the rule for files under `.revl/export/`, an
@@ -300,7 +300,7 @@ def escaping_use_path(path: str) -> bool:
     return normalized == ".." or normalized.startswith(".." + os.sep)
 
 
-def _read_module_text(abs_path: str) -> str:
+def _read_module_text(abs_path: str, *, raw_texts: dict[str, str] | None = None) -> str:
     """Read a `use`d module's text from disk, exactly once (issue #1779).
 
     `_ModuleLoader.load` reads through this and parses the text it returns, so
@@ -310,8 +310,15 @@ def _read_module_text(abs_path: str) -> str:
     holding a loader: `tests/test_admission_use_confinement.py` patches it to
     prove that a confined compile consults nothing on disk, and that the
     patched seam is on the read path at all."""
-    with open(abs_path, encoding="utf-8") as handle:
-        return handle.read()
+    if raw_texts is None:
+        with open(abs_path, encoding="utf-8") as handle:
+            return handle.read()
+    # Preserve the exact UTF-8 input (including line endings) for a caller
+    # comparing compiles. The parser still receives its usual normalized text.
+    with open(abs_path, encoding="utf-8", newline="") as handle:
+        raw = handle.read()
+    raw_texts[abs_path] = raw
+    return raw.replace("\r\n", "\n").replace("\r", "\n")
 
 
 class _ModuleLoader:
@@ -335,7 +342,8 @@ class _ModuleLoader:
                  profile: AdmissionProfile | None = None,
                  profiles: dict[str, AdmissionProfile | None] | None = None,
                  operator_sources: dict[str, str] | None = None,
-                 *, disk_relative_use: bool = True) -> None:
+                 *, disk_relative_use: bool = True,
+                 record_module_inputs: bool = False) -> None:
         # issue #3152: whether a `use` in an in-memory module may resolve
         # relative to that module's own (caller-named) directory on disk. True
         # is the historical behaviour and every operator door keeps it; the
@@ -405,6 +413,17 @@ class _ModuleLoader:
         # MCP door reads it to tell whether a compile reached a file an export
         # wrote, which `dependencies` cannot say for an install-origin path.
         self.disk_reads: dict[str, str] = {}
+        # Opt-in witness for comparing two compiles. Equal file contents alone
+        # do not establish that each use resolved to the same module.
+        self.module_resolutions: list[tuple] | None = [] if record_module_inputs else None
+        self.module_realpaths: dict[str, str] = {}
+        self.module_raw_texts: dict[str, str] = {}
+        # issue #3198: every NON-module host file this compile read from disk: a
+        # `@backend file` body, a `ref` target, an `asset`. A container-sandboxed
+        # process re-compiles its roots inside the boundary (item 337), so the
+        # driver has to mount exactly these files too; they are reported through
+        # `compile_files(report=)`'s `host_file_reads` key, outside the IR.
+        self.host_file_reads: set[str] = set()
         # issue #2195: `(realpath(stdlib_root()), str(stdlib_root().parent))`,
         # taken once per loader instead of once per origin question.
         self._stdlib_paths: tuple[str, str] | None = None
@@ -498,7 +517,8 @@ class _ModuleLoader:
             except OSError:
                 return
         row = _gen_types.check_generated_header(head, abs_path, self._sources,
-                                                virtual is not None)
+                                                virtual is not None,
+                                                reads=self.host_file_reads)
         if row is not None and row not in self.generated_from:
             self.generated_from.append(row)
 
@@ -574,10 +594,10 @@ class _ModuleLoader:
         virtual_importer = in_memory or self.has_source(importer_path)
         if virtual_importer and not self._disk_relative_use:
             if self.has_source(primary):
-                self._note_stdlib_shadow(use.path, primary, "importer-relative")
+                self._note_resolved_use(importer_path, use.path, primary, "importer-relative")
                 return primary
         elif self._exists(primary):
-            self._note_stdlib_shadow(use.path, primary, "importer-relative")
+            self._note_resolved_use(importer_path, use.path, primary, "importer-relative")
             return primary
         for base in self._search_path:
             candidate = os.path.join(base, use.path)
@@ -598,7 +618,7 @@ class _ModuleLoader:
                 if _contained(os.path.realpath(candidate),
                               os.path.realpath(base)):
                     self._install_root_of.setdefault(os.path.abspath(candidate), base)
-                self._note_stdlib_shadow(use.path, candidate, f"search path {base}")
+                self._note_resolved_use(importer_path, use.path, candidate, f"search path {base}")
                 return candidate
         if not self._disk_relative_use:
             # Issue #3152: do not hand the caller the install tree either, and
@@ -676,8 +696,8 @@ class _ModuleLoader:
             category="admission",
         )
 
-    def _note_stdlib_shadow(self, written: str, resolved: str,
-                            origin: str) -> None:
+    def _note_resolved_use(self, importer: str, written: str, resolved: str,
+                           origin: str) -> None:
         """Record a `use "stdlib/..."` that resolved somewhere OTHER than the
         stdlib this compiler ships (roadmap 422 F7).
 
@@ -701,6 +721,9 @@ class _ModuleLoader:
         the substitute is hostile, and a vendored copy is the common honest
         case. The drift check (item 389, `revl doctor`) is the other half and
         answers a different question: which VERSION, not which FILE."""
+        if self.module_resolutions is not None:
+            self.module_resolutions.append((importer, written, resolved,
+                                            os.path.realpath(resolved), origin))
         if not written.startswith("stdlib/"):
             return
         real = os.path.realpath(resolved)
@@ -740,7 +763,11 @@ class _ModuleLoader:
                 # re-read of a path that may have moved. The read goes through
                 # the named `_read_module_text` seam so a confined compile can
                 # still be proved to touch nothing on disk.
-                read = _read_module_text(abs_path)
+                if self.module_resolutions is not None:
+                    read = _read_module_text(abs_path, raw_texts=self.module_raw_texts)
+                    self.module_realpaths[abs_path] = os.path.realpath(abs_path)
+                else:
+                    read = _read_module_text(abs_path)
                 program = parse_text(read, abs_path)
                 self.disk_reads[abs_path] = read
                 self._note_dependency(abs_path, read)
@@ -769,7 +796,8 @@ class _ModuleLoader:
             # virtual (in-memory) module resolves ONLY through the sources map
             # (no disk fallback, re-review F5).
             _resolve_body_files(program, os.path.dirname(abs_path),
-                                self._sources, virtual is not None)
+                                self._sources, virtual is not None,
+                                reads=self.host_file_reads)
             # item 396 option B: resolve external host-MODULE refs against the
             # ROOT-tree jail (a different root than A's per-module jail: B's file
             # must be reachable at deploy time through one import root). A ref
@@ -792,7 +820,8 @@ class _ModuleLoader:
                             or _program_has_asset(program) else None)
             _resolve_refs(program, os.path.dirname(abs_path),
                           self._root_dirs(), self._sources, virtual is not None,
-                          install_root=install_root)
+                          install_root=install_root,
+                          reads=self.host_file_reads)
             # item 459 F1: resolve every `asset "<path>"` under the SAME jail
             # the ref above resolves under (same roots, same origin rule, same
             # containment check). After this each asset node is a record
@@ -802,7 +831,8 @@ class _ModuleLoader:
             _resolve_assets(program, os.path.dirname(abs_path),
                             self._root_dirs(), self._sources,
                             virtual is not None,
-                            install_root=install_root)
+                            install_root=install_root,
+                            reads=self.host_file_reads)
             if py_bodies:
                 _check_user_py_body_imports(
                     program, install_root is not None
@@ -828,6 +858,7 @@ class _ModuleLoader:
                 if use.names is not None:
                     for name in use.names:
                         self._import_named(module, used, name, use.line)
+                    self._refuse_import_declared_locally(module, used, use)
                 else:
                     if use.alias in module.aliases:
                         raise RevlError(abs_path, use.line,
@@ -839,6 +870,31 @@ class _ModuleLoader:
         except Exception:
             self._stack.pop()
             raise
+
+    def _refuse_import_declared_locally(self, importer: _LoadedModule,
+                                        used: _LoadedModule, use) -> None:
+        """Issue #3364: a name in a `use` list that is a fn or extern of the
+        used module may not also be declared by the importing module. Two
+        declarations of one name in a file are a duplicate; an import and a
+        declaration are the same collision, and the compiler used to pick the
+        local one without a word, so every call in the module reached it and
+        the imported one was unreachable. Refused at the local declaration, the
+        way a duplicate is. `use ... as alias` lists no names and is not
+        affected."""
+        imported = [name for name in use.names
+                    if name in used.public_fns or name in used.public_externs]
+        if not imported:
+            return
+        local = sorted(
+            (decl.line, decl.name)
+            for decl in list(importer.program.fn_decls) + list(importer.program.externs)
+            if decl.name in imported)
+        if local:
+            line, name = local[0]
+            raise RevlError(
+                importer.path, line,
+                f"`{name}` is imported from {use.path} on line {use.line} and "
+                f"declared on line {line}; rename one of them")
 
     def _import_named(self, importer: _LoadedModule, used: _LoadedModule,
                       name: str, line: int) -> None:
@@ -874,6 +930,14 @@ class _ModuleLoader:
             raise RevlError(importer.path, line,
                             f"`{name}` is module-private in `{where}` and cannot be imported (G1)",
                             hint=f"mark `extern {name}` as `pub extern` in {where}")
+        if name in _BUILTIN_TYPE_NAMES:
+            # issue #3507: a builtin type (e.g. `Value`) is reserved, not a
+            # declaration in the named module — say so and say to drop it from
+            # the `use` list instead of "not a public declaration".
+            raise RevlError(importer.path, line,
+                            f"`{name}` is a builtin type: use it without importing it",
+                            hint=f"remove `{name}` from this `use` list — builtin type "
+                                 f"names are in scope everywhere")
         raise RevlError(importer.path, line,
                         f"`{name}` is not a public declaration in `{where}`")
 
@@ -1114,6 +1178,59 @@ def _canonicalize_identical_module_copies(
         loader._cache[path] = canonical(module)
 
 
+def _refuse_composition_document(program, filename: str) -> None:
+    """Issue #3532: a composition document (a `composition`/`layer` declaration)
+    is not a module. The module compiler admits no rows from it and used to
+    answer OK with zero components, so the session verbs (revl_check,
+    revl_load, ...) saw an empty document with no error and no warning.
+    Refuse by name and point at the composition admission path."""
+    decl = None
+    kind = ""
+    if program.compositions:
+        decl, kind = program.compositions[0], "composition"
+    elif program.layers:
+        decl, kind = program.layers[0], "layer"
+    if decl is None:
+        return
+    raise RevlError(
+        filename, getattr(decl, "line", 0) or 0,
+        f"this is a {kind} document (`{kind} {getattr(decl, 'name', '')}`), not a "
+        f"module — the module compiler admits no rows from it and would answer "
+        f"OK with zero components",
+        hint=f"admit it through the composition path (`revl audit` / `revl run` "
+             f"over the document, or `admit_composition` / `compile_composition`), "
+             f"where its rows, layers and row config are resolved")
+
+
+def _has_module_decls(program) -> bool:
+    return any((program.services, program.components, program.type_decls,
+                program.event_decls, program.fn_decls, program.externs,
+                program.secrets, program.retentions, program.model_roles,
+                program.model_councils, program.tests, program.fault_tests,
+                program.prop_tests, program.capability_decls))
+
+
+def _refuse_prelinker_document(program, filename: str) -> None:
+    """Issue #3532: a composition/layer document reaching the MODULE compile
+    path used to return OK with zero components — the lowerer never reads those
+    decls, so the session verbs checked and planned an empty document. Refuse
+    by name instead; rows are admitted through the composition path (`revl run`
+    / `revl audit` / `revl compile` resolving the document, `admit_composition`).
+    A file that mixes module decls with a composition keeps the module path
+    (its components are not empty)."""
+    for decls, kind in ((program.compositions, "composition"),
+                        (program.layers, "layer")):
+        if decls and not _has_module_decls(program):
+            decl = decls[0]
+            raise RevlError(
+                filename, getattr(decl, "line", 1),
+                f"this is a {kind} document (`{kind} {decl.name}`), not a module — "
+                f"the module compiler admits no components from it",
+                hint=f"admit it through the composition path: `revl run` / `revl audit` "
+                     f"/ `revl compile` resolve {kind} documents, or "
+                     f"`admit_composition` (src/revl/composition.py)")
+
+
 def compile_source(source: str, filename: str = "<string>",
                    manifest: dict | None = None,
                    replacing: tuple[str, ...] = (),
@@ -1149,6 +1266,8 @@ def compile_source(source: str, filename: str = "<string>",
             # issue #2547: text read from a file under `.revl/export/`
             profile = rule.source_profile(filename, profile)
         program = Parser(source, filename).parse()
+        _refuse_composition_document(program, filename)
+        _refuse_prelinker_document(program, filename)   # issue #3532
         if program.uses:
             use = program.uses[0]
             raise RevlError(filename, use.line,
@@ -1365,7 +1484,15 @@ def compile_files(paths: list[str], manifest: dict | None = None,
     module the loader read from the disk mapped to the text compiled for it,
     and `report["host_extern_sources"]`, the host-body extern names declared
     by each compiled source path. Extern names are unique after lowering, so a
-    name has one declaration source. It is never part of the returned document.
+    name has one declaration source. It also carries `report["disk_reads"]`
+    (every module read, install-origin ones included) and, from issue #3198,
+    `report["host_file_reads"]` (the NON-module files a `ref`, `asset` or
+    `@backend file` body read from disk), so a caller that has to reproduce
+    this compile elsewhere (the container-sandboxed runner's item-337
+    recompile) can name its exact input set. It is never part of the returned
+    document. With `report["record_module_inputs"] = True`, the report also
+    records the unnormalized disk text, real paths and use resolutions in
+    `report["module_inputs"]` for comparing two compiles.
 
     Under the export rule (`_export_rule`, issue #2547), on unless the MCP
     server turned it off, an operator compile that names or reaches a file
@@ -1418,12 +1545,20 @@ def _compile_files(paths: list[str], manifest: dict | None = None,
     # byte-identical for the default and single-profile paths.
     loader = _ModuleLoader(sources, profile, profiles=per_root_profiles,
                            operator_sources=operator_sources,
-                           disk_relative_use=disk_relative_use)
+                           disk_relative_use=disk_relative_use,
+                           record_module_inputs=bool(report is not None
+                                                     and report.get("record_module_inputs")))
     # item 396: mark every root abspath before loading, so the root-scoped
     # no-extern check and body-file resolution skip apply even to a root that is
     # reached as another root's `use` dependency.
     loader.mark_roots(os.path.abspath(p) for p in paths)
     root_modules = [_load_root(loader, path) for path in paths]
+    # issue #3532: a composition document handed to the module compiler must
+    # be refused by name, never compiled to an empty document.
+    for module in root_modules:
+        _refuse_composition_document(module.program, module.path)
+    for module, path in zip(root_modules, paths):   # issue #3532
+        _refuse_prelinker_document(module.program, path)
     _canonicalize_identical_module_copies(loader, root_modules)
 
     merged = Program(filename=paths[0] if paths else "<none>")
@@ -1754,6 +1889,11 @@ def _compile_files(paths: list[str], manifest: dict | None = None,
             # replacement must accept, so dropped entries stay in — the gate
             # compares the replacement's *accepted* shape against them.
             "handoffs": _running_handoffs(manifest),
+            # the declared-type table those hand-off spellings are written
+            # against: a nominal name in `handoffs` means what the RUNNING
+            # version declared it to be, which the replacement's own table
+            # cannot say. Absent for a manifest that carries none.
+            "handoff_types": manifest.get("types") or {},
             # item 186 / issue #86: what this admission WITHDRAWS from the
             # running composition — `replacing=` plus every running component
             # the candidate redeclares by name. `components` above is the
@@ -1881,6 +2021,16 @@ def _compile_files(paths: list[str], manifest: dict | None = None,
         # compiled for each.
         report["dependencies"] = dict(loader.dependencies)
         report["disk_reads"] = dict(loader.disk_reads)
+        if loader.module_resolutions is not None:
+            report["module_inputs"] = {
+                "resolutions": loader.module_resolutions,
+                "realpaths": loader.module_realpaths,
+                "raw_texts": loader.module_raw_texts,
+                "stdlib": loader._stdlib_real_and_parent(),
+            }
+        # issue #3198: the non-module files the compile read (ref, asset, host
+        # body), so a container-sandboxed recompile can be handed their mounts.
+        report["host_file_reads"] = sorted(loader.host_file_reads)
         host_extern_sources: dict[str, list[str]] = {}
         for name, (_extern, path) in _included_host_externs(included).items():
             host_extern_sources.setdefault(os.path.abspath(path), []).append(name)
@@ -1981,10 +2131,13 @@ def _reject_cross_module_case_collisions(included: list[_LoadedModule]) -> None:
     Deliberately NOT refused here:
 
     * the same file declaring both. The merge seam is where the two spellings
-      stop being visible to their author; inside one file they are, and the
-      single-module rule is unchanged (`examples/rejections/t18_type_alias_cycle
-      .rvl` declares exactly that shape and must keep refusing for its own
-      reason).
+      stop being visible to their author; inside one file the order is the
+      author's, and a `type` written before the ADT whose case shares its name
+      stays admitted (`examples/rejections/t18_type_alias_cycle.rvl` declares
+      that shape and must keep refusing for its own reason). The single-file
+      forms that do replace the constructor, a same-named `fn`, `extern` or
+      `component`, or a `type` written after the ADT, are refused by
+      `lower._refuse_case_name_collisions` (issue #3138).
     * two modules declaring the SAME case name on different ADTs. That one is
       already loud rather than silent: `lower.py::_case_table` drops an
       ambiguous case from the constructor table, so the use site refuses with

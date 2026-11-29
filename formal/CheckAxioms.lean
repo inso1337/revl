@@ -24,6 +24,18 @@ import RevL
 #print axioms RevL.G2.linkOK_requires_closed
 #print axioms RevL.G2.realm_separation_admitted
 #print axioms RevL.G2.same_realm_conflict_refused
+-- G2 over the IR image (issue #2739): the invariant stated over the lowered
+-- document the BACKENDS read (`provides`, the sparse `isolate` map and the
+-- document's own `templates`), from the source composition's link judgment and
+-- the document keeping the source's slots, with the admitted tenants document
+-- and the lost-realm and template mutations as witnesses.
+#print axioms RevL.G2.source_linkOK_ir_disjoint
+#print axioms RevL.G2.ir_disjoint_iff_source_disjoint
+#print axioms RevL.G2.tenants_ir_kept
+#print axioms RevL.G2.tenants_ir_disjoint
+#print axioms RevL.G2.isolate_entry_is_load_bearing
+#print axioms RevL.G2.lost_realm_is_caught_by_kept
+#print axioms RevL.G2.template_exclusion_is_load_bearing
 
 -- G3: the layering certificate excludes dependency cycles, and the link
 -- judgment supplies the certificate (so the hypothesis is dischargeable).
@@ -136,6 +148,20 @@ import RevL
 #print axioms RevL.CapCeilings.parameter_widening_refused
 #print axioms RevL.CapCeilings.ceiling_check_not_subsumed
 
+-- Item 260 / issue #2743: the emission cardinality bound. The crossing count
+-- the ceiling and budget theorems do NOT cover is proved over a small
+-- sequence/branch/bounded-loop syntax, and the corpus row (`CARD`) compares
+-- its fold against the number `src/revl/cardinality.py` reports; see
+-- RevL/Theorems/Cardinality.lean.
+#print axioms RevL.Cardinality.runs_le_bound
+#print axioms RevL.Cardinality.cardinality_not_vacuous
+#print axioms RevL.Cardinality.witness_seq_runs
+#print axioms RevL.Cardinality.witness_branch_runs
+#print axioms RevL.Cardinality.witness_branch_other_arm_runs
+#print axioms RevL.Cardinality.witness_loop_runs
+#print axioms RevL.Cardinality.body_bound_bounds_runs
+#print axioms RevL.Cardinality.witness_body_runs
+
 -- Item 294/66/260, STATUS.md TODO 2(a): `held` and `reach` DERIVED from
 -- the statement fragment instead of taken as given -- the capKeys bridge
 -- and the emit-step surface as lemmas, the unnameable receivers named,
@@ -188,6 +214,19 @@ import RevL
 #print axioms RevL.G9.sink_rules_are_distinct
 #print axioms RevL.G9.secret_refusal_is_load_bearing
 
+-- G9 two-run non-interference over a value model (issue #2738): the flow
+-- rules above are stated for labels; these are stated for runs of the value
+-- model in RevL.Lemmas.TaintLemmas, where crossings and joins add the inputs
+-- they read. The two breaking witnesses show the `Flow` hypothesis and the
+-- `confidential` proviso are load-bearing.
+#print axioms RevL.G9.secret_noninterference
+#print axioms RevL.G9.leak_needs_declassifier
+#print axioms RevL.G9.execution_labels_match_the_flow
+#print axioms RevL.G9.endorse_gate_preserves_foreign_origins
+#print axioms RevL.G9.noninterference_witness
+#print axioms RevL.G9.declassify_breaks_noninterference
+#print axioms RevL.G9.unadmitted_secret_endorse_breaks_noninterference
+
 -- TODO 3 / R4: the abort's residue surface is exactly what the runtime
 -- reports, stated over the small-step semantics that accumulates the log
 -- (soundness + completeness), plus the two runs that make it non-vacuous.
@@ -227,6 +266,18 @@ import RevL
 #print axioms RevL.A8.deferred_abort_run
 #print axioms RevL.A8.deferred_commit_run
 #print axioms RevL.A8.deferred_commit_run_from_queued
+#print axioms RevL.A8.commit_flush_is_discharged_or_owed
+#print axioms RevL.A8.flush_residue_run
+#print axioms RevL.A8.flush_crash_cut_witness
+#print axioms RevL.A8.flush_hypotheses_are_inhabited
+#print axioms RevL.A8.split_complete_is_sem
+#print axioms RevL.A8.crash_window_recovery
+#print axioms RevL.A8.orphan_is_invisible_to_recovery
+#print axioms RevL.A8.window_breaks_exact_residue
+#print axioms RevL.A8.crash_window_witness
+#print axioms RevL.A8.window_hypotheses_are_inhabited
+#print axioms RevL.A8.window_log_is_the_log_before_the_mutation
+#print axioms RevL.A8.mutate_witness
 #print axioms RevL.A8.revert_witness
 #print axioms RevL.A8.revert_witness_restores
 
@@ -405,6 +456,18 @@ import RevL
 #print axioms RevL.G1Access.declaring_admits
 #print axioms RevL.G1Access.fixtures_decided
 #print axioms RevL.G1Access.g1_access_not_vacuous
+-- Issue #2744, second slice: the classification of a root is per scope and the
+-- model's, not the exporter's. See RevL/Theorems/G1_KeyAccess.lean.
+#print axioms RevL.G1Access.classify_ok_iff
+#print axioms RevL.G1Access.scopeAccessB_iff
+#print axioms RevL.G1Access.componentAccessB_iff
+#print axioms RevL.G1Access.scopeAccess_iff_roots_declared
+#print axioms RevL.G1Access.undeclared_root_refuses_scope
+#print axioms RevL.G1Access.scope_access_mono
+#print axioms RevL.G1Access.other_scope_local_does_not_resolve
+#print axioms RevL.G1Access.same_use_two_classes
+#print axioms RevL.G1Access.file_kinds_resolve_without_a_requirement
+#print axioms RevL.G1Access.g1_scope_access_not_vacuous
 -- Issue #1808: A1 async colour. Reach of an async name through the `fn`
 -- graph within a fuel bound, the per-site rule (a sync method, an unawaited
 -- step and a teardown slot reach nothing async; an awaited step must), the
@@ -493,7 +556,7 @@ import RevL
 #print axioms RevL.G9Coverage.coversB_refuses_a_walk_that_seeds_a_trusted_param
 #print axioms RevL.G9Coverage.coversB_refuses_a_scope_the_body_does_not_have
 #print axioms RevL.G9Coverage.g9Coverage_not_vacuous
--- Issue #2744: G1 DECLARED-ACCESS COVERAGE. The `GA`/`G1` row decides the rule
+-- Issue #2744: G1 DECLARED-ACCESS COVERAGE. The `G1` row decides the rule
 -- over a component's access roots; this states that the walk which resolves
 -- those roots (the lowering walk) visits every scope, as many statements of
 -- each scope as it declares, and every declared parameter of each scope. See
@@ -597,3 +660,16 @@ import RevL
 #print axioms RevL.A5.fixtures_decided
 #print axioms RevL.A5.a5_not_vacuous
 #print axioms RevL.A5.witness_bites
+
+-- Issue #2741: a two-member parallel fan-out group over the shipped `SemStep`.
+-- `ParStep`/`ParSteps` run both members against one shared world and log, so
+-- G7 and A8 do not move. The theorems say every interleaving is a sequential
+-- run, what the abort that follows leaves (R4's equation), and why a member
+-- the plan-order run skips must have an inverse; see
+-- RevL/Theorems/ParallelFanout.lean.
+#print axioms RevL.Fanout.par_run_is_a_sequential_run
+#print axioms RevL.Fanout.group_abort_leaves_exactly_the_emissions
+#print axioms RevL.Fanout.group_abort_reverts_when_nothing_crossed
+#print axioms RevL.Fanout.both_interleavings_are_taken
+#print axioms RevL.Fanout.over_fired_witnessed_member_is_undone
+#print axioms RevL.Fanout.over_fired_emission_is_residue

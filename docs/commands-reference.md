@@ -10,14 +10,14 @@ The verb set, in the order the parser declares it:
 
 <!-- docgen:cli-verbs begin -->
 ```text
-compile  explain  grammar  idiom  adapt  doctor  scaffold  composition
-layer  audit  goal  policy  simulate  diff  changelog  update  version
-migrate  contract  erase-report  retention-receipt  receipts  plan
-apply  undo  canary  promote  query  fmt  quarantine  analyze  test  mcp
-gen-types  docs  import  export  sourcemap  serve  run  dev  recover
-act  estop  slo  branch  compare  replay  why  metrics  trace  profile
-pool  attest  dash  repair  bundle  emit  verify  deploy  deploy-admit
-federation-apply  truc
+compile  explain  context  grammar  idiom  adapt  doctor  scaffold
+composition  layer  audit  goal  policy  simulate  diff  changelog
+update  version  migrate  contract  erase-report  retention-receipt
+receipts  plan  apply  undo  canary  promote  query  fmt  quarantine
+analyze  test  mcp  gen-types  docs  import  export  sourcemap  serve
+run  dev  recover  act  estop  slo  branch  compare  replay  why
+metrics  trace  profile  pool  attest  dash  repair  bundle  emit
+verify  deploy  deploy-admit  federation-apply  truc
 ```
 <!-- docgen:cli-verbs end -->
 
@@ -154,7 +154,10 @@ Parse, check, link, and lower `FILES` to a backend IR document.
   provenance and origins are recorded against (default: the working
   directory). Ignored for module arguments.
 - `--json-diagnostics` - on rejection, print a structured diagnostic (code,
-  guarantee, expected/actual, `fix` hint) instead of the human rendering.
+  guarantee, expected/actual, `fix` hint) instead of the human rendering. A
+  refusal of the untrusted-author profile also carries `plain`: one sentence
+  for the person who wrote the source, naming their own identifier and no
+  internal term, for a product to show in place of the message (issue #3432).
 - `--taint-strict` - derive taint sinks and sources with no annotation (item
   249, slice D): a shell/exec/terminal-scoped crossing refuses untrusted
   input, and a web/net/fs/model/input emission mints its origin. Additive: a
@@ -243,6 +246,29 @@ Every idiom compiles, admits for an untrusted author, and, with its internal
 revl idiom                      # the list
 revl idiom emission-method      # one idiom, as text
 revl idiom effect-undo --json
+```
+
+### `revl context`
+
+The service declarations a component must provide and may require, cut
+verbatim from the source with no provider body, so an agent grounds on
+signatures instead of reading the composition. Builds from the parse: a
+component whose body does not check yet still gets its pack. Each service
+carries the clause to write, its providers, the `use` line when it lives in a
+non-root module, and a hash that moves on a signature edit and never on a doc
+edit ([context.md](context.md)).
+
+- `FILES` - the composition's `.rvl` files, required.
+- `--component NAME` - ground this component. Without it, every service the
+  files load. An unknown name exits 1 and lists the components.
+- `--budget TOKENS` - shrink the pack to fit: docs off, then collapse, from the
+  last service backwards. Every service stays named; `fits: false` when even
+  the collapsed pack is over.
+- `--json` - the rows, the pack, and its token size beside the raw files.
+
+```bash
+revl context examples/mediator.rvl --component NotesConsumer
+revl context examples/app/notes.rvl --component NotesConsole --budget 200 --json
 ```
 
 ### `revl grammar`
@@ -567,6 +593,18 @@ to `quarantine` when the policy declares `quarantine required`, and otherwise to
 the gate's own `refuse`. When several soft clauses fail, the strictest outcome
 wins (`review` over `canary` over `observe`).
 
+The `strength` facet (issue #2804) grades what a recorded promotion verdict
+licenses: `strength exact` holds only for an exact verdict, `strength sampled` for
+a promoted sample or better. Nothing produces `exact` yet, so the rule below grades
+a sampled-only candidate `review` and never `admit`. The clause's `fact` is the
+sentence an approver reads: `sampled, 30 observations, failure rate below 0.1 at 95
+percent on the paths the window exercised`, or `bound not quotable`, or `1 diverged,
+no bound quoted`.
+
+```
+component vendored-* review on evidence [strength exact] self-attested
+```
+
 The `--json` report carries an `outcome` object per component and one overall
 (worst) outcome. Each names the clause that decided it, except `admit`, where
 no clause decided anything and `decidedBy` is `null`. The overall outcome is the
@@ -627,9 +665,9 @@ capability verdict is the gate's own: the diff calls the same
 predicate reads, the deny-lists and the closed allow-lists. The admission
 refuses a crossing on more legs than those two, and the diff reads none of the
 rest: the agent-sandbox allow-list, the taint-flow tier, the approval and
-declassify rules, the per-component pair rule, the declaration-strength floors,
-the evidence bundle and the recovery surface all decide by facts a WAL does not
-carry. Every leg is named in
+declassify rules, the per-component and composition pair rules, the
+declaration-strength floors, the evidence bundle and the recovery surface all
+decide by facts a WAL does not carry. Every leg is named in
 the report and in `--json`, and a recorded pair whose surface moves on one of
 them is reported undecided with the leg named, never as unchanged, so a widening
 on a leg this diff cannot read is not reported clean.
@@ -960,10 +998,11 @@ revl diff before.ir.json after.rvl
 ### `revl migrate`
 
 Plan one component version change against the real consumers in a composition
-(issue #2685, first slice). Read-only: it joins the semantic diff, the derived
-semver bump, the consumer compatibility predicate and the declared state
-hand-off, and reports what a migration would require. It compiles the three
-inputs, admits nothing, swaps nothing and writes no file.
+(issue #2685). Read-only: it joins the semantic diff, the derived semver bump,
+the consumer compatibility predicate, the declared state hand-off and, with
+`--policy`, the operator's boundary policy, and reports what a migration would
+require. It compiles its inputs, admits nothing, swaps nothing and writes no
+file.
 
 - `OLD` - the old version of the component: a compiled composition document
   (`revl compile -o`) or a `.rvl` source (required).
@@ -975,6 +1014,10 @@ inputs, admits nothing, swaps nothing and writes no file.
   must also still run the OLD version: a composition already compiled against
   NEW is refused, because its consumers no longer pin the interface the plan
   is asking about.
+- `--policy POLICY_FILE` - a boundary policy
+  ([boundary-policy.md](boundary-policy.md)), evaluated over the composition as
+  it would stand after the migration: the old version's components replaced by
+  the new version's. See "The boundary policy" below.
 - `--json` - machine-readable plan. Exit status is 0 whenever a plan is
   produced; unreadable or insufficient inputs are nonzero. The classification
   travels in the plan, so a CI gate can decide on `classification` without this
@@ -986,8 +1029,8 @@ facts only:
 
 | classification | meaning |
 | --- | --- |
-| `refused` | a real consumer cannot move (its pinned shape broke) or the declared state hand-off cannot cross the swap |
-| `needs-approval` | the new version widens the measured authority surface (a new crossing or host backend, a weakened reach, a widened emission capability or emission ceiling, a dropped or weakened recovery), a consumer needs an authored adapter, or the successor drops the predecessor's state |
+| `refused` | a real consumer cannot move (its pinned shape broke), the declared state hand-off cannot cross the swap, or the boundary policy refuses the composition after the migration |
+| `needs-approval` | the new version widens the measured authority surface (a new crossing or host backend, a weakened reach, a widened emission capability or emission ceiling, a dropped or weakened recovery), the policy requires an approval for a capability the new version reaches, a consumer needs an authored adapter, or the successor drops the predecessor's state |
 | `needs-handoff` | the successor declares a compatible state hand-off; live state must cross the swap |
 | `needs-canary` | every real consumer can move, but the interface changed; exercise it on a canary slice first |
 | `safe` | no consumer work, no authority widening, no state crossing |
@@ -998,12 +1041,43 @@ exists. The adapter check uses the predicate's default opt-in map; an authored
 opt-in is supplied through `revl adapt --adapt`. The plan also reports whether
 the old version is removable (no consumer is still pinned to it) and whether a
 rollback is proven possible. `realm` is the empty string for the shared realm.
-A plan is not a gate: policy rules such as "refuse every widening" are a later
-slice.
+
+#### The boundary policy
+
+With `--policy`, the plan carries a `policy` block and the policy can refuse or
+gate the migration. The composition is evaluated before and after the
+migration, by the same `policy.evaluate` and approval admission the gate runs,
+and only what the migration changes counts:
+
+- `new` - a violation the migration introduces. Any kind but an approval
+  requirement refuses the plan (`refused`). A capability the policy marks
+  `requires approval` that the new version reaches makes it `needs-approval`:
+  the policy permits the reach once an approval is obtained and threaded, so the
+  plan names what to obtain. The gate still refuses the composition until that
+  approval edge is in the code.
+- `preexisting` - a violation the composition already has before the change.
+  It is reported, never blamed on the new version, so a composition that is
+  already out of policy does not read as refused by every plan.
+- `resolved` - a violation the migration removes.
+- `undecided` - the count of evidence rules, which read the candidate's
+  published evidence at the gate and cannot be decided from a compiled
+  document. They are reported, not failed for want of evidence. Register
+  floors read the audit alone and are decided like any other rule. The `mcp`
+  sandbox profile applies to components admitted through the MCP session, which
+  a plan has none of, so it never selects.
+
+No rule is added for migration. "Refuse any widening" is written the way it is
+for admission, as an allow-list: `component * may reach llm` refuses a version
+that starts reaching `mail`. A policy does not override the measured facts: a
+widening the policy allows is still `needs-approval`. A policy file that does
+not parse, or cannot be read, is an error (exit 1), never an empty policy.
+
+A plan is not a gate: `migrate` reports and never admits.
 
 ```bash
 revl migrate cache_v1.rvl cache_v2.rvl --against production.json
 revl migrate old.ir.json new.ir.json --against comp.json --json
+revl migrate cache_v1.rvl cache_v2.rvl --against production.json --policy boundary.policy
 ```
 
 ### `revl version`
@@ -1396,6 +1470,22 @@ Holds and opens a REPL by default; `--watch`, `--once`, or `--plan` change that.
   `--placement`, each process writes its own WAL (`FILE.<process>`) and FILE
   is the run's index; py processes only, unsandboxed, and no `revl swap`
   ([section 5d](crash-recovery.md#5d-recovering-a-placement-run-issue-1477)).
+- `--receipts-out FILE` - at teardown, write a signed, chained receipt per
+  consequential action the run's WAL recorded (issue #2757, see
+  [`revl receipts`](#revl-receipts)). A plain run journals emission crossings;
+  deferred emissions and approval spends are receipted when the log holds them.
+  Requires `--wal`, `--receipts-worker` and a key, and the single-process Python
+  backend; refused before anything boots otherwise. A chain that cannot be
+  completed is not written and the run exits non-zero, and a chain already at
+  the path is removed before the run. The verdict is `aborted` when the run
+  died, teardown failed or residue was left, and `committed` otherwise.
+- `--receipts-key PATH` - the receipt signing key file; falls back to
+  `REVL_RECEIPT_KEY_FILE` (a path) then `REVL_RECEIPT_KEY` (the secret), never
+  hardcoded.
+- `--receipts-worker NAME` - the identity the receipts attribute the run's
+  actions to.
+- `--receipts-session NAME` - the session the chain is bound to (default: the
+  WAL file's name without its extension).
 - `--require-settled-wal` - refuse a new run while the `--wal` file still
   holds unresolved emissions (crossings neither completed nor acknowledged
   with `revl recover --operator-resolved`); the run exits 1 and prints them.
@@ -2063,8 +2153,8 @@ for the key lifecycle and what the signature binds.
   private identity and the operator's PUBLIC one, so there is no secret here
   that could admit anybody, which is what makes running it on a machine the
   operator does not trust coherent. Every refusal names a link
-  (`task-signature`, `charter-identity`, `artifact-digest`, `replayed-task`,
-  ...) and is answered on the connection rather than dropped. It also answers
+  (`task-signature`, `charter-identity`, `artifact-digest`, `stale-task`,
+  `replayed-task`, ...) and is answered on the connection rather than dropped. It also answers
   `pool probe` with a signed heartbeat, after checking the probe against the
   same pinned operator key; a probe runs nothing.
   - `--charter PATH` - the charter this peer joined. A task must pin its
@@ -2089,7 +2179,14 @@ for the key lifecycle and what the signature binds.
     the pure-Python signer's timing leaks its key (issue #1460; see
     [tee-attestation-root.md](tee-attestation-root.md)).
   - `--workdir DIR` - where artifacts are written and run (default: a fresh
-    temporary directory removed on exit).
+    temporary directory removed on exit). The ids of the tasks this peer has run
+    are also kept here, in `seen@tasks.jsonl`, written before each run, so a
+    restarted peer refuses a task it already ran (`replayed-task`). Without it
+    nothing survives a restart; the freshness check below still applies. A task
+    whose signed `issued_at` is further from the peer's clock than the charter's
+    `join_window_s` (300 seconds by default), in either direction, is refused
+    on `stale-task` before it runs; a peer that cannot write the id down refuses
+    on `peer-state`.
   - `--timeout SECONDS` - how long one artifact may run (default 300).
   - `--once` - serve one task and exit.
 - `ledger` - the delivery ledger: every task dispatched, its state
@@ -2191,9 +2288,22 @@ anchoring option, is [design/570-action-receipt-chain.md](design/570-action-rece
   names `receipt_kind` (`effect-crossing` or `approval-use`), `task`,
   `component`, `capability`, `worker`, `input` and `result`; `bundle`,
   `policy`, `approval` and the two origins lists are optional.
+- `--wal FILE` - instead of `--actions`, derive the actions from a write-ahead
+  log (`revl run --wal`): every emission crossing, every deferred emission that
+  fired and every approval spend, in the order the log recorded them, with a
+  declared `Secret[T]` argument suppressed. Needs `--worker`. The rules, and
+  what is not covered, are section 12 of the design note.
+- `--worker NAME` - with `--wal`: the identity the receipts attribute the
+  actions to (the log holds none).
+- `--task NAME` - with `--wal`: the task the actions belong to (default: the
+  session name).
+- `--policy-digest HEX` - with `--wal`: the 64-hex digest of the policy in
+  force, bound as given; omitted means the run had none.
 - `--session NAME` - the session the chain belongs to (required).
 - `--session-verdict VERDICT` - `committed` or `aborted`, bound into every
-  receipt. Absence of the session commit marker is the abort verdict.
+  receipt. With `--actions` the default is `committed`. With `--wal` it is read
+  from the log (`commit-approved` or an `aborted` marker), and a log that says
+  neither is refused until this is given.
 - `--key PATH` - the signing key file; falls back to `REVL_RECEIPT_KEY_FILE` (a
   path) then `REVL_RECEIPT_KEY` (the secret), never a default in the tree.
 - `--salt HEX` - the 64-hex commitment salt; random when omitted.
@@ -3256,6 +3366,42 @@ An operator credential sent to the face is only an app request: the face has no
 `/mcp` endpoint and no operator route, and an `Authorization` header there is
 bound, untouched, only into a routed `Bearer` parameter for the application's
 own validation (item 457).
+
+**Updating a served composition without a restart (issue #3430).** The
+operator listener serves the compiler server's swap verbs on the face's
+session, so a new version is admitted and cut over while the face keeps its
+port and its process:
+
+```sh
+revl serve --http app.rvl --operator-listen 127.0.0.1:8471 \
+    --operator-profile ops.profile
+# ops.profile grants the operator that updates it:
+#   operator deploy key sha256:<sha256 of the bearer secret>
+#   operator deploy may swap, undo on *
+```
+
+Each step is one MCP `tools/call` to `http://127.0.0.1:8471/mcp` with
+`Authorization: Bearer <secret>` (any MCP client over the Streamable HTTP
+transport, [mcp-http-transport.md](mcp-http-transport.md)):
+
+1. `revl_plan` with `{"source": "<the new app.rvl>"}` (or `files`/`modules`):
+   the delta against the running composition, nothing applied. Needs no grant.
+2. `revl_swap` with the same arguments (grant `swap`): the candidate is admitted
+   against the running composition, then cut over. The face answers the next
+   app request from the new generation. A candidate admission refuses is an
+   `"ok": false` answer and the face keeps answering from the running one.
+3. `revl_undo` (grant `undo`) returns to the previous generation (`to` names an
+   older retained one), through the same admission.
+
+What a swap can change: operation bodies, components, wiring, anything the
+served surface does not show. What it cannot: the face's routes and public
+surface are bound at boot, so a successor that adds, drops or moves a route, or
+changes a served operation's parameters, return, route bindings or a type they
+name, is refused with `"code": "SERVED_SURFACE_CHANGED"`, naming each operation,
+and the running composition is untouched. Restart `revl serve` to serve a new
+surface, as `revl run --watch` asks for a change its boot-bound hosts cannot
+serve (issue #1569). An undo or rollback to a generation with another surface is
+refused the same way.
 
 ---
 

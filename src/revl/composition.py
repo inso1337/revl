@@ -25,7 +25,12 @@ which is the soundness argument 426 §3.3 relies on.
 **Header-only.** Resolution parses each row's source and reads the `component`
 declaration's HEADER (`requires` / `provides` / `config`) and nothing else. No
 body is lowered, so `revl composition --check` is cheap by construction (§1.3)
-and stays cheap when the fold (S2) lands on top of it.
+and stays cheap when the fold (S2) lands on top of it. One syntactic scan of
+the body is recorded beside the header: which config fields the body spells
+(`config.<field>`). It is not a lowering and decides no dataflow; the authority
+panel reads it only to tell a field the body never reads (provably pure) from
+one it does (where §8.4's flow to an emission or extern argument cannot be
+decided header-only, so the panel fails closed).
 
 Not in this slice, and deliberately: layers and the four patch operations (S2),
 incremental admission (S3), the confinement split and the per-root profile
@@ -36,22 +41,25 @@ so writing one is a parse error naming the clauses that do exist.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import posixpath
+from dataclasses import fields as _dc_fields
+from dataclasses import is_dataclass as _dc_is_dataclass
 from urllib.parse import urlsplit
 
 from ._paths import relpath_or_abs, stdlib_root
 from .admit_profile import AdmissionProfile
 from .errors import RevlError
 from .lower import _config_default_type
-from .parser import (SLO_IR_KEYS, Address, CompositionDecl, GrantDecl,
-                     IsolateStmt, LayerDecl, PlaceDecl, Program, RowDecl,
-                     parse_file)
+from .parser import (SLO_IR_KEYS, Address, CompositionDecl, ExprField, ExprVar,
+                     GrantDecl, IsolateStmt, LayerDecl, PlaceDecl, Postfix,
+                     Program, RowDecl, parse_file)
 from .synthesize import (
     HOST_SHIMS, OBSERVER_METHOD, cap_token, check_address, check_remotable,
     synthesize_provider)
 from .tls_pin import check_pin
-from .typecheck import compatible
+from .typecheck import compatible, parse_type
 
 # The project's own origin. Reserved and unmintable by anyone else: a third
 # party's rows are scoped to its `[trucs]` key, never to `.` (426 §1.2).
@@ -85,12 +93,48 @@ def origin_of(path: str, root: str | None = None) -> str:
 
 # ---------------------------------------------------------------- headers
 
+def _body_config_refs(body) -> set[str]:
+    """The config field names a component BODY spells (`config.<field>`).
+
+    A syntactic scan of the parse tree, not a lowering: it says nothing about
+    where a value flows, only whether the body reads the field at all. Two
+    parsers spell the access (`ExprField` in pure expressions and method
+    bodies, `Postfix` in the statement/capability expression parser), so both
+    shapes are read. Used by the authority panel to keep "no token" only for a
+    numeric/bool field the body never reads (§8.4/§8.7): a field the body does
+    read cannot be proven to feed pure computation header-only, so it is
+    authority-bearing and unclassifiable.
+    """
+    out: set[str] = set()
+
+    def walk(node) -> None:
+        if isinstance(node, ExprField):
+            if isinstance(node.target, ExprVar) and node.target.name == "config":
+                out.add(node.name)
+        elif isinstance(node, Postfix) and node.head == "config" \
+                and node.ops and node.ops[0].args is None:
+            out.add(node.ops[0].name)
+        if _dc_is_dataclass(node):
+            for field in _dc_fields(node):
+                walk(getattr(node, field.name))
+        elif isinstance(node, (list, tuple)):
+            for item in node:
+                walk(item)
+        elif isinstance(node, dict):
+            for item in node.values():
+                walk(item)
+
+    walk(body)
+    return out
+
+
 class _Header:
-    """The header half of one `component` declaration: what §1.3 needs and
-    nothing else. Built from the parse tree, with no body lowered."""
+    """The header half of one `component` declaration: what §1.3 needs, plus
+    the syntax-only record of which config fields the body reads. Built from the
+    parse tree, with no body lowered."""
 
     __slots__ = ("name", "source", "provides", "requires", "config", "realms",
-                 "line")
+                 "line", "config_uses")
 
     def __init__(self, decl, source: str):
         self.name = decl.name
@@ -99,6 +143,13 @@ class _Header:
         self.provides = {key: (svc, line) for key, svc, line in decl.provides}
         self.requires = {key: (svc, line) for key, svc, line in decl.requires}
         self.config = {cfg.name: cfg for cfg in decl.config}
+        # 426 §8.4/§8.7: the fields the body READS, so the panel can tell a
+        # numeric/bool config value that feeds pure computation (the body never
+        # mentions it) from one that might reach an emission or extern argument.
+        # Intersected with the declared header fields, so a reference to an
+        # undeclared field (refused later by lowering) cannot affect the panel.
+        self.config_uses = frozenset(
+            name for name in _body_config_refs(decl.body) if name in self.config)
         # The claim set G2 keys on is `(key, realm)` (426 §1.1), and the realm
         # comes from `isolate <key> in realm(<name>)`, which is a BODY statement.
         # `_component_header_stub` (lower.py:5195) drops it because it is
@@ -142,12 +193,12 @@ class Row:
     __slots__ = ("label", "origin", "source", "component", "claims",
                  "extra_claims", "requires", "config", "granted", "line",
                  "provenance", "remote", "seam", "open", "reach", "place",
-                 "host", "services")
+                 "host", "services", "config_uses")
 
     def __init__(self, label, origin, source, component, claims, extra_claims,
                  requires, config, granted, line, provenance=None, remote=None,
                  seam=None, open=None, reach=None, place=None, host=None,
-                 services=None):
+                 services=None, config_uses=None):
         self.label = label
         self.origin = origin
         self.source = source
@@ -179,6 +230,11 @@ class Row:
         # was not written, so a row that uses neither is byte-identical.
         self.open = open              # set[str] | None
         self.reach = reach            # dict[str, str] | None
+        # 426 §8.4/§8.7: the config fields this row's component body reads,
+        # recorded by header resolution so the authority panel can keep "no
+        # token" only for a numeric/bool field proven to feed pure computation.
+        # Not in the IR: it is a panel-input fact, not part of the row contract.
+        self.config_uses = frozenset(config_uses or ())
         # item 424 R3: the placement fact — `{"process": str, "backend": str?}`
         # — for a row a `place` statement targets. `None` for a row nobody
         # placed. Like `remote`/`seam`, an ADMISSION fact beside the wiring, not
@@ -419,7 +475,29 @@ def _check_claims(row: RowDecl, header: _Header, doc: str,
     return claims, extra
 
 
-def _row_value_type(value: object, declared: str | None) -> str | None:
+def _variant_wire_type(value: object, declared: str | None,
+                       types: dict | None) -> str | None:
+    """Issue #3595: the host-config encoding of a variant value is the wire
+    tag `{"$kind": "<case>"}` (plus `"$value"` for a payload case). It types as
+    the declared variant when the tag names one of its cases. Any other dict
+    for a variant-declared field types as a mismatch, so the load-time check
+    refuses it naming the field and the declared type. None when the field is
+    not a variant (records and scalars are untouched)."""
+    if not isinstance(declared, str) or not types:
+        return None
+    head, _ = parse_type(declared)
+    entry = types.get(head)
+    if not (isinstance(entry, dict) and entry.get("kind") == "variant"):
+        return None
+    kind = value.get("$kind") if isinstance(value, dict) else None
+    if isinstance(kind, str) and any(case.get("name") == kind
+                                     for case in entry.get("cases") or []):
+        return declared
+    return f'variant wire tag {{"$kind": {kind!r}}}'
+
+
+def _row_value_type(value: object, declared: str | None,
+                    types: dict | None = None) -> str | None:
     """Surface type of a row config value, for the check against `declared`.
 
     A scalar is typed as a config default is. A list (issue #3357) is typed
@@ -427,16 +505,22 @@ def _row_value_type(value: object, declared: str | None) -> str | None:
     otherwise the first element type that does not, so the refusal names it. An
     empty list takes the declared element type. On a non-list field a list is
     typed by its first element (`List[?]` when empty), so it never fits a
-    scalar type."""
+    scalar type. A dict against a variant-declared field is the wire tag
+    (issue #3595)."""
     if not isinstance(value, list):
-        return _config_default_type(value)
+        scalar = _config_default_type(value)
+        if scalar is not None:
+            return scalar
+        if isinstance(value, dict):
+            return _variant_wire_type(value, declared, types)
+        return None
     elem, inner = None, declared or ""
     if inner.startswith("Opt[") and inner.endswith("]"):
         inner = inner[len("Opt["):-1]
     if inner.startswith("List[") and inner.endswith("]"):
         elem = inner[len("List["):-1]
     for item in value:
-        got = _config_default_type(item)
+        got = _config_default_type(item) or _variant_wire_type(item, elem, types)
         if got is not None and (elem is None or not compatible(elem, got)):
             return f"List[{got}]"
     return f"List[{elem or '?'}]"
@@ -444,7 +528,8 @@ def _row_value_type(value: object, declared: str | None) -> str | None:
 
 def _check_config(row: RowDecl, header: _Header, doc: str,
                   rel: str, *, rowless: bool = False,
-                  required: bool = True) -> dict[str, object]:
+                  required: bool = True,
+                  types: dict | None = None) -> dict[str, object]:
     """A config value that does not fit the declared type does not admit, and
     the refusal names the field and the declared type (426 §3.2). Same shape as
     `_lower_lifecycle_config` (lower.py:4197), one tier up.
@@ -467,7 +552,7 @@ def _check_config(row: RowDecl, header: _Header, doc: str,
                 f"`{name}` is not a config field of `{header.name}` "
                 f"({'host config' if rowless else owner})",
                 hint=f"config fields of `{header.name}` in `{rel}`: {known}")
-        actual = _row_value_type(value, cfg.type)
+        actual = _row_value_type(value, cfg.type, types)
         if actual is not None and not compatible(cfg.type, actual):
             raise RevlError(
                 doc, line,
@@ -774,6 +859,12 @@ def _require_pin(truc: str, root: str, doc: str, line: int) -> None:
     enforces for the vendor step — "the lock does not define a row and cannot
     add one; what the lock does is refuse" (§7). A missing lock, a missing row
     or a blank `sourceHash` are all "no pin"; a blank pin is no pin.
+
+    A pin is also checked, not only present: `sourceHash` must equal the sha256
+    of the vendored `component.rvl` as it is now, the check `truc assemble`
+    makes (`plan_drift`). Otherwise a vendored component changed after `truc
+    add` would resolve, and `truc apply` would write an assembly for it, under a
+    lock that still shows the old pin.
     """
     lock = _load_lock(root)
     pin = None if lock is None else lock.get(truc)
@@ -789,6 +880,20 @@ def _require_pin(truc: str, root: str, doc: str, line: int) -> None:
             hint="run `truc assemble` to pin the vendored trucs, and commit "
                  "`truc.lock` (426 §7 / exit test 17, the 428 F3 gate). A blank "
                  "`sourceHash` is no pin.")
+    path = os.path.join(root, _VENDOR_DIR, truc, "component.rvl")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            actual = hashlib.sha256(fh.read().encode()).hexdigest()
+    except (OSError, ValueError):
+        actual = "missing or unreadable"
+    if actual != pin:
+        raise RevlError(
+            doc, line,
+            f"hash drift: vendored {_VENDOR_DIR}/{truc}/component.rvl "
+            f"({actual}) does not match its truc.lock pin ({pin})",
+            hint="the vendored component changed after it was pinned; review "
+                 "the change, then re-run `truc add` to vendor and pin the "
+                 "bytes again, or restore the pinned bytes")
 
 
 #: The recorded-source prefix of a row that resolved to the stdlib this
@@ -853,10 +958,12 @@ def _resolve_row(row: RowDecl, origin: str, doc: str, base: str,
                  root: str) -> tuple[Row, _Header]:
     """One `row` declaration into one resolved `Row`, header-only.
 
-    Pure with respect to the rest of the table: nothing here looks at another
-    row, which is what lets the fold (S2) introduce and withdraw rows in any
-    order and still reach one answer (426 §3.3). The cross-row check is
-    `_check_disjoint`, and it runs ONCE, over the folded result.
+    The header is read, plus the syntax-only scan of which config fields the
+    body reads (§8.4); no body is lowered. Pure with respect to the rest of the
+    table: nothing here looks at another row, which is what lets the fold (S2)
+    introduce and withdraw rows in any order and still reach one answer
+    (426 §3.3). The cross-row check is `_check_disjoint`, and it runs ONCE,
+    over the folded result.
     """
     source = os.path.abspath(os.path.join(base, row.path))
     shipped = False
@@ -921,6 +1028,7 @@ def _resolve_row(row: RowDecl, origin: str, doc: str, base: str,
         open=open_fields,
         reach=reach,
         services={key: svc for key, (svc, _line) in header.requires.items()},
+        config_uses=header.config_uses,
     ), header
 
 
@@ -957,14 +1065,27 @@ def _resolve_uses(decl: CompositionDecl, doc: str, base: str,
                   root: str) -> list[str]:
     uses = []
     for path, line in decl.uses:
-        target = os.path.join(base, path)
+        target = os.path.abspath(os.path.join(base, path))
+        shipped = False
+        if not os.path.isfile(target):
+            # issue #3530: a composition-level `use "stdlib/..."` resolves the
+            # way a row `from "stdlib/..."` does (#3529): the composition-
+            # relative file first, then the same search path the row falls
+            # back to (REVL_IMPORT_PATH entries, then the shipped stdlib).
+            found = _stdlib_row_source(path)
+            if found is not None:
+                target, shipped = found
         if not os.path.isfile(target):
             raise RevlError(
                 doc, line,
                 f"composition {decl.name} uses `{path}`, which does not exist",
                 hint=f"resolved against `{_relative(base, root)}`")
-        rel = _relative(target, root)
-        _refuse_shipped_look_alike(rel, path, doc, line, "`use`")
+        # a `use` that resolved to the shipped stdlib records the path as
+        # written behind `_SHIPPED`, exactly as a row source does, so the IR
+        # stays machine-independent and `_at` follows the record.
+        rel = _SHIPPED + path if shipped else _relative(target, root)
+        if not shipped:
+            _refuse_shipped_look_alike(rel, path, doc, line, "`use`")
         uses.append(rel)
     return uses
 
@@ -1609,8 +1730,11 @@ def resolve(decl: CompositionDecl, doc_path: str,
     """Resolve one composition declaration into its row table.
 
     Header-only: every row's source is parsed and its component header read, and
-    no body is lowered. Every failure is a REFUSAL naming the row (426 §2.4:
-    an address that resolves to nothing is a refusal, never a no-op).
+    no body is lowered. The one exception is a syntax-only scan that records
+    which config fields the body reads, so the authority panel can prove a
+    numeric/bool field pure only when nothing reads it (§8.4). Every failure is a
+    REFUSAL naming the row (426 §2.4: an address that resolves to nothing is a
+    refusal, never a no-op).
 
     This is the BASE table (level 0). `fold` (S2) starts from it and applies the
     layers the document declares; a document declaring none folds to itself.
@@ -1718,6 +1842,13 @@ def _load_layer(path: str, target: CompositionDecl, doc: str, line: int,
             "not exist",
             hint=f"resolved against `{_relative(base, root)}`. A missing layer is "
                  "a refusal, never a silently skipped one (426 §2.4)")
+    # The same MANDATORY PIN as a row (426 §7): a layer the project (or another
+    # truc) names under `trucs/<T>/` is reached through that truc's lock pin,
+    # and the pin is checked against the vendored bytes, so a vendored truc
+    # whose component a layer's rows read cannot change under an old pin.
+    vendored = _vendor_truc_of(os.path.abspath(resolved), root)
+    if vendored is not None and _vendor_truc_of(base, root) != vendored:
+        _require_pin(vendored, root, doc, line)
     program = parse_file(resolved)
     rel = _relative(resolved, root)
     foreign = [
@@ -2568,7 +2699,8 @@ def configure_rows_from_host(document: dict, config: dict | None,
                        config=[(n, v, 1) for n, v in supplied.items()])
         _check_config(decl, _IRHeader(component), where,
                       component.get("source") or "<module>",
-                      rowless=True, required=required and name in started)
+                      rowless=True, required=required and name in started,
+                      types=(document or {}).get("types"))
     if not rows:
         return document
     changed = False
@@ -2584,7 +2716,8 @@ def configure_rows_from_host(document: dict, config: dict | None,
                        component=row.get("component"),
                        config=[(n, v, 1) for n, v in merged.items()])
         checked = _check_config(decl, _IRHeader(component), where,
-                                row.get("source", "?"))
+                                row.get("source", "?"),
+                                types=(document or {}).get("types"))
         new_row = dict(row)
         new_row["config"] = checked
         new_row["provenance"] = [
@@ -2600,6 +2733,31 @@ def configure_rows_from_host(document: dict, config: dict | None,
     if isinstance(document.get("manifest"), dict):
         out["manifest"] = {**document["manifest"], "rows": new_table}
     return out
+
+
+def check_resulting_rows(document: dict, where: str = "<apply>") -> None:
+    """Re-check every row of an ALREADY-ASSEMBLED composition against the
+    declared config of the component it places in the SAME document (issue
+    #3534).
+
+    At admit time each row is checked against the document's own headers as
+    they are built. At apply the planner carries rows forward, so a
+    replacement component whose schema dropped or retyped a field would
+    otherwise start with the old row value and nothing would re-check it.
+    Each row's values are typed by the same `_check_config` a fresh row gets;
+    a value that no longer fits refuses naming the row, the field and the
+    declared type — before anything is torn down."""
+    rows = ((document or {}).get("rows") or {}).get("rows") or []
+    by_name = {c["name"]: c for c in (document or {}).get("components") or []}
+    for row in rows:
+        component = by_name.get(row.get("component"))
+        values = row.get("config") or {}
+        if component is None or not values:
+            continue
+        decl = RowDecl(label=row.get("label", "?"), path="", claims=[], line=1,
+                       component=row.get("component"),
+                       config=[(n, v, 1) for n, v in values.items()])
+        _check_config(decl, _IRHeader(component), where, row.get("source", "?"))
 
 
 def sole_composition(program: Program, path: str) -> CompositionDecl:

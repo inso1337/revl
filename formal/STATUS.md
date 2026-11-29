@@ -46,6 +46,9 @@ no oracle row is checked against the *paper*, not against `src/revl`.
 | Code | Formal status | Theorems | Oracle | The gap, and what kind of gap it is |
 |---|---|---|---|---|
 | **G1** declared access | partial: the rule and the coverage of the access walk are stated; the root classification is still the exporter's and component-wide | 2 + 6 + 17 | **yes** (one `G1` row per component, 21 agree-G1; and one `G1C` row per scope of the lowering walk, printed on the gate's own axis) | `declared_only_access` is real and witnessed, but its content is the shape of `Typed`/`ReachIn`: it says an undeclared access cannot be *written*. Since issue #1807 the `G1` row decides `RevL.G1Access.AccessOK` over each component's ACCESS roots (`GA`): every call head's root and every name read in value position, at every nesting depth (after and inside `if`/`else`/`while`/`for`/guard blocks, in conditions), less the roots the checker resolves without a requirement, plus `intercept` targets. **Since issue #2744 the visiting half is stated too**: `RevL.G1Coverage.coversAccessBodyB` decides, over `RevL.Syntax.Body`, that the access walk, the lowering walk that performs G1 name resolution, observed through `lower._note_access_visit`/`lower._note_access_scope`, opens every scope of a body, reaches as many top-level statements as each scope of it declares, and seeds every declared parameter of that scope, decided on the corpus by the `G1B`/`G1P`/`G1W` rows and the `G1C` verdicts, with `coversAccessB_refuses_a_shortened_walk` and `coversAccessB_refuses_a_walk_that_drops_the_activation_scope` as the mutation witnesses. **Still open**: the classification of a root as local, callable, import, host family or constructor is the exporter's and component-wide, not per scope (the issue's second slice), so a name bound in one method and used undeclared in another is read as local. The visiting half can only be as good as the exporter's observation of the walk, which the theorem's docstring states, and three limits of that observation are stated rather than closed: (a) a visit is recorded where the lowering loop REACHES a statement, before it is dispatched, so the row shows the loop reached each statement, not that name resolution then ran on it (a dispatch that skipped a reached statement still logs a full walk); (b) the per-scope `G1C` line the gate compares is `Walked.matches`, and the whole-walk `accessCoverageRowB` the bridge theorem is about is printed only on the ratchet's `G1M` walks (`G1CM`), where the gate requires the Lean verdict on every walk to agree with the Python verdict, `ok` on at least one recorded walk and `fail` under each of the four shortenings on at least one walk (a recorded walk that fails is reported through `G1C`, not here); (c) no theorem links `Body.TypedIn` or `AccessOK` to coverage: `coversAccessBodyB_iff` is an unconditional Bool/Prop restatement and `walk_covers` holds by construction, so the Lean side states the obligation and the corpus row is what checks the checker meets it |
+| **G2** provision disjointness | full | 11 | **yes** (V rows, 2 agree-G2) | stated over `(key, realm)` slots from the incremental `LinkOK`, and the oracle bites: change `Manifest.needs` to ignore the realm and four corpus files mismatch. Since issue #2739 the invariant is also stated over the IR IMAGE: `source_linkOK_ir_disjoint` derives provision disjointness of the lowered document's static composition (its `provides` and sparse `isolate` map, less the components its own `manifest.templates` names) from the source composition's `LinkOK` and the document keeping the source's slots. That second hypothesis is decided on the corpus, not proved of lowering: the `IRS` row checks the slots are a permutation, the `IRD` row decides disjointness over the document, and `ir_disjoint_iff_source_disjoint` makes them agree with the `V` row. The mutation witnesses are `isolate_entry_is_load_bearing`, `lost_realm_is_caught_by_kept` and `template_exclusion_is_load_bearing`. Not covered: components a `use`d module declares are another file's composition and carry no row, and the document's `requires` are not read |
+| **G1** declared access | partial: the rule, its classification per scope and the coverage of the access walk are stated; binding is read per scope, not per statement | 2 + 16 + 17 | **yes** (one `G1` row per component, 21 agree-G1, one `G1S` row per scope, one `G1R` row per root a scope uses and one `G1C` row per scope of the lowering walk, the coverage printed on the gate's own axis) | `declared_only_access` is real and witnessed, but its content is the shape of `Typed`/`ReachIn`: it says an undeclared access cannot be *written*. Since issue #1807 the `G1` row decides `RevL.G1Access.AccessOK` over the roots the checker can resolve only through a requirement, at every nesting depth (after and inside `if`/`else`/`while`/`for`/guard blocks, in conditions), and since **issue #2744, second slice,** that classification is the MODEL's and is per scope: the exporter ships, for each scope (the activation, or one provide method), the roots it uses with what the FILE alone resolves each to (`GAU`) and the names the scope itself binds (`GAL`), `RevL.G1Access.classify` decides whether each root is `bound`, `callable`, `imported`, `host`, `ctor`, `declared` or `undeclared`, `ScopeAccessOK` is the rule that none is undeclared, `scopeAccess_iff_roots_declared` bridges it to `AccessOK`, and the gate compares the class of every root (`G1R`) as well as the verdicts it feeds (`G1S`, `G1`). A name one method binds does not resolve in another: `other_scope_local_does_not_resolve` is the witness, `tests/formal_corpus/g1_name_bound_in_other_method.rvl` is the refusal the component-wide reading could not file under `agree-G1` (it sits outside the gate/reference census because the self-host gate does not decide binding per scope and admits it, which that census would file as `false-admit/G1`), and `access_coverage` fails the gate unless the corpus carries a component that pooled bindings would admit and the per-scope reading refuses. **Since issue #2744, first slice, the visiting half is stated too**: `RevL.G1Coverage.coversAccessBodyB` decides, over `RevL.Syntax.Body`, that the access walk, the lowering walk that performs G1 name resolution, observed through `lower._note_access_visit`/`lower._note_access_scope`, opens every scope of a body, reaches as many top-level statements as each scope of it declares, and seeds every declared parameter of that scope, decided on the corpus by the `G1B`/`G1P`/`G1W` rows and the `G1C` verdicts, with `coversAccessB_refuses_a_shortened_walk` and `coversAccessB_refuses_a_walk_that_drops_the_activation_scope` as the mutation witnesses. **Still open**: binding is read per scope and not per statement, so a name bound anywhere in a scope (a nested `if`/`while`/`for` block included) counts as bound for every use in that scope, and an activation binding made before a `provide` block counts for that block's methods, which means a use before its binding is read as bound. The visiting half can only be as good as the exporter's observation of the walk, which the theorem's docstring states, and three limits of that observation are stated rather than closed: (a) a visit is recorded where the lowering loop REACHES a statement, before it is dispatched, so the row shows the loop reached each statement, not that name resolution then ran on it (a dispatch that skipped a reached statement still logs a full walk); (b) the per-scope `G1C` line the gate compares is `Walked.matches`, and the whole-walk `accessCoverageRowB` the bridge theorem is about is printed only on the ratchet's `G1M` walks (`G1CM`), where the gate requires the Lean verdict on every walk to agree with the Python verdict, `ok` on at least one recorded walk and `fail` under each of the four shortenings on at least one walk (a recorded walk that fails is reported through `G1C`, not here); (c) no theorem links `Body.TypedIn` or `AccessOK` to coverage: `coversAccessBodyB_iff` is an unconditional Bool/Prop restatement and `walk_covers` holds by construction, so the Lean side states the obligation and the corpus row is what checks the checker meets it |
+| **G1** declared access | partial: the rule, its classification per scope and the coverage of the access walk are stated; binding is read per scope, not per statement | 2 + 16 + 17 | **yes** (one `G1` row per component, 26 agree-G1, one `G1S` row per scope, one `G1R` row per root a scope uses and one `G1C` row per scope of the lowering walk, the coverage printed on the gate's own axis) | `declared_only_access` is real and witnessed, but its content is the shape of `Typed`/`ReachIn`: it says an undeclared access cannot be *written*. Since issue #1807 the `G1` row decides `RevL.G1Access.AccessOK` over the roots the checker can resolve only through a requirement, at every nesting depth (after and inside `if`/`else`/`while`/`for`/guard blocks, in conditions), and since **issue #2744, second slice,** that classification DECISION is the model's and is per scope: the exporter still reads which names a scope binds and what the file resolves each root to, and ships, for each scope (the activation, or one provide method), the roots it uses with what the FILE alone resolves each to (`GAU`) and the names the scope itself binds (`GAL`), `RevL.G1Access.classify` decides whether each root is `bound`, `callable`, `imported`, `host`, `ctor`, `declared` or `undeclared`, `ScopeAccessOK` is the rule that none is undeclared, `scopeAccess_iff_roots_declared` restates it over the roots only a requirement can resolve, and the gate compares the class of every root (`G1R`) as well as the verdicts it feeds (`G1S`, `G1`); the class comparison is the model against an independent Python respelling of the same decision over the same exported facts, so it checks the classification is the same function and not that the exporter's bound set or file kind match the checker, which the corpus verdicts (`missed-G1`, `formal-strict`) check only through admit versus refuse. A name one method binds does not resolve in another: `other_scope_local_does_not_resolve` is the witness, `tests/formal_corpus/g1_name_bound_in_other_method.rvl` is the refusal the component-wide reading could not file under `agree-G1` (it sits outside the gate/reference census because the self-host gate does not decide binding per scope and admits it, which that census would file as `false-admit/G1`), and `access_coverage` fails the gate unless the corpus carries a component that pooled bindings would admit and the per-scope reading refuses. **Since issue #2744, first slice, the visiting half is stated too**: `RevL.G1Coverage.coversAccessBodyB` decides, over `RevL.Syntax.Body`, that the access walk, the lowering walk that performs G1 name resolution, observed through `lower._note_access_visit`/`lower._note_access_scope`, opens every scope of a body, reaches as many top-level statements as each scope of it declares, and seeds every declared parameter of that scope, decided on the corpus by the `G1B`/`G1P`/`G1W` rows and the `G1C` verdicts, with `coversAccessB_refuses_a_shortened_walk` and `coversAccessB_refuses_a_walk_that_drops_the_activation_scope` as the mutation witnesses. **Still open**: binding is read per scope and not per statement, so a name bound anywhere in a scope counts as bound for every use in that scope, whatever the form that bound it: a `let` in a nested `if`/`while`/`for` block, an arrow's parameter beyond its arrow and a `match` arm's binder beyond its arm (the checker refuses `let f = (x) => x + 1` followed by a bare `x` and a `match` binder read after the match; the exporter reads both as bound), and a use before its binding. An activation binding made before a `provide` block counts for that block's methods. For a call head the checker resolves a requirement or a host family before the local scope, so the `bound` class of a requirement's name called as `net.ping()` after `let net = 1` is not the checker's reading, with the same verdict. The visiting half can only be as good as the exporter's observation of the walk, which the theorem's docstring states, and three limits of that observation are stated rather than closed: (a) a visit is recorded where the lowering loop REACHES a statement, before it is dispatched, so the row shows the loop reached each statement, not that name resolution then ran on it (a dispatch that skipped a reached statement still logs a full walk); (b) the per-scope `G1C` line the gate compares is `Walked.matches`, and the whole-walk `accessCoverageRowB` the bridge theorem is about is printed only on the ratchet's `G1M` walks (`G1CM`), where the gate requires the Lean verdict on every walk to agree with the Python verdict, `ok` on at least one recorded walk and `fail` under each of the four shortenings on at least one walk (a recorded walk that fails is reported through `G1C`, not here); (c) no theorem links `Body.TypedIn` or `AccessOK` to coverage: `coversAccessBodyB_iff` is an unconditional Bool/Prop restatement and `walk_covers` holds by construction, so the Lean side states the obligation and the corpus row is what checks the checker meets it |
 | **G2** provision disjointness | full | 4 | **yes** (V rows, 2 agree-G2) | stated over `(key, realm)` slots from the incremental `LinkOK`, and the oracle bites: change `Manifest.needs` to ignore the realm and four corpus files mismatch |
 | **G3** acyclic dependencies | full | 9 | **yes** (V rows, 1 agree-G3) | the layering certificate is *derived* from `LinkOK`, so nothing is assumed. No known gap |
 | **G4** inverse-or-emit | full over the lattice; the shape-level statement is weak and marked | 2 + 7 + 10 | **yes** (182 G rows, 25 P rows, 6 agree-G4; one AP row per marked crossing for the approval floor, whose 36 refusals file under agree-G4) | `G4.inverse_or_emit` is shape-level and superseded. For the lattice form: the reach fold's **fuel bound** is real and named (`fold_must_run_to_stability`), `FnDecl.calls` stands in for `_calls_in` (an empirical obligation on the lowering), first-class dispatch is `*`, and `inverseOK` reads `undo` only where the reference walks `compensate` too. **Unbuilt work**, not modelling limits. The approval floor (item 246, issue #1455) is `RevL.G4Approval.CrossingOK` over three exported facts: the approval-required capability TOKENS (`AR`, keyed by token as `lower._approval_index` keys them), the tokens one marked crossing reaches (`AX`, as `lower._approval_crossed_caps` resolves them, a `compensate` slot's crossings included) and its `with` edge (`AE`, none for the value form); `crossingB_iff` bridges the printed verdict, and `approval_coverage` fails the gate unless the corpus carries a covered crossing, one refused under another edge, one refused with no edge and an unrequired one admitted. Not modelled there: a `[...]` class in a glob scope, an edge the exporter cannot name (read as none, fail-closed), and a required token declared in a `use`d module |
@@ -53,8 +56,8 @@ no oracle row is checked against the *paper*, not against `src/revl`.
 | **G6** purity outside effect forms, binding uniqueness | full at head granularity; the shape-level statement is the content of `TypedIn`/`ReachIn` | 3 + 8 | **yes** (one C row per reconstructed statement, one BU row per binding scope; the gate prints the count) | the row reconstructs each lowered statement from its exported heads (`Oracle.exprOfHeads`, proved non-lossy by `heads_exprOfHeads`) and decides `∀ k ∈ stmtHeads s, k ∈ C` with `confinedB` (`confinedB_iff`), against a declared context of the component's require locals (M) plus its require-held binding roots (K). The reference computes the same head-roots membership independently from the TSV, and the two agree on every one of them. A leak is a `fail` on both sides, so the row bites without an admitted violation to point at (the checker refuses those at parse); `confinement_coverage` fails the gate unless the corpus carries both a confined statement over a non-empty reach and a caught violation (281 today), and `g6_row_not_vacuous` proves the verdict flips when a leaking head is accepted. Still not under the row: the derived form (reach computed from program text) lives only in `CapCeilings.derived_confinement_within_ceiling`, and host builtins and let-bound locals count as reach, so a component using them is a faithful `fail` rather than a claim it is unsafe. Binding uniqueness (issue #1812) is `RevL.G6Binding.BindingOK` over each scope's `BE` steps, decided by the `BU` row (`bindingB_iff`), and the corpus's one G6 binding refusal is `agree-G6` |
 | **G7** derived LIFO teardown | full for *which* entries run, in *what order*, under *which verdict* — including the E-Stop | 32 + 7 | **yes** (267 D rows) | the row RUNS `backends/python/runtime.py` over an enumerated scenario corpus and diffs the reference's observed disposition against the model's predicted one, with a coverage ratchet (`teardown_coverage`) that fails the gate if the corpus stops distinguishing LIFO from FIFO, Phase 2 from Phase 1, or the three dispositions from one another. Still deliberately not modelled, and so not under the row: Phase-1 continue-and-record and its residue severities, the Phase-2 budget, escrow under a pending session verdict (item 245), cascading abort. This model says which entries run, **not what happens when one of them fails**. The cordis LIFO unwind of the activation-body stack is supplied by the harness, not observed — only `drain`'s own `reversed` loop (item 369) is revl's own ordering code. **Modelling limit, scoped on purpose** |
 | **G8** boundary enumerable | full over the lattice; the marker-level statement is weak and marked | 3 + 9 | **yes** (one S8 row per reconstructed statement; the gate prints the count) | `G8.boundary_only_declared` rests on `boundaryOf (.effect _ _) = []` **by definition**. The lattice form drops the typing hypothesis entirely. The oracle now decides `RevL.G8Classified.stmtSurface` over each reconstructed statement's heads against the file's `Prog` (`Oracle.stmtSurfaceB`, `stmtSurfaceB_iff`); the reference recomputes the same reach caps independently from the `EX`/`FN` rows, and the two agree on every one of them. `prog_coverage` fails the gate unless the corpus carries both a non-empty and an empty surface, and `g8_row_not_vacuous` proves the surface goes empty when the wrapping fn stops reaching the crossing. First-class dispatch (`star`) is `n/a` on both sides |
-| **G9** no authority from untrusted | full for the rule at the sink and the coverage of the walk; coverage is stated over an L0 component body since issue #2108, and the rule is decided on the corpus, on the sink the checker REPORTS | 18 + 16 | **yes** (one TAINT row per checker-reported taint refusal, and one COVERAGE row per component the checker's walk actually visited — 15 files over 21 components today; the gate prints both counts; 4 agree-G9) | `Flow` starts from a path that is *given*. That the checker WALKS every path is where the real bugs were (`_walk_component_methods` skipped activation bodies entirely). **The modelling limit is closed** (issue #2108): L0 grew component bodies with the provide/activation distinction and typed parameters, so the obligation is a theorem rather than prose — `RevL.G9Coverage.coversBodyB` decides the walk against the body's own scopes on the **label**, the **statement count** and the **origin-carrying parameters**, one conjunct per bug that actually occurred, and `coversB_refuses_a_shortened_walk` is the witness that stops elaborating if the walk skips a statement. This is no longer the one **UNPROVED** row for coverage. Still not proved, and named rather than smuggled: the *interprocedural fixed point* (`_Signature`, `_infer_signatures`) that discovers **which** paths exist — the theorem is stated over the scopes a component's own body induces, so a path the walk never learns of is outside it. Since issue #1811 group 2 the oracle's `TAINT` row decides the rule at the sink and on the label the checker itself reports, via `RevL.G9Flow.g9RowB` — route B of the issue, and explicitly **the rule on the corpus, not the coverage of the walk**; the `GC` row below is what carries the coverage half |
-| **G-SECRET / G-SECRET-FLOW** | partial, inside the G9 development | (within the 18) | **partial** (the same TAINT row, plus the G9 COVERAGE row; 1 agree-G9) | `secret_persists`, `secret_confined` and `confidential_needs_declassification` prove the *rule*. The coverage gap those three inherited is closed the same way G9's is (issue #2108): the walk-coverage theorem's **parameter** conjunct is exactly the `Secret[T]`-strip bug, so `RevL.G9Coverage.coversB_refuses_a_walk_that_strips_a_secret_param` is stated over the receiver body's own scope. The disclosure rule is now decided on the corpus through the same TAINT row, and **that is the rule on the corpus, not coverage of the checker's walk** — the same caveat G9 carries. The `G-SECRET-FLOW` refusal carries no `navigate`, so the exporter reads its sink out of the refusal message and its origin out of a table spelled in the harness, not out of the hint's prose |
+| **G9** no authority from untrusted | full for the rule at the sink and the coverage of the walk; coverage is stated over an L0 component body since issue #2108, and the rule is decided on the corpus, on the sink the checker REPORTS | 25 + 16 | **yes** (one TAINT row per checker-reported taint refusal, and one COVERAGE row per component the checker's walk actually visited - 15 files over 21 components today; the gate prints both counts; 4 agree-G9) | `Flow` starts from a path that is *given*. That the checker WALKS every path is where the real bugs were (`_walk_component_methods` skipped activation bodies entirely). **The modelling limit is closed** (issue #2108): L0 grew component bodies with the provide/activation distinction and typed parameters, so the obligation is a theorem rather than prose - `RevL.G9Coverage.coversBodyB` decides the walk against the body's own scopes on the **label**, the **statement count** and the **origin-carrying parameters**, one conjunct per bug that actually occurred, and `coversB_refuses_a_shortened_walk` is the witness that stops elaborating if the walk skips a statement. This is no longer the one **UNPROVED** row for coverage. Still not proved, and named rather than smuggled: the *interprocedural fixed point* (`_Signature`, `_infer_signatures`) that discovers **which** paths exist - the theorem is stated over the scopes a component's own body induces, so a path the walk never learns of is outside it. Since issue #1811 group 2 the oracle's `TAINT` row decides the rule at the sink and on the label the checker itself reports, via `RevL.G9Flow.g9RowB` - route B of the issue, and explicitly **the rule on the corpus, not the coverage of the walk**; the `GC` row below is what carries the coverage half. Separately, and **not part of the claim above**, issue #2738 added a two-run statement over a value model defined in `RevL.Lemmas.TaintLemmas` (`RevL.G9.secret_noninterference`, see *Two-run non-interference over a value model* below): a model-level result that no oracle row reads and that is not tied to the checker |
+| **G-SECRET / G-SECRET-FLOW** | partial, inside the G9 development | (within the 25) | **partial** (the same TAINT row, plus the G9 COVERAGE row; 1 agree-G9) | `secret_persists`, `secret_confined` and `confidential_needs_declassification` prove the *rule*. The coverage gap those three inherited is closed the same way G9's is (issue #2108): the walk-coverage theorem's **parameter** conjunct is exactly the `Secret[T]`-strip bug, so `RevL.G9Coverage.coversB_refuses_a_walk_that_strips_a_secret_param` is stated over the receiver body's own scope. The disclosure rule is now decided on the corpus through the same TAINT row, and **that is the rule on the corpus, not coverage of the checker's walk** - the same caveat G9 carries. The `G-SECRET-FLOW` refusal carries no `navigate`, so the exporter reads its sink out of the refusal message and its origin out of a table spelled in the harness, not out of the hint's prose |
 | **G-MODEL-PLACE** model placement and model reach | partial: the placement and reach rules | 6 | **yes** (one MPV row per routed component, one MAV row per consulted role; 9 agree-G-MODEL-PLACE) | since issue #1811 `RevL.ModelPlace.PlaceOK` decides that a confidentiality origin is placed on the device only, through a council member that receives it too (`placeB_iff`), and the model-reach rule of item 519 (a consulted role's `reaches [...]` within what the component holds) is decided with the spawn rule's proved `attenuatesB`. Which roles a component consults, and whether it consults a model at all, are the exporter's, read as `lower._model_reach_edges` / `_consults_a_model` read them. Not modelled: the route-block shape rules and the value-level origin ceiling (item 514) |
 | **G-COUNCIL-SPLIT** tie policy | partial: the tie-outcome rule | 7 | **yes** (one CTV row per declared council; 1 agree-G-COUNCIL-SPLIT) | since issue #1811 `RevL.ModelCouncil.SplitOK` decides that no declared council admits when its members disagree, over the tie outcome the checker reads for each council — the declared `on_tie`, or the `split` default an omitted clause resolves to (`splitB_iff`). This is a finite check over declarations with no reach, so it needs no component body; the exporter reads `prog.model_councils` and nothing else. The other `model-council` refusals are different rules with the same code and this row is deliberately silent on them: the unknown tie outcome, the aggregation vocabulary and its totality on the declared member set, the member functions and their uniqueness, `quorum` bases other than `declared`, and "exactly one aggregate rule". A council declaring no aggregation emits no `CV` row at all, so its refusal lands in `out-of-fragment` rather than being read as an agreement this row cannot make |
 | **G-RETAIN** retained data at a persistence sink | partial: the deadline rule | 9 | **yes** (one RETAIN row per checker-reported retention refusal; 1 agree-G-RETAIN) | since issue #1811 group 3 `RevL.GRetain.retainRowB` decides that a `Retained[T, P]` value does not reach a persistence sink after `P`'s deadline, over the scope, the sink and the walk the checker itself REPORTS and at the instant the checker itself COMPARED — the harness pins that instant with `REVL_RETENTION_AS_OF`, so the verdict is reproducible rather than wall-clock. The rule is the checker's own strict `as_of > until` with its three escapes (erase and keep the receipt, extend `until`, declare a `hold`); the `hold` override is proved as `hold_clears_the_deadline`. **This row is the rule on the corpus, not the coverage of the checker's walk** — the same caveat G9 carries. The `G-RETAIN` refusal carries no `navigate`, so the exporter reads its sink, scope, policy, `until`, `now` and chain out of the refusal message and hint, not out of structured fields. The declaration-level `G-RETAIN` refusal (`taint._refuse_retention_declaration`) needs no flow at all and is a different judgment; it emits no row and falls through to `out-of-fragment` |
@@ -63,28 +66,25 @@ no oracle row is checked against the *paper*, not against `src/revl`.
 | **A3** host-safe identifiers | **none** | 0 | no | lexical, checked by extraction rather than by a theorem shape. **Out of scope by kind** |
 | **A5** compensation accompanies an emission | partial: the registry rule, at every declared computer-use token | 26 | **yes** (one A5 row per declared computer-use capability of every extern, and one per checker-reported A5 refusal; 2 agree-G4) | since issue #2114 `RevL.A5.legalToken` decides A5 — a declaration whose token's reversibility class is `compensatable` must fill its `compensate` slot, and one whose class has NO INVERSE must not. `compensate` is an optional slot (DESIGN.md §3.5), so the guarantee is vacuous until the registry says WHEN it is required; `revl.ui_family.REVERSIBILITY` says exactly that, and the row carries the DECLARED TOKEN so both sides read the class off it through their own copy of the registry (`_a5_class` / `legalToken`), which is what makes their agreement a check rather than a restatement. **The code that carries it is G4 with category `reversibility`, NOT an A5 code — there is none.** `parser.py` calls `ui_family.teardown_refusal` at the extern declaration (the one point where the capability scope, the extern name and the `compensate` clause are all in hand) and raises `code="G4", category="reversibility"`; `reversibility` is the only category in the tree with that one raiser, and the three pre-existing `REFUSED-AT-PARSE` G4 documents report category `guarantee`, so the row's second `checker_alignment` pass discriminates cleanly. Both halves are proved: `RevL.A5.compensatable_without_compensate_refused`, `RevL.A5.no_inverse_may_not_declare`, and `RevL.A5.reversible_untouched` (neither half reaches a verb that already has its inverse). `RevL.A5.registersB_iff`, `RevL.A5.claimsNothingB_iff` and `RevL.A5.legalB_iff` decide each half and their conjunction at one declaration; `RevL.A5.a5B_iff` lifts the rule to a whole file; `RevL.A5.legalToken_iff` decides it at the token and `RevL.A5.legalCols_iff` at the two STRING columns the row carries (the declared token and the `compensate` column), so the class is read from the declared token rather than from a column the exporter computed; `RevL.A5.not_legal_of_legalB_false` is what lets a `fail` explain a refusal instead of being a harness error; `RevL.A5.rung_is_not_an_escape_hatch`, `RevL.A5.valuation_does_not_move_the_class` and `RevL.A5.outside_the_family_is_out_of_the_row` fix the three boundaries of reading the class off a token (a rung is its verb's class, an item-294 valuation does not move it, and an unclassified token is out of the row). `RevL.A5.fixtures_decided` decides the corpus's own declarations at five polarities and `RevL.A5.a5_not_vacuous` / `RevL.A5.witness_bites` show the verdict flips when NOTHING but the `compensate` column moves, in both directions, and does NOT flip for the reversible pair. `a5_coverage` fails the gate unless the corpus carries an admitted `compensatable` declaration WITH its `compensate`, an admitted class-with-no-inverse declaration, and at least one violating row whose file the checker reports as `G4`/`reversibility` (`agree-G4`; `missed-G4` is FATAL). The row is assembled in two places because a parse refusal has no `file_facts`: admitted rows from the export, violating rows from the refusal's own sentence, cross-checked against the shipped registry (a disagreement is recorded in `_A5_UNREADABLE` and fails the gate rather than being silently skipped). Refusing examples: `examples/rejections/a5_compensatable_without_compensate.rvl`, `examples/rejections/a5_no_inverse_declares_compensate.rvl`. `docs/rejections.md`'s former "no refusing example CAN exist" argument is superseded: it held only while `compensate` was read as unconditional, and the registry is what makes it conditional. **Not modelled**: `ui_family`'s scope/session caveats (a token the registry classifies but whose crossing the checker does not reach), and the `witnessed`/`irreversible` classes' own separate rules, which are G4's and not this row's |
 | **A6** provide-methods match the service signature | partial: the call-site half | 4 | **yes** for the call-site half (one MS row per component; 1 agree-A6) | since issue #1809 `RevL.Prelude.MethodOK` decides that every operation a component names (a crossing or a provide-block implementation) is declared by its service. The signature match itself (arity, parameter and return types) is not modelled: the oracle's P row is a *capability bound* check, and `methodBoundOK` is a private restatement. **Unbuilt work** |
-| **A8** mid-body failure reverts and contains | full over the WAL model | 26 | **yes** (1620 O rows) | the row WRITES each scenario's records as a real JSON-Lines WAL and runs `src/revl/recovery.py` over it, diffing recover's own verdict, the set it actually applied to the `World`, and its reported residue against the model's `outcome` / `replayed` / `reported`. It found the legacy-`effect` family's item-309 fence branch missing from `RevL.Lemmas.dispose` (see below). Crash cuts covered: fence-to-apply, abort-then-crash, the approved-to-discharged window. Since issue #2740 the in-process deferral queue is stated too, as inversions of the step relation: `RevL.A8.abort_drops_deferred` (any step that settles on abort empties the queue and leaves the crossings unchanged) and `RevL.A8.commit_discharges_deferred` (any step that settles on commit empties the queue, firing each entry FIFO and writing a `flushed` record for each), restated over a whole run as `RevL.A8.abort_run_drops_deferred` (the queue is empty and the crossings unchanged), `RevL.A8.commit_run_queue_empty` (the queue is empty) and `RevL.A8.commit_run_discharges_deferred` (the crossings gain the entries queued at the start and then those the run enqueued, FIFO, with a `flushed` record each), with `RevL.A8.deferred_abort_run` / `RevL.A8.deferred_commit_run` / `RevL.A8.deferred_commit_run_from_queued` as non-vacuity witnesses. **Two windows remain open, and are not claimed**: the roll-forward `flush-residue` surface (a deferred emission whose host body RAISED at the flush; the commit theorem fires every entry successfully), and a crash between a witnessed mutation and its record (the reference logs the descriptor *after* the forward extern returns, and `SemStep.witnessed` collapses that into one step). Cascading abort and escrow are also not modelled. Durability is a floor, not a theorem |
+| **A8** mid-body failure reverts and contains | full over the WAL model | 38 | **yes** (2256 O rows and 209 SK rows) | the row WRITES each scenario's records as a real JSON-Lines WAL and runs `src/revl/recovery.py` over it, diffing recover's own verdict, the set it actually applied to the `World`, and its reported residue against the model's `outcome` / `replayed` / `reported`. It found the legacy-`effect` family's item-309 fence branch missing from `RevL.Lemmas.dispose` (see below). Crash cuts covered: fence-to-apply, abort-then-crash, the approved-to-discharged window. Since issue #2740 the in-process deferral queue is stated too, as inversions of the step relation: `RevL.A8.abort_drops_deferred` (any step that settles on abort empties the queue and leaves the crossings unchanged) and `RevL.A8.commit_discharges_deferred` (any step that settles on commit empties the queue, firing each entry FIFO and writing a `flushed` record for each), restated over a whole run as `RevL.A8.abort_run_drops_deferred` (the queue is empty and the crossings unchanged), `RevL.A8.commit_run_queue_empty` (the queue is empty) and `RevL.A8.commit_run_discharges_deferred` (the crossings gain the entries queued at the start and then those the run enqueued, FIFO, with a `flushed` record each), with `RevL.A8.deferred_abort_run` / `RevL.A8.deferred_commit_run` / `RevL.A8.deferred_commit_run_from_queued` as non-vacuity witnesses. Two windows the first version left open are stated since the follow-up to issue #2740. **The roll-forward `flush-residue` window**: `RevL.A8.commit_flush_is_discharged_or_owed` says that in a commit flush where some emissions' host bodies RAISE, every other queued entry still flushes, the commit still completes, each raised entry is written as `flush-residue` and does not cross, and a recovery run reads exactly the raised entries as owed and the rest as flushed (`RevL.Lemmas.deferClass`, `deferralView`, `owedOf`); `RevL.A8.flush_residue_run`, `RevL.A8.flush_crash_cut_witness` and `RevL.A8.flush_hypotheses_are_inhabited` are the witnesses, a cut inside the flush reading the unflushed entry as owed and not attempted. The O row compares that reading, as two new columns `flushed` and `owed`, with `recover`'s own `deferrals` (the terminal-marker route) and `owedFlushes` (the approved-window route), over every flush outcome of every queued emission. **The witnessed-mutation crash window**: `RevL.Lemmas.SplitStep` splits `SemStep.witnessed` into the forward extern returning (`mutate`) and the descriptor being written (`record`); `RevL.A8.split_complete_is_sem` says a split run not cut inside the window collapses to a `SemSteps` run (and `semSteps_has_split`, in the L1 farm, that every `SemSteps` run is a split run), so every theorem above stands. `RevL.A8.window_log_is_the_log_before_the_mutation` says the step `mutate` changes the world and not the log, so a recovery run cannot tell the extern ran. `RevL.A8.crash_window_recovery` says that a recovery run over any cut reverts everything its log names and leaves exactly the pending referent, which `RevL.A8.orphan_is_invisible_to_recovery` shows it neither replays nor reports, and `RevL.A8.window_breaks_exact_residue` shows is where R4's exact-residue equation stops holding for a body with no emission. `RevL.A8.crash_window_witness`, `RevL.A8.mutate_witness` and `RevL.A8.window_hypotheses_are_inhabited` are the witnesses. The SK row compares the model's `splitRun` cut of every body over a declared mutation, an undeclared one and an emission, up to three steps (209 cuts), with the world `recover` leaves over the same cut performed in the order the runtime performs it, and `split_coverage` fails the gate unless the reference leaves an orphan beside a declared and an undeclared inverse and beside an emission. The reference does not run the runtime: it performs the actions in the order the emitted call site orders them, and `tests/test_formal_split_window_2740.py` anchors that order to the emitted source (the extern call precedes the `Ok` branch and the registration) and shows the reference tells the two orders apart. The model's `SplitStep` is the real order, so a reference run in the mutant order (`REVL_FORMAL_SPLIT_ORDER=record-first`) fails the row; the PR records the mismatch count. **Still not modelled**: positional drop (an emission after the last `commit-approved` of a WAL that carries several runs), a flush that raises on the same entry more than once, a `flushed` record that fails to write after a fire that succeeded, an E-Stop between the extern returning and the registration, the split of an emission's own crossing and record, cascading abort and escrow. Durability is a floor, not a theorem |
 | **A9** provide key declared in `provides`, both directions | full over the installed blocks and routes | 16 | **yes** (one A9 row per component that declares or installs anything; the gate prints the count) | the installed `provide k { … }` block keys and the `isolate k in realms(...)` routed keys are modelled beside the L0 `LComponent` (`RevL.A9.Installed`, no L0 edit); `A9OK` is `BlocksDeclared` (every block key is in the clause, issue 1167) AND `DeclaredInstalled` (every clause key has a block or a route, issue #1172 / PR #1184). `installed_block_is_slot` is the bridge to G2/G3: under A9 every block answers a `(key, realm)` slot of the universe `LinkOK` reasons over; `undeclared_block_is_no_slot` and `declared_uninstalled_refused` are the two fixtures' shapes, `unrouted_needs_a_block` the converse as stated for an ordinary provider, `routed_installs_without_block` the exemption (`stdlib/router.rvl`'s `RoundRobin`). The oracle exports the blocks as `PB` facts and the routes as `PR` facts (the `C` row reads the clause, not the body) and decides `a9B` per component that declares or installs anything; `a9_coverage` fails the gate unless the corpus carries an admitted provider, both refused shapes (`examples/rejections/a9_provide_key_not_declared.rvl`, `examples/rejections/a9_provides_without_block.rvl`, both `agree-A9`; `missed-A9` is FATAL) and the routed shape admitted (`tests/formal_corpus/a9_routes_installs_key.rvl`). The double install ("provision `k` is installed twice", uncoded) is `NoDoubleInstall`, proved distinct from A9 and not under the row: no corpus file installs twice and the refusal carries no code. **Not modelled**: the checker's skip of the converse for a body that recovered past a refused statement (item 386), which can only land in `formal-found-other`; and the route's realm legs, elided from the V row (see the fidelity limits) |
 | **T1/T2/T3** typing, `Opt[T]`, holes | **none** | 0 | no | the type checker is outside the guarantee backbone. **Out of scope by kind** |
-| **R4** no residue | full for the **abort path** | 9 | **yes** (the residue column of the 1620 O rows) | the column is the model's `reported`, diffed against `recover`'s `residue.outstanding`; it is printed only under `outcome = rolledBack`, which is R4's own scope condition. Stated over the abort; the roll-forward window's `flush-residue` surface is still not modelled and the column says `n/a` there rather than agreeing about a claim neither side makes. **Unbuilt work** |
+| **R4** no residue | full for the **abort path** | 9 | **yes** (the residue column of the 2256 O rows) | the column is the model's `reported`, diffed against `recover`'s `residue.outstanding`; it is printed only under `outcome = rolledBack`, which is R4's own scope condition. Stated over the abort; the roll-forward window's `flush-residue` surface is a different surface, read by the `flushed` and `owed` columns of the same row rather than by this column, which says `n/a` there rather than agreeing about a claim neither side makes. At a crash cut inside a witnessed mutation's window the exact-residue equation does not hold (`RevL.A8.window_breaks_exact_residue`): the pending referent is in no record, so nothing reports it. **Unbuilt work** |
 | items 66/294/260 capability ceilings | full, with the held/reach sets **derived** from component shapes | 23 | **yes** (8 W rows) | the ceiling half is now EXERCISED: `examples/budget_attenuation.rvl` (50 ≤ 100, admitted) and `examples/rejections/g4_spawn_widens_budget.rvl` (1000 > 100, refused by the ceiling half alone — strip the ceilings and the resource fold finds nothing uncovered), with `attenuation_coverage` failing the gate if the corpus stops containing both. Before those two files the row agreed over 6 edges with `ceilingOKB` never entered. Also unmodelled: parse-time canonicalization and `cap_order.disjoint`'s D2 same-token clause |
+| item 260 emission cardinality | the count, proved over a sequence/branch/bounded-loop shape; the loop case is proved in Lean and not exercised by the row | 8 | **yes** (`CARD` rows: one per capability the checker reports a FINITE bound for, and the export carries no loop) | `RevL.Cardinality.runs_le_bound` proves that any execution of a crossing shape makes at most the number `bound` reports: a sequence sums, a branch takes the worse arm, and a bounded loop multiplies its body by the iteration ceiling. `RevL.Cardinality.body_bound_bounds_runs` ties the shape to L0's `Body` (each `emit` statement is one crossing and a body is a sequence), and `RevL.Cardinality.cardinality_not_vacuous` (with `RevL.Cardinality.witness_seq_runs`, `RevL.Cardinality.witness_branch_runs`, `RevL.Cardinality.witness_branch_other_arm_runs`, `RevL.Cardinality.witness_loop_runs` and `RevL.Cardinality.witness_body_runs`) lands the witnesses on 2, 2 and 3 (the branch's arms cross twice and once, so a sum would give 3) and REFUSES a three-crossing execution of the branch and a four-crossing execution of the three-iteration loop, so the count is tight rather than merely true. The corpus half builds the checker's IR into the same shape, one command per capability with a finite report (`CT`/`CR` rows), and compares the model's `bound` with the number `src/revl/cardinality.py` reports. A row whose fold differs from the reported bound is a fatal finding naming the file, component and capability, and `cardinality_coverage` also fails the gate unless a sequence and a branch are exercised AND adding one crossing to every row's command flips its verdict. The reference derives the sum, the max, the retry multiplier and the arrow-binding shape itself, so a change to the checker's arithmetic is a finding; its traversal follows `cardinality.count_steps` arm for arm, so a bug in what counts as a crossing is shared by both sides and not found by this row. **Not modelled**: the checker's CLASSIFICATION (which call is a crossing, and when a loop, recursion or host reach must be reported `unbounded`); the loop multiply, which no exported command contains because every loop that reaches a token is declined (it is proved, not corpus-checked); and a bounded report whose command the mirror cannot build, which is counted `unmodelled` and carries no row, so the row never claims a count it did not build. **Two gaps behind `body_bound_bounds_runs`**: L0 has no run semantics for `Body`, so nothing connects `Runs` to how a component body actually executes; and `bodyCmd` flattens the provide methods, so an `emit` inside a method that can be called any number of times is counted once |
 | item 133 cross-tier agreement | full, under two named hypotheses | 4 | no | that the real emitters realise a `Conformant` profile is the differential conformance matrix's empirical obligation; map values are one level deep |
 
 Three summary readings of that map:
 
-- **The oracle reaches G2, G3, G4, G7, A2, A8, R4, A9 and the capability order.**
-  G5, G6, G8 and G9 are still proved against the design documents and the
-  reference source read by hand. That remains the largest gap in the
-  layer, and it is a gap in *coverage of the gate*, not in the proofs. The
-  four that are left are left for a reason and the reason is the same one:
-  each is indexed by `RevL.Syntax.Stmt` (or, for G9, by a `Flow` over a
-  path), and the export carries FACTS — call sites, capabilities,
-  manifests — not statement terms, so there is no shape for a corpus row
-  to take. Closing them is an export change, not an oracle change.
-  Two rows now *execute* rather than read, because their subject is a run
-  and not a text: G7 drives `backends/python/runtime.py` over an
-  enumerated teardown corpus, and A8/R4 drive `src/revl/recovery.py` over
-  an enumerated WAL corpus.
+<!-- BEGIN GENERATED oracle-summary: regenerate with `python3 formal/scripts/oracle_summary.py --write` -->
+**The oracle reaches 23 of the 28 rows in the table above in full: G1, G2, G1, G1, G2, G3, G4, G5, G6, G7, G8, G9, G-MODEL-PLACE, G-COUNCIL-SPLIT, G-RETAIN, A1, A2, A5, A8, A9, R4, items 66/294/260 capability ceilings and item 260 emission cardinality.**
+
+G-SECRET / G-SECRET-FLOW and A6 carry a **partial** oracle row: the row's entry in the table says which half is decided on the corpus and which half is not.
+
+The 3 rows with no oracle row are A3, T1/T2/T3 and item 133 cross-tier agreement; each row's entry in the table says what it is checked against instead.
+
+An oracle row means `harness/diff_corpus.py` compares the model's verdict with the shipped implementation's over the corpus. For most rows the other side is the checker, through its verdicts or the algebra it calls; for G7, A8 and R4 it is the runtime or the recovery code, run over an enumerated scenario corpus rather than read off the corpus documents. A row without one is checked against the design documents and the reference source read by hand, which is weaker, and says so in its cell rather than leaving a reader to infer it.
+<!-- END GENERATED oracle-summary -->
 - **Two guarantee codes have no theorem at all** (A3, T1-T3).
   A5 left this list in issue #2114. It was the one worth naming twice:
   G7 proves how a `compensation` entry is disposed without anything
@@ -190,6 +190,13 @@ Two caveats, so the table is not read wider than it is:
 | `RevL.G2.linkOK_requires_closed` | G2/G1 — requirement closure | **proved** | `propext` | every consumed slot provided in-composition |
 | `RevL.G2.realm_separation_admitted` | G2 — non-vacuity | **proved** | `propext, Quot.sound` | `examples/tenants.rvl`: one key, two realms, links |
 | `RevL.G2.same_realm_conflict_refused` | G2 — non-vacuity | **proved** | `propext, Quot.sound` | drop the realms and the same pair cannot link |
+| `RevL.G2.source_linkOK_ir_disjoint` | G2 over the IR image (issue #2739) | **proved** | `propext, Quot.sound` | if the source composition passes `LinkOK` and the lowered IR document's static slots (its `provides` and sparse `isolate` map, minus the components its own `manifest.templates` names) are a permutation of the source's slots, the document provides no slot twice. The permutation is `hk`, decided on the corpus by the `IRS` row (`irKeptB_iff`), measured and not assumed of lowering. A statement taking `LinkOK` of a model built from the document would be a restatement, since a model with no requirements has `LinkOK` exactly when it is disjoint |
+| `RevL.G2.ir_disjoint_iff_source_disjoint` | G2 over the IR image: the row agreement | **proved** | `propext, Quot.sound` | given the permutation, the document is disjoint exactly when the source is, so the `IRD` row must equal the `V` row's `disjoint` column wherever `IRS` says `ok` |
+| `RevL.G2.tenants_ir_kept` | G2 over the IR image: non-vacuity | **proved** | `propext, Classical.choice, Quot.sound` | the tenants IR document's static slots are a permutation of the tenants composition's slots, so the permutation hypothesis has an instance |
+| `RevL.G2.tenants_ir_disjoint` | G2 over the IR image: non-vacuity | **proved** | `propext, Classical.choice, Quot.sound` | the conclusion on that instance, through the theorem with `realm_separation_admitted` supplying `LinkOK` |
+| `RevL.G2.isolate_entry_is_load_bearing` | G2 over the IR image: mutation witness | **proved** | none | dropping both `isolate` entries makes the same document collide, so the `IRD` row's verdict flips on the field a lowering defect would lose |
+| `RevL.G2.lost_realm_is_caught_by_kept` | G2 over the IR image: mutation witness | **proved** | `propext, Classical.choice, Quot.sound` | dropping ONE entry leaves the document disjoint and moves a slot, so the `IRS` row, not the `IRD` row, catches it |
+| `RevL.G2.template_exclusion_is_load_bearing` | G2 over the IR image: template witness | **proved** | none | `examples/tenant_attenuation.rvl`'s shape: two spawn templates provide one key in one realm, the whole component list collides and the static composition does not, so the document's own `templates` list is what the verdict depends on |
 | `RevL.G3.depPath_rank_lt` | G3 — cycles rejected (§6.5) | **proved** | none | ranks strictly decrease along dep paths |
 | `RevL.G3.no_dependency_cycles` | G3 | **proved** | none | a layering certificate excludes cycles |
 | `RevL.G3.linkOK_layeredBy_rankOf` | G3 — the layering construction | **proved** | `propext, Quot.sound` | the admission order is a layering: `rankOf` |
@@ -284,6 +291,13 @@ Two caveats, so the table is not read wider than it is:
 | `RevL.G9.authority_refusal_is_not_universal` | G9 — anti-tautology (item 418) | **proved** | `propext` | one flow, admitted at a disclosure sink and refused at an authority sink |
 | `RevL.G9.sink_rules_are_distinct` | G9 — anti-tautology (item 418) | **proved** | `propext` | the four `Admits` rules separated pairwise; not one predicate four times |
 | `RevL.G9.secret_refusal_is_load_bearing` | item 256 — anti-tautology (418) | **proved** | `propext` | the algebra CAN clear a `secret`; `taint.py`'s two refusals are what stop it |
+| `RevL.G9.secret_noninterference` | G9: two-run non-interference over a value model (issue #2738) | **proved** | `propext` | two runs of one admitted `Flow` whose inputs agree where the disclosure sink can see them end with the flow's label, and with the same data whenever that label is observable, unless a declassifier on the path clears `confidential`. A statement about a model defined in `TaintLemmas`, not the checker |
+| `RevL.G9.leak_needs_declassifier` | G9: two-run non-interference over a value model (issue #2738) | **proved** | `propext, Classical.choice, Quot.sound` | the contrapositive: an observable difference needs a declassifier clearing `confidential` on the path. Necessity, plus the witness below; not a statement that the exception is exact |
+| `RevL.G9.execution_labels_match_the_flow` | G9: two-run non-interference over a value model (issue #2738) | **proved** | none | the label a run computes is the label `Flow` states for the same path |
+| `RevL.G9.endorse_gate_preserves_foreign_origins` | G9: two-run non-interference over a value model (issue #2738) | **proved** | `propext` | a path whose declassifiers are all `endorse[o]` leaves every other origin on the label (item 249 Finding 1, over runs) |
+| `RevL.G9.noninterference_witness` | G9: two-run non-interference over a value model (issue #2738), non-vacuity | **proved** | `propext` | an observable run whose data agree although input 1 differs, and a `secret`-labelled entry value (7 against 9) whose output label carries `secret`, is not admitted by the disclosure sink, and whose data differ |
+| `RevL.G9.declassify_breaks_noninterference` | G9: two-run non-interference over a value model (issue #2738), non-vacuity | **proved** | `propext` | an admitted `endorse[confidential]` makes the output observable and the two runs end with different data: the `confidential` proviso is load-bearing |
+| `RevL.G9.unadmitted_secret_endorse_breaks_noninterference` | G9: two-run non-interference over a value model (issue #2738), non-vacuity | **proved** | `propext` | an `endorse[secret]`, refused by `Flow` under every profile and grant, makes the output observable and different when run: the `Flow` hypothesis is load-bearing |
 | `RevL.G9Coverage.coversB_iff` | G9 — path coverage (issue #2108) | **proved** | `propext` | `coversB` is exactly the three projections being equal out to the LONGER list, so a walk that drops, shortens, re-seeds or pads a scope flips the Bool |
 | `RevL.G9Coverage.coversBodyB_iff` | G9 — path coverage (issue #2108) | **proved** | `propext` | `coversBodyB_iff` is `coversB_iff` at the body's own scopes: the printed `coverage` verdict is this Bool, so the oracle cannot print `ok` for a walk the theorem refuses |
 | `RevL.G9Coverage.coversB_self` | G9 — path coverage (issue #2108) | **proved** | `propext` | a scope list covers itself — the base case every refusal witness is measured against, so those are not satisfied by a `coversB` that always returned `false` |
@@ -427,7 +441,7 @@ Two caveats, so the table is not read wider than it is:
 | `RevL.A2.withdrawals_precede_releases` | A2 — as the guarantee reads | **proved** | `propext, Classical.choice, Quot.sound` | `List.Pairwise`: once a release has run, nothing that runs after it is a withdrawal, so no provide-method is callable against a released handle |
 | `RevL.A2.teardown_labels` | A2 — the D-row reading | **proved** | `propext, Classical.choice, Quot.sound` | the model's `teardown` of the body's stack is the withdrawal labels then the release labels; no compensation drain |
 | `RevL.A2.fixture_refused` | A2 — non-vacuity | **proved** | none | `a2_acquire_after_provide.rvl`'s shape `[acquire, provide, acquire]` is refused by the fold |
-| `RevL.A2.fixture_release_before_withdrawal` | A2 — the converse, computed | **proved** | `propext` | on the fixture's stack every settling verdict runs a release BEFORE the withdrawal: the window `docs/rejections.md#a2` describes |
+| `RevL.A2.fixture_release_before_withdrawal` | A2 — the converse, computed | **proved** | `propext` | on the fixture's stack every settling verdict runs a release BEFORE the withdrawal: the window `docs/rejections.md#a2-no-acquisition-after-a-provision` describes |
 | `RevL.A2.fixture_opens_the_window` | A2 — the converse | **proved** | `propext` | the fixture's pass violates the ordering claim, so the `A2OK` hypothesis excludes a real body rather than nothing |
 | `RevL.A2.a2_not_vacuous` | A2 — non-vacuity | **proved** | `propext, Quot.sound` | `[acquire, provide]`: admitted by fold and rule, stack `[release, withdrawal]`, commit and abort passes `[withdrawal, release]`, halted pass empty |
 | `RevL.G4Deferred.legalB_iff` | G4 deferred position — one reach (issue #1742) | **proved** | `propext` | `legalB r = true ↔ Legal r`: a reach of a `deferred` extern is legal exactly when it is a call (bare or in an arrow) in a component |
@@ -463,12 +477,22 @@ Two caveats, so the table is not read wider than it is:
 | `RevL.G6Binding.inner_shadow_refused` | G6 binding uniqueness — blocks see outward | **proved** | `propext` | rebinding an outer name inside a block is refused |
 | `RevL.G6Binding.fixtures_decided` | G6 binding uniqueness — the corpus shapes | **proved** | none | `g6_method_local_shadows_component.rvl`'s method refused and its unseeded twin admitted; sibling arms reusing a name admitted; a `let` then a `for` binder of the same name refused |
 | `RevL.G6Binding.binding_not_vacuous` | G6 binding uniqueness — non-vacuity | **proved** | `propext, Quot.sound` | the rule refuses the corpus shape and admits the twin and the sibling arms, so it is neither always true nor always false |
-| `RevL.G1Access.accessB_iff` | G1 declared access — the bridge (issue #1807) | **proved** | `propext, Quot.sound` | `accessB declared roots = true ↔ AccessOK declared roots`: the printed `G1` verdict is exactly the rule |
+| `RevL.G1Access.accessB_iff` | G1 declared access: the bridge (issue #1807) | **proved** | `propext, Quot.sound` | `accessB declared roots = true ↔ AccessOK declared roots`: the first slice's decider over a component's access roots; the printed `G1` verdict is now `componentAccessB` (below) |
 | `RevL.G1Access.undeclared_refused` | G1 declared access — the refusal | **proved** | none | one access root that is not a declared requirement refuses the component |
 | `RevL.G1Access.access_mono` | G1 declared access — monotone | **proved** | none | declaring more requirements never refuses |
 | `RevL.G1Access.declaring_admits` | G1 declared access — the fix | **proved** | none | declaring the missing key admits what it refused |
 | `RevL.G1Access.fixtures_decided` | G1 declared access — the corpus shapes | **proved** | none | `g1_undeclared_access.rvl`'s `Logger` refused, and admitted with `db` declared |
 | `RevL.G1Access.g1_access_not_vacuous` | G1 declared access — non-vacuity | **proved** | `propext, Quot.sound` | the rule refuses the undeclared access and admits the declared one |
+| `RevL.G1Access.classify_ok_iff` | G1 per scope: the classification (issue #2744) | **proved** | `propext` | a root is not `undeclared` exactly when, if only a requirement could resolve it, it is declared: the case analysis the bridge to `AccessOK` rests on |
+| `RevL.G1Access.scopeAccessB_iff` | G1 per scope: the bridge (issue #2744) | **proved** | `propext, Quot.sound` | `scopeAccessB declared locals uses = true ↔ ScopeAccessOK declared locals uses`: the printed `G1S` verdict is exactly the per-scope rule |
+| `RevL.G1Access.componentAccessB_iff` | G1 per scope: the bridge (issue #2744) | **proved** | `propext, Quot.sound` | `componentAccessB declared scopes = true ↔ ComponentAccessOK declared scopes`: the printed `G1` verdict is exactly the rule that every scope is admitted |
+| `RevL.G1Access.scopeAccess_iff_roots_declared` | G1 per scope: the bridge to `AccessOK` (issue #2744) | **proved** | `propext, Quot.sound` | `ScopeAccessOK` admits a scope exactly when `AccessOK` admits the roots only a requirement can resolve there: it restates the per-scope rule in the first slice's terms, and since `accessRoots` is itself defined through `classify` it does not tie the roots to the exporter's |
+| `RevL.G1Access.undeclared_root_refuses_scope` | G1 per scope: the refusal (issue #2744) | **proved** | `propext` | one undeclared root refuses its scope, wherever it sits |
+| `RevL.G1Access.scope_access_mono` | G1 per scope: monotone (issue #2744) | **proved** | `propext` | declaring more requirements never refuses a scope |
+| `RevL.G1Access.other_scope_local_does_not_resolve` | G1 per scope: the corpus shape (issue #2744) | **proved** | `propext, Quot.sound` | **the witness the component-wide reading could not give**: two methods, one binding `tmp` and the other reading it, are refused, the pooled single scope of the same two is admitted, and the method that binds the name is admitted on its own |
+| `RevL.G1Access.same_use_two_classes` | G1 per scope: the classification (issue #2744) | **proved** | `propext` | the same root is `bound` where the scope binds it and `undeclared` where it does not |
+| `RevL.G1Access.file_kinds_resolve_without_a_requirement` | G1 per scope: what the file resolves (issue #2744) | **proved** | `propext` | a module fn, an import, a host family and a constructor resolve with no requirement, a binding of the scope shadows them, and an `intercept` target is never shadowed |
+| `RevL.G1Access.g1_scope_access_not_vacuous` | G1 per scope: non-vacuity (issue #2744) | **proved** | `propext, Quot.sound` | a scope refused for an undeclared root and admitted when it is declared, bound in the scope or resolved by the file, and an undeclared `intercept` target refused |
 | `RevL.A1Async.reachB_iff` | A1 async colour — the reach (issue #1808) | **proved** | `propext, Quot.sound` | `reachB g as k n = true ↔ ReachesAsync g as k n`: a name is async, or calls through the `fn` graph one that reaches async with one step less |
 | `RevL.A1Async.reach_mono` | A1 async colour — fuel | **proved** | none | more fuel never loses a reach |
 | `RevL.A1Async.reaches_iff` | A1 async colour — a site's heads | **proved** | `propext, Quot.sound` | a site reaches async exactly when one of its heads does |
@@ -781,6 +805,46 @@ antidote to "G1 and G6 are literally the same theorem"); and
 `secret_persists` holds because of `taint.py`'s two explicit refusals,
 not because the datatype lacks a constructor. Delete either refusal from
 `kindOK` and the theorem becomes false.
+
+### Two-run non-interference over a value model (issue #2738)
+
+The table above is a set of rules at the sink. The ledger once read
+"non-interference **Done**", which a reader takes for the Goguen-Meseguer
+property, a statement about executions. Issue #2738 added a two-run
+statement over a value model, defined in `RevL.Lemmas.TaintLemmas` next to
+the walk: `Val` is the data a value carries and its label, `VStep` is a
+`Step` that also names the input it reads, and `stepV`/`execV` run a path.
+A crossing and a join both ADD the input they read to the running data, so
+the output is a function of what was read, and the label transition is
+exactly `Flow`'s (`execution_labels_match_the_flow`). The observer is the
+disclosure sink, `Admits Sink.disclosure`.
+
+`RevL.G9.secret_noninterference`: two runs of one admitted `Flow` whose
+inputs agree wherever the observer can see them (an input labelled
+`secret` or `confidential` may differ) end with the flow's output label,
+and with the same data whenever that label is admitted by a disclosure
+sink, provided no declassifier on the path clears `confidential`. Because
+the data is computed, the proof uses the label discipline: a join with a
+`secret`-labelled input puts `secret` on everything computed from it, and a
+declassifier cannot take `secret` off. Both hypotheses are shown
+load-bearing: `unadmitted_secret_endorse_breaks_noninterference` (an
+`endorse[secret]` that `Flow` refuses makes the output observable and
+different) and `declassify_breaks_noninterference` (an admitted
+`endorse[confidential]` publishes the data).
+`leak_needs_declassifier` is the
+contrapositive. That is necessity plus one witness, not a claim that the
+exception is exact. `noninterference_witness` includes a `secret`-labelled
+entry value.
+
+**What this is not.** It is a property of a model defined here: not of the
+language, not tied to the Python checker (the differential oracle decides
+the rule on the corpus through the `TAINT` row, and no row reads these
+definitions), and not about the interprocedural fixed point that discovers
+which paths exist. Inside the model it does not cover implicit flows
+(control dependence), timing, termination, any sink other than the
+disclosure observer, the emission surface, or a data computation richer
+than a sum of inputs. `P36` and `P37` cite the theorem by name and keep
+these caveats.
 
 ### G9 path coverage — closed by issue #2108, and the residue it leaves
 
@@ -1480,32 +1544,48 @@ Verdicts:
   modelled: pattern binders in a `match` arm, the body of an `every`
   timer, and the other G6 refusals (purity outside an effect form,
   reassigning an immutable binding).
-- **G1 rows (per component, G1 declared access, issue #1807)**:
-  `Oracle.accessRowB` — `RevL.G1Access.accessB` — over the component's
-  declared requirements (its `M` row) and its ACCESS roots (`GA`). An
-  access root is the root of a call head the component makes, or of a
-  name it reads in value position (`config` excepted), at every nesting
-  depth, including a block `match` arm, that is not a binding in the component (a `let`, `var`,
-  parameter, loop variable, arrow or `match` binder), a module `fn` or
-  `extern`, a name a `use` imports, a host family (`lower._HOST_CALLABLES`)
-  or a type or variant constructor; an `intercept` target that is not a
-  provision joins them (one on a provision is a different refusal, issue
-  #1809). The requirements are not dropped by the exporter, so the model
-  is what checks each root against them. `accessRowB_iff` proves the
-  printed Bool is `RevL.G1Access.AccessOK`, and the reference recomputes
-  the subset test. A G1 refusal files under `agree-G1` when the row fails
-  and under the fatal `missed-G1` when it does not; a failing row in an
-  accepted file is `formal-strict`. The 21 G1 refusals, 16 of them the
-  block-nesting fixtures, left the generic `out-of-fragment` bucket; the
-  three `match_block_arms` G1 fixtures that main added since (issue #1699)
-  agree through the value-position names.
-  Blinding the printed verdict was seen to produce 21 `access`
-  mismatches and `missed-G1 21 FATAL`; making the decider admit every
-  root stops `accessB_iff` and `g1_access_not_vacuous` from elaborating.
+- **G1 rows (per scope and per component, G1 declared access, issues #1807
+  and #2744)**: the rule is stated per scope (`RevL.G1Access.ScopeAccessOK`),
+  and the CLASSIFICATION of a root belongs to the model. A scope is the
+  activation or one provide method `<key>.<method>`. The exporter ships
+  facts: `GAS` (a scope), `GAU` (a root the scope uses, with what the FILE
+  alone resolves it to: `callable` for a module `fn` or `extern`, `imported`
+  for a name a `use` imports, `host` for a host family
+  (`lower._HOST_CALLABLES`), `ctor` for a type or variant constructor, `key`
+  for an `intercept` target that is not a provision, otherwise `none`) and
+  `GAL` (a name the scope itself binds: a `let`, `var`, parameter, loop
+  variable, arrow or `match` binder). A scope uses the roots of its call
+  heads and the names it reads in value position (`config` excepted), at
+  every nesting depth, including a block `match` arm. A provide method binds
+  its parameters, its own locals and the activation bindings made before its
+  `provide` block, and does NOT see a name another method binds.
+  `Oracle.accessVerdicts` prints the model's `RevL.G1Access.classify` of
+  every root (`G1R`), `scopeAccessRowB` (`scopeAccessRowB_iff`, proved equal to
+  `ScopeAccessOK`) per scope (`G1S`) and `accessRowB` (`accessRowB_iff`, proved
+  equal to `ComponentAccessOK`) per component (`G1`); `className_inj` is what
+  makes a printed class name the class. The reference recomputes the class
+  in Python from the same rows (`_g1_classify`), and the gate compares the
+  class of every root as well as the verdicts. A G1 refusal files under
+  `agree-G1` when the row fails and under the fatal `missed-G1` when it does
+  not; a failing row in an accepted file is `formal-strict`. The 21 G1
+  refusals of issue #1807, 16 of them the block-nesting fixtures, left the
+  generic `out-of-fragment` bucket and 26 file under `agree-G1` today; the three `match_block_arms` G1 fixtures that main
+  added since (issue #1699) agree through the value-position names, and
+  `tests/formal_corpus/g1_name_bound_in_other_method.rvl` (a name one method
+  binds, read in another) is the refusal the first reading, which pooled
+  bindings over the whole component, admitted.
+  Making the decider admit every root stops `scopeAccessB_iff` and
+  `g1_scope_access_not_vacuous` from elaborating. No mutation of the printed
+  class column (`G1R`) was run: the comparison is the model against its Python
+  respelling, and the tests assert the two agree on every root.
   `access_coverage` fails the gate unless the corpus carries a refused
-  component, an admitted one with a declared access root, and an admitted
-  one whose dropped roots include a local, a module callable and a host
-  family.
+  component, an admitted one with a declared access root, an admitted one
+  that uses a binding of its scope, a callable and a host family, a
+  component refused only because a name is bound in ANOTHER scope (which
+  pooled bindings would admit), and an admitted one in which one name is
+  `bound` in one scope and classifies differently in another. Not modelled:
+  binding per statement (a name bound anywhere in a scope counts for the
+  whole scope).
 - **A1 / A1S rows (per site and per provide method, A1 async colour,
   issue #1808)**: `Oracle.asyncRowB` — `RevL.A1Async.siteB` — over one
   site's kind and heads (`AS`), the file's async names (`AN`: async
@@ -1757,8 +1837,14 @@ in-process effect, a reconstructible boundary effect declared and
 undeclared, a closure-only one, and a deferred emission — crossed with a
 durable `discharge` set (none / one / all), the at-most-once fences (none
 / all), and the trailing decision record (none / `aborted` /
-`activation-complete` / `commit-approved` / `fork-frozen`). 1620
-scenarios, enumerated rather than picked, for the same reason G7's are.
+`activation-complete` / `commit-approved` / both, the whole commit /
+`fork-frozen`), and, after an approval, the flush outcome of each queued
+emission (nothing / `flushed` / `flush-residue`). 2256 scenarios,
+enumerated rather than picked, for the same reason G7's are. A second
+family, the SK rows, enumerates every crash cut of every split body
+(issue #2740): 209 cuts over bodies of up to three steps from a declared
+mutation, an undeclared one and an emission, where a witnessed step is two
+actions, the extern returning and then the record.
 
 **What the reference does.** `recovery_observation` writes the records as
 a real JSON-Lines WAL — the schema `revl.wal.read_wal` reads — and calls
@@ -2265,24 +2351,35 @@ Known fidelity limits of the shaped model, deliberately not papered over:
    integer-valued capability parameter, so the two agree vacuously — but
    the comparison exists, so the first one to appear is checked rather
    than ignored.
-3. **L3**: `Trusted[T]`/`Secret[T]` non-interference. **Done**, see *G9*
-   below. (The WAL half is item 4; these two used to be one entry numbered
-   3 twice, with the taint half called done in one and deferred in the
-   other.) The taint half turned out **not** to need an
-   L0 change: taint is a property of a value flowing along a path, L0's
-   `Ctx`/`ReachIn` is a property of which keys a statement touches, and
-   the two meet at one bridge (`taint._origin_of`: the origin a crossing
-   mints is read off its declared capability scope). So the label algebra
-   went into the new L1 farm `RevL.Lemmas.TaintLemmas` and the guarantees
-   into the new L2 file `RevL.Theorems.G9_NoAuthorityFromUntrusted`,
-   exactly as items 294/66/260 went into `CapLemmas` + `CapCeilings`.
-   **L0 was untouched by this work and no pre-existing theorem's axiom set
-   moved.** (Item 418 step 5 later did change L0, in `RevL.Semantics`; that
-   is scoped to G7 and is described above.) What is proved is the flow
-   *rule*; what remains open is
-   the *coverage* of the checker's walk, which needs the L0 growth item
-   418's ordered exit schedules ahead of it — see the G9 section for the
-   named obligation and why it is not statable today.
+3. **L3**: `Trusted[T]`/`Secret[T]`. **The flow rule is done; since issue
+   #2738 there is also a two-run statement over a small value model**; the
+   Goguen-Meseguer property of the *language* is still not what is
+   proved, and the ledger no longer says otherwise. (The WAL
+   half is item 4; these two used to be one entry numbered 3 twice, with
+   the taint half called done in one and deferred in the other.) The taint
+   half turned out **not** to need an L0 change: taint is a property of a
+   value flowing along a path, L0's `Ctx`/`ReachIn` is a property of which
+   keys a statement touches, and the two meet at one bridge
+   (`taint._origin_of`: the origin a crossing mints is read off its
+   declared capability scope). So the label algebra went into the new L1
+   farm `RevL.Lemmas.TaintLemmas` and the guarantees into the new L2 file
+   `RevL.Theorems.G9_NoAuthorityFromUntrusted`, exactly as items 294/66/260
+   went into `CapLemmas` + `CapCeilings`. **L0 was untouched by this work
+   and no pre-existing theorem's axiom set moved.** (Item 418 step 5 later
+   did change L0, in `RevL.Semantics`; that is scoped to G7 and is
+   described above.)
+
+   What is proved is the flow *rule* at the sink, the *coverage* of the
+   checker's walk (issue #2108), and, since issue #2738, the two-run
+   statement `RevL.G9.secret_noninterference` over the value model in
+   `RevL.Lemmas.TaintLemmas`: two runs of one admitted flow whose inputs
+   agree where the disclosure sink can see them end with the same data
+   whenever the output is observable, unless a declassifier on the path
+   clears `confidential`. That is a property of a model defined there:
+   not of the language, not tied to the Python checker (the differential
+   oracle decides the rule on the corpus), and not about the
+   interprocedural fixed point that discovers which paths exist. See the
+   two-run subsection in *G9* below for what the model does not cover.
 4. **WAL commit/abort discharge. Done**, as R4 and A8 in the table above.
 
    This needed an operational semantics, which roadmap item 418 correctly
@@ -2324,21 +2421,46 @@ Known fidelity limits of the shaped model, deliberately not papered over:
    record); inside the approved-to-discharged window
    (`approved_decides_the_crash_window`).
 
-   **Crash cut NOT covered, and not claimed:** a *witnessed* mutation
-   logs its descriptor AFTER the forward extern returns `Ok`
-   (`backends/python/emit.py`), so a crash between the mutation and its
-   record leaves a mutation with no record at all. Every theorem here is
-   relative to the durable log, and `SemStep.witnessed` collapses that
-   window into one step. Durability is a floor, not a theorem: `WAFrom`
-   orders the fence append before the apply; that `fsync` reaches the
-   platter is a host obligation.
+   **The roll-forward flush that raises, and the witnessed-mutation
+   crash window (issue #2740, follow-up).** `FrameStepR.commitRaising` is
+   the commit flush in which the emissions in `bad` raise: each leaves
+   `flush-residue` instead of `flushed`, does not cross, and the flush
+   goes on to the rest of the queue, so the commit still completes.
+   `commit_flush_is_discharged_or_owed` reads the resulting log the way a
+   recovery run does (`deferClass`): the entries whose bodies returned
+   are flushed, the ones that raised are owed, and the log reads as
+   rolled forward. A log cut inside the flush reads the unflushed entry
+   as owed and not attempted, and a queue with no `commit-approved` reads
+   as dropped. `SplitStep` splits `SemStep.witnessed` into `mutate` (the
+   forward extern returned: the referent is in the world, the log does
+   not name it) and `record` (the descriptor). `split_complete_is_sem`:
+   a split run not cut inside the window is exactly a `SemSteps` run, so
+   every theorem over `SemSteps` stands and the window is the only thing
+   the split adds. `crash_window_recovery`: a recovery run over any cut
+   of a split run reverts everything the log names and leaves the world
+   the run inherited plus the pending referent, if there is one.
+   `window_log_is_the_log_before_the_mutation`: `mutate` leaves the log
+   alone, so the log inside the window is the log before the mutation and
+   recovery cannot tell the extern ran. `orphan_is_invisible_to_recovery`:
+   the referent is not in `rollbackReplay` and not in `reported`.
+   `window_breaks_exact_residue`: at such a cut, for a body with no
+   emission, R4's exact-residue equation is false. SemStep was not edited: the split is
+   a refinement of it (`semSteps_has_split` and `splitSteps_collapse`,
+   both directions), which is why no theorem over `SemSteps` moved.
 
-   **Also not modelled:** the roll-forward window's `flush-residue`
-   surface (a queued emission whose host body RAISED at the flush; the
-   commit theorem fires every entry successfully, so R4 is stated for the
-   abort path), cascading abort, compensation drain and escrow, and item
-   250's frozen fork beyond being a third `Outcome` the commit/abort
-   dichotomy is hypothesised away from.
+   **Still not modelled:** positional drop (an emission queued after the
+   last `commit-approved` of a WAL that carries several runs, which the
+   reference drops and the model reads by the log's approval alone), a
+   flush that raises more than once on the same entry, a `flushed` record
+   that fails to write after a fire that succeeded (the runtime then lists
+   the entry as crossed and also records `flush-residue`), an E-Stop
+   between the extern returning and the registration, the split of an
+   emission's own crossing and record, cascading abort,
+   compensation drain and escrow, and item 250's frozen fork beyond
+   being a third `Outcome` the commit/abort dichotomy is hypothesised
+   away from. Durability is a floor, not a theorem: `WAFrom` orders the
+   fence append before the apply; that `fsync` reaches the platter is a
+   host obligation.
 
    **Honest weighting of the rows**, per item 418's finding that a
    statement can be true and empty: `revert_on_failure`,
@@ -2473,3 +2595,33 @@ on the standard three.
   (checker side) → the `tests/` file that currently witnesses the
   guarantee by execution. The test is the *example suite* for the formal
   model, not a substitute for it.
+
+## Parallel fan-out (issue 2741)
+
+A two-member parallel fan-out group is stated in
+`RevL/Theorems/ParallelFanout.lean`. `ParStep`/`ParSteps` run both members
+against one shared world and log, each step being a `SemStep` of one member, so
+`SemStep`, G7 and A8 do not move. The design decision is
+`docs/design/2741-parallel-fanout-formalism.md`. No guarantee number is
+assigned to it yet.
+
+- `RevL.Fanout.par_run_is_a_sequential_run`: for members with at most one effect
+  step (a failure, a witnessed mutation or an emission), every interleaving that
+  runs both to completion ends in the world and log of a `SemSteps` run of the
+  two bodies in sequence, in one order or the other; a failing member goes last.
+- `RevL.Fanout.group_abort_leaves_exactly_the_emissions`: the abort after a group
+  leaves exactly the members that crossed the boundary (R4's equation on that
+  sequential run), given R4's hypothesis that no referent is both a witnessed
+  mutation and a crossing.
+- `RevL.Fanout.group_abort_reverts_when_nothing_crossed`: with no crossing the
+  abort restores the empty world in every interleaving.
+- Witnesses: `RevL.Fanout.both_interleavings_are_taken`,
+  `RevL.Fanout.over_fired_witnessed_member_is_undone` (a member the plan-order run
+  skips fires and its inverse undoes it) and
+  `RevL.Fanout.over_fired_emission_is_residue` (the same member as a one-way
+  emission stays out, so the inverse is what makes the over-firing harmless).
+
+Not covered: forward idempotence and compensation (item 247), which `Body` has no
+form for, so the idempotence conjuncts of `_group_eligible` are not modelled; a
+member that lands and then faults; divert; nested groups; more than two members.
+The differential row over the Python fan-out's fault schedules is open.

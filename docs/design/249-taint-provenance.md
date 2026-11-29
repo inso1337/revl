@@ -324,7 +324,11 @@ running composition's IR, and the IR's types are stripped. So the IR carries
 what the strip removed, beside the bare type:
 - `"trusted": true` on a `Trusted[T]` parameter of a service operation;
 - `"untrusted": true` on an `Untrusted[T]` parameter;
-- `"returns_qualifier": "Untrusted"` (or `"Secret"`) on the operation.
+- `"returns_qualifier": "Untrusted"` (or `"Secret"`) on the operation;
+- `"returns_qualifiers": ["Untrusted", "Secret"]` on an operation whose return
+  holds both (`Result[Untrusted[T], Secret[E]]`, issue #3238). The primary
+  stays in `returns_qualifier`; the reading side mints every origin the set
+  names, so the `Secret` is not lost across the manifest.
 
 Each key is absent unless declared, so a program with no qualifier keeps its
 IR byte for byte. `taint.fold_ambient_composition` reads them back for every
@@ -351,7 +355,12 @@ what cannot be named cannot be proven safe.
 Entirely in [taint.py](../../src/revl/taint.py): the `TaintModel` gains the
 signature tables, `check_taint` ([taint.py](../../src/revl/taint.py))
 gains the fixpoint driver, and the call site in
-[lower.py](../../src/revl/lower.py) is unchanged. No backend is touched;
+[lower.py](../../src/revl/lower.py) hands it the lowered `fn`s, component
+bodies AND plain `test` bodies: a `test` body is the same callable scope a
+`fn` body is, so the sink check applies there too (issue #3471 - a
+`Secret[T]` handed to an ordinary extern parameter inside a `test` is
+refused with the same G-SECRET-FLOW code as in a `fn`, at the test body's
+own line). No backend is touched;
 the `model.active` gate ([taint.py](../../src/revl/taint.py)) keeps a
 qualifier-free program byte-identical, and B widens `active` to include
 derived sources/sinks only when Slice D's profile turns them on.

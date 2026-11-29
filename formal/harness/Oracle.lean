@@ -1,4 +1,8 @@
 import RevL.Manifest
+-- The G2 theorem file carries the IR image (issue #2739): the
+-- `IRD`/`IRS` rows decide `RevL.G2.IRDisjoint` over a lowered document and
+-- whether its slots are a permutation of the model's own.
+import RevL.Theorems.G2_ProvisionDisjoint
 import RevL.Lemmas.CapLemmas
 import RevL.Theorems.CapCeilings
 import RevL.Theorems.G5_ClassifiedTeardownPure
@@ -24,6 +28,7 @@ import RevL.Theorems.G4_WitnessedSiteUndo
 import RevL.Theorems.A5_CompensationAccompaniesEmission
 import RevL.Theorems.G9Coverage
 import RevL.Theorems.G1Coverage
+import RevL.Theorems.Cardinality
 
 /-!
 Formal oracle — the differential harness's Lean side (formal/STATUS.md,
@@ -58,10 +63,13 @@ proved model itself**, not from a private restatement of it (roadmap item
     over one scope's seed names and its bind/enter/leave events (the `BE`
     rows); `bindingRowB_iff` PROVES it equals `RevL.G6Binding.BindingOK`
     (G6 binding uniqueness, issue #1812);
-  * `G1 … access=` is `accessRowB`, which IS `RevL.G1Access.accessB` over
-    the component's declared requirements (its `M` row) and its access
-    roots (the `GA` rows); `accessRowB_iff` PROVES it equals
-    `RevL.G1Access.AccessOK` (G1 declared access, issue #1807);
+  * `G1 … access=` is `accessRowB`, which IS `RevL.G1Access.componentAccessB`
+    over the component's declared requirements (its `M` row), the names each
+    scope binds and the roots it uses (the `GAS`/`GAL`/`GAU` rows);
+    `accessRowB_iff` PROVES it equals `RevL.G1Access.ComponentAccessOK`,
+    `G1S … access=` is the same rule over one scope (`scopeAccessRowB_iff`)
+    and `G1R … class=` is the class the model gave one root
+    (`RevL.G1Access.classify`, G1 declared access, issues #1807 and #2744);
   * `A1 … async=` is `asyncRowB`, which IS `RevL.A1Async.siteB` over one
     site's kind and heads, the file's async names (the `AN` rows) and its
     `fn` call graph (the `FN` rows); `asyncRowB_iff` PROVES it equals
@@ -245,11 +253,11 @@ Fact rows in (tab-separated, one fact per line):
                                              through a requirement, a handle
                                              or an alias, or a provide-block
                                              implementation (issue #1809)
-  GA <file> <comp> <root>                    one ACCESS root: a call head's
-                                             root that is no binding, module
-                                             callable, import, host family or
-                                             constructor, or an `intercept`
-                                             target (G1, issue #1807)
+  GAS <file> <comp> <scope>                  one scope of a component (G1,
+                                             issues #1807 and #2744)
+  GAU <file> <comp> <scope> <root> <kind>    one root the scope uses, with what
+                                             the file alone resolves it to
+  GAL <file> <comp> <scope> <name>           one name the scope itself binds
   DR <file> <fn|test|component> <owner> <extern> <call|arrow|value>
                                              one reach of a `deferred` emission
                                              extern and where it sits: a call,
@@ -292,12 +300,22 @@ Fact rows in (tab-separated, one fact per line):
   L <scen> discharge <seqs-csv>              `RevL.Lemmas.Rec`, one row each
   L <scen> fence <seq>
   L <scen> deferred <seq>
+  L <scen> flushed <seq>                     a queued emission whose host
+                                             body crossed at the flush
+  L <scen> flushresidue <seq>                one whose host body raised
   L <scen> marker <approved|aborted|forkfrozen|complete>
   L <scen> fails <seq>                       the re-issue ORACLE (243 rule 6):
                                              this seq's inverse fails when
                                              re-issued. Not a WAL record — a
                                              property of the world the
                                              reference drives.
+  SK <scen> <steps-csv> <cut>                a split-step crash cut (A8,
+                                             issue #2740): the body the
+                                             steps name (`W` a declared-
+                                             idempotent witnessed mutation,
+                                             `U` an undeclared one, `E` an
+                                             emission), run by the model's
+                                             `SplitStep` for `cut` steps
   AR <file> <token>                          an approval-required capability
                                              token: an extern declares
                                              `requires approval`, and this is
@@ -315,12 +333,33 @@ Fact rows in (tab-separated, one fact per line):
                                              `every … in` iteration — the four
                                              forms `lower._dispatch_action`
                                              refuses after a provision
+  CT <file> <comp> <token> <node> <nil|cross|seq|branch|loop> <a> <b>
+                                             one node of one capability's
+                                             crossing command. `seq`/`branch`
+                                             name their two children, `loop`
+                                             carries its iteration ceiling in
+                                             `a` and its body in `b`, and
+                                             `nil`/`cross` carry `-` in both
+                                             (item 260, issue #2743)
+  CR <file> <comp> <token> <root> <bound>    a crossing command's root node
+                                             and the FINITE number
+                                             `src/revl/cardinality.py`
+                                             reports for that capability
 
 Capabilities arrive DECOMPOSED (Z/Y), from `src/revl/cap_order.parse_cap`
 — the checker's own parser. Nothing here re-reads the capability grammar.
 
 Verdict rows out:
   V <file> <disjoint=ok|fail> <closed=ok|fail> <link=ok|fail>
+  IRD <file> <disjoint=ok|fail>                    G2 over the LOWERED IR
+                                                   document (issue #2739):
+                                                   `RevL.G2.IRDisjoint` over
+                                                   the `JR` facts, templates
+                                                   read from the document
+  IRS <file> <kept=ok|fail>                        the document's slots are a
+                                                   permutation of the
+                                                   composition's, the `hk` of
+                                                   `source_linkOK_ir_disjoint`
   G <file> <comp> <g4=ok|fail>                     marker rule (incl. handle)
                                                    AND host-acquisition rule
   P <file> <comp> <key> <svc> <meth> <bound=ok|fail>
@@ -336,7 +375,15 @@ Verdict rows out:
                                                    component that declares
                                                    or installs anything
   D <scen> <replayed=csv> <discharged=csv> <stranded=csv>   G7 disposition
-  O <scen> <outcome=...> <replayed=csv> <residue=csv|n/a>   A8/R4 recovery
+  O <scen> <outcome=...> <replayed=csv> <residue=csv|n/a> <flushed=csv|n/a>
+    <owed=csv|n/a>                                 A8/R4 recovery; `flushed`
+                                                   and `owed` are the
+                                                   roll-forward's reading of
+                                                   the deferral queue
+  SK <scen> <outcome=...> <replayed=csv> <residue=csv|n/a> <remaining=csv>
+                                                   A8 split-step crash cut:
+                                                   `remaining` is the world a
+                                                   recovery run leaves
   A2 <file> <comp> <a2=ok|fail>                    no acquisition after a
                                                    provision: `RevL.A2.a2B`
                                                    over the body's `AQ` steps
@@ -353,8 +400,16 @@ Verdict rows out:
                                                    one scope:
                                                    `RevL.G6Binding.bindingB`
   G1 <file> <comp> <access=ok|fail>                G1 declared access:
-                                                   `RevL.G1Access.accessB`
-                                                   over the `GA` roots
+                                                   `RevL.G1Access.componentAccessB`
+                                                   over the scopes' `GAS`,
+                                                   `GAU` and `GAL` rows
+  G1S <file> <comp> <scope> <access=ok|fail>       the same rule over one
+                                                   scope
+  G1R <file> <comp> <scope> <root> <class=...>     the class of one root in
+                                                   one scope: `bound`,
+                                                   `callable`, `imported`,
+                                                   `host`, `ctor`, `declared`
+                                                   or `undeclared`
   G1C <file> <comp> <scope> <coverage=ok|fail>     G1 declared-access
                                                    coverage over one scope:
                                                    `RevL.G1Coverage.coversAccessBodyB`
@@ -453,6 +508,39 @@ theorem linkOKB_iff : ∀ l : List LComponent, linkOKB l = true ↔ LinkOK l := 
       | cons _ _ h1 h2 h3 h4 =>
         simp only [linkOKB, Bool.and_eq_true, decide_eq_true_eq]
         exact ⟨⟨⟨h1, h2⟩, h3⟩, ih.mpr h4⟩
+
+/-! ## Deciding G2 over the IR image (issue #2739)
+
+The `IRD` row decides `RevL.G2.IRDisjoint` over a LOWERED IR document (`JR`
+facts: each component's `provides` and sparse `isolate` map, and whether the
+document's own `manifest.templates` names it), so the verdict is the L2 model
+applied to the document the backends consume. The `IRS` row decides the
+hypothesis `source_linkOK_ir_disjoint` takes beside `LinkOK`: that the
+document's static slots are a permutation of the source composition's slots.
+Where it says `ok`, `RevL.G2.ir_disjoint_iff_source_disjoint` makes the `IRD`
+verdict the `V` row's `disjoint` column, and `source_linkOK_ir_disjoint`
+derives it from `LinkOK`. -/
+
+/-- G2 over one lowered IR document, as a decision procedure. -/
+def irdisjointB (d : RevL.G2.IRDoc) : Bool :=
+  decide (RevL.G2.IRDisjoint d)
+
+/-- **The IR verdict is the model's judgment.** -/
+theorem irdisjointB_iff (d : RevL.G2.IRDoc) :
+    irdisjointB d = true ↔ RevL.G2.IRDisjoint d := by
+  simp [irdisjointB]
+
+/-- Does the lowered document carry exactly the composition's slots, as a
+multiset? Order is not a claim the row makes, multiplicity is: a lowering that
+drops, adds, duplicates or moves a slot is a `fail` rather than a silent
+agreement. -/
+def irKeptB (d : RevL.G2.IRDoc) (src : List LComponent) : Bool :=
+  decide (d.slots.Perm (src.flatMap slots))
+
+/-- **The kept verdict is the theorem's hypothesis.** -/
+theorem irKeptB_iff (d : RevL.G2.IRDoc) (src : List LComponent) :
+    irKeptB d src = true ↔ d.slots.Perm (src.flatMap slots) := by
+  simp [irKeptB]
 
 /-- Pick a component whose consumed slots are all already provided — the
 linker's Kahn step. Returns it with the rest of the queue. -/
@@ -930,6 +1018,12 @@ def parseL (f : List String) : Option (String × Rec) :=
   | ["L", scen, "deferred", seq] => do
       let s ← seq.toNat?
       some (scen, .deferredEmission s)
+  | ["L", scen, "flushed", seq] => do
+      let s ← seq.toNat?
+      some (scen, .flushed s)
+  | ["L", scen, "flushresidue", seq] => do
+      let s ← seq.toNat?
+      some (scen, .flushResidue s)
   | ["L", scen, "marker", "approved"] => some (scen, .commitApproved)
   | ["L", scen, "marker", "aborted"] => some (scen, .aborted)
   | ["L", scen, "marker", "forkfrozen"] => some (scen, .forkFrozen)
@@ -1012,6 +1106,138 @@ theorem mem_reported_iff (L : Log) (ok : Seq → Bool) (s : Seq) :
   · rintro ⟨r, hr, d, hd⟩
     exact ⟨r, hr, by rw [hd]⟩
 
+/-- The emissions a roll-forward reads as confirmed crossed
+(`RevL.Lemmas.flushedOf`), as labels. -/
+def flushedSeqLabels (L : Log) : List String := (flushedOf L).map toString
+
+/-- The emissions a roll-forward reads as owed (`RevL.Lemmas.owedOf`), as
+labels. -/
+def owedSeqLabels (L : Log) : List String := (owedOf L).map toString
+
+theorem owedOf_eq (L : Log) :
+    owedOf L = (deferredSeqs L).filter (fun s => (deferClass L s).isOwed) := by
+  unfold owedOf deferralView
+  generalize deferredSeqs L = l
+  induction l with
+  | nil => rfl
+  | cons t rest ih =>
+    by_cases h : (deferClass L t).isOwed = true <;>
+      simp [h, ih]
+
+theorem flushedOf_eq (L : Log) :
+    flushedOf L = (deferredSeqs L).filter (fun s => decide (deferClass L s = .flushed)) := by
+  unfold flushedOf deferralView
+  generalize deferredSeqs L = l
+  induction l with
+  | nil => rfl
+  | cons t rest ih =>
+    by_cases h : deferClass L t = .flushed <;>
+      simp [h, ih]
+
+/-- **An emission is owed exactly when it was approved and not flushed.**
+Left to right and back: a seq printed in the `owed` column is a queued
+emission of an approved log with no `flushed` record, and every such
+emission is printed. So a reference that calls an emission owed without an
+approval, or silently drops an approved one that never flushed, or reads a
+flushed one as owed, disagrees with this column. -/
+theorem mem_owedOf_iff (L : Log) (s : Seq) :
+    s ∈ owedOf L ↔
+      s ∈ deferredSeqs L ∧ hasApproved L = true ∧ s ∉ flushedSeqs L := by
+  rw [owedOf_eq, List.mem_filter]
+  cases hA : hasApproved L <;> by_cases hf : s ∈ flushedSeqs L <;>
+    by_cases hr : s ∈ flushFailedSeqs L <;>
+    simp [deferClass, hA, memSeq_iff, hf, hr, DeferClass.isOwed]
+
+/-- **An unapproved log owes nothing.** A queue with no `commit-approved`
+reads as dropped, never owed, so a reference that reports an owed emission
+for it disagrees with the column. -/
+theorem owedSeqLabels_nil_of_unapproved {L : Log} (h : hasApproved L = false) :
+    owedSeqLabels L = [] := by
+  have hn : owedOf L = [] := by
+    rcases hl : owedOf L with _ | ⟨s, rest⟩
+    · rfl
+    · have hs : s ∈ owedOf L := by rw [hl]; exact List.mem_cons_self ..
+      have := (mem_owedOf_iff L s).mp hs
+      rw [h] at this
+      exact absurd this.2.1 (by simp)
+  simp [owedSeqLabels, hn]
+
+/-- **A flushed emission is one the log says was flushed.** -/
+theorem mem_flushedOf_iff (L : Log) (s : Seq) :
+    s ∈ flushedOf L ↔
+      s ∈ deferredSeqs L ∧ hasApproved L = true ∧ s ∈ flushedSeqs L := by
+  rw [flushedOf_eq, List.mem_filter]
+  cases hA : hasApproved L <;> by_cases hf : s ∈ flushedSeqs L <;>
+    by_cases hr : s ∈ flushFailedSeqs L <;>
+    simp [deferClass, hA, memSeq_iff, hf, hr]
+
+/-- The body a split scenario's step codes name, ending in the failing
+step; `none` for a code the model has no step for, which the caller
+refuses rather than skipping. -/
+def splitBodyOf : List String → Seq → Option Body
+  | [], _ => some .fail
+  | c :: rest, n => do
+      let b ← splitBodyOf rest (n + 1)
+      match c with
+      | "W" => some (.witnessed n true b)
+      | "U" => some (.witnessed n false b)
+      | "E" => some (.emit n b)
+      | _ => none
+
+/-- One split crash-cut scenario: its name, its step codes, its cut. -/
+def parseSK (f : List String) : Option (String × List String × Nat) :=
+  match f with
+  | ["SK", scen, steps, cut] => do
+      let n ← cut.toNat?
+      some (scen, splitKeys steps, n)
+  | _ => none
+
+def isSKRow (f : List String) : Bool :=
+  match f with
+  | "SK" :: _ => true
+  | _ => false
+
+/-- The configuration a split scenario's cut leaves: the model's own
+`splitRun`, so the printed log and world are the split step's. -/
+def skCut (body : Body) (cut : Nat) : SplitConfig :=
+  splitRun ⟨body, [], [], none⟩ cut
+
+/-- The world a recovery run leaves after a split cut: what a crash found,
+less what recovery applied. -/
+def skRemaining (c : SplitConfig) : List String :=
+  (replay c.live (replayed c.log)).map toString
+
+/-- **The printed cut is a run of the split relation.** Every configuration
+an `SK` row prints is reached from the empty start by `SplitSteps`, so a
+reference that agrees with the row agrees with a genuine run of the model
+rather than with a hand-written log. -/
+theorem skCut_is_a_run (body : Body) (cut : Nat) :
+    SplitSteps ⟨body, [], [], none⟩ (skCut body cut) :=
+  splitRun_steps cut _
+
+/-- **A cut inside the window leaves the pending referent in the world.**
+The `remaining` column of an `SK` row names the pending mutation whenever
+the cut is inside the window and no record names it: recovery replays only
+what the log carries, so the referent survives. A reference that undoes it,
+or a model that wrote the record first, disagrees with this column. -/
+theorem pending_survives_recovery {body : Body} {cut : Nat} {s : Seq} {i : Bool}
+    (hp : (skCut body cut).pend = some (s, i))
+    (hnew : s ∉ logSeqs (skCut body cut).log) :
+    toString s ∈ skRemaining (skCut body cut) := by
+  have hrun := skCut_is_a_run body cut
+  obtain ⟨hlive, hrep, _⟩ := RevL.A8.orphan_is_invisible_to_recovery hrun hp hnew
+  obtain ⟨M, hL, hM, _⟩ := splitSteps_trace hrun
+  have hM' : SemLog (skCut body cut).log := hL ▸ hM
+  have hout : outcome (skCut body cut).log = .rolledBack :=
+    RevL.A8.trace_reads_back_as_abort hM'
+  have hrb : replayed (skCut body cut).log = rollbackReplay (skCut body cut).log := by
+    simp [replayed, hout]
+  simp only [skRemaining, hrb, List.mem_map]
+  refine ⟨s, ?_, rfl⟩
+  rw [replay_eq_filter, List.mem_filter]
+  refine ⟨hlive, ?_⟩
+  simp [memSeq_false.mpr hrep]
+
 /-- The printed columns are the model's two lists, spelled. -/
 theorem replayedSeqLabels_eq (L : Log) :
     replayedSeqLabels L = (replayed L).map toString := rfl
@@ -1068,6 +1294,13 @@ structure MRow where
   path : String
   name : String
   requires : List String
+  provides : List String
+  realms : List (String × String)
+  isTemplate : Bool
+
+structure JRRow where
+  path : String
+  comp : String
   provides : List String
   realms : List (String × String)
   isTemplate : Bool
@@ -1410,6 +1643,13 @@ def parseM (f : List String) : Option MRow :=
   | ["M", path, name, reqs, provs, realms, role] =>
       some ⟨path, name, splitKeys reqs, splitKeys provs, parseRealms realms,
             role == "template"⟩
+  | _ => none
+
+def parseJR (f : List String) : Option JRRow :=
+  match f with
+  | ["JR", path, comp, provs, realms, role] =>
+      some ⟨path, comp, (if provs == "-" then [] else splitKeys provs),
+            parseRealms realms, role == "template"⟩
   | _ => none
 
 def parseU (f : List String) : Option URow :=
@@ -1963,34 +2203,130 @@ theorem bindingRowB_iff (seed : List String) (evs : List RevL.G6Binding.Ev) :
 
 end BindingUnique
 
-/-! ## Deciding G1 declared access (issue #1807)
+/-! ## Deciding G1 declared access (issues #1807 and #2744)
 
-A `GA` row is one access root of a component: a call head's root the
-checker can only resolve through a requirement. The verdict is the model's
-`RevL.G1Access.accessB` over the component's declared requirements (its `M`
-row) and its roots, and `accessRowB_iff` is the bridge to
-`RevL.G1Access.AccessOK`. -/
+The rule is stated PER SCOPE (`RevL.G1Access.ScopeAccessOK`): a scope is the
+activation or one provide method, and a root it uses is `bound` (a binding of
+THAT scope), what the file alone resolves it to (`callable`, `imported`,
+`host`, `ctor`), `declared` or `undeclared`. The classification is the
+model's `RevL.G1Access.classify`, not the exporter's, and every root's class
+is printed (`G1R`) and compared as well as the verdict it feeds (`G1S`, `G1`).
+
+Three kinds of export row, deliberately not folded into one:
+
+* `GAS` is one scope of a component;
+* `GAU` is one root a scope uses, with what the FILE alone resolves it to
+  (`none`, `callable`, `imported`, `host`, `ctor`, or `key` for an `intercept`
+  target, which no binding shadows);
+* `GAL` is one name the scope itself binds.
+
+`scopeAccessRowB_iff` bridges the printed per-scope verdict to
+`RevL.G1Access.ScopeAccessOK`, and `accessRowB_iff` the printed component
+verdict to `RevL.G1Access.ComponentAccessOK`; `className_inj` is what makes a
+printed class name the class. -/
 
 section KeyAccess
 
-structure GARow where
+/-- One scope of a component, as the export carries it. -/
+structure GASRow where
   path : String
   comp : String
-  root : String
+  scope : String
 
-def parseGA (f : List String) : Option GARow :=
+def parseGAS (f : List String) : Option GASRow :=
   match f with
-  | ["GA", path, comp, root] => some ⟨path, comp, root⟩
+  | ["GAS", path, comp, scope] => some ⟨path, comp, scope⟩
   | _ => none
 
-/-- **Access decider**: the model's judgment over one component. -/
-def accessRowB (declared roots : List String) : Bool :=
-  RevL.G1Access.accessB declared roots
+/-- What the file alone resolves a root to, as the export spells it. `none`
+for a spelling the model does not carry, so an unmodelled kind can never
+agree. -/
+def parseFileKind : String → Option RevL.G1Access.FileKind
+  | "none" => some .none
+  | "callable" => some .callable
+  | "imported" => some .imported
+  | "host" => some .host
+  | "ctor" => some .ctor
+  | "key" => some .key
+  | _ => none
+
+/-- One root a scope uses. -/
+structure GAURow where
+  path : String
+  comp : String
+  scope : String
+  root : String
+  kind : RevL.G1Access.FileKind
+
+def parseGAU (f : List String) : Option GAURow :=
+  match f with
+  | ["GAU", path, comp, scope, root, kind] =>
+      (parseFileKind kind).map fun k => ⟨path, comp, scope, root, k⟩
+  | _ => none
+
+/-- One name a scope binds. -/
+structure GALRow where
+  path : String
+  comp : String
+  scope : String
+  name : String
+
+def parseGAL (f : List String) : Option GALRow :=
+  match f with
+  | ["GAL", path, comp, scope, name] => some ⟨path, comp, scope, name⟩
+  | _ => none
+
+/-- **Per-scope decider**: the model's judgment over one scope. -/
+def scopeAccessRowB (declared locals : List String)
+    (uses : List RevL.G1Access.Use) : Bool :=
+  RevL.G1Access.scopeAccessB declared locals uses
+
+/-- **The per-scope verdict is the model's rule.** -/
+theorem scopeAccessRowB_iff (declared locals : List String)
+    (uses : List RevL.G1Access.Use) :
+    scopeAccessRowB declared locals uses = true ↔
+      RevL.G1Access.ScopeAccessOK declared locals uses :=
+  RevL.G1Access.scopeAccessB_iff declared locals uses
+
+/-- **Component decider**: every scope is admitted. -/
+def accessRowB (declared : List String)
+    (scopes : List (List String × List RevL.G1Access.Use)) : Bool :=
+  RevL.G1Access.componentAccessB declared scopes
 
 /-- **The `G1` verdict is the model's rule.** -/
-theorem accessRowB_iff (declared roots : List String) :
-    accessRowB declared roots = true ↔ RevL.G1Access.AccessOK declared roots :=
-  RevL.G1Access.accessB_iff declared roots
+theorem accessRowB_iff (declared : List String)
+    (scopes : List (List String × List RevL.G1Access.Use)) :
+    accessRowB declared scopes = true ↔
+      RevL.G1Access.ComponentAccessOK declared scopes :=
+  RevL.G1Access.componentAccessB_iff declared scopes
+
+/-- The spelling a class is printed under. -/
+def className : RevL.G1Access.RootClass → String
+  | .bound => "bound"
+  | .callable => "callable"
+  | .imported => "imported"
+  | .host => "host"
+  | .ctor => "ctor"
+  | .declared => "declared"
+  | .undeclared => "undeclared"
+
+/-- **A printed class name IS the class**: two classes print alike only if
+they are the same class, so the compared `G1R` column cannot hide a
+difference of classification behind a shared spelling. -/
+theorem className_inj (a b : RevL.G1Access.RootClass) :
+    className a = className b → a = b := by
+  cases a <;> cases b <;> simp [className]
+
+/-- The three kinds of access row of one export. -/
+structure G1ScopeRows where
+  gas : List GASRow
+  gau : List GAURow
+  gal : List GALRow
+
+def parseG1ScopeRows (fields : List (List String)) : G1ScopeRows :=
+  { gas := fields.filterMap parseGAS
+    gau := fields.filterMap parseGAU
+    gal := fields.filterMap parseGAL }
 
 end KeyAccess
 
@@ -2740,14 +3076,31 @@ def bindingVerdicts (p : String) (berows : List BERow) : String := Id.run do
     out := out ++ s!"BU\t{p}\t{k.1}\t{k.2}\tbinding={buv}\n"
   return out
 
-/-- G1 verdicts (declared access, issue #1807), one per component: the
-model's rule over its declared requirements and its access roots. -/
-def accessVerdicts (p : String) (fm : List MRow) (garows : List GARow) : String := Id.run do
+/-- G1 verdicts (declared access, issues #1807 and #2744). One `G1R` per root a
+scope uses (its class, the model's `classify`), one `G1S` per scope (no root
+is undeclared) and one `G1` per component (every scope is admitted), all over
+the component's declared requirements (its `M` row), the names each scope binds
+and the roots it uses. -/
+def accessVerdicts (p : String) (fm : List MRow) (rs : G1ScopeRows) : String := Id.run do
   let mut out := ""
-  let pga := garows.filter (fun r => r.path == p)
+  let gas := rs.gas.filter (fun r => r.path == p)
+  let gau := rs.gau.filter (fun r => r.path == p)
+  let gal := rs.gal.filter (fun r => r.path == p)
   for m in fm do
-    let roots := (pga.filter (fun r => r.comp == m.name)).map (·.root)
-    let g1v := if accessRowB m.requires roots then "ok" else "fail"
+    let mut scopes : List (List String × List RevL.G1Access.Use) := []
+    for sc in gas.filter (fun r => r.comp == m.name) do
+      let locals := (gal.filter (fun r => r.comp == m.name && r.scope == sc.scope)).map
+        (·.name)
+      let uses : List RevL.G1Access.Use :=
+        (gau.filter (fun r => r.comp == m.name && r.scope == sc.scope)).map
+          (fun r => (r.root, r.kind))
+      scopes := scopes ++ [(locals, uses)]
+      let ok := if scopeAccessRowB m.requires locals uses then "ok" else "fail"
+      out := out ++ s!"G1S\t{p}\t{m.name}\t{sc.scope}\taccess={ok}\n"
+      for u in uses do
+        let cls := className (RevL.G1Access.classify m.requires locals u.2 u.1)
+        out := out ++ s!"G1R\t{p}\t{m.name}\t{sc.scope}\t{u.1}\tclass={cls}\n"
+    let g1v := if accessRowB m.requires scopes then "ok" else "fail"
     out := out ++ s!"G1\t{p}\t{m.name}\taccess={g1v}\n"
   return out
 
@@ -3220,6 +3573,133 @@ def g1covMutantVerdicts (rs : G1CoverageRows) (ms : List G1MRow) :
 
 end G1Coverage
 
+/-! ## Deciding the emission cardinality bound (item 260, issue #2743)
+
+The `CARD` row compares the number `RevL.Cardinality.bound` gives for a
+crossing command against the number `src/revl/cardinality.py` reports. The
+command arrives as `CT` nodes (one per node of the shape: a sequence, a
+branch, a bounded loop, a crossing, or nothing) and a `CR` claim (the root
+node and the checker's finite bound). `buildCardCmd` rebuilds the command,
+`cardRowB` decides `bound cmd = reported`, and `cardRowB_iff` proves the
+printed Bool is exactly that statement, not a private restatement of it.
+The reference side (`diff_corpus._card_fold`) folds the same nodes
+independently, so a drift in either the model or the shipped analysis shows
+up as a `CARD … fail` or as a reference/formal mismatch. -/
+
+section CardinalityBound
+
+/-- One `CT` row: one node of one capability's exported crossing command. -/
+structure CTRow where
+  path : String
+  comp : String
+  token : String
+  id : Nat
+  kind : String
+  a : String
+  b : String
+
+def parseCT (f : List String) : Option CTRow :=
+  match f with
+  | ["CT", path, comp, token, id, kind, a, b] =>
+      id.toNat?.map fun n => ⟨path, comp, token, n, kind, a, b⟩
+  | _ => none
+
+/-- One `CR` row: a command's root node and the finite number the checker
+reported for that capability. -/
+structure CRRow where
+  path : String
+  comp : String
+  token : String
+  root : Nat
+  bound : Nat
+
+def parseCR (f : List String) : Option CRRow :=
+  match f with
+  | ["CR", path, comp, token, root, bound] =>
+      (root.toNat?).bind fun r => (bound.toNat?).map fun b =>
+        ⟨path, comp, token, r, b⟩
+  | _ => none
+
+/-- Rebuild the crossing command from its nodes. The fuel is the node count
+plus one, so a duplicated or cyclic table is a `none` (and therefore a
+`fail`) rather than a hang. -/
+def buildCardCmd (nodes : List CTRow) (root : Nat) :
+    Option RevL.Cardinality.Cmd :=
+  let rec go (fuel : Nat) (id : Nat) : Option RevL.Cardinality.Cmd :=
+    match fuel with
+    | 0 => none
+    | fuel + 1 =>
+      match nodes.find? (fun r => r.id == id) with
+      | none => none
+      | some r =>
+        match r.kind with
+        | "nil" => some .nil
+        | "cross" => some .cross
+        | "seq" =>
+          match r.a.toNat?, r.b.toNat? with
+          | some la, some rb =>
+            match go fuel la, go fuel rb with
+            | some left, some right => some (.seq left right)
+            | _, _ => none
+          | _, _ => none
+        | "branch" =>
+          match r.a.toNat?, r.b.toNat? with
+          | some la, some rb =>
+            match go fuel la, go fuel rb with
+            | some left, some right => some (.branch left right)
+            | _, _ => none
+          | _, _ => none
+        | "loop" =>
+          match r.a.toNat?, r.b.toNat? with
+          | some count, some bodyId =>
+            match go fuel bodyId with
+            | some body => some (.loop count body)
+            | none => none
+          | _, _ => none
+        | _ => none
+  go (nodes.length + 1) root
+
+/-- **The cardinality row's decider**: does the model's `bound` over the
+rebuilt command equal the number the checker reported? -/
+def cardRowB (nodes : List CTRow) (root bound : Nat) : Bool :=
+  match buildCardCmd nodes root with
+  | none => false
+  | some cmd => decide (RevL.Cardinality.bound cmd = bound)
+
+/-- **`cardRowB` is exactly the model's statement**: the Bool is `true`
+exactly when some rebuilt command has `bound` equal to the reported number.
+A decider that returned a constant would fail one side of this. -/
+theorem cardRowB_iff (nodes : List CTRow) (root bound : Nat) :
+    cardRowB nodes root bound = true ↔
+      ∃ cmd, buildCardCmd nodes root = some cmd ∧
+        RevL.Cardinality.bound cmd = bound := by
+  unfold cardRowB
+  cases buildCardCmd nodes root with
+  | none => simp
+  | some cmd => simp [decide_eq_true_eq]
+
+/-- The `CT` nodes and `CR` claims of one export. -/
+structure CardRows where
+  nodes : List CTRow
+  claims : List CRRow
+
+def parseCardRows (fields : List (List String)) : CardRows :=
+  { nodes := fields.filterMap parseCT
+    claims := fields.filterMap parseCR }
+
+/-- One `CARD` row per `CR` claim in the file, so a failed capability is
+NAMED rather than hidden in a file-level verdict. -/
+def cardVerdicts (p : String) (rs : CardRows) : String := Id.run do
+  let mut out := ""
+  for c in rs.claims.filter (fun r => r.path == p) do
+    let nodes := rs.nodes.filter (fun r => r.path == p
+                              && r.comp == c.comp && r.token == c.token)
+    let v := if cardRowB nodes c.root c.bound then "ok" else "fail"
+    out := out ++ s!"CARD\t{p}\t{c.comp}\t{c.token}\tcard={v}\n"
+  return out
+
+end CardinalityBound
+
 def main (args : List String) : IO UInt32 := do
   match args with
   | [inPath, outPath] =>
@@ -3227,6 +3707,7 @@ def main (args : List String) : IO UInt32 := do
     let fields := (text.splitOn "\n").filter (fun l => l != "")
       |>.map (·.splitOn "\t")
     let mrows := fields.filterMap parseM
+    let jrrows := fields.filterMap parseJR
     let urows := fields.filterMap parseU
     let brows := fields.filterMap parseB
     let qrows := fields.filterMap parseQ
@@ -3251,11 +3732,12 @@ def main (args : List String) : IO UInt32 := do
     let lrecs := fields.filterMap parseL
     let lruns := fields.filterMap parseLRun
     let lfails := fields.filterMap parseLFail
+    let skrows := fields.filterMap parseSK
     let aqrows := fields.filterMap parseAQ
     let arrows' := fields.filterMap parseAR
     let axrows := fields.filterMap parseAX
     let berows := fields.filterMap parseBE
-    let garows := fields.filterMap parseGA
+    let g1scopes := parseG1ScopeRows fields
     let anrows := fields.filterMap parseAN
     let asrows := fields.filterMap parseAS
     let agrows := fields.filterMap parseAG
@@ -3266,6 +3748,7 @@ def main (args : List String) : IO UInt32 := do
     let gcrow := parseG9CoverageRows fields
     let g1covrows := parseG1CoverageRows fields
     let g1mrows := fields.filterMap parseG1M
+    let cardrows := parseCardRows fields
     let retainrows := parseGRetainRows fields
     let invrows := parseG4InvRows fields
     let swrows := parseSWRows fields
@@ -3334,8 +3817,39 @@ def main (args : List String) : IO UInt32 := do
       -- claiming a surface the model does not have.
       let residue :=
         if outcome log = .rolledBack then csv (reportedSeqLabels log ok) else "n/a"
+      -- The roll-forward's reading of the deferral queue: which emissions it
+      -- confirms crossed and which it owes. A roll-back drops the queue and a
+      -- retired fork carries none, so the columns say `n/a` there.
+      let fwd := outcome log = .rolledForward
+      let flushedCol := if fwd then csv (flushedSeqLabels log) else "n/a"
+      let owedCol := if fwd then csv (owedSeqLabels log) else "n/a"
       out := out ++ s!"O\t{scen}\toutcome={outcomeName (outcome log)}\t" ++
-        s!"replayed={csv (replayedSeqLabels log)}\tresidue={residue}\n"
+        s!"replayed={csv (replayedSeqLabels log)}\tresidue={residue}\t" ++
+        s!"flushed={flushedCol}\towed={owedCol}\n"
+    -- SK rows (A8 split-step crash cuts, issue #2740), one per scenario. The
+    -- body is the steps the row names and the cut is the model's own
+    -- `splitRun`, so the log and the world printed are the split step's. A row
+    -- naming a step the model has no form for is a HARD error: skipping it
+    -- would hide the scenario from the comparison.
+    let skAll := fields.filter isSKRow
+    if skAll.length != skrows.length then
+      IO.eprintln "oracle: malformed SK row in the split-step corpus"
+      return 1
+    for (scen, codes, cut) in skrows do
+      match splitBodyOf codes 1 with
+      | none =>
+        IO.eprintln s!"oracle: SK row {scen} names a step the model has no form for"
+        return 1
+      | some body =>
+        let c := skCut body cut
+        let log := c.log
+        let residue :=
+          if outcome log = .rolledBack then
+            csv (reportedSeqLabels log (fun _ => true))
+          else "n/a"
+        out := out ++ s!"SK\t{scen}\toutcome={outcomeName (outcome log)}\t" ++
+          s!"replayed={csv (replayedSeqLabels log)}\tresidue={residue}\t" ++
+          s!"remaining={csv (skRemaining c)}\n"
     -- A `DR` row whose scope or position the model has no constructor for
     -- would drop a reach silently and move the verdict: refuse instead.
     if !mrows'.unknown.isEmpty then
@@ -3393,6 +3907,25 @@ def main (args : List String) : IO UInt32 := do
       let cv := if decide (RequiresClosed comps) then "ok" else "fail"
       let lv := if linkVerdict comps then "ok" else "fail"
       out := out ++ s!"V\t{p}\tdisjoint={dv}\tclosed={cv}\tlink={lv}\n"
+      -- G2 over the IR image (issue #2739): the same disjointness judgment,
+      -- decided over the LOWERED document's static composition, plus the
+      -- claim that that document carries the slots of the composition the V
+      -- row just decided. The templates are the document's OWN
+      -- (`manifest.templates`, the `JR` role column), not the parse's.
+      -- Only files that lowered have rows: a document the checker refused
+      -- produces no IR, and its refusal is the V/X rows' business. The
+      -- exporter fails the gate for a document the checker ACCEPTED that
+      -- produced no `JR` row, so this guard cannot hide one.
+      let jc := jrrows.filter (fun r => r.path == p)
+      if !jc.isEmpty then
+        let irDoc : RevL.G2.IRDoc :=
+          { components := jc.map fun r => { name := r.comp, provides := r.provides,
+                                            isolate := r.realms },
+            templates := (jc.filter (·.isTemplate)).map (·.comp) }
+        let ird := if irdisjointB irDoc then "ok" else "fail"
+        let irk := if irKeptB irDoc comps then "ok" else "fail"
+        out := out ++ s!"IRD\t{p}\tdisjoint={ird}\n"
+        out := out ++ s!"IRS\t{p}\tkept={irk}\n"
       let aPairs := ua.map (fun r => (r.comp, r.cap))
       let fPairs := uf.map (fun r => (r.comp, r.cap))
       let owns := groupCaps (aPairs ++ fPairs)
@@ -3459,6 +3992,8 @@ def main (args : List String) : IO UInt32 := do
       out := out ++ gcVerdicts p gcrow
       -- G1C verdicts (G1 declared-access coverage, issue #2744)
       out := out ++ g1covVerdicts p g1covrows
+      -- CARD verdicts (emission cardinality bound, item 260, issue #2743)
+      out := out ++ cardVerdicts p cardrows
       -- RETAIN verdicts (G-RETAIN on the corpus, issue #1811 group 3)
       out := out ++ gretainVerdicts p retainrows
       -- INV verdicts (the G4 inverse rule on the corpus, issue #2097)
@@ -3554,7 +4089,7 @@ def main (args : List String) : IO UInt32 := do
       -- BU, G1, A1/A1S and PL/IC/MS verdicts (issues #1812, #1807, #1808,
       -- #1809), in helpers so `main` stays within the elaboration budget.
       out := out ++ bindingVerdicts p berows
-      out := out ++ accessVerdicts p fm garows
+      out := out ++ accessVerdicts p fm g1scopes
       out := out ++ asyncVerdicts p fnrows anrows asrows agrows
       out := out ++ declVerdicts p fm brows psrows itrows mcrows
     -- A5 verdicts (compensation accompanies an emission, issue #2114),
@@ -3599,6 +4134,8 @@ runs, proved equivalent to the judgment the theorems are about. -/
 #print axioms RevLOracle.stmtSurfaceB_iff
 #print axioms RevLOracle.registrationsB_iff
 #print axioms RevLOracle.linkOKB_iff
+#print axioms RevLOracle.irdisjointB_iff
+#print axioms RevLOracle.irKeptB_iff
 #print axioms RevLOracle.pathPrefixB_iff
 #print axioms RevLOracle.pleqB_iff
 #print axioms RevLOracle.mem_keys_of_lookupV
@@ -3622,6 +4159,11 @@ runs, proved equivalent to the judgment the theorems are about. -/
 #print axioms RevLOracle.fenced_not_reissued
 #print axioms RevLOracle.declared_idempotent_reissued
 #print axioms RevLOracle.reportedSeqLabels_nil_iff_clean
+#print axioms RevLOracle.mem_owedOf_iff
+#print axioms RevLOracle.owedSeqLabels_nil_of_unapproved
+#print axioms RevLOracle.mem_flushedOf_iff
+#print axioms RevLOracle.skCut_is_a_run
+#print axioms RevLOracle.pending_survives_recovery
 #print axioms RevLOracle.a9RowB_iff
 #print axioms RevLOracle.parseStep_stepName
 #print axioms RevLOracle.a2OKB_iff
@@ -3630,6 +4172,8 @@ runs, proved equivalent to the judgment the theorems are about. -/
 #print axioms RevLOracle.approvalRowB_iff
 #print axioms RevLOracle.bindingRowB_iff
 #print axioms RevLOracle.accessRowB_iff
+#print axioms RevLOracle.scopeAccessRowB_iff
+#print axioms RevLOracle.className_inj
 #print axioms RevLOracle.asyncRowB_iff
 #print axioms RevLOracle.sigRowB_iff
 #print axioms RevLOracle.preludeRowB_iff
@@ -3649,3 +4193,4 @@ runs, proved equivalent to the judgment the theorems are about. -/
 #print axioms RevLOracle.a5RowBAll_iff
 #print axioms RevLOracle.gcRowB_iff
 #print axioms RevLOracle.accessCoverageRowB_iff
+#print axioms RevLOracle.cardRowB_iff

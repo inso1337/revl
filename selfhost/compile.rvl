@@ -87,8 +87,9 @@
 // in a stage.
 
 // One line: the self-host program grammar reads a `use` by its first line.
-use "./lower.rvl" { admit_src, admit_ambient, lower_to_ir, lower_to_ir_refs, parse_prog, parse_refusal }
-use "./lexer.rvl" { Token, lex_src }
+use "./lower.rvl" { admit_src, admit_ambient, lower_to_ir, lower_to_ir_refs, lower_to_ir_refs_at, parse_prog, parse_refusal }
+use "./lexer.rvl" { Token, lex_src, mk_tok }
+use "./lower.rvl" { admit_src, admit_ambient, lower_to_ir, lower_to_ir_refs, lower_to_ir_refs_at, parse_prog, parse_refusal }
 use "./emit_py.rvl" { emit_py_src }
 use "./emit_rust.rvl" { emit_rust_src }
 use "./emit_ts.rvl" { emit_ts_src }
@@ -96,7 +97,7 @@ use "./emit_go.rvl" { emit_go_src }
 use "./emit_java.rvl" { emit_java_src }
 use "./emit_wasm.rvl" { emit_wasm_src }
 use "../stdlib/json.rvl" { json_parse }
-use "../stdlib/value.rvl" { value_field, value_has, value_list, value_str }
+use "../stdlib/value.rvl" { value_field, value_has, value_keys, value_list, value_str }
 use "../stdlib/str.rvl" { str_newline, str_tab }
 
 // The tiers whose self-host emitter is byte-exact against its reference on this
@@ -281,7 +282,67 @@ extern pure fn module_path(base: Str, target: Str) -> Str = @py {
         if os.path.exists(cand):
             return os.path.abspath(cand)
     return ""
-}
+} = @ts {
+    // The py arm also searches the toolchain's own `stdlib/` parent; a ts host has
+    // no install tree to name, so this arm resolves against the document's
+    // directory and `REVL_IMPORT_PATH` only.
+    const nodeFs = (process as any).getBuiltinModule("node:fs");
+    const nodePath = (process as any).getBuiltinModule("node:path");
+    if (base === "" || target === "") return "";
+    const roots: string[] = [nodePath.dirname(nodePath.resolve(base))];
+    for (const entry of (process.env.REVL_IMPORT_PATH ?? "").split(nodePath.delimiter)) {
+      const trimmed = entry.trim();
+      if (trimmed !== "") roots.push(trimmed);
+    }
+    for (const root of roots) {
+      const cand = nodePath.resolve(root, target);
+      if (nodeFs.existsSync(cand)) return cand;
+    }
+    return "";
+  } = @rs {
+    fn lexical_abs(p: &std::path::Path) -> std::path::PathBuf {
+        let joined = if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            std::env::current_dir().unwrap_or_default().join(p)
+        };
+        let mut out = std::path::PathBuf::new();
+        for c in joined.components() {
+            match c {
+                std::path::Component::ParentDir => {
+                    out.pop();
+                }
+                std::path::Component::CurDir => {}
+                other => out.push(other.as_os_str()),
+            }
+        }
+        out
+    }
+    // The py arm also searches the toolchain's own `stdlib/` parent; a native host
+    // has no install tree to name, so this arm resolves against the document's
+    // directory and `REVL_IMPORT_PATH` only.
+    if base.is_empty() || target.is_empty() {
+        return String::new();
+    }
+    let mut roots: Vec<std::path::PathBuf> = Vec::new();
+    let doc = lexical_abs(std::path::Path::new(&base));
+    roots.push(doc.parent().map(|q| q.to_path_buf()).unwrap_or_default());
+    if let Some(env) = std::env::var_os("REVL_IMPORT_PATH") {
+        for entry in std::env::split_paths(&env) {
+            let text = entry.to_string_lossy().trim().to_string();
+            if !text.is_empty() {
+                roots.push(std::path::PathBuf::from(text));
+            }
+        }
+    }
+    for root in roots {
+        let cand = root.join(&target);
+        if cand.exists() {
+            return lexical_abs(&cand).to_string_lossy().into_owned();
+        }
+    }
+    String::new()
+  }
 
 // The text of the module `module_path` resolved, or "" for the "" path.
 extern pure fn read_module_text(path: Str) -> Str = @py {
@@ -289,6 +350,31 @@ extern pure fn read_module_text(path: Str) -> Str = @py {
         return ""
     with open(path, "r", encoding="utf-8") as fh:
         return fh.read()
+} = @ts {
+    if (path === "") return "";
+    const nodeFs = (process as any).getBuiltinModule("node:fs");
+    return nodeFs.readFileSync(path, "utf8").replace(/\r\n?/g, "\n");
+  } = @rs {
+    if path.is_empty() {
+        return String::new();
+    }
+    match std::fs::read_to_string(&path) {
+        Ok(t) => t.replace("\r\n", "\n").replace("\r", "\n"),
+        Err(_) => String::new(),
+    }
+  }
+
+
+// `display_path`: the reference's `relpath_or_abs` for a document's diagnostic
+// name (issue #3499). `compile_files` keys and surfaces paths relative to the
+// working directory, so a caller that hands the native driver an absolute path
+// must print the same source location as the reference, not the absolute one.
+extern pure fn display_path(path: Str) -> Str = @py {
+    import os
+    try:
+        return os.path.relpath(path)
+    except ValueError:
+        return os.path.abspath(path)
 }
 
 // Issue #2089: the SECOND host crossing, and the reason the first one cannot
@@ -361,7 +447,164 @@ extern pure fn ref_probe(base: Str, refpath: Str) -> Str = @py {
     with open(real, "rb") as fh:
         digest = hashlib.sha256(fh.read()).hexdigest()
     return digest + "|" + kind + "|" + rel.replace(os.sep, "/")
-}
+} = @ts {
+    const nodeFs = (process as any).getBuiltinModule("node:fs");
+    const nodePath = (process as any).getBuiltinModule("node:path");
+    const nodeCrypto = (process as any).getBuiltinModule("node:crypto");
+    if (base === "" || refpath === "") return "";
+    const realOf = (p: string): string => {
+      try { return nodeFs.realpathSync(p); } catch (_e) { return nodePath.resolve(p); }
+    };
+    const isFile = (p: string): boolean => {
+      try { return nodeFs.statSync(p).isFile(); } catch (_e) { return false; }
+    };
+    const docdir = realOf(nodePath.dirname(nodePath.resolve(base)));
+    const real = realOf(nodePath.resolve(docdir, refpath));
+    if (!isFile(real)) return "";
+    let jail = "";
+    let kind = "";
+    let probe = docdir;
+    for (let i = 0; i < 16; i++) {
+      if (nodePath.basename(probe) === "stdlib" && isFile(nodePath.join(probe, "fs.rvl"))) {
+        jail = nodePath.dirname(probe);
+        kind = "stdlib";
+        break;
+      }
+      const parent = nodePath.dirname(probe);
+      if (parent === probe) break;
+      probe = parent;
+    }
+    if (jail === "") jail = docdir;
+    const rel = nodePath.relative(jail, real);
+    if (rel === ".." || rel.startsWith(".." + nodePath.sep)) return "";
+    if (nodePath.isAbsolute(rel)) return "";
+    const digest = nodeCrypto.createHash("sha256").update(nodeFs.readFileSync(real)).digest("hex");
+    return digest + "|" + kind + "|" + rel.split(nodePath.sep).join("/");
+  } = @rs {
+    fn lexical_abs(p: &std::path::Path) -> std::path::PathBuf {
+        let joined = if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            std::env::current_dir().unwrap_or_default().join(p)
+        };
+        let mut out = std::path::PathBuf::new();
+        for c in joined.components() {
+            match c {
+                std::path::Component::ParentDir => {
+                    out.pop();
+                }
+                std::path::Component::CurDir => {}
+                other => out.push(other.as_os_str()),
+            }
+        }
+        out
+    }
+    fn real_of(p: &std::path::Path) -> std::path::PathBuf {
+        let abs = lexical_abs(p);
+        let mut tail: Vec<std::ffi::OsString> = Vec::new();
+        let mut cur = abs.clone();
+        loop {
+            if let Ok(c) = std::fs::canonicalize(&cur) {
+                let mut out = c;
+                for t in tail.iter().rev() {
+                    out.push(t);
+                }
+                return out;
+            }
+            let name = cur.file_name().map(|n| n.to_os_string());
+            let parent = cur.parent().map(|q| q.to_path_buf());
+            match (name, parent) {
+                (Some(n), Some(q)) => {
+                    tail.push(n);
+                    cur = q;
+                }
+                _ => return abs,
+            }
+        }
+    }
+    fn sha256_bytes(bytes: &[u8]) -> String {
+        const K: [u32; 64] = [
+            0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+            0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+            0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+            0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+            0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+            0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+            0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+            0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+        ];
+        let mut h: [u32; 8] = [
+            0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+        ];
+        let mut msg = bytes.to_vec();
+        let bits = (bytes.len() as u64).wrapping_mul(8);
+        msg.push(0x80);
+        while msg.len() % 64 != 56 { msg.push(0); }
+        msg.extend_from_slice(&bits.to_be_bytes());
+        for block in msg.chunks(64) {
+            let mut w = [0u32; 64];
+            for i in 0..16 {
+                w[i] = u32::from_be_bytes([block[4 * i], block[4 * i + 1], block[4 * i + 2], block[4 * i + 3]]);
+            }
+            for i in 16..64 {
+                let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+                let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+                w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+            }
+            let mut v = h;
+            for i in 0..64 {
+                let s1 = v[4].rotate_right(6) ^ v[4].rotate_right(11) ^ v[4].rotate_right(25);
+                let ch = (v[4] & v[5]) ^ (!v[4] & v[6]);
+                let t1 = v[7].wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
+                let s0 = v[0].rotate_right(2) ^ v[0].rotate_right(13) ^ v[0].rotate_right(22);
+                let maj = (v[0] & v[1]) ^ (v[0] & v[2]) ^ (v[1] & v[2]);
+                let t2 = s0.wrapping_add(maj);
+                v = [t1.wrapping_add(t2), v[0], v[1], v[2], v[3].wrapping_add(t1), v[4], v[5], v[6]];
+            }
+            for i in 0..8 { h[i] = h[i].wrapping_add(v[i]); }
+        }
+        let mut out = String::with_capacity(64);
+        for b in h.iter() { out.push_str(&format!("{:08x}", b)); }
+        out
+    }
+    if base.is_empty() || refpath.is_empty() {
+        return String::new();
+    }
+    let doc = lexical_abs(std::path::Path::new(&base));
+    let docdir = real_of(doc.parent().unwrap_or(std::path::Path::new("/")));
+    let real = real_of(&docdir.join(&refpath));
+    if !real.is_file() {
+        return String::new();
+    }
+    let mut jail = std::path::PathBuf::new();
+    let mut kind = "";
+    let mut probe = docdir.clone();
+    for _ in 0..16 {
+        let is_stdlib = probe.file_name().map(|n| n.to_string_lossy() == "stdlib").unwrap_or(false);
+        if is_stdlib && probe.join("fs.rvl").is_file() {
+            jail = probe.parent().map(|q| q.to_path_buf()).unwrap_or_default();
+            kind = "stdlib";
+            break;
+        }
+        match probe.parent().map(|q| q.to_path_buf()) {
+            Some(q) => probe = q,
+            None => break,
+        }
+    }
+    if jail.as_os_str().is_empty() {
+        jail = docdir.clone();
+    }
+    let rel = match real.strip_prefix(&jail) {
+        Ok(r) => r.to_path_buf(),
+        Err(_) => return String::new(),
+    };
+    let parts: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+    let bytes = match std::fs::read(&real) {
+        Ok(b) => b,
+        Err(_) => return String::new(),
+    };
+    format!("{}|{}|{}", sha256_bytes(&bytes), kind, parts.join("/"))
+  }
 
 // Index of `sub` in `s` at or after `start`, or -1. (The base `Str.indexOf`
 // takes no start offset, so the scans below carry their own.)
@@ -2202,7 +2445,7 @@ fn rf_ref_rows(source: Str, path: Str) -> List[Str] {
 // The token at `i` of `ts`, or an `eof` token past either end.
 fn ad_tok(ts: List[Token], i: Int) -> Token {
   if ((i >= 0) && (i < ts.length())) { return ts[i] }
-  return { kind: "eof", text: "", line: 0 }
+  return mk_tok("eof", "", 0)
 }
 
 fn ad_kind(ts: List[Token], i: Int, k: Str) -> Bool { return ad_tok(ts, i).kind == k }
@@ -2464,21 +2707,35 @@ fn ad_used_modules_refusal(source: Str, path: Str) -> Str {
 // `pub fn`, a `pub type`, a `pub extern` and every `service`, `pub` or not
 // (`_LoadedModule.public_fns`, `public_types`, `public_externs`, `services`).
 // `fns`, `types` and `externs` hold the names declared without `pub`.
-type AdDecls = { open: List[Str], fns: List[Str], types: List[Str], externs: List[Str] }
+// `values` holds the `pub` fn and extern names; `vnames` and `vlines` every fn and
+// extern name with its line, whatever its visibility (issue #3364).
+type AdDecls = { open: List[Str], fns: List[Str], types: List[Str], externs: List[Str],
+                 values: List[Str], vnames: List[Str], vlines: List[Int] }
 
 // `decls` with the name `name` of a declaration of kind `kind` ("fn", "type",
-// "extern" or "service") added, open when `public` says so.
-fn ad_add_decl(decls: AdDecls, kind: Str, name: Str, public: Bool) -> AdDecls {
+// "extern" or "service") added, open when `public` says so. A fn or extern also
+// joins `values` when public, and `vnames` with its `line` (the line of its `fn`
+// or, for an extern, of its `extern` keyword) whatever its visibility: those two
+// are what an importing module may not redeclare (issue #3364).
+fn ad_add_decl(decls: AdDecls, kind: Str, name: Str, public: Bool, line: Int) -> AdDecls {
+  let is_value = (kind == "fn") || (kind == "extern")
+  let values = (public && is_value) ? decls.values.push(name) : decls.values
+  let vnames = is_value ? decls.vnames.push(name) : decls.vnames
+  let vlines = is_value ? decls.vlines.push(line) : decls.vlines
   if (public || (kind == "service")) {
-    return { open: decls.open.push(name), fns: decls.fns, types: decls.types, externs: decls.externs }
+    return { open: decls.open.push(name), fns: decls.fns, types: decls.types, externs: decls.externs,
+             values: values, vnames: vnames, vlines: vlines }
   }
   if (kind == "fn") {
-    return { open: decls.open, fns: decls.fns.push(name), types: decls.types, externs: decls.externs }
+    return { open: decls.open, fns: decls.fns.push(name), types: decls.types, externs: decls.externs,
+             values: values, vnames: vnames, vlines: vlines }
   }
   if (kind == "type") {
-    return { open: decls.open, fns: decls.fns, types: decls.types.push(name), externs: decls.externs }
+    return { open: decls.open, fns: decls.fns, types: decls.types.push(name), externs: decls.externs,
+             values: values, vnames: vnames, vlines: vlines }
   }
-  return { open: decls.open, fns: decls.fns, types: decls.types, externs: decls.externs.push(name) }
+  return { open: decls.open, fns: decls.fns, types: decls.types, externs: decls.externs.push(name),
+           values: values, vnames: vnames, vlines: vlines }
 }
 
 // The declarations of the module tokens `ts`. Every head is read at bracket
@@ -2490,7 +2747,8 @@ fn ad_add_decl(decls: AdDecls, kind: Str, name: Str, public: Bool) -> AdDecls {
 // private type, as the reference parser records it. The
 // module parsed already (`ad_used_modules_refusal`), so no head is malformed.
 fn ad_decls(ts: List[Token]) -> AdDecls {
-  var out: AdDecls = { open: [], fns: [], types: [], externs: [] }
+  var out: AdDecls = { open: [], fns: [], types: [], externs: [], values: [], vnames: [], vlines: [] }
+  var extern_line = 0
   var depth = 0
   var public = false
   var in_extern = false
@@ -2508,16 +2766,20 @@ fn ad_decls(ts: List[Token]) -> AdDecls {
       let named = ad_kind(ts, at_name, "ident")
       if (w == "fn") {
         if (named) {
-          out = ad_add_decl(out, in_extern ? "extern" : "fn", ts[at_name].text, public)
+          out = ad_add_decl(out, in_extern ? "extern" : "fn", ts[at_name].text, public,
+                            in_extern ? extern_line : ts[i].line)
         }
         public = false
         in_extern = false
       }
       if (((w == "type") || (w == "service")) && named) {
-        out = ad_add_decl(out, w, ts[i + 1].text, public)
+        out = ad_add_decl(out, w, ts[i + 1].text, public, ts[i].line)
         public = false
       }
-      if (w == "extern") { in_extern = true }
+      if (w == "extern") {
+        in_extern = true
+        extern_line = ts[i].line
+      }
       if (w == "pub") { public = true }
       if ((w == "use") || (w == "component") || (w == "test")) {
         public = false
@@ -2527,7 +2789,7 @@ fn ad_decls(ts: List[Token]) -> AdDecls {
     // `event NAME(...)` / `event NAME { ... }` declares a private type.
     if ((depth == 0) && (k == "ident") && (ts[i].text == "event") && ad_kind(ts, i + 1, "ident")
         && (ad_kind(ts, i + 2, "(") || ad_kind(ts, i + 2, "{"))) {
-      out = ad_add_decl(out, "type", ts[i + 1].text, false)
+      out = ad_add_decl(out, "type", ts[i + 1].text, false, ts[i].line)
     }
     i += 1
   }
@@ -2557,14 +2819,39 @@ fn ad_use_refusal(ts: List[Token], i: Int, path: Str) -> Str {
   }
   if (!ad_kind(ts, i + 2, "{")) { return "" }
   let decls = ad_decls(lex_src(read_module_text(dep)))
+  var named: List[Str] = []
   var j = i + 3
   while (ad_kind(ts, j, "ident")) {
     let why = ad_name_refusal(decls, ts[j].text, dep)
     if (why != "") { return at.concat(why) }
+    if (ul_has(decls.values, ts[j].text)) { named = named.push(ts[j].text) }
     j += 1
     if (ad_kind(ts, j, ",")) { j += 1 }
   }
-  return ""
+  return ad_declared_locally_refusal(ad_decls(ts), named, target, ts[i].line)
+}
+
+// Issue #3364: a fn or extern that a `use` list imports may not also be declared
+// by the importing module (`compiler.py::_refuse_import_declared_locally`). Two
+// declarations of one name in a file are a duplicate; an import and a declaration
+// are the same collision. Refused at the earliest local declaration of an
+// imported name, "" when none is declared. `named` holds the imported names that
+// are a fn or extern of the used module, `local` the importer's own declarations.
+fn ad_declared_locally_refusal(local: AdDecls, named: List[Str], target: Str,
+                               use_line: Int) -> Str {
+  var best = 0 - 1
+  var k = 0
+  while (k < local.vnames.length()) {
+    if (ul_has(named, local.vnames[k]) && ((best < 0) || (local.vlines[k] < local.vlines[best]))) {
+      best = k
+    }
+    k += 1
+  }
+  if (best < 0) { return "" }
+  let line = local.vlines[best].to_str()
+  return "line ".concat(line).concat(": `").concat(local.vnames[best]).concat("` is imported from ")
+    .concat(target).concat(" on line ").concat(use_line.to_str()).concat(" and declared on line ")
+    .concat(line).concat("; rename one of them")
 }
 
 // `REFUSED|BAD|<module>: line N: <message>` for the first `use`, breadth first
@@ -2601,6 +2888,187 @@ fn ad_imports_refusal(source: Str, path: Str) -> Str {
     q += 1
   }
   return ""
+}
+
+// Issue #3544 (the bare-reference half of #3004). `pure` is the reference's
+// `module_private` map — {bare name: declaring module} for every non-`pub`
+// `fn`/`extern` of a module the document `use`s for something other than a
+// service alone (a PURE dependency, the reference's `included` set). `soft`
+// holds the private names of modules reached only through a service import:
+// the reference does not put those in its map, so a bare read of one draws the
+// generic G1 instead of the module-private sentence. Both minus a name any
+// module of the closure declares `pub` (that body is missing an import, not
+// reaching into another module's implementation) and minus any name the
+// document itself declares (the composition's own name is in scope where read).
+// Walked breadth first exactly like `ad_imports_refusal`.
+type AdPriv = { pmap: Map[Str, Str], soft: List[Str] }
+
+fn ad_private_map(source: Str, path: Str) -> AdPriv {
+  if (path == "") { return { pmap: Map.empty(), soft: [] } }
+  var pubs: List[Str] = []
+  var paths: List[Str] = [path]
+  var srcs: List[Str] = [source]
+  var ispure: List[Bool] = [true]
+  var q = 0
+  while (q < paths.length()) {
+    let ts = lex_src(srcs[q])
+    var depth = 0
+    var i = 0
+    while (i < ts.length()) {
+      let k = ts[i].kind
+      if ((k == "{") || (k == "[") || (k == "(")) { depth += 1 }
+      if ((k == "}") || (k == "]") || (k == ")")) { depth -= 1 }
+      if ((depth == 0) && ad_kw(ts, i, "use") && ad_kind(ts, i + 1, "string")) {
+        let dep = module_path(paths[q], ts[i + 1].text)
+        if ((dep != "") && !ul_has(paths, dep)) {
+          let dep_src = read_module_text(dep)
+          let dep_ir = lower_to_ir(dep_src)
+          // a `use` name that is not a service of the module makes the module
+          // a pure dependency (the reference's `pure_dependencies`), exactly
+          // as `ul_pure_deps` decides for the link
+          var dep_pure = false
+          var j = i + 3
+          while (ad_kind(ts, j, "ident")) {
+            if (ul_service_entry(dep_ir, ts[j].text) == "") { dep_pure = true }
+            j += 1
+            if (ad_kind(ts, j, ",")) { j += 1 }
+          }
+          paths = paths.push(dep)
+          srcs = srcs.push(dep_src)
+          ispure = ispure.push(dep_pure)
+        }
+      }
+      i += 1
+    }
+    q += 1
+  }
+  var out_pure = Map.empty()
+  var out_soft: List[Str] = []
+  var m = 1
+  while (m < paths.length()) {
+    let decls = ad_decls(lex_src(srcs[m]))
+    var v = 0
+    while (v < decls.values.length()) { pubs = pubs.push(decls.values[v])  v += 1 }
+    let names = decls.fns.concat(decls.externs)
+    var n = 0
+    while (n < names.length()) {
+      if (!ul_has(decls.open, names[n])) {
+        if (ispure[m]) { out_pure = out_pure.set(names[n], paths[m]) }
+        else { out_soft = out_soft.push(names[n]) }
+      }
+      n += 1
+    }
+    m += 1
+  }
+  let own = ad_decls(lex_src(source))
+  var w = 0
+  while (w < own.values.length()) { pubs = pubs.push(own.values[w])  w += 1 }
+  var pmap = Map.empty()
+  let pk = out_pure.keys()
+  var a = 0
+  while (a < pk.length()) {
+    let nm = pk[a]
+    if (!ul_has(pubs, nm) && !ul_has(own.vnames, nm)) {
+      pmap = pmap.set(nm, out_pure.lookup(nm) ?? "")
+    }
+    a += 1
+  }
+  var soft: List[Str] = []
+  var s2 = 0
+  while (s2 < out_soft.length()) {
+    let nm = out_soft[s2]
+    if (!ul_has(pubs, nm) && !ul_has(own.vnames, nm)) { soft = soft.push(nm) }
+    s2 += 1
+  }
+  return { pmap: pmap, soft: soft }
+}
+
+// The first `call`/`var` node under `node` naming a private declaration of a
+// used module, spelled as the reference spells it: the module-private G1 for a
+// pure dependency's name, the generic G1 when `useSoft` (a service-only
+// import's private name is not in the reference's map), or "".
+// `value_keys`/`value_list` answer [] on any other JSON shape, so the walk is
+// total over the parsed IR.
+fn ad_priv_walk(node: Any, priv: AdPriv, useSoft: Bool, depth: Int) -> Str {
+  if (depth > 60) { return "" }
+  let ks = value_keys(node)
+  var i = 0
+  while (i < ks.length()) {
+    let k = ks[i]
+    let v = value_field(node, k)
+    let kind = value_str(value_field(node, "kind"))
+    if ((k == "name") && ((kind == "call") || (kind == "var"))) {
+      let nm = value_str(v)
+      if (priv.pmap.has(nm)) {
+        return "G1|`".concat(nm).concat("` is module-private in `")
+          .concat(priv.pmap.lookup(nm) ?? "").concat("` and cannot be imported (G1)")
+      }
+      if (useSoft && ul_has(priv.soft, nm)) {
+        return "G1|`".concat(nm).concat("` is not declared in this function")
+      }
+    }
+    let r = ad_priv_walk(v, priv, useSoft, depth + 1)
+    if (r != "") { return r }
+    i += 1
+  }
+  let ls = value_list(node)
+  var j = 0
+  while (j < ls.length()) {
+    let r = ad_priv_walk(ls[j], priv, useSoft, depth + 1)
+    if (r != "") { return r }
+    j += 1
+  }
+  return ""
+}
+
+// The bare-reference check of issue #3544: the gate's name resolver switches
+// off for a text with a `use`, so the document read alone admits a bare call
+// to a used module's non-`pub` `fn`/`extern` (and the link would then carry the
+// extern in and emit it). The reference refuses that read — module-private G1
+// for a pure dependency's name — so the driver checks the document's own IR:
+// fn/test/prop-test bodies against both maps, component bodies against the
+// pure map only (the reference answers a service-only module's private name
+// in a component body with its requirement sentence, which the gate spells).
+// `own` is the document's native IR text.
+fn ad_bare_private_refusal(source: Str, path: Str, own: Str, priv: AdPriv) -> Str {
+  if (path == "") { return "" }
+  if ((priv.pmap.size() == 0) && (priv.soft.length() == 0)) { return "" }
+  let ir = json_parse(own)
+  let soft_sections = ["functions", "tests", "prop_tests"]
+  var s = 0
+  while (s < soft_sections.length()) {
+    let items = value_list(value_field(ir, soft_sections[s]))
+    var i = 0
+    while (i < items.length()) {
+      let r = ad_priv_walk(items[i], priv, true, 0)
+      if (r != "") { return r }
+      i += 1
+    }
+    s += 1
+  }
+  let comps = value_list(value_field(ir, "components"))
+  var c = 0
+  while (c < comps.length()) {
+    let r = ad_priv_walk(comps[c], priv, false, 0)
+    if (r != "") { return r }
+    c += 1
+  }
+  return ""
+}
+
+// Issue #3544's other half: when the gate refuses a component body with its
+// requirement sentence (`G1|`X` is not a declared requirement of <C>`) and X
+// is a pure dependency's non-`pub` fn/extern, the reference spells the
+// module-private sentence instead — so the driver rewrites that one refusal.
+fn ad_priv_rewrite(refusal: Str, priv: AdPriv) -> Str {
+  if (refusal.slice(0, 3) != "G1|") { return refusal }
+  let rest = refusal.slice(3, refusal.length())
+  let at = rest.indexOf("` is not a declared requirement of ")
+  if (at == 0 - 1) { return refusal }
+  let nm = rest.slice(1, at)
+  if (!priv.pmap.has(nm)) { return refusal }
+  return "G1|`".concat(nm).concat("` is module-private in `")
+    .concat(priv.pmap.lookup(nm) ?? "").concat("` and cannot be imported (G1)")
 }
 
 // The module key of the document at `path`: its absolute path when it is on
@@ -2671,7 +3139,13 @@ pub fn compile_to_at(source: Str, tier: Str, path: Str) -> Str {
   // Issue #2181: then every pure dependency's extern section.
   // Issue #2374: a private type of the document named like a carried one is
   // renamed apart first, as the reference's privacy pass does.
-  let alone = lower_to_ir_refs(source, rf_ref_rows(source, path))
+  // A text-only compile still has the reference's default document name;
+  // `path` is empty only because there is no module set to resolve.
+  let doc = path == "" ? "<string>" : display_path(path)
+  let alone = lower_to_ir_refs_at(source, doc, rf_ref_rows(source, path))
+  // issue #3499: the producer takes the document's path, so an assert step's
+  // `file` key is the same name the reference's `compile_files` stamps.
+  let alone = lower_to_ir_refs_at(source, path, rf_ref_rows(source, path))
   let named = ul_rename_apart(source, path, alone)
   // Issue #2450: the carried declarations are not only an ADMISSION input. A
   // document the gate admits on its own read can still BUILD a carried variant
@@ -2683,14 +3157,25 @@ pub fn compile_to_at(source: Str, tier: Str, path: Str) -> Str {
   // always; `ul_link_types` then takes the names as already lowered (`pre`) and
   // does not append them a second time.
   let full = ul_with_carried_text(named, path)
+  // Issue #3544: a bare reference in a fn/test body to a non-`pub` fn/extern of
+  // a `use`d module is the reference's module-private G1, checked on the
+  // document's own IR — the gate's name resolver switches off for a text with
+  // a `use`, so without this the link would carry the extern in and emit it.
+  // Runs only when the document-alone verdict is not already a non-G1 refusal
+  // (a check-time refusal wins, as it does in the reference).
+  let priv = ad_private_map(source, path)
+  if ((verdict == "") || (verdict.slice(0, 3) == "G1|")) {
+    let bare = ad_bare_private_refusal(source, path, alone, priv)
+    if (bare != "") { return "REFUSED|".concat(bare) }
+  }
   // Issue #2374 / #2449: and admit what the reference admits, the merged
   // text with every carried declaration spliced in, so a document case that
   // reuses a carried case's name draws the reference's ambiguity refusal.
   let carried = tc_carried_admission(source, path, verdict, full)
-  if (carried.refusal != "") { return "REFUSED|".concat(carried.refusal) }
+  if (carried.refusal != "") { return "REFUSED|".concat(ad_priv_rewrite(carried.refusal, priv)) }
   let pre = carried.names.length() > 0 ? carried.names : full.names
   let lowered = carried.names.length() > 0 ? full.text : named
-  let own = lowered == source ? alone : lower_to_ir_refs(lowered, rf_ref_rows(lowered, path))
+  let own = lowered == source ? alone : lower_to_ir_refs_at_at(lowered, doc, path, rf_ref_rows(lowered, path))
   let linked = ul_link_externs(ul_link_uses(own, source, path), source, path)
   if (linked.refusal != "") { return "REFUSED|".concat(linked.refusal) }
   // Issue #2308: then the types every imported service carries.

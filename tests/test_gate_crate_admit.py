@@ -90,16 +90,36 @@ _CROSS_CHECK_EXCLUSIONS = {
     "selfhost/parser.rvl":
         "31 KB. 90.1 s release, >150 s debug, both measured (#333).",
     "selfhost/emit_go.rvl":
-        "66 KB. >20 s debug measured; release not timed, and it is larger "
-        "than parser.rvl which costs 90 s release (#333).",
+        "28 KB entry of the split Go emitter (#3098). The whole emitter was "
+        "excluded at 66 KB (>20 s debug measured); the entry is the size of "
+        "parser.rvl, which costs 90 s release (#333).",
+    "selfhost/emit_go_core.rvl":
+        "137 KB, moved out of emit_go.rvl (#3098), which was excluded for "
+        "the same reason. Larger than parser.rvl, 90 s release (#333).",
+    "selfhost/emit_go_module.rvl":
+        "49 KB, moved out of emit_go.rvl (#3098), which was excluded for "
+        "the same reason. Larger than parser.rvl, 90 s release (#333).",
+    "selfhost/emit_go_comp.rvl":
+        "106 KB, moved out of emit_go.rvl (#3098), which was excluded for "
+        "the same reason. Larger than parser.rvl, 90 s release (#333).",
     "selfhost/checker.rvl":
         "72 KB. >20 s debug measured; larger than parser.rvl (#333).",
     "selfhost/emit_wasm.rvl":
         "99 KB. >20 s debug measured; larger than parser.rvl (#333).",
     "selfhost/emit_rust.rvl":
-        "101 KB. >20 s debug measured; larger than parser.rvl (#333).",
+        "192 KB entry of the split Rust emitter (#3621). The whole emitter was "
+        "excluded at 101 KB; the entry is 6x parser.rvl, which costs 90 s "
+        "release (#333).",
+    "selfhost/emit_rust_core.rvl":
+        "185 KB, moved out of emit_rust.rvl (#3621), which was excluded for "
+        "the same reason. Larger than parser.rvl, 90 s release (#333).",
     "selfhost/emit_py.rvl":
-        "105 KB. >20 s debug measured; larger than parser.rvl (#333).",
+        "248 KB entry of the split Python emitter (#3622). The whole emitter "
+        "was excluded at 105 KB; the entry is 8x parser.rvl, which costs 90 s "
+        "release (#333).",
+    "selfhost/emit_py_core.rvl":
+        "48 KB, moved out of emit_py.rvl (#3622), which was excluded for the "
+        "same reason. Larger than parser.rvl, 90 s release (#333).",
     "selfhost/emit_ts.rvl":
         "133 KB. >20 s debug measured; larger than parser.rvl (#333).",
     "selfhost/emit_java.rvl":
@@ -556,6 +576,21 @@ def test_a_dunder_service_method_is_withheld(consumer):
         "service S {\n  fn __init__()\n}\n",
         "service S {\n  fn __proto__(x: Int) -> Int\n}\n"
         "component C provides s: S {\n  provide s {\n    fn __proto__(x) = x\n  }\n}\n",
+    )
+    wires = _crate_verdicts(consumer, list(programs), "--admission")
+    for source, wire in zip(programs, wires):
+        assert _reference(source)[0] != "", source
+        assert wire["admitted"] is False, wire
+
+
+def test_a_name_python_would_mangle_is_withheld(consumer):
+    """Issue #3135: the reference refuses a service-method name that starts with
+    `__` and does not end with `__`, and the native gate raises no objection, so
+    the certifier has to withhold the admission."""
+    programs = (
+        "service S {\n  fn __a()\n}\n",
+        "service S {\n  fn __approve(x: Int) -> Int\n}\n"
+        "component C provides s: S {\n  provide s {\n    fn __approve(x) = x\n  }\n}\n",
     )
     wires = _crate_verdicts(consumer, list(programs), "--admission")
     for source, wire in zip(programs, wires):

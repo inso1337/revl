@@ -97,6 +97,7 @@ different, request-scoped feature (registered post-commit, governed by
 touch.
 """
 
+import copy
 import importlib.util
 import sys
 import types
@@ -127,6 +128,7 @@ CORPUS = [
     "optionals.rvl",   # optional-call chaining (opt receiver)
     "mixed.rvl",       # a cross-section of the above in three functions
     "user_names_like_temps.rvl",  # user locals spelled like emitter temporaries (issue #2913)
+    "extern_param_names.rvl",  # an inline extern body's parameters keep their spelling (issue #3604)
     "chains.rvl",  # long one-operator chains written flat, both renderers (issue #3403)
     # component/service documents (slice 2, item 185)
     "services_basic.rvl",    # SERVICES table, req/provide, effect accumulator, a provide method
@@ -546,6 +548,44 @@ def test_selfhosted_emitter_is_byte_identical(emitted, reference, rel):
     )
 
 
+def _legacy_assert_ir(ir, *, keep_file, keep_line):
+    """A pre-#3499 IR: assert steps carry no `source`, and maybe no position."""
+    variant = copy.deepcopy(ir)
+
+    def walk(node):
+        if isinstance(node, dict):
+            if node.get("step") == "assert":
+                node.pop("source", None)
+                if not keep_file:
+                    node.pop("file", None)
+                if not keep_line:
+                    node.pop("line", None)
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    walk(variant)
+    return variant
+
+
+@pytest.mark.parametrize("keep_file,keep_line", [
+    (True, False), (False, True), (False, False),
+])
+def test_pre_3499_ir_keeps_the_old_assert_message(emitted, reference, keep_file, keep_line):
+    """A document built before the provenance keys still emits its old text.
+
+    The reference supports it, and the port mirrors the fallback; the corpus
+    cannot produce such an IR because current lowering always stamps the keys.
+    """
+    ir = compile_files([str(CORPUS_DIR / "branches.rvl")])
+    legacy = _legacy_assert_ir(ir, keep_file=keep_file, keep_line=keep_line)
+    want = reference.emit(legacy)
+    got = emitted["emit_py_src"](legacy)
+    assert got == want
+
+
 def test_selfhosted_emitter_output_is_executable_python(emitted, reference):
     """A byte-identical output is trivially valid, but pin it: the emitted
     module for a corpus program compiles and its functions run."""
@@ -866,6 +906,21 @@ def test_a_py_ref_extern_is_named_not_emitted_empty(emitted, reference, tmp_path
     assert reason is None, reason
 
 
+@pytest.mark.parametrize("fixture, marker", [
+    ("extern_param_keyword.rvl", "<<UNSUPPORTED-EXTERN:param f from keyword>>"),
+    ("extern_param_scaffolding.rvl",
+     "<<UNSUPPORTED-EXTERN:param g _revl_config scaffolding>>"),
+])
+def test_an_inline_extern_parameter_the_reference_refuses_is_marked_by_the_port(
+        emitted, fixture, marker):
+    """The port has no refusal channel: where the reference refuses an inline
+    extern's parameter by name (issue #3604), it answers a named marker."""
+    ir = compile_files([str(REFUSALS_DIR / fixture)])
+    got = emitted["emit_py_src"](ir)
+    assert marker in got
+    assert "def f(" not in got and "def g(" not in got
+
+
 # A `Stream.source()` that DECLARES its replay backlog (item 130 §4.5) is the
 # one `host` shape the port still refuses. The reference renders the
 # declaration as a keyword argument (`_replay_kwarg`); the port answers the
@@ -1053,6 +1108,16 @@ def test_a_pub_fn_spelled_like_an_emitter_temporary_is_refused_by_name(reference
     with pytest.raises(reference.EmitError,
                        match="pub fn '_run' is spelled like the python emitter "
                              "temporary '_run'"):
+        reference.emit(ir)
+
+
+def test_an_inline_extern_keyword_parameter_is_refused_by_name(reference):
+    """An inline `@py` body names its parameters itself, so one Python cannot
+    bind is refused rather than renamed away from the body's spelling
+    (issue #3604)."""
+    ir = compile_files([str(REFUSALS_DIR / "extern_param_keyword.rvl")])
+    with pytest.raises(reference.EmitError,
+                       match="extern `f` parameter 'from' is a Python keyword"):
         reference.emit(ir)
 
 

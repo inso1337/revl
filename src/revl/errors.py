@@ -6,7 +6,32 @@ the guarantee it enforces and, where possible, suggests the fix.
 
 from __future__ import annotations
 
+import re
+
 from .why import WhyTrace, render as render_why
+
+# The module-privacy pass (`compiler._apply_module_privacy`) renames a top-level
+# name that two modules share to `<name>__m<N>`, an internal spelling the author
+# never wrote. A diagnostic shows the name as written (issue #3364).
+_MODULE_SUFFIX = re.compile(r"(?<=[A-Za-z0-9_])__m\d+(?![A-Za-z0-9_])")
+
+
+def source_spelling(text: str | None) -> str | None:
+    """`text` with every `__m<N>` module suffix removed from the names in it."""
+    if not text or "__m" not in text:
+        return text
+    return _MODULE_SUFFIX.sub("", text)
+
+
+def _source_spelling_deep(value):
+    """`source_spelling` applied to every string inside a structured field."""
+    if isinstance(value, str):
+        return source_spelling(value)
+    if isinstance(value, dict):
+        return {key: _source_spelling_deep(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_source_spelling_deep(item) for item in value]
+    return value
 
 
 class RevlError(Exception):
@@ -16,7 +41,17 @@ class RevlError(Exception):
                  why: WhyTrace | None = None, navigate: dict | None = None,
                  fix: str | None = None, repair: dict | None = None,
                  acquire: dict | None = None, declared_class: dict | None = None,
-                 repairs: list[dict] | None = None):
+                 repairs: list[dict] | None = None, plain: str | None = None):
+        message = source_spelling(message)
+        hint = source_spelling(hint)
+        expected = source_spelling(expected)
+        actual = source_spelling(actual)
+        fix = source_spelling(fix)
+        navigate = _source_spelling_deep(navigate)
+        repair = _source_spelling_deep(repair)
+        acquire = _source_spelling_deep(acquire)
+        declared_class = _source_spelling_deep(declared_class)
+        repairs = _source_spelling_deep(repairs)
         self.filename = filename
         self.line = line
         self.message = message
@@ -49,6 +84,10 @@ class RevlError(Exception):
         self.acquire = acquire
         self.declared_class = declared_class
         self.repairs = repairs
+        # issue #3432: one sentence for the person who wrote the source, with
+        # no internal terms, beside the message, hint and code kept for whoever
+        # wants them. A structured field only, so the rendered text is unchanged.
+        self.plain = plain
         # the derivation behind the verdict, where the check ran a search
         # (G4's fixed point, G3's cycle, G2's provider table) — see why.py.
         # It is appended *after* the message and hint so the first line of
@@ -60,7 +99,7 @@ class RevlError(Exception):
         trace = render_why(why)
         if trace:
             rendered += "\n" + trace
-        super().__init__(rendered)
+        super().__init__(source_spelling(rendered))
 
 
 class RevlErrors(RevlError):
@@ -93,7 +132,7 @@ class RevlErrors(RevlError):
                          expected=first.expected, actual=first.actual, why=first.why,
                          navigate=first.navigate, repair=repair,
                          acquire=first.acquire, declared_class=first.declared_class,
-                         repairs=first.repairs)
+                         repairs=first.repairs, plain=first.plain)
 
     def __str__(self) -> str:
         # A single refusal renders exactly as a plain `RevlError` would: no

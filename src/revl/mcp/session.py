@@ -26,8 +26,10 @@ import functools
 import hashlib
 import io
 import pickle
+import re
 import sys
 import threading
+import types
 import weakref
 from fnmatch import fnmatchcase
 
@@ -40,6 +42,7 @@ from ..holes import summarize as summarize_holes
 from ..refusal import refusals
 from ..taint import REDACTED_SECRET
 from ..typecheck import compatible
+from . import arg_check as _arg_check
 from . import operator as _operator
 from . import quorum as _quorum
 from . import identity as _identity
@@ -295,13 +298,18 @@ class SessionError(RuntimeError):
     already knows (issue #2845): `target` (what to change), `edit` (the one
     edit), and `reason` (the rule that refused). It rides the MCP refusal
     payload through `server._session_error`, and it is structured only, so a
-    refusal's prose is unchanged."""
+    refusal's prose is unchanged.
+
+    An optional `plain` carries the author-facing sentence of the compile
+    refusal this error rewraps (issue #3432), so the rewrap does not drop it;
+    it rides the diagnostic beside the message."""
 
     def __init__(self, *args: object, code: str | None = None,
-                 repair: dict | None = None) -> None:
+                 repair: dict | None = None, plain: str | None = None) -> None:
         super().__init__(*args)
         self.code = code
         self.repair = repair
+        self.plain = plain
 
 
 def _unencodable_args(key: str, method: str, purpose: str,
@@ -398,6 +406,49 @@ def _cap_covers(wide: str, narrow: str) -> bool:
                                 cap_order.parse_stored_cap(narrow))
     except cap_order.CapError:
         return False                    # unparseable -> only exact-string matches
+
+
+def _delegation_narrowed(capability: str) -> list:
+    """The parameters a delegation's grant spelling narrowed, for the chain link.
+
+    `fs.write(path="/tmp", size="1MB")` narrows on `path` and `size`; a bare
+    `fs.write` narrows on nothing. Reads the STORED canonical spelling (the one
+    relation, `cap_order.parse_stored_cap`), so the chain records exactly what the
+    ledger's grant declares and cannot drift from it. An unparseable spelling
+    yields an empty list rather than inventing a narrowing (fail closed on the
+    record, never on the use: the coverage check already refused or admitted)."""
+    try:
+        cap = cap_order.parse_stored_cap(capability)
+    except cap_order.CapError:
+        return []
+    return [name for name, _ in cap.params]
+
+
+def _delegation_covers(granted: str, use: str) -> bool:
+    """Does a delegation minted for `granted` authorize a use of `use`?
+
+    `use` is what a delegated method call reaches, spelled as the crossing's
+    semantic identity (`fs.write`); the parameter narrowing is the LEASE's own
+    and is not re-stated by a method call whose path is an ordinary argument.
+    So an IDENTICAL stored spelling and an equal TOKEN both authorize; a wider or
+    different token does not. A narrower use (the caller spelling parameters too)
+    still has to be covered by the ordinary partial order.
+
+    Reading the token rather than only `covers` is deliberate: `covers` refuses a
+    bare `fs.write` under a granted `fs.write(path="/tmp")` because a bare token
+    TOPS the cone, and that is the right answer for a MINT (`_grant_covers`).
+    It is the wrong answer for a delegated USE, which cannot widen a grant it
+    never re-states: a use names the granted token, and the value narrowing (a
+    `path=` bound) rides the lease's own declaration. That narrowing is
+    declared-and-audited, not mounted, until item 411's enforcement lands, and
+    this seam claims no more (design §8.3 item 1)."""
+    if _cap_covers(granted, use):
+        return True
+    try:
+        token = cap_order.parse_stored_cap(granted).token
+    except cap_order.CapError:
+        return False
+    return use == token
 
 
 # -- item 470 Slice 5: the class-(c) approval gate as an intent refinement ----
@@ -630,61 +681,90 @@ HISTORY_LIMIT = 64
 AUTHORED_HOST_BODIES_KEY = "_revl_authored_host_bodies"
 
 
+def has_host_code(extern: dict) -> bool:
+    """Whether `extern` carries host code: an inline or spliced body in
+    `bodies`, or a host-module ref in `refs` (issue #3347). A ref is listed
+    like a body: its pin says which bytes run, not that anyone reviewed them."""
+    return bool(extern.get("bodies") or extern.get("refs"))
+
+
+def host_code_of(extern: dict) -> tuple:
+    """The host code `extern` runs, for comparing two generations: its
+    verbatim bodies and its host-module refs (path, symbol, root kind and
+    pinned sha256), so a ref whose pin moved reads as changed code."""
+    return (extern.get("bodies") or {}, extern.get("refs") or {})
+
+
 def host_body_entry(extern: dict) -> dict:
-    """The disclosure record for one extern that carries a host body.
+    """The disclosure record for one extern that carries host code.
 
     The server's live-body reader and the applied-generation provenance below
     both produce this record, so the fields a ticket names have one
     definition rather than one per producer.
 
-    `digests` maps each backend to the lowercase hex sha256 of the verbatim
-    body string in `extern["bodies"][backend]`, encoded as UTF-8 with no
-    normalisation, so a one-byte change moves that backend's digest. Its keys
-    are in the same sorted order as `backends`. Comparing two records by
-    equality therefore sees a replaced host body as a changed record, which
-    is the point: without it a body whose text changed under the same extern
+    `backends` lists every backend the extern has host code on, inline or
+    by host-module ref. `digests` maps each backend to a lowercase hex
+    sha256: for a body in `extern["bodies"][backend]`, of the verbatim body
+    string encoded as UTF-8 with no normalisation, so a one-byte change moves
+    that backend's digest; for a ref in `extern["refs"][backend]`, the pinned
+    sha256 of the host file the ref names (issue #3347). Its keys are in the
+    same sorted order as `backends`. A record with any ref also carries
+    `refs`, each ref backend's `path` and `symbol` (and `root` for an
+    install-origin ref). Comparing two records by equality therefore sees a
+    replaced host body, or a ref whose pin moved, as a changed record, which
+    is the point: without it host code that changed under the same extern
     name, class and backends read as unchanged.
     """
     bodies = extern.get("bodies") or {}
-    backends = sorted(bodies)
-    return {"extern": extern.get("name"),
-            "classification": extern.get("class"),
-            "backends": backends,
-            "digests": {backend: hashlib.sha256(
-                bodies[backend].encode("utf-8")).hexdigest()
-                for backend in backends}}
+    refs = extern.get("refs") or {}
+    backends = sorted(set(bodies) | set(refs))
+    entry = {"extern": extern.get("name"),
+             "classification": extern.get("class"),
+             "backends": backends,
+             "digests": {backend: (hashlib.sha256(
+                 bodies[backend].encode("utf-8")).hexdigest()
+                 if backend in bodies else refs[backend].get("sha256"))
+                 for backend in backends}}
+    if refs:
+        entry["refs"] = {
+            backend: {"path": refs[backend].get("path"),
+                      "symbol": refs[backend].get("symbol"),
+                      **({"root": refs[backend]["root"]}
+                         if refs[backend].get("root") else {})}
+            for backend in sorted(refs)}
+    return entry
 
 
 def host_body_entries(ir: dict | None) -> list:
-    """Every extern in `ir` that carries a verbatim host body, as
-    `{extern, classification, backends, digests}`. This is the surface G8 does
-    not check inside (item 24) and the item-246 classifier never looks at."""
+    """Every extern in `ir` that carries host code (a verbatim body or a
+    host-module ref), as `{extern, classification, backends, digests}` plus
+    `refs` for a ref. This is the surface G8 does not check inside (item 24)
+    and the item-246 classifier never looks at."""
     out = []
     for extern in (ir or {}).get("externs") or []:
-        if extern.get("bodies"):
+        if has_host_code(extern):
             out.append(host_body_entry(extern))
     return sorted(out, key=lambda entry: str(entry.get("extern")))
 
 
 def _applied_host_bodies(running_ir: dict | None,
                          resulting_ir: dict | None) -> list:
-    """The host bodies an apply installed or changed.
+    """The host code an apply installed or changed.
 
     A plan artifact carries a compiled composition, not the compile report the
     authoring door uses, so attribution here is by comparison: an extern whose
-    body differs from the running generation's entry for the same name (or is
-    new) is a body this apply put in place. A body the apply left untouched is
-    not part of its disclosure.
+    bodies or refs differ from the running generation's entry for the same
+    name (or is new) is host code this apply put in place. Host code the
+    apply left untouched is not part of its disclosure.
     """
     before = {entry.get("name"): entry
               for entry in (running_ir or {}).get("externs") or []}
     applied = []
     for extern in (resulting_ir or {}).get("externs") or []:
-        bodies = extern.get("bodies") or {}
-        if not bodies:
+        if not has_host_code(extern):
             continue
         prior = before.get(extern.get("name")) or {}
-        if (prior.get("bodies") or {}) == bodies:
+        if host_code_of(prior) == host_code_of(extern):
             continue
         applied.append(host_body_entry(extern))
     return sorted(applied, key=lambda entry: str(entry.get("extern")))
@@ -712,8 +792,8 @@ def _applied_generation_origin(origin: dict | None, running_ir: dict | None,
     for entry in ((origin or {}).get(AUTHORED_HOST_BODIES_KEY) or []):
         current = live.get(entry.get("extern")) or {}
         previous = running.get(entry.get("extern")) or {}
-        if (not current.get("bodies")
-                or (previous.get("bodies") or {}) != current["bodies"]):
+        if (not has_host_code(current)
+                or host_code_of(previous) != host_code_of(current)):
             continue
         carried.append(host_body_entry(current))
     merged = {entry.get("extern"): entry for entry in carried}
@@ -721,7 +801,7 @@ def _applied_generation_origin(origin: dict | None, running_ir: dict | None,
                if authored_host_bodies is None else authored_host_bodies)
     for entry in applied:
         current = live.get(entry.get("extern")) or {}
-        if not current.get("bodies"):
+        if not has_host_code(current):
             continue
         entry = host_body_entry(current)
         merged[entry["extern"]] = entry
@@ -885,6 +965,9 @@ class _Rendered:
     source: str
     code: object = None
     key: tuple | None = None
+    # issue #3597: the sha256 of `source` when a host offered it
+    # (`Session.offer_render`) and this session did not render it
+    offered: str | None = None
 
 
 class _RenderCache:
@@ -905,7 +988,7 @@ class _RenderCache:
 
     def __init__(self, size: int = RENDER_CACHE_SIZE) -> None:
         self.size = size
-        self._entries: list[tuple[tuple, str, object]] = []
+        self._entries: list[tuple[tuple, str, object, str | None]] = []
 
     def __len__(self) -> int:
         return len(self._entries)
@@ -918,22 +1001,42 @@ class _RenderCache:
         return (hashlib.sha256(document).digest(), emitter,
                 getattr(emitter, "emit", None))
 
-    def get(self, key: tuple | None) -> tuple[str, object] | None:
+    def get(self, key: tuple | None) -> tuple[str, object, str | None] | None:
         if key is None:
             return None
-        for index, (held, source, code) in enumerate(self._entries):
+        for index, (held, source, code, offered) in enumerate(self._entries):
             if _same_key(held, key):
                 self._entries.append(self._entries.pop(index))
-                return source, code
+                return source, code, offered
         return None
 
-    def put(self, key: tuple | None, source: str, code) -> None:
+    def put(self, key: tuple | None, source: str, code,
+            offered: str | None = None) -> None:
+        """Keep `source` and `code` under `key`. `offered` is the sha256 of
+        `source` when a host handed it in (issue #3597); it stays with the
+        entry for as long as the entry is kept."""
         if key is None or code is None:
             return
         self._entries = [entry for entry in self._entries
                          if not _same_key(entry[0], key)]
-        self._entries.append((key, source, code))
+        self._entries.append((key, source, code, offered))
         del self._entries[:-self.size]
+
+
+_SLO_COMPOSITION_LINE = re.compile(r"^[ \t]*composition\b", re.MULTILINE)
+_SLO_CLAUSE_HEAD = re.compile(r"^[ \t]*slo\s*\{", re.MULTILINE)
+
+
+def _declares_slo(text: str) -> bool:
+    """Whether `text` can declare a contract: a line starting `composition` and
+    a line starting `slo` followed by `{`, the clause head the parser reads
+    (issue #3597). A cheap pre-check, never the answer: a file that passes is
+    still parsed, and a file that fails it holds no `slo` block. A file that
+    only names `slow` or `slot` fails it. The clause head must start a line, as
+    the owner's direction says, so a whole composition written on one line is
+    not found by this pre-check."""
+    return bool(_SLO_COMPOSITION_LINE.search(text)
+                and _SLO_CLAUSE_HEAD.search(text))
 
 
 def _same_key(held: tuple, key: tuple) -> bool:
@@ -1285,6 +1388,9 @@ class Session:
         # issue #3383: the rendered text and compiled code of the last few
         # documents loaded or swapped in, so a swap back onto one skips both
         self._renders = _RenderCache()
+        # issue #3597: the sha256 of the offered text the generation being
+        # booted runs, for `_record_generation`; None when it rendered its own
+        self._render_offered: str | None = None
         # item 457: the emitted module of the live generation (set at load), so a
         # caller can rebuild native ADT/Result case instances from the canonical
         # wire encoding. None until a composition is loaded.
@@ -1299,6 +1405,9 @@ class Session:
         # the fact. All inert for a composition that declares no `slo` block.
         self._slo_ir: dict | None = None      # the document the contract is read off
         self._slo_composition: str | None = None  # the document a divert re-resolves
+        # issue #3597: the contract was named by `configure_slo`, so `load` and
+        # `swap` do not look for another
+        self._slo_explicit = False
         self._slo_latch: str | None = None    # where a pause/halt is written
         self._slo_signer: str | None = None   # the receipt's `signer` member
         self._slo_last: dict | None = None    # the last verdict this session took
@@ -1405,6 +1514,13 @@ class Session:
         # call via the ticket two-step. Set at serve time
         # (`revl mcp serve --approval-policy auto`).
         self.approval_policy = None
+        # issue #3430: set by a face that serves this session (`revl serve
+        # --http`). `served_surface_check(ir)` says why the face, whose routes
+        # and public surface are bound at boot, cannot serve a successor, or
+        # None. A swap (and so an undo or rollback) it refuses leaves the
+        # running generation untouched, as `run --watch` refuses an edit its
+        # boot-bound hosts cannot serve (issue #1569).
+        self.served_surface_check = None
         # issue #2690: the operator-configured attempt budget for the
         # check/admit loop (`revl mcp serve --attempt-limit N`). None = no
         # limit, so refusals carry no `attemptsRemaining` at all. Advisory:
@@ -1530,6 +1646,12 @@ class Session:
         # (the candidateHash check invalidates a stale grant, exactly as
         # `_ledger` does); reset per session (invariant 5).
         self._grants: list = []
+        # item 442 (issue #2693): the lease providers, keyed by grant request id.
+        # A delegatable handle carries no provider object (it is a value a
+        # delegatee may read fields of), so the thing that can fire the host body
+        # lives here and is resolved only after the grant has been checked and
+        # spent. Per session, like the grant ledger.
+        self._lease_providers: dict = {}
         # roadmap item 251 Slice 2: distilled `AutoApproveRule`s loaded from the
         # bound policy (`self.sandbox.auto_approve_rules`) into a persistent
         # standing-grant analog, matched by a component glob + realm + resource
@@ -1690,6 +1812,9 @@ class Session:
         # `unload` and `estop_report` still work, and the way back is
         # `revl recover`, never a resume.
         self._halted = False
+        # issue #3440: the wall-clock timer pump a served session runs while
+        # loaded (None unless `start_wall_clock` armed it; stopped by `unload`)
+        self._wall_pump = None
         # item 524 (awaitable teardown): the single retained close attempt. An
         # async host that closes from its own running loop cannot drive the
         # session's synchronous `_run` (`run_until_complete` refuses to nest a
@@ -1797,6 +1922,27 @@ class Session:
     @property
     def loaded(self) -> bool:
         return self._driver is not None
+
+    def start_wall_clock(self) -> bool:
+        """Issue #3440: drive the timer clock from the wall while this session
+        is held served (`revl serve`). The pump is a daemon thread because a
+        served session's loop runs only per request; a sync timer body fires
+        on the pump thread, the same envelope a host thread already uses.
+        Tests keep the virtual clock: nothing calls this but a serve entry
+        point. Returns True when a pump was armed."""
+        driver = self._driver
+        pump_cls = getattr(getattr(driver, "runtime", None), "WallClockPump", None)
+        if pump_cls is None:
+            return False
+        self.stop_wall_clock()
+        self._wall_pump = pump_cls().start()
+        return True
+
+    def stop_wall_clock(self) -> None:
+        pump = self._wall_pump
+        if pump is not None:
+            self._wall_pump = None
+            pump.stop()
 
     def _require(self):
         if self._frozen:
@@ -2151,6 +2297,15 @@ class Session:
         # gate already minted, and its disposer's own-requestId revoke rides here.
         self._owner.lease_acquire = self._runtime_lease_acquire
         self._owner.lease_revoke = self._runtime_lease_revoke
+        # item 442 (issue #2693): the delegated-crossing seam. The provider is
+        # resolved by request id from this session's registry; the crossing is
+        # decided and spent by the ordinary class-(c) machinery, attributed to
+        # the receiving component, and paired to its emission record after the
+        # provider fires. Inert unless a composition mints and hands out a
+        # delegation.
+        self._owner.delegate_begin = self.delegate_begin
+        self._owner.delegate_fired = self.delegate_fired
+        self._owner.lease_provider = self.lease_provider
         runtime_mod.set_session_owner(self._owner)
 
     def _configure_owner_approvals(self, ir: dict) -> None:
@@ -2401,9 +2556,45 @@ class Session:
         key = _RenderCache.key(driver.emit, ir)
         held = self._renders.get(key)
         if held is not None:
-            source, code = held
-            return _Rendered(source=source, code=code, key=key)
+            source, code, offered = held
+            return _Rendered(source=source, code=code, key=key,
+                             offered=offered)
         return _Rendered(source=self._render_or_refuse(driver, ir), key=key)
+
+    def offer_render(self, ir: dict, source: str, code=None) -> dict:
+        """Hand this session the text (and code) a host already built for `ir`,
+        so the next load or swap of that document skips the render (and, with
+        `code`, the compile too) (issue #3597).
+
+        The pair is kept under the key `_render_cached` reads: the document's
+        digest plus THIS session's own emitter, so a pair offered for another
+        document, or read by a session with another emitter, is never used.
+        Nothing else changes: every admission gate still runs on the load or
+        swap that picks it up, and each generation still gets its own module.
+        `code`, when None, is `source` compiled here; a source that does not
+        compile is refused and nothing is kept.
+
+        The host vouches that `source` is what the py emitter renders for `ir`;
+        the session keys it on the document but does not re-render to check.
+        The generation that runs it records `renderOffered`, the sha256 of
+        `source`, in its history entry. Returns that digest and whether `ir`
+        had a key (a document that cannot be keyed is not kept)."""
+        if not isinstance(source, str):
+            raise SessionError("offer_render: `source` must be the module text")
+        if code is not None and not isinstance(code, types.CodeType):
+            raise SessionError("offer_render: `code` must be a code object")
+        emit = _backend()[0]
+        key = _RenderCache.key(emit, ir)
+        if code is None:
+            try:
+                code = compile(source, "<revl-run offered>", "exec")
+            except (SyntaxError, ValueError) as exc:
+                raise SessionError(
+                    f"offer_render: the offered source does not compile "
+                    f"({exc})") from exc
+        digest = hashlib.sha256(source.encode("utf-8")).hexdigest()
+        self._renders.put(key, source, code, digest)
+        return {"renderOffered": digest, "kept": key is not None}
 
     def _prepare_module(self, ir: dict, rendered: _Rendered | None = None):
         """Emit the module and, when recording, instrument it before load.
@@ -2424,7 +2615,11 @@ class Session:
             module = self._emit_or_refuse(driver, ir, rendered.source,
                                           rendered.code)
             self._renders.put(rendered.key, rendered.source,
-                              getattr(driver, "emitted_code", None))
+                              getattr(driver, "emitted_code", None),
+                              rendered.offered)
+        # issue #3597: the generation `_record_generation` records next ran a
+        # text the host offered, or did not (every call settles it afresh)
+        self._render_offered = None if rendered is None else rendered.offered
         if self.recorder is not None:
             filename, source = driver.emitted
             self.recorder.register_source(filename, source)
@@ -2514,12 +2709,20 @@ class Session:
         said["compensationResidue"] = _drain_driver_residue(driver)
         return said
 
+    def _enforce_served_surface(self, ir: dict) -> None:
+        """Issue #3430: refuse a successor the serving face cannot follow."""
+        check = self.served_surface_check
+        problem = check(ir) if check is not None else None
+        if problem is not None:
+            raise SessionError(problem, code="SERVED_SURFACE_CHANGED")
+
     def _plan_swap(self, driver, ir: dict, migrate: str,
                    agent_authored: bool) -> "_SwapPlan":
         """Everything `swap` does before the teardown: every gate, rendering
         the successor, and capturing the state that crosses. The running
         generation is still live and serving throughout, and nothing here may
         change it, so a raise from here leaves it exactly as it was."""
+        self._enforce_served_surface(ir)
         self._enforce_sandbox(ir)
         self._enforce_evidence(ir)
         # item 246: classify the candidate and gate its activation reach BEFORE
@@ -2537,6 +2740,34 @@ class Session:
         # running composition untouched.
         self._check_cache_applicability(ir, new_map)
         old_ir = self.ir
+        # issue #3584: a successor that acquires an `effect lease` cannot be
+        # swapped in place while the running generation holds the same lease:
+        # the old generation's teardown runs the lease's own `undo l.revoke()`,
+        # which retires the grant the successor's activation needs, so the
+        # successor failed LeaseRefused AND the rollback failed the same way,
+        # leaving the key without a provider. Refuse here, before any teardown,
+        # so gen N keeps serving; unload + load raises the lease ticket instead
+        # (`_enforce_lease_gate` at load). A live grant that is NOT the running
+        # generation's own lease is not touched by its teardown, so a successor
+        # covered by such a grant still swaps.
+        running = {(lz["component"], lz["capability"])
+                   for lz in _collect_lease_requests(old_ir)}
+        for lz in _collect_lease_requests(ir):
+            cap = lz["capability"]
+            same_as_running = (lz["component"], cap) in running
+            live = self._live_lease_grant(lz["component"], cap) is not None
+            if same_as_running or not live:
+                why = ("the running generation's teardown would revoke that "
+                       "grant (the lease's own undo), so the successor could "
+                       "not activate and the rollback would fail too"
+                       if same_as_running else
+                       "no live standing grant covers it, so the lease needs "
+                       "a ticket first")
+                raise SessionError(
+                    f"swap refused before teardown: component "
+                    f"`{lz['component']}` acquires `effect lease` on {cap}, and "
+                    f"{why}. Unload and load instead: load raises the lease "
+                    "ticket, approve it, mint the grant, and re-load")
         # item 334 disclosure gate: an AGENT-authored successor crosses the
         # trust boundary, so gen N's live OPERATOR state must not carry onto it
         # through any channel that is not explicitly declared AND §5-typed on
@@ -3440,7 +3671,8 @@ class Session:
             message = error.message + (f" ({error.hint})" if error.hint else "")
             raise SessionError(
                 f"rollback refused: {message}. The running composition is "
-                f"untouched.", code=error.code) from error
+                f"untouched.", code=error.code,
+                plain=getattr(error, "plain", None)) from error
 
     def _live_state_or_reason(self) -> tuple[list[str], str | None]:
         """The components holding live state, or why that could not be read:
@@ -3520,7 +3752,8 @@ class Session:
         signed receipt rather than pretending to a stop it did not perform.
         """
         if composition is not None:
-            self._slo_bind(composition, root)
+            if self._slo_bind(composition, root):
+                self._slo_explicit = True
         if latch is not None:
             self._slo_latch = latch
         if signer is not None:
@@ -3577,10 +3810,12 @@ class Session:
         substring pre-check keeps a load that has no contract to find from
         re-parsing its own sources.
         """
+        if self._slo_explicit:
+            return          # issue #3597: `configure_slo` already bound one
         for path in (origin or {}).get("files") or []:
             try:
-                with open(path, encoding="utf-8") as handle:
-                    if "slo" not in handle.read():
+                with open(path, encoding="utf-8-sig") as handle:
+                    if not _declares_slo(handle.read()):
                         continue
                 if self._slo_bind(path):
                     return
@@ -3871,6 +4106,11 @@ class Session:
         }
         if agent_authored is not None:
             entry["agentAuthored"] = bool(agent_authored)
+        # consumed here: a generation recorded without a `_prepare_module`
+        # (an apply) must not carry the previous generation's digest
+        offered, self._render_offered = self._render_offered, None
+        if offered is not None:
+            entry["renderOffered"] = offered
         self._history.append(entry)
         # bounded retention: the oldest generations age out. `undo --to` below
         # the floor is refused (see `undo`) instead of reaching for one gone.
@@ -3972,7 +4212,11 @@ class Session:
                  # and `revl plan`'s E4 reads THESE bytes rather than a second
                  # derivation of them.
                  **({"sloReceipt": e["sloReceipt"]}
-                    if e.get("sloReceipt") is not None else {})}
+                    if e.get("sloReceipt") is not None else {}),
+                 # issue #3597: the sha256 of the host-offered module text the
+                 # generation ran. Additive and omit-by-default.
+                 **({"renderOffered": e["renderOffered"]}
+                    if e.get("renderOffered") is not None else {})}
                 for e in self._history
             ],
         }
@@ -4379,6 +4623,29 @@ class Session:
         running_ir = self.ir
         resulting_ir = artifact["resultingIR"]
         operations = artifact["operations"]
+
+        # issue #3534: at apply, the rows of the RESULTING composition are
+        # re-checked against the REPLACEMENT's declared config (and the
+        # session's host table folded in), before anything is torn down. A
+        # row or host value the new schema no longer admits refuses here,
+        # naming the row, the field and the declared type.
+        from ..composition import check_resulting_rows  # noqa: PLC0415
+        from ..errors import RevlError  # noqa: PLC0415
+        try:
+            _configure_rows_from_host(resulting_ir, self.config)
+            check_resulting_rows(resulting_ir, "<apply>")
+        except RevlError as error:
+            return {
+                "applied": False,
+                "failedAt": None,
+                "reason": f"config check at apply: {error}",
+                "steps": [],
+                "rolledBack": False,
+                "noResidue": True,  # nothing was applied, so nothing to roll back
+                "registry": {"baseline": driver.root.registry.size,
+                             "afterRollback": driver.root.registry.size},
+                "state": self.state(drain=True),
+            }
 
         registry_baseline = driver.root.registry.size
         result_module = self._emit_or_refuse(driver, resulting_ir)
@@ -5839,6 +6106,8 @@ class Session:
         # 6. mint the branch identity over the (now rewound) shared workspace.
         branch = Session()
         branch.approval_policy = self.approval_policy
+        # issue #3430: the face follows the branch, so its surface check does
+        branch.served_surface_check = self.served_surface_check
         branch.approval_separation = self.approval_separation
         # the durability posture rides with the policy: a fork must not become a
         # session where an approved caller value is recorded that the parent's
@@ -6026,6 +6295,7 @@ class Session:
 
     @_one_turn
     def _reset(self) -> None:
+        self.stop_wall_clock()
         if self._driver is not None:
             self._driver.runtime.clear_session_owner()
         # item 330: drop the admit-crossing binding so a torn-down session is
@@ -6080,6 +6350,7 @@ class Session:
         self._slo_last = None
         self._slo_ir = None
         self._slo_composition = None
+        self._slo_explicit = False
         # the surface epoch resets with the generation: a fresh (unloaded) session
         # is at 0, and the next `load` moves it to 1 alongside the generation
         # (design 460 §3).
@@ -6099,6 +6370,7 @@ class Session:
         self._ledger = []
         self._grants = []
         self._grants_consumed = 0
+        self._lease_providers = {}
         # item 251 Slice 2: the MATERIALIZED rules die with the generation - the
         # next `load` rebuilds them from the bound policy. The H1 review bind and
         # the spent budget do NOT die with it: both are keyed by the rule's
@@ -6609,10 +6881,27 @@ class Session:
     # -- interaction -------------------------------------------------------
 
     @_one_turn
+    def check_args(self, key: str, method: str, args: list | None = None) -> None:
+        """Refuse `args` that do not have the parameter types the service
+        declares for `key.method`, naming the method, the parameter and the path
+        of the first mismatch (`shapes.keep: b.h is missing`). Returns nothing
+        when they conform. `call` runs this on every call by default; an
+        embedder whose arguments are values the session returned can pass
+        `check=False` there and check only the calls that take data from outside
+        with this method (issue #3345)."""
+        self._require()
+        err = _arg_check.args_error(self.ir, key, method, args)
+        if err is not None:
+            raise SessionError(err, code="ARGS")
+
     def call(self, key: str, method: str, args: list | None = None,
-             *, raw: bool = False) -> dict:
+             *, raw: bool = False, check: bool = True) -> dict:
         """Invoke a provided service operation on the running composition —
         how an agent actually *tests* what it just loaded.
+
+        `check` (default on) refuses, before the method runs, arguments that do
+        not have the declared parameter types (`check_args`); `check=False` hands
+        them over as they are.
 
         `result` is rendered for JSON by `_plain` (best-effort, lossy for an ADT
         / `Result` case, which becomes its `repr`) — the shape the MCP wire and
@@ -6634,6 +6923,8 @@ class Session:
         target = getattr(service, method, None)
         if target is None or not callable(target):
             raise SessionError(f"`{key}.{method}` is not callable on the provided value")
+        if check:
+            self.check_args(key, method, args)
 
         # item 310: the seam-method cache gate. Active only for a `cache
         # capability`/`external` method under a policy with a ledger — a no-policy
@@ -7511,7 +7802,8 @@ class Session:
 
     def _approval_decide_call(self, key: str, method: str, args,
                               record: dict | None = None,
-                              spends: list | None = None) -> None:
+                              spends: list | None = None,
+                              prefer_grant: str | None = None) -> None:
         """The per-call decision (Decision 2). Off -> return immediately (byte-
         identical). class none/(a)/(b) -> proceed and count. class (c) -> consume
         a standing approval and proceed, else mint a ticket, count the prompt, and
@@ -7579,7 +7871,7 @@ class Session:
         # semantic identity covers ANY class-(c) call reaching it (differing
         # args included), so the shell-escape shape auto-approves against one
         # mint instead of prompting per call.
-        grants = self._find_standing_grant(ticket)
+        grants = self._find_standing_grant(ticket, prefer=prefer_grant)
         if grants is not None:
             for g in grants:                   # every class-(c) cap is covered
                 use = self._consume_grant(g)   # durable spend before the fire
@@ -7744,10 +8036,16 @@ class Session:
         from .approval import ApprovalRequired  # noqa: PLC0415
         for lz in leases:
             cap = lz["capability"]
-            component = lz["component"]
-            if self._live_lease_grant(component, cap) is not None:
-                continue  # already minted from an approved ticket (retry / pre-mint)
+            # The grant is bound to the CROSSING component the ticket names,
+            # which can differ from the acquiring activation body (`lz[
+            # "component"]`): a lease over a key another component provides is
+            # acquired by one component and consumed at another's crossing. The
+            # liveness check must use the identity the mint will use, or an
+            # approved lease re-raises its ticket forever in that topology
+            # (issue #2693).
             ticket = self._build_lease_ticket(lz)
+            if self._live_lease_grant(ticket["component"], cap) is not None:
+                continue  # already minted from an approved ticket (retry / pre-mint)
             # roadmap item 471: the lease's own votes are the answer. The mint
             # is taken from the LIVE satisfied decision for THIS ticket and from
             # nothing else (see the docstring). `in self._tickets` is the other
@@ -7886,7 +8184,8 @@ class Session:
         return self._satisfied_decision_for(ticket) is decision
 
     def _runtime_lease_acquire(self, component: str, capability: str,
-                               ttl_ms, uses) -> str | None:
+                               ttl_ms, uses, key: "str | None" = None,
+                               provider: object = None) -> str | None:
         """The runtime `_revl_frame.acquire_lease` bridge: resolve the standing
         grant the lease gate minted and return its `requestId` (the handle names
         it). None if no live lease grant backs it — the frame then fails closed
@@ -7896,7 +8195,15 @@ class Session:
         The grant's own component is the CROSSING component the ticket bound
         (`crossings_for_capability`), which may differ from the acquiring
         activation body's component; match on the crossing component so the handle
-        names the grant the body's crossings actually consume against."""
+        names the grant the body's crossings actually consume against.
+
+        Item 442 (issue #2693): a lease over a wiring key also registers the
+        provider the key resolves to with the SESSION (keyed by request id), and
+        records the ACQUIRING component as the lender together with that
+        component's activation-scope hash at this moment. The handle itself
+        carries no provider, so a delegatee reading fields off it gets no
+        authority; and liveness of the lender is decided against the scope it
+        lent from, not against the crossing scope the grant was minted for."""
         g = self._live_lease_grant(component, capability)
         if g is None:
             # the acquiring body's component is not the crossing component (the
@@ -7909,7 +8216,105 @@ class Session:
                         and _cap_covers(cand["capability"], capability):
                     g = cand
                     break
-        return g["requestId"] if g is not None else None
+        if g is None:
+            return None
+        if key is not None and provider is not None:
+            # First acquirer wins, as the lender and generation do: a second
+            # lease over the same crossing shares this grant (a documented
+            # limit), and it must not repoint the first lender's handle at the
+            # second one's provider. The lender and key are kept so a delegated
+            # crossing can check the handle against what was registered.
+            self._lease_providers.setdefault(g["requestId"], (
+                key, provider, self._require_service(component, key),
+                component))
+            g.setdefault("lender", component)
+            g.setdefault("lenderGeneration", self._scope_hash(component))
+        return g["requestId"]
+
+    def _require_service(self, component: str, key: str) -> str | None:
+        """The service type a component's `requires` key names, from the IR."""
+        for comp in (self.ir or {}).get("components") or []:
+            if comp.get("name") == component:
+                return (comp.get("requires") or {}).get(key)
+        return None
+
+    def _scope_hash(self, component: str) -> str | None:
+        """The candidate hash of one component's ACTIVATION scope in the current
+        generation, or None when no approval policy is bound (the generation
+        binding is inert then, as it is for a lease)."""
+        cm = self._class_map
+        if cm is None:
+            return None
+        reach = getattr(cm, "_reach", {}).get(f"{component}:activation")
+        closure = reach["closureComponents"] if reach is not None else {component}
+        return cm.candidate_hash(closure)
+
+    def lease_provider(self, request_id: str):
+        """`(provider, service)` for the lease grant `request_id`, or None. The
+        provider never lives on the handle; this is the only place a delegated
+        crossing resolves it, and only after the grant has been looked up by id
+        in this session's own ledger."""
+        bound = self._lease_providers.get(request_id)
+        if bound is None:
+            return None
+        key, provider, service, lender = bound
+        return provider, service
+
+    def delegate_begin(self, request_id: str, subject: str, key: str,
+                       method: str, args: list, lender: "str | None") -> list:
+        """Decide a delegated crossing and spend what it needs, returning the
+        spends for the emission pairing. The provider fires AFTER this returns.
+
+        The delegated grant is validated first (its checks do not spend), then
+        the ORDINARY class-(c) decision for the provider operation runs with the
+        lease grant PREFERRED: that is what spends the lease's grant for
+        `key.method` and also demands coverage for every OTHER class-(c)
+        capability the provider method reaches, so a provider method that reaches
+        a second irreversible capability prompts for it instead of firing it
+        under the lease's consent. Preferring the lease means an operator grant
+        that sits earlier in the ledger is not spent in its place; a single-use
+        approval the operator gave for this exact crossing still answers it, and
+        is then the authority for it (the lease is not spent, but the use is
+        still attributed to the delegation on the row).
+
+        The handle must match what the lease registered (its wiring key and its
+        lender), so a second lease sharing the grant cannot be used to fire the
+        first lender's provider."""
+        grant = self._delegation_grant(request_id, f"{key}.{method}")
+        self._delegation_subject(grant, subject, lender)
+        bound = self._lease_providers.get(request_id)
+        if bound is None or bound[0] != key or (
+                lender is not None and bound[3] != lender):
+            raise SessionError(
+                f"the delegated reference does not match what lease "
+                f"`{request_id}` registered (wiring key `{key}`, lender "
+                f"`{lender}`), so it cannot be used to cross: one grant is "
+                f"lent by the party that registered it (item 442, issue #2693)")
+        spends: list = []
+        self._approval_decide_call(key, method, list(args or []),
+                                   spends=spends, prefer_grant=request_id)
+        self._loop_axes.record_call(self._loop_call_class(key, method))
+        if not spends:
+            # a class none/(a)/(b) operation, or no approval policy bound: the
+            # lease still meters this crossing, and its spend is paired with an
+            # emission record like any other.
+            use = self._delegate_use(request_id, subject, f"{key}.{method}",
+                                     lender=lender)
+            return [{"requestId": grant["requestId"], "use": use,
+                     "capability": grant["capability"],
+                     "component": grant["component"]}]
+        # The crossing was made THROUGH the delegated reference, so the row
+        # records who lent it and who used it whichever authority answered the
+        # decision. When an operator's single-use approval answered instead of
+        # the lease, the lease is not spent, but the operator still reads that
+        # the delegatee used the lender's handle.
+        self._delegate_attribute(grant, subject, lender)
+        return spends
+
+    def delegate_fired(self, spends: list) -> None:
+        """After the provider returned, pair each spend with its emission record,
+        exactly as `Session.call` does for an ordinary crossing."""
+        self._record_spend_emissions(spends)
 
     def _runtime_lease_revoke(self, request_id: str) -> dict:
         """The lease disposer's own-requestId revoke (item 294, the scoped
@@ -9522,7 +9927,8 @@ class Session:
             f"{refusal}")
 
     def _live_grant_for(self, capability: str, ticket: dict, now: int,
-                        refusals_out: list | None = None):
+                        refusals_out: list | None = None,
+                        prefer: str | None = None):
         """The first LIVE standing grant covering `capability` under this ticket's
         live closure: `_grant_covers` on the minted key, the same component and
         reach-closure candidate hash (invariants 4/5), the same session, unexpired
@@ -9541,8 +9947,17 @@ class Session:
         the clauses are conjunctive, so the result is unchanged, but a refusal
         collected for a grant that is expired, spent, or minted for another
         deputy would name a declaration that is not standing any more, which is
-        a worse sentence than none."""
-        for g in self._grants:
+        a worse sentence than none.
+
+        `prefer` (item 442, issue #2693) names the grant a DELEGATED crossing is
+        made under: it is tried first, so an operator grant that happens to sit
+        earlier in the ledger cannot answer, and be spent, in place of the lease
+        the delegation was handed over under. Nothing else changes: a preferred
+        grant that is not live or does not cover is skipped like any other."""
+        ordered = self._grants if prefer is None else (
+            [g for g in self._grants if g.get("requestId") == prefer]
+            + [g for g in self._grants if g.get("requestId") != prefer])
+        for g in ordered:
             if g["consumed"]:
                 continue
             if g["component"] != ticket["component"]:
@@ -9566,7 +9981,7 @@ class Session:
             return g
         return None
 
-    def _find_standing_grant(self, ticket: dict):
+    def _find_standing_grant(self, ticket: dict, prefer: str | None = None):
         """Every LIVE standing grant needed to JOINTLY cover this class-(c)
         ticket, or None when even one class-(c) capability the ticket reaches has
         no live covering grant (fail-closed: the crossing then prompts single-use
@@ -9627,7 +10042,8 @@ class Session:
         missing = False
         for cap in class_c:
             refused: list = []
-            g = self._live_grant_for(cap, ticket, now, refusals_out=refused)
+            g = self._live_grant_for(cap, ticket, now, refusals_out=refused,
+                                     prefer=prefer)
             if g is None:
                 # a class-(c) capability with no live grant -> prompt. Keep
                 # walking the rest: the operator is about to be asked about the
@@ -9666,6 +10082,154 @@ class Session:
         if wal is not None:
             wal.record_approval_consumed(grant["requestId"], use=use)
         return use
+
+    # -- item 442 (issue #2693): delegated use, attribution and revocation ---
+
+    def _delegation_grant(self, request_id: str, capability: str) -> dict:
+        """Look up the delegation grant `request_id` and validate every axis of
+        its liveness WITHOUT spending it.
+
+        The delegation is a lookup key into this session's own ledger, never a
+        bearer token, so every decision is read from state the ledger holds: the
+        grant must exist here, be lease-tagged (a delegation is a lent lease, and
+        nothing else may be spent as one), belong to this session, be unrevoked,
+        unexpired at THIS crossing, and still belong to the generation its lender
+        lent it from. A lapsed grant is marked revoked (and consumed, so it can
+        no longer cover an ordinary crossing either) before the refusal: forward
+        only, never resurrected.
+        """
+        grant = next((g for g in self._grants
+                      if g.get("requestId") == request_id), None)
+        if grant is None:
+            raise SessionError(
+                f"no standing grant `{request_id}` in this session's ledger: a "
+                f"delegated reference is a lookup key into the receiver's own "
+                f"ledger and is never a bearer token (item 442, issue #2693)")
+        if not grant.get("lease"):
+            raise SessionError(
+                f"standing grant `{request_id}` is not a lease, so it cannot be "
+                f"delegated: a delegation is a bounded, revocable view of a "
+                f"held lease (item 442, issue #2693)")
+        if grant.get("session") != self._session_id:
+            raise SessionError(
+                f"standing grant `{request_id}` was minted in another session: "
+                f"a delegated use is never replayable across a session "
+                f"boundary (item 442, issue #2693)")
+        if grant.get("revoked"):
+            raise SessionError(
+                f"standing grant `{request_id}` was revoked, so the delegated "
+                f"reference it backed no longer authorizes any crossing "
+                f"(item 442, issue #2693)")
+        now = self._now_ms()
+        if self._expired(grant, now):
+            self._retire_delegation(grant)
+            raise SessionError(
+                f"the lease behind standing grant `{request_id}` lapsed at "
+                f"{grant.get('expiresAt')}, so the delegated reference it backed "
+                f"is revoked and this crossing is refused (item 442, issue #2693)")
+        if not self._lender_generation_live(grant):
+            self._retire_delegation(grant)
+            raise SessionError(
+                f"the lender of standing grant `{request_id}` was swapped or "
+                f"unloaded, so every delegation it handed out is revoked "
+                f"(item 442, issue #2693)")
+        remaining = grant.get("remainingUses")
+        if remaining is not None and remaining <= 0:
+            raise SessionError(
+                f"standing grant `{request_id}` has no uses left, so the delegated "
+                f"reference is exhausted and this crossing is refused "
+                f"(item 442, issue #2693)")
+        if not _delegation_covers(grant["capability"], capability):
+            raise SessionError(
+                f"standing grant `{request_id}` covers `{grant['capability']}`, "
+                f"not `{capability}`: a delegated reference authorizes only the "
+                f"surface it was minted for (item 442, issue #2693)")
+        return grant
+
+    @staticmethod
+    def _retire_delegation(grant: dict) -> None:
+        """Retire a delegation forward-only, so a row an operator reads as
+        revoked can never cover an ordinary crossing either (`_live_grant_for`
+        skips `consumed` even though it does not read `revoked`)."""
+        grant["revoked"] = True
+        grant["consumed"] = True
+
+    def _delegation_subject(self, grant: dict, subject: str,
+                            lender: "str | None") -> str | None:
+        """Validate who may lend a grant and who may use it, without writing the
+        attribution.
+
+        The LENDER is the component that acquired and handed out this lease (the
+        handle's holder), which can be distinct from the grant's own `component`:
+        the lease's grant is bound to the CROSSING component the ticket bound
+        (often the provider emitting the host op), while the delegating party is
+        the activation body that minted the handle. One grant is lent by one
+        party to one subject.
+        """
+        lender = lender or grant.get("lender") or grant.get("component")
+        known_lender = grant.get("lender")
+        if known_lender is not None and lender is not None \
+                and known_lender != lender:
+            raise SessionError(
+                f"standing grant `{grant['requestId']}` was already delegated "
+                f"by `{known_lender}`, so `{lender}` cannot lend it as well: "
+                f"one grant is lent by the party that holds it "
+                f"(item 442, issue #2693)")
+        held_by = grant.get("subject")
+        if held_by is not None and held_by != subject:
+            raise SessionError(
+                f"standing grant `{grant['requestId']}` is already lent to "
+                f"`{held_by}`, so `{subject}` cannot use it: one delegation "
+                f"names one subject (item 442, issue #2693)")
+        return lender
+
+    def _delegate_attribute(self, grant: dict, subject: str,
+                            lender: "str | None") -> None:
+        """Write the delegation record once: the lender, the subject, and the one
+        chain link this depth admits (`from` the lender, `to` the subject,
+        `narrowed` the granted parameters)."""
+        lender = self._delegation_subject(grant, subject, lender)
+        if grant.get("subject") is None:
+            grant["subject"] = subject
+            grant["lender"] = lender
+            grant.setdefault("chain", []).append({
+                "from": lender, "to": subject,
+                "narrowed": _delegation_narrowed(grant["capability"])})
+
+    def _delegate_use(self, request_id: str, subject: str,
+                      capability: str, *, lender: str | None = None) -> int:
+        """Spend one use of standing grant `request_id` FOR a second party.
+
+        This is the ledger primitive: validate the lease grant
+        (`_delegation_grant`), write the attribution once (`_delegate_attribute`)
+        and spend through `_consume_grant`, so consume-before-fire and the WAL
+        record are the lease's own. The runtime path is `delegate_begin`, which
+        lets the ordinary class-(c) decision perform the spend so a provider
+        method's OTHER class-(c) reach is decided too; this primitive is what
+        covers the no-policy case and what the ledger tests drive directly.
+        """
+        grant = self._delegation_grant(request_id, capability)
+        self._delegate_attribute(grant, subject, lender)
+        return self._consume_grant(grant)
+
+    def _lender_generation_live(self, grant: dict) -> bool:
+        """Whether the grant's LENDER still holds the generation it lent from.
+
+        The hash was taken over the ACQUIRING component's activation scope when
+        the handle was minted (`_runtime_lease_acquire`), not over the grant's
+        crossing scope: the grant's `component` is the crossing provider, and
+        re-deriving that scope here both checks the wrong party and changes when
+        the provider method's own reach changes. A swap that changes the lender's
+        activation closure recomputes a different hash, so the delegation
+        auto-revokes. A session with no class map (no policy bound) keeps the
+        binding inert.
+        """
+        expected = grant.get("lenderGeneration")
+        if expected is None:
+            return True
+        if self._class_map is None:
+            return True
+        return self._scope_hash(grant.get("lender")) == expected
 
     # -- item 251 Slice 2: distilled AutoApproveRule enforcement -------------
 
@@ -10280,6 +10844,18 @@ class Session:
             "consumed": False,
             "revoked": False,               # item 379: set by an early revoke
             "lease": is_lease,              # item 294: minted from an effect lease
+            # item 442 (issue #2693): the delegation record. `subject` is the
+            # party the authority was LENT to (None until a delegated use names
+            # one) and `chain` is who lent what to whom, shaped for depth from
+            # day one even though v1 writes exactly one link. `component` above
+            # stays the CROSSING component the ticket bound; the LENDER (the
+            # component that acquired the lease and handed it out) is written to
+            # `lender` at the first delegated use, because those can differ and
+            # the design's row names the delegator. A delegation SHARES
+            # authority, it never transfers it, so the delegatee holds nothing
+            # once the call returns.
+            "subject": None,
+            "chain": [],
             # item 470 stage 1: the ceilings the mint spelling STATED, kept after
             # the erasure above so the grant is still a declaration at the
             # crossing. `calls` is here for the audit and is not re-compared
@@ -10741,7 +11317,20 @@ class Session:
                  # item 379: True when an operator retired the grant EARLY (as
                  # opposed to it lapsing on uses/TTL). Both leave it out of the
                  # live set; this bit distinguishes them for the audit.
-                 "revoked": g.get("revoked", False)}
+                 # item 442: a delegation whose lender lapsed or was swapped is
+                 # also marked here at the delegated crossing that discovers it,
+                 # so the row an operator reads says the handle is retired.
+                 "revoked": g.get("revoked", False),
+                 # item 442 (issue #2693): the delegation record an operator
+                 # reads. `lender` is the component that acquired and handed out
+                 # the lease (which can differ from `component`, the crossing
+                 # component the grant is bound to), `subject` is the party the
+                 # authority was lent to, and `chain` is who lent what to whom.
+                 # They are None/[] until a delegated use names a subject, so an
+                 # ordinary lease's row is unchanged in meaning.
+                 "lender": g.get("lender"),
+                 "subject": g.get("subject"),
+                 "chain": [dict(link) for link in (g.get("chain") or [])]}
                 for g in self._grants],
             # item 251 Slice 3: the TIME AXIS. `promptsPerSessionSeries` is the
             # per-session prompt tally read from the WAL (deterministic, ordered by
@@ -10904,7 +11493,8 @@ class Session:
             raise SessionError(
                 f"the recorded turn no longer compiles against the restored base "
                 f"({error}); forward recovery does not resume it on stale "
-                f"authority (design 460 §2.1)") from None
+                f"authority (design 460 §2.1)",
+                plain=getattr(error, "plain", None)) from None
         merged = self._merged_turn_ir(turn_doc)
         return {"baseManifestHash": self._base_manifest_hash(),
                 "classMapDigest": self._class_map_digest(
