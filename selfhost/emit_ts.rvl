@@ -2723,7 +2723,7 @@ fn ref_runtime_lines() -> List[Str] {
 // loads through `createRequire` and refuses, at first call, a resolved symbol
 // that is an async function; async loads through a dynamic `import()`. A
 // declared `Secret[T]` return is marked where the value enters (item 421 F6).
-fn ref_thunk(ext: Any, name: Str, params: Str, arg_list: Str, returns: Str, ref: Any) -> List[Str] {
+fn ref_thunk(ext: Any, name: Str, params: Str, arg_list: Str, returns: Str, ref: Any, int_check: Bool) -> List[Str] {
   let rel = value_str(value_field(ref, "path"))
   let symbol = ident(value_str(value_field(ref, "symbol")))
   let where = rel.concat("#").concat(symbol)
@@ -2731,6 +2731,14 @@ fn ref_thunk(ext: Any, name: Str, params: Str, arg_list: Str, returns: Str, ref:
   if (value_str(value_field(ref, "root")) == "stdlib") { path_fn = "_revl_ref_path_stdlib" }
   var call = `_f(${arg_list})`
   if (value_bool(value_field(ext, "secret_return"))) { call = `host.secretResult(${call})` }
+  // issue #3441: the declared `Int`s of the result are range-checked, naming the
+  // extern, on the way out (after an async result is awaited).
+  var check_open = ""
+  var check_close = ""
+  if (int_check) {
+    check_open = `revlExternInts(${json_dumps(name)}, `
+    check_close = ")"
+  }
   let not_fn = json_dumps("revl extern `".concat(name).concat("`: ").concat(where).concat(" is not a function"))
   var out = []
   if (value_bool(value_field(ext, "async"))) {
@@ -2742,7 +2750,7 @@ fn ref_thunk(ext: Any, name: Str, params: Str, arg_list: Str, returns: Str, ref:
     out = out.push(`    if (typeof _f !== 'function') throw new Error(${not_fn})`)
     out = out.push(`    _REVL_REFS.set(${json_dumps(name)}, _f)`)
     out = out.push("  }")
-    out = out.push(`  return await ${call}`)
+    out = out.push(`  return ${check_open}await ${call}${check_close}`)
     out = out.push("}")
   } else {
     let colour = json_dumps("revl extern `".concat(name).concat("` is declared sync but ").concat(where).concat(" is an async function; declare the extern async or ref a sync symbol"))
@@ -2756,7 +2764,7 @@ fn ref_thunk(ext: Any, name: Str, params: Str, arg_list: Str, returns: Str, ref:
     out = out.push(`      throw new Error(${colour})`)
     out = out.push(`    _REVL_REFS.set(${json_dumps(name)}, _f)`)
     out = out.push("  }")
-    out = out.push(`  return ${call}`)
+    out = out.push(`  return ${check_open}${call}${check_close}`)
     out = out.push("}")
   }
   out = out.push("")
@@ -2929,21 +2937,30 @@ fn ui_crossing_wrapper(ext: Any, name: Str, impl: Str, params: Str, arg_list: St
 // on the async extern path, where the body may `await`; the `await` that
 // follows resolves it before the coercion.
 // Mirrors `_ts_extern_body_lines` in backends/typescript/emit.py.
-fn extern_body_lines(body: Str, coerce_int: Bool, is_async: Bool) -> List[Str] {
+fn extern_body_lines(body: Str, coerce_int: Bool, is_async: Bool, int_check: Str) -> List[Str] {
   var out = []
   let lines = py_splitlines(body)
-  if (!coerce_int) {
+  if (!coerce_int && int_check == "") {
     for (line of lines) { out = out.push("  ".concat(line)) }
     return out
   }
-  var head = "  return revlToBigInt("
+  // issue #3441: `int_check` names the extern whose result is range-checked on
+  // the way out, outside the #2147 coercion when there is one.
+  var head = "  return "
+  var close = "  })()"
+  if (int_check != "") { head = head.concat("revlExternInts(").concat(json_dumps(int_check)).concat(", ") }
+  if (coerce_int) {
+    head = head.concat("revlToBigInt(")
+    close = close.concat(")")
+  }
+  if (int_check != "") { close = close.concat(")") }
   if (is_async) { head = head.concat("await ") }
   head = head.concat("(")
   if (is_async) { head = head.concat("async ") }
   head = head.concat("() => {")
   out = out.push(head)
   for (line of lines) { out = out.push("    ".concat(line)) }
-  out = out.push("  })())")
+  out = out.push(close)
   return out
 }
 
@@ -2953,7 +2970,7 @@ fn extern_body_lines(body: Str, coerce_int: Bool, is_async: Bool) -> List[Str] {
 // `await`, and every admitted call site awaits it (see `render_call`). A missing
 // `@ts` body is refused, matching the reference; VARIANT/non-ts externs are not
 // in the covered corpus.
-fn emit_externs(externs: List[Any], ui_externs: List[Str], module: Map[Str, Str]) -> List[Str] {
+fn emit_externs(externs: List[Any], ui_externs: List[Str], module: Map[Str, Str], types: Any) -> List[Str] {
   var out = []
   // item 378 Stage 5: the plug-time config seam, once, before the externs,
   // when any extern carries a config schema (byte-identical when none do).
@@ -2996,6 +3013,10 @@ fn emit_externs(externs: List[Any], ui_externs: List[Str], module: Map[Str, Str]
     // `extern_needs_int_coercion`). False for every extern whose declared
     // return is not `Int`, so those modules stay byte-identical.
     let coerce_int = extern_needs_int_coercion(ext)
+    // issue #3441: whether the result's `Int`s are range-checked, naming this
+    // extern ("" when not).
+    var int_check = ""
+    if (extern_checks_int(ext, types)) { int_check = value_str(value_field(ext, "name")) }
     // issue #1369: a computer-use extern's EXPORTED name is its `uiCrossing`
     // wrapper; everything below renders the implementation that wrapper wraps,
     // and that implementation is not exported (the wrapper is).
@@ -3015,7 +3036,7 @@ fn emit_externs(externs: List[Any], ui_externs: List[Str], module: Map[Str, Str]
     // emits a lazy import thunk that resolves the ref'd module at CALL time.
     let ts_ref = value_field(value_field(ext, "refs"), "ts")
     if (!value_is_null(ts_ref) && !value_has(bodies, "ts")) {
-      out = out.concat(ref_thunk(ext, name, params, arg_list, returns, ts_ref))
+      out = out.concat(ref_thunk(ext, name, params, arg_list, returns, ts_ref, extern_checks_int(ext, types)))
       continue
     }
     if (!value_has(bodies, "ts")) {
@@ -3054,7 +3075,7 @@ fn emit_externs(externs: List[Any], ui_externs: List[Str], module: Map[Str, Str]
       if (body == "") {
         out = out.push("  // (empty @ts body)")
       } else {
-        for (line of extern_body_lines(body, coerce_int, value_bool(value_field(ext, "async")))) {
+        for (line of extern_body_lines(body, coerce_int, value_bool(value_field(ext, "async")), int_check)) {
           out = out.push(line)
         }
       }
@@ -4219,6 +4240,37 @@ fn revl_to_bigint_helper() -> Str {
   return o.join(newline())
 }
 
+// issue #3441: the range check of an extern's returned `Int`s. The mirror of
+// `_REVL_EXTERN_INTS_HELPER` in backends/typescript/emit.py.
+fn revl_extern_ints_helper() -> Str {
+  var o = []
+  o = o.push("function revlExternInts<T>(name: string, v: T): T {")
+  o = o.push("  const seen = new Set<unknown>()")
+  o = o.push("  const walk = (x: unknown): void => {")
+  o = o.push("    if (typeof x === 'bigint') {")
+  o = o.push("      if (BigInt.asIntN(64, x) !== x) {")
+  o = o.push("        throw new RangeError('revl: extern `' + name + '` returned an Int outside the 64-bit range')")
+  o = o.push("      }")
+  o = o.push("    } else if (typeof x === 'object' && x !== null && !seen.has(x)) {")
+  o = o.push("      seen.add(x)")
+  o = o.push("      if (Array.isArray(x)) {")
+  o = o.push("        for (const e of x) walk(e)")
+  o = o.push("      } else if (x instanceof Map) {")
+  o = o.push("        for (const [k, e] of x) { walk(k); walk(e) }")
+  o = o.push("      } else {")
+  o = o.push("        const proto = Object.getPrototypeOf(x)")
+  o = o.push("        if (proto === Object.prototype || proto === null) {")
+  o = o.push("          for (const e of Object.values(x)) walk(e)")
+  o = o.push("        }")
+  o = o.push("      }")
+  o = o.push("    }")
+  o = o.push("  }")
+  o = o.push("  walk(v)")
+  o = o.push("  return v")
+  o = o.push("}")
+  return o.join(newline())
+}
+
 fn revl_i64_helper() -> Str {
   var o = []
   o = o.push("const REVL_I64_MIN = -(2n ** 63n)")
@@ -4856,6 +4908,106 @@ fn extern_needs_int_coercion(ext: Any) -> Bool {
   return ts_return_type(value_field(ext, "returns")) == "bigint"
 }
 
+// issue #3441: `_split_v3_types`-style head/args split of a declared type.
+type TyParts = { head: Str, args: List[Str] }
+fn ty_parts(raw: Str) -> TyParts {
+  let name = py_strip(raw)
+  if (name.indexOf("[") < 0 || name.slice(name.length() - 1, name.length()) != "]") { return { head: name, args: [] } }
+  let bi = name.indexOf("[")
+  let close = last_index(name, "]")
+  return { head: name.slice(0, bi), args: split_type_args(name.slice(bi + 1, close)) }
+}
+
+fn ty_is_ident_char(ch: Str) -> Bool {
+  return "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_".indexOf(ch) >= 0
+}
+
+// A record field's declared type with the record's parameters bound to the
+// arguments it was spelled with: every whole identifier token that names a
+// parameter is replaced (`List[T]` -> `List[Int]`).
+fn ty_subst(ftype: Str, params: List[Str], args: List[Str]) -> Str {
+  if (params.length() == 0) { return ftype }
+  var out = ""
+  var tok = ""
+  var i = 0
+  let n = ftype.length()
+  while (i <= n) {
+    var ch = ""
+    if (i < n) { ch = ftype.charAt(i) }
+    if (ch != "" && ty_is_ident_char(ch)) {
+      tok = tok.concat(ch)
+    } else {
+      if (tok != "") {
+        var bound = tok
+        var j = 0
+        while (j < params.length() && j < args.length()) {
+          if (params[j] == tok) { bound = args[j] }
+          j += 1
+        }
+        out = out.concat(bound)
+        tok = ""
+      }
+      out = out.concat(ch)
+    }
+    i += 1
+  }
+  return out
+}
+
+// `_ts_type_reaches_int`: whether a value of this declared type can hold an
+// `Int` the extern boundary walk reaches: `Int` itself, through `Opt`/`List`/
+// `Map` and through the fields of a record (a variant or `Result` payload is
+// not walked). `seen` holds the record spellings already on the walk.
+fn ty_reaches_int(raw: Str, types: Any, seen: List[Str]) -> Bool {
+  let parts = ty_parts(raw)
+  let head = parts.head
+  if (head == "Int" && parts.args.length() == 0) { return true }
+  if ((head == "Opt" || head == "List" || head == "Map") && parts.args.length() > 0) {
+    for (a of parts.args) {
+      if (ty_reaches_int(a, types, seen)) { return true }
+    }
+    return false
+  }
+  let spec = value_field(types, head)
+  if (value_is_null(spec)) { return false }
+  let fields = value_field(spec, "fields")
+  if (value_is_null(fields)) { return false }
+  var key = head
+  if (parts.args.length() > 0) { key = `${head}[${parts.args.join(", ")}]` }
+  if (list_contains(seen, key)) { return false }
+  let seen2 = seen.push(key)
+  var params: List[Str] = []
+  for (pn of value_list(value_field(spec, "params"))) { params = params.push(value_str(pn)) }
+  for (fname of value_keys(fields)) {
+    let ftype = ty_subst(value_str(value_field(fields, fname)), params, parts.args)
+    if (ty_reaches_int(ftype, types, seen2)) { return true }
+  }
+  return false
+}
+
+// `_ts_extern_checks_int`: does this extern's result go through the `Int`
+// boundary check (#3441)? One predicate, shared by the wrapper and by the
+// helper's emission gate, so the two cannot disagree.
+fn extern_checks_int(ext: Any, types: Any) -> Bool {
+  let bodies = value_field(ext, "bodies")
+  if (value_has(bodies, "ts")) {
+    if (py_strip(value_str(value_field(bodies, "ts"))).length() == 0) { return false }
+  } else {
+    if (value_is_null(value_field(value_field(ext, "refs"), "ts"))) { return false }
+  }
+  let returns = value_field(ext, "returns")
+  if (value_is_null(returns)) { return false }
+  return ty_reaches_int(value_str(returns), types, [])
+}
+
+fn uses_extern_int_check(ir: Any) -> Bool {
+  let types = value_field(ir, "types")
+  for (ext of value_list(value_field(ir, "externs"))) {
+    if (extern_checks_int(ext, types)) { return true }
+  }
+  return false
+}
+
 fn uses_extern_int_coercion(ir: Any) -> Bool {
   for (ext of value_list(value_field(ir, "externs"))) {
     if (extern_needs_int_coercion(ext)) { return true }
@@ -4991,6 +5143,9 @@ fn revl_helpers(ir: Any) -> List[Str] {
   // `Int`. Gated by the same predicate the wrapper itself uses, and emitted at
   // the reference's position (after `revlI64`, before `revlI32`).
   if (uses_extern_int_coercion(ir)) { out = out.push(revl_to_bigint_helper()); out = out.push("") }
+  // issue #3441: the range check of an extern's returned `Int`s, after the
+  // coercion helper and before `revlI32` (the reference's position).
+  if (uses_extern_int_check(ir)) { out = out.push(revl_extern_ints_helper()); out = out.push("") }
   if (uses_bounded_int32(ir)) { out = out.push(revl_i32_helper()); out = out.push("") }
   if (uses_int_arith(ir)) { out = out.push(revl_int_arith_helper()); out = out.push("") }
   if (uses_checked_arith(ir)) { out = out.push(revl_checked_arith_helper()); out = out.push("") }
@@ -5441,7 +5596,7 @@ pub fn emit_ts_src(ir: Any) -> Str {
   }
   // Externs emit before functions (mirroring `_emit_v3`) so a colored fn's
   // awaited callee is already declared above it.
-  if (externs.length() > 0) { out = out.concat(emit_externs(externs, ui_extern_names(externs), module)) }
+  if (externs.length() > 0) { out = out.concat(emit_externs(externs, ui_extern_names(externs), module, types)) }
   if (functions.length() > 0) { out = out.concat(emit_functions(functions, async_names, module)) }
   // The in-file test section: plain tests, then lifecycle drivers. A `fault
   // test` keeps its named marker (issue #1123).

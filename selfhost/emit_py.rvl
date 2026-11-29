@@ -1697,7 +1697,201 @@ fn reaches_computer_use(node: Any, names: List[Str]) -> Bool {
   return false
 }
 
-fn emit_externs(externs: List[Any], gated: Bool) -> List[Str] {
+// issue #3441: the declared-`Int` check at the extern boundary. The mirror of
+// `_extern_int_shape` and its helpers in backends/python/emit.py; shapes are
+// python source text, "" standing for the reference's None.
+type PyTyParts = { head: Str, args: List[Str] }
+fn py_ty_parts(raw: Str) -> PyTyParts {
+  let name = trim(raw)
+  if (name.indexOf("[") < 0 || name.slice(name.length() - 1, name.length()) != "]") { return { head: name, args: [] } }
+  let bi = name.indexOf("[")
+  let close = last_index_of(name, "]")
+  return { head: name.slice(0, bi), args: split_types(name.slice(bi + 1, close)) }
+}
+
+fn int_ident_char(ch: Str) -> Bool {
+  return "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_".indexOf(ch) >= 0
+}
+
+// A record field's declared type with the record's parameters bound to the
+// arguments it was spelled with (every whole identifier token naming one).
+fn int_subst(ftype: Str, params: List[Str], args: List[Str]) -> Str {
+  if (params.length() == 0) { return ftype }
+  var out = ""
+  var tok = ""
+  var i = 0
+  let n = ftype.length()
+  while (i <= n) {
+    var ch = ""
+    if (i < n) { ch = ftype.slice(i, i + 1) }
+    if (ch != "" && int_ident_char(ch)) {
+      tok = tok.concat(ch)
+    } else {
+      if (tok != "") {
+        var bound = tok
+        var j = 0
+        while (j < params.length() && j < args.length()) {
+          if (params[j] == tok) { bound = args[j] }
+          j += 1
+        }
+        out = out.concat(bound)
+        tok = ""
+      }
+      out = out.concat(ch)
+    }
+    i += 1
+  }
+  return out
+}
+
+// `_record_fields`: `key` is the type's own spelling; `names`/`ftypes` are the
+// fields in declaration order with the parameters bound. `ok` is false when
+// `head` is not a record.
+type PyIntRec = { ok: Bool, key: Str, names: List[Str], ftypes: List[Str] }
+fn int_record_fields(head: Str, args: List[Str], types: Any) -> PyIntRec {
+  let none = { ok: false, key: "", names: [], ftypes: [] }
+  let spec = value_field(types, head)
+  if (value_is_null(spec)) { return none }
+  let fields = value_field(spec, "fields")
+  if (value_is_null(fields)) { return none }
+  var params: List[Str] = []
+  for (pn of value_list(value_field(spec, "params"))) { params = params.push(value_str(pn)) }
+  var names: List[Str] = []
+  var ftypes: List[Str] = []
+  for (fname of value_keys(fields)) {
+    names = names.push(fname)
+    ftypes = ftypes.push(int_subst(value_str(value_field(fields, fname)), params, args))
+  }
+  var key = head
+  if (args.length() > 0) { key = `${head}[${args.join(", ")}]` }
+  return { ok: true, key: key, names: names, ftypes: ftypes }
+}
+
+fn int_reaches(raw: Str, types: Any, seen: List[Str]) -> Bool {
+  let parts = py_ty_parts(raw)
+  let head = parts.head
+  if (head == "Int" && parts.args.length() == 0) { return true }
+  if ((head == "Opt" || head == "List" || head == "Map") && parts.args.length() > 0) {
+    for (a of parts.args) {
+      if (int_reaches(a, types, seen)) { return true }
+    }
+    return false
+  }
+  let rec = int_record_fields(head, parts.args, types)
+  if (!rec.ok) { return false }
+  if (list_contains(seen, rec.key)) { return false }
+  let seen2 = seen.push(rec.key)
+  for (ft of rec.ftypes) {
+    if (int_reaches(ft, types, seen2)) { return true }
+  }
+  return false
+}
+
+fn int_shape(raw: Str, types: Any) -> Str {
+  if (!int_reaches(raw, types, [])) { return "" }
+  let parts = py_ty_parts(raw)
+  let head = parts.head
+  if (head == "Int") { return "('i',)" }
+  if (head == "Opt") { return int_shape(parts.args[0], types) }
+  if (head == "List") { return `('l', ${int_shape(parts.args[0], types)})` }
+  if (head == "Map") {
+    var ks = int_shape(parts.args[0], types)
+    var vs = int_shape(parts.args[1], types)
+    if (ks == "") { ks = "None" }
+    if (vs == "") { vs = "None" }
+    return `('m', ${ks}, ${vs})`
+  }
+  let rec = int_record_fields(head, parts.args, types)
+  return `('r', ${py_repr(rec.key)})`
+}
+
+fn int_record_keys(raw: Str, types: Any, keys: List[Str]) -> List[Str] {
+  if (!int_reaches(raw, types, [])) { return keys }
+  let parts = py_ty_parts(raw)
+  let head = parts.head
+  if (head == "Opt" || head == "List" || head == "Map") {
+    var acc = keys
+    for (a of parts.args) { acc = int_record_keys(a, types, acc) }
+    return acc
+  }
+  let rec = int_record_fields(head, parts.args, types)
+  if (!rec.ok) { return keys }
+  if (list_contains(keys, rec.key)) { return keys }
+  var acc = keys.push(rec.key)
+  for (ft of rec.ftypes) { acc = int_record_keys(ft, types, acc) }
+  return acc
+}
+
+fn int_row(key: Str, types: Any) -> Str {
+  let parts = py_ty_parts(key)
+  let rec = int_record_fields(parts.head, parts.args, types)
+  var out = []
+  var i = 0
+  while (i < rec.names.length()) {
+    let shape = int_shape(rec.ftypes[i], types)
+    if (shape != "") { out = out.push(`${py_repr(rec.names[i])}: ${shape}`) }
+    i += 1
+  }
+  return "{".concat(out.join(", ")).concat("}")
+}
+
+// `_extern_int_helpers`: the module-level helpers of the check (#3441).
+fn extern_int_helpers(table: Str, sync: Bool, is_async: Bool) -> List[Str] {
+  var o = []
+  o = o.push(`_REVL_EXTERN_INT_RECORDS = ${table}`)
+  o = o.push("")
+  o = o.push("def _revl_extern_int_walk(_name, _v, _s):")
+  o = o.push(line(1, "if _v is None:"))
+  o = o.push(line(2, "return"))
+  o = o.push(line(1, "_k = _s[0]"))
+  o = o.push(line(1, "if _k == 'i':"))
+  o = o.push(line(2, "if (isinstance(_v, int) and not isinstance(_v, bool)"))
+  o = o.push(line(2, "        and not -(2 ** 63) <= _v <= 2 ** 63 - 1):"))
+  o = o.push(line(3, "raise OverflowError("))
+  o = o.push(line(4, "'revl: extern `' + _name + '` returned an Int outside the '"))
+  o = o.push(line(4, "'64-bit range')"))
+  o = o.push(line(1, "elif _k == 'l':"))
+  o = o.push(line(2, "if isinstance(_v, (list, tuple)):"))
+  o = o.push(line(3, "for _e in _v:"))
+  o = o.push(line(4, "_revl_extern_int_walk(_name, _e, _s[1])"))
+  o = o.push(line(1, "elif _k == 'm':"))
+  o = o.push(line(2, "if isinstance(_v, dict):"))
+  o = o.push(line(3, "for _key, _e in _v.items():"))
+  o = o.push(line(4, "if _s[1] is not None:"))
+  o = o.push(line(5, "_revl_extern_int_walk(_name, _key, _s[1])"))
+  o = o.push(line(4, "if _s[2] is not None:"))
+  o = o.push(line(5, "_revl_extern_int_walk(_name, _e, _s[2])"))
+  o = o.push(line(1, "else:"))
+  o = o.push(line(2, "for _f, _fs in _REVL_EXTERN_INT_RECORDS[_s[1]].items():"))
+  o = o.push(line(3, "if isinstance(_v, dict):"))
+  o = o.push(line(4, "_e = _v.get(_f)"))
+  o = o.push(line(3, "else:"))
+  o = o.push(line(4, "_e = getattr(_v, _f, None)"))
+  o = o.push(line(3, "_revl_extern_int_walk(_name, _e, _fs)"))
+  o = o.push("")
+  if (sync) { o = o.concat(extern_int_decorator("_revl_extern_int", "def", "")) }
+  if (is_async) { o = o.concat(extern_int_decorator("_revl_extern_int_async", "async def", "await ")) }
+  return o
+}
+
+fn extern_int_decorator(deco: Str, kw: Str, aw: Str) -> List[Str] {
+  var o = []
+  o = o.push(`def ${deco}(_name, _s):`)
+  o = o.push(line(1, "def _wrap(_fn):"))
+  o = o.push(line(2, `${kw} _checked(*_a, **_k):`))
+  o = o.push(line(3, `_v = ${aw}_fn(*_a, **_k)`))
+  o = o.push(line(3, "_revl_extern_int_walk(_name, _v, _s)"))
+  o = o.push(line(3, "return _v"))
+  o = o.push(line(2, "_checked.__name__ = _fn.__name__"))
+  o = o.push(line(2, "_checked.__qualname__ = _fn.__qualname__"))
+  o = o.push(line(2, "_checked.__doc__ = _fn.__doc__"))
+  o = o.push(line(2, "return _checked"))
+  o = o.push(line(1, "return _wrap"))
+  o = o.push("")
+  return o
+}
+
+fn emit_externs(externs: List[Any], gated: Bool, types: Any) -> List[Str] {
   var out = []
   var any_secret = false
   var any_config = false
@@ -1708,6 +1902,34 @@ fn emit_externs(externs: List[Any], gated: Bool) -> List[Str] {
   }
   if (any_secret) { out = out.concat(secrets_block()) }
   if (any_config) { out = out.concat(extern_config_block()) }
+  // issue #3441: the declared-`Int` check at the extern boundary; only an extern
+  // whose declared return can hold an `Int` is wrapped, so every other module is
+  // byte-identical.
+  var int_keys: List[Str] = []
+  var int_names: List[Str] = []
+  var int_shapes: List[Str] = []
+  var int_sync = false
+  var int_async = false
+  for (ext of externs) {
+    if (!value_is_null(value_field(value_field(ext, "bodies"), "py")) || !value_is_null(value_field(value_field(ext, "refs"), "py"))) {
+      let rv = value_field(ext, "returns")
+      if (!value_is_null(rv)) {
+        let shape = int_shape(value_str(rv), types)
+        if (shape != "") {
+          let en = value_str(value_field(ext, "name"))
+          int_names = int_names.push(en)
+          int_shapes = int_shapes.push(shape)
+          int_keys = int_record_keys(value_str(rv), types, int_keys)
+          if (value_bool(value_field(ext, "async"))) { int_async = true } else { int_sync = true }
+        }
+      }
+    }
+  }
+  if (int_names.length() > 0) {
+    var rows = []
+    for (k of int_keys) { rows = rows.push(`${py_repr(k)}: ${int_row(k, types)}`) }
+    out = out.concat(extern_int_helpers("{".concat(rows.join(", ")).concat("}"), int_sync, int_async))
+  }
   for (ext of externs) {
     let name = mangle(value_str(value_field(ext, "name")))
     var ps = []
@@ -1753,6 +1975,19 @@ fn emit_externs(externs: List[Any], gated: Bool) -> List[Str] {
       out = out.push(`@${runtime_ref("declared_crossing")}(${py_repr(value_str(value_field(ext, "name")))}, ${thunk}, ui=True${call})`)
     }
     let py_body = value_field(value_field(ext, "bodies"), "py")
+    // issue #3441: the innermost decorator, so it sees what the host body
+    // returned before any wrapper above it does.
+    var int_at = -1
+    var ii = 0
+    while (ii < int_names.length()) {
+      if (int_names[ii] == value_str(value_field(ext, "name"))) { int_at = ii }
+      ii += 1
+    }
+    if (int_at >= 0) {
+      var deco = "_revl_extern_int"
+      if (value_bool(value_field(ext, "async"))) { deco = "_revl_extern_int_async" }
+      out = out.push(`@${deco}(${py_repr(value_str(value_field(ext, "name")))}, ${int_shapes[int_at]})`)
+    }
     // item 396 option B: a `@py ref` extern with no inline body is a lazy import
     // THUNK in the reference (host symbol imported at first call, colour
     // asserted through `inspect`). This port does not carry the thunk, and an
@@ -5071,7 +5306,7 @@ pub fn emit_py_src(source_ir: Any) -> Str {
   // Externs (slice 4): `def <name>(...)` + dedented verbatim body, gated on a
   // non-empty extern list, between the functions and the SERVICES table.
   let externs = value_list(value_field(ir, "externs"))
-  if (externs.length() > 0) { out = out.concat(emit_externs(externs, components.length() > 0)) }
+  if (externs.length() > 0) { out = out.concat(emit_externs(externs, components.length() > 0, types)) }
   let tests = value_list(value_field(ir, "tests"))
   if (tests.length() > 0) { out = out.concat(emit_tests(ir, tests)) }
   let fault_tests = value_list(value_field(ir, "fault_tests"))

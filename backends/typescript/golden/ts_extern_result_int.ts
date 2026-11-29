@@ -16,6 +16,31 @@ function revlToBigInt(v: unknown): bigint {
   return v as bigint // not an integer: leave it for the caller to refuse loudly
 }
 
+function revlExternInts<T>(name: string, v: T): T {
+  const seen = new Set<unknown>()
+  const walk = (x: unknown): void => {
+    if (typeof x === 'bigint') {
+      if (BigInt.asIntN(64, x) !== x) {
+        throw new RangeError('revl: extern `' + name + '` returned an Int outside the 64-bit range')
+      }
+    } else if (typeof x === 'object' && x !== null && !seen.has(x)) {
+      seen.add(x)
+      if (Array.isArray(x)) {
+        for (const e of x) walk(e)
+      } else if (x instanceof Map) {
+        for (const [k, e] of x) { walk(k); walk(e) }
+      } else {
+        const proto = Object.getPrototypeOf(x)
+        if (proto === Object.prototype || proto === null) {
+          for (const e of Object.values(x)) walk(e)
+        }
+      }
+    }
+  }
+  walk(v)
+  return v
+}
+
 function revlNonZero(b: bigint): bigint {
   if (b === 0n) throw new Error('revl: division by zero')
   return b
@@ -69,17 +94,17 @@ function revlCheckedMod(a: bigint, b: bigint): { kind: "Ok"; value: bigint } | {
 }
 
 export function day_number_now(): bigint {
-  return revlToBigInt((() => {
+  return revlExternInts("day_number_now", revlToBigInt((() => {
     const now = new globalThis.Date(0)
     return Math.floor(globalThis.Date.UTC(
       now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()) / 86400000)
-  })())
+  })()))
 }
 
 export function big_day_number(): bigint {
-  return revlToBigInt((() => {
+  return revlExternInts("big_day_number", revlToBigInt((() => {
     return 9007199254740994
-  })())
+  })()))
 }
 
 export function civil_date(days: bigint): bigint {

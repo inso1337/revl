@@ -358,6 +358,7 @@ CORPUS = [
     "float_to_str.rvl",
     "hostroots.rvl",   # host roots (Map/Pool/Job) in a fn body -> the sorted `from runtime import`
     # externs / config / method-body effects (slice 4, item 206)
+    "extern_int_boundary.rvl",  # the declared-`Int` range check of an extern result (issue #3441)
     "externs.rvl",              # `_emit_externs`: verbatim `@py` body via stdlib/str.rvl::dedent (item 193) + splitlines
     "services_config.rvl",      # component `config`/`ConfigSchema`: schema block, ConfigSchema-first import, `Config` key, `config.<field>` read
     # item 550 (issues #1915/#1923): two names the config and type surfaces

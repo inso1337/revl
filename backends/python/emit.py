@@ -4945,6 +4945,114 @@ def _secret_shape_facts(roots, types: dict) -> tuple:
     return needs_shape, table
 
 
+# issue #3441: the declared return type of an extern is the contract at the
+# host boundary, and an `Int` is 64-bit. python's `int` is not, so a host body
+# can hand back `2**255 - 19` and nothing at the boundary refuses it; the value
+# then faults at the next revl arithmetic on it, far from its cause. The check
+# follows the DECLARED return type, exactly as the secret marking above does.
+# A `Map` and a record are both a `dict` here, so the walk is driven by a
+# shape the emitter derives from the declared type, never by the value alone.
+# Shapes (python source, emitted as a literal):
+#   ('i',)          an `Int`
+#   ('l', s)        a `List` whose elements have shape `s`
+#   ('m', ks, vs)   a `Map`; `ks`/`vs` are the key/value shapes or None
+#   ('r', 'Key')    a record, `Key` naming its row of `_REVL_EXTERN_INT_RECORDS`
+# `Opt[T]` is `T` (an absent value is `None`, which no shape checks). A variant
+# or `Result` payload is not walked.
+def _record_fields(head, args, types: dict):
+    """`(key, {field: declared type})` of a record type with its parameters
+    bound to `args`, or None when `head` is not a record. `key` is the type's
+    own spelling, so it parses back through `_split_type_name`."""
+    spec = types.get(head) if head else None
+    fields = spec.get("fields") if isinstance(spec, dict) else None
+    if not isinstance(fields, dict):
+        return None
+    params = [p if isinstance(p, str) else (p or {}).get("name")
+              for p in (spec.get("params") or [])]
+    bound = {k: v for k, v in zip(params, args) if isinstance(k, str)}
+    out = {}
+    for fname, ftype in fields.items():
+        if isinstance(ftype, str) and bound:
+            ftype = re.sub(r"[A-Za-z0-9_]+", lambda m: bound.get(m.group(0), m.group(0)), ftype)
+        out[fname] = ftype
+    key = head if not args else f"{head}[{', '.join(args)}]"
+    return key, out
+
+
+def _type_reaches_int(type_name, types: dict, _seen=None) -> bool:
+    """Whether a value of this declared type can hold an `Int` that the
+    extern-boundary walk reaches (see the shapes above)."""
+    if not isinstance(type_name, str):
+        return False
+    head, args = _split_type_name(type_name)
+    if head == "Int" and not args:
+        return True
+    if head in ("Opt", "List", "Map") and args:
+        return any(_type_reaches_int(a, types, _seen) for a in args)
+    rec = _record_fields(head, args, types)
+    if rec is None:
+        return False
+    key, fields = rec
+    seen = _seen if _seen is not None else set()
+    if key in seen:
+        return False
+    seen.add(key)
+    return any(_type_reaches_int(t, types, seen) for t in fields.values())
+
+
+def _extern_int_shape(type_name, types: dict):
+    """The shape source of the `Int`s reachable from a declared type, or None
+    when none is."""
+    if not _type_reaches_int(type_name, types):
+        return None
+    head, args = _split_type_name(type_name)
+    if head == "Int":
+        return "('i',)"
+    if head == "Opt":
+        return _extern_int_shape(args[0], types)
+    if head == "List":
+        return f"('l', {_extern_int_shape(args[0], types)})"
+    if head == "Map":
+        ks = _extern_int_shape(args[0], types)
+        vs = _extern_int_shape(args[1], types)
+        return f"('m', {ks or 'None'}, {vs or 'None'})"
+    key, _ = _record_fields(head, args, types)
+    return f"('r', {key!r})"
+
+
+def _extern_int_record_keys(type_name, types: dict, keys: list) -> None:
+    """Append, in first-visit order, the key of every record a shape of
+    `type_name` refers to, directly or through another record's row."""
+    if not _type_reaches_int(type_name, types):
+        return
+    head, args = _split_type_name(type_name)
+    if head in ("Opt", "List", "Map"):
+        for a in args:
+            _extern_int_record_keys(a, types, keys)
+        return
+    rec = _record_fields(head, args, types)
+    if rec is None:
+        return
+    key, fields = rec
+    if key in keys:
+        return
+    keys.append(key)
+    for ftype in fields.values():
+        _extern_int_record_keys(ftype, types, keys)
+
+
+def _extern_int_row(key: str, types: dict) -> str:
+    """The row source of one record: its `Int`-reaching fields' shapes."""
+    head, args = _split_type_name(key)
+    _, fields = _record_fields(head, args, types)
+    parts = []
+    for fname, ftype in fields.items():
+        shape = _extern_int_shape(ftype, types)
+        if shape is not None:
+            parts.append(f"{fname!r}: {shape}")
+    return "{" + ", ".join(parts) + "}"
+
+
 def _py_type(type_name: str) -> str:
     type_name = type_name.strip()
     fn = _split_fn_type(type_name)
@@ -6036,6 +6144,59 @@ def _inline_extern_param(ext: dict, pname: str) -> str:
         "keep the spelling its inline @py body uses: rename the parameter")
 
 
+def _extern_int_helpers(table: str, sync: bool, is_async: bool) -> "_Lines":
+    """The module-level helpers of the extern `Int` boundary check (#3441)."""
+    out = _Lines()
+    out.add(0, f"_REVL_EXTERN_INT_RECORDS = {table}")
+    out.add(0)
+    out.add(0, "def _revl_extern_int_walk(_name, _v, _s):")
+    out.add(1, "if _v is None:")
+    out.add(2, "return")
+    out.add(1, "_k = _s[0]")
+    out.add(1, "if _k == 'i':")
+    out.add(2, "if (isinstance(_v, int) and not isinstance(_v, bool)")
+    out.add(2, "        and not -(2 ** 63) <= _v <= 2 ** 63 - 1):")
+    out.add(3, "raise OverflowError(")
+    out.add(4, "'revl: extern `' + _name + '` returned an Int outside the '")
+    out.add(4, "'64-bit range')")
+    out.add(1, "elif _k == 'l':")
+    out.add(2, "if isinstance(_v, (list, tuple)):")
+    out.add(3, "for _e in _v:")
+    out.add(4, "_revl_extern_int_walk(_name, _e, _s[1])")
+    out.add(1, "elif _k == 'm':")
+    out.add(2, "if isinstance(_v, dict):")
+    out.add(3, "for _key, _e in _v.items():")
+    out.add(4, "if _s[1] is not None:")
+    out.add(5, "_revl_extern_int_walk(_name, _key, _s[1])")
+    out.add(4, "if _s[2] is not None:")
+    out.add(5, "_revl_extern_int_walk(_name, _e, _s[2])")
+    out.add(1, "else:")
+    out.add(2, "for _f, _fs in _REVL_EXTERN_INT_RECORDS[_s[1]].items():")
+    out.add(3, "if isinstance(_v, dict):")
+    out.add(4, "_e = _v.get(_f)")
+    out.add(3, "else:")
+    out.add(4, "_e = getattr(_v, _f, None)")
+    out.add(3, "_revl_extern_int_walk(_name, _e, _fs)")
+    out.add(0)
+    for flag, deco, kw, aw in ((sync, "_revl_extern_int", "def", ""),
+                               (is_async, "_revl_extern_int_async", "async def", "await ")):
+        if not flag:
+            continue
+        out.add(0, f"def {deco}(_name, _s):")
+        out.add(1, "def _wrap(_fn):")
+        out.add(2, f"{kw} _checked(*_a, **_k):")
+        out.add(3, f"_v = {aw}_fn(*_a, **_k)")
+        out.add(3, "_revl_extern_int_walk(_name, _v, _s)")
+        out.add(3, "return _v")
+        out.add(2, "_checked.__name__ = _fn.__name__")
+        out.add(2, "_checked.__qualname__ = _fn.__qualname__")
+        out.add(2, "_checked.__doc__ = _fn.__doc__")
+        out.add(2, "return _checked")
+        out.add(1, "return _wrap")
+        out.add(0)
+    return out
+
+
 def _emit_externs(externs: list, crossings: dict | None = None,
                   gated: bool = True) -> "_Lines":
     out = _Lines()
@@ -6097,6 +6258,24 @@ def _emit_externs(externs: list, crossings: dict | None = None,
         out.add(3, "\", \".join(_missing) + \")\")")
         out.add(1, "return {**_defaults, **_cfg}")
         out.add(0)
+    # issue #3441: the declared-`Int` check at the extern boundary. Only an
+    # extern whose declared return can hold an `Int` is wrapped (and only a
+    # module with one carries the helpers), so every other module is
+    # byte-identical.
+    int_keys: list = []
+    int_shapes: dict = {}
+    for ext in externs:
+        if "py" in (ext.get("bodies") or {}) or "py" in (ext.get("refs") or {}):
+            shape = _extern_int_shape(ext.get("returns"), _PY_TYPES)
+            if shape is not None:
+                int_shapes[ext["name"]] = shape
+                _extern_int_record_keys(ext.get("returns"), _PY_TYPES, int_keys)
+    if int_shapes:
+        rows = ", ".join(f"{k!r}: {_extern_int_row(k, _PY_TYPES)}" for k in int_keys)
+        out.extend(_extern_int_helpers(
+            "{" + rows + "}",
+            any(not e.get("async") for e in externs if e["name"] in int_shapes),
+            any(e.get("async") for e in externs if e["name"] in int_shapes)))
     for ext in externs:
         name = _check_module_def_name(_ident(ext["name"], "extern name"), "extern")
         # An inline host body names its parameters itself, so they keep their
@@ -6163,6 +6342,11 @@ def _emit_externs(externs: list, crossings: dict | None = None,
             call = "" if comp is None else _named_call_kwarg(comp, _expr)
             out.add(0, f"@{_runtime_ref('declared_crossing')}"
                        f"({ext['name']!r}, {thunk}{ui}{call})")
+        # issue #3441: innermost decorator, so it sees what the host body
+        # returned before any wrapper above it does.
+        if ext["name"] in int_shapes:
+            deco = "_revl_extern_int_async" if ext.get("async") else "_revl_extern_int"
+            out.add(0, f"@{deco}({ext['name']!r}, {int_shapes[ext['name']]})")
         if "py" in refs and "py" not in bodies:
             out.extend(_emit_py_ref_thunk(name, params, ext, refs["py"]))
             if ceiling_caps:
