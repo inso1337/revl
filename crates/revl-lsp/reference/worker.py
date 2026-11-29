@@ -28,6 +28,13 @@ order:
       -> {"ok": true, "result": [Location, ...]}
     {"op": "completion", "text": ..., "filename": ..., "line": N, "character": N}
       -> {"ok": true, "result": [CompletionItem, ...]}
+    {"op": "prepareRename", "text": ..., "filename": ..., "line": N, "character": N}
+      -> {"ok": true, "result": {"answer": Range | null}}
+       | {"ok": true, "result": {"refused": {"code": N, "message": ...}}}
+    {"op": "rename", "text": ..., "filename": ..., "uri": ..., "line": N,
+     "character": N, "newName": ...}
+      -> {"ok": true, "result": {"answer": WorkspaceEdit | null}}
+       | {"ok": true, "result": {"refused": {"code": N, "message": ...}}}
     {"op": "version"}
       -> {"ok": true, "result": {"language": ..., "python": ...}}
 
@@ -70,7 +77,10 @@ def _dispatch(request: dict):
         compute_diagnostics,
         compute_document_symbols,
         compute_hover,
+        compute_prepare_rename,
         compute_references,
+        compute_rename,
+        RenameRefused,
     )
     from revl.lsp.document import Position
 
@@ -100,6 +110,19 @@ def _dispatch(request: dict):
     if op == "completion":
         position = Position(request.get("line", 0), request.get("character", 0))
         return compute_completions(text, position, filename)
+    if op in ("prepareRename", "rename"):
+        position = Position(request.get("line", 0), request.get("character", 0))
+        # a refusal is an answer, not a failure: the server sends it to the
+        # client as the error the reference server sends
+        try:
+            if op == "prepareRename":
+                answer = compute_prepare_rename(text, position, filename)
+            else:
+                answer = compute_rename(text, request.get("uri"), position,
+                                        request.get("newName", ""), filename)
+        except RenameRefused as refusal:
+            return {"refused": {"code": refusal.code, "message": refusal.message}}
+        return {"answer": answer}
     if op == "version":
         return {"language": _language_version(), "python": sys.version.split()[0]}
     raise ValueError(f"unknown op: {op!r}")

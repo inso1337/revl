@@ -33,12 +33,14 @@ Native rust, and the part item 336 is about:
   binders.
 
 **Reference-only verbs.** `textDocument/documentSymbol` (the outline),
-`textDocument/references` (find-references in one document) and
-`textDocument/completion` (issue #2701) are always forwarded to the
-reference, with no native path: references and completion depend on the
+`textDocument/references` (find-references in one document),
+`textDocument/completion`, `textDocument/prepareRename` and
+`textDocument/rename` (issue #2701) are always forwarded to the reference,
+with no native path: references, completion and rename depend on the
 binding-line rule (`docs/lsp.md`), which only the reference's symbol table
 records, and an outline computed from a second table would be a second answer
-to compare. Rename is not offered yet.
+to compare. A rename the reference refuses reaches the client as the same
+`RequestFailed` (-32803) error, with the same sentence.
 
 **Not native: the checker.** Diagnostics, hover and definition are computed by
 the REFERENCE front end and forwarded verbatim. This is the design's CRITICAL

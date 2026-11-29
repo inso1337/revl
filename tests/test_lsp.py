@@ -21,7 +21,10 @@ from revl.lsp import (
     compute_diagnostics,
     compute_document_symbols,
     compute_hover,
+    compute_prepare_rename,
     compute_references,
+    compute_rename,
+    RenameRefused,
 )
 from revl.lsp import protocol
 
@@ -149,7 +152,8 @@ def test_initialize_advertises_the_slice_one_capabilities():
     assert caps["referencesProvider"] is True
     # slice 2: completion, with no resolve round trip and no trigger characters
     assert caps["completionProvider"] == {"resolveProvider": False, "triggerCharacters": []}
-    assert "renameProvider" not in caps
+    # slice 3: rename, with the range check first
+    assert caps["renameProvider"] == {"prepareProvider": True}
 
 
 def test_did_open_publishes_diagnostics():
@@ -197,7 +201,7 @@ def test_hover_request_over_a_tracked_document():
 
 def test_unknown_request_is_a_method_not_found_error():
     server = LspServer()
-    out = server.handle({"jsonrpc": "2.0", "id": 9, "method": "textDocument/rename"})
+    out = server.handle({"jsonrpc": "2.0", "id": 9, "method": "textDocument/signatureHelp"})
     assert out[0]["error"]["code"] == -32601
 
 
@@ -558,6 +562,243 @@ def test_completion_request_over_a_tracked_document():
                    "position": {"line": 0, "character": 0}},
     })
     assert out[0]["result"] == []
+
+
+# ------------------------------------------------------------ rename
+#
+# issue #2701 slice 3. Rename refuses whatever it cannot edit exactly.
+
+def _refusal(call) -> str:
+    with pytest.raises(RenameRefused) as caught:
+        call()
+    assert caught.value.code == -32803
+    return caught.value.message
+
+
+def _edits(edit: dict, uri: str = NAV_URI) -> list[tuple[int, int, str]]:
+    return [(e["range"]["start"]["line"], e["range"]["start"]["character"], e["newText"])
+            for e in edit["changes"][uri]]
+
+
+def test_rename_edits_every_reference_and_the_declaration():
+    position = _at("let later = pick + first", "first")
+    declared = _at("let first", "first")
+    assert compute_prepare_rename(NAVIGATION, position) == {
+        "start": {"line": position.line, "character": position.character},
+        "end": {"line": position.line, "character": position.character + 5}}
+    edit = compute_rename(NAVIGATION, NAV_URI, position, "head")
+    assert _edits(edit) == [
+        (declared.line, declared.character, "head"),
+        (declared.line + 1, _at("let pick = first", "first").character, "head"),
+        (position.line, position.character, "head")]
+
+
+def test_rename_refuses_when_a_local_shadows_the_name():
+    let_line = _at("let pick = first", "pick").line + 1
+    message = _refusal(lambda: compute_rename(
+        NAVIGATION, NAV_URI, _at("fn pick", "pick"), "choose"))
+    assert message == (f"`pick` is also bound by `let pick` on line {let_line}, so "
+                       "renaming it would change what that line means; rename one "
+                       "of them first.")
+    fn_line = _at("fn pick", "pick").line + 1
+    message = _refusal(lambda: compute_prepare_rename(
+        NAVIGATION, _at("let pick = first", "pick")))
+    assert f"`fn pick` on line {fn_line}" in message
+
+
+@pytest.mark.parametrize("needle, word, reason", [
+    ("pub fn shown", "shown", "is declared `pub` on line 20"),
+    ("extern pure fn parse_port", "parse_port", "is an `extern` declared on line 14"),
+    ("service Clock", "Clock", "is a `service` declared on line 10"),
+    ("component Picker", "Picker", "is a component declared on line 28"),
+    ("config { tag", "tag", "is part of a component's header"),
+])
+def test_rename_refuses_a_pub_declaration(needle, word, reason):
+    message = _refusal(lambda: compute_prepare_rename(NAVIGATION, _at(needle, word)))
+    assert message.startswith(f"`{word}` ") and reason in message
+
+
+def test_rename_refuses_a_name_a_service_method_or_provides_key_also_declares():
+    # `Clock.now` and the `provides labeler` key are not in the table: an edit
+    # would rename them with the module fn
+    text = NAVIGATION.replace(
+        'fn again() -> Str {\n  return pick(["b"], "c")\n}',
+        "fn now() -> Int {\n  return 1\n}\n\nfn labeler() -> Int {\n  return 2\n}")
+    for needle, word, line in [("fn now", "now", 11), ("fn labeler", "labeler", 28)]:
+        message = _refusal(lambda: compute_rename(text, NAV_URI, _at(needle, word, text), "y"))
+        assert message.startswith(f"`{word}` on line {line} names a declaration rename "
+                                  "does not track")
+
+
+BINDER_AND_FN = (
+    "fn walk(xs: List[Int]) -> Int {\n"
+    "  for (item of xs) {\n"
+    "    return item\n"
+    "  }\n"
+    "  return item(0)\n"
+    "}\n"
+    "\n"
+    "fn item(n: Int) -> Int {\n"
+    "  return n + 1\n"
+    "}\n"
+)
+
+
+def test_rename_refuses_a_binder_named_like_a_module_function():
+    # the binder stays in force to the end of `walk`, so the module call after
+    # the loop resolves to it: renaming either side would edit that call wrongly
+    message = _refusal(lambda: compute_rename(BINDER_AND_FN, "file:///b.rvl",
+                                              Position(1, 7), "each"))
+    assert "`fn item` on line 8" in message
+    message = _refusal(lambda: compute_rename(BINDER_AND_FN, "file:///b.rvl",
+                                              Position(7, 3), "bump"))
+    assert "the binder `item` on line 2" in message
+
+
+def _offset(text: str, needle: str, word: str) -> Position:
+    index = text.index(needle) + needle.index(word)
+    line = text.count("\n", 0, index)
+    return Position(line, index - (text.rfind("\n", 0, index) + 1))
+
+
+@pytest.mark.parametrize("text, needle, word, says", [
+    # a binder stays in force to the end of the function, so the builtin call
+    # after the loop would be edited with it
+    ("fn f(xs: List[Int]) -> Opt[Int] {\n  var total = 0\n  for (Some of xs) {\n"
+     "    total = total + Some\n  }\n  return Some(total)\n}\n",
+     "for (Some", "Some", "is also a builtin name"),
+    ("fn f(xs: List[Int]) -> Result[Int, Str] {\n  let g = (Ok) => Ok + 1\n"
+     "  return Ok(g(1))\n}\n", "(Ok)", "Ok", "is also a builtin name"),
+    ("fn f(xs: List[Int]) -> Int {\n  var total = 0\n  for (Str of xs) {\n"
+     "    total = total + Str\n  }\n  let s: Str = \"a\"\n  return total\n}\n",
+     "for (Str", "Str", "is also a builtin name"),
+    ("fn f(xs: List[Int]) -> Int {\n  var total = 0\n  for (Value of xs) {\n"
+     "    total = total + Value\n  }\n  let e: Opt[Value] = None\n  return total\n}\n",
+     "for (Value", "Value", "is also a builtin name"),
+    ('use "stdlib/http.rvl" { not_found_error }\n\nfn f(xs: List[Str]) -> Int {\n'
+     "  var total = 0\n  for (not_found_error of xs) {\n"
+     "    total = total + not_found_error.length\n  }\n"
+     '  let e = not_found_error("x")\n  return total\n}\n',
+     "for (not_found_error", "not_found_error", "is also imported by the `use` on line 1"),
+    # two binders of one name: the table folds the second into the first
+    ("fn f(xs: List[Int], ys: List[Int]) -> Int {\n  var total = 0\n"
+     "  for (x of xs) {\n    total = total + x\n  }\n  for (x of ys) {\n"
+     "    total = total - x\n  }\n  return total\n}\n",
+     "for (x of xs", "x", "is bound again by a binder on line 6"),
+    ("fn f(r: Result[Int, Str], q: Result[Int, Str]) -> Int {\n"
+     "  let a = match r { Ok(v) => v, Err(e) => 0 }\n"
+     "  let b = match q { Ok(v) => v + 1, Err(e) => 1 }\n  return a + b\n}\n",
+     "Ok(v) => v,", "v", "is bound again by a binder on line 3"),
+])
+def test_rename_refuses_a_binding_it_cannot_tell_from_another(text, needle, word, says):
+    message = _refusal(lambda: compute_rename(text, "file:///p.rvl",
+                                              _offset(text, needle, word), "each"))
+    assert message.startswith(f"`{word}` ") and says in message
+
+
+def test_rename_refuses_a_new_name_that_is_a_builtin_or_an_import():
+    text = ("fn wrap(a: Int) -> Opt[Int] {\n  return None\n}\n\nfn g() -> Opt[Int] {\n"
+            "  return wrap(1)\n}\n\nfn h() -> Opt[Int] {\n  return Some(5)\n}\n")
+    message = _refusal(lambda: compute_rename(text, "file:///p.rvl", Position(0, 3), "Some"))
+    assert message == ("`Some` is a builtin name, so renaming `wrap` to it would capture "
+                       "its uses; choose another name.")
+    for builtin in ("Str", "Value"):
+        typed = "fn g(a: Int) -> Int {\n  let d: Opt[Value] = None\n  return a\n}\n"
+        message = _refusal(lambda: compute_rename(typed, "file:///p.rvl", Position(0, 5), builtin))
+        assert message.startswith(f"`{builtin}` is a builtin name")
+    imported = 'use "stdlib/str.rvl" { trim }\n\n' + text
+    message = _refusal(lambda: compute_rename(imported, "file:///p.rvl", Position(2, 3), "trim"))
+    assert message.startswith("`trim` is imported by the `use` on line 1")
+
+
+def test_a_test_block_ends_the_scope_before_it():
+    text = ("fn f(n: Int) -> Int {\n  return n + 1\n}\n\ntest \"walks\" {\n"
+            "  for (n of [1, 2]) {\n    assert f(n) > n\n  }\n}\n")
+    edit = compute_rename(text, "file:///p.rvl", Position(0, 5), "m")
+    assert _edits(edit, "file:///p.rvl") == [(0, 5, "m"), (1, 9, "m")]
+    text = ("fn pick(a: Int) -> Int {\n  return a + 1\n}\n\ntest \"pick\" {\n"
+            "  let q = 1\n  assert pick(q) == 2\n}\n")
+    message = _refusal(lambda: compute_rename(text, "file:///p.rvl", Position(0, 3), "q"))
+    assert message.startswith("`q` is already bound by `let q` on line 6")
+
+def test_rename_refuses_while_the_document_does_not_parse():
+    text = "fn f(n: Int) -> Int {\n  return g(n\n}\n"
+    message = _refusal(lambda: compute_prepare_rename(text, Position(0, 5)))
+    assert message.startswith("`n` cannot be renamed while the document does not parse")
+
+
+def test_rename_refuses_a_name_used_inside_a_template():
+    text = "fn greet(name: Str) -> Str {\n  return `hi ${name}`\n}\n"
+    message = _refusal(lambda: compute_rename(text, "file:///t.rvl", Position(0, 9), "who"))
+    assert "inside a `${...}` template on line 2" in message
+
+
+def test_rename_refuses_a_record_field_label_and_a_record_pattern():
+    label = ("type Row = { id: Int }\n\nfn make(id: Int) -> Row {\n"
+             "  let r: Row = { id: id }\n  return r\n}\n")
+    message = _refusal(lambda: compute_rename(label, "file:///r.rvl", Position(2, 8), "key"))
+    assert "on line 4 is a record field label" in message
+    pattern = ("type Row = { id: Int }\n\nfn read(row: Row) -> Int {\n"
+               "  let {id} = row\n  return id\n}\n")
+    message = _refusal(lambda: compute_rename(pattern, "file:///r.rvl", Position(4, 9), "key"))
+    assert "bound by the record pattern on line 4" in message
+
+
+def test_rename_refuses_a_new_name_that_captures_or_is_not_an_identifier():
+    text = ("fn walk(n: Int) -> Int {\n  let step = (x): Int => x + n\n"
+            "  return step(n)\n}\n")
+    edit = compute_rename(text, "file:///w.rvl", Position(1, 14), "y")
+    assert _edits(edit, "file:///w.rvl") == [(1, 14, "y"), (1, 25, "y")]
+    for new, says in [("step", "already bound by `let step` on line 2"),
+                      ("walk", "already bound by `fn walk` on line 1"),
+                      ("for", "is not an identifier"),
+                      ("two words", "is not an identifier")]:
+        message = _refusal(lambda: compute_rename(text, "file:///w.rvl", Position(0, 8), new))
+        assert message.startswith(f"`{new}` ") and says in message
+
+
+def test_rename_off_any_declared_name():
+    # a keyword or a comment is no name: nothing to rename and no refusal
+    assert compute_prepare_rename(NAVIGATION, _at("fn pick", "fn")) is None
+    assert compute_rename(NAVIGATION, NAV_URI, Position(0, 3), "x") is None
+    message = _refusal(lambda: compute_prepare_rename(NAVIGATION, _at("label: Str", "label")))
+    assert message == ("`label` is not declared in this document, so rename cannot "
+                       "reach its declaration.")
+
+
+def test_rename_requests_over_a_tracked_document():
+    server = LspServer()
+    server.handle({
+        "jsonrpc": "2.0", "method": "textDocument/didOpen",
+        "params": {"textDocument": {"uri": NAV_URI, "text": NAVIGATION}},
+    })
+    position = _at("let first", "first")
+    where = {"line": position.line, "character": position.character}
+    out = server.handle({"jsonrpc": "2.0", "id": 31, "method": "textDocument/prepareRename",
+                         "params": {"textDocument": {"uri": NAV_URI}, "position": where}})
+    assert out[0]["result"] == compute_prepare_rename(NAVIGATION, position)
+    out = server.handle({"jsonrpc": "2.0", "id": 32, "method": "textDocument/rename",
+                         "params": {"textDocument": {"uri": NAV_URI}, "position": where,
+                                    "newName": "head"}})
+    assert len(out[0]["result"]["changes"][NAV_URI]) == 3
+    # a refusal is a RequestFailed error carrying the sentence
+    shown = _at("pub fn shown", "shown")
+    out = server.handle({"jsonrpc": "2.0", "id": 33, "method": "textDocument/rename",
+                         "params": {"textDocument": {"uri": NAV_URI},
+                                    "position": {"line": shown.line,
+                                                 "character": shown.character},
+                                    "newName": "seen"}})
+    assert "result" not in out[0]
+    assert out[0]["error"]["code"] == -32803
+    assert out[0]["error"]["message"].startswith("`shown` is declared `pub`")
+    # a missing `newName` is the empty name, which is refused
+    out = server.handle({"jsonrpc": "2.0", "id": 34, "method": "textDocument/rename",
+                         "params": {"textDocument": {"uri": NAV_URI}, "position": where}})
+    assert out[0]["error"]["message"] == "`first` cannot be renamed to an empty name."
+    out = server.handle({"jsonrpc": "2.0", "id": 35, "method": "textDocument/rename",
+                         "params": {"textDocument": {"uri": "file:///absent.rvl"},
+                                    "position": where, "newName": "x"}})
+    assert out[0]["result"] is None
 
 
 # ------------------------------------------------------------ stdio framing
