@@ -3320,6 +3320,29 @@ def _lower_extern_expr(expr, filename: str, callables=None) -> dict:
                             set(callables or ()), {}, filename)
 
 
+# Issue #3515: the two refusals an author meets when declaring a host write
+# that can fail and must be reversible. Both name the shape that exists: a
+# `witnessed` extern whose `Ok` value is the witness its inverse receives.
+_R0_WITNESS_HINT = (
+    "A write that can fail and must be reversible is `witnessed`, not "
+    "`acquire`: see `stdlib/fs.rvl` `write` (`-> Result[WriteWitness, "
+    "FsError] undo restore(result)`); the `Ok` value is the witness the "
+    "inverse receives, and the inverse is an `acquire ... undo settled()`")
+_R0_WITNESS_PLAIN = (
+    "An acquire must return a handle, not a Result. For a write that can "
+    "fail and must be undone, declare a witnessed extern instead, like "
+    "write in stdlib/fs.rvl.")
+_UNDO_WITNESS_HINT = (
+    "The extern's parameters are not captured by its teardown. Put what the "
+    "inverse needs into the returned value: for a fallible write, a "
+    "`witnessed` extern whose `Ok` witness records the preimage, as "
+    "`stdlib/fs.rvl` `write`/`restore` do")
+_UNDO_WITNESS_PLAIN = (
+    "An undo cannot use the extern's own arguments. Return what the undo "
+    "needs instead: a witnessed extern whose Ok value records the previous "
+    "state, like write and restore in stdlib/fs.rvl.")
+
+
 _SITE_INVERSE_GUIDANCE = (
     "a site `undo` is the teardown that actually RUNS on abort, while the "
     "activation is already unwinding, so its call is held to the callee's "
@@ -3478,14 +3501,18 @@ def _check_extern_undo(expr, decl_name: str, slot: str, types: dict,
                     hint="`result` is the acquired value; the extern's own "
                          "parameters are not visible to its teardown, so "
                          "anything else must travel as constants or through "
-                         "other declared fns")
+                         "other declared fns. " + _UNDO_WITNESS_HINT,
+                    code="G4", category="reversibility",
+                    plain=_UNDO_WITNESS_PLAIN)
             raise RevlError(
                 filename, e.line,
                 f"`{e.name}` is not declared — the `{slot}` slot of extern "
                 f"`{decl_name}` runs with no variables in scope",
                 hint="an extern's own parameters are not visible to its "
                      "teardown; the undo must work from constants or from "
-                     "other declared fns")
+                     "other declared fns. " + _UNDO_WITNESS_HINT,
+                code="G4", category="reversibility",
+                plain=_UNDO_WITNESS_PLAIN)
         if isinstance(e, ExprCall):
             if isinstance(e.callee, ExprVar):
                 name = e.callee.name
@@ -5345,7 +5372,10 @@ def _lower_externs(program: Program, filename: str, types: dict,
                      "identity the ownership checks track; declare an opaque "
                      "handle type (a bare nominal like `LogHandle`) and return "
                      "that, not a primitive or a structural carrier "
-                     "(`Result[..]`, `Opt[..]`, `List[..]`, a function type)",
+                     "(`Result[..]`, `Opt[..]`, `List[..]`, a function type). "
+                     + _R0_WITNESS_HINT,
+                code="G4", category="reversibility",
+                plain=_R0_WITNESS_PLAIN,
                 # R0 is unreachable under the untrusted-author profile (no_extern
                 # refuses any extern declaration before lowering), so the trusted
                 # view (profile=None) is the only one that can arise here.
