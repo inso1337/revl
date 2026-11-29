@@ -280,7 +280,9 @@ def run(session, arguments: dict, *,
     """
     source = arguments.get("source")
     files = arguments.get("files")
-    modules = arguments.get("modules")
+    # issue #3477: `files_content` rides with the `use` modules
+    from .server import candidate_modules  # noqa: PLC0415 — cycle
+    modules = candidate_modules(arguments)
     config = arguments.get("config")
     replacing = tuple(arguments.get("replacing") or ())
 

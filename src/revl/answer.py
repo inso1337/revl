@@ -65,6 +65,14 @@ REFUSALS: dict[str, Entry] = {
         "usage",
         "`modules` are the in-memory `use` imports of a candidate and do not "
         "name a candidate by themselves"),
+    "FILES_CONTENT_WITHOUT_FILES": Entry(
+        "usage",
+        "`files_content` gives in-memory text for entries of `files`, and the "
+        "call listed no `files` for it to stand for"),
+    "FILES_CONTENT_KEY_NOT_IN_FILES": Entry(
+        "usage",
+        "a `files_content` key names a path the call's `files` does not list, "
+        "so its text has no place in the compile"),
     "NO_CANDIDATE": Entry(
         "usage",
         "the call named no candidate and the session held no composition to "

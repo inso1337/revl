@@ -109,7 +109,7 @@ from . import ship as _ship
 from . import stdlib as _stdlib
 from . import undo_record as _undo_record
 from . import deploy as _mcp_deploy
-from .persist import ORIGIN_DEPENDENCIES, RestoreError
+from .persist import ORIGIN_DEPENDENCIES, ORIGIN_FILES_CONTENT, RestoreError
 from .approval import (ApprovalRequired, two_step_payload, _sha as _approval_sha,
                        _canon as _approval_canon)
 from .. import query as Q
@@ -377,6 +377,42 @@ def _walk_path_arguments(node, roots: tuple[str, ...], unadmitted: list,
             _walk_path_arguments(item, roots, unadmitted, nested=True)
 
 
+def _absolutise_source_map_keys(arguments, roots: tuple[str, ...],
+                                unadmitted: list) -> None:
+    """Rewrite, in place, the keys of a top-level `files_content` argument
+    (issue #3477) by the rule `files` entries get, so a key and the `files`
+    entry it gives text for are the same string from here on.
+
+    `files_content` is a map, not a path argument, so the walk above leaves its
+    keys as the caller wrote them; a handler that resolved one itself would
+    resolve it against the process cwd, which under `--root` is not the
+    sanctioned tree. A relative key is joined to the roots (`_root_resolved`),
+    an absolute key is kept as written when a root admits it, and a key no root
+    admits is appended to `unadmitted`, so the jail refuses it with the
+    caller's own spelling exactly as it refuses such a `files` entry.
+
+    Top level only (the depth rule of `_collect_path_arguments`, issue #2033):
+    a snapshot's nested `sources.files_content` is keyed by the absolute paths
+    the snapshot recorded and is left as it is."""
+    if not isinstance(arguments, dict):
+        return
+    texts = arguments.get(ORIGIN_FILES_CONTENT)
+    if not isinstance(texts, dict):
+        return
+    rewritten: dict = {}
+    for key, text in texts.items():
+        if not isinstance(key, str) or not key:
+            rewritten[key] = text
+            continue
+        if os.path.isabs(key):
+            if not _within_roots(key, roots):
+                unadmitted.append(key)
+            rewritten[key] = text
+            continue
+        rewritten[_rewrite_path_argument(key, roots, unadmitted)] = text
+    arguments[ORIGIN_FILES_CONTENT] = rewritten
+
+
 def _rewrite_path_argument(path: str, roots: tuple[str, ...],
                            unadmitted: list) -> str:
     if not path or os.path.isabs(path):
@@ -610,6 +646,7 @@ def _jail_refusal(arguments: dict, name: str | None = None) -> dict | None:
         return nul_refusal
     roots = _file_roots()
     unadmitted = _absolutise_path_arguments(arguments, roots)
+    _absolutise_source_map_keys(arguments, roots, unadmitted)
     paths: list = []
     _collect_path_arguments(arguments, paths)
     escaped = [p for p in paths if not _within_roots(p, roots)] + unadmitted
@@ -1078,17 +1115,17 @@ def _compile_candidate(source, files, manifest, modules, replacing, profile,
     in_memory = {os.path.abspath(p): text for p, text in merged.items()}
 
     def _compile_once(prof, co_roots: dict, into: dict | None = None) -> dict:
-        if co_roots:
+        if co_roots or (source is not None and files):
+            # issue #3477: `source` and `files` are additive, the inline text
+            # first and then `files` in order, as `revl compile` takes them
+            if source is None and not files:
+                raise ValueError("provide `source` or `files`")
             virtual = dict(in_memory)
-            paths = [os.path.abspath(p) for p in co_roots]
+            paths = list(files or ()) + [os.path.abspath(p) for p in co_roots]
             if source is not None:
                 candidate = os.path.abspath("<candidate>.rvl")
                 virtual[candidate] = source
                 paths.insert(0, candidate)
-            elif files:
-                paths = list(files) + paths
-            else:
-                raise ValueError("provide `source` or `files`")
             return compile_files(paths, manifest=manifest, replacing=replacing,
                                  sources=virtual, profile=prof, report=into)
         if source is not None:
@@ -1147,7 +1184,24 @@ def _candidate_of(arguments: dict) -> tuple:
     authority checks PR #328 made positional, same fix: one reader, and a
     `_compile` signature that has no slot to leave empty."""
     return (arguments.get("source"), arguments.get("files"),
-            arguments.get("modules"))
+            candidate_modules(arguments))
+
+
+def candidate_modules(arguments: dict) -> dict | None:
+    """The in-memory sources a candidate compiles with: its `use` `modules`
+    and, keyed by the `files` entry each stands for, the `files_content`
+    texts (issue #3477). Both ride the same in-memory map of the one compiler
+    door, so a `files` entry with text here is compiled from it and never read
+    from disk, under the authoring profile like any text sent over the
+    transport. The jail has already rewritten each `files_content` key to the
+    path its `files` entry names (`_absolutise_source_map_keys`)."""
+    modules = arguments.get("modules")
+    texts = arguments.get(ORIGIN_FILES_CONTENT)
+    if not texts or not isinstance(texts, dict):
+        return modules
+    merged = dict(modules or {})
+    merged.update(texts)
+    return merged
 
 
 def _compile(source: str | None, files: list[str] | None,
@@ -1308,7 +1362,7 @@ def _plain_field(plain: str | None) -> dict:
 
 def _session_error(message: str | BaseException, category: str | None = None,
                    fix: str | None = None, refusal_code: str | None = None,
-                   **extra) -> dict:
+                   plain: str | None = None, **extra) -> dict:
     """A session refusal. `message` is the prose, or the exception that
     refused. Its next call, when it has one (issue #1691), is resolved and
     attached by `remedy`, which also names it at the end of the message.
@@ -1338,7 +1392,8 @@ def _session_error(message: str | BaseException, category: str | None = None,
     diagnostic = {"severity": "error", "code": "REVL",
                   "category": category or "session",
                   "message": message, **_fix_field(fix),
-                  **_plain_field(getattr(refused_error, "plain", None))}
+                  **_plain_field(plain or getattr(refused_error, "plain",
+                                                  None))}
     payload = {"ok": False, "diagnostics": [diagnostic], **extra}
     if carried is not None and "repair" not in payload:
         payload.update(_repair_field(carried))
@@ -1547,7 +1602,11 @@ def _origin(arguments: dict, dependencies: dict | None = None) -> dict:
         if value is not None:
             origin[key] = value
     if origin.get("files") and origin.get("source") is None:
-        held = {path: _edit._read_disk(path) for path in origin["files"]}
+        # issue #3477: a `files` entry sent with its text holds that text,
+        # never the disk's
+        sent = arguments.get(ORIGIN_FILES_CONTENT) or {}
+        held = {path: sent[path] if path in sent else _edit._read_disk(path)
+                for path in origin["files"]}
         origin["files_content"] = {p: text for p, text in held.items()
                                    if text is not None}
     if dependencies:
@@ -2299,6 +2358,8 @@ def _source_set(arguments: dict) -> dict:
                 "modules": dict(arguments.get("modules") or {})}
     if arguments.get("files"):
         return _edit._files_source({"files": list(arguments["files"]),
+                                    "files_content":
+                                        arguments.get("files_content"),
                                     "modules": arguments.get("modules")})
     raise _edit.EditError("nothing is loaded: load a composition, or pass "
                           "`files` or `source` to read from")
@@ -2418,6 +2479,8 @@ def _load_shape(arguments: dict) -> str:
     files = arguments.get("files")
     if files:
         names = ", ".join(os.path.basename(str(path)) for path in files)
+        if arguments.get(ORIGIN_FILES_CONTENT):
+            return f"`files` ({names}) with their `files_content`"
         return f"`files` ({names})"
     return "the inline `source` you sent"
 
@@ -4679,6 +4742,7 @@ def _gate_can_reuse(arguments: dict) -> bool:
     compile."""
     return (arguments.get("source") is not None
             and not arguments.get("modules")
+            and not arguments.get("files")
             and not AUTHORING.providers
             and not AUTHORING.realm_bindings)
 
@@ -4712,12 +4776,57 @@ def _note_held_file_differs(arguments: dict, payload) -> dict:
     held = _edit.virtual_source(SESSION)
     texts = held.get(_edit.ORIGIN_FILES_CONTENT) or {}
     real = {os.path.realpath(p): p for p in texts}
+    sent = arguments.get(ORIGIN_FILES_CONTENT) or {}
     named = [real.get(os.path.realpath(p), p)
-             for p in arguments.get("files") or []]
+             for p in arguments.get("files") or [] if p not in sent]
     if diverged_paths(texts, [p for p in named if p in texts]):
         payload["note"] = _CHECK_FILE_DIFFERS_NOTE
         _with_export_next(payload)
     return payload
+
+
+def _refuse_files_content_shape(arguments: dict) -> dict | None:
+    """The usage refusal for a `files_content` that gives text for no `files`
+    entry (issue #3477), else `None`.
+
+    `files` carries the order and the names, `files_content` only the text, so
+    text without the list, or text keyed by a path the list does not name, has
+    no place in the compile. Run after the path jail, so every key has been
+    rewritten to the spelling its `files` entry got and the match is plain
+    equality."""
+    texts = arguments.get(ORIGIN_FILES_CONTENT)
+    if texts is None:
+        return None
+    files = arguments.get("files")
+    if not files:
+        return _files_content_refusal(
+            "`files_content` gives text for entries of `files`, and this call "
+            "lists no `files`",
+            code="FILES_CONTENT_WITHOUT_FILES",
+            fix="list the files, in order, in `files` beside `files_content`",
+            plain="`files_content` gives text for entries of `files`; list "
+                  "the files, in order, in `files` too.")
+    listed = set(files) if isinstance(files, list) else set()
+    stray = [key for key in texts if key not in listed] \
+        if isinstance(texts, dict) else []
+    if not stray:
+        return None
+    key = stray[0]
+    return _files_content_refusal(
+        f"`{key}` has text in `files_content` but is not listed in `files`",
+        code="FILES_CONTENT_KEY_NOT_IN_FILES",
+        fix=f"add `{key}` to `files`, or drop it from `files_content`",
+        plain=f"`{key}` has text in `files_content` but is not listed in "
+              "`files`; add it to `files` or drop it.")
+
+
+def _files_content_refusal(message: str, *, code: str, fix: str,
+                           plain: str) -> dict:
+    """One `files_content` usage refusal: a registered code (`answer`), the
+    `revl explain` row it answers with (`diagnostics.OTHER_CODES`), and the
+    author-facing sentence."""
+    return _session_error(message, refusal_code=code, location="files_content",
+                          fix=fix, plain=plain)
 
 
 def _carries_candidate(arguments: dict) -> bool:
@@ -5020,8 +5129,10 @@ def _with_candidate_knowledge(payload: dict, arguments: dict, refused,
         elif arguments.get("files"):
             # descriptive only — the refusal, if any, was already decided by
             # `_check_as_sent`, so an unreadable path just drops out here
-            vs = _edit._files_source({"files": list(arguments["files"])},
-                                     require_all=False)
+            vs = _edit._files_source(
+                {"files": list(arguments["files"]),
+                 "files_content": arguments.get("files_content")},
+                require_all=False)
         else:
             return payload
         payload["knowledge"] = _knowledge.for_candidate(vs, refused)
@@ -5842,6 +5953,16 @@ _SOURCE_INPUT = {
                 "description": "in-memory sources for `use` imports, keyed by the path "
                                "the import names — so a multi-module candidate can be "
                                "checked and loaded without touching the filesystem"},
+    "files_content": {"type": "object",
+                      "description": "in-memory text for entries of `files`, keyed by "
+                                     "the path as written in `files` (relative paths "
+                                     "resolve against the sanctioned root, as `files` "
+                                     "do). A `files` entry with text here is compiled "
+                                     "from it and never read from disk; the others are "
+                                     "read from disk as before. `files` keeps the "
+                                     "order. Files listed here are compiled TOGETHER "
+                                     "as one program (no `use` between them); "
+                                     "`modules` stays the map for `use` imports."},
 }
 
 TOOLS = [
@@ -8471,7 +8592,9 @@ def _call_tool_in_scope(name: str, arguments: dict, record: bool) -> dict:
     # the path jail and the authoring gate run BEFORE the operator gate and
     # before any handler: a refusal here has read nothing, compiled nothing
     # and run nothing, so neither can be used as an oracle.
-    payload = _jail_refusal(arguments, name) or _authoring_refusal(arguments)
+    payload = (_jail_refusal(arguments, name)
+               or _refuse_files_content_shape(arguments)
+               or _authoring_refusal(arguments))
     if payload is not None:
         return _canonicalised(payload, canonicalised)
     # operator capabilities (roadmap item 55): gate a mutating management

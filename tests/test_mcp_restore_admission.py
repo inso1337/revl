@@ -235,3 +235,26 @@ def test_the_operator_restore_path_compiles_without_a_profile(tmp_path):
     assert result["restored"] is True
     assert _loaded_externs() == ["boom"]
     assert os.path.basename(snap["sources"]["files"][0]) == "main.rvl"
+
+
+def test_files_content_as_a_check_argument_leaves_the_snapshot_walk_alone(
+        tmp_path):
+    """Issue #3477: `files_content` became a top-level argument of the
+    candidate verbs. The walkers match it by name at any depth, so the
+    structural sweep still reads every text inside a snapshot's `sources`
+    (the restore below is refused before dispatch, as it was), and the jail's
+    rewrite of top-level `files_content` keys leaves the snapshot's own
+    `sources.files_content` keys as the snapshot recorded them."""
+    snapshot = _snapshot(tmp_path, HOST_DEP, None)
+    nested = dict(snapshot["sources"]["files_content"])
+    texts: list = []
+    server._collect_sources({"snapshot": snapshot,
+                             "files_content": {"x.rvl": PURE_DEP}}, texts)
+    assert HOST_DEP in texts and MAIN in texts and PURE_DEP in texts
+    arguments = {"snapshot": snapshot}
+    assert server._jail_refusal(arguments, "revl_restore") is None
+    assert arguments["snapshot"]["sources"]["files_content"] == nested
+    payload = _call("revl_restore", {"snapshot": snapshot})
+    assert payload["ok"] is False, payload
+    assert "forbids new `extern`" in _message(payload)
+    assert server.SESSION.recorded_loads == []

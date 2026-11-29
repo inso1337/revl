@@ -60,6 +60,7 @@ def _working_set(arguments: dict) -> dict:
         return {"source": arguments["source"],
                 "modules": dict(arguments.get("modules") or {})}
     return _edit._files_source({"files": list(arguments["files"]),
+                                "files_content": arguments.get("files_content"),
                                 "modules": arguments.get("modules")})
 
 
