@@ -116,7 +116,7 @@ regenerated rather than edited.
 | import-a2a.md | current | 16 |  |
 | import-cordis.md | needs-work | 58 |  |
 | import-openapi.md | needs-work | 45 |  |
-| import-wit.md | needs-work | 29 |  |
+| import-wit.md | needs-work | 28 |  |
 | int32-proposal.md | current | 6 |  |
 | integer-proposal.md | needs-work | 18 |  |
 | interchange-format.md | needs-work | 7 |  |
@@ -194,6 +194,6 @@ regenerated rather than edited.
 | webapp-competitiveness-report.md | needs-work | 33 |  |
 | why-runtime.md | needs-work | 29 |  |
 | why-traces.md | needs-work | 26 |  |
-| wit-bridge.md | needs-work | 41 |  |
+| wit-bridge.md | needs-work | 40 |  |
 | witnessed-fs.md | needs-work | 0 |  |
 <!-- docgen:doc-status end -->

@@ -361,7 +361,8 @@ also folds in the full agent story and the standing correctness debt.
   `extern pure fn r_settled() -> Unit`, instead of `extern emission fn r_drop`,
   which G5 refused as the constructor's `undo`. A component can now acquire an
   imported resource, and the destructor runs only as that binding's `undo`.
-  Every committed import with a resource sees a two-line diff. Two WIT items
+  Every committed import with a resource sees a few-line diff (a header note,
+  the `_drop` line, a new `_settled` extern). Two WIT items
   that generate the same top-level extern name are refused at import time
   (`WIT_NAME_COLLISION`). Part of #2707.
 

@@ -69,14 +69,14 @@ from dataclasses import dataclass, field
 from .errors import RevlError
 from .lexer import KEYWORDS
 
-# ---------------------------------------------------------------- type mapping
-
-#: WIT primitive -> revl surface type. `u64` is mapped to `Int` on the
-#: roadmap's instruction; values above 2^63-1 do not survive the trip, which
 #: The refusal code for two WIT items that generate one top-level extern
 #: name (`revl explain WIT_NAME_COLLISION`).
 NAME_COLLISION_CODE = "WIT_NAME_COLLISION"
 
+# ---------------------------------------------------------------- type mapping
+
+#: WIT primitive -> revl surface type. `u64` is mapped to `Int` on the
+#: roadmap's instruction; values above 2^63-1 do not survive the trip, which
 #: the generated header states rather than hides. `char` widens to `Str`
 #: (revl has no character type) — safe inbound, lossy to validate outbound.
 _PRIMITIVES = {
