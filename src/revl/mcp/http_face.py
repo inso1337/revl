@@ -1011,8 +1011,7 @@ def _log_raised(key: str, op: str, exc: BaseException) -> str:
     an exception message is whatever the program put in it (a path, a
     connection string, part of a credential), so it stays on the server."""
     ref = secrets.token_hex(8)
-    _log.error("%s.%s raised (ref %s): %s: %s", key, op, ref,
-               type(exc).__name__, exc, exc_info=exc)
+    _log.error("%s.%s raised (ref %s)", key, op, ref, exc_info=exc)
     return ref
 
 

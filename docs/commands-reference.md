@@ -3267,8 +3267,8 @@ that composes `stdlib/auth.rvl` for them is refused at compile time.
     bridge returns. An operation that raises answers `500` with a generic
     message and a `ref`, never the exception's text; the exception and its
     traceback go to the server's log (logger `revl.serve.http`, stderr by
-    default) under the same `ref`. `GET /` returns the manifest: exactly the served surface
-    (its canonical operations with their compiler-derived
+    default) under the same `ref`. `GET /` returns the manifest: exactly the
+    served surface (its canonical operations with their compiler-derived
     `readOnly`/`emission` hints, and its routes) and the gate FRONTIER the face
     was projected under. The face is LOCAL contract only - it makes no safety
     claim about any callee it in turn reaches - and binds loopback by default.
