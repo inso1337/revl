@@ -62,6 +62,9 @@ refused at its own line, as any other method whose body disagrees with its
 declared result. Without this, the wrong value was stored, carried across the
 swap, and failed at run time in a later expression.
 
+The check sees `K` and `V` with qualifiers erased, as the checker sees every
+other type: a `Map[Str, Secret[Str]]` is a `Map[Str, Str]` to it.
+
 The result of `m.remove(k)` is not typed in this slice: it stays opaque, as
 before.
 

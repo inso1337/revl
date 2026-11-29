@@ -12319,7 +12319,7 @@ fn hm_rows(env: Vec<Bind>, comp: CompD) -> Vec<Bind> {
         return env;
     }
     let decl = ((String::from("handoff ").revl_concat(&comp.hoff.name)).revl_concat(": ")).revl_concat(&tk_render(t.clone()));
-    return tenv_put(&tenv_put(&tenv_put(&env, String::from("hmapk ").revl_concat(&bind), (targs)[(0i64) as usize].clone()), String::from("hmapv ").revl_concat(&bind), (targs)[(1i64) as usize].clone()), String::from("hmapd ").revl_concat(&bind), decl);
+    return tenv_put(&tenv_put(&tenv_put(&env, String::from("hmapk ").revl_concat(&bind), taint_strip((targs)[(0i64) as usize].clone())), String::from("hmapv ").revl_concat(&bind), taint_strip((targs)[(1i64) as usize].clone())), String::from("hmapd ").revl_concat(&bind), decl);
 }
 
 fn hm_roles(verb: &str) -> Vec<String> {
