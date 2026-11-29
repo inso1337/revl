@@ -390,6 +390,134 @@ def test_unload_from_another_thread_while_the_owner_idles(tmp_path, monkeypatch)
 
 
 @needs_cordis
+def test_swap_from_another_thread_while_the_owner_idles(tmp_path, monkeypatch):
+    """The listener's `swap` holds the turn for its whole body and drives the
+    old generation's undo and the new one's activation inside it, on the owner
+    loop, from a thread of its own."""
+    from revl import compile_files
+    from revl.mcp import session as session_mod
+    from revl.mcp.session import Session
+
+    monkeypatch.setenv("REVL_3444_SINK", str(tmp_path / "sink.log"))
+    session = Session()
+    session.load(compile_files([str(_source(tmp_path))]))
+    owner = threading.Thread(target=session.run_owner_loop, name="owner-3444")
+    owner.start()
+    try:
+        successor = compile_files([str(_source(tmp_path))])
+        swapped = session.swap(successor, agent_authored=False)
+        assert swapped["loaded"] is True and swapped["generation"] == 2, swapped
+        assert not session_mod._TURN_LOCK.locked()
+        assert session.call("probe", "where", [])["result"] == "call:other:owner-3444"
+        assert _sink(tmp_path) == ["activation:main:MainThread", "undo:1",
+                                   "activation:other:owner-3444",
+                                   "call:other:owner-3444"]
+    finally:
+        session.stop_owner_loop()
+        owner.join(30)
+        session.unload()
+    assert _sink(tmp_path)[-1] == "undo:1"
+
+
+@needs_cordis
+def test_unload_from_another_thread_after_the_owner_left_a_call_pending(
+        tmp_path, monkeypatch):
+    """The owner on its way out cancels and runs out a pending drive, so the
+    turn it borrowed comes back and a verb from another thread runs at once
+    (`serve_http`'s teardown is this shape when the main thread tears down
+    after a handler's call hung)."""
+    from revl import compile_files
+    from revl.mcp import session as session_mod
+    from revl.mcp.session import Session, SessionError
+
+    monkeypatch.setenv("REVL_3444_SINK", str(tmp_path / "sink.log"))
+    session = Session()
+    session.load(compile_files([str(_source(tmp_path))]))
+    owner = threading.Thread(target=session.run_owner_loop, name="owner-3444")
+    owner.start()
+    outcome = {}
+
+    def hang():
+        try:
+            outcome["result"] = session.call("probe", "hang", [])
+        except BaseException as exc:  # noqa: BLE001 - read by the test
+            outcome["error"] = exc
+
+    caller = threading.Thread(target=hang, name="caller-3444")
+    caller.start()
+    deadline = time.monotonic() + 30
+    while not session_mod._TURN_LOCK.locked() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    time.sleep(0.2)   # the drive is pending on the owner loop
+    session.stop_owner_loop()
+    owner.join(60)
+    caller.join(60)
+    assert not owner.is_alive() and not caller.is_alive()
+    error = outcome.get("error")
+    assert isinstance(error, SessionError) and error.code == "SESSION_BUSY", outcome
+    assert "did not finish its call" in str(error)
+    assert not session_mod._TURN_LOCK.locked(), "the pending drive gave its turn back"
+    started = time.monotonic()
+    report = session.unload()
+    assert time.monotonic() - started < 10, "unload did not wait on an orphaned turn"
+    assert report["unloaded"] is True and report["noResidue"] is True, report
+    assert not session_mod._TURN_LOCK.locked()
+    assert _sink(tmp_path)[-1] == "undo:1"
+
+
+@needs_cordis
+def test_a_call_routed_as_the_owner_leaves_is_refused_and_not_started(
+        tmp_path, monkeypatch):
+    """A submit that lands behind the owner's stop runs no body: the loop is
+    held in a callback so the stop and the call queue up in that order."""
+    from revl import compile_files
+    from revl.mcp import session as session_mod
+    from revl.mcp.session import Session, SessionError
+
+    monkeypatch.setenv("REVL_3444_SINK", str(tmp_path / "sink.log"))
+    session = Session()
+    session.load(compile_files([str(_source(tmp_path))]))
+    owner = threading.Thread(target=session.run_owner_loop, name="owner-3444")
+    owner.start()
+    deadline = time.monotonic() + 30
+    while session._owner_thread is None and time.monotonic() < deadline:
+        time.sleep(0.01)
+    held, release = threading.Event(), threading.Event()
+
+    def hold() -> None:
+        held.set()
+        release.wait(30)
+
+    session._loop.call_soon_threadsafe(hold)
+    assert held.wait(30)
+    outcome = {}
+
+    def routed():
+        try:
+            outcome["result"] = session.call("probe", "where", [])
+        except BaseException as exc:  # noqa: BLE001 - read by the test
+            outcome["error"] = exc
+
+    session.stop_owner_loop()   # queued first, behind the held callback
+    caller = threading.Thread(target=routed, name="caller-3444")
+    caller.start()
+    while not session_mod._TURN_LOCK.locked() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    time.sleep(0.2)   # the call's submit is queued behind the stop
+    release.set()
+    owner.join(60)
+    caller.join(60)
+    assert not owner.is_alive() and not caller.is_alive()
+    error = outcome.get("error")
+    assert isinstance(error, SessionError) and error.code == "SESSION_BUSY", outcome
+    assert "was not started" in str(error)
+    assert not session_mod._TURN_LOCK.locked()
+    assert _sink(tmp_path) == ["activation:main:MainThread"], "no body ran"
+    report = session.unload()
+    assert report["unloaded"] is True and report["noResidue"] is True, report
+
+
+@needs_cordis
 def test_a_sync_drive_from_the_owner_loop_is_refused_by_name(tmp_path, monkeypatch):
     """The pumped-callback rule: a loop callback that calls `Session.call`
     directly gets `SESSION_BUSY`, not asyncio's "already running"."""

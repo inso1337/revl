@@ -1943,22 +1943,35 @@ class Session:
             interrupt = loop.run_until_complete(stop)
         finally:
             self._owner_thread = None
-            self._owner_stop = None
             # a drive still pending (a body awaiting something) must not
-            # resume inside the teardown's own drives: cancelled here, and
-            # the cancellation lands first thing in the next drive
-            for task in list(self._owner_tasks):
-                task.cancel()
+            # resume inside the teardown's own drives, and its waiter must not
+            # be left holding the turn: cancelled and run out here, on this
+            # thread, so each releases its borrow and answers its waiter
+            # before anything else drives the loop
+            loop.run_until_complete(self._settle_owner_tasks())
+            self._owner_stop = None
         if interrupt is not None:
             # a SIGTERM raised into a body's frame by `_owner_drive`: it ends
             # the serve as one raised at the idle wait does
             raise interrupt
 
+    async def _settle_owner_tasks(self) -> None:
+        """Cancel every drive still pending on the owner loop and wait for it
+        to finish, so its turn comes back and its waiter is answered. One loop
+        turn runs even with nothing pending: a `submit` that landed as the
+        owner left is refused there rather than left in the ready queue."""
+        tasks = list(self._owner_tasks)
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.wait(tasks, timeout=30)   # a body that eats its
+        await asyncio.sleep(0)                       # cancel is not waited on
+
     def stop_owner_loop(self) -> None:
         """Ask the owner thread to leave `run_owner_loop`, from any thread. A
         drive in flight finishes its current step first; a drive still pending
-        is answered with `SESSION_BUSY` and cancelled by the teardown's
-        `_close_loop`. A no-op when nothing owns the loop."""
+        is cancelled by the owner on its way out and its waiter answered with
+        `SESSION_BUSY`. A no-op when nothing owns the loop."""
         self._end_owner_loop(None)
 
     def _end_owner_loop(self, interrupt) -> bool:
@@ -2000,6 +2013,15 @@ class Session:
                 def submit() -> None:
                     if done.cancelled():
                         _close_unawaited(coro)   # the caller gave up first
+                        return
+                    stop = self._owner_stop
+                    if self._owner_thread is None or stop is None or stop.done():
+                        # routed as the owner was leaving: the body is not
+                        # started during the teardown
+                        _close_unawaited(coro)
+                        done.set_exception(_busy(
+                            self, "its owner thread is leaving the loop, so the "
+                            "call was not started (issue #3444)"))
                         return
                     loop.create_task(self._owner_drive(coro, done),
                                      context=context)
