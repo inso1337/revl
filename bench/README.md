@@ -138,7 +138,7 @@ non-interactively, using whatever provider it is configured with:
 python3 bench/run.py --runner mock                     # pipeline self-check, no model
 python3 bench/run.py --runner cline --specs 3          # cheap pilot
 python3 bench/run.py --runner cline --specs 30         # full 30 × 3 matrix
-python3 bench/run.py --runner cline -m some-model      # another model (cline -m)
+python3 bench/run.py --runner cline -m some-model --specs 30   # another model (cline -m)
 ```
 
 `--specs 30` is the original task set: specs 31-34 are appended after it and
