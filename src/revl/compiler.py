@@ -1197,9 +1197,9 @@ def _refuse_composition_document(program, filename: str) -> None:
         f"this is a {kind} document (`{kind} {getattr(decl, 'name', '')}`), not a "
         f"module — the module compiler admits no rows from it and would answer "
         f"OK with zero components",
-        hint=f"admit it through the composition path (`revl audit` / `revl run` "
-             f"over the document, or `admit_composition` / `compile_composition`), "
-             f"where its rows, layers and row config are resolved")
+        hint="admit it through the composition path (`revl audit` / `revl run` "
+             "over the document, or `admit_composition` / `compile_composition`), "
+             "where its rows, layers and row config are resolved")
 
 
 def _has_module_decls(program) -> bool:
