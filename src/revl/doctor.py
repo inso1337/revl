@@ -757,6 +757,169 @@ def diagnose(prober: Prober | None = None,
                   checkout=checkout_pythonpath(prober, backends_dir))
 
 
+# ------------------------------------------------------------- needs (#3443)
+#
+# `revl doctor FILES...` resolves the packages every extern declares with
+# `needs { py: [...], ts: [...] }`, one Check row per package, so a missing
+# package is found before a run instead of at the first call. py resolves in
+# this interpreter (the one `revl run` boots the py tier in); ts walks up from
+# the file to the nearest `node_modules/<package>/package.json`.
+
+_CMP = re.compile(r"\s*(\^|~=|~|>=|<=|==|!=|>|<|=)?\s*v?([0-9][0-9A-Za-z.*+-]*)\s*")
+
+
+def _release(version: str) -> tuple[int, ...]:
+    """The numeric release of a version: `1.10.0rc1` -> (1, 10, 0)."""
+    out = []
+    for part in re.split(r"[.+-]", version):
+        m = re.match(r"\d+", part)
+        if not m:
+            break
+        out.append(int(m.group()))
+        if m.group() != part:
+            break
+    return tuple(out)
+
+
+def _pad(a: tuple[int, ...], n: int) -> tuple[int, ...]:
+    return a + (0,) * (n - len(a))
+
+
+def _one_clause(op: str, want: str, have: tuple[int, ...]) -> bool:
+    w = _release(want.replace("*", "0").replace("x", "0"))
+    n = max(len(w), len(have), 3)
+    h, wp = _pad(have, n), _pad(w, n)
+    if op == "^":
+        # semver caret: the left-most non-zero component is fixed.
+        lead = next((i for i, x in enumerate(wp) if x), len(wp) - 1)
+        return h >= wp and h[:lead + 1] == wp[:lead + 1]
+    if op == "~=":
+        # PEP 440: `~=1.4.5` is `>= 1.4.5, == 1.4.*`.
+        keep = max(len(w) - 1, 1)
+        return h >= wp and h[:keep] == wp[:keep]
+    if op == "~":
+        # semver: `~1.2.3` and `~1.2` fix major.minor, `~1` the major.
+        keep = min(len(w), 2)
+        return h >= wp and h[:keep] == wp[:keep]
+    return {">=": h >= wp, ">": h > wp, "<=": h <= wp, "<": h < wp,
+            "!=": h != wp, "==": h == wp, "=": h == wp, "": h == wp}[op]
+
+
+def version_satisfies(version: str, spec: str) -> bool | None:
+    """Whether `version` satisfies `spec`, or None when the spec cannot be read.
+
+    Covers the comparators a declaration writes in practice on both tiers
+    (`>=`, `>`, `<=`, `<`, `==`, `!=`, `~=`, `^`, `~`, a bare version), joined
+    by `,` or spaces (all must hold) and `||` (any group). Pre-release tags are
+    compared on their numeric release only."""
+    have = _release(version)
+    if not have:
+        return None
+    groups = []
+    for group in spec.split("||"):
+        group = re.sub(r"(\^|~=|~|>=|<=|==|!=|>|<|=)\s+", r"\1", group.strip())
+        clauses = [c for c in re.split(r"[,\s]+", group) if c]
+        if not clauses:
+            return None
+        parsed = []
+        for clause in clauses:
+            m = _CMP.fullmatch(clause)
+            if not m:
+                return None
+            parsed.append((m.group(1) or "", m.group(2)))
+        groups.append(all(_one_clause(op, want, have) for op, want in parsed))
+    return any(groups)
+
+
+def _needs_subject(ext: str, pkg: dict) -> str:
+    extra = " ".join(x for x in (pkg.get("dist"), pkg.get("spec")) if x)
+    label = f"`{pkg['module']}`" + (f" (`{extra}`)" if extra else "")
+    return f"`{ext}` needs {label}"
+
+
+def _check_py_need(prober: Prober, ext: str, pkg: dict) -> Check:
+    name = f"needs {ext} py: {pkg['module']}"
+    subject = _needs_subject(ext, pkg)
+    if not prober.module_available(pkg["module"]):
+        return Check(name, MISSING, None, f"{subject} on py: not installed")
+    dist, spec = pkg.get("dist"), pkg.get("spec")
+    version = prober.dist_version(dist) if dist else None
+    if spec is None:
+        return Check(name, OK, version, "module found")
+    if version is None:
+        return Check(name, MISSING, None,
+                     f"{subject} on py: `{dist}` has no installed version")
+    ok = version_satisfies(version, spec)
+    if ok is None:
+        return Check(name, WARN, version, f"{subject} on py: cannot read `{spec}`")
+    if not ok:
+        return Check(name, MISSING, version,
+                     f"{subject} on py: found {version}, which `{spec}` excludes")
+    return Check(name, OK, version, f"module found; {dist} {version} satisfies {spec}")
+
+
+def _check_ts_need(prober: Prober, ext: str, pkg: dict, base: Path) -> Check:
+    name = f"needs {ext} ts: {pkg['module']}"
+    subject = _needs_subject(ext, pkg)
+    text = None
+    for d in [base, *base.parents]:
+        text = prober.read_text(d / "node_modules" / pkg["module"] / "package.json")
+        if text is not None:
+            break
+    if text is None:
+        return Check(name, MISSING, None, f"{subject} on ts: not installed")
+    try:
+        version = json.loads(text).get("version")
+    except (ValueError, AttributeError):
+        version = None
+    spec = pkg.get("spec")
+    if spec is None:
+        return Check(name, OK, version, "package found")
+    if not isinstance(version, str):
+        return Check(name, MISSING, None,
+                     f"{subject} on ts: its package.json has no version")
+    ok = version_satisfies(version, spec)
+    if ok is None:
+        return Check(name, WARN, version, f"{subject} on ts: cannot read `{spec}`")
+    if not ok:
+        return Check(name, MISSING, version,
+                     f"{subject} on ts: found {version}, which `{spec}` excludes")
+    return Check(name, OK, version, f"package found; {version} satisfies {spec}")
+
+
+def check_needs(prober: Prober, ir: dict, tiers, base: Path) -> list[Check]:
+    """One Check per package every extern of `ir` declares, on the tiers in
+    `tiers` (the ones this box can run). A tier the box cannot run is one WARN
+    row per extern instead, so an unchecked declaration is never silent."""
+    out: list[Check] = []
+    for ext in ir.get("externs") or []:
+        for tier, pkgs in (ext.get("needs") or {}).items():
+            if tier not in tiers:
+                out.append(Check(f"needs {ext['name']} {tier}", WARN, None,
+                                 f"the {tier} tier is not available here, so its "
+                                 f"{len(pkgs)} declared package(s) are unchecked"))
+                continue
+            for pkg in pkgs:
+                out.append(_check_py_need(prober, ext["name"], pkg) if tier == "py"
+                           else _check_ts_need(prober, ext["name"], pkg, base))
+    return out
+
+
+def needs_report(files: list[str], prober: Prober, report: Report) -> list[Check]:
+    """Compile each file and check its declared packages against the tiers
+    `report` says are runnable (py always: it is the interpreter doctor runs in)."""
+    from .compiler import compile_files  # noqa: PLC0415 - lazy, keeps doctor light
+    tiers = {"py"}
+    if any(c.name == "typescript backend (node)" and c.status is OK
+           for c in report.checks):
+        tiers.add("ts")
+    checks: list[Check] = []
+    for f in files:
+        ir = compile_files([f])
+        checks.extend(check_needs(prober, ir, tiers, Path(f).resolve().parent))
+    return checks
+
+
 # ----------------------------------------------------------------- smoke
 #
 # A per-tier end-to-end smoke test: compile the trivial program to the tier and
@@ -960,6 +1123,15 @@ def doctor_command(args) -> int:
     available ones. Always exits 0: reporting the gaps is the job, so a missing
     or failing tier is a line in the report, never a nonzero exit."""
     report = diagnose()
+    files = list(getattr(args, "files", None) or [])
+    if files:
+        from .errors import RevlError, RevlErrors  # noqa: PLC0415
+        try:
+            report.checks.extend(needs_report(files, Prober(), report))
+        except (RevlError, RevlErrors) as exc:
+            print(f"revl doctor: cannot check the declared packages: {exc}",
+                  file=sys.stderr)
+            return 1
     if not getattr(args, "no_smoke", False):
         timeout = getattr(args, "smoke_timeout", None) or SMOKE_TIMEOUT
         report.smoke = run_smoke(report, timeout=timeout)

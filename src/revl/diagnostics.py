@@ -324,6 +324,18 @@ OTHER_CODES = {
                    "longer belongs to this one",
         "fix": "re-run `revl_check` to mint a repair for the current unit",
     },
+    "NEEDS_UNMET": {
+        "category": "usage",
+        "guarantee": "a host body's declared packages are checked before a run "
+                     "(`needs { py: [...], ts: [...] }`, issue #3443)",
+        "meaning": "an extern's `needs` names a package that is not installed "
+                   "on the tier, or whose installed version does not satisfy "
+                   "the `spec`; at compile time, a py `spec` written without "
+                   "the `dist` it is read from",
+        "fix": "install the package (pip on py, npm on ts) at a version the "
+               "`spec` accepts, or give a py `spec` its `dist`; "
+               "`revl doctor FILE` lists every declared package and its state",
+    },
     "UNKNOWN_REPAIR": {
         "category": "usage",
         "guarantee": "a repair id names a repair the session actually holds",

@@ -5260,6 +5260,11 @@ def _check_argument_bound_scopes(where: str, source: str, line: int,
         )
 
 
+# issue #3443: the code of a `needs` refusal. A named constant, like the other
+# codes `revl explain` answers for (`diagnostics.OTHER_CODES["NEEDS_UNMET"]`).
+NEEDS_UNMET_CODE = "NEEDS_UNMET"
+
+
 def _lower_externs(program: Program, filename: str, types: dict,
                    fns: list | None = None,
                    callables: set | None = None) -> list:
@@ -5864,6 +5869,29 @@ def _lower_externs(program: Program, filename: str, types: dict,
         # empty. `basis: "declared"` is the honest tier: the claim about opaque
         # host code is the author's, and a future `verified` value (#2708) is
         # what a consumer would need to narrow without trusting the author.
+        # issue #3443: `needs { ... }` records the packages the host bodies
+        # import. A py version is read off the DISTRIBUTION's metadata, which an
+        # import name does not name (`faster_whisper` vs `faster-whisper`), so a
+        # py `spec` without `dist` could never be checked and is refused here.
+        needs_ir: dict | None = None
+        if decl.needs is not None:
+            for tier, pkgs in decl.needs:
+                for module, dist, spec in pkgs:
+                    if tier == "py" and spec is not None and dist is None:
+                        raise RevlError(
+                            decl_file, decl.line,
+                            f"extern `{decl.name}` needs `{module}` at `{spec}` "
+                            f"on py without its distribution name",
+                            hint=f"write `{{ module: \"{module}\", dist: \"<the "
+                                 f"name pip installs>\", spec: \"{spec}\" }}`; a "
+                                 f"version needs the distribution name",
+                            code=NEEDS_UNMET_CODE,
+                            plain=f"`{decl.name}` asks for a version of `{module}` "
+                                  f"but not the package to read it from; add "
+                                  f"`dist:` with the name pip installs it under.")
+            needs_ir = {tier: [{"module": m, "dist": d, "spec": sp}
+                               for m, d, sp in pkgs]
+                        for tier, pkgs in decl.needs}
         reach_ir: dict | None = None
         if decl.reach is not None:
             reach_ir = {"kind": decl.reach[0], "target": decl.reach[1]}
@@ -5919,6 +5947,8 @@ def _lower_externs(program: Program, filename: str, types: dict,
             # clause was written. `revl audit` prints the confinement; an absent
             # key is undeclared (unknown), never reaching nothing.
             **({"reach": reach_ir} if reach_ir is not None else {}),
+            # issue #3443: the declared packages, absent when no clause is written.
+            **({"needs": needs_ir} if needs_ir is not None else {}),
             # item 309: the idempotency register, ADDITIVE. Absent unless the
             # author declared one of the three surfaces, so every existing
             # extern's IR is byte-identical. `undo_idempotent` marks an

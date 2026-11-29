@@ -345,6 +345,20 @@ from its `package.json`.
   `checkout` field, `null` for an installed revl.
 - `--no-smoke` - skip the per-tier compile+boot smoke test (report only).
 - `--smoke-timeout SECONDS` - per-tier smoke-test timeout (default: 90).
+- `FILE...` - also check the packages each extern in the files declares with
+  `needs { py: [...], ts: [...] }` (issue #3443). One row per package: `OK` when
+  it resolves and its `spec` (if any) holds, `MISSING` naming the extern, the
+  package and what was found otherwise. py resolves in the interpreter doctor
+  runs in (`importlib.util.find_spec(module)`, and the version of `dist` from
+  its metadata); ts reads the nearest `node_modules/<package>/package.json` up
+  from the file. A tier this box cannot run is one `WARN` row per extern. A file
+  that does not compile exits 1.
+
+```revl
+extern pure fn transcribe(path: Str) -> Str
+  needs { py: [{ module: "faster_whisper", dist: "faster-whisper", spec: ">= 1.0" }, "numpy"] }
+  = @py { return path }
+```
 
 Run from a **source checkout** (not an installed wheel), `doctor` also prints
 the one `export PYTHONPATH=...` line that checkout needs to boot a composition:
