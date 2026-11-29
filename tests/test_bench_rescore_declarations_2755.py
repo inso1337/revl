@@ -136,3 +136,25 @@ def test_demand_tags_refusals_with_the_same_family():
     _table, refusals = demand.mine_corpus([RUN], attempts="all", compiler_root=ROOT)
     assert {(r["code"], r["family"]) for r in refusals} == {
         ("G4", "declaration"), ("G9", "declaration"), ("T1", "other")}
+
+
+def test_an_older_run_without_the_patched_file_falls_back_to_the_recorded_row(
+        compiler, tmp_path, monkeypatch):
+    # an autofixed attempt whose autofix-N.rvl was never kept: the row's own
+    # `ok` decides admission, and the attempt is still a refusal
+    vdir = tmp_path / "old-run" / "33-game-loop" / "v2"
+    vdir.mkdir(parents=True)
+    src = CORPUS / "33-game-loop" / "v2" / "attempt-1.rvl"
+    (vdir / "attempt-1.rvl").write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+    row = {"spec": "33-game-loop", "variant": "v2", "attempt": 1, "ok": True,
+           "autofixed": [{"code": "G4"}]}
+    (tmp_path / "old-run" / "results.jsonl").write_text(json.dumps(row) + "\n")
+    monkeypatch.setattr(rescore, "RESULTS", tmp_path)
+    [cell] = rescore.declaration_cells("old-run", *compiler)
+    assert cell["by_autofix"] is True and cell["admitted_at"] == 1
+    assert [r["code"] for r in cell["refusals"]] == ["G4"]
+    # recorded as still red after the edit: not admitted
+    row["ok"] = False
+    (tmp_path / "old-run" / "results.jsonl").write_text(json.dumps(row) + "\n")
+    [cell] = rescore.declaration_cells("old-run", *compiler)
+    assert cell["admitted_at"] is None and cell["by_autofix"] is False

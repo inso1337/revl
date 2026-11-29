@@ -194,27 +194,29 @@ def _attempt_number(path: Path) -> int:
     return int(path.stem.split("-", 1)[1])
 
 
-def _autofixed_attempts(run_dir: Path) -> set[tuple[str, str, int]]:
-    """(spec, variant, attempt) for every attempt row run.py marked as repaired
-    by the compiler's own verified edits (the `autofixed` key, non-empty)."""
+def _autofixed_attempts(run_dir: Path) -> dict[tuple[str, str, int], bool]:
+    """(spec, variant, attempt) -> the row's recorded `ok`, for every attempt
+    row run.py marked as repaired by the compiler's own verified edits (the
+    `autofixed` key, non-empty)."""
     path = run_dir / "results.jsonl"
     if not path.is_file():
-        return set()
-    marked = set()
+        return {}
+    marked = {}
     for line in path.read_text(encoding="utf-8").splitlines():
         if not line.strip():
             continue
         row = json.loads(line)
         if row.get("summary") or not row.get("autofixed"):
             continue
-        marked.add((row["spec"], row["variant"], int(row["attempt"])))
+        marked[(row["spec"], row["variant"], int(row["attempt"]))] = bool(row.get("ok"))
     return marked
 
 
-def collect_cells(run: str) -> list[tuple[str, str, list[Path], dict[int, Path]]]:
+def collect_cells(run: str) -> list[tuple[str, str, list[Path], dict[int, Path | bool]]]:
     """Every (spec, variant) cell of a run with all its attempt files in order,
     and the compiler-patched `autofix-N.rvl` files run.py kept beside them for
-    the attempts its results.jsonl marks `autofixed`."""
+    the attempts its results.jsonl marks `autofixed`. A run that kept no such
+    file leaves the row's recorded `ok` in its place, which is not rescored."""
     run_dir = RESULTS / run
     if not run_dir.is_dir():
         raise SystemExit(f"no such run: {run_dir}")
@@ -230,13 +232,14 @@ def collect_cells(run: str) -> list[tuple[str, str, list[Path], dict[int, Path]]
             for path in attempts:
                 n = _attempt_number(path)
                 fixed = vdir / f"autofix-{n}.rvl"
-                if (spec_dir.name, variant, n) in marked and fixed.is_file():
-                    fixes[n] = fixed
+                key = (spec_dir.name, variant, n)
+                if key in marked:
+                    fixes[n] = fixed if fixed.is_file() else marked[key]
             cells.append((spec_dir.name, variant, attempts, fixes))
     return cells
 
 
-def score_cell(attempts: list[Path], fixes: dict[int, Path],
+def score_cell(attempts: list[Path], fixes: dict[int, Path | bool],
                compile_source, RevlError, classify) -> dict:
     """Walk one cell's attempts in order, as the retry loop produced them.
 
@@ -254,8 +257,9 @@ def score_cell(attempts: list[Path], fixes: dict[int, Path],
         refusals.append({"attempt": n, "code": result["code"],
                          "category": result["category"],
                          "family": refusal_family(result["code"])})
-        if n in fixes and score_one(fixes[n], compile_source, RevlError,
-                                    classify)["ok"]:
+        fix = fixes.get(n, False)
+        if fix is True or (isinstance(fix, Path) and score_one(
+                fix, compile_source, RevlError, classify)["ok"]):
             admitted_at, by_autofix = n, True
             break
     return {"admitted_at": admitted_at, "by_autofix": by_autofix,
@@ -267,7 +271,7 @@ def declaration_cells(run: str, compile_source, RevlError, classify) -> list[dic
     the first-pass table gets, over every file the walk may compile."""
     cells = collect_cells(run)
     files = [(spec, variant, p) for spec, variant, attempts, fixes in cells
-             for p in [*attempts, *fixes.values()]]
+             for p in [*attempts, *fixes.values()] if isinstance(p, Path)]
     assert_model_free(files, compile_source, RevlError, classify)
     return [{"spec": spec, "variant": variant,
              **score_cell(attempts, fixes, compile_source, RevlError, classify)}
