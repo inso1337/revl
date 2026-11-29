@@ -154,9 +154,10 @@ extern pure fn sq_size(conn: Conn) -> Int = @py {
 
 // The row write and its inverse: `sq_insert` is the INSERT, `sq_remove` the
 // DELETE that `create` declares as its `undo`. The INSERT stays `pure`
-// because it runs inside the `create` provide method, where revl admits no
-// `acquire` and no `witnessed` write with this shape (#3838); its inverse is
-// still declared at the call site, and `sq_remove` is declared `acquire`.
+// because it runs inside the `create` provide method: revl admits no
+// `acquire` there (#3838), and a `witnessed` write cannot take the owned
+// `Conn` as an argument (G7). Its inverse is still declared at the call
+// site, and `sq_remove` is declared `acquire`.
 extern pure fn sq_insert(conn: Conn, id: Str, title: Str, body: Str) -> Unit = @py {
     t, i, ti, b = conn.ident("notes", "id", "title", "body")
     conn.execute("INSERT INTO " + t + " (" + i + ", " + ti + ", " + b
