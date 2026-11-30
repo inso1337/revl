@@ -31039,6 +31039,34 @@ fn cir_body(ts: List[Token], i: Int, end: Int, cx: CCtx,
     let isAsync = atw(ts, i + 1, "await")
     let aq0 = isAsync ? i + 2 : i + 1
     if (atw(ts, aq0, "spawn")) { return cir_fail(ts, i) }
+    // the unbound effect BLOCK: the `let`-bound block form above with no
+    // `bind`, so the step keys run `acquire`, `undo`, `setup`, `inverse`
+    if (!isAsync && atk(ts, i + 1, "{")) {
+      let bend = close_brace(ts, i + 1)
+      if (bend == 0 - 1) { return cir_fail(ts, i) }
+      let blk = cir_effect_block(ts, i + 2, bend - 1, cx, sc, hostSc)
+      if (!blk.ok) { return cir_fail(ts, i) }
+      var bstep = "{\"step\": \"effect\", \"acquire\": ".concat(blk.acq)
+      var bnext = bend
+      var binv = ""
+      if (atw(ts, bend, "undo")) {
+        let bund = expr_at(ts, bend + 1)
+        if (is_bad(bund.e)) { return cir_fail(ts, i) }
+        let bue = cir_expr(bund.e, sc, hostSc, cx)
+        if (!bue.ok) { return cir_fail(ts, i) }
+        bstep = bstep.concat(", \"undo\": ").concat(bue.js)
+        binv = site_effect_inverse(blk.acqE, blk.acq, bund.e, bue.js, hostSc, cx)
+        bnext = bund.i
+      } else {
+        if (!blk.wit) { return cir_fail(ts, i) }
+      }
+      if (blk.setup != "") {
+        bstep = bstep.concat(", \"setup\": [").concat(blk.setup).concat("]")
+      }
+      bstep = with_inverse(bstep.concat("}"), binv)
+      let bacc = acc == "" ? bstep : acc.concat(", ").concat(bstep)
+      return cir_body(ts, bnext, end, cx, provs, sc, hostSc, bacc)
+    }
     let acq = expr_at(ts, aq0)
     if (is_bad(acq.e)) { return cir_fail(ts, i) }
     let ae = cir_expr(acq.e, sc, hostSc, cx_at(cx, tkc(ts, aq0).line))
