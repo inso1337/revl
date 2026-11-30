@@ -40,6 +40,7 @@ from pathlib import Path
 
 from ._paths import backends_root, stdlib_root
 from .refusal import refusals
+from .runner_signals import RunnerStopped, stop_on_signal
 
 BACKENDS = backends_root()
 
@@ -433,6 +434,28 @@ def _function_spec_report(ir: dict, prop_entries: list,
 def run_py(ir: dict, verbose: bool = False, report: str = None) -> tuple[str, str]:
     """Exec the cordis-py output in-process (the original runner).
 
+    SIGTERM and SIGINT stop the run by unwinding it (issue #3461): the first
+    one raises `RunnerStopped` in whatever the main thread is running, so the
+    running `lifecycle test` tears its composition down through the driver's
+    own `finally` dispose loop, and the runner then exits 143 or 130. Any
+    teardown that is a `finally` path (a test's deferred calls, a file-level
+    fixture) is covered the same way; a fixture belongs in a `try/finally`
+    around the test loop in `_run_py`, inside this handler's scope.
+    """
+    with stop_on_signal() as stop:
+        finished: list = []
+        try:
+            return _run_py(ir, verbose, report, finished)
+        except RunnerStopped:
+            pass
+    print(stop.line(f"after {len(finished)} test(s)"), flush=True)
+    raise SystemExit(stop.exit_code)
+
+
+def _run_py(ir: dict, verbose: bool, report: "str | None",
+            finished: list) -> tuple[str, str]:
+    """The py runner proper; ``finished`` collects each test's name as it ends.
+
     ``verbose`` appends a per-test duration to the one-line-per-test output the
     py tier already prints. ``report`` (``"json"`` or ``"tap"``) suppresses the
     human per-test lines and emits a machine-readable per-test report for the
@@ -517,6 +540,7 @@ def run_py(ir: dict, verbose: bool = False, report: str = None) -> tuple[str, st
             status = "pass"
         duration_ms = round((time.perf_counter() - started) * 1000, 3)
         results.append({"name": name, "status": status, "duration_ms": duration_ms})
+        finished.append(name)
         if report is None:
             suffix = f" ({duration_ms:.2f}ms)" if verbose else ""
             if status == "pass":
@@ -733,23 +757,55 @@ def _ts_foreground(argv: list, cwd: Path, timeout: int,
     `start_new_session=True` makes the child the leader of that group, so its
     pid IS the group id, and no `getpgid` lookup is needed.
     """
-    process = subprocess.Popen(argv, cwd=cwd, stdout=subprocess.PIPE,
-                               stderr=subprocess.PIPE, text=True,
-                               encoding="utf-8", errors="surrogateescape",
-                               start_new_session=True, env=env)
-    try:
-        stdout, stderr = process.communicate(timeout=timeout)
-    except BaseException:
-        # Any exit from the wait (the bound, KeyboardInterrupt, ...) must take
-        # the group down: with its own session a terminal Ctrl-C no longer
-        # reaches the child.
+    # issue #3461: SIGTERM or SIGINT to the runner is forwarded to the group
+    # (with its own session a terminal Ctrl-C no longer reaches it) instead of
+    # leaving it running. Measured on vitest 4.1.12: it exits on either signal
+    # without running `afterEach`/`afterAll`, so on this tier the forward
+    # stops the run but tears nothing down; teardown on a signal is a py-tier
+    # guarantee. The handlers go in BEFORE the spawn: a signal that lands
+    # while the child starts must still reach it.
+    with stop_on_signal() as stop:
+        process = None
         try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except OSError:
-            process.kill()
-        process.communicate()
-        raise
+            process = subprocess.Popen(argv, cwd=cwd, stdout=subprocess.PIPE,
+                                       stderr=subprocess.PIPE, text=True,
+                                       encoding="utf-8", errors="surrogateescape",
+                                       start_new_session=True, env=env)
+            stdout, stderr = process.communicate(timeout=timeout)
+        except BaseException as error:
+            # Any exit from the wait (the bound, a signal, ...) must take the
+            # group down: SIGTERM first, SIGKILL after a grace period.
+            if process is not None:
+                _ts_stop_group(process, max(5, timeout // 10))
+            if not isinstance(error, RunnerStopped):
+                raise
+    if stop.signum is not None:
+        print(stop.line("during the ts tier's vitest run (vitest runs no "
+                        "teardown on a signal)"), flush=True)
+        raise SystemExit(stop.exit_code)
     return _captured(list(argv), process.returncode, stdout, stderr)
+
+
+def _ts_stop_group(process: subprocess.Popen, grace: int) -> None:
+    """SIGTERM the child's group, then SIGKILL whatever is left after `grace`.
+
+    The SIGKILL is sent even when the leader exited in time: a vitest fork
+    worker can outlive its parent (issue #2229), and the group id still names it.
+    """
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+    except OSError:
+        process.terminate()
+    try:
+        process.communicate(timeout=grace)
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except OSError:
+        if process.poll() is None:
+            process.kill()
+    process.communicate()
 
 
 def _ts_timeout_message(ir: dict, bound: int) -> str:

@@ -190,7 +190,9 @@ def test_a_timed_out_run_has_its_process_group_killed(monkeypatch):
     assert vitest, "the vitest call never happened"
     assert vitest[0].kwargs.get("start_new_session") is True, (
         "without its own session the group cannot be killed")
-    assert killed == [(vitest[0].pid, 9)], killed
+    # issue #3461: SIGTERM first, so vitest can exit on its own, then SIGKILL
+    # for whatever is left of the group
+    assert killed == [(vitest[0].pid, 15), (vitest[0].pid, 9)], killed
 
 
 # ------------------------------------------------------- (c), the inner bound
