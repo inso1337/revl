@@ -180,6 +180,20 @@ three characters `a`, `"`, `b`, and `"a\\b"` is the three characters `a`, `\`,
 `b`. Every other backslash sequence stays verbatim: `"a\nb"` is the four
 characters `a`, `\`, `n`, `b` (a backslash and an `n`), not a newline.
 
+**Migrating ahead of the `\n` refusal (issue #3434).** A plain string holding
+`\n`, `\t` or `\r` is planned to draw a refusal, because its author almost
+always meant a line break, a tab or a carriage return and got a backslash and
+a letter. Rewrite each one by what it meant. If you meant the two characters
+(an emitter writing `\n` into generated source, a Windows path `"C:\\new"`, a
+regex `"\\t+"`), write `\\n`, `\\t` or `\\r`: the text is the same, so nothing
+changes. If you meant the control character, the code is wrong today: use
+`str_newline()`, `str_tab()` or `str_char(13)` from stdlib/str.rvl (`str_crlf()`
+for CR LF), `c.is_space()` to test for whitespace, a backtick template spanning
+two lines, or a `"""..."""` block. Host bodies (`@py { ... }`, `@ts { ... }` and
+the others) are host source and keep their own escapes, and triple-quoted
+strings and backtick templates are not affected. `revl fmt` does not rewrite
+these, since the two meanings need different fixes.
+
 A `$` is an **ordinary literal character** too (item 203) in every shape but
 one: `$name`, `$$`, a lone `$`, and the WAT/target fragments the self-host
 tiers emit like `"call $int_add"` are all literal text, because in 2.0
