@@ -1409,7 +1409,8 @@ class Session:
         # whose result ends that idle; None otherwise
         self._owner_thread: int | None = None
         self._owner_stop: asyncio.Future | None = None
-        self._owner_tasks: set = set()   # the drives in flight on that loop
+        # the drives in flight on that loop: task -> (coroutine, waiter)
+        self._owner_tasks: dict = {}
         self._driver = None
         # issue #3383: the rendered text and compiled code of the last few
         # documents loaded or swapped in, so a swap back onto one skips both
@@ -1947,25 +1948,38 @@ class Session:
             # resume inside the teardown's own drives, and its waiter must not
             # be left holding the turn: cancelled and run out here, on this
             # thread, so each releases its borrow and answers its waiter
-            # before anything else drives the loop
-            loop.run_until_complete(self._settle_owner_tasks())
+            # before anything else drives the loop; cancelled here, before
+            # the loop runs again, so a task whose first step is already
+            # queued is cancelled at that step rather than started
+            pending = dict(self._owner_tasks)
+            for task in pending:
+                task.cancel()
+            loop.run_until_complete(self._settle_owner_tasks(pending))
             self._owner_stop = None
         if interrupt is not None:
             # a SIGTERM raised into a body's frame by `_owner_drive`: it ends
             # the serve as one raised at the idle wait does
             raise interrupt
 
-    async def _settle_owner_tasks(self) -> None:
-        """Cancel every drive still pending on the owner loop and wait for it
-        to finish, so its turn comes back and its waiter is answered. One loop
+    async def _settle_owner_tasks(self, pending: dict) -> None:
+        """Wait for the cancelled drives still pending on the owner loop to
+        finish, so each turn comes back and each waiter is answered. One loop
         turn runs even with nothing pending: a `submit` that landed as the
         owner left is refused there rather than left in the ready queue."""
-        tasks = list(self._owner_tasks)
-        for task in tasks:
-            task.cancel()
-        if tasks:
-            await asyncio.wait(tasks, timeout=30)   # a body that eats its
-        await asyncio.sleep(0)                       # cancel is not waited on
+        if pending:
+            await asyncio.wait(pending, timeout=30)   # a body that eats its
+        await asyncio.sleep(0)                         # cancel is not waited on
+        for task, (coro, done) in pending.items():
+            if task.done() and not done.done():
+                # cancelled before its first step: `_owner_drive` never ran,
+                # so its coroutine and its waiter are settled here
+                _close_unawaited(coro)
+                done.set_exception(SessionError(
+                    f"{_turn_label(self)} did not finish its call: the served "
+                    "session is shutting down (cancelled before it started, "
+                    "issue #3444)", code="SESSION_BUSY"))
+            if task.done():
+                self._owner_tasks.pop(task, None)
 
     def stop_owner_loop(self) -> None:
         """Ask the owner thread to leave `run_owner_loop`, from any thread. A
@@ -2023,8 +2037,12 @@ class Session:
                             self, "its owner thread is leaving the loop, so the "
                             "call was not started (issue #3444)"))
                         return
-                    loop.create_task(self._owner_drive(coro, done),
-                                     context=context)
+                    # registered here, not at the task's first step: a task
+                    # created in the iteration an interrupt ends has had none,
+                    # and the owner's settle must still see it
+                    task = loop.create_task(self._owner_drive(coro, done),
+                                            context=context)
+                    self._owner_tasks[task] = (coro, done)
 
                 try:
                     loop.call_soon_threadsafe(submit)
@@ -2036,8 +2054,8 @@ class Session:
                     try:
                         return done.result(timeout=0.2)
                     except concurrent.futures.TimeoutError:
-                        if self._owner_thread is not None:
-                            continue
+                        if self._owner_stop is not None:
+                            continue   # the owner idles, or settles on its way out
                         grace -= 1
                         if grace <= 0:
                             done.cancel()
@@ -2059,7 +2077,6 @@ class Session:
             return
         result = failure = None
         task = asyncio.current_task()
-        self._owner_tasks.add(task)
         try:
             with _SessionTurn(self):   # the lent turn, borrowed for the drive
                 self._own_host_trace()
@@ -2078,7 +2095,7 @@ class Session:
                     or not self._end_owner_loop(exc)):
                 raise
         finally:
-            self._owner_tasks.discard(task)
+            self._owner_tasks.pop(task, None)
             if not done.done():
                 if failure is None:
                     done.set_result(result)

@@ -518,6 +518,74 @@ def test_a_call_routed_as_the_owner_leaves_is_refused_and_not_started(
 
 
 @needs_cordis
+def test_a_call_submitted_in_the_iteration_an_interrupt_ends_never_starts(
+        tmp_path, monkeypatch):
+    """A task created in the loop iteration a KeyboardInterrupt cuts short has
+    had no step when the owner leaves: it is still cancelled and settled, its
+    waiter answered, and its body never runs during the settle. Made
+    deterministic by raising the interrupt from a loop callback queued right
+    behind the call's submit."""
+    from revl import compile_files
+    from revl.mcp import session as session_mod
+    from revl.mcp.session import Session, SessionError
+
+    monkeypatch.setenv("REVL_3444_SINK", str(tmp_path / "sink.log"))
+    session = Session()
+    session.load(compile_files([str(_source(tmp_path))]))
+    left = {}
+
+    def own():
+        try:
+            session.run_owner_loop()
+        except KeyboardInterrupt:
+            left["interrupted"] = True
+
+    owner = threading.Thread(target=own, name="owner-3444")
+    owner.start()
+    deadline = time.monotonic() + 30
+    while session._owner_thread is None and time.monotonic() < deadline:
+        time.sleep(0.01)
+    held, release = threading.Event(), threading.Event()
+
+    def hold() -> None:
+        held.set()
+        release.wait(30)
+
+    def interrupt() -> None:
+        raise KeyboardInterrupt
+
+    session._loop.call_soon_threadsafe(hold)
+    assert held.wait(30)
+    outcome = {}
+
+    def routed():
+        try:
+            outcome["result"] = session.call("probe", "where", [])
+        except BaseException as exc:  # noqa: BLE001 - read by the test
+            outcome["error"] = exc
+
+    caller = threading.Thread(target=routed, name="caller-3444")
+    caller.start()
+    while not session_mod._TURN_LOCK.locked() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    time.sleep(0.2)   # the call's submit is queued behind the held callback
+    session._loop.call_soon_threadsafe(interrupt)   # and the interrupt behind it
+    release.set()
+    owner.join(60)
+    caller.join(60)
+    assert not owner.is_alive() and not caller.is_alive()
+    assert left == {"interrupted": True}
+    error = outcome.get("error")
+    assert isinstance(error, SessionError) and error.code == "SESSION_BUSY", outcome
+    assert "did not finish its call" in str(error)
+    assert not session_mod._TURN_LOCK.locked()
+    assert _sink(tmp_path) == ["activation:main:MainThread"], "no body ran"
+    report = session.unload()
+    assert report["unloaded"] is True and report["noResidue"] is True, report
+    assert _sink(tmp_path)[-1] == "undo:1"
+
+
+@needs_cordis
 def test_a_sync_drive_from_the_owner_loop_is_refused_by_name(tmp_path, monkeypatch):
     """The pumped-callback rule: a loop callback that calls `Session.call`
     directly gets `SESSION_BUSY`, not asyncio's "already running"."""
