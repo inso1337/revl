@@ -484,6 +484,12 @@ def _classify(e: RevlError) -> str:
     # hint carries the G4 marker `revl.diagnostics.classify` reads.
     if m == "a `spawn` acquisition needs `undo <handle>.dispose()`":
         return "G4"
+    # issue #3900: a statement other than `fail` or a nested `if` inside an
+    # activation `if` guard (`lower.py::_lower_component_guard_stmts`).
+    # Code-less; its hint carries the G6 marker `revl.diagnostics.classify`
+    # reads, and the gate spells it byte for byte.
+    if m == "only `fail` (and nested `if` guards) may appear in a component guard":
+        return "G6"
     if ("slot of extern" in m
             or "declares no return type, so there is no acquired value to bind" in m
             or "cannot call the extern itself" in m
@@ -9677,6 +9683,21 @@ def test_a_declared_inverse_in_a_provide_method_is_judged_as_the_reference_judge
 # inverse the teardown accumulator registers; any other bare-name acquisition,
 # a declared inverse run as its own effect included, is the G4 missing-undo
 # refusal. A `spawn` with no `undo` is refused by the parser.
+_SHOUT = 'extern emission fn shout(k: Str) = @py { return None }\n'
+
+
+def _undo_less_agree(admit, tag: str, src: str) -> None:
+    """`tag` is the reference's, or "BAD" for a parser refusal, which the gate
+    files BAD with the reference's message."""
+    ref_tag, ref_msg = _ref(src)
+    if tag == "BAD":
+        assert ref_tag.startswith("OUT:")
+        assert admit(src) == "BAD|" + ref_msg
+        return
+    assert ref_tag == tag
+    _agree(admit, src)
+
+
 _UNDO_LESS_ACTIVATION = [
     ("inverse", "G4", 'effect unput("k")'),
     ("inverse-bound", "G4", 'let x = effect unput("k")'),
@@ -9707,6 +9728,18 @@ _UNDO_LESS_ACTIVATION = [
     ("str", "G4", "effect \"it's\""),
     ("bool", "G4", "effect true"),
     ("list", "G4", "effect [1]"),
+    ("float-16-digits", "G4", "effect 0.1000000000000001"),
+    ("float-17-digits", "G4", "effect 0.30000000000000004"),
+    ("str-non-ascii", "G4", 'effect "caf\u00e9 \u4e2d"'),
+    ("inverse-undeclared-arg", "G1", "effect unput(zz)"),
+    ("emission-unmarked", "G4", 'effect shout("k")'),
+    ("plain-let-same-line", "BAD", "let x = ; effect 1"),
+    ("guard", "G6", 'if (true) { effect unput("k") }'),
+    ("guard-after-fail", "G6", 'if (true) {\n    fail "x"\n    effect put_w("k")\n  }'),
+    ("guard-nested", "G6", 'if (true) { if (false) { effect put_w("k") } }'),
+    ("guard-else", "G6", 'if (true) { fail "x" } else { effect put_w("k") }'),
+    ("guard-fail", "", 'if (true) { fail "x" }'),
+    ("guard-nested-fail", "", 'if (true) { if (false) { fail "x" } else { fail "y" } }'),
     ("inverse-undo", "", 'effect unput("k") undo unput("j")'),
     ("inverse-undo-next-line", "", 'let x = effect unput("k")\n  undo unput("j")'),
     ("witnessed", "", 'effect put_w("k")'),
@@ -9730,6 +9763,9 @@ _UNDO_LESS_METHOD = [
     ("inverse-plus", "G4", 'effect unput("k") + 1'),
     ("int", "G4", "effect 1"),
     ("ctor", "G4", "effect Ok(1)"),
+    ("float-17-digits", "G4", "effect 1.2345678901234567"),
+    ("inverse-undeclared-arg", "G1", "effect unput(zz)"),
+    ("emission-unmarked", "G4", 'effect shout("k")'),
     ("inverse-undo", "", 'effect unput("k") undo unput("j")'),
     ("witnessed", "", 'effect put_w("k")'),
     ("own-spawn", "", "let w = effect spawn Worker with { } undo w.dispose()"),
@@ -9742,11 +9778,12 @@ def test_an_undo_less_activation_effect_is_judged_as_the_reference_judges_it(
         admit, case):
     """A declared inverse run as its own effect, any other non-witnessed
     acquisition and a `spawn` need a site `undo`, in every effect form. The
-    gate admitted all three."""
+    gate admitted all three, a non-bare acquisition and any statement in an
+    activation guard but `fail`."""
     _, tag, body = case
-    src = _PUT_W + _O1_SOCK2 + _O1_WORKER + "component C {\n  " + body + "\n}\n"
-    assert _ref(src)[0] == tag
-    _agree(admit, src)
+    src = (_PUT_W + _O1_SOCK2 + _O1_WORKER + _SHOUT
+           + "component C {\n  " + body + "\n}\n")
+    _undo_less_agree(admit, tag, src)
 
 
 @pytest.mark.parametrize("case", _UNDO_LESS_METHOD,
@@ -9756,9 +9793,8 @@ def test_an_undo_less_provide_method_effect_is_judged_as_the_reference_judges_it
     """The same rule in a provide method, where a bound acquisition other than
     a `spawn` is refused first."""
     _, tag, body = case
-    src = (_PUT_W + _O1_SOCK2 + _O1_WORKER
+    src = (_PUT_W + _O1_SOCK2 + _O1_WORKER + _SHOUT
            + "service S { emission fn shut(c: Sock) -> Int }\n"
            "component P provides s: S {\n  provide s { fn shut(c) { " + body
            + "\n  return 1 } }\n}\n")
-    assert _ref(src)[0] == tag
-    _agree(admit, src)
+    _undo_less_agree(admit, tag, src)
