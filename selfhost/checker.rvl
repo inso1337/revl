@@ -487,11 +487,23 @@ fn binop_type(op: Str, lt: Str, rt: Str, tt: Tt) -> Infer {
     }
   }
   if (op == "+" || op == "-" || op == "*" || op == "/" || op == "%") {
+    // issue #3491: `+` is not arithmetic-only (`Str + Str` concatenates), so
+    // its refusal names the whole accepted set; `-`, `*`, `/`, `%` keep `Int`.
+    // A List operand of `+` has working forms (concat/push) the refusal names.
+    let want = op == "+" ? "Int, Float, Int32 or Str" : "Int"
     if (lt != "" && !is_numeric(lt)) {
-      return mismatch("operand of `".concat(op).concat("`"), "Int", lt)
+      if (op == "+" && parse_type(lt).head == "List") {
+        return refuse("T1", "`+` does not join lists (got `".concat(render_type(lt))
+                              .concat("` as the left operand)"))
+      }
+      return mismatch("operand of `".concat(op).concat("`"), want, lt)
     }
     if (rt != "" && !is_numeric(rt)) {
-      return mismatch("operand of `".concat(op).concat("`"), "Int", rt)
+      if (op == "+" && parse_type(rt).head == "List") {
+        return refuse("T1", "`+` does not join lists (got `".concat(render_type(rt))
+                              .concat("` as the right operand)"))
+      }
+      return mismatch("operand of `".concat(op).concat("`"), want, rt)
     }
     if (op == "/") {
       // TRUE division: Float even on two Ints (docs/arithmetic.md §0).
