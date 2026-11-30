@@ -34,7 +34,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from revl.compiler import compile_source  # noqa: E402
-from revl.test import run_py, run_ts  # noqa: E402
+from revl.test import _ANSI, run_py, run_ts  # noqa: E402
 
 
 def _run(src: str, capsys):
@@ -145,8 +145,12 @@ def test_each_operand_names_itself_on_ts(capsys):
             pytest.skip(detail)
         assert verdict == "fail", detail
         # vitest also prints a code frame holding every `expect`; the
-        # failure itself is its `AssertionError:` line
-        failed = [ln.strip() for ln in (out + detail).splitlines()
+        # failure itself is its `AssertionError:` line. run_ts sets `CI`, and
+        # under `CI` vitest colours that line
+        # (`\x1b[31m\x1b[1mAssertionError\x1b[22m:`), so the escapes go
+        # before the line is matched.
+        plain = _ANSI.sub("", out + detail)
+        failed = [ln.strip() for ln in plain.splitlines()
                   if ln.strip().startswith("AssertionError:")]
         assert failed, out + detail
         outs.append("\n".join(failed))
