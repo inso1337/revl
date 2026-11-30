@@ -412,7 +412,7 @@ def _env_contract_problem(ir: dict, env: dict, config: dict, environ=None,
             f"{name} is the boot component: its values arrive through --env, not --config"
         )
     if environ is not None:
-        _one_door_per_field(ir, boot, env, environ, program_args)
+        _one_door_per_field(boot, env)
     problems.extend(_contract_violations(boot, env))
     if environ is not None and not problems:
         problems.extend(_contract_violations(
@@ -506,8 +506,6 @@ SOURCE_PLAIN = {
     CONFIG_SOURCE_CODE: {
         "two_doors": "`{name}` arrives both from `{door}` and from the "
                      "environment file; keep one.",
-        "secret_two_doors": "`{name}` arrives both from `{door}` and from "
-                            "another source; keep one.",
         "unreadable": "`{door}` does not hold a value of the type `{name}` "
                       "declares; set it to one.",
         "untyped": "`{name}` has a type that cannot be read from text; make it "
@@ -610,13 +608,11 @@ def _read_declared_sources(ir: dict, environ, program_args=None) -> dict:
     return values
 
 
-def _one_door_per_field(ir: dict, boot: dict, env: dict, environ,
-                        program_args=None) -> None:
+def _one_door_per_field(boot: dict, env: dict) -> None:
     """Rule 1 read per field (issue #3506): a field with a declared source may
-    not also arrive through the `--env` file, and a `Secret` field whose name is
-    also a declared secret may not arrive both from `REVL_SECRET_<NAME>` and
-    from another door. Raises naming the doors, never a value."""
-    secrets = {row.get("name") for row in _secret_rows(ir)}
+    not also arrive through the `--env` file. `REVL_SECRET_<NAME>` is not a door
+    here: it seats a `secret NAME for cap` binding, never a config field.
+    Raises naming the doors, never a value."""
     for field in boot.get("config") or []:
         name = field["name"]
         source = field.get("source")
@@ -627,23 +623,6 @@ def _one_door_per_field(ir: dict, boot: dict, env: dict, environ,
                 f"`{name}` is declared `from {source.get('kind')} \"{door}\"` "
                 "and also arrives through --env FILE",
                 f"drop `{name}` from the --env file, or drop its `from` clause")
-        if not (field.get("secret") and name in secrets):
-            continue
-        secret_var = "REVL_SECRET_" + name.upper()
-        if secret_var not in (environ or {}):
-            continue
-        others = []
-        if name in env:
-            others.append("--env FILE")
-        if source and source.get("name") != secret_var \
-                and _source_text(source, environ, program_args) is not None:
-            others.append(f"`{_source_door(source)}`")
-        if others:
-            raise _source_refusal(
-                "secret_two_doors", name, secret_var,
-                f"secret `{name}` arrives both from `{secret_var}` and from "
-                + " and ".join(others),
-                "keep one source for the secret")
 
 
 def _merge_env(ir: dict, env: dict, config: dict, environ=None,

@@ -269,6 +269,12 @@ CONFIG_PLAIN = {
         "outside_boot": "`{name}` reads its value from outside the program, "
                         "and only the boot component's settings can: move "
                         "`{name}` there, or drop the `from` part.",
+        "not_bound": "`not` on `{name}` must be followed by `under` or `in`, "
+                     "as in `not under \"<prefix>\"`.",
+        "no_door": "`from` on `{name}` must say where the value comes from: "
+                   "`from env \"NAME\"` or `from arg \"--flag\"`.",
+        "empty_name": "`{name}` reads its value from a source with an empty "
+                      "name; name the variable or flag.",
     },
     "G-SECRET": {
         "from_arg": "`{name}` is a secret, and a command-line flag is visible "
@@ -6617,7 +6623,10 @@ class Parser:
                 raise self.err(self.peek().line,
                                f"config field `{fname}`: `not` must be followed by "
                                "`under` or `in`",
-                               hint='write `not under "<prefix>"` or `not in [...]`')
+                               hint='write `not under "<prefix>"` or `not in [...]`',
+                               code=CONFIG_SOURCE_CODE,
+                               plain=_config_plain(CONFIG_SOURCE_CODE, "not_bound",
+                                                   fname))
             return None
         tok = self.peek()
         if not boot:
@@ -6694,14 +6703,19 @@ class Parser:
             raise self.err(tok.line,
                            f"config field `{fname}`: expected `env` or `arg` after `from`",
                            hint='write `from env "NAME"` (an environment variable) '
-                                'or `from arg "--flag"` (a program flag)')
+                                'or `from arg "--flag"` (a program flag)',
+                           code=CONFIG_SOURCE_CODE,
+                           plain=_config_plain(CONFIG_SOURCE_CODE, "no_door", fname))
         kind = self.next().value
         what = "a variable name string" if kind == "env" else "a flag string"
         name = self.expect("string", what=f"{what} after `from {kind}`").value
         if not name:
             raise self.err(tok.line, f"config field `{fname}` names an empty source",
                            hint=f"name the {'variable' if kind == 'env' else 'flag'} "
-                                "the value is read from")
+                                "the value is read from",
+                           code=CONFIG_SOURCE_CODE,
+                           plain=_config_plain(CONFIG_SOURCE_CODE, "empty_name",
+                                               fname))
         if not boot:
             raise self.err(
                 tok.line,

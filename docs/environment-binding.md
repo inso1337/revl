@@ -108,9 +108,10 @@ cannot be read from a variable and is refused. Then:
 - a `Secret[T]` field read this way is marked secret exactly as from the file.
 
 **One door per field.** A field declared `from env` may not also appear in the
-`--env` file: the refusal names both doors. Nor may a `Secret` field whose name
-is also a declared `secret` be set both by `REVL_SECRET_<NAME>` and by another
-door. A precedence ("the file for defaults, variables for overrides") was
+`--env` file: the refusal names both doors. `REVL_SECRET_<NAME>` is not a door
+into a config field: it seats only a `secret NAME for cap` binding, so a
+`Secret` field and a declared secret of the same name are filled independently.
+A precedence ("the file for defaults, variables for overrides") was
 considered and not taken: a reviewer reading the host invocation should see
 exactly one source per field.
 

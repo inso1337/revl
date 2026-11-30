@@ -8,8 +8,10 @@ may now name its source (`from env "NAME"`), with the same type, bound and
 default rules and the same refusal shape, and a bound may be negated (`not
 under "<prefix>"`, `not in [...]`). `in [...]` also takes a closed Int range.
 
-Pure frontend plus the `run` preflight helpers, no runtime, except the one
-`revl run --once` subprocess at the end that drives the real door.
+Pure frontend plus the `run` preflight helpers, no runtime, except the
+`revl audit` and `revl run --plan` subprocesses at the end that drive the real
+door. They run the `revl` this test imported, so a PYTHONPATH pointing at
+another tree measures that tree.
 """
 
 from __future__ import annotations
@@ -22,12 +24,23 @@ from pathlib import Path
 
 import pytest
 
+import revl
 from revl.audit_diff import audit_report, crossings
 from revl.compiler import compile_source
 from revl.errors import RevlError
 from revl.run import _env_contract_problem, _merge_env
 
-ROOT = Path(__file__).resolve().parents[1]
+# The tree whose `revl` this test imported, so the subprocesses below run the
+# same compiler (a PYTHONPATH pointing at another tree is honoured).
+SRC = Path(revl.__file__).resolve().parents[1]
+
+
+def _child_env(extra: dict | None = None) -> dict:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("CLOUD_")}
+    env["PYTHONPATH"] = os.pathsep.join(
+        p for p in (str(SRC), os.environ.get("PYTHONPATH", "")) if p)
+    env.update(extra or {})
+    return env
 
 BOOT = """
 service Env { fn port() -> Int }
@@ -167,18 +180,33 @@ component C provides env: Env {
     assert caught.value.plain and "`port`" in caught.value.plain
 
 
-# (5) a Secret field set by `from env` and by REVL_SECRET_<NAME> names both doors
+# (5) `REVL_SECRET_<NAME>` seats a `secret ... for` binding, never a config
+# field, so it is not a second door into a `Secret` field of the same name.
 
-def test_a_secret_set_by_its_variable_and_by_revl_secret_is_refused():
+BOUND_SECRET = """
+secret signing for net.send
+
+extern emission[net.send] fn send(m: Str) -> Int = @py { return len(m) + len(signing) }
+
+service Env { fn port() -> Int }
+
+boot component CloudBoot provides env: Env {
+  config { signing: Secret[Str], port: Int = 1 }
+  provide env { fn port() = config.port }
+}
+"""
+
+
+def test_revl_secret_beside_a_secret_field_from_the_env_file_boots():
+    ir = _ir(BOUND_SECRET)
+    table = _boots(ir, {"REVL_SECRET_SIGNING": "k2"}, env={"signing": "k1"})
+    assert table["signing"] == "k1"
+
+
+def test_revl_secret_beside_a_secret_field_from_its_variable_boots():
     ir = _ir(SECRET)
-    assert _field(ir, "signing").get("secret") is True
-    environ = {"CLOUD_SIGNING_KEY": "k1", "REVL_SECRET_SIGNING": "k2"}
-    with pytest.raises(RevlError) as caught:
-        _env_contract_problem(ir, {}, {}, environ=environ)
-    err = caught.value
-    assert err.code == "CONFIG_SOURCE"
-    assert "REVL_SECRET_SIGNING" in err.message and "CLOUD_SIGNING_KEY" in err.message
-    assert "k1" not in str(err) and "k2" not in str(err)
+    table = _boots(ir, {"CLOUD_SIGNING_KEY": "k1", "REVL_SECRET_SIGNING": "k2"})
+    assert table["signing"] == "k1"
 
 
 def test_a_secret_read_from_its_variable_stays_secret():
@@ -187,6 +215,31 @@ def test_a_secret_read_from_its_variable_stays_secret():
     assert table["signing"] == "k1"
     row = next(r for r in audit_report(ir)["env"]["fields"] if r["name"] == "signing")
     assert row["secret"] is True
+
+
+# a malformed `not` or `from` clause carries a code and a plain sentence
+
+@pytest.mark.parametrize("clause, message, plain", [
+    ('not "x" = 1', "`not` must be followed by `under` or `in`",
+     "`not` on `port` must be followed by `under` or `in`"),
+    ('= 1 from disk "PORT"', "expected `env` or `arg` after `from`",
+     "`from` on `port` must say where the value comes from"),
+    ('= 1 from env ""', "names an empty source",
+     "`port` reads its value from a source with an empty name"),
+])
+def test_a_malformed_clause_is_refused_with_a_plain_sentence(clause, message, plain):
+    src = (
+        "service Env { fn port() -> Int }\n"
+        "boot component CloudBoot provides env: Env {\n"
+        f"  config {{ port: Int {clause} }}\n"
+        "  provide env { fn port() = config.port }\n"
+        "}\n")
+    with pytest.raises(RevlError) as caught:
+        _ir(src)
+    err = caught.value
+    assert message in err.message
+    assert err.code == "CONFIG_SOURCE"
+    assert err.plain and plain in err.plain
 
 
 # (6) `not under` admits "x" and refuses "revl-sp-admin-1"
@@ -255,7 +308,7 @@ def test_the_audit_cli_json_shows_the_source(tmp_path):
     path.write_text(BOOT, encoding="utf-8")
     out = subprocess.run(
         [sys.executable, "-m", "revl", "audit", str(path), "--json"],
-        capture_output=True, text=True, cwd=ROOT, check=True)
+        capture_output=True, text=True, cwd=tmp_path, env=_child_env(), check=True)
     rows = {row["name"]: row for row in json.loads(out.stdout)["env"]["fields"]}
     assert rows["smtp_port"]["source"]["name"] == "CLOUD_SMTP_PORT"
 
@@ -265,11 +318,9 @@ def test_the_audit_cli_json_shows_the_source(tmp_path):
 def _run(tmp_path, src: str, extra_env: dict) -> subprocess.CompletedProcess:
     path = tmp_path / "boot.rvl"
     path.write_text(src, encoding="utf-8")
-    env = {k: v for k, v in os.environ.items() if not k.startswith("CLOUD_")}
-    env.update(extra_env)
     return subprocess.run(
         [sys.executable, "-m", "revl", "run", str(path), "--plan"],
-        capture_output=True, text=True, cwd=ROOT, env=env)
+        capture_output=True, text=True, cwd=tmp_path, env=_child_env(extra_env))
 
 
 def test_revl_run_reads_the_declared_variable(tmp_path):
@@ -283,3 +334,16 @@ def test_revl_run_refuses_a_missing_required_variable(tmp_path):
     done = _run(tmp_path, REQUIRED, {})
     assert done.returncode != 0
     assert "CLOUD_SMTP_PORT" in done.stderr and "is not set" in done.stderr
+
+
+def test_revl_run_boots_a_bound_secret_beside_a_secret_field_from_the_env_file(tmp_path):
+    env_file = tmp_path / "boot.env.toml"
+    env_file.write_text('signing = "k1"\n', encoding="utf-8")
+    path = tmp_path / "boot.rvl"
+    path.write_text(BOUND_SECRET, encoding="utf-8")
+    done = subprocess.run(
+        [sys.executable, "-m", "revl", "run", str(path), "--plan",
+         "--env", str(env_file)],
+        capture_output=True, text=True, cwd=tmp_path,
+        env=_child_env({"REVL_SECRET_SIGNING": "k2"}))
+    assert done.returncode == 0, done.stderr
