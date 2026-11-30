@@ -123,18 +123,18 @@ use "../stdlib/str.rvl" { rstrip, str_tab }
 // key — no re-hand-roll (byte-fuzz-pinned against Python `sorted()`).
 use "../stdlib/list.rvl" { list_sort, list_contains }
 use "./emit_go_core.rvl" {
-  Ctx, build_type_tables, collect_reserved, flag, fresh_ident, go_bin_op,
-  go_type, ind, is_addsubmul, is_go_reserved, is_scalar, line, map_get,
-  newline, record_type_for_fields, render_construct, sorted_key, stdlib_mark,
-  strip_marks, v3_ident
+  GoCtx, collect_reserved, flag, fresh_ident, go_bin_op, go_build_type_tables,
+  go_ind, go_line, go_record_type_for_fields, go_sorted_key, go_type,
+  is_go_reserved, is_scalar, render_construct, stdlib_mark, strip_marks,
+  v3_ident
 }
 use "./emit_go_module.rvl" {
   Eout, any_index_helper, collect_flags, emit_externs, emit_functions,
   emit_tests, emit_v3_types, ftoa_helper, has_extra_linebreak,
   import_alias_clash, import_name, import_spec, int_arith_preamble,
-  is_extra_linebreak, is_import_directive, list_index_of_eq,
-  map_index_helper, map_preamble, opt_preamble, overflow32_preamble,
-  overflow_preamble, parse_int_helper, result_preamble, stdlib_preamble
+  is_extra_linebreak, is_import_directive, list_index_of_eq, map_index_helper,
+  map_preamble, opt_preamble, overflow32_preamble, overflow_preamble,
+  parse_int_helper, result_preamble, stdlib_preamble
 }
 use "./emit_go_comp.rvl" {
   colour_clone_markers, combined_ok, components_in_slice,
@@ -143,6 +143,7 @@ use "./emit_go_comp.rvl" {
   ir_text_is, live_tier_markers, takes_live_path, teardown_preamble,
   text_has_any, uncarried_components
 }
+use "./emit_shared.rvl" { is_addsubmul, map_get, newline }
 
 pub fn emit_go_src(ir: Any) -> Str {
   if (takes_live_path(ir)) { return emit_live_module(ir, components_in_slice(ir)) }
@@ -173,7 +174,7 @@ fn emit_module(ir: Any, combined: Bool) -> Str {
   let live = live_tier_markers(ir)
   if (live.length() > 0) { return rstrip(banner.concat(live).join(newline())).concat(newline()) }
   let types = value_field(ir, "types")
-  let tables = build_type_tables(types)
+  let tables = go_build_type_tables(types)
   let functions = value_list(value_field(ir, "functions"))
   var fr: Map[Str, Str] = Map.empty()
   var er: Map[Str, Str] = Map.empty()
@@ -289,27 +290,27 @@ fn emit_module(ir: Any, combined: Bool) -> Str {
     return emit_module(ir, false)
   }
 
-  let strings_import = strings_alias == "strings" ? line(1, `"strings"`) : line(1, `${strings_alias} "strings"`)
+  let strings_import = strings_alias == "strings" ? go_line(1, `"strings"`) : go_line(1, `${strings_alias} "strings"`)
   var imports = []
-  if (value_list(value_field(ir, "tests")).length() > 0) { imports = imports.push(line(1, `"testing"`)) }
-  if (uses_fmt) { imports = imports.push(line(1, `"fmt"`)) }
-  if (uses_reflect) { imports = imports.push(line(1, `"reflect"`)) }
-  if (used_stdlib) { imports = imports.push(strings_import).push(line(1, `"unicode/utf8"`)) }
-  if (uses_ftoa) { imports = imports.push(line(1, `"math"`)).push(line(1, `"strconv"`)).push(strings_import) }
-  if (uses_float_rem) { imports = imports.push(line(1, `"math"`)) }
-  if (uses_strconv) { imports = imports.push(line(1, `"strconv"`)) }
+  if (value_list(value_field(ir, "tests")).length() > 0) { imports = imports.push(go_line(1, `"testing"`)) }
+  if (uses_fmt) { imports = imports.push(go_line(1, `"fmt"`)) }
+  if (uses_reflect) { imports = imports.push(go_line(1, `"reflect"`)) }
+  if (used_stdlib) { imports = imports.push(strings_import).push(go_line(1, `"unicode/utf8"`)) }
+  if (uses_ftoa) { imports = imports.push(go_line(1, `"math"`)).push(go_line(1, `"strconv"`)).push(strings_import) }
+  if (uses_float_rem) { imports = imports.push(go_line(1, `"math"`)) }
+  if (uses_strconv) { imports = imports.push(go_line(1, `"strconv"`)) }
   if (uses_strings) { imports = imports.push(strings_import) }
-  if (used_map) { imports = imports.push(line(1, `"slices"`)) }
+  if (used_map) { imports = imports.push(go_line(1, `"slices"`)) }
   // `_COMP_NEEDS_TEARDOWN`: the compensation phase's budgets (`time`) and its
   // two `REVL_COMPENSATION_*_MS` env reads (`os`, `strconv`)
-  if (comp_teardown) { imports = imports.push(line(1, `"time"`)).push(line(1, `"os"`)).push(line(1, `"strconv"`)) }
+  if (comp_teardown) { imports = imports.push(go_line(1, `"time"`)).push(go_line(1, `"os"`)).push(go_line(1, `"strconv"`)) }
   if (combined) {
     // the host runtime always sorts with slices.Sort, and the stc-go side
     // always needs fmt, sync and the runtime itself
-    imports = imports.push(line(1, `"slices"`)).push(line(1, `"fmt"`)).push(line(1, `"sync"`))
-    imports = imports.push(line(1, `stc "github.com/0xdenny218/stc-go"`))
+    imports = imports.push(go_line(1, `"slices"`)).push(go_line(1, `"fmt"`)).push(go_line(1, `"sync"`))
+    imports = imports.push(go_line(1, `stc "github.com/0xdenny218/stc-go"`))
   } else {
-    for (spec of ext.imports) { imports = imports.push(line(1, spec)) }
+    for (spec of ext.imports) { imports = imports.push(go_line(1, spec)) }
   }
   var unique = []
   for (imp of imports) { if (!list_contains(unique, imp)) { unique = unique.push(imp) } }
@@ -382,9 +383,9 @@ test "the go bin-op table maps the longest revl ops" {
 }
 
 test "indentation is one tab per level" {
-  assert ind(0) == ""
-  assert ind(2).length() == 2
-  assert line(0, "x") == "x"
+  assert go_ind(0) == ""
+  assert go_ind(2).length() == 2
+  assert go_line(0, "x") == "x"
   assert is_go_reserved("type")
   assert v3_ident("type") == "type_"
   // injective: `type` and the equally legal revl identifier `type_` must not
@@ -396,12 +397,12 @@ test "indentation is one tab per level" {
 }
 
 test "sorted_key canonicalises a record's field set by code point" {
-  assert sorted_key(["y", "x"]) == "x,y"
-  assert sorted_key(["label", "at"]) == "at,label"
-  assert sorted_key(["x"]) == "x"
+  assert go_sorted_key(["y", "x"]) == "x,y"
+  assert go_sorted_key(["label", "at"]) == "at,label"
+  assert go_sorted_key(["x"]) == "x"
 }
 
-fn typed_ctx() -> Ctx {
+fn typed_ctx() -> GoCtx {
   var ca: Map[Str, Str] = Map.empty()
   var cp: Map[Str, Str] = Map.empty()
   var rbf: Map[Str, Str] = Map.empty()
@@ -434,9 +435,9 @@ test "render_construct lowers user variants (nullary + payload)" {
 
 test "record_type_for_fields infers a nominal struct from its field set" {
   let ctx = typed_ctx()
-  assert record_type_for_fields(ctx, ["x", "y"]) == "Point"
-  assert record_type_for_fields(ctx, ["y", "x"]) == "Point"
-  assert record_type_for_fields(ctx, ["q"]) == "<<DEFER-record>>"
+  assert go_record_type_for_fields(ctx, ["x", "y"]) == "Point"
+  assert go_record_type_for_fields(ctx, ["y", "x"]) == "Point"
+  assert go_record_type_for_fields(ctx, ["q"]) == "<<DEFER-record>>"
 }
 
 test "a declared Secret[T] extern return wraps its verbatim body" {
@@ -480,11 +481,11 @@ test "a hoisted alias the import block already binds is a clash" {
   assert import_name(`tm "time"`) == "tm"
   assert import_name(`"text/template"`) == "template"
   assert import_name(`"os"`) == "os"
-  let two = [line(1, `tm "time"`), line(1, `tm "text/template"`)]
+  let two = [go_line(1, `tm "time"`), go_line(1, `tm "text/template"`)]
   assert import_alias_clash(two, [`tm "time"`, `tm "text/template"`]) == "tm"
-  assert import_alias_clash([line(1, `"fmt"`), line(1, `fmt "strings"`)], [`fmt "strings"`]) == "fmt"
-  assert import_alias_clash([line(1, `tm "time"`)], [`tm "time"`]) == ""
-  assert import_alias_clash([line(1, `_ "embed"`), line(1, `_ "x/y"`)], [`_ "embed"`, `_ "x/y"`]) == ""
+  assert import_alias_clash([go_line(1, `"fmt"`), go_line(1, `fmt "strings"`)], [`fmt "strings"`]) == "fmt"
+  assert import_alias_clash([go_line(1, `tm "time"`)], [`tm "time"`]) == ""
+  assert import_alias_clash([go_line(1, `_ "embed"`), go_line(1, `_ "x/y"`)], [`_ "embed"`, `_ "x/y"`]) == ""
 }
 
 test "a body Python splitlines would break differently takes a marker" {

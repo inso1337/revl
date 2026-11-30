@@ -19,6 +19,9 @@ use "../stdlib/str.rvl" { split_top, rstrip, trim }
 // the reference uses to canonicalise a record's field set into a `record_by_fields`
 // key — no re-hand-roll (byte-fuzz-pinned against Python `sorted()`).
 use "../stdlib/list.rvl" { list_sort, list_contains }
+use "./emit_shared.rvl" {
+  is_addsubmul, map_get, newline, node_kind, node_op, node_operands, num_str
+}
 
 // ------------------------------------------------- host formatting (kept @py)
 // A single tab / newline byte — the one genuine U+0009 / U+000A. Go indents with
@@ -30,110 +33,6 @@ pub extern pure fn tab() -> Str = @py { return chr(9) }
   }
   = @rs {
     String::from("\t")
-  }
-pub extern pure fn newline() -> Str = @py { return chr(10) }
-  = @ts {
-    return "\n";
-  }
-  = @rs {
-    String::from("\n")
-  }
-// The literal-body host numerals: `_go_v3_lit` renders an int as `str(value)`.
-pub extern pure fn num_str(v: Any) -> Str = @py { return str(v) }
-  = @ts {
-    const pyFloat = (f: number): string => {
-      if (Number.isNaN(f)) return "nan";
-      if (!Number.isFinite(f)) return f < 0 ? "-inf" : "inf";
-      const [mant, exp] = Math.abs(f).toExponential().split("e");
-      const digits = mant.replace(".", "");
-      const decpt = parseInt(exp, 10) + 1;
-      let body: string;
-      if (decpt <= -4 || decpt > 16) {
-        const x = decpt - 1;
-        body = digits[0] + (digits.length > 1 ? "." + digits.slice(1) : "") + "e" + (x < 0 ? "-" : "+") + String(Math.abs(x)).padStart(2, "0");
-      } else if (decpt <= 0) {
-        body = "0." + "0".repeat(-decpt) + digits;
-      } else if (decpt >= digits.length) {
-        body = digits + "0".repeat(decpt - digits.length) + ".0";
-      } else {
-        body = digits.slice(0, decpt) + "." + digits.slice(decpt);
-      }
-      return f < 0 || Object.is(f, -0) ? "-" + body : body;
-    };
-    if (typeof v === "bigint") return v.toString();
-    if (typeof v === "number") return pyFloat(v);
-    if (typeof v === "boolean") return v ? "True" : "False";
-    if (v === null || v === undefined) return "None";
-    return String(v);
-  }
-  = @rs {
-    fn py_float(f: f64) -> String {
-        if f.is_nan() { return String::from("nan"); }
-        if f.is_infinite() {
-            if f < 0.0 { return String::from("-inf"); }
-            return String::from("inf");
-        }
-        let negative = f.is_sign_negative();
-        let mag = f.abs();
-        let e = format!("{:e}", mag);
-        let (mant, exp_str) = match e.split_once('e') {
-            Some(parts) => parts,
-            None => (e.as_str(), "0"),
-        };
-        let exp: i32 = exp_str.parse().unwrap_or(0);
-        let digits: String = mant.chars().filter(|c| *c != '.').collect();
-        let dv: Vec<char> = digits.chars().collect();
-        let ndigits = dv.len() as i32;
-        let decpt = exp + 1;
-        let body: String;
-        if decpt <= -4 || decpt > 16 {
-            let mut m = String::new();
-            m.push(dv[0]);
-            if dv.len() > 1 {
-                m.push('.');
-                for c in &dv[1..] { m.push(*c); }
-            }
-            let e2 = decpt - 1;
-            let eabs = e2.abs();
-            let edig = if eabs < 10 { format!("0{}", eabs) } else { format!("{}", eabs) };
-            let esign = if e2 < 0 { "-" } else { "+" };
-            body = format!("{}e{}{}", m, esign, edig);
-        } else if decpt <= 0 {
-            let mut m = String::from("0.");
-            for _ in 0..(-decpt) { m.push('0'); }
-            m.push_str(&digits);
-            body = m;
-        } else if decpt >= ndigits {
-            let mut m = digits.clone();
-            for _ in 0..(decpt - ndigits) { m.push('0'); }
-            m.push_str(".0");
-            body = m;
-        } else {
-            let mut m = String::new();
-            for i in 0..decpt { m.push(dv[i as usize]); }
-            m.push('.');
-            for i in decpt..ndigits { m.push(dv[i as usize]); }
-            body = m;
-        }
-        if negative { format!("-{}", body) } else { body }
-    }
-    match v.downcast::<serde_json::Value>() {
-        Ok(j) => match &*j {
-            serde_json::Value::Number(n) => {
-                if let Some(i) = n.as_i64() {
-                    format!("{}", i)
-                } else if let Some(u) = n.as_u64() {
-                    format!("{}", u)
-                } else if let Some(f) = n.as_f64() {
-                    py_float(f)
-                } else {
-                    String::new()
-                }
-            }
-            _ => String::new(),
-        },
-        Err(_) => String::new(),
-    }
   }
 // A Float literal: the reference renders it as `revlF({value!r})` — Python's
 // repr of the float, so the numeral text is exactly the reference's. The call
@@ -264,11 +163,8 @@ pub fn strip_marks(s: Str) -> Str {
 pub fn replace_all(s: Str, needle: Str, repl: Str) -> Str { return s.split(needle).join(repl) }
 
 // ---------------------------------------------------------------- small utils
-pub fn ind(n: Int) -> Str { return tab().repeat(n) }
-pub fn line(indent: Int, text: Str) -> Str { return ind(indent).concat(text) }
-pub fn node_kind(n: Any) -> Str { return value_str(value_field(n, "kind")) }
-pub fn node_op(n: Any) -> Str { return value_str(value_field(n, "op")) }
-pub fn node_operands(n: Any) -> Str { return value_str(value_field(n, "operands")) }
+pub fn go_ind(n: Int) -> Str { return tab().repeat(n) }
+pub fn go_line(indent: Int, text: Str) -> Str { return go_ind(indent).concat(text) }
 pub fn node_step(n: Any) -> Str { return value_str(value_field(n, "step")) }
 
 // `_v3_ident`: rename a Go reserved word so a valid revl identifier that is a
@@ -358,7 +254,7 @@ pub fn go_extern_param_refusal(name: Str) -> Str {
 // tail of each part as-is. This is the reference `_camel` byte-for-byte
 // (`p[:1].upper() + p[1:]`, NOT `.capitalize()`, which would lowercase the tail
 // and diverge on a lowerCamel field name).
-pub extern pure fn camel(name: Str) -> Str = @py {
+pub extern pure fn go_camel(name: Str) -> Str = @py {
     return "".join(p[:1].upper() + p[1:] for p in str(name).replace("-", "_").split("_") if p)
 }
   = @ts {
@@ -386,7 +282,7 @@ pub extern pure fn camel(name: Str) -> Str = @py {
 // `json_stringify(record)` return `{}` on go. Paired with `json_tag` below,
 // which pins the wire key to the source field name. Used at EVERY field site
 // (struct decl, literal construction, field read) so records round-trip.
-pub fn v3_field_ident(field: Str) -> Str { return camel(field) }
+pub fn v3_field_ident(field: Str) -> Str { return go_camel(field) }
 
 // The struct tag ``json:"<field>"`` (a backtick-delimited Go raw string). Built
 // with double-quoted literals because a template `..` cannot embed a backtick.
@@ -435,7 +331,6 @@ pub fn go_bin_op(op: Str) -> Str {
 
 fn is_eq_op(op: Str) -> Bool { return op == "==" || op == "===" || op == "!=" || op == "!==" }
 fn is_negated_eq(op: Str) -> Bool { return op == "!=" || op == "!==" }
-pub fn is_addsubmul(op: Str) -> Bool { return op == "+" || op == "-" || op == "*" }
 pub fn is_scalar(t: Str) -> Bool {
   return t == "Int" || t == "Int32" || t == "Float" || t == "Str" || t == "Bool"
 }
@@ -464,7 +359,7 @@ pub fn is_scalar(t: Str) -> Bool {
 //     stage two): `sc` maps `"<text>|<index>"` to the rune variable of the scan
 //     loop being rendered, `scan_seq` numbers those variables per function, and
 //     `body` is the enclosing function body the scan shape is checked against.
-pub type Ctx = {
+pub type GoCtx = {
   vt: Map[Str, Str], fr: Map[Str, Str], er: Map[Str, Str],
   signatures: List[Any],
   ca: Map[Str, Str], cp: Map[Str, Str], rbf: Map[Str, Str], rf: Map[Str, Str],
@@ -481,20 +376,17 @@ pub type Ctx = {
 // The user-type tables, built once from the document's `types` and shared by
 // every function's ctx (the reference builds one `_V3GoCtx` for the function list,
 // reusing the same type tables).
-pub type TypeTables = {
+pub type GoTypeTables = {
   ca: Map[Str, Str], cp: Map[Str, Str], rbf: Map[Str, Str], rf: Map[Str, Str],
   variants: List[Str], tnames: List[Str], gv: Map[Str, Str]
 }
 // A statement-emission result: the lines produced AND the threaded ctx, since
 // revl has no shared mutable state and a `let` inside an `if`/`while`/`for` block
 // is visible to every later statement (the reference mutates one `ctx`).
-type Sout = { lines: List[Str], ctx: Ctx }
+type Sout = { lines: List[Str], ctx: GoCtx }
 pub type Fout = { lines: List[Str], uses_strings: Bool, reserved: Map[Str, Str] }
 
-pub fn map_get(m: Map[Str, Str], k: Str) -> Str {
-  return match m.lookup(k) { Some(v) => v, None => "" }
-}
-fn set_vt(ctx: Ctx, k: Str, v: Str) -> Ctx {
+fn set_vt(ctx: GoCtx, k: Str, v: Str) -> GoCtx {
   return {
     vt: ctx.vt.set(k, v), fr: ctx.fr, er: ctx.er,
     signatures: ctx.signatures,
@@ -510,7 +402,7 @@ fn set_vt(ctx: Ctx, k: Str, v: Str) -> Ctx {
 
 // The scan-loop state, threaded like `vt`: the cursor table in force and the
 // per-function rune counter.
-pub fn set_fh(ctx: Ctx, fh: Map[Str, Str]) -> Ctx {
+pub fn set_fh(ctx: GoCtx, fh: Map[Str, Str]) -> GoCtx {
   return {
     vt: ctx.vt, fr: ctx.fr, er: ctx.er,
     signatures: ctx.signatures,
@@ -523,7 +415,7 @@ pub fn set_fh(ctx: Ctx, fh: Map[Str, Str]) -> Ctx {
     et: ctx.et, keys: ctx.keys, key_i: ctx.key_i
   }
 }
-fn with_scan(ctx: Ctx, sc: Map[Str, Str], seq: Int) -> Ctx {
+fn with_scan(ctx: GoCtx, sc: Map[Str, Str], seq: Int) -> GoCtx {
   return {
     vt: ctx.vt, fr: ctx.fr, er: ctx.er,
     signatures: ctx.signatures,
@@ -540,7 +432,7 @@ fn with_scan(ctx: Ctx, sc: Map[Str, Str], seq: Int) -> Ctx {
 // `ctx.var_types` replaced wholesale: the untyped-empty-list analysis types a
 // body's locals forward through a scratch copy, and renders every inference
 // against that view.
-fn with_vt_map(ctx: Ctx, vt: Map[Str, Str]) -> Ctx {
+fn with_vt_map(ctx: GoCtx, vt: Map[Str, Str]) -> GoCtx {
   return {
     vt: vt, fr: ctx.fr, er: ctx.er, signatures: ctx.signatures,
     ca: ctx.ca, cp: ctx.cp, rbf: ctx.rbf, rf: ctx.rf, variants: ctx.variants,
@@ -553,7 +445,7 @@ fn with_vt_map(ctx: Ctx, vt: Map[Str, Str]) -> Ctx {
 }
 
 // Attach an untyped-empty-list analysis to the context that renders its body.
-pub fn set_scan(ctx: Ctx, scan: HintScan) -> Ctx {
+pub fn set_scan(ctx: GoCtx, scan: HintScan) -> GoCtx {
   return { ctx | et = scan.et, keys = scan.order, key_i = 0 }
 }
 
@@ -589,12 +481,12 @@ fn resolved(name: Str) -> Bool { return name != "" && name != "<<AMBIG>>" }
 // `record_by_fields`' key: the field NAMES sorted (Python `tuple(sorted(..))`),
 // joined with a `,`. Both the type-decl side (`fields.keys()`) and the record
 // literal side (`[k for k, _ in fields]`) reduce to the same key.
-pub fn sorted_key(names: List[Str]) -> Str { return list_sort(names).join(",") }
+pub fn go_sorted_key(names: List[Str]) -> Str { return list_sort(names).join(",") }
 
 // `_V3GoCtx`'s type-table construction: fold the document `types` into the case /
 // record lookups. Ambiguity (a case name / field set shared by two decls) is
 // marked `<<AMBIG>>`, exactly where the reference stores `None`.
-pub fn build_type_tables(types: Any) -> TypeTables {
+pub fn go_build_type_tables(types: Any) -> GoTypeTables {
   var ca: Map[Str, Str] = Map.empty()
   var cp: Map[Str, Str] = Map.empty()
   var rbf: Map[Str, Str] = Map.empty()
@@ -611,7 +503,7 @@ pub fn build_type_tables(types: Any) -> TypeTables {
     if (kind == "record") {
       let fields = value_field(spec, "fields")
       let names = value_keys(fields)
-      let key = sorted_key(names)
+      let key = go_sorted_key(names)
       if (rbf.has(key)) { rbf = rbf.set(key, "<<AMBIG>>") } else { rbf = rbf.set(key, name) }
       for (field of names) {
         rf = rf.set(`${name}.${field}`, value_str(value_field(fields, field)))
@@ -639,8 +531,8 @@ pub fn build_type_tables(types: Any) -> TypeTables {
 // `_V3GoCtx.record_type_for_fields`: a record literal's nominal struct type, from
 // its (sorted) field set. Reference RAISES on no-unique-match; here the marker
 // keeps the emitter total (no in-corpus literal is ambiguous or unknown).
-pub fn record_type_for_fields(ctx: Ctx, names: List[Str]) -> Str {
-  let name = map_get(ctx.rbf, sorted_key(names))
+pub fn go_record_type_for_fields(ctx: GoCtx, names: List[Str]) -> Str {
+  let name = map_get(ctx.rbf, go_sorted_key(names))
   if (!resolved(name)) { return "<<DEFER-record>>" }
   return v3_ident(name)
 }
@@ -829,7 +721,7 @@ pub fn pair_map(params: List[Str], args: List[Str]) -> Map[Str, Str] {
 // `case` builds, when its variant is generic, else "". The type arguments come
 // from the flow target when it names the same variant, else from the payload
 // argument; a parameter neither pins stays `any`.
-fn construct_instance(ctx: Ctx, case: Str, expected: Str, arg_nodes: List[Any]) -> Str {
+fn construct_instance(ctx: GoCtx, case: Str, expected: Str, arg_nodes: List[Any]) -> Str {
   let adt = map_get(ctx.ca, case)
   let av = applied_variant(adt, ctx.gv)
   if (!av.generic) { return "" }
@@ -844,7 +736,7 @@ fn construct_instance(ctx: Ctx, case: Str, expected: Str, arg_nodes: List[Any]) 
   }
   let payload = map_get(ctx.cp, case)
   if (arg_nodes.length() > 0 && payload != "") {
-    bound = v3_unify(payload, infer_type(arg_nodes[0], ctx), av.params, bound)
+    bound = go_v3_unify(payload, infer_type(arg_nodes[0], ctx), av.params, bound)
   }
   var args: List[Str] = []
   for (p of av.params) { args = args.push(bound.lookup(p) ?? "any") }
@@ -853,12 +745,12 @@ fn construct_instance(ctx: Ctx, case: Str, expected: Str, arg_nodes: List[Any]) 
 
 // `_go_v3_variant_payload`: the case payload with a generic variant's
 // parameters substituted (`T` -> `Int` for `Mb[Int]`).
-fn variant_payload(ctx: Ctx, case: Str, expected: Str, arg_nodes: List[Any]) -> Str {
+fn variant_payload(ctx: GoCtx, case: Str, expected: Str, arg_nodes: List[Any]) -> Str {
   let payload = map_get(ctx.cp, case)
   let inst = construct_instance(ctx, case, expected, arg_nodes)
   if (inst == "") { return payload }
   let av = applied_variant(inst, ctx.gv)
-  return v3_subst(payload, pair_map(av.params, av.args))
+  return go_v3_subst(payload, pair_map(av.params, av.args))
 }
 
 // `_go_v3_type_args`: `[int64]` for the instantiation `Mb[Int]`, "" for a
@@ -937,7 +829,7 @@ fn ref_name(node: Any) -> Str {
 }
 
 // `_go_v3_infer_type`: the surface type of an expression when knowable, else "".
-fn infer_type(node: Any, ctx: Ctx) -> Str {
+fn infer_type(node: Any, ctx: GoCtx) -> Str {
   if (value_kind(node) != "record") { return "" }
   let w = value_str(value_field(node, "widen"))
   if (w == "Float") { return "Float" }
@@ -988,7 +880,7 @@ fn infer_type(node: Any, ctx: Ctx) -> Str {
       if (is_builtin_ctor(nm)) { return infer_ctor(nm, value_list(value_field(node, "args")), ctx) }
       // issue #2495: `id(p)` answers the instantiation, not `T`
       let g = go_generic_call(nm, value_list(value_field(node, "args")), ctx, value_str(value_field(node, "expected")))
-      if (g.generic) { return v3_subst(map_get(ctx.fr, nm), g.mapping) }
+      if (g.generic) { return go_v3_subst(map_get(ctx.fr, nm), g.mapping) }
       let fr = map_get(ctx.fr, nm)
       if (fr != "") { return fr }
       let er = map_get(ctx.er, nm)
@@ -1037,7 +929,7 @@ fn infer_type(node: Any, ctx: Ctx) -> Str {
   if (k == "record") {
     var names = []
     for (f of value_list(value_field(node, "fields"))) { names = names.push(value_str(value_at(f, 0))) }
-    let tn = record_type_for_fields(ctx, names)
+    let tn = go_record_type_for_fields(ctx, names)
     if (tn == "<<DEFER-record>>") { return "" }
     return tn
   }
@@ -1058,7 +950,7 @@ fn infer_type(node: Any, ctx: Ctx) -> Str {
 // `_go_v3_infer_ctor`: a built-in Opt/Result construction's surface type, when
 // the argument reveals the element type (`Some(7)` is `Opt[Int]`); the side the
 // argument says nothing about stays the erased `any` (item 280).
-fn infer_ctor(case: Str, args: List[Any], ctx: Ctx) -> Str {
+fn infer_ctor(case: Str, args: List[Any], ctx: GoCtx) -> Str {
   var el = ""
   if (args.length() > 0) { el = infer_type(args[0], ctx) }
   if (el == "") { el = "any" }
@@ -1114,7 +1006,7 @@ fn is_checked_form(method: Str) -> Bool {
 // -------------------------------------------------------------- expressions
 // `_infer_arrow_param`: recover an untyped lambda parameter's type from its
 // first use as a binary operand in the body (pre-order DFS), or "".
-fn arrow_param_hint(node: Any, name: Str, ctx: Ctx) -> Str {
+fn arrow_param_hint(node: Any, name: Str, ctx: GoCtx) -> Str {
   if (node_kind(node) == "bin") {
     let l = value_field(node, "left")
     let r = value_field(node, "right")
@@ -1152,7 +1044,7 @@ pub fn has_any_word(t: Str) -> Bool {
   while (i >= 0) {
     let prev = i == 0 ? "" : t.charAt(i - 1)
     let next = i + 3 >= t.length() ? "" : t.charAt(i + 3)
-    if (!is_word_char(prev) && !is_word_char(next)) { return true }
+    if (!go_is_word_char(prev) && !go_is_word_char(next)) { return true }
     let rest = t.slice(i + 1, t.length()).indexOf("any")
     if (rest < 0) { return false }
     i = i + 1 + rest
@@ -1160,7 +1052,7 @@ pub fn has_any_word(t: Str) -> Bool {
   return false
 }
 
-pub fn is_word_char(ch: Str) -> Bool {
+pub fn go_is_word_char(ch: Str) -> Bool {
   if (ch == "") { return false }
   let c = ch.charCodeAt(0)
   if (c >= 48 && c <= 57) { return true }
@@ -1169,7 +1061,7 @@ pub fn is_word_char(ch: Str) -> Bool {
   return c == 95
 }
 
-fn render_bin(node: Any, ctx: Ctx) -> Str {
+fn render_bin(node: Any, ctx: GoCtx) -> Str {
   let op = node_op(node)
   if (op == "??") {
     // `revlOptOr` lives in the Opt preamble; the reference flags the stdlib too.
@@ -1244,7 +1136,7 @@ fn render_bin(node: Any, ctx: Ctx) -> Str {
   return `(${left} ${goop} ${right})`
 }
 
-fn render_un(node: Any, ctx: Ctx) -> Str {
+fn render_un(node: Any, ctx: GoCtx) -> Str {
   let op = node_op(node)
   let operand = render_expr(value_field(node, "operand"), ctx, "")
   if (op == "!") { return `(!${operand})` }
@@ -1261,7 +1153,7 @@ fn render_un(node: Any, ctx: Ctx) -> Str {
   return `<<UNSUPPORTED-UN:${op}>>`
 }
 
-fn render_call(node: Any, ctx: Ctx, expected: Str) -> Str {
+fn render_call(node: Any, ctx: GoCtx, expected: Str) -> Str {
   let callee = value_field(node, "callee")
   if (value_is_null(callee)) { return "<<UNSUPPORTED-EXPR:component-call>>" }
   let cn = value_str(value_field(callee, "name"))
@@ -1319,7 +1211,7 @@ fn render_call(node: Any, ctx: Ctx, expected: Str) -> Str {
 // is the host runtime's FREE function `PoolOpen`, not a method on the family
 // root. "" for anything that is not one of the four roots, or is a root name the
 // document itself bound or declared.
-fn host_constructor(callee: Any, ctx: Ctx) -> Str {
+fn host_constructor(callee: Any, ctx: GoCtx) -> Str {
   if (node_kind(callee) != "field") { return "" }
   let target = value_field(callee, "target")
   let tk = node_kind(target)
@@ -1328,7 +1220,7 @@ fn host_constructor(callee: Any, ctx: Ctx) -> Str {
   if (!(root == "Map" || root == "Pool" || root == "Job" || root == "Stream")) { return "" }
   if (ctx.vt.has(root) || list_contains(ctx.tnames, root)) { return "" }
   let verb = value_str(value_field(callee, "name"))
-  let go = camel(root).concat(camel(verb))
+  let go = go_camel(root).concat(go_camel(verb))
   // item 113: the host Map is generic and Go cannot infer `V` from the
   // argument-less constructor, so a pure-fn `Map.new()` takes the historical
   // surface.
@@ -1336,7 +1228,7 @@ fn host_constructor(callee: Any, ctx: Ctx) -> Str {
   return go
 }
 
-fn render_index(node: Any, ctx: Ctx) -> Str {
+fn render_index(node: Any, ctx: GoCtx) -> Str {
   let tn = value_field(node, "target")
   var target = render_expr(tn, ctx, "")
   if (!is_atomic(node_kind(tn))) { target = `(${target})` }
@@ -1350,7 +1242,7 @@ fn render_index(node: Any, ctx: Ctx) -> Str {
   return `${target}[${index}]`
 }
 
-fn render_list(node: Any, ctx: Ctx, expected: Str) -> Str {
+fn render_list(node: Any, ctx: GoCtx, expected: Str) -> Str {
   var elem = ""
   let pin = expected == "" ? value_str(value_field(node, "expected")) : expected
   if (pin.startsWith("List[") && pin.endsWith("]")) {
@@ -1369,7 +1261,7 @@ fn render_list(node: Any, ctx: Ctx, expected: Str) -> Str {
   return `[]${goelem}{${parts.join(", ")}}`
 }
 
-fn render_arrow(node: Any, ctx: Ctx) -> Str {
+fn render_arrow(node: Any, ctx: GoCtx) -> Str {
   let names = value_list(value_field(node, "params"))
   let ptypes = value_list(value_field(node, "param_types"))
   var declared = []
@@ -1440,7 +1332,7 @@ fn render_arrow(node: Any, ctx: Ctx) -> Str {
 // not be inferred. A Float part routes through the canonical `revlFtoa`
 // (DEFERRED: such a part is excluded from the corpus, since it pulls in the
 // `revlFtoa` helper the scaffold omits).
-fn render_interp(node: Any, ctx: Ctx) -> Str {
+fn render_interp(node: Any, ctx: GoCtx) -> Str {
   var fmt = []
   var args = []
   var pieces = []
@@ -1502,7 +1394,7 @@ fn double_pct(s: Str) -> Str {
 // the case name is used RAW, exactly as the reference. The built-in Opt/Result
 // constructors (`Some`/`None`/`Ok`/`Err`) pull the Opt/Result preambles this
 // slice omits, so they are DEFERRED.
-pub fn render_construct(ctx: Ctx, case: Str, args: List[Str], expected: Str, arg_nodes: List[Any]) -> Str {
+pub fn render_construct(ctx: GoCtx, case: Str, args: List[Str], expected: Str, arg_nodes: List[Any]) -> Str {
   let adt = map_get(ctx.ca, case)
   if (resolved(adt)) {
     // issue #2471: a generic variant construction names its instantiation
@@ -1573,7 +1465,7 @@ pub fn render_construct(ctx: Ctx, case: Str, args: List[Str], expected: Str, arg
 // parenthesised so the `.field` selector binds correctly; the field name is the
 // EXPORTED spelling (`_v3_field_ident` = `_camel`, item 390) — the same spelling
 // the struct decl and literal use, so the read resolves the exported field.
-fn render_field(node: Any, ctx: Ctx) -> Str {
+fn render_field(node: Any, ctx: GoCtx) -> Str {
   let tn = value_field(node, "target")
   var target = render_expr(tn, ctx, "")
   if (!is_atomic(node_kind(tn))) { target = `(${target})` }
@@ -1583,12 +1475,12 @@ fn render_field(node: Any, ctx: Ctx) -> Str {
 // `_go_v3_expr` record branch: a nominal `Struct{f: v, ..}` literal. Go copies by
 // value, so there is no clone (unlike the rust tier); the struct name is inferred
 // from the (sorted) field set. Declared field types pin empty nested collections.
-fn render_record(node: Any, ctx: Ctx) -> Str {
+fn render_record(node: Any, ctx: GoCtx) -> Str {
   let fields = value_list(value_field(node, "fields"))
   var names = []
   for (f of fields) { names = names.push(value_str(value_at(f, 0))) }
-  let tn = record_type_for_fields(ctx, names)
-  let raw_type = map_get(ctx.rbf, sorted_key(names))
+  let tn = go_record_type_for_fields(ctx, names)
+  let raw_type = map_get(ctx.rbf, go_sorted_key(names))
   var body = []
   for (f of fields) {
     let k = value_str(value_at(f, 0))
@@ -1601,7 +1493,7 @@ fn render_record(node: Any, ctx: Ctx) -> Str {
 // `_v3_infer_arm_body`: an arm body's type with its binder in scope, typed as the
 // arm's payload (the scrutinee for a wildcard), else as nothing, never as an
 // outer binding of the same name (issue #3075).
-fn infer_arm_body(arm: Any, st: Str, ctx: Ctx) -> Str {
+fn infer_arm_body(arm: Any, st: Str, ctx: GoCtx) -> Str {
   let body = value_field(arm, "body")
   let bind = value_str(value_field(arm, "bind"))
   if (bind == "" || bind == "_") { return infer_type(body, ctx) }
@@ -1617,7 +1509,7 @@ fn infer_arm_body(arm: Any, st: Str, ctx: Ctx) -> Str {
 // unmatched `_` gets the non-exhaustive panic unless an arm already wilds. The
 // built-in Opt/Result match surface pulls the deferred preambles, so it is
 // DEFERRED (an `Opt[`/`Result[` scrutinee is out of corpus).
-fn render_match(node: Any, ctx: Ctx, expected: Str) -> Str {
+fn render_match(node: Any, ctx: GoCtx, expected: Str) -> Str {
   let scrut_node = value_field(node, "scrutinee")
   let scrutinee = render_expr(scrut_node, ctx, "")
   let st = infer_type(scrut_node, ctx)
@@ -1642,12 +1534,12 @@ fn render_match(node: Any, ctx: Ctx, expected: Str) -> Str {
         var armctx = ctx
         if (bind != "" && bind != "_") {
           armctx = set_vt(ctx, bind, st)
-          direct = direct.push(line(1, `${v3_ident(bind)} := ${scrutinee}`))
-          direct = direct.push(line(1, `_ = ${v3_ident(bind)}`))
+          direct = direct.push(go_line(1, `${v3_ident(bind)} := ${scrutinee}`))
+          direct = direct.push(go_line(1, `_ = ${v3_ident(bind)}`))
         } else {
-          direct = direct.push(line(1, `_ = ${scrutinee}`))
+          direct = direct.push(go_line(1, `_ = ${scrutinee}`))
         }
-        direct = direct.push(line(1, `return ${render_expr(value_field(arm, "body"), armctx, expected)}`))
+        direct = direct.push(go_line(1, `return ${render_expr(value_field(arm, "body"), armctx, expected)}`))
         direct = direct.push("}()")
         return direct.join(newline())
       }
@@ -1669,18 +1561,18 @@ fn render_match(node: Any, ctx: Ctx, expected: Str) -> Str {
   var switch_operand = scrutinee
   if (node_kind(scrut_node) != "var" && node_kind(scrut_node) != "name") {
     let iface_t = st == "" ? "any" : go_type(st, ctx.gv)
-    lines = lines.push(line(1, `var _s ${iface_t} = ${scrutinee}`))
+    lines = lines.push(go_line(1, `var _s ${iface_t} = ${scrutinee}`))
     switch_operand = "_s"
   }
-  lines = lines.push(line(1, `switch _m := ${switch_operand}.(type) {`))
+  lines = lines.push(go_line(1, `switch _m := ${switch_operand}.(type) {`))
   var hasWild = false
   for (arm of arms) {
     let pattern = value_str(value_field(arm, "pattern"))
     if (pattern == "_") {
       hasWild = true
-      lines = lines.push(line(1, "default:"))
-      lines = lines.push(line(2, "_ = _m"))
-      lines = lines.push(line(2, `return ${render_expr(value_field(arm, "body"), ctx, expected)}`))
+      lines = lines.push(go_line(1, "default:"))
+      lines = lines.push(go_line(2, "_ = _m"))
+      lines = lines.push(go_line(2, `return ${render_expr(value_field(arm, "body"), ctx, expected)}`))
     } else {
       var adt = st
       if (!resolved(adt)) { adt = map_get(ctx.ca, pattern) }
@@ -1693,31 +1585,31 @@ fn render_match(node: Any, ctx: Ctx, expected: Str) -> Str {
       if (av.generic) {
         let inst = `${av.head}[${av.args.join(", ")}]`
         case_type = `${v3_ident(av.head)}${pattern}${variant_type_args(inst, ctx.gv)}`
-        payload_type = v3_subst(payload_type, pair_map(av.params, av.args))
+        payload_type = go_v3_subst(payload_type, pair_map(av.params, av.args))
       }
-      lines = lines.push(line(1, `case ${case_type}:`))
+      lines = lines.push(go_line(1, `case ${case_type}:`))
       let bindn = value_field(arm, "bind")
       var armctx = ctx
       if (!value_is_null(bindn) && value_str(bindn) != "" && value_str(bindn) != "_") {
         let bind = value_str(bindn)
         armctx = set_vt(ctx, bind, payload_type)
-        lines = lines.push(line(2, `${v3_ident(bind)} := _m.Value`))
+        lines = lines.push(go_line(2, `${v3_ident(bind)} := _m.Value`))
         // a payload bound but never read in the arm body is a Go
         // `declared and not used` build error; pin it so an unused
         // payload compiles (roadmap item 304)
-        lines = lines.push(line(2, `_ = ${v3_ident(bind)}`))
+        lines = lines.push(go_line(2, `_ = ${v3_ident(bind)}`))
       } else {
-        lines = lines.push(line(2, "_ = _m"))
+        lines = lines.push(go_line(2, "_ = _m"))
       }
-      lines = lines.push(line(2, `return ${render_expr(value_field(arm, "body"), armctx, expected)}`))
+      lines = lines.push(go_line(2, `return ${render_expr(value_field(arm, "body"), armctx, expected)}`))
     }
   }
   if (!hasWild) {
-    lines = lines.push(line(1, "default:"))
-    lines = lines.push(line(2, "_ = _m"))
-    lines = lines.push(line(2, `panic("unreachable: non-exhaustive match")`))
+    lines = lines.push(go_line(1, "default:"))
+    lines = lines.push(go_line(2, "_ = _m"))
+    lines = lines.push(go_line(2, `panic("unreachable: non-exhaustive match")`))
   }
-  lines = lines.push(line(1, "}"))
+  lines = lines.push(go_line(1, "}"))
   lines = lines.push("}()")
   return lines.join(newline())
 }
@@ -1726,7 +1618,7 @@ fn render_match(node: Any, ctx: Ctx, expected: Str) -> Str {
 // handling rather than the concrete-value wildcard shortcut: Go's `any`, a
 // built-in Opt/Result (two-value structs that discriminate on `.Ok`), or a
 // declared user variant.
-fn is_interface(surface: Str, ctx: Ctx) -> Bool {
+fn is_interface(surface: Str, ctx: GoCtx) -> Bool {
   let s = trim(surface)
   if (s == "any") { return true }
   if (s.startsWith("Opt[") && s.endsWith("]")) { return true }
@@ -1747,68 +1639,68 @@ fn has_bind(bind: Str) -> Bool { return bind != "" && bind != "_" }
 
 // A wildcard arm on a two-value match: it binds the WHOLE value (`_m`) at
 // `depth` tabs and returns its body.
-fn wild_arm_lines(arm: Any, ctx: Ctx, expected: Str, st: Str, depth: Int) -> List[Str] {
+fn wild_arm_lines(arm: Any, ctx: GoCtx, expected: Str, st: Str, depth: Int) -> List[Str] {
   let bind = value_str(value_field(arm, "bind"))
   var armctx = ctx
   var out = []
   if (has_bind(bind)) {
     armctx = set_vt(ctx, bind, st)
-    out = out.push(line(depth, `${v3_ident(bind)} := _m`))
-    out = out.push(line(depth, `_ = ${v3_ident(bind)}`))
+    out = out.push(go_line(depth, `${v3_ident(bind)} := _m`))
+    out = out.push(go_line(depth, `_ = ${v3_ident(bind)}`))
   } else {
-    out = out.push(line(depth, "_ = _m"))
+    out = out.push(go_line(depth, "_ = _m"))
   }
-  return out.push(line(depth, `return ${render_expr(value_field(arm, "body"), armctx, expected)}`))
+  return out.push(go_line(depth, `return ${render_expr(value_field(arm, "body"), armctx, expected)}`))
 }
 
 // A payload arm: binds `_m.<field>` (typed `ptype`) at `depth` tabs.
-fn payload_arm_lines(arm: Any, ctx: Ctx, expected: Str, field: Str, ptype: Str, depth: Int) -> List[Str] {
+fn payload_arm_lines(arm: Any, ctx: GoCtx, expected: Str, field: Str, ptype: Str, depth: Int) -> List[Str] {
   let bind = value_str(value_field(arm, "bind"))
   var armctx = ctx
   var out = []
   if (has_bind(bind)) {
     armctx = set_vt(ctx, bind, ptype)
-    out = out.push(line(depth, `${v3_ident(bind)} := _m.${field}`))
-    out = out.push(line(depth, `_ = ${v3_ident(bind)}`))
+    out = out.push(go_line(depth, `${v3_ident(bind)} := _m.${field}`))
+    out = out.push(go_line(depth, `_ = ${v3_ident(bind)}`))
   } else {
-    out = out.push(line(depth, `_ = _m.${field}`))
+    out = out.push(go_line(depth, `_ = _m.${field}`))
   }
-  return out.push(line(depth, `return ${render_expr(value_field(arm, "body"), armctx, expected)}`))
+  return out.push(go_line(depth, `return ${render_expr(value_field(arm, "body"), armctx, expected)}`))
 }
 
 // `_go_v3_match_opt` / `_go_v3_match_result`, which differ only in their
 // patterns and payload fields: `yes` / `no` are `[pattern, field, type]` for the
 // present (`.Ok`) and absent sides. Opt's absent side carries no payload (an
 // empty field), so its arm binds nothing.
-fn match_two_value(node: Any, ctx: Ctx, expected: Str, scrutinee: Str, st: Str,
+fn match_two_value(node: Any, ctx: GoCtx, expected: Str, scrutinee: Str, st: Str,
                    exp_t: Str, yes: List[Str], no: List[Str]) -> Str {
   let arms = value_list(value_field(node, "arms"))
   let yes_arm = arm_named(arms, yes[0])
   let no_arm = arm_named(arms, no[0])
   let wild = arm_named(arms, "_")
-  var lines = [`func() ${exp_t} {`, line(1, `_m := ${scrutinee}`)]
+  var lines = [`func() ${exp_t} {`, go_line(1, `_m := ${scrutinee}`)]
   // A wildcard is the ONLY arm: no discrimination, evaluate its body once.
   if (yes_arm.length() == 0 && no_arm.length() == 0 && wild.length() > 0) {
     lines = lines.concat(wild_arm_lines(wild[0], ctx, expected, st, 1))
     return lines.push("}()").join(newline())
   }
-  lines = lines.push(line(1, "if _m.Ok {"))
+  lines = lines.push(go_line(1, "if _m.Ok {"))
   if (yes_arm.length() > 0) {
     lines = lines.concat(payload_arm_lines(yes_arm[0], ctx, expected, yes[1], yes[2], 2))
   } else {
     if (wild.length() > 0) { lines = lines.concat(wild_arm_lines(wild[0], ctx, expected, st, 2)) }
-    else { lines = lines.push(line(2, `panic("unreachable: non-exhaustive match")`)) }
+    else { lines = lines.push(go_line(2, `panic("unreachable: non-exhaustive match")`)) }
   }
-  lines = lines.push(line(1, "}"))
+  lines = lines.push(go_line(1, "}"))
   if (no_arm.length() > 0) {
     if (no[1] == "") {
-      lines = lines.push(line(1, `return ${render_expr(value_field(no_arm[0], "body"), ctx, expected)}`))
+      lines = lines.push(go_line(1, `return ${render_expr(value_field(no_arm[0], "body"), ctx, expected)}`))
     } else {
       lines = lines.concat(payload_arm_lines(no_arm[0], ctx, expected, no[1], no[2], 1))
     }
   } else {
     if (wild.length() > 0) { lines = lines.concat(wild_arm_lines(wild[0], ctx, expected, st, 1)) }
-    else { lines = lines.push(line(1, `panic("unreachable: non-exhaustive match")`)) }
+    else { lines = lines.push(go_line(1, `panic("unreachable: non-exhaustive match")`)) }
   }
   return lines.push("}()").join(newline())
 }
@@ -1924,14 +1816,14 @@ fn split_generic_args(inner: Str) -> List[Str] {
 
 // `_v3_subst`: `surface` with each whole-word type parameter replaced from
 // `mapping`.
-pub fn v3_subst(surface: Str, mapping: Map[Str, Str]) -> Str {
+pub fn go_v3_subst(surface: Str, mapping: Map[Str, Str]) -> Str {
   if (mapping.keys().length() == 0) { return surface }
   var out = ""
   var word = ""
   var i = 0
   while (i < surface.length()) {
     let ch = surface.charAt(i)
-    if (is_word_char(ch)) { word = word.concat(ch) }
+    if (go_is_word_char(ch)) { word = word.concat(ch) }
     else {
       if (word != "") { out = out.concat(mapping.lookup(word) ?? word) }
       word = ""
@@ -1946,7 +1838,7 @@ pub fn v3_subst(surface: Str, mapping: Map[Str, Str]) -> Str {
 // `_v3_unify`: bind the type parameters `pattern` mentions from the matching
 // parts of `actual` (`List[T]` against `List[Int]` binds `T` to `Int`); an
 // `any` actual binds nothing.
-pub fn v3_unify(pattern: Str, actual: Str, params: List[Str], bound: Map[Str, Str]) -> Map[Str, Str] {
+pub fn go_v3_unify(pattern: Str, actual: Str, params: List[Str], bound: Map[Str, Str]) -> Map[Str, Str] {
   let p = trim_str(pattern)
   let a = trim_str(actual)
   if (list_contains(params, p)) {
@@ -1961,7 +1853,7 @@ pub fn v3_unify(pattern: Str, actual: Str, params: List[Str], bound: Map[Str, St
     if (ps.length() == as_.length()) {
       var b = bound
       var i = 0
-      while (i < ps.length()) { b = v3_unify(ps[i], as_[i], params, b); i = i + 1 }
+      while (i < ps.length()) { b = go_v3_unify(ps[i], as_[i], params, b); i = i + 1 }
       return b
     }
   }
@@ -1970,7 +1862,7 @@ pub fn v3_unify(pattern: Str, actual: Str, params: List[Str], bound: Map[Str, St
 
 // The type parameters of a callee's signature, by the rule `fn_type_params`
 // applies to a definition (the reference's `function_tparams` table).
-fn callee_tparams(name: Str, ctx: Ctx) -> List[Str] {
+fn callee_tparams(name: Str, ctx: GoCtx) -> List[Str] {
   var found: List[Str] = []
   var surfaces = function_params(ctx.signatures, name)
   surfaces = surfaces.push(map_get(ctx.fr, name))
@@ -1982,7 +1874,7 @@ fn callee_tparams(name: Str, ctx: Ctx) -> List[Str] {
     }
   }
   for (surface of surfaces) {
-    for (word of type_words(surface)) {
+    for (word of go_type_words(surface)) {
       if (word.length() == 1 && "ABCDEFGHIJKLMNOPQRSTUVWXYZ".indexOf(word) >= 0 && !list_contains(ctx.tnames, word) && !list_contains(found, word)) {
         found = found.push(word)
       }
@@ -2001,7 +1893,7 @@ type GenericCall = { generic: Bool, params: List[Str], mapping: Map[Str, Str], t
 // A type parameter the arguments leave unbound is then bound from `expected`,
 // the type the result flows into (a `let` annotation, a parameter, a return),
 // by unifying the declared return against it (issue #2545).
-fn go_generic_call(name: Str, arg_nodes: List[Any], ctx: Ctx, expected: Str) -> GenericCall {
+fn go_generic_call(name: Str, arg_nodes: List[Any], ctx: GoCtx, expected: Str) -> GenericCall {
   let tparams = callee_tparams(name, ctx)
   if (tparams.length() == 0) { return { generic: false, params: [], mapping: Map.empty(), tparams: [] } }
   let params = function_params(ctx.signatures, name)
@@ -2010,17 +1902,17 @@ fn go_generic_call(name: Str, arg_nodes: List[Any], ctx: Ctx, expected: Str) -> 
   while (i < params.length() && i < arg_nodes.length()) {
     let actual = infer_type(arg_nodes[i], ctx)
     var mentions = false
-    for (w of type_words(actual)) { if (list_contains(tparams, w)) { mentions = true } }
-    if (actual != "" && !mentions) { bound = v3_unify(params[i], actual, tparams, bound) }
+    for (w of go_type_words(actual)) { if (list_contains(tparams, w)) { mentions = true } }
+    if (actual != "" && !mentions) { bound = go_v3_unify(params[i], actual, tparams, bound) }
     i = i + 1
   }
   var unbound = false
   for (t of tparams) { if (!bound.has(t)) { unbound = true } }
-  if (expected != "" && unbound) { bound = v3_unify(map_get(ctx.fr, name), expected, tparams, bound) }
+  if (expected != "" && unbound) { bound = go_v3_unify(map_get(ctx.fr, name), expected, tparams, bound) }
   var mapping: Map[Str, Str] = Map.empty()
   for (t of tparams) { mapping = mapping.set(t, bound.lookup(t) ?? "any") }
   var subst: List[Str] = []
-  for (p of params) { subst = subst.push(v3_subst(p, mapping)) }
+  for (p of params) { subst = subst.push(go_v3_subst(p, mapping)) }
   return { generic: true, params: subst, mapping: mapping, tparams: tparams }
 }
 
@@ -2029,11 +1921,11 @@ fn go_generic_call(name: Str, arg_nodes: List[Any], ctx: Ctx, expected: Str) -> 
 // type binds it; else "". The list runs up to the last return-only parameter
 // (Go infers the trailing rest) and is written only when every parameter in
 // it is bound.
-fn explicit_instantiation(name: Str, g: GenericCall, ctx: Ctx) -> Str {
+fn explicit_instantiation(name: Str, g: GenericCall, ctx: GoCtx) -> Str {
   if (!g.generic) { return "" }
   let params = function_params(ctx.signatures, name)
   var used: List[Str] = []
-  for (p of params) { for (w of type_words(p)) { used = used.push(w) } }
+  for (p of params) { for (w of go_type_words(p)) { used = used.push(w) } }
   var last = 0 - 1
   var i = 0
   while (i < g.tparams.length()) {
@@ -2185,7 +2077,7 @@ fn add_read(acc: HintAcc, key: Str, kind: Str, other: Str) -> HintAcc {
 // The `let`-body flow analysis must type the locals FORWARD in document order
 // (`_push_evidence`'s scratch): a binding in scope is spelled by its source
 // name, but its type lives under its binding key.
-fn scoped_infer(node: Any, scope: Map[Str, Str], scratch: Map[Str, Str], ctx: Ctx) -> Str {
+fn scoped_infer(node: Any, scope: Map[Str, Str], scratch: Map[Str, Str], ctx: GoCtx) -> Str {
   var vt: Map[Str, Str] = ctx.vt
   for (nm of scope.keys()) {
     let k = map_get(scope, nm)
@@ -2197,7 +2089,7 @@ fn scoped_infer(node: Any, scope: Map[Str, Str], scratch: Map[Str, Str], ctx: Ct
 // Walk an expression: record the read position every binding reference
 // occupies, the flow target a call or record literal declares, and the `push`
 // aliases `_flow_through_assigns` carries.
-fn scan_expr_pos(node: Any, scope: Map[Str, Str], acc: HintAcc, ctx: Ctx, pos: Str, other: Str) -> HintAcc {
+fn scan_expr_pos(node: Any, scope: Map[Str, Str], acc: HintAcc, ctx: GoCtx, pos: Str, other: Str) -> HintAcc {
   if (value_kind(node) == "list") {
     var la = acc
     for (child of value_list(node)) { la = scan_expr_pos(child, scope, la, ctx, "other", "") }
@@ -2262,11 +2154,11 @@ fn scan_expr_pos(node: Any, scope: Map[Str, Str], acc: HintAcc, ctx: Ctx, pos: S
   return a
 }
 
-fn scan_expr(node: Any, scope: Map[Str, Str], acc: HintAcc, ctx: Ctx) -> HintAcc {
+fn scan_expr(node: Any, scope: Map[Str, Str], acc: HintAcc, ctx: GoCtx) -> HintAcc {
   return scan_expr_pos(node, scope, acc, ctx, "other", "")
 }
 
-fn scan_call_offers(n: Any, scope: Map[Str, Str], acc: HintAcc, ctx: Ctx) -> HintAcc {
+fn scan_call_offers(n: Any, scope: Map[Str, Str], acc: HintAcc, ctx: GoCtx) -> HintAcc {
   let callee = value_field(n, "callee")
   if (node_kind(callee) != "var") { return acc }
   let cn = value_str(value_field(callee, "name"))
@@ -2288,11 +2180,11 @@ fn scan_call_offers(n: Any, scope: Map[Str, Str], acc: HintAcc, ctx: Ctx) -> Hin
   return a
 }
 
-fn scan_record_offers(n: Any, scope: Map[Str, Str], acc: HintAcc, ctx: Ctx) -> HintAcc {
+fn scan_record_offers(n: Any, scope: Map[Str, Str], acc: HintAcc, ctx: GoCtx) -> HintAcc {
   let fields = value_list(value_field(n, "fields"))
   var names: List[Str] = []
   for (f of fields) { names = names.push(value_str(value_at(f, 0))) }
-  let raw = map_get(ctx.rbf, sorted_key(names))
+  let raw = map_get(ctx.rbf, go_sorted_key(names))
   var a = acc
   if (resolved(raw)) {
     for (f of fields) {
@@ -2307,7 +2199,7 @@ fn scan_record_offers(n: Any, scope: Map[Str, Str], acc: HintAcc, ctx: Ctx) -> H
   return a
 }
 
-fn scan_stmts(stmts: List[Any], scope: Map[Str, Str], acc: HintAcc, ctx: Ctx) -> HintWalk {
+fn scan_stmts(stmts: List[Any], scope: Map[Str, Str], acc: HintAcc, ctx: GoCtx) -> HintWalk {
   var sc = scope
   var a = acc
   for (st of stmts) {
@@ -2318,7 +2210,7 @@ fn scan_stmts(stmts: List[Any], scope: Map[Str, Str], acc: HintAcc, ctx: Ctx) ->
   return { scope: sc, acc: a }
 }
 
-fn scan_stmt(st: Any, scope: Map[Str, Str], acc: HintAcc, ctx: Ctx) -> HintWalk {
+fn scan_stmt(st: Any, scope: Map[Str, Str], acc: HintAcc, ctx: GoCtx) -> HintWalk {
   let step = node_step(st)
   var a = acc
   if (step == "let") {
@@ -2614,14 +2506,14 @@ pub fn finish_scan(acc: HintAcc, fallback: Str, appends: Bool) -> HintScan {
 }
 
 // `_v3_flow_hints` + the untyped-empty-list analysis, in one body walk.
-pub fn flow_hints(body: List[Any], ret_type: Str, ctx: Ctx) -> HintScan {
+pub fn flow_hints(body: List[Any], ret_type: Str, ctx: GoCtx) -> HintScan {
   var scope: Map[Str, Str] = Map.empty()
   for (k of ctx.vt.keys()) { scope = scope.set(k, k) }
   return finish_scan(scan_stmts(body, scope, empty_acc(scope), ctx).acc, "List[any]", true)
 }
 
 // The kind dispatch, mirroring `_go_v3_expr`'s branch order (post-widen).
-fn render_inner(node: Any, ctx: Ctx, expected: Str) -> Str {
+fn render_inner(node: Any, ctx: GoCtx, expected: Str) -> Str {
   let kind = node_kind(node)
   if (kind == "lit") { return go_v3_lit(node) }
   if (kind == "var" || kind == "name") {
@@ -2677,7 +2569,7 @@ fn render_inner(node: Any, ctx: Ctx, expected: Str) -> Str {
 // `_go_v3_expr`'s builtin arm: a scan-loop read is answered from the rune in
 // hand; anything else renders its receiver (parenthesised when not atomic) and
 // its arguments, then dispatches on the method.
-fn render_builtin(node: Any, ctx: Ctx) -> Str {
+fn render_builtin(node: Any, ctx: GoCtx) -> Str {
   let scanned = scan_read(node, ctx)
   if (scanned != "") { return scanned }
   let tn = value_field(node, "target")
@@ -2799,7 +2691,7 @@ fn checked_div_text(method: Str, target: Str, arg: Str) -> Str {
 
 // `_go_v3_optchain`: `?.field` / `?.method(..)` as `revlOptMap` over the Opt
 // payload. The closure's result type is inferred so Go can infer `B`.
-fn render_optchain(node: Any, ctx: Ctx, kind: Str) -> Str {
+fn render_optchain(node: Any, ctx: GoCtx, kind: Str) -> Str {
   let tn = value_field(node, "target")
   let target = render_expr(tn, ctx, "")
   let tt = infer_type(tn, ctx)
@@ -2828,7 +2720,7 @@ fn render_optchain(node: Any, ctx: Ctx, kind: Str) -> Str {
 // positionally, so the literal needs its expected Map type (the flow target,
 // else the annotation the frontend threaded onto the node); the reference
 // refuses an unpinned one, and so does this port, by name.
-fn render_maplit(node: Any, ctx: Ctx, expected: Str) -> Str {
+fn render_maplit(node: Any, ctx: GoCtx, expected: Str) -> Str {
   var exp = expected
   if (exp == "") { exp = value_str(value_field(node, "expected")) }
   if (exp.startsWith("Map[") && exp.endsWith("]")) {
@@ -2840,7 +2732,7 @@ fn render_maplit(node: Any, ctx: Ctx, expected: Str) -> Str {
 
 // The `widen` coercion markers (docs/arithmetic.md): render the conversion the
 // reference makes visible, then dispatch the un-widened node.
-fn render_expr(node: Any, ctx: Ctx, expected: Str) -> Str {
+fn render_expr(node: Any, ctx: GoCtx, expected: Str) -> Str {
   let w = value_str(value_field(node, "widen"))
   if (w == "Float") {
     if (node_kind(node) == "lit") {
@@ -2854,7 +2746,7 @@ fn render_expr(node: Any, ctx: Ctx, expected: Str) -> Str {
 }
 
 // -------------------------------------------------------------- statements
-pub fn emit_stmts(nodes: List[Any], ctx: Ctx, indent: Int) -> Sout {
+pub fn emit_stmts(nodes: List[Any], ctx: GoCtx, indent: Int) -> Sout {
   var lines = []
   var c = ctx
   var preceding = []
@@ -2976,7 +2868,7 @@ fn scan_shape(loop: Any, preceding: List[Any], fn_body: List[Any]) -> List[Str] 
 
 // `_go_v3_scan_read`: the rune already in hand for a read inside a scan loop,
 // or "" when this read is not one.
-fn scan_read(node: Any, ctx: Ctx) -> Str {
+fn scan_read(node: Any, ctx: GoCtx) -> Str {
   if (ctx.sc.keys().length() == 0) { return "" }
   let method = value_str(value_field(node, "method"))
   if (!is_scan_read_method(method)) { return "" }
@@ -2993,7 +2885,7 @@ fn scan_read(node: Any, ctx: Ctx) -> Str {
 // `_go_v3_self_rebind`: a write the frontend proved uniquely owned (item 445)
 // lowers to Go's destructive form instead of the persistent helper's copy.
 // "" when the assignment does not qualify.
-fn self_rebind(node: Any, ctx: Ctx, name: Str) -> Str {
+fn self_rebind(node: Any, ctx: GoCtx, name: Str) -> Str {
   if (!value_bool(value_field(node, "unique"))) { return "" }
   let value = value_field(node, "value")
   if (node_kind(value) != "builtin") { return "" }
@@ -3034,7 +2926,7 @@ fn concat_pieces(node: Any, name: Str) -> List[Any] {
   return []
 }
 
-fn builder_candidates(node: Any, ctx: Ctx) -> List[Str] {
+fn builder_candidates(node: Any, ctx: GoCtx) -> List[Str] {
   var names = []
   let name = value_str(value_field(node, "name"))
   if (value_str(value_field(node, "step")) == "assign" && map_get(ctx.vt, name) == "Str" &&
@@ -3058,7 +2950,7 @@ fn builder_safe(node: Any, name: Str) -> Bool {
   return true
 }
 
-fn with_builders(ctx: Ctx, builders: Map[Str, Str], seq: Int) -> Ctx {
+fn with_builders(ctx: GoCtx, builders: Map[Str, Str], seq: Int) -> GoCtx {
   return {
     vt: ctx.vt, fr: ctx.fr, er: ctx.er, signatures: ctx.signatures,
     ca: ctx.ca, cp: ctx.cp, rbf: ctx.rbf, rf: ctx.rf, variants: ctx.variants,
@@ -3074,7 +2966,7 @@ fn with_builders(ctx: Ctx, builders: Map[Str, Str], seq: Int) -> Ctx {
 // A generated builder name joins the reserved set, as the reference's
 // `reserved_idents.add(builder)` does; the set outlives the function it was
 // built for, which is what an in-file test's builders see (`emit_tests`).
-fn with_reserved(ctx: Ctx, reserved: Map[Str, Str]) -> Ctx {
+fn with_reserved(ctx: GoCtx, reserved: Map[Str, Str]) -> GoCtx {
   return {
     vt: ctx.vt, fr: ctx.fr, er: ctx.er, signatures: ctx.signatures,
     ca: ctx.ca, cp: ctx.cp, rbf: ctx.rbf, rf: ctx.rf, variants: ctx.variants,
@@ -3087,7 +2979,7 @@ fn with_reserved(ctx: Ctx, reserved: Map[Str, Str]) -> Ctx {
   }
 }
 
-fn open_builders(node: Any, ctx: Ctx, indent: Int) -> Sout {
+fn open_builders(node: Any, ctx: GoCtx, indent: Int) -> Sout {
   var c = ctx
   var out = []
   for (name of builder_candidates(value_field(node, "body"), ctx)) {
@@ -3098,8 +2990,8 @@ fn open_builders(node: Any, ctx: Ctx, indent: Int) -> Sout {
         seq = seq + 1
         builder = `_revlSB${seq}`
       }
-      out = out.push(line(indent, `var ${builder} ${c.strings_alias}.Builder`))
-      out = out.push(line(indent, `${builder}.WriteString(${v3_ident(name)})`))
+      out = out.push(go_line(indent, `var ${builder} ${c.strings_alias}.Builder`))
+      out = out.push(go_line(indent, `${builder}.WriteString(${v3_ident(name)})`))
       c = with_builders(c, c.builders.set(name, builder), seq + 1)
       c = with_reserved(c, c.reserved.set(builder, "1"))
     }
@@ -3107,14 +2999,14 @@ fn open_builders(node: Any, ctx: Ctx, indent: Int) -> Sout {
   return { lines: out, ctx: c }
 }
 
-fn close_builders(before: Ctx, current: Ctx, indent: Int) -> Sout {
+fn close_builders(before: GoCtx, current: GoCtx, indent: Int) -> Sout {
   var out = []
   var seq = before.builder_seq
   while (seq < current.builder_seq) {
     let builder = `_revlSB${seq}`
     for (name of current.builders.keys()) {
       if (map_get(current.builders, name) == builder) {
-        out = out.push(line(indent, `${v3_ident(name)} = ${builder}.String()`))
+        out = out.push(go_line(indent, `${v3_ident(name)} = ${builder}.String()`))
       }
     }
     seq = seq + 1
@@ -3122,7 +3014,7 @@ fn close_builders(before: Ctx, current: Ctx, indent: Int) -> Sout {
   return { lines: out, ctx: with_builders(current, before.builders, current.builder_seq) }
 }
 
-fn v3_stmt(node: Any, ctx: Ctx, indent: Int, preceding: List[Any]) -> Sout {
+fn v3_stmt(node: Any, ctx: GoCtx, indent: Int, preceding: List[Any]) -> Sout {
   let step = node_step(node)
   if (step == "let") {
     let raw = value_str(value_field(node, "name"))
@@ -3141,7 +3033,7 @@ fn v3_stmt(node: Any, ctx: Ctx, indent: Int, preceding: List[Any]) -> Sout {
       // refusal channel, so a refusal is one named marker.
       inferred = map_get(ctx.et, key)
       if (inferred == "") {
-        return { lines: [line(indent, "<<UNSUPPORTED-EMPTY-LIST-TYPE>>")], ctx: nctx }
+        return { lines: [go_line(indent, "<<UNSUPPORTED-EMPTY-LIST-TYPE>>")], ctx: nctx }
       }
     }
     if (inferred != "") { nctx = set_vt(nctx, raw, inferred) }
@@ -3153,14 +3045,14 @@ fn v3_stmt(node: Any, ctx: Ctx, indent: Int, preceding: List[Any]) -> Sout {
     // two-value struct) type, not the concrete case `:=` would infer (item 280).
     let pinned = inferred != "" && is_interface(inferred, ctx)
     if (got == "int64" || got == "float64" || pinned) {
-      out = out.push(line(indent, `var ${nm} ${got} = ${value}`))
+      out = out.push(go_line(indent, `var ${nm} ${got} = ${value}`))
     } else if (nm == "_") {
       // the blank identifier declares nothing (issue #3074)
-      out = out.push(line(indent, `_ = ${value}`))
+      out = out.push(go_line(indent, `_ = ${value}`))
     } else {
-      out = out.push(line(indent, `${nm} := ${value}`))
+      out = out.push(go_line(indent, `${nm} := ${value}`))
     }
-    if (nm != "_") { out = out.push(line(indent, `_ = ${nm}`)) }
+    if (nm != "_") { out = out.push(go_line(indent, `_ = ${nm}`)) }
     return { lines: out, ctx: nctx }
   }
   if (step == "assign") {
@@ -3171,43 +3063,43 @@ fn v3_stmt(node: Any, ctx: Ctx, indent: Int, preceding: List[Any]) -> Sout {
       let pieces = concat_pieces(value_field(node, "value"), raw)
       if (pieces.length() > 0) {
         var out = []
-        for (piece of pieces) { out = out.push(line(indent, `${builder}.WriteString(${render_expr(piece, ctx, "")})`)) }
+        for (piece of pieces) { out = out.push(go_line(indent, `${builder}.WriteString(${render_expr(piece, ctx, "")})`)) }
         return { lines: out, ctx: ctx }
       }
     }
     let destructive = self_rebind(node, ctx, nm)
-    if (destructive != "") { return { lines: [line(indent, destructive)], ctx: ctx } }
+    if (destructive != "") { return { lines: [go_line(indent, destructive)], ctx: ctx } }
     let value = render_expr(value_field(node, "value"), ctx, map_get(ctx.vt, raw))
-    return { lines: [line(indent, `${nm} = ${value}`)], ctx: ctx }
+    return { lines: [go_line(indent, `${nm} = ${value}`)], ctx: ctx }
   }
   if (step == "return") {
     let e = value_field(node, "expr")
-    if (value_is_null(e)) { return { lines: [line(indent, "return")], ctx: ctx } }
-    return { lines: [line(indent, `return ${render_expr(e, ctx, ctx.rt)}`)], ctx: ctx }
+    if (value_is_null(e)) { return { lines: [go_line(indent, "return")], ctx: ctx } }
+    return { lines: [go_line(indent, `return ${render_expr(e, ctx, ctx.rt)}`)], ctx: ctx }
   }
   if (step == "if") {
-    var out = [line(indent, `if ${render_expr(value_field(node, "cond"), ctx, "")} {`)]
+    var out = [go_line(indent, `if ${render_expr(value_field(node, "cond"), ctx, "")} {`)]
     let thenR = emit_stmts(value_list(value_field(node, "then")), ctx, indent + 1)
     out = out.concat(thenR.lines)
     var c = thenR.ctx
     let els = value_list(value_field(node, "else"))
     if (els.length() > 0) {
-      out = out.push(line(indent, "} else {"))
+      out = out.push(go_line(indent, "} else {"))
       let elseR = emit_stmts(els, c, indent + 1)
       out = out.concat(elseR.lines)
       c = elseR.ctx
     }
-    out = out.push(line(indent, "}"))
+    out = out.push(go_line(indent, "}"))
     return { lines: out, ctx: c }
   }
   if (step == "while") {
     let opened = open_builders(node, ctx, indent)
     let scan = scan_shape(node, preceding, ctx.body)
     if (scan.length() == 0) {
-      var out = opened.lines.push(line(indent, `for ${render_expr(value_field(node, "cond"), opened.ctx, "")} {`))
+      var out = opened.lines.push(go_line(indent, `for ${render_expr(value_field(node, "cond"), opened.ctx, "")} {`))
       let bodyR = emit_stmts(value_list(value_field(node, "body")), opened.ctx, indent + 1)
       out = out.concat(bodyR.lines)
-      out = out.push(line(indent, "}"))
+      out = out.push(go_line(indent, "}"))
       let closed = close_builders(ctx, bodyR.ctx, indent)
       return { lines: out.concat(closed.lines), ctx: closed.ctx }
     }
@@ -3215,11 +3107,11 @@ fn v3_stmt(node: Any, ctx: Ctx, indent: Int, preceding: List[Any]) -> Sout {
     let key = `${scan[0]}|${scan[1]}`
     let rune = `_revlR${opened.ctx.scan_seq}`
     let inner = with_scan(opened.ctx, opened.ctx.sc.set(key, rune), opened.ctx.scan_seq + 1)
-    var out = opened.lines.push(line(indent, `for _, ${rune} := range ${v3_ident(scan[0])} {`))
-    out = out.push(line(indent + 1, `_ = ${rune}`))
+    var out = opened.lines.push(go_line(indent, `for _, ${rune} := range ${v3_ident(scan[0])} {`))
+    out = out.push(go_line(indent + 1, `_ = ${rune}`))
     let bodyR = emit_stmts(value_list(value_field(node, "body")), inner, indent + 1)
     out = out.concat(bodyR.lines)
-    out = out.push(line(indent, "}"))
+    out = out.push(go_line(indent, "}"))
     let closed = close_builders(ctx, bodyR.ctx, indent)
     let done = with_scan(closed.ctx, closed.ctx.sc.remove(key), closed.ctx.scan_seq)
     return { lines: out.concat(closed.lines), ctx: done }
@@ -3234,45 +3126,45 @@ fn v3_stmt(node: Any, ctx: Ctx, indent: Int, preceding: List[Any]) -> Sout {
       fctx = set_vt(ctx, raw, itt.slice(5, itt.length() - 1))
     }
     let opened = open_builders(node, fctx, indent)
-    var out = opened.lines.push(line(indent, `for _, ${bind} := range ${render_expr(itnode, opened.ctx, "")} {`))
-    out = out.push(line(indent + 1, `_ = ${bind}`))
+    var out = opened.lines.push(go_line(indent, `for _, ${bind} := range ${render_expr(itnode, opened.ctx, "")} {`))
+    out = out.push(go_line(indent + 1, `_ = ${bind}`))
     let bodyR = emit_stmts(value_list(value_field(node, "body")), opened.ctx, indent + 1)
     out = out.concat(bodyR.lines)
-    out = out.push(line(indent, "}"))
+    out = out.push(go_line(indent, "}"))
     let closed = close_builders(fctx, bodyR.ctx, indent)
     return { lines: out.concat(closed.lines), ctx: closed.ctx }
   }
   if (step == "expr") {
-    return { lines: [line(indent, `_ = ${render_expr(value_field(node, "expr"), ctx, "")}`)], ctx: ctx }
+    return { lines: [go_line(indent, `_ = ${render_expr(value_field(node, "expr"), ctx, "")}`)], ctx: ctx }
   }
   if (step == "assert") {
     let expr = render_expr(value_field(node, "expr"), ctx, "")
-    var out = [line(indent, `if !(${expr}) {`)]
+    var out = [go_line(indent, `if !(${expr}) {`)]
     if (ctx.tn != "") {
       // inside an in-file `test`: the `*testing.T` receiver fails the case
-      out = out.push(line(indent + 1, `${ctx.tn}.Fatalf("assertion failed: %s", ${go_string(strip_marks(expr))})`))
+      out = out.push(go_line(indent + 1, `${ctx.tn}.Fatalf("assertion failed: %s", ${go_string(strip_marks(expr))})`))
     } else {
       // issue #1356: an assert in an ORDINARY `fn` body, where no
       // `*testing.T` is in scope, is a runtime fault: go's is `panic`.
-      out = out.push(line(indent + 1, `panic("assertion failed: " + ${go_string(strip_marks(expr))})`))
+      out = out.push(go_line(indent + 1, `panic("assertion failed: " + ${go_string(strip_marks(expr))})`))
     }
-    out = out.push(line(indent, "}"))
+    out = out.push(go_line(indent, "}"))
     return { lines: out, ctx: ctx }
   }
   // item 379 / 391: bare loop control -> the host keyword (frame-neutral).
-  if (step == "break") { return { lines: [line(indent, "break")], ctx: ctx } }
-  if (step == "continue") { return { lines: [line(indent, "continue")], ctx: ctx } }
-  return { lines: [line(indent, `<<UNSUPPORTED-STEP:${step}>>`)], ctx: ctx }
+  if (step == "break") { return { lines: [go_line(indent, "break")], ctx: ctx } }
+  if (step == "continue") { return { lines: [go_line(indent, "continue")], ctx: ctx } }
+  return { lines: [go_line(indent, `<<UNSUPPORTED-STEP:${step}>>`)], ctx: ctx }
 }
 
 // `_V3_TYPE_WORD.findall`: the identifier words of a surface type, in order.
-pub fn type_words(surface: Str) -> List[Str] {
+pub fn go_type_words(surface: Str) -> List[Str] {
   var out: List[Str] = []
   var word = ""
   var i = 0
   while (i < surface.length()) {
     let ch = surface.charAt(i)
-    if (is_word_char(ch)) { word = word.concat(ch) }
+    if (go_is_word_char(ch)) { word = word.concat(ch) }
     else {
       if (word != "") { out = out.push(word) }
       word = ""
@@ -3294,7 +3186,7 @@ pub fn listed_type_params(fnode: Any, surfaces: List[Str]) -> ListedTparams {
   if (listed.length() == 0) { return { given: false, names: [] } }
   var used: List[Str] = []
   for (surface of surfaces) {
-    for (word of type_words(surface)) { used = used.push(word) }
+    for (word of go_type_words(surface)) { used = used.push(word) }
   }
   var names: List[Str] = []
   for (t of listed) {

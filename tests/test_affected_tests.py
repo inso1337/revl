@@ -430,6 +430,10 @@ def test_selfhost_emitter_dependents_stay_narrow():
         "tests/test_selfhost_coverage.py",
         "tests/test_selfhost_emit_go.py",
         "tests/test_selfhost_line_coverage.py",
+        # The `pub`-name rule of the self-host program (issue #3777): a helper
+        # two modules both export refuses the whole-program compile, which no
+        # per-file oracle runs.
+        "tests/test_selfhost_pub_names_3777.py",
     ]
 
 
