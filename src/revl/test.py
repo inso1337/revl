@@ -772,12 +772,15 @@ def _ts_foreground(argv: list, cwd: Path, timeout: int,
                                        encoding="utf-8", errors="surrogateescape",
                                        start_new_session=True, env=env)
             stdout, stderr = process.communicate(timeout=timeout)
-        except BaseException as error:
+        except BaseException:
             # Any exit from the wait (the bound, a signal, ...) must take the
-            # group down: SIGTERM first, SIGKILL after a grace period.
+            # group down: SIGTERM first, SIGKILL after a grace period. Shielded,
+            # so a signal during the grace is recorded and the SIGKILL still
+            # runs; a recorded signal then wins over the bound's own failure.
+            stop.shield()
             if process is not None:
                 _ts_stop_group(process, max(5, timeout // 10))
-            if not isinstance(error, RunnerStopped):
+            if stop.signum is None:
                 raise
     if stop.signum is not None:
         print(stop.line("during the ts tier's vitest run (vitest runs no "

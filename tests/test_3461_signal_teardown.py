@@ -170,8 +170,10 @@ mark, pidfile, mode = sys.argv[1:4]
 open(pidfile, "w").write(str(os.getpid()))
 def term(_signum, _frame):
     with open(mark, "a") as f: f.write("term\\n")
-    sys.exit(0)
-signal.signal(signal.SIGTERM, term if mode == "exit" else signal.SIG_IGN)
+    if mode == "exit":
+        sys.exit(0)
+# "exit" stops on SIGTERM, "note" records it and keeps running, "ignore" ignores it
+signal.signal(signal.SIGTERM, signal.SIG_IGN if mode == "ignore" else term)
 with open(mark, "a") as f: f.write("ready\\n")
 while True:
     time.sleep(0.1)
@@ -243,3 +245,22 @@ def test_ts_sends_sigkill_after_the_grace_period(tmp_path):
     # a 30 s bound gives the 5 s minimum grace: the child ignores SIGTERM
     # and is gone only because SIGKILL followed it
     assert 4.5 <= waited < 30, waited
+
+
+def test_ts_sigterm_during_the_timeout_grace_still_kills_the_group(tmp_path):
+    """The bound fires, the group is sent SIGTERM and ignores it; a SIGTERM to
+    the runner inside the grace must not cut the SIGKILL that follows."""
+    mark = tmp_path / "ts-mark.txt"
+    process, pidfile = _run_ts_child(tmp_path, mark, "note", bound=2)
+    try:
+        _wait_for(mark, "ready", process)
+        # "term" in the marker: the bound fired and the grace has begun
+        _wait_for(mark, "term", process)
+        process.send_signal(signal.SIGTERM)
+        out, err = _finish(process)
+        assert not _group_alive(int(pidfile.read_text().strip())), "the group survived"
+    finally:
+        _reap_group(pidfile)
+    assert process.returncode == 143, (out, err)
+    assert "stopped by SIGTERM during the ts tier's vitest run" in out, (out, err)
+    assert "Traceback" not in err, err

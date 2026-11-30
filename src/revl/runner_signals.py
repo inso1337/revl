@@ -46,6 +46,18 @@ class Stop:
     def __init__(self) -> None:
         self.signum: "int | None" = None
         self.second = False
+        self._record = None  # the recording handler, once installed
+
+    def shield(self) -> None:
+        """Switch both signals to the recording handler from here on.
+
+        For a teardown the runner starts itself (a ts bound that fired, say):
+        a signal that arrives during it is recorded, as `signum` when it is
+        the first, and cannot cut the teardown short.
+        """
+        if self._record is not None:
+            for each in SIGNALS:
+                signal.signal(each, self._record)
 
     @property
     def name(self) -> str:
@@ -68,10 +80,15 @@ class Stop:
 def stop_on_signal():
     """Install the handlers for the `with` block; yields the `Stop` record."""
     stop = Stop()
+    noted = []
 
-    def record(_signum, _frame) -> None:
-        if not stop.second:
+    def record(signum, _frame) -> None:
+        if stop.signum is None:
+            stop.signum = signum
+        else:
             stop.second = True
+        if not noted:
+            noted.append(True)
             # os.write, not print: the main thread may be inside a write to
             # the same stream, and a buffered stream refuses a reentrant call
             try:
@@ -81,17 +98,22 @@ def stop_on_signal():
 
     def first(signum, _frame) -> None:
         stop.signum = signum
-        for each in SIGNALS:
-            signal.signal(each, record)
+        stop.shield()
         raise RunnerStopped(signum)
 
+    # set before `first` can run, so its shield always has a handler to install
+    stop._record = record
     try:
         previous = {each: signal.signal(each, first) for each in SIGNALS}
-    except ValueError:  # not the main thread
-        yield stop
-        return
+    except ValueError:  # not the main thread: no handler can be installed
+        previous = None
+        stop._record = None
     try:
         yield stop
     finally:
-        for each, handler in previous.items():
-            signal.signal(each, handler)
+        if previous is not None:
+            # record first, so a signal that lands between the two restores
+            # cannot raise out of this `finally`
+            stop.shield()
+            for each, handler in previous.items():
+                signal.signal(each, handler)
