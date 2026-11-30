@@ -11123,24 +11123,23 @@ fn mth_rebind_in(pm: ProvM, scope: List[Str], marks: List[Int], i: Int) -> Verd 
 // is judged against the enclosing scope and stays in it. A block arm is not
 // read, as in `mth_rebind`.
 fn act_rebind(comp: CompD) -> Verd {
-  let ss = comp.setup
   var scope = comp_req_keys(comp)
   var marks: List[Int] = []
   var effs: List[Bool] = []
   var i = 0
-  while (i < ss.length()) {
-    let s = ss[i]
+  while (i < comp.setup.length()) {
+    let s = comp.setup[i]
     let inEff = effs.length() > 0 && effs[effs.length() - 1]
     if (s.kind == "scope_open") {
       marks = marks.push(scope.length())
       effs = effs.push(s.edge == "effect-block")
       i += 1
     } else if (s.kind == "arm_open") {
-      i = arm_skip(ss, i + 1, 0)
+      i = arm_skip(comp.setup, i + 1, 0)
     } else if (s.kind == "scope_close" && marks.length() > 0) {
       let n = marks.length() - 1
       scope = scope.slice(0, marks[n])
-      let tail = i > 0 ? ss[i - 1] : s
+      let tail = i > 0 ? comp.setup[i - 1] : s
       if (effs[n] && i > 0 && tail.bind != "") {
         if (contains(scope, tail.bind)) { return act_rebind_verd(comp, tail) }
         scope = scope.push(tail.bind)
@@ -11149,7 +11148,7 @@ fn act_rebind(comp: CompD) -> Verd {
       effs = effs.slice(0, n)
       i += 1
     } else {
-      let isTail = inEff && i + 1 < ss.length() && ss[i + 1].kind == "scope_close"
+      let isTail = inEff && i + 1 < comp.setup.length() && comp.setup[i + 1].kind == "scope_close"
       if (s.bind != "" && !isTail) {
         if (contains(scope, s.bind)) { return act_rebind_verd(comp, s) }
         scope = scope.push(s.bind)
