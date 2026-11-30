@@ -1371,6 +1371,40 @@ def test_native_ir_version(lower_to_ir, rel):
         assert native["ir_version"] == reference["ir_version"]
 
 
+_STORE = "service Store { fn open(k: Str) -> Int fn close(h: Int) }\n"
+_CALC = "service Calc { fn score(n: Int) -> Int }\n"
+
+
+@pytest.mark.parametrize("source, version", [
+    # an `if` inside a provide method is not one of the component's own
+    # statements, so it leaves the document at 1
+    (_CALC + "component A provides calc: Calc {\n  provide calc {\n"
+     "    fn score(n) {\n      if (n > 1) { return 1 }\n      return 0\n"
+     "    }\n  }\n}\n", 1),
+    # a component-body `if` guarding a `fail` is
+    (_STORE + "component G requires store: Store {\n"
+     "  if (1 > 0) { fail \"no\" }\n}\n", 3),
+    # an effect block with pure setup is, and one with only its acquisition
+    # is not
+    (_STORE + "component S requires store: Store {\n  let h = effect {\n"
+     "    let k = \"a\"\n    store.open(k)\n  } undo store.close(h)\n}\n", 3),
+    (_STORE + "component S requires store: Store {\n  let h = effect {\n"
+     "    store.open(\"a\")\n  } undo store.close(h)\n}\n", 1),
+])
+def test_native_ir_version_reads_the_components_own_statements(
+        lower_to_ir, source, version):
+    """`uses_components_2` reads `comp.body`: an `if` or `fail` statement, or
+    an effect with setup, raises the document to 3. The native producer
+    scanned the whole component span for the words `if` and `fail`, so a
+    provide method's `if` raised it too (method_control_flow.rvl) and an
+    effect block's setup did not."""
+    reference = compile_source(source)
+    native = json.loads(lower_to_ir(source))
+    assert reference["ir_version"] == version
+    assert native["ir_version"] == version
+    assert native["components"] == reference["components"]
+
+
 def test_native_ir_is_emitter_ready(lower_to_ir):
     """The strongest proof: the reference python emitter applied to the NATIVE IR
     produces the SAME bytes as applied to the reference IR (services_basic) — the
