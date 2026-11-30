@@ -23127,7 +23127,11 @@ fn collect_nonlink(ts: List[Token], pg: Prog, hands: List[MHand],
                                                                pg.fns, ts),
                                                comp.line),
                                 comp.line)
-        let v = effect_stmt_or(sv, cv, comp.line)
+        // issue #3900: the missing-undo check runs once the acquisition is
+        // lowered, so a walk refusal raised while lowering it, on its line, is
+        // raised first
+        let v = es_missing_undo(sv.v) && cv.line == sv.line && es_acq_refusal(cv.v) ? cv
+          : effect_stmt_or(sv, cv, comp.line)
         if (v.v != "") {
           refs = refs.push(v)
           poisoned = poisoned.push(comp.name)
@@ -28532,8 +28536,10 @@ fn es_zeros(n: Int) -> Str {
   return out
 }
 
-// `repr(str)` for an ASCII value; "" for any other, whose escapes depend on
-// the Unicode printable table.
+// `repr(str)`. A non-ASCII character is kept as written, as python keeps a
+// printable one; of the others only the Latin-1 ones (C1 controls, no-break
+// space, soft hyphen) are escaped, so a rarer unprintable one is the only
+// case where the text can differ.
 fn es_str_repr(v: Str) -> Str {
   let q = v.indexOf("'") >= 0 && v.indexOf("\"") < 0 ? "\"" : "'"
   var out = q
@@ -28541,20 +28547,23 @@ fn es_str_repr(v: Str) -> Str {
   while (k < v.length()) {
     let c = v.codepoint_at(k)
     let ch = v.charAt(k)
-    if (c >= 128) { return "" }
     if (ch == q || c == 92) { out = out.concat("\\").concat(ch) }
     else if (c == 9) { out = out.concat("\\t") }
     else if (c == 10) { out = out.concat("\\n") }
     else if (c == 13) { out = out.concat("\\r") }
-    else if (c < 32 || c == 127) { out = out.concat("\\x").concat(es_hex2(c)) }
+    else if (c < 32 || (c >= 127 && c <= 160) || c == 173) {
+      out = out.concat("\\x").concat(es_hex2(c))
+    }
     else { out = out.concat(ch) }
     k += 1
   }
   return out.concat(q)
 }
 
-// `repr(float)` for a literal of at most 15 significant digits, which is the
-// shortest spelling that reads back; "" for a longer one or one out of range.
+// `repr(float)`: the literal's significant digits in python's layout. Up to
+// 17 digits that is the repr whenever the literal is already the shortest
+// spelling that reads back (always, up to 15); a longer one keeps its digits,
+// where python rounds. "" for one out of range, which is refused as infinite.
 fn es_float_repr(text: Str) -> Str {
   let ei = text.indexOf("e")
   let man = ei >= 0 ? text.slice(0, ei) : text
@@ -28585,7 +28594,7 @@ fn es_float_repr(text: Str) -> Str {
     ds = ds.slice(0, ds.length() - 1)
   }
   if (ds == "") { return "0.0" }
-  if (ds.length() > 15 || decpt > 308 || decpt < 0 - 306) { return "" }
+  if (decpt > 309 || decpt < 0 - 323) { return "" }
   if (decpt > 16 || decpt < 0 - 3) {
     let e = decpt - 1
     let mag = e < 0 ? 0 - e : e
@@ -28606,17 +28615,49 @@ fn es_no_undo_msg(head: Str) -> Str {
 
 // The PARSE-stage rule: the first undo-less `spawn`, or effect whose
 // acquisition is not a bare name, in any component body, in source order, as
-// the reference's parser raises it. A statement-level parse error on an
-// earlier line is raised first, at its own stage.
+// the reference's parser raises it. A statement-level parse error ahead of the
+// effect statement is raised first, at its own stage: one on an earlier line,
+// or one on the same line that the source up to the statement already draws.
 fn effect_no_undo_scan(ts: List[Token]) -> Verd {
-  let ev = es_no_undo_first(ts)
+  let hit = es_no_undo_first(ts)
+  let ev = hit.v
   if (ev.v == "") { return ev }
   let sv = stmt_parse_scan(ts)
   if (sv.v != "" && sv.line > 0 && sv.line < ev.line) { return no_verd() }
+  if (sv.v != "" && sv.line == ev.line && stmt_parse_scan(es_cut(ts, hit.h)).v != "") {
+    return no_verd()
+  }
   return ev
 }
 
-fn es_no_undo_first(ts: List[Token]) -> Verd {
+// A parse-stage refusal and the statement head it sits at.
+type EsHit = { v: Verd, h: Int }
+
+// The tokens before `h`, with every bracket still open there closed on `h`'s
+// line: the source up to that statement, as the parser has read it.
+fn es_cut(ts: List[Token], h: Int) -> List[Token] {
+  var open: List[Str] = []
+  var k = 0
+  while (k < h) {
+    let kd = tkc(ts, k).kind
+    if (kd == "{" || kd == "(" || kd == "[") { open = open.push(kd) }
+    if ((kd == "}" || kd == ")" || kd == "]") && open.length() > 0) {
+      open = open.slice(0, open.length() - 1)
+    }
+    k += 1
+  }
+  let ln = tkc(ts, h).line
+  var out = ts.slice(0, h)
+  var o = open.length() - 1
+  while (o >= 0) {
+    let c = open[o] == "{" ? "}" : (open[o] == "(" ? ")" : "]")
+    out = out.push(mk_tok(c, c, ln))
+    o -= 1
+  }
+  return out.push(mk_tok("eof", "", ln))
+}
+
+fn es_no_undo_first(ts: List[Token]) -> EsHit {
   let spans = model_comp_spans(ts)
   var s = 0
   while (s < spans.length()) {
@@ -28625,18 +28666,31 @@ fn es_no_undo_first(ts: List[Token]) -> Verd {
       let h = es_effect_head(ts, i)
       if (h != 0 - 1 && !es_has_undo(ts, i, spans[s].shi + 1)) {
         if (atw(ts, atw(ts, i + 1, "await") ? i + 2 : i + 1, "spawn")) {
-          return mk_verd(tagged("G4", es_spawn_no_undo_msg()), tkc(ts, h).line)
+          return { v: mk_verd(tagged("G4", es_spawn_no_undo_msg()), tkc(ts, h).line), h: h }
         }
         let q = es_acq(ts, i, spans[s].shi + 1)
         if (q.ok && !q.deferred) {
-          return mk_verd(tagged("G4", es_no_undo_msg(q.head)), tkc(ts, h).line)
+          return { v: mk_verd(tagged("G4", es_no_undo_msg(q.head)), tkc(ts, h).line), h: h }
         }
       }
       i += 1
     }
     s += 1
   }
-  return no_verd()
+  return { v: no_verd(), h: 0 - 1 }
+}
+
+// Whether `v` is the component-stage missing-undo verdict of `es_step_verd`.
+fn es_missing_undo(v: Str) -> Bool {
+  return v.indexOf("G4|effect has no `undo` and ") == 0
+    || v.indexOf("G4|effect has no site `undo`: ") == 0
+}
+
+// Whether `v` is a refusal the lowering of an acquisition raises: an
+// undeclared name (G1), a type error (T1), an emission call not marked `emit`.
+fn es_acq_refusal(v: Str) -> Bool {
+  return v.indexOf("G1|") == 0 || v.indexOf("T1|") == 0
+    || (v.indexOf("G4|call to emission `") == 0 && v.indexOf("` must be marked `emit`") > 0)
 }
 
 fn es_spawn_no_undo_msg() -> Str {
@@ -28827,6 +28881,10 @@ fn effect_stmt_verd(ts: List[Token], cname: Str, cx: Ctx, wit: List[Str]) -> Ver
           i = e
         } else {
           if (depth == 0) {
+            if (atw(ts, i, "if") && es_head_at(ts, i)) {
+              let g = es_guard(ts, i)
+              if (g.v.v != "") { return g.v }
+            }
             let w = es_step_verd(ts, i, spans[s].shi + 1, cx, wit, false)
             if (w.v != "") { return w }
           }
@@ -28841,6 +28899,52 @@ fn effect_stmt_verd(ts: List[Token], cname: Str, cx: Ctx, wit: List[Str]) -> Ver
     s += 1
   }
   return no_verd()
+}
+
+// lower.py `_lower_component_guard_stmts`: an activation `if` guard holds
+// only `fail` and nested guards, so an undo-less effect (any statement) in one
+// is refused when the lowering reaches it. `h` is the index just past the
+// guard, -1 for a shape this reader does not decide.
+fn es_guard(ts: List[Token], i: Int) -> EsHit {
+  let none = { v: no_verd(), h: 0 - 1 }
+  if (!atk(ts, i + 1, "(")) { return none }
+  let c = close_paren(ts, i + 1)
+  if (c == 0 - 1 || !atk(ts, c, "{")) { return none }
+  let e = close_brace(ts, c)
+  if (e == 0 - 1) { return none }
+  let b = es_guard_body(ts, c, e)
+  if (b.v.v != "" || b.h == 0 - 1) { return b }
+  if (!atw(ts, e, "else")) { return { v: no_verd(), h: e } }
+  if (atw(ts, e + 1, "if")) { return es_guard(ts, e + 1) }
+  if (!atk(ts, e + 1, "{")) { return none }
+  let e2 = close_brace(ts, e + 1)
+  if (e2 == 0 - 1) { return none }
+  return es_guard_body(ts, e + 1, e2)
+}
+
+// The statements of the guard block `{b .. e}` (`e` just past its `}`).
+fn es_guard_body(ts: List[Token], b: Int, e: Int) -> EsHit {
+  var j = b + 1
+  while (j < e - 1) {
+    if (atk(ts, j, ";")) {
+      j += 1
+    } else if (atw(ts, j, "fail")) {
+      let r = expr_at(ts, j + 1)
+      if (is_bad(r.e) || r.i <= j) { return { v: no_verd(), h: 0 - 1 } }
+      j = r.i
+    } else if (atw(ts, j, "if")) {
+      let g = es_guard(ts, j)
+      if (g.v.v != "" || g.h == 0 - 1) { return g }
+      j = g.h
+    } else {
+      return { v: mk_verd(tagged("G6", es_guard_msg()), tkc(ts, j).line), h: e }
+    }
+  }
+  return { v: no_verd(), h: e }
+}
+
+fn es_guard_msg() -> Str {
+  return "only `fail` (and nested `if` guards) may appear in a component guard"
 }
 
 // The component's one verdict when a component-stage effect rule also fires.
