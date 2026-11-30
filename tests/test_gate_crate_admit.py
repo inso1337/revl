@@ -121,7 +121,12 @@ _CROSS_CHECK_EXCLUSIONS = {
         "48 KB, moved out of emit_py.rvl (#3622), which was excluded for the "
         "same reason. Larger than parser.rvl, 90 s release (#333).",
     "selfhost/emit_ts.rvl":
-        "133 KB. >20 s debug measured; larger than parser.rvl (#333).",
+        "124 KB entry of the split TypeScript emitter (#3777). The whole emitter "
+        "was excluded at 133 KB (>20 s debug measured); the entry is 4x "
+        "parser.rvl, which costs 90 s release (#333).",
+    "selfhost/emit_ts_core.rvl":
+        "137 KB, moved out of emit_ts.rvl (#3777), which was excluded for the "
+        "same reason. Larger than parser.rvl, 90 s release (#333).",
     "selfhost/emit_java.rvl":
         "149 KB, the largest. >20 s debug measured, and a release run was "
         "still going at 570 s without completing (#333).",

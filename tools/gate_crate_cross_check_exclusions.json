@@ -14,6 +14,7 @@
     "selfhost/emit_rust.rvl",
     "selfhost/emit_rust_core.rvl",
     "selfhost/emit_ts.rvl",
+    "selfhost/emit_ts_core.rvl",
     "selfhost/emit_wasm.rvl",
     "selfhost/parser.rvl"
   ]
