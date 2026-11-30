@@ -29862,18 +29862,23 @@ fn cir_if_end(ts: List[Token], i: Int) -> Int {
 fn cir_method_stmts(ts: List[Token], lo: Int, hi: Int, cx: CCtx, sc: List[Bind], hostSc: List[Str], acc: Str, top: Bool) -> IrRes {
   if (lo >= hi || atk(ts, lo, "}")) { return mk_irres(true, acc) }
   if (atk(ts, lo, ";")) { return cir_method_stmts(ts, lo + 1, hi, cx, sc, hostSc, acc, top) }
-  if (atw(ts, lo, "effect")) {
-    if (atw(ts, lo + 1, "spawn")) { return cir_fail_why(ts, lo, "a `spawn` that is not bound to a handle") }
-    let acq = expr_at(ts, lo + 1)
+  // issue #1897: `verified effect …` heads a method statement too, and only a
+  // witnessed acquisition takes it (the reference refuses a site `undo`)
+  let mef = atw(ts, lo, "verified") ? lo + 1 : lo
+  let mver = mef == lo + 1
+  if (atw(ts, mef, "effect")) {
+    if (atw(ts, mef + 1, "spawn")) { return cir_fail_why(ts, lo, "a `spawn` that is not bound to a handle") }
+    let acq = expr_at(ts, mef + 1)
     if (is_bad(acq.e)) { return cir_fail_why(ts, lo, "an `effect` acquisition") }
-    let ae = cir_expr(acq.e, sc, hostSc, cx_at(cx, tkc(ts, lo + 1).line))
+    let ae = cir_expr(acq.e, sc, hostSc, cx_at(cx, tkc(ts, mef + 1).line))
     if (!ae.ok) { return cir_fail_why(ts, lo, "an `effect` acquisition outside the producer's expression surface") }
     if (!atw(ts, acq.i, "undo")) {
       if (!is_witnessed_acq(acq.e, cx)) { return cir_fail_why(ts, lo, "an acquisition without `undo` that is not a witnessed extern") }
-      let wstep = "{\"step\": \"effect\", \"acquire\": ".concat(ae.js).concat("}")
+      let wstep = with_verified("{\"step\": \"effect\", \"acquire\": ".concat(ae.js).concat("}"), mver)
       let wacc = acc == "" ? wstep : acc.concat(", ").concat(wstep)
       return cir_method_stmts(ts, acq.i, hi, cx, sc, hostSc, wacc, top)
     }
+    if (mver) { return cir_fail_why(ts, lo, "a `verified` method effect with a site `undo`") }
     let und = expr_at(ts, acq.i + 1)
     if (is_bad(und.e)) { return cir_fail_why(ts, lo, "an `effect` undo expression") }
     let ue = cir_expr(und.e, sc, hostSc, cx_at(cx, tkc(ts, acq.i + 1).line))
@@ -30480,6 +30485,15 @@ fn step_async(js: Str) -> Str {
   return js.slice(0, js.length() - 1).concat(", \"async\": true}")
 }
 
+// The additive `"verified": true` flag on an activation effect spelled
+// `verified effect …` (syntax-2.0 §7, inverse round-trip testing). The
+// reference sets it after `bind` and `setup`, ahead of `async` and `inverse`,
+// and an unmarked effect carries no key.
+fn with_verified(js: Str, v: Bool) -> Str {
+  if (!v) { return js }
+  return js.slice(0, js.length() - 1).concat(", \"verified\": true}")
+}
+
 // The additive `"inverse"` provenance key (issue #1859), spliced onto an
 // already-closed step object exactly as `step_async` splices `"async"`. An
 // empty verdict writes NO key: the reference appends one only when the site has
@@ -30938,10 +30952,14 @@ fn cir_body(ts: List[Token], i: Int, end: Int, cx: CCtx,
   // spawn production, so the head is read at the token level here exactly as
   // the gate's statement reader reads it, and the acquire node is BUILT rather
   // than parsed out of an `Expr`.
-  if (atw(ts, i, "let") && atk(ts, i + 2, "=") && atw(ts, i + 3, "effect")
-      && atw(ts, i + 4, "spawn")) {
+  // `let x = verified effect …`: the marker sits between `=` and `effect`, so
+  // `ef` is the `effect` token either way and the step takes the flag
+  let ef = atw(ts, i + 3, "verified") ? i + 4 : i + 3
+  let ver = ef == i + 4
+  if (atw(ts, i, "let") && atk(ts, i + 2, "=") && atw(ts, ef, "effect")
+      && atw(ts, ef + 1, "spawn")) {
     let name = tkc(ts, i + 1).text
-    let sp = cir_spawn(ts, i + 4, sc, hostSc, cx_at(cx, tkc(ts, i + 4).line))
+    let sp = cir_spawn(ts, ef + 1, sc, hostSc, cx_at(cx, tkc(ts, ef + 1).line))
     if (!sp.ok) { return cir_fail(ts, i) }
     if (!atw(ts, sp.i, "undo")) { return cir_fail(ts, i) }
     // the handle's INSTANCE provenance (the reference's `env.type_env[h] =
@@ -30958,29 +30976,29 @@ fn cir_body(ts: List[Token], i: Int, end: Int, cx: CCtx,
     // tearing down behind a bare `noResidue: true`.
     // issue #2086: `bind` is appended LAST, after the inverse's own keys, as
     // `_lower_effect_step` does (`step["bind"] = bind` after the body is built).
-    let step = with_inverse("{\"step\": \"let-effect\", \"acquire\": ".concat(sp.js)
-      .concat(", \"undo\": ").concat(ue.js).concat(", \"bind\": ").concat(jstr(safe)).concat("}"),
+    let step = with_inverse(with_verified("{\"step\": \"let-effect\", \"acquire\": ".concat(sp.js)
+      .concat(", \"undo\": ").concat(ue.js).concat(", \"bind\": ").concat(jstr(safe)).concat("}"), ver),
       "asserted")
     let nacc = acc == "" ? step : acc.concat(", ").concat(step)
     return cir_body(ts, und.i, end, cx, provs, sc2, hostSc, nacc)
   }
-  if (atw(ts, i, "let") && atk(ts, i + 2, "=") && atw(ts, i + 3, "effect")) {
+  if (atw(ts, i, "let") && atk(ts, i + 2, "=") && atw(ts, ef, "effect")) {
     let name = tkc(ts, i + 1).text
     // `let x = effect await <acq> undo <undo>`: the `await` marker sits between
     // `effect` and the acquisition and colours the STEP, not the expression.
     // The effect BLOCK form below is never spelled with one (`effect await {`
     // is not a surface), so the marker only shifts the plain acquisition.
-    let isAsync = atw(ts, i + 4, "await")
-    let aq0 = isAsync ? i + 5 : i + 4
+    let isAsync = atw(ts, ef + 1, "await")
+    let aq0 = isAsync ? ef + 2 : ef + 1
     // `effect await spawn …` is not a surface, and the plain spelling was
     // handled above, so any `spawn` still reaching here keeps refusing.
     if (atw(ts, aq0, "spawn")) { return cir_fail(ts, i) }
     // the effect BLOCK form: pure setup runs before the acquisition, and the
     // acquisition is the block's tail expression
-    if (!isAsync && atk(ts, i + 4, "{")) {
-      let bend = close_brace(ts, i + 4)
+    if (!isAsync && atk(ts, ef + 1, "{")) {
+      let bend = close_brace(ts, ef + 1)
       if (bend == 0 - 1) { return cir_fail(ts, i) }
-      let blk = cir_effect_block(ts, i + 5, bend - 1, cx, sc, hostSc)
+      let blk = cir_effect_block(ts, ef + 2, bend - 1, cx, sc, hostSc)
       if (!blk.ok) { return cir_fail(ts, i) }
       // typed by the tail acquisition over the OUTER scope: the reference
       // infers it after dropping the block's setup-let types (issue #2198)
@@ -31007,7 +31025,7 @@ fn cir_body(ts: List[Token], i: Int, end: Int, cx: CCtx,
       if (blk.setup != "") {
         bstep = bstep.concat(", \"setup\": [").concat(blk.setup).concat("]")
       }
-      bstep = with_inverse(bstep.concat("}"), binv)
+      bstep = with_inverse(with_verified(bstep.concat("}"), ver), binv)
       let bacc = acc == "" ? bstep : acc.concat(", ").concat(bstep)
       return cir_body(ts, bnext, end, cx, provs, bsc, hostSc, bacc)
     }
@@ -31027,24 +31045,30 @@ fn cir_body(ts: List[Token], i: Int, end: Int, cx: CCtx,
     if (is_bad(und.e)) { return cir_fail(ts, i) }
     let ue = cir_expr(und.e, sc2, hostSc2, cx_at(cx, tkc(ts, acq.i + 1).line))
     if (!ue.ok) { return cir_fail(ts, i) }
-    let step0 = "{\"step\": \"let-effect\", \"acquire\": ".concat(ae.js)
-      .concat(", \"undo\": ").concat(ue.js).concat(", \"bind\": ").concat(jstr(safe)).concat("}")
-    let step1 = with_inverse(step0, site_effect_inverse(acq.e, ae.js, und.e, ue.js,
+    let step0 = with_verified("{\"step\": \"let-effect\", \"acquire\": ".concat(ae.js)
+      .concat(", \"undo\": ").concat(ue.js).concat(", \"bind\": ").concat(jstr(safe)).concat("}"), ver)
+    // `async` before `inverse`, as `_admit_effect_async` runs ahead of the
+    // site's inverse judgment
+    let step1 = isAsync ? step_async(step0) : step0
+    let step = with_inverse(step1, site_effect_inverse(acq.e, ae.js, und.e, ue.js,
       hostSc2, cx_at(cx, tkc(ts, acq.i + 1).line)))
-    let step = isAsync ? step_async(step1) : step1
     let nacc = acc == "" ? step : acc.concat(", ").concat(step)
     return cir_body(ts, und.i, end, cx, provs, sc2, hostSc2, nacc)
   }
-  if (atw(ts, i, "effect")) {
-    let isAsync = atw(ts, i + 1, "await")
-    let aq0 = isAsync ? i + 2 : i + 1
+  // `verified effect …`: the marker heads the statement, so `uef` is its
+  // `effect` token either way and the step takes the flag
+  let uef = atw(ts, i, "verified") ? i + 1 : i
+  let uver = uef == i + 1
+  if (atw(ts, uef, "effect")) {
+    let isAsync = atw(ts, uef + 1, "await")
+    let aq0 = isAsync ? uef + 2 : uef + 1
     if (atw(ts, aq0, "spawn")) { return cir_fail(ts, i) }
     // the unbound effect BLOCK: the `let`-bound block form above with no
     // `bind`, so the step keys run `acquire`, `undo`, `setup`, `inverse`
-    if (!isAsync && atk(ts, i + 1, "{")) {
-      let bend = close_brace(ts, i + 1)
+    if (!isAsync && atk(ts, uef + 1, "{")) {
+      let bend = close_brace(ts, uef + 1)
       if (bend == 0 - 1) { return cir_fail(ts, i) }
-      let blk = cir_effect_block(ts, i + 2, bend - 1, cx, sc, hostSc)
+      let blk = cir_effect_block(ts, uef + 2, bend - 1, cx, sc, hostSc)
       if (!blk.ok) { return cir_fail(ts, i) }
       var bstep = "{\"step\": \"effect\", \"acquire\": ".concat(blk.acq)
       var bnext = bend
@@ -31063,7 +31087,7 @@ fn cir_body(ts: List[Token], i: Int, end: Int, cx: CCtx,
       if (blk.setup != "") {
         bstep = bstep.concat(", \"setup\": [").concat(blk.setup).concat("]")
       }
-      bstep = with_inverse(bstep.concat("}"), binv)
+      bstep = with_inverse(with_verified(bstep.concat("}"), uver), binv)
       let bacc = acc == "" ? bstep : acc.concat(", ").concat(bstep)
       return cir_body(ts, bnext, end, cx, provs, sc, hostSc, bacc)
     }
@@ -31073,7 +31097,7 @@ fn cir_body(ts: List[Token], i: Int, end: Int, cx: CCtx,
     if (!ae.ok) { return cir_fail(ts, i) }
     if (!atw(ts, acq.i, "undo")) {
       if (!is_witnessed_acq(acq.e, cx)) { return cir_fail(ts, i) }
-      let wstep0 = "{\"step\": \"effect\", \"acquire\": ".concat(ae.js).concat("}")
+      let wstep0 = with_verified("{\"step\": \"effect\", \"acquire\": ".concat(ae.js).concat("}"), uver)
       let wstep = isAsync ? step_async(wstep0) : wstep0
       let wacc = acc == "" ? wstep : acc.concat(", ").concat(wstep)
       return cir_body(ts, acq.i, end, cx, provs, sc, hostSc, wacc)
@@ -31082,11 +31106,13 @@ fn cir_body(ts: List[Token], i: Int, end: Int, cx: CCtx,
     if (is_bad(und.e)) { return cir_fail(ts, i) }
     let ue = cir_expr(und.e, sc, hostSc, cx_at(cx, tkc(ts, acq.i + 1).line))
     if (!ue.ok) { return cir_fail(ts, i) }
-    let step0 = "{\"step\": \"effect\", \"acquire\": ".concat(ae.js)
-      .concat(", \"undo\": ").concat(ue.js).concat("}")
-    let step1 = with_inverse(step0, site_effect_inverse(acq.e, ae.js, und.e, ue.js,
+    let step0 = with_verified("{\"step\": \"effect\", \"acquire\": ".concat(ae.js)
+      .concat(", \"undo\": ").concat(ue.js).concat("}"), uver)
+    // `async` before `inverse`, as `_admit_effect_async` runs ahead of the
+    // site's inverse judgment
+    let step1 = isAsync ? step_async(step0) : step0
+    let step = with_inverse(step1, site_effect_inverse(acq.e, ae.js, und.e, ue.js,
       hostSc, cx_at(cx, tkc(ts, acq.i + 1).line)))
-    let step = isAsync ? step_async(step1) : step1
     let nacc = acc == "" ? step : acc.concat(", ").concat(step)
     return cir_body(ts, und.i, end, cx, provs, sc, hostSc, nacc)
   }
