@@ -1506,6 +1506,59 @@ def test_native_ir_orders_async_before_inverse(lower_to_ir, stmt):
     assert native["components"] == reference["components"]
 
 
+_SOCK = ("type Sock = { fd: Int }\n"
+         "extern pure fn close_sock(h: Sock) = @py { return None }\n"
+         "extern acquire fn open_sock() -> Sock undo close_sock(result)"
+         " = @py { return {\"fd\": 1} }\n")
+_FS = "service FS {\n  emission fn write(p: Str)\n}\n"
+
+
+@pytest.mark.parametrize("header, stmt", [
+    (_PUT_W, "let r = effect put_w(\"a\")"),
+    (_PUT_W, "let r = verified effect put_w(\"a\")"),
+    (_SOCK, "let s = effect shared open_sock() undo close_sock(s)"),
+    (_SOCK, "let s = verified effect shared open_sock() undo close_sock(s)"),
+    ("", "let src = effect Stream.source() replay(4) undo src.close()"),
+    ("", "let src = verified effect Stream.source() replay(from: \"orders\")"
+         " undo src.close()"),
+    ("", "let l = effect lease fs.write(path=\"/tmp\") ttl 10m uses 3"
+         " undo l.revoke()"),
+    (_FS, "let l = effect lease fs.write(path=\"/tmp/\") uses 2 undo l.revoke()"),
+], ids=["witnessed", "verified-witnessed", "shared", "verified-shared",
+        "replay-count", "verified-replay-cursor", "lease", "lease-on-key"])
+def test_native_ir_lowers_bound_effect_qualifiers(lower_to_ir, header, stmt):
+    """A bound activation effect with no `undo` (a witnessed acquisition), the
+    `shared` ownership marker, a stream source's `replay(...)` declaration and a
+    capability lease each lower to the reference's `let-effect` step, keys in
+    the reference's order. The native producer withheld the component's body
+    for every one of them."""
+    reqs = " requires fs: FS" if header == _FS else ""
+    source = header + "component C" + reqs + " {\n  " + stmt + "\n}\n"
+    reference = compile_source(source)
+    native = json.loads(lower_to_ir(source))
+    assert native["ir_version"] == reference["ir_version"]
+    step = reference["components"][0]["body"][0]
+    assert list(native["components"][0]["body"][0]) == list(step)
+    # dict equality ignores key order; the serialized form does not
+    assert json.dumps(native["components"]) == json.dumps(reference["components"])
+
+
+@pytest.mark.parametrize("header, stmt", [
+    (_PUT_W, "let r = effect shared put_w(\"a\")"),
+    ("", "let s = effect shared Stream.source() undo s.close()"),
+], ids=["witnessed", "host"])
+def test_native_ir_refuses_shared_without_a_resource_handle(lower_to_ir, header, stmt):
+    """`effect shared` counts the holders of a resource handle, so an
+    acquisition that yields none is refused (G7) with the reference's message,
+    and the component's body is withheld rather than lowered with a `mode`."""
+    source = header + "component C {\n  " + stmt + "\n}\n"
+    with pytest.raises(RevlError) as err:
+        compile_source(source)
+    assert err.value.code == "G7"
+    native = json.loads(lower_to_ir(source))
+    assert err.value.message in native["components"][0]["unlowered"]
+
+
 def test_native_ir_is_emitter_ready(lower_to_ir):
     """The strongest proof: the reference python emitter applied to the NATIVE IR
     produces the SAME bytes as applied to the reference IR (services_basic) — the
