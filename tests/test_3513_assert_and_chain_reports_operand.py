@@ -24,7 +24,6 @@ Checked here (py tier via run_py):
 
 from __future__ import annotations
 
-import re
 import sys
 
 import pytest
@@ -35,9 +34,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from revl.compiler import compile_source  # noqa: E402
-from revl.test import run_py, run_ts  # noqa: E402
-
-_ANSI = re.compile(r"\x1b\[[0-9;]*m")
+from revl.test import _ANSI, run_py, run_ts  # noqa: E402
 
 
 def _run(src: str, capsys):
