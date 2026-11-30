@@ -1191,6 +1191,75 @@ def _stream_head(node: object, ctx: "_Ctx") -> str:
     return _expr(node, ctx)
 
 
+def _binop(node: dict, ctx: "_Ctx") -> str:
+    """Render one `bin` node: the binary-operator arm of `_expr`, which is
+    this file's one expression dispatcher. `ctx` is passed through to the
+    operand renderings."""
+    if node.get("op") == "??":
+        return f"({_expr(node['left'], ctx)} ?? {_expr(node['right'], ctx)})"
+    # revl has ONE equality and it is structural (syntax-2.0 §3.4). JS `===`
+    # is identity for objects and arrays, so lowering to it made
+    # `{a: 1} == {a: 1}` and `[1] == [1]` false on this tier and true on
+    # python — a silent wrong answer, not a refusal. Java already did this
+    # correctly via `Objects.equals`; `revlEq` is the same idea.
+    if node.get("op") in _TS_EQUALITY_OPS:
+        left = _expr(node["left"], ctx)
+        right = _expr(node["right"], ctx)
+        if _ts_strict_equality(node):
+            op = "===" if node["op"] in ("==", "===") else "!=="
+            left = _ts_widened_literal(node["left"], left)
+            right = _ts_widened_literal(node["right"], right)
+            return f"({left} {op} {right})"
+        call = f"revlEq({left}, {right})"
+        return call if node["op"] in ("==", "===") else f"(!{call})"
+    op = _TS_V3_BIN_OPS.get(node.get("op"))
+    if op is None:
+        raise EmitError(f"unsupported binary operator {node.get('op')!r}")
+    operands = node.get("operands")
+    if operands == "Str" and op in ("<", ">", "<=", ">="):
+        # `Str` ordering is lexicographic by CODE POINT (docs/strings.md),
+        # the same unit `length`/`charAt`/`slice` count in. JS `<` on a
+        # string compares UTF-16 CODE UNITS, which agrees only below
+        # U+FFFF: `"￿" < "\u{10000}"` is `false` here and `true` on
+        # python, go and rust, because the astral scalar begins with the
+        # high surrogate U+D800. `revlStrCmp` compares scalars.
+        return (f"(revlStrCmp({_expr(node['left'], ctx)}, "
+                f"{_expr(node['right'], ctx)}) {op} 0)")
+    if op == "/":
+        # `/` is TRUE division and yields Float even on two Ints
+        # (docs/arithmetic.md), so both sides become `number` whatever they
+        # were. That keeps it IEEE: a zero divisor gives Infinity/NaN — a
+        # *value*, never a throw — where BigInt `/` would raise RangeError.
+        # `Number()` on a bigint past 2^53 rounds; that is inherent to a
+        # binary64 result and is the same rounding rust's `as f64` does.
+        return (f"({_float_operand(node['left'], ctx)} / "
+                f"{_float_operand(node['right'], ctx)})")
+    if operands == "Float":
+        # A Float operation: every operand is a `number`, including an Int
+        # that widened into it.
+        return (f"({_float_operand(node['left'], ctx)} {op} "
+                f"{_float_operand(node['right'], ctx)})")
+    left, right = _expr(node["left"], ctx), _expr(node["right"], ctx)
+    if op in ("+", "-", "*") and operands == "Int":
+        # Int is bounded 64-bit and overflow TRAPS (docs/arithmetic.md).
+        # BigInt is arbitrary precision, so — exactly like python — this
+        # tier has to *impose* the bound rather than detect it; without the
+        # check a program that faults on rust/java/go would quietly grow a
+        # 65-bit value here. Inside a function body the range test is
+        # written inline (issue #2904, `_inline_i64`).
+        return _bounded_i64(f"{left} {op} {right}", ctx)
+    if op in ("+", "-", "*") and operands == "Int32":
+        # Int32 is a `number`; the double result holds the exact i32 product
+        # up to 2^53, so `revlI32` only has to re-impose the 32-bit bound
+        # (docs/arithmetic.md).
+        return f"revlI32({left} {op} {right})"
+    # `%` on two bigints is already the TRUNCATED remainder (sign of the
+    # dividend), which is what `%` means (§0), and it throws RangeError on
+    # a zero divisor — the fault every tier gives for integer remainder at
+    # zero, where the old `number` lowering returned NaN.
+    return f"({left} {op} {right})"
+
+
 def _expr(node: object, ctx: "_Ctx") -> str:
     """The single expression renderer for both of revl's IR dialects.
 
@@ -1416,69 +1485,7 @@ def _expr(node: object, ctx: "_Ctx") -> str:
         return _v3_var(node, ctx)
 
     if kind == "bin":
-        if node.get("op") == "??":
-            return f"({_expr(node['left'], ctx)} ?? {_expr(node['right'], ctx)})"
-        # revl has ONE equality and it is structural (syntax-2.0 §3.4). JS `===`
-        # is identity for objects and arrays, so lowering to it made
-        # `{a: 1} == {a: 1}` and `[1] == [1]` false on this tier and true on
-        # python — a silent wrong answer, not a refusal. Java already did this
-        # correctly via `Objects.equals`; `revlEq` is the same idea.
-        if node.get("op") in _TS_EQUALITY_OPS:
-            left = _expr(node["left"], ctx)
-            right = _expr(node["right"], ctx)
-            if _ts_strict_equality(node):
-                op = "===" if node["op"] in ("==", "===") else "!=="
-                left = _ts_widened_literal(node["left"], left)
-                right = _ts_widened_literal(node["right"], right)
-                return f"({left} {op} {right})"
-            call = f"revlEq({left}, {right})"
-            return call if node["op"] in ("==", "===") else f"(!{call})"
-        op = _TS_V3_BIN_OPS.get(node.get("op"))
-        if op is None:
-            raise EmitError(f"unsupported binary operator {node.get('op')!r}")
-        operands = node.get("operands")
-        if operands == "Str" and op in ("<", ">", "<=", ">="):
-            # `Str` ordering is lexicographic by CODE POINT (docs/strings.md),
-            # the same unit `length`/`charAt`/`slice` count in. JS `<` on a
-            # string compares UTF-16 CODE UNITS, which agrees only below
-            # U+FFFF: `"￿" < "\u{10000}"` is `false` here and `true` on
-            # python, go and rust, because the astral scalar begins with the
-            # high surrogate U+D800. `revlStrCmp` compares scalars.
-            return (f"(revlStrCmp({_expr(node['left'], ctx)}, "
-                    f"{_expr(node['right'], ctx)}) {op} 0)")
-        if op == "/":
-            # `/` is TRUE division and yields Float even on two Ints
-            # (docs/arithmetic.md), so both sides become `number` whatever they
-            # were. That keeps it IEEE: a zero divisor gives Infinity/NaN — a
-            # *value*, never a throw — where BigInt `/` would raise RangeError.
-            # `Number()` on a bigint past 2^53 rounds; that is inherent to a
-            # binary64 result and is the same rounding rust's `as f64` does.
-            return (f"({_float_operand(node['left'], ctx)} / "
-                    f"{_float_operand(node['right'], ctx)})")
-        if operands == "Float":
-            # A Float operation: every operand is a `number`, including an Int
-            # that widened into it.
-            return (f"({_float_operand(node['left'], ctx)} {op} "
-                    f"{_float_operand(node['right'], ctx)})")
-        left, right = _expr(node["left"], ctx), _expr(node["right"], ctx)
-        if op in ("+", "-", "*") and operands == "Int":
-            # Int is bounded 64-bit and overflow TRAPS (docs/arithmetic.md).
-            # BigInt is arbitrary precision, so — exactly like python — this
-            # tier has to *impose* the bound rather than detect it; without the
-            # check a program that faults on rust/java/go would quietly grow a
-            # 65-bit value here. Inside a function body the range test is
-            # written inline (issue #2904, `_inline_i64`).
-            return _bounded_i64(f"{left} {op} {right}", ctx)
-        if op in ("+", "-", "*") and operands == "Int32":
-            # Int32 is a `number`; the double result holds the exact i32 product
-            # up to 2^53, so `revlI32` only has to re-impose the 32-bit bound
-            # (docs/arithmetic.md).
-            return f"revlI32({left} {op} {right})"
-        # `%` on two bigints is already the TRUNCATED remainder (sign of the
-        # dividend), which is what `%` means (§0), and it throws RangeError on
-        # a zero divisor — the fault every tier gives for integer remainder at
-        # zero, where the old `number` lowering returned NaN.
-        return f"({left} {op} {right})"
+        return _binop(node, ctx)
 
     if kind == "un":
         operand = _expr(node.get("operand"), ctx)
