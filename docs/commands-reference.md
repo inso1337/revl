@@ -43,8 +43,8 @@ import.
 
 ## A COMPOSITION document argument
 
-Six commands share one compile step: `compile`, `audit`, `version`, `test`,
-`query` and `erase-report`. A `FILES` argument may be a MODULE or a single
+Seven commands share one compile step: `compile`, `audit`, `version`, `test`,
+`query`, `erase-report` and `goal audit`. A `FILES` argument may be a MODULE or a single
 COMPOSITION document, and a composition is RESOLVED rather than compiled as a
 module (roadmap item 439): its rows are compiled, and the providers a `remote`
 row SYNTHESIZES are in the document these commands answer from, with their
@@ -71,14 +71,13 @@ and a non-first-party stack-layer row is compiled under its own untrusted-author
 profile. Both are the over-refusing direction, and there is deliberately no
 `--trust-host-code` on this path.
 
-Each of the six takes `--root DIR`: the project root row provenance and origins
+The first six take `--root DIR`: the project root row provenance and origins
 are recorded against (default: the working directory), the same root `revl
-composition` takes. It is ignored for module arguments.
+composition` takes. It is ignored for module arguments. `goal audit` takes no
+`--root` and resolves a composition against the working directory.
 
-`revl goal` shares the same compile step and is deliberately NOT on this path.
-`goal audit`'s exit code over a composition with no termination contract is
-roadmap item 441/458's decision, and widening the document it is evaluated over
-belongs to that item.
+Over a composition with no goal service, `goal audit` prints "no goal service"
+and exits 0, as it does over a module (see `revl goal audit` below).
 
 ### The boundary-policy doors
 
