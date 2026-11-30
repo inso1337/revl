@@ -30505,6 +30505,13 @@ fn with_inverse(js: Str, inv: Str) -> Str {
     .concat(", \"inverse\": ").concat(jstr(inv)).concat("}")
 }
 
+// One more `"key": <value JSON>` spliced onto an already-closed object, for a
+// key the reference threads on after the object is built (`mode`, `replay`).
+fn with_key(js: Str, key: Str, val: Str) -> Str {
+  return js.slice(0, js.length() - 1)
+    .concat(", ").concat(jstr(key)).concat(": ").concat(val).concat("}")
+}
+
 // =============================================================== streams (130)
 //
 // issue #2087: the body's stream steps. `subscribe` (the Slice 1 bracket, the
@@ -30678,6 +30685,52 @@ fn cir_sub_quals(ts: List[Token], k: Int, pol: Str, buf: Str, drn: Str) -> SubQ 
   let d = duration_ms_str(tkc(ts, k + 1).text, tkc(ts, k + 2).text)
   if (d == "") { return bad }
   return cir_sub_quals(ts, k + 3, pol, buf, d)
+}
+
+// A stream provider's `replay(<n>)` / `replay(from: "<durable>")` declaration
+// at `k` (parser.py `_parse_replay_qual`, lower.py `_lower_replay_decl`): its
+// JSON, `{"count": n}` or `{"cursor": "<name>"}`, and the index past it; `js`
+// is "" when no declaration is there. A durable cursor is a non-empty string
+// LITERAL, the only name writable into the WAL as it stands.
+type ReplayD = { js: Str, i: Int, ok: Bool }
+
+fn cir_replay_decl(ts: List[Token], k: Int) -> ReplayD {
+  if (!ati(ts, k, "replay")) { return { js: "", i: k, ok: true } }
+  let bad = { js: "", i: k, ok: false }
+  if (!atk(ts, k + 1, "(")) { return bad }
+  if (atk(ts, k + 2, "int") && atk(ts, k + 3, ")")) {
+    let n = dec_value(tkc(ts, k + 2).text)
+    if (n < 1) { return bad }
+    return { js: "{\"count\": ".concat(n.to_str()).concat("}"), i: k + 4, ok: true }
+  }
+  if (ati(ts, k + 2, "from") && atk(ts, k + 3, ":") && atk(ts, k + 4, "string")
+      && atk(ts, k + 5, ")") && tkc(ts, k + 4).text != "") {
+    return { js: "{\"cursor\": ".concat(jstr(tkc(ts, k + 4).text)).concat("}"),
+             i: k + 6, ok: true }
+  }
+  return bad
+}
+
+// A lease's `[ttl <n><unit>] [uses <n>]` bounds (parser.py `_lease_acquire`):
+// bare words, order-free, each at most once, each a positive count. `ttl` is
+// normalized to ms; an absent bound is "".
+type LeaseQ = { ttl: Str, uses: Str, at: Int, ok: Bool }
+
+fn cir_lease_quals(ts: List[Token], k: Int, ttl: Str, uses: Str) -> LeaseQ {
+  let bad = { ttl: "", uses: "", at: k, ok: false }
+  if (ati(ts, k, "ttl")) {
+    if (ttl != "" || !atk(ts, k + 1, "int") || !atk(ts, k + 2, "ident")) { return bad }
+    let d = duration_ms_str(tkc(ts, k + 1).text, tkc(ts, k + 2).text)
+    if (d == "" || d == "0") { return bad }
+    return cir_lease_quals(ts, k + 3, d, uses)
+  }
+  if (ati(ts, k, "uses")) {
+    if (uses != "" || !atk(ts, k + 1, "int")) { return bad }
+    let n = dec_value(tkc(ts, k + 1).text)
+    if (n < 1) { return bad }
+    return cir_lease_quals(ts, k + 2, ttl, n.to_str())
+  }
+  return { ttl: ttl, uses: uses, at: k, ok: true }
 }
 
 // ------------------------------------------------------------- event contract
@@ -30982,6 +31035,43 @@ fn cir_body(ts: List[Token], i: Int, end: Int, cx: CCtx,
     let nacc = acc == "" ? step : acc.concat(", ").concat(step)
     return cir_body(ts, und.i, end, cx, provs, sc2, hostSc, nacc)
   }
+  // `let <l> = effect lease <cap> [ttl <d>] [uses <n>] undo <l>.revoke()` — a
+  // capability lease (item 294, `_lower_lease_step`). `lease` is contextual,
+  // read only ahead of the capability's ident head. The step is BUILT: the
+  // acquire is the reserved `lease-acquire` node and the undo the own-handle
+  // `lease-revoke`, which is the only disposer the surface admits, so it is
+  // read structurally. The reference writes no `verified` key on a lease.
+  if (atw(ts, i, "let") && atk(ts, i + 2, "=") && atw(ts, ef, "effect")
+      && ati(ts, ef + 1, "lease") && atk(ts, ef + 2, "ident")) {
+    let name = tkc(ts, i + 1).text
+    let cap = cap_tok_at(ts, ef + 2, end)
+    if (cap.s == "?") { return cir_fail(ts, i) }
+    let lq = cir_lease_quals(ts, cap.i, "", "")
+    // an unbounded lease is refused at the source (item 344)
+    if (!lq.ok || (lq.ttl == "" && lq.uses == "")) { return cir_fail(ts, i) }
+    let u = lq.at
+    if (!atw(ts, u, "undo") || !ati(ts, u + 1, name) || !atk(ts, u + 2, ".")
+        || !ati(ts, u + 3, "revoke") || !atk(ts, u + 4, "(") || !atk(ts, u + 5, ")")) {
+      return cir_fail(ts, i)
+    }
+    let safe = safe_name(name, sc, hostSc)
+    // a lease minted on a WIRING KEY (item 442) records the key its
+    // capability's root segment names
+    let root = tkc(ts, ef + 2).text
+    let kj = contains(cx.reqs, root) ? ", \"key\": ".concat(jstr(root)) : ""
+    let ln = tkc(ts, i).line.to_str()
+    let bound = jstr(cap.s).concat(", \"ttlMs\": ").concat(lq.ttl == "" ? "null" : lq.ttl)
+      .concat(", \"uses\": ").concat(lq.uses == "" ? "null" : lq.uses)
+    let step = "{\"step\": \"let-effect\", \"bind\": ".concat(jstr(safe))
+      .concat(", \"lease\": {\"capability\": ").concat(bound).concat(kj)
+      .concat("}, \"acquire\": {\"kind\": \"lease-acquire\", \"capability\": ").concat(bound)
+      .concat(", \"line\": ").concat(ln).concat(kj)
+      .concat("}, \"undo\": {\"kind\": \"lease-revoke\", \"handle\": ").concat(jstr(safe))
+      .concat(", \"line\": ").concat(ln).concat("}}")
+    let nacc = acc == "" ? step : acc.concat(", ").concat(step)
+    return cir_body(ts, u + 6, end, cx, provs, cir_bind_scope(sc, name, "", safe),
+                    hostSc, nacc)
+  }
   if (atw(ts, i, "let") && atk(ts, i + 2, "=") && atw(ts, ef, "effect")) {
     let name = tkc(ts, i + 1).text
     // `let x = effect await <acq> undo <undo>`: the `await` marker sits between
@@ -31029,11 +31119,22 @@ fn cir_body(ts: List[Token], i: Int, end: Int, cx: CCtx,
       let bacc = acc == "" ? bstep : acc.concat(", ").concat(bstep)
       return cir_body(ts, bnext, end, cx, provs, bsc, hostSc, bacc)
     }
-    let acq = expr_at(ts, aq0)
+    // `effect shared <acq>` (item 308, S1): the ownership marker is contextual,
+    // read only ahead of an ident head exactly as the parser reads it, and it
+    // rides the step as `"mode": "shared"`
+    let shared = ati(ts, aq0, "shared") && atk(ts, aq0 + 1, "ident")
+    let aq = shared ? aq0 + 1 : aq0
+    let acq = expr_at(ts, aq)
     if (is_bad(acq.e)) { return cir_fail(ts, i) }
-    let ae = cir_expr(acq.e, sc, hostSc, cx_at(cx, tkc(ts, aq0).line))
+    let ae = cir_expr(acq.e, sc, hostSc, cx_at(cx, tkc(ts, aq).line))
     if (!ae.ok) { return cir_fail(ts, i) }
-    if (!atw(ts, acq.i, "undo")) { return cir_fail(ts, i) }
+    // the provider's own `replay(…)` declaration sits between the acquisition
+    // and its `undo`, and only a stream source holds a backlog to replay
+    let rp = cir_replay_decl(ts, acq.i)
+    if (!rp.ok) { return cir_fail(ts, i) }
+    if (rp.js != "" && !starts_with(ae.js, "{\"kind\": \"host\", \"fn\": \"Stream.source\"")) {
+      return cir_fail(ts, i)
+    }
     let safe = safe_name(name, sc, hostSc)
     let sc2 = cir_bind_scope(sc, name, value_ty(acq.e, cenv_ir(cx, sc)), safe)
     // host provenance (the reference's `env.host_locals`): a bind whose
@@ -31041,19 +31142,34 @@ fn cir_body(ts: List[Token], i: Int, end: Int, cx: CCtx,
     // later `name.<verb>(…)` is a `call` and not a stdlib builtin.
     let hostSc2 = starts_with(ae.js, "{\"kind\": \"host\"")
       ? hostSc.push(name) : hostSc
-    let und = expr_at(ts, acq.i + 1)
-    if (is_bad(und.e)) { return cir_fail(ts, i) }
-    let ue = cir_expr(und.e, sc2, hostSc2, cx_at(cx, tkc(ts, acq.i + 1).line))
-    if (!ue.ok) { return cir_fail(ts, i) }
-    let step0 = with_verified("{\"step\": \"let-effect\", \"acquire\": ".concat(ae.js)
-      .concat(", \"undo\": ").concat(ue.js).concat(", \"bind\": ").concat(jstr(safe)).concat("}"), ver)
-    // `async` before `inverse`, as `_admit_effect_async` runs ahead of the
-    // site's inverse judgment
-    let step1 = isAsync ? step_async(step0) : step0
-    let step = with_inverse(step1, site_effect_inverse(acq.e, ae.js, und.e, ue.js,
-      hostSc2, cx_at(cx, tkc(ts, acq.i + 1).line)))
+    // the declaration is threaded onto the acquire node too, after its own keys
+    var step = "{\"step\": \"let-effect\", \"acquire\": "
+      .concat(rp.js == "" ? ae.js : with_key(ae.js, "replay", rp.js))
+    var next = rp.i
+    var inv = ""
+    if (atw(ts, rp.i, "undo")) {
+      let und = expr_at(ts, rp.i + 1)
+      if (is_bad(und.e)) { return cir_fail(ts, i) }
+      let ucx = cx_at(cx, tkc(ts, rp.i + 1).line)
+      let ue = cir_expr(und.e, sc2, hostSc2, ucx)
+      if (!ue.ok) { return cir_fail(ts, i) }
+      step = step.concat(", \"undo\": ").concat(ue.js)
+      inv = site_effect_inverse(acq.e, ae.js, und.e, ue.js, hostSc2, ucx)
+      next = und.i
+    } else {
+      // a witnessed acquisition registers its own declared inverse, so there
+      // is no `undo` key and nothing for the report to name
+      if (!is_witnessed_acq(acq.e, cx)) { return cir_fail(ts, i) }
+    }
+    step = with_verified(step.concat(", \"bind\": ").concat(jstr(safe)).concat("}"), ver)
+    // `async` before `mode`, `replay` and `inverse`, the order the reference
+    // threads them onto the step after `_lower_effect_step`
+    if (isAsync) { step = step_async(step) }
+    if (shared) { step = with_key(step, "mode", jstr("shared")) }
+    if (rp.js != "") { step = with_key(step, "replay", rp.js) }
+    step = with_inverse(step, inv)
     let nacc = acc == "" ? step : acc.concat(", ").concat(step)
-    return cir_body(ts, und.i, end, cx, provs, sc2, hostSc2, nacc)
+    return cir_body(ts, next, end, cx, provs, sc2, hostSc2, nacc)
   }
   // `verified effect …`: the marker heads the statement, so `uef` is its
   // `effect` token either way and the step takes the flag
