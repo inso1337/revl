@@ -274,10 +274,12 @@ SELFHOST_ORACLE_TESTS = {
     "emit_rust": ("tests/test_selfhost_emit_rust.py",),
     # The Rust emitter is split across files (issue #3621); one oracle covers all.
     "emit_rust_core": ("tests/test_selfhost_emit_rust.py",),
-    # The helpers the go, py and rust siblings share; every one of their oracles.
+    # The helpers the go, py, rust and ts siblings share; every one of their oracles.
     "emit_shared": ("tests/test_selfhost_emit_go.py", "tests/test_selfhost_emit_py.py",
-                    "tests/test_selfhost_emit_rust.py"),
+                    "tests/test_selfhost_emit_rust.py", "tests/test_selfhost_emit_ts.py"),
     "emit_ts": ("tests/test_selfhost_emit_ts.py",),
+    # The TypeScript emitter is split across files (issue #3777); one oracle covers all.
+    "emit_ts_core": ("tests/test_selfhost_emit_ts.py",),
     "emit_wasm": ("tests/test_selfhost_emit_wasm.py",),
     "lexer": ("tests/test_selfhost_lexer.py",),
     # tests/test_oracle_construct_reach.py rides with lower.rvl because the

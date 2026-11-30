@@ -1,0 +1,3005 @@
+// The revl backend-IR -> cordis-v4 (TypeScript) EMITTER, part 2 of 2: the
+// renderer core. This file is split out of selfhost/emit_ts.rvl (issue #3777)
+// so no self-host source crosses the gate crate's MAX_SOURCE_BYTES
+// (tools/build_gate_crate.py), the fail-closed stack-safety bound on what
+// `revl-gate` will look at.
+//
+// It holds the closed layer under selfhost/emit_ts.rvl's module assembly: the
+// host formatting externs, the identifier and keyword tables, the IR node
+// accessors, the type maps, the expression and statement renderers (`ts_expr`,
+// `v3_stmt`), the provide-method bodies (`method_body`) and the helper preludes
+// (`revl_helpers`). It uses no other emit_ts*.rvl file; see the header of
+// selfhost/emit_ts.rvl for what the emitter covers. Every name the entry reads
+// is `pub`; the four whose bare spelling another emitter sibling also exports
+// carry a `ts_` prefix (`ts_expr`, `ts_json_dumps`, `ts_host_key`,
+// `ts_is_map_cas`), since the merged program of selfhost/compile.rvl keys
+// public names bare.
+use "../stdlib/value.rvl" {
+  value_kind, value_is_null, value_field, value_has, value_keys, value_list,
+  value_at, value_str, value_int, value_bool, value_children
+}
+use "../stdlib/list.rvl" { list_contains }
+
+// The blessed threaded-accumulator combinator (item 195, option C): `render_seq`
+// threads the `$revl_match_N` counter left-to-right through a run of renders, and
+// `Rendered` is the shared `{text, counter}` cell every render here returns.
+use "../stdlib/render.rvl" { render_seq, Rendered }
+// The same bodies as the helpers selfhost/emit_shared.rvl holds once for
+// every emitter sibling (issue #3777).
+use "./emit_shared.rvl" {
+  is_addsubmul, map_get, newline, node_kind, node_op, node_operands
+}
+
+// ------------------------------------------------- host formatting (kept @py)
+// The reference emitter renders string/number LITERALS with `json.dumps`; this
+// is the item-180 "NOT obsoleted" host-output set (kin to emit_py.rvl's
+// `py_repr`). `_string(v)` and the numeric-literal / index-number spellings all
+// route through it.
+pub extern pure fn ts_json_dumps(v: Any) -> Str = @py {
+    import json
+    return json.dumps(v)
+}
+  = @ts {
+    const pyFloat = (f: number): string => {
+      if (Number.isNaN(f)) return "nan";
+      if (!Number.isFinite(f)) return f < 0 ? "-inf" : "inf";
+      const [mant, exp] = Math.abs(f).toExponential().split("e");
+      const digits = mant.replace(".", "");
+      const decpt = parseInt(exp, 10) + 1;
+      let body: string;
+      if (decpt <= -4 || decpt > 16) {
+        const x = decpt - 1;
+        body = digits[0] + (digits.length > 1 ? "." + digits.slice(1) : "") + "e" + (x < 0 ? "-" : "+") + String(Math.abs(x)).padStart(2, "0");
+      } else if (decpt <= 0) {
+        body = "0." + "0".repeat(-decpt) + digits;
+      } else if (decpt >= digits.length) {
+        body = digits + "0".repeat(decpt - digits.length) + ".0";
+      } else {
+        body = digits.slice(0, decpt) + "." + digits.slice(decpt);
+      }
+      return f < 0 || Object.is(f, -0) ? "-" + body : body;
+    };
+    const str = (s: string): string => {
+      let o = "\"";
+      for (let i = 0; i < s.length; i++) {
+        const c = s.charCodeAt(i);
+        if (c === 0x22) o += "\\\"";
+        else if (c === 0x5c) o += "\\\\";
+        else if (c === 0x0a) o += "\\n";
+        else if (c === 0x0d) o += "\\r";
+        else if (c === 0x09) o += "\\t";
+        else if (c === 0x08) o += "\\b";
+        else if (c === 0x0c) o += "\\f";
+        else if (c < 0x20 || c > 0x7e) o += "\\u" + c.toString(16).padStart(4, "0");
+        else o += s[i];
+      }
+      return o + "\"";
+    };
+    const dump = (x: any): string => {
+      if (x === null || x === undefined) return "null";
+      if (typeof x === "string") return str(x);
+      if (typeof x === "boolean") return x ? "true" : "false";
+      if (typeof x === "bigint") return x.toString();
+      if (typeof x === "number") return Number.isNaN(x) ? "NaN" : !Number.isFinite(x) ? (x < 0 ? "-Infinity" : "Infinity") : pyFloat(x);
+      if (Array.isArray(x)) return "[" + x.map(dump).join(", ") + "]";
+      return "{" + Object.keys(x).map((k) => str(k) + ": " + dump(x[k])).join(", ") + "}";
+    };
+    return dump(v);
+  }
+  = @rs {
+    fn py_float(f: f64) -> String {
+        if f.is_nan() { return String::from("nan"); }
+        if f.is_infinite() {
+            if f < 0.0 { return String::from("-inf"); }
+            return String::from("inf");
+        }
+        let negative = f.is_sign_negative();
+        let mag = f.abs();
+        let e = format!("{:e}", mag);
+        let (mant, exp_str) = match e.split_once('e') {
+            Some(parts) => parts,
+            None => (e.as_str(), "0"),
+        };
+        let exp: i32 = exp_str.parse().unwrap_or(0);
+        let digits: String = mant.chars().filter(|c| *c != '.').collect();
+        let dv: Vec<char> = digits.chars().collect();
+        let ndigits = dv.len() as i32;
+        let decpt = exp + 1;
+        let body: String;
+        if decpt <= -4 || decpt > 16 {
+            let mut m = String::new();
+            m.push(dv[0]);
+            if dv.len() > 1 {
+                m.push('.');
+                for c in &dv[1..] { m.push(*c); }
+            }
+            let e2 = decpt - 1;
+            let eabs = e2.abs();
+            let edig = if eabs < 10 { format!("0{}", eabs) } else { format!("{}", eabs) };
+            let esign = if e2 < 0 { "-" } else { "+" };
+            body = format!("{}e{}{}", m, esign, edig);
+        } else if decpt <= 0 {
+            let mut m = String::from("0.");
+            for _ in 0..(-decpt) { m.push('0'); }
+            m.push_str(&digits);
+            body = m;
+        } else if decpt >= ndigits {
+            let mut m = digits.clone();
+            for _ in 0..(decpt - ndigits) { m.push('0'); }
+            m.push_str(".0");
+            body = m;
+        } else {
+            let mut m = String::new();
+            for i in 0..decpt { m.push(dv[i as usize]); }
+            m.push('.');
+            for i in decpt..ndigits { m.push(dv[i as usize]); }
+            body = m;
+        }
+        if negative { format!("-{}", body) } else { body }
+    }
+    fn jstr(s: &str) -> String {
+        let mut o = String::from("\"");
+        for ch in s.chars() {
+            let cp = ch as u32;
+            if cp == 0x22 {
+                o.push_str("\\\"");
+            } else if cp == 0x5C {
+                o.push_str("\\\\");
+            } else if cp == 0x0A {
+                o.push_str("\\n");
+            } else if cp == 0x0D {
+                o.push_str("\\r");
+            } else if cp == 0x09 {
+                o.push_str("\\t");
+            } else if cp == 0x08 {
+                o.push_str("\\b");
+            } else if cp == 0x0C {
+                o.push_str("\\f");
+            } else if cp >= 0x20 && cp <= 0x7E {
+                o.push(ch);
+            } else {
+                let mut buf = [0u16; 2];
+                for u in ch.encode_utf16(&mut buf).iter() {
+                    o.push_str(&format!("\\u{:04x}", u));
+                }
+            }
+        }
+        o.push_str("\"");
+        o
+    }
+    fn dump(v: &serde_json::Value) -> String {
+        match v {
+            serde_json::Value::Null => String::from("null"),
+            serde_json::Value::Bool(b) => String::from(if *b { "true" } else { "false" }),
+            serde_json::Value::Number(n) => {
+                if let Some(i) = n.as_i64() {
+                    format!("{}", i)
+                } else if let Some(u) = n.as_u64() {
+                    format!("{}", u)
+                } else if let Some(f) = n.as_f64() {
+                    py_float(f)
+                } else {
+                    String::new()
+                }
+            }
+            serde_json::Value::String(s) => jstr(s),
+            serde_json::Value::Array(a) => {
+                let parts: Vec<String> = a.iter().map(|x| dump(x)).collect();
+                format!("[{}]", parts.join(", "))
+            }
+            serde_json::Value::Object(m) => {
+                let parts: Vec<String> = m.iter().map(|(k, x)| format!("{}: {}", jstr(k), dump(x))).collect();
+                format!("{{{}}}", parts.join(", "))
+            }
+        }
+    }
+    match v.downcast::<serde_json::Value>() {
+        Ok(j) => dump(&*j),
+        Err(_) => String::new(),
+    }
+  }
+// The template-literal text escaper (`_template_text`): backslash, backtick, and
+// `${` are escaped so literal text embeds safely in a `` `...` `` template.
+// Built from `chr()` so the revl `@py` block carries no stray brace/backtick.
+extern pure fn template_text(v: Any) -> Str = @py {
+    bs = chr(92)
+    bt = chr(96)
+    dl = chr(36)
+    ob = chr(123)
+    return v.replace(bs, bs + bs).replace(bt, bs + bt).replace(dl + ob, bs + dl + ob)
+}
+  = @ts {
+    const s = typeof v === "string" ? v : String(v);
+    return s.split("\\").join("\\\\").split("`").join("\\`").split("${").join("\\${");
+  }
+  = @rs {
+    let s = match v.downcast::<serde_json::Value>() {
+        Ok(j) => match &*j {
+            serde_json::Value::String(t) => t.clone(),
+            _ => String::new(),
+        },
+        Err(_) => String::new(),
+    };
+    s.replace("\\", "\\\\").replace("`", "\\`").replace("${", "\\${")
+  }
+
+// ---------------------------------------------------------------- small utils
+pub fn node_method(n: Any) -> Str { return value_str(value_field(n, "method")) }
+
+pub fn ind(n: Int) -> Str { return "  ".repeat(n) }
+
+// A rendered expression is `Rendered = { text: Str, counter: Int }`: its text AND
+// the running `$revl_match_N` counter (the reference's `ctx._counter`, threaded
+// here since revl has no method state, so the document-wide match-temp numbering
+// is otherwise unreproducible). The cell is imported from stdlib/render.rvl (item
+// 195) so `render_seq` and every render fn below name the same threaded shape.
+
+// One or more statement lines AND the threaded match counter.
+pub type StmtOut = { lines: List[Str], counter: Int }
+
+// ------------------------------------------------------ async-coloring context
+// The reference threads its async-colouring state on the rendering `_Ctx`
+// (`in_async`/`in_arrow` and the doc-level `async_ops`); revl has no such shared
+// object, so — like the `$revl_match_N` counter — it is threaded EXPLICITLY down
+// the expr tree (item 219; relates to the state-threading tax, item 195).
+//   * `in_async` — is the body currently rendered an `async` provide method (so
+//     it may `await`)? The item-141 await-seed fires only when true.
+//   * `in_arrow` — are we INSIDE an arrow body? The await-seed stays OUT of arrow
+//     bodies (an async arrow flattens its own Promise), matching the reference.
+//   * `ops` — the async service OPERATIONS reachable through THIS component's
+//     requirement keys, each as `"<reqKey>#<method>"` (the reference's
+//     `async_ops`, pre-resolved through `scope.requires` so `render_call` needs
+//     only a membership test). A method name is a bare identifier, so `#` cannot
+//     collide.
+//   * `async_names` — the doc-level set of async CALLABLE names: async externs
+//     and phase-2 async-colored module fns (both stamped `"async": true`). A
+//     `var`-callee `call` naming one, in an async body, is awaited (item 80 /
+//     docs/design/async-extern.md §5). Mirrors the reference `_Ctx.async_names`,
+//     which revl cannot hang off a shared context so it rides the ACx instead.
+//   * `async_locals` — the PARAMETERS of the body currently rendered whose
+//     declared type is an async function type `(…) -> Async[T]` (item 92): a
+//     call through one returns a `Promise` and is awaited like a named callable.
+//     Per-body (a local name), so it is re-derived at each module-fn boundary.
+// `routes` (item 167) names this component's ROUTED requirement keys: a `req`
+// read of one goes through its `_revl_route_<key>` router proxy instead of
+// `ctx.<key>`. Empty outside a component that routes.
+// `test_mode` is set while an in-file `test` body renders: an `assert` there
+// lowers to vitest's `expect` rather than to a `throw`.
+// `empty_lists` (issue #273) is the body-local `[]`-binding annotation table
+// `empty_list_types` computes; it rides on ACx because a `let` can sit at any
+// depth of the statement tree `v3_stmt` walks.
+pub type ACx = { in_async: Bool, in_arrow: Bool, ops: List[Str], async_names: List[Str], async_locals: List[Str], empty_lists: Map[Str, Str], routes: List[Str], req_keys: Map[Str, Str], test_mode: Bool, comps: List[Any], i64_tmp: Bool, module: Map[Str, Str] }
+
+// The `"<reqKey>#<method>"` await-seed key.
+pub fn async_op_key(req_key: Str, method: Str) -> Str {
+  return req_key.concat("#").concat(method)
+}
+
+// ---------------------------------------------------- JS/TS keyword mangle (A3)
+// `_mangle`: rename a valid revl identifier that is a JS/TS reserved word, so
+// it emits and RUNS instead of crashing (item 165). A pure function of the name
+// — declaration and use sites agree without a table — and INJECTIVE, so two
+// distinct revl identifiers never land on one JS identifier. Escape a name iff
+// the name or any name reachable from it by dropping trailing `_` is reserved,
+// by exactly one `_`: that shifts the whole `kw`/`kw_`/`kw__` ladder up a rung
+// (`function` -> `function_`, `function_` -> `function__`) and leaves every
+// other name verbatim, so nothing collapses.
+pub fn is_js_reserved(name: Str) -> Bool {
+  let words = ["await", "break", "case", "catch", "class", "const", "continue",
+    "debugger", "default", "delete", "do", "else", "enum", "export", "extends",
+    "false", "finally", "for", "function", "if", "import", "in", "instanceof",
+    "let", "new", "null", "return", "static", "super", "switch", "this", "throw",
+    "true", "try", "typeof", "var", "void", "while", "with", "yield"]
+  for (w of words) {
+    if (w == name) { return true }
+  }
+  return false
+}
+
+pub fn mangle(name: Str) -> Str {
+  var root = name
+  while (root.length() > 0) {
+    if (is_js_reserved(root)) { return name.concat("_") }
+    if (root.charAt(root.length() - 1) != "_") { return name }
+    root = root.slice(0, root.length() - 1)
+  }
+  return name
+}
+
+// `_ident` on the happy path: validation + emitter-scaffolding rejection are
+// deferred (the covered corpus is clean), so this is the A3 rename only.
+pub fn ident(name: Str) -> Str { return mangle(name) }
+
+// ------------------------------------------- module-scope names (issue #3127)
+// A top-level `fn`/extern/component binds a MODULE-scope name, so a user
+// `fn undefined` or `fn BigInt` replaced the JS global every other function of
+// the emitted module reads bare. The reference's module family
+// (`backends/typescript/emit.py::_module_reserved`): the standard and host
+// globals (`JS_GLOBAL_RESERVED`), the names the module imports
+// (`_TS_IMPORTED_NAMES`) and the emitter's own helpers. The reference also
+// lists the helper DECLARATIONS (`TS_HELPER_NAMES`, read off its helper
+// sources); every one of them is spelled in the helper namespace below, so the
+// prefix test alone is the same family.
+pub fn is_js_global(name: Str) -> Bool {
+  let words = ["AggregateError", "Array", "ArrayBuffer", "BigInt", "BigInt64Array",
+    "BigUint64Array", "Boolean", "DataView", "Date", "Error", "EvalError",
+    "FinalizationRegistry", "Float32Array", "Float64Array", "Function",
+    "Infinity", "Int8Array", "Int16Array", "Int32Array", "Intl", "JSON", "Map",
+    "Math", "NaN", "Number", "Object", "Promise", "Proxy", "RangeError",
+    "ReferenceError", "Reflect", "RegExp", "Set", "SharedArrayBuffer", "String",
+    "Symbol", "SyntaxError", "TypeError", "URIError", "Uint8Array",
+    "Uint8ClampedArray", "Uint16Array", "Uint32Array", "WeakMap", "WeakRef",
+    "WeakSet", "decodeURI", "decodeURIComponent", "encodeURI",
+    "encodeURIComponent", "escape", "eval", "globalThis", "isFinite", "isNaN",
+    "parseFloat", "parseInt", "undefined", "unescape", "arguments",
+    "AbortController", "AbortSignal", "Blob", "Buffer", "TextDecoder",
+    "TextEncoder", "URL", "URLSearchParams", "atob", "btoa", "clearInterval",
+    "clearTimeout", "console", "crypto", "fetch", "performance", "process",
+    "queueMicrotask", "setInterval", "setTimeout", "structuredClone"]
+  for (w of words) {
+    if (w == name) { return true }
+  }
+  return false
+}
+
+fn is_ts_imported(name: Str) -> Bool {
+  let words = ["host", "Frame", "record", "uiCrossing", "uiCrossingAsync",
+    "realmLabel", "spawn", "Context", "expect", "AsyncLocalStorage"]
+  for (w of words) {
+    if (w == name) { return true }
+  }
+  return false
+}
+
+// `_TS_HELPER_PREFIX_RE`: `revl<Upper>`, `REVL_`, `_revl` or `_REVL`.
+fn has_ts_helper_prefix(name: Str) -> Bool {
+  if (name.startsWith("REVL_") || name.startsWith("_REVL")) { return true }
+  if (name.startsWith("_revl")) { return true }
+  if (name.length() < 5 || !name.startsWith("revl")) { return false }
+  let c = name.charCodeAt(4)
+  return c >= 65 && c <= 90
+}
+
+// `EMITTER_RESERVED`: the scaffolding's bare identifiers.
+fn is_emitter_reserved(name: Str) -> Bool {
+  for (w of ["ctx", "config", "rawConfig", "host", "Context"]) {
+    if (w == name) { return true }
+  }
+  return false
+}
+
+pub fn module_reserved(root: Str) -> Bool {
+  return is_js_global(root) || is_ts_imported(root) || has_ts_helper_prefix(root)
+}
+
+// `_mangle_module`: the injective one-rung ladder over JS keywords,
+// `EMITTER_RESERVED` and the module family. A module fn, an extern, and every
+// read of one go through here, so the declaration and its uses agree.
+pub fn mangle_module(name: Str) -> Str {
+  var root = name
+  while (root.length() > 0) {
+    if (is_js_reserved(root) || is_emitter_reserved(root) || module_reserved(root)) {
+      return name.concat("_")
+    }
+    if (root.charAt(root.length() - 1) != "_") { return name }
+    root = root.slice(0, root.length() - 1)
+  }
+  return name
+}
+
+// The module half of `_mangle_local` (issue #3127): a local spelled exactly
+// like one of the document's module-level names takes the spelling that name's
+// own read takes, because a read cannot tell the two apart. The rest of the
+// reference's local family (the globals and helpers a local would shadow, and
+// the document's escape rung) is not ported yet (issue #3179), so any other
+// local keeps the keyword ladder.
+pub fn local_ident(name: Str, module: Map[Str, Str]) -> Str {
+  if (module.has(name)) { return mangle_module(name) }
+  // issue #3573: a local also takes the SCAFFOLDING ladder
+  // (`EMITTER_RESERVED`: `ctx`, `config`, `rawConfig`, `host`, `Context`),
+  // exactly as the reference's `_mangle_local` folds it for the binding and
+  // capture roles: a capture named `ctx` is bound by the frontend as `ctx_`
+  // and must ladder once more to `ctx__`, not stay one rung short at `ctx_`.
+  // (The rest of the reference's local family — the globals and helpers a
+  // local would shadow — stays unported, issue #3179.)
+  var root = name
+  while (root.length() > 0) {
+    if (is_js_reserved(root) || is_emitter_reserved(root)) { return name.concat("_") }
+    if (root.charAt(root.length() - 1) != "_") { return name }
+    root = root.slice(0, root.length() - 1)
+  }
+  return name
+}
+
+// ---------------------------------------------------------------- type rendering
+// `_ts_v3_type` (docs/syntax-2.0.md §2): the surface type -> TS type map.
+fn ts_scalar_type(name: Str) -> Str {
+  if (name == "Int") { return "bigint" }
+  if (name == "Int32") { return "number" }
+  if (name == "Float") { return "number" }
+  if (name == "Bool") { return "boolean" }
+  if (name == "Str") { return "string" }
+  if (name == "Bytes") { return "Uint8Array" }
+  if (name == "Unit") { return "void" }
+  // `Value` (stdlib/value.rvl) is the named erased-dynamic builtin and takes
+  // the same host erasure as the `Any` wildcard (issue #3019).
+  if (name == "Any" || name == "Value") { return "any" }
+  if (name == "Never") { return "never" }
+  return ""
+}
+
+fn last_index(s: Str, ch: Str) -> Int {
+  var i = s.length() - 1
+  while (i >= 0) {
+    if (s.charAt(i) == ch) { return i }
+    i -= 1
+  }
+  return -1
+}
+
+// `_split_v3_types`: split a type-arg list on the top-level commas only. Braces
+// nest like brackets, so a structural record type stays one part (issue #2297).
+pub fn split_type_args(inner: Str) -> List[Str] {
+  var parts = []
+  var depth = 0
+  var current = ""
+  var i = 0
+  let n = inner.length()
+  while (i < n) {
+    let ch = inner.charAt(i)
+    if (ch == "[" || ch == "(" || ch == "{") {
+      depth += 1
+      current = current.concat(ch)
+    } else {
+      if (ch == "]" || ch == ")" || ch == "}") {
+        depth -= 1
+        current = current.concat(ch)
+      } else {
+        if (ch == "," && depth == 0) {
+          parts = parts.push(py_strip(current))
+          current = ""
+        } else {
+          current = current.concat(ch)
+        }
+      }
+    }
+    i += 1
+  }
+  if (current != "") { parts = parts.push(py_strip(current)) }
+  return parts
+}
+
+pub extern pure fn py_strip(s: Str) -> Str = @py { return s.strip() }
+  = @ts {
+    return s.replace(/^[\t\n\v\f\r\x1c-\x1f \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+|[\t\n\v\f\r\x1c-\x1f \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/g, "");
+  }
+  = @rs {
+    fn py_space(c: char) -> bool {
+        c.is_whitespace() || ((c as u32) >= 0x1C && (c as u32) <= 0x1F)
+    }
+    s.trim_matches(py_space).to_string()
+  }
+
+// `_split_fn_type`: a function type `(A, B) -> C` -> its param list + return, or
+// the empty marker (return "") when the name is not a function type. Returns the
+// return-type string; params are recovered by the caller from the same scan.
+pub fn fn_type_arrow_index(name: Str) -> Int {
+  // The index just past the `)` that closes the leading `(`, iff the rest starts
+  // with `->`; -1 otherwise. -2 means "starts with ( but is not a fn type".
+  if (name.charAt(0) != "(") { return -1 }
+  var depth = 0
+  var i = 0
+  let n = name.length()
+  while (i < n) {
+    let ch = name.charAt(i)
+    if (ch == "[" || ch == "(") { depth += 1 }
+    if (ch == "]" || ch == ")") {
+      depth -= 1
+      if (depth == 0) {
+        let rest = py_strip(name.slice(i + 1, n))
+        if (rest.slice(0, 2) == "->") { return i }
+        return -2
+      }
+    }
+    i += 1
+  }
+  return -2
+}
+
+// `_ts_v3_list_type`: `T[]`, with a top-level union element parenthesised, since
+// `[]` binds tighter than `|` (issue #2297). `=>` is not a closing `>`.
+fn ts_list_type(elem: Str) -> Str {
+  var depth = 0
+  var i = 0
+  let n = elem.length()
+  while (i < n) {
+    let ch = elem.charAt(i)
+    if (ch == "(" || ch == "[" || ch == "{" || ch == "<") {
+      depth += 1
+    } else {
+      if (ch == ")" || ch == "]" || ch == "}") {
+        depth -= 1
+      } else {
+        if (ch == ">") {
+          if (i == 0 || elem.charAt(i - 1) != "=") { depth -= 1 }
+        } else {
+          if (ch == "|" && depth == 0) { return `(${elem})[]` }
+        }
+      }
+    }
+    i += 1
+  }
+  return elem.concat("[]")
+}
+
+// `_ts_v3_record_type`: a structural record type `{a: Int, b: List[Str]}` ->
+// `{ a: bigint; b: string[] }`, each field type rendered by `ts_type` and each
+// key by `prop_key` (issue #2297).
+fn ts_record_type(name: Str) -> Str {
+  let inner = py_strip(name.slice(1, name.length() - 1))
+  if (inner == "") { return "{}" }
+  var fields = []
+  for (part of split_type_args(inner)) {
+    let colon = part.indexOf(":")
+    let key = py_strip(part.slice(0, colon))
+    let ftype = py_strip(part.slice(colon + 1, part.length()))
+    fields = fields.push(`${prop_key(key)}: ${ts_type(ftype)}`)
+  }
+  return `{ ${fields.join("; ")} }`
+}
+
+pub fn ts_type(name: Str) -> Str {
+  if (name == "") { return "unknown" }
+  let mapped = ts_scalar_type(name)
+  if (mapped != "") { return mapped }
+  if (name.startsWith("{") && name.endsWith("}")) { return ts_record_type(name) }
+  let arrow = fn_type_arrow_index(name)
+  if (arrow >= 0) {
+    let n = name.length()
+    let inner = py_strip(name.slice(1, arrow))
+    // The return slot is everything past the `)`, stripped of the `->` and the
+    // whitespace the surface form (`(Str) -> Async[Str]`) carries around it —
+    // the same extraction `ts_type_v1` and the reference `_split_fn_type` do. A
+    // naive fixed `+3` offset assumes `)->` with no space and mis-slices the
+    // spaced form (`> Async[…]`), so it uses the strip-`->`-strip form instead.
+    let rest0 = py_strip(name.slice(arrow + 1, n))
+    let returns = py_strip(rest0.slice(2, rest0.length()))
+    var params = []
+    if (inner != "") { params = split_type_args(inner) }
+    var rendered = []
+    var idx = 0
+    for (p of params) {
+      rendered = rendered.push(`a${idx}: ${ts_type(p)}`)
+      idx += 1
+    }
+    return `((${rendered.join(", ")}) => ${ts_type(returns)})`
+  }
+  let bi = name.indexOf("[")
+  if (bi >= 0) {
+    let base = name.slice(0, bi)
+    let inner = name.slice(bi + 1, last_index(name, "]"))
+    let args = split_type_args(inner)
+    if (base == "Opt") { return ts_type(args[0]).concat(" | undefined") }
+    if (base == "List") { return ts_list_type(ts_type(args[0])) }
+    if (base == "Map") { return `Map<${ts_type(args[0])}, ${ts_type(args[1])}>` }
+    if (base == "Result") {
+      return `{ kind: "Ok"; value: ${ts_type(args[0])} } | { kind: "Err"; value: ${ts_type(args[1])} }`
+    }
+    if (base == "Async") { return `Promise<${ts_type(args[0])}>` }
+    var us = []
+    for (a of args) { us = us.push("unknown") }
+    return base.concat("<").concat(us.join(", ")).concat(">")
+  }
+  return ident(name)
+}
+
+// A return-type slot: `None` -> "void", else the surface type.
+pub fn ts_return_type(v: Any) -> Str {
+  if (value_is_null(v)) { return "void" }
+  return ts_type(value_str(v))
+}
+
+// The `_TS_V3_BIN_OPS` map: revl op -> JS op ("" for none).
+pub fn ts_bin_op(op: Str) -> Str {
+  if (op == "==") { return "===" }
+  if (op == "===") { return "===" }
+  if (op == "!=") { return "!==" }
+  if (op == "!==") { return "!==" }
+  if (op == "<") { return "<" }
+  if (op == ">") { return ">" }
+  if (op == "<=") { return "<=" }
+  if (op == ">=") { return ">=" }
+  if (op == "+") { return "+" }
+  if (op == "-") { return "-" }
+  if (op == "*") { return "*" }
+  if (op == "/") { return "/" }
+  if (op == "%") { return "%" }
+  if (op == "&&") { return "&&" }
+  if (op == "||") { return "||" }
+  // Int32 bitwise operators (item 366, docs/arithmetic.md). Int32 is a JS
+  // `number`, and JS's `& | ^ << >>` coerce to a signed 32-bit int, mask a
+  // shift count to its low 5 bits (mod 32), and return a signed i32 `number` —
+  // exactly the Int32 semantics, so no `revlI32` re-wrap is needed. `>>` is the
+  // arithmetic (sign-propagating) shift (`>>>` would be logical).
+  if (op == "&") { return "&" }
+  if (op == "|") { return "|" }
+  if (op == "^") { return "^" }
+  if (op == "<<") { return "<<" }
+  if (op == ">>") { return ">>" }
+  return ""
+}
+
+fn is_equality_op(op: Str) -> Bool {
+  return op == "==" || op == "===" || op == "!=" || op == "!=="
+}
+
+
+fn is_relational(op: Str) -> Bool {
+  return op == "<" || op == ">" || op == "<=" || op == ">="
+}
+
+fn is_v3_atomic(node: Any) -> Bool {
+  let k = node_kind(node)
+  return k == "var" || k == "field" || k == "index" || k == "call" || k == "lit"
+}
+
+// `_is_float_expr`: syntactically-certain `number`.
+fn is_float_expr(node: Any) -> Bool {
+  let k = node_kind(node)
+  if (k == "lit") { return value_kind(value_field(node, "value")) == "float" }
+  if (k == "bin") { return node_op(node) == "/" || node_operands(node) == "Float" }
+  if (k == "un") {
+    if (node_op(node) != "-") { return false }
+    return is_float_expr(value_field(node, "operand"))
+  }
+  return false
+}
+
+// -------------------------------------------------------------- expressions
+// `_int_as_number`: an Int-typed expression rendered as the JS `number` an
+// index/count API needs. A literal Int drops its `n`; anything else is `Number(…)`.
+fn int_as_number(node: Any, counter: Int, acx: ACx) -> Rendered {
+  if (node_kind(node) == "lit") {
+    let v = value_field(node, "value")
+    if (value_kind(v) == "int") { return { text: `${value_int(v)}`, counter: counter } }
+  }
+  let r = ts_expr(node, counter, acx)
+  return { text: `Number(${r.text})`, counter: r.counter }
+}
+
+// `_float_operand`: render so the result is a JS `number` (an Int that widened
+// into a Float position goes through `Number(…)`).
+fn float_operand(node: Any, counter: Int, acx: ACx) -> Rendered {
+  if (node_kind(node) == "lit") {
+    let v = value_field(node, "value")
+    let vk = value_kind(v)
+    if (vk == "int" || vk == "float") { return { text: ts_json_dumps(v), counter: counter } }
+  }
+  let r = ts_expr(node, counter, acx)
+  if (is_float_expr(node)) { return r }
+  return { text: `Number(${r.text})`, counter: r.counter }
+}
+
+// Render a call/field/index/builtin TARGET, parenthesised unless atomic.
+fn paren_target(node: Any, counter: Int, acx: ACx) -> Rendered {
+  let r = ts_expr(node, counter, acx)
+  if (is_v3_atomic(node)) { return r }
+  return { text: `(${r.text})`, counter: r.counter }
+}
+
+fn commajoin(nodes: List[Any], counter: Int, acx: ACx) -> Rendered {
+  // `render_seq` threads the counter through `expr` over each node in order
+  // (item 195); the hand-rolled seed/loop/hand-back is now the combinator's.
+  let r = render_seq(nodes, counter, (e, c) => ts_expr(e, c, acx))
+  return { text: r.texts.join(", "), counter: r.counter }
+}
+
+// `_v3_var`: a bare name. A module fn, extern or ADT case reads through the
+// module family first (issue #3127). None -> undefined, the Some/Ok/Err
+// constructors -> identity lambda, host roots -> host.<name>, and anything
+// else is a local (`local_ident`).
+fn render_var(node: Any, acx: ACx) -> Str {
+  let nm = value_str(value_field(node, "name"))
+  let module_kind = acx.module.has(nm) ? map_get(acx.module, nm) : ""
+  if (module_kind == "fn") { return mangle_module(nm) }
+  if (nm == "None") { return "undefined" }
+  if (nm == "Some" || nm == "Ok" || nm == "Err") { return "((value) => value)" }
+  if (nm == "Pool" || nm == "Map" || nm == "Job") { return "host.".concat(nm) }
+  return local_ident(nm, acx.module)
+}
+
+// `_literal`: null/bool are keywords, an Int literal is a BigInt literal (`123n`),
+// a Float/Str literal renders through `json.dumps`. `literal_of` renders a RAW
+// value (a config default, item-204 slice 2); `render_lit` reads the `value`
+// field off a `lit` node.
+pub fn literal_of(v: Any) -> Str {
+  let vk = value_kind(v)
+  if (vk == "null") { return "null" }
+  if (vk == "bool") {
+    if (value_bool(v)) { return "true" }
+    return "false"
+  }
+  if (vk == "int") { return `${value_int(v)}n` }
+  return ts_json_dumps(v)
+}
+
+pub fn render_lit(node: Any) -> Str {
+  return literal_of(value_field(node, "value"))
+}
+
+// `_ts_builtin`: the stdlib surface (docs/stdlib-2.0.md) as idiomatic TS. `args`
+// are the pre-rendered argument texts; `arg_nodes`/`counter` are threaded so the
+// `repeat` count can re-render through `_int_as_number`.
+fn render_builtin(method: Str, target: Str, args: List[Str], arg_nodes: List[Any], recv: Str, counter: Int, acx: ACx) -> Rendered {
+  if (method == "length") { return { text: `revlLen(${target})`, counter: counter } }
+  if (method == "push") { return { text: `[...${target}, ${args[0]}]`, counter: counter } }
+  if (method == "slice") { return { text: `revlSlice(${target}, ${args[0]}, ${args[1]})`, counter: counter } }
+  if (method == "charAt") { return { text: `revlCharAt(${target}, ${args[0]})`, counter: counter } }
+  if (method == "charCodeAt") { return { text: `revlCharCodeAt(${target}, ${args[0]})`, counter: counter } }
+  // Codepoint-at-index scan (item 276, item 391 self-host port): the Unicode
+  // scalar at index i, via the same astral-aware helper as `charCodeAt` (JS
+  // `.charCodeAt` would answer a lone surrogate).
+  if (method == "codepoint_at") { return { text: `revlCharCodeAt(${target}, ${args[0]})`, counter: counter } }
+  // The reverse of `codepoint_at` (issue #2285): a one-code-point Str for a
+  // Unicode scalar value, "" otherwise; the arrow binds the receiver once.
+  if (method == "to_char") {
+    return { text: `((n: bigint): string => (n < 0n || n > 0x10FFFFn || (n >= 0xD800n && n <= 0xDFFFn)) ? "" : String.fromCodePoint(Number(n)))(${target})`, counter: counter }
+  }
+  if (method == "div_trunc") { return { text: `revlDivTrunc(${target}, ${args[0]})`, counter: counter } }
+  if (method == "div_floor") { return { text: `revlDivFloor(${target}, ${args[0]})`, counter: counter } }
+  if (method == "div_euclid") { return { text: `revlDivEuclid(${target}, ${args[0]})`, counter: counter } }
+  if (method == "mod") { return { text: `revlMod(${target}, ${args[0]})`, counter: counter } }
+  if (method == "checked_div_trunc") { return { text: `revlCheckedDivTrunc(${target}, ${args[0]})`, counter: counter } }
+  if (method == "checked_div_floor") { return { text: `revlCheckedDivFloor(${target}, ${args[0]})`, counter: counter } }
+  if (method == "checked_div_euclid") { return { text: `revlCheckedDivEuclid(${target}, ${args[0]})`, counter: counter } }
+  if (method == "checked_mod") { return { text: `revlCheckedMod(${target}, ${args[0]})`, counter: counter } }
+  if (method == "checked_add") { return { text: `revlCheckedAdd(${target}, ${args[0]})`, counter: counter } }
+  if (method == "checked_sub") { return { text: `revlCheckedSub(${target}, ${args[0]})`, counter: counter } }
+  if (method == "checked_mul") { return { text: `revlCheckedMul(${target}, ${args[0]})`, counter: counter } }
+  if (method == "to_int") {
+    if (recv == "Str") { return { text: `revlParseInt(${target})`, counter: counter } }
+    // reached through `?.`, whose node carries no receiver type: split the Str
+    // parse from the Int32 widen on the payload at run time.
+    if (recv == "?") { return { text: `revlOptToInt(${target})`, counter: counter } }
+    return { text: `BigInt(${target})`, counter: counter }
+  }
+  if (method == "to_int32") { return { text: `revlI32(Number(${target}))`, counter: counter } }
+  if (method == "concat") { return { text: `${target}.concat(${args[0]})`, counter: counter } }
+  if (method == "indexOf") { return { text: `revlIndexOf(${target}, ${args[0]})`, counter: counter } }
+  // docs/stdlib-2.0.md §split: an empty separator splits by CODE POINT. Native
+  // `String.prototype.split("")` walks UTF-16 code UNITS, so an astral scalar
+  // came out as two pieces — the #549 divergence against py/go/rust/wasm.
+  // `revlSplit` routes the empty-sep case through `Array.from` (code points).
+  if (method == "split") { return { text: `revlSplit(${target}, ${args[0]})`, counter: counter } }
+  if (method == "join") { return { text: `${target}.join(${args[0]})`, counter: counter } }
+  // A NEGATIVE count is `""` — the reference tier's answer, and go/rust/java's.
+  // JS `String.repeat` THROWS on it, so this tier faulted where every other
+  // tier that lowers `repeat` answered. Clamp, the way `slice` clamps.
+  if (method == "repeat") {
+    let r = int_as_number(arg_nodes[0], counter, acx)
+    return { text: `${target}.repeat(Math.max(0, ${r.text}))`, counter: r.counter }
+  }
+  if (method == "startsWith") { return { text: `${target}.startsWith(${args[0]})`, counter: counter } }
+  if (method == "endsWith") { return { text: `${target}.endsWith(${args[0]})`, counter: counter } }
+  // Single-character ASCII classification (item 233, item 391 self-host port),
+  // mirroring the py tier's native forms. JS `<=`/`<` on strings is UTF-16
+  // code-unit lexicographic order, and code-unit order IS code-point order for
+  // ASCII, so it matches python's chained comparison exactly — and stays total
+  // the same way (an empty receiver compares less than `"0"`, so the verdict is
+  // `false`, never a fault). The receiver is bound once by an arrow IIFE
+  // (`_rc`), since these builtins re-reference it.
+  if (method == "is_digit") {
+    return { text: `((_rc: string) => "0" <= _rc && _rc <= "9")(${target})`, counter: counter }
+  }
+  if (method == "is_alpha") {
+    return { text: `((_rc: string) => ("a" <= _rc && _rc <= "z") || ("A" <= _rc && _rc <= "Z"))(${target})`, counter: counter }
+  }
+  if (method == "is_alnum") {
+    return { text: `((_rc: string) => ("0" <= _rc && _rc <= "9") || ("a" <= _rc && _rc <= "z") || ("A" <= _rc && _rc <= "Z"))(${target})`, counter: counter }
+  }
+  // is_space: space, tab, LF, CR — equality with each element (a
+  // `String.includes` would wrongly match the empty receiver). revl plain
+  // strings carry no escapes, so the two-character `\t` written here IS the
+  // JS escape the emitted source must contain.
+  if (method == "is_space") {
+    return { text: `((_rc: string) => _rc === " " || _rc === "\t" || _rc === "\n" || _rc === "\r")(${target})`, counter: counter }
+  }
+  // trim (issue #3361): both ends, over exactly the is_space set; not the host
+  // `trim()`, whose whitespace set differs from every other tier's. An index
+  // scan from each end, not a regex, which is quadratic on a long interior run.
+  if (method == "trim") {
+    return { text: `((_rc: string) => { let _a = 0; let _b = _rc.length; while (_a < _b) { const _c = _rc.charCodeAt(_a); if (_c !== 32 && _c !== 9 && _c !== 10 && _c !== 13) break; _a++ } while (_b > _a) { const _c = _rc.charCodeAt(_b - 1); if (_c !== 32 && _c !== 9 && _c !== 10 && _c !== 13) break; _b-- } return _rc.slice(_a, _b) })(${target})`, counter: counter }
+  }
+  if (method == "set") {
+    return { text: `(<K, V>(_m: Map<K, V>, _k: K, _v: V) => { const _c = new Map(_m); _c.set(_k, _v); return _c })(${target}, ${args[0]}, ${args[1]})`, counter: counter }
+  }
+  if (method == "lookup") { return { text: `${target}.get(${args[0]})`, counter: counter } }
+  if (method == "has") { return { text: `${target}.has(${args[0]})`, counter: counter } }
+  if (method == "size") { return { text: `BigInt(${target}.size)`, counter: counter } }
+  if (method == "keys") {
+    return { text: `[...${target}.keys()].sort(revlStrCmp)`, counter: counter }
+  }
+  if (method == "remove") {
+    return { text: `(<K, V>(_m: Map<K, V>, _k: K) => { const _c = new Map(_m); _c.delete(_k); return _c })(${target}, ${args[0]})`, counter: counter }
+  }
+  if (method == "to_str") { return { text: `${target}.toString()`, counter: counter } }
+  return { text: `<<UNSUPPORTED-BUILTIN:${method}>>`, counter: counter }
+}
+
+// `_renders_await`: does a RENDERED fragment carry an `await` operator? Item
+// 435(a)/(b) makes the async colour follow the rendered text instead of the
+// enclosing function, and this is the whole predicate. The reference tests the
+// literal `"await "` rather than a word-boundary regex for exactly this
+// reason: every `await` either emitter writes is followed by a space, and
+// this port has no regex engine. It errs only towards KEEPING `async` (a
+// stray `await ` inside a string literal, or one inside a nested async arrow
+// that flattens its own Promise), which is the pre-435 shape.
+fn renders_await(text: Str) -> Bool { return text.indexOf("await ") >= 0 }
+
+// `_v3_emission_call_node`: is this node a call to an ASYNC service operation
+// through a `req`? That is the one expression either emitter renders as a
+// bare, un-awaited Promise. `render_call`'s await-seed is suppressed inside an
+// arrow (`in_async && !in_arrow`). Item 435(b) needs to tell it apart from a
+// body that evaluates to a plain value, because dropping `async` from an arrow
+// is only type-preserving when the body already IS the Promise the arrow was
+// going to return. The reference resolves `scope.requires[name]` against its
+// doc-level `async_ops`; here `acx.ops` is that set already pre-resolved to
+// `"<reqKey>#<op>"` keys, so the membership test is the same question.
+fn emission_call_node(node: Any, acx: ACx) -> Bool {
+  if (node_kind(node) != "call") { return false }
+  if (!value_has(node, "target")) { return false }
+  let target = value_field(node, "target")
+  if (node_kind(target) != "req") { return false }
+  let key = async_op_key(value_str(value_field(target, "name")), value_str(value_field(node, "method")))
+  return list_contains(acx.ops, key)
+}
+
+// `_v3_match_expr`: the match lowering. Opt (Some/None) discriminates on
+// `undefined`; a tagged ADT switches on `.kind`.
+//
+// Item 435(a): the async colour is per-EXPRESSION, not per-function.
+// `acx.in_async` is true for the whole body of an async-coloured fn, so
+// colouring by it alone wrapped a match whose every arm is a bound variable or
+// a literal in a Promise that was allocated, resolved and awaited around a
+// value already in hand (measured at 2 excess microtask turns and 4 excess
+// Promise allocations per evaluation). A binding arm-arrow is now `async` only
+// when THAT arm's rendered body carries an `await`, and the IIFE only when the
+// assembled body does; `pre`/`post_tail` follow the same decision. In a sync
+// body they all collapse to `""`, leaving the slice-1..4 output byte-identical.
+//
+// `colour_by_text` is false inside an ARROW, where the unconditional colour
+// stays: the await-seed is deliberately suppressed there (`in_async &&
+// !in_arrow` in `render_call`), so an arm body can be an un-awaited Promise
+// with no `await` in its text and the arm arrow's own `async`/`await` pair is
+// what resolves it. Mirrors the reference exactly.
+fn match_expr(node: Any, counter: Int, outer: ACx) -> Rendered {
+  let c0 = counter + 1
+  let tmp = `$revl_match_${c0}`
+  let sr = ts_expr(value_field(node, "scrutinee"), c0, outer)
+  // issue #2904: the arms render inside the IIFE's own function, which does
+  // not declare the Int temp, so an arm keeps the `revlI64` call.
+  let acx = { outer | i64_tmp = false }
+  var c = sr.counter
+  let arms = value_list(value_field(node, "arms"))
+  var is_opt = false
+  for (arm of arms) {
+    let p = value_str(value_field(arm, "pattern"))
+    if (p == "Some" || p == "None") { is_opt = true }
+  }
+  let colour_by_text = acx.in_async && !acx.in_arrow
+  var lines = []
+  if (is_opt) {
+    var wildcard = ""
+    var has_wild = false
+    for (arm of arms) {
+      let pattern = value_str(value_field(arm, "pattern"))
+      let br = ts_expr(value_field(arm, "body"), c, acx)
+      c = br.counter
+      let body = br.text
+      if (pattern == "_") {
+        wildcard = `  return (${body})`
+        has_wild = true
+      } else {
+        if (pattern == "None") {
+          lines = lines.push(`  if (${tmp} === undefined) return (${body})`)
+        } else {
+          let bind = value_str(value_field(arm, "bind"))
+          if (bind != "") {
+            let b = local_ident(bind, acx.module)
+            if (arm_is_async(body, acx, colour_by_text)) {
+              lines = lines.push(`  if (${tmp} !== undefined) return (await (async (${b}) => (${body}))(${tmp}))`)
+            } else {
+              lines = lines.push(`  if (${tmp} !== undefined) return ((${b}) => (${body}))(${tmp})`)
+            }
+          } else {
+            lines = lines.push(`  if (${tmp} !== undefined) return (${body})`)
+          }
+        }
+      }
+    }
+    if (has_wild) { lines = lines.push(wildcard) }
+    else { lines = lines.push(`  throw new TypeError("non-exhaustive match")`) }
+    return { text: wrap_match(lines, tmp, sr.text, acx, colour_by_text), counter: c }
+  }
+  lines = lines.push(`  switch (${tmp}.kind) {`)
+  var wildcard = ""
+  var has_wild = false
+  for (arm of arms) {
+    let pattern = value_str(value_field(arm, "pattern"))
+    let br = ts_expr(value_field(arm, "body"), c, acx)
+    c = br.counter
+    let body = br.text
+    if (pattern == "_") {
+      wildcard = `      return (${body})`
+      has_wild = true
+    } else {
+      let cs = ident(pattern)
+      lines = lines.push(`    case ${ts_json_dumps(cs)}:`)
+      let bind = value_str(value_field(arm, "bind"))
+      if (bind != "") {
+        let b = local_ident(bind, acx.module)
+        if (arm_is_async(body, acx, colour_by_text)) {
+          lines = lines.push(`      return (await (async (${b}) => (${body}))(${tmp}.value))`)
+        } else {
+          lines = lines.push(`      return ((${b}) => (${body}))(${tmp}.value)`)
+        }
+      } else {
+        lines = lines.push(`      return (${body})`)
+      }
+    }
+  }
+  if (has_wild) {
+    lines = lines.push(`    default:`)
+    lines = lines.push(wildcard)
+  } else {
+    lines = lines.push(`    default:`)
+    lines = lines.push(`      throw new TypeError("non-exhaustive match")`)
+  }
+  lines = lines.push(`  }`)
+  return { text: wrap_match(lines, tmp, sr.text, acx, colour_by_text), counter: c }
+}
+
+// One binding arm-arrow's colour (item 435(a)): async only when the arm's own
+// rendered body carries an `await`, except inside an arrow where the colour
+// stays unconditional.
+fn arm_is_async(body: Str, acx: ACx, colour_by_text: Bool) -> Bool {
+  if (!acx.in_async) { return false }
+  return !colour_by_text || renders_await(body)
+}
+
+// The IIFE around the assembled arm lines. `(await ( <fn> )( <scrut> ))` when
+// async: the await wraps the whole INVOCATION, not the function object. Else
+// the plain `( <fn> )( <scrut> )`.
+fn wrap_match(lines: List[Str], tmp: Str, scrutinee: Str, acx: ACx, colour_by_text: Bool) -> Str {
+  var outer = false
+  if (acx.in_async) { outer = !colour_by_text || renders_await(lines.join(newline())) }
+  var a = ""
+  var pre = "("
+  var post_tail = ""
+  if (outer) {
+    a = "async "
+    pre = "(await ("
+    post_tail = ")"
+  }
+  var out = [`${pre}${a}(${tmp}) => {`]
+  for (l of lines) { out = out.push(l) }
+  out = out.push(`})(${scrutinee})${post_tail}`)
+  return out.join(newline())
+}
+
+// `_plain_primitive_literal` (issue #2901): a Str, Int or Bool literal that
+// renders as itself. A widened literal renders as a conversion (#2715) and a
+// Float or None literal is not one of the three kinds.
+fn plain_primitive_literal(node: Any) -> Bool {
+  if (node_kind(node) != "lit" || has_widen(node)) { return false }
+  let vk = value_kind(value_field(node, "value"))
+  return vk == "str" || vk == "int" || vk == "bool"
+}
+
+fn has_widen(node: Any) -> Bool { return value_has(node, "widen") }
+
+// `_ts_literal_kind`: `Str`, `Bool` or `Int` for a plain primitive literal.
+fn literal_kind(node: Any) -> Str {
+  let vk = value_kind(value_field(node, "value"))
+  if (vk == "bool") { return "Bool" }
+  if (vk == "str") { return "Str" }
+  return "Int"
+}
+
+// `_ts_known_primitive`: whether the IR shows `node` has exactly the primitive
+// type `kind`. An Int literal needs an operand whose Int type the IR states
+// (an Int literal, `+ - * %` or a negation annotated `operands: "Int"`, a Map
+// index with `value_type` Int), since an unmarked `number` against a bigint
+// is a TS2367 error. A Map index is held to its `value_type` for every kind; a
+// Str or Bool literal accepts any other operand (no widening reaches either).
+fn known_primitive(node: Any, kind: Str) -> Bool {
+  if (plain_primitive_literal(node)) { return literal_kind(node) == kind }
+  let k = node_kind(node)
+  if (k == "index") { return value_str(value_field(node, "value_type")) == kind }
+  if (kind != "Int") { return true }
+  let op = node_op(node)
+  if (k == "bin") { return (op == "+" || op == "-" || op == "*" || op == "%") && node_operands(node) == "Int" }
+  return k == "un" && op == "-" && node_operands(node) == "Int"
+}
+
+// `_ts_strict_equality`: a primitive literal on either side makes `===` and
+// `revlEq` agree on every value of the other operand, and the operator is
+// written where the other operand is known to have the literal's type. An
+// operand carrying a `widen` marker (a mixed Int/Float or Int32/Int equality)
+// keeps `revlEq`.
+fn strict_equality(left: Any, right: Any) -> Bool {
+  if (has_widen(left) || has_widen(right)) { return false }
+  if (plain_primitive_literal(left)) { return known_primitive(right, literal_kind(left)) }
+  if (plain_primitive_literal(right)) { return known_primitive(left, literal_kind(right)) }
+  return false
+}
+
+// `_ts_widened_literal`: the literal side typed as its primitive, so tsc does
+// not reject `k === 5n` for a `const k = 4n` or a narrowed `boolean` (TS2367).
+fn typed_literal(node: Any, text: Str) -> Str {
+  if (!plain_primitive_literal(node)) { return text }
+  let vk = value_kind(value_field(node, "value"))
+  var t = "bigint"
+  if (vk == "str") { t = "string" }
+  if (vk == "bool") { t = "boolean" }
+  return `(${text} as ${t})`
+}
+
+// `_expr`'s `bin` branch.
+fn render_bin(node: Any, counter: Int, acx: ACx) -> Rendered {
+  let op = node_op(node)
+  if (op == "??") {
+    let l = ts_expr(value_field(node, "left"), counter, acx)
+    let r = ts_expr(value_field(node, "right"), l.counter, acx)
+    return { text: `(${l.text} ?? ${r.text})`, counter: r.counter }
+  }
+  if (is_equality_op(op)) {
+    let ln = value_field(node, "left")
+    let rn = value_field(node, "right")
+    let l = ts_expr(ln, counter, acx)
+    let r = ts_expr(rn, l.counter, acx)
+    if (strict_equality(ln, rn)) {
+      var sop = "!=="
+      if (op == "==" || op == "===") { sop = "===" }
+      return { text: `(${typed_literal(ln, l.text)} ${sop} ${typed_literal(rn, r.text)})`, counter: r.counter }
+    }
+    let call = `revlEq(${l.text}, ${r.text})`
+    if (op == "==" || op == "===") { return { text: call, counter: r.counter } }
+    return { text: `(!${call})`, counter: r.counter }
+  }
+  let jop = ts_bin_op(op)
+  let opnd = node_operands(node)
+  // `Str` ordering is lexicographic by CODE POINT (docs/strings.md). JS `<`
+  // on a string compares UTF-16 CODE UNITS, which agrees only below U+FFFF:
+  // an astral scalar begins with a high surrogate in D800..DBFF, so the
+  // comparison came out backwards at the BMP boundary (item 458).
+  if (is_relational(op) && opnd == "Str") {
+    let sl = ts_expr(value_field(node, "left"), counter, acx)
+    let sr = ts_expr(value_field(node, "right"), sl.counter, acx)
+    return { text: `(revlStrCmp(${sl.text}, ${sr.text}) ${op} 0)`, counter: sr.counter }
+  }
+  if (op == "/") {
+    let l = float_operand(value_field(node, "left"), counter, acx)
+    let r = float_operand(value_field(node, "right"), l.counter, acx)
+    return { text: `(${l.text} / ${r.text})`, counter: r.counter }
+  }
+  if (opnd == "Float") {
+    let l = float_operand(value_field(node, "left"), counter, acx)
+    let r = float_operand(value_field(node, "right"), l.counter, acx)
+    return { text: `(${l.text} ${jop} ${r.text})`, counter: r.counter }
+  }
+  let l = ts_expr(value_field(node, "left"), counter, acx)
+  let r = ts_expr(value_field(node, "right"), l.counter, acx)
+  if (is_addsubmul(op) && opnd == "Int") {
+    return { text: bounded_i64(`${l.text} ${jop} ${r.text}`, acx), counter: r.counter }
+  }
+  if (is_addsubmul(op) && opnd == "Int32") {
+    return { text: `revlI32(${l.text} ${jop} ${r.text})`, counter: r.counter }
+  }
+  return { text: `(${l.text} ${jop} ${r.text})`, counter: r.counter }
+}
+
+// issue #2904, `_bounded_i64`: impose the Int bound on a bigint `+ - *` or
+// unary `-`. In a body that declares the `$revl_i64` temp (`acx.i64_tmp`, a
+// module fn or test body) the test is inline: the operation is assigned once
+// and compared with its `BigInt.asIntN(64, ...)` image, equal exactly in the
+// i64 range, so an in-range result costs no helper call and an out-of-range
+// one still raises through `revlI64`. An arrow body or a match arm keeps the
+// call. A nested site finishes its own assignment before the enclosing one
+// assigns, so the one temp serves every depth.
+fn bounded_i64(operation: Str, acx: ACx) -> Str {
+  if (!acx.i64_tmp) { return `revlI64(${operation})` }
+  return `(BigInt.asIntN(64, $revl_i64 = ${operation}) === $revl_i64 ? $revl_i64 : revlI64($revl_i64))`
+}
+
+fn render_un(node: Any, counter: Int, acx: ACx) -> Rendered {
+  let r = ts_expr(value_field(node, "operand"), counter, acx)
+  let op = node_op(node)
+  if (op == "!") { return { text: `(!${r.text})`, counter: r.counter } }
+  if (op == "~") {
+    // Int32 bitwise complement (item 366): JS `~` returns a signed i32
+    // `number`, so it needs no re-wrap and never traps.
+    return { text: `(~${r.text})`, counter: r.counter }
+  }
+  if (op == "-") {
+    let opnd = node_operands(node)
+    if (opnd == "Int") { return { text: bounded_i64(`-${r.text}`, acx), counter: r.counter } }
+    if (opnd == "Int32") { return { text: `revlI32(-${r.text})`, counter: r.counter } }
+    return { text: `(-${r.text})`, counter: r.counter }
+  }
+  return { text: `<<UNSUPPORTED-UN:${op}>>`, counter: r.counter }
+}
+
+fn render_record(fields: List[Any], counter: Int, acx: ACx) -> Rendered {
+  var parts = []
+  var c = counter
+  for (p of fields) {
+    let vr = ts_expr(value_at(p, 1), c, acx)
+    c = vr.counter
+    parts = parts.push(`${prop_key(value_str(value_at(p, 0)))}: ${vr.text}`)
+  }
+  return { text: "{".concat(parts.join(", ")).concat("}"), counter: c }
+}
+
+fn render_record_update(node: Any, counter: Int, acx: ACx) -> Rendered {
+  let base = ts_expr(value_field(node, "base"), counter, acx)
+  var c = base.counter
+  var parts = []
+  for (u of value_list(value_field(node, "updates"))) {
+    let vr = ts_expr(value_at(u, 1), c, acx)
+    c = vr.counter
+    parts = parts.push(`${prop_key(value_str(value_at(u, 0)))}: ${vr.text}`)
+  }
+  let overrides = parts.join(", ")
+  if (overrides == "") {
+    return { text: "{ ...".concat(base.text).concat(" }"), counter: c }
+  }
+  return { text: "{ ...".concat(base.text).concat(", ").concat(overrides).concat(" }"), counter: c }
+}
+
+fn render_list(items: List[Any], counter: Int, acx: ACx) -> Rendered {
+  let r = commajoin(items, counter, acx)
+  return { text: "[".concat(r.text).concat("]"), counter: r.counter }
+}
+
+fn render_arrow(node: Any, counter: Int, acx: ACx) -> Rendered {
+  let names = value_list(value_field(node, "params"))
+  let declared = value_list(value_field(node, "param_types"))
+  var parts = []
+  var i = 0
+  for (p of names) {
+    var t = "any"
+    if (i < declared.length()) {
+      let dt = declared[i]
+      if (value_kind(dt) == "str") {
+        let ds = value_str(dt)
+        if (ds != "Any" && ds != "Never") { t = ts_type(ds) }
+      }
+    }
+    parts = parts.push(`${local_ident(value_str(p), acx.module)}: ${t}`)
+    i += 1
+  }
+  let params = parts.join(", ")
+  var is_async = value_bool(value_field(node, "async"))
+  // An arrow body renders in its OWN async context: `in_async` = the arrow's
+  // color (NOT the enclosing body's — inheriting it would let an `await` land in
+  // a sync arrow, a tsc error), and `in_arrow` becomes true so the await-seed
+  // stays out of the arrow (its Promise flattens). `async_names`/`async_locals`
+  // are inherited (the reference's `with_scope` leaves them untouched), so an
+  // async callable invoked inside an async arrow is still awaited.
+  let body_acx = { in_async: is_async, in_arrow: true, ops: acx.ops, async_names: acx.async_names, async_locals: acx.async_locals, empty_lists: acx.empty_lists, routes: acx.routes, req_keys: acx.req_keys, test_mode: acx.test_mode, comps: acx.comps, i64_tmp: false, module: acx.module }
+  let br = ts_expr(value_field(node, "body"), counter, body_acx)
+  // Item 435(b): the `async` followed the DECLARED type, so `(msgs) =>
+  // model.complete(msgs)` rendered `async (msgs: any) =>
+  // (ctx.model.complete(msgs))`, a resolution hop over a Promise the body
+  // already returns (2 excess microtask turns and 2 excess Promise allocations
+  // per operation call). Drop the keyword when the body renders no `await` AND
+  // the body IS that un-awaited emission Promise: `async (p) => e` and `(p) =>
+  // e` then carry the identical TS type `(p) => Promise<T>`, so the arrow stays
+  // assignable wherever it was. Any other body keeps `async`, because an arrow
+  // over a plain value would return `T` where the slot's type says `Promise<T>`.
+  if (is_async && !renders_await(br.text) && emission_call_node(value_field(node, "body"), body_acx)) {
+    is_async = false
+  }
+  var prefix = ""
+  if (is_async) { prefix = "async " }
+  let captures = value_list(value_field(node, "captures"))
+  if (captures.length() > 0) {
+    var bound = []
+    var argn = []
+    for (cn of captures) {
+      let cm = local_ident(value_str(cn), acx.module)
+      bound = bound.push(`${cm}: any`)
+      argn = argn.push(cm)
+    }
+    let text = `((${bound.join(", ")}) => (${prefix}(${params}) => (${br.text})))(${argn.join(", ")})`
+    return { text: text, counter: br.counter }
+  }
+  return { text: `(${prefix}(${params}) => (${br.text}))`, counter: br.counter }
+}
+
+fn render_interp(parts: List[Any], counter: Int, acx: ACx) -> Rendered {
+  var segs = ["`"]
+  var c = counter
+  for (p of parts) {
+    let k = value_str(value_at(p, 0))
+    let v = value_at(p, 1)
+    if (k == "text") {
+      segs = segs.push(template_text(v))
+    } else {
+      let r = ts_expr(v, c, acx)
+      c = r.counter
+      segs = segs.push("${".concat(r.text).concat("}"))
+    }
+  }
+  segs = segs.push("`")
+  return { text: segs.join(""), counter: c }
+}
+
+fn is_digit(ch: Str) -> Bool {
+  if (ch.length() == 0) { return false }
+  let x = ch.charCodeAt(0)
+  return x >= 48 && x <= 57
+}
+
+// `int(match.group(1))` — a run of ASCII digits to its Int value.
+fn parse_index(s: Str) -> Int {
+  var acc = 0
+  var i = 0
+  while (i < s.length()) {
+    acc = acc * 10 + (s.charCodeAt(i) - 48)
+    i += 1
+  }
+  return acc
+}
+
+// `_expr`'s `format` branch: scan the template for `re.finditer(r"\$\$|\$(\d+)")`
+// matches (left to right, non-overlapping, `$$` tried before `$N`), escaping the
+// literal runs between them with `template_text` and splicing each placeholder's
+// pre-rendered arg into a `${…}` slot. A lone `$` before a non-`$`/non-digit is
+// left as literal text — exactly what the regex leaves unmatched.
+fn render_format(node: Any, counter: Int, acx: ACx) -> Rendered {
+  let template = value_str(value_field(node, "template"))
+  var argtexts = []
+  var c = counter
+  for (a of value_list(value_field(node, "args"))) {
+    let r = ts_expr(a, c, acx)
+    argtexts = argtexts.push(r.text)
+    c = r.counter
+  }
+  var out = []
+  var pos = 0
+  var i = 0
+  let n = template.length()
+  while (i < n) {
+    var matched = false
+    if (template.charAt(i) == "$") {
+      if (i + 1 < n && template.charAt(i + 1) == "$") {
+        out = out.push(template_text(template.slice(pos, i)))
+        out = out.push("$")
+        pos = i + 2
+        i = i + 2
+        matched = true
+      } else {
+        var j = i + 1
+        while (j < n && is_digit(template.charAt(j))) { j += 1 }
+        if (j > i + 1) {
+          out = out.push(template_text(template.slice(pos, i)))
+          let index = parse_index(template.slice(i + 1, j))
+          out = out.push("${".concat(argtexts[index]).concat("}"))
+          pos = j
+          i = j
+          matched = true
+        }
+      }
+    }
+    if (!matched) { i += 1 }
+  }
+  out = out.push(template_text(template.slice(pos, n)))
+  return { text: "`".concat(out.join("")).concat("`"), counter: c }
+}
+
+// The component-dialect atomic set (`_ATOMIC_KINDS`) — a component `call`
+// target is parenthesised UNLESS its kind is one of these (distinct from the
+// 2.0 `is_v3_atomic` set: `req`/`config`/`name`/`host` are atomic here).
+fn is_component_atomic(node: Any) -> Bool {
+  let k = node_kind(node)
+  return k == "name" || k == "config" || k == "req" || k == "call"
+    || k == "host" || k == "instance-get"
+}
+
+fn render_call(node: Any, counter: Int, acx: ACx) -> Rendered {
+  // `call` exists in BOTH dialects with different shapes (the reference's one
+  // renderer dispatches on SHAPE, never on kind): the component form carries a
+  // `target`/`method` (a method call on a service — `ctx.<key>.<op>(…)`), the
+  // 2.0 form a `callee`/`args`.
+  if (value_has(node, "target")) {
+    let target = value_field(node, "target")
+    let tr = ts_expr(target, counter, acx)
+    var t = tr.text
+    if (!is_component_atomic(target)) { t = `(${t})` }
+    // issue #1512 (reference `_method_ident`): a service method keeps its
+    // contract name verbatim at every site; a JS/TS reserved word is a legal
+    // property name, so no rename.
+    let method = value_str(value_field(node, "method"))
+    let ar = commajoin(value_list(value_field(node, "args")), tr.counter, acx)
+    let rendered = `${t}.${method}(${ar.text})`
+    // item 141 await-seed: an async service op reached through a req key returns
+    // a Promise on this tier. Await it wherever it lands in an async body —
+    // return, let value, or a NESTED position (a ternary arm, a template) — so
+    // no Promise leaks un-awaited. `in_async` gates it to async provide methods;
+    // `!in_arrow` keeps it out of arrow bodies (their Promise flattens). Keyed
+    // on the RAW method name (the async_ops set holds raw names; a reserved op
+    // name would be `_ident`-mangled at the call and is out of the slice).
+    if (acx.in_async && !acx.in_arrow && node_kind(target) == "req") {
+      let key = async_op_key(value_str(value_field(target, "name")), value_str(value_field(node, "method")))
+      if (list_contains(acx.ops, key)) {
+        return { text: `(await ${rendered})`, counter: ar.counter }
+      }
+    }
+    return { text: rendered, counter: ar.counter }
+  }
+  let callee_node = value_field(node, "callee")
+  let cr = ts_expr(callee_node, counter, acx)
+  var callee = cr.text
+  if (!is_v3_atomic(callee_node)) { callee = `(${callee})` }
+  let ar = commajoin(value_list(value_field(node, "args")), cr.counter, acx)
+  let call = `${callee}(${ar.text})`
+  // The 2.0 var-callee async path (item 80 / docs/design/async-extern.md §5): a
+  // `var`-callee naming an async extern (`async_names`) or an async-value
+  // parameter (`async_locals`) returns a Promise, so it is awaited — parenthesized
+  // so it stays atomic in a larger expression (`f(x) + 1` -> `(await f(x)) + 1`).
+  // Keyed on the RAW callee name (the sets hold raw names), mirroring the
+  // reference. The frontend admits such a call only in an async body, so the
+  // await is gated on `in_async`; a sync body never renders one.
+  if (node_kind(callee_node) == "var" && acx.in_async) {
+    let cname = value_str(value_field(callee_node, "name"))
+    if (list_contains(acx.async_names, cname) || list_contains(acx.async_locals, cname)) {
+      return { text: `(await ${call})`, counter: ar.counter }
+    }
+  }
+  return { text: call, counter: ar.counter }
+}
+
+fn render_builtin_node(node: Any, counter: Int, acx: ACx) -> Rendered {
+  let tr = paren_target(value_field(node, "target"), counter, acx)
+  var c = tr.counter
+  let arg_nodes = value_list(value_field(node, "args"))
+  var argtexts = []
+  for (a of arg_nodes) {
+    let r = ts_expr(a, c, acx)
+    argtexts = argtexts.push(r.text)
+    c = r.counter
+  }
+  return render_builtin(node_method(node), tr.text, argtexts, arg_nodes, value_str(value_field(node, "recv")), c, acx)
+}
+
+// `?.m(..)`: the method is a STDLIB builtin (the checker types an optcall
+// through `builtin_check`), so it is rendered by the same table a plain
+// `.m(..)` goes through. Emitting `payload?.m(..)` put a method JS values do
+// not have on the receiver — `o?.length is not a function`, `o?.to_int`,
+// `o?.to_str`, and eleven more — which the byte-agreement oracle emitted and
+// no test ever ran. The payload is bound by an arrow IIFE (expression
+// position); a nested chain inside an argument gets its own arrow scope, so
+// the inner binding shadows rather than clobbers.
+fn render_optcall(node: Any, counter: Int, acx: ACx) -> Rendered {
+  let tr = paren_target(value_field(node, "target"), counter, acx)
+  var c = tr.counter
+  let method = value_str(value_field(node, "method"))
+  let arg_nodes = value_list(value_field(node, "args"))
+  var argtexts = []
+  for (a of arg_nodes) {
+    let r = ts_expr(a, c, acx)
+    argtexts = argtexts.push(r.text)
+    c = r.counter
+  }
+  // "?" is the reference's `_TS_RECV_VIA_OPT`: an optcall node carries no
+  // `recv` tag, so `to_int`'s two rows are told apart at run time instead.
+  // "$revl_opt" is the reference's `_TS_OPT_BIND`. `$` cannot start a revl
+  // identifier, so the bound name cannot collide with a user binding.
+  let b = render_builtin(method, "$revl_opt", argtexts, arg_nodes, "?", c, acx)
+  return { text: `(($revl_opt: any) => $revl_opt === undefined ? undefined : ${b.text})(${tr.text})`,
+           counter: b.counter }
+}
+
+pub fn member(target: Str, name: Str, optional: Bool) -> Str {
+  if (is_js_reserved(name)) {
+    if (optional) { return `${target}?.[${ts_json_dumps(name)}]` }
+    return `${target}[${ts_json_dumps(name)}]`
+  }
+  if (optional) { return `${target}?.${name}` }
+  return `${target}.${name}`
+}
+
+pub fn prop_key(name: Str) -> Str {
+  if (is_js_reserved(name)) { return ts_json_dumps(name) }
+  return name
+}
+
+// The kind dispatch (post-widen), mirroring `_expr`'s branch order for the 2.0
+// dialect; the component-only kinds refuse (no component scope in this slice).
+fn expr_inner(node: Any, counter: Int, acx: ACx) -> Rendered {
+  let kind = node_kind(node)
+  if (kind == "lit") { return { text: render_lit(node), counter: counter } }
+  if (kind == "var") { return { text: render_var(node, acx), counter: counter } }
+  if (kind == "record") { return render_record(value_list(value_field(node, "fields")), counter, acx) }
+  if (kind == "record_update") { return render_record_update(node, counter, acx) }
+  if (kind == "list") { return render_list(value_list(value_field(node, "items")), counter, acx) }
+  if (kind == "maplit") { return { text: "new Map()", counter: counter } }
+  if (kind == "call") { return render_call(node, counter, acx) }
+  if (kind == "bin") { return render_bin(node, counter, acx) }
+  if (kind == "un") { return render_un(node, counter, acx) }
+  if (kind == "field") {
+    let tr = paren_target(value_field(node, "target"), counter, acx)
+    if (value_bool(value_field(node, "sized_length"))) {
+      return { text: `revlLen(${tr.text})`, counter: tr.counter }
+    }
+    return { text: member(tr.text, value_str(value_field(node, "name")), false), counter: tr.counter }
+  }
+  if (kind == "index") {
+    let tr = paren_target(value_field(node, "target"), counter, acx)
+    let index = value_field(node, "index")
+    // A `Map` subscript reads by KEY, whatever the key's type (issue #957): the
+    // frontend stamps the node with the map's `key_type`, and the read goes
+    // through `revlMapIndex`, which faults on a miss. Checked before the
+    // string-literal arm, as in the reference: `m["alpha"]` on a `Map` is a
+    // keyed read, not a host property read.
+    if (!value_is_null(value_field(node, "key_type"))) {
+      let kr = ts_expr(index, tr.counter, acx)
+      return { text: `revlMapIndex(${tr.text}, ${kr.text})`, counter: kr.counter }
+    }
+    if (node_kind(index) == "lit" && value_kind(value_field(index, "value")) == "str") {
+      return { text: `${tr.text}[${ts_json_dumps(value_field(index, "value"))}]`, counter: tr.counter }
+    }
+    let ir = int_as_number(value_field(node, "index"), tr.counter, acx)
+    return { text: `revlIndex(${tr.text}, ${ir.text})`, counter: ir.counter }
+  }
+  if (kind == "len") {
+    let tr = paren_target(value_field(node, "target"), counter, acx)
+    return { text: `revlLen(${tr.text})`, counter: tr.counter }
+  }
+  if (kind == "builtin") { return render_builtin_node(node, counter, acx) }
+  if (kind == "if") {
+    let cr = ts_expr(value_field(node, "cond"), counter, acx)
+    let tr = ts_expr(value_field(node, "then"), cr.counter, acx)
+    let er = ts_expr(value_field(node, "else"), tr.counter, acx)
+    return { text: `(${cr.text} ? ${tr.text} : ${er.text})`, counter: er.counter }
+  }
+  if (kind == "arrow") { return render_arrow(node, counter, acx) }
+  if (kind == "match") { return match_expr(node, counter, acx) }
+  if (kind == "interp") { return render_interp(value_list(value_field(node, "parts")), counter, acx) }
+  if (kind == "optfield") {
+    let tr = paren_target(value_field(node, "target"), counter, acx)
+    return { text: member(tr.text, value_str(value_field(node, "name")), true), counter: tr.counter }
+  }
+  if (kind == "optcall") { return render_optcall(node, counter, acx) }
+  // ---- component (v1) dialect scalar kinds (slice 2) ----
+  // The reference validates each against the component `_Scope` (locals /
+  // config_fields / requires); validation is deferred here exactly as `ident`
+  // defers emitter-scaffolding rejection — the covered corpus is clean — so
+  // these render the happy-path text only. `host`/`format`/`fn`/`adt` join below
+  // (slice 3); a routed `req` reads through its router proxy (slice 8).
+  if (kind == "name") {
+    return { text: local_ident(value_str(value_field(node, "id")), acx.module), counter: counter }
+  }
+  if (kind == "config") {
+    // Read through the RAW key (bracket form for a JS reserved word), matching
+    // the key the spec and the `<Comp>Config` interface carry: a `_mangle`d
+    // `config.static_` read `undefined` while the value lived under `static`.
+    return { text: member("config", value_str(value_field(node, "field")), false), counter: counter }
+  }
+  if (kind == "req") {
+    let rname = value_str(value_field(node, "name"))
+    // item 167: a routed require reads through its router proxy, which
+    // re-resolves a live per-realm worker on every call (failover). The proxy
+    // is a local `apply()` built; a provide method's `<key>.<op>(…)` closes
+    // over it.
+    // issue #2384: a `req` names its requirement by the BINDING (the last
+    // segment of a namespaced key); `req_keys` maps it back to the wiring key,
+    // whose host spelling (`host_key`) is the member and the router name.
+    var rkey = rname
+    if (acx.req_keys.has(rname)) { rkey = map_get(acx.req_keys, rname) }
+    if (list_contains(acx.routes, rkey)) {
+      return { text: "_revl_route_".concat(ident(ts_host_key(rkey))), counter: counter }
+    }
+    // Committed-view access: resolved through the fiber's snapshot (R3).
+    return { text: "ctx.".concat(ident(ts_host_key(rkey))), counter: counter }
+  }
+  // ---- slice-3 expr kinds ----
+  // `fn` (`_fn_call`): a call to a top-level `fn`/`extern`, the component
+  // dialect's spelling of what a 2.0 body writes as a `var`-callee `call`.
+  // Validation of declaration membership is deferred like `ident`.
+  if (kind == "fn") {
+    let raw_name = value_str(value_field(node, "name"))
+    let fname = mangle_module(raw_name)
+    let ar = commajoin(value_list(value_field(node, "args")), counter, acx)
+    if (acx.in_async && list_contains(acx.async_names, raw_name)) {
+      return { text: `(await ${fname}(${ar.text}))`, counter: ar.counter }
+    }
+    return { text: `${fname}(${ar.text})`, counter: ar.counter }
+  }
+  // `adt`: a tagged ADT value (Result / user variant), `{ kind: "Ok", value: x }`
+  // or `{ kind: "Missing" }`. Opt's Some/None is NOT tagged (rendered by `var`).
+  if (kind == "adt") {
+    let cs = ts_json_dumps(value_str(value_field(node, "case")))
+    let args = value_list(value_field(node, "args"))
+    if (args.length() > 0) {
+      let r = ts_expr(args[0], counter, acx)
+      return { text: `{ kind: ${cs}, value: ${r.text} }`, counter: r.counter }
+    }
+    return { text: `{ kind: ${cs} }`, counter: counter }
+  }
+  // `host`: a host builtin acquisition (`Pool.open`/`Job.run`/…). The dotted
+  // `fn` path is host-validated upstream (IDENT_RE); rendered verbatim, NOT
+  // mangled.
+  if (kind == "host") {
+    let hfn = value_str(value_field(node, "fn"))
+    let ar = commajoin(value_list(value_field(node, "args")), counter, acx)
+    return { text: `host.${hfn}(${ar.text})`, counter: ar.counter }
+  }
+  // `format` (v1/A4): the component-dialect string interpolation, spelled with
+  // `$N` placeholders and `$$` escapes over a template — lowered to a JS
+  // template literal, the v1 twin of the 2.0 `interp`.
+  if (kind == "format") { return render_format(node, counter, acx) }
+  // `spawn` (docs/design-v2-instances.md): an acquisition that plugs the target
+  // component as a child fiber, each provided key isolated into its own fresh
+  // LOCAL realm — `spawn(ctx, Worker, {config}, [realms])` returns a disposable
+  // handle whose `undo` tears the child fiber down. `component` is emitted
+  // VERBATIM (a module-level plugin binding, not a mangled ident); `config` is a
+  // key->expr map; `realms` a static string list.
+  if (kind == "spawn") {
+    let target = value_str(value_field(node, "component"))
+    let cfg = value_field(node, "config")
+    var cfg_parts = []
+    var c = counter
+    for (k of value_keys(cfg)) {
+      let r = ts_expr(value_field(cfg, k), c, acx)
+      cfg_parts = cfg_parts.push(`${ts_json_dumps(k)}: ${r.text}`)
+      c = r.counter
+    }
+    var realm_parts = []
+    for (rl of value_list(value_field(node, "realms"))) {
+      realm_parts = realm_parts.push(ts_json_dumps(value_str(rl)))
+    }
+    return { text: `spawn(ctx, ${target}, {${cfg_parts.join(", ")}}, [${realm_parts.join(", ")}])`, counter: c }
+  }
+  // `instance-get` (docs/design-v2-instances.md): `s.<key>` reads a provision
+  // back off a spawn handle — `<target>.get("<key>")`, resolving the key through
+  // the instance's own private local realm. `service` is frozen inline on the
+  // node but needs no emission (cordis exposes the provision by key).
+  if (kind == "instance-get") {
+    let r = ts_expr(value_field(node, "target"), counter, acx)
+    let key = value_str(value_field(node, "key"))
+    return { text: `${r.text}.get(${ts_json_dumps(key)})`, counter: r.counter }
+  }
+  if (kind == "do") { return render_do(node, counter, acx) }
+  if (kind == "subscribe") { return render_subscribe(node, counter, acx) }
+  return { text: `<<UNSUPPORTED-EXPR:${kind}>>`, counter: counter }
+}
+
+// `_v3_do_expr`: a statement-block match arm (`=> { let x = …; expr }`) in a
+// provide-method body (item 361), lowered to an immediately-invoked arrow so the
+// block's `let` bindings and its final value live in their own scope. In an
+// async method the arrow is `async` and its invocation awaited, so an async
+// callable reached in the block is awaited inside the method's in-flight window.
+// A step other than `let` is refused by name (the reference refuses it too).
+fn render_do(node: Any, counter: Int, acx: ACx) -> Rendered {
+  let stmts = value_list(value_field(node, "stmts"))
+  // issue #273: annotate the arm's `[]` bindings as a method body's are.
+  let elt = empty_list_types(stmts, [], "")
+  var parts = []
+  var c = counter
+  for (st of stmts) {
+    if (value_str(value_field(st, "step")) != "let") {
+      return { text: `<<UNSUPPORTED-DO-STEP:${value_str(value_field(st, "step"))}>>`, counter: c }
+    }
+    let r = ts_expr(value_field(st, "value"), c, acx)
+    c = r.counter
+    var kw = "const"
+    if (value_bool(value_field(st, "mutable"))) { kw = "let" }
+    let ann = empty_list_ann(value_field(st, "value"), value_str(value_field(st, "name")), elt)
+    parts = parts.push(`${kw} ${local_ident(value_str(value_field(st, "name")), acx.module)}${ann} = ${r.text};`)
+  }
+  let tr = ts_expr(value_field(node, "tail"), c, acx)
+  parts = parts.push(`return ${tr.text};`)
+  var a = ""
+  if (acx.in_async) { a = "async " }
+  let call = `(${a}() => { ${parts.join(" ")} })()`
+  if (acx.in_async) { return { text: `(await ${call})`, counter: tr.counter } }
+  return { text: call, counter: tr.counter }
+}
+
+// `_stream_head`: the stream a `subscribe` acquires, a plain source or a
+// `merge(a, b)` fan-in (item 130 Slice 3). Recursive: a merged stream is itself
+// a stream, and every link is a derived stream the subscription owns.
+fn stream_head(node: Any, counter: Int, acx: ACx) -> Rendered {
+  if (node_kind(node) == "stream-merge") {
+    var parts = []
+    var c = counter
+    for (src of value_list(value_field(node, "sources"))) {
+      let r = stream_head(src, c, acx)
+      parts = parts.push(r.text)
+      c = r.counter
+    }
+    return { text: `host.Stream.merge(${parts.join(", ")})`, counter: c }
+  }
+  return ts_expr(node, counter, acx)
+}
+
+// `subscribe <stream>` (item 130): a single-consumer subscription whose
+// `close()` is the bracket inverse. The derived combinator chain, the declared
+// buffer capacity and the `block`-policy drain window join an options object
+// only when declared, so a plain subscription is the three-argument call.
+fn render_subscribe(node: Any, counter: Int, acx: ACx) -> Rendered {
+  let sr = stream_head(value_field(node, "stream"), counter, acx)
+  var c = sr.counter
+  var policy = "error"
+  let pol = value_field(node, "policy")
+  if (!value_is_null(pol) && value_str(pol) != "") { policy = value_str(pol) }
+  var opts = []
+  let stages = value_list(value_field(node, "stages"))
+  if (stages.length() > 0) {
+    var rendered = []
+    for (stage of stages) {
+      let sname = value_str(value_field(stage, "stage"))
+      if (sname == "take") {
+        rendered = rendered.push(`["take", ${value_int(value_field(stage, "count"))}]`)
+      } else {
+        let fr = ts_expr(value_field(stage, "fn"), c, acx)
+        rendered = rendered.push(`[${ts_json_dumps(sname)}, ${fr.text}]`)
+        c = fr.counter
+      }
+    }
+    opts = opts.push(`stages: [${rendered.join(", ")}]`)
+  }
+  let buffer = value_field(node, "buffer")
+  if (!value_is_null(buffer)) { opts = opts.push(`capacity: ${value_int(buffer)}`) }
+  let drain = value_field(node, "drain")
+  if (!value_is_null(drain)) { opts = opts.push(`drainMs: ${value_int(drain)}`) }
+  let base = `host.Stream.subscribe(${sr.text}, ${ts_json_dumps(policy)}, ctx`
+  if (opts.length() > 0) { return { text: `${base}, { ${opts.join(", ")} })`, counter: c } }
+  return { text: `${base})`, counter: c }
+}
+
+// The implicit widen markers (docs/arithmetic.md): Int -> Float is `Number(…)`,
+// Int32 -> Int is `BigInt(…)`, then dispatch the un-widened node. `acx` carries
+// the async-colouring context (item 219) down to the await-seed in `render_call`.
+pub fn ts_expr(node: Any, counter: Int, acx: ACx) -> Rendered {
+  let w = value_str(value_field(node, "widen"))
+  if (w == "Float") {
+    let r = expr_inner(node, counter, acx)
+    return { text: `Number(${r.text})`, counter: r.counter }
+  }
+  if (w == "Int") {
+    let r = expr_inner(node, counter, acx)
+    return { text: `BigInt(${r.text})`, counter: r.counter }
+  }
+  return expr_inner(node, counter, acx)
+}
+
+// ------------------------------------- the self-rebind (unique) lowering
+// `_ts_inplace_write` / `_ts_inplace_stmt`, roadmap item 435 (d) on item 445's
+// frontend marker.
+//
+// `xs = xs.push(e)` renders `[...xs, e]` — the correct rendering of a
+// PERSISTENT write, and a quadratic for the loop idiom, where the receiver is
+// dead the instant the assignment lands. The proof that the copy is
+// unobservable is an aliasing question about the SOURCE, so it is not here: it
+// runs once in the frontend (`src/revl/ownership.py`) and rides the IR.
+//
+//   `assign` step, `"unique": true` — the binding owns its object outright at
+//                                     this write, so the in-place call is the
+//                                     faithful lowering.
+//
+// Absence means "not proven", which keeps the spread, which is always correct.
+// `"unique": "copy"` is NOT honoured on this tier: its `unique_birth` shape is
+// `"List"` or `"Map"`, and `"Map"` covers both a revl `Map` (a JS `Map` here)
+// and a record update (a plain object here), so the birth copy the marker is
+// conditional on has no single spelling. `value_bool` answers `false` for the
+// string `"copy"`, which is exactly the test this needs.
+fn is_inplace_write(node: Any) -> Bool {
+  if (value_str(value_field(node, "step")) != "assign") { return false }
+  if (!value_bool(value_field(node, "unique"))) { return false }
+  let value = value_field(node, "value")
+  if (node_kind(value) == "record_update") { return true }
+  if (node_kind(value) != "builtin") { return false }
+  let m = value_str(value_field(value, "method"))
+  let n = value_list(value_field(value, "args")).length()
+  if (m == "push") { return n == 1 }
+  if (m == "set") { return n == 2 }
+  if (m == "remove") { return n == 1 }
+  return false
+}
+
+// the in-place statement replacing a proven-unique persistent copy; operand
+// evaluation order matches the copying form it replaces
+fn inplace_stmt(name: Str, value: Any, counter: Int, acx: ACx) -> Rendered {
+  if (node_kind(value) == "record_update") {
+    // `Object.assign` builds the whole override object BEFORE writing any of
+    // it, so a swap stays simultaneous exactly as the `{ ...p, .. }` spread was
+    var c = counter
+    var parts = []
+    for (u of value_list(value_field(value, "updates"))) {
+      let vr = ts_expr(value_at(u, 1), c, acx)
+      c = vr.counter
+      parts = parts.push(`${prop_key(value_str(value_at(u, 0)))}: ${vr.text}`)
+    }
+    return { text: `Object.assign(${name}, { ${parts.join(", ")} })`, counter: c }
+  }
+  let args = value_list(value_field(value, "args"))
+  let method = value_str(value_field(value, "method"))
+  let a0 = ts_expr(args[0], counter, acx)
+  if (method == "push") { return { text: `${name}.push(${a0.text})`, counter: a0.counter } }
+  if (method == "set") {
+    let a1 = ts_expr(args[1], a0.counter, acx)
+    return { text: `${name}.set(${a0.text}, ${a1.text})`, counter: a1.counter }
+  }
+  // `Map.remove` is TOTAL (an absent key is not an error) and `Map.delete`
+  // answers a discarded boolean rather than throwing, so it is exact.
+  return { text: `${name}.delete(${a0.text})`, counter: a0.counter }
+}
+
+// ------------------------------------------ empty-list annotation (issue #273)
+// The reference's `_v3_is_empty_list` / `_v3_list_element` / `_v3_surface_type`
+// / `_v3_empty_list_types`, ported byte-for-byte in behaviour.
+//
+// `let xs = []` gives TypeScript no element type. Its evolving-array analysis
+// rescues a binding whose only writes are `xs.push(v)`, but gives up as soon as
+// the binding is READ before the type settles — the persistent-append spread
+// `xs = [...xs, v]`, a binding only returned or iterated — and then reports
+// TS7034 at the declaration plus a TS7005 per read, which reds the tier's
+// `typecheck-generated` gate. So the `let` carries an annotation this pre-pass
+// recovers from the body. `""` is the `None` of these helpers.
+fn is_empty_list(n: Any) -> Bool {
+  return node_kind(n) == "list" && value_list(value_field(n, "items")).length() == 0
+}
+
+// `List[T]` -> `T`; `""` for anything else.
+fn list_element(surface: Str) -> Str {
+  if (!surface.startsWith("List[")) { return "" }
+  if (!surface.endsWith("]")) { return "" }
+  return surface.slice(5, surface.length() - 1)
+}
+
+
+// `_V3_BOOL_OPS`: `and`/`or` are the revl spellings the IR carries; the rest is
+// the comparison set. All of them answer `Bool`.
+fn is_bool_op(op: Str) -> Bool {
+  return op == "==" || op == "===" || op == "!=" || op == "!==" || op == "<"
+    || op == ">" || op == "<=" || op == ">=" || op == "and" || op == "or"
+    || op == "&&" || op == "||"
+}
+
+// The revl surface type of an expression when the IR makes it CERTAIN, `""`
+// when it does not. Conservative by design: a wrong answer becomes a wrong
+// annotation on emitted code, while `""` only falls back to `any[]`.
+fn surface_type(n: Any, known: Map[Str, Str]) -> Str {
+  if (value_str(value_field(n, "widen")) == "Int") { return "Int" }
+  let kind = node_kind(n)
+  if (kind == "var" || kind == "name") {
+    var nm = value_str(value_field(n, "name"))
+    if (nm == "") { nm = value_str(value_field(n, "id")) }
+    return map_get(known, nm)
+  }
+  if (kind == "lit") {
+    let vk = value_kind(value_field(n, "value"))
+    if (vk == "bool") { return "Bool" }
+    if (vk == "int") { return "Int" }
+    if (vk == "float") { return "Float" }
+    if (vk == "str") { return "Str" }
+    return ""
+  }
+  if (kind == "interp") { return "Str" }
+  if (kind == "len") { return "Int" }
+  if (kind == "list") {
+    // the frontend stamps `expected` on a literal it checked against a declared
+    // type (`var acc: List[Int] = []`) — the only evidence an EMPTY literal
+    // ever carries
+    let expected = value_str(value_field(n, "expected"))
+    if (expected != "") { return expected }
+    let items = value_list(value_field(n, "items"))
+    if (items.length() == 0) { return "" }
+    let inner = surface_type(items[0], known)
+    if (inner == "") { return "" }
+    return `List[${inner}]`
+  }
+  if (kind == "bin") {
+    if (is_bool_op(value_str(value_field(n, "op")))) { return "Bool" }
+    return value_str(value_field(n, "operands"))
+  }
+  if (kind == "index") {
+    // a Map subscript answers the map's declared VALUE type (#957)
+    let vt = value_field(n, "value_type")
+    if (!value_is_null(vt) && value_str(vt) != "") { return value_str(vt) }
+    return list_element(surface_type(value_field(n, "target"), known))
+  }
+  if (kind == "builtin") {
+    // every list/map builtin the emitter lowers answers the RECEIVER's type
+    let m = value_str(value_field(n, "method"))
+    if (m == "push" || m == "concat" || m == "slice" || m == "set" || m == "remove") {
+      return surface_type(value_field(n, "target"), known)
+    }
+    return ""
+  }
+  return ""
+}
+
+// `_v3_dicts`: every node of a subtree, parents before children. A non-record
+// node never matches a predicate below, so including them keeps the walk total
+// without changing an answer.
+pub fn ir_nodes(n: Any) -> List[Any] {
+  var out = [n]
+  for (c of value_children(n)) { out = out.concat(ir_nodes(c)) }
+  return out
+}
+
+fn body_nodes(body: List[Any]) -> List[Any] {
+  var out = []
+  for (s of body) { out = out.concat(ir_nodes(s)) }
+  return out
+}
+
+// `_v3_empty_list_types`: local name -> TS type for every local this body binds
+// to `[]`. Every such local gets an entry (`any[]` when nothing better is
+// provable), so no bare `let x = []` survives into emitted output.
+pub fn empty_list_types(body: List[Any], params: List[Any], returns: Str) -> Map[Str, Str] {
+  var resolved: Map[Str, Str] = Map.empty()
+  let nodes = body_nodes(body)
+  var empties = []
+  for (n of nodes) {
+    let step = value_str(value_field(n, "step"))
+    if (step == "let" || step == "assign") {
+      let nm = value_str(value_field(n, "name"))
+      if (nm != "" && is_empty_list(value_field(n, "value")) && !list_contains(empties, nm)) {
+        empties = empties.push(nm)
+      }
+    }
+  }
+  if (empties.length() == 0) { return resolved }
+
+  // Forward-infer the surface type of every binding, in document order, so a
+  // push of a local (`out.push(res)`) or of a loop variable can type the
+  // accumulator. First writer wins — for a `[]` binding that is the literal's
+  // own `expected`, and otherwise the first later rebind that is typeable.
+  var known: Map[Str, Str] = Map.empty()
+  for (p of params) {
+    let pt = value_str(value_field(p, "type"))
+    let pn = value_str(value_field(p, "name"))
+    if (pt != "" && !known.has(pn)) { known = known.set(pn, pt) }
+  }
+  for (n of nodes) {
+    let step = value_str(value_field(n, "step"))
+    if (step == "let" || step == "assign") {
+      let t = surface_type(value_field(n, "value"), known)
+      let nm = value_str(value_field(n, "name"))
+      if (t != "" && !known.has(nm)) { known = known.set(nm, t) }
+    }
+    if (step == "for") {
+      let t = list_element(surface_type(value_field(n, "iterable"), known))
+      let bd = value_str(value_field(n, "bind"))
+      if (t != "" && !known.has(bd)) { known = known.set(bd, t) }
+    }
+  }
+
+  for (name of empties) {
+    // (1) what the forward pass already proved about this binding.
+    var surface = map_get(known, name)
+    if (list_element(surface) == "") { surface = "" }
+    // (2) the declared return type, when the binding is what is returned.
+    if (surface == "" && list_element(returns) != "") {
+      for (n of nodes) {
+        if (value_str(value_field(n, "step")) == "return") {
+          let e = value_field(n, "expr")
+          let ek = node_kind(e)
+          if ((ek == "var" || ek == "name") && value_str(value_field(e, "name")) == name) {
+            surface = returns
+          }
+        }
+      }
+    }
+    // (3) otherwise, what gets pushed into it decides the element type.
+    if (surface == "") {
+      for (n of nodes) {
+        if (surface == "" && node_kind(n) == "builtin"
+            && value_str(value_field(n, "method")) == "push") {
+          let tgt = value_field(n, "target")
+          let tk = node_kind(tgt)
+          let args = value_list(value_field(n, "args"))
+          if ((tk == "var" || tk == "name")
+              && value_str(value_field(tgt, "name")) == name && args.length() > 0) {
+            let elem = surface_type(args[0], known)
+            if (elem != "") { surface = `List[${elem}]` }
+          }
+        }
+      }
+    }
+    var rendered = "any[]"
+    if (surface != "") { rendered = ts_type(surface) }
+    resolved = resolved.set(name, rendered)
+  }
+  return resolved
+}
+
+// The `: T` an empty-list `let` carries, `""` for every other value.
+fn empty_list_ann(value: Any, name: Str, known: Map[Str, Str]) -> Str {
+  if (!is_empty_list(value)) { return "" }
+  var t = map_get(known, name)
+  if (t == "") { t = "any[]" }
+  return `: ${t}`
+}
+
+// -------------------------------------------------------------- statements
+// `_v3_stmt`: one fn-body or test-body step -> its emitted lines (`acx.test_mode`
+// selects the in-file test form of `assert`).
+// `assert_head`: `<file>:<line>: assert <source>` (issue #3499), matching the
+// reference emitter; a document without the keys falls back to the old text.
+fn assert_head(node: Any, text: Str) -> Str {
+  let file = value_str(value_field(node, "file"))
+  let line = value_int(value_field(node, "line"))
+  var where = ""
+  if (file != "" && line != 0) { where = `${file}:${line}` }
+  else if (file != "") { where = file }
+  else if (line != 0) { where = `line ${line}` }
+  if (where == "") { return `assert ${text}` }
+  return `${where}: assert ${text}`
+}
+
+pub fn v3_stmt(node: Any, indent: Int, counter: Int, acx: ACx) -> StmtOut {
+  let step = value_str(value_field(node, "step"))
+  let pad = ind(indent)
+  // The async-colouring context flows in from `emit_functions`: `sync_acx()` for
+  // a plain fn, or an `in_async` context for a phase-2 async-colored fn, so a
+  // call to an async callable inside the body (return / let / branch) is awaited.
+  let a = acx
+  if (step == "let_pattern") {
+    let r = ts_expr(value_field(node, "value"), counter, a)
+    let is_record = value_str(value_field(node, "pattern")) == "record"
+    var kw = "const"
+    if (value_bool(value_field(node, "mutable"))) { kw = "let" }
+    var names = []
+    for (name of value_list(value_field(node, "names"))) {
+      let raw = value_str(name)
+      let binding = local_ident(raw, acx.module)
+      if (is_record && raw != binding) {
+        names = names.push(`${prop_key(raw)}: ${binding}`)
+      } else {
+        names = names.push(binding)
+      }
+    }
+    var lhs = ""
+    if (is_record) {
+      lhs = `{ ${names.join(", ")} }`
+    } else {
+      let rest = value_field(node, "rest")
+      if (!value_is_null(rest) && value_str(rest) != "") {
+        names = names.push(`...${local_ident(value_str(rest), acx.module)}`)
+      }
+      lhs = `[${names.join(", ")}]`
+    }
+    return { lines: [`${pad}${kw} ${lhs} = ${r.text}`], counter: r.counter }
+  }
+  if (step == "let") {
+    let r = ts_expr(value_field(node, "value"), counter, a)
+    var kw = "const"
+    if (value_bool(value_field(node, "mutable"))) { kw = "let" }
+    // issue #273: `[]` alone has no element type; annotate it.
+    let ann = empty_list_ann(value_field(node, "value"), value_str(value_field(node, "name")), a.empty_lists)
+    return { lines: [`${pad}${kw} ${local_ident(value_str(value_field(node, "name")), acx.module)}${ann} = ${r.text}`], counter: r.counter }
+  }
+  if (step == "assign") {
+    let nm = local_ident(value_str(value_field(node, "name")), acx.module)
+    if (is_inplace_write(node)) {
+      let w = inplace_stmt(nm, value_field(node, "value"), counter, a)
+      return { lines: [`${pad}${w.text}`], counter: w.counter }
+    }
+    let r = ts_expr(value_field(node, "value"), counter, a)
+    return { lines: [`${pad}${nm} = ${r.text}`], counter: r.counter }
+  }
+  if (step == "return") {
+    let e = value_field(node, "expr")
+    if (value_is_null(e)) { return { lines: [`${pad}return`], counter: counter } }
+    let r = ts_expr(e, counter, a)
+    return { lines: [`${pad}return ${r.text}`], counter: r.counter }
+  }
+  if (step == "if") {
+    let cr = ts_expr(value_field(node, "cond"), counter, a)
+    var out = [`${pad}if (${cr.text}) {`]
+    var c = cr.counter
+    for (s of value_list(value_field(node, "then"))) {
+      let r = v3_stmt(s, indent + 1, c, acx)
+      out = out.concat(r.lines)
+      c = r.counter
+    }
+    let els = value_list(value_field(node, "else"))
+    if (els.length() > 0) {
+      out = out.push(`${pad}} else {`)
+      for (s of els) {
+        let r = v3_stmt(s, indent + 1, c, acx)
+        out = out.concat(r.lines)
+        c = r.counter
+      }
+    }
+    out = out.push(`${pad}}`)
+    return { lines: out, counter: c }
+  }
+  if (step == "while") {
+    let cr = ts_expr(value_field(node, "cond"), counter, a)
+    var out = [`${pad}while (${cr.text}) {`]
+    var c = cr.counter
+    for (s of value_list(value_field(node, "body"))) {
+      let r = v3_stmt(s, indent + 1, c, acx)
+      out = out.concat(r.lines)
+      c = r.counter
+    }
+    out = out.push(`${pad}}`)
+    return { lines: out, counter: c }
+  }
+  if (step == "for") {
+    let ir = ts_expr(value_field(node, "iterable"), counter, a)
+    let bind = local_ident(value_str(value_field(node, "bind")), acx.module)
+    var out = [`${pad}for (const ${bind} of ${ir.text}) {`]
+    var c = ir.counter
+    for (s of value_list(value_field(node, "body"))) {
+      let r = v3_stmt(s, indent + 1, c, acx)
+      out = out.concat(r.lines)
+      c = r.counter
+    }
+    out = out.push(`${pad}}`)
+    return { lines: out, counter: c }
+  }
+  if (step == "expr") {
+    let r = ts_expr(value_field(node, "expr"), counter, a)
+    return { lines: [`${pad}${asi_safe(r.text)}`], counter: r.counter }
+  }
+  if (step == "assert") {
+    let e = value_field(node, "expr")
+    let op = value_str(value_field(e, "op"))
+    if (a.test_mode) { return test_assert(node, e, pad, counter, a) }
+    if (node_kind(e) == "bin" && list_contains(["==", "===", "!=", "!==", "<", ">", "<=", ">="], op)) {
+      let left = ts_expr(value_field(e, "left"), counter, a)
+      let right = ts_expr(value_field(e, "right"), left.counter, a)
+      let tsop = ts_bin_op(op)
+      var source = value_str(value_field(node, "source"))
+      if (source == "") { source = `${left.text} ${tsop} ${right.text}` }
+      let shown = ts_json_dumps(assert_head(node, source))
+      var condition = `$revl_l ${tsop} $revl_r`
+      if (node_operands(e) == "Str" && is_relational(op)) {
+        condition = `revlStrCmp($revl_l, $revl_r) ${tsop} 0`
+      }
+      if (list_contains(["==", "===", "!=", "!=="], op)) {
+        condition = "revlEq($revl_l, $revl_r)"
+        if (op == "!=" || op == "!==") { condition = `!${condition}` }
+      }
+      return { lines: [
+        `${pad}{ const $revl_l = ${left.text}, $revl_r = ${right.text};`,
+        `${pad}  if (!(${condition})) throw new Error(${shown} + "\n  left  = " + revlShow($revl_l) + "\n  right = " + revlShow($revl_r)) }`
+      ], counter: right.counter }
+    }
+    let r = ts_expr(e, counter, a)
+    var source = value_str(value_field(node, "source"))
+    if (source == "") { source = r.text }
+    return { lines: [`${pad}if (!(${r.text})) throw new Error(${ts_json_dumps(assert_head(node, source))})`], counter: r.counter }
+  }
+  // item 379 / 391: bare loop control -> the host keyword (frame-neutral).
+  if (step == "break") { return { lines: [`${pad}break`], counter: counter } }
+  if (step == "continue") { return { lines: [`${pad}continue`], counter: counter } }
+  return { lines: [`${pad}<<UNSUPPORTED-STEP:${step}>>`], counter: counter }
+}
+
+// An `assert` inside an in-file `test` body. Equality lowers through `revlEq`
+// (revl's `==` is IEEE on Float, which vitest's `toStrictEqual` is not) inside
+// vitest's `expect`, with the rendered source and both values in the message;
+// the message shows the SOURCE operator. Anything else is `toBeTruthy()`.
+fn test_assert(node: Any, e: Any, pad: Str, counter: Int, a: ACx) -> StmtOut {
+  let op = value_str(value_field(e, "op"))
+  if (node_kind(e) == "bin" && list_contains(["==", "===", "!=", "!=="], op)) {
+    let left = ts_expr(value_field(e, "left"), counter, a)
+    let right = ts_expr(value_field(e, "right"), left.counter, a)
+    var want = "true"
+    if (op == "!=" || op == "!==") { want = "false" }
+    var source = value_str(value_field(node, "source"))
+    if (source == "") { source = `${left.text} ${op} ${right.text}` }
+    let shown = ts_json_dumps(assert_head(node, source))
+    return { lines: [
+      `${pad}{ const $revl_l = ${left.text}, $revl_r = ${right.text};`,
+      `${pad}  expect(revlEq($revl_l, $revl_r), ${shown} + "\n  left  = " + revlShow($revl_l) + "\n  right = " + revlShow($revl_r)).toBe(${want}) }`
+    ], counter: right.counter }
+  }
+  let r = ts_expr(e, counter, a)
+  return { lines: [`${pad}expect(${r.text}).toBeTruthy()`], counter: r.counter }
+}
+
+// ============================================================== UI UNITS
+// issue #1972 (item 522 slice 3 / issue #1369): the UI TRANSACTION UNIT. A
+// computer-use extern is a CROSSING, and the reference wraps it twice — the
+// extern's exported binding runs through `uiCrossing`, which declares the
+// crossing and registers the extern's own declared `compensate`, and every
+// provide method that reaches one runs its whole body inside
+// `Frame.uiTransaction` / `uiTransactionAsync`, so the body is ONE unit and a
+// failed call settles what it registered. This tier emitted none of that, so a
+// computer-use document diverged byte for byte from the reference.
+
+// `ui_family.REVERSIBILITY`'s keys: the admissible `root.verb` tokens. Which
+// class each maps to (reversible / compensatable / confirm-required /
+// irreversible / unknown) is not rendered by this backend, so membership is the
+// whole of what the derivation reads. `ui.click` and `ui.download` have NO
+// inverse and are still crossings the unit covers — the wrapper is what records
+// that fact.
+fn ui_verb_known(bare: Str) -> Bool {
+  return bare == "screen.observe" || bare == "ui.find" || bare == "ui.text"
+      || bare == "ui.click" || bare == "ui.download"
+}
+
+// `ui_family.reversibility(token) is not None`: the token names a computer-use
+// verb, spelled exactly (`ui.click`) or reached through a ladder rung
+// (`ui.click.pixel`). A rung is the SAME operation under a weaker naming, so
+// `verb_of` resolves it to its verb — a rung cannot escape the unit by being
+// spelled differently, and an exact-match lookup here would let it.
+fn is_computer_use_token(token: Str) -> Bool {
+  let bare = token.split("(")[0]
+  if (ui_verb_known(bare)) { return true }
+  let segs = bare.split(".")
+  if (segs.length() < 2) { return false }
+  return ui_verb_known(`${segs[0]}.${segs[1]}`)
+}
+
+// `ui_transaction._extern_index`: is THIS extern a computer-use crossing? The
+// index is keyed on the emission class, and the token falls back to the extern's
+// own name when it declares no capability — never a computer-use verb — so the
+// two cases are the same test.
+pub fn extern_is_computer_use(ext: Any) -> Bool {
+  if (value_str(value_field(ext, "class")) != "emission") { return false }
+  let caps = value_list(value_field(ext, "capabilities"))
+  if (caps.length() == 0) { return false }
+  return is_computer_use_token(value_str(caps[0]))
+}
+
+pub fn ts_is_map_cas(acq: Any) -> Bool {
+  return node_kind(acq) == "call" && node_method(acq) == "insert_if_absent"
+}
+
+fn pinned_arrow(step: Any, slot: Str, arrow: Str, module: Map[Str, Str]) -> Str {
+  let names = value_list(value_field(step, `${slot}_captures`))
+  if (names.length() == 0) { return arrow }
+  var bound = []
+  var args = []
+  for (name of names) {
+    let n = local_ident(value_str(name), module)
+    bound = bound.push(`${n}: any`)
+    args = args.push(n)
+  }
+  return `((${bound.join(", ")}) => ${arrow})(${args.join(", ")})`
+}
+
+// `_method_body`: steps inside a provide-method body. An `async` provide method
+// (services 2.0 §5) renders its body with `in_async` set (via `acx`), so the
+// item-141 await-seed fires on a req-keyed async-op call, and an explicit
+// `await` step lands (A1). A sync method's `acx` is `sync_acx()`.
+pub fn method_body(steps: List[Any], level: Int, counter: Int, acx: ACx, frame_var: Str, provide_name: Str, method_name: Str, in_method: Bool) -> StmtOut {
+  let pad = ind(level)
+  var out = []
+  var c = counter
+  // issue #273: a method body has no declared local types either, and no
+  // `returns` to lean on — the pushes decide, or it falls back to `any[]`.
+  let elt = empty_list_types(steps, [], "")
+  for (step of steps) {
+    let kind = value_str(value_field(step, "step"))
+    if (kind == "let") {
+      let r = ts_expr(value_field(step, "value"), c, acx)
+      c = r.counter
+      var kw = "const"
+      if (value_bool(value_field(step, "mutable"))) { kw = "let" }
+      let ann = empty_list_ann(value_field(step, "value"), value_str(value_field(step, "name")), elt)
+      out = out.push(`${pad}${kw} ${local_ident(value_str(value_field(step, "name")), acx.module)}${ann} = ${r.text}`)
+    } else {
+      if (kind == "assign") {
+        let r = ts_expr(value_field(step, "value"), c, acx)
+        c = r.counter
+        out = out.push(`${pad}${local_ident(value_str(value_field(step, "name")), acx.module)} = ${r.text}`)
+      } else {
+        if (kind == "return") {
+          let e = value_field(step, "expr")
+          if (value_is_null(e)) {
+            out = out.push(`${pad}return`)
+          } else {
+            let r = ts_expr(e, c, acx)
+            c = r.counter
+            out = out.push(`${pad}return ${r.text}`)
+          }
+        } else {
+          if (kind == "await") {
+            // A1: an in-flight window inside an async method (a request awaiting
+            // a host async value or an instance disposal). The awaited expr is a
+            // non-req value here, so the await-seed adds nothing over the step's
+            // own `await` (a req async-op call would double-await — out of slice).
+            let r = ts_expr(value_field(step, "expr"), c, acx)
+            c = r.counter
+            out = out.push(`${pad}await ${r.text}`)
+          } else {
+          if (kind == "effect" || kind == "let-effect") {
+            var bind = ""
+            var has_bind = false
+            if (kind == "let-effect") {
+              bind = local_ident(value_str(value_field(step, "bind")), acx.module)
+              has_bind = true
+              out = out.push(`${pad}let ${bind}: any`)
+            }
+            let ar = ts_expr(value_field(step, "acquire"), c, acx)
+            let ur = ts_expr(value_field(step, "undo"), ar.counter, acx)
+            c = ur.counter
+            out = out.push(`${pad}ctx.effect(() => {`)
+            // issue #2009: arm the host-map write journal immediately before
+            // the bracket's forward write — the method-body analog of py's
+            // `_revl_frame._journal_begin()`. The journal closes where the
+            // bracket's inverse is registered (`Frame.guard` below).
+            if (frame_var != "") { out = out.push(`${pad}  ${frame_var}.journalBegin()`) }
+            if (has_bind) {
+              out = out.push(`${pad}  ${bind} = ${ar.text}`)
+            } else {
+              out = out.push(`${pad}  ${asi_safe(ar.text)}`)
+            }
+            var inverse = pinned_arrow(step, "undo", `() => ${ur.text}`, acx.module)
+            // issue #2009: the inverse runs with the journal re-armed, so a key
+            // only the undo writes is judged too (py `Frame._guard`).
+            if (frame_var != "") { inverse = `${frame_var}.guard(${inverse})` }
+            if (has_bind && ts_is_map_cas(value_field(step, "acquire"))) {
+              inverse = `${bind} ? ${inverse} : () => {}`
+            }
+            out = out.push(`${pad}  return ${inverse}`)
+            out = out.push(`${pad}})`)
+          } else {
+            if (kind == "emit") {
+              let er = emit_compensated(step, level, c, acx, `${provide_name}.${method_name}`, provide_name, `${frame_var}.compensationMethod`, in_method)
+              out = out.concat(er.lines)
+              c = er.counter
+            } else {
+            if (kind == "break") {
+              out = out.push(`${pad}break`)
+            } else {
+            if (kind == "continue") {
+              out = out.push(`${pad}continue`)
+            } else {
+            if (kind == "if" || kind == "while" || kind == "for") {
+              // issue #548, ported for issue #721 / item 458: control flow over
+              // the method's value computation. The arms hold ordinary method
+              // steps (registration inside a branch is refused at lowering), so
+              // they recurse through this same renderer at one more level of
+              // indent — byte-for-byte the fn-grammar shape. The condition /
+              // iterable expression is rendered BEFORE the arms so the
+              // await-seed counter advances in the reference's order.
+              let cr = method_control(step, level, c, acx, frame_var, provide_name, method_name, in_method)
+              out = out.concat(cr.lines)
+              c = cr.counter
+            } else {
+              out = out.push(`${pad}<<UNSUPPORTED-METHOD-STEP:${kind}>>`)
+            }
+            }
+            }
+            }
+          }
+          }
+        }
+      }
+    }
+  }
+  return { lines: out, counter: c }
+}
+
+// `_method_control`: an `if`/`while`/`for` step in a provide-method body
+// (issue #548, ported for issue #721 / item 458). `else` is rendered only for a
+// NON-EMPTY else arm — the reference tests the arm for truth, not for presence,
+// so an `if` whose else arm lowered to nothing emits no `} else {` at all.
+fn method_control(step: Any, level: Int, counter: Int, acx: ACx, frame_var: Str, provide_name: Str, method_name: Str, in_method: Bool) -> StmtOut {
+  let pad = ind(level)
+  let kind = value_str(value_field(step, "step"))
+  if (kind == "while") {
+    let r = ts_expr(value_field(step, "cond"), counter, acx)
+    var out = [`${pad}while (${r.text}) {`]
+    let b = method_body(value_list(value_field(step, "body")), level + 1, r.counter, acx, frame_var, provide_name, method_name, in_method)
+    out = out.concat(b.lines)
+    out = out.push(`${pad}}`)
+    return { lines: out, counter: b.counter }
+  }
+  if (kind == "for") {
+    let r = ts_expr(value_field(step, "iterable"), counter, acx)
+    var out = [`${pad}for (const ${local_ident(value_str(value_field(step, "bind")), acx.module)} of ${r.text}) {`]
+    let b = method_body(value_list(value_field(step, "body")), level + 1, r.counter, acx, frame_var, provide_name, method_name, in_method)
+    out = out.concat(b.lines)
+    out = out.push(`${pad}}`)
+    return { lines: out, counter: b.counter }
+  }
+  let r = ts_expr(value_field(step, "cond"), counter, acx)
+  var out = [`${pad}if (${r.text}) {`]
+  let t = method_body(value_list(value_field(step, "then")), level + 1, r.counter, acx, frame_var, provide_name, method_name, in_method)
+  out = out.concat(t.lines)
+  var c = t.counter
+  let els = value_list(value_field(step, "else"))
+  if (els.length() > 0) {
+    out = out.push(`${pad}} else {`)
+    let e = method_body(els, level + 1, c, acx, frame_var, provide_name, method_name, in_method)
+    out = out.concat(e.lines)
+    c = e.counter
+  }
+  out = out.push(`${pad}}`)
+  return { lines: out, counter: c }
+}
+
+// `_crossing_key_name`: a plain compile-time STRING name for a call target —
+// `Crossing.key` is typed `string` (a capability/service key an operator reads),
+// never the runtime value. Falls back to `'?'` (a crossing key is diagnostic,
+// not load-bearing).
+fn crossing_key_name(target: Any) -> Str {
+  let k = node_kind(target)
+  if (k == "req") { let nm = value_field(target, "name"); if (value_is_null(nm) || value_str(nm) == "") { return "?" } return value_str(nm) }
+  if (k == "name") { let nm = value_field(target, "id"); if (value_is_null(nm) || value_str(nm) == "") { return "?" } return value_str(nm) }
+  if (k == "var") { let nm = value_field(target, "name"); if (value_is_null(nm) || value_str(nm) == "") { return "?" } return value_str(nm) }
+  return "?"
+}
+
+// Both activation and method compensation snapshot arguments at registration.
+pub fn emit_compensated(step: Any, level: Int, counter: Int, a: ACx, site_prefix: Str, scope_name: Str, register: Str, in_method: Bool) -> StmtOut {
+    let pad = ind(level)
+    let er = ts_expr(value_field(step, "expr"), counter, a)
+    var emitted = er.text
+    if (value_bool(value_field(step, "async")) && !a.in_async) {
+      emitted = `await ${emitted}`
+    }
+    var out = [`${pad}${asi_safe(emitted)}`]
+    var c = er.counter
+    // one compensation per crossing (issue #1902), registered after the fire:
+    // the site-spelled clause, else the emitted extern's own declared one
+    // (item 254, issue #1592)
+    let comp = value_field(step, "compensate")
+    if (!value_is_null(comp)) {
+      let r = register_compensation(comp, false, level, c, a, site_prefix, scope_name, register)
+      out = out.concat(r.lines)
+      c = r.counter
+    }
+    let idx = value_is_null(comp) ? compensated_extern_index(value_field(step, "expr"), a.comps) : -1
+    if (idx >= 0) {
+      // issue #1369: inside a provide method a computer-use extern is reached
+      // through its `uiCrossing` wrapper, and THAT is where the extern's own
+      // declared compensation is registered — once per crossing, with the
+      // crossing it belongs to. Registering it again here would register the
+      // same inverse twice and name the wrong site, so the statement site
+      // stands down. (A `compensate` the STEP spells is unaffected: the clause
+      // above has already emitted it, exactly as the reference does.)
+      if (in_method && extern_is_computer_use(a.comps[idx])) {
+        return { lines: out, counter: c }
+      }
+      let r = register_compensation(value_field(a.comps[idx], "compensate"), true, level, c, a, site_prefix, scope_name, register)
+      out = out.concat(r.lines)
+      c = r.counter
+    }
+    return { lines: out, counter: c }
+}
+
+// `_register_compensation`: one compensation registration, after its emission
+// fired. `declared` marks an extern's own slot, lowered in the pure-expression
+// call dialect: a bare named call there is read as the component `fn` node
+// (`_as_fn_call`), so its arguments are bound at registration and the Phase-2
+// closure replays the call.
+pub fn register_compensation(comp: Any, declared: Bool, level: Int, counter: Int, a: ACx, site_prefix: Str, scope_name: Str, register: Str) -> StmtOut {
+    let pad = ind(level)
+    var out = []
+    // item 247/243 Slice 2b: a compensation entry — audit-facing, best-effort,
+    // ABORT-ONLY, Phase 2. Args are bound to temps HERE, at registration (the
+    // contract's "no data hazard"): a deferred Phase-2 closure never re-reads a
+    // variable a later step might reassign. The crossing's `args` is captured
+    // once, from those same `const` temps, and the replayed call is rebuilt from
+    // them (no double evaluation).
+    var c = counter + 1
+    let n = c
+    let site = `${site_prefix}#${n}`
+    let target = value_field(comp, "target")
+    let method_f = value_field(comp, "method")
+    if (!value_is_null(target) && !value_is_null(method_f)) {
+      // a recognised component `target.method(args)` call.
+      let method = value_str(method_f)
+      let tr = ts_expr(target, c, a)
+      c = tr.counter
+      let target_tmp = `$revl_comp${n}_key`
+      out = out.push(`${pad}const ${target_tmp} = ${tr.text}`)
+      var temps = []
+      var i = 0
+      for (arg of value_list(value_field(comp, "args"))) {
+        let ar = ts_expr(arg, c, a)
+        c = ar.counter
+        let tmp = `$revl_comp${n}_arg${i}`
+        out = out.push(`${pad}const ${tmp} = ${ar.text}`)
+        temps = temps.push(tmp)
+        i += 1
+      }
+      let args_joined = temps.join(", ")
+      let run_ts = `${target_tmp}.${method}(${args_joined})`
+      let crossing = `{ key: ${ts_json_dumps(crossing_key_name(target))}, method: ${ts_json_dumps(method)}, args: [${args_joined}], site: ${ts_json_dumps(site)} }`
+      out = out.push(`${pad}${register}(${crossing}, ${ts_json_dumps(method)}, [${args_joined}], () => ${run_ts})`)
+      return { lines: out, counter: c }
+    }
+    let comp_kind = node_kind(comp)
+    var as_fn = false
+    if (declared && comp_kind == "call" && !value_has(comp, "target")) {
+      as_fn = node_kind(value_field(comp, "callee")) == "var"
+    }
+    if (comp_kind == "fn" || comp_kind == "host" || as_fn) {
+      // a bare `fn` or `host` builtin call: no separate target.
+      var name = ""
+      if (comp_kind == "fn") { name = value_str(value_field(comp, "name")) }
+      else {
+        if (as_fn) { name = value_str(value_field(value_field(comp, "callee"), "name")) }
+        else { name = value_str(value_field(comp, "fn")) }
+      }
+      var temps = []
+      var i = 0
+      for (arg of value_list(value_field(comp, "args"))) {
+        let ar = ts_expr(arg, c, a)
+        c = ar.counter
+        let tmp = `$revl_comp${n}_arg${i}`
+        out = out.push(`${pad}const ${tmp} = ${ar.text}`)
+        temps = temps.push(tmp)
+        i += 1
+      }
+      let args_joined = temps.join(", ")
+      var run_ts = `${mangle_module(name)}(${args_joined})`
+      if (comp_kind == "host") { run_ts = `host.${name}(${args_joined})` }
+      let crossing = `{ key: ${ts_json_dumps(name)}, method: ${ts_json_dumps(name)}, args: [${args_joined}], site: ${ts_json_dumps(site)} }`
+      out = out.push(`${pad}${register}(${crossing}, ${ts_json_dumps(name)}, [${args_joined}], () => ${run_ts})`)
+      return { lines: out, counter: c }
+    }
+    // unrecognised compensate shape: eagerly snapshot its value now
+    // (registration time) rather than close over a live binding.
+    let snap = `$revl_comp${n}`
+    let cr = ts_expr(comp, c, a)
+    c = cr.counter
+    out = out.push(`${pad}const ${snap} = ${cr.text}`)
+    let crossing = `{ key: ${ts_json_dumps(scope_name)}, method: ${ts_json_dumps("compensate")}, args: [], site: ${ts_json_dumps(site)} }`
+    out = out.push(`${pad}${register}(${crossing}, ${ts_json_dumps("compensate")}, [], () => ${snap})`)
+    return { lines: out, counter: c }
+}
+
+// --------------------------------------------------- conditional helpers
+// The reference `_revl_*` helper constants, verbatim, each built as one
+// multi-line string (a single `out` element followed by "").
+fn revl_eq_helper() -> Str {
+  var o = []
+  o = o.push("function revlEq(a: unknown, b: unknown): boolean {")
+  o = o.push("  if (a === b) return true")
+  o = o.push("  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) {")
+  o = o.push("    return false")
+  o = o.push("  }")
+  o = o.push("  const arrA = Array.isArray(a), arrB = Array.isArray(b)")
+  o = o.push("  if (arrA !== arrB) return false")
+  o = o.push("  if (arrA && arrB) {")
+  o = o.push("    const xs = a as unknown[], ys = b as unknown[]")
+  o = o.push("    return xs.length === ys.length && xs.every((x, i) => revlEq(x, ys[i]))")
+  o = o.push("  }")
+  o = o.push("  if (a instanceof Map && b instanceof Map) {")
+  o = o.push("    // revl equality is structural and order-independent (syntax-2.0 §3.4);")
+  o = o.push("    // for maps that means same key set, equal value under every key.")
+  o = o.push("    if (a.size !== b.size) return false")
+  o = o.push("    for (const [k, v] of a.entries()) {")
+  o = o.push("      if (!b.has(k) || !revlEq(v, b.get(k))) return false")
+  o = o.push("    }")
+  o = o.push("    return true")
+  o = o.push("  }")
+  o = o.push("  const ka = Object.keys(a as object), kb = Object.keys(b as object)")
+  o = o.push("  if (ka.length !== kb.length) return false")
+  o = o.push("  return ka.every((k) => Object.prototype.hasOwnProperty.call(b, k)")
+  o = o.push("    && revlEq((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]))")
+  o = o.push("}")
+  return o.join(newline())
+}
+
+fn revl_show_helper() -> Str {
+  var o = []
+  o = o.push("function revlShow(v: unknown): string {")
+  o = o.push("  if (typeof v === 'bigint') return v.toString()")
+  o = o.push("  if (typeof v === 'number') return String(v)")
+  o = o.push(`  if (Array.isArray(v)) return '[' + v.map(revlShow).join(', ') + ']'`)
+  o = o.push("  if (v !== null && typeof v === 'object') {")
+  o = o.push("    const o = v as Record<string, unknown>")
+  o = o.push(`    return '{' + Object.keys(o).map((k) => JSON.stringify(k) + ': ' + revlShow(o[k])).join(', ') + '}'`)
+  o = o.push("  }")
+  o = o.push("  return JSON.stringify(v) ?? String(v)")
+  o = o.push("}")
+  return o.join(newline())
+}
+
+// issue #2147: the result-side coercion of a verbatim `@ts` body. The mirror of
+// `_REVL_TO_BIGINT_HELPER` in backends/typescript/emit.py, and of the seam's
+// `toBigInt` (#1566): bigint in, integral number widened, anything else passed
+// through for the caller to refuse loudly.
+fn revl_to_bigint_helper() -> Str {
+  var o = []
+  o = o.push("function revlToBigInt(v: unknown): bigint {")
+  o = o.push("  if (typeof v === 'bigint') return v")
+  o = o.push("  if (typeof v === 'number' && Number.isInteger(v)) return BigInt(v)")
+  o = o.push("  return v as bigint // not an integer: leave it for the caller to refuse loudly")
+  o = o.push("}")
+  return o.join(newline())
+}
+
+fn revl_i64_helper() -> Str {
+  var o = []
+  o = o.push("const REVL_I64_MIN = -(2n ** 63n)")
+  o = o.push("const REVL_I64_MAX = 2n ** 63n - 1n")
+  o = o.push("function revlI64(v: bigint): bigint {")
+  o = o.push("  if (BigInt.asIntN(64, v) !== v) throw new RangeError('revl: Int overflow')")
+  o = o.push("  return v")
+  o = o.push("}")
+  return o.join(newline())
+}
+
+fn revl_i32_helper() -> Str {
+  var o = []
+  o = o.push("const REVL_I32_MIN = -(2 ** 31)")
+  o = o.push("const REVL_I32_MAX = 2 ** 31 - 1")
+  o = o.push("function revlI32(v: number): number {")
+  o = o.push("  if (v < REVL_I32_MIN || v > REVL_I32_MAX) throw new RangeError('revl: Int32 overflow')")
+  o = o.push("  return v")
+  o = o.push("}")
+  return o.join(newline())
+}
+
+fn revl_int_arith_helper() -> Str {
+  var o = []
+  o = o.push("function revlNonZero(b: bigint): bigint {")
+  o = o.push("  if (b === 0n) throw new Error('revl: division by zero')")
+  o = o.push("  return b")
+  o = o.push("}")
+  o = o.push("function revlDivTrunc(a: bigint, b: bigint): bigint {")
+  o = o.push("  return revlI64(a / revlNonZero(b))")
+  o = o.push("}")
+  o = o.push("function revlDivFloor(a: bigint, b: bigint): bigint {")
+  o = o.push("  const d = revlNonZero(b)")
+  o = o.push("  const q = a / d")
+  o = o.push("  return a % d !== 0n && (a < 0n) !== (d < 0n) ? revlI64(q - 1n) : revlI64(q)")
+  o = o.push("}")
+  o = o.push("function revlDivEuclid(a: bigint, b: bigint): bigint {")
+  o = o.push("  const d = revlNonZero(b)")
+  o = o.push("  const q = a / d")
+  o = o.push("  if (a % d >= 0n) return revlI64(q)")
+  o = o.push("  return d > 0n ? revlI64(q - 1n) : revlI64(q + 1n)")
+  o = o.push("}")
+  o = o.push("function revlMod(a: bigint, b: bigint): bigint {")
+  o = o.push("  const m = revlNonZero(b) < 0n ? -b : b")
+  o = o.push("  return ((a % m) + m) % m")
+  o = o.push("}")
+  o = o.push("// The total forms (docs/arithmetic.md): the same quotient as the faulting")
+  o = o.push("// helpers, but a zero divisor yields Err(reason) instead of throwing — `fail`")
+  o = o.push("// is refused in a pure fn, so the error travels as a value. The shape is the")
+  o = o.push("// one the `adt` node renders for a built-in Result: `{ kind, value }`.")
+  o = o.push(`function revlCheckedDivTrunc(a: bigint, b: bigint): { kind: "Ok"; value: bigint } | { kind: "Err"; value: string } {`)
+  o = o.push(`  if (b === 0n) return { kind: "Err", value: 'revl: division by zero' }`)
+  o = o.push(`  if (a === REVL_I64_MIN && b === -1n) return { kind: "Err", value: 'revl: Int overflow' }`)
+  o = o.push(`  return { kind: "Ok", value: revlI64(a / b) }`)
+  o = o.push("}")
+  o = o.push(`function revlCheckedDivFloor(a: bigint, b: bigint): { kind: "Ok"; value: bigint } | { kind: "Err"; value: string } {`)
+  o = o.push(`  if (b === 0n) return { kind: "Err", value: 'revl: division by zero' }`)
+  o = o.push(`  if (a === REVL_I64_MIN && b === -1n) return { kind: "Err", value: 'revl: Int overflow' }`)
+  o = o.push("  const q = a / b")
+  o = o.push("  return a % b !== 0n && (a < 0n) !== (b < 0n)")
+  o = o.push(`    ? { kind: "Ok", value: revlI64(q - 1n) }`)
+  o = o.push(`    : { kind: "Ok", value: revlI64(q) }`)
+  o = o.push("}")
+  o = o.push(`function revlCheckedDivEuclid(a: bigint, b: bigint): { kind: "Ok"; value: bigint } | { kind: "Err"; value: string } {`)
+  o = o.push(`  if (b === 0n) return { kind: "Err", value: 'revl: division by zero' }`)
+  o = o.push(`  if (a === REVL_I64_MIN && b === -1n) return { kind: "Err", value: 'revl: Int overflow' }`)
+  o = o.push("  const q = a / b")
+  o = o.push(`  if (a % b >= 0n) return { kind: "Ok", value: revlI64(q) }`)
+  o = o.push(`  return b > 0n ? { kind: "Ok", value: revlI64(q - 1n) } : { kind: "Ok", value: revlI64(q + 1n) }`)
+  o = o.push("}")
+  o = o.push(`function revlCheckedMod(a: bigint, b: bigint): { kind: "Ok"; value: bigint } | { kind: "Err"; value: string } {`)
+  o = o.push(`  if (b === 0n) return { kind: "Err", value: 'revl: division by zero' }`)
+  o = o.push("  const m = b < 0n ? -b : b")
+  o = o.push(`  return { kind: "Ok", value: ((a % m) + m) % m }`)
+  o = o.push("}")
+  return o.join(newline())
+}
+
+// The total arithmetic forms (docs/arithmetic.md): BigInt computes the exact
+// value, so an i64 bound check on the result is the whole overflow test.
+fn revl_checked_arith_helper() -> Str {
+  var o = []
+  for (pair of [["Add", "+"], ["Sub", "-"], ["Mul", "*"]]) {
+    o = o.push(`function revlChecked${pair[0]}(a: bigint, b: bigint): { kind: "Ok"; value: bigint } | { kind: "Err"; value: string } {`)
+    o = o.push(`  const r = a ${pair[1]} b`)
+    o = o.push(`  if (r < REVL_I64_MIN || r > REVL_I64_MAX) return { kind: "Err", value: 'revl: Int overflow' }`)
+    o = o.push(`  return { kind: "Ok", value: r }`)
+    o = o.push("}")
+  }
+  return o.join(newline())
+}
+
+fn revl_str_helper() -> Str {
+  var o = []
+  // The code-point view is memoised (item 435(c), issue #2313): a string with
+  // no surrogate unit is its own view, others decode through `Array.from`;
+  // strings of 64 units or more sit in an 8-slot least-recently-used cache, so
+  // an index scan stays linear whatever else the loop reads. Mirrors `_REVL_STR_HELPER` in
+  // backends/typescript/emit.py byte for byte; `revlIndexOf` deliberately
+  // keeps its own `Array.from` over a per-call substring.
+  o = o.push("const revlCpsN = 8")
+  o = o.push("const revlCpsK: (string | undefined)[] = new Array<string | undefined>(revlCpsN).fill(undefined)")
+  o = o.push(`const revlCpsV: (string | string[])[] = new Array<string | string[]>(revlCpsN).fill("")`)
+  o = o.push("const revlCpsF: number[] = new Array<number>(revlCpsN).fill(0)")
+  o = o.push("function revlCpsDecode(s: string): string | string[] {")
+  o = o.push("  for (let i = 0; i < s.length; i++) {")
+  o = o.push("    const u = s.charCodeAt(i)")
+  o = o.push("    if (u >= 0xD800 && u <= 0xDFFF) return Array.from(s)")
+  o = o.push("  }")
+  o = o.push("  return s")
+  o = o.push("}")
+  o = o.push("function revlCpsFp(s: string): number {")
+  o = o.push("  const m = s.length - 1")
+  o = o.push("  return (((Math.imul(s.length, 31) + s.charCodeAt(0)) * 31 + s.charCodeAt(m >> 1)) * 31 + s.charCodeAt(m)) | 0")
+  o = o.push("}")
+  o = o.push("function revlCps(s: string): string | string[] {")
+  o = o.push("  if (s.length < 64) return revlCpsDecode(s)")
+  o = o.push("  const f = revlCpsFp(s)")
+  o = o.push("  let k = 0")
+  o = o.push("  while (k < revlCpsN && (revlCpsF[k] !== f || revlCpsK[k] !== s)) k++")
+  o = o.push("  const v = k < revlCpsN ? revlCpsV[k] : revlCpsDecode(s)")
+  o = o.push("  if (k === revlCpsN) k--")
+  o = o.push("  for (; k > 0; k--) { revlCpsK[k] = revlCpsK[k - 1]; revlCpsV[k] = revlCpsV[k - 1]; revlCpsF[k] = revlCpsF[k - 1] }")
+  o = o.push("  revlCpsK[0] = s; revlCpsV[0] = v; revlCpsF[0] = f")
+  o = o.push("  return v")
+  o = o.push("}")
+  o = o.push(`function revlLen(x: string | ArrayLike<unknown>): bigint {`)
+  o = o.push(`  return BigInt(typeof x === "string" ? revlCps(x).length : x.length)`)
+  o = o.push("}")
+  o = o.push(`function revlSlice(x: string, a: bigint, b: bigint): string`)
+  o = o.push(`function revlSlice(x: Uint8Array, a: bigint, b: bigint): Uint8Array`)
+  o = o.push(`function revlSlice<T>(x: T[], a: bigint, b: bigint): T[]`)
+  o = o.push(`function revlSlice(x: unknown, a: bigint, b: bigint): string | Uint8Array | unknown[]`)
+  o = o.push(`function revlSlice(x: unknown, a: bigint, b: bigint): string | Uint8Array | unknown[] {`)
+  o = o.push("  const i = Number(a), j = Number(b)")
+  o = o.push(`  if (typeof x !== "string") return (x as Uint8Array | unknown[]).slice(i, j)`)
+  o = o.push("  const v = revlCps(x)")
+  o = o.push(`  return typeof v === "string" ? v.slice(i, j) : v.slice(i, j).join("")`)
+  o = o.push("}")
+  o = o.push("function revlCharAt(s: string, i: bigint): string {")
+  o = o.push("  const c = revlCps(s)[Number(i)]")
+  o = o.push(`  if (c === undefined) { throw new RangeError("revl: Str index out of range") }`)
+  o = o.push("  return c")
+  o = o.push("}")
+  o = o.push("function revlCharCodeAt(s: string, i: bigint): bigint {")
+  o = o.push("  const c = revlCps(s)[Number(i)]")
+  o = o.push(`  if (c === undefined) { throw new RangeError("revl: Str index out of range") }`)
+  o = o.push("  return BigInt(c.codePointAt(0) as number)")
+  o = o.push("}")
+  o = o.push(`function revlIndexOf(x: string | unknown[], v: unknown): bigint {`)
+  o = o.push(`  if (typeof x === "string") {`)
+  o = o.push("    const at = x.indexOf(v as string)")
+  o = o.push("    return BigInt(at < 0 ? -1 : Array.from(x.slice(0, at)).length)")
+  o = o.push("  }")
+  // A List receiver searches by revl's ONE equality, which is structural
+  // (syntax-2.0 §3.4). `Array.prototype.indexOf` is `===`, i.e. IDENTITY for a
+  // record or a nested list, so a structurally equal element read back as -1 on
+  // this tier while py/go/rust/java answered its index.
+  o = o.push("  for (let i = 0; i < x.length; i++) { if (revlEq(x[i], v)) return BigInt(i) }")
+  o = o.push("  return -1n")
+  o = o.push("}")
+  return o.join(newline())
+}
+
+// A negative List index FAULTS on every tier (#549): `xs[-1]` reads
+// `undefined` in JS, so guard it here to throw the way go/rust/java panic and
+// python raises. Mirrors `_REVL_INDEX_HELPER`.
+fn revl_index_helper() -> Str {
+  var o = []
+  o = o.push("function revlIndex<T>(xs: T[], i: number): T {")
+  o = o.push(`  if (i < 0) { throw new Error("revl: negative list index") }`)
+  o = o.push(`  if (i >= xs.length) { throw new Error("revl: list index out of range") }`)
+  o = o.push("  return xs[i]")
+  o = o.push("}")
+  return o.join(newline())
+}
+
+fn revl_map_index_helper() -> Str {
+  var o = []
+  o = o.push("function revlMapIndex<K, V>(m: Map<K, V>, k: K): V {")
+  o = o.push(`  if (!m.has(k)) { throw new Error("revl: map index: no entry for key") }`)
+  o = o.push("  return m.get(k) as V")
+  o = o.push("}")
+  return o.join(newline())
+}
+
+fn revl_opt_to_int_helper() -> Str {
+  var o = []
+  o = o.push("function revlOptToInt(v: string | number): bigint | undefined {")
+  o = o.push(`  return typeof v === "string" ? revlParseInt(v) : BigInt(v)`)
+  o = o.push("}")
+  return o.join(newline())
+}
+
+fn revl_parse_int_helper() -> Str {
+  var o = []
+  o = o.push("function revlParseInt(s: string): bigint | undefined {")
+  o = o.push(`  if (!/^-?\d+$/.test(s)) return undefined`)
+  o = o.push("  const n = BigInt(s)")
+  o = o.push("  if (n < -9223372036854775808n || n > 9223372036854775807n) return undefined")
+  o = o.push("  return n")
+  o = o.push("}")
+  return o.join(newline())
+}
+
+// docs/stdlib-2.0.md §split: `"abc".split("")` is the 1-char strings and an
+// empty separator splits by CODE POINT, so an astral scalar is ONE piece.
+// `String.prototype.split("")` walks UTF-16 code units (two for a surrogate
+// pair) — the #549 divergence — so the empty-sep case goes through
+// `Array.from`, which iterates Unicode scalars exactly as py `list(s)`, go
+// `utf8.DecodeRuneInString` and the wasm helper do. Mirrors `_REVL_SPLIT_HELPER`.
+fn revl_split_helper() -> Str {
+  var o = []
+  o = o.push("function revlSplit(s: string, sep: string): string[] {")
+  o = o.push(`  return sep === "" ? Array.from(s) : s.split(sep)`)
+  o = o.push("}")
+  return o.join(newline())
+}
+
+// `Str` ordering, in the one unit revl counts strings in: CODE POINTS
+// (docs/strings.md). Every `<`/`<=`/`>`/`>=` on a `Str` goes through here, and
+// so does the `Map.keys()` sort — the two places this tier used to fall back on
+// JS `<`, which is UTF-16 CODE UNIT order. The scalars are compared as NUMBERS:
+// comparing the one-scalar strings with `<` is the same code-unit comparison
+// one level down. Mirrors `_REVL_STR_CMP_HELPER`.
+fn revl_str_cmp_helper() -> Str {
+  var o = []
+  o = o.push("function revlStrCmp(a: string, b: string): number {")
+  o = o.push("  const A = Array.from(a), B = Array.from(b)")
+  o = o.push("  const n = Math.min(A.length, B.length)")
+  o = o.push("  for (let i = 0; i < n; i++) {")
+  o = o.push("    const x = A[i].codePointAt(0) as number, y = B[i].codePointAt(0) as number")
+  o = o.push("    if (x !== y) return x < y ? -1 : 1")
+  o = o.push("  }")
+  o = o.push("  return A.length === B.length ? 0 : (A.length < B.length ? -1 : 1)")
+  o = o.push("}")
+  return o.join(newline())
+}
+
+// `_compensated_extern`: the index in `comps` of the extern an emission calls
+// (a `fn`-kind call naming it), or -1.
+pub fn compensated_extern_index(e: Any, comps: List[Any]) -> Int {
+  if (node_kind(e) != "fn") { return -1 }
+  let nm = value_str(value_field(e, "name"))
+  var i = 0
+  for (ext of comps) {
+    if (value_str(value_field(ext, "name")) == nm) { return i }
+    i += 1
+  }
+  return -1
+}
+
+// `_asi_safe`: an expression statement that cannot glue onto the line before
+// it. JS ASI does not end a statement before a line starting with `(`, `[` or
+// a backtick, so `$revl_frame.journalBegin()` followed by a parenthesized
+// acquisition (a ternary effect) parses as `journalBegin()(...)` and throws
+// "is not a function" when the bracket runs (issue #2501). A leading `;` ends
+// the previous statement. A line starting with `{` is a parse error instead:
+// TypeScript reads a bare record literal at statement position as a block
+// (issue #2508), so it is wrapped, `;({...})`. Every other line is returned
+// unchanged. `+`, `-` and `/` cannot lead a rendered expression: no signed or
+// regex literal, no unary `+`, and `render_un` spells `-` as `revlI64(-x)`,
+// `revlI32(-x)` or `(-x)`.
+pub fn asi_safe(text: Str) -> Str {
+  let head = text.slice(0, 1)
+  if (head == "{") { return `;(${text})` }
+  if (head == "(" || head == "[" || head == "`") { return `;${text}` }
+  return text
+}
+
+fn uses_equality(n: Any) -> Bool {
+  if (node_kind(n) == "bin" && is_equality_op(node_op(n))) { return true }
+  for (c of value_children(n)) {
+    if (uses_equality(c)) { return true }
+  }
+  return false
+}
+
+fn uses_assert(n: Any) -> Bool {
+  if (value_str(value_field(n, "step")) == "assert") { return true }
+  for (c of value_children(n)) {
+    if (uses_assert(c)) { return true }
+  }
+  return false
+}
+
+fn uses_bounded_int(n: Any) -> Bool {
+  let k = node_kind(n)
+  if (k == "bin" && is_addsubmul(node_op(n)) && node_operands(n) == "Int") { return true }
+  if (k == "un" && node_op(n) == "-" && node_operands(n) == "Int") { return true }
+  for (c of value_children(n)) {
+    if (uses_bounded_int(c)) { return true }
+  }
+  return false
+}
+
+fn uses_bounded_int32(n: Any) -> Bool {
+  let k = node_kind(n)
+  if (k == "bin" && is_addsubmul(node_op(n)) && node_operands(n) == "Int32") { return true }
+  if (k == "un" && node_op(n) == "-" && node_operands(n) == "Int32") { return true }
+  if ((k == "builtin" || k == "optcall") && node_method(n) == "to_int32") { return true }
+  for (c of value_children(n)) {
+    if (uses_bounded_int32(c)) { return true }
+  }
+  return false
+}
+
+// issue #2147: does this extern's verbatim `@ts` body cross the RESULT boundary
+// as `Int`? The tier's `Int` is a `bigint` (the type map) while a verbatim JS
+// body naturally yields a `number` — `Math.floor(...)` above all. Nothing at the
+// boundary says which numbers are `Int`s, so the coercion follows the DECLARED
+// return type, exactly as the seam does (#1566). `Int` is the only declared type
+// for which that is needed. One predicate, shared by the wrapper and by the
+// helper's own emission gate, so the two cannot disagree — a helper emitted for
+// a module with no wrapper is a `noUnusedLocals` error under `tsc`.
+// Mirrors `_ts_extern_needs_int_coercion` in backends/typescript/emit.py.
+pub fn extern_needs_int_coercion(ext: Any) -> Bool {
+  let bodies = value_field(ext, "bodies")
+  // a `@ts ref` extern emits a lazy import thunk: no body, nothing to coerce
+  if (!value_has(bodies, "ts")) { return false }
+  // an empty body produces no value; the emitter already says so in place
+  if (py_strip(value_str(value_field(bodies, "ts"))).length() == 0) { return false }
+  return ts_return_type(value_field(ext, "returns")) == "bigint"
+}
+
+fn uses_extern_int_coercion(ir: Any) -> Bool {
+  for (ext of value_list(value_field(ir, "externs"))) {
+    if (extern_needs_int_coercion(ext)) { return true }
+  }
+  return false
+}
+
+fn is_int_arith_method(m: Str) -> Bool {
+  if (m == "div_trunc" || m == "div_floor" || m == "div_euclid" || m == "mod") { return true }
+  return m == "checked_div_trunc" || m == "checked_div_floor" || m == "checked_div_euclid" || m == "checked_mod"
+}
+
+fn uses_int_arith(n: Any) -> Bool {
+  if (is_int_arith_method(node_method(n))) { return true }
+  for (c of value_children(n)) {
+    if (uses_int_arith(c)) { return true }
+  }
+  return false
+}
+
+// `_uses_checked_arith`: does this IR call one of the total `+`/`-`/`*`
+// forms? They need only the i64 bound constants, not the division helpers.
+fn uses_checked_arith(n: Any) -> Bool {
+  let m = node_method(n)
+  if (m == "checked_add" || m == "checked_sub" || m == "checked_mul") { return true }
+  for (c of value_children(n)) {
+    if (uses_checked_arith(c)) { return true }
+  }
+  return false
+}
+
+fn is_str_method(m: Str) -> Bool {
+  return m == "length" || m == "slice" || m == "charAt" || m == "charCodeAt"
+      || m == "codepoint_at" || m == "indexOf"
+}
+
+fn uses_str_methods(n: Any) -> Bool {
+  if (node_kind(n) == "len") { return true }
+  if (node_kind(n) == "field" && value_bool(value_field(n, "sized_length"))) { return true }
+  if ((node_kind(n) == "builtin" || node_kind(n) == "optcall") && is_str_method(node_method(n))) { return true }
+  for (c of value_children(n)) {
+    if (uses_str_methods(c)) { return true }
+  }
+  return false
+}
+
+// An `optcall` counts whichever row it is: its node carries no `recv`, so the
+// two are told apart at run time by `revlOptToInt`, which calls this helper.
+fn uses_parse_int(n: Any) -> Bool {
+  if (node_kind(n) == "builtin" && node_method(n) == "to_int" && value_str(value_field(n, "recv")) == "Str") {
+    return true
+  }
+  if (node_kind(n) == "optcall" && node_method(n) == "to_int") { return true }
+  for (c of value_children(n)) {
+    if (uses_parse_int(c)) { return true }
+  }
+  return false
+}
+
+fn uses_opt_to_int(n: Any) -> Bool {
+  if (node_kind(n) == "optcall" && node_method(n) == "to_int") { return true }
+  for (c of value_children(n)) {
+    if (uses_opt_to_int(c)) { return true }
+  }
+  return false
+}
+
+// `_uses_split`: does this IR call `Str.split` — the only builtin routed
+// through `revlSplit` (the empty-separator code-point path, #549)?
+fn uses_split(n: Any) -> Bool {
+  if ((node_kind(n) == "builtin" || node_kind(n) == "optcall") && node_method(n) == "split") { return true }
+  for (c of value_children(n)) {
+    if (uses_split(c)) { return true }
+  }
+  return false
+}
+
+// `_uses_index`: does this IR read a List subscript `xs[i]` (routed through
+// `revlIndex`)? A string-LITERAL key is a host/`Any` property read, not a List
+// subscript, so it does not pull the helper in (#549).
+fn uses_index(n: Any) -> Bool {
+  if (node_kind(n) == "index" && value_is_null(value_field(n, "key_type"))) {
+    let idx = value_field(n, "index")
+    if (!(node_kind(idx) == "lit" && value_kind(value_field(idx, "value")) == "str")) {
+      return true
+    }
+  }
+  for (c of value_children(n)) {
+    if (uses_index(c)) { return true }
+  }
+  return false
+}
+
+// `_uses_map_index`: does this IR read a `Map` subscript `m[k]` (issue #957)?
+// The frontend marks the node with the map's declared `key_type`; nothing else
+// carries it.
+fn uses_map_index(n: Any) -> Bool {
+  if (node_kind(n) == "index" && !value_is_null(value_field(n, "key_type"))) { return true }
+  for (c of value_children(n)) {
+    if (uses_map_index(c)) { return true }
+  }
+  return false
+}
+
+// `_uses_str_cmp`: does this IR order two `Str` values — a relational `bin`
+// the frontend marked `operands: "Str"`, or a `Map.keys()` (whose result is in
+// ascending canonical Str order)?
+fn uses_str_cmp(n: Any) -> Bool {
+  if (node_kind(n) == "bin" && node_operands(n) == "Str" && is_relational(node_op(n))) { return true }
+  if ((node_kind(n) == "builtin" || node_kind(n) == "optcall") && node_method(n) == "keys") { return true }
+  for (c of value_children(n)) {
+    if (uses_str_cmp(c)) { return true }
+  }
+  return false
+}
+
+// `_revl_helpers`: the helper functions this document actually needs, in
+// dependency order (revlI64 before the named integer operations that call it).
+pub fn revl_helpers(ir: Any) -> List[Str] {
+  var out = []
+  // `revlIndexOf` compares List elements with `revlEq`, so the equality helper
+  // has to be in scope wherever that one is emitted, even in a document that
+  // never writes `==`. The condition is `uses_str_methods` and not "does this
+  // document call indexOf": `revlIndexOf` is part of `revl_str_helper()`,
+  // emitted as a UNIT for any of len/length/slice/charAt/charCodeAt/indexOf,
+  // so a document that only reads a `.length()` still gets the `revlIndexOf`
+  // body and the `revlEq` reference inside it. Mirrors `_revl_helpers` in
+  // backends/typescript/emit.py.
+  if (uses_equality(ir) || uses_str_methods(ir)) { out = out.push(revl_eq_helper()); out = out.push("") }
+  if (uses_assert(ir)) { out = out.push(revl_show_helper()); out = out.push("") }
+  if (uses_bounded_int(ir) || uses_int_arith(ir) || uses_checked_arith(ir)) { out = out.push(revl_i64_helper()); out = out.push("") }
+  // issue #2147: the result-side coercion of a verbatim `@ts` body declared
+  // `Int`. Gated by the same predicate the wrapper itself uses, and emitted at
+  // the reference's position (after `revlI64`, before `revlI32`).
+  if (uses_extern_int_coercion(ir)) { out = out.push(revl_to_bigint_helper()); out = out.push("") }
+  if (uses_bounded_int32(ir)) { out = out.push(revl_i32_helper()); out = out.push("") }
+  if (uses_int_arith(ir)) { out = out.push(revl_int_arith_helper()); out = out.push("") }
+  if (uses_checked_arith(ir)) { out = out.push(revl_checked_arith_helper()); out = out.push("") }
+  if (uses_str_methods(ir)) { out = out.push(revl_str_helper()); out = out.push("") }
+  if (uses_split(ir)) { out = out.push(revl_split_helper()); out = out.push("") }
+  if (uses_str_cmp(ir)) { out = out.push(revl_str_cmp_helper()); out = out.push("") }
+  if (uses_parse_int(ir)) { out = out.push(revl_parse_int_helper()); out = out.push("") }
+  if (uses_opt_to_int(ir)) { out = out.push(revl_opt_to_int_helper()); out = out.push("") }
+  if (uses_index(ir)) { out = out.push(revl_index_helper()); out = out.push("") }
+  if (uses_map_index(ir)) { out = out.push(revl_map_index_helper()); out = out.push("") }
+  return out
+}
+
+// `_host_key` / `_check_host_keys`: a namespaced key's host spelling escapes
+// each `_` of a segment to `_u` and joins the segments on `__`, so an
+// unqualified key that already spells that image lands on the same host
+// identifier. The reference refuses the pair; the port names the second key
+// (issue #2367).
+pub fn ts_host_key(key: Str) -> Str {
+  if (key.indexOf("::") < 0) { return key }
+  var parts = []
+  for (part of key.split("::")) { parts = parts.push(part.split("_").join("_u")) }
+  return parts.join("__")
+}
