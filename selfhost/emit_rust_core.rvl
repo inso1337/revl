@@ -1659,17 +1659,33 @@ pub fn render_record(node: Any, ctx: Ctx) -> Str {
   return `${tn} { ${body.join(", ")} }`
 }
 
+// `_ref_root`: the binding a bare reference or a field chain `root.f1.f2`
+// reads, else "".
+pub fn ref_root(node: Any) -> Str {
+  var cur = node
+  while (node_kind(cur) == "field") { cur = value_field(cur, "target") }
+  return ref_name(cur)
+}
+
 // `{r | f = e}` (docs/records.md §2): the base is copied into the `revl_rec`
-// temp (`by_value_arg`: a clone of a reused non-Copy name, a move of a fresh
-// temporary), then each named field is assigned on the copy in order, so a
-// replacement reads the ORIGINAL base and several updates apply to one base.
-// Each field value flows into its declared type, as a literal's does; no user
-// identifier renders to `revl_rec` (`in_revl_namespace`).
+// temp, then each named field is assigned on the copy in order, so several
+// updates apply to one base. A base whose binding a replacement reads
+// (`{q | y = q.x}`) is cloned outright, since a provide method has no reuse
+// signal for its locals; otherwise `by_value_arg` decides (a clone of a reused
+// non-Copy name, a move of a fresh temporary). Each field value flows into its
+// declared type, as a literal's does; no user identifier renders to `revl_rec`
+// (`in_revl_namespace`).
 pub fn render_record_update(node: Any, ctx: Ctx) -> Str {
   let bnode = value_field(node, "base")
+  let updates = value_list(value_field(node, "updates"))
   let bty = v3_infer_type(bnode, ctx)
-  var out = `{ let mut revl_rec = ${by_value_arg(bnode, render_expr(bnode, ctx), ctx)};`
-  for (u of value_list(value_field(node, "updates"))) {
+  let rendered = render_expr(bnode, ctx)
+  let root = ref_root(bnode)
+  var reads = false
+  for (u of updates) { if (root != "" && mentions_name(value_at(u, 1), root)) { reads = true } }
+  let copy = reads ? `${rendered}.clone()` : by_value_arg(bnode, rendered, ctx)
+  var out = `{ let mut revl_rec = ${copy};`
+  for (u of updates) {
     let k = value_str(value_at(u, 0))
     let vnode = value_at(u, 1)
     let r = by_value_arg(vnode, render_expr_to(vnode, ctx, map_get(ctx.ft, `${bty}.${k}`)), ctx)

@@ -732,6 +732,8 @@ fn main() {
     let mover = root.require::<Box<dyn Mover>>("mover").expect("mover is ACTIVE");
     assert_eq!(mover.nudge(p.clone()), Point { x: 1, y: 3 });
     assert_eq!(mover.toward(p.clone(), other), Point { x: 7, y: 2 });
+    assert_eq!(mover.go(p.clone()), Point { x: 4, y: 6 });
+    assert_eq!(mover.alias(p.clone()), Point { x: 2, y: 2 });
     drop(mover);
     f.dispose().expect("unload Nudger");
 }

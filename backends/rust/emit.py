@@ -362,6 +362,14 @@ def _arg_ref_name(arg_node: object) -> str | None:
     return None
 
 
+def _ref_root(node: object) -> str | None:
+    """The binding a bare reference or a field chain `root.f1.f2` reads, else
+    None (a call, literal or constructor owns its value)."""
+    while isinstance(node, dict) and node.get("kind") == "field":
+        node = node.get("target")
+    return _arg_ref_name(node)
+
+
 def _body_multi_use(body: object, counts: dict[str, int]) -> None:
     """Count every bare variable reference in a function body, so a binding
     consumed by value more than once can be `.clone()`d at each move.
@@ -8145,22 +8153,30 @@ def _render_expr(node: dict, ctx: _V3Ctx, rename: dict[str, str] | None = None,
     if kind == "record_update":
         # Functional record update (docs/records.md §2): the base is evaluated
         # first, then each replacement left to right, and the result is a fresh
-        # value the base never observes. The base is copied into a temp
-        # (`_by_value_arg`: a clone of a reused non-Copy name, a move of a
-        # fresh temporary) and the named fields are assigned on the copy, so a
-        # replacement that reads the base (`p.x + dx`) reads the original and
-        # several updates apply to the same base. The temp is in the emitter's
-        # `revl_` namespace, which no user identifier renders to.
+        # value the base never observes. The base is copied into a temp and the
+        # named fields are assigned on the copy, so several updates apply to
+        # the same base. A base whose binding a replacement reads (`{q | y =
+        # q.x}`) is cloned outright: the read follows the copy, and a provide
+        # method has no body-level reuse signal for its locals to say so.
+        # Otherwise the by-value rule decides (`_by_value_arg`: a clone of a
+        # reused non-Copy name, a move of a fresh temporary). The temp is in the
+        # emitter's `revl_` namespace, which no user identifier renders to.
         base = node["base"]
+        updates = node.get("updates") or []
         base_type = _v3_infer_type(base, ctx)
         type_name = (_ident(str(base_type).split("[", 1)[0].strip(), "type name")
                      if base_type else None)
         field_types = ctx.record_field_types(type_name) if type_name else {}
-        copy = _by_value_arg(base, _render_expr(base, ctx, rename), ctx)
+        rendered = _render_expr(base, ctx, rename)
+        root = _ref_root(base)
+        reads: dict[str, int] = {}
+        _body_multi_use([v for _, v in updates], reads)
+        copy = (f"{rendered}.clone()" if root is not None and root in reads
+                else _by_value_arg(base, rendered, ctx))
         assigns = "".join(
             f" revl_rec.{_ident(k, 'record field')} = "
             f"{_record_field_value(k, v, type_name, field_types, ctx, rename)};"
-            for k, v in node.get("updates") or [])
+            for k, v in updates)
         return f"{{ let mut revl_rec = {copy};{assigns} revl_rec }}"
 
     if kind == "record":

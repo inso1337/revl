@@ -58,6 +58,8 @@ fn traced() -> Trace {
 service Mover {
   fn nudge(p: Point) -> Point
   fn toward(p: Point, revl_rec: Point) -> Point
+  fn go(p: Point) -> Point
+  fn alias(p: Point) -> Point
 }
 
 component Nudger provides mover: Mover {
@@ -67,6 +69,16 @@ component Nudger provides mover: Mover {
     }
     fn toward(p, revl_rec) {
       return { p | x = revl_rec.x }
+    }
+    // a `let`-bound base read by its own replacement: a provide method has no
+    // per-body reuse signal for locals, so the read itself decides the clone
+    fn go(p) {
+      let q = { p | x = 4 }
+      return { q | y = q.x + p.y }
+    }
+    fn alias(p) {
+      let q = p
+      return { q | x = q.y }
     }
   }
 }
