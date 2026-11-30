@@ -29233,13 +29233,19 @@ fn cir_block_arm(a: ArmN, sc: List[Bind], hostSc: List[Str], cx: CCtx) -> IrRes 
     let v = cir_expr(s.value, inner, hostSc, cx)
     if (!v.ok) { return mk_irres(false, "") }
     let safe = safe_name(s.name, inner, hostSc)
-    let ty = s.ty != "" ? s.ty : infer(s.value, cenv_ir(cx, inner))
+    let declared = s.ty != "" ? alias_subst(s.ty, cx.al) : ""
+    // an annotated binding pins a generic record literal only: the reference's
+    // block arm writes no empty-literal pin
+    let rec_pin = pins_record_expected(v.js, declared, cenv(cx, inner))
+    let value = rec_pin == "" ? v.js
+      : v.js.slice(0, v.js.length() - 1).concat(", \"expected\": ").concat(jstr(rec_pin)).concat("}")
+    let ty = declared != "" ? declared : infer(s.value, cenv_ir(cx, inner))
     inner = inner.push({ name: s.name, ty: ty })
     if (safe != s.name) {
       inner = inner.push({ name: "rename ".concat(s.name), ty: safe })
     }
     let st = "{\"step\": \"let\", \"name\": ".concat(jstr(safe))
-      .concat(", \"value\": ").concat(v.js)
+      .concat(", \"value\": ").concat(value)
       .concat(", \"mutable\": ").concat(s.mutable ? "true" : "false").concat("}")
     stmts = i == 0 ? st : stmts.concat(", ").concat(st)
     i += 1
