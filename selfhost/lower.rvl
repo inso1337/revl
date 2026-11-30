@@ -31035,7 +31035,7 @@ fn cir_body(ts: List[Token], i: Int, end: Int, cx: CCtx,
     let nacc = acc == "" ? step : acc.concat(", ").concat(step)
     return cir_body(ts, und.i, end, cx, provs, sc2, hostSc, nacc)
   }
-  // `let <l> = effect lease <cap> [ttl <d>] [uses <n>] undo <l>.revoke()` — a
+  // `let <l> = effect lease <cap> [ttl <d>] [uses <n>] undo <l>.revoke()`: a
   // capability lease (item 294, `_lower_lease_step`). `lease` is contextual,
   // read only ahead of the capability's ident head. The step is BUILT: the
   // acquire is the reserved `lease-acquire` node and the undo the own-handle
