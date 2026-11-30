@@ -13,7 +13,7 @@ fields; this is the fn-name twin).
 The name is now refused at the frontend in `_lower_fns`, next to the duplicate
 check, with the lowerer's message (#3664) naming the py rewrite and the
 issue. Dunder names (`__h__`) and single-underscore names (`_x`) are
-unaffected — Python does not mangle those inside a class body.
+unaffected: Python does not mangle those inside a class body.
 
 Checked here:
   * the issue's exact repro is refused, naming the fn and the rule;
