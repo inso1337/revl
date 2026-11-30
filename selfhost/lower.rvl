@@ -1640,8 +1640,11 @@ fn p_effect_block(ts: List[Token], b: Int, bn: Str, ann: Str, hi: Int) -> SRun {
   if (tail.kind != "expr" || tail.bind != "") {
     return mk_srun([mkstmt("skip", int_lit0())], hi)
   }
-  var run: List[Stmt] = scoped(append_stmts(drop_last(inner),
-    [mkstmt_aw("effect", tail.e, bn, false, ann)]))
+  // the scope is marked as an effect block's: its setup `let`s close with it,
+  // but the binding the tail acquisition makes is the enclosing body's
+  let open: List[Stmt] = [effect_block_open()]
+  var run: List[Stmt] = append_stmts(open, append_stmts(drop_last(inner),
+    [mkstmt_aw("effect", tail.e, bn, false, ann)])).push(scope_stmt("scope_close"))
   if (atw(ts, ce, "undo")) {
     let u = operand_at(ts, ce + 1)
     if (!is_bad(u.e)) {
@@ -2025,6 +2028,15 @@ type StmtBlk = { ss: List[Stmt], i: Int, ok: Bool }
 fn blk_no() -> StmtBlk { return { ss: [], i: 0, ok: false } }
 
 fn scope_stmt(kind: Str) -> Stmt { return mkstmt(kind, expr_bind_only()) }
+
+// The `scope_open` of an effect block, told apart by its `edge` so a walk that
+// tracks bindings can keep the block's own binding past its close.
+fn effect_block_open() -> Stmt {
+  let o = scope_stmt("scope_open")
+  return { kind: o.kind, e: o.e, bind: o.bind, spawnTarget: o.spawnTarget,
+           awaited: o.awaited, line: o.line, inTimer: o.inTimer, bindTy: o.bindTy,
+           edge: "effect-block" }
+}
 
 fn scoped(ss: List[Stmt]) -> List[Stmt] {
   let open: List[Stmt] = [scope_stmt("scope_open")]
@@ -9413,6 +9425,7 @@ fn mth_type_verdict(body: List[Stmt], i: Int, env: List[Bind], cx: Ctx,
     var bound = tk_solid(s.bindTy, env)
     if (bound == "") { bound = tk_solid(ct_stmt_req_ret(s.e, cx), env) }
     if (bound == "" && !ct_crossing(s)) { bound = r.ty }
+    if (bound == "" && s.kind == "effect") { bound = ct_acq_call_ty(s.e, env) }
     if (bound != "") { next = tenv_put(env, s.bind, bound) }
     next = hv_bind(next, s)
   }
@@ -9431,6 +9444,21 @@ fn mth_type_verdict(body: List[Stmt], i: Int, env: List[Bind], cx: Ctx,
 // `ct_stmt_req_ret` above, and it is consulted first for that reason.
 fn ct_crossing(s: Stmt) -> Bool {
   return s.kind == "effect" || s.kind == "emit"
+}
+
+// The type an `effect` binding takes when its acquisition calls a declared `fn`
+// or extern by bare name: the callee's declared return, which is what the
+// reference's `infer_ir` writes into `type_env` for it (`put_w("a")` binds
+// `Result[Str, E]`, `open_sock()` a `Sock`). That is a published signature, as
+// a requirement call's return is; a host acquisition stays on the frontier.
+fn ct_acq_call_ty(e: Expr, env: List[Bind]) -> Str {
+  return match e {
+    Call(c) => match c.target {
+      Var(v) => tk_infer(e, env).ty,
+      _      => "",
+    },
+    _       => "",
+  }
 }
 
 // The statements the reference runs its RAISING type oracle over, measured
@@ -9491,6 +9519,7 @@ fn mth_body_tys(body: List[Stmt], i: Int, env: List[Bind], cx: Ctx) -> List[Bind
   var bound = tk_solid(s.bindTy, env)
   if (bound == "") { bound = tk_solid(ct_stmt_req_ret(s.e, cx), env) }
   if (bound == "" && ct_swept(s)) { bound = tk_infer(s.e, env).ty }
+  if (bound == "" && s.kind == "effect") { bound = ct_acq_call_ty(s.e, env) }
   return mth_body_tys(body, i + 1,
                       hv_bind(bound == "" ? env : tenv_put(env, s.bind, bound), s), cx)
 }
@@ -10813,6 +10842,63 @@ fn mth_rebind_in(pm: ProvM, scope: List[Str], marks: List[Int], i: Int) -> Verd 
   return mth_rebind_in(pm, scope.push(s.bind), marks, i + 1)
 }
 
+// `Env.bind_local` over the ACTIVATION body: a binding may not reuse a name
+// already bound there or a requirement's key ("name `x` is already bound in
+// C"). Every activation binding goes through it, the effect-bound ones
+// included. A block's names close with it; an effect block's tail binding is
+// the one exception, bound after the block's setup `let`s are restored, so it
+// is judged against the enclosing scope and stays in it. A block arm is not
+// read, as in `mth_rebind`.
+fn act_rebind(comp: CompD) -> Verd {
+  let ss = comp.setup
+  var scope = comp_req_keys(comp)
+  var marks: List[Int] = []
+  var effs: List[Bool] = []
+  var i = 0
+  while (i < ss.length()) {
+    let s = ss[i]
+    let inEff = effs.length() > 0 && effs[effs.length() - 1]
+    if (s.kind == "scope_open") {
+      marks = marks.push(scope.length())
+      effs = effs.push(s.edge == "effect-block")
+      i += 1
+    } else if (s.kind == "arm_open") {
+      i = arm_skip(ss, i + 1, 0)
+    } else if (s.kind == "scope_close" && marks.length() > 0) {
+      let n = marks.length() - 1
+      scope = scope.slice(0, marks[n])
+      let tail = i > 0 ? ss[i - 1] : s
+      if (effs[n] && i > 0 && tail.bind != "") {
+        if (contains(scope, tail.bind)) { return act_rebind_verd(comp, tail) }
+        scope = scope.push(tail.bind)
+      }
+      marks = marks.slice(0, n)
+      effs = effs.slice(0, n)
+      i += 1
+    } else {
+      let isTail = inEff && i + 1 < ss.length() && ss[i + 1].kind == "scope_close"
+      if (s.bind != "" && !isTail) {
+        if (contains(scope, s.bind)) { return act_rebind_verd(comp, s) }
+        scope = scope.push(s.bind)
+      }
+      i += 1
+    }
+  }
+  return no_verd()
+}
+
+fn act_rebind_verd(comp: CompD, s: Stmt) -> Verd {
+  return mk_verd(tagged("G6", "name `".concat(s.bind).concat("` is already bound in ")
+    .concat(comp.name)), s.line)
+}
+
+// The verdict the reference raises first of a binding refusal `rb` and a
+// statement verdict `v`: the earlier line, and `v` on the same line, since a
+// statement is lowered before its name is bound.
+fn rebind_or(rb: Verd, v: Verd) -> Verd {
+  return rb.v != "" && rb.line < v.line ? rb : v
+}
+
 // G4 + A1 over one component. `no_verd()` = admitted, else a tagged refusal
 // carrying its LINE (item 419c): an inline body refusal reports the offending
 // statement's line (`body_line`), every whole-component verdict — signature
@@ -10848,8 +10934,13 @@ fn check_component(comp: CompD, cx: Ctx, gtys: List[Bind],
   let compLocals = stmt_binds(comp.setup, 0, [])
   let scx = ctx_scope(ctx_svc(ctx_arrows(ctx_alias(cx, setupAlias), setupArrows),
                               setupSvcTys), compLocals)
+  let arb = act_rebind(comp)
   let sa = walk_stmts(comp.setup, 0, scx, empty_ac())
   if (sa.msg != "") {
+    // a walk verdict with no statement line is a post-body aggregate, which
+    // the reference reaches only after every name is bound
+    let rl = refusal_line(comp.setup, 0, scx, empty_ac())
+    if (arb.v != "" && (rl == 0 || arb.line < rl)) { return arb }
     return mk_verd(tagged(sa.tag, sa.msg), body_line(comp.setup, scx, comp.line))
   }
   // the ACTIVATION body's own type layer, run where the reference runs it: the
@@ -10867,9 +10958,9 @@ fn check_component(comp: CompD, cx: Ctx, gtys: List[Bind],
     let eA1 = stmt_a1_verdict(comp, comp.setup, 0, scx)
     let eLn = stmt_a1_line(comp, comp.setup, 0, scx)
     if (eA1 != "" && eLn != 0 && eLn < setupTv.line) {
-      return mk_verd(tagged("A1", eA1), eLn)
+      return rebind_or(arb, mk_verd(tagged("A1", eA1), eLn))
     }
-    return setupTv
+    return rebind_or(arb, setupTv)
   }
   let setupTys = mth_body_tys(comp.setup, 0, hm_rows(ir_stratum_env(gtys), comp), scx)
   // rule C1 on the component lowering path (`_assert_colour_is_positional`): a
@@ -10882,8 +10973,10 @@ fn check_component(comp: CompD, cx: Ctx, gtys: List[Bind],
   let sA1 = stmt_a1_verdict(comp, comp.setup, 0, scx)
   if (sA1 != "") {
     let sl = stmt_a1_line(comp, comp.setup, 0, scx)
+    if (arb.v != "" && (sl == 0 || arb.line < sl)) { return arb }
     return mk_verd(tagged("A1", sA1), sl == 0 ? comp.line : sl)
   }
+  if (arb.v != "") { return arb }
   let pcx = cx
   // the component-scope names a provide-method binding may not reuse
   // (`_check_rebind`'s `env.locals`): the activation body's own `let`s
@@ -30505,6 +30598,111 @@ fn with_inverse(js: Str, inv: Str) -> Str {
     .concat(", \"inverse\": ").concat(jstr(inv)).concat("}")
 }
 
+// The resource HANDLE types (item 308, `resources.resource_taint`): every
+// `extern acquire` return that is a nominal opaque handle, closed over each
+// record field and variant payload that names one, to a fixed point. `cases`
+// is the program's type table (`case_binds`).
+fn handle_types(ts: List[Token], cases: List[Bind]) -> List[Str] {
+  var out: List[Str] = []
+  var i = 0
+  while (i < ts.length() && !atk(ts, i, "eof")) {
+    if (atw(ts, i, "extern")) {
+      var j = i + 1
+      var isAcq = false
+      while (j < ts.length() && !atw(ts, j, "fn") && !atk(ts, j, "eof")) {
+        if (atw(ts, j, "acquire")) { isAcq = true }
+        j += 1
+      }
+      if (isAcq && atw(ts, j, "fn")) {
+        let ps = params_at(ts, j + 3)
+        if (atk(ts, ps.i, "arrow")) {
+          let rt = type_at(ts, ps.i + 1)
+          if (rt.ok && nominal_handle(rt.ty) && !contains(out, rt.ty)) { out = out.push(rt.ty) }
+        }
+      }
+      i = j + 1
+    } else { i += 1 }
+  }
+  var grew = true
+  while (grew) {
+    grew = false
+    var k = 0
+    while (k < cases.length()) {
+      let row = cases[k]
+      var owner = ""
+      if (starts_with(row.name, "field ")) {
+        let rest = row.name.slice(6, row.name.length())
+        let dot = rest.indexOf(".")
+        owner = dot > 0 ? rest.slice(0, dot) : ""
+      } else if (starts_with(row.name, "payload ")) {
+        let cn = row.name.slice(8, row.name.length())
+        owner = parse_head(tenv_get(cases, "case ".concat(cn)))
+      }
+      if (owner != "" && !contains(out, owner) && names_handle(row.ty, out)) {
+        out = out.push(owner)
+        grew = true
+      }
+      k += 1
+    }
+  }
+  return out
+}
+
+// The type an acquisition yields for the handle rule: what it infers to, else,
+// for a call of a declared callee by bare name, that callee's declared return
+// (an extern's, which `infer` leaves to the signature table).
+fn acq_decl_ty(e: Expr, inferred: Str, env: List[Bind]) -> Str {
+  if (inferred != "") { return inferred }
+  return match e {
+    Call(c) => match c.target {
+      Var(n) => tenv_get(env, sig_key("sigr", n)),
+      _      => "",
+    },
+    _       => "",
+  }
+}
+
+// R0's nominal opaque handle (`resources.acquire_return_is_nominal_handle`):
+// a bare capitalized name that is no primitive and no builtin carrier.
+fn nominal_handle(t: Str) -> Bool {
+  if (t == "" || parse_head(t) != t || t.indexOf("{") >= 0 || t.indexOf("-") >= 0
+      || t.indexOf("(") >= 0) { return false }
+  let prims = ["Int", "Int32", "Float", "F64", "Num", "Str", "Bool", "Bytes",
+               "Unit", "Any", "Never", "Value", "Opt", "List", "Map", "Result"]
+  if (contains(prims, t)) { return false }
+  let c = t.codepoint_at(0)
+  return c >= 65 && c <= 90
+}
+
+// `resources.resource_in`: whether the type spelling `t` names one of
+// `handles` as a whole word.
+fn names_handle(t: Str, handles: List[Str]) -> Bool {
+  var h = 0
+  while (h < handles.length()) {
+    let n = handles[h]
+    var k = 0
+    while (k + n.length() <= t.length()) {
+      if (t.slice(k, k + n.length()) == n
+          && (k == 0 || !word_cp(t.codepoint_at(k - 1)))
+          && (k + n.length() == t.length() || !word_cp(t.codepoint_at(k + n.length())))) {
+        return true
+      }
+      k += 1
+    }
+    h += 1
+  }
+  return false
+}
+
+fn word_cp(c: Int) -> Bool {
+  return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
+}
+
+fn shared_no_handle_msg(bind: Str) -> Str {
+  return "`effect shared` requires a resource handle, but `".concat(bind)
+    .concat("` binds a non-handle value (its acquire returns no nominal opaque handle to count holders of)")
+}
+
 // One more `"key": <value JSON>` spliced onto an already-closed object, for a
 // key the reference threads on after the object is built (`mode`, `replay`).
 fn with_key(js: Str, key: Str, val: Str) -> Str {
@@ -31136,7 +31334,14 @@ fn cir_body(ts: List[Token], i: Int, end: Int, cx: CCtx,
       return cir_fail(ts, i)
     }
     let safe = safe_name(name, sc, hostSc)
-    let sc2 = cir_bind_scope(sc, name, value_ty(acq.e, cenv_ir(cx, sc)), safe)
+    let aty = value_ty(acq.e, cenv_ir(cx, sc))
+    let sc2 = cir_bind_scope(sc, name, aty, safe)
+    // `shared` counts the holders of a resource handle (G7); an acquisition
+    // that yields none has nothing to count
+    if (shared && !names_handle(acq_decl_ty(acq.e, aty, cenv(cx, sc)),
+                                handle_types(ts, cx.cases))) {
+      return cir_fail_why(ts, i, shared_no_handle_msg(name))
+    }
     // host provenance (the reference's `env.host_locals`): a bind whose
     // acquisition lowered to a host node keeps the host verb surface, so every
     // later `name.<verb>(…)` is a `call` and not a stdlib builtin.

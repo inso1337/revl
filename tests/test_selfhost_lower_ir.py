@@ -1543,6 +1543,22 @@ def test_native_ir_lowers_bound_effect_qualifiers(lower_to_ir, header, stmt):
     assert json.dumps(native["components"]) == json.dumps(reference["components"])
 
 
+@pytest.mark.parametrize("header, stmt", [
+    (_PUT_W, "let r = effect shared put_w(\"a\")"),
+    ("", "let s = effect shared Stream.source() undo s.close()"),
+], ids=["witnessed", "host"])
+def test_native_ir_refuses_shared_without_a_resource_handle(lower_to_ir, header, stmt):
+    """`effect shared` counts the holders of a resource handle, so an
+    acquisition that yields none is refused (G7) with the reference's message,
+    and the component's body is withheld rather than lowered with a `mode`."""
+    source = header + "component C {\n  " + stmt + "\n}\n"
+    with pytest.raises(RevlError) as err:
+        compile_source(source)
+    assert err.value.code == "G7"
+    native = json.loads(lower_to_ir(source))
+    assert err.value.message in native["components"][0]["unlowered"]
+
+
 def test_native_ir_is_emitter_ready(lower_to_ir):
     """The strongest proof: the reference python emitter applied to the NATIVE IR
     produces the SAME bytes as applied to the reference IR (services_basic) — the

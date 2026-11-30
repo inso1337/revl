@@ -9516,3 +9516,40 @@ def test_handoff_typed_map_agrees_3342(admit, case):
     name, src, tag = case
     assert _ref(src)[0] == tag, f"corpus bug: {name}"
     _agree(admit, src)
+
+
+_PUT_W = ("type E = { code: Str }\n"
+          "extern pure fn unput(k: Str) -> Unit = @py {\n    return\n}\n"
+          "extern witnessed[store] fn put_w(k: Str) -> Result[Str, E]\n"
+          "  undo unput(result) = @py {\n    return Ok(k)\n}\n")
+_SOCK = ("type Sock = { fd: Int }\n"
+         "extern pure fn close_sock(h: Sock) = @py { return None }\n"
+         "extern acquire fn open_sock() -> Sock undo close_sock(result)"
+         " = @py { return {\"fd\": 1} }\n")
+_ACTIVATION_BINDS = [
+    ("rebind-witnessed", "G6", 'let r = effect put_w("a")\n  let r = effect put_w("b")'),
+    ("rebind-block", "G6", 'let r = effect { put_w("a") }\n  let r = effect { put_w("b") }'),
+    ("rebind-undo", "G6", "let s = effect open_sock() undo close_sock(s)\n"
+                          "  let s = effect open_sock() undo close_sock(s)"),
+    ("rebind-block-setup", "G6", "let a = effect open_sock() undo close_sock(a)\n"
+                                 "  let b = effect { let a = 1\n  open_sock() }"
+                                 " undo close_sock(b)"),
+    ("type-witnessed", "T1", 'let r = effect put_w("a")\n  emit put_w(r)'),
+    ("type-block", "T1", 'let r = effect { put_w("a") }\n  emit put_w(r)'),
+    ("type-undo", "T1", "let s = effect open_sock() undo close_sock(s)\n"
+                        "  emit put_w(s)"),
+]
+
+
+@pytest.mark.parametrize("case", _ACTIVATION_BINDS,
+                         ids=[n for n, _, _ in _ACTIVATION_BINDS])
+def test_an_effect_bound_activation_name_is_judged_as_the_reference_judges_it(
+        admit, case):
+    """An activation-body binding made by an `effect`, in its plain witnessed,
+    block and `undo` forms, may not reuse a name already bound there
+    (`Env.bind_local`), and it takes its acquisition callee's declared return
+    as its type, so a later use is held to that type. The gate admitted both."""
+    _, tag, body = case
+    src = _PUT_W + _SOCK + "component C {\n  " + body + "\n}\n"
+    assert _ref(src)[0] == tag
+    _agree(admit, src)
