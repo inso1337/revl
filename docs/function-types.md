@@ -365,7 +365,7 @@ These are named limits, not oversights. None of them is half-implemented.
   (`argument 1 of apply(...) expects (Int) -> Int, got (Int) -> Str`); a
   written return annotation is checked against the body; and the parameters
   are scoped to the body. Each is refused as a `fn` body refuses it. A function
-  type in a service signature is checked *at the boundary* — the provider's
+  type in a service signature is checked *at the boundary*: the provider's
   parameter annotation must match the service's. An unknown type name in an
   annotation is refused there, as it is in a `fn` body, at the first use that
   gives it a value of another type.
