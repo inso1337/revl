@@ -33,3 +33,30 @@ def test_unannotated_division_is_true_division_in_both_renderers():
     v3 = emit._V3GoCtx({}, [], [])
     assert emit._go_v3_expr(node, v3) == "revlDiv(a, b)"
     assert emit._expr(node, env) == "revlDiv(a, b)"
+
+
+LIST_EQ_PROVIDE = """
+service S { fn same(a: List[Int], b: List[Int]) -> Bool }
+component C provides s: S { provide s { fn same(a, b) { return a == b } } }
+"""
+
+LIST_EQ_FN = """
+pub fn same(a: List[Int], b: List[Int]) -> Bool { return a == b }
+"""
+
+
+def test_list_equality_in_a_provide_method_is_structural_as_in_a_fn():
+    """revl `==` is structural (syntax-2.0 §3.4). Go `==` on two slices does
+    not build ("slice can only be compared to nil"). The v3 renderer sends a
+    non-scalar `==` through `revlEq`; the component renderer wrote Go's `==`."""
+    from revl import compile_source
+
+    fn_code = emit.emit(compile_source(LIST_EQ_FN, "t.rvl"))
+    assert "return revlEq(a, b)" in fn_code
+
+    code = emit.emit(compile_source(LIST_EQ_PROVIDE, "t.rvl"))
+    assert "return revlEq(a, b)" in code
+    assert "return (a == b)" not in code
+    assert "func revlEq(a, b any) bool { return reflect.DeepEqual(a, b) }" in code
+    imports = code.split("import (", 1)[1].split(")", 1)[0]
+    assert imports.count('"reflect"') == 1

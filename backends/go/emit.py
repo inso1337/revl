@@ -915,6 +915,18 @@ def _expr(node, env: _Env, expected=None) -> str:
             raise EmitError("unsupported binary operator: %r" % (op,))
         left = _expr(node["left"], env)
         right = _expr(node["right"], env)
+        if op in ("==", "===", "!=", "!=="):
+            # revl equality is structural (syntax-2.0 §3.4). Go `==` does not
+            # build on a slice and compares a pointer by identity, so an
+            # operand known to be non-scalar goes through `revlEq`, as it does
+            # in `_go_v3_expr`.
+            types = (_comp_infer(node.get("left"), env),
+                     _comp_infer(node.get("right"), env))
+            if any(t is not None and t not in _GO_SCALARS for t in types):
+                global _COMP_NEEDS_EQ
+                _COMP_NEEDS_EQ = True
+                call = "revlEq(%s, %s)" % (left, right)
+                return call if op in ("==", "===") else "(!%s)" % call
         return _binop(op, left, right, node.get("operands"), _CompBinCtx(node, env))
     if kind == "un":
         operand = _expr(node.get("operand"), env)
@@ -1706,6 +1718,9 @@ _COMP_NEEDS_OVERFLOW = False
 # `%` flags the `math` import for `math.Mod` the same way (issue #2198).
 _COMP_NEEDS_FLOAT_DIV = False
 _COMP_NEEDS_FLOAT_REM = False
+# A structural `==`/`!=` in a component body: flags `revlEq` and the
+# `reflect` import, as `ctx.needs_reflect` does on the typed-core path.
+_COMP_NEEDS_EQ = False
 # A `timer` step (item 57) in a component body: flags the clock coeffect +
 # timer scheduler preamble (_TIMER_PREAMBLE). Timers lower to a revertible
 # schedule whose inverse is cancellation, wired into the same effect ledger.
@@ -13101,7 +13116,7 @@ def _emit(ir: dict, package: str = "emitted", package_name: str | None = None,
     global _COMP_NEEDS_STDLIB, _COMP_NEEDS_MAP, _COMP_NEEDS_PARSE_INT
     global _COMP_NEEDS_STRCONV, _COMP_NEEDS_OVERFLOW32, _COMP_NEEDS_OVERFLOW
     global _COMP_NEEDS_ARITH32
-    global _COMP_NEEDS_FLOAT_DIV, _COMP_NEEDS_FLOAT_REM
+    global _COMP_NEEDS_FLOAT_DIV, _COMP_NEEDS_FLOAT_REM, _COMP_NEEDS_EQ
     global _COMP_NEEDS_TIMER, _TIMER_COUNTER, _STREAM_ITER_COUNTER
     global _WITNESSED_EXTERNS, _COMP_NEEDS_TEARDOWN, _WITNESSED_COUNTER
     global _COMPENSATED_EXTERNS
@@ -13175,6 +13190,7 @@ def _emit(ir: dict, package: str = "emitted", package_name: str | None = None,
     _COMP_NEEDS_OVERFLOW = False
     _COMP_NEEDS_FLOAT_DIV = False
     _COMP_NEEDS_FLOAT_REM = False
+    _COMP_NEEDS_EQ = False
 
     # Emit the body first so `_COMP_NEEDS_STDLIB` settles before the import
     # block and preamble are assembled. For ir_version 1/2 no v3 feature is
@@ -13236,6 +13252,8 @@ def _emit(ir: dict, package: str = "emitted", package_name: str | None = None,
         # item 421 F6(e): revlRememberSecret walks a declared value with
         # reflect, so a container's leaves register beside its own faces (Go
         # rejects a repeated import, hence the guard).
+        out.append('\t"reflect"')
+    if _COMP_NEEDS_EQ and not has_lifecycle and not _SECRET_MODE:
         out.append('\t"reflect"')
     if _COMP_NEEDS_STDLIB:
         out.append('\t"strings"')
@@ -13319,6 +13337,11 @@ def _emit(ir: dict, package: str = "emitted", package_name: str | None = None,
     if _COMP_NEEDS_FLOAT_DIV:
         # true division in a method body (issue #2198)
         out.append(_REVL_DIV_HELPER)
+        out.append("")
+    if _COMP_NEEDS_EQ and not has_lifecycle:
+        # structural equality in a method body; the lifecycle-test preamble
+        # already defines `revlEq`
+        out.append("func revlEq(a, b any) bool { return reflect.DeepEqual(a, b) }")
         out.append("")
     if needs_result_preamble:
         # component tier keeps the sealed interface (see _COMP_RESULT_PREAMBLE):
@@ -13926,7 +13949,7 @@ def _emit_v3_combined(ir: dict, package: str, placement: bool = True) -> str:
     global _COMP_NEEDS_STDLIB, _COMP_NEEDS_MAP, _COMP_NEEDS_PARSE_INT
     global _COMP_NEEDS_STRCONV, _COMP_NEEDS_OVERFLOW32, _COMP_NEEDS_OVERFLOW
     global _COMP_NEEDS_ARITH32
-    global _COMP_NEEDS_FLOAT_DIV, _COMP_NEEDS_FLOAT_REM
+    global _COMP_NEEDS_FLOAT_DIV, _COMP_NEEDS_FLOAT_REM, _COMP_NEEDS_EQ
     global _COMP_NEEDS_TIMER, _TIMER_COUNTER, _COMP_NEEDS_STREAM
     global _COMP_NEEDS_STREAM_DRAIN, _COMP_NEEDS_STREAM_EVENT
     global _STREAM_ITER_COUNTER
@@ -13956,6 +13979,7 @@ def _emit_v3_combined(ir: dict, package: str, placement: bool = True) -> str:
     _COMP_NEEDS_OVERFLOW = False
     _COMP_NEEDS_FLOAT_DIV = False
     _COMP_NEEDS_FLOAT_REM = False
+    _COMP_NEEDS_EQ = False
     _COMP_NEEDS_TIMER = False
     _TIMER_COUNTER = 0
     _STREAM_ITER_COUNTER = 0
@@ -14082,7 +14106,7 @@ def _emit_v3_combined(ir: dict, package: str, placement: bool = True) -> str:
         imports.append('\t"reflect"')
         imports.append('\t"time"')
         imports.append('\tstdctx "context"')
-    if ctx.needs_reflect and not has_lifecycle:
+    if (ctx.needs_reflect or _COMP_NEEDS_EQ) and not has_lifecycle:
         imports.append('\t"reflect"')
     if _SECRET_MODE and not has_lifecycle and not ctx.needs_reflect:
         # item 421 F6(e): revlRememberSecret walks a declared value with
@@ -14163,7 +14187,7 @@ def _emit_v3_combined(ir: dict, package: str, placement: bool = True) -> str:
     out.append("var _ = fmt.Sprintf")
     out.append("")
     out.append(_host_runtime())
-    if ctx.needs_reflect and not has_lifecycle:
+    if (ctx.needs_reflect or _COMP_NEEDS_EQ) and not has_lifecycle:
         # structural equality (record/ADT `==` through DeepEqual)
         out.append("func revlEq(a, b any) bool { return reflect.DeepEqual(a, b) }")
         out.append("")
