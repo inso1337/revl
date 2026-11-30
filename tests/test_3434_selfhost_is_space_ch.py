@@ -42,14 +42,20 @@ def _exec_emitted(rel: str) -> dict:
     return namespace
 
 
-@pytest.fixture(scope="module", params=["selfhost/checker.rvl", "selfhost/types.rvl"])
+#: How many `is_space_ch` copies each emitted module holds: checker.rvl's own
+#: plus the one from types.rvl it imports, and types.rvl's alone.
+COPIES = {"selfhost/checker.rvl": 2, "selfhost/types.rvl": 1}
+
+
+@pytest.fixture(scope="module", params=sorted(COPIES))
 def is_space_ch(request):
     """Every `is_space_ch` in the emitted module: a private name that more than
     one compiled module declares is emitted with a `__m<N>` suffix, and
     checker.rvl pulls in types.rvl, so its namespace holds both copies."""
     ns = _exec_emitted(request.param)
     fns = [v for k, v in ns.items() if re.fullmatch(r"is_space_ch(__m\d+)?", k)]
-    assert fns, "no is_space_ch in the emitted module"
+    assert len(fns) == COPIES[request.param], \
+        f"expected {COPIES[request.param]} is_space_ch copies, found {len(fns)}"
     return lambda text: [f(text) for f in fns]
 
 
