@@ -1,0 +1,24 @@
+service Source {
+  emission[source] fn pull(key: Str) -> Str
+}
+
+service Sink {
+  emission[sink] fn put(key: Str, value: Str) -> Int
+  emission[sink] fn remove(key: Str) -> Int
+}
+
+service Pipeline {
+  emission[source, sink] fn run(key: Str) -> Str
+}
+
+component Etl requires source: Source, sink: Sink provides pipeline: Pipeline {
+  provide pipeline {
+    fn run(key) {
+      let raw = emit source.pull(key)
+      let clean = raw.trim()
+      emit sink.put(key, clean)
+           compensate sink.remove(key)
+      return clean
+    }
+  }
+}
