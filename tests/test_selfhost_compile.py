@@ -829,12 +829,10 @@ LOWER_GAP_DOCS: dict[str, tuple[str, ...]] = {
         # `xs[0] + id(-1)`) is written without the reference's
         # `"operands": "Int"` annotation.
         "generic_fn.rvl",
-        # issue #2472: the native chain still refuses a user generic variant,
-        # so both emitter corpus documents that declare one diverge through
-        # the fully-native chain. The emitter half is byte-exact on the
-        # reference IR (tests/test_selfhost_emit_go.py).
-        "../emit_rust_corpus/generic_variant.rvl",
-        "../emit_rust_corpus/comp_provide_generic_variant.rvl",
+        # (issue #2472: the two emitter corpus documents that declare a user
+        # generic variant left this list when selfhost/lower.rvl followed the
+        # reference on generic variant construction; both are byte-exact
+        # through the fully-native chain.)
         # issue #2898: a provide-method `let pinned: List[Str] = []` in the
         # combined document. The emitter half is byte-exact from the reference
         # IR; the native IR producer drops the annotation's `expected` on a
@@ -916,12 +914,10 @@ LOWER_GAP_DOCS: dict[str, tuple[str, ...]] = {
         # Both now read through `fn_params_i` and this document reproduces
         # byte-exactly, so the ledger no longer carries it. A non-generic
         # control of the same shape was already byte-exact.
-        # issue #2472: the native chain still refuses a user generic variant,
-        # so both emitter corpus documents that declare one diverge through
-        # the fully-native chain. The emitter half is byte-exact on the
-        # reference IR (tests/test_selfhost_emit_rust.py).
-        "generic_variant.rvl",
-        "comp_provide_generic_variant.rvl",
+        # (issue #2472: the two emitter corpus documents that declare a user
+        # generic variant left this list when selfhost/lower.rvl followed the
+        # reference on generic variant construction; both are byte-exact
+        # through the fully-native chain.)
     ),
     # no residual: the fully-native chain reproduces the whole wasm corpus.
     "wasm": (),
@@ -992,9 +988,10 @@ def test_the_residual_is_located_in_lower_not_in_the_emitter(
 # The native producer wrote the spelling as the author had it, so the java
 # ladder landed one rung short of the reference's. Held on the tiers whose native
 # chain compiles this component: go refuses the host acquisition (a named
-# UNSUPPORTED refusal) and the reference refuses it on wasm, and the native ts
-# emitter ladders `ctx_` one rung short of the reference even from the
-# reference IR (issue #3573, pinned as a strict xfail).
+# UNSUPPORTED refusal) and the reference refuses it on wasm. The native ts
+# emitter used to ladder `ctx_` one rung short of the reference even from the
+# reference IR (issue #3573); it takes the scaffolding rung now, so `ts-ctx`
+# is an ordinary case.
 _CAPTURE_DOC = (
     "service Store {\n  fn get(key: Str) -> Opt[Int]\n"
     "  emission fn put(key: Str, value: Int)\n}\n"
@@ -1009,9 +1006,7 @@ _CAPTURE_DOC = (
 
 
 @pytest.mark.parametrize("tier,name", [
-    pytest.param(tier, name, marks=pytest.mark.xfail(
-        strict=True, reason="issue #3573")) if (tier, name) == ("ts", "ctx")
-    else (tier, name)
+    (tier, name)
     for tier in ("py", "ts", "java", "rust") for name in ("ctx", "cfg", "err")])
 def test_a_provider_capture_named_like_scaffolding_compiles_natively_as_the_reference(
         compile_to, reference_emit, tier, name):
@@ -2615,13 +2610,12 @@ def test_native_cache_reach_preserves_non_emitting_and_uncached_functions(admit,
     # — the gate admits it, and its `lower_to_ir` externs section was already
     # byte-exact (tests/test_selfhost_lower_ir.py's EXTERN_DECL_GAP is empty).
     #
-    # The table holds the two generic-variant documents in the Rust emit
-    # corpus (issue #2472). The reference admits them while selfhost/lower.rvl
-    # still constructs a nullary case as a bare `Mb`, so the native gate
-    # refuses them by name; they are a self-host FRONTEND gap, not an emitter
-    # one, since selfhost/emit_rust.rvl is byte-exact on the reference IR, and
-    # their residual is also named in LOWER_GAP_DOCS above. Every earlier entry
-    # closed by returning "" and was DELETED rather than reworded.
+    # The table held the two generic-variant documents in the Rust emit
+    # corpus (issue #2472). The reference admitted them while selfhost/lower.rvl
+    # constructed a nullary case as a bare `Mb`, so the native gate refused them
+    # by name. selfhost/lower.rvl now substitutes a generic variant's type
+    # arguments at each use, the gate returns "" for both, and both entries
+    # were DELETED rather than reworded, like every earlier entry that closed.
     #
     # The stream entry (`emit_rust_corpus/comp_stream.rvl`, pinned to
     # `G1|`sub` is not a declared requirement of Parked`) was the second of the
@@ -2639,15 +2633,7 @@ def test_native_cache_reach_preserves_non_emitting_and_uncached_functions(admit,
     # returns "" here, and the document's residual moved to the byte comparison
     # `LOWER_GAP_DOCS` above rather than leaving the corpus: the rust emit
     # oracle holds it byte-exact against the reference, stream runtime and all.
-NATIVE_GATE_GAPS: dict[str, str] = {
-    # issue #2472: the native gate still refuses a user generic variant, so the
-    # two generic-variant documents in the Rust emitter corpus are a named
-    # false refusal until selfhost/lower.rvl follows the reference.
-    "emit_rust_corpus/comp_provide_generic_variant.rvl":
-        "T1|`bump` returns expects `Mb[Int]`, got `Mb`",
-    "emit_rust_corpus/generic_variant.rvl":
-        "T1|this function's return expects `Mb[Int]`, got `Mb`",
-}
+NATIVE_GATE_GAPS: dict[str, str] = {}
 
 
 def test_native_gate_admits_the_whole_emit_surface(admit):
@@ -2704,29 +2690,18 @@ GENERIC_VARIANT_LOUD_REFUSALS: dict[str, str] = {
         "REFUSED|T1|this function's return expects `Ei[Int, Str]`, got `Ei`",
 }
 
-# The reference REFUSES these and the native chain still ADMITS and emits
-# them: silent verdict differences, recorded so they cannot read as agreement.
-# The `arm_binds_*` pair (issue #2402) is refused on payload typing (an arm
-# over `Mb[Int]` binds `Int`, so returning it as `Str` is a mismatch); both
-# were admitted by the reference too before the fix. Each entry fails in either
-# direction, on the reference or on the gate.
-GENERIC_VARIANT_SILENT_ADMITS = ("aggregate_missing_agreed",
-                                 "arm_binds_second_parameter",
-                                 "arm_binds_substituted_payload")
-# The one remaining difference is #2981 and NOT a generic-variant construction:
-# while the self-host gate admits it, because the provided type has no declared
-# `cases` row to judge. Silent direction, tracked separately.
-GENERIC_VARIANT_SILENT_ADMITS = ("aggregate_missing_agreed",)
+# There is no silent-admit table any more. The `arm_binds_*` pair (issue #2402)
+# is refused natively with the reference's message by the REFUSED table below,
+# and the last entry, `aggregate_missing_agreed` (issue #2981: a match over the
+# provided `Aggregate[Str]` that leaves out `Agreed`), is refused by the gate
+# since the provided variant case rows were seeded (#3063); its native verdict
+# is pinned in tests/test_selfhost_lower.py (PROVIDED_VARIANT_CASES_2981).
 
 
 def _generic_variant_docs():
     return load_by_path(
         "test_generic_variant_construction",
         ROOT / "tests" / "test_generic_variant_construction.py")
-
-
-def _generic_variant_silent_admit_doc(name):
-    return _generic_variant_docs().REFUSED[name]
 
 
 @pytest.mark.parametrize("name", sorted(_generic_variant_docs().ADMITTED))
@@ -2765,21 +2740,6 @@ def test_generic_variant_misuse_is_refused_with_the_reference_message(
     assert got == "REFUSED|T1|" + reference, (
         f"{name}: the native verdict is {got[:220]!r}, the reference's message "
         f"{reference!r}")
-
-
-@pytest.mark.parametrize("name", GENERIC_VARIANT_SILENT_ADMITS)
-def test_generic_variant_difference_is_a_known_silent_admit(compile_to, name):
-    """Issues #2402 and #2981: the reference refuses it, the native chain still emits.
-    Fails the day the native chain refuses too, so the entry is removed."""
-    source, message = _generic_variant_silent_admit_doc(name)
-    with pytest.raises(RevlError) as refused:
-        compile_source(source)
-    assert message in str(refused.value)
-    got = compile_to(source, "py")
-    assert not got.startswith(("REFUSED|", "UNKNOWN_TIER|")), (
-        f"{name}: the native chain now refuses ({got[:160]!r}); if that is "
-        f"the reference's message, DELETE the entry from "
-        f"GENERIC_VARIANT_SILENT_ADMITS.")
 
 
 # The four checking positions a transparent type alias has to be erased at, plus
