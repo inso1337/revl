@@ -2114,6 +2114,20 @@ def test_the_host_acquisition_oracle_is_not_vacuous(lower_to_ir):
     assert native != corrupted
 
 
+def test_native_ir_keeps_host_provenance_for_an_effect_block_tail(lower_to_ir):
+    """The block form of the same acquisition: `effect { …setup…; Map.new() }`
+    binds a host local exactly as the bare form does, so its `undo` and every
+    later read are host verbs. The block arm dropped the provenance, the `undo`
+    did not lower, and the component went unlowered."""
+    source = _HOST_SOURCE.replace(
+        "let store = effect Map.new() undo store.drop()",
+        "let store = effect {\n    let n = 1\n    Map.new()\n  } undo store.drop()")
+    reference = compile_source(source)["components"][0]
+    native = json.loads(lower_to_ir(source))["components"][0]
+    assert "setup" in reference["body"][0]
+    assert native == reference
+
+
 # Issue #3350: a component `let-effect` binder goes through the reference's
 # `_safe_name` (`Env.bind_local`), so a provider capture spelled like a host
 # name (`ctx`) is declared as `ctx_` and every later read, in the `undo` and in
@@ -2372,3 +2386,146 @@ def test_the_native_gate_refuses_a_bad_secret_binding(ns, name, why, line, src):
     wire = ns["admit_src"](src)
     assert wire == f"SECRET|{_SECRET_MESSAGES[name]}", (name, why, wire)
     assert ns["admit_all"](src) == f"{line}|{wire}", (name, ns["admit_all"](src))
+
+
+# Item 130 §4.5/§6c: a stream's `replay(…)`. The provider declares the backlog,
+# on its own `effect Stream.source() replay(…)` or on a `requires <k>:
+# Stream[T] replay(…)`, and a `subscribe … replay(…)` asks for part of it. The
+# request rides the subscription's acquire node and step; a required stream's
+# declaration is the component's `stream_replay` table, after `body`.
+_REPLAY_EVENT = ("event E(key: id) { id: Str, n: Int }\n"
+                 "service Sink { emission fn write(v: Str) }\n")
+_REPLAY_ITER = "  every o in sub { emit sink.write(o.id) }\n"
+
+
+def _replay_local(decl: str, request: str, marker: str = "") -> str:
+    return ("component C {\n"
+            f"  let src = {marker}effect Stream.source() {decl} undo src.close()\n"
+            f"  let sub = subscribe src {request} undo sub.close()\n"
+            "}\n")
+
+
+def _replay_required(header: str, body: str) -> str:
+    return (_REPLAY_EVENT + f"component H requires {header} {{\n" + body + "}\n")
+
+
+_REPLAY_ADMITTED = {
+    "subscribe": _replay_local("replay(4)", "replay(2)"),
+    "subscribe-whole-backlog": _replay_local("replay(4)", "replay(4)"),
+    "subscribe-among-qualifiers": _replay_local(
+        "replay(4)", "policy block replay(2) buffer 8 drain 5s"),
+    "subscribe-before-policy": _replay_local("replay(4)", "replay(2) policy drop_oldest"),
+    "subscribe-staged": "component C {\n"
+        "  let src = effect Stream.source() replay(4) undo src.close()\n"
+        "  let sub = subscribe src.take(3) replay(2) undo sub.close()\n}\n",
+    "subscribe-cursor": _replay_local('replay(from: "orders")', 'replay(from: "orders")'),
+    "subscribe-cursor-qualified": _replay_local(
+        'replay(from: "orders")', 'replay(from: "orders") policy block buffer 4 drain 2s'),
+    "verified-source": _replay_local("replay(4)", "replay(2)", marker="verified "),
+    "block-source": "component C {\n"
+        "  let src = effect { Stream.source() } replay(4) undo src.close()\n"
+        "  let sub = subscribe src replay(2) undo sub.close()\n}\n",
+    "block-source-with-setup": "component C {\n"
+        "  let src = verified effect {\n    let n = 1\n    Stream.source()\n"
+        '  } replay(from: "o") undo src.close()\n'
+        '  let sub = subscribe src replay(from: "o") undo sub.close()\n}\n',
+    "required-handler": _replay_required(
+        "sink: Sink, feed: Stream[E] replay(4)",
+        "  on E as e {\n    emit sink.write(e.id)\n  }\n"),
+    "required-subscribe": _replay_required(
+        "sink: Sink, feed: Stream[E] replay(4)",
+        "  let sub = subscribe feed replay(2) undo sub.close()\n" + _REPLAY_ITER),
+    "required-cursor": _replay_required(
+        'sink: Sink, feed: Stream[E] replay(from: "orders")',
+        '  let sub = subscribe feed replay(from: "orders") undo sub.close()\n'
+        + _REPLAY_ITER),
+    "required-unsubscribed": _replay_required(
+        "sink: Sink, feed: Stream[E] replay(4)",
+        '  every 1s { emit sink.write("x") }\n'),
+    "required-two-clauses": _replay_required(
+        'b: Stream[E] replay(from: "q") requires sink: Sink, a: Stream[E] replay(5)',
+        '  every 1s { emit sink.write("x") }\n'),
+}
+
+
+def _key_lists(node, path="$"):
+    """Every dict's key list in `node`, by path, so key ORDER is compared too."""
+    out = []
+    if isinstance(node, dict):
+        out.append((path, list(node)))
+        for k, v in node.items():
+            out.extend(_key_lists(v, f"{path}.{k}"))
+    elif isinstance(node, list):
+        for i, v in enumerate(node):
+            out.extend(_key_lists(v, f"{path}[{i}]"))
+    return out
+
+
+@pytest.mark.parametrize("name", list(_REPLAY_ADMITTED))
+def test_native_ir_lowers_replay_qualifiers(lower_to_ir, name):
+    source = _REPLAY_ADMITTED[name]
+    reference = compile_source(source)
+    native = json.loads(lower_to_ir(source))
+    # the reference's own answer, so the comparison cannot pass vacuously
+    assert "replay" in json.dumps(reference["components"])
+    assert "unlowered" not in native["components"][0], native["components"][0]
+    assert _key_lists(native["components"]) == _key_lists(reference["components"])
+    assert native["components"] == reference["components"]
+    assert native["ir_version"] == reference["ir_version"]
+
+
+# Each program the reference refuses over a `replay(…)`: an undeclared request,
+# one asking more than the backlog or another shape than declared, a fan-in, a
+# cursor over a derived stream or a lossy policy, a malformed argument, and a
+# declaration on something that holds no backlog. The native pipeline refuses
+# each one too: the checker refuses it, or the component stays unlowered.
+_REPLAY_REFUSED = {
+    "undeclared": _replay_local("", "replay(2)"),
+    "more-than-declared": _replay_local("replay(4)", "replay(5)"),
+    "cursor-on-count": _replay_local("replay(4)", 'replay(from: "orders")'),
+    "count-on-cursor": _replay_local('replay(from: "orders")', "replay(2)"),
+    "other-cursor": _replay_local('replay(from: "orders")', 'replay(from: "other")'),
+    "computed-cursor": _replay_local('replay(from: "orders")',
+                                     'replay(from: "or" + "ders")'),
+    "cursor-staged": "component C {\n"
+        '  let src = effect Stream.source() replay(from: "o") undo src.close()\n'
+        '  let sub = subscribe src.take(2) replay(from: "o") undo sub.close()\n}\n',
+    "cursor-lossy": _replay_local('replay(from: "o")', 'replay(from: "o") policy drop_newest'),
+    "zero": _replay_local("replay(4)", "replay(0)"),
+    "empty": _replay_local("replay(4)", "replay()"),
+    "twice": _replay_local("replay(4)", "replay(2) replay(2)"),
+    "merge": "component C {\n"
+        "  let a = effect Stream.source() replay(4) undo a.close()\n"
+        "  let b = effect Stream.source() replay(4) undo b.close()\n"
+        "  let sub = subscribe merge(a, b) replay(2) undo sub.close()\n}\n",
+    "block-more-than-declared": "component C {\n"
+        "  let src = effect {\n    let n = 1\n    Stream.source()\n"
+        "  } replay(4) undo src.close()\n"
+        "  let sub = subscribe src replay(5) undo sub.close()\n}\n",
+    "required-more-than-declared": _replay_required(
+        "sink: Sink, feed: Stream[E] replay(2)",
+        "  let sub = subscribe feed replay(3) undo sub.close()\n" + _REPLAY_ITER),
+    "required-undeclared": _replay_required(
+        "sink: Sink, feed: Stream[E]",
+        "  let sub = subscribe feed replay(3) undo sub.close()\n" + _REPLAY_ITER),
+    "required-zero": _replay_required(
+        "sink: Sink, feed: Stream[E] replay(0)", '  every 1s { emit sink.write("x") }\n'),
+    "required-computed-cursor": _replay_required(
+        'sink: Sink, feed: Stream[E] replay(from: "a" + "b")',
+        '  every 1s { emit sink.write("x") }\n'),
+    "required-empty-cursor": _replay_required(
+        'sink: Sink, feed: Stream[E] replay(from: "")', '  every 1s { emit sink.write("x") }\n'),
+    "required-service": _replay_required(
+        "sink: Sink replay(4), feed: Stream[E]", '  every 1s { emit sink.write("x") }\n'),
+}
+
+
+@pytest.mark.parametrize("name", list(_REPLAY_REFUSED))
+def test_the_native_pipeline_refuses_what_the_reference_refuses_for_replay(
+        ns, name):
+    source = _REPLAY_REFUSED[name]
+    with pytest.raises(RevlError):
+        compile_source(source)
+    unlowered = [c["unlowered"] for c in json.loads(ns["lower_to_ir"](source))["components"]
+                 if "unlowered" in c]
+    assert ns["admit_src"](source) != "" or unlowered, name
