@@ -56,12 +56,13 @@ def _wiring_documents(paths: list[str]) -> tuple[list[str], list[str]]:
 # `ir`; a composition compiled as a module makes that `ir` empty, and each one
 # then answers from the empty document rather than from the composition.
 #
-# `goal` shares the same step and is deliberately NOT here. `goal audit` over a
-# composition with no termination contract exits 0 by item 441/458's decision
-# (`docs/design/458-termination-language-surface.md` §2.1); changing the
-# document that decision is evaluated over is that item's call, not this one's.
+# `goal` is here too (issue #3532): the module compiler now refuses a pure
+# composition document by name, so `goal audit` reads the resolved composition.
+# Over a composition with no goal service it still says "no goal service" and
+# exits 0 (`docs/design/458-termination-language-surface.md` S2); a composition
+# whose rows provide one is audited over those rows.
 _RESOLVES_A_COMPOSITION = frozenset({
-    "audit", "compile", "version", "test", "query", "erase-report"})
+    "audit", "compile", "version", "test", "query", "erase-report", "goal"})
 
 
 def _composition_document(args, *, label: str | None = None,
@@ -105,11 +106,11 @@ def _composition_document(args, *, label: str | None = None,
     list, and `erase-report` answers "unknown realm" — each a nonzero exit, but
     each a false statement about a name the composition does define.
 
-    `goal` is deliberately NOT on this door. `goal audit`'s zero exit over a
-    composition with no termination contract is item 441/458's own decision
-    (`docs/design/458-termination-language-surface.md` §2.1), and routing it
-    through here would change the document that decision is made over without
-    the review that belongs to it.
+    `goal` is on this door as well (issue #3532). `goal audit` over a
+    composition with no termination contract still exits 0 with "no goal
+    service" (`docs/design/458-termination-language-surface.md` S2), now read
+    from the resolved rows rather than from an empty module compile, which the
+    module compiler refuses for a pure composition document.
 
     Slice G8e brings the three doors onto the item-33 BOUNDARY POLICY here too,
     and they do not share that compile step, so the three parameters below say
