@@ -2,8 +2,9 @@
 // copy method per record field on the class, and one chained call per update
 // at the site, in source order. A named record with several fields, a
 // replacement that reads the base, several updates on one base, an update
-// whose base is a call (parenthesised receiver), a nested update, and an
-// update inside a component's provide method.
+// whose base is a call, one whose base is an anonymous literal (parenthesised
+// receiver), a nested update, a user fn and a parameter named like the copy
+// machinery, and an update inside a component's provide method.
 type Point = { x: Int, y: Int }
 type Person = { name: Str, age: Int, active: Bool }
 
@@ -14,6 +15,9 @@ fn rename(q: Person, n: Str) -> Person { return { q | name = n } }
 fn mkpoint(a: Int, b: Int) -> Point { return { x: a, y: b } }
 fn fresh(n: Int) -> Point { return { mkpoint(n, n) | y = 0 } }
 fn twice(p: Point) -> Point { return { { p | x = 1 } | y = 2 } }
+fn anon(n: Int) -> Point { return { { x: n, y: n } | y = 0 } }
+fn with_x(p: Point) -> Point { return { p | y = p.x } }
+fn capture(p: Point, _r: Point) -> Point { return { p | x = _r.y } }
 
 service Nudge {
   fn nudge(n: Int) -> Int

@@ -2993,10 +2993,10 @@ fn node_uses_record_update(v: Any) -> Bool {
 }
 
 fn uses_record_update(ir: Any) -> Bool {
-  if (node_uses_record_update(value_field(ir, "components"))) { return true }
-  if (node_uses_record_update(value_field(ir, "functions"))) { return true }
-  if (node_uses_record_update(value_field(ir, "tests"))) { return true }
-  return node_uses_record_update(value_field(ir, "externs"))
+  return node_uses_record_update(value_field(ir, "components"))
+    || node_uses_record_update(value_field(ir, "functions"))
+    || node_uses_record_update(value_field(ir, "tests"))
+    || node_uses_record_update(value_field(ir, "externs"))
 }
 
 fn node_uses_equality(v: Any) -> Bool {
