@@ -304,7 +304,7 @@ def test_dollar_interpolation_guard_now_covers_the_single_quoted_spelling():
     assert "does not interpolate" in err
     # issue #3502: the message says the shape is REFUSED (not emitted literal),
     # and names the verbatim form that keeps `${...}` as data
-    assert "REFUSED" in err
+    assert "is refused, not emitted literally" in err
     assert '"""echo ${HOME}"""' in err
 
 

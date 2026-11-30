@@ -31,6 +31,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from revl import RevlError, compile_source, idioms  # noqa: E402
+from revl.parser import parse_text  # noqa: E402
 from revl.admit_profile import AdmissionProfile  # noqa: E402
 from revl.mcp import fillspec  # noqa: E402
 from revl.mcp.server import handle  # noqa: E402
@@ -89,8 +90,26 @@ def test_the_idiom_files_are_well_formed():
 
 # ---- 2. every idiom compiles and admits ---------------------------------------
 
+def _is_composition_idiom(name, profile=None):
+    """Issue #3532: a composition-document idiom (`grant`) is refused BY NAME
+    on the module path, which used to answer OK with zero components. It must
+    still parse as a composition; its rows resolve against real files, which
+    `test_the_grant_idiom_resolves_as_a_composition` writes."""
+    example = ENTRIES[name]["example"]
+    try:
+        _compile(example, name, profile=profile)
+    except RevlError as exc:
+        if "not a module" not in exc.message:
+            raise
+        assert parse_text(example, f"{name}.rvl").compositions, name
+        return True
+    return False
+
+
 @pytest.mark.parametrize("name", sorted(ENTRIES))
 def test_every_idiom_compiles_with_no_hole(name):
+    if _is_composition_idiom(name):
+        return
     ir = _compile(ENTRIES[name]["example"], name)
     assert not ir.get("holes")
 
@@ -100,6 +119,8 @@ def test_every_idiom_admits_for_an_untrusted_author(name):
     """The profile the MCP server compiles agent text under, granted exactly
     the services the idiom declares. The idioms in `OPERATOR_ONLY_IDIOMS` are
     checked to be refused for exactly the reason named there."""
+    if _is_composition_idiom(name):
+        return
     ir = _compile(ENTRIES[name]["example"], name)
     granted = set(ir.get("services") or {})
     profile = AdmissionProfile.untrusted_author(granted)

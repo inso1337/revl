@@ -265,7 +265,11 @@ def test_a_provider_methods_second_class_c_capability_is_not_fired(sink):
 # ---------------------------------------------------------------------------
 
 @needs_cordis
-def test_swapping_the_lender_retires_the_delegation_row(sink):
+def test_swapping_the_lender_is_refused_and_keeps_the_delegation_row(sink):
+    """Issue #3584: a successor that acquires the running generation's own
+    `effect lease` is refused before any teardown, so the lender keeps serving
+    and the delegation row it lent is untouched (this test first pinned the
+    pre-#3584 swap, rejected after the teardown had revoked the grant)."""
     session = _session()
     _boot(session)
     session.call("job", "go", [sink])
@@ -277,15 +281,15 @@ def test_swapping_the_lender_retires_the_delegation_row(sink):
         "provide job { fn go(sink) { emit worker.run(sink, l)  "
         "emit worker.run(sink, l) } }")
     new_ir = compile_source(swapped, "delegation_swapped.rvl")
-    with pytest.raises(Exception, match="swap rejected"):
+    with pytest.raises(Exception, match="swap refused before teardown"):
         session.swap(copy.deepcopy(new_ir), agent_authored=False)
 
     row = _lease_row(session)
     assert row["lender"] == "A" and row["subject"] == "W"
-    assert row["revoked"] is True, "the lender's teardown revoked the grant"
-    assert row["consumed"] is True, "and it covers nothing afterwards"
-    assert row["remainingUses"] == 2, "nothing was spent by the swap"
-    assert _lines(sink) == ["w:delegated"], "no delegated write fired after it"
+    assert row["revoked"] is False, "no teardown ran, so the grant stands"
+    assert row["consumed"] is False
+    assert row["remainingUses"] == 2, "nothing was spent by the refused swap"
+    assert _lines(sink) == ["w:delegated"], "no delegated write fired during it"
 
 
 @needs_cordis

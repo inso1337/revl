@@ -407,7 +407,8 @@ def test_the_frontend_gates_run_once_per_python_version_not_once_per_shard():
     job = _jobs()["frontend"]
     gates = [s for s in job["steps"]
              if re.search(r"tools/\w+\.py\s+--check|revl docs check", str(s.get("run", "")))]
-    assert len(gates) == 6, [s["run"] for s in gates]
+    # issue #2899 added `tools/selfhost_matrix.py --check` as the seventh gate
+    assert len(gates) == 7, [s["run"] for s in gates]
     for step in gates:
         cond = step["if"]
         assert "matrix.shard == 1" in cond, step["run"]

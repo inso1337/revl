@@ -857,7 +857,7 @@ jobs:
       # scope decision behind it. It reads the ledger only, so it needs no
       # backend toolchain.
       - run: python3 tools/selfhost_matrix.py --check
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.shard == 1 }}
       - run: python3 tools/selfhost_coverage.py --check
         if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.shard == 1 }}
       # Issue #301: differential oracles only prove the constructs their corpus
