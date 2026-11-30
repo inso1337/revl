@@ -1473,6 +1473,7 @@
    "tests/fixtures/emit_wasm_corpus/float_format.rvl",
    "tests/fixtures/emit_wasm_corpus/float_scalar.rvl",
    "tests/fixtures/emit_wasm_corpus/float_slots.rvl",
+   "tests/fixtures/emit_wasm_corpus/recupdate.rvl",
    "tests/fixtures/emit_wasm_refusals/bool_interpolation.rvl",
    "tests/fixtures/emit_wasm_refusals/empty_template.rvl",
    "tests/fixtures/emit_wasm_refusals/nested_empty_list.rvl",

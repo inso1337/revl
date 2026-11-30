@@ -44,3 +44,7 @@ fn nested(p: Point) -> Item {
   return { id: 1, tag: "a", hot: true, at: { p | y = p.y + 1 } }
 }
 fn chain(p: Point) -> Point { return moveX({ p | y = 7 }) }
+
+// A parameter spelled like the scratch: the clone lands on the next free name
+// (`__revl_tmp_1`), exactly as a record literal's base pointer would.
+fn clash(p: Point, __revl_tmp: Int) -> Point { return { p | x = __revl_tmp } }

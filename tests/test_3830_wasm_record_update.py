@@ -19,7 +19,8 @@ Checked here:
   * on wasmtime: the updated value, the untouched base, several updates
     reading one base, the evaluation order (base first, then each
     replacement left to right), read off the trap kind when two operands
-    fault differently, and the component module's provide method.
+    fault differently, a parameter spelled like the clone's scratch, and the
+    component module's provide methods.
 """
 import re
 import shutil
@@ -78,18 +79,30 @@ fn leftToRight(n: Int, k: Int) -> Int {
   let q = { p | x = 7 % n, y = xs[k] }
   return q.x + q.y
 }
+
+fn clash(__revl_tmp: Int) -> Int {
+  let p = { x: 1, y: 2 }
+  let q = { p | x = __revl_tmp }
+  return q.x * 10 + q.y
+}
 """
 
 COMPONENT_SRC = """
 type Point = { x: Int, y: Int }
 service Mover {
   fn bump(a: Int) -> Int
+  fn clash(__revl_tmp: Int) -> Int
 }
 component MoverImpl provides mover: Mover {
   provide mover {
     fn bump(a: Int) -> Int {
       let q = { { x: a, y: 1 } | x = a + 1 }
       return q.x
+    }
+    fn clash(__revl_tmp: Int) -> Int {
+      let p = { x: 1, y: 2 }
+      let q = { p | x = __revl_tmp }
+      return q.x * 10 + q.y
     }
   }
 }
@@ -202,5 +215,18 @@ def test_replacements_are_evaluated_left_to_right(module):
 
 
 @needs_wasmtime
+def test_scratch_steps_aside_for_a_parameter_of_its_name(module):
+    # the clone's scratch is minted clear of every user identifier
+    # (`$__revl_tmp_1` beside the parameter `$p___revl_tmp`)
+    assert _value(module, "clash", 7) == 72
+
+
+@needs_wasmtime
 def test_component_method_updates_a_record(component):
     assert _value(component, "provide:mover.bump", 5) == 6
+
+
+@needs_wasmtime
+def test_component_scratch_steps_aside_for_a_parameter_of_its_name(component):
+    # the component path mints the method's scratch the same way
+    assert _value(component, "provide:mover.clash", 7) == 72
