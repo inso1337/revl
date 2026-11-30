@@ -11,9 +11,9 @@ refuses dunder `__x__` names for service methods, record fields and config
 fields; this is the fn-name twin).
 
 The name is now refused at the frontend in `_lower_fns`, next to the duplicate
-check, with a message naming the py mangling and the issue. Dunder names
-(`__h__`) and single-underscore names (`_x`) are unaffected — Python does not
-mangle those inside a class body.
+check, with the lowerer's message (#3664) naming the py rewrite and the
+issue. Dunder names (`__h__`) and single-underscore names (`_x`) are
+unaffected: Python does not mangle those inside a class body.
 
 Checked here:
   * the issue's exact repro is refused, naming the fn and the rule;
@@ -55,7 +55,7 @@ def test_mangled_fn_name_is_refused_with_the_issue_named():
         compile_source(REPRO, "m.rvl")
     err = excinfo.value
     assert "`__h`" in err.message
-    assert "name-mangled" in err.message
+    assert "Python rewrites a name starting with two underscores" in err.message
     assert "#3582" in err.message
     assert err.line == 1
 
