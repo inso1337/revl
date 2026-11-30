@@ -255,13 +255,10 @@ def test_a_provider_methods_second_class_c_capability_is_not_fired(sink):
 
 
 # ---------------------------------------------------------------------------
-# A swap of the lender retires the delegation. The old generation's lease
-# teardown revokes its grant, so the row an operator reads says so and no
-# delegated use can go through it again. (Today the successor cannot re-acquire
-# the lease because a swap raises no lease ticket, so the swap is rejected and
-# the lender stays down; that is the shipped 294 behaviour for any lease-holding
-# component, and it is the fail-closed direction. What this pins is the
-# delegation's half: the row is retired and nothing spends it.)
+# A swap of the lender is refused before teardown (issue #3584): the successor
+# acquires the running generation's own lease, whose teardown would revoke the
+# grant the successor needs. The lender keeps serving, so the delegation row
+# stays as it was: not revoked, not consumed, and nothing spends it.
 # ---------------------------------------------------------------------------
 
 @needs_cordis
