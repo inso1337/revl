@@ -1973,6 +1973,11 @@ fn p_stmt_run(ts: List[Token], lo: Int, hi: Int) -> SRun {
       }
     }
   }
+  // `verified effect …` unbound: the marker heads the statement and leaves the
+  // bracket's shape alone, as `let x = verified effect …` does above
+  if (atw(ts, lo, "verified") && atw(ts, lo + 1, "effect")) {
+    return p_stmt_run(ts, lo + 1, hi)
+  }
   if (t.kind == "kw" && (t.text == "effect" || t.text == "undo"
                         || t.text == "compensate")) {
     // issue #2044: a bare `effect { …setup…; acq }` (no binding).
@@ -5327,11 +5332,12 @@ fn nested_emit_msg() -> Str {
   return "`emit` nested in the arguments of an `emit`: one marker admits one crossing (G4)"
 }
 
-fn walk_stmts(ss: List[Stmt], i: Int, cx: Ctx, a: Ac) -> Ac {
+fn walk_stmts(ss: List[Stmt], i: Int, cx: Ctx, a: Ac, o1: O1Hit) -> Ac {
   if (i >= ss.length() || a.msg != "") { return a }
   let j = group_end(ss, i)
-  return walk_stmts(ss, j, cx,
-    release_group(ss, i, cx, appr_group(ss, i, cx, walk_span(ss, i, j, cx, a))))
+  let w = o1_refuse(walk_span(ss, i, j, cx, a), o1, i, 0)
+  let r = release_group(ss, i, cx, o1_refuse(appr_group(ss, i, cx, w), o1, i, 1))
+  return walk_stmts(ss, j, cx, o1_refuse(r, o1, i, 2), o1)
 }
 
 // ---- a host acquisition's inverse is its release (issue #1859) ------------
@@ -6021,6 +6027,262 @@ fn release_group(ss: List[Stmt], i: Int, cx: Ctx, a: Ac) -> Ac {
   return m == "" ? a : ac_refuse(a, "G4", m)
 }
 
+// ---- O1: no hand-call of a declared inverse (item 308, issue #3876) -------
+//
+// lower.py `_o1_check`: the `undo` callee of every `acquire` or `witnessed`
+// extern is a declared inverse, and teardown calls it on its handle exactly
+// once, so a call of one on a resource-typed argument is a double-close (G7).
+// The one exemption is the acquiring binding's own `undo` naming its own
+// handle, which IS the bracket. The handle is `owned` when the argument is a
+// name an activation `let x = effect <acq>` bound to a resource, else
+// `borrowed`.
+//
+// The reference judges an activation bracket while it lowers the statement:
+// the `undo`, then the release rule, then the acquisition (`body`), and a
+// `compensate` before the emit's approval. So the activation hit is located
+// (`at`, the walk group it belongs to) and staged (`phase` 0, 1 or 2: before
+// the approval floor, before the release rule, after it), and `walk_stmts`
+// raises it there. A provide-method body is judged once it is lowered
+// (`_ownership_walk_method`), every statement in order, at the method's line.
+type O1Cx = { closers: List[Str], handles: List[Str], owned: List[Str] }
+
+type O1Hit = { at: Int, phase: Int, line: Int, msg: Str }
+
+type O1Run = { hit: O1Hit, ox: O1Cx }
+
+fn no_o1() -> O1Hit { return { at: 0 - 1, phase: 0, line: 0, msg: "" } }
+
+fn o1_hit(at: Int, phase: Int, line: Int, msg: Str) -> O1Hit {
+  return { at: at, phase: phase, line: line, msg: msg }
+}
+
+// `o1` when it is raised before `v`: on an earlier line, since a statement is
+// typed and its async composition judged before its O1.
+fn o1_before(o1: Verd, v: Verd) -> Verd {
+  return o1.v != "" && (v.v == "" || o1.line < v.line) ? o1 : v
+}
+
+fn o1_refuse(a: Ac, o1: O1Hit, i: Int, phase: Int) -> Ac {
+  if (a.msg != "" || o1.at != i || o1.phase != phase) { return a }
+  return ac_refuse(a, "G7", o1.msg)
+}
+
+// `_resource_ctx`: the declared inverses (`closing_ops`) and the frontend
+// taint, which is the handle types plus the delegated reference `Delegate`.
+fn o1_cx(ts: List[Token], cases: List[Bind]) -> O1Cx {
+  return { closers: declared_closers(ts),
+           handles: handle_types(ts, cases).push("Delegate"), owned: [] }
+}
+
+fn o1_own(ox: O1Cx, name: Str) -> O1Cx {
+  return { closers: ox.closers, handles: ox.handles, owned: ox.owned.push(name) }
+}
+
+// `resources.closing_ops`: the `undo` callee of every `acquire` and
+// `witnessed` extern.
+fn declared_closers(ts: List[Token]) -> List[Str] {
+  var out: List[Str] = []
+  var i = 0
+  while (i < ts.length() && !atk(ts, i, "eof")) {
+    if (atw(ts, i, "extern")) {
+      var j = i + 1
+      var closes = false
+      while (j < ts.length() && !atw(ts, j, "fn") && !atk(ts, j, "eof")) {
+        if (atw(ts, j, "acquire") || ati(ts, j, "witnessed")) { closes = true }
+        j += 1
+      }
+      if (closes && atw(ts, j, "fn")) {
+        let inv = declared_inverse_at(ts, ret_at(ts, params_at(ts, j + 3).i))
+        let bar = inv.indexOf("|")
+        if (bar > 0 && !contains(out, inv.slice(0, bar))) { out = out.push(inv.slice(0, bar)) }
+      }
+      i = j + 1
+    } else { i += 1 }
+  }
+  return out
+}
+
+fn o1_msg(name: Str, mode: Str, rt: Str, position: Str) -> Str {
+  return "`".concat(name).concat("(...)` is a declared inverse (a close) of a resource; the ")
+    .concat(mode).concat(" handle `").concat(rt)
+    .concat("` is closed exactly once by the acquiring activation's teardown (G7), so hand-calling it here (in ")
+    .concat(position).concat(" position) would double-close (item 308, O1)")
+}
+
+// The first refusal in `e`, in `_walk_call_nodes` order: a call before what it
+// contains, and the contained expressions last first, since that walk pops a
+// stack. `exempt` is the acquiring binding's own handle, "" for none.
+fn o1_expr(e: Expr, env: List[Bind], ox: O1Cx, exempt: Str, pos: Str) -> Str {
+  let own = match e {
+    Call(c) => o1_call(c.target, c.args, 0, env, ox, exempt, pos),
+    _       => "",
+  }
+  if (own != "") { return own }
+  let ks = o1_kids(e)
+  return o1_rev(ks, ks.length() - 1, env, ox, exempt, pos)
+}
+
+fn o1_rev(xs: List[Expr], i: Int, env: List[Bind], ox: O1Cx, exempt: Str,
+          pos: Str) -> Str {
+  if (i < 0) { return "" }
+  let m = o1_expr(xs[i], env, ox, exempt, pos)
+  return m != "" ? m : o1_rev(xs, i - 1, env, ox, exempt, pos)
+}
+
+fn o1_call(tg: Expr, args: List[Expr], i: Int, env: List[Bind], ox: O1Cx,
+           exempt: Str, pos: Str) -> Str {
+  let name = match tg { Var(v) => v, _ => "" }
+  if (i >= args.length() || name == "" || !contains(ox.closers, name)) { return "" }
+  let a = args[i]
+  let rt = handle_in(tk_infer(a, env).ty, ox.handles)
+  if (rt == "" || (exempt != "" && is_var_named(a, exempt))) {
+    return o1_call(tg, args, i + 1, env, ox, exempt, pos)
+  }
+  let local = match a { Var(v) => v, _ => "" }
+  let owned = local != "" && contains(ox.owned, local)
+  return o1_msg(name, owned ? "owned" : "borrowed", rt, pos)
+}
+
+// The sub-expressions of `e` in source order.
+fn o1_kids(e: Expr) -> List[Expr] {
+  let none: List[Expr] = []
+  return match e {
+    Bin(b)      => none.push(b.l).push(b.r),
+    Un(u)       => none.push(u.e),
+    Emit(u)     => none.push(u.e),
+    Call(c)     => append_exprs(none.push(c.target), c.args),
+    Field(f)    => none.push(f.target),
+    OptField(f) => none.push(f.target),
+    OptCall(c)  => append_exprs(none.push(c.target), c.args),
+    Index(x)    => none.push(x.target).push(x.idx),
+    If(x)       => none.push(x.cond).push(x.then_).push(x.els),
+    Rec(r)      => o1_init_exprs(r.fields, 0, none),
+    Lst(l)      => l.items,
+    Arrow(a)    => none.push(a.body),
+    Match(m)    => o1_arm_exprs(m.arms, 0, none.push(m.scrut)),
+    Templ(t)    => o1_part_exprs(t.parts, 0, none),
+    RecUpd(r)   => o1_init_exprs(r.upds, 0, none.push(r.base)),
+    _           => none,
+  }
+}
+
+fn append_exprs(a: List[Expr], b: List[Expr]) -> List[Expr] {
+  var out = a
+  var i = 0
+  while (i < b.length()) { out = out.push(b[i]) i += 1 }
+  return out
+}
+
+fn o1_init_exprs(xs: List[InitN], i: Int, acc: List[Expr]) -> List[Expr] {
+  if (i >= xs.length()) { return acc }
+  return o1_init_exprs(xs, i + 1, acc.push(xs[i].value))
+}
+
+fn o1_arm_exprs(xs: List[ArmN], i: Int, acc: List[Expr]) -> List[Expr] {
+  if (i >= xs.length()) { return acc }
+  return o1_arm_exprs(xs, i + 1, acc.push(xs[i].body))
+}
+
+fn o1_part_exprs(xs: List[PartN], i: Int, acc: List[Expr]) -> List[Expr] {
+  if (i >= xs.length()) { return acc }
+  return o1_part_exprs(xs, i + 1, acc.push(xs[i].e))
+}
+
+// An acquisition O1 judges: a plain or block `effect`, bound or not, or a bound
+// `spawn` (a let-effect step whose acquisition is the spawn), and not a
+// `subscribe` or a timer body's, which the reference lowers apart.
+fn o1_effect(s: Stmt) -> Bool {
+  return s.kind == "effect" && s.edge != "subscribe" && !s.inTimer
+}
+
+// The acquisition the `undo` at `i` closes: the statement before it, or for an
+// effect block the tail before the block's close. -1 for none.
+fn o1_acq(ss: List[Stmt], i: Int) -> Int {
+  if (ss[i].kind != "undo") { return 0 - 1 }
+  if (i >= 1 && o1_effect(ss[i - 1])) { return i - 1 }
+  if (i >= 2 && ss[i - 1].kind == "scope_close" && o1_effect(ss[i - 2])) { return i - 2 }
+  return 0 - 1
+}
+
+fn o1_has_undo(ss: List[Stmt], i: Int) -> Bool {
+  if (i + 1 < ss.length() && ss[i + 1].kind == "undo") { return true }
+  return i + 2 < ss.length() && ss[i + 1].kind == "scope_close" && ss[i + 2].kind == "undo"
+}
+
+// The first O1 refusal over an activation body, and the owned handles it
+// binds. `env` types each statement as `mth_body_tys` does.
+fn act_o1(ss: List[Stmt], i: Int, env: List[Bind], cx: Ctx, ox: O1Cx) -> O1Run {
+  if (i >= ss.length()) { return { hit: no_o1(), ox: ox } }
+  let s = ss[i]
+  let a = o1_acq(ss, i)
+  if (a >= 0) {
+    let um = o1_expr(s.e, env, ox, ss[a].bind, "undo")
+    if (um != "") { return { hit: o1_hit(i, 1, ss[a].line, um), ox: ox } }
+    let am = o1_expr(ss[a].e, env, ox, "", "body")
+    if (am != "") { return { hit: o1_hit(i, 2, ss[a].line, am), ox: ox } }
+  }
+  if (o1_effect(s) && !o1_has_undo(ss, i)) {
+    let bm = o1_expr(s.e, env, ox, "", "body")
+    if (bm != "") { return { hit: o1_hit(i, 2, s.line, bm), ox: ox } }
+  }
+  if (s.kind == "compensate" && i > 0) {
+    let cm = o1_expr(s.e, env, ox, "", "compensate")
+    if (cm != "") { return { hit: o1_hit(i - 1, 0, ss[i - 1].line, cm), ox: ox } }
+  }
+  let next = mth_body_ty_step(s, env, cx)
+  let owns = o1_effect(s) && s.bind != ""
+    && handle_in(tenv_get(next, s.bind), ox.handles) != ""
+  return act_o1(ss, i + 1, next, cx, owns ? o1_own(ox, s.bind) : ox)
+}
+
+// The first O1 refusal over a provide-method body. A handle a parameter
+// carries is borrowed; `ox.owned` is the activation's. Only a resource the
+// method's own bracket binds is exempt in that bracket's `undo`. `comp` asks
+// for the `compensate` slots alone: each is judged where its emit is lowered,
+// so ahead of the ownership walk over the rest. An effect block's setup is
+// not judged (the walk reads the step's `acquire`, never its `setup`); `skip`
+// is the index its tail acquisition sits at while one is being stepped over.
+fn mth_o1(ss: List[Stmt], i: Int, env: List[Bind], cx: Ctx, ox: O1Cx,
+          line: Int, comp: Bool, skip: Int) -> O1Hit {
+  if (i >= ss.length()) { return no_o1() }
+  let s = ss[i]
+  let next = mth_body_ty_step(s, env, cx)
+  if (i < skip) { return mth_o1(ss, i + 1, next, cx, ox, line, comp, skip) }
+  if (s.kind == "scope_open" && s.edge == "effect-block") {
+    return mth_o1(ss, i + 1, next, cx, ox, line, comp, o1_block_tail(ss, i + 1, 0))
+  }
+  var m = ""
+  let a = o1_acq(ss, i)
+  if (comp) {
+    if (s.kind == "compensate") {
+      let cm = o1_expr(s.e, env, ox, "", "compensate")
+      if (cm != "") { return o1_hit(i, 0, i > 0 ? ss[i - 1].line : s.line, cm) }
+    }
+  } else if (a >= 0) {
+    let ex = ss[a].bind != ""
+      && handle_in(tenv_get(env, ss[a].bind), ox.handles) != "" ? ss[a].bind : ""
+    m = o1_expr(s.e, env, ox, ex, "undo")
+    if (m == "") { m = o1_expr(ss[a].e, env, ox, "", "body") }
+  } else if (s.kind != "undo" && s.kind != "compensate" && s.spawnTarget == ""
+             && !(o1_effect(s) && o1_has_undo(ss, i))) {
+    m = o1_expr(s.e, env, ox, "", "body")
+  }
+  if (m != "") { return o1_hit(i, 0, line, m) }
+  return mth_o1(ss, i + 1, next, cx, ox, line, comp, skip)
+}
+
+// The index of the tail acquisition of the effect block opened just before
+// `i`: the statement before the block's own `scope_close`.
+fn o1_block_tail(ss: List[Stmt], i: Int, depth: Int) -> Int {
+  if (i >= ss.length()) { return i }
+  if (ss[i].kind == "scope_open") { return o1_block_tail(ss, i + 1, depth + 1) }
+  if (ss[i].kind == "scope_close") {
+    if (depth == 0) { return i - 1 }
+    return o1_block_tail(ss, i + 1, depth - 1)
+  }
+  return o1_block_tail(ss, i + 1, depth)
+}
+
 // ---- an `extern acquire`'s inverse is its declared one (issue #1859) -------
 //
 // lower.py `_check_extern_release`: the site `undo` of an acquisition of an
@@ -6032,10 +6294,9 @@ fn release_group(ss: List[Stmt], i: Int, cx: Ctx, a: Ac) -> Ac {
 // be bound there, so that is the release the seam can write, and the refusal
 // names `witnessed` for the other shape.
 //
-// A site `undo` that calls the declared inverse with the right arity but
-// another value in a `result` slot is left alone here: the reference reports
-// a sibling handle there as the O1 double-close (G7), which this gate does not
-// judge, so refusing with the G4 wording would contradict it.
+// A site `undo` that calls the declared inverse on a sibling handle never
+// reaches this rule: O1 refuses it first, as the reference does (see the O1
+// section below).
 fn ext_acq_name(s: Stmt) -> Str {
   if (s.kind != "effect") { return "" }
   return match s.e {
@@ -6060,13 +6321,6 @@ fn undo_calls_inverse(u: Expr, inv: Str, slots: Str, bind: Str) -> Bool {
   return match u {
     Call(c) => is_var_named(c.target, inv) && c.args.length() == slots.length()
       && result_slots_hold(c.args, slots, bind, 0),
-    _ => false,
-  }
-}
-
-fn calls_inverse_by_arity(u: Expr, inv: Str, slots: Str) -> Bool {
-  return match u {
-    Call(c) => is_var_named(c.target, inv) && c.args.length() == slots.length(),
     _ => false,
   }
 }
@@ -6129,9 +6383,6 @@ fn extern_release_msg(acq: Stmt, u: Expr, cx: Ctx, seam: Bool) -> Str {
   if (undo_calls_inverse(u, inv, slots, bind)) { return "" }
   // a typed hole is an unfilled obligation, judged when it is filled
   if (is_hole_expr(u)) { return "" }
-  // the declared callee at its arity with another value in a `result` slot:
-  // the reference's O1 territory (see above)
-  if (inv_has_result(slots) && calls_inverse_by_arity(u, inv, slots)) { return "" }
   let head = bind != "" ? "let ".concat(bind).concat(" = effect ").concat(fnm).concat("(...)")
                         : "effect ".concat(fnm).concat("(...)")
   return "the `undo` of `".concat(head).concat("` must be the inverse `").concat(fnm)
@@ -8389,7 +8640,7 @@ fn append_verds(a: List[Verd], b: List[Verd]) -> List[Verd] {
 // statement whose incremental walk sets `Ac.msg`. Re-walks the body (the walk
 // is pure) so `Ac` needs no extra field. 0 when no statement refuses (the
 // caller then falls back to the component line, e.g. a post-walk verdict).
-fn refusal_line(ss: List[Stmt], i: Int, cx: Ctx, a: Ac) -> Int {
+fn refusal_line(ss: List[Stmt], i: Int, cx: Ctx, a: Ac, o1: O1Hit) -> Int {
   if (i >= ss.length()) { return 0 }
   let j = group_end(ss, i)
   var na = a
@@ -8400,15 +8651,18 @@ fn refusal_line(ss: List[Stmt], i: Int, cx: Ctx, a: Ac) -> Int {
     if (na.msg != "") { return applied_arrow_line(ss, k, cx, before) }
     k += 1
   }
+  if (o1.at == i && o1.phase == 0) { return o1.line }
   // the approval floor is judged once the group is walked, and the reference
   // reports it at the `emit` step's own line
   na = appr_group(ss, i, cx, na)
   if (na.msg != "") { return ss[i].line }
+  if (o1.at == i && o1.phase == 1) { return o1.line }
   // a host release refusal is reported at the bracket's own line, the
   // acquisition's, as the reference reports it (`_check_host_release`)
   na = release_group(ss, i, cx, na)
   if (na.msg != "") { return ss[i - 1].line }
-  return refusal_line(ss, j, cx, na)
+  if (o1.at == i && o1.phase == 2) { return o1.line }
+  return refusal_line(ss, j, cx, na, o1)
 }
 
 // Issue #1965: a refusal raised while walking a local arrow's body at its
@@ -9515,16 +9769,17 @@ fn ct_return_req(e: Expr, ret: Str, cx: Ctx, env: List[Bind], where_: Str) -> St
 // map is what each provide method starts from.
 fn mth_body_tys(body: List[Stmt], i: Int, env: List[Bind], cx: Ctx) -> List[Bind] {
   if (i >= body.length()) { return env }
-  let s = body[i]
-  if (s.kind == "skip" || s.spawnTarget != "" || s.bind == "") {
-    return mth_body_tys(body, i + 1, env, cx)
-  }
+  return mth_body_tys(body, i + 1, mth_body_ty_step(body[i], env, cx), cx)
+}
+
+// `env` once the statement `s` has bound its name.
+fn mth_body_ty_step(s: Stmt, env: List[Bind], cx: Ctx) -> List[Bind] {
+  if (s.kind == "skip" || s.spawnTarget != "" || s.bind == "") { return env }
   var bound = tk_solid(s.bindTy, env)
   if (bound == "") { bound = tk_solid(ct_stmt_req_ret(s.e, cx), env) }
   if (bound == "" && ct_swept(s)) { bound = tk_infer(s.e, env).ty }
   if (bound == "" && s.kind == "effect") { bound = ct_acq_call_ty(s.e, env) }
-  return mth_body_tys(body, i + 1,
-                      hv_bind(bound == "" ? env : tenv_put(env, s.bind, bound), s), cx)
+  return hv_bind(bound == "" ? env : tenv_put(env, s.bind, bound), s)
 }
 
 // ------------------------- the component binders item 445 owns (G6, #2544)
@@ -9669,7 +9924,7 @@ fn mth_param_tys(pm: ProvM, decl: MSig, i: Int, acc: List[Bind]) -> List[Bind] {
 }
 
 fn body_line(ss: List[Stmt], cx: Ctx, fallback: Int) -> Int {
-  let ln = refusal_line(ss, 0, cx, empty_ac())
+  let ln = refusal_line(ss, 0, cx, empty_ac(), no_o1())
   if (ln == 0) { return fallback }
   return ln
 }
@@ -10937,14 +11192,21 @@ fn check_component(comp: CompD, cx: Ctx, gtys: List[Bind],
   let scx = ctx_scope(ctx_svc(ctx_arrows(ctx_alias(cx, setupAlias), setupArrows),
                               setupSvcTys), compLocals)
   let arb = act_rebind(comp)
-  let sa = walk_stmts(comp.setup, 0, scx, empty_ac())
-  if (sa.msg != "") {
+  let o1s = act_o1(comp.setup, 0, hm_rows(ir_stratum_env(gtys), comp), scx,
+                   o1_cx(ts, gtys))
+  let sa = walk_stmts(comp.setup, 0, scx, empty_ac(), o1s.hit)
+  // O1 is raised once its statement is typed and its async composition judged,
+  // so the type layer and the A1 rules below still answer for that statement
+  // and the ones before it
+  let isO1 = sa.msg != "" && sa.tag == "G7" && sa.msg == o1s.hit.msg
+  if (sa.msg != "" && !isO1) {
     // a walk verdict with no statement line is a post-body aggregate, which
     // the reference reaches only after every name is bound
-    let rl = refusal_line(comp.setup, 0, scx, empty_ac())
+    let rl = refusal_line(comp.setup, 0, scx, empty_ac(), o1s.hit)
     if (arb.v != "" && (rl == 0 || arb.line < rl)) { return arb }
-    return mk_verd(tagged(sa.tag, sa.msg), body_line(comp.setup, scx, comp.line))
+    return mk_verd(tagged(sa.tag, sa.msg), rl == 0 ? comp.line : rl)
   }
+  let o1v = isO1 ? mk_verd(tagged("G7", sa.msg), o1s.hit.line) : no_verd()
   // the ACTIVATION body's own type layer, run where the reference runs it: the
   // setup statements are lowered with the same machinery a provide-method body
   // is (`_lower_component_setup_stmt`'s `_sweep`), and a requirement call in one
@@ -10960,24 +11222,27 @@ fn check_component(comp: CompD, cx: Ctx, gtys: List[Bind],
     let eA1 = stmt_a1_verdict(comp, comp.setup, 0, scx)
     let eLn = stmt_a1_line(comp, comp.setup, 0, scx)
     if (eA1 != "" && eLn != 0 && eLn < setupTv.line) {
-      return rebind_or(arb, mk_verd(tagged("A1", eA1), eLn))
+      return o1_before(o1v, rebind_or(arb, mk_verd(tagged("A1", eA1), eLn)))
     }
-    return rebind_or(arb, setupTv)
+    return o1_before(o1v, rebind_or(arb, setupTv))
   }
   let setupTys = mth_body_tys(comp.setup, 0, hm_rows(ir_stratum_env(gtys), comp), scx)
   // rule C1 on the component lowering path (`_assert_colour_is_positional`): a
   // self-declared arrow colour in setup is refused as it is anywhere else.
   let setupSda = self_async_body(comp.setup, 0)
-  if (setupSda != "") { return mk_verd(tagged("A1", setupSda), comp.line) }
+  if (o1v.v == "" && setupSda != "") { return mk_verd(tagged("A1", setupSda), comp.line) }
   // the per-statement effect-composition A1 rules over the activation body
   // (`_admit_effect_async` / `_admit_emit_async`, run during lowering): the
   // exact await/async pairing and a suspending teardown, statement by statement.
   let sA1 = stmt_a1_verdict(comp, comp.setup, 0, scx)
   if (sA1 != "") {
     let sl = stmt_a1_line(comp, comp.setup, 0, scx)
-    if (arb.v != "" && (sl == 0 || arb.line < sl)) { return arb }
-    return mk_verd(tagged("A1", sA1), sl == 0 ? comp.line : sl)
+    if (arb.v != "" && (sl == 0 || arb.line < sl)) { return o1_before(o1v, arb) }
+    if (o1v.v == "" || (sl != 0 && sl <= o1v.line)) {
+      return mk_verd(tagged("A1", sA1), sl == 0 ? comp.line : sl)
+    }
   }
+  if (o1v.v != "") { return rebind_or(arb, o1v) }
   if (arb.v != "") { return arb }
   let pcx = cx
   // the component-scope names a provide-method binding may not reuse
@@ -11023,7 +11288,7 @@ fn check_component(comp: CompD, cx: Ctx, gtys: List[Bind],
       let rb = mth_rebind(pm, union_into(pm.params, compLocals), 0)
       let a = walk_method_stmts(pm.body, 0, mcx, empty_ac())
       if (a.msg != "") {
-        let rl = refusal_line(pm.body, 0, mcx, empty_ac())
+        let rl = refusal_line(pm.body, 0, mcx, empty_ac(), no_o1())
         if (rb.v != "" && (rl == 0 || rb.line < rl)) { return rb }
         return mk_verd(tagged(a.tag, a.msg), body_line(pm.body, mcx, comp.line))
       }
@@ -11035,11 +11300,11 @@ fn check_component(comp: CompD, cx: Ctx, gtys: List[Bind],
       // wiring verdict and a type one reports the wiring verdict, which is the
       // under-refusing direction.
       // a parameter shadows a same-named host local of the activation body
-      let mtv = mth_type_verdict(arrow_typed_body(pm), 0,
-                                 concat_binds(
-                                   hv_shadow(ct_req_ret_rows(mcx, mth_param_tys(pm, decl, 0, setupTys)),
-                                             pm.params),
-                                   g6Rows), mcx,
+      let menv = concat_binds(
+                   hv_shadow(ct_req_ret_rows(mcx, mth_param_tys(pm, decl, 0, setupTys)),
+                             pm.params),
+                   g6Rows)
+      let mtv = mth_type_verdict(arrow_typed_body(pm), 0, menv, mcx,
                                  tk_solid(taint_strip(decl.ret), gtys), pm.name,
                                  comp.line)
       if (mtv.v != "") { return mtv }
@@ -11051,9 +11316,17 @@ fn check_component(comp: CompD, cx: Ctx, gtys: List[Bind],
       // method. The reference judges it in `_ownership_walk_method`, after the
       // whole body is lowered and the missing-return rule has run, at the
       // method's line.
-      let mrel = method_release_verdict(pm.body, 1, cx,
-                                        map_handles(comp.setup, 0, []), fns, ts)
+      // O1 over the method: its `compensate` slots first, each judged while its
+      // emit is lowered, then the rest in the walk and statement order the
+      // release rule shares, where a release refusal on an earlier statement
+      // is raised first.
+      let mo1c = mth_o1(arrow_typed_body(pm), 0, menv, mcx, o1s.ox, pm.line, true, 0)
+      if (mo1c.msg != "") { return mk_verd(tagged("G7", mo1c.msg), mo1c.line) }
+      let mo1 = mth_o1(arrow_typed_body(pm), 0, menv, mcx, o1s.ox, pm.line, false, 0)
+      let mrel = method_release_verdict(mo1.msg == "" ? pm.body : pm.body.slice(0, mo1.at),
+                                        1, cx, map_handles(comp.setup, 0, []), fns, ts)
       if (mrel.v != "") { return mrel }
+      if (mo1.msg != "") { return mk_verd(tagged("G7", mo1.msg), mo1.line) }
       // rule C1 on the component lowering path (`_assert_colour_is_positional`,
       // restated because stratum 3 never runs the checker over arrows): a
       // provide-method arrow may not name its own async colour either.
@@ -30678,22 +30951,27 @@ fn nominal_handle(t: Str) -> Bool {
 
 // `resources.resource_in`: whether the type spelling `t` names one of
 // `handles` as a whole word.
-fn names_handle(t: Str, handles: List[Str]) -> Bool {
+fn names_handle(t: Str, handles: List[Str]) -> Bool { return handle_in(t, handles) != "" }
+
+// The handle `t` names, the first in sorted order as the reference reports it,
+// or "".
+fn handle_in(t: Str, handles: List[Str]) -> Str {
+  let hs = sort_strs(handles)
   var h = 0
-  while (h < handles.length()) {
-    let n = handles[h]
+  while (h < hs.length()) {
+    let n = hs[h]
     var k = 0
     while (k + n.length() <= t.length()) {
       if (t.slice(k, k + n.length()) == n
           && (k == 0 || !word_cp(t.codepoint_at(k - 1)))
           && (k + n.length() == t.length() || !word_cp(t.codepoint_at(k + n.length())))) {
-        return true
+        return n
       }
       k += 1
     }
     h += 1
   }
-  return false
+  return ""
 }
 
 fn word_cp(c: Int) -> Bool {
