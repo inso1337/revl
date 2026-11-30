@@ -1722,6 +1722,9 @@ fn p_stmt_run(ts: List[Token], lo: Int, hi: Int) -> SRun {
       if (is_bad(fr.e)) { return mk_srun([mkstmt("skip", fr.e)], hi) }
       return mk_srun([mkstmtb("expr", fr.e, bn)], fr.i)
     }
+    // `let x = verified effect …`: the marker sits between `=` and `effect`
+    // and changes nothing the checker reads, so the binding is the effect's
+    if (atw(ts, j, "verified") && atw(ts, j + 1, "effect")) { j += 1 }
     if (atw(ts, j, "emit")) {
       kd = "emit"
       j += 1

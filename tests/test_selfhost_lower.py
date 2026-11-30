@@ -9538,6 +9538,20 @@ _ACTIVATION_BINDS = [
     ("type-block", "T1", 'let r = effect { put_w("a") }\n  emit put_w(r)'),
     ("type-undo", "T1", "let s = effect open_sock() undo close_sock(s)\n"
                         "  emit put_w(s)"),
+    ("rebind-verified-witnessed", "G6", 'let r = verified effect put_w("a")\n'
+                                        '  let r = verified effect put_w("b")'),
+    ("rebind-verified-then-plain", "G6", 'let r = verified effect put_w("a")\n'
+                                         '  let r = effect put_w("b")'),
+    ("rebind-plain-then-verified", "G6", 'let r = effect put_w("a")\n'
+                                         '  let r = verified effect put_w("b")'),
+    ("rebind-verified-block", "G6", 'let s = verified effect { open_sock() } undo close_sock(s)\n'
+                                    '  let s = verified effect { open_sock() } undo close_sock(s)'),
+    ("rebind-verified-undo", "G6", "let s = verified effect open_sock() undo close_sock(s)\n"
+                                   "  let s = verified effect open_sock() undo close_sock(s)"),
+    ("rebind-verified-requirement", "G6", 'let fs = verified effect put_w("a")'),
+    ("type-verified-witnessed", "T1", 'let r = verified effect put_w("a")\n  emit put_w(r)'),
+    ("type-verified-undo", "T1", "let s = verified effect open_sock() undo close_sock(s)\n"
+                                 "  emit put_w(s)"),
 ]
 
 
@@ -9546,10 +9560,15 @@ _ACTIVATION_BINDS = [
 def test_an_effect_bound_activation_name_is_judged_as_the_reference_judges_it(
         admit, case):
     """An activation-body binding made by an `effect`, in its plain witnessed,
-    block and `undo` forms, may not reuse a name already bound there
-    (`Env.bind_local`), and it takes its acquisition callee's declared return
-    as its type, so a later use is held to that type. The gate admitted both."""
-    _, tag, body = case
-    src = _PUT_W + _SOCK + "component C {\n  " + body + "\n}\n"
+    block and `undo` forms and each one's `verified` spelling, may not reuse a
+    name already bound there or a requirement key (`Env.bind_local`), and it
+    takes its acquisition callee's declared return as its type, so a later use
+    is held to that type. The gate admitted both."""
+    name, tag, body = case
+    # a requirement key is a binding of the body too
+    reqs = (" requires fs: FS", "service FS {\n  emission fn write(p: Str)\n}\n") \
+        if name.endswith("-requirement") else ("", "")
+    src = (_PUT_W + _SOCK + reqs[1] + "component C" + reqs[0] + " {\n  " + body
+           + "\n}\n")
     assert _ref(src)[0] == tag
     _agree(admit, src)
