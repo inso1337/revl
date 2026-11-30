@@ -33,14 +33,12 @@ from .typecheck import (
     _reject_float_literal_range,
     FN_HEAD,
     FNS_KEY,
-    IN_PLACE_CALLEE,
     PRINCIPAL,
     PRINCIPAL_PRODUCER_HINT,
     arrow_annotations,
     arrow_depends_on_unknown_param,
+    arrow_type_key,
     check_ast,
-    check_function_value_arity,
-    function_value_result,
     refuse_self_declared_async,
     _mentions_async,
     collect_tparams,
@@ -10771,11 +10769,13 @@ def _check_component_call(node: dict, env: Env, filename: str, line: int) -> Non
 
 
 # Issue #2515: a stratum-3 arrow (one in a component or provide-method body) is
-# never resolved by the checker, so `infer_ir` cannot type it, but its written
-# annotations are still the author's claims. The helpers below hold them where
-# a `fn` body holds them (`infer_ast`, item 75(a) §3.1): at an in-place
-# application, and against the arrow's own body. None writes onto the node, so
-# the IR an arrow lowers to does not move.
+# never resolved by the checker, but its written annotations are still the
+# author's claims. The helpers below hold them where a `fn` body holds them
+# (`infer_ast`, item 75(a) §3.1): against the arrow's own body, and as the
+# function type the lowering records beside the node for `infer_ir`
+# (`arrow_type_key`, issue #2579), which a `let` then binds and a call or a
+# parameter row is held to. None writes onto the node, so the IR an arrow
+# lowers to does not move.
 
 def _arrow_body_env(arrow, env: Env) -> dict:
     """The type environment an arrow's lowered body is read in: the
@@ -10796,25 +10796,6 @@ def _arrow_function_type(arrow, body: dict, env: Env) -> str:
         returns = infer_ir(body, _arrow_body_env(arrow, env), env.types,
                            env.services)
     return format_type(FN_HEAD, [p or "Any" for p in params] + [returns or "Any"])
-
-
-def _check_arrow_application(arrow, body: dict, arg_types: list, env: Env,
-                             filename: str, line: int) -> None:
-    """An arrow applied in place (`((v: Int): Int => v)(n)`) takes exactly its
-    arity, and each argument is held to its parameter's annotation, with the
-    arity and argument refusals `call_function_value` gives the same call in a
-    `fn` body, byte for byte.
-
-    `arg_types` are read before the arrow is lowered: lowering it rebinds its
-    parameter names in `env.type_env`, which would hide the type of an
-    argument spelled like one (`((x: Int): Int => x)(x)`)."""
-    fn_type = _arrow_function_type(arrow, body, env)
-    _, parts = parse_type(fn_type)
-    params, returns = parts[:-1], parts[-1]
-    check_function_value_arity(IN_PLACE_CALLEE, fn_type, params, len(arg_types),
-                               filename, line)
-    function_value_result(IN_PLACE_CALLEE, params, returns, arg_types,
-                          env.types, filename, line)
 
 
 def _check_arrow_return_annotation(arrow, body: dict, env: Env,
@@ -11133,10 +11114,6 @@ def _lower_component_pure_expr_node(expr, env: Env, scope: dict[str, str],
         with _emit_head_args(env):
             args = [_lower_component_pure_expr(a, env, scope, callables, pure_only)
                     for a in expr.args]
-        # an arrow applied in place: its argument types, read before lowering
-        # the arrow rebinds its parameter names (issue #2515)
-        in_place_arg_types = (_compared_arg_types(args, env, filename, line)
-                              if isinstance(expr.callee, ExprArrow) else None)
         # A spawn-handle provision flowing in as an ARGUMENT to a local arrow
         # whose parameter carries the service type is the same boundary crossing
         # as calling the provision directly; follow it across the parameter
@@ -11396,9 +11373,11 @@ def _lower_component_pure_expr_node(expr, env: Env, scope: dict[str, str],
                     code="G4", category="emission",
                 )
         node = {"kind": "call", "callee": callee_node, "args": args}
-        if in_place_arg_types is not None:
-            _check_arrow_application(expr.callee, callee_node["body"],
-                                     in_place_arg_types, env, filename, line)
+        # an arrow applied in place (`((v: Int): Int => v)(n)`) is held to its
+        # arity and parameter types as `g(n)` on a let-bound arrow is, by the
+        # same `local_function_call_type` (issues #2515, #2579)
+        if isinstance(expr.callee, ExprArrow):
+            _check_component_call(node, env, filename, line)
         if inst is None and isinstance(callee_node.get("target"), dict):
             recv_t = infer_ir(callee_node["target"], env.type_env, env.types,
                               env.services)
@@ -11535,6 +11514,9 @@ def _lower_component_pure_expr_node(expr, env: Env, scope: dict[str, str],
         # type it did not see before — the IR node keys stay gated on the full
         # checked signature (`_arrow_signature_known`), so the IR is unmoved.
         declared = _arrow_declared_param_types(expr)
+        # the parameters are scoped to the body: whatever the enclosing scope
+        # typed under their names comes back once it is lowered (issue #2579)
+        shadowed = {p: env.type_env[p] for p in expr.params if p in env.type_env}
         for param, ptype, dtype in zip(expr.params, param_types, declared):
             # the component path resolves names through `id` (unlike the
             # pure-fn path's raw `var`), so the arrow parameter maps to its
@@ -11571,6 +11553,9 @@ def _lower_component_pure_expr_node(expr, env: Env, scope: dict[str, str],
         finally:
             env._in_emit_args = saved_in_args
             env._arrow_params = saved_arrow_params
+            for param in expr.params:
+                env.type_env.pop(param, None)
+            env.type_env.update(shadowed)
         node = {"kind": "arrow", "params": expr.params, "captures": captures,
                 "body": body}
         # item 75(a) §4/§5.3: the same complete-signature condition as the
@@ -11583,6 +11568,11 @@ def _lower_component_pure_expr_node(expr, env: Env, scope: dict[str, str],
         if _arrow_signature_known(expr):
             node["param_types"] = param_types
             node["returns"] = expr.returns or "Any"
+        else:
+            # the signature stays out of the IR; the function type `infer_ast`
+            # gives the arrow is recorded beside the node for `infer_ir`
+            env.type_env[arrow_type_key(node)] = _arrow_function_type(
+                expr, body, env)
         # G8 audit provenance (GHSA-wg4v-r47x-52p2 residual): which parameters
         # are boundary handles (service-typed), so `_boundary` can enumerate a
         # crossing routed through the parameter when the arrow is applied to a
