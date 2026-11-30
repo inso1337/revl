@@ -1645,14 +1645,27 @@ fn p_effect_block(ts: List[Token], b: Int, bn: Str, ann: Str, hi: Int) -> SRun {
   let open: List[Stmt] = [effect_block_open()]
   var run: List[Stmt] = append_stmts(open, append_stmts(drop_last(inner),
     [mkstmt_aw("effect", tail.e, bn, false, ann)])).push(scope_stmt("scope_close"))
-  if (atw(ts, ce, "undo")) {
-    let u = operand_at(ts, ce + 1)
+  let ri = past_replay_decl(ts, ce)
+  if (ri == 0 - 1) { return mk_srun(run, hi) }
+  if (atw(ts, ri, "undo")) {
+    let u = operand_at(ts, ri + 1)
     if (!is_bad(u.e)) {
       return mk_srun(run.push(mkstmt_aw("undo", u.e, "", u.aw, "")), u.i)
     }
     return mk_srun(run, hi)
   }
-  return mk_srun(run, ce)
+  return mk_srun(run, ri)
+}
+
+// The index past a stream provider's `replay(…)` declaration at `k` (item 130
+// §4.5), `k` itself when there is none and -1 when its `(` never closes. The
+// declaration sits between an acquisition and its `undo` and names nothing
+// this reader resolves (the lowering admits only a literal cursor), so it is
+// stepped over; read as a statement of its own, `replay` was an undeclared
+// call.
+fn past_replay_decl(ts: List[Token], k: Int) -> Int {
+  if (!ati(ts, k, "replay") || !atk(ts, k + 1, "(")) { return k }
+  return close_paren(ts, k + 1)
 }
 
 // Every statement of `ss` but the last.
@@ -1796,14 +1809,16 @@ fn p_stmt_run(ts: List[Token], lo: Int, hi: Int) -> SRun {
     let r = operand_at(ts, j)
     if (is_bad(r.e)) { return mk_srun([mkstmt("skip", r.e)], hi) }
     let out: List[Stmt] = [mkstmt_aw(kd, r.e, bn, r.aw, ann)]
-    if (atw(ts, r.i, "undo")) {
-      let u = operand_at(ts, r.i + 1)
+    let ri = kd == "effect" ? past_replay_decl(ts, r.i) : r.i
+    if (ri == 0 - 1) { return mk_srun(out, hi) }
+    if (atw(ts, ri, "undo")) {
+      let u = operand_at(ts, ri + 1)
       if (!is_bad(u.e)) {
         return mk_srun(out.push(mkstmt_aw("undo", u.e, "", u.aw, "")), u.i)
       }
       return mk_srun(out, hi)
     }
-    return mk_srun(out, r.i)
+    return mk_srun(out, ri)
   }
   // A plain local assignment is an expression statement in the reference's
   // method IR, but its target still replaces an earlier local value. Keep the
@@ -23440,6 +23455,27 @@ fn sp_stmt_head(ts: List[Token], i: Int) -> Bool {
   return true
 }
 
+// Whether `replay` at `i` is a stream provider's `replay(…)` declaration after
+// an `effect { … }` block's `}` (item 130 §4.5): it continues that statement,
+// so the `}` before it ends no statement.
+fn sp_block_replay(ts: List[Token], i: Int) -> Bool {
+  if (!ati(ts, i, "replay") || !atk(ts, i - 1, "}")) { return false }
+  var depth = 0
+  var j = i - 1
+  while (j >= 0) {
+    if (atk(ts, j, "}")) { depth += 1 }
+    if (atk(ts, j, "{")) {
+      depth -= 1
+      if (depth == 0) {
+        return atw(ts, j - 1, "effect")
+          || (at_word(ts, j - 1, "shared") && atw(ts, j - 2, "effect"))
+      }
+    }
+    j -= 1
+  }
+  return false
+}
+
 // `??` beside an unparenthesised `||` or `&&` in the same expression
 // (`_reject_nullish_mix`): the operator found, or "". Each side is walked at
 // the `??`'s own bracket depth up to the first delimiter.
@@ -25060,7 +25096,8 @@ fn stmt_parse_scan(ts: List[Token]) -> Verd {
           .concat("` is part of the component header, not a statement in the body of ")
           .concat(comp_name)), ln)
       }
-      if ((k == "ident") && (atk(ts, i + 1, ".") || atk(ts, i + 1, "("))) {
+      if ((k == "ident") && (atk(ts, i + 1, ".") || atk(ts, i + 1, "("))
+          && !sp_block_replay(ts, i)) {
         return mk_verd(tagged("BAD",
           "expected a statement (`let`, `effect`, `emit`, `fail`, `if`, `provide`), found '"
             .concat(t.text).concat("'")), ln)
@@ -28221,6 +28258,9 @@ fn duration_ms_str(numText: Str, unit: Str) -> Str {
 //          colour fixed point is built over — read by the name half of the
 //          timer reach above, which is `abody_callees` and so prunes an arrow
 //          at one of those slots exactly as the fixed point does
+//   srep   the replay declarations the component's required streams carry,
+//          binding -> `{"count": n}` / `{"cursor": "<name>"}`, which a
+//          `subscribe <key> replay(…)` is admitted against (item 130 §6c)
 //
 // One row is POSITIONAL rather than program-global:
 //
@@ -28236,6 +28276,7 @@ type CCtx = { reqs: List[Str], cases: List[Bind], sigs: List[Bind],
               fnps: List[Bind], wit: List[Str], al: Map[Str, Str],
               cprovs: List[Bind], cfg: Str, ln: Int, reqops: List[Bind],
               handles: Bool, xundo: Map[Str, Str], strreqs: List[Bind],
+              srep: List[Bind],
               col: List[Str], sl: Map[Str, List[Int]], aops: List[Str] }
 
 // `cx` re-stamped with the line of the statement now being lowered.
@@ -28244,7 +28285,8 @@ fn cx_at(cx: CCtx, n: Int) -> CCtx {
            fnps: cx.fnps,
            wit: cx.wit, al: cx.al, cprovs: cx.cprovs, cfg: cx.cfg, ln: n,
            reqops: cx.reqops, handles: cx.handles, xundo: cx.xundo,
-           strreqs: cx.strreqs, col: cx.col, sl: cx.sl, aops: cx.aops }
+           strreqs: cx.strreqs, srep: cx.srep, col: cx.col, sl: cx.sl,
+           aops: cx.aops }
 }
 
 // Membership in a lexical scope, INDEPENDENT of whether the name's type is
@@ -28387,12 +28429,16 @@ fn es_effect_head(ts: List[Token], i: Int) -> Int {
 // Whether the effect statement whose `effect` sits at `i` carries a site
 // `undo`: one at bracket depth 0 before the statement ends, at a depth-0 `}`,
 // `;` or the first depth-0 token on a later line that is not `undo` (the
-// reference reads an `undo` on the next line as the same statement's).
+// reference reads an `undo` on the next line as the same statement's). A
+// provider's `replay(…)` declaration before the `undo` is stepped over, as it
+// may follow a block's `}` on that later line.
 fn es_has_undo(ts: List[Token], i: Int, hi: Int) -> Bool {
   let ln = tkc(ts, i).line
   var depth = 0
   var j = i + 1
   while (j < hi) {
+    if (depth == 0) { j = past_replay_decl(ts, j) }
+    if (j < 0 || j >= hi) { return false }
     let k = tkc(ts, j).kind
     if (depth == 0) {
       if (atw(ts, j, "undo")) { return true }
@@ -31403,7 +31449,7 @@ fn safe_name(n: Str, sc: List[Bind], hostSc: List[Str]) -> Str {
 // --------------------------------------------------------------- subscribe
 
 type SubR = { sub: Str, at: Int, ok: Bool }
-type SubQ = { pol: Str, buf: Str, drn: Str, at: Int, ok: Bool }
+type SubQ = { pol: Str, buf: Str, drn: Str, rep: Str, at: Int, ok: Bool }
 
 // One `subscribe` head source, or one fan-in operand: a bare stream name (a
 // bound stream, or a required `Stream[T]`) or a nested `merge`.
@@ -31470,33 +31516,62 @@ fn cir_sub_stages(ts: List[Token], k: Int, sc: List[Bind], hostSc: List[Str],
                         acc == "" ? seg : acc.concat(", ").concat(seg))
 }
 
-// `[policy <name>] [buffer <n>] [drain <n><unit>]` — the Slice 4.4 tail. Bare
-// words, order-free, each at most once (`_subscribe_quals`,
-// src/revl/parser.py:7045). `drain` is a duration, normalized to ms.
+// `[policy <name>] [buffer <n>] [drain <n><unit>] [replay(…)]`: the Slice
+// 4.4 tail and the §4.5 request. Bare words, order-free, each at most once
+// (`_subscribe_quals`, src/revl/parser.py:7376). `drain` is a duration,
+// normalized to ms; `replay` is read by the provider declaration's own routine,
+// as the parser reads both ends with `_parse_replay_qual`.
 fn at_sub_qual(ts: List[Token], i: Int) -> Bool {
   return ati(ts, i, "policy") || ati(ts, i, "buffer") || ati(ts, i, "drain")
+    || ati(ts, i, "replay")
 }
 
-fn cir_sub_quals(ts: List[Token], k: Int, pol: Str, buf: Str, drn: Str) -> SubQ {
-  if (!at_sub_qual(ts, k)) { return { pol: pol, buf: buf, drn: drn, at: k, ok: true } }
-  let bad = { pol: "", buf: "", drn: "", at: k, ok: false }
+fn cir_sub_quals(ts: List[Token], k: Int, pol: Str, buf: Str, drn: Str,
+                 rep: Str) -> SubQ {
+  if (!at_sub_qual(ts, k)) {
+    return { pol: pol, buf: buf, drn: drn, rep: rep, at: k, ok: true }
+  }
+  let bad = { pol: "", buf: "", drn: "", rep: "", at: k, ok: false }
   let w = tkc(ts, k).text
+  if (w == "replay") {
+    let rp = cir_replay_decl(ts, k)
+    if (rep != "" || !rp.ok) { return bad }
+    return cir_sub_quals(ts, rp.i, pol, buf, drn, rp.js)
+  }
   if (w == "policy") {
     if (pol != "" || !atk(ts, k + 1, "ident")) { return bad }
     let p = tkc(ts, k + 1).text
     if (!(p == "error" || p == "drop_newest" || p == "drop_oldest" || p == "block")) {
       return bad
     }
-    return cir_sub_quals(ts, k + 2, p, buf, drn)
+    return cir_sub_quals(ts, k + 2, p, buf, drn, rep)
   }
   if (w == "buffer") {
     if (buf != "" || !atk(ts, k + 1, "int")) { return bad }
-    return cir_sub_quals(ts, k + 2, pol, tkc(ts, k + 1).text, drn)
+    return cir_sub_quals(ts, k + 2, pol, tkc(ts, k + 1).text, drn, rep)
   }
   if (drn != "" || !atk(ts, k + 1, "int") || !atk(ts, k + 2, "ident")) { return bad }
   let d = duration_ms_str(tkc(ts, k + 1).text, tkc(ts, k + 2).text)
   if (d == "") { return bad }
-  return cir_sub_quals(ts, k + 3, pol, buf, d)
+  return cir_sub_quals(ts, k + 3, pol, buf, d, rep)
+}
+
+// The item count a replay JSON (`cir_replay_decl`) holds, -1 for a cursor.
+fn replay_count(js: Str) -> Int {
+  if (!starts_with(js, "{\"count\": ")) { return 0 - 1 }
+  return dec_value(js.slice(10, js.length() - 1))
+}
+
+// Whether a consumer's `replay(…)` request `want` is admitted against the
+// provider's declaration `decl` ("" when it declares none), as
+// `_admit_replay` (src/revl/lower.py:12829) admits it: only when declared, in
+// the SHAPE declared, a cursor naming the provider's own and a count no
+// larger than the backlog it holds.
+fn replay_admits(want: Str, decl: Str) -> Bool {
+  if (decl == "") { return false }
+  let n = replay_count(want)
+  if (n < 0) { return want == decl }
+  return replay_count(decl) >= n
 }
 
 // A stream provider's `replay(<n>)` / `replay(from: "<durable>")` declaration
@@ -31906,19 +31981,30 @@ fn cir_body(ts: List[Token], i: Int, end: Int, cx: CCtx,
       // infers it after dropping the block's setup-let types (issue #2198)
       let bsafe = safe_name(name, sc, hostSc)
       let bsc = cir_bind_scope(sc, name, value_ty(blk.acqE, cenv_ir(cx, sc)), bsafe)
-      var bstep = "{\"step\": \"let-effect\", \"acquire\": ".concat(blk.acq)
-      var bnext = bend
+      // host provenance, as for a bare acquisition: a tail that lowered to a
+      // host node keeps the host verb surface for the `undo` and every later read
+      let bhostSc = starts_with(blk.acq, "{\"kind\": \"host\"") ? hostSc.push(name) : hostSc
+      // the provider's `replay(…)` follows the block, as it follows a bare
+      // acquisition, and the tail must be the stream source that holds it
+      let brp = cir_replay_decl(ts, bend)
+      if (!brp.ok) { return cir_fail(ts, i) }
+      if (brp.js != "" && !starts_with(blk.acq, "{\"kind\": \"host\", \"fn\": \"Stream.source\"")) {
+        return cir_fail(ts, i)
+      }
+      var bstep = "{\"step\": \"let-effect\", \"acquire\": "
+        .concat(brp.js == "" ? blk.acq : with_key(blk.acq, "replay", brp.js))
+      var bnext = brp.i
       // issue #1859: an absent `undo` records NO key, exactly as the reference
       // reads a step with no `undo` dict; a witnessed acquisition registers its
       // own inverse, so there is nothing for the report to name.
       var binv = ""
-      if (atw(ts, bend, "undo")) {
-        let bund = expr_at(ts, bend + 1)
+      if (atw(ts, brp.i, "undo")) {
+        let bund = expr_at(ts, brp.i + 1)
         if (is_bad(bund.e)) { return cir_fail(ts, i) }
-        let bue = cir_expr(bund.e, bsc, hostSc, cx)
+        let bue = cir_expr(bund.e, bsc, bhostSc, cx)
         if (!bue.ok) { return cir_fail(ts, i) }
         bstep = bstep.concat(", \"undo\": ").concat(bue.js)
-        binv = site_effect_inverse(blk.acqE, blk.acq, bund.e, bue.js, hostSc, cx)
+        binv = site_effect_inverse(blk.acqE, blk.acq, bund.e, bue.js, bhostSc, cx)
         bnext = bund.i
       } else {
         if (!blk.wit) { return cir_fail(ts, i) }
@@ -31927,9 +32013,12 @@ fn cir_body(ts: List[Token], i: Int, end: Int, cx: CCtx,
       if (blk.setup != "") {
         bstep = bstep.concat(", \"setup\": [").concat(blk.setup).concat("]")
       }
-      bstep = with_inverse(with_verified(bstep.concat("}"), ver), binv)
+      bstep = with_verified(bstep.concat("}"), ver)
+      if (brp.js != "") { bstep = with_key(bstep, "replay", brp.js) }
+      bstep = with_inverse(bstep, binv)
       let bacc = acc == "" ? bstep : acc.concat(", ").concat(bstep)
-      return cir_body(ts, bnext, end, cx, provs, bsc, hostSc, bacc)
+      let bsc2 = brp.js == "" ? bsc : bsc.push({ name: "replay ".concat(bsafe), ty: brp.js })
+      return cir_body(ts, bnext, end, cx, provs, bsc2, bhostSc, bacc)
     }
     // `effect shared <acq>` (item 308, S1): the ownership marker is contextual,
     // read only ahead of an ident head exactly as the parser reads it, and it
@@ -31988,7 +32077,10 @@ fn cir_body(ts: List[Token], i: Int, end: Int, cx: CCtx,
     if (rp.js != "") { step = with_key(step, "replay", rp.js) }
     step = with_inverse(step, inv)
     let nacc = acc == "" ? step : acc.concat(", ").concat(step)
-    return cir_body(ts, next, end, cx, provs, sc2, hostSc2, nacc)
+    // the declaration a later `subscribe <name> replay(…)` is admitted against,
+    // keyed by the IR id as the reference's `env.replay_sources` is
+    let sc3 = rp.js == "" ? sc2 : sc2.push({ name: "replay ".concat(safe), ty: rp.js })
+    return cir_body(ts, next, end, cx, provs, sc3, hostSc2, nacc)
   }
   // `verified effect …`: the marker heads the statement, so `uef` is its
   // `effect` token either way and the step takes the flag
@@ -32140,9 +32232,26 @@ fn cir_body(ts: List[Token], i: Int, end: Int, cx: CCtx,
     if (!head.ok) { return cir_fail(ts, i) }
     let stg = cir_sub_stages(ts, head.at, sc, hostSc, cx, "")
     if (!stg.ok) { return cir_fail(ts, i) }
-    let q = cir_sub_quals(ts, stg.at, "", "", "")
+    let q = cir_sub_quals(ts, stg.at, "", "", "", "")
     if (!q.ok) { return cir_fail(ts, i) }
     let pol = q.pol == "" ? "error" : q.pol
+    // §4.5: a `replay(…)` request is admitted against the declaration of the
+    // stream it names, on the binder for a local source and on the requirement
+    // for a required one; a fan-in has none. A cursor also needs a position in
+    // the provider's log, which a derived stream and a lossy policy do not keep.
+    if (q.rep != "") {
+      let src = tkc(ts, i + 4).text
+      var decl = ""
+      if (!(ati(ts, i + 4, "merge") && atk(ts, i + 5, "("))) {
+        decl = scope_has(sc, src) ? tenv_get(sc, "replay ".concat(cir_safe_of(sc, src)))
+          : bind_lookup(cx.srep, src, 0)
+      }
+      if (!replay_admits(q.rep, decl)) { return cir_fail(ts, i) }
+      if (replay_count(q.rep) < 0
+          && (stg.sub != "" || pol == "drop_newest" || pol == "drop_oldest")) {
+        return cir_fail(ts, i)
+      }
+    }
     // The `undo` is required by the surface (rule 3.2) and is read
     // STRUCTURALLY: the reference shape-checks the lowered expression against
     // the desugared bracket's own `close` call, so only that spelling reaches
@@ -32160,6 +32269,7 @@ fn cir_body(ts: List[Token], i: Int, end: Int, cx: CCtx,
     if (stg.sub != "") { acq = acq.concat(", \"stages\": [").concat(stg.sub).concat("]") }
     if (q.buf != "") { acq = acq.concat(", \"buffer\": ").concat(q.buf) }
     if (q.drn != "") { acq = acq.concat(", \"drain\": ").concat(q.drn) }
+    if (q.rep != "") { acq = acq.concat(", \"replay\": ").concat(q.rep) }
     acq = acq.concat("}")
     var step = "{\"step\": \"let-effect\", \"subscribe\": true, \"policy\": "
       .concat(jstr(pol)).concat(", \"acquire\": ").concat(acq)
@@ -32168,6 +32278,7 @@ fn cir_body(ts: List[Token], i: Int, end: Int, cx: CCtx,
       .concat(", \"bind\": ").concat(jstr(safe))
     if (q.buf != "") { step = step.concat(", \"buffer\": ").concat(q.buf) }
     if (q.drn != "") { step = step.concat(", \"drain\": ").concat(q.drn) }
+    if (q.rep != "") { step = step.concat(", \"replay\": ").concat(q.rep) }
     step = step.concat("}")
     let nacc = acc == "" ? step : acc.concat(", ").concat(step)
     return cir_body(ts, q.at + 6, end, cx, provs, sc2, hostSc.push(name), nacc)
@@ -32290,6 +32401,18 @@ fn ir_binds_json(bs: List[Bind]) -> Str {
   var i = 0
   while (i < bs.length()) {
     let e = jstr(bs[i].name).concat(": ").concat(jstr(bs[i].ty))
+    out = out == "" ? e : out.concat(", ").concat(e)
+    i += 1
+  }
+  return out
+}
+
+// `ir_binds_json` over rows whose values are already JSON.
+fn ir_raw_binds_json(bs: List[Bind]) -> Str {
+  var out = ""
+  var i = 0
+  while (i < bs.length()) {
+    let e = jstr(bs[i].name).concat(": ").concat(bs[i].ty)
     out = out == "" ? e : out.concat(", ").concat(e)
     i += 1
   }
@@ -32518,6 +32641,11 @@ fn ir_component(ts: List[Token], i: Int, fname: Str, al: Map[Str, Str],
   var j = i + 2
   var reqs: List[Bind] = []
   var provs: List[Bind] = []
+  // the required streams' replay declarations: qualified key -> JSON for the
+  // `stream_replay` table, binding -> JSON for the body's `subscribe`s
+  var reps: List[Bind] = []
+  var srep: List[Bind] = []
+  var repOk = true
   while (atw(ts, j, "requires") || atw(ts, j, "provides")) {
     let isReq = atw(ts, j, "requires")
     var k = j + 1
@@ -32526,6 +32654,7 @@ fn ir_component(ts: List[Token], i: Int, fname: Str, al: Map[Str, Str],
       let kl = qkey_len(ts, k)
       if (atk(ts, k, "ident") && atk(ts, k + kl, ":")
           && atk(ts, k + kl + 1, "ident")) {
+        let key = qkey_text(ts, k)
         // the declared type is read with `type_at`, not as the bare head ident.
         // A requirement can be PARAMETERIZED — item 130's required-stream
         // coeffect `requires feed: Stream[OrderPlaced]` is the one in the
@@ -32534,10 +32663,26 @@ fn ir_component(ts: List[Token], i: Int, fname: Str, al: Map[Str, Str],
         // short of the reference on every document that declares one, which no
         // corpus document did until `emit_py_corpus/streams.rvl`.
         let rt = type_at(ts, k + kl + 1)
+        let isStream = isReq && rt.ok && starts_with(rt.ty, "Stream[")
         let pair = { name: qkey_text(ts, k),
                      ty: rt.ok ? rt.ty : tkc(ts, k + kl + 1).text }
         if (isReq) { reqs = reqs.push(pair) } else { provs = provs.push(pair) }
         k = rt.ok ? rt.i : k + kl + 2
+        // item 130 §4.5/§6c: the provider-side `replay(…)` a required stream
+        // declares, read by the routine a source's own declaration is read
+        // with. Only a `Stream[T]` requirement holds a backlog; one anywhere
+        // else, or a malformed one, leaves a header this producer cannot emit.
+        if (ati(ts, k, "replay") && atk(ts, k + 1, "(")) {
+          let rp = cir_replay_decl(ts, k)
+          if (rp.ok && isStream) {
+            reps = reps.push({ name: key, ty: rp.js })
+            srep = srep.push({ name: key_binding_of(key), ty: rp.js })
+            k = rp.i
+          } else {
+            repOk = false
+            k += 1
+          }
+        }
       } else { k += 1 }
     }
     j = k
@@ -32557,7 +32702,7 @@ fn ir_component(ts: List[Token], i: Int, fname: Str, al: Map[Str, Str],
              cfg: comp_config_struct(ts, lo, hi, al), ln: 0,
              handles: program_names_handles(ts),
              xundo: extern_undo_names(ts),
-             strreqs: stream_req_binds(reqs, 0, []),
+             strreqs: stream_req_binds(reqs, 0, []), srep: srep,
              col: col, sl: sl, aops: req_async_ops(ts, reqs, []) }
   let sc0: List[Bind] = []
   let bodyRes = cir_body(ts, lo, hi, cx, provs, sc0, [], "")
@@ -32572,7 +32717,8 @@ fn ir_component(ts: List[Token], i: Int, fname: Str, al: Map[Str, Str],
   // an `intercept` whose metadata this producer cannot render is a component
   // fact it would emit WITHOUT — so the body is withheld with it, rather than
   // handing an emitter a component that silently lost its interception.
-  if (bodyRes.ok && iceptRes.ok) { js = js.concat(", \"body\": [").concat(bodyRes.js).concat("]") }
+  let bodyOk = bodyRes.ok && iceptRes.ok && repOk
+  if (bodyOk) { js = js.concat(", \"body\": [").concat(bodyRes.js).concat("]") }
   // ...and withheld LOUDLY (issue #2594). The reference always lowers a
   // `body`, so a component without one is a program that lost its provide
   // methods, effects and handlers. `unlowered` names what stopped the
@@ -32581,10 +32727,19 @@ fn ir_component(ts: List[Token], i: Int, fname: Str, al: Map[Str, Str],
   // statement that failed (`cir_fail_in`), the line the reference reports
   // when it refuses the same statement, and the reason is the one its failure
   // point recorded (`cir_fail_why`).
-  if (!bodyRes.ok) {
-    js = js.concat(", \"unlowered\": ").concat(jstr(unlowered_body(bodyRes)))
+  if (!repOk) {
+    js = js.concat(", \"unlowered\": ").concat(jstr("a `requires` replay declaration"))
   } else {
-    if (!iceptRes.ok) { js = js.concat(", \"unlowered\": ").concat(jstr("its `intercept` metadata")) }
+    if (!bodyRes.ok) {
+      js = js.concat(", \"unlowered\": ").concat(jstr(unlowered_body(bodyRes)))
+    } else {
+      if (!iceptRes.ok) { js = js.concat(", \"unlowered\": ").concat(jstr("its `intercept` metadata")) }
+    }
+  }
+  // the required streams' replay declarations, keyed as `requires` is, next
+  // after `body` in the reference's order (`_lower_component`)
+  if (bodyOk && reps.length() > 0) {
+    js = js.concat(", \"stream_replay\": {").concat(ir_raw_binds_json(reps)).concat("}")
   }
   // the realm-placement prelude, in the reference's key order (after `body`):
   // `isolate` then `intercept` (`src/revl/lower.py::_lower_component`).
