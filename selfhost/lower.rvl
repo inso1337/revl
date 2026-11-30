@@ -23115,7 +23115,7 @@ fn collect_nonlink(ts: List[Token], pg: Prog, hands: List[MHand],
         // effect-statement rules): statement refusals the walk does not
         // decide, raised during the reference's lowering in source order, so
         // the earlier line of the two is the component's
-        let sv = effect_stmt_or(effect_stmt_verd(ts, comp.name, wit),
+        let sv = effect_stmt_or(effect_stmt_verd(ts, comp.name, cx, wit),
                                 verified_method_verd(ts, comp.name, wit), comp.line)
         // issue #2834: an emission value read where no binding shadows it,
         // decided lexically (`evl_component`), at the earlier line of the two
@@ -28326,10 +28326,11 @@ fn cenv_ir(cx: CCtx, sc: List[Bind]) -> List[Bind] {
 // all three were false admissions. Each is decided here over the token stream,
 // the way `verified` in a provide method is, and spelled byte for byte:
 //
-//   * PARSE stage: an `effect` with no `undo` whose acquisition is a dotted call
-//     or path (`effect store.insert(k, v)`). The reference's parser refuses it
-//     before any lowering (parser.py `missing_undo_refusal`): no `use` can turn
-//     a dotted path into a witnessed call, so nothing is deferred. A bare-name
+//   * PARSE stage: an `effect` with no `undo` whose acquisition is not a bare
+//     name (`effect store.insert(k, v)`, a literal, an operator, an effect
+//     block's dotted tail). The reference's parser refuses it before any
+//     lowering (parser.py `missing_undo_refusal`): no `use` can turn such an
+//     expression into a witnessed call, so nothing is deferred. A bare-name
 //     acquisition is deferred to the lowering, which knows the extern table. A
 //     `spawn` with no `undo` is refused here too. Tagged G4, the guarantee the
 //     reference's own `revl.diagnostics.classify` files each message under.
@@ -28405,41 +28406,217 @@ fn es_has_undo(ts: List[Token], i: Int, hi: Int) -> Bool {
   return false
 }
 
-// The described acquisition of the `effect` at `i` when it is a dotted call or
-// path that ends the statement (`store.insert(k, v)` -> "`store.insert`", the
-// reference's `_describe_expr` over a postfix chain), else "". Anything else —
-// a bare name, a literal, an operator, a block — is not this rule's to decide.
-fn es_dotted_acq(ts: List[Token], i: Int, hi: Int) -> Str {
-  var j = i + 1
-  if (!atk(ts, j, "ident") || !atk(ts, j + 1, ".")) { return "" }
-  var names: List[Str] = [tkc(ts, j).text]
-  j += 1
-  var ok = true
-  while (ok && atk(ts, j, ".")) {
-    if (!atk(ts, j + 1, "ident")) { return "" }
-    names = names.push(tkc(ts, j + 1).text)
-    j += 2
-    if (atk(ts, j, "(")) {
-      let e = close_paren(ts, j)
-      if (e == 0 - 1) { return "" }
-      j = e
-    }
+// The acquisition of an `effect` statement as the reference's parser reads it,
+// for parser.py's undo-less check: `name` is a bare name, called or not
+// (`called`), which the parser defers to the lowering (`deferred`), and `head`
+// is `_describe_expr` for any other. `ok` is false for a shape this reader does
+// not decide (a parse error the parser raises first, a literal whose repr it
+// cannot spell), and the rules that read it stand aside.
+type EsAcq = { name: Str, called: Bool, deferred: Bool, head: Str, ok: Bool }
+
+fn es_no_acq() -> EsAcq {
+  return { name: "", called: false, deferred: false, head: "", ok: false }
+}
+
+// Whether the acquisition read up to `k` ends there: at `hi`, a `}`, `;`,
+// `undo`, `replay(`, or a token on a later line.
+fn es_acq_ends(ts: List[Token], k: Int, hi: Int) -> Bool {
+  return k >= hi || atk(ts, k, "}") || atk(ts, k, ";") || atw(ts, k, "undo")
+    || (ati(ts, k, "replay") && atk(ts, k + 1, "("))
+    || tkc(ts, k).line > tkc(ts, k - 1).line
+}
+
+// The last statement head at the top level of the block `{b .. e}` (`e` just
+// past its `}`), -1 for none.
+fn es_block_tail(ts: List[Token], b: Int, e: Int) -> Int {
+  var t = 0 - 1
+  var depth = 0
+  var j = b + 1
+  while (j < e - 1) {
+    if (depth == 0 && es_head_at(ts, j)) { t = j }
+    let k = tkc(ts, j).kind
+    if (k == "(" || k == "[" || k == "{") { depth += 1 }
+    if (k == ")" || k == "]" || k == "}") { depth -= 1 }
+    j += 1
   }
-  // the chain must end the acquisition: an operator or anything else after it
-  // makes it an expression the reference describes differently
-  let ln = tkc(ts, i).line
-  if (j < hi && tkc(ts, j).line == ln && !atk(ts, j, "}") && !atk(ts, j, ";")
-      && !atw(ts, j, "undo") && !ati(ts, j, "replay")) { return "" }
-  return "`".concat(names.join(".")).concat("`")
+  return t
+}
+
+// The acquisition of the `effect` at `i`: past an `await`, and for an effect
+// block its tail statement, the only one the reference brackets.
+fn es_acq(ts: List[Token], i: Int, hi: Int) -> EsAcq {
+  let aw = atw(ts, i + 1, "await")
+  var a = aw ? i + 2 : i + 1
+  var end = hi
+  if (atk(ts, a, "{")) {
+    if (aw) { return es_no_acq() }
+    let e = close_brace(ts, a)
+    if (e == 0 - 1) { return es_no_acq() }
+    a = es_block_tail(ts, a, e)
+    // a tail that is not an expression statement is the parser's own refusal
+    if (a == 0 - 1 || (atk(ts, a, "kw") && !atw(ts, a, "true") && !atw(ts, a, "false"))) {
+      return es_no_acq()
+    }
+    end = e - 1
+  }
+  let st = tkc(ts, a)
+  if (st.kind == "kw" && !contains(["true", "false", "if", "match"], st.text)) {
+    return es_no_acq()
+  }
+  // a word before the acquisition (`effect shared x.open()`, `effect lease fs
+  // …`) is another effect form
+  if (st.kind == "ident" && atk(ts, a + 1, "ident") && tkc(ts, a + 1).line == st.line) {
+    return es_no_acq()
+  }
+  let r = expr_at(ts, a)
+  if (is_bad(r.e) || !es_acq_ends(ts, r.i, end)) { return es_no_acq() }
+  let name = match r.e {
+    Var(v)  => v,
+    Call(c) => match c.target { Var(v) => v, _ => "" },
+    _       => "",
+  }
+  let called = match r.e { Call(c) => true, _ => false }
+  if (name != "") {
+    return { name: name, called: called, deferred: true, head: "", ok: true }
+  }
+  let head = es_describe(r.e)
+  return { name: "", called: called, deferred: false, head: head, ok: head != "" }
+}
+
+// `_dotted_path`: a call or field chain from a name, as `a.b.c`, else "".
+fn es_path(e: Expr) -> Str {
+  return match e {
+    Var(v)   => v,
+    Call(c)  => es_path(c.target),
+    Field(f) => es_dot(es_path(f.target), f.name),
+    _        => "",
+  }
+}
+
+fn es_dot(p: Str, name: Str) -> Str {
+  return p == "" ? "" : p.concat(".").concat(name)
+}
+
+// parser.py `_describe_expr`, "" for a literal whose repr this reader cannot
+// spell. The lexer has already normalised an integer's spelling.
+fn es_describe(e: Expr) -> Str {
+  let p = es_path(e)
+  if (p != "") { return "`".concat(p).concat("`") }
+  return match e {
+    IntLit(s)   => s,
+    FloatLit(s) => es_float_repr(s),
+    StrLit(s)   => es_str_repr(s),
+    BoolLit(s)  => s == "true" ? "True" : "False",
+    _           => "the expression",
+  }
+}
+
+fn es_hex2(c: Int) -> Str {
+  let h = "0123456789abcdef"
+  var hi = 0
+  var lo = c
+  while (lo >= 16) {
+    lo -= 16
+    hi += 1
+  }
+  return h.charAt(hi).concat(h.charAt(lo))
+}
+
+fn es_zeros(n: Int) -> Str {
+  var out = ""
+  var k = 0
+  while (k < n) {
+    out = out.concat("0")
+    k += 1
+  }
+  return out
+}
+
+// `repr(str)` for an ASCII value; "" for any other, whose escapes depend on
+// the Unicode printable table.
+fn es_str_repr(v: Str) -> Str {
+  let q = v.indexOf("'") >= 0 && v.indexOf("\"") < 0 ? "\"" : "'"
+  var out = q
+  var k = 0
+  while (k < v.length()) {
+    let c = v.codepoint_at(k)
+    let ch = v.charAt(k)
+    if (c >= 128) { return "" }
+    if (ch == q || c == 92) { out = out.concat("\\").concat(ch) }
+    else if (c == 9) { out = out.concat("\\t") }
+    else if (c == 10) { out = out.concat("\\n") }
+    else if (c == 13) { out = out.concat("\\r") }
+    else if (c < 32 || c == 127) { out = out.concat("\\x").concat(es_hex2(c)) }
+    else { out = out.concat(ch) }
+    k += 1
+  }
+  return out.concat(q)
+}
+
+// `repr(float)` for a literal of at most 15 significant digits, which is the
+// shortest spelling that reads back; "" for a longer one or one out of range.
+fn es_float_repr(text: Str) -> Str {
+  let ei = text.indexOf("e")
+  let man = ei >= 0 ? text.slice(0, ei) : text
+  var exp = 0
+  if (ei >= 0) {
+    var k = ei + 1
+    var neg = false
+    if (text.charAt(k) == "-" || text.charAt(k) == "+") {
+      neg = text.charAt(k) == "-"
+      k += 1
+    }
+    while (k < text.length()) {
+      exp = exp * 10 + "0123456789".indexOf(text.charAt(k))
+      if (exp > 999) { return "" }
+      k += 1
+    }
+    if (neg) { exp = 0 - exp }
+  }
+  let dot = man.indexOf(".")
+  let ip = dot >= 0 ? man.slice(0, dot) : man
+  var ds = dot >= 0 ? ip.concat(man.slice(dot + 1, man.length())) : ip
+  var decpt = ip.length() + exp
+  while (ds.length() > 0 && ds.charAt(0) == "0") {
+    ds = ds.slice(1, ds.length())
+    decpt -= 1
+  }
+  while (ds.length() > 0 && ds.charAt(ds.length() - 1) == "0") {
+    ds = ds.slice(0, ds.length() - 1)
+  }
+  if (ds == "") { return "0.0" }
+  if (ds.length() > 15 || decpt > 308 || decpt < 0 - 306) { return "" }
+  if (decpt > 16 || decpt < 0 - 3) {
+    let e = decpt - 1
+    let mag = e < 0 ? 0 - e : e
+    let rest = ds.length() > 1 ? ".".concat(ds.slice(1, ds.length())) : ""
+    return ds.slice(0, 1).concat(rest).concat(e < 0 ? "e-" : "e+")
+      .concat(mag < 10 ? "0" : "").concat(mag.to_str())
+  }
+  if (decpt <= 0) { return "0.".concat(es_zeros(0 - decpt)).concat(ds) }
+  if (decpt >= ds.length()) {
+    return ds.concat(es_zeros(decpt - ds.length())).concat(".0")
+  }
+  return ds.slice(0, decpt).concat(".").concat(ds.slice(decpt, ds.length()))
 }
 
 fn es_no_undo_msg(head: Str) -> Str {
   return "effect has no `undo` and ".concat(head).concat(" is not pure")
 }
 
-// The PARSE-stage rule: the first undo-less dotted effect in any component
-// body, in source order, as the reference's parser raises it.
+// The PARSE-stage rule: the first undo-less `spawn`, or effect whose
+// acquisition is not a bare name, in any component body, in source order, as
+// the reference's parser raises it. A statement-level parse error on an
+// earlier line is raised first, at its own stage.
 fn effect_no_undo_scan(ts: List[Token]) -> Verd {
+  let ev = es_no_undo_first(ts)
+  if (ev.v == "") { return ev }
+  let sv = stmt_parse_scan(ts)
+  if (sv.v != "" && sv.line > 0 && sv.line < ev.line) { return no_verd() }
+  return ev
+}
+
+fn es_no_undo_first(ts: List[Token]) -> Verd {
   let spans = model_comp_spans(ts)
   var s = 0
   while (s < spans.length()) {
@@ -28450,9 +28627,9 @@ fn effect_no_undo_scan(ts: List[Token]) -> Verd {
         if (atw(ts, atw(ts, i + 1, "await") ? i + 2 : i + 1, "spawn")) {
           return mk_verd(tagged("G4", es_spawn_no_undo_msg()), tkc(ts, h).line)
         }
-        let head = es_dotted_acq(ts, i, spans[s].shi + 1)
-        if (head != "") {
-          return mk_verd(tagged("G4", es_no_undo_msg(head)), tkc(ts, h).line)
+        let q = es_acq(ts, i, spans[s].shi + 1)
+        if (q.ok && !q.deferred) {
+          return mk_verd(tagged("G4", es_no_undo_msg(q.head)), tkc(ts, h).line)
         }
       }
       i += 1
@@ -28472,66 +28649,6 @@ fn es_wit_site_undo_msg(name: Str) -> Str {
 
 fn es_teardown_in_flow_msg() -> Str {
   return "a teardown-registering step (`effect`/`let-effect`/`await`) is not allowed inside a provide-method `if`/`while`/`for` body"
-}
-
-// `n` when the name there, with its call's arguments if it is called, is the
-// whole acquisition (it ends at `hi`, a `}`, `;`, `undo`, `replay` or the end
-// of its line), else -1: anything longer is an expression the parser decides.
-fn es_bare_name(ts: List[Token], n: Int, hi: Int) -> Int {
-  if (!atk(ts, n, "ident")) { return 0 - 1 }
-  var k = n + 1
-  if (atk(ts, k, "(")) {
-    k = close_paren(ts, k)
-    if (k == 0 - 1) { return 0 - 1 }
-  }
-  if (k >= hi || atk(ts, k, "}") || atk(ts, k, ";") || atw(ts, k, "undo")
-      || ati(ts, k, "replay") || tkc(ts, k).line > tkc(ts, k - 1).line) {
-    return n
-  }
-  return 0 - 1
-}
-
-// The last statement head at the top level of the block `{b .. e}` (`e` just
-// past its `}`), -1 for none.
-fn es_block_tail(ts: List[Token], b: Int, e: Int) -> Int {
-  var t = 0 - 1
-  var depth = 0
-  var j = b + 1
-  while (j < e - 1) {
-    if (depth == 0 && es_head_at(ts, j)) { t = j }
-    let k = tkc(ts, j).kind
-    if (k == "(" || k == "[" || k == "{") { depth += 1 }
-    if (k == ")" || k == "]" || k == "}") { depth -= 1 }
-    j += 1
-  }
-  return t
-}
-
-// The bare-name acquisition of the `effect` at `i` (past an `await`; for an
-// effect block, its tail), or -1 (`_bare_callee_name`).
-fn es_acq_name(ts: List[Token], i: Int, hi: Int) -> Int {
-  let j = atw(ts, i + 1, "await") ? i + 2 : i + 1
-  if (!atk(ts, j, "{")) { return es_bare_name(ts, j, hi) }
-  let e = close_brace(ts, j)
-  if (e == 0 - 1) { return 0 - 1 }
-  let t = es_block_tail(ts, j, e)
-  return t == 0 - 1 ? t : es_bare_name(ts, t, e - 1)
-}
-
-// Whether `name` is a top-level `fn` or extern. The reference resolves the
-// acquisition before this rule and refuses an undeclared name there (G1); a
-// local or a parameter is not judged here.
-fn es_module_fn(ts: List[Token], name: Str) -> Bool {
-  var depth = 0
-  var i = 0
-  while (i < ts.length() && !atk(ts, i, "eof")) {
-    let k = tkc(ts, i).kind
-    if (depth == 0 && atw(ts, i, "fn") && ati(ts, i + 1, name)) { return true }
-    if (k == "{") { depth += 1 }
-    if (k == "}") { depth -= 1 }
-    i += 1
-  }
-  return false
 }
 
 // `<class>|<inverse>` for an extern `name` that declares `undo <inverse>(...)`
@@ -28572,19 +28689,23 @@ fn es_missing_undo_msg(ts: List[Token], name: Str) -> Str {
 // one) whose acquisition is a bare name: a witnessed call may not spell a site
 // `undo`, and any other acquisition must. In a provide method (`mth`) a bound
 // acquisition other than a `spawn` is refused before this step is lowered.
-fn es_step_verd(ts: List[Token], i: Int, hi: Int, wit: List[Str], mth: Bool) -> Verd {
+fn es_step_verd(ts: List[Token], i: Int, hi: Int, cx: Ctx, wit: List[Str],
+                mth: Bool) -> Verd {
   let h = es_effect_head(ts, i)
   if (h == 0 - 1 || (mth && atw(ts, h, "let"))) { return no_verd() }
-  let n = es_acq_name(ts, i, hi)
-  if (n == 0 - 1) { return no_verd() }
-  let name = tkc(ts, n).text
+  let q = es_acq(ts, i, hi)
+  if (!q.ok || !q.deferred) { return no_verd() }
+  let called = q.called
   let sited = es_has_undo(ts, i, hi)
-  if (atk(ts, n + 1, "(") && contains(wit, name)) {
+  if (called && contains(wit, q.name)) {
     if (!sited) { return no_verd() }
-    return mk_verd(tagged("G4", es_wit_site_undo_msg(name)), tkc(ts, h).line)
+    return mk_verd(tagged("G4", es_wit_site_undo_msg(q.name)), tkc(ts, h).line)
   }
-  if (sited || !es_module_fn(ts, name)) { return no_verd() }
-  return mk_verd(tagged("G4", es_missing_undo_msg(ts, name)), tkc(ts, h).line)
+  // the acquisition is lowered first: a name the walk refuses as undeclared
+  // (G1) is refused there, at the same line
+  let resolved = called ? call_head_declared(cx, q.name) : bare_declared(cx, q.name)
+  if (sited || !resolved) { return no_verd() }
+  return mk_verd(tagged("G4", es_missing_undo_msg(ts, q.name)), tkc(ts, h).line)
 }
 
 // The first teardown-registering step inside the control-flow block `{lo ..
@@ -28632,7 +28753,7 @@ fn es_flow_at(ts: List[Token], i: Int, hi: Int) -> EsFlow {
 // The first component-stage refusal in one brace-bodied method body `{lo ..
 // hi}`, read in source order: a top-level witnessed site `undo`, or a
 // teardown-registering step inside a control-flow block.
-fn es_method_body(ts: List[Token], lo: Int, hi: Int, wit: List[Str]) -> Verd {
+fn es_method_body(ts: List[Token], lo: Int, hi: Int, cx: Ctx, wit: List[Str]) -> Verd {
   var depth = 0
   var i = lo + 1
   while (i < hi - 1) {
@@ -28643,7 +28764,7 @@ fn es_method_body(ts: List[Token], lo: Int, hi: Int, wit: List[Str]) -> Verd {
       i = f.end
     } else {
       if (depth == 0) {
-        let w = es_step_verd(ts, i, hi - 1, wit, true)
+        let w = es_step_verd(ts, i, hi - 1, cx, wit, true)
         if (w.v != "") { return w }
       }
       let k = tkc(ts, i).kind
@@ -28657,7 +28778,7 @@ fn es_method_body(ts: List[Token], lo: Int, hi: Int, wit: List[Str]) -> Verd {
 
 // The first refusal across the `fn` methods of one `provide` block `{lo .. hi}`.
 // An arrow method (`fn m() = …`) has no statement body, so it is stepped over.
-fn es_provide(ts: List[Token], lo: Int, hi: Int, wit: List[Str]) -> Verd {
+fn es_provide(ts: List[Token], lo: Int, hi: Int, cx: Ctx, wit: List[Str]) -> Verd {
   var depth = 0
   var i = lo + 1
   while (i < hi - 1) {
@@ -28669,7 +28790,7 @@ fn es_provide(ts: List[Token], lo: Int, hi: Int, wit: List[Str]) -> Verd {
       if (atk(ts, j, "{")) {
         let e = close_brace(ts, j)
         if (e == 0 - 1) { return no_verd() }
-        let v = es_method_body(ts, j, e, wit)
+        let v = es_method_body(ts, j, e, cx, wit)
         if (v.v != "") { return v }
         i = e
       } else {
@@ -28688,7 +28809,7 @@ fn es_provide(ts: List[Token], lo: Int, hi: Int, wit: List[Str]) -> Verd {
 // The component-stage half for the component named `cname`: the first refusal
 // over its top-level activation statements and its `provide` blocks, in source
 // order, or no verdict.
-fn effect_stmt_verd(ts: List[Token], cname: Str, wit: List[Str]) -> Verd {
+fn effect_stmt_verd(ts: List[Token], cname: Str, cx: Ctx, wit: List[Str]) -> Verd {
   let spans = model_comp_spans(ts)
   var s = 0
   while (s < spans.length()) {
@@ -28701,12 +28822,12 @@ fn effect_stmt_verd(ts: List[Token], cname: Str, wit: List[Str]) -> Verd {
           while (j < spans[s].shi && !atk(ts, j, "{")) { j += 1 }
           let e = close_brace(ts, j)
           if (e == 0 - 1) { return no_verd() }
-          let v = es_provide(ts, j, e, wit)
+          let v = es_provide(ts, j, e, cx, wit)
           if (v.v != "") { return v }
           i = e
         } else {
           if (depth == 0) {
-            let w = es_step_verd(ts, i, spans[s].shi + 1, wit, false)
+            let w = es_step_verd(ts, i, spans[s].shi + 1, cx, wit, false)
             if (w.v != "") { return w }
           }
           let k = tkc(ts, i).kind
