@@ -31465,6 +31465,49 @@ fn ir_config(ts: List[Token], lo: Int, hi: Int, al: Map[Str, Str]) -> Str {
   return out
 }
 
+// `uses_components_2` over a lowered body's top-level steps: an `if`, a
+// `fail`, or an effect whose block has pure setup.
+fn body_uses_components_2(steps: List[Str]) -> Bool {
+  var k = 0
+  while (k < steps.length()) {
+    let st = steps[k]
+    if (st.startsWith("{\"step\": \"if\"") || st.startsWith("{\"step\": \"fail\"")) { return true }
+    // an effect step carries `setup` only when its block has some; a JSON
+    // string escapes its quotes, so the unescaped key is the step's own
+    let eff = st.startsWith("{\"step\": \"let-effect\"") || st.startsWith("{\"step\": \"effect\"")
+    if (eff && str_has(st, "\"setup\": [")) { return true }
+    k += 1
+  }
+  return false
+}
+
+// The depth-0 comma-separated items of a JSON list's contents, read past
+// string literals, so a `{`, `[` or `,` inside one does not split.
+fn top_json_items(js: Str) -> List[Str] {
+  var out: List[Str] = []
+  var depth = 0
+  var inStr = false
+  var start = 0
+  var i = 0
+  while (i < js.length()) {
+    let c = js.charAt(i)
+    if (inStr) {
+      if (c == "\\") { i += 1 } else { if (c == "\"") { inStr = false } }
+    } else {
+      if (c == "\"") { inStr = true }
+      if (c == "{" || c == "[") { depth += 1 }
+      if (c == "}" || c == "]") { depth -= 1 }
+      if (c == "," && depth == 0) {
+        out = out.push(js.slice(start, i))
+        while (i + 1 < js.length() && js.charAt(i + 1) == " ") { i += 1 }
+        start = i + 1
+      }
+    }
+    i += 1
+  }
+  return start >= js.length() ? out : out.push(js.slice(start, js.length()))
+}
+
 fn comp_has_kw(ts: List[Token], lo: Int, hi: Int, w: Str) -> Bool {
   var k = lo
   while (k < hi) {
@@ -31574,7 +31617,11 @@ fn ir_component(ts: List[Token], i: Int, fname: Str, al: Map[Str, Str],
   let bodyV3 = bodyRes.ok && iceptRes.ok
     && (str_has(bodyRes.js, "\"kind\": \"builtin\"") || str_has(bodyRes.js, "\"kind\": \"adt\"")
         || str_has(bodyRes.js, "\"step\": \"stream-iter\""))
-  let v3 = bodyV3 || comp_has_kw(ts, lo, hi, "if") || comp_has_kw(ts, lo, hi, "fail")
+  // the components-2 trigger reads the component's OWN statements, as the
+  // reference's `uses_components_2` reads `comp.body`: an `if` or `fail` in a
+  // provide method or a handler does not count.
+  let comps2 = bodyRes.ok && body_uses_components_2(top_json_items(bodyRes.js))
+  let v3 = bodyV3 || comps2
     || comp_has_kw(ts, lo, hi, "every") || comp_has_kw(ts, lo, hi, "after")
     || comp_has_kw(ts, lo, hi, "spawn")
   let v2 = comp_has_kw(ts, lo, hi, "isolate") || comp_has_kw(ts, lo, hi, "intercept")

@@ -877,12 +877,6 @@ LOWER_GAP_DOCS: dict[str, tuple[str, ...]] = {
         # `i = bump(i) + 1` was written without the reference's
         # `"operands": "Int"` annotation. The other rust documents in this tuple
         # are unrelated gaps and stay.)
-        # item 391: the provide-method control-flow document. Emitter-exact from
-        # the reference IR; the native IR producer drops the whole component
-        # `body` of a component whose provide method holds a control-flow step,
-        # because `cir_method_stmts` in selfhost/lower.rvl has no
-        # `if`/`while`/`for` arm.
-        "method_control_flow.rvl",
         # The same generic `id` called from a provide method was listed here
         # until issue #2603. Its residual was not an operand annotation but
         # the two header readers failing to match `fn apply[T](` and so
