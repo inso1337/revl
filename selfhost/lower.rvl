@@ -29862,18 +29862,23 @@ fn cir_if_end(ts: List[Token], i: Int) -> Int {
 fn cir_method_stmts(ts: List[Token], lo: Int, hi: Int, cx: CCtx, sc: List[Bind], hostSc: List[Str], acc: Str, top: Bool) -> IrRes {
   if (lo >= hi || atk(ts, lo, "}")) { return mk_irres(true, acc) }
   if (atk(ts, lo, ";")) { return cir_method_stmts(ts, lo + 1, hi, cx, sc, hostSc, acc, top) }
-  if (atw(ts, lo, "effect")) {
-    if (atw(ts, lo + 1, "spawn")) { return cir_fail_why(ts, lo, "a `spawn` that is not bound to a handle") }
-    let acq = expr_at(ts, lo + 1)
+  // issue #1897: `verified effect …` heads a method statement too, and only a
+  // witnessed acquisition takes it (the reference refuses a site `undo`)
+  let mef = atw(ts, lo, "verified") ? lo + 1 : lo
+  let mver = mef == lo + 1
+  if (atw(ts, mef, "effect")) {
+    if (atw(ts, mef + 1, "spawn")) { return cir_fail_why(ts, lo, "a `spawn` that is not bound to a handle") }
+    let acq = expr_at(ts, mef + 1)
     if (is_bad(acq.e)) { return cir_fail_why(ts, lo, "an `effect` acquisition") }
-    let ae = cir_expr(acq.e, sc, hostSc, cx_at(cx, tkc(ts, lo + 1).line))
+    let ae = cir_expr(acq.e, sc, hostSc, cx_at(cx, tkc(ts, mef + 1).line))
     if (!ae.ok) { return cir_fail_why(ts, lo, "an `effect` acquisition outside the producer's expression surface") }
     if (!atw(ts, acq.i, "undo")) {
       if (!is_witnessed_acq(acq.e, cx)) { return cir_fail_why(ts, lo, "an acquisition without `undo` that is not a witnessed extern") }
-      let wstep = "{\"step\": \"effect\", \"acquire\": ".concat(ae.js).concat("}")
+      let wstep = with_verified("{\"step\": \"effect\", \"acquire\": ".concat(ae.js).concat("}"), mver)
       let wacc = acc == "" ? wstep : acc.concat(", ").concat(wstep)
       return cir_method_stmts(ts, acq.i, hi, cx, sc, hostSc, wacc, top)
     }
+    if (mver) { return cir_fail_why(ts, lo, "a `verified` method effect with a site `undo`") }
     let und = expr_at(ts, acq.i + 1)
     if (is_bad(und.e)) { return cir_fail_why(ts, lo, "an `effect` undo expression") }
     let ue = cir_expr(und.e, sc, hostSc, cx_at(cx, tkc(ts, acq.i + 1).line))
@@ -31042,9 +31047,11 @@ fn cir_body(ts: List[Token], i: Int, end: Int, cx: CCtx,
     if (!ue.ok) { return cir_fail(ts, i) }
     let step0 = with_verified("{\"step\": \"let-effect\", \"acquire\": ".concat(ae.js)
       .concat(", \"undo\": ").concat(ue.js).concat(", \"bind\": ").concat(jstr(safe)).concat("}"), ver)
-    let step1 = with_inverse(step0, site_effect_inverse(acq.e, ae.js, und.e, ue.js,
+    // `async` before `inverse`, as `_admit_effect_async` runs ahead of the
+    // site's inverse judgment
+    let step1 = isAsync ? step_async(step0) : step0
+    let step = with_inverse(step1, site_effect_inverse(acq.e, ae.js, und.e, ue.js,
       hostSc2, cx_at(cx, tkc(ts, acq.i + 1).line)))
-    let step = isAsync ? step_async(step1) : step1
     let nacc = acc == "" ? step : acc.concat(", ").concat(step)
     return cir_body(ts, und.i, end, cx, provs, sc2, hostSc2, nacc)
   }
@@ -31101,9 +31108,11 @@ fn cir_body(ts: List[Token], i: Int, end: Int, cx: CCtx,
     if (!ue.ok) { return cir_fail(ts, i) }
     let step0 = with_verified("{\"step\": \"effect\", \"acquire\": ".concat(ae.js)
       .concat(", \"undo\": ").concat(ue.js).concat("}"), uver)
-    let step1 = with_inverse(step0, site_effect_inverse(acq.e, ae.js, und.e, ue.js,
+    // `async` before `inverse`, as `_admit_effect_async` runs ahead of the
+    // site's inverse judgment
+    let step1 = isAsync ? step_async(step0) : step0
+    let step = with_inverse(step1, site_effect_inverse(acq.e, ae.js, und.e, ue.js,
       hostSc, cx_at(cx, tkc(ts, acq.i + 1).line)))
-    let step = isAsync ? step_async(step1) : step1
     let nacc = acc == "" ? step : acc.concat(", ").concat(step)
     return cir_body(ts, und.i, end, cx, provs, sc, hostSc, nacc)
   }

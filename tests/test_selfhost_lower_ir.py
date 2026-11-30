@@ -1467,6 +1467,45 @@ def test_native_ir_lowers_a_verified_component_effect(lower_to_ir, source, versi
     assert native["components"] == reference["components"]
 
 
+def test_native_ir_lowers_a_verified_witnessed_method_effect(lower_to_ir):
+    """A provide method's witnessed `verified effect` lowers to the reference's
+    `effect` step with `"verified": true` and no `undo` (the method loop's
+    `EffectStmt` arm). The native method reader had no arm for the marker and
+    withheld the component's body."""
+    source = (_PUT_W + "service W { emission fn put(k: Str) }\n"
+              "component C provides w: W {\n  provide w { fn put(k) {\n"
+              "      verified effect put_w(k)\n  } }\n}\n")
+    reference = compile_source(source)
+    native = json.loads(lower_to_ir(source))
+    step = reference["components"][0]["body"][0]["methods"][0]["body"][0]
+    assert step["verified"] is True and "undo" not in step
+    assert native["components"] == reference["components"]
+
+
+_ASYNC_STORE = ("service Store {\n  fn read(key: Str) -> Int\n"
+                "  async fn open(key: Str) -> Int\n}\n")
+
+
+@pytest.mark.parametrize("stmt", [
+    "effect await store.open(\"a\") undo store.read(\"a\")",
+    "let v = effect await store.open(\"a\") undo store.read(\"a\")",
+    "verified effect await store.open(\"a\") undo store.read(\"a\")",
+    "let v = verified effect await store.open(\"a\") undo store.read(\"a\")",
+], ids=["plain", "plain-bound", "verified", "verified-bound"])
+def test_native_ir_orders_async_before_inverse(lower_to_ir, stmt):
+    """An awaited activation effect writes `async` ahead of `inverse`, as the
+    reference's `_admit_effect_async` runs before the site's inverse judgment.
+    The native producer spliced `async` last, after `inverse`."""
+    source = (_ASYNC_STORE + "component C requires store: Store {\n  "
+              + stmt + "\n}\n")
+    reference = compile_source(source)
+    native = json.loads(lower_to_ir(source))
+    keys = list(reference["components"][0]["body"][0])
+    assert keys.index("async") < keys.index("inverse")
+    assert list(native["components"][0]["body"][0]) == keys
+    assert native["components"] == reference["components"]
+
+
 def test_native_ir_is_emitter_ready(lower_to_ir):
     """The strongest proof: the reference python emitter applied to the NATIVE IR
     produces the SAME bytes as applied to the reference IR (services_basic) — the
