@@ -1405,6 +1405,33 @@ def test_native_ir_version_reads_the_components_own_statements(
     assert native["components"] == reference["components"]
 
 
+@pytest.mark.parametrize("block, version", [
+    # pure setup before the acquisition: the step carries `setup`, and the
+    # setup's `k` leaves the scope, so the later `let k` keeps its name
+    ("  effect {\n    var k = \"a\"\n"
+     "    if (true) { k = \"b\" } else { k = \"c\" }\n"
+     "    store.open(k)\n  } undo store.close(0)\n"
+     "  let k = effect store.open(\"k\") undo store.close(k)\n", 3),
+    # the acquisition alone: no `setup` key, and the document stays at 1
+    ("  effect {\n    store.open(\"a\")\n  } undo store.close(0)\n", 1),
+], ids=["setup", "no-setup"])
+def test_native_ir_lowers_an_unbound_effect_block(lower_to_ir, block, version):
+    """A component-body `effect { … } undo …` with no binder lowers to the
+    reference's `effect` step (`_lower_component`'s `EffectStmt` arm): the
+    block's tail is the acquisition and its statements are the `setup`. The
+    native producer read only the plain `effect <acq>` spelling and withheld
+    the whole body."""
+    source = (_STORE + "component S requires store: Store {\n" + block + "}\n")
+    reference = compile_source(source)
+    native = json.loads(lower_to_ir(source))
+    step = reference["components"][0]["body"][0]
+    assert step["step"] == "effect"
+    assert ("setup" in step) == (version == 3)
+    assert reference["ir_version"] == version
+    assert native["ir_version"] == version
+    assert native["components"] == reference["components"]
+
+
 def test_native_ir_is_emitter_ready(lower_to_ir):
     """The strongest proof: the reference python emitter applied to the NATIVE IR
     produces the SAME bytes as applied to the reference IR (services_basic) — the
