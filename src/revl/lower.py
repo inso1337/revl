@@ -880,12 +880,17 @@ def _is_mangled_name(name: str) -> bool:
 
 
 def _reject_dunder_name(name: str, kind: str, owner: str,
-                        filename: str, line: int) -> None:
+                        filename: str, line: int, *, mangled: bool = True) -> None:
     """Refuse a dunder / prototype name, or a name Python would mangle, in a
     `kind` (`field`/`method`/`config field`) position, naming its `owner`
     (record / service / component, or a record literal or update). A no-op for
-    every ordinary name, so nothing that compiled before is affected."""
-    if _is_mangled_name(name):
+    every ordinary name, so nothing that compiled before is affected.
+
+    `mangled=False` skips the #3135 mangling refusal. A record literal or
+    update passes it: the py tier emits those as a dict with string keys and
+    reads them by subscript or `getattr` with a string, so a `__z` key is never
+    rewritten, and #3528 keeps such a name compiling."""
+    if mangled and _is_mangled_name(name):
         raise RevlError(
             filename, line,
             f"{kind} `{name}` in {owner} is not allowed: a name that starts "
@@ -8404,13 +8409,15 @@ def _lower_pure_expr_node(expr, scope: dict, callables: set, alias_fns: dict,
         # copy — the value is taken, the mutable cell is not captured, so the
         # `var` still never escapes its function. Both forms lower identically.
         for name, _ in expr.fields:
-            _reject_dunder_name(name, "field", "a record literal", filename, expr.line)
+            _reject_dunder_name(name, "field", "a record literal", filename, expr.line,
+                                mangled=False)
         return {"kind": "record",
                 "fields": [[name, _lower_pure_expr(e, scope, callables, alias_fns, filename, type_env, types)]
                            for name, e in expr.fields]}
     if isinstance(expr, ExprRecordUpdate):
         for name, _ in expr.updates:
-            _reject_dunder_name(name, "field", "a record update", filename, expr.line)
+            _reject_dunder_name(name, "field", "a record update", filename, expr.line,
+                                mangled=False)
         return {"kind": "record_update",
                 "base": _lower_pure_expr(expr.base, scope, callables, alias_fns, filename, type_env, types),
                 "updates": [[name, _lower_pure_expr(e, scope, callables, alias_fns, filename, type_env, types)]
@@ -11530,7 +11537,7 @@ def _lower_component_pure_expr_node(expr, env: Env, scope: dict[str, str],
             _require_resolved_asset(expr, env.filename)
         for name, _ in expr.fields:
             _reject_dunder_name(name, "field", "a record literal", env.filename,
-                                expr.line)
+                                expr.line, mangled=False)
         return {"kind": "record",
                 "fields": [[name, _lower_component_pure_expr(e, env, scope, callables,
                                                              pure_only)]
@@ -11538,7 +11545,7 @@ def _lower_component_pure_expr_node(expr, env: Env, scope: dict[str, str],
     if isinstance(expr, ExprRecordUpdate):
         for name, _ in expr.updates:
             _reject_dunder_name(name, "field", "a record update", env.filename,
-                                expr.line)
+                                expr.line, mangled=False)
         return {"kind": "record_update",
                 "base": _lower_component_pure_expr(expr.base, env, scope, callables,
                                                    pure_only),
