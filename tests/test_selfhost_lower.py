@@ -9594,6 +9594,8 @@ _O1_SOCK2 = (_SOCK
              "extern acquire fn open_sess() -> Sess undo end_sess(result)"
              " = @py { return None }\n")
 _O1_A = "let a = effect open_sock() undo close_sock(a)\n  "
+_O1_WORKER = ("service Task { fn go() -> Int }\ncomponent Worker provides task: Task {\n"
+              "  provide task { fn go() { return 0 } }\n}\n")
 _O1_ACTIVATION = [
     ("own-undo", "", _O1_A.strip()),
     ("sibling-undo", "G7", _O1_A + "let b = effect open_sock() undo close_sock(a)"),
@@ -9614,6 +9616,8 @@ _O1_ACTIVATION = [
     ("compensate", "G7", _O1_A + "emit put_w(\"x\") compensate close_sock(a)"),
     ("not-a-handle", "G4", _O1_A + "let b = effect open_sock() undo close_sock({ fd: 1 })"),
     ("await-first", "A1", _O1_A + "let b = effect await open_sock() undo close_sock(a)"),
+    ("spawn-undo", "G7", _O1_A + "let w = effect spawn Worker with { } undo close_sock(a)"),
+    ("own-spawn", "", "let w = effect spawn Worker with { } undo w.dispose()"),
 ]
 _O1_METHOD = [
     ("method-let", "G7", "", "c: Sock", "let x = close_sock(c)\n  return 1"),
@@ -9622,6 +9626,14 @@ _O1_METHOD = [
      "emit put_w(\"a\") compensate close_sock(c)\n  return 1"),
     ("method-owned", "G7", _O1_A, "", "let x = close_sock(a)\n  return 1"),
     ("method-clean", "", _O1_A, "c: Sock", "return 1"),
+    ("method-block-setup", "", "", "c: Sock",
+     "effect { let z = close_sock(c)\n  put_w(\"k\") }\n  return 1"),
+    ("method-spawn-undo", "G7", "", "c: Sock",
+     "let w = effect spawn Worker with { } undo close_sock(c)\n  return 0"),
+    ("method-spawn-undo-nested", "G7", "", "c: Sock",
+     "let w = effect spawn Worker with { } undo pair(w.dispose(), close_sock(c))\n  return 0"),
+    ("method-compensate-first", "G7", "", "c: Sock",
+     "let y = close_sock(c)\n  emit put_w(\"a\") compensate close_sock(c)\n  return 1"),
 ]
 
 
@@ -9633,7 +9645,7 @@ def test_a_declared_inverse_in_an_activation_body_is_judged_as_the_reference_jud
     the O1 double-close. The gate admitted it, and on an unbound effect or a
     call nested in the `undo` it answered the G4 release rule instead."""
     _, tag, body = case
-    src = _PUT_W + _O1_SOCK2 + "component C {\n  " + body + "\n}\n"
+    src = _PUT_W + _O1_SOCK2 + _O1_WORKER + "component C {\n  " + body + "\n}\n"
     assert _ref(src)[0] == tag
     _agree(admit, src)
 
@@ -9642,10 +9654,14 @@ def test_a_declared_inverse_in_an_activation_body_is_judged_as_the_reference_jud
 def test_a_declared_inverse_in_a_provide_method_is_judged_as_the_reference_judges_it(
         admit, case):
     """In a provide method a parameter's handle is borrowed and an activation
-    handle is owned; closing either one by hand is the O1 double-close."""
+    handle is owned; closing either one by hand is the O1 double-close, in any
+    statement or a spawn's `undo` but not in an effect block's setup, and a
+    `compensate` is reported ahead of the body. The op is an `emission` one so
+    the method may emit and acquire."""
     _, tag, setup, param, body = case
     pname = param.split(":")[0]
-    src = (_PUT_W + _O1_SOCK2 + "service S { fn shut(" + param + ") -> Int }\n"
+    src = (_PUT_W + _O1_SOCK2 + _O1_WORKER
+           + "service S { emission fn shut(" + param + ") -> Int }\n"
            "component P provides s: S {\n  " + setup
            + "provide s { fn shut(" + pname + ") { " + body + " } }\n}\n")
     assert _ref(src)[0] == tag

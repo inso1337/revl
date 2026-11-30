@@ -6188,10 +6188,11 @@ fn o1_part_exprs(xs: List[PartN], i: Int, acc: List[Expr]) -> List[Expr] {
   return o1_part_exprs(xs, i + 1, acc.push(xs[i].e))
 }
 
-// An acquisition O1 judges: a plain or block `effect`, bound or not, and not a
-// `spawn`, a `subscribe` or a timer body's, which the reference lowers apart.
+// An acquisition O1 judges: a plain or block `effect`, bound or not, or a bound
+// `spawn` (a let-effect step whose acquisition is the spawn), and not a
+// `subscribe` or a timer body's, which the reference lowers apart.
 fn o1_effect(s: Stmt) -> Bool {
-  return s.kind == "effect" && s.spawnTarget == "" && s.edge != "subscribe" && !s.inTimer
+  return s.kind == "effect" && s.edge != "subscribe" && !s.inTimer
 }
 
 // The acquisition the `undo` at `i` closes: the statement before it, or for an
@@ -6236,29 +6237,50 @@ fn act_o1(ss: List[Stmt], i: Int, env: List[Bind], cx: Ctx, ox: O1Cx) -> O1Run {
 
 // The first O1 refusal over a provide-method body. A handle a parameter
 // carries is borrowed; `ox.owned` is the activation's. Only a resource the
-// method's own bracket binds is exempt in that bracket's `undo`.
+// method's own bracket binds is exempt in that bracket's `undo`. `comp` asks
+// for the `compensate` slots alone: each is judged where its emit is lowered,
+// so ahead of the ownership walk over the rest. An effect block's setup is
+// not judged (the walk reads the step's `acquire`, never its `setup`); `skip`
+// is the index its tail acquisition sits at while one is being stepped over.
 fn mth_o1(ss: List[Stmt], i: Int, env: List[Bind], cx: Ctx, ox: O1Cx,
-          line: Int) -> O1Hit {
+          line: Int, comp: Bool, skip: Int) -> O1Hit {
   if (i >= ss.length()) { return no_o1() }
   let s = ss[i]
+  let next = mth_body_ty_step(s, env, cx)
+  if (i < skip) { return mth_o1(ss, i + 1, next, cx, ox, line, comp, skip) }
+  if (s.kind == "scope_open" && s.edge == "effect-block") {
+    return mth_o1(ss, i + 1, next, cx, ox, line, comp, o1_block_tail(ss, i + 1, 0))
+  }
   var m = ""
   let a = o1_acq(ss, i)
-  if (a >= 0) {
+  if (comp) {
+    if (s.kind == "compensate") {
+      let cm = o1_expr(s.e, env, ox, "", "compensate")
+      if (cm != "") { return o1_hit(i, 0, i > 0 ? ss[i - 1].line : s.line, cm) }
+    }
+  } else if (a >= 0) {
     let ex = ss[a].bind != ""
       && handle_in(tenv_get(env, ss[a].bind), ox.handles) != "" ? ss[a].bind : ""
     m = o1_expr(s.e, env, ox, ex, "undo")
     if (m == "") { m = o1_expr(ss[a].e, env, ox, "", "body") }
-  } else if (s.kind == "undo") {
-    // a `spawn`'s or a `subscribe`'s inverse, which the reference lowers apart
-  } else if (s.kind == "compensate") {
-    // raised where the emit is lowered, at its own line
-    let cm = o1_expr(s.e, env, ox, "", "compensate")
-    if (cm != "") { return o1_hit(i, 0, i > 0 ? ss[i - 1].line : s.line, cm) }
-  } else if (!(o1_effect(s) && o1_has_undo(ss, i)) && s.spawnTarget == "") {
+  } else if (s.kind != "undo" && s.kind != "compensate" && s.spawnTarget == ""
+             && !(o1_effect(s) && o1_has_undo(ss, i))) {
     m = o1_expr(s.e, env, ox, "", "body")
   }
   if (m != "") { return o1_hit(i, 0, line, m) }
-  return mth_o1(ss, i + 1, mth_body_ty_step(s, env, cx), cx, ox, line)
+  return mth_o1(ss, i + 1, next, cx, ox, line, comp, skip)
+}
+
+// The index of the tail acquisition of the effect block opened just before
+// `i`: the statement before the block's own `scope_close`.
+fn o1_block_tail(ss: List[Stmt], i: Int, depth: Int) -> Int {
+  if (i >= ss.length()) { return i }
+  if (ss[i].kind == "scope_open") { return o1_block_tail(ss, i + 1, depth + 1) }
+  if (ss[i].kind == "scope_close") {
+    if (depth == 0) { return i - 1 }
+    return o1_block_tail(ss, i + 1, depth - 1)
+  }
+  return o1_block_tail(ss, i + 1, depth)
 }
 
 // ---- an `extern acquire`'s inverse is its declared one (issue #1859) -------
@@ -11295,9 +11317,13 @@ fn check_component(comp: CompD, cx: Ctx, gtys: List[Bind],
       // method. The reference judges it in `_ownership_walk_method`, after the
       // whole body is lowered and the missing-return rule has run, at the
       // method's line.
-      // O1 over the method, in the same walk and statement order as the release
-      // rule: a release refusal on an earlier statement is raised first.
-      let mo1 = mth_o1(arrow_typed_body(pm), 0, menv, mcx, o1s.ox, pm.line)
+      // O1 over the method: its `compensate` slots first, each judged while its
+      // emit is lowered, then the rest in the walk and statement order the
+      // release rule shares, where a release refusal on an earlier statement
+      // is raised first.
+      let mo1c = mth_o1(arrow_typed_body(pm), 0, menv, mcx, o1s.ox, pm.line, true, 0)
+      if (mo1c.msg != "") { return mk_verd(tagged("G7", mo1c.msg), mo1c.line) }
+      let mo1 = mth_o1(arrow_typed_body(pm), 0, menv, mcx, o1s.ox, pm.line, false, 0)
       let mrel = method_release_verdict(mo1.msg == "" ? pm.body : pm.body.slice(0, mo1.at),
                                         1, cx, map_handles(comp.setup, 0, []), fns, ts)
       if (mrel.v != "") { return mrel }
