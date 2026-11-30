@@ -1432,6 +1432,41 @@ def test_native_ir_lowers_an_unbound_effect_block(lower_to_ir, block, version):
     assert native["components"] == reference["components"]
 
 
+_PUT_W = ("type E = { code: Str }\n"
+          "extern pure fn unput(k: Str) -> Unit = @py {\n    return\n}\n"
+          "extern witnessed[store] fn put_w(k: Str) -> Result[Str, E]\n"
+          "  undo unput(result) = @py {\n    return Ok(k)\n}\n")
+
+
+@pytest.mark.parametrize("source, version", [
+    (_STORE + "component S requires store: Store {\n"
+     "  verified effect store.open(\"a\") undo store.close(0)\n}\n", 1),
+    (_STORE + "component S requires store: Store {\n"
+     "  let h = verified effect store.open(\"a\") undo store.close(h)\n}\n", 1),
+    # the block's setup raises the document to 3, as for an unmarked block
+    (_STORE + "component S requires store: Store {\n  verified effect {\n"
+     "    let k = \"a\"\n    store.open(k)\n  } undo store.close(0)\n}\n", 3),
+    (_STORE + "component S requires store: Store {\n  let h = verified effect {\n"
+     "    let k = \"a\"\n    store.open(k)\n  } undo store.close(h)\n}\n", 3),
+    # a witnessed acquisition registers its own inverse: no `undo`, no `inverse`
+    (_PUT_W + "component C {\n  verified effect put_w(\"a\")\n}\n", 3),
+    ("component Worker {\n}\ncomponent Boss {\n"
+     "  let w = verified effect spawn Worker undo w.dispose()\n}\n", 3),
+], ids=["plain", "plain-bound", "block", "block-bound", "witnessed", "spawn"])
+def test_native_ir_lowers_a_verified_component_effect(lower_to_ir, source, version):
+    """A component-body `verified effect …`, bound or not, plain or block,
+    lowers to the reference's effect step with `"verified": true` after its
+    `bind` and `setup` and before its `inverse` (`_lower_component`'s
+    `LetEffect` and `EffectStmt` arms). The native producer had no arm for
+    the marker and withheld the whole body."""
+    reference = compile_source(source)
+    native = json.loads(lower_to_ir(source))
+    assert reference["components"][-1]["body"][0]["verified"] is True
+    assert reference["ir_version"] == version
+    assert native["ir_version"] == version
+    assert native["components"] == reference["components"]
+
+
 def test_native_ir_is_emitter_ready(lower_to_ir):
     """The strongest proof: the reference python emitter applied to the NATIVE IR
     produces the SAME bytes as applied to the reference IR (services_basic) — the
