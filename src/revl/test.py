@@ -448,7 +448,9 @@ def run_py(ir: dict, verbose: bool = False, report: str = None) -> tuple[str, st
             return _run_py(ir, verbose, report, finished)
         except RunnerStopped:
             pass
-    print(stop.line(f"after {len(finished)} test(s)"), flush=True)
+    # under `--report` stdout carries the machine-readable payload only
+    print(stop.line(f"after {len(finished)} test(s)"), flush=True,
+          file=sys.stdout if report is None else sys.stderr)
     raise SystemExit(stop.exit_code)
 
 
