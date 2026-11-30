@@ -3049,10 +3049,7 @@ class _ComponentEmitter:
             return _list_index(expr.get("target"), self._expr(expr.get("target"), where),
                                idx, self._expr(idx, where))
         if kind == "bin":
-            # The component renderer does not spell the Int32 bit operators
-            # (`bitwise=False`); the module `fn` renderer does.
-            return _binop(expr, lambda n: self._expr(n, where), where,
-                          bitwise=False)
+            return _binop(expr, lambda n: self._expr(n, where), where)
         if kind == "un":
             if expr.get("op") == "!":
                 return f"(not {self._expr(expr.get('operand'), where)})"
@@ -4817,16 +4814,14 @@ _PY_BIN_OPS = {
     "&&": "and", "||": "or",
 }
 
-def _binop(node: dict, render, where: str | None = None, *,
-           bitwise: bool = True) -> str:
+def _binop(node: dict, render, where: str | None = None) -> str:
     """Render one `bin` node: THE binary-operator rendering of this tier.
 
     Both expression renderers call it (the module-level `_expr` for a `fn`
     body and `_ComponentEmitter._expr` for a component body), each passing its
     own child renderer as `render`, so recursion and the component renderer's
     `where` label stay with the caller. `where`, when given, prefixes the
-    unsupported-operator error. `bitwise=False` refuses the Int32 bit
-    operators as unsupported.
+    unsupported-operator error.
     """
     op = node.get("op")
     if op == "??":
@@ -4855,19 +4850,19 @@ def _binop(node: dict, render, where: str | None = None, *,
     annotated = _annotated_bin(node, render)
     if annotated is not None:
         return annotated
-    if bitwise and op in ("&", "|", "^"):
+    if op in ("&", "|", "^"):
         # Int32 bitwise AND/OR/XOR (item 366). These are bit patterns, not
         # arithmetic, so they never trap. python's ints are signed and, for
         # two operands already in i32 range, `&`/`|`/`^` produce a result
         # that is also in i32 range (the sign bit propagates consistently
         # in python's two's-complement view), so no re-wrap is needed.
         return f"({render(node.get('left'))} {op} {render(node.get('right'))})"
-    if bitwise and op == ">>":
+    if op == ">>":
         # Arithmetic (sign-extending) right shift; the count is taken mod
         # 32 (`& 31`), matching wasm/JS. python `>>` is arithmetic and the
         # magnitude only shrinks, so the result stays in i32 range.
         return f"({render(node.get('left'))} >> ({render(node.get('right'))} & 31))"
-    if bitwise and op == "<<":
+    if op == "<<":
         # Left shift wraps into 32-bit two's complement (a bit op, no
         # trap): the count is taken mod 32 and the result is re-wrapped.
         return (f"_revl_i32_wrap({render(node.get('left'))} << "
