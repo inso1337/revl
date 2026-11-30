@@ -9613,6 +9613,7 @@ _O1_ACTIVATION = [
                         " undo close_sock(b)"),
     ("compensate", "G7", _O1_A + "emit put_w(\"x\") compensate close_sock(a)"),
     ("not-a-handle", "G4", _O1_A + "let b = effect open_sock() undo close_sock({ fd: 1 })"),
+    ("await-first", "A1", _O1_A + "let b = effect await open_sock() undo close_sock(a)"),
 ]
 _O1_METHOD = [
     ("method-let", "G7", "", "c: Sock", "let x = close_sock(c)\n  return 1"),
