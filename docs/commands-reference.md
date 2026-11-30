@@ -2436,7 +2436,9 @@ Compile and run in-file `test` blocks (and `prop test` / `fault test` /
 
 SIGTERM and SIGINT stop the run by unwinding it. On the py tier the running
 `lifecycle test` tears its composition down (each loaded component's `undo`
-runs), the runner prints `stopped by SIGTERM after N test(s)` and exits 143
+runs, except when the signal lands while that test is already disposing a
+component, in its own final teardown or an `unload` step: then a component
+can be left undisposed, #3868), the runner prints `stopped by SIGTERM after N test(s)` and exits 143
 (130 for SIGINT). A second signal that arrives while that teardown runs does
 not cut it short: it is recorded, noted once on stderr
 (`teardown in progress; the composition is being unloaded`) and named in the
