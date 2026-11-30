@@ -915,12 +915,7 @@ def _expr(node, env: _Env, expected=None) -> str:
             raise EmitError("unsupported binary operator: %r" % (op,))
         left = _expr(node["left"], env)
         right = _expr(node["right"], env)
-        operands = node.get("operands")
-        if op == "/" and operands not in ("Int", "Int32", "Float"):
-            # An unannotated `/` keeps the host operator here, where
-            # `_go_v3_expr` routes every `/` through `revlDiv`.
-            return "(%s / %s)" % (left, right)
-        return _binop(op, left, right, operands, _CompBinCtx(node, env))
+        return _binop(op, left, right, node.get("operands"), _CompBinCtx(node, env))
     if kind == "un":
         operand = _expr(node.get("operand"), env)
         if node.get("op") == "!":
