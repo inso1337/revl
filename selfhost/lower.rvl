@@ -1645,14 +1645,27 @@ fn p_effect_block(ts: List[Token], b: Int, bn: Str, ann: Str, hi: Int) -> SRun {
   let open: List[Stmt] = [effect_block_open()]
   var run: List[Stmt] = append_stmts(open, append_stmts(drop_last(inner),
     [mkstmt_aw("effect", tail.e, bn, false, ann)])).push(scope_stmt("scope_close"))
-  if (atw(ts, ce, "undo")) {
-    let u = operand_at(ts, ce + 1)
+  let ri = past_replay_decl(ts, ce)
+  if (ri == 0 - 1) { return mk_srun(run, hi) }
+  if (atw(ts, ri, "undo")) {
+    let u = operand_at(ts, ri + 1)
     if (!is_bad(u.e)) {
       return mk_srun(run.push(mkstmt_aw("undo", u.e, "", u.aw, "")), u.i)
     }
     return mk_srun(run, hi)
   }
-  return mk_srun(run, ce)
+  return mk_srun(run, ri)
+}
+
+// The index past a stream provider's `replay(…)` declaration at `k` (item 130
+// §4.5), `k` itself when there is none and -1 when its `(` never closes. The
+// declaration sits between an acquisition and its `undo` and names nothing
+// this reader resolves (the lowering admits only a literal cursor), so it is
+// stepped over; read as a statement of its own, `replay` was an undeclared
+// call.
+fn past_replay_decl(ts: List[Token], k: Int) -> Int {
+  if (!ati(ts, k, "replay") || !atk(ts, k + 1, "(")) { return k }
+  return close_paren(ts, k + 1)
 }
 
 // Every statement of `ss` but the last.
@@ -1796,14 +1809,16 @@ fn p_stmt_run(ts: List[Token], lo: Int, hi: Int) -> SRun {
     let r = operand_at(ts, j)
     if (is_bad(r.e)) { return mk_srun([mkstmt("skip", r.e)], hi) }
     let out: List[Stmt] = [mkstmt_aw(kd, r.e, bn, r.aw, ann)]
-    if (atw(ts, r.i, "undo")) {
-      let u = operand_at(ts, r.i + 1)
+    let ri = kd == "effect" ? past_replay_decl(ts, r.i) : r.i
+    if (ri == 0 - 1) { return mk_srun(out, hi) }
+    if (atw(ts, ri, "undo")) {
+      let u = operand_at(ts, ri + 1)
       if (!is_bad(u.e)) {
         return mk_srun(out.push(mkstmt_aw("undo", u.e, "", u.aw, "")), u.i)
       }
       return mk_srun(out, hi)
     }
-    return mk_srun(out, r.i)
+    return mk_srun(out, ri)
   }
   // A plain local assignment is an expression statement in the reference's
   // method IR, but its target still replaces an earlier local value. Keep the
@@ -23441,6 +23456,27 @@ fn sp_stmt_head(ts: List[Token], i: Int) -> Bool {
   return true
 }
 
+// Whether `replay` at `i` is a stream provider's `replay(…)` declaration after
+// an `effect { … }` block's `}` (item 130 §4.5): it continues that statement,
+// so the `}` before it ends no statement.
+fn sp_block_replay(ts: List[Token], i: Int) -> Bool {
+  if (!ati(ts, i, "replay") || !atk(ts, i - 1, "}")) { return false }
+  var depth = 0
+  var j = i - 1
+  while (j >= 0) {
+    if (atk(ts, j, "}")) { depth += 1 }
+    if (atk(ts, j, "{")) {
+      depth -= 1
+      if (depth == 0) {
+        return atw(ts, j - 1, "effect")
+          || (at_word(ts, j - 1, "shared") && atw(ts, j - 2, "effect"))
+      }
+    }
+    j -= 1
+  }
+  return false
+}
+
 // `??` beside an unparenthesised `||` or `&&` in the same expression
 // (`_reject_nullish_mix`): the operator found, or "". Each side is walked at
 // the `??`'s own bracket depth up to the first delimiter.
@@ -25061,7 +25097,8 @@ fn stmt_parse_scan(ts: List[Token]) -> Verd {
           .concat("` is part of the component header, not a statement in the body of ")
           .concat(comp_name)), ln)
       }
-      if ((k == "ident") && (atk(ts, i + 1, ".") || atk(ts, i + 1, "("))) {
+      if ((k == "ident") && (atk(ts, i + 1, ".") || atk(ts, i + 1, "("))
+          && !sp_block_replay(ts, i)) {
         return mk_verd(tagged("BAD",
           "expected a statement (`let`, `effect`, `emit`, `fail`, `if`, `provide`), found '"
             .concat(t.text).concat("'")), ln)
@@ -28388,12 +28425,16 @@ fn es_effect_head(ts: List[Token], i: Int) -> Int {
 // Whether the effect statement whose `effect` sits at `i` carries a site
 // `undo`: one at bracket depth 0 before the statement ends, at a depth-0 `}`,
 // `;` or the first depth-0 token on a later line that is not `undo` (the
-// reference reads an `undo` on the next line as the same statement's).
+// reference reads an `undo` on the next line as the same statement's). A
+// provider's `replay(…)` declaration before the `undo` is stepped over, as it
+// may follow a block's `}` on that later line.
 fn es_has_undo(ts: List[Token], i: Int, hi: Int) -> Bool {
   let ln = tkc(ts, i).line
   var depth = 0
   var j = i + 1
   while (j < hi) {
+    if (depth == 0) { j = past_replay_decl(ts, j) }
+    if (j < 0 || j >= hi) { return false }
     let k = tkc(ts, j).kind
     if (depth == 0) {
       if (atw(ts, j, "undo")) { return true }

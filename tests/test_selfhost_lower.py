@@ -9798,3 +9798,28 @@ def test_an_undo_less_provide_method_effect_is_judged_as_the_reference_judges_it
            "component P provides s: S {\n  provide s { fn shut(c) { " + body
            + "\n  return 1 } }\n}\n")
     _undo_less_agree(admit, tag, src)
+
+
+# Item 130 §4.5: a stream provider's `replay(…)` declaration sits between the
+# acquisition and its `undo`, after a block's `}` too. The checker read it as a
+# statement of its own (an undeclared `replay` call, a block effect with no
+# `undo`, or a statement head after the `}`) and refused what the reference
+# admits.
+_REPLAY_DECLARED = {
+    "bare": "component C {\n"
+        "  let src = effect Stream.source() replay(4) undo src.close()\n}\n",
+    "subscribed": "component C {\n"
+        "  let src = effect Stream.source() replay(4) undo src.close()\n"
+        "  let sub = subscribe src replay(2) undo sub.close()\n}\n",
+    "block": "component C {\n"
+        "  let src = effect { Stream.source() } replay(4) undo src.close()\n}\n",
+    "block-with-setup": "component C {\n"
+        "  let src = effect {\n    let n = 1\n    Stream.source()\n"
+        "  } replay(4) undo src.close()\n"
+        "  let sub = subscribe src replay(2) undo sub.close()\n}\n",
+}
+
+
+@pytest.mark.parametrize("name", list(_REPLAY_DECLARED))
+def test_a_stream_replay_declaration_is_admitted_as_the_reference(admit, name):
+    _agree(admit, _REPLAY_DECLARED[name])
