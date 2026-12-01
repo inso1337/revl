@@ -558,6 +558,8 @@ fn comp_infer(n: Any, env: CEnv) -> Str {
   }
   if (k == "un") { return node_op(n) == "!" ? "Bool" : comp_infer(value_field(n, "operand"), env) }
   if (k == "record") { return comp_record_for_fields(env.types, record_field_names(n)) }
+  // a copy of the base keeps its type
+  if (k == "record_update") { return comp_infer(value_field(n, "base"), env) }
   if (k == "adt") {
     let case = value_str(value_field(n, "case"))
     let t = value_str(value_field(n, "type"))
@@ -611,6 +613,12 @@ fn comp_expr_ok(n: Any, env: CEnv) -> Bool {
     var values = []
     for (pair of value_list(value_field(n, "fields"))) { values = values.push(value_at(pair, 1)) }
     return comp_record_for_fields(env.types, record_field_names(n)) != "" && all_ok(values, env)
+  }
+  if (k == "record_update") {
+    let base = value_field(n, "base")
+    var values = [base]
+    for (pair of value_list(value_field(n, "updates"))) { values = values.push(value_at(pair, 1)) }
+    return decl_kind(env.types, comp_infer(base, env)) == "record" && all_ok(values, env)
   }
   if (k == "adt") {
     let adt = adt_variant(n, env.types)
@@ -904,6 +912,15 @@ fn comp_expr_bare(n: Any, env: CEnv, expected: Str) -> Str {
       parts = parts.push(`${go_camel(value_str(value_at(pair, 0)))}: ${comp_expr(value_at(pair, 1), env, "")}`)
     }
     return `${tname}{${parts.join(", ")}}`
+  }
+  if (k == "record_update") {
+    // a typed struct copy in an IIFE: the base once, then each replacement
+    let base = value_field(n, "base")
+    var assigns = ""
+    for (pair of value_list(value_field(n, "updates"))) {
+      assigns = assigns.concat(`_r.${camel(value_str(value_at(pair, 0)))} = ${comp_expr(value_at(pair, 1), env, "")}; `)
+    }
+    return `func() ${comp_go_type(comp_infer(base, env), env.types)} { _r := ${comp_expr(base, env, "")}; ${assigns}return _r }()`
   }
   if (k == "adt") {
     let adt = adt_variant(n, env.types)

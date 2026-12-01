@@ -933,6 +933,8 @@ fn infer_type(node: Any, ctx: GoCtx) -> Str {
     if (tn == "<<DEFER-record>>") { return "" }
     return tn
   }
+  // a copy of the base keeps its type
+  if (k == "record_update") { return infer_type(value_field(node, "base"), ctx) }
   if (k == "adt") {
     let adt_case = value_str(value_field(node, "case"))
     if (is_builtin_ctor(adt_case)) { return infer_ctor(adt_case, value_list(value_field(node, "args")), ctx) }
@@ -1488,6 +1490,27 @@ fn render_record(node: Any, ctx: GoCtx) -> Str {
     body = body.push(`${v3_field_ident(k)}: ${render_expr(vnode, ctx, map_get(ctx.rf, `${raw_type}.${k}`))}`)
   }
   return `${tn}{${body.join(", ")}}`
+}
+
+// `_go_v3_expr` record_update branch: a copy of the base with the named fields
+// replaced (docs/records.md §2). Go structs are values, so `_r := base` is the
+// copy: the base is evaluated once, then each replacement left to right, inside
+// an IIFE so the update stays an expression. The base's record type names the
+// struct and types each replacement; reference RAISES when nothing names it,
+// here the marker stands in.
+fn render_record_update(node: Any, ctx: Ctx, expected: Str) -> Str {
+  let base = value_field(node, "base")
+  var raw_type = infer_type(base, ctx)
+  if (raw_type == "") { raw_type = expected }
+  if (!list_contains(ctx.tnames, raw_type) || list_contains(ctx.variants, raw_type)) {
+    return "<<UNSUPPORTED-RECORD-UPDATE-TYPE>>"
+  }
+  var assigns = ""
+  for (u of value_list(value_field(node, "updates"))) {
+    let k = value_str(value_at(u, 0))
+    assigns = assigns.concat(`_r.${v3_field_ident(k)} = ${render_expr(value_at(u, 1), ctx, map_get(ctx.rf, `${raw_type}.${k}`))}; `)
+  }
+  return `func() ${go_type(raw_type, ctx.gv)} { _r := ${render_expr(base, ctx, "")}; ${assigns}return _r }()`
 }
 
 // `_v3_infer_arm_body`: an arm body's type with its binder in scope, typed as the
@@ -2538,6 +2561,7 @@ fn render_inner(node: Any, ctx: GoCtx, expected: Str) -> Str {
   if (kind == "field") { return render_field(node, ctx) }
   if (kind == "index") { return render_index(node, ctx) }
   if (kind == "record") { return render_record(node, ctx) }
+  if (kind == "record_update") { return render_record_update(node, ctx, expected) }
   if (kind == "match") { return render_match(node, ctx, expected) }
   if (kind == "list") { return render_list(node, ctx, expected) }
   if (kind == "arrow") { return render_arrow(node, ctx) }
