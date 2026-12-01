@@ -4773,8 +4773,12 @@ def _revoked_keys(value, key_paths: Sequence[str] = ()) -> frozenset:
     form is the one the chain check compares: :func:`attest.key_id` of the key
     file read by :func:`_load_key`, exactly as :func:`serve_admit_request`
     derives it. A `--key` file that cannot be read has no id to compare, so the
-    match check is skipped then and the unreadable key is reported, per request,
-    as it always was."""
+    key set the revocation is checked against is not known: the runner refuses
+    to start and names the file, whether or not the id matches a readable key,
+    because an operator who passes a revocation is asking for a guarantee about
+    the key set that the runner cannot give for a key it could not load. Without
+    `--revoked-key` nothing is read here and an unreadable key is reported, per
+    request, as it always was."""
     revoked = frozenset(str(key_id) for key_id in (value or ()))
     if "" in revoked:
         raise ValueError(
@@ -4785,8 +4789,11 @@ def _revoked_keys(value, key_paths: Sequence[str] = ()) -> frozenset:
     for path in key_paths:
         try:
             loaded.add(attest.key_id(_load_key(path)))
-        except (OSError, RevlError):
-            return revoked
+        except (OSError, RevlError) as error:
+            raise ValueError(
+                f"--revoked-key cannot be checked: --key {str(path)!r} cannot "
+                f"be read ({error}); the key set it would revoke from is not "
+                f"known") from error
     unknown = sorted(revoked - loaded)
     if unknown:
         raise ValueError(

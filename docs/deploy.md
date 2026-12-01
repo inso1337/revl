@@ -137,7 +137,10 @@ Two checks run when the runner starts. `--max-age` and `--not-before` each take
 one value, so giving either one twice is refused with a message naming the flag
 (a repeat would otherwise let the later value quietly replace the earlier one).
 `--revoked-key` refuses an empty id and an id that matches no key loaded with
-`--key`, so a typo cannot leave the signer trusted without a signal.
+`--key`, so a typo cannot leave the signer trusted without a signal. When a
+`--key` file cannot be read, the key set is not known, so with `--revoked-key`
+the runner refuses to start and names that file; without `--revoked-key` the
+unreadable key is still reported per request.
 
 Behind `via = ssh`, the same flags arrive through the deploy map's `extra_args`
 (the allowlist there is exactly the runner's own flags):
