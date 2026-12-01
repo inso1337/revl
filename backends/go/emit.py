@@ -10773,7 +10773,9 @@ func (t *RevlTimer) tag() string { return fmt.Sprintf("timer#%d", t.serial) }
 
 // Cancel is the schedule's inverse — idempotent, and a no-op once the timer is
 // spent (a fired `after`). Running it on teardown proves the schedule leaves no
-// residue: it returns the live-resource slot arming took.
+// residue: it returns the live-resource slot arming took. The clock holds a
+// timer only while it is live (issue #3412): cancelling releases it and drops
+// its body.
 func (t *RevlTimer) Cancel() bool {
 	_revlClockMu.Lock()
 	defer _revlClockMu.Unlock()
@@ -10781,18 +10783,39 @@ func (t *RevlTimer) Cancel() bool {
 		return false
 	}
 	t.state = "cancelled"
+	revlClockRelease(t)
 	hostRecord(t.tag() + ".cancel")
 	revlHostRelease()
 	return true
 }
 
+// RevlClockFiringsCap is how many of the most recent firings RevlClockFirings
+// keeps (issue #3412, the python/ts FIRINGS_CAP). The log is a test aid; a host
+// that runs for hours never reads it.
+const RevlClockFiringsCap = 1024
+
 var (
 	_revlClockMu      sync.Mutex
 	_revlClockNow     int64
 	_revlClockSerial  int
-	_revlClockTimers  []*RevlTimer
-	_revlClockFirings [][2]int64 // (timer serial, fired-at ms) in fire order
+	_revlClockTimers  []*RevlTimer // live timers only, arm order
+	_revlClockFirings [][2]int64   // (timer serial, fired-at ms) in fire order
 )
+
+// revlClockRelease takes a spent timer out of the clock and drops its body, so
+// advance never scans a dead timer and a swapped-out generation is not kept
+// alive through it. The caller holds _revlClockMu.
+func revlClockRelease(t *RevlTimer) {
+	for i, u := range _revlClockTimers {
+		if u == t {
+			copy(_revlClockTimers[i:], _revlClockTimers[i+1:])
+			_revlClockTimers[len(_revlClockTimers)-1] = nil
+			_revlClockTimers = _revlClockTimers[:len(_revlClockTimers)-1]
+			break
+		}
+	}
+	t.body = nil
+}
 
 func revlSchedule(mode string, intervalMs int64, body func()) *RevlTimer {
 	_revlClockMu.Lock()
@@ -10828,7 +10851,7 @@ func RevlClockAdvance(ms int64) int {
 	for {
 		var due *RevlTimer
 		for _, t := range _revlClockTimers {
-			if t.state != "live" || t.nextAt > target {
+			if t.nextAt > target {
 				continue
 			}
 			if due == nil || t.nextAt < due.nextAt ||
@@ -10844,6 +10867,10 @@ func RevlClockAdvance(ms int64) int {
 			due.nextAt += due.intervalMs
 		}
 		due.fired++
+		if len(_revlClockFirings) == RevlClockFiringsCap {
+			copy(_revlClockFirings, _revlClockFirings[1:])
+			_revlClockFirings = _revlClockFirings[:RevlClockFiringsCap-1]
+		}
 		_revlClockFirings = append(_revlClockFirings,
 			[2]int64{int64(due.serial), _revlClockNow})
 		hostRecord(fmt.Sprintf("%s.fire #%d at %dms", due.tag(), due.fired, _revlClockNow))
@@ -10852,10 +10879,11 @@ func RevlClockAdvance(ms int64) int {
 		body() // run the firing body without the clock lock (scope: emissions)
 		_revlClockMu.Lock()
 		if due.mode == "after" {
-			// a one-shot is spent once it fires; release through the same
-			// `cancel` verb so the residue trace stays balanced and teardown's
-			// own Cancel() is a clean no-op.
+			// a one-shot is spent once it fires; release it from the clock and
+			// through the same `cancel` verb so the residue trace stays
+			// balanced and teardown's own Cancel() is a clean no-op.
 			due.state = "done"
+			revlClockRelease(due)
 			hostRecord(due.tag() + ".cancel")
 			revlHostRelease()
 		}
@@ -10878,16 +10906,29 @@ func RevlClockNow() int64 {
 func RevlClockPending() int {
 	_revlClockMu.Lock()
 	defer _revlClockMu.Unlock()
-	n := 0
-	for _, t := range _revlClockTimers {
-		if t.state == "live" {
-			n++
-		}
-	}
-	return n
+	return len(_revlClockTimers)
 }
 
-// RevlClockFirings is the recorded firing log: (timer serial, fired-at ms).
+// RevlClockNextDue is the milliseconds from now until the earliest live timer
+// is due, and false with no live timer. A host pumping RevlClockAdvance from a
+// real monotonic source sleeps this long, then advances by it.
+func RevlClockNextDue() (int64, bool) {
+	_revlClockMu.Lock()
+	defer _revlClockMu.Unlock()
+	if len(_revlClockTimers) == 0 {
+		return 0, false
+	}
+	at := _revlClockTimers[0].nextAt
+	for _, t := range _revlClockTimers[1:] {
+		if t.nextAt < at {
+			at = t.nextAt
+		}
+	}
+	return at - _revlClockNow, true
+}
+
+// RevlClockFirings is the recorded firing log: (timer serial, fired-at ms), the
+// most recent RevlClockFiringsCap firings only.
 func RevlClockFirings() [][2]int64 {
 	_revlClockMu.Lock()
 	defer _revlClockMu.Unlock()
