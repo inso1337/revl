@@ -331,7 +331,11 @@ class DispatchLock:
 
     The cost is throughput: requests are served one after another, so one slow
     call delays every request behind it. Usable as `with lock:` like a
-    `threading.Lock`, or with `hold(blocking=False)` to try without waiting."""
+    `threading.Lock`, or with `hold(blocking=False)` to try without waiting.
+
+    Under `revl serve --http` the session's loop is owned by the process main
+    thread (issue #3444): the handler thread holds this lock while its call
+    runs there, so the lock still means one call in flight on the session."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
