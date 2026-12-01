@@ -5018,6 +5018,17 @@ def deploy_command(args) -> int:
             print(f"error: cannot read the bundle IR from {bundle_arg!r}: "
                   f"{error}", file=sys.stderr)
             return 1
+    elif getattr(args, "sources", None):
+        # issue #3857: without --bundle, source files on the command line give
+        # the admission check the composition the map deploys, so a component
+        # name that matches nothing is refused at plan time, not at launch.
+        from .compiler import compile_files  # noqa: PLC0415 - lazy, like the runtime imports
+        try:
+            ir = compile_files(list(args.sources))
+        except (OSError, RevlError) as error:
+            print(f"error: cannot compile the deploy sources "
+                  f"{[str(x) for x in args.sources]!r}: {error}", file=sys.stderr)
+            return 1
 
     verdict = admit_deploy_map(placement, ir=ir)
 
@@ -5037,6 +5048,7 @@ def deploy_command(args) -> int:
                 "refusals": [dict(r) for r in verdict.refusals],
                 "boundaries": verdict.boundaries,
                 "chain": chain,
+                "componentNamesChecked": ir is not None,
                 **({"participantClasses": classes} if classes is not None else {}),
             }, indent=2))
         else:
@@ -5048,6 +5060,12 @@ def deploy_command(args) -> int:
             print(head)
             for line in verdict.render():
                 print(line)
+            if ir is None:
+                # issue #3857: with no --bundle and no source files the map's
+                # component names were NOT resolved against any composition -
+                # say so, instead of a bare "admitted" reading as checked.
+                print("  component names: not checked (no --bundle and no "
+                      "source files given)")
             if classes is not None:
                 print("  participant classes:")
                 for line in pc.render(classes, []):
