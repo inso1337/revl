@@ -1061,6 +1061,10 @@ class Env:
             if carried:
                 self.require_carry[binding] = tuple(carried)
         self.locals: dict[str, str] = {}  # surface name -> host-safe IR name (A3)
+        # issue #3794: the line each component-scope local was bound at, so a
+        # provide-method `let` colliding with it can name THAT binding, not the
+        # method it was spotted in.
+        self.local_lines: dict[str, int] = {}
         self.params: dict[str, str] = {}
         self._taken: set[str] = set()
         # host provenance (docs/stdlib-2.0.md §Map): component locals bound to
@@ -1177,6 +1181,7 @@ class Env:
         safe = _safe_name(name, self._taken)
         self._taken.add(safe)
         self.locals[name] = safe
+        self.local_lines[name] = line
         return safe
 
     def bind_params(self, names: list[str], line: int) -> dict[str, str]:
@@ -16176,6 +16181,19 @@ def _lower_provide(stmt: ProvideStmt, provides: dict[str, str], provided_keys: s
             was supposed to release leaks. Refusing the collision here gives the
             two strata one rule and the same diagnostic."""
             if name in env.params or name in method_locals or name in env.locals:
+                # issue #3794: when the collision is with a COMPONENT-scope
+                # `let`, name that binding (component + line) and carry the same
+                # remedy the fn-body duplicate gets - an agent reading "already
+                # bound in `read`" looks inside `read` for a second binding
+                # that is not there.
+                if name in env.locals:
+                    raise RevlError(
+                        filename, line,
+                        f"`{name}` is already bound in component "
+                        f"{env.component.name}'s `let` at line "
+                        f"{env.local_lines.get(name, line)}",
+                        hint="a `let` binds a name once per scope - rename this "
+                             "binding, or use `=` to reassign an existing `var`.")
                 raise RevlError(filename, line,
                                 f"`{name}` is already bound in `{method.name}`")
         mbody = []
