@@ -556,15 +556,19 @@ field over a named field set. A field empty in every run is excluded rather
 than counted as agreeing, and token counts are reported separately so model
 verbosity cannot decide the verdict. The action sequence is compared as a
 sequence and does decide the verdict, and the same file twice, identical
-bytes under two names, or a repeated run stamp are refused rather than
-reported as a pair. It reports "index N reproduced across M fresh runs on
+bytes under two names, a repeated run stamp, or a `proc_id` shared by two
+runs are refused rather than reported as a pair. Equality is type-strict
+(`1` is not `true`), and a field recorded as empty in one run and absent in
+the other is a difference. It reports "index N reproduced across M fresh runs on
 all K compared outcome fields", never "the determinism control passed":
 agreement here is evidence about index N only.
 
 `compare_sweep.py` is the control a single-run sweep is missing: a fresh K-rep
 sweep against the original, index i against index i, reported per position and
 per call sequence. It refuses a sweep with positions present in only one file,
-and it exits 1 when a position moved even if only one did.
+and it exits 1 when a position moved even if only one did. With `--reps K` it
+also refuses a rep outside `range(K)`; without it the report says the rep count
+was not checked.
 
 The field set, the rules and the committed receipt for the two measurements
 are in `results/agentic-run-comparison.md`.
