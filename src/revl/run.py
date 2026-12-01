@@ -712,6 +712,24 @@ def unserved_key_reason(ir: dict, key: str) -> str | None:
     return None
 
 
+def _plan_safe_config(declared: list, cfg: dict) -> dict:
+    """`--plan` never prints a Secret config value (issue #3872).
+
+    The plan is meant to be shared in a review or pasted into a ticket, so a
+    field the declaration marks `secret` (a `Secret[T]` config field, whatever
+    its source: `--env` file, `from env`, a composition row, the host table)
+    renders as `<secret>`. Bound secrets (`secret NAME for cap`) were already
+    never echoed; this extends the same treatment to the config seam. A schema
+    with no secret field returns the table unchanged, so every other plan line
+    is byte-identical."""
+    if not cfg:
+        return cfg
+    secret_fields = {f.get("name") for f in declared or [] if f.get("secret")}
+    if not secret_fields:
+        return cfg
+    return {k: ("<secret>" if k in secret_fields else v) for k, v in cfg.items()}
+
+
 def _print_plan(ir: dict, config: dict, backend: str) -> None:
     order = _load_order(ir)
     by_name = {c["name"]: c for c in _components(ir)}
@@ -721,7 +739,7 @@ def _print_plan(ir: dict, config: dict, backend: str) -> None:
         comp = by_name[name]
         requires = ", ".join(comp.get("requires") or {}) or "-"
         provides = ", ".join(comp.get("provides") or {}) or "-"
-        cfg = component_config(ir, config, name)
+        cfg = _plan_safe_config(comp.get("config"), component_config(ir, config, name))
         print(f"\ncomponent {name}")
         print(f"  requires: {requires}")
         print(f"  provides: {provides}")
@@ -729,7 +747,7 @@ def _print_plan(ir: dict, config: dict, backend: str) -> None:
     # item 379: document-global config externs are configured at the same seam,
     # so list them alongside components when a composition declares any.
     for ext in _config_externs(ir):
-        cfg = config.get(ext["name"])
+        cfg = _plan_safe_config(ext.get("config"), config.get(ext["name"]))
         fields = ", ".join(f["name"] for f in ext.get("config") or [])
         print(f"\nextern {ext['name']} (config: {fields})")
         print(f"  config:   {cfg if cfg else '(none)'}")
