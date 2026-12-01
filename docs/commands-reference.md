@@ -3492,9 +3492,10 @@ Two Python module entry points are not `revl` subcommands.
 and the module is the only spelling). The `-P` is PYTHONSAFEPATH, the safety bit
 that closes the CWD-shadowing window issue #317 names. It pushes
 `textDocument/publishDiagnostics` from the checker, answers
-`textDocument/hover` from the diagnostic explanations and symbol info, and
-answers `textDocument/definition` from the resolver, reusing the compiler
-surfaces read-only (`src/revl/lsp/`).
+`textDocument/hover` from the diagnostic explanations and symbol info,
+answers `textDocument/definition` and `textDocument/references` from the
+resolver, and `textDocument/documentSymbol` with the document outline, reusing
+the compiler surfaces read-only (`src/revl/lsp/`, see [lsp.md](lsp.md)).
 
 `python -P -m revl.otel run.jsonl` exports a `revl run --trace` lifecycle
 trace to OpenTelemetry spans, events, and links (a transition is a span, its

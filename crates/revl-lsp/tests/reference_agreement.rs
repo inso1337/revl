@@ -1,6 +1,6 @@
-//! The item-336 exit test: the native binary's `publishDiagnostics`, `hover`
-//! and `definition` are byte-identical to `python -P -m revl.lsp` over a
-//! corpus (the `-P` is the PYTHONSAFEPATH safety bit; the test script
+//! The item-336 exit test: the native binary's `publishDiagnostics`, `hover`,
+//! `definition`, `documentSymbol` and `references` are byte-identical to
+//! `python -P -m revl.lsp` over a corpus (the `-P` is the PYTHONSAFEPATH safety bit; the test script
 //! `tools/affected_tests.py` runs both halves under `-P` so the CWD-shadowing
 //! window issue #317 names cannot drift a result).
 //!
@@ -192,6 +192,12 @@ const INLINE: &[(&str, &str)] = &[
         "clean_type_shadows_fn",
         "type Row = { id: Int }\n\nfn Row() -> Int {\n  return 1\n}\n",
     ),
+    // issue #2701: one of each declaration kind, and a module call before the
+    // `let` that shadows the name, shared with `tests/test_lsp.py`
+    (
+        "navigation",
+        include_str!("../../../tests/fixtures/lsp/navigation.rvl"),
+    ),
 ];
 
 // ------------------------------------------------------------------ the tests
@@ -224,6 +230,23 @@ fn binary_matches_the_reference_byte_for_byte() {
         .iter()
         .filter(|m| m["result"].get("uri").is_some())
         .count();
+    // the outline and find-references (issue #2701): a stream of empty lists
+    // would agree just as trivially
+    let outlines = replies
+        .iter()
+        .filter(|m| m["result"].get(0).and_then(|s| s.get("selectionRange")).is_some())
+        .count();
+    let references: usize = replies
+        .iter()
+        .filter_map(|m| m["result"].as_array())
+        .filter(|rows| rows.iter().all(|r| r.get("uri").is_some() && r.get("range").is_some()))
+        .map(Vec::len)
+        .sum();
+    assert!(
+        outlines >= 5 && references >= 40,
+        "the compared stream carries too few outlines or references to prove \
+         anything: {outlines} outlines, {references} reference locations"
+    );
     let squiggles: usize = replies
         .iter()
         .filter(|m| m.get("method") == Some(&json!("textDocument/publishDiagnostics")))
@@ -383,7 +406,19 @@ fn native_navigation_answers_and_never_disagrees() {
     let input = frame_all(&session);
 
     let reference = by_id(&parse_stream(&context.run_reference(&input)));
-    let native = by_id(&parse_stream(&context.run_binary_native_only(&input)));
+    // the outline and find-references have no native path: they are always
+    // forwarded to the reference, so they would agree by construction and pad
+    // the count below
+    let forwarded: Vec<i64> = session
+        .iter()
+        .filter(|m| matches!(m["method"].as_str(),
+                             Some("textDocument/documentSymbol" | "textDocument/references")))
+        .filter_map(|m| m["id"].as_i64())
+        .collect();
+    let native: Vec<(i64, Value)> = by_id(&parse_stream(&context.run_binary_native_only(&input)))
+        .into_iter()
+        .filter(|(id, _)| !forwarded.contains(id))
+        .collect();
 
     let mut answered = 0;
     let mut deferred = 0;
@@ -466,7 +501,22 @@ fn build_session(context: &Context) -> Vec<Value> {
     for (name, source) in context.documents() {
         let uri = uri_for(&name);
         messages.push(did_open(&uri, &source));
-        for (line, character) in sample_positions(&source) {
+        messages.push(request(
+            id,
+            "textDocument/documentSymbol",
+            json!({"textDocument": {"uri": uri}}),
+        ));
+        id += 1;
+        for (index, (line, character)) in sample_positions(&source).into_iter().enumerate() {
+            // both settings of `includeDeclaration`, alternating by probe
+            messages.push(request(
+                id,
+                "textDocument/references",
+                json!({"textDocument": {"uri": uri},
+                       "position": {"line": line, "character": character},
+                       "context": {"includeDeclaration": index % 2 == 0}}),
+            ));
+            id += 1;
             messages.push(request(
                 id,
                 "textDocument/hover",
