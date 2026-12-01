@@ -212,6 +212,32 @@ describe('F2: a planted sidecar symlink cannot redirect the reversal machinery',
     expect(r.value.code).toBe('EOUTSIDE')
   })
 
+  it.each(['.revl-fs-garbage', '.revl-fs-preimage'])(
+    'the refusal for a symlinked %s names the in-root path only (#3394)', (name) => {
+      // outside/hop -> far-outside, and the sidecar name -> outside/hop: the
+      // resolved target must not reach the program through the error's path.
+      const far = path.join(base, 'far-outside')
+      fs.mkdirSync(far)
+      const hop = outWs('hop')
+      fs.symlinkSync(far, hop)
+      fs.symlinkSync(hop, inWs(name))
+
+      let caught: unknown
+      try { (name === '.revl-fs-garbage' ? garbageDir : preimageDir)() } catch (e) { caught = e }
+      expect(caught).toBeInstanceOf(FsOpError)
+      const err = caught as FsOpError
+      expect(err.code).toBe('EOUTSIDE')
+      expect(err.path).toBe(path.join(ws, name))
+      for (const leak of [outside, far]) expect(err.path).not.toContain(leak)
+
+      // the same record reaches the program through a forward op
+      fs.writeFileSync(inWs('payload.txt'), 'x')
+      const r = name === '.revl-fs-preimage' ? fsWrite('payload.txt', 'y') : fsRm('payload.txt')
+      expect(r.kind).toBe('Err')
+      if (r.kind !== 'Err') return
+      expect(r.value.path).toBe(path.join(ws, name))
+    })
+
   it('a sidecar may only be created in a sidecar directory', () => {
     fs.mkdirSync(inWs('sub'))
     expect(() => freshSidecar(inWs('sub'), 'rm')).toThrow(/garbage or preimage/)

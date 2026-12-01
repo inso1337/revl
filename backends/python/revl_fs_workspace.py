@@ -1076,8 +1076,7 @@ def _sidecar_dir_real(kind: str, create: bool) -> str:
                 "EOUTSIDE",
                 f"the `{name}` sidecar directory is a symlink; the reversal "
                 "machinery must live inside the session workspace root",
-                (os.path.join(root, name) if _pinned_root is not None
-                 else os.path.realpath(os.path.join(root, name))),
+                os.path.join(root, name),
             )
         if not stat.S_ISDIR(st.st_mode):
             raise ConfinementError(
