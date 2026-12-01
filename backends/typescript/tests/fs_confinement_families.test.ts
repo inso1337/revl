@@ -25,8 +25,10 @@
 //
 // The scan reads the shipped module, not a fixture, so it fails the moment an
 // entry point regresses.
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import * as crypto from 'node:crypto'
 import * as fs from 'node:fs'
+import * as os from 'node:os'
 import * as path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
@@ -328,5 +330,104 @@ describe('the scan of revl_fs_ts.ts', () => {
         `the __revlFs seam publishes \`${name}\`, which is in no family`)
         .toBe(true)
     }
+  })
+})
+
+// The syscall-time helpers do not trust their caller to have normalised: a path
+// `resolveWithin` never produced (`<root>/../outside/x`) passes `isWithin`, a
+// string prefix test, and `path.relative` then collapses the `..`, so the
+// lstat walk would admit the real parent of the root. Peer of the py tests in
+// tests/test_fs_confinement_families.py.
+describe('syscall-time helpers refuse a path resolveWithin did not produce', () => {
+  let base: string
+  let root: string
+  let outside: string
+  let saved: string | undefined
+
+  beforeEach(() => {
+    base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'revl-fs-norm-')))
+    root = path.join(base, 'ws')
+    outside = path.join(base, 'outside')
+    fs.mkdirSync(path.join(root, 'sub'), { recursive: true })
+    fs.mkdirSync(outside)
+    fs.writeFileSync(path.join(outside, 'victim.txt'), 'S')
+    fs.writeFileSync(path.join(root, 'a.txt'), 'a')
+    saved = process.env[host.WORKSPACE_ENV]
+    process.env[host.WORKSPACE_ENV] = root
+  })
+
+  afterEach(() => {
+    if (saved === undefined) delete process.env[host.WORKSPACE_ENV]
+    else process.env[host.WORKSPACE_ENV] = saved
+    fs.rmSync(base, { recursive: true, force: true })
+  })
+
+  function refusal(fn: () => unknown): unknown {
+    try {
+      fn()
+    } catch (e) {
+      return e
+    }
+    throw new Error('expected a refusal, got a return')
+  }
+
+  it('resolveWithin refuses the traversal (the control)', () => {
+    const e = refusal(() => host.resolveWithin(root + '/../outside/victim.txt'))
+    expect(e).toBeInstanceOf(host.ConfinementError)
+    expect((e as { code: string }).code).toBe('EOUTSIDE')
+  })
+
+  it('removeConfined refuses it and leaves the file outside the root', () => {
+    const e = refusal(() => host.removeConfined(root + '/../outside/victim.txt'))
+    expect(e).toBeInstanceOf(host.ConfinementError)
+    expect((e as { code: string }).code).toBe('EOUTSIDE')
+    expect(fs.existsSync(path.join(outside, 'victim.txt'))).toBe(true)
+  })
+
+  it('mkdirConfined refuses it and creates nothing outside the root', () => {
+    const e = refusal(() => host.mkdirConfined(root + '/../outside/newdir'))
+    expect(e).toBeInstanceOf(host.ConfinementError)
+    expect((e as { code: string }).code).toBe('EOUTSIDE')
+    expect(fs.existsSync(path.join(outside, 'newdir'))).toBe(false)
+  })
+
+  it('rmdirConfined, replaceConfined and readPinnedConfined refuse it', () => {
+    fs.mkdirSync(path.join(outside, 'd'))
+    const sneaky = root + '/../outside/'
+    for (const fn of [
+      () => host.rmdirConfined(sneaky + 'd'),
+      () => host.replaceConfined(path.join(root, 'a.txt'), sneaky + 'dst'),
+      () => host.replaceConfined(sneaky + 'victim.txt', path.join(root, 'dst')),
+      () => host.readPinnedConfined(
+        sneaky + 'victim.txt',
+        crypto.createHash('sha256').update('S').digest('hex')),
+    ]) {
+      expect(refusal(fn)).toBeInstanceOf(host.ConfinementError)
+    }
+    expect(fs.existsSync(path.join(outside, 'd'))).toBe(true)
+    expect(fs.existsSync(path.join(outside, 'victim.txt'))).toBe(true)
+    expect(fs.existsSync(path.join(outside, 'dst'))).toBe(false)
+    expect(fs.existsSync(path.join(root, 'dst'))).toBe(false)
+  })
+
+  it.each([
+    ['a `..` that stays inside the root', '/sub/../a.txt'],
+    ['a doubled separator', '//a.txt'],
+    ['a `.` component', '/./a.txt'],
+    ['a leaf that is itself `..`', '/sub/..'],
+    ['a trailing separator', '/sub/'],
+  ])('refuses %s even inside the root', (_label, tail) => {
+    const e = refusal(() => host.removeConfined(root + tail))
+    expect(e).toBeInstanceOf(host.ConfinementError)
+    expect(fs.existsSync(path.join(root, 'a.txt'))).toBe(true)
+    expect(fs.existsSync(path.join(root, 'sub'))).toBe(true)
+  })
+
+  it('a resolved path still works', () => {
+    host.mkdirConfined(host.resolveWithin('d'))
+    host.removeConfined(host.resolveWithin('a.txt'))
+    host.rmdirConfined(host.resolveWithin('d'))
+    expect(fs.existsSync(path.join(root, 'a.txt'))).toBe(false)
+    expect(fs.existsSync(path.join(root, 'd'))).toBe(false)
   })
 })

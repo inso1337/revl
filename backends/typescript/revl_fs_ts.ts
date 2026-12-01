@@ -503,6 +503,27 @@ function rawResolveWithin(p: string): string {
 // how a checked path becomes as safe a syscall as node allows
 // ---------------------------------------------------------------------------
 
+/** Refuse a syscall-time path that `resolveWithin` did not produce. It returns
+ * an absolute, symlink-resolved, normalised path, so one that `path.normalize`
+ * would change, or that carries a `..` component, was never admitted by it.
+ * `isWithin` is a string prefix test and `path.relative` collapses `..`, so
+ * `<root>/../outside/x` would otherwise pass both and walk out of the root.
+ * Peer of py `_refuse_unnormalised`. */
+function refuseUnnormalised(p: string): void {
+  // `path.normalize` keeps a trailing separator where py `normpath` strips it,
+  // and a trailing one makes the kernel follow a symlink leaf; refuse it too
+  // (a bare filesystem root is the one path that legitimately ends in one).
+  if (typeof p !== 'string' || p.split(path.sep).includes('..')
+      || path.normalize(p) !== p
+      || (p.endsWith(path.sep) && p !== path.parse(p).root)) {
+    throw new ConfinementError(
+      'EOUTSIDE',
+      'syscall-time paths must be normalised paths inside the session '
+      + 'workspace root',
+      sanitized(p))
+  }
+}
+
 /** Refuse `realDir` unless every component from the workspace root down to it
  * is a REAL directory, checked by `lstat` so a symlink is refused by TYPE and a
  * dangling link (which realpath normalizes happily) is caught too.
@@ -517,6 +538,7 @@ function rawResolveWithin(p: string): string {
  * (`O_NOFOLLOW` at the leaf, an `(dev, ino)` identity check against the fd). */
 function assertRealDirChain(realDir: string): void {
   const root = workspaceRoot()
+  refuseUnnormalised(realDir)
   if (!isWithin(root, realDir)) {
     throw new ConfinementError(
       'EOUTSIDE', 'path escapes the session workspace root', realDir)
@@ -545,6 +567,7 @@ function assertRealDirChain(realDir: string): void {
  * no op may replace or remove the workspace root. Peer of py `_split`. */
 function splitLeaf(real: string): [string, string] {
   const root = workspaceRoot()
+  refuseUnnormalised(real)
   if (real === root) {
     throw new ConfinementError(
       'EWORKSPACE', 'the workspace root itself is not a valid target', real)
