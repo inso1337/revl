@@ -71,4 +71,4 @@ fn emptyArgument() -> List[Int] { return listIdentity([]) }
 fn nestedEmpty() -> List[List[Int]] { return [[]] }
 fn emptyRecord() -> Batch { return { items: [] } }
 fn emptyVariant() -> Bundle { return Packed([]) }
-fn escapes() -> Str { return "\"\\\n\r\t" }
+fn escapes() -> Str { return "\"\\\\n\\r\\t" }
