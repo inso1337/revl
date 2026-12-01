@@ -30,6 +30,18 @@ block declares what it *is*, in its fence, and every kind gets a real check:
     ```revl reject T1       MUST NOT COMPILE; with a code, the diagnostic's
                             `revl.diagnostics.classify()` code must match.
 
+A plain ```revl block that is a composition or layer document (`composition
+Demo { ... }`, `layer PgSwap for Demo { ... }`) is not a module, and the module
+compiler refuses it by name (issue #3532). Such a block is checked on the
+composition path instead: it must parse, and it must pass the document rules
+that path applies before it reads any row file (one composition per document
+and no layer beside it, `sole_composition`; a layer document holds exactly one
+layer and ONLY layer operations, 426 §6.1). The row and layer files a doc
+example names do not exist, so resolution itself is not run. Any module
+declarations beside the composition (components, services, fns) are compiled
+on the module path with the composition and layer declarations blanked out,
+so a component in such a block is held to the same check as anywhere else.
+
 The convention is written up in docs/conformance.md ("Doc examples are
 compiled"), and every failure below reprints it, so an author who trips the
 gate never has to go looking.
@@ -54,7 +66,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from revl import RevlError, compile_source  # noqa: E402
+from revl.compiler import _has_module_decls  # noqa: E402
+from revl.composition import sole_composition  # noqa: E402
 from revl.diagnostics import classify  # noqa: E402
+from revl.parser import Parser  # noqa: E402
 
 # Files whose snippets are swept. README plus every doc; a new doc is covered
 # the moment it is added, which is the point — an opt-in list would rot the
@@ -158,6 +173,77 @@ def _compile(source: str) -> dict | None:
     return None
 
 
+# The module path's refusal of a composition/layer document (issue #3532). A
+# plain block refused with exactly this is routed to the composition path.
+PRELINKER_REFUSAL = re.compile(
+    r"^this is a (composition|layer) document \(`(composition|layer) [^`]*`\), "
+    r"not a module")
+
+# What a layer document may not declare (426 §6.1, `_load_layer`).
+LAYER_FOREIGN = ("components", "services", "externs", "fn_decls", "compositions")
+
+
+class _SpanParser(Parser):
+    """The parser, recording the source span of every top-level composition
+    and layer declaration it reads, so the module declarations beside them can
+    be compiled on their own."""
+
+    def __init__(self, source: str, filename: str):
+        super().__init__(source, filename)
+        self.spans: list[tuple[int, int]] = []
+
+    def _spanned(self, parse, *args):
+        first = self.pos
+        if (first > 0 and self.toks[first - 1].kind == "ident"
+                and self.toks[first - 1].value == "site"):
+            first -= 1  # `site layer ...`: the parser consumed `site` already
+        decl = parse(*args)
+        self.spans.append((self.toks[first].start, self.toks[self.pos - 1].end))
+        return decl
+
+    def composition_decl(self):
+        return self._spanned(super().composition_decl)
+
+    def layer_decl(self, site: bool):
+        return self._spanned(super().layer_decl, site)
+
+
+def _without_spans(body: str, spans: list[tuple[int, int]]) -> str:
+    """`body` with each span blanked, newlines kept so line numbers hold."""
+    chars = list(body)
+    for start, end in spans:
+        for i in range(start, end):
+            if chars[i] != "\n":
+                chars[i] = " "
+    return "".join(chars)
+
+
+def _check_prelinker_document(body: str) -> str | None:
+    """None when a composition/layer document passes the composition path's
+    document rules and its module declarations compile, else what is wrong."""
+    parser = _SpanParser(body, "<doc>")
+    try:
+        program = parser.parse()
+        if program.compositions:
+            sole_composition(program, "<doc>")
+    except RevlError as error:
+        return _render(classify(error))
+    if program.layers and not program.compositions:
+        foreign = [kind for kind in LAYER_FOREIGN if getattr(program, kind)]
+        if foreign:
+            return (f"a layer document contains ONLY layer operations (426 §6.1), "
+                    f"but this one also declares {', '.join(foreign)}")
+        if len(program.layers) != 1:
+            return (f"one layer per document (426 §1.2), but this one declares "
+                    f"{len(program.layers)}")
+    if _has_module_decls(program):
+        diagnostic = _compile(_without_spans(body, parser.spans))
+        if diagnostic is not None:
+            return ("its module declarations, compiled without the composition "
+                    f"and layer declarations, do not compile: {_render(diagnostic)}")
+    return None
+
+
 def _is_syntax(diagnostic: dict) -> bool:
     return (diagnostic.get("category") in ("parse", "lex")
             or bool(SYNTAX_MESSAGE.match(diagnostic["message"])))
@@ -189,6 +275,13 @@ def test_doc_example(block: Block):
 
     if block.marker == "":
         diagnostic = _compile(block.body)
+        if diagnostic is not None and PRELINKER_REFUSAL.match(diagnostic["message"]):
+            problem = _check_prelinker_document(block.body)
+            assert problem is None, (
+                f"{block.where}: this block is a composition/layer document, "
+                f"and it fails the composition path's document rules.\n\n"
+                f"  {problem}\n\n{_numbered(block.body)}\n{HOWTO}")
+            return
         assert diagnostic is None, (
             f"{block.where}: this block is fenced as a complete revl program, "
             f"and it does not compile.\n\n"
@@ -357,6 +450,42 @@ def test_a_rejection_block_pins_its_diagnostic_code():
     message = _gate("reject", REJECTED, argument="G4")
     assert message is not None
     assert "came back as T1" in message
+
+
+COMPOSITION = ('composition Demo {\n  row @db from "db.rvl" provides db\n'
+               '  stack "layers/pg_swap.rvl"\n}')
+LAYER = ('layer PgSwap for Demo {\n  touches key("db")\n'
+         '  replace key("db") with row @db from "pg.rvl" provides db\n}')
+
+
+def test_a_composition_document_is_checked_on_the_composition_path():
+    assert _gate("", COMPOSITION) is None
+    assert _gate("", LAYER) is None
+
+
+def test_a_composition_document_that_breaks_the_document_rules_fails():
+    message = _gate("", COMPOSITION + "\n" + COMPOSITION.replace("Demo", "Other"))
+    assert message is not None
+    assert "declares 2 compositions" in message
+    message = _gate("", LAYER + "\n" + LAYER.replace("PgSwap", "Again"))
+    assert message is not None
+    assert "one layer per document" in message
+
+
+def test_a_composition_beside_a_rotted_component_fails():
+    message = _gate("", COMPOSITION + "\n"
+                    "component X requires db: Missing provides c: AlsoMissing {}")
+    assert message is not None
+    assert "unknown service `Missing`" in message
+
+
+def test_a_composition_beside_a_working_component_passes():
+    assert _gate("", COMPOSITION + "\n" + WORKING_FLAGSHIP) is None
+
+
+def test_a_composition_document_with_a_syntax_error_fails():
+    message = _gate("", COMPOSITION.replace("provides db", "provides"))
+    assert message is not None
 
 
 def test_an_unknown_marker_is_refused():
