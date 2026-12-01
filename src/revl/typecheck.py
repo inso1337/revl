@@ -2762,11 +2762,17 @@ def _infer_ast(expr, tenv: dict, types: dict, filename: str | None = None) -> st
         # field-checked against its own shape — the same three §3 rules, named
         # against the structural type. This is the path that used to escape.
         struct = structural_fields(base_t)
-        spec = types.get(base_t)
+        # issue #3844: an APPLIED generic record (`Box[Int]`) resolves at its
+        # instantiation - `nominal_record_fields` looks the HEAD up and
+        # substitutes the type arguments into the declared field types, so
+        # `{ b | n = e }` on a `Box[Int]` base is checked like the non-generic
+        # case. The old `types.get(base_t)` looked the whole applied name up
+        # and never found it, so every generic record instance was refused.
+        nominal = nominal_record_fields(base_t, types)
         if struct is not None:
             declared = struct
-        elif spec is not None and spec.get("kind") == "record":
-            declared = spec.get("fields", {})
+        elif nominal is not None:
+            declared = nominal
         else:
             declared = None
         # Without a filename this is the non-raising oracle: report the type
@@ -2794,15 +2800,15 @@ def _infer_ast(expr, tenv: dict, types: dict, filename: str | None = None) -> st
                 check_ast(value, declared.get(name), tenv, types, filename,
                           f"update of field `{name}`")
             return base_t
-        if spec is None or spec.get("kind") != "record":
+        if declared is None:
             raise RevlError(
                 filename, line,
                 f"record update requires a record type, "
                 f"`{render_type(base_t) or 'unknown'}` is not one",
                 hint="`{r | f = e}` copies `r` with field `f` replaced — it only "
-                     "applies to a named record type (docs/records.md §2)",
+                     "applies to a named record type, applied generics included "
+                     "(docs/records.md §2)",
             )
-        declared = spec.get("fields", {})
         for name, value in expr.updates:
             if name not in declared:
                 raise RevlError(

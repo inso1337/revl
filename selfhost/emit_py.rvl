@@ -3879,10 +3879,14 @@ fn py_type(raw: Str) -> Str {
 
 // `_ann`: render a field/payload annotation, quoting a forward reference (a
 // mentioned type name not yet emitted) so Python's eager annotation eval holds.
-fn type_ann(ftype: Str, all_names: List[Str], emitted: List[Str]) -> Str {
+fn type_ann(ftype: Str, all_names: List[Str], emitted: List[Str], params: List[Str]) -> Str {
   let rendered = py_type(ftype)
   for (tok of ident_tokens(ftype)) {
-    if (list_contains(all_names, tok) && !list_contains(emitted, tok)) { return py_repr(rendered) }
+    // issue #3844 (ported): a generic record's own type PARAMETER is quoted
+    // like a forward ref - `type Box[T] = { v: T }` would otherwise emit
+    // `class Box: v: T` and fail to LOAD (Python evaluates class-body
+    // annotations at class-definition time, `NameError: name 'T'`).
+    if ((list_contains(all_names, tok) && !list_contains(emitted, tok)) || list_contains(params, tok)) { return py_repr(rendered) }
   }
   return rendered
 }
@@ -3929,9 +3933,10 @@ fn emit_types(types: Any) -> List[Str] {
       let fields = value_field(spec, "fields")
       let fkeys = value_keys(fields)
       if (fkeys.length() == 0) { out = out.push(line(1, "pass")) }
+      let params = value_list(value_opt(spec, "params") ?? [])
       for (f of fkeys) {
         let ftype = value_str(value_field(fields, f))
-        out = out.push(line(1, `${mangle_kw(f)}: ${type_ann(ftype, all_names, emitted)}`))
+        out = out.push(line(1, `${mangle_kw(f)}: ${type_ann(ftype, all_names, emitted, params)}`))
       }
       emitted = emitted.push(name)
     } else {

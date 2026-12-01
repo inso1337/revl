@@ -5039,11 +5039,17 @@ def _emit_types(types: dict) -> "_Lines":
     all_names = {_ident(name, "type name") for name in types}
     emitted: set[str] = set()
 
-    def _ann(ftype: str) -> str:
-        """Render one field/payload annotation, quoting forward refs."""
+    def _ann(ftype: str, params: frozenset[str] = frozenset()) -> str:
+        """Render one field/payload annotation, quoting forward refs.
+
+        A generic record's own type PARAMETERS are quoted the same way (issue
+        #3844): `type Box[T] = { v: T }` would otherwise emit `class Box: v: T`
+        and Python evaluates class-body annotations at class-definition time,
+        so the module failed to LOAD with `NameError: name 'T' is not defined`
+        before any record update on a `Box[Int]` could even run."""
         rendered = _py_type(ftype)
         mentioned = set(re.findall(r"[A-Za-z_]\w*", ftype))
-        if mentioned & (all_names - emitted):
+        if mentioned & (all_names - emitted) or mentioned & params:
             return repr(rendered)
         return rendered
 
@@ -5053,6 +5059,7 @@ def _emit_types(types: dict) -> "_Lines":
             out.add(0, f"class {name}:")
             if not spec["fields"]:
                 out.add(1, "pass")
+            params = frozenset(spec.get("params") or ())
             for field, ftype in spec["fields"].items():
                 # the field is a class attribute name here (a real Python
                 # identifier), so a keyword-named field is renamed; record
@@ -5060,7 +5067,7 @@ def _emit_types(types: dict) -> "_Lines":
                 # rename never has to agree with a runtime attribute access,
                 # and it stays INJECTIVE so two revl fields can never collapse
                 # onto one annotation (item 165)
-                out.add(1, f"{_mangle_kw(field)}: {_ann(ftype)}")
+                out.add(1, f"{_mangle_kw(field)}: {_ann(ftype, params)}")
             emitted.add(name)
         else:
             out.add(0, f"class {name}:")
