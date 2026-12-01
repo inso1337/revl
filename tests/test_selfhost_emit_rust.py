@@ -351,6 +351,10 @@ CORPUS = [
                              #   pass #919): `Option<T>` stores its payload
                              #   INLINE in Rust, so a field that recurses through
                              #   `Opt[Node]` is declared `Box<Option<Node>>`
+    "record_field_coercion.rvl",  # issue #3873: a record literal AND a record
+                             #   update whose fields need the Any coercion and
+                             #   the Box wrap for a recursive field, in both
+                             #   emitters byte-identically
     "twin_alias.rvl",        # issue #2328 remaining slice (reference alias:
                              #   item 268): an unbuilt same-shape record is a
                              #   `pub type Bind = Param;`, not a second struct

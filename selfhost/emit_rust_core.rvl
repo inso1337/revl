@@ -10,6 +10,7 @@
 // file; see the header of selfhost/emit_rust.rvl for the file layout.
 
 use "../stdlib/value.rvl" {
+  value_has,
   value_kind,
   value_is_null,
   value_field,
@@ -404,7 +405,7 @@ pub fn is_builtin_ctor(name: Str) -> Bool {
 // function's reused names (`ctx.multi_use`), `mf` the pre-order ordinals of the
 // `for` nodes whose iterable may move (`ctx.movable_for_iterables`), and `fo` the
 // ordinal the next rendered `for` takes; all three are empty outside a module fn.
-pub type RsCtx = { vt: Map[Str, Str], fr: Map[Str, Str], ca: Map[Str, Str], cp: Map[Str, Str], rbf: Map[Str, Str], tn: Map[Str, Str], rn: Map[Str, Str], fb: Map[Str, List[Int]], bp: Map[Str, Str], flb: Map[Str, List[Int]], lp: Map[Str, Str], ft: Map[Str, Str], mu: Map[Str, Str], mf: List[Int], fo: Int, fp: Map[Str, List[Str]], tp: List[Str], dz: Map[Str, Str], cr: Str, rm: Map[Str, Str] }
+pub type RsCtx = { vt: Map[Str, Str], fr: Map[Str, Str], ca: Map[Str, Str], cp: Map[Str, Str], rbf: Map[Str, Str], bf: Map[Str, Map[Str, Bool]], rp: Map[Str, Str], tn: Map[Str, Str], rn: Map[Str, Str], fb: Map[Str, List[Int]], bp: Map[Str, Str], flb: Map[Str, List[Int]], lp: Map[Str, Str], ft: Map[Str, Str], mu: Map[Str, Str], mf: List[Int], fo: Int, fp: Map[Str, List[Str]], tp: List[Str], dz: Map[Str, Str], cr: Str, rm: Map[Str, Str] }
 // `cr` is the declared return of the function being rendered ("" in a test),
 // the type a `return` hands its expression (issue #2545). `rm` holds, while a
 // `return` expression renders, the names it reads once outside any arrow
@@ -412,22 +413,22 @@ pub type RsCtx = { vt: Map[Str, Str], fr: Map[Str, Str], ca: Map[Str, Str], cp: 
 // The user-type tables, built once from the document's `types` and shared by
 // every function's ctx (the reference builds `_V3Ctx` per function-list, reusing
 // the same type tables); paired with the type-NAME set for `rust_type`.
-pub type RsTypeTables = { ca: Map[Str, Str], cp: Map[Str, Str], rbf: Map[Str, Str], tn: Map[Str, Str], ft: Map[Str, Str] }
+pub type RsTypeTables = { ca: Map[Str, Str], cp: Map[Str, Str], rbf: Map[Str, Str], bf: Map[Str, Map[Str, Bool]], rp: Map[Str, Str], tn: Map[Str, Str], ft: Map[Str, Str] }
 // A statement-emission result: the lines produced AND the threaded ctx, since
 // revl has no shared mutable state and a `let` inside an `if`/`while`/`for` block
 // is visible to every later statement (the reference mutates one `ctx` in place).
 pub type Sout = { lines: List[Str], ctx: RsCtx }
 
 pub fn set_vt(ctx: RsCtx, k: Str, v: Str) -> RsCtx {
-  return { vt: ctx.vt.set(k, v), fr: ctx.fr, ca: ctx.ca, cp: ctx.cp, rbf: ctx.rbf, tn: ctx.tn, rn: ctx.rn, fb: ctx.fb, bp: ctx.bp, flb: ctx.flb, lp: ctx.lp, ft: ctx.ft, mu: ctx.mu, mf: ctx.mf, fo: ctx.fo, fp: ctx.fp, tp: ctx.tp, dz: ctx.dz, cr: ctx.cr, rm: ctx.rm }
+  return { vt: ctx.vt.set(k, v), fr: ctx.fr, ca: ctx.ca, cp: ctx.cp, rbf: ctx.rbf, bf: ctx.bf, rp: ctx.rp, tn: ctx.tn, rn: ctx.rn, fb: ctx.fb, bp: ctx.bp, flb: ctx.flb, lp: ctx.lp, ft: ctx.ft, mu: ctx.mu, mf: ctx.mf, fo: ctx.fo, fp: ctx.fp, tp: ctx.tp, dz: ctx.dz, cr: ctx.cr, rm: ctx.rm }
 }
 // Swap in a fresh rename map (the component-capture scope for one render).
 pub fn set_rn(ctx: RsCtx, rn: Map[Str, Str]) -> RsCtx {
-  return { vt: ctx.vt, fr: ctx.fr, ca: ctx.ca, cp: ctx.cp, rbf: ctx.rbf, tn: ctx.tn, rn: rn, fb: ctx.fb, bp: ctx.bp, flb: ctx.flb, lp: ctx.lp, ft: ctx.ft, mu: ctx.mu, mf: ctx.mf, fo: ctx.fo, fp: ctx.fp, tp: ctx.tp, dz: ctx.dz, cr: ctx.cr, rm: ctx.rm }
+  return { vt: ctx.vt, fr: ctx.fr, ca: ctx.ca, cp: ctx.cp, rbf: ctx.rbf, bf: ctx.bf, rp: ctx.rp, tn: ctx.tn, rn: rn, fb: ctx.fb, bp: ctx.bp, flb: ctx.flb, lp: ctx.lp, ft: ctx.ft, mu: ctx.mu, mf: ctx.mf, fo: ctx.fo, fp: ctx.fp, tp: ctx.tp, dz: ctx.dz, cr: ctx.cr, rm: ctx.rm }
 }
 // Swap in a fresh var_types map (a provide-method seeds params/map-bindings).
 pub fn set_vts(ctx: RsCtx, vt: Map[Str, Str]) -> RsCtx {
-  return { vt: vt, fr: ctx.fr, ca: ctx.ca, cp: ctx.cp, rbf: ctx.rbf, tn: ctx.tn, rn: ctx.rn, fb: ctx.fb, bp: ctx.bp, flb: ctx.flb, lp: ctx.lp, ft: ctx.ft, mu: ctx.mu, mf: ctx.mf, fo: ctx.fo, fp: ctx.fp, tp: ctx.tp, dz: ctx.dz, cr: ctx.cr, rm: ctx.rm }
+  return { vt: vt, fr: ctx.fr, ca: ctx.ca, cp: ctx.cp, rbf: ctx.rbf, bf: ctx.bf, rp: ctx.rp, tn: ctx.tn, rn: ctx.rn, fb: ctx.fb, bp: ctx.bp, flb: ctx.flb, lp: ctx.lp, ft: ctx.ft, mu: ctx.mu, mf: ctx.mf, fo: ctx.fo, fp: ctx.fp, tp: ctx.tp, dz: ctx.dz, cr: ctx.cr, rm: ctx.rm }
 }
 // Whether a `ca`/`rbf` entry names a usable (unique) type; the `<<AMBIG>>`
 // sentinel and a missing key both mean "not a byte-exact target here".
@@ -438,14 +439,251 @@ pub fn resolved(name: Str) -> Bool { return name != "" && name != "<<AMBIG>>" }
 // literal side (`[k for k, _ in fields]`) reduce to the same key. `list_sort`
 // (the list kit) is exactly the codepoint `sorted(..)` the reference uses.
 pub fn rs_sorted_key(names: List[Str]) -> Str { return list_sort(names).join(",") }
+// `_inline_cycle_target`: the bare user type a declared field/case type reaches
+// with NO heap indirection in between, or "" when the type cannot make its
+// owner infinite-size. Rust stores `Vec`/`HashMap` payloads on the heap, so a
+// `List[T]`/`Map[K, T]` wrapper already breaks a containment cycle;
+// `Option`/`Result` store their payload INLINE, so `Opt[Node]` is exactly as
+// infinite as a bare `Node` field (E0072/E0391, issue #919). A wrapper chain is
+// unwrapped all the way down (`Opt[Opt[Node]]` is still inline) and the first
+// heap-backed wrapper on the way stops the walk. Returns the RAW name as it
+// appears in `types`, matching the boxed-edge keys.
+pub fn inline_cycle_target(ftype: Str, types: Any) -> Str {
+  var t = ftype
+  var seen = 0
+  while (true) {
+    let lb = t.indexOf("[")
+    if (!t.endsWith("]") || lb <= 0) {
+      // A bare name is direct containment exactly when it is a declared type.
+      if (value_has(types, t)) { return t }
+      return ""
+    }
+    let head = t.slice(0, lb)
+    let inner = t.slice(lb + 1, t.length() - 1)
+    if (head == "Opt") {
+      t = strip_spaces(inner)
+    } else {
+      if (head == "Result") {
+        // Both payloads are inline; an edge exists if EITHER one recurses.
+        for (part of split_generic(inner)) {
+          let target = inline_cycle_target(part, types)
+          if (target != "") { return target }
+        }
+        return ""
+      } else {
+        // `List`/`Map`/anything else: heap-backed (or unknown), no edge.
+        return ""
+      }
+    }
+    seen = seen + 1
+    if (seen > 64) { return "" }
+  }
+  return ""
+}
+
+// A containment edge the boxing pass reasons over: `owner` reaches `target`
+// through a variant `case` payload or a record `field`, with no heap-backed
+// wrapper in between.
+pub type BoxEdge = { owner: Str, kind: Str, member: Str, target: Str }
+
+// `_recursive_boxed_edges` result: the case edges and field edges to
+// Box-indirect, keyed by the RAW owner name and the RAW case/field name so the
+// declaration, the constructor and the record literal all agree.
+pub type BoxedEdges = { cases: Map[Str, Map[Str, Bool]], fields: Map[Str, Map[Str, Bool]] }
+
+pub fn edge_is_boxed(m: Map[Str, Map[Str, Bool]], owner: Str, member: Str) -> Bool {
+  if (!m.has(owner)) { return false }
+  return match m.lookup(owner) { Some(v) => v.has(member), None => false }
+}
+
+pub fn edge_box(m: Map[Str, Map[Str, Bool]], owner: Str, member: Str) -> Map[Str, Map[Str, Bool]] {
+  var members: Map[Str, Bool] = Map.empty()
+  if (m.has(owner)) {
+    members = match m.lookup(owner) { Some(v) => v, None => Map.empty() }
+  }
+  return m.set(owner, members.set(member, true))
+}
+
+pub fn edges_of(adj: Map[Str, List[BoxEdge]], node: Str) -> List[BoxEdge] {
+  return match adj.lookup(node) { Some(v) => v, None => [] }
+}
+
+// Can `goal` be reached from `start` with the already-boxed (now-indirected)
+// edges removed? Breadth-first, so a visited set bounds a cyclic graph.
+pub fn boxed_reaches(start: Str, goal: Str, adj: Map[Str, List[BoxEdge]],
+                 cases: Map[Str, Map[Str, Bool]],
+                 fields: Map[Str, Map[Str, Bool]]) -> Bool {
+  var seen: Map[Str, Bool] = Map.empty()
+  var queue = [start]
+  var cursor = 0
+  while (cursor < queue.length()) {
+    let node = queue[cursor]
+    cursor = cursor + 1
+    for (e of edges_of(adj, node)) {
+      if (e.kind == "case") {
+        if (edge_is_boxed(cases, node, e.member)) { continue }
+      } else {
+        if (edge_is_boxed(fields, node, e.member)) { continue }
+      }
+      if (e.target == goal) { return true }
+      if (!seen.has(e.target)) {
+        seen = seen.set(e.target, true)
+        queue = queue.push(e.target)
+      }
+    }
+  }
+  return false
+}
+
+// `_recursive_boxed_edges`: the case/field edges that must be `Box`-indirected
+// so a recursive ADT is finite-sized on the Rust tier (E0072), which also
+// breaks the drop-check cycle those types otherwise trigger (E0391).
+//
+// Greedy feedback-edge selection. An edge owner -> target lies on a cycle iff
+// `target` can still reach `owner`; box the first such edge, preferring enum
+// payloads (in declaration order) over struct fields, then repeat until no
+// cycle remains. Each pass boxes at most one edge, so this terminates.
+pub fn recursive_boxed_edges(types: Any) -> BoxedEdges {
+  var adj: Map[Str, List[BoxEdge]] = Map.empty()
+  var enum_edges: List[BoxEdge] = []
+  var field_edges: List[BoxEdge] = []
+  for (name of value_keys(types)) {
+    let spec = value_field(types, name)
+    let kind = value_str(value_field(spec, "kind"))
+    var edges: List[BoxEdge] = []
+    if (kind == "record") {
+      let fields = value_field(spec, "fields")
+      for (field of value_keys(fields)) {
+        let target = inline_cycle_target(value_str(value_field(fields, field)), types)
+        if (target != "") {
+          let e: BoxEdge = { owner: name, kind: "field", member: field, target: target }
+          edges = edges.push(e)
+          field_edges = field_edges.push(e)
+        }
+      }
+    } else {
+      if (kind == "variant") {
+        for (case of value_list(value_field(spec, "cases"))) {
+          let target = inline_cycle_target(value_str(value_field(case, "payload")), types)
+          if (target != "") {
+            let e: BoxEdge = { owner: name, kind: "case", member: value_str(value_field(case, "name")), target: target }
+            edges = edges.push(e)
+            enum_edges = enum_edges.push(e)
+          }
+        }
+      }
+    }
+    adj = adj.set(name, edges)
+  }
+  var cases: Map[Str, Map[Str, Bool]] = Map.empty()
+  var fields: Map[Str, Map[Str, Bool]] = Map.empty()
+  var changed = true
+  while (changed) {
+    changed = false
+    for (e of enum_edges) {
+      if (edge_is_boxed(cases, e.owner, e.member)) { continue }
+      if (boxed_reaches(e.target, e.owner, adj, cases, fields)) {
+        cases = edge_box(cases, e.owner, e.member)
+        changed = true
+        break
+      }
+    }
+    if (changed) { continue }
+    for (e of field_edges) {
+      if (edge_is_boxed(fields, e.owner, e.member)) { continue }
+      if (boxed_reaches(e.target, e.owner, adj, cases, fields)) {
+        fields = edge_box(fields, e.owner, e.member)
+        changed = true
+        break
+      }
+    }
+  }
+  let result: BoxedEdges = { cases: cases, fields: fields }
+  return result
+}
+
+
 
 // `_V3Ctx`'s type-table construction: fold the document `types` into the case /
 // record lookups. Ambiguity (a case name / field set shared by two decls) is
 // marked `<<AMBIG>>`, exactly where the reference stores `None`.
+// `_value_carrying_types`: the declared types whose emitted Rust item CONTAINS
+// the opaque erased `Value` (issue #3019). `cordis::Value` implements `Clone`
+// and `Debug` and nothing else, so such an item derives only those. Containment
+// is transitive; a field typed as the declaration's own type parameter is a
+// parameter, not the erased value.
+fn declaration_surfaces(spec: Any) -> List[Any] {
+  var out: List[Any] = []
+  let fields = value_field(spec, "fields")
+  for (f of value_keys(fields)) { out = out.push(value_field(fields, f)) }
+  for (case of value_list(value_field(spec, "cases"))) {
+    let payload = value_field(case, "payload")
+    if (!value_is_null(payload)) { out = out.push(payload) }
+  }
+  return out
+}
+
+// Does `surface` name a value-carrying declaration, or erase to `Value` itself?
+fn surface_reaches_value(surface: Str, types: Any, carrying: Map[Str, Bool],
+                         shadowed: List[Str]) -> Bool {
+  let t = strip_spaces(surface)
+  if (t == "" || is_fn_type(t)) { return false }
+  let lb = t.indexOf("[")
+  var head = t
+  var args: List[Str] = []
+  if (t.endsWith("]") && lb > 0) {
+    head = strip_spaces(t.slice(0, lb))
+    args = split_generic(t.slice(lb + 1, t.length() - 1))
+  }
+  if (head == "Any" || head == "Value" || head == "Row") { return true }
+  if (str_in(shadowed, head)) { return false }
+  if (head == "List" || head == "Opt" || head == "Result" || head == "Map") {
+    for (a of args) {
+      if (surface_reaches_value(a, types, carrying, shadowed)) { return true }
+    }
+    return false
+  }
+  if (head == "Str" || head == "Int" || head == "Int32" || head == "Float"
+      || head == "Bool" || head == "Bytes" || head == "Unit") { return false }
+  if (!value_has(types, head)) { return true }
+  for (a of args) {
+    if (surface_reaches_value(a, types, carrying, shadowed)) { return true }
+  }
+  return carrying.has(head)
+}
+
+pub fn value_carrying_types(types: Any) -> Map[Str, Bool] {
+  var carrying: Map[Str, Bool] = Map.empty()
+  var changed = true
+  while (changed) {
+    changed = false
+    for (name of value_keys(types)) {
+      if (carrying.has(name)) { continue }
+      let spec = value_field(types, name)
+      var shadowed: List[Str] = []
+      for (p of value_list(value_field(spec, "params"))) {
+        shadowed = shadowed.push(value_str(p))
+      }
+      var hits = false
+      for (surface of declaration_surfaces(spec)) {
+        if (surface_reaches_value(value_str(surface), types, carrying, shadowed)) {
+          hits = true
+        }
+      }
+      if (hits) {
+        carrying = carrying.set(name, true)
+        changed = true
+      }
+    }
+  }
+  return carrying
+}
+
 pub fn rs_build_type_tables(types: Any) -> RsTypeTables {
   var ca: Map[Str, Str] = Map.empty()
   var cp: Map[Str, Str] = Map.empty()
   var rbf: Map[Str, Str] = Map.empty()
+  var rp: Map[Str, Str] = Map.empty()
   var tn: Map[Str, Str] = Map.empty()
   var ft: Map[Str, Str] = Map.empty()
   for (name of value_keys(types)) {
@@ -463,6 +701,12 @@ pub fn rs_build_type_tables(types: Any) -> RsTypeTables {
     }
     tn = tn.set(name, entry)
     if (kind == "record") {
+      let rparams = value_list(value_field(spec, "params"))
+      if (rparams.length() > 0) {
+        var rpnames: List[Str] = []
+        for (p of rparams) { rpnames = rpnames.push(value_str(p)) }
+        rp = rp.set(name, rpnames.join(","))
+      }
       let fields = value_field(spec, "fields")
       for (f of value_keys(fields)) { ft = ft.set(`${name}.${f}`, value_str(value_field(fields, f))) }
       let key = rs_sorted_key(value_keys(fields))
@@ -478,7 +722,8 @@ pub fn rs_build_type_tables(types: Any) -> RsTypeTables {
       }
     }
   }
-  return { ca: ca, cp: cp, rbf: rbf, tn: tn, ft: ft }
+  let boxed = recursive_boxed_edges(types)
+  return { ca: ca, cp: cp, rbf: rbf, bf: boxed.fields, rp: rp, tn: tn, ft: ft }
 }
 
 // `_V3Ctx.record_type_for_fields`: a record literal's nominal struct type, from
@@ -1492,7 +1737,7 @@ fn render_arrow(node: Any, ctx: RsCtx) -> Str {
     ps = ps.push(param)
     i = i + 1
   }
-  let inner = { vt: vt, fr: ctx.fr, ca: ctx.ca, cp: ctx.cp, rbf: ctx.rbf, tn: ctx.tn, rn: rn, fb: ctx.fb, bp: bp, flb: ctx.flb, lp: lp, ft: ctx.ft, mu: ctx.mu, mf: ctx.mf, fo: ctx.fo, fp: ctx.fp, tp: ctx.tp, dz: ctx.dz, cr: ctx.cr, rm: ctx.rm }
+  let inner = { vt: vt, fr: ctx.fr, ca: ctx.ca, cp: ctx.cp, rbf: ctx.rbf, bf: ctx.bf, rp: ctx.rp, tn: ctx.tn, rn: rn, fb: ctx.fb, bp: bp, flb: ctx.flb, lp: lp, ft: ctx.ft, mu: ctx.mu, mf: ctx.mf, fo: ctx.fo, fp: ctx.fp, tp: ctx.tp, dz: ctx.dz, cr: ctx.cr, rm: ctx.rm }
   return `move |${ps.join(", ")}| { ${render_expr(value_field(node, "body"), inner)} }`
 }
 
@@ -1521,17 +1766,59 @@ pub fn render_field(node: Any, ctx: RsCtx) -> Str {
 // the struct, so a reused non-Copy bare variable is `.clone()`d (`_by_value_arg`),
 // matching the reference — `{ name: n, .. }` becomes `Person { name: n.clone(), .. }`
 // when `n: Str`. The struct name is inferred from the (sorted) field set.
+// `_coerce_any_arg`: box a concrete scalar value that flows into an `Any`/`Value`
+// field (issue #3019) - the field holds `cordis::Value` and an `i64`/`String`
+// does not implement `Into<Value>`, so wrap it into the SAME representation the
+// reader recovers. Fires only when the declared field type erases to `Value` AND
+// the value's inferred surface type is a known concrete scalar (or `List[Any]`);
+// a value already typed `Any`/`Value` is left untouched so pass-through never
+// double-boxes. A non-finite `Float` has no faithful `From` mapping, so it boxes
+// through a checked `Number::from_f64` that refuses it.
+pub fn coerce_any_arg(arg_node: Any, rendered: Str, param_type: Str, ctx: RsCtx) -> Str {
+  if (param_type == "" || is_fn_type(param_type)) { return rendered }
+  let arg_ty = v3_infer_type(arg_node, ctx)
+  if (!str_in(["Str", "Int", "Int32", "Float", "Bool"], arg_ty)
+      && arg_ty != "List[Any]" && arg_ty != "List[Value]") { return rendered }
+  if (rust_type_t(param_type, ctx.tn) != "Value") { return rendered }
+  if (arg_ty == "Float") {
+    return `Value::new(match serde_json::Number::from_f64(${rendered}) { Some(_n) => serde_json::Value::Number(_n), None => panic!("a non-finite Float has no representation in a dynamic value") })`
+  }
+  if (arg_ty == "List[Any]" || arg_ty == "List[Value]") {
+    return `Value::new(serde_json::Value::Array((${rendered}).iter().map(|_e| _e.downcast::<serde_json::Value>().map(|_j| (*_j).clone()).unwrap_or(serde_json::Value::Null)).collect::<Vec<serde_json::Value>>()))`
+  }
+  return `Value::new(serde_json::Value::from(${rendered}))`
+}
+
+// The reference's per-field rule for a record literal / record update
+// (`_record_field_value`, issue #3873): by-value clone, then the Any coercion
+// unless the field's declared type is one of the record's own type parameters,
+// then the `Box` wrap when the boxing pass put this field behind a `Box`.
+fn record_field_value(vnode: Any, rendered0: Str, raw: Str, field: Str, ctx: RsCtx) -> Str {
+  var rendered = rendered0
+  let declared = map_get(ctx.ft, `${raw}.${field}`)
+  let plist = map_get(ctx.rp, raw)
+  var is_param = plist != "" && str_in(split_generic(plist), declared)
+  if (declared != "" && !is_param) {
+    rendered = coerce_any_arg(vnode, rendered, declared, ctx)
+  }
+  if (edge_is_boxed(ctx.bf, raw, field)) {
+    rendered = `Box::new(${rendered})`
+  }
+  return rendered
+}
+
 fn render_record(node: Any, ctx: RsCtx) -> Str {
   let fields = value_list(value_field(node, "fields"))
   var names = []
   for (f of fields) { names = names.push(value_str(value_at(f, 0))) }
+  let raw = map_get(ctx.rbf, rs_sorted_key(names))
   let tn = record_type_for_fields(ctx, names)
   var body = []
   for (f of fields) {
     let k = value_str(value_at(f, 0))
     let vnode = value_at(f, 1)
     let r = by_value_arg(vnode, render_expr(vnode, ctx), ctx)
-    body = body.push(`${rs_mangle(k)}: ${r}`)
+    body = body.push(`${rs_mangle(k)}: ${record_field_value(vnode, r, raw, k, ctx)}`)
   }
   return `${tn} { ${body.join(", ")} }`
 }
@@ -1546,13 +1833,14 @@ fn render_record_update(node: Any, ctx: RsCtx) -> Str {
   let base_ty = v3_infer_type(base_node, ctx)
   if (base_ty == "") { return "<<UNSUPPORTED-record_update>>" }
   let tn = type_ident(base_ty)
+  let raw = base_ty
   let base = by_value_reuse(base_node, render_expr(base_node, ctx), ctx)
   var parts = []
   for (u of value_list(value_field(node, "updates"))) {
     let k = value_str(value_at(u, 0))
     let vnode = value_at(u, 1)
     let r = by_value_arg(vnode, render_expr(vnode, ctx), ctx)
-    parts = parts.push(`${rs_mangle(k)}: ${r}`)
+    parts = parts.push(`${rs_mangle(k)}: ${record_field_value(vnode, r, raw, k, ctx)}`)
   }
   let overrides = parts.join(", ")
   let tail = overrides == "" ? `..${base}` : `${overrides}, ..${base}`
@@ -2373,7 +2661,7 @@ pub fn activation_ctx(tables: RsTypeTables, fr: Map[Str, Str], map_values: Map[S
 // The reference builds this from the `functions` list for every context that
 // renders expressions (emit.py `_V3Ctx.fn_param_types`), so it is threaded in.
 pub fn plain_ctx(tables: RsTypeTables, fr: Map[Str, Str], functions: List[Any]) -> RsCtx {
-  return { vt: Map.empty(), fr: fr, ca: tables.ca, cp: tables.cp, rbf: tables.rbf, tn: tables.tn, rn: Map.empty(), fb: Map.empty(), bp: Map.empty(), flb: Map.empty(), lp: Map.empty(), ft: tables.ft, mu: Map.empty(), mf: [], fo: 0, fp: fn_params_map(functions), tp: [], dz: Map.empty(), cr: "", rm: Map.empty() }
+  return { vt: Map.empty(), fr: fr, ca: tables.ca, cp: tables.cp, rbf: tables.rbf, bf: tables.bf, rp: tables.rp, tn: tables.tn, rn: Map.empty(), fb: Map.empty(), bp: Map.empty(), flb: Map.empty(), lp: Map.empty(), ft: tables.ft, mu: Map.empty(), mf: [], fo: 0, fp: fn_params_map(functions), tp: [], dz: Map.empty(), cr: "", rm: Map.empty() }
 }
 
 // `_map_value_expr_type`: best-effort SURFACE type of an expression. "" is the
@@ -3189,7 +3477,7 @@ pub fn emit_provide_methods(comp: Any, services: Any, key: Str, srv: Str, tables
     // issue #2583: a provide-method body renders calls too, so it carries the
     // same declared parameter types the reference gives every expression
     // context (emit.py `_V3Ctx.fn_param_types`); see `plain_ctx`.
-    let ctx = { vt: vt, fr: fr, ca: tables.ca, cp: tables.cp, rbf: tables.rbf, tn: tables.tn, rn: Map.empty(), fb: borrow, bp: Map.empty(), flb: list_borrow, lp: Map.empty(), ft: tables.ft, mu: Map.empty(), mf: [], fo: 0, fp: fn_params_map(functions), tp: [], dz: Map.empty(), cr: "", rm: Map.empty() }
+    let ctx = { vt: vt, fr: fr, ca: tables.ca, cp: tables.cp, rbf: tables.rbf, bf: tables.bf, rp: tables.rp, tn: tables.tn, rn: Map.empty(), fb: borrow, bp: Map.empty(), flb: list_borrow, lp: Map.empty(), ft: tables.ft, mu: Map.empty(), mf: [], fo: 0, fp: fn_params_map(functions), tp: [], dz: Map.empty(), cr: "", rm: Map.empty() }
     if (effectful && method_has_effectful_steps(method)) {
       out = out.push(`    fn ${mn}(&self, ${ps.join(", ")}) -> ${ret} {`)
       let bl = method_body_lines(comp, method, services, ctx, 2)

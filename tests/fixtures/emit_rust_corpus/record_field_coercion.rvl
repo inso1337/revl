@@ -1,0 +1,16 @@
+// issue #3873: record field values get the same care in the self-host emitter
+// as in the reference - the Any coercion for an erased field and the Box wrap
+// for a recursive field - in BOTH a record literal and a record update.
+pub type Node = { val: Str, next: Opt[Node] }
+pub type Envelope = { name: Str, payload: Any }
+
+pub fn leaf(v: Str) -> Node { return { val: v, next: None } }
+pub fn wrap(v: Str, n: Node) -> Node { return { val: v, next: Some(n) } }
+pub fn retag(n: Node, v: Str) -> Node { return { n | val = v } }
+pub fn rehead(n: Node, m: Node) -> Node { return { n | next = Some(m) } }
+
+pub fn envelope(name: Str, payload: Any) -> Envelope { return { name: name, payload: payload } }
+pub fn int_payload() -> Envelope { return { name: "i", payload: 41 } }
+pub fn str_payload() -> Envelope { return { name: "s", payload: "text" } }
+pub fn float_payload() -> Envelope { return { name: "f", payload: 1.5 } }
+pub fn bump_payload(e: Envelope) -> Envelope { return { e | payload = 7 } }
