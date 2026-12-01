@@ -3162,6 +3162,12 @@ def build_parser() -> argparse.ArgumentParser:
                                  "[processes.<p>] with an optional "
                                  "[processes.<p>.deploy] table per process")
     deploy_cmd.add_argument(
+        "sources", nargs="*", metavar="SOURCE",
+        help="optional .rvl sources compiled for the admission check: with "
+             "--dry-run and no --bundle, the map's component names are resolved "
+             "against them, so an unknown name is refused at plan time "
+             "(issue #3857)")
+    deploy_cmd.add_argument(
         "--dry-run", action="store_true",
         help="run the admission plan and stop before any COMMIT (design §1.1): "
              "print the targets, refusals and boundaries without opening a "
