@@ -1385,6 +1385,7 @@
    "stdlib/bytes.rvl",
    "stdlib/channel.rvl",
    "stdlib/net.rvl",
+   "stdlib/result.rvl",
    "stdlib/socket.rvl",
    "stdlib/wire.rvl",
    "tests/fixtures/emission_value/g4_arrow_in_fn_body.rvl",
