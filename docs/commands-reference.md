@@ -3249,10 +3249,14 @@ With no validator configured, every authenticated route answers `503`
 `auth_not_configured`, naming the variables to set. The any-token test stub
 (a non-blank token is that subject) runs only with
 `REVL_AUTH_INSECURE_DEV_STUB=1`, and is refused if a key is also set. With
-that flag set to any value, `revl serve --http` refuses to start on a
-non-loopback `--host` (exit 2, naming the flag and the address), before it
-loads or binds anything; `127.0.0.1`, `::1` and names that resolve only to
-loopback still start. The ts,
+that flag set to any value, `revl serve --http` refuses to start (exit 2,
+naming the flag), before it loads or binds anything, unless the command line
+also passes `--insecure-dev-auth`; that option is never read from the
+environment, so a stray value alone cannot turn authentication off, even on a
+loopback bind behind a reverse proxy. With both, it still refuses a
+non-loopback `--host` (naming the address); `127.0.0.1`, `::1` and names that
+resolve only to loopback start, with a warning that any token is accepted.
+The ts,
 rust, go, java and wasm tiers have no validator body, so emitting a composition
 that composes `stdlib/auth.rvl` for them is refused at compile time.
 
@@ -3273,8 +3277,11 @@ that composes `stdlib/auth.rvl` for them is refused at compile time.
     body is the operation's positional arguments as a JSON array (or an object
     `{"args": [...]}`, or empty for a no-argument call); a success replies
     `{"ok": true, "value": <encoded result>}`, the exact shape the placement
-    bridge returns. `GET /` returns the manifest: exactly the served surface
-    (its canonical operations with their compiler-derived
+    bridge returns. An operation that raises answers `500` with a generic
+    message and a `ref`, never the exception's text; the exception and its
+    traceback go to the server's log (logger `revl.serve.http`, stderr by
+    default) under the same `ref`. `GET /` returns the manifest: exactly the
+    served surface (its canonical operations with their compiler-derived
     `readOnly`/`emission` hints, and its routes) and the gate FRONTIER the face
     was projected under. The face is LOCAL contract only - it makes no safety
     claim about any callee it in turn reaches - and binds loopback by default.
@@ -3328,6 +3335,23 @@ options apply to `--http` only; with `--mcp` they are refused.
   durable. Without `--operator-listen` nothing can answer a ticket, so those
   requests stay pending (a warning says so at start). Without this option there
   is no policy, and a class-(c) crossing an app request reaches fires unapproved.
+- `--health-path PATH` - opt-in liveness route. The face serves one request
+  at a time, so a health check that is a declared route waits behind any slow
+  handler. With this option the listener answers `GET`/`HEAD PATH` itself,
+  before that queue and without the session: `200` with `{"ok": true,
+  "live": true, "halted": false}`, and `405` for other methods. It shows
+  that the process is up and accepting requests, NOT that the session can
+  serve one. After an E-Stop it still answers `200`, with `"halted": true`,
+  so a probe that restarts a process on a failed liveness check does not
+  restart (and so un-halt) a process an operator stopped; every other route
+  answers `503`. The Host and Origin checks still apply. `GET /` lists it as
+  `health`. A path that the manifest, a canonical operation path or a
+  declared route already answers refuses the start (exit 2), before the
+  load.
+- `--insecure-dev-auth` - opt-in, local development only. Allows the
+  any-token auth stub (`REVL_AUTH_INSECURE_DEV_STUB`) on a loopback bind;
+  without it the stub refuses the start. It does nothing when the stub is not
+  set.
 - `--refuse-ungated-emissions` - opt-in. While no approval policy is loaded,
   an app request that reaches a class-(c) crossing is refused by name instead
   of firing: `403` with `{"ok": false, "ungatedEmission": true, "code":
