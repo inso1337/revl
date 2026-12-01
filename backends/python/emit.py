@@ -1416,27 +1416,109 @@ def _annotated_bin(node: dict, render) -> str | None:
     return None
 
 
-# A chain of one operator (`a + b + c + ...`) lowers to a LEFT-DEEP tree, and
-# the nested rendering gave every operand one more level of brackets, so a
-# chain of ~100 bounded `+` overflowed CPython's parser stack at load
-# (`MemoryError: Parser stack overflowed`) after the compiler accepted it
-# (issue #3403). From this many operators on, the spine is written flat; a
-# shorter chain keeps the nested text it always had.
+# A chain of binary operators (`a + b + c + ...`) lowers to a LEFT-DEEP tree,
+# and two things scaled with its length (issue #3403). The nested rendering gave
+# every operand one more bracket level, so a chain of ~100 bounded `+`
+# overflowed CPython's parser stack at load (`MemoryError: Parser stack
+# overflowed`) and a chain of `/` or `==` hit `too many nested parentheses` at
+# ~200, both after the compiler had accepted the program. And every walker over
+# the IR descended the spine with a few python frames per operand, so a chain the
+# compiler accepts raised `RecursionError` out of `emit`.
+#
+# `emit` therefore rewrites each long left spine, before anything else walks the
+# IR, into one `chain` node: the leftmost operand and a flat list of steps. A
+# step is the original `bin` node without its `left`, so the IR stays as deep as
+# the program's own nesting. A shorter chain keeps the nested text it always had.
 _CHAIN_FLAT_MIN = 16
+# The kind of the rewritten node. Internal to this module: no IR producer writes it.
+_CHAIN_KIND = "chain"
+# A comparison is never the last step of a chain: see `_flatten_chains`.
+_CHAIN_COMPARISONS = frozenset({"==", "===", "!=", "!==", "<", ">", "<=", ">="})
+# The running value of a chain being rendered, in the `_revl*` namespace the
+# emitter reserves (`_EMITTER_TEMP_RE`).
+_CHAIN_TMP = "_revl_cv"
+
+
+def _chainable(node: object, head: bool = False) -> bool:
+    """A `bin` node that can be one step of a spine.
+
+    A node with a `widen` marker is wrapped in `float(...)`, so only the head of
+    a spine may carry one (it converts the whole chain); `??` binds its left
+    operand through `_opt_bind`, which reads the IR node, so it keeps the nested
+    form."""
+    return (isinstance(node, dict) and node.get("kind") == "bin"
+            and (head or node.get("widen") != "Float") and node.get("op") != "??")
+
+
+def _flatten_chains(node):
+    """`node` with every long chain written as a `chain` node.
+
+    Returns `node` itself where nothing changed, so a program without a long
+    chain is not copied. The spine is walked by a loop, so the length of a chain
+    costs no python frames; the recursion that remains follows the program's own
+    nesting, which the compiler bounds.
+    """
+    if isinstance(node, (list, tuple)):
+        out = None
+        for i, item in enumerate(node):
+            new = _flatten_chains(item)
+            if new is not item and out is None:
+                out = list(node)
+            if out is not None:
+                out[i] = new
+        if out is None:
+            return node
+        return tuple(out) if isinstance(node, tuple) else out
+    if not isinstance(node, dict):
+        return node
+    # The head may carry the `widen` marker (the whole chain is converted to
+    # Float); it moves to the `chain` node, which `_expr` converts the same way.
+    if _chainable(node, head=True):
+        steps = [node]
+        left = node.get("left")
+        while _chainable(left):
+            steps.append(left)
+            left = left.get("left")
+        if len(steps) >= _CHAIN_FLAT_MIN:
+            steps.reverse()
+            head = None
+            if steps[-1].get("op") in _CHAIN_COMPARISONS:
+                # A comparison at the top stays a `bin` over the chain on its
+                # left: `assert <long sum> == n` reads its two operands off that
+                # node (`_emit_assert`) to say what each side was.
+                head = steps.pop()
+            widen = steps[-1].get("widen")
+            chain = {
+                "kind": _CHAIN_KIND,
+                "leaf": _flatten_chains(left),
+                "steps": [
+                    {**{k: v for k, v in step.items() if k not in ("left", "widen")},
+                     "right": _flatten_chains(step.get("right"))}
+                    for step in steps],
+            }
+            if widen:
+                chain["widen"] = widen
+            if head is None:
+                return chain
+            return {**head, "left": chain, "right": _flatten_chains(head.get("right"))}
+    out = None
+    for key, value in node.items():
+        new = _flatten_chains(value)
+        if new is not value and out is None:
+            out = dict(node)
+        if out is not None:
+            out[key] = new
+    return node if out is None else out
 
 
 def _chain_class(node: object) -> str:
-    """The flat-chain family of a `bin` node, or `""` for none.
+    """The flat-text family of a chain step, or `""` for none.
 
-    Two nodes can share one flat chain only when they render the same way: the
-    bounded Int/Int32 arithmetic (any of `+ - *`, each step is explicit), a
+    A run of steps can share one flat text only when they render the same way:
+    the bounded Int/Int32 arithmetic (any of `+ - *`, each step is explicit), a
     plain `+ -` or a plain `*` (python's own precedence and left association
-    then read the flat text as the tree), and `&&` or `||` alone. A node with a
-    `widen` marker is wrapped in `float(...)`, so it is never a spine member.
+    then read the flat text as the tree), and `&&` or `||` alone.
     """
-    if (not isinstance(node, dict) or node.get("kind") != "bin"
-            or node.get("widen") == "Float"):
-        return ""
     op = node.get("op")
     if op in ("&&", "||"):
         return op
@@ -1448,34 +1530,19 @@ def _chain_class(node: object) -> str:
     return "plain+-" if op in ("+", "-") else "plain*"
 
 
-def _chain_spine(node: dict) -> tuple[object, list] | None:
-    """The left spine of a long chain: `(leaf, [step, ...])`, bottom up.
-
-    `None` when `node` heads fewer than `_CHAIN_FLAT_MIN` operators of one
-    family. Each step is a spine `bin` node; the leaf is the leftmost operand.
-    Iterative, so the depth of the chain costs no python frames here.
-    """
-    family = _chain_class(node)
-    if not family:
-        return None
-    steps = [node]
-    left = node.get("left")
-    while _chain_class(left) == family:
-        steps.append(left)
-        left = left.get("left")
-    if len(steps) < _CHAIN_FLAT_MIN:
-        return None
-    steps.reverse()
-    return left, steps
+def _chain_text(node: dict, render) -> str:
+    """A `chain` node as python text; the head's `widen` marker, moved onto the
+    node by `_flatten_chains`, converts the whole chain as it did the head."""
+    text = _chain_body(node, render)
+    return f"float({text})" if node.get("widen") == "Float" else text
 
 
-def _chain_text(steps: list, leaf: str, rights: list) -> str:
-    """Write a chain flat, with the nesting of ONE operand, not of all of them.
+def _chain_body(node: dict, render) -> str:
+    """Write a `chain` node with the nesting of ONE operand, not of all of them.
 
-    `steps` are the spine nodes bottom up and `rights` their rendered right
-    operands. Evaluation order is the nested form's: the leaf, then each right
-    operand left to right, each operator applied as soon as its right operand
-    is in.
+    Evaluation order is the nested form's: the leftmost operand, then each right
+    operand left to right, each operator applied as soon as its right operand is
+    in. `render` is the caller's own expression renderer.
 
       * `&&`/`||`: `(a and (b) and (c))`, one python BoolOp, the same
         short-circuit at the same operand;
@@ -1484,37 +1551,39 @@ def _chain_text(steps: list, leaf: str, rights: list) -> str:
         `_bi op right` where `_bi` is the previous step's value (python loads
         the left operand before it evaluates the right one, so a bounded op
         inside a right operand cannot clobber it), and the last element is the
-        answer. A step that leaves the range traps where the nested form did.
+        answer. A step that leaves the range traps where the nested form did;
+      * any other run, mixed operators included: a tuple that carries the
+        running value in `_revl_cv`. Each step is the node's own rendering with
+        its left operand replaced by that name, assigned back, so `/`, `%`,
+        the bitwise operators and comparisons keep the exact text a single
+        operator gets. The step reads `_revl_cv` before it evaluates its right
+        operand, so a chain inside that operand cannot clobber it.
 
     Each right operand is bracketed because it is now followed by another
     operator instead of a closing bracket.
     """
-    first = steps[0]
-    family = _chain_class(first)
-    if family in ("&&", "||"):
-        joiner = f" {_PY_BIN_OPS[family]} "
-        return "(" + leaf + "".join(f"{joiner}({r})" for r in rights) + ")"
-    if family.startswith("bounded"):
-        width = 64 if family == "boundedInt" else 32
-        parts = [_bounded(f"{leaf} {first.get('op')} {rights[0]}", width)]
-        for node, right in zip(steps[1:], rights[1:]):
-            parts.append(_bounded(f"{_BOUNDED_TMP} {node.get('op')} {right}", width))
-        return "(" + ", ".join(parts) + ")[-1]"
-    return "(" + leaf + "".join(
-        f" {node.get('op')} ({right})" for node, right in zip(steps, rights)) + ")"
-
-
-def _chain_bin(node: dict, render) -> str | None:
-    """Render a long one-operator chain flat (issue #3403), else `None`.
-
-    Shared by both expression renderers, as `_annotated_bin` is, so a `fn`
-    body and a `provide` body write the same text for the same chain.
-    """
-    spine = _chain_spine(node)
-    if spine is None:
-        return None
-    leaf, steps = spine
-    return _chain_text(steps, render(leaf), [render(s.get("right")) for s in steps])
+    steps = node["steps"]
+    leaf = render(node["leaf"])
+    families = {_chain_class(step) for step in steps}
+    family = families.pop() if len(families) == 1 else ""
+    if family:
+        rights = [render(step.get("right")) for step in steps]
+        if family in ("&&", "||"):
+            joiner = f" {_PY_BIN_OPS[family]} "
+            return "(" + leaf + "".join(f"{joiner}({r})" for r in rights) + ")"
+        if family.startswith("bounded"):
+            width = 64 if family == "boundedInt" else 32
+            parts = [_bounded(f"{leaf} {steps[0].get('op')} {rights[0]}", width)]
+            for step, right in zip(steps[1:], rights[1:]):
+                parts.append(_bounded(f"{_BOUNDED_TMP} {step.get('op')} {right}", width))
+            return "(" + ", ".join(parts) + ")[-1]"
+        return "(" + leaf + "".join(
+            f" {step.get('op')} ({right})" for step, right in zip(steps, rights)) + ")"
+    running = {"kind": "__rendered__", "text": _CHAIN_TMP}
+    parts = [f"({_CHAIN_TMP} := {leaf})"]
+    parts.extend(f"({_CHAIN_TMP} := {render({**step, 'left': running})})"
+                 for step in steps)
+    return "(" + ", ".join(parts) + ")[-1]"
 
 
 def _annotated_un(node: dict, render) -> str | None:
@@ -2741,6 +2810,10 @@ class _ComponentEmitter:
     def _expr(self, expr: Any, where: str) -> str:
         if not isinstance(expr, dict) or "kind" not in expr:
             raise EmitError(f"{where}: malformed expression {expr!r}")
+        if expr["kind"] == "__rendered__":
+            return expr["text"]
+        if expr["kind"] == _CHAIN_KIND:
+            return _chain_text(expr, lambda n: self._expr(n, where))
         # An implicit Int -> Float coercion site inside a component body: the
         # frontend marks it on the node (docs/arithmetic.md), and this renderer
         # (the component stratum's, distinct from the module-level `_expr`
@@ -3065,9 +3138,6 @@ class _ComponentEmitter:
             # (issue #2198). Spelling these with the host operator is what
             # made `config.a % config.b` come back as python's floored `1`
             # in a `provide` method and the truncated `-1` in a `fn`.
-            chain = _chain_bin(expr, lambda n: self._expr(n, where))
-            if chain is not None:
-                return chain
             annotated = _annotated_bin(expr, lambda n: self._expr(n, where))
             if annotated is not None:
                 return annotated
@@ -5136,6 +5206,9 @@ def _is_float_expr(node: object) -> bool:
     if kind == "lit":
         value = node.get("value")
         return isinstance(value, float) and not isinstance(value, bool)
+    if kind == _CHAIN_KIND:
+        node = node["steps"][-1]
+        kind = "bin"
     if kind == "bin":
         return node.get("op") == "/" or node.get("operands") == "Float"
     if kind == "un":
@@ -5371,6 +5444,8 @@ def _expr(node: dict) -> str:
     global _PY_IN_ARROW
     if isinstance(node, dict) and node.get("kind") == "__rendered__":
         return node["text"]
+    if isinstance(node, dict) and node.get("kind") == _CHAIN_KIND:
+        return _chain_text(node, _expr)
     # An implicit Int -> Float coercion site (docs/arithmetic.md): the
     # frontend marks it, this tier renders the conversion. python would
     # otherwise absorb `3` silently, which is exactly the invisibility the
@@ -5418,9 +5493,6 @@ def _expr(node: dict) -> str:
         # component renderer calls too (`_annotated_bin`), so a `fn` body and a
         # `provide`-method body cannot disagree about `+ - * / %` again
         # (issue #2198).
-        chain = _chain_bin(node, _expr)
-        if chain is not None:
-            return chain
         annotated = _annotated_bin(node, _expr)
         if annotated is not None:
             return annotated
@@ -6894,6 +6966,14 @@ def _inline_eager_vars(node: Any) -> set:
     kind = node.get("kind")
     if kind == "var":
         return {node.get("name")}
+    if kind == _CHAIN_KIND:
+        # the leaf, then each right operand up to the first short-circuit
+        eager = _inline_eager_vars(node["leaf"])
+        for step in node["steps"]:
+            if step.get("op") in ("&&", "||"):
+                break
+            eager = eager | _inline_eager_vars(step.get("right"))
+        return eager
     if kind == "bin":
         if node.get("op") in ("&&", "||", "??"):
             # the right operand is short-circuited; only the left is guaranteed
@@ -7430,6 +7510,7 @@ def emit(ir: dict) -> str:
     """Lower one IR document to a cordis-py Python module (as source text)."""
     if not isinstance(ir, dict):
         raise EmitError("IR document must be a dict")
+    ir = _flatten_chains(ir)
     _refuse_holes(ir)
     _refuse_validated_externs(ir)
     _check_host_keys(ir)
