@@ -719,7 +719,7 @@ jobs:
     # test of `tests/` exactly once, and every version runs all four: three
     # versions times four shards is 12 jobs where there were 3
     # (tests/test_root_suite_shards_1774.py pins this for `frontend` and
-    # `frontend-cordis`). The six gate steps are not per shard: they run once
+    # `frontend-cordis`). The seven gate steps are not per shard: they run once
     # per Python version, in shard 1. `fail-fast` is off so a red shard does not
     # hide what the others find.
     strategy:
@@ -827,7 +827,7 @@ jobs:
       # gates, since the root suite is the step that is currently red.
       #
       # Issue #3353 split the root suite over four shard legs per Python version,
-      # and the six gates below run in shard 1 only (`matrix.shard == 1`), so
+      # and the seven gates below run in shard 1 only (`matrix.shard == 1`), so
       # each is still run once per Python version, not once per shard.
       #
       # The job still FAILS when any step fails -- nothing here is softened,
@@ -857,7 +857,7 @@ jobs:
       # scope decision behind it. It reads the ledger only, so it needs no
       # backend toolchain.
       - run: python3 tools/selfhost_matrix.py --check
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.shard == 1 }}
       - run: python3 tools/selfhost_coverage.py --check
         if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.shard == 1 }}
       # Issue #301: differential oracles only prove the constructs their corpus
