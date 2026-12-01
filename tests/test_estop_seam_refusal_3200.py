@@ -4,7 +4,7 @@ booting and running every crossing unwatched.
 
 The py tier is the reference: with a halted latch it refuses the first plug
 (tests/test_estop_443.py). No other tier reads the latch on its single-process
-path: ts and wasm have no seam, and the rust, go and java runs do not forward
+path: ts and wasm have no seam, and the go and java runs do not forward
 the latch to their runner (their placement runners honour it, which is why they
 are in `revl.estop.TIERS_WITH_ESTOP`). Before this fix
 `revl run --backend ts --estop-latch L` ran the composition to `DOWN` and
@@ -42,7 +42,7 @@ def halted_latch(tmp_path, monkeypatch):
     return latch
 
 
-@pytest.mark.parametrize("backend", ["ts", "wasm", "rust", "go", "java"])
+@pytest.mark.parametrize("backend", ["ts", "wasm", "go", "java"])
 def test_the_flag_is_refused_on_a_tier_without_a_seam(backend, halted_latch,
                                                       capsys):
     capsys.readouterr()
@@ -54,7 +54,7 @@ def test_the_flag_is_refused_on_a_tier_without_a_seam(backend, halted_latch,
     assert "--estop-latch" in err
 
 
-@pytest.mark.parametrize("backend", ["rust", "go", "java"])
+@pytest.mark.parametrize("backend", ["go", "java"])
 def test_the_ambient_latch_is_refused_off_py(backend, halted_latch,
                                              monkeypatch, capsys):
     monkeypatch.setenv(estop.LATCH_ENV, str(halted_latch))
@@ -94,7 +94,7 @@ def test_every_tier_outside_the_honouring_set_refuses(monkeypatch):
     from revl.run import KNOWN_BACKENDS, _estop_seam_problem  # noqa: PLC0415
     for backend in KNOWN_BACKENDS:
         problem = _estop_seam_problem(backend, "some.estop")
-        if backend == "py":
+        if backend in ("py", "rust"):
             assert problem is None
         else:
             assert problem and f"--backend {backend}" in problem, backend
