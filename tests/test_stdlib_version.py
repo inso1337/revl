@@ -57,7 +57,11 @@ def test_stamp_is_the_expected_bumped_counter():
     # The stamp is a monotonic counter bumped once per public stdlib change
     # (add/remove/signature). Pinning the literal here makes every future bump
     # DELIBERATE: a public addition that forgets to bump reds this test instead
-    # of shipping a stale stamp. It is "17" as of `stdlib/memory.rvl` (issue
+    # of shipping a stale stamp. It is "22" after the catch-up bump of the five
+    # additions that landed without one (issue #3880: `value_float` on
+    # value.rvl, the `bytes.rvl` byte kit, `hex_to_bytes` on crypto.rvl,
+    # `unescape_uri`/`parse_query` on escape.rvl, `lower`/`upper`/`lines`/
+    # `slice_from` on str.rvl); "17" was `stdlib/memory.rvl` (issue
     # #2696, the typed memory service: `MemoryMeta`, `put`, `get`, `forget`);
     # "16" was `stdlib/channel.rvl`
     # (issue #3418: `ChannelWire`, `Door`, `Hub`); "15" was `stdlib/socket.rvl`'s ts
@@ -80,8 +84,8 @@ def test_stamp_is_the_expected_bumped_counter():
     # that landed without a bump (fs.rvl is_dir/lexists/resolve_within,
     # shell.rvl plan_op_name). Raise it here in lock-step with the next public
     # change.
-    assert EXPECTED_STDLIB_VERSION == "17"
-    assert read_stamp(STDLIB) == "17"
+    assert EXPECTED_STDLIB_VERSION == "22"
+    assert read_stamp(STDLIB) == "22"
 
 
 def test_repo_stamp_matches_expected():

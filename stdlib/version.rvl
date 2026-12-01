@@ -143,6 +143,21 @@
 //        whatever provider store the host happens to offer, with no qualifier
 //        surviving the store boundary. It landed claiming 14, which
 //        `stdlib/wire.rvl` already held, so it takes the next free number.
+//  18 -> adds `value_float` on `stdlib/value.rvl` (issue #3343): read the
+//        Float out of an erased `Value`. A vendored copy under the old stamp
+//        has no `value_float`, so its author reads the float by hand.
+//  19 -> adds the byte kit on `stdlib/bytes.rvl`: `bytes_from_list`,
+//        `bytes_to_list` and `byte_at`. A vendored copy under the old stamp has
+//        no Bytes<->List[Int] conversion or indexed read.
+//  20 -> adds `hex_to_bytes` on `stdlib/crypto.rvl`: decode a hex string into
+//        bytes, total (a `Result`, not a fault). A vendored copy under the old
+//        stamp has no hex decoding.
+//  21 -> adds `unescape_uri` and `parse_query` on `stdlib/escape.rvl`:
+//        percent-decoding and query-string parsing, both total (`Result`).
+//        A vendored copy under the old stamp has neither.
+//  22 -> adds the case and split kit on `stdlib/str.rvl`: `lower`, `upper`,
+//        `lines` and `slice_from`. A vendored copy under the old stamp has
+//        none of them.
 pub fn stdlib_version() -> Str {
-  return "17"
+  return "22"
 }
