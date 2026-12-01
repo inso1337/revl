@@ -5744,7 +5744,9 @@ def _lower_externs(program: Program, filename: str, types: dict,
             seen_cfg.add(cfg.name)
             if cfg.default is None:
                 continue
-            lit_type = _config_default_type(cfg.default)
+            lit_type = (_list_default_type(cfg.default, cfg.type)
+                        if isinstance(cfg.default, list)
+                        else _config_default_type(cfg.default))
             if lit_type is not None and not compatible(cfg.type, lit_type):
                 raise mismatch(filename, cfg.line,
                                f"config field `{cfg.name}` default of extern `{decl.name}`",
@@ -11780,9 +11782,25 @@ def _lower_component_if(stmt: IfStmt, env: Env, callables: set) -> dict:
     return step
 
 
+def _list_default_type(items: list, declared: str) -> str | None:
+    """Surface type of a `List[T]` config default (issue #3820): `List[elem]`
+    where `elem` is the declared element type when every element fits it, else
+    the first element type that does not, so the refusal names it. An empty
+    list takes the declared element type (`List[?]` when the field is not a
+    `List[..]`), mirroring `composition._row_value_type` for row values."""
+    elem = ""
+    if declared.startswith("List[") and declared.endswith("]"):
+        elem = declared[len("List["):-1]
+    for item in items:
+        got = _config_default_type(item)
+        if got is not None and elem and not compatible(elem, got):
+            return f"List[{got}]"
+    return f"List[{elem or '?'}]"
+
+
 def _config_default_type(value) -> str | None:
     """Surface type of a config-default literal (bool before int: bool is an
-    int subclass)."""
+    int subclass). A list default is typed by `_list_default_type` instead."""
     if isinstance(value, bool):
         return "Bool"
     if isinstance(value, int):
@@ -15325,7 +15343,9 @@ def _lower_component(comp: ComponentDecl, services: dict[str, ServiceDecl], file
     for cfg in comp.config:
         if cfg.default is None:
             continue
-        lit_type = _config_default_type(cfg.default)
+        lit_type = (_list_default_type(cfg.default, cfg.type)
+                    if isinstance(cfg.default, list)
+                    else _config_default_type(cfg.default))
         if lit_type is not None and not compatible(cfg.type, lit_type):
             raise mismatch(filename, cfg.line,
                            f"config field `{cfg.name}` default", cfg.type, lit_type)

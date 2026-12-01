@@ -6587,7 +6587,9 @@ class Parser:
             default = None
             if self.at("="):
                 self.next()
-                default = self.literal()
+                # issue #3820: a `List[T]` field's default may be `[]` or a
+                # list of scalar literals, exactly as a row value may be.
+                default = self.row_config_value()
             fields.append(ConfigField(fname, ftype, default, fline, bound=bound))
             if self.at(","):
                 self.next()
@@ -6650,7 +6652,8 @@ class Parser:
 
         Lists of scalar literals only, no nesting and no expressions; the list
         is checked element-wise against the field's declared `List[T]` at
-        resolution (`composition._row_value_type`)."""
+        resolution (`composition._row_value_type` for rows, `lower._list_default_type`
+        for a config field's own default, issue #3820)."""
         if not self.at("["):
             return self.literal()
         self.next()
