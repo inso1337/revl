@@ -2420,6 +2420,64 @@ def _v3_call(
     return f"{callee_s}.apply({', '.join(args)})"
 
 
+def _binop(node: dict, ctx: "_V3Ctx", rename: dict[str, str] | None,
+           env: "_Env | None") -> str:
+    """Render one `bin` node: the binary-operator arm of `_expr`, the one
+    expression renderer of this backend. `ctx`, `rename` and `env` are
+    passed through to the operand renderings."""
+    op = node.get("op")
+    if op == "??":
+        # `a ?? b` (docs/syntax-2.0.md §3.2): `Opt[T]` is
+        # `java.util.Optional<T>` on this tier, so the absent case is
+        # `Optional.empty()`. `orElseGet` keeps `b` lazy — `??` must not
+        # evaluate its right operand when `a` is present, and `orElse`
+        # would evaluate it unconditionally.
+        left_opt = _expr(node["left"], ctx, rename, env)
+        if node["left"].get("kind") not in _V3_POSTFIX_SAFE_KINDS:
+            left_opt = f"({left_opt})"
+        right_opt = _expr(node["right"], ctx, rename, env)
+        return f"{left_opt}.orElseGet(() -> {right_opt})"
+    left = _expr(node["left"], ctx, rename, env)
+    right = _expr(node["right"], ctx, rename, env)
+    if op in ("==", "==="):
+        return f"revlEq({left}, {right})"
+    if op in ("!=", "!=="):
+        return f"!revlEq({left}, {right})"
+    if op == "/" and node.get("operands") in ("Int", "Int32"):
+        # `Int / Int` is TRUE division and yields `Float`
+        # (docs/arithmetic.md: "§0 governs, syntax revl shares with
+        # TypeScript means what TypeScript means"). Java's `/` on two
+        # `long`s is INTEGER division, so falling through to the plain
+        # operator made `1 / 2` be `0.0` here and `0.5` on python,
+        # TypeScript, rust and go. The `/` node already carries `operands`
+        # for exactly this reason, so widen both sides first. That is the
+        # shape rust emits (`(a) as f64 / (b) as f64`) and go emits
+        # (`revlDiv(float64(a), float64(b))`).
+        return f"(((double) ({left})) / ((double) ({right})))"
+    if op in ("+", "-", "*") and node.get("operands") in ("Int", "Int32"):
+        # Int/Int32 overflow traps (docs/arithmetic.md). Math.*Exact throws
+        # ArithmeticException("long overflow"), the JDK's words, so the
+        # helpers re-raise it as revl's own `revl: Int overflow` (#2381),
+        # the text every other hosted tier gives. Each helper has an `int`
+        # overload as well as a `long` one, so an Int32 operand (a Java
+        # `int`) resolves to the 32-bit check and says `revl: Int32 overflow`.
+        helper = {"+": "revlAdd", "-": "revlSub", "*": "revlMul"}[op]
+        return f"{helper}({left}, {right})"
+    if op in ("<", ">", "<=", ">=") and node.get("operands") == "Str":
+        # Java has NO relational operator on `String`: `(a < b)` reached
+        # javac as "bad operand types for binary operator '<'", so a
+        # document that ordered two `Str` values compiled on the frontend
+        # and on five tiers and would not build on this one. `revlStrCmp`
+        # is the code-point order revl promises (docs/strings.md) —
+        # `String.compareTo` would be UTF-16 code-unit order, the same
+        # boundary bug the Map.keys() comparator already avoids.
+        return f"(revlStrCmp({left}, {right}) {op} 0)"
+    java_op = _JAVA_V3_BIN_OPS.get(op)
+    if java_op is None:
+        raise EmitError(f"unsupported binary operator {op!r}")
+    return f"({left} {java_op} {right})"
+
+
 def _expr(
     node: object,
     ctx: "_V3Ctx | None" = None,
@@ -2544,57 +2602,7 @@ def _expr(
         return f"{fn_name}({args})"
 
     if kind == "bin":
-        op = node.get("op")
-        if op == "??":
-            # `a ?? b` (docs/syntax-2.0.md §3.2): `Opt[T]` is
-            # `java.util.Optional<T>` on this tier, so the absent case is
-            # `Optional.empty()`. `orElseGet` keeps `b` lazy — `??` must not
-            # evaluate its right operand when `a` is present, and `orElse`
-            # would evaluate it unconditionally.
-            left_opt = _expr(node["left"], ctx, rename, env)
-            if node["left"].get("kind") not in _V3_POSTFIX_SAFE_KINDS:
-                left_opt = f"({left_opt})"
-            right_opt = _expr(node["right"], ctx, rename, env)
-            return f"{left_opt}.orElseGet(() -> {right_opt})"
-        left = _expr(node["left"], ctx, rename, env)
-        right = _expr(node["right"], ctx, rename, env)
-        if op in ("==", "==="):
-            return f"revlEq({left}, {right})"
-        if op in ("!=", "!=="):
-            return f"!revlEq({left}, {right})"
-        if op == "/" and node.get("operands") in ("Int", "Int32"):
-            # `Int / Int` is TRUE division and yields `Float`
-            # (docs/arithmetic.md: "§0 governs, syntax revl shares with
-            # TypeScript means what TypeScript means"). Java's `/` on two
-            # `long`s is INTEGER division, so falling through to the plain
-            # operator made `1 / 2` be `0.0` here and `0.5` on python,
-            # TypeScript, rust and go. The `/` node already carries `operands`
-            # for exactly this reason, so widen both sides first. That is the
-            # shape rust emits (`(a) as f64 / (b) as f64`) and go emits
-            # (`revlDiv(float64(a), float64(b))`).
-            return f"(((double) ({left})) / ((double) ({right})))"
-        if op in ("+", "-", "*") and node.get("operands") in ("Int", "Int32"):
-            # Int/Int32 overflow traps (docs/arithmetic.md). Math.*Exact throws
-            # ArithmeticException("long overflow"), the JDK's words, so the
-            # helpers re-raise it as revl's own `revl: Int overflow` (#2381),
-            # the text every other hosted tier gives. Each helper has an `int`
-            # overload as well as a `long` one, so an Int32 operand (a Java
-            # `int`) resolves to the 32-bit check and says `revl: Int32 overflow`.
-            helper = {"+": "revlAdd", "-": "revlSub", "*": "revlMul"}[op]
-            return f"{helper}({left}, {right})"
-        if op in ("<", ">", "<=", ">=") and node.get("operands") == "Str":
-            # Java has NO relational operator on `String`: `(a < b)` reached
-            # javac as "bad operand types for binary operator '<'", so a
-            # document that ordered two `Str` values compiled on the frontend
-            # and on five tiers and would not build on this one. `revlStrCmp`
-            # is the code-point order revl promises (docs/strings.md) —
-            # `String.compareTo` would be UTF-16 code-unit order, the same
-            # boundary bug the Map.keys() comparator already avoids.
-            return f"(revlStrCmp({left}, {right}) {op} 0)"
-        java_op = _JAVA_V3_BIN_OPS.get(op)
-        if java_op is None:
-            raise EmitError(f"unsupported binary operator {op!r}")
-        return f"({left} {java_op} {right})"
+        return _binop(node, ctx, rename, env)
 
     if kind == "un":
         operand = _expr(node.get("operand"), ctx, rename, env)
