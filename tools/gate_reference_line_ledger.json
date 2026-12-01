@@ -40,6 +40,10 @@
    16,
    18
   ],
+  "oracle-reject:g4 2640: a same-key effect nested under if breaks the append proof": [
+   16,
+   21
+  ],
   "oracle-reject:g4 2640: a same-key write intervenes after the presence check": [
    16,
    20

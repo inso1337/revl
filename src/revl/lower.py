@@ -14473,17 +14473,24 @@ def _written_since(before, reads, name, receiver, key, env: "Env") -> bool:
     *name* and the effect (issue #1980). A write at another key leaves the read
     intact; one at this key makes the restored value the value the EFFECT
     overwrote, so it is no longer its inverse."""
-    for st in (before or [])[reads[name][3] + 1:]:
-        if not isinstance(st, dict) or st.get("step") not in ("effect",
-                                                              "let-effect"):
-            continue
-        acq = st.get("acquire")
-        write = _host_write(acq, env)
-        if write is None or write[0] != receiver:
-            continue
-        if (acq.get("args") or [None])[0] == key:
-            return True
-    return False
+    def written(steps) -> bool:
+        for st in steps or []:
+            if not isinstance(st, dict):
+                continue
+            # a write under an `if` arm counts: whether it ran is unknown here
+            if any(written(st.get(slot)) for slot in ("then", "else", "body")):
+                return True
+            if st.get("step") not in ("effect", "let-effect"):
+                continue
+            acq = st.get("acquire")
+            write = _host_write(acq, env)
+            if write is None or write[0] != receiver:
+                continue
+            if (acq.get("args") or [None])[0] == key:
+                return True
+        return False
+
+    return written((before or [])[reads[name][3] + 1:])
 
 
 def _restore_shape(undo, receiver: str, key):
@@ -14886,16 +14893,24 @@ def _source_spelling(safe: str, env: "Env") -> str:
     return safe
 
 
-def _ownership_walk_method(steps, env: "Env", filename: str, line: int) -> None:
+def _ownership_walk_method(steps, env: "Env", filename: str, line: int,
+                           before=None, owned=None) -> None:
     """Apply the body-position O1/B1 checks over a lowered provide-METHOD body.
     A handle a service method parameter carries is a BORROW; an acquire bound
     inside the method is owned by the method (its own `undo` is exempt). Runs
     O1 (no hand-close) and B1 clauses 1/4/5 across the method's statements —
     clause 3 (return) and the emit `compensate` half are enforced inline where
-    they are lowered."""
-    method_owned: set = set()
+    they are lowered.
+
+    A bracket under an `if` arm (issue #3339) is judged here as at the top
+    level. *before* is what the enclosing body ran ahead of this arm, so the
+    restore and append inverse rules read the same prior statements the effect
+    saw; *owned* carries the handles the enclosing body bound, which an arm's
+    `undo` may name."""
+    method_owned: set = set(owned or ())
     taint, _ = _resource_ctx(env.types)
     body = steps or []
+    lead = list(before or [])
     for at, st in enumerate(body):
         if not isinstance(st, dict):
             continue
@@ -14927,7 +14942,7 @@ def _ownership_walk_method(steps, env: "Env", filename: str, line: int) -> None:
             if undo is not None and not (isinstance(undo, dict)
                                          and undo.get("kind") == "hole"):
                 st["inverse"] = _method_effect_inverse(st, env, filename, line,
-                                                       body[:at])
+                                                       lead + body[:at])
             if acq_res and bind:
                 method_owned.add(bind)
         elif stp == "emit":
@@ -14937,20 +14952,24 @@ def _ownership_walk_method(steps, env: "Env", filename: str, line: int) -> None:
         elif stp in ("return", "await"):
             _ownership_check_expr(st.get("expr"), env, filename, line, seam=True)
         elif stp in ("if", "while", "for"):
-            # issue #548: control-flow arms hold pure value computation; descend
-            # so a borrowed/owned handle used in a conditional or loop body is
-            # judged exactly as at the method's top level. The arms register no
-            # teardown (that is refused at lowering), so `method_owned` needs no
-            # per-branch merge.
+            # issue #548: descend into control-flow arms so a borrowed/owned
+            # handle used in a conditional or loop body is judged exactly as at
+            # the method's top level. An arm's own acquisitions are arm-local
+            # (a bind is not visible past its arm), so `method_owned` flows in
+            # but not back out.
             if stp == "for":
                 _ownership_check_expr(st.get("iterable"), env, filename, line,
                                       seam=True)
             else:
                 _ownership_check_expr(st.get("cond"), env, filename, line,
                                       seam=True)
-            _ownership_walk_method(st.get("then") or [], env, filename, line)
-            _ownership_walk_method(st.get("else") or [], env, filename, line)
-            _ownership_walk_method(st.get("body") or [], env, filename, line)
+            ahead = lead + body[:at]
+            _ownership_walk_method(st.get("then") or [], env, filename, line,
+                                   ahead, method_owned)
+            _ownership_walk_method(st.get("else") or [], env, filename, line,
+                                   ahead, method_owned)
+            _ownership_walk_method(st.get("body") or [], env, filename, line,
+                                   ahead, method_owned)
     _f9_instance_scope_scan(steps, env, filename, line)
 
 
@@ -16412,6 +16431,113 @@ def _lower_provide(stmt: ProvideStmt, provides: dict[str, str], provided_keys: s
                 lowered_return = _inject_opt(decl.returns, actual, lowered_return)
             out.append({"step": "return", "expr": lowered_return})
 
+        def _do_registering(mstmt, out) -> None:
+            # a bracket step (`effect` / `let … = effect`) in a provide-method
+            # body: the method's top level, and (issue #3339, slice 1) an `if`
+            # arm. The same lowering either way, so one IR step reaches every
+            # tier's method step renderer; the arm is the only difference, and
+            # it is the step's position in `out`.
+            verified_here = getattr(mstmt, "verified", False)
+            if isinstance(mstmt, LetEffect) and not isinstance(mstmt.acquire, SpawnExpr):
+                # item 397: the NARROW lift of the phase-1 spawn-only rule. A
+                # let-effect in a provide-method body is additionally admitted
+                # when its acquire is a result-declared host verb (today:
+                # exactly `insert_if_absent`) on an existing host local. The
+                # bind names a checked VALUE (`Bool`), not a request-scoped
+                # instance: there is no handle and no nested teardown scope, so
+                # the effect-and-undo pair joins the activation frame's teardown
+                # accumulator exactly as the unbound method-time `insert` does
+                # today (demo/components/user_cache.rvl) — only the result gains
+                # a (typed) name. The general method-body acquisition stays
+                # deferred (docs/design/397-insert-if-absent.md §The one grammar
+                # extension).
+                with _acquire_position(env, mstmt.acquire):
+                    acquire = _lower_expr(mstmt.acquire, env, mode="setup")
+                result_type = _host_result_type(acquire, env)
+                if result_type is None:
+                    # issue #2972: `code`/`category` so the acquire class is
+                    # the SAME one its value spelling is refused under
+                    # (`_acquire_value_refusal`); the message is unchanged.
+                    raise RevlError(
+                        filename, mstmt.line,
+                        "only `spawn` may be acquired inside a provide-method body",
+                        hint="a request-scoped instance gets a nested teardown "
+                             "scope; other acquisitions belong in the activation "
+                             "body (docs/design-v2-instances.md). A result-declared "
+                             "host verb (a Bool compare-and-set like "
+                             "`insert_if_absent`) may be bound here",
+                        code="G4", category="acquire")
+                _check_rebind(mstmt.bind, mstmt.line)
+                safe = _alloc_safe(mstmt.bind)
+                method_locals[mstmt.bind] = safe
+                env.params[mstmt.bind] = safe  # visible to later statements
+                # a checked Bool value, NOT a host receiver: entered in the
+                # type env so a pure `if`/ternary on it typechecks, and kept
+                # OUT of host_locals (it has no verb surface).
+                env.type_env[safe] = result_type
+                out.append(_lower_effect_step(
+                    acquire, mstmt.undo, env, filename, mstmt.line,
+                    bind=safe, raw_acquire=mstmt.acquire))
+            elif isinstance(mstmt, LetEffect):
+                # item zero (docs/design-v2-instances.md): a spawn inside a
+                # provide-method is a request-scoped instance. It gets its own
+                # nested teardown scope (its child fiber), so `s.dispose()`
+                # reclaims it when the instance dies, not when the component
+                # tears down. Only `spawn` may be acquired here in phase 1 —
+                # a general method-body acquisition is a separate feature.
+                _check_rebind(mstmt.bind, mstmt.line)
+                safe = _alloc_safe(mstmt.bind)
+                with _acquire_position(env, mstmt.acquire):
+                    acquire = _lower_expr(mstmt.acquire, env, mode="setup")
+                method_locals[mstmt.bind] = safe
+                env.params[mstmt.bind] = safe  # visible to later statements
+                # record the handle's `Instance[C]` type so a later `s.<key>`
+                # provision read (docs/design-v2-instances.md) resolves here too
+                handle_type = infer_ir(acquire, env.type_env, env.types, env.services)
+                if handle_type is not None:
+                    env.type_env[safe] = handle_type
+                undo = _lower_site_inverse(mstmt.undo, env, slot="undo")
+                out.append({"step": "let-effect", "bind": safe,
+                            "acquire": acquire, "undo": undo})
+            elif isinstance(mstmt, EffectStmt):
+                if isinstance(mstmt.acquire, SpawnExpr):
+                    raise RevlError(
+                        filename, mstmt.line,
+                        "`spawn` must be bound to a handle: "
+                        f"`let s = effect spawn {mstmt.acquire.component} … undo s.dispose()`",
+                    )
+                # item 318 (docs/design/243-witnessed-externs.md): a witnessed
+                # effect is now valid in a provide-method body — THE dominant
+                # H1 gate. An agent's fs mutation fires per tool call from a
+                # provide-method, not the activation body; its declared inverse
+                # auto-registers into the ENCLOSING COMPONENT'S activation frame
+                # as a transactional entry (`Frame.transactional_method`), which
+                # is component-long and whose commit/abort already discharges on
+                # a clean unload / reverts on abort (Slice 2a). A witnessed call
+                # carries no site `undo`; a plain effect still requires one.
+                # `_lower_effect_step` makes exactly that distinction (the same
+                # call the activation body uses): a witnessed acquisition lowers
+                # to a `{"step": "effect", "acquire": ...}` with no `undo` key
+                # (emit's `_method_witnessed_step` keys the transactional
+                # registration off the acquisition's callee), and a plain
+                # missing-undo effect raises the unchanged G4 refusal.
+                with _acquire_position(env, mstmt.acquire):
+                    acquire = _lower_expr(mstmt.acquire, env, mode="setup")
+                step = _lower_effect_step(
+                    acquire, mstmt.undo, env, filename, mstmt.line,
+                    bind=None, raw_acquire=mstmt.acquire)
+                if verified_here:
+                    # issue #1897: a WITNESSED method effect may be verified.
+                    # Its round trip is the method's own window: activate,
+                    # call the method, abort (the declared inverse replays),
+                    # compare (`fault.roundtrip_units`). A plain method effect
+                    # keeps the refusal: its inverse is the site `undo`, and
+                    # the decision scopes the lift to witnessed effects.
+                    if "undo" in step:
+                        raise _verified_method_refusal(filename, mstmt.line)
+                    step["verified"] = True
+                out.append(step)
+
         def _lower_scoped_block(stmts, out) -> None:
             """Lower a control-flow arm/body: bindings are visible only within
             it (visibility snapshot/restore), while `used_safe` keeps emitted
@@ -16557,20 +16683,48 @@ def _lower_provide(stmt: ProvideStmt, provides: dict[str, str], provided_keys: s
                              "ergonomics.md §Group 3). A bare `emit` — the "
                              "crossing alone — is allowed here")
                 out.append(_lower_emit_step(ms, env))
-            elif isinstance(ms, (LetEffect, EffectStmt, AwaitStmt,
-                                 LetApprovalStmt, TimerStmt)):
+            elif isinstance(ms, (LetEffect, EffectStmt)):
+                # issue #3339, slice 1: a bracket (`effect` / `let … = effect`)
+                # registers where it executes, so an `if` arm registers it
+                # exactly when the arm runs and an untaken arm registers
+                # nothing (docs/design/3339-registration-under-control-flow.md
+                # §1). The arm's step list receives the same step the method's
+                # top level builds. A loop body stays refused until slice 2.
+                if loop_depth[0] > 0:
+                    raise RevlError(
+                        filename, ms.line,
+                        "a teardown-registering step (`effect`/`let-effect`/"
+                        "`await`) is not allowed inside a provide-method "
+                        "`while`/`for` body",
+                        hint="a registration per iteration is the next slice of "
+                             "issue #3339 (docs/design/3339-registration-under-"
+                             "control-flow.md §Slice 2). Until then register "
+                             "at the method's top level or inside an `if`, and "
+                             "let the loop compute values and bare `emit` "
+                             "crossings")
+                if getattr(ms, "verified", False):
+                    raise RevlError(
+                        filename, ms.line,
+                        "a `verified effect` is not allowed inside a "
+                        "provide-method `if`/`while`/`for` body",
+                        hint="a verified method effect's round trip activates, "
+                             "calls the method and aborts, so a branch that did "
+                             "not run leaves nothing to compare; keep `verified` "
+                             "at the method's top level (issue #3339 Q2, "
+                             "docs/design/3339-registration-under-control-"
+                             "flow.md §6)")
+                _do_registering(ms, out)
+            elif isinstance(ms, (AwaitStmt, LetApprovalStmt, TimerStmt)):
                 raise RevlError(
                     filename, ms.line,
                     "a teardown-registering step (`effect`/`let-effect`/"
                     "`await`) is not allowed inside a provide-method `if`/`while`/"
                     "`for` body",
-                    hint="the activation frame owns every inverse and registers "
-                         "it at the method's top level; a conditional or looped "
-                         "acquisition would need the teardown contract amended "
-                         "(issue #548, docs/design/478-component-author-"
-                         "ergonomics.md §Group 3). Keep the effect at the "
-                         "method's top level and let the control flow compute "
-                         "values and bare `emit` crossings")
+                    hint="an `await`, timer or approval registers on the "
+                         "activation frame at the method's top level; under "
+                         "control flow it needs its own decision "
+                         "(docs/design/3339-registration-under-control-flow.md "
+                         "§5). Keep it at the method's top level")
             else:  # pragma: no cover — the parser admits nothing else here
                 raise RevlError(filename, getattr(ms, "line", method.line),
                                 "unexpected statement in method control-flow body")
@@ -16588,109 +16742,8 @@ def _lower_provide(stmt: ProvideStmt, provides: dict[str, str], provided_keys: s
             verified_here = getattr(mstmt, "verified", False)
             if verified_here and not isinstance(mstmt, EffectStmt):
                 raise _verified_method_refusal(filename, mstmt.line)
-            if isinstance(mstmt, LetEffect) and not isinstance(mstmt.acquire, SpawnExpr):
-                # item 397: the NARROW lift of the phase-1 spawn-only rule. A
-                # let-effect in a provide-method body is additionally admitted
-                # when its acquire is a result-declared host verb (today:
-                # exactly `insert_if_absent`) on an existing host local. The
-                # bind names a checked VALUE (`Bool`), not a request-scoped
-                # instance: there is no handle and no nested teardown scope, so
-                # the effect-and-undo pair joins the activation frame's teardown
-                # accumulator exactly as the unbound method-time `insert` does
-                # today (demo/components/user_cache.rvl) — only the result gains
-                # a (typed) name. The general method-body acquisition stays
-                # deferred (docs/design/397-insert-if-absent.md §The one grammar
-                # extension).
-                with _acquire_position(env, mstmt.acquire):
-                    acquire = _lower_expr(mstmt.acquire, env, mode="setup")
-                result_type = _host_result_type(acquire, env)
-                if result_type is None:
-                    # issue #2972: `code`/`category` so the acquire class is
-                    # the SAME one its value spelling is refused under
-                    # (`_acquire_value_refusal`); the message is unchanged.
-                    raise RevlError(
-                        filename, mstmt.line,
-                        "only `spawn` may be acquired inside a provide-method body",
-                        hint="a request-scoped instance gets a nested teardown "
-                             "scope; other acquisitions belong in the activation "
-                             "body (docs/design-v2-instances.md). A result-declared "
-                             "host verb (a Bool compare-and-set like "
-                             "`insert_if_absent`) may be bound here",
-                        code="G4", category="acquire")
-                _check_rebind(mstmt.bind, mstmt.line)
-                safe = _safe_name(mstmt.bind,
-                                  set(env.params.values()) | set(method_locals.values())
-                                  | set(env.locals.values()))
-                method_locals[mstmt.bind] = safe
-                env.params[mstmt.bind] = safe  # visible to later statements
-                # a checked Bool value, NOT a host receiver: entered in the
-                # type env so a pure `if`/ternary on it typechecks, and kept
-                # OUT of host_locals (it has no verb surface).
-                env.type_env[safe] = result_type
-                mbody.append(_lower_effect_step(
-                    acquire, mstmt.undo, env, filename, mstmt.line,
-                    bind=safe, raw_acquire=mstmt.acquire))
-            elif isinstance(mstmt, LetEffect):
-                # item zero (docs/design-v2-instances.md): a spawn inside a
-                # provide-method is a request-scoped instance. It gets its own
-                # nested teardown scope (its child fiber), so `s.dispose()`
-                # reclaims it when the instance dies, not when the component
-                # tears down. Only `spawn` may be acquired here in phase 1 —
-                # a general method-body acquisition is a separate feature.
-                _check_rebind(mstmt.bind, mstmt.line)
-                safe = _safe_name(mstmt.bind,
-                                  set(env.params.values()) | set(method_locals.values())
-                                  | set(env.locals.values()))
-                with _acquire_position(env, mstmt.acquire):
-                    acquire = _lower_expr(mstmt.acquire, env, mode="setup")
-                method_locals[mstmt.bind] = safe
-                env.params[mstmt.bind] = safe  # visible to later statements
-                # record the handle's `Instance[C]` type so a later `s.<key>`
-                # provision read (docs/design-v2-instances.md) resolves here too
-                handle_type = infer_ir(acquire, env.type_env, env.types, env.services)
-                if handle_type is not None:
-                    env.type_env[safe] = handle_type
-                undo = _lower_site_inverse(mstmt.undo, env, slot="undo")
-                mbody.append({"step": "let-effect", "bind": safe,
-                              "acquire": acquire, "undo": undo})
-            elif isinstance(mstmt, EffectStmt):
-                if isinstance(mstmt.acquire, SpawnExpr):
-                    raise RevlError(
-                        filename, mstmt.line,
-                        "`spawn` must be bound to a handle: "
-                        f"`let s = effect spawn {mstmt.acquire.component} … undo s.dispose()`",
-                    )
-                # item 318 (docs/design/243-witnessed-externs.md): a witnessed
-                # effect is now valid in a provide-method body — THE dominant
-                # H1 gate. An agent's fs mutation fires per tool call from a
-                # provide-method, not the activation body; its declared inverse
-                # auto-registers into the ENCLOSING COMPONENT'S activation frame
-                # as a transactional entry (`Frame.transactional_method`), which
-                # is component-long and whose commit/abort already discharges on
-                # a clean unload / reverts on abort (Slice 2a). A witnessed call
-                # carries no site `undo`; a plain effect still requires one.
-                # `_lower_effect_step` makes exactly that distinction (the same
-                # call the activation body uses): a witnessed acquisition lowers
-                # to a `{"step": "effect", "acquire": ...}` with no `undo` key
-                # (emit's `_method_witnessed_step` keys the transactional
-                # registration off the acquisition's callee), and a plain
-                # missing-undo effect raises the unchanged G4 refusal.
-                with _acquire_position(env, mstmt.acquire):
-                    acquire = _lower_expr(mstmt.acquire, env, mode="setup")
-                step = _lower_effect_step(
-                    acquire, mstmt.undo, env, filename, mstmt.line,
-                    bind=None, raw_acquire=mstmt.acquire)
-                if verified_here:
-                    # issue #1897: a WITNESSED method effect may be verified.
-                    # Its round trip is the method's own window: activate,
-                    # call the method, abort (the declared inverse replays),
-                    # compare (`fault.roundtrip_units`). A plain method effect
-                    # keeps the refusal: its inverse is the site `undo`, and
-                    # the decision scopes the lift to witnessed effects.
-                    if "undo" in step:
-                        raise _verified_method_refusal(filename, mstmt.line)
-                    step["verified"] = True
-                mbody.append(step)
+            if isinstance(mstmt, (LetEffect, EffectStmt)):
+                _do_registering(mstmt, mbody)
             elif isinstance(mstmt, EmitStmt):
                 mbody.append(_lower_emit_step(mstmt, env))
             elif isinstance(mstmt, AwaitStmt):

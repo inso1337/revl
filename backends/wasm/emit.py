@@ -183,6 +183,17 @@ def _assert_realm_label(where: str, key: str, realm: str) -> None:
             f"authority address, not free text")
 
 
+
+def _method_body_steps(steps):
+    """Every step of a provide-method body, descending the `if` arms (issue
+    #3339 admits a registering step there). A loop body is not descended: a
+    registering step is refused under a loop."""
+    for step in steps or []:
+        yield step
+        if step.get("step") == "if":
+            yield from _method_body_steps(step.get("then"))
+            yield from _method_body_steps(step.get("else"))
+
 class EmitError(ValueError):
     """The IR document cannot be lowered to the wasm tier."""
 
@@ -1645,7 +1656,8 @@ class _ComponentEmitter:
                 # in `_module`, so it has to be planned here like the
                 # activation-body one.
                 for method in step.get("methods") or []:
-                    for mstep in method.get("body") or []:
+                    # issue #3339: the effect may sit in an `if` arm
+                    for mstep in _method_body_steps(method.get("body")):
                         if mstep.get("step") != "effect":
                             continue
                         wit = self._witnessed_extern(mstep.get("acquire"))

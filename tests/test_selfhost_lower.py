@@ -561,7 +561,10 @@ def _classify(e: RevlError) -> str:
             # `if`/`while`/`for` body. Code-less; the gate spells it byte for
             # byte (selfhost/lower.rvl's effect-statement section).
             or ("a teardown-registering step (`effect`/`let-effect`/`await`) "
-                "is not allowed inside a provide-method ") in m):
+                "is not allowed inside a provide-method ") in m
+            # issue #3339: the `verified effect` half of the same rule.
+            or ("a `verified effect` is not allowed inside a provide-method "
+                "`if`/`while`/`for` body") in m):
         return "T1"
     if ("is not a case of" in m
             or "record update names" in m
@@ -2899,14 +2902,14 @@ component C requires kv: Kv {
          "      undo store.remove(id)\n"
          "      effect store.insert(id, (store.get(id) ?? []).push(msg))"),
      "G4"),
-    ("g4 2640: a same-key effect nested under if is refused before G4",
+    ("g4 2640: a same-key effect nested under if breaks the append proof",
      _APPEND2640.replace(
          "      effect store.insert(id, (store.get(id) ?? []).push(msg))",
          "      if (msg != \"\") {\n"
          "        effect store.insert(id, [\"between\"]) undo store.remove(id)\n"
          "      }\n"
          "      effect store.insert(id, (store.get(id) ?? []).push(msg))"),
-     "T1"),
+     "G4"),
     ("g4 host acquire in a component-reachable fn body",
      _fixture("g4_fn_body_host_acquire"), "G4"),
     # the same rule at the two positions no checked-in fixture occupies

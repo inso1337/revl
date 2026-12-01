@@ -68,7 +68,10 @@ def test_presence_check_through_a_defaulted_read_is_refused():
     assert "computed append inverse" in str(excinfo.value)
 
 
-def test_a_same_key_effect_nested_under_if_is_refused_before_g4():
+def test_a_same_key_effect_nested_under_if_still_breaks_the_append_proof():
+    # issue #3339: a bracket under `if` is admitted, so the write between the
+    # presence read and the append is no longer refused as a teardown step; it
+    # is refused by the append proof, which counts a write under an arm.
     source = SOURCE.replace(
         "      effect store.insert(id, (store.get(id) ?? []).push(msg))",
         "      if (msg != \"\") {\n"
@@ -79,8 +82,8 @@ def test_a_same_key_effect_nested_under_if_is_refused_before_g4():
     with pytest.raises(RevlError) as excinfo:
         _append_step(source)
 
-    assert "teardown-registering step" in str(excinfo.value)
-    assert "Group 3" in str(excinfo.value)
+    assert excinfo.value.code == "G4"
+    assert "computed append inverse" in str(excinfo.value)
 
 
 def test_unproven_drop_last_helper_is_refused_with_a_named_g4_reason():
