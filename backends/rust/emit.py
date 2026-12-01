@@ -300,14 +300,11 @@ EXPR_DISPATCHERS: dict[str, frozenset[str]] = {
     "renderer": frozenset({
         "adt", "arrow", "bin", "builtin", "call", "config", "field", "fn",
         "format", "host", "if", "index", "instance-get", "interp", "len",
-        "list", "lit", "maplit", "match", "name", "record", "req", "spawn",
-        "un", "var",
+        "list", "lit", "maplit", "match", "name", "record", "record_update",
+        "req", "spawn", "un", "var",
     }),
 }
 EXPR_REFUSED: frozenset[str] = frozenset({
-    # functional record update (docs/records.md §6): refused with a named
-    # error — "lift it into a helper fn instead"
-    "record_update",
     # optional chaining (docs/syntax-2.0.md §3.2): refused with a named
     # error — "unwrap with `match` or `??` for now"
     "optfield", "optcall",
@@ -8109,10 +8106,41 @@ def _render_expr(node: dict, ctx: _V3Ctx, rename: dict[str, str] | None = None,
         return f"if {_render_expr(node['cond'], ctx, rename)} {{ {then_v} }} else {{ {else_v} }}"
 
     if kind == "record_update":
-        raise EmitError(
-            "functional record update `{r | f = e}` is not emitted by the rust "
-            "backend yet (implemented tiers: python, typescript) — see "
-            "docs/records.md §6; lift it into a helper fn instead")
+        # functional record update (docs/records.md §6): Rust's struct-update
+        # syntax `Foo { f: e, ..base }` - a fresh value either way. The base's
+        # declared record names the struct (issue #3830 rust tier; compile.rvl
+        # reaches this through emit_ts.rvl - issue #3904).
+        base_node = node.get("base")
+        base_ty = _v3_infer_type(base_node, ctx)
+        raw = None
+        if isinstance(base_ty, str) and base_ty:
+            raw = (base_ty if base_ty in ctx.types
+                   else ctx.raw_by_emitted.get(base_ty, base_ty))
+        if not (isinstance(raw, str) and isinstance(ctx.types.get(raw), dict)
+                and ctx.types[raw].get("kind") == "record"):
+            raise EmitError(
+                "functional record update `{r | f = e}` on the rust tier needs "
+                "the base's declared record type, and the base's type "
+                f"{base_ty!r} is not a declared record - see docs/records.md §6")
+        type_name = _ident(raw, "type name")
+        field_types = ctx.record_field_types(type_name)
+        base = _by_value_reuse(base_node,
+                               _render_expr(base_node, ctx, rename, base_ty), ctx)
+        parts = []
+        for k, v in node.get("updates") or []:
+            rendered = _by_value_arg(
+                v, _render_expr(v, ctx, rename, field_types.get(k)), ctx)
+            # same field-value coercions a record literal applies (issue #3019
+            # Any-field coercion, the Box wrap for a recursive field)
+            declared = field_types.get(k)
+            if declared not in ctx.declaration_params(type_name):
+                rendered = _coerce_any_arg(v, rendered, declared, ctx)
+            if ctx.field_is_boxed(type_name, _ident(k, "record field")):
+                rendered = f"Box::new({rendered})"
+            parts.append(f"{_ident(k, 'record field')}: {rendered}")
+        overrides = ", ".join(parts)
+        tail = f"{overrides}, ..{base}" if overrides else f"..{base}"
+        return f"{type_name} {{ {tail} }}"
 
     if kind == "record":
         fields = node.get("fields") or []

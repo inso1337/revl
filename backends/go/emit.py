@@ -1035,7 +1035,7 @@ def _expr(node, env: _Env, expected=None) -> str:
     if kind == "record_update":
         raise EmitError(
             "functional record update `{r | f = e}` is not emitted by the go "
-            "backend yet (implemented tiers: python, typescript) - see "
+            "backend yet (implemented tiers: python, typescript, rust) - see "
             "docs/records.md §6; lift it into a helper fn instead")
     raise EmitError("unsupported expr kind: %r" % (kind,))
 
@@ -8129,7 +8129,7 @@ def _go_v3_expr(node, ctx: _V3GoCtx, expected=None) -> str:
     if kind == "record_update":
         raise EmitError(
             "functional record update `{r | f = e}` is not emitted by the go "
-            "backend yet (implemented tiers: python, typescript) - see "
+            "backend yet (implemented tiers: python, typescript, rust) - see "
             "docs/records.md §6; lift it into a helper fn instead")
 
     if kind == "record":

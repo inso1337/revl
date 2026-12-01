@@ -128,7 +128,7 @@ def test_typescript_emits_spread():
 # ---------------------------------------------------------------- refusals
 
 @pytest.mark.parametrize("backend,tier", [
-    ("rust", "rust"), ("java", "java"), ("go", "go"), ("wasm", "wasm"),
+    ("java", "java"), ("go", "go"), ("wasm", "wasm"),
 ])
 def test_deferred_tiers_refuse_naming_the_tier(backend, tier):
     sys.path.insert(0, str(ROOT / "backends" / backend))

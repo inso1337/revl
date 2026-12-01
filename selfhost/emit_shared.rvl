@@ -5,6 +5,27 @@
 // and each sibling imports what it reads.
 use "../stdlib/value.rvl" { value_field, value_str }
 
+// The small IR-node wrapper shapes the emitters build as record literals
+// (`{ kind: "name", id: .. }` in route_reqs, the `__await__` wrapper in
+// emit_py's colour, the slice-test fixtures, ...). Declared once here — every
+// emitter sibling imports this file — so the rust tier can name a struct for
+// each literal: an anonymous record literal whose field set matches no
+// declared record is refused there (issue #3904). Field types are the shapes
+// the literal values carry (Str for the `kind` tags, Any for node payloads).
+pub type AwaitWrap = { kind: Str, expr: Any }
+pub type NodeName = { kind: Str, name: Str }
+pub type NodeId = { kind: Str, id: Str }
+pub type NodeLit = { kind: Str, value: Any }
+pub type NodeCall = { kind: Str, target: Any, method: Str, args: List[Any] }
+pub type NodeFn = { kind: Str, name: Str, args: List[Any] }
+pub type NodeAdt = { kind: Str, case: Str, args: List[Any] }
+pub type NodeInstanceGet = { kind: Str, target: Any, key: Str }
+pub type NodeExprParam = { expr: Any, param: Any }
+pub type NodeStepExpr = { step: Str, expr: Any }
+pub type NodeGo = { go: Str }
+pub type SvcBody = { name: Str, params: List[Any], returns: Str, bodies: Any }
+pub type SvcBodySecret = { name: Str, params: List[Any], returns: Str, bodies: Any, secret_return: Bool }
+
 // An IR node's `kind` / `op` / `operands` field as text ("" when absent).
 pub fn node_kind(n: Any) -> Str { return value_str(value_field(n, "kind")) }
 pub fn node_op(n: Any) -> Str { return value_str(value_field(n, "op")) }

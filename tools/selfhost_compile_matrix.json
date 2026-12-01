@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "digest": "f503861cb58e03fe4e7283673ac3733314651b6acb414c798db12a6b552ccaf7",
+ "digest": "76f19386bb0b0512efc5fae06b68b6bbbef9fe79909812f62d1398ab851a63d2",
  "tiers": [
   "python",
   "typescript",
@@ -21,7 +21,9 @@
   "emit_py_core.rvl",
   "emit_rust.rvl",
   "emit_rust_core.rvl",
+  "emit_shared.rvl",
   "emit_ts.rvl",
+  "emit_ts_core.rvl",
   "emit_wasm.rvl",
   "lexer.rvl",
   "lower.rvl",
@@ -32,15 +34,15 @@
   "checker.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 361867
+    "bytes": 362249
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 343696
+    "bytes": 344037
    },
    "rust": {
     "kind": "ok",
-    "bytes": 333677
+    "bytes": 334287
    },
    "java": {
     "kind": "refused",
@@ -52,77 +54,77 @@
    },
    "go": {
     "kind": "ok",
-    "bytes": 244477
+    "bytes": 244970
    }
   },
   "compile.rvl": {
    "python": {
-    "kind": "frontend",
-    "message": "selfhost/emit_go.rvl:137: expected ident, found 'extern'"
+    "kind": "ok",
+    "bytes": 3654542
    },
    "typescript": {
-    "kind": "frontend",
-    "message": "selfhost/emit_go.rvl:137: expected ident, found 'extern'"
+    "kind": "ok",
+    "bytes": 3654363
    },
    "rust": {
-    "kind": "frontend",
-    "message": "selfhost/emit_go.rvl:137: expected ident, found 'extern'"
+    "kind": "ok",
+    "bytes": 3629892
    },
    "java": {
-    "kind": "frontend",
-    "message": "selfhost/emit_go.rvl:137: expected ident, found 'extern'"
+    "kind": "refused",
+    "message": "extern `module_path` has no @java body \u2014 not portable to this backend (available: py, rs, ts)"
    },
    "wasm": {
-    "kind": "frontend",
-    "message": "selfhost/emit_go.rvl:137: expected ident, found 'extern'"
+    "kind": "refused",
+    "message": "extern `display_path` has no @wasm body \u2014 not portable to this backend (available: py, rs, ts)"
    },
    "go": {
-    "kind": "frontend",
-    "message": "selfhost/emit_go.rvl:137: expected ident, found 'extern'"
+    "kind": "refused",
+    "message": "extern `module_path` has no @go body \u2014 not portable to this backend (available: py, rs, ts)"
    }
   },
   "emit_go.rvl": {
    "python": {
-    "kind": "frontend",
-    "message": "selfhost/emit_go.rvl:137: expected ident, found 'extern'"
+    "kind": "ok",
+    "bytes": 313235
    },
    "typescript": {
-    "kind": "frontend",
-    "message": "selfhost/emit_go.rvl:137: expected ident, found 'extern'"
+    "kind": "ok",
+    "bytes": 339331
    },
    "rust": {
-    "kind": "frontend",
-    "message": "selfhost/emit_go.rvl:137: expected ident, found 'extern'"
+    "kind": "ok",
+    "bytes": 404075
    },
    "java": {
-    "kind": "frontend",
-    "message": "selfhost/emit_go.rvl:137: expected ident, found 'extern'"
+    "kind": "refused",
+    "message": "extern `tab` has no @java body \u2014 not portable to this backend (available: py, rs, ts)"
    },
    "wasm": {
-    "kind": "frontend",
-    "message": "selfhost/emit_go.rvl:137: expected ident, found 'extern'"
+    "kind": "refused",
+    "message": "EmitGo: emitter.render param 'ir': type 'Any' is not lowerable \u2014 this tier supports Int/Int32/Float/Bool/Str/Bytes/List/record/variant/Opt/Result values"
    },
    "go": {
-    "kind": "frontend",
-    "message": "selfhost/emit_go.rvl:137: expected ident, found 'extern'"
+    "kind": "refused",
+    "message": "extern `tab` has no @go body \u2014 not portable to this backend (available: py, rs, ts)"
    }
   },
   "emit_go_comp.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 277481
+    "bytes": 284667
    },
    "typescript": {
-    "kind": "refused",
-    "message": "extern `tab` has no @ts body \u2014 not portable to this backend (available: py)"
+    "kind": "ok",
+    "bytes": 309045
    },
    "rust": {
-    "kind": "refused",
-    "message": "extern `tab` has no @rs body \u2014 not portable to this backend (available: py)"
+    "kind": "ok",
+    "bytes": 377649
    },
    "java": {
     "kind": "refused",
-    "message": "extern `tab` has no @java body \u2014 not portable to this backend (available: py)"
+    "message": "extern `tab` has no @java body \u2014 not portable to this backend (available: py, rs, ts)"
    },
    "wasm": {
     "kind": "refused",
@@ -130,51 +132,51 @@
    },
    "go": {
     "kind": "refused",
-    "message": "extern `tab` has no @go body \u2014 not portable to this backend (available: py)"
+    "message": "extern `tab` has no @go body \u2014 not portable to this backend (available: py, rs, ts)"
    }
   },
   "emit_go_core.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 150630
+    "bytes": 154517
    },
    "typescript": {
-    "kind": "refused",
-    "message": "extern `tab` has no @ts body \u2014 not portable to this backend (available: py)"
+    "kind": "ok",
+    "bytes": 171157
    },
    "rust": {
-    "kind": "refused",
-    "message": "extern `tab` has no @rs body \u2014 not portable to this backend (available: py)"
+    "kind": "ok",
+    "bytes": 201576
    },
    "java": {
     "kind": "refused",
-    "message": "extern `tab` has no @java body \u2014 not portable to this backend (available: py)"
+    "message": "extern `tab` has no @java body \u2014 not portable to this backend (available: py, rs, ts)"
    },
    "wasm": {
     "kind": "refused",
-    "message": "extern `stdlib_mark` has no @wasm body \u2014 not portable to this backend (available: py)"
+    "message": "float_lit: parameter v: type 'Any' is not lowerable \u2014 this tier supports Int/Int32/Float/Bool/Str/Bytes/List/record/variant/Opt/Result values"
    },
    "go": {
     "kind": "refused",
-    "message": "extern `tab` has no @go body \u2014 not portable to this backend (available: py)"
+    "message": "extern `tab` has no @go body \u2014 not portable to this backend (available: py, rs, ts)"
    }
   },
   "emit_go_module.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 191213
+    "bytes": 196766
    },
    "typescript": {
-    "kind": "refused",
-    "message": "extern `tab` has no @ts body \u2014 not portable to this backend (available: py)"
+    "kind": "ok",
+    "bytes": 214942
    },
    "rust": {
-    "kind": "refused",
-    "message": "extern `tab` has no @rs body \u2014 not portable to this backend (available: py)"
+    "kind": "ok",
+    "bytes": 259099
    },
    "java": {
     "kind": "refused",
-    "message": "extern `tab` has no @java body \u2014 not portable to this backend (available: py)"
+    "message": "extern `tab` has no @java body \u2014 not portable to this backend (available: py, rs, ts)"
    },
    "wasm": {
     "kind": "refused",
@@ -182,7 +184,7 @@
    },
    "go": {
     "kind": "refused",
-    "message": "extern `tab` has no @go body \u2014 not portable to this backend (available: py)"
+    "message": "extern `tab` has no @go body \u2014 not portable to this backend (available: py, rs, ts)"
    }
   },
   "emit_java.rvl": {
@@ -214,15 +216,15 @@
   "emit_py.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 222774
+    "bytes": 224036
    },
    "typescript": {
-    "kind": "refused",
-    "message": "extern `host_param_refusal` has no @ts body \u2014 not portable to this backend (available: py)"
+    "kind": "ok",
+    "bytes": 276311
    },
    "rust": {
-    "kind": "refused",
-    "message": "extern `host_param_refusal` has no @rs body \u2014 not portable to this backend (available: py)"
+    "kind": "ok",
+    "bytes": 312329
    },
    "java": {
     "kind": "refused",
@@ -240,15 +242,15 @@
   "emit_py_core.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 29864
+    "bytes": 30929
    },
    "typescript": {
-    "kind": "refused",
-    "message": "extern `mangle_with` has no @ts body \u2014 not portable to this backend (available: py)"
+    "kind": "ok",
+    "bytes": 44812
    },
    "rust": {
-    "kind": "refused",
-    "message": "extern `mangle_with` has no @rs body \u2014 not portable to this backend (available: py)"
+    "kind": "ok",
+    "bytes": 57055
    },
    "java": {
     "kind": "refused",
@@ -256,7 +258,7 @@
    },
    "wasm": {
     "kind": "refused",
-    "message": "mangle: extern `mangle_with` has no @wasm body \u2014 not portable to this backend (available: py)"
+    "message": "py_mangle: extern `mangle_with` has no @wasm body \u2014 not portable to this backend (available: py, rs, ts)"
    },
    "go": {
     "kind": "refused",
@@ -266,15 +268,15 @@
   "emit_rust.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 324964
+    "bytes": 326918
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 353060
+    "bytes": 355462
    },
    "rust": {
     "kind": "ok",
-    "bytes": 426942
+    "bytes": 429919
    },
    "java": {
     "kind": "refused",
@@ -292,15 +294,15 @@
   "emit_rust_core.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 155135
+    "bytes": 156909
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 180658
+    "bytes": 182853
    },
    "rust": {
     "kind": "ok",
-    "bytes": 216995
+    "bytes": 219791
    },
    "java": {
     "kind": "refused",
@@ -308,29 +310,55 @@
    },
    "wasm": {
     "kind": "refused",
-    "message": "value_ident: extern `mangle` has no @wasm body \u2014 not portable to this backend (available: py, rs, ts)"
+    "message": "value_ident: extern `rs_mangle` has no @wasm body \u2014 not portable to this backend (available: py, rs, ts)"
    },
    "go": {
     "kind": "refused",
     "message": "extern `string_lit` has no @go body \u2014 not portable to this backend (available: py, rs, ts)"
    }
   },
-  "emit_ts.rvl": {
+  "emit_shared.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 206095
+    "bytes": 4079
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 215957
+    "bytes": 9540
    },
    "rust": {
-    "kind": "refused",
-    "message": "functional record update `{r | f = e}` is not emitted by the rust backend yet (implemented tiers: python, typescript) \u2014 see docs/records.md \u00a76; lift it into a helper fn instead"
+    "kind": "ok",
+    "bytes": 17301
    },
    "java": {
     "kind": "refused",
-    "message": "extern `json_dumps` has no @java body \u2014 not portable to this backend (available: py, rs, ts)"
+    "message": "extern `newline` has no @java body \u2014 not portable to this backend (available: py, rs, ts)"
+   },
+   "wasm": {
+    "kind": "refused",
+    "message": "node_kind: parameter n: type 'Any' is not lowerable \u2014 this tier supports Int/Int32/Float/Bool/Str/Bytes/List/record/variant/Opt/Result values"
+   },
+   "go": {
+    "kind": "refused",
+    "message": "extern `newline` has no @go body \u2014 not portable to this backend (available: py, rs, ts)"
+   }
+  },
+  "emit_ts.rvl": {
+   "python": {
+    "kind": "ok",
+    "bytes": 202930
+   },
+   "typescript": {
+    "kind": "ok",
+    "bytes": 218565
+   },
+   "rust": {
+    "kind": "ok",
+    "bytes": 263823
+   },
+   "java": {
+    "kind": "refused",
+    "message": "extern `comment_text` has no @java body \u2014 not portable to this backend (available: py, rs, ts)"
    },
    "wasm": {
     "kind": "refused",
@@ -338,7 +366,33 @@
    },
    "go": {
     "kind": "refused",
-    "message": "extern `json_dumps` has no @go body \u2014 not portable to this backend (available: py, rs, ts)"
+    "message": "extern `comment_text` has no @go body \u2014 not portable to this backend (available: py, rs, ts)"
+   }
+  },
+  "emit_ts_core.rvl": {
+   "python": {
+    "kind": "ok",
+    "bytes": 115925
+   },
+   "typescript": {
+    "kind": "ok",
+    "bytes": 126724
+   },
+   "rust": {
+    "kind": "ok",
+    "bytes": 153422
+   },
+   "java": {
+    "kind": "refused",
+    "message": "extern `ts_json_dumps` has no @java body \u2014 not portable to this backend (available: py, rs, ts)"
+   },
+   "wasm": {
+    "kind": "refused",
+    "message": "node_method: parameter n: type 'Any' is not lowerable \u2014 this tier supports Int/Int32/Float/Bool/Str/Bytes/List/record/variant/Opt/Result values"
+   },
+   "go": {
+    "kind": "refused",
+    "message": "extern `ts_json_dumps` has no @go body \u2014 not portable to this backend (available: py, rs, ts)"
    }
   },
   "emit_wasm.rvl": {
@@ -347,16 +401,16 @@
     "bytes": 169453
    },
    "typescript": {
-    "kind": "refused",
-    "message": "extern `num_str` has no @ts body \u2014 not portable to this backend (available: py)"
+    "kind": "ok",
+    "bytes": 161000
    },
    "rust": {
-    "kind": "refused",
-    "message": "extern `num_str` has no @rs body \u2014 not portable to this backend (available: py)"
+    "kind": "ok",
+    "bytes": 172319
    },
    "java": {
     "kind": "refused",
-    "message": "extern `num_str` has no @java body \u2014 not portable to this backend (available: py)"
+    "message": "extern `num_str` has no @java body \u2014 not portable to this backend (available: py, rs, ts)"
    },
    "wasm": {
     "kind": "refused",
@@ -364,7 +418,7 @@
    },
    "go": {
     "kind": "refused",
-    "message": "extern `num_str` has no @go body \u2014 not portable to this backend (available: py)"
+    "message": "extern `num_str` has no @go body \u2014 not portable to this backend (available: py, rs, ts)"
    }
   },
   "lexer.rvl": {
@@ -396,15 +450,15 @@
   "lower.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 2167288
+    "bytes": 2172940
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 2073804
+    "bytes": 2079956
    },
    "rust": {
     "kind": "ok",
-    "bytes": 1851728
+    "bytes": 1856480
    },
    "java": {
     "kind": "refused",
@@ -422,11 +476,11 @@
   "parser.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 121666
+    "bytes": 121641
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 112950
+    "bytes": 112925
    },
    "rust": {
     "kind": "ok",

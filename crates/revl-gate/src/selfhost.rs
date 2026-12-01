@@ -1311,6 +1311,93 @@ pub struct InjectR {
     defs: Vec<String>,
 }
 
+#[derive(Clone, Debug)]
+pub struct AwaitWrap {
+    kind: String,
+    expr: Value,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct NodeName {
+    kind: String,
+    name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct NodeId {
+    kind: String,
+    id: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct NodeLit {
+    kind: String,
+    value: Value,
+}
+
+#[derive(Clone, Debug)]
+pub struct NodeCall {
+    kind: String,
+    target: Value,
+    method: String,
+    args: Vec<Value>,
+}
+
+#[derive(Clone, Debug)]
+pub struct NodeFn {
+    kind: String,
+    name: String,
+    args: Vec<Value>,
+}
+
+#[derive(Clone, Debug)]
+pub struct NodeAdt {
+    kind: String,
+    case: String,
+    args: Vec<Value>,
+}
+
+#[derive(Clone, Debug)]
+pub struct NodeInstanceGet {
+    kind: String,
+    target: Value,
+    key: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct NodeExprParam {
+    expr: Value,
+    param: Value,
+}
+
+#[derive(Clone, Debug)]
+pub struct NodeStepExpr {
+    step: String,
+    expr: Value,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct NodeGo {
+    go: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct SvcBody {
+    name: String,
+    params: Vec<Value>,
+    returns: String,
+    bodies: Value,
+}
+
+#[derive(Clone, Debug)]
+pub struct SvcBodySecret {
+    name: String,
+    params: Vec<Value>,
+    returns: String,
+    bodies: Value,
+    secret_return: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Token {
     kind: String,
@@ -39272,6 +39359,26 @@ fn render_record(node: Value, ctx_: RsCtx) -> String {
     return format!("{} {{ {} }}", tn, body.revl_join(", "));
 }
 
+fn render_record_update(node: Value, ctx_: RsCtx) -> String {
+    let base_node = value_field(node.clone(), String::from("base"));
+    let base_ty = v3_infer_type(base_node.clone(), ctx_.clone());
+    if (base_ty == "") {
+        return String::from("<<UNSUPPORTED-record_update>>");
+    }
+    let tn = type_ident(base_ty.clone());
+    let base = by_value_reuse(base_node.clone(), render_expr(base_node.clone(), ctx_.clone()), ctx_.clone());
+    let mut parts: Vec<String> = vec![];
+    for u in value_list(value_field(node.clone(), String::from("updates"))) {
+        let k = value_str(value_at(u.clone(), 0i64));
+        let vnode = value_at(u.clone(), 1i64);
+        let r = by_value_arg(vnode.clone(), render_expr(vnode.clone(), ctx_.clone()), ctx_.clone());
+        parts.push(format!("{}: {}", rs_mangle(k.clone()), r));
+    }
+    let overrides = parts.revl_join(", ");
+    let tail = if (overrides == "") { format!("..{}", base) } else { format!("{}, ..{}", overrides, base) };
+    return format!("{} {{ {} }}", tn, tail);
+}
+
 pub fn render_match(node: Value, ctx_: RsCtx) -> String {
     let snode = value_field(node.clone(), String::from("scrutinee"));
     let scrut = by_value_reuse(snode.clone(), render_expr(snode.clone(), ctx_.clone()), ctx_.clone());
@@ -39404,6 +39511,9 @@ pub fn render_inner(node: Value, ctx_: RsCtx) -> String {
     }
     if (kind == "record") {
         return render_record(node, ctx_);
+    }
+    if (kind == "record_update") {
+        return render_record_update(node, ctx_);
     }
     if (kind == "match") {
         return render_match(node, ctx_);
