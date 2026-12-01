@@ -353,19 +353,22 @@ These are named limits, not oversights. None of them is half-implemented.
   inference.
 - **Function values in component bodies (stratum 3).** The syntax is accepted
   everywhere, but the IR-level checker (`infer_ir`, used for component and
-  `provide`-method bodies) types no arrow and no call through one. A function
-  type in a service signature is checked *at the boundary* — the provider's
-  parameter annotation must match the service's — and then goes unchecked
-  inside the method body. Stratum 1 (`fn` and `test` bodies) is where function
-  types are checked. What stratum 3 does check is an arrow's own written
-  annotations (issue #2515): an arrow applied in place,
+  `provide`-method bodies) resolves no arrow against an expected type: an
+  arrow written in a `fn` call's argument is not read against the parameter's
+  function type the way a `fn` body reads it (parameter by parameter, with the
+  body checked against the expected return). What stratum 3 holds is the
+  arrow's own type (issues #2515, #2579): each parameter its written
+  annotation or `Any`, the result its written return or its body's type. A
+  `let` binds that type; a call on the arrow, `g(n)` or in place
   `((v: Int): Int => v)(n)`, takes exactly its arity and each argument is held
-  to its parameter's annotation, and a written return annotation is checked
-  against the body. Those three, the arity and the argument and return
-  annotations, are refused as a `fn` body refuses them; an argument is not
-  checked against its parameter in check position there. An unknown type
-  name in an annotation is refused there, as it is in a `fn` body, at the first
-  use that gives it a value of another type.
+  to its parameter; a `fn` parameter row is held to it as a whole
+  (`argument 1 of apply(...) expects (Int) -> Int, got (Int) -> Str`); a
+  written return annotation is checked against the body; and the parameters
+  are scoped to the body. Each is refused as a `fn` body refuses it. A function
+  type in a service signature is checked *at the boundary*: the provider's
+  parameter annotation must match the service's. An unknown type name in an
+  annotation is refused there, as it is in a `fn` body, at the first use that
+  gives it a value of another type.
 - **Calling a function through a field directly.** `h.run(1)` is a builtin
   method call to the lowerer, and there is no builtin `run`; bind it first
   (`let r: (Int) -> Str = h.run  return r(1)`). The existing diagnostic
