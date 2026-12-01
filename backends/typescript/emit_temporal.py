@@ -490,10 +490,14 @@ def _t_expr(node: Any, scope: "_Scope") -> str:
         return _literal(node.get("value"))
     if kind == "config":
         return f"input.{_ident(node.get('field'), 'config field')}"
-    if kind == "name":
-        return _mangle(_ident(node.get("id"), "name"))
-    if kind == "var":
-        return _mangle(_ident(node.get("name"), "name"))
+    if kind in ("name", "var"):
+        # A body read of a `let` binding. `_Scope.bind` declares the binding
+        # through the "binding" role, which is the local family, so the read
+        # takes that same family: `_ident` already applies the whole rename
+        # ladder, and a second `_mangle` over its result (or the module family
+        # the "name" role names) spells the read differently from the
+        # declaration (issue #3391: `fetch_` declared, `fetch` read).
+        return _ident(node.get("id" if kind == "name" else "name"), "local")
     if kind == "field":
         return f"{_t_expr(node.get('target'), scope)}.{_ident(node.get('name'), 'field')}"
     if kind == "un":
@@ -851,6 +855,10 @@ def _render_component(comp: dict, ir: dict, ctx: "_Ctx", index: "_Index",
                 if acquire.get("kind") == "fn" and step.get("undo") is None:
                     wundo = index.declared_undo(acquire.get("name"))
                 bind = step.get("bind") if kind == "let-effect" else None
+                # the holder named inside the inverse's IR node is read back
+                # through `_t_expr`, which applies the rename once: it takes
+                # the SOURCE spelling, never the already-renamed `bind`
+                holder_ref = bind
                 if bind is not None:
                     bind = scope.bind(bind)
                     if bind in TEMPORAL_BODY_RESERVED:
@@ -860,7 +868,8 @@ def _render_component(comp: dict, ir: dict, ctx: "_Ctx", index: "_Index",
                     if holder is None:
                         wit[0] += 1
                         holder = f"wit{wit[0]}"
-                    undo_fn = _declared_undo_as_fn(wundo, holder)
+                        holder_ref = holder
+                    undo_fn = _declared_undo_as_fn(wundo, holder_ref)
                     register_reachable(undo_fn)
                 if step.get("undo") is not None and bind is not None:
                     # A bracket whose inverse names the bound result: declare the
