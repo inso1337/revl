@@ -7661,6 +7661,89 @@ class _V3Ctx:
 
 
 
+def _binop(node: dict, ctx: _V3Ctx, rename: dict[str, str]) -> str:
+    """Render one `bin` node: the binary-operator arm of `_render_expr`, the
+    one expression renderer of this tier (the component `_expr` delegates to
+    it). `ctx` and `rename` are passed through to the operand renderings."""
+    if node.get("op") == "??":
+        # `a ?? b` (docs/syntax-2.0.md §3.2): `Opt[T]` is `Option<T>` on
+        # this tier, so the absent case is `None`. `unwrap_or_else` keeps
+        # `b` lazy — `??` must not evaluate its right operand when `a` is
+        # present, and `unwrap_or` would evaluate it unconditionally. This
+        # is the sole `??` lowering; both dialects funnel through here now.
+        left = _render_expr(node["left"], ctx, rename)
+        if node["left"].get("kind") not in _ATOMIC_KINDS:
+            left = f"({left})"
+        default = _render_expr(node["right"], ctx, rename)
+        # The DEFAULT-ARM half of the `Any`-boxing coercion: an
+        # `Opt[Any]` is `Option<Value>`, so `unwrap_or_else` must yield a
+        # `Value` — a concrete `3` default is E0308 there exactly as it
+        # would be in a `Value` parameter slot. Fires only when the left
+        # operand's `Opt[..]` payload is known (`_coerce_any_arg` is itself
+        # a no-op unless that payload erases to `Value`).
+        payload = _opt_payload_type(_v3_infer_type(node["left"], ctx))
+        if payload is not None:
+            default = _coerce_any_arg(node["right"], default, payload, ctx)
+        return f"{left}.unwrap_or_else(|| {default})"
+    if node.get("op") == "+" and (
+            _v3_is_str(node.get("left"), ctx) or _v3_is_str(node.get("right"), ctx)):
+        # Rust's `+` on strings takes `String + &str` only: `&str + String`
+        # and `String + String` are both errors, and which one a revl `+`
+        # becomes depends on where each side came from. `format!` accepts
+        # every combination and always yields `String`, which is what `Str`
+        # lowers to. (Both spellings shipped broken until `cargo check` ran
+        # over the emitted code — docs/conformance.md.)
+        return (f'format!("{{}}{{}}", {_render_expr(node["left"], ctx, rename)}, '
+                f'{_render_expr(node["right"], ctx, rename)})')
+    if node.get("op") in ("&", "|", "^", "<<", ">>"):
+        # Int32 bitwise operators (item 366, docs/arithmetic.md). `& | ^`
+        # are native on i32 and never trap. Shifts mask the count to 0..31
+        # (mod 32): rust panics on a shift amount >= 32, so masking keeps
+        # `<<`/`>>` panic-free, and it matches wasm/JS. `<<` drops the high
+        # bits (i32 two's complement); `>>` on the signed i32 is arithmetic.
+        left = _render_expr(node["left"], ctx, rename)
+        right = _render_expr(node["right"], ctx, rename)
+        if node["op"] in ("&", "|", "^"):
+            return f"({left} {node['op']} {right})"
+        return f"({left} {node['op']} (({right}) & 31))"
+    op = _V3_BIN_OPS.get(node.get("op"))
+    if op is None:
+        raise EmitError(f"unsupported binary operator {node.get('op')!r}")
+    left = _render_expr(node["left"], ctx, rename)
+    right = _render_expr(node["right"], ctx, rename)
+    if node.get("op") in ("+", "-", "*") and node.get("operands") == "Int":
+        # Int is bounded 64-bit and overflow TRAPS (docs/arithmetic.md):
+        # silent wraparound is the failure mode revl exists to remove, and
+        # rust only checks in debug builds by default.
+        m = {"+": "checked_add", "-": "checked_sub", "*": "checked_mul"}[node["op"]]
+        return (f'({left}).{m}({right}).expect("revl: Int overflow")')
+    if node.get("op") in ("+", "-", "*") and node.get("operands") == "Int32":
+        # Int32 traps at the i32 edge; rust's own `*`/`+`/`-` only check in
+        # debug, so the checked forms make it release-safe too
+        # (docs/arithmetic.md).
+        m = {"+": "checked_add", "-": "checked_sub", "*": "checked_mul"}[node["op"]]
+        return (f'({left}).{m}({right}).expect("revl: Int32 overflow")')
+    if node.get("op") == "%" and node.get("operands") in ("Int", "Int32"):
+        # The truncated remainder is defined for every pair rust's `%` is,
+        # plus one: `Int.MIN % -1` is 0 (the true quotient is what does not
+        # fit, not the remainder). Rust's `%` PANICS there anyway, because
+        # it computes the quotient on the way — so this tier faulted where
+        # py/ts/go/java/wasm all answer 0. `wrapping_rem` is the same
+        # operation everywhere else and still panics on a zero divisor,
+        # which is the fault every tier does give.
+        return f"({left}).wrapping_rem({right})"
+    if node.get("op") == "/" and node.get("operands") in ("Int", "Int32"):
+        # `/` is true division and yields Float (docs/arithmetic.md), but
+        # rust `/` on two i64 is integer division — it would compute 3 for
+        # `7 / 2` and then fail to typecheck against the f64 the checker
+        # declared. Widen both sides; IEEE division on f64 follows, so a
+        # zero divisor gives +/-inf rather than the i64 panic.
+        return f"(({left}) as f64 / ({right}) as f64)"
+    if node.get("op") in ("==", "!="):
+        left, right = _v3_str_eq_borrow(node, left, right, ctx)
+    return f"({left} {op} {right})"
+
+
 def _render_expr(node: dict, ctx: _V3Ctx, rename: dict[str, str] | None = None,
                  expected: str | None = None) -> str:
     """Lower one IR expression node to a Rust expression.
@@ -7802,83 +7885,7 @@ def _render_expr(node: dict, ctx: _V3Ctx, rename: dict[str, str] | None = None,
         )
 
     if kind == "bin":
-        if node.get("op") == "??":
-            # `a ?? b` (docs/syntax-2.0.md §3.2): `Opt[T]` is `Option<T>` on
-            # this tier, so the absent case is `None`. `unwrap_or_else` keeps
-            # `b` lazy — `??` must not evaluate its right operand when `a` is
-            # present, and `unwrap_or` would evaluate it unconditionally. This
-            # is the sole `??` lowering; both dialects funnel through here now.
-            left = _render_expr(node["left"], ctx, rename)
-            if node["left"].get("kind") not in _ATOMIC_KINDS:
-                left = f"({left})"
-            default = _render_expr(node["right"], ctx, rename)
-            # The DEFAULT-ARM half of the `Any`-boxing coercion: an
-            # `Opt[Any]` is `Option<Value>`, so `unwrap_or_else` must yield a
-            # `Value` — a concrete `3` default is E0308 there exactly as it
-            # would be in a `Value` parameter slot. Fires only when the left
-            # operand's `Opt[..]` payload is known (`_coerce_any_arg` is itself
-            # a no-op unless that payload erases to `Value`).
-            payload = _opt_payload_type(_v3_infer_type(node["left"], ctx))
-            if payload is not None:
-                default = _coerce_any_arg(node["right"], default, payload, ctx)
-            return f"{left}.unwrap_or_else(|| {default})"
-        if node.get("op") == "+" and (
-                _v3_is_str(node.get("left"), ctx) or _v3_is_str(node.get("right"), ctx)):
-            # Rust's `+` on strings takes `String + &str` only: `&str + String`
-            # and `String + String` are both errors, and which one a revl `+`
-            # becomes depends on where each side came from. `format!` accepts
-            # every combination and always yields `String`, which is what `Str`
-            # lowers to. (Both spellings shipped broken until `cargo check` ran
-            # over the emitted code — docs/conformance.md.)
-            return (f'format!("{{}}{{}}", {_render_expr(node["left"], ctx, rename)}, '
-                    f'{_render_expr(node["right"], ctx, rename)})')
-        if node.get("op") in ("&", "|", "^", "<<", ">>"):
-            # Int32 bitwise operators (item 366, docs/arithmetic.md). `& | ^`
-            # are native on i32 and never trap. Shifts mask the count to 0..31
-            # (mod 32): rust panics on a shift amount >= 32, so masking keeps
-            # `<<`/`>>` panic-free, and it matches wasm/JS. `<<` drops the high
-            # bits (i32 two's complement); `>>` on the signed i32 is arithmetic.
-            left = _render_expr(node["left"], ctx, rename)
-            right = _render_expr(node["right"], ctx, rename)
-            if node["op"] in ("&", "|", "^"):
-                return f"({left} {node['op']} {right})"
-            return f"({left} {node['op']} (({right}) & 31))"
-        op = _V3_BIN_OPS.get(node.get("op"))
-        if op is None:
-            raise EmitError(f"unsupported binary operator {node.get('op')!r}")
-        left = _render_expr(node["left"], ctx, rename)
-        right = _render_expr(node["right"], ctx, rename)
-        if node.get("op") in ("+", "-", "*") and node.get("operands") == "Int":
-            # Int is bounded 64-bit and overflow TRAPS (docs/arithmetic.md):
-            # silent wraparound is the failure mode revl exists to remove, and
-            # rust only checks in debug builds by default.
-            m = {"+": "checked_add", "-": "checked_sub", "*": "checked_mul"}[node["op"]]
-            return (f'({left}).{m}({right}).expect("revl: Int overflow")')
-        if node.get("op") in ("+", "-", "*") and node.get("operands") == "Int32":
-            # Int32 traps at the i32 edge; rust's own `*`/`+`/`-` only check in
-            # debug, so the checked forms make it release-safe too
-            # (docs/arithmetic.md).
-            m = {"+": "checked_add", "-": "checked_sub", "*": "checked_mul"}[node["op"]]
-            return (f'({left}).{m}({right}).expect("revl: Int32 overflow")')
-        if node.get("op") == "%" and node.get("operands") in ("Int", "Int32"):
-            # The truncated remainder is defined for every pair rust's `%` is,
-            # plus one: `Int.MIN % -1` is 0 (the true quotient is what does not
-            # fit, not the remainder). Rust's `%` PANICS there anyway, because
-            # it computes the quotient on the way — so this tier faulted where
-            # py/ts/go/java/wasm all answer 0. `wrapping_rem` is the same
-            # operation everywhere else and still panics on a zero divisor,
-            # which is the fault every tier does give.
-            return f"({left}).wrapping_rem({right})"
-        if node.get("op") == "/" and node.get("operands") in ("Int", "Int32"):
-            # `/` is true division and yields Float (docs/arithmetic.md), but
-            # rust `/` on two i64 is integer division — it would compute 3 for
-            # `7 / 2` and then fail to typecheck against the f64 the checker
-            # declared. Widen both sides; IEEE division on f64 follows, so a
-            # zero divisor gives +/-inf rather than the i64 panic.
-            return f"(({left}) as f64 / ({right}) as f64)"
-        if node.get("op") in ("==", "!="):
-            left, right = _v3_str_eq_borrow(node, left, right, ctx)
-        return f"({left} {op} {right})"
+        return _binop(node, ctx, rename)
 
     if kind == "un":
         operand = _render_expr(node.get("operand"), ctx, rename)
