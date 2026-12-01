@@ -144,6 +144,55 @@ def test_no_count_and_no_text_is_unchanged_and_a_bool_count_is_refused():
         me.reasoning_span(tokens=False, text="", origins=["input"])
 
 
+NONE_REPORTED_ZERO = {"visibility": "none-reported",
+                      "tokens": {"value": None,
+                                 "provenance": "host-reported"},
+                      "digest": None}
+
+
+@pytest.mark.parametrize("kwargs,outcome", (
+    # a bool and a negative count are not counts, whatever the visibility
+    (dict(tokens=True), ValueError),
+    (dict(tokens=False), ValueError),
+    (dict(tokens=-1), ValueError),
+    (dict(tokens=True, visibility="hidden"), ValueError),
+    (dict(tokens=-1, visibility="none-reported"), ValueError),
+    # a zero count beside returned text is a span: kept as given
+    (dict(tokens=0, text="some reasoning"), ("full", 0, True)),
+    (dict(tokens=0, text="some reasoning", visibility="summary"),
+     ("summary", 0, True)),
+    # a zero count with no text and an explicit visibility
+    (dict(tokens=0, visibility="none-reported"), NONE_REPORTED_ZERO),
+    (dict(tokens=0, text="", visibility="none-reported"), NONE_REPORTED_ZERO),
+    (dict(tokens=0, visibility="hidden"), ValueError),
+    (dict(tokens=0, text="", visibility="hidden"), ValueError),
+    # the same visibility with a count above zero is unchanged
+    (dict(tokens=1, visibility="hidden"), ("hidden", 1, False)),
+    (dict(tokens=1, visibility="none-reported"), ValueError),
+))
+def test_a_zero_count_is_judged_the_same_with_an_explicit_visibility(
+        kwargs, outcome):
+    """A reported zero and no report give the same record. The explicit
+    `none-reported` folds the zero to no count, as the derived case does, and
+    `hidden` with a zero is refused, because the host reported no span."""
+    if outcome is ValueError:
+        with pytest.raises(ValueError):
+            me.reasoning_span(origins=["input"], **kwargs)
+        if kwargs.get("visibility") == "hidden" and kwargs["tokens"] == 0:
+            with pytest.raises(ValueError, match="reported count of zero"):
+                me.reasoning_span(origins=["input"], **kwargs)
+        return
+    span = me.reasoning_span(origins=["input"], **kwargs)
+    if isinstance(outcome, dict):
+        assert span == outcome
+    else:
+        visibility, count, digested = outcome
+        assert span["visibility"] == visibility
+        assert span["tokens"]["value"] == count
+        assert (span["digest"] is not None) is digested
+    assert me.verify(sealed(reasoning=span), KEY).ok
+
+
 def test_a_summary_is_never_inferred_and_carries_its_digest():
     """`summary` is the one value only the host knows: the returned text is a
     summary rather than the span. revl reports it and binds the returned text
