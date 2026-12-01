@@ -6133,6 +6133,7 @@ def _emit_ts_lifecycle_tests(tests: list, types: dict, functions: list,
             body.append("  host.clockReset()")
         body.append("  const $revl_baseline = $revl_snapshotRuntime($revl_root)")
         body.append("  const $revl_fibers = new Map<string, any>()")
+        preamble = len(body)
         for step in test.get("body") or []:
             kind = step.get("step")
             if kind == "load":
@@ -6240,8 +6241,28 @@ def _emit_ts_lifecycle_tests(tests: list, types: dict, functions: list,
             "  // isolation, on this tier (issue #1112).",
             "  await _revl_test_context(async () => {",
         ])
-        lines.extend(("  " + line if line else line) for line in body)
-        lines.extend(["  })", "})", ""])
+        lines.extend(("  " + line if line else line) for line in body[:preamble])
+        # issue #3821: the driver's steps run inside a try whose finally
+        # disposes every component still loaded, in reverse load order,
+        # whether the test passed or a step threw - the py tier's `finally`
+        # dispose loop does the same, so a failing `assert` before its
+        # `unload` no longer leaks the component's acquired resources.
+        lines.append("    try {")
+        lines.extend(("    " + line if line else line) for line in body[preamble:])
+        lines.extend([
+            "    } finally {",
+            "      // tear down every component still loaded, in reverse load",
+            "      // order, passed or failed (py's `finally` dispose loop does",
+            "      // the same) - issue #3821",
+            "      for (const $revl_f of Array.from($revl_fibers.values()).reverse()) {",
+            "        try { await $revl_f.dispose() } catch {}",
+            "      }",
+            "      $revl_fibers.clear()",
+            "    }",
+            "  })",
+            "})",
+            "",
+        ])
     return lines
 
 

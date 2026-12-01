@@ -2210,16 +2210,17 @@ fn lifecycle_test_lines(tests: List[Any], services: Any, components: List[Any], 
   for (t of tests) {
     if (value_bool(value_field(t, "lifecycle"))) {
       let steps = value_list(value_field(t, "body"))
-      var body = ["  const $revl_root = new Context()"]
+      var pre = ["  const $revl_root = new Context()"]
       var advances = false
       for (st of steps) {
         if (value_str(value_field(st, "step")) == "advance") { advances = true }
       }
       // item 102: the clock coeffect is module-global; reset it so this test's
       // `advance` steps start from t=0 and see only its own timers.
-      if (advances) { body = body.push("  host.clockReset()") }
-      body = body.push("  const $revl_baseline = $revl_snapshotRuntime($revl_root)")
-      body = body.push("  const $revl_fibers = new Map<string, any>()")
+      if (advances) { pre = pre.push("  host.clockReset()") }
+      pre = pre.push("  const $revl_baseline = $revl_snapshotRuntime($revl_root)")
+      pre = pre.push("  const $revl_fibers = new Map<string, any>()")
+      var body = []
       for (st of steps) {
         let r = lifecycle_step(st, services, provided, c, acx)
         body = body.concat(r.lines)
@@ -2235,7 +2236,23 @@ fn lifecycle_test_lines(tests: List[Any], services: Any, components: List[Any], 
       out = out.push("  await _revl_test_context(async () => {")
       // One level deeper, inside the per-test context wrapper. No driver line
       // is empty, so every one takes the indent.
-      for (line of body) { out = out.push("  ".concat(line)) }
+      for (line of pre) { out = out.push("  ".concat(line)) }
+      // issue #3821: the driver's steps run inside a try whose finally
+      // disposes every component still loaded, in reverse load order,
+      // whether the test passed or a step threw - the py tier's `finally`
+      // dispose loop does the same, so a failing `assert` before its
+      // `unload` no longer leaks the component's acquired resources.
+      out = out.push("    try {")
+      for (line of body) { out = out.push("    ".concat(line)) }
+      out = out.push("    } finally {")
+      out = out.push("      // tear down every component still loaded, in reverse load")
+      out = out.push("      // order, passed or failed (py's `finally` dispose loop does")
+      out = out.push("      // the same) - issue #3821")
+      out = out.push("      for (const $revl_f of Array.from($revl_fibers.values()).reverse()) {")
+      out = out.push("        try { await $revl_f.dispose() } catch {}")
+      out = out.push("      }")
+      out = out.push("      $revl_fibers.clear()")
+      out = out.push("    }")
       out = out.push("  })")
       out = out.push("})")
       out = out.push("")
