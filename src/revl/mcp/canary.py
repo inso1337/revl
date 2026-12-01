@@ -360,6 +360,7 @@ _BUCKET_AXIS = {
     "host_added": "capability",
     "scope_widened": "capability",
     "backends_added": "capability",
+    "bodies_replaced": "capability",
     "secret_added": "capability",
     "env_added": "capability",
     "emit_added": "taint",
@@ -577,8 +578,8 @@ def authority_diff(running_ir: dict, candidate_ir: dict) -> dict:
     came back empty, and keeping those two apart is what the barrier is for.
     """
     from ..audit_diff import (  # noqa: PLC0415 - read-only reuse
-        audit_report, diff_backends, diff_capability_scopes, diff_cardinality,
-        diff_crossings)
+        audit_report, diff_backends, diff_bodies, diff_capability_scopes,
+        diff_cardinality, diff_crossings)
 
     prev, new = audit_report(running_ir), audit_report(candidate_ir)
     delta = diff_crossings(prev, new)
@@ -588,6 +589,7 @@ def authority_diff(running_ir: dict, candidate_ir: dict) -> dict:
         "reach_weakened": list(delta["reach_weakened"]),
         "scope_widened": list(diff_capability_scopes(prev, new)["scope_widened"]),
         "backends_added": list(diff_backends(prev, new)["backends_added"]),
+        "bodies_replaced": list(diff_bodies(prev, new)["bodies_replaced"]),
         "cardinality_widened": list(
             diff_cardinality(prev, new)["cardinality_widened"]),
         "retention_added": _retention_added(prev, new),
