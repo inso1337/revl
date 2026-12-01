@@ -442,7 +442,7 @@ component C provides cache: Cache {
   }
 }
 """)
-        assert "`store` is already bound in `set`" in str(excinfo.value)
+        assert "`store` is already bound in component C's `let` at line" in str(excinfo.value)
 
 
 # ------------------------------------------------------------------ G9, taint

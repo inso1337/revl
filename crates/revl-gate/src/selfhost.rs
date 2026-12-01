@@ -78,6 +78,12 @@ pub struct Stmt {
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct BndL {
+    name: String,
+    line: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ProvM {
     name: String,
     params: Vec<String>,
@@ -644,11 +650,7 @@ pub struct FbSpan {
     eq: i64,
 }
 
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct CshBind {
-    name: String,
-    line: i64,
-}
+pub type CshBind = BndL;
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CshBs {
@@ -775,7 +777,7 @@ pub struct SgR {
     line: i64,
 }
 
-pub type NmLn = CshBind;
+pub type NmLn = BndL;
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Cut {
@@ -11027,6 +11029,14 @@ fn stmt_binds(ss: &[Stmt], i: i64, acc: Vec<String>) -> Vec<String> {
     return stmt_binds(ss, (i).checked_add(1i64).expect("revl: Int overflow"), if (b != "") { acc.revl_push(b.clone()) } else { acc.clone() });
 }
 
+fn stmt_bind_lines(ss: &[Stmt], i: i64, acc: Vec<BndL>) -> Vec<BndL> {
+    if (i >= ss.revl_length()) {
+        return acc;
+    }
+    let b = (ss)[(i) as usize].bind.clone();
+    return stmt_bind_lines(ss, (i).checked_add(1i64).expect("revl: Int overflow"), if (b != "") { acc.revl_push(BndL { name: b.clone(), line: (ss)[(i) as usize].line.clone() }) } else { acc.clone() });
+}
+
 fn methods_scope(ms: &[ProvM], i: i64, acc: Vec<String>) -> Vec<String> {
     if (i >= ms.revl_length()) {
         return acc;
@@ -13852,32 +13862,39 @@ fn has_use_decl(ts: &[Token]) -> bool {
     return false;
 }
 
-fn mth_rebind(pm: ProvM, scope: &[String], i: i64) -> Verd {
-    return mth_rebind_in(pm, scope, &(vec![]), i);
+fn mth_rebind(pm: ProvM, scope: &[String], compLs: &[BndL], compName: &str, i: i64) -> Verd {
+    return mth_rebind_in(pm, scope, compLs, compName, &(vec![]), i);
 }
 
-fn mth_rebind_in(pm: ProvM, scope: &[String], marks: &[i64], i: i64) -> Verd {
+fn mth_rebind_in(pm: ProvM, scope: &[String], compLs: &[BndL], compName: &str, marks: &[i64], i: i64) -> Verd {
     if (i >= pm.body.revl_length()) {
         return no_verd();
     }
     let s = (pm.body)[(i) as usize].clone();
     if (s.kind == "scope_open") {
-        return mth_rebind_in(pm, scope, &(marks.revl_push(scope.revl_length())), (i).checked_add(1i64).expect("revl: Int overflow"));
+        return mth_rebind_in(pm, scope, compLs, compName, &(marks.revl_push(scope.revl_length())), (i).checked_add(1i64).expect("revl: Int overflow"));
     }
     if (s.kind == "arm_open") {
-        return mth_rebind_in(pm.clone(), scope, marks, arm_skip(&pm.body, (i).checked_add(1i64).expect("revl: Int overflow"), 0i64));
+        return mth_rebind_in(pm.clone(), scope, compLs, compName, marks, arm_skip(&pm.body, (i).checked_add(1i64).expect("revl: Int overflow"), 0i64));
     }
     if ((s.kind == "scope_close") && (marks.revl_length() > 0i64)) {
         let m = (marks)[((marks.revl_length()).checked_sub(1i64).expect("revl: Int overflow")) as usize].clone();
-        return mth_rebind_in(pm, &(scope.revl_slice(0i64, m)), &(marks.revl_slice(0i64, (marks.revl_length()).checked_sub(1i64).expect("revl: Int overflow"))), (i).checked_add(1i64).expect("revl: Int overflow"));
+        return mth_rebind_in(pm, &(scope.revl_slice(0i64, m)), compLs, compName, &(marks.revl_slice(0i64, (marks.revl_length()).checked_sub(1i64).expect("revl: Int overflow"))), (i).checked_add(1i64).expect("revl: Int overflow"));
     }
     if (s.bind == "") {
-        return mth_rebind_in(pm, scope, marks, (i).checked_add(1i64).expect("revl: Int overflow"));
+        return mth_rebind_in(pm, scope, compLs, compName, marks, (i).checked_add(1i64).expect("revl: Int overflow"));
     }
     if contains__m2(scope, &s.bind) {
+        let mut cl = 0i64;
+        while (cl < compLs.revl_length()) {
+            if ((compLs)[(cl) as usize].name == s.bind) {
+                return mk_verd(tagged("G6", &(((((String::from("`").revl_concat(&s.bind)).revl_concat("` is already bound in component ")).revl_concat(&compName)).revl_concat("'s `let` at line ")).revl_concat(&((compLs)[(cl) as usize].line).to_string()))), s.line);
+            }
+            cl = (cl).checked_add(1i64).expect("revl: Int overflow");
+        }
         return mk_verd(tagged("G6", &((((String::from("`").revl_concat(&s.bind)).revl_concat("` is already bound in `")).revl_concat(&pm.name)).revl_concat("`"))), s.line);
     }
-    return mth_rebind_in(pm, &(scope.revl_push(s.bind.clone())), marks, (i).checked_add(1i64).expect("revl: Int overflow"));
+    return mth_rebind_in(pm, &(scope.revl_push(s.bind.clone())), compLs, compName, marks, (i).checked_add(1i64).expect("revl: Int overflow"));
 }
 
 fn check_component(comp: CompD, cx: Ctx, gtys: &[Bind], fns: &[FnD], ts: &[Token]) -> Verd {
@@ -13931,7 +13948,7 @@ fn check_component(comp: CompD, cx: Ctx, gtys: &[Bind], fns: &[FnD], ts: &[Token
                 return sigv;
             }
             let mcx = ctx_scope(ctx_svc(ctx_arrows(ctx_alias(pcx.clone(), alias_in(&pm.body, 0i64, pcx.handles.clone(), setupAlias.clone())), arrows_in(&pm.body, 0i64, setupArrows.clone())), svc_tys_in(&pm.body, 0i64, svc_param_tys(setupSvcTys.clone(), pm.clone(), decl.clone(), pcx.clone()), pcx.clone())), union_into(union_into(compLocals.clone(), &pm.params), &stmt_binds(&pm.body, 0i64, vec![])));
-            let rb = mth_rebind(pm.clone(), &union_into(pm.params.clone(), &compLocals), 0i64);
+            let rb = mth_rebind(pm.clone(), &union_into(pm.params.clone(), &compLocals), &stmt_bind_lines(&comp.setup, 0i64, vec![]), &comp.name, 0i64);
             let a = walk_method_stmts(&pm.body, 0i64, mcx.clone(), empty_ac());
             if (a.msg != "") {
                 let rl = refusal_line(&pm.body, 0i64, mcx.clone(), empty_ac());
@@ -22256,7 +22273,7 @@ fn csh_arrow_free(ts: &[Token], lo: i64, hi: i64) -> bool {
 }
 
 fn csh_add(b: CshBs, name: String, line: i64) -> CshBs {
-    return CshBs { bs: b.bs.revl_push(CshBind { name: name, line: line }), ok: b.ok };
+    return CshBs { bs: b.bs.revl_push(BndL { name: name, line: line }), ok: b.ok };
 }
 
 fn csh_binders(steps: &[FbStep], i: i64, acc: CshBs) -> CshBs {
@@ -26444,7 +26461,7 @@ fn svc_decl_lines(ts: &[Token]) -> Vec<NmLn> {
                 depth = (depth).checked_sub(1i64).expect("revl: Int overflow");
             } else {
                 if (((depth == 0i64) && atw(ts, i, "service")) && atk(ts, (i).checked_add(1i64).expect("revl: Int overflow"), "ident")) {
-                    out.push(CshBind { name: tkc(ts, (i).checked_add(1i64).expect("revl: Int overflow")).text, line: t.line });
+                    out.push(BndL { name: tkc(ts, (i).checked_add(1i64).expect("revl: Int overflow")).text, line: t.line });
                 }
             }
         }
@@ -26457,7 +26474,7 @@ fn comp_decl_lines(cs: &[CompD]) -> Vec<NmLn> {
     let mut out: Vec<NmLn> = vec![];
     let mut i = 0i64;
     while (i < cs.revl_length()) {
-        out.push(CshBind { name: (cs)[(i) as usize].name.clone(), line: (cs)[(i) as usize].line.clone() });
+        out.push(BndL { name: (cs)[(i) as usize].name.clone(), line: (cs)[(i) as usize].line.clone() });
         i = (i).checked_add(1i64).expect("revl: Int overflow");
     }
     return out;
