@@ -22,6 +22,7 @@ from .admit_profile import enforce_source as _enforce_source
 from .realm_placeholders import bind as _bind_realm_placeholders
 from . import operator_text as _operator_text
 from .errors import RevlError
+from .plain import plain as _plain
 from . import gen_types as _gen_types
 from .holes import refuse_admission
 from .hostfile import _contained
@@ -693,7 +694,10 @@ class _ModuleLoader:
                  + "or, for an installed module, use its search-path "
                  "spelling (`use \"stdlib/str.rvl\"`). A trusted author's file "
                  "on disk resolves its own imports unchanged",
-            category="admission",
+            # G8, as for an author-written `asset`: a compile-time file read
+            # whose path the untrusted author chooses (issue #3498)
+            code="G8", category="admission",
+            plain=_plain("G8", "use", f'use "{use.path}"'),
         )
 
     def _note_resolved_use(self, importer: str, written: str, resolved: str,

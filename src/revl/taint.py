@@ -45,6 +45,7 @@ from dataclasses import dataclass, field
 
 from . import retention as _retention
 from .errors import RevlError
+from .plain import plain as _plain
 from .typecheck import parse_type, format_type, FN_HEAD, is_function_type
 
 
@@ -729,7 +730,8 @@ def _refuse_retention_declaration(filename: str, ext, index: int, policy,
         f"{as_of.isoformat().replace('+00:00', 'Z')} — data past its retention "
         f"deadline may not be written to durable storage (G-RETAIN)." + made,
         hint=_retention_hint(policy, scope),
-        code="G-RETAIN", category="retention")
+        code="G-RETAIN", category="retention",
+        plain=_plain("G-RETAIN", "past_deadline", ext.name))
 
 
 def _resolve_policy_label(label: str, policies, filename: str, name: str,
@@ -749,7 +751,9 @@ def _resolve_policy_label(label: str, policies, filename: str, name: str,
             hint="write `Retained[T, <policy>]` naming a `retention "
                  "<policy> { ... }` declaration — a retention qualifier "
                  "with no policy carries no deadline, no residence and no "
-                 "deleters, so nothing could enforce it (item 472)")
+                 "deleters, so nothing could enforce it (item 472)",
+            code="G-RETAIN", category="retention",
+            plain=_plain("G-RETAIN", "no_policy", name))
     policy = policies.get(label)
     if policy is None:
         declared = ", ".join(f"`{k}`" for k in sorted(policies)) or "none"
@@ -758,7 +762,9 @@ def _resolve_policy_label(label: str, policies, filename: str, name: str,
             f"`{name}` names retention policy `{label}`, which this program "
             f"does not declare",
             hint=f"declared policies: {declared}. Add `retention {label} "
-                 "{ until: ..., residence: ..., deleters: ... }` (item 472)")
+                 "{ until: ..., residence: ..., deleters: ... }` (item 472)",
+            code="G-RETAIN", category="retention",
+            plain=_plain("G-RETAIN", "unknown_policy", name, policy=label))
     return policy
 
 
@@ -791,7 +797,8 @@ def _derivation_of(decl, policies, filename: str):
             hint=f"the vocabulary is closed: {known}. A class no erasure path "
                  "can enumerate would read as a guarantee without being one "
                  "(item 472, issue #2695)",
-            code="G-RETAIN", category="retention")
+            code="G-RETAIN", category="retention",
+            plain=_plain("G-RETAIN", "derives_kind", name, kind=clause.kind))
     params = {p.name: p.type for p in decl.params}
     if clause.source not in params:
         declared = ", ".join(f"`{p}`" for p in params) or "none"
@@ -802,7 +809,9 @@ def _derivation_of(decl, policies, filename: str):
             hint=f"it declares {declared}; a derivation names the parameter "
                  "that carries the retained value the derivative is made from "
                  "(issue #2695)",
-            code="G-RETAIN", category="retention")
+            code="G-RETAIN", category="retention",
+            plain=_plain("G-RETAIN", "derives_input", name,
+                         source=clause.source))
     label = retained_policy(params[clause.source])
     if label is None:
         raise RevlError(
@@ -813,7 +822,9 @@ def _derivation_of(decl, policies, filename: str):
                  "<policy>]` — a derivation names the RETAINED value it is made "
                  "from, because that is where the policy, the deadline and the "
                  "covered derivative classes come from (issue #2695)",
-            code="G-RETAIN", category="retention")
+            code="G-RETAIN", category="retention",
+            plain=_plain("G-RETAIN", "derives_unkept", name,
+                         source=clause.source))
     policy = _resolve_policy_label(label, policies, filename, name, line)
     if not policy.covers_derivative(clause.kind):
         covered = ", ".join(f"`{k}`" for k in policy.derivatives) or "none"
@@ -827,7 +838,9 @@ def _derivation_of(decl, policies, filename: str):
                  "derivative the policy does not cover is refused HERE rather "
                  "than reported `not-covered` at erasure time, because the "
                  "receipt could not claim it erased (item 472, issue #2695)",
-            code="G-RETAIN", category="retention")
+            code="G-RETAIN", category="retention",
+            plain=_plain("G-RETAIN", "derives_uncovered", name,
+                         kind=clause.kind, policy=policy.name))
     if retained_policy(getattr(decl, "returns", None)) is not None:
         raise RevlError(
             filename, line,
@@ -838,7 +851,8 @@ def _derivation_of(decl, policies, filename: str):
                  "two: keep `derives <class> of <param>` and a bare return "
                  "type, or keep `Retained[T, <policy>]` and no derivation "
                  "(issue #2695)",
-            code="G-RETAIN", category="retention")
+            code="G-RETAIN", category="retention",
+            plain=_plain("G-RETAIN", "derives_twice", name))
     return _retention.Derivation(callee=name, kind=clause.kind,
                                  source=clause.source, policy=policy.name,
                                  line=clause.line)
@@ -2129,6 +2143,7 @@ class _FlowChecker:
                  f"grant. The tainting path is {chain}.",
             code="G9", category="taint-flow",
             navigate=self._sink_navigate(sink_name, kind, concrete_origins),
+            plain=_plain("G9", "flow", sink_name),
         )
 
     def _on_persistence(self, sink_name: str, scope: str, arg_taints: list,
@@ -2293,6 +2308,7 @@ class _FlowChecker:
                 raise RevlError(
                     self.filename, self._line_of(node), message,
                     hint=hint, code=_mr.CODE, category=_mr.CATEGORY,
+                    plain=_plain("G-MODEL-PLACE", "ceiling", crossing),
                 )
 
     def _check_model_reach(self, crossing: str, capability: str, node) -> None:
@@ -2339,6 +2355,7 @@ class _FlowChecker:
         raise RevlError(
             self.filename, self._line_of(node), message,
             hint=hint, code=_mr.CODE, category=_mr.CATEGORY,
+            plain=_plain("G-MODEL-PLACE", "reach", crossing),
         )
 
     def _refuse_secret(self, sink_name: str, kind: str, index: int | None,
@@ -2368,6 +2385,7 @@ class _FlowChecker:
                  f"reflecting path is {chain} "
                  "(docs/design/256-capability-bound-secrets.md §4).",
             code="G-SECRET", category="taint-secret",
+            plain=_plain("G-SECRET", "flow", sink_name),
         )
 
     def _refuse_confidential(self, sink_name: str, kind: str, index: int | None,
@@ -2398,6 +2416,7 @@ class _FlowChecker:
                  f"declared point. The disclosing path is {chain} "
                  "(docs/design/256-capability-bound-secrets.md §7).",
             code="G-SECRET-FLOW", category="taint-secret-flow",
+            plain=_plain("G-SECRET-FLOW", "flow", sink_name),
         )
 
     def _refuse_retention(self, sink_name: str, scope: str, index: int,
@@ -2448,7 +2467,8 @@ class _FlowChecker:
             f"retention deadline may not be written to durable storage "
             f"(G-RETAIN)." + made + f" The retaining path is {chain}",
             hint=_retention_hint(policy, scope),
-            code="G-RETAIN", category="retention")
+            code="G-RETAIN", category="retention",
+            plain=_plain("G-RETAIN", "past_deadline", sink_name))
 
     def _sink_navigate(self, sink_name: str, kind: str, origins: list) -> dict:
         """The taint-sink family's nearest allowed (item 274, design §2.1),
@@ -2566,6 +2586,7 @@ class _FlowChecker:
                      "as a revl value (docs/design/256-capability-bound-secrets.md "
                      "§4a.3).",
                 code="G-SECRET", category="taint-secret",
+                plain=_plain("G-SECRET", "endorse", "endorse[secret]"),
             )
         # the declared-slot authorisation: the enclosing fn / operation must
         # declare `endorse[<origin>]`, or the downgrade is refused at admission —
@@ -2585,6 +2606,7 @@ class _FlowChecker:
                      f"today. A declared endorse is auditable and "
                      f"policy-forbiddable (item 249, Slice C).",
                 code="G9", category="taint-declassify",
+                plain=_plain("G9", "undeclared_endorse", f"endorse[{origin}]"),
             )
         # record the downgraded origin on the audit surface (Decision 5).
         value_taint = arg_taints[0] if arg_taints else CLEAN
