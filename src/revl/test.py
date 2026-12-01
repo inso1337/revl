@@ -698,7 +698,7 @@ def _node_version() -> "tuple[int, int] | None":
 # assertion failures, and both passed on a quiet host.
 #
 # `REVL_TS_TIMEOUT` (seconds) raises the bound. The vitest bound INSIDE the run
-# is derived from the SAME variable in backends/typescript/vitest.config.ts, at
+# is derived from the SAME variable in backends/typescript/vitest.shared.ts, at
 # the ratio the two literals already had (60/180), so an unset variable is
 # byte-identical to the old behaviour and an exported one moves both. Keeping
 # the inner bound strictly below the outer is deliberate: vitest then reports
@@ -719,7 +719,7 @@ def _ts_timeout_seconds() -> int:
 
     Read at call time, not at import: the same `os.environ` this returns from is
     the one handed to the vitest child below, so the outer bound and the inner
-    one `vitest.config.ts` derives from it always come from one snapshot.
+    one `vitest.shared.ts` derives from it always come from one snapshot.
     """
     raw = os.environ.get("REVL_TS_TIMEOUT")
     if raw is None:
@@ -868,6 +868,9 @@ def _ts_runtime_contract(path: Path) -> tuple[str, str]:
 # `vitest.cmd`/`vitest.ps1`), so executing the entry through node is the one
 # spelling that is the same on every platform (issue #1940).
 VITEST_ENTRY = BACKENDS / "typescript" / "node_modules" / "vitest" / "vitest.mjs"
+# The config `run_ts` hands vitest (#3508); backends/typescript/vitest.shared.ts
+# says why it is not the compiler suite's vitest.config.ts.
+VITEST_USER_CONFIG = BACKENDS / "typescript" / "vitest.user.config.ts"
 
 
 def vitest_command() -> list[str] | None:
@@ -932,9 +935,15 @@ def run_ts(ir: dict) -> tuple[str, str]:
         bound = _ts_timeout_seconds()
         try:
             result = _ts_foreground(
-                [*vitest, "run", str(path)], BACKENDS / "typescript", bound,
-                # vitest.config.ts re-runs emit.py through REVL_PYTHON; hand it
-                # this interpreter rather than have it guess `python3` (#2892).
+                # The user config, not the compiler suite's vitest.config.ts:
+                # that one re-emits every fixture module through emit.py before
+                # collection, which this one generated module never needs and
+                # which was most of the fixed cost of each call (#3508).
+                [*vitest, "run", "--config", str(VITEST_USER_CONFIG), str(path)],
+                BACKENDS / "typescript", bound,
+                # Only vitest.config.ts runs emit.py (through REVL_PYTHON,
+                # #2892); the user config does not, so this is a harmless
+                # hand-off kept for a config that someday does.
                 env={**os.environ, "CI": "1",
                      "REVL_PYTHON": os.environ.get("REVL_PYTHON") or sys.executable},
             )
