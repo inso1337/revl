@@ -508,6 +508,15 @@ pub fn go_build_type_tables(types: Any) -> GoTypeTables {
       for (field of names) {
         rf = rf.set(`${name}.${field}`, value_str(value_field(fields, field)))
       }
+      // issue #3847: a generic record's type parameters, tagged `r:`, so the
+      // ctx-aware type renderer can spell an applied instantiation
+      // (`Box[Int]` -> `Box[int64]`) beside the `v:`-tagged variants.
+      let rparams = value_list(value_field(spec, "params"))
+      if (rparams.length() > 0) {
+        var rpnames: List[Str] = []
+        for (p of rparams) { rpnames = rpnames.push(value_str(p)) }
+        gv = gv.set(name, "r:".concat(rpnames.join(",")))
+      }
     }
     if (kind == "variant") {
       variants = variants.push(name)
@@ -515,7 +524,7 @@ pub fn go_build_type_tables(types: Any) -> GoTypeTables {
       if (params.length() > 0) {
         var pnames: List[Str] = []
         for (p of params) { pnames = pnames.push(value_str(p)) }
-        gv = gv.set(name, pnames.join(","))
+        gv = gv.set(name, "v:".concat(pnames.join(",")))
       }
       for (case of value_list(value_field(spec, "cases"))) {
         let cn = value_str(value_field(case, "name"))
@@ -652,6 +661,17 @@ pub fn go_type(tv: Any, gv: Map[Str, Str]) -> Str {
     }
     return `${v3_ident(av.head)}[${rendered.join(", ")}]`
   }
+  let ar = applied_record(t, gv)
+  if (ar.generic) {
+    // issue #3847: an applied generic record (`Box[Int]`) is the Go
+    // instantiation `Box[int64]`; a bare generic record head answers `Box[any]`.
+    var rendered: List[Str] = []
+    for (a of ar.args) {
+      let got = go_type(a, gv)
+      rendered = rendered.push(got == "" ? "any" : got)
+    }
+    return `${v3_ident(ar.head)}[${rendered.join(", ")}]`
+  }
   return v3_ident(t)
 }
 
@@ -665,17 +685,20 @@ fn contains_ch(s: Str, ch: Str) -> Bool { return s.indexOf(ch) >= 0 }
 // literal or from the position a value flows into.
 type AppliedVariant = { generic: Bool, head: Str, params: List[Str], args: List[Str] }
 
-// The generic variants a document declares: head -> comma-joined parameters.
+// The generic types a document declares: head -> kind-tagged, comma-joined
+// parameters (`v:T,U` for a variant, `r:T,U` for a record, issue #3847).
 pub fn gv_of(types: Any) -> Map[Str, Str] {
   var gv: Map[Str, Str] = Map.empty()
   for (name of value_keys(types)) {
     let spec = value_field(types, name)
-    if (value_str(value_field(spec, "kind")) == "variant") {
+    let kind = value_str(value_field(spec, "kind"))
+    if (kind == "variant" || kind == "record") {
       let params = value_list(value_field(spec, "params"))
       if (params.length() > 0) {
         var pnames: List[Str] = []
         for (p of params) { pnames = pnames.push(value_str(p)) }
-        gv = gv.set(name, pnames.join(","))
+        if (kind == "variant") { gv = gv.set(name, "v:".concat(pnames.join(","))) }
+        else { gv = gv.set(name, "r:".concat(pnames.join(","))) }
       }
     }
   }
@@ -684,8 +707,16 @@ pub fn gv_of(types: Any) -> Map[Str, Str] {
 
 fn generic_params(gv: Map[Str, Str], head: Str) -> List[Str] {
   let raw = map_get(gv, head)
-  if (raw == "") { return [] }
-  return split_generic_args(raw)
+  if (!raw.startsWith("v:")) { return [] }
+  return split_generic_args(raw.slice(2, raw.length()))
+}
+
+// issue #3847: the record twin of `generic_params` — a generic record's type
+// parameters, from the `r:`-tagged entry.
+fn record_params(gv: Map[Str, Str], head: Str) -> List[Str] {
+  let raw = map_get(gv, head)
+  if (!raw.startsWith("r:")) { return [] }
+  return split_generic_args(raw.slice(2, raw.length()))
 }
 
 // `_v3_generic_variant`: `(head, params, args)` for an applied generic user
@@ -701,6 +732,28 @@ pub fn applied_variant(surface: Str, gv: Map[Str, Str]) -> AppliedVariant {
     args = split_generic_args(trim_str(s.slice(lb + 1, s.length() - 1)))
   }
   let params = generic_params(gv, head)
+  if (params.length() == 0) { return { generic: false, head: s, params: [], args: [] } }
+  var bound = args
+  if (bound.length() != params.length()) {
+    bound = []
+    for (p of params) { bound = bound.push("any") }
+  }
+  return { generic: true, head: head, params: params, args: bound }
+}
+
+// `_v3_generic_record` (issue #3847): `(head, params, args)` for an applied
+// generic user RECORD (`Box[Int]`), else a non-generic answer. A bare head of
+// a generic record answers its parameters as `any`.
+pub fn applied_record(surface: Str, gv: Map[Str, Str]) -> AppliedVariant {
+  let s = trim_str(surface)
+  var head = s
+  var args: List[Str] = []
+  let lb = s.indexOf("[")
+  if (lb > 0 && s.endsWith("]")) {
+    head = trim_str(s.slice(0, lb))
+    args = split_generic_args(trim_str(s.slice(lb + 1, s.length() - 1)))
+  }
+  let params = record_params(gv, head)
   if (params.length() == 0) { return { generic: false, head: s, params: [], args: [] } }
   var bound = args
   if (bound.length() != params.length()) {
@@ -1475,12 +1528,42 @@ fn render_field(node: Any, ctx: GoCtx) -> Str {
 // `_go_v3_expr` record branch: a nominal `Struct{f: v, ..}` literal. Go copies by
 // value, so there is no clone (unlike the rust tier); the struct name is inferred
 // from the (sorted) field set. Declared field types pin empty nested collections.
-fn render_record(node: Any, ctx: GoCtx) -> Str {
+fn render_record(node: Any, ctx: GoCtx, expected: Str) -> Str {
   let fields = value_list(value_field(node, "fields"))
   var names = []
   for (f of fields) { names = names.push(value_str(value_at(f, 0))) }
-  let tn = go_record_type_for_fields(ctx, names)
   let raw_type = map_get(ctx.rbf, go_sorted_key(names))
+  var tn = go_record_type_for_fields(ctx, names)
+  let ar = applied_record(expected, ctx.gv)
+  if (ar.generic && ar.head == raw_type) {
+    // issue #3847: the flow target is an applied generic record (`return
+    // { v: x, n: 1 }` in a `-> Box[Int]` fn), so the literal is that
+    // instantiation, spelled `Box[int64]{...}`.
+    tn = go_type(expected, ctx.gv)
+  } else {
+    let rp = record_params(ctx.gv, raw_type)
+    if (rp.length() > 0) {
+      // issue #3847: no target names the instantiation, so bind the record's
+      // type parameters from the field values' inferred types (`{ v: x, n: 1 }`
+      // with `x: Int` binds `T` to `Int`); a parameter no field binds is `any`.
+      var bound: Map[Str, Str] = Map.empty()
+      for (f of fields) {
+        let k = value_str(value_at(f, 0))
+        bound = go_v3_unify(map_get(ctx.rf, `${raw_type}.${k}`), infer_type(value_at(f, 1), ctx), rp, bound)
+      }
+      var args: List[Str] = []
+      for (p of rp) {
+        let b = map_get(bound, p)
+        args = args.push(b == "" ? "any" : b)
+      }
+      var rendered: List[Str] = []
+      for (a of args) {
+        let got = go_type(a, ctx.gv)
+        rendered = rendered.push(got == "" ? "any" : got)
+      }
+      tn = `${v3_ident(raw_type)}[${rendered.join(", ")}]`
+    }
+  }
   var body = []
   for (f of fields) {
     let k = value_str(value_at(f, 0))
@@ -2537,7 +2620,7 @@ fn render_inner(node: Any, ctx: GoCtx, expected: Str) -> Str {
   if (kind == "call") { return render_call(node, ctx, expected) }
   if (kind == "field") { return render_field(node, ctx) }
   if (kind == "index") { return render_index(node, ctx) }
-  if (kind == "record") { return render_record(node, ctx) }
+  if (kind == "record") { return render_record(node, ctx, expected) }
   if (kind == "match") { return render_match(node, ctx, expected) }
   if (kind == "list") { return render_list(node, ctx, expected) }
   if (kind == "arrow") { return render_arrow(node, ctx) }

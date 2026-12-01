@@ -14,7 +14,7 @@ use "../stdlib/value.rvl" {
 use "../stdlib/str.rvl" { split_top, rstrip, trim }
 use "../stdlib/list.rvl" { list_contains }
 use "./emit_go_core.rvl" {
-  HintAcc, HintScan, applied_variant, builtin_ret_type, empty_acc,
+  HintAcc, HintScan, applied_record, applied_variant, builtin_ret_type, empty_acc,
   empty_list_pin, erase_async, finish_scan, flag, flagged, go_bin_op, go_camel,
   go_line, go_sorted_key, go_string, go_v3_subst, go_v3_unify, gv_of,
   has_any_word, is_empty_list_lit, list_elem, local_ref_of, marked, node_step,
@@ -360,6 +360,18 @@ fn comp_go_type(tv: Any, types: Any) -> Str {
       rendered = rendered.push(got == "" ? "struct{}" : got)
     }
     return `${v3_ident(av.head)}[${rendered.join(", ")}]`
+  }
+  // issue #3847: the record twin of the variant arm — an applied generic
+  // record (`Box[Int]`) is its Go instantiation `Box[int64]`; a bare generic
+  // record head answers `Box[any]`.
+  let ar = applied_record(t, gv_of(types))
+  if (ar.generic) {
+    var rendered: List[Str] = []
+    for (a of ar.args) {
+      let got = comp_go_type(a, types)
+      rendered = rendered.push(got == "" ? "any" : got)
+    }
+    return `${v3_ident(ar.head)}[${rendered.join(", ")}]`
   }
   return value_is_null(value_field(types, t)) ? go_camel(t) : v3_ident(t)
 }
@@ -898,7 +910,14 @@ fn comp_expr_bare(n: Any, env: CEnv, expected: Str) -> Str {
     return `[]${go_elem}{${parts.join(", ")}}`
   }
   if (k == "record") {
-    let tname = v3_ident(comp_record_for_fields(env.types, record_field_names(n)))
+    let raw = comp_record_for_fields(env.types, record_field_names(n))
+    var tname = v3_ident(raw)
+    let ar = applied_record(expected, gv_of(env.types))
+    if (ar.generic && ar.head == raw) {
+      // issue #3847: the flow target is an applied generic record, so the
+      // composite literal names the instantiation (`Box[int64]{...}`).
+      tname = comp_go_type(expected, env.types)
+    }
     var parts = []
     for (pair of value_list(value_field(n, "fields"))) {
       parts = parts.push(`${go_camel(value_str(value_at(pair, 0)))}: ${comp_expr(value_at(pair, 1), env, "")}`)
