@@ -602,47 +602,108 @@ _COMP_CHECKED_INT_OPS = {"+": "revlAdd", "-": "revlSub", "*": "revlMul"}
 _COMP_CHECKED_INT32_OPS = {"+": "revlAddI32", "-": "revlSubI32", "*": "revlMulI32"}
 
 
-def _comp_typed_arith(node, left: str, right: str, env: _Env):
-    """The component method body's rendering of an arithmetic `bin` node the
-    lowering annotated with `operands`, or None for the plain Go operator.
+class _CompBinCtx:
+    """`_binop`'s view of a component/method body (`_expr`).
 
-    It keys on `operands` as the top-level fn renderer (`_go_v3_expr`) does,
-    so one expression means the same thing in a `fn` and in a provide method
-    (docs/arithmetic.md): Int `+ - *` trap on overflow (issue #2259), `/` is
-    true division answering a Float, and a Float `%` is IEEE `fmod`. Before
-    this arm the method body wrote the bare Go operator, so Int arithmetic
-    wrapped silently and `Int / Int` was integer division that did not build
-    into a `float64` return (issue #2198)."""
-    op = node.get("op")
-    operands = node.get("operands")
-    if operands == "Float":
-        # a mixed Int/Float operand widens, as the fn renderer's does
-        if _comp_infer(node.get("left"), env) in ("Int", "Int32"):
-            left = "float64(%s)" % left
-        if _comp_infer(node.get("right"), env) in ("Int", "Int32"):
-            right = "float64(%s)" % right
-    if op in _COMP_CHECKED_INT_OPS and operands == "Int":
+    Operand types come from `_comp_infer` over `env`, and a helper the text
+    uses sets the module-level `_COMP_NEEDS_*` flag the component prelude
+    reads (issue #2198)."""
+
+    def __init__(self, node, env: _Env):
+        self.node = node
+        self.env = env
+
+    def operand_type(self, side: str):
+        return _comp_infer(self.node.get(side), self.env)
+
+    def checked_int(self, op: str, left: str, right: str) -> str:
         return _comp_checked_int(_COMP_CHECKED_INT_OPS[op], left, right)
-    if op in _COMP_CHECKED_INT32_OPS and operands == "Int32":
+
+    def checked_int32(self, op: str, left: str, right: str) -> str:
         return _comp_checked_int32(_COMP_CHECKED_INT32_OPS[op], left, right)
-    if op == "/" and operands in ("Int", "Int32", "Float"):
-        # Go `/` on two ints is integer division, and a constant zero divisor
-        # is a compile error where IEEE defines it, so the division goes
-        # through the runtime helper.
+
+    def need_float_div(self) -> None:
         global _COMP_NEEDS_FLOAT_DIV
         _COMP_NEEDS_FLOAT_DIV = True
-        if operands != "Float":
-            return "revlDiv(float64(%s), float64(%s))" % (left, right)
-        return "revlDiv(%s, %s)" % (left, right)
-    if op == "%" and operands == "Float":
-        # Go's `%` is not defined on float64 (issue #721).
+
+    def need_float_rem(self) -> None:
         global _COMP_NEEDS_FLOAT_REM
         _COMP_NEEDS_FLOAT_REM = True
-        return "math.Mod(%s, %s)" % (left, right)
-    if operands == "Float":
-        return "(%s %s %s)" % (left, _V3_GO_BIN_OPS[op], right)
-    return None
 
+
+class _V3BinCtx:
+    """`_binop`'s view of a v3 body (`_go_v3_expr`).
+
+    Operand types come from `_go_v3_infer_type`, and a helper the text uses
+    sets its flag on the `_V3GoCtx` the v3 prelude reads."""
+
+    def __init__(self, node, ctx: "_V3GoCtx"):
+        self.node = node
+        self.ctx = ctx
+
+    def operand_type(self, side: str):
+        return _go_v3_infer_type(self.node.get(side), self.ctx)
+
+    def checked_int(self, op: str, left: str, right: str) -> str:
+        self.ctx.needs_overflow = True
+        return f"{_COMP_CHECKED_INT_OPS[op]}({left}, {right})"
+
+    def checked_int32(self, op: str, left: str, right: str) -> str:
+        self.ctx.needs_overflow32 = True
+        return f"{_COMP_CHECKED_INT32_OPS[op]}({left}, {right})"
+
+    def need_float_div(self) -> None:
+        self.ctx.needs_float_div = True
+
+    def need_float_rem(self) -> None:
+        self.ctx.needs_float_rem = True
+
+
+def _binop(op: str, left: str, right: str, operands, ctx) -> str:
+    """Render a `bin` node from its rendered operand texts.
+
+    THE arithmetic, shift and comparison rendering of this tier, keyed on the
+    `operands` annotation, so one expression means the same thing in a `fn`
+    and in a provide method (docs/arithmetic.md). Both expression renderers
+    call it after rendering the operands: `_go_v3_expr` with a `_V3BinCtx`,
+    the component `_expr` with a `_CompBinCtx`. `??` and structural equality
+    stay with each renderer, because their Opt and value shapes differ.
+    """
+    if operands == "Float":
+        # A Float operation: an Int or Int32 operand widens into it.
+        if ctx.operand_type("left") in ("Int", "Int32"):
+            left = f"float64({left})"
+        if ctx.operand_type("right") in ("Int", "Int32"):
+            right = f"float64({right})"
+    if op in ("+", "-", "*") and operands == "Int":
+        # Int overflow traps (docs/arithmetic.md). Go has no checked
+        # arithmetic in the standard library, so the helpers detect it.
+        return ctx.checked_int(op, left, right)
+    if op in ("+", "-", "*") and operands == "Int32":
+        # Int32 traps at the i32 edge; Go's int32 wraps, so the helpers
+        # detect it exactly as the i64 ones do (docs/arithmetic.md).
+        return ctx.checked_int32(op, left, right)
+    if op == "/":
+        # `/` is true division and yields Float (docs/arithmetic.md). Go
+        # `/` on two int64 is integer division, and a *constant* `1.0/0.0`
+        # is a compile error where IEEE defines +Inf: the helper makes it
+        # a runtime float division, which is both.
+        ctx.need_float_div()
+        if operands in ("Int", "Int32"):
+            return f"revlDiv(float64({left}), float64({right}))"
+        return f"revlDiv({left}, {right})"
+    if op == "%" and operands == "Float":
+        # Go's `%` is not DEFINED on float64 (issue #721). `math.Mod` is the
+        # IEEE `fmod` the other tiers compute, zero divisor (NaN) included.
+        ctx.need_float_rem()
+        return f"math.Mod({left}, {right})"
+    if op in ("<<", ">>"):
+        # Int32 shift: mask the count to 0..31 as an unsigned value, because
+        # Go neither masks the count nor accepts a negative signed one. `<<`
+        # drops the high bits (int32 two's complement); `>>` on the signed
+        # int32 is arithmetic (docs/arithmetic.md, item 366).
+        return f"({left} {op} (uint32({right}) & 31))"
+    return f"({left} {_V3_GO_BIN_OPS[op]} {right})"
 
 def _comp_checked_int(helper: str, left: str, right: str) -> str:
     """Render a checked Int `+ - *` (or unary `-` as `0 - x`) in a component
@@ -848,21 +909,23 @@ def _expr(node, env: _Env, expected=None) -> str:
                         "return %s }()" % (gt, left, right))
             return ("func() %s { _v, _ok := %s; if _ok { return _v }; "
                     "return %s }()" % (gt, left, right))
-        if op in ("<<", ">>"):
-            # Int32 shift: mask the count to 0..31 unsigned (Go neither masks
-            # the count nor accepts a negative signed one), matching the v3
-            # path and wasm/JS (docs/arithmetic.md, item 366).
-            return "(%s %s (uint32(%s) & 31))" % (
-                _expr(node["left"], env), op, _expr(node["right"], env))
-        go_op = _V3_GO_BIN_OPS.get(op)
-        if go_op is None:
+        if op not in _V3_GO_BIN_OPS:
             raise EmitError("unsupported binary operator: %r" % (op,))
         left = _expr(node["left"], env)
         right = _expr(node["right"], env)
-        typed = _comp_typed_arith(node, left, right, env)
-        if typed is not None:
-            return typed
-        return "(%s %s %s)" % (left, go_op, right)
+        if op in ("==", "===", "!=", "!=="):
+            # revl equality is structural (syntax-2.0 §3.4). Go `==` does not
+            # build on a slice and compares a pointer by identity, so an
+            # operand known to be non-scalar goes through `revlEq`, as it does
+            # in `_go_v3_expr`.
+            types = (_comp_infer(node.get("left"), env),
+                     _comp_infer(node.get("right"), env))
+            if any(t is not None and t not in _GO_SCALARS for t in types):
+                global _COMP_NEEDS_EQ
+                _COMP_NEEDS_EQ = True
+                call = "revlEq(%s, %s)" % (left, right)
+                return call if op in ("==", "===") else "(!%s)" % call
+        return _binop(op, left, right, node.get("operands"), _CompBinCtx(node, env))
     if kind == "un":
         operand = _expr(node.get("operand"), env)
         if node.get("op") == "!":
@@ -1675,6 +1738,9 @@ _COMP_NEEDS_OVERFLOW = False
 # `%` flags the `math` import for `math.Mod` the same way (issue #2198).
 _COMP_NEEDS_FLOAT_DIV = False
 _COMP_NEEDS_FLOAT_REM = False
+# A structural `==`/`!=` in a component body: flags `revlEq` and the
+# `reflect` import, as `ctx.needs_reflect` does on the typed-core path.
+_COMP_NEEDS_EQ = False
 # A `timer` step (item 57) in a component body: flags the clock coeffect +
 # timer scheduler preamble (_TIMER_PREAMBLE). Timers lower to a revertible
 # schedule whose inverse is cancellation, wired into the same effect ledger.
@@ -7959,46 +8025,7 @@ def _go_v3_expr(node, ctx: _V3GoCtx, expected=None) -> str:
         # recovery threaded into both sides.)
         left = _go_v3_expr(node["left"], ctx)
         right = _go_v3_expr(node["right"], ctx)
-        if node.get("operands") == "Float":
-            if _go_v3_infer_type(node["left"], ctx) in ("Int", "Int32"):
-                left = f"float64({left})"
-            if _go_v3_infer_type(node["right"], ctx) in ("Int", "Int32"):
-                right = f"float64({right})"
-        if op in ("+", "-", "*") and node.get("operands") == "Int":
-            # Int overflow traps (docs/arithmetic.md). Go has no checked
-            # arithmetic in the standard library, so the helpers detect it.
-            ctx.needs_overflow = True
-            helper = {"+": "revlAdd", "-": "revlSub", "*": "revlMul"}[op]
-            return f"{helper}({left}, {right})"
-        if op in ("+", "-", "*") and node.get("operands") == "Int32":
-            # Int32 traps at the i32 edge; Go's int32 wraps, so the helpers
-            # detect it exactly as the i64 ones do (docs/arithmetic.md).
-            ctx.needs_overflow32 = True
-            helper = {"+": "revlAddI32", "-": "revlSubI32", "*": "revlMulI32"}[op]
-            return f"{helper}({left}, {right})"
-        if op == "/":
-            # `/` is true division and yields Float (docs/arithmetic.md). Go
-            # `/` on two int64 is integer division, and a *constant* `1.0/0.0`
-            # is a compile error where IEEE defines +Inf — the helper makes it
-            # a runtime float division, which is both.
-            ctx.needs_float_div = True
-            if node.get("operands") in ("Int", "Int32"):
-                return f"revlDiv(float64({left}), float64({right}))"
-            return f"revlDiv({left}, {right})"
-        if op == "%" and node.get("operands") == "Float":
-            # Go's `%` is not DEFINED on float64 — `a % b` there is a compile
-            # error in the emitted package, which is how this tier used to
-            # answer a Float remainder (issue #721). `math.Mod` is the IEEE
-            # `fmod` the other tiers compute, zero divisor (NaN) included.
-            ctx.needs_float_rem = True
-            return f"math.Mod({left}, {right})"
-        if op in ("<<", ">>"):
-            # Int32 shift: mask the count to 0..31 as an unsigned value, because
-            # Go neither masks the count nor accepts a negative signed one. `<<`
-            # drops the high bits (int32 two's complement); `>>` on the signed
-            # int32 is arithmetic (docs/arithmetic.md, item 366).
-            return f"({left} {op} (uint32({right}) & 31))"
-        return f"({left} {go_op} {right})"
+        return _binop(op, left, right, node.get("operands"), _V3BinCtx(node, ctx))
 
     if kind == "un":
         operand = _go_v3_expr(node.get("operand"), ctx)
@@ -13127,7 +13154,7 @@ def _emit(ir: dict, package: str = "emitted", package_name: str | None = None,
     global _COMP_NEEDS_STDLIB, _COMP_NEEDS_MAP, _COMP_NEEDS_PARSE_INT
     global _COMP_NEEDS_STRCONV, _COMP_NEEDS_OVERFLOW32, _COMP_NEEDS_OVERFLOW
     global _COMP_NEEDS_ARITH32
-    global _COMP_NEEDS_FLOAT_DIV, _COMP_NEEDS_FLOAT_REM
+    global _COMP_NEEDS_FLOAT_DIV, _COMP_NEEDS_FLOAT_REM, _COMP_NEEDS_EQ
     global _COMP_NEEDS_TIMER, _TIMER_COUNTER, _STREAM_ITER_COUNTER
     global _WITNESSED_EXTERNS, _COMP_NEEDS_TEARDOWN, _WITNESSED_COUNTER
     global _COMPENSATED_EXTERNS
@@ -13201,6 +13228,7 @@ def _emit(ir: dict, package: str = "emitted", package_name: str | None = None,
     _COMP_NEEDS_OVERFLOW = False
     _COMP_NEEDS_FLOAT_DIV = False
     _COMP_NEEDS_FLOAT_REM = False
+    _COMP_NEEDS_EQ = False
 
     # Emit the body first so `_COMP_NEEDS_STDLIB` settles before the import
     # block and preamble are assembled. For ir_version 1/2 no v3 feature is
@@ -13262,6 +13290,8 @@ def _emit(ir: dict, package: str = "emitted", package_name: str | None = None,
         # item 421 F6(e): revlRememberSecret walks a declared value with
         # reflect, so a container's leaves register beside its own faces (Go
         # rejects a repeated import, hence the guard).
+        out.append('\t"reflect"')
+    if _COMP_NEEDS_EQ and not has_lifecycle and not _SECRET_MODE:
         out.append('\t"reflect"')
     if _COMP_NEEDS_STDLIB:
         out.append('\t"strings"')
@@ -13345,6 +13375,11 @@ def _emit(ir: dict, package: str = "emitted", package_name: str | None = None,
     if _COMP_NEEDS_FLOAT_DIV:
         # true division in a method body (issue #2198)
         out.append(_REVL_DIV_HELPER)
+        out.append("")
+    if _COMP_NEEDS_EQ and not has_lifecycle:
+        # structural equality in a method body; the lifecycle-test preamble
+        # already defines `revlEq`
+        out.append("func revlEq(a, b any) bool { return reflect.DeepEqual(a, b) }")
         out.append("")
     if needs_result_preamble:
         # component tier keeps the sealed interface (see _COMP_RESULT_PREAMBLE):
@@ -13952,7 +13987,7 @@ def _emit_v3_combined(ir: dict, package: str, placement: bool = True) -> str:
     global _COMP_NEEDS_STDLIB, _COMP_NEEDS_MAP, _COMP_NEEDS_PARSE_INT
     global _COMP_NEEDS_STRCONV, _COMP_NEEDS_OVERFLOW32, _COMP_NEEDS_OVERFLOW
     global _COMP_NEEDS_ARITH32
-    global _COMP_NEEDS_FLOAT_DIV, _COMP_NEEDS_FLOAT_REM
+    global _COMP_NEEDS_FLOAT_DIV, _COMP_NEEDS_FLOAT_REM, _COMP_NEEDS_EQ
     global _COMP_NEEDS_TIMER, _TIMER_COUNTER, _COMP_NEEDS_STREAM
     global _COMP_NEEDS_STREAM_DRAIN, _COMP_NEEDS_STREAM_EVENT
     global _STREAM_ITER_COUNTER
@@ -13982,6 +14017,7 @@ def _emit_v3_combined(ir: dict, package: str, placement: bool = True) -> str:
     _COMP_NEEDS_OVERFLOW = False
     _COMP_NEEDS_FLOAT_DIV = False
     _COMP_NEEDS_FLOAT_REM = False
+    _COMP_NEEDS_EQ = False
     _COMP_NEEDS_TIMER = False
     _TIMER_COUNTER = 0
     _STREAM_ITER_COUNTER = 0
@@ -14108,7 +14144,7 @@ def _emit_v3_combined(ir: dict, package: str, placement: bool = True) -> str:
         imports.append('\t"reflect"')
         imports.append('\t"time"')
         imports.append('\tstdctx "context"')
-    if ctx.needs_reflect and not has_lifecycle:
+    if (ctx.needs_reflect or _COMP_NEEDS_EQ) and not has_lifecycle:
         imports.append('\t"reflect"')
     if _SECRET_MODE and not has_lifecycle and not ctx.needs_reflect:
         # item 421 F6(e): revlRememberSecret walks a declared value with
@@ -14189,7 +14225,7 @@ def _emit_v3_combined(ir: dict, package: str, placement: bool = True) -> str:
     out.append("var _ = fmt.Sprintf")
     out.append("")
     out.append(_host_runtime())
-    if ctx.needs_reflect and not has_lifecycle:
+    if (ctx.needs_reflect or _COMP_NEEDS_EQ) and not has_lifecycle:
         # structural equality (record/ADT `==` through DeepEqual)
         out.append("func revlEq(a, b any) bool { return reflect.DeepEqual(a, b) }")
         out.append("")
