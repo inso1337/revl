@@ -2147,6 +2147,23 @@ fn cbin(node: Any) -> Str {
   let rb = cexpr(value_field(node, "right"))
   let ann = annotated_bin(node, lb, rb)
   if (ann != "") { return ann }
+  // Int32 bitwise arms, same as the module renderer's (issue #3866): the
+  // component renderer must write the same text a `fn` body gets.
+  if (op == "&" || op == "|" || op == "^") {
+    // Int32 bitwise AND/OR/XOR (item 366): for operands already in i32 range,
+    // python's `&`/`|`/`^` produce an in-range result, so no re-wrap is needed.
+    return `(${lb} ${op} ${rb})`
+  }
+  if (op == ">>") {
+    // Arithmetic (sign-extending) right shift; the count is taken mod 32
+    // (`& 31`), matching wasm/JS.
+    return `(${lb} >> (${rb} & 31))`
+  }
+  if (op == "<<") {
+    // Left shift wraps into 32-bit two's complement (a bit op, no trap): the
+    // count is taken mod 32 and the result is re-wrapped.
+    return `_revl_i32_wrap(${lb} << (${rb} & 31))`
+  }
   let pop = py_bin_op(op)
   return `(${lb} ${pop} ${rb})`
 }
@@ -2154,6 +2171,12 @@ fn cbin(node: Any) -> Str {
 fn cun(node: Any) -> Str {
   let op = node_op(node)
   if (op == "!") { return `(not ${cexpr(value_field(node, "operand"))})` }
+  if (op == "~") {
+    // Int32 bitwise complement (item 366), same as the module renderer's
+    // `render_un` (issue #3866): `~x == -x - 1`, which stays in i32 range for
+    // any in-range `x`, so no re-wrap is needed.
+    return `(~${cexpr(value_field(node, "operand"))})`
+  }
   if (op == "-") {
     let ob = cexpr(value_field(node, "operand"))
     let ann = annotated_un(node, ob)

@@ -3071,6 +3071,23 @@ class _ComponentEmitter:
             annotated = _annotated_bin(expr, lambda n: self._expr(n, where))
             if annotated is not None:
                 return annotated
+            if expr.get("op") in ("&", "|", "^"):
+                # Int32 bitwise AND/OR/XOR (item 366), same rendering as the
+                # module-level `_expr` (issue #3866): for operands already in
+                # i32 range, python's `&`/`|`/`^` produce an in-range result,
+                # so no re-wrap is needed.
+                return (f"({self._expr(expr.get('left'), where)} {expr.get('op')} "
+                        f"{self._expr(expr.get('right'), where)})")
+            if expr.get("op") == ">>":
+                # Arithmetic (sign-extending) right shift; the count is taken
+                # mod 32 (`& 31`), matching wasm/JS (issue #3866).
+                return (f"({self._expr(expr.get('left'), where)} >> "
+                        f"({self._expr(expr.get('right'), where)} & 31))")
+            if expr.get("op") == "<<":
+                # Left shift wraps into 32-bit two's complement (a bit op, no
+                # trap): the count is taken mod 32 and the result re-wrapped.
+                return (f"_revl_i32_wrap({self._expr(expr.get('left'), where)} << "
+                        f"({self._expr(expr.get('right'), where)} & 31))")
             op = _PY_BIN_OPS.get(expr.get("op"))
             if op is None:
                 raise EmitError(f"{where}: unsupported binary operator {expr.get('op')!r}")
@@ -3078,6 +3095,11 @@ class _ComponentEmitter:
         if kind == "un":
             if expr.get("op") == "!":
                 return f"(not {self._expr(expr.get('operand'), where)})"
+            if expr.get("op") == "~":
+                # Int32 bitwise complement (item 366), same as the module-level
+                # renderer (issue #3866): `~x == -x - 1`, which stays in i32
+                # range for any in-range `x`, so no re-wrap is needed.
+                return f"(~{self._expr(expr.get('operand'), where)})"
             if expr.get("op") == "-":
                 annotated = _annotated_un(expr, lambda n: self._expr(n, where))
                 if annotated is not None:
