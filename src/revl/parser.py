@@ -1565,6 +1565,9 @@ class UseDecl:
     names: list[str] | None  # None = module namespace import
     alias: str | None
     line: int
+    # issue #3455: per-name aliases inside the braces, { imported as local }:
+    # maps the imported (original) name to the local binding name.
+    aliases: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -3330,11 +3333,23 @@ class Parser:
             raise self.err(line, "`use` path cannot be empty")
         names = None
         alias = None
+        aliases: dict[str, str] = {}
         if self.at("{"):
             self.next()
             names = []
             while not self.at("}"):
-                names.append(self.expect("ident").value)
+                name = self.expect("ident").value
+                if self.at("kw", "as"):
+                    # issue #3455: `use "m.rvl" { Header as HttpHeader }` binds
+                    # the imported `Header` under the local name `HttpHeader`.
+                    as_tok = self.next()
+                    local = self.expect("ident").value
+                    if local in aliases.values() or local in names:
+                        raise self.err(
+                            as_tok.line,
+                            f"`{local}` is bound twice in this `use` list")
+                    aliases[name] = local
+                names.append(name)
                 if self.at(","):
                     self.next()
             self.expect("}")
@@ -3344,7 +3359,7 @@ class Parser:
         else:
             tok = self.peek()
             raise self.err(tok.line, f"expected `{{` or `as` after `use` path, found {tok.value!r}")
-        return UseDecl(path, names, alias, line)
+        return UseDecl(path, names, alias, line, aliases)
 
     def secret_decl(self) -> SecretDecl:
         """`secret NAME for CAP` (roadmap item 256). NAME is an ordinary

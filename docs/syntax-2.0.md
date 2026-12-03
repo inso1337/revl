@@ -103,6 +103,15 @@ fn helper() -> Int { ... }                        // default: module-private
   renamed apart. Importing two same-named `pub` declarations into ONE file is a
   genuine clash and is refused with a `duplicate function` diagnostic naming
   both modules; so is one document whose two root files each declare the name.
+- **A name in a `use` list can be aliased (issue #3455):**
+  `use "./http.rvl" { Header as HttpHeader }` binds http.rvl's `Header` under
+  the local name `HttpHeader`, so two modules that both export `Header` can be
+  imported together when at least one of them is aliased:
+  `use "./a.rvl" { Header }` and `use "./b.rvl" { Header as BHeader }` give the
+  file both `Header` (a.rvl's) and `BHeader` (b.rvl's). Without the alias the
+  duplicate refusal above stays. An alias must be unique within its `use` list,
+  and a service import cannot be aliased (a service is referred to by its
+  interface name).
 - **Another module's non-`pub` declarations are not reachable by bare name
   either (issue #3004).** A `fn`, `test` or `prop test` body, or a component,
   that names a non-`pub` `fn` or `extern` of a `use`d module unqualified is

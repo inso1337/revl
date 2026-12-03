@@ -252,6 +252,11 @@ class _LoadedModule:
     # callers that named it, rather than any module that happens to declare it.
     named_from: dict[str, set[int]] = field(default_factory=dict)
     aliases: dict[str, "_LoadedModule"] = field(default_factory=dict)
+    # issue #3455: per-name import aliases `{ imported as local }`, as
+    # {local alias: (imported name, id of the module it was imported from)}.
+    # The imported declaration is bound under the alias in the merged
+    # namespace (see `_apply_module_privacy`).
+    named_aliases: dict[str, tuple[str, int]] = field(default_factory=dict)
     pure_dependencies: set[int] = field(default_factory=set)
 
 
@@ -894,7 +899,8 @@ class _ModuleLoader:
                 used = self.load(dep_path)
                 if use.names is not None:
                     for name in use.names:
-                        self._import_named(module, used, name, use.line)
+                        self._import_named(module, used, name, use.line,
+                                           alias=use.aliases.get(name))
                     self._refuse_import_declared_locally(module, used, use)
                 else:
                     if use.alias in module.aliases:
@@ -918,14 +924,16 @@ class _ModuleLoader:
         the imported one was unreachable. Refused at the local declaration, the
         way a duplicate is. `use ... as alias` lists no names and is not
         affected."""
-        imported = [name for name in use.names
+        # issue #3455: an aliased import binds the ALIAS locally, so the local
+        # declaration it collides with is the alias, not the imported name.
+        imported = [(name, use.aliases.get(name, name)) for name in use.names
                     if name in used.public_fns or name in used.public_externs]
         if not imported:
             return
         local = sorted(
             (decl.line, decl.name)
             for decl in list(importer.program.fn_decls) + list(importer.program.externs)
-            if decl.name in imported)
+            if decl.name in {local for _, local in imported})
         if local:
             line, name = local[0]
             raise RevlError(
@@ -934,23 +942,41 @@ class _ModuleLoader:
                 f"declared on line {line}; rename one of them")
 
     def _import_named(self, importer: _LoadedModule, used: _LoadedModule,
-                      name: str, line: int) -> None:
+                      name: str, line: int, alias: str | None = None) -> None:
+        # issue #3455: `use "m.rvl" { Header as HttpHeader }` binds the imported
+        # declaration under the ALIAS in the merged namespace, so every scope
+        # table records the alias, not the original name; the original module's
+        # declaration is renamed to the alias by `_apply_module_privacy`.
+        local = alias if alias is not None else name
         if name in used.public_fns:
-            importer.named_fns.add(name)
-            importer.named_from.setdefault(name, set()).add(id(used))
+            importer.named_fns.add(local)
+            importer.named_from.setdefault(local, set()).add(id(used))
+            if alias is not None:
+                importer.named_aliases[alias] = (name, id(used))
             importer.pure_dependencies.add(id(used))
             return
         if name in used.public_types:
-            importer.named_types.add(name)
-            importer.named_from.setdefault(name, set()).add(id(used))
+            importer.named_types.add(local)
+            importer.named_from.setdefault(local, set()).add(id(used))
+            if alias is not None:
+                importer.named_aliases[alias] = (name, id(used))
             importer.pure_dependencies.add(id(used))
             return
         if name in used.public_externs:
-            importer.named_externs.add(name)
-            importer.named_from.setdefault(name, set()).add(id(used))
+            importer.named_externs.add(local)
+            importer.named_from.setdefault(local, set()).add(id(used))
+            if alias is not None:
+                importer.named_aliases[alias] = (name, id(used))
             importer.pure_dependencies.add(id(used))
             return
         if name in used.services:
+            if alias is not None:
+                # a service is referred to by its interface name, not a
+                # module-qualified one, so an alias has nothing to bind
+                raise RevlError(importer.path, line,
+                                f"a service import cannot be aliased: `{name}` "
+                                f"is a service of `{relpath_or_abs(used.path)}`",
+                                hint="import it by its interface name, without `as`")
             importer.named_services.add(name)
             return
 
@@ -1206,6 +1232,11 @@ def _canonicalize_identical_module_copies(
         module.named_from = {
             name: {id(canonical(by_id[owner])) for owner in owners}
             for name, owners in module.named_from.items()
+        }
+        # issue #3455: alias imports record the owning module too
+        module.named_aliases = {
+            alias: (original, id(canonical(by_id[owner])))
+            for alias, (original, owner) in module.named_aliases.items()
         }
         module.pure_dependencies = {
             id(canonical(by_id[dependency]))
@@ -2408,15 +2439,28 @@ def _apply_module_privacy(included: list[_LoadedModule],
     scoped_types = _pub_names_to_scope(type_owners, by_id, reaches, root_ids,
                                        _public_type_names)
 
+    # issue #3455: `{ imported as local }` binds the imported declaration
+    # under the alias in the merged namespace, whatever else collides with
+    # its original name: the rename below is the binding.
+    alias_renames: dict[tuple[int, str], str] = {}
+    for module in included:
+        for alias, (original, owner_id) in module.named_aliases.items():
+            if owner_id in by_id:
+                alias_renames[(owner_id, original)] = alias
+
     for idx, module in enumerate(included):
         program = module.program
         val_renames: dict[str, str] = {}
         type_renames: dict[str, str] = {}
         for decl in list(program.fn_decls) + list(program.externs):
-            if _module_scopes_apart(decl, module, val_owners, scoped_vals):
+            if (id(module), decl.name) in alias_renames:
+                val_renames[decl.name] = alias_renames[(id(module), decl.name)]
+            elif _module_scopes_apart(decl, module, val_owners, scoped_vals):
                 val_renames[decl.name] = f"{decl.name}__m{idx}"
         for decl in program.type_decls:
-            if _module_scopes_apart(decl, module, type_owners, scoped_types):
+            if (id(module), decl.name) in alias_renames:
+                type_renames[decl.name] = alias_renames[(id(module), decl.name)]
+            elif _module_scopes_apart(decl, module, type_owners, scoped_types):
                 type_renames[decl.name] = f"{decl.name}__m{idx}"
         if val_renames or type_renames:
             _rewrite_module(program, val_renames, type_renames)
