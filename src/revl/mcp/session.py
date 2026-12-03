@@ -48,6 +48,7 @@ from . import arg_check as _arg_check
 from . import operator as _operator
 from . import quorum as _quorum
 from . import identity as _identity
+from .inline_loop import InlineLoop
 from .approval import ApprovalRequired
 from .undo_record import undo_cold_start_note, undo_dropped_state_note
 from .approval import UnencodableTicketArgs
@@ -1408,6 +1409,17 @@ class Session:
     fails at once; a host body that boots one on a worker thread it joins
     lends it the turn (`_lend_turn`). `estop` does not wait."""
 
+    # issue #3417: drive the session on the host's own running loop. True by
+    # default where the page's event loop is always the running one
+    # (`sys.platform == "emscripten"`, Pyodide, no JSPI, no worker thread);
+    # a native host inside its own running loop (a notebook) may set it per
+    # session. When true, `_loop_for_drive` makes an `InlineLoop` — a
+    # selector-less loop that steps the host's running loop aside for as long
+    # as it runs — instead of a loop of its own that `run_until_complete`
+    # would refuse to nest. False keeps the default selector loop and the
+    # refusal under a running loop.
+    inline_loop: bool = sys.platform == "emscripten"
+
     def __init__(self) -> None:
         self._loop: asyncio.AbstractEventLoop | None = None
         # issue #3444: the thread idling in `run_owner_loop`, and the future
@@ -1911,7 +1923,10 @@ class Session:
             # owner, and the owner reaches back to the session. Made under
             # an empty context, the loop holds no such reference, so a
             # session dropped while loaded can still be collected.
-            self._loop = contextvars.Context().run(asyncio.new_event_loop)
+            # issue #3417: with `inline_loop`, the loop is an `InlineLoop`
+            # that drives itself on the host's running loop instead.
+            make = InlineLoop if self.inline_loop else asyncio.new_event_loop
+            self._loop = contextvars.Context().run(make)
             # a session dropped while still loaded never reaches `_reset`;
             # close its loop when it is collected rather than leave that to
             # the loop's own finalizer and its ResourceWarning (issue #1720)
