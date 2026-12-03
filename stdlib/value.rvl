@@ -191,9 +191,9 @@ pub extern pure fn value_field(v: Value, name: Str) -> Value =
   }
 
 // The same lookup as an `Opt`: `None` for a missing key, a null value, or a
-// non-record receiver; otherwise `Some(child)`. Use it where "absent" and
-// "present-but-null" must be told apart, or to supply a non-default fallback
-// with `??`.
+// non-record receiver; otherwise `Some(child)`. `None` conflates an absent
+// key with a present-null value — use `value_has_key` below to tell them
+// apart. Also supplies a non-default fallback with `??`.
 pub extern pure fn value_opt(v: Value, name: Str) -> Opt[Value] =
   @py {
     if isinstance(v, dict):
@@ -263,6 +263,30 @@ pub extern pure fn value_has(v: Value, name: Str) -> Bool =
             Some(child) => !child.is_null(),
             None => false,
         },
+        Err(_) => false,
+    }
+  }
+
+// Whether a record carries a key AT ALL, regardless of its value (#3819) —
+// the presence half of the absent/present-null distinction `value_has`
+// cannot make, since a present-null field reads back `false` there.
+// `value_has_key(v, k)` is true for `{"k": null}` and false for `{}`; pair
+// it with `value_has` to classify a field as absent / present-null /
+// present-non-null. OWN keys only, like every reader above; a non-record
+// receiver yields `false`.
+pub extern pure fn value_has_key(v: Value, name: Str) -> Bool =
+  @py {
+    return isinstance(v, dict) and name in v
+  }
+  = @ts {
+    // OWN keys only — `hasOwnProperty`, never the prototype chain; matches
+    // the py `name in v` on a dict (dict membership is own-keys only).
+    return v !== null && typeof v === "object" && !Array.isArray(v)
+      && Object.prototype.hasOwnProperty.call(v, name);
+  }
+  = @rs {
+    match v.downcast::<serde_json::Value>() {
+        Ok(j) => j.get(name.as_str()).is_some(),
         Err(_) => false,
     }
   }

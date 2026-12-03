@@ -57,6 +57,7 @@ untrusted or partially-shaped document cannot fault.
 | `value_opt(v, name)` | `(Value, Str) -> Opt[Value]` | field as `Opt`; missing/null/non-record → `None` |
 | `value_field_or(v, name, default)` | `(Value, Str, Value) -> Value` | field or the caller's `default` — the `dict.get(k, default)` total read (item 368); missing/null/non-record → `default`, never a raise |
 | `value_has(v, name)` | `(Value, Str) -> Bool` | record carries a non-null key |
+| `value_has_key(v, name)` | `(Value, Str) -> Bool` | record carries the key at all, even with a null value (#3819) — distinguishes present-null from absent; non-record → `false` |
 | `value_keys(v)` | `Value -> List[Str]` | record field names in insertion order (item 188); non-record → `[]` |
 | `value_list(v)` | `Value -> List[Value]` | list elements; non-list → `[]` |
 | `value_at(v, i)` | `(Value, Int) -> Value` | list element by index; OOB/non-list → null `Value` |
