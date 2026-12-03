@@ -2713,13 +2713,19 @@ def _and_operand_spans(expr, source: str, toks: list, start: int,
 
 
 class Parser:
-    def __init__(self, source: str, filename: str, line_offset: int = 0):
+    def __init__(self, source: str, filename: str, line_offset: int = 0,
+                 toks: list | None = None):
         self.filename = filename
         # `line_offset` is non-zero only for a sub-parse of a fragment — the
         # body of a `${...}` interpolation — so its tokens, its AST nodes and
         # every checker diagnostic on them carry the line the fragment occupies
-        # in the real file instead of line 1 (issue #313).
-        self.toks = lex(source, filename, line_offset=line_offset)
+        # in the real file instead of line 1 (issue #313). `toks` is the same
+        # fragment's tokens PRE-LEXED by the one pass over the whole file
+        # (issue #3398): when given, they are used as-is — their lines are
+        # already absolute and their spans already fragment-relative — and the
+        # fragment is not lexed again.
+        self.toks = (lex(source, filename, line_offset=line_offset)
+                     if toks is None else toks)
         self._source = source
         # issue #1952: the lexer drops `//` comments, so the raw text is kept
         # (already split into lines, so a file with many operations is scanned
@@ -9168,9 +9174,10 @@ class Parser:
 
     # pure expressions — precedence climbing (§3.2)
 
-    def _parse_template_parts(self, raw_parts, line: int, interp_lines=None):
+    def _parse_template_parts(self, raw_parts, line: int, interp_lines=None,
+                              interp_toks=None):
         """Turn lexer template parts into ("text", str) / ("expr", ast): each
-        `${...}` body is re-parsed as a full pure expression (§3.2).
+        `${...}` body is parsed as a full pure expression (§3.2).
 
         `interp_lines` is the lexer's side-band list of absolute start lines,
         one per `${...}`, and becomes the sub-parser's line offset. Without it
@@ -9180,6 +9187,14 @@ class Parser:
         (issue #313). It is read defensively: a `template` token minted by
         something other than `lex` (the formatter, a test) has no such list, and
         the template's own line is the honest fallback.
+
+        `interp_toks` is the lexer's side-band of the same shape (issue #3398):
+        each `${...}` body's tokens, already lexed in place by the one pass
+        over the whole file. When present, the sub-parser consumes them instead
+        of re-lexing the raw text — a template nested in an interpolation was
+        otherwise lexed again at every level of nesting, so a deeply nested
+        100 KB text cost one lex per level. A `None` entry (past the lexer's
+        inline depth cap) falls back to lexing the raw text as before.
         """
         parts = []
         expr_index = 0
@@ -9192,7 +9207,11 @@ class Parser:
             else:
                 interp_line = line
             expr_index += 1
-            sub = Parser(value, self.filename, line_offset=interp_line - 1)
+            sub_toks = None
+            if interp_toks is not None and expr_index <= len(interp_toks):
+                sub_toks = interp_toks[expr_index - 1]
+            sub = Parser(value, self.filename, line_offset=interp_line - 1,
+                         toks=sub_toks)
             # the interpolation is nested INSIDE this expression: carry the
             # depth across so `${`${`${...}`}`}` is bounded too (issue #310)
             sub._nesting = self._nesting
@@ -9804,7 +9823,8 @@ class Parser:
         if tok.kind == "template":
             self.next()
             return Interp(self._parse_template_parts(
-                tok.value, tok.line, getattr(tok, "interp_lines", None)), tok.line)
+                tok.value, tok.line, getattr(tok, "interp_lines", None),
+                getattr(tok, "interp_toks", None)), tok.line)
         if tok.kind == "kw" and tok.value in ("true", "false", "null"):
             self.next()
             return ExprLit({"true": True, "false": False, "null": None}[tok.value], tok.line)
@@ -10228,7 +10248,8 @@ class Parser:
         elif tok.kind == "template":
             self.next()
             base = Interp(self._parse_template_parts(
-                tok.value, tok.line, getattr(tok, "interp_lines", None)), tok.line)
+                tok.value, tok.line, getattr(tok, "interp_lines", None),
+                getattr(tok, "interp_toks", None)), tok.line)
         elif tok.kind == "kw" and tok.value in ("true", "false", "null"):
             self.next()
             base = Lit({"true": True, "false": False, "null": None}[tok.value], tok.line)
