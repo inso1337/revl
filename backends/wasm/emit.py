@@ -5243,7 +5243,7 @@ class _V3Emitter:
         if kind == "record_update":
             raise EmitError(
                 "functional record update `{r | f = e}` is not emitted by the "
-                "wasm backend yet (implemented tiers: python, typescript, rust, go) — see "
+                "wasm backend yet (implemented tiers: python, typescript, rust, go, java) — see "
                 "docs/records.md §6; lift it into a helper fn instead")
         raise EmitError(f"unsupported v3 expression kind {kind!r}")
 

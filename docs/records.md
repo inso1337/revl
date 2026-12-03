@@ -135,7 +135,7 @@ documents are byte-identical:
 
 | form | python | typescript | rust | java | go | wasm |
 |---|---|---|---|---|---|---|
-| record update | ✅ spread | ✅ spread | ✅ struct update | refused | ✅ IIFE copy | refused |
+| record update | ✅ spread | ✅ spread | ✅ struct update | ✅ ctor copy | ✅ IIFE copy | refused |
 | block arms | ✅ lift | ✅ lift | ✅ lift | ✅ lift | ✅ lift | ✅ lift |
 
 Block arms lower to a helper fn + call (see §5), so every tier that emits a
@@ -145,8 +145,9 @@ Record-update refusals name the tier and point here; nothing half-emits.
 Rust lowers to struct-update syntax (`Foo { f: e, ..base }`,
 issue #3830); Go lowers to a typed struct copy in an IIFE
 (`func() T { u := base; u.F = e; ...; return u }()` — a Go struct value copies
-on assignment), issue #3830; Java needs a per-record copy constructor walk;
-Wasm needs a
+on assignment), issue #3830; Java lowers to a fresh constructor call with every
+field in declaration order (`new T(e, base.f, ...)` — the class ctor takes
+them all), issue #3830; Wasm needs a
 linear-memory clone routine — each is mechanical but unproven, and an
 unverified emitter is worse than a loud refusal on a tier whose contract is
 byte-exact output.

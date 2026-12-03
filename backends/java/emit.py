@@ -2661,10 +2661,31 @@ def _expr(
         )
 
     if kind == "record_update":
-        raise EmitError(
-            "functional record update `{r | f = e}` is not emitted by the java "
-            "backend yet (implemented tiers: python, typescript, rust, go) — see "
-            "docs/records.md §6; lift it into a helper fn instead")
+        # functional record update (docs/records.md §6, issue #3830 java
+        # tier): a record class's constructor takes every field in declaration
+        # order, so the update is a fresh `new T(...)` where a replaced field
+        # takes its update expression and every other field reads the base —
+        # the base is untouched and each e reads it, in order.
+        base_node = node.get("base")
+        base_ty = ctx.record_targets.get(id(node)) or ""
+        type_name = base_ty.split("[", 1)[0] if base_ty else ""
+        spec = ctx.types.get(type_name) if type_name else None
+        if not (isinstance(spec, dict) and spec.get("kind") == "record"):
+            raise EmitError(
+                "cannot infer the Java class of a record update's base - "
+                "annotate the binding")
+        updates = {k: v for k, v in (node.get("updates") or [])}
+        base = _expr(base_node, ctx, rename, env)
+        if not (isinstance(base_node, dict)
+                and base_node.get("kind") in _V3_ATOMIC_KINDS):
+            base = f"({base})"
+        args = []
+        for field_name in spec.get("fields") or {}:
+            if field_name in updates:
+                args.append(_expr(updates[field_name], ctx, rename, env))
+            else:
+                args.append(f"{base}.{_ident(field_name, 'record field')}")
+        return f"new {_ident(type_name, 'type name')}({', '.join(args)})"
 
     if kind == "record":
         fields = node.get("fields") or []
@@ -4622,6 +4643,20 @@ def _pin_record_targets(body: object, params: object, ret_type: object,
         if kind == "list":
             for item in node.get("items") or []:
                 handed(item, elem_of(declared))
+            return
+        if kind == "record_update":
+            # issue #3830 java tier: pin the update's own type from its base
+            # and hand each update expression its field's declared type.
+            base = node.get("base")
+            base_ty = infer(base)
+            base_head = head(base_ty)
+            spec = ctx.types.get(base_head) if base_head else None
+            if isinstance(spec, dict) and spec.get("kind") == "record":
+                targets[id(node)] = base_ty
+                slots = spec.get("fields") or {}
+                for name, upd in node.get("updates") or []:
+                    handed(upd, slots.get(name))
+            expr(base)
             return
         for value in node.values():
             expr(value)

@@ -1221,6 +1221,66 @@ fn render_record(node: Any, ctx: Ctx, counter: Int) -> Rendered {
   return { text: `new ${ctor}(${out_args.join(", ")})`, counter: c }
 }
 
+// The base of a record update, resolved to its record type: a fn parameter
+// (`pt`), a non-generic top-level call (`fret`), or a record literal (its field
+// set, `rbf`). A `let`-bound base is not walked here (the reference's
+// `_pin_record_targets` fixpoint does that); the corpus pins params.
+fn record_update_base_type(node: Any, ctx: Ctx) -> Str {
+  let k = node_kind(node)
+  if (k == "var" || k == "name") {
+    return map_get(ctx.pt, value_str(value_field(node, "name")))
+  }
+  if (k == "call") {
+    let callee = value_field(node, "callee")
+    if (node_kind(callee) == "var") {
+      return map_get(ctx.fret, value_str(value_field(callee, "name")))
+    }
+    return ""
+  }
+  if (k == "record") {
+    var names = []
+    for (f of value_list(value_field(node, "fields"))) {
+      names = names.push(value_str(value_at(f, 0)))
+    }
+    return map_get(ctx.rbf, sorted_key(names))
+  }
+  return ""
+}
+
+// `_expr`'s record-update arm (docs/records.md §6, issue #3830 java tier): a
+// record class's constructor takes every field in declaration order, so the
+// update is a fresh `new T(...)` where a replaced field takes its update
+// expression and every other field reads the base — the base is untouched and
+// each e reads it, in order.
+fn render_record_update(node: Any, ctx: Ctx, counter: Int) -> Rendered {
+  let base_node = value_field(node, "base")
+  let tn = record_update_base_type(base_node, ctx)
+  if (tn == "" || tn == "<<AMBIG>>" || !bool_get(ctx.tys, tn)) {
+    return { text: "<<UNSUPPORTED-RECORD_UPDATE-BASE>>", counter: counter }
+  }
+  var by: Map[Str, Str] = Map.empty()
+  var c = counter
+  for (u of value_list(value_field(node, "updates"))) {
+    let r = render_expr(value_at(u, 1), ctx, c)
+    by = by.set(value_str(value_at(u, 0)), r.text)
+    c = r.counter
+  }
+  let base_r = render_expr(base_node, ctx, c)
+  c = base_r.counter
+  var base = base_r.text
+  if (!is_atomic(node_kind(base_node))) { base = `(${base})` }
+  var args = []
+  for (fname of split_top(map_get(ctx.rfields, tn), ",")) {
+    let u = map_get(by, fname)
+    if (u != "") {
+      args = args.push(u)
+    } else {
+      args = args.push(`${base}.${mangle(fname)}`)
+    }
+  }
+  return { text: `new ${mangle(tn)}(${args.join(", ")})`, counter: c }
+}
+
 // `_match_bind_names`: every name a `match` arm binds anywhere under *node* (a
 // record carrying a `pattern` key and a Str `bind`).
 fn match_bind_names(node: Any) -> List[Str] {
@@ -1626,6 +1686,7 @@ fn render_inner(node: Any, ctx: Ctx, counter: Int) -> Rendered {
     return { text: v3_len(lr.text), counter: lr.counter }
   }
   if (kind == "record") { return render_record(node, ctx, counter) }
+  if (kind == "record_update") { return render_record_update(node, ctx, counter) }
   if (kind == "match") { return match_expr(node, ctx, counter) }
   if (kind == "if") {
     let cr = render_expr(value_field(node, "cond"), ctx, counter)

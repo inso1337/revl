@@ -1,0 +1,12 @@
+// issue #3830 (java tier): functional record update `{r | f = e}` — a fresh
+// copy of `r` with the named fields replaced, the base untouched, every
+// update expression reading the same base.
+type Point = { x: Int, y: Int, tag: Str }
+
+pub fn move(p: Point, dx: Int) -> Point {
+  return { p | x = p.x + dx, tag = "moved" }
+}
+
+pub fn swap_xy(p: Point) -> Point {
+  return { p | x = p.y, y = p.x }
+}

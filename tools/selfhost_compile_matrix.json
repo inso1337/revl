@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "digest": "45e1ffb8e2d3c82721385f2aba76ac9a57a54449e254cb3fcc87a560507e1196",
+ "digest": "29170963e1745c88319642804933c8774b9f1cbda7930d6fcf249528665d4a4e",
  "tiers": [
   "python",
   "typescript",
@@ -60,15 +60,15 @@
   "compile.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 3662978
+    "bytes": 3665044
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 3662311
+    "bytes": 3664376
    },
    "rust": {
     "kind": "ok",
-    "bytes": 3639642
+    "bytes": 3642089
    },
    "java": {
     "kind": "refused",
@@ -190,15 +190,15 @@
   "emit_java.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 182428
+    "bytes": 184434
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 209699
+    "bytes": 211692
    },
    "rust": {
     "kind": "ok",
-    "bytes": 248824
+    "bytes": 251191
    },
    "java": {
     "kind": "refused",

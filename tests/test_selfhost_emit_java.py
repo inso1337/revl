@@ -101,8 +101,8 @@ Deliberately OUT (excluded from the corpus, deferred to Java Path B slice 6+):
     ``checked_*`` and ``div_floor``/``div_euclid``/``mod`` builtin methods stay
     behind loud ``<<UNSUPPORTED-checked-div:..>>`` / ``<<UNSUPPORTED-int-arith:..>>``
     markers;
-  * functional record-update ``{r | f = e}`` (the Java reference itself RAISES on
-    ``record_update`` — a structural exclusion);
+  * (functional record-update ``{r | f = e}`` emits since #3830, java tier —
+    a constructor copy, ``new T(e, base.f, ...)``);
   * externs / in-file ``test`` /
     lifecycle-test emission; the canonical Float->Str ``revlFtoa`` (float
     interpolation excluded); the ``_reject_fn_type`` refusal; local ``let``-bound
@@ -132,6 +132,7 @@ from _boundary_witness import (  # noqa: E402
 
 CORPUS_DIR = ROOT / "tests" / "fixtures" / "emit_java_corpus"
 CORPUS = [
+    "record_update.rvl",  # issue #3830 java tier: functional record update
     "../emit_py_corpus/checked_arith.rvl",  # total checked_add/sub/mul (docs/arithmetic.md)
     "../emit_py_corpus/checked_arith_read.rvl",  # the same forms bound by a let and matched
     # slice 1 (item 199) — functions-only base surface
