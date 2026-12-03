@@ -88,6 +88,10 @@ component Agent*   may reach     llm, kv*
 component Reporter may reach     db, metrics
 component *        may not reach sendEmail        # a deny-list (refuses always)
 
+# the OWNER set instead of the excluded set (issue #3656): only the components
+# matching the glob may reach the capabilities; any other component is refused
+only component Owner may reach net.send
+
 # per realm — the same, bound to every component isolated into that realm
 realm billing may reach db, ledger
 
@@ -131,6 +135,7 @@ The JSON form parses to the same policy:
   "components": [
     {"pattern": "Agent*", "allow": ["llm", "kv*"], "deny": ["sendEmail"]}
   ],
+  "only": [{"component": "Owner", "reach": ["net.send"]}],   # issue #3656
   "realms": [{"realm": "billing", "allow": ["db", "ledger"]}],
   "tenants": {"neverReachEachOther": true},
   "pairs": [{"component": "Agent*",
@@ -154,6 +159,18 @@ The JSON form parses to the same policy:
   deny rules apply to it.
 * **`may not reach` (deny-list).** A reach matching a deny pattern is refused
   regardless of any allow-list. Deny wins.
+* **`only component <glob> may reach <cap>[, ...]` (owner-set, issue #3656).**
+  The complement of a deny-list: the components matching the glob are the ONLY
+  ones that may reach the listed capabilities. A component the glob does NOT
+  match is refused when its reach — the same `Reach` set the allow/deny legs
+  read — contains a token matching any pattern, and the refusal names the
+  rule, the offending component and the call chain that reaches the
+  capability, as the other reach rules do. The rule does not bound the owner
+  itself: a closed allow-list still constrains what the owner may reach, a
+  deny-list still wins over it, and `capability <glob> requires approval`
+  still gates the crossing for the owner. `component * may not reach
+  net.send` refuses the owner too, which is why this form exists; `except`
+  remains outside the grammar.
 * **`tenants never reach each other`.** Partition components by realm (their
   `isolate` map). Two components in *disjoint* realms that reach a common
   named boundary are refused: one tenant's world touches a boundary the
@@ -322,7 +339,13 @@ particular:
   `capability <glob> requires approval [ttl <D>] [require <N> of {a, b}]`
   (item 246), which refuses the reach until it is approved. To narrow a rule,
   name the components it applies to with a `component <glob>` selector instead
-  of carving an exception out of a wildcard.
+  of carving an exception out of a wildcard — or state the owner set directly
+  with `only component <glob> may reach <cap>` (issue #3656).
+* the owner-set form takes the allow verb only: `only component Owner may not
+  reach net.send` is refused (`only ... may reach ...` names who may, not who
+  may not), and its subject is a `component <glob>` — `only realm billing may
+  reach db`, `only mcp may reach llm` and a bare `only Owner may reach ...` are
+  all refused at parse time with the expected form in the diagnostic.
 
 A token can also be capability-shaped and still wrong (`mail.sedn` where the
 boundary is `mail.send`). Nothing at parse time can tell those apart, so
@@ -333,7 +356,10 @@ enforcing it reads exactly like a clean pass. The pair rules get the same
 enforce-time warning (`InertPairPolicyWarning`): the per-component rule when no
 component it selects holds both patterns, the composition rule when no pair of
 distinct reaches across the composition matches them. Either refuses nothing in
-that audit, which is indistinguishable from a clean pass.
+that audit, which is indistinguishable from a clean pass. The owner-set rule
+gets the same enforce-time warning (`InertOnlyPolicyWarning`): when no
+component OUTSIDE the owner glob reaches any of its patterns, the rule refuses
+nothing in that audit, which is indistinguishable from a clean pass.
 
 ## The refusal
 
@@ -377,6 +403,19 @@ together with `network.call`, but `AgentExfiltrate` reaches both `fs.read` and
     fs.read                      boundary crossed [fs.read]
     AgentExfiltrate  agents.rvl  reaches `network.call` via emission `net.call`
     network.call                 boundary crossed [network.call]
+```
+
+For an owner-set rule the trace is the single reach chain of the offending
+non-owner component, as for a deny-list:
+
+```
+policy violation: only components matching `Owner` may reach [net.send], but
+`Other` reaches `net.send` via emission `net.send` — admission refused
+(boundary policy, issue #3656)
+  why `Other` was rejected:
+    Other -> net.send   (boundary crossed [net.send])
+      Other     jobs.rvl  reaches `net.send` via emission `net.send`
+      net.send            boundary crossed [net.send]
 ```
 
 For a composition pair rule each chain starts from the component that holds
