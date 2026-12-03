@@ -890,7 +890,7 @@ class _UsesScan:
     __slots__ = (
         "bounded_int", "bounded_int32", "i32_shl", "true_division",
         "trunc_rem", "float_rem", "float_interp", "opt_to_int", "opt_to_str",
-        "list_index", "map_index",
+        "list_index", "map_index", "str_plus", "interp", "format",
         "builtins",
     )
 
@@ -906,6 +906,9 @@ class _UsesScan:
         self.opt_to_str = False
         self.list_index = False
         self.map_index = False
+        self.str_plus = False
+        self.interp = False
+        self.format = False
         self.builtins: set = set()
 
 
@@ -931,6 +934,9 @@ def _scan_uses(root) -> _UsesScan:
                         scan.bounded_int = True
                     elif operands == "Int32":
                         scan.bounded_int32 = True
+                    elif op == "+" and operands in (None, "Str"):
+                        # a Str `+` renders `_revl_add` (issue #3426)
+                        scan.str_plus = True
                 elif op == "<<":
                     scan.i32_shl = True
                 elif op == "/":
@@ -980,12 +986,18 @@ def _scan_uses(root) -> _UsesScan:
                     scan.float_interp = True
                 scan.builtins.add(method)
             elif kind == "interp":
+                # issue #3426: every fn-body template renders `_revl_interp`
+                scan.interp = True
                 if not scan.float_interp:
                     for part in node.get("parts") or []:
                         if (isinstance(part, (list, tuple)) and len(part) == 2
                                 and part[0] == "expr" and _interp_is_float(part[1])):
                             scan.float_interp = True
                             break
+            elif kind == "format":
+                # issue #3426: every component-body template renders
+                # `_revl_format`
+                scan.format = True
             elif kind == "index":
                 # A List subscript `xs[i]` carries an inline guard (`_list_index`)
                 # that faults on a negative index (#549: every tier faults, python
@@ -1413,6 +1425,14 @@ def _annotated_bin(node: dict, render) -> str | None:
         # import for it. A preamble helper, not a lambda built and applied at
         # every evaluation (item 436 F6).
         return f"_revl_rem({render(node['left'])}, {render(node['right'])})"
+    if op == "+" and operands in (None, "Str"):
+        # `+` on Str is concat, so it builds a longer text: route it through
+        # the bound-checked `_revl_add` (issue #3426), exactly like `.concat`.
+        # An UNANNOTATED `+` takes the same path: the only unannotated `+` the
+        # checker admits is Str-on-Str (Int/Float are always annotated), and
+        # `_revl_add` dispatches on the runtime types anyway, so a `+` whose
+        # types inference could not determine still renders safely.
+        return f"_revl_add({render(node['left'])}, {render(node['right'])})"
     return None
 
 
@@ -1577,8 +1597,18 @@ def _chain_body(node: dict, render) -> str:
             for step, right in zip(steps[1:], rights[1:]):
                 parts.append(_bounded(f"{_BOUNDED_TMP} {step.get('op')} {right}", width))
             return "(" + ", ".join(parts) + ")[-1]"
-        return "(" + leaf + "".join(
-            f" {step.get('op')} ({right})" for step, right in zip(steps, rights)) + ")"
+        if family == "plain+-" and all(
+                step.get("op") == "+" and step.get("operands") in (None, "Str")
+                for step in steps):
+            # issue #3426: a Str `+` step renders `_revl_add`, not a bare `+`,
+            # so a flat infix spine would bypass the bound check — take the
+            # running-value form below, where every step renders through the
+            # checked helper.
+            family = ""
+        else:
+            return "(" + leaf + "".join(
+                f" {step.get('op')} ({right})"
+                for step, right in zip(steps, rights)) + ")"
     running = {"kind": "__rendered__", "text": _CHAIN_TMP}
     parts = [f"({_CHAIN_TMP} := {leaf})"]
     parts.extend(f"({_CHAIN_TMP} := {render({**step, 'left': running})})"
@@ -1883,8 +1913,11 @@ def _render_builtin(method, target: str, args: list, recv: str | None = None) ->
     the identity on python, the Str parse is not)."""
     if method == "length":
         return f"len({target})"
+    # issue #3426: `push` builds a longer list, so it goes through the
+    # bound-checked `_revl_push` (a call past the session's `max_list` faults
+    # there instead of allocating).
     if method == "push":
-        return f"({target} + [{args[0]}])"
+        return f"_revl_push({target}, {args[0]})"
     if method == "slice":
         return f"{target}[{args[0]}:{args[1]}]"
     # Character access routes through `_revl_str_at`, which faults for an index
@@ -1908,8 +1941,11 @@ def _render_builtin(method, target: str, args: list, recv: str | None = None) ->
     # surrogate, so the range check lives in the `_revl_to_char` helper.
     if method == "to_char":
         return f"_revl_to_char({target})"
+    # `concat` joins a Str into a longer text or a List into a longer list;
+    # both growths are bound-checked (issue #3426), the helper dispatching on
+    # the receiver's runtime type.
     if method == "concat":
-        return f"({target} + {args[0]})"
+        return f"_revl_concat({target}, {args[0]})"
     if method == "indexOf":
         # A preamble helper, not a lambda built and applied at every evaluation
         # (item 436 F6): one frame, no function-object allocation.
@@ -1917,10 +1953,12 @@ def _render_builtin(method, target: str, args: list, recv: str | None = None) ->
     if method == "split":
         # JS-shape split: "" -> 1-char strings (py str.split("") raises).
         return f"_revl_split({target}, {args[0]})"
+    # `join` builds a text out of the list, `repeat` a longer text out of the
+    # receiver — both bound-checked (issue #3426).
     if method == "join":
-        return f"{args[0]}.join({target})"
+        return f"_revl_join({args[0]}, {target})"
     if method == "repeat":
-        return f"({target} * {args[0]})"
+        return f"_revl_repeat({target}, {args[0]})"
     # The prefix/suffix probes (FR-6, docs/stdlib-2.0.md §Str.startsWith):
     # python's startswith/endswith count in code points, the exact semantics.
     if method == "startsWith":
@@ -3217,7 +3255,9 @@ class _ComponentEmitter:
             if not isinstance(template, str):
                 raise EmitError(f"{where}: format template must be a string")
             args = "".join(", " + self._expr(arg, where) for arg in expr.get("args") or [])
-            return f"{_runtime_ref('fmt')}({template!r}{args})"
+            # issue #3426: the wrapper checks the session's text bound BEFORE
+            # `_revl_fmt` allocates the result (a doubling loop rides this).
+            return f"_revl_format({template!r}{args})"
         if kind == "optfield":
             name = expr.get("name")
             if not isinstance(name, str) or not name.isidentifier():
@@ -5262,7 +5302,10 @@ def _interp_fstring(parts) -> str:
             pieces.append(f"str({_expr(value)})")
     if not pieces:
         return "''"
-    return "(" + " + ".join(pieces) + ")"
+    # issue #3426: the join is the allocation a doubling loop rides
+    # (`s = `${s}${s}``), so the pieces go through the bound-checked
+    # `_revl_interp`, which checks the total length BEFORE joining.
+    return f"_revl_interp({', '.join(pieces)})"
 
 
 def _arm_source(body: object) -> object:
@@ -7625,6 +7668,9 @@ def emit(ir: dict) -> str:
     # from the `from runtime import …` set. A document with no async timer and
     # no lifecycle test is byte-identical to before (no asyncio import).
     uses_async_timer = any("__asyncio__" in emitter.uses for emitter in emitters)
+    # issue #540: one traversal answers every `_uses_*` gate, including the
+    # issue #3426 import gates below, so the scan is computed once, here.
+    _scan = _scan_uses(ir)
     uses = sorted(
         (set().union(*(emitter.uses for emitter in emitters)) - {"__asyncio__"})
         | _find_host_roots(functions)
@@ -7757,9 +7803,8 @@ def emit(ir: dict) -> str:
         # finds no provider can say the provider's activation raised
         out.add(0, f"_REVL_PROVIDERS = {_render_providers(ir)}")
         out.add(0)
-    # issue #540: one traversal answers every `_uses_*` gate below, in place of
-    # the dozen-plus full-IR walks that dominated emit. Byte-identical output.
-    _scan = _scan_uses(ir)
+    # issue #540: the one traversal above (computed before `uses`) answers
+    # every `_uses_*` gate below. Byte-identical output.
     if _scan.bounded_int:
         out.add(0, "_REVL_I64_MIN = -(2 ** 63)")
         out.add(0, "_REVL_I64_MAX = 2 ** 63 - 1")
@@ -7920,6 +7965,108 @@ def emit(ir: dict) -> str:
         out.add(0, '    """JS-shape split: an empty separator yields 1-char '
                    'strings (py raises)."""')
         out.add(0, "    return list(v) if s == \"\" else v.split(s)")
+        out.add(0)
+    # issue #3426: the in-module memory bound. The session driver sets
+    # `_REVL_MEMORY_BOUND` on the live module while one call runs (a host can
+    # give the session a longest text and a longest list:
+    # `Session(max_text=..., max_list=...)`); the builders below check it
+    # BEFORE allocating, so a call that would pass the bound faults with
+    # `_RevlMemoryBoundError` instead of building the oversized value. Each
+    # piece is emitted only where its operation is used, so a document that
+    # grows nothing is byte-identical to before, and a module exec'd without a
+    # session (no driver ever sets the slot) runs unbounded, exactly as before.
+    if (_scan.builtins & {"concat", "repeat", "push", "join"}
+            or _scan.str_plus or _scan.interp or _scan.format):
+        out.add(0, "_REVL_MEMORY_BOUND = [None, None]  # [max_text, max_list], "
+                   "set by the session driver per call (issue #3426)")
+        out.add(0)
+        out.add(0, "class _RevlMemoryBoundError(MemoryError):")
+        out.add(0, '    """A call built a text or a list past the session\'s '
+                   'configured bound (issue #3426)."""')
+        out.add(0)
+        out.add(0, "def _revl_check_text(n):")
+        out.add(0, "    bound = _REVL_MEMORY_BOUND")
+        out.add(0, "    if bound[0] is not None and n > bound[0]:")
+        out.add(0, "        raise _RevlMemoryBoundError(")
+        out.add(0, "            f'revl: a call built a text of {n} chars, past "
+                   "the session bound '")
+        out.add(0, "            f'of {bound[0]} (Session(max_text=...)); the call "
+                   "faulted '")
+        out.add(0, "            'and the session is unchanged')")
+        out.add(0)
+        out.add(0, "def _revl_check_list(n):")
+        out.add(0, "    bound = _REVL_MEMORY_BOUND")
+        out.add(0, "    if bound[1] is not None and n > bound[1]:")
+        out.add(0, "        raise _RevlMemoryBoundError(")
+        out.add(0, "            f'revl: a call built a list of {n} items, past "
+                   "the session bound '")
+        out.add(0, "            f'of {bound[1]} (Session(max_list=...)); the call "
+                   "faulted '")
+        out.add(0, "            'and the session is unchanged')")
+        out.add(0)
+    if "concat" in _scan.builtins:
+        out.add(0, "def _revl_concat(a, b):")
+        out.add(0, '    """`concat`: a Str joins into a longer text, a List '
+                   'into a longer list; both are checked before the result '
+                   'is built (issue #3426)."""')
+        out.add(0, "    if isinstance(a, str):")
+        out.add(0, "        _revl_check_text(len(a) + len(b))")
+        out.add(0, "    else:")
+        out.add(0, "        _revl_check_list(len(a) + len(b))")
+        out.add(0, "    return a + b")
+        out.add(0)
+    if "repeat" in _scan.builtins:
+        out.add(0, "def _revl_repeat(s, n):")
+        out.add(0, '    """`Str.repeat`, checked before the result is built '
+                   '(issue #3426)."""')
+        out.add(0, "    _revl_check_text(len(s) * n if n > 0 else 0)")
+        out.add(0, "    return s * n")
+        out.add(0)
+    if "push" in _scan.builtins:
+        out.add(0, "def _revl_push(xs, x):")
+        out.add(0, '    """The persistent `List.push`, checked before the '
+                   'copy is built (issue #3426)."""')
+        out.add(0, "    _revl_check_list(len(xs) + 1)")
+        out.add(0, "    return [*xs, x]")
+        out.add(0)
+    if "join" in _scan.builtins:
+        out.add(0, "def _revl_join(sep, xs):")
+        out.add(0, '    """`List.join` on a list of Str, checked before the '
+                   'text is built (issue #3426)."""')
+        out.add(0, "    _revl_check_text(len(sep) * max(0, len(xs) - 1) "
+                   "+ sum(len(x) for x in xs))")
+        out.add(0, "    return sep.join(xs)")
+        out.add(0)
+    if _scan.str_plus:
+        out.add(0, "def _revl_add(a, b):")
+        out.add(0, '    """`+` on two Str is concat, checked before the '
+                   'result is built; any other `+` dispatches on the runtime '
+                   'types (issue #3426)."""')
+        out.add(0, "    if isinstance(a, str) and isinstance(b, str):")
+        out.add(0, "        _revl_check_text(len(a) + len(b))")
+        out.add(0, "        return a + b")
+        out.add(0, "    if isinstance(a, list) and isinstance(b, list):")
+        out.add(0, "        _revl_check_list(len(a) + len(b))")
+        out.add(0, "        return a + b")
+        out.add(0, "    return a + b")
+        out.add(0)
+    if _scan.interp:
+        out.add(0, "def _revl_interp(*pieces):")
+        out.add(0, '    """A backtick template\'s pieces, joined by one call '
+                   'whose total length is checked before the join allocates '
+                   'it (issue #3426), the builder a doubling loop rides."""')
+        out.add(0, "    _revl_check_text(sum(len(p) for p in pieces))")
+        out.add(0, '    return "".join(pieces)')
+        out.add(0)
+    if _scan.format:
+        out.add(0, "def _revl_format(template, *args):")
+        out.add(0, '    """A component-body template: the bound is checked '
+                   '(conservatively, on the template plus its stringified '
+                   'args) before `_revl_fmt` allocates the result '
+                   '(issue #3426)."""')
+        out.add(0, "    _revl_check_text(len(template) + "
+                   "sum(len(str(a)) for a in args))")
+        out.add(0, "    return _revl_fmt(template, *args)")
         out.add(0)
     if "to_int" in _scan.builtins:
         # FR-9, docs/stdlib-2.0.md §Str.to_int: total on the ASCII digits with

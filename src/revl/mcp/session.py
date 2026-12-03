@@ -1408,7 +1408,24 @@ class Session:
     fails at once; a host body that boots one on a worker thread it joins
     lends it the turn (`_lend_turn`). `estop` does not wait."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, max_text: int | None = None,
+                 max_list: int | None = None) -> None:
+        # issue #3426: the memory bound a host gives this session — the
+        # longest text (`max_text`, in chars) and the longest list
+        # (`max_list`, in items) ONE call may build. Installed in the runtime
+        # while each `call` runs; a call that would pass it faults with the
+        # runtime's `MemoryBoundError` instead of allocating. None (the
+        # default) leaves calls unbounded, exactly as before.
+        if max_text is not None and (not isinstance(max_text, int)
+                                     or isinstance(max_text, bool)
+                                     or max_text <= 0):
+            raise ValueError("max_text must be a positive int or None")
+        if max_list is not None and (not isinstance(max_list, int)
+                                     or isinstance(max_list, bool)
+                                     or max_list <= 0):
+            raise ValueError("max_list must be a positive int or None")
+        self._max_text = max_text
+        self._max_list = max_list
         self._loop: asyncio.AbstractEventLoop | None = None
         # issue #3444: the thread idling in `run_owner_loop`, and the future
         # whose result ends that idle; None otherwise
@@ -7309,9 +7326,24 @@ class Session:
         # the finally, so no later stray frame joins this session's registry.
         runtime_mod = driver.runtime
         runtime_mod.set_session_owner(self._owner)
+        # issue #3426: install this session's memory bound on the live module
+        # for the duration of the call, scoped exactly like the session owner
+        # above — one session drives at a time (issue #3380), so the
+        # module-level slot is safe, and it is restored in the finally whether
+        # the call returns or faults. A call whose builder would pass the
+        # bound raises the module's `_RevlMemoryBoundError` (a MemoryError)
+        # instead of allocating; a session with no bound configured leaves the
+        # slot at [None, None], and every check passes, exactly as before.
+        module = self._module
+        bound_slot = getattr(module, "_REVL_MEMORY_BOUND", None)
+        prev_bound = list(bound_slot) if bound_slot is not None else None
+        if bound_slot is not None:
+            bound_slot[:] = [self._max_text, self._max_list]
         try:
             result = self._run(invoke())
         finally:
+            if bound_slot is not None:
+                bound_slot[:] = prev_bound
             runtime_mod.clear_session_owner()
             if self.recorder is not None:
                 self.recorder.activation_origin()

@@ -545,6 +545,42 @@ fn uses_builtin_method(n: Any, name: Str) -> Bool {
   return false
 }
 
+// issue #3426: does the IR add two Str with `+` (annotated `operands: "Str"`,
+// or unannotated — the only unannotated `+` the checker admits is Str-on-Str)?
+// The reference's `_scan_uses` `str_plus` flag; such a `+` renders `_revl_add`.
+fn uses_str_plus(n: Any) -> Bool {
+  if (node_kind(n) == "bin" && node_op(n) == "+"
+      && (node_operands(n) == "" || node_operands(n) == "Str")) {
+    return true
+  }
+  for (c of value_children(n)) {
+    if (uses_str_plus(c)) { return true }
+  }
+  return false
+}
+
+// issue #3426: does the IR carry a fn-body `${…}` template (`interp` node)?
+// The reference's `_scan_uses` `interp` flag; every template renders
+// `_revl_interp`.
+fn uses_interp_node(n: Any) -> Bool {
+  if (node_kind(n) == "interp") { return true }
+  for (c of value_children(n)) {
+    if (uses_interp_node(c)) { return true }
+  }
+  return false
+}
+
+// issue #3426: does the IR carry a component-body `${…}` template (`format`
+// node)? The reference's `_scan_uses` `format` flag; every such template
+// renders `_revl_format`.
+fn uses_format_node(n: Any) -> Bool {
+  if (node_kind(n) == "format") { return true }
+  for (c of value_children(n)) {
+    if (uses_format_node(c)) { return true }
+  }
+  return false
+}
+
 // `_uses_opt_to_int`: a `to_int` reached through `?.`, whose node carries no
 // receiver type, so the payload-dispatching wrapper is emitted too.
 fn uses_opt_to_int(n: Any) -> Bool {
@@ -1878,6 +1914,116 @@ fn split_block() -> List[Str] {
   return o
 }
 
+// issue #3426: the in-module memory bound, mirroring the reference's preamble
+// block. The session driver sets `_REVL_MEMORY_BOUND` on the live module while
+// one call runs (`Session(max_text=..., max_list=...)`); the builders below
+// check it BEFORE allocating, so a call that would pass the bound faults with
+// `_RevlMemoryBoundError` instead of building the oversized value. A module
+// exec'd without a session (no driver ever sets the slot) runs unbounded.
+fn mem_check_blocks() -> List[Str] {
+  var o = []
+  o = o.push("_REVL_MEMORY_BOUND = [None, None]  # [max_text, max_list], set by the session driver per call (issue #3426)")
+  o = o.push("")
+  o = o.push("class _RevlMemoryBoundError(MemoryError):")
+  o = o.push("    \"\"\"A call built a text or a list past the session's configured bound (issue #3426).\"\"\"")
+  o = o.push("")
+  o = o.push("def _revl_check_text(n):")
+  o = o.push("    bound = _REVL_MEMORY_BOUND")
+  o = o.push("    if bound[0] is not None and n > bound[0]:")
+  o = o.push("        raise _RevlMemoryBoundError(")
+  o = o.push(`            f'revl: a call built a text of {n} chars, past the session bound '`)
+  o = o.push(`            f'of {bound[0]} (Session(max_text=...)); the call faulted '`)
+  o = o.push(`            'and the session is unchanged')`)
+  o = o.push("")
+  o = o.push("def _revl_check_list(n):")
+  o = o.push("    bound = _REVL_MEMORY_BOUND")
+  o = o.push("    if bound[1] is not None and n > bound[1]:")
+  o = o.push("        raise _RevlMemoryBoundError(")
+  o = o.push(`            f'revl: a call built a list of {n} items, past the session bound '`)
+  o = o.push(`            f'of {bound[1]} (Session(max_list=...)); the call faulted '`)
+  o = o.push(`            'and the session is unchanged')`)
+  o = o.push("")
+  return o
+}
+
+fn mem_concat_block() -> List[Str] {
+  var o = []
+  o = o.push("def _revl_concat(a, b):")
+  o = o.push("    \"\"\"`concat`: a Str joins into a longer text, a List into a longer list; both are checked before the result is built (issue #3426).\"\"\"")
+  o = o.push("    if isinstance(a, str):")
+  o = o.push("        _revl_check_text(len(a) + len(b))")
+  o = o.push("    else:")
+  o = o.push("        _revl_check_list(len(a) + len(b))")
+  o = o.push("    return a + b")
+  o = o.push("")
+  return o
+}
+
+fn mem_repeat_block() -> List[Str] {
+  var o = []
+  o = o.push("def _revl_repeat(s, n):")
+  o = o.push("    \"\"\"`Str.repeat`, checked before the result is built (issue #3426).\"\"\"")
+  o = o.push("    _revl_check_text(len(s) * n if n > 0 else 0)")
+  o = o.push("    return s * n")
+  o = o.push("")
+  return o
+}
+
+fn mem_push_block() -> List[Str] {
+  var o = []
+  o = o.push("def _revl_push(xs, x):")
+  o = o.push("    \"\"\"The persistent `List.push`, checked before the copy is built (issue #3426).\"\"\"")
+  o = o.push("    _revl_check_list(len(xs) + 1)")
+  o = o.push("    return [*xs, x]")
+  o = o.push("")
+  return o
+}
+
+fn mem_join_block() -> List[Str] {
+  var o = []
+  o = o.push("def _revl_join(sep, xs):")
+  o = o.push("    \"\"\"`List.join` on a list of Str, checked before the text is built (issue #3426).\"\"\"")
+  o = o.push("    _revl_check_text(len(sep) * max(0, len(xs) - 1) + sum(len(x) for x in xs))")
+  o = o.push("    return sep.join(xs)")
+  o = o.push("")
+  return o
+}
+
+fn mem_add_block() -> List[Str] {
+  var o = []
+  o = o.push("def _revl_add(a, b):")
+  o = o.push("    \"\"\"`+` on two Str is concat, checked before the result is built; any other `+` dispatches on the runtime types (issue #3426).\"\"\"")
+  o = o.push("    if isinstance(a, str) and isinstance(b, str):")
+  o = o.push("        _revl_check_text(len(a) + len(b))")
+  o = o.push("        return a + b")
+  o = o.push("    if isinstance(a, list) and isinstance(b, list):")
+  o = o.push("        _revl_check_list(len(a) + len(b))")
+  o = o.push("        return a + b")
+  o = o.push("    return a + b")
+  o = o.push("")
+  return o
+}
+
+fn mem_interp_block() -> List[Str] {
+  var o = []
+  o = o.push("def _revl_interp(*pieces):")
+  o = o.push("    \"\"\"A backtick template's pieces, joined by one call whose total length is checked before the join allocates it (issue #3426), the builder a doubling loop rides.\"\"\"")
+  o = o.push("    _revl_check_text(sum(len(p) for p in pieces))")
+  o = o.push(`    return "".join(pieces)`)
+  o = o.push("")
+  return o
+}
+
+fn mem_format_block() -> List[Str] {
+  var o = []
+  o = o.push("def _revl_format(template, *args):")
+  o = o.push("    \"\"\"A component-body template: the bound is checked (conservatively, on the template plus its stringified args) before `_revl_fmt` allocates the result (issue #3426).\"\"\"")
+  o = o.push("    _revl_check_text(len(template) + sum(len(str(a)) for a in args))")
+  o = o.push("    return _revl_fmt(template, *args)")
+  o = o.push("")
+  return o
+}
+
 fn str_to_int_block() -> List[Str] {
   var o = []
   o = o.push("def _revl_str_to_int(s):")
@@ -2377,7 +2523,9 @@ fn cexpr(node: Any) -> Str {
   if (kind == "format") {
     var args = ""
     for (a of value_list(value_field(node, "args"))) { args = args.concat(", ").concat(cexpr(a)) }
-    return `${runtime_ref("fmt")}(${py_repr(value_field(node, "template"))}${args})`
+    // issue #3426: the wrapper checks the session's text bound BEFORE
+    // `_revl_fmt` allocates the result (a doubling loop rides this).
+    return `_revl_format(${py_repr(value_field(node, "template"))}${args})`
   }
   // item 130: a `subscribe` without a replay request (see render_subscribe).
   if (kind == "subscribe" && value_is_null(value_field(node, "replay"))) { return render_subscribe(node) }
@@ -5012,6 +5160,21 @@ pub fn emit_py_src(source_ir: Any) -> Str {
   if (uses_builtin_method(ir, "to_char")) { out = out.concat(to_char_block()) }
   if (uses_builtin_method(ir, "indexOf")) { out = out.concat(index_of_block()) }
   if (uses_builtin_method(ir, "split")) { out = out.concat(split_block()) }
+  // issue #3426: the in-module bound-checked builders, in the reference's
+  // order (checkers first, then one block per growing operation, each emitted
+  // only where its operation is used).
+  if (uses_builtin_method(ir, "concat") || uses_builtin_method(ir, "repeat")
+      || uses_builtin_method(ir, "push") || uses_builtin_method(ir, "join")
+      || uses_str_plus(ir) || uses_interp_node(ir) || uses_format_node(ir)) {
+    out = out.concat(mem_check_blocks())
+  }
+  if (uses_builtin_method(ir, "concat")) { out = out.concat(mem_concat_block()) }
+  if (uses_builtin_method(ir, "repeat")) { out = out.concat(mem_repeat_block()) }
+  if (uses_builtin_method(ir, "push")) { out = out.concat(mem_push_block()) }
+  if (uses_builtin_method(ir, "join")) { out = out.concat(mem_join_block()) }
+  if (uses_str_plus(ir)) { out = out.concat(mem_add_block()) }
+  if (uses_interp_node(ir)) { out = out.concat(mem_interp_block()) }
+  if (uses_format_node(ir)) { out = out.concat(mem_format_block()) }
   if (uses_builtin_method(ir, "to_int")) {
     out = out.concat(str_to_int_block())
     if (uses_opt_to_int(ir)) { out = out.concat(opt_to_int_block()) }
@@ -5110,8 +5273,8 @@ test "py indentation is four spaces per level" {
 
 test "builtin surface renders portable python" {
   assert py_render_builtin("length", "xs", ["ignored"], "") == "len(xs)"
-  assert py_render_builtin("concat", "a", ["b"], "") == "(a + b)"
-  assert py_render_builtin("push", "xs", ["e"], "") == "(xs + [e])"
+  assert py_render_builtin("concat", "a", ["b"], "") == "_revl_concat(a, b)"
+  assert py_render_builtin("push", "xs", ["e"], "") == "_revl_push(xs, e)"
   assert py_render_builtin("to_str", "n", ["ignored"], "") == "str(n)"
 }
 
