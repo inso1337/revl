@@ -442,20 +442,26 @@ def run_py(ir: dict, verbose: bool = False, report: str = None) -> tuple[str, st
     fixture) is covered the same way; a fixture belongs in a `try/finally`
     around the test loop in `_run_py`, inside this handler's scope.
     """
+    stopped = False
     with stop_on_signal() as stop:
         finished: list = []
         try:
-            return _run_py(ir, verbose, report, finished)
+            result = _run_py(ir, verbose, report, finished, stop)
         except RunnerStopped:
-            pass
-    # under `--report` stdout carries the machine-readable payload only
-    print(stop.line(f"after {len(finished)} test(s)"), flush=True,
-          file=sys.stdout if report is None else sys.stderr)
-    raise SystemExit(stop.exit_code)
+            stopped = True
+            result = None
+    # a signal that was only RECORDED during a shielded teardown (#3868) stops
+    # the run too: the run may have finished, but the operator asked for a stop
+    if stopped or stop.signum is not None:
+        # under `--report` stdout carries the machine-readable payload only
+        print(stop.line(f"after {len(finished)} test(s)"), flush=True,
+              file=sys.stdout if report is None else sys.stderr)
+        raise SystemExit(stop.exit_code)
+    return result
 
 
 def _run_py(ir: dict, verbose: bool, report: "str | None",
-            finished: list) -> tuple[str, str]:
+            finished: list, stop=None) -> tuple[str, str]:
     """The py runner proper; ``finished`` collects each test's name as it ends.
 
     ``verbose`` appends a per-test duration to the one-line-per-test output the
@@ -515,6 +521,11 @@ def _run_py(ir: dict, verbose: bool, report: "str | None",
             exec(compile(source, "<revl-test>", "exec"), module.__dict__)
         finally:
             sys.modules.pop(module.__name__, None)
+        # issue #3868: the emitted lifecycle driver shields its teardown
+        # through this record, so a signal landing mid-dispose is recorded,
+        # not raised into the undo.
+        if stop is not None:
+            module.__dict__["_revl_runner_stop"] = stop
         entries = getattr(module, "REVL_TESTS", None) or []
     fault_entries = _fault(ir, module)
     if not entries and not fault_entries and not roundtrip_entries and not prop_entries:

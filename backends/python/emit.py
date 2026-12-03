@@ -6519,6 +6519,24 @@ async def _revl_call(root, key, method, args, where):
 def _revl_collect_inverse_residue(fiber):
     frame = _revl_frame_for_ctx(getattr(fiber, "ctx", None))
     return list(getattr(frame, "compensation_residue", ())) if frame is not None else []
+
+
+def _revl_shield_teardown():
+    # issue #3868: while a dispose runs, a stop signal must be RECORDED, not
+    # raised into the undo. `revl test` injects its Stop record as
+    # `_revl_runner_stop`; run outside the runner there is none and this is
+    # a no-op.
+    _revl_stop_rec = globals().get("_revl_runner_stop")
+    if _revl_stop_rec is not None:
+        _revl_stop_rec.shield()
+
+
+def _revl_unshield_teardown():
+    # the shield covers ONE dispose window; afterwards the first-signal
+    # handler is back, so a signal in a later test raises again (#3868).
+    _revl_stop_rec = globals().get("_revl_runner_stop")
+    if _revl_stop_rec is not None:
+        _revl_stop_rec.unshield()
 '''
 
 
@@ -6596,15 +6614,25 @@ def _emit_lifecycle_test(test: dict, fn_name: str) -> "_Lines":
                 lambda step: _lifecycle_step(out, 3, step, where))
     out.add(2, "finally:")
     out.add(3, "_revl_set_trace(None)")
+    out.add(3, "_revl_shield_teardown()")
     if uses_abort:
         out.add(3, "_revl_clear_session_owner()")
+    # issue #3868: the runner's stop signal is a BaseException (RunnerStopped,
+    # #3461), so `except Exception` let it cut the loop short and skip the
+    # fibers after the one being disposed. Record it, dispose the rest, and
+    # re-raise once teardown has finished.
+    out.add(3, "_revl_stop = None")
     out.add(3, "for _revl_fiber in reversed(list(_revl_fibers.values())):")
     out.add(4, "try:")
     out.add(5, "await _revl_fiber.dispose()")
-    out.add(4, "except Exception:")
-    out.add(5, "pass")
+    out.add(4, "except BaseException as _revl_exc:")
+    out.add(5, "if _revl_stop is None:")
+    out.add(6, "_revl_stop = _revl_exc")
     out.add(4, "finally:")
     out.add(5, "_REVL_INVERSE_RESIDUE.extend(_revl_collect_inverse_residue(_revl_fiber))")
+    out.add(3, "_revl_unshield_teardown()")
+    out.add(3, "if _revl_stop is not None:")
+    out.add(4, "raise _revl_stop")
     out.add(0)
     out.add(1, "_revl_asyncio.run(_run())")
     out.add(0)
@@ -6622,8 +6650,17 @@ def _lifecycle_step(out: "_Lines", indent: int, step: dict, where: str) -> None:
         out.add(indent, f"_revl_load_failed(_revl_fibers[{component!r}], {component!r}, {where!r})")
     elif kind == "unload":
         component = _ident(step["component"], "component name")
-        out.add(indent, f"_revl_fiber = _revl_fibers.pop({component!r})")
-        out.add(indent, "await _revl_fiber.dispose()")
+        # issue #3868: pop only once the dispose has RETURNED, so a stop
+        # signal landing mid-dispose leaves the fiber in the map and the
+        # driver's `finally` loop still disposes it (cordis's re-entrant
+        # dispose joins the in-flight one instead of skipping it).
+        out.add(indent, f"_revl_fiber = _revl_fibers[{component!r}]")
+        out.add(indent, "_revl_shield_teardown()")
+        out.add(indent, "try:")
+        out.add(indent + 1, "await _revl_fiber.dispose()")
+        out.add(indent, "finally:")
+        out.add(indent + 1, "_revl_unshield_teardown()")
+        out.add(indent, f"_revl_fibers.pop({component!r}, None)")
         out.add(indent, "_REVL_INVERSE_RESIDUE.extend(_revl_collect_inverse_residue(_revl_fiber))")
         out.add(indent, "await _revl_settle()")
     elif kind == "call":

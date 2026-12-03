@@ -4524,7 +4524,25 @@ fn lifecycle_harness() -> List[Str] {
     "",
     "def _revl_collect_inverse_residue(fiber):",
     "    frame = _revl_frame_for_ctx(getattr(fiber, \"ctx\", None))",
-    "    return list(getattr(frame, \"compensation_residue\", ())) if frame is not None else []"]
+    "    return list(getattr(frame, \"compensation_residue\", ())) if frame is not None else []",
+    "",
+    "",
+    "def _revl_shield_teardown():",
+    "    # issue #3868: while a dispose runs, a stop signal must be RECORDED, not",
+    "    # raised into the undo. `revl test` injects its Stop record as",
+    "    # `_revl_runner_stop`; run outside the runner there is none and this is",
+    "    # a no-op.",
+    "    _revl_stop_rec = globals().get(\"_revl_runner_stop\")",
+    "    if _revl_stop_rec is not None:",
+    "        _revl_stop_rec.shield()",
+    "",
+    "",
+    "def _revl_unshield_teardown():",
+    "    # the shield covers ONE dispose window; afterwards the first-signal",
+    "    # handler is back, so a signal in a later test raises again (#3868).",
+    "    _revl_stop_rec = globals().get(\"_revl_runner_stop\")",
+    "    if _revl_stop_rec is not None:",
+    "        _revl_stop_rec.unshield()"]
   out = out.push("")
   out = out.push("")
   return out
@@ -4618,8 +4636,16 @@ fn lifecycle_step(st: Any, indent: Int, where: Str) -> List[Str] {
   }
   if (kind == "unload") {
     let comp = py_mangle(value_str(value_field(st, "component")))
-    return [line(indent, `_revl_fiber = _revl_fibers.pop(${py_repr(comp)})`),
-            line(indent, "await _revl_fiber.dispose()"),
+    // issue #3868: pop only once the dispose has RETURNED, so a stop signal
+    // landing mid-dispose leaves the fiber in the map and the driver's
+    // `finally` loop still disposes it.
+    return [line(indent, `_revl_fiber = _revl_fibers[${py_repr(comp)}]`),
+            line(indent, "_revl_shield_teardown()"),
+            line(indent, "try:"),
+            line(indent + 1, "await _revl_fiber.dispose()"),
+            line(indent, "finally:"),
+            line(indent + 1, "_revl_unshield_teardown()"),
+            line(indent, `_revl_fibers.pop(${py_repr(comp)}, None)`),
             line(indent, "_REVL_INVERSE_RESIDUE.extend(_revl_collect_inverse_residue(_revl_fiber))"),
             line(indent, "await _revl_settle()")]
   }
@@ -4679,12 +4705,19 @@ fn emit_lifecycle_test(t: Any, fname: Str) -> List[Str] {
   var body = []
   for (st of value_list(value_field(t, "body"))) { body = body.concat(lifecycle_step(st, 3, where)) }
   out = out.concat(close_block(body, 3))
-  out = out.concat([line(2, "finally:"), line(3, "_revl_set_trace(None)")])
+  out = out.concat([line(2, "finally:"), line(3, "_revl_set_trace(None)"), line(3, "_revl_shield_teardown()")])
   if (uses_abort) { out = out.push(line(3, "_revl_clear_session_owner()")) }
-  out = out.concat([line(3, "for _revl_fiber in reversed(list(_revl_fibers.values())):"),
+  // issue #3868: the runner's stop signal is a BaseException (RunnerStopped,
+  // #3461), so `except Exception` let it cut the loop short and skip the
+  // fibers after the one being disposed. Record it, dispose the rest, and
+  // re-raise once teardown has finished.
+  out = out.concat([line(3, "_revl_stop = None"),
+    line(3, "for _revl_fiber in reversed(list(_revl_fibers.values())):"),
     line(4, "try:"), line(5, "await _revl_fiber.dispose()"),
-    line(4, "except Exception:"), line(5, "pass"),
+    line(4, "except BaseException as _revl_exc:"), line(5, "if _revl_stop is None:"), line(6, "_revl_stop = _revl_exc"),
     line(4, "finally:"), line(5, "_REVL_INVERSE_RESIDUE.extend(_revl_collect_inverse_residue(_revl_fiber))"),
+    line(3, "_revl_unshield_teardown()"),
+    line(3, "if _revl_stop is not None:"), line(4, "raise _revl_stop"),
     "", line(1, "_revl_asyncio.run(_run())"), ""])
   return out
 }
