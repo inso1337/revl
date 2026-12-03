@@ -41,14 +41,24 @@
    "issue": 3143
   },
   {
-   "cell": "emit_py.rvl::typescript",
-   "reason": "extern `py_repr` has no @ts body",
-   "issue": 3143
-  },
-  {
    "cell": "emit_py.rvl::wasm",
    "reason": "the wasm value representation has no Any",
    "out_of_scope": "#2899 records Any in the value representation as a design question, not a fix"
+  },
+  {
+   "cell": "emit_py_core.rvl::go",
+   "reason": "extern `py_repr` has no @go body",
+   "issue": 3143
+  },
+  {
+   "cell": "emit_py_core.rvl::java",
+   "reason": "extern `py_repr` has no @java body",
+   "issue": 3143
+  },
+  {
+   "cell": "emit_py_core.rvl::wasm",
+   "reason": "extern `mangle_with` has no @wasm body",
+   "issue": 3143
   },
   {
    "cell": "emit_rust.rvl::go",
@@ -63,6 +73,36 @@
   {
    "cell": "emit_rust.rvl::wasm",
    "reason": "the wasm value representation has no Any",
+   "out_of_scope": "#2899 records Any in the value representation as a design question, not a fix"
+  },
+  {
+   "cell": "emit_rust_core.rvl::go",
+   "reason": "extern `string_lit` has no @go body",
+   "issue": 3143
+  },
+  {
+   "cell": "emit_rust_core.rvl::java",
+   "reason": "extern `string_lit` has no @java body",
+   "issue": 3143
+  },
+  {
+   "cell": "emit_rust_core.rvl::wasm",
+   "reason": "extern `mangle` has no @wasm body",
+   "issue": 3143
+  },
+  {
+   "cell": "emit_shared.rvl::go",
+   "reason": "extern `newline` has no @go body",
+   "issue": 3143
+  },
+  {
+   "cell": "emit_shared.rvl::java",
+   "reason": "extern `newline` has no @java body",
+   "issue": 3143
+  },
+  {
+   "cell": "emit_shared.rvl::wasm",
+   "reason": "node_kind: parameter n: type 'Any' is not lowerable on wasm",
    "out_of_scope": "#2899 records Any in the value representation as a design question, not a fix"
   },
   {
@@ -86,6 +126,26 @@
    "out_of_scope": "#2899 records Any in the value representation as a design question, not a fix"
   },
   {
+   "cell": "emit_ts_core.rvl::go",
+   "reason": "extern `ts_json_dumps` has no @go body",
+   "issue": 3143
+  },
+  {
+   "cell": "emit_ts_core.rvl::java",
+   "reason": "extern `ts_json_dumps` has no @java body",
+   "issue": 3143
+  },
+  {
+   "cell": "emit_ts_core.rvl::rust",
+   "reason": "functional record update `{r | f = e}` is not emitted by the rust backend yet",
+   "issue": 3830
+  },
+  {
+   "cell": "emit_ts_core.rvl::wasm",
+   "reason": "node_method: parameter n: type 'Any' is not lowerable on wasm",
+   "out_of_scope": "#2899 records Any in the value representation as a design question, not a fix"
+  },
+  {
    "cell": "emit_wasm.rvl::go",
    "reason": "extern `num_str` has no @go body",
    "issue": 3143
@@ -93,16 +153,6 @@
   {
    "cell": "emit_wasm.rvl::java",
    "reason": "extern `num_str` has no @java body",
-   "issue": 3143
-  },
-  {
-   "cell": "emit_wasm.rvl::rust",
-   "reason": "extern `num_str` has no @rs body",
-   "issue": 3143
-  },
-  {
-   "cell": "emit_wasm.rvl::typescript",
-   "reason": "extern `num_str` has no @ts body",
    "issue": 3143
   },
   {
@@ -134,121 +184,6 @@
    "cell": "types.rvl::wasm",
    "reason": "the wasm value representation has no Map",
    "out_of_scope": "#2899 records Map in the value representation as a design question, not a fix"
-  },
-  {
-   "cell": "emit_go_comp.rvl::typescript",
-   "reason": "extern `tab` has no @ts body",
-   "issue": 3143
-  },
-  {
-   "cell": "emit_go_comp.rvl::rust",
-   "reason": "extern `tab` has no @rs body",
-   "issue": 3143
-  },
-  {
-   "cell": "emit_go_comp.rvl::java",
-   "reason": "extern `tab` has no @java body",
-   "issue": 3143
-  },
-  {
-   "cell": "emit_go_comp.rvl::wasm",
-   "reason": "the wasm value representation has no Any",
-   "out_of_scope": "#2899 records Any in the value representation as a design question, not a fix"
-  },
-  {
-   "cell": "emit_go_comp.rvl::go",
-   "reason": "extern `tab` has no @go body",
-   "issue": 3143
-  },
-  {
-   "cell": "emit_go_core.rvl::typescript",
-   "reason": "extern `tab` has no @ts body",
-   "issue": 3143
-  },
-  {
-   "cell": "emit_go_core.rvl::rust",
-   "reason": "extern `tab` has no @rs body",
-   "issue": 3143
-  },
-  {
-   "cell": "emit_go_core.rvl::java",
-   "reason": "extern `tab` has no @java body",
-   "issue": 3143
-  },
-  {
-   "cell": "emit_go_core.rvl::wasm",
-   "reason": "extern `stdlib_mark` has no @wasm body",
-   "issue": 3143
-  },
-  {
-   "cell": "emit_go_core.rvl::go",
-   "reason": "extern `tab` has no @go body",
-   "issue": 3143
-  },
-  {
-   "cell": "emit_go_module.rvl::typescript",
-   "reason": "extern `tab` has no @ts body",
-   "issue": 3143
-  },
-  {
-   "cell": "emit_go_module.rvl::rust",
-   "reason": "extern `tab` has no @rs body",
-   "issue": 3143
-  },
-  {
-   "cell": "emit_go_module.rvl::java",
-   "reason": "extern `tab` has no @java body",
-   "issue": 3143
-  },
-  {
-   "cell": "emit_go_module.rvl::wasm",
-   "reason": "the wasm value representation has no Any",
-   "out_of_scope": "#2899 records Any in the value representation as a design question, not a fix"
-  },
-  {
-   "cell": "emit_go_module.rvl::go",
-   "reason": "extern `tab` has no @go body",
-   "issue": 3143
-  },
-  {
-   "cell": "emit_py_core.rvl::typescript",
-   "reason": "extern `mangle_with` has no @ts body",
-   "issue": 3143
-  },
-  {
-   "cell": "emit_py_core.rvl::rust",
-   "reason": "extern `mangle_with` has no @rs body",
-   "issue": 3143
-  },
-  {
-   "cell": "emit_py_core.rvl::java",
-   "reason": "extern `py_repr` has no @java body",
-   "issue": 3143
-  },
-  {
-   "cell": "emit_py_core.rvl::wasm",
-   "reason": "extern `mangle_with` has no @wasm body",
-   "issue": 3143
-  },
-  {
-   "cell": "emit_py_core.rvl::go",
-   "reason": "extern `py_repr` has no @go body",
-   "issue": 3143
-  },
-  {
-   "cell": "emit_rust_core.rvl::java",
-   "reason": "extern `string_lit` has no @java body",
-   "issue": 3143
-  },
-  {
-   "cell": "emit_rust_core.rvl::wasm",
-   "reason": "extern `mangle` has no @wasm body",
-   "issue": 3143
-  },
-  {
-   "cell": "emit_rust_core.rvl::go",
-   "reason": "extern `string_lit` has no @go body",
-   "issue": 3143
   }
  ]
 }

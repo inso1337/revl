@@ -47,6 +47,7 @@ class Stop:
         self.signum: "int | None" = None
         self.second = False
         self._record = None  # the recording handler, once installed
+        self._first = None  # the first-signal handler, for unshield()
 
     def shield(self) -> None:
         """Switch both signals to the recording handler from here on.
@@ -58,6 +59,17 @@ class Stop:
         if self._record is not None:
             for each in SIGNALS:
                 signal.signal(each, self._record)
+
+    def unshield(self) -> None:
+        """Undo `shield`: put the first-signal handler back (teardown over).
+
+        A shield is for ONE teardown window (issue #3868): while it is active a
+        signal is only recorded, so leaving it active would stop the NEXT
+        signal from raising `RunnerStopped` at all.
+        """
+        if self._first is not None:
+            for each in SIGNALS:
+                signal.signal(each, self._first)
 
     @property
     def name(self) -> str:
@@ -103,6 +115,7 @@ def stop_on_signal():
 
     # set before `first` can run, so its shield always has a handler to install
     stop._record = record
+    stop._first = first
     try:
         previous = {each: signal.signal(each, first) for each in SIGNALS}
     except ValueError:  # not the main thread: no handler can be installed
