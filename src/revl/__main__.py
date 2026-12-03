@@ -1668,6 +1668,9 @@ def _dispatch(args) -> int:
         return _run_explain(args)
     if args.command == "context":
         return _run_context(args)
+    if args.command == "split":
+        from .split import run_split  # noqa: PLC0415
+        return run_split(args)
     if args.command == "grammar":
         return _run_grammar(args)
     if args.command == "idiom":
