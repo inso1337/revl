@@ -1498,7 +1498,7 @@ fn render_record(node: Any, ctx: GoCtx) -> Str {
 // an IIFE so the update stays an expression. The base's record type names the
 // struct and types each replacement; reference RAISES when nothing names it,
 // here the marker stands in.
-fn render_record_update(node: Any, ctx: Ctx, expected: Str) -> Str {
+fn render_record_update(node: Any, ctx: GoCtx, expected: Str) -> Str {
   let base = value_field(node, "base")
   var raw_type = infer_type(base, ctx)
   if (raw_type == "") { raw_type = expected }
