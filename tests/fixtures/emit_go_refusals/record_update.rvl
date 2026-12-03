@@ -1,10 +1,7 @@
-// Functional record update `{r | f = e}`. The frontend admits it, and the go
-// reference REFUSES it by name: only the python and typescript tiers emit it
-// today (docs/records.md §6, "lift it into a helper fn instead").
-//
-// Not a byte-agreement case, so it cannot live in the tier's CORPUS. The
-// line-coverage gate drives both halves over it here: the reference's raise in
-// `_go_v3_expr`, and the port's `<<UNSUPPORTED-EXPR:record_update>>` marker.
+// Functional record update `{r | f = e}`. The go tier emits it since issue
+// #3830 (a typed struct copy in an IIFE, docs/records.md §6). Kept out of
+// the tier's CORPUS as a pin document: test_selfhost_emit_go.py drives both
+// halves over it and byte-compares the result.
 type R = { x: Int, y: Int }
 
 fn bump(r: R) -> R { return {r | x = r.x + 1} }

@@ -2663,7 +2663,7 @@ def _expr(
     if kind == "record_update":
         raise EmitError(
             "functional record update `{r | f = e}` is not emitted by the java "
-            "backend yet (implemented tiers: python, typescript, rust) — see "
+            "backend yet (implemented tiers: python, typescript, rust, go) — see "
             "docs/records.md §6; lift it into a helper fn instead")
 
     if kind == "record":

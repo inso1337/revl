@@ -1400,6 +1400,7 @@
    "tests/fixtures/emit_go_corpus/comp_to_char.rvl",
    "tests/fixtures/emit_go_corpus/empty_list_inference.rvl",
    "tests/fixtures/emit_go_corpus/generic_fn.rvl",
+   "tests/fixtures/emit_go_corpus/record_update.rvl",
    "tests/fixtures/emit_go_corpus/to_char.rvl",
    "tests/fixtures/emit_go_refusals/conflicting_empty_list.rvl",
    "tests/fixtures/emit_go_refusals/fault_test_beside_fn.rvl",

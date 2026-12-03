@@ -1573,6 +1573,31 @@ fn render_record(node: Any, ctx: GoCtx, expected: Str) -> Str {
   return `${tn}{${body.join(", ")}}`
 }
 
+// `_go_v3_expr`'s record-update arm (docs/records.md §6, issue #3830 go
+// tier): Go has no struct-update syntax, but a struct value COPIES on
+// assignment, so an IIFE `u := base; u.F = e; ...; return u` yields a fresh
+// copy with the named fields replaced - the base is untouched and each update
+// expression reads it, in order (the py/ts semantics).
+fn render_record_update(node: Any, ctx: GoCtx) -> Str {
+  let base_node = value_field(node, "base")
+  let base_ty = infer_type(base_node, ctx)
+  let lb = base_ty.indexOf("[")
+  var head = base_ty
+  if (base_ty.endsWith("]") && lb > 0) { head = base_ty.slice(0, lb) }
+  if (base_ty == "" || !list_contains(ctx.tnames, head) || list_contains(ctx.variants, head)) {
+    return `<<UNSUPPORTED-RECORD_UPDATE-BASE:${base_ty}>>`
+  }
+  let go_ty = go_type(base_ty, ctx.gv)
+  var sets: List[Str] = []
+  for (u of value_list(value_field(node, "updates"))) {
+    let k = value_str(value_at(u, 0))
+    let vnode = value_at(u, 1)
+    sets = sets.push(`_revl_upd.${v3_field_ident(k)} = ${render_expr(vnode, ctx, map_get(ctx.rf, `${head}.${k}`))}`)
+  }
+  let base = render_expr(base_node, ctx, base_ty)
+  return `func() ${go_ty} { _revl_upd := ${base}; ${sets.join("; ")}; return _revl_upd }()`
+}
+
 // `_v3_infer_arm_body`: an arm body's type with its binder in scope, typed as the
 // arm's payload (the scrutinee for a wildcard), else as nothing, never as an
 // outer binding of the same name (issue #3075).
@@ -2621,6 +2646,7 @@ fn render_inner(node: Any, ctx: GoCtx, expected: Str) -> Str {
   if (kind == "field") { return render_field(node, ctx) }
   if (kind == "index") { return render_index(node, ctx) }
   if (kind == "record") { return render_record(node, ctx, expected) }
+  if (kind == "record_update") { return render_record_update(node, ctx) }
   if (kind == "match") { return render_match(node, ctx, expected) }
   if (kind == "list") { return render_list(node, ctx, expected) }
   if (kind == "arrow") { return render_arrow(node, ctx) }

@@ -60,6 +60,7 @@ from _boundary_witness import assert_boundary_witness  # noqa: E402
 
 CORPUS_DIR = ROOT / "tests" / "fixtures" / "emit_go_corpus"
 CORPUS = [
+    "record_update.rvl",  # issue #3830 go tier: functional record update
     "arrow_containers.rvl",
     # docs/closures.md — an arrow that READS an enclosing `var`. Every other
     # arrow in this corpus reads only its own parameters, so `captures` was
@@ -1045,14 +1046,17 @@ component Fulfiller requires ship: Ship { }
     assert got == reference.emit(ir)
 
 
-def test_record_update_is_a_reference_refusal(emitted, reference):
-    """`tests/fixtures/emit_go_refusals/record_update.rvl`: the reference
-    refuses functional record update by name, and the port names the node."""
+def test_record_update_emits_the_iife_copy_on_both_emitters(emitted, reference):
+    """`tests/fixtures/emit_go_refusals/record_update.rvl` (moved out of the
+    refusal set, issue #3830 go tier): the reference lowers functional record
+    update to a typed struct copy in an IIFE, and the port emits the same
+    bytes."""
     path = ROOT / "tests" / "fixtures" / "emit_go_refusals" / "record_update.rvl"
     ir = compile_files([str(path)])
-    with pytest.raises(reference.EmitError, match="record.update"):
-        reference.emit(ir)
-    assert "<<UNSUPPORTED-EXPR:record_update>>" in emitted["emit_go_src"](ir)
+    want = reference.emit(ir)
+    assert "_revl_upd := " in want and "return _revl_upd }()" in want
+    assert "<<UNSUPPORTED-EXPR:record_update>>" not in want
+    assert emitted["emit_go_src"](ir) == want
 
 
 def test_a_fault_test_the_reference_refuses_is_named_here_too(emitted, reference):

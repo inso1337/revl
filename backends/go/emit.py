@@ -1034,9 +1034,9 @@ def _expr(node, env: _Env, expected=None) -> str:
             f"lift it into a helper fn instead")
     if kind == "record_update":
         raise EmitError(
-            "functional record update `{r | f = e}` is not emitted by the go "
-            "backend yet (implemented tiers: python, typescript, rust) - see "
-            "docs/records.md §6; lift it into a helper fn instead")
+            "functional record update `{r | f = e}` is not lowerable in the "
+            "stc-go component world (ir_version 1/2 documents carry no record "
+            "types; the v3 tier emits it) - lift it into a helper fn instead")
     raise EmitError("unsupported expr kind: %r" % (kind,))
 
 
@@ -8127,10 +8127,28 @@ def _go_v3_expr(node, ctx: _V3GoCtx, expected=None) -> str:
         return f"revlStrLen({target})" if rt == "Str" else f"revlListLen({target})"
 
     if kind == "record_update":
-        raise EmitError(
-            "functional record update `{r | f = e}` is not emitted by the go "
-            "backend yet (implemented tiers: python, typescript, rust) - see "
-            "docs/records.md §6; lift it into a helper fn instead")
+        # functional record update (docs/records.md §6, issue #3830 go
+        # tier): Go has no struct-update syntax, but a struct value COPIES on
+        # assignment, so an IIFE `u := base; u.F = e; ...; return u` yields a
+        # fresh copy with the named fields replaced - the base is untouched
+        # and each update expression reads it, in order (the py/ts semantics).
+        base_node = node.get("base")
+        base_ty = _go_v3_infer_type(base_node, ctx)
+        head = base_ty.split("[", 1)[0] if isinstance(base_ty, str) else ""
+        spec = ctx.types.get(head) if head else None
+        if not (isinstance(spec, dict) and spec.get("kind") == "record"):
+            raise EmitError(
+                "cannot infer the Go struct type of a record update's base - "
+                "annotate the binding")
+        go_ty = _go_v3_type(base_ty, ctx.types)
+        field_types = spec.get("fields") or {}
+        base = _go_v3_expr(base_node, ctx, base_ty)
+        sets = "; ".join(
+            f"_revl_upd.{_v3_field_ident(k)} = "
+            f"{_go_v3_expr(v, ctx, field_types.get(k))}"
+            for k, v in (node.get("updates") or []))
+        return (f"func() {go_ty} {{ _revl_upd := {base}; {sets}; "
+                f"return _revl_upd }}()")
 
     if kind == "record":
         fields = node.get("fields") or []
