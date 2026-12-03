@@ -164,8 +164,14 @@
 //   * It does not decode compression. `Accept-Encoding: identity` is sent by
 //     default, a caller-supplied `Accept-Encoding` is refused (see reserved
 //     headers), and the response body is returned as the bytes the server sent.
-//   * It does not stream. The whole body is read up to `max_bytes`; a
-//     response body is data, not a reader.
+//   * The non-streamed call does not stream: `get`/`post_json`/`post_form`
+//     read the whole body up to `max_bytes` and answer once it has arrived.
+//     A reply that arrives over time (server-sent events, a chat completion
+//     with `"stream": true`) uses the STREAMED variant below instead:
+//     `get_streamed`/`post_json_streamed` return the body as the chunks that
+//     arrived, under an idle bound, a whole bound and a whole-body byte bound,
+//     and a connection that ends mid-body is a DIFFERENT error from one that
+//     ends before any byte (`body_truncated` vs `connection_closed`).
 //   * It does not manage cookies, proxies, client certificates, DNS pinning,
 //     certificate pinning, multipart bodies or arbitrary methods. Only GET and
 //     POST ship here. The trusted system store, or the single `ca_file` a
@@ -177,6 +183,11 @@
 // ---------------------------------------------------------------- limits
 //   * `timeout_ms` is one socket operation's timeout (connect, and each read),
 //     not a whole-request deadline. Range 1 to 600000.
+//   * The streamed variant takes `idle_ms` and `whole_ms` instead:
+//     `idle_ms` bounds the SILENCE between two reads (each read's socket
+//     timeout, range 1 to 600000), and `whole_ms` bounds the WHOLE exchange as
+//     a deadline (range 1 to 3600000, one hour). A read never waits past the
+//     deadline, so the whole bound cannot be exceeded by one blocking read.
 //   * `max_bytes` bounds the RESPONSE BODY. Range 1 to 67108864 (64 MiB). The
 //     body is decoded as strict UTF-8; non-UTF-8 is `response_not_utf8`, never
 //     a lossy replacement. Response headers are not counted against
@@ -205,6 +216,15 @@
 //   invalid_request, invalid_timeout, invalid_size_bound, invalid_header,
 //   ca_file_unreadable, timeout, tls_verification, tls_error, network_error,
 //   protocol_error, response_too_large, response_not_utf8, internal_error.
+// The streamed variant shares all of those except `timeout` (its bounds are
+// the idle/whole pair) and adds:
+//   invalid_idle_bound, invalid_whole_bound, stream_idle_timeout,
+//   stream_deadline, body_truncated, connection_closed.
+// `body_truncated` means the connection ended mid-body AFTER at least one body
+// byte arrived (not safely retryable: the server may have done billed work);
+// `connection_closed` means it ended BEFORE any body byte (safe to retry). The
+// streamed error record also carries `bytes` and the `chunks` received before
+// the failure, so "did any byte arrive" is data, not just a code.
 // A code is stable; the message is for a human and is not parsed.
 //
 // ------------------------------------------------------------------ tiers
@@ -279,6 +299,85 @@ pub type NetReply = {
   message: Str,
 }
 
+// ---------------------------------------------------------------- the stream
+//
+// The streamed variant of the outbound call (issue #3920), for a reply that
+// arrives over time: server-sent events, a chat completion with
+// `"stream": true`. It shares the pre-flight rules of the plain call (HTTPS
+// only, no redirects, destination check, header rules, redaction) and adds
+// three bounds the plain call does not have.
+
+// The bounds and TLS trust a single STREAMED request gets. All four are
+// explicit at the call site, exactly as in `NetOptions`:
+//   idle_ms    the silence allowed between two reads: each read's socket
+//              timeout, 1 to 600000 ms. A server that stops sending is
+//              refused with `stream_idle_timeout`, not hung on.
+//   whole_ms   the WHOLE exchange's deadline, 1 to 3600000 ms (one hour).
+//              Crossing it is `stream_deadline`; no single read waits past it.
+//   max_bytes  the whole body's byte ceiling, 1 to 67108864 bytes.
+//   ca_file    `None` uses the process trust store; `Some(path)` is the ONLY
+//              verification anchor, as in `NetOptions`.
+pub type NetStreamOptions = {
+  idle_ms: Int,
+  whole_ms: Int,
+  max_bytes: Int,
+  ca_file: Opt[Str],
+}
+
+// One streamed request as the host body sees it: a `NetCall` with the
+// per-operation `timeout_ms` replaced by the `idle_ms`/`whole_ms` pair. The
+// URL's host is still NOT part of this record; it is the extern's `host`
+// argument, the capability destination.
+pub type NetStreamCall = {
+  method: Str,
+  url: Str,
+  headers: List[Header],
+  body: Str,
+  content_type: Str,
+  form: List[NetField],
+  idle_ms: Int,
+  whole_ms: Int,
+  max_bytes: Int,
+  ca_file: Opt[Str],
+}
+
+// One streamed reply as the host body sees it. On success `chunks` holds the
+// body AS THE CHUNKS THAT ARRIVED (joining them is the whole body) and `bytes`
+// is the body's byte count. On a refusal `chunks`/`bytes` still carry what
+// arrived BEFORE the failure, so the error says whether any byte arrived
+// before the connection ended: `body_truncated` when `bytes` > 0, and
+// `connection_closed` when `bytes` == 0. `status`/`headers` are the received
+// response's when the headers arrived, else 0/`[]`.
+pub type NetStreamReply = {
+  ok: Bool,
+  status: Int,
+  headers: List[Header],
+  chunks: List[Str],
+  bytes: Int,
+  code: Str,
+  message: Str,
+}
+
+// A streamed response as data: the status, every response header in wire
+// order, the chunks as they arrived, and the whole body (the chunks joined).
+pub type NetStream = {
+  status: Int,
+  headers: List[Header],
+  chunks: List[Str],
+  body: Str,
+}
+
+// A streamed refusal as data. `code` is the stable token enumerated in the
+// header; `bytes` and `chunks` say whether any byte arrived before the
+// connection ended and what it was, so a mid-body close (`body_truncated`) is
+// distinguishable from a pre-byte close (`connection_closed`).
+pub type NetStreamError = {
+  code: Str,
+  message: Str,
+  bytes: Int,
+  chunks: List[Str],
+}
+
 // ---------------------------------------------------------------- the crossing
 
 // The generic outbound crossing. `emission[net(host=host)]` is the honest
@@ -294,6 +393,23 @@ pub extern emission[net(host=host)] fn host_request(host: Str, call: NetCall)
   = @py {
     from revl_net import perform
     return perform(call, expected_host=host)
+  }
+
+// The STREAMED outbound crossing (issue #3920). Same class, same
+// argument-bound destination token as `host_request`: a streamed reply is
+// still a request that leaves the system, and the destination is still the
+// caller's `host` argument, enforced before a socket opens. `revl audit`
+// reports the same `net(host=host)` token for both.
+//
+// The body is one line because the engine is shared: `revl_net.perform_streamed`
+// implements the idle bound, the whole bound, the whole-body byte bound and
+// the partial-body error once, next to `perform`.
+pub extern emission[net(host=host)] fn host_request_streamed(host: Str,
+                                                             call: NetStreamCall)
+    -> NetStreamReply
+  = @py {
+    from revl_net import perform_streamed
+    return perform_streamed(call, expected_host=host)
   }
 
 // ---------------------------------------------------------------- call builders
@@ -386,4 +502,93 @@ pub fn post_form(host: Str, url: Str, fields: List[NetField],
                  headers: List[Header], opts: NetOptions)
     -> Result[NetResponse, NetError] {
   return reply_to_result(host_request(host, call_post_form(url, fields, headers, opts)))
+}
+
+// ---------------------------------------------------------------- the streamed surface
+//
+// Builders for `NetStreamCall` mirror the plain ones, with the idle/whole
+// bound pair in place of the single per-operation timeout.
+
+// A streamed GET with no body, for a server-sent-events endpoint.
+pub fn call_get_streamed(url: Str, headers: List[Header],
+                         opts: NetStreamOptions) -> NetStreamCall {
+  return {
+    method: "GET",
+    url: url,
+    headers: headers,
+    body: "",
+    content_type: "",
+    form: [],
+    idle_ms: opts.idle_ms,
+    whole_ms: opts.whole_ms,
+    max_bytes: opts.max_bytes,
+    ca_file: opts.ca_file,
+  }
+}
+
+// A streamed POST whose body is an already-serialized JSON document (a chat
+// completion with `"stream": true`, for one), read back as chunks.
+pub fn call_post_json_streamed(url: Str, body_json: Str, headers: List[Header],
+                               opts: NetStreamOptions) -> NetStreamCall {
+  return {
+    method: "POST",
+    url: url,
+    headers: headers,
+    body: body_json,
+    content_type: "application/json",
+    form: [],
+    idle_ms: opts.idle_ms,
+    whole_ms: opts.whole_ms,
+    max_bytes: opts.max_bytes,
+    ca_file: opts.ca_file,
+  }
+}
+
+// The chunks of a streamed reply joined into the whole body. Local rather
+// than a stdlib/list.rvl dependency, so the module graph stays
+// `net -> http` (types only).
+fn concat_chunks(chunks: List[Str]) -> Str {
+  var out = ""
+  for (c of chunks) { out = out + c }
+  return out
+}
+
+// Turn a streamed wire reply into the module's public Result. A complete body
+// (any status) is an `Ok`; a refusal is the `Err`, carrying the bytes and
+// chunks that arrived before the failure.
+pub fn stream_reply_to_result(reply: NetStreamReply)
+    -> Result[NetStream, NetStreamError] {
+  if (reply.ok) {
+    return Ok({
+      status: reply.status,
+      headers: reply.headers,
+      chunks: reply.chunks,
+      body: concat_chunks(reply.chunks),
+    })
+  }
+  return Err({
+    code: reply.code,
+    message: reply.message,
+    bytes: reply.bytes,
+    chunks: reply.chunks,
+  })
+}
+
+// Streamed GET `url` from `host`: the reply's body arrives as its chunks, read
+// under the idle bound and the whole bound. `host` is the capability
+// destination, refused on mismatch before a socket opens, as in `get`.
+pub fn get_streamed(host: Str, url: Str, headers: List[Header],
+                    opts: NetStreamOptions)
+    -> Result[NetStream, NetStreamError] {
+  return stream_reply_to_result(
+    host_request_streamed(host, call_get_streamed(url, headers, opts)))
+}
+
+// Streamed POST `body_json` to `url` on `host` as `application/json`, the
+// request shape of a streaming chat completion.
+pub fn post_json_streamed(host: Str, url: Str, body_json: Str,
+                          headers: List[Header], opts: NetStreamOptions)
+    -> Result[NetStream, NetStreamError] {
+  return stream_reply_to_result(
+    host_request_streamed(host, call_post_json_streamed(url, body_json, headers, opts)))
 }
