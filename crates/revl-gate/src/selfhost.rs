@@ -44461,7 +44461,7 @@ fn starts_with__m11(s: &str, p: &str) -> bool {
 }
 
 fn is_space_ch(c: &str) -> bool {
-    return ((((c == " ") || (c == "\\t")) || (c == "\\n")) || (c == "\\r"));
+    return { let _rc: &str = &c; _rc == " " || _rc == "\t" || _rc == "\n" || _rc == "\r" };
 }
 
 fn is_upper1(c: String) -> bool {
