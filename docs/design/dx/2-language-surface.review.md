@@ -14,11 +14,11 @@ Fix: on the component path exempt `scope[root] in env.host_handles` (the existin
 ### 2. #3434: an unconditional refusal breaks in-tree revl source, including the self-host (high)
 Claim: "Migration: an existing `"a\nb"` ... becomes `"a\\nb"`", with no in-tree count.
 Evidence: plain strings containing `\n`, `\t` or `\r` on non-comment lines: selfhost 38, stdlib 6, examples 1, tests 2 (`grep -rnE` over `*.rvl`). Some are inside host blocks (stdlib/json.rvl:271, selfhost/emit_go.rvl:139) and may not reach `_lex_string`, but selfhost/checker.rvl:4170 is revl code: `return c == " " || c == "\t" || c == "\n" || c == "\r"`. Today that compares against two-character strings and never matches (a latent self-host bug); the refusal stops the self-host from compiling, and fixing it changes the differential oracle's behaviour.
-Fix: before the lexer change, run the new rule over selfhost/, stdlib/, examples/ and the embedded sources in tests/, and list every site with its intended meaning. Fix checker.rvl:4170 to `str_tab()`/`str_newline()`/`str_char(13)` as its own commit with a test. Confirm whether host-block bodies go through `_lex_string`. Raise the size from S to M.
+Fix: before the lexer change, run the new rule over selfhost/, stdlib/, examples/ and the embedded sources in tests/, and list every site with its intended meaning. Fix selfhost/checker.rvl:4170 to `str_tab()`/`str_newline()`/`str_char(13)` as its own commit with a test. Confirm whether host-block bodies go through `_lex_string`. Raise the size from S to M.
 
 ### 3. #3498: `AdmitResult` is missing from the wrapper list, and a test targets the wrong type (medium)
 Claim: the wrappers are `Verdict`, `GateError`, `ProposeResult` and `AdmitVerdict`; "`Gate.admit` ... returns a `Verdict` whose `as_dict()["plain"]`".
-Evidence: `Gate.admit` returns `AdmitResult` (src/revl/gate.py:885-906, class at :500 with `__slots__` at :506), built from `verdict.code`/`verdict.message` only (:905). The module-level `admit()` (:258) is the one that returns a `Verdict`. Also, "ProposeResult has none (:522)" reads as session.py; it is gate.py:522.
+Evidence: `Gate.admit` returns `AdmitResult` (src/revl/gate.py:885-906, class at :500 with `__slots__` at :506), built from `verdict.code`/`verdict.message` only (:905). The module-level `admit()` (:258) is the one that returns a `Verdict`. Also, "ProposeResult has none (:522)" reads as session.py; it is src/revl/gate.py:522.
 Fix: add `AdmitResult` (slot, `as_dict`, the copy at :905) and test both `gate.admit()` -> `Verdict` and `Gate.admit()` -> `AdmitResult`.
 
 ### 4. #3498: the rust parity change is unneeded, and as worded it risks the byte-equality contract (medium)
@@ -67,14 +67,14 @@ Fix: run the first-order helpers on wasm too (they carry no function values), or
 The capture line is :3253, and it is `arm_scope[cap] = "host" if scope.get(cap) == "host" else False`. The `CAPTURED` sentinel must replace only the `False` branch and keep the `"host"` one.
 
 ## Verified as claimed
-- realm_placeholders.py:97/:119, holes.py:84, compiler `_confine_use`, mcp/server.py:1014/:1024 and the taint.py sites all lack `plain=`. `_plain_field` is at mcp/server.py:1303.
+- src/revl/realm_placeholders.py:97/:119, src/revl/holes.py:84, compiler `_confine_use`, src/revl/mcp/server.py:1014/:1024 and the taint.py sites all lack `plain=`. `_plain_field` is at src/revl/mcp/server.py:1303.
 - There are ten `raise GateError(str(error))` sites at the listed gate.py lines, and `_verdict_from_error` (:214) drops `plain`.
-- `RevlError.plain` exists (errors.py:44, :90), and `classify` copies it (diagnostics.py:693-695).
-- `SYNTAX` appears only in `_PATTERNS` (diagnostics.py:658-659), not in `OTHER_CODES`.
-- `_BUILTIN_METHODS["indexOf"] = 1` (lower.py:328) and `_BUILTIN_SIG["indexOf"]` (typecheck.py:1827).
+- `RevlError.plain` exists (src/revl/errors.py:44, :90), and `classify` copies it (src/revl/diagnostics.py:693-695).
+- `SYNTAX` appears only in `_PATTERNS` (src/revl/diagnostics.py:658-659), not in `OTHER_CODES`.
+- `_BUILTIN_METHODS["indexOf"] = 1` (src/revl/lower.py:328) and `_BUILTIN_SIG["indexOf"]` (src/revl/typecheck.py:1827).
 - The six emitters' cited indexOf lines exist. There are more indexOf sites than listed (python :1951; ts :3880, :4878-4884, :5160, :5224, :5395; go :8541, :12297; java :2178, :3921, :7182; rust :933, :4800, :7152, :8213, :8458; wasm :2997-3002, :4846-4937, :5342, :7049-7081), so grep each emitter rather than trusting the list.
 - docs/guide-ai-agents.md:83-86 matches docs/strings.md:177-178 on the two escapes.
-- `try e` (#1900) is in docs/syntax-2.0.md §3.6 and lowered by `_lower_try_let` (lower.py:7242).
+- `try e` (#1900) is in docs/syntax-2.0.md §3.6 and lowered by `_lower_try_let` (src/revl/lower.py:7242).
 
 ## Verdict per issue
 - #3498: needs changes (findings 3, 4, 5)

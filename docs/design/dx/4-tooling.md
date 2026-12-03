@@ -12,8 +12,8 @@ answered inline under "Review response".
 - **#2854 (`revl_brief`) is done.** PR #2881 (merged 2026-10-23) added
   `src/revl/mcp/brief.py` (`CAP = 1200`, `EMPTY = "empty"`, trims reported in
   `trimmed`, `project(session)` recomputes every field, `observe` indexes the
-  last judged answer), registered `revl_brief` at `server.py:7483`, hooked
-  `_brief.observe` into `handle` at `server.py:8354`, and shipped
+  last judged answer), registered `revl_brief` at `src/revl/mcp/server.py:7483`, hooked
+  `_brief.observe` into `handle` at `src/revl/mcp/server.py:8354`, and shipped
   `tests/test_mcp_brief_2854.py`. Three of the four acceptance lines are met by
   construction and tested. The fourth ("one agent run uses it once per step
   with the same steps-to-green or fewer") is a measurement of the loop that
@@ -21,8 +21,8 @@ answered inline under "Review response".
   closed once that issue exists, with both links.
 - **#2730 slices 1 and 2 are done.** PR #2786 (2026-10-21) added the attested
   run header (`why_runtime.run_header`, stamped on the first event by
-  `_Driver._stamp_header`, `run.py:1600`) and the three span attributes
-  (`otel._header_attributes`, `otel.py:250`). PR #2955 (2026-10-25) added the
+  `_Driver._stamp_header`, `src/revl/run.py:1600`) and the three span attributes
+  (`otel._header_attributes`, `src/revl/otel.py:250`). PR #2955 (2026-10-25) added the
   `residue` event kind (`why_runtime.RESIDUE`), `metrics._residue_metrics` and
   the `residue` section of `docs/revl-metrics.md`. Tests:
   `tests/test_run_header_2730.py`, `tests/test_residue_event_2730.py`. What
@@ -36,15 +36,15 @@ The other four are open and unstarted.
 
 **D1. The in-memory multi-root compile entry point already exists; the MCP
 schema just does not expose it.** `compiler.compile_files(paths, sources=...)`
-(`compiler.py:1425`) resolves any root path out of the `sources` map (keyed by
+(`src/revl/compiler.py:1425`) resolves any root path out of the `sources` map (keyed by
 absolute path) before the disk. The MCP door `_compile_candidate`
-(`server.py:1052`) already uses exactly that shape for the co-root case: it
+(`src/revl/mcp/server.py:1052`) already uses exactly that shape for the co-root case: it
 inserts `<candidate>.rvl` into a virtual filesystem and prepends it to `paths`
 (`:1080-1092`). So #3477 is a schema key plus routing, not a compiler change,
 and it stays behind `compile_under_authoring` (the one compiler door for
 transport-carried source, guarded by `tests/test_mcp_authority_gate.py`). The
 new key reuses the existing origin vocabulary (`files` + `files_content`,
-`persist.py:50-52`, `edit._files_source` at `edit.py:116-150`) so the
+`src/revl/mcp/persist.py:50-52`, `edit._files_source` at `src/revl/mcp/edit.py:116-150`) so the
 snapshot, restore and WAL paths already know how to carry it.
 
 **D2. LSP features land once, in the reference analysis, and the native server
@@ -100,7 +100,7 @@ code has a `diagnostics.OTHER_CODES` row (`category`, `guarantee`, `meaning`,
 derives its roster from every `code="..."` string in the tree; a `refusal_code`
 on a session refusal is not in that scan, but the row is added anyway so the
 operator can ask `revl explain` about it. The MCP server attaches the sentence
-with `_plain_field` (`server.py:1303`). The new codes in this document:
+with `_plain_field` (`src/revl/mcp/server.py:1303`). The new codes in this document:
 `FILES_CONTENT_WITHOUT_FILES`, `FILES_CONTENT_KEY_NOT_IN_FILES` (#3477),
 `HOST_NO_FORK` (#3459), `POLICY` and `ATTESTATION` (#2730 trace events, which
 are `code=` strings the roster scans). The LSP rename refusal (#2701) is an
@@ -110,7 +110,7 @@ involved.
 
 ## 2. #3477: `revl_check` over several in-memory files compiled together
 
-**Problem.** `_SOURCE_INPUT` (`server.py:5835`) offers `source` (one file),
+**Problem.** `_SOURCE_INPUT` (`src/revl/mcp/server.py:5835`) offers `source` (one file),
 `files` (disk) and `modules` (only consulted for `use`). Two files that share
 one namespace without `use`, as `revl compile a.rvl b.rvl` compiles them,
 cannot be checked without writing them to disk, and their order matters.
@@ -142,7 +142,7 @@ file on disk shadows it for this compile, which is what
 **Keys resolve against the sanctioned roots, at the jail, like `files`.**
 Before any handler runs, the path jail rewrites every relative `files` entry
 in place to the absolute path it names inside a sanctioned root
-(`_absolutise_path_arguments`, `server.py:339`, through `_root_resolved`,
+(`_absolutise_path_arguments`, `src/revl/mcp/server.py:339`, through `_root_resolved`,
 `:313`, which joins the spelling to each root in the operator's order and
 never consults the process cwd; issue #2038). `files_content` is a dict, not a
 path argument, so its keys would otherwise reach the handler as the caller
@@ -171,13 +171,13 @@ cwd that is not the root.
 
 **Why this name.** The review found that `sources`, the first draft's choice,
 is the top-level key of a `revl_restore` snapshot (`snap.get("sources")`,
-`server.py:4233`; `persist.py:168`) and of the WAL turn bundles
-(`session.py:6506`, `:6850`, `:11721`), and that `_collect_sources`
-(`server.py:673-686`) and `_collect_module_keys` (`:491-502`) match a key name
+`src/revl/mcp/server.py:4233`; `src/revl/mcp/persist.py:168`) and of the WAL turn bundles
+(`src/revl/mcp/session.py:6506`, `:6850`, `:11721`), and that `_collect_sources`
+(`src/revl/mcp/server.py:673-686`) and `_collect_module_keys` (`:491-502`) match a key name
 at any depth and stop descending at it. Adding `sources` to
 `_SOURCE_MAP_ARGUMENTS` would therefore have made the pre-dispatch authoring
 check and the `_escaping_use` scan skip every text inside a snapshot. The
-candidates `roots` (an `AuthoringTrust` field, `server.py:230`) and
+candidates `roots` (an `AuthoringTrust` field, `src/revl/mcp/server.py:230`) and
 `co_sources` (new vocabulary) were considered. `files_content` is already in
 `_SOURCE_MAP_ARGUMENTS` (`:669`), already means "path to source text" at every
 depth where it appears (origin records, snapshots, WAL bundles,
@@ -245,13 +245,13 @@ test.
     issue and is named as such in the PR.
   - The origin record (`:837-842`, `:1551`, `:1733`) already has the
     `files` + `files_content` shape, so `revl_source`, `revl_export`,
-    `brief.source`, `persist._materialize` (`persist.py:168`), the snapshot
-    `_recompile` (`persist.py:272`) and the WAL bundles need no new key. The
-    one behaviour change: `_files_source` (`edit.py:116`) reads disk for a
+    `brief.source`, `persist._materialize` (`src/revl/mcp/persist.py:168`), the snapshot
+    `_recompile` (`src/revl/mcp/persist.py:272`) and the WAL bundles need no new key. The
+    one behaviour change: `_files_source` (`src/revl/mcp/edit.py:116`) reads disk for a
     `files` entry whose text is not held; with `files_content` the held text
     wins, so `_files_source` takes the caller map as `held` before it reads.
     `revl_edit` on such a composition then works through `compile_virtual`
-    (`edit.py:745`) with no second slice.
+    (`src/revl/mcp/edit.py:745`) with no second slice.
 - `docs/mcp-reference.md:48-60`: a bullet for `files_content` under `files`,
   and the sentence "you pass exactly one form" becomes "`source` and `files`
   may be combined; `files_content` is text for `files`; `modules` is only for
@@ -267,7 +267,7 @@ test.
    `ok: true` and both in the composition summary. On base this fails with
    the issue #2532 usage refusal: `ok: false`, `category: "usage"`, message
    naming `` `files_content` `` as a key `revl_check` does not declare (the
-   `_unknownargs.check` text at `unknownargs.py:118-125`); the test asserts
+   `_unknownargs.check` text at `src/revl/mcp/unknownargs.py:118-125`); the test asserts
    that exact shape on base and the green verdict after.
 2. Order is honoured: with `files` reversed the verdict equals, byte for
    byte, `compile_files([b, a])` over the same texts written to a tmp dir
@@ -322,7 +322,7 @@ disk case, covered by `tests/test_mcp_check_disk_state_2241.py`.
 
 ## 3. #3459: a host process exposes its running session to the MCP verbs
 
-**Problem.** `SESSION = Session()` (`server.py:1256`) is the only session the
+**Problem.** `SESSION = Session()` (`src/revl/mcp/server.py:1256`) is the only session the
 dispatcher drives. A host that embeds revl (the harness) borrows `_tool_check`,
 `_tool_admit`, `_tool_plan`, `_tool_swap` by setting `srv.SESSION` itself
 (`revl-harness/tools/harness_evolve_bridge.py:225-233`), behind one HTTP route
@@ -354,12 +354,12 @@ Off by default: a host that never constructs a listener exposes nothing, and
 reuses the class.
 
 **Authoring trust is the host's, set once, and shared.** `AUTHORING` is one
-module global (`server.py:221`); `set_authoring_trust` replaces the whole
+module global (`src/revl/mcp/server.py:221`); `set_authoring_trust` replaces the whole
 value (`:224-245`), and the host's own in-process `_tool_check`/`_tool_admit`
 calls compile under it too. The listener therefore does not take an
 `authoring` argument and never writes `AUTHORING`: the host calls
 `set_authoring_trust(...)` once at start-up, as `revl mcp serve` does from its
-flags (`cli/interop.py:351`), and the docs say plainly that the value is shared
+flags (`src/revl/cli/interop.py:351`), and the docs say plainly that the value is shared
 by the host's own calls and every remote operator. The default
 (`AuthoringTrust()`, untrusted author, no grants) is also `revl mcp serve`'s.
 There is no verb that reaches `set_authoring_trust`, so an attached client
@@ -401,8 +401,8 @@ the session lock).
   plus an `OTHER_CODES` row for `HOST_NO_FORK`, per D6); then returns `around(lambda: server.handle(message))` when
   `around_dispatch` was given, else `server.handle(message)`. The refusal is
   by tool name, not through `before=`: `CallerBinding.as_caller`
-  (`http_transport.py:245-256`) passes `before(session)` only, with no verb.
-  Both names map to the `fork` grant (`operator.py:181-182`), so the test
+  (`src/revl/mcp/http_transport.py:245-256`) passes `before(session)` only, with no verb.
+  Both names map to the `fork` grant (`src/revl/mcp/operator.py:181-182`), so the test
   covers both. Nothing in `http_transport.py` changes.
 - Docs: a section "Embedding: a host exposes its session" in
   `docs/mcp-http-transport.md` after "Beside `revl serve --http`", stating
@@ -423,10 +423,10 @@ like `tests/test_mcp_serve.py`; HTTP client helpers copied from
 
 1. A `Session()` loads a two-component composition in-process with no face.
    `SessionListener.start()` on port 0 with a profile granting operator `ops`
-   `swap` and `undo` (`operator.TOOL_VERB` at `operator.py:52` maps
+   `swap` and `undo` (`operator.TOOL_VERB` at `src/revl/mcp/operator.py:52` maps
    `revl_swap` to `swap`, `revl_undo` to `undo`, `revl_load` to `load`;
    `revl_check`, `revl_plan` and `revl_admit` have no entry and are not
-   grant-gated, which is defensible because `_tool_admit` (`server.py:5044`)
+   grant-gated, which is defensible because `_tool_admit` (`src/revl/mcp/server.py:5044`)
    is a stateless compile against a caller-supplied manifest). Over
    `tools/call`: `revl_check` of a candidate, `revl_plan`, `revl_admit`,
    `revl_swap` of a changed component body, then `revl_undo`. Assert
@@ -504,16 +504,16 @@ envelope as the existing four: `documentSymbol {text, filename, uri}`,
 {..., newName}`.
 
 **Binding positions.** The AST carries lines but no columns
-(`analysis._walk_lets` says so, `analysis.py:313`; `parser.py:1844`). The
+(`analysis._walk_lets` says so, `src/revl/lsp/analysis.py:313`; `src/revl/parser.py:1844`). The
 lexer does carry a half-open source span per token (`Token.start`/`end`,
-`lexer.py:357-365`, since issue #3499), so every column this feature needs
+`src/revl/lexer.py:357-365`, since issue #3499), so every column this feature needs
 comes from the lexer, not the parser:
 
-- `Symbol` (`analysis.py:198`) gains `bind_line` (the line the name becomes
+- `Symbol` (`src/revl/lsp/analysis.py:198`) gains `bind_line` (the line the name becomes
   visible: the declaration line for globals and parameters, the `let` line
   for locals) and `column` (zero-based, from the first `ident` token with
   that name on `bind_line`, found through the lexer; `find_symbol_column` in
-  `document.py:71` stays as the fallback). `end_line` (next top-level
+  `src/revl/lsp/document.py:71` stays as the fallback). `end_line` (next top-level
   declaration minus one) gives `DocumentSymbol.range`; `column` gives
   `selectionRange` and the declaration `TextEdit`.
 - `SymbolTable.resolve(name, at_line)` (`:222`) changes from "the scope
@@ -626,7 +626,7 @@ trace exists, so `revl metrics` cannot count rejections by cause.
   a refusal message can quote source. `component` and `transition` are
   absent, as on `residue`. An admission event never carries the attested
   `run` header: in `revl run` every admission refusal happens before the
-  attestation is loaded (`run.py:3434`, after the refusals at `:3378`,
+  attestation is loaded (`src/revl/run.py:3434`, after the refusals at `:3378`,
   `:3405`, `:3420`), and the fourth refusal (`:3436`) is the attestation
   itself failing to bind, so there is never a bound header to write.
 - Metrics: `compute_metrics` gains `"admission_rejections": {"total": n,
@@ -639,14 +639,14 @@ trace exists, so `revl metrics` cannot count rejections by cause.
 **Review response (finding 2).** Fixed: the header parameter and the former
 test 2 are dropped; the design states that an admission event never carries
 the header. The former test 1 alternative (an `extern` refused by the
-manifest) fails at `lifecycle.COMPILE` (`run.py:3398`) and is replaced by the
+manifest) fails at `lifecycle.COMPILE` (`src/revl/run.py:3398`) and is replaced by the
 open-hole case only.
 
 **What is counted.** An admission rejection is a refusal by a gate that
 would have changed state had it admitted:
 
 - `revl run`: the `_fail(..., lifecycle.ADMISSION)` returns for
-  `refuse_admission` (`run.py:3405`; code `T3`, category `admission`,
+  `refuse_admission` (`src/revl/run.py:3405`; code `T3`, category `admission`,
   `holes.py`) and the two `--policy` refusals (`:3378`, `:3420`; recorded as
   code `POLICY`, category `policy`, since `_policy_refusal` returns text with
   no diagnostic code). The attestation-bind failure at `:3436` is also an
@@ -654,7 +654,7 @@ would have changed state had it admitted:
 - The session: `revl_swap`, `revl_load` and `revl_update_apply` (the verbs
   `operator.TOOL_VERB` maps to `swap`/`load`; `revl_update_apply` answers to
   `swap`). `revl_check` and `revl_admit` are questions: `_tool_admit`
-  (`server.py:5044`) compiles against a manifest the caller supplies and
+  (`src/revl/mcp/server.py:5044`) compiles against a manifest the caller supplies and
   changes nothing, so counting it would let any caller add rejections to the
   running composition's trace by sending junk manifests. `revl_restore` is
   out of scope here (it replaces the session from a snapshot; adding it later
@@ -663,11 +663,11 @@ would have changed state had it admitted:
   `code`", with these exclusions: `category` in `usage`, `session`,
   `internal` (the server's own refusal families, `server.py`
   `_session_error` callers), and operator denials from `_operator.decide`
-  (`server.py:8486`), which carry a `refusal_code` and no diagnostic `code`.
+  (`src/revl/mcp/server.py:8486`), which carry a `refusal_code` and no diagnostic `code`.
   Everything else with a `code` is a gate refusal of the candidate: the
   compiler's G1 to G9 (categories `admission`, `linking`, `binding`,
   `requirement`, `ordering` as `diagnostics.classify` assigns them,
-  `diagnostics.py:630-645`), A1 to A6, T1 to T3, `PRELUDE`, and the swap
+  `src/revl/diagnostics.py:630-645`), A1 to A6, T1 to T3, `PRELUDE`, and the swap
   gate's own refusals with a code (`blast-radius`, the served-surface change
   of #3430). The filter is on the presence of a diagnostic code, not on
   `category == "admission"`, precisely because a G2 provision conflict is
@@ -696,13 +696,13 @@ codes it covers are listed; a G2 swap refusal is tested.
   trace, not refusals an author reads, so they carry no `plain` sentence; the
   refusal the operator sees is the existing `_fail` text, unchanged.
 - MCP session: one hook beside `_brief.observe` in `server.handle`
-  (`server.py:8354`): `_gate_record.observe(SESSION, verb, payload)` in a new
+  (`src/revl/mcp/server.py:8354`): `_gate_record.observe(SESSION, verb, payload)` in a new
   `src/revl/mcp/gate_record.py`, which applies the filter above for `verb in
   {"revl_swap", "revl_load", "revl_update_apply"}` (the hatch resolves to the
   real verb name before this point, `:8382`) and appends an `admission` event
   through the driver when `SESSION._driver is not None and
   SESSION._driver.tracing`. `_Driver` gains `record_admission(code, category,
-  door)` next to `_record` (`run.py:1609`), stamping the header the same way
+  door)` next to `_record` (`src/revl/run.py:1609`), stamping the header the same way
   `_record` does (for a live session with an attested boot that is the
   correct header: the composition that refused the candidate is the attested
   one).
@@ -773,7 +773,7 @@ match the table.
 
 Every row grew. `src/revl/cli/audit.py` does not exist; `_run_audit` is still
 in `__main__.py` (`:514`), dispatched at `:1877`. The two pure-expression
-lowerers still exist side by side (`_lower_pure_expr_node` at `lower.py:8023`,
+lowerers still exist side by side (`_lower_pure_expr_node` at `src/revl/lower.py:8023`,
 `_lower_component_pure_expr_node` at `:10877`), and their `ExprBin`/`ExprUn`
 arms (`:8115-8160` and `:11420-11475`) are the same decision written twice:
 the only differences are the recursive call and the type oracle (`infer_ast`
@@ -836,7 +836,7 @@ attached and every changed identifier explained.
 **Stage 3 (S): `_run_audit` out of `__main__.py`.** Move `_run_audit`
 (`:514`, 502 lines) and `_print_table` to `src/revl/cli/audit.py`, registered
 through the `_deferred(".cli.audit", "_run_audit")` pattern already used for
-`change.py` (`__main__.py:57-64`); then split it by output section (the audit
+`change.py` (`src/revl/__main__.py:57-64`); then split it by output section (the audit
 has a table per guarantee) into `_audit_<section>(ir, args)` functions.
 Gate: `tests/test_cli_*audit*` and a `revl audit` golden output on `examples/`.
 Same PR or the next: `_dispatch` (`:1619`, 264 lines) becomes a
@@ -865,7 +865,7 @@ lines of field assignments) sets up move to `src/revl/mcp/grants.py` as a
 Gate: the mcp session suites and `tests/test_mcp_authority_gate.py`.
 
 **Stage 7 (L, last): `run_placement` and go's v1 `_expr`.** `run_placement`
-(`placement.py:4368`, 1870 lines, 325 branches) gets one adapter object per
+(`src/revl/placement.py:4368`, 1870 lines, 325 branches) gets one adapter object per
 tier for the `adapt_spec` branches; go's v1 `_expr` is retired once a census
 (`rg -n '_expr\(' backends/go/emit.py`) shows every caller can take the v3
 path. Both are behaviour-adjacent and come after the ratchet has held through

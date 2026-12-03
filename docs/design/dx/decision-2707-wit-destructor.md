@@ -3,7 +3,7 @@
 Verified against this worktree at bb5be78cf with a read-only extract of
 `src/`, `stdlib/` and `tests/fixtures/wit/`; every "compiles" and "refused"
 below was run, not inferred. Runs used `--backend py` unless stated; the
-importer's default is `wasm` (`import_wit.py:1043`).
+importer's default is `wasm` (`src/revl/import_wit.py:1043`).
 
 ## The question
 
@@ -28,7 +28,7 @@ five classes (`docs/syntax-2.0.md:620-624`):
 - `pure`: no observable effect, trusted and audited. False here: the release is
   observable and not idempotent. Concretely, with the destructor `pure`, a plain
   `fn leak(d: Descriptor) -> Unit = descriptor_drop(d)` compiles beside the
-  acquiring component (the O1 double-close check, `lower.py:13854`, covers
+  acquiring component (the O1 double-close check, `src/revl/lower.py:13854`, covers
   activation and provide bodies, not plain `fn` bodies). A plain function can
   then drop a live resource with no effect position and no gate. This is
   exactly the hazard `stdlib/fs.rvl:241-262` names when it refuses `pure` for
@@ -49,7 +49,7 @@ five classes (`docs/syntax-2.0.md:620-624`):
   `effect descriptor_drop(ctx)` is refused by the no-site-undo rule ("effect
   has no site `undo`", `missing_undo_refusal`, `src/revl/parser.py:10287`, G4),
   and `effect descriptor_drop(ctx) undo descriptor_settled()` is refused by O1
-  as a double-close (`lower.py:13854`). The only place the destructor can run
+  as a double-close (`src/revl/lower.py:13854`). The only place the destructor can run
   is as the acquiring binding's own undo, which is the WIT contract for a
   destructor.
 
@@ -74,7 +74,7 @@ any real destructor. The plain-`fn` drop compiles.
 
 **C. Default `acquire` with a terminal no-op undo.** The importer emits, with
 both bodies following `self.backend` as every other stub does
-(`_host_comment`, `import_wit.py:805`; markers at `:699`), so by default:
+(`_host_comment`, `src/revl/import_wit.py:805`; markers at `:699`), so by default:
 
 ```revl
 extern acquire fn descriptor_drop(self: Descriptor) -> Unit undo descriptor_settled()
@@ -88,7 +88,7 @@ acquiring component. This is the stdlib's spelling for a release that mutates ho
 `stdlib/socket.rvl:118-123` (`socket_shut`, the declared and the site undo of
 `socket_listen`, `:146`), `stdlib/channel.rvl:100-104` (`channel_shut`, `:121`),
 and the four `fs.rvl` restores (`:263-333`), with the reasoning written at
-`fs.rvl:241-262`: `acquire` states the effect honestly, is effect-position
+`stdlib/fs.rvl:241-262`: `acquire` states the effect honestly, is effect-position
 bound so a bare call is refused, and names `settled` because a completed
 release discharges nothing further.
 
@@ -112,7 +112,7 @@ already says.
 
 What an author meets: the import works without a WIT edit or a flag. A hand
 call is refused with a G4 or O1 message that names the fix. The exported WIT
-is byte-identical under `pure` and `acquire` (`export_wit.py:195` keys the
+is byte-identical under `pure` and `acquire` (`src/revl/export_wit.py:195` keys the
 resource block off the acquire's undo name; diffed, identical).
 
 ## What changes if taken
@@ -122,7 +122,7 @@ decision; drop the `@revl:pure-drop` marker and the `_is_pure` extension; keep
 the "alternatives considered" paragraph and add the plain-`fn` drop result as
 the reason `pure` and `local` lose. The example WIT carries no marker.
 
-Code, `import_wit.py:914`: emit the two externs above; `_settled` takes the
+Code, `src/revl/import_wit.py:914`: emit the two externs above; `_settled` takes the
 resource's snake name so two imported files compiled together do not collide
 (`compile_files` merges top-level names). A resource *method* named `settled`
 does not collide: it becomes the service operation `descriptor_settled` and the
