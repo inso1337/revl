@@ -13,7 +13,9 @@ point applied to codegen:
 
 * it declares only the capabilities the spec explicitly names, and an emission
   bound only for a capability whose boundary the spec actually injects
-  (`--requires`); it never widens to a boundary that was not asked for;
+  (`--requires`) — or, for a self-bounded provider whose emissions are writes
+  on its own resource, the component's own provision key; it never widens to
+  a boundary that was not asked for;
 * a requested capability whose boundary is *not* injected is not silently
   wired — the operation that would need it stays a `hole`, so the missing
   authority is a compiler-tracked obligation rather than a granted permission;
@@ -105,6 +107,29 @@ class Spec:
         return [cap for cap in self.capabilities
                 if cap.split(".", 1)[0] not in self.requires]
 
+    def self_bounded(self) -> bool:
+        """Whether every emission method's fill is a write on this component's
+        own resource, so the emission is bounded by the component's own
+        provision key rather than an injected dependency — the pattern of
+        `examples/app/notes.rvl`, where `emission[store]` is filled with an
+        `effect ... undo ...` on the provider's own Map. Only a `Unit`
+        method over a declared resource has such a fill: its crossing is the
+        write, not an `emit` through another key."""
+        emits = [m for m in self.methods if m.emits]
+        return bool(emits) and all(m.returns == "Unit" for m in emits) \
+            and self.owns_resource()
+
+    def emission_bound(self) -> list[str]:
+        """The boundary `emission[...]` methods are declared against: the
+        injected capability roots, or — for a self-bounded provider — the
+        component's own provision key."""
+        wired = self.wired_roots()
+        if wired:
+            return wired
+        if self.self_bounded():
+            return [self.provides]
+        return []
+
 
 def _ident(value: str, what: str) -> str:
     if not _IDENT.match(value):
@@ -180,10 +205,13 @@ def build_spec(*, service: str, provides: str | None = None,
     The conservative refusals live here. An emission method with no wired
     capability would have to be bound to nothing, which revl spells as bare
     `emission` — "any boundary". That is exactly the silent widening the
-    generator exists to avoid, so it refuses instead. And a pure method
-    returning `Unit` is refused unless the spec declares a resource: with no
-    resource and no emission there is nothing in scope a fill could be (#1857),
-    while with one the fill is a write on it (#1948)."""
+    generator exists to avoid, so it refuses instead — unless the provider is
+    self-bounded (every emission is a `Unit` write on its own declared
+    resource, #3836), in which case the emission is bound to the component's
+    own provision key, the pattern of examples/app/notes.rvl. And a pure
+    method returning `Unit` is refused unless the spec declares a resource:
+    with no resource and no emission there is nothing in scope a fill could
+    be (#1857), while with one the fill is a write on it (#1948)."""
     service = _ident(service, "a service name")
     provides = _ident(provides or (service[:1].lower() + service[1:]),
                       "a provides key")
@@ -227,7 +255,7 @@ def build_spec(*, service: str, provides: str | None = None,
                 "declare the resource it writes with --resource <Type> (with "
                 "the effect block, so that resource is in scope for its "
                 "methods)")
-    if any(m.emits for m in spec.methods) and not spec.wired_roots():
+    if any(m.emits for m in spec.methods) and not spec.emission_bound():
         raise ScaffoldError(
             "an emission method needs a capability whose boundary is injected: "
             "declare `--requires <key>` and `--capabilities <key>` together, or "
@@ -263,7 +291,8 @@ def _split_body(method: Method, names: str, bound: list[str]) -> str:
 
 def _provide_body(method: Method, unwired: list[str],
                   bound: list[str] | None = None,
-                  resource: bool = False) -> str:
+                  resource: bool = False,
+                  self_bounded: bool = False) -> str:
     """A provide method: `fn m(p) = hole[R] "obligation"`. The message names the
     boundary a fill may cross, and flags any capability the spec asked for but
     did not inject — a gap the fill must not paper over by emitting."""
@@ -271,7 +300,14 @@ def _provide_body(method: Method, unwired: list[str],
     if method.emits and len(bound or []) >= 2:
         return _split_body(method, names, list(bound))
     note = ""
-    if method.emits and method.returns == "Unit":
+    if method.emits and self_bounded:
+        # the boundary is the component's own provision key, so the fill is
+        # not an `emit` through another key but a write on its own resource
+        # with a declared undo (the notes.rvl `MemoryStore` shape, #3836)
+        note = (" (the fill is a write on `resource` with a declared undo — the"
+                " emission is bounded by this component's own provision key; do"
+                " not emit through another key)")
+    elif method.emits and method.returns == "Unit":
         # a `Unit` has no literal: the fill is the crossing itself, an `emit`
         # of an operation that returns nothing (#1857)
         note = (" (the fill is the crossing: `emit` an operation of the declared"
@@ -281,10 +317,12 @@ def _provide_body(method: Method, unwired: list[str],
     elif method.returns == "Unit" and resource:
         # #1948: not pure — a later read sees what it wrote. The fill is a call
         # on the resource this component acquired, which its own methods may
-        # write; nothing else in scope may be.
-        note = (" (the fill is a write on `resource`, the resource this component"
-                " acquired: a call on it that returns nothing; a fill must not"
-                " emit)")
+        # write; nothing else in scope may be. The write carries the effect's
+        # declared undo and is not an `emit`, so the spec says which: it must
+        # not emit through another key (#3836).
+        note = (" (the fill is a write on `resource` with a declared undo — a"
+                " call on the resource this component acquired that returns"
+                " nothing; do not emit through another key)")
     elif unwired:
         note = (f" — the spec named capability {', '.join(unwired)} but injected"
                 " no boundary for it, so a fill here must stay pure; add"
@@ -298,6 +336,8 @@ def build_skeleton(spec: Spec) -> str:
     produces byte-identical output, so a re-scaffold is a clean diff."""
     wired = spec.wired_roots()
     unwired = spec.unwired()
+    bound = spec.emission_bound()
+    self_bounded = not wired and spec.self_bounded()
     lines: list[str] = [
         "// Scaffold generated by `revl scaffold` (docs/scaffold.md).",
         "// Every `hole[T]` below is an open obligation: this file compiles as a",
@@ -318,14 +358,16 @@ def build_skeleton(spec: Spec) -> str:
     # The provided service contract.
     lines.append(f"service {spec.service} {{")
     for method in spec.methods:
-        lines.append(_render_signature(method, wired))
+        lines.append(_render_signature(method, bound))
     lines.append("}")
     lines.append("")
 
-    # The component: wiring is real, bodies are obligations.
+    # The component: wiring is real, bodies are obligations. The requires list
+    # is comma-separated, the form the rest of the project uses (#3836).
     header = f"component {spec.component}"
-    for key in spec.requires:
-        header += f" requires {key}: {spec.requires[key]}"
+    if spec.requires:
+        reqs = ", ".join(f"{key}: {svc}" for key, svc in spec.requires.items())
+        header += f" requires {reqs}"
     header += f" provides {spec.provides}: {spec.service} {{"
     lines.append(header)
     if spec.config:
@@ -348,8 +390,9 @@ def build_skeleton(spec: Spec) -> str:
     lines.append("")
     lines.append(f"  provide {spec.provides} {{")
     for method in spec.methods:
-        lines.append(_provide_body(method, unwired, wired,
-                                   resource=spec.owns_resource()))
+        lines.append(_provide_body(method, unwired, bound,
+                                   resource=spec.owns_resource(),
+                                   self_bounded=self_bounded))
     lines.append("  }")
     lines.append("}")
     lines.append("")
