@@ -495,7 +495,21 @@ def _check_body(receipt: Any) -> Optional[str]:
     vocabulary is closed, and both directions of the disclosure rule are
     enforced here rather than in the writer, so a record that arrived from
     another signer is judged by the same rules that sealed a local one.
+
+    Each check is a named function returning a refusal string or None; the
+    tuple below is the order the checks run in.
     """
+    for check in (_check_body_shape, _check_body_envelope, _check_body_text,
+                  _check_body_hashes, _check_body_seq_prev, _check_body_kinds,
+                  _check_body_approval, _check_body_commitments,
+                  _check_body_digest):
+        refusal = check(receipt)
+        if refusal is not None:
+            return refusal
+    return None
+
+
+def _check_body_shape(receipt: Any) -> Optional[str]:
     if not isinstance(receipt, Mapping):
         return f"not a receipt ({type(receipt).__name__})"
     if any(not isinstance(name, str) for name in receipt):
@@ -507,6 +521,10 @@ def _check_body(receipt: Any) -> Optional[str]:
         extra = sorted(members - expected)
         return (f"the receipt body is not the {RECEIPT_VERSION} shape "
                 f"(missing {missing}, extra {extra})")
+    return None
+
+
+def _check_body_envelope(receipt: Any) -> Optional[str]:
     envelope = (
         ("kind", RECEIPT_KIND),
         ("version", RECEIPT_VERSION),
@@ -519,29 +537,46 @@ def _check_body(receipt: Any) -> Optional[str]:
     kid = receipt.get("key_id")
     if not isinstance(kid, str) or not _HEX16.match(kid):
         return f"envelope refused: key_id is not a key fingerprint ({kid!r})"
+    return None
+
+
+def _check_body_text(receipt: Any) -> Optional[str]:
     for name in ("session", "task", "component", "capability", "worker"):
         refusal = _require_text(receipt.get(name), name)
         if refusal is not None:
             return refusal
-    refusal = _require_text(receipt.get("issued_at"), "issued_at")
-    if refusal is not None:
-        return refusal
+    return _require_text(receipt.get("issued_at"), "issued_at")
+
+
+def _check_body_hashes(receipt: Any) -> Optional[str]:
     for name in ("bundle", "policy"):
         refusal = _require_hex64_or_none(receipt.get(name), name)
         if refusal is not None:
             return refusal
+    return None
+
+
+def _check_body_seq_prev(receipt: Any) -> Optional[str]:
     seq = receipt.get("seq")
     if type(seq) is not int or seq < 0:
         return f"seq must be a non-negative integer ({seq!r})"
     prev = receipt.get("prev")
     if prev is not None and (not isinstance(prev, str) or not _HEX64.match(prev)):
         return f"prev must be null or a receipt digest ({prev!r})"
+    return None
+
+
+def _check_body_kinds(receipt: Any) -> Optional[str]:
     if receipt.get("receipt_kind") not in RECEIPT_KINDS:
         return (f"receipt_kind is {receipt.get('receipt_kind')!r}, "
                 f"expected one of {list(RECEIPT_KINDS)}")
     if receipt.get("session_verdict") not in SESSION_VERDICTS:
         return (f"session_verdict is {receipt.get('session_verdict')!r}, "
                 f"expected one of {list(SESSION_VERDICTS)}")
+    return None
+
+
+def _check_body_approval(receipt: Any) -> Optional[str]:
     approval = receipt.get("approval")
     if approval is not None:
         if not isinstance(approval, Mapping):
@@ -559,11 +594,19 @@ def _check_body(receipt: Any) -> Optional[str]:
             return f"approval.use must be null or a non-empty string ({use!r})"
     if receipt.get("receipt_kind") == "approval-use" and approval is None:
         return "an approval-use receipt must name the approval it used"
+    return None
+
+
+def _check_body_commitments(receipt: Any) -> Optional[str]:
     for label in COMMITMENT_LABELS:
         origins = receipt.get(f"{label}_origins")
         refusal = check_commitment(receipt.get(label), origins, label)
         if refusal is not None:
             return refusal
+    return None
+
+
+def _check_body_digest(receipt: Any) -> Optional[str]:
     claimed_digest = receipt.get("digest")
     if not isinstance(claimed_digest, str) or not _HEX64.match(claimed_digest):
         return f"the receipt digest is not a digest ({claimed_digest!r})"
@@ -875,7 +918,26 @@ def _verify_chain(document: Any, keys: Any) -> Verdict:
     (``count``, ``digests`` and ``head`` agreeing with the receipts). Deleting
     a receipt, swapping two, altering one field or truncating the tail each
     fail a different link, and the reason names it.
+
+    Each check is a named function; the calls below are the order the checks
+    run in.
     """
+    refusal = _check_chain_envelope(document)
+    if refusal is not None:
+        return refusal
+    refusal, ring = _check_chain_key(document, keys)
+    if refusal is not None:
+        return refusal
+    for check in (_check_chain_signature, _check_chain_header,
+                  _check_chain_lengths, _check_chain_receipts,
+                  _check_chain_head):
+        refusal = check(document, ring)
+        if refusal is not None:
+            return refusal
+    return Verdict(True)
+
+
+def _check_chain_envelope(document: Any) -> Optional[Verdict]:
     if not isinstance(document, Mapping):
         return Verdict(False, "envelope",
                        f"not a chain document ({type(document).__name__})")
@@ -902,21 +964,35 @@ def _verify_chain(document: Any, keys: Any) -> Verdict:
             return Verdict(False, "envelope",
                            f"envelope refused: {name} is "
                            f"{document.get(name)!r}, expected {wanted!r}")
+    return None
+
+
+def _check_chain_key(document: Any, keys: Any) -> tuple[Optional[Verdict], dict]:
+    """Resolve the key ring and check the chain names a key in it.
+
+    Returns the refusal (or None) and the ring, which the later checks need
+    to verify each receipt's signature.
+    """
     try:
         ring = _keyring(keys)
     except (TypeError, ValueError) as error:
-        return Verdict(False, "key-unknown", str(error))
+        return Verdict(False, "key-unknown", str(error)), {}
     kid = document.get("key_id")
     if not isinstance(kid, str) or kid not in ring:
         return Verdict(False, "key-unknown",
                        f"the chain names key {str(kid)[:64]!r}, which the "
-                       "verifier was not given")
+                       "verifier was not given"), {}
+    return None, ring
+
+
+def _check_chain_signature(document: Any, ring: dict) -> Optional[Verdict]:
     if SIGNATURE_FIELD not in document:
         return Verdict(False, "envelope", "the chain carries no signature")
     claimed = document.get(SIGNATURE_FIELD)
     if not isinstance(claimed, str) or not _HEX64.match(claimed):
         return Verdict(False, "chain-signature",
                        f"the chain signature is not an {SIGN_ALG} tag ({claimed!r})")
+    kid = document.get("key_id")
     try:
         expected = _sign(document, ring[kid], CHAIN_SIGN_DOMAIN,
                          members=CHAIN_MEMBERS)
@@ -927,6 +1003,10 @@ def _verify_chain(document: Any, keys: Any) -> Verdict:
                        "the chain signature does not cover this envelope: a "
                        "member was added, removed or edited after export, or "
                        "it was sealed with another key")
+    return None
+
+
+def _check_chain_header(document: Any, ring: dict) -> Optional[Verdict]:
     session = document.get("session")
     if not isinstance(session, str) or not session:
         return Verdict(False, "envelope", "the chain names no session")
@@ -951,10 +1031,25 @@ def _verify_chain(document: Any, keys: Any) -> Verdict:
     receipts = document.get("receipts")
     if not isinstance(receipts, list):
         return Verdict(False, "envelope", "the chain receipts are not a list")
+    return None
+
+
+def _check_chain_lengths(document: Any, ring: dict) -> Optional[Verdict]:
+    receipts = document.get("receipts")
+    digests = document.get("digests")
+    count = document.get("count")
     if len(receipts) != count or len(digests) != count:
         return Verdict(False, "chain-order",
                        f"the chain claims {count} receipt(s) but carries "
                        f"{len(receipts)} receipt(s) and {len(digests)} digest(s)")
+    return None
+
+
+def _check_chain_receipts(document: Any, ring: dict) -> Optional[Verdict]:
+    session = document.get("session")
+    verdict_value = document.get("session_verdict")
+    digests = document.get("digests")
+    receipts = document.get("receipts")
     previous = None
     for index, receipt in enumerate(receipts):
         checked = verify_receipt(receipt, ring)
@@ -983,11 +1078,16 @@ def _verify_chain(document: Any, keys: Any) -> Verdict:
                            f"receipt {index} has digest {receipt.get('digest')!r}, "
                            f"but the envelope lists {digests[index]!r}")
         previous = receipt["digest"]
+    return None
+
+
+def _check_chain_head(document: Any, ring: dict) -> Optional[Verdict]:
+    digests = document.get("digests")
     if document.get("head") != (digests[-1] if digests else None):
         return Verdict(False, "chain-head",
                        f"the chain head is {document.get('head')!r}, which is "
                        "not the last receipt's digest")
-    return Verdict(True)
+    return None
 
 
 # ---------------------------------------------------------------------------
