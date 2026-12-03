@@ -110,6 +110,16 @@ class _SessionTurn:
     def __enter__(self):
         held = _TURN_HOLDER
         me = threading.get_ident()
+        if (getattr(self.session, "_concurrent_serve", False)
+                and self.session._owner_thread is not None):
+            # issue #3813: the served session's loop idles on its owner thread
+            # (#3444) and asyncio runs any number of tasks on one loop, so
+            # several request threads may drive this one session at once; the
+            # turn stays exclusive for every other session (#3380). A drive
+            # from the owner thread itself never reaches here: `_run` refuses
+            # it as re-entry before taking the turn.
+            self.nested = True
+            return self
         if held["thread"] == me:
             # nested unless this thread is the one running the session's
             # loop (inside a body or a loop callback): issue #3444 keys this
@@ -1416,6 +1426,11 @@ class Session:
         self._owner_stop: asyncio.Future | None = None
         # the drives in flight on that loop: task -> (coroutine, waiter)
         self._owner_tasks: dict = {}
+        # issue #3813: set by `serve_concurrently` (`revl serve --http` without
+        # an operator listener). While it holds and the loop idles on its
+        # owner thread (#3444), several request threads may dispatch into
+        # this one session at once instead of taking the turn exclusively
+        self._concurrent_serve = False
         self._driver = None
         # issue #3383: the rendered text and compiled code of the last few
         # documents loaded or swapped in, so a swap back onto one skips both
@@ -1995,6 +2010,26 @@ class Session:
         `SESSION_BUSY`. A no-op when nothing owns the loop."""
         self._end_owner_loop(None)
 
+    def serve_concurrently(self) -> None:
+        """Let several requests dispatch into this session at once (issue #3813).
+
+        `revl serve --http` calls this (without an operator listener, which
+        shares one dispatch lock with the face): the session's loop already
+        idles on its owner thread (#3444) and asyncio runs any number of
+        tasks on one loop, so a request thread submits its call and waits
+        without taking the process-wide session turn exclusively, and
+        handlers that await interleave. The turn still refuses a drive from
+        the loop's own thread (re-entry), and every other session in the
+        process still runs one at a time (#3380)."""
+        self._concurrent_serve = True
+
+    @property
+    def concurrent_dispatch(self) -> bool:
+        """Whether several requests may dispatch into this session at once
+        (issue #3813): `serve_concurrently` was set and the loop is idling on
+        its owner thread."""
+        return self._concurrent_serve and self._owner_thread is not None
+
     def _end_owner_loop(self, interrupt) -> bool:
         stop, loop = self._owner_stop, self._loop
         if stop is None or loop is None or loop.is_closed():
@@ -2022,10 +2057,17 @@ class Session:
         loop = self._loop
         done: concurrent.futures.Future = concurrent.futures.Future()
         gave_up = None
+        # issue #3813: under `serve_concurrently` the caller's `_run` took the
+        # turn as nested (not exclusively), so there is nothing to lend: the
+        # task runs on the owner loop under a copy of this thread's context,
+        # like any concurrent drive
+        concurrent_serve = self._concurrent_serve
         try:
-            with _lend_turn():
+            with (_lend_turn() if not concurrent_serve
+                  else contextlib.nullcontext()):
                 token = _TURN_LENT.get()
-                if token is None or token is not _TURN_HOLDER["lend"]:
+                if (not concurrent_serve
+                        and (token is None or token is not _TURN_HOLDER["lend"])):
                     _close_unawaited(coro)
                     raise _busy(self, "its owner loop cannot borrow this "
                                 "thread's session turn from inside another lend")
