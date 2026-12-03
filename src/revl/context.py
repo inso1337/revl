@@ -356,11 +356,16 @@ class _Closure:
             if decl.name == name:
                 return module, decl
         for use in module.program.uses:
-            if not use.names or name not in use.names:
+            if not use.names:
+                continue
+            # issue #3455: an aliased import is referred to by its local alias
+            original = next((o for o, a in use.aliases.items() if a == name), None)
+            if original is None and name not in use.names:
                 continue
             target = self._imported(module, use)
+            original = original if original is not None else name
             decl = next((d for d in target.program.type_decls
-                         if d.name == name), None) if target else None
+                         if d.name == original), None) if target else None
             if decl is not None:
                 return target, decl
         return None
