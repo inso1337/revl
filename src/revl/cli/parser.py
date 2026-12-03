@@ -2904,9 +2904,12 @@ def build_parser() -> argparse.ArgumentParser:
     attest_cmd.add_argument(
         "target", metavar="TARGET", nargs="?",
         help="what to attest: a composition (a `.rvl` source, a compiled IR, "
-             "or an `audit --json` document). With --verify, the attestation "
-             "JSON to check instead. With --anchor, optional: when given, its "
-             "canonical composition hash is added under the name 'composition'")
+             "or an `audit --json` document), or a `.revlbundle` directory, "
+             "which is signed as a bundle and gets its `attestation.json` "
+             "written for `revl deploy --bundle` (issue #3852). With "
+             "--verify, the attestation JSON to check instead. With "
+             "--anchor, optional: when given, its canonical composition hash "
+             "is added under the name 'composition'")
     attest_cmd.add_argument(
         "--verify", action="store_true",
         help="verify mode: TARGET is an attestation JSON — check its signature "

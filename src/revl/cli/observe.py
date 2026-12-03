@@ -6,7 +6,9 @@ Pure move — per-command CLI handlers, byte-identical behavior; see revl.__main
 from __future__ import annotations
 
 import json
+import os
 import sys
+from pathlib import Path
 
 from ..compiler import compile_files
 from .document import _composition_document
@@ -384,6 +386,36 @@ def _run_attest(args) -> int:
             return 1
         return _run_certificate(args, key, load_composition)
 
+    # issue #3852: a `.revlbundle` DIRECTORY target is signed as a bundle, not a
+    # composition: the deploy attestation over the staged chain (per-backend
+    # artifacts, policy, lock, gauntlet, conformance) is written to the
+    # bundle's `attestation.json`, so `revl deploy MAP --bundle DIR --key KEY`
+    # admits it on the command surface, no Python snippet needed. A bundle
+    # whose chain is incomplete (source no longer admits, staged IR stale) is
+    # REFUSED rather than signed with guarantees nothing measured.
+    if (args.target and not args.verify and not getattr(args, "anchor", False)
+            and not getattr(args, "certificate", False)
+            and not getattr(args, "verify_certificate", False)
+            and os.path.isdir(args.target)
+            and (Path(args.target) / "ir" / "ir.json").is_file()):
+        from .. import deploy as _deploy  # noqa: PLC0415
+        signer = args.signer or os.environ.get(_attest.SIGNER_ENV)
+        try:
+            bundle_att = _deploy.make_deploy_attestation(
+                args.target, key, signer=signer)
+        except (RevlError, ValueError) as error:
+            print(f"error: the bundle chain is refused, nothing signed: {error}",
+                  file=sys.stderr)
+            return 1
+        written = Path(args.target) / _deploy.ATTESTATION_NAME
+        written.write_text(json.dumps(bundle_att, sort_keys=True),
+                           encoding="utf-8")
+        if args.json:
+            print(json.dumps(bundle_att, indent=2))
+        else:
+            print(f"wrote {written}")
+        return 0
+
     if args.verify:
         try:
             att = _attest.load_attestation(args.target)
@@ -417,7 +449,6 @@ def _run_attest(args) -> int:
         print(f"error: nothing to attest for {args.target}: {verdict.reason}",
               file=sys.stderr)
         return 1
-    import os  # noqa: PLC0415 — lazy: localized to this handler
     signer = args.signer or os.environ.get(_attest.SIGNER_ENV)
     try:
         att = _attest.make_attestation(verdict.ir, key, verdict=verdict,

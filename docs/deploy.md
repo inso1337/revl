@@ -46,6 +46,18 @@ per-backend conformance cert. `make_deploy_attestation` folds them into item
 127's signed `evidence_bindings` (item 290's hook). One signature commits
 `source -> IR -> artifact -> policy -> evidence`.
 
+On the command surface the same fold is one command (issue #3852) — sign the
+staged bundle, and `revl deploy MAP --bundle DIR --key KEY` admits the chain
+it wrote:
+
+```sh
+revl attest app.revlbundle --key signer.key --signer ci   # writes app.revlbundle/attestation.json
+revl deploy map.json --bundle app.revlbundle --key signer.key --dry-run
+```
+
+The Python API does the same thing for a caller that needs the document in
+memory:
+
 ```python
 from revl import deploy
 
