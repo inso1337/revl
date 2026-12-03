@@ -45445,6 +45445,18 @@ fn a_block_match_arm_in_a_provide_method_is_read_as_the_arm_s_scope() {
 }
 
 #[test]
+fn a_bracket_in_a_loop_nested_in_a_provide_method_if_arm_is_refused__t1_() {
+    let v = admit_src(String::from("service W { fn put(k: Str) }\ncomponent C provides w: W {\n  let store = effect Map.new() undo store.drop()\n  provide w { fn put(k) {\n      if (k == \"a\") {\n        var n = 0\n        while (n < 2) {\n          effect store.insert(k, \"1\") undo store.remove(k)\n          n += 1\n        }\n      }\n  } }\n}"));
+    assert!((v == "T1|a teardown-registering step (`effect`/`let-effect`/`await`) is not allowed inside a provide-method `while`/`for` body"));
+}
+
+#[test]
+fn a_bracket_in_a_provide_method_if_arm_is_admitted() {
+    let v = admit_src(String::from("service W { fn put(k: Str) }\ncomponent C provides w: W {\n  let store = effect Map.new() undo store.drop()\n  provide w { fn put(k) {\n      if (k == \"a\") {\n        effect store.insert(k, \"1\") undo store.remove(k)\n      } else {\n        effect store.insert(k, \"2\") undo store.remove(k)\n      }\n  } }\n}"));
+    assert!((v == ""));
+}
+
+#[test]
 fn a_built_in_constructor_carries_its_argument_type_into_the_arm() {
     assert!((lower_to_ir(format!("fn f() -> Int {{ return match Ok(1) {{ Ok(o) => o, Err(e) => 0 }} }}\n")) == "{\"ir_version\": 3, \"services\": {}, \"components\": [], \"functions\": [{\"name\":\"f\",\"params\":[],\"returns\":\"Int\",\"public\":false,\"body\":[{\"step\":\"return\",\"expr\":{\"kind\":\"match\",\"scrutinee\":{\"kind\":\"adt\",\"type\":\"Result[Any, Any]\",\"case\":\"Ok\",\"args\":[{\"kind\":\"lit\",\"value\":1}]},\"arms\":[{\"pattern\":\"Ok\",\"bind\":\"o\",\"body\":{\"kind\":\"var\",\"name\":\"o\"},\"payload_type\":\"Int\"},{\"pattern\":\"Err\",\"bind\":\"e\",\"body\":{\"kind\":\"lit\",\"value\":0},\"payload_type\":\"Any\"}]}}]}]}"));
 }
@@ -46272,24 +46284,6 @@ fn a_teardown_registering_step_in_a_provide_method_loop_carries_its_own_line() {
 }
 
 #[test]
-fn a_bracket_in_a_provide_method_if_arm_is_admitted() {
-    let v = admit_src(String::from("service W { fn put(k: Str) }\ncomponent C provides w: W {\n  let store = effect Map.new() undo store.drop()\n  provide w { fn put(k) {\n      if (k == \"a\") {\n        effect store.insert(k, \"1\") undo store.remove(k)\n      } else {\n        effect store.insert(k, \"2\") undo store.remove(k)\n      }\n  } }\n}"));
-    assert!((v == ""));
-}
-
-#[test]
-fn a_bracket_in_a_loop_nested_in_a_provide_method_if_arm_is_refused__t1_() {
-    let v = admit_src(String::from("service W { fn put(k: Str) }\ncomponent C provides w: W {\n  let store = effect Map.new() undo store.drop()\n  provide w { fn put(k) {\n      if (k == \"a\") {\n        var n = 0\n        while (n < 2) {\n          effect store.insert(k, \"1\") undo store.remove(k)\n          n += 1\n        }\n      }\n  } }\n}"));
-    assert!((v == "T1|a teardown-registering step (`effect`/`let-effect`/`await`) is not allowed inside a provide-method `while`/`for` body"));
-}
-
-#[test]
-fn a_verified_effect_in_a_provide_method_if_arm_is_refused__t1_() {
-    let v = admit_src(String::from("service W { fn put(k: Str) }\ncomponent C provides w: W {\n  let store = effect Map.new() undo store.drop()\n  provide w { fn put(k) {\n      if (k == \"a\") {\n        verified effect store.insert(k, \"1\") undo store.remove(k)\n      }\n  } }\n}"));
-    assert!((v == "T1|a `verified effect` is not allowed inside a provide-method `if`/`while`/`for` body"));
-}
-
-#[test]
 fn a_typed_hole_in_a_host_acquisition_s_undo_is_not_refused() {
     let v = admit_src(String::from("service S { fn go(k: Str) -> Int }\ncomponent C provides s: S {\n  let store = effect Map.new() undo hole[Unit] \"release\"\n  provide s { fn go(k) = 1 }\n}"));
     assert!((v == ""));
@@ -46305,6 +46299,12 @@ fn a_typed_hole_in_an_extern_acquire_s_undo_is_not_refused() {
 fn a_validated_record_response_schema_is_closed__issue__3196_() {
     let ir = lower_to_ir(String::from("type Row = { name: Str } service S { emission validated fn get(p: Str) -> Row }"));
     assert!(str_has(&ir, "\"response_schema\": {\"type\": \"object\", \"properties\": {\"name\": {\"type\": \"string\"}}, \"required\": [\"name\"], \"additionalProperties\": false}"));
+}
+
+#[test]
+fn a_verified_effect_in_a_provide_method_if_arm_is_refused__t1_() {
+    let v = admit_src(String::from("service W { fn put(k: Str) }\ncomponent C provides w: W {\n  let store = effect Map.new() undo store.drop()\n  provide w { fn put(k) {\n      if (k == \"a\") {\n        verified effect store.insert(k, \"1\") undo store.remove(k)\n      }\n  } }\n}"));
+    assert!((v == "T1|a `verified effect` is not allowed inside a provide-method `if`/`while`/`for` body"));
 }
 
 #[test]

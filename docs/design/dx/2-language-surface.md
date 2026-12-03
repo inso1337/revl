@@ -553,9 +553,9 @@ Problem. The refusals an untrusted author can meet outside admit_profile.py
 have no `plain`, and every rewrapping result drops it: `_verdict_from_error`
 copies `code` and `str(error)` (src/revl/gate.py:214), `AdmitVerdict` has no
 field (src/revl/mcp/session.py:573, built at :6478), `ProposeResult` has none
-(src/revl/gate.py:522), `AdmitResult` (gate.py:500, the return of
+(src/revl/gate.py:522), `AdmitResult` (src/revl/gate.py:500, the return of
 `Gate.admit` at :885) is built from `verdict.code`/`verdict.message` only
-(:905), and `raise GateError(str(error))` repeats at gate.py:497, :857, :877,
+(:905), and `raise GateError(str(error))` repeats at src/revl/gate.py:497, :857, :877,
 :903, :1213, :1225, :1237, :1262, :1275, :1285. #3489 is merged, so the
 dependency is met.
 

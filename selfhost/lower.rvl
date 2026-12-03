@@ -38083,6 +38083,40 @@ component C provides s: S {
   assert v == ""
 }
 
+test "a bracket in a loop nested in a provide-method if arm is refused (T1)" {
+  let v = admit_src("""service W { fn put(k: Str) }
+component C provides w: W {
+  let store = effect Map.new() undo store.drop()
+  provide w { fn put(k) {
+      if (k == "a") {
+        var n = 0
+        while (n < 2) {
+          effect store.insert(k, "1") undo store.remove(k)
+          n += 1
+        }
+      }
+  } }
+}""")
+  assert v == "T1|a teardown-registering step (`effect`/`let-effect`/`await`) is not allowed inside a provide-method `while`/`for` body"
+}
+
+// issue #1963: the effect-statement rules (the section above `witnessed_extern_names`).
+// issue #3339: a bracket under `if` registers where it runs and is admitted.
+test "a bracket in a provide-method if arm is admitted" {
+  let v = admit_src("""service W { fn put(k: Str) }
+component C provides w: W {
+  let store = effect Map.new() undo store.drop()
+  provide w { fn put(k) {
+      if (k == "a") {
+        effect store.insert(k, "1") undo store.remove(k)
+      } else {
+        effect store.insert(k, "2") undo store.remove(k)
+      }
+  } }
+}""")
+  assert v == ""
+}
+
 test "a built-in constructor carries its argument type into the arm" {
   // `Ok(1)` types `Result[Int, Any]`: the argument reaches the arm that binds
   // it and the other side stays `Any`, exactly as the reference stamps it
@@ -39854,53 +39888,6 @@ component C provides w: W {
   assert v == "7|T1|a teardown-registering step (`effect`/`let-effect`/`await`) is not allowed inside a provide-method `while`/`for` body"
 }
 
-// issue #1963: the effect-statement rules (the section above `witnessed_extern_names`).
-// issue #3339: a bracket under `if` registers where it runs and is admitted.
-test "a bracket in a provide-method if arm is admitted" {
-  let v = admit_src("""service W { fn put(k: Str) }
-component C provides w: W {
-  let store = effect Map.new() undo store.drop()
-  provide w { fn put(k) {
-      if (k == "a") {
-        effect store.insert(k, "1") undo store.remove(k)
-      } else {
-        effect store.insert(k, "2") undo store.remove(k)
-      }
-  } }
-}""")
-  assert v == ""
-}
-
-test "a bracket in a loop nested in a provide-method if arm is refused (T1)" {
-  let v = admit_src("""service W { fn put(k: Str) }
-component C provides w: W {
-  let store = effect Map.new() undo store.drop()
-  provide w { fn put(k) {
-      if (k == "a") {
-        var n = 0
-        while (n < 2) {
-          effect store.insert(k, "1") undo store.remove(k)
-          n += 1
-        }
-      }
-  } }
-}""")
-  assert v == "T1|a teardown-registering step (`effect`/`let-effect`/`await`) is not allowed inside a provide-method `while`/`for` body"
-}
-
-test "a verified effect in a provide-method if arm is refused (T1)" {
-  let v = admit_src("""service W { fn put(k: Str) }
-component C provides w: W {
-  let store = effect Map.new() undo store.drop()
-  provide w { fn put(k) {
-      if (k == "a") {
-        verified effect store.insert(k, "1") undo store.remove(k)
-      }
-  } }
-}""")
-  assert v == "T1|a `verified effect` is not allowed inside a provide-method `if`/`while`/`for` body"
-}
-
 test "a typed hole in a host acquisition's undo is not refused" {
   let v = admit_src("""service S { fn go(k: Str) -> Int }
 component C provides s: S {
@@ -39928,6 +39915,19 @@ test "a validated record response schema is closed (issue #3196)" {
   // the record, and the validator is what accepted an undeclared member.
   let ir = lower_to_ir("type Row = { name: Str } service S { emission validated fn get(p: Str) -> Row }")
   assert str_has(ir, "\"response_schema\": {\"type\": \"object\", \"properties\": {\"name\": {\"type\": \"string\"}}, \"required\": [\"name\"], \"additionalProperties\": false}")
+}
+
+test "a verified effect in a provide-method if arm is refused (T1)" {
+  let v = admit_src("""service W { fn put(k: Str) }
+component C provides w: W {
+  let store = effect Map.new() undo store.drop()
+  provide w { fn put(k) {
+      if (k == "a") {
+        verified effect store.insert(k, "1") undo store.remove(k)
+      }
+  } }
+}""")
+  assert v == "T1|a `verified effect` is not allowed inside a provide-method `if`/`while`/`for` body"
 }
 
 test "a verified method effect with a site undo is refused (T1)" {
