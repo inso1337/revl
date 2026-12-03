@@ -554,6 +554,9 @@ IR_TOPLEVEL_FIELDS = frozenset({
     "rows",           # item 426 S1: the composition row table, emitted onto the
                       # document and copied onto the manifest, so it re-enters
                       # the frontend at the S3 admit round-trip
+    "remote_rows",    # issue #3352: the `remote` rows a document declares (peer
+                      # address and TLS pin), present only when one exists, so
+                      # the attested composition hash covers them
 })
 
 
