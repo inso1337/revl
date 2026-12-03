@@ -60,6 +60,14 @@ Without it the derivation would have no input that ever clears the bar.
     workflow-failure `details`, and exposes it through a query handler, so a
     failed run still carries the proof `revl recover` guarantees.
 
+  * SHARED operator semantics (issue #3874). A `bin`/`un` node in a workflow
+    body is rendered by the cordis tier's own `emit._binop`/`_bounded_i64`
+    (only the operand rendering is this sink's), so an Int `+ - *` or `-x`
+    traps past 2^63 through `revlI64` exactly like the main typescript tier —
+    never a silent 65-bit BigInt — and `==`, `!=` and `/` are admitted
+    (`revlEq`/`===`, true division) instead of refused. The helpers those
+    lowerings call ship verbatim in the emitted module.
+
 This is a CODE-GENERATION target. It emits the workflow/activity split, the
 derived saga, and the two-phase drain revl proves at compile time. It does NOT
 provide durable execution; a Temporal cluster runs it (§5).
@@ -82,11 +90,17 @@ from emit import (  # type: ignore[import-not-found]  # noqa: E402
     EmitError,
     _Ctx,
     _Scope,
+    _binop,
+    _bounded_i64,
     _ident,
     _literal,
     _mangle,
     _string,
     _ts_type,
+    _REVL_EQ_HELPER,
+    _REVL_I32_HELPER,
+    _REVL_I64_HELPER,
+    _REVL_STR_CMP_HELPER,
 )
 
 # revl `budgetMs` default (runtime.ts:880): a SINGLE Phase-2 total budget,
@@ -172,13 +186,20 @@ TEMPORAL_MODULE_RESERVED = frozenset({
     "REDACTED_ARG", "MIN_MATCHABLE_ARG", "argNeedles", "redactResidueError",
     # the durable residue sink activity
     "recordResidue",
+    # the shared binary-operator helpers (issue #3874): their constants and
+    # function names bind at module scope like any other scaffolding.
+    "REVL_I64_MIN", "REVL_I64_MAX", "revlI64",
+    "REVL_I32_MIN", "REVL_I32_MAX", "revlI32",
+    "revlEq", "revlStrCmp",
 })
 
 # The module scope an author name may not take is wider than the names the
 # module declares: the scaffolding also READS host globals (`Date.now()` for
 # the compensation budget in the abort path, `String(...)`, `new Set()`,
-# `Array.isArray` and `Object.values` in the redaction helpers, `undefined` for
-# a bracket's holder). An extern destructured as `Date`, or a component
+# `Array.isArray` and `Object.values` in the redaction helpers, `BigInt` /
+# `RangeError` in the shared `revlI64` bound, `Map`/`Math`/`Number` in
+# `revlEq`/`revlStrCmp`/a true-division operand, `undefined` for a bracket's
+# holder). An extern destructured as `Date`, or a component
 # declared as `export async function Date()`, would shadow the global for the
 # whole module, so the abort path would throw before the drain loop and no
 # compensation or residue record would run. `Promise` appears in the template
@@ -205,7 +226,8 @@ TEMPORAL_MODULE_RESERVED = frozenset({
 # `test_temporal_target.py` derives the read set from the emitted module, so a
 # global the template starts reading fails there until it is listed here.
 TEMPORAL_GLOBALS_READ = frozenset({
-    "Array", "Date", "Object", "Promise", "Set", "String", "undefined",
+    "Array", "BigInt", "Date", "Map", "Math", "Number", "Object", "Promise",
+    "RangeError", "Set", "String", "undefined",
 })
 
 TEMPORAL_MODULE_SCOPE = TEMPORAL_MODULE_RESERVED | TEMPORAL_GLOBALS_READ
@@ -468,21 +490,23 @@ def _walk_steps(steps: list, component: str, source: str,
 
 # ------------------------------------------------------------ expression sink
 
-_BIN_OPS = {
-    "+": "+", "-": "-", "*": "*", "%": "%",
-    "<": "<", "<=": "<=", ">": ">", ">=": ">=",
-    "and": "&&", "or": "||", "&&": "&&", "||": "||",
-}
 
-
-def _t_expr(node: Any, scope: "_Scope") -> str:
+def _t_expr(node: Any, scope: "_Scope", ctx: "_Ctx") -> str:
     """Render a Slice-1-allowlisted expression into Temporal workflow text.
 
     This is the sink's own small renderer, matched exactly to `_EXPR_ALLOWLIST`.
     It differs from the cordis `_expr` in only two places: a `config` field reads
     off the workflow `input` object (a Temporal workflow's argument), and a
     crossing `call` is emitted as an activity call rather than a `ctx.<key>`
-    method call. A literal, name, field, or arithmetic node renders identically."""
+    method call. A literal, name, or field node renders identically.
+
+    Binary and unary operators do NOT render identically — they are SHARED with
+    the cordis tier: `bin` delegates to `emit._binop` and unary `-` to
+    `emit._bounded_i64`, with `_t_expr` passed as the operand renderer, so an
+    Int `+ - *` (or `-x`) traps through `revlI64` past 2^63 exactly like the
+    main typescript tier and `==`/`!=`/`/` are admitted (`revlEq`/`===`, true
+    division) instead of refused, while an operand that is a `config` read or
+    a crossing call keeps its workflow shape (issue #3874)."""
     if not isinstance(node, dict):
         raise EmitError(f"malformed expression: {node!r}")
     kind = node.get("kind")
@@ -499,25 +523,33 @@ def _t_expr(node: Any, scope: "_Scope") -> str:
         # declaration (issue #3391: `fetch_` declared, `fetch` read).
         return _ident(node.get("id" if kind == "name" else "name"), "local")
     if kind == "field":
-        return f"{_t_expr(node.get('target'), scope)}.{_ident(node.get('name'), 'field')}"
+        return f"{_t_expr(node.get('target'), scope, ctx)}.{_ident(node.get('name'), 'field')}"
     if kind == "un":
         op = node.get("op")
         if op == "!":
-            return f"(!{_t_expr(node.get('operand'), scope)})"
+            return f"(!{_t_expr(node.get('operand'), scope, ctx)})"
         if op == "-":
-            return f"(-{_t_expr(node.get('operand'), scope)})"
+            operand = _t_expr(node.get("operand"), scope, ctx)
+            # Same bound the cordis `un` arm imposes (issue #3874): BigInt
+            # negation is unbounded, so an Int `-x` traps past 2^63 through
+            # `revlI64` and an Int32 one through `revlI32`, like every tier.
+            if node.get("operands") == "Int":
+                return _bounded_i64(f"-{operand}", ctx)
+            if node.get("operands") == "Int32":
+                return f"revlI32(-{operand})"
+            return f"(-{operand})"
         raise EmitError(f"unsupported unary operator {op!r} for --target temporal")
     if kind == "bin":
-        op = _BIN_OPS.get(node.get("op"))
-        if op is None:
-            raise EmitError(
-                f"unsupported binary operator {node.get('op')!r} for --target temporal")
-        return f"({_t_expr(node.get('left'), scope)} {op} {_t_expr(node.get('right'), scope)})"
+        # Issue #3874: the operator semantics are the cordis tier's — share
+        # `_binop` rather than re-spelling operators here, so an Int `+ - *`
+        # traps on overflow and `==`/`!=`/`/` work exactly as on the main
+        # typescript tier. Only the OPERAND rendering is this sink's.
+        return _binop(node, ctx, expr=lambda n, _c: _t_expr(n, scope, ctx))
     if kind == "call" and "target" in node:
         # a nested crossing used as an argument — render as an activity call
-        return _activity_call(node, scope)
+        return _activity_call(node, scope, ctx)
     if kind == "fn":
-        args = ", ".join(_t_expr(a, scope) for a in node.get("args") or [])
+        args = ", ".join(_t_expr(a, scope, ctx) for a in node.get("args") or [])
         return f"{_mangle(_ident(node.get('name'), 'function'))}({args})"
     raise EmitError(
         f"expression kind {kind!r} has no --target temporal rendering "
@@ -546,12 +578,12 @@ def _crossing_label(call: dict) -> str:
     return f"{key}.{call.get('method')}"
 
 
-def _activity_call(call: dict, scope: "_Scope") -> str:
-    args = ", ".join(_t_expr(a, scope) for a in call.get("args") or [])
+def _activity_call(call: dict, scope: "_Scope", ctx: "_Ctx") -> str:
+    args = ", ".join(_t_expr(a, scope, ctx) for a in call.get("args") or [])
     return f"{_activity_name(call)}({args})"
 
 
-def _redaction_args(node: Any, scope: "_Scope") -> str:
+def _redaction_args(node: Any, scope: "_Scope", ctx: "_Ctx") -> str:
     """A lazy TS thunk over the runtime values `node` (a compensate call or an
     undo expression) touches, for the residue-error redaction funnel (item 421
     F7): a failed compensation's error text can embed any of these values, so
@@ -580,7 +612,7 @@ def _redaction_args(node: Any, scope: "_Scope") -> str:
             return
         kind = n.get("kind")
         if kind in ("name", "var", "config", "field"):
-            text = _t_expr(n, scope)
+            text = _t_expr(n, scope, ctx)
             if text not in seen:
                 seen.add(text)
                 exprs.append(text)
@@ -835,10 +867,10 @@ def _render_component(comp: dict, ir: dict, ctx: "_Ctx", index: "_Index",
                     # compensation is a safe no-op if the forward never landed.
                     body.append(
                         f"{indent}saga.push({{ name: {_string(_crossing_label(comp_call))}, "
-                        f"run: async () => {{ await {_activity_call(comp_call, scope)} }}, "
-                        f"args: {_redaction_args(comp_call.get('args') or [], scope)} }})  "
+                        f"run: async () => {{ await {_activity_call(comp_call, scope, ctx)} }}, "
+                        f"args: {_redaction_args(comp_call.get('args') or [], scope, ctx)} }})  "
                         f"// write-ahead: registered before the forward await")
-                body.append(f"{indent}await {_activity_call(fwd, scope)}")
+                body.append(f"{indent}await {_activity_call(fwd, scope, ctx)}")
             elif kind in ("effect", "let-effect"):
                 acquire = step["acquire"]
                 register_reachable(acquire)
@@ -881,35 +913,35 @@ def _render_component(comp: dict, ir: dict, ctx: "_Ctx", index: "_Index",
                     body.append(
                         f"{indent}saga.push({{ name: {_string(bind + '.undo')}, "
                         f"run: async () => {{ if ({bind} !== undefined) "
-                        f"{{ await {_t_expr(step['undo'], scope)} }} }}, "
-                        f"args: {_redaction_args(step['undo'], scope)} }})  "
+                        f"{{ await {_t_expr(step['undo'], scope, ctx)} }} }}, "
+                        f"args: {_redaction_args(step['undo'], scope, ctx)} }})  "
                         f"// write-ahead: no-op if the acquire never landed")
-                    body.append(f"{indent}{bind} = await {_t_expr(acquire, scope)}")
+                    body.append(f"{indent}{bind} = await {_t_expr(acquire, scope, ctx)}")
                 elif step.get("undo") is not None:
                     body.append(
                         f"{indent}saga.push({{ name: {_string('undo')}, "
-                        f"run: async () => {{ await {_t_expr(step['undo'], scope)} }}, "
-                        f"args: {_redaction_args(step['undo'], scope)} }})  "
+                        f"run: async () => {{ await {_t_expr(step['undo'], scope, ctx)} }}, "
+                        f"args: {_redaction_args(step['undo'], scope, ctx)} }})  "
                         f"// write-ahead: registered before the forward await")
-                    body.append(f"{indent}await {_t_expr(acquire, scope)}")
+                    body.append(f"{indent}await {_t_expr(acquire, scope, ctx)}")
                 elif bind is not None:
-                    body.append(f"{indent}const {bind} = await {_t_expr(acquire, scope)}")
+                    body.append(f"{indent}const {bind} = await {_t_expr(acquire, scope, ctx)}")
                 elif wundo is not None:
-                    body.append(f"{indent}const {holder} = await {_t_expr(acquire, scope)}")
+                    body.append(f"{indent}const {holder} = await {_t_expr(acquire, scope, ctx)}")
                 else:
-                    body.append(f"{indent}await {_t_expr(acquire, scope)}")
+                    body.append(f"{indent}await {_t_expr(acquire, scope, ctx)}")
                 if wundo is not None:
                     label = str(acquire.get("name")) + ".undo"
                     body.append(f"{indent}if ({holder}.kind === 'Ok') {{")
                     body.append(
                         f"{indent}  saga.push({{ name: {_string(label)}, "
-                        f"run: async () => {{ await {_t_expr(undo_fn, scope)} }}, "
-                        f"args: {_redaction_args(undo_fn, scope)} }})  "
+                        f"run: async () => {{ await {_t_expr(undo_fn, scope, ctx)} }}, "
+                        f"args: {_redaction_args(undo_fn, scope, ctx)} }})  "
                         f"// item 243: declared inverse, registered on Ok"
                     )
                     body.append(f"{indent}}}")
             elif kind == "if":
-                body.append(f"{indent}if ({_t_expr(step['cond'], scope)}) {{")
+                body.append(f"{indent}if ({_t_expr(step['cond'], scope, ctx)}) {{")
                 emit_steps(step.get("then") or [], indent + "  ")
                 if step.get("else"):
                     body.append(f"{indent}}} else {{")
@@ -1155,6 +1187,20 @@ def emit_temporal(ir: dict, *, runtime_import: str = "@temporalio/workflow") -> 
         "  }",
         "  return text",
         "}",
+        "",
+        "// The binary-operator helpers the workflow body's operators lower to, shared",
+        "// VERBATIM with the cordis tier's module (issue #3874: `_t_expr` renders a",
+        "// `bin` through the same `emit._binop`, so an Int `+ - *` here traps past",
+        "// 2^63 through `revlI64` exactly like the main typescript tier, `==`/`!=`",
+        "// go through `revlEq`, Str ordering through `revlStrCmp`, and Int32 through",
+        "// `revlI32`). Same texts, so one guarantee does not read as two bugs.",
+        _REVL_I64_HELPER,
+        "",
+        _REVL_I32_HELPER,
+        "",
+        _REVL_EQ_HELPER,
+        "",
+        _REVL_STR_CMP_HELPER,
         "",
     ]
     out.extend(rendered)
