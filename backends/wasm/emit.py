@@ -1114,7 +1114,7 @@ class _ComponentEmitter:
             raise EmitError(
                 f"{where}: functional record update `{{r | f = e}}` is not "
                 "emitted by the wasm backend yet (implemented tiers: python, "
-                "typescript) — see docs/records.md §6; lift it into a helper fn instead")
+                "typescript, rust, go, java) — see docs/records.md §6; lift it into a helper fn instead")
         if kind == "maplit":
             raise EmitError(
                 f"{where}: the Map value type is not lowerable on this tier yet — "
@@ -5494,6 +5494,8 @@ class _V3Emitter:
             return self._if_expr(node, scope, where, expected)
         if kind == "record":
             return self._record_expr(node, scope, where, expected)
+        if kind == "record_update":
+            return self._record_update_expr(node, scope, where, expected)
         if kind == "list":
             return self._list_expr(node, scope, where, expected)
         if kind == "interp":
@@ -5508,11 +5510,6 @@ class _V3Emitter:
             raise EmitError(
                 f"{where}: the Map value type is not lowerable on this tier yet — "
                 f"no representation here; use a hosted backend")
-        if kind == "record_update":
-            raise EmitError(
-                f"{where}: functional record update `{{r | f = e}}` is not "
-                "emitted by the wasm backend yet (implemented tiers: python, "
-                "typescript) — see docs/records.md §6; lift it into a helper fn instead")
         if kind in ("optfield", "optcall"):
             raise EmitError(
                 f"{where}: optional chaining (`?.`) is not yet lowerable on the "
@@ -6250,6 +6247,46 @@ class _V3Emitter:
         finally:
             self._release_tmp()
         return _E("\n      ".join(lines), ty)
+
+    def _record_update_expr(self, node: dict, scope: _Scope, where: str,
+                            expected: str | None) -> _E:
+        # functional record update (docs/records.md §6, issue #3830 wasm
+        # tier): a record is a flat 8-byte-slot array in linear memory, so the
+        # update allocates a fresh block, memory.copy's the base into it, then
+        # stores each updated field at its declared offset - a fresh value,
+        # the base untouched, each update expression evaluated in order
+        # against the same base.
+        base_node = node.get("base")
+        base_ty = self._infer_type(base_node, scope)
+        fields = self._record_fields(base_ty)
+        if fields is None:
+            raise EmitError(
+                f"{where}: cannot infer the record type of a record update's "
+                "base - annotate the binding")
+        updates = {k: v for k, v in (node.get("updates") or [])}
+        tmp = self._acquire_tmp()
+        try:
+            base = self._expr(base_node, scope, where, base_ty)
+            size = _SLOT * len(fields)
+            lines = [f"(call $alloc (i32.const {size}))",
+                     f"(local.set ${tmp})",
+                     f"(memory.copy (local.get ${tmp}) {base.wat} "
+                     f"(i32.const {size}))"]
+            for position, (name, ftype) in enumerate(fields.items()):
+                if name not in updates:
+                    continue
+                value = self._expr(updates[name], scope, where, ftype)
+                if _is_unit_type(value.ty):
+                    raise EmitError(f"{where}: record field {name!r} is void")
+                self._check_type(value.ty, f"{where}: field {name!r}")
+                offset = _SLOT * position
+                address = (f"(i32.add (local.get ${tmp}) (i32.const {offset}))"
+                           if offset else f"(local.get ${tmp})")
+                lines.append(self._slot_store(address, value.wat, value.ty))
+            lines.append(f"(local.get ${tmp})")
+        finally:
+            self._release_tmp()
+        return _E("\n      ".join(lines), base_ty)
 
     # -- tagged unions (variants, Opt, Result): [u32 tag][pad][slot payload] --
 

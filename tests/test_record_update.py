@@ -125,25 +125,24 @@ def test_typescript_emits_spread():
     assert "{ ...p, x:" in out
 
 
-# ---------------------------------------------------------------- refusals
+# ---------------------------------------------------------------- emission
 
-@pytest.mark.parametrize("backend,tier", [
-    ("wasm", "wasm"),
-])
-def test_deferred_tiers_refuse_naming_the_tier(backend, tier):
-    sys.path.insert(0, str(ROOT / "backends" / backend))
+def test_wasm_emits_the_memory_copy_clone():
+    # issue #3830 wasm tier (the last deferred tier): the update allocates a
+    # fresh block, memory.copy's the base into it, and stores the updated
+    # fields at their declared slot offsets.
+    sys.path.insert(0, str(ROOT / "backends" / "wasm"))
     try:
         spec = importlib.util.spec_from_file_location(
-            f"emit_ru_{backend}", ROOT / "backends" / backend / "emit.py")
+            "emit_ru_wasm", ROOT / "backends" / "wasm" / "emit.py")
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        with pytest.raises(ValueError) as excinfo:
-            module.emit(compile_source(POINT + MOVE))
+        out = module.emit(compile_source(POINT + MOVE))
     finally:
-        sys.path.remove(str(ROOT / "backends" / backend))
-    message = str(excinfo.value)
-    assert tier in message
-    assert "python" in message and "typescript" in message
+        sys.path.remove(str(ROOT / "backends" / "wasm"))
+    text = "\n".join(out.values()) if isinstance(out, dict) else str(out)
+    assert "(memory.copy (local.get $__revl_tmp) (local.get $p_p) (i32.const 16))" in text
+    assert "(i64.store (local.get $__revl_tmp)" in text
 
 
 # ------------------------------------------------- block arms (§4, deferred)

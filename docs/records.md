@@ -135,7 +135,7 @@ documents are byte-identical:
 
 | form | python | typescript | rust | java | go | wasm |
 |---|---|---|---|---|---|---|
-| record update | ✅ spread | ✅ spread | ✅ struct update | ✅ ctor copy | ✅ IIFE copy | refused |
+| record update | ✅ spread | ✅ spread | ✅ struct update | ✅ ctor copy | ✅ IIFE copy | ✅ memory.copy clone |
 | block arms | ✅ lift | ✅ lift | ✅ lift | ✅ lift | ✅ lift | ✅ lift |
 
 Block arms lower to a helper fn + call (see §5), so every tier that emits a
@@ -147,8 +147,8 @@ issue #3830); Go lowers to a typed struct copy in an IIFE
 (`func() T { u := base; u.F = e; ...; return u }()` — a Go struct value copies
 on assignment), issue #3830; Java lowers to a fresh constructor call with every
 field in declaration order (`new T(e, base.f, ...)` — the class ctor takes
-them all), issue #3830; Wasm needs a
-linear-memory clone routine — each is mechanical but unproven, and an
+them all), issue #3830; Wasm clones the base block with `memory.copy` and
+stores the updated fields at their declared slot offsets, issue #3830. — each is mechanical but unproven, and an
 unverified emitter is worse than a loud refusal on a tier whose contract is
 byte-exact output.
 

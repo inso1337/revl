@@ -941,6 +941,49 @@ fn render_record(node: Any, s: Scope, expected: Str, depth: Int) -> WExpr {
   return { wat: lines.join(newline().concat("      ")), ty: ty }
 }
 
+// `_record_update_expr` (docs/records.md §6, issue #3830 wasm tier): a record
+// is a flat 8-byte-slot array in linear memory, so the update allocates a fresh
+// block, memory.copy's the base into it, then stores each updated field at its
+// declared offset - a fresh value, the base untouched, each update expression
+// evaluated in order against the same base. The base scratch is acquired at
+// this depth and the base/update expressions lower one level deeper.
+fn render_record_update(node: Any, s: Scope, expected: Str, depth: Int) -> WExpr {
+  let base_node = value_field(node, "base")
+  let ty = infer_val_ty(base_node, s)
+  let spec = value_field(s.rectypes, ty)
+  if (ty == "" || value_is_null(spec)) {
+    return { wat: `<<UNSUPPORTED-RECORD_UPDATE-BASE:${ty}>>`, ty: "" }
+  }
+  let fieldsMap = value_field(spec, "fields")
+  let order = value_keys(fieldsMap)
+  let tmp = tmp_name(s.tmp, depth)
+  let bev = render_expr(base_node, s, ty, depth + 1)
+  let size = 8 * order.length()
+  var lines = [
+    `(call $alloc (i32.const ${num_str(size)}))`,
+    `(local.set $${tmp})`,
+    `(memory.copy (local.get $${tmp}) ${bev.wat} (i32.const ${num_str(size)}))`
+  ]
+  var upd: Map[Str, Any] = Map.empty()
+  for (pair of value_list(value_field(node, "updates"))) {
+    upd = upd.set(value_str(value_at(pair, 0)), value_at(pair, 1))
+  }
+  var i = 0
+  for (fname of order) {
+    let u = value_field(upd, fname)
+    if (!value_is_null(u)) {
+      let ftype = value_str(value_field(fieldsMap, fname))
+      let ev = render_expr(u, s, ftype, depth + 1)
+      var addr = `(local.get $${tmp})`
+      if (i > 0) { addr = `(i32.add (local.get $${tmp}) (i32.const ${num_str(8 * i)}))` }
+      lines = lines.push(slot_store(addr, ev.wat, ev.ty))
+    }
+    i = i + 1
+  }
+  lines = lines.push(`(local.get $${tmp})`)
+  return { wat: lines.join(newline().concat("      ")), ty: ty }
+}
+
 // The max allocation-nesting depth reached anywhere under `node`, or -1 for a
 // subtree with no allocation. A record/list acquires at `base` and lowers its
 // children at `base+1`; the reference mints `__revl_tmp_n1..nD` (`_tmp_extra`)
@@ -951,6 +994,15 @@ fn expr_max_depth(node: Any, base: Int) -> Int {
   if (k == "record") {
     var m = base
     for (pair of value_list(value_field(node, "fields"))) {
+      let cm = expr_max_depth(value_list(pair)[1], base + 1)
+      if (cm > m) { m = cm }
+    }
+    return m
+  }  if (k == "record_update") {
+    var m = base
+    let bcm = expr_max_depth(value_field(node, "base"), base + 1)
+    if (bcm > m) { m = bcm }
+    for (pair of value_list(value_field(node, "updates"))) {
       let cm = expr_max_depth(value_list(pair)[1], base + 1)
       if (cm > m) { m = cm }
     }
@@ -1646,6 +1698,7 @@ fn render_inner(node: Any, s: Scope, expected: Str, depth: Int) -> WExpr {
   if (k == "un") { return render_un(node, s, depth) }
   if (k == "list") { return render_list(node, s, expected, depth) }
   if (k == "record") { return render_record(node, s, expected, depth) }
+  if (k == "record_update") { return render_record_update(node, s, expected, depth) }
   if (k == "field") { return render_field(node, s, depth) }
   if (k == "index") { return render_index(node, s, depth) }
   if (k == "len") { return render_len(node, s, depth) }

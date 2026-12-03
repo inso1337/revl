@@ -102,6 +102,7 @@ from _boundary_witness import assert_boundary_witness  # noqa: E402
 
 CORPUS_DIR = ROOT / "tests" / "fixtures" / "emit_wasm_corpus"
 CORPUS = [
+    "record_update.rvl",  # issue #3830 wasm tier: functional record update (memory.copy clone)
     "helper_named_fns.rvl",  # issue #1756: user fns named `int_add`, `alloc`,
                              # `str_concat` beside the helpers of those names
     "scratch_names.rvl",
