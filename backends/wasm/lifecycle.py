@@ -91,6 +91,10 @@ def classify(ir: dict, test: dict) -> tuple[bool, str]:
     for step in test.get("body") or []:
         kind = step.get("step")
         if kind == "load":
+            if step.get("refused"):
+                return (False,
+                        f"loads `{step.get('component')}` with `refused` — a refused-load "
+                        "assertion lowers only on the py tier (issue #3787)")
             if step.get("config"):
                 return (False,
                         f"loads `{step.get('component')}` with a `config` block — "

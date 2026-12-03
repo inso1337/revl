@@ -2652,6 +2652,8 @@ def _rewrite_component_stmt(stmt, val_renames, type_renames,
     elif isinstance(stmt, _ast.LoadStmt):
         for _, value, _ in stmt.config:
             walk(value)
+        if stmt.bind:
+            bound.add(stmt.bind)
     elif isinstance(stmt, _ast.CallStmt):
         for arg in stmt.args:
             walk(arg)

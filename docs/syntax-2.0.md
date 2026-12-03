@@ -1051,13 +1051,14 @@ self-hosted lexer's token stream (§11) is unchanged.
 decl     := ... | ['lifecycle'] test
 test     := 'test' STRING '{' (lcstmt | stmt)* '}'
 lcstmt   := 'load' IDENT ['with' '{' (IDENT ':' expr)* '}']   // instantiate
+          | 'let' IDENT '=' 'load' IDENT ['with' '{' (IDENT ':' expr)* '}'] 'refused'
           | 'unload' IDENT                                     // revert
           | ['let' IDENT '='] 'call' IDENT '.' IDENT '(' expr* ')'
           | 'assert' 'no_residue'
           | 'assert' expr
 ```
 
-Six statements, no new expression forms. `stmt` (the pure statement set) is
+Six statement forms, no new expression forms. `stmt` (the pure statement set) is
 *not* admitted in a lifecycle body and `lcstmt` is not admitted in a pure
 one. Each is refused by name, not by a parse error:
 
@@ -1094,6 +1095,16 @@ compile error, not a runtime surprise.
   error is reported at the next call. Python keeps that difference deliberately,
   because the #1895 and #1859 tests load a component whose body raises on
   purpose and assert what it left behind (issue #2452).
+- **`let why = load C with { field: expr, … } refused`** asserts that `C`'s
+  activation is *refused* and binds the refusal text to `why` (a `Str`),
+  instead of failing the test. The `with` clause is checked exactly as for a
+  plain `load`. If the activation is refused, `why` is the refusal message —
+  so a test can assert it names the offending path and not the content —
+  and the refused fiber is torn down with the load, so `assert no_residue`
+  still holds afterwards. If the activation unexpectedly succeeds, the test
+  fails. A refused load leaves nothing loaded: a later `call` through `C`'s
+  key or `unload C` is a compile error. A bare `load … refused` without a
+  binding is a parse error. (Issue #3787; lowers on the py tier.)
 - **`unload C`** disposes the instance, running its accumulated inverses
   newest-first (R1) and withdrawing its provisions (R5). Unloading a
   component that is not loaded is a compile error.

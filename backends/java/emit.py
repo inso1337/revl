@@ -5167,6 +5167,9 @@ def _v3_lifecycle_step(step: dict, ctx: _V3Ctx, where: str,
     kind = step.get("step")
     if kind == "load":
         name = step["component"]
+        if step.get("refused"):
+            raise EmitError(f"{where}: `load {name} ... refused` lowers only on the py "
+                            "tier (issue #3787)")
         template = templates.get(name)
         if template is None:  # pragma: no cover — the lowerer rejects it
             raise EmitError(f"{where}: no component named {name!r}")
