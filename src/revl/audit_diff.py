@@ -192,6 +192,12 @@ def audit_report(ir: dict, spec_results: dict | None = None) -> dict:
         # last recorded result. ADDITIVE and present only when a fn states a
         # spec, so every other composition's audit is byte-identical.
         **_function_specs_surface(ir, spec_results),
+        # issue #3851: the route table — one entry per routed operation, with
+        # its method, path, op (`Service.op`), handling component, the
+        # credential it binds and the capabilities the handler can reach.
+        # ADDITIVE and present only when the composition declares a route, so
+        # a route-free composition's audit is byte-identical to before.
+        **_routes_surface(ir),
     }
 
 
@@ -248,6 +254,51 @@ def _secrets_surface(ir: dict) -> dict:
     (the same conditional-presence discipline as `_parallel_plan_surface`)."""
     table = _secrets_table(ir)
     return {"secrets": table} if table else {}
+
+
+def _routes_surface(ir: dict) -> dict:
+    """The additive `routes` audit key (issue #3851), or `{}` when the
+    composition declares no route, so a route-free audit stays byte-identical
+    (the same conditional-presence discipline as `_secrets_surface`).
+
+    One entry per routed service operation: HTTP method and path, the
+    operation as `Service.op`, the component whose `provide` step serves that
+    service, the credential the route binds (`auth`, absent when the route
+    binds none), and the capabilities the handler can reach — its injected
+    `requires` plus the capability labels its own emissions may cross. Sorted
+    for a deterministic document."""
+    from .boundary import _boundary  # noqa: PLC0415 — lazy, avoids import cycle
+
+    handler_of: dict[str, str] = {}
+    for comp in ir.get("components") or []:
+        for step in comp.get("body") or []:
+            if step.get("step") == "provide" and step.get("service"):
+                handler_of.setdefault(step["service"], comp.get("name"))
+    inject_of = {entry.get("name"): list(entry.get("inject") or [])
+                 for entry in (ir.get("manifest") or {}).get("components") or []}
+    boundary = _boundary(ir)
+    routes = []
+    for service, svc in (ir.get("services") or {}).items():
+        for op, method in (svc.get("methods") or {}).items():
+            route = method.get("route")
+            if not route:
+                continue
+            component = handler_of.get(service)
+            caps = set(inject_of.get(component) or [])
+            stats = boundary.get(component) or {}
+            caps |= set((stats.get("capabilities") or {}).keys())
+            entry = {
+                "method": str(route.get("method") or "").upper(),
+                "path": route.get("path"),
+                "op": f"{service}.{op}",
+                "component": component,
+                "capabilities": sorted(caps),
+            }
+            if route.get("auth"):
+                entry["auth"] = route["auth"]
+            routes.append(entry)
+    routes.sort(key=lambda r: (r["path"] or "", r["method"], r["op"]))
+    return {"routes": routes} if routes else {}
 
 
 def spec_results_from_report(report: dict) -> dict:
