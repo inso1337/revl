@@ -694,7 +694,8 @@ def admit(bundle_dir: Path | str, *, trust: TrustStore,
             return _refusal(LINK_SIGNATURE,
                             f"the staged bundle carries no {ATTESTATION_NAME}: "
                             "there is no chain to verify, so it is refused "
-                            "rather than admitted unattested")
+                            "rather than admitted unattested — sign it with "
+                            "`revl attest BUNDLE --key PATH --signer ID`")
         attestation = attest.load_attestation(str(path))
 
     # (a) signer: is this key_id one this receiver trusts, and not revoked?
