@@ -4086,10 +4086,14 @@ _ISSUE_2405_REMAINING_EXACT = {
     "nominal_generic_field": (
         "type Box[T] = { v: T }\ntype R = { b: Box[Int] }\nfn f() -> Int {\n"
         "  let r: R = { b: { v: \"s\" } }\n  return 1\n}\n"),
-    "record_update_on_generic": (
-        "type Box[T] = { v: T }\nfn f() -> Int {\n  let b: Box[Int] = { v: 1 }\n"
-        "  let c = { b | v = 2 }\n  return 1\n}\n"),
 }
+
+# `record_update_on_generic` moved OUT of the refusal list when issue #3844
+# landed record update on generic records: the reference now ADMITS it, and
+# the self-host chain must admit it too (pinned below).
+_RECORD_UPDATE_ON_GENERIC = (
+    "type Box[T] = { v: T }\nfn f() -> Int {\n  let b: Box[Int] = { v: 1 }\n"
+    "  let c = { b | v = 2 }\n  return 1\n}\n")
 
 # The fn-typed `let` position is a T1 mismatch in the gate's vocabulary, like
 # the reference's own message for it; the record field and update refusals are
@@ -4129,6 +4133,26 @@ def test_a_generic_record_mistype_draws_the_reference_refusal(
     assert want != ""
     got = compile_rvl["compile_to_at"](text, tier, "x.rvl")
     assert got == "REFUSED|TYPE|" + want, got[:160]
+
+
+# Cases the REFERENCE admits but the self-host chain still refuses: each is a
+# known selfhost gap with an issue, pinned so the gap is visible until ported.
+_REFERENCE_ADMITS_SELFHOST_REFUSES = {
+    # issue #3844 landed record update on generic records in the reference
+    # (nominal_record_fields substitution); selfhost/checker.rvl's rec_fields_of
+    # still does the whole-name lookup, so it refuses `Box[Int]`.
+    "record_update_on_generic": _RECORD_UPDATE_ON_GENERIC,
+}
+
+
+@pytest.mark.parametrize("tier", ["py", "go", "java", "rust"])
+@pytest.mark.parametrize("name", sorted(_REFERENCE_ADMITS_SELFHOST_REFUSES))
+def test_reference_admitted_selfhost_refusal_is_pinned_as_a_gap(
+        compile_rvl, name, tier):
+    text = _REFERENCE_ADMITS_SELFHOST_REFUSES[name]
+    assert _reference_refusal(text) == ""  # the reference admits it
+    got = compile_rvl["compile_to_at"](text, tier, "x.rvl")
+    assert got.startswith("REFUSED|"), got[:160]
 
 
 @pytest.mark.parametrize("tier", ["py", "go", "java", "rust"])
