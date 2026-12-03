@@ -6144,6 +6144,9 @@ def _emit_ts_lifecycle_tests(tests: list, types: dict, functions: list,
             kind = step.get("step")
             if kind == "load":
                 component = step["component"]
+                if step.get("refused"):
+                    raise EmitError(f"lifecycle test {test.get('name')!r}: `load {component} "
+                                    "... refused` lowers only on the py tier (issue #3787)")
                 cfg = step.get("config") or {}
                 cfg_items = ", ".join(
                     f"{_ident(field, 'config field')}: {_expr(value, ctx)}"

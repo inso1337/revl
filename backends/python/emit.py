@@ -6617,9 +6617,36 @@ def _lifecycle_step(out: "_Lines", indent: int, step: dict, where: str) -> None:
         component = _ident(step["component"], "component name")
         config = ", ".join(f"{name!r}: {_expr(value)}"
                            for name, value in (step.get("config") or {}).items())
-        out.add(indent, f"_revl_fibers[{component!r}] = _revl_plug(_revl_root, {component}, {{{config}}})")
-        out.add(indent, "await _revl_settle()")
-        out.add(indent, f"_revl_load_failed(_revl_fibers[{component!r}], {component!r}, {where!r})")
+        if step.get("refused"):
+            # issue #3787: `let why = load C with { ... } refused` asserts the
+            # activation was refused and binds the refusal text to `why`. The
+            # fiber is still tracked (the `finally` disposes it, so a refused
+            # load leaves no residue), but `_revl_load_failed` raising is the
+            # expected outcome here: catch it as the binding's value, and fail
+            # the test if the load unexpectedly activated.
+            bind = _ident(step["bind"], "lifecycle binding")
+            out.add(indent, "try:")
+            out.add(indent + 1, f"_revl_fibers[{component!r}] = _revl_plug(_revl_root, {component}, {{{config}}})")
+            out.add(indent + 1, "await _revl_settle()")
+            out.add(indent + 1, f"_revl_load_failed(_revl_fibers[{component!r}], {component!r}, {where!r})")
+            out.add(indent, "except AssertionError as _revl_refusal:")
+            out.add(indent + 1, f"{bind} = str(_revl_refusal)")
+            # a refused activation never landed, so its fiber is torn down
+            # here exactly as an `unload` tears a live one down — leaving it
+            # attached would read as residue at `assert no_residue` (R4).
+            out.add(indent + 1, f"_revl_fiber = _revl_fibers.pop({component!r})")
+            out.add(indent + 1, "try:")
+            out.add(indent + 2, "await _revl_fiber.dispose()")
+            out.add(indent + 1, "except Exception:")
+            out.add(indent + 2, "pass")
+            out.add(indent + 1, "_REVL_INVERSE_RESIDUE.extend(_revl_collect_inverse_residue(_revl_fiber))")
+            out.add(indent + 1, "await _revl_settle()")
+            out.add(indent, "else:")
+            out.add(indent + 1, f"raise AssertionError({f'{where}: load {component} was expected to be refused, but it activated'!r})")
+        else:
+            out.add(indent, f"_revl_fibers[{component!r}] = _revl_plug(_revl_root, {component}, {{{config}}})")
+            out.add(indent, "await _revl_settle()")
+            out.add(indent, f"_revl_load_failed(_revl_fibers[{component!r}], {component!r}, {where!r})")
     elif kind == "unload":
         component = _ident(step["component"], "component name")
         out.add(indent, f"_revl_fiber = _revl_fibers.pop({component!r})")

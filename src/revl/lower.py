@@ -6877,10 +6877,29 @@ def _lower_lifecycle_body(decl: TestDecl, program: Program, services: dict, file
                 )
             config = _lower_lifecycle_config(stmt, comp, filename, scope, callables,
                                              type_env, types)
+            node = {"step": "load", "component": comp.name, "config": config}
+            if stmt.refused:
+                # issue #3787: `let why = load C with { ... } refused` binds the
+                # refusal text (a Str) when the activation is refused. A refused
+                # activation never lands, so the component is NOT loaded here:
+                # a later `call` through its key or `unload C` is a compile
+                # error, exactly as if the load had never been written.
+                if stmt.bind in scope:
+                    raise RevlError(filename, stmt.line,
+                                    f"`{stmt.bind}` is already declared in this lifecycle test",
+                                    hint="bindings are test-scoped, not block-scoped — "
+                                         "sibling branches share one namespace; rename "
+                                         "or reuse the existing binding")
+                scope[stmt.bind] = False
+                type_env[stmt.bind] = "Str"
+                node["refused"] = True
+                node["bind"] = _predeclared_mangle(stmt.bind)
+                body.append(node)
+                continue
             for key, _svc, _line in comp.provides:
                 provided[key] = comp.name
             loaded[comp.name] = comp
-            body.append({"step": "load", "component": comp.name, "config": config})
+            body.append(node)
         elif isinstance(stmt, UnloadStmt):
             if stmt.component not in loaded:
                 if stmt.component not in components:

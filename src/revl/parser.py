@@ -2310,6 +2310,11 @@ class LoadStmt:
     component: str
     config: list[tuple[str, object, int]]   # (field, expr, line)
     line: int
+    # issue #3787: `let why = load C with { ... } refused` binds the refusal
+    # text (a Str) when the activation is refused, instead of failing the
+    # test. A plain `load` keeps bind=None, refused=False.
+    bind: str | None = None
+    refused: bool = False
 
 
 @dataclass
@@ -8586,23 +8591,7 @@ class Parser:
         tok = self.peek()
         if tok.kind == "ident" and tok.value == "load":
             self.next()
-            component = self.expect("ident", what="a component name").value
-            config: list[tuple[str, object, int]] = []
-            if self.at("kw", "with"):
-                self.next()
-                self.expect("{")
-                while not self.at("}"):
-                    fline = self.peek().line
-                    field = self._name("a config field name")
-                    self.expect(":")
-                    config.append((field, self.pure_expr(), fline))
-                    if self.at(","):
-                        self.next()
-                self.expect("}")
-            return LoadStmt(component, config, tok.line)
-        if tok.kind == "ident" and tok.value == "unload":
-            self.next()
-            return UnloadStmt(self.expect("ident", what="a component name").value, tok.line)
+            return self._load_stmt(tok, bind=None)
         if tok.kind == "kw" and tok.value in ("let", "var"):
             if tok.value == "var":
                 raise self.err(tok.line, "`var` has no meaning in a lifecycle test — bindings name "
@@ -8611,7 +8600,16 @@ class Parser:
             self.next()
             bind = self.expect("ident").value
             self.expect("=")
+            # issue #3787: `let why = load C with { ... } refused` binds the
+            # refusal text; `let x = call ...` is unchanged.
+            nxt = self.peek()
+            if nxt.kind == "ident" and nxt.value == "load":
+                self.next()
+                return self._load_stmt(nxt, bind=bind)
             return self._call_stmt(bind)
+        if tok.kind == "ident" and tok.value == "unload":
+            self.next()
+            return UnloadStmt(self.expect("ident", what="a component name").value, tok.line)
         if tok.kind == "ident" and tok.value == "call":
             return self._call_stmt(None)
         if tok.kind == "ident" and tok.value == "advance":
@@ -8672,6 +8670,41 @@ class Parser:
                  "`advance` / `abort` / `assert` (syntax-2.0 §7.1)",
         )
 
+    def _load_stmt(self, tok, bind: str | None):
+        """Parse the rest of a `load` statement (the `load` token is consumed).
+
+        issue #3787: with a binding (`let why = load C with { ... } refused`)
+        a trailing `refused` marks the load as expected-to-refuse, binding the
+        refusal text to `why`. A bare `load` may not carry `refused` — without
+        a binding the refusal text would be discarded, and asserting the
+        refusal without observing its text is the form this issue replaces.
+        """
+        component = self.expect("ident", what="a component name").value
+        config: list[tuple[str, object, int]] = []
+        if self.at("kw", "with"):
+            self.next()
+            self.expect("{")
+            while not self.at("}"):
+                fline = self.peek().line
+                field = self._name("a config field name")
+                self.expect(":")
+                config.append((field, self.pure_expr(), fline))
+                if self.at(","):
+                    self.next()
+            self.expect("}")
+        refused = False
+        if self.at("ident", "refused"):
+            if bind is None:
+                rtok = self.next()
+                raise self.err(
+                    rtok.line,
+                    "`refused` needs a binding to hold the refusal text",
+                    hint="write `let why = load %s with { ... } refused` and assert over "
+                         "`why` (issue #3787)" % component)
+            self.next()
+            refused = True
+        return LoadStmt(component, config, tok.line, bind=bind, refused=refused)
+
     def _advance_duration_ms(self) -> int:
         """Parse the `<n><unit>` after `advance` (item 102) into milliseconds,
         reusing item 57's duration units. `advance` is the only lifecycle
@@ -8718,8 +8751,9 @@ class Parser:
         tok = self.peek()
         if not (tok.kind == "ident" and tok.value == "call"):
             raise self.err(tok.line, f"expected `call` after `let {bind} =`, found {tok.value!r}",
-                           hint="a lifecycle binding names the result of a service call: "
-                                "`let x = call key.op(args)`")
+                           hint="a lifecycle binding names the result of a service call "
+                                "(`let x = call key.op(args)`) or a refused load's text "
+                                "(`let why = load C with { ... } refused`, issue #3787)")
         self.next()
         key = self._provision_key()
         self.expect(".")

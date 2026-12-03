@@ -5169,6 +5169,9 @@ def _emit_stc_lifecycle_tests(ir, out) -> None:
             kind = step.get("step")
             if kind == "load":
                 component = step["component"]
+                if step.get("refused"):
+                    raise EmitError(f"{where}: `load {component} ... refused` lowers only on "
+                                    "the py tier (issue #3787)")
                 out.append("\t_revlAt = %s" % _go_string("load " + component))
                 cname = _camel(component)
                 cfg = step.get("config") or {}
