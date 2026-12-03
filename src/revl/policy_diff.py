@@ -146,6 +146,11 @@ LEGS = (
         "the union of every component's reach: a composition pair rule refuses "
         "when the whole emission set holds both capabilities, in any "
         "components, which one recorded crossing does not carry"),
+    Leg("only", "unmodelled",
+        "the component's name against the owner-set glob: an `only component "
+        "<glob> may reach <cap>` rule refuses the crossing when the component "
+        "is OUTSIDE the owner glob, which one recorded crossing's own reach "
+        "does not name (issue #3656)"),
 )
 
 
@@ -466,6 +471,14 @@ def leg_surfaces(policy, name: str, token: str, realms) -> dict:
         # no single recorded crossing carries.
         "composition-pair": _rows((rule.first, rule.second)
                                   for rule in policy.composition_pair_rules),
+        # an owner-set rule arms the pair when the token matches its patterns
+        # AND the component is OUTSIDE the owner glob (issue #3656): the
+        # refusal reads the component's name against the glob, a fact this
+        # recorded crossing carries but the pair's reach does not name.
+        "only": _rows((rule.selector, rule.patterns)
+                      for rule in policy.only_rules
+                      if not rule.selects(name)
+                      and _policy._matches_any(token, rule.patterns)),
     }
 
 
