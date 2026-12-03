@@ -169,9 +169,11 @@ describe('the jail is unchanged', () => {
     // LOOK at the filesystem through the jail, so widening this set is an edit
     // in two places. `readPinnedConfined` (item 459 F6) yields file CONTENT and
     // is narrower than the other two for it: it answers only when the bytes
-    // hash to a digest the caller already holds.
+    // hash to a digest the caller already holds. `readBytesConfined` /
+    // `readTextConfined` (issue #3456) are the unpinned content reads behind
+    // `read_bytes` / `read_text`.
     expect([...READ_HELPERS]).toEqual(['lexistsConfined', 'isDirConfined',
-      'readPinnedConfined'])
+      'readPinnedConfined', 'readBytesConfined', 'readTextConfined'])
   })
 
   it('exposes no write primitive on the observation surface', () => {
