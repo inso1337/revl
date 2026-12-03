@@ -3039,6 +3039,10 @@ def _block_arm_unimplemented(filename: str, line: int) -> RevlError:
 # under a private (`__`-prefixed, so never serialised) key on the shared
 # `types` dict. `_lower_fns` installs it and drains it into the functions list.
 LIFT_SINK = "__arm_lift__"
+# issue #3514: names captured by a lifted match arm, while that arm's
+# body lowers. An assignment to one of these is the "outer var arrives
+# as a let" case, which gets its own message at the AssignStmt sites.
+ARM_CAPTURES = "__arm_captures__"
 TRY_SINK = "__try_names__"
 
 
@@ -3260,16 +3264,27 @@ def _lift_block_arm(expr, scope: dict, callables: set, alias_fns: dict,
         arm_type_env[cap] = ctype
 
     arm_body: list = []
-    for stmt in expr.stmts:
-        if isinstance(stmt, LetStmt) and _is_try(stmt.value):
-            raise RevlError(
-                filename, stmt.line,
-                "`try` is not allowed in a match block arm: the arm is lifted "
-                "into a helper fn, so it cannot return from this one (issue #1900)",
-                hint="bind the `try` before the `match`",
-                code="T1", category="type-mismatch")
-        _lower_pure_stmt(stmt, arm_scope, callables, alias_fns, arm_body,
-                         filename, arm_type_env, types)
+    # issue #3514: mark the captured names for the duration of this arm's
+    # body lowering, so an assignment to one gets the arm-specific message
+    # (nested arms union their captures, restored after the inner lift)
+    prev_caps = types.get(ARM_CAPTURES)
+    types[ARM_CAPTURES] = set(captures) | set(prev_caps or ())
+    try:
+        for stmt in expr.stmts:
+            if isinstance(stmt, LetStmt) and _is_try(stmt.value):
+                raise RevlError(
+                    filename, stmt.line,
+                    "`try` is not allowed in a match block arm: the arm is lifted "
+                    "into a helper fn, so it cannot return from this one (issue #1900)",
+                    hint="bind the `try` before the `match`",
+                    code="T1", category="type-mismatch")
+            _lower_pure_stmt(stmt, arm_scope, callables, alias_fns, arm_body,
+                             filename, arm_type_env, types)
+    finally:
+        if prev_caps is None:
+            types.pop(ARM_CAPTURES, None)
+        else:
+            types[ARM_CAPTURES] = prev_caps
     ret_type = infer_ast(expr.tail, arm_type_env, types, filename)
     arm_body.append({
         "step": "return",
@@ -7435,6 +7450,15 @@ def _lower_pure_stmt(stmt, scope: dict, callables: set, alias_fns: dict, body: l
                             hint="declare it with `let` (single-assignment) or `var` (mutable)",
                             code="G1", category="binding")
         if not scope[stmt.name]:
+            if stmt.name in (types.get(ARM_CAPTURES) or ()):
+                raise RevlError(
+                    filename, stmt.line,
+                    f"cannot reassign `{stmt.name}` — a match block arm is lifted "
+                    "into a helper fn, so the outer name arrives there as an "
+                    "immutable parameter (issue #3514)",
+                    hint="give the arm a value instead: `fn step(k: K, xs: List[Int]) -> "
+                         "List[Int] { return match k { ... } }`, then `xs = step(k, xs)` "
+                         "at the call site (docs/records.md §4)")
             raise RevlError(filename, stmt.line,
                             f"cannot reassign `{stmt.name}` — it is `let` (single-assignment)",
                             hint="declare it with `var` to make it mutable (syntax-2.0 §3.5)")
