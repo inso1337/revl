@@ -22,6 +22,10 @@ if Path(_runtime.__file__).resolve() != (_backend / "revl_fs_workspace.py").reso
 
 PINNED_ROOT_API_VERSION = _runtime.PINNED_ROOT_API_VERSION
 bind_workspace_root = _runtime.bind_workspace_root
+SCOPED_ROOT_API_VERSION = _runtime.SCOPED_ROOT_API_VERSION
+narrow_workspace_root = _runtime.narrow_workspace_root
+scoped_workspace_root = _runtime.scoped_workspace_root
+process_workspace_root = _runtime.process_workspace_root
 COMMITTED_SIDECAR_API_VERSION = _runtime.COMMITTED_SIDECAR_API_VERSION
 finalize_committed_sidecar = _runtime.finalize_committed_sidecar
 COMMITTED_SIDECAR_CLEANUP_API_VERSION = _runtime.COMMITTED_SIDECAR_CLEANUP_API_VERSION
@@ -34,6 +38,8 @@ ConfinementError = _runtime.ConfinementError
 
 __all__ = [
     "PINNED_ROOT_API_VERSION", "bind_workspace_root",
+    "SCOPED_ROOT_API_VERSION", "narrow_workspace_root", "scoped_workspace_root",
+    "process_workspace_root",
     "COMMITTED_SIDECAR_API_VERSION", "finalize_committed_sidecar",
     "COMMITTED_SIDECAR_CLEANUP_API_VERSION", "issue_committed_sidecar_receipt",
     "CommittedSidecarReceipt", "CommittedSidecarCleanup", "CleanupOutcome",

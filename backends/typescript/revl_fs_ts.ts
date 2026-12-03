@@ -155,6 +155,19 @@
 // the fd instead. Snapshots of a large file are no longer O(1) on APFS; a
 // correct snapshot is worth more than a cheap one.
 //
+// # Scoped roots: narrowing the process root to a session/fiber (issue #3919)
+//
+// `REVL_FS_WORKSPACE` names the PROCESS root. A host running several sessions
+// under one process root can additionally NARROW the root per scope with
+// `narrowWorkspaceRoot` (issue #3919): the narrowed root rides in an
+// AsyncLocalStorage, so whatever the scope starts inherits it while a sibling
+// session in the same process keeps its own; it is validated against the root
+// already in force, so it is never wider than the process root, and a request
+// that would widen is refused BY NAME with `ESCOPE`. While a scope is active,
+// `workspaceRoot()` returns the narrowed root, so the whole jail confines to
+// it, and a write into another session's active scoped root is refused with a
+// message naming both roots. Peer of the py tier's `narrow_workspace_root`.
+//
 // # Why the inverses are `acquire`, not `pure`
 //
 // Same shape as the py tier: the inverses MUTATE (they unlink or rename real
@@ -173,10 +186,52 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
+import { AsyncLocalStorage } from 'node:async_hooks'
 
 /** The environment variable naming the session workspace root (ts tier, same
  * name and semantics as the py tier, backends/python/revl_fs_workspace.py). */
 export const WORKSPACE_ENV = 'REVL_FS_WORKSPACE'
+
+/** Version of the scoped-root host API (issue #3919), the peer of py
+ * `SCOPED_ROOT_API_VERSION`. */
+export const SCOPED_ROOT_API_VERSION = 1
+
+/** The current scope's stack of narrowed roots (innermost last). An
+ * AsyncLocalStorage — node's fiber/task-local store — so anything the scope
+ * starts (a promise chain, a `Worker`-adjacent async resource created inside
+ * it) inherits the narrowed root, while a sibling session in the same
+ * process keeps its own. Peer of py `_scoped_roots_var` (a ContextVar). */
+const scopedRootsAls = new AsyncLocalStorage<readonly string[]>()
+
+/** Process-wide registry of ACTIVE scoped roots: realpath'd label ->
+ * refcount. Deliberately NOT async-local: session A's refusal must be able to
+ * name session B's root when both run under one process root. Peer of py
+ * `_scoped_registry`. */
+const scopedRegistry = new Map<string, number>()
+
+function registerScopedRoot(label: string): void {
+  scopedRegistry.set(label, (scopedRegistry.get(label) ?? 0) + 1)
+}
+
+function unregisterScopedRoot(label: string): void {
+  const remaining = (scopedRegistry.get(label) ?? 0) - 1
+  if (remaining > 0) scopedRegistry.set(label, remaining)
+  else scopedRegistry.delete(label)
+}
+
+/** An ACTIVE scoped root (other than the one in force) that contains `real`,
+ * if any — the sibling session root a refused path landed in. Peer of py
+ * `_sibling_scoped_root`. */
+function siblingScopedRoot(real: string): string | undefined {
+  const scope = scopedRootsAls.getStore()
+  const current = scope !== undefined && scope.length > 0
+    ? scope[scope.length - 1]
+    : undefined
+  for (const label of scopedRegistry.keys()) {
+    if (label !== current && isWithin(label, real)) return label
+  }
+  return undefined
+}
 
 /** Subdirectory names, inside the root, that hold the reversal machinery. Both
  * are inside the workspace root (must #3), so a target under them still passes
@@ -432,11 +487,12 @@ function realpathish(p: string, spelled: string = p): string {
   return cur
 }
 
-/** The configured session workspace root, realpath-resolved. Throws
+/** The PROCESS-level workspace root, realpath-resolved. Throws
  * `ConfinementError('EWORKSPACE', ...)` when unset or not a directory, an fs
  * op with no configured root is refused, never silently allowed to touch the
- * whole filesystem (peer of py `workspace_root`). */
-export function workspaceRoot(): string {
+ * whole filesystem (peer of py `process_workspace_root`). This is the
+ * ceiling every scoped root is measured against (issue #3919). */
+export function processWorkspaceRoot(): string {
   const root = process.env[WORKSPACE_ENV]
   if (!root) {
     throw new ConfinementError(
@@ -454,6 +510,96 @@ export function workspaceRoot(): string {
     )
   }
   return real
+}
+
+/** The workspace root in force for the CURRENT scope: the innermost root
+ * narrowed by `narrowWorkspaceRoot` when a session/fiber scope is active
+ * (issue #3919), else the process root (`processWorkspaceRoot`).
+ *
+ * Every guard entry point reads the root through here, so a narrowed scope
+ * confines the whole jail — named endpoints, sidecar directories, inverse
+ * sources and the syscall-time checks alike — to the scoped root, and a scope
+ * can never be wider than the process root because narrowing is validated
+ * against the root already in force. Peer of py `workspace_root`. */
+export function workspaceRoot(): string {
+  const scope = scopedRootsAls.getStore()
+  if (scope !== undefined && scope.length > 0) return scope[scope.length - 1]
+  return processWorkspaceRoot()
+}
+
+/** The narrowed root in force for the current scope, or undefined when the
+ * process root applies (issue #3919). Peer of py `scoped_workspace_root`. */
+export function scopedWorkspaceRoot(): string | undefined {
+  const scope = scopedRootsAls.getStore()
+  return scope !== undefined && scope.length > 0 ? scope[scope.length - 1] : undefined
+}
+
+/** Narrow the workspace root to `p` for the current scope (a session or
+ * fiber), inherited by whatever the scope starts, for the duration of `fn`
+ * (issue #3919). Peer of py `narrow_workspace_root`.
+ *
+ * `p` is realpath-resolved and must be a directory inside the root ALREADY in
+ * force (`workspaceRoot()`), so a scope is never wider than its enclosing
+ * scope and the outermost scope is never wider than the process root. A
+ * request that would widen is refused BY NAME with `ESCOPE`, naming both the
+ * attempted root and the root in force. While the scope is active, a path
+ * inside ANOTHER session's active scoped root is refused with a message
+ * naming both roots. */
+export function narrowWorkspaceRoot<T>(p: string, fn: () => T): T {
+  refuseUnusablePath(p)
+  const current = workspaceRoot()
+  const target = path.isAbsolute(p) ? p : path.join(current, p)
+  let real: string
+  try {
+    real = fs.realpathSync.native(path.normalize(target))
+  } catch {
+    throw new ConfinementError(
+      'ESCOPE', 'scoped workspace root is not a directory', sanitized(p))
+  }
+  if (!fs.statSync(real).isDirectory()) {
+    throw new ConfinementError(
+      'ESCOPE', 'scoped workspace root is not a directory', sanitized(p))
+  }
+  if (!isWithin(current, real)) {
+    throw new ConfinementError(
+      'ESCOPE',
+      `scoped workspace root '${real}' would widen the root in force ` +
+      `'${current}'; a scope root is never wider than the process root`,
+      sanitized(p),
+    )
+  }
+  registerScopedRoot(real)
+  const parent = scopedRootsAls.getStore() ?? []
+  let result: T
+  try {
+    result = scopedRootsAls.run([...parent, real], fn)
+  } catch (e) {
+    unregisterScopedRoot(real)
+    throw e
+  }
+  if (result instanceof Promise) {
+    // an async scope stays registered until its promise settles: the ALS
+    // store itself propagates through the awaits, so the registry entry must
+    // live exactly as long, or a sibling session's root would vanish from the
+    // process while its session is still running
+    return (result as unknown as Promise<unknown>)
+      .finally(() => unregisterScopedRoot(real)) as unknown as T
+  }
+  unregisterScopedRoot(real)
+  return result
+}
+
+/** The family-1 refusal text. When the refused path lands inside another
+ * session's ACTIVE scoped root, the message names BOTH roots, so a
+ * cross-session write is legible in the refusal itself (issue #3919). Peer of
+ * py `_escape_message`. */
+function escapeMessage(root: string, real: string): string {
+  const sibling = siblingScopedRoot(real)
+  if (sibling !== undefined) {
+    return `path escapes the session workspace root '${root}': it lies ` +
+      `inside another session's scoped root '${sibling}'`
+  }
+  return 'path escapes the session workspace root'
 }
 
 /** True iff `real` is the root itself or a descendant of it. The `+ path.sep`
@@ -489,7 +635,7 @@ function rawResolveWithin(p: string): string {
   if (!isWithin(root, real)) {
     throw new ConfinementError(
       'EOUTSIDE',
-      'path escapes the session workspace root',
+      escapeMessage(root, real),
       // the CALLER's spelling, never `real`: the resolved path is the on-disk
       // case and the target of every symlink, which would answer "does this
       // exist" for any path outside the root (#3184)
