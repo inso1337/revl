@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from ..compiler import compile_source
 from ..diagnostics import classify, explain
 from ..errors import RevlError
-from ..lexer import lex
+from ..lexer import _match_brace, _REVL_TRIVIA, lex
 from ..parser import (
     ExternDecl,
     FnDecl,
@@ -233,11 +233,14 @@ class _Scope:
 @dataclass
 class _Ident:
     """One `ident` token: its name, one-based line, zero-based column, and
-    whether it follows `.` or `?.` (a member name, not a binding use)."""
+    whether it follows `.` or `?.` (a member name, not a binding use) or is a
+    record/config field label (a name followed by `:` right after `{` or `,`,
+    which declares or names a field, not a binding use -- issue #3861)."""
     name: str
     line: int
     column: int
     member: bool
+    label: bool = False
 
 
 class SymbolTable:
@@ -310,14 +313,29 @@ def build_symbols(text: str, filename: str = "<lsp>.rvl") -> SymbolTable:
     table = _collect(program)
     idents = _ident_tokens(text, filename)
     _place(table, text, idents)
-    table.idents = idents
+    # references also read the names inside backtick-template `${...}` parts
+    # (issue #3861); placement above deliberately uses only the top-level
+    # tokens, so a binding's name column never moves because a template on
+    # the same line mentions the name first
+    table.idents = idents + _template_idents(text, filename)
     return table
 
 
+def _line_starts(text: str) -> list[int]:
+    starts = [0]
+    for index, char in enumerate(text):
+        if char == "\n":
+            starts.append(index + 1)
+    return starts
+
+
 def _ident_tokens(text: str, filename: str) -> list[_Ident]:
-    """Every `ident` token with its column, from the lexer's half-open source
-    spans. String, template and comment contents are not `ident` tokens, so
-    they never count as a use of a name."""
+    """Every top-level `ident` token with its column, from the lexer's
+    half-open source spans. String and comment contents are not `ident`
+    tokens, so they never count as a use of a name; template contents are
+    collected separately by `_template_idents`. A name followed by `:` right
+    after `{` or `,` is a field label, flagged `label` so find-references does
+    not list it as a use of a same-named binding (issue #3861)."""
     try:
         tokens = lex(text, filename)
     except RevlError:
@@ -325,18 +343,86 @@ def _ident_tokens(text: str, filename: str) -> list[_Ident]:
     # `lex` drops a leading byte-order mark; positions here are in the text
     # the editor sent, which still has it
     shift = 1 if text.startswith("\ufeff") else 0
-    line_starts = [0]
-    for index, char in enumerate(text):
-        if char == "\n":
-            line_starts.append(index + 1)
+    line_starts = _line_starts(text)
     out: list[_Ident] = []
-    previous = None
-    for token in tokens:
+    for index, token in enumerate(tokens):
         if token.kind == "ident" and token.start >= 0 and 0 < token.line <= len(line_starts):
             column = token.start + shift - line_starts[token.line - 1]
+            previous = tokens[index - 1] if index else None
+            following = tokens[index + 1] if index + 1 < len(tokens) else None
             member = previous is not None and previous.kind in (".", "?.")
-            out.append(_Ident(str(token.value), token.line, column, member))
-        previous = token
+            label = (previous is not None and previous.kind in ("{", ",")
+                     and following is not None and following.kind == ":")
+            out.append(_Ident(str(token.value), token.line, column, member, label))
+    return out
+
+
+def _template_expr_spans(text: str, tok) -> list[tuple[int, int, int]]:
+    """Absolute (start, end, first_line) of each `${...}` body in a template
+    token, found by re-scanning the token's span with the lexer's own brace
+    matching. The template already lexed cleanly, so the scan cannot fail;
+    it mirrors `_lex_template`'s walk exactly."""
+    out: list[tuple[int, int, int]] = []
+    i = tok.start + 1  # past the opening backtick
+    n = len(text)
+    line = tok.line
+    while i < n:
+        c = text[i]
+        if c == "\\" and i + 1 < n and text[i + 1] in ("`", "\\"):
+            i += 2
+            continue
+        if c == "`":
+            break
+        if c == "\n":
+            line += 1
+            i += 1
+            continue
+        if c == "$" and i + 1 < n and text[i + 1] == "{":
+            j = _match_brace(text, i + 1, _REVL_TRIVIA)
+            if j is None:
+                break
+            raw_inner = text[i + 2:j]
+            lead = len(raw_inner) - len(raw_inner.lstrip())
+            out.append((i + 2, j, line + raw_inner[:lead].count("\n")))
+            line += raw_inner.count("\n")
+            i = j + 1
+            continue
+        i += 1
+    return out
+
+
+def _template_idents(text: str, filename: str) -> list[_Ident]:
+    """Idents inside backtick-template `${...}` parts, at their absolute
+    line/column (issue #3861): the references walk used to read only the
+    top-level lex, so a use inside `${...}` was never listed. Each part is
+    re-lexed with a line offset, exactly as the parser re-parses it."""
+    try:
+        tokens = lex(text, filename)
+    except RevlError:
+        return []
+    shift = 1 if text.startswith("\ufeff") else 0
+    line_starts = _line_starts(text)
+    out: list[_Ident] = []
+    for tok in tokens:
+        if tok.kind != "template" or tok.start < 0:
+            continue
+        for start, end, first_line in _template_expr_spans(text, tok):
+            try:
+                sub = lex(text[start:end], filename, line_offset=first_line - 1)
+            except RevlError:
+                continue
+            for index, st in enumerate(sub):
+                if st.kind != "ident" or st.start < 0:
+                    continue
+                if not (0 < st.line <= len(line_starts)):
+                    continue
+                column = start + st.start + shift - line_starts[st.line - 1]
+                previous = sub[index - 1] if index else None
+                following = sub[index + 1] if index + 1 < len(sub) else None
+                member = previous is not None and previous.kind in (".", "?.")
+                label = (previous is not None and previous.kind in ("{", ",")
+                         and following is not None and following.kind == ":")
+                out.append(_Ident(str(st.value), st.line, column, member, label))
     return out
 
 
@@ -666,8 +752,11 @@ def compute_references(text: str, uri: str, position: Position,
     same rule hover and definition use, and kept when it resolves to the very
     declaration the cursor does. A local that shadows a module name is
     therefore a different symbol, and a module call before the shadowing `let`
-    is still the module's. A name after `.` or `?.` is a member, not a use.
-    The declaration site is included only when `include_declaration` is set."""
+    is still the module's. A name after `.` or `?.` is a member, not a use,
+    and a field label (`{ id: id }`) is a field name, not a use either;
+    names inside backtick-template `${...}` parts are uses, resolved at the
+    part's own line (issue #3861). The declaration site is included only when
+    `include_declaration` is set."""
     hit = word_at(text, position)
     if hit is None:
         return []
@@ -676,13 +765,19 @@ def compute_references(text: str, uri: str, position: Position,
     if any(ident.member and ident.line == line1 and ident.column == hit[1]
            for ident in table.idents):
         return []  # the cursor is on a member name, which declares nothing here
+    if any(ident.label and ident.line == line1 and ident.column == hit[1]
+           for ident in table.idents):
+        return []  # ... nor on a record/config field label (issue #3861)
     target = table.resolve(hit[0], line1, hit[1])
     if target is None:
         return []
     declaration = (target.name_line - 1, target.column)
     sites: set[tuple[int, int]] = set()
     for ident in table.idents:
-        if ident.name != target.name or ident.member:
+        # issue #3861: a field label (`{ id: id }` names the field, the value
+        # after the `:` is the binding use) is not a reference to a same-named
+        # binding; template `${...}` idents ARE uses and stay in
+        if ident.name != target.name or ident.member or ident.label:
             continue
         if table.resolve(ident.name, ident.line, ident.column) is target:
             sites.add((ident.line - 1, ident.column))
