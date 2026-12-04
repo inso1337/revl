@@ -947,6 +947,24 @@ jobs:
       - run: sh backends/python/setup.sh
       - run: cd backends/python && .venv/bin/pytest -q
       - run: cd backends/python && .venv/bin/python demo.py
+      # Issue #3959: the demo/ programs must RUN on their target tier, not
+      # merely typecheck — the ts acceptance demo sat wrong for months because
+      # nothing executed it. Each step below exits non-zero on a failed check,
+      # so a demo that does not run (or runs wrong) fails this job. No `if:`
+      # and no skip path: held by tests/test_demos_run_in_ci.py. The cordis-py
+      # venv built by setup.sh above is the interpreter these need.
+      - run: backends/python/.venv/bin/python demo/live.py --script
+        env:
+          NO_COLOR: "1"
+      - run: backends/python/.venv/bin/python demo/crash_recovery.py --script
+        env:
+          NO_COLOR: "1"
+      - run: backends/python/.venv/bin/python demo/witnessed_fs.py
+        env:
+          NO_COLOR: "1"
+      - run: backends/python/.venv/bin/python demo/bridge_pyadt.py
+        env:
+          NO_COLOR: "1"
       # roadmap item 419a guard: backends/wasm/ and backends/python/tests/
       # each ship a same-named emit.py; combining the two roots in ONE
       # pytest process used to poison sys.modules['emit'] via a sys.path
@@ -2175,6 +2193,11 @@ jobs:
       # demo is invoked in `backend-python`, which is exactly why that one never
       # rotted. No env gate and no optional toolchain: this step always executes.
       - run: cd backends/typescript && node demo.ts
+      # Issue #3959: the ts bridge demo, executed like the acceptance demo
+      # above. No tsconfig in the tier includes it, so this step is the only
+      # thing that ever evaluates it — a typecheck is not a run. Exits
+      # non-zero on a failed check. Held by tests/test_demos_run_in_ci.py.
+      - run: node demo/bridge_ts_adt.mts
       # issue #1267: the benchmark's third host. `bench/mcp_host` pins
       # @modelcontextprotocol/sdk by its lockfile, and its probe reads host
       # resources through `backends/typescript/runtime.ts`, so this is the one
@@ -2479,6 +2502,16 @@ jobs:
       # item 336 slice 1: the rust LSP binary's byte-identity agreement against
       # `python -m revl.lsp`. REVL_LSP_PYTHON points it at this job's python.
       - run: PYTHONPATH=src REVL_LSP_PYTHON=$(which python) cargo test --manifest-path crates/revl-lsp/Cargo.toml
+      # Issue #3959: the py<->rust bridge demo RUNS on its target tier here.
+      # The consumer is the rust bridge client (cargo below) and the provider
+      # is a python process on the cordis-py runtime, so build both halves;
+      # the demo exits non-zero on a failed check. Held by
+      # tests/test_demos_run_in_ci.py.
+      - run: sh backends/python/setup.sh
+      - run: cargo build --manifest-path backends/rust/bridge_client/Cargo.toml
+      - run: backends/python/.venv/bin/python demo/bridge_pyrust.py
+        env:
+          NO_COLOR: "1"
 
   # Item 335: the admission gate as a wasm component, and the JS lane over it.
   # Its own job because it is the only one needing all four of cargo WITH the
