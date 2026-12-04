@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "digest": "f503861cb58e03fe4e7283673ac3733314651b6acb414c798db12a6b552ccaf7",
+ "digest": "b37911f3cfbf9e6209ae8ae1f2f618b14ed377bb1721f5cafc950181f53029ed",
  "tiers": [
   "python",
   "typescript",
@@ -21,7 +21,9 @@
   "emit_py_core.rvl",
   "emit_rust.rvl",
   "emit_rust_core.rvl",
+  "emit_shared.rvl",
   "emit_ts.rvl",
+  "emit_ts_core.rvl",
   "emit_wasm.rvl",
   "lexer.rvl",
   "lower.rvl",
@@ -32,15 +34,15 @@
   "checker.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 361867
+    "bytes": 361235
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 343696
+    "bytes": 343967
    },
    "rust": {
     "kind": "ok",
-    "bytes": 333677
+    "bytes": 334317
    },
    "java": {
     "kind": "refused",
@@ -52,151 +54,151 @@
    },
    "go": {
     "kind": "ok",
-    "bytes": 244477
+    "bytes": 245024
    }
   },
   "compile.rvl": {
    "python": {
     "kind": "frontend",
-    "message": "selfhost/emit_go.rvl:137: expected ident, found 'extern'"
+    "message": "selfhost/emit_go_comp.rvl:921: `camel` is module-private in `selfhost/emit_java.rvl` and cannot be imported (G1)"
    },
    "typescript": {
     "kind": "frontend",
-    "message": "selfhost/emit_go.rvl:137: expected ident, found 'extern'"
+    "message": "selfhost/emit_go_comp.rvl:921: `camel` is module-private in `selfhost/emit_java.rvl` and cannot be imported (G1)"
    },
    "rust": {
     "kind": "frontend",
-    "message": "selfhost/emit_go.rvl:137: expected ident, found 'extern'"
+    "message": "selfhost/emit_go_comp.rvl:921: `camel` is module-private in `selfhost/emit_java.rvl` and cannot be imported (G1)"
    },
    "java": {
     "kind": "frontend",
-    "message": "selfhost/emit_go.rvl:137: expected ident, found 'extern'"
+    "message": "selfhost/emit_go_comp.rvl:921: `camel` is module-private in `selfhost/emit_java.rvl` and cannot be imported (G1)"
    },
    "wasm": {
     "kind": "frontend",
-    "message": "selfhost/emit_go.rvl:137: expected ident, found 'extern'"
+    "message": "selfhost/emit_go_comp.rvl:921: `camel` is module-private in `selfhost/emit_java.rvl` and cannot be imported (G1)"
    },
    "go": {
     "kind": "frontend",
-    "message": "selfhost/emit_go.rvl:137: expected ident, found 'extern'"
+    "message": "selfhost/emit_go_comp.rvl:921: `camel` is module-private in `selfhost/emit_java.rvl` and cannot be imported (G1)"
    }
   },
   "emit_go.rvl": {
    "python": {
     "kind": "frontend",
-    "message": "selfhost/emit_go.rvl:137: expected ident, found 'extern'"
+    "message": "selfhost/emit_go_comp.rvl:921: `camel` is not declared in this function"
    },
    "typescript": {
     "kind": "frontend",
-    "message": "selfhost/emit_go.rvl:137: expected ident, found 'extern'"
+    "message": "selfhost/emit_go_comp.rvl:921: `camel` is not declared in this function"
    },
    "rust": {
     "kind": "frontend",
-    "message": "selfhost/emit_go.rvl:137: expected ident, found 'extern'"
+    "message": "selfhost/emit_go_comp.rvl:921: `camel` is not declared in this function"
    },
    "java": {
     "kind": "frontend",
-    "message": "selfhost/emit_go.rvl:137: expected ident, found 'extern'"
+    "message": "selfhost/emit_go_comp.rvl:921: `camel` is not declared in this function"
    },
    "wasm": {
     "kind": "frontend",
-    "message": "selfhost/emit_go.rvl:137: expected ident, found 'extern'"
+    "message": "selfhost/emit_go_comp.rvl:921: `camel` is not declared in this function"
    },
    "go": {
     "kind": "frontend",
-    "message": "selfhost/emit_go.rvl:137: expected ident, found 'extern'"
+    "message": "selfhost/emit_go_comp.rvl:921: `camel` is not declared in this function"
    }
   },
   "emit_go_comp.rvl": {
    "python": {
-    "kind": "ok",
-    "bytes": 277481
+    "kind": "frontend",
+    "message": "selfhost/emit_go_comp.rvl:921: `camel` is not declared in this function"
    },
    "typescript": {
-    "kind": "refused",
-    "message": "extern `tab` has no @ts body \u2014 not portable to this backend (available: py)"
+    "kind": "frontend",
+    "message": "selfhost/emit_go_comp.rvl:921: `camel` is not declared in this function"
    },
    "rust": {
-    "kind": "refused",
-    "message": "extern `tab` has no @rs body \u2014 not portable to this backend (available: py)"
+    "kind": "frontend",
+    "message": "selfhost/emit_go_comp.rvl:921: `camel` is not declared in this function"
    },
    "java": {
-    "kind": "refused",
-    "message": "extern `tab` has no @java body \u2014 not portable to this backend (available: py)"
+    "kind": "frontend",
+    "message": "selfhost/emit_go_comp.rvl:921: `camel` is not declared in this function"
    },
    "wasm": {
-    "kind": "refused",
-    "message": "carries_pure_declarations: parameter ir: type 'Any' is not lowerable \u2014 this tier supports Int/Int32/Float/Bool/Str/Bytes/List/record/variant/Opt/Result values"
+    "kind": "frontend",
+    "message": "selfhost/emit_go_comp.rvl:921: `camel` is not declared in this function"
    },
    "go": {
-    "kind": "refused",
-    "message": "extern `tab` has no @go body \u2014 not portable to this backend (available: py)"
+    "kind": "frontend",
+    "message": "selfhost/emit_go_comp.rvl:921: `camel` is not declared in this function"
    }
   },
   "emit_go_core.rvl": {
    "python": {
-    "kind": "ok",
-    "bytes": 150630
+    "kind": "frontend",
+    "message": "selfhost/emit_go_core.rvl:1503: argument 2 of `infer_type(...)` expects `GoCtx`, got `Ctx`"
    },
    "typescript": {
-    "kind": "refused",
-    "message": "extern `tab` has no @ts body \u2014 not portable to this backend (available: py)"
+    "kind": "frontend",
+    "message": "selfhost/emit_go_core.rvl:1503: argument 2 of `infer_type(...)` expects `GoCtx`, got `Ctx`"
    },
    "rust": {
-    "kind": "refused",
-    "message": "extern `tab` has no @rs body \u2014 not portable to this backend (available: py)"
+    "kind": "frontend",
+    "message": "selfhost/emit_go_core.rvl:1503: argument 2 of `infer_type(...)` expects `GoCtx`, got `Ctx`"
    },
    "java": {
-    "kind": "refused",
-    "message": "extern `tab` has no @java body \u2014 not portable to this backend (available: py)"
+    "kind": "frontend",
+    "message": "selfhost/emit_go_core.rvl:1503: argument 2 of `infer_type(...)` expects `GoCtx`, got `Ctx`"
    },
    "wasm": {
-    "kind": "refused",
-    "message": "extern `stdlib_mark` has no @wasm body \u2014 not portable to this backend (available: py)"
+    "kind": "frontend",
+    "message": "selfhost/emit_go_core.rvl:1503: argument 2 of `infer_type(...)` expects `GoCtx`, got `Ctx`"
    },
    "go": {
-    "kind": "refused",
-    "message": "extern `tab` has no @go body \u2014 not portable to this backend (available: py)"
+    "kind": "frontend",
+    "message": "selfhost/emit_go_core.rvl:1503: argument 2 of `infer_type(...)` expects `GoCtx`, got `Ctx`"
    }
   },
   "emit_go_module.rvl": {
    "python": {
-    "kind": "ok",
-    "bytes": 191213
+    "kind": "frontend",
+    "message": "selfhost/emit_go_core.rvl:1503: argument 2 of `infer_type(...)` expects `GoCtx`, got `Ctx`"
    },
    "typescript": {
-    "kind": "refused",
-    "message": "extern `tab` has no @ts body \u2014 not portable to this backend (available: py)"
+    "kind": "frontend",
+    "message": "selfhost/emit_go_core.rvl:1503: argument 2 of `infer_type(...)` expects `GoCtx`, got `Ctx`"
    },
    "rust": {
-    "kind": "refused",
-    "message": "extern `tab` has no @rs body \u2014 not portable to this backend (available: py)"
+    "kind": "frontend",
+    "message": "selfhost/emit_go_core.rvl:1503: argument 2 of `infer_type(...)` expects `GoCtx`, got `Ctx`"
    },
    "java": {
-    "kind": "refused",
-    "message": "extern `tab` has no @java body \u2014 not portable to this backend (available: py)"
+    "kind": "frontend",
+    "message": "selfhost/emit_go_core.rvl:1503: argument 2 of `infer_type(...)` expects `GoCtx`, got `Ctx`"
    },
    "wasm": {
-    "kind": "refused",
-    "message": "emit_generic_variant: parameter spec: type 'Any' is not lowerable \u2014 this tier supports Int/Int32/Float/Bool/Str/Bytes/List/record/variant/Opt/Result values"
+    "kind": "frontend",
+    "message": "selfhost/emit_go_core.rvl:1503: argument 2 of `infer_type(...)` expects `GoCtx`, got `Ctx`"
    },
    "go": {
-    "kind": "refused",
-    "message": "extern `tab` has no @go body \u2014 not portable to this backend (available: py)"
+    "kind": "frontend",
+    "message": "selfhost/emit_go_core.rvl:1503: argument 2 of `infer_type(...)` expects `GoCtx`, got `Ctx`"
    }
   },
   "emit_java.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 182428
+    "bytes": 184924
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 209699
+    "bytes": 212964
    },
    "rust": {
     "kind": "ok",
-    "bytes": 248824
+    "bytes": 252639
    },
    "java": {
     "kind": "refused",
@@ -214,15 +216,15 @@
   "emit_py.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 222774
+    "bytes": 223871
    },
    "typescript": {
-    "kind": "refused",
-    "message": "extern `host_param_refusal` has no @ts body \u2014 not portable to this backend (available: py)"
+    "kind": "ok",
+    "bytes": 276244
    },
    "rust": {
     "kind": "refused",
-    "message": "extern `host_param_refusal` has no @rs body \u2014 not portable to this backend (available: py)"
+    "message": "cannot infer Rust struct type for record literal with fields ['expr', 'kind']: no record declares exactly those fields"
    },
    "java": {
     "kind": "refused",
@@ -240,15 +242,15 @@
   "emit_py_core.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 29864
+    "bytes": 30197
    },
    "typescript": {
-    "kind": "refused",
-    "message": "extern `mangle_with` has no @ts body \u2014 not portable to this backend (available: py)"
+    "kind": "ok",
+    "bytes": 44204
    },
    "rust": {
-    "kind": "refused",
-    "message": "extern `mangle_with` has no @rs body \u2014 not portable to this backend (available: py)"
+    "kind": "ok",
+    "bytes": 55785
    },
    "java": {
     "kind": "refused",
@@ -256,7 +258,7 @@
    },
    "wasm": {
     "kind": "refused",
-    "message": "mangle: extern `mangle_with` has no @wasm body \u2014 not portable to this backend (available: py)"
+    "message": "py_mangle: extern `mangle_with` has no @wasm body \u2014 not portable to this backend (available: py, rs, ts)"
    },
    "go": {
     "kind": "refused",
@@ -266,15 +268,15 @@
   "emit_rust.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 324964
+    "bytes": 326568
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 353060
+    "bytes": 355063
    },
    "rust": {
     "kind": "ok",
-    "bytes": 426942
+    "bytes": 428950
    },
    "java": {
     "kind": "refused",
@@ -292,15 +294,15 @@
   "emit_rust_core.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 155135
+    "bytes": 155365
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 180658
+    "bytes": 181315
    },
    "rust": {
     "kind": "ok",
-    "bytes": 216995
+    "bytes": 217398
    },
    "java": {
     "kind": "refused",
@@ -308,21 +310,47 @@
    },
    "wasm": {
     "kind": "refused",
-    "message": "value_ident: extern `mangle` has no @wasm body \u2014 not portable to this backend (available: py, rs, ts)"
+    "message": "value_ident: extern `rs_mangle` has no @wasm body \u2014 not portable to this backend (available: py, rs, ts)"
    },
    "go": {
     "kind": "refused",
     "message": "extern `string_lit` has no @go body \u2014 not portable to this backend (available: py, rs, ts)"
    }
   },
-  "emit_ts.rvl": {
+  "emit_shared.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 206095
+    "bytes": 3347
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 215957
+    "bytes": 8932
+   },
+   "rust": {
+    "kind": "ok",
+    "bytes": 16031
+   },
+   "java": {
+    "kind": "refused",
+    "message": "extern `newline` has no @java body \u2014 not portable to this backend (available: py, rs, ts)"
+   },
+   "wasm": {
+    "kind": "refused",
+    "message": "node_kind: parameter n: type 'Any' is not lowerable \u2014 this tier supports Int/Int32/Float/Bool/Str/Bytes/List/record/variant/Opt/Result values"
+   },
+   "go": {
+    "kind": "refused",
+    "message": "extern `newline` has no @go body \u2014 not portable to this backend (available: py, rs, ts)"
+   }
+  },
+  "emit_ts.rvl": {
+   "python": {
+    "kind": "ok",
+    "bytes": 202222
+   },
+   "typescript": {
+    "kind": "ok",
+    "bytes": 217957
    },
    "rust": {
     "kind": "refused",
@@ -330,7 +358,7 @@
    },
    "java": {
     "kind": "refused",
-    "message": "extern `json_dumps` has no @java body \u2014 not portable to this backend (available: py, rs, ts)"
+    "message": "extern `comment_text` has no @java body \u2014 not portable to this backend (available: py, rs, ts)"
    },
    "wasm": {
     "kind": "refused",
@@ -338,25 +366,51 @@
    },
    "go": {
     "kind": "refused",
-    "message": "extern `json_dumps` has no @go body \u2014 not portable to this backend (available: py, rs, ts)"
+    "message": "extern `comment_text` has no @go body \u2014 not portable to this backend (available: py, rs, ts)"
+   }
+  },
+  "emit_ts_core.rvl": {
+   "python": {
+    "kind": "ok",
+    "bytes": 115217
+   },
+   "typescript": {
+    "kind": "ok",
+    "bytes": 126116
+   },
+   "rust": {
+    "kind": "refused",
+    "message": "functional record update `{r | f = e}` is not emitted by the rust backend yet (implemented tiers: python, typescript) \u2014 see docs/records.md \u00a76; lift it into a helper fn instead"
+   },
+   "java": {
+    "kind": "refused",
+    "message": "extern `ts_json_dumps` has no @java body \u2014 not portable to this backend (available: py, rs, ts)"
+   },
+   "wasm": {
+    "kind": "refused",
+    "message": "node_method: parameter n: type 'Any' is not lowerable \u2014 this tier supports Int/Int32/Float/Bool/Str/Bytes/List/record/variant/Opt/Result values"
+   },
+   "go": {
+    "kind": "refused",
+    "message": "extern `ts_json_dumps` has no @go body \u2014 not portable to this backend (available: py, rs, ts)"
    }
   },
   "emit_wasm.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 169453
+    "bytes": 172479
    },
    "typescript": {
-    "kind": "refused",
-    "message": "extern `num_str` has no @ts body \u2014 not portable to this backend (available: py)"
+    "kind": "ok",
+    "bytes": 164163
    },
    "rust": {
-    "kind": "refused",
-    "message": "extern `num_str` has no @rs body \u2014 not portable to this backend (available: py)"
+    "kind": "ok",
+    "bytes": 175474
    },
    "java": {
     "kind": "refused",
-    "message": "extern `num_str` has no @java body \u2014 not portable to this backend (available: py)"
+    "message": "extern `num_str` has no @java body \u2014 not portable to this backend (available: py, rs, ts)"
    },
    "wasm": {
     "kind": "refused",
@@ -364,7 +418,7 @@
    },
    "go": {
     "kind": "refused",
-    "message": "extern `num_str` has no @go body \u2014 not portable to this backend (available: py)"
+    "message": "extern `num_str` has no @go body \u2014 not portable to this backend (available: py, rs, ts)"
    }
   },
   "lexer.rvl": {
@@ -396,15 +450,15 @@
   "lower.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 2167288
+    "bytes": 2183780
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 2073804
+    "bytes": 2088649
    },
    "rust": {
     "kind": "ok",
-    "bytes": 1851728
+    "bytes": 1864533
    },
    "java": {
     "kind": "refused",
@@ -422,11 +476,11 @@
   "parser.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 121666
+    "bytes": 121641
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 112950
+    "bytes": 112925
    },
    "rust": {
     "kind": "ok",
@@ -448,15 +502,15 @@
   "types.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 41305
+    "bytes": 40985
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 54105
+    "bytes": 54070
    },
    "rust": {
     "kind": "ok",
-    "bytes": 58199
+    "bytes": 58214
    },
    "java": {
     "kind": "refused",
@@ -468,7 +522,7 @@
    },
    "go": {
     "kind": "ok",
-    "bytes": 43624
+    "bytes": 43651
    }
   }
  }
