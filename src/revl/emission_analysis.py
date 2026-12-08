@@ -131,10 +131,18 @@ def _calls_in(node, found: set, values: set | None = None,
             return
         if stop_starts and kind == "start":
             # issue #3968: the same rule for a started call. The task owns
-            # its suspension; the body that starts it does not suspend, so
-            # a sync method may start one. Only the A1 color walks pass
+            # the CALLEE's suspension; the body that starts it does not
+            # suspend there, so a sync method may start one. The callee's
+            # ARGUMENTS are the body's own (evaluated and awaited before the
+            # task starts), so they are walked. Only the A1 color walks pass
             # `stop_starts`; emission analysis still walks in: what the task
             # emits, the method emits.
+            inner = node.get("inner")
+            if isinstance(inner, dict):
+                for key, child in inner.items():
+                    if key != "callee":
+                        _calls_in(child, found, values, stop_async_arrows,
+                                  stop_starts=stop_starts)
             return
         if kind == "fn" and isinstance(node.get("name"), str):
             found.add(node["name"])

@@ -677,7 +677,7 @@ statement:
 | `done()` | 0 | `true` once the call returned, failed or was cancelled | `t.done()` | `t.done()` |
 | `result()` | 0 | non-blocking: `None` while running, `Some(Ok(v))` once returned, `Some(Err(cause))` once failed or cancelled (`cause` is `"cancelled"`, else the host error's text) | `t.result()` | `t.result()` |
 | `cancel()` | 0 | running -> cancelled, `true`; `false` when already settled | `t.cancel()` | `t.cancel()` |
-| `await t` | statement | resumes with the value; a failed or cancelled task faults the awaiting method | `await t` | `await t` |
+| `await t` | statement | waits until the task settles; a failed or cancelled task faults the awaiting method. An `await` is a statement, so the value is read through `result()` afterwards | `await t` | `await t` |
 
 Ownership and reporting, on both tiers:
 

@@ -160,7 +160,7 @@ provide   := 'provide' IDENT '{' ('fn' IDENT '(' IDENT* ')' ('=' expr | block))*
 -- a plain `let x = expr` (no `effect`) is legal only inside a provide method.
 -- `let t = start <call>` (provide method only) runs an async call without
 --   awaiting it; `t: Task[T]` has done() / result() -> Opt[Result[T, Str]] /
---   cancel(), and `await t` resumes with the value.
+--   cancel(); `await t` waits for it (the value is read through result()).
 -- an activation body never takes a plain binding (G6: nothing there to revert).
 
 --- compositions (a composition is a set of ROWS; docs/composition-rows.md) ---

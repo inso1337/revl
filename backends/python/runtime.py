@@ -7139,6 +7139,13 @@ class Task:
             # cancelled before its first tick: the call never ran, close it
             # so the host does not warn about a coroutine never awaited
             self._awaitable.close()
+        else:
+            # a handle with its own `cancel()` (a `Job.run` handle, a Future)
+            # is told directly: cancelled before the first tick, `_drive` has
+            # not awaited it yet, so no CancelledError would ever reach it
+            own_cancel = getattr(self._awaitable, "cancel", None)
+            if callable(own_cancel):
+                own_cancel()
         return True
 
     async def _wait(self) -> Any:

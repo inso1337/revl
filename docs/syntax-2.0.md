@@ -585,9 +585,13 @@ pub service Database {
   head of a provide-method `let`/`var` initializer and only before a call, so
   `start` stays usable as a name. The call is checked exactly as the awaited
   call would be (the `emit` marker, G4 emission reach, approvals), and the
-  method does not suspend on it: a sync method may start one. `await t`
-  resumes with the value; `t.done()`, `t.result()` and `t.cancel()` observe
-  and stop it. The handle is owned by the activation: on unload, abort or swap
+  method does not suspend on it: a sync method may start one, and an async
+  call among the started call's arguments is awaited by the body first.
+  `await t` waits until the task settles (an `await` is a statement, so the
+  value is read through `t.result()` afterwards); `t.done()`, `t.result()`
+  and `t.cancel()` observe and stop it. The handle stays in the method that
+  started it: a service signature or a hand-off state naming `Task[T]` is
+  refused. The handle is owned by the activation: on unload, abort or swap
   every task still running is cancelled and the cancellation recorded, and a
   task that failed with nobody reading it is reported as residue.
 - `commutative` on a service (or a single operation) declares Def. 39

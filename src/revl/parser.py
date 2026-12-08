@@ -2847,6 +2847,10 @@ class Parser:
         if not self.at("ident", "start"):
             return False
         nxt = self.peek_ahead(1)
+        if nxt.line != self.peek().line:
+            # `let n = start` at the end of a line, with the next statement
+            # beginning with a name: a variable called `start`, not the word
+            return False
         return nxt.kind == "ident" or (nxt.kind == "kw" and nxt.value == "emit")
 
     def expect(self, kind: str, value=None, what: str | None = None) -> Token:

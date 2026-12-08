@@ -24283,7 +24283,7 @@ fn sg_let(ts: List[Token], i: Int, in_method: Bool) -> SgR {
   // without being awaited. The reference lowers it to a `start` node; this
   // front end does not carry the task runtime yet, so it refuses the form
   // with a stated sentence rather than mis-reading `start` as a name.
-  if (at_word(ts, j, "start") && (atk(ts, j + 1, "ident") || atw(ts, j + 1, "emit"))) {
+  if (at_word(ts, j, "start") && tkc(ts, j + 1).line == tkc(ts, j).line && (atk(ts, j + 1, "ident") || atw(ts, j + 1, "emit"))) {
     return sg_err("`let ".concat(bind)
       .concat(" = start …` (a started task, issue #3968) is not lowered by the self-host front end yet; use the reference compiler"), ln)
   }

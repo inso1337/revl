@@ -1058,7 +1058,7 @@ def _fn_call(node: dict, ctx: "_Ctx") -> str:
     # frontend admits such a call only inside an async provide method, so
     # `in_async` must hold — otherwise the checker is wrong and this crashes
     # honestly rather than emitting an un-awaited Promise into a sync function.
-    if name in ctx.async_names and not ctx.in_start:
+    if name in ctx.async_names and node is not ctx.start_node:
         if not ctx.in_async:
             raise EmitError(
                 f"async extern `{name}` called outside an async context — the "
@@ -1298,13 +1298,15 @@ def _expr(node: object, ctx: "_Ctx") -> str:
 
     if kind == "start":
         # issue #3968: `let t = start <call>`. The call renders as it would
-        # when awaited, minus the seed (`in_start`), and the unsettled Promise
-        # goes to the activation frame, which runs it as a task it owns.
+        # when awaited, minus its own seed (`start_node`): the unsettled
+        # Promise goes to the activation frame, which runs it as a task it
+        # owns. Its arguments keep their seeds, so an async call among them
+        # is awaited by the body before the task starts.
         # `_method_body_needs_frame` guarantees the frame exists.
         if ctx.comp_frame is None:
             raise EmitError("a `start` node outside a provide-method body is not lowerable")
         view = ctx.with_scope(scope)
-        view.in_start = True
+        view.start_node = node.get("inner")
         inner = _expr(node.get("inner"), view)
         return f"{ctx.comp_frame}.start({inner}, {_string(node.get('label'))})"
 
@@ -1375,7 +1377,7 @@ def _expr(node: object, ctx: "_Ctx") -> str:
             # a sync body, whose in_async is False and where an async op cannot
             # appear (the frontend colours it).
             scope = ctx.component_scope
-            if ctx.in_async and not ctx.in_arrow and not ctx.in_start \
+            if ctx.in_async and not ctx.in_arrow and node is not ctx.start_node \
                     and isinstance(target, dict) \
                     and target.get("kind") == "req" and scope is not None \
                     and (scope.requires.get(target.get("name")), method) in ctx.async_ops:
@@ -1394,7 +1396,7 @@ def _expr(node: object, ctx: "_Ctx") -> str:
         # does not the checker is wrong, and this crashes honestly rather than
         # emitting an un-awaited Promise into a sync function.
         if isinstance(callee_node, dict) and callee_node.get("kind") == "var" \
-                and not ctx.in_start \
+                and node is not ctx.start_node \
                 and (callee_node.get("name") in ctx.async_names
                      or callee_node.get("name") in ctx.async_locals):
             if not ctx.in_async:
@@ -3645,9 +3647,10 @@ class _Ctx:
         # shape byte-identical and matching the py backend's arrow suppression.
         self.in_arrow = False
         # issue #3968: are we rendering the call a `start` node hands to the
-        # frame? The three await seeds below stay out under it, exactly as
-        # under `in_arrow`, so the Promise reaches `Frame.start` unsettled.
-        self.in_start = False
+        # frame? The three await seeds below stay out for THAT node only (its
+        # arguments are the body's own and keep their seeds), so the started
+        # call's Promise reaches `Frame.start` unsettled.
+        self.start_node = None
         # issue #2904: does the body being rendered declare the `$revl_i64`
         # temp, so an Int `+ - *` or unary `-` may test its bound inline? True
         # only in a module fn or test body (`_emit_ts_functions`,
@@ -3688,7 +3691,7 @@ class _Ctx:
         view.async_locals = self.async_locals if async_locals is None else async_locals
         view.in_async = self.in_async if in_async is None else in_async
         view.in_arrow = self.in_arrow if in_arrow is None else in_arrow
-        view.in_start = self.in_start
+        view.start_node = self.start_node
         view.i64_tmp = self.i64_tmp if i64_tmp is None else i64_tmp
         view.case_names = self.case_names
         view._counter = self._counter

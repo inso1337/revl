@@ -19,17 +19,18 @@ runs meanwhile. A new surface is needed.
   Methods: `done() -> Bool`, `result() -> Opt[Result[T, Str]]` (None while
   running, `Some(Ok(v))` on success, `Some(Err(e))` on failure or
   cancellation), `cancel() -> Bool` (true if it was still running).
-- `await t` on a handle resumes with the task's value (an `await` is a
-  statement, as everywhere else in a method body).
+- `await t` on a handle waits until the task settles (an `await` is a
+  statement, as everywhere else in a method body, so the value is then read
+  through `result()`); a failed or cancelled task faults the awaiting method.
 - Only inside a provide-method body, only as the initializer of a `let`
   or `var`, so a handle is always bound: a task nobody can read is not
   expressible by accident.
 - Ownership: the handle is adopted by the method's Frame. When the frame is
   disposed (clean unload, abort, swap) every running task of the component
-  is cancelled and a `task_cancelled` event is recorded with the label.
+  is cancelled and `task <label> cancelled on unload` is recorded.
   A started task therefore cannot outlive its component.
 - Unread failure: when a task fails and nobody called `result()` or awaited
-  it, the runtime records `task_failed_unread` with the cause and lists the
+  it, the runtime records `task <label> failed unread: <cause>` and lists the
   task in the frame's task residue, so `assert no_residue` in a lifecycle
   test reports it by label and cause.
 - Checks: the started expression is lowered exactly as the awaited call
@@ -101,10 +102,12 @@ fn tick() {
 ## Default
 
 A. One new contextual word whose meaning is only "run this and give me the
-handle", kept in one parser branch (`stmt()` after `=`) so renaming it to
-B is a two-line change. The lowering, the emitters, the runtime and the
-docs name the node `start` and the type `Task`; only the surface word is
-open.
+handle". The parser reads it at four sites (the `let` initializer, and the
+three refusals: in an activation body, as a bare statement, nested in an
+argument), all through one helper (`_at_start_head`), so renaming it to B
+is a change to that helper and the refusal sentences. The lowering, the
+emitters, the runtime and the docs name the node `start` and the type
+`Task`; only the surface word is open.
 
 Question for Thomas: keep `start` (A), or prefer `async` (B) or `spawn`
 (C)? Default: A.

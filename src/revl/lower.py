@@ -322,6 +322,26 @@ def _stdlib_fn_pointer(method: str, recv_t: str | None) -> str | None:
     return f"use `{call}` from {mod}"
 
 
+# The verbs of a `Task[T]` handle (issue #3968). They take the builtin row
+# only on a receiver whose static type is the applied `Task[...]`; on any
+# other receiver (a service op of the same name reached through a spawned
+# instance or a service-typed arrow parameter, a user type named `Task`) the
+# call falls through to the dispatch it had before the handle existed.
+_TASK_METHODS = frozenset({"done", "result", "cancel"})
+
+
+def _is_task_type(type_name) -> bool:
+    head, targs = parse_type(type_name)[:2] if type_name else (None, [])
+    return head == "Task" and bool(targs)
+
+
+def _takes_builtin_row(method: str, recv_t) -> bool:
+    """Whether `method` on a receiver of static type `recv_t` is a builtin
+    call. Every stdlib verb is, except a Task verb on a non-Task receiver."""
+    return method in _BUILTIN_METHODS and (
+        method not in _TASK_METHODS or _is_task_type(recv_t))
+
+
 _BUILTIN_METHODS = {
     "length": 0, "push": 1, "slice": 2, "charAt": 1,
     # `Task[T]` (issue #3968, docs/stdlib-2.0.md §Task): the handle of a
@@ -1666,6 +1686,29 @@ def _validate_delegate_service(filename: str, line: int, ptype: str | None,
         )
 
 
+def _refuse_task_crossing(filename: str, line: int, type_name, where: str) -> None:
+    """A `Task[T]` handle (issue #3968) is owned by the activation frame that
+    started it; it does not cross a service boundary or persist as state.
+    Through a signature another component could cancel the task, and the
+    tiers disagree on what a returned handle is (ts unwraps a thenable, py
+    hands over the handle)."""
+    if type_name is None:
+        return
+    def walk(t) -> bool:
+        head, targs = parse_type(t)[:2]
+        if head == "Task":
+            return True
+        return any(walk(a) for a in targs)
+    if walk(type_name):
+        raise RevlError(
+            filename, line,
+            f"`{render_type(type_name)}` in {where}: a started task's handle "
+            "stays in the method that started it",
+            hint="await the handle or read `result()` there and pass the value; "
+                 "the task is cancelled with its frame (docs/stdlib-2.0.md §Task)",
+        )
+
+
 def _validate_declared_types(program: Program, filename: str) -> None:
     """Reject malformed type annotations (bare builtin generics like `Opt`,
     `List[]`) at every declaration site before checking begins — otherwise a
@@ -1693,7 +1736,11 @@ def _validate_declared_types(program: Program, filename: str) -> None:
                                       allow_delegate_param=True)
                 _validate_delegate_service(filename, m.line, ptype,
                                            service_names)
+                _refuse_task_crossing(filename, m.line, ptype,
+                                      f"a parameter of `{svc.name}.{m.name}`")
             check_type_wellformed(filename, m.line, m.returns)
+            _refuse_task_crossing(filename, m.line, m.returns,
+                                  f"the return of `{svc.name}.{m.name}`")
     for decl in program.type_decls:
         for field in decl.fields:
             check_type_wellformed(filename, field.line, field.type)
@@ -8289,7 +8336,8 @@ def _lower_pure_expr_node(expr, scope: dict, callables: set, alias_fns: dict,
                                         callables, alias_fns, filename,
                                         type_env, types)
             recv_t = _expr_static_type(expr.callee.target, type_env, types)
-            arity = _BUILTIN_METHODS.get(method)
+            arity = (_BUILTIN_METHODS.get(method)
+                     if _takes_builtin_row(method, recv_t) else None)
             if arity is None:
                 hint = ("records carry data, not methods; call functions as `f(x)`, "
                         "and call arrows through a `let` binding")
@@ -11312,7 +11360,12 @@ def _lower_component_pure_expr_node(expr, env: Env, scope: dict[str, str],
                              "marked `emit` (G4/G6)",
                     )
                 return _component_req_call(env, root, method, args, line)
-            if method in _BUILTIN_METHODS:
+            if method in _BUILTIN_METHODS and (
+                    method not in _TASK_METHODS
+                    or _is_task_type(infer_ir(
+                        _lower_component_pure_expr(expr.callee.target, env, scope,
+                                                   callables, pure_only),
+                        env.type_env, env.types, env.services))):
                 # The stdlib-named-method sliver (roadmap 75(b)), same rule as
                 # a `fn` body: only a receiver the checker can *prove* is a
                 # stdlib value may take the builtin table. A local of unknown
@@ -11430,7 +11483,12 @@ def _lower_component_pure_expr_node(expr, env: Env, scope: dict[str, str],
                             .get(name) == "acquire"):
                         raise _acquire_call_refusal(name, filename, line)
                 return node
-        if isinstance(expr.callee, ExprField) and expr.callee.name in _BUILTIN_METHODS:
+        if isinstance(expr.callee, ExprField) and expr.callee.name in _BUILTIN_METHODS \
+                and (expr.callee.name not in _TASK_METHODS
+                     or _is_task_type(infer_ir(
+                         _lower_component_pure_expr(expr.callee.target, env, scope,
+                                                    callables, pure_only),
+                         env.type_env, env.types, env.services))):
             method = expr.callee.name
             # the same sliver guard as the var-root path above: a non-var
             # receiver of unknown type (e.g. `open_pool("pg://").remove(k)`)
@@ -12018,8 +12076,11 @@ def _reached_async_req_ops(node, env, acc: list) -> None:
         if node.get("kind") == "arrow":
             return
         if node.get("kind") == "start":
-            # issue #3968: a started call suspends the TASK, not the body that
-            # starts it; the body suspends only where it awaits the handle
+            # issue #3968: the started call's own suspension is the TASK's,
+            # not the body's; its arguments are evaluated (and awaited) by the
+            # body before the task starts, so they are the body's.
+            for value in (node.get("inner") or {}).values():
+                _reached_async_req_ops(value, env, acc)
             return
         hit = _async_service_op(node, env)
         if hit is not None:
@@ -15793,6 +15854,8 @@ def _lower_component(comp: ComponentDecl, services: dict[str, ServiceDecl], file
             # session boundary, so an `Approval[C]` may not be its shape. The
             # general type well-formedness rule refuses it (with `Async` etc.).
             check_type_wellformed(filename, stmt.line, stmt.state_type)
+            _refuse_task_crossing(filename, stmt.line, stmt.state_type,
+                                  f"the hand-off state of `{stmt.key}`")
             # item 308, B1 clause 7: a resource-tainted handoff type re-seats the
             # predecessor's live handle vector on the successor while the
             # predecessor's teardown closes it — the successor starts warm with a
@@ -18929,12 +18992,17 @@ def _lower_start(expr: StartExpr, env: Env, mode: str) -> dict:
         )
     inner = _lower_expr(expr.expr, env, mode)
     is_job = inner.get("kind") == "host" and inner.get("fn") == "Job.run"
-    if not is_job and _first_suspension(inner, env) is None:
+    # the CALLEE itself must suspend: a suspension found only in an argument
+    # (`start w.plain(w.get("k"))`) is the body's await, not a task
+    head_only = dict(inner)
+    head_only["args"] = []
+    if not is_job and _first_suspension(head_only, env) is None:
         raise RevlError(
             filename, expr.line,
             f"`start` on {_node_desc(inner)}, which is not an async call",
             hint="only an `async fn` service operation, an async extern or "
-                 "`Job.run` can run as a task; a plain value needs no `start`",
+                 "`Job.run` can run as a task; a plain value needs no `start`, "
+                 "and an async call in an argument is awaited by the body",
         )
     return {"kind": "start", "inner": inner, "label": _start_label(inner)}
 

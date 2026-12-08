@@ -25623,7 +25623,7 @@ fn sg_let(ts: Vec<Token>, i: i64, in_method: bool) -> SgR {
     if (!in_method) {
         return sg_err((((String::from("`").revl_concat(&if mutable { String::from("var") } else { String::from("let") })).revl_concat(" ")).revl_concat(&bind)).revl_concat(" = …` binds a plain value, which a component activation body has no use for"), ln);
     }
-    if (at_word(&ts, j, "start") && (atk(&ts, (j).checked_add(1i64).expect("revl: Int overflow"), "ident") || atw(&ts, (j).checked_add(1i64).expect("revl: Int overflow"), "emit"))) {
+    if ((at_word(&ts, j, "start") && (tkc(&ts, (j).checked_add(1i64).expect("revl: Int overflow")).line == tkc(&ts, j).line)) && (atk(&ts, (j).checked_add(1i64).expect("revl: Int overflow"), "ident") || atw(&ts, (j).checked_add(1i64).expect("revl: Int overflow"), "emit"))) {
         return sg_err((String::from("`let ").revl_concat(&bind)).revl_concat(" = start …` (a started task, issue #3968) is not lowered by the self-host front end yet; use the reference compiler"), ln);
     }
     let v = sg_expr(ts.clone(), j);

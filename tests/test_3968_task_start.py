@@ -491,3 +491,182 @@ def test_a_user_service_or_type_named_task_keeps_its_own_methods():
         "}\n"
     )
     compile_source(svc, "service_task.rvl")
+
+
+# ------------------------------------------------- the review's three regressions
+
+_OPS_NAMED_LIKE_THE_VERBS = """
+service Job2 { fn cancel() -> Bool  fn done(x: Int) -> Bool  fn result() -> Int }
+component Worker provides j: Job2 {
+  provide j { fn cancel() { return true }  fn done(x) { return true }  fn result() { return 1 } }
+}
+service Sup { fn go() -> Bool }
+component Supervisor provides sup: Sup {
+  provide sup {
+    fn go() {
+      let w = effect spawn Worker with { } undo w.dispose()
+      let f = (t: Job2) => t.cancel()
+      let g = (t: Job2, x: Int) => t.done(x)
+      let a = w.j.cancel()
+      let b = w.j.result()
+      return f(w.j) && g(w.j, 1) && a && b == 1
+    }
+  }
+}
+"""
+
+
+def test_task_verbs_on_a_non_task_receiver_dispatch_to_the_service():
+    """`cancel`, `done` and `result` take the builtin row only on a `Task[...]`
+    receiver. A service op of the same name reached through a spawned
+    instance or a service-typed arrow parameter dispatches as it did before
+    the handle existed (the first cut refused both: "builtin `cancel` needs a
+    Task receiver", "builtin `done` takes 0 argument(s), 1 given")."""
+    ir = compile_source(_OPS_NAMED_LIKE_THE_VERBS, "ops.rvl")
+    text = _emit("python", ir)
+    # the arrows call the service op on their parameter, with its own arity
+    assert "lambda t: t.cancel()" in text and "lambda t, x: t.done(x)" in text
+    # the spawned instance's ops dispatch by name through the instance
+    assert "_fv['cancel']" in text and "_fv['result']" in text
+    assert "_revl_frame.start" not in text
+
+
+_START_AS_A_NAME = """
+service Host { fn go(start: Int) -> Int }
+component H provides h: Host {
+  provide h {
+    fn go(start) {
+      var count = 0
+      let n = start
+      count = n + 1
+      return count + start
+    }
+  }
+}
+fn f(start: Int) -> Int {
+  var count = start
+  count = count + 1
+  return count
+}
+"""
+
+
+def test_a_variable_named_start_at_the_end_of_a_line_is_a_name():
+    """`let n = start` followed by a line that begins with an identifier is a
+    binding of the variable `start`, not the task word: the word needs its
+    call on the same line. The first cut read `start` + newline + `count` as
+    `start count` and refused both bodies."""
+    ir = compile_source(_START_AS_A_NAME, "name.rvl")
+    assert "_revl_frame.start" not in _emit("python", ir)
+    # the control: the same tokens on one line are the task word
+    msg = _refusal(_WORKER + """
+service Host { fn tick() -> Bool }
+component H requires w: Worker provides h: Host {
+  provide h { fn tick() { let n = start count("a")  return n.done() } }
+}
+""")
+    assert "`count` is not a declared requirement of H" in msg
+
+
+_ASYNC_ARGUMENT = _WORKER.replace(
+    "service Worker { async fn long(name: Str) -> Str  async fn short(name: Str) -> Str  fn plain(name: Str) -> Str }",
+    "service Worker { async fn long(name: Str) -> Str  async fn short(name: Str) -> Str  fn plain(name: Str) -> Str  async fn get(k: Str) -> Str }",
+).replace(
+    "    fn plain(name) = name\n",
+    "    fn plain(name) = name\n    async fn get(k) { await Job.run(k)  return k }\n",
+)
+
+
+def test_an_async_argument_of_a_started_call_is_awaited_by_the_body():
+    """Only the started call's own await seed stays out; its arguments are the
+    body's and keep theirs, so `start w.long(w.get("k"))` awaits `w.get`
+    before the task starts (the first cut passed the unawaited coroutine as
+    the Str). The A1 colour walk sees the argument too, so a sync method may
+    not write it, and a plain callee with an async argument is not a task."""
+    assert "async fn get(k: Str)" in _ASYNC_ARGUMENT, "fixture rewrite missed"
+    ok = _ASYNC_ARGUMENT + """
+service Host { async fn tock() -> Bool }
+component H requires w: Worker provides h: Host {
+  provide h { async fn tock() { let a = start w.long(w.get("k"))  await a  return a.done() } }
+}
+"""
+    text = _emit("python", compile_source(ok, "arg.rvl"))
+    assert "_revl_frame.start(_revl_ctx.w.long((await _revl_ctx.w.get('k'))), 'w.long')" in text
+    sync = _ASYNC_ARGUMENT + """
+service Host { fn tick() -> Bool }
+component H requires w: Worker provides h: Host {
+  provide h { fn tick() { let a = start w.long(w.get("k"))  return !a.done() } }
+}
+"""
+    msg = _refusal(sync, "sync.rvl")
+    assert "`Host.tick` is declared sync, but this implementation reaches async operation `w.get`" in msg
+    plain = _ASYNC_ARGUMENT + """
+service Host { async fn tock() -> Bool }
+component H requires w: Worker provides h: Host {
+  provide h { async fn tock() { let a = start w.plain(w.get("k"))  return a.done() } }
+}
+"""
+    msg = _refusal(plain, "plain.rvl")
+    assert "`start` on `w.plain`, which is not an async call" in msg
+    assert "an async call in an argument is awaited by the body" in msg
+
+
+def test_a_task_handle_does_not_cross_a_service_or_handoff_boundary():
+    """A `Task[T]` stays in the method that started it: a service signature
+    naming it (another component could cancel the task, and the tiers
+    disagree on what a returned handle is) and a hand-off state naming it
+    are refused with a stated sentence."""
+    escape = _WORKER + """
+service Host { async fn tick() -> Task[Str] }
+component H requires w: Worker provides h: Host {
+  provide h { async fn tick() { let t = start w.long("a")  return t } }
+}
+"""
+    msg = _refusal(escape, "escape.rvl")
+    assert "`Task[Str]` in the return of `Host.tick`: a started task's handle stays in the method that started it" in msg
+    param = "service Host { fn take(t: Task[Str]) -> Bool }\n"
+    msg = _refusal(param, "param.rvl")
+    assert "`Task[Str]` in a parameter of `Host.take`" in msg
+    handoff = _WORKER + """
+service Host { fn tick() -> Bool }
+component H requires w: Worker provides h: Host {
+  handoff h: Task[Str]
+  provide h { fn tick() { return true } }
+}
+"""
+    msg = _refusal(handoff, "handoff.rvl")
+    assert "`Task[Str]` in the hand-off state of `h`" in msg
+
+
+_CANCEL_BEFORE_FIRST_TICK = """
+service Host { async fn stop_now() -> Bool }
+component H provides h: Host {
+  provide h {
+    async fn stop_now() {
+      let t = start Job.run("c")
+      let ok = t.cancel()
+      return ok
+    }
+  }
+}
+
+lifecycle test "cancel before the first tick" {
+  load H
+  let ok = call h.stop_now()
+  assert ok == true
+  unload H
+  assert no_residue
+}
+"""
+
+
+def test_cancel_before_the_first_tick_reaches_the_job(tmp_path):
+    """A `Job.run` handle cancelled before the task's first tick: `_drive` has
+    not awaited it, so no CancelledError would reach it; the task tells the
+    handle directly and the job records its cancellation (the first cut left
+    it pending)."""
+    result = _run_emitted_lifecycle(_CANCEL_BEFORE_FIRST_TICK, "early.rvl", tmp_path)
+    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+    assert "TRACE task Job.run cancelled" in result.stdout
+    assert "TRACE job.run c cancelled" in result.stdout
+    assert "TRACE job.run c done" not in result.stdout

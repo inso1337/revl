@@ -2603,6 +2603,9 @@ class _ComponentEmitter:
         # awaiting call site settles — so the await-seed must NOT fire inside an
         # arrow, only in the method body's own statement/return/expression spots.
         self._in_arrow = False
+        # issue #3968: the call node a `start` hands to the frame; its own
+        # await seed stays out, its arguments' seeds do not
+        self._start_head = None
         # issue #1603: are we rendering a provide-method body's VALUE positions
         # (a `return`, a `let`, a condition)? A call of an `emission` extern
         # there is a `return emit f(x)` / `let r = emit f(x)`: the `emit`
@@ -2835,13 +2838,16 @@ class _ComponentEmitter:
             # it would when awaited, minus the await seed: under `_in_arrow`
             # the seed stays out (item 141's rule), so the coroutine (or
             # `Job.run` handle) reaches `Frame.start` unsettled and runs as a
-            # task the frame owns.
-            prev_arrow = self._in_arrow
-            self._in_arrow = True
+            # task the frame owns. Only the started call's OWN seed stays
+            # out (`_start_head` is that node): its arguments are the body's
+            # and keep theirs, so an async call among them is awaited before
+            # the task starts.
+            prev_head = self._start_head
+            self._start_head = expr.get("inner")
             try:
                 inner = self._expr(expr.get("inner"), where)
             finally:
-                self._in_arrow = prev_arrow
+                self._start_head = prev_head
             return f"_revl_frame.start({inner}, {expr.get('label')!r})"
         if kind == "builtin":
             t = self._expr(expr.get("target"), where)
@@ -2927,6 +2933,7 @@ class _ComponentEmitter:
             # coroutine leaks unawaited. `_py_yields_coroutine` is the same
             # predicate the arrow renderer uses, so the two stay in lockstep.
             awaited = (self._in_async and not self._in_arrow
+                       and expr is not self._start_head
                        and _py_yields_coroutine(expr, self.requires))
             settled = f"(await {rendered})" if awaited else rendered
             # item 257: the validate-on-response seam. A `validated` emission's
@@ -3050,6 +3057,7 @@ class _ComponentEmitter:
             # there stays a plain coroutine-returning lambda its awaiting call
             # site settles, never an `await` inside a lambda.
             if self._in_async and not self._in_arrow \
+                    and expr is not self._start_head \
                     and name in (_PY_COLORED_FNS | _PY_ASYNC_EXTERNS):
                 return f"(await {name}({args}))"
             return f"{name}({args})"
@@ -3839,6 +3847,7 @@ class _ComponentEmitter:
         call = (f"{_runtime_ref('extern_emit')}(_revl_ctx, {name!r}, {name}, "
                 f"({args}{',' if args else ''}){budget}{register})")
         if self._in_async and not self._in_arrow \
+                and expr is not self._start_head \
                 and name in (_PY_COLORED_FNS | _PY_ASYNC_EXTERNS):
             return f"(await {call})"
         return call

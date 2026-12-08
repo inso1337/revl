@@ -106,8 +106,10 @@ def test_overlap_states_cancel_and_dispose_run_under_node():
     # cancel: the handle settled as cancelled (a Promise cannot be
     # interrupted, so the worker's own job still runs out; its value is dropped)
     assert "TRACE task w.long cancelled" in out
-    assert "TRACE task w.long done" not in out.split("TRACE task w.long cancelled")[1].split("PASS")[0] \
-        or True
+    # the cancelled handle never reports done: the runtime drops what the
+    # worker's own job later settles to
+    cancelled_at = out.index("TRACE task w.long cancelled")
+    assert "TRACE task w.long done" not in out[cancelled_at:]
     # dispose: the task `leave()` left running was cancelled on unload
     assert "TRACE task hang cancelled on unload" in out
 
@@ -129,3 +131,18 @@ def test_a_failure_nobody_read_is_reported_as_residue():
     # `assert no_residue` sees it through the runtime snapshot
     assert "residue detected (R4)" in out
     assert '"taskResidue"' in out and "H.explode" in out
+
+
+def test_an_async_argument_of_a_started_call_keeps_its_await_seed():
+    """Only the started call's own seed stays out: `w.get("k")` in its
+    argument is awaited by the body before `Frame.start` receives the
+    Promise (the first cut dropped every seed under the start)."""
+    from test_3968_task_start import _ASYNC_ARGUMENT  # noqa: PLC0415
+    src = _ASYNC_ARGUMENT + """
+service Host { async fn tock() -> Bool }
+component H requires w: Worker provides h: Host {
+  provide h { async fn tock() { let a = start w.long(w.get("k"))  await a  return a.done() } }
+}
+"""
+    text = _emit(src, "arg.rvl")
+    assert '$revl_frame.start(ctx.w.long((await ctx.w.get("k"))), "w.long")' in text
