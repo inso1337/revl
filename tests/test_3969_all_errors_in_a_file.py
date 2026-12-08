@@ -301,3 +301,14 @@ fn a(x: Int) -> Int {
   let y = x
 }
 """
+
+
+def test_the_carrier_keeps_the_first_errors_fix():
+    """A fn body refusal now travels in the `RevlErrors` carrier even when it
+    is alone, and the carrier mirrors the first error's fields; `fix` was the
+    one field it dropped, which lost the agent payload's one-line rewrite."""
+    one = RevlError("m.rvl", 2, "refused", hint="h", code="REVL",
+                    fix="write `STRUCTURAL().indexOf(p)`")
+    carrier = RevlErrors([one])
+    assert carrier.fix == one.fix
+    assert report(carrier)["diagnostics"][0]["fix"] == one.fix

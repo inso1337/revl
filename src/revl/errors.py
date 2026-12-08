@@ -130,7 +130,7 @@ class RevlErrors(RevlError):
         super().__init__(first.filename, first.line, first.message,
                          hint=first.hint, code=first.code, category=first.category,
                          expected=first.expected, actual=first.actual, why=first.why,
-                         navigate=first.navigate, repair=repair,
+                         navigate=first.navigate, fix=first.fix, repair=repair,
                          acquire=first.acquire, declared_class=first.declared_class,
                          repairs=first.repairs, plain=first.plain)
 
