@@ -143,7 +143,27 @@ class RevlErrors(RevlError):
         n, m = len(self.errors), len(files)
         census = (f"{n} refusals across {m} "
                   f"{'file' if m == 1 else 'files'}")
-        return "\n".join([str(e) for e in self.errors] + [census])
+        # issue #3969: the first error is first and unchanged, the rest follow
+        # in source order, and a long list is cut at `ERROR_CAP` with the count
+        # of what was left out. The census line still closes the render.
+        shown, more = capped(self.errors)
+        lines = [str(e) for e in shown]
+        if more:
+            lines.append(f"and {more} more errors")
+        return "\n".join(lines + [census])
+
+
+# issue #3969: how many errors one report lists before it says "and N more
+# errors". Twenty is enough to fix a whole file of one mistaken pattern in a
+# single edit; the count says the list is not complete.
+ERROR_CAP = 20
+
+
+def capped(errors: "list[RevlError]", cap: int = ERROR_CAP) -> "tuple[list[RevlError], int]":
+    """The first `cap` errors and how many were left out (issue #3969)."""
+    if len(errors) <= cap:
+        return list(errors), 0
+    return list(errors[:cap]), len(errors) - cap
 
 
 def foreign_increment_refusal(filename: str | None, line: int, op: str,

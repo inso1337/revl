@@ -73,6 +73,7 @@ from .typecheck import (
     nominal_record_fields,
     parse_type,
     POISON,
+    is_poison,
     refuse_nested_widening,
     structural_fields,
     substitute,
@@ -479,7 +480,13 @@ def _refuse_unpinned_stdlib_method(method: str, recv_t: str | None,
     Str/List/Int/Int32/Bytes/Map value, so the builtin dispatch misbehaves on
     every tier. Only a receiver the checker can *prove* is a stdlib value may
     take the builtin table; everything else stays on the G8 audit surface,
-    refused here with the same HOST-METHOD diagnostic the family surface uses."""
+    refused here with the same HOST-METHOD diagnostic the family surface uses.
+
+    A receiver bound by a statement that already refused reads as the poison
+    sentinel (item 386 Stage 2, issue #3969): that statement carries the error,
+    so this call says nothing."""
+    if is_poison(recv_t):
+        return
     shown = render_type(recv_t) or "unknown"
     raise RevlError(
         filename, line,
@@ -2343,7 +2350,15 @@ def _verified_method_refusal(filename: str, line: int) -> RevlError:
              "(docs/verified-effect.md)")
 
 
-def _lower_fns(program: Program, filename: str, types: dict | None = None) -> list:
+def _lower_fns(program: Program, filename: str, types: dict | None = None,
+               errors: list | None = None) -> list:
+    """Lower every module `fn` body.
+
+    With an `errors` sink (issue #3969) a refusal is recorded and lowering goes
+    on at the next statement or the next declaration, so one pass reports every
+    error in every body; the entry is still appended with the body lowered so
+    far, so the passes that read `fns` see every declared name. With no sink
+    (a direct caller) the first refusal aborts, as it always did."""
     _check_verified_totality(program, filename)
     types = types or {}
     default_callables = (
@@ -2370,25 +2385,29 @@ def _lower_fns(program: Program, filename: str, types: dict | None = None) -> li
             # method would raise NameError instead of reaching the module-level
             # def (issue #3582). Refuse the spelling here, where one diagnostic
             # covers every tier.
-            raise RevlError(decl_file, decl.line,
-                            f"top-level function `{decl.name}` is refused: Python rewrites a "
-                            f"name starting with two underscores inside a class body "
-                            f"(`_C{decl.name}`), so a call from a provided method would not "
-                            f"reach it (issue #3582)",
-                            hint="rename the function; a name ending with two underscores "
-                                 "(like `__h__`) is not mangled")
+            _sink(errors, RevlError(
+                decl_file, decl.line,
+                f"top-level function `{decl.name}` is refused: Python rewrites a "
+                f"name starting with two underscores inside a class body "
+                f"(`_C{decl.name}`), so a call from a provided method would not "
+                f"reach it (issue #3582)",
+                hint="rename the function; a name ending with two underscores "
+                     "(like `__h__`) is not mangled"))
+            continue
         if decl.name in seen:
             first_file = seen[decl.name]
             if os.path.abspath(first_file) == os.path.abspath(decl_file):
                 # two fns of one name in ONE file: the terse message already
                 # points at the sole file, so keep it byte-identical (roadmap
                 # 394 only widens the CROSS-FILE case).
-                raise RevlError(decl_file, decl.line,
-                                f"duplicate function `{decl.name}`")
-            raise RevlError(
+                _sink(errors, RevlError(decl_file, decl.line,
+                                        f"duplicate function `{decl.name}`"))
+                continue
+            _sink(errors, RevlError(
                 decl_file, decl.line,
                 _duplicate_symbol_message("function", decl.name,
-                                          first_file, decl_file))
+                                          first_file, decl_file)))
+            continue
         seen[decl.name] = decl_file
     # Install the block-arm lift sink for the duration of fn-body lowering: a
     # statement-block match arm is lambda-lifted into a synthetic helper fn
@@ -2440,15 +2459,15 @@ def _lower_fns(program: Program, filename: str, types: dict | None = None) -> li
                                   | (frozenset() if scoped else extern_names))
             body_callables[id(module_callables)] = callables
         alias_fns = program.fn_alias_scopes.get(id(decl), {})
-        check_list_index_bounds(decl.body, decl_file)
+        _recover(errors, check_list_index_bounds, decl.body, decl_file)
         body: list[dict] = []
         # issue #1900: the fresh-name state `try` desugars through, for this fn
         types[TRY_SINK] = {"taken": set(getattr(decl, "idents", ())), "n": 0}
-        for stmt in decl.body:
-            _lower_pure_stmt(stmt, scope, callables, alias_fns, body, decl_file, type_env, types,
-                             expected_return=marked_returns)
+        _lower_pure_body(decl.body, scope, callables, alias_fns, body, decl_file,
+                         type_env, types, expected_return=marked_returns,
+                         errors=errors)
         types.pop(TRY_SINK, None)
-        _check_returns_on_every_path(decl, decl_file)
+        _recover(errors, _check_returns_on_every_path, decl, decl_file)
         # phase-2 async coloring (docs/design/async-extern.md §3): a module
         # `fn` that reaches an async extern — directly or transitively — is no
         # longer refused here; it becomes async-colored by the `_async_callables`
@@ -6536,7 +6555,7 @@ def _block_callables(program: Program, decl, merged_callables,
 
 
 def _lower_tests(program: Program, filename: str, types: dict,
-                 services: dict | None = None) -> list:
+                 services: dict | None = None, errors: list | None = None) -> list:
     """Lower `test` and `lifecycle test` blocks to IR v3 test units (§7/§7.1).
 
     `types` (the case/signature table) is threaded through so a `test` body is
@@ -6565,22 +6584,27 @@ def _lower_tests(program: Program, filename: str, types: dict,
         # file is the one to name (roadmap item 312's rule for fn/extern decls).
         decl_file = program.decl_files.get(id(decl), filename)
         if decl.name in seen:
-            raise RevlError(decl_file, decl.line, f"duplicate test `{decl.name}`")
+            _sink(errors, RevlError(decl_file, decl.line,
+                                    f"duplicate test `{decl.name}`"))
+            continue
         seen.add(decl.name)
         if decl.lifecycle:
+            # issue #3969: a lifecycle body is one unit; its refusal is
+            # recorded and the next test is still lowered.
+            lifecycle_body = _recover(errors, _lower_lifecycle_body, decl, program,
+                                      services or {}, decl_file, callables, types)
             tests.append({
                 "name": decl.name,
                 "lifecycle": True,
-                "body": _lower_lifecycle_body(decl, program, services or {}, decl_file,
-                                              callables, types),
+                "body": lifecycle_body if lifecycle_body is not None else [],
             })
             continue
         scope: dict[str, bool] = {}
         type_env: dict[str, str] = {}
-        check_list_index_bounds(decl.body, decl_file)
+        _recover(errors, check_list_index_bounds, decl.body, decl_file)
         body: list[dict] = []
-        for stmt in decl.body:
-            _lower_pure_stmt(stmt, scope, callables, {}, body, decl_file, type_env, types)
+        _lower_pure_body(decl.body, scope, callables, {}, body, decl_file,
+                         type_env, types, errors=errors)
         tests.append({"name": decl.name, "body": body})
     return tests
 
@@ -6664,7 +6688,8 @@ def _check_generatable(filename: str, line: int, type_name: str, types: dict,
 
 
 def _lower_prop_tests(program: Program, filename: str, types: dict,
-                      services: dict | None = None) -> list:
+                      services: dict | None = None,
+                      errors: list | None = None) -> list:
     """Lower `prop test` blocks to IR prop units (docs/prop-test.md).
 
     Issue #2705 adds the second source of units: a `fn` with an `ensures`
@@ -6697,10 +6722,9 @@ def _lower_prop_tests(program: Program, filename: str, types: dict,
             scope[param.name] = False
             type_env[param.name] = param.type
         body: list[dict] = []
-        check_list_index_bounds(stmts, decl_file)
-        for stmt in stmts:
-            _lower_pure_stmt(stmt, scope, callables, {}, body, decl_file,
-                             type_env, types)
+        _recover(errors, check_list_index_bounds, stmts, decl_file)
+        _lower_pure_body(stmts, scope, callables, {}, body, decl_file,
+                         type_env, types, errors=errors)
         unit = {
             "name": name,
             "params": [{"name": _predeclared_mangle(p.name), "type": p.type}
@@ -6717,20 +6741,26 @@ def _lower_prop_tests(program: Program, filename: str, types: dict,
         # imported module names its OWN file, never the importer's.
         decl_file = program.decl_files.get(id(decl), filename)
         if decl.name in seen:
-            raise RevlError(decl_file, decl.line, f"duplicate prop test `{decl.name}`")
+            _sink(errors, RevlError(decl_file, decl.line,
+                                    f"duplicate prop test `{decl.name}`"))
+            continue
         seen.add(decl.name)
-        units.append(_unit(decl.name, decl.params, decl.body, decl_file, callables))
+        unit = _recover(errors, _unit, decl.name, decl.params, decl.body,
+                        decl_file, callables)
+        if unit is not None:
+            units.append(unit)
 
     for fn in spec_fns:
         spec = fn.ensures
         decl_file = program.decl_files.get(id(fn), filename)
         name = f"{fn.name} ensures"
         if name in seen:
-            raise RevlError(
+            _sink(errors, RevlError(
                 decl_file, spec.line,
                 f"`fn {fn.name}`'s spec is checked as prop test `{name}`, "
                 "which is already declared",
-                hint="rename the `prop test`, or the function")
+                hint="rename the `prop test`, or the function"))
+            continue
         seen.add(name)
         callables = _block_callables(program, fn, merged_callables, scoped)
         call = ExprCall(ExprVar(fn.name, spec.line),
@@ -6738,9 +6768,11 @@ def _lower_prop_tests(program: Program, filename: str, types: dict,
                         spec.line)
         stmts = [LetStmt("result", call, False, spec.line),
                  AssertStmt(spec.expr, spec.line)]
-        units.append(_unit(name, fn.params, stmts, decl_file, callables,
-                           {"spec_of": fn.name, "spec": spec.text,
-                            "spec_file": decl_file}))
+        unit = _recover(errors, _unit, name, fn.params, stmts, decl_file, callables,
+                        {"spec_of": fn.name, "spec": spec.text,
+                         "spec_file": decl_file})
+        if unit is not None:
+            units.append(unit)
     return units
 
 
@@ -7373,6 +7405,74 @@ def _split_and_chain(expr) -> list:
     if isinstance(expr, ExprBin) and expr.op == "&&":
         return _split_and_chain(expr.left) + _split_and_chain(expr.right)
     return [expr]
+
+
+def _sink(errors: list | None, error: RevlError) -> None:
+    """Record `error` in the collect-all sink, or raise it when there is none
+    (issue #3969). A direct caller with no sink keeps today's first-error
+    abort; `check_and_lower` passes its item-386 `errors` list so the check
+    goes on and reports every error in the file."""
+    if errors is None:
+        raise error
+    errors.append(error)
+
+
+def _recover(errors: list | None, check, *args, **kwargs):
+    """Run one declaration-level check or lowering step, recording its refusal
+    in the sink instead of aborting (issue #3969). Returns the step's value, or
+    None when it refused and the sink took the refusal."""
+    try:
+        return check(*args, **kwargs)
+    except RevlError as error:
+        _sink(errors, error)
+        return None
+
+
+def _poison_pure_binding(stmt, scope: dict, type_env: dict) -> None:
+    """Bind the names a refused pure statement would have bound to the poison
+    sentinel (issue #3969, the fn-body counterpart of `_poison_failed_binding`).
+
+    A `let`/`var` whose initializer refused still binds its name, so a later
+    statement that reads it is lowered against a silent, absorbing wildcard
+    (`typecheck.POISON`) instead of fabricating an undefined-name or a type
+    mismatch at every use: one mistake, one error. A statement that binds
+    nothing (an `assert`, a `return`, a reassignment) has nothing to poison."""
+    if isinstance(stmt, LetStmt):
+        names = [stmt.name]
+    elif isinstance(stmt, LetPatternStmt):
+        names = _pattern_bound_names(stmt.pattern)
+    else:
+        return
+    for name in names:
+        scope.setdefault(name, getattr(stmt, "mutable", False))
+        type_env[name] = POISON
+
+
+def _lower_pure_body(stmts, scope: dict, callables: set, alias_fns: dict, body: list,
+                     filename: str, type_env: dict, types: dict,
+                     expected_return: str | None = None,
+                     errors: list | None = None) -> None:
+    """Lower a pure body (a `fn`, `test` or `prop test`) statement by statement.
+
+    With an `errors` sink a statement that refuses is recorded, its bindings
+    are poisoned, and lowering resumes at the next statement (issue #3969), so
+    one check reports a wrong method on line 2 AND the wrong arity on line 3.
+    A nested block (`if`, `while`, `for`, a match arm) recovers at the
+    statement that contains it. With no sink the first refusal propagates, as
+    before."""
+    for stmt in stmts:
+        try:
+            _lower_pure_stmt(stmt, scope, callables, alias_fns, body, filename,
+                             type_env, types, expected_return=expected_return)
+        except RevlError as stmt_error:
+            if errors is None:
+                raise
+            # The sentinel never appears in source, so a refusal that renders
+            # it was caused by an earlier, reported refusal: a cascade, left
+            # out. The statement's bindings are still poisoned below.
+            if POISON not in str(stmt_error):
+                errors.append(stmt_error)
+            _poison_pure_binding(stmt, scope, type_env)
 
 
 def _lower_pure_stmt(stmt, scope: dict, callables: set, alias_fns: dict, body: list, filename: str,
@@ -9888,7 +9988,13 @@ def _check_and_lower(program: Program, ambient: dict | None = None,
     if events:
         types[EVENTS_KEY] = events
     _refuse_callable_shadowing(program, program.filename)
-    fns = _lower_fns(program, program.filename, types)
+    # item 386, Stage 1 / issue #3969: collect ALL refusals in one pass instead
+    # of aborting on the first. `errors` accumulates every recoverable refusal
+    # from here on: a `fn`, `test` or `prop test` body recovers at the next
+    # statement and the next declaration, a component at the next component.
+    # The carrier is raised once, before the IR is built.
+    errors: list[RevlError] = []
+    fns = _lower_fns(program, program.filename, types, errors=errors)
     externs = _lower_externs(program, program.filename, types, fns,
                              component_callables)
     # item 256 Slice 1: cross-index the bound secrets against the extern emission
@@ -10067,13 +10173,11 @@ def _check_and_lower(program: Program, ambient: dict | None = None,
         "named_instances": [],  # ordered records of every `as "<name>"` spawn (item 10)
     }
 
-    # item 386, Stage 1: collect ALL refusals in one pass instead of aborting
-    # on the first. `errors` accumulates every recoverable refusal; the
-    # carrier is raised once at the end (below). The component loop is the
-    # cleanest recovery unit — by this point the type and signature tables
-    # already exist, so one component's failure does not poison another's
-    # lowering.
-    errors: list[RevlError] = []
+    # item 386, Stage 1: `errors` (opened above, before the fn bodies) holds
+    # every recoverable refusal; the carrier is raised once at the end (below).
+    # The component loop is the cleanest recovery unit — by this point the type
+    # and signature tables already exist, so one component's failure does not
+    # poison another's lowering.
 
     def _collect(fn, *args, **kwargs):
         """Run a whole-composition post-pass, collecting a `RevlError` instead
@@ -10191,7 +10295,8 @@ def _check_and_lower(program: Program, ambient: dict | None = None,
     # component declarations), and BEFORE the taint verdict, so a plain `test`
     # body is flow-checked exactly like a `fn` body (issue #3471: the
     # disclosure-sink check applies inside a `test` too).
-    tests = _collect(_lower_tests, program, program.filename, types, services)
+    tests = _collect(_lower_tests, program, program.filename, types, services,
+                     errors=errors)
 
     # Taint/provenance verdict (item 249, Slice A): refuse any untrusted-origin
     # value that reaches a `Trusted[T]` sink without a declassifier on its path
@@ -10333,7 +10438,8 @@ def _check_and_lower(program: Program, ambient: dict | None = None,
 
     # (`test` bodies were lowered above, ahead of the taint verdict - issue
     # #3471; the ordering against broken components is unchanged.)
-    prop_tests = _collect(_lower_prop_tests, program, program.filename, types, services)
+    prop_tests = _collect(_lower_prop_tests, program, program.filename, types,
+                          services, errors=errors)
 
     # item 387: a plain `test`/`prop test` body is a pure SYNC context. Finish
     # item 342 there — monomorphize each colour-polymorphic call handed only

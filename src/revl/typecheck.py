@@ -1663,6 +1663,11 @@ def _binop_type(op: str, lt: str | None, rt: str | None,
         # this one function types every binary node on both strata
         # (`infer_ast` and the IR-level `infer_ir`).
         raise foreign_increment_refusal(filename, line, op, lt, rt)
+    if is_poison(lt) or is_poison(rt):
+        # item 386 Stage 2 / issue #3969: an operand bound by a statement that
+        # already refused reads as the absorbing sentinel; the operation is
+        # poison too and says nothing, so one mistake is one error.
+        return POISON
     if op in ("==", "!=", "===", "!=="):
         # `types` is the declared-type table: without it a record LITERAL
         # compared with a value of a declared record type (`p == { x: 1, y: 2 }`)
