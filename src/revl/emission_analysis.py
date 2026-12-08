@@ -96,7 +96,8 @@ def cap_scope_enumerated_not_run(caps) -> bool:
 
 
 def _calls_in(node, found: set, values: set | None = None,
-              stop_async_arrows: bool = False, _callee_pos: bool = False) -> None:
+              stop_async_arrows: bool = False, _callee_pos: bool = False,
+              stop_starts: bool = False) -> None:
     """Function/extern names a lowered node calls. Component bodies lower a
     call to `{kind: fn, name}`; pure fn bodies to `{kind: call, callee:
     {kind: var, name}}`.
@@ -128,6 +129,13 @@ def _calls_in(node, found: set, values: set | None = None,
             # constructor's, so async coloring/admission stop here. Emission
             # analysis passes `stop_async_arrows=False` and keeps bubbling.
             return
+        if stop_starts and kind == "start":
+            # issue #3968: the same rule for a started call. The task owns
+            # its suspension; the body that starts it does not suspend, so
+            # a sync method may start one. Only the A1 color walks pass
+            # `stop_starts`; emission analysis still walks in: what the task
+            # emits, the method emits.
+            return
         if kind == "fn" and isinstance(node.get("name"), str):
             found.add(node["name"])
         callee = node.get("callee")
@@ -139,10 +147,12 @@ def _calls_in(node, found: set, values: set | None = None,
             values.add(node["name"])
         for key, value in node.items():
             _calls_in(value, found, values, stop_async_arrows,
-                      _callee_pos=(key == "callee" and kind == "call"))
+                      _callee_pos=(key == "callee" and kind == "call"),
+                      stop_starts=stop_starts)
     elif isinstance(node, list):
         for value in node:
-            _calls_in(value, found, values, stop_async_arrows)
+            _calls_in(value, found, values, stop_async_arrows,
+                      stop_starts=stop_starts)
 
 
 def _emitting_fns(fns: list, externs: list, witness: dict | None = None) -> set:

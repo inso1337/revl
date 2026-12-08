@@ -664,6 +664,44 @@ pub extern emission fn random_token(n: Int) -> Str = @py {
 pub fn new_session_id() -> Str { return random_token(16) }
 ```
 
+## `Task[T]`: the handle of a started call (issue #3968)
+
+`let t = start <call>` in a provide-method body (docs/syntax-2.0.md §5,
+docs/design/3968-task-start.md) runs an async call without awaiting it and
+binds its handle. `T` is the type the awaited call would have produced
+(`Job.run` gives `Str`). The handle is a value with three builtins and one
+statement:
+
+| method | arity | semantics | py | ts |
+|---|---|---|---|---|
+| `done()` | 0 | `true` once the call returned, failed or was cancelled | `t.done()` | `t.done()` |
+| `result()` | 0 | non-blocking: `None` while running, `Some(Ok(v))` once returned, `Some(Err(cause))` once failed or cancelled (`cause` is `"cancelled"`, else the host error's text) | `t.result()` | `t.result()` |
+| `cancel()` | 0 | running -> cancelled, `true`; `false` when already settled | `t.cancel()` | `t.cancel()` |
+| `await t` | statement | resumes with the value; a failed or cancelled task faults the awaiting method | `await t` | `await t` |
+
+Ownership and reporting, on both tiers:
+
+- a task belongs to the activation that started it. Its frame adopts one
+  effect at the first `start`; the disposer cancels every task still running
+  on unload, abort or swap and records `task <label> cancelled on unload`,
+  so a task started in a provide method cannot outlive its component;
+- a failure is recorded when it happens (`task <label> failed: <cause>`).
+  Reading `result()` or awaiting the handle marks it read; a failure nobody
+  read is recorded again at disposal (`task <label> failed unread: <cause>`)
+  and joins the frame's task residue, which `assert no_residue` reports;
+- the call is checked as the awaited call would be: the same `emit` marker,
+  the same G4 emission reach of the method that starts it, the same
+  approvals.
+- the name is not reserved: the handle's type head is the applied `Task[T]`
+  only, so a service, record or alias a document names `Task` keeps its own
+  methods and its own well-formedness.
+
+Tier note: python cancels the underlying coroutine (`asyncio` task
+cancellation reaches an awaited `Job.run`); a JavaScript Promise cannot be
+interrupted, so on ts `cancel()` settles the handle, calls the awaitable's
+own `cancel()` when it has one (a `Job.run` handle does) and drops whatever
+the call later settles to.
+
 ## Versioning
 
 Integer division and modulo are specified in **docs/arithmetic.md**, including

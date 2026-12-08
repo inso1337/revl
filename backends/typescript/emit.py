@@ -1058,7 +1058,7 @@ def _fn_call(node: dict, ctx: "_Ctx") -> str:
     # frontend admits such a call only inside an async provide method, so
     # `in_async` must hold — otherwise the checker is wrong and this crashes
     # honestly rather than emitting an un-awaited Promise into a sync function.
-    if name in ctx.async_names:
+    if name in ctx.async_names and not ctx.in_start:
         if not ctx.in_async:
             raise EmitError(
                 f"async extern `{name}` called outside an async context — the "
@@ -1296,6 +1296,18 @@ def _expr(node: object, ctx: "_Ctx") -> str:
     kind = node["kind"]
     scope = ctx.component_scope
 
+    if kind == "start":
+        # issue #3968: `let t = start <call>`. The call renders as it would
+        # when awaited, minus the seed (`in_start`), and the unsettled Promise
+        # goes to the activation frame, which runs it as a task it owns.
+        # `_method_body_needs_frame` guarantees the frame exists.
+        if ctx.comp_frame is None:
+            raise EmitError("a `start` node outside a provide-method body is not lowerable")
+        view = ctx.with_scope(scope)
+        view.in_start = True
+        inner = _expr(node.get("inner"), view)
+        return f"{ctx.comp_frame}.start({inner}, {_string(node.get('label'))})"
+
     # ---- kinds shared by both dialects (rendered identically) ----
     if kind == "lit":
         return _literal(node.get("value"))
@@ -1363,7 +1375,8 @@ def _expr(node: object, ctx: "_Ctx") -> str:
             # a sync body, whose in_async is False and where an async op cannot
             # appear (the frontend colours it).
             scope = ctx.component_scope
-            if ctx.in_async and not ctx.in_arrow and isinstance(target, dict) \
+            if ctx.in_async and not ctx.in_arrow and not ctx.in_start \
+                    and isinstance(target, dict) \
                     and target.get("kind") == "req" and scope is not None \
                     and (scope.requires.get(target.get("name")), method) in ctx.async_ops:
                 return f"(await {rendered})"
@@ -1381,6 +1394,7 @@ def _expr(node: object, ctx: "_Ctx") -> str:
         # does not the checker is wrong, and this crashes honestly rather than
         # emitting an un-awaited Promise into a sync function.
         if isinstance(callee_node, dict) and callee_node.get("kind") == "var" \
+                and not ctx.in_start \
                 and (callee_node.get("name") in ctx.async_names
                      or callee_node.get("name") in ctx.async_locals):
             if not ctx.in_async:
@@ -2501,9 +2515,23 @@ def _method_body_needs_frame(steps: list, ctx: "_Ctx") -> bool:
             return True
         if kind == "emit" and _emit_compensations(step, ctx):
             return True
+    # issue #3968: a started task is owned by the activation frame
+    if _reaches_kind(steps, "start"):
+        return True
     # issue #1511: a call to an extern that declares its own `compensate`, in
     # any position (a `let`, a `return`, an argument, an `if` arm, nested)
     return _reaches_declared(steps, ctx)
+
+
+def _reaches_kind(node: Any, kind: str) -> bool:
+    """Whether *node* (any IR subtree) holds an expression of `kind`."""
+    if isinstance(node, dict):
+        if node.get("kind") == kind:
+            return True
+        return any(_reaches_kind(value, kind) for value in node.values())
+    if isinstance(node, list):
+        return any(_reaches_kind(item, kind) for item in node)
+    return False
 
 
 def _reaches_declared(node: Any, ctx: "_Ctx") -> bool:
@@ -3616,6 +3644,10 @@ class _Ctx:
         # await-seed stays OUT of arrow bodies — keeping the item-92 async-arrow
         # shape byte-identical and matching the py backend's arrow suppression.
         self.in_arrow = False
+        # issue #3968: are we rendering the call a `start` node hands to the
+        # frame? The three await seeds below stay out under it, exactly as
+        # under `in_arrow`, so the Promise reaches `Frame.start` unsettled.
+        self.in_start = False
         # issue #2904: does the body being rendered declare the `$revl_i64`
         # temp, so an Int `+ - *` or unary `-` may test its bound inline? True
         # only in a module fn or test body (`_emit_ts_functions`,
@@ -3656,6 +3688,7 @@ class _Ctx:
         view.async_locals = self.async_locals if async_locals is None else async_locals
         view.in_async = self.in_async if in_async is None else in_async
         view.in_arrow = self.in_arrow if in_arrow is None else in_arrow
+        view.in_start = self.in_start
         view.i64_tmp = self.i64_tmp if i64_tmp is None else i64_tmp
         view.case_names = self.case_names
         view._counter = self._counter
@@ -3708,6 +3741,9 @@ def _ts_builtin(method, target: str, args: list, arg_nodes: list, ctx: "_Ctx",
     JS needs a `number`. Neither direction is implicit in JS, so both convert
     here — `BigInt(...)` on the way out, `Number(...)` on the way in.
     """
+    if method in ("done", "result", "cancel"):
+        # `Task[T]` (issue #3968): the runtime handle carries the three verbs
+        return f"{target}.{method}()"
     # `Str` methods count and index in Unicode code points (docs/strings.md);
     # the JS UTF-16 APIs would count code units. `length`/`slice`/`indexOf` are
     # shared with List/Bytes, so they route through helpers that dispatch on

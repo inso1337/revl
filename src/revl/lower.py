@@ -183,6 +183,7 @@ from .parser import (
     RouteStmt,
     ServiceDecl,
     SpawnExpr,
+    StartExpr,
     StreamIterStmt,
     StreamMergeExpr,
     SubscribeExpr,
@@ -323,6 +324,10 @@ def _stdlib_fn_pointer(method: str, recv_t: str | None) -> str | None:
 
 _BUILTIN_METHODS = {
     "length": 0, "push": 1, "slice": 2, "charAt": 1,
+    # `Task[T]` (issue #3968, docs/stdlib-2.0.md §Task): the handle of a
+    # started call. `done` and `result` read it, `cancel` stops it; none
+    # takes an argument.
+    "done": 0, "result": 0, "cancel": 0,
     "charCodeAt": 1, "codepoint_at": 1, "indexOf": 1, "concat": 1,
     "split": 1, "join": 1, "repeat": 1,
     # The prefix/suffix probes (FR-6, docs/stdlib-2.0.md §Str.startsWith):
@@ -12012,6 +12017,10 @@ def _reached_async_req_ops(node, env, acc: list) -> None:
     if isinstance(node, dict):
         if node.get("kind") == "arrow":
             return
+        if node.get("kind") == "start":
+            # issue #3968: a started call suspends the TASK, not the body that
+            # starts it; the body suspends only where it awaits the handle
+            return
         hit = _async_service_op(node, env)
         if hit is not None:
             acc.append(hit)
@@ -12077,7 +12086,7 @@ def _first_suspension(node, env) -> str | None:
     if stream_next is not None:
         return stream_next
     called: set = set()
-    _calls_in(node, called, stop_async_arrows=True)
+    _calls_in(node, called, stop_async_arrows=True, stop_starts=True)
     hit = sorted(called & (getattr(env, "async_callables", None) or set()))
     if hit:
         return hit[0]
@@ -17029,6 +17038,12 @@ def _lower_provide(stmt: ProvideStmt, provides: dict[str, str], provided_keys: s
             called: set = set()
             values: set = set()
             _calls_in(mbody, called, values=values)
+            # issue #3968: a call a `start` node hands to the frame suspends
+            # the task, not this body, so it does not colour the method.
+            # Walked again without the started subtrees for the A1 verdict
+            # below; the first-class-reference check above keeps the full walk.
+            direct: set = set()
+            _calls_in(mbody, direct, stop_starts=True)
 
             def _async_kind(name: str) -> str:
                 return "extern" if name in env.async_externs else "function"
@@ -17058,7 +17073,7 @@ def _lower_provide(stmt: ProvideStmt, provides: dict[str, str], provided_keys: s
                          "through it (A1)",
                     code="A1", category="async-propagation",
                 )
-            called_async = sorted(called & env.async_callables)
+            called_async = sorted(direct & env.async_callables)
             if called_async and not decl.async_:
                 culprit = called_async[0]
                 cfile, cline = _async_locate(culprit)
@@ -18417,7 +18432,7 @@ def _is_record_type(ty, types: dict) -> bool:
 # is a host value, and `_refuse_value_method` stands aside for those
 # (issue #1968).
 _VALUE_METHOD_HEADS = frozenset(
-    {"List", "Str", "Bytes", "Int", "Int32", "Float", "Bool", "Map"})
+    {"List", "Str", "Bytes", "Int", "Int32", "Float", "Bool", "Map", "Task"})
 
 
 def _refuse_value_method(method, recv_t, filename: str, line: int,
@@ -18435,7 +18450,13 @@ def _refuse_value_method(method, recv_t, filename: str, line: int,
     apart (issue #1968)."""
     if not method or method in _BUILTIN_METHODS or not recv_t or host_handle:
         return
-    if parse_type(recv_t)[0] not in _VALUE_METHOD_HEADS:
+    head, targs = parse_type(recv_t)[:2]
+    if head not in _VALUE_METHOD_HEADS:
+        return
+    if head == "Task" and not targs:
+        # issue #3968: the builtin head is the applied `Task[T]` a `start`
+        # binds; a bare `Task` is a user service or type of that name, whose
+        # methods are its own
         return
     raise RevlError(
         filename, line,
@@ -18868,9 +18889,61 @@ def _lower_expr(expr, env: Env, mode: str):
         env._emit_arg_mode = saved_arg_mode
 
 
+def _start_label(node: dict) -> str:
+    """The trace label of a started call: `w.turn` for a req-target op,
+    `Job.run` for a host verb, the callee name otherwise."""
+    if node.get("kind") == "call":
+        target = node.get("target")
+        if isinstance(target, dict) and target.get("kind") == "req":
+            return f"{target.get('name')}.{node.get('method')}"
+        callee = node.get("callee")
+        if isinstance(callee, dict) and callee.get("kind") == "field":
+            recv = callee.get("target")
+            if isinstance(recv, dict) and recv.get("kind") == "instance-get":
+                return f"{recv.get('key')}.{callee.get('name')}"
+            return str(callee.get("name"))
+        if isinstance(callee, dict) and callee.get("kind") == "var":
+            return str(callee.get("name"))
+        return str(node.get("method"))
+    if node.get("kind") in ("host", "fn"):
+        return str(node.get("fn") or node.get("name"))
+    return "task"
+
+
+def _lower_start(expr: StartExpr, env: Env, mode: str) -> dict:
+    """`let t = start <call>` (issue #3968, docs/design/3968-task-start.md).
+
+    The call lowers through the ordinary expression path, so it is checked
+    exactly as the awaited call would be: the same req-target resolution, the
+    same grant lookup, the same emission reach (`_method_emissions` walks
+    into the node). What changes is only who awaits it: the `start` node
+    hands the awaitable to the method's Frame, which runs it as a task the
+    handle observes and the frame cancels on disposal."""
+    filename = env.filename
+    if not getattr(env, "in_provide_method", False):
+        raise RevlError(
+            filename, expr.line,
+            "`start` is only allowed in a provide method body",
+            hint="an activation body awaits; a task that outlives the statement "
+                 "belongs to a provide method (A1)",
+        )
+    inner = _lower_expr(expr.expr, env, mode)
+    is_job = inner.get("kind") == "host" and inner.get("fn") == "Job.run"
+    if not is_job and _first_suspension(inner, env) is None:
+        raise RevlError(
+            filename, expr.line,
+            f"`start` on {_node_desc(inner)}, which is not an async call",
+            hint="only an `async fn` service operation, an async extern or "
+                 "`Job.run` can run as a task; a plain value needs no `start`",
+        )
+    return {"kind": "start", "inner": inner, "label": _start_label(inner)}
+
+
 def _lower_expr_in_mode(expr, env: Env, mode: str):
     if isinstance(expr, SpawnExpr):
         return _lower_spawn(expr, env, mode)
+    if isinstance(expr, StartExpr):
+        return _lower_start(expr, env, mode)
     if isinstance(expr, Lit):
         if expr.value is None:
             raise null_error(env.filename, expr.line)

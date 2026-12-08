@@ -189,6 +189,33 @@ def test_spawn_refused_with_why_trace_and_line():
     assert "spawn.rvl:3" in msg          # names the construct's source line
 
 
+def test_start_refused_with_why_trace():
+    """A `start` node (issue #3968) is refused by the expression sink with its
+    own why-trace. `start` is only allowed in a provide-method body, which the
+    step walk refuses before reaching the node, so the sink is exercised
+    directly; the whole document is refused too (the control)."""
+    mod = _emit_temporal_module()
+    node = {"kind": "start", "label": "w.turn", "line": 7,
+            "inner": {"kind": "call", "target": {"kind": "req", "name": "w"},
+                      "method": "turn", "args": [], "line": 7}}
+    with pytest.raises(_refusal()) as exc:
+        mod._check_expr(node, "H", "start.rvl", {}, mod._Index({}))
+    msg = str(exc.value)
+    assert "start (a started task, issue #3968)" in msg
+    assert "start.rvl:7" in msg
+    assert "replay" in msg
+    src = (
+        "service W { async fn turn(x: Str) -> Str }\n"
+        "service H { fn tick() -> Bool }\n"
+        "component Host requires w: W provides h: H {\n"
+        "  provide h { fn tick() { let t = start w.turn(\"a\")\n"
+        "    return t.done() } }\n"
+        "}\n"
+    )
+    with pytest.raises(_refusal()):
+        EMIT.emit(compile_source(src, "start_doc.rvl"), target="temporal")
+
+
 def test_mappable_component_is_accepted():
     """The control: a mappable component does NOT trip the closed allowlist."""
     got = EMIT.emit(_booktrip_ir(), target="temporal")
@@ -1008,10 +1035,23 @@ _DETERMINISTIC_BUILTIN_ALLOWLIST = frozenset({
 })
 
 
+# The reviewed REFUSED set: builtins whose receiver only exists through a
+# construct the Temporal sink refuses, so they never reach workflow position.
+# `done`/`result`/`cancel` are the verbs of a `Task[T]` handle (issue #3968);
+# a handle comes only from `let t = start <call>`, and `_check_expr` refuses
+# the `start` node (test_start_refused_with_why_trace below). They are not
+# deterministic: each reads the local scheduler's state, which a replay does
+# not reproduce.
+_REFUSED_BUILTINS = frozenset({"done", "result", "cancel"})
+
+
 def test_builtin_sig_determinism_guard_fail_closed():
     from revl.typecheck import _BUILTIN_SIG
 
-    unclassified = set(_BUILTIN_SIG) - _DETERMINISTIC_BUILTIN_ALLOWLIST
+    assert not (_REFUSED_BUILTINS & _DETERMINISTIC_BUILTIN_ALLOWLIST)
+    assert _REFUSED_BUILTINS <= set(_BUILTIN_SIG)
+    unclassified = (set(_BUILTIN_SIG) - _DETERMINISTIC_BUILTIN_ALLOWLIST
+                    - _REFUSED_BUILTINS)
     assert not unclassified, (
         "a new pure builtin is not on the reviewed deterministic allowlist for "
         f"--target temporal: {sorted(unclassified)}. Classify it: if it is "
