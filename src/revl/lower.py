@@ -1696,7 +1696,9 @@ def _refuse_task_crossing(filename: str, line: int, type_name, where: str) -> No
         return
     def walk(t) -> bool:
         head, targs = parse_type(t)[:2]
-        if head == "Task":
+        # the handle is the APPLIED `Task[T]`; a bare `Task` is a user's
+        # record, variant or service of that name and keeps its own meaning
+        if head == "Task" and targs:
             return True
         return any(walk(a) for a in targs)
     if walk(type_name):
@@ -1744,8 +1746,13 @@ def _validate_declared_types(program: Program, filename: str) -> None:
     for decl in program.type_decls:
         for field in decl.fields:
             check_type_wellformed(filename, field.line, field.type)
+            # a record is data a signature may carry; a handle is not (#3968)
+            _refuse_task_crossing(filename, field.line, field.type,
+                                  f"the field `{decl.name}.{field.name}`")
         for case in decl.cases:
             check_type_wellformed(filename, case.line, case.payload)
+            _refuse_task_crossing(filename, case.line, case.payload,
+                                  f"the payload of `{decl.name}.{case.name}`")
     # item 378: a config value is injected as static data at plug/spawn/load
     # time, so a config field's declared type must be built, transitively, out of
     # data, never an arrow type (a live callable) or a `service` (a capability).
@@ -18991,6 +18998,18 @@ def _lower_start(expr: StartExpr, env: Env, mode: str) -> dict:
                  "belongs to a provide method (A1)",
         )
     inner = _lower_expr(expr.expr, env, mode)
+    # the task IS the call: a value computed from one (`w.long("a").length()`,
+    # `w.long("a") == "a"`, `c ? w.long("a") : w.short("b")`) is awaited by
+    # the body and hands the frame a plain value, which the two tiers would
+    # then treat differently (py fails the task, ts resolves it)
+    if inner.get("kind") not in ("call", "fn", "host"):
+        raise RevlError(
+            filename, expr.line,
+            f"`start` on a `{inner.get('kind', 'value')}` expression, not a "
+            "call: the started expression must be the call itself",
+            hint="start the call and compute from the handle's `result()`, or "
+                 "await the call and compute in the body",
+        )
     is_job = inner.get("kind") == "host" and inner.get("fn") == "Job.run"
     # the CALLEE itself must suspend: a suspension found only in an argument
     # (`start w.plain(w.get("k"))`) is the body's await, not a task
@@ -19202,6 +19221,8 @@ def _node_desc(node: dict) -> str:
                 # the provision access rather than "a call to <method>"
                 return f"`{recv.get('key')}.{callee.get('name')}`"
             return f"a call to `{callee.get('name')}`"
+        if isinstance(callee, dict) and callee.get("kind") in ("var", "name"):
+            return f"a call to `{callee.get('name') or callee.get('id')}`"
         return f"a call to `{node.get('method')}`"
     return f"a {node.get('kind', 'value')} expression"
 

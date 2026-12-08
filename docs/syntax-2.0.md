@@ -587,11 +587,13 @@ pub service Database {
   call would be (the `emit` marker, G4 emission reach, approvals), and the
   method does not suspend on it: a sync method may start one, and an async
   call among the started call's arguments is awaited by the body first.
-  `await t` waits until the task settles (an `await` is a statement, so the
+  The started expression is the call itself: a value computed from one
+  (`start w.long("a").length()`) is refused. `await t` waits until the task settles (an `await` is a statement, so the
   value is read through `t.result()` afterwards); `t.done()`, `t.result()`
   and `t.cancel()` observe and stop it. The handle stays in the method that
-  started it: a service signature or a hand-off state naming `Task[T]` is
-  refused. The handle is owned by the activation: on unload, abort or swap
+  started it: a service signature, a record field, a variant payload or a
+  hand-off state naming `Task[T]` is refused (a user type named `Task` is
+  not). The handle is owned by the activation: on unload, abort or swap
   every task still running is cancelled and the cancellation recorded, and a
   task that failed with nobody reading it is reported as residue.
 - `commutative` on a service (or a single operation) declares Def. 39

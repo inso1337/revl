@@ -692,9 +692,16 @@ Ownership and reporting, on both tiers:
 - the call is checked as the awaited call would be: the same `emit` marker,
   the same G4 emission reach of the method that starts it, the same
   approvals.
+- the handle stays in the method that started it: a service parameter or
+  return, a record field, a variant payload or a `handoff` state naming
+  `Task[T]` is refused ("a started task's handle stays in the method that
+  started it"); pass the value read through `result()` instead.
+- the started expression is the call itself: a value computed from a call
+  (`start w.long("a").length()`) is refused, since the body would await the
+  call and the frame would receive a plain value.
 - the name is not reserved: the handle's type head is the applied `Task[T]`
   only, so a service, record or alias a document names `Task` keeps its own
-  methods and its own well-formedness.
+  methods, its own well-formedness and its place in a signature.
 
 Tier note: python cancels the underlying coroutine (`asyncio` task
 cancellation reaches an awaited `Job.run`); a JavaScript Promise cannot be

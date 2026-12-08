@@ -678,8 +678,8 @@ class StartExpr:
     """`start <call>` (issue #3968): run an async call without awaiting it
     and bind its `Task[T]` handle. Only the initializer of a provide-method
     `let`/`var` may carry it, so the handle is always bound; the surface word
-    is read in exactly one place (`stmt`, after `=`), so renaming it is a
-    two-line change (docs/design/3968-task-start.md)."""
+    is read at four sites through one helper (`_at_start_head`), so renaming
+    it is a change to that helper (docs/design/3968-task-start.md)."""
     expr: object
     line: int
 

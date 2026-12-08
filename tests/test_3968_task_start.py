@@ -670,3 +670,69 @@ def test_cancel_before_the_first_tick_reaches_the_job(tmp_path):
     assert "TRACE task Job.run cancelled" in result.stdout
     assert "TRACE job.run c cancelled" in result.stdout
     assert "TRACE job.run c done" not in result.stdout
+
+
+# ------------------------------------------------ the second review's three
+
+def test_a_user_type_named_task_may_cross_a_service_signature():
+    """The crossing refusal names the applied `Task[T]` only: a record or a
+    service a document calls `Task` is still that document's own type in a
+    signature (the first fix refused both heads)."""
+    record = """
+type Task = { id: Int }
+service S { fn get() -> Task }
+component C provides s: S { provide s { fn get() { return { id: 1 } } } }
+"""
+    assert compile_source(record, "rec.rvl")["components"]
+    service = """
+service Task { fn run(p: Str) -> Int }
+service S { fn go(t: Task) -> Int }
+component C provides s: S { provide s { fn go(t) { return 1 } } }
+"""
+    assert compile_source(service, "svc.rvl")["components"]
+
+
+def test_the_started_expression_must_be_the_call_itself():
+    """`start` takes the call, not a value computed from one: a method on the
+    call's value, a comparison or a conditional over it is awaited by the
+    body and would hand the frame a plain value (py then fails the task with
+    a TypeError, ts resolves it: the tiers would diverge)."""
+    body = _WORKER + """
+service Host { async fn tock() -> Bool }
+component H requires w: Worker provides h: Host {
+  provide h { async fn tock() {
+%s
+    return true } }
+}
+"""
+    for kind, line in (("builtin", '    let a = start w.long("a").length()'),
+                       ("bin", '    let a = start w.long("a") == "a"'),
+                       ("if", '    let c = true\n    let a = start c ? w.long("a") : w.short("b")')):
+        msg = _refusal(body % line, f"{kind}.rvl")
+        assert f"`start` on a `{kind}` expression, not a call: the started expression must be the call itself" in msg
+        assert "compute from the handle's `result()`" in msg
+    # a call through an arrow local is named, and refused for the ordinary reason
+    msg = _refusal(body % '    let f = (k: Str) => k\n    let a = start f("d")', "arrow.rvl")
+    assert "`start` on a call to `f`, which is not an async call" in msg
+
+
+def test_a_task_handle_does_not_hide_in_a_record_or_a_variant():
+    """A record field or a variant payload naming `Task[T]` would carry the
+    handle through a signature that names only the record; both are refused
+    where they are declared."""
+    record = _WORKER + """
+type Box = { t: Task[Str] }
+service Host { async fn tick() -> Box }
+component H requires w: Worker provides h: Host {
+  provide h { async fn tick() { let t = start w.long("a")  return { t: t } } }
+}
+"""
+    msg = _refusal(record, "box.rvl")
+    assert "`Task[Str]` in the field `Box.t`: a started task's handle stays in the method that started it" in msg
+    variant = """
+type Out = Some2(Task[Str]) | None2
+service S { fn go() -> Int }
+component C provides s: S { provide s { fn go() { return 1 } } }
+"""
+    msg = _refusal(variant, "variant.rvl")
+    assert "`Task[Str]` in the payload of `Out.Some2`" in msg
