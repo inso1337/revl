@@ -176,7 +176,10 @@ also folds in the full agent story and the standing correctness debt.
   text, the rest follow in source order with file and line, a binding whose
   initializer refused is poisoned so its uses add no cascade, and the list is
   cut at twenty with `and N more errors` (`more` in the structured result).
-  A parse error still stops the file.
+  A parse error still stops the file, and so do the checks that run before
+  any body and the passes that run after the fn bodies (externs, secrets,
+  default parameters); a refusal from those is reported once the body errors
+  are fixed.
 - Witnessed-inverse externs: an extern whose checked inverse is another host
   extern, so the reversible/irreversible boundary moves from fixed-by-the-world
   to moved-by-engineering. The six-tier teardown replays inverses on unload and

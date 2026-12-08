@@ -2473,9 +2473,12 @@ def _lower_fns(program: Program, filename: str, types: dict | None = None,
             types.pop(TRY_SINK, None)
         # A body that recovered past a refused statement is not judged for its
         # returns: the refused statement may have been the `return`, and an
-        # abort never reached this check (issue #3969).
+        # abort never reached this check. A clean body's missing return is
+        # recorded and the next declaration is still lowered; it names a line
+        # of this fn, so the sorted first error is the one an abort reported
+        # (issue #3969).
         if not recovered:
-            _check_returns_on_every_path(decl, decl_file)
+            _recover(errors, _check_returns_on_every_path, decl, decl_file)
         # phase-2 async coloring (docs/design/async-extern.md §3): a module
         # `fn` that reaches an async extern — directly or transitively — is no
         # longer refused here; it becomes async-colored by the `_async_callables`

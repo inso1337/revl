@@ -265,3 +265,39 @@ def test_cli_test_prints_every_error_and_keeps_its_exit_code(tmp_path, monkeypat
     assert err.startswith("error: m.rvl:2: " + _NO_ISSOME)
     assert "\nm.rvl:3: " in err and "\nm.rvl:4: builtin `slice` takes 2 argument(s), 1 given" in err
     assert err.rstrip().endswith("3 refusals across 1 file")
+
+
+_MISSING_RETURN_THEN_BODY = """\
+fn a(x: Int) -> Int {
+  let y = x
+}
+fn b(x: Opt[Int]) -> Int {
+  let a = x.isSome()
+  return 1
+}
+"""
+
+
+def test_a_missing_return_recovers_at_the_next_declaration(tmp_path, monkeypatch):
+    """A clean body's missing return is a declaration-level error; the next
+    fn is still lowered, and in either order the first error is the one an
+    abort reported, since each names a line of its own fn."""
+    error = _refusal(tmp_path, monkeypatch, _MISSING_RETURN_THEN_BODY)
+    assert _lines(error) == [1, 5]
+    assert "never returns a value" in error.errors[0].message
+    assert error.errors[1].message == _NO_ISSOME
+    swapped = _refusal(tmp_path, monkeypatch, _BODY_THEN_MISSING_RETURN, name="s.rvl")
+    assert _lines(swapped) == [2, 5]
+    assert swapped.errors[0].message == _NO_ISSOME
+    assert "never returns a value" in swapped.errors[1].message
+
+
+_BODY_THEN_MISSING_RETURN = """\
+fn b(x: Opt[Int]) -> Int {
+  let a = x.isSome()
+  return 1
+}
+fn a(x: Int) -> Int {
+  let y = x
+}
+"""

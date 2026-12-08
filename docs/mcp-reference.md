@@ -83,7 +83,12 @@ not listed: a binding whose initializer refused is poisoned, and its later uses
 say nothing. The list is cut at twenty, and `more` then carries the count left
 out (absent when the list is complete). A parse error still stops the file, as
 one diagnostic. The text form (`revl test`, `revl compile`) is the same list,
-ending in `and N more errors` when cut.
+ending in `and N more errors` when cut. The checks that run before any body
+(type tables, signatures, the fn name scan) and the passes that run after the
+fn bodies (extern bodies, secrets, default parameters, the async colouring)
+still stop at their first refusal; a refusal from one of the later passes is
+reported once the body errors are fixed, since the bodies it read may be
+incomplete.
 
 **Refusals carry their next call.** A refusal with a known remedy returns it as
 data in `next`, beside the prose (issue #1691):
