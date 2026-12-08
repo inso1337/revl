@@ -126,15 +126,72 @@ def test_three_errors_in_one_fn_body(tmp_path, monkeypatch):
     assert text.splitlines()[-1] == "3 refusals across 1 file"
 
 
+_FIRST_TEXT = ("m.rvl:2: " + _NO_ISSOME + "\n"
+               "  records carry data, not methods; call functions as `f(x)`, "
+               "and call arrows through a `let` binding")
+
+
 def test_first_error_is_the_single_error_compile_text(tmp_path, monkeypatch):
     """A consumer that reads only the first error sees exactly what the
-    abort-on-first compile of the same line reported: same message, same
-    hint, same carrier fields."""
+    abort-on-first compile reported: the text pinned here is what the compile
+    of the one-error file renders, and the carrier's own fields mirror it."""
     three = _refusal(tmp_path, monkeypatch, _THREE)
     one = _refusal(tmp_path, monkeypatch, _ONE, name="one.rvl")
-    assert str(three.errors[0]).replace("m.rvl", "one.rvl") == str(one)
+    assert str(one) == _FIRST_TEXT.replace("m.rvl", "one.rvl")
+    assert str(three.errors[0]) == _FIRST_TEXT
+    assert str(three).startswith(_FIRST_TEXT + "\n")
     assert (three.message, three.hint, three.code, three.line) == \
         (one.message, one.hint, one.code, one.line)
+
+
+_BODY_AND_BAD_DEFAULT = """\
+fn f(x: Opt[Int]) -> Int {
+  let a = x.isSome()
+  return 1
+}
+fn g(a: Int, b: Int = "x") -> Int { return a }
+"""
+
+_DUPLICATE_AND_BODY = """\
+fn f(x: Opt[Int]) -> Int {
+  let a = x.isSome()
+  return 1
+}
+fn f() -> Str { return "s" }
+"""
+
+_NO_RETURN_AFTER_FAILURE = """\
+fn f(x: Opt[Int]) -> Int {
+  let a = x.isSome()
+}
+"""
+
+
+def test_a_later_pass_refusal_does_not_displace_the_body_errors(tmp_path, monkeypatch):
+    """The passes below the fn bodies (defaults, externs, secrets) read bodies
+    that may carry gaps, so their refusal is left to the next check when body
+    errors are already collected: the first error is the body's, as an abort
+    reported it."""
+    error = _refusal(tmp_path, monkeypatch, _BODY_AND_BAD_DEFAULT)
+    assert _lines(error) == [2]
+    assert error.message == _NO_ISSOME
+
+
+def test_a_duplicate_fn_still_aborts_ahead_of_every_body(tmp_path, monkeypatch):
+    """The name scan runs before any body is lowered, so a duplicate is the
+    first error as it was, and no body is checked against the ambiguous
+    signature (issue #1908)."""
+    error = _refusal(tmp_path, monkeypatch, _DUPLICATE_AND_BODY)
+    assert _lines(error) == [5]
+    assert error.message == "duplicate function `f`"
+
+
+def test_a_body_that_recovered_is_not_judged_for_its_returns(tmp_path, monkeypatch):
+    """An abort never reached the returns-on-every-path check after a refused
+    statement, and the refused statement may have been the return."""
+    error = _refusal(tmp_path, monkeypatch, _NO_RETURN_AFTER_FAILURE)
+    assert _lines(error) == [2]
+    assert error.message == _NO_ISSOME
 
 
 def test_unknown_name_on_three_lines_is_three_errors_and_no_cascade(tmp_path, monkeypatch):

@@ -2354,11 +2354,13 @@ def _lower_fns(program: Program, filename: str, types: dict | None = None,
                errors: list | None = None) -> list:
     """Lower every module `fn` body.
 
-    With an `errors` sink (issue #3969) a refusal is recorded and lowering goes
-    on at the next statement or the next declaration, so one pass reports every
+    With an `errors` sink (issue #3969) a body refusal is recorded and lowering
+    goes on at the next statement and the next body, so one pass reports every
     error in every body; the entry is still appended with the body lowered so
-    far, so the passes that read `fns` see every declared name. With no sink
-    (a direct caller) the first refusal aborts, as it always did."""
+    far, so the passes that read `fns` see every declared name. The name scan
+    above the bodies (a duplicate or a mangled name) still aborts: it runs
+    before any body, so today's first error stays first. With no sink (a
+    direct caller) the first refusal aborts, as it always did."""
     _check_verified_totality(program, filename)
     types = types or {}
     default_callables = (
@@ -2385,29 +2387,25 @@ def _lower_fns(program: Program, filename: str, types: dict | None = None,
             # method would raise NameError instead of reaching the module-level
             # def (issue #3582). Refuse the spelling here, where one diagnostic
             # covers every tier.
-            _sink(errors, RevlError(
-                decl_file, decl.line,
-                f"top-level function `{decl.name}` is refused: Python rewrites a "
-                f"name starting with two underscores inside a class body "
-                f"(`_C{decl.name}`), so a call from a provided method would not "
-                f"reach it (issue #3582)",
-                hint="rename the function; a name ending with two underscores "
-                     "(like `__h__`) is not mangled"))
-            continue
+            raise RevlError(decl_file, decl.line,
+                            f"top-level function `{decl.name}` is refused: Python rewrites a "
+                            f"name starting with two underscores inside a class body "
+                            f"(`_C{decl.name}`), so a call from a provided method would not "
+                            f"reach it (issue #3582)",
+                            hint="rename the function; a name ending with two underscores "
+                                 "(like `__h__`) is not mangled")
         if decl.name in seen:
             first_file = seen[decl.name]
             if os.path.abspath(first_file) == os.path.abspath(decl_file):
                 # two fns of one name in ONE file: the terse message already
                 # points at the sole file, so keep it byte-identical (roadmap
                 # 394 only widens the CROSS-FILE case).
-                _sink(errors, RevlError(decl_file, decl.line,
-                                        f"duplicate function `{decl.name}`"))
-                continue
-            _sink(errors, RevlError(
+                raise RevlError(decl_file, decl.line,
+                                f"duplicate function `{decl.name}`")
+            raise RevlError(
                 decl_file, decl.line,
                 _duplicate_symbol_message("function", decl.name,
-                                          first_file, decl_file)))
-            continue
+                                          first_file, decl_file))
         seen[decl.name] = decl_file
     # Install the block-arm lift sink for the duration of fn-body lowering: a
     # statement-block match arm is lambda-lifted into a synthetic helper fn
@@ -2459,15 +2457,25 @@ def _lower_fns(program: Program, filename: str, types: dict | None = None,
                                   | (frozenset() if scoped else extern_names))
             body_callables[id(module_callables)] = callables
         alias_fns = program.fn_alias_scopes.get(id(decl), {})
-        _recover(errors, check_list_index_bounds, decl.body, decl_file)
         body: list[dict] = []
-        # issue #1900: the fresh-name state `try` desugars through, for this fn
-        types[TRY_SINK] = {"taken": set(getattr(decl, "idents", ())), "n": 0}
-        _lower_pure_body(decl.body, scope, callables, alias_fns, body, decl_file,
-                         type_env, types, expected_return=marked_returns,
-                         errors=errors)
-        types.pop(TRY_SINK, None)
-        _recover(errors, _check_returns_on_every_path, decl, decl_file)
+        if _recover(errors, check_list_index_bounds, decl.body, decl_file) is _REFUSED:
+            # the bound refusal is the one an abort reported for this body;
+            # its statements are left unjudged so nothing is reported ahead
+            # of it (issue #3969)
+            recovered = True
+        else:
+            # issue #1900: the fresh-name state `try` desugars through, for this fn
+            types[TRY_SINK] = {"taken": set(getattr(decl, "idents", ())), "n": 0}
+            recovered = _lower_pure_body(decl.body, scope, callables, alias_fns, body,
+                                         decl_file, type_env, types,
+                                         expected_return=marked_returns,
+                                         errors=errors)
+            types.pop(TRY_SINK, None)
+        # A body that recovered past a refused statement is not judged for its
+        # returns: the refused statement may have been the `return`, and an
+        # abort never reached this check (issue #3969).
+        if not recovered:
+            _check_returns_on_every_path(decl, decl_file)
         # phase-2 async coloring (docs/design/async-extern.md §3): a module
         # `fn` that reaches an async extern — directly or transitively — is no
         # longer refused here; it becomes async-colored by the `_async_callables`
@@ -6596,15 +6604,15 @@ def _lower_tests(program: Program, filename: str, types: dict,
             tests.append({
                 "name": decl.name,
                 "lifecycle": True,
-                "body": lifecycle_body if lifecycle_body is not None else [],
+                "body": [] if lifecycle_body is _REFUSED else lifecycle_body,
             })
             continue
         scope: dict[str, bool] = {}
         type_env: dict[str, str] = {}
-        _recover(errors, check_list_index_bounds, decl.body, decl_file)
         body: list[dict] = []
-        _lower_pure_body(decl.body, scope, callables, {}, body, decl_file,
-                         type_env, types, errors=errors)
+        if _recover(errors, check_list_index_bounds, decl.body, decl_file) is not _REFUSED:
+            _lower_pure_body(decl.body, scope, callables, {}, body, decl_file,
+                             type_env, types, errors=errors)
         tests.append({"name": decl.name, "body": body})
     return tests
 
@@ -6722,9 +6730,9 @@ def _lower_prop_tests(program: Program, filename: str, types: dict,
             scope[param.name] = False
             type_env[param.name] = param.type
         body: list[dict] = []
-        _recover(errors, check_list_index_bounds, stmts, decl_file)
-        _lower_pure_body(stmts, scope, callables, {}, body, decl_file,
-                         type_env, types, errors=errors)
+        if _recover(errors, check_list_index_bounds, stmts, decl_file) is not _REFUSED:
+            _lower_pure_body(stmts, scope, callables, {}, body, decl_file,
+                             type_env, types, errors=errors)
         unit = {
             "name": name,
             "params": [{"name": _predeclared_mangle(p.name), "type": p.type}
@@ -6747,7 +6755,7 @@ def _lower_prop_tests(program: Program, filename: str, types: dict,
         seen.add(decl.name)
         unit = _recover(errors, _unit, decl.name, decl.params, decl.body,
                         decl_file, callables)
-        if unit is not None:
+        if unit is not _REFUSED:
             units.append(unit)
 
     for fn in spec_fns:
@@ -6771,7 +6779,7 @@ def _lower_prop_tests(program: Program, filename: str, types: dict,
         unit = _recover(errors, _unit, name, fn.params, stmts, decl_file, callables,
                         {"spec_of": fn.name, "spec": spec.text,
                          "spec_file": decl_file})
-        if unit is not None:
+        if unit is not _REFUSED:
             units.append(unit)
     return units
 
@@ -7417,15 +7425,20 @@ def _sink(errors: list | None, error: RevlError) -> None:
     errors.append(error)
 
 
+# the value `_recover` returns for a step that refused (a step's own value may
+# be None)
+_REFUSED = object()
+
+
 def _recover(errors: list | None, check, *args, **kwargs):
     """Run one declaration-level check or lowering step, recording its refusal
     in the sink instead of aborting (issue #3969). Returns the step's value, or
-    None when it refused and the sink took the refusal."""
+    `_REFUSED` when it refused and the sink took the refusal."""
     try:
         return check(*args, **kwargs)
     except RevlError as error:
         _sink(errors, error)
-        return None
+        return _REFUSED
 
 
 def _poison_pure_binding(stmt, scope: dict, type_env: dict) -> None:
@@ -7451,7 +7464,7 @@ def _poison_pure_binding(stmt, scope: dict, type_env: dict) -> None:
 def _lower_pure_body(stmts, scope: dict, callables: set, alias_fns: dict, body: list,
                      filename: str, type_env: dict, types: dict,
                      expected_return: str | None = None,
-                     errors: list | None = None) -> None:
+                     errors: list | None = None) -> bool:
     """Lower a pure body (a `fn`, `test` or `prop test`) statement by statement.
 
     With an `errors` sink a statement that refuses is recorded, its bindings
@@ -7459,7 +7472,8 @@ def _lower_pure_body(stmts, scope: dict, callables: set, alias_fns: dict, body: 
     one check reports a wrong method on line 2 AND the wrong arity on line 3.
     A nested block (`if`, `while`, `for`, a match arm) recovers at the
     statement that contains it. With no sink the first refusal propagates, as
-    before."""
+    before. Returns whether a statement refused."""
+    recovered = False
     for stmt in stmts:
         try:
             _lower_pure_stmt(stmt, scope, callables, alias_fns, body, filename,
@@ -7473,6 +7487,8 @@ def _lower_pure_body(stmts, scope: dict, callables: set, alias_fns: dict, body: 
             if POISON not in str(stmt_error):
                 errors.append(stmt_error)
             _poison_pure_binding(stmt, scope, type_env)
+            recovered = True
+    return recovered
 
 
 def _lower_pure_stmt(stmt, scope: dict, callables: set, alias_fns: dict, body: list, filename: str,
@@ -9994,184 +10010,200 @@ def _check_and_lower(program: Program, ambient: dict | None = None,
     # statement and the next declaration, a component at the next component.
     # The carrier is raised once, before the IR is built.
     errors: list[RevlError] = []
-    fns = _lower_fns(program, program.filename, types, errors=errors)
-    externs = _lower_externs(program, program.filename, types, fns,
-                             component_callables)
-    # item 256 Slice 1: cross-index the bound secrets against the extern emission
-    # capabilities - refuse a wasm-only or nowhere-bound secret and a name/param
-    # collision, annotate each bound extern with the secret names it receives, and
-    # produce the manifest-visible (name, capability) rows. Empty and inert for a
-    # program that binds no secret, so every existing IR is byte-identical.
-    secrets_ir = _lower_secrets(program, externs, program.filename)
-    # item 388: the poly externs (`fn|async`), pre-seeded above as async IR
-    # entries. `extern_colour_instances` is the shared registry each provide
-    # method fills with the colour its call sites of a poly extern requested (the
-    # analog of `sync_monomorphs`); `_finalize_poly_externs` reads it after the
-    # component loop to split/prune each poly entry into its concrete clones.
-    # Empty unless the program declares a poly extern, so every downstream section
-    # is byte-identical without one.
-    poly_extern_names: set = {
-        d.name for d in program.externs if getattr(d, "colour_poly", False)}
-    extern_colour_instances: dict = {}
-    # item 246: the declaration-owned approval facts, stashed on the type table so
-    # `_lower_emit_step`'s per-crossing obligation can read them with no signature
-    # change. Empty `required` set unless an extern declared `requires approval`,
-    # so a program with none is byte-identical.
-    types[APPROVAL_KEY] = _approval_index(externs)
-    # Externs whose effect machinery exists only in effect position are refused
-    # in a plain fn/test body, in one walk (P-9, #543): a witnessed extern
-    # (item 243 rule 1) whose auto-registered inverse would be dropped; an
-    # `acquire` with an `undo` (399) whose teardown would be dropped; a
-    # `deferred` emission (400) that would fire immediately, bypassing the
-    # commit queue. The same walk rejects first-class references to any
-    # irreversible emission callable (issue #2842). Reported
-    # witnessed-before-teardown-before-emission-value, preserving the existing
-    # diagnostic order from the earlier sequential passes.
-    irreversible_fns = set(_emitting_capabilities(
-        fns, externs, classes=("emission",)))
-    emission_value_externs = _emission_value_externs(
-        fns, externs, exclude=set(_async_callables(fns, externs)))
-    _refuse_effect_position_bound_externs_in_fn_body(
-        program, program.filename, emission_values=emission_value_externs)
-    _refuse_host_acquire_in_component_reachable_fn(program, program.filename)
-    # Slice 2: the set every component's effect-position lowering consults to
-    # tell a witnessed acquisition from an ordinary one (docs/design/243-
-    # witnessed-externs.md). Computed once — every component shares the same
-    # extern table.
-    witnessed_externs = _witnessed_extern_names(program)
-    # One fixed point, two consumers: `emitting_caps` is what it computes
-    # (docs/capabilities.md), `witness` is why (why.py). Evidence never
-    # decides a rejection, it only explains one.
-    emission_evidence = _EmissionEvidence(program)
-    emitting_caps = _emitting_capabilities(fns, externs, emission_evidence.witness)
-    emitting_fns = set(emitting_caps)
-    # `irreversible_fns` is the closure seeded by the `emission` class alone,
-    # computed above so the same set rejects first-class emission values and
-    # bounds component methods. The provider bound is its other consumer: a
-    # `witnessed[...]` service operation promises its providers reach only
-    # reversible code, and that promise is checked against this set.
+    try:
+        fns = _lower_fns(program, program.filename, types, errors=errors)
+        externs = _lower_externs(program, program.filename, types, fns,
+                                 component_callables)
+        # item 256 Slice 1: cross-index the bound secrets against the extern emission
+        # capabilities - refuse a wasm-only or nowhere-bound secret and a name/param
+        # collision, annotate each bound extern with the secret names it receives, and
+        # produce the manifest-visible (name, capability) rows. Empty and inert for a
+        # program that binds no secret, so every existing IR is byte-identical.
+        secrets_ir = _lower_secrets(program, externs, program.filename)
+        # item 388: the poly externs (`fn|async`), pre-seeded above as async IR
+        # entries. `extern_colour_instances` is the shared registry each provide
+        # method fills with the colour its call sites of a poly extern requested (the
+        # analog of `sync_monomorphs`); `_finalize_poly_externs` reads it after the
+        # component loop to split/prune each poly entry into its concrete clones.
+        # Empty unless the program declares a poly extern, so every downstream section
+        # is byte-identical without one.
+        poly_extern_names: set = {
+            d.name for d in program.externs if getattr(d, "colour_poly", False)}
+        extern_colour_instances: dict = {}
+        # item 246: the declaration-owned approval facts, stashed on the type table so
+        # `_lower_emit_step`'s per-crossing obligation can read them with no signature
+        # change. Empty `required` set unless an extern declared `requires approval`,
+        # so a program with none is byte-identical.
+        types[APPROVAL_KEY] = _approval_index(externs)
+        # Externs whose effect machinery exists only in effect position are refused
+        # in a plain fn/test body, in one walk (P-9, #543): a witnessed extern
+        # (item 243 rule 1) whose auto-registered inverse would be dropped; an
+        # `acquire` with an `undo` (399) whose teardown would be dropped; a
+        # `deferred` emission (400) that would fire immediately, bypassing the
+        # commit queue. The same walk rejects first-class references to any
+        # irreversible emission callable (issue #2842). Reported
+        # witnessed-before-teardown-before-emission-value, preserving the existing
+        # diagnostic order from the earlier sequential passes.
+        irreversible_fns = set(_emitting_capabilities(
+            fns, externs, classes=("emission",)))
+        emission_value_externs = _emission_value_externs(
+            fns, externs, exclude=set(_async_callables(fns, externs)))
+        _refuse_effect_position_bound_externs_in_fn_body(
+            program, program.filename, emission_values=emission_value_externs)
+        _refuse_host_acquire_in_component_reachable_fn(program, program.filename)
+        # Slice 2: the set every component's effect-position lowering consults to
+        # tell a witnessed acquisition from an ordinary one (docs/design/243-
+        # witnessed-externs.md). Computed once — every component shares the same
+        # extern table.
+        witnessed_externs = _witnessed_extern_names(program)
+        # One fixed point, two consumers: `emitting_caps` is what it computes
+        # (docs/capabilities.md), `witness` is why (why.py). Evidence never
+        # decides a rejection, it only explains one.
+        emission_evidence = _EmissionEvidence(program)
+        emitting_caps = _emitting_capabilities(fns, externs, emission_evidence.witness)
+        emitting_fns = set(emitting_caps)
+        # `irreversible_fns` is the closure seeded by the `emission` class alone,
+        # computed above so the same set rejects first-class emission values and
+        # bounds component methods. The provider bound is its other consumer: a
+        # `witnessed[...]` service operation promises its providers reach only
+        # reversible code, and that promise is checked against this set.
 
-    # item 310: the capability-aware caching admission checks, run here once the
-    # emission fixed point and the type/extern tables are known (a `cache pure`
-    # crossing-reach refusal reads `emitting_caps`; the structural resource walk
-    # reads the extern/type tables). Refuses every declaration the seam-method
-    # slice cannot soundly cache; survivors flow their `cache` IR below. Inert for
-    # any program declaring no `cache` clause, so byte-identity holds.
-    # #2146: the same closure seeded by the `local` class alone, keyed by
-    # extern name: the fns whose reach makes a durable local write. Not a
-    # crossing, so it joins neither set above; `cache pure` is its consumer.
-    local_writes = _emitting_capabilities(fns, externs, by_name=True,
-                                          classes=("local",))
-    _check_cache_declarations(program, externs, types, emitting_caps,
-                              program.filename, untrusted=untrusted,
-                              local_writes=local_writes)
+        # item 310: the capability-aware caching admission checks, run here once the
+        # emission fixed point and the type/extern tables are known (a `cache pure`
+        # crossing-reach refusal reads `emitting_caps`; the structural resource walk
+        # reads the extern/type tables). Refuses every declaration the seam-method
+        # slice cannot soundly cache; survivors flow their `cache` IR below. Inert for
+        # any program declaring no `cache` clause, so byte-identity holds.
+        # #2146: the same closure seeded by the `local` class alone, keyed by
+        # extern name: the fns whose reach makes a durable local write. Not a
+        # crossing, so it joins neither set above; `cache pure` is its consumer.
+        local_writes = _emitting_capabilities(fns, externs, by_name=True,
+                                              classes=("local",))
+        _check_cache_declarations(program, externs, types, emitting_caps,
+                                  program.filename, untrusted=untrusted,
+                                  local_writes=local_writes)
 
-    # item 187: default-parameter values must be pure and well-typed. Checked
-    # here, once the emission fixed point is known, so an effectful default is
-    # refused before any call site expands it.
-    _validate_default_params(program, types, emitting_fns)
+        # item 187: default-parameter values must be pure and well-typed. Checked
+        # here, once the emission fixed point is known, so an effectful default is
+        # refused before any call site expands it.
+        _validate_default_params(program, types, emitting_fns)
 
-    # phase-2 async coloring (docs/design/async-extern.md §3): the async twin
-    # of the emission fixed point above. Seed = async externs; a module `fn`
-    # that reaches a colored callee — directly or transitively — is itself
-    # colored. `async_witness` records the shortest derivation for diagnostics.
-    async_witness: dict[str, str] = {}
-    async_colored = _async_callables(fns, externs, async_witness)
+        # phase-2 async coloring (docs/design/async-extern.md §3): the async twin
+        # of the emission fixed point above. Seed = async externs; a module `fn`
+        # that reaches a colored callee — directly or transitively — is itself
+        # colored. `async_witness` records the shortest derivation for diagnostics.
+        async_witness: dict[str, str] = {}
+        async_colored = _async_callables(fns, externs, async_witness)
 
-    # sync/async arrow polymorphism (roadmap item 342, the dual of item 92).
-    # A fn colored async *solely* because it calls its own async-typed callback
-    # parameter — and reaching no other suspension — is "colour-polymorphic":
-    # its async-ness is contingent on the arrow actually passed. When a sync
-    # caller hands it a genuinely-sync arrow (a value that trivially lifts into
-    # a completed async, item 92 §2), that call site does not suspend, so the
-    # fn is monomorphized to a SYNC clone there — one source loop serves an
-    # async evolve path and a sync tool-call path with no duplicated twin.
-    colour_polymorphic: set = _colour_polymorphic_fns(fns, async_colored)
-    # Filled by the sync call sites (provide methods, module fns, and — below —
-    # `test` bodies): monomorph-name -> origin fn name. Synthesized into `fns`
-    # once every call site has registered.
-    sync_monomorphs: dict[str, str] = {}
+        # sync/async arrow polymorphism (roadmap item 342, the dual of item 92).
+        # A fn colored async *solely* because it calls its own async-typed callback
+        # parameter — and reaching no other suspension — is "colour-polymorphic":
+        # its async-ness is contingent on the arrow actually passed. When a sync
+        # caller hands it a genuinely-sync arrow (a value that trivially lifts into
+        # a completed async, item 92 §2), that call site does not suspend, so the
+        # fn is monomorphized to a SYNC clone there — one source loop serves an
+        # async evolve path and a sync tool-call path with no duplicated twin.
+        colour_polymorphic: set = _colour_polymorphic_fns(fns, async_colored)
+        # Filled by the sync call sites (provide methods, module fns, and — below —
+        # `test` bodies): monomorph-name -> origin fn name. Synthesized into `fns`
+        # once every call site has registered.
+        sync_monomorphs: dict[str, str] = {}
 
-    # item 387 (finishing item 342 phase 2): 342 hooked its monomorphization
-    # into `_lower_provide` alone, so a module `fn` reaching a colour-polymorphic
-    # loop only through genuinely-sync arrows was auto-colored async here instead
-    # of kept sync — and a sync context calling it then diverged (py ran to a
-    # bare coroutine, ts refused at emit, H29). Redirect those free-fn call
-    # sites to the sync monomorph and recolor, so a free fn whose only async
-    # reach was such a call is sync on BOTH tiers. No-op (and `async_colored`
-    # byte-identical) when no such call exists.
-    if colour_polymorphic:
-        async_colored = _monomorphize_free_fn_calls(
-            fns, externs, colour_polymorphic, async_colored, types,
-            sync_monomorphs, component_callables, async_witness)
-        colour_polymorphic = _colour_polymorphic_fns(fns, async_colored)
+        # item 387 (finishing item 342 phase 2): 342 hooked its monomorphization
+        # into `_lower_provide` alone, so a module `fn` reaching a colour-polymorphic
+        # loop only through genuinely-sync arrows was auto-colored async here instead
+        # of kept sync — and a sync context calling it then diverged (py ran to a
+        # bare coroutine, ts refused at emit, H29). Redirect those free-fn call
+        # sites to the sync monomorph and recolor, so a free fn whose only async
+        # reach was such a call is sync on BOTH tiers. No-op (and `async_colored`
+        # byte-identical) when no such call exists.
+        if colour_polymorphic:
+            async_colored = _monomorphize_free_fn_calls(
+                fns, externs, colour_polymorphic, async_colored, types,
+                sync_monomorphs, component_callables, async_witness)
+            colour_polymorphic = _colour_polymorphic_fns(fns, async_colored)
 
-    # Stamp `"async": True` on every colored fn entry (the emitters read it
-    # with `.get("async")`, needing no reachability analysis of their own),
-    # mirroring the extern spelling in `_lower_externs`. And refuse first-class
-    # *value* use of an async callable: an arrow type carries no color, so
-    # passing an async extern or a colored fn as a value would smuggle a
-    # suspension past the checker — the async fixed point never widened for it,
-    # so it is a compile error, not a coloring (async-extern.md §3, "First-class
-    # values are refused, not widened").
-    _fn_decls_by_name = {d.name: d for d in program.fn_decls}
-    for entry in fns:
-        name = entry["name"]
-        called_vals: set = set()
-        _calls_in(entry.get("body") or [], set(), values=called_vals)
-        passed = sorted(called_vals & async_colored)
-        if passed:
-            decl = _fn_decls_by_name.get(name)
-            raise RevlError(
-                (decl.source if decl is not None else None) or program.filename,
-                decl.line if decl is not None else 0,
-                f"function `{name}` uses async callable `{passed[0]}` as a "
-                f"function value, but an async callable has no arrow type",
-                hint="call it directly from an async context — an arrow type "
-                     "carries no async color, so a suspension cannot be awaited "
-                     "through it (A1)",
-                code="A1", category="async-propagation",
-            )
-        # item 92: a sync-typed arrow in a module fn that reaches an async
-        # callable (an async extern or a colored fn) is the finding-#21 leak —
-        # a compile error now. An arrow the checker typed against `(…) ->
-        # Async[T]` carries the async flag and is admitted; a plain one that
-        # reaches a suspension is refused. Pure fns have no req keys, so only
-        # the named-callable reach applies here (rule 3 is component-only).
-        fn_async_params = frozenset(
-            p["name"] for p in (entry.get("params") or [])
-            if _is_async_fn_type(p.get("type")))
-        _refuse_leaky_pure_arrow(
-            entry.get("body") or [], async_colored,
-            _fn_decls_by_name.get(name), program.filename, fn_async_params)
-        # issue #2842: a value of async fn type can be renamed (a `let`, a
-        # match binding, an arrow parameter, a computed callee) before
-        # something calls it, and the lowered IR carries no callee types to
-        # follow it. So in a fn that takes an async fn parameter, every call
-        # must name a module fn, an extern or a constructor no local rebinds,
-        # or call that parameter directly outside any sync arrow.
-        if fn_async_params:
-            _refuse_untrusted_call_in_async_param_fn(
-                entry.get("body") or [], False,
-                _trusted_callees(fns, program, types)
-                - _bound_names(entry.get("body") or []),
-                fn_async_params, name, _fn_decls_by_name.get(name),
-                program.filename)
-        if name in async_colored:
-            entry["async"] = True
+        # Stamp `"async": True` on every colored fn entry (the emitters read it
+        # with `.get("async")`, needing no reachability analysis of their own),
+        # mirroring the extern spelling in `_lower_externs`. And refuse first-class
+        # *value* use of an async callable: an arrow type carries no color, so
+        # passing an async extern or a colored fn as a value would smuggle a
+        # suspension past the checker — the async fixed point never widened for it,
+        # so it is a compile error, not a coloring (async-extern.md §3, "First-class
+        # values are refused, not widened").
+        _fn_decls_by_name = {d.name: d for d in program.fn_decls}
+        for entry in fns:
+            name = entry["name"]
+            called_vals: set = set()
+            _calls_in(entry.get("body") or [], set(), values=called_vals)
+            passed = sorted(called_vals & async_colored)
+            if passed:
+                decl = _fn_decls_by_name.get(name)
+                raise RevlError(
+                    (decl.source if decl is not None else None) or program.filename,
+                    decl.line if decl is not None else 0,
+                    f"function `{name}` uses async callable `{passed[0]}` as a "
+                    f"function value, but an async callable has no arrow type",
+                    hint="call it directly from an async context — an arrow type "
+                         "carries no async color, so a suspension cannot be awaited "
+                         "through it (A1)",
+                    code="A1", category="async-propagation",
+                )
+            # item 92: a sync-typed arrow in a module fn that reaches an async
+            # callable (an async extern or a colored fn) is the finding-#21 leak —
+            # a compile error now. An arrow the checker typed against `(…) ->
+            # Async[T]` carries the async flag and is admitted; a plain one that
+            # reaches a suspension is refused. Pure fns have no req keys, so only
+            # the named-callable reach applies here (rule 3 is component-only).
+            fn_async_params = frozenset(
+                p["name"] for p in (entry.get("params") or [])
+                if _is_async_fn_type(p.get("type")))
+            _refuse_leaky_pure_arrow(
+                entry.get("body") or [], async_colored,
+                _fn_decls_by_name.get(name), program.filename, fn_async_params)
+            # issue #2842: a value of async fn type can be renamed (a `let`, a
+            # match binding, an arrow parameter, a computed callee) before
+            # something calls it, and the lowered IR carries no callee types to
+            # follow it. So in a fn that takes an async fn parameter, every call
+            # must name a module fn, an extern or a constructor no local rebinds,
+            # or call that parameter directly outside any sync arrow.
+            if fn_async_params:
+                _refuse_untrusted_call_in_async_param_fn(
+                    entry.get("body") or [], False,
+                    _trusted_callees(fns, program, types)
+                    - _bound_names(entry.get("body") or []),
+                    fn_async_params, name, _fn_decls_by_name.get(name),
+                    program.filename)
+            if name in async_colored:
+                entry["async"] = True
 
-    # instance-parametric components: one registry shared across the lowering
-    # of every component, so `spawn C` can resolve C's config/provisions and
-    # the linker can learn which components are runtime templates and what the
-    # spawn (instance) graph is (docs/design-v2-instances.md).
-    spawn_reg: dict = {
-        "by_name": {c.name: c for c in program.components},
-        "edges": [],        # (spawner, target) — the instance graph
-        "templates": set(),  # components that are spawn targets (excluded from static composition)
-        "sites": [],        # G4 spawn-boundary obligations, checked after lowering
-        "names": {},        # spawner component -> set of named-instance addresses (item 10)
-        "named_instances": [],  # ordered records of every `as "<name>"` spawn (item 10)
-    }
+        # instance-parametric components: one registry shared across the lowering
+        # of every component, so `spawn C` can resolve C's config/provisions and
+        # the linker can learn which components are runtime templates and what the
+        # spawn (instance) graph is (docs/design-v2-instances.md).
+        spawn_reg: dict = {
+            "by_name": {c.name: c for c in program.components},
+            "edges": [],        # (spawner, target) — the instance graph
+            "templates": set(),  # components that are spawn targets (excluded from static composition)
+            "sites": [],        # G4 spawn-boundary obligations, checked after lowering
+            "names": {},        # spawner component -> set of named-instance addresses (item 10)
+            "named_instances": [],  # ordered records of every `as "<name>"` spawn (item 10)
+        }
+    except RevlError:
+        # issue #3969: the passes below the fn bodies (externs, secrets,
+        # defaults, the async colouring) read bodies that may now carry gaps
+        # where a statement refused, so their refusal may be a cascade of what
+        # the sink already holds, and an abort reported the body first. With
+        # errors collected, report those and leave the later refusal to the
+        # next check; with none, this is the first error and it propagates as
+        # it always did.
+        if not errors:
+            raise
+        _raise_collected(errors, program)
+    except Exception:  # noqa: BLE001 - see above: guarded only when failing
+        if errors:
+            _raise_collected(errors, program)
+        raise
 
     # item 386, Stage 1: `errors` (opened above, before the fn bodies) holds
     # every recoverable refusal; the carrier is raised once at the end (below).

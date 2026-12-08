@@ -845,12 +845,14 @@ def report(error: RevlError, *, sources: dict[str, str] | None = None,
     A caller that holds neither, or only the text, gets the prose repairs.
     """
     errors = getattr(error, "errors", None) or [error]
+    records = [classify(e) for e in errors]
     # issue #3969: the structured list is the text's list, cut at the same cap
     # and with the same count of what was left out (`more`, absent when the
-    # list is complete, so a short report keeps its shape).
-    errors, more = capped(errors)
-    records = [classify(e) for e in errors]
-    payload = {"ok": False, "diagnostics": records}
+    # list is complete, so a short report keeps its shape). The repair and the
+    # fix baseline below read the whole list: a candidate's re-check returns
+    # every refusal, so a baseline cut short would read the rest as new ones.
+    shown, more = capped(records)
+    payload = {"ok": False, "diagnostics": shown}
     if more:
         payload["more"] = more
     for one in errors:
