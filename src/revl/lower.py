@@ -183,6 +183,7 @@ from .parser import (
     RouteStmt,
     ServiceDecl,
     SpawnExpr,
+    StartExpr,
     StreamIterStmt,
     StreamMergeExpr,
     SubscribeExpr,
@@ -321,8 +322,32 @@ def _stdlib_fn_pointer(method: str, recv_t: str | None) -> str | None:
     return f"use `{call}` from {mod}"
 
 
+# The verbs of a `Task[T]` handle (issue #3968). They take the builtin row
+# only on a receiver whose static type is the applied `Task[...]`; on any
+# other receiver (a service op of the same name reached through a spawned
+# instance or a service-typed arrow parameter, a user type named `Task`) the
+# call falls through to the dispatch it had before the handle existed.
+_TASK_METHODS = frozenset({"done", "result", "cancel"})
+
+
+def _is_task_type(type_name) -> bool:
+    head, targs = parse_type(type_name)[:2] if type_name else (None, [])
+    return head == "Task" and bool(targs)
+
+
+def _takes_builtin_row(method: str, recv_t) -> bool:
+    """Whether `method` on a receiver of static type `recv_t` is a builtin
+    call. Every stdlib verb is, except a Task verb on a non-Task receiver."""
+    return method in _BUILTIN_METHODS and (
+        method not in _TASK_METHODS or _is_task_type(recv_t))
+
+
 _BUILTIN_METHODS = {
     "length": 0, "push": 1, "slice": 2, "charAt": 1,
+    # `Task[T]` (issue #3968, docs/stdlib-2.0.md §Task): the handle of a
+    # started call. `done` and `result` read it, `cancel` stops it; none
+    # takes an argument.
+    "done": 0, "result": 0, "cancel": 0,
     "charCodeAt": 1, "codepoint_at": 1, "indexOf": 1, "concat": 1,
     "split": 1, "join": 1, "repeat": 1,
     # The prefix/suffix probes (FR-6, docs/stdlib-2.0.md §Str.startsWith):
@@ -1661,6 +1686,31 @@ def _validate_delegate_service(filename: str, line: int, ptype: str | None,
         )
 
 
+def _refuse_task_crossing(filename: str, line: int, type_name, where: str) -> None:
+    """A `Task[T]` handle (issue #3968) is owned by the activation frame that
+    started it; it does not cross a service boundary or persist as state.
+    Through a signature another component could cancel the task, and the
+    tiers disagree on what a returned handle is (ts unwraps a thenable, py
+    hands over the handle)."""
+    if type_name is None:
+        return
+    def walk(t) -> bool:
+        head, targs = parse_type(t)[:2]
+        # the handle is the APPLIED `Task[T]`; a bare `Task` is a user's
+        # record, variant or service of that name and keeps its own meaning
+        if head == "Task" and targs:
+            return True
+        return any(walk(a) for a in targs)
+    if walk(type_name):
+        raise RevlError(
+            filename, line,
+            f"`{render_type(type_name)}` in {where}: a started task's handle "
+            "stays in the method that started it",
+            hint="await the handle or read `result()` there and pass the value; "
+                 "the task is cancelled with its frame (docs/stdlib-2.0.md §Task)",
+        )
+
+
 def _validate_declared_types(program: Program, filename: str) -> None:
     """Reject malformed type annotations (bare builtin generics like `Opt`,
     `List[]`) at every declaration site before checking begins — otherwise a
@@ -1688,12 +1738,21 @@ def _validate_declared_types(program: Program, filename: str) -> None:
                                       allow_delegate_param=True)
                 _validate_delegate_service(filename, m.line, ptype,
                                            service_names)
+                _refuse_task_crossing(filename, m.line, ptype,
+                                      f"a parameter of `{svc.name}.{m.name}`")
             check_type_wellformed(filename, m.line, m.returns)
+            _refuse_task_crossing(filename, m.line, m.returns,
+                                  f"the return of `{svc.name}.{m.name}`")
     for decl in program.type_decls:
         for field in decl.fields:
             check_type_wellformed(filename, field.line, field.type)
+            # a record is data a signature may carry; a handle is not (#3968)
+            _refuse_task_crossing(filename, field.line, field.type,
+                                  f"the field `{decl.name}.{field.name}`")
         for case in decl.cases:
             check_type_wellformed(filename, case.line, case.payload)
+            _refuse_task_crossing(filename, case.line, case.payload,
+                                  f"the payload of `{decl.name}.{case.name}`")
     # item 378: a config value is injected as static data at plug/spawn/load
     # time, so a config field's declared type must be built, transitively, out of
     # data, never an arrow type (a live callable) or a `service` (a capability).
@@ -8284,7 +8343,8 @@ def _lower_pure_expr_node(expr, scope: dict, callables: set, alias_fns: dict,
                                         callables, alias_fns, filename,
                                         type_env, types)
             recv_t = _expr_static_type(expr.callee.target, type_env, types)
-            arity = _BUILTIN_METHODS.get(method)
+            arity = (_BUILTIN_METHODS.get(method)
+                     if _takes_builtin_row(method, recv_t) else None)
             if arity is None:
                 hint = ("records carry data, not methods; call functions as `f(x)`, "
                         "and call arrows through a `let` binding")
@@ -11307,7 +11367,12 @@ def _lower_component_pure_expr_node(expr, env: Env, scope: dict[str, str],
                              "marked `emit` (G4/G6)",
                     )
                 return _component_req_call(env, root, method, args, line)
-            if method in _BUILTIN_METHODS:
+            if method in _BUILTIN_METHODS and (
+                    method not in _TASK_METHODS
+                    or _is_task_type(infer_ir(
+                        _lower_component_pure_expr(expr.callee.target, env, scope,
+                                                   callables, pure_only),
+                        env.type_env, env.types, env.services))):
                 # The stdlib-named-method sliver (roadmap 75(b)), same rule as
                 # a `fn` body: only a receiver the checker can *prove* is a
                 # stdlib value may take the builtin table. A local of unknown
@@ -11425,7 +11490,12 @@ def _lower_component_pure_expr_node(expr, env: Env, scope: dict[str, str],
                             .get(name) == "acquire"):
                         raise _acquire_call_refusal(name, filename, line)
                 return node
-        if isinstance(expr.callee, ExprField) and expr.callee.name in _BUILTIN_METHODS:
+        if isinstance(expr.callee, ExprField) and expr.callee.name in _BUILTIN_METHODS \
+                and (expr.callee.name not in _TASK_METHODS
+                     or _is_task_type(infer_ir(
+                         _lower_component_pure_expr(expr.callee.target, env, scope,
+                                                    callables, pure_only),
+                         env.type_env, env.types, env.services))):
             method = expr.callee.name
             # the same sliver guard as the var-root path above: a non-var
             # receiver of unknown type (e.g. `open_pool("pg://").remove(k)`)
@@ -12012,6 +12082,13 @@ def _reached_async_req_ops(node, env, acc: list) -> None:
     if isinstance(node, dict):
         if node.get("kind") == "arrow":
             return
+        if node.get("kind") == "start":
+            # issue #3968: the started call's own suspension is the TASK's,
+            # not the body's; its arguments are evaluated (and awaited) by the
+            # body before the task starts, so they are the body's.
+            for value in (node.get("inner") or {}).values():
+                _reached_async_req_ops(value, env, acc)
+            return
         hit = _async_service_op(node, env)
         if hit is not None:
             acc.append(hit)
@@ -12077,7 +12154,7 @@ def _first_suspension(node, env) -> str | None:
     if stream_next is not None:
         return stream_next
     called: set = set()
-    _calls_in(node, called, stop_async_arrows=True)
+    _calls_in(node, called, stop_async_arrows=True, stop_starts=True)
     hit = sorted(called & (getattr(env, "async_callables", None) or set()))
     if hit:
         return hit[0]
@@ -15784,6 +15861,8 @@ def _lower_component(comp: ComponentDecl, services: dict[str, ServiceDecl], file
             # session boundary, so an `Approval[C]` may not be its shape. The
             # general type well-formedness rule refuses it (with `Async` etc.).
             check_type_wellformed(filename, stmt.line, stmt.state_type)
+            _refuse_task_crossing(filename, stmt.line, stmt.state_type,
+                                  f"the hand-off state of `{stmt.key}`")
             # item 308, B1 clause 7: a resource-tainted handoff type re-seats the
             # predecessor's live handle vector on the successor while the
             # predecessor's teardown closes it — the successor starts warm with a
@@ -17029,6 +17108,12 @@ def _lower_provide(stmt: ProvideStmt, provides: dict[str, str], provided_keys: s
             called: set = set()
             values: set = set()
             _calls_in(mbody, called, values=values)
+            # issue #3968: a call a `start` node hands to the frame suspends
+            # the task, not this body, so it does not colour the method.
+            # Walked again without the started subtrees for the A1 verdict
+            # below; the first-class-reference check above keeps the full walk.
+            direct: set = set()
+            _calls_in(mbody, direct, stop_starts=True)
 
             def _async_kind(name: str) -> str:
                 return "extern" if name in env.async_externs else "function"
@@ -17058,7 +17143,7 @@ def _lower_provide(stmt: ProvideStmt, provides: dict[str, str], provided_keys: s
                          "through it (A1)",
                     code="A1", category="async-propagation",
                 )
-            called_async = sorted(called & env.async_callables)
+            called_async = sorted(direct & env.async_callables)
             if called_async and not decl.async_:
                 culprit = called_async[0]
                 cfile, cline = _async_locate(culprit)
@@ -18417,7 +18502,7 @@ def _is_record_type(ty, types: dict) -> bool:
 # is a host value, and `_refuse_value_method` stands aside for those
 # (issue #1968).
 _VALUE_METHOD_HEADS = frozenset(
-    {"List", "Str", "Bytes", "Int", "Int32", "Float", "Bool", "Map"})
+    {"List", "Str", "Bytes", "Int", "Int32", "Float", "Bool", "Map", "Task"})
 
 
 def _refuse_value_method(method, recv_t, filename: str, line: int,
@@ -18435,7 +18520,13 @@ def _refuse_value_method(method, recv_t, filename: str, line: int,
     apart (issue #1968)."""
     if not method or method in _BUILTIN_METHODS or not recv_t or host_handle:
         return
-    if parse_type(recv_t)[0] not in _VALUE_METHOD_HEADS:
+    head, targs = parse_type(recv_t)[:2]
+    if head not in _VALUE_METHOD_HEADS:
+        return
+    if head == "Task" and not targs:
+        # issue #3968: the builtin head is the applied `Task[T]` a `start`
+        # binds; a bare `Task` is a user service or type of that name, whose
+        # methods are its own
         return
     raise RevlError(
         filename, line,
@@ -18868,9 +18959,78 @@ def _lower_expr(expr, env: Env, mode: str):
         env._emit_arg_mode = saved_arg_mode
 
 
+def _start_label(node: dict) -> str:
+    """The trace label of a started call: `w.turn` for a req-target op,
+    `Job.run` for a host verb, the callee name otherwise."""
+    if node.get("kind") == "call":
+        target = node.get("target")
+        if isinstance(target, dict) and target.get("kind") == "req":
+            return f"{target.get('name')}.{node.get('method')}"
+        callee = node.get("callee")
+        if isinstance(callee, dict) and callee.get("kind") == "field":
+            recv = callee.get("target")
+            if isinstance(recv, dict) and recv.get("kind") == "instance-get":
+                return f"{recv.get('key')}.{callee.get('name')}"
+            return str(callee.get("name"))
+        if isinstance(callee, dict) and callee.get("kind") == "var":
+            return str(callee.get("name"))
+        return str(node.get("method"))
+    if node.get("kind") in ("host", "fn"):
+        return str(node.get("fn") or node.get("name"))
+    return "task"
+
+
+def _lower_start(expr: StartExpr, env: Env, mode: str) -> dict:
+    """`let t = start <call>` (issue #3968, docs/design/3968-task-start.md).
+
+    The call lowers through the ordinary expression path, so it is checked
+    exactly as the awaited call would be: the same req-target resolution, the
+    same grant lookup, the same emission reach (`_method_emissions` walks
+    into the node). What changes is only who awaits it: the `start` node
+    hands the awaitable to the method's Frame, which runs it as a task the
+    handle observes and the frame cancels on disposal."""
+    filename = env.filename
+    if not getattr(env, "in_provide_method", False):
+        raise RevlError(
+            filename, expr.line,
+            "`start` is only allowed in a provide method body",
+            hint="an activation body awaits; a task that outlives the statement "
+                 "belongs to a provide method (A1)",
+        )
+    inner = _lower_expr(expr.expr, env, mode)
+    # the task IS the call: a value computed from one (`w.long("a").length()`,
+    # `w.long("a") == "a"`, `c ? w.long("a") : w.short("b")`) is awaited by
+    # the body and hands the frame a plain value, which the two tiers would
+    # then treat differently (py fails the task, ts resolves it)
+    if inner.get("kind") not in ("call", "fn", "host"):
+        raise RevlError(
+            filename, expr.line,
+            f"`start` on a `{inner.get('kind', 'value')}` expression, not a "
+            "call: the started expression must be the call itself",
+            hint="start the call and compute from the handle's `result()`, or "
+                 "await the call and compute in the body",
+        )
+    is_job = inner.get("kind") == "host" and inner.get("fn") == "Job.run"
+    # the CALLEE itself must suspend: a suspension found only in an argument
+    # (`start w.plain(w.get("k"))`) is the body's await, not a task
+    head_only = dict(inner)
+    head_only["args"] = []
+    if not is_job and _first_suspension(head_only, env) is None:
+        raise RevlError(
+            filename, expr.line,
+            f"`start` on {_node_desc(inner)}, which is not an async call",
+            hint="only an `async fn` service operation, an async extern or "
+                 "`Job.run` can run as a task; a plain value needs no `start`, "
+                 "and an async call in an argument is awaited by the body",
+        )
+    return {"kind": "start", "inner": inner, "label": _start_label(inner)}
+
+
 def _lower_expr_in_mode(expr, env: Env, mode: str):
     if isinstance(expr, SpawnExpr):
         return _lower_spawn(expr, env, mode)
+    if isinstance(expr, StartExpr):
+        return _lower_start(expr, env, mode)
     if isinstance(expr, Lit):
         if expr.value is None:
             raise null_error(env.filename, expr.line)
@@ -19061,6 +19221,8 @@ def _node_desc(node: dict) -> str:
                 # the provision access rather than "a call to <method>"
                 return f"`{recv.get('key')}.{callee.get('name')}`"
             return f"a call to `{callee.get('name')}`"
+        if isinstance(callee, dict) and callee.get("kind") in ("var", "name"):
+            return f"a call to `{callee.get('name') or callee.get('id')}`"
         return f"a call to `{node.get('method')}`"
     return f"a {node.get('kind', 'value')} expression"
 

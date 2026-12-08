@@ -579,6 +579,23 @@ pub service Database {
   of an `async fn` operation, call it plainly and let the result bind, and
   the driver awaits it implicitly (`let s = db.stats()` where `stats` is
   `async fn`), the same implicit-await the lifecycle test relies on (§7.1).
+- `let t = start <call>` (issue #3968, docs/design/3968-task-start.md): run an
+  async call **without** awaiting it and bind its handle, a `Task[T]`
+  (docs/stdlib-2.0.md §Task). `start` is a contextual word, read only at the
+  head of a provide-method `let`/`var` initializer and only before a call, so
+  `start` stays usable as a name. The call is checked exactly as the awaited
+  call would be (the `emit` marker, G4 emission reach, approvals), and the
+  method does not suspend on it: a sync method may start one, and an async
+  call among the started call's arguments is awaited by the body first.
+  The started expression is the call itself: a value computed from one
+  (`start w.long("a").length()`) is refused. `await t` waits until the task settles (an `await` is a statement, so the
+  value is read through `t.result()` afterwards); `t.done()`, `t.result()`
+  and `t.cancel()` observe and stop it. The handle stays in the method that
+  started it: a service signature, a record field, a variant payload or a
+  hand-off state naming `Task[T]` is refused (a user type named `Task` is
+  not). The handle is owned by the activation: on unload, abort or swap
+  every task still running is cancelled and the cancellation recorded, and a
+  task that failed with nobody reading it is reported as residue.
 - `commutative` on a service (or a single operation) declares Def. 39
   order-independence, discharged under §7. It is the opt-in that upgrades a key
   from LIFO-only to reorderable recovery.

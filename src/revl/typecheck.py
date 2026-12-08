@@ -1813,6 +1813,13 @@ def _binop_type(op: str, lt: str | None, rt: str | None,
 _BUILTIN_SIG = {
     # method: (receiver family, [arg types or "@elem"], return or "@self"/"@elem")
     "length": ("sized", [], "Int"),
+    # `Task[T]`, the handle of a started call (issue #3968, docs/stdlib-2.0.md
+    # §Task): `@elem` is the awaited value's type. `result` is non-blocking:
+    # `None` while the task runs, `Some(Ok(v))` once it returned,
+    # `Some(Err(cause))` once it failed or was cancelled.
+    "done": ("Task", [], "Bool"),
+    "cancel": ("Task", [], "Bool"),
+    "result": ("Task", [], "Opt[Result[@elem, Str]]"),
     "push": ("List", ["@elem"], "@self"),
     "slice": ("sized", ["Int", "Int"], "@self"),
     "charAt": ("Str", ["Int"], "Str"),
@@ -2210,7 +2217,7 @@ def builtin_check(method: str, target_type: str | None, arg_types: list,
             raise RevlError(filename, line,
                             f"builtin `{method}` needs a Str/Bytes/List receiver, got `{render_type(target_type)}`",
                             hint=hint, fix=fix)
-        if family in ("List", "Str", "Int", "Int32", "Map", "Value") and thead != family:
+        if family in ("List", "Str", "Int", "Int32", "Map", "Value", "Task") and thead != family:
             raise RevlError(filename, line,
                             f"builtin `{method}` needs a {family} receiver, got `{render_type(target_type)}`")
     # `@elem` is the element/value parameter: a List's single argument for
@@ -2220,6 +2227,8 @@ def builtin_check(method: str, target_type: str | None, arg_types: list,
         elem = targs[0]
     elif thead == "Map" and len(targs) == 2:
         elem = targs[1]
+    elif thead == "Task" and targs:
+        elem = targs[0]
     if elem == "Never":
         # Bottom-typed receiver: the empty literal `[]` / `Map.empty()`. Its
         # element type is the checker's INFERRED BOTTOM, not a constraint this
@@ -2278,6 +2287,10 @@ def builtin_check(method: str, target_type: str | None, arg_types: list,
         return elem
     if ret == "Opt[@elem]":
         return f"Opt[{elem or 'Never'}]"
+    if "@elem" in ret:
+        # a return type that nests the element deeper (`Task.result`'s
+        # `Opt[Result[@elem, Str]]`): substitute it in place
+        return ret.replace("@elem", elem or "Never")
     return ret
 
 
@@ -4081,6 +4094,19 @@ def _infer_ir(node, tenv: dict, types: dict, services: dict,
                                    substitute(p, subst), at, types))
             return None
         return substitute(sig["returns"], subst)
+    if kind == "start":
+        # issue #3968: the handle of a started call is a `Task[T]` over the
+        # value the awaited call would have produced. `Job.run` yields its
+        # name; an `Async[T]`-typed callee yields its `T`.
+        inner = node.get("inner") or {}
+        if inner.get("kind") == "host" and inner.get("fn") == "Job.run":
+            value_t = "Str"
+        else:
+            value_t = infer_ir(inner, tenv, types, services, filename, line)
+            vhead, vargs = parse_type(value_t)
+            if vhead == "Async" and vargs:
+                value_t = vargs[0]
+        return f"Task[{value_t or 'Never'}]"
     if kind == "builtin":
         target_t = infer_ir(node.get("target"), tenv, types, services, filename, line)
         args = [infer_ir(a, tenv, types, services, filename, line) for a in node.get("args") or []]

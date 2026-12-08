@@ -20448,7 +20448,7 @@ fn tk_no_call() -> CallN {
 }
 
 fn tk_stdlib_surface() -> String {
-    return (((((String::from("charAt, charCodeAt, checked_add, checked_div_euclid, ").revl_concat("checked_div_floor, checked_div_trunc, checked_mod, checked_mul, ")).revl_concat("checked_sub, codepoint_at, concat, div_euclid, div_floor, ")).revl_concat("div_trunc, endsWith, field, has, indexOf, is_alnum, is_alpha, ")).revl_concat("is_digit, is_space, join, keys, length, list, lookup, mod, push, ")).revl_concat("remove, repeat, set, size, slice, split, startsWith, str, ")).revl_concat("to_char, to_int, to_int32, to_str, trim");
+    return (((((String::from("cancel, charAt, charCodeAt, checked_add, checked_div_euclid, ").revl_concat("checked_div_floor, checked_div_trunc, checked_mod, checked_mul, ")).revl_concat("checked_sub, codepoint_at, concat, div_euclid, div_floor, ")).revl_concat("div_trunc, done, endsWith, field, has, indexOf, is_alnum, is_alpha, ")).revl_concat("is_digit, is_space, join, keys, length, list, lookup, mod, push, ")).revl_concat("remove, repeat, result, set, size, slice, split, startsWith, str, ")).revl_concat("to_char, to_int, to_int32, to_str, trim");
 }
 
 fn tk_divides_by(m: &str) -> bool {
@@ -25622,6 +25622,9 @@ fn sg_let(ts: Vec<Token>, i: i64, in_method: bool) -> SgR {
     }
     if (!in_method) {
         return sg_err((((String::from("`").revl_concat(&if mutable { String::from("var") } else { String::from("let") })).revl_concat(" ")).revl_concat(&bind)).revl_concat(" = …` binds a plain value, which a component activation body has no use for"), ln);
+    }
+    if ((at_word(&ts, j, "start") && (tkc(&ts, (j).checked_add(1i64).expect("revl: Int overflow")).line == tkc(&ts, j).line)) && (atk(&ts, (j).checked_add(1i64).expect("revl: Int overflow"), "ident") || atw(&ts, (j).checked_add(1i64).expect("revl: Int overflow"), "emit"))) {
+        return sg_err((String::from("`let ").revl_concat(&bind)).revl_concat(" = start …` (a started task, issue #3968) is not lowered by the self-host front end yet; use the reference compiler"), ln);
     }
     let v = sg_expr(ts.clone(), j);
     if (v.i < 0i64) {
@@ -44461,7 +44464,7 @@ fn starts_with__m11(s: &str, p: &str) -> bool {
 }
 
 fn is_space_ch(c: &str) -> bool {
-    return ((((c == " ") || (c == "\\t")) || (c == "\\n")) || (c == "\\r"));
+    return { let _rc: &str = &c; _rc == " " || _rc == "\t" || _rc == "\n" || _rc == "\r" };
 }
 
 fn is_upper1(c: String) -> bool {

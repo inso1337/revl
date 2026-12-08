@@ -363,6 +363,14 @@ def _check_expr(node: Any, component: str, source: str, witnessed: dict,
         _refuse("host builtin", component, source, node.get("line", "?"),
                 "a host-root call is IO in workflow position, which Temporal "
                 "forbids and revl keeps out of the workflow stratum")
+    if kind == "start":
+        _refuse("start (a started task, issue #3968)", component, source,
+                node.get("line", "?"),
+                "a started call runs beside the body that started it, and its "
+                "handle's `done()`/`result()`/`cancel()` read the local "
+                "scheduler's state, which differs between a run and its "
+                "replay; Temporal's concurrency is a child workflow or a "
+                "parallel activity, neither of which Slice 1 maps")
     if kind not in _EXPR_ALLOWLIST:
         _refuse(str(kind), component, source, node.get("line", "?"),
                 "this expression kind is outside the Slice-1 mappable allowlist")

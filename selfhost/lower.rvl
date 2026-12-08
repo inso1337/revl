@@ -18711,12 +18711,12 @@ fn tk_no_call() -> CallN { return { target: NullLit, args: [] } }
 // `_BUILTIN_METHODS`, sorted — the surface the refusal lists. Held byte-exact
 // against the reference by `tests/test_selfhost_lower.py`.
 fn tk_stdlib_surface() -> Str {
-  return "charAt, charCodeAt, checked_add, checked_div_euclid, "
+  return "cancel, charAt, charCodeAt, checked_add, checked_div_euclid, "
     .concat("checked_div_floor, checked_div_trunc, checked_mod, checked_mul, ")
     .concat("checked_sub, codepoint_at, concat, div_euclid, div_floor, ")
-    .concat("div_trunc, endsWith, field, has, indexOf, is_alnum, is_alpha, ")
+    .concat("div_trunc, done, endsWith, field, has, indexOf, is_alnum, is_alpha, ")
     .concat("is_digit, is_space, join, keys, length, list, lookup, mod, push, ")
-    .concat("remove, repeat, set, size, slice, split, startsWith, str, ")
+    .concat("remove, repeat, result, set, size, slice, split, startsWith, str, ")
     .concat("to_char, to_int, to_int32, to_str, trim")
 }
 
@@ -24278,6 +24278,14 @@ fn sg_let(ts: List[Token], i: Int, in_method: Bool) -> SgR {
   if (!in_method) {
     return sg_err("`".concat(mutable ? "var" : "let").concat(" ").concat(bind)
       .concat(" = …` binds a plain value, which a component activation body has no use for"), ln)
+  }
+  // issue #3968: `let t = start <call>` binds the handle of a call that runs
+  // without being awaited. The reference lowers it to a `start` node; this
+  // front end does not carry the task runtime yet, so it refuses the form
+  // with a stated sentence rather than mis-reading `start` as a name.
+  if (at_word(ts, j, "start") && tkc(ts, j + 1).line == tkc(ts, j).line && (atk(ts, j + 1, "ident") || atw(ts, j + 1, "emit"))) {
+    return sg_err("`let ".concat(bind)
+      .concat(" = start …` (a started task, issue #3968) is not lowered by the self-host front end yet; use the reference compiler"), ln)
   }
   let v = sg_expr(ts, j)
   if (v.i < 0) { return v }

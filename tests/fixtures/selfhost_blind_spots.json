@@ -191,6 +191,9 @@
       ],
       "UI transaction unit boundary (item 522): emit.py::_ui_transaction_facts groups a computer-use extern's crossings into per-method transaction units and _emit_externs decorates each such extern with `declared_crossing` (`ui=True`). Issue #1972 ported the unit into emit_py.rvl and added tests/fixtures/emit_py_corpus/ui_transaction_unit.rvl, so the decorator, the `uiTransaction`-style scope and the activation-plan skip are now byte-covered on both sides; the one construct this row still records is the activation-scoped plan's `key=<activation>`, and it is UNMEASURABLE rather than unported. This ratchet reads its reach from the COMPILED IR (`_pairs` over `compile_files`), while `key=<activation>` is a string `revl.ui_transaction.plans` writes at EMIT time (src/revl/ui_transaction.py:1183) - it never appears in any document's IR, so no corpus document can ever move this entry, and deleting it fails the gate with NEWLY UNREACHED. tests/test_ui_transaction_runtime_1369.py reproduces the family.": [
         "key=<activation>"
+      ],
+      "Issue #3968: `let t = start <call>` lowers to a `start` node whose awaitable the activation frame runs as a task (emit.py renders `Frame.start`; the runtime carries `Task`). The self-host front end refuses the form with a stated sentence (`selfhost/lower.rvl` sg_let) and emits no task runtime, so no corpus document can carry it until the port lands; the behaviour proof is tests/test_3968_task_start.py and backends/typescript/test_task_start_ts.py.": [
+        "kind=start"
       ]
     }
   },
@@ -282,6 +285,9 @@
       ],
       "v3 TypeScript rejects a hole before expression emission through the runtime refusal channel that is not present in the mirrored emitter": [
         "kind=hole"
+      ],
+      "Issue #3968: `let t = start <call>` lowers to a `start` node whose awaitable the activation frame runs as a task (emit.py renders `Frame.start`; the runtime carries `Task`). The self-host front end refuses the form with a stated sentence (`selfhost/lower.rvl` sg_let) and emits no task runtime, so no corpus document can carry it until the port lands; the behaviour proof is tests/test_3968_task_start.py and backends/typescript/test_task_start_ts.py.": [
+        "kind=start"
       ]
     }
   },
