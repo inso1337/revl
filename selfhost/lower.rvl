@@ -349,6 +349,9 @@ type SvcD = { name: Str, methods: List[MSig] }
 // is some other expression this reader does not resolve. Every other statement
 // kind leaves it "".
 type Stmt = { kind: Str, e: Expr, bind: Str, spawnTarget: Str, awaited: Bool, line: Int, inTimer: Bool, bindTy: Str, edge: Str }
+// issue #3794 (ported): a component-scope binding with the line it was bound
+// at, so a provide-method `let` colliding with it can name THAT binding.
+type BndL = { name: Str, line: Int }
 
 // A provide method: its parameters feed the G1 scope (a param is a declared
 // name in the method body), and its body is walked for G4/A1/G1. `isAsync` is
@@ -7585,6 +7588,13 @@ fn stmt_binds(ss: List[Stmt], i: Int, acc: List[Str]) -> List[Str] {
   return stmt_binds(ss, i + 1, b != "" ? acc.push(b) : acc)
 }
 
+// issue #3794 (ported): `stmt_binds` with each binding's line.
+fn stmt_bind_lines(ss: List[Stmt], i: Int, acc: List[BndL]) -> List[BndL] {
+  if (i >= ss.length()) { return acc }
+  let b = ss[i].bind
+  return stmt_bind_lines(ss, i + 1, b != "" ? acc.push({ name: b, line: ss[i].line }) : acc)
+}
+
 fn methods_scope(ms: List[ProvM], i: Int, acc: List[Str]) -> List[Str] {
   if (i >= ms.length()) { return acc }
   let m = ms[i]
@@ -10903,33 +10913,45 @@ fn has_use_decl(ts: List[Token]) -> Bool {
 // walk and cannot collide with a straight-line one. If that reader ever learns
 // to descend, this walk needs the block snapshot `fb_walk` already does for a
 // module `fn` body.
-fn mth_rebind(pm: ProvM, scope: List[Str], i: Int) -> Verd {
-  return mth_rebind_in(pm, scope, [], i)
+fn mth_rebind(pm: ProvM, scope: List[Str], compLs: List[BndL], compName: Str, i: Int) -> Verd {
+  return mth_rebind_in(pm, scope, compLs, compName, [], i)
 }
 
 // `marks` holds the scope's length at each open block arm (`scoped`): a name
 // bound inside an arm leaves scope where the arm ends, so the next binding of
 // the same name after the block is a fresh one, not a rebind.
-fn mth_rebind_in(pm: ProvM, scope: List[Str], marks: List[Int], i: Int) -> Verd {
+fn mth_rebind_in(pm: ProvM, scope: List[Str], compLs: List[BndL], compName: Str,
+                 marks: List[Int], i: Int) -> Verd {
   if (i >= pm.body.length()) { return no_verd() }
   let s = pm.body[i]
   if (s.kind == "scope_open") {
-    return mth_rebind_in(pm, scope, marks.push(scope.length()), i + 1)
+    return mth_rebind_in(pm, scope, compLs, compName, marks.push(scope.length()), i + 1)
   }
   if (s.kind == "arm_open") {
-    return mth_rebind_in(pm, scope, marks, arm_skip(pm.body, i + 1, 0))
+    return mth_rebind_in(pm, scope, compLs, compName, marks, arm_skip(pm.body, i + 1, 0))
   }
   if (s.kind == "scope_close" && marks.length() > 0) {
     let m = marks[marks.length() - 1]
-    return mth_rebind_in(pm, scope.slice(0, m),
+    return mth_rebind_in(pm, scope.slice(0, m), compLs, compName,
                          marks.slice(0, marks.length() - 1), i + 1)
   }
-  if (s.bind == "") { return mth_rebind_in(pm, scope, marks, i + 1) }
+  if (s.bind == "") { return mth_rebind_in(pm, scope, compLs, compName, marks, i + 1) }
   if (contains(scope, s.bind)) {
+    // issue #3794 (ported): when the collision is with a COMPONENT-scope
+    // binding, name that binding (component + line), as the reference does.
+    var cl = 0
+    while (cl < compLs.length()) {
+      if (compLs[cl].name == s.bind) {
+        return mk_verd(tagged("G6", "`".concat(s.bind)
+          .concat("` is already bound in component ").concat(compName)
+          .concat("'s `let` at line ").concat(compLs[cl].line.to_str())), s.line)
+      }
+      cl += 1
+    }
     return mk_verd(tagged("G6", "`".concat(s.bind)
       .concat("` is already bound in `").concat(pm.name).concat("`")), s.line)
   }
-  return mth_rebind_in(pm, scope.push(s.bind), marks, i + 1)
+  return mth_rebind_in(pm, scope.push(s.bind), compLs, compName, marks, i + 1)
 }
 
 // G4 + A1 over one component. `no_verd()` = admitted, else a tagged refusal
@@ -11044,7 +11066,8 @@ fn check_component(comp: CompD, cx: Ctx, gtys: List[Bind],
       // SOURCE LINE wins (both are read in statement order). A walk verdict with
       // no statement line is a post-body aggregate, which the reference reaches
       // only after the whole body is lowered, so the rebind precedes it.
-      let rb = mth_rebind(pm, union_into(pm.params, compLocals), 0)
+      let rb = mth_rebind(pm, union_into(pm.params, compLocals),
+                          stmt_bind_lines(comp.setup, 0, []), comp.name, 0)
       let a = walk_method_stmts(pm.body, 0, mcx, empty_ac())
       if (a.msg != "") {
         let rl = refusal_line(pm.body, 0, mcx, empty_ac())
