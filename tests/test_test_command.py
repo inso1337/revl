@@ -330,6 +330,64 @@ def test_filter_matching_nothing_is_a_usage_error_not_a_green(tmp_path):
             "unit(s); nothing ran") in result.stderr
 
 
+# --------------------------------------------------------------------------- #
+# issue #3454: a `@py`-only extern must not refuse the whole ts test module   #
+# when the selected tests never reach it.                                       #
+# --------------------------------------------------------------------------- #
+
+_PY_ONLY_EXTERN = ('extern pure fn host_ok(s: Str) -> Str = @py { return s }\n'
+          '\n'
+          'fn pure_add(a: Int, b: Int) -> Int { return a + b }\n'
+          '\n'
+          'test "pure one" { assert pure_add(1, 2) == 3 }\n'
+          'test "host path" { assert host_ok("x") == "x" }\n')
+
+
+def test_ts_tier_does_not_refuse_a_module_for_an_unreached_py_only_extern():
+    """The emitter-level half of #3454, no toolchain needed: with only the
+    pure test selected, the ts emitter stubs the `@py`-only extern instead of
+    refusing; with the host test selected, the same refusal as before fires."""
+    emitter = test_module._emitter("typescript")
+    ir = compile_source(_PY_ONLY_EXTERN)
+
+    pure = test_module.select_tests(ir, "pure one")
+    source = emitter.emit(test_module._without_fault_tests(pure),
+                          runtime_import="../../runtime.ts",
+                          tolerate_unreached_externs=True)
+    assert "host_ok" in source
+    assert "throw new Error" in source
+
+    reached = test_module.select_tests(ir, "host path")
+    with pytest.raises(Exception, match="extern `host_ok` has no @ts body"):
+        emitter.emit(test_module._without_fault_tests(reached),
+                     runtime_import="../../runtime.ts",
+                     tolerate_unreached_externs=True)
+
+    # the non-test emit path (revl run / compile) keeps the strict refusal
+    with pytest.raises(Exception, match="extern `host_ok` has no @ts body"):
+        emitter.emit(ir)
+
+
+@pytest.mark.skipif(not _VITEST.exists(), reason="vitest not installed in backends/typescript")
+def test_backend_ts_filter_runs_past_an_unreached_py_only_extern(tmp_path):
+    """The repro command of #3454: the same selection passes on py and now on
+    ts, while a selection that reaches the extern still refuses."""
+    source = _write_rvl(tmp_path, "m_tests.rvl", _PY_ONLY_EXTERN)
+
+    py = _cli(tmp_path, str(source), "--backend", "py", "--filter", "pure one")
+    assert py.returncode == 0, py.stdout + py.stderr
+    assert "[py] pass: 1 test(s) passed" in py.stdout
+
+    ts = _cli(tmp_path, str(source), "--backend", "ts", "--filter", "pure one")
+    assert ts.returncode == 0, ts.stdout + ts.stderr
+    assert "[ts] pass:" in ts.stdout
+
+    reaching = _cli(tmp_path, str(source), "--backend", "ts",
+                    "--filter", "host path")
+    assert reaching.returncode == 1
+    assert "extern `host_ok` has no @ts body" in reaching.stderr
+
+
 def test_list_of_a_compilation_with_no_tests_is_a_usage_error(tmp_path):
     """Zero collected tests reads the same however you asked for a selection;
     the flagless run keeps its old aggregate behaviour and its old exit code."""

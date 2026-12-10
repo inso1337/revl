@@ -5909,6 +5909,83 @@ def _calls_any(node: Any, names: set) -> bool:
     return False
 
 
+def _called_names(node: Any, out: set) -> None:
+    """Collect into *out* every function name *node* (any IR subtree) calls.
+
+    Both call spellings the IR carries: a v3 first-class call
+    (``{"kind": "call", "callee": {"kind": "var", "name": ...}}``) and the
+    component-position ``{"kind": "fn", "name": ...}`` node.
+    """
+    if isinstance(node, dict):
+        if node.get("kind") == "fn" and isinstance(node.get("name"), str):
+            out.add(node["name"])
+        if node.get("kind") == "call":
+            callee = node.get("callee")
+            if (isinstance(callee, dict) and callee.get("kind") == "var"
+                    and isinstance(callee.get("name"), str)):
+                out.add(callee["name"])
+        for value in node.values():
+            _called_names(value, out)
+    elif isinstance(node, list):
+        for item in node:
+            _called_names(item, out)
+
+
+def _reached_extern_names(ir: dict) -> set:
+    """The externs the document's (already selected) `tests` can reach.
+
+    A test body reaches an extern directly, or through a module-level pure fn
+    it calls (transitively), or through a component a `lifecycle test` loads.
+    Used by the ts TEST runner only (issue #3454): an extern no selected test
+    reaches must not refuse the whole module on this tier, the way the py tier
+    runs it. Anything outside that reach keeps the strict refusal.
+    """
+    externs = {ext.get("name") for ext in ir.get("externs") or []}
+    functions = {fn.get("name"): fn.get("body")
+                 for fn in ir.get("functions") or []}
+    components = {comp.get("name"): comp for comp in ir.get("components") or []}
+    frontier: list = []
+    for test in ir.get("tests") or []:
+        frontier.append(test.get("body"))
+        for step in test.get("body") or []:
+            if isinstance(step, dict) and step.get("step") == "load":
+                component = components.get(step.get("component"))
+                if component is not None:
+                    frontier.append(component.get("body"))
+    reached: set = set()
+    expanded: set = set()
+    while frontier:
+        node = frontier.pop()
+        called: set = set()
+        _called_names(node, called)
+        for name in called:
+            if name in externs:
+                reached.add(name)
+            elif name in functions and name not in expanded:
+                expanded.add(name)
+                frontier.append(functions[name])
+    return reached
+
+
+def _ts_unreached_extern_stub(ext: dict, name: str, params: str,
+                              returns: str) -> list[str]:
+    """The emitted stand-in for an extern with no `@ts` body that no selected
+    test reaches (issue #3454): a function that throws the same refusal the
+    emitter would have raised, so the name resolves in the module and any
+    call that does reach it fails loudly at run time instead of silently."""
+    bodies = ext.get("bodies") or {}
+    refs = ext.get("refs") or {}
+    available = ", ".join(sorted(set(bodies) | set(refs))) or "none"
+    message = (f"extern `{ext.get('name') or name}` has no @ts body — not "
+               f"portable to this backend (available: {available})")
+    throw = f'  throw new Error({_string(message)})'
+    if ext.get("async"):
+        return [f"export async function {name}({params}): Promise<{returns}> {{",
+                throw, "}", ""]
+    return [f"export function {name}({params}): {returns} {{",
+            throw, "}", ""]
+
+
 def _ui_crossing_wrapper(ext: dict, name: str, impl: str, params: str,
                          arg_list: str, returns: str) -> list[str]:
     """The exported wrapper of a computer-use extern (issue #1369): the ts
@@ -5943,7 +6020,12 @@ def _ui_crossing_wrapper(ext: dict, name: str, impl: str, params: str,
     ]
 
 
-def _emit_ts_externs(externs: list, ui_externs: Optional[set] = None) -> list[str]:
+def _emit_ts_externs(externs: list, ui_externs: Optional[set] = None,
+                     reached: Optional[set] = None) -> list[str]:
+    """Emit the externs. *reached* is the set of extern names the document's
+    selected tests can reach (issue #3454); when it is given, an extern with no
+    `@ts` body outside that set emits a throwing stub instead of refusing the
+    module. ``None`` (every non-test caller) keeps the strict refusal."""
     lines: list[str] = []
     # item 378 Stage 5: emit the config seam once, before the externs, when any
     # extern carries a config schema (byte-identical when none do).
@@ -5973,6 +6055,12 @@ def _emit_ts_externs(externs: list, ui_externs: Optional[set] = None) -> list[st
                                             ext, refs["ts"]))
             continue
         if "ts" not in bodies:
+            if reached is not None and name not in reached:
+                # issue #3454: no selected test reaches this extern, so the ts
+                # test runner emits a stub that throws the same refusal if a
+                # call ever does reach it, instead of refusing the module.
+                lines.extend(_ts_unreached_extern_stub(ext, name, params, returns))
+                continue
             raise EmitError(
                 f"extern `{name}` has no @ts body — not portable to this backend "
                 f"(available: {', '.join(sorted(set(bodies) | set(refs))) or 'none'})"
@@ -6478,9 +6566,14 @@ def _emit_v1(ir: dict, *, runtime_import: str) -> str:
     return "\n".join(out).rstrip() + "\n"
 
 
-def _emit_v3(ir: dict, *, runtime_import: str) -> str:
+def _emit_v3(ir: dict, *, runtime_import: str,
+             tolerate_unreached_externs: bool = False) -> str:
     """Emit an IR v3 module: types, pure functions, externs, tests, and any
-    v1-shaped component bodies carried alongside them."""
+    v1-shaped component bodies carried alongside them.
+
+    *tolerate_unreached_externs* is the ts test runner's flag (issue #3454):
+    an extern with no `@ts` body that no selected test reaches emits a throwing
+    stub instead of refusing the whole module."""
     services = ir.get("services") or {}
     components = ir.get("components") or []
     types = ir.get("types") or {}
@@ -6555,7 +6648,9 @@ def _emit_v3(ir: dict, *, runtime_import: str) -> str:
     if types:
         out.extend(_emit_ts_types(types))
     if externs:
-        out.extend(_emit_ts_externs(externs, doc_ctx.ui_externs))
+        out.extend(_emit_ts_externs(
+            externs, doc_ctx.ui_externs,
+            _reached_extern_names(ir) if tolerate_unreached_externs else None))
     if functions:
         out.extend(_emit_ts_functions(functions, types, externs))
     if tests:
@@ -6819,14 +6914,21 @@ def _module_value_names(ir: dict) -> frozenset:
 
 
 def emit(ir: dict, *, runtime_import: str = "../runtime.ts",
-         target: str = "cordis") -> str:
+         target: str = "cordis",
+         tolerate_unreached_externs: bool = False) -> str:
     """Emit one TypeScript module for an IR document (docs/backend-ir.md).
 
     `target` selects the RENDERING of this emitter (roadmap item 253 §4), a
     dimension orthogonal to `--backend`: `"cordis"` (the default) is this
     backend's native cordis-v4 runtime, byte-identical to before item 253;
     `"temporal"` renders the same IR walk against the Temporal TS SDK. A target
-    is NOT a new tier — nothing new to boot or place."""
+    is NOT a new tier — nothing new to boot or place.
+
+    `tolerate_unreached_externs` is set only by the ts test runner
+    (src/revl/test.py, issue #3454): an extern with no `@ts` body that no
+    selected test reaches emits a throwing stub instead of refusing the module,
+    matching what the py tier does with the same selection. Every other caller
+    keeps the strict whole-module refusal."""
     if not isinstance(ir, dict):
         raise EmitError("IR document must be an object")
     if target == "temporal":
@@ -6855,7 +6957,8 @@ def emit(ir: dict, *, runtime_import: str = "../runtime.ts",
         if version in (1, 2):
             return _emit_v1(ir, runtime_import=runtime_import)
         if version == 3:
-            return _emit_v3(ir, runtime_import=runtime_import)
+            return _emit_v3(ir, runtime_import=runtime_import,
+                            tolerate_unreached_externs=tolerate_unreached_externs)
     finally:
         _MODULE_NAMES.reset(token)
     raise EmitError(f"unsupported ir_version: {version!r}")

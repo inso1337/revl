@@ -896,8 +896,13 @@ def run_ts(ir: dict) -> tuple[str, str]:
         return ("fail", str(error))
     note = _fault_note(ir, "ts")
     try:
-        source = _emitter("typescript").emit(_without_fault_tests(ir),
-                                             runtime_import="../../runtime.ts")
+        # issue #3454: the test tier tolerates an extern with no `@ts` body
+        # that no selected test reaches — the py tier runs the same selection
+        # — so the emitter stubs those instead of refusing the whole module;
+        # an extern a selected test DOES reach still refuses at emit time.
+        source = _emitter("typescript").emit(
+            _without_fault_tests(ir), runtime_import="../../runtime.ts",
+            tolerate_unreached_externs=True)
     except Exception as error:  # noqa: BLE001 — an emit refusal is a tier failure
         return ("fail", f"emitter refused: {error}")
     generated = BACKENDS / "typescript" / "tests" / "generated"
