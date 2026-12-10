@@ -291,6 +291,26 @@ def build_parser() -> argparse.ArgumentParser:
                           "from the last service backwards")
     ctx.add_argument("--json", action="store_true", help="machine-readable output")
 
+    split_cmd = sub.add_parser(
+        "split",
+        help="report a module split (issue #3899): given the program's files, "
+             "the file to split and a set of declarations, print the closure "
+             "that must move together, the `use` imports the new module "
+             "takes, and any name the move would collide with in the merged "
+             "program. Read-only: nothing is written")
+    split_cmd.add_argument("files", nargs="+",
+                           help="the whole program's .rvl files (the merged "
+                                "namespace collisions are read against)")
+    split_cmd.add_argument("--from", dest="from_file", required=True,
+                           metavar="FILE",
+                           help="the file to split; must be one of FILES")
+    split_cmd.add_argument("--decls", action="append", required=True,
+                           metavar="A,B,C",
+                           help="comma-separated declaration names to move; "
+                                "repeatable")
+    split_cmd.add_argument("--json", action="store_true",
+                           help="machine-readable report")
+
     grammar = sub.add_parser(
         "grammar",
         help="the revl surface syntax, small enough to keep in a prompt")
