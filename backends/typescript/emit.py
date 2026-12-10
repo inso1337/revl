@@ -1129,7 +1129,7 @@ def _is_float_expr(node: object) -> bool:
     return False
 
 
-def _float_operand(node: object, ctx: "_Ctx") -> str:
+def _float_operand(node: object, ctx: "_Ctx", expr=None) -> str:
     """Render *node* so the result is a JS `number`.
 
     Two things arrive in a Float position: an actual Float, and an `Int` that
@@ -1141,12 +1141,17 @@ def _float_operand(node: object, ctx: "_Ctx") -> str:
     A numeric literal is re-rendered as a `number` (`2`, not `2n`); anything
     already provably Float is left alone; everything else goes through
     `Number()`, which is exactly the identity on a `number`.
+
+    `expr` is the operand renderer and defaults to `_expr`; the Temporal sink
+    shares this function and passes its own `_t_expr` so a `config` read or a
+    crossing call inside a Float operand keeps its workflow shape (issue #3874).
     """
     if isinstance(node, dict) and node.get("kind") == "lit":
         rendered = _float_literal(node.get("value"))
         if rendered is not None:
             return rendered
-    rendered = _expr(node, ctx)
+    render = _expr if expr is None else expr
+    rendered = render(node, ctx)
     return rendered if _is_float_expr(node) else f"Number({rendered})"
 
 
@@ -1191,20 +1196,27 @@ def _stream_head(node: object, ctx: "_Ctx") -> str:
     return _expr(node, ctx)
 
 
-def _binop(node: dict, ctx: "_Ctx") -> str:
+def _binop(node: dict, ctx: "_Ctx", expr=None) -> str:
     """Render one `bin` node: the binary-operator arm of `_expr`, which is
     this file's one expression dispatcher. `ctx` is passed through to the
-    operand renderings."""
+    operand renderings.
+
+    `expr` is the operand renderer and defaults to `_expr`; the Temporal sink
+    shares this function and passes its own `_t_expr`, so an operand keeps its
+    workflow shape (a `config` read, a crossing activity call) while the
+    OPERATOR semantics — the Int bound that traps, structural equality, true
+    division — are exactly this tier's (issue #3874)."""
+    render = _expr if expr is None else expr
     if node.get("op") == "??":
-        return f"({_expr(node['left'], ctx)} ?? {_expr(node['right'], ctx)})"
+        return f"({render(node['left'], ctx)} ?? {render(node['right'], ctx)})"
     # revl has ONE equality and it is structural (syntax-2.0 §3.4). JS `===`
     # is identity for objects and arrays, so lowering to it made
     # `{a: 1} == {a: 1}` and `[1] == [1]` false on this tier and true on
     # python — a silent wrong answer, not a refusal. Java already did this
     # correctly via `Objects.equals`; `revlEq` is the same idea.
     if node.get("op") in _TS_EQUALITY_OPS:
-        left = _expr(node["left"], ctx)
-        right = _expr(node["right"], ctx)
+        left = render(node["left"], ctx)
+        right = render(node["right"], ctx)
         if _ts_strict_equality(node):
             op = "===" if node["op"] in ("==", "===") else "!=="
             left = _ts_widened_literal(node["left"], left)
@@ -1223,8 +1235,8 @@ def _binop(node: dict, ctx: "_Ctx") -> str:
         # U+FFFF: `"￿" < "\u{10000}"` is `false` here and `true` on
         # python, go and rust, because the astral scalar begins with the
         # high surrogate U+D800. `revlStrCmp` compares scalars.
-        return (f"(revlStrCmp({_expr(node['left'], ctx)}, "
-                f"{_expr(node['right'], ctx)}) {op} 0)")
+        return (f"(revlStrCmp({render(node['left'], ctx)}, "
+                f"{render(node['right'], ctx)}) {op} 0)")
     if op == "/":
         # `/` is TRUE division and yields Float even on two Ints
         # (docs/arithmetic.md), so both sides become `number` whatever they
@@ -1232,14 +1244,14 @@ def _binop(node: dict, ctx: "_Ctx") -> str:
         # *value*, never a throw — where BigInt `/` would raise RangeError.
         # `Number()` on a bigint past 2^53 rounds; that is inherent to a
         # binary64 result and is the same rounding rust's `as f64` does.
-        return (f"({_float_operand(node['left'], ctx)} / "
-                f"{_float_operand(node['right'], ctx)})")
+        return (f"({_float_operand(node['left'], ctx, render)} / "
+                f"{_float_operand(node['right'], ctx, render)})")
     if operands == "Float":
         # A Float operation: every operand is a `number`, including an Int
         # that widened into it.
-        return (f"({_float_operand(node['left'], ctx)} {op} "
-                f"{_float_operand(node['right'], ctx)})")
-    left, right = _expr(node["left"], ctx), _expr(node["right"], ctx)
+        return (f"({_float_operand(node['left'], ctx, render)} {op} "
+                f"{_float_operand(node['right'], ctx, render)})")
+    left, right = render(node["left"], ctx), render(node["right"], ctx)
     if op in ("+", "-", "*") and operands == "Int":
         # Int is bounded 64-bit and overflow TRAPS (docs/arithmetic.md).
         # BigInt is arbitrary precision, so — exactly like python — this
