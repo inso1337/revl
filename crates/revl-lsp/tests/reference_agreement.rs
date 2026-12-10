@@ -408,11 +408,15 @@ fn native_navigation_answers_and_never_disagrees() {
     let reference = by_id(&parse_stream(&context.run_reference(&input)));
     // the outline and find-references have no native path: they are always
     // forwarded to the reference, so they would agree by construction and pad
-    // the count below
+    // the count below. codeAction is excluded for the same reason (issue
+    // #3861): its answers must not let the native path meet the navigation
+    // bound below without answering hover/definition requests.
     let forwarded: Vec<i64> = session
         .iter()
         .filter(|m| matches!(m["method"].as_str(),
-                             Some("textDocument/documentSymbol" | "textDocument/references")))
+                             Some("textDocument/documentSymbol"
+                                  | "textDocument/references"
+                                  | "textDocument/codeAction")))
         .filter_map(|m| m["id"].as_i64())
         .collect();
     let native: Vec<(i64, Value)> = by_id(&parse_stream(&context.run_binary_native_only(&input)))
@@ -420,7 +424,12 @@ fn native_navigation_answers_and_never_disagrees() {
         .filter(|(id, _)| !forwarded.contains(id))
         .collect();
 
+    let methods: std::collections::HashMap<i64, &str> = session
+        .iter()
+        .filter_map(|m| Some((m["id"].as_i64()?, m["method"].as_str()?)))
+        .collect();
     let mut answered = 0;
+    let mut nav_answered = 0;
     let mut deferred = 0;
     for (id, mine) in &native {
         let theirs = &reference
@@ -437,12 +446,18 @@ fn native_navigation_answers_and_never_disagrees() {
             "request {id}: the native navigation answer is not the reference's"
         );
         answered += 1;
+        // issue #3861: the bound below counts hover/definition answers only.
+        // Measured on the current documents the native path answers 14 hovers
+        // and 14 definitions; codeAction and initialize no longer pad it.
+        if matches!(methods.get(id), Some(&"textDocument/hover" | &"textDocument/definition")) {
+            nav_answered += 1;
+        }
     }
     assert!(
-        answered >= 40,
-        "the native path answered only {answered} of {} navigation requests \
-         ({deferred} deferred) — agreement bought by silence proves nothing",
-        answered + deferred
+        nav_answered >= 28,
+        "the native path answered only {nav_answered} hover/definition requests —
+         ({answered} answered in all, {deferred} deferred) — agreement bought
+         by silence or by non-navigation answers proves nothing"
     );
 
     // ... and it answered every declaration kind the native table carries,
