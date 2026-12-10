@@ -845,7 +845,13 @@ def write_summary(run_dir: Path, rows: list, raw_rows: list, args):
         if not vs:
             continue
         n = len(vs)
-        first = sum(1 for r in vs if r["green_at"] == 1)
+        # issue #3860: a cell green at attempt 1 only through a verified
+        # compiler edit (`green_by_autofix`) is NOT a first-pass compile —
+        # the model's first attempt did not compile. Rows from a
+        # `--no-autofix` run carry no `green_by_autofix` key and count as
+        # before, so both arms stay comparable.
+        first = sum(1 for r in vs if r["green_at"] == 1
+                    and not r.get("green_by_autofix"))
         green = [r["green_at"] for r in vs if r["green_at"]]
         mean_iters = f"{sum(green) / len(green):.2f}" if green else "—"
         # tokens-to-green over the admitted cells that reported token usage;
