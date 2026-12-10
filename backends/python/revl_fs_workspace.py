@@ -190,6 +190,17 @@ bodies a pure host-local read with no cordis config-resolution dependency.
 A future tier / item 294 (parameterized capabilities) can promote this to a
 typed session capability; for the py H1 slice it is one env var.
 
+That env var is the PROCESS root. A host running several sessions under one
+process root can additionally NARROW the root per scope — a session or fiber
+— with `narrow_workspace_root` (issue #3919): the narrowed root is inherited
+by whatever the scope starts (a ContextVar, so asyncio tasks and cordis
+fibers copy it), is validated against the root already in force so it is
+never wider than the process root, and a request that would widen is refused
+by name. While a scope is active, `workspace_root()` returns the narrowed
+root, so the whole jail — named endpoints, sidecars, inverse sources and the
+syscall-time walk — confines to it, and a write into another session's active
+scoped root is refused with a message naming both roots.
+
 Without binding, the root is opened by name once per operation; moving or
 replacing it remains out of scope for that legacy mode. The opt-in Python API
 `revl.fs_workspace.bind_workspace_root` instead pins a physical directory for
@@ -211,6 +222,8 @@ stated as a narrowing rather than an equivalence in its module docstring.
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import errno
 import functools
 import hashlib
@@ -531,12 +544,14 @@ def bind_workspace_root(root_fd: int, expected_dev: int, expected_ino: int,
                 os.close(fd)
 
 
-def workspace_root() -> str:
-    """The configured session workspace root, realpath-resolved (so the root
-    itself is symlink-canonical and membership tests compare like with like).
+def process_workspace_root() -> str:
+    """The PROCESS-level workspace root: the pinned binding's label when one
+    is bound, else the realpath-resolved `REVL_FS_WORKSPACE` directory.
 
     Raises `ConfinementError` when unset: an fs op with no configured root is
-    refused, never silently allowed to touch the whole filesystem."""
+    refused, never silently allowed to touch the whole filesystem. This is the
+    ceiling every scoped root is measured against (issue #3919); the root in
+    force for the current scope is `workspace_root`."""
     binding = _binding_for_use()
     if binding is not None:
         return binding.label
@@ -557,6 +572,22 @@ def workspace_root() -> str:
     return real
 
 
+def workspace_root() -> str:
+    """The workspace root in force for the CURRENT scope: the innermost root
+    narrowed by `narrow_workspace_root` when a session/fiber scope is active
+    (issue #3919), else the process root (`process_workspace_root`).
+
+    Every guard entry point reads the root through here, so a narrowed scope
+    confines the whole jail — named endpoints, sidecar directories, inverse
+    sources and the syscall-time walk alike — to the scoped root, and a scope
+    can never be wider than the process root because narrowing is validated
+    against the root already in force."""
+    scope = _scoped_roots_var.get()
+    if scope:
+        return scope[-1]
+    return process_workspace_root()
+
+
 def _binding_for_use() -> _PinnedRoot | None:
     global _workspace_used
     with _binding_lock:
@@ -569,6 +600,124 @@ def _is_within(root: str, real: str) -> bool:
     realpath'd, normalized absolute paths; the `+ os.sep` guards against a
     sibling whose name merely shares the root as a prefix (`/ws` vs `/ws-evil`)."""
     return real == root or real.startswith(root + os.sep)
+
+
+# ---------------------------------------------------------------------------
+# scoped roots: a workspace root narrowed to a session/fiber (issue #3919)
+# ---------------------------------------------------------------------------
+# One process root cannot tell two sessions apart, so the guard also accepts
+# a root NARROWED to a scope smaller than the process. The scope's root stack
+# lives in a ContextVar: anything the scope starts (an asyncio task, a cordis
+# fiber) copies the current context and so inherits the narrowed root, while a
+# sibling session running in the same process keeps its own. A narrowed root
+# is validated against the root ALREADY in force, so it is never wider than
+# its enclosing scope — and the outermost scope is never wider than the
+# process root. Attempting to widen is refused by name. A process-wide
+# registry of the ACTIVE scoped roots lets a confinement refusal name the
+# sibling session root that contains the refused target, so "session A wrote
+# into session B's root" is legible in the refusal itself.
+
+#: Version of the scoped-root host API, exported by `revl.fs_workspace`.
+SCOPED_ROOT_API_VERSION = 1
+
+#: The current scope's stack of narrowed roots (innermost last), as a
+#: ContextVar so a fiber/task started inside the scope inherits it.
+_scoped_roots_var: contextvars.ContextVar = contextvars.ContextVar(
+    "revl_scoped_workspace_roots", default=None)
+
+#: Process-wide registry of active scoped roots: realpath'd label -> refcount.
+#: Deliberately NOT context-local: session A's refusal must be able to name
+#: session B's root when both run under one process root.
+_scoped_registry: dict[str, int] = {}
+_scoped_registry_lock = threading.Lock()
+
+
+def _register_scoped_root(label: str) -> None:
+    with _scoped_registry_lock:
+        _scoped_registry[label] = _scoped_registry.get(label, 0) + 1
+
+
+def _unregister_scoped_root(label: str) -> None:
+    with _scoped_registry_lock:
+        remaining = _scoped_registry.get(label, 0) - 1
+        if remaining > 0:
+            _scoped_registry[label] = remaining
+        else:
+            _scoped_registry.pop(label, None)
+
+
+def _sibling_scoped_root(real: str) -> str | None:
+    """An ACTIVE scoped root (other than the one in force) that contains
+    `real`, if any — the sibling session root a refused path landed in."""
+    scope = _scoped_roots_var.get()
+    current = scope[-1] if scope else None
+    with _scoped_registry_lock:
+        labels = list(_scoped_registry)
+    for label in labels:
+        if label != current and _is_within(label, real):
+            return label
+    return None
+
+
+@contextlib.contextmanager
+def narrow_workspace_root(path: str):
+    """Narrow the workspace root to `path` for the current scope (a session
+    or fiber), inherited by whatever the scope starts, for the duration of
+    the `with` block.
+
+    `path` is realpath-resolved and must be a directory inside the root
+    ALREADY in force (`workspace_root()`), so a scope is never wider than its
+    enclosing scope and the outermost scope is never wider than the process
+    root. A request that would widen is refused BY NAME with `ESCOPE`, naming
+    both the attempted root and the root in force. While the scope is active,
+    `workspace_root()` returns the narrowed root, so every witnessed fs op —
+    forward and inverse — is confined to it, and a path inside ANOTHER
+    session's active scoped root is refused with a message naming both roots.
+    """
+    refuse_unusable_path(path)
+    current = workspace_root()
+    candidate = path if os.path.isabs(path) else os.path.join(current, path)
+    real = os.path.realpath(os.path.normpath(candidate))
+    if not os.path.isdir(real):
+        raise ConfinementError(
+            "ESCOPE",
+            "scoped workspace root is not a directory",
+            _sanitized(path),
+        )
+    if not _is_within(current, real):
+        raise ConfinementError(
+            "ESCOPE",
+            f"scoped workspace root '{real}' would widen the root in force "
+            f"'{current}'; a scope root is never wider than the process root",
+            _sanitized(path),
+        )
+    _register_scoped_root(real)
+    token = _scoped_roots_var.set((_scoped_roots_var.get() or ()) + (real,))
+    try:
+        yield real
+    finally:
+        _scoped_roots_var.reset(token)
+        _unregister_scoped_root(real)
+
+
+def scoped_workspace_root() -> str | None:
+    """The narrowed root in force for the current scope, or None when the
+    process root applies (issue #3919)."""
+    scope = _scoped_roots_var.get()
+    return scope[-1] if scope else None
+
+
+def _escape_message(root: str, real: str) -> str:
+    """The family-1 refusal text. When the refused path lands inside another
+    session's ACTIVE scoped root, the message names BOTH roots, so a cross-
+    session write is legible in the refusal itself (issue #3919)."""
+    sibling = _sibling_scoped_root(real)
+    if sibling is not None:
+        return (
+            f"path escapes the session workspace root '{root}': it lies "
+            f"inside another session's scoped root '{sibling}'"
+        )
+    return "path escapes the session workspace root"
 
 
 def _refuse_unnormalised(path: str) -> None:
@@ -975,7 +1124,7 @@ def resolve_within(path: str) -> str:
     if not _is_within(root, real):
         raise ConfinementError(
             "EOUTSIDE",
-            "path escapes the session workspace root",
+            _escape_message(root, real),
             # the CALLER's spelling, never `real`: the resolved path expands
             # every symlink outside the root, a fact about what lives there
             # (#3184)
