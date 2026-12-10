@@ -918,7 +918,7 @@ fn comp_expr_bare(n: Any, env: CEnv, expected: Str) -> Str {
     let base = value_field(n, "base")
     var assigns = ""
     for (pair of value_list(value_field(n, "updates"))) {
-      assigns = assigns.concat(`_r.${camel(value_str(value_at(pair, 0)))} = ${comp_expr(value_at(pair, 1), env, "")}; `)
+      assigns = assigns.concat(`_r.${go_camel(value_str(value_at(pair, 0)))} = ${comp_expr(value_at(pair, 1), env, "")}; `)
     }
     return `func() ${comp_go_type(comp_infer(base, env), env.types)} { _r := ${comp_expr(base, env, "")}; ${assigns}return _r }()`
   }

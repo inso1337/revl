@@ -348,7 +348,8 @@
         "admitted",
         "code",
         "keys",
-        "message"
+        "message",
+        "plain"
       ],
       "note": "The admit-verdict envelope, rendered by two `as_dict` bodies in different modules and re-spelled by the MCP bridge that reads them."
     },

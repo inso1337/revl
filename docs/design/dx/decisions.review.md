@@ -16,13 +16,13 @@ Read against origin/main plus the docs branch. Compile checks ran on a
 1. High. session-turn. Claim: under A, fork_confirm keeps working, and
    operator verbs "that move onto the owner thread" keep their `_one_turn`
    scope (items 3 and test d). Evidence: fork_confirm is not `_one_turn`. It
-   drives through `self._run` (session.py:6095), which calls
+   drives through `self._run` (src/revl/mcp/session.py:6095), which calls
    `run_until_complete`. Under D2 the session loop is in `run_forever` on the
-   main thread. From the operator listener thread (server.py:3466, reached via
-   `dispatching()` http_face.py:475-492), that raises "This event loop is
+   main thread. From the operator listener thread (src/revl/mcp/server.py:3466, reached via
+   `dispatching()` src/revl/mcp/http_face.py:475-492), that raises "This event loop is
    already running". On the owner thread, `_run` is refused as re-entry, and
    item 2 keeps that refusal. The existing async forms (`aclose`, `aabort`,
-   `acommit_confirm`) call `_require_distinct_loop` (session.py:5025-5042),
+   `acommit_confirm`) call `_require_distinct_loop` (src/revl/mcp/session.py:5025-5042),
    which refuses exactly when the session loop is the caller's running loop.
    That is the D2 shape. `branch.load` also cannot start a second loop on the
    owner thread. So under D2, fork_confirm breaks under A as well as B until
@@ -47,7 +47,7 @@ Read against origin/main plus the docs branch. Compile checks ran on a
    cancelled, and bound the shutdown join.
 
 3. Medium. session-turn item 2. Claim: move the `loop.is_running()` check
-   from `__enter__` into `_run`. Evidence: `_one_turn` (session.py:221-230)
+   from `__enter__` into `_run`. Evidence: `_one_turn` (src/revl/mcp/session.py:221-230)
    exists so that "a refusal leaves that state as it was". With the check
    gone, a same-session `_one_turn` verb reached from inside a running call is
    admitted as nested. It can then change state before its first `_run`
@@ -57,9 +57,9 @@ Read against origin/main plus the docs branch. Compile checks ran on a
 
 4. Medium. main-thread, Soundness. Claim: SIGTERM propagates into
    `serve_http`'s `finally` and "LIFO undo runs". Evidence: that `finally`
-   (http_face.py:1608-1614) only stops the wall clock, stops the listener and
+   (src/revl/mcp/http_face.py:1608-1614) only stops the wall clock, stops the listener and
    closes the server. Nothing in serve_http or its caller
-   (cli/interop.py:679-693) unloads the session. The design repeats the claim
+   (src/revl/cli/interop.py:679-693) unloads the session. The design repeats the claim
    ("exactly as the run_until_complete path does today",
    3-host-and-runtime.md:767-775). Fix: present the unload in that `finally`
    as part of the #3444 slice rather than existing behaviour, in both files.
@@ -91,7 +91,7 @@ Read against origin/main plus the docs branch. Compile checks ran on a
    collision by name, or picks a reserved suffix.
 
 9. Low. Citations. In session-turn, `src/revl/http_guard.py` is really
-   `src/revl/mcp/http_guard.py`. In main-thread, `runtime.py:2431` points into
+   `src/revl/mcp/http_guard.py`. In main-thread, `backends/python/runtime.py:2431` points into
    a secret-result wrapper, not the general await of a coroutine body. Main
    thread's parser test pins an "ordinary unexpected-token error", which sits
    oddly with the D5 refusal contract. Pin a code, or drop that half.
@@ -103,22 +103,22 @@ Read against origin/main plus the docs branch. Compile checks ran on a
   called in the body of fn `leak`; its declared `undo` teardown would be
   dropped". With `pure` and with `local`, both the component and `leak`
   compile. `emission` is refused by G5 ("a bracket inverse runs in teardown
-  and may not cross"). import_wit.py:907 emits the constructor as `acquire`
+  and may not cross"). src/revl/import_wit.py:907 emits the constructor as `acquire`
   and :914 the destructor as `emission`. `export_wit(ir,
   service="Filesystem")` is byte-identical across emission, pure and acquire
   (1504 bytes), because export keys on the constructor's acquire
-  (export_wit.py:95-102, :201). The precedents match: socket.rvl:118-123 and
-  :146, channel.rvl:100-104 and :121. The proposed test fails on base.
-- main thread: cli/interop.py:706-714 says what is quoted.
-  session.py:1847-1869 is `_run` with `run_until_complete`, and :1927-1930 says
+  (src/revl/export_wit.py:95-102, :201). The precedents match: stdlib/socket.rvl:118-123 and
+  :146, stdlib/channel.rvl:100-104 and :121. The proposed test fails on base.
+- main thread: src/revl/cli/interop.py:706-714 says what is quoted.
+  src/revl/mcp/session.py:1847-1869 is `_run` with `run_until_complete`, and :1927-1930 says
   the served loop runs only per request. No tkinter, mainloop, QApplication,
   NSApplication, glfw, pygame or "main thread" hit in examples/ or in revl-sp.
-  The async extern form exists (test_async_arrow_polymorphism.py:44-46).
-- session turn: persist.py:403 `restore` and :495 `session.load`; `load` is
+  The async extern form exists (tests/test_async_arrow_polymorphism.py:44-46).
+- session turn: src/revl/mcp/persist.py:403 `restore` and :495 `session.load`; `load` is
   `_one_turn` (:1963). The nested rule (:101-111) passes only the same session
   with its loop not running, so under B the branch is refused at once on the
   holding thread. State that spans calls (`_fork_pending`, the operator
-  attributes at http_transport.py:216-219) is per Session. The teardown
+  attributes at src/revl/mcp/http_transport.py:216-219) is per Session. The teardown
   worker (:5083-5088) and the `_close_loop` drain (:1908-1910) take the turn
   as stated.
 

@@ -58,17 +58,17 @@ changes shape: `Session._run` drives the loop with `run_until_complete`
 (`src/revl/mcp/session.py:1847-1869`), which the main thread cannot call while
 the worker is running the loop, so (b) needs a stop handshake (ask the worker
 loop to stop, join with a bound, then unload) and a stranding rule when the
-join times out. That is the E-stop trade (`session.py:5471-5490`) applied to
+join times out. That is the E-stop trade (`src/revl/mcp/session.py:5471-5490`) applied to
 an ordinary shutdown, and it weakens a guarantee the slice is otherwise adding.
 
-The turn. `_SessionTurn` is per thread (`session.py:55-130`); activation is a
+The turn. `_SessionTurn` is per thread (`src/revl/mcp/session.py:55-130`); activation is a
 drive of the loop and takes it. (b) splits activation between two threads (X on
 main, everything else on the worker), which needs `_lend_turn`
-(`session.py:163-175`) or a new lending shape. Not large, but it is a third
+(`src/revl/mcp/session.py:163-175`) or a new lending shape. Not large, but it is a third
 place where the turn's meaning is stretched, on top of the "drive means one
 call" decision the slice already asks the owner to confirm (`:749-766`).
 
-E-stop. Neutral. `estop` takes no turn (`session.py:68`) and the latch is a
+E-stop. Neutral. `estop` takes no turn (`src/revl/mcp/session.py:68`) and the latch is a
 file read at every crossing seam (`src/revl/mcp/http_transport.py:280-306`,
 `src/revl/estop.py:8-10`), so it reaches the runtime whichever thread holds
 main. A toolkit loop is not a crossing seam under either option: the halt bites
@@ -85,14 +85,14 @@ driven). Definable, but all new code on the one path that proves a clean world.
 
 Toolkit callbacks under (a). A button handler that `root.update()` fires runs
 on the owner thread between calls, outside `dispatch_one`'s lock, the caller
-binding (`http_face.py:489`, `as_caller`) and the turn, and while an embedded
+binding (`src/revl/mcp/http_face.py:489`, `as_caller`) and the turn, and while an embedded
 sibling holds the turn it would touch the per-process runtime slots. The rule:
 a callback may only submit a call through the face (an HTTP request, or
 `dispatch_one` scheduled as a task on the loop), never call an operation or a
 host object directly. Enforcement today is partial: a synchronous
 `session.call` from a callback goes through `_run`, which cannot nest a loop
 ("Cannot run the event loop while another loop is running",
-`session.py:4818-4822`), so it fails, but with asyncio's text, and a direct
+`src/revl/mcp/session.py:4818-4822`), so it fails, but with asyncio's text, and a direct
 host-object call is not gated at all. The slice documents the rule next to
 pattern (a) and turns the nested-drive failure into the named `SESSION_BUSY`
 refusal `_run` already gives a drive from inside its own running loop
