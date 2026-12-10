@@ -15,7 +15,7 @@ from __future__ import annotations
 import os
 import re
 
-from .errors import RevlError
+from .errors import RevlError, capped
 from ._paths import relpath_or_abs
 
 # guarantee/amendment tag embedded in the message, e.g. "... (G4)"
@@ -846,7 +846,15 @@ def report(error: RevlError, *, sources: dict[str, str] | None = None,
     """
     errors = getattr(error, "errors", None) or [error]
     records = [classify(e) for e in errors]
-    payload = {"ok": False, "diagnostics": records}
+    # issue #3969: the structured list is the text's list, cut at the same cap
+    # and with the same count of what was left out (`more`, absent when the
+    # list is complete, so a short report keeps its shape). The repair and the
+    # fix baseline below read the whole list: a candidate's re-check returns
+    # every refusal, so a baseline cut short would read the rest as new ones.
+    shown, more = capped(records)
+    payload = {"ok": False, "diagnostics": shown}
+    if more:
+        payload["more"] = more
     for one in errors:
         repair = getattr(one, "repair", None)
         if repair is not None:
