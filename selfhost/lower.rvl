@@ -15888,6 +15888,61 @@ fn ext_decl_verdict(ts: List[Token], i: Int, declared: List[Str],
   return no_verd()
 }
 
+// issue #2971 (ported as #3613): the `reaches [...]` host-body declaration is
+// a CLAIM about opaque host code, and the one fact the compiler holds about it
+// is the declaration's own `emission[X]`/`witnessed[X]` scope: a reach that
+// omits that scope narrows the declaration against itself, which is the
+// unsound direction. The reference decides it with `cap_order.covers_set`
+// over the parsed caps; this gate runs the same fold (`cap_covers_set`, the
+// attenuation check's) over the canonical spellings and spells the
+// reference's sentence byte for byte. `reaches [*]` is the declared unbounded
+// spelling and omits nothing; an extern with no scope has no compiler-known
+// boundary, so its claim stays the author's. The reference raises this after
+// the class rules and ahead of the inverse slots, so it is decided first here;
+// a header clause this phase does not judge (`(confined: p)`, the
+// validity-block modifiers) sits ahead of it in the reference, so the phase
+// stays silent when one is present — the skip-whole discipline
+// `ext_decl_verdict` keeps for its own left-outs.
+fn ext_reach_scope_verdict(ts: List[Token], i: Int) -> Verd {
+  let line = tkc(ts, i).line
+  let cls = ext_class_at(ts, i + 1)
+  if (cls != "emission" && cls != "witnessed") { return no_verd() }
+  if (!atk(ts, i + 2, "[")) { return no_verd() }
+  var j = i + 2
+  var sawCaps = false
+  while (j < ts.length() && !atw(ts, j, "fn")) {
+    if (atk(ts, j, "(")) { return no_verd() }
+    if (atw(ts, j, "async") || ati(ts, j, "deferred") || atw(ts, j, "idempotent")
+        || ati(ts, j, "validated") || ati(ts, j, "retry")
+        || ati(ts, j, "requires")) { return no_verd() }
+    if (atk(ts, j, "[")) {
+      if (sawCaps) { return no_verd() }
+      sawCaps = true
+      while (j < ts.length() && !atk(ts, j, "]")) { j += 1 }
+    }
+    j += 1
+  }
+  if (!atw(ts, j, "fn") || !sawCaps) { return no_verd() }
+  let nm = tkc(ts, j + 1).text
+  let ps = params_at(ts, j + 3)
+  if (!ps.ok) { return no_verd() }
+  let k = ret_at(ts, ps.i)
+  // the reference's class rules come first: an `emission` that declares `undo`
+  // is refused before its reach claim is read.
+  if (cls == "emission" && atw(ts, k, "undo")) { return no_verd() }
+  let rr = model_reach_at(ts, k)
+  if (!rr.mdecl || !rr.mok) { return no_verd() }
+  if (contains(rr.mxs, "*")) { return no_verd() }
+  let scope = cap_list_at(ts, i + 2, ts.length()).xs
+  if (contains(scope, "?")) { return no_verd() }
+  let missing = cap_covers_set(rr.mxs, scope)
+  if (missing.length() == 0) { return no_verd() }
+  return mk_verd(tagged("G4", "extern `".concat(nm)
+    .concat("` declares a `reaches [...]` that omits ")
+    .concat(quote_join(missing))
+    .concat(", the capability scope it already declares")), line)
+}
+
 // The program's extern-declaration refusals: the FIRST one in source order, as
 // the fail-fast shape wants. Source order rather than minimum line, because
 // `_lower_externs` finishes ONE declaration (its class rules, then its two
@@ -15950,6 +16005,11 @@ fn extern_lower_refusal(ts: List[Token], pg: Prog) -> Verd {
     } else if (d == 0 && atw(ts, i, "extern")) {
       let nm = ext_decl_name(ts, i)
       if (nm == "" || !contains(seen, nm)) {
+        // issue #2971 / #3613: the `reaches [...]` claim's one checkable fact
+        // is raised ahead of the inverse slots in the reference's
+        // `_lower_externs`, so it is decided first here as well.
+        let rv = ext_reach_scope_verdict(ts, i)
+        if (rv.v != "") { return rv }
         let v = ext_decl_verdict(ts, i, declared, gtys, al)
         if (v.v != "") { return v }
         // issue #1985: after this declaration's class rules (above) and before

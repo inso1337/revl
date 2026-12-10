@@ -486,6 +486,14 @@ def _classify(e: RevlError) -> str:
             or ("acquire extern `" in m and "must declare `undo`" in m)
             or "cannot declare `undo`" in m):
         return "G4"
+    # issue #2971 / #3613: a `reaches [...]` claim may not omit the extern's own
+    # declared `emission[X]`/`witnessed[X]` scope — the one fact the compiler
+    # holds about an opaque host body. Code-less in the reference
+    # (`_lower_externs`); the gate now spells the sentence byte for byte
+    # (selfhost/lower.rvl's `ext_reach_scope_verdict`), so naming it here turns
+    # a parked divergence into a measured agreement.
+    if "declares a `reaches [...]` that omits" in m:
+        return "G4"
     # ---- the self-host TYPE LAYER (docs/design/457, slice T0; item 429) -----
     # The reference's type layer refuses a program the gate has no phase for, so
     # `admit_src` waves it through. Every such refusal used to fall here to
@@ -9676,3 +9684,30 @@ def test_a_local_extern_with_a_modifier_the_reference_refuses_stays_refused(admi
            " = @py { return None }\n")
     assert _ref(src)[0] != ""
     assert admit(src) != ""
+
+
+def test_a_reach_that_omits_the_scope_is_a_known_open_gate_gap(admit):
+    """Issue #3613 (the reference's #2971, PR #3329): a `reaches [...]` clause
+    that omits the extern's own declared `emission[X]`/`witnessed[X]` scope
+    narrows the declaration against itself — the unsound direction — and the
+    reference refuses it with `cap_order.covers_set` naming the omitted scope.
+    The gate now runs the same fold (`cap_covers_set`) and spells the same
+    sentence, so this formerly open gate gap agrees; the covering spellings
+    (`reaches [fs, net]`, `reaches [*]`, no clause at all) stay admitted on both
+    sides."""
+    refused = [
+        'extern emission[fs] fn w(p: Str) -> Int reaches [net] = @py { return 1 }\n',
+        'extern witnessed[fs] fn s(p: Str) -> Int reaches [net] = @py { return 1 }\n',
+        'extern emission[fs] fn w(p: Str) -> Int reaches [] = @py { return 1 }\n',
+    ]
+    for src in refused:
+        assert _ref(src)[0] == "G4", src
+        _agree(admit, src)
+    admitted = [
+        'extern emission[fs] fn w(p: Str) -> Int reaches [fs, net] = @py { return 1 }\n',
+        'extern emission[fs] fn w(p: Str) -> Int reaches [*] = @py { return 1 }\n',
+        'extern emission[fs] fn w(p: Str) -> Int = @py { return 1 }\n',
+    ]
+    for src in admitted:
+        assert _ref(src) == ("", ""), src
+        _agree(admit, src)

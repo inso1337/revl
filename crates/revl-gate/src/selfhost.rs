@@ -18010,6 +18010,65 @@ fn ext_decl_verdict(ts: Vec<Token>, i: i64, declared: &[String], gtys: Vec<Bind>
     return no_verd();
 }
 
+fn ext_reach_scope_verdict(ts: Vec<Token>, i: i64) -> Verd {
+    let line = tkc(&ts, i).line;
+    let cls = ext_class_at(&ts, (i).checked_add(1i64).expect("revl: Int overflow"));
+    if ((cls != "emission") && (cls != "witnessed")) {
+        return no_verd();
+    }
+    if (!atk(&ts, (i).checked_add(2i64).expect("revl: Int overflow"), "[")) {
+        return no_verd();
+    }
+    let mut j = (i).checked_add(2i64).expect("revl: Int overflow");
+    let mut sawCaps = false;
+    while ((j < ts.revl_length()) && (!atw(&ts, j.clone(), "fn"))) {
+        if atk(&ts, j.clone(), "(") {
+            return no_verd();
+        }
+        if (((((atw(&ts, j.clone(), "async") || ati(&ts, j.clone(), "deferred")) || atw(&ts, j.clone(), "idempotent")) || ati(&ts, j.clone(), "validated")) || ati(&ts, j.clone(), "retry")) || ati(&ts, j.clone(), "requires")) {
+            return no_verd();
+        }
+        if atk(&ts, j.clone(), "[") {
+            if sawCaps {
+                return no_verd();
+            }
+            sawCaps = true;
+            while ((j < ts.revl_length()) && (!atk(&ts, j.clone(), "]"))) {
+                j = (j).checked_add(1i64).expect("revl: Int overflow");
+            }
+        }
+        j = (j).checked_add(1i64).expect("revl: Int overflow");
+    }
+    if ((!atw(&ts, j.clone(), "fn")) || (!sawCaps)) {
+        return no_verd();
+    }
+    let nm = tkc(&ts, (j).checked_add(1i64).expect("revl: Int overflow")).text;
+    let ps = params_at(ts.clone(), (j).checked_add(3i64).expect("revl: Int overflow"));
+    if (!ps.ok) {
+        return no_verd();
+    }
+    let k = ret_at(ts.clone(), ps.i);
+    if ((cls == "emission") && atw(&ts, k, "undo")) {
+        return no_verd();
+    }
+    let rr = model_reach_at(&ts, k);
+    if ((!rr.mdecl) || (!rr.mok)) {
+        return no_verd();
+    }
+    if contains__m2(&rr.mxs, "*") {
+        return no_verd();
+    }
+    let scope = cap_list_at(&ts, (i).checked_add(2i64).expect("revl: Int overflow"), ts.revl_length()).xs;
+    if contains__m2(&scope, "?") {
+        return no_verd();
+    }
+    let missing = cap_covers_set(&rr.mxs, &scope);
+    if (missing.revl_length() == 0i64) {
+        return no_verd();
+    }
+    return mk_verd(tagged("G4", &((((String::from("extern `").revl_concat(&nm)).revl_concat("` declares a `reaches [...]` that omits ")).revl_concat(&quote_join(&missing))).revl_concat(", the capability scope it already declares"))), line);
+}
+
 fn extern_decl_refusal(ts: Vec<Token>, pg: Prog) -> Verd {
     let pv = extern_parse_refusal(ts.clone(), pg.clone());
     if (pv.v != "") {
@@ -18068,6 +18127,10 @@ fn extern_lower_refusal(ts: Vec<Token>, pg: Prog) -> Verd {
                 if ((d == 0i64) && atw(&ts, i, "extern")) {
                     let nm = ext_decl_name(&ts, i);
                     if ((nm == "") || (!contains__m2(&seen, &nm))) {
+                        let rv = ext_reach_scope_verdict(ts.clone(), i);
+                        if (rv.v != "") {
+                            return rv;
+                        }
                         let v = ext_decl_verdict(ts.clone(), i, &declared, gtys.clone(), al.clone());
                         if (v.v != "") {
                             return v;
