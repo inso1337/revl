@@ -511,7 +511,10 @@ pub fn opt_reader(node: Any, target: Any, rendered: Str) -> Str {
 // `_render_builtin`: the stdlib surface rendered as portable Python.
 pub fn py_render_builtin(method: Str, target: Str, args: List[Str], recv: Str) -> Str {
   if (method == "length") { return `len(${target})` }
-  if (method == "push") { return `(${target} + [${args[0]}])` }
+  // issue #3426: `push` builds a longer list, so it goes through the
+  // bound-checked `_revl_push` (a call past the session's `max_list` faults
+  // there instead of allocating).
+  if (method == "push") { return `_revl_push(${target}, ${args[0]})` }
   if (method == "slice") { return `${target}[${args[0]}:${args[1]}]` }
   // Character access routes through `_revl_str_at`, which faults for an index
   // outside `0 <= i < length()` — python's `s[i]` is END-RELATIVE, so a bare
@@ -527,13 +530,18 @@ pub fn py_render_builtin(method: Str, target: Str, args: List[Str], recv: Str) -
   // The reverse of `codepoint_at` (issue #2285): a one-code-point Str for a
   // Unicode scalar value, "" otherwise, through the `_revl_to_char` helper.
   if (method == "to_char") { return `_revl_to_char(${target})` }
-  if (method == "concat") { return `(${target} + ${args[0]})` }
+  // `concat` joins a Str into a longer text or a List into a longer list;
+  // both growths are bound-checked (issue #3426), the helper dispatching on
+  // the receiver's runtime type.
+  if (method == "concat") { return `_revl_concat(${target}, ${args[0]})` }
   // A preamble helper, not a lambda built and applied at every evaluation
   // (item 436 F6): one frame, no function-object allocation.
   if (method == "indexOf") { return `_revl_index_of(${target}, ${args[0]})` }
   if (method == "split") { return `_revl_split(${target}, ${args[0]})` }
-  if (method == "join") { return `${args[0]}.join(${target})` }
-  if (method == "repeat") { return `(${target} * ${args[0]})` }
+  // `join` builds a text out of the list, `repeat` a longer text out of the
+  // receiver — both bound-checked (issue #3426).
+  if (method == "join") { return `_revl_join(${args[0]}, ${target})` }
+  if (method == "repeat") { return `_revl_repeat(${target}, ${args[0]})` }
   if (method == "startsWith") { return `${target}.startswith(${args[0]})` }
   if (method == "endsWith") { return `${target}.endswith(${args[0]})` }
   // Single-character ASCII classification (item 233, item 391 self-host port):
@@ -749,8 +757,10 @@ pub fn interp_fstring(parts: List[Any]) -> Str {
     }
   }
   if (pieces.length() == 0) { return "''" }
-  let inner = pieces.join(" + ")
-  return "(".concat(inner).concat(")")
+  // issue #3426: the join is the allocation a doubling loop rides
+  // (`s = `${s}${s}``), so the pieces go through the bound-checked
+  // `_revl_interp`, which checks the total length BEFORE joining.
+  return `_revl_interp(${pieces.join(", ")})`
 }
 
 fn render_record(fields: List[Any]) -> Str {
@@ -853,6 +863,14 @@ pub fn annotated_bin(node: Any, lb: Str, rb: Str) -> Str {
     return `_revl_frem(${lb}, ${rb})`
   }
   if (op == "%" && opnd == "Int") { return `_revl_rem(${lb}, ${rb})` }
+  if (op == "+" && (opnd == "" || opnd == "Str")) {
+    // `+` on Str is concat, so it builds a longer text: route it through the
+    // bound-checked `_revl_add` (issue #3426), exactly like `.concat`. An
+    // UNANNOTATED `+` takes the same path: the only unannotated `+` the
+    // checker admits is Str-on-Str (Int/Float are always annotated), and
+    // `_revl_add` dispatches on the runtime types anyway.
+    return `_revl_add(${lb}, ${rb})`
+  }
   return ""
 }
 
@@ -923,6 +941,22 @@ pub fn chain_text(steps: List[Any], leaf: Str, rights: List[Str]) -> Str {
       i += 1
     }
     return `(${parts.join(", ")})[-1]`
+  }
+  if (family == "plain+-") {
+    // issue #3426: a Str `+` step renders `_revl_add`, not a bare `+`, so a
+    // flat infix spine would bypass the bound check — such a chain takes the
+    // running-value form, where every step renders through the checked helper.
+    var all_str = true
+    for (st of steps) {
+      if (node_op(st) != "+" || (node_operands(st) != "" && node_operands(st) != "Str")) {
+        all_str = false
+      }
+    }
+    if (all_str) {
+      var run = [`(_revl_cv := ${leaf})`]
+      for (r of rights) { run = run.push(`(_revl_cv := _revl_add(_revl_cv, ${r}))`) }
+      return `(${run.join(", ")})[-1]`
+    }
   }
   var flat = `(${leaf}`
   var k = 0

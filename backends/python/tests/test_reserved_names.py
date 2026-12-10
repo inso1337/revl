@@ -125,7 +125,9 @@ async def test_aliased_fmt_runs_end_to_end(reference_ir, trace):
     _rename(ir["components"][1], "store", "fmt")
     source = emit.emit(ir)
     assert "fmt = Map.new()" in source               # user binding
-    assert "_revl_fmt('INSERT INTO cache_log" in source  # runtime formatter
+    # the template renders through the bound-checked `_revl_format` wrapper,
+    # which calls the runtime formatter `_revl_fmt` inside (issue #3426)
+    assert "_revl_format('INSERT INTO cache_log" in source
     module = load_module(source)
 
     root = Context()
