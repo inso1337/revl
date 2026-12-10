@@ -49,6 +49,15 @@
         "required": ["function", "spec", "last_result"],
         "additionalProperties": true
       }
+    },
+    "routes": {
+      "description": "Optional (issue #3851). One row per routed service operation, present only when the composition declares a route. `method`/`path` are the HTTP binding, `op` is `Service.operation`, `component` is the handling component, `auth` is the credential the route binds (absent when none), and `capabilities` lists what the handler can reach (its injected requires plus its emissions' capability labels).",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["method", "path", "op", "component", "capabilities"],
+        "additionalProperties": true
+      }
     }
   },
   "additionalProperties": true,

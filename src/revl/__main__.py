@@ -697,7 +697,7 @@ def _run_audit(args, ir: dict) -> int:
         from .audit_diff import (  # noqa: PLC0415
             _capability_registers, _env_surface, _function_specs_surface,
             _generated_surface, _recovery_surface, _retention_surface,
-            _secrets_surface)
+            _routes_surface, _secrets_surface)
         from .cardinality import cardinality  # noqa: PLC0415
         document = stamp(
             {"manifest": manifest, "boundary": boundary,
@@ -732,7 +732,11 @@ def _run_audit(args, ir: dict) -> int:
              # the last recorded check. Must match audit_report byte-for-byte
              # when no recorded run is supplied (the additive-body test does
              # not pass --spec-results), so it is the same call.
-             **_function_specs_surface(ir, spec_results)})
+             **_function_specs_surface(ir, spec_results),
+             # issue #3851: the route table. Must match audit_report
+             # byte-for-byte (test_version_is_additive_body_unchanged), so it
+             # is the same call. Additive, present only when a route exists.
+             **_routes_surface(ir)})
         if runtime_ceilings is not None:
             document["runtime_ceilings"] = runtime_ceilings
         if participant_surface is not None:
@@ -881,6 +885,19 @@ def _run_audit(args, ir: dict) -> int:
             print(f"  boundary: {'; '.join(detail)}")
         else:
             print("  boundary: none — fully revertible (G8)")
+    # issue #3851: the plain-text audit prints the same route table as the
+    # JSON `routes` key, so the human view answers "what can POST /notes
+    # reach" without reading the IR.
+    from .audit_diff import _routes_surface as _routes_plain  # noqa: PLC0415
+    routes = _routes_plain(ir).get("routes") or []
+    if routes:
+        print("\nroutes:")
+        for r in routes:
+            auth = f"  auth {r['auth']}" if r.get("auth") else ""
+            caps = (f"  reaches {', '.join(r['capabilities'])}"
+                    if r.get("capabilities") else "")
+            print(f"  {r['method']} {r['path']}  -> {r['op']}  "
+                  f"(handler {r['component']}{auth}{caps})")
     templates = manifest.get("templates") or []
     if templates:
         # G8: the instance dimension is dynamic (docs/design-v2-instances.md,
