@@ -263,7 +263,8 @@ export const PATH_FAMILIES: Record<string, readonly string[]> = {
     'confirmLanded', 'replaceConfined', 'installCapturedSidecar',
     'parkCapturedSidecar', 'installParkedSidecar',
     'removeConfined', 'mkdirConfined', 'rmdirConfined', 'closeHandle',
-    'discardWrite', 'readPinnedConfined'],
+    'discardWrite', 'readPinnedConfined', 'readBytesConfined',
+    'readTextConfined'],
 }
 
 /** Read-only helpers an entry point may call. They observe and mutate nothing,
@@ -278,7 +279,7 @@ export const PATH_FAMILIES: Record<string, readonly string[]> = {
  * deliberate edit: a read helper is a new way to LOOK at the filesystem through
  * the jail. Peer of py `READ_HELPERS`. */
 export const READ_HELPERS: readonly string[] = ['lexistsConfined', 'isDirConfined',
-  'readPinnedConfined']
+  'readPinnedConfined', 'readBytesConfined', 'readTextConfined']
 
 /** Which positional arguments of a `syscall-time` entry point are PATHS (and so
  * must have come from a family 1-3 guard). The rest are handles or data. Peer
@@ -298,6 +299,8 @@ export const SYSCALL_PATH_ARGS: Record<string, readonly number[]> = {
   closeHandle: [],
   discardWrite: [],
   readPinnedConfined: [0],
+  readBytesConfined: [0],
+  readTextConfined: [0],
 }
 
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW ?? 0
@@ -2013,6 +2016,77 @@ function rawReadPinnedConfined(real: string, expectedSha256: string): string {
   return text
 }
 
+/** The raw bytes of `real`. A READ helper (issue #3456), the content peer of
+ * `rawReadPinnedConfined` without the digest pin: `stdlib/fs.rvl`'s
+ * `read_bytes` is built from this.
+ *
+ * The same confined open as `rawReadPinnedConfined` — the parent chain
+ * re-walked (`assertRealDirChain`), the leaf opened `O_NOFOLLOW | O_NONBLOCK`,
+ * the content read from THAT descriptor, `fstat` refusing a non-regular file
+ * (`ENOTFILE`) before a byte is read, `leafIsFd` proving the descriptor still
+ * is the name — so the check-to-read window is closed exactly as it is there
+ * (the residual intermediate-directory window node cannot close is stated at
+ * the top of this module). What distinguishes the failures is the errno the
+ * totality wrapper maps: a missing name is `ENOENT`, a name the process cannot
+ * read is `EACCES`, so a caller can tell "not there" from "not readable" from
+ * a successful read. */
+function rawReadBytesConfined(real: string): Uint8Array {
+  const [parent] = splitLeaf(real)
+  assertRealDirChain(parent)
+  let fd = -1
+  try {
+    fd = fs.openSync(real, fs.constants.O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+  } catch (e) {
+    const code = errnoCode(e)
+    if (code === 'ELOOP' || code === 'ENOTDIR') {
+      throw new ConfinementError(
+        'EOUTSIDE',
+        'the read target is a symlink, so the read would leave the session '
+        + 'workspace root',
+        sanitized(real))
+    }
+    throw e
+  }
+  try {
+    const st = fs.fstatSync(fd, { bigint: true })
+    if (!st.isFile()) {
+      throw new FsOpError(
+        'ENOTFILE', 'read target is not a regular file', sanitized(real))
+    }
+    if (!leafIsFd(fd, real)) {
+      throw new FsOpError(
+        'ERACE',
+        'the read target was replaced by a concurrent writer while it was '
+        + 'being opened, so the fd and the name have parted',
+        sanitized(real))
+    }
+    return new Uint8Array(fs.readFileSync(fd))
+  } finally {
+    fs.closeSync(fd)
+  }
+}
+
+/** The bytes of `real` decoded as strict UTF-8. A READ helper (issue #3456),
+ * the text peer of `rawReadBytesConfined`: `stdlib/fs.rvl`'s `read_text` is
+ * built from this.
+ *
+ * Same confined open as `rawReadBytesConfined`, so missing (`ENOENT`) and not
+ * readable (`EACCES`) answer exactly as they do there. The decode is STRICT:
+ * one invalid byte raises `EENCODING` (checked by re-encoding and comparing,
+ * the spelling `rawReadPinnedConfined` uses) rather than replacing the byte
+ * or answering an empty string, so "not text" is distinguishable from "empty
+ * file" (`Ok("")`) and from "not there" — the three confusions a
+ * product-rolled `read_text` could not separate (issue #3456). */
+function rawReadTextConfined(real: string): string {
+  const data = rawReadBytesConfined(real)
+  const text = Buffer.from(data).toString('utf8')
+  if (Buffer.compare(Buffer.from(text, 'utf8'), Buffer.from(data)) !== 0) {
+    throw new FsOpError(
+      'EENCODING', 'file content is not valid UTF-8 text', sanitized(real))
+  }
+  return text
+}
+
 // ---------------------------------------------------------------------------
 // apply totality over the enumeration, then export the wrapped entry points
 // ---------------------------------------------------------------------------
@@ -2046,6 +2120,8 @@ const RAW: Record<string, (...a: never[]) => unknown> = {
   lexistsConfined: rawLexistsConfined as (...a: never[]) => unknown,
   isDirConfined: rawIsDirConfined as (...a: never[]) => unknown,
   readPinnedConfined: rawReadPinnedConfined as (...a: never[]) => unknown,
+  readBytesConfined: rawReadBytesConfined as (...a: never[]) => unknown,
+  readTextConfined: rawReadTextConfined as (...a: never[]) => unknown,
 }
 
 const GUARD: Record<string, (...a: never[]) => unknown> = {}
@@ -2112,6 +2188,12 @@ export const isDirConfined = GUARD.isDirConfined as typeof rawIsDirConfined
 /** read helper, see `rawReadPinnedConfined`. */
 export const readPinnedConfined =
   GUARD.readPinnedConfined as typeof rawReadPinnedConfined
+/** read helper, see `rawReadBytesConfined`. */
+export const readBytesConfined =
+  GUARD.readBytesConfined as typeof rawReadBytesConfined
+/** read helper, see `rawReadTextConfined`. */
+export const readTextConfined =
+  GUARD.readTextConfined as typeof rawReadTextConfined
 
 // -------------------------------------------------------- per-extern entry points
 // item 410 stage 5: the entry points a `stdlib/fs.rvl` `= @ts ref` thunk imports
@@ -2430,6 +2512,38 @@ export function fsReadPinned(p: string, expectedSha256: string): FsResult<string
   try {
     const target = resolveWithin(p)
     return { kind: 'Ok', value: readPinnedConfined(target, expectedSha256) }
+  } catch (e) {
+    if (e instanceof FsOpError) return { kind: 'Err', value: e.asError() }
+    throw e
+  }
+}
+
+/** The raw bytes of the file `p` names, once confined. The ts body of
+ * `stdlib/fs.rvl`'s `read_bytes` (issue #3456).
+ *
+ * The same family-1 guard decides the path that decides every op's path, so
+ * this reads nothing `fsResolveWithin` would refuse. `Err` carries the
+ * guard's own `FsError` verbatim, so `EWORKSPACE` / `EOUTSIDE` / `ENOENT`
+ * (missing) / `EACCES` (not readable) / `ENOTFILE` are one vocabulary rather
+ * than two. */
+export function fsReadBytes(p: string): FsResult<Uint8Array> {
+  try {
+    const target = resolveWithin(p)
+    return { kind: 'Ok', value: readBytesConfined(target) }
+  } catch (e) {
+    if (e instanceof FsOpError) return { kind: 'Err', value: e.asError() }
+    throw e
+  }
+}
+
+/** The file `p` names as strict UTF-8 text, once confined. The ts body of
+ * `stdlib/fs.rvl`'s `read_text` (issue #3456). Same guard and same refusal
+ * vocabulary as `fsReadBytes`, plus `EENCODING` when one byte is not valid
+ * UTF-8 — distinct from `ENOENT` (missing) and from `Ok("")` (empty file). */
+export function fsReadText(p: string): FsResult<string> {
+  try {
+    const target = resolveWithin(p)
+    return { kind: 'Ok', value: readTextConfined(target) }
   } catch (e) {
     if (e instanceof FsOpError) return { kind: 'Err', value: e.asError() }
     throw e

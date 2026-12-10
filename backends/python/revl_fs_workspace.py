@@ -282,7 +282,8 @@ PATH_FAMILIES: dict[str, tuple[str, ...]] = {
 #: is a new way to LOOK at the filesystem through the jail, and it must be
 #: listed before a body may call it.
 READ_HELPERS: tuple[str, ...] = ("lexists_confined", "is_dir_confined",
-                                 "read_pinned_confined")
+                                 "read_pinned_confined", "read_bytes_confined",
+                                 "read_text_confined")
 
 #: Which positional arguments of a `syscall-time` entry point are PATHS (and so
 #: must have come from a family 1-3 guard). The rest are handles or data.
@@ -2802,6 +2803,65 @@ def read_pinned_confined(real: str, expected_sha256: str) -> str:
             "file content does not match the pinned sha256 recorded when the "
             "asset was resolved at compile time",
             _sanitized(real))
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise FsOpError(
+            "EENCODING",
+            "file content is not valid UTF-8 text",
+            _sanitized(real)) from None
+
+
+def read_bytes_confined(real: str) -> bytes:
+    """The raw bytes of `real`. A READ helper (issue #3456), the content peer of
+    `read_pinned_confined` without the digest pin: `stdlib/fs.rvl`'s
+    `read_bytes` is built from this.
+
+    The open is the same one `read_pinned_confined` performs — the root-anchored
+    `O_NOFOLLOW` directory walk (`_open_dirfd`), the leaf opened `O_NOFOLLOW |
+    O_NONBLOCK` from the verified descriptor, `fstat` refusing a non-regular
+    file (`ENOTFILE`) before a byte is read — so the check-to-syscall window
+    the mutations close is closed here too. What distinguishes the failures is
+    the errno the totality wrapper maps: a missing name is `ENOENT`, a name the
+    process cannot read is `EACCES`, so a caller can tell "not there" from
+    "not readable" from a successful read."""
+    parent, leaf = _split(real)
+    dirfd = _open_dirfd(parent)
+    try:
+        fd = os.open(leaf, os.O_RDONLY | _O_NOFOLLOW | _O_NONBLOCK,
+                     dir_fd=dirfd)
+    finally:
+        os.close(dirfd)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise FsOpError(
+                "ENOTFILE",
+                "read target is not a regular file",
+                _sanitized(real))
+        chunks: list[bytes] = []
+        while True:
+            chunk = os.read(fd, 1 << 16)
+            if not chunk:
+                break
+            chunks.append(chunk)
+    finally:
+        os.close(fd)
+    return b"".join(chunks)
+
+
+def read_text_confined(real: str) -> str:
+    """The bytes of `real` decoded as strict UTF-8. A READ helper (issue #3456),
+    the text peer of `read_bytes_confined`: `stdlib/fs.rvl`'s `read_text` is
+    built from this.
+
+    Same confined open as `read_bytes_confined`, so missing (`ENOENT`) and not
+    readable (`EACCES`) answer exactly as they do there. The decode is STRICT:
+    one invalid byte raises `EENCODING` rather than replacing the byte or
+    answering an empty string, so "not text" is distinguishable from "empty
+    file" (`Ok("")`) and from "not there" — the three confusions a
+    product-rolled `read_text` could not separate (issue #3456)."""
+    data = read_bytes_confined(real)
     try:
         return data.decode("utf-8")
     except UnicodeDecodeError:
