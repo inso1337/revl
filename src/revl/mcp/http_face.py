@@ -496,6 +496,12 @@ class HttpComposedServer:
         inside that same lock, so the face follows it here before it dispatches
         anything: the branch is the only live continuation (item 250)."""
         if self._binding is None:
+            if getattr(self.session, "concurrent_dispatch", False):
+                # issue #3813: the served session's loop idles on its owner
+                # thread (#3444) and runs several calls at once, so this
+                # request dispatches without waiting for the dispatch lock
+                yield
+                return
             with self.dispatch_lock:
                 yield
             return
@@ -1677,6 +1683,14 @@ def serve_http(ir: dict, config: dict | None = None, *,
     # an approval policy needs its spend durable (item 246, Decision 2)
     session.load(ir, config or {}, record=approval_policy is not None,
                  origin=origin)
+    # issue #3813: without an operator listener there is no shared dispatch
+    # lock to honour, so the face dispatches several requests into the
+    # session at once (the loop idles on this thread, #3444). getattr: a test
+    # double session may not carry the method.
+    if listener is None:
+        _concurrent = getattr(session, "serve_concurrently", None)
+        if _concurrent is not None:
+            _concurrent()
     # issue #3440: while the composition is served live, drive the timer
     # clock from the wall so `every` timers fire (stopped in the finally).
     # getattr: a test double session may not carry the pump methods.
