@@ -659,6 +659,16 @@ jobs:
       # line that judged nothing. Never add `|| true`.
       - run: python3 tools/check_claims.py --self-test
       - run: python3 tools/check_claims.py --check
+      # issue #3958 (roadmap item 446): the class-level rule against dead test
+      # switches. A test in a REQUIRED suite (the seven contexts branch
+      # protection gates on) that skips because an env var is absent reports
+      # green while measuring nothing. This gate AST-scans every pytest target
+      # of each required backend job and refuses (exit 1, naming the job, file,
+      # line and env var) any skip whose condition is purely an env read the
+      # job does not set. Non-required suites are never scanned. Pinned by
+      # tests/test_required_suites_env_gates_3958.py in pure-read-guards.
+      - run: python3 tools/check_required_suites_env_gates.py --self-test
+      - run: python3 tools/check_required_suites_env_gates.py --check
 
   # issue #2333: the guards below need no `revl` install, toolchain or
   # network: they read tracked repository text (the workflow, tests/ and
@@ -696,6 +706,7 @@ jobs:
           tests/test_java_javac_gate_runs_in_ci.py
           tests/test_pure_read_guards_job_2333.py
           tests/test_required_checks_pinned.py
+          tests/test_required_suites_env_gates_3958.py
           tests/test_site_wheel_gate_runs_in_ci.py
           tests/test_ts_demo_runs_in_ci.py
           tests/test_ts_typecheck_gate_runs_in_ci.py
