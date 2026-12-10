@@ -172,6 +172,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -243,9 +244,16 @@ MAX_FRAME_BYTES = 8 * 1024 * 1024
 FRAME_READ_DEADLINE = 10.0
 
 #: Most frames the peer has mid-read at once, so a flood of idle connections
-#: cannot become an unbounded number of reader threads. A connection over the
-#: cap proved nothing and is closed unanswered.
+#: cannot become an unbounded number of reader threads. When the cap is
+#: reached the oldest pending read is evicted, so idle sockets from one source
+#: cannot fill the whole cap and starve a peer that actually speaks
+#: (issue #3384).
 MAX_PENDING_FRAMES = 16
+
+#: How long the accept loop waits on `accept` before it re-checks the
+#: `on_event` error list, so a failed callback stops the loop between waits
+#: instead of after one more connection has been served (issue #3384).
+ACCEPT_POLL_SECONDS = 0.25
 
 # ---------------------------------------------------------------------------
 # refusal links
@@ -1490,6 +1498,10 @@ def serve(runner: PeerRunner, *, host: str = "127.0.0.1", port: int = 0,
     event_lock = threading.Lock()
     event_errors: list[Exception] = []
     pending = threading.BoundedSemaphore(MAX_PENDING_FRAMES)
+    pending_lock = threading.Lock()
+    # Connections whose frames are mid-read, oldest first. The accept loop
+    # evicts the head when the pending-frame cap is full (issue #3384).
+    pending_reads: deque = deque()
 
     def answer(conn: socket.socket, deadline: float) -> None:
         nonlocal served
@@ -1537,7 +1549,15 @@ def serve(runner: PeerRunner, *, host: str = "127.0.0.1", port: int = 0,
                     task_id=response.get("task_id", ""))
         finally:
             conn.close()
+            # The permit goes back before the connection leaves the pending
+            # list, so the accept loop never sees the cap full with an empty
+            # list to evict from.
             pending.release()
+            with pending_lock:
+                try:
+                    pending_reads.remove(conn)
+                except ValueError:
+                    pass
             with served_lock:
                 served += 1
         if on_event is not None:
@@ -1556,23 +1576,43 @@ def serve(runner: PeerRunner, *, host: str = "127.0.0.1", port: int = 0,
         server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         server.bind((host, port))
         server.listen(8)
+        # A bounded wait on accept, so the error list below is re-checked
+        # between waits: a failed `on_event` stops the loop on the same
+        # accept instead of after one more connection (issue #3384).
+        server.settimeout(ACCEPT_POLL_SECONDS)
         bound = server.getsockname()
         if on_listen is not None:
             on_listen(bound[0], bound[1])
         while True:
             if event_errors:
                 raise event_errors[0]
-            conn, _peer = server.accept()
+            try:
+                conn, _peer = server.accept()
+            except socket.timeout:
+                continue
             # From accept, not from the first byte: a connection that says
             # nothing must not hold the worker for the task timeout, and one
             # that drips a byte before every expiry must not renew the wait.
             deadline = time.monotonic() + FRAME_READ_DEADLINE
             if not pending.acquire(blocking=False):
-                # Too many frames already mid-read. This connection proved
-                # nothing; drop it rather than let idle sockets grow without
-                # bound.
-                conn.close()
-                continue
+                # The cap is full. Evict the oldest pending read rather than
+                # drop the newcomer: silent sockets must not be able to hold
+                # the whole cap and starve an honest peer (issue #3384).
+                # Shutting the victim down wakes its reader thread, which
+                # closes it and returns its permit.
+                with pending_lock:
+                    victim = pending_reads[0] if pending_reads else None
+                if victim is not None:
+                    try:
+                        victim.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass    # already gone; its permit is on its way back
+                if victim is None or not pending.acquire(
+                        timeout=ACCEPT_POLL_SECONDS):
+                    conn.close()
+                    continue
+            with pending_lock:
+                pending_reads.append(conn)
             # A reader thread per connection keeps the accept loop (and every
             # other client's answer) moving while one frame is still arriving.
             worker = threading.Thread(target=answer, args=(conn, deadline),
@@ -1582,6 +1622,11 @@ def serve(runner: PeerRunner, *, host: str = "127.0.0.1", port: int = 0,
             except RuntimeError:
                 # No thread for it: hand the permit and the socket back before
                 # the failure leaves the cap short by one connection.
+                with pending_lock:
+                    try:
+                        pending_reads.remove(conn)
+                    except ValueError:
+                        pass
                 pending.release()
                 conn.close()
                 raise
