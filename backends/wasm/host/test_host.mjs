@@ -401,6 +401,55 @@ function wasmModule({ imports = [], funcs = [], start = null }) {
   edge.__checkInvariant();
 }
 
+// A load of the ACTIVATING component's own name followed by an unload of that
+// name, both from inside its activation: the unload is queued behind the
+// already-queued load (not absorbed by the pending-unload flag), so the pair
+// cancels and X is absent at the end, as when the two calls are made directly.
+{
+  const edge = new CordisHost();
+  let pending;
+  let unloaded;
+  edge.provideHost("k", { go: () => {
+    pending = edge.load("X", wasmModule({ funcs: [{ export: "p", value: 0 }] }));
+    unloaded = edge.unload("X");
+    return 0;
+  } });
+  const outer = await edge.load("X", wasmModule({
+    imports: [["coeffect:k", "go"]],
+    funcs: [{ export: "activate_step", raw: [0x10, 0x00, 0x1a, 0x41, 0x00] }],
+  })).then(() => null, (error) => error);
+  assert.equal(outer, null, "the queued load+unload pair must not stop X's activation");
+  assert.equal(unloaded, true, "the unload reports that X is loaded when it runs");
+  await assert.rejects(pending, /already loaded/);
+  assert.equal(edge.state("X"), "absent", "the queued load+unload pair cancels");
+  edge.__checkInvariant();
+}
+
+// describe() converts a thrown value under the user-code guard: a `message`
+// getter that calls back into the host is user code, so the unload it asks for
+// is deferred to the end of the outer operation, not applied in the middle of
+// #fail.
+{
+  const edge = new CordisHost();
+  await edge.load("V", wasmModule({ funcs: [{ export: "provide:v.v", value: 1 }] }));
+  let stateDuringDescribe;
+  const evil = { get message() {
+    edge.unload("V");
+    stateDuringDescribe = edge.state("V");
+    return "boom";
+  } };
+  edge.provideHost("k", { go: () => { throw evil; } });
+  await assert.rejects(edge.load("F", wasmModule({
+    imports: [["coeffect:k", "go"]],
+    funcs: [{ export: "activate_step", raw: [0x10, 0x00] }],
+  })), (error) => error === evil);
+  assert.equal(stateDuringDescribe, "active",
+    "the getter's unload is deferred, so V is still active while the getter runs");
+  assert.equal(edge.state("V"), "absent", "the deferred unload still ran");
+  assert.equal(edge.error("F"), "boom");
+  edge.__checkInvariant();
+}
+
 // An unload while the module is still compiling releases the name without
 // throwing (there is no module to inspect yet), and its load rejects.
 {
@@ -594,6 +643,16 @@ console.log("browser host edge cases: ok");
           { export: "activate_step", raw: [...callDrop(1), 0x00] },
           { export: "provide:n.c", value: 8 }, { export: "p", call: 1 },
           { export: "deactivate", raw: countThen(ret0) }] });
+      case 10: // activation loads then unloads its OWN name: the pair must cancel
+        return wasmModule({ imports: [counter, ["coeffect:k", `pair_${name}`]], funcs: [
+          { export: "activate_step", raw: [...callDrop(1), ...ret0] },
+          { export: "provide:n.c", value: 10 },
+          { export: "deactivate", raw: countThen(ret0) }] });
+      case 11: // activation throws a value whose message getter unloads a victim
+        return wasmModule({ imports: [counter, ["coeffect:k", "evil"]], funcs: [
+          { export: "activate_step", raw: callDrop(1) },
+          { export: "provide:m.b", value: 11 },
+          { export: "deactivate", raw: countThen(ret0) }] });
       default: // deactivate's host op throws null; activation calls k.go once
         return wasmModule({ imports: [counter, ["coeffect:k", "nul"], go],
           funcs: [
@@ -602,7 +661,7 @@ console.log("browser host edge cases: ok");
             { export: "deactivate", raw: countThen([...callDrop(1), ...ret0]) }] });
     }
   };
-  const KINDS = 10;
+  const KINDS = 12;
   const failures = [];
   for (let seed = 1; seed <= SEEDS; seed++) {
     const pick = rng(seed);
@@ -657,6 +716,19 @@ console.log("browser host edge cases: ok");
         if (budget > 0) { budget--; trace.push(`  nested from ${self}:`); mutate(nested, self); }
         return 0;
       }])),
+      ...Object.fromEntries(NAMES.map((self) => [`pair_${self}`, () => {
+        trace.push(`  pair from ${self}:`);
+        pending.push(host.load(self, wasmModule({ funcs: [{ export: "p", value: 0 }] }))
+          .catch(() => {}));
+        host.unload(self);
+        return 0;
+      }])),
+      evil: () => { throw { get message() {
+        const victim = NAMES[nested(4)];
+        trace.push(`  evil getter unloads ${victim}`);
+        host.unload(victim);
+        return "evil";
+      } }; },
       nul: () => { throw null; },
       weird: () => {
         if (weirdNow) throw Object.create(null);
