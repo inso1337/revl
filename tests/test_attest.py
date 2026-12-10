@@ -483,3 +483,97 @@ def test_documents_that_carry_no_source_path_hash_over_unchanged_bytes():
         assert A.path_normalized_ir(doc) is doc
         assert (A.canonical_hash(doc)
                 == hashlib.sha256(A._canonical_bytes(doc)).hexdigest())
+
+
+# ------------------------------------------------- issue #3352: remote rows
+
+# A composition document that also declares a component keeps the module
+# compile path (`revl attest` runs the gate over it), and its `remote` row's
+# peer address and TLS pin must be inside the attested hash.
+REMOTE_SHOP = """
+service Probe {
+  emission fn ping(note: Str) -> Str
+}
+service Front {
+  emission fn go(note: Str) -> Str
+}
+component FrontSvc requires probe: Probe provides front: Front {
+  provide front {
+    fn go(note) = emit probe.ping(note)
+  }
+}
+composition Shop {
+  remote @probe provides probe: Probe
+    at host("@HOST@")@PIN@
+  row @front from "base.rvl" provides front
+}
+"""
+
+PIN_A = "A1B2C3D4E5F60718293A4B5C6D7E8F90A1B2C3D4E5F60718293A4B5C6D7E8F90"
+PIN_B = "0F1E2D3C4B5A69788796A5B4C3D2E1F00F1E2D3C4B5A69788796A5B4C3D2E1F0"
+
+
+def _remote_gate(tmp_path, host: str, pin: str | None = None) -> A.GateVerdict:
+    pin_clause = f'\n    pinned "{pin}"' if pin is not None else ""
+    src = REMOTE_SHOP.replace("@HOST@", host).replace("@PIN@", pin_clause)
+    return A.run_gate(paths=[_write(tmp_path, "base.rvl", src)])
+
+
+def test_a_remote_rows_host_is_inside_the_attested_hash(tmp_path):
+    one = _remote_gate(tmp_path, "peer-one.example:8443")
+    two = _remote_gate(tmp_path, "peer-two.example:9443")
+    assert one.admitted and two.admitted
+    assert one.composition_hash != two.composition_hash
+    assert "remote_rows" in one.ir and "remote_rows" in two.ir
+    assert one.ir["remote_rows"][0]["peer"] == "peer-one.example:8443"
+    assert two.ir["remote_rows"][0]["peer"] == "peer-two.example:9443"
+    # the signed record differs too, not just the verdict hash
+    att_one = A.make_attestation(one.ir, KEY, verdict=one, now=NOW)
+    att_two = A.make_attestation(two.ir, KEY, verdict=two, now=NOW)
+    assert att_one["composition_hash"] != att_two["composition_hash"]
+
+
+def test_a_remote_rows_pin_is_inside_the_attested_hash(tmp_path):
+    one = _remote_gate(tmp_path, "peer-one.example:8443", pin=PIN_A)
+    two = _remote_gate(tmp_path, "peer-one.example:8443", pin=PIN_B)
+    assert one.admitted and two.admitted
+    assert one.composition_hash != two.composition_hash
+    assert one.ir["remote_rows"][0]["pin"] == PIN_A
+    assert two.ir["remote_rows"][0]["pin"] == PIN_B
+
+
+def test_a_composition_with_no_remote_rows_is_unchanged(tmp_path):
+    verdict = A.run_gate(paths=[_write(tmp_path, "base.rvl", BASE)])
+    assert verdict.admitted
+    # no remote row -> no new IR member, so the attested bytes are the ones
+    # the pre-#3352 frontend produced
+    assert "remote_rows" not in verdict.ir
+    att = A.make_attestation(verdict.ir, KEY, verdict=verdict, now=NOW)
+    assert att["composition_hash"] == verdict.composition_hash
+
+
+def test_cli_verify_refuses_a_repointed_remote_host(tmp_path, capsys):
+    # same basename in two directories, so the ONLY difference between the
+    # attested and the presented composition is the remote row's host
+    dir_one = tmp_path / "one"
+    dir_two = tmp_path / "two"
+    dir_one.mkdir()
+    dir_two.mkdir()
+    comp = _write(dir_one, "base.rvl",
+                  REMOTE_SHOP.replace("@HOST@", "peer-one.example:8443").replace("@PIN@", ""))
+    repointed = _write(dir_two, "base.rvl",
+                       REMOTE_SHOP.replace("@HOST@", "peer-two.example:9443").replace("@PIN@", ""))
+    keyf = _key_file(tmp_path)
+
+    rc = main(["attest", comp, "--key", keyf, "--json"])
+    assert rc == 0
+    att = json.loads(capsys.readouterr().out)
+    att_path = tmp_path / "att.json"
+    att_path.write_text(json.dumps(att))
+
+    rc = main(["attest", str(att_path), "--verify", "--against", repointed,
+               "--key", keyf])
+    out = capsys.readouterr().out
+    assert rc == 1
+    assert "INVALID" in out
+    assert "hash mismatch" in out

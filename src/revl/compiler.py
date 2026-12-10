@@ -1257,6 +1257,35 @@ def _canonicalize_identical_module_copies(
         loader._cache[path] = canonical(module)
 
 
+def _declared_remote_rows(programs) -> list[dict]:
+    """The `remote` rows a set of programs declares, as a canonical IR member
+    (issue #3352).
+
+    The module compiler lowers services and components and has never carried
+    the composition's remote rows, so the IR `revl attest` signs had no trace
+    of a remote peer: two compositions differing only in a `remote` row's host
+    (or its TLS pin, issue #3328) attested to one identical composition hash.
+    Recorded here instead, ADDITIVE and only when a remote row exists, so a
+    composition with no remote rows is byte-identical to before.
+    """
+    rows: list[dict] = []
+    for program in programs:
+        for decl in program.compositions:
+            for remote in decl.remotes:
+                row = {
+                    "label": remote.label,
+                    "key": remote.key,
+                    "service": remote.service,
+                    "peer": remote.host,
+                }
+                if remote.pin is not None:
+                    row["pin"] = remote.pin
+                rows.append(row)
+    rows.sort(key=lambda r: (r["label"], r["key"], r["service"], r["peer"],
+                             r.get("pin", "")))
+    return rows
+
+
 def _refuse_composition_document(program, filename: str) -> None:
     """Issue #3532: a composition document (a `composition`/`layer` declaration
     and no module declaration) is not a module. The module compiler admits no
@@ -1407,6 +1436,11 @@ def compile_source(source: str, filename: str = "<string>",
             program, taint_strict=bool(profile and profile.taint_strict),
             untrusted=bool(profile and profile.untrusted))
         _enforce_document(document, profile)
+        # issue #3352: same remote-row member as the file path, so an
+        # in-memory source attesting a composition hashes the same way.
+        remote_rows = _declared_remote_rows([program])
+        if remote_rows:
+            document["remote_rows"] = remote_rows
         if report is not None:
             report["dependencies"] = {}
             host_externs = sorted(ext.name for ext in program.externs
@@ -2096,6 +2130,12 @@ def _compile_files(paths: list[str], manifest: dict | None = None,
     # IR key and every existing audit is byte-identical.
     if loader.stdlib_shadow:
         document["stdlib_shadow"] = loader.stdlib_shadow
+    # issue #3352: a `remote` row's peer address and TLS pin are admission facts
+    # the module IR never carried, so they were outside the attested hash.
+    # ADDITIVE and present only when a root document declares a remote row.
+    remote_rows = _declared_remote_rows([m.program for m in root_modules])
+    if remote_rows:
+        document["remote_rows"] = remote_rows
     # issue #1896: the model digest of each generated types file, checked at
     # load. ADDITIVE and present only when one was loaded.
     if loader.generated_from:
