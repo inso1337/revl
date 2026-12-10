@@ -1205,6 +1205,17 @@ _FLUSH_TIMER_HORIZON = 0.002
 _IN_FLIGHT = "_revl_executor_in_flight"
 
 
+def _signal_handlers() -> dict[int, object] | None:
+    """The process signal handlers as they are right now (issue #3445).
+
+    None off the main thread, where no handler can be installed or restored.
+    """
+    try:
+        return {sig: signal.getsignal(sig) for sig in signal.valid_signals()}
+    except ValueError:  # not the main thread
+        return None
+
+
 def _track_executor_work(loop) -> None:
     """Count the jobs `loop` hands to an executor until each one is done
     (issue #3379), so `_flush` keeps turning while a thread is still working
@@ -1430,6 +1441,12 @@ class _Driver:
         self.root.on("internal/status", self._on_fiber)
         self._baseline_hooks = self._hooks()
         self._baseline_disposables = self.root.fiber._disposables.length
+        # issue #3445: a host body of an extern can replace a process signal
+        # handler with `signal.signal` — process-wide state that outlives the
+        # component's `undo`. Snapshot the handlers at boot so teardown can
+        # both report a leftover and restore the previous handler.
+        self._snapshot_signals()
+        self._signals_snapshotted_in_loop = False
         # item 515 S2: an ambient model host is a consumer of the provisions of
         # the managed roles it routes to. It is opened BEFORE it is provided,
         # so the member is loaded on the scheduled device before any component
@@ -2147,6 +2164,14 @@ class _Driver:
         # issue #3379: count the loop's executor jobs from the first load, so
         # `_flush` sees a thread job started by an activation
         _track_executor_work(asyncio.get_running_loop())
+        # issue #3445: re-take the signal-handler baseline inside the loop,
+        # before any host body can run, so handlers the runtime's own
+        # scaffolding installs there (asyncio.run's SIGINT) are baseline, not
+        # residue. Once per driver: a reload must not fold the previous
+        # generation's leftover into the baseline.
+        if not self._signals_snapshotted_in_loop:
+            self._snapshot_signals()
+            self._signals_snapshotted_in_loop = True
         by_name = {c["name"]: c for c in _components(ir)}
         load_causes = why_runtime.load_causes(ir) if self.tracing else {}
         # Ambient host provisions are installed above (in `__init__`); their
@@ -2982,6 +3007,11 @@ class _Driver:
         stop = asyncio.Event()
         try:
             loop.add_signal_handler(signal.SIGINT, stop.set)
+            # issue #3445: the handler the runtime installs for itself is part
+            # of the baseline, so the teardown residue check catches only a
+            # handler a host body left behind, not this one
+            if self._baseline_signals is not None:
+                self._baseline_signals[signal.SIGINT] = signal.getsignal(signal.SIGINT)
         except (NotImplementedError, RuntimeError):  # pragma: no cover — non-unix
             pass
         # issue #3440: the watched composition is held live, so the timer
@@ -3046,6 +3076,44 @@ class _Driver:
 
     # -- teardown + residue report -----------------------------------------
 
+    def _snapshot_signals(self) -> None:
+        """(Re)capture the process signal handler baseline (issue #3445).
+
+        Called at boot and again at the first load, inside the loop and
+        before any host body runs, so a handler the runtime's own
+        scaffolding installs there (asyncio.run's SIGINT handler, the watch
+        loop's) is part of the baseline — only a host body's leftover counts
+        as residue at teardown.
+        """
+        self._baseline_signals = _signal_handlers()
+
+    def _restore_signal_handlers(self) -> dict[int, object]:
+        """Restore the process signal handlers a host body replaced (#3445).
+
+        Returns the signals whose handler differed from the boot baseline,
+        mapped to the baseline handler each was restored to, so the residue
+        proof can name them. Handlers the runtime itself installed after the
+        boot snapshot (watch mode's SIGINT) are folded into the baseline where
+        they are installed, so only a component's leftover is caught here.
+        """
+        baseline = self._baseline_signals
+        if baseline is None:  # not the main thread: nothing to restore
+            return {}
+        changed: dict[int, object] = {}
+        for sig, handler in baseline.items():
+            try:
+                if signal.getsignal(sig) == handler:
+                    continue
+                signal.signal(sig, handler)
+            except (ValueError, OSError, RuntimeError):
+                # off the main thread, or a signal the platform refuses to
+                # set: the leftover cannot be undone here, so it is reported
+                # without a restore
+                changed[sig] = handler
+                continue
+            changed[sig] = handler
+        return changed
+
     async def _teardown(self) -> None:
         print("\n== teardown — unload everything, then prove no residue ==")
         # A revl-owned component whose own disposer raises must not cost the
@@ -3062,6 +3130,12 @@ class _Driver:
             await self._dispose_all(self.ir)
         except BaseException as exc:  # noqa: BLE001 (reported below, then re-raised)
             failure = exc
+        # issue #3445: restore the process signal handlers a host body of an
+        # extern replaced, so the runtime's own exit semantics survive the
+        # composition. A leftover is still reported as residue below, naming
+        # the signal; the restore makes the process genuinely clean, not just
+        # the report.
+        changed_signals = self._restore_signal_handlers()
         checks = [
             ("registry", self.root.registry.size == 0,
              f"registry.size={self.root.registry.size}"),
@@ -3071,6 +3145,11 @@ class _Driver:
              f"disposables={self.root.fiber._disposables.length} (baseline {self._baseline_disposables})"),
             ("listeners", self._hooks() == self._baseline_hooks,
              "event hooks back to baseline"),
+            ("signals", not changed_signals,
+             "; ".join(f"{signal.Signals(sig).name} handler left installed, "
+                       f"restored to its boot handler"
+                       for sig in sorted(changed_signals))
+             or "process signal handlers back to baseline"),
             ("inverse residue", not self._compensation_residue,
              f"{len(self._compensation_residue)} inverse failure(s) recorded"),
         ]
