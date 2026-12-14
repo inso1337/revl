@@ -423,6 +423,10 @@ def recording_reads():
         _READS.pop()
 
 
+# Directory names whose files are never pinned: an installed environment.
+_ENV_DIRS = frozenset({".venv", "venv", "site-packages"})
+
+
 def tree_file(path: str) -> str | None:
     """`path` as a repo-relative source name, or None when it is not a file
     in the checkout. A byte-compiled module is mapped back to its source,
@@ -432,6 +436,12 @@ def tree_file(path: str) -> str | None:
     except (ValueError, OSError):
         return None
     parts = rel.parts
+    # A virtualenv inside the clone (CI's `backends/python/.venv`, a
+    # contributor's `.venv`) is environment, not source: pinning its files
+    # makes the record describe one machine. Skipped like a byte-compiled
+    # module is mapped back to its source.
+    if any(part in _ENV_DIRS for part in parts[:-1]):
+        return None
     if len(parts) >= 2 and parts[-2] == "__pycache__":
         rel = Path(*parts[:-2], parts[-1].split(".", 1)[0] + ".py")
     if not (ROOT / rel).is_file():
@@ -1286,12 +1296,12 @@ def render_markdown(report: dict) -> str:
     w("/tmp/revl-venv/bin/python tools/census_artifact.py --check")
     w("```")
     w("")
-    w("The venv goes **outside** the checkout, and that is not tidiness. The")
-    w("census measures its inputs rather than listing them, through an audit")
-    w("hook on every file the run opens, so a `.venv` inside the clone puts")
-    w("pytest's own modules into that set: the pins gain files no record pins,")
-    w("and `--check` then fails on `pins.jsonl` over your environment rather")
-    w("than the census. Anywhere outside the clone works. `pytest` is there")
+    w("The census measures its inputs rather than listing them, through an")
+    w("audit hook on every file the run opens. A file under a `.venv`, `venv`")
+    w("or `site-packages` directory is environment, not source, and is never")
+    w("pinned, so a venv inside the clone (CI's `backends/python/.venv`) does")
+    w("not reach `pins.jsonl`; a venv outside it is still the tidy choice.")
+    w("`pytest` is there")
     w("because the census imports the reference classifier from")
     w("`tests/test_selfhost_lower.py` instead of copying it, so it cannot drift")
     w("into disagreeing with the oracle about what it is classifying.")

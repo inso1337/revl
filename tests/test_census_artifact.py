@@ -734,6 +734,23 @@ def test_a_bytecode_read_is_pinned_as_its_source(artifact):
     assert artifact.tree_file("/definitely/not/in/the/tree.py") is None
 
 
+def test_a_venv_inside_the_clone_is_never_pinned(artifact, tmp_path, monkeypatch):
+    """CI installs the python backend into `backends/python/.venv` inside the
+    checkout, so a census run there opened pytest's own modules and pinned
+    them; every other checkout then failed `--check` on files it never has."""
+    monkeypatch.setattr(artifact, "ROOT", tmp_path)
+    src = tmp_path / "tools" / "x.py"
+    src.parent.mkdir(parents=True)
+    src.write_text("x = 1\n")
+    assert artifact.tree_file(str(src)) == "tools/x.py"
+    for env in (".venv", "venv"):
+        mod = (tmp_path / "backends" / "python" / env / "lib" / "python3.12"
+               / "site-packages" / "_pytest" / "__init__.py")
+        mod.parent.mkdir(parents=True)
+        mod.write_text("")
+        assert artifact.tree_file(str(mod)) is None, env
+
+
 def test_the_published_rows_add_up_to_the_published_table(committed):
     c = committed["census"]
     counts: dict[str, int] = {}
