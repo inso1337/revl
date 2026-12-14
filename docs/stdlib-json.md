@@ -92,8 +92,9 @@ there, never the value it found: `path` is a JSON path (`$.inner.weight`,
 the JSON kind that stood in its place (`string`, `null`, `missing`, ...). A
 map key or a member name in a path goes through the same secret scrub as
 every other diagnostic. A decode reports the first error it meets, and that
-error is the same on every tier: declared members are checked in declared
-order, and extra members and `Map` entries in sorted key order.
+error is the same on every tier: extra members are reported first, in sorted
+key order, then declared members in declared order; `Map` entries are checked
+in sorted key order.
 
 Refused at compile time, with the gate's wording (G4, category
 `validated`): a `Map` whose keys are not `Str`, a `Result` (JSON has no tag
