@@ -50,6 +50,16 @@ revl refuses.)
 - `push`/`concat` are **persistent** (value semantics): consistent with
   capture-by-value and G6: no revl value is ever mutated in place. Rebind:
   `out = out.push(v)`.
+- A statement that calls a builtin method and drops its result is refused,
+  code `DROPPED_VALUE` (issue #3448). `xs.push(v)` on its own line used to
+  compile on every tier and leave `xs` as it was; it now names `push` and the
+  rebinding to write, `xs = xs.push(v)`. The rule covers every method in this
+  table (`m.set(k, v)`, `s.trim()`, `xs.slice(0, 1)`...), in a `fn` or `test`
+  body and in a component's effect-block setup, and to every arm's value of a
+  `match` or conditional expression used as a statement. A host handle keeps its own
+  verbs: `m.remove(k)` on `let m = effect Map.new() undo m.drop()` is an
+  effect and compiles. A bare call of a user `fn` (`f(x)` as a statement) is
+  not refused by this rule.
 - `.length` also works in property position (the existing `len` node).
 - List element read is indexing (`xs[i]`), not a method. A **negative index
   FAULTS** on every tier: there is no wrap and no silent `undefined` (issue

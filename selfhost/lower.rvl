@@ -19638,6 +19638,94 @@ fn fb_type_refuse(v: Str, line: Int, scope: List[Bind], tys: List[Bind]) -> FbR 
   return { v: mk_verd(v, line), scope: scope, tys: tys }
 }
 
+// ---- a dropped builtin result (issue #3448) --------------------------------
+//
+// `lower._refuse_dropped_builtin`: an expression statement that is a builtin
+// method call on a value computes a new value and drops it, so it is refused
+// (DROPPED_VALUE) with the reference's message byte for byte. A host handle
+// keeps its own verbs (`m.remove(k)` on `let m = Map.new()` is an effect), and
+// a receiver whose type the walk cannot pin to a stdlib value is left to the
+// reference's own HOST-METHOD refusal: only a call the reference lowers as a
+// builtin reaches the check.
+fn fb_spell(e: Expr) -> Str {
+  let n = callee_name(e)
+  if (n != "") { return n }
+  let f = match e { Field(fd) => fd, _ => tk_no_field(), }
+  if (f.name == "") { return "" }
+  let b = fb_spell(f.target)
+  if (b == "") { return "" }
+  return b.concat(".").concat(f.name)
+}
+fn fb_dropped_copy(m: Str) -> Str {
+  if (m == "push") { return "list" }
+  if (m == "set" || m == "remove") { return "map" }
+  return ""
+}
+fn fb_dropped_call(c: CallN, scope: List[Bind], tys: List[Bind]) -> Str {
+  let f = match c.target { Field(fd) => fd, _ => tk_no_field(), }
+  if (f.name == "" || !is_builtin_method(f.name)) { return "" }
+  if (fb_host_value(f.target, scope)) { return "" }
+  let ty = tk_infer(f.target, tys).ty
+  if (ty == "" || tk_wild(ty) || tk_is_host_family(ty)) { return "" }
+  let h = tkp_head(ty)
+  if (!value_method_head(h) && h != "Value") { return "" }
+  let recv = fb_spell(f.target)
+  var call = "this `".concat(f.name).concat("` call")
+  if (recv != "") {
+    call = "`".concat(recv).concat(".").concat(f.name)
+      .concat(c.args.length() > 0 ? "(…)`" : "()`")
+  }
+  let copy = fb_dropped_copy(f.name)
+  if (copy == "") {
+    return tagged("DROPPED_VALUE", call.concat(" computes a value and this line drops it: `")
+      .concat(f.name).concat("` changes nothing on its own"))
+  }
+  let who = recv == "" ? "its receiver" : "`".concat(recv).concat("`")
+  return tagged("DROPPED_VALUE", call.concat(" builds a new ").concat(copy)
+    .concat(" and this line drops it: `").concat(f.name)
+    .concat("` does not change ").concat(who))
+}
+// The values a statement drops: its own expression, and every arm's value
+// of a `match` or conditional expression used as the statement. A block
+// arm's tail is its value; the arm's `let`s are bound before it is judged,
+// and the arm's binder is bound to an unknown type, so a receiver the walk
+// cannot type is left alone.
+fn fb_dropped(e: Expr, scope: List[Bind], tys: List[Bind]) -> Str {
+  return match e {
+    Call(c) => fb_dropped_call(c, scope, tys),
+    Match(m) => fb_dropped_arms(m.arms, 0, scope, tys),
+    If(x) => ct_first(fb_dropped(x.then_, scope, tys), fb_dropped(x.els, scope, tys)),
+    _ => "",
+  }
+}
+fn fb_dropped_arms(arms: List[ArmN], i: Int, scope: List[Bind], tys: List[Bind]) -> Str {
+  if (i >= arms.length()) { return "" }
+  let a = arms[i]
+  var sc = scope
+  var ty = tys
+  if (a.bind != "") {
+    sc = tenv_put(sc, a.bind, "let")
+    ty = tenv_put(ty, a.bind, "")
+  }
+  var v = ""
+  if (a.isBlk) {
+    var k = 0
+    while (k < a.blk.length()) {
+      let l = a.blk[k]
+      let birth = l.mutable ? "var" : (fb_host_value(l.value, sc) ? "host" : "let")
+      let lt = l.ty != "" ? l.ty : tk_infer(l.value, ty).ty
+      sc = tenv_put(sc, l.name, birth)
+      ty = tenv_put(ty, l.name, lt)
+      k += 1
+    }
+    v = fb_dropped(a.blkTail, sc, ty)
+  } else {
+    v = fb_dropped(a.body, sc, ty)
+  }
+  if (v != "") { return v }
+  return fb_dropped_arms(arms, i + 1, scope, tys)
+}
+
 // The walk. A "bail" ends THIS block with no verdict: an unmodelled statement may
 // bind a name, so nothing after it in the same scope can be judged — but a block
 // never leaks a binding outward, so an enclosing scope carries on unaffected.
@@ -19787,6 +19875,8 @@ fn fb_walk(steps: List[FbStep], i: Int, scope: List[Bind], tys: List[Bind],
     if (r.v != "") { return fb_type_refuse(r.v, s.line, scope, tys) }
     let lo = tk_low(s.value, tys)
     if (lo != "") { return fb_type_refuse(lo, s.line, scope, tys) }
+    let dv = fb_dropped(s.value, scope, tys)
+    if (dv != "") { return fb_type_refuse(dv, s.line, scope, tys) }
     return fb_walk(steps, i + 1, scope, tys, ret)
   }
   if (s.kind == "assert") {
@@ -38732,6 +38822,16 @@ component Worker provides task: Task {
 }""") == ""
 }
 
+test "a dropped push in a match arm is refused (DROPPED_VALUE)" {
+  let v = admit_src("""fn f(o: Opt[Int]) -> Int { var xs: List[Int] = []  match o { Some(v) => { xs.push(v) }, None => 0, }  return 0 }""")
+  assert v == "DROPPED_VALUE|`xs.push(…)` builds a new list and this line drops it: `push` does not change `xs`"
+}
+
+test "a dropped push on a var list is refused (DROPPED_VALUE)" {
+  let v = admit_src("""fn f() -> Int { var xs: List[Int] = []  xs.push(1)  return xs.length() }""")
+  assert v == "DROPPED_VALUE|`xs.push(…)` builds a new list and this line drops it: `push` does not change `xs`"
+}
+
 test "a duplicate let in one straight-line scope is refused (G6)" {
   let v = admit_src("fn pick(x: Int) -> Int { let y = x  let y = 0  return y }")
   assert v == "G6|`y` is already declared in this function"
@@ -38837,6 +38937,10 @@ component C provides s: S {
   provide s { fn go(k) = 1 }
 }""")
   assert v == "G4|the `undo` of `let store = effect Map.new(...)` must release THAT handle: write `undo store.drop()`"
+}
+
+test "a host map's remove is an effect, not a dropped value" {
+  assert admit_src("""fn f(k: Str) -> Int { let m = Map.new()  m.insert(k, "v")  m.remove(k)  return 0 }""") == ""
 }
 
 test "a host-provenance let may be reassigned (reference admits)" {
