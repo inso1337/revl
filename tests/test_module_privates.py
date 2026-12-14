@@ -118,7 +118,9 @@ def test_pub_duplicate_across_modules_still_refuses(tmp_path):
         'use "./b.rvl" { foo }\n'
         "pub fn g() -> Int { return foo() }\n"
     )
-    with pytest.raises(RevlError, match="duplicate function `foo`"):
+    # issue #3831: refused at the file that imports both, naming both modules
+    with pytest.raises(RevlError, match="`foo` is imported from ./a.rvl on "
+                                        "line 1 and from ./b.rvl on line 2"):
         compile_files([str(tmp_path / "root.rvl")])
 
 
@@ -263,9 +265,11 @@ def test_two_same_named_pub_fns_imported_into_one_file_names_both_modules(tmp_pa
     with pytest.raises(RevlError) as excinfo:
         compile_files([str(tmp_path / "c.rvl")])
     message = str(excinfo.value)
-    assert "duplicate function `label`" in message, message
-    assert str(tmp_path / "a.rvl") in message, message
-    assert str(tmp_path / "b.rvl") in message, message
+    # issue #3831: refused at the importing file, by the paths it wrote
+    assert message.startswith(str(tmp_path / "c.rvl") + ":2: "), message
+    assert ("`label` is imported from ./a.rvl on line 1 and from ./b.rvl on "
+            "line 2") in message, message
+    assert "`label as other_label`" in message, message
     assert "is not a case of" not in message, message
 
 

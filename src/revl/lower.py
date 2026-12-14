@@ -1864,7 +1864,8 @@ def _lower_type_decls(program: Program, filename: str) -> dict:
             # duplicate service across files does
             raise RevlError(
                 decl_file, decl.line,
-                f"duplicate type `{decl.name}` (also declared in {first_file}:{first_line})")
+                f"duplicate type `{decl.name}` (also declared in {first_file}:{first_line})",
+                **_duplicate_advice(program, "type", decl.name))
         declared_at[decl.name] = (decl_file, decl.line)
         if decl.name == PRINCIPAL:
             # item 457 S2 (docs/design/457-endpoint-one-definition.md,
@@ -2282,6 +2283,14 @@ def _same_file_two_copies(a: str, b: str) -> bool:
         return False
 
 
+def _duplicate_advice(program: Program, namespace: str, name: str) -> dict:
+    """The `hint` and `fix` of a duplicate that an import alias resolves: one
+    file sees two declarations of `name` and a `use` list brought one of them
+    there (issue #3831). Empty for every other duplicate."""
+    advice = program.duplicate_advice.get((namespace, name))
+    return {"hint": advice[0], "fix": advice[1]} if advice else {}
+
+
 def _duplicate_symbol_message(kind: str, name: str,
                               first_file: str, second_file: str) -> str:
     """A duplicate-symbol message that names BOTH declaring files by absolute
@@ -2413,7 +2422,8 @@ def _lower_fns(program: Program, filename: str, types: dict | None = None,
             raise RevlError(
                 decl_file, decl.line,
                 _duplicate_symbol_message("function", decl.name,
-                                          first_file, decl_file))
+                                          first_file, decl_file),
+                **_duplicate_advice(program, "value", decl.name))
         seen[decl.name] = decl_file
     # Install the block-arm lift sink for the duration of fn-body lowering: a
     # statement-block match arm is lambda-lifted into a synthetic helper fn
@@ -5434,7 +5444,8 @@ def _lower_externs(program: Program, filename: str, types: dict,
             raise RevlError(
                 decl_file, decl.line,
                 _duplicate_symbol_message("extern", decl.name,
-                                          first_file, decl_file))
+                                          first_file, decl_file),
+                **_duplicate_advice(program, "value", decl.name))
         seen[decl.name] = decl_file
         if decl.classification == "acquire" and decl.undo is None:
             raise RevlError(
@@ -8320,9 +8331,11 @@ def _lower_pure_expr_node(expr, scope: dict, callables: set, alias_fns: dict,
                     f"`{alias}.{name}` is not a public function in module `{alias}`",
                     hint=f"`use ... as {alias}` imports only `pub` declarations (G1)",
                 )
+            # issue #3831: the alias table maps the written name to the
+            # spelling the declaration has in the merged program
             return {
                 "kind": "call",
-                "callee": {"kind": "var", "name": name},
+                "callee": {"kind": "var", "name": alias_fns[alias][name]},
                 "args": [_lower_pure_expr(a, scope, callables, alias_fns, filename, type_env, types) for a in expr.args],
             }
     if isinstance(expr, ExprLit):

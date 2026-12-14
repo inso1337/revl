@@ -101,8 +101,9 @@ path, which is what the resolution needs:
   Where the result would differ from the reference, the driver returns
   `REFUSED|LINK|<message>` instead of emitting different source:
   - an appended extern whose name the document already declares as an extern or
-    function (the reference renames colliding private names apart, this driver
-    does not);
+    function (the reference renames colliding private names apart, and a `pub`
+    name two modules each import from a different module, issue #3831; this
+    driver does not);
   - a pure dependency that carries anything but externs, which the reference
     merges and this driver does not: any IR section beyond `ir_version`,
     `services`, `components` and `externs` (functions, types, secrets, tests),

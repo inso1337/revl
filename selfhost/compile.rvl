@@ -1343,8 +1343,10 @@ type UlLinked = { ir: Str, refusal: Str }
 // closure appended (issue #2181), in closure order, or a `LINK|<message>`
 // refusal where the result would differ from the reference's. The reference's
 // privacy pass renames a PRIVATE extern whose bare name collides across the
-// included modules; this driver does not rename, so a collision is refused
-// rather than emitted twice under one name. A dependency carrying anything but
+// included modules, and a `pub` one two modules each import from a different
+// module (issue #3831: a `pub` name is scoped to its importers); this driver
+// does not rename, so a collision is refused rather than emitted twice under
+// one name. A dependency carrying anything but
 // externs, and an alias import, are refused by `ul_pure_closure`.
 fn ul_link_externs(ir: Str, source: Str, path: Str) -> UlLinked {
   let closure = ul_pure_closure(source, path)
@@ -1357,7 +1359,7 @@ fn ul_link_externs(ir: Str, source: Str, path: Str) -> UlLinked {
     if (clash != "") {
       return { ir: ir, refusal: "LINK|extern `".concat(clash).concat("` of `")
         .concat(closure.paths[i])
-        .concat("` collides with a declaration of the same name, and the native link does not rename module-private declarations apart") }
+        .concat("` collides with a declaration of the same name, and the native link does not rename same-named declarations apart") }
     }
     out = ul_append_externs(out, items)
     i += 1
@@ -2871,17 +2873,166 @@ fn ad_use_refusal(ts: List[Token], i: Int, path: Str) -> Str {
     return at.concat("cannot find imported module `").concat(target).concat("`")
   }
   if (!ad_kind(ts, i + 2, "{")) { return "" }
-  let decls = ad_decls(lex_src(read_module_text(dep)))
+  let dep_ts = lex_src(read_module_text(dep))
+  let decls = ad_decls(dep_ts)
   var named: List[Str] = []
   var j = i + 3
   while (ad_kind(ts, j, "ident")) {
     let why = ad_name_refusal(decls, ts[j].text, dep)
     if (why != "") { return at.concat(why) }
-    if (ul_has(decls.values, ts[j].text)) { named = named.push(ts[j].text) }
+    // `name as local` binds the local name (issue #3455)
+    let aliased = ad_kw(ts, j + 1, "as") && ad_kind(ts, j + 2, "ident")
+    let local = aliased ? ts[j + 2].text : ts[j].text
+    let twice = ad_two_imports_refusal(ts, i, path, ts[j].text, local,
+                                       ad_import_kind(dep_ts, decls, ts[j].text), dep)
+    if (twice != "") { return at.concat(twice) }
+    if (ul_has(decls.values, ts[j].text)) { named = named.push(local) }
     j += 1
+    if (aliased) { j += 2 }
     if (ad_kind(ts, j, ",")) { j += 1 }
   }
   return ad_declared_locally_refusal(ad_decls(ts), named, target, ts[i].line)
+}
+
+// The names the module tokens `ts` declare at the top level as `pub <head>
+// NAME`, `head` being "fn" or "type". A `pub fn|async NAME` is named past its
+// colour marker; a `pub extern ... fn` is not a `pub fn`.
+fn ad_pub_named(ts: List[Token], head: Str) -> List[Str] {
+  var out: List[Str] = []
+  var depth = 0
+  var i = 0
+  while (i < ts.length()) {
+    let k = ts[i].kind
+    if ((k == "{") || (k == "[") || (k == "(")) { depth += 1 }
+    if ((k == "}") || (k == "]") || (k == ")")) { depth -= 1 }
+    if ((depth == 0) && ad_kw(ts, i, "pub") && ad_kw(ts, i + 1, head)) {
+      let poly = (ad_tok(ts, i + 2).text == "|") && ad_kw(ts, i + 3, "async")
+      let at_name = poly ? i + 4 : i + 2
+      if (ad_kind(ts, at_name, "ident")) { out = out.push(ts[at_name].text) }
+    }
+    i += 1
+  }
+  return out
+}
+
+// Issue #3831. The namespace a name imported from the module `ts` (declarations
+// `decls`) is bound in: "value" for a `pub fn` or a `pub extern`, "type" for a
+// `pub type`, "" for a service, which binds no name. Read in the reference's
+// order (`compiler.py::_import_named`): a fn, then a type, then an extern.
+fn ad_import_kind(ts: List[Token], decls: AdDecls, name: Str) -> Str {
+  if (ul_has(ad_pub_named(ts, "fn"), name)) { return "value" }
+  if (ul_has(ad_pub_named(ts, "type"), name)) { return "type" }
+  if (ul_has(decls.values, name)) { return "value" }
+  return ""
+}
+
+// The last segment of the path `path`.
+fn ad_base(path: Str) -> Str {
+  var at = 0
+  var next = ul_find(path, "/", 0)
+  while (next >= 0) {
+    at = next + 1
+    next = ul_find(path, "/", at)
+  }
+  return path.slice(at, path.length())
+}
+
+// Whether the module paths `a` and `b` are one module to the reference: one
+// path, or two byte-identical copies of a file of one name
+// (`compiler.py::_same_loaded_module_copy`).
+fn ad_same_module(a: Str, b: Str) -> Bool {
+  if (a == b) { return true }
+  return (ad_base(a) == ad_base(b)) && (read_module_text(a) == read_module_text(b))
+}
+
+// The local names the `use` lists of the module tokens `ts` bind: `name`, or
+// `local` for `name as local`.
+fn ad_use_locals(ts: List[Token]) -> List[Str] {
+  var out: List[Str] = []
+  var depth = 0
+  var k = 0
+  while (k < ts.length()) {
+    let tk = ts[k].kind
+    if ((tk == "{") || (tk == "[") || (tk == "(")) { depth += 1 }
+    if ((tk == "}") || (tk == "]") || (tk == ")")) { depth -= 1 }
+    if ((depth == 0) && ad_kw(ts, k, "use") && ad_kind(ts, k + 1, "string") && ad_kind(ts, k + 2, "{")) {
+      var j = k + 3
+      while (ad_kind(ts, j, "ident")) {
+        let aliased = ad_kw(ts, j + 1, "as") && ad_kind(ts, j + 2, "ident")
+        out = out.push(aliased ? ts[j + 2].text : ts[j].text)
+        j += 1
+        if (aliased) { j += 2 }
+        if (ad_kind(ts, j, ",")) { j += 1 }
+      }
+    }
+    k += 1
+  }
+  return out
+}
+
+// A name to suggest in place of `local` that the module tokens `ts` do not
+// already bind (`compiler.py::_unbound_name`): `OtherCtx` for a type,
+// `other_ind` for a fn or an extern, numbered when a `use` list or a
+// declaration of the module has that word.
+fn ad_unbound_name(ts: List[Token], local: Str, kind: Str) -> Str {
+  let decls = ad_decls(ts)
+  let locals = ad_use_locals(ts)
+  let base = kind == "type" ? "Other".concat(local) : "other_".concat(local)
+  var candidate = base
+  var number = 1
+  while (ul_has(locals, candidate) || ul_has(decls.open, candidate) || ul_has(decls.fns, candidate)
+         || ul_has(decls.types, candidate) || ul_has(decls.externs, candidate)) {
+    number += 1
+    candidate = base.concat(number.to_str())
+  }
+  return candidate
+}
+
+// Issue #3831: a `pub` name is scoped to the modules that import it, so the one
+// clash left is a file that sees two declarations under one word: the same
+// local name bound, in one namespace, by two `use` lists naming two
+// declarations (`compiler.py::_bind_import`). `name` is imported as `local`, in
+// namespace `kind`, from the module at `dep` by the `use` at token `i` of the
+// importer `ts` at `path`; refused when an earlier `use` of `ts` binds `local`
+// in that namespace to another module's declaration, or to another declaration
+// of the same module, "" otherwise.
+fn ad_two_imports_refusal(ts: List[Token], i: Int, path: Str, name: Str, local: Str,
+                          kind: Str, dep: Str) -> Str {
+  if (kind == "") { return "" }
+  var depth = 0
+  var k = 0
+  while (k < i) {
+    let tk = ts[k].kind
+    if ((tk == "{") || (tk == "[") || (tk == "(")) { depth += 1 }
+    if ((tk == "}") || (tk == "]") || (tk == ")")) { depth -= 1 }
+    if ((depth == 0) && ad_kw(ts, k, "use") && ad_kind(ts, k + 1, "string") && ad_kind(ts, k + 2, "{")) {
+      var j = k + 3
+      while (ad_kind(ts, j, "ident")) {
+        let aliased = ad_kw(ts, j + 1, "as") && ad_kind(ts, j + 2, "ident")
+        let bound = aliased ? ts[j + 2].text : ts[j].text
+        if (bound == local) {
+          let prior = module_path(path, ts[k + 1].text)
+          // one declaration of one module imported twice is not a clash
+          if ((prior != "") && (!ad_same_module(prior, dep) || (ts[j].text != name))) {
+            let prior_ts = lex_src(read_module_text(prior))
+            if (ad_import_kind(prior_ts, ad_decls(prior_ts), ts[j].text) == kind) {
+              let other = ad_unbound_name(ts, local, kind)
+              return "`".concat(local).concat("` is imported from ").concat(ts[k + 1].text)
+                .concat(" on line ").concat(ts[k].line.to_str()).concat(" and from ")
+                .concat(ts[i + 1].text).concat(" on line ").concat(ts[i].line.to_str())
+                .concat("; give one of them another name in its `use` list: `")
+                .concat(name).concat(" as ").concat(other).concat("`")
+            }
+          }
+        }
+        j += 1
+        if (aliased) { j += 2 }
+        if (ad_kind(ts, j, ",")) { j += 1 }
+      }
+    }
+    k += 1
+  }
+  return ""
 }
 
 // Issue #3364: a fn or extern that a `use` list imports may not also be declared
@@ -3461,6 +3612,25 @@ test "the driver resolves `use` only when it is given a document path (issue #20
   let own = "{\"services\": {\"C\": {\"m\": {}}}}"
   assert ul_append_service(own, "A", "{\"m\": {}}") == "{\"services\": {\"C\": {\"m\": {}}, \"A\": {\"m\": {}}}}"
   assert ul_append_service("{\"services\": {}}", "A", "{\"m\": {}}") == "{\"services\": {\"A\": {\"m\": {}}}}"
+}
+
+test "the namespace an imported name is bound in, and one module under two paths (issue #3831)" {
+  let nl = str_newline()
+  let src = "pub type Row = { id: Int }".concat(nl)
+    .concat("pub fn width(r: Row) -> Int { return r.id }").concat(nl)
+    .concat("pub extern pure fn raw(x: Int) -> Int = @py { return x }").concat(nl)
+    .concat("fn hidden() -> Int { return 1 }").concat(nl)
+    .concat("pub service Store { fn put(x: Int) -> Str }").concat(nl)
+  let ts = lex_src(src)
+  let decls = ad_decls(ts)
+  assert ad_import_kind(ts, decls, "Row") == "type"
+  assert ad_import_kind(ts, decls, "width") == "value"
+  assert ad_import_kind(ts, decls, "raw") == "value"
+  assert ad_import_kind(ts, decls, "Store") == ""
+  assert ad_import_kind(ts, decls, "hidden") == ""
+  assert ad_base("/a/b/str.rvl") == "str.rvl"
+  assert ad_base("str.rvl") == "str.rvl"
+  assert ad_same_module("/a/str.rvl", "/a/str.rvl")
 }
 
 test "a used module's extern section is appended at the IR's top level (issue #2181)" {
