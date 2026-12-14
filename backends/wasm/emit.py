@@ -7691,6 +7691,17 @@ def prune_unreachable_funcs(wat: str) -> str:
     return out
 
 
+def _refuse_test_defer(ir: dict) -> None:
+    """A test body's `defer` (issue #3461) is lowered on py and ts only. This
+    tier says so by name (TIER_REFUSED) rather than dropping the call."""
+    for test in ir.get("tests") or []:
+        if any(step.get("step") == "defer" for step in test.get("body") or []):
+            raise EmitError(
+                f"test {test.get('name')!r}: `defer` is not lowered on the wasm "
+                f"tier (TIER_REFUSED). This check is not available on the `wasm` "
+                f"tier yet: run it on py or ts, or drop the form for this tier.")
+
+
 def emit(ir: dict, record: bool = False, prune: bool = True) -> dict[str, str]:
     """Lower one IR document to WAT modules (v1 components, v3 types/fns).
 
@@ -7708,6 +7719,7 @@ def emit(ir: dict, record: bool = False, prune: bool = True) -> dict[str, str]:
     if not isinstance(ir, dict):
         raise EmitError("IR document must be a dict")
     ir = _dedup_colour_erased_poly_externs(ir)  # item 388, stage 6
+    _refuse_test_defer(ir)
     _refuse_holes(ir)
     _refuse_deferred_emissions(ir)
     _refuse_validated_emissions(ir)

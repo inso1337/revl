@@ -1183,3 +1183,45 @@ pub fn is_checked_form(m: Str) -> Bool {
   return m == "checked_add" || m == "checked_sub" || m == "checked_mul"
       || is_checked_div(m)
 }
+
+// ---------------------------------------------- `defer` in a test (#3461)
+// `_DEFER_HARNESS`: a test's `defer` calls run when its body ends, last first,
+// and every one runs even when an earlier one raised. Emitted once, after the
+// lifecycle harness, only when some test body holds a `defer` step.
+pub fn defer_harness() -> List[Str] {
+  return ["def _revl_run_deferred(deferred, failure):",
+    "    raised = []",
+    "    while deferred:",
+    "        source, call = deferred.pop()",
+    "        try:",
+    "            call()",
+    "        except Exception as error:",
+    "            raised.append(f\"deferred `{source}` raised {type(error).__name__}: {error}\")",
+    "    if not raised or (failure is not None and not isinstance(failure, Exception)):",
+    "        return",
+    "    if failure is None:",
+    "        raise AssertionError(\"\n\".join(raised))",
+    "    if isinstance(failure, AssertionError):",
+    "        head = str(failure).strip() or \"assertion failed\"",
+    "    else:",
+    "        head = f\"{type(failure).__name__}: {failure}\"",
+    "    raise AssertionError(\"\n\".join([head] + raised)) from failure",
+    "", ""]
+}
+
+// `_emit_deferring_body`'s wrap: `body` is the test body already rendered one
+// level in from `pad` (the body's own indent), so the `defer` calls it reached
+// run when it ends.
+pub fn defer_wrap(body: List[Str], pad: Str) -> List[Str] {
+  return [pad.concat("_revl_deferred = []"), pad.concat("try:")].concat(body)
+    .concat([pad.concat("except BaseException as _revl_failure:"),
+             pad.concat("    _revl_run_deferred(_revl_deferred, _revl_failure)"),
+             pad.concat("    raise"),
+             pad.concat("_revl_run_deferred(_revl_deferred, None)")])
+}
+
+// `_defer_line`: register one `defer` step's call (`call` already rendered).
+pub fn defer_line(source: Str, call: Str) -> Str {
+  return "_revl_deferred.append((".concat(py_repr(source)).concat(", lambda: ")
+    .concat(call).concat("))")
+}

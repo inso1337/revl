@@ -6158,6 +6158,57 @@ def _emit_ts_externs(externs: list, ui_externs: Optional[set] = None,
     return lines
 
 
+# issue #3461: a test's `defer` calls run when its body ends, last first, and
+# every one runs even when an earlier one threw. A deferred call that throws
+# fails a passing test; after a failure its text follows the failure's, one
+# line each. Mirrors `_revl_run_deferred` in the python backend.
+_TS_DEFER_HARNESS = [
+    "function $revl_runDeferred(deferred: Array<[string, () => unknown]>, failed: boolean, failure: unknown): void {",
+    "  const raised: string[] = []",
+    "  while (deferred.length > 0) {",
+    "    const [source, call] = deferred.pop()!",
+    "    try {",
+    "      call()",
+    "    } catch (error) {",
+    "      const what = error instanceof Error ? `${error.name}: ${error.message}` : String(error)",
+    "      raised.push(`deferred \\`${source}\\` raised ${what}`)",
+    "    }",
+    "  }",
+    "  if (raised.length === 0) return",
+    "  if (!failed) throw new Error(raised.join(\"\\n\"))",
+    "  const head = !(failure instanceof Error) ? String(failure)",
+    "    : failure.name === \"Error\" ? failure.message : `${failure.name}: ${failure.message}`",
+    "  throw new Error([head, ...raised].join(\"\\n\"))",
+    "}",
+    "",
+]
+
+
+def _ts_uses_defer(test: dict) -> bool:
+    """True iff a test body holds a `defer` step (issue #3461); the parser
+    admits one only at the top of the body."""
+    return any(step.get("step") == "defer" for step in test.get("body") or [])
+
+
+def _ts_defer_line(step: dict, ctx) -> str:
+    """Register one `defer` step's call; `$revl_runDeferred` runs it."""
+    return (f"$revl_deferred.push([{_string(step.get('source') or '')}, "
+            f"() => {_expr(step['call'], ctx)}])")
+
+
+def _ts_deferring(lines: list[str], pad: str) -> list[str]:
+    """`lines` (a test body whose statements start with `pad`) wrapped so the
+    deferred calls it reached run when it ends (issue #3461)."""
+    return ([f"{pad}const $revl_deferred: Array<[string, () => unknown]> = []",
+             f"{pad}try {{"]
+            + [("  " + line if line else line) for line in lines]
+            + [f"{pad}}} catch ($revl_failure) {{",
+               f"{pad}  $revl_runDeferred($revl_deferred, true, $revl_failure)",
+               f"{pad}  throw $revl_failure",
+               f"{pad}}}",
+               f"{pad}$revl_runDeferred($revl_deferred, false, undefined)"])
+
+
 def _emit_ts_tests(tests: list, types: dict, functions: list, externs: list) -> list[str]:
     ctx = _Ctx(types, functions, externs)
     lines: list[str] = []
@@ -6178,8 +6229,12 @@ def _emit_ts_tests(tests: list, types: dict, functions: list, externs: list) -> 
                     test["body"], None, None), i64_tmp=True)
             body: list[str] = []
             for stmt in test["body"]:
-                _v3_stmt(stmt, test_ctx, body, 2, test_mode=True)
-            lines.extend(_declare_i64_tmp(body))
+                if stmt.get("step") == "defer":
+                    body.append("    " + _ts_defer_line(stmt, test_ctx))
+                else:
+                    _v3_stmt(stmt, test_ctx, body, 2, test_mode=True)
+            body = _declare_i64_tmp(body)
+            lines.extend(_ts_deferring(body, "    ") if _ts_uses_defer(test) else body)
         lines.append("})")
         lines.append("")
     return lines
@@ -6240,6 +6295,9 @@ def _emit_ts_lifecycle_tests(tests: list, types: dict, functions: list,
             body.append("  host.clockReset()")
         body.append("  const $revl_baseline = $revl_snapshotRuntime($revl_root)")
         body.append("  const $revl_fibers = new Map<string, any>()")
+        # issue #3461: the steps are collected apart from the set-up above, so
+        # a body with a `defer` can be wrapped to run the deferred calls
+        head, body = body, []
         for step in test.get("body") or []:
             kind = step.get("step")
             if kind == "load":
@@ -6328,8 +6386,11 @@ def _emit_ts_lifecycle_tests(tests: list, types: dict, functions: list,
                 # lives on the frame (a fresh activation builds a fresh one),
                 # so clearing the map is the whole reset.
                 body.append("  await _revl_settle()")
+            elif kind == "defer":
+                body.append("  " + _ts_defer_line(step, ctx))
             else:  # pragma: no cover — the lowerer's lifecycle steps are all above
                 raise EmitError(f"{where}: unknown lifecycle step {kind!r}")
+        body = head + (_ts_deferring(body, "  ") if _ts_uses_defer(test) else body)
         # One `extend` per region rather than a statement per emitted line: a
         # lifecycle driver is a small number of regions, and the corpus reaches
         # them through a document with in-file tests (issue #1911's
@@ -6668,6 +6729,8 @@ def _emit_v3(ir: dict, *, runtime_import: str,
     if tests:
         pure = [t for t in tests if not t.get("lifecycle")]
         lifecycle = [t for t in tests if t.get("lifecycle")]
+        if any(_ts_uses_defer(t) for t in tests):
+            out.extend(_TS_DEFER_HARNESS)
         if pure:
             out.extend(_emit_ts_tests(pure, types, functions, externs))
         if lifecycle:

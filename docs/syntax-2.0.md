@@ -1018,6 +1018,30 @@ test "put then get roundtrips" {
   functions, algebraic-law property tests for effect inverses
   (`verified effect` requires the checker to find or generate the
   `undo ∘ do = id` witness over the declared value model).
+- `defer <call>` at the top of a `test` or `lifecycle test` body runs the
+  call when the body ends, whether the test passed, failed or raised
+  (issue #3461):
+
+  ```revl sketch
+  test "cleanup" {
+    let id = start()
+    defer stop(id)        // runs after the failed assert below
+    assert id == 2
+  }
+  ```
+
+  Several `defer`s run last first, and each one runs even when an earlier one
+  raised. Only a `defer` the body reached runs, and its call reads its
+  arguments when it runs. A deferred call that raises fails a test that had
+  passed; after a failure, its text follows the failure's. In a `lifecycle
+  test` the deferred calls run before the composition is torn down. The call
+  goes through the same checks as any test-body call (an `acquire` or
+  `deferred` extern behind `defer` is refused with `G4`). `defer` is a
+  contextual word: elsewhere it is a name. Refused with `TEST_FORM`: `defer`
+  in a `fn` or `prop test` (`defer-outside`), inside a block of a test
+  (`defer-nested`), and over an operand that is not a call (`defer-shape`).
+  py and ts run it; go, rust, java and wasm refuse it by name
+  (`TIER_REFUSED`).
 
 ### 7.1 `lifecycle test`: the paradigm's own guarantee, asserted in-language
 

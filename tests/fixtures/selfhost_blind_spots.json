@@ -29,6 +29,9 @@
       "Issue #1369 (item 522 slice 3): the UI transaction unit. emit.py::_ui_transaction_facts groups a computer-use extern's crossings into per-method transaction units, skipping the activation-scoped plan (`key=<activation>`, which the activation frame settles itself), and each unit method opens a lexical scope (`uiScope`, `revlUiCross`). It is live stc-go component emission, which emit_go.rvl excludes, so no emit_go_corpus document can carry it; the runtime proof is backends/go/scenarios/emitted/ui_transaction/exec_test.go.": [
         "key=<activation>"
       ],
+      "Issue #3461: the reference refuses a test body's `defer` by name (`_refuse_test_defer`, TIER_REFUSED) and tests/test_3461_defer.py pins it; the self-host emitter does not refuse it yet.": [
+        "step=defer"
+      ],
       "Issues #1511 and #1592: an extern of `class=emission` that declares `compensate` registers that compensation at every site it is emitted from: an activation `emit` (a `ctx.Effect` compensation entry), a provide-method `emit` and every value position of a provide method (`registerMethodCompensation`, through `revlDeclared` for a `let`, a `return`, an argument or a nested operand), and a timer firing. It is live stc-go component emission, which emit_go.rvl excludes, so no emit_go_corpus document can carry it; the runtime proof is backends/go/scenarios/emitted/extern_compensate/exec_test.go.": [
         "class=emission"
       ],
@@ -142,6 +145,9 @@
       "Issue #1511: an extern of `class=emission` that declares `compensate` is registered at every crossing in a component through `RevlDeclared`. selfhost/emit_java.rvl does not port the registration, so a corpus document declaring one would make the byte-agreement oracle diverge; the runtime proof is backends/java/test_declared_compensate_java.py.": [
         "class=emission"
       ],
+      "Issue #3461: the reference refuses a test body's `defer` by name (`_refuse_test_defer`, TIER_REFUSED) and tests/test_3461_defer.py pins it; the self-host emitter does not refuse it yet.": [
+        "step=defer"
+      ],
       "Item 421 F6 added the Secret[T] runtime registry to the reference java backend (backends/java/emit.py), but the item-199 Path B self-host java emitter (selfhost/emit_java.rvl) has not been extended to it yet; a corpus document reaching these markings would trigger the reference's _SECRET_MODE redaction while the port emits none, reddening the byte-agreement oracle, so they stay a named unported baseline until emit_java.rvl ports the registry.": [
         "secret=<true>",
         "secret_return=<true>"
@@ -176,7 +182,11 @@
     }
   },
   "py": {
-    "blind": {},
+    "blind": {
+      "Issue #3461: `defer` in a test body. No corpus document carries one; tests/test_3461_defer.py holds the self-host emitter byte-equal to the reference on plain and lifecycle tests that do.": [
+        "step=defer"
+      ]
+    },
     "unported": {
       "Capability runtime boundary: emit.py::_ComponentEmitter._expr emits frame.acquire_lease and handle.revoke; _approval_step/_emit_fire implement approval handles/crossings. The port lacks capability-frame lowering. Representative accepted inputs: tests/test_capability_leases.py::_SOURCE and tests/test_approval_typed.py. This is not ordinary effect/witnessed registration.": [
         "kind=lease-acquire",
@@ -233,6 +243,9 @@
       "Issue #1369 (item 522 slice 3): the UI transaction unit. emit.py::_ui_transaction_facts groups a computer-use extern's crossings into per-method transaction units, skipping the activation-scoped plan (`key=<activation>`, which the activation frame settles itself), and each unit method runs its body under `catch_unwind` in a `RevlUiScope`, each computer-use crossing through `revl_ui_cross`. emit_rust.rvl carries no UI transaction unit (the self-host gap of issue #1972). The corpus has no computer-use document with @rs bodies. The runtime proof is backends/rust/test_ui_transaction_rust_1369.py.": [
         "key=<activation>"
       ],
+      "Issue #3461: the reference refuses a test body's `defer` by name (`_refuse_test_defer`, TIER_REFUSED) and tests/test_3461_defer.py pins it; the self-host emitter does not refuse it yet.": [
+        "step=defer"
+      ],
       "Item 421 F6 (#392) added the declared-`Secret[T]` runtime registry to the reference rust backend (backends/rust/emit.py): a `secret` config field is registered at the head of the plugin closure, a `secret` provide-method parameter at the method head, and a `secret_return` extern is wrapped at its origin, with every emitted-runtime sink (the host trace `revl_stream_record` and the WAL descriptor args under `--record`) reading through `revl_redact_text`. The item-199 Path B self-host rust emitter (selfhost/emit_rust.rvl) has not been extended to it yet; a corpus document reaching these markings would trigger the reference's `_SECRET_MODE` redaction while the port emits none, reddening the byte-agreement oracle, so they stay a named unported baseline until emit_rust.rvl ports the registry (item-429(d)).": [
         "secret=<true>",
         "secret_return=<true>"
@@ -267,6 +280,9 @@
   },
   "ts": {
     "blind": {
+      "Issue #3461: `defer` in a test body. No corpus document carries one; tests/test_3461_defer.py holds the self-host emitter byte-equal to the reference on plain and lifecycle tests that do.": [
+        "step=defer"
+      ],
       "lowering represents `Ok(...)` and `Err(...)` as `adt` constructors, not first-class `name` expressions; `tests/fixtures/emit_ts_corpus/branch_edges.rvl` exercises both constructors through the reachable ADT arm, leaving only the emitters' defensive name checks unreachable": [
         "name=Err",
         "name=Ok"
@@ -305,6 +321,9 @@
       ],
       "Issue #1979 (with #1369 item 522 slice 3): `_refuse_ui_transaction_units` reads the computer-use transaction units the frontend computes and refuses the whole document by name \u2014 this tier's method-time compensation is component-instance state drained by `deactivate` (session granularity), never at the unit boundary the frontend computes \u2014 while skipping the activation-scoped plan (`key=<activation>`, which the activation frame settles itself). No wasm corpus document can carry it: a computer-use document is REFUSED rather than emitted, which is exactly what tests/fixtures/emit_wasm_refusals/ui_transaction_unit.rvl records. The runtime proof is tests/test_selfhost_emit_wasm.py::test_a_ui_transaction_unit_is_refused_by_name_on_both_sides.": [
         "key=<activation>"
+      ],
+      "Issue #3461: the reference refuses a test body's `defer` by name (`_refuse_test_defer`, TIER_REFUSED) and tests/test_3461_defer.py pins it; the self-host emitter does not refuse it yet.": [
+        "step=defer"
       ],
       "Issues #1511, #1592 and #1979: an extern of `class=emission` that declares `compensate` registers that compensation at every site it is emitted from \u2014 an activation `emit` compiles it into the activation's static `entries` list, and a provide-method `emit` appends it to the RUNTIME `$__mc_*` accumulator (a method body runs once per request, so a fixed entry list cannot hold it), which `deactivate` drains newest-first on abort and never walks on commit. A declared `compensate` this tier still cannot register is refused by name. All of it is _ComponentEmitter (live component) emission, which the module-only selfhost port does not instantiate, so no emit_wasm_corpus document can carry it; the runtime proof is backends/wasm/test_declared_compensate_1979.py.": [
         "class=emission"

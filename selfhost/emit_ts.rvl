@@ -2074,6 +2074,61 @@ fn uses_lifecycle_abort(ir: Any) -> Bool {
   return false
 }
 
+// ------------------------------------------------ `defer` in a test (#3461)
+// `_TS_DEFER_HARNESS`: a test's `defer` calls run when its body ends, last
+// first, and every one runs even when an earlier one threw. The `$` and `{` of
+// each template hole sit in separate literals, so this file's own lexer does
+// not read them as one.
+fn ts_defer_harness() -> List[Str] {
+  return ["function $revl_runDeferred(deferred: Array<[string, () => unknown]>, failed: boolean, failure: unknown): void {",
+    "  const raised: string[] = []",
+    "  while (deferred.length > 0) {",
+    "    const [source, call] = deferred.pop()!",
+    "    try {",
+    "      call()",
+    "    } catch (error) {",
+    "      const what = error instanceof Error ? `$".concat("{error.name}: $").concat("{error.message}` : String(error)"),
+    "      raised.push(`deferred \\`$".concat("{source}\\` raised $").concat("{what}`)"),
+    "    }",
+    "  }",
+    "  if (raised.length === 0) return",
+    "  if (!failed) throw new Error(raised.join(\"\n\"))",
+    "  const head = !(failure instanceof Error) ? String(failure)",
+    "    : failure.name === \"Error\" ? failure.message : `$".concat("{failure.name}: $").concat("{failure.message}`"),
+    "  throw new Error([head, ...raised].join(\"\n\"))",
+    "}",
+    ""]
+}
+
+fn ts_uses_defer(t: Any) -> Bool {
+  for (st of value_list(value_field(t, "body"))) {
+    if (value_str(value_field(st, "step")) == "defer") { return true }
+  }
+  return false
+}
+
+// `_ts_defer_line`: register one `defer` step's call, at `pad`.
+fn ts_defer_line(st: Any, pad: Str, counter: Int, acx: ACx) -> StmtOut {
+  let r = ts_expr(value_field(st, "call"), counter, acx)
+  return { lines: [pad.concat("$revl_deferred.push([")
+                     .concat(ts_json_dumps(value_str(value_field(st, "source"))))
+                     .concat(", () => ").concat(r.text).concat("])")],
+           counter: r.counter }
+}
+
+// `_ts_deferring`: `lines` (statements starting with `pad`) wrapped so the
+// deferred calls the body reached run when it ends.
+fn ts_defer_wrap(lines: List[Str], pad: Str) -> List[Str] {
+  var out = [pad.concat("const $revl_deferred: Array<[string, () => unknown]> = []"),
+             pad.concat("try {")]
+  for (ln of lines) { out = out.push(ln == "" ? ln : "  ".concat(ln)) }
+  return out.concat([pad.concat("} catch ($revl_failure) {"),
+    pad.concat("  $revl_runDeferred($revl_deferred, true, $revl_failure)"),
+    pad.concat("  throw $revl_failure"),
+    pad.concat("}"),
+    pad.concat("$revl_runDeferred($revl_deferred, false, undefined)")])
+}
+
 fn pure_test_lines(tests: List[Any], module: Map[Str, Str]) -> List[Str] {
   var out = []
   var c = 0
@@ -2089,11 +2144,13 @@ fn pure_test_lines(tests: List[Any], module: Map[Str, Str]) -> List[Str] {
         let acx = { base | empty_lists = empty_list_types(body, [], ""), test_mode = true, i64_tmp = true }
         var lines = []
         for (st of body) {
-          let r = v3_stmt(st, 2, c, acx)
+          let r = value_str(value_field(st, "step")) == "defer"
+            ? ts_defer_line(st, "    ", c, acx) : v3_stmt(st, 2, c, acx)
           lines = lines.concat(r.lines)
           c = r.counter
         }
-        out = out.concat(declare_i64_tmp(lines))
+        let tl = declare_i64_tmp(lines)
+        out = out.concat(ts_uses_defer(t) ? ts_defer_wrap(tl, "    ") : tl)
       }
       out = out.push("})")
       out = out.push("")
@@ -2194,6 +2251,7 @@ fn lifecycle_step(step: Any, services: Any, provided: Any, counter: Int, acx: AC
       "  await _revl_settle()"
     ], counter: counter }
   }
+  if (kind == "defer") { return ts_defer_line(step, "  ", counter, acx) }
   return { lines: [`  <<UNSUPPORTED-LIFECYCLE-STEP:${kind}>>`], counter: counter }
 }
 
@@ -2220,11 +2278,13 @@ fn lifecycle_test_lines(tests: List[Any], services: Any, components: List[Any], 
       if (advances) { body = body.push("  host.clockReset()") }
       body = body.push("  const $revl_baseline = $revl_snapshotRuntime($revl_root)")
       body = body.push("  const $revl_fibers = new Map<string, any>()")
+      var sl = []
       for (st of steps) {
         let r = lifecycle_step(st, services, provided, c, acx)
-        body = body.concat(r.lines)
+        sl = sl.concat(r.lines)
         c = r.counter
       }
+      body = body.concat(ts_uses_defer(t) ? ts_defer_wrap(sl, "  ") : sl)
       out = out.push(`it(${ts_json_dumps(value_str(value_field(t, "name")))}, async () => {`)
       out = out.push("  // drives the composition on a real cordis context and")
       out = out.push("  // proves no residue after LIFO teardown (FR-5 / §7.1). It runs with")
@@ -2468,6 +2528,9 @@ pub fn emit_ts_src(ir: Any) -> Str {
   // The in-file test section: plain tests, then lifecycle drivers. A `fault
   // test` keeps its named marker (issue #1123).
   if (tests.length() > 0) {
+    var defers = false
+    for (t of tests) { defers = defers || ts_uses_defer(t) }
+    if (defers) { out = out.concat(ts_defer_harness()) }
     out = out.concat(pure_test_lines(tests, module))
     out = out.concat(lifecycle_test_lines(tests, value_field(ir, "services"), value_list(value_field(ir, "components")), module))
   }
