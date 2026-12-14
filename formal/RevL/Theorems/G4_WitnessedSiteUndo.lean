@@ -63,7 +63,9 @@ at all. A site the exporter never reaches exports no `SW` row, and this row
 cannot tell the difference between "the rule holds here" and "the export looked
 here and found nothing". `I` rows are emitted per component statement and an
 `EffectStmt`/`LetEffect` always yields one, so the reach is the exporter's, not
-this module's; nothing here proves it.
+this module's; nothing here proves it. One part of the reach is stated here:
+since issue #3339 a site may sit under an `if` arm, and `bodySites` below is
+the walk that descends into both arms, the walk `sw_rows` follows.
 
 **Why the row is still not vacuous.** An absent row is a FAILURE, not a pass.
 `clsOfString` is `none` for a classification this module does not name, the
@@ -189,6 +191,75 @@ theorem witnessed_undo_refused (h : String) (u : List String) (hu : u ≠ []) :
 theorem refused_of_mem (ss : List Site) (s : Site) (hs : s ∈ ss)
     (hbad : ¬ Legal s) : ¬ SwOK ss := fun h => hbad (h s hs)
 
+/-! ### Sites under an `if` arm (issue #3339)
+
+Since #3339 a provide method may register a bracket under an `if` or `else`
+arm, and the checker's witnessed-site guard decides a site there exactly as it
+does at the method's top level (fixture `g4_witnessed_site_undo_in_arm.rvl`).
+The rule is per site and does not read where the site sits, so what has to grow
+is the WALK that gathers the sites: a walk that stops at the method's top-level
+statements gathers no site from the arm and admits the file.
+
+`Step` is a body statement as that walk sees it, and `bodySites` gathers the
+sites of a body, descending into both arms of every `if`. The walk is static:
+an arm's sites are gathered whether or not the arm runs, as the checker decides
+them at lowering. The exporter's `sw_rows` reads the arm sites the same way and
+keys each one by its arm path (`<if index>.then.<n>`, `<if index>.else.<n>`). -/
+
+/-- A body statement as the site walk sees it: an effect site, a statement
+holding no site, or an `if` whose two arms are bodies (an absent `else` is the
+empty body). -/
+inductive Step where
+  | site (s : Site)
+  | other
+  | arm (thn els : List Step)
+
+mutual
+/-- The sites of one statement. -/
+def stepSites : Step → List Site
+  | .site s => [s]
+  | .other => []
+  | .arm thn els => bodySites thn ++ bodySites els
+
+/-- The sites of a body, in order, arms included. -/
+def bodySites : List Step → List Site
+  | [] => []
+  | st :: rest => stepSites st ++ bodySites rest
+end
+
+/-- The walk that stops at the top level: the sites written directly in the
+body, none from an arm. It is here only as the anti-tautology witness. -/
+def topSites : List Step → List Site
+  | [] => []
+  | .site s :: rest => s :: topSites rest
+  | _ :: rest => topSites rest
+
+/-- A site in a `then` arm is a site of any body holding that `if`. -/
+theorem mem_bodySites_then (pre post thn els : List Step) (s : Site)
+    (hs : s ∈ bodySites thn) :
+    s ∈ bodySites (pre ++ Step.arm thn els :: post) := by
+  induction pre with
+  | nil => simp [bodySites, stepSites, hs]
+  | cons st rest ih => simp [bodySites, ih]
+
+/-- A site in an `else` arm is a site of any body holding that `if`. -/
+theorem mem_bodySites_else (pre post thn els : List Step) (s : Site)
+    (hs : s ∈ bodySites els) :
+    s ∈ bodySites (pre ++ Step.arm thn els :: post) := by
+  induction pre with
+  | nil => simp [bodySites, stepSites, hs]
+  | cons st rest ih => simp [bodySites, ih]
+
+/-- **An illegal site under an arm refuses the body.** Wherever the `if` sits
+and whichever arm holds the site. -/
+theorem arm_site_refused (pre post thn els : List Step) (s : Site)
+    (hs : s ∈ bodySites thn ∨ s ∈ bodySites els) (hbad : ¬ Legal s) :
+    ¬ SwOK (bodySites (pre ++ Step.arm thn els :: post)) := by
+  apply refused_of_mem _ s _ hbad
+  rcases hs with h | h
+  · exact mem_bodySites_then pre post thn els s h
+  · exact mem_bodySites_else pre post thn els s h
+
 /-! ### The corpus shapes (tests/fixtures/effect_statement_rules/) -/
 
 /-- `g4_witnessed_site_undo_activation.rvl`: `put_w` (witnessed, inverse
@@ -243,5 +314,27 @@ theorem witnessed_site_undo_not_vacuous :
       ∧ swB [{ refusedMethod with undo := [] }] = true
       ∧ swB [{ refusedMethod with cls := .other }] = true :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- `g4_witnessed_site_undo_in_arm.rvl`: the method body is one `if` with no
+`else`, whose `then` arm calls `put_w` with a site `undo unput`. -/
+def refusedInArmBody : List Step :=
+  [.arm [.site ⟨"put_w", .witnessed, ["unput"]⟩] []]
+
+/-- The same body with the arm's site spelling no `undo`: the admitted shape
+of a witnessed site under an arm. -/
+def admittedInArmBody : List Step :=
+  [.arm [.site ⟨"put_w", .witnessed, []⟩] []]
+
+/-- **Non-vacuity of the arm walk.** The arm-descending walk refuses the
+fixture's body; the same walk admits it once the arm's `undo` is emptied, so
+the verdict is still the `undo` column's; and the top-level walk gathers no
+site from it and admits it, which is the `missed-G4` the arm walk closes. A
+walk that ignored arms, or that refused every arm, fails here. -/
+theorem arm_walk_not_vacuous :
+    swB (bodySites refusedInArmBody) = false
+      ∧ swB (bodySites admittedInArmBody) = true
+      ∧ topSites refusedInArmBody = []
+      ∧ swB (topSites refusedInArmBody) = true :=
+  ⟨rfl, rfl, rfl, rfl⟩
 
 end RevL.G4Witnessed
