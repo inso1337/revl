@@ -20,6 +20,7 @@ a 17 digit float one ulp off.
 from __future__ import annotations
 
 import json
+import keyword
 import os
 import re
 import shutil
@@ -111,6 +112,12 @@ MANGLE = ["lambda", "lambda_", "len", "len_", "foo", "None", "match", "match__",
           "_effect_2", "_timer_3_h", "_timer_3x", "_timer_3", "_timer_3_inflight",
           "_FOO_CONFIG", "__CONFIG", "_CONFIG", "_revl", "_REVLx", "__Revl_a",
           "revl", "_bi", "_bi_", "x_", "print", "Self", "self_", "ctx", "plugin__"]
+# `type` is a soft keyword from Python 3.12 on. The `@py` bodies ask the running
+# interpreter (`keyword.issoftkeyword`), as the reference emitter does, while the
+# `@ts` / `@rs` bodies spell the 3.12 list; on 3.11 the tiers do not agree on it
+# by construction, so it is probed only where the interpreter knows it.
+if not keyword.issoftkeyword("type"):
+    MANGLE = [n for n in MANGLE if n != "type"]
 SPACE = ["  a  ", "\t\nx\r\n", "\x1c\x1dz\x1e\x1f", "\u00a0a\u00a0", "\u3000b\u2003",
          "\ufeffc\ufeff", "\x85d\x85", "", "   ", "a b", "\u200bz\u200b"]
 LINES = ["", "a", "a\n", "a\n\n", "a\nb", "a\r\nb", "a\rb",
