@@ -2376,6 +2376,23 @@ lower to the same IR).
 - `-o`, `--output PATH` - write the result to this path instead of in place
   (single input).
 
+### `revl split`
+
+Report a module split (issue #3899), read-only: nothing is written. Given the
+program's files, the file to split and a set of declarations, it prints the
+closure that must move together (the declarations in the file the selected ones
+transitively reference), the `use` lines the new module takes for names
+declared in other program files, and any name the move would make collide with
+a declaration in another file of the merged program.
+
+- `FILES` (required) - the whole program's `.rvl` files (the merged namespace
+  collisions are read against).
+- `--from FILE` (required) - the file to split; must be one of `FILES`, else
+  exit 1.
+- `--decls A,B,C` (required) - comma-separated declaration names to move;
+  repeatable. An unknown name exits 2 naming it.
+- `--json` - machine-readable report.
+
 ### `revl test`
 
 Compile and run in-file `test` blocks (and `prop test` / `fault test` /
