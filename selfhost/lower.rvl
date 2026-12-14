@@ -1431,10 +1431,11 @@ fn mkstmt_aw(kind: Str, e: Expr, bind: Str, aw: Bool, ty: Str) -> Stmt {
 // A `spawn <target>` acquisition bound to handle `bn`. It is an `effect`
 // statement (an acquisition, an action for the prelude rule); its expression is
 // an inert placeholder — the spawn's admission is decided from `spawnTarget`,
-// not by walking an expression parser.rvl cannot produce.
-fn mkstmt_spawn(bn: Str, target: Str) -> Stmt {
+// not by walking an expression parser.rvl cannot produce. `ty` is the type
+// written on the handle, "" when none (issue #3439).
+fn mkstmt_spawn(bn: Str, target: Str, ty: Str) -> Stmt {
   return { kind: "effect", e: int_lit0(), bind: bn, spawnTarget: target,
-           awaited: false, line: 0, inTimer: false, bindTy: "", edge: "" }
+           awaited: false, line: 0, inTimer: false, bindTy: ty, edge: "" }
 }
 
 // An UNBOUND `effect spawn <target>` (no `let` handle). A spawn's inverse is the
@@ -1709,9 +1710,16 @@ fn p_stmt_run(ts: List[Token], lo: Int, hi: Int) -> SRun {
   if (t.kind == "kw" && (t.text == "let" || t.text == "var")) {
     var eq = lo + 2
     var ann = ""
+    // issue #3439: an acquisition binding keeps the type AS WRITTEN, since
+    // what it is held to is the acquisition's family (`ea_verdict`) and the
+    // reference's sentence spells the annotation unchanged
+    var annW = ""
     if (atk(ts, eq, ":")) {
       let ta = type_at(ts, eq + 1)
-      if (ta.ok) { ann = taint_strip(ta.ty) }
+      if (ta.ok) {
+        ann = taint_strip(ta.ty)
+        annW = ta.ty
+      }
       eq = ta.i
     }
     if (!atk(ts, eq, "=")) {
@@ -1762,7 +1770,7 @@ fn p_stmt_run(ts: List[Token], lo: Int, hi: Int) -> SRun {
         return mk_srun([mkstmt("skip", int_lit0())], hi)
       }
       let q = skip_sub_quals(ts, sh.i, hi)
-      var subs: List[Stmt] = [sub_head_stmt(mkstmt_aw("effect", sh.es[0], bn, false, ""))]
+      var subs: List[Stmt] = [sub_head_stmt(mkstmt_aw("effect", sh.es[0], bn, false, annW))]
       var si = 1
       while (si < sh.es.length()) {
         subs = subs.push(sub_head_stmt(mkstmt("expr", sh.es[si])))
@@ -1790,7 +1798,7 @@ fn p_stmt_run(ts: List[Token], lo: Int, hi: Int) -> SRun {
         let ce = close_brace(ts, sk + 1)
         if (ce != 0 - 1) { sk = ce }
       }
-      let sp = mkstmt_spawn(bn, tgt)
+      let sp = mkstmt_spawn(bn, tgt, annW)
       if (atw(ts, sk, "undo")) {
         let su = expr_at(ts, sk + 1)
         if (!is_bad(su.e)) { return mk_srun([sp, mkstmt("undo", su.e)], su.i) }
@@ -1802,14 +1810,14 @@ fn p_stmt_run(ts: List[Token], lo: Int, hi: Int) -> SRun {
     // is the block's LAST statement. Without this the `{` was read as a record
     // literal and the tail became a statement of the enclosing body.
     if (kd == "effect" && atk(ts, j, "{")) {
-      return p_effect_block(ts, j, bn, ann, hi)
+      return p_effect_block(ts, j, bn, annW, hi)
     }
     if (kd == "effect" && at_word(ts, j, "shared") && atk(ts, j + 1, "{")) {
-      return p_effect_block(ts, j + 1, bn, ann, hi)
+      return p_effect_block(ts, j + 1, bn, annW, hi)
     }
     let r = operand_at(ts, j)
     if (is_bad(r.e)) { return mk_srun([mkstmt("skip", r.e)], hi) }
-    let out: List[Stmt] = [mkstmt_aw(kd, r.e, bn, r.aw, ann)]
+    let out: List[Stmt] = [mkstmt_aw(kd, r.e, bn, r.aw, kd == "effect" ? annW : ann)]
     if (atw(ts, r.i, "undo")) {
       let u = operand_at(ts, r.i + 1)
       if (!is_bad(u.e)) {
@@ -9442,12 +9450,17 @@ fn mth_type_verdict(body: List[Stmt], i: Int, env: List[Bind], cx: Ctx,
                     ret: Str, mname: Str, fallback: Int) -> Verd {
   if (i >= body.length()) { return no_verd() }
   let s = body[i]
+  let ln = s.line == 0 ? fallback : s.line
+  // issue #3439: a type written on a spawn handle names the component
+  if (s.spawnTarget != "") {
+    let sv = ea_verdict(s, env, cx)
+    if (sv != "") { return mk_verd(sv, ln) }
+  }
   // a `skip` carries the parser's failure node and a spawn an inert placeholder;
   // neither is an expression the reference types.
   if (s.kind == "skip" || s.spawnTarget != "") {
     return mth_type_verdict(body, i + 1, env, cx, ret, mname, fallback)
   }
-  let ln = s.line == 0 ? fallback : s.line
   // issue #1942: raised while the statement is lowered, so ahead of both the
   // `return` check and the sweep below
   let vm = is_bad(s.e) ? "" : vm_scan(s.e, cx, env)
@@ -9488,6 +9501,10 @@ fn mth_type_verdict(body: List[Stmt], i: Int, env: List[Bind], cx: Ctx,
   if (r.v != "") { return mk_verd(r.v, ln) }
   let rq = s.edge == "subscribe" ? ct_sub_head(s.e, cx, env) : ct_scan(s.e, cx, env)
   if (rq != "") { return mk_verd(rq, ln) }
+  // issue #3439: a type written on an acquisition binding, held to what the
+  // acquisition makes once the acquisition itself has been judged
+  let ev = ea_verdict(s, env, cx)
+  if (ev != "") { return mk_verd(ev, ln) }
   // issue #3212: an ANNOTATED binding is a checking position against what it
   // writes (`_do_let`'s `check_ir`), after the sweep above and before the name
   // is bound. A crossing binding is not one: its type is the boundary's.
@@ -9502,14 +9519,91 @@ fn mth_type_verdict(body: List[Stmt], i: Int, env: List[Bind], cx: Ctx,
     // the type a binding takes: its own annotation first, then the declared
     // RETURN of the requirement call it binds (`let r = effect s.get()` binds
     // the service's declared result, which is what the reference writes into
-    // `type_env` for it), then what the value itself infers to.
-    var bound = tk_solid(s.bindTy, env)
+    // `type_env` for it), then what the value itself infers to. An
+    // acquisition's annotation types nothing: the reference keeps the type the
+    // acquisition settles, and `ea_verdict` above held the annotation to it.
+    var bound = ct_crossing(s) ? "" : tk_solid(s.bindTy, env)
     if (bound == "") { bound = tk_solid(ct_stmt_req_ret(s.e, cx), env) }
     if (bound == "" && !ct_crossing(s)) { bound = r.ty }
     if (bound != "") { next = tenv_put(env, s.bind, bound) }
     next = hv_bind(next, s)
   }
   return mth_type_verdict(body, i + 1, next, cx, ret, mname, fallback)
+}
+
+// Issue #3439 (`lower._check_effect_annotation`): a type written on an
+// acquisition binding must name what the acquisition makes. The family is the
+// component a `spawn` instantiates, the host family of a host acquisition
+// (`Subscription` for a `subscribe`), or the type of a requirement call or a
+// host verb with a declared result. A host family and an instance carry no
+// type arguments, so `Map[Str, Int]` on `Map.new()` is refused rather than
+// read as a typed map. Any other acquisition is typed by the statement
+// layer's own inference; one it cannot type (a lease, say) is refused with the
+// reference's sentence for an acquisition with no nameable type, so a type the
+// gate cannot check is never admitted on trust.
+fn ea_verdict(s: Stmt, env: List[Bind], cx: Ctx) -> Str {
+  if (s.kind != "effect" || s.bind == "" || s.bindTy == "") { return "" }
+  let form = s.edge == "subscribe" ? "subscribe" : "effect"
+  let shown = "`let ".concat(s.bind).concat(": ").concat(s.bindTy).concat(" = ")
+    .concat(form).concat(" …`")
+  var family = ""
+  var written = ""
+  var what = ""
+  var bare = true
+  if (s.spawnTarget != "") {
+    family = s.spawnTarget
+    written = family
+    what = "a `".concat(family).concat("` instance")
+  } else {
+    var acq = hv_family(s)
+    if (acq == "") { acq = ea_value_type(s.e, env, cx) }
+    if (acq == "") {
+      let inf = tk_infer(s.e, env)
+      if (inf.v == "") { acq = inf.ty }
+    }
+    if (acq == "") {
+      return tagged("EFFECT_ANNOTATION", shown.concat(": what this acquisition makes ")
+        .concat("has no type revl can name, so the annotation cannot be checked"))
+    }
+    let ap = ty_parse(acq)
+    var k = 0
+    while (k < ap.args.length()) {
+      if (ap.args[k] != "Any") { bare = false }
+      k += 1
+    }
+    let hd = ap.head
+    family = hd
+    written = bare ? hd : ty_render(hd, ap.args)
+    let host = (is_host_root(hd) || hd == "Subscription") ? "host " : ""
+    what = "a ".concat(host).concat("`").concat(written).concat("`")
+  }
+  let dp = ty_parse(s.bindTy)
+  if (dp.head == family && dp.args.length() == 0) { return "" }
+  if (!bare && ty_render(dp.head, dp.args) == written) { return "" }
+  if (dp.head == family && bare) {
+    return tagged("EFFECT_ANNOTATION", shown.concat(": ").concat(what)
+      .concat(" carries no type arguments, so the annotation cannot name them"))
+  }
+  return tagged("EFFECT_ANNOTATION", shown.concat(" names `").concat(s.bindTy)
+    .concat("`, but the acquisition makes ").concat(what))
+}
+
+// The type a NON-host acquisition settles, where this gate knows it: a
+// requirement call's declared return, or a host verb's declared result
+// (`m.insert_if_absent(k, v)` is a `Bool`). "" otherwise.
+fn ea_value_type(e: Expr, env: List[Bind], cx: Ctx) -> Str {
+  let rq = tk_solid(ct_stmt_req_ret(e, cx), env)
+  if (rq != "") { return rq }
+  return match e {
+    Call(c) => match c.target {
+      Field(fl) => match fl.target {
+        Var(v) => hv_fam(env, v) == "" ? "" : tk_host_result(hv_fam(env, v), fl.name),
+        _ => "",
+      },
+      _ => "",
+    },
+    _ => "",
+  }
 }
 
 // A statement that CROSSES the boundary: an `effect` acquisition or an `emit`.
@@ -9581,7 +9675,7 @@ fn mth_body_tys(body: List[Stmt], i: Int, env: List[Bind], cx: Ctx) -> List[Bind
   if (s.kind == "skip" || s.spawnTarget != "" || s.bind == "") {
     return mth_body_tys(body, i + 1, env, cx)
   }
-  var bound = tk_solid(s.bindTy, env)
+  var bound = ct_crossing(s) ? "" : tk_solid(s.bindTy, env)
   if (bound == "") { bound = tk_solid(ct_stmt_req_ret(s.e, cx), env) }
   if (bound == "" && ct_swept(s)) { bound = tk_infer(s.e, env).ty }
   return mth_body_tys(body, i + 1,

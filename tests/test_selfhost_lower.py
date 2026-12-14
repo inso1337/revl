@@ -213,6 +213,11 @@ def _classify(e: RevlError) -> str:
     this function. Anything still unrecognised is OUT-OF-SLICE."""
     if e.code in ("G4", "A1"):
         return e.code
+    # issue #3439: a type written on an acquisition binding that does not name
+    # what the acquisition makes. The gate spells every sentence byte for byte
+    # (`ea_verdict` in selfhost/lower.rvl), so the code is a claim of agreement.
+    if e.code == "EFFECT_ANNOTATION":
+        return e.code
     m = e.message
     # ---- issues #2224, #2275, #2309, #2334: folded names ------------------
     # Two component names, or two service names, that differ only in letter
@@ -9524,6 +9529,107 @@ def test_an_annotated_provide_method_let_is_checked_as_the_reference_checks_it(
 @pytest.mark.parametrize("case", _HANDOFF_MAP_3342,
                          ids=[n for n, _, _ in _HANDOFF_MAP_3342])
 def test_handoff_typed_map_agrees_3342(admit, case):
+    name, src, tag = case
+    assert _ref(src)[0] == tag, f"corpus bug: {name}"
+    _agree(admit, src)
+
+
+# ---------------------------------------------------------------- issue #3439
+#
+# A type written on an acquisition binding is held to what the acquisition
+# makes (`lower._check_effect_annotation`, `ea_verdict` in the gate). Before
+# the change the reference refused every annotation at parse while the gate
+# typed the binding by it: `: Map` was admitted by the gate and refused by the
+# reference, `: Str` drew a gate T1 on `m.drop()`.
+
+def _ea_counter(bind: str) -> str:
+    return ("service Counter { fn value() -> Int }\n"
+            "component Worker provides counter: Counter {\n"
+            f"  {bind}\n"
+            "  provide counter { fn value() -> Int { return 0 } }\n"
+            "}\n")
+
+
+_EA_SPAWN = ("service Task { fn go() -> Int }\n"
+             "service Sup { fn run() -> Int }\n"
+             "component Worker provides task: Task "
+             "{ provide task { fn go() { return 0 } } }\n")
+_EA_SPAWN_ACT = _EA_SPAWN + (
+    "component Supervisor provides sup: Sup {\n"
+    "  let wANN = effect spawn Worker with { } undo w.dispose()\n"
+    "  provide sup { fn run() { return 0 } }\n"
+    "}\n")
+_EA_SPAWN_METHOD = _EA_SPAWN + (
+    "component Supervisor provides sup: Sup {\n"
+    "  provide sup { fn run() { let wANN = effect spawn Worker with { } "
+    "undo w.dispose()\n"
+    "                           return 0 } }\n"
+    "}\n")
+_EA_SUBSCRIBE = (
+    "service Sink { emission fn write(v: Str) -> Int }\n"
+    "component C requires sink: Sink {\n"
+    "  let src = effect Stream.source() undo src.close()\n"
+    "  let subANN = subscribe src undo sub.close()\n"
+    "  every o in sub { emit sink.write(o) }\n"
+    "}\n")
+_EA_CAS = (
+    "service Shelf { fn put(k: Str, v: Str) -> Bool }\n"
+    "component Store provides sh: Shelf {\n"
+    "  let m = effect Map.new() undo m.drop()\n"
+    "  provide sh { fn put(k, v) {\n"
+    "    let okANN = effect m.insert_if_absent(k, v) undo m.remove(k)\n"
+    "    return ok\n"
+    "  } }\n"
+    "}\n")
+
+_EA_EXTERN = (
+    "type Handle = { fd: Int }\n"
+    "extern acquire fn open_h(n: Int) -> Handle undo release_h(result) "
+    "= @py { return {\"fd\": n} }\n"
+    "extern local fn release_h(h: Handle) -> Unit = @py { return None }\n"
+    "service Counter { fn value() -> Int }\n"
+    "component Worker provides counter: Counter {\n"
+    "  let hANN = effect open_h(1) undo release_h(h)\n"
+    "  provide counter { fn value() -> Int { return 0 } }\n"
+    "}\n")
+
+
+def _ea(template: str, ann: str) -> str:
+    return template.replace("ANN", ann)
+
+
+_EA = "EFFECT_ANNOTATION"
+_EFFECT_ANNOTATION_3439 = [
+    ("map family", _ea_counter("let m: Map = effect Map.new() undo m.drop()"), ""),
+    ("pool family",
+     _ea_counter('let p: Pool = effect Pool.open("db", 4) undo p.close()'), ""),
+    ("wrong family", _ea_counter("let m: Str = effect Map.new() undo m.drop()"), _EA),
+    ("another host family",
+     _ea_counter('let p: Job = effect Pool.open("db", 4) undo p.close()'), _EA),
+    ("type arguments on a host map",
+     _ea_counter("let m: Map[Str, Int] = effect Map.new() undo m.drop()"), _EA),
+    ("the block form",
+     _ea_counter("let m: Str = effect {\n    let n = 1\n    Map.new()\n"
+                 "  } undo m.drop()"), _EA),
+    ("spawn names the component", _ea(_EA_SPAWN_ACT, ": Worker"), ""),
+    ("spawn wrong family", _ea(_EA_SPAWN_ACT, ": Task"), _EA),
+    ("spawn with type arguments", _ea(_EA_SPAWN_ACT, ": Worker[Int]"), _EA),
+    ("method spawn names the component", _ea(_EA_SPAWN_METHOD, ": Worker"), ""),
+    ("method spawn wrong family", _ea(_EA_SPAWN_METHOD, ": Task"), _EA),
+    ("subscription family", _ea(_EA_SUBSCRIBE, ": Subscription"), ""),
+    ("subscription as a stream", _ea(_EA_SUBSCRIBE, ": Stream"), _EA),
+    ("subscription as a stream state",
+     _ea(_EA_SUBSCRIBE, ": Stream[Str, Active]"), _EA),
+    ("compare-and-set result", _ea(_EA_CAS, ": Bool"), ""),
+    ("compare-and-set wrong result", _ea(_EA_CAS, ": Int"), _EA),
+    ("an extern's declared return", _ea(_EA_EXTERN, ": Handle"), ""),
+    ("not an extern's declared return", _ea(_EA_EXTERN, ": Str"), _EA),
+]
+
+
+@pytest.mark.parametrize("case", _EFFECT_ANNOTATION_3439,
+                         ids=[n for n, _, _ in _EFFECT_ANNOTATION_3439])
+def test_effect_annotation_agrees_3439(admit, case):
     name, src, tag = case
     assert _ref(src)[0] == tag, f"corpus bug: {name}"
     _agree(admit, src)

@@ -340,6 +340,10 @@ class LetEffect:
     # refuses it anywhere else); absent, the source holds no backlog and every
     # `replay(…)` at a `subscribe` on it is the §4.5 undeclared-argument error.
     replay: object = None
+    # issue #3439: the type written on the binding (`let m: Map = effect …`),
+    # or None. The lowering compares it with what the acquisition makes
+    # (`lower._check_effect_annotation`); it never types the binding itself.
+    declared_type: str | None = None
 
 
 @dataclass
@@ -6743,45 +6747,27 @@ class Parser:
                                         "round-trip testing: `let x = verified effect … undo …`")
                 verified_effect = True
             if not mutable and self.at("kw", "effect"):
-                if declared is not None:
-                    # an acquisition binds a *host-valued* object, which the
-                    # checker's frontier documents as untyped; accepting an
-                    # annotation here and then ignoring it would be a silent lie
-                    raise self.err(
-                        tok.line,
-                        f"`let {bind}: {declared} = effect …` — an acquisition "
-                        "binding cannot be annotated",
-                        hint="`effect` binds a host-valued object, whose type "
-                             "revl does not model (see the frontier in "
-                             "src/revl/typecheck.py); drop the annotation",
-                    )
                 acquire, undo, line, setup, is_async, mode, replay = \
                     self.effect_form(tok.line, bind=bind)
                 return LetEffect(bind, acquire, undo, line, setup, verified_effect,
-                                 is_async, mode=mode, replay=replay)
+                                 is_async, mode=mode, replay=replay,
+                                 declared_type=declared)
             # item 130: `let sub = subscribe <stream> undo sub.close()` — a
             # subscription bracket. It is deliberately the `effect … undo …`
             # shape (a subscription IS an acquisition), so the bracket
             # registration and the teardown-reachability argument fall out of the
-            # existing lowering (design §1). An acquisition binding is never
-            # annotated (it holds a host-valued subscription on the frontier).
+            # existing lowering (design §1). A type written on the binding is
+            # carried to the lowering, which holds it to the subscription
+            # (issue #3439).
             if not mutable and self.at("kw", "subscribe"):
-                if declared is not None:
-                    raise self.err(
-                        tok.line,
-                        f"`let {bind}: {declared} = subscribe …` — a subscription "
-                        "binding cannot be annotated",
-                        hint="`subscribe` binds a `Stream[T, Active]` subscription "
-                             "whose state index the checker tracks; drop the "
-                             "annotation (item 130)",
-                    )
                 (stream, stages, policy, buffer, drain_ms, replay, undo,
                  line) = self.subscribe_form(tok.line, bind)
                 return LetEffect(
                     bind,
                     SubscribeExpr(stream, policy, line, stages, buffer, drain_ms,
                                   replay),
-                    undo, line, subscribe=True)
+                    undo, line, subscribe=True,
+                    declared_type=declared)
             # item 246: `let a = await approval[C] { fields }` — an acquisition-
             # shaped suspension that yields an `Approval[C]`. Allowed in the
             # activation body exactly where `let x = effect …` is (both bind a
