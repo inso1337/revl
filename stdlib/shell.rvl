@@ -153,6 +153,14 @@ pub extern emission fn sh(cmd: Str) -> Str
 // Known limit: a child that leaves its process group (a double fork with
 // `setsid`, the classic daemon) is beyond the group signals and is not seen as
 // residue.
+//
+// Known limit: `allow` prefixes are checked on the path as written, without
+// following symlinks, so a symlink inside an `under` directory runs whatever it
+// points to. Keep only trusted entries in an allowed directory.
+//
+// Known limit: `cwd` is resolved and checked, then the child changes into it.
+// Something else writing inside `cwd_under` (a started child, say) could swap a
+// directory for a symlink in between and lead the child's cwd out.
 
 pub type Cmd = {
   argv: List[Str],
