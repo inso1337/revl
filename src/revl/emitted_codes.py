@@ -24,10 +24,10 @@ Non-string `code=` values are skipped: `dev.py`/`run.py` use `code=3` for a *pro
 exit status*, which is not a diagnostic code. Docstrings are skipped too — they
 quote codes as documentation, which is not an emission.
 
-`refusal_codes()` below answers a second, narrower question — which codes the
-reference *refuses* with — because that is the population the evolution
-curriculum keeps a task per code for, and so the one population `revl explain`
-must deliberately NOT cover.
+`refusal_codes()` below answers a second, narrower question, which codes the
+reference *refuses* with, because that population, less the codes a row
+explains, is what the evolution curriculum keeps a task per code for, and so
+the one population `revl explain` must deliberately NOT cover.
 """
 from __future__ import annotations
 
@@ -209,22 +209,28 @@ def refusal_codes(root: str | Path | None = None) -> dict:
 
 
 def reserved_codes(root: str | Path | None = None) -> frozenset:
-    """The codes the reference refuses with that no guarantee catalogue holds.
+    """The codes the reference refuses with that no row explains.
 
     This is the evolution curriculum's easy rung (roadmap item 533, docs/design/
     533-evolution-curriculum.md): a refusal an agent receives and cannot look up
     is a gap, and the curriculum keeps one task per code so the gap stays
     visible instead of being papered over. `revl explain` therefore must NOT
-    answer these — a row in `diagnostics.OTHER_CODES` would not close the gap,
-    it would delete the task — so `diagnostics`'s roster is this set's
-    complement over the emitters (issue #2028).
+    answer these, so `diagnostics`'s roster is this set's complement over the
+    emitters (issue #2028).
 
-    Derived from the reference's own raise sites minus the guarantee catalogue,
-    which is the curriculum's own definition, so it is never a list kept by hand
-    in a third place. It is a function rather than a table `diagnostics` imports
+    A code with a row is explained, not reserved (decided on issue #3498): a
+    row in the guarantee catalogue or in `diagnostics.OTHER_CODES` is the
+    answer the task asked for, so the code leaves the easy rung in the same
+    commit that adds the row. Only a code with no row at all stays reserved.
+
+    Derived from the reference's own raise sites minus both tables, which is
+    the curriculum's own definition, so it is never a list kept by hand in a
+    third place. It is a function rather than a table `diagnostics` imports
     because parsing this package costs ~2s against a 0.10s `revl explain`; the
     invariant it encodes is asserted, in both directions, by
     `tests/test_explain_coverage_2028.py`.
     """
-    from .diagnostics import GUARANTEES   # deferred: diagnostics imports only .errors
-    return frozenset(refusal_codes(root)) - frozenset(GUARANTEES)
+    # deferred: diagnostics imports only .errors
+    from .diagnostics import GUARANTEES, OTHER_CODES
+    return (frozenset(refusal_codes(root)) - frozenset(GUARANTEES)
+            - frozenset(OTHER_CODES))

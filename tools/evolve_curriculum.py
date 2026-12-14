@@ -470,16 +470,20 @@ def enforced_codes() -> dict[str, tuple[str, int]]:
 # --------------------------------------------------------------------------- #
 # src/revl/diagnostics.py is the agent-facing projection of a refusal: a code,
 # the guarantee it enforces, and the fix. `explain(code)` answers
-# `{"ok": False, "message": "no diagnostic code ..."}` for anything outside
-# GUARANTEES, and `classify` attaches neither `guarantee` nor `fix`. So a code
-# the reference STAMPS that GUARANTEES does not hold is a refusal an agent
-# receives and cannot look up.
+# `{"ok": False, "message": "no diagnostic code ..."}` for anything with no row
+# in GUARANTEES or OTHER_CODES, and `classify` attaches neither `guarantee` nor
+# `fix`. So a code the reference STAMPS that neither table holds is a refusal an
+# agent receives and cannot look up. A code with a row in either table is
+# explained, not reserved (decided on issue #3498): the row is the answer the
+# task asks for.
 #
 # One implementation owns the answer: no port, no crate and no proof has to be
 # taught anything, which is the easy rung and the review's own example for it
 # ("isolated diagnostics").
 def adapter_unexplained_refusal() -> Derivation:
-    explained = set(_dict_keys(ROOT / "src/revl/diagnostics.py", "GUARANTEES"))
+    diagnostics = ROOT / "src/revl/diagnostics.py"
+    explained = (set(_dict_keys(diagnostics, "GUARANTEES"))
+                 | set(_dict_keys(diagnostics, "OTHER_CODES")))
     signal = Signal(impls=(REFERENCE,), breadth=breadth_of(["src/revl"]))
     tasks: list[Task] = []
     for code, (where, lineno) in sorted(enforced_codes().items()):
@@ -491,7 +495,8 @@ def adapter_unexplained_refusal() -> Derivation:
             artifact=where,
             locator=f"line {lineno}",
             gap=(f"the reference stamps refusals with the code {code!r} and "
-                 "src/revl/diagnostics.py's GUARANTEES table does not hold it, "
+                 "neither GUARANTEES nor OTHER_CODES in "
+                 "src/revl/diagnostics.py holds it, "
                  f"so `revl explain {code}` answers `no diagnostic code` and the "
                  "structured diagnostic carries no guarantee and no fix"),
             subject="src/revl/diagnostics.py",

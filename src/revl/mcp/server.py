@@ -98,6 +98,7 @@ from . import effect_classes as _effect_classes
 from . import leases as _leases
 from . import operator as _operator
 from ..errors import RevlError
+from ..plain import plain as _plain
 from .. import answer as _answer
 from . import gauntlet as _gauntlet
 from . import quarantine as _quarantine
@@ -1006,7 +1007,11 @@ def _refuse_provider_displacement(modules: dict, providers: dict) -> None:
     Those are not registered providers, but the composition compile resolves a
     provider's `use` through the in-memory map first, so a module keyed at a
     dependency's path would compose in the place of the file the provider
-    depends on."""
+    depends on.
+
+    Issue #3498: each of the three refusals carries `G2`, one provider per
+    key, the guarantee a key that takes a provider's place would defeat, and
+    a plain sentence for the author."""
     taken = _provider_files(providers)
     dependencies = _provider_use_closure(providers)
     for key in modules:
@@ -1017,7 +1022,9 @@ def _refuse_provider_displacement(modules: dict, providers: dict) -> None:
                 "byte and cannot name a filesystem path",
                 hint="Use a module key without NUL bytes; this key is also "
                      "checked as a path when preventing provider replacement",
-                category="admission")
+                code="G2", category="admission",
+                fix="send the module under a key with no NUL byte",
+                plain=_plain("G2", "nul_key", key.replace("\0", "\\0")))
         real = os.path.realpath(os.path.abspath(key))
         registered = taken.get(real)
         if registered is not None:
@@ -1032,7 +1039,9 @@ def _refuse_provider_displacement(modules: dict, providers: dict) -> None:
                      "of that path. Send your module under a path of its own and "
                      "compose the provider's service through `use` of the "
                      "registered path, or ask the operator to change the provider",
-                category="admission")
+                code="G2", category="admission",
+                fix="send your module under a path of its own",
+                plain=_plain("G2", "provider_path", key))
         owner = dependencies.get(real)
         if owner is None:
             continue
@@ -1046,7 +1055,9 @@ def _refuse_provider_displacement(modules: dict, providers: dict) -> None:
                  "in-memory sources first, so a module sent under a path the "
                  "provider imports would compose in place of the file the "
                  "operator sanctioned. Send your module under a path of its own",
-            category="admission")
+            code="G2", category="admission",
+            fix="send your module under a path of its own",
+            plain=_plain("G2", "provider_dependency", key))
 
 
 def _compile_candidate(source, files, manifest, modules, replacing, profile,
