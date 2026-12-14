@@ -78,6 +78,12 @@ pub struct Stmt {
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct BndL {
+    name: String,
+    line: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ProvM {
     name: String,
     params: Vec<String>,
@@ -251,7 +257,7 @@ pub struct AmbSvc {
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct Ctx__m2 {
+pub struct Ctx {
     svcs: std::collections::HashMap<String, SvcD>,
     ambOps: std::collections::HashMap<String, AmbSvc>,
     reqMap: std::collections::HashMap<String, String>,
@@ -311,7 +317,7 @@ pub struct EvlR {
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct EvlX {
-    cx: Ctx__m2,
+    cx: Ctx,
     sn: Vec<String>,
     mode: String,
     aq: Vec<String>,
@@ -644,11 +650,7 @@ pub struct FbSpan {
     eq: i64,
 }
 
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct CshBind {
-    name: String,
-    line: i64,
-}
+pub type CshBind = BndL;
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CshBs {
@@ -775,7 +777,7 @@ pub struct SgR {
     line: i64,
 }
 
-pub type NmLn = CshBind;
+pub type NmLn = BndL;
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Cut {
@@ -1253,7 +1255,7 @@ pub struct TestSecs {
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct Ctx {
+pub struct RsCtx {
     vt: std::collections::HashMap<String, String>,
     fr: std::collections::HashMap<String, String>,
     ca: std::collections::HashMap<String, String>,
@@ -1277,7 +1279,7 @@ pub struct Ctx {
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct TypeTables {
+pub struct RsTypeTables {
     ca: std::collections::HashMap<String, String>,
     cp: std::collections::HashMap<String, String>,
     rbf: std::collections::HashMap<String, String>,
@@ -1289,7 +1291,7 @@ pub struct TypeTables {
 pub struct Sout {
     lines: Vec<String>,
     #[serde(rename = "ctx")]
-    ctx_: Ctx,
+    ctx_: RsCtx,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -1538,7 +1540,7 @@ pub struct TyR {
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct BlkR__m9 {
+pub struct BlkR__m10 {
     i: i64,
     blk: Vec<ArmLetN>,
     tail: Expr,
@@ -1699,6 +1701,67 @@ fn string_lit(v: Value) -> String {
         out
 }
 
+fn rs_mangle(name: String) -> String {
+    let reserved = [
+            "as", "break", "const", "continue", "crate", "else", "enum",
+            "extern", "false", "fn", "for", "if", "impl", "in", "let",
+            "loop", "match", "mod", "move", "mut", "pub", "ref", "return",
+            "self", "Self", "static", "struct", "super", "trait", "true",
+            "type", "unsafe", "use", "where", "while", "async", "await",
+            "dyn", "abstract", "become", "box", "do", "final", "macro",
+            "override", "priv", "typeof", "unsized", "virtual", "try",
+            "yield", "gen", "ctx", "config", "root", "plugin",
+        ];
+        let mut root: &str = name.as_str();
+        while !root.is_empty() {
+            if reserved.contains(&root) {
+                return format!("{}_", name);
+            }
+            if !root.ends_with('_') {
+                break;
+            }
+            root = &root[..root.len() - 1];
+        }
+        name
+}
+
+fn snake(name: String) -> String {
+    let mut out = String::new();
+        let chars: Vec<char> = name.chars().collect();
+        for i in 0..chars.len() {
+            let ch = chars[i];
+            if ch.is_uppercase() && i > 0 && (chars[i - 1].is_lowercase() || chars[i - 1].is_ascii_digit()) {
+                out.push('_');
+            }
+            for lc in ch.to_lowercase() {
+                out.push(lc);
+            }
+        }
+        out
+}
+
+fn camel(name: String) -> String {
+    let mut out = String::new();
+        for part in name.split('_') {
+            let mut cs = part.chars();
+            if let Some(first) = cs.next() {
+                for uc in first.to_uppercase() {
+                    out.push(uc);
+                }
+                for ch in cs {
+                    for lc in ch.to_lowercase() {
+                        out.push(lc);
+                    }
+                }
+            }
+        }
+        out
+}
+
+fn newline() -> String {
+    String::from("\n")
+}
+
 fn num_str(v: Value) -> String {
     fn py_float(f: f64) -> String {
             if f.is_nan() { return String::from("nan"); }
@@ -1767,67 +1830,6 @@ fn num_str(v: Value) -> String {
             },
             Err(_) => String::new(),
         }
-}
-
-fn newline() -> String {
-    String::from("\n")
-}
-
-fn mangle(name: String) -> String {
-    let reserved = [
-            "as", "break", "const", "continue", "crate", "else", "enum",
-            "extern", "false", "fn", "for", "if", "impl", "in", "let",
-            "loop", "match", "mod", "move", "mut", "pub", "ref", "return",
-            "self", "Self", "static", "struct", "super", "trait", "true",
-            "type", "unsafe", "use", "where", "while", "async", "await",
-            "dyn", "abstract", "become", "box", "do", "final", "macro",
-            "override", "priv", "typeof", "unsized", "virtual", "try",
-            "yield", "gen", "ctx", "config", "root", "plugin",
-        ];
-        let mut root: &str = name.as_str();
-        while !root.is_empty() {
-            if reserved.contains(&root) {
-                return format!("{}_", name);
-            }
-            if !root.ends_with('_') {
-                break;
-            }
-            root = &root[..root.len() - 1];
-        }
-        name
-}
-
-fn snake(name: String) -> String {
-    let mut out = String::new();
-        let chars: Vec<char> = name.chars().collect();
-        for i in 0..chars.len() {
-            let ch = chars[i];
-            if ch.is_uppercase() && i > 0 && (chars[i - 1].is_lowercase() || chars[i - 1].is_ascii_digit()) {
-                out.push('_');
-            }
-            for lc in ch.to_lowercase() {
-                out.push(lc);
-            }
-        }
-        out
-}
-
-fn camel(name: String) -> String {
-    let mut out = String::new();
-        for part in name.split('_') {
-            let mut cs = part.chars();
-            if let Some(first) = cs.next() {
-                for uc in first.to_uppercase() {
-                    out.push(uc);
-                }
-                for ch in cs {
-                    for lc in ch.to_lowercase() {
-                        out.push(lc);
-                    }
-                }
-            }
-        }
-        out
 }
 
 fn value_kind(v: Value) -> String {
@@ -2028,11 +2030,11 @@ fn fn_ident(name: String) -> String {
             return name.revl_concat("_");
         }
         if (!root_.revl_ends_with("_")) {
-            return mangle(name);
+            return rs_mangle(name);
         }
         root_ = root_.revl_slice(0i64, (root_.revl_length()).checked_sub(1i64).expect("revl: Int overflow"));
     }
-    return mangle(name);
+    return rs_mangle(name);
 }
 
 fn rstrip__m1(s: &str) -> String {
@@ -2049,8 +2051,8 @@ fn rstrip__m1(s: &str) -> String {
     return s.revl_slice(0i64, i);
 }
 
-fn set_fo(ctx_: Ctx, fo: i64) -> Ctx {
-    return Ctx { vt: ctx_.vt.clone(), fr: ctx_.fr.clone(), ca: ctx_.ca.clone(), cp: ctx_.cp.clone(), rbf: ctx_.rbf.clone(), tn: ctx_.tn.clone(), rn: ctx_.rn.clone(), fb: ctx_.fb.clone(), bp: ctx_.bp.clone(), flb: ctx_.flb.clone(), lp: ctx_.lp.clone(), ft: ctx_.ft.clone(), mu: ctx_.mu.clone(), mf: ctx_.mf.clone(), fo: fo, fp: ctx_.fp.clone(), tp: ctx_.tp.clone(), dz: ctx_.dz.clone(), cr: ctx_.cr.clone(), rm: ctx_.rm.clone() };
+fn set_fo(ctx_: RsCtx, fo: i64) -> RsCtx {
+    return RsCtx { vt: ctx_.vt.clone(), fr: ctx_.fr.clone(), ca: ctx_.ca.clone(), cp: ctx_.cp.clone(), rbf: ctx_.rbf.clone(), tn: ctx_.tn.clone(), rn: ctx_.rn.clone(), fb: ctx_.fb.clone(), bp: ctx_.bp.clone(), flb: ctx_.flb.clone(), lp: ctx_.lp.clone(), ft: ctx_.ft.clone(), mu: ctx_.mu.clone(), mf: ctx_.mf.clone(), fo: fo, fp: ctx_.fp.clone(), tp: ctx_.tp.clone(), dz: ctx_.dz.clone(), cr: ctx_.cr.clone(), rm: ctx_.rm.clone() };
 }
 
 fn phantom_params(spec: Value) -> Vec<String> {
@@ -2058,7 +2060,7 @@ fn phantom_params(spec: Value) -> Vec<String> {
     for case in value_list(value_field(spec.clone(), String::from("cases"))) {
         let payload = value_field(case.clone(), String::from("payload"));
         if (!value_is_null(payload.clone())) {
-            for w in type_words(value_str(payload.clone())) {
+            for w in rs_type_words(value_str(payload.clone())) {
                 if (!list_contains(used.clone(), w.clone())) {
                     used.push(w.clone());
                 }
@@ -2142,7 +2144,7 @@ fn rust_type_pos(tv: Value, tnames: std::collections::HashMap<String, String>) -
     return rust_type_t(tv, tnames);
 }
 
-fn self_append_plus(target: String, recv: &str, valnode: Value, ctx_: Ctx) -> String {
+fn self_append_plus(target: String, recv: &str, valnode: Value, ctx_: RsCtx) -> String {
     if (node_op(valnode.clone()) != "+") {
         return String::from("");
     }
@@ -2163,7 +2165,7 @@ fn self_append_plus(target: String, recv: &str, valnode: Value, ctx_: Ctx) -> St
     return format!("{}.push_str({});", recv, borrow_str_arg(rn.clone(), render_expr(rn.clone(), ctx_.clone()), ctx_.clone()));
 }
 
-fn self_append_concat(target: String, recv: &str, valnode: Value, ctx_: Ctx) -> String {
+fn self_append_concat(target: String, recv: &str, valnode: Value, ctx_: RsCtx) -> String {
     if (node_kind(valnode.clone()) != "builtin") {
         return String::from("");
     }
@@ -2398,7 +2400,7 @@ fn movable_for_iterables(body: Vec<Value>, mu: std::collections::HashMap<String,
     return st.mov;
 }
 
-fn emit_stmts(nodes: Vec<Value>, ctx_: Ctx, indent: i64) -> Sout {
+fn emit_stmts(nodes: Vec<Value>, ctx_: RsCtx, indent: i64) -> Sout {
     let mut lines = vec![];
     let mut c = ctx_;
     for n in nodes {
@@ -2429,7 +2431,7 @@ fn is_nested_empty_list_lit(n: Value) -> bool {
     return true;
 }
 
-fn v3_stmt(node: Value, ctx_: Ctx, indent: i64) -> Sout {
+fn v3_stmt(node: Value, ctx_: RsCtx, indent: i64) -> Sout {
     let step = value_str(value_field(node.clone(), String::from("step")));
     if ((step == "let") || (step == "assign")) {
         let raw = value_str(value_field(node.clone(), String::from("name")));
@@ -2460,7 +2462,7 @@ fn v3_stmt(node: Value, ctx_: Ctx, indent: i64) -> Sout {
                         if ((ctx_.dz.contains_key(&raw) && (node_kind(valnode.clone()) == "var")) && (ref_name(valnode.clone()) == "None")) {
                             annot = String::from(": Option<Value>");
                         }
-                        out.push(line(indent, format!("{} {}{} = {};", kw, nm, annot, value)));
+                        out.push(rs_line(indent, format!("{} {}{} = {};", kw, nm, annot, value)));
                     }
                 }
             }
@@ -2470,9 +2472,9 @@ fn v3_stmt(node: Value, ctx_: Ctx, indent: i64) -> Sout {
                 ip = self_append_concat(raw.clone(), &nm, valnode.clone(), ctx_.clone());
             }
             if (ip != "") {
-                out.push(line(indent, ip.clone()));
+                out.push(rs_line(indent, ip.clone()));
             } else {
-                out.push(line(indent, format!("{} = {};", nm, value)));
+                out.push(rs_line(indent, format!("{} = {};", nm, value)));
             }
         }
         return Sout { lines: out, ctx_: nctx };
@@ -2481,33 +2483,33 @@ fn v3_stmt(node: Value, ctx_: Ctx, indent: i64) -> Sout {
         let e = value_field(node.clone(), String::from("expr"));
         let mut out: Vec<String> = vec![];
         if value_is_null(e.clone()) {
-            out.push(line(indent, String::from("return;")));
+            out.push(rs_line(indent, String::from("return;")));
         } else {
-            let rctx = Ctx { vt: ctx_.vt.clone(), fr: ctx_.fr.clone(), ca: ctx_.ca.clone(), cp: ctx_.cp.clone(), rbf: ctx_.rbf.clone(), tn: ctx_.tn.clone(), rn: ctx_.rn.clone(), fb: ctx_.fb.clone(), bp: ctx_.bp.clone(), flb: ctx_.flb.clone(), lp: ctx_.lp.clone(), ft: ctx_.ft.clone(), mu: ctx_.mu.clone(), mf: ctx_.mf.clone(), fo: ctx_.fo, fp: ctx_.fp.clone(), tp: ctx_.tp.clone(), dz: ctx_.dz.clone(), cr: ctx_.cr.clone(), rm: return_move_names(e.clone()) };
-            out.push(line(indent, format!("return {};", render_expr_to(e.clone(), rctx.clone(), ctx_.cr.clone()))));
+            let rctx = RsCtx { vt: ctx_.vt.clone(), fr: ctx_.fr.clone(), ca: ctx_.ca.clone(), cp: ctx_.cp.clone(), rbf: ctx_.rbf.clone(), tn: ctx_.tn.clone(), rn: ctx_.rn.clone(), fb: ctx_.fb.clone(), bp: ctx_.bp.clone(), flb: ctx_.flb.clone(), lp: ctx_.lp.clone(), ft: ctx_.ft.clone(), mu: ctx_.mu.clone(), mf: ctx_.mf.clone(), fo: ctx_.fo, fp: ctx_.fp.clone(), tp: ctx_.tp.clone(), dz: ctx_.dz.clone(), cr: ctx_.cr.clone(), rm: return_move_names(e.clone()) };
+            out.push(rs_line(indent, format!("return {};", render_expr_to(e.clone(), rctx.clone(), ctx_.cr.clone()))));
         }
         return Sout { lines: out, ctx_: ctx_ };
     }
     if (step == "if") {
-        let mut out = vec![line(indent, format!("if {} {{", render_expr(value_field(node.clone(), String::from("cond")), ctx_.clone())))];
+        let mut out = vec![rs_line(indent, format!("if {} {{", render_expr(value_field(node.clone(), String::from("cond")), ctx_.clone())))];
         let thenR = emit_stmts(value_list(value_field(node.clone(), String::from("then"))), ctx_.clone(), (indent).checked_add(1i64).expect("revl: Int overflow"));
         out.extend((thenR.lines).iter().cloned());
         let mut c = thenR.ctx_;
         let els = value_list(value_field(node.clone(), String::from("else")));
         if (els.revl_length() > 0i64) {
-            out.push(line(indent, String::from("} else {")));
+            out.push(rs_line(indent, String::from("} else {")));
             let elseR = emit_stmts(els.clone(), c.clone(), (indent).checked_add(1i64).expect("revl: Int overflow"));
             out.extend((elseR.lines).iter().cloned());
             c = elseR.ctx_;
         }
-        out.push(line(indent, String::from("}")));
+        out.push(rs_line(indent, String::from("}")));
         return Sout { lines: out, ctx_: c };
     }
     if (step == "while") {
-        let mut out = vec![line(indent, format!("while {} {{", render_expr(value_field(node.clone(), String::from("cond")), ctx_.clone())))];
+        let mut out = vec![rs_line(indent, format!("while {} {{", render_expr(value_field(node.clone(), String::from("cond")), ctx_.clone())))];
         let bodyR = emit_stmts(value_list(value_field(node.clone(), String::from("body"))), ctx_.clone(), (indent).checked_add(1i64).expect("revl: Int overflow"));
         out.extend((bodyR.lines).iter().cloned());
-        out.push(line(indent, String::from("}")));
+        out.push(rs_line(indent, String::from("}")));
         return Sout { lines: out, ctx_: bodyR.ctx_.clone() };
     }
     if (step == "for") {
@@ -2523,25 +2525,25 @@ fn v3_stmt(node: Value, ctx_: Ctx, indent: i64) -> Sout {
         if (element_type != "") {
             loop_ctx = set_vt(loop_ctx.clone(), value_str(value_field(node.clone(), String::from("bind"))), element_type.clone());
         }
-        let mut out = vec![line(indent, format!("for {} in {} {{", bind, iterable))];
+        let mut out = vec![rs_line(indent, format!("for {} in {} {{", bind, iterable))];
         let bodyR = emit_stmts(value_list(value_field(node.clone(), String::from("body"))), loop_ctx.clone(), (indent).checked_add(1i64).expect("revl: Int overflow"));
         out.extend((bodyR.lines).iter().cloned());
-        out.push(line(indent, String::from("}")));
+        out.push(rs_line(indent, String::from("}")));
         return Sout { lines: out, ctx_: bodyR.ctx_.clone() };
     }
     if (step == "expr") {
-        return Sout { lines: vec![line(indent, format!("let _ = {};", render_expr(value_field(node, String::from("expr")), ctx_.clone())))], ctx_: ctx_.clone() };
+        return Sout { lines: vec![rs_line(indent, format!("let _ = {};", render_expr(value_field(node, String::from("expr")), ctx_.clone())))], ctx_: ctx_.clone() };
     }
     if (step == "assert") {
-        return Sout { lines: vec![line(indent, format!("assert!({});", render_expr(value_field(node, String::from("expr")), ctx_.clone())))], ctx_: ctx_.clone() };
+        return Sout { lines: vec![rs_line(indent, format!("assert!({});", render_expr(value_field(node, String::from("expr")), ctx_.clone())))], ctx_: ctx_.clone() };
     }
     if (step == "break") {
-        return Sout { lines: vec![line(indent, String::from("break;"))], ctx_: ctx_ };
+        return Sout { lines: vec![rs_line(indent, String::from("break;"))], ctx_: ctx_ };
     }
     if (step == "continue") {
-        return Sout { lines: vec![line(indent, String::from("continue;"))], ctx_: ctx_ };
+        return Sout { lines: vec![rs_line(indent, String::from("continue;"))], ctx_: ctx_ };
     }
-    return Sout { lines: vec![line(indent, format!("<<UNSUPPORTED-STEP:{}>>", step))], ctx_: ctx_ };
+    return Sout { lines: vec![rs_line(indent, format!("<<UNSUPPORTED-STEP:{}>>", step))], ctx_: ctx_ };
 }
 
 fn fn_type_params(fnode: Value, tn: std::collections::HashMap<String, String>) -> Vec<String> {
@@ -2560,7 +2562,7 @@ fn fn_type_params(fnode: Value, tn: std::collections::HashMap<String, String>) -
         return listed_used(names, surfaces);
     }
     for surface in surfaces {
-        for word in type_words(surface) {
+        for word in rs_type_words(surface) {
             if ((((word.revl_length() == 1i64) && (String::from("ABCDEFGHIJKLMNOPQRSTUVWXYZ").revl_index_of(&word) >= 0i64)) && (!tn.contains_key(&word))) && (found.revl_index_of(&word) < 0i64)) {
                 found.push(word.clone());
             }
@@ -2585,7 +2587,7 @@ fn body_nodes(node: Value) -> Vec<Value> {
     return out;
 }
 
-fn fn_generics(body: Vec<Value>, tparams: Vec<String>, ctx_: Ctx) -> String {
+fn fn_generics(body: Vec<Value>, tparams: Vec<String>, ctx_: RsCtx) -> String {
     if (tparams.revl_length() == 0i64) {
         return String::from("");
     }
@@ -2593,7 +2595,7 @@ fn fn_generics(body: Vec<Value>, tparams: Vec<String>, ctx_: Ctx) -> String {
     for node in body_nodes(Value::new(serde_json::Value::Array((body.clone()).iter().map(|_e| _e.downcast::<serde_json::Value>().map(|_j| (*_j).clone()).unwrap_or(serde_json::Value::Null)).collect::<Vec<serde_json::Value>>()))) {
         if ((node_kind(node.clone()) == "bin") && ((node_op(node.clone()) == "==") || (node_op(node.clone()) == "!="))) {
             for side in vec![value_field(node.clone(), String::from("left")), value_field(node.clone(), String::from("right"))] {
-                for w in type_words(v3_infer_type(side, ctx_.clone())) {
+                for w in rs_type_words(v3_infer_type(side, ctx_.clone())) {
                     if (tparams.revl_index_of(&w) >= 0i64) {
                         needs_eq = true;
                     }
@@ -2640,7 +2642,7 @@ fn with_tparams(tn: std::collections::HashMap<String, String>, tparams: Vec<Stri
     return out;
 }
 
-fn emit_v3_functions(functions: Vec<Value>, fr: std::collections::HashMap<String, String>, tables: TypeTables) -> Vec<String> {
+fn emit_v3_functions(functions: Vec<Value>, fr: std::collections::HashMap<String, String>, tables: RsTypeTables) -> Vec<String> {
     let mut out: Vec<String> = vec![];
     let borrow = compute_str_param_borrows(functions.clone());
     let list_borrow = compute_list_param_borrows(functions.clone());
@@ -2676,7 +2678,7 @@ fn emit_v3_functions(functions: Vec<Value>, fr: std::collections::HashMap<String
             ps.push(format!("{}: {}", value_ident(pname.clone()), ptype));
             i = (i).checked_add(1i64).expect("revl: Int overflow");
         }
-        let ctx_ = Ctx { vt: vt.clone(), fr: fr.clone(), ca: tables.ca.clone(), cp: tables.cp.clone(), rbf: tables.rbf.clone(), tn: tn.clone(), rn: std::collections::HashMap::new(), fb: borrow.clone(), bp: bp.clone(), flb: list_borrow.clone(), lp: lp.clone(), ft: tables.ft.clone(), mu: reused_names(body.clone()), mf: movable_for_iterables(body.clone(), reused_names(body.clone())), fo: 0i64, fp: fp.clone(), tp: tparams.clone(), dz: dead_lets(body.clone()), cr: value_str(value_field(fnode.clone(), String::from("returns"))), rm: std::collections::HashMap::new() };
+        let ctx_ = RsCtx { vt: vt.clone(), fr: fr.clone(), ca: tables.ca.clone(), cp: tables.cp.clone(), rbf: tables.rbf.clone(), tn: tn.clone(), rn: std::collections::HashMap::new(), fb: borrow.clone(), bp: bp.clone(), flb: list_borrow.clone(), lp: lp.clone(), ft: tables.ft.clone(), mu: reused_names(body.clone()), mf: movable_for_iterables(body.clone(), reused_names(body.clone())), fo: 0i64, fp: fp.clone(), tp: tparams.clone(), dz: dead_lets(body.clone()), cr: value_str(value_field(fnode.clone(), String::from("returns"))), rm: std::collections::HashMap::new() };
         let mut returns = String::from("()");
         if (!value_is_null(value_field(fnode.clone(), String::from("returns")))) {
             returns = rust_type_pos(value_field(fnode.clone(), String::from("returns")), tn.clone());
@@ -2688,7 +2690,7 @@ fn emit_v3_functions(functions: Vec<Value>, fr: std::collections::HashMap<String
         let generics = fn_generics(body.clone(), tparams.clone(), ctx_.clone());
         out.push(format!("{}fn {}{}({}) -> {} {{", vis, name, generics, ps.revl_join(", "), returns));
         if (body.revl_length() == 0i64) {
-            out.push(line(1i64, String::from("todo!()")));
+            out.push(rs_line(1i64, String::from("todo!()")));
         } else {
             let r = emit_stmts(body.clone(), ctx_.clone(), 1i64);
             out.extend((r.lines).iter().cloned());
@@ -2911,7 +2913,7 @@ fn emit_v3_types(types: Value, tnames: std::collections::HashMap<String, String>
             out.push(format!("pub struct {} {{", nm));
             let fields = value_field(spec.clone(), String::from("fields"));
             for field in value_keys(fields.clone()) {
-                let fname = mangle(field.clone());
+                let fname = rs_mangle(field.clone());
                 if (fname != field) {
                     out.push(format!("    #[serde(rename = \"{}\")]", field));
                 }
@@ -2940,7 +2942,7 @@ fn emit_v3_types(types: Value, tnames: std::collections::HashMap<String, String>
                 out.push(format!("pub enum {}{} {{", nm, generics));
                 let scope = with_tparams(tnames.clone(), raw_params.clone());
                 for case in value_list(value_field(spec.clone(), String::from("cases"))) {
-                    let cname = mangle(value_str(value_field(case.clone(), String::from("name"))));
+                    let cname = rs_mangle(value_str(value_field(case.clone(), String::from("name"))));
                     let payload = value_field(case.clone(), String::from("payload"));
                     if value_is_null(payload.clone()) {
                         out.push(format!("    {},", cname));
@@ -3013,7 +3015,7 @@ fn emit_v3_externs(externs: Vec<Value>, tnames: std::collections::HashMap<String
         let name = fn_ident(value_str(value_field(ext.clone(), String::from("name"))));
         let mut ps: Vec<String> = vec![];
         for p in value_list(value_field(ext.clone(), String::from("params"))) {
-            ps.push(format!("{}: {}", mangle(value_str(value_field(p.clone(), String::from("name")))), rust_type_pos(value_field(p.clone(), String::from("type")), tnames.clone())));
+            ps.push(format!("{}: {}", rs_mangle(value_str(value_field(p.clone(), String::from("name")))), rust_type_pos(value_field(p.clone(), String::from("type")), tnames.clone())));
         }
         let mut returns = String::from("()");
         if (!value_is_null(value_field(ext.clone(), String::from("returns")))) {
@@ -3032,10 +3034,10 @@ fn emit_v3_externs(externs: Vec<Value>, tnames: std::collections::HashMap<String
             } else {
                 out.push(format!("fn {}({}) -> {} {{", name, ps.revl_join(", "), returns));
                 if (body == "") {
-                    out.push(line(1i64, String::from("// (empty @rs body)")));
+                    out.push(rs_line(1i64, String::from("// (empty @rs body)")));
                 } else {
                     for bl in body.revl_split(&newline()) {
-                        out.push(ind(1i64).revl_concat(&bl));
+                        out.push(rs_ind(1i64).revl_concat(&bl));
                     }
                 }
                 out.push(String::from("}"));
@@ -3069,7 +3071,7 @@ fn emit_service_traits(services: Value, tnames: std::collections::HashMap<String
             if value_bool(value_field(method.clone(), String::from("idempotent"))) {
                 out.push(String::from("    /// idempotent: safe to re-deliver — the runtime may auto-retry a transient failure (item 44)"));
             }
-            out.push(format!("    fn {}(&self, {}) -> {};", mangle(mname(mn.clone())), ps.revl_join(", "), ret));
+            out.push(format!("    fn {}(&self, {}) -> {};", rs_mangle(mname(mn.clone())), ps.revl_join(", "), ret));
         }
         out.push(String::from("}"));
         out.push(String::from(""));
@@ -3605,17 +3607,21 @@ fn revl_timer_preamble_() -> Vec<String> {
     o.push(String::from("    mode: &'static str, // \"every\" | \"after\""));
     o.push(String::from("    interval_ms: i64,"));
     o.push(String::from("    body: std::rc::Rc<dyn Fn()>,"));
-    o.push(String::from("    status: &'static str, // \"live\" | \"cancelled\" | \"done\""));
     o.push(String::from("    next_at: i64,"));
     o.push(String::from("    fired: u64,"));
     o.push(String::from("}"));
+    o.push(String::from(""));
+    o.push(String::from("/// How many of the most recent firings `revl_clock_firings` keeps"));
+    o.push(String::from("/// (issue #3412, the python/ts `FIRINGS_CAP`). The log is a test aid; a"));
+    o.push(String::from("/// host that runs for hours never reads it."));
+    o.push(String::from("pub const REVL_CLOCK_FIRINGS_CAP: usize = 1024;"));
     o.push(String::from(""));
     o.push(String::from("#[derive(Default)]"));
     o.push(String::from("struct RevlClock {"));
     o.push(String::from("    now: i64,"));
     o.push(String::from("    serial: u64,"));
-    o.push(String::from("    timers: Vec<RevlTimer>,"));
-    o.push(String::from("    firings: Vec<(u64, i64)>, // (timer serial, fired-at ms) in fire order"));
+    o.push(String::from("    timers: Vec<RevlTimer>, // live timers only, arm order"));
+    o.push(String::from("    firings: std::collections::VecDeque<(u64, i64)>, // (timer serial, fired-at ms) in fire order"));
     o.push(String::from("}"));
     o.push(String::from(""));
     o.push(String::from("thread_local! {"));
@@ -3633,7 +3639,7 @@ fn revl_timer_preamble_() -> Vec<String> {
     o.push(String::from("        let next_at = clock.now + interval_ms;"));
     o.push(String::from("        clock.timers.push(RevlTimer {"));
     o.push(String::from("            serial, mode, interval_ms, body,"));
-    o.push(String::from("            status: \"live\", next_at, fired: 0,"));
+    o.push(String::from("            next_at, fired: 0,"));
     o.push(String::from("        });"));
     o.push(String::from("        serial"));
     o.push(String::from("    })"));
@@ -3651,17 +3657,18 @@ fn revl_timer_preamble_() -> Vec<String> {
     o.push(String::from(""));
     o.push(String::from("/// The schedule's inverse — idempotent, a no-op once the timer is spent."));
     o.push(String::from("/// Running it on teardown returns the live-resource slot arming took, so"));
-    o.push(String::from("/// the schedule leaves no residue."));
+    o.push(String::from("/// the schedule leaves no residue. The clock holds a timer only while it"));
+    o.push(String::from("/// is live (issue #3412): cancelling releases it and drops its body."));
     o.push(String::from("fn revl_cancel(serial: u64) -> bool {"));
     o.push(String::from("    let released = REVL_CLOCK.with(|c| {"));
     o.push(String::from("        let mut clock = c.borrow_mut();"));
-    o.push(String::from("        if let Some(t) = clock.timers.iter_mut().find(|t| t.serial == serial) {"));
-    o.push(String::from("            if t.status == \"live\" {"));
-    o.push(String::from("                t.status = \"cancelled\";"));
-    o.push(String::from("                return true;"));
+    o.push(String::from("        match clock.timers.iter().position(|t| t.serial == serial) {"));
+    o.push(String::from("            Some(i) => {"));
+    o.push(String::from("                clock.timers.remove(i);"));
+    o.push(String::from("                true"));
     o.push(String::from("            }"));
+    o.push(String::from("            None => false,"));
     o.push(String::from("        }"));
-    o.push(String::from("        false"));
     o.push(String::from("    });"));
     o.push(String::from("    if released {"));
     o.push(String::from("        REVL_LIVE_HOST_RESOURCES.with(|c| c.set(c.get() - 1));"));
@@ -3684,7 +3691,7 @@ fn revl_timer_preamble_() -> Vec<String> {
     o.push(String::from("            let mut pick: Option<usize> = None;"));
     o.push(String::from("            for i in 0..clock.timers.len() {"));
     o.push(String::from("                let t = &clock.timers[i];"));
-    o.push(String::from("                if t.status != \"live\" || t.next_at > target {"));
+    o.push(String::from("                if t.next_at > target {"));
     o.push(String::from("                    continue;"));
     o.push(String::from("                }"));
     o.push(String::from("                match pick {"));
@@ -3708,21 +3715,25 @@ fn revl_timer_preamble_() -> Vec<String> {
     o.push(String::from("            clock.timers[i].fired += 1;"));
     o.push(String::from("            let serial = clock.timers[i].serial;"));
     o.push(String::from("            let now = clock.now;"));
-    o.push(String::from("            clock.firings.push((serial, now));"));
+    o.push(String::from("            if clock.firings.len() == REVL_CLOCK_FIRINGS_CAP {"));
+    o.push(String::from("                clock.firings.pop_front();"));
+    o.push(String::from("            }"));
+    o.push(String::from("            clock.firings.push_back((serial, now));"));
     o.push(String::from("            let body = clock.timers[i].body.clone();"));
     o.push(String::from("            let mode = clock.timers[i].mode;"));
-    o.push(String::from("            Some((i, body, mode))"));
+    o.push(String::from("            Some((serial, body, mode))"));
     o.push(String::from("        });"));
-    o.push(String::from("        let (i, body, mode) = match step {"));
+    o.push(String::from("        let (serial, body, mode) = match step {"));
     o.push(String::from("            Some(v) => v,"));
     o.push(String::from("            None => break,"));
     o.push(String::from("        };"));
     o.push(String::from("        body();"));
     o.push(String::from("        if mode == \"after\" {"));
-    o.push(String::from("            // a one-shot is spent once it fires; release through the same"));
-    o.push(String::from("            // slot-return path cancel uses so the residue trace stays"));
-    o.push(String::from("            // balanced and teardown's own revl_cancel is a clean no-op."));
-    o.push(String::from("            REVL_CLOCK.with(|c| c.borrow_mut().timers[i].status = \"done\");"));
+    o.push(String::from("            // a one-shot is spent once it fires; release it from the clock and"));
+    o.push(String::from("            // return its slot through the path cancel uses so the residue"));
+    o.push(String::from("            // trace stays balanced and teardown's own revl_cancel is a clean"));
+    o.push(String::from("            // no-op."));
+    o.push(String::from("            REVL_CLOCK.with(|c| c.borrow_mut().timers.retain(|t| t.serial != serial));"));
     o.push(String::from("            REVL_LIVE_HOST_RESOURCES.with(|c| c.set(c.get() - 1));"));
     o.push(String::from("        }"));
     o.push(String::from("        count += 1;"));
@@ -3739,13 +3750,23 @@ fn revl_timer_preamble_() -> Vec<String> {
     o.push(String::from("/// Live timers — a teardown that abandons one leaves this > 0 (the"));
     o.push(String::from("/// countable no-orphaned-interval proof)."));
     o.push(String::from("pub fn revl_clock_pending() -> usize {"));
-    o.push(String::from("    REVL_CLOCK.with(|c| c.borrow().timers.iter()"));
-    o.push(String::from("        .filter(|t| t.status == \"live\").count())"));
+    o.push(String::from("    REVL_CLOCK.with(|c| c.borrow().timers.len())"));
     o.push(String::from("}"));
     o.push(String::from(""));
-    o.push(String::from("/// The recorded firing log: (timer serial, fired-at ms) in fire order."));
+    o.push(String::from("/// Milliseconds from now until the earliest live timer is due, or `None`"));
+    o.push(String::from("/// with no live timer. A host pumping `revl_clock_advance` from a real"));
+    o.push(String::from("/// monotonic source sleeps this long, then advances by it."));
+    o.push(String::from("pub fn revl_clock_next_due() -> Option<i64> {"));
+    o.push(String::from("    REVL_CLOCK.with(|c| {"));
+    o.push(String::from("        let clock = c.borrow();"));
+    o.push(String::from("        clock.timers.iter().map(|t| t.next_at).min().map(|at| at - clock.now)"));
+    o.push(String::from("    })"));
+    o.push(String::from("}"));
+    o.push(String::from(""));
+    o.push(String::from("/// The recorded firing log: (timer serial, fired-at ms) in fire order, the"));
+    o.push(String::from("/// most recent `REVL_CLOCK_FIRINGS_CAP` firings only."));
     o.push(String::from("pub fn revl_clock_firings() -> Vec<(u64, i64)> {"));
-    o.push(String::from("    REVL_CLOCK.with(|c| c.borrow().firings.clone())"));
+    o.push(String::from("    REVL_CLOCK.with(|c| c.borrow().firings.iter().cloned().collect())"));
     o.push(String::from("}"));
     o.push(String::from(""));
     o.push(String::from("/// Return the clock to time zero with no timers (call between scenarios)."));
@@ -4853,7 +4874,7 @@ fn bridge_serde_ok(rtype: &str) -> bool {
         let at = (from).checked_add(i).expect("revl: Int overflow");
         let prev = if (at == 0i64) { String::from("") } else { { rtype.chars().nth(((at).checked_sub(1i64).expect("revl: Int overflow")) as usize).unwrap().to_string() } };
         let next = if ((at).checked_add(5i64).expect("revl: Int overflow") >= rtype.revl_length()) { String::from("") } else { { rtype.chars().nth(((at).checked_add(5i64).expect("revl: Int overflow")) as usize).unwrap().to_string() } };
-        if ((!is_word_char(prev)) && (!is_word_char(next))) {
+        if ((!rs_is_word_char(prev)) && (!rs_is_word_char(next))) {
             return false;
         }
         from = (at).checked_add(5i64).expect("revl: Int overflow");
@@ -5020,7 +5041,7 @@ fn emit_bridge(ir: Value) -> Vec<String> {
         return vec![];
     }
     let components = value_list(value_field(ir.clone(), String::from("components")));
-    let tables = build_type_tables(value_field(ir.clone(), String::from("types")));
+    let tables = rs_build_type_tables(value_field(ir.clone(), String::from("types")));
     let tnames = tables.tn;
     let mut pkeys: Vec<String> = vec![];
     let mut psvcs: Vec<String> = vec![];
@@ -5060,7 +5081,7 @@ fn emit_bridge(ir: Value) -> Vec<String> {
                 ret = rust_type_t(r.clone(), tnames.clone());
             }
             let deser = bridge_ret_deser("_v", ret.clone());
-            out.push(format!("    fn {}(&self, {}) -> {} {{", mangle(mname(mn.clone())), plist.revl_join(", "), ret));
+            out.push(format!("    fn {}(&self, {}) -> {} {{", rs_mangle(mname(mn.clone())), plist.revl_join(", "), ret));
             if (deser == "<<NONE>>") {
                 out.push(format!("        panic!(\"bridge proxy: unsupported return type for {}.{}\");", sname, mn));
             } else {
@@ -5094,7 +5115,7 @@ fn emit_bridge(ir: Value) -> Vec<String> {
             if any_none {
                 out.push(format!("        \"{}\" => Err(\"{}.{} cannot be called across a seam: a parameter type has no wire form\".to_string()),", mn, sname, mn));
             } else {
-                out.push(format!("        \"{}\" => Ok({}),", mn, bridge_ret_ser(&(format!("svc.{}({})", mangle(mname(mn.clone())), extracts.revl_join(", "))), ret.clone())));
+                out.push(format!("        \"{}\" => Ok({}),", mn, bridge_ret_ser(&(format!("svc.{}({})", rs_mangle(mname(mn.clone())), extracts.revl_join(", "))), ret.clone())));
             }
         }
         out.push(format!("        _ => Err(format!(\"method '{{method}}' is not exported for service {}\")),", sname));
@@ -5151,7 +5172,7 @@ fn emit_bridge(ir: Value) -> Vec<String> {
     out.push(String::from("    match name {"));
     for comp in components.clone() {
         let snk = snake(value_str(value_field(comp.clone(), String::from("name"))));
-        out.push(format!("        \"{}\" => Some({}()),", snk, mangle(snk.clone())));
+        out.push(format!("        \"{}\" => Some({}()),", snk, rs_mangle(snk.clone())));
     }
     out.push(String::from("        _ => None,"));
     out.push(String::from("    }"));
@@ -5184,9 +5205,9 @@ fn emit_bridge(ir: Value) -> Vec<String> {
         out.push(format!("            let ctx = _revl_isolate_ctx(ctx, \"{}\");", snk));
         if (fields.revl_length() > 0i64) {
             out.push(format!("            let _c = config.get(\"{}\").cloned().unwrap_or(serde_json::Value::Null);", pascal));
-            out.push(format!("            Some(ctx.plugin({}(), {}Config {{", mangle(snk.clone()), pascal));
+            out.push(format!("            Some(ctx.plugin({}(), {}Config {{", rs_mangle(snk.clone()), pascal));
             for field in fields.clone() {
-                let fname = mangle(value_str(value_field(field.clone(), String::from("name"))));
+                let fname = rs_mangle(value_str(value_field(field.clone(), String::from("name"))));
                 let ftype = rust_type(value_field(field.clone(), String::from("type")));
                 let dflt = config_default_lit(value_field(field.clone(), String::from("default")), ftype.clone());
                 if (ftype == "String") {
@@ -5209,7 +5230,7 @@ fn emit_bridge(ir: Value) -> Vec<String> {
             }
             out.push(String::from("            }))"));
         } else {
-            out.push(format!("            Some(ctx.plugin({}(), ()))", mangle(snk.clone())));
+            out.push(format!("            Some(ctx.plugin({}(), ()))", rs_mangle(snk.clone())));
         }
         out.push(String::from("        },"));
     }
@@ -5280,7 +5301,7 @@ fn deferred_test_markers(ir: Value) -> Vec<String> {
 
 pub fn emit_rust_src(ir: Value) -> String {
     let types = value_field(ir.clone(), String::from("types"));
-    let tables = build_type_tables(types.clone());
+    let tables = rs_build_type_tables(types.clone());
     let functions = value_list(value_field(ir.clone(), String::from("functions")));
     let externs = value_list(value_field(ir.clone(), String::from("externs")));
     let mut fr = std::collections::HashMap::new();
@@ -5463,7 +5484,7 @@ fn deferred_calls_in(node: Value, deferred: Vec<String>, cname: &str, acc: Vec<S
     return out;
 }
 
-fn emit_v3_tests(tests: Vec<Value>, functions: Vec<Value>, externs: Vec<Value>, fr: std::collections::HashMap<String, String>, tables: TypeTables) -> Vec<String> {
+fn emit_v3_tests(tests: Vec<Value>, functions: Vec<Value>, externs: Vec<Value>, fr: std::collections::HashMap<String, String>, tables: RsTypeTables) -> Vec<String> {
     let mut out: Vec<String> = vec![];
     let mut used: Vec<String> = vec![];
     for f in functions.clone() {
@@ -5486,7 +5507,7 @@ fn emit_v3_tests(tests: Vec<Value>, functions: Vec<Value>, externs: Vec<Value>, 
                 out.push(String::from("    // (empty test body)"));
             } else {
                 let mu = reused_names(body.clone());
-                let ctx_ = Ctx { vt: std::collections::HashMap::new(), fr: fr.clone(), ca: tables.ca.clone(), cp: tables.cp.clone(), rbf: tables.rbf.clone(), tn: tables.tn.clone(), rn: std::collections::HashMap::new(), fb: borrow.clone(), bp: std::collections::HashMap::new(), flb: list_borrow.clone(), lp: std::collections::HashMap::new(), ft: tables.ft.clone(), mu: mu.clone(), mf: movable_for_iterables(body.clone(), mu.clone()), fo: 0i64, fp: fp.clone(), tp: vec![], dz: dead_lets(body.clone()), cr: String::from(""), rm: std::collections::HashMap::new() };
+                let ctx_ = RsCtx { vt: std::collections::HashMap::new(), fr: fr.clone(), ca: tables.ca.clone(), cp: tables.cp.clone(), rbf: tables.rbf.clone(), tn: tables.tn.clone(), rn: std::collections::HashMap::new(), fb: borrow.clone(), bp: std::collections::HashMap::new(), flb: list_borrow.clone(), lp: std::collections::HashMap::new(), ft: tables.ft.clone(), mu: mu.clone(), mf: movable_for_iterables(body.clone(), mu.clone()), fo: 0i64, fp: fp.clone(), tp: vec![], dz: dead_lets(body.clone()), cr: String::from(""), rm: std::collections::HashMap::new() };
                 out.extend((emit_stmts(body.clone(), ctx_.clone(), 1i64).lines).iter().cloned());
             }
             out.push(String::from("}"));
@@ -5533,7 +5554,8 @@ fn span_text(ts: &[Token], start: i64, end: i64) -> String {
     let mut out = (ts)[(start) as usize].raw.clone();
     let mut k = (start).checked_add(1i64).expect("revl: Int overflow");
     while (k < end) {
-        out = (out.revl_concat(&(ts)[(k) as usize].before)).revl_concat(&(ts)[(k) as usize].raw);
+        let gap = (ts)[(k) as usize].before.clone();
+        out = (out.revl_concat(&if (gap.revl_index_of("\\n") != (0i64).checked_sub(1i64).expect("revl: Int overflow")) { String::from(" ") } else { gap.clone() })).revl_concat(&(ts)[(k) as usize].raw);
         k = (k).checked_add(1i64).expect("revl: Int overflow");
     }
     return out;
@@ -6262,6 +6284,10 @@ fn mk_fnd(nm: String, em: bool, asy: bool, cs: Vec<String>, slots: Vec<i64>, aps
 
 fn fnd_with_inv(f: FnD, inv: String) -> FnD {
     return FnD { name: f.name.clone(), isEmExtern: f.isEmExtern, isAsyncExtern: f.isAsyncExtern, callees: f.callees.clone(), asyncSlots: f.asyncSlots.clone(), asyncParams: f.asyncParams.clone(), params: f.params.clone(), body: f.body.clone(), cachePure: f.cachePure, cacheCls: f.cacheCls.clone(), cacheInv: f.cacheInv, cacheTtl: f.cacheTtl, line: f.line, caps: f.caps.clone(), inv: inv, isVerified: f.isVerified, totCalls: f.totCalls.clone(), totOpaque: f.totOpaque };
+}
+
+fn fnd_seeded(f: FnD, seed: bool) -> FnD {
+    return FnD { name: f.name.clone(), isEmExtern: seed, isAsyncExtern: f.isAsyncExtern, callees: f.callees.clone(), asyncSlots: f.asyncSlots.clone(), asyncParams: f.asyncParams.clone(), params: f.params.clone(), body: f.body.clone(), cachePure: f.cachePure, cacheCls: f.cacheCls.clone(), cacheInv: f.cacheInv, cacheTtl: f.cacheTtl, line: f.line, caps: vec![], inv: f.inv.clone(), isVerified: f.isVerified, totCalls: f.totCalls.clone(), totOpaque: f.totOpaque };
 }
 
 fn mk_msig(nm: String, em: bool, cs: Vec<String>, asy: bool, ps: Vec<ParamN>, ret: String) -> MSig {
@@ -7342,18 +7368,37 @@ fn spec_outside_fn_msg(where__: &str) -> String {
     return String::from("a spec (`ensures`) is only supported on a top-level `fn`, not on ").revl_concat(&where__);
 }
 
-fn spec_sig_in(ts: Vec<Token>, lo: i64, hi: i64) -> bool {
+fn spec_scan_in(ts: Vec<Token>, lo: i64, hi: i64, typed: bool) -> i64 {
     let mut k = lo;
     while (k < hi) {
         if (atw(&ts, k, "fn") && atk(&ts, (k).checked_add(2i64).expect("revl: Int overflow"), "(")) {
-            let cp = close_paren(&ts, (k).checked_add(2i64).expect("revl: Int overflow"));
-            if ((cp != (0i64).checked_sub(1i64).expect("revl: Int overflow")) && ati(&ts, ret_at(ts.clone(), cp), "ensures")) {
-                return true;
+            let ps = params_at(ts.clone(), (k).checked_add(3i64).expect("revl: Int overflow"));
+            if (!ps.ok) {
+                return 2i64;
+            }
+            if typed {
+                let mut p = 0i64;
+                while (p < ps.ps.revl_length()) {
+                    if ((ps.ps)[(p) as usize].ty == "") {
+                        return 2i64;
+                    }
+                    p = (p).checked_add(1i64).expect("revl: Int overflow");
+                }
+            }
+            if (atk(&ts, ps.i, "arrow") && (!type_at(ts.clone(), (ps.i).checked_add(1i64).expect("revl: Int overflow")).ok)) {
+                return 2i64;
+            }
+            if ati(&ts, ret_at(ts.clone(), ps.i), "ensures") {
+                return 1i64;
             }
         }
         k = (k).checked_add(1i64).expect("revl: Int overflow");
     }
-    return false;
+    return 0i64;
+}
+
+fn spec_sig_in(ts: Vec<Token>, lo: i64, hi: i64) -> bool {
+    return (spec_scan_in(ts, lo, hi, true) == 1i64);
 }
 
 fn spec_in_provides(ts: Vec<Token>, lo: i64, hi: i64) -> bool {
@@ -7365,8 +7410,14 @@ fn spec_in_provides(ts: Vec<Token>, lo: i64, hi: i64) -> bool {
                 b = (b).checked_add(1i64).expect("revl: Int overflow");
             }
             let e = close_brace(&ts, b.clone());
-            if ((e != (0i64).checked_sub(1i64).expect("revl: Int overflow")) && spec_sig_in(ts.clone(), b.clone(), e)) {
-                return true;
+            if (e != (0i64).checked_sub(1i64).expect("revl: Int overflow")) {
+                let r = spec_scan_in(ts.clone(), b.clone(), e, false);
+                if (r == 1i64) {
+                    return true;
+                }
+                if (r == 2i64) {
+                    return false;
+                }
             }
         }
         k = (k).checked_add(1i64).expect("revl: Int overflow");
@@ -7381,6 +7432,17 @@ fn ext_classified_at(ts: &[Token], i: i64) -> bool {
     return (named && shaped);
 }
 
+fn ext_tail_names(ts: &[Token], k: i64, w: &str) -> bool {
+    let mut j = k;
+    while ((((((((((j < ts.revl_length()) && (!atk(ts, j, "="))) && (!atk(ts, j, "{"))) && (!atw(ts, j, "service"))) && (!atw(ts, j, "component"))) && (!atw(ts, j, "extern"))) && (!atw(ts, j, "fn"))) && (!atw(ts, j, "pub"))) && (!atw(ts, j, "type"))) && (!atk(ts, j, "eof"))) {
+        if (atw(ts, j, w) || ati(ts, j, w)) {
+            return true;
+        }
+        j = (j).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return false;
+}
+
 fn p_extern(ts: Vec<Token>, i: i64, pg: Prog) -> PStep {
     let mut j = (i).checked_add(1i64).expect("revl: Int overflow");
     let mut isAcq = false;
@@ -7389,7 +7451,12 @@ fn p_extern(ts: Vec<Token>, i: i64, pg: Prog) -> PStep {
     let mut isWit = false;
     let mut caps: Vec<String> = vec![];
     let mut sawCaps = false;
-    while ((((((((atw(&ts, j.clone(), "emission") || atw(&ts, j.clone(), "acquire")) || atw(&ts, j.clone(), "pure")) || atw(&ts, j.clone(), "async")) || ati(&ts, j.clone(), "witnessed")) || ati(&ts, j.clone(), "deferred")) || atw(&ts, j.clone(), "idempotent")) || atk(&ts, j.clone(), "[")) || atk(&ts, j.clone(), "(")) {
+    let mut isLocal = false;
+    if ati(&ts, j.clone(), "local") {
+        isLocal = true;
+        j = (j).checked_add(1i64).expect("revl: Int overflow");
+    }
+    while (((!isLocal) && ((((((((atw(&ts, j.clone(), "emission") || atw(&ts, j.clone(), "acquire")) || atw(&ts, j.clone(), "pure")) || atw(&ts, j.clone(), "async")) || ati(&ts, j.clone(), "witnessed")) || ati(&ts, j.clone(), "deferred")) || atw(&ts, j.clone(), "idempotent")) || atk(&ts, j.clone(), "[")) || atk(&ts, j.clone(), "("))) || ((isLocal && (!isAsync)) && atw(&ts, j.clone(), "async"))) {
         if atw(&ts, j.clone(), "emission") {
             isEm = true;
         }
@@ -7430,9 +7497,15 @@ fn p_extern(ts: Vec<Token>, i: i64, pg: Prog) -> PStep {
     if (!atw(&ts, j, "fn")) {
         return PStep { pg: bad_prog(pg, String::from("expected fn after extern")), i: skip_line(&ts, j) };
     }
+    if (isLocal && atk(&ts, (j).checked_add(1i64).expect("revl: Int overflow"), "|")) {
+        return PStep { pg: bad_prog(pg, String::from("expected fn after extern")), i: skip_line(&ts, j) };
+    }
     let nm = tkc(&ts, (j).checked_add(1i64).expect("revl: Int overflow")).text;
     let ps = params_at(ts.clone(), (j).checked_add(3i64).expect("revl: Int overflow"));
     let mut k = ret_at(ts.clone(), ps.i);
+    if (isLocal && (ext_tail_names(&ts, k, "requires") || ext_tail_names(&ts, k, "cache"))) {
+        return PStep { pg: bad_prog(pg, String::from("expected fn after extern")), i: skip_line(&ts, k) };
+    }
     if (ati(&ts, k, "ensures") && ext_classified_at(&ts, i)) {
         return PStep { pg: bad_prog(pg, spec_outside_fn_msg("an extern")), i: skip_line(&ts, k) };
     }
@@ -8849,7 +8922,7 @@ fn find_msig(svc: SvcD, nm: &str, i: i64) -> MSig {
     return find_msig(svc, nm, (i).checked_add(1i64).expect("revl: Int overflow"));
 }
 
-fn svc_of(cx: Ctx__m2, svcName: String) -> SvcD {
+fn svc_of(cx: Ctx, svcName: String) -> SvcD {
     return match cx.svcs.get(&svcName).cloned() {
     Some(s) => s,
     None => SvcD { name: svcName.clone(), methods: vec![] },
@@ -8857,11 +8930,11 @@ fn svc_of(cx: Ctx__m2, svcName: String) -> SvcD {
 };
 }
 
-fn svc_decl_known(cx: Ctx__m2, svcName: String) -> bool {
+fn svc_decl_known(cx: Ctx, svcName: String) -> bool {
     return (cx.svcs.contains_key(&svcName) || cx.ambOps.contains_key(&svcName));
 }
 
-fn svc_has_method(cx: Ctx__m2, svcName: String, m: &str) -> bool {
+fn svc_has_method(cx: Ctx, svcName: String, m: &str) -> bool {
     if cx.svcs.contains_key(&svcName) {
         return (find_msig(svc_of(cx, svcName), m, 0i64).name != "");
     }
@@ -8876,7 +8949,7 @@ fn not_a_method_msg(what: &str, svcName: &str) -> String {
     return ((String::from("`").revl_concat(&what)).revl_concat("` is not a method of service ")).revl_concat(&svcName);
 }
 
-fn host_emit_head(e: Expr, cx: Ctx__m2) -> bool {
+fn host_emit_head(e: Expr, cx: Ctx) -> bool {
     return match e {
     Expr::Call(c) => { let c = *c; match c.target {
     Expr::Var(n) => contains__m2(&cx.emittingNames, &n),
@@ -8886,7 +8959,7 @@ fn host_emit_head(e: Expr, cx: Ctx__m2) -> bool {
 };
 }
 
-fn note_host_emission(s: Stmt, cx: Ctx__m2, a: Ac) -> Ac {
+fn note_host_emission(s: Stmt, cx: Ctx, a: Ac) -> Ac {
     if ((s.kind != "emit") || (s.bind != "")) {
         return a;
     }
@@ -8896,7 +8969,7 @@ fn note_host_emission(s: Stmt, cx: Ctx__m2, a: Ac) -> Ac {
     return Ac { msg: a.msg.clone(), tag: a.tag.clone(), labels: union_into(a.labels.clone(), &(vec![String::from("a host emission")])), ecaps: a.ecaps.clone(), areach: a.areach.clone(), aops: a.aops.clone(), avals: a.avals.clone(), unnamed: a.unnamed.clone() };
 }
 
-fn walk_one_stmt(s: Stmt, cx: Ctx__m2, a: Ac) -> Ac {
+fn walk_one_stmt(s: Stmt, cx: Ctx, a: Ac) -> Ac {
     let marked = ((s.kind == "emit") || (s.kind == "compensate"));
     let scx = ctx_acq(cx.clone(), stmt_acq_where(&s.kind));
     let na = note_host_emission(s.clone(), cx.clone(), a.clone());
@@ -8912,8 +8985,8 @@ fn no_appr() -> ApprI {
     return ApprI { req: vec![], vcaps: std::collections::HashMap::new(), wit: vec![], exts: vec![], edges: std::collections::HashMap::new() };
 }
 
-fn ctx_appr(cx: Ctx__m2, ap: ApprI) -> Ctx__m2 {
-    return Ctx__m2 { svcs: cx.svcs.clone(), ambOps: cx.ambOps.clone(), reqMap: cx.reqMap.clone(), caps: cx.caps.clone(), colored: cx.colored.clone(), emittingNames: cx.emittingNames.clone(), asyncExterns: cx.asyncExterns.clone(), scopeNames: cx.scopeNames.clone(), fnNames: cx.fnNames.clone(), compName: cx.compName.clone(), fnAsyncSlots: cx.fnAsyncSlots.clone(), underArrow: cx.underArrow, handles: cx.handles.clone(), provKeySvc: cx.provKeySvc.clone(), provAlias: cx.provAlias.clone(), svcTys: cx.svcTys.clone(), localArrows: cx.localArrows.clone(), acqWhere: cx.acqWhere.clone(), emitPos: cx.emitPos.clone(), appr: ap, acqRoot: cx.acqRoot };
+fn ctx_appr(cx: Ctx, ap: ApprI) -> Ctx {
+    return Ctx { svcs: cx.svcs.clone(), ambOps: cx.ambOps.clone(), reqMap: cx.reqMap.clone(), caps: cx.caps.clone(), colored: cx.colored.clone(), emittingNames: cx.emittingNames.clone(), asyncExterns: cx.asyncExterns.clone(), scopeNames: cx.scopeNames.clone(), fnNames: cx.fnNames.clone(), compName: cx.compName.clone(), fnAsyncSlots: cx.fnAsyncSlots.clone(), underArrow: cx.underArrow, handles: cx.handles.clone(), provKeySvc: cx.provKeySvc.clone(), provAlias: cx.provAlias.clone(), svcTys: cx.svcTys.clone(), localArrows: cx.localArrows.clone(), acqWhere: cx.acqWhere.clone(), emitPos: cx.emitPos.clone(), appr: ap, acqRoot: cx.acqRoot };
 }
 
 fn appr_info(ts: &[Token], pg: Prog) -> ApprI {
@@ -9037,7 +9110,7 @@ fn glob_at(p: &str, i: i64, t: &str, j: i64) -> bool {
     return false;
 }
 
-fn appr_crossed(head: Expr, cx: Ctx__m2) -> Vec<String> {
+fn appr_crossed(head: Expr, cx: Ctx) -> Vec<String> {
     return match head {
     Expr::Call(c) => { let c = *c; match c.target {
     Expr::Field(fl) => { let fl = *fl; match fl.target.clone() {
@@ -9055,7 +9128,7 @@ fn appr_crossed(head: Expr, cx: Ctx__m2) -> Vec<String> {
 };
 }
 
-fn appr_local_caps(recv: Expr, op: &str, cx: Ctx__m2) -> Vec<String> {
+fn appr_local_caps(recv: Expr, op: &str, cx: Ctx) -> Vec<String> {
     let decl = svc_recv_msig(recv.clone(), op, cx.clone());
     if ((decl.name == "") || (!decl.isEm)) {
         return vec![];
@@ -9063,7 +9136,7 @@ fn appr_local_caps(recv: Expr, op: &str, cx: Ctx__m2) -> Vec<String> {
     return if (decl.caps.revl_length() > 0i64) { decl.caps.clone() } else { vec![String::from("*")] };
 }
 
-fn appr_handle_caps(h: String, key: &str, op: &str, cx: Ctx__m2) -> Vec<String> {
+fn appr_handle_caps(h: String, key: &str, op: &str, cx: Ctx) -> Vec<String> {
     let decl = handle_msig(h.clone(), key, op, cx.clone());
     if (decl.name == "") {
         return vec![];
@@ -9071,7 +9144,7 @@ fn appr_handle_caps(h: String, key: &str, op: &str, cx: Ctx__m2) -> Vec<String> 
     return if (decl.caps.revl_length() > 0i64) { decl.caps.clone() } else { vec![String::from("*")] };
 }
 
-fn appr_alias_caps(v: String, op: &str, cx: Ctx__m2) -> Vec<String> {
+fn appr_alias_caps(v: String, op: &str, cx: Ctx) -> Vec<String> {
     let ref_ = match cx.provAlias.get(&v).cloned() {
     Some(r) => r,
     None => String::from(""),
@@ -9084,7 +9157,7 @@ fn appr_alias_caps(v: String, op: &str, cx: Ctx__m2) -> Vec<String> {
     return appr_handle_caps(ref_.revl_slice(0i64, cut), &(ref_.revl_slice((cut).checked_add(1i64).expect("revl: Int overflow"), ref_.revl_length())), op, cx);
 }
 
-fn appr_req_caps(key: String, op: &str, cx: Ctx__m2) -> Vec<String> {
+fn appr_req_caps(key: String, op: &str, cx: Ctx) -> Vec<String> {
     let svcName = match cx.reqMap.get(&key).cloned() {
     Some(s) => s,
     None => String::from(""),
@@ -9097,7 +9170,7 @@ fn appr_req_caps(key: String, op: &str, cx: Ctx__m2) -> Vec<String> {
     return if (decl.caps.revl_length() > 0i64) { decl.caps.clone() } else { vec![String::from("*")] };
 }
 
-fn appr_name_caps(n: String, cx: Ctx__m2) -> Vec<String> {
+fn appr_name_caps(n: String, cx: Ctx) -> Vec<String> {
     let reach = caps_of(cx.appr.vcaps.clone(), n.clone());
     if (reach.revl_length() == 0i64) {
         return vec![];
@@ -9109,7 +9182,7 @@ fn appr_msg(tok: &str) -> String {
     return (String::from("crossing capability `").revl_concat(&tok)).revl_concat("` requires approval, but this `emit` carries no covering `with` edge");
 }
 
-fn appr_check(head: Expr, edge: &str, cx: Ctx__m2, a: Ac) -> Ac {
+fn appr_check(head: Expr, edge: &str, cx: Ctx, a: Ac) -> Ac {
     if (((a.msg != "") || (cx.appr.req.revl_length() == 0i64)) || (edge == "?")) {
         return a;
     }
@@ -9144,7 +9217,7 @@ fn appr_check(head: Expr, edge: &str, cx: Ctx__m2, a: Ac) -> Ac {
     return a;
 }
 
-fn appr_group(ss: &[Stmt], i: i64, cx: Ctx__m2, a: Ac) -> Ac {
+fn appr_group(ss: &[Stmt], i: i64, cx: Ctx, a: Ac) -> Ac {
     if ((a.msg != "") || ((ss)[(i) as usize].kind != "emit")) {
         return a;
     }
@@ -9163,11 +9236,11 @@ fn appr_group(ss: &[Stmt], i: i64, cx: Ctx__m2, a: Ac) -> Ac {
     return ca;
 }
 
-fn em_calls(e: Expr, cx: Ctx__m2) -> Vec<Expr> {
+fn em_calls(e: Expr, cx: Ctx) -> Vec<Expr> {
     return em_calls_in(e, cx, vec![]);
 }
 
-fn em_calls_in(e: Expr, cx: Ctx__m2, acc: Vec<Expr>) -> Vec<Expr> {
+fn em_calls_in(e: Expr, cx: Ctx, acc: Vec<Expr>) -> Vec<Expr> {
     return match e.clone() {
     Expr::Call(c) => { let c = *c; em_calls_list(&c.args, 0i64, cx.clone(), em_calls_in(c.target.clone(), cx.clone(), if is_em_call(e.clone(), cx.clone()) { acc.revl_push(e.clone()) } else { acc.clone() })) },
     Expr::Field(f) => { let f = *f; em_calls_in(f.target.clone(), cx.clone(), acc.clone()) },
@@ -9183,14 +9256,14 @@ fn em_calls_in(e: Expr, cx: Ctx__m2, acc: Vec<Expr>) -> Vec<Expr> {
 };
 }
 
-fn em_calls_list(xs: &[Expr], i: i64, cx: Ctx__m2, acc: Vec<Expr>) -> Vec<Expr> {
+fn em_calls_list(xs: &[Expr], i: i64, cx: Ctx, acc: Vec<Expr>) -> Vec<Expr> {
     if (i >= xs.revl_length()) {
         return acc;
     }
     return em_calls_list(xs, (i).checked_add(1i64).expect("revl: Int overflow"), cx.clone(), em_calls_in((xs)[(i) as usize].clone(), cx.clone(), acc));
 }
 
-fn is_em_call(e: Expr, cx: Ctx__m2) -> bool {
+fn is_em_call(e: Expr, cx: Ctx) -> bool {
     return match e {
     Expr::Call(c) => { let c = *c; match c.target {
     Expr::Var(n) => contains__m2(&cx.emittingNames, &n),
@@ -9208,7 +9281,7 @@ fn is_em_call(e: Expr, cx: Ctx__m2) -> bool {
 };
 }
 
-fn req_is_em(key: String, op: &str, cx: Ctx__m2) -> bool {
+fn req_is_em(key: String, op: &str, cx: Ctx) -> bool {
     let svcName = match cx.reqMap.get(&key).cloned() {
     Some(s) => s,
     None => String::from(""),
@@ -9217,7 +9290,7 @@ fn req_is_em(key: String, op: &str, cx: Ctx__m2) -> bool {
     return find_msig(svc_of(cx, svcName), op, 0i64).isEm;
 }
 
-fn alias_is_em(v: String, op: &str, cx: Ctx__m2) -> bool {
+fn alias_is_em(v: String, op: &str, cx: Ctx) -> bool {
     let ref_ = match cx.provAlias.get(&v).cloned() {
     Some(r) => r,
     None => String::from(""),
@@ -9230,11 +9303,11 @@ fn alias_is_em(v: String, op: &str, cx: Ctx__m2) -> bool {
     return handle_msig(ref_.revl_slice(0i64, cut), &(ref_.revl_slice((cut).checked_add(1i64).expect("revl: Int overflow"), ref_.revl_length())), op, cx).isEm;
 }
 
-fn ctx_emit_pos(cx: Ctx__m2, pos: String) -> Ctx__m2 {
-    return Ctx__m2 { svcs: cx.svcs.clone(), ambOps: cx.ambOps.clone(), reqMap: cx.reqMap.clone(), caps: cx.caps.clone(), colored: cx.colored.clone(), emittingNames: cx.emittingNames.clone(), asyncExterns: cx.asyncExterns.clone(), scopeNames: cx.scopeNames.clone(), fnNames: cx.fnNames.clone(), compName: cx.compName.clone(), fnAsyncSlots: cx.fnAsyncSlots.clone(), underArrow: cx.underArrow, handles: cx.handles.clone(), provKeySvc: cx.provKeySvc.clone(), provAlias: cx.provAlias.clone(), svcTys: cx.svcTys.clone(), localArrows: cx.localArrows.clone(), acqWhere: if ((pos == "args") && (cx.emitPos == "head")) { String::from("this position") } else { cx.acqWhere.clone() }, emitPos: pos.clone(), appr: cx.appr.clone(), acqRoot: cx.acqRoot };
+fn ctx_emit_pos(cx: Ctx, pos: String) -> Ctx {
+    return Ctx { svcs: cx.svcs.clone(), ambOps: cx.ambOps.clone(), reqMap: cx.reqMap.clone(), caps: cx.caps.clone(), colored: cx.colored.clone(), emittingNames: cx.emittingNames.clone(), asyncExterns: cx.asyncExterns.clone(), scopeNames: cx.scopeNames.clone(), fnNames: cx.fnNames.clone(), compName: cx.compName.clone(), fnAsyncSlots: cx.fnAsyncSlots.clone(), underArrow: cx.underArrow, handles: cx.handles.clone(), provKeySvc: cx.provKeySvc.clone(), provAlias: cx.provAlias.clone(), svcTys: cx.svcTys.clone(), localArrows: cx.localArrows.clone(), acqWhere: if ((pos == "args") && (cx.emitPos == "head")) { String::from("this position") } else { cx.acqWhere.clone() }, emitPos: pos.clone(), appr: cx.appr.clone(), acqRoot: cx.acqRoot };
 }
 
-fn args_marked(marked: bool, cx: Ctx__m2) -> bool {
+fn args_marked(marked: bool, cx: Ctx) -> bool {
     if (cx.emitPos == "head") {
         return false;
     }
@@ -9244,18 +9317,18 @@ fn args_marked(marked: bool, cx: Ctx__m2) -> bool {
     return marked;
 }
 
-fn ctx_args(cx: Ctx__m2) -> Ctx__m2 {
+fn ctx_args(cx: Ctx) -> Ctx {
     if ((cx.emitPos == "head") || (cx.emitPos == "head-bare")) {
         return ctx_acq_root(ctx_emit_pos(cx, String::from("args")), false);
     }
     return ctx_acq_root(cx, false);
 }
 
-fn walk_args(args: &[Expr], marked: bool, cx: Ctx__m2, a: Ac) -> Ac {
+fn walk_args(args: &[Expr], marked: bool, cx: Ctx, a: Ac) -> Ac {
     return walk_exprs(args, 0i64, args_marked(marked, cx.clone()), ctx_args(cx.clone()), a);
 }
 
-fn emit_head_pos(marked: bool, cx: Ctx__m2) -> String {
+fn emit_head_pos(marked: bool, cx: Ctx) -> String {
     if ((cx.emitPos == "head") || (cx.emitPos == "head-bare")) {
         return cx.emitPos;
     }
@@ -9266,7 +9339,7 @@ fn nested_emit_msg() -> String {
     return String::from("`emit` nested in the arguments of an `emit`: one marker admits one crossing (G4)");
 }
 
-fn walk_stmts(ss: &[Stmt], i: i64, cx: Ctx__m2, a: Ac) -> Ac {
+fn walk_stmts(ss: &[Stmt], i: i64, cx: Ctx, a: Ac) -> Ac {
     if ((i >= ss.revl_length()) || (a.msg != "")) {
         return a;
     }
@@ -9359,7 +9432,7 @@ fn host_release_msg(bind: &str, hf: &str, release: &str) -> String {
     return (((((((String::from("the `undo` of `let ").revl_concat(&bind)).revl_concat(" = effect ")).revl_concat(&hf)).revl_concat("(...)` must release THAT handle: write `undo ")).revl_concat(&bind)).revl_concat(".")).revl_concat(&release)).revl_concat("()`");
 }
 
-fn release_msg_at(ss: &[Stmt], i: i64, cx: Ctx__m2, seam: bool) -> String {
+fn release_msg_at(ss: &[Stmt], i: i64, cx: Ctx, seam: bool) -> String {
     if ((i == 0i64) || ((ss)[(i) as usize].kind != "undo")) {
         return String::from("");
     }
@@ -9384,7 +9457,7 @@ fn release_msg_at(ss: &[Stmt], i: i64, cx: Ctx__m2, seam: bool) -> String {
     return host_release_msg(&bind, &hf, &release);
 }
 
-fn method_release_verdict(ss: &[Stmt], i: i64, cx: Ctx__m2, maps: &[String], fns: &[FnD], ts: &[Token]) -> Verd {
+fn method_release_verdict(ss: &[Stmt], i: i64, cx: Ctx, maps: &[String], fns: &[FnD], ts: &[Token]) -> Verd {
     if (i >= ss.revl_length()) {
         return no_verd();
     }
@@ -9937,7 +10010,7 @@ fn key_shape(e: Expr) -> bool {
 };
 }
 
-fn release_group(ss: &[Stmt], i: i64, cx: Ctx__m2, a: Ac) -> Ac {
+fn release_group(ss: &[Stmt], i: i64, cx: Ctx, a: Ac) -> Ac {
     if (a.msg != "") {
         return a;
     }
@@ -10014,7 +10087,7 @@ fn seam_args_prefix(xs: &[Expr], ys: &[Expr], i: i64) -> bool {
     return (key_expr_same((xs)[(i) as usize].clone(), (ys)[(i) as usize].clone()) && seam_args_prefix(xs, ys, (i).checked_add(1i64).expect("revl: Int overflow")));
 }
 
-fn extern_release_msg(acq: Stmt, u: Expr, cx: Ctx__m2, seam: bool) -> String {
+fn extern_release_msg(acq: Stmt, u: Expr, cx: Ctx, seam: bool) -> String {
     let fnm = ext_acq_name(acq.clone());
     if (fnm == "") {
         return String::from("");
@@ -10092,7 +10165,7 @@ fn order_stmt_labels(before: Vec<String>, grown: &[String], step: bool) -> Vec<S
     return union_into(union_into(union_into(out, &sort_strs(&fns)), &sort_strs(&vals)), &rest);
 }
 
-fn walk_span(ss: &[Stmt], i: i64, j: i64, cx: Ctx__m2, a: Ac) -> Ac {
+fn walk_span(ss: &[Stmt], i: i64, j: i64, cx: Ctx, a: Ac) -> Ac {
     if ((i >= j) || (a.msg != "")) {
         return a;
     }
@@ -10106,7 +10179,7 @@ fn group_end(ss: &[Stmt], i: i64) -> i64 {
     return (i).checked_add(1i64).expect("revl: Int overflow");
 }
 
-fn walk_method_stmts(ss: &[Stmt], i: i64, cx: Ctx__m2, a: Ac) -> Ac {
+fn walk_method_stmts(ss: &[Stmt], i: i64, cx: Ctx, a: Ac) -> Ac {
     if ((i >= ss.revl_length()) || (a.msg != "")) {
         return a;
     }
@@ -10118,21 +10191,21 @@ fn walk_method_stmts(ss: &[Stmt], i: i64, cx: Ctx__m2, a: Ac) -> Ac {
     return walk_method_stmts(ss, j, cx, ac_labels(b.clone(), order_stmt_labels(a.labels.clone(), &b.labels, ((ss)[(i) as usize].kind == "emit"))));
 }
 
-fn walk_exprs(xs: &[Expr], i: i64, marked: bool, cx: Ctx__m2, a: Ac) -> Ac {
+fn walk_exprs(xs: &[Expr], i: i64, marked: bool, cx: Ctx, a: Ac) -> Ac {
     if ((i >= xs.revl_length()) || (a.msg != "")) {
         return a;
     }
     return walk_exprs(xs, (i).checked_add(1i64).expect("revl: Int overflow"), marked, cx.clone(), walk_expr((xs)[(i) as usize].clone(), marked, cx.clone(), a));
 }
 
-fn walk_inits(xs: &[InitN], i: i64, marked: bool, cx: Ctx__m2, a: Ac) -> Ac {
+fn walk_inits(xs: &[InitN], i: i64, marked: bool, cx: Ctx, a: Ac) -> Ac {
     if ((i >= xs.revl_length()) || (a.msg != "")) {
         return a;
     }
     return walk_inits(xs, (i).checked_add(1i64).expect("revl: Int overflow"), marked, cx.clone(), walk_expr((xs)[(i) as usize].value.clone(), marked, cx.clone(), a));
 }
 
-fn walk_arms(xs: &[ArmN], i: i64, marked: bool, cx: Ctx__m2, a: Ac) -> Ac {
+fn walk_arms(xs: &[ArmN], i: i64, marked: bool, cx: Ctx, a: Ac) -> Ac {
     if ((i >= xs.revl_length()) || (a.msg != "")) {
         return a;
     }
@@ -10141,14 +10214,14 @@ fn walk_arms(xs: &[ArmN], i: i64, marked: bool, cx: Ctx__m2, a: Ac) -> Ac {
     return walk_arms(xs, (i).checked_add(1i64).expect("revl: Int overflow"), marked, cx, walk_expr(arm.body.clone(), marked, acx, a));
 }
 
-fn walk_parts(xs: &[PartN], i: i64, marked: bool, cx: Ctx__m2, a: Ac) -> Ac {
+fn walk_parts(xs: &[PartN], i: i64, marked: bool, cx: Ctx, a: Ac) -> Ac {
     if ((i >= xs.revl_length()) || (a.msg != "")) {
         return a;
     }
     return walk_parts(xs, (i).checked_add(1i64).expect("revl: Int overflow"), marked, cx.clone(), walk_expr((xs)[(i) as usize].e.clone(), marked, cx.clone(), a));
 }
 
-fn walk_expr(e: Expr, marked: bool, cx: Ctx__m2, a: Ac) -> Ac {
+fn walk_expr(e: Expr, marked: bool, cx: Ctx, a: Ac) -> Ac {
     if (a.msg != "") {
         return a;
     }
@@ -10181,7 +10254,7 @@ fn walk_expr(e: Expr, marked: bool, cx: Ctx__m2, a: Ac) -> Ac {
 };
 }
 
-fn call_check(tg: Expr, args: &[Expr], marked: bool, cx: Ctx__m2, a: Ac) -> Ac {
+fn call_check(tg: Expr, args: &[Expr], marked: bool, cx: Ctx, a: Ac) -> Ac {
     let lr = match tg.clone() {
     Expr::Field(fl) => { let fl = *fl; if svc_local_first(fl.clone(), cx.clone()) { svc_local_refusal(fl.target.clone(), fl.name.clone(), marked, cx.clone()) } else { String::from("") } },
     _ => String::from(""),
@@ -10211,7 +10284,7 @@ fn call_check(tg: Expr, args: &[Expr], marked: bool, cx: Ctx__m2, a: Ac) -> Ac {
 };
 }
 
-fn svc_local_first(fl: FieldN, cx: Ctx__m2) -> bool {
+fn svc_local_first(fl: FieldN, cx: Ctx) -> bool {
     return match fl.target {
     Expr::Var(v) => (!cx.provAlias.contains_key(&v)),
     Expr::Field(inner) => { let inner = *inner; match inner.target {
@@ -10222,14 +10295,14 @@ fn svc_local_first(fl: FieldN, cx: Ctx__m2) -> bool {
 };
 }
 
-fn handle_call(inner: FieldN, op: &str, args: &[Expr], tg: Expr, marked: bool, cx: Ctx__m2, a: Ac) -> Ac {
+fn handle_call(inner: FieldN, op: &str, args: &[Expr], tg: Expr, marked: bool, cx: Ctx, a: Ac) -> Ac {
     return match inner.target.clone() {
     Expr::Var(h) => if cx.handles.contains_key(&h) { handle_emit(h.clone(), &inner.name, op, args, marked, cx.clone(), a.clone()) } else { walk_args(args, marked, cx.clone(), walk_expr(tg.clone(), marked, cx.clone(), a.clone())) },
     _ => walk_args(args, marked, cx.clone(), walk_expr(tg.clone(), marked, cx.clone(), a.clone())),
 };
 }
 
-fn alias_call(v: String, op: &str, args: &[Expr], tg: Expr, marked: bool, cx: Ctx__m2, a: Ac) -> Ac {
+fn alias_call(v: String, op: &str, args: &[Expr], tg: Expr, marked: bool, cx: Ctx, a: Ac) -> Ac {
     let ref_ = match cx.provAlias.get(&v).cloned() {
     Some(r) => r,
     None => String::from(""),
@@ -10242,7 +10315,7 @@ fn alias_call(v: String, op: &str, args: &[Expr], tg: Expr, marked: bool, cx: Ct
     return handle_emit(ref_.revl_slice(0i64, cut), &(ref_.revl_slice((cut).checked_add(1i64).expect("revl: Int overflow"), ref_.revl_length())), op, args, marked, cx, a);
 }
 
-fn handle_msig(h: String, key: &str, op: &str, cx: Ctx__m2) -> MSig {
+fn handle_msig(h: String, key: &str, op: &str, cx: Ctx) -> MSig {
     let comp = match cx.handles.get(&h).cloned() {
     Some(c) => c,
     None => String::from(""),
@@ -10256,7 +10329,7 @@ fn handle_msig(h: String, key: &str, op: &str, cx: Ctx__m2) -> MSig {
     return find_msig(svc_of(cx, svcName), op, 0i64);
 }
 
-fn handle_emit(h: String, key: &str, op: &str, args: &[Expr], marked: bool, cx: Ctx__m2, a: Ac) -> Ac {
+fn handle_emit(h: String, key: &str, op: &str, args: &[Expr], marked: bool, cx: Ctx, a: Ac) -> Ac {
     let decl = handle_msig(h.clone(), key, op, cx.clone());
     if (decl.isEm && (!marked)) {
         return ac_refuse(a, String::from("G4"), (((((String::from("call to emission `").revl_concat(&h)).revl_concat(".")).revl_concat(&key)).revl_concat(".")).revl_concat(&op)).revl_concat("` must be marked `emit` (G4)"));
@@ -10329,7 +10402,7 @@ fn acq_root_of(s: Stmt) -> AcqRoot {
 };
 }
 
-fn is_wit_root(s: Stmt, cx: Ctx__m2) -> bool {
+fn is_wit_root(s: Stmt, cx: Ctx) -> bool {
     if (s.kind != "effect") {
         return false;
     }
@@ -10354,15 +10427,15 @@ fn is_upper_name(name: &str) -> bool {
     return ((c >= String::from("A")) && (c <= String::from("Z")));
 }
 
-fn head_declared(cx: Ctx__m2, name: &str) -> bool {
+fn head_declared(cx: Ctx, name: &str) -> bool {
     return (((contains__m2(&cx.scopeNames, name) || contains__m2(&cx.fnNames, name)) || (name == "config")) || is_upper_head(name));
 }
 
-fn call_head_declared(cx: Ctx__m2, name: &str) -> bool {
+fn call_head_declared(cx: Ctx, name: &str) -> bool {
     return ((contains__m2(&cx.scopeNames, name) || contains__m2(&cx.fnNames, name)) || (name == "config"));
 }
 
-fn g1_refuse(cx: Ctx__m2, name: &str, a: Ac) -> Ac {
+fn g1_refuse(cx: Ctx, name: &str, a: Ac) -> Ac {
     if is_typecheck_builtin_type(name) {
         return ac_refuse(a, String::from("T1"), builtin_type_value_msg(name));
     }
@@ -10391,7 +10464,7 @@ fn shadow_key_reserved(b: &str) -> bool {
     return (is_typecheck_builtin_type(b) || tk_is_host_family(b));
 }
 
-fn req_call(root_: String, meth: &str, args: &[Expr], marked: bool, cx: Ctx__m2, a: Ac) -> Ac {
+fn req_call(root_: String, meth: &str, args: &[Expr], marked: bool, cx: Ctx, a: Ac) -> Ac {
     if (!cx.reqMap.contains_key(&root_)) {
         let rel = host_acquire_release(&root_, meth);
         if (rel != "") {
@@ -10427,7 +10500,7 @@ fn req_call(root_: String, meth: &str, args: &[Expr], marked: bool, cx: Ctx__m2,
     return walk_args(args, marked, cx, na);
 }
 
-fn provision_ref(e: Expr, cx: Ctx__m2) -> String {
+fn provision_ref(e: Expr, cx: Ctx) -> String {
     return match e {
     Expr::Field(fl) => { let fl = *fl; match fl.target.clone() {
     Expr::Var(h) => if cx.handles.contains_key(&h) { (h.revl_concat("#")).revl_concat(&fl.name) } else { String::from("") },
@@ -10442,7 +10515,7 @@ fn provision_ref(e: Expr, cx: Ctx__m2) -> String {
 };
 }
 
-fn has_provision_arg(args: &[Expr], i: i64, cx: Ctx__m2) -> bool {
+fn has_provision_arg(args: &[Expr], i: i64, cx: Ctx) -> bool {
     if (i >= args.revl_length()) {
         return false;
     }
@@ -10452,7 +10525,7 @@ fn has_provision_arg(args: &[Expr], i: i64, cx: Ctx__m2) -> bool {
     return has_provision_arg(args, (i).checked_add(1i64).expect("revl: Int overflow"), cx);
 }
 
-fn arrow_param_alias(ps: &[ParamN], args: &[Expr], i: i64, cx: Ctx__m2, m: std::collections::HashMap<String, String>) -> std::collections::HashMap<String, String> {
+fn arrow_param_alias(ps: &[ParamN], args: &[Expr], i: i64, cx: Ctx, m: std::collections::HashMap<String, String>) -> std::collections::HashMap<String, String> {
     if ((i >= ps.revl_length()) || (i >= args.revl_length())) {
         return m;
     }
@@ -10461,7 +10534,7 @@ fn arrow_param_alias(ps: &[ParamN], args: &[Expr], i: i64, cx: Ctx__m2, m: std::
     return arrow_param_alias(ps, args, (i).checked_add(1i64).expect("revl: Int overflow"), cx, m2);
 }
 
-fn arrow_apply_check(ar: ArrowN, args: &[Expr], marked: bool, cx: Ctx__m2, a: Ac) -> Ac {
+fn arrow_apply_check(ar: ArrowN, args: &[Expr], marked: bool, cx: Ctx, a: Ac) -> Ac {
     if (!has_provision_arg(args, 0i64, cx.clone())) {
         return a;
     }
@@ -10470,7 +10543,7 @@ fn arrow_apply_check(ar: ArrowN, args: &[Expr], marked: bool, cx: Ctx__m2, a: Ac
     return walk_expr(ar.body.clone(), marked, bcx, a);
 }
 
-fn fn_call(name: String, args: &[Expr], marked: bool, cx: Ctx__m2, a: Ac) -> Ac {
+fn fn_call(name: String, args: &[Expr], marked: bool, cx: Ctx, a: Ac) -> Ac {
     if (!call_head_declared(cx.clone(), &name)) {
         return g1_refuse(cx, &name, a);
     }
@@ -10508,7 +10581,7 @@ fn witnessed_value_msg(name: &str) -> String {
     return (String::from("witnessed extern `").revl_concat(&name)).revl_concat("` cannot be called in a value position — a witnessed mutation is only valid in effect position (G4)");
 }
 
-fn var_check(name: String, cx: Ctx__m2, a: Ac) -> Ac {
+fn var_check(name: String, cx: Ctx, a: Ac) -> Ac {
     let mut na = a.clone();
     let evx = eval_of(cx.clone(), &name);
     if (((evx != "") && (!contains__m2(&cx.scopeNames, &name))) && (!contains__m2(&cx.colored, &name))) {
@@ -10747,7 +10820,7 @@ fn evl_stmts(ss: &[Stmt], i: i64, x: EvlX, bound: Vec<String>, marks: &[i64]) ->
     return evl_stmts(ss, (i).checked_add(1i64).expect("revl: Int overflow"), x, if (s.bind == "") { next.clone() } else { next.revl_push(s.bind.clone()) }, marks);
 }
 
-fn evl_any(sn: &[String], cx: Ctx__m2, i: i64) -> bool {
+fn evl_any(sn: &[String], cx: Ctx, i: i64) -> bool {
     if (i >= sn.revl_length()) {
         return false;
     }
@@ -10757,7 +10830,7 @@ fn evl_any(sn: &[String], cx: Ctx__m2, i: i64) -> bool {
     return evl_any(sn, cx, (i).checked_add(1i64).expect("revl: Int overflow"));
 }
 
-fn evl_component(comp: CompD, cx: Ctx__m2) -> Verd {
+fn evl_component(comp: CompD, cx: Ctx) -> Verd {
     let x = EvlX { cx: cx.clone(), sn: cx.scopeNames.clone(), mode: String::from("emission"), aq: vec![], where_: String::from(""), maps: vec![] };
     if (!evl_any(&x.sn, cx.clone(), 0i64)) {
         return no_verd();
@@ -10782,7 +10855,7 @@ fn evl_component(comp: CompD, cx: Ctx__m2) -> Verd {
     return no_verd();
 }
 
-fn aqv_component(comp: CompD, cx: Ctx__m2, aq: Vec<String>) -> Verd {
+fn aqv_component(comp: CompD, cx: Ctx, aq: Vec<String>) -> Verd {
     let where_ = String::from("inside a provide-method body, where only `spawn` may be acquired");
     let x0 = EvlX { cx: cx.clone(), sn: vec![], mode: String::from("acquire_fn"), aq: vec![], where_: where_.clone(), maps: vec![] };
     let s = evl_stmts(&comp.setup, 0i64, x0.clone(), vec![], &(vec![]));
@@ -10803,7 +10876,7 @@ fn aqv_component(comp: CompD, cx: Ctx__m2, aq: Vec<String>) -> Verd {
     return no_verd();
 }
 
-fn aqv_fns(pg: Prog, aq: Vec<String>, base: Ctx__m2) -> Verd {
+fn aqv_fns(pg: Prog, aq: Vec<String>, base: Ctx) -> Verd {
     if (aq.revl_length() == 0i64) {
         return no_verd();
     }
@@ -10822,39 +10895,39 @@ fn aqv_fns(pg: Prog, aq: Vec<String>, base: Ctx__m2) -> Verd {
     return no_verd();
 }
 
-fn bare_declared(cx: Ctx__m2, name: &str) -> bool {
+fn bare_declared(cx: Ctx, name: &str) -> bool {
     return (contains__m2(&cx.scopeNames, name) || contains__m2(&cx.fnNames, name));
 }
 
-fn ctx_scope(cx: Ctx__m2, names: Vec<String>) -> Ctx__m2 {
-    return Ctx__m2 { svcs: cx.svcs.clone(), ambOps: cx.ambOps.clone(), reqMap: cx.reqMap.clone(), caps: cx.caps.clone(), colored: cx.colored.clone(), emittingNames: cx.emittingNames.clone(), asyncExterns: cx.asyncExterns.clone(), scopeNames: names, fnNames: cx.fnNames.clone(), compName: cx.compName.clone(), fnAsyncSlots: cx.fnAsyncSlots.clone(), underArrow: cx.underArrow, handles: cx.handles.clone(), provKeySvc: cx.provKeySvc.clone(), provAlias: cx.provAlias.clone(), svcTys: cx.svcTys.clone(), localArrows: cx.localArrows.clone(), acqWhere: cx.acqWhere.clone(), emitPos: cx.emitPos.clone(), acqRoot: cx.acqRoot, appr: cx.appr.clone() };
+fn ctx_scope(cx: Ctx, names: Vec<String>) -> Ctx {
+    return Ctx { svcs: cx.svcs.clone(), ambOps: cx.ambOps.clone(), reqMap: cx.reqMap.clone(), caps: cx.caps.clone(), colored: cx.colored.clone(), emittingNames: cx.emittingNames.clone(), asyncExterns: cx.asyncExterns.clone(), scopeNames: names, fnNames: cx.fnNames.clone(), compName: cx.compName.clone(), fnAsyncSlots: cx.fnAsyncSlots.clone(), underArrow: cx.underArrow, handles: cx.handles.clone(), provKeySvc: cx.provKeySvc.clone(), provAlias: cx.provAlias.clone(), svcTys: cx.svcTys.clone(), localArrows: cx.localArrows.clone(), acqWhere: cx.acqWhere.clone(), emitPos: cx.emitPos.clone(), acqRoot: cx.acqRoot, appr: cx.appr.clone() };
 }
 
-fn ctx_bind(cx: Ctx__m2, names: &[String]) -> Ctx__m2 {
-    return Ctx__m2 { svcs: cx.svcs.clone(), ambOps: cx.ambOps.clone(), reqMap: cx.reqMap.clone(), caps: cx.caps.clone(), colored: cx.colored.clone(), emittingNames: cx.emittingNames.clone(), asyncExterns: cx.asyncExterns.clone(), scopeNames: union_into(cx.scopeNames.clone(), names), fnNames: cx.fnNames.clone(), compName: cx.compName.clone(), fnAsyncSlots: cx.fnAsyncSlots.clone(), underArrow: cx.underArrow, handles: cx.handles.clone(), provKeySvc: cx.provKeySvc.clone(), provAlias: cx.provAlias.clone(), svcTys: svc_shadow(cx.svcTys.clone(), names), localArrows: cx.localArrows.clone(), acqWhere: cx.acqWhere.clone(), emitPos: cx.emitPos.clone(), appr: cx.appr.clone(), acqRoot: cx.acqRoot };
+fn ctx_bind(cx: Ctx, names: &[String]) -> Ctx {
+    return Ctx { svcs: cx.svcs.clone(), ambOps: cx.ambOps.clone(), reqMap: cx.reqMap.clone(), caps: cx.caps.clone(), colored: cx.colored.clone(), emittingNames: cx.emittingNames.clone(), asyncExterns: cx.asyncExterns.clone(), scopeNames: union_into(cx.scopeNames.clone(), names), fnNames: cx.fnNames.clone(), compName: cx.compName.clone(), fnAsyncSlots: cx.fnAsyncSlots.clone(), underArrow: cx.underArrow, handles: cx.handles.clone(), provKeySvc: cx.provKeySvc.clone(), provAlias: cx.provAlias.clone(), svcTys: svc_shadow(cx.svcTys.clone(), names), localArrows: cx.localArrows.clone(), acqWhere: cx.acqWhere.clone(), emitPos: cx.emitPos.clone(), appr: cx.appr.clone(), acqRoot: cx.acqRoot };
 }
 
-fn ctx_acq(cx: Ctx__m2, where_: String) -> Ctx__m2 {
-    return Ctx__m2 { svcs: cx.svcs.clone(), ambOps: cx.ambOps.clone(), reqMap: cx.reqMap.clone(), caps: cx.caps.clone(), colored: cx.colored.clone(), emittingNames: cx.emittingNames.clone(), asyncExterns: cx.asyncExterns.clone(), scopeNames: cx.scopeNames.clone(), fnNames: cx.fnNames.clone(), compName: cx.compName.clone(), fnAsyncSlots: cx.fnAsyncSlots.clone(), underArrow: cx.underArrow, handles: cx.handles.clone(), provKeySvc: cx.provKeySvc.clone(), provAlias: cx.provAlias.clone(), svcTys: cx.svcTys.clone(), localArrows: cx.localArrows.clone(), acqWhere: where_, emitPos: cx.emitPos.clone(), appr: cx.appr.clone(), acqRoot: cx.acqRoot };
+fn ctx_acq(cx: Ctx, where_: String) -> Ctx {
+    return Ctx { svcs: cx.svcs.clone(), ambOps: cx.ambOps.clone(), reqMap: cx.reqMap.clone(), caps: cx.caps.clone(), colored: cx.colored.clone(), emittingNames: cx.emittingNames.clone(), asyncExterns: cx.asyncExterns.clone(), scopeNames: cx.scopeNames.clone(), fnNames: cx.fnNames.clone(), compName: cx.compName.clone(), fnAsyncSlots: cx.fnAsyncSlots.clone(), underArrow: cx.underArrow, handles: cx.handles.clone(), provKeySvc: cx.provKeySvc.clone(), provAlias: cx.provAlias.clone(), svcTys: cx.svcTys.clone(), localArrows: cx.localArrows.clone(), acqWhere: where_, emitPos: cx.emitPos.clone(), appr: cx.appr.clone(), acqRoot: cx.acqRoot };
 }
 
-fn ctx_acq_root(cx: Ctx__m2, on: bool) -> Ctx__m2 {
-    return Ctx__m2 { svcs: cx.svcs.clone(), ambOps: cx.ambOps.clone(), reqMap: cx.reqMap.clone(), caps: cx.caps.clone(), colored: cx.colored.clone(), emittingNames: cx.emittingNames.clone(), asyncExterns: cx.asyncExterns.clone(), scopeNames: cx.scopeNames.clone(), fnNames: cx.fnNames.clone(), compName: cx.compName.clone(), fnAsyncSlots: cx.fnAsyncSlots.clone(), underArrow: cx.underArrow, handles: cx.handles.clone(), provKeySvc: cx.provKeySvc.clone(), provAlias: cx.provAlias.clone(), svcTys: cx.svcTys.clone(), localArrows: cx.localArrows.clone(), acqWhere: cx.acqWhere.clone(), emitPos: cx.emitPos.clone(), acqRoot: on, appr: cx.appr.clone() };
+fn ctx_acq_root(cx: Ctx, on: bool) -> Ctx {
+    return Ctx { svcs: cx.svcs.clone(), ambOps: cx.ambOps.clone(), reqMap: cx.reqMap.clone(), caps: cx.caps.clone(), colored: cx.colored.clone(), emittingNames: cx.emittingNames.clone(), asyncExterns: cx.asyncExterns.clone(), scopeNames: cx.scopeNames.clone(), fnNames: cx.fnNames.clone(), compName: cx.compName.clone(), fnAsyncSlots: cx.fnAsyncSlots.clone(), underArrow: cx.underArrow, handles: cx.handles.clone(), provKeySvc: cx.provKeySvc.clone(), provAlias: cx.provAlias.clone(), svcTys: cx.svcTys.clone(), localArrows: cx.localArrows.clone(), acqWhere: cx.acqWhere.clone(), emitPos: cx.emitPos.clone(), acqRoot: on, appr: cx.appr.clone() };
 }
 
-fn ctx_alias(cx: Ctx__m2, al: std::collections::HashMap<String, String>) -> Ctx__m2 {
-    return Ctx__m2 { svcs: cx.svcs.clone(), ambOps: cx.ambOps.clone(), reqMap: cx.reqMap.clone(), caps: cx.caps.clone(), colored: cx.colored.clone(), emittingNames: cx.emittingNames.clone(), asyncExterns: cx.asyncExterns.clone(), scopeNames: cx.scopeNames.clone(), fnNames: cx.fnNames.clone(), compName: cx.compName.clone(), fnAsyncSlots: cx.fnAsyncSlots.clone(), underArrow: cx.underArrow, handles: cx.handles.clone(), provKeySvc: cx.provKeySvc.clone(), provAlias: al, svcTys: cx.svcTys.clone(), localArrows: cx.localArrows.clone(), acqWhere: cx.acqWhere.clone(), emitPos: cx.emitPos.clone(), appr: cx.appr.clone(), acqRoot: cx.acqRoot };
+fn ctx_alias(cx: Ctx, al: std::collections::HashMap<String, String>) -> Ctx {
+    return Ctx { svcs: cx.svcs.clone(), ambOps: cx.ambOps.clone(), reqMap: cx.reqMap.clone(), caps: cx.caps.clone(), colored: cx.colored.clone(), emittingNames: cx.emittingNames.clone(), asyncExterns: cx.asyncExterns.clone(), scopeNames: cx.scopeNames.clone(), fnNames: cx.fnNames.clone(), compName: cx.compName.clone(), fnAsyncSlots: cx.fnAsyncSlots.clone(), underArrow: cx.underArrow, handles: cx.handles.clone(), provKeySvc: cx.provKeySvc.clone(), provAlias: al, svcTys: cx.svcTys.clone(), localArrows: cx.localArrows.clone(), acqWhere: cx.acqWhere.clone(), emitPos: cx.emitPos.clone(), appr: cx.appr.clone(), acqRoot: cx.acqRoot };
 }
 
-fn ctx_arrows(cx: Ctx__m2, m: std::collections::HashMap<String, ArrowN>) -> Ctx__m2 {
-    return Ctx__m2 { svcs: cx.svcs.clone(), ambOps: cx.ambOps.clone(), reqMap: cx.reqMap.clone(), caps: cx.caps.clone(), colored: cx.colored.clone(), emittingNames: cx.emittingNames.clone(), asyncExterns: cx.asyncExterns.clone(), scopeNames: cx.scopeNames.clone(), fnNames: cx.fnNames.clone(), compName: cx.compName.clone(), fnAsyncSlots: cx.fnAsyncSlots.clone(), underArrow: cx.underArrow, handles: cx.handles.clone(), provKeySvc: cx.provKeySvc.clone(), provAlias: cx.provAlias.clone(), svcTys: cx.svcTys.clone(), localArrows: m, acqWhere: cx.acqWhere.clone(), emitPos: cx.emitPos.clone(), appr: cx.appr.clone(), acqRoot: cx.acqRoot };
+fn ctx_arrows(cx: Ctx, m: std::collections::HashMap<String, ArrowN>) -> Ctx {
+    return Ctx { svcs: cx.svcs.clone(), ambOps: cx.ambOps.clone(), reqMap: cx.reqMap.clone(), caps: cx.caps.clone(), colored: cx.colored.clone(), emittingNames: cx.emittingNames.clone(), asyncExterns: cx.asyncExterns.clone(), scopeNames: cx.scopeNames.clone(), fnNames: cx.fnNames.clone(), compName: cx.compName.clone(), fnAsyncSlots: cx.fnAsyncSlots.clone(), underArrow: cx.underArrow, handles: cx.handles.clone(), provKeySvc: cx.provKeySvc.clone(), provAlias: cx.provAlias.clone(), svcTys: cx.svcTys.clone(), localArrows: m, acqWhere: cx.acqWhere.clone(), emitPos: cx.emitPos.clone(), appr: cx.appr.clone(), acqRoot: cx.acqRoot };
 }
 
-fn ctx_under_arrow(cx: Ctx__m2) -> Ctx__m2 {
-    return Ctx__m2 { svcs: cx.svcs.clone(), ambOps: cx.ambOps.clone(), reqMap: cx.reqMap.clone(), caps: cx.caps.clone(), colored: cx.colored.clone(), emittingNames: cx.emittingNames.clone(), asyncExterns: cx.asyncExterns.clone(), scopeNames: cx.scopeNames.clone(), fnNames: cx.fnNames.clone(), compName: cx.compName.clone(), fnAsyncSlots: cx.fnAsyncSlots.clone(), underArrow: true, handles: cx.handles.clone(), provKeySvc: cx.provKeySvc.clone(), provAlias: cx.provAlias.clone(), svcTys: cx.svcTys.clone(), localArrows: cx.localArrows.clone(), acqWhere: cx.acqWhere.clone(), emitPos: if (cx.emitPos == "args") { String::from("") } else { cx.emitPos.clone() }, appr: cx.appr.clone(), acqRoot: cx.acqRoot };
+fn ctx_under_arrow(cx: Ctx) -> Ctx {
+    return Ctx { svcs: cx.svcs.clone(), ambOps: cx.ambOps.clone(), reqMap: cx.reqMap.clone(), caps: cx.caps.clone(), colored: cx.colored.clone(), emittingNames: cx.emittingNames.clone(), asyncExterns: cx.asyncExterns.clone(), scopeNames: cx.scopeNames.clone(), fnNames: cx.fnNames.clone(), compName: cx.compName.clone(), fnAsyncSlots: cx.fnAsyncSlots.clone(), underArrow: true, handles: cx.handles.clone(), provKeySvc: cx.provKeySvc.clone(), provAlias: cx.provAlias.clone(), svcTys: cx.svcTys.clone(), localArrows: cx.localArrows.clone(), acqWhere: cx.acqWhere.clone(), emitPos: if (cx.emitPos == "args") { String::from("") } else { cx.emitPos.clone() }, appr: cx.appr.clone(), acqRoot: cx.acqRoot };
 }
 
-fn field_check(target: Expr, marked: bool, cx: Ctx__m2, a: Ac) -> Ac {
+fn field_check(target: Expr, marked: bool, cx: Ctx, a: Ac) -> Ac {
     return match target.clone() {
     Expr::Var(v) => if (v == "config") { a.clone() } else { walk_expr(target.clone(), marked, cx.clone(), a.clone()) },
     _ => walk_expr(target.clone(), marked, cx.clone(), a.clone()),
@@ -10921,7 +10994,7 @@ fn g4_verdict(svcName: &str, mname: &str, decl: MSig, a: Ac) -> String {
     return String::from("");
 }
 
-fn a1_verdict(svcName: &str, mname: &str, decl: MSig, a: Ac, cx: Ctx__m2) -> String {
+fn a1_verdict(svcName: &str, mname: &str, decl: MSig, a: Ac, cx: Ctx) -> String {
     if decl.isAsync {
         return String::from("");
     }
@@ -10956,6 +11029,14 @@ fn stmt_binds(ss: &[Stmt], i: i64, acc: Vec<String>) -> Vec<String> {
     return stmt_binds(ss, (i).checked_add(1i64).expect("revl: Int overflow"), if (b != "") { acc.revl_push(b.clone()) } else { acc.clone() });
 }
 
+fn stmt_bind_lines(ss: &[Stmt], i: i64, acc: Vec<BndL>) -> Vec<BndL> {
+    if (i >= ss.revl_length()) {
+        return acc;
+    }
+    let b = (ss)[(i) as usize].bind.clone();
+    return stmt_bind_lines(ss, (i).checked_add(1i64).expect("revl: Int overflow"), if (b != "") { acc.revl_push(BndL { name: b.clone(), line: (ss)[(i) as usize].line.clone() }) } else { acc.clone() });
+}
+
 fn methods_scope(ms: &[ProvM], i: i64, acc: Vec<String>) -> Vec<String> {
     if (i >= ms.revl_length()) {
         return acc;
@@ -10975,7 +11056,7 @@ fn scope_names_of(comp: CompD) -> Vec<String> {
     return provs_scope(&comp.provs, 0i64, stmt_binds(&comp.setup, 0i64, vec![]));
 }
 
-fn build_maps(pg: Prog) -> Ctx__m2 {
+fn build_maps(pg: Prog) -> Ctx {
     let mut svcs = std::collections::HashMap::new();
     let mut si = 0i64;
     while (si < pg.svcs.revl_length()) {
@@ -11013,11 +11094,11 @@ fn ext_eval_key(name: &str) -> String {
     return String::from("emit#").revl_concat(&name);
 }
 
-fn eval_of(cx: Ctx__m2, name: &str) -> String {
+fn eval_of(cx: Ctx, name: &str) -> String {
     return mget_str(cx.provKeySvc, ext_eval_key(name));
 }
 
-fn ctx_evals(cx: Ctx__m2, ts: &[Token], pg: Prog) -> Ctx__m2 {
+fn ctx_evals(cx: Ctx, ts: &[Token], pg: Prog) -> Ctx {
     let ev = emission_value_externs(ts, pg.clone());
     let mut pks = cx.provKeySvc;
     let mut i = 0i64;
@@ -11028,7 +11109,7 @@ fn ctx_evals(cx: Ctx__m2, ts: &[Token], pg: Prog) -> Ctx__m2 {
         }
         i = (i).checked_add(1i64).expect("revl: Int overflow");
     }
-    return Ctx__m2 { svcs: cx.svcs.clone(), ambOps: cx.ambOps.clone(), reqMap: cx.reqMap.clone(), caps: cx.caps.clone(), colored: cx.colored.clone(), emittingNames: cx.emittingNames.clone(), asyncExterns: cx.asyncExterns.clone(), scopeNames: cx.scopeNames.clone(), fnNames: cx.fnNames.clone(), compName: cx.compName.clone(), fnAsyncSlots: cx.fnAsyncSlots.clone(), underArrow: cx.underArrow, handles: cx.handles.clone(), provKeySvc: pks, provAlias: cx.provAlias.clone(), svcTys: cx.svcTys.clone(), localArrows: cx.localArrows.clone(), acqWhere: cx.acqWhere.clone(), emitPos: cx.emitPos.clone(), appr: cx.appr.clone(), acqRoot: cx.acqRoot };
+    return Ctx { svcs: cx.svcs.clone(), ambOps: cx.ambOps.clone(), reqMap: cx.reqMap.clone(), caps: cx.caps.clone(), colored: cx.colored.clone(), emittingNames: cx.emittingNames.clone(), asyncExterns: cx.asyncExterns.clone(), scopeNames: cx.scopeNames.clone(), fnNames: cx.fnNames.clone(), compName: cx.compName.clone(), fnAsyncSlots: cx.fnAsyncSlots.clone(), underArrow: cx.underArrow, handles: cx.handles.clone(), provKeySvc: pks, provAlias: cx.provAlias.clone(), svcTys: cx.svcTys.clone(), localArrows: cx.localArrows.clone(), acqWhere: cx.acqWhere.clone(), emitPos: cx.emitPos.clone(), appr: cx.appr.clone(), acqRoot: cx.acqRoot };
 }
 
 fn prov_key_svc(pg: Prog) -> std::collections::HashMap<String, String> {
@@ -11047,12 +11128,12 @@ fn prov_key_svc(pg: Prog) -> std::collections::HashMap<String, String> {
     return m;
 }
 
-fn mk_ctx(svcs: std::collections::HashMap<String, SvcD>, rm: std::collections::HashMap<String, String>, caps: std::collections::HashMap<String, Vec<String>>, colored: Vec<String>, emitting: Vec<String>, ai: Vec<String>, scope: Vec<String>, fnn: Vec<String>, cnm: String, slots: std::collections::HashMap<String, Vec<i64>>, pks: std::collections::HashMap<String, String>) -> Ctx__m2 {
-    return Ctx__m2 { svcs: svcs, ambOps: std::collections::HashMap::new(), reqMap: rm, caps: caps, colored: colored, emittingNames: emitting, asyncExterns: ai, scopeNames: scope, fnNames: fnn, compName: cnm, fnAsyncSlots: slots, underArrow: false, handles: std::collections::HashMap::new(), provKeySvc: pks, provAlias: std::collections::HashMap::new(), svcTys: vec![], localArrows: std::collections::HashMap::new(), acqWhere: String::from("this position"), emitPos: String::from(""), appr: no_appr(), acqRoot: false };
+fn mk_ctx(svcs: std::collections::HashMap<String, SvcD>, rm: std::collections::HashMap<String, String>, caps: std::collections::HashMap<String, Vec<String>>, colored: Vec<String>, emitting: Vec<String>, ai: Vec<String>, scope: Vec<String>, fnn: Vec<String>, cnm: String, slots: std::collections::HashMap<String, Vec<i64>>, pks: std::collections::HashMap<String, String>) -> Ctx {
+    return Ctx { svcs: svcs, ambOps: std::collections::HashMap::new(), reqMap: rm, caps: caps, colored: colored, emittingNames: emitting, asyncExterns: ai, scopeNames: scope, fnNames: fnn, compName: cnm, fnAsyncSlots: slots, underArrow: false, handles: std::collections::HashMap::new(), provKeySvc: pks, provAlias: std::collections::HashMap::new(), svcTys: vec![], localArrows: std::collections::HashMap::new(), acqWhere: String::from("this position"), emitPos: String::from(""), appr: no_appr(), acqRoot: false };
 }
 
-fn ctx_with_callables(cx: Ctx__m2, names: &[String]) -> Ctx__m2 {
-    return Ctx__m2 { svcs: cx.svcs.clone(), ambOps: cx.ambOps.clone(), reqMap: cx.reqMap.clone(), caps: cx.caps.clone(), colored: cx.colored.clone(), emittingNames: cx.emittingNames.clone(), asyncExterns: cx.asyncExterns.clone(), scopeNames: cx.scopeNames.clone(), fnNames: union_into(cx.fnNames.clone(), names), compName: cx.compName.clone(), fnAsyncSlots: cx.fnAsyncSlots.clone(), underArrow: cx.underArrow, handles: cx.handles.clone(), provKeySvc: cx.provKeySvc.clone(), provAlias: cx.provAlias.clone(), svcTys: cx.svcTys.clone(), localArrows: cx.localArrows.clone(), acqWhere: cx.acqWhere.clone(), emitPos: cx.emitPos.clone(), appr: cx.appr.clone(), acqRoot: cx.acqRoot };
+fn ctx_with_callables(cx: Ctx, names: &[String]) -> Ctx {
+    return Ctx { svcs: cx.svcs.clone(), ambOps: cx.ambOps.clone(), reqMap: cx.reqMap.clone(), caps: cx.caps.clone(), colored: cx.colored.clone(), emittingNames: cx.emittingNames.clone(), asyncExterns: cx.asyncExterns.clone(), scopeNames: cx.scopeNames.clone(), fnNames: union_into(cx.fnNames.clone(), names), compName: cx.compName.clone(), fnAsyncSlots: cx.fnAsyncSlots.clone(), underArrow: cx.underArrow, handles: cx.handles.clone(), provKeySvc: cx.provKeySvc.clone(), provAlias: cx.provAlias.clone(), svcTys: cx.svcTys.clone(), localArrows: cx.localArrows.clone(), acqWhere: cx.acqWhere.clone(), emitPos: cx.emitPos.clone(), appr: cx.appr.clone(), acqRoot: cx.acqRoot };
 }
 
 fn amb_ops_map(xs: &[SvcOps], i: i64, acc: std::collections::HashMap<String, AmbSvc>) -> std::collections::HashMap<String, AmbSvc> {
@@ -11062,8 +11143,8 @@ fn amb_ops_map(xs: &[SvcOps], i: i64, acc: std::collections::HashMap<String, Amb
     return amb_ops_map(xs, (i).checked_add(1i64).expect("revl: Int overflow"), { let mut c = acc.clone(); c.insert((xs)[(i) as usize].name.clone(), AmbSvc { ops: (xs)[(i) as usize].ops.clone(), sigs: (xs)[(i) as usize].sigs.clone() }); c });
 }
 
-fn ctx_amb_ops(cx: Ctx__m2, ops: std::collections::HashMap<String, AmbSvc>) -> Ctx__m2 {
-    return Ctx__m2 { svcs: cx.svcs.clone(), ambOps: ops, reqMap: cx.reqMap.clone(), caps: cx.caps.clone(), colored: cx.colored.clone(), emittingNames: cx.emittingNames.clone(), asyncExterns: cx.asyncExterns.clone(), scopeNames: cx.scopeNames.clone(), fnNames: cx.fnNames.clone(), compName: cx.compName.clone(), fnAsyncSlots: cx.fnAsyncSlots.clone(), underArrow: cx.underArrow, handles: cx.handles.clone(), provKeySvc: cx.provKeySvc.clone(), provAlias: cx.provAlias.clone(), svcTys: cx.svcTys.clone(), localArrows: cx.localArrows.clone(), acqWhere: cx.acqWhere.clone(), emitPos: cx.emitPos.clone(), appr: cx.appr.clone(), acqRoot: cx.acqRoot };
+fn ctx_amb_ops(cx: Ctx, ops: std::collections::HashMap<String, AmbSvc>) -> Ctx {
+    return Ctx { svcs: cx.svcs.clone(), ambOps: ops, reqMap: cx.reqMap.clone(), caps: cx.caps.clone(), colored: cx.colored.clone(), emittingNames: cx.emittingNames.clone(), asyncExterns: cx.asyncExterns.clone(), scopeNames: cx.scopeNames.clone(), fnNames: cx.fnNames.clone(), compName: cx.compName.clone(), fnAsyncSlots: cx.fnAsyncSlots.clone(), underArrow: cx.underArrow, handles: cx.handles.clone(), provKeySvc: cx.provKeySvc.clone(), provAlias: cx.provAlias.clone(), svcTys: cx.svcTys.clone(), localArrows: cx.localArrows.clone(), acqWhere: cx.acqWhere.clone(), emitPos: cx.emitPos.clone(), appr: cx.appr.clone(), acqRoot: cx.acqRoot };
 }
 
 fn req_map_of(reqs: &[Bind]) -> std::collections::HashMap<String, String> {
@@ -11076,8 +11157,8 @@ fn req_map_of(reqs: &[Bind]) -> std::collections::HashMap<String, String> {
     return m;
 }
 
-fn ctx_for(base: Ctx__m2, comp: CompD) -> Ctx__m2 {
-    return Ctx__m2 { svcs: base.svcs.clone(), ambOps: base.ambOps.clone(), reqMap: req_map_of(&comp.reqMap), caps: base.caps.clone(), colored: base.colored.clone(), emittingNames: base.emittingNames.clone(), asyncExterns: base.asyncExterns.clone(), scopeNames: scope_names_of(comp.clone()), fnNames: base.fnNames.clone(), compName: comp.name.clone(), fnAsyncSlots: base.fnAsyncSlots.clone(), underArrow: false, handles: handles_of(comp.clone()), provKeySvc: base.provKeySvc.clone(), provAlias: std::collections::HashMap::new(), svcTys: vec![], localArrows: std::collections::HashMap::new(), acqWhere: String::from("this position"), emitPos: String::from(""), appr: base.appr.clone(), acqRoot: false };
+fn ctx_for(base: Ctx, comp: CompD) -> Ctx {
+    return Ctx { svcs: base.svcs.clone(), ambOps: base.ambOps.clone(), reqMap: req_map_of(&comp.reqMap), caps: base.caps.clone(), colored: base.colored.clone(), emittingNames: base.emittingNames.clone(), asyncExterns: base.asyncExterns.clone(), scopeNames: scope_names_of(comp.clone()), fnNames: base.fnNames.clone(), compName: comp.name.clone(), fnAsyncSlots: base.fnAsyncSlots.clone(), underArrow: false, handles: handles_of(comp.clone()), provKeySvc: base.provKeySvc.clone(), provAlias: std::collections::HashMap::new(), svcTys: vec![], localArrows: std::collections::HashMap::new(), acqWhere: String::from("this position"), emitPos: String::from(""), appr: base.appr.clone(), acqRoot: false };
 }
 
 fn handles_of(comp: CompD) -> std::collections::HashMap<String, String> {
@@ -11141,7 +11222,7 @@ fn arrows_in(ss: &[Stmt], i: i64, m: std::collections::HashMap<String, ArrowN>) 
     return arrows_in(ss, (i).checked_add(1i64).expect("revl: Int overflow"), m2);
 }
 
-fn svc_seed(cx: Ctx__m2) -> Vec<Bind> {
+fn svc_seed(cx: Ctx) -> Vec<Bind> {
     let mut env: Vec<Bind> = vec![];
     let hs = { let mut ks: std::vec::Vec<String> = cx.handles.keys().cloned().collect(); ks.sort(); ks };
     let mut i = 0i64;
@@ -11174,7 +11255,7 @@ fn svc_seed(cx: Ctx__m2) -> Vec<Bind> {
     return env;
 }
 
-fn svc_tys_in(ss: &[Stmt], i: i64, env: Vec<Bind>, cx: Ctx__m2) -> Vec<Bind> {
+fn svc_tys_in(ss: &[Stmt], i: i64, env: Vec<Bind>, cx: Ctx) -> Vec<Bind> {
     if (i >= ss.revl_length()) {
         return env;
     }
@@ -11190,7 +11271,7 @@ fn svc_tys_in(ss: &[Stmt], i: i64, env: Vec<Bind>, cx: Ctx__m2) -> Vec<Bind> {
     return svc_tys_in(ss, (i).checked_add(1i64).expect("revl: Int overflow"), env2, cx);
 }
 
-fn svc_live(cx: Ctx__m2) -> bool {
+fn svc_live(cx: Ctx) -> bool {
     return (tenv_get(&cx.svcTys, "@live") == "1");
 }
 
@@ -11204,7 +11285,7 @@ fn svc_shadow(env: Vec<Bind>, names: &[String]) -> Vec<Bind> {
     return out;
 }
 
-fn svc_param_tys(env: Vec<Bind>, pm: ProvM, decl: MSig, cx: Ctx__m2) -> Vec<Bind> {
+fn svc_param_tys(env: Vec<Bind>, pm: ProvM, decl: MSig, cx: Ctx) -> Vec<Bind> {
     let mut out = env;
     let mut i = 0i64;
     while (i < pm.params.revl_length()) {
@@ -11222,7 +11303,7 @@ fn svc_param_tys(env: Vec<Bind>, pm: ProvM, decl: MSig, cx: Ctx__m2) -> Vec<Bind
     return out;
 }
 
-fn svc_ty_mentions(ty: &str, cx: Ctx__m2) -> bool {
+fn svc_ty_mentions(ty: &str, cx: Ctx) -> bool {
     let mut word = String::from("");
     let mut i = 0i64;
     while (i <= ty.revl_length()) {
@@ -11241,7 +11322,7 @@ fn svc_ty_mentions(ty: &str, cx: Ctx__m2) -> bool {
     return false;
 }
 
-fn svc_recv_note(recv: Expr, op: &str, cx: Ctx__m2, a: Ac) -> Ac {
+fn svc_recv_note(recv: Expr, op: &str, cx: Ctx, a: Ac) -> Ac {
     if (!svc_live(cx.clone())) {
         return a;
     }
@@ -11253,11 +11334,11 @@ fn svc_recv_note(recv: Expr, op: &str, cx: Ctx__m2, a: Ac) -> Ac {
     return Ac { msg: a.msg.clone(), tag: a.tag.clone(), labels: union_into(a.labels.clone(), &(vec![label])), ecaps: union_into(a.ecaps.clone(), &scope_or_star(decl.caps.clone())), areach: a.areach.clone(), aops: a.aops.clone(), avals: a.avals.clone(), unnamed: union_into(a.unnamed.clone(), &decl.caps) };
 }
 
-fn ctx_svc(cx: Ctx__m2, tys: Vec<Bind>) -> Ctx__m2 {
-    return Ctx__m2 { svcs: cx.svcs.clone(), ambOps: cx.ambOps.clone(), reqMap: cx.reqMap.clone(), caps: cx.caps.clone(), colored: cx.colored.clone(), emittingNames: cx.emittingNames.clone(), asyncExterns: cx.asyncExterns.clone(), scopeNames: cx.scopeNames.clone(), fnNames: cx.fnNames.clone(), compName: cx.compName.clone(), fnAsyncSlots: cx.fnAsyncSlots.clone(), underArrow: cx.underArrow, handles: cx.handles.clone(), provKeySvc: cx.provKeySvc.clone(), provAlias: cx.provAlias.clone(), svcTys: tys, localArrows: cx.localArrows.clone(), acqWhere: cx.acqWhere.clone(), emitPos: cx.emitPos.clone(), appr: cx.appr.clone(), acqRoot: cx.acqRoot };
+fn ctx_svc(cx: Ctx, tys: Vec<Bind>) -> Ctx {
+    return Ctx { svcs: cx.svcs.clone(), ambOps: cx.ambOps.clone(), reqMap: cx.reqMap.clone(), caps: cx.caps.clone(), colored: cx.colored.clone(), emittingNames: cx.emittingNames.clone(), asyncExterns: cx.asyncExterns.clone(), scopeNames: cx.scopeNames.clone(), fnNames: cx.fnNames.clone(), compName: cx.compName.clone(), fnAsyncSlots: cx.fnAsyncSlots.clone(), underArrow: cx.underArrow, handles: cx.handles.clone(), provKeySvc: cx.provKeySvc.clone(), provAlias: cx.provAlias.clone(), svcTys: tys, localArrows: cx.localArrows.clone(), acqWhere: cx.acqWhere.clone(), emitPos: cx.emitPos.clone(), appr: cx.appr.clone(), acqRoot: cx.acqRoot };
 }
 
-fn svc_recv_msig(recv: Expr, op: &str, cx: Ctx__m2) -> MSig {
+fn svc_recv_msig(recv: Expr, op: &str, cx: Ctx) -> MSig {
     let none = find_msig(svc_of(cx.clone(), String::from("")), "", 0i64);
     if (!svc_live(cx.clone())) {
         return none;
@@ -11273,7 +11354,7 @@ fn gate_is_record(t: &str) -> bool {
     return starts_with__m2(&ty_trim(t), "{");
 }
 
-fn record_method_refusal(recv: Expr, op: &str, cx: Ctx__m2) -> String {
+fn record_method_refusal(recv: Expr, op: &str, cx: Ctx) -> String {
     if is_builtin_method(op) {
         return String::from("");
     }
@@ -11295,7 +11376,7 @@ fn svc_field_spelling(base: &str, name: &str) -> String {
     return if (base == "") { String::from("") } else { (base.revl_concat(".")).revl_concat(&name) };
 }
 
-fn svc_local_refusal(recv: Expr, op: String, marked: bool, cx: Ctx__m2) -> String {
+fn svc_local_refusal(recv: Expr, op: String, marked: bool, cx: Ctx) -> String {
     if marked {
         return String::from("");
     }
@@ -11656,7 +11737,7 @@ fn append_verds(a: Vec<Verd>, b: &[Verd]) -> Vec<Verd> {
     return out;
 }
 
-fn refusal_line(ss: &[Stmt], i: i64, cx: Ctx__m2, a: Ac) -> i64 {
+fn refusal_line(ss: &[Stmt], i: i64, cx: Ctx, a: Ac) -> i64 {
     if (i >= ss.revl_length()) {
         return 0i64;
     }
@@ -11682,7 +11763,7 @@ fn refusal_line(ss: &[Stmt], i: i64, cx: Ctx__m2, a: Ac) -> i64 {
     return refusal_line(ss, j, cx, na);
 }
 
-fn applied_arrow_line(ss: &[Stmt], k: i64, cx: Ctx__m2, a: Ac) -> i64 {
+fn applied_arrow_line(ss: &[Stmt], k: i64, cx: Ctx, a: Ac) -> i64 {
     if (({ let mut ks: std::vec::Vec<String> = cx.localArrows.keys().cloned().collect(); ks.sort(); ks }).revl_length() == 0i64) {
         return (ss)[(k) as usize].line.clone();
     }
@@ -11740,7 +11821,7 @@ fn ct_no_msig() -> MSig {
     return MSig { name: String::from(""), isEm: false, caps: vec![], isAsync: false, ps: vec![], ret: String::from("") };
 }
 
-fn ct_req_msig(cx: Ctx__m2, svcName: String, op: &str) -> MSig {
+fn ct_req_msig(cx: Ctx, svcName: String, op: &str) -> MSig {
     if cx.svcs.contains_key(&svcName) {
         return find_msig(svc_of(cx, svcName), op, 0i64);
     }
@@ -11751,7 +11832,7 @@ fn ct_req_msig(cx: Ctx__m2, svcName: String, op: &str) -> MSig {
 };
 }
 
-fn ct_req_decl(tg: Expr, cx: Ctx__m2) -> MSig {
+fn ct_req_decl(tg: Expr, cx: Ctx) -> MSig {
     return match tg {
     Expr::Field(fl) => { let fl = *fl; match fl.target.clone() {
     Expr::Var(v) => if (cx.reqMap.contains_key(&v) && (!cx.provAlias.contains_key(&v))) { ct_req_msig(cx.clone(), match cx.reqMap.get(&v).cloned() {
@@ -11820,7 +11901,7 @@ fn tk_req_row(callee: Expr, env: &[Bind]) -> String {
 };
 }
 
-fn ct_req_ret_rows(cx: Ctx__m2, env: Vec<Bind>) -> Vec<Bind> {
+fn ct_req_ret_rows(cx: Ctx, env: Vec<Bind>) -> Vec<Bind> {
     let mut out = env.clone();
     let ks = { let mut ks: std::vec::Vec<String> = cx.reqMap.keys().cloned().collect(); ks.sort(); ks };
     let mut i = 0i64;
@@ -12093,7 +12174,7 @@ fn ct_first(a: String, b: String) -> String {
     return if (a != "") { a.clone() } else { b };
 }
 
-fn ct_exprs(xs: &[Expr], i: i64, cx: Ctx__m2, env: Vec<Bind>) -> String {
+fn ct_exprs(xs: &[Expr], i: i64, cx: Ctx, env: Vec<Bind>) -> String {
     if (i >= xs.revl_length()) {
         return String::from("");
     }
@@ -12104,7 +12185,7 @@ fn ct_exprs(xs: &[Expr], i: i64, cx: Ctx__m2, env: Vec<Bind>) -> String {
     return ct_exprs(xs, (i).checked_add(1i64).expect("revl: Int overflow"), cx, env);
 }
 
-fn ct_inits(xs: &[InitN], i: i64, cx: Ctx__m2, env: Vec<Bind>) -> String {
+fn ct_inits(xs: &[InitN], i: i64, cx: Ctx, env: Vec<Bind>) -> String {
     if (i >= xs.revl_length()) {
         return String::from("");
     }
@@ -12115,7 +12196,7 @@ fn ct_inits(xs: &[InitN], i: i64, cx: Ctx__m2, env: Vec<Bind>) -> String {
     return ct_inits(xs, (i).checked_add(1i64).expect("revl: Int overflow"), cx, env);
 }
 
-fn ct_arms(xs: &[ArmN], i: i64, cx: Ctx__m2, env: Vec<Bind>) -> String {
+fn ct_arms(xs: &[ArmN], i: i64, cx: Ctx, env: Vec<Bind>) -> String {
     if (i >= xs.revl_length()) {
         return String::from("");
     }
@@ -12127,7 +12208,7 @@ fn ct_arms(xs: &[ArmN], i: i64, cx: Ctx__m2, env: Vec<Bind>) -> String {
     return ct_arms(xs, (i).checked_add(1i64).expect("revl: Int overflow"), cx, env);
 }
 
-fn ct_parts(xs: &[PartN], i: i64, cx: Ctx__m2, env: Vec<Bind>) -> String {
+fn ct_parts(xs: &[PartN], i: i64, cx: Ctx, env: Vec<Bind>) -> String {
     if (i >= xs.revl_length()) {
         return String::from("");
     }
@@ -12140,7 +12221,7 @@ fn ct_parts(xs: &[PartN], i: i64, cx: Ctx__m2, env: Vec<Bind>) -> String {
     return ct_parts(xs, (i).checked_add(1i64).expect("revl: Int overflow"), cx, env);
 }
 
-fn ct_call(c: CallN, cx: Ctx__m2, env: Vec<Bind>) -> String {
+fn ct_call(c: CallN, cx: Ctx, env: Vec<Bind>) -> String {
     let inner = ct_exprs(&c.args, 0i64, cx.clone(), env.clone());
     if (inner != "") {
         return inner;
@@ -12163,7 +12244,7 @@ fn ct_call(c: CallN, cx: Ctx__m2, env: Vec<Bind>) -> String {
     return ct_scan(c.target.clone(), cx, env);
 }
 
-fn vm_scan(e: Expr, cx: Ctx__m2, env: Vec<Bind>) -> String {
+fn vm_scan(e: Expr, cx: Ctx, env: Vec<Bind>) -> String {
     return match e {
     Expr::Bin(b) => { let b = *b; vm_exprs(&(vec![b.l.clone(), b.r.clone()]), 0i64, cx.clone(), env.clone()) },
     Expr::Un(u) => { let u = *u; vm_scan(u.e.clone(), cx.clone(), env.clone()) },
@@ -12184,7 +12265,7 @@ fn vm_scan(e: Expr, cx: Ctx__m2, env: Vec<Bind>) -> String {
 };
 }
 
-fn vm_call(tg: Expr, cx: Ctx__m2, env: Vec<Bind>) -> String {
+fn vm_call(tg: Expr, cx: Ctx, env: Vec<Bind>) -> String {
     let f = match tg.clone() {
     Expr::Field(fd) => { let fd = *fd; fd },
     _ => tk_no_field(),
@@ -12209,21 +12290,21 @@ fn vm_call(tg: Expr, cx: Ctx__m2, env: Vec<Bind>) -> String {
     return tagged("T1", &((((((String::from("no builtin method `").revl_concat(&f.name)).revl_concat("` on `")).revl_concat(&tk_render(ty))).revl_concat("` — the stdlib surface is ")).revl_concat(&tk_stdlib_surface())).revl_concat(" (docs/stdlib-2.0.md)")));
 }
 
-fn vm_exprs(xs: &[Expr], i: i64, cx: Ctx__m2, env: Vec<Bind>) -> String {
+fn vm_exprs(xs: &[Expr], i: i64, cx: Ctx, env: Vec<Bind>) -> String {
     if (i >= xs.revl_length()) {
         return String::from("");
     }
     return ct_first(vm_scan((xs)[(i) as usize].clone(), cx.clone(), env.clone()), vm_exprs(xs, (i).checked_add(1i64).expect("revl: Int overflow"), cx.clone(), env.clone()));
 }
 
-fn vm_inits(xs: &[InitN], i: i64, cx: Ctx__m2, env: Vec<Bind>) -> String {
+fn vm_inits(xs: &[InitN], i: i64, cx: Ctx, env: Vec<Bind>) -> String {
     if (i >= xs.revl_length()) {
         return String::from("");
     }
     return ct_first(vm_scan((xs)[(i) as usize].value.clone(), cx.clone(), env.clone()), vm_inits(xs, (i).checked_add(1i64).expect("revl: Int overflow"), cx.clone(), env.clone()));
 }
 
-fn vm_arms(xs: &[ArmN], i: i64, cx: Ctx__m2, env: Vec<Bind>) -> String {
+fn vm_arms(xs: &[ArmN], i: i64, cx: Ctx, env: Vec<Bind>) -> String {
     if (i >= xs.revl_length()) {
         return String::from("");
     }
@@ -12231,7 +12312,7 @@ fn vm_arms(xs: &[ArmN], i: i64, cx: Ctx__m2, env: Vec<Bind>) -> String {
     return ct_first(vm_scan((xs)[(i) as usize].body.clone(), cx.clone(), inner), vm_arms(xs, (i).checked_add(1i64).expect("revl: Int overflow"), cx.clone(), env));
 }
 
-fn vm_parts(xs: &[PartN], i: i64, cx: Ctx__m2, env: Vec<Bind>) -> String {
+fn vm_parts(xs: &[PartN], i: i64, cx: Ctx, env: Vec<Bind>) -> String {
     if (i >= xs.revl_length()) {
         return String::from("");
     }
@@ -12361,7 +12442,7 @@ fn hm_get_ty(c: CallN, env: &[Bind]) -> String {
 };
 }
 
-fn ct_sub_head(e: Expr, cx: Ctx__m2, env: Vec<Bind>) -> String {
+fn ct_sub_head(e: Expr, cx: Ctx, env: Vec<Bind>) -> String {
     return match e.clone() {
     Expr::Call(c) => { let c = *c; match c.target.clone() {
     Expr::Field(f) => { let f = *f; ct_first(ct_sub_head(f.target, cx.clone(), env.clone()), ct_exprs(&c.args, 0i64, cx.clone(), env.clone())) },
@@ -12423,7 +12504,7 @@ fn hv_check(fam: &str, verb: &str, argTys: &[String]) -> String {
     return String::from("");
 }
 
-fn ct_scan(e: Expr, cx: Ctx__m2, env: Vec<Bind>) -> String {
+fn ct_scan(e: Expr, cx: Ctx, env: Vec<Bind>) -> String {
     return match e {
     Expr::IntLit(_) => String::from(""),
     Expr::FloatLit(_) => String::from(""),
@@ -12482,7 +12563,7 @@ fn a6_annotation_verdict(pv: Provide, mi: i64, decl: MSig, gtys: &[Bind]) -> Ver
     return no_verd();
 }
 
-fn mth_type_verdict(body: &[Stmt], i: i64, env: Vec<Bind>, cx: Ctx__m2, ret: String, mname: &str, fallback: i64) -> Verd {
+fn mth_type_verdict(body: &[Stmt], i: i64, env: Vec<Bind>, cx: Ctx, ret: String, mname: &str, fallback: i64) -> Verd {
     if (i >= body.revl_length()) {
         return no_verd();
     }
@@ -12550,7 +12631,7 @@ fn ct_swept(s: Stmt) -> bool {
     return (((s.kind == "return") || (s.kind == "emit")) || ((s.bind != "") && (!ct_crossing(s.clone()))));
 }
 
-fn ct_stmt_req_ret(e: Expr, cx: Ctx__m2) -> String {
+fn ct_stmt_req_ret(e: Expr, cx: Ctx) -> String {
     return match e {
     Expr::Call(c) => { let c = *c; taint_strip(ct_req_decl(c.target, cx.clone()).ret) },
     Expr::Emit(u) => { let u = *u; ct_stmt_req_ret(u.e, cx.clone()) },
@@ -12558,7 +12639,7 @@ fn ct_stmt_req_ret(e: Expr, cx: Ctx__m2) -> String {
 };
 }
 
-fn ct_return_req(e: Expr, ret: String, cx: Ctx__m2, env: &[Bind], where__: &str) -> String {
+fn ct_return_req(e: Expr, ret: String, cx: Ctx, env: &[Bind], where__: &str) -> String {
     let rt = tk_solid(ct_stmt_req_ret(e.clone(), cx.clone()), env);
     let want = tk_solid(ret.clone(), env);
     if (((rt == "") || (want == "")) || tk_compat_env(want.clone(), rt.clone(), env)) {
@@ -12567,7 +12648,7 @@ fn ct_return_req(e: Expr, ret: String, cx: Ctx__m2, env: &[Bind], where__: &str)
     return tk_mismatch(where__, ret, rt).v;
 }
 
-fn mth_body_tys(body: &[Stmt], i: i64, env: Vec<Bind>, cx: Ctx__m2) -> Vec<Bind> {
+fn mth_body_tys(body: &[Stmt], i: i64, env: Vec<Bind>, cx: Ctx) -> Vec<Bind> {
     if (i >= body.revl_length()) {
         return env;
     }
@@ -12705,7 +12786,7 @@ fn mth_param_tys(pm: ProvM, decl: MSig, i: i64, acc: Vec<Bind>) -> Vec<Bind> {
     return mth_param_tys(pm.clone(), decl, (i).checked_add(1i64).expect("revl: Int overflow"), if (ty == "") { b.clone() } else { tenv_put(&b, (pm.params)[(i) as usize].clone(), ty.clone()) });
 }
 
-fn body_line(ss: &[Stmt], cx: Ctx__m2, fallback: i64) -> i64 {
+fn body_line(ss: &[Stmt], cx: Ctx, fallback: i64) -> i64 {
     let ln = refusal_line(ss, 0i64, cx.clone(), empty_ac());
     if (ln == 0i64) {
         return fallback;
@@ -12713,7 +12794,7 @@ fn body_line(ss: &[Stmt], cx: Ctx__m2, fallback: i64) -> i64 {
     return ln;
 }
 
-fn passed_async_verdict(svcName: &str, mname: &str, a: Ac, cx: Ctx__m2) -> String {
+fn passed_async_verdict(svcName: &str, mname: &str, a: Ac, cx: Ctx) -> String {
     if (a.avals.revl_length() == 0i64) {
         return String::from("");
     }
@@ -12722,7 +12803,7 @@ fn passed_async_verdict(svcName: &str, mname: &str, a: Ac, cx: Ctx__m2) -> Strin
     return (((((((String::from("`").revl_concat(&svcName)).revl_concat(".")).revl_concat(&mname)).revl_concat("` uses async ")).revl_concat(&kind)).revl_concat(" `")).revl_concat(&culprit)).revl_concat("` as a function value, but an async callable has no arrow type");
 }
 
-fn setup_async_reach(ss: &[Stmt], i: i64, cx: Ctx__m2, skipTear: bool, acc: Ac) -> Ac {
+fn setup_async_reach(ss: &[Stmt], i: i64, cx: Ctx, skipTear: bool, acc: Ac) -> Ac {
     if (i >= ss.revl_length()) {
         return acc;
     }
@@ -12748,7 +12829,7 @@ fn setup_async_reach(ss: &[Stmt], i: i64, cx: Ctx__m2, skipTear: bool, acc: Ac) 
     return setup_async_reach(ss, (i).checked_add(1i64).expect("revl: Int overflow"), cx.clone(), false, walk_one_stmt(s, cx.clone(), acc));
 }
 
-fn setup_async_verdict(comp: CompD, ss: &[Stmt], scx: Ctx__m2, cx: Ctx__m2) -> String {
+fn setup_async_verdict(comp: CompD, ss: &[Stmt], scx: Ctx, cx: Ctx) -> String {
     let sa = setup_async_reach(ss, 0i64, scx.clone(), false, empty_ac());
     let reached = union_into(sa.areach.clone(), &sa.avals);
     if (reached.revl_length() == 0i64) {
@@ -12759,7 +12840,7 @@ fn setup_async_verdict(comp: CompD, ss: &[Stmt], scx: Ctx__m2, cx: Ctx__m2) -> S
     return (((((String::from("component `").revl_concat(&comp.name)).revl_concat("` reaches async ")).revl_concat(&kind)).revl_concat(" `")).revl_concat(&culprit)).revl_concat("` in a setup/activation body, which cannot suspend a fiber (A1)");
 }
 
-fn stmt_a1_check(comp: CompD, s: Stmt, cx: Ctx__m2) -> String {
+fn stmt_a1_check(comp: CompD, s: Stmt, cx: Ctx) -> String {
     if (s.spawnTarget != "") {
         return String::from("");
     }
@@ -12802,7 +12883,7 @@ fn stmt_a1_check(comp: CompD, s: Stmt, cx: Ctx__m2) -> String {
     return String::from("");
 }
 
-fn stmt_a1_verdict(comp: CompD, ss: &[Stmt], i: i64, scx: Ctx__m2) -> String {
+fn stmt_a1_verdict(comp: CompD, ss: &[Stmt], i: i64, scx: Ctx) -> String {
     if (i >= ss.revl_length()) {
         return String::from("");
     }
@@ -12813,7 +12894,7 @@ fn stmt_a1_verdict(comp: CompD, ss: &[Stmt], i: i64, scx: Ctx__m2) -> String {
     return stmt_a1_verdict(comp, ss, (i).checked_add(1i64).expect("revl: Int overflow"), scx);
 }
 
-fn stmt_a1_line(comp: CompD, ss: &[Stmt], i: i64, scx: Ctx__m2) -> i64 {
+fn stmt_a1_line(comp: CompD, ss: &[Stmt], i: i64, scx: Ctx) -> i64 {
     if (i >= ss.revl_length()) {
         return 0i64;
     }
@@ -12859,35 +12940,35 @@ fn reach_set_req(a: ReachAcc) -> ReachAcc {
     return ReachAcc { names: a.names, hasReq: true };
 }
 
-fn reach_exprs(xs: &[Expr], i: i64, cx: Ctx__m2, cr: bool, a: ReachAcc) -> ReachAcc {
+fn reach_exprs(xs: &[Expr], i: i64, cx: Ctx, cr: bool, a: ReachAcc) -> ReachAcc {
     if (i >= xs.revl_length()) {
         return a;
     }
     return reach_exprs(xs, (i).checked_add(1i64).expect("revl: Int overflow"), cx.clone(), cr, reach_scan((xs)[(i) as usize].clone(), cx.clone(), cr, a));
 }
 
-fn reach_inits(xs: &[InitN], i: i64, cx: Ctx__m2, cr: bool, a: ReachAcc) -> ReachAcc {
+fn reach_inits(xs: &[InitN], i: i64, cx: Ctx, cr: bool, a: ReachAcc) -> ReachAcc {
     if (i >= xs.revl_length()) {
         return a;
     }
     return reach_inits(xs, (i).checked_add(1i64).expect("revl: Int overflow"), cx.clone(), cr, reach_scan((xs)[(i) as usize].value.clone(), cx.clone(), cr, a));
 }
 
-fn reach_arms(xs: &[ArmN], i: i64, cx: Ctx__m2, cr: bool, a: ReachAcc) -> ReachAcc {
+fn reach_arms(xs: &[ArmN], i: i64, cx: Ctx, cr: bool, a: ReachAcc) -> ReachAcc {
     if (i >= xs.revl_length()) {
         return a;
     }
     return reach_arms(xs, (i).checked_add(1i64).expect("revl: Int overflow"), cx.clone(), cr, reach_scan((xs)[(i) as usize].body.clone(), cx.clone(), cr, a));
 }
 
-fn reach_parts(xs: &[PartN], i: i64, cx: Ctx__m2, cr: bool, a: ReachAcc) -> ReachAcc {
+fn reach_parts(xs: &[PartN], i: i64, cx: Ctx, cr: bool, a: ReachAcc) -> ReachAcc {
     if (i >= xs.revl_length()) {
         return a;
     }
     return reach_parts(xs, (i).checked_add(1i64).expect("revl: Int overflow"), cx.clone(), cr, reach_scan((xs)[(i) as usize].e.clone(), cx.clone(), cr, a));
 }
 
-fn reach_reqcall(v: String, meth: &str, args: &[Expr], cx: Ctx__m2, cr: bool, a: ReachAcc) -> ReachAcc {
+fn reach_reqcall(v: String, meth: &str, args: &[Expr], cx: Ctx, cr: bool, a: ReachAcc) -> ReachAcc {
     let mut a2 = a.clone();
     if cr {
         if cx.reqMap.contains_key(&v) {
@@ -12905,14 +12986,14 @@ fn reach_reqcall(v: String, meth: &str, args: &[Expr], cx: Ctx__m2, cr: bool, a:
     return reach_exprs(args, 0i64, cx, cr, a2);
 }
 
-fn reach_handlecall(inner: FieldN, op: &str, args: &[Expr], tg: Expr, cx: Ctx__m2, cr: bool, a: ReachAcc) -> ReachAcc {
+fn reach_handlecall(inner: FieldN, op: &str, args: &[Expr], tg: Expr, cx: Ctx, cr: bool, a: ReachAcc) -> ReachAcc {
     return match inner.target.clone() {
     Expr::Var(h) => if (cr && cx.handles.contains_key(&h)) { reach_exprs(args, 0i64, cx.clone(), cr, if handle_msig(h.clone(), &inner.name, op, cx.clone()).isAsync { reach_set_req(a.clone()) } else { a.clone() }) } else { reach_exprs(args, 0i64, cx.clone(), cr, reach_scan(tg.clone(), cx.clone(), cr, a.clone())) },
     _ => reach_exprs(args, 0i64, cx.clone(), cr, reach_scan(tg.clone(), cx.clone(), cr, a.clone())),
 };
 }
 
-fn reach_args(args: &[Expr], i: i64, asl: &[i64], cx: Ctx__m2, cr: bool, a: ReachAcc) -> ReachAcc {
+fn reach_args(args: &[Expr], i: i64, asl: &[i64], cx: Ctx, cr: bool, a: ReachAcc) -> ReachAcc {
     if (i >= args.revl_length()) {
         return a;
     }
@@ -12922,7 +13003,7 @@ fn reach_args(args: &[Expr], i: i64, asl: &[i64], cx: Ctx__m2, cr: bool, a: Reac
     return reach_args(args, (i).checked_add(1i64).expect("revl: Int overflow"), asl, cx.clone(), cr, reach_scan((args)[(i) as usize].clone(), cx.clone(), cr, a));
 }
 
-fn reach_call(tg: Expr, args: &[Expr], cx: Ctx__m2, cr: bool, a: ReachAcc) -> ReachAcc {
+fn reach_call(tg: Expr, args: &[Expr], cx: Ctx, cr: bool, a: ReachAcc) -> ReachAcc {
     return match tg.clone() {
     Expr::Field(fl) => { let fl = *fl; match fl.target.clone() {
     Expr::Var(v) => reach_reqcall(v.clone(), &fl.name, args, cx.clone(), cr, a.clone()),
@@ -12938,7 +13019,7 @@ fn reach_call(tg: Expr, args: &[Expr], cx: Ctx__m2, cr: bool, a: ReachAcc) -> Re
 };
 }
 
-fn reach_scan(e: Expr, cx: Ctx__m2, cr: bool, a: ReachAcc) -> ReachAcc {
+fn reach_scan(e: Expr, cx: Ctx, cr: bool, a: ReachAcc) -> ReachAcc {
     return match e {
     Expr::IntLit(_) => a,
     Expr::FloatLit(_) => a,
@@ -12984,8 +13065,8 @@ fn aparam_key(name: &str) -> String {
     return String::from("aparam#").revl_concat(&name);
 }
 
-fn ctx_colored(cx: Ctx__m2, colored: Vec<String>, pks: std::collections::HashMap<String, String>) -> Ctx__m2 {
-    return Ctx__m2 { svcs: cx.svcs.clone(), ambOps: cx.ambOps.clone(), reqMap: cx.reqMap.clone(), caps: cx.caps.clone(), colored: colored, emittingNames: cx.emittingNames.clone(), asyncExterns: cx.asyncExterns.clone(), scopeNames: cx.scopeNames.clone(), fnNames: cx.fnNames.clone(), compName: cx.compName.clone(), fnAsyncSlots: cx.fnAsyncSlots.clone(), underArrow: cx.underArrow, handles: cx.handles.clone(), provKeySvc: pks, provAlias: cx.provAlias.clone(), svcTys: cx.svcTys.clone(), localArrows: cx.localArrows.clone(), acqWhere: cx.acqWhere.clone(), emitPos: cx.emitPos.clone(), appr: cx.appr.clone(), acqRoot: cx.acqRoot };
+fn ctx_colored(cx: Ctx, colored: Vec<String>, pks: std::collections::HashMap<String, String>) -> Ctx {
+    return Ctx { svcs: cx.svcs.clone(), ambOps: cx.ambOps.clone(), reqMap: cx.reqMap.clone(), caps: cx.caps.clone(), colored: colored, emittingNames: cx.emittingNames.clone(), asyncExterns: cx.asyncExterns.clone(), scopeNames: cx.scopeNames.clone(), fnNames: cx.fnNames.clone(), compName: cx.compName.clone(), fnAsyncSlots: cx.fnAsyncSlots.clone(), underArrow: cx.underArrow, handles: cx.handles.clone(), provKeySvc: pks, provAlias: cx.provAlias.clone(), svcTys: cx.svcTys.clone(), localArrows: cx.localArrows.clone(), acqWhere: cx.acqWhere.clone(), emitPos: cx.emitPos.clone(), appr: cx.appr.clone(), acqRoot: cx.acqRoot };
 }
 
 fn aparam_marks(m: std::collections::HashMap<String, String>, names: &[String]) -> std::collections::HashMap<String, String> {
@@ -12998,7 +13079,7 @@ fn aparam_marks(m: std::collections::HashMap<String, String>, names: &[String]) 
     return out;
 }
 
-fn ctx_async_params(cx: Ctx__m2, aps: &[String]) -> Ctx__m2 {
+fn ctx_async_params(cx: Ctx, aps: &[String]) -> Ctx {
     let added = without_strs(aps, &cx.colored);
     if (added.revl_length() == 0i64) {
         return cx;
@@ -13006,7 +13087,7 @@ fn ctx_async_params(cx: Ctx__m2, aps: &[String]) -> Ctx__m2 {
     return ctx_colored(cx.clone(), union_into(cx.colored.clone(), &added), aparam_marks(cx.provKeySvc.clone(), &added));
 }
 
-fn ctx_arrow_shadow(cx: Ctx__m2, ps: &[ParamN]) -> Ctx__m2 {
+fn ctx_arrow_shadow(cx: Ctx, ps: &[ParamN]) -> Ctx {
     let mut drop: Vec<String> = vec![];
     let mut i = 0i64;
     while (i < ps.revl_length()) {
@@ -13021,7 +13102,7 @@ fn ctx_arrow_shadow(cx: Ctx__m2, ps: &[ParamN]) -> Ctx__m2 {
     return ctx_colored(cx.clone(), without_strs(&cx.colored, &drop), cx.provKeySvc.clone());
 }
 
-fn leaky_exprs(xs: &[Expr], i: i64, cx: Ctx__m2, cr: bool) -> String {
+fn leaky_exprs(xs: &[Expr], i: i64, cx: Ctx, cr: bool) -> String {
     if (i >= xs.revl_length()) {
         return String::from("");
     }
@@ -13032,7 +13113,7 @@ fn leaky_exprs(xs: &[Expr], i: i64, cx: Ctx__m2, cr: bool) -> String {
     return leaky_exprs(xs, (i).checked_add(1i64).expect("revl: Int overflow"), cx, cr);
 }
 
-fn leaky_inits(xs: &[InitN], i: i64, cx: Ctx__m2, cr: bool) -> String {
+fn leaky_inits(xs: &[InitN], i: i64, cx: Ctx, cr: bool) -> String {
     if (i >= xs.revl_length()) {
         return String::from("");
     }
@@ -13043,7 +13124,7 @@ fn leaky_inits(xs: &[InitN], i: i64, cx: Ctx__m2, cr: bool) -> String {
     return leaky_inits(xs, (i).checked_add(1i64).expect("revl: Int overflow"), cx, cr);
 }
 
-fn leaky_arms(xs: &[ArmN], i: i64, cx: Ctx__m2, cr: bool) -> String {
+fn leaky_arms(xs: &[ArmN], i: i64, cx: Ctx, cr: bool) -> String {
     if (i >= xs.revl_length()) {
         return String::from("");
     }
@@ -13054,7 +13135,7 @@ fn leaky_arms(xs: &[ArmN], i: i64, cx: Ctx__m2, cr: bool) -> String {
     return leaky_arms(xs, (i).checked_add(1i64).expect("revl: Int overflow"), cx, cr);
 }
 
-fn leaky_parts(xs: &[PartN], i: i64, cx: Ctx__m2, cr: bool) -> String {
+fn leaky_parts(xs: &[PartN], i: i64, cx: Ctx, cr: bool) -> String {
     if (i >= xs.revl_length()) {
         return String::from("");
     }
@@ -13065,7 +13146,7 @@ fn leaky_parts(xs: &[PartN], i: i64, cx: Ctx__m2, cr: bool) -> String {
     return leaky_parts(xs, (i).checked_add(1i64).expect("revl: Int overflow"), cx, cr);
 }
 
-fn leaky_arrow_body(body: Expr, coerced: bool, cx: Ctx__m2, cr: bool) -> String {
+fn leaky_arrow_body(body: Expr, coerced: bool, cx: Ctx, cr: bool) -> String {
     if (!coerced) {
         let r = reach_scan(body.clone(), cx.clone(), cr, reach_empty());
         if cr {
@@ -13081,7 +13162,7 @@ fn leaky_arrow_body(body: Expr, coerced: bool, cx: Ctx__m2, cr: bool) -> String 
     return leaky_scan(body, false, cx, cr);
 }
 
-fn leaky_args_coerced(args: &[Expr], i: i64, slots: &[i64], cx: Ctx__m2, cr: bool) -> String {
+fn leaky_args_coerced(args: &[Expr], i: i64, slots: &[i64], cx: Ctx, cr: bool) -> String {
     if (i >= args.revl_length()) {
         return String::from("");
     }
@@ -13092,7 +13173,7 @@ fn leaky_args_coerced(args: &[Expr], i: i64, slots: &[i64], cx: Ctx__m2, cr: boo
     return leaky_args_coerced(args, (i).checked_add(1i64).expect("revl: Int overflow"), slots, cx, cr);
 }
 
-fn leaky_call(tg: Expr, args: &[Expr], cx: Ctx__m2, cr: bool) -> String {
+fn leaky_call(tg: Expr, args: &[Expr], cx: Ctx, cr: bool) -> String {
     return match tg.clone() {
     Expr::Var(n) => leaky_args_coerced(args, 0i64, &(match cx.fnAsyncSlots.get(&n).cloned() {
     Some(v) => v,
@@ -13103,7 +13184,7 @@ fn leaky_call(tg: Expr, args: &[Expr], cx: Ctx__m2, cr: bool) -> String {
 };
 }
 
-fn leaky_scan(e: Expr, coerced: bool, cx: Ctx__m2, cr: bool) -> String {
+fn leaky_scan(e: Expr, coerced: bool, cx: Ctx, cr: bool) -> String {
     return match e {
     Expr::IntLit(_) => String::from(""),
     Expr::FloatLit(_) => String::from(""),
@@ -13133,7 +13214,7 @@ fn leaky_scan(e: Expr, coerced: bool, cx: Ctx__m2, cr: bool) -> String {
 };
 }
 
-fn leaky_body(ss: &[Stmt], i: i64, cx: Ctx__m2, cr: bool) -> String {
+fn leaky_body(ss: &[Stmt], i: i64, cx: Ctx, cr: bool) -> String {
     if (i >= ss.revl_length()) {
         return String::from("");
     }
@@ -13153,35 +13234,35 @@ fn lc_or(x: String, y: String) -> String {
     return if (x != "") { x.clone() } else { y };
 }
 
-fn lc_xs(xs: &[Expr], i: i64, k: LcK, cx: Ctx__m2) -> String {
+fn lc_xs(xs: &[Expr], i: i64, k: LcK, cx: Ctx) -> String {
     if (i >= xs.revl_length()) {
         return String::from("");
     }
     return lc_or(lc_scan((xs)[(i) as usize].clone(), false, k.clone(), cx.clone()), lc_xs(xs, (i).checked_add(1i64).expect("revl: Int overflow"), k.clone(), cx.clone()));
 }
 
-fn lc_args(xs: &[Expr], i: i64, slots: &[i64], k: LcK, cx: Ctx__m2) -> String {
+fn lc_args(xs: &[Expr], i: i64, slots: &[i64], k: LcK, cx: Ctx) -> String {
     if (i >= xs.revl_length()) {
         return String::from("");
     }
     return lc_or(lc_scan((xs)[(i) as usize].clone(), contains_int(slots, i), k.clone(), cx.clone()), lc_args(xs, (i).checked_add(1i64).expect("revl: Int overflow"), slots, k.clone(), cx.clone()));
 }
 
-fn lc_inits(xs: &[InitN], i: i64, k: LcK, cx: Ctx__m2) -> String {
+fn lc_inits(xs: &[InitN], i: i64, k: LcK, cx: Ctx) -> String {
     if (i >= xs.revl_length()) {
         return String::from("");
     }
     return lc_or(lc_scan((xs)[(i) as usize].value.clone(), false, k.clone(), cx.clone()), lc_inits(xs, (i).checked_add(1i64).expect("revl: Int overflow"), k.clone(), cx.clone()));
 }
 
-fn lc_lets(xs: &[ArmLetN], i: i64, k: LcK, cx: Ctx__m2) -> String {
+fn lc_lets(xs: &[ArmLetN], i: i64, k: LcK, cx: Ctx) -> String {
     if (i >= xs.revl_length()) {
         return String::from("");
     }
     return lc_or(lc_scan((xs)[(i) as usize].value.clone(), false, k.clone(), cx.clone()), lc_lets(xs, (i).checked_add(1i64).expect("revl: Int overflow"), k.clone(), cx.clone()));
 }
 
-fn lc_arms(xs: &[ArmN], i: i64, k: LcK, cx: Ctx__m2) -> String {
+fn lc_arms(xs: &[ArmN], i: i64, k: LcK, cx: Ctx) -> String {
     if (i >= xs.revl_length()) {
         return String::from("");
     }
@@ -13190,14 +13271,14 @@ fn lc_arms(xs: &[ArmN], i: i64, k: LcK, cx: Ctx__m2) -> String {
     return lc_or(r, lc_arms(xs, (i).checked_add(1i64).expect("revl: Int overflow"), k, cx));
 }
 
-fn lc_parts(xs: &[PartN], i: i64, k: LcK, cx: Ctx__m2) -> String {
+fn lc_parts(xs: &[PartN], i: i64, k: LcK, cx: Ctx) -> String {
     if (i >= xs.revl_length()) {
         return String::from("");
     }
     return lc_or(lc_scan((xs)[(i) as usize].e.clone(), false, k.clone(), cx.clone()), lc_parts(xs, (i).checked_add(1i64).expect("revl: Int overflow"), k.clone(), cx.clone()));
 }
 
-fn lc_call(tg: Expr, args: &[Expr], k: LcK, cx: Ctx__m2) -> String {
+fn lc_call(tg: Expr, args: &[Expr], k: LcK, cx: Ctx) -> String {
     return match tg {
     Expr::Var(n) => lc_or(if (contains__m2(&k.tr, &n) || (contains__m2(&k.aps, &n) && (!k.sy))) { String::from("") } else { n.clone() }, lc_args(args, 0i64, &(match cx.fnAsyncSlots.get(&n).cloned() {
     Some(v) => v,
@@ -13209,7 +13290,7 @@ fn lc_call(tg: Expr, args: &[Expr], k: LcK, cx: Ctx__m2) -> String {
 };
 }
 
-fn lc_scan(e: Expr, coerced: bool, k: LcK, cx: Ctx__m2) -> String {
+fn lc_scan(e: Expr, coerced: bool, k: LcK, cx: Ctx) -> String {
     return match e {
     Expr::IntLit(_) => String::from(""),
     Expr::FloatLit(_) => String::from(""),
@@ -13239,7 +13320,7 @@ fn lc_scan(e: Expr, coerced: bool, k: LcK, cx: Ctx__m2) -> String {
 };
 }
 
-fn lc_body(ss: &[Stmt], i: i64, k: LcK, cx: Ctx__m2) -> String {
+fn lc_body(ss: &[Stmt], i: i64, k: LcK, cx: Ctx) -> String {
     if (i >= ss.revl_length()) {
         return String::from("");
     }
@@ -13617,7 +13698,7 @@ fn check_reachable_fn_acquire(pg: Prog) -> Verd {
     return check_fn_acquire(&pg.fns, &sort_strs(&reached_fns(&pg.fns, &seed)), 0i64);
 }
 
-fn fn_a1_verdict(f: FnD, base: Ctx__m2, mods: &[String]) -> String {
+fn fn_a1_verdict(f: FnD, base: Ctx, mods: &[String]) -> String {
     let sda = self_async_body(&f.body, 0i64);
     if (sda != "") {
         return tagged("A1", &sda);
@@ -13640,7 +13721,7 @@ fn fn_a1_verdict(f: FnD, base: Ctx__m2, mods: &[String]) -> String {
     return String::from("");
 }
 
-fn first_module_fn(fns: &[FnD], i: i64, base: Ctx__m2) -> Verd {
+fn first_module_fn(fns: &[FnD], i: i64, base: Ctx) -> Verd {
     if (i >= fns.revl_length()) {
         return no_verd();
     }
@@ -13652,7 +13733,31 @@ fn first_module_fn(fns: &[FnD], i: i64, base: Ctx__m2) -> Verd {
     return first_module_fn(fns, (i).checked_add(1i64).expect("revl: Int overflow"), base);
 }
 
-fn check_cache_fns(fns: &[FnD]) -> Verd {
+fn local_extern_names(ts: &[Token]) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    let mut d = 0i64;
+    let mut i = 0i64;
+    while (i < ts.revl_length()) {
+        if atk(ts, i, "{") {
+            d = (d).checked_add(1i64).expect("revl: Int overflow");
+        } else {
+            if atk(ts, i, "}") {
+                d = (d).checked_sub(1i64).expect("revl: Int overflow");
+            } else {
+                if (((d == 0i64) && atw(ts, i, "extern")) && ati(ts, (i).checked_add(1i64).expect("revl: Int overflow"), "local")) {
+                    let f = if atw(ts, (i).checked_add(2i64).expect("revl: Int overflow"), "async") { (i).checked_add(3i64).expect("revl: Int overflow") } else { (i).checked_add(2i64).expect("revl: Int overflow") };
+                    if atw(ts, f.clone(), "fn") {
+                        out.push(tkc(ts, (f).checked_add(1i64).expect("revl: Int overflow")).text);
+                    }
+                }
+            }
+        }
+        i = (i).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return out;
+}
+
+fn check_cache_fns(fns: &[FnD], locals: &[String]) -> Verd {
     let mut has_cache = false;
     let mut n = 0i64;
     while (n < fns.revl_length()) {
@@ -13665,6 +13770,13 @@ fn check_cache_fns(fns: &[FnD]) -> Verd {
         return no_verd();
     }
     let caps = emit_caps_reach(fns, true);
+    let mut seeded: Vec<FnD> = vec![];
+    let mut q = 0i64;
+    while (q < fns.revl_length()) {
+        seeded.push(fnd_seeded((fns)[(q) as usize].clone(), contains__m2(locals, &(fns)[(q) as usize].name)));
+        q = (q).checked_add(1i64).expect("revl: Int overflow");
+    }
+    let writes = if (locals.revl_length() > 0i64) { emit_caps_reach(&seeded, true) } else { std::collections::HashMap::new() };
     let mut i = 0i64;
     while (i < fns.revl_length()) {
         let f = (fns)[(i) as usize].clone();
@@ -13683,6 +13795,10 @@ fn check_cache_fns(fns: &[FnD]) -> Verd {
         let crossed = sort_strs(&caps_of(caps.clone(), f.name.clone()));
         if (f.cachePure && (crossed.revl_length() > 0i64)) {
             return mk_verd(tagged("G4", &((((String::from("the reach of fn `").revl_concat(&f.name)).revl_concat("` crosses ")).revl_concat(&(crossed)[(0i64) as usize])).revl_concat(": a crossing result is not pure"))), f.line);
+        }
+        let written = sort_strs(&caps_of(writes.clone(), f.name.clone()));
+        if (f.cachePure && (written.revl_length() > 0i64)) {
+            return mk_verd(tagged("G4", &((((String::from("the reach of fn `").revl_concat(&f.name)).revl_concat("` writes through the `local` extern `")).revl_concat(&(written)[(0i64) as usize])).revl_concat("`: a durable write is not pure"))), f.line);
         }
         i = (i).checked_add(1i64).expect("revl: Int overflow");
     }
@@ -13746,35 +13862,42 @@ fn has_use_decl(ts: &[Token]) -> bool {
     return false;
 }
 
-fn mth_rebind(pm: ProvM, scope: &[String], i: i64) -> Verd {
-    return mth_rebind_in(pm, scope, &(vec![]), i);
+fn mth_rebind(pm: ProvM, scope: &[String], compLs: &[BndL], compName: &str, i: i64) -> Verd {
+    return mth_rebind_in(pm, scope, compLs, compName, &(vec![]), i);
 }
 
-fn mth_rebind_in(pm: ProvM, scope: &[String], marks: &[i64], i: i64) -> Verd {
+fn mth_rebind_in(pm: ProvM, scope: &[String], compLs: &[BndL], compName: &str, marks: &[i64], i: i64) -> Verd {
     if (i >= pm.body.revl_length()) {
         return no_verd();
     }
     let s = (pm.body)[(i) as usize].clone();
     if (s.kind == "scope_open") {
-        return mth_rebind_in(pm, scope, &(marks.revl_push(scope.revl_length())), (i).checked_add(1i64).expect("revl: Int overflow"));
+        return mth_rebind_in(pm, scope, compLs, compName, &(marks.revl_push(scope.revl_length())), (i).checked_add(1i64).expect("revl: Int overflow"));
     }
     if (s.kind == "arm_open") {
-        return mth_rebind_in(pm.clone(), scope, marks, arm_skip(&pm.body, (i).checked_add(1i64).expect("revl: Int overflow"), 0i64));
+        return mth_rebind_in(pm.clone(), scope, compLs, compName, marks, arm_skip(&pm.body, (i).checked_add(1i64).expect("revl: Int overflow"), 0i64));
     }
     if ((s.kind == "scope_close") && (marks.revl_length() > 0i64)) {
         let m = (marks)[((marks.revl_length()).checked_sub(1i64).expect("revl: Int overflow")) as usize].clone();
-        return mth_rebind_in(pm, &(scope.revl_slice(0i64, m)), &(marks.revl_slice(0i64, (marks.revl_length()).checked_sub(1i64).expect("revl: Int overflow"))), (i).checked_add(1i64).expect("revl: Int overflow"));
+        return mth_rebind_in(pm, &(scope.revl_slice(0i64, m)), compLs, compName, &(marks.revl_slice(0i64, (marks.revl_length()).checked_sub(1i64).expect("revl: Int overflow"))), (i).checked_add(1i64).expect("revl: Int overflow"));
     }
     if (s.bind == "") {
-        return mth_rebind_in(pm, scope, marks, (i).checked_add(1i64).expect("revl: Int overflow"));
+        return mth_rebind_in(pm, scope, compLs, compName, marks, (i).checked_add(1i64).expect("revl: Int overflow"));
     }
     if contains__m2(scope, &s.bind) {
+        let mut cl = 0i64;
+        while (cl < compLs.revl_length()) {
+            if ((compLs)[(cl) as usize].name == s.bind) {
+                return mk_verd(tagged("G6", &(((((String::from("`").revl_concat(&s.bind)).revl_concat("` is already bound in component ")).revl_concat(&compName)).revl_concat("'s `let` at line ")).revl_concat(&((compLs)[(cl) as usize].line).to_string()))), s.line);
+            }
+            cl = (cl).checked_add(1i64).expect("revl: Int overflow");
+        }
         return mk_verd(tagged("G6", &((((String::from("`").revl_concat(&s.bind)).revl_concat("` is already bound in `")).revl_concat(&pm.name)).revl_concat("`"))), s.line);
     }
-    return mth_rebind_in(pm, &(scope.revl_push(s.bind.clone())), marks, (i).checked_add(1i64).expect("revl: Int overflow"));
+    return mth_rebind_in(pm, &(scope.revl_push(s.bind.clone())), compLs, compName, marks, (i).checked_add(1i64).expect("revl: Int overflow"));
 }
 
-fn check_component(comp: CompD, cx: Ctx__m2, gtys: &[Bind], fns: &[FnD], ts: &[Token]) -> Verd {
+fn check_component(comp: CompD, cx: Ctx, gtys: &[Bind], fns: &[FnD], ts: &[Token]) -> Verd {
     let cdv = cfg_default_verdict(comp.clone(), 0i64, gtys);
     if (cdv.v != "") {
         return cdv;
@@ -13825,7 +13948,7 @@ fn check_component(comp: CompD, cx: Ctx__m2, gtys: &[Bind], fns: &[FnD], ts: &[T
                 return sigv;
             }
             let mcx = ctx_scope(ctx_svc(ctx_arrows(ctx_alias(pcx.clone(), alias_in(&pm.body, 0i64, pcx.handles.clone(), setupAlias.clone())), arrows_in(&pm.body, 0i64, setupArrows.clone())), svc_tys_in(&pm.body, 0i64, svc_param_tys(setupSvcTys.clone(), pm.clone(), decl.clone(), pcx.clone()), pcx.clone())), union_into(union_into(compLocals.clone(), &pm.params), &stmt_binds(&pm.body, 0i64, vec![])));
-            let rb = mth_rebind(pm.clone(), &union_into(pm.params.clone(), &compLocals), 0i64);
+            let rb = mth_rebind(pm.clone(), &union_into(pm.params.clone(), &compLocals), &stmt_bind_lines(&comp.setup, 0i64, vec![]), &comp.name, 0i64);
             let a = walk_method_stmts(&pm.body, 0i64, mcx.clone(), empty_ac());
             if (a.msg != "") {
                 let rl = refusal_line(&pm.body, 0i64, mcx.clone(), empty_ac());
@@ -13982,7 +14105,7 @@ fn own_emit_caps(comp: CompD, reqSet: &[String]) -> Vec<String> {
     return out;
 }
 
-fn svc_emission_caps(comp: CompD, cx: Ctx__m2, acc: Vec<String>) -> Vec<String> {
+fn svc_emission_caps(comp: CompD, cx: Ctx, acc: Vec<String>) -> Vec<String> {
     let mut out = acc;
     let mut pi = 0i64;
     while (pi < comp.provs.revl_length()) {
@@ -14000,7 +14123,7 @@ fn svc_emission_caps(comp: CompD, cx: Ctx__m2, acc: Vec<String>) -> Vec<String> 
     return out;
 }
 
-fn emis_surface_of(comp: CompD, cx: Ctx__m2, reqSet: &[String]) -> Vec<String> {
+fn emis_surface_of(comp: CompD, cx: Ctx, reqSet: &[String]) -> Vec<String> {
     return svc_emission_caps(comp.clone(), cx, own_emit_caps(comp.clone(), reqSet));
 }
 
@@ -14064,7 +14187,7 @@ fn reach_surface_map(comps: &[CompD]) -> std::collections::HashMap<String, Vec<S
     return m;
 }
 
-fn emis_surface_map(comps: &[CompD], cx: Ctx__m2) -> std::collections::HashMap<String, Vec<String>> {
+fn emis_surface_map(comps: &[CompD], cx: Ctx) -> std::collections::HashMap<String, Vec<String>> {
     let mut m = std::collections::HashMap::new();
     let mut i = 0i64;
     while (i < comps.revl_length()) {
@@ -14784,7 +14907,7 @@ fn req_svc_of(reqs: &[Bind], key: &str, i: i64) -> String {
     return req_svc_of(reqs, key, (i).checked_add(1i64).expect("revl: Int overflow"));
 }
 
-fn req_emit_caps(key: &str, meth: &str, comp: CompD, cx: Ctx__m2) -> Vec<String> {
+fn req_emit_caps(key: &str, meth: &str, comp: CompD, cx: Ctx) -> Vec<String> {
     let sv = req_svc_of(&comp.reqMap, key, 0i64);
     if (sv == "") {
         return vec![String::from("*")];
@@ -14796,7 +14919,7 @@ fn req_emit_caps(key: &str, meth: &str, comp: CompD, cx: Ctx__m2) -> Vec<String>
     return m.caps;
 }
 
-fn emit_caps_pairs(e: Expr, comp: CompD, cx: Ctx__m2) -> Vec<String> {
+fn emit_caps_pairs(e: Expr, comp: CompD, cx: Ctx) -> Vec<String> {
     return match e {
     Expr::Call(c) => { let c = *c; match c.target {
     Expr::Field(fl) => { let fl = *fl; match fl.target.clone() {
@@ -14809,7 +14932,7 @@ fn emit_caps_pairs(e: Expr, comp: CompD, cx: Ctx__m2) -> Vec<String> {
 };
 }
 
-fn emit_pairs_in(ss: &[Stmt], i: i64, comp: CompD, cx: Ctx__m2, nm: bool, acc: Vec<String>) -> Vec<String> {
+fn emit_pairs_in(ss: &[Stmt], i: i64, comp: CompD, cx: Ctx, nm: bool, acc: Vec<String>) -> Vec<String> {
     if (i >= ss.revl_length()) {
         return acc;
     }
@@ -14818,7 +14941,7 @@ fn emit_pairs_in(ss: &[Stmt], i: i64, comp: CompD, cx: Ctx__m2, nm: bool, acc: V
     return emit_pairs_in(ss, (i).checked_add(1i64).expect("revl: Int overflow"), comp.clone(), cx.clone(), nm, cross_pairs_in(s.e.clone(), comp.clone(), cx.clone(), nm, a2));
 }
 
-fn cross_pairs_in(e: Expr, comp: CompD, cx: Ctx__m2, nm: bool, acc: Vec<String>) -> Vec<String> {
+fn cross_pairs_in(e: Expr, comp: CompD, cx: Ctx, nm: bool, acc: Vec<String>) -> Vec<String> {
     return match e.clone() {
     Expr::Call(c) => { let c = *c; cross_pairs_list(&c.args, 0i64, comp.clone(), cx.clone(), nm, cross_pairs_in(c.target.clone(), comp.clone(), cx.clone(), nm, if is_cross_call(c.clone(), comp.clone(), cx.clone()) { union_into(acc.clone(), &(if nm { cross_name(c.clone()) } else { emit_caps_pairs(e.clone(), comp.clone(), cx.clone()) })) } else { acc.clone() })) },
     Expr::Field(f) => { let f = *f; cross_pairs_in(f.target.clone(), comp.clone(), cx.clone(), nm, acc.clone()) },
@@ -14839,28 +14962,28 @@ fn cross_pairs_in(e: Expr, comp: CompD, cx: Ctx__m2, nm: bool, acc: Vec<String>)
 };
 }
 
-fn cross_pairs_parts(xs: &[PartN], i: i64, comp: CompD, cx: Ctx__m2, nm: bool, acc: Vec<String>) -> Vec<String> {
+fn cross_pairs_parts(xs: &[PartN], i: i64, comp: CompD, cx: Ctx, nm: bool, acc: Vec<String>) -> Vec<String> {
     if (i >= xs.revl_length()) {
         return acc;
     }
     return cross_pairs_parts(xs, (i).checked_add(1i64).expect("revl: Int overflow"), comp.clone(), cx.clone(), nm, cross_pairs_in((xs)[(i) as usize].e.clone(), comp.clone(), cx.clone(), nm, acc));
 }
 
-fn cross_pairs_list(xs: &[Expr], i: i64, comp: CompD, cx: Ctx__m2, nm: bool, acc: Vec<String>) -> Vec<String> {
+fn cross_pairs_list(xs: &[Expr], i: i64, comp: CompD, cx: Ctx, nm: bool, acc: Vec<String>) -> Vec<String> {
     if (i >= xs.revl_length()) {
         return acc;
     }
     return cross_pairs_list(xs, (i).checked_add(1i64).expect("revl: Int overflow"), comp.clone(), cx.clone(), nm, cross_pairs_in((xs)[(i) as usize].clone(), comp.clone(), cx.clone(), nm, acc));
 }
 
-fn cross_pairs_inits(xs: &[InitN], i: i64, comp: CompD, cx: Ctx__m2, nm: bool, acc: Vec<String>) -> Vec<String> {
+fn cross_pairs_inits(xs: &[InitN], i: i64, comp: CompD, cx: Ctx, nm: bool, acc: Vec<String>) -> Vec<String> {
     if (i >= xs.revl_length()) {
         return acc;
     }
     return cross_pairs_inits(xs, (i).checked_add(1i64).expect("revl: Int overflow"), comp.clone(), cx.clone(), nm, cross_pairs_in((xs)[(i) as usize].value.clone(), comp.clone(), cx.clone(), nm, acc));
 }
 
-fn cross_pairs_arms(xs: &[ArmN], i: i64, comp: CompD, cx: Ctx__m2, nm: bool, acc: Vec<String>) -> Vec<String> {
+fn cross_pairs_arms(xs: &[ArmN], i: i64, comp: CompD, cx: Ctx, nm: bool, acc: Vec<String>) -> Vec<String> {
     if (i >= xs.revl_length()) {
         return acc;
     }
@@ -14874,7 +14997,7 @@ fn cross_name(c: CallN) -> Vec<String> {
 };
 }
 
-fn is_cross_call(c: CallN, comp: CompD, cx: Ctx__m2) -> bool {
+fn is_cross_call(c: CallN, comp: CompD, cx: Ctx) -> bool {
     return match c.target {
     Expr::Var(n) => (contains__m2(&cx.emittingNames, &n) && (!contains__m2(&cx.appr.wit, &n))),
     Expr::Field(fl) => { let fl = *fl; match fl.target.clone() {
@@ -14889,7 +15012,7 @@ fn is_cross_call(c: CallN, comp: CompD, cx: Ctx__m2) -> bool {
 };
 }
 
-fn req_op_is_em(key: &str, meth: &str, comp: CompD, cx: Ctx__m2) -> bool {
+fn req_op_is_em(key: &str, meth: &str, comp: CompD, cx: Ctx) -> bool {
     let sv = req_svc_of(&comp.reqMap, key, 0i64);
     if (sv == "") {
         return false;
@@ -14897,7 +15020,7 @@ fn req_op_is_em(key: &str, meth: &str, comp: CompD, cx: Ctx__m2) -> bool {
     return find_msig(svc_of(cx, sv), meth, 0i64).isEm;
 }
 
-fn own_emit_pairs(comp: CompD, base: Ctx__m2) -> Vec<String> {
+fn own_emit_pairs(comp: CompD, base: Ctx) -> Vec<String> {
     let cx = ctx_for(base.clone(), comp.clone());
     let mut out = emit_pairs_in(&comp.setup, 0i64, comp.clone(), cx.clone(), false, vec![]);
     let mut pi = 0i64;
@@ -14913,7 +15036,7 @@ fn own_emit_pairs(comp: CompD, base: Ctx__m2) -> Vec<String> {
     return out;
 }
 
-fn own_cross_names(comp: CompD, cx: Ctx__m2) -> Vec<String> {
+fn own_cross_names(comp: CompD, cx: Ctx) -> Vec<String> {
     let mut out = emit_pairs_in(&comp.setup, 0i64, comp.clone(), cx.clone(), true, vec![]);
     let mut pi = 0i64;
     while (pi < comp.provs.revl_length()) {
@@ -14928,7 +15051,7 @@ fn own_cross_names(comp: CompD, cx: Ctx__m2) -> Vec<String> {
     return out;
 }
 
-fn reach_surface_pairs(comps: &[CompD], cx: Ctx__m2) -> std::collections::HashMap<String, Vec<String>> {
+fn reach_surface_pairs(comps: &[CompD], cx: Ctx) -> std::collections::HashMap<String, Vec<String>> {
     let mut m = std::collections::HashMap::new();
     let mut i = 0i64;
     while (i < comps.revl_length()) {
@@ -14953,7 +15076,7 @@ fn held_req_caps(svc: SvcD, key: &str, acc: Vec<String>) -> Vec<String> {
     return if any { out.clone() } else { union_into(out.clone(), &(vec![wire_cap(key)])) };
 }
 
-fn held_caps_pairs(comp: CompD, cx: Ctx__m2, base: Vec<String>) -> Vec<String> {
+fn held_caps_pairs(comp: CompD, cx: Ctx, base: Vec<String>) -> Vec<String> {
     let mut out = base;
     let mut i = 0i64;
     while (i < comp.reqMap.revl_length()) {
@@ -14963,7 +15086,7 @@ fn held_caps_pairs(comp: CompD, cx: Ctx__m2, base: Vec<String>) -> Vec<String> {
     return out;
 }
 
-fn bounds_method(pv: Provide, m: ProvM, cx: Ctx__m2, closed: std::collections::HashMap<String, Vec<String>>) -> Verd {
+fn bounds_method(pv: Provide, m: ProvM, cx: Ctx, closed: std::collections::HashMap<String, Vec<String>>) -> Verd {
     let decl = find_msig(svc_of(cx.clone(), pv.svcName.clone()), &m.name, 0i64);
     if (decl.name == "") {
         return no_verd();
@@ -14991,7 +15114,7 @@ fn bounds_method(pv: Provide, m: ProvM, cx: Ctx__m2, closed: std::collections::H
     return no_verd();
 }
 
-fn bounds_comp(comp: CompD, cx: Ctx__m2, closed: std::collections::HashMap<String, Vec<String>>) -> Verd {
+fn bounds_comp(comp: CompD, cx: Ctx, closed: std::collections::HashMap<String, Vec<String>>) -> Verd {
     let mut pi = 0i64;
     while (pi < comp.provs.revl_length()) {
         let pv = (comp.provs)[(pi) as usize].clone();
@@ -15008,7 +15131,7 @@ fn bounds_comp(comp: CompD, cx: Ctx__m2, closed: std::collections::HashMap<Strin
     return no_verd();
 }
 
-fn check_spawn_bounds(comps: &[CompD], ci: i64, cx: Ctx__m2, closed: std::collections::HashMap<String, Vec<String>>) -> Verd {
+fn check_spawn_bounds(comps: &[CompD], ci: i64, cx: Ctx, closed: std::collections::HashMap<String, Vec<String>>) -> Verd {
     if (ci >= comps.revl_length()) {
         return no_verd();
     }
@@ -15019,7 +15142,7 @@ fn check_spawn_bounds(comps: &[CompD], ci: i64, cx: Ctx__m2, closed: std::collec
     return check_spawn_bounds(comps, (ci).checked_add(1i64).expect("revl: Int overflow"), cx, closed);
 }
 
-fn atten_comp(comp: CompD, cx: Ctx__m2, base: std::collections::HashMap<String, Vec<String>>, closed: std::collections::HashMap<String, Vec<String>>) -> Verd {
+fn atten_comp(comp: CompD, cx: Ctx, base: std::collections::HashMap<String, Vec<String>>, closed: std::collections::HashMap<String, Vec<String>>) -> Verd {
     let held = held_caps_pairs(comp.clone(), cx.clone(), surf_get(base.clone(), comp.name.clone()));
     let heldRes = cap_strip_all(&held);
     let mut i = 0i64;
@@ -15044,7 +15167,7 @@ fn atten_comp(comp: CompD, cx: Ctx__m2, base: std::collections::HashMap<String, 
     return no_verd();
 }
 
-fn check_spawn_atten(comps: &[CompD], ci: i64, cx: Ctx__m2, base: std::collections::HashMap<String, Vec<String>>, closed: std::collections::HashMap<String, Vec<String>>) -> Verd {
+fn check_spawn_atten(comps: &[CompD], ci: i64, cx: Ctx, base: std::collections::HashMap<String, Vec<String>>, closed: std::collections::HashMap<String, Vec<String>>) -> Verd {
     if (ci >= comps.revl_length()) {
         return no_verd();
     }
@@ -15104,7 +15227,7 @@ fn spawn_form_at(comp: CompD, names: &[String]) -> Verd {
     return no_verd();
 }
 
-fn check_spawn(ts: &[Token], pg: Prog, cx: Ctx__m2) -> Verd {
+fn check_spawn(ts: &[Token], pg: Prog, cx: Ctx) -> Verd {
     let edges = spawn_edges(&pg.comps);
     if (edges.revl_length() == 0i64) {
         return no_verd();
@@ -17423,6 +17546,10 @@ fn ext_field_head_msg(nm: &str, slot: &str) -> String {
     return (((String::from("the `").revl_concat(&slot)).revl_concat("` slot of extern `")).revl_concat(&nm)).revl_concat("` must be a plain call to a declared fn or extern");
 }
 
+fn ext_local_inverse_msg(nm: &str) -> String {
+    return (String::from("local extern `").revl_concat(&nm)).revl_concat("` cannot declare `undo` or `compensate`");
+}
+
 fn ext_pure_inverse_msg(nm: &str) -> String {
     return ((String::from("pure extern `").revl_concat(&nm)).revl_concat("` cannot declare `undo` or ")).revl_concat("`compensate`");
 }
@@ -17563,7 +17690,7 @@ fn ext_declared_names(ts: &[Token], pg: Prog) -> Vec<String> {
 }
 
 fn ext_class_at(ts: &[Token], i: i64) -> String {
-    if (((atw(ts, i, "pure") || atw(ts, i, "acquire")) || atw(ts, i, "emission")) || ati(ts, i, "witnessed")) {
+    if ((((atw(ts, i, "pure") || atw(ts, i, "acquire")) || atw(ts, i, "emission")) || ati(ts, i, "witnessed")) || ati(ts, i, "local")) {
         return tkc(ts, i).text;
     }
     return String::from("");
@@ -17859,6 +17986,9 @@ fn ext_decl_verdict(ts: Vec<Token>, i: i64, declared: &[String], gtys: Vec<Bind>
     if ((cls == "pure") && (atw(&ts, k, "undo") || atw(&ts, k, "compensate"))) {
         return mk_verd(tagged("G4", &ext_pure_inverse_msg(&nm)), line);
     }
+    if ((cls == "local") && (ext_tail_names(&ts, k, "undo") || ext_tail_names(&ts, k, "compensate"))) {
+        return mk_verd(tagged("G4", &ext_local_inverse_msg(&nm)), line);
+    }
     if ((cls == "emission") && atw(&ts, k, "undo")) {
         return mk_verd(tagged("G4", &ext_emission_undo_msg(&nm)), line);
     }
@@ -17895,6 +18025,65 @@ fn ext_decl_verdict(ts: Vec<Token>, i: i64, declared: &[String], gtys: Vec<Bind>
         return ext_slot_verd(&ts, r2.e, (k).checked_add(1i64).expect("revl: Int overflow"), &nm, "compensate", false, declared, gtys, String::from(""));
     }
     return no_verd();
+}
+
+fn ext_reach_scope_verdict(ts: Vec<Token>, i: i64) -> Verd {
+    let line = tkc(&ts, i).line;
+    let cls = ext_class_at(&ts, (i).checked_add(1i64).expect("revl: Int overflow"));
+    if ((cls != "emission") && (cls != "witnessed")) {
+        return no_verd();
+    }
+    if (!atk(&ts, (i).checked_add(2i64).expect("revl: Int overflow"), "[")) {
+        return no_verd();
+    }
+    let mut j = (i).checked_add(2i64).expect("revl: Int overflow");
+    let mut sawCaps = false;
+    while ((j < ts.revl_length()) && (!atw(&ts, j.clone(), "fn"))) {
+        if atk(&ts, j.clone(), "(") {
+            return no_verd();
+        }
+        if (((((atw(&ts, j.clone(), "async") || ati(&ts, j.clone(), "deferred")) || atw(&ts, j.clone(), "idempotent")) || ati(&ts, j.clone(), "validated")) || ati(&ts, j.clone(), "retry")) || ati(&ts, j.clone(), "requires")) {
+            return no_verd();
+        }
+        if atk(&ts, j.clone(), "[") {
+            if sawCaps {
+                return no_verd();
+            }
+            sawCaps = true;
+            while ((j < ts.revl_length()) && (!atk(&ts, j.clone(), "]"))) {
+                j = (j).checked_add(1i64).expect("revl: Int overflow");
+            }
+        }
+        j = (j).checked_add(1i64).expect("revl: Int overflow");
+    }
+    if ((!atw(&ts, j.clone(), "fn")) || (!sawCaps)) {
+        return no_verd();
+    }
+    let nm = tkc(&ts, (j).checked_add(1i64).expect("revl: Int overflow")).text;
+    let ps = params_at(ts.clone(), (j).checked_add(3i64).expect("revl: Int overflow"));
+    if (!ps.ok) {
+        return no_verd();
+    }
+    let k = ret_at(ts.clone(), ps.i);
+    if ((cls == "emission") && atw(&ts, k, "undo")) {
+        return no_verd();
+    }
+    let rr = model_reach_at(&ts, k);
+    if ((!rr.mdecl) || (!rr.mok)) {
+        return no_verd();
+    }
+    if contains__m2(&rr.mxs, "*") {
+        return no_verd();
+    }
+    let scope = cap_list_at(&ts, (i).checked_add(2i64).expect("revl: Int overflow"), ts.revl_length()).xs;
+    if contains__m2(&scope, "?") {
+        return no_verd();
+    }
+    let missing = cap_covers_set(&rr.mxs, &scope);
+    if (missing.revl_length() == 0i64) {
+        return no_verd();
+    }
+    return mk_verd(tagged("G4", &((((String::from("extern `").revl_concat(&nm)).revl_concat("` declares a `reaches [...]` that omits ")).revl_concat(&quote_join(&missing))).revl_concat(", the capability scope it already declares"))), line);
 }
 
 fn extern_decl_refusal(ts: Vec<Token>, pg: Prog) -> Verd {
@@ -17955,6 +18144,10 @@ fn extern_lower_refusal(ts: Vec<Token>, pg: Prog) -> Verd {
                 if ((d == 0i64) && atw(&ts, i, "extern")) {
                     let nm = ext_decl_name(&ts, i);
                     if ((nm == "") || (!contains__m2(&seen, &nm))) {
+                        let rv = ext_reach_scope_verdict(ts.clone(), i);
+                        if (rv.v != "") {
+                            return rv;
+                        }
                         let v = ext_decl_verdict(ts.clone(), i, &declared, gtys.clone(), al.clone());
                         if (v.v != "") {
                             return v;
@@ -19584,7 +19777,7 @@ fn ext_no_head() -> ExtH {
 fn ext_head(ts: Vec<Token>, i: i64) -> ExtH {
     let mut j = (i).checked_add(1i64).expect("revl: Int overflow");
     let mut wit = false;
-    while ((((((((atw(&ts, j.clone(), "emission") || atw(&ts, j.clone(), "acquire")) || atw(&ts, j.clone(), "pure")) || atw(&ts, j.clone(), "async")) || ati(&ts, j.clone(), "witnessed")) || ati(&ts, j.clone(), "deferred")) || atw(&ts, j.clone(), "idempotent")) || atk(&ts, j.clone(), "[")) || atk(&ts, j.clone(), "(")) {
+    while (((((((((atw(&ts, j.clone(), "emission") || atw(&ts, j.clone(), "acquire")) || atw(&ts, j.clone(), "pure")) || atw(&ts, j.clone(), "async")) || ati(&ts, j.clone(), "witnessed")) || ati(&ts, j.clone(), "local")) || ati(&ts, j.clone(), "deferred")) || atw(&ts, j.clone(), "idempotent")) || atk(&ts, j.clone(), "[")) || atk(&ts, j.clone(), "(")) {
         if ati(&ts, j.clone(), "witnessed") {
             wit = true;
         }
@@ -22143,7 +22336,7 @@ fn csh_arrow_free(ts: &[Token], lo: i64, hi: i64) -> bool {
 }
 
 fn csh_add(b: CshBs, name: String, line: i64) -> CshBs {
-    return CshBs { bs: b.bs.revl_push(CshBind { name: name, line: line }), ok: b.ok };
+    return CshBs { bs: b.bs.revl_push(BndL { name: name, line: line }), ok: b.ok };
 }
 
 fn csh_binders(steps: &[FbStep], i: i64, acc: CshBs) -> CshBs {
@@ -23035,7 +23228,7 @@ fn model_reach_of(r: MRole) -> Vec<String> {
     return if r.rrdecl { cap_strip_all(&r.rreach) } else { vec![String::from("*")] };
 }
 
-fn model_reach_comp(comp: CompD, cx: Ctx__m2, own: Vec<String>, bs: &[MBlock], rs: &[MRole], cs: &[CDecl]) -> Verd {
+fn model_reach_comp(comp: CompD, cx: Ctx, own: Vec<String>, bs: &[MBlock], rs: &[MRole], cs: &[CDecl]) -> Verd {
     let held = cap_strip_all(&model_svc_ns(&held_caps_pairs(comp.clone(), cx.clone(), own.clone()), comp.clone()));
     if (!model_consults(&held)) {
         return no_verd();
@@ -23070,7 +23263,7 @@ fn model_reach_comp(comp: CompD, cx: Ctx__m2, own: Vec<String>, bs: &[MBlock], r
     return no_verd();
 }
 
-fn model_reach_spawn_base(ts: &[Token], pg: Prog, cx: Ctx__m2, base: std::collections::HashMap<String, Vec<String>>) -> std::collections::HashMap<String, Vec<String>> {
+fn model_reach_spawn_base(ts: &[Token], pg: Prog, cx: Ctx, base: std::collections::HashMap<String, Vec<String>>) -> std::collections::HashMap<String, Vec<String>> {
     let rs = model_roles_of(ts);
     if (rs.revl_length() == 0i64) {
         return base;
@@ -23131,7 +23324,7 @@ fn model_reach_spawn_base(ts: &[Token], pg: Prog, cx: Ctx__m2, base: std::collec
     return m;
 }
 
-fn model_reach_refusal(ts: &[Token], pg: Prog, base: Ctx__m2, poisoned: &[String]) -> Verd {
+fn model_reach_refusal(ts: &[Token], pg: Prog, base: Ctx, poisoned: &[String]) -> Verd {
     let rs = model_roles_of(ts);
     if (rs.revl_length() == 0i64) {
         return no_verd();
@@ -23714,7 +23907,7 @@ fn collect_nonlink(ts: Vec<Token>, pg: Prog, hands: &[MHand], wrefs: &[Verd], am
     if (extv.v != "") {
         return NoLink { done: true, refs: vec![extv.clone()] };
     }
-    let cachev = check_cache_fns(&pg.fns);
+    let cachev = check_cache_fns(&pg.fns, &local_extern_names(&ts));
     if (cachev.v != "") {
         return NoLink { done: true, refs: vec![cachev.clone()] };
     }
@@ -26331,7 +26524,7 @@ fn svc_decl_lines(ts: &[Token]) -> Vec<NmLn> {
                 depth = (depth).checked_sub(1i64).expect("revl: Int overflow");
             } else {
                 if (((depth == 0i64) && atw(ts, i, "service")) && atk(ts, (i).checked_add(1i64).expect("revl: Int overflow"), "ident")) {
-                    out.push(CshBind { name: tkc(ts, (i).checked_add(1i64).expect("revl: Int overflow")).text, line: t.line });
+                    out.push(BndL { name: tkc(ts, (i).checked_add(1i64).expect("revl: Int overflow")).text, line: t.line });
                 }
             }
         }
@@ -26344,7 +26537,7 @@ fn comp_decl_lines(cs: &[CompD]) -> Vec<NmLn> {
     let mut out: Vec<NmLn> = vec![];
     let mut i = 0i64;
     while (i < cs.revl_length()) {
-        out.push(CshBind { name: (cs)[(i) as usize].name.clone(), line: (cs)[(i) as usize].line.clone() });
+        out.push(BndL { name: (cs)[(i) as usize].name.clone(), line: (cs)[(i) as usize].line.clone() });
         i = (i).checked_add(1i64).expect("revl: Int overflow");
     }
     return out;
@@ -26416,7 +26609,7 @@ fn lex_dollar_scan(ts: &[Token]) -> Verd {
     while (i < ts.revl_length()) {
         let t = tkc(ts, i);
         if ((t.kind == "error") && (t.text == "plain string does not interpolate")) {
-            return mk_verd(tagged("BAD", &((String::from("a plain `\"...\"` string does not interpolate ").revl_concat("— the `$")).revl_concat("{...}` is emitted as literal text"))), t.line);
+            return mk_verd(tagged("BAD", &((String::from("a plain `\"...\"` string does not interpolate ").revl_concat("— a complete `$")).revl_concat("{...}` in it is refused, not emitted literally (issue #3502)"))), t.line);
         }
         i = (i).checked_add(1i64).expect("revl: Int overflow");
     }
@@ -28941,6 +29134,7 @@ fn es_no_undo_msg(head: &str) -> String {
 
 fn effect_no_undo_scan(ts: &[Token]) -> Verd {
     let spans = model_comp_spans(ts);
+    let locals = local_extern_names(ts);
     let mut s = 0i64;
     while (s < spans.revl_length()) {
         let mut i = (spans)[(s) as usize].slo.clone();
@@ -28950,6 +29144,9 @@ fn effect_no_undo_scan(ts: &[Token]) -> Verd {
                 let head = es_dotted_acq(ts, i, ((spans)[(s) as usize].shi.clone()).checked_add(1i64).expect("revl: Int overflow"));
                 if (head != "") {
                     return mk_verd(tagged("G4", &es_no_undo_msg(&head)), tkc(ts, h).line);
+                }
+                if ((atk(ts, (i).checked_add(1i64).expect("revl: Int overflow"), "ident") && atk(ts, (i).checked_add(2i64).expect("revl: Int overflow"), "(")) && contains__m2(&locals, &tkc(ts, (i).checked_add(1i64).expect("revl: Int overflow")).text)) {
+                    return mk_verd(tagged("G4", &((String::from("effect has no `undo` and `").revl_concat(&tkc(ts, (i).checked_add(1i64).expect("revl: Int overflow")).text)).revl_concat("` is a `local` extern"))), tkc(ts, h).line);
                 }
             }
             i = (i).checked_add(1i64).expect("revl: Int overflow");
@@ -28967,6 +29164,14 @@ fn es_teardown_in_flow_msg() -> String {
     return String::from("a teardown-registering step (`effect`/`let-effect`/`await`) is not allowed inside a provide-method `if`/`while`/`for` body");
 }
 
+fn es_teardown_in_loop_msg() -> String {
+    return String::from("a teardown-registering step (`effect`/`let-effect`/`await`) is not allowed inside a provide-method `while`/`for` body");
+}
+
+fn es_verified_in_flow_msg() -> String {
+    return String::from("a `verified effect` is not allowed inside a provide-method `if`/`while`/`for` body");
+}
+
 fn es_wit_verd(ts: &[Token], i: i64, hi: i64, wit: &[String]) -> Verd {
     let h = es_effect_head(ts, i);
     if (h == (0i64).checked_sub(1i64).expect("revl: Int overflow")) {
@@ -28982,12 +29187,38 @@ fn es_wit_verd(ts: &[Token], i: i64, hi: i64, wit: &[String]) -> Verd {
     return mk_verd(tagged("G4", &es_wit_site_undo_msg(&c.text)), tkc(ts, h).line);
 }
 
-fn es_flow_block_verd(ts: &[Token], lo: i64, hi: i64) -> Verd {
+fn es_in_inner_loop(ts: &[Token], lo: i64, i: i64) -> bool {
+    let mut j = (lo).checked_add(1i64).expect("revl: Int overflow");
+    while (j < i) {
+        if (((atw(ts, j.clone(), "while") || atw(ts, j.clone(), "for")) && es_head_at(ts, j.clone())) && atk(ts, (j).checked_add(1i64).expect("revl: Int overflow"), "(")) {
+            let p = close_paren(ts, (j).checked_add(1i64).expect("revl: Int overflow"));
+            if ((p != (0i64).checked_sub(1i64).expect("revl: Int overflow")) && atk(ts, p, "{")) {
+                let e = close_brace(ts, p);
+                if (((e != (0i64).checked_sub(1i64).expect("revl: Int overflow")) && (p < i)) && (i < e)) {
+                    return true;
+                }
+            }
+        }
+        j = (j).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return false;
+}
+
+fn es_flow_block_verd(ts: &[Token], lo: i64, hi: i64, lp: bool, wit: &[String]) -> Verd {
     let mut i = (lo).checked_add(1i64).expect("revl: Int overflow");
     while (i < (hi).checked_sub(1i64).expect("revl: Int overflow")) {
         let h = es_effect_head(ts, i.clone());
         if (h != (0i64).checked_sub(1i64).expect("revl: Int overflow")) {
-            return mk_verd(tagged("T1", &es_teardown_in_flow_msg()), tkc(ts, h).line);
+            if (lp || es_in_inner_loop(ts, lo, i.clone())) {
+                return mk_verd(tagged("T1", &es_teardown_in_loop_msg()), tkc(ts, h).line);
+            }
+            if atw(ts, h, "verified") {
+                return mk_verd(tagged("T1", &es_verified_in_flow_msg()), tkc(ts, h).line);
+            }
+            let w = es_wit_verd(ts, i.clone(), (hi).checked_sub(1i64).expect("revl: Int overflow"), wit);
+            if (w.v != "") {
+                return w;
+            }
         }
         if (atw(ts, i.clone(), "await") && es_head_at(ts, i.clone())) {
             return mk_verd(tagged("T1", &es_teardown_in_flow_msg()), tkc(ts, i.clone()).line);
@@ -28997,7 +29228,7 @@ fn es_flow_block_verd(ts: &[Token], lo: i64, hi: i64) -> Verd {
     return no_verd();
 }
 
-fn es_flow_at(ts: &[Token], i: i64, hi: i64) -> EsFlow {
+fn es_flow_at(ts: &[Token], i: i64, hi: i64, wit: &[String]) -> EsFlow {
     let mut j = (i).checked_add(1i64).expect("revl: Int overflow");
     if (!atk(ts, j.clone(), "(")) {
         return EsFlow { v: no_verd(), end: (i).checked_add(1i64).expect("revl: Int overflow") };
@@ -29010,20 +29241,20 @@ fn es_flow_at(ts: &[Token], i: i64, hi: i64) -> EsFlow {
     if (e == (0i64).checked_sub(1i64).expect("revl: Int overflow")) {
         return EsFlow { v: no_verd(), end: hi };
     }
-    let v = es_flow_block_verd(ts, j, e);
+    let v = es_flow_block_verd(ts, j, e, (atw(ts, i, "while") || atw(ts, i, "for")), wit);
     if (v.v != "") {
         return EsFlow { v: v, end: e };
     }
     if (atw(ts, i, "if") && atw(ts, e, "else")) {
         if atw(ts, (e).checked_add(1i64).expect("revl: Int overflow"), "if") {
-            return es_flow_at(ts, (e).checked_add(1i64).expect("revl: Int overflow"), hi);
+            return es_flow_at(ts, (e).checked_add(1i64).expect("revl: Int overflow"), hi, wit);
         }
         if atk(ts, (e).checked_add(1i64).expect("revl: Int overflow"), "{") {
             let e2 = close_brace(ts, (e).checked_add(1i64).expect("revl: Int overflow"));
             if (e2 == (0i64).checked_sub(1i64).expect("revl: Int overflow")) {
                 return EsFlow { v: no_verd(), end: hi };
             }
-            return EsFlow { v: es_flow_block_verd(ts, (e).checked_add(1i64).expect("revl: Int overflow"), e2), end: e2 };
+            return EsFlow { v: es_flow_block_verd(ts, (e).checked_add(1i64).expect("revl: Int overflow"), e2, false, wit), end: e2 };
         }
     }
     return EsFlow { v: no_verd(), end: e };
@@ -29034,7 +29265,7 @@ fn es_method_body(ts: &[Token], lo: i64, hi: i64, wit: &[String]) -> Verd {
     let mut i = (lo).checked_add(1i64).expect("revl: Int overflow");
     while (i < (hi).checked_sub(1i64).expect("revl: Int overflow")) {
         if (((depth == 0i64) && es_head_at(ts, i.clone())) && ((atw(ts, i.clone(), "if") || atw(ts, i.clone(), "while")) || atw(ts, i.clone(), "for"))) {
-            let f = es_flow_at(ts, i.clone(), (hi).checked_sub(1i64).expect("revl: Int overflow"));
+            let f = es_flow_at(ts, i.clone(), (hi).checked_sub(1i64).expect("revl: Int overflow"), wit);
             if (f.v.v != "") {
                 return f.v;
             }
@@ -35513,6 +35744,79 @@ fn cat_exprs(xs: Vec<Expr>, ys: &[Expr]) -> Vec<Expr> {
     return out;
 }
 
+fn and_depth_step(kd: &str) -> i64 {
+    if (((kd == "(") || (kd == "[")) || (kd == "{")) {
+        return 1i64;
+    }
+    if (((kd == ")") || (kd == "]")) || (kd == "}")) {
+        return (0i64).checked_sub(1i64).expect("revl: Int overflow");
+    }
+    return 0i64;
+}
+
+fn and_wrap_layers(ts: &[Token], lo: i64, hi: i64) -> i64 {
+    let mut a = lo;
+    let mut b = hi;
+    while ((((b).checked_sub(a).expect("revl: Int overflow") >= 2i64) && (tkc(ts, a).kind == "(")) && (tkc(ts, (b).checked_sub(1i64).expect("revl: Int overflow")).kind == ")")) {
+        let mut depth = 0i64;
+        let mut k = a;
+        while (k < (b).checked_sub(1i64).expect("revl: Int overflow")) {
+            depth = (depth).checked_add(and_depth_step(&tkc(ts, k).kind)).expect("revl: Int overflow");
+            if (depth == 0i64) {
+                return (a).checked_sub(lo).expect("revl: Int overflow");
+            }
+            k = (k).checked_add(1i64).expect("revl: Int overflow");
+        }
+        a = (a).checked_add(1i64).expect("revl: Int overflow");
+        b = (b).checked_sub(1i64).expect("revl: Int overflow");
+    }
+    return (a).checked_sub(lo).expect("revl: Int overflow");
+}
+
+fn and_cut(ts: &[Token], lo: i64, hi: i64) -> i64 {
+    let mut depth = 0i64;
+    let mut cut = (0i64).checked_sub(1i64).expect("revl: Int overflow");
+    let mut k = lo;
+    while (k < hi) {
+        let kd = tkc(ts, k).kind;
+        depth = (depth).checked_add(and_depth_step(&kd)).expect("revl: Int overflow");
+        if ((kd == "&&") && (depth == 0i64)) {
+            cut = k;
+        }
+        k = (k).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return cut;
+}
+
+fn and_spans(ts: &[Token], e: Expr, lo: i64, hi: i64) -> Vec<i64> {
+    let parts = match e {
+    Expr::Bin(b) => { let b = *b; if (b.op == "&&") { vec![b.l.clone(), b.r.clone()] } else { vec![] } },
+    _ => vec![],
+};
+    if (parts.revl_length() == 0i64) {
+        return if (hi > lo) { vec![lo, hi] } else { vec![] };
+    }
+    let w = and_wrap_layers(ts, lo, hi);
+    let a = (lo).checked_add(w).expect("revl: Int overflow");
+    let z = (hi).checked_sub(w).expect("revl: Int overflow");
+    let cut = and_cut(ts, a.clone(), z.clone());
+    if ((cut <= a) || (cut >= (z).checked_sub(1i64).expect("revl: Int overflow"))) {
+        return vec![];
+    }
+    let left = and_spans(ts, (parts)[(0i64) as usize].clone(), a.clone(), cut);
+    let right = and_spans(ts, (parts)[(1i64) as usize].clone(), (cut).checked_add(1i64).expect("revl: Int overflow"), z.clone());
+    if ((left.revl_length() == 0i64) || (right.revl_length() == 0i64)) {
+        return vec![];
+    }
+    let mut out = left.clone();
+    let mut k = 0i64;
+    while (k < right.revl_length()) {
+        out.push((right)[(k) as usize].clone());
+        k = (k).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return out;
+}
+
 fn split_and_chain(e: Expr) -> Vec<Expr> {
     return match e.clone() {
     Expr::Bin(b) => { let b = *b; if (b.op == "&&") { cat_exprs(split_and_chain(b.l.clone()), &split_and_chain(b.r.clone())) } else { vec![e.clone()] } },
@@ -35617,7 +35921,18 @@ fn lir_one_stmt(ts: Vec<Token>, i: i64, hi: i64, env: Vec<Bind>, muts: Vec<Strin
         if (is_bad(r.e.clone()) || (r.i <= (i).checked_add(1i64).expect("revl: Int overflow"))) {
             return mk_one(String::from(""), env, muts, hi);
         }
-        let js = (((((((String::from("{\"step\":\"assert\",\"expr\":").revl_concat(&lir_expr(r.e.clone(), env.clone(), al.clone()))).revl_concat(",\"file\":")).revl_concat(&jstr(&t.file))).revl_concat(",\"line\":")).revl_concat(&(t.line).to_string())).revl_concat(",\"source\":")).revl_concat(&jstr(&span_text(&ts, (i).checked_add(1i64).expect("revl: Int overflow"), r.i)))).revl_concat("}");
+        let ops = split_and_chain(r.e.clone());
+        let spans = and_spans(&ts, r.e.clone(), (i).checked_add(1i64).expect("revl: Int overflow"), r.i);
+        let split = ((ops.revl_length() > 1i64) && (spans.revl_length() == (2i64).checked_mul(ops.revl_length()).expect("revl: Int overflow")));
+        let mut js = String::from("");
+        let mut k = 0i64;
+        while (k < ops.revl_length()) {
+            let op_lo = if split { (spans)[((2i64).checked_mul(k).expect("revl: Int overflow")) as usize].clone() } else { (i).checked_add(1i64).expect("revl: Int overflow") };
+            let op_hi = if split { (spans)[(((2i64).checked_mul(k).expect("revl: Int overflow")).checked_add(1i64).expect("revl: Int overflow")) as usize].clone() } else { r.i };
+            let one = (((((((String::from("{\"step\":\"assert\",\"expr\":").revl_concat(&lir_expr((ops)[(k) as usize].clone(), env.clone(), al.clone()))).revl_concat(",\"file\":")).revl_concat(&jstr(&t.file))).revl_concat(",\"line\":")).revl_concat(&((if split { tkc(&ts, op_lo.clone()).line } else { t.line })).to_string())).revl_concat(",\"source\":")).revl_concat(&jstr(&span_text(&ts, op_lo.clone(), op_hi)))).revl_concat("}");
+            js = if (js == "") { one.clone() } else { (js.revl_concat(",")).revl_concat(&one) };
+            k = (k).checked_add(1i64).expect("revl: Int overflow");
+        }
         return mk_one(js, env, muts, r.i);
     }
     if ((t.kind == "kw") && ((t.text == "break") || (t.text == "continue"))) {
@@ -37775,7 +38090,7 @@ pub fn value_ident(name: String) -> String {
     if in_revl_namespace(name.clone()) {
         return name.revl_concat("_");
     }
-    return mangle(name);
+    return rs_mangle(name);
 }
 
 pub fn mname(n: String) -> String {
@@ -37792,24 +38107,12 @@ pub fn mname(n: String) -> String {
     return n;
 }
 
-pub fn ind(n: i64) -> String {
+pub fn rs_ind(n: i64) -> String {
     return String::from("    ").revl_repeat(n);
 }
 
-pub fn line(indent: i64, text: String) -> String {
-    return ind(indent).revl_concat(&text);
-}
-
-pub fn node_kind(n: Value) -> String {
-    return value_str(value_field(n, String::from("kind")));
-}
-
-pub fn node_op(n: Value) -> String {
-    return value_str(value_field(n, String::from("op")));
-}
-
-pub fn node_operands(n: Value) -> String {
-    return value_str(value_field(n, String::from("operands")));
+pub fn rs_line(indent: i64, text: String) -> String {
+    return rs_ind(indent).revl_concat(&text);
 }
 
 pub fn strip_spaces(s: String) -> String {
@@ -37936,43 +38239,31 @@ pub fn checked_method(op: String) -> String {
     return String::from("checked_mul");
 }
 
-pub fn is_addsubmul(op: String) -> bool {
-    return (((op == "+") || (op == "-")) || (op == "*"));
-}
-
 pub fn is_builtin_ctor(name: String) -> bool {
     return ((((name == "Some") || (name == "None")) || (name == "Ok")) || (name == "Err"));
 }
 
-pub fn map_get(m: std::collections::HashMap<String, String>, k: String) -> String {
-    return match m.get(&k).cloned() {
-    Some(v) => v,
-    None => String::from(""),
-    _ => unreachable!(),
-};
+pub fn set_vt(ctx_: RsCtx, k: String, v: String) -> RsCtx {
+    return RsCtx { vt: { let mut c = ctx_.vt.clone(); c.insert(k, v); c }, fr: ctx_.fr.clone(), ca: ctx_.ca.clone(), cp: ctx_.cp.clone(), rbf: ctx_.rbf.clone(), tn: ctx_.tn.clone(), rn: ctx_.rn.clone(), fb: ctx_.fb.clone(), bp: ctx_.bp.clone(), flb: ctx_.flb.clone(), lp: ctx_.lp.clone(), ft: ctx_.ft.clone(), mu: ctx_.mu.clone(), mf: ctx_.mf.clone(), fo: ctx_.fo, fp: ctx_.fp.clone(), tp: ctx_.tp.clone(), dz: ctx_.dz.clone(), cr: ctx_.cr.clone(), rm: ctx_.rm.clone() };
 }
 
-pub fn set_vt(ctx_: Ctx, k: String, v: String) -> Ctx {
-    return Ctx { vt: { let mut c = ctx_.vt.clone(); c.insert(k, v); c }, fr: ctx_.fr.clone(), ca: ctx_.ca.clone(), cp: ctx_.cp.clone(), rbf: ctx_.rbf.clone(), tn: ctx_.tn.clone(), rn: ctx_.rn.clone(), fb: ctx_.fb.clone(), bp: ctx_.bp.clone(), flb: ctx_.flb.clone(), lp: ctx_.lp.clone(), ft: ctx_.ft.clone(), mu: ctx_.mu.clone(), mf: ctx_.mf.clone(), fo: ctx_.fo, fp: ctx_.fp.clone(), tp: ctx_.tp.clone(), dz: ctx_.dz.clone(), cr: ctx_.cr.clone(), rm: ctx_.rm.clone() };
+pub fn set_rn(ctx_: RsCtx, rn: std::collections::HashMap<String, String>) -> RsCtx {
+    return RsCtx { vt: ctx_.vt.clone(), fr: ctx_.fr.clone(), ca: ctx_.ca.clone(), cp: ctx_.cp.clone(), rbf: ctx_.rbf.clone(), tn: ctx_.tn.clone(), rn: rn, fb: ctx_.fb.clone(), bp: ctx_.bp.clone(), flb: ctx_.flb.clone(), lp: ctx_.lp.clone(), ft: ctx_.ft.clone(), mu: ctx_.mu.clone(), mf: ctx_.mf.clone(), fo: ctx_.fo, fp: ctx_.fp.clone(), tp: ctx_.tp.clone(), dz: ctx_.dz.clone(), cr: ctx_.cr.clone(), rm: ctx_.rm.clone() };
 }
 
-pub fn set_rn(ctx_: Ctx, rn: std::collections::HashMap<String, String>) -> Ctx {
-    return Ctx { vt: ctx_.vt.clone(), fr: ctx_.fr.clone(), ca: ctx_.ca.clone(), cp: ctx_.cp.clone(), rbf: ctx_.rbf.clone(), tn: ctx_.tn.clone(), rn: rn, fb: ctx_.fb.clone(), bp: ctx_.bp.clone(), flb: ctx_.flb.clone(), lp: ctx_.lp.clone(), ft: ctx_.ft.clone(), mu: ctx_.mu.clone(), mf: ctx_.mf.clone(), fo: ctx_.fo, fp: ctx_.fp.clone(), tp: ctx_.tp.clone(), dz: ctx_.dz.clone(), cr: ctx_.cr.clone(), rm: ctx_.rm.clone() };
-}
-
-pub fn set_vts(ctx_: Ctx, vt: std::collections::HashMap<String, String>) -> Ctx {
-    return Ctx { vt: vt, fr: ctx_.fr.clone(), ca: ctx_.ca.clone(), cp: ctx_.cp.clone(), rbf: ctx_.rbf.clone(), tn: ctx_.tn.clone(), rn: ctx_.rn.clone(), fb: ctx_.fb.clone(), bp: ctx_.bp.clone(), flb: ctx_.flb.clone(), lp: ctx_.lp.clone(), ft: ctx_.ft.clone(), mu: ctx_.mu.clone(), mf: ctx_.mf.clone(), fo: ctx_.fo, fp: ctx_.fp.clone(), tp: ctx_.tp.clone(), dz: ctx_.dz.clone(), cr: ctx_.cr.clone(), rm: ctx_.rm.clone() };
+pub fn set_vts(ctx_: RsCtx, vt: std::collections::HashMap<String, String>) -> RsCtx {
+    return RsCtx { vt: vt, fr: ctx_.fr.clone(), ca: ctx_.ca.clone(), cp: ctx_.cp.clone(), rbf: ctx_.rbf.clone(), tn: ctx_.tn.clone(), rn: ctx_.rn.clone(), fb: ctx_.fb.clone(), bp: ctx_.bp.clone(), flb: ctx_.flb.clone(), lp: ctx_.lp.clone(), ft: ctx_.ft.clone(), mu: ctx_.mu.clone(), mf: ctx_.mf.clone(), fo: ctx_.fo, fp: ctx_.fp.clone(), tp: ctx_.tp.clone(), dz: ctx_.dz.clone(), cr: ctx_.cr.clone(), rm: ctx_.rm.clone() };
 }
 
 pub fn resolved(name: String) -> bool {
     return ((name != "") && (name != "<<AMBIG>>"));
 }
 
-pub fn sorted_key(names: Vec<String>) -> String {
+pub fn rs_sorted_key(names: Vec<String>) -> String {
     return list_sort(names).revl_join(",");
 }
 
-pub fn build_type_tables(types: Value) -> TypeTables {
+pub fn rs_build_type_tables(types: Value) -> RsTypeTables {
     let mut ca = std::collections::HashMap::new();
     let mut cp = std::collections::HashMap::new();
     let mut rbf = std::collections::HashMap::new();
@@ -37996,7 +38287,7 @@ pub fn build_type_tables(types: Value) -> TypeTables {
             for f in value_keys(fields.clone()) {
                 ft.insert(format!("{}.{}", name, f), value_str(value_field(fields.clone(), f.clone())));
             }
-            let key = sorted_key(value_keys(fields.clone()));
+            let key = rs_sorted_key(value_keys(fields.clone()));
             if rbf.contains_key(&key) {
                 rbf.insert(key.clone(), String::from("<<AMBIG>>"));
             } else {
@@ -38019,11 +38310,11 @@ pub fn build_type_tables(types: Value) -> TypeTables {
             }
         }
     }
-    return TypeTables { ca: ca.clone(), cp: cp.clone(), rbf: rbf.clone(), tn: tn.clone(), ft: ft.clone() };
+    return RsTypeTables { ca: ca.clone(), cp: cp.clone(), rbf: rbf.clone(), tn: tn.clone(), ft: ft.clone() };
 }
 
-pub fn record_type_for_fields(ctx_: Ctx, names: Vec<String>) -> String {
-    let name = map_get(ctx_.rbf, sorted_key(names.clone()));
+fn record_type_for_fields(ctx_: RsCtx, names: Vec<String>) -> String {
+    let name = map_get(ctx_.rbf, rs_sorted_key(names.clone()));
     if (!resolved(name.clone())) {
         return format!("<<UNSUPPORTED-record>>");
     }
@@ -38213,7 +38504,7 @@ pub fn ref_name(node: Value) -> String {
     return String::from("");
 }
 
-pub fn v3_is_str(node: Value, ctx_: Ctx) -> bool {
+pub fn v3_is_str(node: Value, ctx_: RsCtx) -> bool {
     let k = node_kind(node.clone());
     if (k == "lit") {
         return (value_kind(value_field(node, String::from("value"))) == "str");
@@ -38254,7 +38545,7 @@ pub fn v3_is_str(node: Value, ctx_: Ctx) -> bool {
     return false;
 }
 
-pub fn v3_infer_type(node: Value, ctx_: Ctx) -> String {
+pub fn v3_infer_type(node: Value, ctx_: RsCtx) -> String {
     let k = node_kind(node.clone());
     if (((k == "name") || (k == "var")) || (k == "req")) {
         return map_get(ctx_.vt.clone(), ref_name(node));
@@ -38321,7 +38612,7 @@ pub fn v3_infer_type(node: Value, ctx_: Ctx) -> String {
         for f in value_list(value_field(node.clone(), String::from("fields"))) {
             names.push(value_str(value_at(f.clone(), 0i64)));
         }
-        let rn = map_get(ctx_.rbf.clone(), sorted_key(names.clone()));
+        let rn = map_get(ctx_.rbf.clone(), rs_sorted_key(names.clone()));
         if resolved(rn.clone()) {
             return rn;
         }
@@ -38349,7 +38640,7 @@ pub fn v3_infer_type(node: Value, ctx_: Ctx) -> String {
     return String::from("");
 }
 
-pub fn builtin_return_type(node: Value, ctx_: Ctx) -> String {
+pub fn builtin_return_type(node: Value, ctx_: RsCtx) -> String {
     let m = value_str(value_field(node.clone(), String::from("method")));
     if (((((((((m == "length") || (m == "charCodeAt")) || (m == "codepoint_at")) || (m == "indexOf")) || (m == "div_trunc")) || (m == "div_floor")) || (m == "div_euclid")) || (m == "mod")) || (m == "size")) {
         return String::from("Int");
@@ -38409,12 +38700,12 @@ pub fn strip_index_clone(node: Value, rendered: String) -> String {
     return String::from("");
 }
 
-pub fn eq_operand_borrowable(node: Value, ctx_: Ctx) -> bool {
+pub fn eq_operand_borrowable(node: Value, ctx_: RsCtx) -> bool {
     let t = v3_infer_type(node.clone(), ctx_.clone());
     return ((t == "") || (t == "Str"));
 }
 
-pub fn borrow_str_arg(arg_node: Value, rendered: String, ctx_: Ctx) -> String {
+pub fn borrow_str_arg(arg_node: Value, rendered: String, ctx_: RsCtx) -> String {
     let lit = borrowed_str_lit(arg_node.clone());
     if (lit != "") {
         return lit;
@@ -38465,7 +38756,7 @@ pub fn is_copy_type(ty: String) -> bool {
     return (((head == "Int") || (head == "Bool")) || (head == "Float"));
 }
 
-pub fn by_value_field_clone(arg_node: Value, rendered: String, ctx_: Ctx) -> String {
+pub fn by_value_field_clone(arg_node: Value, rendered: String, ctx_: RsCtx) -> String {
     if (node_kind(arg_node.clone()) != "field") {
         return String::from("");
     }
@@ -38493,7 +38784,7 @@ pub fn by_value_field_clone(arg_node: Value, rendered: String, ctx_: Ctx) -> Str
     return format!("{}.clone()", rendered);
 }
 
-pub fn by_value_arg(arg_node: Value, rendered: String, ctx_: Ctx) -> String {
+pub fn by_value_arg(arg_node: Value, rendered: String, ctx_: RsCtx) -> String {
     let fc = by_value_field_clone(arg_node.clone(), rendered.clone(), ctx_.clone());
     if (fc != "") {
         return fc;
@@ -38524,7 +38815,7 @@ pub fn by_value_arg(arg_node: Value, rendered: String, ctx_: Ctx) -> String {
     return rendered;
 }
 
-pub fn by_value_tail(node: Value, rendered: String, ctx_: Ctx) -> String {
+pub fn by_value_tail(node: Value, rendered: String, ctx_: RsCtx) -> String {
     let name = ref_name(node.clone());
     if (name == "") {
         return rendered;
@@ -38542,7 +38833,7 @@ pub fn by_value_tail(node: Value, rendered: String, ctx_: Ctx) -> String {
     return rendered;
 }
 
-pub fn by_value_reuse(arg_node: Value, rendered: String, ctx_: Ctx) -> String {
+pub fn by_value_reuse(arg_node: Value, rendered: String, ctx_: RsCtx) -> String {
     let fc = by_value_field_clone(arg_node.clone(), rendered.clone(), ctx_.clone());
     if (fc != "") {
         return fc;
@@ -38867,7 +39158,7 @@ pub fn compute_list_param_borrows(functions: Vec<Value>) -> std::collections::Ha
     return borrow;
 }
 
-pub fn borrow_list_arg(arg_node: Value, rendered: String, ctx_: Ctx) -> String {
+pub fn borrow_list_arg(arg_node: Value, rendered: String, ctx_: RsCtx) -> String {
     if ctx_.lp.contains_key(&ref_name(arg_node.clone())) {
         return rendered;
     }
@@ -38882,7 +39173,7 @@ pub fn borrow_list_arg(arg_node: Value, rendered: String, ctx_: Ctx) -> String {
     return format!("&({})", r);
 }
 
-pub fn call_arg(callee: String, index: i64, node: Value, rendered: String, ctx_: Ctx) -> String {
+pub fn call_arg(callee: String, index: i64, node: Value, rendered: String, ctx_: RsCtx) -> String {
     if borrow_slot(ctx_.fb.clone(), callee.clone(), index) {
         return borrow_str_arg(node, rendered, ctx_);
     }
@@ -38892,7 +39183,7 @@ pub fn call_arg(callee: String, index: i64, node: Value, rendered: String, ctx_:
     return by_value_arg(node, rendered, ctx_);
 }
 
-pub fn constructor(ctx_: Ctx, name: String, args: Vec<String>) -> String {
+pub fn constructor(ctx_: RsCtx, name: String, args: Vec<String>) -> String {
     let adt = map_get(ctx_.ca.clone(), name.clone());
     if resolved(adt.clone()) {
         if (map_get(ctx_.cp.clone(), name.clone()) == "n") {
@@ -38909,7 +39200,7 @@ pub fn constructor(ctx_: Ctx, name: String, args: Vec<String>) -> String {
     return format!("<<UNSUPPORTED-ctor:{}>>", name);
 }
 
-pub fn match_pattern(ctx_: Ctx, arm: Value) -> String {
+pub fn match_pattern(ctx_: RsCtx, arm: Value) -> String {
     let pattern = value_str(value_field(arm.clone(), String::from("pattern")));
     if (pattern == "_") {
         return String::from("_");
@@ -38932,7 +39223,7 @@ pub fn match_pattern(ctx_: Ctx, arm: Value) -> String {
     return prefix;
 }
 
-pub fn render_var(node: Value, ctx_: Ctx) -> String {
+pub fn render_var(node: Value, ctx_: RsCtx) -> String {
     let name = value_str(value_field(node.clone(), String::from("name")));
     let mangled = value_ident(name.clone());
     let adt = map_get(ctx_.ca, name.clone());
@@ -38945,7 +39236,7 @@ pub fn render_var(node: Value, ctx_: Ctx) -> String {
     return mangled;
 }
 
-pub fn render_bin(node: Value, ctx_: Ctx) -> String {
+fn render_bin(node: Value, ctx_: RsCtx) -> String {
     let op = node_op(node.clone());
     if (op == "??") {
         let ln = value_field(node.clone(), String::from("left"));
@@ -39007,7 +39298,7 @@ pub fn render_bin(node: Value, ctx_: Ctx) -> String {
     return format!("({} {} {})", left, opr, right);
 }
 
-pub fn render_un(node: Value, ctx_: Ctx) -> String {
+fn render_un(node: Value, ctx_: RsCtx) -> String {
     let op = node_op(node.clone());
     let operand = render_expr(value_field(node.clone(), String::from("operand")), ctx_.clone());
     if (op == "!") {
@@ -39029,9 +39320,9 @@ pub fn render_un(node: Value, ctx_: Ctx) -> String {
     return format!("<<UNSUPPORTED-UN:{}>>", op);
 }
 
-pub fn render_component_call(node: Value, ctx_: Ctx) -> String {
+pub fn render_component_call(node: Value, ctx_: RsCtx) -> String {
     let target = value_field(node.clone(), String::from("target"));
-    let method = mangle(mname(value_str(value_field(node.clone(), String::from("method")))));
+    let method = rs_mangle(mname(value_str(value_field(node.clone(), String::from("method")))));
     let arg_nodes = value_list(value_field(node.clone(), String::from("args")));
     let mut arg_exprs: Vec<String> = vec![];
     for a in arg_nodes.clone() {
@@ -39072,7 +39363,7 @@ pub fn render_component_call(node: Value, ctx_: Ctx) -> String {
     }
     let mut recv = String::from("");
     if (tkind == "req") {
-        recv = mangle(value_str(value_field(target.clone(), String::from("name"))));
+        recv = rs_mangle(value_str(value_field(target.clone(), String::from("name"))));
         if ctx_.rn.contains_key(&value_str(value_field(target.clone(), String::from("name")))) {
             recv = map_get(ctx_.rn.clone(), value_str(value_field(target.clone(), String::from("name"))));
         }
@@ -39082,11 +39373,11 @@ pub fn render_component_call(node: Value, ctx_: Ctx) -> String {
     return format!("{}.{}({})", recv, method, bv.revl_join(", "));
 }
 
-pub fn render_call(node: Value, ctx_: Ctx) -> String {
+pub fn render_call(node: Value, ctx_: RsCtx) -> String {
     return render_call_to(node, ctx_, String::from(""));
 }
 
-pub fn render_call_to(node: Value, ctx_: Ctx, expected: String) -> String {
+pub fn render_call_to(node: Value, ctx_: RsCtx, expected: String) -> String {
     let callee_node = value_field(node.clone(), String::from("callee"));
     if value_is_null(callee_node.clone()) {
         return render_component_call(node, ctx_);
@@ -39134,7 +39425,7 @@ pub fn render_call_to(node: Value, ctx_: Ctx, expected: String) -> String {
     return format!("{}({})", callee, bv.revl_join(", "));
 }
 
-pub fn render_index(node: Value, ctx_: Ctx) -> String {
+pub fn render_index(node: Value, ctx_: RsCtx) -> String {
     let tn = value_field(node.clone(), String::from("target"));
     let mut target = render_expr(tn.clone(), ctx_.clone());
     if (!is_atomic(node_kind(tn.clone()))) {
@@ -39143,7 +39434,7 @@ pub fn render_index(node: Value, ctx_: Ctx) -> String {
     return format!("({})[({}) as usize].clone()", target, render_expr(value_field(node, String::from("index")), ctx_));
 }
 
-pub fn render_list(node: Value, ctx_: Ctx) -> String {
+fn render_list(node: Value, ctx_: RsCtx) -> String {
     let mut parts: Vec<String> = vec![];
     for it in value_list(value_field(node.clone(), String::from("items"))) {
         parts.push(by_value_reuse(it.clone(), render_expr(it.clone(), ctx_.clone()), ctx_.clone()));
@@ -39151,7 +39442,7 @@ pub fn render_list(node: Value, ctx_: Ctx) -> String {
     return (String::from("vec![").revl_concat(&parts.revl_join(", "))).revl_concat("]");
 }
 
-pub fn render_arrow(node: Value, ctx_: Ctx) -> String {
+fn render_arrow(node: Value, ctx_: RsCtx) -> String {
     let mut ps: Vec<String> = vec![];
     let declared = value_list(value_field(node.clone(), String::from("param_types")));
     let mut vt = ctx_.vt;
@@ -39176,25 +39467,25 @@ pub fn render_arrow(node: Value, ctx_: Ctx) -> String {
         ps.push(param.clone());
         i = (i).checked_add(1i64).expect("revl: Int overflow");
     }
-    let inner = Ctx { vt: vt.clone(), fr: ctx_.fr.clone(), ca: ctx_.ca.clone(), cp: ctx_.cp.clone(), rbf: ctx_.rbf.clone(), tn: ctx_.tn.clone(), rn: rn.clone(), fb: ctx_.fb.clone(), bp: bp.clone(), flb: ctx_.flb.clone(), lp: lp.clone(), ft: ctx_.ft.clone(), mu: ctx_.mu.clone(), mf: ctx_.mf.clone(), fo: ctx_.fo, fp: ctx_.fp.clone(), tp: ctx_.tp.clone(), dz: ctx_.dz.clone(), cr: ctx_.cr.clone(), rm: ctx_.rm.clone() };
+    let inner = RsCtx { vt: vt.clone(), fr: ctx_.fr.clone(), ca: ctx_.ca.clone(), cp: ctx_.cp.clone(), rbf: ctx_.rbf.clone(), tn: ctx_.tn.clone(), rn: rn.clone(), fb: ctx_.fb.clone(), bp: bp.clone(), flb: ctx_.flb.clone(), lp: lp.clone(), ft: ctx_.ft.clone(), mu: ctx_.mu.clone(), mf: ctx_.mf.clone(), fo: ctx_.fo, fp: ctx_.fp.clone(), tp: ctx_.tp.clone(), dz: ctx_.dz.clone(), cr: ctx_.cr.clone(), rm: ctx_.rm.clone() };
     return format!("move |{}| {{ {} }}", ps.revl_join(", "), render_expr(value_field(node, String::from("body")), inner));
 }
 
-pub fn render_field(node: Value, ctx_: Ctx) -> String {
+pub fn render_field(node: Value, ctx_: RsCtx) -> String {
     let tn = value_field(node.clone(), String::from("target"));
     let mut target = render_expr(tn.clone(), ctx_.clone());
     let sized = value_bool(value_field(node.clone(), String::from("sized_length")));
     if ((node_kind(tn.clone()) == "index") && target.revl_ends_with(".clone()")) {
         let place = target.revl_slice(0i64, (target.revl_length()).checked_sub(8i64).expect("revl: Int overflow"));
-        return if sized { format!("{}.revl_length()", place) } else { format!("{}.{}.clone()", place, mangle(value_str(value_field(node, String::from("name"))))) };
+        return if sized { format!("{}.revl_length()", place) } else { format!("{}.{}.clone()", place, rs_mangle(value_str(value_field(node, String::from("name"))))) };
     }
     if (!is_atomic(node_kind(tn.clone()))) {
         target = format!("({})", target);
     }
-    return if sized { format!("{}.revl_length()", target) } else { format!("{}.{}", target, mangle(value_str(value_field(node, String::from("name"))))) };
+    return if sized { format!("{}.revl_length()", target) } else { format!("{}.{}", target, rs_mangle(value_str(value_field(node, String::from("name"))))) };
 }
 
-pub fn render_record(node: Value, ctx_: Ctx) -> String {
+fn render_record(node: Value, ctx_: RsCtx) -> String {
     let fields = value_list(value_field(node.clone(), String::from("fields")));
     let mut names: Vec<String> = vec![];
     for f in fields.clone() {
@@ -39206,12 +39497,12 @@ pub fn render_record(node: Value, ctx_: Ctx) -> String {
         let k = value_str(value_at(f.clone(), 0i64));
         let vnode = value_at(f.clone(), 1i64);
         let r = by_value_arg(vnode.clone(), render_expr(vnode.clone(), ctx_.clone()), ctx_.clone());
-        body.push(format!("{}: {}", mangle(k.clone()), r));
+        body.push(format!("{}: {}", rs_mangle(k.clone()), r));
     }
     return format!("{} {{ {} }}", tn, body.revl_join(", "));
 }
 
-pub fn render_match(node: Value, ctx_: Ctx) -> String {
+pub fn render_match(node: Value, ctx_: RsCtx) -> String {
     let snode = value_field(node.clone(), String::from("scrutinee"));
     let scrut = by_value_reuse(snode.clone(), render_expr(snode.clone(), ctx_.clone()), ctx_.clone());
     let arms = value_list(value_field(node.clone(), String::from("arms")));
@@ -39251,7 +39542,7 @@ pub fn escape_braces(s: String) -> String {
     return out;
 }
 
-pub fn render_interp(node: Value, ctx_: Ctx) -> String {
+pub fn render_interp(node: Value, ctx_: RsCtx) -> String {
     let mut fmt: Vec<String> = vec![];
     let mut args: Vec<String> = vec![];
     for part in value_list(value_field(node.clone(), String::from("parts"))) {
@@ -39281,7 +39572,7 @@ pub fn render_interp(node: Value, ctx_: Ctx) -> String {
     return format!("format!({}, {})", string_lit(Value::new(serde_json::Value::from(joined))), args.revl_join(", "));
 }
 
-pub fn render_inner(node: Value, ctx_: Ctx) -> String {
+pub fn render_inner(node: Value, ctx_: RsCtx) -> String {
     let kind = node_kind(node.clone());
     if (kind == "lit") {
         return rust_v3_lit(node);
@@ -39301,14 +39592,14 @@ pub fn render_inner(node: Value, ctx_: Ctx) -> String {
         if ctx_.rn.contains_key(&orig) {
             return map_get(ctx_.rn.clone(), orig);
         }
-        return mangle(orig);
+        return rs_mangle(orig);
     }
     if (kind == "config") {
         let mut base = String::from("config");
         if ctx_.rn.contains_key(&String::from("config")) {
             base = map_get(ctx_.rn.clone(), String::from("config"));
         }
-        return format!("{}.{}.clone()", base, mangle(value_str(value_field(node, String::from("field")))));
+        return format!("{}.{}.clone()", base, rs_mangle(value_str(value_field(node, String::from("field")))));
     }
     if (kind == "fn") {
         let raw = value_str(value_field(node.clone(), String::from("name")));
@@ -39405,7 +39696,7 @@ pub fn checked_arith_expr(method: String, target: String, arg: String) -> String
     return format!("{{ let a = ({}); let b = ({}); match a.{}(b) {{ Some(v) => Ok::<i64, String>(v), None => Err::<i64, String>(\"revl: Int overflow\".to_string()) }} }}", target, arg, method);
 }
 
-pub fn render_builtin(node: Value, ctx_: Ctx) -> String {
+fn render_builtin(node: Value, ctx_: RsCtx) -> String {
     let method = value_str(value_field(node.clone(), String::from("method")));
     let target_node = value_field(node.clone(), String::from("target"));
     let mut target = render_expr(target_node.clone(), ctx_.clone());
@@ -39477,7 +39768,7 @@ pub fn render_builtin(node: Value, ctx_: Ctx) -> String {
     return format!("<<UNSUPPORTED-BUILTIN:{}>>", method);
 }
 
-pub fn render_host(node: Value, ctx_: Ctx) -> String {
+pub fn render_host(node: Value, ctx_: RsCtx) -> String {
     if (!value_is_null(value_field(node.clone(), String::from("replay")))) {
         return String::from("<<UNSUPPORTED-host-replay>>");
     }
@@ -39596,7 +39887,7 @@ pub fn json_dumps(v: Value) -> String {
     return format!("<<UNSUPPORTED-json-kind:{}>>", k);
 }
 
-pub fn stream_head(node: Value, ctx_: Ctx) -> String {
+pub fn stream_head(node: Value, ctx_: RsCtx) -> String {
     if (node_kind(node.clone()) == "stream-merge") {
         let mut parts: Vec<String> = vec![];
         for src in value_list(value_field(node.clone(), String::from("sources"))) {
@@ -39607,7 +39898,7 @@ pub fn stream_head(node: Value, ctx_: Ctx) -> String {
     return render_expr(node, ctx_);
 }
 
-pub fn stream_stage_arrow(stage: Value, ctx_: Ctx) -> String {
+pub fn stream_stage_arrow(stage: Value, ctx_: RsCtx) -> String {
     let fnode = value_field(stage.clone(), String::from("fn"));
     let params = value_list(value_field(fnode.clone(), String::from("params")));
     if ((node_kind(fnode.clone()) != "arrow") || (params.revl_length() != 1i64)) {
@@ -39623,7 +39914,7 @@ pub fn stream_stage_arrow(stage: Value, ctx_: Ctx) -> String {
     return format!("|{}: String| -> {} {{ {} }}", pname, ret, body);
 }
 
-pub fn stream_chain(head: Value, stages: Vec<Value>, ctx_: Ctx) -> String {
+pub fn stream_chain(head: Value, stages: Vec<Value>, ctx_: RsCtx) -> String {
     let mut out = stream_head(head.clone(), ctx_.clone());
     for stage in stages {
         let kind = value_str(value_field(stage.clone(), String::from("stage")));
@@ -39640,7 +39931,7 @@ pub fn stream_chain(head: Value, stages: Vec<Value>, ctx_: Ctx) -> String {
     return out;
 }
 
-pub fn render_subscribe(node: Value, ctx_: Ctx) -> String {
+pub fn render_subscribe(node: Value, ctx_: RsCtx) -> String {
     if (!value_is_null(value_field(node.clone(), String::from("replay")))) {
         return String::from("<<UNSUPPORTED-stream-replay>>");
     }
@@ -39656,7 +39947,7 @@ pub fn render_subscribe(node: Value, ctx_: Ctx) -> String {
     return format!("Stream::subscribe(&{}, {}, {}usize)", stream, string_lit(Value::new(serde_json::Value::from(policy))), capacity);
 }
 
-pub fn render_expr(node: Value, ctx_: Ctx) -> String {
+pub fn render_expr(node: Value, ctx_: RsCtx) -> String {
     let w = value_str(value_field(node.clone(), String::from("widen")));
     if (w == "Float") {
         return format!("({} as f64)", render_inner(node, ctx_));
@@ -39667,7 +39958,7 @@ pub fn render_expr(node: Value, ctx_: Ctx) -> String {
     return render_inner(node, ctx_);
 }
 
-pub fn render_expr_to(node: Value, ctx_: Ctx, expected: String) -> String {
+pub fn render_expr_to(node: Value, ctx_: RsCtx, expected: String) -> String {
     if ((expected == "") || (value_str(value_field(node.clone(), String::from("widen"))) != "")) {
         return render_expr(node, ctx_);
     }
@@ -39677,13 +39968,13 @@ pub fn render_expr_to(node: Value, ctx_: Ctx, expected: String) -> String {
     return render_expr(node, ctx_);
 }
 
-pub fn type_words(surface: String) -> Vec<String> {
+pub fn rs_type_words(surface: String) -> Vec<String> {
     let mut out: Vec<String> = vec![];
     let mut word = String::from("");
     let mut i = 0i64;
     while (i < surface.revl_length()) {
         let ch = { surface.chars().nth((i) as usize).unwrap().to_string() };
-        if is_word_char(ch.clone()) {
+        if rs_is_word_char(ch.clone()) {
             word.push_str(&ch);
         } else {
             if (word != "") {
@@ -39722,7 +40013,7 @@ pub fn fn_params_map(functions: Vec<Value>) -> std::collections::HashMap<String,
 pub fn listed_used(listed: Vec<String>, surfaces: Vec<String>) -> Vec<String> {
     let mut used: Vec<String> = vec![];
     for surface in surfaces {
-        for word in type_words(surface.clone()) {
+        for word in rs_type_words(surface.clone()) {
             used.push(word);
         }
     }
@@ -39735,17 +40026,16 @@ pub fn listed_used(listed: Vec<String>, surfaces: Vec<String>) -> Vec<String> {
     return names;
 }
 
-pub fn v3_subst(surface: String, mapping: std::collections::HashMap<String, String>) -> String {
-    let surface_revl_cs: std::vec::Vec<char> = surface.chars().collect();
+fn v3_subst(surface: String, mapping: std::collections::HashMap<String, String>) -> String {
     if (({ let mut ks: std::vec::Vec<String> = mapping.keys().cloned().collect(); ks.sort(); ks }).revl_length() == 0i64) {
         return surface;
     }
     let mut out = String::from("");
     let mut word = String::from("");
     let mut i = 0i64;
-    while (i < (surface_revl_cs.len() as i64)) {
-        let ch = { surface_revl_cs[(i) as usize].to_string() };
-        if is_word_char(ch.clone()) {
+    while (i < surface.revl_length()) {
+        let ch = { surface.chars().nth((i) as usize).unwrap().to_string() };
+        if rs_is_word_char(ch.clone()) {
             word.push_str(&ch);
         } else {
             if (word != "") {
@@ -39762,7 +40052,7 @@ pub fn v3_subst(surface: String, mapping: std::collections::HashMap<String, Stri
     return out;
 }
 
-pub fn v3_unify(pattern: String, actual: String, params: Vec<String>, bound: std::collections::HashMap<String, String>) -> std::collections::HashMap<String, String> {
+fn v3_unify(pattern: String, actual: String, params: &[String], bound: std::collections::HashMap<String, String>) -> std::collections::HashMap<String, String> {
     let p = trim(pattern.clone());
     let a = trim(actual.clone());
     if (params.revl_index_of(&p) >= 0i64) {
@@ -39780,7 +40070,7 @@ pub fn v3_unify(pattern: String, actual: String, params: Vec<String>, bound: std
             let mut b = bound.clone();
             let mut i = 0i64;
             while (i < ps.revl_length()) {
-                b = v3_unify((ps)[(i) as usize].clone(), (as__)[(i) as usize].clone(), params.clone(), b.clone());
+                b = v3_unify((ps)[(i) as usize].clone(), (as__)[(i) as usize].clone(), params, b.clone());
                 i = (i).checked_add(1i64).expect("revl: Int overflow");
             }
             return b;
@@ -39789,7 +40079,7 @@ pub fn v3_unify(pattern: String, actual: String, params: Vec<String>, bound: std
     return bound;
 }
 
-pub fn callee_tparams(name: String, ctx_: Ctx) -> Vec<String> {
+pub fn callee_tparams(name: String, ctx_: RsCtx) -> Vec<String> {
     let mut found: Vec<String> = vec![];
     let mut surfaces = (ctx_.fp.get(&name).cloned()).unwrap_or_else(|| vec![]);
     surfaces.push(map_get(ctx_.fr.clone(), name.clone()));
@@ -39798,7 +40088,7 @@ pub fn callee_tparams(name: String, ctx_: Ctx) -> Vec<String> {
         return listed_used(listed.clone(), surfaces.clone());
     }
     for surface in surfaces {
-        for word in type_words(surface) {
+        for word in rs_type_words(surface) {
             if ((((word.revl_length() == 1i64) && (String::from("ABCDEFGHIJKLMNOPQRSTUVWXYZ").revl_index_of(&word) >= 0i64)) && ((!ctx_.tn.contains_key(&word)) || (ctx_.tp.revl_index_of(&word) >= 0i64))) && (found.revl_index_of(&word) < 0i64)) {
                 found.push(word.clone());
             }
@@ -39807,7 +40097,7 @@ pub fn callee_tparams(name: String, ctx_: Ctx) -> Vec<String> {
     return found;
 }
 
-pub fn v3_generic_call(name: String, arg_nodes: Vec<Value>, ctx_: Ctx, expected: String) -> std::collections::HashMap<String, String> {
+pub fn v3_generic_call(name: String, arg_nodes: Vec<Value>, ctx_: RsCtx, expected: String) -> std::collections::HashMap<String, String> {
     let mut bound = std::collections::HashMap::new();
     let tparams = callee_tparams(name.clone(), ctx_.clone());
     if (tparams.revl_length() == 0i64) {
@@ -39818,13 +40108,13 @@ pub fn v3_generic_call(name: String, arg_nodes: Vec<Value>, ctx_: Ctx, expected:
     while ((i < params.revl_length()) && (i < arg_nodes.revl_length())) {
         let actual = v3_infer_type((arg_nodes)[(i) as usize].clone(), ctx_.clone());
         let mut mentions = false;
-        for w in type_words(actual.clone()) {
+        for w in rs_type_words(actual.clone()) {
             if (tparams.revl_index_of(&w) >= 0i64) {
                 mentions = true;
             }
         }
         if ((actual != "") && (!mentions)) {
-            bound = v3_unify((params)[(i) as usize].clone(), actual.clone(), tparams.clone(), bound.clone());
+            bound = v3_unify((params)[(i) as usize].clone(), actual.clone(), &tparams, bound.clone());
         }
         i = (i).checked_add(1i64).expect("revl: Int overflow");
     }
@@ -39835,16 +40125,16 @@ pub fn v3_generic_call(name: String, arg_nodes: Vec<Value>, ctx_: Ctx, expected:
         }
     }
     if ((expected != "") && unbound) {
-        bound = v3_unify(map_get(ctx_.fr.clone(), name.clone()), expected.clone(), tparams.clone(), bound.clone());
+        bound = v3_unify(map_get(ctx_.fr.clone(), name.clone()), expected.clone(), &tparams, bound.clone());
     }
     return bound;
 }
 
-pub fn return_only_tparams(name: String, ctx_: Ctx) -> Vec<String> {
+pub fn return_only_tparams(name: String, ctx_: RsCtx) -> Vec<String> {
     let tparams = callee_tparams(name.clone(), ctx_.clone());
     let mut used: Vec<String> = vec![];
     for p in (ctx_.fp.get(&name).cloned()).unwrap_or_else(|| vec![]) {
-        for w in type_words(p) {
+        for w in rs_type_words(p) {
             used.push(w);
         }
     }
@@ -39857,7 +40147,7 @@ pub fn return_only_tparams(name: String, ctx_: Ctx) -> Vec<String> {
     return out;
 }
 
-pub fn turbofish(name: String, bound: std::collections::HashMap<String, String>, ctx_: Ctx) -> String {
+pub fn turbofish(name: String, bound: std::collections::HashMap<String, String>, ctx_: RsCtx) -> String {
     let only = return_only_tparams(name.clone(), ctx_.clone());
     if (only.revl_length() == 0i64) {
         return String::from("");
@@ -39878,7 +40168,7 @@ pub fn turbofish(name: String, bound: std::collections::HashMap<String, String>,
     return format!("::<{}>", items.revl_join(", "));
 }
 
-pub fn arg_expected(callee: String, bound: std::collections::HashMap<String, String>, idx: i64, arg: Value, ctx_: Ctx) -> String {
+pub fn arg_expected(callee: String, bound: std::collections::HashMap<String, String>, idx: i64, arg: Value, ctx_: RsCtx) -> String {
     if ((node_kind(arg.clone()) != "call") || value_is_null(value_field(arg.clone(), String::from("callee")))) {
         return String::from("");
     }
@@ -39895,7 +40185,7 @@ pub fn arg_expected(callee: String, bound: std::collections::HashMap<String, Str
     }
     let outer = callee_tparams(callee.clone(), ctx_.clone());
     let slot = if (outer.revl_length() > 0i64) { v3_subst((params)[(idx) as usize].clone(), bound.clone()) } else { (params)[(idx) as usize].clone() };
-    for w in type_words(slot.clone()) {
+    for w in rs_type_words(slot.clone()) {
         if (outer.revl_index_of(&w) >= 0i64) {
             return String::from("");
         }
@@ -39921,7 +40211,7 @@ pub fn service_param_type(svc_method: Value, pname: String) -> Value {
     return Value::new(serde_json::Value::from(String::from("Value")));
 }
 
-pub fn pure_method_statements(method: Value, ctx_: Ctx) -> String {
+pub fn pure_method_statements(method: Value, ctx_: RsCtx) -> String {
     let steps = value_list(value_field(method.clone(), String::from("body")));
     if (steps.revl_length() == 1i64) {
         let s0 = (steps)[(0i64) as usize].clone();
@@ -39940,7 +40230,7 @@ pub fn method_param_names(method: Value) -> Vec<String> {
     return out;
 }
 
-pub fn pure_stmts(steps: Vec<Value>, ctx_: Ctx, params: Vec<String>) -> Vec<String> {
+pub fn pure_stmts(steps: Vec<Value>, ctx_: RsCtx, params: Vec<String>) -> Vec<String> {
     let mut parts: Vec<String> = vec![];
     let mut c = ctx_;
     for step in steps {
@@ -39969,7 +40259,7 @@ pub fn params_cloned(rn: std::collections::HashMap<String, String>, params: Vec<
     return out;
 }
 
-pub fn pure_stmt(step: Value, kind: String, c: Ctx, params: Vec<String>) -> String {
+pub fn pure_stmt(step: Value, kind: String, c: RsCtx, params: Vec<String>) -> String {
     if (kind == "assign") {
         return format!("{} = {};", value_ident(value_str(value_field(step.clone(), String::from("name")))), render_expr(value_field(step.clone(), String::from("value")), c));
     }
@@ -40023,7 +40313,7 @@ pub fn binds(comp: Value) -> Vec<String> {
     return out;
 }
 
-pub fn activation_ctx(tables: TypeTables, fr: std::collections::HashMap<String, String>, map_values: std::collections::HashMap<String, String>, functions: Vec<Value>) -> Ctx {
+pub fn activation_ctx(tables: RsTypeTables, fr: std::collections::HashMap<String, String>, map_values: std::collections::HashMap<String, String>, functions: Vec<Value>) -> RsCtx {
     let mut c = plain_ctx(tables.clone(), fr.clone(), functions.clone());
     for b in { let mut ks: std::vec::Vec<String> = map_values.keys().cloned().collect(); ks.sort(); ks } {
         c = set_vt(c.clone(), b.clone(), format!("Map[{}]", map_get(map_values.clone(), b.clone())));
@@ -40031,11 +40321,11 @@ pub fn activation_ctx(tables: TypeTables, fr: std::collections::HashMap<String, 
     return c;
 }
 
-pub fn plain_ctx(tables: TypeTables, fr: std::collections::HashMap<String, String>, functions: Vec<Value>) -> Ctx {
-    return Ctx { vt: std::collections::HashMap::new(), fr: fr, ca: tables.ca.clone(), cp: tables.cp.clone(), rbf: tables.rbf.clone(), tn: tables.tn.clone(), rn: std::collections::HashMap::new(), fb: std::collections::HashMap::new(), bp: std::collections::HashMap::new(), flb: std::collections::HashMap::new(), lp: std::collections::HashMap::new(), ft: tables.ft.clone(), mu: std::collections::HashMap::new(), mf: vec![], fo: 0i64, fp: fn_params_map(functions), tp: vec![], dz: std::collections::HashMap::new(), cr: String::from(""), rm: std::collections::HashMap::new() };
+pub fn plain_ctx(tables: RsTypeTables, fr: std::collections::HashMap<String, String>, functions: Vec<Value>) -> RsCtx {
+    return RsCtx { vt: std::collections::HashMap::new(), fr: fr, ca: tables.ca.clone(), cp: tables.cp.clone(), rbf: tables.rbf.clone(), tn: tables.tn.clone(), rn: std::collections::HashMap::new(), fb: std::collections::HashMap::new(), bp: std::collections::HashMap::new(), flb: std::collections::HashMap::new(), lp: std::collections::HashMap::new(), ft: tables.ft.clone(), mu: std::collections::HashMap::new(), mf: vec![], fo: 0i64, fp: fn_params_map(functions), tp: vec![], dz: std::collections::HashMap::new(), cr: String::from(""), rm: std::collections::HashMap::new() };
 }
 
-pub fn map_value_expr_type(node: Value, var_types: std::collections::HashMap<String, String>, comp: Value, services: Value, functions: Vec<Value>, ctx_: Ctx) -> String {
+pub fn map_value_expr_type(node: Value, var_types: std::collections::HashMap<String, String>, comp: Value, services: Value, functions: Vec<Value>, ctx_: RsCtx) -> String {
     if (value_kind(node.clone()) != "record") {
         return String::from("");
     }
@@ -40164,7 +40454,7 @@ pub fn is_map_cas_verb(method: String) -> bool {
     return (method == "insert_if_absent");
 }
 
-pub fn map_expr_inserts(node: Value, bind: String, var_types: std::collections::HashMap<String, String>, comp: Value, services: Value, functions: Vec<Value>, ctx_: Ctx, acc: Vec<String>) -> Vec<String> {
+pub fn map_expr_inserts(node: Value, bind: String, var_types: std::collections::HashMap<String, String>, comp: Value, services: Value, functions: Vec<Value>, ctx_: RsCtx, acc: Vec<String>) -> Vec<String> {
     if ((value_kind(node.clone()) != "record") && (value_kind(node.clone()) != "list")) {
         return acc;
     }
@@ -40191,7 +40481,7 @@ pub fn map_expr_inserts(node: Value, bind: String, var_types: std::collections::
     return out;
 }
 
-pub fn map_insert_candidates(step: Value, bind: String, var_types: std::collections::HashMap<String, String>, comp: Value, services: Value, functions: Vec<Value>, ctx_: Ctx, acc: Vec<String>) -> Vec<String> {
+pub fn map_insert_candidates(step: Value, bind: String, var_types: std::collections::HashMap<String, String>, comp: Value, services: Value, functions: Vec<Value>, ctx_: RsCtx, acc: Vec<String>) -> Vec<String> {
     let mut out = acc;
     let kind = value_str(value_field(step.clone(), String::from("step")));
     if ((kind == "effect") || (kind == "let-effect")) {
@@ -40219,7 +40509,7 @@ pub fn map_insert_candidates(step: Value, bind: String, var_types: std::collecti
     return out;
 }
 
-pub fn map_value_surface_type(comp: Value, bind: String, services: Value, functions: Vec<Value>, ctx_: Ctx) -> String {
+pub fn map_value_surface_type(comp: Value, bind: String, services: Value, functions: Vec<Value>, ctx_: RsCtx) -> String {
     let mut cands = vec![];
     for step in value_list(value_field(comp.clone(), String::from("body"))) {
         if (value_str(value_field(step.clone(), String::from("step"))) == "provide") {
@@ -40246,7 +40536,7 @@ pub fn map_value_surface_type(comp: Value, bind: String, services: Value, functi
     return (cands)[(0i64) as usize].clone();
 }
 
-pub fn component_map_values(comp: Value, services: Value, functions: Vec<Value>, ctx_: Ctx, tnames: std::collections::HashMap<String, String>) -> std::collections::HashMap<String, String> {
+pub fn component_map_values(comp: Value, services: Value, functions: Vec<Value>, ctx_: RsCtx, tnames: std::collections::HashMap<String, String>) -> std::collections::HashMap<String, String> {
     let mut out = std::collections::HashMap::new();
     for step in value_list(value_field(comp.clone(), String::from("body"))) {
         if (value_str(value_field(step.clone(), String::from("step"))) != "let-effect") {
@@ -40270,7 +40560,7 @@ pub fn component_map_values(comp: Value, services: Value, functions: Vec<Value>,
     return out;
 }
 
-pub fn held_bind_type(comp: Value, bind: String, services: Value, ctx_: Ctx) -> String {
+pub fn held_bind_type(comp: Value, bind: String, services: Value, ctx_: RsCtx) -> String {
     for s in value_list(value_field(comp.clone(), String::from("body"))) {
         if ((value_str(value_field(s.clone(), String::from("step"))) == "let-effect") && (value_str(value_field(s.clone(), String::from("bind"))) == bind)) {
             let acq = value_field(s.clone(), String::from("acquire"));
@@ -40288,7 +40578,7 @@ pub fn held_bind_type(comp: Value, bind: String, services: Value, ctx_: Ctx) -> 
     return String::from("");
 }
 
-pub fn bind_field_type(comp: Value, bind: String, map_values: std::collections::HashMap<String, String>, services: Value, ctx_: Ctx) -> String {
+pub fn bind_field_type(comp: Value, bind: String, map_values: std::collections::HashMap<String, String>, services: Value, ctx_: RsCtx) -> String {
     let held = held_bind_type(comp.clone(), bind.clone(), services.clone(), ctx_.clone());
     if (held != "") {
         return held;
@@ -40370,7 +40660,7 @@ pub fn config_struct_field(comp: Value, key: String) -> Vec<String> {
     if (!provision_uses_config(comp.clone(), key.clone())) {
         return vec![];
     }
-    return vec![format!("    config: {}Config,", mangle(value_str(value_field(comp, String::from("name")))))];
+    return vec![format!("    config: {}Config,", rs_mangle(value_str(value_field(comp, String::from("name")))))];
 }
 
 pub fn config_ctor_field(comp: Value, key: String) -> Vec<String> {
@@ -40384,7 +40674,7 @@ pub fn emit_provide_config_local(comp: Value, indent: i64) -> Vec<String> {
     if (!component_provide_uses_config(comp.clone())) {
         return vec![];
     }
-    return vec![line(indent, String::from("let __revl_provide_config = config.clone();"))];
+    return vec![rs_line(indent, String::from("let __revl_provide_config = config.clone();"))];
 }
 
 pub fn default_for_rust_type(ftype: String) -> String {
@@ -40439,7 +40729,7 @@ pub fn config_ty(comp: Value) -> String {
     if (!has_config(comp.clone())) {
         return String::from("()");
     }
-    return format!("{}Config", mangle(value_str(value_field(comp, String::from("name")))));
+    return format!("{}Config", rs_mangle(value_str(value_field(comp, String::from("name")))));
 }
 
 pub fn emit_config_struct_lines(comp: Value) -> Vec<String> {
@@ -40447,12 +40737,12 @@ pub fn emit_config_struct_lines(comp: Value) -> Vec<String> {
     if (fields.revl_length() == 0i64) {
         return vec![];
     }
-    let cname = mangle(value_str(value_field(comp.clone(), String::from("name"))));
+    let cname = rs_mangle(value_str(value_field(comp.clone(), String::from("name"))));
     let mut out: Vec<String> = vec![];
     out.push(String::from("#[derive(Clone)]"));
     out.push(format!("struct {}Config {{", cname));
     for field in fields.clone() {
-        out.push(format!("    {}: {},", mangle(value_str(value_field(field.clone(), String::from("name")))), rust_type(value_field(field.clone(), String::from("type")))));
+        out.push(format!("    {}: {},", rs_mangle(value_str(value_field(field.clone(), String::from("name")))), rust_type(value_field(field.clone(), String::from("type")))));
     }
     out.push(String::from("}"));
     out.push(String::from(""));
@@ -40460,7 +40750,7 @@ pub fn emit_config_struct_lines(comp: Value) -> Vec<String> {
     out.push(String::from("    fn default() -> Self {"));
     out.push(String::from("        Self {"));
     for field in fields {
-        let fname = mangle(value_str(value_field(field.clone(), String::from("name"))));
+        let fname = rs_mangle(value_str(value_field(field.clone(), String::from("name"))));
         let ftype = rust_type(value_field(field.clone(), String::from("type")));
         out.push(format!("            {}: {},", fname, config_default_lit(value_field(field.clone(), String::from("default")), ftype.clone())));
     }
@@ -40475,10 +40765,10 @@ pub fn emit_config_application(comp: Value, cty: String, indent: i64) -> Vec<Str
     if (cty == "()") {
         return vec![];
     }
-    let pad = ind(indent);
+    let pad = rs_ind(indent);
     let mut out = vec![format!("{}let config = {} {{", pad, cty)];
     for field in value_list(value_field(comp.clone(), String::from("config"))) {
-        let fname = mangle(value_str(value_field(field.clone(), String::from("name"))));
+        let fname = rs_mangle(value_str(value_field(field.clone(), String::from("name"))));
         out.push(format!("{}    {}: config.{}.clone(),", pad, fname, fname));
     }
     out.push(format!("{}    ..Default::default()", pad));
@@ -40513,11 +40803,11 @@ pub fn type_ident(name: String) -> String {
             return name.revl_concat("_");
         }
         if (!root_.revl_ends_with("_")) {
-            return mangle(name);
+            return rs_mangle(name);
         }
         root_ = root_.revl_slice(0i64, (root_.revl_length()).checked_sub(1i64).expect("revl: Int overflow"));
     }
-    return mangle(name);
+    return rs_mangle(name);
 }
 
 pub fn require_ty(svc: String) -> String {
@@ -40528,12 +40818,12 @@ pub fn require_ty(svc: String) -> String {
 }
 
 pub fn emit_req_bindings(reqs: Value, indent: i64) -> Vec<String> {
-    let pad = ind(indent);
+    let pad = rs_ind(indent);
     let mut out: Vec<String> = vec![];
     for key in value_keys(reqs.clone()) {
         let local = key_binding(key.clone());
         let svc = require_ty(value_str(value_field(reqs.clone(), key.clone())));
-        out.push(format!("{}let {} = ctx.require::<Box<dyn {}>>({})?;", pad, mangle(host_key(key.clone())), svc, string_lit(Value::new(serde_json::Value::from(key.clone())))));
+        out.push(format!("{}let {} = ctx.require::<Box<dyn {}>>({})?;", pad, rs_mangle(host_key(key.clone())), svc, string_lit(Value::new(serde_json::Value::from(key.clone())))));
     }
     return out;
 }
@@ -40613,7 +40903,7 @@ pub fn is_stream_next(comp: Value, expr: Value) -> bool {
     return is_subscription_bind(comp, name);
 }
 
-pub fn method_scope_rename(comp: Value, services: Value, ctx_: Ctx) -> std::collections::HashMap<String, String> {
+pub fn method_scope_rename(comp: Value, services: Value, ctx_: RsCtx) -> std::collections::HashMap<String, String> {
     let mut rn = std::collections::HashMap::new();
     for b in binds(comp.clone()) {
         if (held_bind_type(comp.clone(), b.clone(), services.clone(), ctx_.clone()) != "") {
@@ -40623,7 +40913,7 @@ pub fn method_scope_rename(comp: Value, services: Value, ctx_: Ctx) -> std::coll
         }
     }
     for raw in value_keys(value_field(comp.clone(), String::from("requires"))) {
-        rn.insert(key_binding(raw.clone()), format!("self.{}", mangle(host_key(raw.clone()))));
+        rn.insert(key_binding(raw.clone()), format!("self.{}", rs_mangle(host_key(raw.clone()))));
     }
     if has_config(comp.clone()) {
         rn.insert(String::from("config"), String::from("self.config"));
@@ -40648,14 +40938,14 @@ pub fn method_undo_rename(comp: Value, method: Value) -> std::collections::HashM
 }
 
 pub fn method_undo_clones(comp: Value, method: Value, indent: i64) -> Vec<String> {
-    let pad = ind(indent);
+    let pad = rs_ind(indent);
     let mut out: Vec<String> = vec![];
     for b in binds(comp.clone()) {
         out.push(format!("{}let {}_undo = self.{}.clone();", pad, b, value_ident(b.clone())));
     }
     for raw in value_keys(value_field(comp.clone(), String::from("requires"))) {
         let req = key_binding(raw.clone());
-        out.push(format!("{}let {}_undo = self.{}.clone();", pad, req, mangle(host_key(raw.clone()))));
+        out.push(format!("{}let {}_undo = self.{}.clone();", pad, req, rs_mangle(host_key(raw.clone()))));
     }
     for p in value_list(value_field(method.clone(), String::from("params"))) {
         let pn = value_str(p.clone());
@@ -40750,7 +41040,7 @@ pub fn undo_reclone_locals(acq: Value, undonode: Value, body_locals: std::collec
     return list_sort(out);
 }
 
-pub fn provide_let_type(value: Value, ctx_: Ctx, comp: Value, services: Value) -> String {
+pub fn provide_let_type(value: Value, ctx_: RsCtx, comp: Value, services: Value) -> String {
     let inferred = v3_infer_type(value.clone(), ctx_.clone());
     if (inferred != "") {
         return inferred;
@@ -40780,8 +41070,8 @@ pub fn reqs_map(comp: Value) -> std::collections::HashMap<String, String> {
     return m;
 }
 
-pub fn method_body_lines(comp: Value, method: Value, services: Value, ctx_: Ctx, indent: i64) -> Sout {
-    let pad = ind(indent);
+pub fn method_body_lines(comp: Value, method: Value, services: Value, ctx_: RsCtx, indent: i64) -> Sout {
+    let pad = rs_ind(indent);
     let name = value_str(value_field(comp.clone(), String::from("name")));
     let mnm = value_str(value_field(method.clone(), String::from("name")));
     let scope = method_scope_rename(comp.clone(), services.clone(), ctx_.clone());
@@ -40899,13 +41189,13 @@ pub fn fr_map(ir: Value) -> std::collections::HashMap<String, String> {
     return fr;
 }
 
-pub fn emit_provide_methods(comp: Value, services: Value, key: String, srv: String, tables: TypeTables, fr: std::collections::HashMap<String, String>, borrow: std::collections::HashMap<String, Vec<i64>>, list_borrow: std::collections::HashMap<String, Vec<i64>>, effectful: bool, use_mname: bool, map_values: std::collections::HashMap<String, String>, functions: Vec<Value>) -> Vec<String> {
+pub fn emit_provide_methods(comp: Value, services: Value, key: String, srv: String, tables: RsTypeTables, fr: std::collections::HashMap<String, String>, borrow: std::collections::HashMap<String, Vec<i64>>, list_borrow: std::collections::HashMap<String, Vec<i64>>, effectful: bool, use_mname: bool, map_values: std::collections::HashMap<String, String>, functions: Vec<Value>) -> Vec<String> {
     let body = value_list(value_field(comp.clone(), String::from("body")));
     let svc_methods = value_field(value_field(services.clone(), srv.clone()), String::from("methods"));
     let mut out: Vec<String> = vec![];
     for method in provide_methods(body.clone(), key.clone()) {
         let orig = value_str(value_field(method.clone(), String::from("name")));
-        let mn = mangle(mname(orig.clone()));
+        let mn = rs_mangle(mname(orig.clone()));
         let svc_method = value_field(svc_methods.clone(), orig.clone());
         let mut ps: Vec<String> = vec![];
         let mut vt = std::collections::HashMap::new();
@@ -40923,7 +41213,7 @@ pub fn emit_provide_methods(comp: Value, services: Value, key: String, srv: Stri
         if (!value_is_null(r.clone())) {
             ret = rust_type_t(r.clone(), tables.tn.clone());
         }
-        let ctx_ = Ctx { vt: vt.clone(), fr: fr.clone(), ca: tables.ca.clone(), cp: tables.cp.clone(), rbf: tables.rbf.clone(), tn: tables.tn.clone(), rn: std::collections::HashMap::new(), fb: borrow.clone(), bp: std::collections::HashMap::new(), flb: list_borrow.clone(), lp: std::collections::HashMap::new(), ft: tables.ft.clone(), mu: std::collections::HashMap::new(), mf: vec![], fo: 0i64, fp: fn_params_map(functions.clone()), tp: vec![], dz: std::collections::HashMap::new(), cr: String::from(""), rm: std::collections::HashMap::new() };
+        let ctx_ = RsCtx { vt: vt.clone(), fr: fr.clone(), ca: tables.ca.clone(), cp: tables.cp.clone(), rbf: tables.rbf.clone(), tn: tables.tn.clone(), rn: std::collections::HashMap::new(), fb: borrow.clone(), bp: std::collections::HashMap::new(), flb: list_borrow.clone(), lp: std::collections::HashMap::new(), ft: tables.ft.clone(), mu: std::collections::HashMap::new(), mf: vec![], fo: 0i64, fp: fn_params_map(functions.clone()), tp: vec![], dz: std::collections::HashMap::new(), cr: String::from(""), rm: std::collections::HashMap::new() };
         if (effectful && method_has_effectful_steps(method.clone())) {
             out.push(format!("    fn {}(&self, {}) -> {} {{", mn, ps.revl_join(", "), ret));
             let bl = method_body_lines(comp.clone(), method.clone(), services.clone(), ctx_.clone(), 2i64);
@@ -40938,7 +41228,7 @@ pub fn emit_provide_methods(comp: Value, services: Value, key: String, srv: Stri
 }
 
 pub fn emit_provide_construction(comp: Value, step: Value, effectful: bool, indent: i64) -> Vec<String> {
-    let pad = ind(indent);
+    let pad = rs_ind(indent);
     let name = value_str(value_field(comp.clone(), String::from("name")));
     let key = value_str(value_field(step.clone(), String::from("name")));
     let svc = value_str(value_field(step.clone(), String::from("service")));
@@ -40949,7 +41239,7 @@ pub fn emit_provide_construction(comp: Value, step: Value, effectful: bool, inde
         fields.push(format!("{}: {}.clone()", value_ident(b.clone()), value_ident(b.clone())));
     }
     for local in value_keys(value_field(comp.clone(), String::from("requires"))) {
-        fields.push(format!("{}: {}.clone()", mangle(host_key(local.clone())), mangle(host_key(local.clone()))));
+        fields.push(format!("{}: {}.clone()", rs_mangle(host_key(local.clone())), rs_mangle(host_key(local.clone()))));
     }
     fields.extend((config_ctor_field(comp.clone(), key.clone())).iter().cloned());
     if effectful {
@@ -41034,8 +41324,8 @@ pub fn sorted_common(xs: Vec<String>, ys: Vec<String>) -> Vec<String> {
     return list_sort(out);
 }
 
-pub fn compensation_registration(node: Value, ctx_: Ctx, rn: std::collections::HashMap<String, String>, label_text: String, ctx_expr: String, propagate: bool, indent: i64) -> Vec<String> {
-    let pad = ind(indent);
+pub fn compensation_registration(node: Value, ctx_: RsCtx, rn: std::collections::HashMap<String, String>, label_text: String, ctx_expr: String, propagate: bool, indent: i64) -> Vec<String> {
+    let pad = rs_ind(indent);
     let call = render_expr(node.clone(), set_rn(ctx_.clone(), rn.clone()));
     let label = string_lit(Value::new(serde_json::Value::from(label_text.clone())));
     let mut tail = String::from(";");
@@ -41062,8 +41352,8 @@ pub fn teardown_begin(comp: Value) -> String {
     return format!("            let (ctx, _revl_teardown) = revl_teardown_begin(&ctx, {})?;", label);
 }
 
-pub fn emit_let_effect_step(comp: Value, step: Value, ir: Value, ctx_: Ctx, map_values: std::collections::HashMap<String, String>, indent: i64) -> Vec<String> {
-    let pad = ind(indent);
+pub fn emit_let_effect_step(comp: Value, step: Value, ir: Value, ctx_: RsCtx, map_values: std::collections::HashMap<String, String>, indent: i64) -> Vec<String> {
+    let pad = rs_ind(indent);
     let mut out: Vec<String> = vec![];
     let raw_bind = value_str(value_field(step.clone(), String::from("bind")));
     let bind = value_ident(raw_bind.clone());
@@ -41098,7 +41388,7 @@ pub fn emit_let_effect_step(comp: Value, step: Value, ir: Value, ctx_: Ctx, map_
     undoR.insert(raw_bind.clone(), undo_name.clone());
     for raw in value_keys(value_field(comp.clone(), String::from("requires"))) {
         let req = key_binding(raw.clone());
-        out.push(format!("{}let {}_undo = {}.clone();", pad, req, mangle(host_key(raw.clone()))));
+        out.push(format!("{}let {}_undo = {}.clone();", pad, req, rs_mangle(host_key(raw.clone()))));
         undoR.insert(req.clone(), format!("{}_undo", req));
     }
     let undox = render_expr(value_field(step.clone(), String::from("undo")), set_rn(ctx_.clone(), undoR.clone()));
@@ -41137,8 +41427,8 @@ pub fn count_timers(steps: Vec<Value>) -> i64 {
     return n;
 }
 
-pub fn emit_comp_step(comp: Value, step: Value, ir: Value, ctx_: Ctx, map_values: std::collections::HashMap<String, String>, indent: i64, tbase: i64, sbase: i64, abinds: Vec<String>) -> Vec<String> {
-    let pad = ind(indent);
+pub fn emit_comp_step(comp: Value, step: Value, ir: Value, ctx_: RsCtx, map_values: std::collections::HashMap<String, String>, indent: i64, tbase: i64, sbase: i64, abinds: Vec<String>) -> Vec<String> {
+    let pad = rs_ind(indent);
     let kind = value_str(value_field(step.clone(), String::from("step")));
     let name = value_str(value_field(comp.clone(), String::from("name")));
     let mut out: Vec<String> = vec![];
@@ -41157,7 +41447,7 @@ pub fn emit_comp_step(comp: Value, step: Value, ir: Value, ctx_: Ctx, map_values
         let mut undoR = std::collections::HashMap::new();
         for raw in value_keys(value_field(comp.clone(), String::from("requires"))) {
             let req = key_binding(raw.clone());
-            out.push(format!("{}let {}_undo = {}.clone();", pad, req, mangle(host_key(raw.clone()))));
+            out.push(format!("{}let {}_undo = {}.clone();", pad, req, rs_mangle(host_key(raw.clone()))));
             undoR.insert(req.clone(), format!("{}_undo", req));
         }
         let undox = render_expr(value_field(step.clone(), String::from("undo")), set_rn(ctx_.clone(), undoR.clone()));
@@ -41189,7 +41479,7 @@ pub fn emit_comp_step(comp: Value, step: Value, ir: Value, ctx_: Ctx, map_values
         let mut tR = std::collections::HashMap::new();
         for raw in value_keys(value_field(comp.clone(), String::from("requires"))) {
             let req = key_binding(raw.clone());
-            out.push(format!("{}let {}_t{} = {}.clone();", pad, req, n, mangle(host_key(raw.clone()))));
+            out.push(format!("{}let {}_t{} = {}.clone();", pad, req, n, rs_mangle(host_key(raw.clone()))));
             tR.insert(req.clone(), format!("{}_t{}", req, n));
         }
         out.push(format!("{}let _revl_timer_{} = {}({}, move || {{", pad, n, schedule, interval));
@@ -41267,7 +41557,7 @@ pub fn emit_comp_step(comp: Value, step: Value, ir: Value, ctx_: Ctx, map_values
             let mut cR = std::collections::HashMap::new();
             for raw in value_keys(value_field(comp.clone(), String::from("requires"))) {
                 let req = key_binding(raw.clone());
-                out.push(format!("{}let {}_comp = {}.clone();", pad, req, mangle(host_key(raw.clone()))));
+                out.push(format!("{}let {}_comp = {}.clone();", pad, req, rs_mangle(host_key(raw.clone()))));
                 cR.insert(req.clone(), format!("{}_comp", req));
             }
             for local in sorted_common({ let mut ks: std::vec::Vec<String> = expr_var_names(cnode.clone(), std::collections::HashMap::new()).keys().cloned().collect(); ks.sort(); ks }, abinds.clone()) {
@@ -41312,9 +41602,9 @@ pub fn emit_comp_step(comp: Value, step: Value, ir: Value, ctx_: Ctx, map_values
 
 pub fn emit_component(comp: Value, services: Value, ir: Value) -> Vec<String> {
     let name = value_str(value_field(comp.clone(), String::from("name")));
-    let cname = mangle(name.clone());
-    let snk = mangle(snake(name.clone()));
-    let tables = build_type_tables(value_field(ir.clone(), String::from("types")));
+    let cname = rs_mangle(name.clone());
+    let snk = rs_mangle(snake(name.clone()));
+    let tables = rs_build_type_tables(value_field(ir.clone(), String::from("types")));
     let fr = fr_map(ir.clone());
     let provs = value_field(comp.clone(), String::from("provides"));
     let reqs = value_field(comp.clone(), String::from("requires"));
@@ -41331,7 +41621,7 @@ pub fn emit_component(comp: Value, services: Value, ir: Value) -> Vec<String> {
             out.push(format!("    {}: {},", value_ident(b.clone()), bind_field_type(comp.clone(), b.clone(), map_values.clone(), services.clone(), plain_ctx(tables.clone(), fr.clone(), functions.clone()))));
         }
         for local in value_keys(reqs.clone()) {
-            out.push(format!("    {}: Arc<Box<dyn {}>>,", mangle(host_key(local.clone())), require_ty(value_str(value_field(reqs.clone(), local.clone())))));
+            out.push(format!("    {}: Arc<Box<dyn {}>>,", rs_mangle(host_key(local.clone())), require_ty(value_str(value_field(reqs.clone(), local.clone())))));
         }
         out.extend((config_struct_field(comp.clone(), key.clone())).iter().cloned());
         out.push(String::from("}"));
@@ -41385,9 +41675,9 @@ pub fn emit_component(comp: Value, services: Value, ir: Value) -> Vec<String> {
 
 pub fn emit_component_new(comp: Value, services: Value, ir: Value) -> Vec<String> {
     let name = value_str(value_field(comp.clone(), String::from("name")));
-    let cname = mangle(name.clone());
-    let snk = mangle(snake(name.clone()));
-    let tables = build_type_tables(value_field(ir.clone(), String::from("types")));
+    let cname = rs_mangle(name.clone());
+    let snk = rs_mangle(snake(name.clone()));
+    let tables = rs_build_type_tables(value_field(ir.clone(), String::from("types")));
     let fr = fr_map(ir.clone());
     let provs = value_field(comp.clone(), String::from("provides"));
     let reqs = value_field(comp.clone(), String::from("requires"));
@@ -41405,7 +41695,7 @@ pub fn emit_component_new(comp: Value, services: Value, ir: Value) -> Vec<String
             out.push(format!("    {}: {},", value_ident(b.clone()), bind_field_type(comp.clone(), b.clone(), map_values.clone(), services.clone(), plain_ctx(tables.clone(), fr.clone(), functions.clone()))));
         }
         for local in value_keys(reqs.clone()) {
-            out.push(format!("    {}: Arc<Box<dyn {}>>,", mangle(host_key(local.clone())), require_ty(value_str(value_field(reqs.clone(), local.clone())))));
+            out.push(format!("    {}: Arc<Box<dyn {}>>,", rs_mangle(host_key(local.clone())), require_ty(value_str(value_field(reqs.clone(), local.clone())))));
         }
         out.extend((config_struct_field(comp.clone(), key.clone())).iter().cloned());
         if has_eff {
@@ -41589,7 +41879,7 @@ pub fn emit_component_auto(comp: Value, services: Value, ir: Value) -> Vec<Strin
     return emit_component_new(comp, services, ir);
 }
 
-pub fn is_word_char(ch: String) -> bool {
+pub fn rs_is_word_char(ch: String) -> bool {
     return ((ch != "") && (String::from("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_").revl_index_of(&ch) >= 0i64));
 }
 
@@ -41627,6 +41917,30 @@ pub fn host_key(key: String) -> String {
 pub fn key_binding(key: String) -> String {
     let parts = key.revl_split("::");
     return (parts)[((parts.revl_length()).checked_sub(1i64).expect("revl: Int overflow")) as usize].clone();
+}
+
+pub fn node_kind(n: Value) -> String {
+    return value_str(value_field(n, String::from("kind")));
+}
+
+pub fn node_op(n: Value) -> String {
+    return value_str(value_field(n, String::from("op")));
+}
+
+pub fn node_operands(n: Value) -> String {
+    return value_str(value_field(n, String::from("operands")));
+}
+
+pub fn map_get(m: std::collections::HashMap<String, String>, k: String) -> String {
+    return match m.get(&k).cloned() {
+    Some(v) => v,
+    None => String::from(""),
+    _ => unreachable!(),
+};
+}
+
+pub fn is_addsubmul(op: String) -> bool {
+    return (((op == "+") || (op == "-")) || (op == "*"));
 }
 
 pub fn str_lt(a: String, b: String) -> bool {
@@ -42142,7 +42456,7 @@ fn is_alnum(c: &str) -> bool {
     return { let _rc: &str = &c; ("0" <= _rc && _rc <= "9") || ("a" <= _rc && _rc <= "z") || ("A" <= _rc && _rc <= "Z") };
 }
 
-fn is_space__m8(c: &str) -> bool {
+fn is_space__m9(c: &str) -> bool {
     if (code0(c) == 10i64) {
         return false;
     }
@@ -42382,7 +42696,7 @@ fn is_py_space(c: &str, cc: i64) -> bool {
     return false;
 }
 
-fn trim__m8(s: &str) -> String {
+fn trim__m9(s: &str) -> String {
     let mut a = 0i64;
     let mut b = s.revl_length();
     while ((a < b) && is_ws(&(s.revl_slice(a, (a).checked_add(1i64).expect("revl: Int overflow"))))) {
@@ -42500,7 +42814,7 @@ fn scan_template(source: &str, i: i64, source_revl_cs: &[char]) -> Scan {
                     let lines2 = (nl).checked_add(inner.nl).expect("revl: Int overflow");
                     return Scan { j: (0i64).checked_sub(1i64).expect("revl: Int overflow"), out: String::from(""), nl: lines2 };
                 }
-                let body = trim__m8(&inner.out);
+                let body = trim__m9(&inner.out);
                 if (body == "") {
                     let lines3 = (nl).checked_add(inner.nl).expect("revl: Int overflow");
                     return Scan { j: (0i64).checked_sub(1i64).expect("revl: Int overflow"), out: String::from(""), nl: lines3 };
@@ -43705,7 +44019,7 @@ fn blk_arm_ahead(ts: &[Token], i: i64) -> bool {
     return (!(at(ts, (i).checked_add(1i64).expect("revl: Int overflow"), "ident") && at(ts, (i).checked_add(2i64).expect("revl: Int overflow"), ":")));
 }
 
-fn p_blk_arm(ts: &[Token], i: i64, d: i64) -> BlkR__m9 {
+fn p_blk_arm(ts: &[Token], i: i64, d: i64) -> BlkR__m10 {
     let mut j = (i).checked_add(1i64).expect("revl: Int overflow");
     let mut xs: Vec<ArmLetN> = vec![];
     let mut ok = true;
@@ -43753,13 +44067,13 @@ fn p_blk_arm(ts: &[Token], i: i64, d: i64) -> BlkR__m9 {
         }
     }
     if ((((!ok) || at(ts, j, "}")) || at(ts, j, "eof")) || at_kw(ts, j, "if")) {
-        return BlkR__m9 { i: (0i64).checked_sub(1i64).expect("revl: Int overflow"), blk: vec![], tail: Expr::NullLit, ok: false };
+        return BlkR__m10 { i: (0i64).checked_sub(1i64).expect("revl: Int overflow"), blk: vec![], tail: Expr::NullLit, ok: false };
     }
     let t = p_expr_d(ts, j, d);
     if ((is_bad(t.e.clone()) || (t.i <= j)) || (!at(ts, t.i, "}"))) {
-        return BlkR__m9 { i: (0i64).checked_sub(1i64).expect("revl: Int overflow"), blk: vec![], tail: Expr::NullLit, ok: false };
+        return BlkR__m10 { i: (0i64).checked_sub(1i64).expect("revl: Int overflow"), blk: vec![], tail: Expr::NullLit, ok: false };
     }
-    return BlkR__m9 { i: (t.i).checked_add(1i64).expect("revl: Int overflow"), blk: xs, tail: t.e.clone(), ok: true };
+    return BlkR__m10 { i: (t.i).checked_add(1i64).expect("revl: Int overflow"), blk: xs, tail: t.e.clone(), ok: true };
 }
 
 fn p_arms(ts: &[Token], i: i64, d: i64) -> Arms {
@@ -44219,7 +44533,7 @@ fn builtin_type_names() -> Vec<String> {
     return vec![String::from("Int"), String::from("Int32"), String::from("Float"), String::from("Str"), String::from("Bool"), String::from("Bytes"), String::from("Unit"), String::from("Opt"), String::from("List"), String::from("Map"), String::from("Result"), String::from("Any"), String::from("Never"), String::from("Value")];
 }
 
-fn starts_with__m10(s: &str, p: &str) -> bool {
+fn starts_with__m11(s: &str, p: &str) -> bool {
     if (p.revl_length() > s.revl_length()) {
         return false;
     }
@@ -44227,7 +44541,7 @@ fn starts_with__m10(s: &str, p: &str) -> bool {
 }
 
 fn is_space_ch(c: &str) -> bool {
-    return ((((c == " ") || (c == "\\t")) || (c == "\\n")) || (c == "\\r"));
+    return { let _rc: &str = &c; _rc == " " || _rc == "\t" || _rc == "\n" || _rc == "\r" };
 }
 
 fn is_upper1(c: String) -> bool {
@@ -44265,7 +44579,7 @@ fn split_top_ty(text: &str) -> Vec<String> {
 }
 
 fn split_fn_type(name: &str) -> FnParse {
-    if (!starts_with__m10(name, "(")) {
+    if (!starts_with__m11(name, "(")) {
         return FnParse { ok: false, params: vec![], returns: String::from("") };
     }
     let mut depth = 0i64;
@@ -44284,7 +44598,7 @@ fn split_fn_type(name: &str) -> FnParse {
                     j = (j).checked_add(1i64).expect("revl: Int overflow");
                 }
                 let rest = name.revl_slice(j.clone(), n);
-                if (!starts_with__m10(&rest, "->")) {
+                if (!starts_with__m11(&rest, "->")) {
                     return FnParse { ok: false, params: vec![], returns: String::from("") };
                 }
                 let inner = trim(name.revl_slice(1i64, i));
@@ -44346,7 +44660,7 @@ pub fn structural_parse(name: String) -> StructParse {
         return StructParse { is_rec: false, fields: vec![] };
     }
     let s = trim(name.clone());
-    if (!(starts_with__m10(&s, "{") && (s.revl_slice((s.revl_length()).checked_sub(1i64).expect("revl: Int overflow"), s.revl_length()) == "}"))) {
+    if (!(starts_with__m11(&s, "{") && (s.revl_slice((s.revl_length()).checked_sub(1i64).expect("revl: Int overflow"), s.revl_length()) == "}"))) {
         return StructParse { is_rec: false, fields: vec![] };
     }
     let inner = trim(s.revl_slice(1i64, (s.revl_length()).checked_sub(1i64).expect("revl: Int overflow")));
@@ -44414,7 +44728,7 @@ pub fn is_wildcard(name: String) -> bool {
     if (name == poison()) {
         return true;
     }
-    return starts_with__m10(&name, &tparam_mark());
+    return starts_with__m11(&name, &tparam_mark());
 }
 
 pub fn render_type(name: String) -> String {
@@ -44879,7 +45193,7 @@ pub fn unify(param: String, actual: String, subst: std::collections::HashMap<Str
         return UniR { ok: true, subst: subst };
     }
     let p = parse_type(param.clone());
-    if (starts_with__m10(&p.head, &tparam_mark()) && (p.args.revl_length() == 0i64)) {
+    if (starts_with__m11(&p.head, &tparam_mark()) && (p.args.revl_length() == 0i64)) {
         if is_wildcard(actual.clone()) {
             return UniR { ok: true, subst: subst };
         }
@@ -45094,29 +45408,29 @@ fn bin_op_table_maps_the_longest_revl_ops() {
 
 #[test]
 fn rust_indentation_is_four_spaces_per_level() {
-    assert!((ind(0i64) == ""));
-    assert!((ind(2i64) == "        "));
-    assert!((line(1i64, String::from("x")) == "    x"));
+    assert!((rs_ind(0i64) == ""));
+    assert!((rs_ind(2i64) == "        "));
+    assert!((rs_line(1i64, String::from("x")) == "    x"));
 }
 
 #[test]
 fn the_rust_rename_is_injective() {
-    assert!((mangle(String::from("match")) == "match_"));
-    assert!((mangle(String::from("impl")) == "impl_"));
-    assert!((mangle(String::from("value")) == "value"));
-    assert!((mangle(String::from("match_")) == "match__"));
-    assert!((mangle(String::from("match__")) == "match___"));
+    assert!((rs_mangle(String::from("match")) == "match_"));
+    assert!((rs_mangle(String::from("impl")) == "impl_"));
+    assert!((rs_mangle(String::from("value")) == "value"));
+    assert!((rs_mangle(String::from("match_")) == "match__"));
+    assert!((rs_mangle(String::from("match__")) == "match___"));
     assert!((mname(String::from("drop")) == "drop_"));
     assert!((mname(String::from("drop_")) == "drop__"));
     assert!((mname(String::from("run")) == "run"));
-    assert!((mangle(String::from("value_")) == "value_"));
+    assert!((rs_mangle(String::from("value_")) == "value_"));
 }
 
 #[test]
 fn sorted_key_sorts_field_names_by_code_point() {
-    assert!((sorted_key(vec![String::from("b"), String::from("a"), String::from("c")]) == "a,b,c"));
-    assert!((sorted_key(vec![String::from("name"), String::from("age")]) == "age,name"));
-    assert!((sorted_key(vec![String::from("x")]) == "x"));
+    assert!((rs_sorted_key(vec![String::from("b"), String::from("a"), String::from("c")]) == "a,b,c"));
+    assert!((rs_sorted_key(vec![String::from("name"), String::from("age")]) == "age,name"));
+    assert!((rs_sorted_key(vec![String::from("x")]) == "x"));
     assert!(str_lt(String::from("age"), String::from("name")));
     assert!((!str_lt(String::from("name"), String::from("name"))));
 }
@@ -45140,7 +45454,7 @@ fn constructor_lowers_user_variants_and_built_ins() {
     cp.insert(String::from("Node"), String::from("y"));
     ca.insert(String::from("Leaf"), String::from("Tree"));
     cp.insert(String::from("Leaf"), String::from("n"));
-    let ctx_ = Ctx { vt: std::collections::HashMap::new(), fr: std::collections::HashMap::new(), ca: ca.clone(), cp: cp.clone(), rbf: std::collections::HashMap::new(), tn: std::collections::HashMap::new(), rn: std::collections::HashMap::new(), fb: std::collections::HashMap::new(), bp: std::collections::HashMap::new(), flb: std::collections::HashMap::new(), lp: std::collections::HashMap::new(), ft: std::collections::HashMap::new(), mu: std::collections::HashMap::new(), mf: vec![], fo: 0i64, fp: std::collections::HashMap::new(), tp: vec![], dz: std::collections::HashMap::new(), cr: String::from(""), rm: std::collections::HashMap::new() };
+    let ctx_ = RsCtx { vt: std::collections::HashMap::new(), fr: std::collections::HashMap::new(), ca: ca.clone(), cp: cp.clone(), rbf: std::collections::HashMap::new(), tn: std::collections::HashMap::new(), rn: std::collections::HashMap::new(), fb: std::collections::HashMap::new(), bp: std::collections::HashMap::new(), flb: std::collections::HashMap::new(), lp: std::collections::HashMap::new(), ft: std::collections::HashMap::new(), mu: std::collections::HashMap::new(), mf: vec![], fo: 0i64, fp: std::collections::HashMap::new(), tp: vec![], dz: std::collections::HashMap::new(), cr: String::from(""), rm: std::collections::HashMap::new() };
     assert!((constructor(ctx_.clone(), String::from("Node"), vec![String::from("x")]) == "Tree::Node(x)"));
     assert!((constructor(ctx_.clone(), String::from("Leaf"), vec![]) == "Tree::Leaf"));
     assert!((constructor(ctx_.clone(), String::from("Some"), vec![String::from("v")]) == "Some(v)"));
@@ -45207,6 +45521,18 @@ fn a_bare_prefer_with_no_resident_is_refused_by_name__not_stepped_over() {
 #[test]
 fn a_block_match_arm_in_a_provide_method_is_read_as_the_arm_s_scope() {
     let v = admit_src(String::from("service S { fn go(n: Int) -> Int }\ncomponent C provides s: S {\n  provide s {\n    fn go(n: Int) {\n      let o = Some(n)\n      let x = match o { Some(v) => { let z = v + 1\n z }, None => 0 }\n      return x\n    }\n  }\n}"));
+    assert!((v == ""));
+}
+
+#[test]
+fn a_bracket_in_a_loop_nested_in_a_provide_method_if_arm_is_refused__t1_() {
+    let v = admit_src(String::from("service W { fn put(k: Str) }\ncomponent C provides w: W {\n  let store = effect Map.new() undo store.drop()\n  provide w { fn put(k) {\n      if (k == \"a\") {\n        var n = 0\n        while (n < 2) {\n          effect store.insert(k, \"1\") undo store.remove(k)\n          n += 1\n        }\n      }\n  } }\n}"));
+    assert!((v == "T1|a teardown-registering step (`effect`/`let-effect`/`await`) is not allowed inside a provide-method `while`/`for` body"));
+}
+
+#[test]
+fn a_bracket_in_a_provide_method_if_arm_is_admitted() {
+    let v = admit_src(String::from("service W { fn put(k: Str) }\ncomponent C provides w: W {\n  let store = effect Map.new() undo store.drop()\n  provide w { fn put(k) {\n      if (k == \"a\") {\n        effect store.insert(k, \"1\") undo store.remove(k)\n      } else {\n        effect store.insert(k, \"2\") undo store.remove(k)\n      }\n  } }\n}"));
     assert!((v == ""));
 }
 
@@ -46032,15 +46358,9 @@ fn a_successor_that_cannot_hold_the_running_state_is_refused__handoff_() {
 }
 
 #[test]
-fn a_teardown_registering_step_in_a_provide_method_if_carries_its_own_line() {
+fn a_teardown_registering_step_in_a_provide_method_loop_carries_its_own_line() {
     let v = admit_all(String::from("service W { fn put(k: Str) }\ncomponent C provides w: W {\n  let store = effect Map.new() undo store.drop()\n  provide w { fn put(k) {\n      var n = 0\n      while (n < 2) {\n        effect store.insert(k, \"1\") undo store.remove(k)\n        n += 1\n      }\n  } }\n}"));
-    assert!((v == "7|T1|a teardown-registering step (`effect`/`let-effect`/`await`) is not allowed inside a provide-method `if`/`while`/`for` body"));
-}
-
-#[test]
-fn a_teardown_registering_step_in_a_provide_method_if_is_refused__t1_() {
-    let v = admit_src(String::from("service W { fn put(k: Str) }\ncomponent C provides w: W {\n  let store = effect Map.new() undo store.drop()\n  provide w { fn put(k) {\n      if (k == \"a\") {\n        effect store.insert(k, \"1\") undo store.remove(k)\n      }\n  } }\n}"));
-    assert!((v == "T1|a teardown-registering step (`effect`/`let-effect`/`await`) is not allowed inside a provide-method `if`/`while`/`for` body"));
+    assert!((v == "7|T1|a teardown-registering step (`effect`/`let-effect`/`await`) is not allowed inside a provide-method `while`/`for` body"));
 }
 
 #[test]
@@ -46059,6 +46379,12 @@ fn a_typed_hole_in_an_extern_acquire_s_undo_is_not_refused() {
 fn a_validated_record_response_schema_is_closed__issue__3196_() {
     let ir = lower_to_ir(String::from("type Row = { name: Str } service S { emission validated fn get(p: Str) -> Row }"));
     assert!(str_has(&ir, "\"response_schema\": {\"type\": \"object\", \"properties\": {\"name\": {\"type\": \"string\"}}, \"required\": [\"name\"], \"additionalProperties\": false}"));
+}
+
+#[test]
+fn a_verified_effect_in_a_provide_method_if_arm_is_refused__t1_() {
+    let v = admit_src(String::from("service W { fn put(k: Str) }\ncomponent C provides w: W {\n  let store = effect Map.new() undo store.drop()\n  provide w { fn put(k) {\n      if (k == \"a\") {\n        verified effect store.insert(k, \"1\") undo store.remove(k)\n      }\n  } }\n}"));
+    assert!((v == "T1|a `verified effect` is not allowed inside a provide-method `if`/`while`/`for` body"));
 }
 
 #[test]
@@ -46733,6 +47059,15 @@ fn lower_to_ir_marks_sized_length_on_a_field_of_a_required_service_s_returned_re
 #[test]
 fn lower_to_ir_renames_a_predeclared_parameter_in_the_signature__issue__1633_() {
     assert!((lower_to_ir(String::from("fn f(len: Int, error: Int) -> Int { return len + error }")) == "{\"ir_version\": 3, \"services\": {}, \"components\": [], \"functions\": [{\"name\":\"f\",\"params\":[{\"name\": \"len_\", \"type\": \"Int\"}, {\"name\": \"error\", \"type\": \"Int\"}],\"returns\":\"Int\",\"public\":false,\"body\":[{\"step\":\"return\",\"expr\":{\"kind\":\"bin\",\"op\":\"+\",\"left\":{\"kind\":\"var\",\"name\":\"len_\"},\"right\":{\"kind\":\"var\",\"name\":\"error\"},\"operands\":\"Int\"}}]}]}"));
+}
+
+#[test]
+fn lower_to_ir_splits_an_assert______chain__each_step_quoting_its_own_operand() {
+    let ir = lower_to_ir(String::from("fn one() -> Int { return 1 }\ntest \"t\" { assert (one() == 1 && true) &&\n  one() == 2 }"));
+    assert!((ir.revl_index_of("\"line\":2,\"source\":\"one() == 1\"") != (0i64).checked_sub(1i64).expect("revl: Int overflow")));
+    assert!((ir.revl_index_of("\"line\":2,\"source\":\"true\"") != (0i64).checked_sub(1i64).expect("revl: Int overflow")));
+    assert!((ir.revl_index_of("\"line\":3,\"source\":\"one() == 2\"") != (0i64).checked_sub(1i64).expect("revl: Int overflow")));
+    assert!((ir.revl_index_of("&&\\n") == (0i64).checked_sub(1i64).expect("revl: Int overflow")));
 }
 
 #[test]

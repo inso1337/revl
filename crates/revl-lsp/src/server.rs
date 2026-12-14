@@ -111,6 +111,12 @@ impl LspServer {
             "textDocument/codeAction" => {
                 vec![protocol::response(&request_id, self.code_action(params))]
             }
+            "textDocument/documentSymbol" => {
+                vec![protocol::response(&request_id, self.document_symbol(params))]
+            }
+            "textDocument/references" => {
+                vec![protocol::response(&request_id, self.references(params))]
+            }
             // A revl extension, not part of the reference's surface: the
             // version triple a client compares against its expected pin before
             // trusting this binary's greens. The reference answers "method not
@@ -292,6 +298,40 @@ impl LspServer {
             .unwrap_or_else(|_| json!([]))
     }
 
+    /// The outline. Reference-only: the native table carries no ranges, and an
+    /// outline that disagreed with the reference's would be a third answer.
+    fn document_symbol(&mut self, params: &Value) -> Value {
+        let uri = params
+            .get("textDocument")
+            .map(uri_of)
+            .unwrap_or(Value::Null);
+        let Some(text) = self.documents.get(&key_of(&uri)).cloned() else {
+            return json!([]);
+        };
+        self.engine
+            .document_symbols(&text, &filename_of(&uri), &uri)
+            .unwrap_or_else(|_| json!([]))
+    }
+
+    /// Find-references within the document. Reference-only: it needs the
+    /// binding-line resolution of every token, which only the reference has.
+    fn references(&mut self, params: &Value) -> Value {
+        let (uri, line, character) = locate(params);
+        let Some(text) = self.documents.get(&key_of(&uri)).cloned() else {
+            return json!([]);
+        };
+        // the spec makes `context` required; a client that omits it, or sends
+        // something other than a bool, gets the declaration too
+        let include = params
+            .get("context")
+            .and_then(|context| context.get("includeDeclaration"))
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        self.engine
+            .references(&text, &filename_of(&uri), &uri, line, character, include)
+            .unwrap_or_else(|_| json!([]))
+    }
+
     /// The skew surface: what a client compares against its expected pin before
     /// trusting this binary's greens.
     ///
@@ -350,6 +390,9 @@ fn initialize_result() -> Value {
             "definitionProvider": true,
             // quick fixes for the diagnostics fixgen can rewrite (item 287)
             "codeActionProvider": {"codeActionKinds": ["quickfix"]},
+            // the outline and find-references within one document (#2701)
+            "documentSymbolProvider": true,
+            "referencesProvider": true,
         },
         "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
     })
@@ -417,6 +460,10 @@ mod tests {
         assert_eq!(capabilities["hoverProvider"], true);
         assert_eq!(capabilities["definitionProvider"], true);
         assert_eq!(capabilities["codeActionProvider"]["codeActionKinds"][0], "quickfix");
+        assert_eq!(capabilities["documentSymbolProvider"], true);
+        assert_eq!(capabilities["referencesProvider"], true);
+        assert!(capabilities.get("completionProvider").is_none());
+        assert!(capabilities.get("renameProvider").is_none());
         assert_eq!(replies[0]["result"]["serverInfo"]["name"], SERVER_NAME);
     }
 
@@ -448,6 +495,22 @@ mod tests {
                                             "method": "textDocument/hover",
                                             "params": params}));
         assert_eq!(replies[0]["result"], Value::Null);
+    }
+
+    #[test]
+    fn outline_and_references_of_an_unopened_document_are_empty() {
+        let mut server = LspServer::new();
+        let replies = server.handle(&json!({"jsonrpc": "2.0", "id": 4,
+                                            "method": "textDocument/documentSymbol",
+                                            "params": {"textDocument": {"uri": "file:///absent.rvl"}}}));
+        assert_eq!(replies[0]["result"], json!([]));
+        let params = json!({"textDocument": {"uri": "file:///absent.rvl"},
+                            "position": {"line": 0, "character": 0},
+                            "context": {"includeDeclaration": true}});
+        let replies = server.handle(&json!({"jsonrpc": "2.0", "id": 5,
+                                            "method": "textDocument/references",
+                                            "params": params}));
+        assert_eq!(replies[0]["result"], json!([]));
     }
 
     #[test]

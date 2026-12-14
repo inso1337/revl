@@ -122,7 +122,7 @@
 
 ["reason", "remaining-expression-paths-are-malformed-unbound-unsupported", "Remaining expression paths are malformed/unbound/unsupported literals, component-injected __wat, tagged reads, and explicit refusals of escaping arrow values, Map, optional chaining and record update."]
 
-["function", "remaining-expression-paths-are-malformed-unbound-unsupported", "_V3Emitter._expr", 16, 16]
+["function", "remaining-expression-paths-are-malformed-unbound-unsupported", "_V3Emitter._expr", 14, 14]
 
 ["reason", "remaining-fallback-declines-folding-when-textual-constant-wi", "Remaining fallback declines folding when textual constant width disagrees with the typed operand width; canonical rendering and widening select matching widths before this call."]
 
@@ -138,7 +138,7 @@
 
 ["reason", "remaining-inference-includes-deferred-coalescing-interpolati", "Remaining inference includes deferred coalescing/match/component __wat, legacy List + and Str index rejected by today's frontend, and malformed/unbound/unsupported kinds and type errors. Float and interpolation inference are now covered."]
 
-["function", "remaining-inference-includes-deferred-coalescing-interpolati", "_V3Emitter._infer_type", 37, 37]
+["function", "remaining-inference-includes-deferred-coalescing-interpolati", "_V3Emitter._infer_type", 35, 35]
 
 ["reason", "remaining-literal-pool-branches-collect-checked-division-err", "Remaining literal-pool branches collect checked-division error text and legacy-format text. Interpolation segments and UTF-8 pool offsets are now covered; format is component vocabulary. Checked quotient forms carry two Err reasons."]
 
@@ -209,6 +209,10 @@
 ["reason", "remaining-raises-reject-declared-function-value-types-includ", "Remaining raises reject declared function-value types (including fields recursively containing one) or other nonlowerable types. The reference itself refuses closure-valued module signatures."]
 
 ["function", "remaining-raises-reject-declared-function-value-types-includ", "_V3Emitter._check_type", 3, 3]
+
+["reason", "remaining-raises-reject-an-unknown-base-type-field", "Remaining raises reject an unknown base type, field or void replacement in a record update; frontend record-update checking (docs/records.md section 3) refuses all three before emit."]
+
+["function", "remaining-raises-reject-an-unknown-base-type-field", "_V3Emitter._record_update_expr", 3, 3]
 
 ["reason", "remaining-raises-reject-missing-or-void-valued-record", "Remaining raises reject missing or void-valued record fields; frontend record checking supplies all declared nonvoid fields."]
 
@@ -282,7 +286,7 @@
 
 ["function", "the-entire-componentemitter-is-instantiated-only-for-live-2", "_ComponentEmitter._job_id", 8, 8]
 
-["function", "the-entire-componentemitter-is-instantiated-only-for-live-2", "_ComponentEmitter._lower", 61, 61]
+["function", "the-entire-componentemitter-is-instantiated-only-for-live-2", "_ComponentEmitter._lower", 59, 59]
 
 ["function", "the-entire-componentemitter-is-instantiated-only-for-live-2", "_ComponentEmitter._lower_instance_get_call", 35, 35]
 

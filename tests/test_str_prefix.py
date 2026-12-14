@@ -65,7 +65,7 @@ def test_result_is_Bool():
     # a Bool result flows into && without refusal
     ir = compile_source(
         "fn tag(s: Str) -> Bool { return s.startsWith(\"FINAL \") "
-        "&& s.endsWith(\"\\n\") }\n")
+        "&& s.endsWith(\"\\\\n\") }\n")
     assert ir["ir_version"] == 3
 
 

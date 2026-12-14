@@ -15,7 +15,7 @@ Three things have to hold, and this file pins all three:
 (b) a timeout on the vitest path is a NAMED failure that names the composition,
     the bound and the variable, not a raw `TimeoutExpired` traceback;
 (c) with nothing exported, both bounds are exactly what they were (180s outer,
-    60s inner in `backends/typescript/vitest.config.ts`).
+    60s inner in `backends/typescript/vitest.shared.ts`).
 
 The inner bound lives in a `.ts` file, so (c) is pinned by reading the
 derivation out of it and checking the arithmetic: 180s/3 is exactly 60000ms.
@@ -40,7 +40,7 @@ from revl import test as T  # noqa: E402
 from revl.compiler import compile_files  # noqa: E402
 
 EXAMPLE = ROOT / "examples" / "outcome.rvl"
-CONFIG = ROOT / "backends" / "typescript" / "vitest.config.ts"
+CONFIG = ROOT / "backends" / "typescript" / "vitest.shared.ts"
 
 
 class _World:
@@ -190,7 +190,9 @@ def test_a_timed_out_run_has_its_process_group_killed(monkeypatch):
     assert vitest, "the vitest call never happened"
     assert vitest[0].kwargs.get("start_new_session") is True, (
         "without its own session the group cannot be killed")
-    assert killed == [(vitest[0].pid, 9)], killed
+    # issue #3461: SIGTERM first, so vitest can exit on its own, then SIGKILL
+    # for whatever is left of the group
+    assert killed == [(vitest[0].pid, 15), (vitest[0].pid, 9)], killed
 
 
 # ------------------------------------------------------- (c), the inner bound
@@ -213,6 +215,18 @@ def test_inner_vitest_bound_is_a_third_of_the_same_variable():
     for key in ("testTimeout", "hookTimeout"):
         assert re.search(rf"{key}: TS_TIMEOUT_MS", text), (
             f"{key} must be the derived bound, not a literal")
+
+
+@pytest.mark.parametrize("name", ["vitest.config.ts", "vitest.user.config.ts"])
+def test_each_vitest_config_takes_its_bound_from_the_shared_one(name):
+    """Both configs export a `baseConfig(...)` call and set no clock of their
+    own, so the bound pinned above in vitest.shared.ts is the one each runs."""
+    text = (CONFIG.parent / name).read_text(encoding="utf-8")
+    assert re.search(r"^export default baseConfig\(", text, re.M), (
+        f"{name} must export a baseConfig(...) call")
+    assert "from './vitest.shared'" in text, name
+    for key in ("testTimeout", "hookTimeout"):
+        assert key not in text, f"{name} must not set its own {key}"
 
 
 # ------------------------------------------------- invalid values are refused

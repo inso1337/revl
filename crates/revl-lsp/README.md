@@ -29,6 +29,13 @@ Native rust, and the part item 336 is about:
   the path (`native.rs`). The table is rebuilt once per document version and
   held beside the text, so a navigation request costs a lookup.
 
+**Reference-only verbs.** `textDocument/documentSymbol` (the outline) and
+`textDocument/references` (find-references in one document, issue #2701) are
+always forwarded to the reference, with no native path: references resolve
+every token by the binding-line rule (`docs/lsp.md`), which only the
+reference's symbol table records, and an outline computed from a second table
+would be a second answer to compare. Completion and rename are not offered yet.
+
 **Not native: the checker.** Diagnostics, hover and definition are computed by
 the REFERENCE front end and forwarded verbatim. This is the design's CRITICAL
 (A1), and it is not an implementation shortcut. The self-host front end runs

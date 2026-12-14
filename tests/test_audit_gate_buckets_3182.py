@@ -127,6 +127,11 @@ _WIDENINGS = {
     "backendsAdded": (
         _synthetic(externs=[{"name": "x", "backends": ["py"]}]),
         _synthetic(externs=[{"name": "x", "backends": ["py", "ts"]}])),
+    "bodiesReplaced": (
+        _synthetic(externs=[{"name": "x", "backends": ["py"],
+                             "body_digests": {"py": "a" * 64}}]),
+        _synthetic(externs=[{"name": "x", "backends": ["py"],
+                             "body_digests": {"py": "b" * 64}}])),
     "recoveryDropped": (
         _synthetic(recovery_surface=[{"name": "s", "kind": "effect",
                                       "register": "keyed"}]),
@@ -199,6 +204,7 @@ def test_revl_diff_reports_the_safe_directions():
 
 # The same crossing name with an exact inverse, then as a compensated emission:
 # the recovery kind moves from `inverse` to `compensation` and the name stays.
+# Both keep the same `@py` body text, so only the recovery axis moves.
 _DECLARED = """\
 type W = { path: Str }
 type E = { msg: Str }
@@ -211,7 +217,7 @@ component C {
 
 _COMPENSATION = """\
 extern pure fn rollback() -> Unit = @py { return None }
-extern emission fn deposit(p: Str) -> Str compensate rollback() = @py { return p }
+extern emission fn deposit(p: Str) -> Str compensate rollback() = @py { return {"path": p} }
 component C {
   emit deposit("t")
 }

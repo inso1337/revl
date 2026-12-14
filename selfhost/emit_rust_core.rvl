@@ -23,6 +23,9 @@ use "../stdlib/value.rvl" {
 }
 use "../stdlib/list.rvl" { list_sort }
 use "../stdlib/str.rvl" { trim }
+use "./emit_shared.rvl" {
+  is_addsubmul, map_get, newline, node_kind, node_op, node_operands, num_str
+}
 
 
 // --------------------------------------------------------------- host formatting
@@ -109,123 +112,6 @@ pub extern pure fn string_lit(v: Any) -> Str =
     }
     return out + "\"";
   }
-// The literal-body host numeral: `_rust_v3_lit` renders an int as `f"{value}i64"`
-// and a float as `f"{value}f64"`, both `str(value)`. Sourced here so the numeral
-// text is exactly Python's.
-// The `@rs` body recovers the boxed `serde_json::Value::Number` (value.rvl's
-// `value_int` / json.rvl's number model). An integer formats as plain decimal
-// (== Python `str(int)`); a float goes through `py_float`, a shortest-round-trip
-// formatter that reproduces Python's `repr(float)`/`str(float)`: `{:e}` supplies
-// the shortest digits and decimal exponent, then Python's own point-placement
-// rule (fixed unless the decimal point sits at position <= -4 or > 16, then
-// scientific with a signed, >=2-digit exponent, and a trailing `.0` on a
-// whole-valued fixed form). See the float caveat in the header note.
-pub extern pure fn num_str(v: Any) -> Str =
-  @py { return str(v) }
-  = @rs {
-    fn py_float(f: f64) -> String {
-        if f.is_nan() { return String::from("nan"); }
-        if f.is_infinite() {
-            if f < 0.0 { return String::from("-inf"); }
-            return String::from("inf");
-        }
-        let negative = f.is_sign_negative();
-        let mag = f.abs();
-        let e = format!("{:e}", mag);
-        let (mant, exp_str) = match e.split_once('e') {
-            Some(parts) => parts,
-            None => (e.as_str(), "0"),
-        };
-        let exp: i32 = exp_str.parse().unwrap_or(0);
-        let digits: String = mant.chars().filter(|c| *c != '.').collect();
-        let dv: Vec<char> = digits.chars().collect();
-        let ndigits = dv.len() as i32;
-        let decpt = exp + 1;
-        let body: String;
-        if decpt <= -4 || decpt > 16 {
-            let mut m = String::new();
-            m.push(dv[0]);
-            if dv.len() > 1 {
-                m.push('.');
-                for c in &dv[1..] { m.push(*c); }
-            }
-            let e2 = decpt - 1;
-            let eabs = e2.abs();
-            let edig = if eabs < 10 { format!("0{}", eabs) } else { format!("{}", eabs) };
-            let esign = if e2 < 0 { "-" } else { "+" };
-            body = format!("{}e{}{}", m, esign, edig);
-        } else if decpt <= 0 {
-            let mut m = String::from("0.");
-            for _ in 0..(-decpt) { m.push('0'); }
-            m.push_str(&digits);
-            body = m;
-        } else if decpt >= ndigits {
-            let mut m = digits.clone();
-            for _ in 0..(decpt - ndigits) { m.push('0'); }
-            m.push_str(".0");
-            body = m;
-        } else {
-            let mut m = String::new();
-            for i in 0..decpt { m.push(dv[i as usize]); }
-            m.push('.');
-            for i in decpt..ndigits { m.push(dv[i as usize]); }
-            body = m;
-        }
-        if negative { format!("-{}", body) } else { body }
-    }
-    match v.downcast::<serde_json::Value>() {
-        Ok(j) => match &*j {
-            serde_json::Value::Number(n) => {
-                if let Some(i) = n.as_i64() {
-                    format!("{}", i)
-                } else if let Some(u) = n.as_u64() {
-                    format!("{}", u)
-                } else if let Some(f) = n.as_f64() {
-                    py_float(f)
-                } else {
-                    String::new()
-                }
-            }
-            _ => String::new(),
-        },
-        Err(_) => String::new(),
-    }
-  }
-  = @ts {
-    const pyFloat = (f: number): string => {
-      if (Number.isNaN(f)) return "nan";
-      if (!Number.isFinite(f)) return f < 0 ? "-inf" : "inf";
-      const [mant, exp] = Math.abs(f).toExponential().split("e");
-      const digits = mant.replace(".", "");
-      const decpt = parseInt(exp, 10) + 1;
-      let body: string;
-      if (decpt <= -4 || decpt > 16) {
-        const x = decpt - 1;
-        body = digits[0] + (digits.length > 1 ? "." + digits.slice(1) : "") + "e" + (x < 0 ? "-" : "+") + String(Math.abs(x)).padStart(2, "0");
-      } else if (decpt <= 0) {
-        body = "0." + "0".repeat(-decpt) + digits;
-      } else if (decpt >= digits.length) {
-        body = digits + "0".repeat(decpt - digits.length) + ".0";
-      } else {
-        body = digits.slice(0, decpt) + "." + digits.slice(decpt);
-      }
-      return f < 0 || Object.is(f, -0) ? "-" + body : body;
-    };
-    if (typeof v === "bigint") return v.toString();
-    if (typeof v === "number") return pyFloat(v);
-    if (typeof v === "boolean") return v ? "True" : "False";
-    if (v === null || v === undefined) return "None";
-    return String(v);
-  }
-// A real newline — the line SEPARATOR (`"\n".join(out)` in the reference).
-// The `@rs` body is the native-tier port (item 391 / #106): a single U+000A,
-// so the self-host rust emitter can join its lines when compiled to rust.
-pub extern pure fn newline() -> Str
-  = @py { return chr(10) }
-  = @rs { String::from("\n") }
-  = @ts {
-    return "\n";
-  }
 // `_mangle` verbatim: mirror BOTH `_RUST_RESERVED` and `_EMITTER_RESERVED`
 // so user identifiers cannot collide with keywords or generated scaffolding.
 // INJECTIVE: escape a name iff the name
@@ -239,7 +125,7 @@ pub extern pure fn newline() -> Str
 // list, the same `kw`/`kw_`/`kw__` ladder over `&str` sub-slices, native `String`
 // in and out. Byte-identical to the `@py` body (isolation-crate-checked over the
 // reserved set, the ladder, and plain identifiers).
-pub extern pure fn mangle(name: Str) -> Str
+pub extern pure fn rs_mangle(name: Str) -> Str
   = @py {
     reserved = ("as", "break", "const", "continue", "crate", "else", "enum",
                 "extern", "false", "fn", "for", "if", "impl", "in", "let",
@@ -317,7 +203,7 @@ pub fn in_revl_namespace(name: Str) -> Bool {
 // `_` (issue #3168 family), every other name the keyword ladder.
 pub fn value_ident(name: Str) -> Str {
   if (in_revl_namespace(name)) { return name.concat("_") }
-  return mangle(name)
+  return rs_mangle(name)
 }
 
 // `_snake` verbatim: the component/service name -> the snake-case plugin-fn /
@@ -369,7 +255,7 @@ pub extern pure fn snake(name: Str) -> Str
 // `str::capitalize` each part (first char upper, the rest lower — mirroring
 // Python's `str.capitalize`). Byte-identical to the `@py` body
 // (isolation-crate-checked: `emit_rust`->`EmitRust`, `AB_cd`->`AbCd`, ...).
-pub extern pure fn camel(name: Str) -> Str
+extern pure fn camel(name: Str) -> Str
   = @py {
     return "".join(part.capitalize() for part in name.split("_"))
   }
@@ -421,11 +307,8 @@ pub fn mname(n: Str) -> Str {
 }
 
 // ---------------------------------------------------------------- small utils
-pub fn ind(n: Int) -> Str { return "    ".repeat(n) }
-pub fn line(indent: Int, text: Str) -> Str { return ind(indent).concat(text) }
-pub fn node_kind(n: Any) -> Str { return value_str(value_field(n, "kind")) }
-pub fn node_op(n: Any) -> Str { return value_str(value_field(n, "op")) }
-pub fn node_operands(n: Any) -> Str { return value_str(value_field(n, "operands")) }
+pub fn rs_ind(n: Int) -> Str { return "    ".repeat(n) }
+pub fn rs_line(indent: Int, text: Str) -> Str { return rs_ind(indent).concat(text) }
 
 pub fn strip_spaces(s: Str) -> Str {
   var a = 0
@@ -485,7 +368,6 @@ pub fn checked_method(op: Str) -> Str {
   return "checked_mul"
 }
 
-pub fn is_addsubmul(op: Str) -> Bool { return op == "+" || op == "-" || op == "*" }
 
 pub fn is_builtin_ctor(name: Str) -> Bool {
   return name == "Some" || name == "None" || name == "Ok" || name == "Err"
@@ -522,7 +404,7 @@ pub fn is_builtin_ctor(name: Str) -> Bool {
 // function's reused names (`ctx.multi_use`), `mf` the pre-order ordinals of the
 // `for` nodes whose iterable may move (`ctx.movable_for_iterables`), and `fo` the
 // ordinal the next rendered `for` takes; all three are empty outside a module fn.
-pub type Ctx = { vt: Map[Str, Str], fr: Map[Str, Str], ca: Map[Str, Str], cp: Map[Str, Str], rbf: Map[Str, Str], tn: Map[Str, Str], rn: Map[Str, Str], fb: Map[Str, List[Int]], bp: Map[Str, Str], flb: Map[Str, List[Int]], lp: Map[Str, Str], ft: Map[Str, Str], mu: Map[Str, Str], mf: List[Int], fo: Int, fp: Map[Str, List[Str]], tp: List[Str], dz: Map[Str, Str], cr: Str, rm: Map[Str, Str] }
+pub type RsCtx = { vt: Map[Str, Str], fr: Map[Str, Str], ca: Map[Str, Str], cp: Map[Str, Str], rbf: Map[Str, Str], tn: Map[Str, Str], rn: Map[Str, Str], fb: Map[Str, List[Int]], bp: Map[Str, Str], flb: Map[Str, List[Int]], lp: Map[Str, Str], ft: Map[Str, Str], mu: Map[Str, Str], mf: List[Int], fo: Int, fp: Map[Str, List[Str]], tp: List[Str], dz: Map[Str, Str], cr: Str, rm: Map[Str, Str] }
 // `cr` is the declared return of the function being rendered ("" in a test),
 // the type a `return` hands its expression (issue #2545). `rm` holds, while a
 // `return` expression renders, the names it reads once outside any arrow
@@ -530,24 +412,21 @@ pub type Ctx = { vt: Map[Str, Str], fr: Map[Str, Str], ca: Map[Str, Str], cp: Ma
 // The user-type tables, built once from the document's `types` and shared by
 // every function's ctx (the reference builds `_V3Ctx` per function-list, reusing
 // the same type tables); paired with the type-NAME set for `rust_type`.
-pub type TypeTables = { ca: Map[Str, Str], cp: Map[Str, Str], rbf: Map[Str, Str], tn: Map[Str, Str], ft: Map[Str, Str] }
+pub type RsTypeTables = { ca: Map[Str, Str], cp: Map[Str, Str], rbf: Map[Str, Str], tn: Map[Str, Str], ft: Map[Str, Str] }
 // A statement-emission result: the lines produced AND the threaded ctx, since
 // revl has no shared mutable state and a `let` inside an `if`/`while`/`for` block
 // is visible to every later statement (the reference mutates one `ctx` in place).
-pub type Sout = { lines: List[Str], ctx: Ctx }
+pub type Sout = { lines: List[Str], ctx: RsCtx }
 
-pub fn map_get(m: Map[Str, Str], k: Str) -> Str {
-  return match m.lookup(k) { Some(v) => v, None => "" }
-}
-pub fn set_vt(ctx: Ctx, k: Str, v: Str) -> Ctx {
+pub fn set_vt(ctx: RsCtx, k: Str, v: Str) -> RsCtx {
   return { vt: ctx.vt.set(k, v), fr: ctx.fr, ca: ctx.ca, cp: ctx.cp, rbf: ctx.rbf, tn: ctx.tn, rn: ctx.rn, fb: ctx.fb, bp: ctx.bp, flb: ctx.flb, lp: ctx.lp, ft: ctx.ft, mu: ctx.mu, mf: ctx.mf, fo: ctx.fo, fp: ctx.fp, tp: ctx.tp, dz: ctx.dz, cr: ctx.cr, rm: ctx.rm }
 }
 // Swap in a fresh rename map (the component-capture scope for one render).
-pub fn set_rn(ctx: Ctx, rn: Map[Str, Str]) -> Ctx {
+pub fn set_rn(ctx: RsCtx, rn: Map[Str, Str]) -> RsCtx {
   return { vt: ctx.vt, fr: ctx.fr, ca: ctx.ca, cp: ctx.cp, rbf: ctx.rbf, tn: ctx.tn, rn: rn, fb: ctx.fb, bp: ctx.bp, flb: ctx.flb, lp: ctx.lp, ft: ctx.ft, mu: ctx.mu, mf: ctx.mf, fo: ctx.fo, fp: ctx.fp, tp: ctx.tp, dz: ctx.dz, cr: ctx.cr, rm: ctx.rm }
 }
 // Swap in a fresh var_types map (a provide-method seeds params/map-bindings).
-pub fn set_vts(ctx: Ctx, vt: Map[Str, Str]) -> Ctx {
+pub fn set_vts(ctx: RsCtx, vt: Map[Str, Str]) -> RsCtx {
   return { vt: vt, fr: ctx.fr, ca: ctx.ca, cp: ctx.cp, rbf: ctx.rbf, tn: ctx.tn, rn: ctx.rn, fb: ctx.fb, bp: ctx.bp, flb: ctx.flb, lp: ctx.lp, ft: ctx.ft, mu: ctx.mu, mf: ctx.mf, fo: ctx.fo, fp: ctx.fp, tp: ctx.tp, dz: ctx.dz, cr: ctx.cr, rm: ctx.rm }
 }
 // Whether a `ca`/`rbf` entry names a usable (unique) type; the `<<AMBIG>>`
@@ -558,12 +437,12 @@ pub fn resolved(name: Str) -> Bool { return name != "" && name != "<<AMBIG>>" }
 // joined with a `,`. Both the type-decl side (`fields.keys()`) and the record
 // literal side (`[k for k, _ in fields]`) reduce to the same key. `list_sort`
 // (the list kit) is exactly the codepoint `sorted(..)` the reference uses.
-pub fn sorted_key(names: List[Str]) -> Str { return list_sort(names).join(",") }
+pub fn rs_sorted_key(names: List[Str]) -> Str { return list_sort(names).join(",") }
 
 // `_V3Ctx`'s type-table construction: fold the document `types` into the case /
 // record lookups. Ambiguity (a case name / field set shared by two decls) is
 // marked `<<AMBIG>>`, exactly where the reference stores `None`.
-pub fn build_type_tables(types: Any) -> TypeTables {
+pub fn rs_build_type_tables(types: Any) -> RsTypeTables {
   var ca: Map[Str, Str] = Map.empty()
   var cp: Map[Str, Str] = Map.empty()
   var rbf: Map[Str, Str] = Map.empty()
@@ -586,7 +465,7 @@ pub fn build_type_tables(types: Any) -> TypeTables {
     if (kind == "record") {
       let fields = value_field(spec, "fields")
       for (f of value_keys(fields)) { ft = ft.set(`${name}.${f}`, value_str(value_field(fields, f))) }
-      let key = sorted_key(value_keys(fields))
+      let key = rs_sorted_key(value_keys(fields))
       if (rbf.has(key)) { rbf = rbf.set(key, "<<AMBIG>>") } else { rbf = rbf.set(key, name) }
     }
     if (kind == "variant") {
@@ -605,8 +484,8 @@ pub fn build_type_tables(types: Any) -> TypeTables {
 // `_V3Ctx.record_type_for_fields`: a record literal's nominal struct type, from
 // its (sorted) field set. Reference RAISES on no-unique-match; here the marker
 // keeps the emitter total (no in-corpus literal is ambiguous or unknown).
-pub fn record_type_for_fields(ctx: Ctx, names: List[Str]) -> Str {
-  let name = map_get(ctx.rbf, sorted_key(names))
+fn record_type_for_fields(ctx: RsCtx, names: List[Str]) -> Str {
+  let name = map_get(ctx.rbf, rs_sorted_key(names))
   if (!resolved(name)) { return `<<UNSUPPORTED-record>>` }
   return type_ident(name)
 }
@@ -759,7 +638,7 @@ pub fn ref_name(node: Any) -> Str {
 
 // `_v3_is_str`: certainly a `Str` (a literal, a template, a Str-typed binding, or
 // a `+` over those). Conservative — never guesses.
-pub fn v3_is_str(node: Any, ctx: Ctx) -> Bool {
+pub fn v3_is_str(node: Any, ctx: RsCtx) -> Bool {
   let k = node_kind(node)
   if (k == "lit") { return value_kind(value_field(node, "value")) == "str" }
   if (k == "interp") { return true }
@@ -801,7 +680,7 @@ pub fn v3_is_str(node: Any, ctx: Ctx) -> Bool {
 }
 
 // `_v3_infer_type`: the surface type of an expression when knowable, else "".
-pub fn v3_infer_type(node: Any, ctx: Ctx) -> Str {
+pub fn v3_infer_type(node: Any, ctx: RsCtx) -> Str {
   let k = node_kind(node)
   if (k == "name" || k == "var" || k == "req") { return map_get(ctx.vt, ref_name(node)) }
   if (k == "lit") {
@@ -851,7 +730,7 @@ pub fn v3_infer_type(node: Any, ctx: Ctx) -> Str {
     // only a field set that names exactly one record
     var names = []
     for (f of value_list(value_field(node, "fields"))) { names = names.push(value_str(value_at(f, 0))) }
-    let rn = map_get(ctx.rbf, sorted_key(names))
+    let rn = map_get(ctx.rbf, rs_sorted_key(names))
     if (resolved(rn)) { return rn }
   }
   if (k == "match") {
@@ -871,7 +750,7 @@ pub fn v3_infer_type(node: Any, ctx: Ctx) -> Str {
 
 // `_v3_builtin_return_type`: a stdlib method call's surface type, from the
 // method table (`_BUILTIN_RESULT`) or, for an `@self` row, the receiver's.
-pub fn builtin_return_type(node: Any, ctx: Ctx) -> Str {
+pub fn builtin_return_type(node: Any, ctx: RsCtx) -> Str {
   let m = value_str(value_field(node, "method"))
   if (m == "length" || m == "charCodeAt" || m == "codepoint_at" || m == "indexOf"
       || m == "div_trunc" || m == "div_floor" || m == "div_euclid" || m == "mod"
@@ -930,7 +809,7 @@ pub fn strip_index_clone(node: Any, rendered: Str) -> Str {
 // `X == String::from("lit")` only builds when `X: PartialEq<String>` — on this
 // tier `String` or a borrowed `&str`, both of which also carry
 // `PartialEq<&str>`. An un-inferable operand is therefore borrowable.
-pub fn eq_operand_borrowable(node: Any, ctx: Ctx) -> Bool {
+pub fn eq_operand_borrowable(node: Any, ctx: RsCtx) -> Bool {
   let t = v3_infer_type(node, ctx)
   return t == "" || t == "Str"
 }
@@ -939,7 +818,7 @@ pub fn eq_operand_borrowable(node: Any, ctx: Ctx) -> Bool {
 // the slot as the bare `&'static str` (item 437b); every other string
 // expression is borrowed with `&`, parenthesized when it is not atomic. Already
 // borrowed parameters pass straight through.
-pub fn borrow_str_arg(arg_node: Any, rendered: Str, ctx: Ctx) -> Str {
+pub fn borrow_str_arg(arg_node: Any, rendered: Str, ctx: RsCtx) -> Str {
   let lit = borrowed_str_lit(arg_node)
   if (lit != "") { return lit }
   if (ctx.bp.has(ref_name(arg_node))) { return rendered }
@@ -988,7 +867,7 @@ pub fn is_copy_type(ty: Str) -> Bool {
 // moving the field out would strand the later use (E0382). The field type is
 // followed down the declared record fields; only a field known to be Copy is
 // left bare. "" is the reference's `None` (let the caller decide).
-pub fn by_value_field_clone(arg_node: Any, rendered: Str, ctx: Ctx) -> Str {
+pub fn by_value_field_clone(arg_node: Any, rendered: Str, ctx: RsCtx) -> Str {
   if (node_kind(arg_node) != "field") { return "" }
   var chain: List[Str] = []
   var cur = arg_node
@@ -1014,7 +893,7 @@ pub fn by_value_field_clone(arg_node: Any, rendered: Str, ctx: Ctx) -> Str {
 // temporaries pass through. A name whose type is unknown clones only when the
 // body reuses it. Inside a `return`, a known non-Copy name the expression reads
 // once moves (`ctx.rm`, issue #2905).
-pub fn by_value_arg(arg_node: Any, rendered: Str, ctx: Ctx) -> Str {
+pub fn by_value_arg(arg_node: Any, rendered: Str, ctx: RsCtx) -> Str {
   let fc = by_value_field_clone(arg_node, rendered, ctx)
   if (fc != "") { return fc }
   let name = ref_name(arg_node)
@@ -1034,7 +913,7 @@ pub fn by_value_arg(arg_node: Any, rendered: Str, ctx: Ctx) -> Str {
 // `_by_value_tail`: a bare name in a position that moves only on reuse (an
 // `if`-expression branch, a `let` value, a `for` iterable) clones when the body
 // reads it again and it is not known to be Copy.
-pub fn by_value_tail(node: Any, rendered: Str, ctx: Ctx) -> Str {
+pub fn by_value_tail(node: Any, rendered: Str, ctx: RsCtx) -> Str {
   let name = ref_name(node)
   if (name == "") { return rendered }
   if (ctx.bp.has(name)) { return `${rendered}.to_string()` }
@@ -1047,7 +926,7 @@ pub fn by_value_tail(node: Any, rendered: Str, ctx: Ctx) -> Str {
 // `_by_value_reuse`: a `match` scrutinee, a list element, a builtin or host
 // method argument. The field rule first, then the tail rule. Outside a module
 // fn `mu` is empty, so only the borrowed-`&str` safety net can fire there.
-pub fn by_value_reuse(arg_node: Any, rendered: Str, ctx: Ctx) -> Str {
+pub fn by_value_reuse(arg_node: Any, rendered: Str, ctx: RsCtx) -> Str {
   let fc = by_value_field_clone(arg_node, rendered, ctx)
   if (fc != "") { return fc }
   return by_value_tail(arg_node, rendered, ctx)
@@ -1337,7 +1216,7 @@ pub fn compute_list_param_borrows(functions: List[Any]) -> Map[Str, List[Int]] {
 // `_borrow_list_arg`: an argument bound for a `&[..]` slot. A parameter already
 // lowered to a slice passes straight through; every other list expression is
 // lent with `&`, parenthesized when it is not atomic.
-pub fn borrow_list_arg(arg_node: Any, rendered: Str, ctx: Ctx) -> Str {
+pub fn borrow_list_arg(arg_node: Any, rendered: Str, ctx: RsCtx) -> Str {
   if (ctx.lp.has(ref_name(arg_node))) { return rendered }
   // item 437d: a `List` index read in a borrowed `&[T]` slot borrows the
   // element place (`&xs[i]`) rather than cloning it.
@@ -1348,7 +1227,7 @@ pub fn borrow_list_arg(arg_node: Any, rendered: Str, ctx: Ctx) -> Str {
   return `&(${r})`
 }
 
-pub fn call_arg(callee: Str, index: Int, node: Any, rendered: Str, ctx: Ctx) -> Str {
+pub fn call_arg(callee: Str, index: Int, node: Any, rendered: Str, ctx: RsCtx) -> Str {
   if (borrow_slot(ctx.fb, callee, index)) { return borrow_str_arg(node, rendered, ctx) }
   if (borrow_slot(ctx.flb, callee, index)) { return borrow_list_arg(node, rendered, ctx) }
   return by_value_arg(node, rendered, ctx)
@@ -1359,7 +1238,7 @@ pub fn call_arg(callee: Str, index: Int, node: Any, rendered: Str, ctx: Ctx) -> 
 // (the case name is used RAW, as the reference does — not mangled), else the
 // built-in Result/Option constructors. Reuses the same logic the call/adt/var
 // paths funnel through.
-pub fn constructor(ctx: Ctx, name: Str, args: List[Str]) -> Str {
+pub fn constructor(ctx: RsCtx, name: Str, args: List[Str]) -> Str {
   let adt = map_get(ctx.ca, name)
   if (resolved(adt)) {
     if (map_get(ctx.cp, name) == "n") { return `${type_ident(adt)}::${name}` }
@@ -1375,7 +1254,7 @@ pub fn constructor(ctx: Ctx, name: Str, args: List[Str]) -> Str {
 // `_V3Ctx.match_pattern`: a match arm's pattern. `_` is the wildcard; a user
 // case is `Enum::Case` (raw case), optionally binding `Enum::Case(bind)`; a
 // built-in constructor stands alone.
-pub fn match_pattern(ctx: Ctx, arm: Any) -> Str {
+pub fn match_pattern(ctx: RsCtx, arm: Any) -> Str {
   let pattern = value_str(value_field(arm, "pattern"))
   if (pattern == "_") { return "_" }
   let bind = value_str(value_field(arm, "bind"))
@@ -1390,7 +1269,7 @@ pub fn match_pattern(ctx: Ctx, arm: Any) -> Str {
   return prefix
 }
 
-pub fn render_var(node: Any, ctx: Ctx) -> Str {
+pub fn render_var(node: Any, ctx: RsCtx) -> Str {
   let name = value_str(value_field(node, "name"))
   let mangled = value_ident(name)
   let adt = map_get(ctx.ca, name)
@@ -1399,7 +1278,7 @@ pub fn render_var(node: Any, ctx: Ctx) -> Str {
   return mangled
 }
 
-pub fn render_bin(node: Any, ctx: Ctx) -> Str {
+fn render_bin(node: Any, ctx: RsCtx) -> Str {
   let op = node_op(node)
   if (op == "??") {
     let ln = value_field(node, "left")
@@ -1459,7 +1338,7 @@ pub fn render_bin(node: Any, ctx: Ctx) -> Str {
   return `(${left} ${opr} ${right})`
 }
 
-pub fn render_un(node: Any, ctx: Ctx) -> Str {
+fn render_un(node: Any, ctx: RsCtx) -> Str {
   let op = node_op(node)
   let operand = render_expr(value_field(node, "operand"), ctx)
   if (op == "!") { return `(!${operand})` }
@@ -1490,9 +1369,9 @@ pub fn render_un(node: Any, ctx: Ctx) -> Str {
 // service-call clone: `get`/`remove` BORROW the key, so a component that reads
 // then writes the same key keeps owning it, and every other verb moves its
 // value in under the reuse rule (issue 1153).
-pub fn render_component_call(node: Any, ctx: Ctx) -> Str {
+pub fn render_component_call(node: Any, ctx: RsCtx) -> Str {
   let target = value_field(node, "target")
-  let method = mangle(mname(value_str(value_field(node, "method"))))
+  let method = rs_mangle(mname(value_str(value_field(node, "method"))))
   let arg_nodes = value_list(value_field(node, "args"))
   var arg_exprs = []
   for (a of arg_nodes) { arg_exprs = arg_exprs.push(render_expr(a, ctx)) }
@@ -1524,7 +1403,7 @@ pub fn render_component_call(node: Any, ctx: Ctx) -> Str {
   }
   var recv = ""
   if (tkind == "req") {
-    recv = mangle(value_str(value_field(target, "name")))
+    recv = rs_mangle(value_str(value_field(target, "name")))
     if (ctx.rn.has(value_str(value_field(target, "name")))) {
       recv = map_get(ctx.rn, value_str(value_field(target, "name")))
     }
@@ -1534,11 +1413,11 @@ pub fn render_component_call(node: Any, ctx: Ctx) -> Str {
   return `${recv}.${method}(${bv.join(", ")})`
 }
 
-pub fn render_call(node: Any, ctx: Ctx) -> Str { return render_call_to(node, ctx, "") }
+pub fn render_call(node: Any, ctx: RsCtx) -> Str { return render_call_to(node, ctx, "") }
 
 // A call rendered for the type its result flows into (issue #2545): the
 // `expected` a return or an argument slot hands it, else its own pin.
-pub fn render_call_to(node: Any, ctx: Ctx, expected: Str) -> Str {
+pub fn render_call_to(node: Any, ctx: RsCtx, expected: Str) -> Str {
   let callee_node = value_field(node, "callee")
   if (value_is_null(callee_node)) { return render_component_call(node, ctx) }
   let arg_nodes = value_list(value_field(node, "args"))
@@ -1577,20 +1456,20 @@ pub fn render_call_to(node: Any, ctx: Ctx, expected: Str) -> Str {
   return `${callee}(${bv.join(", ")})`
 }
 
-pub fn render_index(node: Any, ctx: Ctx) -> Str {
+pub fn render_index(node: Any, ctx: RsCtx) -> Str {
   let tn = value_field(node, "target")
   var target = render_expr(tn, ctx)
   if (!is_atomic(node_kind(tn))) { target = `(${target})` }
   return `(${target})[(${render_expr(value_field(node, "index"), ctx)}) as usize].clone()`
 }
 
-pub fn render_list(node: Any, ctx: Ctx) -> Str {
+fn render_list(node: Any, ctx: RsCtx) -> Str {
   var parts = []
   for (it of value_list(value_field(node, "items"))) { parts = parts.push(by_value_reuse(it, render_expr(it, ctx), ctx)) }
   return "vec![".concat(parts.join(", ")).concat("]")
 }
 
-pub fn render_arrow(node: Any, ctx: Ctx) -> Str {
+fn render_arrow(node: Any, ctx: RsCtx) -> Str {
   var ps = []
   let declared = value_list(value_field(node, "param_types"))
   var vt = ctx.vt
@@ -1618,7 +1497,7 @@ pub fn render_arrow(node: Any, ctx: Ctx) -> Str {
 }
 
 // `field`: `target.field`, the target parenthesized only when non-atomic.
-pub fn render_field(node: Any, ctx: Ctx) -> Str {
+pub fn render_field(node: Any, ctx: RsCtx) -> Str {
   let tn = value_field(node, "target")
   var target = render_expr(tn, ctx)
   // item 437d: a field read off a `List` index read cloned the WHOLE element,
@@ -1632,17 +1511,17 @@ pub fn render_field(node: Any, ctx: Ctx) -> Str {
   let sized = value_bool(value_field(node, "sized_length"))
   if (node_kind(tn) == "index" && target.endsWith(".clone()")) {
     let place = target.slice(0, target.length() - 8)
-    return sized ? `${place}.revl_length()` : `${place}.${mangle(value_str(value_field(node, "name")))}.clone()`
+    return sized ? `${place}.revl_length()` : `${place}.${rs_mangle(value_str(value_field(node, "name")))}.clone()`
   }
   if (!is_atomic(node_kind(tn))) { target = `(${target})` }
-  return sized ? `${target}.revl_length()` : `${target}.${mangle(value_str(value_field(node, "name")))}`
+  return sized ? `${target}.revl_length()` : `${target}.${rs_mangle(value_str(value_field(node, "name")))}`
 }
 
 // `record`: a nominal `Struct { f: v, .. }` literal. Each field value moves into
 // the struct, so a reused non-Copy bare variable is `.clone()`d (`_by_value_arg`),
 // matching the reference — `{ name: n, .. }` becomes `Person { name: n.clone(), .. }`
 // when `n: Str`. The struct name is inferred from the (sorted) field set.
-pub fn render_record(node: Any, ctx: Ctx) -> Str {
+fn render_record(node: Any, ctx: RsCtx) -> Str {
   let fields = value_list(value_field(node, "fields"))
   var names = []
   for (f of fields) { names = names.push(value_str(value_at(f, 0))) }
@@ -1652,7 +1531,7 @@ pub fn render_record(node: Any, ctx: Ctx) -> Str {
     let k = value_str(value_at(f, 0))
     let vnode = value_at(f, 1)
     let r = by_value_arg(vnode, render_expr(vnode, ctx), ctx)
-    body = body.push(`${mangle(k)}: ${r}`)
+    body = body.push(`${rs_mangle(k)}: ${r}`)
   }
   return `${tn} { ${body.join(", ")} }`
 }
@@ -1661,7 +1540,7 @@ pub fn render_record(node: Any, ctx: Ctx) -> Str {
 // (not the surrounding statement's pad — the reference builds the arm lines with
 // a fixed `    ` prefix and the enclosing `_v3_stmt` only pads the first line);
 // an unmatched `_` gets `unreachable!()` unless an arm already wilds.
-pub fn render_match(node: Any, ctx: Ctx) -> Str {
+pub fn render_match(node: Any, ctx: RsCtx) -> Str {
   let snode = value_field(node, "scrutinee")
   let scrut = by_value_reuse(snode, render_expr(snode, ctx), ctx)
   let arms = value_list(value_field(node, "arms"))
@@ -1695,7 +1574,7 @@ pub fn escape_braces(s: Str) -> Str {
 // `_v3_interp`: a `${..}` template as a Rust `format!`. A Float part routes
 // through the canonical `revl_ftoa` (DEFERRED — such a part is excluded from the
 // corpus, since it also pulls in the `revl_ftoa` helper the scaffold omits).
-pub fn render_interp(node: Any, ctx: Ctx) -> Str {
+pub fn render_interp(node: Any, ctx: RsCtx) -> Str {
   var fmt = []
   var args = []
   for (part of value_list(value_field(node, "parts"))) {
@@ -1723,7 +1602,7 @@ pub fn render_interp(node: Any, ctx: Ctx) -> Str {
 }
 
 // The kind dispatch, mirroring `_render_expr`'s branch order (post-widen).
-pub fn render_inner(node: Any, ctx: Ctx) -> Str {
+pub fn render_inner(node: Any, ctx: RsCtx) -> Str {
   let kind = node_kind(node)
   if (kind == "lit") { return rust_v3_lit(node) }
   if (kind == "name") {
@@ -1738,7 +1617,7 @@ pub fn render_inner(node: Any, ctx: Ctx) -> Str {
     // component dialect: a required capability, possibly a `self.`-capture.
     let orig = value_str(value_field(node, "name"))
     if (ctx.rn.has(orig)) { return map_get(ctx.rn, orig) }
-    return mangle(orig)
+    return rs_mangle(orig)
   }
   if (kind == "config") {
     // component dialect: a config read. Inside a provide-method body the base
@@ -1746,7 +1625,7 @@ pub fn render_inner(node: Any, ctx: Ctx) -> Str {
     // reconstructed local `config` is in scope, so the base is bare `config`.
     var base = "config"
     if (ctx.rn.has("config")) { base = map_get(ctx.rn, "config") }
-    return `${base}.${mangle(value_str(value_field(node, "field")))}.clone()`
+    return `${base}.${rs_mangle(value_str(value_field(node, "field")))}.clone()`
   }
   if (kind == "fn") {
     // Component dialect: the same borrowed slots as a v3 `call`.
@@ -1817,7 +1696,7 @@ pub fn checked_arith_expr(method: Str, target: Str, arg: Str) -> Str {
   return `{ let a = (${target}); let b = (${arg}); match a.${method}(b) { Some(v) => Ok::<i64, String>(v), None => Err::<i64, String>("revl: Int overflow".to_string()) } }`
 }
 
-pub fn render_builtin(node: Any, ctx: Ctx) -> Str {
+fn render_builtin(node: Any, ctx: RsCtx) -> Str {
   let method = value_str(value_field(node, "method"))
   let target_node = value_field(node, "target")
   var target = render_expr(target_node, ctx)
@@ -1901,7 +1780,7 @@ pub fn render_builtin(node: Any, ctx: Ctx) -> Str {
 // `effect Stream.source() replay(4) undo src.close()` by name and this port
 // answered the same document with a 29,022-byte crate carrying no marker at
 // all, which is the exact silence issue #81's exit forbids.
-pub fn render_host(node: Any, ctx: Ctx) -> Str {
+pub fn render_host(node: Any, ctx: RsCtx) -> Str {
   if (!value_is_null(value_field(node, "replay"))) { return "<<UNSUPPORTED-host-replay>>" }
   let fname = value_str(value_field(node, "fn"))
   // `partition(".")`: the root is everything before the FIRST dot, the method
@@ -2022,7 +1901,7 @@ pub fn json_dumps(v: Any) -> Str {
 // fan-in BORROWS its sources: each is a live `Arc<Stream>` activation bind the
 // component still needs afterwards (its own `undo`, the provide struct), so
 // moving one here would be a use-after-move. `&Arc<Stream>` deref-coerces.
-pub fn stream_head(node: Any, ctx: Ctx) -> Str {
+pub fn stream_head(node: Any, ctx: RsCtx) -> Str {
   if (node_kind(node) == "stream-merge") {
     var parts = []
     for (src of value_list(value_field(node, "sources"))) {
@@ -2040,7 +1919,7 @@ pub fn stream_head(node: Any, ctx: Ctx) -> Str {
 // FRONTEND's guarantee, so this renders a plain expression, never a bracket.
 // The parameter SHADOWS any component capture of the same name: the overlay is
 // what stops `map(pool => ..)` from rendering the captured `self.pool`.
-pub fn stream_stage_arrow(stage: Any, ctx: Ctx) -> Str {
+pub fn stream_stage_arrow(stage: Any, ctx: RsCtx) -> Str {
   let fnode = value_field(stage, "fn")
   let params = value_list(value_field(fnode, "params"))
   if (node_kind(fnode) != "arrow" || params.length() != 1) {
@@ -2059,7 +1938,7 @@ pub fn stream_stage_arrow(stage: Any, ctx: Ctx) -> Str {
 // the LAST link is the subscription's immediate upstream. Every link is DERIVED
 // and owned by the subscription, so the whole chain unwinds off the ONE bracket
 // the `subscribe` registers.
-pub fn stream_chain(head: Any, stages: List[Any], ctx: Ctx) -> Str {
+pub fn stream_chain(head: Any, stages: List[Any], ctx: RsCtx) -> Str {
   var out = stream_head(head, ctx)
   for (stage of stages) {
     let kind = value_str(value_field(stage, "stage"))
@@ -2091,7 +1970,7 @@ pub fn stream_chain(head: Any, stages: List[Any], ctx: Ctx) -> Str {
 // records: a `replay` declaration is a RECORD in the IR, never a bool, so the
 // `value_bool` this line used to carry was false for every document and the
 // marker never fired.
-pub fn render_subscribe(node: Any, ctx: Ctx) -> Str {
+pub fn render_subscribe(node: Any, ctx: RsCtx) -> Str {
   if (!value_is_null(value_field(node, "replay"))) { return "<<UNSUPPORTED-stream-replay>>" }
   if (!value_is_null(value_field(node, "drain"))) { return "<<UNSUPPORTED-stream-drain>>" }
   var policy = value_str(value_field(node, "policy"))
@@ -2104,7 +1983,7 @@ pub fn render_subscribe(node: Any, ctx: Ctx) -> Str {
 
 // The `widen` coercion markers (docs/arithmetic.md): render the conversion the
 // reference makes visible, then dispatch the un-widened node.
-pub fn render_expr(node: Any, ctx: Ctx) -> Str {
+pub fn render_expr(node: Any, ctx: RsCtx) -> Str {
   let w = value_str(value_field(node, "widen"))
   if (w == "Float") { return `(${render_inner(node, ctx)} as f64)` }
   if (w == "Int") { return `(${render_inner(node, ctx)} as i64)` }
@@ -2113,7 +1992,7 @@ pub fn render_expr(node: Any, ctx: Ctx) -> Str {
 
 // `render_expr` with the type the expression flows into, which only a call
 // reads (issue #2545); a widened node drops it, as the reference does.
-pub fn render_expr_to(node: Any, ctx: Ctx, expected: Str) -> Str {
+pub fn render_expr_to(node: Any, ctx: RsCtx, expected: Str) -> Str {
   if (expected == "" || value_str(value_field(node, "widen")) != "") { return render_expr(node, ctx) }
   if (node_kind(node) == "call" && !value_is_null(value_field(node, "callee"))) { return render_call_to(node, ctx, expected) }
   return render_expr(node, ctx)
@@ -2123,13 +2002,13 @@ pub fn render_expr_to(node: Any, ctx: Ctx, expected: Str) -> Str {
 // per-fn `var_types` is seeded from the parameter signatures (the reference's
 // `ctx.var_types = {p.name: p.type ..}`).
 // `_V3_TYPE_WORD.findall`: the identifier words of a surface type, in order.
-pub fn type_words(surface: Str) -> List[Str] {
+pub fn rs_type_words(surface: Str) -> List[Str] {
   var out: List[Str] = []
   var word = ""
   var i = 0
   while (i < surface.length()) {
     let ch = surface.charAt(i)
-    if (is_word_char(ch)) { word = word.concat(ch) }
+    if (rs_is_word_char(ch)) { word = word.concat(ch) }
     else {
       if (word != "") { out = out.push(word) }
       word = ""
@@ -2167,7 +2046,7 @@ pub fn fn_params_map(functions: List[Any]) -> Map[Str, List[Str]] {
 pub fn listed_used(listed: List[Str], surfaces: List[Str]) -> List[Str] {
   var used: List[Str] = []
   for (surface of surfaces) {
-    for (word of type_words(surface)) { used = used.push(word) }
+    for (word of rs_type_words(surface)) { used = used.push(word) }
   }
   var names: List[Str] = []
   for (n of listed) { if (used.indexOf(n) >= 0) { names = names.push(n) } }
@@ -2176,14 +2055,14 @@ pub fn listed_used(listed: List[Str], surfaces: List[Str]) -> List[Str] {
 
 // `_v3_subst`: `surface` with each whole-word type parameter replaced from
 // `mapping`.
-pub fn v3_subst(surface: Str, mapping: Map[Str, Str]) -> Str {
+fn v3_subst(surface: Str, mapping: Map[Str, Str]) -> Str {
   if (mapping.keys().length() == 0) { return surface }
   var out = ""
   var word = ""
   var i = 0
   while (i < surface.length()) {
     let ch = surface.charAt(i)
-    if (is_word_char(ch)) { word = word.concat(ch) }
+    if (rs_is_word_char(ch)) { word = word.concat(ch) }
     else {
       if (word != "") { out = out.concat(mapping.lookup(word) ?? word) }
       word = ""
@@ -2197,7 +2076,7 @@ pub fn v3_subst(surface: Str, mapping: Map[Str, Str]) -> Str {
 
 // `_v3_unify`: bind the type parameters `pattern` mentions from the matching
 // parts of `actual` (`List[T]` against `List[Int]` binds `T` to `Int`).
-pub fn v3_unify(pattern: Str, actual: Str, params: List[Str], bound: Map[Str, Str]) -> Map[Str, Str] {
+fn v3_unify(pattern: Str, actual: Str, params: List[Str], bound: Map[Str, Str]) -> Map[Str, Str] {
   let p = trim(pattern)
   let a = trim(actual)
   if (params.indexOf(p) >= 0) {
@@ -2223,14 +2102,14 @@ pub fn v3_unify(pattern: Str, actual: Str, params: List[Str], bound: Map[Str, St
 // `fn_type_params` applies to a definition. A name the CURRENT function's
 // type parameters took (`ctx.tp`) is a type parameter of the callee too, not
 // a declared type, even though it sits in `ctx.tn` for `rust_type_t`.
-pub fn callee_tparams(name: Str, ctx: Ctx) -> List[Str] {
+pub fn callee_tparams(name: Str, ctx: RsCtx) -> List[Str] {
   var found: List[Str] = []
   var surfaces = ctx.fp.lookup(name) ?? []
   surfaces = surfaces.push(map_get(ctx.fr, name))
   let listed = ctx.fp.lookup("@tp ".concat(name)) ?? []
   if (listed.length() > 0) { return listed_used(listed, surfaces) }
   for (surface of surfaces) {
-    for (word of type_words(surface)) {
+    for (word of rs_type_words(surface)) {
       if (word.length() == 1 && "ABCDEFGHIJKLMNOPQRSTUVWXYZ".indexOf(word) >= 0 && (!ctx.tn.has(word) || ctx.tp.indexOf(word) >= 0) && found.indexOf(word) < 0) {
         found = found.push(word)
       }
@@ -2247,7 +2126,7 @@ pub fn callee_tparams(name: Str, ctx: Ctx) -> List[Str] {
 // One the arguments leave unbound is then bound from `expected`, the type the
 // result flows into (a `let` annotation, a parameter, a return), by unifying
 // the declared return against it (issue #2545).
-pub fn v3_generic_call(name: Str, arg_nodes: List[Any], ctx: Ctx, expected: Str) -> Map[Str, Str] {
+pub fn v3_generic_call(name: Str, arg_nodes: List[Any], ctx: RsCtx, expected: Str) -> Map[Str, Str] {
   var bound: Map[Str, Str] = Map.empty()
   let tparams = callee_tparams(name, ctx)
   if (tparams.length() == 0) { return bound }
@@ -2256,7 +2135,7 @@ pub fn v3_generic_call(name: Str, arg_nodes: List[Any], ctx: Ctx, expected: Str)
   while (i < params.length() && i < arg_nodes.length()) {
     let actual = v3_infer_type(arg_nodes[i], ctx)
     var mentions = false
-    for (w of type_words(actual)) { if (tparams.indexOf(w) >= 0) { mentions = true } }
+    for (w of rs_type_words(actual)) { if (tparams.indexOf(w) >= 0) { mentions = true } }
     if (actual != "" && !mentions) { bound = v3_unify(params[i], actual, tparams, bound) }
     i = i + 1
   }
@@ -2268,10 +2147,10 @@ pub fn v3_generic_call(name: Str, arg_nodes: List[Any], ctx: Ctx, expected: Str)
 
 // `_v3_return_only_tparams` (issue #2545): the callee's type parameters no
 // parameter mentions; only the expected type can bind one.
-pub fn return_only_tparams(name: Str, ctx: Ctx) -> List[Str] {
+pub fn return_only_tparams(name: Str, ctx: RsCtx) -> List[Str] {
   let tparams = callee_tparams(name, ctx)
   var used: List[Str] = []
-  for (p of ctx.fp.lookup(name) ?? []) { for (w of type_words(p)) { used = used.push(w) } }
+  for (p of ctx.fp.lookup(name) ?? []) { for (w of rs_type_words(p)) { used = used.push(w) } }
   var out: List[Str] = []
   for (t of tparams) { if (used.indexOf(t) < 0) { out = out.push(t) } }
   return out
@@ -2280,7 +2159,7 @@ pub fn return_only_tparams(name: Str, ctx: Ctx) -> List[Str] {
 // `_v3_turbofish` (issue #2545): `::<i64>` for a call whose callee has a type
 // parameter only its return mentions, once the expected type binds it; every
 // other parameter is `_`. "" when one is still unbound.
-pub fn turbofish(name: Str, bound: Map[Str, Str], ctx: Ctx) -> Str {
+pub fn turbofish(name: Str, bound: Map[Str, Str], ctx: RsCtx) -> Str {
   let only = return_only_tparams(name, ctx)
   if (only.length() == 0) { return "" }
   for (t of only) { if (!bound.has(t)) { return "" } }
@@ -2295,7 +2174,7 @@ pub fn turbofish(name: Str, bound: Map[Str, Str], ctx: Ctx) -> Str {
 // `_v3_arg_expected` (issue #2545): the type an argument flows into, handed
 // on only when the argument is a call with a return-only type parameter. A
 // slot still spelled with the outer callee's own type parameter binds nothing.
-pub fn arg_expected(callee: Str, bound: Map[Str, Str], idx: Int, arg: Any, ctx: Ctx) -> Str {
+pub fn arg_expected(callee: Str, bound: Map[Str, Str], idx: Int, arg: Any, ctx: RsCtx) -> Str {
   if (node_kind(arg) != "call" || value_is_null(value_field(arg, "callee"))) { return "" }
   let inner = value_field(arg, "callee")
   if (node_kind(inner) != "var") { return "" }
@@ -2304,7 +2183,7 @@ pub fn arg_expected(callee: Str, bound: Map[Str, Str], idx: Int, arg: Any, ctx: 
   if (idx >= params.length()) { return "" }
   let outer = callee_tparams(callee, ctx)
   let slot = outer.length() > 0 ? v3_subst(params[idx], bound) : params[idx]
-  for (w of type_words(slot)) { if (outer.indexOf(w) >= 0) { return "" } }
+  for (w of rs_type_words(slot)) { if (outer.indexOf(w) >= 0) { return "" } }
   return slot
 }
 
@@ -2337,7 +2216,7 @@ pub fn service_param_type(svc_method: Any, pname: Str) -> Any {
 // pure methods pass `_method_scope_rename`. A `let` that shadows an outer capture
 // re-points its name at the plain identifier (`rename.pop(name)` in the
 // reference), so a later use of the local is not mis-rendered as the capture.
-pub fn pure_method_statements(method: Any, ctx: Ctx) -> Str {
+pub fn pure_method_statements(method: Any, ctx: RsCtx) -> Str {
   let steps = value_list(value_field(method, "body"))
   if (steps.length() == 1) {
     let s0 = steps[0]
@@ -2360,7 +2239,7 @@ pub fn method_param_names(method: Any) -> List[Str] {
 // the effectful one, where a top-level `if`/`while`/`for` sits beside the
 // `emit`/`effect` steps. A `let` shadows an outer capture for the rest of its
 // list; an arm renders in a copy of the scope, so its bindings stay inside it.
-pub fn pure_stmts(steps: List[Any], ctx: Ctx, params: List[Str]) -> List[Str] {
+pub fn pure_stmts(steps: List[Any], ctx: RsCtx, params: List[Str]) -> List[Str] {
   var parts = []
   var c = ctx
   for (step of steps) {
@@ -2387,7 +2266,7 @@ pub fn params_cloned(rn: Map[Str, Str], params: List[Str]) -> Map[Str, Str] {
   return out
 }
 
-pub fn pure_stmt(step: Any, kind: Str, c: Ctx, params: List[Str]) -> Str {
+pub fn pure_stmt(step: Any, kind: Str, c: RsCtx, params: List[Str]) -> Str {
   if (kind == "assign") {
     return `${value_ident(value_str(value_field(step, "name")))} = ${render_expr(value_field(step, "value"), c)};`
   }
@@ -2455,7 +2334,7 @@ pub fn binds(comp: Any) -> List[Str] {
 // whose load-bearing half is the host-Map bind markers — what tells the
 // renderer a `get`/`remove` key is borrowed. Those are seeded here explicitly
 // rather than left to the order the reference happens to run in.
-pub fn activation_ctx(tables: TypeTables, fr: Map[Str, Str], map_values: Map[Str, Str], functions: List[Any]) -> Ctx {
+pub fn activation_ctx(tables: RsTypeTables, fr: Map[Str, Str], map_values: Map[Str, Str], functions: List[Any]) -> RsCtx {
   var c = plain_ctx(tables, fr, functions)
   for (b of map_values.keys()) { c = set_vt(c, b, `Map[${map_get(map_values, b)}]`) }
   return c
@@ -2469,14 +2348,14 @@ pub fn activation_ctx(tables: TypeTables, fr: Map[Str, Str], map_values: Map[Str
 // expected type, and a turbofish came out with the wrong arity (rustc E0107).
 // The reference builds this from the `functions` list for every context that
 // renders expressions (emit.py `_V3Ctx.fn_param_types`), so it is threaded in.
-pub fn plain_ctx(tables: TypeTables, fr: Map[Str, Str], functions: List[Any]) -> Ctx {
+pub fn plain_ctx(tables: RsTypeTables, fr: Map[Str, Str], functions: List[Any]) -> RsCtx {
   return { vt: Map.empty(), fr: fr, ca: tables.ca, cp: tables.cp, rbf: tables.rbf, tn: tables.tn, rn: Map.empty(), fb: Map.empty(), bp: Map.empty(), flb: Map.empty(), lp: Map.empty(), ft: tables.ft, mu: Map.empty(), mf: [], fo: 0, fp: fn_params_map(functions), tp: [], dz: Map.empty(), cr: "", rm: Map.empty() }
 }
 
 // `_map_value_expr_type`: best-effort SURFACE type of an expression. "" is the
 // reference's `None`.
 pub fn map_value_expr_type(node: Any, var_types: Map[Str, Str], comp: Any, services: Any,
-                       functions: List[Any], ctx: Ctx) -> Str {
+                       functions: List[Any], ctx: RsCtx) -> Str {
   if (value_kind(node) != "record") { return "" }
   let kind = node_kind(node)
   if (kind == "name" || kind == "var") {
@@ -2580,7 +2459,7 @@ pub fn is_map_cas_verb(method: Str) -> Bool { return method == "insert_if_absent
 // `_map_expr_inserts`: candidate value types from any map value-writing call on
 // `bind` anywhere in an expression.
 pub fn map_expr_inserts(node: Any, bind: Str, var_types: Map[Str, Str], comp: Any, services: Any,
-                    functions: List[Any], ctx: Ctx, acc: List[Str]) -> List[Str] {
+                    functions: List[Any], ctx: RsCtx, acc: List[Str]) -> List[Str] {
   if (value_kind(node) != "record" && value_kind(node) != "list") { return acc }
   var out = acc
   if (value_kind(node) == "record" && node_kind(node) == "call") {
@@ -2606,7 +2485,7 @@ pub fn map_expr_inserts(node: Any, bind: Str, var_types: Map[Str, Str], comp: An
 
 // `_map_insert_candidates`: walk one body step for writes on `bind`.
 pub fn map_insert_candidates(step: Any, bind: Str, var_types: Map[Str, Str], comp: Any, services: Any,
-                         functions: List[Any], ctx: Ctx, acc: List[Str]) -> List[Str] {
+                         functions: List[Any], ctx: RsCtx, acc: List[Str]) -> List[Str] {
   var out = acc
   let kind = value_str(value_field(step, "step"))
   if (kind == "effect" || kind == "let-effect") {
@@ -2639,7 +2518,7 @@ pub fn map_insert_candidates(step: Any, bind: Str, var_types: Map[Str, Str], com
 // provide method). "" when no site pins one. A genuinely mixed map cannot be
 // one revl `Map[Str, V]`; the FIRST concrete candidate in document order is
 // deterministic, and a real conflict surfaces loudly in rustc at the write.
-pub fn map_value_surface_type(comp: Any, bind: Str, services: Any, functions: List[Any], ctx: Ctx) -> Str {
+pub fn map_value_surface_type(comp: Any, bind: Str, services: Any, functions: List[Any], ctx: RsCtx) -> Str {
   var cands = []
   for (step of value_list(value_field(comp, "body"))) {
     if (value_str(value_field(step, "step")) == "provide") {
@@ -2665,7 +2544,7 @@ pub fn map_value_surface_type(comp: Any, bind: Str, services: Any, functions: Li
 }
 
 // `_component_map_values`: bind -> RUST value type for every host Map binding.
-pub fn component_map_values(comp: Any, services: Any, functions: List[Any], ctx: Ctx,
+pub fn component_map_values(comp: Any, services: Any, functions: List[Any], ctx: RsCtx,
                         tnames: Map[Str, Str]) -> Map[Str, Str] {
   var out: Map[Str, Str] = Map.empty()
   for (step of value_list(value_field(comp, "body"))) {
@@ -2691,7 +2570,7 @@ pub fn component_map_values(comp: Any, services: Any, functions: List[Any], ctx:
 // resources and stay `Arc`-held. Every other acquisition evaluates to a value
 // (an `extern acquire` handle, a module fn's result, a required-service
 // call's return), typed by the same inference a provide-method `let` takes.
-pub fn held_bind_type(comp: Any, bind: Str, services: Any, ctx: Ctx) -> Str {
+pub fn held_bind_type(comp: Any, bind: Str, services: Any, ctx: RsCtx) -> Str {
   for (s of value_list(value_field(comp, "body"))) {
     if (value_str(value_field(s, "step")) == "let-effect" && value_str(value_field(s, "bind")) == bind) {
       let acq = value_field(s, "acquire")
@@ -2706,7 +2585,7 @@ pub fn held_bind_type(comp: Any, bind: Str, services: Any, ctx: Ctx) -> Str {
 }
 
 // `_bind_field_type`: a provider struct's field for an activation bind.
-pub fn bind_field_type(comp: Any, bind: Str, map_values: Map[Str, Str], services: Any, ctx: Ctx) -> Str {
+pub fn bind_field_type(comp: Any, bind: Str, map_values: Map[Str, Str], services: Any, ctx: RsCtx) -> Str {
   let held = held_bind_type(comp, bind, services, ctx)
   if (held != "") { return held }
   return `Arc<${host_of(comp, bind, map_values)}>`
@@ -2763,7 +2642,7 @@ pub fn component_provide_uses_config(comp: Any) -> Bool {
 // The provide-struct field / construction fragments capturing component config.
 pub fn config_struct_field(comp: Any, key: Str) -> List[Str] {
   if (!provision_uses_config(comp, key)) { return [] }
-  return [`    config: ${mangle(value_str(value_field(comp, "name")))}Config,`]
+  return [`    config: ${rs_mangle(value_str(value_field(comp, "name")))}Config,`]
 }
 pub fn config_ctor_field(comp: Any, key: Str) -> List[Str] {
   if (!provision_uses_config(comp, key)) { return [] }
@@ -2771,7 +2650,7 @@ pub fn config_ctor_field(comp: Any, key: Str) -> List[Str] {
 }
 pub fn emit_provide_config_local(comp: Any, indent: Int) -> List[Str] {
   if (!component_provide_uses_config(comp)) { return [] }
-  return [line(indent, "let __revl_provide_config = config.clone();")]
+  return [rs_line(indent, "let __revl_provide_config = config.clone();")]
 }
 
 // `_default_for_rust_type` / `_config_default_lit`: an IR config default (or a
@@ -2799,17 +2678,17 @@ pub fn config_default_lit(dv: Any, ftype: Str) -> Str {
 // the `#[derive(Clone)] struct <Comp>Config { .. }` + `Default` item lines.
 pub fn config_ty(comp: Any) -> Str {
   if (!has_config(comp)) { return "()" }
-  return `${mangle(value_str(value_field(comp, "name")))}Config`
+  return `${rs_mangle(value_str(value_field(comp, "name")))}Config`
 }
 pub fn emit_config_struct_lines(comp: Any) -> List[Str] {
   let fields = value_list(value_field(comp, "config"))
   if (fields.length() == 0) { return [] }
-  let cname = mangle(value_str(value_field(comp, "name")))
+  let cname = rs_mangle(value_str(value_field(comp, "name")))
   var out = []
   out = out.push("#[derive(Clone)]")
   out = out.push(`struct ${cname}Config {`)
   for (field of fields) {
-    out = out.push(`    ${mangle(value_str(value_field(field, "name")))}: ${rust_type(value_field(field, "type"))},`)
+    out = out.push(`    ${rs_mangle(value_str(value_field(field, "name")))}: ${rust_type(value_field(field, "type"))},`)
   }
   out = out.push("}")
   out = out.push("")
@@ -2817,7 +2696,7 @@ pub fn emit_config_struct_lines(comp: Any) -> List[Str] {
   out = out.push("    fn default() -> Self {")
   out = out.push("        Self {")
   for (field of fields) {
-    let fname = mangle(value_str(value_field(field, "name")))
+    let fname = rs_mangle(value_str(value_field(field, "name")))
     let ftype = rust_type(value_field(field, "type"))
     out = out.push(`            ${fname}: ${config_default_lit(value_field(field, "default"), ftype)},`)
   }
@@ -2831,10 +2710,10 @@ pub fn emit_config_struct_lines(comp: Any) -> List[Str] {
 // handed `Arc<CompConfig>` fields plus `..Default::default()`.
 pub fn emit_config_application(comp: Any, cty: Str, indent: Int) -> List[Str] {
   if (cty == "()") { return [] }
-  let pad = ind(indent)
+  let pad = rs_ind(indent)
   var out = [`${pad}let config = ${cty} {`]
   for (field of value_list(value_field(comp, "config"))) {
-    let fname = mangle(value_str(value_field(field, "name")))
+    let fname = rs_mangle(value_str(value_field(field, "name")))
     out = out.push(`${pad}    ${fname}: config.${fname}.clone(),`)
   }
   out = out.push(`${pad}    ..Default::default()`)
@@ -2897,10 +2776,10 @@ pub fn type_ident(name: Str) -> Str {
   var root = name
   while (root != "") {
     if (reserved.indexOf(root) >= 0) { return name.concat("_") }
-    if (!root.endsWith("_")) { return mangle(name) }
+    if (!root.endsWith("_")) { return rs_mangle(name) }
     root = root.slice(0, root.length() - 1)
   }
-  return mangle(name)
+  return rs_mangle(name)
 }
 
 pub fn require_ty(svc: Str) -> Str {
@@ -2911,12 +2790,12 @@ pub fn require_ty(svc: Str) -> Str {
 // `_emit_req_bindings`: bind each required service through the Inject gate
 // (`ctx.require::<Box<dyn S>>("key")?`). Routed keys are DEFERRED.
 pub fn emit_req_bindings(reqs: Any, indent: Int) -> List[Str] {
-  let pad = ind(indent)
+  let pad = rs_ind(indent)
   var out = []
   for (key of value_keys(reqs)) {
     let local = key_binding(key)
     let svc = require_ty(value_str(value_field(reqs, key)))
-    out = out.push(`${pad}let ${mangle(host_key(key))} = ctx.require::<Box<dyn ${svc}>>(${string_lit(key)})?;`)
+    out = out.push(`${pad}let ${rs_mangle(host_key(key))} = ctx.require::<Box<dyn ${svc}>>(${string_lit(key)})?;`)
   }
   return out
 }
@@ -2991,7 +2870,7 @@ pub fn is_stream_next(comp: Any, expr: Any) -> Bool {
 // an undo closure re-reads pre-cloned `<name>_undo` copies.
 // `_method_scope_rename`. A provide method has only `&self`, so a read of a
 // value-held bind (issues #1920, #1931) is a clone.
-pub fn method_scope_rename(comp: Any, services: Any, ctx: Ctx) -> Map[Str, Str] {
+pub fn method_scope_rename(comp: Any, services: Any, ctx: RsCtx) -> Map[Str, Str] {
   var rn: Map[Str, Str] = Map.empty()
   // a key or bind that is a Rust keyword is captured under its mangled name,
   // the one its field and its local carry (issue #1927)
@@ -3000,7 +2879,7 @@ pub fn method_scope_rename(comp: Any, services: Any, ctx: Ctx) -> Map[Str, Str] 
     else { rn = rn.set(b, `self.${value_ident(b)}`) }
   }
   for (raw of value_keys(value_field(comp, "requires"))) {
-    rn = rn.set(key_binding(raw), `self.${mangle(host_key(raw))}`)
+    rn = rn.set(key_binding(raw), `self.${rs_mangle(host_key(raw))}`)
   }
   if (has_config(comp)) { rn = rn.set("config", "self.config") }
   return rn
@@ -3013,12 +2892,12 @@ pub fn method_undo_rename(comp: Any, method: Any) -> Map[Str, Str] {
   return rn
 }
 pub fn method_undo_clones(comp: Any, method: Any, indent: Int) -> List[Str] {
-  let pad = ind(indent)
+  let pad = rs_ind(indent)
   var out = []
   for (b of binds(comp)) { out = out.push(`${pad}let ${b}_undo = self.${value_ident(b)}.clone();`) }
   for (raw of value_keys(value_field(comp, "requires"))) {
     let req = key_binding(raw)
-    out = out.push(`${pad}let ${req}_undo = self.${mangle(host_key(raw))}.clone();`)
+    out = out.push(`${pad}let ${req}_undo = self.${rs_mangle(host_key(raw))}.clone();`)
   }
   for (p of value_list(value_field(method, "params"))) { let pn = value_str(p) out = out.push(`${pad}let ${pn}_undo = ${value_ident(pn)}.clone();`) }
   return out
@@ -3110,7 +2989,7 @@ pub fn undo_reclone_locals(acq: Any, undonode: Any, body_locals: Map[Str, Str], 
 // exists in a provide body — a required-service method call's declared return
 // (`let answer = model.complete(seed)`), so a later by-value use of the local
 // clones instead of moving it. "" when no type is certain.
-pub fn provide_let_type(value: Any, ctx: Ctx, comp: Any, services: Any) -> Str {
+pub fn provide_let_type(value: Any, ctx: RsCtx, comp: Any, services: Any) -> Str {
   let inferred = v3_infer_type(value, ctx)
   if (inferred != "") { return inferred }
   if (node_kind(value) == "call" && value_is_null(value_field(value, "callee"))) {
@@ -3141,8 +3020,8 @@ pub fn reqs_map(comp: Any) -> Map[Str, Str] {
 // and a host-Map acquire moves (`insert(key, ..)`) is pre-cloned into
 // `<local>_undo` (item 114, `_undo_reclone_locals`).
 // Returns the lines AND the threaded ctx (its `vt` carries let-inferred types).
-pub fn method_body_lines(comp: Any, method: Any, services: Any, ctx: Ctx, indent: Int) -> Sout {
-  let pad = ind(indent)
+pub fn method_body_lines(comp: Any, method: Any, services: Any, ctx: RsCtx, indent: Int) -> Sout {
+  let pad = rs_ind(indent)
   let name = value_str(value_field(comp, "name"))
   let mnm = value_str(value_field(method, "name"))
   let scope = method_scope_rename(comp, services, ctx)
@@ -3255,7 +3134,7 @@ pub fn fr_map(ir: Any) -> Map[Str, Str] {
 // applies to method names; the simple path names them raw (mirrors the two
 // reference sites exactly). `effectful` gives the effectful body renderer +
 // the `self.ctx` field capture.
-pub fn emit_provide_methods(comp: Any, services: Any, key: Str, srv: Str, tables: TypeTables, fr: Map[Str, Str], borrow: Map[Str, List[Int]], list_borrow: Map[Str, List[Int]], effectful: Bool, use_mname: Bool, map_values: Map[Str, Str], functions: List[Any]) -> List[Str] {
+pub fn emit_provide_methods(comp: Any, services: Any, key: Str, srv: Str, tables: RsTypeTables, fr: Map[Str, Str], borrow: Map[Str, List[Int]], list_borrow: Map[Str, List[Int]], effectful: Bool, use_mname: Bool, map_values: Map[Str, Str], functions: List[Any]) -> List[Str] {
   let body = value_list(value_field(comp, "body"))
   let svc_methods = value_field(value_field(services, srv), "methods")
   var out = []
@@ -3265,7 +3144,7 @@ pub fn emit_provide_methods(comp: Any, services: Any, key: Str, srv: Str, tables
     // spelling then the identifier ladder, on BOTH component paths. The simple
     // path used to skip `_mname`, so a method named `drop` emitted `fn drop`
     // (the destructor) where the reference emits `drop_` (issue #2391).
-    let mn = mangle(mname(orig))
+    let mn = rs_mangle(mname(orig))
     let svc_method = value_field(svc_methods, orig)
     var ps = []
     var vt: Map[Str, Str] = Map.empty()
@@ -3303,7 +3182,7 @@ pub fn emit_provide_methods(comp: Any, services: Any, key: Str, srv: Str, tables
 // The plug-time provide-step construction shared by both paths: `let key_box =
 // Box::new(<Struct> { <binds>, <reqs>, <config>, [ctx] }); ctx.provide(..)?;`.
 pub fn emit_provide_construction(comp: Any, step: Any, effectful: Bool, indent: Int) -> List[Str] {
-  let pad = ind(indent)
+  let pad = rs_ind(indent)
   let name = value_str(value_field(comp, "name"))
   let key = value_str(value_field(step, "name"))
   let svc = value_str(value_field(step, "service"))
@@ -3311,7 +3190,7 @@ pub fn emit_provide_construction(comp: Any, step: Any, effectful: Bool, indent: 
   let plocal = key.indexOf("::") < 0 ? key : host_key(key)
   var fields = []
   for (b of binds(comp)) { fields = fields.push(`${value_ident(b)}: ${value_ident(b)}.clone()`) }
-  for (local of value_keys(value_field(comp, "requires"))) { fields = fields.push(`${mangle(host_key(local))}: ${mangle(host_key(local))}.clone()`) }
+  for (local of value_keys(value_field(comp, "requires"))) { fields = fields.push(`${rs_mangle(host_key(local))}: ${rs_mangle(host_key(local))}.clone()`) }
   fields = fields.concat(config_ctor_field(comp, key))
   if (effectful) { fields = fields.push("ctx: Arc::new(ctx.clone())") }
   var out = []
@@ -3411,9 +3290,9 @@ pub fn sorted_common(xs: List[Str], ys: List[Str]) -> List[Str] {
 // the activation's phase-2 queue on abort. `propagate` is the activation
 // spelling (`ctx`, `?`); a provide method and a timer firing register
 // fire-and-forget through their own handle on the activation ctx.
-pub fn compensation_registration(node: Any, ctx: Ctx, rn: Map[Str, Str], label_text: Str,
+pub fn compensation_registration(node: Any, ctx: RsCtx, rn: Map[Str, Str], label_text: Str,
                              ctx_expr: Str, propagate: Bool, indent: Int) -> List[Str] {
-  let pad = ind(indent)
+  let pad = rs_ind(indent)
   let call = render_expr(node, set_rn(ctx, rn))
   let label = string_lit(label_text)
   var tail = ";"
@@ -3444,9 +3323,9 @@ pub fn teardown_begin(comp: Any) -> Str {
 }
 
 
-pub fn emit_let_effect_step(comp: Any, step: Any, ir: Any, ctx: Ctx,
+pub fn emit_let_effect_step(comp: Any, step: Any, ir: Any, ctx: RsCtx,
                         map_values: Map[Str, Str], indent: Int) -> List[Str] {
-  let pad = ind(indent)
+  let pad = rs_ind(indent)
   var out = []
   let raw_bind = value_str(value_field(step, "bind"))
   let bind = value_ident(raw_bind)
@@ -3476,7 +3355,7 @@ pub fn emit_let_effect_step(comp: Any, step: Any, ir: Any, ctx: Ctx,
   undoR = undoR.set(raw_bind, undo_name)
   for (raw of value_keys(value_field(comp, "requires"))) {
     let req = key_binding(raw)
-    out = out.push(`${pad}let ${req}_undo = ${mangle(host_key(raw))}.clone();`)
+    out = out.push(`${pad}let ${req}_undo = ${rs_mangle(host_key(raw))}.clone();`)
     undoR = undoR.set(req, `${req}_undo`)
   }
   let undox = render_expr(value_field(step, "undo"), set_rn(ctx, undoR))
@@ -3537,10 +3416,10 @@ pub fn count_timers(steps: List[Any]) -> Int {
   return n
 }
 
-pub fn emit_comp_step(comp: Any, step: Any, ir: Any, ctx: Ctx,
+pub fn emit_comp_step(comp: Any, step: Any, ir: Any, ctx: RsCtx,
                   map_values: Map[Str, Str], indent: Int, tbase: Int,
                   sbase: Int, abinds: List[Str]) -> List[Str] {
-  let pad = ind(indent)
+  let pad = rs_ind(indent)
   let kind = value_str(value_field(step, "step"))
   let name = value_str(value_field(comp, "name"))
   var out = []
@@ -3557,7 +3436,7 @@ pub fn emit_comp_step(comp: Any, step: Any, ir: Any, ctx: Ctx,
     var undoR: Map[Str, Str] = Map.empty()
     for (raw of value_keys(value_field(comp, "requires"))) {
       let req = key_binding(raw)
-      out = out.push(`${pad}let ${req}_undo = ${mangle(host_key(raw))}.clone();`)
+      out = out.push(`${pad}let ${req}_undo = ${rs_mangle(host_key(raw))}.clone();`)
       undoR = undoR.set(req, `${req}_undo`)
     }
     let undox = render_expr(value_field(step, "undo"), set_rn(ctx, undoR))
@@ -3610,7 +3489,7 @@ pub fn emit_comp_step(comp: Any, step: Any, ir: Any, ctx: Ctx,
     var tR: Map[Str, Str] = Map.empty()
     for (raw of value_keys(value_field(comp, "requires"))) {
       let req = key_binding(raw)
-      out = out.push(`${pad}let ${req}_t${n} = ${mangle(host_key(raw))}.clone();`)
+      out = out.push(`${pad}let ${req}_t${n} = ${rs_mangle(host_key(raw))}.clone();`)
       tR = tR.set(req, `${req}_t${n}`)
     }
     out = out.push(`${pad}let _revl_timer_${n} = ${schedule}(${interval}, move || {`)
@@ -3744,7 +3623,7 @@ pub fn emit_comp_step(comp: Any, step: Any, ir: Any, ctx: Ctx,
       var cR: Map[Str, Str] = Map.empty()
       for (raw of value_keys(value_field(comp, "requires"))) {
         let req = key_binding(raw)
-        out = out.push(`${pad}let ${req}_comp = ${mangle(host_key(raw))}.clone();`)
+        out = out.push(`${pad}let ${req}_comp = ${rs_mangle(host_key(raw))}.clone();`)
         cR = cR.set(req, `${req}_comp`)
       }
       for (local of sorted_common(expr_var_names(cnode, Map.empty()).keys(), abinds)) {
@@ -3796,9 +3675,9 @@ pub fn emit_comp_step(comp: Any, step: Any, ir: Any, ctx: Ctx,
 // effect steps are DEFERRED (a `<<UNSUPPORTED-*>>` marker keeps them loud).
 pub fn emit_component(comp: Any, services: Any, ir: Any) -> List[Str] {
   let name = value_str(value_field(comp, "name"))
-  let cname = mangle(name)
-  let snk = mangle(snake(name))
-  let tables = build_type_tables(value_field(ir, "types"))
+  let cname = rs_mangle(name)
+  let snk = rs_mangle(snake(name))
+  let tables = rs_build_type_tables(value_field(ir, "types"))
   let fr = fr_map(ir)
   let provs = value_field(comp, "provides")
   let reqs = value_field(comp, "requires")
@@ -3812,7 +3691,7 @@ pub fn emit_component(comp: Any, services: Any, ir: Any) -> List[Str] {
     let struct = `${cname}${camel(host_key(key))}`
     out = out.push(`struct ${struct} {`)
     for (b of binds(comp)) { out = out.push(`    ${value_ident(b)}: ${bind_field_type(comp, b, map_values, services, plain_ctx(tables, fr, functions))},`) }
-    for (local of value_keys(reqs)) { out = out.push(`    ${mangle(host_key(local))}: Arc<Box<dyn ${require_ty(value_str(value_field(reqs, local)))}>>,`) }
+    for (local of value_keys(reqs)) { out = out.push(`    ${rs_mangle(host_key(local))}: Arc<Box<dyn ${require_ty(value_str(value_field(reqs, local)))}>>,`) }
     out = out.concat(config_struct_field(comp, key))
     out = out.push("}")
     out = out.push(`impl ${svc_ident(srv)} for ${struct} {`)
@@ -3871,9 +3750,9 @@ pub fn emit_component(comp: Any, services: Any, ir: Any) -> List[Str] {
 // and body-level effect/timer steps — none in the covered subset.
 pub fn emit_component_new(comp: Any, services: Any, ir: Any) -> List[Str] {
   let name = value_str(value_field(comp, "name"))
-  let cname = mangle(name)
-  let snk = mangle(snake(name))
-  let tables = build_type_tables(value_field(ir, "types"))
+  let cname = rs_mangle(name)
+  let snk = rs_mangle(snake(name))
+  let tables = rs_build_type_tables(value_field(ir, "types"))
   let fr = fr_map(ir)
   let provs = value_field(comp, "provides")
   let reqs = value_field(comp, "requires")
@@ -3892,7 +3771,7 @@ pub fn emit_component_new(comp: Any, services: Any, ir: Any) -> List[Str] {
     let struct = `${cname}${camel(host_key(key))}`
     out = out.push(`struct ${struct} {`)
     for (b of binds(comp)) { out = out.push(`    ${value_ident(b)}: ${bind_field_type(comp, b, map_values, services, plain_ctx(tables, fr, functions))},`) }
-    for (local of value_keys(reqs)) { out = out.push(`    ${mangle(host_key(local))}: Arc<Box<dyn ${require_ty(value_str(value_field(reqs, local)))}>>,`) }
+    for (local of value_keys(reqs)) { out = out.push(`    ${rs_mangle(host_key(local))}: Arc<Box<dyn ${require_ty(value_str(value_field(reqs, local)))}>>,`) }
     out = out.concat(config_struct_field(comp, key))
     if (has_eff) { out = out.push("    ctx: Arc<cordis::Context>,") }
     out = out.push("}")
@@ -4069,7 +3948,7 @@ pub fn emit_component_auto(comp: Any, services: Any, ir: Any) -> List[Str] {
   return emit_component_new(comp, services, ir)
 }
 
-pub fn is_word_char(ch: Str) -> Bool {
+pub fn rs_is_word_char(ch: Str) -> Bool {
   return ch != "" && "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_".indexOf(ch) >= 0
 }
 
