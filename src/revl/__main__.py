@@ -36,7 +36,9 @@ from .inverse import inverse_class
 
 from .cli.document import (  # noqa: F401 — _wiring_documents re-exported
     _RESOLVES_A_COMPOSITION, _composition_document, _wiring_documents)
-from .cli.parser import build_parser
+from .cli.parser import (
+    build_parser, split_program_args, unknown_arguments_message,
+)
 
 
 def _deferred(module: str, name: str):
@@ -1621,7 +1623,15 @@ def _run_analyze(args) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
-    args = parser.parse_args(argv)
+    # issue #3767: `revl run`/`revl serve` hand the words after `--` to the
+    # program (its `from arg` fields); revl parses only the words before it.
+    words, program_args = split_program_args(
+        list(sys.argv[1:] if argv is None else argv))
+    args, extra = parser.parse_known_args(words)
+    if extra:
+        parser.error(unknown_arguments_message(getattr(args, "command", None),
+                                               extra))
+    args.program_args = program_args
     # the raw arguments, for a command that re-executes itself under another
     # interpreter (`revl mcp serve`, issue #1692)
     args.raw_argv = list(sys.argv[1:] if argv is None else argv)

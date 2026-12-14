@@ -241,6 +241,47 @@ class _Parser(argparse.ArgumentParser):
         super().error(message)
 
 
+# Issue #3767: the commands that boot a composition take the program's own
+# flags (a boot component's `from arg "--flag"` fields) after `--`. Everything
+# after the first `--` is the program's; revl reads the words before it.
+PROGRAM_ARG_COMMANDS = ("run", "serve")
+_PROGRAM_ARG_EXAMPLE = {"run": "revl run app.rvl", "serve": "revl serve --http app.rvl"}
+
+
+def _program_args_epilog(command: str) -> str:
+    example = _PROGRAM_ARG_EXAMPLE[command]
+    return ("the program's own flags (its boot component's `from arg` fields) "
+            f"go after `--`: `{example} -- --profile prod`; "
+            f"`{example} -- --help` lists them")
+
+
+def split_program_args(argv: list[str]) -> tuple[list[str], list[str] | None]:
+    """`(revl's words, the program's words)` for a command that boots a
+    composition, cut at the first `--`; `(argv, None)` for every other command
+    or when no `--` is given, so their parsing is unchanged. The top-level
+    parser has no option that takes a value, so the first word that is not an
+    option is the command."""
+    command = next((word for word in argv if not word.startswith("-")), None)
+    if command not in PROGRAM_ARG_COMMANDS or "--" not in argv:
+        return argv, None
+    cut = argv.index("--")
+    if cut < argv.index(command):
+        return argv, None
+    return argv[:cut], argv[cut + 1:]
+
+
+def unknown_arguments_message(command: str | None, extra: list[str]) -> str:
+    """argparse's refusal of words no option takes, with a pointer to `--` on
+    a command whose program may declare flags of its own (issue #3767)."""
+    message = f"unrecognized arguments: {' '.join(extra)}"
+    if command in PROGRAM_ARG_COMMANDS:
+        example = _PROGRAM_ARG_EXAMPLE[command]
+        message += ("\na program's own flags go after `--`, as in "
+                    f"`{example} -- {' '.join(extra)}`; "
+                    f"`{example} -- --help` lists the flags it declares")
+    return message
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Assemble the full `revl` subcommand parser."""
     parser = _Parser(prog="revl")
@@ -1991,7 +2032,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="output path (default: stdout)")
 
     serve = sub.add_parser(
-        "serve",
+        "serve", epilog=_program_args_epilog("serve"),
         help="serve a composition's OWN provided operations, over MCP stdio "
              "(--mcp) or HTTP (--http) — the same compiler-derived projection, "
              "two transports (the fourth quadrant: hints derived by the compiler)")
@@ -2024,7 +2065,7 @@ def build_parser() -> argparse.ArgumentParser:
                             "`/<prefix>/<key>/<op>`)")
     _add_serve_operator_arguments(serve)
 
-    run = sub.add_parser("run", help="boot a composition on a Cordis runtime; streams the lifecycle/host trace (hold + REPL, --watch, or --plan)")
+    run = sub.add_parser("run", epilog=_program_args_epilog("run"), help="boot a composition on a Cordis runtime; streams the lifecycle/host trace (hold + REPL, --watch, or --plan)")
     run.add_argument("files", nargs="+")
     run.add_argument("--backend", default="py",
                      type=tier_type(KNOWN_BACKENDS),

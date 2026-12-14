@@ -603,7 +603,8 @@ def _run_serve(args) -> int:
     """
     from ..run import (  # noqa: PLC0415
         _env_contract_problem, _load_config, _load_env, _merge_env,
-        _required_config_problem,
+        _program_flags_help, _read_program_flags, _required_config_problem,
+        _wants_program_help,
     )
 
     mcp = bool(getattr(args, "mcp", False))
@@ -630,6 +631,13 @@ def _run_serve(args) -> int:
         # strips `Trusted[...]`, so both faces withhold every operation that
         # takes an authority value.
         declared = declared_param_types(args.files)
+        # issue #3767: the program's own flags, after `--`, as `revl run`
+        # reads them; `-- --help` lists them and serves nothing.
+        program_words = getattr(args, "program_args", None) or []
+        if _wants_program_help(program_words):
+            print(_program_flags_help(ir))
+            return 0
+        program_args = _read_program_flags(ir, program_words)
         config = _load_config(getattr(args, "config", None))
         env = _load_env(getattr(args, "env", None))
     except RevlError as error:
@@ -643,14 +651,16 @@ def _run_serve(args) -> int:
     # applies — serving a composition is booting it, so the boot component's
     # `--env` door and its declared bounds hold here too.
     try:
-        problem = _env_contract_problem(ir, env, config, environ=os.environ)
+        problem = _env_contract_problem(ir, env, config, environ=os.environ,
+                                        program_args=program_args)
     except RevlError as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
     if problem is not None:
         print(f"error: {problem}", file=sys.stderr)
         return 1
-    config = _merge_env(ir, env, config, environ=os.environ)
+    config = _merge_env(ir, env, config, environ=os.environ,
+                        program_args=program_args)
 
     if not (ir.get("components") or []):
         print("nothing to serve: no components in the composition", file=sys.stderr)

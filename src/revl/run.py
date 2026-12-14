@@ -647,6 +647,166 @@ def _merge_env(ir: dict, env: dict, config: dict, environ=None,
     return merged
 
 
+# ── issue #3767: program flags, the words after `--` ──
+#
+# `revl run app.rvl -- --profile prod` hands `--profile prod` to the program.
+# The words are matched against the boot component's `from arg "--flag"`
+# fields only; the text read for each is then typed and bounded by the #3506
+# preflight exactly as a variable's text is. A flag that is not given leaves
+# its field at the default.
+
+# The plain sentence of each program-flag refusal, keyed by (code, kind).
+# `{flag}` is a declared or given flag name, never a value; `{declared}` names
+# the declared flags; `{word}` is a position.
+FLAG_PLAIN = {
+    CONFIG_SOURCE_CODE: {
+        "unknown": "The environment contract declares no `{flag}`; {declared}.",
+        "no_value": "`{flag}` needs a value: write `{flag} <value>` or "
+                    "`{flag}=<value>`.",
+        "twice": "`{flag}` is given more than once; give it once.",
+        "not_flag": "Word {word} after `--` is not a flag; a program takes "
+                    "`--name value`, `--name=value`, or a bare `--name` for a "
+                    "Bool.",
+        "bad_name": "`{flag}` cannot be given on a command line as a program "
+                    "flag; name it `--` then letters, digits and dashes, and "
+                    "not `--help`.",
+        "shared": "Two fields are read from `{flag}`; give each field its own "
+                  "flag.",
+    },
+}
+
+_FLAG_NAME = re.compile(r"--[A-Za-z0-9][A-Za-z0-9_-]*")
+_HELP_WORDS = ("--help", "-h")
+
+
+def _flag_refusal(kind: str, message: str, hint: str, flag: str = "",
+                  declared: str = "", word: int = 0) -> RevlError:
+    plain = FLAG_PLAIN[CONFIG_SOURCE_CODE][kind].format(
+        flag=flag, declared=declared, word=word)
+    return RevlError("<argv>", 0, message, hint, code=CONFIG_SOURCE_CODE,
+                     category="environment", plain=plain)
+
+
+def _flag_fields(ir: dict) -> dict:
+    """The boot contract fields read from a program flag, keyed by the flag.
+    A flag name no command line can carry, `--help`, or one flag declared by
+    two fields is refused here, before any word is read."""
+    fields: dict = {}
+    for field in (_boot_component(ir) or {}).get("config") or []:
+        source = field.get("source") or {}
+        if source.get("kind") != "arg":
+            continue
+        flag = source.get("name") or ""
+        if not _FLAG_NAME.fullmatch(flag) or flag in _HELP_WORDS:
+            raise _flag_refusal(
+                "bad_name",
+                f"`{field['name']}` is declared `from arg \"{flag}\"`, which is "
+                "not a flag a command line can give",
+                "a program flag is `--` followed by letters, digits, `_` and "
+                "`-`; `--help` lists the flags and is not one of them",
+                flag=flag)
+        if flag in fields:
+            raise _flag_refusal(
+                "shared",
+                f"`{fields[flag]['name']}` and `{field['name']}` are both "
+                f"declared `from arg \"{flag}\"`",
+                "one flag fills one field", flag=flag)
+        fields[flag] = field
+    return fields
+
+
+def _declared_flags_sentence(fields: dict) -> str:
+    if not fields:
+        return "it declares no flags"
+    names = [f"`{flag}`" for flag in fields]
+    listed = names[0] if len(names) == 1 else (
+        ", ".join(names[:-1]) + " and " + names[-1])
+    return f"the declared flags are {listed}"
+
+
+def _wants_program_help(argv) -> bool:
+    """Whether the program's words ask for its flag listing (`-- --help`)."""
+    return any(word in _HELP_WORDS for word in argv or [])
+
+
+def _read_program_flags(ir: dict, argv) -> dict:
+    """The text each given program flag carries, keyed by the flag, read from
+    the words after `--` (issue #3767). `--name value`, `--name=value` and a
+    bare `--name` for a `Bool` field (meaning true) are accepted.
+
+    An unknown flag, a flag given twice, a flag with no value or a word that is
+    not a flag refuses here, before boot, naming flags and positions but never
+    a value: a value may be a credential typed in the wrong place. Typing and
+    bounds are the declared-source preflight's, over the dict returned."""
+    fields = _flag_fields(ir)
+    values: dict = {}
+    words = list(argv or [])
+    at = 0
+    while at < len(words):
+        word = words[at]
+        at += 1
+        if not word.startswith("--") or word == "--":
+            raise _flag_refusal(
+                "not_flag",
+                f"word {at} after `--` is not a flag",
+                "a program flag starts with `--`; give a Bool `false` as "
+                "`--name=false`", word=at)
+        flag, has_value, text = word.partition("=")
+        field = fields.get(flag)
+        if field is None:
+            declared = _declared_flags_sentence(fields)
+            raise _flag_refusal(
+                "unknown",
+                f"the environment contract declares no `{flag}`; {declared}",
+                "a program flag is a boot component config field declared "
+                "`from arg \"--flag\"`; `-- --help` lists them",
+                flag=flag, declared=declared)
+        if flag in values:
+            raise _flag_refusal(
+                "twice", f"`{flag}` is given more than once",
+                f"give `{flag}` once", flag=flag)
+        if not has_value:
+            if field.get("type") == "Bool":
+                text = "true"
+            elif at < len(words) and not words[at].startswith("--"):
+                text = words[at]
+                at += 1
+            else:
+                raise _flag_refusal(
+                    "no_value", f"`{flag}` is given without a value",
+                    f"write `{flag} <value>` or `{flag}=<value>`", flag=flag)
+        values[flag] = text
+    return values
+
+
+def _program_flags_help(ir: dict) -> str:
+    """The `-- --help` listing: each declared flag with its field's type,
+    bound and default, all author-written source."""
+    fields = _flag_fields(ir)
+    boot = _boot_component(ir)
+    if not fields:
+        who = f"boot component {boot['name']}" if boot else "this program"
+        return (f"{who} declares no program flags (a config field "
+                "`from arg \"--flag\"` declares one)")
+    rows = []
+    for flag, field in fields.items():
+        type_name = field.get("type") or "?"
+        spelled = flag if type_name == "Bool" else f"{flag} <{type_name}>"
+        marks = [type_name]
+        if field.get("bound"):
+            marks[0] += f" {_bound_render(field['bound'])}"
+        default = field.get("default")
+        marks.append("required" if default is None
+                     else f"default {json.dumps(default)}")
+        if type_name == "Bool":
+            marks.append(f"a bare {flag} means true")
+        rows.append((spelled, f"{', '.join(marks)}  (config.{field['name']})"))
+    width = max(len(spelled) for spelled, _ in rows)
+    lines = [f"program flags of boot component {boot['name']}, given after `--`:"]
+    lines += [f"  {spelled.ljust(width)}  {text}" for spelled, text in rows]
+    return "\n".join(lines)
+
+
 
 def _required_config_problem(ir: dict, config: dict) -> str | None:
     """The mis-hosted required-config fields, as a diagnostic, or ``None``.
@@ -3701,6 +3861,17 @@ def run_command(args, hold_once: bool = False) -> int:
         refuse_admission(ir)
     except RevlError as exc:
         return _fail(str(exc), lifecycle.ADMISSION)
+    # issue #3767: the program's own flags, the words after `--`. `-- --help`
+    # lists the declared flags and boots nothing; an unknown or malformed flag
+    # refuses here, before anything is loaded.
+    try:
+        program_words = getattr(args, "program_args", None) or []
+        if _wants_program_help(program_words):
+            print(_program_flags_help(ir))
+            return 0
+        program_args = _read_program_flags(ir, program_words)
+    except RevlError as exc:
+        return _fail(str(exc), lifecycle.CONFIG)
     # issue #3185: `--policy` is the `revl audit --policy` gate, applied to
     # every tier before anything is imported or booted. A violation refuses
     # the run with the audit's own report.
@@ -3756,7 +3927,8 @@ def run_command(args, hold_once: bool = False) -> int:
     # the diagnostic available on an interpreter that has no cordis at all (the
     # same reason the required-config preflight lives here).
     try:
-        problem = _env_contract_problem(ir, env, config, environ=os.environ)
+        problem = _env_contract_problem(ir, env, config, environ=os.environ,
+                                        program_args=program_args)
     except RevlError as exc:
         return _fail(str(exc), lifecycle.CONFIG)
     if problem is not None:
@@ -3773,7 +3945,8 @@ def run_command(args, hold_once: bool = False) -> int:
                                       required=False)
     except RevlError as exc:
         return _fail(str(exc), lifecycle.CONFIG)
-    config = _merge_env(ir, env, config, environ=os.environ)
+    config = _merge_env(ir, env, config, environ=os.environ,
+                        program_args=program_args)
 
     # issue #1461: `--providers FILE` binds the composition's model crossings to
     # runtime adapters. Checked here, before the plan and before any runtime is
