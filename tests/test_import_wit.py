@@ -145,8 +145,10 @@ def test_resource_maps_to_the_acquire_returned_handle_model(tmp_path):
     # undo slot's one implicit binding — the acquired handle
     assert ("extern acquire fn descriptor_new(path: Str) -> Descriptor"
             " undo descriptor_drop(result)") in source
-    # the destructor is a declared extern, so the undo's callee is checked
-    assert "extern emission fn descriptor_drop(self: Descriptor)" in source
+    # the destructor is a declared extern, so the undo's callee is checked;
+    # it is the release half of the bracket, `acquire` with a terminal undo
+    assert ("extern acquire fn descriptor_drop(self: Descriptor) -> Unit"
+            " undo descriptor_settled()") in source
     assert "crosses a seam by proxy not by copy (distribute.py)" in source
 
     ir = _compile(source, tmp_path)
@@ -163,6 +165,63 @@ def test_resource_maps_to_the_acquire_returned_handle_model(tmp_path):
     verdict = distributability(ir)["Filesystem"]
     assert verdict["verdict"] == "address-space-bound"
     assert any("Descriptor" in reason for reason in verdict["reasons"])
+
+
+_ACQUIRES_DESCRIPTOR = ('component Painter {\n'
+                        '  let ctx = effect descriptor_new("p") undo descriptor_drop(ctx)\n'
+                        '}\n')
+
+
+def test_resource_destructor_is_acquire_with_terminal_undo(tmp_path):
+    """The WIT destructor is the release half of the bracket the constructor
+    opens: `acquire` with a terminal `undo r_settled()`, the stdlib's
+    spelling for a release (socket_shut, channel_shut). A component can
+    acquire the resource, and nothing but that binding's undo can drop it."""
+    source = import_wit_file(str(FIXTURES / "resource.wit"))
+    assert ("extern acquire fn descriptor_drop(self: Descriptor) -> Unit"
+            " undo descriptor_settled()") in source
+    assert "extern pure fn descriptor_settled() -> Unit" in source
+    assert ("destructor `descriptor_drop` classified `acquire` by the resource "
+            "mapping, terminal undo `descriptor_settled`") in source
+    _compile(source + _ACQUIRES_DESCRIPTOR, tmp_path)
+    leak = "fn leak(d: Descriptor) -> Unit = descriptor_drop(d)\n"
+    with pytest.raises(RevlError, match="cannot be called in the body of fn `leak`"):
+        _compile(source + leak + _ACQUIRES_DESCRIPTOR, tmp_path, "leak.rvl")
+
+
+@pytest.mark.parametrize("backend", ["py", "ts", "rust", "wasm"])
+def test_the_acquiring_component_compiles_on_every_backend(backend, tmp_path):
+    source = import_wit_file(str(FIXTURES / "resource.wit"), backend=backend)
+    assert f"extern pure fn descriptor_settled() -> Unit\n  = @{backend} " in source
+    _compile(source + _ACQUIRES_DESCRIPTOR, tmp_path)
+
+
+def test_resource_method_named_settled_does_not_collide(tmp_path):
+    wit = ("package example:files@0.1.0;\ninterface filesystem {\n"
+           "  resource descriptor { constructor(path: string); settled: func() -> u64; }\n}\n")
+    source = import_wit(wit, backend="py")
+    assert "extern pure fn descriptor_settled() -> Unit" in source
+    assert "extern emission fn wit_filesystem_descriptor_settled(self: Descriptor)" in source
+    _compile(source + _ACQUIRES_DESCRIPTOR, tmp_path)
+
+
+@pytest.mark.parametrize("free", ["new", "drop", "settled"])
+def test_generated_top_level_extern_names_collide_loudly(free):
+    """Resource `wit-foo` in interface `foo` generates `wit_foo_new`,
+    `wit_foo_drop` and `wit_foo_settled`; a free function `new`, `drop` or
+    `settled` in `foo` generates the same extern name. The importer refuses
+    it, naming both WIT items, rather than emitting a file that will not
+    compile."""
+    with pytest.raises(RevlError) as excinfo:
+        import_wit("package a:b;\ninterface foo {\n"
+                   "  resource wit-foo { constructor(); }\n"
+                   f"  {free}: func();\n}}\n", filename="bad.wit")
+    error = excinfo.value
+    assert error.code == "WIT_NAME_COLLISION"
+    assert error.plain
+    message = str(error)
+    assert f"both generate the extern `wit_foo_{free}`" in message
+    assert "resource `wit-foo`" in message and f"`foo.{free}`" in message
 
 
 def test_borrow_and_own_map_to_the_handle_type(tmp_path):
