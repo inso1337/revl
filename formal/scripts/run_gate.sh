@@ -477,6 +477,10 @@ python3 scripts/axioms_gate.py \
   RevL.G4Witnessed.corpus_columns_decided \
   RevL.G4Witnessed.corpus_sites_decided \
   RevL.G4Witnessed.corpus_flip_is_the_undo_column \
+  RevL.G4Witnessed.mem_bodySites_then \
+  RevL.G4Witnessed.mem_bodySites_else \
+  RevL.G4Witnessed.arm_site_refused \
+  RevL.G4Witnessed.arm_walk_not_vacuous \
   RevL.G4Witnessed.witnessed_site_undo_not_vacuous \
   RevL.A5.registersB_iff \
   RevL.A5.claimsNothingB_iff \

@@ -564,6 +564,10 @@ Two caveats, so the table is not read wider than it is:
 | `RevL.G4Witnessed.corpus_sites_decided` | G4 witnessed site `undo` on the corpus — the corpus shapes | **proved** | none | the corpus file shapes: both refused files' sites `false`, the admitted twin and the verified witnessed method `true` |
 | `RevL.G4Witnessed.corpus_flip_is_the_undo_column` | G4 witnessed site `undo` on the corpus — the flip | **proved** | none | the refused and admitted corpus shapes share head and classification and differ only in the `undo` column, so no `witnessed` extern is refused for being witnessed |
 | `RevL.G4Witnessed.witnessed_site_undo_not_vacuous` | G4 witnessed site `undo` on the corpus — non-vacuity | **proved** | none | the corpus's own columns decided at four polarities and the refused shape ADMITTED under each of the two mutations (`undo` emptied, classification moved off `witnessed`), so the `SW` row is mutation-sensitive in every direction |
+| `RevL.G4Witnessed.mem_bodySites_then` | G4 witnessed site `undo` under an `if` arm (issue #3339), the walk, `then` arm | **proved** | `propext` | a site in the `then` arm of an `if` is a site of any body holding that `if`, wherever the `if` sits |
+| `RevL.G4Witnessed.mem_bodySites_else` | G4 witnessed site `undo` under an `if` arm (issue #3339), the walk, `else` arm | **proved** | `propext` | a site in the `else` arm is gathered the same way, including one in an `if` nested in an `else` |
+| `RevL.G4Witnessed.arm_site_refused` | G4 witnessed site `undo` under an `if` arm (issue #3339), the refusal | **proved** | `propext` | an illegal site under either arm refuses the body, so the in-arm fixture is refused by the rule the top-level sites already use |
+| `RevL.G4Witnessed.arm_walk_not_vacuous` | G4 witnessed site `undo` under an `if` arm (issue #3339), non-vacuity | **proved** | `propext` | the in-arm fixture's body is refused by the arm walk, admitted once the arm's `undo` is emptied, and admitted by the top-level walk, which gathers no site from it: that last case is the `missed-G4` the arm walk closes. The same site in an `else` arm, and in an `if` nested in an `else` (an else-if chain), is refused by the arm walk and missed by the top-level walk |
 (`propext` / `Quot.sound` are Lean's standard foundation axioms; the gate
 whitelists exactly those three.)
 
@@ -2019,7 +2023,7 @@ and the census total are built on.
 | `missed-G1-coverage` | 0 | **FATAL** |
 | `missed-G1-coverage-observation` | 0 | **FATAL** |
 | `missed-G2` | 0 | **FATAL** |
-| `missed-G4` | 1 | **FATAL** |
+| `missed-G4` | 0 | **FATAL** |
 | `missed-G5` | 0 | **FATAL** |
 | `missed-G6` | 0 | **FATAL** |
 | `missed-G9` | 0 | **FATAL** |
@@ -2040,11 +2044,6 @@ holds equal to its bucket in both directions; `python3
 formal/harness/diff_corpus.py --show-ledger` prints them, sorted,
 without running the corpus. A list here put two pull requests that each
 added a name next to the other's in conflict (issue #1768).
-
-The files in a FATAL bucket, which is empty on every run that passes the
-gate:
-
-- `missed-G4`: `tests/fixtures/effect_statement_rules/g4_witnessed_site_undo_in_arm.rvl`
 
 `agree-G5` says which row saw the crossing: the `U5` registration count,
 or the `G` row refusing the component through the marker rule.
