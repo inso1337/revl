@@ -603,7 +603,9 @@ but not seen. Every instance was closed. Representative fixes:
 - `stdlib/shell.rvl` runs a host command as an argv list (part of #3511): the
   `Procs` service (`run`, `run_all`, `start`, `signal`, `wait`, `read_out`),
   each verb one `proc.*` token, provided by the `ProcHost` row on py and ts.
-  The row's `allow` bounds argv[0] before anything is forked, environment and
+  The row's `allow` bounds argv[0] before anything is forked, written in the
+  boot contract's bound grammar (`allow: [in ["pytest"], under "/usr/bin/"]`,
+  now accepted as a row config list item and typed `Bound`); environment and
   working directory are stated per command, the time bound is required, and
   the outcome tells an exit code from a signal from the bound. Every child is
   its own process group; a timeout or the row's teardown kills the group, and

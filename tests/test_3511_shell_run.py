@@ -12,10 +12,16 @@ bound; `start` gives a handle on a running child. `ProcHost` provides it over
   4. a started child writing 1 MiB completes, and `read_out` drains it;
   5. a child left running at teardown is reported as residue, then reaped,
      and so is the live group of a child whose leader was already reaped;
-  6. an argv[0] outside the row's `allow` is `Err` and nothing is forked;
+  6. an argv[0] outside the row's `allow` is `Err` and nothing is forked; the
+     row writes `allow` in the boot contract's bound grammar, a relative
+     `under` prefix or argv[0] path is refused, a bare name runs as the
+     absolute path found on revl's own PATH, and a symlink cannot lead `cwd`
+     out of `cwd_under`;
   7. argv is never re-parsed by a shell;
   8. the environment and the working directory are the command's own;
-  9. `revl audit` lists every verb with its `proc.*` token, and `sh` is still
+  9. the capture bound is on what is held, `wait` forgets a finished child,
+     and a bound above 24 hours is refused;
+ 10. `revl audit` lists every verb with its `proc.*` token, and `sh` is still
      the opaque `emission` it was; the ts tier refs every extern.
 
 Every test fails on the base commit: `Procs`, `ProcHost` and the table do not
@@ -50,6 +56,16 @@ needs_cordis = pytest.mark.skipif(
     reason="the provider runs in a live cordis-py session; install it with "
            "`sh backends/python/setup.sh` and run under its venv",
 )
+
+
+def IN(*values) -> dict:
+    """`in [...]` as the compiler lowers it."""
+    return {"kind": "in", "values": list(values)}
+
+
+def UNDER(prefix: str) -> dict:
+    """`under "<prefix>"` as the compiler lowers it."""
+    return {"kind": "under", "prefix": prefix}
 
 
 def _cmd(argv, *, cwd="", env=None, inherit_env=False, timeout_ms=5000,
@@ -102,7 +118,7 @@ class Host:
 def host_factory(tmp_path):
     made: list[Host] = []
 
-    def make(allow=("sh",), cwd_under=None) -> Host:
+    def make(allow=(IN("sh"),), cwd_under=None) -> Host:
         host = Host(allow, str(tmp_path) if cwd_under is None else cwd_under)
         made.append(host)
         return host
@@ -300,7 +316,7 @@ def test_revl_run_reports_a_child_left_at_teardown_then_reaps_it(tmp_path):
     import subprocess
     (tmp_path / "leaver.rvl").write_text(LEAVER, encoding="utf-8")
     (tmp_path / "config.json").write_text(json.dumps(
-        {"ProcHost": {"allow": ["sh"], "cwd_under": str(tmp_path)}}), encoding="utf-8")
+        {"ProcHost": {"allow": [IN("sh")], "cwd_under": str(tmp_path)}}), encoding="utf-8")
     done = subprocess.run(
         [sys.executable, "-m", "revl", "run", "--config", "config.json", "leaver.rvl",
          str(SHELL)],
@@ -330,7 +346,7 @@ def _read_until(host: Host, child, mark: str, seconds: float = 5.0) -> str:
 @needs_cordis
 def test_an_argv0_outside_allow_is_refused_and_nothing_is_forked(host_factory, tmp_path):
     marker = tmp_path / "forked"
-    host = host_factory(allow=("/bin/",))
+    host = host_factory(allow=(UNDER("/bin/"),))
     for argv in (["touch", str(marker)],
                  ["/usr/bin/touch", str(marker)],
                  ["/bin/../usr/bin/touch", str(marker)]):
@@ -356,7 +372,7 @@ def test_a_refused_command_never_reaches_the_fork(tmp_path, monkeypatch):
     import revl_shell_host as h
     forks: list = []
     monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: forks.append(a))
-    table = h.open_table(["/bin/echo"], str(tmp_path))
+    table = h.open_table([IN("/bin/echo")], str(tmp_path))
     raw = h.run_argv(table, _cmd(["/bin/sh", "-c", "true"]))
     assert raw["ok"] is False
     assert forks == [] and table.spawned == 0
@@ -366,7 +382,7 @@ def test_a_refused_command_never_reaches_the_fork(tmp_path, monkeypatch):
 @needs_cordis
 def test_argv_is_never_parsed_by_a_shell(host_factory, tmp_path):
     marker = tmp_path / "injected"
-    host = host_factory(allow=("printf",))
+    host = host_factory(allow=(IN("printf"),))
     hostile = f"a b; touch {marker} $(touch {marker}) `touch {marker}`"
     got = host.call("run", _cmd(["printf", "%s|", hostile, "two words"], inherit_env=True))
     assert got.value["out"] == f"{hostile}|two words|"
@@ -379,7 +395,7 @@ def test_the_commands_path_cannot_swap_the_admitted_program(host_factory, tmp_pa
     fake = tmp_path / "printf"
     fake.write_text(f"#!/bin/sh\ntouch {marker}\n", encoding="utf-8")
     fake.chmod(0o755)
-    host = host_factory(allow=("printf",))
+    host = host_factory(allow=(IN("printf"),))
     got = host.call("run", _cmd(["printf", "real"], env={"PATH": str(tmp_path)}))
     assert got.value["out"] == "real"
     assert not marker.exists()
@@ -388,7 +404,7 @@ def test_the_commands_path_cannot_swap_the_admitted_program(host_factory, tmp_pa
 @needs_cordis
 def test_the_environment_is_the_commands_own(host_factory, monkeypatch):
     monkeypatch.setenv("REVL_3511_PARENT_ONLY", "leak")
-    host = host_factory(allow=("/usr/bin/env",))
+    host = host_factory(allow=(IN("/usr/bin/env"),))
     alone = host.call("run", _cmd(["/usr/bin/env"], env={"WHO": "revl"}))
     assert alone.value["out"].splitlines() == ["WHO=revl"]
     laid = host.call("run", _cmd(["/usr/bin/env"], env={"WHO": "revl"}, inherit_env=True))
@@ -401,7 +417,7 @@ def test_the_working_directory_is_stated_and_confined(host_factory, tmp_path):
     inside = tmp_path / "inside"
     inside.mkdir()
     real = os.path.realpath(inside)
-    host = host_factory(allow=("/bin/pwd",))
+    host = host_factory(allow=(IN("/bin/pwd"),))
     here = host.call("run", _cmd(["/bin/pwd"], cwd=str(inside)))
     assert os.path.realpath(here.value["out"].strip()) == real
     root = host.call("run", _cmd(["/bin/pwd"]))
@@ -418,6 +434,168 @@ def test_no_working_directory_is_refused_not_inherited(host_factory):
     got = host.call("run", _cmd(["sh", "-c", "pwd"]))
     assert _tag(got) == "Err"
     assert "no working directory" in got.value
+
+
+# ---------------------------------------------------------------------------
+# the row's `allow` in the boot contract's bound grammar
+# ---------------------------------------------------------------------------
+
+ROW = """
+composition App {
+  row @proc from "stdlib/shell.rvl" provides proc
+    config { allow: [under "/usr/bin/", in ["sh", "/bin/pwd"]], cwd_under: "%s" }
+}
+"""
+
+
+def test_a_row_writes_allow_in_the_bound_grammar(tmp_path):
+    from revl.composition import resolve_file
+    doc = tmp_path / "app.rvl"
+    doc.write_text(ROW % tmp_path, encoding="utf-8")
+    (row,) = resolve_file(str(doc), str(tmp_path)).rows
+    assert row.config["allow"] == [UNDER("/usr/bin/"), IN("sh", "/bin/pwd")]
+
+
+@pytest.mark.parametrize("allow", ['["sh"]', '[under "tools/"]', '[in ["sh"], "sh"]'])
+def test_a_row_allow_outside_the_bound_grammar_is_refused(tmp_path, allow):
+    from revl.composition import resolve_file
+    from revl.errors import RevlError
+    doc = tmp_path / "app.rvl"
+    doc.write_text(f"""
+composition App {{
+  row @proc from "stdlib/shell.rvl" provides proc config {{ allow: {allow} }}
+}}
+""", encoding="utf-8")
+    with pytest.raises(RevlError) as caught:
+        resolve_file(str(doc), str(tmp_path))
+    text = str(caught.value)
+    assert ("relative prefix" in text) if "under" in allow else ("List[Bound]" in text), text
+
+
+@needs_cordis
+def test_the_row_config_reaches_the_table(tmp_path):
+    from revl.composition import compile_composition
+    from revl.mcp.session import Session
+    doc = tmp_path / "app.rvl"
+    doc.write_text(ROW % tmp_path, encoding="utf-8")
+    session = Session()
+    session.load(compile_composition(str(doc), str(tmp_path)))
+    try:
+        ok = session.call("proc", "run", [_cmd(["/bin/pwd"])], raw=True)["result"]
+        assert os.path.realpath(ok.value["out"].strip()) == os.path.realpath(tmp_path)
+        no = session.call("proc", "run", [_cmd(["/bin/echo", "x"])], raw=True)["result"]
+        assert _tag(no) == "Err"
+        assert 'under "/usr/bin/", in ["sh", "/bin/pwd"]' in no.value
+    finally:
+        session.unload()
+
+
+# ---------------------------------------------------------------------------
+# security review: paths, PATH, symlinks, the capture bound, wait, the bound
+# ---------------------------------------------------------------------------
+
+def _host():
+    import revl_shell_host as h
+    return h
+
+
+def test_a_relative_under_prefix_or_path_is_refused(tmp_path):
+    h = _host()
+    for allow in ([UNDER("tools/")], [IN("tools/x")]):
+        with pytest.raises(ValueError):
+            h.open_table(allow, str(tmp_path))
+    (tmp_path / "tools").mkdir()
+    marker = tmp_path / "ran"
+    tool = tmp_path / "tools" / "x"
+    tool.write_text(f"#!/bin/sh\ntouch {marker}\n", encoding="utf-8")
+    tool.chmod(0o755)
+    table = h.open_table([UNDER(str(tmp_path) + "/")], str(tmp_path))
+    try:
+        raw = h.run_argv(table, _cmd(["tools/x"], cwd=str(tmp_path)))
+        assert raw["ok"] is False and "is a relative path" in raw["why"]
+        assert not marker.exists() and table.spawned == 0
+    finally:
+        h.close_table(table)
+
+
+def test_a_relative_path_entry_on_revls_path_is_skipped(tmp_path, monkeypatch):
+    h = _host()
+    marker = tmp_path / "swapped"
+    fake = tmp_path / "printf"
+    fake.write_text(f"#!/bin/sh\ntouch {marker}\n", encoding="utf-8")
+    fake.chmod(0o755)
+    # `.` first on revl's own PATH, run from the directory holding the fake
+    monkeypatch.setenv("PATH", "." + os.pathsep + os.environ["PATH"])
+    monkeypatch.chdir(tmp_path)
+    table = h.open_table([IN("printf")], str(tmp_path))
+    try:
+        raw = h.run_argv(table, _cmd(["printf", "real"]))
+        assert raw["out"] == "real"
+        assert not marker.exists()
+    finally:
+        h.close_table(table)
+
+
+def test_a_symlink_cannot_lead_cwd_out_of_cwd_under(tmp_path):
+    h = _host()
+    (tmp_path / "work").mkdir()
+    (tmp_path / "outside").mkdir()
+    (tmp_path / "work" / "esc").symlink_to(tmp_path / "outside")
+    table = h.open_table([IN("/bin/pwd")], str(tmp_path / "work"))
+    try:
+        raw = h.run_argv(table, _cmd(["/bin/pwd"], cwd=str(tmp_path / "work" / "esc")))
+        assert raw["ok"] is False and "is outside the row's cwd_under" in raw["why"]
+        assert table.spawned == 0
+    finally:
+        h.close_table(table)
+
+
+def test_the_capture_bound_is_on_what_is_held(tmp_path):
+    h = _host()
+    table = h.open_table([IN("sh")], str(tmp_path))
+    total = h.OUT_BOUND + 4 * 1024 * 1024
+    try:
+        child = h.start(table, _cmd(["sh", "-c", f"head -c {total} /dev/zero | tr '\\0' a"],
+                                    timeout_ms=60000))["child"]
+        got = 0
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            got += len(h.read_out(table, child, 1 << 20))
+            ended = h.wait(table, child, 20)
+            if ended["done"]:
+                got += len(ended["out"])      # what read_out had not consumed
+                break
+        assert got == total
+        assert "dropped" not in ended["out"]
+    finally:
+        h.close_table(table)
+
+
+def test_wait_forgets_a_finished_child(tmp_path):
+    h = _host()
+    table = h.open_table([IN("sh")], str(tmp_path))
+    try:
+        child = h.start(table, _cmd(["sh", "-c", "echo done"]))["child"]
+        first = h.wait(table, child, 5000)
+        assert first["done"] and first["out"] == "done\n"
+        assert child not in table.children
+        again = h.wait(table, child, 10)
+        assert again["ok"] is False and "no child" in again["why"]
+    finally:
+        h.close_table(table)
+
+
+@pytest.mark.parametrize("timeout_ms", [24 * 60 * 60 * 1000 + 1, 2 ** 62])
+def test_a_bound_above_the_maximum_is_refused(tmp_path, timeout_ms):
+    h = _host()
+    table = h.open_table([IN("sh")], str(tmp_path))
+    try:
+        for verb in (h.run_argv, h.start):
+            raw = verb(table, _cmd(["sh", "-c", "true"], timeout_ms=timeout_ms))
+            assert raw["ok"] is False and "maximum" in raw["why"]
+        assert table.spawned == 0
+    finally:
+        h.close_table(table)
 
 
 # ---------------------------------------------------------------------------

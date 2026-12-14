@@ -18,7 +18,12 @@
 //      live group of a child whose leader was already reaped;
 //   6. an argv[0] outside `allow` is refused and nothing is forked;
 //   7. argv is never re-parsed by a shell;
-//   8. the environment and the working directory are the command's own.
+//   8. the environment and the working directory are the command's own;
+//   9. a relative `under` prefix or argv[0] path is refused, a bare name runs
+//      as the absolute path found on revl's own PATH (relative entries
+//      skipped), and a symlink cannot lead `cwd` out of `cwd_under`;
+//  10. the capture bound is on what is held, `wait` forgets a finished child,
+//      and a bound above 24 hours is refused.
 // Then the same through `stdlib/shell.rvl` itself, emitted for this tier and
 // plugged into a cordis Context, and the module loaded the way the emitted
 // thunk loads it, under plain node.
@@ -31,8 +36,8 @@ import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { pythonInterpreter } from '../scripts/emit-fixtures.ts'
 import {
-  type Cmd, type Table, closeTable, openTable, readOut, residue, runAll, runArgv, signal,
-  spawnedCount, start, wait,
+  type Bound, type Cmd, MAX_TIMEOUT_MS, OUT_BOUND, type Table, closeTable, openTable, readOut,
+  residue, runAll, runArgv, signal, spawnedCount, start, wait,
 } from '../revl_shell_host_ts.ts'
 
 const BACKEND = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -48,7 +53,11 @@ afterEach(() => {
   dir = ''
 })
 
-function table(allow: string[] = ['sh'], cwdUnder?: string): Table {
+/** `in [...]` and `under "<prefix>"` as the compiler lowers them. */
+const IN = (...values: string[]): Bound => ({ kind: 'in', values })
+const UNDER = (prefix: string): Bound => ({ kind: 'under', prefix })
+
+function table(allow: Bound[] = [IN('sh')], cwdUnder?: string): Table {
   dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'revl-3511-')))
   const t = openTable(allow, cwdUnder ?? dir)
   made.push(t)
@@ -181,7 +190,7 @@ describe('start: the handle', () => {
 
 describe('the gates', () => {
   it('an argv[0] outside allow is refused and nothing is forked', () => {
-    const t = table(['/bin/'])
+    const t = table([UNDER('/bin/')])
     const marker = path.join(dir, 'forked')
     for (const argv0 of ['touch', '/usr/bin/touch', '/bin/../usr/bin/touch']) {
       for (const got of [runArgv(t, cmd([argv0, marker])), start(t, cmd([argv0, marker]))]) {
@@ -201,7 +210,7 @@ describe('the gates', () => {
   })
 
   it('argv is never parsed by a shell', () => {
-    const t = table(['printf'])
+    const t = table([IN('printf')])
     const marker = path.join(dir, 'injected')
     const hostile = `a b; touch ${marker} $(touch ${marker}) \`touch ${marker}\``
     const got = runArgv(t, cmd(['printf', '%s|', hostile, 'two words'], { inherit_env: true }))
@@ -210,7 +219,7 @@ describe('the gates', () => {
   })
 
   it("the command's PATH cannot swap the admitted program", () => {
-    const t = table(['printf'])
+    const t = table([IN('printf')])
     const marker = path.join(dir, 'swapped')
     fs.writeFileSync(path.join(dir, 'printf'), `#!/bin/sh\ntouch ${marker}\n`, { mode: 0o755 })
     const got = runArgv(t, cmd(['printf', 'real'], { env: new Map([['PATH', dir]]) }))
@@ -221,7 +230,7 @@ describe('the gates', () => {
   it("the environment is the command's own", () => {
     process.env.REVL_3511_PARENT_ONLY = 'leak'
     try {
-      const t = table(['/usr/bin/env'])
+      const t = table([IN('/usr/bin/env')])
       const alone = runArgv(t, cmd(['/usr/bin/env'], { env: new Map([['WHO', 'revl']]) }))
       expect(alone.out.split('\n').filter(Boolean)).toEqual(['WHO=revl'])
       const laid = runArgv(t, cmd(['/usr/bin/env'], { env: new Map([['WHO', 'revl']]), inherit_env: true }))
@@ -233,7 +242,7 @@ describe('the gates', () => {
   })
 
   it('the working directory is stated and confined', () => {
-    const t = table(['/bin/pwd'])
+    const t = table([IN('/bin/pwd')])
     const inside = path.join(dir, 'inside')
     fs.mkdirSync(inside)
     expect(fs.realpathSync(runArgv(t, cmd(['/bin/pwd'], { cwd: inside })).out.trim())).toBe(inside)
@@ -245,9 +254,94 @@ describe('the gates', () => {
   })
 
   it('no working directory is refused, not inherited', () => {
-    const got = runArgv(table(['sh'], ''), cmd(['sh', '-c', 'pwd']))
+    const got = runArgv(table([IN('sh')], ''), cmd(['sh', '-c', 'pwd']))
     expect(got.ok).toBe(false)
     expect(got.why).toContain('no working directory')
+  })
+})
+
+describe('the security review', () => {
+  it('a relative under prefix or argv[0] path is refused', () => {
+    expect(() => openTable([UNDER('tools/')], '/')).toThrow(/relative prefix/)
+    expect(() => openTable([IN('tools/x')], '/')).toThrow(/relative path/)
+    const t = table([UNDER('/')])
+    fs.mkdirSync(path.join(dir, 'tools'))
+    const marker = path.join(dir, 'ran')
+    fs.writeFileSync(path.join(dir, 'tools', 'x'), `#!/bin/sh\ntouch ${marker}\n`, { mode: 0o755 })
+    const got = runArgv(t, cmd(['tools/x'], { cwd: dir }))
+    expect(got.ok).toBe(false)
+    expect(got.why).toContain('is a relative path')
+    expect(fs.existsSync(marker)).toBe(false)
+    expect(spawnedCount(t)).toBe(0)
+  })
+
+  it("a relative entry on revl's PATH is skipped", () => {
+    const t = table([IN('printf')])
+    const marker = path.join(dir, 'swapped')
+    fs.writeFileSync(path.join(dir, 'printf'), `#!/bin/sh\ntouch ${marker}\n`, { mode: 0o755 })
+    const saved = process.env.PATH
+    process.env.PATH = `.${path.delimiter}${saved}`
+    const cwd = process.cwd()
+    try {
+      process.chdir(dir)
+      const got = runArgv(t, cmd(['printf', 'real']))
+      expect(got.out).toBe('real')
+    } finally {
+      process.chdir(cwd)
+      process.env.PATH = saved
+    }
+    expect(fs.existsSync(marker)).toBe(false)
+  })
+
+  it('a symlink cannot lead cwd out of cwd_under', () => {
+    table([IN('/bin/pwd')])            // makes `dir`
+    fs.mkdirSync(path.join(dir, 'work'))
+    fs.mkdirSync(path.join(dir, 'outside'))
+    fs.symlinkSync(path.join(dir, 'outside'), path.join(dir, 'work', 'esc'))
+    const w = openTable([IN('/bin/pwd')], path.join(dir, 'work'))
+    made.push(w)
+    const got = runArgv(w, cmd(['/bin/pwd'], { cwd: path.join(dir, 'work', 'esc') }))
+    expect(got.ok).toBe(false)
+    expect(got.why).toContain("is outside the row's cwd_under")
+    expect(spawnedCount(w)).toBe(0)
+  })
+
+  it('the capture bound is on what is held, so read_out keeps a stream going', () => {
+    const t = table()
+    const total = OUT_BOUND + 4 * 1024 * 1024
+    const { child } = start(t, cmd(['sh', '-c', `head -c ${total} /dev/zero | tr '\\0' a`],
+      { timeout_ms: 60000n }))
+    let got = 0
+    let ended = wait(t, child, 0n)
+    const deadline = Date.now() + 30000
+    while (Date.now() < deadline) {
+      got += readOut(t, child, 1048576n).length
+      ended = wait(t, child, 20n)
+      if (ended.done) { got += ended.out.length; break }
+    }
+    expect(got).toBe(total)
+    expect(ended.out).not.toContain('dropped')
+  })
+
+  it('wait forgets a finished child', () => {
+    const t = table()
+    const { child } = start(t, cmd(['sh', '-c', 'echo done']))
+    expect(wait(t, child, 5000n)).toMatchObject({ done: true, out: 'done\n' })
+    const again = wait(t, child, 10n)
+    expect(again.ok).toBe(false)
+    expect(again.why).toContain('no child')
+  })
+
+  it('a bound above the maximum is refused', () => {
+    const t = table()
+    for (const timeout of [BigInt(MAX_TIMEOUT_MS) + 1n, 2n ** 62n]) {
+      for (const got of [runArgv(t, cmd(['sh', '-c', 'true'], { timeout_ms: timeout })),
+        start(t, cmd(['sh', '-c', 'true'], { timeout_ms: timeout }))]) {
+        expect(got.ok).toBe(false)
+        expect(got.why).toContain('maximum')
+      }
+    }
+    expect(spawnedCount(t)).toBe(0)
   })
 })
 
@@ -280,7 +374,7 @@ describe('the emitted provider', () => {
     const mod = await import(emitShell())
     dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'revl-3511-')))
     const ctx = new Context()
-    const fiber = ctx.plugin(mod.ProcHost, { allow: ['sh'], cwd_under: dir })
+    const fiber = ctx.plugin(mod.ProcHost, { allow: [IN('sh')], cwd_under: dir })
     await fiber.await()
     const proc = (ctx as unknown as Record<string, {
       run(c: Cmd): { kind: string, value: { ended: { kind: string, value?: bigint }, out: string } | string }
@@ -316,7 +410,7 @@ describe('the module the emitted thunk loads', () => {
       "for (const s of ['openTable', 'closeTable', 'settled', 'runArgv', 'runAll', 'start',",
       "                 'signal', 'wait', 'readOut'])",
       "  if (typeof m[s] !== 'function') throw new Error(s + ' is not a function')",
-      "const t = m.openTable(['sh'], '/')",
+      "const t = m.openTable([{ kind: 'in', values: ['sh'] }], '/')",
       "const r = m.runArgv(t, { argv: ['sh', '-c', 'echo ok'], cwd: '', env: new Map(),",
       '  inherit_env: false, timeout_ms: 5000n, merge_err: false })',
       "if (r.out !== 'ok\\n') throw new Error('runArgv under plain node: ' + JSON.stringify(r.out))",

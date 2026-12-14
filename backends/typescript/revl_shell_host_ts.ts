@@ -12,12 +12,15 @@
 // `receiveMessageOnPort`), bounded by the command's own bound.
 //
 // Before anything reaches the worker, `plan` checks the command against the
-// row: argv[0] inside `allow` (the boot-contract bound: an entry ending in `/`
-// is `under` that prefix by the boot contract's lexical rule, any other entry
-// is `in`, that exact argv[0], a bare name found on revl's own PATH), a bound
-// above 0, a working directory stated (the command's `cwd` or the row's
-// `cwd_under`, and under `cwd_under` when that is set), and environment names
-// that are names. A refused command is never forked.
+// row. `allow` is written in the boot contract's bound grammar: an absolute
+// argv[0] is admitted by an `under` prefix (the boot contract's lexical rule)
+// or an `in` listing, and the normalised path checked is the one executed; a
+// bare name is admitted by an `in` listing and resolved on the absolute
+// entries of revl's own PATH; a relative path is refused. The bound is above 0
+// and at most 24 hours. The working directory is stated (the command's
+// absolute `cwd` or the row's `cwd_under`) and, resolved with its symlinks,
+// stays under `cwd_under` when that is set. Environment names are names. A
+// refused command is never forked.
 //
 // Each child is spawned `detached` (its own session and process group, the
 // leader's pid as the group id) with stdin ignored, from an argv array with no
@@ -57,8 +60,14 @@ export interface Raw {
 
 export interface ResidueRecord { pgid: number, argv0: string, leader: 'running' | 'reaped', line?: string }
 
+/** One `allow` entry as the compiler lowers the boot contract's bound
+ * grammar: `under "<prefix>"` and `in [...]`. */
+export type Bound = { kind: 'under', prefix: string } | { kind: 'in', values: string[] }
+
+type Checked = { kind: 'under', prefix: string } | { kind: 'in', values: string[] }
+
 export interface Table {
-  allow: string[]
+  allow: Checked[]
   cwdUnder: string
   closed: boolean
   worker: Worker
@@ -78,9 +87,11 @@ interface Planned {
 
 // ------------------------------------------------------------------ the checks
 
+/** The longest bound a command may state: 24 hours. */
+export const MAX_TIMEOUT_MS = 24 * 60 * 60 * 1000
+
 /** Why `value` escapes `under "<prefix>"`, or null: the boot contract's lexical
- * rule (no `..` segment, absolute only under an absolute prefix). A symlink
- * inside the prefix still points wherever it points. */
+ * rule (no `..` segment, absolute only under an absolute prefix). */
 export function under(value: string, prefix: string): string | null {
   const parts = value.replace(/\\/g, '/').split('/').filter((p) => p !== '')
   if (parts.some((p) => p === '..')) return 'it walks up out of the prefix with `..`'
@@ -93,19 +104,42 @@ export function under(value: string, prefix: string): string | null {
   return 'it is outside the prefix'
 }
 
-/** One `allow` entry, read as a boot-contract bound. */
-export function boundAdmits(entry: string, argv0: string): boolean {
-  if (entry === '') return false
-  if (entry.endsWith('/')) return under(argv0, entry) === null
-  return argv0 === entry
-}
-
-function renderAllow(allow: string[]): string {
-  if (allow.length === 0) return "nothing (the row's `allow` is empty)"
-  return allow.map((a) => (a.endsWith('/') ? `under "${a}"` : `in ["${a}"]`)).join(', ')
-}
-
 const q = (s: string) => JSON.stringify(s)
+
+/** The row's `allow`, checked; throws, which fails the row's acquire by name.
+ * An `under` prefix must be absolute; an `in` value is a bare name or an
+ * absolute path, never a relative path a working directory could redirect. */
+function bounds(allow: unknown): Checked[] {
+  const out: Checked[] = []
+  for (const entry of (allow ?? []) as Record<string, unknown>[]) {
+    const kind = entry && typeof entry === 'object' ? entry.kind : undefined
+    if (kind === 'under' && typeof entry.prefix === 'string') {
+      if (!path.isAbsolute(entry.prefix)) {
+        throw new Error(`allow: \`under "${entry.prefix}"\` is a relative prefix; a prefix is an absolute path`)
+      }
+      out.push({ kind: 'under', prefix: entry.prefix })
+    } else if (kind === 'in' && Array.isArray(entry.values)) {
+      for (const value of entry.values) {
+        if (typeof value !== 'string' || value === '') {
+          throw new Error(`allow: \`in\` holds ${q(String(value))}, which is not a program name or path`)
+        }
+        if (value.includes('/') && !path.isAbsolute(value)) {
+          throw new Error(`allow: \`in\` holds ${q(value)}, a relative path; name a program or give an absolute path`)
+        }
+      }
+      out.push({ kind: 'in', values: (entry.values as string[]).map((v) => (v.includes('/') ? path.normalize(v) : v)) })
+    } else {
+      throw new Error(`allow: ${q(JSON.stringify(entry))} is not a bound; write \`under "<prefix>"\` or \`in [...]\``)
+    }
+  }
+  return out
+}
+
+function renderAllow(allow: Checked[]): string {
+  if (allow.length === 0) return "nothing (the row's `allow` is empty)"
+  return allow.map((b) => (b.kind === 'under' ? `under "${b.prefix}"`
+    : `in [${b.values.map(q).join(', ')}]`)).join(', ')
+}
 
 function envPairs(env: Cmd['env'] | undefined): [string, string][] {
   if (env === undefined || env === null) return []
@@ -113,15 +147,13 @@ function envPairs(env: Cmd['env'] | undefined): [string, string][] {
   return Object.entries(env).map(([k, v]) => [String(k), String(v)])
 }
 
-/** The file to execute for an admitted argv[0]. A bare name is looked up now,
- * on the PATH of the process running revl, never on the PATH the command gives
- * its child: the command's own environment cannot swap in another program
- * under an admitted name. */
-function programOf(argv0: string): string | null {
-  if (argv0.includes('/')) return argv0
+/** `name` on the absolute entries of the PATH of the process running revl, as
+ * an absolute path. A relative entry (`.`, `bin`) is skipped: it would be read
+ * against the working directory the command chooses. */
+function which(name: string): string | null {
   for (const dir of (process.env.PATH ?? '/usr/bin:/bin').split(path.delimiter)) {
-    if (dir === '') continue
-    const candidate = path.join(dir, argv0)
+    if (dir === '' || !path.isAbsolute(dir)) continue
+    const candidate = path.resolve(dir, name)
     try {
       if (fs.statSync(candidate).isFile()) {
         fs.accessSync(candidate, fs.constants.X_OK)
@@ -132,27 +164,59 @@ function programOf(argv0: string): string | null {
   return null
 }
 
+/** The absolute path to execute for argv[0], or the refusal. A path must be
+ * absolute and is admitted by an `under` prefix or an `in` listing; the
+ * normalised path that was checked is the one executed. A bare name is
+ * admitted only by an `in` listing it and is looked up now on revl's own PATH
+ * (`which`), never on the PATH the command gives its child. */
+function programOf(allow: Checked[], argv0: string): { program: string } | string {
+  const refused = `argv[0] ${q(argv0)} is outside the row's allow bound: it admits ${renderAllow(allow)}`
+  if (argv0.includes('/')) {
+    if (!path.isAbsolute(argv0)) return `argv[0] ${q(argv0)} is a relative path; give an absolute path or a bare name`
+    if (argv0.split('/').includes('..')) return refused
+    const p = path.normalize(argv0)
+    for (const b of allow) {
+      if (b.kind === 'under' && under(p, b.prefix) === null) return { program: p }
+      if (b.kind === 'in' && b.values.includes(p)) return { program: p }
+    }
+    return refused
+  }
+  if (!allow.some((b) => b.kind === 'in' && b.values.includes(argv0))) return refused
+  const found = which(argv0)
+  if (found === null) return `argv[0] ${q(argv0)} is not found on the PATH of the revl process`
+  return { program: found }
+}
+
 /** Check one command against the row; a string is the refusal. Nothing here
  * forks. */
 export function plan(table: Table, cmd: Cmd): Planned | string {
   const argv = (cmd.argv ?? []).map(String)
   if (argv.length === 0 || argv[0] === '') return 'argv is empty: name the program as argv[0]'
   if (argv.some((a) => a.includes('\0'))) return 'an argv item holds a NUL byte'
-  const argv0 = argv[0]
-  if (!table.allow.some((entry) => boundAdmits(entry, argv0))) {
-    return `argv[0] ${q(argv0)} is outside the row's allow bound: it admits ${renderAllow(table.allow)}`
-  }
+  const got = programOf(table.allow, argv[0])
+  if (typeof got === 'string') return got
   const timeoutMs = Number(cmd.timeout_ms ?? 0)
   if (!(timeoutMs > 0)) return 'timeout_ms must be above 0: there is no unbounded run'
+  if (timeoutMs > MAX_TIMEOUT_MS) {
+    return `timeout_ms ${String(cmd.timeout_ms)} is above the ${MAX_TIMEOUT_MS} ms (24 hour) maximum`
+  }
   let cwd = String(cmd.cwd ?? '')
   if (cwd === '') {
     if (table.cwdUnder === '') {
       return "no working directory: set the command's cwd or the row's cwd_under"
     }
     cwd = table.cwdUnder
-  } else if (table.cwdUnder !== '') {
-    const why = under(cwd, table.cwdUnder)
-    if (why !== null) return `cwd ${q(cwd)} is outside the row's cwd_under "${table.cwdUnder}": ${why}`
+  } else {
+    if (!path.isAbsolute(cwd) || cwd.includes('\0')) return `cwd ${q(cwd)} is not an absolute path`
+    if (cwd.split('/').includes('..')) return `cwd ${q(cwd)} walks up with \`..\``
+    // Resolved, symlinks included, so a link inside `cwd_under` cannot lead
+    // out of it; the resolved directory is the one the child gets.
+    const given = cwd
+    try { cwd = fs.realpathSync(cwd) } catch { cwd = path.normalize(cwd) }
+    if (table.cwdUnder !== '') {
+      const why = under(cwd, table.cwdUnder)
+      if (why !== null) return `cwd ${q(given)} is outside the row's cwd_under "${table.cwdUnder}": ${why}`
+    }
   }
   const env: Record<string, string> = cmd.inherit_env ? { ...process.env } as Record<string, string> : {}
   for (const [key, value] of envPairs(cmd.env)) {
@@ -161,9 +225,7 @@ export function plan(table: Table, cmd: Cmd): Planned | string {
     }
     env[key] = value
   }
-  const program = programOf(argv0)
-  if (program === null) return `argv[0] ${q(argv0)} is not found on the PATH of the revl process`
-  return { program, argv, cwd, env, timeoutMs, mergeErr: Boolean(cmd.merge_err) }
+  return { program: got.program, argv, cwd, env, timeoutMs, mergeErr: Boolean(cmd.merge_err) }
 }
 
 // ------------------------------------------------------------------ the worker
@@ -188,7 +250,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 class Stream {
   constructor(src) {
-    this.chunks = []; this.size = 0; this.kept = 0; this.dropped = 0; this.done = false
+    this.chunks = []; this.size = 0; this.dropped = 0; this.done = false
     this.ended = new Promise((resolve) => {
       if (!src) { this.done = true; resolve(); return }
       src.on('data', (chunk) => this.push(chunk))
@@ -204,9 +266,9 @@ class Stream {
   }
   append(buf) { this.chunks.push(buf); this.size += buf.length }
   push(chunk) {
-    const room = Math.max(0, bound - this.kept)
+    // bounded by what is held now: take() frees room
+    const room = Math.max(0, bound - this.size)
     if (room > 0) this.append(chunk.subarray(0, room))
-    this.kept += Math.min(room, chunk.length)
     this.dropped += Math.max(0, chunk.length - room)
   }
   take(most) {
@@ -311,6 +373,11 @@ async function close() {
   for (const c of all) {
     clearTimeout(c.timer)
     const running = c.exit === null
+    // A reaped leader's group id is probed too. While a member is alive the id
+    // stays allocated to this group; once it is empty a new group could take
+    // the id between the probe and the kill. wait forgets a finished
+    // child whose group is empty, which keeps that window to children nobody
+    // waited on.
     if (running || alive(c.pgid)) {
       live.push({ c, leader: running ? 'running' : 'reaped' })
       killpg(c.pgid, 'SIGTERM')
@@ -349,7 +416,11 @@ async function handle(m) {
       if (c.exit === null) await Promise.race([c.exited, sleep(Math.max(0, m.ms))])
       if (c.exit === null) return ok(NOTHING, c.id, false)
       await Promise.all([c.out.settle(drainGrace), c.err.settle(drainGrace)])
-      return ok(outcome(c), c.id, true)
+      const o = outcome(c)
+      // A finished child is forgotten, its buffers with it, unless members of
+      // its group are still alive: then the close needs it for the residue check.
+      if (!alive(c.pgid)) children.delete(c.id)
+      return ok(o, c.id, true)
     }
     case 'read_out': {
       const c = children.get(m.child)
@@ -418,7 +489,12 @@ const SLACK_MS = CLOSE_GRACE_MS + DRAIN_GRACE_MS + 5000
 
 // ------------------------------------------------------------------ the externs
 
-export function openTable(allow: string[], cwdUnder: string): Table {
+export function openTable(allow: Bound[], cwdUnder: string): Table {
+  const checked = bounds(allow)
+  let root = String(cwdUnder ?? '')
+  if (root !== '' && !path.isAbsolute(root)) throw new Error(`cwd_under ${q(root)} is not an absolute path`)
+  // resolved once, so the check in `plan` compares resolved paths
+  if (root !== '') { try { root = fs.realpathSync(root) } catch { root = path.normalize(root) } }
   const counter = new Int32Array(new SharedArrayBuffer(4))
   const { port1, port2 } = new MessageChannel()
   const worker = new Worker(WORKER, {
@@ -431,7 +507,7 @@ export function openTable(allow: string[], cwdUnder: string): Table {
     transferList: [port2],
   })
   worker.unref()
-  const table: Table = { allow: (allow ?? []).map(String), cwdUnder: String(cwdUnder ?? ''),
+  const table: Table = { allow: checked, cwdUnder: root,
                          closed: false, worker, port: port1, counter, seq: 0 }
   // A worker that cannot start fails the row's activation here, by name,
   // rather than the first command later.
@@ -515,7 +591,7 @@ export function signal(table: Table, child: bigint | number, sig: string): boole
 
 export function wait(table: Table, child: bigint | number, timeoutMs: bigint | number): Raw {
   if (table.closed) return refused('the process table is closed')
-  const ms = Math.max(0, Number(timeoutMs))
+  const ms = Math.min(Math.max(0, Number(timeoutMs)), MAX_TIMEOUT_MS)
   return toRaw(call(table, { op: 'wait', child: Number(child), ms }, ms + SLACK_MS) as Record<string, unknown>)
 }
 

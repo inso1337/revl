@@ -100,31 +100,37 @@ pub extern emission fn sh(cmd: Str) -> Str
 // `start` gives a handle on a running child. `ProcHost` provides it: a row
 //
 //     row @proc from "stdlib/shell.rvl" provides proc
-//       config { allow: ["pytest", "/usr/bin/"], cwd_under: "/srv/app" }
+//       config { allow: [in ["pytest"], under "/usr/bin/"], cwd_under: "/srv/app" }
 //
 // with a consumer that writes `requires proc: Procs`.
 //
 // The gates, both before anything is forked:
 //   * every verb is one `emission[proc.*]` token a policy grants or denies and
 //     `revl audit` shows as a crossing, `start` included;
-//   * the row's `allow` is the boot-contract bound on argv[0]: an entry ending
-//     in `/` is `under` that prefix (the boot contract's lexical rule, so `..`
-//     never climbs out), any other entry is `in` (that exact argv[0]; a bare
-//     name is looked up on the PATH of the process running revl, never on the
-//     PATH the command gives its child). `allow` has no default: the row
-//     names it, and `[]` admits nothing, so composing the row is not itself a
-//     grant. An argv[0] outside it is `Err`.
+//   * the row's `allow` bounds argv[0], written in the boot contract's bound
+//     grammar: `under "<prefix>"` admits a path inside that absolute prefix
+//     (the boot contract's lexical rule, so `..` never climbs out), and
+//     `in [...]` admits exactly the names or absolute paths listed. A relative
+//     `under` prefix is refused when the row is parsed, and a relative argv[0]
+//     with a `/` in it is always refused. A bare name is looked up on the
+//     absolute entries of the PATH of the process running revl, never on the
+//     PATH the command gives its child, and the absolute path found is what
+//     runs. `allow` has no default: the row names it, and `[]` admits nothing,
+//     so composing the row is not itself a grant. An argv[0] outside it is
+//     `Err`.
 //
 // What a command gets, and nothing else:
 //   * argv is passed as a list and never joined into a shell line; a program
 //     that wants a shell names one (`["sh", "-c", ...]`) and `allow` admits it;
 //   * `env` is the child's environment when `inherit_env` is false; when true
 //     it is laid over the parent's;
-//   * `cwd` is the child's working directory; "" means the row's `cwd_under`,
-//     and with both empty the command is refused (the parent's is never taken
-//     silently); with `cwd_under` set, `cwd` must be under it;
+//   * `cwd` is the child's working directory, an absolute path; "" means the
+//     row's `cwd_under`, and with both empty the command is refused (the
+//     parent's is never taken silently); with `cwd_under` set, `cwd` must be
+//     under it once both are resolved, symlinks included;
 //   * stdin is closed (`/dev/null`);
-//   * `timeout_ms` is required and above 0: there is no unbounded run.
+//   * `timeout_ms` is required, above 0 and at most 24 hours: there is no
+//     unbounded run.
 //
 // Lifetime: every child is the leader of its own session and process group,
 // and is signalled as a group, so the children of `["sh", "-c", ...]` die with
@@ -137,9 +143,16 @@ pub extern emission fn sh(cmd: Str) -> Str
 // reported, then killed.
 //
 // Output: each stream is drained as it comes (a child nobody reads never
-// blocks on a full pipe) and keeps at most 16 MiB; bytes past that are dropped
-// and one closing line says how many. `read_out` consumes a started child's
-// stdout incrementally; `wait`'s outcome carries what was not consumed yet.
+// blocks on a full pipe) and holds at most 16 MiB not yet consumed; bytes past
+// that are dropped and one closing line says how many. `read_out` consumes a
+// started child's stdout incrementally; `wait`'s outcome carries what was not
+// consumed yet. Once `wait` has returned a child's outcome the table forgets
+// it (unless members of its group are still alive, which keeps it for the
+// teardown's residue check), so a second `wait` is `None`.
+//
+// Known limit: a child that leaves its process group (a double fork with
+// `setsid`, the classic daemon) is beyond the group signals and is not seen as
+// residue.
 
 pub type Cmd = {
   argv: List[Str],
@@ -159,6 +172,11 @@ pub type Outcome = { ended: Ended, out: Str, err: Str, ms: Int }
 // `Term` or `Stop` would clash with a consumer's own `Term` that imports only
 // `sh` from this module.
 pub type Sig = SigTerm | SigKill | SigStop | SigCont
+
+// One `allow` entry: a bound in the boot contract's grammar, as the row writes
+// it (`under "/usr/bin/"`, `in ["pytest"]`) and the compiler lowers it:
+// `kind` "under" with `prefix`, or "in" with `values`.
+pub type Bound = { kind: Str, prefix: Str, values: List[Str] }
 
 pub service Procs {
   // Run one command to its end or its bound.
@@ -216,7 +234,7 @@ fn sig_str(s: Sig) -> Str {
 // `Table` is an opaque handle: the row's children and its bounds.
 pub type Table = Opaque
 
-extern acquire fn proc_open(allow: List[Str], cwd_under: Str) -> Table undo proc_close(result)
+extern acquire fn proc_open(allow: List[Bound], cwd_under: Str) -> Table undo proc_close(result)
   = @py { from revl_shell_host import open_table; return open_table(allow, cwd_under) }
   = @ts ref openTable from "../backends/typescript/revl_shell_host_ts.ts"
 // Ends every child of the table. An `acquire` with a `settled()` undo, not a
@@ -248,7 +266,7 @@ extern emission[proc.wait] fn proc_read_out(t: Table, child: Int, most: Int) -> 
   = @ts ref readOut from "../backends/typescript/revl_shell_host_ts.ts"
 
 component ProcHost provides proc: Procs {
-  config { allow: List[Str], cwd_under: Str = "" }
+  config { allow: List[Bound], cwd_under: Str = "" }
   let table = effect proc_open(config.allow, config.cwd_under) undo proc_close(table)
   provide proc {
     fn run(cmd) {
