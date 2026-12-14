@@ -436,7 +436,7 @@ def test_no_new_flags_keeps_the_aggregate_output_and_exit_codes(tmp_path):
     result = _cli(tmp_path, str(passing))
     assert result.returncode == 0
     assert result.stdout.splitlines()[:2] == ["PASS passes",
-                                             "[py] pass: 1 test(s) passed"]
+                                             "[py] pass: 1 test(s) passed; 1 collected"]
 
 
 _PROP_AND_TEST = ('prop test "identity holds" (a: Int) { assert a + 0 == a }\n'
@@ -585,7 +585,7 @@ def test_unfiltered_output_is_unchanged(tmp_path):
         "  left  = 1\n"
         "  right = 2\n"
     )
-    assert result.stderr == "[py] fail: 3 of 4 test(s) passed\n"
+    assert result.stderr == "[py] fail: 3 of 4 test(s) passed; 4 collected\n"
 
 
 def test_verbose_prints_per_test_duration(tmp_path):
@@ -642,6 +642,43 @@ def test_report_tap_emits_tap_lines(tmp_path):
     assert lines[1] == "1..2"
     assert lines[2].startswith("ok 1 - a ")
     assert lines[3].startswith("ok 2 - b ")
+
+
+def test_human_summary_states_collected_beside_passed(tmp_path):
+    # issue #3508: a runner without `--report json` gets the same liveness check
+    source = _write_rvl(tmp_path, "passing.rvl",
+                        'test "a" { assert true }\ntest "b" { assert true }\n')
+    result = _cli(tmp_path, str(source))
+    assert result.returncode == 0, result.stderr
+    assert "2 test(s) passed; 2 collected" in result.stdout
+
+
+def test_human_summary_collected_follows_filter_and_failures(tmp_path):
+    source = _write_rvl(tmp_path, "mixed.rvl", _MIXED)
+    failing = _cli(tmp_path, str(source))
+    assert failing.returncode == 1
+    assert "3 of 4 test(s) passed; 4 collected" in failing.stderr
+    filtered = _cli(tmp_path, str(source), "--filter", "is")
+    assert "2 test(s) passed; 2 collected" in filtered.stdout
+
+
+def test_tap_plan_comes_from_the_collected_count():
+    # issue #3508: a run that stopped early prints fewer lines than its plan
+    results = [{"name": "a", "status": "pass", "duration_ms": 1.0}]
+    out = test_module._render_report(results, "tap", planned=3)
+    lines = out.splitlines()
+    assert lines[1] == "1..3"
+    assert len(lines) == 3  # version, plan, one test line
+    # without a plan the older rule stands: the number of results
+    assert test_module._render_report(results, "tap").splitlines()[1] == "1..1"
+
+
+def test_tap_plan_counts_only_plain_tests_and_matches_a_filter(tmp_path):
+    source = _write_rvl(tmp_path, "mixed.rvl", _MIXED)
+    result = _cli(tmp_path, str(source), "--report", "tap", "--filter", "is")
+    lines = result.stdout.splitlines()
+    assert lines[1] == "1..2"
+    assert sum(1 for line in lines if line.startswith(("ok ", "not ok "))) == 2
 
 
 # --------------------------------------------------------------------------- #
