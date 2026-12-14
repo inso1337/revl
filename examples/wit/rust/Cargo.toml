@@ -1,0 +1,8 @@
+[package]
+name = "render-context"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Reference implementation of examples/wit/render-context.wit: a resource whose Drop is the release"
+
+[dependencies]

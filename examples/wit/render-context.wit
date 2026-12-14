@@ -1,0 +1,19 @@
+// A WIT resource whose destructor is the revl undo (issue #2707).
+// Plain WIT: the only marker is `@revl:pure` on `size`.
+package example:render@0.1.0;
+
+interface render {
+  /// A drawing surface the host owns. revl holds it by proxy; dropping it
+  /// releases the host-side surface.
+  resource render-context {
+    /// Allocate a surface of `width` by `height` pixels.
+    constructor(width: u32, height: u32);
+
+    /// Draw a frame. Changes what the host shows, so it is an emission.
+    draw: func(frame: u32);
+
+    /// The surface's pixel count. A pure query over the handle.
+    /// @revl:pure
+    size: func() -> u32;
+  }
+}

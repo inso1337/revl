@@ -1323,6 +1323,8 @@
    "examples/rejections/gsecret_bound_key_closure_capture_discloses.rvl",
    "examples/rejections/gsecret_closure_capture_discloses.rvl",
    "examples/rejections/t1_generic_variant_match_nonexhaustive.rvl",
+   "examples/wit/render_context.rvl",
+   "examples/wit/render_context_app.rvl",
    "oracle-accept:a let binding named like a deferred extern shadows it",
    "oracle-accept:a parameter named like a deferred extern shadows it",
    "oracle-accept:issue 1980: a literal key read restored the same way",

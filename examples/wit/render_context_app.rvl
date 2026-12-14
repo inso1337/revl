@@ -1,0 +1,20 @@
+// Two components, each holding its own WIT render context. The context's
+// construction is the acquire and its WIT destructor is the `undo`, so revl
+// derives the release: last acquired, first released (G7). Viewer requires
+// Painter, so Viewer activates second and releases first.
+// Compile together with render_context.rvl, the importer's output.
+
+service Canvas {
+  fn pixels() -> Int
+}
+
+component Painter provides canvas: Canvas {
+  let ctx = effect render_context_new(640, 480) undo render_context_drop(ctx)
+  provide canvas {
+    fn pixels() = 640 * 480
+  }
+}
+
+component Viewer requires canvas: Canvas {
+  let ctx = effect render_context_new(320, 240) undo render_context_drop(ctx)
+}

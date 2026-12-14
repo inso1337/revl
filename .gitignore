@@ -16,6 +16,8 @@ backends/typescript/_gen/
 crates/*/target/
 examples/ecosystem-consumer-rs/target/
 examples/ecosystem-consumer-rs/Cargo.lock
+examples/wit/rust/target/
+examples/wit/rust/Cargo.lock
 
 # the gate transpiled for JavaScript (tools/build_gate_js.py, roadmap item 335
 # slice 4). Not committed for the same reason the .wasm is not: the output is a
