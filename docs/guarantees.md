@@ -141,13 +141,25 @@ argument or only picks between literals, and the refusal names the condition
 and the fn it is in. The same holds for every origin a value can carry, so a
 helper that branches on a `Secret[T]` returns a confidential value. The way
 out is the declared one: a `verified fn` returning `Trusted[T]`, or an
-`endorse` of the condition or of the chosen value. A conditional `return`
+`endorse` of the condition or of the chosen value. An `endorse` clears the
+endorsed value, not the parameter: `endorse[fs](m, reason = ...)` returns a
+new value with `fs` cleared and leaves `m` as it was. This holds across a
+call too. A helper's result is cleared only where it IS the endorse result,
+or is computed from it; a helper that endorses its parameter and then returns
+the parameter, joins the parameter back on, or branches on it, returns a
+value as untrusted as its argument. A conditional `return`
 marks what leaves the body after it, a returned value or a state write; a
 binding assigned after it is marked only by the conditions of the blocks it
 is assigned in, as the `let x = if ...` form is. The rule is about values.
 It does not refuse a statement for merely RUNNING under a tainted branch: a
 sink call whose arguments are all clean, an emission, a `fail` or an `assert`
 inside such a branch are outside it.
+
+A component state world carries the join of everything any method wrote into
+it. A read of the world carries that taint however it is spelled: through a
+method (`store.get(k)`), or by the world's own name (`return store`,
+`let s = store`, `helper(store)`). A method parameter of the same name hides
+the world inside that method.
 
 `G-MODEL-PLACE` is the placement half of the same family. A model role is a
 DECLARED PLACEMENT (`model role local on_device`) and a `route model on

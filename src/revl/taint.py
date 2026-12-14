@@ -1541,11 +1541,36 @@ def _param_marker(index: int) -> str:
     return f"{_PARAM_PREFIX}{index}"
 
 
+# An ENDORSED parameter marker. `endorse[<origin>](v, ...)` returns a new value:
+# `v` with `<origin>` cleared. During inference the result therefore carries
+# `\x00e<i>\x00<origins>` in place of the plain marker `\x00p<i>` its operand
+# carried: "parameter i, as seen through endorses that cleared these origins".
+# The plain marker stays on the parameter itself and on everything else derived
+# from it, so a body that endorses a parameter and then returns the parameter
+# is told apart from a body that returns the endorse result.
+_ENDORSED_PREFIX = "\x00e"
+
+
+def _endorsed_marker(index: int, cleared) -> str:
+    return "\x00".join([f"{_ENDORSED_PREFIX}{index}", *sorted(cleared)])
+
+
+def _endorsed_parts(origin: str) -> tuple | None:
+    """`(parameter index, cleared origins)` behind an endorsed marker, or None."""
+    if isinstance(origin, str) and origin.startswith(_ENDORSED_PREFIX):
+        index, *cleared = origin[len(_ENDORSED_PREFIX):].split("\x00")
+        return int(index), frozenset(cleared)
+    return None
+
+
 def _param_index(origin: str) -> int | None:
-    """The parameter index behind a marker origin, or None for a real origin."""
+    """The parameter index behind a marker origin, plain or endorsed, or None
+    for a real origin. Every reach other than the return (a sink, a persistence
+    sink, a model crossing, a declassifier) reads both kinds alike."""
     if isinstance(origin, str) and origin.startswith(_PARAM_PREFIX):
         return int(origin[len(_PARAM_PREFIX):])
-    return None
+    parts = _endorsed_parts(origin)
+    return parts[0] if parts is not None else None
 
 
 @dataclass(frozen=True)
@@ -1746,19 +1771,22 @@ class _Signature:
       sibling of `reaches_sink`, and the reason the G-RETAIN refusal does not stop
       at a service seam: a caller that hands a `Retained[T, P]` value to a service
       operation never names the sink, the PROVIDER's body does.
-    * `clears`: parameter index -> the set of concrete origins a body-internal
-      `endorse[<origin>]` on that parameter's flow-to-return path downgrades
-      (item 249, Finding 1). Origin-precise: a call site subtracts exactly these
-      origins from the concrete argument before propagating it, so `endorse[web]`
-      on a `web` argument clears `web` while a `fs`/`secret`/... argument still
-      launders through NOTHING — the boundary is no longer a blanket declassifier.
+    * `endorsed`: parameter index -> the set of cleared-origin sets, one per way
+      the parameter reaches the return ONLY as the result of a body-internal
+      `endorse[<origin>]` (item 249, Finding 1). Origin-precise and
+      value-precise: a call site subtracts a set from the concrete argument on
+      that path alone, so `endorse[web]` on a `web` argument clears `web` while
+      a `fs`/`secret`/... argument still launders through NOTHING, and a
+      parameter that ALSO reaches the return unendorsed (it is in
+      `flows_to_return`) contributes its whole taint. An endorse clears the
+      value it returns, never the parameter it was given.
     """
 
     flows_to_return: set = field(default_factory=set)
     mints: set = field(default_factory=set)
     reaches_sink: dict = field(default_factory=dict)
     persists_at: dict = field(default_factory=dict)
-    clears: dict = field(default_factory=dict)
+    endorsed: dict = field(default_factory=dict)
     # item 514: parameter index -> `(crossing_name, capability, via)`, the MODEL
     # crossings an argument reaches transitively. The placement sibling of
     # `persists_at`, and the reason the origin ceiling does not stop at a helper
@@ -1802,12 +1830,12 @@ class _Signature:
                 self.branch_notes.setdefault(origin, note)
 
     def merge(self, flows: set, mints: set, sink_hits: dict,
-              clears: dict | None = None,
+              endorsed: dict | None = None,
               persistence_hits: dict | None = None,
               model_hits: dict | None = None,
               declassify_hits: dict | None = None) -> bool:
         """Fold one body-walk's findings in. Returns whether the monotone part
-        (the parameter sets, the per-parameter cleared-origin sets, and the sink
+        (the parameter sets, the per-parameter endorsed paths, and the sink
         key set) grew — the fixed point's `changed` signal. A shorter `via` for an
         already-known sink refines the message in place WITHOUT signalling change,
         so via refinement cannot make the iteration oscillate."""
@@ -1818,11 +1846,11 @@ class _Signature:
         if not mints <= self.mints:
             self.mints |= mints
             changed = True
-        for index, cleared in (clears or {}).items():
-            prev = self.clears.get(index, frozenset())
-            grown = prev | frozenset(cleared)
+        for index, paths in (endorsed or {}).items():
+            prev = self.endorsed.get(index, frozenset())
+            grown = prev | frozenset(paths)
             if grown != prev:
-                self.clears[index] = grown
+                self.endorsed[index] = grown
                 changed = True
         for index, hit in sink_hits.items():
             prev = self.reaches_sink.get(index)
@@ -2051,12 +2079,12 @@ class _FlowChecker:
         # verified-fn declassifier an argument reaches with the naming chain
         # behind it. See `_check_declassifier_reach`.
         self.declassify_hits: dict[int, tuple] = {}
-        # inference-mode accumulator (item 249, Finding 1): per parameter index,
-        # the concrete origins a body-internal `endorse[<origin>]` on that
-        # parameter downgrades. Folded into the callable's `_Signature.clears` so
-        # a call site subtracts exactly these origins — the scoped, origin-precise
-        # declassification is honoured ACROSS the call, not silently blanket-cleaned.
-        self.endorse_clears: dict[int, set] = {}
+        # inference mode (item 249, Finding 1): per parameter index, the origins
+        # the callable's DECLARED qualifiers seed on that parameter inside its own
+        # body. An `endorse` result drops them with the plain marker they came in
+        # with: the call site rebuilds the parameter's contribution from the real
+        # argument. Set by `_infer_signatures`.
+        self.seeded_origins: dict[int, frozenset] = {}
         # the argument taints of the most-recently-walked call, so an `emit` step
         # can record the taint that flows OUTBOUND across the boundary (Decision 5)
         # — not only the emission's return, which is clean for a value-passing send.
@@ -2736,15 +2764,17 @@ class _FlowChecker:
         surface, and return CLEAN.
 
         In INFERENCE mode the fixed point neither enforces nor records the audit
-        surface, but it MUST stay origin-precise across the call boundary (item
-        249, Finding 1). A scoped `endorse[<origin>]` is NOT a blanket sanitizer:
-        it clears only its own declared origin. So the parameter markers on the
-        argument's flow-to-return path are KEPT (the parameter still `flows_to_return`),
-        while the concrete `origin` is recorded, per marker, as CLEARED for that
-        parameter. The call site then subtracts exactly that origin from the
-        concrete argument — a `web` endorse over a `fs`/`secret`/... argument
-        launders nothing, so a one-hop helper can no longer act as a total
-        declassifier for every origin. A bare (originless) endorse is the only
+        surface, but it MUST stay origin-precise and value-precise across the
+        call boundary (item 249, Finding 1). A scoped `endorse[<origin>]` is NOT
+        a blanket sanitizer, and it does not change its operand: it returns a
+        new value with its own declared origin cleared. So each parameter marker
+        on the operand becomes an ENDORSED marker on the result, naming the
+        parameter and the origin cleared, and the parameter itself keeps its
+        plain marker. The call site subtracts the origin only on the path the
+        endorsed marker took to the return: a `web` endorse over a
+        `fs`/`secret`/... argument launders nothing, and a body that endorses a
+        parameter and then returns the parameter, or anything else computed from
+        it, launders nothing either. A bare (originless) endorse is the only
         full clean-out, matching the enforcing pass's blanket-clean fallback."""
         meta = node.get("endorse") if isinstance(node, dict) else None
         origin = meta.get("origin") if isinstance(meta, dict) else None
@@ -2752,24 +2782,42 @@ class _FlowChecker:
             value_taint = arg_taints[0] if arg_taints else CLEAN
             if origin is None:
                 return CLEAN
-            markers = frozenset(o for o in value_taint.origins
-                                if _param_index(o) is not None)
-            if not markers:
-                # a body-minted origin (a source called inside the body) endorsed
-                # here. No marker means no argument-derived flow to record a
-                # `clears` for, but the endorse still only clears its own declared
-                # origin: mirror the enforcing residual so a non-matching
-                # `endorse[X]` over a body-minted foreign origin does not launder
-                # it clean. A matching endorse (X over an X value) still clears to
-                # empty and returns CLEAN.
-                residual = frozenset(o for o in value_taint.origins if o != origin)
-                return Taint(residual, value_taint.via) if residual else CLEAN
-            for m in markers:
-                self.endorse_clears.setdefault(_param_index(m), set()).add(origin)
-            # keep the markers flowing (the parameter still reaches the return);
-            # drop the seeded concrete origins, whose precise per-origin
-            # contribution the call site reconstructs from the real argument.
-            return Taint(markers, value_taint.via)
+            # the origins the operand carries only because a parameter it was
+            # computed from is declared `Untrusted[T]` / `Secret[T]` / ...: they
+            # stand for the argument, which the call site supplies for real.
+            seeded: set = set()
+            for o in value_taint.origins:
+                pidx = _param_index(o)
+                if pidx is not None:
+                    seeded |= self.seeded_origins.get(pidx, frozenset())
+            renamed: dict = {}
+            for o in value_taint.origins:
+                parts = _endorsed_parts(o)
+                if parts is not None:
+                    # an endorse of an endorse result: both origins are cleared
+                    renamed[o] = _endorsed_marker(parts[0], parts[1] | {origin})
+                elif _param_index(o) is not None:
+                    renamed[o] = _endorsed_marker(_param_index(o), {origin})
+                elif o != origin and o not in seeded:
+                    # a body-minted origin (a source called inside the body):
+                    # the endorse clears only its own declared origin, with or
+                    # without a parameter joined into the same value. A matching
+                    # endorse (X over an X value) still clears to empty.
+                    renamed[o] = o
+            if not renamed:
+                return CLEAN
+            branch: dict = {}
+            for o, new in renamed.items():
+                note = value_taint.branch.get(o)
+                if note is not None:
+                    branch.setdefault(new, note)
+            # an origin two operand origins both map to is branch-only only
+            # when every one of them was
+            for o, new in renamed.items():
+                if o not in value_taint.branch:
+                    branch.pop(new, None)
+            return Taint(frozenset(renamed.values()), value_taint.via,
+                         branch=branch)
         # the state-collection sweeps (Slice B3, enforce=False) re-walk method
         # bodies only to discover state writes and carry no declared-endorse slot;
         # the undeclared-endorse refusal belongs to the enforcing pass alone.
@@ -2861,7 +2909,17 @@ class _FlowChecker:
         # a variable reference: whatever the binding carries
         var = self._var_name(node)
         if var is not None and kind in ("var", "name"):
-            return env.get(var, CLEAN)
+            bound = env.get(var)
+            if bound is not None:
+                return bound
+            # a component STATE world read by its bare name (Slice B3): the
+            # world itself is the value, so it carries what every writer put in
+            # it, exactly as a `store.get(k)` read does. Without this a method
+            # that returns the world, or hands it to a helper, read it clean. A
+            # body-local binding of the same name is in `env` and wins above.
+            if var in self.state_names:
+                return self.state_env.get(var, CLEAN)
+            return CLEAN
 
         # a component config read. Ordinarily trusted by construction, exactly
         # like a literal — the author wrote the field and the operator supplies
@@ -3526,19 +3584,31 @@ class _FlowChecker:
             branch: dict = {o: sig.branch_note(o) for o in sig.mints
                             if sig.branch_note(o) is not None}
             branch_via: tuple = ()
-            for index in sorted(sig.flows_to_return):
-                if index < len(arg_taints) and arg_taints[index].dirty:
-                    # item 249, Finding 1: subtract the origins the callee's
-                    # scoped `endorse[<origin>]` cleared FOR THIS PARAMETER. The
-                    # matching-origin case (`endorse[web]` over a `web` argument)
-                    # cancels to clean; a cross-origin argument (`fs`, `secret`,
-                    # ...) is unaffected and still propagates to the sink.
-                    contributed = arg_taints[index].origins - sig.clears.get(
-                        index, frozenset())
+            for index in sorted(sig.flows_to_return | set(sig.endorsed)):
+                if index >= len(arg_taints) or not arg_taints[index].dirty:
+                    continue
+                # item 249, Finding 1: every way this parameter reaches the
+                # return. Unendorsed, it contributes the argument's whole taint.
+                # As the result of the callee's scoped `endorse[<origin>]`, it
+                # contributes the argument minus the origins that endorse
+                # cleared: the matching-origin case (`endorse[web]` over a `web`
+                # argument) cancels to clean, a cross-origin argument (`fs`,
+                # `secret`, ...) is unaffected and still propagates to the sink.
+                # The subtraction belongs to the endorsed path alone, so a
+                # callee that endorses its parameter and returns the parameter
+                # clears nothing.
+                paths: list = []
+                if index in sig.flows_to_return:
+                    paths.append((_param_marker(index),
+                                  arg_taints[index].origins))
+                for cleared in sorted(sig.endorsed.get(index, ()), key=sorted):
+                    paths.append((_endorsed_marker(index, cleared),
+                                  arg_taints[index].origins - cleared))
+                for marker, contributed in paths:
                     if not contributed:
                         continue
                     origins = origins | contributed
-                    note = sig.branch_note(_param_marker(index))
+                    note = sig.branch_note(marker)
                     if note is None:
                         # an origin the argument itself only carries through a
                         # branch stays branch-only across a data flow
@@ -4040,6 +4110,15 @@ def _seed_param_env(model: TaintModel, key: str, params, env: dict) -> None:
             env[pname] = Taint(seeded[i], (pname,))
 
 
+def _shadow_state_names(params, state_names: frozenset, env: dict) -> None:
+    """A method parameter named like a component state world hides it for the
+    whole body. Bind it, so a bare read of that name is the parameter and not
+    the world; a parameter its declared qualifier already seeded is kept."""
+    for pname in _param_names(params):
+        if pname in state_names:
+            env.setdefault(pname, CLEAN)
+
+
 def _param_names(params) -> list[str]:
     """Parameter names from a lowered param list (dicts for fns, bare strings
     for provide methods)."""
@@ -4259,6 +4338,7 @@ def _infer_state_env(body, model: TaintModel, source: str, line: int,
                                else (mname or "")))
             env: dict = {}
             _seed_param_env(model, mname, method.get("params"), env)
+            _shadow_state_names(method.get("params"), state_names, env)
             checker.run(method.get("body") or [], env)
             for name, taint in checker.state_writes.items():
                 old = state_env.get(name, CLEAN)
@@ -4390,6 +4470,7 @@ def _infer_signatures(fns, components, model: TaintModel, filename: str,
                                                else None))
             env: dict = {}
             seeded = _declared_param_origins(model, key)
+            checker.seeded_origins = seeded
             for i, pname in enumerate(params):
                 origins = {_param_marker(i)} | set(seeded.get(i, ()))
                 (seed_target if config_fields else env)[pname] = Taint(
@@ -4400,8 +4481,16 @@ def _infer_signatures(fns, components, model: TaintModel, filename: str,
                      if _param_marker(i) in checker.return_taint.origins}
             mints = {o for o in checker.return_taint.origins
                      if _param_index(o) is None}
+            # the parameters that reach the return as an `endorse` result, with
+            # the origins cleared on the way: read off the RETURN taint, so an
+            # endorse whose result is dropped contributes nothing
+            endorsed: dict = {}
+            for o in checker.return_taint.origins:
+                parts = _endorsed_parts(o)
+                if parts is not None:
+                    endorsed.setdefault(parts[0], set()).add(parts[1])
             if signatures[key].merge(flows, mints, checker.sink_hits,
-                                     checker.endorse_clears,
+                                     endorsed,
                                      checker.persistence_hits,
                                      checker.model_hits,
                                      checker.declassify_hits):
@@ -4420,7 +4509,7 @@ def _lattice_size(signatures: dict, scope_env: dict) -> int:
         total += (len(sig.flows_to_return) + len(sig.mints)
                   + len(sig.reaches_sink) + len(sig.persists_at)
                   + len(sig.models_at) + len(sig.declassifies_at))
-        total += sum(len(v) for v in sig.clears.values())
+        total += sum(len(v) for v in sig.endorsed.values())
     for taint in scope_env.values():
         total += len(taint.origins)
     return total
@@ -4846,6 +4935,7 @@ def _walk_component_methods(body, model: TaintModel, source: str,
                     component=component, action=mname or "")
                 env: dict = {}
                 _seed_param_env(model, mname, method.get("params"), env)
+                _shadow_state_names(method.get("params"), state_names, env)
                 checker.run(method.get("body") or [], env)
                 reaches |= checker.reaches
                 declassified |= checker.declassified
