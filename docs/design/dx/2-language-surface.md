@@ -320,8 +320,9 @@ is the `is_space_ch` one above, which fails today against the two-character
 comparison.
 
 Open questions and risks. Should a backtick template with `\n` be refused too?
-A template has no escape processing at all (docs/strings.md:218 to :222, not
-even `\\`), so `` `a\nb` `` is verbatim and has the same trap; the escape a
+A template takes only the plain string's two escapes (`\\` and an escaped
+backtick, #3503; docs/strings.md), so `` `a\nb` `` is still a backslash and an
+`n` and has the same trap; the escape a
 template offers is a real line break inside it. A template is also where
 authors paste JS as text, so leave it for a follow-up and measure the in-tree
 count first. Interplay with #3451: regex escapes `\d \w \s` are outside the set

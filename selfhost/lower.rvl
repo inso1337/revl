@@ -27866,8 +27866,8 @@ fn jv_members(s: Str) -> List[ScMem] {
   return out
 }
 
-// A real newline. revl plain strings and template literals carry no escapes at
-// all (`"\n"` and `` `\n` `` are both a literal backslash-n), so the grammar's
+// A real newline. revl strings and templates escape only `\\` and their quote
+// (#3503: `"\n"` and `` `\n` `` are both a literal backslash-n), so the grammar's
 // line SEPARATOR is sourced here — the one place a genuine U+000A is needed.
 fn sc_nl() -> Str {
   return `
