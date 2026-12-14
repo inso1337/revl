@@ -663,6 +663,13 @@ pub struct CshU {
     all: Vec<String>,
     exts: Vec<String>,
     heads: Vec<i64>,
+    comps: Vec<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct CshC {
+    bs: CshBs,
+    called: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -22228,6 +22235,7 @@ fn csh_universe(ts: Vec<Token>) -> CshU {
     let mut all: Vec<String> = vec![];
     let mut exts: Vec<String> = vec![];
     let mut heads: Vec<i64> = vec![];
+    let mut comps: Vec<i64> = vec![];
     let mut i = 0i64;
     while ((i < ts.revl_length()) && (!atk(&ts, i, "eof"))) {
         let t = tkc(&ts, i);
@@ -22267,6 +22275,7 @@ fn csh_universe(ts: Vec<Token>) -> CshU {
                                             nx = p_service(ts.clone(), i, empty_prog()).i;
                                         } else {
                                             if (t.text == "component") {
+                                                comps.push(i);
                                                 nx = p_component(ts.clone(), i, empty_prog()).i;
                                             } else {
                                                 if (t.text == "fn") {
@@ -22297,7 +22306,7 @@ fn csh_universe(ts: Vec<Token>) -> CshU {
             i = nx;
         }
     }
-    return CshU { all: all, exts: exts, heads: heads };
+    return CshU { all: all, exts: exts, heads: heads, comps: comps };
 }
 
 fn csh_called(ts: &[Token], lo: i64, hi: i64) -> Vec<String> {
@@ -22427,12 +22436,112 @@ fn csh_walk(ts: Vec<Token>, u: CshU, i: i64) -> Verd {
     return csh_walk(ts, u, (i).checked_add(1i64).expect("revl: Int overflow"));
 }
 
+fn csh_undecided() -> CshC {
+    return CshC { bs: CshBs { bs: vec![], ok: false }, called: vec![] };
+}
+
+fn csh_provide(ts: Vec<Token>, lo: i64, hi: i64, acc: CshC) -> CshC {
+    let mut m = lo;
+    let mut bs = acc.bs;
+    let mut called = acc.called;
+    while (m < hi) {
+        if (!(atw(&ts, m, "fn") && atk(&ts, (m).checked_add(1i64).expect("revl: Int overflow"), "ident"))) {
+            return csh_undecided();
+        }
+        let sp = fb_span(ts.clone(), m);
+        if (((!sp.ok) || (sp.eq != (0i64).checked_sub(1i64).expect("revl: Int overflow"))) || (sp.next > hi)) {
+            return csh_undecided();
+        }
+        bs = csh_binders(&fb_scan(ts.clone(), sp.lo, sp.hi, std::collections::HashMap::new()), 0i64, bs.clone());
+        called = union_into(called.clone(), &csh_called(&ts, sp.lo, sp.hi));
+        m = sp.next;
+    }
+    return CshC { bs: bs, called: called };
+}
+
+fn csh_paren_free(ts: &[Token], lo: i64, hi: i64) -> bool {
+    let mut j = lo;
+    while (j < hi) {
+        if atk(ts, j, "(") {
+            return false;
+        }
+        j = (j).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return true;
+}
+
+fn csh_component(ts: Vec<Token>, i: i64, u: CshU) -> Verd {
+    let mut j = (i).checked_add(1i64).expect("revl: Int overflow");
+    while (((j < ts.revl_length()) && (!atk(&ts, j.clone(), "{"))) && (!atk(&ts, j.clone(), "eof"))) {
+        j = (j).checked_add(1i64).expect("revl: Int overflow");
+    }
+    if (!atk(&ts, j.clone(), "{")) {
+        return no_verd();
+    }
+    let end = close_brace(&ts, j.clone());
+    if (end == (0i64).checked_sub(1i64).expect("revl: Int overflow")) {
+        return no_verd();
+    }
+    if (!csh_arrow_free(&ts, j.clone(), end)) {
+        return no_verd();
+    }
+    let mut c = CshC { bs: CshBs { bs: vec![], ok: true }, called: vec![] };
+    let mut k = (j).checked_add(1i64).expect("revl: Int overflow");
+    while (k < (end).checked_sub(1i64).expect("revl: Int overflow")) {
+        if (atw(&ts, k.clone(), "config") && atk(&ts, (k).checked_add(1i64).expect("revl: Int overflow"), "{")) {
+            let ce = close_brace(&ts, (k).checked_add(1i64).expect("revl: Int overflow"));
+            if ((ce == (0i64).checked_sub(1i64).expect("revl: Int overflow")) || (!csh_paren_free(&ts, (k).checked_add(2i64).expect("revl: Int overflow"), ce))) {
+                return no_verd();
+            }
+            k = ce;
+        } else {
+            if atw(&ts, k, "provide") {
+                let kl = qkey_len(&ts, (k).checked_add(1i64).expect("revl: Int overflow"));
+                if ((!atk(&ts, (k).checked_add(1i64).expect("revl: Int overflow"), "ident")) || (!atk(&ts, ((k).checked_add(1i64).expect("revl: Int overflow")).checked_add(kl).expect("revl: Int overflow"), "{"))) {
+                    return no_verd();
+                }
+                let pe = close_brace(&ts, ((k).checked_add(1i64).expect("revl: Int overflow")).checked_add(kl).expect("revl: Int overflow"));
+                if (pe == (0i64).checked_sub(1i64).expect("revl: Int overflow")) {
+                    return no_verd();
+                }
+                c = csh_provide(ts.clone(), ((k).checked_add(2i64).expect("revl: Int overflow")).checked_add(kl).expect("revl: Int overflow"), (pe).checked_sub(1i64).expect("revl: Int overflow"), c.clone());
+                if (!c.bs.ok) {
+                    return no_verd();
+                }
+                k = pe;
+            } else {
+                return no_verd();
+            }
+        }
+    }
+    let amb = csh_inter(&c.called, &u.all);
+    if (amb.revl_length() == 0i64) {
+        return no_verd();
+    }
+    return csh_first(&c.bs.bs, 0i64, &amb, u);
+}
+
+fn csh_comp_walk(ts: Vec<Token>, u: CshU, i: i64) -> Verd {
+    if (i >= u.comps.revl_length()) {
+        return no_verd();
+    }
+    let v = csh_component(ts.clone(), (u.comps)[(i) as usize].clone(), u.clone());
+    if (v.v != "") {
+        return v;
+    }
+    return csh_comp_walk(ts, u, (i).checked_add(1i64).expect("revl: Int overflow"));
+}
+
 fn csh_refusal(ts: Vec<Token>) -> Verd {
     let u = csh_universe(ts.clone());
     if (u.all.revl_length() == 0i64) {
         return no_verd();
     }
-    return csh_walk(ts, u, 0i64);
+    let fv = csh_walk(ts.clone(), u.clone(), 0i64);
+    if (fv.v != "") {
+        return fv;
+    }
+    return csh_comp_walk(ts, u, 0i64);
 }
 
 fn closure_assign_msg(name: &str) -> String {
