@@ -21,7 +21,7 @@ code the table does not hold, or names a kind its code has no sentence for.
 A later refusal an author can meet adds its row here rather than a new shape.
 
 Every code here is one `revl explain` answers for: an existing guarantee
-(`G2`, `G8`, `G9`, `T3`, `G-RETAIN`, `G-SECRET`, `G-SECRET-FLOW`,
+(`G2`, `G8`, `G9`, `T1`, `T3`, `G-RETAIN`, `G-SECRET`, `G-SECRET-FLOW`,
 `G-MODEL-PLACE`). A refusal that needs a new code of its own is an open
 question for the maintainer: tests/test_explain_coverage_2028.py and the
 evolution curriculum count a literal `RevlError(code="X")` outside the
@@ -46,6 +46,11 @@ PLAIN: dict[str, dict[str, str]] = {
                  "repeated one.",
         "replace": "This change would replace `{name}`, which is already "
                    "running: give your component a new name.",
+    },
+    "T1": {
+        "near": "`{name}` is not a method here: write {fix} instead.",
+        "method": "`{name}` is not a method here: call a function as `f(x)` "
+                  "instead.",
     },
     "T3": {
         "hole": "This change is not finished: `{name}` on line {line} still "

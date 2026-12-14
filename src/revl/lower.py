@@ -26,6 +26,7 @@ from . import holes, ownership
 from ._paths import stdlib_root
 from .errors import RevlError, RevlErrors, foreign_increment_refusal
 from .hostfile import _contained
+from .plain import plain as _plain
 from .why import CHAIN, SET, TraceStep, WhyTrace
 from .typecheck import (
     ARROW_BODY_WHERE,
@@ -296,30 +297,113 @@ _STDLIB_FREE_FNS = {
     }),
     "stdlib/str.rvl": frozenset({
         "contains", "index_of", "last_index_of", "trim", "lstrip", "rstrip",
+        "upper", "lower", "lines", "slice_from",
     }),
 }
 
+#: issue #3494: spellings authors arrive with from other languages, and the
+#: name the builtin surface uses instead. Consulted before the camelCase to
+#: snake_case fold below. Keyed by (receiver head, written name); the value is
+#: (target, the call to write, the stdlib module or None for a builtin).
+#: tests/test_3494_builtin_naming_rule.py pins every target against
+#: `_BUILTIN_METHODS` and `_STDLIB_FREE_FNS`. No key is a builtin name: the
+#: refusal sites never reach one.
+_STR = "stdlib/str.rvl"
+_NEAR_NAMES: dict[tuple[str, str], tuple[str, str, str | None]] = {
+    ("Str", "lastIndexOf"): ("last_index_of", "last_index_of(s, x)", _STR),
+    ("Int", "toString"): ("to_str", ".to_str()", None),
+    ("Float", "toString"): ("to_str", ".to_str()", None),
+    ("Str", "toUpperCase"): ("upper", "upper(s)", _STR),
+    ("Str", "toLowerCase"): ("lower", "lower(s)", _STR),
+    ("Str", "includes"): ("contains", "contains(s, part)", _STR),
+    ("List", "includes"): ("list_contains", "list_contains(xs, x)",
+                           "stdlib/list.rvl"),
+    ("Str", "strip"): ("trim", ".trim()", None),
+    ("Str", "trimEnd"): ("rstrip", "rstrip(s)", _STR),
+    ("Str", "trimStart"): ("lstrip", "lstrip(s)", _STR),
+    ("Str", "substring"): ("slice", ".slice(a, b)", None),
+    ("Str", "substr"): ("slice", ".slice(a, a + n)", None),
+    ("Str", "len"): ("length", ".length()", None),
+    ("List", "len"): ("length", ".length()", None),
+    ("Str", "count"): ("length", ".length()", None),
+    ("List", "count"): ("length", ".length()", None),
+    ("Str", "char_at"): ("charAt", ".charAt(i)", None),
+    ("Str", "char_code_at"): ("charCodeAt", ".charCodeAt(i)", None),
+    ("Str", "starts_with"): ("startsWith", ".startsWith(p)", None),
+    ("Str", "ends_with"): ("endsWith", ".endsWith(p)", None),
+    ("Str", "index_of"): ("indexOf", ".indexOf(v)", None),
+    ("List", "append"): ("push", "xs = xs.push(x)", None),
+    ("List", "add"): ("push", "xs = xs.push(x)", None),
+    ("Str", "find"): ("indexOf", ".indexOf(v)", None),
+    ("List", "find"): ("indexOf", ".indexOf(v)", None),
+    # `xs.map(f)` is sugar in a `fn` body (LIST_TRANSFORMS) and refused in a
+    # component body; the fold alone would drop the function argument.
+    ("List", "map"): ("list_map", "list_map(xs, f)", "stdlib/list.rvl"),
+    ("List", "filter"): ("list_filter", "list_filter(xs, p)",
+                         "stdlib/list.rvl"),
+    ("List", "reduce"): ("list_reduce", "list_reduce(xs, init, f)",
+                         "stdlib/list.rvl"),
+}
 
-def _stdlib_fn_pointer(method: str, recv_t: str | None) -> str | None:
-    """The hint text naming the stdlib free function for a refused method, or
-    None. A `List` receiver maps `m` to `list_m` in stdlib/list.rvl, a `Str`
-    receiver to `m` (camelCase to snake_case) in stdlib/str.rvl; any other
-    receiver family has no such module."""
+
+def _method_fix(method: str,
+                recv_t: str | None) -> tuple[str, str | None] | None:
+    """The call to write instead of a refused method, and the stdlib module it
+    comes from (None for a builtin method), or None. `_NEAR_NAMES` first
+    (issue #3494), then the stdlib free-function fold (issue #3500): a `List`
+    receiver maps `m` to `list_m` in stdlib/list.rvl, a `Str` receiver to `m`
+    (camelCase to snake_case) in stdlib/str.rvl; any other receiver family has
+    no such module."""
     head, _args = parse_type(recv_t or "")
+    near = _NEAR_NAMES.get((head, method))
+    if near is not None:
+        return near[1], near[2]
     snake = re.sub(r"(?<!^)(?=[A-Z])", "_", method).lower()
     if head == "List":
         cand, mod, arg = f"list_{snake}", "stdlib/list.rvl", "xs"
     elif head == "Str":
-        cand, mod, arg = snake, "stdlib/str.rvl", "s"
+        cand, mod, arg = snake, _STR, "s"
     else:
         return None
     if cand not in _STDLIB_FREE_FNS.get(mod, ()):
         return None
     if method == "contains":
-        call = f"{cand}({arg}, {'x' if head == 'List' else 'part'})"
-    else:
-        call = f"{cand}({arg})"
-    return f"use `{call}` from {mod}"
+        return f"{cand}({arg}, {'x' if head == 'List' else 'part'})", mod
+    return f"{cand}({arg})", mod
+
+
+def _stdlib_fn_pointer(method: str, recv_t: str | None) -> str | None:
+    """The pointer text naming what to write instead of a refused method, or
+    None (see `_method_fix`)."""
+    fix = _method_fix(method, recv_t)
+    if fix is None:
+        return None
+    call, mod = fix
+    return f"use `{call}` from {mod}" if mod else f"use `{call}`"
+
+
+def _raise_no_builtin_method(method: str, recv_t: str | None, on: str,
+                             filename: str, line: int, hint: str) -> None:
+    """The one refusal for a method outside the builtin surface, shared by the
+    `fn` body and both component-body sites. With a near name or a stdlib
+    function for it, that pointer is the message's first line and the surface
+    list moves to the hint (issue #3494); without one the message is as it has
+    always been. Either way the author gets a plain sentence."""
+    fix = _method_fix(method, recv_t)
+    surface = (f"the stdlib surface is {', '.join(sorted(_BUILTIN_METHODS))} "
+               "(docs/stdlib-2.0.md)")
+    if fix is not None:
+        pointer = _stdlib_fn_pointer(method, recv_t)
+        raise RevlError(
+            filename, line, f"no builtin method `{method}` on {on}; {pointer}",
+            hint=surface, code="T1", category="stdlib",
+            plain=_plain("T1", "near", method, fix=f"`{fix[0]}`"),
+        )
+    raise RevlError(
+        filename, line, f"no builtin method `{method}` on {on} — {surface}",
+        hint=hint, code="T1", category="stdlib",
+        plain=_plain("T1", "method", method),
+    )
 
 
 _BUILTIN_METHODS = {
@@ -8437,21 +8521,14 @@ def _lower_pure_expr_node(expr, scope: dict, callables: set, alias_fns: dict,
             recv_t = _expr_static_type(expr.callee.target, type_env, types)
             arity = _BUILTIN_METHODS.get(method)
             if arity is None:
-                hint = ("records carry data, not methods; call functions as `f(x)`, "
-                        "and call arrows through a `let` binding")
-                # issue #3500: the refusal is right that there is no such
-                # method; name the stdlib FUNCTION that does the work when one
-                # exists, so the answer is in the refusal instead of behind the
-                # thirty-eight-name surface list.
-                pointer = _stdlib_fn_pointer(method, recv_t)
-                if pointer is not None:
-                    hint = f"{pointer}; {hint}"
-                raise RevlError(
-                    filename, expr.line,
-                    f"no builtin method `{method}` on values — the stdlib surface is "
-                    f"{', '.join(sorted(_BUILTIN_METHODS))} (docs/stdlib-2.0.md)",
-                    hint=hint,
-                )
+                # issues #3500, #3494: the refusal is right that there is no
+                # such method; it names the spelling or the stdlib FUNCTION
+                # that does the work when one exists, so the answer is in the
+                # refusal instead of behind the surface list.
+                _raise_no_builtin_method(
+                    method, recv_t, "values", filename, expr.line,
+                    "records carry data, not methods; call functions as "
+                    "`f(x)`, and call arrows through a `let` binding")
             # The stdlib-named-method sliver (roadmap 75(b)): only a receiver
             # the checker can *prove* is a stdlib value (Str/List/Int/Int32/
             # Bytes/Map) may take the builtin table. A receiver whose
@@ -18623,17 +18700,13 @@ def _refuse_value_method(method, recv_t, filename: str, line: int,
         return
     if parse_type(recv_t)[0] not in _VALUE_METHOD_HEADS:
         return
-    raise RevlError(
-        filename, line,
-        f"no builtin method `{method}` on `{recv_t}` — the stdlib surface is "
-        f"{', '.join(sorted(_BUILTIN_METHODS))} (docs/stdlib-2.0.md)",
-        hint="records carry data, not methods; call functions as `f(x)` (G6)",
-        # a type-checker refusal, coded so: the `(G6)` in the hint is the
-        # purity pointer the named receiver always carried, not the verdict.
-        # Uncoded, `classify` read the hint's tag and filed it as a G6
-        # guarantee, which the formal G6 row (binding, #1812) never decides.
-        code="T1", category="stdlib",
-    )
+    # a type-checker refusal, coded T1 by the helper: the `(G6)` in the hint
+    # is the purity pointer the named receiver always carried, not the
+    # verdict. Uncoded, `classify` read the hint's tag and filed it as a G6
+    # guarantee, which the formal G6 row (binding, #1812) never decides.
+    _raise_no_builtin_method(
+        method, recv_t, f"`{recv_t}`", filename, line,
+        "records carry data, not methods; call functions as `f(x)` (G6)")
 
 
 def _refuse_record_method(method, recv_t, env: Env, filename: str,
@@ -18650,13 +18723,10 @@ def _refuse_record_method(method, recv_t, env: Env, filename: str,
     spelling `let g = r.f  g(n)` is unaffected."""
     if not method or not _is_record_type(recv_t, env.types):
         return
-    raise RevlError(
-        filename, line,
-        f"no builtin method `{method}` on values — the stdlib surface is "
-        f"{', '.join(sorted(_BUILTIN_METHODS))} (docs/stdlib-2.0.md)",
-        hint="records carry data, not methods; call functions as `f(x)`, "
-             "and call arrows through a `let` binding",
-    )
+    _raise_no_builtin_method(
+        method, recv_t, "values", filename, line,
+        "records carry data, not methods; call functions as `f(x)`, "
+        "and call arrows through a `let` binding")
 
 
 def _refuse_unmarked_local_crossing(node: dict, spelled: str, env: Env,
