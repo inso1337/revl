@@ -743,9 +743,9 @@ def _lex_string(source: str, i: int, line: int, filename: str, quote: str = '"')
 
     The escape set is deliberately minimal: `\\"` yields a literal `"` and
     `\\\\` a literal `\\`, so a string may contain either (item 183). Every
-    other backslash sequence is preserved verbatim — `\\n` is a literal
-    backslash and an `n`, not a newline — matching the no-escape semantics of
-    the triple-quoted form (docs/strings.md).
+    other backslash sequence is preserved verbatim (`\\d` is a backslash and a
+    `d`), matching the no-escape semantics of the triple-quoted form
+    (docs/strings.md), except the three refused below.
 
     Issue #3434: `\\n`, `\\t` and `\\r` are refused (`FALSE_ESCAPE`), since
     their author meant a line break, a tab or a carriage return and would get a

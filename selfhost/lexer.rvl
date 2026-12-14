@@ -229,8 +229,8 @@ fn radix_value(digits: Str, base: Int) -> Int {
 // code point (34 `"` or 39 `'`; item 382 adds the single-quote spelling, which
 // lexes to the same `string` token kind). The escape set is exactly the
 // reference `_lex_string`'s: `\<q>` yields a literal quote and `\\` a literal
-// backslash; every other backslash is preserved verbatim (so `\n` stays a
-// backslash and an `n`). `out` is the text, `j` the index AFTER the closing
+// backslash; every other backslash is preserved verbatim (so `\d` stays a
+// backslash and a `d`). `out` is the text, `j` the index AFTER the closing
 // quote. Unterminated / an embedded newline -> j = -1. `bad` is where the
 // first backslash before `n`, `t` or `r` sits, which the caller refuses once
 // the string has closed (issue #3434), or -1.

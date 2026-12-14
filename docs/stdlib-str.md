@@ -25,9 +25,9 @@ deliberately avoids the two base methods that do not lower on wasm
 (`Str.repeat`, and `List.indexOf` where the element has no comparison on wasm); `contains` / `index_of` use `Str.indexOf`,
 which does (`docs/stdlib-2.0.md`).
 
-The one subtlety the purity forces: **revl plain strings carry no escapes** —
-`"\n"` is the two chars backslash-n, and a literal newline is not allowed
-inside `"..."` (see `selfhost/emit_py.rvl`'s `newline()` note). `dedent` needs a
+The one subtlety the purity forces: **revl plain strings carry only two
+escapes**, `\"` and `\\`, and refuse `\n`, `\t` and `\r` (issue #3434); a
+literal newline is not allowed inside `"..."` (see `selfhost/emit_py.rvl`'s `newline()` note). `dedent` needs a
 real `U+000A`, so it gets one from a **backtick template holding a literal
 newline byte** (`nl()`), which with no interpolation lowers as an ordinary
 one-char string literal on every tier — no `@py chr(10)` extern required.
@@ -62,8 +62,9 @@ functions share; `is_word_ch` / `is_alpha_us` / `is_sp_tab` / `ascii_printable` 
 
 ## Control characters (item 181)
 
-A plain revl double-quoted string carries **no escapes** and cannot hold a
-control character: `"\n"` is the two chars backslash-n, the lexer ends a
+A plain revl double-quoted string carries **only two escapes** (`\"` and `\\`)
+and cannot hold a control character: `"\n"`, `"\t"` and `"\r"` are refused
+(issue #3434), the lexer ends a
 `"..."` string at a real newline, and a triple-string strips one leading
 newline. So a line-joining text tool that wants `lines.join("\n")` to insert a
 **real** `U+000A` used to hand-roll a per-tier `extern fn newline() = @py {
