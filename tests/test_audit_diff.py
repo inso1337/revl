@@ -308,7 +308,7 @@ def test_removing_a_secret_binding_is_a_narrowing():
 
 def test_cli_json_body_carries_secrets_identically_to_audit_report(tmp_path,
                                                                     capsys):
-    # The `--json` hand-built doc (__main__._run_audit) must match audit_report
+    # The `--json` hand-built doc (revl.cli.audit._run_audit) must match audit_report
     # byte-for-byte, INCLUDING the secrets key (test_interchange's additive-body
     # invariant, now exercised on a secret-bearing composition).
     from revl import compile_files  # noqa: PLC0415
