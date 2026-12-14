@@ -1322,9 +1322,14 @@ _UNLINKABLE = {
         "doc.rvl": 'use "a.rvl" { helper }\n\nfn f(x: Int) -> Int { return helper(x) }\n',
         "a.rvl": "pub fn helper(x: Int) -> Int { return x + 1 }\n",
     }),
-    "type": ("`types`", {
-        "doc.rvl": 'use "a.rvl" { Pt }\n\nfn f(p: Pt) -> Int { return p.x }\n',
-        "a.rvl": "pub type Pt = { x: Int }\n",
+    # issue #3611: a used module's types now travel (stdlib/json.rvl declares
+    # `DecodeError`), but the reference renames a document's private type
+    # apart from a carried one of the same name and this driver does not
+    "type_collision": ("collides", {
+        "doc.rvl": ('use "a.rvl" { g }\n\ntype Pt = { y: Str }\n\n'
+                    "fn f(p: Pt) -> Int { return g(1) }\n"),
+        "a.rvl": ("pub type Pt = { x: Int }\n"
+                  "pub extern pure fn g(x: Int) -> Int = @py { return x } = @ts { return x }\n"),
     }),
     "secret": ("`secrets`", {
         "doc.rvl": 'use "a.rvl" { post }\n\nfn f(x: Int) -> Int { return x }\n',
@@ -1435,6 +1440,23 @@ _UNLINKABLE = {
             "pub service Store { fn put(xs: List[Row]) -> Str }\n"),
     }),
 }
+
+
+@pytest.mark.parametrize("tier", ["py", "ts"])
+def test_native_driver_carries_a_used_module_s_types(compile_rvl, reference_emit,
+                                                     tmp_path, tier):
+    """Issue #3611: `compile_files` merges a used module's whole `types` table
+    after the document's own, so `use "stdlib/json.rvl" { json_parse }` carries
+    `DecodeError`. The native link carries it too, byte-exact, where it used to
+    refuse any dependency that declared a type."""
+    (tmp_path / "a.rvl").write_text(
+        "pub type Pt = { x: Int }\ntype Hidden = { h: Str }\n", encoding="utf-8")
+    doc = tmp_path / "doc.rvl"
+    doc.write_text('use "a.rvl" { Pt }\n\nfn f(p: Pt) -> Int { return p.x }\n',
+                   encoding="utf-8")
+    want = reference_emit[tier](compile_files([str(doc)]))
+    got = compile_rvl["compile_to_at"](doc.read_text(encoding="utf-8"), tier, str(doc))
+    assert got == want
 
 
 @pytest.mark.parametrize("case", sorted(_UNLINKABLE))

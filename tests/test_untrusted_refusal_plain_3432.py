@@ -26,8 +26,8 @@ from pathlib import Path
 
 import pytest
 
-from revl import (admit_profile, compiler, diagnostics, holes, model_route,
-                  realm_placeholders, taint)
+from revl import (admit_profile, compiler, diagnostics, holes, lower,
+                  model_route, realm_placeholders, taint)
 from revl.admit_profile import AdmissionProfile
 from revl.compiler import compile_files
 from revl.diagnostics import report
@@ -65,6 +65,7 @@ AUTHOR_FACING = [
     (taint, "_refuse_retention"),            # a kept value stored past its date
     (taint, "_check_model_ceiling"),         # private data to a far model
     (taint, "_check_model_reach"),           # a model the action does not list
+    (lower, "_codec_refusal"),               # `decode`/`encode` of a type JSON cannot hold
 ]
 
 #: The one code the roster passes by name rather than as a literal: the model

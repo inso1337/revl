@@ -1967,6 +1967,27 @@ class ExprEndorse:
 
 
 @dataclass
+class ExprDecode:
+    """`decode <Type> from <value>` (issue #3611): read a parsed JSON value
+    (`Any`) as the declared `type`, as `Result[T, DecodeError]`. The
+    accepted shape is the `validated` boundary's (`type_schema.json_schema_for`
+    with `validated=True`); a type it cannot express is refused at lowering.
+    `decode` and `from` are contextual words, not keywords."""
+    type: str
+    value: object
+    line: int
+
+
+@dataclass
+class ExprEncode:
+    """`encode <value>` (issue #3611): write a value of a declared type as the
+    plain `Any` that `decode` of the same type accepts. The type is the
+    checker's static type of `value`, recorded on the IR node at lowering."""
+    value: object
+    line: int
+
+
+@dataclass
 class ExprBin:
     op: str
     left: object
@@ -9558,6 +9579,20 @@ class Parser:
                  "`match` or `??` before the next access",
         )
 
+    def _decode_expr(self) -> ExprDecode:
+        """`decode <Type> from <value>` (issue #3611). The value is a full pure
+        expression, so `decode P from json_parse(text)` reads as written."""
+        line = self.next().line  # consume `decode`
+        type_name = self.type_()
+        if not self.at("ident", "from"):
+            raise self.err(
+                self.peek().line,
+                f"expected `from` after `decode {type_name}`",
+                hint="write `decode <Type> from <value>`, where the value is a "
+                     "parsed JSON value of type `Any` (docs/stdlib-json.md)")
+        self.next()  # `from`
+        return ExprDecode(type_name, self.pure_expr(), line)
+
     def _endorse_expr(self) -> ExprEndorse:
         """`endorse[<origin>](<value>, reason = "...")` [`with <appr>`] — the
         scoped, reasoned declassifier (item 249, Slice C).
@@ -9876,6 +9911,23 @@ class Parser:
                 and self.pos + 1 < len(self.toks)
                 and self.peek_ahead(1).kind in ("string", "template")):
             return self._asset_expr()
+        # issue #3611: `decode <Type> from <value>` and `encode <value>`. Both
+        # words are idents, intercepted only when an identifier (or, for
+        # `encode`, a literal or a record/list opener) is JUXTAPOSED after
+        # them, a shape no other expression has, so a value or function named
+        # `decode`/`encode` (`decode(x)`, `encode.f`) reads exactly as before.
+        if (tok.kind == "ident" and tok.value == "decode"
+                and self.pos + 1 < len(self.toks)
+                and self.peek_ahead(1).kind == "ident"):
+            return self._decode_expr()
+        if (tok.kind == "ident" and tok.value == "encode"
+                and self.pos + 1 < len(self.toks)
+                and (self.peek_ahead(1).kind in ("ident", "string", "template",
+                                                 "int", "float", "{")
+                     or (self.peek_ahead(1).kind == "kw"
+                         and self.peek_ahead(1).value in ("true", "false")))):
+            line = self.next().line  # consume `encode`
+            return ExprEncode(self._unary(), line)
         if self._is_name_tok(tok):
             # item 158: a variable *reference* is a name position too — a param
             # (or record field) named with a contextual noun must be usable, and

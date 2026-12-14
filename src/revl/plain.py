@@ -21,8 +21,8 @@ code the table does not hold, or names a kind its code has no sentence for.
 A later refusal an author can meet adds its row here rather than a new shape.
 
 Every code here is one `revl explain` answers for: an existing guarantee
-(`G2`, `G8`, `G9`, `T3`, `G-RETAIN`, `G-SECRET`, `G-SECRET-FLOW`,
-`G-MODEL-PLACE`). A refusal that needs a new code of its own is an open
+(`G2`, `G4`, `G8`, `G9`, `T1`, `T3`, `G-RETAIN`, `G-SECRET`,
+`G-SECRET-FLOW`, `G-MODEL-PLACE`). A refusal that needs a new code of its own is an open
 question for the maintainer: tests/test_explain_coverage_2028.py and the
 evolution curriculum count a literal `RevlError(code="X")` outside the
 guarantee catalogue as a reserved code that `revl explain` must refuse, and
@@ -47,6 +47,15 @@ PLAIN: dict[str, dict[str, str]] = {
         "replace": "This change would replace `{name}`, which is already "
                    "running: give your component a new name.",
     },
+    "T1": {
+        "codec_error": "`{name}` gives back a `DecodeError` when the value "
+                       "does not fit, and that type is not imported here: add "
+                       "`DecodeError` to the `use` of `stdlib/json.rvl`.",
+    },
+    "G4": {
+        "codec": "`{name}` is a `{type}`, which plain JSON cannot hold "
+                 "exactly: {fix}.",
+    },
     "T3": {
         "hole": "This change is not finished: `{name}` on line {line} still "
                 "has to be written, so fill in every `hole` before sending it.",
@@ -69,6 +78,9 @@ PLAIN: dict[str, dict[str, str]] = {
                 "code it was given to: stop passing it on.",
         "endorse": "`{name}` cannot be written: a secret key can never be "
                    "marked as safe to share, so remove it.",
+        "codec": "`{name}` holds a secret, and a secret is never read from "
+                 "or written to plain JSON: leave it out of the type, and "
+                 "carry it beside the value.",
     },
     "G-SECRET-FLOW": {
         "flow": "A private value reaches `{name}`, which could show it to "

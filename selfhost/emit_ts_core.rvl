@@ -1421,6 +1421,13 @@ pub fn prop_key(name: Str) -> Str {
 fn expr_inner(node: Any, counter: Int, acx: ACx) -> Rendered {
   let kind = node_kind(node)
   if (kind == "lit") { return { text: render_lit(node), counter: counter } }
+  // issue #3611: the runtime codec, its type and table arguments stamped on
+  // the node by `emit_ts_src`
+  if (kind == "decode" || kind == "encode") {
+    let vr = ts_expr(value_field(node, "value"), counter, acx)
+    let fn_name = kind == "decode" ? "revlDecode" : "revlEncode"
+    return { text: `${fn_name}(${vr.text}, ${value_str(value_field(node, "__codec__"))})`, counter: vr.counter }
+  }
   if (kind == "var") { return { text: render_var(node, acx), counter: counter } }
   if (kind == "record") { return render_record(value_list(value_field(node, "fields")), counter, acx) }
   if (kind == "record_update") { return render_record_update(node, counter, acx) }
