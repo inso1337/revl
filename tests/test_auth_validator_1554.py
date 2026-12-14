@@ -584,8 +584,9 @@ def _serve(host: str, *listener: str) -> int:
                                   "no-such-host.invalid"])
 def test_the_dev_stub_refuses_to_start_off_loopback(clean_env, no_network,
                                                     capsys, host):
+    # even with its command-line opt-in (tests/test_serve_http_hardening.py)
     clean_env.setenv(DEV_FLAG, "1")
-    assert _serve(host) != 0
+    assert _serve(host, "--insecure-dev-auth") != 0
     err = capsys.readouterr().err
     assert DEV_FLAG in err and repr(host) in err
     # refused before the composition was loaded or anything was bound
@@ -595,8 +596,9 @@ def test_the_dev_stub_refuses_to_start_off_loopback(clean_env, no_network,
 @pytest.mark.parametrize("host", ["127.0.0.1", "127.0.0.2", "::1",
                                   "localhost"])
 def test_the_dev_stub_still_starts_on_loopback(clean_env, no_network, host):
+    # with its command-line opt-in (tests/test_serve_http_hardening.py)
     clean_env.setenv(DEV_FLAG, "1")
-    assert _serve(host) == 0
+    assert _serve(host, "--insecure-dev-auth") == 0
     assert no_network == [host] and len(_FakeSession.loads) == 1
 
 
