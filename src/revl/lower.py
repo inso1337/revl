@@ -1027,7 +1027,6 @@ class Env:
         # so emission attribution is byte-identical for programs that do not
         # use the feature.
         self.require_carry: dict[str, tuple[str, ...]] = dict()
-        _carry_src = getattr(component, "require_carry", None) or {}
         # item 130: the required `Stream[T]` coeffect. binding -> the ELEMENT
         # type of a `requires <k>: Stream[T]` declaration. A required stream is
         # an ordinary requirement on the wiring graph — it rides `self.requires`
@@ -1050,24 +1049,7 @@ class Env:
         # is a capability, not a value, so it is read in a `subscribe` head and
         # nowhere else (`_lower_subscribe_step` scopes this over that head).
         self._stream_head_position = False
-        for key, svc, line in component.requires:
-            binding = _key_binding(key)
-            _refuse_builtin_requirement_key(binding, component.name, filename, line)
-            if binding in self.requires:
-                raise RevlError(filename, line, f"duplicate requirement name `{binding}` in {component.name}")
-            if svc.startswith("Stream["):
-                # the parser has already validated the shape (one argument, no
-                # state index, not optional), so the element is the bracketed
-                # text verbatim.
-                self.stream_requires[binding] = svc[len("Stream["):-1]
-            elif svc not in services:
-                raise RevlError(filename, line, f"unknown service `{svc}` in `requires` of {component.name}")
-            self.requires[binding] = svc
-            self.require_keys[binding] = key
-            self.type_env[f"req.{binding}"] = svc
-            carried = _carry_src.get(key) or _carry_src.get(binding)
-            if carried:
-                self.require_carry[binding] = tuple(carried)
+        self._bind_requires(component, services, filename)
         self.locals: dict[str, str] = {}  # surface name -> host-safe IR name (A3)
         # issue #3794: the line each component-scope local was bound at, so a
         # provide-method `let` colliding with it can name THAT binding, not the
@@ -1182,6 +1164,32 @@ class Env:
         # it to its terminal, so a second `every` on the same handle is a second
         # consumer of one subscription and is refused.
         self.iterated_subs: set[str] = set()
+
+    def _bind_requires(self, component: ComponentDecl, services: dict[str, ServiceDecl],
+                       filename: str) -> None:
+        """Fill the requirement tables `__init__` declares from
+        `component.requires`: refuse a duplicate binding or an unknown
+        service, and record the stream element, wiring key, `req.` type and
+        `carrying(...)` tokens of each requirement."""
+        _carry_src = getattr(component, "require_carry", None) or {}
+        for key, svc, line in component.requires:
+            binding = _key_binding(key)
+            _refuse_builtin_requirement_key(binding, component.name, filename, line)
+            if binding in self.requires:
+                raise RevlError(filename, line, f"duplicate requirement name `{binding}` in {component.name}")
+            if svc.startswith("Stream["):
+                # the parser has already validated the shape (one argument, no
+                # state index, not optional), so the element is the bracketed
+                # text verbatim.
+                self.stream_requires[binding] = svc[len("Stream["):-1]
+            elif svc not in services:
+                raise RevlError(filename, line, f"unknown service `{svc}` in `requires` of {component.name}")
+            self.requires[binding] = svc
+            self.require_keys[binding] = key
+            self.type_env[f"req.{binding}"] = svc
+            carried = _carry_src.get(key) or _carry_src.get(binding)
+            if carried:
+                self.require_carry[binding] = tuple(carried)
 
     def bind_local(self, name: str, line: int) -> str:
         if name in self.locals or name in self.requires or name in self.params:

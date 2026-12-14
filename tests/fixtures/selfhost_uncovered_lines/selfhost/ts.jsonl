@@ -102,6 +102,12 @@
 
 ["function", "required-stream-coeffect-refusal-the-document-is-a-rust-fixture", "required_stream_markers", 1, 1]
 
+["reason", "selfhost-ts-name-reservation-residuals-3720", "The self-host ts name mangling and global-name reservation (#3720, issue #3404) carry arms for names the ts corpus never declares."]
+
+["function", "selfhost-ts-name-reservation-residuals-3720", "mangle", 1, 1]
+
+["function", "selfhost-ts-name-reservation-residuals-3720", "mangle_js_global", 2, 2]
+
 ["reason", "timer-emission-colouring-fallbacks-emission-is-async-returns", "Timer-emission colouring fallbacks: `emission_is_async` returns false for a call whose target is not a requirement, and tests a variable callee against the document's async callables. A timer body admits only emissions, and every admitted one lowers to a requirement-target `call` or to a component-dialect `fn` node, so neither arm has an input; the reference's `_ts_emission_is_async` carries the same three unreached statements. An async extern reached from a timer is refused by the reference before this test runs (\"called outside an async context\")"]
 
 ["function", "timer-emission-colouring-fallbacks-emission-is-async-returns", "emission_is_async", 3, 3]

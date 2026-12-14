@@ -635,6 +635,13 @@ import RevL
 #print axioms RevL.G4Witnessed.corpus_sites_decided
 #print axioms RevL.G4Witnessed.corpus_flip_is_the_undo_column
 #print axioms RevL.G4Witnessed.witnessed_site_undo_not_vacuous
+-- Issue #3339: a provide method may register a bracket under an `if` arm, and
+-- the witnessed-site guard decides a site there as at the top level. The walk
+-- that gathers the sites descends into both arms.
+#print axioms RevL.G4Witnessed.mem_bodySites_then
+#print axioms RevL.G4Witnessed.mem_bodySites_else
+#print axioms RevL.G4Witnessed.arm_site_refused
+#print axioms RevL.G4Witnessed.arm_walk_not_vacuous
 
 -- A5: compensation accompanies an emission (issue #2114). The obligation is
 -- `ui_family.teardown_refusal`'s, raised from `parser.py` at extern

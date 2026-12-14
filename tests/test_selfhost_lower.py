@@ -5423,6 +5423,141 @@ def test_a_declared_type_arity_refusal_carries_the_reference_line(
     assert _parse_admit_all(admit_all(src)) == ref
 
 
+# `_refuse_callable_shadowing` walks every component after the module `fn`s, as
+# one declaration whose binders are those of all its provided methods. The gate
+# used to walk module `fn`s only, so a provided method that called a module
+# `fn` and then bound its name drew no objection
+# (tests/fixtures/lsp/navigation.rvl was the corpus case). Each refusing case is
+# checked for the reference's code, sentence AND line.
+_CSH_COMPONENT_HEAD = """fn pick(a: Str) -> Str {
+  return a
+}
+
+service Labeler {
+  fn label() -> Str
+  fn other() -> Str
+}
+"""
+
+_CSH_COMPONENT_REFUSED = [
+    ("a provided method binds a module fn it calls", _CSH_COMPONENT_HEAD + """
+component P provides labeler: Labeler {
+  provide labeler {
+    fn label() -> Str {
+      let first = pick("b")
+      let pick = first
+      return pick
+    }
+    fn other() -> Str { return "o" }
+  }
+}
+"""),
+    # whole-component granularity: the bind in one method, the call in another
+    ("the bind and the call in two provided methods", _CSH_COMPONENT_HEAD + """
+component P provides labeler: Labeler {
+  config { tag: Str = "t" }
+  provide labeler {
+    fn label() -> Str {
+      let pick = "a"
+      return pick
+    }
+    fn other() -> Str {
+      return pick("z")
+    }
+  }
+}
+"""),
+    # the extern half, bound inside an `if` arm
+    ("a provided method binds a module extern in an if arm", """
+extern pure fn pick(raw: Str) -> Str = @py { return raw }
+
+service Labeler {
+  fn label() -> Str
+}
+
+component P provides labeler: Labeler {
+  provide labeler {
+    fn label() -> Str {
+      let x = pick("b")
+      if (x == "b") {
+        let pick = x
+        return pick
+      }
+      return x
+    }
+  }
+}
+"""),
+    # the module `fn`s are walked first: a later fn beats an earlier component
+    ("a module fn refusal beats an earlier component", _CSH_COMPONENT_HEAD + """
+component P provides labeler: Labeler {
+  provide labeler {
+    fn label() -> Str {
+      let pick = "a"
+      return pick("x")
+    }
+    fn other() -> Str { return "o" }
+  }
+}
+
+fn later() -> Str {
+  let pick = "c"
+  return pick("d")
+}
+"""),
+]
+
+
+@pytest.mark.parametrize("name,src", _CSH_COMPONENT_REFUSED,
+                         ids=[n for n, _ in _CSH_COMPONENT_REFUSED])
+def test_a_component_shadowing_a_module_callable_is_refused_like_the_reference(
+        admit, admit_all, name, src):
+    ref = _ref_all(src)
+    assert len(ref) == 1 and ref[0][1] == "G6", ref
+    _agree(admit, src)
+    assert _parse_admit_all(admit_all(src)) == ref
+
+
+# The accepting twins: a component name that only coincides with a module fn
+# (bound and never called, or the provided method's own name called) stays
+# admitted.
+@pytest.mark.parametrize("name,src", [
+    ("a provided method binds a module fn's name and never calls it",
+     _CSH_COMPONENT_HEAD + """
+component P provides labeler: Labeler {
+  provide labeler {
+    fn label() -> Str {
+      let pick = "a"
+      return pick
+    }
+    fn other() -> Str { return "o" }
+  }
+}
+"""),
+    ("a provided method named like the module fn it calls", """
+fn label() -> Str {
+  return "m"
+}
+
+service Labeler {
+  fn label() -> Str
+}
+
+component P provides labeler: Labeler {
+  provide labeler {
+    fn label() -> Str {
+      return label()
+    }
+  }
+}
+"""),
+])
+def test_a_component_sharing_a_module_callable_name_is_admitted(
+        admit, name, src):
+    assert _ref(src) == ("", ""), f"corpus bug: reference refuses {name}"
+    _agree(admit, src)
+
+
 @pytest.mark.parametrize("oneline", [False, True], ids=["multiline", "oneline"])
 @pytest.mark.parametrize("name,src", _MULTI_REFUSAL_PROGRAMS,
                          ids=[n for n, _ in _MULTI_REFUSAL_PROGRAMS])
@@ -8663,8 +8798,9 @@ _2544_ADMITTED_PROGRAMS = [
 
 # The strata where item 445's G6 sentence is the reference's answer, so the
 # #2544 guard must not spell its T1 sentence there. The reference's scan is
-# complete; this gate's token scan bails on the `=>` and does not walk
-# component-method or test scopes, so its no-objection is the allowed direction.
+# complete; this gate's token scan bails on the `=>`, on an expression-bodied
+# provided method and on test scopes, so its no-objection is the allowed
+# direction.
 _2544_G6_OWNED_PROGRAMS = [
     # a module `fn` body with an arrow: the `=>` fence stands the G6 scan down
     ("fn_arrow_fence", "fn tag(s: Str) -> Str { return s }\n"
@@ -8672,18 +8808,6 @@ _2544_G6_OWNED_PROGRAMS = [
                        "  let g: (Int) -> Int = (n: Int) => n\n"
                        '  return tag("x")\n'
                        "}\n"),
-    # a provide-method LOCAL: item 445 sees a method `let`, this gate's
-    # component scan does not reach one
-    ("method_let", "fn tag(s: Str) -> Str { return s }\n"
-                   "service Cache { fn f(key: Str) -> Str }\n"
-                   "component C provides cache: Cache {\n"
-                   "  provide cache {\n"
-                   "    fn f(key) {\n"
-                   '      let tag = "x"\n'
-                   "      return tag(key)\n"
-                   "    }\n"
-                   "  }\n"
-                   "}\n"),
     # a method PARAMETER whose name is also bound by a sibling method's `let`:
     # the reference's component-wide scan answers G6 at the `let`, so the guard
     # must stand down even though the parameter is the missed binder
@@ -8721,6 +8845,18 @@ _2544_G6_AGREED_PROGRAMS = [
                      '  let tag = "z"\n'
                      '  return tag("x")\n'
                      "}\n"),
+    # a provide-method LOCAL: the component walk reaches a brace-bodied
+    # method's `let`
+    ("method_let", "fn tag(s: Str) -> Str { return s }\n"
+                   "service Cache { fn f(key: Str) -> Str }\n"
+                   "component C provides cache: Cache {\n"
+                   "  provide cache {\n"
+                   "    fn f(key) {\n"
+                   '      let tag = "x"\n'
+                   "      return tag(key)\n"
+                   "    }\n"
+                   "  }\n"
+                   "}\n"),
 ]
 
 

@@ -14,3 +14,7 @@ fn build(s: Str, t: Str) -> Str {
 }
 fn interp(name: Str, n: Int) -> Str { return `hi ${name} count ${n} end` }
 fn nested(a: Int, b: Int) -> Str { return `${a} plus ${b}` }
+// `operands=Str` (item 458): a relational comparison of two Str operands is
+// the one place the frontend annotates Str. #3426 mirrored the annotation in
+// selfhost/emit_py_core.rvl's bounded `+` scan, so the corpus must spell it.
+fn before(a: Str, b: Str) -> Bool { return a < b }

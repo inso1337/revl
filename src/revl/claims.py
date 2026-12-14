@@ -144,8 +144,10 @@ def _rvl_comment(line: str, state: str) -> tuple[str | None, str]:
 
     The lexer drops comments, so this walks the raw line. revl has a
     double-quoted escaped string, a single-quoted one (item 382, only `\\'`
-    and `\\\\` escape), a backtick raw template and a triple-quoted verbatim
-    string; a `//` inside any of them is not a comment. A `"` or `'` string
+    and `\\\\` escape), a backtick template (#3503: `\\\\` and an escaped
+    backtick escape; this walk closes a template at its first backtick, so it
+    does not follow an escaped one) and a triple-quoted verbatim string; a
+    `//` inside any of them is not a comment. A `"` or `'` string
     cannot span a line, so `parse_rvl_claims` resets that state at the line
     break; only a template and a triple-quoted string carry over. `@host`
     bodies are host language, so a `//` in a host body is still read as a

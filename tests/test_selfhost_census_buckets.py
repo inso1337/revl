@@ -49,9 +49,10 @@ BUCKETS = {
     # emit_py.rvl was split (issue #3622): the entry is under the bound again
     # and is examined like the other emitters, so its record moved from
     # frontier-declined to refuse-out-of-slice/BAD; the new sibling records the
-    # same. emit_ts.rvl crossed the bound on main without a census re-run; its
-    # record now says frontier-declined (it still needs its own split).
-    "emit_py.rvl": ["refuse-out-of-slice/BAD"],
+    # same. #3907 (issue #3844) then changed emit_py.rvl and re-recorded it:
+    # the reference now refuses it out of slice as FOREIGN, not BAD. Not a
+    # size-class move.
+    "emit_py.rvl": ["refuse-out-of-slice/FOREIGN"],
     "emit_py_core.rvl": ["refuse-out-of-slice/BAD"],
     # emit_rust.rvl was split (issue #3621): the entry is under the bound
     # again and examined like the other emitters, so its record moved from
@@ -59,7 +60,14 @@ BUCKETS = {
     # the same.
     "emit_rust.rvl": ["refuse-out-of-slice/BAD"],
     "emit_rust_core.rvl": ["refuse-out-of-slice/BAD"],
-    "emit_ts.rvl": ["frontier-declined"],
+    # emit_shared.rvl is new (#3825, the ts and rs extern arms of #3578 moved
+    # back onto their externs, shared by the emitters).
+    "emit_shared.rvl": ["no-objection-out-of-slice"],
+    # emit_ts.rvl was split (issue #3897): the entry is under the bound again,
+    # so its record moved from frontier-declined to refuse-out-of-slice/BAD;
+    # the new sibling records the same.
+    "emit_ts.rvl": ["refuse-out-of-slice/BAD"],
+    "emit_ts_core.rvl": ["refuse-out-of-slice/BAD"],
     "emit_wasm.rvl": ["refuse-out-of-slice/BAD"],
     "lexer.rvl": ["agree-admit"],
     "lower.rvl": ["frontier-declined"],

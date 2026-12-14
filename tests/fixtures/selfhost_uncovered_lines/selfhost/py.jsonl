@@ -98,7 +98,7 @@
 
 ["reason", "map-has-membership-and-unknown-builtin-marker-render", "Map.has membership and unknown-builtin marker: render_builtin matches reference key-in-map output, although current map functions use lookup/set/keys/size/remove. Unknown method names are frontend-invalid. This is an inspected equivalent branch, not a supported-operation waiver."]
 
-["function", "map-has-membership-and-unknown-builtin-marker-render", "render_builtin", 2, 2]
+["function", "map-has-membership-and-unknown-builtin-marker-render", "py_render_builtin", 2, 2]
 
 ["reason", "match-empty-invalid-arm-handling-cmatch-synthesizes-non", "Match empty/invalid-arm handling: cmatch synthesizes non-exhaustive throw for zero arms; match_expr does the same and retains a scrutinee walrus when no binder is used; match_folds returns false for zero arms. Exhaustive source match cannot have zero arms. The wildcard no-bind expression path is equivalent to the reference and component wildcard is covered in branches.rvl."]
 
@@ -142,7 +142,11 @@
 
 ["reason", "runtime-ref-frame-configschema-aliases-are-hardcoded-directl", "runtime_ref Frame/ConfigSchema aliases are hardcoded directly by current module/component scaffolds; the final identity fallback handles runtime names outside the alias set. Reference _runtime_ref uses the same alias-or-name rule. Imported Frame/ConfigSchema behavior is covered by services_basic/config fixtures."]
 
-["function", "runtime-ref-frame-configschema-aliases-are-hardcoded-directl", "runtime_ref", 3, 3]
+["function", "runtime-ref-frame-configschema-aliases-are-hardcoded-directl", "runtime_ref", 4, 4]
+
+["reason", "selfhost-py-residuals-3957-3906-3907", "Statements of the self-host py emitter left unexecuted after #3957, #3906 and #3907 changed its operator paths; the py corpus does not reach them."]
+
+["function", "selfhost-py-residuals-3957-3906-3907", "cbin", 3, 3]
 
 ["reason", "service-wide-commutative-flag-item-391-emit-services", "Service-wide commutative flag (item 391): emit_services_table renders the `'commutative': True` line of a `commutative service`, byte-identical to the reference, but the self-host gate refuses that declaration (\"unexpected declaration\"), so the gate/reference census would report any census-directory document carrying it as a false reject. tests/test_selfhost_emit_py.py::test_selfhosted_emitter_renders_a_commutative_service pins it from an inline source."]
 
@@ -160,7 +164,7 @@
 
 ["reason", "unary-unknown-op-marker-only-cun-render-un", "Unary unknown-op marker only: cun/render_un implement typed negation, boolean not and bitwise not; final UNSUPPORTED-UN handles a foreign operator that the frontend does not lower. branches/bitwise exercise legal operators."]
 
-["function", "unary-unknown-op-marker-only-cun-render-un", "cun", 1, 1]
+["function", "unary-unknown-op-marker-only-cun-render-un", "cun", 2, 2]
 
 ["function", "unary-unknown-op-marker-only-cun-render-un", "render_un", 1, 1]
 

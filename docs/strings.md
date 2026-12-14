@@ -229,25 +229,23 @@ For multi-line content there is a **triple-quoted** form, `"""..."""`:
   line (the Python/Swift/Kotlin convention). Any further blank lines are kept.
 - **Empty.** `""""""` is the empty string.
 
-### A backtick template is verbatim except for `${...}` (issue #3503)
+### A backtick template has the plain string's two escapes (issue #3503)
 
-A template body has **no escape processing at all**: not `\\`, not `\"`, not
-`\$`. A backslash is a backslash, so write exactly the characters you want.
-This is the rule; it differs from the plain string's two escapes on purpose:
+A template body takes **the same two escapes as a plain string**, adapted to
+its delimiter: `` \` `` is a literal backtick (it does not close the
+template), and `\\` is one literal backslash. Every other backslash sequence
+stays verbatim, exactly as in `"..."`. So the two single-line forms differ
+**only** in interpolation:
 
-- `"\\(".concat(name)` is the plain-string spelling of the regex `\(x`: `\\`
-  there is one backslash.
-- `` `\\(${name}` `` is the template spelling of `\\(x`: **two** backslashes, an
-  escaped backslash followed by an open group — not the same pattern.
-- To build `\(x` in a template, write the single backslash literally:
-  `` `\(${name}` ``.
+- `"\\(".concat(name)` and `` `\\(${name}` `` are both the regex `\(x`: `\\`
+  is one backslash in either form.
+- A lone backslash before any other character stays itself, so
+  `` `\(${name}` `` is also `\(x`.
 
-Moving a string between `"..."` and a template therefore changes every
-backslash in it (the plain form has `\"` and `\\`; the template form has none).
-Re-read the backslashes when you do. A backtick cannot be escaped — it closes
-the template — so splice one in with `` `${"`"}` ``, or keep that text in a
-triple-quoted string. A literal `${` has the same problem; write it in a
-triple-quoted string (or splice it with `${"${"}`).
+Moving a string into a template to interpolate one name therefore changes no
+backslash in it. A bare `$` stays literal; only a complete `${...}`
+interpolates. A literal `${` is written in a triple-quoted string (or spliced
+with `${"${"}`).
 
 Both forms produce the same IR string node — a triple-quoted literal is just a
 `Str` whose value may contain newlines — so this is a **lexer-only** feature:
@@ -257,16 +255,6 @@ hand-written escapers), emitting a valid single-line literal on all six tiers.
 Nothing downstream of the lexer changed. The motivating use is an agent
 authoring a real multi-line `.rvl` component from inside the lighthouse
 workload without string concatenation.
-
-### Template escapes (issue #3503)
-
-A backtick template has **the same two escapes as a plain string**, adapted to
-its delimiter: `` \` `` is a literal backtick (and does not close the template),
-and `\\` is one literal backslash. Every other backslash sequence stays
-verbatim, exactly as in `"..."`. So the two single-line forms differ **only** in
-interpolation: `` `\\(x` `` is the two characters `\(` just as `"\\("` is —
-moving a string into a template to interpolate one name does not change any
-backslash in it. A bare `$` stays literal; only a complete `${...}` interpolates.
 
 ### The float-rendering sub-decision — **ECMAScript `Number::toString`**
 

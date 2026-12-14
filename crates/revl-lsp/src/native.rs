@@ -179,7 +179,7 @@ pub const NATIVE_SOURCE: &str = "revl-native";
 /// ...), not that the reference would refuse the program, so it is never shown.
 /// A construct the native gate DOES decide is mirrorable instead, and
 /// `extra_diagnostics` adds it only when the reference reported no row with the
-/// same code (`verified fn` totality, issue #3107, is one such row).
+/// same code or the same sentence (`verified fn` totality, issue #3107, is one such row).
 const NATIVE_PARSE_FAILURE: &str = "BAD";
 
 /// The native gate's ADDITIONAL squiggles for a document — never a replacement
@@ -212,10 +212,19 @@ pub fn extra_diagnostics(text: &str, reference: &Value) -> Vec<Value> {
     if code == NATIVE_PARSE_FAILURE {
         return Vec::new();
     }
+    // A reference row reports the same refusal when it carries the same code,
+    // or when its sentence is the native one. The second arm is for a rule the
+    // reference raises WITHOUT a code: the reference front end publishes it
+    // under the generic `REVL` code, its message followed by the hint on the
+    // next line, while the gate spells the guarantee tag it classifies it under
+    // (the shadowed module callable, G6, is one).
     let already = reference.as_array().is_some_and(|rows| {
-        rows.iter()
-            .any(|row| row["code"].as_str() == Some(code.as_str())
-                 && row["source"].as_str() == Some(REFERENCE_SOURCE))
+        rows.iter().any(|row| {
+            row["source"].as_str() == Some(REFERENCE_SOURCE)
+                && (row["code"].as_str() == Some(code.as_str())
+                    || row["message"].as_str().and_then(|m| m.split('\n').next())
+                        == Some(message.as_str()))
+        })
     });
     if already {
         return Vec::new();
@@ -317,6 +326,29 @@ mod tests {
         assert_eq!(native.len(), 1, "{native:?}");
         assert_eq!(native[0]["code"], "G7");
         assert_eq!(native[0]["source"], NATIVE_SOURCE);
+    }
+
+    #[test]
+    fn a_code_less_reference_refusal_with_the_same_sentence_suppresses_the_native_add() {
+        // the reference raises the shadowed module callable without a code, so
+        // its row is `REVL` with the hint on the next line, while the gate
+        // classifies the same refusal as G6 (tests/fixtures/lsp/navigation.rvl)
+        let source = "fn pick(a: Str) -> Str {\n  return a\n}\n\n\
+                      service Labeler {\n  fn label() -> Str\n}\n\n\
+                      component P provides labeler: Labeler {\n  provide labeler {\n\
+                      \x20   fn label() -> Str {\n      let first = pick(\"b\")\n\
+                      \x20     let pick = first\n      return pick\n    }\n  }\n}\n";
+        let sentence = "`pick` is bound here and called in this body, and a module \
+                        function of that name is in scope";
+        let native = extra_diagnostics(source, &json!([]));
+        assert_eq!(native.len(), 1, "{native:?}");
+        assert_eq!(native[0]["code"], "G6");
+        let reported = json!([{"code": "REVL", "source": "revl",
+                               "message": format!("{sentence}\na call to `pick` would name both")}]);
+        assert!(extra_diagnostics(source, &reported).is_empty());
+        // a different code-less sentence does not suppress it
+        let other = json!([{"code": "REVL", "source": "revl", "message": "something else"}]);
+        assert_eq!(extra_diagnostics(source, &other).len(), 1);
     }
 
     #[test]

@@ -5890,8 +5890,48 @@ def export() -> tuple[list[str], dict[str, dict], dict[str, object]]:
                     walk_calls(stmt, local_calls, "plain")
                 if type(stmt).__name__ not in ("CallStmt", "LetStmt"):
                     kind = "raw"
+                # Only a provide method's arms: an `if` in the activation body
+                # is a component guard, and an effect in a guard is refused
+                # with G6 before the witnessed-site rule is reached.
+                if type(stmt).__name__ == "IfStmt" \
+                        and cur_scope[0] != "activation":
+                    _arm_sites(stmt, str(len(terms)))
                 terms.append((len(terms), kind, _term_heads(stmt), []))
                 return _record(local_calls)
+
+            # The effect sites under an `if` arm of a provide method (issue
+            # #3339), for the `SW` rows alone. A provide method may register a
+            # bracket in an arm, and the checker's witnessed-site guard
+            # decides a site there as at the top level, so the site walk has
+            # to descend into both arms (`RevL.G4Witnessed.bodySites`). An
+            # activation `if` is a component guard and is not walked (see the
+            # call in `classify_stmt`). Each site is keyed by its
+            # arm path, `<if index>.then.<n>` or `<if index>.else.<n>`. The
+            # `I` rows and every other row keep reading the top-level `terms`
+            # only, so no other rule's facts move.
+            arm_terms: list[tuple[str, str, list[str], list[str]]] = []
+
+            def _arm_sites(stmt: object, path: str) -> None:
+                for side, body in (("then", stmt.then),
+                                   ("else", stmt.otherwise or [])):
+                    for n, inner in enumerate(body):
+                        where = f"{path}.{side}.{n}"
+                        if isinstance(inner, (EffectStmt, LetEffect)):
+                            undo = getattr(inner, "undo")
+                            inverse = _term_heads(undo)
+                            for head in inverse_reach_heads(
+                                    undo, _InverseCtx(
+                                        inv_lets, emitting, extern_class_of,
+                                        require_map, handles, psvc, aliases,
+                                        services)):
+                                if head not in inverse:
+                                    inverse.append(head)
+                            arm_terms.append((
+                                where, "effect",
+                                _term_heads(getattr(inner, "acquire")),
+                                inverse))
+                        elif type(inner).__name__ == "IfStmt":
+                            _arm_sites(inner, where)
 
             def _record(local_calls: list[tuple[str, str, str]]) -> bool:
                 saw_raw = False
@@ -5988,8 +6028,10 @@ def export() -> tuple[list[str], dict[str, dict], dict[str, object]]:
                                        ",".join(heads), ",".join(inverse)]))
             # witnessed-extern site `undo` facts (SW, issue #2098): one row
             # per effect site whose acquisition head is a `witnessed` extern,
-            # read off the same `terms` the `I` rows above were built from.
-            tsv.extend(sw_rows(rel, c.name, terms, extern_class_of))
+            # read off the same `terms` the `I` rows above were built from,
+            # plus the sites under an `if` arm (issue #3339).
+            tsv.extend(sw_rows(rel, c.name, terms + arm_terms,
+                               extern_class_of))
             # body-step facts (AQ, issue 1166): the activation body in
             # order, one row per statement, each as the A2 rule sees it. The
             # oracle folds `RevL.A2.a2B` over them and the reference folds

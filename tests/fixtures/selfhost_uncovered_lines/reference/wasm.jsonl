@@ -70,6 +70,10 @@
 
 ["function", "port-gap-issue-3145-wasm-lowers-list-indexof-str", "_V3Emitter._helper_str_cmp", 1, 1]
 
+["reason", "pr3769-bracket-under-if-arm-in-provide", "#3769 (part of #3339) registers a bracket under an if arm in a provide method; the wasm corpus has no provide method with an effect under an if, so two statements are unexecuted. Owed a corpus case by #3769."]
+
+["function", "pr3769-bracket-under-if-arm-in-provide", "_method_body_steps", 2, 2]
+
 ["reason", "refuse-deferred-emissions-and-refuse-validated-emissions-in", "`_refuse_deferred_emissions` and `_refuse_validated_emissions` in backends/wasm/emit.py are the same wrapper around a shared refusal in `revl.session_commit` and `revl.validated_boundary`. The 8 statements left in each are the `except ModuleNotFoundError` standalone-import bootstrap, which puts src/ on sys.path and imports `revl` again. It runs only when emit.py is executed as a script with `revl` not importable. That is an invocation mode, not an input, so no corpus document and no refusal document can reach it, and these 16 statements stay recorded by design rather than as backlog. The RevlError-to-EmitError translation in both wrappers used to be recorded here too and is reached now, by tests/fixtures/emit_wasm_refusals/deferred_emission_call.rvl and validated_emission_operation.rvl (issue #1431). Measured 10 -> 8 in each wrapper."]
 
 ["function", "refuse-deferred-emissions-and-refuse-validated-emissions-in", "_refuse_deferred_emissions", 8, 8]
@@ -86,13 +90,13 @@
 
 ["reason", "remaining-assembly-paths-detect-in-file-test-name", "Remaining assembly paths detect in-file test name collisions, emit tests/externs/missing-body comments, and append other demand-driven helpers such as indexOf/split/join. Float formatting and k-ary concatenation are now covered."]
 
-["function", "remaining-assembly-paths-detect-in-file-test-name", "_V3Emitter.emit", 14, 14]
+["function", "remaining-assembly-paths-detect-in-file-test-name", "_V3Emitter.emit", 15, 15]
 
 ["reason", "remaining-branches-are-checked-division-indexof-split-join", "Remaining branches are checked division, indexOf/split/join/to_char helper demand, Map operations rejected by this backend, and wrong/void receiver or unsupported-method refusals. Covered length/concat/push and arithmetic conversions must not be conflated with these precise deferred families. Item 458 adds four: the `Int.MIN / -1` arm of checked division, which answers Err(\"revl: Int overflow\") as a value where `i64.div_s` used to trap. Same deferred family as the rest of the arm; the reference half is executed on all six tiers by tests/test_int_min_edges_cross_tier.py."]
 
-["function", "remaining-branches-are-checked-division-indexof-split-join", "_V3Emitter._builtin_expr", 53, 53]
+["function", "remaining-branches-are-checked-division-indexof-split-join", "_V3Emitter._builtin_expr", 58, 58]
 
-["function", "remaining-branches-are-checked-division-indexof-split-join", "_V3Emitter._builtin_type", 28, 28]
+["function", "remaining-branches-are-checked-division-indexof-split-join", "_V3Emitter._builtin_type", 32, 32]
 
 ["reason", "remaining-branches-capture-deferred-arrow-valued-lets-or", "Remaining branches capture deferred arrow-valued lets or reject undeclared assignment, void binding, bare typed return, loop control outside a loop and unknown steps. Ordinary loops and scalar/local statements are covered."]
 
@@ -206,13 +210,13 @@
 
 ["function", "remaining-raises-reject-an-absent-tagged-layout-or", "_V3Emitter._tag_of", 1, 1]
 
-["reason", "remaining-raises-reject-declared-function-value-types-includ", "Remaining raises reject declared function-value types (including fields recursively containing one) or other nonlowerable types. The reference itself refuses closure-valued module signatures."]
-
-["function", "remaining-raises-reject-declared-function-value-types-includ", "_V3Emitter._check_type", 3, 3]
-
 ["reason", "remaining-raises-reject-an-unknown-base-type-field", "Remaining raises reject an unknown base type, field or void replacement in a record update; frontend record-update checking (docs/records.md section 3) refuses all three before emit."]
 
 ["function", "remaining-raises-reject-an-unknown-base-type-field", "_V3Emitter._record_update_expr", 3, 3]
+
+["reason", "remaining-raises-reject-declared-function-value-types-includ", "Remaining raises reject declared function-value types (including fields recursively containing one) or other nonlowerable types. The reference itself refuses closure-valued module signatures."]
+
+["function", "remaining-raises-reject-declared-function-value-types-includ", "_V3Emitter._check_type", 3, 3]
 
 ["reason", "remaining-raises-reject-missing-or-void-valued-record", "Remaining raises reject missing or void-valued record fields; frontend record checking supplies all declared nonvoid fields."]
 
@@ -274,6 +278,10 @@
 
 ["function", "tagged-value-reads-match-scrutinee-payload-temporaries-per", "_V3Emitter._opt_payload", 4, 4]
 
+["reason", "the-demand-pulled-helper-preambles-emitted-only-for", "the demand-pulled helper preambles: emitted only for a document that reaches them, and the corpus reaches few."]
+
+["function", "the-demand-pulled-helper-preambles-emitted-only-for", "_V3Emitter._helper_str_char_class", 1, 1]
+
 ["reason", "the-entire-componentemitter-is-instantiated-only-for-live-2", "The entire _ComponentEmitter is instantiated only for live components: it plans activation/provide calls, coeffect imports, spawn/instance handles, realm routing and witnessed undo/WAL custom sections. emit_wasm.rvl implements the separate pure _V3Emitter module ABI, not activation/deactivation or component service exports; even _delegate/_tail belong to that unentered component caller. The one statement item 130 adds here is the `_refuse_required_stream` call guarding the required-`Stream[T]` coeffect, on this same unentered live-component path. Issue #1601's refusal document, tests/fixtures/emit_wasm_refusals/compound_required_call.rvl, now emits a provider component and enters the consumer as far as the required call's refusal in `_op_spec`. Issue #1979 raises three counts on this same unentered path, `_module` 64 -> 71, `_provide` 158 -> 161 and `emit` 39 -> 41: the `$__mc_*` accumulator globals, the `mc_live`/`abort` exports and the drain call the aborted `deactivate` walks are component-path code, and the `_provide`/`emit` statements register a declared `compensate` for a method step. No corpus document on this tier declares one, because the port refuses the whole component rather than registering it, so the bytes could not agree; see `extern-declared-compensate-item-254-issue-1979-declared`."]
 
 ["function", "the-entire-componentemitter-is-instantiated-only-for-live-2", "_ComponentEmitter.__init__", 21, 21]
@@ -322,7 +330,7 @@
 
 ["function", "the-entire-componentemitter-is-instantiated-only-for-live-2", "_ComponentEmitter._statement", 2, 2]
 
-["function", "the-entire-componentemitter-is-instantiated-only-for-live-2", "_ComponentEmitter._tail", 10, 10]
+["function", "the-entire-componentemitter-is-instantiated-only-for-live-2", "_ComponentEmitter._tail", 11, 11]
 
 ["function", "the-entire-componentemitter-is-instantiated-only-for-live-2", "_ComponentEmitter._teardown_section", 4, 4]
 

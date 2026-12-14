@@ -16,8 +16,6 @@
 
 ["function", "generated-python-inlines-these-tiny-rvl-helpers-into", "has_bind", 1, 1]
 
-["function", "generated-python-inlines-these-tiny-rvl-helpers-into", "is_addsubmul", 1, 1]
-
 ["function", "generated-python-inlines-these-tiny-rvl-helpers-into", "is_builtin_ctor", 1, 1]
 
 ["function", "generated-python-inlines-these-tiny-rvl-helpers-into", "is_checked_arith", 1, 1]
@@ -34,7 +32,7 @@
 
 ["reason", "has-any-word-tests-the-neighbours-of-an", "`has_any_word` tests the neighbours of an `any` only when the left one is not a word character; an erased `any` is always inside brackets and a user type name that contains the letters starts with a capital, so the empty neighbour and a digit right after a non-word left neighbour do not occur."]
 
-["function", "has-any-word-tests-the-neighbours-of-an", "is_word_char", 1, 1]
+["function", "has-any-word-tests-the-neighbours-of-an", "go_is_word_char", 1, 1]
 
 ["reason", "ir-text-has-key-arm-no-ir-key-spells-a-probe", "`ir_text_has`'s key arm: the reference probes `json.dumps` of the IR, keys included, so a key that contains a probe (`Opt[`, `Result[`) has to count. No IR key spells one: they are field names and declared identifiers, which hold no `[`. The arm is kept for agreement with the reference's blob probe. It used to be reached by the `checked_div_` / `checked_mod` probes, which matched the record field `checked_mod` as a key under `types` (emit_go_corpus/blob_probes.rvl) where the reference matches only `\"method\": \"<form>\"`; those probes moved to `ir_has_method`."]
 
@@ -70,7 +68,7 @@
 
 ["function", "issue-2495-generic-call-residuals", "go_generic_call", 1, 1]
 
-["function", "issue-2495-generic-call-residuals", "v3_subst", 1, 1]
+["function", "issue-2495-generic-call-residuals", "go_v3_subst", 1, 1]
 
 ["reason", "issue-2545-type-parameter-residuals", "issue #2545: an explicit type-parameter list (`type_params` in the IR fn) and a type parameter only the return mentions, bound from the type the call flows into, are held by the corpus document generic_fn.rvl. What remains: the explicit-list branch for a callee or function the corpus reaches through the other path, a listed name no signature mentions, and the bail-outs that leave a call alone (no return-only parameter, a parameter still unbound, an argument that is not such a call, a slot spelled with the outer callee's own type parameter)."]
 
@@ -120,7 +118,7 @@
 
 ["reason", "only-the-any-result-type-of-a-conditional", "Only the `any` result type of a conditional whose branches cannot be typed remains; typed conditionals are covered, and the unknown-kind marker is reached by the record-update refusal document."]
 
-["function", "only-the-any-result-type-of-a-conditional", "render_inner", 1, 1]
+["function", "only-the-any-result-type-of-a-conditional", "render_inner", 2, 2]
 
 ["reason", "only-the-let-shadow-guard-remains-the-frontend", "Only the let-shadow guard remains: the frontend rejects redeclaring an already-live accumulator name. Append-self and recursive appended-piece rejection are covered, preventing unsafe builder rewrites."]
 
@@ -134,9 +132,13 @@
 
 ["function", "only-the-unknown-operator-marker-remains-and-structural", "render_bin", 1, 1]
 
+["reason", "pr3707-go-extern-parameter-refusal", "#3707 (issue #3620) added the self-host mirror of the go extern parameter spelling refusal; no corpus document reaches the refusal arm."]
+
+["function", "pr3707-go-extern-parameter-refusal", "go_extern_param_refusal", 3, 3]
+
 ["reason", "remaining-assignments-mark-duplicate-record-field-sets-or", "Remaining assignments mark duplicate record field sets or duplicate variant case names as ambiguous; accepted oracle records/constructors resolve uniquely."]
 
-["function", "remaining-assignments-mark-duplicate-record-field-sets-or", "build_type_tables", 2, 2]
+["function", "remaining-assignments-mark-duplicate-record-field-sets-or", "go_build_type_tables", 2, 2]
 
 ["reason", "remaining-branches-handle-null-malformed-unresolved-inferenc", "Remaining branches handle null/malformed/unresolved inference, missing List element/index type, nonreference callees, an unknown left + operand, unknown operators/conditional branches, ambiguous records and unresolved constructors. The late Float % fallback is frontend-rejected; supported Int32 complement and Float arithmetic are covered."]
 
@@ -152,7 +154,7 @@
 
 ["reason", "remaining-defer-marker-reports-a-record-field-set", "Remaining defer marker reports a record field set without a unique declared layout; successful typed record corpus cases have one."]
 
-["function", "remaining-defer-marker-reports-a-record-field-set", "record_type_for_fields", 1, 1]
+["function", "remaining-defer-marker-reports-a-record-field-set", "go_record_type_for_fields", 1, 1]
 
 ["reason", "remaining-equality-aliases-are-normalized-by-the-frontend", "Remaining equality aliases ===/!== are normalized by the frontend to ==/!=; final empty return is the unknown-operator fallback, not missing ordinary equality."]
 
@@ -168,7 +170,7 @@
 
 ["reason", "remaining-guards-mark-a-missing-go-body-the", "Remaining guards mark a missing @go body (the reference raises) and a body whose line separators Python `splitlines()` reads differently from a plain LF split. Config externs and the `//revl:import` hoist are ported and in the corpus (issue #106)."]
 
-["function", "remaining-guards-mark-a-missing-go-body-the", "emit_externs", 4, 4]
+["function", "remaining-guards-mark-a-missing-go-body-the", "emit_externs", 7, 7]
 
 ["function", "remaining-guards-mark-a-missing-go-body-the", "has_extra_linebreak", 1, 1]
 
@@ -177,6 +179,12 @@
 ["reason", "remaining-marker-rejects-an-unsupported-unary-operator-canon", "Remaining marker rejects an unsupported unary operator; canonical negation/not/Int32 complement lowering is implemented."]
 
 ["function", "remaining-marker-rejects-an-unsupported-unary-operator-canon", "render_un", 1, 1]
+
+["reason", "selfhost-go-split-residuals-3578-3825-3889", "Statements left unexecuted in the self-host go emitter after the go extern and record-update changes (#3578, #3825, #3889); the go corpus does not reach them."]
+
+["function", "selfhost-go-split-residuals-3578-3825-3889", "comp_infer", 1, 1]
+
+["function", "selfhost-go-split-residuals-3578-3825-3889", "render_record_update", 2, 2]
 
 ["reason", "the-item-388-colour-erased-extern-clone-x", "The item 388 colour-erased extern clone (`X_revl_sync` beside `X` with the same bodies), which the reference collapses by rewriting the IR and this port names instead. A clone needs an async caller, which only a component's async provide method is, so a document carrying one is already refused by its component marker and no pure corpus document can hold one."]
 
