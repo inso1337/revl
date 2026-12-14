@@ -10,14 +10,15 @@ The verb set, in the order the parser declares it:
 
 <!-- docgen:cli-verbs begin -->
 ```text
-compile  explain  context  grammar  idiom  adapt  doctor  scaffold
-composition  layer  audit  goal  policy  simulate  diff  changelog
-update  version  migrate  contract  erase-report  retention-receipt
-receipts  plan  apply  undo  canary  promote  query  fmt  quarantine
-analyze  test  mcp  gen-types  docs  import  export  sourcemap  serve
-run  dev  recover  act  estop  slo  branch  compare  replay  why
-metrics  trace  profile  pool  attest  dash  repair  bundle  emit
-verify  deploy  deploy-admit  federation-apply  truc
+compile  explain  context  split  grammar  idiom  adapt  doctor
+scaffold  composition  layer  audit  goal  policy  simulate  diff
+changelog  update  version  migrate  contract  erase-report
+retention-receipt  receipts  plan  apply  undo  canary  promote  query
+fmt  quarantine  analyze  test  mcp  gen-types  docs  import  export
+sourcemap  serve  run  dev  recover  call  act  estop  slo  branch
+compare  replay  why  metrics  trace  profile  pool  attest  dash
+repair  bundle  emit  verify  deploy  deploy-admit  federation-apply
+truc
 ```
 <!-- docgen:cli-verbs end -->
 
@@ -1597,6 +1598,65 @@ when a teardown is legitimately long rather than wedged.
 
 `run --record` opens the replay REPL (`:timeline`, `:back`, `:forward`,
 `:inspect`, `:bisect`; see [replay.md](replay.md)).
+
+### `revl call`
+
+One operation, called once, with its outcome as the exit status (issue #3438).
+Boots the composition in FILES through the same preflight as `revl run`
+(compile, admission, `--policy`, `--config`, `--env`), calls `key.method` once,
+tears the composition down, and prints the result:
+
+    revl call FILES... key.method [ARG ...] [--arg NAME=VALUE]... [--args-json FILE|-]
+
+    $ revl call op.rvl launcher.start bad; echo $?
+    no
+    1
+    $ revl call op.rvl launcher.start good --quiet
+    3
+    $ revl call op.rvl launcher.stop; echo $?
+    error: `launcher.stop` is not an operation of `launcher` (it provides: start)
+      code: UNKNOWN_OPERATION (`revl explain UNKNOWN_OPERATION`)
+    2
+
+Arguments bind to the operation's declared parameters in order; `--arg
+NAME=VALUE` binds one by name, and `--args-json FILE|-` gives all of them as one
+JSON array or object. A `Str` takes the text as it is; `Int`, `Float`, `Bool`
+(`true`/`false`) and an `Opt` of one (`null` for none) are parsed; records,
+lists, maps and variants are written as JSON. A parameter whose type can hold a
+`Secret` anywhere (a record field, a list element, a variant payload, and so on)
+is refused on the command line, which every process of the account can read:
+pass it with `--args-json -` on stdin. No refusal quotes an argument's text.
+Options go before or after all the words, not between them.
+
+Before anything boots, `key.method` is resolved against the compiled
+composition and the arguments are checked against the declared types. An
+unknown key or operation (`UNKNOWN_OPERATION`), an argument of the wrong type
+(`T1`), a secret on the command line (`G-SECRET`) and a `--backend` other than
+`py` (`TIER_REFUSED`) each exit `2` with nothing booted.
+
+stdout carries the result alone, as one line of JSON written after teardown: an
+`Ok` is unwrapped, a `Unit` prints nothing. The lifecycle trace goes to stderr;
+`--quiet` silences it. The operation's own prints stay on stdout.
+
+Exit status: `0` for a value or an `Ok`; `1` for an `Err` (its payload on
+stderr, as text when it is a `Str`, as JSON otherwise), a call that raised, a
+refused admission, a failed boot or a residue at teardown; `2` for a refusal
+before boot; `130` when interrupted (SIGINT) during the call, which tears the
+composition down and prints no result. A body that blocks finishes before the
+first Ctrl-C takes effect and its result is thrown away; a second Ctrl-C stops
+it where it is. Under `--gate` one Ctrl-C stops the call and aborts it, which
+undoes its witnessed effects.
+
+There is no approval gate by default: like `revl run`, `revl call` is an
+operator command and the operation's effects are kept, `Err` or not. `--wal` and
+`--record` record them as under `revl run`. `--gate` runs the call the way
+[`revl act`](#revl-act) runs one action: at exit it commits when the result is
+an `Ok` and aborts when it is an `Err` or the call failed, which undoes the
+witnessed effects. The exit status is the same in both modes. `--gate` takes no
+`--config`, `--env`, `--policy`, `--trace` or `--record`.
+
+Only the py tier carries a single call today; the other tiers are a later
+slice.
 
 ### `revl act`
 
