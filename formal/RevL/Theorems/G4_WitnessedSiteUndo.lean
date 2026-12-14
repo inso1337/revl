@@ -325,16 +325,42 @@ of a witnessed site under an arm. -/
 def admittedInArmBody : List Step :=
   [.arm [.site ⟨"put_w", .witnessed, []⟩] []]
 
+/-- The refused site in the `else` arm, with an empty `then` arm. -/
+def refusedInElseBody : List Step :=
+  [.arm [] [.site ⟨"put_w", .witnessed, ["unput"]⟩]]
+
+/-- An else-if chain: `if (..) { return } else if (..) { put_w undo unput }
+else { put_w }`. The refused site sits in the `then` arm of an `if` nested in
+the outer `else`, beside an admitted site in the inner `else`. -/
+def refusedInElseIfBody : List Step :=
+  [.arm [.other]
+    [.arm [.site ⟨"put_w", .witnessed, ["unput"]⟩]
+          [.site ⟨"put_w", .witnessed, []⟩]]]
+
+/-- The same chain with the nested site's `undo` emptied. -/
+def admittedInElseIfBody : List Step :=
+  [.arm [.other]
+    [.arm [.site ⟨"put_w", .witnessed, []⟩]
+          [.site ⟨"put_w", .witnessed, []⟩]]]
+
 /-- **Non-vacuity of the arm walk.** The arm-descending walk refuses the
 fixture's body; the same walk admits it once the arm's `undo` is emptied, so
 the verdict is still the `undo` column's; and the top-level walk gathers no
-site from it and admits it, which is the `missed-G4` the arm walk closes. A
-walk that ignored arms, or that refused every arm, fails here. -/
+site from it and admits it, which is the `missed-G4` the arm walk closes. The
+same holds with the site in the `else` arm, and in an `if` nested in an `else`
+(an else-if chain), where the nested site is refused and the chain is admitted
+once its `undo` is emptied. A walk that ignored arms, ignored the `else` side
+or stopped at one level, or that refused every arm, fails here. -/
 theorem arm_walk_not_vacuous :
     swB (bodySites refusedInArmBody) = false
       ∧ swB (bodySites admittedInArmBody) = true
       ∧ topSites refusedInArmBody = []
-      ∧ swB (topSites refusedInArmBody) = true :=
-  ⟨rfl, rfl, rfl, rfl⟩
+      ∧ swB (topSites refusedInArmBody) = true
+      ∧ swB (bodySites refusedInElseBody) = false
+      ∧ swB (topSites refusedInElseBody) = true
+      ∧ swB (bodySites refusedInElseIfBody) = false
+      ∧ swB (bodySites admittedInElseIfBody) = true
+      ∧ swB (topSites refusedInElseIfBody) = true :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 end RevL.G4Witnessed

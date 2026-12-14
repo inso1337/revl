@@ -5890,16 +5890,22 @@ def export() -> tuple[list[str], dict[str, dict], dict[str, object]]:
                     walk_calls(stmt, local_calls, "plain")
                 if type(stmt).__name__ not in ("CallStmt", "LetStmt"):
                     kind = "raw"
-                if type(stmt).__name__ == "IfStmt":
+                # Only a provide method's arms: an `if` in the activation body
+                # is a component guard, and an effect in a guard is refused
+                # with G6 before the witnessed-site rule is reached.
+                if type(stmt).__name__ == "IfStmt" \
+                        and cur_scope[0] != "activation":
                     _arm_sites(stmt, str(len(terms)))
                 terms.append((len(terms), kind, _term_heads(stmt), []))
                 return _record(local_calls)
 
-            # The effect sites under an `if` arm (issue #3339), for the `SW`
-            # rows alone. A provide method may register a bracket in an arm,
-            # and the checker's witnessed-site guard decides a site there as
-            # at the top level, so the site walk has to descend into both
-            # arms (`RevL.G4Witnessed.bodySites`). Each site is keyed by its
+            # The effect sites under an `if` arm of a provide method (issue
+            # #3339), for the `SW` rows alone. A provide method may register a
+            # bracket in an arm, and the checker's witnessed-site guard
+            # decides a site there as at the top level, so the site walk has
+            # to descend into both arms (`RevL.G4Witnessed.bodySites`). An
+            # activation `if` is a component guard and is not walked (see the
+            # call in `classify_stmt`). Each site is keyed by its
             # arm path, `<if index>.then.<n>` or `<if index>.else.<n>`. The
             # `I` rows and every other row keep reading the top-level `terms`
             # only, so no other rule's facts move.

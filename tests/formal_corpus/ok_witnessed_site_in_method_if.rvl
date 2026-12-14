@@ -1,0 +1,22 @@
+// Admitted (issue #3339): a witnessed effect with no site `undo` under a
+// provide-method `if` arm, the `ok` side of the witnessed-site rule on the arm
+// walk. The extern declares its inverse, which the teardown accumulator
+// registers when the arm runs. The refused twin is
+// tests/fixtures/effect_statement_rules/g4_witnessed_site_undo_in_arm.rvl.
+type E = { code: Str }
+extern pure fn unput(k: Str) -> Unit = @py {
+    return
+}
+extern witnessed[store] fn put_w(k: Str) -> Result[Str, E]
+  undo unput(result) = @py {
+    return Ok(k)
+}
+
+service W { emission fn put(k: Str) }
+component C provides w: W {
+  provide w { fn put(k) {
+      if (k != "") {
+        effect put_w(k)
+      }
+  } }
+}
