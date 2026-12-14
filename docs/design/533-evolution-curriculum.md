@@ -172,9 +172,11 @@ member the day it appears carries the right rung.
 
 `src/revl/diagnostics.py` is the agent-facing projection of a refusal. Its
 `explain(code)` answers `{"ok": False, "message": "no diagnostic code ..."}`
-for anything outside `GUARANTEES`, and `classify` attaches neither `guarantee`
-nor `fix`. So a code the reference *stamps* and `GUARANTEES` does not hold is a
-refusal an agent receives and cannot look up.
+for anything with no row in `GUARANTEES` or `OTHER_CODES`, and `classify`
+attaches neither `guarantee` nor `fix`. So a code the reference *stamps* and
+neither table holds is a refusal an agent receives and cannot look up. (Until
+#3498 the rule read `GUARANTEES` alone; a code with an `OTHER_CODES` row is
+now explained, not reserved.)
 
 "The reference stamps code C" is derived from the raise sites by AST, never
 from a list kept in the generator: a `RevlError(..., code="C")` keyword on the

@@ -30,8 +30,10 @@ One set of codes is deliberately *not* covered: those the evolution curriculum
 (`docs/design/533-evolution-curriculum.md`) reserves as the tasks an agent must
 work out from the refusal itself rather than look up. `emitted_codes.reserved_codes()`
 derives that set by the same rule the curriculum generator uses, so covering a
-reserved code (by adding it to `GUARANTEES`) removes its task and admits it
-back into the roster in one move, and the two cannot drift.
+reserved code (by adding it to `GUARANTEES` or giving it an `OTHER_CODES` row)
+removes its task and admits it back into the roster in one move, and the two
+cannot drift. A code with a row is never reserved: a new refusal writes its
+code as a literal `code="X"` and adds the row (#3498).
 
 The fenced examples below are compiled by `tests/test_doc_examples.py`: a
 `reject CODE` fence must be refused, and the diagnostic must classify as

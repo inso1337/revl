@@ -98,6 +98,7 @@ from . import effect_classes as _effect_classes
 from . import leases as _leases
 from . import operator as _operator
 from ..errors import RevlError
+from ..plain import plain as _plain
 from .. import answer as _answer
 from . import gauntlet as _gauntlet
 from . import quarantine as _quarantine
@@ -555,10 +556,18 @@ def _edit_target_paths(value, paths: list[str]) -> None:
 
 
 def _nul_path_refusal(name: str | None, arguments: dict) -> dict | None:
-    """Refuse NUL bytes in every caller path before path normalization runs."""
+    """Refuse NUL bytes in every caller path before path normalization runs.
+
+    Issue #3498: a NUL byte in an in-memory module key is the refusal
+    `_refuse_provider_displacement` gives an in-process caller, and the
+    transport refuses it first, so it gives the same answer: `G2`, the same
+    fix and the same plain sentence, when every refused path is a module key.
+    Otherwise the plain refusal names every refused path."""
     paths: list[str] = []
     _collect_path_arguments(arguments, paths)
-    _source_map_paths(arguments, paths)
+    module_keys: list[str] = []
+    _source_map_paths(arguments, module_keys)
+    paths.extend(module_keys)
 
     if name == "revl_export" and isinstance(arguments.get("path"), str):
         paths.append(arguments["path"])
@@ -580,12 +589,21 @@ def _nul_path_refusal(name: str | None, arguments: dict) -> dict | None:
     noun = "path" if len(invalid) == 1 else "paths"
     verb = "contains" if len(invalid) == 1 else "contain"
     named = ", ".join(repr(path) for path in invalid)
-    return {"ok": False, "diagnostics": [{
+    refusal = {"ok": False, "diagnostics": [{
         "severity": "error", "code": "REVL", "category": "admission",
         "message": (f"refused: {noun} {named} {verb} a NUL byte and "
                     "cannot name a filesystem path"),
         "hint": "Remove NUL bytes from path values and retry; nothing was read or written",
     }], "note": "nothing was read, compiled or loaded"}
+    # only when every refused path is a module key: a call that also names
+    # another path keeps the path refusal, which names them all
+    module_key = invalid[0] if all(path in module_keys for path in invalid) \
+        else None
+    if module_key is not None:
+        refusal["diagnostics"][0].update(
+            code="G2", fix="send the module under a key with no NUL byte",
+            plain=_plain("G2", "nul_key", module_key.replace("\0", "\\0")))
+    return refusal
 
 
 def _jail_refusal(arguments: dict, name: str | None = None) -> dict | None:
@@ -1006,7 +1024,11 @@ def _refuse_provider_displacement(modules: dict, providers: dict) -> None:
     Those are not registered providers, but the composition compile resolves a
     provider's `use` through the in-memory map first, so a module keyed at a
     dependency's path would compose in the place of the file the provider
-    depends on."""
+    depends on.
+
+    Issue #3498: each of the three refusals carries `G2`, one provider per
+    key, the guarantee a key that takes a provider's place would defeat, and
+    a plain sentence for the author."""
     taken = _provider_files(providers)
     dependencies = _provider_use_closure(providers)
     for key in modules:
@@ -1017,7 +1039,9 @@ def _refuse_provider_displacement(modules: dict, providers: dict) -> None:
                 "byte and cannot name a filesystem path",
                 hint="Use a module key without NUL bytes; this key is also "
                      "checked as a path when preventing provider replacement",
-                category="admission")
+                code="G2", category="admission",
+                fix="send the module under a key with no NUL byte",
+                plain=_plain("G2", "nul_key", key.replace("\0", "\\0")))
         real = os.path.realpath(os.path.abspath(key))
         registered = taken.get(real)
         if registered is not None:
@@ -1032,7 +1056,9 @@ def _refuse_provider_displacement(modules: dict, providers: dict) -> None:
                      "of that path. Send your module under a path of its own and "
                      "compose the provider's service through `use` of the "
                      "registered path, or ask the operator to change the provider",
-                category="admission")
+                code="G2", category="admission",
+                fix="send your module under a path of its own",
+                plain=_plain("G2", "provider_path", key))
         owner = dependencies.get(real)
         if owner is None:
             continue
@@ -1046,7 +1072,9 @@ def _refuse_provider_displacement(modules: dict, providers: dict) -> None:
                  "in-memory sources first, so a module sent under a path the "
                  "provider imports would compose in place of the file the "
                  "operator sanctioned. Send your module under a path of its own",
-            category="admission")
+            code="G2", category="admission",
+            fix="send your module under a path of its own",
+            plain=_plain("G2", "provider_dependency", key))
 
 
 def _compile_candidate(source, files, manifest, modules, replacing, profile,

@@ -8,15 +8,19 @@ and lifecycle codes an author meets first. And a rejection carrying one of those
 codes came back with neither a `fix` nor a `guarantee` machine field, so the
 tool consuming a structured diagnostic had nothing to act on.
 
-Eight of the 34 are excepted, and deliberately. The evolution curriculum
-(roadmap item 533, docs/design/533-evolution-curriculum.md) keeps one task per
-*reserved* code — a refusal an agent receives and cannot look up — and the easy
-rung of that curriculum IS the proof that the code is unanswerable. `revl
-explain` answering for one of those does not close the gap, it deletes the task,
-so the roster stops short of them: `HOST-ARITY`, `HOST-METHOD`, `L1`, `L4`,
-`R2`, `R4`, `SYNTAX` and `lifecycle` still answer "no diagnostic code", and
-`tests/test_evolve_curriculum.py` is the test that holds them there. The other
-26 now answer.
+Some are excepted, and deliberately. The evolution curriculum (roadmap item
+533, docs/design/533-evolution-curriculum.md) keeps one task per *reserved*
+code (a refusal an agent receives and cannot look up), and the easy rung of
+that curriculum IS the proof that the code is unanswerable. A reserved code is
+one with no row: a code with a row in the guarantee catalogue or in
+`diagnostics.OTHER_CODES` is explained, not reserved (#3498), so adding the
+row is how its task is done, and the code leaves the easy rung in the same
+commit. `HOST-ARITY`, `HOST-METHOD`, `L1`, `L4`, `R2`, `R4` and `lifecycle`
+have no row and still answer "no diagnostic code", and
+`tests/test_evolve_curriculum.py` is the test that holds them there. `SYNTAX`
+and `REPEATED_REFUSAL` got their rows in #3498. That set is pinned by name
+below (`NO_ROW`): a new literal code with no row is a refusal missing its row,
+not a new curriculum task, so it fails here.
 
 Neither set is hand-listed here. `revl.emitted_codes` derives both by walking
 `src/revl/**/*.py` — once for the sites that mint a code, once for the narrower
@@ -51,13 +55,21 @@ from revl.errors import RevlError  # noqa: E402
 
 EMITTED = emitted_codes()
 
-# The codes the reference refuses with that no guarantee catalogue holds: the
-# evolution curriculum's easy rung, and the one population `revl explain` must
-# keep answering "no diagnostic code" for (see the module docstring). Derived
-# from the reference's own raise sites, never listed by hand — the assertion
-# that this set is *exactly* what `explain` refuses is below, so a hand-edited
-# roster row cannot quietly shrink the curriculum.
+# The codes the reference refuses with that no row explains (neither the
+# guarantee catalogue nor `OTHER_CODES`): the evolution curriculum's easy
+# rung, and the one population `revl explain` must keep answering "no
+# diagnostic code" for (see the module docstring). Derived from the
+# reference's own raise sites; the assertion that this set is *exactly* what
+# `explain` refuses is below, so a hand-edited roster row cannot quietly
+# shrink the curriculum.
 RESERVED = reserved_codes()
+
+# The same set, pinned by name (#3498). A refusal writes its code as a literal
+# `code="X"`, and a literal code with no row would otherwise join the reserved
+# set silently: `explain` would refuse it and every test above would agree.
+# A code leaves this set when it gets its row, and none joins it.
+NO_ROW = frozenset({"HOST-ARITY", "HOST-METHOD", "L1", "L4", "R2", "R4",
+                    "lifecycle"})
 
 # What the roster must answer for: everything the compiler mints, less the
 # reserved set.
@@ -131,6 +143,21 @@ def test_a_reserved_code_answers_exactly_what_the_curriculum_requires():
         assert code not in dg.ALL_CODES, code
 
 
+def test_a_new_literal_code_has_a_row():
+    """The trap the literal-code rule opens, closed: a code the reference
+    refuses with that has no row and is not one of the pinned seven fails."""
+    unexplained = sorted(RESERVED - NO_ROW)
+    assert not unexplained, (
+        f"these refusal codes have no row, so `revl explain` refuses them: "
+        f"{unexplained}. Add an OTHER_CODES row for each in "
+        "src/revl/diagnostics.py (category, guarantee, meaning, fix), or use "
+        "an existing guarantee code")
+    explained = sorted(NO_ROW - RESERVED)
+    assert not explained, (
+        f"{explained} now have a row (or are no longer raised): remove them "
+        "from NO_ROW")
+
+
 def test_the_reserved_derivation_agrees_with_the_curriculum(curriculum):
     """`refusal_codes()` is a second implementation of the curriculum
     generator's `enforced_codes()` — `src/revl` must not import `tools/`, so
@@ -143,7 +170,13 @@ def test_the_reserved_derivation_agrees_with_the_curriculum(curriculum):
         "only_mine": sorted(set(mine) - set(theirs)),
         "only_curriculum": sorted(set(theirs) - set(mine)),
     }
-    assert set(RESERVED) == set(theirs) - set(dg.GUARANTEES)
+    # and the reserved set is the curriculum's own easy rung, task for task:
+    # a code with a row in either table is explained there too (#3498)
+    easy = {task.task_id.split("/", 1)[1]
+            for task in curriculum.adapter_unexplained_refusal().tasks}
+    assert set(RESERVED) == easy
+    assert set(RESERVED) == (set(theirs) - set(dg.GUARANTEES)
+                             - set(dg.OTHER_CODES))
 
 
 def test_the_prose_table_invents_no_code():
@@ -193,12 +226,18 @@ def test_an_emitted_code_names_the_rewrite_that_satisfies_it():
     answered for and is not already a guarantee code is one of these, the 26
     that answered "no diagnostic code" before #2028 plus every code a later
     slice adds to the roster (`UNKNOWN_ARTIFACT` and `STALE_ARTIFACT`, #2852;
-    `MCP-ATTESTATION`, #2990; `UNKNOWN_REPAIR` and `STALE_REPAIR`, #2855; `SESSION_BUSY`, #3380; `SERVED_SURFACE_CHANGED`, #3430; `ARGS`, #3345)."""
+    `MCP-ATTESTATION`, #2990; `UNKNOWN_REPAIR` and `STALE_REPAIR`, #2855; `SESSION_BUSY`, #3380; `SERVED_SURFACE_CHANGED`, #3430; `ARGS`, #3345;
+    `SYNTAX` and `REPEATED_REFUSAL`, #3498)."""
     newly = sorted(COVERED - set(dg.GUARANTEES))
-    assert len(newly) == 34, newly
+    assert len(newly) == 36, newly
     for code in newly:
         if code == "REVL":
             continue        # the fallback: its guarantee is the honest "unknown"
+        if code == "SYNTAX":
+            # a parse refusal has no single rewrite: the parser attaches the
+            # token to write at each site (below), so the row names none
+            assert "fix" not in dg.explain(code)
+            continue
         record = dg.explain(code)
         assert record["ok"], record
         assert record["fix"], f"{code} has no fix line"
@@ -237,7 +276,10 @@ def test_classify_emits_the_catalogue_entry(code):
         assert record.get("fix") == entry["fix"], record
 
 
-@pytest.mark.parametrize("code", sorted(COVERED))
+# `SYNTAX` is the one answered code whose row adds no machine field: a parse
+# refusal's machine field is the per-site fix the parser attaches (below), and
+# a bare one stays exactly as it was before the row (#3498).
+@pytest.mark.parametrize("code", sorted(COVERED - {"SYNTAX"}))
 def test_classify_never_returns_an_inert_record(code):
     """Half two of the issue: a structured rejection an agent cannot act on is
     only half a diagnostic. Every answered code carries a machine field."""
@@ -247,8 +289,7 @@ def test_classify_never_returns_an_inert_record(code):
 
 def test_classify_leaves_a_reserved_code_as_it_found_it():
     """A reserved code is a refusal the agent is meant to work out, so
-    `classify` adds no machine field for it — the same answer base gave, and
-    the reason `SYNTAX` still projects only its site-specific fix."""
+    `classify` adds no machine field for it: the same answer base gave."""
     for code in sorted(RESERVED):
         record = dg.classify(_refusal(code))
         assert record["code"] == code
@@ -257,12 +298,16 @@ def test_classify_leaves_a_reserved_code_as_it_found_it():
 
 
 def test_classify_uses_the_site_specific_fix_when_the_parser_supplies_one():
-    """The declared exception: `SYNTAX` has no canned entry because the parser
-    attaches the exact token to insert. That per-site fix still projects."""
+    """The declared exception: `SYNTAX`'s row names no guarantee and no fix,
+    because the parser attaches the exact token to insert. That per-site fix
+    still projects, and a bare parse refusal gains no field from the row."""
     record = dg.classify(RevlError("x.rvl", 1, "expected `}`, found `;`",
                                    code="SYNTAX", fix="add the closing brace"))
     assert record["fix"] == "add the closing brace"
     assert "guarantee" not in record
+    bare = dg.classify(RevlError("x.rvl", 1, "expected `}`, found `;`"))
+    assert bare["code"] == "SYNTAX"
+    assert "guarantee" not in bare and "fix" not in bare
 
 
 def test_classify_falls_back_to_the_unclassified_guarantee():
