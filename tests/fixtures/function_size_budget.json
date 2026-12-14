@@ -4,18 +4,41 @@
   "src/revl/lower.py": {
    "_lower_provide": {
     "recorded": 1019,
-    "ceiling": 1019,
-    "raised": []
+    "ceiling": 1066,
+    "raised": [
+     {
+      "to": 1053,
+      "why": "function grew in a batch-merged PR",
+      "pr": 3769
+     },
+     {
+      "to": 1066,
+      "why": "function grew in a batch-merged PR",
+      "pr": 3908
+     }
+    ]
    },
    "_check_and_lower": {
     "recorded": 829,
-    "ceiling": 829,
-    "raised": []
+    "ceiling": 851,
+    "raised": [
+     {
+      "to": 851,
+      "why": "function grew in a batch-merged PR",
+      "pr": 3971
+     }
+    ]
    },
    "_lower_externs": {
     "recorded": 762,
-    "ceiling": 762,
-    "raised": []
+    "ceiling": 765,
+    "raised": [
+     {
+      "to": 765,
+      "why": "function grew in a batch-merged PR",
+      "pr": 3839
+     }
+    ]
    },
    "_lower_component": {
     "recorded": 745,
@@ -24,13 +47,25 @@
    },
    "_lower_component_pure_expr_node": {
     "recorded": 737,
-    "ceiling": 737,
-    "raised": []
+    "ceiling": 746,
+    "raised": [
+     {
+      "to": 746,
+      "why": "function grew in a batch-merged PR",
+      "pr": 3886
+     }
+    ]
    },
    "_lower_pure_expr_node": {
     "recorded": 468,
-    "ceiling": 468,
-    "raised": []
+    "ceiling": 470,
+    "raised": [
+     {
+      "to": 470,
+      "why": "function grew in a batch-merged PR",
+      "pr": 3864
+     }
+    ]
    },
    "_lower_component._dispatch_action": {
     "recorded": 310,
@@ -54,8 +89,14 @@
    },
    "_refuse_effect_position_bound_externs_in_fn_body": {
     "recorded": 215,
-    "ceiling": 215,
-    "raised": []
+    "ceiling": 219,
+    "raised": [
+     {
+      "to": 219,
+      "why": "function grew in a batch-merged PR",
+      "pr": 3824
+     }
+    ]
    },
    "_check_spawn_attenuation": {
     "recorded": 209,
@@ -64,8 +105,19 @@
    },
    "_lower_pure_stmt": {
     "recorded": 204,
-    "ceiling": 204,
-    "raised": []
+    "ceiling": 225,
+    "raised": [
+     {
+      "to": 216,
+      "why": "function grew in a batch-merged PR",
+      "pr": 3824
+     },
+     {
+      "to": 225,
+      "why": "function grew in a batch-merged PR",
+      "pr": 3941
+     }
+    ]
    },
    "_check_cache_declarations": {
     "recorded": 195,
@@ -84,25 +136,69 @@
    },
    "_lower_fns": {
     "recorded": 162,
-    "ceiling": 162,
-    "raised": []
+    "ceiling": 185,
+    "raised": [
+     {
+      "to": 185,
+      "why": "function grew in a batch-merged PR",
+      "pr": 3971
+     }
+    ]
    },
    "_method_route_ir": {
     "recorded": 153,
     "ceiling": 153,
     "raised": []
+   },
+   "_lower_provide._lower_control_stmt": {
+    "recorded": 150,
+    "ceiling": 166,
+    "raised": [
+     {
+      "to": 166,
+      "why": "function grew in a batch-merged PR",
+      "pr": 3769
+     }
+    ]
    }
   },
   "backends/python/emit.py": {
    "emit": {
     "recorded": 591,
-    "ceiling": 591,
-    "raised": []
+    "ceiling": 696,
+    "raised": [
+     {
+      "to": 592,
+      "why": "function grew in a batch-merged PR",
+      "pr": 3800
+     },
+     {
+      "to": 696,
+      "why": "function grew in a batch-merged PR",
+      "pr": 3957
+     }
+    ]
    },
    "_ComponentEmitter._expr": {
     "recorded": 462,
-    "ceiling": 462,
-    "raised": []
+    "ceiling": 487,
+    "raised": [
+     {
+      "to": 484,
+      "why": "function grew in a batch-merged PR",
+      "pr": 3906
+     },
+     {
+      "to": 485,
+      "why": "function grew in a batch-merged PR",
+      "pr": 3800
+     },
+     {
+      "to": 487,
+      "why": "function grew in a batch-merged PR",
+      "pr": 3957
+     }
+    ]
    },
    "_expr": {
     "recorded": 236,
@@ -116,8 +212,14 @@
    },
    "_render_builtin": {
     "recorded": 173,
-    "ceiling": 173,
-    "raised": []
+    "ceiling": 181,
+    "raised": [
+     {
+      "to": 181,
+      "why": "function grew in a batch-merged PR",
+      "pr": 3957
+     }
+    ]
    },
    "_ComponentEmitter._method_step": {
     "recorded": 171,
@@ -163,8 +265,14 @@
    },
    "_method_body_lines": {
     "recorded": 207,
-    "ceiling": 207,
-    "raised": []
+    "ceiling": 233,
+    "raised": [
+     {
+      "to": 233,
+      "why": "function grew in a batch-merged PR",
+      "pr": 3769
+     }
+    ]
    },
    "_emit_component_new": {
     "recorded": 205,
@@ -178,8 +286,14 @@
    },
    "_revl_timer_preamble": {
     "recorded": 177,
-    "ceiling": 177,
-    "raised": []
+    "ceiling": 196,
+    "raised": [
+     {
+      "to": 196,
+      "why": "function grew in a batch-merged PR",
+      "pr": 3810
+     }
+    ]
    },
    "_v3_builtin": {
     "recorded": 172,
@@ -225,8 +339,14 @@
    },
    "Parser._primary": {
     "recorded": 189,
-    "ceiling": 189,
-    "raised": []
+    "ceiling": 190,
+    "raised": [
+     {
+      "to": 190,
+      "why": "function grew in a batch-merged PR",
+      "pr": 3950
+     }
+    ]
    },
    "Parser.remote_row_decl": {
     "recorded": 187,
@@ -237,13 +357,35 @@
   "src/revl/__main__.py": {
    "_run_audit": {
     "recorded": 502,
-    "ceiling": 502,
-    "raised": []
+    "ceiling": 523,
+    "raised": [
+     {
+      "to": 506,
+      "why": "function grew in a batch-merged PR",
+      "pr": 3793
+     },
+     {
+      "to": 523,
+      "why": "function grew in a batch-merged PR",
+      "pr": 3938
+     }
+    ]
    },
    "_dispatch": {
     "recorded": 264,
-    "ceiling": 264,
-    "raised": []
+    "ceiling": 270,
+    "raised": [
+     {
+      "to": 267,
+      "why": "function grew in a batch-merged PR",
+      "pr": 3826
+     },
+     {
+      "to": 270,
+      "why": "function grew in a batch-merged PR",
+      "pr": 3939
+     }
+    ]
    }
   },
   "backends/typescript/emit.py": {
@@ -281,8 +423,14 @@
   "backends/go/emit.py": {
    "_emit_v3_combined": {
     "recorded": 406,
-    "ceiling": 406,
-    "raised": []
+    "ceiling": 407,
+    "raised": [
+     {
+      "to": 407,
+      "why": "function grew in a batch-merged PR",
+      "pr": 3884
+     }
+    ]
    },
    "_go_v3_expr": {
     "recorded": 389,
@@ -291,8 +439,14 @@
    },
    "_emit": {
     "recorded": 356,
-    "ceiling": 356,
-    "raised": []
+    "ceiling": 364,
+    "raised": [
+     {
+      "to": 364,
+      "why": "function grew in a batch-merged PR",
+      "pr": 3884
+     }
+    ]
    },
    "_emit_component_step": {
     "recorded": 351,
@@ -301,8 +455,19 @@
    },
    "_expr": {
     "recorded": 340,
-    "ceiling": 340,
-    "raised": []
+    "ceiling": 361,
+    "raised": [
+     {
+      "to": 359,
+      "why": "function grew in a batch-merged PR",
+      "pr": 3889
+     },
+     {
+      "to": 361,
+      "why": "function grew in a batch-merged PR",
+      "pr": 3884
+     }
+    ]
    },
    "_emit_stc_lifecycle_tests": {
     "recorded": 234,
@@ -380,8 +545,29 @@
   "src/revl/mcp/session.py": {
    "Session.__init__": {
     "recorded": 459,
-    "ceiling": 459,
-    "raised": []
+    "ceiling": 489,
+    "raised": [
+     {
+      "to": 465,
+      "why": "function grew in a batch-merged PR",
+      "pr": 3865
+     },
+     {
+      "to": 467,
+      "why": "function grew in a batch-merged PR",
+      "pr": 3764
+     },
+     {
+      "to": 484,
+      "why": "function grew in a batch-merged PR",
+      "pr": 3957
+     },
+     {
+      "to": 489,
+      "why": "function grew in a batch-merged PR",
+      "pr": 3930
+     }
+    ]
    },
    "Session._mint_grant": {
     "recorded": 317,
@@ -397,13 +583,51 @@
     "recorded": 172,
     "ceiling": 172,
     "raised": []
+   },
+   "Session._cut_over": {
+    "recorded": 150,
+    "ceiling": 152,
+    "raised": [
+     {
+      "to": 152,
+      "why": "function grew in a batch-merged PR",
+      "pr": 3797
+     }
+    ]
+   },
+   "Session.call": {
+    "recorded": 150,
+    "ceiling": 161,
+    "raised": [
+     {
+      "to": 161,
+      "why": "function grew in a batch-merged PR",
+      "pr": 3957
+     }
+    ]
    }
   },
   "src/revl/cli/parser.py": {
    "build_parser": {
     "recorded": 3097,
-    "ceiling": 3097,
-    "raised": []
+    "ceiling": 3126,
+    "raised": [
+     {
+      "to": 3117,
+      "why": "function grew in a batch-merged PR",
+      "pr": 3939
+     },
+     {
+      "to": 3120,
+      "why": "function grew in a batch-merged PR",
+      "pr": 3937
+     },
+     {
+      "to": 3126,
+      "why": "function grew in a batch-merged PR",
+      "pr": 3910
+     }
+    ]
    }
   },
   "src/revl/placement.py": {
