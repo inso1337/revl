@@ -283,6 +283,18 @@ OTHER_CODES = {
         "fix": "drive each session's steps one at a time, and keep a session "
                "step out of another session's method body",
     },
+    "HOST_NO_FORK": {
+        "category": "session",
+        "guarantee": "a session a host process exposes stays the session the "
+                     "host holds",
+        "meaning": "`revl_fork` or `revl_fork_confirm` reached a session "
+                   "listener on a session a host process holds directly; a "
+                   "fork would move the MCP verbs to a branch the host never "
+                   "sees, so it is refused even for an operator granted `fork` "
+                   "(issue #3459)",
+        "fix": "change the session in place with `revl_swap` (and `revl_undo` "
+               "to go back), or ask the host process to fork it",
+    },
     "ARGS": {
         "category": "session",
         "guarantee": "a call's arguments have the parameter types the service "
