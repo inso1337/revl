@@ -2275,6 +2275,35 @@ class ExprStmt:
 
 
 @dataclass
+class DeferStmt:
+    """`defer <call>` at the top level of a `test` or `lifecycle test` body
+    (issue #3461): the call runs when the test body ends, whether it passed,
+    failed or raised, after every later `defer` (LIFO). Only a `defer` the body
+    reached runs. The call reads its arguments when it runs."""
+
+    call: object
+    line: int
+    #: the call's revl text, quoted when the deferred call raises
+    source: str = ""
+
+
+#: The code of a test-only form written outside a test, or with a shape the
+#: form does not take (issue #3461). Its catalogue row is in diagnostics.py.
+TEST_FORM = "TEST_FORM"
+
+#: The sentence a `TEST_FORM` refusal gives the author, by kind; `{name}` is
+#: the author's own spelling of what was refused.
+TEST_FORM_PLAIN: dict[str, str] = {
+    "defer-outside": "`defer` runs a call when a test ends: move `defer {name}` "
+                     "into a `test` body.",
+    "defer-nested": "`defer` runs a call when a test ends, so it stands at the top "
+                    "of the test body: move `defer {name}` out of the block it is in.",
+    "defer-shape": "`defer` takes a call to run when the test ends: write "
+                   "`defer {name}(...)`.",
+}
+
+
+@dataclass
 class AssertStmt:
     expr: object
     line: int
@@ -2746,6 +2775,10 @@ class Parser:
         # same way `load`/`call` are, instead of falling through to the
         # generic "unexpected expression in fn body".
         self._plain_test_depth = 0
+        # issue #3461: True while a plain `test` body (not a `prop test`) is
+        # parsed, so a `defer` nested in one of its blocks is refused as nested
+        # rather than as outside a test.
+        self._in_plain_test = False
         # issue #1938: the capability resource DIMENSIONS this program declares,
         # token -> {name: kind}. Filled by `_collect_capability_decls` BEFORE the
         # real pass (so a use may precede its declaration) and re-registered,
@@ -8548,8 +8581,10 @@ class Parser:
             raise self.err(tok.line, "a test name cannot be empty")
         self.expect("{")
         body = []
+        outer_in_plain_test = self._in_plain_test
         if not lifecycle:
             self._plain_test_depth += 1
+            self._in_plain_test = True
         try:
             while True:
                 self._skip_semis()
@@ -8557,12 +8592,16 @@ class Parser:
                     break
                 if lifecycle:
                     body.append(self.lifecycle_stmt())
+                elif self._at_defer():
+                    # issue #3461: `defer` stands at the top of the body only
+                    body.append(self._defer_stmt())
                 else:
                     self._reject_lifecycle_stmt_here()
                     body.append(self.fn_stmt())
         finally:
             if not lifecycle:
                 self._plain_test_depth -= 1
+            self._in_plain_test = outer_in_plain_test
         self.expect("}")
         return TestDecl(name, body, line, lifecycle)
 
@@ -8603,8 +8642,65 @@ class Parser:
                  "{ ... }` to drive a composition (§7.1)",
         )
 
+    # -- issue #3461: `defer <call>` in a test body ----------------------------
+
+    def _at_defer(self) -> bool:
+        """`defer` is a contextual word: it heads a statement only when the
+        next token, on the same line, can begin its operand. `defer(x)`,
+        `defer.x`, `let defer = 1` and a bare `defer` keep reading as a name."""
+        tok = self.peek()
+        if tok.kind != "ident" or tok.value != "defer":
+            return False
+        nxt = self.peek_ahead(1)
+        return nxt.line == tok.line and nxt.kind in ("ident", "int", "float", "string")
+
+    def _defer_operand(self) -> tuple[object, str, int]:
+        """Read `defer`'s operand: (expression, its source text, `defer` line)."""
+        line = self.expect("ident", "defer").line
+        start = self.pos
+        expr = self.pure_expr()
+        return expr, _span_text(self._source, self.toks, start, self.pos), line
+
+    def _defer_stmt(self) -> DeferStmt:
+        """`defer <call>` at the top of a `test` or `lifecycle test` body."""
+        expr, source, line = self._defer_operand()
+        if not isinstance(expr, ExprCall):
+            witnessed = isinstance(expr, ExprVar) and expr.name == "call" \
+                and self.peek().kind == "ident"
+            name = expr.name if isinstance(expr, ExprVar) and not witnessed else "f"
+            raise self.err(
+                line,
+                "a witnessed `call` cannot be deferred: `defer` takes a call to a function"
+                if witnessed else f"`defer` takes a call, found `{source}`",
+                hint="write `defer stop(id)`: the call runs when the test ends, "
+                     "whether the test passed or failed",
+                code=TEST_FORM, category="defer-shape",
+                plain=TEST_FORM_PLAIN["defer-shape"].format(name=name))
+        return DeferStmt(expr, line, source)
+
+    def _refuse_defer_here(self) -> RevlError:
+        """A `defer` anywhere but the top of a test body (issue #3461)."""
+        _expr, source, line = self._defer_operand()
+        if self._in_plain_test:
+            return self.err(
+                line,
+                "`defer` stands at the top of a test body, not inside a block",
+                hint="move the `defer` out of the `if`, loop or `match` arm: it runs "
+                     "once, when the test ends",
+                code=TEST_FORM, category="defer-nested",
+                plain=TEST_FORM_PLAIN["defer-nested"].format(name=source))
+        return self.err(
+            line,
+            "`defer` is only allowed in a `test` or `lifecycle test` body",
+            hint="a `defer` runs its call when the test ends; a function has no such "
+                 "end to run it at",
+            code=TEST_FORM, category="defer-outside",
+            plain=TEST_FORM_PLAIN["defer-outside"].format(name=source))
+
     def lifecycle_stmt(self):
         tok = self.peek()
+        if self._at_defer():
+            return self._defer_stmt()
         if tok.kind == "ident" and tok.value == "load":
             self.next()
             component = self.expect("ident", what="a component name").value
@@ -8965,6 +9061,8 @@ class Parser:
 
     def _fn_stmt(self):
         tok = self.peek()
+        if self._at_defer():
+            raise self._refuse_defer_here()
         if tok.kind == "kw" and tok.value == "fail":
             raise self.err(
                 tok.line,

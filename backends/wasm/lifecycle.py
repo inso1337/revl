@@ -138,6 +138,12 @@ def classify(ir: dict, test: dict) -> tuple[bool, str]:
             return (False,
                     "uses an `advance` step — timers (`every`/`after`, item 57) are "
                     "not yet lowerable on the wasm tier (docs/time-coeffect.md)")
+        elif kind == "defer":
+            # issue #3461: lowered on py and ts only
+            return (False,
+                    "uses `defer`, which is not lowered on the wasm tier "
+                    "(TIER_REFUSED). This check is not available on the `wasm` "
+                    "tier yet: run it on py or ts, or drop the form for this tier.")
         elif kind in ("unload", "assert_no_residue"):
             continue
         else:  # pragma: no cover — the lowerer emits only the shapes above

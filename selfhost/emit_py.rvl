@@ -143,7 +143,7 @@ use "../stdlib/json.rvl" { json_stringify }
 
 use "./emit_py_core.rvl" {
   annotated_bin, annotated_un, async_arrow, bind_payload, chain_spine,
-  chain_text, dr_word_char, expr, field_read, interp_is_float, is_checked_div,
+  chain_text, defer_harness, defer_line, defer_wrap, dr_word_char, expr, field_read, interp_is_float, is_checked_div,
   is_checked_form, is_some_var, is_trivial_node, list_index, mangle_with,
   match_expr, match_folds, opt_binder, opt_reader, opt_temp, py_bin_op,
   py_mangle, py_render_builtin, py_repr
@@ -1073,6 +1073,10 @@ fn fn_stmt(node: Any, indent: Int) -> List[Str] {
   if (step == "expr") {
     out = out.push(line(indent, expr(value_field(node, "expr"))))
     return out
+  }
+  if (step == "defer") {
+    return [line(indent, defer_line(value_str(value_field(node, "source")),
+                                    expr(value_field(node, "call"))))]
   }
   if (step == "assert") {
     return emit_assert(node, indent)
@@ -4802,6 +4806,10 @@ fn lifecycle_step(st: Any, indent: Int, where: Str) -> List[Str] {
   if (kind == "assert") {
     return [line(indent, `assert ${expr(value_field(st, "expr"))}, ${py_repr(where.concat(": assertion failed"))}`)]
   }
+  if (kind == "defer") {
+    return [line(indent, defer_line(value_str(value_field(st, "source")),
+                                    expr(value_field(st, "call"))))]
+  }
   return [line(indent, `<<UNSUPPORTED-LIFECYCLE-STEP:${kind}>>`)]
 }
 
@@ -4824,8 +4832,11 @@ fn emit_lifecycle_test(t: Any, fname: Str) -> List[Str] {
     out = out.concat([line(2, "_revl_owner = _revl_SessionOwner()"), line(2, "_revl_set_session_owner(_revl_owner)")])
   }
   out = out.concat([line(2, "_revl_set_trace(_revl_events.append)"), line(2, "try:"), line(3, "_revl_baseline = _revl_residue(_revl_root)")])
+  // issue #3461: a body with a `defer` is wrapped one level in
+  let defers = test_uses_step(t, "defer")
   var body = []
-  for (st of value_list(value_field(t, "body"))) { body = body.concat(lifecycle_step(st, 3, where)) }
+  for (st of value_list(value_field(t, "body"))) { body = body.concat(lifecycle_step(st, defers ? 4 : 3, where)) }
+  if (defers) { body = defer_wrap(close_block(body, 4), ind(3)) }
   out = out.concat(close_block(body, 3))
   out = out.concat([line(2, "finally:"), line(3, "_revl_set_trace(None)")])
   if (uses_abort) { out = out.push(line(3, "_revl_clear_session_owner()")) }
@@ -4846,6 +4857,9 @@ fn emit_tests(ir: Any, source_tests: List[Any]) -> List[Str] {
   // the test section has its own destructure counter
   let tests = value_list(number_patterns(source_tests, 0).node)
   if (has_lifecycle_test(ir)) { out = out.concat(lifecycle_harness()) }
+  var defers = false
+  for (t of tests) { defers = defers || test_uses_step(t, "defer") }
+  if (defers) { out = out.concat(defer_harness()) }
   var i = 0
   for (t of tests) {
     let fname = `test_${i}`
@@ -4853,7 +4867,10 @@ fn emit_tests(ir: Any, source_tests: List[Any]) -> List[Str] {
       out = out.concat(emit_lifecycle_test(t, fname))
     } else {
       out = out.push(`def ${fname}():`)
-      out = out.concat(fn_block(value_list(colour(value_field(t, "body"), doc_colour(ir, None, [], false), false, false)), 1))
+      let steps = value_list(colour(value_field(t, "body"), doc_colour(ir, None, [], false), false, false))
+      // issue #3461: a body with a `defer` is wrapped one level in
+      out = out.concat(test_uses_step(t, "defer") ? defer_wrap(fn_block(steps, 2), ind(1))
+                                                  : fn_block(steps, 1))
       out = out.push("")
     }
     out = out.push(`REVL_TESTS.append((${py_repr(value_field(t, "name"))}, ${fname}))`)
