@@ -2278,12 +2278,14 @@ def build_parser() -> argparse.ArgumentParser:
              "parameter types, tear down, print the result as one line of JSON "
              "(an Ok unwrapped) and exit 0 on a value or Ok, 1 on Err or a "
              "failure, 2 when refused before boot. No approval gate unless "
-             "--gate")
+             "--gate. Options go before or after all the words, not between "
+             "them")
     call.add_argument("words", nargs="+", metavar="WORD",
                       help="the composition's .rvl files, the operation as "
                            "key.method, then its arguments in declared order "
                            "(Str as text; Int, Float, Bool parsed; records, "
-                           "lists, maps and variants as JSON)")
+                           "lists, maps and variants as JSON). Options go "
+                           "before or after all of these, not between them")
     call.add_argument("--arg", action="append", default=None,
                       metavar="NAME=VALUE",
                       help="bind one argument by parameter name (repeatable)")

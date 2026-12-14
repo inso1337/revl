@@ -28,8 +28,10 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -93,6 +95,41 @@ component R provides run: Run {
   }
 }
 component Once requires run: Run { emit run.once() }
+"""
+
+#: a `Secret` reached through a record field, a list element, a variant
+#: payload and a nested record under an `Opt`
+NESTED_SECRET = """type Cred = { user: Str, pw: Secret[Str] }
+type Box = Has(Secret[Str]) | Empty
+type Wrap = { inner: Cred }
+service S {
+  fn rec(c: Cred) -> Int
+  fn lst(xs: List[Secret[Str]]) -> Int
+  fn boxed(b: Box) -> Int
+  fn nest(w: Opt[Wrap]) -> Int
+  fn plain(n: Int) -> Int
+}
+component C provides s: S {
+  provide s {
+    fn rec(c) = 1
+    fn lst(xs) = 1
+    fn boxed(b) = 1
+    fn nest(w) = 1
+    fn plain(n) = n
+  }
+}
+"""
+
+#: a body that blocks long enough to be interrupted
+NAP = """extern emission fn nap(ms: Int) -> Int = @py {
+    import time
+    time.sleep(ms / 1000)
+    return ms
+}
+service P { emission fn nap(ms: Int) -> Int }
+component C provides p: P {
+  provide p { fn nap(ms) { let n = emit nap(ms)  return n } }
+}
 """
 
 DEADLINE_S = 120
@@ -218,3 +255,66 @@ def test_gate_commits_an_ok(tmp_path):
                  "--wal", str(tmp_path / "call.wal"), "--quiet")
     assert proc.returncode == 0, (proc.stdout, proc.stderr)
     assert proc.stdout == "3\n", proc.stdout
+
+
+@pytest.mark.parametrize("op,arg", [
+    ("s.rec", '{"user": "u", "pw": "hunter2"}'),
+    ("s.lst", '["hunter2"]'),
+    ("s.boxed", '{"$kind": "Has", "$value": "hunter2"}'),
+    ("s.nest", '{"inner": {"user": "u", "pw": "hunter2"}}'),
+])
+def test_a_secret_nested_in_the_type_is_refused_on_the_command_line(
+        tmp_path, op, arg):
+    proc = _call(tmp_path, op, arg, source=NESTED_SECRET)
+    assert proc.returncode == 2, (proc.stdout, proc.stderr)
+    assert "secret" in proc.stderr and "G-SECRET" in proc.stderr, proc.stderr
+    assert "hunter2" not in proc.stdout + proc.stderr
+    assert LOADED not in proc.stdout + proc.stderr
+
+
+def test_a_malformed_argument_is_not_echoed(tmp_path):
+    # a broken JSON record holding a secret, on a parameter with no secret in
+    # its type, and a mistyped scalar: neither text reaches the output
+    proc = _call(tmp_path, "s.plain", '{"pw": "hunter2"', source=NESTED_SECRET)
+    assert proc.returncode == 2, (proc.stdout, proc.stderr)
+    assert "n expected Int" in proc.stderr, proc.stderr
+    assert "hunter2" not in proc.stdout + proc.stderr
+    proc = _call(tmp_path, "s.plain", "--arg", "hunter2", source=NESTED_SECRET)
+    assert proc.returncode == 2, (proc.stdout, proc.stderr)
+    assert "hunter2" not in proc.stdout + proc.stderr
+    proc = _call(tmp_path, "s.plain", "--arg", "pw:hunter2=1",
+                 source=NESTED_SECRET)
+    assert proc.returncode == 2, (proc.stdout, proc.stderr)
+    assert "hunter2" not in proc.stdout + proc.stderr
+
+
+def test_an_interrupt_tears_down_prints_no_result_and_exits_130(tmp_path):
+    rvl = tmp_path / "op.rvl"
+    rvl.write_text(NAP, encoding="utf-8")
+    env = {**os.environ,
+           "PYTHONPATH": os.pathsep.join(
+               p for p in (str(ROOT / "src"), os.environ.get("PYTHONPATH", ""))
+               if p)}
+    proc = subprocess.Popen(
+        [sys.executable, "-P", "-m", "revl", "call", str(rvl), "p.nap", "8000"],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE, text=True, cwd=str(tmp_path), env=env)
+    # wait until the composition is live and the call is running
+    seen = []
+    deadline = time.monotonic() + DEADLINE_S
+    while time.monotonic() < deadline:
+        line = proc.stderr.readline()
+        if not line:
+            break
+        seen.append(line)
+        if "LOADING -> ACTIVE" in line:
+            break
+    assert any("LOADING -> ACTIVE" in s for s in seen), "".join(seen)
+    time.sleep(1.0)
+    proc.send_signal(signal.SIGINT)
+    out, err = proc.communicate(timeout=DEADLINE_S)
+    err = "".join(seen) + err
+    assert proc.returncode == 130, (out, err)
+    assert out == "", out
+    assert "UNLOADING -> DISPOSED" in err, err
+    assert "interrupted" in err, err

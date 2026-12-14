@@ -152,7 +152,8 @@ def call_preflight(ir: dict, key: str, method: str, positional: list[str],
                               "object", where, code=ARG_TYPE)
     else:
         try:
-            values = parse_cli_args(params, positional, named)
+            values = parse_cli_args(params, positional, named,
+                                    ir.get("types") or {})
         except CliArgError as error:
             if error.secret:
                 raise CallRefused(f"{where}: {error}", error.param or where,
@@ -247,6 +248,10 @@ def _run_gated(args) -> int:
                 return 1
             except SessionError as error:
                 print(f"error: {error}", file=sys.stderr)
+                return 1
+            except Exception as exc:  # noqa: BLE001 - a failed boot is exit 1
+                print(f"error: the composition did not boot: "
+                      f"{type(exc).__name__}: {exc}", file=sys.stderr)
                 return 1
             server.SESSION = session
             ok = False

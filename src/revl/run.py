@@ -3024,7 +3024,9 @@ class _Driver:
         """Load, call `key.method(*args)` once, tear down, then print the
         result and return the exit status `revl call` documents: 0 for a value
         or an `Ok`, 1 for an `Err` (its payload on stderr), a raised call, a
-        failed boot or a residue at teardown. The lifecycle trace goes to
+        failed boot or a residue at teardown, and 130 on an interrupt (SIGINT
+        during the call), which still tears down but prints no result. The
+        lifecycle trace goes to
         stderr, or nowhere under `quiet`; stdout carries the result alone, as
         one line of JSON written after teardown (a `Unit` writes nothing). The
         body's own prints are left on stdout."""
@@ -3039,12 +3041,19 @@ class _Driver:
                 await self._load(self.ir, module)
                 self._commit_wal()
             out = err = None
+            interrupted = False
             if not self._failed_fibers:
-                out, err = await self._call_once_body(key, method, args)
+                out, err, interrupted = await self._call_interruptibly(
+                    key, method, args)
             with contextlib.redirect_stdout(sink):
                 print(f"\n== call {key}.{method} done, tearing down ==")
                 await self._teardown()
             code = self._run_exit_code()
+            if interrupted:
+                print(f"error: interrupted; {key}.{method} was stopped and the "
+                      "composition torn down, no result", file=sys.stderr,
+                      flush=True)
+                return 130
             if err is not None:
                 print(err, file=sys.stderr, flush=True)
                 return 1
@@ -3055,6 +3064,45 @@ class _Driver:
             self._trace_out = None
             if quiet:
                 sink.close()
+
+    async def _call_interruptibly(self, key: str, method: str, args: list):
+        """The one call, stopped by SIGINT: `(out, err, interrupted)`.
+
+        `asyncio.run`'s own SIGINT handler only cancels the main task, and a
+        call that finishes anyway would print its result and exit 0. Here the
+        interrupt is recorded where it lands, even inside a blocking host body,
+        the call's task is cancelled, and the result is discarded. The handler
+        is put back before teardown, so the residue check sees the baseline."""
+        loop = asyncio.get_running_loop()
+        task = asyncio.ensure_future(self._call_once_body(key, method, args))
+        interrupted = False
+
+        def on_sigint(_signum, _frame):
+            nonlocal interrupted
+            interrupted = True
+            loop.call_soon_threadsafe(task.cancel)
+
+        installed = False
+        try:
+            previous = signal.getsignal(signal.SIGINT)
+            signal.signal(signal.SIGINT, on_sigint)
+            installed = True
+        except ValueError:  # not the main thread: no handler can be set
+            previous = None
+        try:
+            try:
+                out, err = await task
+            except asyncio.CancelledError:
+                if not interrupted:
+                    raise
+                out = err = None
+        finally:
+            if installed:
+                signal.signal(signal.SIGINT, previous if previous is not None
+                              else signal.default_int_handler)
+        if interrupted:
+            return None, None, True
+        return out, err, False
 
     async def _call_once_body(self, key: str, method: str, args: list):
         """The one call: `(stdout text or None, stderr text or None)`."""

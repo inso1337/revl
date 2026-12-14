@@ -1622,9 +1622,11 @@ Arguments bind to the operation's declared parameters in order; `--arg
 NAME=VALUE` binds one by name, and `--args-json FILE|-` gives all of them as one
 JSON array or object. A `Str` takes the text as it is; `Int`, `Float`, `Bool`
 (`true`/`false`) and an `Opt` of one (`null` for none) are parsed; records,
-lists, maps and variants are written as JSON. A `Secret` parameter is refused on
-the command line, which every process of the account can read: pass it with
-`--args-json -` on stdin.
+lists, maps and variants are written as JSON. A parameter whose type can hold a
+`Secret` anywhere (a record field, a list element, a variant payload, and so on)
+is refused on the command line, which every process of the account can read:
+pass it with `--args-json -` on stdin. No refusal quotes an argument's text.
+Options go before or after all the words, not between them.
 
 Before anything boots, `key.method` is resolved against the compiled
 composition and the arguments are checked against the declared types. An
@@ -1639,7 +1641,8 @@ stdout carries the result alone, as one line of JSON written after teardown: an
 Exit status: `0` for a value or an `Ok`; `1` for an `Err` (its payload on
 stderr, as text when it is a `Str`, as JSON otherwise), a call that raised, a
 refused admission, a failed boot or a residue at teardown; `2` for a refusal
-before boot.
+before boot; `130` when interrupted (SIGINT) during the call, which tears the
+composition down and prints no result.
 
 There is no approval gate by default: like `revl run`, `revl call` is an
 operator command and the operation's effects are kept, `Err` or not. `--wal` and
