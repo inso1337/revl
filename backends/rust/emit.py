@@ -5552,6 +5552,18 @@ def _method_body_lines(env: _Env, method: dict, out: list[str], indent: int,
             # `effect` bracket, but BIND the acquire's `bool` result and guard
             # the site-spelled undo on it — a `false` CAS's inverse is the
             # identity, so teardown never removes the winner's entry.
+            if (step.get("undo") is None
+                    and _witnessed_extern_for(env, step.get("acquire")) is not None):
+                # issue #3838: the bound form of the witnessed step above. This
+                # tier renders the statement form only, so it refuses the bind
+                # rather than emit a call whose inverse is never registered.
+                callee = step["acquire"].get("name")
+                raise EmitError(
+                    "a witnessed effect bound to a name in a provide method "
+                    f"(`let {step.get('bind')} = effect {callee}(...)`) is not "
+                    "rendered by the Rust backend: the py, ts and java tiers "
+                    "render it, and this tier renders the statement form "
+                    f"(`effect {callee}(...)`)")
             if not _is_map_cas(step.get("acquire")):
                 raise EmitError(
                     "let-effect not allowed inside a provide method "

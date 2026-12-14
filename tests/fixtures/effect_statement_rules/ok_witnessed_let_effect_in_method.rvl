@@ -1,0 +1,19 @@
+// Admitted (issue #3838): a witnessed effect bound in a provide method. The
+// bind names the checked `Result` the extern declares, and the method returns
+// it; the declared inverse is still registered on `Ok` only.
+type E = { code: Str }
+extern pure fn unput(k: Str) -> Unit = @py {
+    return
+}
+extern witnessed[store] fn put_w(k: Str) -> Result[Str, E]
+  undo unput(result) = @py {
+    return Ok(k)
+}
+
+service W { emission fn put(k: Str) -> Result[Str, E] }
+component C provides w: W {
+  provide w { fn put(k) {
+      let r = effect put_w(k)
+      return r
+  } }
+}
