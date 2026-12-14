@@ -6572,6 +6572,14 @@ class Session:
             "disposables": driver.root.fiber._disposables.length,
             "disposablesBaseline": driver._baseline_disposables,
         }
+        # issue #3511: a child process group the shell table had to kill at
+        # its close is residue (killed already, named here). Present only when
+        # there is one, so a session that ran no command is byte-identical.
+        from ..stdlib_hosts import take_child_residue  # noqa: PLC0415
+        children = take_child_residue()
+        if children:
+            checks["children"] = False
+            detail["children"] = [dict(record, line=line) for record, line in children]
         unverified = self._check_host_resources(driver, checks, detail)
         driver.runtime.set_trace(None)
         report = {"noResidue": all(checks.values()) and not unverified,
