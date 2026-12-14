@@ -20587,20 +20587,34 @@ fn test_refusals(ts: List[Token], gtys: List[Bind], al: Map[Str, Str]) -> List[V
 // this scan could OVER-approximate `called` and refuse a program the reference
 // admits, which is the direction the gate may not err in.
 //
-// Components, `test` blocks and prop tests are out of this slice and are not
-// walked. The reference checks them only after every module `fn`, so leaving
-// them undecided cannot move the anchor of a `fn` refusal, and a program whose
-// only ambiguity is in a component is admitted here rather than reported
-// against the wrong declaration.
+// Components are walked AFTER every module `fn`, as the reference walks them,
+// and only in the one shape whose binders this reader enumerates in full: a
+// body of `config { … }` blocks and `provide <key> { fn … }` blocks of
+// brace-bodied methods (`csh_component`). The reference walks a component as
+// one declaration, so its binders are those of every provided method in source
+// order, and a provided method's parameters are NOT among them (the parser
+// keeps them as bare names, which `_binder_names` does not recognise). Any
+// other member, a parenthesis in a `config` block (a default the reference
+// reads a call in), an `=>` or a statement `fb_scan` cannot model leaves the
+// component undecided. `test` blocks and prop tests are not walked: the
+// reference checks them after every component, so leaving them undecided
+// cannot move the anchor of an earlier refusal.
+//
+// An UNDECIDED declaration does not stop the walk: a later declaration this
+// reader decides still refuses. The reference refuses such a program with G6
+// as well, at the undecided declaration when it is ambiguous there, so the code
+// agrees and only the anchor can differ; stopping instead would raise no
+// objection to a program the reference refuses.
 
 type CshBind = { name: Str, line: Int }
 // The binders of one declaration in source order, and whether they are ALL of
 // them: `ok` false means something unmodelled may bind ahead of the ones seen.
 type CshBs = { bs: List[CshBind], ok: Bool }
 // The module callable universe: every name, the `extern` half (the diagnostic
-// spells the two differently), and the token index of every judgeable module
-// `fn` head, collected in one top-level walk.
-type CshU = { all: List[Str], exts: List[Str], heads: List[Int] }
+// spells the two differently), the token index of every judgeable module `fn`
+// head and of every `component` keyword, collected in one top-level walk.
+type CshU = { all: List[Str], exts: List[Str], heads: List[Int],
+              comps: List[Int] }
 
 fn csh_word(isExt: Bool) -> Str { return isExt ? "extern" : "function" }
 
@@ -20630,6 +20644,7 @@ fn csh_universe(ts: List[Token]) -> CshU {
   var all: List[Str] = []
   var exts: List[Str] = []
   var heads: List[Int] = []
+  var comps: List[Int] = []
   var i = 0
   while (i < ts.length() && !atk(ts, i, "eof")) {
     let t = tkc(ts, i)
@@ -20660,6 +20675,7 @@ fn csh_universe(ts: List[Token]) -> CshU {
     } else if (t.text == "service") {
       nx = p_service(ts, i, empty_prog()).i
     } else if (t.text == "component") {
+      comps = comps.push(i)
       nx = p_component(ts, i, empty_prog()).i
     } else if (t.text == "fn") {
       if (tkc(ts, i + 1).kind == "ident") {
@@ -20675,7 +20691,7 @@ fn csh_universe(ts: List[Token]) -> CshU {
     }
     if (nx <= i) { i = i + 1 } else { i = nx }
   }
-  return { all: all, exts: exts, heads: heads }
+  return { all: all, exts: exts, heads: heads, comps: comps }
 }
 
 // Every name in CALL position inside `[lo, hi)`: an identifier immediately
@@ -20795,10 +20811,87 @@ fn csh_walk(ts: List[Token], u: CshU, i: Int) -> Verd {
   return csh_walk(ts, u, i + 1)
 }
 
+// The binders and called names of one component, read member by member. `ok`
+// false means the component holds something this reader does not enumerate,
+// and the component is then left undecided.
+type CshC = { bs: CshBs, called: List[Str] }
+
+fn csh_undecided() -> CshC {
+  return { bs: { bs: [], ok: false }, called: [] }
+}
+
+// The methods of one `provide` block, `[lo, hi)` being its statement span: each
+// a brace-bodied `fn`, its body's binders appended and its body's calls joined.
+fn csh_provide(ts: List[Token], lo: Int, hi: Int, acc: CshC) -> CshC {
+  var m = lo
+  var bs = acc.bs
+  var called = acc.called
+  while (m < hi) {
+    if (!(atw(ts, m, "fn") && atk(ts, m + 1, "ident"))) { return csh_undecided() }
+    let sp = fb_span(ts, m)
+    if (!sp.ok || sp.eq != 0 - 1 || sp.next > hi) { return csh_undecided() }
+    bs = csh_binders(fb_scan(ts, sp.lo, sp.hi, Map.empty()), 0, bs)
+    called = union_into(called, csh_called(ts, sp.lo, sp.hi))
+    m = sp.next
+  }
+  return { bs: bs, called: called }
+}
+
+fn csh_paren_free(ts: List[Token], lo: Int, hi: Int) -> Bool {
+  var j = lo
+  while (j < hi) {
+    if (atk(ts, j, "(")) { return false }
+    j += 1
+  }
+  return true
+}
+
+// One component located from its `component` keyword.
+fn csh_component(ts: List[Token], i: Int, u: CshU) -> Verd {
+  var j = i + 1
+  while (j < ts.length() && !atk(ts, j, "{") && !atk(ts, j, "eof")) { j += 1 }
+  if (!atk(ts, j, "{")) { return no_verd() }
+  let end = close_brace(ts, j)
+  if (end == 0 - 1) { return no_verd() }
+  if (!csh_arrow_free(ts, j, end)) { return no_verd() }
+  var c: CshC = { bs: { bs: [], ok: true }, called: [] }
+  var k = j + 1
+  while (k < end - 1) {
+    if (atw(ts, k, "config") && atk(ts, k + 1, "{")) {
+      let ce = close_brace(ts, k + 1)
+      if (ce == 0 - 1 || !csh_paren_free(ts, k + 2, ce)) { return no_verd() }
+      k = ce
+    } else if (atw(ts, k, "provide")) {
+      let kl = qkey_len(ts, k + 1)
+      if (!atk(ts, k + 1, "ident") || !atk(ts, k + 1 + kl, "{")) { return no_verd() }
+      let pe = close_brace(ts, k + 1 + kl)
+      if (pe == 0 - 1) { return no_verd() }
+      c = csh_provide(ts, k + 2 + kl, pe - 1, c)
+      if (!c.bs.ok) { return no_verd() }
+      k = pe
+    } else {
+      return no_verd()
+    }
+  }
+  let amb = csh_inter(c.called, u.all)
+  if (amb.length() == 0) { return no_verd() }
+  return csh_first(c.bs.bs, 0, amb, u)
+}
+
+// The first refusing component in declaration order.
+fn csh_comp_walk(ts: List[Token], u: CshU, i: Int) -> Verd {
+  if (i >= u.comps.length()) { return no_verd() }
+  let v = csh_component(ts, u.comps[i], u)
+  if (v.v != "") { return v }
+  return csh_comp_walk(ts, u, i + 1)
+}
+
 fn csh_refusal(ts: List[Token]) -> Verd {
   let u = csh_universe(ts)
   if (u.all.length() == 0) { return no_verd() }
-  return csh_walk(ts, u, 0)
+  let fv = csh_walk(ts, u, 0)
+  if (fv.v != "") { return fv }
+  return csh_comp_walk(ts, u, 0)
 }
 
 // ------------------------------------------------ the arrow-body write form (G6)
