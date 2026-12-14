@@ -468,7 +468,8 @@ fn split_compact(token: Str) -> Result[Segments, JoseError] {
 // grammar so an UNKNOWN header/claim member of any shape can be skipped, and it
 // refuses a duplicate member wherever a duplicated member could matter.
 //
-// revl has no escapes in string literals and no bitwise operators, so the
+// A revl plain string has only the escapes `\"` and `\\` (`\n`, `\t` and `\r`
+// are refused) and revl has no bitwise operators, so the
 // parser compares CODE POINTS (34 is `"`, 92 is `\`, 123 is `{`, ...) and
 // builds text with `to_char`.
 type StrAt = { value: Str, pos: Int }
