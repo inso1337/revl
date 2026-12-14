@@ -258,3 +258,45 @@ def test_a_parse_refusal_record_is_unchanged_by_the_row():
                                code="SYNTAX", fix="add the closing brace"))
     assert fixed["fix"] == "add the closing brace"
     assert "guarantee" not in fixed
+
+
+# ------------------------------------- 4. `revl explain REPEATED_REFUSAL`
+
+def test_the_emitter_scan_sees_the_repeated_refusal_code():
+    """`mcp/repeat.py` mints its code through a helper. The scan reads the
+    `code=` keyword, so the call names it there."""
+    from revl.emitted_codes import emitted_codes
+    from revl.mcp import repeat
+
+    sites = emitted_codes().get(repeat.CODE, ())
+    assert any(site.startswith("repeat.py:") for site in sites), sites
+
+
+def test_revl_explain_answers_for_the_repeated_refusal(capsys):
+    from revl.__main__ import main
+    from revl.mcp import repeat, remedy
+
+    record = dg.explain("repeated_refusal")
+    assert record["ok"] is True, record
+    assert record["code"] == "REPEATED_REFUSAL"
+    assert record["category"] == "session"
+    assert record["fix"] and record["guarantee"]
+    assert main(["explain", "REPEATED_REFUSAL"]) == 0
+    assert capsys.readouterr().out.startswith("REPEATED_REFUSAL  ")
+
+    # and the code a caller actually receives is the one explained
+    server.set_runtime_available(True)
+    repeat.forget()
+    remedy.forget()
+    try:
+        call = {"key": "cache", "method": "size", "args": []}
+        for _ in range(repeat.BOUND):
+            payload = _mcp("revl_call", call)
+    finally:
+        server.set_runtime_available(None)
+        repeat.forget()
+        remedy.forget()
+    stop = payload["diagnostics"][0]
+    assert stop["code"] == repeat.CODE
+    explained = _mcp("revl_explain", {"code": stop["code"]})
+    assert explained["ok"] is True, explained

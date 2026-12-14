@@ -387,6 +387,18 @@ OTHER_CODES = {
                "the recorded change) or the candidate reaches further than it "
                "should",
     },
+    "REPEATED_REFUSAL": {
+        "category": "session",
+        "guarantee": "a call refused once and sent again unchanged is refused "
+                     "again for the same reason",
+        "meaning": "the same call, with the same arguments, has now been "
+                   "refused several times in a row (issue #1694); the "
+                   "diagnostics after this one restate the reason beside "
+                   "what the session holds now (issue #3498)",
+        "fix": "stop resending it: change the arguments or the session state "
+               "the refusal names, send the refusal's `next` call if it has "
+               "one, or wait for the operator step it names",
+    },
     "SYNTAX": {
         "category": "parse",
         # a parse refusal enforces no guarantee, and no single rewrite fixes
