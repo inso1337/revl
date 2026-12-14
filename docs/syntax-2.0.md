@@ -104,11 +104,12 @@ fn helper() -> Int { ... }                        // default: module-private
   under distinct names (`Ctx__m3`, `Ctx__m4`); a diagnostic shows the name as
   written, and where one message names both it says which file declares each,
   the first time it names it
-  (``expects `Ctx` (declared in a.rvl), got `Ctx` (declared in b.rvl)``). A
-  declaration keeps the bare spelling when it is the composition's own (a
-  root file's declaration, a type carried with an imported service), or when
-  it is the only one of that name that the root files import or that a
-  service signature of the composition names. A name scoped this way is
+  (``expects `Ctx` (declared in a.rvl), got `Ctx` (declared in b.rvl)``).
+  Unless some file imports it under an alias, a declaration keeps the bare
+  spelling when it is the composition's own (a root file's declaration, a
+  type carried with an imported service), or when it is the only one of that
+  name that the root files import or that a service signature of the
+  composition names. A name scoped this way is
   reached only through an import: a file that imports neither declaration
   cannot name one. A service is read the same way: a type its signatures name
   is the one its own module declared or imported, whether the service is
@@ -141,15 +142,16 @@ fn helper() -> Int { ... }                        // default: module-private
   file: another file may import the same declaration plainly or under another
   alias, may give another module's declaration the same alias, and may
   declare that word itself. A diagnostic names the declaration as it is
-  declared. The declaration is never emitted under the alias. It keeps its
-  declared name when the composition names it and the aliasing file writes
-  that word as an identifier nowhere else in its code (a comment or the text
-  of a string does not count); otherwise it is emitted under a per-module
-  spelling
-  (`Header__m2`), so a local or a parameter that has the declared name in the
-  importing file does not stand in for it. A type parameter holds its word
-  inside its own declaration (`fn same[Header]`, `type Wrap[Header]`),
-  whatever type of that name another file declares or aliases. In the file
+  declared. The declaration is never emitted under the alias, nor under its
+  declared name: it is emitted under a per-module spelling (`Header__m2`), so
+  a local, a parameter or an implicit binder (`result` in an `ensures`
+  clause) that has the declared name in the importing file does not stand in
+  for it. In the file that aliases it the declared word stays unbound: that
+  file reaches the declaration only through the alias. A type parameter holds
+  its word inside its own declaration, explicit (`fn same[Header]`,
+  `type Wrap[Header]`) or implicit (the single-uppercase `T` of
+  `fn same(x: T) -> T`), whatever type of that name another file declares or
+  aliases. In the file
   that writes it the alias is one more name the file
   sees, so it is refused when it is also a declaration of that file, a type of
   a module the file uses `as` an alias, or a name another root file of the

@@ -35,10 +35,10 @@ from .hostref import resolve_assets as _resolve_assets
 from .hostref import resolve_refs as _resolve_refs
 from .lower import IR_SCHEMA_REVISIONS, IR_TOPLEVEL_FIELDS, check_and_lower
 from .lower import _same_file_two_copies
-from .lexer import lex as _lex
 from .parser import ExternDecl, FnDecl, Parser, Program, ServiceDecl, TypeDecl, parse_text
 from .type_arity import check_declared_type_arity as _check_declared_type_arity
-from .typecheck import _BUILTIN_TYPE_NAMES, format_type, parse_type
+from .typecheck import (_BUILTIN_TYPE_NAMES, collect_tparams, format_type,
+                        parse_type)
 
 
 # issue #2547: the rule for files under `.revl/export/`, an
@@ -1969,8 +1969,7 @@ def _compile_files(paths: list[str], manifest: dict | None = None,
     # import, not reaching into another module's implementation.
     merged.module_private = _module_private_spellings(included, root_ids)
     merged.duplicate_advice = _apply_module_privacy(
-        included, carried, root_ids, claims, lent, carried_by,
-        lambda module: _module_source_text(loader, module))
+        included, carried, root_ids, claims, lent, carried_by)
 
     for module in included:
         for index, decl in enumerate(module.program.type_decls):
@@ -2810,7 +2809,6 @@ def _apply_module_privacy(included: list[_LoadedModule],
                           claims: dict[str, set[int]] | None = None,
                           lent: list[_LoadedModule] | None = None,
                           carried_by: dict | None = None,
-                          source_of=None,
                           ) -> dict[tuple[str, str], tuple[str, str]]:
     """Namespace every module-private top-level declaration (roadmap 228).
 
@@ -2933,37 +2931,17 @@ def _apply_module_privacy(included: list[_LoadedModule],
     # #3455) is the importing file's word, rewritten in that file like any
     # other import, and no declaration is renamed TO it.
     #
-    # A declaration some file imports under an alias takes the per-module
-    # spelling too. The alias is rewritten to the declaration's spelling inside
-    # a file that may bind the declared word itself (`use { ind as pad }`
-    # beside `let ind = ...`, a parameter `ind`), and a spelling the author
-    # can write would be captured by that binding. The shadow check of the
-    # rewrite reads the word the file wrote, so the word it writes in its
-    # place must be one no source binding holds.
-    #
-    # A declaration the composition names keeps the bare spelling all the
-    # same when no binding can capture it: no file that aliases it writes the
-    # declared word anywhere else, and no type parameter of the program has
-    # that word. A file deeper in the program that aliases a type then does
-    # not rename what a service signature of the composition is written in.
-    type_parameters = {
-        param for module in included
-        for decl in (list(module.program.fn_decls) + list(module.program.externs))
-        for param in decl.type_params
-    } | {param for module in included
-         for decl in module.program.type_decls for param in decl.params}
-    aliased: set[tuple[int, bool, str]] = set()
-    for module in included:
-        for binding in module.bindings:
-            if binding.local == binding.name:
-                continue
-            is_type = binding.kind == "type"
-            named = (type_claims if is_type else by_roots).get(binding.name, ())
-            if (id(binding.used) in named
-                    and not (is_type and binding.name in type_parameters)
-                    and not _writes_word(module, binding.name, source_of)):
-                continue
-            aliased.add((id(binding.used), is_type, binding.name))
+    # A declaration some file imports under an alias always takes the
+    # per-module spelling, also when the composition names it. The alias is
+    # rewritten to the declaration's spelling inside a file that may bind the
+    # declared word itself (`use { ind as pad }` beside `let ind = ...`, a
+    # parameter `ind`, the `result` an `ensures` clause binds), and a
+    # spelling the author can write would be captured by that binding. The
+    # shadow check of the rewrite reads the word the file wrote, so the word
+    # it writes in its place must be one no source binding holds.
+    aliased = {(id(binding.used), binding.kind == "type", binding.name)
+               for module in included for binding in module.bindings
+               if binding.local != binding.name}
     renames: list[tuple[dict[str, str], dict[str, str]]] = []
     for idx, module in enumerate(included):
         program = module.program
@@ -3012,10 +2990,10 @@ def _apply_module_privacy(included: list[_LoadedModule],
     for idx, module in enumerate(included):
         program = module.program
         val_renames, type_renames = (dict(table) for table in renames[idx])
-        _bind_imports_to_spellings(module, spelled, val_renames, type_renames,
-                                   ambient)
+        loose = _bind_imports_to_spellings(module, spelled, val_renames,
+                                           type_renames, ambient)
         if val_renames or type_renames:
-            _rewrite_module(program, val_renames, type_renames)
+            _rewrite_module(program, val_renames, type_renames, loose)
 
     # A module outside the merge lends only its services and the types carried
     # with them, under the names it declares. What it imported is bound here.
@@ -3033,57 +3011,17 @@ def _apply_module_privacy(included: list[_LoadedModule],
     return advice
 
 
-def _words_written(tokens, top: bool = True):
-    """The identifier words of a token stream, outside the `{ ... }` lists of
-    its `use` declarations. The code of a `${...}` interpolation is read too.
-    Yields None for a stretch that was not tokenized, which may hold any
-    word."""
-    depth = 0
-    index = 0
-    while index < len(tokens):
-        token = tokens[index]
-        if (top and depth == 0 and token.kind == "kw" and token.value == "use"
-                and index + 2 < len(tokens)
-                and tokens[index + 1].kind == "string"
-                and tokens[index + 2].kind == "{"):
-            index += 3
-            while index < len(tokens) and tokens[index].kind not in ("}", "eof"):
-                index += 1
-            index += 1
-            continue
-        if token.kind in ("{", "[", "("):
-            depth += 1
-        elif token.kind in ("}", "]", ")"):
-            depth -= 1
-        elif token.kind in ("ident", "kw"):
-            yield token.value
-        elif token.kind == "template":
-            bodies = [part for part in token.value if part[0] == "expr"]
-            lexed = getattr(token, "interp_toks", None)
-            if bodies and (lexed is None or len(lexed) != len(bodies)):
-                yield None
-            for inner in lexed or ():
-                if inner is None:
-                    yield None
-                else:
-                    yield from _words_written(inner, top=False)
-        index += 1
-
-
-def _writes_word(module: _LoadedModule, word: str, source_of) -> bool:
-    """Whether the file writes `word` as an identifier anywhere outside its
-    `use` lists. Read off the lexer's tokens, so a comment or the text of a
-    string or a template is not code and cannot hide code either. A file
-    whose text is not at hand, or does not tokenize, is taken to write it."""
-    text = source_of(module) if source_of is not None else None
-    if text is None:
-        return True
-    try:
-        tokens = _lex(text, module.path)
-    except RevlError:
-        return True
-    return any(written is None or written == word
-               for written in _words_written(tokens))
+def _held_type_params(decl, renames: dict[str, str],
+                      loose: set[str]) -> set[str]:
+    """The words a fn's or an extern's own type parameters hold, read as the
+    checker reads them (`collect_tparams`): its explicit `[T]` list, or with
+    none, the single-uppercase names of its signature that are not declared
+    types. Of the words being renamed, the ones this file declares or
+    imports are declared types here; a `loose` one, which the file writes
+    with no `use`, is not."""
+    declared = set(renames) - loose
+    return collect_tparams([p.type for p in decl.params] + [decl.returns],
+                           declared, explicit=decl.type_params or ())
 
 
 def _without_type_params(renames: dict[str, str], params) -> dict[str, str]:
@@ -3098,13 +3036,19 @@ def _without_type_params(renames: dict[str, str], params) -> dict[str, str]:
 def _bind_imports_to_spellings(module: _LoadedModule, spelled: dict,
                                val_renames: dict[str, str],
                                type_renames: dict[str, str],
-                               ambient: tuple[dict, dict] = ({}, {})) -> None:
+                               ambient: tuple[dict, dict] = ({}, {})
+                               ) -> set[str]:
     """Add to a file's rename tables the names it imports whose declaration
     is spelled otherwise in the merged program (issue #3831): a `pub` name
     scoped to its importers, or one this file imported under an alias. A
     name the file declares itself keeps meaning its own declaration. The
     file's import tables then name the merged spellings, which is what the
-    scope tables built from them are checked against."""
+    scope tables built from them are checked against.
+
+    Returns the type words added for a name the file writes with no `use`
+    (`ambient`). The file neither declares nor imports such a word, so where
+    the checker reads a single-uppercase one as a type parameter, it is one
+    (`_held_type_params`)."""
     program = module.program
     own_vals = {decl.name for decl in list(program.fn_decls) + list(program.externs)}
     own_types = {decl.name for decl in program.type_decls}
@@ -3124,15 +3068,27 @@ def _bind_imports_to_spellings(module: _LoadedModule, spelled: dict,
             target = type_spellings.get(name, name)
             if target != name and name not in own_types:
                 type_renames.setdefault(name, target)
-    # a name written with no `use` whose one declaration is spelled otherwise
-    for own, table, names in ((own_vals, val_renames, ambient[0]),
-                              (own_types, type_renames, ambient[1])):
+    # a name written with no `use` whose one declaration is spelled otherwise.
+    # The file that imports that declaration under an alias reaches it only
+    # through the alias: there the declared word stays unbound.
+    aliased_here = {(binding.kind == "type", binding.name)
+                    for binding in module.bindings
+                    if binding.local != binding.name}
+    loose: set[str] = set()
+    for of_kind, own, table, names in (
+            (False, own_vals, val_renames, ambient[0]),
+            (True, own_types, type_renames, ambient[1])):
         for name, target in names.items():
-            if name not in own:
-                table.setdefault(name, target)
+            if (name in own or name in table
+                    or (of_kind, name) in aliased_here):
+                continue
+            table[name] = target
+            if of_kind:
+                loose.add(name)
     module.named_fns = {val_renames.get(n, n) for n in module.named_fns}
     module.named_externs = {val_renames.get(n, n) for n in module.named_externs}
     module.named_types = {type_renames.get(n, n) for n in module.named_types}
+    return loose
 
 
 def _subst_type(t: str | None, renames: dict[str, str]) -> str | None:
@@ -3150,7 +3106,8 @@ def _subst_type(t: str | None, renames: dict[str, str]) -> str | None:
 
 
 def _rewrite_module(program: Program, val_renames: dict[str, str],
-                    type_renames: dict[str, str]) -> None:
+                    type_renames: dict[str, str],
+                    loose: set[str] = frozenset()) -> None:
     """Rename the module's private decls and every reference to them that lives
     inside the module (its only referents — a private name never leaks)."""
     module_type_renames = type_renames
@@ -3158,16 +3115,24 @@ def _rewrite_module(program: Program, val_renames: dict[str, str],
     # 1. declaration sites: rename the decl itself, then rewrite the type
     #    annotations it carries (a NON-renamed decl may still mention a renamed
     #    private type, so every decl's annotations are swept, not just renamed
-    #    ones). A declaration's own type parameters are not type names.
+    #    ones). A declaration's own type parameters are not type names, in
+    #    its signature or in its body; they are read before any is rewritten.
+    fn_renames = {
+        id(fn): _without_type_params(
+            module_type_renames,
+            _held_type_params(fn, module_type_renames, loose))
+        for fn in program.fn_decls}
     for fn in program.fn_decls:
         fn.name = val_renames.get(fn.name, fn.name)
-        own = _without_type_params(module_type_renames, fn.type_params)
+        own = fn_renames[id(fn)]
         for p in fn.params:
             p.type = _subst_type(p.type, own)
         fn.returns = _subst_type(fn.returns, own)
     for ext in program.externs:
         ext.name = val_renames.get(ext.name, ext.name)
-        own = _without_type_params(module_type_renames, ext.type_params)
+        own = _without_type_params(
+            module_type_renames,
+            _held_type_params(ext, module_type_renames, loose))
         for p in ext.params:
             p.type = _subst_type(p.type, own)
         ext.returns = _subst_type(ext.returns, own)
@@ -3191,7 +3156,7 @@ def _rewrite_module(program: Program, val_renames: dict[str, str],
     # 2. bodies: value references (shadow-aware) + body-level type annotations.
     for fn in program.fn_decls:
         # the fn's type parameters hold their words in its body too
-        type_renames = _without_type_params(module_type_renames, fn.type_params)
+        type_renames = fn_renames[id(fn)]
         # a parameter default is evaluated at the call site, outside the
         # callee's scope, so no parameter shadows a name in it
         for p in fn.params:

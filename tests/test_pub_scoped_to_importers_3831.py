@@ -408,9 +408,9 @@ def test_a_binding_of_the_declared_name_beside_the_alias_compiles(
     assert _run(ir)["f"](*call) == result
 
 
-# Whether the aliasing file writes the declared word is read off its tokens. A
-# `use "..." {` that is only text (in a comment, a string, a template) is not
-# a `use` list and hides none of the code after it.
+# A declaration imported under an alias takes its suffixed spelling, whatever
+# else the aliasing file writes: text that reads like an open `use` list
+# hides no local of the declared word.
 LOCAL_IND = (
     "pub fn fx() -> Str {\n"
     "%s"
@@ -430,9 +430,8 @@ ROOT_NAMES_IND = (
     '  let t: Str = `${"use"} use "./fmt.rvl" {`\n',
 ], ids=["a_comment", "a_string", "a_template", "a_template_with_code"])
 def test_text_that_looks_like_a_use_list_hides_no_binding(tmp_path, text):
-    """The root names `ind`, x aliases it and binds a local `ind`. An open
-    brace in text before the local must not make the file look free of the
-    word: `pad` stays a.rvl's `ind`."""
+    """The root names `ind`, x aliases it and binds a local `ind`: `pad`
+    stays a.rvl's `ind`."""
     ir = _compile(tmp_path, a=A_CTX, main=ROOT_NAMES_IND,
                   x=PAD + LOCAL_IND % text)
     assert _run(ir)["f"]() == ">>>"
@@ -451,13 +450,13 @@ def test_the_same_text_in_the_root_that_aliases_hides_no_binding(tmp_path):
     'pub fn note() -> Str { return "ind" }\n',
     "pub fn note() -> Str { return `ind and more` }\n",
 ], ids=["a_comment", "a_string", "template_text"])
-def test_the_declared_word_in_text_is_not_a_binding(tmp_path, mention):
-    """A comment or a string that holds the word binds nothing, so the
-    declaration the composition names keeps its name."""
+def test_an_aliased_declaration_takes_its_suffixed_spelling(tmp_path, mention):
+    """The composition names `ind` and x aliases it. Whatever x writes, the
+    declaration is emitted under a spelling no source binding can hold."""
     ir = _compile(tmp_path, a=A_CTX, main=ROOT_NAMES_IND,
                   x=PAD + mention + "pub fn fx() -> Str { return pad(2) }\n")
     assert _run(ir)["f"]() == ">>>"
-    assert "ind" in _fn_names(ir)
+    assert "ind" not in _fn_names(ir)
 
 
 def test_the_declared_word_in_template_code_counts_as_written(tmp_path):
@@ -503,11 +502,64 @@ def test_a_generic_type_whose_parameter_is_named_like_an_aliased_type(tmp_path):
     assert _run(ir)["f"]() == 5
 
 
-def test_a_deeper_alias_does_not_rename_what_the_composition_names(tmp_path):
+RESULT_FN = "pub fn result(n: Int) -> Int { return 100 + n }\n"
+AS_R = 'use "./a.rvl" { result as r }\n'
+
+
+def test_an_alias_of_result_is_not_the_ensures_binder(tmp_path):
+    """`result` in an `ensures` clause is the function's return value. An
+    alias `r` of a.rvl's `result` stays a.rvl's function there."""
+    ir = _compile(tmp_path, a=RESULT_FN, main=AS_R + (
+        "pub fn fx(n: Int) -> (Int) -> Int ensures r(0) == 100 {\n"
+        "  return (k: Int) => k }\n"))
+    (prop,) = ir["prop_tests"]
+    callee = prop["body"][-1]["expr"]["left"]["callee"]["name"]
+    assert callee != "result" and callee in _fn_names(ir)
+    assert _run(ir)[callee](0) == 100
+
+
+def test_an_alias_of_result_in_ensures_with_an_int_return(tmp_path):
+    ir = _compile(tmp_path, a=RESULT_FN, main=AS_R + (
+        "pub fn fx(n: Int) -> Int ensures r(n) > 99 { return n }\n"))
+    assert "result" not in _fn_names(ir)
+    assert _run(ir)["fx"](5) == 5
+
+
+def test_the_declared_word_is_not_bound_in_the_file_that_aliases_it(tmp_path):
+    """The file names a.rvl's `ind` `pad`; `ind` itself it never imported."""
+    error = _refusal(tmp_path, a=A_CTX, main=PAD + (
+        "pub fn f() -> Str { return ind(2) }\n"))
+    assert "`ind` is not declared in this function" in error.message
+    assert classify(error)["code"] == "G1"
+
+
+T_TYPE = "pub type T = { depth: Int }\n"
+SAME_T = "fn same(x: T) -> T { return x }\n"
+
+
+def test_an_implicit_type_parameter_named_like_the_aliased_type(tmp_path):
+    """`T` in `fn same(x: T) -> T` is a type parameter: the file imports
+    a.rvl's `T` only as `GoT`."""
+    ir = _compile(tmp_path, a=T_TYPE, main=(
+        'use "./a.rvl" { T as GoT }\n' + SAME_T +
+        "pub fn f() -> Int { let c: GoT = { depth: 3 }\n"
+        "  return same(2) + same(c).depth }\n"))
+    assert _run(ir)["f"]() == 5
+
+
+def test_an_implicit_type_parameter_in_a_file_with_no_use(tmp_path):
+    ir = _compile(tmp_path, a=T_TYPE, x=(
+        'use "./a.rvl" { T as GoT }\n'
+        "pub fn depth_of(c: GoT) -> Int { return c.depth }\n"), main=(
+        'use "./x.rvl" { depth_of }\n' + SAME_T +
+        "pub fn f() -> Int { return same(2) + depth_of({ depth: 3 }) }\n"))
+    assert _run(ir)["f"]() == 5
+
+
+def test_a_deeper_alias_gives_what_the_composition_names_its_suffix(tmp_path):
     """The root imports `Row` plainly and names it in a service signature. A
-    file deeper in the program imports the same `Row` under an alias and
-    writes the word `Row` nowhere else, so nothing can capture it and the
-    declaration keeps the spelling the composition wrote."""
+    file deeper in the program imports the same `Row` under an alias, so the
+    declaration takes its suffixed spelling, in the signature too."""
     ir = _compile(
         tmp_path, rows=ROWS,
         x=('use "./rows.rvl" { Row as ARow }\n'
@@ -517,8 +569,9 @@ def test_a_deeper_alias_does_not_rename_what_the_composition_names(tmp_path):
               "service S { fn put(row: Row) -> Str }\n"
               'pub fn f() -> Int { let r: Row = { id: 7, label: "l" }\n'
               "  return id_of(r) }\n"))
-    assert ir["services"]["S"]["methods"]["put"]["params"][0]["type"] == "Row"
-    assert list(ir["types"]) == ["Row"]
+    spelling = ir["services"]["S"]["methods"]["put"]["params"][0]["type"]
+    assert spelling.startswith("Row__m")
+    assert list(ir["types"]) == [spelling]
     assert _run(ir)["f"]() == 7
 
 
