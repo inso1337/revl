@@ -595,6 +595,19 @@ class EmitError(ValueError):
     """The IR document violates the backend contract."""
 
 
+# issue #3450: the code a refusal carries when this tier cannot lower a
+# construct the language admits (`revl explain TIER_REFUSED`), as opposed to a
+# document the compiler refuses.
+TIER_REFUSED = "TIER_REFUSED"
+
+
+def _tier_refused(message: str) -> EmitError:
+    """An `EmitError` that names this tier's limit, coded `TIER_REFUSED`."""
+    error = EmitError(message)
+    error.code = TIER_REFUSED
+    return error
+
+
 def _host_body_scanner():
     """The shared host-body scanner (`src/revl/host_body.py`).
 
@@ -5233,8 +5246,12 @@ def _v3_lifecycle_step(step: dict, ctx: _V3Ctx, where: str,
             f"it drives the clock coeffect, and timers (`every`/`after`) do not "
             f"lower here yet — run it with `revl test --backend py` "
             f"(docs/time-coeffect.md)")
-    raise EmitError(  # pragma: no cover — the lowerer emits nothing else
-        f"{where}: unknown lifecycle step {kind!r}")
+    # issue #3450: a pure statement in a lifecycle body renders on py and ts;
+    # this tier refuses it by name, which `revl test` reads as a skip
+    raise _tier_refused(
+        f"{where}: a pure `{kind}` statement in a lifecycle test body is not "
+        f"lowerable on the {CRATE} tier yet: run it with `revl test --backend py` "
+        f"or `--backend ts`")
 
 
 class _Env:

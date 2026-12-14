@@ -341,6 +341,9 @@ CORPUS = [
     # imported name, a helper or the scaffolding, renamed one rung up at the
     # declaration and at every read (`mangle_module`).
     "module_name_family.rvl",
+    # Issue #3450: pure statements in a lifecycle body, rendered by the test-mode
+    # statement renderer at the driver's depth.
+    "../emit_py_corpus/lifecycle_pure_steps.rvl",
 ]
 
 def _load_reference_emit():

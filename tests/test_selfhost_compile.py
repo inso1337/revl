@@ -3258,6 +3258,16 @@ _STMT_GRAMMAR_REFUSED = {
         "component C requires kv: K {\n  if (true) { ; }\n}\n"),
     "empty_else_guard": _SVC + (
         "component C requires kv: K {\n  if (true) { fail \"no\" } else { }\n}\n"),
+    # issue #3450: a lifecycle body has no `return`, and a lifecycle statement
+    # nested in one of its pure blocks is refused by name
+    "return_in_lifecycle_body": _SVC + (
+        "component C provides s: K {\n  provide s { fn put(k) = 1 }\n}\n"
+        "lifecycle test \"t\" {\n  load C\n  if (true) { return }\n}\n"),
+    "load_in_a_lifecycle_block": _SVC + (
+        "component C provides s: K {\n  provide s { fn put(k) = 1 }\n}\n"
+        "lifecycle test \"t\" {\n  for (i of [1]) { load C }\n}\n"),
+    # issue #3966: a test body cannot return a value
+    "value_return_in_test": "test \"t\" {\n  if (1 > 2) { return false }\n  return true\n}\n",
 }
 
 
@@ -3293,6 +3303,14 @@ _STMT_GRAMMAR_READ = {
         "  provide s { fn put(k) = 1 }\n}\n"),
     "defaulted_parameters": "fn f(a: Int, b: Int = 2) -> Int { return a + b }\n",
     "extern_parameters": "extern pure fn g(a: Int) -> Int = @py { return a }\n",
+    # issue #3450: pure statements between the steps of a lifecycle body
+    "lifecycle_pure_statements": _SVC + (
+        "component C provides s: K {\n  provide s { fn put(k) = 1 }\n}\n"
+        "lifecycle test \"t\" {\n  load C\n  let a = call s.put(\"k\")\n"
+        "  var n = a + 1\n  for (i of [1, 2]) { n = n + i }\n"
+        "  if (n > 3) { n = 0 }\n  let b = call s.put(\"k\")\n  assert n == 0\n}\n"),
+    # issue #3966: a bare `return` still ends a test early
+    "bare_return_in_test": "test \"t\" {\n  if (1 > 2) { return }\n  assert true\n}\n",
 }
 
 

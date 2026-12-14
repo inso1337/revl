@@ -7006,9 +7006,15 @@ def _lower_lifecycle_body(decl: TestDecl, program: Program, services: dict, file
                 _lower_pure_expr(expr, scope, callables, {}, filename,
                                  type_env, types),
                 filename))
-        else:  # pragma: no cover — the lifecycle grammar produces nothing else
-            raise RevlError(filename, getattr(stmt, "line", decl.line),
-                            "unexpected statement in a lifecycle test body")
+        else:
+            # issue #3450: a pure statement (`let`, `var`, assignment, `if`,
+            # `for`, `while`, an expression statement) lowers exactly as in a
+            # plain `test` body. It shares this body's `scope` and `type_env`,
+            # so pure code reads a `let x = call ...` binding and a later
+            # `call` argument reads a pure binding. The parser has already
+            # refused a lifecycle statement nested in it and any `return`.
+            _lower_pure_stmt(stmt, scope, callables, {}, body, filename,
+                             type_env, types)
 
     return body
 

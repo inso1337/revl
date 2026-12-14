@@ -1066,15 +1066,55 @@ lcstmt   := 'load' IDENT ['with' '{' (IDENT ':' expr)* '}']   // instantiate
           | 'assert' expr
 ```
 
-Six statements, no new expression forms. `stmt` (the pure statement set) is
-*not* admitted in a lifecycle body and `lcstmt` is not admitted in a pure
-one. Each is refused by name, not by a parse error:
+Six statements, no new expression forms. A lifecycle body also admits `stmt`,
+the pure statement set (`let`, `var`, assignment, `if`, `for`, `while`,
+expression statements), between its lifecycle statements, so a value can be
+computed from one `call` and passed to the next:
+
+```revl
+service Counter {
+  emission[mem] fn bump(by: Int) -> Int
+}
+
+component Box provides counter: Counter {
+  let store = effect Map.new() undo store.drop()
+  provide counter {
+    fn bump(by) { return by + 1 }
+  }
+}
+
+lifecycle test "a value computed between two calls" {
+  load Box
+  let a = call counter.bump(1)
+  let next = a * 10
+  let b = call counter.bump(next)
+  assert b == 21
+  unload Box
+  assert no_residue
+}
+```
+
+A `let` whose right side begins with `call` is the lifecycle binding; any
+other right side is pure. Pure statements share the body's single namespace
+with the `call` bindings, so pure code reads a binding and a later `call`
+argument reads a pure one, and a name is bound once.
+
+`lcstmt` is admitted only at the top level of a lifecycle body: not in a pure
+`test`, and not inside a pure statement's block (an `if`, `for` or `while`
+body) in a lifecycle body. A lifecycle body has no `return`. Each is refused
+by name, with the code `TEST_FORM` (`revl explain TEST_FORM`), not by a parse
+error:
 
 ```
 `load` is only allowed in a `lifecycle test` body
   a plain `test` block is pure (syntax-2.0 §7); write `lifecycle test "name"
   { ... }` to drive a composition (§7.1)
 ```
+
+A pure `test` body may end early with a bare `return`, but it cannot return a
+value: a test fails only when an `assert` fails, so a returned `false` would
+pass unchecked. `return <value>` in a `test` or `prop test` body is refused
+with `TEST_FORM`.
 
 #### Semantics, statement by statement
 
@@ -1282,7 +1322,7 @@ expr        := TS-expression-subset  (see §3.2/§3.3)  + 'match' + block-expr
 stmt        := let | var | assign(var-only) | if | for-of | while | return | expr-stmt(calls)
 let, var    := ('let' | 'var') IDENT [':' type] '=' ['try'] expr      -- `try`: §3.6
 return      := 'return' ['try' expr | expr]
-lcstmt      := load | unload | call | 'assert' ('no_residue' | expr)   (§7.1)
+lcstmt      := load | unload | call | 'assert' ('no_residue' | expr)   (§7.1; next to stmt, top level only)
 ```
 
 The full grammar remains small enough to include, in its entirety, in a

@@ -6709,8 +6709,11 @@ def _lifecycle_step(out: "_Lines", indent: int, step: dict, where: str) -> None:
     elif kind == "assert":
         rendered = _expr(step["expr"])
         out.add(indent, f"assert {rendered}, {where + ': assertion failed'!r}")
-    else:  # pragma: no cover — the lowerer emits nothing else
-        raise EmitError(f"{where}: unknown lifecycle step {kind!r}")
+    else:
+        # issue #3450: a pure statement (`let`, `var`, `if`, `for`, ...)
+        # renders as it does in a plain test body; it runs synchronously
+        # inside the async driver, between the awaited steps around it
+        _fn_stmt(step, out, indent)
 
 
 def _lifecycle_uses_abort(test: dict) -> bool:

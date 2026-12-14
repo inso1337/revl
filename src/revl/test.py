@@ -1021,6 +1021,9 @@ def run_rust(ir: dict) -> tuple[str, str]:
         source = emit.emit(_without_fault_tests(ir))
         cargo_toml = emit.cargo_toml("revl_test")
     except Exception as error:  # noqa: BLE001 — an emit refusal is a tier failure
+        if _lifecycle_refusal(ir, error):
+            return ("skip", "lifecycle tests are a documented follow-up on "
+                            f"this tier: {error}")
         return ("fail", f"emitter refused: {error}")
     with tempfile.TemporaryDirectory(prefix="revl_test_rust_") as tmpd:
         tmp = Path(tmpd)
@@ -1107,6 +1110,9 @@ def run_go(ir: dict) -> tuple[str, str]:
         if isinstance(source, dict):  # some emitters return a file map
             source = next(iter(source.values()))
     except Exception as error:  # noqa: BLE001 — an emit refusal is a tier failure
+        if _lifecycle_refusal(ir, error):
+            return ("skip", "lifecycle tests are a documented follow-up on "
+                            f"this tier: {error}")
         return ("fail", f"emitter refused: {error}")
     go_mod = "module revltest\n\ngo 1.25\n"
     if any(t.get("lifecycle") for t in (ir.get("tests") or [])):
@@ -1228,7 +1234,9 @@ def _lifecycle_refusal(ir: dict, error: Exception) -> bool:
     Both remaining refusals are per-construct, not per-tier: java drives
     lifecycle tests on ir_version 3 (item 178(b)) and refuses only the older
     dialects and an `advance` step (timers are the item-57 follow-on), and wasm
-    refuses what its scalar substrate cannot express.
+    refuses what its scalar substrate cannot express. go, rust and java also
+    refuse a pure statement in a lifecycle body (issue #3450), which only py
+    and ts render so far.
     """
     return (any(t.get("lifecycle") for t in (ir.get("tests") or []))
             and "lifecycle test" in str(error)

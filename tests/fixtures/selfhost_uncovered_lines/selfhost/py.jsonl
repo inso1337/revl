@@ -92,10 +92,6 @@
 
 ["function", "legacy-invalid-comparison-spelling-paths-is-cmp-op", "py_bin_op", 5, 5]
 
-["reason", "lifecycle-step-marker-item-391-lifecycle-step-answers", "Lifecycle-step marker (item 391): lifecycle_step answers a step kind it does not know with `<<UNSUPPORTED-LIFECYCLE-STEP:...>>`. The frontend emits only the seven kinds it renders, so no document reaches it; the reference's matching branch is a `# pragma: no cover` raise."]
-
-["function", "lifecycle-step-marker-item-391-lifecycle-step-answers", "lifecycle_step", 1, 1]
-
 ["reason", "map-has-membership-and-unknown-builtin-marker-render", "Map.has membership and unknown-builtin marker: render_builtin matches reference key-in-map output, although current map functions use lookup/set/keys/size/remove. Unknown method names are frontend-invalid. This is an inspected equivalent branch, not a supported-operation waiver."]
 
 ["function", "map-has-membership-and-unknown-builtin-marker-render", "render_builtin", 2, 2]

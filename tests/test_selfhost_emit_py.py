@@ -485,6 +485,10 @@ CORPUS = [
     "ui_transaction_unit.rvl",
     "to_char.rvl",  # Int.to_char, the primitive behind str_char (issue #2285)
     "list_index_guard.rvl",  # the inline List-index guard, every spelling (issue #2902)
+    # Issue #3450: pure statements in a lifecycle body (a `let` reading a
+    # `call` binding, `var`/`for`/`if` between two calls), rendered by the
+    # fn-statement renderer inside the async driver.
+    "lifecycle_pure_steps.rvl",
 ]
 
 

@@ -1,0 +1,47 @@
+// Issue #3450: a `lifecycle test` body admits the pure statement set next to
+// its lifecycle statements. A pure `let` reads a `call` binding, a later
+// `call` reads a pure binding, and `var`/`for`/`if` run between two calls.
+
+service Counter {
+  emission[mem] fn bump(by: Int) -> Int
+}
+
+component Box provides counter: Counter {
+  let store = effect Map.new() undo store.drop()
+
+  provide counter {
+    fn bump(by) {
+      return by + 1
+    }
+  }
+}
+
+fn twice(x: Int) -> Int { return x * 2 }
+
+lifecycle test "a pure let reads a call binding" {
+  load Box
+  let a = call counter.bump(1)
+  let y = twice(a) + 1
+  let z = a * 10 - y
+  let label = `y is ${y}`
+  var total = 0
+  var seen: List[Int] = []
+  for (i of [1, 2, 3]) {
+    total = total + i
+    seen = seen.push(i + a)
+  }
+  if (y > 3) {
+    total = total + y
+  } else {
+    total = 0
+  }
+  let b = call counter.bump(y)
+  assert y == 5
+  assert z == 15
+  assert seen.length() == 3
+  assert total == 11
+  assert b == 6
+  assert label == "y is 5"
+  unload Box
+  assert no_residue
+}
