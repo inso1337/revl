@@ -140,8 +140,46 @@ run was clean.
 In the OTel export the event is an error span named `residue` with the failed
 check names in `revl.residue.checks`.
 
-Not counted here: admission rejections (the gate runs before a trace exists;
-tracked in issue #2730 slice 3).
+### Admission rejections (counter, issue #2730)
+
+Counts `admission` events: one per candidate a state-changing gate refused,
+bucketed by the refusal's code (`by_code`) and by the door it was offered at
+(`by_door`). The doors:
+
+- `run`: `revl run --trace FILE` refused admission before anything booted. The
+  codes are the refusal's own diagnostic code (`T3`, an open hole), `POLICY`
+  (the `--policy` gate) and `ATTESTATION` (the `--attestation` file does not
+  bind the composition). The trace then holds that one event, with no run
+  header: every such refusal precedes a bound attestation.
+- `swap`, `load`, `update`: a traced MCP session refused `revl_swap`,
+  `revl_load` or `revl_update_apply` at a gate. Exactly these refusals count:
+  - a gate code on the first error diagnostic: every guarantee `revl
+    explain` lists (G1 to G9, the A rules, T1 to T3, `T-UNRESOLVED`,
+    `G-SECRET`, `G-SECRET-FLOW`, `G-RETAIN`, `G-COUNCIL-SPLIT`,
+    `G-MODEL-PLACE`, whatever category it classifies as; a provision
+    conflict is `linking`), the admission profile's `R2`, and the termination
+    checks `L1` and `L4`. Recorded under that code.
+  - a `REVL` refusal by the swap gate's blast radius, a capability lease or a
+    required quarantine. Recorded as `REVL:blast-radius`, `REVL:lease` or
+    `REVL:quarantine`, so `by_code` still names the cause.
+  - the served-surface change refusal, `SERVED_SURFACE_CHANGED`.
+
+  Everything else is a refusal of the call, not of the candidate, and is not
+  counted: usage errors, a path outside the `--root` jail, a `files` path that
+  does not exist, a parse error (`SYNTAX`), the server's own session and
+  internal refusals and operator denials.
+
+Not counted: `revl_check` and `revl_admit`. They are questions that change
+nothing, and counting them would let any caller add rejections to the running
+composition's trace. The event records the code, the category and the door,
+never the refusal's text or a file name (a refusal can quote source).
+
+```json
+"admission_rejections": {"total": 1, "by_code": {"T3": 1}, "by_door": {"run": 1}}
+```
+
+In the OTel export the event is an error span named `admission` with
+`revl.admission.code` and `revl.admission.door`.
 
 ## 3. Schema v1 graceful degradation
 
@@ -155,6 +193,7 @@ field) simply lacks the input, and each metric degrades honestly:
 | emissions | `emit` events | a v1 trace has none → `total: 0` |
 | failures | `code` on the FAILED cause | no `code` → every failure buckets `"unclassified"` |
 | residue | `residue` events | a trace without them reports `total: 0` (it cannot say the run was clean) |
+| admission rejections | `admission` events | a trace without them reports `total: 0` (not recorded: an older recorder could not say) |
 | duration | `ts` on the paired events | completed lifecycles present but no `ts` → `{"unavailable": "ts not present (trace schema v1)"}` |
 
 The duration degrade is **detected by data, not by the `v` field**: the metric
@@ -193,6 +232,6 @@ attestation (`revl attest --verify`).
   metrics.
 
 The document `compute_metrics` returns has stable top-level keys `events`,
-`emissions`, `failures`, `residue`, `lifecycleDuration` — exactly what `--json` prints,
+`emissions`, `failures`, `residue`, `admission_rejections`, `lifecycleDuration`: exactly what `--json` prints,
 plus the optional `run` block described above, present only on an attested
 trace.

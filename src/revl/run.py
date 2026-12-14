@@ -1659,6 +1659,16 @@ class _Driver:
             ts=time.monotonic())))
         self._seq += 1
 
+    def record_admission(self, code: str, category: str | None,
+                         door: str) -> None:
+        """Issue #2730 slice 3: a gate refused a candidate offered to this live
+        composition (a swap, load or update). Stamped like `_record`: the
+        composition that refused it is the one the header names."""
+        self._events.append(self._stamp_header(why_runtime.make_admission_event(
+            self._seq, self.generation, code, category, door,
+            ts=time.monotonic())))
+        self._seq += 1
+
     def _record_emit(self, component: str, capability: str, key: str,
                      cause: dict, *, llm: dict | None = None,
                      activation_id: str | None = None) -> None:
@@ -3225,6 +3235,29 @@ def _fail(exc_text: str, stage: str, code: int = 1) -> int:
     return code
 
 
+def _fail_admission(args, exc_text: str, code: str, category: str,
+                    door: str = "run") -> int:
+    """An ADMISSION-stage refusal of `revl run` (issue #2730 slice 3). When the
+    run names a trace, the refusal is recorded there as one ``admission`` event
+    (the code, never the text, which can quote source) so `revl metrics` can
+    count it; then the refusal is printed exactly as `_fail` prints it. Every
+    such refusal precedes a bound attestation, so the event carries no run
+    header."""
+    trace_path = getattr(args, "trace", None)
+    if trace_path:
+        try:
+            why_runtime.write_trace(
+                [why_runtime.make_admission_event(0, 0, code, category, door,
+                                                  ts=time.monotonic())],
+                trace_path)
+        except OSError as exc:
+            # the refusal is the answer; a trace that cannot be written must
+            # not replace it
+            print(f"note: cannot write the trace {trace_path}: "
+                  f"{exc.strerror or exc}", file=sys.stderr)
+    return _fail(exc_text, lifecycle.ADMISSION)
+
+
 def _load_run_policy(path: str):
     """The boundary policy a `revl run --policy` names, loaded once for every
     tier. A file that does not load is a configuration failure, so the run
@@ -3473,7 +3506,8 @@ def run_command(args, hold_once: bool = False) -> int:
             except (RevlError, OSError) as exc:
                 return _fail(f"cannot apply policy: {exc}", lifecycle.CONFIG)
             if refusal is not None:
-                return _fail(refusal, lifecycle.ADMISSION)
+                return _fail_admission(args, refusal, code="POLICY",
+                                       category="policy")
         from .placement import run_placement  # noqa: PLC0415 — lazy: no cordis needed to orchestrate
         # item 443: `--estop-latch` means the same thing for a placement as for
         # a single process — an operator in another terminal halts it — but the
@@ -3500,7 +3534,8 @@ def run_command(args, hold_once: bool = False) -> int:
         # running composition, however it was compiled (docs/holes.md)
         refuse_admission(ir)
     except RevlError as exc:
-        return _fail(str(exc), lifecycle.ADMISSION)
+        return _fail_admission(args, str(exc), exc.code or "REVL",
+                               exc.category or "admission")
     # issue #3185: `--policy` is the `revl audit --policy` gate, applied to
     # every tier before anything is imported or booted. A violation refuses
     # the run with the audit's own report.
@@ -3515,7 +3550,8 @@ def run_command(args, hold_once: bool = False) -> int:
         except RevlError as exc:
             return _fail(f"cannot apply policy: {exc}", lifecycle.CONFIG)
         if refusal is not None:
-            return _fail(refusal, lifecycle.ADMISSION)
+            return _fail_admission(args, refusal, code="POLICY",
+                                       category="policy")
     # issue #2730 slice 1: an attestation supplied for the record must bind THIS
     # composition, checked before a runtime is imported or anything loads. The
     # header it yields is written on the trace's first event and every OTel
@@ -3531,7 +3567,8 @@ def run_command(args, hold_once: bool = False) -> int:
         try:
             run_header = _load_run_attestation(attestation_path, ir)
         except RevlError as exc:
-            return _fail(str(exc), lifecycle.ADMISSION)
+            return _fail_admission(args, str(exc), code="ATTESTATION",
+                                   category="admission")
         if not (getattr(args, "trace", None) or getattr(args, "withdraw", None)):
             print("note: --attestation writes the run header only to a causal "
                   "trace; add --trace FILE to record it", file=sys.stderr)

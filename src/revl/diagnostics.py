@@ -193,6 +193,28 @@ OTHER_CODES = {
     },
 
     # ---- the gate's verdicts about a run
+    "POLICY": {
+        "category": "policy",
+        "guarantee": "a `revl run --policy` binds the composition: a run whose "
+                     "boundary reach the policy forbids is refused before "
+                     "anything boots",
+        "meaning": "the run was refused admission by its `--policy` gate; the "
+                   "trace records the refusal under this code, and the refusal "
+                   "printed on the terminal is the audit's own report",
+        "fix": "change the composition so its reach is inside the policy, or "
+               "run under a policy that allows it (`revl audit --policy` lists "
+               "the violations)",
+    },
+    "ATTESTATION": {
+        "category": "admission",
+        "guarantee": "an attestation supplied to `revl run --attestation` must "
+                     "bind the composition being run",
+        "meaning": "the run was refused admission because its attestation did "
+                   "not load or does not bind this composition; the trace "
+                   "records the refusal under this code",
+        "fix": "attest the composition you are running (`revl attest`), or "
+               "pass the attestation that was made for it",
+    },
     "COMPILER_FAULT": {
         "category": "gate",
         "guarantee": "the compiler decides every source it is given, or the run "

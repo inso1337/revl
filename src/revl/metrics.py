@@ -17,7 +17,9 @@ the numbers a supervisor actually watches:
    under a fabricated code.
 3. **residue incidents**: how many teardowns ended with something not undone
    (one ``residue`` event each, issue #2730), by the residue check that failed.
-4. **average lifecycle duration** — per component, the mean of
+4. **admission rejections**: how many candidates a state-changing gate refused
+   (one ``admission`` event each, issue #2730), by code and by door.
+5. **average lifecycle duration**: per component, the mean of
    ``withdraw.ts − load.ts`` over each component's load→withdraw lifecycles
    (paired by component **and** generation), plus the lifecycle count.
 
@@ -47,7 +49,7 @@ without them, simply *lacks* the input:
 from __future__ import annotations
 
 
-from .why_runtime import EMIT, LOAD, RESIDUE, WITHDRAW, read_trace
+from .why_runtime import ADMISSION, EMIT, LOAD, RESIDUE, WITHDRAW, read_trace
 
 # the bucket a FAILED withdraw with no classifiable code lands in
 UNCLASSIFIED = "unclassified"
@@ -132,6 +134,27 @@ def _residue_metrics(events: list[dict]) -> dict:
         for check in event.get("checks") or []:
             by_check[str(check)] = by_check.get(str(check), 0) + 1
     return {"total": total, "by_check": dict(sorted(by_check.items()))}
+
+
+def _admission_metrics(events: list[dict]) -> dict:
+    """Admission rejections (issue #2730 slice 3): one per ``admission`` event,
+    i.e. one per candidate a state-changing gate refused, broken down by the
+    refusal's code and by the door it was offered at. A trace with no
+    ``admission`` event reports a total of 0, including a trace an older
+    recorder wrote, which could not say."""
+    by_code: dict[str, int] = {}
+    by_door: dict[str, int] = {}
+    total = 0
+    for event in events:
+        if event.get("event") != ADMISSION:
+            continue
+        total += 1
+        code = str(event.get("code") or "unclassified")
+        door = str(event.get("door") or "unknown")
+        by_code[code] = by_code.get(code, 0) + 1
+        by_door[door] = by_door.get(door, 0) + 1
+    return {"total": total, "by_code": dict(sorted(by_code.items())),
+            "by_door": dict(sorted(by_door.items()))}
 
 
 def _lifecycles(events: list[dict]) -> dict[tuple, dict]:
@@ -226,6 +249,7 @@ def compute_metrics(events: list[dict]) -> dict:
         "emissions": _emission_metrics(events),
         "failures": _failure_metrics(events),
         "residue": _residue_metrics(events),
+        "admission_rejections": _admission_metrics(events),
         "lifecycleDuration": _duration_metrics(events),
     }
     run = _run_facts(events)
@@ -249,7 +273,7 @@ def _fmt_seconds(value: float) -> str:
 
 
 def render(metrics: dict) -> str:
-    """A compact human table of the three metrics (the default CLI output;
+    """A compact human table of the metrics (the default CLI output;
     `--json` prints the full document `compute_metrics` returns)."""
     lines = [f"metrics over {metrics.get('events', 0)} trace event(s)"]
     run = metrics.get("run")
@@ -303,7 +327,21 @@ def render(metrics: dict) -> str:
         for check, count in by_check.items():
             lines.append(f"  {check.ljust(width)}  {count}")
 
-    # 4. avg lifecycle duration
+    # 4. admission rejections (issue #2730 slice 3)
+    admission = metrics.get("admission_rejections") or {}
+    lines.append("")
+    lines.append(f"admission rejections (total {admission.get('total', 0)}):")
+    for label, field in (("by code", "by_code"), ("by door", "by_door")):
+        counts = admission.get(field) or {}
+        if counts:
+            lines.append(f"  {label}:")
+            width = max(len(c) for c in counts)
+            for name, count in counts.items():
+                lines.append(f"    {name.ljust(width)}  {count}")
+    if not admission.get("total"):
+        lines.append("  (none)")
+
+    # 5. avg lifecycle duration
     duration = metrics.get("lifecycleDuration") or {}
     lines.append("")
     if "unavailable" in duration:

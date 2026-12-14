@@ -210,6 +210,7 @@ def test_json_shape_is_the_computed_document():
     metrics = m.compute_metrics(_v2_trace())
     # the machine-readable document carries every metric under stable keys
     assert set(metrics) == {"events", "emissions", "failures", "residue",
+                            "admission_rejections",
                             "lifecycleDuration"}
     assert set(metrics["residue"]) == {"total", "by_check"}
     assert set(metrics["emissions"]) == {"total", "by_capability", "by_key"}
