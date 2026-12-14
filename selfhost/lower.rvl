@@ -14563,6 +14563,52 @@ fn cfg_config_type_verd(ts: List[Token], lo: Int, hi: Int) -> Verd {
   return no_verd()
 }
 
+// Issue #3506: the reference's `_config_source` refusals, read off a config
+// block the way `cfg_config_type_verd` reads its types: a `from env`/`from arg`
+// clause outside a `boot` component, a `from` with neither `env` nor `arg`
+// after it, and a `Secret[T]` field read `from arg`. A field's clause sits
+// after its type, before the `,` that ends the field at bracket depth 0.
+fn cfg_source_verd(ts: List[Token], lo: Int, hi: Int, boot: Bool) -> Verd {
+  var j = lo
+  while (j < hi && !(atw(ts, j, "config") && atk(ts, j + 1, "{"))) { j += 1 }
+  if (j >= hi) { return no_verd() }
+  let ce = close_brace(ts, j + 1)
+  let cend = ce == 0 - 1 ? hi : ce - 1
+  var k = j + 2
+  while (k < cend) {
+    if (atk(ts, k, "ident") && atk(ts, k + 1, ":")) {
+      let nm = tkc(ts, k).text
+      let secret = ati(ts, k + 2, "Secret") && atk(ts, k + 3, "[")
+      let t = sg_type(ts, k + 2)
+      if (t.i == 0 - 1) { return no_verd() }
+      var m = t.i
+      var depth = 0
+      while (m < cend && !(depth == 0 && atk(ts, m, ","))) {
+        if (atk(ts, m, "[")) { depth += 1 }
+        if (atk(ts, m, "]")) { depth -= 1 }
+        if (depth == 0 && ati(ts, m, "from")) {
+          let ln = tkc(ts, m).line
+          let pre = "config field `".concat(nm).concat("`")
+          if (!(ati(ts, m + 1, "env") || ati(ts, m + 1, "arg"))) {
+            return mk_verd(tagged("BAD", pre.concat(": expected `env` or `arg` after `from`")), ln)
+          }
+          let kind = tkc(ts, m + 1).text
+          if (!boot) {
+            return mk_verd(tagged("BAD", pre.concat(" declares `from ").concat(kind)
+              .concat("` outside a `boot` component")), ln)
+          }
+          if (kind == "arg" && secret) {
+            return mk_verd(tagged("BAD", pre.concat(" is a secret and cannot be read `from arg`")), ln)
+          }
+        }
+        m += 1
+      }
+      k = m > k ? m : k + 1
+    } else { k += 1 }
+  }
+  return no_verd()
+}
+
 fn cfg_comp_owner(ts: List[Token], i: Int) -> CfgOwner {
   let nm = tkc(ts, i + 1).text
   var j = i + 2
@@ -24794,12 +24840,16 @@ fn config_type_parse_scan(ts: List[Token]) -> Verd {
         let stop = e == 0 - 1 ? ts.length() : e
         let v = cfg_config_type_verd(ts, b + 1, stop - 1)
         if (v.v != "") { best = first_parse_verd(best, v) }
+        let sv = cfg_source_verd(ts, b + 1, stop - 1, j > 0 && at_boot(ts, j - 1))
+        if (sv.v != "") { best = first_parse_verd(best, sv) }
         j = stop
       } else { j += 1 }
     } else if (atw(ts, j, "extern")) {
       let se = p_extern(ts, j, empty_prog())
       let v = cfg_config_type_verd(ts, j, se.i)
       if (v.v != "") { best = first_parse_verd(best, v) }
+      let sv = cfg_source_verd(ts, j, se.i, false)
+      if (sv.v != "") { best = first_parse_verd(best, sv) }
       j = se.i > j ? se.i : j + 1
     } else {
       j += 1
