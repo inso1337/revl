@@ -561,7 +561,8 @@ def _nul_path_refusal(name: str | None, arguments: dict) -> dict | None:
     Issue #3498: a NUL byte in an in-memory module key is the refusal
     `_refuse_provider_displacement` gives an in-process caller, and the
     transport refuses it first, so it gives the same answer: `G2`, the same
-    fix and the same plain sentence. Any other path keeps the plain refusal."""
+    fix and the same plain sentence, when every refused path is a module key.
+    Otherwise the plain refusal names every refused path."""
     paths: list[str] = []
     _collect_path_arguments(arguments, paths)
     module_keys: list[str] = []
@@ -594,7 +595,10 @@ def _nul_path_refusal(name: str | None, arguments: dict) -> dict | None:
                     "cannot name a filesystem path"),
         "hint": "Remove NUL bytes from path values and retry; nothing was read or written",
     }], "note": "nothing was read, compiled or loaded"}
-    module_key = next((path for path in invalid if path in module_keys), None)
+    # only when every refused path is a module key: a call that also names
+    # another path keeps the path refusal, which names them all
+    module_key = invalid[0] if all(path in module_keys for path in invalid) \
+        else None
     if module_key is not None:
         refusal["diagnostics"][0].update(
             code="G2", fix="send the module under a key with no NUL byte",

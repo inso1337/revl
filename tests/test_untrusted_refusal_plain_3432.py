@@ -17,7 +17,7 @@ there passes a literal `code=` and `plain=_plain(<code>, <kind>, ...)`, and
 the sentence table obeys the same term check (5). The code may be a new one:
 a literal code with a row in the guarantee catalogue or in
 `diagnostics.OTHER_CODES` is explained, not a reserved curriculum code
-(decided on #3498), so a new refusal writes its code as a literal here and
+(#3498), so a new refusal writes its code as a literal here and
 adds the row, rather than naming the code through a module constant.
 """
 
@@ -257,7 +257,7 @@ def test_every_shared_sentence_is_one_a_refusal_gives():
 def test_every_shared_code_is_one_revl_explain_answers_for():
     """A product that shows the sentence can also offer the explanation. A
     code the table holds is a guarantee or has an `OTHER_CODES` row; a new
-    code adds its row in the same change (decided on #3498)."""
+    code adds its row in the same change (#3498)."""
     assert SHARED, "revl.plain.PLAIN is missing or empty"
     unanswered = sorted(code for code in SHARED
                         if not diagnostics.explain(code)["ok"])

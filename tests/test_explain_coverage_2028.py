@@ -13,12 +13,14 @@ Some are excepted, and deliberately. The evolution curriculum (roadmap item
 code (a refusal an agent receives and cannot look up), and the easy rung of
 that curriculum IS the proof that the code is unanswerable. A reserved code is
 one with no row: a code with a row in the guarantee catalogue or in
-`diagnostics.OTHER_CODES` is explained, not reserved (decided on issue #3498),
-so adding the row is how its task is done, and the code leaves the easy rung in
-the same commit. `HOST-ARITY`, `HOST-METHOD`, `L1`, `L4`, `R2`, `R4` and
-`lifecycle` have no row and still answer "no diagnostic code", and
+`diagnostics.OTHER_CODES` is explained, not reserved (#3498), so adding the
+row is how its task is done, and the code leaves the easy rung in the same
+commit. `HOST-ARITY`, `HOST-METHOD`, `L1`, `L4`, `R2`, `R4` and `lifecycle`
+have no row and still answer "no diagnostic code", and
 `tests/test_evolve_curriculum.py` is the test that holds them there. `SYNTAX`
-got its row in #3498.
+and `REPEATED_REFUSAL` got their rows in #3498. That set is pinned by name
+below (`NO_ROW`): a new literal code with no row is a refusal missing its row,
+not a new curriculum task, so it fails here.
 
 Neither set is hand-listed here. `revl.emitted_codes` derives both by walking
 `src/revl/**/*.py` — once for the sites that mint a code, once for the narrower
@@ -54,12 +56,20 @@ from revl.errors import RevlError  # noqa: E402
 EMITTED = emitted_codes()
 
 # The codes the reference refuses with that no row explains (neither the
-# guarantee catalogue nor `OTHER_CODES`): the evolution curriculum's easy rung, and the one population `revl explain` must
-# keep answering "no diagnostic code" for (see the module docstring). Derived
-# from the reference's own raise sites, never listed by hand — the assertion
-# that this set is *exactly* what `explain` refuses is below, so a hand-edited
-# roster row cannot quietly shrink the curriculum.
+# guarantee catalogue nor `OTHER_CODES`): the evolution curriculum's easy
+# rung, and the one population `revl explain` must keep answering "no
+# diagnostic code" for (see the module docstring). Derived from the
+# reference's own raise sites; the assertion that this set is *exactly* what
+# `explain` refuses is below, so a hand-edited roster row cannot quietly
+# shrink the curriculum.
 RESERVED = reserved_codes()
+
+# The same set, pinned by name (#3498). A refusal writes its code as a literal
+# `code="X"`, and a literal code with no row would otherwise join the reserved
+# set silently: `explain` would refuse it and every test above would agree.
+# A code leaves this set when it gets its row, and none joins it.
+NO_ROW = frozenset({"HOST-ARITY", "HOST-METHOD", "L1", "L4", "R2", "R4",
+                    "lifecycle"})
 
 # What the roster must answer for: everything the compiler mints, less the
 # reserved set.
@@ -131,6 +141,21 @@ def test_a_reserved_code_answers_exactly_what_the_curriculum_requires():
         assert code not in record["known"], (
             f"{code} is reserved and must not be advertised as answerable")
         assert code not in dg.ALL_CODES, code
+
+
+def test_a_new_literal_code_has_a_row():
+    """The trap the literal-code rule opens, closed: a code the reference
+    refuses with that has no row and is not one of the pinned seven fails."""
+    unexplained = sorted(RESERVED - NO_ROW)
+    assert not unexplained, (
+        f"these refusal codes have no row, so `revl explain` refuses them: "
+        f"{unexplained}. Add an OTHER_CODES row for each in "
+        "src/revl/diagnostics.py (category, guarantee, meaning, fix), or use "
+        "an existing guarantee code")
+    explained = sorted(NO_ROW - RESERVED)
+    assert not explained, (
+        f"{explained} now have a row (or are no longer raised): remove them "
+        "from NO_ROW")
 
 
 def test_the_reserved_derivation_agrees_with_the_curriculum(curriculum):

@@ -25,7 +25,7 @@ existing guarantee (`G2`, `G8`, `G9`, `T3`, `G-RETAIN`, `G-SECRET`,
 `G-SECRET-FLOW`, `G-MODEL-PLACE`). A refusal that needs a new code of its own
 writes it as a literal `code="X"` at the raise site and gives it a row in
 `diagnostics.OTHER_CODES`: a code with a row is explained, not a reserved
-code of the evolution curriculum (decided on #3498).
+code of the evolution curriculum (#3498).
 """
 
 from __future__ import annotations

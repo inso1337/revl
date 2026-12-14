@@ -218,8 +218,9 @@ def reserved_codes(root: str | Path | None = None) -> frozenset:
     answer these, so `diagnostics`'s roster is this set's complement over the
     emitters (issue #2028).
 
-    A code with a row is explained, not reserved (decided on issue #3498): a
-    row in the guarantee catalogue or in `diagnostics.OTHER_CODES` is the
+    A code with an OTHER_CODES or catalogue row is explained, not reserved
+    (#3498): a row in the guarantee catalogue or in `diagnostics.OTHER_CODES`
+    is the
     answer the task asked for, so the code leaves the easy rung in the same
     commit that adds the row. Only a code with no row at all stays reserved.
 

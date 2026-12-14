@@ -474,8 +474,7 @@ def enforced_codes() -> dict[str, tuple[str, int]]:
 # in GUARANTEES or OTHER_CODES, and `classify` attaches neither `guarantee` nor
 # `fix`. So a code the reference STAMPS that neither table holds is a refusal an
 # agent receives and cannot look up. A code with a row in either table is
-# explained, not reserved (decided on issue #3498): the row is the answer the
-# task asks for.
+# explained, not reserved (#3498): the row is the answer the task asks for.
 #
 # One implementation owns the answer: no port, no crate and no proof has to be
 # taught anything, which is the easy rung and the review's own example for it

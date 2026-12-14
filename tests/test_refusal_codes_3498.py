@@ -219,13 +219,23 @@ def test_a_nul_module_key_over_the_transport_is_the_same_answer(
     assert diagnostic["plain"] == plain("G2", "nul_key", "bad\\0module.rvl")
 
 
-def test_a_nul_byte_in_another_path_is_not_a_module_key(_provider):
+@pytest.mark.parametrize(("tool", "arguments", "paths"), [
+    ("revl_export", {"path": "bad\0module.rvl"}, ["bad\0module.rvl"]),
+    ("revl_check", {"files": ["bad\0file.rvl"],
+                    "modules": {"bad\0module.rvl": LEAF}},
+     ["bad\0file.rvl", "bad\0module.rvl"]),
+], ids=["alone", "beside-a-nul-module-key"])
+def test_a_nul_byte_in_another_path_is_not_a_module_key(
+        _provider, tool, arguments, paths):
     """Only a module key takes the module key answer: a NUL byte in a path the
-    call names for another purpose keeps the plain path refusal."""
-    payload = _mcp("revl_export", {"path": "bad\0module.rvl"})
+    call names for another purpose keeps the plain path refusal, which names
+    every refused path, even when a module key is refused beside it."""
+    payload = _mcp(tool, arguments)
     diagnostic = payload["diagnostics"][0]
-    assert diagnostic["code"] == "REVL"
-    assert "plain" not in diagnostic
+    assert diagnostic["code"] == "REVL", diagnostic
+    assert "plain" not in diagnostic and "fix" not in diagnostic
+    for path in paths:
+        assert repr(path) in diagnostic["message"], diagnostic
 
 
 def test_each_module_key_kind_has_a_row():
