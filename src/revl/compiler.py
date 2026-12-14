@@ -1968,7 +1968,8 @@ def _compile_files(paths: list[str], manifest: dict | None = None,
     # import, not reaching into another module's implementation.
     merged.module_private = _module_private_spellings(included, root_ids)
     merged.duplicate_advice = _apply_module_privacy(
-        included, carried, root_ids, claims, lent, carried_by)
+        included, carried, root_ids, claims, lent, carried_by,
+        lambda module: _module_source_text(loader, module))
 
     for module in included:
         for index, decl in enumerate(module.program.type_decls):
@@ -2808,6 +2809,7 @@ def _apply_module_privacy(included: list[_LoadedModule],
                           claims: dict[str, set[int]] | None = None,
                           lent: list[_LoadedModule] | None = None,
                           carried_by: dict | None = None,
+                          source_of=None,
                           ) -> dict[tuple[str, str], tuple[str, str]]:
     """Namespace every module-private top-level declaration (roadmap 228).
 
@@ -2937,9 +2939,30 @@ def _apply_module_privacy(included: list[_LoadedModule],
     # can write would be captured by that binding. The shadow check of the
     # rewrite reads the word the file wrote, so the word it writes in its
     # place must be one no source binding holds.
-    aliased = {(id(binding.used), binding.kind == "type", binding.name)
-               for module in included for binding in module.bindings
-               if binding.local != binding.name}
+    #
+    # A declaration the composition names keeps the bare spelling all the
+    # same when no binding can capture it: no file that aliases it writes the
+    # declared word anywhere else, and no type parameter of the program has
+    # that word. A file deeper in the program that aliases a type then does
+    # not rename what a service signature of the composition is written in.
+    type_parameters = {
+        param for module in included
+        for decl in (list(module.program.fn_decls) + list(module.program.externs))
+        for param in decl.type_params
+    } | {param for module in included
+         for decl in module.program.type_decls for param in decl.params}
+    aliased: set[tuple[int, bool, str]] = set()
+    for module in included:
+        for binding in module.bindings:
+            if binding.local == binding.name:
+                continue
+            is_type = binding.kind == "type"
+            named = (type_claims if is_type else by_roots).get(binding.name, ())
+            if (id(binding.used) in named
+                    and not (is_type and binding.name in type_parameters)
+                    and not _writes_word(module, binding.name, source_of)):
+                continue
+            aliased.add((id(binding.used), is_type, binding.name))
     renames: list[tuple[dict[str, str], dict[str, str]]] = []
     for idx, module in enumerate(included):
         program = module.program
@@ -3009,6 +3032,29 @@ def _apply_module_privacy(included: list[_LoadedModule],
     return advice
 
 
+_USE_LIST = re.compile(r'use\s+"[^"\n]*"\s*\{[^}]*\}')
+
+
+def _writes_word(module: _LoadedModule, word: str, source_of) -> bool:
+    """Whether the file writes `word` anywhere outside its `use` lists, read
+    off its source text: a comment or a string counts, so a "no" is certain.
+    A file whose text is not at hand is taken to write it."""
+    text = source_of(module) if source_of is not None else None
+    if text is None:
+        return True
+    return re.search(rf"(?<![A-Za-z0-9_]){re.escape(word)}(?![A-Za-z0-9_])",
+                     _USE_LIST.sub("", text)) is not None
+
+
+def _without_type_params(renames: dict[str, str], params) -> dict[str, str]:
+    """`renames` less the words a declaration's own type parameters hold:
+    inside `fn same[Ctx]` or `type Wrap[Ctx]` the word `Ctx` is the
+    parameter, whatever type of that name the program declares."""
+    if not params or not any(param in renames for param in params):
+        return renames
+    return {word: to for word, to in renames.items() if word not in params}
+
+
 def _bind_imports_to_spellings(module: _LoadedModule, spelled: dict,
                                val_renames: dict[str, str],
                                type_renames: dict[str, str],
@@ -3067,23 +3113,24 @@ def _rewrite_module(program: Program, val_renames: dict[str, str],
                     type_renames: dict[str, str]) -> None:
     """Rename the module's private decls and every reference to them that lives
     inside the module (its only referents — a private name never leaks)."""
-    def subst(t: str | None) -> str | None:
-        return _subst_type(t, type_renames)
+    module_type_renames = type_renames
 
     # 1. declaration sites: rename the decl itself, then rewrite the type
     #    annotations it carries (a NON-renamed decl may still mention a renamed
     #    private type, so every decl's annotations are swept, not just renamed
-    #    ones).
+    #    ones). A declaration's own type parameters are not type names.
     for fn in program.fn_decls:
         fn.name = val_renames.get(fn.name, fn.name)
+        own = _without_type_params(module_type_renames, fn.type_params)
         for p in fn.params:
-            p.type = subst(p.type)
-        fn.returns = subst(fn.returns)
+            p.type = _subst_type(p.type, own)
+        fn.returns = _subst_type(fn.returns, own)
     for ext in program.externs:
         ext.name = val_renames.get(ext.name, ext.name)
+        own = _without_type_params(module_type_renames, ext.type_params)
         for p in ext.params:
-            p.type = subst(p.type)
-        ext.returns = subst(ext.returns)
+            p.type = _subst_type(p.type, own)
+        ext.returns = _subst_type(ext.returns, own)
     for td in program.type_decls:
         td.name = type_renames.get(td.name, td.name)
         _rewrite_type_annotations(td, type_renames)
@@ -3103,6 +3150,8 @@ def _rewrite_module(program: Program, val_renames: dict[str, str],
 
     # 2. bodies: value references (shadow-aware) + body-level type annotations.
     for fn in program.fn_decls:
+        # the fn's type parameters hold their words in its body too
+        type_renames = _without_type_params(module_type_renames, fn.type_params)
         # a parameter default is evaluated at the call site, outside the
         # callee's scope, so no parameter shadows a name in it
         for p in fn.params:
@@ -3117,6 +3166,7 @@ def _rewrite_module(program: Program, val_renames: dict[str, str],
         if getattr(fn, "ensures", None) is not None:
             _rewrite_expr(fn.ensures.expr, val_renames, type_renames,
                           {"result"} | {p.name for p in fn.params})
+    type_renames = module_type_renames
     for test in program.tests:
         _rewrite_body(test.body, val_renames, type_renames, set())
     for ptest in program.prop_tests:
@@ -3147,7 +3197,9 @@ def _subst_type_args(t: str | None, renames: dict[str, str]) -> str | None:
 
 
 def _rewrite_type_annotations(td, type_renames: dict[str, str]) -> None:
-    """Rewrite the type annotations a type declaration carries."""
+    """Rewrite the type annotations a type declaration carries. Its own
+    type parameters keep their words."""
+    type_renames = _without_type_params(type_renames, td.params)
     for fld in td.fields:
         fld.type = _subst_type(fld.type, type_renames)
     for case in td.cases:

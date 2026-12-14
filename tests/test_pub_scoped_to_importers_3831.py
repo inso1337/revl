@@ -408,11 +408,75 @@ def test_a_binding_of_the_declared_name_beside_the_alias_compiles(
     assert _run(ir)["f"](*call) == result
 
 
-def test_a_type_parameter_of_the_declared_name_beside_the_alias_compiles(tmp_path):
+# A type parameter holds its word inside its declaration, whatever type of
+# that name another file declares, imports or aliases.
+ALIASES_CTX = (
+    'use "./a.rvl" { Ctx as GoCtx }\n'
+    "pub fn depth_of(c: GoCtx) -> Int { return c.depth }\n")
+SAME = (
+    "pub fn same[Ctx](x: Ctx) -> Ctx { let kept: Ctx = x\n"
+    "  return kept }\n")
+
+
+def test_a_type_parameter_of_the_declared_name_beside_the_alias(tmp_path):
     ir = _compile(tmp_path, a=A_CTX, main=(
-        'use "./a.rvl" { Ctx as Core }\n'
-        "pub fn first[Ctx](x: Ctx, c: Core) -> Int { return c.depth }\n"))
-    assert "first" in _fn_names(ir)
+        'use "./a.rvl" { Ctx as GoCtx }\n' + SAME +
+        "pub fn f() -> Int { let c: GoCtx = { depth: 3 }\n"
+        "  return same(2) + same(c).depth }\n"))
+    assert _run(ir)["f"]() == 5
+
+
+def test_a_type_parameter_named_like_a_type_another_file_aliases(tmp_path):
+    """This file has no `use` of `Ctx` at all."""
+    ir = _compile(tmp_path, a=A_CTX, x=ALIASES_CTX, main=(
+        'use "./x.rvl" { depth_of }\n' + SAME +
+        'pub fn f() -> Str { return same("s").concat(same(2).to_str()) }\n'))
+    assert _run(ir)["f"]() == "s2"
+
+
+def test_a_generic_type_whose_parameter_is_named_like_an_aliased_type(tmp_path):
+    ir = _compile(tmp_path, a=A_CTX, x=ALIASES_CTX, main=(
+        'use "./x.rvl" { depth_of }\n'
+        "type Wrap[Ctx] = { item: Ctx }\n"
+        "pub fn f() -> Int { let w: Wrap[Int] = { item: 5 }\n"
+        "  return w.item }\n"))
+    assert _run(ir)["f"]() == 5
+
+
+def test_a_deeper_alias_does_not_rename_what_the_composition_names(tmp_path):
+    """The root imports `Row` plainly and names it in a service signature. A
+    file deeper in the program imports the same `Row` under an alias and
+    writes the word `Row` nowhere else, so nothing can capture it and the
+    declaration keeps the spelling the composition wrote."""
+    ir = _compile(
+        tmp_path, rows=ROWS,
+        x=('use "./rows.rvl" { Row as ARow }\n'
+           "pub fn id_of(r: ARow) -> Int { return r.id }\n"),
+        main=('use "./rows.rvl" { Row }\n'
+              'use "./x.rvl" { id_of }\n'
+              "service S { fn put(row: Row) -> Str }\n"
+              'pub fn f() -> Int { let r: Row = { id: 7, label: "l" }\n'
+              "  return id_of(r) }\n"))
+    assert ir["services"]["S"]["methods"]["put"]["params"][0]["type"] == "Row"
+    assert list(ir["types"]) == ["Row"]
+    assert _run(ir)["f"]() == 7
+
+
+def test_a_deeper_alias_whose_file_binds_the_declared_word_is_not_captured(tmp_path):
+    """The same program, but the aliasing file has a local named `Row`: the
+    declaration takes the per-module spelling and the program still runs."""
+    ir = _compile(
+        tmp_path, rows=ROWS,
+        x=('use "./rows.rvl" { Row as ARow }\n'
+           "pub fn id_of(r: ARow) -> Int { let Row: Int = r.id\n"
+           "  return Row }\n"),
+        main=('use "./rows.rvl" { Row }\n'
+              'use "./x.rvl" { id_of }\n'
+              "service S { fn put(row: Row) -> Str }\n"
+              'pub fn f() -> Int { let r: Row = { id: 7, label: "l" }\n'
+              "  return id_of(r) }\n"))
+    assert "Row" not in ir["types"]
+    assert _run(ir)["f"]() == 7
 
 
 def test_an_aliased_type_is_still_written_bare_where_no_use_names_it(tmp_path):

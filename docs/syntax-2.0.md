@@ -141,10 +141,14 @@ fn helper() -> Int { ... }                        // default: module-private
   file: another file may import the same declaration plainly or under another
   alias, may give another module's declaration the same alias, and may
   declare that word itself. A diagnostic names the declaration as it is
-  declared. The declaration is emitted under a per-module spelling
-  (`Header__m2`), never under the alias, so a local, a parameter or a type
-  parameter that has the declared name in the importing file does not stand
-  in for it. In the file that writes it the alias is one more name the file
+  declared. The declaration is never emitted under the alias. It keeps its
+  declared name when the composition names it and the aliasing file writes
+  that word nowhere else; otherwise it is emitted under a per-module spelling
+  (`Header__m2`), so a local or a parameter that has the declared name in the
+  importing file does not stand in for it. A type parameter holds its word
+  inside its own declaration (`fn same[Header]`, `type Wrap[Header]`),
+  whatever type of that name another file declares or aliases. In the file
+  that writes it the alias is one more name the file
   sees, so it is refused when it is also a declaration of that file, a type of
   a module the file uses `as` an alias, or a name another root file of the
   same compile declares or imports. An alias must be unique within its `use`
