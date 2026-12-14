@@ -7416,7 +7416,8 @@ class Session:
 
     # -- issue #1708: the one-call tool-loop entry point ---------------------
 
-    def act(self, key: str, method: str, args: list | None = None) -> dict:
+    def act(self, key: str, method: str, args: list | None = None,
+            *, raw: bool = False) -> dict:
         """Run one proposed agent action through the gate in one call (issue
         #1708): classify it, then execute it (class none/(a), or (c) under a
         standing approval), defer it (class (b)), or ticket it (an unapproved
@@ -7427,7 +7428,8 @@ class Session:
         raises `ApprovalRequired` with `receipt` set on it, so every surface
         shapes the ticket two-step as it does for `call`. `residue` names the
         crossings this action fired that no inverse can take back: an abort or a
-        rewind leaves them behind."""
+        rewind leaves them behind. `raw` hands the live result back unrendered,
+        as `call` does, for a caller with its own encoding (`revl call --gate`)."""
         self._require()
         if self.approval_policy is None or self._class_map is None:
             raise SessionError(
@@ -7444,7 +7446,7 @@ class Session:
                 "generation": self._generation}
         acted = True
         try:
-            out = self.call(key, method, args)
+            out = self.call(key, method, args, raw=raw)
         except (ApprovalRequired, ApprovalRefused) as exc:
             self._act_held(receipt, exc)
             raise

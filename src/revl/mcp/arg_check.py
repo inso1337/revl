@@ -249,3 +249,99 @@ def _payload_error(payload, case, types, path, seen) -> str | None:
     if not ptype or payload is _MISSING:
         return None
     return _type_error(payload, ptype, types, f"{path}.{case.get('name')}", seen)
+
+
+class CliArgError(ValueError):
+    """An argument given on a command line that cannot be the declared type,
+    or may not be given there at all (a secret). `param` names the parameter,
+    `secret` is true for the second case."""
+
+    def __init__(self, message: str, param: str | None = None, *,
+                 secret: bool = False) -> None:
+        super().__init__(message)
+        self.param = param
+        self.secret = secret
+
+
+_SCALAR_PARSERS = {"Int", "Float", "Bool", "Str", "Bytes"}
+
+
+def _is_secret(param) -> bool:
+    if not isinstance(param, dict):
+        return False
+    return bool(param.get("secret")) or _parse_type(
+        str(param.get("type") or ""))[0] == "Secret"
+
+
+def _from_text(text: str, type_name: str | None, pname: str):
+    """`text` as a value of `type_name`: a scalar is parsed from its spelling,
+    an `Opt` of one takes `null` for none, and anything else is JSON."""
+    import json  # noqa: PLC0415
+
+    if not type_name or type_name in ("Str", "Bytes"):
+        return text
+    if type_name == "Int":
+        try:
+            return int(text, 10)
+        except ValueError:
+            raise CliArgError(f"{pname} expected Int, got {text!r}", pname) from None
+    if type_name == "Float":
+        try:
+            return float(text)
+        except ValueError:
+            raise CliArgError(f"{pname} expected Float, got {text!r}", pname) from None
+    if type_name == "Bool":
+        if text in ("true", "false"):
+            return text == "true"
+        raise CliArgError(f"{pname} expected Bool (true or false), got {text!r}",
+                          pname)
+    head, targs = _parse_type(type_name)
+    if head == "Opt" and targs and targs[0] in _SCALAR_PARSERS:
+        return None if text == "null" else _from_text(text, targs[0], pname)
+    try:
+        return json.loads(text)
+    except ValueError:
+        raise CliArgError(f"{pname} expected {type_name} written as JSON, "
+                          f"got {text!r}", pname) from None
+
+
+def parse_cli_args(params, positional, named=None) -> list:
+    """The values the text arguments of a command line give the declared
+    `params` (each a `{"name", "type"}` row): positional ones in order, then
+    `name=value` ones by name. Each text is parsed against its parameter's
+    type. A parameter marked secret is refused, since the command line is
+    readable by every process of the account. Raises `CliArgError`; a
+    parameter left unbound is not refused here (`args_error` names it)."""
+    rows = [p if isinstance(p, dict) else {"name": p} for p in (params or [])]
+    names = [r.get("name") for r in rows]
+    if len(positional) > len(rows):
+        raise CliArgError(f"takes {len(rows)} argument(s), got {len(positional)}")
+    bound: dict[int, str] = dict(enumerate(positional))
+    for item in named or []:
+        name, eq, text = item.partition("=")
+        if not eq:
+            raise CliArgError(f"--arg expects name=value, got {name!r}")
+        if name not in names:
+            raise CliArgError(f"no parameter named {name!r} (parameters: "
+                              f"{', '.join(map(str, names)) or 'none'})", name)
+        index = names.index(name)
+        if index in bound:
+            raise CliArgError(f"parameter {name} is given twice", name)
+        bound[index] = text
+    for index in bound:
+        if _is_secret(rows[index]):
+            pname = names[index]
+            raise CliArgError(
+                f"parameter {pname} is a secret, and a secret cannot be passed "
+                "on the command line; use `--args-json -` on stdin", pname,
+                secret=True)
+    out = []
+    for index in range(len(rows)):
+        if index not in bound:
+            break
+        out.append(_from_text(bound[index], rows[index].get("type"),
+                              names[index]))
+    if len(out) < len(bound):
+        missing = names[len(out)]
+        raise CliArgError(f"argument {missing} is missing", missing)
+    return out

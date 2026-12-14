@@ -1428,6 +1428,10 @@ class _Driver:
         # hoc, and the withdrawal oracle can diff prediction vs actuality.
         self.trace_path = trace_path
         self.withdraw = withdraw
+        # issue #3438: where the trace lines go; `None` is the process stdout.
+        # `revl call` points it at stderr (or nowhere) so stdout carries only
+        # the result.
+        self._trace_out = None
         self.tracing = trace_path is not None or withdraw is not None
         # issue #2730 slice 1: the attested-run header (composition hash, key id,
         # ruleset digest), recorded on the FIRST trace event only. Empty for a
@@ -1554,7 +1558,8 @@ class _Driver:
     # -- trace -------------------------------------------------------------
 
     def _log(self, channel: str, subject: str, detail: str = "") -> None:
-        print(f"  {channel:<7}| {subject:<18}| {detail}".rstrip(), flush=True)
+        print(f"  {channel:<7}| {subject:<18}| {detail}".rstrip(),
+              file=self._trace_out or sys.stdout, flush=True)
 
     def _on_host(self, event: str) -> None:
         head, _, rest = event.partition(" ")
@@ -3012,6 +3017,63 @@ class _Driver:
         await self._teardown()
         return self._run_exit_code()
 
+    # -- one-shot call (issue #3438) ----------------------------------------
+
+    async def call_once(self, key: str, method: str, args: list, *,
+                        quiet: bool = False) -> int:
+        """Load, call `key.method(*args)` once, tear down, then print the
+        result and return the exit status `revl call` documents: 0 for a value
+        or an `Ok`, 1 for an `Err` (its payload on stderr), a raised call, a
+        failed boot or a residue at teardown. The lifecycle trace goes to
+        stderr, or nowhere under `quiet`; stdout carries the result alone, as
+        one line of JSON written after teardown (a `Unit` writes nothing). The
+        body's own prints are left on stdout."""
+        import contextlib  # noqa: PLC0415
+
+        sink = open(os.devnull, "w", encoding="utf-8") if quiet else sys.stderr
+        self._trace_out = sink
+        try:
+            module = self._emit_module(self.ir)
+            with contextlib.redirect_stdout(sink):
+                print("== load composition ==")
+                await self._load(self.ir, module)
+                self._commit_wal()
+            out = err = None
+            if not self._failed_fibers:
+                out, err = await self._call_once_body(key, method, args)
+            with contextlib.redirect_stdout(sink):
+                print(f"\n== call {key}.{method} done, tearing down ==")
+                await self._teardown()
+            code = self._run_exit_code()
+            if err is not None:
+                print(err, file=sys.stderr, flush=True)
+                return 1
+            if out is not None:
+                print(out, flush=True)
+            return code
+        finally:
+            self._trace_out = None
+            if quiet:
+                sink.close()
+
+    async def _call_once_body(self, key: str, method: str, args: list):
+        """The one call: `(stdout text or None, stderr text or None)`."""
+        service = self.resolve_key(key)
+        if service is None:
+            reason = unserved_key_reason(self.ir, key)
+            return None, f"error: {reason or f'key {key!r} has no live provider'}"
+        target = getattr(service, method, None)
+        if target is None or not callable(target):
+            return None, f"error: `{key}.{method}` is not callable on the provided value"
+        try:
+            result = target(*args)
+            if hasattr(result, "__await__"):
+                result = await result
+            await self._flush()
+        except Exception as exc:  # noqa: BLE001 - the call's outcome, reported
+            return None, f"error: {key}.{method} raised {type(exc).__name__}: {exc}"
+        return render_call_result(result)
+
     # -- watch -------------------------------------------------------------
 
     async def watch(self, files: list[str]) -> int:
@@ -3213,6 +3275,30 @@ class _Driver:
 # --------------------------------------------------------------------------
 # entry point (called from __main__.py)
 # --------------------------------------------------------------------------
+
+
+def render_call_result(result):
+    """`revl call`'s rendering of one result (issue #3438), as `(stdout text
+    or None, stderr text or None)`: an `Ok` is unwrapped, an `Err` puts its
+    payload on stderr (as text when it is a `Str`, as JSON otherwise), a `Unit`
+    prints nothing, and any other value is its canonical JSON encoding."""
+    from .mcp.http_face import _encode_value, _is_emitted_case  # noqa: PLC0415
+
+    case = type(result).__name__ if (
+        result is not None and _is_emitted_case(result)) else None
+    try:
+        if case == "Err":
+            payload = getattr(result, "value", None)
+            if isinstance(payload, str):
+                return None, payload
+            return None, json.dumps(_encode_value(payload), sort_keys=True)
+        if case == "Ok":
+            result = getattr(result, "value", None)
+        if result is None:
+            return None, None
+        return json.dumps(_encode_value(result), sort_keys=True), None
+    except TypeError as exc:
+        return None, f"error: the result cannot be printed as data: {exc}"
 
 
 def _fail(exc_text: str, stage: str, code: int = 1) -> int:
@@ -3516,6 +3602,17 @@ def run_command(args, hold_once: bool = False) -> int:
             return _fail(f"cannot apply policy: {exc}", lifecycle.CONFIG)
         if refusal is not None:
             return _fail(refusal, lifecycle.ADMISSION)
+    # issue #3438: `revl call` resolves its operation and checks its arguments
+    # against the admitted IR here, before config, environment or any runtime:
+    # a refusal at this point exits 2 and nothing boots.
+    call_target = getattr(args, "call_target", None)
+    call_values = None
+    if call_target is not None:
+        from .cli.call import CallRefused, _refuse, call_preflight  # noqa: PLC0415
+        try:
+            call_values = call_preflight(ir, *call_target)
+        except CallRefused as error:
+            return _refuse(error)
     # issue #2730 slice 1: an attestation supplied for the record must bind THIS
     # composition, checked before a runtime is imported or anything loads. The
     # header it yields is written on the trace's first event and every OTel
@@ -3605,7 +3702,7 @@ def run_command(args, hold_once: bool = False) -> int:
 
     if not _components(ir):
         print("nothing to run: no components in the composition", file=sys.stderr)
-        return 0
+        return 0 if call_target is None else 2
 
     problem = _required_config_problem(ir, config)
     if problem is not None:
@@ -3728,6 +3825,10 @@ def run_command(args, hold_once: bool = False) -> int:
             return _fail(str(exc), lifecycle.BOOT)
         raise
     try:
+        if call_target is not None:
+            return asyncio.run(driver.call_once(
+                call_target[0], call_target[1], call_values,
+                quiet=bool(getattr(args, "quiet", False))))
         if withdraw is not None:
             return asyncio.run(driver.withdraw_once())
         if getattr(args, "watch", False):

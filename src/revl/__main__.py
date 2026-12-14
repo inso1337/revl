@@ -1737,6 +1737,9 @@ def _dispatch(args) -> int:
         return _run_attest(args)
     if args.command == "dash":
         return _run_dash(args)
+    if args.command == "call":
+        from .cli.call import _run_call  # noqa: PLC0415 - lazy
+        return _run_call(args)
     if args.command == "act":
         from .cli.interop import _run_act  # noqa: PLC0415 - lazy
         return _run_act(args)

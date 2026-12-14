@@ -2024,7 +2024,7 @@ def build_parser() -> argparse.ArgumentParser:
                             "`/<prefix>/<key>/<op>`)")
     _add_serve_operator_arguments(serve)
 
-    run = sub.add_parser("run", help="boot a composition on a Cordis runtime; streams the lifecycle/host trace (hold + REPL, --watch, or --plan)")
+    run = sub.add_parser("run", help="boot a composition on a Cordis runtime; streams the lifecycle/host trace (hold + REPL, --watch, or --plan). To call one operation once with an exit status, use `revl call`")
     run.add_argument("files", nargs="+")
     run.add_argument("--backend", default="py",
                      type=tier_type(KNOWN_BACKENDS),
@@ -2269,6 +2269,52 @@ def build_parser() -> argparse.ArgumentParser:
                               "flag the exit status follows the modelled "
                               "residue instead (0 clean, 1 residue)")
     recover.add_argument("--json", action="store_true", help="machine-readable output")
+
+    call = sub.add_parser(
+        "call",
+        usage="revl call [options] FILES... key.method [ARG ...]",
+        help="call one operation once (issue #3438): boot the composition, "
+             "call key.method with the arguments parsed against its declared "
+             "parameter types, tear down, print the result as one line of JSON "
+             "(an Ok unwrapped) and exit 0 on a value or Ok, 1 on Err or a "
+             "failure, 2 when refused before boot. No approval gate unless "
+             "--gate")
+    call.add_argument("words", nargs="+", metavar="WORD",
+                      help="the composition's .rvl files, the operation as "
+                           "key.method, then its arguments in declared order "
+                           "(Str as text; Int, Float, Bool parsed; records, "
+                           "lists, maps and variants as JSON)")
+    call.add_argument("--arg", action="append", default=None,
+                      metavar="NAME=VALUE",
+                      help="bind one argument by parameter name (repeatable)")
+    call.add_argument("--args-json", default=None, metavar="FILE|-",
+                      help="every argument as one JSON array (in order) or "
+                           "object (by name), read from FILE or stdin; the one "
+                           "way to pass a Secret parameter")
+    call.add_argument("--backend", default="py",
+                      help="the tier; only py carries a single call today")
+    call.add_argument("--config", default=None,
+                      help="TOML or JSON of per-component config, as for "
+                           "`revl run`")
+    call.add_argument("--env", default=None,
+                      help="environment file for the boot component, as for "
+                           "`revl run`")
+    call.add_argument("--policy", default=None, metavar="POLICY",
+                      help="refuse the call before boot when the composition "
+                           "violates this boundary policy, as for `revl run`")
+    call.add_argument("--wal", default=None, metavar="FILE",
+                      help="record the call's effects in this write-ahead log")
+    call.add_argument("--record", action="store_true",
+                      help="record the activation and the call for replay")
+    call.add_argument("--trace", default=None, metavar="FILE",
+                      help="write the causal trace of the run to FILE")
+    call.add_argument("--quiet", action="store_true",
+                      help="no lifecycle trace on stderr; stdout carries the "
+                           "result either way")
+    call.add_argument("--gate", action="store_true",
+                      help="run the call under the approval gate `revl act` "
+                           "uses: commit when the result is Ok, abort (undo the "
+                           "witnessed effects) when it is Err or the call fails")
 
     act = sub.add_parser(
         "act",

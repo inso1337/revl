@@ -1,0 +1,220 @@
+"""Issue #3438: `revl call`, one operation called once with an exit status.
+
+WHAT WAS MISSING. Nothing booted a composition, called one operation with
+typed arguments, printed the value as data, tore down and returned the outcome
+as the exit status. `revl run` evaluates a Python expression at a prompt and
+prints an object repr; `revl act` exits 0 on an `Err`. An operator command
+therefore needed a serve / POST / stop wrapper just to get an exit code.
+
+WHAT HOLDS NOW. `revl call FILES... key.method [ARG...]`:
+
+  * before boot, `key.method` is resolved against the IR and an unknown key or
+    operation is refused with exit 2 naming the operations the key provides;
+  * the arguments are parsed against the declared parameter types and a
+    mismatch is refused with exit 2 naming the parameter, still before boot;
+  * a `Secret` parameter is refused on the command line (exit 2);
+  * stdout carries exactly the result as JSON (an `Ok` unwrapped, a `Unit`
+    nothing); the lifecycle trace goes to stderr (`--quiet` silences it);
+  * exit 0 for a value or `Ok`, 1 for `Err` (its payload on stderr) or a
+    failed boot; the composition is torn down either way;
+  * there is no gate by default, so an `Err` keeps its effects; `--gate` runs
+    the call as one `revl act` action and aborts it on `Err`, which undoes the
+    witnessed effects.
+
+Each check is a real `python -m revl call` subprocess on the py tier.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+pytestmark = pytest.mark.skipif(
+    importlib.util.find_spec("cordis") is None,
+    reason="the py tier needs the cordis-py runtime (backends/python/setup.sh)",
+)
+
+SOURCE = """type Stash = { path: Str, bak: Str }
+type FsError = { code: Str }
+extern pure fn unstash(w: Stash) -> Unit = @py {
+    import os
+    if os.path.exists(w['bak']):
+        os.replace(w['bak'], w['path'])
+    return
+}
+extern witnessed[fs] fn stash_path(p: Str) -> Result[Stash, FsError]
+  undo unstash(result) = @py {
+    import os
+    bak = p + '.bak'
+    os.replace(p, bak)
+    return Ok({'path': p, 'bak': bak})
+}
+service Launcher {
+  fn start(name: Str) -> Result[Int, Str]
+  fn double(count: Int) -> Int
+  fn login(token: Secret[Str]) -> Bool
+  fn nothing()
+  emission fn stash_then_fail(p: Str) -> Result[Int, Str]
+}
+component L provides launcher: Launcher {
+  provide launcher {
+    fn start(name) {
+      if (name == "bad") { return Err("no") }
+      return Ok(3)
+    }
+    fn double(count) = count * 2
+    fn login(token) = true
+    fn nothing() { }
+    fn stash_then_fail(p) {
+      effect stash_path(p)
+      return Err("no")
+    }
+  }
+}
+"""
+
+#: the #3436 boot failure: the host body spells `true`, so `Once` settles
+#: FAILED while loading.
+BOOT_FAIL = """pub extern emission[store] fn broken() -> Result[Bool, Str]
+  = @py {
+    return Ok(true)
+  }
+service Run { emission fn once() -> Result[Bool, Str] }
+component R provides run: Run {
+  provide run {
+    fn once() { return emit broken() }
+  }
+}
+component Once requires run: Run { emit run.once() }
+"""
+
+DEADLINE_S = 120
+LOADED = "== load composition =="
+
+
+def _call(tmp_path, *argv, source: str = SOURCE,
+          stdin: str | None = None) -> subprocess.CompletedProcess:
+    rvl = tmp_path / "op.rvl"
+    rvl.write_text(source, encoding="utf-8")
+    env = {**os.environ,
+           "PYTHONPATH": os.pathsep.join(
+               p for p in (str(ROOT / "src"), os.environ.get("PYTHONPATH", ""))
+               if p)}
+    return subprocess.run(
+        [sys.executable, "-P", "-m", "revl", "call", str(rvl), *argv],
+        input=stdin, stdin=None if stdin is not None else subprocess.DEVNULL,
+        capture_output=True, text=True,
+        timeout=DEADLINE_S, cwd=str(tmp_path), env=env)
+
+
+def test_ok_prints_the_unwrapped_value_and_exits_zero(tmp_path):
+    proc = _call(tmp_path, "launcher.start", "good")
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)
+    assert proc.stdout == "3\n", proc.stdout
+    # the lifecycle trace is on stderr, and the composition was torn down
+    assert LOADED in proc.stderr, proc.stderr
+    assert "UNLOADING -> DISPOSED" in proc.stderr, proc.stderr
+
+
+def test_err_exits_one_with_the_payload_on_stderr(tmp_path):
+    proc = _call(tmp_path, "launcher.start", "bad", "--quiet")
+    assert proc.returncode == 1, (proc.stdout, proc.stderr)
+    assert proc.stdout == "", proc.stdout
+    assert proc.stderr.strip() == "no", proc.stderr
+
+
+def test_quiet_leaves_one_line_on_stdout_and_nothing_on_stderr(tmp_path):
+    proc = _call(tmp_path, "launcher.double", "4", "--quiet")
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)
+    assert proc.stdout == "8\n", proc.stdout
+    assert proc.stderr == "", proc.stderr
+
+
+def test_unit_result_prints_nothing(tmp_path):
+    proc = _call(tmp_path, "launcher.nothing", "--quiet")
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)
+    assert proc.stdout == "", proc.stdout
+
+
+def test_wrongly_typed_argument_is_refused_before_boot(tmp_path):
+    proc = _call(tmp_path, "launcher.double", "abc")
+    assert proc.returncode == 2, (proc.stdout, proc.stderr)
+    assert "count" in proc.stderr, proc.stderr
+    assert LOADED not in proc.stdout + proc.stderr
+
+
+def test_unknown_operation_is_refused_before_boot_naming_what_exists(tmp_path):
+    proc = _call(tmp_path, "launcher.stop")
+    assert proc.returncode == 2, (proc.stdout, proc.stderr)
+    assert "`launcher.stop` is not an operation of `launcher`" in proc.stderr
+    assert "start" in proc.stderr and "double" in proc.stderr, proc.stderr
+    assert "UNKNOWN_OPERATION" in proc.stderr, proc.stderr
+    assert LOADED not in proc.stdout + proc.stderr
+
+
+def test_unknown_key_is_refused_before_boot_naming_the_keys(tmp_path):
+    proc = _call(tmp_path, "nope.start")
+    assert proc.returncode == 2, (proc.stdout, proc.stderr)
+    assert "nope" in proc.stderr and "launcher" in proc.stderr, proc.stderr
+    assert LOADED not in proc.stdout + proc.stderr
+
+
+def test_secret_parameter_is_refused_on_the_command_line(tmp_path):
+    proc = _call(tmp_path, "launcher.login", "hunter2")
+    assert proc.returncode == 2, (proc.stdout, proc.stderr)
+    assert "token" in proc.stderr and "secret" in proc.stderr, proc.stderr
+    assert "hunter2" not in proc.stdout + proc.stderr
+    assert LOADED not in proc.stdout + proc.stderr
+
+
+def test_a_secret_comes_through_args_json_on_stdin(tmp_path):
+    proc = _call(tmp_path, "launcher.login", "--args-json", "-", "--quiet",
+                 stdin='{"token": "hunter2"}')
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)
+    assert proc.stdout == "true\n", proc.stdout
+
+
+def test_an_argument_binds_by_name(tmp_path):
+    proc = _call(tmp_path, "launcher.double", "--arg", "count=21", "--quiet")
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)
+    assert proc.stdout == "42\n", proc.stdout
+
+
+def test_failed_boot_exits_one(tmp_path):
+    proc = _call(tmp_path, "run.once", source=BOOT_FAIL)
+    assert proc.returncode == 1, (proc.stdout, proc.stderr)
+    assert "component(s) FAILED: Once" in proc.stderr, proc.stderr
+    assert proc.stdout == "", proc.stdout
+
+
+def test_without_gate_an_err_keeps_its_effects(tmp_path):
+    target = tmp_path / "artifact.txt"
+    target.write_text("deliverable", encoding="utf-8")
+    proc = _call(tmp_path, "launcher.stash_then_fail", str(target), "--quiet")
+    assert proc.returncode == 1, (proc.stdout, proc.stderr)
+    assert not target.exists() and (tmp_path / "artifact.txt.bak").exists()
+
+
+def test_gate_aborts_an_err_and_undoes_the_witnessed_write(tmp_path):
+    target = tmp_path / "artifact.txt"
+    target.write_text("deliverable", encoding="utf-8")
+    proc = _call(tmp_path, "launcher.stash_then_fail", str(target), "--gate",
+                 "--wal", str(tmp_path / "call.wal"), "--quiet")
+    assert proc.returncode == 1, (proc.stdout, proc.stderr)
+    assert proc.stdout == "", proc.stdout
+    assert target.read_text(encoding="utf-8") == "deliverable"
+    assert not (tmp_path / "artifact.txt.bak").exists()
+
+
+def test_gate_commits_an_ok(tmp_path):
+    proc = _call(tmp_path, "launcher.start", "good", "--gate",
+                 "--wal", str(tmp_path / "call.wal"), "--quiet")
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)
+    assert proc.stdout == "3\n", proc.stdout
