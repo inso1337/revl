@@ -47,6 +47,8 @@
     "revl_shell_ts.ts",
     "revl_socket_ts.ts",
     "vitest.config.ts",
+    "vitest.shared.ts",
+    "vitest.user.config.ts",
     "scripts/**/*.ts",
     "tests/*.ts"
   ]

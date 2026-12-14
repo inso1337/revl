@@ -422,6 +422,12 @@
       "reason": "unresolved as written: shorthand, sibling-relative or moved file; triaged for repair (issue #2844)"
     },
     {
+      "path": "bad.rvl",
+      "line": 3,
+      "kind": "missing",
+      "reason": "dead cite: no such file in this tree (illustrative snippet label or a file from an earlier layout); neighbouring cites repointed to current homes (main-ci-fix)"
+    },
+    {
       "path": "base/entry.ts",
       "line": 9,
       "kind": "missing",
@@ -528,6 +534,12 @@
       "line": 324,
       "kind": "missing",
       "reason": "unresolved as written: shorthand, sibling-relative or moved file; triaged for repair (issue #2844)"
+    },
+    {
+      "path": "cache.rvl",
+      "line": 10,
+      "kind": "missing",
+      "reason": "dead cite: no such file in this tree (illustrative snippet label or a file from an earlier layout); neighbouring cites repointed to current homes (main-ci-fix)"
     },
     {
       "path": "cache.rvl",
@@ -1406,6 +1418,18 @@
       "reason": "unresolved as written: shorthand, sibling-relative or moved file; triaged for repair (issue #2844)"
     },
     {
+      "path": "e.rvl",
+      "line": 3,
+      "kind": "missing",
+      "reason": "dead cite: no such file in this tree (illustrative snippet label or a file from an earlier layout); neighbouring cites repointed to current homes (main-ci-fix)"
+    },
+    {
+      "path": "e.rvl",
+      "line": 4,
+      "kind": "missing",
+      "reason": "dead cite: no such file in this tree (illustrative snippet label or a file from an earlier layout); neighbouring cites repointed to current homes (main-ci-fix)"
+    },
+    {
       "path": "emission_analysis.py",
       "line": 18,
       "kind": "missing",
@@ -1892,6 +1916,24 @@
       "reason": "unresolved as written: shorthand, sibling-relative or moved file; triaged for repair (issue #2844)"
     },
     {
+      "path": "f.rvl",
+      "line": 3,
+      "kind": "missing",
+      "reason": "dead cite: no such file in this tree (illustrative snippet label or a file from an earlier layout); neighbouring cites repointed to current homes (main-ci-fix)"
+    },
+    {
+      "path": "f.rvl",
+      "line": 5,
+      "kind": "missing",
+      "reason": "dead cite: no such file in this tree (illustrative snippet label or a file from an earlier layout); neighbouring cites repointed to current homes (main-ci-fix)"
+    },
+    {
+      "path": "f.rvl",
+      "line": 6,
+      "kind": "missing",
+      "reason": "dead cite: no such file in this tree (illustrative snippet label or a file from an earlier layout); neighbouring cites repointed to current homes (main-ci-fix)"
+    },
+    {
       "path": "f0.rvl",
       "line": 1,
       "kind": "missing",
@@ -1932,6 +1974,18 @@
       "line": 20,
       "kind": "missing",
       "reason": "unresolved as written: shorthand, sibling-relative or moved file; triaged for repair (issue #2844)"
+    },
+    {
+      "path": "g.rvl",
+      "line": 2,
+      "kind": "missing",
+      "reason": "dead cite: no such file in this tree (illustrative snippet label or a file from an earlier layout); neighbouring cites repointed to current homes (main-ci-fix)"
+    },
+    {
+      "path": "g.rvl",
+      "line": 4,
+      "kind": "missing",
+      "reason": "dead cite: no such file in this tree (illustrative snippet label or a file from an earlier layout); neighbouring cites repointed to current homes (main-ci-fix)"
     },
     {
       "path": "g1_undeclared_access.rvl",
@@ -2132,6 +2186,12 @@
       "reason": "unresolved as written: shorthand, sibling-relative or moved file; triaged for repair (issue #2844)"
     },
     {
+      "path": "harness_evolve_bridge.py",
+      "line": 227,
+      "kind": "missing",
+      "reason": "dead cite: no such file in this tree (illustrative snippet label or a file from an earlier layout); neighbouring cites repointed to current homes (main-ci-fix)"
+    },
+    {
       "path": "hostfile.py",
       "line": 21,
       "kind": "missing",
@@ -2322,6 +2382,12 @@
       "line": 1686,
       "kind": "missing",
       "reason": "unresolved as written: shorthand, sibling-relative or moved file; triaged for repair (issue #2844)"
+    },
+    {
+      "path": "l.rvl",
+      "line": 5,
+      "kind": "missing",
+      "reason": "dead cite: no such file in this tree (illustrative snippet label or a file from an earlier layout); neighbouring cites repointed to current homes (main-ci-fix)"
     },
     {
       "path": "layers/acme_pg.rvl",
@@ -4466,6 +4532,12 @@
       "reason": "unresolved as written: shorthand, sibling-relative or moved file; triaged for repair (issue #2844)"
     },
     {
+      "path": "push_tests.rvl",
+      "line": 3,
+      "kind": "missing",
+      "reason": "dead cite: no such file in this tree (illustrative snippet label or a file from an earlier layout); neighbouring cites repointed to current homes (main-ci-fix)"
+    },
+    {
       "path": "query.py",
       "line": 240,
       "kind": "missing",
@@ -4632,6 +4704,12 @@
       "line": 1801,
       "kind": "missing",
       "reason": "unresolved as written: shorthand, sibling-relative or moved file; triaged for repair (issue #2844)"
+    },
+    {
+      "path": "revl-harness/tools/harness_evolve_bridge.py",
+      "line": 225,
+      "kind": "missing",
+      "reason": "dead cite: no such file in this tree (illustrative snippet label or a file from an earlier layout); neighbouring cites repointed to current homes (main-ci-fix)"
     },
     {
       "path": "revl_fs_ts.ts",
@@ -4818,6 +4896,12 @@
       "line": 1195,
       "kind": "missing",
       "reason": "unresolved as written: shorthand, sibling-relative or moved file; triaged for repair (issue #2844)"
+    },
+    {
+      "path": "run_tests.py",
+      "line": 1894,
+      "kind": "missing",
+      "reason": "dead cite: no such file in this tree (illustrative snippet label or a file from an earlier layout); neighbouring cites repointed to current homes (main-ci-fix)"
     },
     {
       "path": "run_ts.py",
@@ -5628,6 +5712,18 @@
       "line": 97,
       "kind": "missing",
       "reason": "unresolved as written: shorthand, sibling-relative or moved file; triaged for repair (issue #2844)"
+    },
+    {
+      "path": "tools/run_tests.py",
+      "line": 1894,
+      "kind": "missing",
+      "reason": "dead cite: no such file in this tree (illustrative snippet label or a file from an earlier layout); neighbouring cites repointed to current homes (main-ci-fix)"
+    },
+    {
+      "path": "tools/server/app.py",
+      "line": 825,
+      "kind": "missing",
+      "reason": "dead cite: no such file in this tree (illustrative snippet label or a file from an earlier layout); neighbouring cites repointed to current homes (main-ci-fix)"
     },
     {
       "path": "truc/components/planner.rvl",

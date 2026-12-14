@@ -486,6 +486,14 @@ def _classify(e: RevlError) -> str:
             or ("acquire extern `" in m and "must declare `undo`" in m)
             or "cannot declare `undo`" in m):
         return "G4"
+    # issue #2971 / #3613: a `reaches [...]` claim may not omit the extern's own
+    # declared `emission[X]`/`witnessed[X]` scope — the one fact the compiler
+    # holds about an opaque host body. Code-less in the reference
+    # (`_lower_externs`); the gate now spells the sentence byte for byte
+    # (selfhost/lower.rvl's `ext_reach_scope_verdict`), so naming it here turns
+    # a parked divergence into a measured agreement.
+    if "declares a `reaches [...]` that omits" in m:
+        return "G4"
     # ---- the self-host TYPE LAYER (docs/design/457, slice T0; item 429) -----
     # The reference's type layer refuses a program the gate has no phase for, so
     # `admit_src` waves it through. Every such refusal used to fall here to
@@ -561,7 +569,10 @@ def _classify(e: RevlError) -> str:
             # `if`/`while`/`for` body. Code-less; the gate spells it byte for
             # byte (selfhost/lower.rvl's effect-statement section).
             or ("a teardown-registering step (`effect`/`let-effect`/`await`) "
-                "is not allowed inside a provide-method ") in m):
+                "is not allowed inside a provide-method ") in m
+            # issue #3339: the `verified effect` half of the same rule.
+            or ("a `verified effect` is not allowed inside a provide-method "
+                "`if`/`while`/`for` body") in m):
         return "T1"
     if ("is not a case of" in m
             or "record update names" in m
@@ -2913,14 +2924,14 @@ component C requires kv: Kv {
          "      undo store.remove(id)\n"
          "      effect store.insert(id, (store.get(id) ?? []).push(msg))"),
      "G4"),
-    ("g4 2640: a same-key effect nested under if is refused before G4",
+    ("g4 2640: a same-key effect nested under if breaks the append proof",
      _APPEND2640.replace(
          "      effect store.insert(id, (store.get(id) ?? []).push(msg))",
          "      if (msg != \"\") {\n"
          "        effect store.insert(id, [\"between\"]) undo store.remove(id)\n"
          "      }\n"
          "      effect store.insert(id, (store.get(id) ?? []).push(msg))"),
-     "T1"),
+     "G4"),
     ("g4 host acquire in a component-reachable fn body",
      _fixture("g4_fn_body_host_acquire"), "G4"),
     # the same rule at the two positions no checked-in fixture occupies
@@ -9536,3 +9547,187 @@ def test_handoff_typed_map_agrees_3342(admit, case):
     name, src, tag = case
     assert _ref(src)[0] == tag, f"corpus bug: {name}"
     _agree(admit, src)
+
+
+# ---------------------------------------------------------------- issue #3406
+#
+# Two parse-stage gaps between the gate and the reference. A spec scan over a
+# whole service (or provide block) named the spec refusal even when the reference
+# stopped earlier on an unrelated parse error; and every `extern local` was
+# refused, though the reference admits one.
+
+def _same_parse_refusal(admit, src: str) -> None:
+    """The reference refuses at parse (a code-less error) and the gate answers
+    BAD with the same sentence."""
+    ref_tag, ref_msg = _ref(src)
+    assert ref_tag.startswith("OUT:"), ref_tag
+    assert admit(src) == "BAD|" + ref_msg
+
+
+_SPEC_SVC_OK = ("service Ops {\n  fn a(x: Int) -> Int\n"
+                "  fn f(x: Int) -> Int ensures result == x\n}\n")
+_SPEC_SVC_UNTYPED = ("service Ops {\n  fn a(x Int) -> Int\n"
+                     "  fn f(x: Int) -> Int ensures result == x\n}\n")
+_SPEC_SVC_BAD_RET = ("service Ops {\n  fn a(x: Int) ->\n"
+                     "  fn f(x: Int) -> Int ensures result == x\n}\n")
+_SPEC_PROV = ("service Ops { fn m(x: Int) -> Int }\n"
+              "component C provides ops: Ops { provide ops {\n"
+              "{first}\n"
+              "  fn m(x: Int) -> Int ensures result == x { return x }\n"
+              "} }\n")
+
+
+def test_a_service_spec_is_named_only_when_no_earlier_operation_is_malformed(admit):
+    """The spec message is the reference's FIRST refusal only when every
+    operation before the one carrying `ensures` parses. An earlier operation
+    with an untyped parameter or a broken return type stops the reference there,
+    so the gate must not name the spec; it still refuses the program."""
+    spec = "a spec (`ensures`) is only supported on a top-level `fn`, not on a service operation"
+    ref_tag, ref_msg = _ref(_SPEC_SVC_OK)
+    assert ref_msg == spec, ref_msg
+    _same_parse_refusal(admit, _SPEC_SVC_OK)
+    _same_parse_refusal(
+        admit, "service Ops {\n  fn f(x: Int) -> Int ensures result == x\n}\n")
+    for src in (_SPEC_SVC_UNTYPED, _SPEC_SVC_BAD_RET):
+        ref_msg = _ref(src)[1]
+        assert ref_msg and ref_msg != spec, ref_msg
+        got = admit(src)
+        assert got.startswith("BAD|"), got
+        assert spec not in got, got
+
+
+def test_a_provided_method_spec_is_named_only_when_no_earlier_method_is_malformed(admit):
+    spec = "a spec (`ensures`) is only supported on a top-level `fn`, not on a provided method"
+    ok = _SPEC_PROV.replace("{first}", "  fn m(x: Int) -> Int { return x }")
+    untyped = _SPEC_PROV.replace("{first}", "  fn m(x) { return x }")
+    bad = _SPEC_PROV.replace("{first}", "  fn m(x: ) -> Int { return x }")
+    for src in (ok, untyped):
+        assert _ref(src)[1] == spec
+        _same_parse_refusal(admit, src)
+    ref_msg = _ref(bad)[1]
+    assert ref_msg and ref_msg != spec, ref_msg
+    got = admit(bad)
+    assert got.startswith("BAD|") and spec not in got, got
+
+
+_LOCAL = 'extern local fn record(p: Str) -> Unit = @py { return None }\n'
+_LOCAL_SETTLED = ('extern pure fn settled() -> Unit = @py { return None }\n')
+_LOCAL_JOURNAL = ('service Journal { fn append(n: Str) -> Unit }\n'
+                  'component W provides j: Journal {\n'
+                  '  provide j { fn append(n) = record("r") }\n}\n')
+
+_LOCAL_ADMITTED = [
+    ("a local extern alone", _LOCAL),
+    ("an async local extern",
+     'extern local async fn record(p: Str) -> Unit = @py { return None }\n'),
+    ("an async local extern called from a fn",
+     'extern local async fn record(p: Str) -> Unit = @py { return None }\n'
+     "fn go(x: Str) -> Unit { return record(x) }\n"),
+    ("a fn calling it", _LOCAL + "fn go(x: Str) -> Unit { return record(x) }\n"),
+    ("a provide method calling it", _LOCAL + _LOCAL_JOURNAL),
+    ("a cached pure fn that does not reach it",
+     _LOCAL + "fn go(x: Str) -> Int cache pure { return 1 }\n"),
+    ("`local` as an ordinary name",
+     "fn local(x: Int) -> Int { return x }\n"
+     "fn g() -> Int { let local = 1\n return local }\n"),
+]
+
+
+@pytest.mark.parametrize("name,src", _LOCAL_ADMITTED,
+                         ids=[n for n, _ in _LOCAL_ADMITTED])
+def test_an_extern_local_is_admitted_as_the_reference_admits_it(admit, name, src):
+    assert _ref(src) == ("", ""), name
+    assert admit(src) == "", name
+
+
+_LOCAL_REFUSED = [
+    ("undo", _LOCAL_SETTLED
+     + 'extern local fn record(p: Str) -> Unit undo settled()'
+       ' = @py { return None }\n'),
+    ("compensate", _LOCAL_SETTLED
+     + 'extern local fn record(p: Str) -> Unit compensate settled()'
+       ' = @py { return None }\n'),
+    ("an effect of its plain call with no undo",
+     _LOCAL + "service Journal { fn append(n: Str) -> Int }\n"
+     "component W provides j: Journal {\n"
+     '  provide j { fn append(n) { effect record("r")\n return 1 } }\n}\n'),
+    ("a cached pure fn reaching an async one",
+     'extern local async fn record(p: Str) -> Unit = @py { return None }\n'
+     "fn go(x: Str) -> Unit cache pure { return record(x) }\n"),
+    ("an undo-less effect of an async one",
+     'extern local async fn record(p: Str) -> Unit = @py { return None }\n'
+     "service Journal { fn append(n: Str) -> Int }\n"
+     "component W provides j: Journal {\n"
+     '  provide j { fn append(n) { effect record("r")\n return 1 } }\n}\n'),
+    ("a call with the wrong argument type",
+     _LOCAL + "fn go() -> Unit { return record(1) }\n"),
+    ("a call whose result is read as an Int",
+     _LOCAL + 'fn go() -> Int { return record("x") }\n'),
+    ("a cached pure fn reaching it as a value",
+     _LOCAL + "fn go(x: Str) -> Int cache pure { let f = record\n return 1 }\n"),
+    ("a cached pure fn reaching it directly",
+     _LOCAL + "fn go(x: Str) -> Unit cache pure { record(x) }\n"),
+    ("a cached pure fn reaching it through a helper",
+     _LOCAL + "fn g(x: Str) -> Unit { record(x) }\n"
+     "fn go(x: Str) -> Unit cache pure { g(x) }\n"),
+]
+
+
+@pytest.mark.parametrize("name,src", _LOCAL_REFUSED,
+                         ids=[n for n, _ in _LOCAL_REFUSED])
+def test_an_extern_local_refusal_agrees_with_the_reference(admit, name, src):
+    assert _ref(src)[0] != "", name
+    _agree(admit, src)
+
+
+def test_a_spec_on_a_local_extern_is_named_as_on_any_extern(admit):
+    _same_parse_refusal(admit, "extern local fn record(p: Str) -> Unit ensures true\n")
+
+
+@pytest.mark.parametrize("tail", [
+    "-> Unit requires approval",
+    "-> Unit cache pure",
+])
+def test_a_local_extern_header_clause_the_reference_refuses_stays_refused(admit, tail):
+    src = f"extern local fn record(p: Str) {tail} = @py {{ return None }}\n"
+    assert _ref(src)[0] != ""
+    assert admit(src) != ""
+
+
+@pytest.mark.parametrize("modifier", ["deferred", "idempotent", "[fs]"])
+def test_a_local_extern_with_a_modifier_the_reference_refuses_stays_refused(admit, modifier):
+    """The reference refuses `deferred`, `idempotent` and a capability scope on
+    a `local` extern. The gate does not judge those blocks, so it keeps refusing
+    the declaration at the parse rather than admit what the reference refuses."""
+    sep = "" if modifier.startswith("[") else " "
+    src = (f"extern local{sep}{modifier} fn record(p: Str) -> Unit"
+           " = @py { return None }\n")
+    assert _ref(src)[0] != ""
+    assert admit(src) != ""
+
+
+def test_a_reach_that_omits_the_scope_is_a_known_open_gate_gap(admit):
+    """Issue #3613 (the reference's #2971, PR #3329): a `reaches [...]` clause
+    that omits the extern's own declared `emission[X]`/`witnessed[X]` scope
+    narrows the declaration against itself — the unsound direction — and the
+    reference refuses it with `cap_order.covers_set` naming the omitted scope.
+    The gate now runs the same fold (`cap_covers_set`) and spells the same
+    sentence, so this formerly open gate gap agrees; the covering spellings
+    (`reaches [fs, net]`, `reaches [*]`, no clause at all) stay admitted on both
+    sides."""
+    refused = [
+        'extern emission[fs] fn w(p: Str) -> Int reaches [net] = @py { return 1 }\n',
+        'extern witnessed[fs] fn s(p: Str) -> Int reaches [net] = @py { return 1 }\n',
+        'extern emission[fs] fn w(p: Str) -> Int reaches [] = @py { return 1 }\n',
+    ]
+    for src in refused:
+        assert _ref(src)[0] == "G4", src
+        _agree(admit, src)
+    admitted = [
+        'extern emission[fs] fn w(p: Str) -> Int reaches [fs, net] = @py { return 1 }\n',
+        'extern emission[fs] fn w(p: Str) -> Int reaches [*] = @py { return 1 }\n',
+        'extern emission[fs] fn w(p: Str) -> Int = @py { return 1 }\n',
+    ]
+    for src in admitted:
+        assert _ref(src) == ("", ""), src
+        _agree(admit, src)

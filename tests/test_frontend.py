@@ -463,7 +463,7 @@ REJECTIONS = {
     # A method-local binding may not shadow an activation-body one: the method
     # lowers into a closure over the activation frame, and the shadow took the
     # component local's own host-safe name.
-    "g6_method_local_shadows_component.rvl": "`store` is already bound in `set`",
+    "g6_method_local_shadows_component.rvl": "`store` is already bound in component C's `let` at line",
     # G9 carriers: a closure CAPTURE (not an argument) and a spawn config
     # hand-off. Both were reported CLEAN into a `Trusted[T]` sink.
     "g9_closure_capture_launders_taint.rvl":
