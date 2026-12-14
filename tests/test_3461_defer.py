@@ -205,6 +205,16 @@ def test_defer_stays_a_contextual_word(capsys):
     assert verdict == "pass", out
 
 
+def test_a_deferred_call_reads_its_arguments_when_it_runs(capsys):
+    """Decided for #3461: the arguments are read when the deferred call runs,
+    not when the body reaches the `defer`."""
+    src = ('extern pure fn show(x: Int) -> Int = @py { print("show", x); return 0 }\n'
+           'test "late" {\n  var x = 1\n  defer show(x)\n  x = 2\n  assert x == 2\n}\n')
+    verdict, out = _py(src, capsys)
+    assert verdict == "pass", out
+    assert "show 2" in out and "show 1" not in out, out
+
+
 @needs_cordis
 def test_defer_in_a_lifecycle_test_runs_after_the_failed_assert(capsys):
     verdict, out = _py(LIFECYCLE, capsys)
@@ -234,9 +244,12 @@ test "signalled" {
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
-def test_a_stop_signal_still_runs_the_deferred_calls(tmp_path):
-    """SIGTERM while the body blocks (#3869's `RunnerStopped`): the deferred
-    call runs, then the signal ends the run as before (exit 143)."""
+@pytest.mark.parametrize("signum, code", [(signal.SIGTERM, 143), (signal.SIGINT, 130)],
+                         ids=["SIGTERM", "SIGINT"])
+def test_a_stop_signal_still_runs_the_deferred_calls_on_py(tmp_path, signum, code):
+    """A signal while the body blocks (#3869's `RunnerStopped`): the deferred
+    call runs, then the signal ends the run as before. py only: vitest exits on
+    a signal without running teardown."""
     source = tmp_path / "sig.rvl"
     source.write_text(SIGNALLED)
     marker = tmp_path / "mark.txt"
@@ -252,14 +265,14 @@ def test_a_stop_signal_still_runs_the_deferred_calls(tmp_path):
             out, err = process.communicate()
             pytest.fail(f"the test never blocked:\n{out}\n{err}")
         time.sleep(0.05)
-    process.send_signal(signal.SIGTERM)
+    process.send_signal(signum)
     try:
         out, err = process.communicate(timeout=120)
     except subprocess.TimeoutExpired:
         process.kill()
         out, err = process.communicate()
-        pytest.fail(f"the runner did not exit after SIGTERM:\n{out}\n{err}")
-    assert process.returncode == 143, out + err
+        pytest.fail(f"the runner did not exit after {signum!r}:\n{out}\n{err}")
+    assert process.returncode == code, out + err
     assert marker.read_text().split() == ["blocking", "deferred"], out + err
 
 
@@ -282,6 +295,16 @@ def test_a_deferred_call_that_raises_after_a_failure_follows_it_on_ts(capsys):
     verdict, out = _ts(AFTER_FAILURE, capsys)
     assert verdict == "fail"
     assert "deferred `boom(\"cleanup\")` raised Error: cleanup" in out, out
+
+
+def test_a_raised_failure_keeps_its_error_name_on_ts(capsys):
+    src = ('extern pure fn bad(s: Str) -> Int = @py { raise TypeError(s) } '
+           '= @ts { throw new TypeError(s) }\n' + BOOM +
+           'test "named" {\n  defer boom("cleanup")\n  let y = bad("broken")\n  assert y == 0\n}\n')
+    verdict, out = _ts(src, capsys)
+    assert verdict == "fail"
+    head = out.index("TypeError: broken")
+    assert out.index("deferred `boom(\"cleanup\")` raised Error: cleanup") > head, out
 
 
 def test_defer_in_a_lifecycle_test_runs_on_ts(capsys):
@@ -320,6 +343,23 @@ def test_defer_over_something_that_is_not_a_call_is_refused_by_shape():
                            "write `defer f(...)`.")
     bare = _refusal(STOP + 'test "t" {\n  defer stop\n}\n')
     assert bare.plain.endswith("write `defer stop(...)`."), bare.plain
+
+
+def test_every_test_form_kind_this_parser_emits_has_its_plain_sentence():
+    """Each `defer` refusal kind has a row in the sentence table, and the
+    refusal carries it; a merge that drops a row fails here, not as a KeyError
+    on an author's program."""
+    from revl.parser import TEST_FORM, TEST_FORM_PLAIN
+    seen = {}
+    for src in (IN_FN, IN_PROP, NESTED, SHAPE, WITNESSED_CALL):
+        error = _refusal(src)
+        assert error.code == TEST_FORM == "TEST_FORM"
+        seen[error.category] = error.plain
+    assert set(seen) == {"defer-outside", "defer-nested", "defer-shape"}
+    for kind, plain in seen.items():
+        assert kind in TEST_FORM_PLAIN
+        head = TEST_FORM_PLAIN[kind].split("{name}")[0]
+        assert plain and plain.startswith(head), (kind, plain)
 
 
 def test_a_witnessed_call_cannot_be_deferred():
@@ -399,6 +439,20 @@ def test_the_gate_refuses_a_misplaced_defer_as_the_reference_does(lower_ns, src)
     error = _refusal(src)
     assert error.code == "TEST_FORM"
     assert lower_ns["admit_src"](src) == f"TEST_FORM|{error.message}"
+
+
+def test_a_defer_in_a_block_of_a_lifecycle_test_is_not_a_test_form_refusal(lower_ns):
+    """The reference refuses the block itself ("expected a lifecycle
+    statement") before it reads the `defer`, so the gate gives no TEST_FORM:
+    its verdict is the one it gives the same document with `let`s."""
+    body = ('lifecycle test "l" {{\n  load BoxC\n  {a} stop(1)\n'
+            '  if (true) {{\n    {b} stop(2)\n  }}\n}}\n')
+    with_defer = STOP + BOX + body.format(a="defer", b="defer")
+    with_let = STOP + BOX + body.format(a="let y =", b="let z =")
+    error = _refusal(with_defer)
+    assert error.code != "TEST_FORM"
+    assert error.message == "expected a lifecycle statement, found 'if'"
+    assert lower_ns["admit_src"](with_defer) == lower_ns["admit_src"](with_let)
 
 
 @pytest.mark.parametrize("src", [REPRO, LIFO, SELFHOST_DOC],

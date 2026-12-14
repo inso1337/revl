@@ -26395,6 +26395,9 @@ fn defer_refusal(ts: Vec<Token>, i: i64, kinds: &[String]) -> String {
         let r = expr_at(ts.clone(), (i).checked_add(1i64).expect("revl: Int overflow"));
         return (String::from("`defer` takes a call, found `").revl_concat(&span_text(&ts, (i).checked_add(1i64).expect("revl: Int overflow"), r.i))).revl_concat("`");
     }
+    if ((kinds)[(0i64) as usize] == "ltest") {
+        return String::from("");
+    }
     if ((kinds)[(0i64) as usize] == "test") {
         return String::from("`defer` stands at the top of a test body, not inside a block");
     }

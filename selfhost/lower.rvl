@@ -24888,6 +24888,9 @@ fn defer_refusal(ts: List[Token], i: Int, kinds: List[Str]) -> Str {
     let r = expr_at(ts, i + 1)
     return "`defer` takes a call, found `".concat(span_text(ts, i + 1, r.i)).concat("`")
   }
+  // a block in a `lifecycle test` is itself refused by the reference
+  // ("expected a lifecycle statement"), before its `defer` is read
+  if (kinds[0] == "ltest") { return "" }
   if (kinds[0] == "test") { return "`defer` stands at the top of a test body, not inside a block" }
   return "`defer` is only allowed in a `test` or `lifecycle test` body"
 }

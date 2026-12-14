@@ -2093,7 +2093,8 @@ fn ts_defer_harness() -> List[Str] {
     "  }",
     "  if (raised.length === 0) return",
     "  if (!failed) throw new Error(raised.join(\"\n\"))",
-    "  const head = failure instanceof Error ? failure.message : String(failure)",
+    "  const head = !(failure instanceof Error) ? String(failure)",
+    "    : failure.name === \"Error\" ? failure.message : `$".concat("{failure.name}: $").concat("{failure.message}`"),
     "  throw new Error([head, ...raised].join(\"\n\"))",
     "}",
     ""]
