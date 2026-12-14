@@ -271,8 +271,13 @@ For a value `v` with taint `t(v)`, a set of origin labels:
   reached only when the condition went the other way; a `try` is such a
   `return`), a write into a component state world made under it, and
   everything assigned or returned in a loop whose condition, iterable,
-  `break` or `continue` read it. The rule crosses calls through the same
-  signatures as a data flow: a parameter a branch condition reads is in
+  `break` or `continue` read it. A binding assigned AFTER a conditional
+  `return` does not take that `return`'s condition: it can leave the body
+  only through a later `return` or a state write, and those take it. So
+  `var a = "x"  if (c) { a = a + "y" }` after an untrusted early return is
+  judged like `let a = if (c) { "xy" } else { "x" }`, on `c` alone. The rule
+  crosses calls through the same signatures as a data flow: a parameter a
+  branch condition reads is in
   `flows_to_return` when the body returns under that condition, so a helper
   fn that only returns literals hands its caller a value its untrusted
   argument chose. Where the choice is written is not a trust boundary. What

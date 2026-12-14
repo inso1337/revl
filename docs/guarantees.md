@@ -141,7 +141,10 @@ argument or only picks between literals, and the refusal names the condition
 and the fn it is in. The same holds for every origin a value can carry, so a
 helper that branches on a `Secret[T]` returns a confidential value. The way
 out is the declared one: a `verified fn` returning `Trusted[T]`, or an
-`endorse` of the condition or of the chosen value. The rule is about values.
+`endorse` of the condition or of the chosen value. A conditional `return`
+marks what leaves the body after it, a returned value or a state write; a
+binding assigned after it is marked only by the conditions of the blocks it
+is assigned in, as the `let x = if ...` form is. The rule is about values.
 It does not refuse a statement for merely RUNNING under a tainted branch: a
 sink call whose arguments are all clean, an emission, a `fail` or an `assert`
 inside such a branch are outside it.

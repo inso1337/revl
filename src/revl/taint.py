@@ -2022,6 +2022,15 @@ class _FlowChecker:
         # `return` runs only when that condition went the other way, to the end
         # of the body; `_loop_pc` is the same for `break`/`continue`, to the end
         # of the enclosing loop.
+        #
+        # `_exit_pc` is taken by what LEAVES the body, a returned value and a
+        # state write, and not by an assignment. A binding assigned after a
+        # conditional `return` cannot outlive the body except through one of
+        # those two, which take the context themselves; joining it on the
+        # assignment too would refuse `var a = "x"  if (c) { a = a + "y" }`
+        # after an untrusted early return where `let a = if (c) ...` is
+        # admitted. `_pc` and `_loop_pc` end before the body does, so an
+        # assignment has to carry them out of their block.
         self._pc: Taint = CLEAN
         self._exit_pc: Taint = CLEAN
         self._loop_pc: Taint = CLEAN
@@ -2068,10 +2077,13 @@ class _FlowChecker:
         """The taint of every condition the current statement depends on."""
         return _join(_join(self._pc, self._exit_pc), self._loop_pc)
 
-    def _under_control(self, value: Taint) -> Taint:
-        """`value` as assigned, returned or stored at this point: its own taint
-        joined with the control context that chose it."""
-        control = self._control()
+    def _under_control(self, value: Taint, leaves: bool = True) -> Taint:
+        """`value` as returned or stored at this point (`leaves`), or as
+        assigned to a binding: its own taint joined with the control context
+        that chose it. An assignment takes the enclosing blocks' conditions
+        only; see `_exit_pc`."""
+        control = (self._control() if leaves
+                   else _join(self._pc, self._loop_pc))
         return _join(value, control) if control.dirty else value
 
     def _where(self) -> str:
@@ -2315,18 +2327,18 @@ class _FlowChecker:
         # condition; without it the author is told a literal is untrusted.
         authority = [o for o in concrete_origins
                      if _retention.policy_of_origin(o) is None]
-        through = ""
+        chosen = ""
         if authority and all(o in arg_taint.branch for o in authority):
-            through = (f" through {arg_taint.branch[authority[0]]}, which "
-                       "chose the value")
+            chosen = (": the value was chosen by "
+                      f"{arg_taint.branch[authority[0]]}")
         raise RevlError(
             self.filename, self._line_of(node),
             f"untrusted value ({origins}) flows into {kind} at argument "
-            f"{index + 1} of `{sink_name}`{through} — untrusted input cannot "
-            f"directly create authority (G9)",
+            f"{index + 1} of `{sink_name}` — untrusted input cannot directly "
+            f"create authority (G9)" + chosen,
             hint=("no untrusted data is in the value, but an untrusted "
                   "condition chose it, so it is as untrusted as the condition. "
-                  "To admit it, " if through else "")
+                  "To admit it, " if chosen else "")
                  + "declassify it on the way in: parse it with a `verified fn` that "
                  "returns `Trusted[T]` (the failure branch is a typed `Result`, "
                  "not a smuggled string), or endorse it at a declared point — "
@@ -2335,7 +2347,7 @@ class _FlowChecker:
                  f"grant. The tainting path is {chain}.",
             code="G9", category="taint-flow",
             navigate=self._sink_navigate(sink_name, kind, concrete_origins),
-            plain=_plain("G9", "branch" if through else "flow", sink_name),
+            plain=_plain("G9", "branch" if chosen else "flow", sink_name),
         )
 
     def _on_persistence(self, sink_name: str, scope: str, arg_taints: list,
@@ -2597,18 +2609,17 @@ class _FlowChecker:
         # issue #3840: the value may hold none of the secret and still be a
         # choice a condition on the secret made; name that condition.
         note = arg_taint.branch.get(CONFIDENTIAL_ORIGIN)
-        through = f" through {note}, which chose the value" if note else ""
+        chosen = f": the value was chosen by {note}" if note else ""
         raise RevlError(
             self.filename, self._line_of(node),
-            f"a Secret[T] value flows into {kind}{where}{through} - a "
-            f"confidential value "
+            f"a Secret[T] value flows into {kind}{where} - a confidential value "
             f"may not reach a disclosure sink (a log, an ordinary serialization, "
             f"an LLM prompt, an MCP tool return, or a capability crossing whose "
-            f"receiver does not declare `Secret[T]`) (G-SECRET-FLOW)",
+            f"receiver does not declare `Secret[T]`) (G-SECRET-FLOW)" + chosen,
             hint=("the value is a choice a condition on the secret made, so it "
                   "discloses what that condition learned: endorse the "
                   "condition, or the chosen value, at a declared "
-                  "`endorse[confidential]` slot. " if through else "")
+                  "`endorse[confidential]` slot. " if chosen else "")
                  + "a `Secret[T]` value crosses a boundary ONLY where the receiving "
                  "side declares a `Secret[T]` parameter (the dual of a `Trusted[T]` "
                  "sink), and downgrades ONLY at a declared, audited "
@@ -3613,9 +3624,10 @@ class _FlowChecker:
             # loop, across the back edge — the loop fixpoint below re-walks until
             # the joined environment stabilises). An assignment under a tainted
             # branch condition is a choice that condition made, so the binding
-            # takes the control context too (issue #3840).
+            # takes the conditions of its enclosing blocks too (issue #3840).
             value = stmt.get("value")
-            env[stmt["name"]] = self._under_control(self.taint_of(value, env))
+            env[stmt["name"]] = self._under_control(
+                self.taint_of(value, env), leaves=False)
             self._note_fn_ref(stmt.get("name"), value)
             return
         if step in ("break", "continue"):

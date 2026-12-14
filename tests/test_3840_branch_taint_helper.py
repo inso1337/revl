@@ -101,6 +101,9 @@ def test_the_same_choice_in_a_helper_fn_is_refused_3840():
     assert '`m == "release"`' in err.message
     assert "`make_goal`" in err.message
     assert "make_goal()" in err.hint
+    # the existing G9 sentence is kept whole; the condition follows the code
+    assert ("(G9): the value was chosen by the branch condition "
+            '`m == "release"` in `make_goal`') in err.message
 
 
 def test_both_shapes_get_the_same_verdict_3840():
@@ -114,6 +117,7 @@ def test_a_passthrough_helper_is_still_refused_the_control():
                           _make("pass(manifest.trim())")))
     # a data flow is not described as a branch
     assert "branch condition" not in err.message
+    assert err.message.endswith("(G9)")
 
 
 def test_a_helper_whose_conditions_read_no_untrusted_input_is_admitted():
@@ -381,6 +385,91 @@ def test_an_assignment_under_a_trusted_if_is_admitted():
         '      var goal: Str = "all"\n'
         '      if (u == "release") { goal = "release" }\n'
         '      let x = emit run("make " + goal)')))
+
+
+def _world(set_body: str) -> str:
+    """A component whose `set` reads the manifest and runs `set_body` over the
+    state world `goal`, and whose `go` runs make with what `goal` holds."""
+    return (
+        _PRELUDE
+        + "service Ops { emission fn set(u: Str) -> Int\n"
+        + "  emission fn go(u: Str) -> Int }\n"
+        + "component Agent provides ops: Ops {\n"
+        + "  let goal = effect Map.new() undo goal.drop()\n"
+        + "  provide ops {\n"
+        + "    fn set(u: Str) {\n"
+        + "      let m = emit read_manifest(u)\n"
+        + set_body + "\n"
+        + "      return 0\n"
+        + "    }\n"
+        + "    fn go(u: Str) {\n"
+        + '      let g = goal.get("g") ?? "all"\n'
+        + '      let x = emit run("make " + g)\n'
+        + "      return 0\n"
+        + "    }\n"
+        + "  }\n}\n")
+
+
+def test_a_state_write_in_an_if_expression_arm_is_refused_3840():
+    err = _refuses(_world(
+        '      let z = if (m == "release") '
+        '{ goal.insert_if_absent("g", "release") } '
+        'else { goal.insert_if_absent("g", "all") }'))
+    assert '`m == "release"` in `Agent.set`' in err.message
+
+
+def test_a_state_write_in_a_match_arm_is_refused_3840():
+    err = _refuses(_world(
+        "      let o = Some(m)\n"
+        '      let z = match o { Some(v) => goal.insert_if_absent("g", "release"), '
+        'None => goal.insert_if_absent("g", "all") }'))
+    assert "the `match` on `o` in `Agent.set`" in err.message
+
+
+def test_a_state_write_after_an_untrusted_early_return_is_refused_3840():
+    # the write is reached only when the untrusted check went the other way
+    _refuses(_world(
+        '      if (m == "debug") { return 1 }\n'
+        '      effect goal.insert("g", "release") undo goal.remove("g")'))
+
+
+# ---------------------------------------------------------------------------
+# After a conditional `return`: what leaves the body carries the condition, a
+# binding that stays inside it does not.
+# ---------------------------------------------------------------------------
+
+def test_an_assignment_after_an_untrusted_early_return_is_admitted():
+    # `args` is built from trusted input only. The untrusted check decides
+    # WHETHER the statements run, which the rule does not track; it does not
+    # choose the value of `args`.
+    _admits(_agent("", (
+        _READ + '      if (manifest == "") { return 0 }\n'
+        '      var args: Str = "make"\n'
+        '      if (u == "fast") { args = args + " -j4" }\n'
+        "      let x = emit run(args)")))
+
+
+def test_the_let_if_form_after_an_untrusted_early_return_is_admitted():
+    # the same program with the choice written as an `if` expression: the two
+    # spellings get the same verdict
+    _admits(_agent("", (
+        _READ + '      if (manifest == "") { return 0 }\n'
+        '      let args = if (u == "fast") { "make -j4" } else { "make" }\n'
+        "      let x = emit run(args)")))
+
+
+def test_a_binding_assigned_after_an_early_return_is_refused_once_returned_3840():
+    # no laundering through the binding: when it is RETURNED, the return takes
+    # the early return's condition
+    helpers = (
+        "fn g(m: Str) -> Str {\n"
+        '  if (m == "release") { return "release" }\n'
+        '  var out = "al"\n'
+        '  out = out + "l"\n'
+        "  return out\n"
+        "}\n")
+    err = _refuses(_agent(helpers, _make("g(manifest)")))
+    assert '`m == "release"` in `g`' in err.message
 
 
 def test_a_state_write_under_an_untrusted_if_is_refused_3840():
