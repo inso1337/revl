@@ -556,10 +556,17 @@ def _edit_target_paths(value, paths: list[str]) -> None:
 
 
 def _nul_path_refusal(name: str | None, arguments: dict) -> dict | None:
-    """Refuse NUL bytes in every caller path before path normalization runs."""
+    """Refuse NUL bytes in every caller path before path normalization runs.
+
+    Issue #3498: a NUL byte in an in-memory module key is the refusal
+    `_refuse_provider_displacement` gives an in-process caller, and the
+    transport refuses it first, so it gives the same answer: `G2`, the same
+    fix and the same plain sentence. Any other path keeps the plain refusal."""
     paths: list[str] = []
     _collect_path_arguments(arguments, paths)
-    _source_map_paths(arguments, paths)
+    module_keys: list[str] = []
+    _source_map_paths(arguments, module_keys)
+    paths.extend(module_keys)
 
     if name == "revl_export" and isinstance(arguments.get("path"), str):
         paths.append(arguments["path"])
@@ -581,12 +588,19 @@ def _nul_path_refusal(name: str | None, arguments: dict) -> dict | None:
     noun = "path" if len(invalid) == 1 else "paths"
     verb = "contains" if len(invalid) == 1 else "contain"
     named = ", ".join(repr(path) for path in invalid)
-    return {"ok": False, "diagnostics": [{
+    diagnostic = {
         "severity": "error", "code": "REVL", "category": "admission",
         "message": (f"refused: {noun} {named} {verb} a NUL byte and "
                     "cannot name a filesystem path"),
         "hint": "Remove NUL bytes from path values and retry; nothing was read or written",
-    }], "note": "nothing was read, compiled or loaded"}
+    }
+    module_key = next((path for path in invalid if path in module_keys), None)
+    if module_key is not None:
+        diagnostic.update(
+            code="G2", fix="send the module under a key with no NUL byte",
+            plain=_plain("G2", "nul_key", module_key.replace("\0", "\\0")))
+    return {"ok": False, "diagnostics": [diagnostic],
+            "note": "nothing was read, compiled or loaded"}
 
 
 def _jail_refusal(arguments: dict, name: str | None = None) -> dict | None:

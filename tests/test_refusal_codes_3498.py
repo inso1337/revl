@@ -187,6 +187,47 @@ def test_the_mcp_answer_carries_the_sentence(_provider, index):
     assert diagnostic["plain"] == plain("G2", kind, shown)
 
 
+def _mcp(name: str, arguments: dict) -> dict:
+    response = server.handle({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": name, "arguments": arguments}})
+    return response["result"]["structuredContent"]
+
+
+@pytest.mark.parametrize("arguments", [
+    {"source": CANDIDATE, "modules": {"bad\0module.rvl": HIJACK}},
+    {"source": CANDIDATE, "modules": {"ok.rvl": LEAF,
+                                      "bad\0module.rvl": HIJACK}},
+], ids=["one-key", "beside-a-good-key"])
+def test_a_nul_module_key_over_the_transport_is_the_same_answer(
+        _provider, arguments):
+    """The transport refuses a NUL byte before any compile, so an MCP caller
+    never reaches the in-process refusal. Both give one answer: the code, the
+    fix and the sentence."""
+    with pytest.raises(RevlError) as refused:
+        server.compile_under_authoring(
+            CANDIDATE, None, modules={"bad\0module.rvl": HIJACK})
+    in_process = classify(refused.value)
+
+    payload = _mcp("revl_check", arguments)
+    assert payload["ok"] is False
+    diagnostic = payload["diagnostics"][0]
+    assert diagnostic["category"] == "admission"
+    assert "NUL" in diagnostic["message"]
+    for field in ("code", "fix", "plain"):
+        assert diagnostic.get(field) == in_process[field], (field, diagnostic)
+    assert diagnostic["plain"] == plain("G2", "nul_key", "bad\\0module.rvl")
+
+
+def test_a_nul_byte_in_another_path_is_not_a_module_key(_provider):
+    """Only a module key takes the module key answer: a NUL byte in a path the
+    call names for another purpose keeps the plain path refusal."""
+    payload = _mcp("revl_export", {"path": "bad\0module.rvl"})
+    diagnostic = payload["diagnostics"][0]
+    assert diagnostic["code"] == "REVL"
+    assert "plain" not in diagnostic
+
+
 def test_each_module_key_kind_has_a_row():
     assert {"nul_key", "provider_path", "provider_dependency"} <= set(PLAIN["G2"])
 
