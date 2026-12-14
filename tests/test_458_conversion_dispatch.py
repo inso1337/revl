@@ -176,7 +176,7 @@ test "bare minus"        { assert show("-") == "None" }
 test "leading plus"      { assert show("+7") == "None" }
 test "leading space"     { assert show(" 42") == "None" }
 test "trailing space"    { assert show("42 ") == "None" }
-test "trailing newline"  { assert show("42\\n") == "None" }
+test "trailing newline"  { assert show("42\\\\n") == "None" }
 test "partial digits"    { assert show("12a") == "None" }
 test "underscored"       { assert show("1_0") == "None" }
 test "hex prefixed"      { assert show("0x10") == "None" }

@@ -890,7 +890,7 @@ class _UsesScan:
     __slots__ = (
         "bounded_int", "bounded_int32", "i32_shl", "true_division",
         "trunc_rem", "float_rem", "float_interp", "opt_to_int", "opt_to_str",
-        "list_index", "map_index",
+        "list_index", "map_index", "str_plus", "interp", "format",
         "builtins",
     )
 
@@ -906,6 +906,9 @@ class _UsesScan:
         self.opt_to_str = False
         self.list_index = False
         self.map_index = False
+        self.str_plus = False
+        self.interp = False
+        self.format = False
         self.builtins: set = set()
 
 
@@ -931,6 +934,9 @@ def _scan_uses(root) -> _UsesScan:
                         scan.bounded_int = True
                     elif operands == "Int32":
                         scan.bounded_int32 = True
+                    elif op == "+" and operands in (None, "Str"):
+                        # a Str `+` renders `_revl_add` (issue #3426)
+                        scan.str_plus = True
                 elif op == "<<":
                     scan.i32_shl = True
                 elif op == "/":
@@ -980,12 +986,18 @@ def _scan_uses(root) -> _UsesScan:
                     scan.float_interp = True
                 scan.builtins.add(method)
             elif kind == "interp":
+                # issue #3426: every fn-body template renders `_revl_interp`
+                scan.interp = True
                 if not scan.float_interp:
                     for part in node.get("parts") or []:
                         if (isinstance(part, (list, tuple)) and len(part) == 2
                                 and part[0] == "expr" and _interp_is_float(part[1])):
                             scan.float_interp = True
                             break
+            elif kind == "format":
+                # issue #3426: every component-body template renders
+                # `_revl_format`
+                scan.format = True
             elif kind == "index":
                 # A List subscript `xs[i]` carries an inline guard (`_list_index`)
                 # that faults on a negative index (#549: every tier faults, python
@@ -1413,30 +1425,120 @@ def _annotated_bin(node: dict, render) -> str | None:
         # import for it. A preamble helper, not a lambda built and applied at
         # every evaluation (item 436 F6).
         return f"_revl_rem({render(node['left'])}, {render(node['right'])})"
+    if op == "+" and operands in (None, "Str"):
+        # `+` on Str is concat, so it builds a longer text: route it through
+        # the bound-checked `_revl_add` (issue #3426), exactly like `.concat`.
+        # An UNANNOTATED `+` takes the same path: the only unannotated `+` the
+        # checker admits is Str-on-Str (Int/Float are always annotated), and
+        # `_revl_add` dispatches on the runtime types anyway, so a `+` whose
+        # types inference could not determine still renders safely.
+        return f"_revl_add({render(node['left'])}, {render(node['right'])})"
     return None
 
 
-# A chain of one operator (`a + b + c + ...`) lowers to a LEFT-DEEP tree, and
-# the nested rendering gave every operand one more level of brackets, so a
-# chain of ~100 bounded `+` overflowed CPython's parser stack at load
-# (`MemoryError: Parser stack overflowed`) after the compiler accepted it
-# (issue #3403). From this many operators on, the spine is written flat; a
-# shorter chain keeps the nested text it always had.
+# A chain of binary operators (`a + b + c + ...`) lowers to a LEFT-DEEP tree,
+# and two things scaled with its length (issue #3403). The nested rendering gave
+# every operand one more bracket level, so a chain of ~100 bounded `+`
+# overflowed CPython's parser stack at load (`MemoryError: Parser stack
+# overflowed`) and a chain of `/` or `==` hit `too many nested parentheses` at
+# ~200, both after the compiler had accepted the program. And every walker over
+# the IR descended the spine with a few python frames per operand, so a chain the
+# compiler accepts raised `RecursionError` out of `emit`.
+#
+# `emit` therefore rewrites each long left spine, before anything else walks the
+# IR, into one `chain` node: the leftmost operand and a flat list of steps. A
+# step is the original `bin` node without its `left`, so the IR stays as deep as
+# the program's own nesting. A shorter chain keeps the nested text it always had.
 _CHAIN_FLAT_MIN = 16
+# The kind of the rewritten node. Internal to this module: no IR producer writes it.
+_CHAIN_KIND = "chain"
+# A comparison is never the last step of a chain: see `_flatten_chains`.
+_CHAIN_COMPARISONS = frozenset({"==", "===", "!=", "!==", "<", ">", "<=", ">="})
+# The running value of a chain being rendered, in the `_revl*` namespace the
+# emitter reserves (`_EMITTER_TEMP_RE`).
+_CHAIN_TMP = "_revl_cv"
+
+
+def _chainable(node: object, head: bool = False) -> bool:
+    """A `bin` node that can be one step of a spine.
+
+    A node with a `widen` marker is wrapped in `float(...)`, so only the head of
+    a spine may carry one (it converts the whole chain); `??` binds its left
+    operand through `_opt_bind`, which reads the IR node, so it keeps the nested
+    form."""
+    return (isinstance(node, dict) and node.get("kind") == "bin"
+            and (head or node.get("widen") != "Float") and node.get("op") != "??")
+
+
+def _flatten_chains(node):
+    """`node` with every long chain written as a `chain` node.
+
+    Returns `node` itself where nothing changed, so a program without a long
+    chain is not copied. The spine is walked by a loop, so the length of a chain
+    costs no python frames; the recursion that remains follows the program's own
+    nesting, which the compiler bounds.
+    """
+    if isinstance(node, (list, tuple)):
+        out = None
+        for i, item in enumerate(node):
+            new = _flatten_chains(item)
+            if new is not item and out is None:
+                out = list(node)
+            if out is not None:
+                out[i] = new
+        if out is None:
+            return node
+        return tuple(out) if isinstance(node, tuple) else out
+    if not isinstance(node, dict):
+        return node
+    # The head may carry the `widen` marker (the whole chain is converted to
+    # Float); it moves to the `chain` node, which `_expr` converts the same way.
+    if _chainable(node, head=True):
+        steps = [node]
+        left = node.get("left")
+        while _chainable(left):
+            steps.append(left)
+            left = left.get("left")
+        if len(steps) >= _CHAIN_FLAT_MIN:
+            steps.reverse()
+            head = None
+            if steps[-1].get("op") in _CHAIN_COMPARISONS:
+                # A comparison at the top stays a `bin` over the chain on its
+                # left: `assert <long sum> == n` reads its two operands off that
+                # node (`_emit_assert`) to say what each side was.
+                head = steps.pop()
+            widen = steps[-1].get("widen")
+            chain = {
+                "kind": _CHAIN_KIND,
+                "leaf": _flatten_chains(left),
+                "steps": [
+                    {**{k: v for k, v in step.items() if k not in ("left", "widen")},
+                     "right": _flatten_chains(step.get("right"))}
+                    for step in steps],
+            }
+            if widen:
+                chain["widen"] = widen
+            if head is None:
+                return chain
+            return {**head, "left": chain, "right": _flatten_chains(head.get("right"))}
+    out = None
+    for key, value in node.items():
+        new = _flatten_chains(value)
+        if new is not value and out is None:
+            out = dict(node)
+        if out is not None:
+            out[key] = new
+    return node if out is None else out
 
 
 def _chain_class(node: object) -> str:
-    """The flat-chain family of a `bin` node, or `""` for none.
+    """The flat-text family of a chain step, or `""` for none.
 
-    Two nodes can share one flat chain only when they render the same way: the
-    bounded Int/Int32 arithmetic (any of `+ - *`, each step is explicit), a
+    A run of steps can share one flat text only when they render the same way:
+    the bounded Int/Int32 arithmetic (any of `+ - *`, each step is explicit), a
     plain `+ -` or a plain `*` (python's own precedence and left association
-    then read the flat text as the tree), and `&&` or `||` alone. A node with a
-    `widen` marker is wrapped in `float(...)`, so it is never a spine member.
+    then read the flat text as the tree), and `&&` or `||` alone.
     """
-    if (not isinstance(node, dict) or node.get("kind") != "bin"
-            or node.get("widen") == "Float"):
-        return ""
     op = node.get("op")
     if op in ("&&", "||"):
         return op
@@ -1448,34 +1550,19 @@ def _chain_class(node: object) -> str:
     return "plain+-" if op in ("+", "-") else "plain*"
 
 
-def _chain_spine(node: dict) -> tuple[object, list] | None:
-    """The left spine of a long chain: `(leaf, [step, ...])`, bottom up.
-
-    `None` when `node` heads fewer than `_CHAIN_FLAT_MIN` operators of one
-    family. Each step is a spine `bin` node; the leaf is the leftmost operand.
-    Iterative, so the depth of the chain costs no python frames here.
-    """
-    family = _chain_class(node)
-    if not family:
-        return None
-    steps = [node]
-    left = node.get("left")
-    while _chain_class(left) == family:
-        steps.append(left)
-        left = left.get("left")
-    if len(steps) < _CHAIN_FLAT_MIN:
-        return None
-    steps.reverse()
-    return left, steps
+def _chain_text(node: dict, render) -> str:
+    """A `chain` node as python text; the head's `widen` marker, moved onto the
+    node by `_flatten_chains`, converts the whole chain as it did the head."""
+    text = _chain_body(node, render)
+    return f"float({text})" if node.get("widen") == "Float" else text
 
 
-def _chain_text(steps: list, leaf: str, rights: list) -> str:
-    """Write a chain flat, with the nesting of ONE operand, not of all of them.
+def _chain_body(node: dict, render) -> str:
+    """Write a `chain` node with the nesting of ONE operand, not of all of them.
 
-    `steps` are the spine nodes bottom up and `rights` their rendered right
-    operands. Evaluation order is the nested form's: the leaf, then each right
-    operand left to right, each operator applied as soon as its right operand
-    is in.
+    Evaluation order is the nested form's: the leftmost operand, then each right
+    operand left to right, each operator applied as soon as its right operand is
+    in. `render` is the caller's own expression renderer.
 
       * `&&`/`||`: `(a and (b) and (c))`, one python BoolOp, the same
         short-circuit at the same operand;
@@ -1484,37 +1571,49 @@ def _chain_text(steps: list, leaf: str, rights: list) -> str:
         `_bi op right` where `_bi` is the previous step's value (python loads
         the left operand before it evaluates the right one, so a bounded op
         inside a right operand cannot clobber it), and the last element is the
-        answer. A step that leaves the range traps where the nested form did.
+        answer. A step that leaves the range traps where the nested form did;
+      * any other run, mixed operators included: a tuple that carries the
+        running value in `_revl_cv`. Each step is the node's own rendering with
+        its left operand replaced by that name, assigned back, so `/`, `%`,
+        the bitwise operators and comparisons keep the exact text a single
+        operator gets. The step reads `_revl_cv` before it evaluates its right
+        operand, so a chain inside that operand cannot clobber it.
 
     Each right operand is bracketed because it is now followed by another
     operator instead of a closing bracket.
     """
-    first = steps[0]
-    family = _chain_class(first)
-    if family in ("&&", "||"):
-        joiner = f" {_PY_BIN_OPS[family]} "
-        return "(" + leaf + "".join(f"{joiner}({r})" for r in rights) + ")"
-    if family.startswith("bounded"):
-        width = 64 if family == "boundedInt" else 32
-        parts = [_bounded(f"{leaf} {first.get('op')} {rights[0]}", width)]
-        for node, right in zip(steps[1:], rights[1:]):
-            parts.append(_bounded(f"{_BOUNDED_TMP} {node.get('op')} {right}", width))
-        return "(" + ", ".join(parts) + ")[-1]"
-    return "(" + leaf + "".join(
-        f" {node.get('op')} ({right})" for node, right in zip(steps, rights)) + ")"
-
-
-def _chain_bin(node: dict, render) -> str | None:
-    """Render a long one-operator chain flat (issue #3403), else `None`.
-
-    Shared by both expression renderers, as `_annotated_bin` is, so a `fn`
-    body and a `provide` body write the same text for the same chain.
-    """
-    spine = _chain_spine(node)
-    if spine is None:
-        return None
-    leaf, steps = spine
-    return _chain_text(steps, render(leaf), [render(s.get("right")) for s in steps])
+    steps = node["steps"]
+    leaf = render(node["leaf"])
+    families = {_chain_class(step) for step in steps}
+    family = families.pop() if len(families) == 1 else ""
+    if family:
+        rights = [render(step.get("right")) for step in steps]
+        if family in ("&&", "||"):
+            joiner = f" {_PY_BIN_OPS[family]} "
+            return "(" + leaf + "".join(f"{joiner}({r})" for r in rights) + ")"
+        if family.startswith("bounded"):
+            width = 64 if family == "boundedInt" else 32
+            parts = [_bounded(f"{leaf} {steps[0].get('op')} {rights[0]}", width)]
+            for step, right in zip(steps[1:], rights[1:]):
+                parts.append(_bounded(f"{_BOUNDED_TMP} {step.get('op')} {right}", width))
+            return "(" + ", ".join(parts) + ")[-1]"
+        if family == "plain+-" and all(
+                step.get("op") == "+" and step.get("operands") in (None, "Str")
+                for step in steps):
+            # issue #3426: a Str `+` step renders `_revl_add`, not a bare `+`,
+            # so a flat infix spine would bypass the bound check — take the
+            # running-value form below, where every step renders through the
+            # checked helper.
+            family = ""
+        else:
+            return "(" + leaf + "".join(
+                f" {step.get('op')} ({right})"
+                for step, right in zip(steps, rights)) + ")"
+    running = {"kind": "__rendered__", "text": _CHAIN_TMP}
+    parts = [f"({_CHAIN_TMP} := {leaf})"]
+    parts.extend(f"({_CHAIN_TMP} := {render({**step, 'left': running})})"
+                 for step in steps)
+    return "(" + ", ".join(parts) + ")[-1]"
 
 
 def _annotated_un(node: dict, render) -> str | None:
@@ -1814,8 +1913,11 @@ def _render_builtin(method, target: str, args: list, recv: str | None = None) ->
     the identity on python, the Str parse is not)."""
     if method == "length":
         return f"len({target})"
+    # issue #3426: `push` builds a longer list, so it goes through the
+    # bound-checked `_revl_push` (a call past the session's `max_list` faults
+    # there instead of allocating).
     if method == "push":
-        return f"({target} + [{args[0]}])"
+        return f"_revl_push({target}, {args[0]})"
     if method == "slice":
         return f"{target}[{args[0]}:{args[1]}]"
     # Character access routes through `_revl_str_at`, which faults for an index
@@ -1839,8 +1941,11 @@ def _render_builtin(method, target: str, args: list, recv: str | None = None) ->
     # surrogate, so the range check lives in the `_revl_to_char` helper.
     if method == "to_char":
         return f"_revl_to_char({target})"
+    # `concat` joins a Str into a longer text or a List into a longer list;
+    # both growths are bound-checked (issue #3426), the helper dispatching on
+    # the receiver's runtime type.
     if method == "concat":
-        return f"({target} + {args[0]})"
+        return f"_revl_concat({target}, {args[0]})"
     if method == "indexOf":
         # A preamble helper, not a lambda built and applied at every evaluation
         # (item 436 F6): one frame, no function-object allocation.
@@ -1848,10 +1953,12 @@ def _render_builtin(method, target: str, args: list, recv: str | None = None) ->
     if method == "split":
         # JS-shape split: "" -> 1-char strings (py str.split("") raises).
         return f"_revl_split({target}, {args[0]})"
+    # `join` builds a text out of the list, `repeat` a longer text out of the
+    # receiver — both bound-checked (issue #3426).
     if method == "join":
-        return f"{args[0]}.join({target})"
+        return f"_revl_join({args[0]}, {target})"
     if method == "repeat":
-        return f"({target} * {args[0]})"
+        return f"_revl_repeat({target}, {args[0]})"
     # The prefix/suffix probes (FR-6, docs/stdlib-2.0.md §Str.startsWith):
     # python's startswith/endswith count in code points, the exact semantics.
     if method == "startsWith":
@@ -2741,6 +2848,10 @@ class _ComponentEmitter:
     def _expr(self, expr: Any, where: str) -> str:
         if not isinstance(expr, dict) or "kind" not in expr:
             raise EmitError(f"{where}: malformed expression {expr!r}")
+        if expr["kind"] == "__rendered__":
+            return expr["text"]
+        if expr["kind"] == _CHAIN_KIND:
+            return _chain_text(expr, lambda n: self._expr(n, where))
         # An implicit Int -> Float coercion site inside a component body: the
         # frontend marks it on the node (docs/arithmetic.md), and this renderer
         # (the component stratum's, distinct from the module-level `_expr`
@@ -3053,6 +3164,11 @@ class _ComponentEmitter:
         if kind == "un":
             if expr.get("op") == "!":
                 return f"(not {self._expr(expr.get('operand'), where)})"
+            if expr.get("op") == "~":
+                # Int32 bitwise complement (item 366), same as the module-level
+                # renderer (issue #3866): `~x == -x - 1`, which stays in i32
+                # range for any in-range `x`, so no re-wrap is needed.
+                return f"(~{self._expr(expr.get('operand'), where)})"
             if expr.get("op") == "-":
                 annotated = _annotated_un(expr, lambda n: self._expr(n, where))
                 if annotated is not None:
@@ -3100,7 +3216,9 @@ class _ComponentEmitter:
             if not isinstance(template, str):
                 raise EmitError(f"{where}: format template must be a string")
             args = "".join(", " + self._expr(arg, where) for arg in expr.get("args") or [])
-            return f"{_runtime_ref('fmt')}({template!r}{args})"
+            # issue #3426: the wrapper checks the session's text bound BEFORE
+            # `_revl_fmt` allocates the result (a doubling loop rides this).
+            return f"_revl_format({template!r}{args})"
         if kind == "optfield":
             name = expr.get("name")
             if not isinstance(name, str) or not name.isidentifier():
@@ -4844,9 +4962,6 @@ def _binop(node: dict, render, where: str | None = None) -> str:
     # `+ - * / %` again (issue #2198): spelling these with the host operator
     # is what made `config.a % config.b` come back as python's floored `1`
     # in a `provide` method and the truncated `-1` in a `fn`.
-    chain = _chain_bin(node, render)
-    if chain is not None:
-        return chain
     annotated = _annotated_bin(node, render)
     if annotated is not None:
         return annotated
@@ -5073,11 +5188,17 @@ def _emit_types(types: dict) -> "_Lines":
     all_names = {_ident(name, "type name") for name in types}
     emitted: set[str] = set()
 
-    def _ann(ftype: str) -> str:
-        """Render one field/payload annotation, quoting forward refs."""
+    def _ann(ftype: str, params: frozenset[str] = frozenset()) -> str:
+        """Render one field/payload annotation, quoting forward refs.
+
+        A generic record's own type PARAMETERS are quoted the same way (issue
+        #3844): `type Box[T] = { v: T }` would otherwise emit `class Box: v: T`
+        and Python evaluates class-body annotations at class-definition time,
+        so the module failed to LOAD with `NameError: name 'T' is not defined`
+        before any record update on a `Box[Int]` could even run."""
         rendered = _py_type(ftype)
         mentioned = set(re.findall(r"[A-Za-z_]\w*", ftype))
-        if mentioned & (all_names - emitted):
+        if mentioned & (all_names - emitted) or mentioned & params:
             return repr(rendered)
         return rendered
 
@@ -5087,6 +5208,7 @@ def _emit_types(types: dict) -> "_Lines":
             out.add(0, f"class {name}:")
             if not spec["fields"]:
                 out.add(1, "pass")
+            params = frozenset(spec.get("params") or ())
             for field, ftype in spec["fields"].items():
                 # the field is a class attribute name here (a real Python
                 # identifier), so a keyword-named field is renamed; record
@@ -5094,7 +5216,7 @@ def _emit_types(types: dict) -> "_Lines":
                 # rename never has to agree with a runtime attribute access,
                 # and it stays INJECTIVE so two revl fields can never collapse
                 # onto one annotation (item 165)
-                out.add(1, f"{_mangle_kw(field)}: {_ann(ftype)}")
+                out.add(1, f"{_mangle_kw(field)}: {_ann(ftype, params)}")
             emitted.add(name)
         else:
             out.add(0, f"class {name}:")
@@ -5141,6 +5263,9 @@ def _is_float_expr(node: object) -> bool:
     if kind == "lit":
         value = node.get("value")
         return isinstance(value, float) and not isinstance(value, bool)
+    if kind == _CHAIN_KIND:
+        node = node["steps"][-1]
+        kind = "bin"
     if kind == "bin":
         return node.get("op") == "/" or node.get("operands") == "Float"
     if kind == "un":
@@ -5194,7 +5319,10 @@ def _interp_fstring(parts) -> str:
             pieces.append(f"str({_expr(value)})")
     if not pieces:
         return "''"
-    return "(" + " + ".join(pieces) + ")"
+    # issue #3426: the join is the allocation a doubling loop rides
+    # (`s = `${s}${s}``), so the pieces go through the bound-checked
+    # `_revl_interp`, which checks the total length BEFORE joining.
+    return f"_revl_interp({', '.join(pieces)})"
 
 
 def _arm_source(body: object) -> object:
@@ -5376,6 +5504,8 @@ def _expr(node: dict) -> str:
     global _PY_IN_ARROW
     if isinstance(node, dict) and node.get("kind") == "__rendered__":
         return node["text"]
+    if isinstance(node, dict) and node.get("kind") == _CHAIN_KIND:
+        return _chain_text(node, _expr)
     # An implicit Int -> Float coercion site (docs/arithmetic.md): the
     # frontend marks it, this tier renders the conversion. python would
     # otherwise absorb `3` silently, which is exactly the invisibility the
@@ -6855,6 +6985,14 @@ def _inline_eager_vars(node: Any) -> set:
     kind = node.get("kind")
     if kind == "var":
         return {node.get("name")}
+    if kind == _CHAIN_KIND:
+        # the leaf, then each right operand up to the first short-circuit
+        eager = _inline_eager_vars(node["leaf"])
+        for step in node["steps"]:
+            if step.get("op") in ("&&", "||"):
+                break
+            eager = eager | _inline_eager_vars(step.get("right"))
+        return eager
     if kind == "bin":
         if node.get("op") in ("&&", "||", "??"):
             # the right operand is short-circuited; only the left is guaranteed
@@ -7391,6 +7529,7 @@ def emit(ir: dict) -> str:
     """Lower one IR document to a cordis-py Python module (as source text)."""
     if not isinstance(ir, dict):
         raise EmitError("IR document must be a dict")
+    ir = _flatten_chains(ir)
     _refuse_holes(ir)
     _refuse_validated_externs(ir)
     _check_host_keys(ir)
@@ -7505,6 +7644,9 @@ def emit(ir: dict) -> str:
     # from the `from runtime import …` set. A document with no async timer and
     # no lifecycle test is byte-identical to before (no asyncio import).
     uses_async_timer = any("__asyncio__" in emitter.uses for emitter in emitters)
+    # issue #540: one traversal answers every `_uses_*` gate, including the
+    # issue #3426 import gates below, so the scan is computed once, here.
+    _scan = _scan_uses(ir)
     uses = sorted(
         (set().union(*(emitter.uses for emitter in emitters)) - {"__asyncio__"})
         | _find_host_roots(functions)
@@ -7637,9 +7779,8 @@ def emit(ir: dict) -> str:
         # finds no provider can say the provider's activation raised
         out.add(0, f"_REVL_PROVIDERS = {_render_providers(ir)}")
         out.add(0)
-    # issue #540: one traversal answers every `_uses_*` gate below, in place of
-    # the dozen-plus full-IR walks that dominated emit. Byte-identical output.
-    _scan = _scan_uses(ir)
+    # issue #540: the one traversal above (computed before `uses`) answers
+    # every `_uses_*` gate below. Byte-identical output.
     if _scan.bounded_int:
         out.add(0, "_REVL_I64_MIN = -(2 ** 63)")
         out.add(0, "_REVL_I64_MAX = 2 ** 63 - 1")
@@ -7800,6 +7941,108 @@ def emit(ir: dict) -> str:
         out.add(0, '    """JS-shape split: an empty separator yields 1-char '
                    'strings (py raises)."""')
         out.add(0, "    return list(v) if s == \"\" else v.split(s)")
+        out.add(0)
+    # issue #3426: the in-module memory bound. The session driver sets
+    # `_REVL_MEMORY_BOUND` on the live module while one call runs (a host can
+    # give the session a longest text and a longest list:
+    # `Session(max_text=..., max_list=...)`); the builders below check it
+    # BEFORE allocating, so a call that would pass the bound faults with
+    # `_RevlMemoryBoundError` instead of building the oversized value. Each
+    # piece is emitted only where its operation is used, so a document that
+    # grows nothing is byte-identical to before, and a module exec'd without a
+    # session (no driver ever sets the slot) runs unbounded, exactly as before.
+    if (_scan.builtins & {"concat", "repeat", "push", "join"}
+            or _scan.str_plus or _scan.interp or _scan.format):
+        out.add(0, "_REVL_MEMORY_BOUND = [None, None]  # [max_text, max_list], "
+                   "set by the session driver per call (issue #3426)")
+        out.add(0)
+        out.add(0, "class _RevlMemoryBoundError(MemoryError):")
+        out.add(0, '    """A call built a text or a list past the session\'s '
+                   'configured bound (issue #3426)."""')
+        out.add(0)
+        out.add(0, "def _revl_check_text(n):")
+        out.add(0, "    bound = _REVL_MEMORY_BOUND")
+        out.add(0, "    if bound[0] is not None and n > bound[0]:")
+        out.add(0, "        raise _RevlMemoryBoundError(")
+        out.add(0, "            f'revl: a call built a text of {n} chars, past "
+                   "the session bound '")
+        out.add(0, "            f'of {bound[0]} (Session(max_text=...)); the call "
+                   "faulted '")
+        out.add(0, "            'and the session is unchanged')")
+        out.add(0)
+        out.add(0, "def _revl_check_list(n):")
+        out.add(0, "    bound = _REVL_MEMORY_BOUND")
+        out.add(0, "    if bound[1] is not None and n > bound[1]:")
+        out.add(0, "        raise _RevlMemoryBoundError(")
+        out.add(0, "            f'revl: a call built a list of {n} items, past "
+                   "the session bound '")
+        out.add(0, "            f'of {bound[1]} (Session(max_list=...)); the call "
+                   "faulted '")
+        out.add(0, "            'and the session is unchanged')")
+        out.add(0)
+    if "concat" in _scan.builtins:
+        out.add(0, "def _revl_concat(a, b):")
+        out.add(0, '    """`concat`: a Str joins into a longer text, a List '
+                   'into a longer list; both are checked before the result '
+                   'is built (issue #3426)."""')
+        out.add(0, "    if isinstance(a, str):")
+        out.add(0, "        _revl_check_text(len(a) + len(b))")
+        out.add(0, "    else:")
+        out.add(0, "        _revl_check_list(len(a) + len(b))")
+        out.add(0, "    return a + b")
+        out.add(0)
+    if "repeat" in _scan.builtins:
+        out.add(0, "def _revl_repeat(s, n):")
+        out.add(0, '    """`Str.repeat`, checked before the result is built '
+                   '(issue #3426)."""')
+        out.add(0, "    _revl_check_text(len(s) * n if n > 0 else 0)")
+        out.add(0, "    return s * n")
+        out.add(0)
+    if "push" in _scan.builtins:
+        out.add(0, "def _revl_push(xs, x):")
+        out.add(0, '    """The persistent `List.push`, checked before the '
+                   'copy is built (issue #3426)."""')
+        out.add(0, "    _revl_check_list(len(xs) + 1)")
+        out.add(0, "    return [*xs, x]")
+        out.add(0)
+    if "join" in _scan.builtins:
+        out.add(0, "def _revl_join(sep, xs):")
+        out.add(0, '    """`List.join` on a list of Str, checked before the '
+                   'text is built (issue #3426)."""')
+        out.add(0, "    _revl_check_text(len(sep) * max(0, len(xs) - 1) "
+                   "+ sum(len(x) for x in xs))")
+        out.add(0, "    return sep.join(xs)")
+        out.add(0)
+    if _scan.str_plus:
+        out.add(0, "def _revl_add(a, b):")
+        out.add(0, '    """`+` on two Str is concat, checked before the '
+                   'result is built; any other `+` dispatches on the runtime '
+                   'types (issue #3426)."""')
+        out.add(0, "    if isinstance(a, str) and isinstance(b, str):")
+        out.add(0, "        _revl_check_text(len(a) + len(b))")
+        out.add(0, "        return a + b")
+        out.add(0, "    if isinstance(a, list) and isinstance(b, list):")
+        out.add(0, "        _revl_check_list(len(a) + len(b))")
+        out.add(0, "        return a + b")
+        out.add(0, "    return a + b")
+        out.add(0)
+    if _scan.interp:
+        out.add(0, "def _revl_interp(*pieces):")
+        out.add(0, '    """A backtick template\'s pieces, joined by one call '
+                   'whose total length is checked before the join allocates '
+                   'it (issue #3426), the builder a doubling loop rides."""')
+        out.add(0, "    _revl_check_text(sum(len(p) for p in pieces))")
+        out.add(0, '    return "".join(pieces)')
+        out.add(0)
+    if _scan.format:
+        out.add(0, "def _revl_format(template, *args):")
+        out.add(0, '    """A component-body template: the bound is checked '
+                   '(conservatively, on the template plus its stringified '
+                   'args) before `_revl_fmt` allocates the result '
+                   '(issue #3426)."""')
+        out.add(0, "    _revl_check_text(len(template) + "
+                   "sum(len(str(a)) for a in args))")
+        out.add(0, "    return _revl_fmt(template, *args)")
         out.add(0)
     if "to_int" in _scan.builtins:
         # FR-9, docs/stdlib-2.0.md §Str.to_int: total on the ASCII digits with

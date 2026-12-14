@@ -156,7 +156,7 @@ def test_module_imports_and_externs_reach_the_ir(consumer_ir):
     expected = {
         "value_kind", "value_is_null", "value_field", "value_opt", "value_has",
         "value_list", "value_at", "value_children", "value_len",
-        "value_str", "value_int", "value_bool", "value_keys",
+        "value_str", "value_int", "value_float", "value_bool", "value_keys",
     }
     assert set(names) == expected
     assert names["value_kind"]["returns"] == "Str"
@@ -164,6 +164,7 @@ def test_module_imports_and_externs_reach_the_ir(consumer_ir):
     assert names["value_list"]["returns"] == "List[Value]"
     assert names["value_opt"]["returns"] == "Opt[Value]"
     assert names["value_keys"]["returns"] == "List[Str]"
+    assert names["value_float"]["returns"] == "Float"
     # py, ts, and rs are all shipped now: item 368 made the module two-tier (py +
     # ts, the wire tiers), and item 391 / #106 added the rs tier — every accessor
     # walks a `serde_json::Value` boxed in `cordis::Value` (as stdlib/json.rvl

@@ -41,6 +41,7 @@ from __future__ import annotations
 import re
 
 from .errors import RevlError
+from .resources import acquire_return_is_nominal_handle
 
 # ---------------------------------------------------------------- type mapping
 
@@ -94,10 +95,16 @@ class _Exporter:
         self.types: dict = ir.get("types") or {}
         # a resource type is one an `extern acquire` returns — the same verdict
         # distribute.py reads (a handle that crosses by proxy, not by copy)
+        # issue #3855: only a NOMINAL opaque handle is a resource. A
+        # Unit-returning acquire (`extern acquire fn x_shut(...) -> Unit undo
+        # settled()`, the stdlib's release spelling, and the destructor
+        # `revl import wit` mints per resource) is not a handle, so `Unit` must
+        # not land in the resource set and emit a bogus `resource unit { ... }`.
         self.acquire: dict[str, dict] = {
             ext["returns"]: ext
             for ext in ir.get("externs") or []
-            if ext.get("class") == "acquire" and ext.get("returns")
+            if ext.get("class") == "acquire"
+            and acquire_return_is_nominal_handle(ext.get("returns"))
         }
         self.resources: set[str] = set(self.acquire)
         self.notes: list[str] = []

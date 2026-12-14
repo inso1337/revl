@@ -57,9 +57,10 @@ from __future__ import annotations
 from .admission import (_caps_widen, _handoff_compatible, _service_compatible,
                         _service_equal, _service_from_ir)
 from .adapt import bridge_plan
-from .audit_diff import (audit_report, diff_backends, diff_capability_scopes,
-                         diff_cardinality, diff_crossings, diff_inverses,
-                         diff_recovery, diff_registers)
+from .audit_diff import (audit_report, diff_backends, diff_bodies,
+                         diff_capability_scopes, diff_cardinality,
+                         diff_crossings, diff_inverses, diff_recovery,
+                         diff_registers)
 from .compiler import _running_handoffs
 from .composition_diff import _components, _realm
 from .composition_diff import diff as composition_diff
@@ -395,6 +396,7 @@ def authority(old_ir: dict, new_ir: dict) -> dict:
     crossings = diff_crossings(before, after)
     scopes = diff_capability_scopes(before, after)
     backends = diff_backends(before, after)
+    bodies = diff_bodies(before, after)
     registers = diff_registers(before, after)
     cardinality = diff_cardinality(before, after)
     recovery = diff_recovery(before, after)
@@ -404,6 +406,7 @@ def authority(old_ir: dict, new_ir: dict) -> dict:
     widened += list(crossings.get("reach_weakened") or [])
     widened += list(scopes.get("scope_widened") or [])
     widened += list(backends.get("backends_added") or [])
+    widened += list(bodies.get("bodies_replaced") or [])
     widened += list(registers.get("registers_weakened") or [])
     widened += list(cardinality.get("cardinality_widened") or [])
     widened += list(recovery.get("recovery_dropped") or [])

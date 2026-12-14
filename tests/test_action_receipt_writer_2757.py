@@ -587,7 +587,10 @@ def test_revl_run_receipts_a_failed_crossing_as_failed_and_replaces_a_stale_chai
     proc = _revl("run", "agent.rvl", "--once", "--wal", "run.wal",
                  "--receipts-out", "chain.json", "--receipts-worker", "w-1",
                  "--receipts-key", str(key), cwd=tmp_path)
-    assert proc.returncode == 0, (proc.stdout + proc.stderr)[-3000:]
+    # issue #3436: a run whose component ended FAILED exits nonzero and names
+    # it; the receipts are still written
+    assert proc.returncode == 1, (proc.stdout + proc.stderr)[-3000:]
+    assert "component(s) FAILED: Agent" in proc.stderr
     # the stale file was replaced by this run's own chain, and nothing partial
     chain = json.loads(stale.read_text(encoding="utf-8"))
     assert chain["kind"] == R.CHAIN_KIND and chain["count"] == 2

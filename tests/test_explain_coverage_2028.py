@@ -193,7 +193,7 @@ def test_an_emitted_code_names_the_rewrite_that_satisfies_it():
     answered for and is not already a guarantee code is one of these, the 26
     that answered "no diagnostic code" before #2028 plus every code a later
     slice adds to the roster (`UNKNOWN_ARTIFACT` and `STALE_ARTIFACT`, #2852;
-    `MCP-ATTESTATION`, #2990; `UNKNOWN_REPAIR` and `STALE_REPAIR`, #2855; `SESSION_BUSY`, #3380; `SERVED_SURFACE_CHANGED`, #3430)."""
+    `MCP-ATTESTATION`, #2990; `UNKNOWN_REPAIR` and `STALE_REPAIR`, #2855; `SESSION_BUSY`, #3380; `SERVED_SURFACE_CHANGED`, #3430; `ARGS`, #3345)."""
     newly = sorted(COVERED - set(dg.GUARANTEES))
     assert len(newly) == 34, newly
     for code in newly:
