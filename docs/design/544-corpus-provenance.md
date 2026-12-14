@@ -173,10 +173,10 @@ The floor is the minimum percent of a corpus that must remain independent of
 generation 1 and up. **The values are an operator decision** and live in the
 manifest, not in code. The reasoning behind the ones recorded: the oracle's
 boundary programs carry the most evidential weight per document and are held
-tightest, at 84% (85% until #FLOORS); the per-tier emit corpora are the ones a
+tightest, at 84% (85% until #4007); the per-tier emit corpora are the ones a
 loop grows fastest, since a generation that lands a lowering lands a document
 that reaches it, so they get the most headroom at 75% (73% for go and rust
-since #FLOORS); the aggregate census sits between them.
+since #4007); the aggregate census sits between them.
 
 The oracle's floor was 90% until #2640. Each self-host parity case a fix adds
 is one more loop-authored document, so its share of the corpus falls with every
@@ -187,7 +187,7 @@ own work is not re-declared pre-loop to buy back independence. At the time of
 the change the corpus read 51 model of 433 total, 382 independent, 88.2%
 against the 85 floor.
 
-Three floors moved again in #FLOORS, as an explicit operator decision, and
+Three floors moved again in #4007, as an explicit operator decision, and
 again the declarations did not. Each corpus crossed its floor by gaining new
 generation-1 documents, not by losing a generation-0 one:
 
@@ -205,7 +205,7 @@ generation-1 documents, not by losing a generation-0 one:
 
 At today's counts the old floors come back with 3 more generation-0
 documents in the go corpus, 5 in the rust corpus and 4 in the oracle. Every
-new document is generation 1, so that is a decision #FLOORS tracks, and no
+new document is generation 1, so that is a decision #4007 tracks, and no
 existing document is re-declared pre-loop to get there.
 
 The floor is evaluated **per corpus**, never in aggregate. A tier whose corpus
