@@ -636,7 +636,9 @@ def test_a_broken_inverse_leaves_the_write_and_is_caught(tmp_path, broken):
     result, rows = _run_teeth(tmp_path, broken)
     assert result.returncode == 1, result.stdout + result.stderr
     assert f"FAIL {_TEETH_TITLES[broken]}" in result.stdout, result.stdout
-    assert "assertion failed" in result.stdout
+    # the failed assert is named as written, with what each side was
+    assert ": assert " in result.stdout
+    assert "\n  left  = " in result.stdout and "\n  right = " in result.stdout
     for other, title in _TEETH_TITLES.items():
         if other != broken:
             assert f"PASS {title}" in result.stdout, title

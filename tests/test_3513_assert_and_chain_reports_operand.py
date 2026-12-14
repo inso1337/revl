@@ -6,20 +6,24 @@ expression, no operand, no values — while a single comparison printed both
 sides. The author had to split the line into two `assert`s and rerun to learn
 which half failed.
 
-At lowering, a top-level `&&` chain in an `assert` is now split into one
-assert step per operand (left to right), so each failure reports the first
-false operand exactly as a single comparison does (`b == 2`, `left = 1`,
-`right = 2` on the py tier). Short-circuit semantics are unchanged — the
-first false operand's assert raises first. Single comparisons and bare Bool
-exprs are lowered exactly as before (one step, same shape).
+At lowering, a top-level `&&` chain in an `assert` is split into one assert
+step per operand (left to right). Every step keeps the whole chain as
+`source` and adds its own `operand` text, so the failure shows the chain,
+names the first false operand under it (`failed: b == 2`) and gives that
+operand's values exactly as a single comparison does (`left = 1`,
+`right = 2`). Short-circuit semantics are unchanged: the first false operand's
+assert raises first. Single comparisons and bare Bool exprs are lowered
+exactly as before (one step, no `operand` key).
 
-Checked here (py tier via run_py):
-  * the issue's exact repro: `assert a == 1 && b == 2` fails with `b == 2`
-    and both values in the message;
+Checked here (py tier via run_py, ts tier via run_ts):
+  * the issue's exact repro: `assert a == 1 && b == 2` fails with the chain,
+    `failed: b == 2` and both values in the message;
   * a three-operand chain reports the FIRST false operand;
   * a passing `&&` chain passes;
   * a single comparison still reports as before;
-  * the IR for a non-`&&` assert is one assert step, unchanged.
+  * the IR for a non-`&&` assert is one assert step, unchanged;
+  * an ordering or bare Bool operand is named on both tiers;
+  * a `lifecycle test` body splits the same way.
 """
 
 from __future__ import annotations
@@ -55,17 +59,18 @@ def test_issue_repro_reports_the_false_operand_with_values(capsys):
         "  assert a == 1 && b == 2\n"
         "}\n", capsys)
     assert verdict == "fail"
-    # the failure line quotes the false operand alone, not the whole chain
-    assert "f.rvl:5: assert b == 2\n" in out, out
-    assert "a == 1 &&" not in out, out
-    assert "left  = 1" in out and "right = 2" in out, out
+    # the chain as written, then the operand that was false and its values
+    assert ("FAIL and: f.rvl:5: assert a == 1 && b == 2\n"
+            "  failed: b == 2\n"
+            "  left  = 1\n"
+            "  right = 2\n") in out, out
 
 
 def test_three_operand_chain_reports_the_first_false_one(capsys):
     _, verdict, out = _run(
         "test \"chain\" { assert 1 == 1 && 2 == 2 && 3 == 4 }\n", capsys)
     assert verdict == "fail"
-    assert "3 == 4" in out, out
+    assert "  failed: 3 == 4\n" in out, out
     assert "left  = 3" in out and "right = 4" in out, out
 
 
@@ -73,7 +78,7 @@ def test_second_operand_false_reports_the_second(capsys):
     _, verdict, out = _run(
         "test \"chain\" { assert 1 == 1 && 2 == 3 }\n", capsys)
     assert verdict == "fail"
-    assert "2 == 3" in out, out
+    assert "  failed: 2 == 3\n" in out, out
 
 
 def test_passing_and_chain_passes(capsys):
@@ -92,6 +97,9 @@ def test_single_comparison_unchanged(capsys):
     assert len(steps) == 1
     assert steps[0]["step"] == "assert" and "expr" in steps[0]
     assert steps[0]["line"] == 1 and steps[0]["source"] == "1 == 2"
+    # a single comparison is not a chain: nothing to name, no `failed:` line
+    assert "operand" not in steps[0]
+    assert "failed:" not in out, out
 
 
 def test_and_chain_splits_into_one_step_per_operand(capsys):
@@ -101,14 +109,22 @@ def test_and_chain_splits_into_one_step_per_operand(capsys):
     steps = [s for t in ir["tests"] for s in t["body"] if s["step"] == "assert"]
     assert len(steps) == 3
     assert all(s["step"] == "assert" and "expr" in s for s in steps)
+    # every step keeps the statement's own source and line, plus its operand
+    assert [(s["line"], s["source"], s["operand"]) for s in steps] == [
+        (1, "1 == 1 && 2 == 2 && 3 == 3", "1 == 1"),
+        (1, "1 == 1 && 2 == 2 && 3 == 3", "2 == 2"),
+        (1, "1 == 1 && 2 == 2 && 3 == 3", "3 == 3")]
 
 
 def test_bare_bool_operand_in_chain_stays_plain(capsys):
-    ir, verdict, _ = _run(
+    ir, verdict, out = _run(
         "test \"b\" { let flag = false\n assert 1 == 1 && flag }\n", capsys)
     assert verdict == "fail"
     steps = [s for t in ir["tests"] for s in t["body"] if s["step"] == "assert"]
     assert len(steps) == 2
+    # a non-comparison operand is named, with no values to show
+    assert "FAIL b: f.rvl:2: assert 1 == 1 && flag\n  failed: flag\n" in out, out
+    assert "left  =" not in out, out
 
 
 def _chain_program(x: int, y: int) -> str:
@@ -123,49 +139,132 @@ def _chain_program(x: int, y: int) -> str:
 
 
 def test_each_operand_names_itself_on_py(capsys):
-    """Which operand was false is in the failure line: two programs failing
-    on different operands of the same chain print different lines."""
+    """Which operand was false is in the failure: two programs failing on
+    different operands of the same chain print the same chain and a
+    different `failed:` line."""
     _, verdict, first = _run(_chain_program(2, 1), capsys)
     assert verdict == "fail"
     _, verdict, second = _run(_chain_program(1, 2), capsys)
     assert verdict == "fail"
-    assert "f.rvl:6: assert x == 1\n" in first, first
-    assert "y == 1" not in first, first
-    assert "f.rvl:6: assert y == 1\n" in second, second
-    assert "x == 1" not in second, second
+    head = "f.rvl:6: assert x == 1 && y == 1\n"
+    assert head + "  failed: x == 1\n" in first, first
+    assert "failed: y == 1" not in first, first
+    assert head + "  failed: y == 1\n" in second, second
+    assert "failed: x == 1" not in second, second
+
+
+def _ts_failure(source: str, capsys) -> str:
+    """The failure vitest reports for the one failing test (its report is on
+    stdout): the `AssertionError:` line and the lines of the emitted message
+    under it. vitest also prints a code frame holding every `expect`, which
+    is not read here. run_ts sets `CI`, and under `CI` vitest colours that
+    line (`\x1b[31m\x1b[1mAssertionError\x1b[22m:`), so the escapes go
+    before the line is matched."""
+    verdict, detail = run_ts(compile_source(source, "f.rvl"))
+    out = capsys.readouterr().out
+    if verdict == "skip":
+        pytest.skip(detail)
+    assert verdict == "fail", detail
+    lines = _ANSI.sub("", out + detail).splitlines()
+    starts = [k for k, ln in enumerate(lines)
+              if ln.strip().startswith("AssertionError:")]
+    assert starts, out + detail
+    return "\n".join(ln.strip() for ln in lines[starts[0]:starts[0] + 4])
 
 
 def test_each_operand_names_itself_on_ts(capsys):
-    """The same two programs on the ts tier (vitest's report on stdout)."""
-    outs = []
-    for x, y in ((2, 1), (1, 2)):
-        verdict, detail = run_ts(compile_source(_chain_program(x, y), "f.rvl"))
-        out = capsys.readouterr().out
-        if verdict == "skip":
-            pytest.skip(detail)
-        assert verdict == "fail", detail
-        # vitest also prints a code frame holding every `expect`; the
-        # failure itself is its `AssertionError:` line. run_ts sets `CI`, and
-        # under `CI` vitest colours that line
-        # (`\x1b[31m\x1b[1mAssertionError\x1b[22m:`), so the escapes go
-        # before the line is matched.
-        plain = _ANSI.sub("", out + detail)
-        failed = [ln.strip() for ln in plain.splitlines()
-                  if ln.strip().startswith("AssertionError:")]
-        assert failed, out + detail
-        outs.append("\n".join(failed))
-    first, second = outs
-    assert "f.rvl:6: assert x == 1" in first and "y == 1" not in first, first
-    assert "f.rvl:6: assert y == 1" in second and "x == 1" not in second, second
+    """The same two programs on the ts tier."""
+    first = _ts_failure(_chain_program(2, 1), capsys)
+    second = _ts_failure(_chain_program(1, 2), capsys)
+    head = "AssertionError: f.rvl:6: assert x == 1 && y == 1\n"
+    assert first.startswith(head + "failed: x == 1\nleft  = 2\nright = 1"), first
+    assert second.startswith(head + "failed: y == 1\nleft  = 2\nright = 1"), second
 
 
 def test_parenthesised_chain_operands_keep_their_own_text(capsys):
     """A parenthesised `&&` inside the chain flattens like the rest, and each
-    of its operands still quotes its own text and line."""
+    of its operands still names its own text. The chain that crosses a line
+    reads on one line, at the line of its `assert`."""
     ir, verdict, out = _run(
         "test \"p\" { assert (1 == 1 && 2 == 2) &&\n  3 == 4 }\n", capsys)
     assert verdict == "fail"
     steps = [s for t in ir["tests"] for s in t["body"] if s["step"] == "assert"]
-    assert [(s["line"], s["source"]) for s in steps] == [
-        (1, "1 == 1"), (1, "2 == 2"), (2, "3 == 4")]
-    assert "f.rvl:2: assert 3 == 4\n" in out, out
+    chain = "(1 == 1 && 2 == 2) && 3 == 4"
+    assert [(s["line"], s["source"], s["operand"]) for s in steps] == [
+        (1, chain, "1 == 1"), (1, chain, "2 == 2"), (1, chain, "3 == 4")]
+    assert f"f.rvl:1: assert {chain}\n  failed: 3 == 4\n" in out, out
+
+
+_MIXED = (
+    "fn one() -> Int { return 1 }\n"
+    "test \"mixed\" {\n"
+    "  let a = one()\n"
+    "  let ok = a == %d\n"
+    "  assert ok && a > %d\n"
+    "}\n")
+
+
+def test_ordering_operand_is_named_with_its_values_on_py(capsys):
+    _, verdict, out = _run(_MIXED % (1, 1), capsys)
+    assert verdict == "fail"
+    assert ("FAIL mixed: f.rvl:5: assert ok && a > 1\n"
+            "  failed: a > 1\n"
+            "  left  = 1\n"
+            "  right = 1\n") in out, out
+
+
+def test_ordering_operand_is_named_with_its_values_on_ts(capsys):
+    """An ordering is not an equality, so in a test body it keeps vitest's
+    truthy matcher; the message still names the operand and both values."""
+    message = _ts_failure(_MIXED % (1, 1), capsys)
+    assert message.startswith(
+        "AssertionError: f.rvl:5: assert ok && a > 1\n"
+        "failed: a > 1\n"
+        "left  = 1\n"
+        "right = 1"), message
+
+
+def test_bare_bool_operand_is_named_on_ts(capsys):
+    message = _ts_failure(_MIXED % (2, 0), capsys)
+    assert message.startswith(
+        "AssertionError: f.rvl:5: assert ok && a > 0\n"
+        "failed: ok"), message
+    assert "left  =" not in message, message
+
+
+_LIFECYCLE = (
+    "service Box { fn n() -> Int }\n"
+    "component BoxC provides box: Box {\n"
+    "  provide box { fn n() = 1 }\n"
+    "}\n"
+    "lifecycle test \"life\" {\n"
+    "  load BoxC\n"
+    "  let k = call box.n()\n"
+    "  assert k == 1 &&\n"
+    "    k == 2\n"
+    "  unload BoxC\n"
+    "}\n")
+
+
+def test_lifecycle_body_splits_the_chain_like_a_plain_test():
+    """A `lifecycle test` body lowers the chain to the same steps: one per
+    operand, in place, each with the chain on one line and its own operand."""
+    ir = compile_source(_LIFECYCLE, "f.rvl")
+    body = ir["tests"][0]["body"]
+    assert [s["step"] for s in body] == [
+        "load", "call", "assert", "assert", "unload"]
+    steps = [s for s in body if s["step"] == "assert"]
+    assert [(s["file"], s["line"], s["source"], s["operand"]) for s in steps] == [
+        ("f.rvl", 8, "k == 1 && k == 2", "k == 1"),
+        ("f.rvl", 8, "k == 1 && k == 2", "k == 2")]
+    assert [s["expr"]["right"]["value"] for s in steps] == [1, 2]
+
+
+def test_lifecycle_chain_names_the_operand_on_ts(capsys):
+    """The ts lifecycle driver renders the assert as a plain test does."""
+    message = _ts_failure(_LIFECYCLE, capsys)
+    assert message.startswith(
+        "AssertionError: f.rvl:8: assert k == 1 && k == 2\n"
+        "failed: k == 2\n"
+        "left  = 1\n"
+        "right = 2"), message

@@ -49,6 +49,15 @@ fn asserts(a: Int, b: Int, ok: Bool) {
   assert ok
   return
 }
+// issue #3513: in a test body an ordering and a bare condition keep the truthy
+// matcher, and each operand of a `&&` chain is checked and named on its own.
+test "an ordering, a bare condition and a chain of them" {
+  let n = lengths("ab", [1])
+  let ok = n == 3
+  assert n > 2
+  assert ok && n < 4 &&
+    n == 3
+}
 fn destructured(r: Row, xs: List[Int]) -> Int {
   let { x } = r
   let [head, ...rest] = xs
