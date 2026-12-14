@@ -7041,7 +7041,7 @@ type EvlR = { msg: Str, line: Int, bound: List[Str] }
 // "acquire_fn" is the module-`fn` value walk, which `where` words per fn and
 // which keeps the lexical scope the reference's fn walk now keeps.
 type EvlX = { cx: Ctx, sn: List[Str], mode: Str, aq: List[Str], where: Str,
-              maps: List[Str] }
+              maps: List[Str], wit: List[Str] }
 
 fn evl_hit(n: Str, x: EvlX, bound: List[Str]) -> Str {
   if (evl_acq(x)) {
@@ -7114,12 +7114,25 @@ fn acquire_call_msg(n: Str) -> Str {
     .concat("` cannot be called inside a provide-method body, where only `spawn` may be acquired; its declared `undo` teardown would be dropped, leaving the acquisition irreversible (G4)")
 }
 
-// A bound `effect` in a provide-method body that is neither a `spawn` nor a
-// result-declared verb on a host `Map` (lower.py `_lower_provide`'s LetEffect
-// arm, items 386 and 397).
-fn evl_direct_acquire(kind: Str, bind: Str, target: Str, e: Expr, x: EvlX) -> Bool {
+// A bound `effect` in a provide-method body that is neither a `spawn`, nor a
+// result-declared verb on a host `Map`, nor a call to a `witnessed` extern
+// (lower.py `_lower_provide`'s LetEffect arm, items 386 and 397, issue #3838).
+fn evl_direct_acquire(kind: Str, bind: Str, target: Str, e: Expr, x: EvlX,
+                      bound: List[Str]) -> Bool {
   return x.mode == "acquire" && kind == "effect" && bind != ""
     && target == "" && host_write_verb(e, x.maps) != "insert_if_absent"
+    && !witnessed_root(e, x.wit, bound)
+}
+
+// Issue #3838: the acquisition ROOT is a call whose bare callee names a
+// `witnessed` extern (the reference's `fn` node named in
+// `env.witnessed_externs`). Its bind is the extern's checked `Result`, not a
+// handle, and the declared inverse is registered on `Ok` as for the statement
+// form. A binding in scope under that name is the binding, not the extern, so
+// the call keeps the refusal: the fail-closed direction.
+fn witnessed_root(e: Expr, wit: List[Str], bound: List[Str]) -> Bool {
+  let n = bare_callee(e)
+  return n != "" && contains(wit, n) && !contains(bound, n)
 }
 
 fn evl_list(xs: List[Expr], i: Int, x: EvlX, bound: List[Str]) -> Str {
@@ -7230,7 +7243,7 @@ fn evl_stmts(ss: List[Stmt], i: Int, x: EvlX, bound: List[Str], marks: List[Int]
   if (k == "skip" && starts_with(s.edge, "pat:")) {
     return evl_stmts(ss, i + 1, x, bound.push(s.edge.slice(4, s.edge.length())), marks)
   }
-  if (evl_direct_acquire(k, s.bind, s.spawnTarget, s.e, x)) {
+  if (evl_direct_acquire(k, s.bind, s.spawnTarget, s.e, x, evl_visible(bound))) {
     return { msg: "only `spawn` may be acquired inside a provide-method body",
              line: s.line, bound: bound }
   }
@@ -7239,7 +7252,7 @@ fn evl_stmts(ss: List[Stmt], i: Int, x: EvlX, bound: List[Str], marks: List[Int]
   // re-mint rule judges a call there), so it is not a stray call
   let xs: EvlX = x.mode == "acquire" && k == "undo"
     ? { cx: x.cx, sn: x.sn, mode: "acquire_undo", aq: x.aq, where: x.where,
-        maps: x.maps } : x
+        maps: x.maps, wit: x.wit } : x
   let r = x.mode == "acquire" && k == "effect" ? evl_root(s.e, x, seen)
     : evl_expr(s.e, xs, seen)
   if (r != "") { return { msg: r, line: s.line, bound: bound } }
@@ -7257,7 +7270,7 @@ fn evl_any(sn: List[Str], cx: Ctx, i: Int) -> Bool {
 // provide method from setup's bindings plus its own parameters.
 fn evl_component(comp: CompD, cx: Ctx) -> Verd {
   let x: EvlX = { cx: cx, sn: cx.scopeNames, mode: "emission", aq: [], where: "",
-                  maps: [] }
+                  maps: [], wit: [] }
   if (!evl_any(x.sn, cx, 0)) { return no_verd() }
   let s = evl_stmts(comp.setup, 0, x, [], [])
   if (s.msg != "") {
@@ -7286,14 +7299,15 @@ fn evl_component(comp: CompD, cx: Ctx) -> Verd {
 // Setup's bindings are still in scope in every method, so they are collected
 // first (an empty `aq` makes that walk a no-op that only reports `bound`). The
 // walk also judges the direct acquisition, which needs no `acquire` extern.
-fn aqv_component(comp: CompD, cx: Ctx, aq: List[Str]) -> Verd {
+fn aqv_component(comp: CompD, cx: Ctx, aq: List[Str], wit: List[Str]) -> Verd {
   let where = "inside a provide-method body, where only `spawn` may be acquired"
   // setup is walked only for its bindings (`aq` empty): a mode that judges no
   // statement of its own, so the activation body keeps its direct acquisition
-  let x0: EvlX = { cx: cx, sn: [], mode: "acquire_fn", aq: [], where: where, maps: [] }
+  let x0: EvlX = { cx: cx, sn: [], mode: "acquire_fn", aq: [], where: where, maps: [],
+                   wit: [] }
   let s = evl_stmts(comp.setup, 0, x0, [], [])
   let x: EvlX = { cx: cx, sn: [], mode: "acquire", aq: aq, where: where,
-                  maps: map_handles(comp.setup, 0, []) }
+                  maps: map_handles(comp.setup, 0, []), wit: wit }
   var pi = 0
   while (pi < comp.provs.length()) {
     let ms = comp.provs[pi].methods
@@ -7327,7 +7341,7 @@ fn aqv_fns(pg: Prog, aq: List[Str], base: Ctx) -> Verd {
     if (!f.isEmExtern && !f.isAsyncExtern) {
       let x: EvlX = { cx: base, sn: [], mode: "acquire_fn", aq: aq,
                       where: "in the body of fn `".concat(f.name).concat("`"),
-                      maps: [] }
+                      maps: [], wit: [] }
       let r = evl_stmts(f.body, 0, x, param_names(f.params), [])
       if (r.msg != "") { return mk_verd(tagged("G4", r.msg), r.line) }
     }
@@ -9506,6 +9520,17 @@ fn mth_type_verdict(body: List[Stmt], i: Int, env: List[Bind], cx: Ctx,
     var bound = tk_solid(s.bindTy, env)
     if (bound == "") { bound = tk_solid(ct_stmt_req_ret(s.e, cx), env) }
     if (bound == "" && !ct_crossing(s)) { bound = r.ty }
+    // issue #3838: a call to a `witnessed` extern bound in a provide method
+    // names the extern's declared `Result`, which the reference writes into
+    // `type_env` (`_lower_provide`'s LetEffect arm), so a later `return` or
+    // `match` on it is checked. Any other bare-callee acquisition bound in a
+    // method is refused at its own statement by `aqv_component`, the earlier
+    // line, so the type read here never decides a program on its own.
+    if (bound == "" && mname != "" && s.kind == "effect"
+        && bare_callee(s.e) != "") {
+      let w = tk_infer(s.e, env)
+      if (w.v == "") { bound = w.ty }
+    }
     if (bound != "") { next = tenv_put(env, s.bind, bound) }
     next = hv_bind(next, s)
   }
@@ -22966,7 +22991,7 @@ fn collect_nonlink(ts: List[Token], pg: Prog, hands: List[MHand],
         // issue #2972: the same lexical walk in its acquire mode, over the
         // provide-method bodies only (`aqv_component`)
         let cv = effect_stmt_or(evl_component(comp, cx),
-                                effect_stmt_or(aqv_component(comp, cx, aqNames),
+                                effect_stmt_or(aqv_component(comp, cx, aqNames, wit),
                                                check_component(comp, cx, gtys,
                                                                pg.fns, ts),
                                                comp.line),
@@ -30286,7 +30311,20 @@ fn cir_method_stmts(ts: List[Token], lo: Int, hi: Int, cx: CCtx, sc: List[Bind],
     if (is_bad(acq.e)) { return cir_fail_why(ts, lo, "an `effect` bracket's acquisition") }
     let ae = cir_expr(acq.e, sc, hostSc, cx_at(cx, tkc(ts, lo + 4).line))
     if (!ae.ok) { return cir_fail_why(ts, lo, "an `effect` bracket's acquisition outside the producer's expression surface") }
-    if (!atw(ts, acq.i, "undo")) { return cir_fail_why(ts, lo, "an `effect` bracket without `undo`") }
+    if (!atw(ts, acq.i, "undo")) {
+      // issue #3838: a bound call to a `witnessed` extern. The step is the
+      // statement form's plus `bind`, with no `undo` key: the accumulator
+      // registers the extern's DECLARED inverse on `Ok` (`_lower_effect_step`).
+      // The bind is the extern's `Result`, a value, so it never joins `hostSc`.
+      if (!is_witnessed_acq(acq.e, cx) || !starts_with(ae.js, "{\"kind\": \"fn\"")) {
+        return cir_fail_why(ts, lo, "an `effect` bracket without `undo`")
+      }
+      let wsc = sc.push({ name: name, ty: value_ty(acq.e, cenv_ir(cx, sc)) })
+      let wstep = "{\"step\": \"let-effect\", \"acquire\": ".concat(ae.js)
+        .concat(", \"bind\": ").concat(jstr(name)).concat("}")
+      let wacc = acc == "" ? wstep : acc.concat(", ").concat(wstep)
+      return cir_method_stmts(ts, acq.i, hi, cx, wsc, hostSc, wacc, top)
+    }
     let sc2 = sc.push({ name: name, ty: value_ty(acq.e, cenv_ir(cx, sc)) })
     let hostSc2 = starts_with(ae.js, "{\"kind\": \"host\"") ? hostSc.push(name) : hostSc
     let und = expr_at(ts, acq.i + 1)
@@ -40126,6 +40164,37 @@ test "a withdrawn provision a retained running consumer requires is refused" {
     == "G2|this admission withdraws the running provider of `db` (`Old`) and nothing provides it again, but the running component `Store` still requires it (G2)"
 }
 
+test "a witnessed effect bound in a provide method is admitted" {
+  // issue #3838: the bind names the extern's checked `Result`, not a handle
+  let v = admit_src("""type E = { code: Str }
+extern pure fn unput(k: Str) -> Unit = @py { return }
+extern witnessed[store] fn put_w(k: Str) -> Result[Str, E]
+  undo unput(result) = @py { return Ok(k) }
+service W { emission fn put(k: Str) -> Result[Str, E] }
+component C provides w: W {
+  provide w { fn put(k) {
+      let r = effect put_w(k)
+      return r
+  } }
+}""")
+  assert v == ""
+}
+
+test "a witnessed effect bound in a provide method is held to its declared result" {
+  let v = admit_src("""type E = { code: Str }
+extern pure fn unput(k: Str) -> Unit = @py { return }
+extern witnessed[store] fn put_w(k: Str) -> Result[Str, E]
+  undo unput(result) = @py { return Ok(k) }
+service W { emission fn put(k: Str) -> Bool }
+component C provides w: W {
+  provide w { fn put(k) {
+      let r = effect put_w(k)
+      return r
+  } }
+}""")
+  assert v == "T1|`put` returns expects `Bool`, got `Result[Str, E]`"
+}
+
 test "a witnessed effect with a site undo in the activation body is refused (G4)" {
   let v = admit_src("""type E = { code: Str }
 extern pure fn unput(k: Str) -> Unit = @py {
@@ -41162,6 +41231,22 @@ test "lower_to_ir lowers a typed provide-method arithmetic body (name/id, operan
   // its host operator.
   assert lower_to_ir("""service Calc { fn add(a: Int, b: Int) -> Int } component A provides calc: Calc { provide calc { fn add(a, b) = a + b } }""")
     == """{"ir_version": 1, "services": {"Calc": {"methods": {"add": {"params": [{"name": "a", "type": "Int"}, {"name": "b", "type": "Int"}], "returns": "Int", "emission": false}}}}, "components": [{"name": "A", "source": "<string>", "config": [], "requires": {}, "provides": {"calc": "Calc"}, "body": [{"step": "provide", "name": "calc", "service": "Calc", "methods": [{"name": "add", "params": ["a", "b"], "body": [{"step": "return", "expr": {"kind": "bin", "op": "+", "left": {"kind": "name", "id": "a"}, "right": {"kind": "name", "id": "b"}, "operands": "Int"}}]}]}]}]}"""
+}
+
+test "lower_to_ir lowers a witnessed effect bound in a provide method" {
+  // issue #3838: the statement form's step plus `bind`, with no `undo` key
+  assert str_has(lower_to_ir("""type E = { code: Str }
+extern pure fn unput(k: Str) -> Unit = @py { return }
+extern witnessed[store] fn put_w(k: Str) -> Result[Str, E]
+  undo unput(result) = @py { return Ok(k) }
+service W { emission fn put(k: Str) -> Result[Str, E] }
+component C provides w: W {
+  provide w { fn put(k) {
+      let r = effect put_w(k)
+      return r
+  } }
+}"""),
+    "\"body\": [{\"step\": \"let-effect\", \"acquire\": {\"kind\": \"fn\", \"name\": \"put_w\", \"args\": [{\"kind\": \"name\", \"id\": \"k\"}]}, \"bind\": \"r\"}, {\"step\": \"return\", \"expr\": {\"kind\": \"name\", \"id\": \"r\"}}]")
 }
 
 test "lower_to_ir lowers an arrow bound in a provide method" {

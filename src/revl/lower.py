@@ -3383,7 +3383,9 @@ _R0_WITNESS_HINT = (
     "A write that can fail and must be reversible is `witnessed`, not "
     "`acquire`: see `stdlib/fs.rvl` `write` (`-> Result[WriteWitness, "
     "FsError] undo restore(result)`); the `Ok` value is the witness the "
-    "inverse receives, and the inverse is an `acquire ... undo settled()`")
+    "inverse receives, and the inverse is an `acquire ... undo settled()`. "
+    "Its call may be bound, in an activation body or a provide method "
+    "(`let r = effect write(name, text)`), to match or return the outcome")
 _R0_WITNESS_PLAIN = (
     "An acquire must return a handle, not a Result. For a write that can "
     "fail and must be undone, declare a witnessed extern instead, like "
@@ -3392,7 +3394,9 @@ _UNDO_WITNESS_HINT = (
     "The extern's parameters are not captured by its teardown. Put what the "
     "inverse needs into the returned value: for a fallible write, a "
     "`witnessed` extern whose `Ok` witness records the preimage, as "
-    "`stdlib/fs.rvl` `write`/`restore` do")
+    "`stdlib/fs.rvl` `write`/`restore` do. Its call may be bound, in an "
+    "activation body or a provide method (`let r = effect write(name, "
+    "text)`), to match or return the outcome")
 _UNDO_WITNESS_PLAIN = (
     "An undo cannot use the extern's own arguments. Return what the undo "
     "needs instead: a witnessed extern whose Ok value records the previous "
@@ -16640,7 +16644,26 @@ def _lower_provide(stmt: ProvideStmt, provides: dict[str, str], provided_keys: s
                 with _acquire_position(env, mstmt.acquire):
                     acquire = _lower_expr(mstmt.acquire, env, mode="setup")
                 result_type = _host_result_type(acquire, env)
-                if result_type is None:
+                # issue #3838: the second narrow lift. A call to a `witnessed`
+                # extern may be bound here too: the bind names the checked
+                # `Result[Witness, Error]` the extern declares, not a handle,
+                # so there is still no nested teardown scope. The step is the
+                # one the unbound statement form builds plus a `bind`
+                # (`_lower_effect_step` refuses a site `undo` on it), and every
+                # tier that renders it registers the DECLARED inverse on the
+                # `Ok` branch only, into the activation frame's accumulator.
+                # The test is the class of the callee the step's acquisition
+                # ROOT names, which is exactly what the emitters key the
+                # registration on, so nothing is admitted here that would be
+                # rendered as an ordinary bracket.
+                witnessed_bind = (
+                    result_type is None
+                    and acquire.get("kind") == "fn"
+                    and acquire.get("name") in env.witnessed_externs)
+                if witnessed_bind:
+                    result_type = infer_ir(acquire, env.type_env, env.types,
+                                           env.services)
+                elif result_type is None:
                     # issue #2972: `code`/`category` so the acquire class is
                     # the SAME one its value spelling is refused under
                     # (`_acquire_value_refusal`); the message is unchanged.
@@ -16651,16 +16674,21 @@ def _lower_provide(stmt: ProvideStmt, provides: dict[str, str], provided_keys: s
                              "scope; other acquisitions belong in the activation "
                              "body (docs/design-v2-instances.md). A result-declared "
                              "host verb (a Bool compare-and-set like "
-                             "`insert_if_absent`) may be bound here",
+                             "`insert_if_absent`) may be bound here, and so may "
+                             "a call to a `witnessed` extern (`let r = effect "
+                             "write(name, text)`, whose `Result` the method can "
+                             "match or return)",
                         code="G4", category="acquire")
                 _check_rebind(mstmt.bind, mstmt.line)
                 safe = _alloc_safe(mstmt.bind)
                 method_locals[mstmt.bind] = safe
                 env.params[mstmt.bind] = safe  # visible to later statements
-                # a checked Bool value, NOT a host receiver: entered in the
-                # type env so a pure `if`/ternary on it typechecks, and kept
-                # OUT of host_locals (it has no verb surface).
-                env.type_env[safe] = result_type
+                # a checked value (the CAS's `Bool`, a witnessed call's
+                # `Result`), NOT a host receiver: entered in the type env so a
+                # pure `if`/ternary/`match` on it typechecks, and kept OUT of
+                # host_locals (it has no verb surface).
+                if result_type is not None:
+                    env.type_env[safe] = result_type
                 out.append(_lower_effect_step(
                     acquire, mstmt.undo, env, filename, mstmt.line,
                     bind=safe, raw_acquire=mstmt.acquire))
