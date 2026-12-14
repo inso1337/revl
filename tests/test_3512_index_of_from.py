@@ -174,3 +174,18 @@ def test_a_bytes_receiver_takes_no_start_index():
 def test_other_builtins_keep_their_exact_arity_text():
     msg = _refusal('test "t" {\n  assert "a".slice(0) == "a"\n}\n')
     assert "builtin `slice` takes 2 argument(s), 1 given" in msg
+
+
+def test_the_mcp_base_surface_shows_the_start_index_as_optional():
+    """The `builtin` buffer agents read must advertise only calls that compile:
+    the start index is optional on Str and List and absent on Bytes. A
+    `service` signature has no default syntax, so a trailing comment says it;
+    the buffer must still parse for `Str.indexOf` to resolve."""
+    from revl.mcp.stdlib import _head_surface
+
+    optional = "  // a1 is optional, default 0"
+    assert ("  fn indexOf(a0: Str, a1: Int) -> Int" + optional
+            in _head_surface("Str").splitlines())
+    assert ("  fn indexOf(a0: T, a1: Int) -> Int" + optional
+            in _head_surface("List").splitlines())
+    assert "  fn indexOf(a0: Int) -> Int" in _head_surface("Bytes").splitlines()

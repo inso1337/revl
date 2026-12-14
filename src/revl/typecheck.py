@@ -1972,6 +1972,11 @@ _BUILTIN_SIG = {
     },
 }
 
+#: Builtins whose last `_BUILTIN_SIG` parameter may be left out, mapped to the
+#: receiver heads that accept it and the value an omitted one stands for. Any
+#: other receiver takes the method without it.
+_BUILTIN_OPTIONAL_LAST = {"indexOf": (("Str", "List"), "0")}
+
 
 # Host builtins (DESIGN §7). Each backend already carried its own copy of
 # these signatures — rust in a table, java in its stubs, wasm as an i32
@@ -2276,7 +2281,8 @@ def builtin_check(method: str, target_type: str | None, arg_types: list,
             code="T1", category="type-mismatch")
     # `indexOf(v, from)` (issue #3512) counts code points on a Str and elements
     # on a List; a Bytes receiver has no such start index on any tier.
-    if method == "indexOf" and len(arg_types) == 2 and thead == "Bytes" and filename:
+    if method == "indexOf" and len(arg_types) == 2 and filename \
+            and thead not in _BUILTIN_OPTIONAL_LAST["indexOf"][0]:
         raise RevlError(
             filename, line,
             "builtin `indexOf` takes a start index only on a Str or List "
