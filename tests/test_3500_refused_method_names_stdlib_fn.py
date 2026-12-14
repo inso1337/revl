@@ -43,8 +43,14 @@ def test_str_contains_points_at_str_contains():
 
 
 def test_other_list_and_str_methods_point_at_their_function():
-    e = _refusal('test "t" { let xs = [1, 2] assert xs.sort() == [1, 2] }\n')
+    e = _refusal('test "t" { let xs = ["b", "a"] assert xs.sort() == ["a", "b"] }\n')
     assert "use `list_sort(xs)` from stdlib/list.rvl" in e.message
+    # `list_sort` takes a `List[Str]`: an Int list gets no pointer it could
+    # not compile (issue #3494)
+    e = _refusal('test "t" { let xs = [2, 1] assert xs.sort() == [1, 2] }\n')
+    assert "from stdlib/" not in e.message
+    e = _refusal('test "t" { let xs = [2, 1] assert xs.contains(1) }\n')
+    assert e.message.endswith("; use `.indexOf(v) >= 0`"), e.message
     # `s.trim()` is a builtin method since issue #3361 (docs/stdlib-2.0.md
     # §Str.trim), so it compiles; `rstrip` is still a stdlib free function.
     e = _refusal('test "t" { let s = " abc " assert s.rstrip() == " abc" }\n')
@@ -55,7 +61,7 @@ def test_other_list_and_str_methods_point_at_their_function():
     assert "use `last_index_of(s, x)` from stdlib/str.rvl" in e.message
     # the fold itself, for a name the near-name table does not hold
     e = _refusal('test "t" { let s = "abc" assert s.sliceFrom(1) == "bc" }\n')
-    assert "use `slice_from(s)` from stdlib/str.rvl" in e.message
+    assert "use `slice_from(s, i)` from stdlib/str.rvl" in e.message
 
 
 def test_an_unknown_method_keeps_the_plain_hint():

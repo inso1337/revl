@@ -114,6 +114,13 @@ def test_classify_demand_extracts_each_refusal_kind():
          ("host-method", "Map.get")),
         (("G6", "guarantee", "no builtin method `take` on `Str` — the stdlib surface is slice"),
          ("stdlib-method", "Str.take")),
+        # issue #3494: a refusal that names the right spelling ends its
+        # method clause on `;`, not on the surface list's dash
+        (("T1", "stdlib", "no builtin method `toString` on `Int`; use `.to_str()`"),
+         ("stdlib-method", "Int.toString")),
+        (("T1", "stdlib", "no builtin method `lastIndexOf` on values; use "
+          "`last_index_of(s, x)` from stdlib/str.rvl"),
+         ("stdlib-method", "lastIndexOf")),
         (("T1", "parse", "expected a statement, found 'kv'"),
          ("syntax-form", "kv")),
         (("T1", "type-mismatch", "`Cache` is not a type — revl has no tuples"),

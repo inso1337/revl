@@ -31,15 +31,28 @@ renamed:
 
 `tests/test_3494_builtin_naming_rule.py` pins the rule against
 `_BUILTIN_METHODS`. A refused method that is a known near name says what to
-write in the refusal's first line: the "also written as" column below lists
-the spellings that point at a builtin row (`n.toString()` is refused with
-"use `.to_str()`"). Others point at a stdlib free function: `lastIndexOf` at
-`last_index_of(s, x)`, `toUpperCase`/`toLowerCase` at `upper(s)`/`lower(s)`,
-`includes` at `contains(s, part)` or `list_contains(xs, x)`, and
-`trimEnd`/`trimStart` at `rstrip(s)`/`lstrip(s)`, and, in a component body
-where they are not sugar, `xs.map(f)`/`filter`/`reduce` at `list_map(xs, f)`,
-`list_filter(xs, p)` and `list_reduce(xs, init, f)`. The table is
-`_NEAR_NAMES` in src/revl/lower.py.
+write in the refusal's first line. The "also written as" column below lists
+the spellings that point at a builtin row: `n.toString()` is refused with
+"use `.to_str()`". `count` points at `length()` only when called with no
+argument, and `find` at `indexOf(v)` only with one argument that is not an
+arrow; `s.count("a")` and `xs.find(pred)` mean something else and get the
+surface list.
+
+Other spellings point at a stdlib free function:
+
+- `lastIndexOf` at `last_index_of(s, x)`, `sliceFrom` at `slice_from(s, i)`;
+- `toUpperCase`/`toLowerCase` at `upper(s)`/`lower(s)`;
+- `trimEnd`/`trimStart` at `rstrip(s)`/`lstrip(s)`;
+- `includes` at `contains(s, part)` on a Str, at `list_contains(xs, x)` on a
+  `List[Str]`, and at `.indexOf(v) >= 0` on any other list, since
+  `list_contains` takes a `List[Str]`;
+- in a component body, where they are not sugar, `xs.map(f)`, `filter` and
+  `reduce` at `list_map(xs, f)`, `list_filter(xs, p)` and
+  `list_reduce(xs, init, f)`.
+
+A stdlib function is named only when the receiver fits its parameter type, and
+the test compiles every pointer the table can give. The table is `_NEAR_NAMES`
+in src/revl/lower.py.
 
 | method | arity | on | semantics | py lowering | ts lowering | also written as |
 |---|---|---|---|---|---|---|

@@ -104,6 +104,18 @@ def test_every_near_name_module_is_the_targets_module():
             assert target in lower._STDLIB_FREE_FNS[mod], key
 
 
+def test_every_stdlib_function_has_its_call_shape():
+    names = {n for fns in lower._STDLIB_FREE_FNS.values() for n in fns}
+    assert set(lower._STDLIB_CALLS) == names
+    for name, (call, _need) in lower._STDLIB_CALLS.items():
+        assert call.startswith(f"{name}("), name
+
+
+def test_every_fallback_targets_a_builtin():
+    for key, (target, _call, mod) in lower._NEAR_FALLBACK.items():
+        assert mod is None and target in lower._BUILTIN_METHODS, key
+
+
 def test_no_near_name_is_itself_a_builtin():
     """Both component refusal sites return early for a builtin name, so a row
     keyed by one could never fire."""
@@ -136,13 +148,33 @@ def test_to_string_names_to_str_in_the_first_line():
     ('let s = " a" assert s.strip() == "a"', "use `.trim()`"),
     ('let s = "ab" assert s.starts_with("a")', "use `.startsWith(p)`"),
     ('let s = "ab" assert s.index_of("b") == 1', "use `.indexOf(v)`"),
-    ('let xs = [1] assert xs.includes(1)', "use `list_contains(xs, x)` from stdlib/list.rvl"),
+    ('let xs = ["a"] assert xs.includes("a")', "use `list_contains(xs, x)` from stdlib/list.rvl"),
+    # `list_contains` takes a `List[Str]`; any other list gets the builtin
+    ('let xs = [1] assert xs.includes(1)', "use `.indexOf(v) >= 0`"),
+    ('let xs = [1.5] assert xs.includes(1.5)', "use `.indexOf(v) >= 0`"),
+    ('let s = "a.b" assert s.last_index_of(".") == 1', "use `last_index_of(s, x)` from stdlib/str.rvl"),
+    ('let s = "abc" assert s.slice_from(1) == "bc"', "use `slice_from(s, i)` from stdlib/str.rvl"),
+    ('let s = "abc" assert s.count() == 3', "use `.length()`"),
+    ('let xs = [1, 2] assert xs.find(2) == 1', "use `.indexOf(v)`"),
     ('let xs = [1] assert xs.append(2) == [1, 2]', "use `xs = xs.push(x)`"),
     ('let xs = [1] assert xs.len() == 1', "use `.length()`"),
 ])
 def test_near_names_in_a_fn_body(source, pointer):
     e = _refusal(f'test "t" {{ {source} }}\n')
     assert e.message.endswith(f"; {pointer}"), e.message
+
+
+@pytest.mark.parametrize("source", [
+    # `s.count("a")` counts occurrences and `xs.find(pred)` searches by
+    # predicate: neither is `length` or `indexOf`, so no pointer
+    'let s = "aba" assert s.count("a") == 2',
+    'let xs = [1, 2] assert xs.find((x: Int) => x > 1) == 1',
+    # an Int list has no `list_sort`
+    'let xs = [2, 1] assert xs.sort() == [1, 2]',
+])
+def test_a_near_name_in_the_wrong_shape_gets_the_surface(source):
+    e = _refusal(f'test "t" {{ {source} }}\n')
+    assert " — the stdlib surface is " in e.message, e.message
 
 
 def test_an_unknown_method_keeps_the_plain_refusal():
@@ -192,3 +224,115 @@ def test_a_component_body_record_method_carries_a_plain_sentence():
     assert e.message.startswith("no builtin method `toString` on values — ")
     assert e.plain == ("`toString` is not a method here: call a function as "
                        "`f(x)` instead.")
+
+
+# ------------------------------------------ every pointer names real code
+
+#: a receiver type per family, with the values the pointer's placeholders
+#: stand for in a call on it
+_RECEIVERS = {
+    "Str": ("Str", '"a.b"', '"b"'),
+    "List[Str]": ("List[Str]", '["a", "b"]', '"b"'),
+    "List[Int]": ("List[Int]", "[1, 2]", "2"),
+    "List[Float]": ("List[Float]", "[1.5]", "1.5"),
+    "Int": ("Int", "3", "3"),
+    "Float": ("Float", "1.5", "1.5"),
+}
+_SHAPES = [(-1, False), (0, False), (1, False), (1, True), (2, False)]
+
+
+def _every_pointer():
+    """Every distinct (receiver type, call, module) the table and the fold can
+    produce, over every row, every fold name and every argument shape."""
+    names = set(lower._NEAR_NAMES) | set(lower._NEAR_FALLBACK)
+    for fns in lower._STDLIB_FREE_FNS.values():
+        for name in fns:
+            bare = name[len("list_"):] if name.startswith("list_") else name
+            camel = re.sub(r"_([a-z])", lambda m: m.group(1).upper(), bare)
+            names |= {("List", bare), ("Str", bare), ("Str", camel)}
+    found = set()
+    for _head, written in names:
+        for ty in _RECEIVERS:
+            for nargs, arrow in _SHAPES:
+                fix = lower._method_fix(written, ty, nargs, arrow)
+                if fix is not None:
+                    found.add((ty, fix[0], fix[1]))
+    return sorted(found, key=lambda f: (f[0], f[1], f[2] or ""))
+
+
+def _probe_program(ty: str, call: str, mod: str | None) -> str:
+    """A program that writes `call` on a receiver of type `ty` with the
+    placeholders bound: `s`/`xs`/`k` the receiver, `x`/`v` an element (a Str
+    for a Str receiver), `part`/`p` a Str or a predicate, `f` a function."""
+    _t, value, elem = _RECEIVERS[ty]
+    elem_t = ty[len("List["):-1] if ty.startswith("List[") else "Str"
+    lines = []
+    if mod:
+        name = call.split("(", 1)[0]
+        lines.append(f'use "{mod}" {{ {name} }}')
+    lines.append("fn probe() -> Int {")
+    if ty.startswith("List"):
+        recv = "xs"
+        lines.append(f"  var xs: {ty} = {value}")
+        lines.append(f"  let p = (e: {elem_t}) => true")
+        lines.append(f"  let f = (e: {elem_t}) => e" if "reduce" not in call
+                     else f"  let f = (acc: Int, e: {elem_t}) => acc")
+    elif ty == "Str":
+        recv = "s"
+        lines.append(f"  let s: Str = {value}")
+        lines.append('  let p = "a"')
+    else:
+        recv = "k"
+        lines.append(f"  let k: {ty} = {value}")
+    lines.append(f"  let x = {elem}")
+    lines.append(f"  let v = {elem}")
+    lines.append('  let part = "b"')
+    lines.append("  let i = 1")
+    lines.append("  let a = 0")
+    lines.append("  let b = 1")
+    lines.append("  let n = 1")
+    lines.append("  let init = 0")
+    if " = " in call:
+        lines.append(f"  {call}")
+    elif call.startswith("."):
+        lines.append(f"  let r = {recv}{call}")
+    else:
+        lines.append(f"  let r = {call}")
+    lines.append("  return 0")
+    lines.append("}")
+    return "\n".join(lines) + "\n"
+
+
+def test_the_pointer_enumeration_is_not_empty():
+    pointers = _every_pointer()
+    assert len(pointers) >= 20
+    assert ("List[Int]", ".indexOf(v) >= 0", None) in pointers
+    assert ("Str", "slice_from(s, i)", "stdlib/str.rvl") in pointers
+
+
+@pytest.mark.parametrize("ty,call,mod", _every_pointer(),
+                         ids=lambda v: str(v))
+def test_every_pointer_compiles_as_written(tmp_path, ty, call, mod):
+    """A pointer must name code the compiler takes: the call, written on a
+    receiver of the type it was given for, compiles."""
+    from revl import compile_files
+    if mod:
+        (tmp_path / "stdlib").mkdir()
+        (tmp_path / mod).write_text((ROOT / mod).read_text(encoding="utf-8"),
+                                    encoding="utf-8")
+    main = tmp_path / "main.rvl"
+    main.write_text(_probe_program(ty, call, mod), encoding="utf-8")
+    compile_files([str(main)])
+
+
+@pytest.mark.parametrize("ty,call,mod", [
+    ("Str", "slice_from(s)", "stdlib/str.rvl"),
+    ("Str", "last_index_of(s)", "stdlib/str.rvl"),
+    ("List[Int]", "list_contains(xs, x)", "stdlib/list.rvl"),
+    ("List[Int]", "list_sort(xs)", "stdlib/list.rvl"),
+])
+def test_the_compile_check_refuses_the_pointers_it_is_for(tmp_path, ty, call, mod):
+    # a control: the four pointers the table gave before this fix are refused
+    # by the same harness, so the check above is aimed, not silent
+    with pytest.raises(RevlError):
+        test_every_pointer_compiles_as_written(tmp_path, ty, call, mod)

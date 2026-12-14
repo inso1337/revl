@@ -12249,7 +12249,7 @@ fn vm_scan(e: Expr, cx: Ctx, env: Vec<Bind>) -> String {
     Expr::Bin(b) => { let b = *b; vm_exprs(&(vec![b.l.clone(), b.r.clone()]), 0i64, cx.clone(), env.clone()) },
     Expr::Un(u) => { let u = *u; vm_scan(u.e.clone(), cx.clone(), env.clone()) },
     Expr::Emit(u) => { let u = *u; vm_scan(u.e.clone(), cx.clone(), env.clone()) },
-    Expr::Call(c) => { let c = *c; ct_first(vm_exprs(&c.args, 0i64, cx.clone(), env.clone()), vm_call(c.target.clone(), cx.clone(), env.clone())) },
+    Expr::Call(c) => { let c = *c; ct_first(vm_exprs(&c.args, 0i64, cx.clone(), env.clone()), vm_call(c.target.clone(), &c.args, cx.clone(), env.clone())) },
     Expr::Field(f) => { let f = *f; vm_scan(f.target.clone(), cx.clone(), env.clone()) },
     Expr::OptField(f) => { let f = *f; vm_scan(f.target.clone(), cx.clone(), env.clone()) },
     Expr::OptCall(c) => { let c = *c; ct_first(vm_scan(c.target.clone(), cx.clone(), env.clone()), vm_exprs(&c.args, 0i64, cx.clone(), env.clone())) },
@@ -12265,7 +12265,7 @@ fn vm_scan(e: Expr, cx: Ctx, env: Vec<Bind>) -> String {
 };
 }
 
-fn vm_call(tg: Expr, cx: Ctx, env: Vec<Bind>) -> String {
+fn vm_call(tg: Expr, args: &[Expr], cx: Ctx, env: Vec<Bind>) -> String {
     let f = match tg.clone() {
     Expr::Field(fd) => { let fd = *fd; fd },
     _ => tk_no_field(),
@@ -12287,7 +12287,7 @@ fn vm_call(tg: Expr, cx: Ctx, env: Vec<Bind>) -> String {
     if (!value_method_head(&tkp_head(ty.clone()))) {
         return String::from("");
     }
-    return tagged("T1", &nm_refusal(&f.name, &((String::from("`").revl_concat(&tk_render(ty.clone()))).revl_concat("`")), ty.clone()));
+    return tagged("T1", &nm_refusal(&f.name, &((String::from("`").revl_concat(&tk_render(ty.clone()))).revl_concat("`")), ty.clone(), args));
 }
 
 fn vm_exprs(xs: &[Expr], i: i64, cx: Ctx, env: Vec<Bind>) -> String {
@@ -20527,6 +20527,10 @@ fn tk_no_call() -> CallN {
     return CallN { target: Expr::NullLit, args: vec![] };
 }
 
+fn tk_stdlib_surface() -> String {
+    return (((((String::from("charAt, charCodeAt, checked_add, checked_div_euclid, ").revl_concat("checked_div_floor, checked_div_trunc, checked_mod, checked_mul, ")).revl_concat("checked_sub, codepoint_at, concat, div_euclid, div_floor, ")).revl_concat("div_trunc, endsWith, field, has, indexOf, is_alnum, is_alpha, ")).revl_concat("is_digit, is_space, join, keys, length, list, lookup, mod, push, ")).revl_concat("remove, repeat, set, size, slice, split, startsWith, str, ")).revl_concat("to_char, to_int, to_int32, to_str, trim");
+}
+
 fn nm_use(call: &str, mod_: &str) -> String {
     if (mod_ == "") {
         return (String::from("use `").revl_concat(&call)).revl_concat("`");
@@ -20534,33 +20538,94 @@ fn nm_use(call: &str, mod_: &str) -> String {
     return ((String::from("use `").revl_concat(&call)).revl_concat("` from ")).revl_concat(&mod_);
 }
 
-fn nm_near(head: &str, m: &str) -> String {
-    let sm = String::from("stdlib/str.rvl");
-    let lm = String::from("stdlib/list.rvl");
+fn nm_call(n: &str) -> String {
+    if (n == "list_contains") {
+        return String::from("list_contains(xs, x)");
+    }
+    if (n == "list_sort") {
+        return String::from("list_sort(xs)");
+    }
+    if (n == "list_dedup") {
+        return String::from("list_dedup(xs)");
+    }
+    if (n == "list_reverse") {
+        return String::from("list_reverse(xs)");
+    }
+    if (n == "list_map") {
+        return String::from("list_map(xs, f)");
+    }
+    if (n == "list_filter") {
+        return String::from("list_filter(xs, p)");
+    }
+    if (n == "list_reduce") {
+        return String::from("list_reduce(xs, init, f)");
+    }
+    if (n == "contains") {
+        return String::from("contains(s, part)");
+    }
+    if (n == "index_of") {
+        return String::from("index_of(s, x)");
+    }
+    if (n == "last_index_of") {
+        return String::from("last_index_of(s, x)");
+    }
+    if (n == "slice_from") {
+        return String::from("slice_from(s, i)");
+    }
+    if ((((((n == "trim") || (n == "lstrip")) || (n == "rstrip")) || (n == "upper")) || (n == "lower")) || (n == "lines")) {
+        return n.revl_concat("(s)");
+    }
+    return String::from("");
+}
+
+fn nm_fits(n: &str, ty: String) -> bool {
+    if (((n == "list_contains") || (n == "list_sort")) || (n == "list_dedup")) {
+        return (ty == "List[Str]");
+    }
+    if starts_with__m2(n, "list_") {
+        return (tkp_head(ty) == "List");
+    }
+    return (tkp_head(ty) == "Str");
+}
+
+fn nm_free(n: &str, ty: String) -> String {
+    if (!nm_fits(n, ty.clone())) {
+        return String::from("");
+    }
+    if starts_with__m2(n, "list_") {
+        return nm_use(&nm_call(n), "stdlib/list.rvl");
+    }
+    return nm_use(&nm_call(n), "stdlib/str.rvl");
+}
+
+fn nm_near(head: &str, m: &str, ty: String) -> String {
     if ((m == "toString") && ((head == "Int") || (head == "Float"))) {
         return nm_use(".to_str()", "");
     }
     if (head == "Str") {
-        if (m == "lastIndexOf") {
-            return nm_use("last_index_of(s, x)", &sm);
+        if ((m == "lastIndexOf") || (m == "last_index_of")) {
+            return nm_free("last_index_of", ty);
+        }
+        if ((m == "sliceFrom") || (m == "slice_from")) {
+            return nm_free("slice_from", ty);
         }
         if (m == "toUpperCase") {
-            return nm_use("upper(s)", &sm);
+            return nm_free("upper", ty);
         }
         if (m == "toLowerCase") {
-            return nm_use("lower(s)", &sm);
+            return nm_free("lower", ty);
         }
         if (m == "includes") {
-            return nm_use("contains(s, part)", &sm);
+            return nm_free("contains", ty);
         }
         if (m == "strip") {
             return nm_use(".trim()", "");
         }
         if (m == "trimEnd") {
-            return nm_use("rstrip(s)", &sm);
+            return nm_free("rstrip", ty);
         }
         if (m == "trimStart") {
-            return nm_use("lstrip(s)", &sm);
+            return nm_free("lstrip", ty);
         }
         if (m == "substring") {
             return nm_use(".slice(a, b)", "");
@@ -20590,7 +20655,7 @@ fn nm_near(head: &str, m: &str) -> String {
     }
     if (head == "List") {
         if (m == "includes") {
-            return nm_use("list_contains(xs, x)", &lm);
+            return nm_or_miss(nm_free("list_contains", ty));
         }
         if ((m == "len") || (m == "count")) {
             return nm_use(".length()", "");
@@ -20602,16 +20667,23 @@ fn nm_near(head: &str, m: &str) -> String {
             return nm_use(".indexOf(v)", "");
         }
         if (m == "map") {
-            return nm_use("list_map(xs, f)", &lm);
+            return nm_or_miss(nm_free("list_map", ty));
         }
         if (m == "filter") {
-            return nm_use("list_filter(xs, p)", &lm);
+            return nm_or_miss(nm_free("list_filter", ty));
         }
         if (m == "reduce") {
-            return nm_use("list_reduce(xs, init, f)", &lm);
+            return nm_or_miss(nm_free("list_reduce", ty));
         }
     }
     return String::from("");
+}
+
+fn nm_or_miss(p: String) -> String {
+    if (p == "") {
+        return String::from("-");
+    }
+    return p;
 }
 
 fn nm_snake(m: &str, i: i64, acc: String) -> String {
@@ -20637,46 +20709,57 @@ fn nm_str_fn(n: &str) -> bool {
     return ((((((((((n == "contains") || (n == "index_of")) || (n == "last_index_of")) || (n == "trim")) || (n == "lstrip")) || (n == "rstrip")) || (n == "upper")) || (n == "lower")) || (n == "lines")) || (n == "slice_from"));
 }
 
-fn nm_pointer(m: &str, ty: String) -> String {
+fn nm_shape_fits(m: &str, nargs: i64, arrow_first: bool) -> bool {
+    if (m == "count") {
+        return (nargs == 0i64);
+    }
+    if (m == "find") {
+        return ((nargs == 1i64) && (!arrow_first));
+    }
+    return true;
+}
+
+fn nm_pointer(m: &str, ty: String, nargs: i64, arrow_first: bool) -> String {
+    if (!nm_shape_fits(m, nargs, arrow_first)) {
+        return String::from("");
+    }
     let head = tkp_head(ty.clone());
-    let near = nm_near(&head, m);
-    if (near != "") {
-        return near;
+    let mut p = nm_near(&head, m, ty.clone());
+    if (p == "") {
+        let snake = nm_snake(m, 0i64, String::from(""));
+        if ((head == "List") && nm_list_fn(&(String::from("list_").revl_concat(&snake)))) {
+            p = nm_or_miss(nm_free(&(String::from("list_").revl_concat(&snake)), ty.clone()));
+        }
+        if ((head == "Str") && nm_str_fn(&snake)) {
+            p = nm_free(&snake, ty.clone());
+        }
     }
-    let snake = nm_snake(m, 0i64, String::from(""));
-    if (head == "List") {
-        let cand = String::from("list_").revl_concat(&snake);
-        if (!nm_list_fn(&cand)) {
-            return String::from("");
-        }
-        if (m == "contains") {
-            return nm_use(&(cand.revl_concat("(xs, x)")), "stdlib/list.rvl");
-        }
-        return nm_use(&(cand.revl_concat("(xs)")), "stdlib/list.rvl");
+    if (p != "-") {
+        return p;
     }
-    if (head == "Str") {
-        if (!nm_str_fn(&snake)) {
-            return String::from("");
-        }
-        if (m == "contains") {
-            return nm_use(&(snake.revl_concat("(s, part)")), "stdlib/str.rvl");
-        }
-        return nm_use(&(snake.revl_concat("(s)")), "stdlib/str.rvl");
+    if ((head == "List") && ((m == "includes") || (m == "contains"))) {
+        return nm_use(".indexOf(v) >= 0", "");
     }
     return String::from("");
 }
 
-fn nm_refusal(m: &str, on: &str, ty: String) -> String {
-    let p = nm_pointer(m, ty.clone());
+fn nm_arrow_first(args: &[Expr]) -> bool {
+    if (args.revl_length() == 0i64) {
+        return false;
+    }
+    return match (args)[(0i64) as usize].clone() {
+    Expr::Arrow(a) => { let a = *a; true },
+    _ => false,
+};
+}
+
+fn nm_refusal(m: &str, on: &str, ty: String, args: &[Expr]) -> String {
+    let p = nm_pointer(m, ty.clone(), args.revl_length(), nm_arrow_first(args));
     let head = ((String::from("no builtin method `").revl_concat(&m)).revl_concat("` on ")).revl_concat(&on);
     if (p != "") {
         return (head.revl_concat("; ")).revl_concat(&p);
     }
     return ((head.revl_concat(" — the stdlib surface is ")).revl_concat(&tk_stdlib_surface())).revl_concat(" (docs/stdlib-2.0.md)");
-}
-
-fn tk_stdlib_surface() -> String {
-    return (((((String::from("charAt, charCodeAt, checked_add, checked_div_euclid, ").revl_concat("checked_div_floor, checked_div_trunc, checked_mod, checked_mul, ")).revl_concat("checked_sub, codepoint_at, concat, div_euclid, div_floor, ")).revl_concat("div_trunc, endsWith, field, has, indexOf, is_alnum, is_alpha, ")).revl_concat("is_digit, is_space, join, keys, length, list, lookup, mod, push, ")).revl_concat("remove, repeat, set, size, slice, split, startsWith, str, ")).revl_concat("to_char, to_int, to_int32, to_str, trim");
 }
 
 fn tk_divides_by(m: &str) -> bool {
@@ -20721,7 +20804,7 @@ fn tk_low_method(c: CallN, env: Vec<Bind>) -> String {
         if (((!tk_low_stdlib_proven(recv.clone())) && (!untyped)) && (!gate_is_record(&recv))) {
             return String::from("");
         }
-        return tagged("T1", &nm_refusal(&f.name, "values", recv));
+        return tagged("T1", &nm_refusal(&f.name, "values", recv, &c.args));
     }
     if untyped {
         return tagged("HOST-METHOD", &(((((String::from("stdlib method `").revl_concat(&f.name)).revl_concat("` on a value of unknown type — no constructor pins this ")).revl_concat("receiver as a Str/List/Int/Int32/Bytes/Map value, so the ")).revl_concat("checker ")).revl_concat("refuses to lower the call as the builtin")));
