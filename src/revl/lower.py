@@ -1598,6 +1598,7 @@ _ANNOTATION_FIELDS: dict[type, tuple[str, ...]] = {
     ExprArrow: ("written_param_types", "written_returns"),  # `(v: Handler) => ...`
     ExprHole: ("type",),                  # `hole[Handler]`
     HandoffStmt: ("state_type",),         # `handoff kv: Handler`
+    LetEffect: ("declared_type",),        # `let m: Map = effect Map.new() …`
 }
 
 # Fields the sweep leaves AS WRITTEN, by node kind. An extern's `config` block
@@ -15645,6 +15646,8 @@ def _lower_component(comp: ComponentDecl, services: dict[str, ServiceDecl], file
             # reuse the grant's expiresAt/remainingUses; nothing here mints — the
             # grant is minted from the approved ticket, never self-minted.
             body.append(_lower_lease_step(stmt, env, filename))
+            # a lease handle has no type an annotation could name (#3439)
+            _check_effect_annotation(stmt, None, filename)
         elif isinstance(stmt, LetEffect) and getattr(stmt, "subscribe", False):
             # item 130: `let sub = subscribe <stream> undo sub.close()`. A
             # subscription is a single-consumer acquisition bracket; unloading
@@ -15654,6 +15657,9 @@ def _lower_component(comp: ComponentDecl, services: dict[str, ServiceDecl], file
             # `subscribe: true` so the emitters render the bracket verbatim and
             # wasm can refuse the whole shape (design §5).
             body.append(_lower_subscribe_step(stmt, env, filename))
+            # issue #3439: the binding is a `Stream[T, Active]`, the type
+            # the language names a subscription by.
+            _check_subscription_annotation(stmt, env, filename)
         elif isinstance(stmt, LetEffect):
             if stmt.setup:
                 saved_locals = dict(env.locals)
@@ -15709,6 +15715,9 @@ def _lower_component(comp: ComponentDecl, services: dict[str, ServiceDecl], file
                     acquired_type = (f"{_acquired_family}[Any, Any]"
                                      if _acquired_family == "Map"
                                      else _acquired_family)
+            # issue #3439: a type written on the binding is held to the type
+            # settled above, and never replaces it.
+            _check_effect_annotation(stmt, acquired_type, filename)
             # issue #1968: an effect-acquired binding whose type is a HOST
             # family is a handle even when the acquisition spelled no host call
             # (a typed hole, an extern's declared return). `Map` is the one
@@ -16653,6 +16662,7 @@ def _lower_provide(stmt: ProvideStmt, provides: dict[str, str], provided_keys: s
                              "host verb (a Bool compare-and-set like "
                              "`insert_if_absent`) may be bound here",
                         code="G4", category="acquire")
+                _check_effect_annotation(mstmt, result_type, filename)
                 _check_rebind(mstmt.bind, mstmt.line)
                 safe = _alloc_safe(mstmt.bind)
                 method_locals[mstmt.bind] = safe
@@ -16680,6 +16690,7 @@ def _lower_provide(stmt: ProvideStmt, provides: dict[str, str], provided_keys: s
                 # record the handle's `Instance[C]` type so a later `s.<key>`
                 # provision read (docs/design-v2-instances.md) resolves here too
                 handle_type = infer_ir(acquire, env.type_env, env.types, env.services)
+                _check_effect_annotation(mstmt, handle_type, filename)
                 if handle_type is not None:
                     env.type_env[safe] = handle_type
                 undo = _lower_site_inverse(mstmt.undo, env, slot="undo")
@@ -18736,6 +18747,137 @@ def _is_emission_call(node: dict, env: Env) -> bool:
     svc = env.services[env.requires[target["name"]]]
     decl = svc.methods.get(node["method"])
     return decl is not None and decl.emission
+
+
+# issue #3439: the code a type written on an acquisition binding is refused
+# under, when it does not name what the acquisition makes. Named rather than
+# spelled at the raise site: `revl explain` answers it from its
+# `diagnostics.OTHER_CODES` row.
+EFFECT_ANNOTATION = "EFFECT_ANNOTATION"
+
+
+def _check_effect_annotation(stmt: "LetEffect", acquired_type: str | None,
+                             filename: str, *, form: str = "effect") -> None:
+    """Hold `let x: T = effect …` to what the acquisition makes (issue #3439).
+
+    `acquired_type` is the type the lowering already settled for the binding
+    (`infer_ir`, a host verb's result column, or the host family), so nothing
+    here re-derives it from the acquisition. The annotation documents that type
+    and never replaces it: an admitted annotation leaves the IR exactly as the
+    unannotated binding lowers.
+
+    What `T` must name is the acquisition's FAMILY: the host family of a host
+    acquisition (`Map`, `Pool`, `Job`, `Stream`), the component a `spawn`
+    instantiates (its type is `Instance[C]`, and `C` is what an author
+    writes), or the head of any other acquired type. A non-host value type may also be written in full
+    (`List[Int]`). A host family carries no type arguments of its own, so
+    `Map[Str, Int]` on `Map.new()` is refused rather than read as a typed map.
+    """
+    declared = getattr(stmt, "declared_type", None)
+    if declared is None:
+        return
+    bind = stmt.bind
+    shown = f"`let {bind}: {declared} = {form} …`"
+    if acquired_type is None:
+        raise RevlError(
+            filename, stmt.line,
+            f"{shown}: what this acquisition makes has no type revl can name, "
+            "so the annotation cannot be checked",
+            hint="leave the type off: the name takes its type from what "
+                 f"`{form}` returns",
+            code=EFFECT_ANNOTATION, category="annotation",
+            plain=f"`{bind}` takes its type from what `{form}` returns, and "
+                  "that type cannot be written here: leave the type off.")
+    head, args = parse_type(acquired_type)
+    if head == "Instance" and len(args) == 1:
+        # a spawn binding's family is the component it instantiates, and
+        # the sentence names that component.
+        family = written = args[0]
+        bare = True
+        what = f"a `{family}` instance"
+        made = f"the `{family}` instance that `spawn {family}` makes"
+    else:
+        # `Map[Any, Any]` is how a host map is typed: its element types are
+        # the resource's own, so there is nothing for an annotation to name.
+        bare = all(a == "Any" for a in args)
+        family = head
+        written = head if bare else format_type(head, args)
+        host = "host " if head in _HOST_FAMILIES else ""
+        what = f"a {host}`{written}`"
+        made = f"the `{written}` that its `{form}` makes"
+    d_head, d_args = parse_type(declared)
+    if d_head == family and not d_args:
+        return
+    if not bare and format_type(d_head, d_args) == written:
+        return
+    if d_head == family and bare:
+        raise RevlError(
+            filename, stmt.line,
+            f"{shown}: {what} carries no type arguments, so the annotation "
+            "cannot name them",
+            hint=f"write `: {family}`, or leave the type off",
+            code=EFFECT_ANNOTATION, category="annotation",
+            plain=f"`{bind}` holds {made}, not a `{declared}` value: write "
+                  f"`: {family}`, or leave the type off.")
+    raise RevlError(
+        filename, stmt.line,
+        f"{shown} names `{declared}`, but the acquisition makes {what}",
+        hint=f"write `: {written}`, or leave the type off: the name takes its "
+             f"type from what `{form}` returns",
+        code=EFFECT_ANNOTATION, category="annotation",
+        plain=f"`{bind}` holds {made}: write `: {written}`, or leave the type "
+              "off.")
+
+
+def _subscription_elem(sub, env: "Env") -> str | None:
+    """The element type of the stream a `subscribe` consumes, where it is
+    known: a required `Stream[T]` named bare, through `filter`/`take` stages
+    (which keep the element). A `map` stage, a fan-in and a stream source the
+    component acquired itself carry no element type here."""
+    if any(stage.kind == "map" for stage in (sub.stages or [])):
+        return None
+    name = None
+    if isinstance(sub.stream, ExprVar):
+        name = sub.stream.name
+    elif isinstance(sub.stream, Postfix) and not sub.stream.ops:
+        name = sub.stream.head
+    return getattr(env, "stream_requires", {}).get(name) if name else None
+
+
+def _check_subscription_annotation(stmt: "LetEffect", env: "Env",
+                                   filename: str) -> None:
+    """Hold `let sub: T = subscribe …` to the subscription (issue #3439).
+
+    A subscription is a `Stream[T, Active]`: `T` is admitted as the bare head
+    `Stream`, or in full when the element type is known
+    (`_subscription_elem`). `Subscription`, the family its verbs are checked
+    against, is internal and is not a type an author writes."""
+    declared = getattr(stmt, "declared_type", None)
+    if declared is None:
+        return
+    bind = stmt.bind
+    elem = _subscription_elem(stmt.acquire, env)
+    full = format_type("Stream", [elem, "Active"]) if elem else None
+    d_head, d_args = parse_type(declared)
+    if d_head == "Stream" and not d_args:
+        return
+    if full is not None and format_type(d_head, d_args) == full:
+        return
+    shown = f"`let {bind}: {declared} = subscribe …`"
+    want = f"`: Stream` or `: {full}`" if full else "`: Stream`"
+    if d_head == "Stream" and full is None:
+        message = (f"{shown}: revl does not know the element type of this "
+                   "subscription, so the annotation cannot name it")
+    else:
+        what = f"a `{full}`" if full else "a `Stream`"
+        message = f"{shown} names `{declared}`, but the subscription is {what}"
+    of = f" of `{elem}`" if elem else ""
+    raise RevlError(
+        filename, stmt.line, message,
+        hint=f"write {want}, or leave the type off",
+        code=EFFECT_ANNOTATION, category="annotation",
+        plain=f"`{bind}` holds a subscription to a stream{of}: write {want}, "
+              "or leave the type off.")
 
 
 def _lower_lease_step(stmt: "LetEffect", env: Env, filename: str) -> dict:
