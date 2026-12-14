@@ -695,7 +695,7 @@ followed; the doc says so).
 
 Surface.
 
-```revl sketch
+```revl
 test "indexOf from" {
   let s = "a.b.c"
   assert s.indexOf(".", 2) == 3

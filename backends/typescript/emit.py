@@ -3780,6 +3780,10 @@ def _ts_builtin(method, target: str, args: list, arg_nodes: list, ctx: "_Ctx",
     if method == "concat":
         return f"{target}.concat({args[0]})"
     if method == "indexOf":
+        if len(args) == 2:
+            # `indexOf(v, from)` (issue #3512): `from` is a code-point (Str) or
+            # element (List) index, clamped into [0, length] in the helper.
+            return f"revlIndexFrom({target}, {args[0]}, {args[1]})"
         return f"revlIndexOf({target}, {args[0]})"
     if method == "split":
         # docs/stdlib-2.0.md §split: an empty separator splits by CODE POINT.
@@ -4922,6 +4926,8 @@ def _revl_helpers(ir: dict) -> list[str]:
         out.extend([_REVL_CHECKED_ARITH_HELPER, ""])
     if _uses_str_methods(ir):
         out.extend([_REVL_STR_HELPER, ""])
+    if _uses_index_from(ir):
+        out.extend([_REVL_INDEX_FROM_HELPER, ""])
     if _uses_split(ir):
         out.extend([_REVL_SPLIT_HELPER, ""])
     if _uses_str_cmp(ir):
@@ -4997,6 +5003,21 @@ def _uses_map_index(node) -> bool:
         return any(_uses_map_index(v) for v in node.values())
     if isinstance(node, list):
         return any(_uses_map_index(v) for v in node)
+    return False
+
+
+def _uses_index_from(node) -> bool:
+    """Does this IR call `indexOf(v, from)`, the two-argument form routed
+    through `revlIndexFrom` (issue #3512)? Only then is the helper emitted, so
+    every other module keeps its helper preamble byte for byte."""
+    if isinstance(node, dict):
+        if (node.get("kind") in ("builtin", "optcall")
+                and node.get("method") == "indexOf"
+                and len(node.get("args") or []) == 2):
+            return True
+        return any(_uses_index_from(v) for v in node.values())
+    if isinstance(node, list):
+        return any(_uses_index_from(v) for v in node)
     return False
 
 
@@ -5304,6 +5325,26 @@ function revlIndexOf(x: string | unknown[], v: unknown): bigint {
   }
   for (let i = 0; i < x.length; i++) { if (revlEq(x[i], v)) return BigInt(i) }
   return -1n
+}"""
+
+# `indexOf(v, from)` (issue #3512): `from` clamps into [0, length]. A Str
+# receiver answers in code points: with no surrogate in the text the UTF-16
+# search is already a code-point one; otherwise `from` is turned into a UTF-16
+# offset and the hit back into code points. A List receiver walks from `from`
+# with `revlEq`. It sits beside `_REVL_STR_HELPER` (`revlCps`, and `revlEq`
+# through it), which any `indexOf` call pulls in.
+_REVL_INDEX_FROM_HELPER = """function revlIndexFrom(x: string | unknown[], v: unknown, from: bigint): bigint {
+  if (typeof x !== "string") {
+    const k = from < 0n ? 0 : from > BigInt(x.length) ? x.length : Number(from)
+    for (let i = k; i < x.length; i++) { if (revlEq(x[i], v)) return BigInt(i) }
+    return -1n
+  }
+  const c = revlCps(x)
+  const k = from < 0n ? 0 : from > BigInt(c.length) ? c.length : Number(from)
+  if (typeof c === "string") return BigInt(x.indexOf(v as string, k))
+  const off = c.slice(0, k).join("").length
+  const at = x.indexOf(v as string, off)
+  return BigInt(at < 0 ? -1 : k + Array.from(x.slice(off, at)).length)
 }"""
 
 _STR_METHOD_NAMES = {"length", "slice", "charAt", "charCodeAt", "codepoint_at",

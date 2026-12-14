@@ -295,7 +295,8 @@ _STDLIB_FREE_FNS = {
         "list_map", "list_filter", "list_reduce",
     }),
     "stdlib/str.rvl": frozenset({
-        "contains", "index_of", "last_index_of", "trim", "lstrip", "rstrip",
+        "contains", "index_of", "index_of_from", "last_index_of", "trim",
+        "lstrip", "rstrip",
     }),
 }
 
@@ -324,8 +325,11 @@ def _stdlib_fn_pointer(method: str, recv_t: str | None) -> str | None:
 
 _BUILTIN_METHODS = {
     "length": 0, "push": 1, "slice": 2, "charAt": 1,
-    "charCodeAt": 1, "codepoint_at": 1, "indexOf": 1, "concat": 1,
+    "charCodeAt": 1, "codepoint_at": 1, "concat": 1,
     "split": 1, "join": 1, "repeat": 1,
+    # A `(min, max)` row takes an optional trailing argument: `indexOf(v)` or
+    # `indexOf(v, from)` (issue #3512, docs/stdlib-2.0.md §indexOf).
+    "indexOf": (1, 2),
     # The prefix/suffix probes (FR-6, docs/stdlib-2.0.md §Str.startsWith):
     # Str-only, one Str argument.
     "startsWith": 1, "endsWith": 1,
@@ -373,6 +377,24 @@ _BUILTIN_METHODS = {
     # nested free-function form and needs NO new IR expr-kind.
     "field": 1, "str": 0, "list": 0,
 }
+
+
+def _arity_ok(method: str, n: int) -> bool:
+    """Does a call of builtin `method` with `n` arguments match its row? A row
+    is an int (exactly that many) or a `(min, max)` tuple."""
+    arity = _BUILTIN_METHODS[method]
+    if isinstance(arity, tuple):
+        return arity[0] <= n <= arity[1]
+    return n == arity
+
+
+def _arity_text(method: str) -> str:
+    """The row's arity as the refusal says it: `1`, or `1 or 2`."""
+    arity = _BUILTIN_METHODS[method]
+    if isinstance(arity, tuple):
+        return " or ".join(str(k) for k in range(arity[0], arity[1] + 1))
+    return str(arity)
+
 
 # The Value dot-accessor method -> the `value_*` free function it desugars to
 # (roadmap item 189, stdlib/value.rvl). `node.field("k").str()` lowers to the
@@ -8464,10 +8486,10 @@ def _lower_pure_expr_node(expr, scope: dict, callables: set, alias_fns: dict,
             if _is_wildcard(recv_t):
                 _refuse_unpinned_stdlib_method(method, recv_t, filename,
                                                expr.line)
-            if len(expr.args) != arity:
+            if not _arity_ok(method, len(expr.args)):
                 raise RevlError(filename, expr.line,
-                                f"builtin `{method}` takes {arity} argument(s), "
-                                f"{len(expr.args)} given")
+                                f"builtin `{method}` takes {_arity_text(method)} "
+                                f"argument(s), {len(expr.args)} given")
             _refuse_zero_divisor(method, expr.args, filename, expr.line)
             # Value dot-accessors (roadmap item 189): a `Value` receiver's
             # `.field`/`.str`/`.list`/`.keys` is receiver-first SUGAR for the
@@ -11494,9 +11516,9 @@ def _lower_component_pure_expr_node(expr, env: Env, scope: dict[str, str],
                     if _is_wildcard(recv_t):
                         _refuse_unpinned_stdlib_method(method, recv_t,
                                                        filename, line)
-                if len(args) != _BUILTIN_METHODS[method]:
+                if not _arity_ok(method, len(args)):
                     raise RevlError(filename, line,
-                                    f"builtin `{method}` takes {_BUILTIN_METHODS[method]} "
+                                    f"builtin `{method}` takes {_arity_text(method)} "
                                     f"argument(s), {len(args)} given")
                 node: dict = {"kind": "builtin", "method": method,
                               "target": _lower_component_pure_expr(expr.callee.target, env, scope,
@@ -11608,9 +11630,9 @@ def _lower_component_pure_expr_node(expr, env: Env, scope: dict[str, str],
             recv_t = infer_ir(target, env.type_env, env.types, env.services)
             if _is_wildcard(recv_t):
                 _refuse_unpinned_stdlib_method(method, recv_t, filename, line)
-            if len(args) != _BUILTIN_METHODS[method]:
+            if not _arity_ok(method, len(args)):
                 raise RevlError(filename, line,
-                                f"builtin `{method}` takes {_BUILTIN_METHODS[method]} "
+                                f"builtin `{method}` takes {_arity_text(method)} "
                                 f"argument(s), {len(args)} given")
             node: dict = {"kind": "builtin", "method": method, "target": target,
                           "args": args}

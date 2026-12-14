@@ -8558,6 +8558,10 @@ def _v3_builtin(method: str, target: str, args: list[str],
     if method == "codepoint_at":
         return f"{{ {target}.chars().nth(({args[0]}) as usize).unwrap() as u32 as i64 }}"
     if method == "indexOf":
+        if len(args) == 2:
+            # `indexOf(v, from)` (issue #3512): `from` is an `i64` by value,
+            # clamped into [0, length] in the trait method.
+            return f"{target}.revl_index_from({ref(0)}, {args[1]})"
         return f"{target}.revl_index_of({ref(0)})"
     if method == "split":
         return f"{target}.revl_split({ref(0)})"
@@ -8712,6 +8716,7 @@ def _stdlib_helper_traits() -> list[str]:
         "    fn revl_length(&self) -> i64;",
         "    fn revl_slice(&self, a: i64, b: i64) -> String;",
         "    fn revl_index_of(&self, needle: &str) -> i64;",
+        "    fn revl_index_from(&self, needle: &str, from: i64) -> i64;",
         "    fn revl_concat(&self, other: &str) -> String;",
         "    fn revl_split(&self, sep: &str) -> Vec<String>;",
         "    fn revl_repeat(&self, n: i64) -> String;",
@@ -8740,6 +8745,21 @@ def _stdlib_helper_traits() -> list[str]:
         "    fn revl_index_of(&self, needle: &str) -> i64 {",
         "        match self.find(needle) {",
         "            Some(b) => self[..b].chars().count() as i64,",
+        "            None => -1,",
+        "        }",
+        "    }",
+        # `indexOf(v, from)` (issue #3512): `from` is a code-point index
+        # clamped into [0, length]. Walk to its byte offset, `find` in the
+        # tail and count the code points back, so an empty needle answers
+        # the clamped index.
+        "    fn revl_index_from(&self, needle: &str, from: i64) -> i64 {",
+        "        let k = from.max(0) as usize;",
+        "        let (cp, b) = match self.char_indices().nth(k) {",
+        "            Some((b, _)) => (k, b),",
+        "            None => (self.chars().count(), self.len()),",
+        "        };",
+        "        match self[b..].find(needle) {",
+        "            Some(at) => (cp + self[b..b + at].chars().count()) as i64,",
         "            None => -1,",
         "        }",
         "    }",
@@ -8779,6 +8799,7 @@ def _stdlib_helper_traits() -> list[str]:
         "}",
         "trait RevlListSearchOps<T> {",
         "    fn revl_index_of(&self, needle: &T) -> i64;",
+        "    fn revl_index_from(&self, needle: &T, from: i64) -> i64;",
         "}",
         "impl<T: Clone> RevlListOps<T> for Vec<T> {",
         "    fn revl_length(&self) -> i64 { self.len() as i64 }",
@@ -8801,6 +8822,10 @@ def _stdlib_helper_traits() -> list[str]:
         "    fn revl_index_of(&self, needle: &T) -> i64 {",
         "        self.iter().position(|x| x == needle).map(|i| i as i64).unwrap_or(-1)",
         "    }",
+        "    fn revl_index_from(&self, needle: &T, from: i64) -> i64 {",
+        "        let k = (from.max(0) as usize).min(self.len());",
+        "        self[k..].iter().position(|x| x == needle).map_or(-1, |i| (k + i) as i64)",
+        "    }",
         "}",
         "impl<T: Clone> RevlListOps<T> for [T] {",
         "    fn revl_length(&self) -> i64 { self.len() as i64 }",
@@ -8816,6 +8841,10 @@ def _stdlib_helper_traits() -> list[str]:
         "}",
         "impl<T: Clone + PartialEq> RevlListSearchOps<T> for [T] {",
         "    fn revl_index_of(&self, needle: &T) -> i64 { self.iter().position(|x| x == needle).map_or(-1, |i| i as i64) }",
+        "    fn revl_index_from(&self, needle: &T, from: i64) -> i64 {",
+        "        let k = (from.max(0) as usize).min(self.len());",
+        "        self[k..].iter().position(|x| x == needle).map_or(-1, |i| (k + i) as i64)",
+        "    }",
         "}",
         "",
     ]

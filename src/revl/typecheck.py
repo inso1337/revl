@@ -1829,7 +1829,10 @@ _BUILTIN_SIG = {
     # Str receiver, one Int index, Int result — the family of charCodeAt.
     "codepoint_at": ("Str", ["Int"], "Int"),
     "concat": ("sized", ["@self"], "@self"),
-    "indexOf": ("sized", ["@member"], "Int"),
+    # The second parameter is the optional start index `from` (issue #3512),
+    # a code-point (Str) or element (List) index clamped into [0, length]; the
+    # sweep below `zip`s, so a one-argument call checks only the needle.
+    "indexOf": ("sized", ["@member", "Int"], "Int"),
     "split": ("Str", ["Str"], "List[Str]"),
     "join": ("List", ["Str"], "Str"),
     "repeat": ("Str", ["Int"], "Str"),
@@ -1968,6 +1971,11 @@ _BUILTIN_SIG = {
         "Float": ("Float", [], "Str"),
     },
 }
+
+#: Builtins whose last `_BUILTIN_SIG` parameter may be left out, mapped to the
+#: receiver heads that accept it and the value an omitted one stands for. Any
+#: other receiver takes the method without it.
+_BUILTIN_OPTIONAL_LAST = {"indexOf": (("Str", "List"), "0")}
 
 
 # Host builtins (DESIGN §7). Each backend already carried its own copy of
@@ -2270,6 +2278,15 @@ def builtin_check(method: str, target_type: str | None, arg_types: list,
             f"`{render_type(target_type)}` "
             f"(join concatenates string elements; map to `Str` first, e.g. "
             f"`xs.map(n => n.to_str()).join(sep)`)",
+            code="T1", category="type-mismatch")
+    # `indexOf(v, from)` (issue #3512) counts code points on a Str and elements
+    # on a List; a Bytes receiver has no such start index on any tier.
+    if method == "indexOf" and len(arg_types) == 2 and filename \
+            and thead not in _BUILTIN_OPTIONAL_LAST["indexOf"][0]:
+        raise RevlError(
+            filename, line,
+            "builtin `indexOf` takes a start index only on a Str or List "
+            f"receiver, got `{render_type(target_type)}`",
             code="T1", category="type-mismatch")
     for spec, actual in zip(params, arg_types):
         expected = {"@elem": elem, "@member": elem if thead == "List" else ("Str" if thead == "Str" else None), "@self": target_type}.get(spec, spec)
