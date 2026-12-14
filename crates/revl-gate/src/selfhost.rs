@@ -12249,7 +12249,7 @@ fn vm_scan(e: Expr, cx: Ctx, env: Vec<Bind>) -> String {
     Expr::Bin(b) => { let b = *b; vm_exprs(&(vec![b.l.clone(), b.r.clone()]), 0i64, cx.clone(), env.clone()) },
     Expr::Un(u) => { let u = *u; vm_scan(u.e.clone(), cx.clone(), env.clone()) },
     Expr::Emit(u) => { let u = *u; vm_scan(u.e.clone(), cx.clone(), env.clone()) },
-    Expr::Call(c) => { let c = *c; ct_first(vm_exprs(&c.args, 0i64, cx.clone(), env.clone()), vm_call(c.target.clone(), cx.clone(), env.clone())) },
+    Expr::Call(c) => { let c = *c; ct_first(vm_exprs(&c.args, 0i64, cx.clone(), env.clone()), vm_call(c.target.clone(), &c.args, cx.clone(), env.clone())) },
     Expr::Field(f) => { let f = *f; vm_scan(f.target.clone(), cx.clone(), env.clone()) },
     Expr::OptField(f) => { let f = *f; vm_scan(f.target.clone(), cx.clone(), env.clone()) },
     Expr::OptCall(c) => { let c = *c; ct_first(vm_scan(c.target.clone(), cx.clone(), env.clone()), vm_exprs(&c.args, 0i64, cx.clone(), env.clone())) },
@@ -12265,7 +12265,7 @@ fn vm_scan(e: Expr, cx: Ctx, env: Vec<Bind>) -> String {
 };
 }
 
-fn vm_call(tg: Expr, cx: Ctx, env: Vec<Bind>) -> String {
+fn vm_call(tg: Expr, args: &[Expr], cx: Ctx, env: Vec<Bind>) -> String {
     let f = match tg.clone() {
     Expr::Field(fd) => { let fd = *fd; fd },
     _ => tk_no_field(),
@@ -12287,7 +12287,7 @@ fn vm_call(tg: Expr, cx: Ctx, env: Vec<Bind>) -> String {
     if (!value_method_head(&tkp_head(ty.clone()))) {
         return String::from("");
     }
-    return tagged("T1", &((((((String::from("no builtin method `").revl_concat(&f.name)).revl_concat("` on `")).revl_concat(&tk_render(ty))).revl_concat("` — the stdlib surface is ")).revl_concat(&tk_stdlib_surface())).revl_concat(" (docs/stdlib-2.0.md)")));
+    return tagged("T1", &nm_refusal(&f.name, &((String::from("`").revl_concat(&tk_render(ty.clone()))).revl_concat("`")), ty.clone(), args));
 }
 
 fn vm_exprs(xs: &[Expr], i: i64, cx: Ctx, env: Vec<Bind>) -> String {
@@ -20531,6 +20531,237 @@ fn tk_stdlib_surface() -> String {
     return (((((String::from("charAt, charCodeAt, checked_add, checked_div_euclid, ").revl_concat("checked_div_floor, checked_div_trunc, checked_mod, checked_mul, ")).revl_concat("checked_sub, codepoint_at, concat, div_euclid, div_floor, ")).revl_concat("div_trunc, endsWith, field, has, indexOf, is_alnum, is_alpha, ")).revl_concat("is_digit, is_space, join, keys, length, list, lookup, mod, push, ")).revl_concat("remove, repeat, set, size, slice, split, startsWith, str, ")).revl_concat("to_char, to_int, to_int32, to_str, trim");
 }
 
+fn nm_use(call: &str, mod_: &str) -> String {
+    if (mod_ == "") {
+        return (String::from("use `").revl_concat(&call)).revl_concat("`");
+    }
+    return ((String::from("use `").revl_concat(&call)).revl_concat("` from ")).revl_concat(&mod_);
+}
+
+fn nm_call(n: &str) -> String {
+    if (n == "list_contains") {
+        return String::from("list_contains(xs, x)");
+    }
+    if (n == "list_sort") {
+        return String::from("list_sort(xs)");
+    }
+    if (n == "list_dedup") {
+        return String::from("list_dedup(xs)");
+    }
+    if (n == "list_reverse") {
+        return String::from("list_reverse(xs)");
+    }
+    if (n == "list_map") {
+        return String::from("list_map(xs, f)");
+    }
+    if (n == "list_filter") {
+        return String::from("list_filter(xs, p)");
+    }
+    if (n == "list_reduce") {
+        return String::from("list_reduce(xs, init, f)");
+    }
+    if (n == "contains") {
+        return String::from("contains(s, part)");
+    }
+    if (n == "index_of") {
+        return String::from("index_of(s, x)");
+    }
+    if (n == "last_index_of") {
+        return String::from("last_index_of(s, x)");
+    }
+    if (n == "slice_from") {
+        return String::from("slice_from(s, i)");
+    }
+    if ((((((n == "trim") || (n == "lstrip")) || (n == "rstrip")) || (n == "upper")) || (n == "lower")) || (n == "lines")) {
+        return n.revl_concat("(s)");
+    }
+    return String::from("");
+}
+
+fn nm_fits(n: &str, ty: String) -> bool {
+    if (((n == "list_contains") || (n == "list_sort")) || (n == "list_dedup")) {
+        return (ty == "List[Str]");
+    }
+    if starts_with__m2(n, "list_") {
+        return (tkp_head(ty) == "List");
+    }
+    return (tkp_head(ty) == "Str");
+}
+
+fn nm_free(n: &str, ty: String) -> String {
+    if (!nm_fits(n, ty.clone())) {
+        return String::from("");
+    }
+    if starts_with__m2(n, "list_") {
+        return nm_use(&nm_call(n), "stdlib/list.rvl");
+    }
+    return nm_use(&nm_call(n), "stdlib/str.rvl");
+}
+
+fn nm_near(head: &str, m: &str, ty: String) -> String {
+    if ((m == "toString") && ((head == "Int") || (head == "Float"))) {
+        return nm_use(".to_str()", "");
+    }
+    if (head == "Str") {
+        if ((m == "lastIndexOf") || (m == "last_index_of")) {
+            return nm_free("last_index_of", ty);
+        }
+        if ((m == "sliceFrom") || (m == "slice_from")) {
+            return nm_free("slice_from", ty);
+        }
+        if (m == "toUpperCase") {
+            return nm_free("upper", ty);
+        }
+        if (m == "toLowerCase") {
+            return nm_free("lower", ty);
+        }
+        if (m == "includes") {
+            return nm_free("contains", ty);
+        }
+        if (m == "strip") {
+            return nm_use(".trim()", "");
+        }
+        if (m == "trimEnd") {
+            return nm_free("rstrip", ty);
+        }
+        if (m == "trimStart") {
+            return nm_free("lstrip", ty);
+        }
+        if (m == "substring") {
+            return nm_use(".slice(a, b)", "");
+        }
+        if (m == "substr") {
+            return nm_use(".slice(a, a + n)", "");
+        }
+        if ((m == "len") || (m == "count")) {
+            return nm_use(".length()", "");
+        }
+        if (m == "char_at") {
+            return nm_use(".charAt(i)", "");
+        }
+        if (m == "char_code_at") {
+            return nm_use(".charCodeAt(i)", "");
+        }
+        if (m == "starts_with") {
+            return nm_use(".startsWith(p)", "");
+        }
+        if (m == "ends_with") {
+            return nm_use(".endsWith(p)", "");
+        }
+        if ((m == "index_of") || (m == "find")) {
+            return nm_use(".indexOf(v)", "");
+        }
+        return String::from("");
+    }
+    if (head == "List") {
+        if (m == "includes") {
+            return nm_or_miss(nm_free("list_contains", ty));
+        }
+        if ((m == "len") || (m == "count")) {
+            return nm_use(".length()", "");
+        }
+        if ((m == "append") || (m == "add")) {
+            return nm_use("xs = xs.push(x)", "");
+        }
+        if (m == "find") {
+            return nm_use(".indexOf(v)", "");
+        }
+        if (m == "map") {
+            return nm_or_miss(nm_free("list_map", ty));
+        }
+        if (m == "filter") {
+            return nm_or_miss(nm_free("list_filter", ty));
+        }
+        if (m == "reduce") {
+            return nm_or_miss(nm_free("list_reduce", ty));
+        }
+    }
+    return String::from("");
+}
+
+fn nm_or_miss(p: String) -> String {
+    if (p == "") {
+        return String::from("-");
+    }
+    return p;
+}
+
+fn nm_snake(m: &str, i: i64, acc: String) -> String {
+    if (i >= m.revl_length()) {
+        return acc;
+    }
+    let c = { m.chars().nth((i) as usize).unwrap() as u32 as i64 };
+    if ((c >= 65i64) && (c <= 90i64)) {
+        let low = { String::from("abcdefghijklmnopqrstuvwxyz").chars().nth(((c).checked_sub(65i64).expect("revl: Int overflow")) as usize).unwrap().to_string() };
+        if (i == 0i64) {
+            return nm_snake(m, (i).checked_add(1i64).expect("revl: Int overflow"), acc.revl_concat(&low));
+        }
+        return nm_snake(m, (i).checked_add(1i64).expect("revl: Int overflow"), (acc.revl_concat("_")).revl_concat(&low));
+    }
+    return nm_snake(m, (i).checked_add(1i64).expect("revl: Int overflow"), acc.revl_concat(&{ m.chars().nth((i) as usize).unwrap().to_string() }));
+}
+
+fn nm_list_fn(n: &str) -> bool {
+    return (((((((n == "list_contains") || (n == "list_sort")) || (n == "list_dedup")) || (n == "list_reverse")) || (n == "list_map")) || (n == "list_filter")) || (n == "list_reduce"));
+}
+
+fn nm_str_fn(n: &str) -> bool {
+    return ((((((((((n == "contains") || (n == "index_of")) || (n == "last_index_of")) || (n == "trim")) || (n == "lstrip")) || (n == "rstrip")) || (n == "upper")) || (n == "lower")) || (n == "lines")) || (n == "slice_from"));
+}
+
+fn nm_shape_fits(m: &str, nargs: i64, arrow_first: bool) -> bool {
+    if (m == "count") {
+        return (nargs == 0i64);
+    }
+    if (m == "find") {
+        return ((nargs == 1i64) && (!arrow_first));
+    }
+    return true;
+}
+
+fn nm_pointer(m: &str, ty: String, nargs: i64, arrow_first: bool) -> String {
+    if (!nm_shape_fits(m, nargs, arrow_first)) {
+        return String::from("");
+    }
+    let head = tkp_head(ty.clone());
+    let mut p = nm_near(&head, m, ty.clone());
+    if (p == "") {
+        let snake = nm_snake(m, 0i64, String::from(""));
+        if ((head == "List") && nm_list_fn(&(String::from("list_").revl_concat(&snake)))) {
+            p = nm_or_miss(nm_free(&(String::from("list_").revl_concat(&snake)), ty.clone()));
+        }
+        if ((head == "Str") && nm_str_fn(&snake)) {
+            p = nm_free(&snake, ty.clone());
+        }
+    }
+    if (p != "-") {
+        return p;
+    }
+    if ((head == "List") && ((m == "includes") || (m == "contains"))) {
+        return nm_use(".indexOf(v) >= 0", "");
+    }
+    return String::from("");
+}
+
+fn nm_arrow_first(args: &[Expr]) -> bool {
+    if (args.revl_length() == 0i64) {
+        return false;
+    }
+    return match (args)[(0i64) as usize].clone() {
+    Expr::Arrow(a) => { let a = *a; true },
+    _ => false,
+};
+}
+
+fn nm_refusal(m: &str, on: &str, ty: String, args: &[Expr]) -> String {
+    let p = nm_pointer(m, ty.clone(), args.revl_length(), nm_arrow_first(args));
+    let head = ((String::from("no builtin method `").revl_concat(&m)).revl_concat("` on ")).revl_concat(&on);
+    if (p != "") {
+        return (head.revl_concat("; ")).revl_concat(&p);
+    }
+    return ((head.revl_concat(" — the stdlib surface is ")).revl_concat(&tk_stdlib_surface())).revl_concat(" (docs/stdlib-2.0.md)");
+}
+
 fn tk_divides_by(m: &str) -> bool {
     return ((((m == "div_trunc") || (m == "div_floor")) || (m == "div_euclid")) || (m == "mod"));
 }
@@ -20573,7 +20804,7 @@ fn tk_low_method(c: CallN, env: Vec<Bind>) -> String {
         if (((!tk_low_stdlib_proven(recv.clone())) && (!untyped)) && (!gate_is_record(&recv))) {
             return String::from("");
         }
-        return tagged("T1", &((((String::from("no builtin method `").revl_concat(&f.name)).revl_concat("` on values — the stdlib surface is ")).revl_concat(&tk_stdlib_surface())).revl_concat(" (docs/stdlib-2.0.md)")));
+        return tagged("T1", &nm_refusal(&f.name, "values", recv, &c.args));
     }
     if untyped {
         return tagged("HOST-METHOD", &(((((String::from("stdlib method `").revl_concat(&f.name)).revl_concat("` on a value of unknown type — no constructor pins this ")).revl_concat("receiver as a Str/List/Int/Int32/Bytes/Map value, so the ")).revl_concat("checker ")).revl_concat("refuses to lower the call as the builtin")));
@@ -46468,7 +46699,7 @@ fn admit_src_refuses_a__try__that_is_not_a_whole_let_initializer_or_return_opera
 
 #[test]
 fn admit_src_refuses_a_non_builtin_method_on_a_list_literal_in_a_component__t1_() {
-    assert!(starts_with__m2(&admit_src(String::from("service Math { fn go(n: Int) -> Int } component C provides math: Math { provide math { fn go(n) = [1, 2].map((x) => x + n).length } }")), "T1|no builtin method `map` on `List[Int]` — the stdlib surface is "));
+    assert!(starts_with__m2(&admit_src(String::from("service Math { fn go(n: Int) -> Int } component C provides math: Math { provide math { fn go(n) = [1, 2].map((x) => x + n).length } }")), "T1|no builtin method `map` on `List[Int]`; use `list_map(xs, f)` from stdlib/list.rvl"));
 }
 
 #[test]

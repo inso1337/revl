@@ -7848,6 +7848,32 @@ def test_the_stdlib_surface_the_gate_lists_is_the_references_own(ns):
     assert ns["tk_stdlib_surface"]() == ", ".join(sorted(_BUILTIN_METHODS))
 
 
+def test_the_method_pointer_the_gate_gives_is_the_references_own(ns):
+    """Issue #3494: a refused method that is a near name (`lastIndexOf`,
+    `toString`) or names a stdlib free function gives that pointer in the
+    message's first line, and the gate must give the same bytes. Every
+    `_NEAR_NAMES` row, every fold target and a miss per receiver family."""
+    from revl.lower import (_NEAR_FALLBACK, _NEAR_NAMES, _STDLIB_FREE_FNS,
+                            _stdlib_fn_pointer)
+    probes = set(_NEAR_NAMES) | set(_NEAR_FALLBACK)
+    for fns in _STDLIB_FREE_FNS.values():
+        for name in fns:
+            bare = name[len("list_"):] if name.startswith("list_") else name
+            camel = re.sub(r"_([a-z])", lambda m: m.group(1).upper(), bare)
+            probes |= {("List", bare), ("Str", bare), ("Str", camel)}
+    probes |= {("Str", "frob"), ("List", "frob"), ("Int", "frob"),
+               ("Map", "toString"), ("Bool", "toString")}
+    shapes = [(-1, False), (0, False), (1, False), (1, True), (2, False)]
+    for head, written in sorted(probes):
+        for ty in {"Str": ["Str"],
+                   "List": ["List[Int]", "List[Str]", "List[Float]"]}.get(
+                head, [head]):
+            for nargs, arrow in shapes:
+                want = _stdlib_fn_pointer(written, ty, nargs, arrow) or ""
+                got = ns["nm_pointer"](written, ty, nargs, arrow)
+                assert got == want, (written, ty, nargs, arrow)
+
+
 def test_the_host_stub_surface_the_gate_lists_is_the_references_own(ns):
     """The same, per host family: the verb list the `has no method` refusal
     quotes, and the declared argument types the arity and argument rules use."""
@@ -7934,6 +7960,20 @@ def test_the_call_and_signature_layer_reaches_a_module_fn_body(admit):
         # `Map.empty()` takes none
         ('fn f() -> Map[Str, Int] { return Map.empty("k") }\n',
          "TYPE|`Map.empty()` takes no arguments, 1 given"),
+        # issue #3494: a near name puts the right spelling in the first line
+        ('fn f(s: Str) -> Int { return s.lastIndexOf("/") }\n',
+         "T1|no builtin method `lastIndexOf` on values; use "
+         "`last_index_of(s, x)` from stdlib/str.rvl"),
+        ('fn f(n: Int) -> Str { return n.toString() }\n',
+         "T1|no builtin method `toString` on values; use `.to_str()`"),
+        ('fn f(s: Str) -> Str { return s.sliceFrom(1) }\n',
+         "T1|no builtin method `sliceFrom` on values; use "
+         "`slice_from(s, i)` from stdlib/str.rvl"),
+        ('fn f(xs: List[Int]) -> Bool { return xs.includes(1) }\n',
+         "T1|no builtin method `includes` on values; use `.indexOf(v) >= 0`"),
+        ('fn f(s: Str) -> Int { return s.count("a") }\n',
+         "T1|no builtin method `count` on values — the stdlib surface is "
+         + ", ".join(sorted(_BUILTIN_METHODS)) + " (docs/stdlib-2.0.md)"),
     ]
     for src, expected in cases:
         ref_tag, ref_msg = _ref(src)
@@ -9711,3 +9751,36 @@ def test_a_reach_that_omits_the_scope_is_a_known_open_gate_gap(admit):
     for src in admitted:
         assert _ref(src) == ("", ""), src
         _agree(admit, src)
+
+
+def _reference_builtin_methods():
+    from revl.lower import _BUILTIN_METHODS
+    return _BUILTIN_METHODS
+
+
+def test_a_component_value_method_near_name_is_the_references_own(admit):
+    """Issue #3494, the component-body site (`lower._refuse_value_method`): the
+    gate gives the reference's pointer for a near name and for `xs.map(f)`,
+    and the plain surface refusal for an unknown name."""
+    for body, expected in [
+        ("n.toString()",
+         "T1|no builtin method `toString` on `Int`; use `.to_str()`"),
+        ("[n].map((x) => x)",
+         "T1|no builtin method `map` on `List[Int]`; use `list_map(xs, f)` "
+         "from stdlib/list.rvl"),
+        # `list_contains` takes a `List[Str]`: an Int list gets `indexOf`
+        ("[n].includes(n).to_str()",
+         "T1|no builtin method `includes` on `List[Int]`; use "
+         "`.indexOf(v) >= 0`"),
+        # `find` with an arrow searches by predicate: no pointer
+        ("[n].find((x) => x > 1).to_str()",
+         "T1|no builtin method `find` on `List[Int]` — the stdlib surface is "
+         + ", ".join(sorted(_reference_builtin_methods())) + " (docs/stdlib-2.0.md)"),
+    ]:
+        src = ("service S { fn go(n: Int) -> Str }\n"
+               "component C provides s: S {\n"
+               f"  provide s {{ fn go(n: Int) {{ return {body} }} }}\n"
+               "}\n")
+        ref_tag, ref_msg = _ref(src)
+        assert f"{ref_tag}|{ref_msg}" == expected, f"the probe drifted:\n{src}"
+        assert admit(src) == expected, src

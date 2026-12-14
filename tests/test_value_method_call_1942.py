@@ -44,8 +44,19 @@ _SURFACE = ", ".join(sorted(_BUILTIN_METHODS))
 
 
 def _message(method: str, recv: str) -> str:
+    if method == "map":
+        # issue #3494: a near name puts the function to call in the first
+        # line, and the surface list moves to the hint
+        return (f"no builtin method `map` on `{recv}`; use "
+                "`list_map(xs, f)` from stdlib/list.rvl")
     return (f"no builtin method `{method}` on `{recv}` — the stdlib surface is "
             f"{_SURFACE} (docs/stdlib-2.0.md)")
+
+
+def _hint(method: str) -> str:
+    if method == "map":
+        return f"the stdlib surface is {_SURFACE} (docs/stdlib-2.0.md)"
+    return "records carry data, not methods; call functions as `f(x)` (G6)"
 
 
 REFUSED = {
@@ -78,8 +89,7 @@ def test_a_non_builtin_method_on_a_stdlib_value_is_refused(stem):
     with pytest.raises(RevlError) as excinfo:
         compile_source(_src(stem), f"{stem}.rvl")
     assert excinfo.value.message == _message(*REFUSED[stem])
-    assert excinfo.value.hint == (
-        "records carry data, not methods; call functions as `f(x)` (G6)")
+    assert excinfo.value.hint == _hint(REFUSED[stem][0])
 
 
 @pytest.mark.parametrize("stem", ADMITTED)
