@@ -55,7 +55,8 @@ revl refuses.)
   compile on every tier and leave `xs` as it was; it now names `push` and the
   rebinding to write, `xs = xs.push(v)`. The rule covers every method in this
   table (`m.set(k, v)`, `s.trim()`, `xs.slice(0, 1)`...), in a `fn` or `test`
-  body and in a component's effect-block setup. A host handle keeps its own
+  body and in a component's effect-block setup, and to every arm's value of a
+  `match` or conditional expression used as a statement. A host handle keeps its own
   verbs: `m.remove(k)` on `let m = effect Map.new() undo m.drop()` is an
   effect and compiles. A bare call of a user `fn` (`f(x)` as a statement) is
   not refused by this rule.

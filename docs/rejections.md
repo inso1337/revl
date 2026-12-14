@@ -553,7 +553,9 @@ A builtin method (`push`, `set`, `remove`, `trim`, `slice`, `to_str`...)
 returns a new value and never changes its receiver (docs/stdlib-2.0.md). A
 statement that calls one and drops the result does nothing, so it is refused
 (issue #3448), in a `fn` or `test` body and in a component's effect-block
-setup. Category `purity`.
+setup. A `match` or conditional expression used as a statement drops every
+arm's value the same way, a block arm's tail included (`Some(v) => {
+xs.push(v) }`), and the refusal names the arm's line. Category `purity`.
 
 ```revl reject DROPPED_VALUE
 fn build() -> Int {

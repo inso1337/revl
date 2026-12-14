@@ -21403,11 +21403,45 @@ fn fb_dropped_call(c: CallN, scope: &[Bind], tys: Vec<Bind>) -> String {
     return tagged("DROPPED_VALUE", &((((((call.revl_concat(" builds a new ")).revl_concat(&copy)).revl_concat(" and this line drops it: `")).revl_concat(&f.name)).revl_concat("` does not change ")).revl_concat(&who)));
 }
 
-fn fb_dropped(e: Expr, scope: &[Bind], tys: Vec<Bind>) -> String {
+fn fb_dropped(e: Expr, scope: Vec<Bind>, tys: Vec<Bind>) -> String {
     return match e {
-    Expr::Call(c) => { let c = *c; fb_dropped_call(c, scope, tys) },
+    Expr::Call(c) => { let c = *c; fb_dropped_call(c, &scope, tys.clone()) },
+    Expr::Match(m) => { let m = *m; fb_dropped_arms(&m.arms, 0i64, scope.clone(), tys.clone()) },
+    Expr::If(x) => { let x = *x; ct_first(fb_dropped(x.then_.clone(), scope.clone(), tys.clone()), fb_dropped(x.els.clone(), scope.clone(), tys.clone())) },
     _ => String::from(""),
 };
+}
+
+fn fb_dropped_arms(arms: &[ArmN], i: i64, scope: Vec<Bind>, tys: Vec<Bind>) -> String {
+    if (i >= arms.revl_length()) {
+        return String::from("");
+    }
+    let a = (arms)[(i) as usize].clone();
+    let mut sc = scope.clone();
+    let mut ty = tys.clone();
+    if (a.bind != "") {
+        sc = tenv_put(&sc, a.bind.clone(), String::from("let"));
+        ty = tenv_put(&ty, a.bind.clone(), String::from(""));
+    }
+    let mut v = String::from("");
+    if a.isBlk {
+        let mut k = 0i64;
+        while (k < a.blk.revl_length()) {
+            let l = (a.blk)[(k) as usize].clone();
+            let birth = if l.mutable { String::from("var") } else { if fb_host_value(l.value.clone(), &sc) { String::from("host") } else { String::from("let") } };
+            let lt = if (l.ty != "") { l.ty.clone() } else { tk_infer(l.value.clone(), ty.clone()).ty };
+            sc = tenv_put(&sc, l.name.clone(), birth);
+            ty = tenv_put(&ty, l.name.clone(), lt);
+            k = (k).checked_add(1i64).expect("revl: Int overflow");
+        }
+        v = fb_dropped(a.blkTail.clone(), sc.clone(), ty.clone());
+    } else {
+        v = fb_dropped(a.body.clone(), sc.clone(), ty.clone());
+    }
+    if (v != "") {
+        return v;
+    }
+    return fb_dropped_arms(arms, (i).checked_add(1i64).expect("revl: Int overflow"), scope, tys);
 }
 
 fn fb_walk(steps: &[FbStep], i: i64, scope: Vec<Bind>, tys: Vec<Bind>, ret: String) -> FbR {
@@ -21523,7 +21557,7 @@ fn fb_walk(steps: &[FbStep], i: i64, scope: Vec<Bind>, tys: Vec<Bind>, ret: Stri
         if (lo != "") {
             return fb_type_refuse(lo, s.line, scope, tys);
         }
-        let dv = fb_dropped(s.value.clone(), &scope, tys.clone());
+        let dv = fb_dropped(s.value.clone(), scope.clone(), tys.clone());
         if (dv != "") {
             return fb_type_refuse(dv, s.line, scope, tys);
         }
@@ -45844,6 +45878,12 @@ fn a_dotted_capability_token_is_one_capability__not_two__g4_() {
 #[test]
 fn a_dotted_capability_token_on_a_non_emitting_method_admits() {
     assert!((admit_src(String::from("service Store { emission[fs.write] fn ingest(r: Str) -> Int }\nservice Task { emission[fs.write] fn go() -> Int }\ncomponent Worker provides task: Task {\n  provide task { fn go() { return 0 } }\n}")) == ""));
+}
+
+#[test]
+fn a_dropped_push_in_a_match_arm_is_refused__dropped_value_() {
+    let v = admit_src(String::from("fn f(o: Opt[Int]) -> Int { var xs: List[Int] = []  match o { Some(v) => { xs.push(v) }, None => 0, }  return 0 }"));
+    assert!((v == "DROPPED_VALUE|`xs.push(…)` builds a new list and this line drops it: `push` does not change `xs`"));
 }
 
 #[test]

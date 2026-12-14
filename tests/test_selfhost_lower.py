@@ -892,6 +892,14 @@ _G2403 = "fn g(b: Box[Int]) -> Int { return b.v }\n"
 ACCEPTED_PROGRAMS = [
     # issue #3448: a host handle's `remove` is an effect, and a kept builtin
     # result is not dropped; both stay admitted
+    ("issue 3448: a host map remove in a block arm and a used match stay admitted", """fn f(o: Opt[Int], k: Str) -> Int {
+  var xs: List[Int] = []
+  match o { Some(v) => { let m = Map.new()  m.remove(k) }, None => 0, }
+  let n = match o { Some(v) => xs.push(v).length(), None => 0, }
+  match o { Some(v) => n, None => 0, }
+  return n
+}
+"""),
     ("issue 3448: a host map remove and a kept push stay admitted", """fn f(k: Str) -> Int {
   let m = Map.new()
   m.insert(k, "v")
@@ -2098,6 +2106,34 @@ fn f(xs: List[Int]) -> Int {
   var xs: List[Int] = []
   xs.push(1)
   assert xs.length() == 0
+}
+""", "DROPPED_VALUE"),
+    # the value of every arm of a `match` or conditional expression used as a
+    # statement is dropped too: a plain arm, a one-statement block arm (its
+    # tail is the arm's value), a block arm with a `let`, and a conditional
+    # expression
+    ("issue 3448: a dropped push in match arms", """fn f(o: Opt[Int]) -> Int {
+  var xs: List[Int] = []
+  match o { Some(v) => xs.push(v), None => xs.push(0), }
+  return xs.length()
+}
+""", "DROPPED_VALUE"),
+    ("issue 3448: a dropped push as a block arm's tail", """fn f(o: Opt[Int]) -> Int {
+  var xs: List[Int] = []
+  match o { Some(v) => { xs.push(1) }, None => xs.length(), }
+  return xs.length()
+}
+""", "DROPPED_VALUE"),
+    ("issue 3448: a dropped push after a let in a block arm", """fn f(o: Opt[Int]) -> Int {
+  var xs: List[Int] = []
+  match o { Some(v) => { let z = v  xs.push(z) }, None => 0, }
+  return xs.length()
+}
+""", "DROPPED_VALUE"),
+    ("issue 3448: a dropped push in a conditional expression", """fn f(b: Bool) -> Int {
+  var xs: List[Int] = []
+  b ? xs.push(1) : xs.push(2)
+  return xs.length()
 }
 """, "DROPPED_VALUE"),
     ("issue 3448: a dropped push inside an if", """fn f(b: Bool) -> Int {
@@ -4476,6 +4512,58 @@ def test_rejected_programs_agree(admit, case):
     assert ref_tag == tag, \
         f"corpus bug: reference tag for {name} is {ref_tag!r}, expected {tag!r}"
     _agree(admit, src)
+
+
+# issue #3448, a KNOWN GATE GAP pinned here: the reference refuses a dropped
+# builtin result in a component's effect-block setup too, but the gate has no
+# walk over effect-block setup statements, so it admits the program. When the
+# gate gains that walk, this test fails and the row moves to REJECTED_PROGRAMS.
+_DROPPED_IN_COMPONENT_SETUP_3448 = """component Store {
+  let seen = effect {
+    var xs: List[Int] = []
+    xs.push(1)
+    Map.new()
+  } undo seen.drop()
+}
+"""
+
+
+def test_issue_3448_dropped_value_in_component_setup_is_a_known_gate_gap(admit):
+    assert _ref(_DROPPED_IN_COMPONENT_SETUP_3448)[0] == "DROPPED_VALUE"
+    assert admit(_DROPPED_IN_COMPONENT_SETUP_3448) == ""
+
+
+# issue #3448, a second KNOWN GATE GAP: a dropped push written as a STATEMENT
+# before a block arm's tail. The reference lifts the arm into a helper fn and
+# refuses the statement there; the gate's block-arm reader (`p_blk_arm`) reads
+# only `let`/`var` bindings before the tail, so this arm stays unread and the
+# gate admits. The arm's TAIL is mirrored (REJECTED_PROGRAMS above).
+_DROPPED_BEFORE_ARM_TAIL_3448 = """fn f(o: Opt[Int]) -> Int {
+  var xs: List[Int] = []
+  match o { Some(v) => { xs.push(1)  0 }, None => 0, }
+  return xs.length()
+}
+"""
+
+
+def test_issue_3448_dropped_value_before_a_block_arm_tail_is_a_known_gate_gap(admit):
+    assert _ref(_DROPPED_BEFORE_ARM_TAIL_3448)[0] == "DROPPED_VALUE"
+    assert admit(_DROPPED_BEFORE_ARM_TAIL_3448) == ""
+
+
+# issue #3448, a third KNOWN GATE GAP: a receiver bound by the arm's own
+# pattern. The gate binds an arm's binder to an unknown type, so it cannot
+# tell `l.push(1)` on an `Opt[List[Int]]` payload is a builtin and admits.
+_DROPPED_ON_ARM_BINDER_3448 = """fn f(o: Opt[List[Int]]) -> Int {
+  match o { Some(l) => l.push(1), None => [0], }
+  return 0
+}
+"""
+
+
+def test_issue_3448_dropped_value_on_an_arm_binder_is_a_known_gate_gap(admit):
+    assert _ref(_DROPPED_ON_ARM_BINDER_3448)[0] == "DROPPED_VALUE"
+    assert admit(_DROPPED_ON_ARM_BINDER_3448) == ""
 
 
 # issue #2968: a block arm may hold two statements written side by side on one

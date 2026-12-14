@@ -132,6 +132,65 @@ def test_a_receiver_that_is_a_call_is_named_by_its_method():
     assert err.message.startswith("this `push` call builds a new list")
 
 
+def test_a_let_receiver_gets_the_bind_rewrite_in_both_hint_and_plain():
+    err = _refusal("fn f() -> Int {\n  let xs = [1, 2]\n  xs.push(3)\n"
+                   "  return 0\n}\n")
+    assert "`let next = xs.push(3)`" in err.hint
+    assert err.plain == ("`xs.push(3)` returns a new list and this line drops "
+                         "it: write `let next = xs.push(3)` to keep it.")
+
+
+# ------------------------------- a match or conditional used as a statement
+
+_ARMS = "fn f(o: Opt[Int]) -> Int {{\n  var xs: List[Int] = []\n  {}\n  return xs.length()\n}}\n"
+
+
+@pytest.mark.parametrize("stmt", [
+    # every arm's value is dropped
+    "match o { Some(v) => xs.push(v), None => xs.push(0), }",
+    # a one-statement block arm: its tail is the arm's value
+    "match o { Some(v) => { xs.push(1) }, None => xs.length(), }",
+    # a block arm with a `let` before the tail
+    "match o { Some(v) => { let z = v  xs.push(z) }, None => 0, }",
+    # a block arm whose push is a statement before the tail
+    "match o { Some(v) => { xs.push(1)  0 }, None => 0, }",
+], ids=["plain arms", "one-statement block arm", "let then tail",
+        "statement before the tail"])
+def test_a_dropped_builtin_in_a_match_arm_is_refused(stmt):
+    err = _refusal(_ARMS.format(stmt))
+    assert err.code == "DROPPED_VALUE", err.message
+    assert err.line == 3
+    assert "`push` does not change `xs`" in err.message
+
+
+def test_a_dropped_builtin_in_a_conditional_expression_is_refused():
+    err = _refusal("fn f(b: Bool) -> Int {\n  var xs: List[Int] = []\n"
+                   "  b ? xs.push(1) : xs.push(2)\n  return 0\n}\n")
+    assert err.code == "DROPPED_VALUE"
+    assert "`xs = xs.push(1)`" in err.hint
+
+
+def test_the_refusal_names_the_arm_line():
+    err = _refusal("fn f(o: Opt[Int]) -> Int {\n  var xs: List[Int] = []\n"
+                   "  match o {\n    Some(v) => 0,\n    None => xs.push(0),\n"
+                   "  }\n  return 0\n}\n")
+    assert err.code == "DROPPED_VALUE"
+    assert err.line == 5
+
+
+def test_a_match_whose_arms_keep_or_use_their_values_still_compiles():
+    ir = compile_source("""
+fn f(o: Opt[Int], k: Str) -> Int {
+  var xs: List[Int] = []
+  match o { Some(v) => { let m = Map.new()  m.remove(k) }, None => 0, }
+  let n = match o { Some(v) => xs.push(v).length(), None => 0, }
+  match o { Some(v) => { let ys = xs.push(v)  ys[0] }, None => n, }
+  return n
+}
+""", "arms.rvl")
+    assert ir["functions"][0]["name"] == "f"
+
+
 # --------------------------------------------- component effect-block setup
 
 def test_a_dropped_push_in_component_setup_is_refused():
@@ -148,6 +207,15 @@ def test_a_dropped_set_on_a_value_map_in_component_setup_is_refused():
                    "    let m = Map.empty()\n    m.set(\"k\", 1)\n"
                    "    Map.new()\n  } undo seen.drop()\n}\n")
     assert err.code == "DROPPED_VALUE"
+
+
+def test_a_dropped_push_in_a_match_arm_in_component_setup_is_refused():
+    err = _refusal("component Store {\n  let seen = effect {\n"
+                   "    var xs: List[Int] = []\n    let o = Some(1)\n"
+                   "    match o { Some(v) => xs.push(v), None => xs.push(0), }\n"
+                   "    Map.new()\n  } undo seen.drop()\n}\n")
+    assert err.code == "DROPPED_VALUE"
+    assert err.line == 5
 
 
 # ------------------------------------ (3) a host handle keeps its own verbs

@@ -7532,6 +7532,10 @@ _DROPPED_VALUE_PLAIN = {
             "`{recv} = {name}` to keep it.",
     "set": "`{name}` returns a new map and this line drops it: write "
            "`{recv} = {name}` to keep it.",
+    "push_let": "`{name}` returns a new list and this line drops it: write "
+                "`let next = {name}` to keep it.",
+    "set_let": "`{name}` returns a new map and this line drops it: write "
+               "`let next = {name}` to keep it.",
     "other": "`{name}` returns a value and this line drops it: use the value "
              "or remove the line.",
 }
@@ -7558,44 +7562,99 @@ def _dropped_arg_spelling(arg) -> str:
     return "…"
 
 
-def _refuse_dropped_builtin(expr, lowered: dict, rebindable, filename: str,
-                            line: int) -> None:
-    """Refuse an expression statement whose expression is a builtin method
-    call: its result is the only thing it computes, and the statement drops
-    it (DROPPED_VALUE).
+def _dropped_tails(expr, lowered, arm_lets: tuple):
+    """The expressions whose value an expression statement drops, each with
+    its lowered node (None where the lowering lifted it out of sight) and the
+    `let`s of the block arm it ends, innermost last.
 
-    Called with the statement's LOWERED expression, so only a call that
+    The statement's own expression, and, through a `match` or a conditional
+    expression used as the statement, every arm's value: a block arm's tail
+    is that arm's value (`Some(v) => { xs.push(v) }` drops it just as
+    `Some(v) => xs.push(v)` does)."""
+    lowered = lowered if isinstance(lowered, dict) else None
+    if isinstance(expr, ExprMatch):
+        low_arms = (lowered or {}).get("arms") if (lowered or {}).get("kind") == "match" else None
+        for i, (_pattern, _bind, body) in enumerate(expr.arms):
+            low = low_arms[i]["body"] if low_arms and i < len(low_arms) else None
+            if isinstance(body, ExprBlockArm):
+                yield from _dropped_tails(body.tail, None,
+                                          arm_lets + tuple(body.stmts))
+            else:
+                yield from _dropped_tails(body, low, arm_lets)
+    elif isinstance(expr, ExprIf):
+        is_if = (lowered or {}).get("kind") == "if"
+        yield from _dropped_tails(expr.then, lowered.get("then") if is_if else None,
+                                  arm_lets)
+        yield from _dropped_tails(expr.otherwise,
+                                  lowered.get("else") if is_if else None, arm_lets)
+    elif isinstance(expr, ExprCall):
+        yield expr, lowered, arm_lets
+
+
+def _arm_let(name: str, arm_lets: tuple):
+    """The innermost block-arm `let` that binds `name`, else None."""
+    for stmt in reversed(arm_lets):
+        if isinstance(stmt, LetStmt) and stmt.name == name:
+            return stmt
+    return None
+
+
+def _refuse_dropped_builtin(expr, lowered: dict, rebindable, is_host,
+                            filename: str, line: int) -> None:
+    """Refuse an expression statement that drops a builtin method call's
+    result (DROPPED_VALUE): the call itself, or the value of any arm of a
+    `match` or conditional expression used as the statement.
+
+    A call the lowering shows is judged by its LOWERED node: only a call that
     lowered as a builtin is refused. A host handle (`let m = effect Map.new()
     undo m.drop()`, a fn-body `let` bound to `Map.new()`) keeps its own verb
     surface and lowers as a method call, so `m.remove(k)` on one is an effect
-    and still compiles. `rebindable(name)` says whether `name = <call>` is a
-    legal rewrite (a `var`)."""
-    if not (isinstance(expr, ExprCall) and isinstance(expr.callee, ExprField)):
-        return
-    method = expr.callee.name
-    if method not in _BUILTIN_METHODS:
-        return
-    kind = lowered.get("kind")
-    accessor = (kind == "call" and method in _VALUE_ACCESSORS
-                and (lowered.get("callee") or {}).get("name")
-                == _VALUE_ACCESSORS[method])
-    if kind != "builtin" and not accessor:
-        return
+    and still compiles. A block arm's tail is lowered inside a lifted helper
+    this statement does not see; there `is_host(receiver)` and the arm's own
+    `let`s decide. `rebindable(name)` says whether `name = <call>` is a legal
+    rewrite (a `var`)."""
+    for call, low, arm_lets in _dropped_tails(expr, lowered, ()):
+        if not isinstance(call.callee, ExprField):
+            continue
+        method = call.callee.name
+        if method not in _BUILTIN_METHODS:
+            continue
+        target = call.callee.target
+        root = target.name if isinstance(target, ExprVar) else None
+        local = _arm_let(root, arm_lets) if root is not None else None
+        if low is not None:
+            kind = low.get("kind")
+            accessor = (kind == "call" and method in _VALUE_ACCESSORS
+                        and (low.get("callee") or {}).get("name")
+                        == _VALUE_ACCESSORS[method])
+            if kind != "builtin" and not accessor:
+                continue
+        elif local is not None:
+            if not local.mutable and _is_host_valued(local.value, {}):
+                continue
+        elif is_host(target):
+            continue
+        rebind = root is not None and (
+            local.mutable if local is not None else rebindable(root))
+        _raise_dropped_value(call, method, rebind, filename,
+                             line if call is expr else call.line)
+
+
+def _raise_dropped_value(call, method: str, rebind: bool, filename: str,
+                         line: int) -> None:
     # the receiver as written (`xs`, `r.items`); a receiver that is itself
     # a call or a literal is not spelled, and the call is named by its method
-    recv = _receiver_spelling(expr.callee.target)
+    recv = _receiver_spelling(call.callee.target)
     if recv is not None:
-        call = f"`{recv}.{method}" + ("(…)`" if expr.args else "()`")
+        named = f"`{recv}.{method}" + ("(…)`" if call.args else "()`")
         full = (f"{recv}.{method}(" + ", ".join(_dropped_arg_spelling(a)
-                                               for a in expr.args) + ")")
+                                               for a in call.args) + ")")
     else:
-        call = f"this `{method}` call"
+        named = f"this `{method}` call"
         full = method
     copy = _DROPPED_COPY.get(method)
-    rebind = (isinstance(expr.callee.target, ExprVar)
-              and rebindable(expr.callee.target.name))
     if copy is not None:
-        message = (f"{call} builds a new {copy} and this line drops it: "
+        message = (f"{named} builds a new {copy} and this line drops it: "
                    f"`{method}` does not change "
                    + (f"`{recv}`" if recv is not None else "its receiver"))
         section = "§push" if copy == "list" else "§Map"
@@ -7605,11 +7664,12 @@ def _refuse_dropped_builtin(expr, lowered: dict, rebindable, filename: str,
         hint = (f"{copy}s are values; keep the result: {keep} "
                 f"(docs/stdlib-2.0.md {section})")
     else:
-        message = (f"{call} computes a value and this line drops it: "
+        message = (f"{named} computes a value and this line drops it: "
                    f"`{method}` changes nothing on its own")
         hint = "use the result, or remove the line (docs/stdlib-2.0.md)"
-    plain_kind = ("other" if copy is None or not rebind
-                  else "push" if copy == "list" else "set")
+    family = "push" if copy == "list" else "set"
+    plain_kind = ("other" if copy is None or recv is None
+                  else family if rebind else f"{family}_let")
     raise RevlError(
         filename, line, message, hint=hint, code=DROPPED_VALUE,
         category="purity",
@@ -7811,9 +7871,12 @@ def _lower_pure_stmt(stmt, scope: dict, callables: set, alias_fns: dict, body: l
     elif isinstance(stmt, ExprStmt):
         infer_ast(stmt.expr, type_env, types, filename)
         lowered = _lower_pure_expr(stmt.expr, scope, callables, alias_fns, filename, type_env, types)
-        _refuse_dropped_builtin(stmt.expr, lowered,
-                                lambda name: scope.get(name) is True,
-                                filename, stmt.line)
+        _refuse_dropped_builtin(
+            stmt.expr, lowered, lambda name: scope.get(name) is True,
+            lambda target: _is_host_valued(target, scope) or (
+                isinstance(target, ExprVar) and target.name in _HOST_CALLABLES
+                and target.name not in scope),
+            filename, stmt.line)
         body.append({"step": "expr", "expr": lowered})
     elif isinstance(stmt, AssertStmt):
         _bool_cond(stmt.expr, type_env, types, filename, "assert")
@@ -12038,9 +12101,14 @@ def _lower_component_setup_stmt(stmt, env: Env, scope: dict[str, str], callables
         expr = _lower_component_pure_expr(stmt.expr, env, scope, callables,
                                           pure_only=True)
         _sweep(expr, stmt.line)
-        _refuse_dropped_builtin(stmt.expr, expr,
-                                lambda name: name in mutables,
-                                filename, stmt.line)
+        _refuse_dropped_builtin(
+            stmt.expr, expr, lambda name: name in mutables,
+            lambda target: _is_host_valued(target, {}) or (
+                isinstance(target, ExprVar) and (
+                    target.name in _HOST_CALLABLES and target.name not in scope
+                    or scope.get(target.name) in env.host_locals
+                    or scope.get(target.name) in env.host_handles)),
+            filename, stmt.line)
         out.append({"step": "expr", "expr": expr})
     elif isinstance(stmt, IfStmt):
         cond = _lower_component_pure_expr(stmt.cond, env, scope, callables,

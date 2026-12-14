@@ -19685,8 +19685,45 @@ fn fb_dropped_call(c: CallN, scope: List[Bind], tys: List[Bind]) -> Str {
     .concat(" and this line drops it: `").concat(f.name)
     .concat("` does not change ").concat(who))
 }
+// The values a statement drops: its own expression, and every arm's value
+// of a `match` or conditional expression used as the statement. A block
+// arm's tail is its value; the arm's `let`s are bound before it is judged,
+// and the arm's binder is bound to an unknown type, so a receiver the walk
+// cannot type is left alone.
 fn fb_dropped(e: Expr, scope: List[Bind], tys: List[Bind]) -> Str {
-  return match e { Call(c) => fb_dropped_call(c, scope, tys), _ => "", }
+  return match e {
+    Call(c) => fb_dropped_call(c, scope, tys),
+    Match(m) => fb_dropped_arms(m.arms, 0, scope, tys),
+    If(x) => ct_first(fb_dropped(x.then_, scope, tys), fb_dropped(x.els, scope, tys)),
+    _ => "",
+  }
+}
+fn fb_dropped_arms(arms: List[ArmN], i: Int, scope: List[Bind], tys: List[Bind]) -> Str {
+  if (i >= arms.length()) { return "" }
+  let a = arms[i]
+  var sc = scope
+  var ty = tys
+  if (a.bind != "") {
+    sc = tenv_put(sc, a.bind, "let")
+    ty = tenv_put(ty, a.bind, "")
+  }
+  var v = ""
+  if (a.isBlk) {
+    var k = 0
+    while (k < a.blk.length()) {
+      let l = a.blk[k]
+      let birth = l.mutable ? "var" : (fb_host_value(l.value, sc) ? "host" : "let")
+      let lt = l.ty != "" ? l.ty : tk_infer(l.value, ty).ty
+      sc = tenv_put(sc, l.name, birth)
+      ty = tenv_put(ty, l.name, lt)
+      k += 1
+    }
+    v = fb_dropped(a.blkTail, sc, ty)
+  } else {
+    v = fb_dropped(a.body, sc, ty)
+  }
+  if (v != "") { return v }
+  return fb_dropped_arms(arms, i + 1, scope, tys)
 }
 
 // The walk. A "bail" ends THIS block with no verdict: an unmodelled statement may
@@ -38783,6 +38820,11 @@ service Task { emission[fs.write] fn go() -> Int }
 component Worker provides task: Task {
   provide task { fn go() { return 0 } }
 }""") == ""
+}
+
+test "a dropped push in a match arm is refused (DROPPED_VALUE)" {
+  let v = admit_src("""fn f(o: Opt[Int]) -> Int { var xs: List[Int] = []  match o { Some(v) => { xs.push(v) }, None => 0, }  return 0 }""")
+  assert v == "DROPPED_VALUE|`xs.push(…)` builds a new list and this line drops it: `push` does not change `xs`"
 }
 
 test "a dropped push on a var list is refused (DROPPED_VALUE)" {
