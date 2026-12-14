@@ -274,10 +274,19 @@ service Leave { emission fn go() -> Str }
 component Leaver requires proc: Procs provides leave: Leave {
   provide leave {
     fn go() {
-      let r = emit proc.start({ argv: ["sh", "-c", "echo $$ > pgid; sleep 30 & wait"],
+      let r = emit proc.start({ argv: ["sh", "-c", "echo $$ > pgid; echo up; sleep 30 & wait"],
                                 cwd: "", env: Map.empty(), inherit_env: false,
                                 timeout_ms: 60000, merge_err: false })
-      return match r { Ok(_) => "started", Err(why) => why }
+      let child = match r { Ok(c) => c, Err(_) => 0 }
+      // hold the call until the child has written its group id
+      var heard = ""
+      var tries = 0
+      while (heard == "" && child != 0 && tries < 500) {
+        let none = emit proc.wait(child, 10)
+        heard = emit proc.read_out(child, 64)
+        tries = tries + 1
+      }
+      return heard
     }
   }
 }
