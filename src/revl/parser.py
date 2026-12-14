@@ -9925,7 +9925,9 @@ class Parser:
                 and (self.peek_ahead(1).kind in ("ident", "string", "template",
                                                  "int", "float", "{")
                      or (self.peek_ahead(1).kind == "kw"
-                         and self.peek_ahead(1).value in ("true", "false")))):
+                         and self.peek_ahead(1).value in ("true", "false",
+                                                          "config")))):
+            # `config` so a component config read encodes (`encode config.x`)
             line = self.next().line  # consume `encode`
             return ExprEncode(self._unary(), line)
         if self._is_name_tok(tok):

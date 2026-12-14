@@ -122,6 +122,14 @@ test "nested paths reach payloads, list items and map values" {
   assert err_of("[1]") == "$|Assessment|array"
 }
 
+test "the first error is the same on every tier: map entries in sorted key order" {
+  assert err_of("{\"verdict\":{\"tag\":\"Accept\"},\"score\":1,\"notes\":null,\"tags\":[],\"counts\":{\"x\":\"bad\",\"1\":\"bad\"},\"inner\":{\"label\":\"q\",\"weight\":2}}") == "$.counts.1|Int|string"
+}
+
+test "the first error is the same on every tier: extra members in sorted key order" {
+  assert err_of("{\"verdict\":{\"tag\":\"Accept\"},\"score\":1,\"notes\":null,\"tags\":[],\"counts\":{},\"inner\":{\"label\":\"q\",\"weight\":2},\"b\":1,\"7\":2}") == "$.7|no such member (Assessment is closed)|integer"
+}
+
 test "encode writes every member, None as null, a variant tagged" {
   assert encoded_text(sample()) == "{\"verdict\":{\"tag\":\"Reject\",\"value\":\"too short\"},\"score\":3,\"notes\":null,\"tags\":[\"a\",\"b\"],\"counts\":{\"x\":1},\"inner\":{\"label\":\"l\",\"weight\":1.5}}"
 }
@@ -247,6 +255,100 @@ def test_a_secret_member_is_refused(tmp_path, form):
     assert err.code == "G-SECRET"
     assert "`Creds.token`" in err.plain
     assert "Secret[Str]" in err.message
+
+
+SECRET_KEY_EXTERN = ('extern pure fn api_key() -> Secret[Str] = @py { return "k" } '
+                     '= @ts { return "k"; }\n')
+
+
+@pytest.mark.parametrize("body,types,named", [
+    # a parameter declared `Secret[_]`: the qualifier is gone from its type
+    # by lowering, so only the declaration says so
+    ("fn f(s: Secret[Str]) -> Any {\n  return encode s\n}\n", "", "`s`"),
+    # a secret nested in a container or a generic argument mints no taint
+    ("fn f(xs: List[Secret[Str]]) -> Any {\n  return encode xs\n}\n", "", "`xs`"),
+    ("fn f(o: Box[Secret[Str]]) -> Any {\n  return encode o\n}\n",
+     "type Box[T] = { v: T }\n", "`o`"),
+    # a `let` of a secret, from a parameter and from an extern's return
+    ("fn f(s: Secret[Str]) -> Any {\n  let t = s\n  return encode t\n}\n", "", "`t`"),
+    ("fn f() -> Any {\n  let k = api_key()\n  return encode k\n}\n",
+     SECRET_KEY_EXTERN, "`api_key()`"),
+    ("fn f() -> Any {\n  return encode Some(api_key())\n}\n",
+     SECRET_KEY_EXTERN, "`api_key()`"),
+], ids=["parameter", "nested", "generic", "let", "extern_let", "constructor"])
+def test_encode_of_a_secret_value_is_refused(tmp_path, body, types, named):
+    """`encode` of a value declared or tainted `Secret[_]` is G-SECRET: the
+    declared type of the operand (whose qualifier lowering no longer sees) or
+    the taint the value carries, not only the members of its type."""
+    err = _refusal(tmp_path, body, types)
+    assert err.code == "G-SECRET", (err.code, err.message)
+    assert named in err.message
+    assert "plain JSON" in err.plain
+
+
+def test_encode_of_a_secret_config_field_is_refused(tmp_path):
+    source = HEADER + """\
+service Log { emission fn write(line: Str) -> Int }
+service Api { emission fn go() }
+component C requires log: Log provides api: Api {
+  config { token: Secret[Str], label: Str }
+  provide api {
+    fn go() {
+      emit log.write(json_stringify(encode config.token))
+    }
+  }
+}
+"""
+    with pytest.raises(RevlError) as info:
+        compile_source(source, "cfg.rvl", tmp_path)
+    assert info.value.code == "G-SECRET"
+    assert "`config.token`" in info.value.message
+
+
+def test_encode_of_a_plain_config_field_compiles(tmp_path):
+    """`encode config.x` reads the field: `config` is a keyword, so the form
+    takes it as an operand."""
+    source = HEADER + """\
+service Log { emission fn write(line: Str) -> Int }
+service Api { emission fn go() }
+component C requires log: Log provides api: Api {
+  config { label: Str }
+  provide api {
+    fn go() {
+      emit log.write(json_stringify(encode config.label))
+    }
+  }
+}
+"""
+    ir = compile_source(source, "cfg.rvl", tmp_path)
+    assert '"kind": "encode"' in json.dumps(ir["components"])
+
+
+@pytest.mark.parametrize("operand", ["(x)", "[x]"])
+@pytest.mark.parametrize("where", ["fn", "component"])
+def test_a_bracketed_operand_names_the_form(tmp_path, operand, where):
+    """`encode (x)` reads as a call of a name `encode` and `encode [x]` as an
+    index: the refusal says how the form is written, not "not declared"."""
+    if where == "fn":
+        source = HEADER + f"fn f(x: Str) -> Any {{\n  return encode {operand}\n}}\n"
+    else:
+        source = HEADER + f"""\
+service Log {{ emission fn write(line: Str) -> Int }}
+service Api {{ emission fn go(x: Str) }}
+component C requires log: Log provides api: Api {{
+  provide api {{
+    fn go(x) {{
+      emit log.write(json_stringify(encode {operand}))
+    }}
+  }}
+}}
+"""
+    with pytest.raises(RevlError) as info:
+        compile_source(source, "op.rvl", tmp_path)
+    err = info.value
+    assert err.code == "G1"
+    assert "read here as a name, not as the `encode v` form" in err.message
+    assert "bind the operand to a name first" in err.hint
 
 
 def test_decode_needs_the_decode_error_type_in_scope(tmp_path):

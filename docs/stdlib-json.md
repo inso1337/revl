@@ -71,7 +71,9 @@ stdlib/json.rvl, which a module that decodes brings into scope.
 
 The JSON shape is the one a `validated` operation's response is checked
 against (`type_schema.json_schema_for`), so the two doors accept the same
-documents:
+documents, with one known exception: the `validated` check refuses `null` for
+an `Opt` whose payload is a variant, which `decode` accepts as `None` (a bug in
+the `validated` check, issue #4012):
 
 | revl type | JSON |
 |---|---|
@@ -89,14 +91,22 @@ there, never the value it found: `path` is a JSON path (`$.inner.weight`,
 `$.tags[2]`, `$.verdict.tag`), `expected` the type wanted there, and `found`
 the JSON kind that stood in its place (`string`, `null`, `missing`, ...). A
 map key or a member name in a path goes through the same secret scrub as
-every other diagnostic.
+every other diagnostic. A decode reports the first error it meets, and that
+error is the same on every tier: declared members are checked in declared
+order, and extra members and `Map` entries in sorted key order.
 
 Refused at compile time, with the gate's wording (G4, category
 `validated`): a `Map` whose keys are not `Str`, a `Result` (JSON has no tag
 for it), an `Opt` whose payload already admits `null` (`Opt[Opt[T]]`), a
 recursive type, and a type with no JSON form. A member of type `Secret[T]`
 is refused as G-SECRET: a secret is never read from or written to plain
-JSON, so it travels beside the value instead. `decode` with no
+JSON, so it travels beside the value instead. So is an `encode` whose
+operand holds a secret: a value declared `Secret[_]` anywhere in its type
+(`Secret[Str]`, `List[Secret[Str]]`, `Box[Secret[Str]]`), a `let` of one,
+or a value read from a secret source such as a `Secret` config field.
+`encode` takes its operand after a space; `encode (x)` and `encode [x]`
+read as a call or an index of a name `encode` and are refused as G1, so
+bind such an operand to a name first. `decode` with no
 `DecodeError` in scope is refused as T1.
 
 The forms run on the py and ts tiers. go, rust, java and wasm refuse them by

@@ -3569,6 +3569,21 @@ function base64Encode(bytes: Uint8Array): string {
   return out
 }
 
+// The keys of a JSON object in code-point order, the order Python's `sorted`
+// gives, so a decode reports the same FIRST error on every tier (a JS object
+// lists integer-like keys first, whatever the document's order).
+function sortedKeys(obj: Record<string, unknown>): string[] {
+  return Object.keys(obj).sort((a, b) => {
+    const x = Array.from(a)
+    const y = Array.from(b)
+    for (let i = 0; i < Math.min(x.length, y.length); i++) {
+      const d = (x[i].codePointAt(0) as number) - (y[i].codePointAt(0) as number)
+      if (d !== 0) return d
+    }
+    return x.length - y.length
+  })
+}
+
 function decodeAt(value: unknown, typeName: string, types: Record<string, CodecSpec>, path: string): unknown {
   const [head, args] = codecType(typeName)
   const missing = value === CODEC_MISSING
@@ -3619,10 +3634,12 @@ function decodeAt(value: unknown, typeName: string, types: Record<string, CodecS
       }
       if (head === 'Map' && args.length === 2) {
         if (isJsonObject(value)) {
-          const out = new globalThis.Map<string, unknown>()
-          for (const key of Object.keys(value)) {
-            out.set(key, decodeAt(value[key], args[1], types, `${path}.${pathKey(key)}`))
+          const decoded = new globalThis.Map<string, unknown>()
+          for (const key of sortedKeys(value)) {
+            decoded.set(key, decodeAt(value[key], args[1], types, `${path}.${pathKey(key)}`))
           }
+          const out = new globalThis.Map<string, unknown>()
+          for (const key of Object.keys(value)) out.set(key, decoded.get(key))
           return out
         }
         break
@@ -3631,7 +3648,7 @@ function decodeAt(value: unknown, typeName: string, types: Record<string, CodecS
       if (spec !== undefined && spec.kind === 'record') {
         if (!isJsonObject(value)) break
         const fields = spec.fields
-        for (const key of Object.keys(value)) {
+        for (const key of sortedKeys(value)) {
           if (!Object.prototype.hasOwnProperty.call(fields, key)) {
             throw new DecodeRefusal(`${path}.${pathKey(key)}`, `no such member (${typeName} is closed)`, jsonKind(value[key]))
           }
@@ -3658,7 +3675,7 @@ function decodeAt(value: unknown, typeName: string, types: Record<string, CodecS
         if (kase === undefined) {
           throw new DecodeRefusal(`${path}.tag`, expected, typeof tag === 'string' ? 'unknown case' : jsonKind(tag))
         }
-        for (const key of Object.keys(value)) {
+        for (const key of sortedKeys(value)) {
           if (key === 'tag' || (key === 'value' && kase.payload)) continue
           throw new DecodeRefusal(`${path}.${pathKey(key)}`, `no such member (${typeName}.${kase.name} is closed)`, jsonKind(value[key]))
         }

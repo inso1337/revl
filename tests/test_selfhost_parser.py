@@ -228,7 +228,7 @@ ACCEPTED = [
     "decode P from v", "decode List[Str] from f(x)", "decode Map[Str, Int] from a.b",
     "decode Opt[P] from v ?? w", "f(decode P from v)", "encode a", "encode a.b",
     "encode a + 1", "encode { a: 1 }", "encode f(x)", 'encode "s"', "encode 1",
-    "f(encode a, 2)", "encode encode a",
+    "f(encode a, 2)", "encode encode a", "encode config.k", "encode true",
     # ... and the negative controls: both words are idents, read as the forms
     # only when something is juxtaposed after them
     "decode", "decode(x)", "decode.f", "encode", "encode(x)", "encode[0]",

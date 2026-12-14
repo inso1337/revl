@@ -24765,7 +24765,7 @@ fn sg_primary(ts: Vec<Token>, i: i64) -> SgR {
         if ((t.text == "decode") && (n == "ident")) {
             return sg_unk();
         }
-        if ((t.text == "encode") && ((((((n == "ident") || (n == "{")) || (n == "string")) || (n == "template")) || (n == "int")) || (n == "float"))) {
+        if ((t.text == "encode") && (((((((n == "ident") || (n == "{")) || (n == "string")) || (n == "template")) || (n == "int")) || (n == "float")) || ((n == "kw") && contains__m2(&(vec![String::from("true"), String::from("false"), String::from("config")]), &tkc(&ts, (i).checked_add(1i64).expect("revl: Int overflow")).text)))) {
             return sg_unk();
         }
     }
@@ -30131,7 +30131,7 @@ fn cir_encode(u: UnN, sc: Vec<Bind>, hostSc: &[String], cx: CCtx) -> IrRes {
     Expr::Var(n) => alias_subst(scope_ty(&sc, &n), cx.al.clone()),
     _ => String::from(""),
 };
-    if (!codec_encodable(ty.clone(), cx.al.clone())) {
+    if ((!codec_encodable(ty.clone(), cx.al.clone())) || codec_reads_secret(u.e.clone(), cx.al.clone())) {
         return mk_irres(false, String::from(""));
     }
     let ve = cir_expr(u.e.clone(), sc.clone(), hostSc, cx.clone());
@@ -34418,7 +34418,7 @@ fn lir_expr(e: Expr, env: Vec<Bind>, al: std::collections::HashMap<String, Strin
     Expr::Hole(h) => hole_json(h, String::from(""), al.clone()),
     Expr::Asset(_) => String::from("{\"kind\":\"bad\"}"),
     Expr::Decode(u) => { let u = *u; lir_decode(&alias_subst(u.ty.clone(), al.clone()), u.e.clone(), env.clone(), al.clone()) },
-    Expr::Encode(u) => { let u = *u; if (!codec_encodable(infer(u.e.clone(), env.clone()), al.clone())) { String::from("{\"kind\":\"bad\"}") } else { (((String::from("{\"kind\":\"encode\",\"type\":").revl_concat(&jstr(&infer(u.e.clone(), env.clone())))).revl_concat(",\"value\":")).revl_concat(&lir_expr(u.e.clone(), env.clone(), al.clone()))).revl_concat("}") } },
+    Expr::Encode(u) => { let u = *u; if ((!codec_encodable(infer(u.e.clone(), env.clone()), al.clone())) || codec_reads_secret(u.e.clone(), al.clone())) { String::from("{\"kind\":\"bad\"}") } else { (((String::from("{\"kind\":\"encode\",\"type\":").revl_concat(&jstr(&infer(u.e.clone(), env.clone())))).revl_concat(",\"value\":")).revl_concat(&lir_expr(u.e.clone(), env.clone(), al.clone()))).revl_concat("}") } },
     Expr::Bad(m) => String::from("{\"kind\":\"bad\"}"),
     _ => unreachable!(),
 };
@@ -34452,6 +34452,61 @@ fn codec_encodable(ty: String, al: std::collections::HashMap<String, String>) ->
     return al.contains_key(&String::from("@codec:").revl_concat(&ty));
 }
 
+fn codec_reads_secret(e: Expr, al: std::collections::HashMap<String, String>) -> bool {
+    let row = mget_str(al.clone(), String::from("@secrets"));
+    if (row == "") {
+        return false;
+    }
+    return reads_free(e, &(row.revl_split(",")), vec![]);
+}
+
+fn codec_secret_names(ts: Vec<Token>) -> Vec<String> {
+    let mut names: Vec<String> = vec![];
+    let mut k = 0i64;
+    while ((k).checked_add(2i64).expect("revl: Int overflow") < ts.revl_length()) {
+        if (((ts)[(k) as usize].kind == "ident") && ((ts)[((k).checked_add(1i64).expect("revl: Int overflow")) as usize].kind == ":")) {
+            let tr = type_at(ts.clone(), (k).checked_add(2i64).expect("revl: Int overflow"));
+            if ((tr.ty.revl_index_of("Secret[") >= 0i64) && (!contains__m2(&names, &(ts)[(k) as usize].text))) {
+                names.push((ts)[(k) as usize].text.clone());
+            }
+        }
+        if (((ts)[(k) as usize].text == "fn") && ((ts)[((k).checked_add(1i64).expect("revl: Int overflow")) as usize].kind == "ident")) {
+            let mut j = (k).checked_add(2i64).expect("revl: Int overflow");
+            while ((((j < ts.revl_length()) && ((ts)[(j) as usize].text != "->")) && ((ts)[(j) as usize].kind != "{")) && ((ts)[(j) as usize].kind != "=")) {
+                j = (j).checked_add(1i64).expect("revl: Int overflow");
+            }
+            if (((j).checked_add(1i64).expect("revl: Int overflow") < ts.revl_length()) && ((ts)[(j) as usize].text == "->")) {
+                let rt = type_at(ts.clone(), (j).checked_add(1i64).expect("revl: Int overflow"));
+                if ((rt.ty.revl_index_of("Secret[") >= 0i64) && (!contains__m2(&names, &(ts)[((k).checked_add(1i64).expect("revl: Int overflow")) as usize].text))) {
+                    names.push((ts)[((k).checked_add(1i64).expect("revl: Int overflow")) as usize].text.clone());
+                }
+            }
+        }
+        k = (k).checked_add(1i64).expect("revl: Int overflow");
+    }
+    if (names.revl_length() == 0i64) {
+        return names;
+    }
+    k = 0i64;
+    while ((k).checked_add(2i64).expect("revl: Int overflow") < ts.revl_length()) {
+        if ((((ts)[(k) as usize].text == "let") || ((ts)[(k) as usize].text == "var")) && ((ts)[((k).checked_add(1i64).expect("revl: Int overflow")) as usize].kind == "ident")) {
+            let mut j = (k).checked_add(2i64).expect("revl: Int overflow");
+            let mut hit = false;
+            while ((j < ts.revl_length()) && ((ts)[(j) as usize].line == (ts)[(k) as usize].line)) {
+                if (((ts)[(j) as usize].kind == "ident") && contains__m2(&names, &(ts)[(j) as usize].text)) {
+                    hit = true;
+                }
+                j = (j).checked_add(1i64).expect("revl: Int overflow");
+            }
+            if (hit && (!contains__m2(&names, &(ts)[((k).checked_add(1i64).expect("revl: Int overflow")) as usize].text))) {
+                names.push((ts)[((k).checked_add(1i64).expect("revl: Int overflow")) as usize].text.clone());
+            }
+        }
+        k = (k).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return names;
+}
+
 fn codec_schema_rows(ts: Vec<Token>, al: std::collections::HashMap<String, String>) -> std::collections::HashMap<String, String> {
     let mut targets: Vec<String> = vec![];
     let mut encodes = false;
@@ -34474,6 +34529,10 @@ fn codec_schema_rows(ts: Vec<Token>, al: std::collections::HashMap<String, Strin
     let env = schema_env(ts.clone(), 0i64, std::collections::HashMap::new(), al.clone());
     let mut out = al.clone();
     if encodes {
+        let secrets = codec_secret_names(ts.clone());
+        if (secrets.revl_length() > 0i64) {
+            out.insert(String::from("@secrets"), secrets.revl_join(","));
+        }
         for nm in { let mut ks: std::vec::Vec<String> = env.keys().cloned().collect(); ks.sort(); ks } {
             if sc_expressible(nm.clone(), env.clone(), &(vec![])) {
                 out.insert(String::from("@codec:").revl_concat(&nm), String::from("1"));
@@ -44456,7 +44515,7 @@ fn p_primary(ts: &[Token], i: i64, d: i64) -> PR {
         }
         return PR { i: dv.i, e: Expr::Decode(Box::new(DecodeN { ty: dty.ty.clone(), e: dv.e.clone() })) };
     }
-    if (((t.kind == "ident") && (t.text == "encode")) && (((((((at(ts, (i).checked_add(1i64).expect("revl: Int overflow"), "ident") || at(ts, (i).checked_add(1i64).expect("revl: Int overflow"), "string")) || at(ts, (i).checked_add(1i64).expect("revl: Int overflow"), "template")) || at(ts, (i).checked_add(1i64).expect("revl: Int overflow"), "int")) || at(ts, (i).checked_add(1i64).expect("revl: Int overflow"), "float")) || at(ts, (i).checked_add(1i64).expect("revl: Int overflow"), "{")) || at_kw(ts, (i).checked_add(1i64).expect("revl: Int overflow"), "true")) || at_kw(ts, (i).checked_add(1i64).expect("revl: Int overflow"), "false"))) {
+    if (((t.kind == "ident") && (t.text == "encode")) && ((((((((at(ts, (i).checked_add(1i64).expect("revl: Int overflow"), "ident") || at(ts, (i).checked_add(1i64).expect("revl: Int overflow"), "string")) || at(ts, (i).checked_add(1i64).expect("revl: Int overflow"), "template")) || at(ts, (i).checked_add(1i64).expect("revl: Int overflow"), "int")) || at(ts, (i).checked_add(1i64).expect("revl: Int overflow"), "float")) || at(ts, (i).checked_add(1i64).expect("revl: Int overflow"), "{")) || at_kw(ts, (i).checked_add(1i64).expect("revl: Int overflow"), "true")) || at_kw(ts, (i).checked_add(1i64).expect("revl: Int overflow"), "false")) || at_kw(ts, (i).checked_add(1i64).expect("revl: Int overflow"), "config"))) {
         let ev = p_unary(ts, (i).checked_add(1i64).expect("revl: Int overflow"), (d).checked_add(1i64).expect("revl: Int overflow"));
         if is_bad(ev.e.clone()) {
             return ev;

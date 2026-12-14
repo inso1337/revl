@@ -1154,7 +1154,8 @@ fn p_primary(ts: List[Token], i: Int, d: Int) -> PR {
   if (t.kind == "ident" && t.text == "encode"
       && (at(ts, i + 1, "ident") || at(ts, i + 1, "string") || at(ts, i + 1, "template")
           || at(ts, i + 1, "int") || at(ts, i + 1, "float") || at(ts, i + 1, "{")
-          || at_kw(ts, i + 1, "true") || at_kw(ts, i + 1, "false"))) {
+          || at_kw(ts, i + 1, "true") || at_kw(ts, i + 1, "false")
+          || at_kw(ts, i + 1, "config"))) {
     let ev = p_unary(ts, i + 1, d + 1)
     if (is_bad(ev.e)) { return ev }
     return { i: ev.i, e: Encode({ op: "encode", e: ev.e }) }

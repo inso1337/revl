@@ -522,15 +522,22 @@ def _decode_at(value, type_name: str, types: dict, ctors: dict, path: str):
                     for i, item in enumerate(value)]
     elif head == "Map" and len(args) == 2:
         if isinstance(value, dict):
-            return {key: _decode_at(item, args[1], types, ctors,
-                                    f"{path}.{_json_schema_key(key)}")
-                    for key, item in value.items()}
+            # entries are checked in sorted key order, so the FIRST error is
+            # the same on every tier (a JS object lists integer-like keys
+            # first); the value keeps the document's order
+            decoded = {key: _decode_at(value[key], args[1], types, ctors,
+                                       f"{path}.{_json_schema_key(key)}")
+                       for key in sorted(value)}
+            return {key: decoded[key] for key in value}
     else:
         spec = types.get(type_name) or {}
         if spec.get("kind") == "record":
             if isinstance(value, dict):
                 fields = spec.get("fields") or {}
-                for key, item in value.items():
+                # an extra member is reported in sorted key order, then the
+                # declared members in declared order (the same on every tier)
+                for key in sorted(value):
+                    item = value[key]
                     if key not in fields:
                         raise _DecodeRefusal(
                             f"{path}.{_json_schema_key(key)}",
@@ -557,7 +564,8 @@ def _decode_at(value, type_name: str, types: dict, ctors: dict, path: str):
                         f"{path}.tag", expected,
                         "unknown case" if isinstance(tag, str) else _json_kind(tag))
                 payload = case.get("payload")
-                for key, item in value.items():
+                for key in sorted(value):
+                    item = value[key]
                     if key == "tag" or (key == "value" and payload):
                         continue
                     raise _DecodeRefusal(

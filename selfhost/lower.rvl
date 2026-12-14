@@ -23681,7 +23681,10 @@ fn sg_primary(ts: List[Token], i: Int) -> SgR {
     // unread rather than misread as a bare name
     if ((t.text == "decode") && (n == "ident")) { return sg_unk() }
     if ((t.text == "encode") && ((n == "ident") || (n == "{") || (n == "string")
-        || (n == "template") || (n == "int") || (n == "float"))) { return sg_unk() }
+        || (n == "template") || (n == "int") || (n == "float")
+        || ((n == "kw") && contains(["true", "false", "config"], tkc(ts, i + 1).text)))) {
+      return sg_unk()
+    }
   }
   if (sg_name(ts, i)) {
     if (atk(ts, i + 1, "=>")) { return sg_arrow_body(ts, i + 2) }
@@ -29356,7 +29359,7 @@ fn cir_decode(u: DecodeN, sc: List[Bind], hostSc: List[Str], cx: CCtx) -> IrRes 
 
 fn cir_encode(u: UnN, sc: List[Bind], hostSc: List[Str], cx: CCtx) -> IrRes {
   let ty = match u.e { Var(n) => alias_subst(scope_ty(sc, n), cx.al), _ => "" }
-  if (!codec_encodable(ty, cx.al)) { return mk_irres(false, "") }
+  if (!codec_encodable(ty, cx.al) || codec_reads_secret(u.e, cx.al)) { return mk_irres(false, "") }
   let ve = cir_expr(u.e, sc, hostSc, cx)
   if (!ve.ok) { return ve }
   return mk_irres(true, "{\"kind\": \"encode\", \"type\": ".concat(jstr(ty))
@@ -34079,7 +34082,8 @@ fn lir_expr(e: Expr, env: List[Bind], al: Map[Str, Str]) -> Str {
     // alias map; a type with no row is one the reference refuses, so the node
     // is `bad`. `encode v` carries the static type of `v`.
     Decode(u)   => lir_decode(alias_subst(u.ty, al), u.e, env, al),
-    Encode(u)   => !codec_encodable(infer(u.e, env), al) ? "{\"kind\":\"bad\"}"
+    Encode(u)   => (!codec_encodable(infer(u.e, env), al) || codec_reads_secret(u.e, al))
+                   ? "{\"kind\":\"bad\"}"
                    : "{\"kind\":\"encode\",\"type\":".concat(jstr(infer(u.e, env)))
                        .concat(",\"value\":").concat(lir_expr(u.e, env, al)).concat("}"),
     Bad(m)      => "{\"kind\":\"bad\"}",
@@ -34111,6 +34115,56 @@ fn codec_encodable(ty: Str, al: Map[Str, Str]) -> Bool {
   return al.has("@codec:".concat(ty))
 }
 
+// issue #3611: does the `encode` operand read a name the module declares with a
+// `Secret` anywhere in its type (the `@secrets` row)? The reference refuses
+// such an operand (G-SECRET): the qualifier is erased from the binder's type by
+// lowering, so the declaration is the only trace of it.
+fn codec_reads_secret(e: Expr, al: Map[Str, Str]) -> Bool {
+  let row = mget_str(al, "@secrets")
+  if (row == "") { return false }
+  return reads_free(e, row.split(","), [])
+}
+
+// The names `codec_reads_secret` reads: every binder written `<name>: <type>`
+// whose type mentions `Secret[`, every fn or extern whose return type does, and
+// every `let`/`var` whose value (on its line) reads one of those. Module-wide,
+// so a name reused in another body is read as a secret too: that body's
+// `encode` lowers to `bad`, the refusing direction.
+fn codec_secret_names(ts: List[Token]) -> List[Str] {
+  var names: List[Str] = []
+  var k = 0
+  while (k + 2 < ts.length()) {
+    if (ts[k].kind == "ident" && ts[k + 1].kind == ":") {
+      let tr = type_at(ts, k + 2)
+      if (tr.ty.indexOf("Secret[") >= 0 && !contains(names, ts[k].text)) { names = names.push(ts[k].text) }
+    }
+    if (ts[k].text == "fn" && ts[k + 1].kind == "ident") {
+      var j = k + 2
+      while (j < ts.length() && ts[j].text != "->" && ts[j].kind != "{" && ts[j].kind != "=") { j += 1 }
+      if (j + 1 < ts.length() && ts[j].text == "->") {
+        let rt = type_at(ts, j + 1)
+        if (rt.ty.indexOf("Secret[") >= 0 && !contains(names, ts[k + 1].text)) { names = names.push(ts[k + 1].text) }
+      }
+    }
+    k += 1
+  }
+  if (names.length() == 0) { return names }
+  k = 0
+  while (k + 2 < ts.length()) {
+    if ((ts[k].text == "let" || ts[k].text == "var") && ts[k + 1].kind == "ident") {
+      var j = k + 2
+      var hit = false
+      while (j < ts.length() && ts[j].line == ts[k].line) {
+        if (ts[j].kind == "ident" && contains(names, ts[j].text)) { hit = true }
+        j += 1
+      }
+      if (hit && !contains(names, ts[k + 1].text)) { names = names.push(ts[k + 1].text) }
+    }
+    k += 1
+  }
+  return names
+}
+
 // issue #3611: one `@schema:<T>` row per `decode <T> from` target the module
 // spells, holding `type_schema.json_schema_for(T, validated=True)` for a `T`
 // the expressibility gate accepts (the reference refuses every other one at
@@ -34134,8 +34188,11 @@ fn codec_schema_rows(ts: List[Token], al: Map[Str, Str]) -> Map[Str, Str] {
   if (targets.length() == 0 && !encodes) { return al }
   let env = schema_env(ts, 0, Map.empty(), al)
   var out = al
-  // an `@codec:<T>` row for every declared record or variant `encode` can write
+  // an `@codec:<T>` row for every declared record or variant `encode` can write,
+  // and the `@secrets` row `codec_reads_secret` reads
   if (encodes) {
+    let secrets = codec_secret_names(ts)
+    if (secrets.length() > 0) { out = out.set("@secrets", secrets.join(",")) }
     for (nm of env.keys()) {
       if (sc_expressible(nm, env, [])) { out = out.set("@codec:".concat(nm), "1") }
     }

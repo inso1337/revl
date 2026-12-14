@@ -761,6 +761,13 @@ CODEC_REFUSED_HEAD = (
     "fn f(l: Login) -> Any { return encode l }",
     "fn f(t: Tree) -> Any { return encode t }",
     "fn f(v: Any) -> Any { return encode v }",
+    # a value declared `Secret[_]`, bare, nested or through a `let`
+    "fn f(s: Secret[Str]) -> Any { return encode s }",
+    "fn f(xs: List[Secret[Str]]) -> Any { return encode xs }",
+    "fn f(s: Secret[Str]) -> Any {\n  let t = s\n  return encode t\n}",
+    # an extern's `Secret[_]` return, through a `let`
+    "extern pure fn api_key() -> Secret[Str] = @py { return 'k' } = @ts { return 'k'; }\n"
+    "fn f() -> Any {\n  let k = api_key()\n  return encode k\n}",
 ])
 def test_native_ir_never_lowers_a_codec_the_reference_refuses(lower_to_ir, fn):
     """Issue #3611: a `decode`/`encode` of a type the reference refuses (a
