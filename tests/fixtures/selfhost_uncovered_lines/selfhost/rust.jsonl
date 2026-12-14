@@ -16,23 +16,21 @@
 
 ["function", "compiler-inlined-helper-copies-the-python-bootstrap-emitter", "default_for_rust_type", 11, 11]
 
-["function", "compiler-inlined-helper-copies-the-python-bootstrap-emitter", "ind", 1, 1]
-
-["function", "compiler-inlined-helper-copies-the-python-bootstrap-emitter", "is_addsubmul", 1, 1]
-
 ["function", "compiler-inlined-helper-copies-the-python-bootstrap-emitter", "is_builtin_ctor", 1, 1]
 
 ["function", "compiler-inlined-helper-copies-the-python-bootstrap-emitter", "is_fn_type", 1, 1]
 
 ["function", "compiler-inlined-helper-copies-the-python-bootstrap-emitter", "is_scalar_option", 1, 1]
 
-["function", "compiler-inlined-helper-copies-the-python-bootstrap-emitter", "is_word_char", 1, 1]
-
 ["function", "compiler-inlined-helper-copies-the-python-bootstrap-emitter", "list_element_type", 1, 1]
 
 ["function", "compiler-inlined-helper-copies-the-python-bootstrap-emitter", "resolved", 1, 1]
 
 ["function", "compiler-inlined-helper-copies-the-python-bootstrap-emitter", "result_to_json", 1, 1]
+
+["function", "compiler-inlined-helper-copies-the-python-bootstrap-emitter", "rs_ind", 1, 1]
+
+["function", "compiler-inlined-helper-copies-the-python-bootstrap-emitter", "rs_is_word_char", 1, 1]
 
 ["function", "compiler-inlined-helper-copies-the-python-bootstrap-emitter", "rstrip", 5, 5]
 
@@ -188,7 +186,7 @@
 
 ["function", "the-port-s-own-json-dumps-for-the", "hex4", 8, 8]
 
-["function", "the-port-s-own-json-dumps-for-the", "json_dumps", 6, 6]
+["function", "the-port-s-own-json-dumps-for-the", "json_dumps", 4, 4]
 
 ["function", "the-port-s-own-json-dumps-for-the", "json_str", 12, 12]
 
@@ -208,8 +206,6 @@
 
 ["reason", "type-table-and-validated-ir-fallbacks-residuals-mark", "Type-table and validated-IR fallbacks: residuals mark duplicate or ambiguous record shapes/constructors, unknown record layouts, malformed function signatures, absent reference names, unknown scalar types/literals, and unsupported type declarations. Accepted unique records, ADTs, Bytes, nested lists, function signatures and scalar defaults are covered. emit_rust_corpus/twin_alias.rvl (issue #2328) reaches `build_type_tables`' duplicate field-set arm (the `rbf` ambiguity marker), 2 -> 1; the remaining statement is the duplicate constructor-name (`ca`) arm. emit_rust_corpus/bridge_types.rvl (item 391) reaches 1 more of `rust_type_t`'s statements. `v3_infer_type` 3 -> 4 with item 391: its new index arm's Map-subscript return (`value_type`, issue #957) is unreachable from the corpus because the port has no map-subscript rendering. emit_rust_corpus/held_acquire_binds.rvl (issue #1931) reaches one more of `v3_infer_type`'s statements, 4 -> 3."]
 
-["function", "type-table-and-validated-ir-fallbacks-residuals-mark", "build_type_tables", 1, 1]
-
 ["function", "type-table-and-validated-ir-fallbacks-residuals-mark", "constructor", 2, 2]
 
 ["function", "type-table-and-validated-ir-fallbacks-residuals-mark", "emit_v3_types", 1, 1]
@@ -219,6 +215,8 @@
 ["function", "type-table-and-validated-ir-fallbacks-residuals-mark", "record_type_for_fields", 1, 1]
 
 ["function", "type-table-and-validated-ir-fallbacks-residuals-mark", "ref_name", 1, 1]
+
+["function", "type-table-and-validated-ir-fallbacks-residuals-mark", "rs_build_type_tables", 1, 1]
 
 ["function", "type-table-and-validated-ir-fallbacks-residuals-mark", "rust_type_t", 2, 2]
 
