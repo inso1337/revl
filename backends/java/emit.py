@@ -5233,8 +5233,12 @@ def _v3_lifecycle_step(step: dict, ctx: _V3Ctx, where: str,
             f"it drives the clock coeffect, and timers (`every`/`after`) do not "
             f"lower here yet — run it with `revl test --backend py` "
             f"(docs/time-coeffect.md)")
-    raise EmitError(  # pragma: no cover — the lowerer emits nothing else
-        f"{where}: unknown lifecycle step {kind!r}")
+    # issue #3450: a pure statement in a lifecycle body renders on py and ts;
+    # this tier refuses it by name, which `revl test` reads as a skip
+    raise EmitError(
+        f"{where}: a pure `{kind}` statement in a lifecycle test body is not "
+        f"lowerable on the {CRATE} tier yet: run it with `revl test --backend py` "
+        f"or `--backend ts`")
 
 
 class _Env:

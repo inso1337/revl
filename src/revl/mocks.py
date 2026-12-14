@@ -396,8 +396,13 @@ async def _drive_mock_lifecycle(ir: dict, test: dict, module: Any, emit_mod: Any
                 if diffs:
                     raise AssertionError(f"{where}: residue — " + " | ".join(diffs))
 
-            else:  # pragma: no cover — the lowerer emits nothing else
-                raise AssertionError(f"{where}: unknown lifecycle step {kind!r}")
+            else:
+                # issue #3450: a pure statement (`let`, `var`, `if`, `for`,
+                # ...) runs in the test's binding scope, rendered exactly as
+                # the py tier renders it, so a later step reads what it binds
+                lines = emit_mod._Lines()
+                emit_mod._fn_stmt(step, lines, 0)
+                exec(lines.text(), module.__dict__, bindings)  # noqa: S102
     finally:
         runtime_mod.set_trace(None)
         for fiber in reversed(list(fibers.values())):

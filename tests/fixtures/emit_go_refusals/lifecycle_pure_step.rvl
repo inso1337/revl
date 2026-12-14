@@ -1,0 +1,19 @@
+// A pure statement between the steps of a `lifecycle test` (issue #3450).
+// The py and ts tiers render it as the statement a `test` body gets; this
+// tier's lifecycle driver has no renderer for it yet, so the reference
+// REFUSES it by name instead of dropping the step.
+//
+// Not a byte-agreement case, so it cannot live in the tier's CORPUS. The
+// line-coverage gate drives the reference over it here.
+service Counter { emission[mem] fn bump(by: Int) -> Int }
+component Box provides counter: Counter {
+  provide counter { fn bump(by) { return by } }
+}
+lifecycle test "a pure let between two calls" {
+  load Box
+  let a = call counter.bump(1)
+  let y = a + 1
+  let b = call counter.bump(y)
+  assert b == 2
+  unload Box
+}

@@ -169,6 +169,25 @@ UNCLASSIFIED = "unclassified"
 # about the *run* rather than about the source. `fix` is the rewrite that
 # satisfies it, or `None` where no single rewrite exists.
 OTHER_CODES = {
+    # ---- the compiler's refusals of a test-only form
+    "TEST_FORM": {
+        "category": "usage",
+        "guarantee": "test-only forms stay inside tests, with the shape the "
+                     "grammar gives them: the lifecycle statements (`load`, "
+                     "`unload`, `call`, `advance`, `abort`, `assert "
+                     "no_residue`) only at the top level of a `lifecycle test` "
+                     "body, and a test checked only by its `assert`s "
+                     "(syntax-2.0 §7, §7.1)",
+        "meaning": "a test-only form was written outside the place a test runs "
+                   "it, or a test body has a shape the runner cannot check: a "
+                   "lifecycle statement in a plain `test` or inside a block of "
+                   "a `lifecycle test`, a `return` in a `lifecycle test`, or a "
+                   "test body that returns a value",
+        "fix": "move a lifecycle statement to the top level of a `lifecycle "
+               "test` body; write `assert <condition>` instead of returning "
+               "the condition from a test",
+    },
+
     # ---- the runtime's verdicts
     "R1": {
         "category": "runtime",

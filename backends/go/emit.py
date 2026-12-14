@@ -5317,8 +5317,13 @@ def _emit_stc_lifecycle_tests(ir, out) -> None:
                 # (docs/time-coeffect.md §advance).
                 out.append("\t_revlAt = %s" % _go_string("advance %dms" % int(step["ms"])))
                 out.append("\tRevlClockAdvance(%d)" % int(step["ms"]))
-            else:  # pragma: no cover — the lowerer emits nothing else
-                raise EmitError(f"{where}: unknown lifecycle step {kind!r}")
+            else:
+                # issue #3450: a pure statement in a lifecycle body renders on
+                # py and ts; this tier refuses it by name rather than drop it
+                raise EmitError(
+                    f"{where}: a pure `{kind}` statement in a lifecycle test body is not "
+                    f"lowerable on the go tier yet: run it with `revl test --backend py` "
+                    f"or `--backend ts`")
         out.append("}")
         out.append("")
 

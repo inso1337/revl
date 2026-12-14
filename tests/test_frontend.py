@@ -985,6 +985,9 @@ def _provide_body(body: str, extra: str = "") -> str:
 
 
 def _test_body(body: str, extra: str = "") -> str:
+    # A test body cannot return a value (issue #3966), so the fn body's
+    # closing `return n` reads `n` through an assert here instead.
+    body = body.replace("return n", "assert n == n")
     return (
         f"{extra}\n"
         'test "t" {\n'

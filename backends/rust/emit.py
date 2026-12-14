@@ -10340,8 +10340,13 @@ def _emit_v3_lifecycle_tests(tests: list, types: dict, functions: list,
                         + _string(jmsg)
                         + ", _revl_journal_misses.len(), "
                         + "_revl_journal_misses.join(\"; \"));")
-            else:  # pragma: no cover — the lowerer emits nothing else
-                raise EmitError(f"{where}: unknown lifecycle step {kind!r}")
+            else:
+                # issue #3450: a pure statement in a lifecycle body renders on
+                # py and ts; this tier refuses it by name rather than drop it
+                raise EmitError(
+                    f"{where}: a pure `{kind}` statement in a lifecycle test body is not "
+                    f"lowerable on the rust tier yet: run it with `revl test --backend py` "
+                    f"or `--backend ts`")
         out.append("}")
         out.append("")
     return out

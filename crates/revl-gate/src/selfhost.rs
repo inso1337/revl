@@ -26355,7 +26355,10 @@ fn stmt_parse_scan(ts: Vec<Token>) -> Verd {
             }
             if atw(&ts, i, "test") {
                 decl = if at_word(&ts, (i).checked_sub(1i64).expect("revl: Int overflow"), "lifecycle") { String::from("ltest") } else { String::from("test") };
-                if (at_word(&ts, (i).checked_sub(1i64).expect("revl: Int overflow"), "prop") || at_word(&ts, (i).checked_sub(1i64).expect("revl: Int overflow"), "fault")) {
+                if at_word(&ts, (i).checked_sub(1i64).expect("revl: Int overflow"), "prop") {
+                    decl = String::from("ptest");
+                }
+                if at_word(&ts, (i).checked_sub(1i64).expect("revl: Int overflow"), "fault") {
                     decl = String::from("other");
                 }
             }
@@ -26419,6 +26422,21 @@ fn stmt_parse_scan(ts: Vec<Token>) -> Verd {
         }
         if ((head && (top == "ltest")) && at_word(&ts, i, "swap")) {
             return mk_verd(tagged("BAD", "there is no `swap` statement"), ln);
+        }
+        if ((top == "ltest") && atw(&ts, i, "return")) {
+            return mk_verd(tagged("BAD", "a `lifecycle test` body has no `return`"), ln);
+        }
+        if ((head && (top == "ltest")) && (kinds.revl_length() > 1i64)) {
+            if sg_lifecycle_head(&ts, i) {
+                let w = if atw(&ts, i, "assert") { String::from("assert no_residue") } else { t.text.clone() };
+                return mk_verd(tagged("BAD", &((String::from("`").revl_concat(&w)).revl_concat("` is only allowed at the top level of a `lifecycle test` body"))), ln);
+            }
+            if (((((atw(&ts, i, "let") || atw(&ts, i, "var")) && atk(&ts, (i).checked_add(1i64).expect("revl: Int overflow"), "ident")) && atk(&ts, (i).checked_add(2i64).expect("revl: Int overflow"), "=")) && at_word(&ts, (i).checked_add(3i64).expect("revl: Int overflow"), "call")) && atk(&ts, (i).checked_add(4i64).expect("revl: Int overflow"), "ident")) {
+                return mk_verd(tagged("BAD", &((((String::from("`").revl_concat(&t.text)).revl_concat(" ")).revl_concat(&tkc(&ts, (i).checked_add(1i64).expect("revl: Int overflow")).text)).revl_concat(" = call` is only allowed at the top level of a `lifecycle test` body"))), ln);
+            }
+        }
+        if ((((top == "test") || (top == "ptest")) && atw(&ts, i, "return")) && (!atk(&ts, (i).checked_add(1i64).expect("revl: Int overflow"), "}"))) {
+            return mk_verd(tagged("BAD", "a test body cannot return a value"), ln);
         }
         if (head && (top == "comp")) {
             if (atw(&ts, i, "requires") || atw(&ts, i, "provides")) {
@@ -35529,6 +35547,61 @@ fn own_marks(ts: Vec<Token>, lo: i64, hi: i64, sm: std::collections::HashMap<Str
     return OwnMarks { marks: marks, births: own_births(&steps, 0i64, copies, std::collections::HashMap::new()) };
 }
 
+fn own_marks_life(ts: Vec<Token>, lo: i64, hi: i64, sm: std::collections::HashMap<String, String>) -> OwnMarks {
+    let steps = own_life_scan(ts.clone(), lo, hi);
+    let r = own_stmts(&steps, 0i64, own_alive(std::collections::HashMap::new()), wacc_fresh(std::collections::HashMap::new()), sm.clone());
+    let marks = r.a.marks;
+    let copies = own_copies(&steps, 0i64, marks.clone(), std::collections::HashMap::new());
+    return OwnMarks { marks: marks, births: own_births(&steps, 0i64, copies, std::collections::HashMap::new()) };
+}
+
+fn own_life_scan(ts: Vec<Token>, lo: i64, hi: i64) -> Vec<OStep> {
+    let mut i = lo;
+    let mut out: Vec<OStep> = vec![];
+    while ((i < hi) && (!atk(&ts, i, "}"))) {
+        if atk(&ts, i, ";") {
+            i = (i).checked_add(1i64).expect("revl: Int overflow");
+        } else {
+            let so = if life_head_at(&ts, i) { own_life_one(ts.clone(), i, hi) } else { own_one(ts.clone(), i, hi) };
+            if (so.i <= i) {
+                i = hi;
+            } else {
+                out.push(so.step.clone());
+                i = so.i;
+            }
+        }
+    }
+    return out;
+}
+
+fn own_life_one(ts: Vec<Token>, i: i64, hi: i64) -> OStepR {
+    let st = lir_life_step(ts.clone(), i, hi, vec![], std::collections::HashMap::new());
+    if ((!st.ok) || (st.i <= i)) {
+        return OStepR { step: ostep_simple(String::from("other"), Expr::NullLit), i: hi };
+    }
+    let mut at = (0i64).checked_sub(1i64).expect("revl: Int overflow");
+    if ati(&ts, i, "call") {
+        at = (i).checked_add(1i64).expect("revl: Int overflow");
+    }
+    if (atw(&ts, i, "let") || atw(&ts, i, "var")) {
+        at = (i).checked_add(4i64).expect("revl: Int overflow");
+    }
+    if (ati(&ts, i, "load") && atw(&ts, (i).checked_add(2i64).expect("revl: Int overflow"), "with")) {
+        at = (i).checked_add(3i64).expect("revl: Int overflow");
+    }
+    if (atw(&ts, i, "assert") && (!ati(&ts, (i).checked_add(1i64).expect("revl: Int overflow"), "no_residue"))) {
+        at = (i).checked_add(1i64).expect("revl: Int overflow");
+    }
+    if (at == (0i64).checked_sub(1i64).expect("revl: Int overflow")) {
+        return OStepR { step: ostep_simple(String::from("other"), Expr::NullLit), i: st.i };
+    }
+    let r = expr_at(ts.clone(), at.clone());
+    if is_bad(r.e.clone()) {
+        return OStepR { step: ostep_simple(String::from("other"), Expr::NullLit), i: st.i };
+    }
+    return OStepR { step: ostep_simple(String::from("other"), r.e.clone()), i: st.i };
+}
+
 fn own_marker(marks: std::collections::HashMap<String, i64>, tok: i64) -> String {
     return match marks.get(&(tok).to_string()).cloned() {
     Some(v) => if (v == 1i64) { String::from(",\"unique\":true") } else { if (v == 2i64) { String::from(",\"unique\":\"copy\"") } else { String::from("") } },
@@ -37602,6 +37675,59 @@ fn lir_life_call(ts: Vec<Token>, i: i64, bind: String, env: Vec<Bind>, al: std::
     return LifeCall { js: js, i: pe, ok: true };
 }
 
+fn life_key_svc(ts: &[Token], key: &str) -> String {
+    let mut j = 0i64;
+    while ((j < ts.revl_length()) && (!atk(ts, j, "eof"))) {
+        if atw(ts, j, "provides") {
+            let mut k = (j).checked_add(1i64).expect("revl: Int overflow");
+            let mut going = true;
+            while (going && atk(ts, k.clone(), "ident")) {
+                let mut nm = tkc(ts, k.clone()).text;
+                let mut m = (k).checked_add(1i64).expect("revl: Int overflow");
+                if ((atk(ts, m.clone(), ":") && atk(ts, (m).checked_add(1i64).expect("revl: Int overflow"), ":")) && atk(ts, (m).checked_add(2i64).expect("revl: Int overflow"), "ident")) {
+                    nm = (nm.revl_concat("::")).revl_concat(&tkc(ts, (m).checked_add(2i64).expect("revl: Int overflow")).text);
+                    m = (m).checked_add(3i64).expect("revl: Int overflow");
+                }
+                if ((!atk(ts, m.clone(), ":")) || (!atk(ts, (m).checked_add(1i64).expect("revl: Int overflow"), "ident"))) {
+                    going = false;
+                } else {
+                    if (nm == key) {
+                        return tkc(ts, (m).checked_add(1i64).expect("revl: Int overflow")).text;
+                    }
+                    k = (m).checked_add(2i64).expect("revl: Int overflow");
+                    if atk(ts, k.clone(), ",") {
+                        k = (k).checked_add(1i64).expect("revl: Int overflow");
+                    } else {
+                        going = false;
+                    }
+                }
+            }
+        }
+        j = (j).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return String::from("");
+}
+
+fn life_call_ret(ts: Vec<Token>, i: i64, al: std::collections::HashMap<String, String>) -> String {
+    if ((!ati(&ts, i, "call")) || (!atk(&ts, (i).checked_add(1i64).expect("revl: Int overflow"), "ident"))) {
+        return String::from("");
+    }
+    let mut k = (i).checked_add(2i64).expect("revl: Int overflow");
+    let mut key = tkc(&ts, (i).checked_add(1i64).expect("revl: Int overflow")).text;
+    if ((atk(&ts, k.clone(), ":") && atk(&ts, (k).checked_add(1i64).expect("revl: Int overflow"), ":")) && atk(&ts, (k).checked_add(2i64).expect("revl: Int overflow"), "ident")) {
+        key = (key.revl_concat("::")).revl_concat(&tkc(&ts, (k).checked_add(2i64).expect("revl: Int overflow")).text);
+        k = (k).checked_add(3i64).expect("revl: Int overflow");
+    }
+    if ((!atk(&ts, k.clone(), ".")) || (!atk(&ts, (k).checked_add(1i64).expect("revl: Int overflow"), "ident"))) {
+        return String::from("");
+    }
+    let svc = life_key_svc(&ts, &key);
+    if (svc == "") {
+        return String::from("");
+    }
+    return svc_method_ret(ts.clone(), &svc, &tkc(&ts, (k).checked_add(1i64).expect("revl: Int overflow")).text, al);
+}
+
 fn lir_life_step(ts: Vec<Token>, i: i64, hi: i64, env: Vec<Bind>, al: std::collections::HashMap<String, String>) -> LifeStep {
     let t = tkc(&ts, i);
     if ati(&ts, i, "load") {
@@ -37651,7 +37777,9 @@ fn lir_life_step(ts: Vec<Token>, i: i64, hi: i64, env: Vec<Bind>, al: std::colle
         if (!c.ok) {
             return life_fail(env);
         }
-        return life_step(c.js.clone(), c.i, env_mut_put(&env, &nm, false));
+        let rt = life_call_ret(ts.clone(), (i).checked_add(3i64).expect("revl: Int overflow"), al.clone());
+        let env1 = env_mut_put(&env, &nm, false);
+        return life_step(c.js.clone(), c.i, if (rt == "") { env1.clone() } else { tenv_put(&env1, nm, rt.clone()) });
     }
     if ati(&ts, i, "call") {
         let c = lir_life_call(ts.clone(), i, String::from(""), env.clone(), al.clone());
@@ -37674,23 +37802,52 @@ fn lir_life_step(ts: Vec<Token>, i: i64, hi: i64, env: Vec<Bind>, al: std::colle
     return life_fail(env);
 }
 
-fn lir_life_steps(ts: Vec<Token>, lo: i64, hi: i64, env0: Vec<Bind>, al: std::collections::HashMap<String, String>) -> String {
+fn life_head_at(ts: &[Token], i: i64) -> bool {
+    let t = tkc(ts, i);
+    if ((t.kind == "ident") && contains__m2(&(vec![String::from("load"), String::from("unload"), String::from("call"), String::from("advance"), String::from("abort"), String::from("swap")]), &t.text)) {
+        return true;
+    }
+    if atw(ts, i, "assert") {
+        return true;
+    }
+    if (atw(ts, i, "let") || atw(ts, i, "var")) {
+        return ((atk(ts, (i).checked_add(1i64).expect("revl: Int overflow"), "ident") && atk(ts, (i).checked_add(2i64).expect("revl: Int overflow"), "=")) && ati(ts, (i).checked_add(3i64).expect("revl: Int overflow"), "call"));
+    }
+    return false;
+}
+
+fn lir_life_steps(ts: Vec<Token>, lo: i64, hi: i64, env0: Vec<Bind>, marks: std::collections::HashMap<String, i64>, births: std::collections::HashMap<String, String>, al: std::collections::HashMap<String, String>) -> String {
     let mut i = lo;
     let mut env = env0;
+    let mut muts: Vec<String> = vec![];
     let mut out = String::from("");
     while ((i < hi) && (!atk(&ts, i, "}"))) {
         if atk(&ts, i, ";") {
             i = (i).checked_add(1i64).expect("revl: Int overflow");
         } else {
-            let st = lir_life_step(ts.clone(), i, hi, env.clone(), al.clone());
-            if ((!st.ok) || (st.i <= i)) {
-                i = hi;
-            } else {
-                if (st.js != "") {
-                    out = if (out == "") { st.js.clone() } else { (out.revl_concat(", ")).revl_concat(&st.js) };
+            if (!life_head_at(&ts, i)) {
+                let ps = lir_one_stmt(ts.clone(), i, hi, env.clone(), muts.clone(), String::from(""), marks.clone(), births.clone(), al.clone());
+                if (ps.i <= i) {
+                    i = hi;
+                } else {
+                    if (ps.js != "") {
+                        out = if (out == "") { ps.js.clone() } else { (out.revl_concat(", ")).revl_concat(&ps.js) };
+                    }
+                    env = ps.env;
+                    muts = ps.muts;
+                    i = ps.i;
                 }
-                env = st.env;
-                i = st.i;
+            } else {
+                let st = lir_life_step(ts.clone(), i, hi, env.clone(), al.clone());
+                if ((!st.ok) || (st.i <= i)) {
+                    i = hi;
+                } else {
+                    if (st.js != "") {
+                        out = if (out == "") { st.js.clone() } else { (out.revl_concat(", ")).revl_concat(&st.js) };
+                    }
+                    env = st.env;
+                    i = st.i;
+                }
             }
         }
     }
@@ -37706,12 +37863,14 @@ fn lir_plain_test(ts: Vec<Token>, i: i64, e: i64, cases: Vec<Bind>, sm: std::col
     return (((String::from("{\"name\": ").revl_concat(&jstr(&nm))).revl_concat(", \"body\": [")).revl_concat(&body)).revl_concat("]}");
 }
 
-fn lir_lifecycle_test(ts: Vec<Token>, i: i64, e: i64, cases: Vec<Bind>, al: std::collections::HashMap<String, String>) -> String {
+fn lir_lifecycle_test(ts: Vec<Token>, i: i64, e: i64, cases: Vec<Bind>, sm: std::collections::HashMap<String, String>, al: std::collections::HashMap<String, String>) -> String {
     let bend = lifecycle_body_i(&ts, i);
     if (bend == (0i64).checked_sub(1i64).expect("revl: Int overflow")) {
         return String::from("");
     }
-    let body = lir_life_steps(ts.clone(), (bend).checked_add(1i64).expect("revl: Int overflow"), (e).checked_sub(1i64).expect("revl: Int overflow"), cases.clone(), al.clone());
+    let om = own_marks_life(ts.clone(), (bend).checked_add(1i64).expect("revl: Int overflow"), (e).checked_sub(1i64).expect("revl: Int overflow"), sm.clone());
+    let tmarks = { let mut c = ({ let mut c = om.marks.clone(); c.insert(String::from("@try_fn"), i); c }).clone(); c.insert(String::from("@try_end"), e); c };
+    let body = lir_life_steps(ts.clone(), (bend).checked_add(1i64).expect("revl: Int overflow"), (e).checked_sub(1i64).expect("revl: Int overflow"), cases.clone(), tmarks.clone(), om.births.clone(), al.clone());
     return (((String::from("{\"name\": ").revl_concat(&jstr(&tkc(&ts, (i).checked_add(2i64).expect("revl: Int overflow")).text))).revl_concat(", \"lifecycle\": true, \"body\": [")).revl_concat(&body)).revl_concat("]}");
 }
 
@@ -37894,7 +38053,7 @@ fn test_secs_walk(ts: Vec<Token>, i: i64, acc: TestSecs, cases: Vec<Bind>, sm: s
             return test_secs_walk(ts.clone(), skip_line(&ts, i), acc, cases, sm, al);
         }
         if (t.text == "lifecycle") {
-            let js = lir_lifecycle_test(ts.clone(), i, qe, cases.clone(), al.clone());
+            let js = lir_lifecycle_test(ts.clone(), i, qe, cases.clone(), sm.clone(), al.clone());
             return test_secs_walk(ts, qe, TestSecs { tests: sec_add(acc.tests.clone(), js), faults: acc.faults.clone() }, cases, sm, al);
         }
         if (t.text == "fault") {

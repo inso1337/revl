@@ -24837,7 +24837,8 @@ fn stmt_parse_scan(ts: List[Token]) -> Verd {
       if (atw(ts, i, "use") || atw(ts, i, "event") || atw(ts, i, "route")) { decl = "other" }
       if (atw(ts, i, "test")) {
         decl = at_word(ts, i - 1, "lifecycle") ? "ltest" : "test"
-        if (at_word(ts, i - 1, "prop") || at_word(ts, i - 1, "fault")) { decl = "other" }
+        if (at_word(ts, i - 1, "prop")) { decl = "ptest" }
+        if (at_word(ts, i - 1, "fault")) { decl = "other" }
       }
       if (atw(ts, i, "service") || atw(ts, i, "type") || atw(ts, i, "extern")) { decl = "other" }
     }
@@ -24894,6 +24895,31 @@ fn stmt_parse_scan(ts: List[Token]) -> Verd {
     }
     if (head && (top == "ltest") && at_word(ts, i, "swap")) {
       return mk_verd(tagged("BAD", "there is no `swap` statement"), ln)
+    }
+    // issue #3450: a lifecycle body is a script, so it has no `return`; and
+    // its pure statements (`if`, `for`, `while` bodies) drive nothing, so a
+    // lifecycle statement nested in one is refused by name
+    // (`_reject_lifecycle_stmt_here` under `_lifecycle_depth`).
+    if ((top == "ltest") && atw(ts, i, "return")) {
+      return mk_verd(tagged("BAD", "a `lifecycle test` body has no `return`"), ln)
+    }
+    if (head && (top == "ltest") && (kinds.length() > 1)) {
+      if (sg_lifecycle_head(ts, i)) {
+        let w = atw(ts, i, "assert") ? "assert no_residue" : t.text
+        return mk_verd(tagged("BAD", "`".concat(w)
+          .concat("` is only allowed at the top level of a `lifecycle test` body")), ln)
+      }
+      if ((atw(ts, i, "let") || atw(ts, i, "var")) && atk(ts, i + 1, "ident")
+          && atk(ts, i + 2, "=") && at_word(ts, i + 3, "call") && atk(ts, i + 4, "ident")) {
+        return mk_verd(tagged("BAD", "`".concat(t.text).concat(" ")
+          .concat(tkc(ts, i + 1).text)
+          .concat(" = call` is only allowed at the top level of a `lifecycle test` body")), ln)
+      }
+    }
+    // issue #3966: a test fails only when an `assert` fails, so a value a
+    // test body returns is never checked; a bare `return` stays.
+    if (((top == "test") || (top == "ptest")) && atw(ts, i, "return") && !atk(ts, i + 1, "}")) {
+      return mk_verd(tagged("BAD", "a test body cannot return a value"), ln)
     }
     if (head && (top == "comp")) {
       if (atw(ts, i, "requires") || atw(ts, i, "provides")) {
@@ -35194,6 +35220,49 @@ fn own_marks(ts: List[Token], lo: Int, hi: Int, sm: Map[Str, Str]) -> OwnMarks {
   return { marks: marks, births: own_births(steps, 0, copies, Map.empty()) }
 }
 
+// `own_marks` over a `lifecycle test` body (issue #3450). Its pure statements
+// are read as `own_scan` reads them; a lifecycle step is a statement shape the
+// reference's walk does not model (`_kill_subtree`), so it is an "other" step
+// over the expressions it reads: a `call`'s receiver and arguments, a `load`'s
+// config record, an `assert`'s condition.
+fn own_marks_life(ts: List[Token], lo: Int, hi: Int, sm: Map[Str, Str]) -> OwnMarks {
+  let steps = own_life_scan(ts, lo, hi)
+  let r = own_stmts(steps, 0, own_alive(Map.empty()), wacc_fresh(Map.empty()), sm)
+  let marks = r.a.marks
+  let copies = own_copies(steps, 0, marks, Map.empty())
+  return { marks: marks, births: own_births(steps, 0, copies, Map.empty()) }
+}
+
+fn own_life_scan(ts: List[Token], lo: Int, hi: Int) -> List[OStep] {
+  var i = lo
+  var out: List[OStep] = []
+  while (i < hi && !atk(ts, i, "}")) {
+    if (atk(ts, i, ";")) { i += 1 }
+    else {
+      let so = life_head_at(ts, i) ? own_life_one(ts, i, hi) : own_one(ts, i, hi)
+      if (so.i <= i) { i = hi }
+      else { out = out.push(so.step)  i = so.i }
+    }
+  }
+  return out
+}
+
+// One lifecycle step as an "other" step; its end is `lir_life_step`'s, so the
+// two readers agree on every statement boundary.
+fn own_life_one(ts: List[Token], i: Int, hi: Int) -> OStepR {
+  let st = lir_life_step(ts, i, hi, [], Map.empty())
+  if (!st.ok || st.i <= i) { return { step: ostep_simple("other", NullLit), i: hi } }
+  var at = 0 - 1
+  if (ati(ts, i, "call")) { at = i + 1 }
+  if (atw(ts, i, "let") || atw(ts, i, "var")) { at = i + 4 }
+  if (ati(ts, i, "load") && atw(ts, i + 2, "with")) { at = i + 3 }
+  if (atw(ts, i, "assert") && !ati(ts, i + 1, "no_residue")) { at = i + 1 }
+  if (at == 0 - 1) { return { step: ostep_simple("other", NullLit), i: st.i } }
+  let r = expr_at(ts, at)
+  if (is_bad(r.e)) { return { step: ostep_simple("other", NullLit), i: st.i } }
+  return { step: ostep_simple("other", r.e), i: st.i }
+}
+
 fn own_marker(marks: Map[Str, Int], tok: Int) -> Str {
   return match marks.lookup(tok.to_str()) {
     Some(v) => v == 1 ? ",\"unique\":true" : (v == 2 ? ",\"unique\":\"copy\"" : ""),
@@ -37518,10 +37587,56 @@ fn lir_life_call(ts: List[Token], i: Int, bind: Str, env: List[Bind],
   return { js: js, i: pe, ok: true }
 }
 
+// The service a provision key is provided with, read off the component
+// headers (`provides key: Service`, a key optionally `ns::local`); "" when no
+// header names it.
+fn life_key_svc(ts: List[Token], key: Str) -> Str {
+  var j = 0
+  while (j < ts.length() && !atk(ts, j, "eof")) {
+    if (atw(ts, j, "provides")) {
+      var k = j + 1
+      var going = true
+      while (going && atk(ts, k, "ident")) {
+        var nm = tkc(ts, k).text
+        var m = k + 1
+        if (atk(ts, m, ":") && atk(ts, m + 1, ":") && atk(ts, m + 2, "ident")) {
+          nm = nm.concat("::").concat(tkc(ts, m + 2).text)
+          m += 3
+        }
+        if (!atk(ts, m, ":") || !atk(ts, m + 1, "ident")) { going = false }
+        else {
+          if (nm == key) { return tkc(ts, m + 1).text }
+          k = m + 2
+          if (atk(ts, k, ",")) { k += 1 } else { going = false }
+        }
+      }
+    }
+    j += 1
+  }
+  return ""
+}
+
+// The declared return type of the operation a `call key.op(...)` at `i` names,
+// or "" when it declares none or the key is not provided here.
+fn life_call_ret(ts: List[Token], i: Int, al: Map[Str, Str]) -> Str {
+  if (!ati(ts, i, "call") || !atk(ts, i + 1, "ident")) { return "" }
+  var k = i + 2
+  var key = tkc(ts, i + 1).text
+  if (atk(ts, k, ":") && atk(ts, k + 1, ":") && atk(ts, k + 2, "ident")) {
+    key = key.concat("::").concat(tkc(ts, k + 2).text)
+    k += 3
+  }
+  if (!atk(ts, k, ".") || !atk(ts, k + 1, "ident")) { return "" }
+  let svc = life_key_svc(ts, key)
+  if (svc == "") { return "" }
+  return svc_method_ret(ts, svc, tkc(ts, k + 1).text, al)
+}
+
 // One step of a lifecycle script (`_lower_lifecycle_body`'s statement set):
 // `load`, `unload`, `call` / `let x = call`, `advance`, `abort`,
-// `assert no_residue`, `assert <expr>`. A `var` binding is refused by the
-// reference here — a lifecycle body is straight-line — so only `let` reads.
+// `assert no_residue`, `assert <expr>`. A `var x = call` binding is refused by
+// the reference, so only `let` reads; every other statement is a pure one
+// (`lir_life_steps`, issue #3450).
 fn lir_life_step(ts: List[Token], i: Int, hi: Int, env: List[Bind],
                  al: Map[Str, Str]) -> LifeStep {
   let t = tkc(ts, i)
@@ -37561,7 +37676,12 @@ fn lir_life_step(ts: List[Token], i: Int, hi: Int, env: List[Bind],
     let nm = tkc(ts, i + 1).text
     let c = lir_life_call(ts, i + 3, nm, env, al)
     if (!c.ok) { return life_fail(env) }
-    return life_step(c.js, c.i, env_mut_put(env, nm, false))
+    // the binding carries the operation's declared return type, as the
+    // reference's `type_env[bind] = method.returns` does, so pure code that
+    // reads it (issue #3450) is typed as the reference types it
+    let rt = life_call_ret(ts, i + 3, al)
+    let env1 = env_mut_put(env, nm, false)
+    return life_step(c.js, c.i, rt == "" ? env1 : tenv_put(env1, nm, rt))
   }
   if (ati(ts, i, "call")) {
     let c = lir_life_call(ts, i, "", env, al)
@@ -37584,13 +37704,44 @@ fn lir_life_step(ts: List[Token], i: Int, hi: Int, env: List[Bind],
   return life_fail(env)
 }
 
+// Whether the statement at `i`, at the top level of a lifecycle body, is a
+// lifecycle statement (`parser.py::_at_lifecycle_stmt`, issue #3450): a
+// lifecycle word, any `assert`, or a binding whose right side begins with
+// `call`. Anything else is a pure statement.
+fn life_head_at(ts: List[Token], i: Int) -> Bool {
+  let t = tkc(ts, i)
+  if (t.kind == "ident" && contains(["load", "unload", "call", "advance", "abort", "swap"], t.text)) {
+    return true
+  }
+  if (atw(ts, i, "assert")) { return true }
+  if (atw(ts, i, "let") || atw(ts, i, "var")) {
+    return atk(ts, i + 1, "ident") && atk(ts, i + 2, "=") && ati(ts, i + 3, "call")
+  }
+  return false
+}
+
 fn lir_life_steps(ts: List[Token], lo: Int, hi: Int, env0: List[Bind],
+                  marks: Map[Str, Int], births: Map[Str, Str],
                   al: Map[Str, Str]) -> Str {
   var i = lo
   var env = env0
+  var muts: List[Str] = []
   var out = ""
   while (i < hi && !atk(ts, i, "}")) {
     if (atk(ts, i, ";")) { i += 1 }
+    else if (!life_head_at(ts, i)) {
+      // issue #3450: a pure statement lowers as it does in a plain test body,
+      // in the environment the steps before it built, and what it binds is
+      // in scope for the steps after it
+      let ps = lir_one_stmt(ts, i, hi, env, muts, "", marks, births, al)
+      if (ps.i <= i) { i = hi }
+      else {
+        if (ps.js != "") { out = out == "" ? ps.js : out.concat(", ").concat(ps.js) }
+        env = ps.env
+        muts = ps.muts
+        i = ps.i
+      }
+    }
     else {
       let st = lir_life_step(ts, i, hi, env, al)
       if (!st.ok || st.i <= i) { i = hi }
@@ -37621,10 +37772,14 @@ fn lir_plain_test(ts: List[Token], i: Int, e: Int, cases: List[Bind],
 // The `lifecycle` flag is what tells an emitter this body is a live-composition
 // script rather than a pure one.
 fn lir_lifecycle_test(ts: List[Token], i: Int, e: Int, cases: List[Bind],
-                      al: Map[Str, Str]) -> Str {
+                      sm: Map[Str, Str], al: Map[Str, Str]) -> Str {
   let bend = lifecycle_body_i(ts, i)
   if (bend == 0 - 1) { return "" }
-  let body = lir_life_steps(ts, bend + 1, e - 1, cases, al)
+  // the ownership markers of the body's pure statements, read as a plain
+  // test's are (`ownership.annotate_ir` walks every test body)
+  let om = own_marks_life(ts, bend + 1, e - 1, sm)
+  let tmarks = om.marks.set("@try_fn", i).set("@try_end", e)
+  let body = lir_life_steps(ts, bend + 1, e - 1, cases, tmarks, om.births, al)
   return "{\"name\": ".concat(jstr(tkc(ts, i + 2).text))
     .concat(", \"lifecycle\": true, \"body\": [").concat(body).concat("]}")
 }
@@ -37794,7 +37949,7 @@ fn test_secs_walk(ts: List[Token], i: Int, acc: TestSecs, cases: List[Bind],
     let qe = qual_test_end(ts, i)
     if (qe == 0 - 1) { return test_secs_walk(ts, skip_line(ts, i), acc, cases, sm, al) }
     if (t.text == "lifecycle") {
-      let js = lir_lifecycle_test(ts, i, qe, cases, al)
+      let js = lir_lifecycle_test(ts, i, qe, cases, sm, al)
       return test_secs_walk(ts, qe, { tests: sec_add(acc.tests, js), faults: acc.faults },
                             cases, sm, al)
     }

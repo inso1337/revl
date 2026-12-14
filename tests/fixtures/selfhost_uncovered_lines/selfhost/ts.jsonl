@@ -34,8 +34,6 @@
 
 ["reason", "empty-list-conservative-fallbacks-empty-list-ann-uses", "Empty-list conservative fallbacks: `empty_list_ann` uses `any[]` when no element evidence was inferred, and `list_element` returns empty for non-List or malformed List syntax. Typed empty-list bindings and inferred persistent pushes cover the evidence-bearing paths; the frontend rejects unconstrained empty lists"]
 
-["function", "empty-list-conservative-fallbacks-empty-list-ann-uses", "empty_list_ann", 1, 1]
-
 ["function", "empty-list-conservative-fallbacks-empty-list-ann-uses", "list_element", 1, 1]
 
 ["reason", "extern-body-and-context-empty-cases-emit-externs", "Extern-body and context empty cases: `emit_externs` writes `<<UNSUPPORTED-EXTERN-NO-TS-BODY>>` for a declared extern without an @ts target, while `context_augmentation` returns no declaration for a document with no provided/required keys. Admitted extern fixtures carry @ts bodies; function-only documents bypass component context output at the module gate"]
@@ -112,13 +110,11 @@
 
 ["function", "type-string-parser-sentinels-fn-type-arrow-index", "last_index", 2, 2]
 
-["reason", "unsupported-node-sentinels-component-step-method-body-expr", "Unsupported-node sentinels: `component_step`, `method_body`, `expr_inner`, `render_builtin`, `render_un`, `v3_stmt`, `lifecycle_step` and `render_do` produce explicit `<<UNSUPPORTED-*>>` output only after every mirrored step/expression/operator/method arm misses. Positive corpus input is frontend-lowered to the covered arms, and the reference raises on each of these shapes; the witnessed family is refused before this renderer"]
+["reason", "unsupported-node-sentinels-component-step-method-body-expr", "Unsupported-node sentinels: `component_step`, `method_body`, `expr_inner`, `render_builtin`, `render_un`, `v3_stmt` and `render_do` produce explicit `<<UNSUPPORTED-*>>` output only after every mirrored step/expression/operator/method arm misses. Positive corpus input is frontend-lowered to the covered arms, and the reference raises on each of these shapes; the witnessed family is refused before this renderer"]
 
 ["function", "unsupported-node-sentinels-component-step-method-body-expr", "component_step", 1, 1]
 
 ["function", "unsupported-node-sentinels-component-step-method-body-expr", "expr_inner", 1, 1]
-
-["function", "unsupported-node-sentinels-component-step-method-body-expr", "lifecycle_step", 1, 1]
 
 ["function", "unsupported-node-sentinels-component-step-method-body-expr", "method_body", 1, 1]
 
