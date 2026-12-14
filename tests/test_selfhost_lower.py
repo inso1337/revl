@@ -7848,6 +7848,27 @@ def test_the_stdlib_surface_the_gate_lists_is_the_references_own(ns):
     assert ns["tk_stdlib_surface"]() == ", ".join(sorted(_BUILTIN_METHODS))
 
 
+def test_the_method_pointer_the_gate_gives_is_the_references_own(ns):
+    """Issue #3494: a refused method that is a near name (`lastIndexOf`,
+    `toString`) or names a stdlib free function gives that pointer in the
+    message's first line, and the gate must give the same bytes. Every
+    `_NEAR_NAMES` row, every fold target and a miss per receiver family."""
+    from revl.lower import _NEAR_NAMES, _STDLIB_FREE_FNS, _stdlib_fn_pointer
+    probes = set(_NEAR_NAMES)
+    for fns in _STDLIB_FREE_FNS.values():
+        for name in fns:
+            bare = name[len("list_"):] if name.startswith("list_") else name
+            camel = re.sub(r"_([a-z])", lambda m: m.group(1).upper(), bare)
+            probes |= {("List", bare), ("Str", bare), ("Str", camel)}
+    probes |= {("Str", "frob"), ("List", "frob"), ("Int", "frob"),
+               ("Map", "toString"), ("Bool", "toString")}
+    for head, written in sorted(probes):
+        for ty in {"Str": ["Str"], "List": ["List[Int]", "List[Str]"]}.get(
+                head, [head]):
+            want = _stdlib_fn_pointer(written, ty) or ""
+            assert ns["nm_pointer"](written, ty) == want, (written, ty)
+
+
 def test_the_host_stub_surface_the_gate_lists_is_the_references_own(ns):
     """The same, per host family: the verb list the `has no method` refusal
     quotes, and the declared argument types the arity and argument rules use."""
@@ -7934,6 +7955,12 @@ def test_the_call_and_signature_layer_reaches_a_module_fn_body(admit):
         # `Map.empty()` takes none
         ('fn f() -> Map[Str, Int] { return Map.empty("k") }\n',
          "TYPE|`Map.empty()` takes no arguments, 1 given"),
+        # issue #3494: a near name puts the right spelling in the first line
+        ('fn f(s: Str) -> Int { return s.lastIndexOf("/") }\n',
+         "T1|no builtin method `lastIndexOf` on values; use "
+         "`last_index_of(s, x)` from stdlib/str.rvl"),
+        ('fn f(n: Int) -> Str { return n.toString() }\n',
+         "T1|no builtin method `toString` on values; use `.to_str()`"),
     ]
     for src, expected in cases:
         ref_tag, ref_msg = _ref(src)
@@ -9711,3 +9738,23 @@ def test_a_reach_that_omits_the_scope_is_a_known_open_gate_gap(admit):
     for src in admitted:
         assert _ref(src) == ("", ""), src
         _agree(admit, src)
+
+
+def test_a_component_value_method_near_name_is_the_references_own(admit):
+    """Issue #3494, the component-body site (`lower._refuse_value_method`): the
+    gate gives the reference's pointer for a near name and for `xs.map(f)`,
+    and the plain surface refusal for an unknown name."""
+    for body, expected in [
+        ("n.toString()",
+         "T1|no builtin method `toString` on `Int`; use `.to_str()`"),
+        ("[n].map((x) => x)",
+         "T1|no builtin method `map` on `List[Int]`; use `list_map(xs, f)` "
+         "from stdlib/list.rvl"),
+    ]:
+        src = ("service S { fn go(n: Int) -> Str }\n"
+               "component C provides s: S {\n"
+               f"  provide s {{ fn go(n: Int) {{ return {body} }} }}\n"
+               "}\n")
+        ref_tag, ref_msg = _ref(src)
+        assert f"{ref_tag}|{ref_msg}" == expected, f"the probe drifted:\n{src}"
+        assert admit(src) == expected, src

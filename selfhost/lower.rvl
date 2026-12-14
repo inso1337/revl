@@ -9090,9 +9090,7 @@ fn vm_call(tg: Expr, cx: Ctx, env: List[Bind]) -> Str {
   if (ty == "") { ty = tk_solid(ct_stmt_req_ret(f.target, cx), env) }
   if (ty == "" || tk_wild(ty) || tk_is_host_family(ty)) { return "" }
   if (!value_method_head(tkp_head(ty))) { return "" }
-  return tagged("T1", "no builtin method `".concat(f.name).concat("` on `")
-    .concat(tk_render(ty)).concat("` — the stdlib surface is ")
-    .concat(tk_stdlib_surface()).concat(" (docs/stdlib-2.0.md)"))
+  return tagged("T1", nm_refusal(f.name, "`".concat(tk_render(ty)).concat("`"), ty))
 }
 
 fn vm_exprs(xs: List[Expr], i: Int, cx: Ctx, env: List[Bind]) -> Str {
@@ -18793,6 +18791,103 @@ fn tk_no_call() -> CallN { return { target: NullLit, args: [] } }
 
 // `_BUILTIN_METHODS`, sorted — the surface the refusal lists. Held byte-exact
 // against the reference by `tests/test_selfhost_lower.py`.
+// Issue #3494: a refused method that is a known near name, or that names a
+// stdlib free function, says what to write in the refusal's first line. The
+// mirror of `lower._NEAR_NAMES` and `lower._stdlib_fn_pointer`;
+// tests/test_selfhost_lower.py holds the two byte-exact.
+fn nm_use(call: Str, mod: Str) -> Str {
+  if (mod == "") { return "use `".concat(call).concat("`") }
+  return "use `".concat(call).concat("` from ").concat(mod)
+}
+
+fn nm_near(head: Str, m: Str) -> Str {
+  let sm = "stdlib/str.rvl"
+  let lm = "stdlib/list.rvl"
+  if (m == "toString" && (head == "Int" || head == "Float")) { return nm_use(".to_str()", "") }
+  if (head == "Str") {
+    if (m == "lastIndexOf") { return nm_use("last_index_of(s, x)", sm) }
+    if (m == "toUpperCase") { return nm_use("upper(s)", sm) }
+    if (m == "toLowerCase") { return nm_use("lower(s)", sm) }
+    if (m == "includes") { return nm_use("contains(s, part)", sm) }
+    if (m == "strip") { return nm_use(".trim()", "") }
+    if (m == "trimEnd") { return nm_use("rstrip(s)", sm) }
+    if (m == "trimStart") { return nm_use("lstrip(s)", sm) }
+    if (m == "substring") { return nm_use(".slice(a, b)", "") }
+    if (m == "substr") { return nm_use(".slice(a, a + n)", "") }
+    if (m == "len" || m == "count") { return nm_use(".length()", "") }
+    if (m == "char_at") { return nm_use(".charAt(i)", "") }
+    if (m == "char_code_at") { return nm_use(".charCodeAt(i)", "") }
+    if (m == "starts_with") { return nm_use(".startsWith(p)", "") }
+    if (m == "ends_with") { return nm_use(".endsWith(p)", "") }
+    if (m == "index_of" || m == "find") { return nm_use(".indexOf(v)", "") }
+    return ""
+  }
+  if (head == "List") {
+    if (m == "includes") { return nm_use("list_contains(xs, x)", lm) }
+    if (m == "len" || m == "count") { return nm_use(".length()", "") }
+    if (m == "append" || m == "add") { return nm_use("xs = xs.push(x)", "") }
+    if (m == "find") { return nm_use(".indexOf(v)", "") }
+    if (m == "map") { return nm_use("list_map(xs, f)", lm) }
+    if (m == "filter") { return nm_use("list_filter(xs, p)", lm) }
+    if (m == "reduce") { return nm_use("list_reduce(xs, init, f)", lm) }
+  }
+  return ""
+}
+
+// camelCase to snake_case: `_` before every upper-case letter past the first,
+// then the whole name in lower case.
+fn nm_snake(m: Str, i: Int, acc: Str) -> Str {
+  if (i >= m.length()) { return acc }
+  let c = m.charCodeAt(i)
+  if (c >= 65 && c <= 90) {
+    let low = "abcdefghijklmnopqrstuvwxyz".charAt(c - 65)
+    if (i == 0) { return nm_snake(m, i + 1, acc.concat(low)) }
+    return nm_snake(m, i + 1, acc.concat("_").concat(low))
+  }
+  return nm_snake(m, i + 1, acc.concat(m.charAt(i)))
+}
+
+fn nm_list_fn(n: Str) -> Bool {
+  return n == "list_contains" || n == "list_sort" || n == "list_dedup"
+    || n == "list_reverse" || n == "list_map" || n == "list_filter"
+    || n == "list_reduce"
+}
+
+fn nm_str_fn(n: Str) -> Bool {
+  return n == "contains" || n == "index_of" || n == "last_index_of"
+    || n == "trim" || n == "lstrip" || n == "rstrip" || n == "upper"
+    || n == "lower" || n == "lines" || n == "slice_from"
+}
+
+fn nm_pointer(m: Str, ty: Str) -> Str {
+  let head = tkp_head(ty)
+  let near = nm_near(head, m)
+  if (near != "") { return near }
+  let snake = nm_snake(m, 0, "")
+  if (head == "List") {
+    let cand = "list_".concat(snake)
+    if (!nm_list_fn(cand)) { return "" }
+    if (m == "contains") { return nm_use(cand.concat("(xs, x)"), "stdlib/list.rvl") }
+    return nm_use(cand.concat("(xs)"), "stdlib/list.rvl")
+  }
+  if (head == "Str") {
+    if (!nm_str_fn(snake)) { return "" }
+    if (m == "contains") { return nm_use(snake.concat("(s, part)"), "stdlib/str.rvl") }
+    return nm_use(snake.concat("(s)"), "stdlib/str.rvl")
+  }
+  return ""
+}
+
+// `no builtin method` with the pointer in the first line when there is one,
+// and the whole surface otherwise (`lower._raise_no_builtin_method`).
+fn nm_refusal(m: Str, on: Str, ty: Str) -> Str {
+  let p = nm_pointer(m, ty)
+  let head = "no builtin method `".concat(m).concat("` on ").concat(on)
+  if (p != "") { return head.concat("; ").concat(p) }
+  return head.concat(" — the stdlib surface is ")
+    .concat(tk_stdlib_surface()).concat(" (docs/stdlib-2.0.md)")
+}
+
 fn tk_stdlib_surface() -> Str {
   return "charAt, charCodeAt, checked_add, checked_div_euclid, "
     .concat("checked_div_floor, checked_div_trunc, checked_mod, checked_mul, ")
@@ -18836,9 +18931,7 @@ fn tk_low_method(c: CallN, env: List[Bind]) -> Str {
     if (!tk_low_stdlib_proven(recv) && !untyped && !gate_is_record(recv)) { return "" }
     // `revl.diagnostics.classify` reads this shape as T1, so the wire's tag is
     // T1 and not the code-less `TYPE` family.
-    return tagged("T1", "no builtin method `".concat(f.name)
-      .concat("` on values — the stdlib surface is ")
-      .concat(tk_stdlib_surface()).concat(" (docs/stdlib-2.0.md)"))
+    return tagged("T1", nm_refusal(f.name, "values", recv))
   }
   if (untyped) {
     return tagged("HOST-METHOD", "stdlib method `".concat(f.name)
