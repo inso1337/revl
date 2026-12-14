@@ -25,8 +25,8 @@ from __future__ import annotations
 
 import json
 
-from .audit_diff import (audit_report, diff_backends, diff_capability_scopes,
-                         diff_crossings)
+from .audit_diff import (audit_report, diff_backends, diff_bodies,
+                         diff_capability_scopes, diff_crossings)
 from .lower import SHARED_REALM
 
 
@@ -176,6 +176,7 @@ def diff(before: dict, after: dict) -> dict:
     cross = diff_crossings(bf["audit"], af["audit"])
     scopes = diff_capability_scopes(bf["audit"], af["audit"])
     backends = diff_backends(bf["audit"], af["audit"])
+    bodies = diff_bodies(bf["audit"], af["audit"])
     reachers = _extern_reachers(bf["audit"], af["audit"])
 
     # providers (the DI wiring), keyed by (DI key, realm)
@@ -218,7 +219,7 @@ def diff(before: dict, after: dict) -> dict:
             for t in scopes["scope_widened"] + scopes["scope_tightened"])
         touched = touched or any(
             name in reachers.get(extern, ())
-            for extern in _moved_externs(cross, backends))
+            for extern in _moved_externs(cross, backends, bodies))
         req_moved = any(c == name for (c, _k, _r) in req_added + req_removed)
         prov_moved = (
             any(p["component"] == name for p in prov_added + prov_removed)
@@ -241,7 +242,8 @@ def diff(before: dict, after: dict) -> dict:
                       "scope_widened": scopes["scope_widened"],
                       "scope_tightened": scopes["scope_tightened"],
                       "backends_added": backends["backends_added"],
-                      "backends_removed": backends["backends_removed"]},
+                      "backends_removed": backends["backends_removed"],
+                      "bodies_replaced": bodies["bodies_replaced"]},
     }
     delta["guarantees"] = _guarantees(delta, bf, af)
     delta["changed"] = _nonempty(delta)
@@ -259,11 +261,13 @@ def _extern_reachers(*audits: dict) -> dict[str, set[str]]:
     return out
 
 
-def _moved_externs(cross: dict, backends: dict) -> set[str]:
-    """The externs whose reach weakened or whose backend set moved."""
+def _moved_externs(cross: dict, backends: dict, bodies: dict) -> set[str]:
+    """The externs whose reach weakened, whose backend set moved or whose host
+    body was replaced."""
     moved = {t.split(":", 1)[1] for t in cross["reach_weakened"]}
     moved |= {t.split(":", 2)[1]
               for t in backends["backends_added"] + backends["backends_removed"]}
+    moved |= {t.split(":", 2)[1] for t in bodies["bodies_replaced"]}
     return moved
 
 
@@ -338,6 +342,9 @@ def _guarantees(delta: dict, bf: dict, af: dict) -> list[str]:
     for token in delta["crossings"].get("backends_removed") or []:
         _kind, name, backend = _split(token)
         out.append(f"host extern `{name}` lost its `{backend}` backend body")
+    for token in delta["crossings"].get("bodies_replaced") or []:
+        _kind, name, backend = _split(token)
+        out.append(f"host extern `{name}` replaced its `{backend}` backend body")
 
     for p in delta["providers"]["changed"]:
         if p["from"] != p["to"]:

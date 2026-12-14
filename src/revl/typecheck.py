@@ -1663,6 +1663,11 @@ def _binop_type(op: str, lt: str | None, rt: str | None,
         # this one function types every binary node on both strata
         # (`infer_ast` and the IR-level `infer_ir`).
         raise foreign_increment_refusal(filename, line, op, lt, rt)
+    if is_poison(lt) or is_poison(rt):
+        # item 386 Stage 2 / issue #3969: an operand bound by a statement that
+        # already refused reads as the absorbing sentinel; the operation is
+        # poison too and says nothing, so one mistake is one error.
+        return POISON
     if op in ("==", "!=", "===", "!=="):
         # `types` is the declared-type table: without it a record LITERAL
         # compared with a value of a declared record type (`p == { x: 1, y: 2 }`)
@@ -2762,11 +2767,17 @@ def _infer_ast(expr, tenv: dict, types: dict, filename: str | None = None) -> st
         # field-checked against its own shape — the same three §3 rules, named
         # against the structural type. This is the path that used to escape.
         struct = structural_fields(base_t)
-        spec = types.get(base_t)
+        # issue #3844: an APPLIED generic record (`Box[Int]`) resolves at its
+        # instantiation - `nominal_record_fields` looks the HEAD up and
+        # substitutes the type arguments into the declared field types, so
+        # `{ b | n = e }` on a `Box[Int]` base is checked like the non-generic
+        # case. The old `types.get(base_t)` looked the whole applied name up
+        # and never found it, so every generic record instance was refused.
+        nominal = nominal_record_fields(base_t, types)
         if struct is not None:
             declared = struct
-        elif spec is not None and spec.get("kind") == "record":
-            declared = spec.get("fields", {})
+        elif nominal is not None:
+            declared = nominal
         else:
             declared = None
         # Without a filename this is the non-raising oracle: report the type
@@ -2794,15 +2805,15 @@ def _infer_ast(expr, tenv: dict, types: dict, filename: str | None = None) -> st
                 check_ast(value, declared.get(name), tenv, types, filename,
                           f"update of field `{name}`")
             return base_t
-        if spec is None or spec.get("kind") != "record":
+        if declared is None:
             raise RevlError(
                 filename, line,
                 f"record update requires a record type, "
                 f"`{render_type(base_t) or 'unknown'}` is not one",
                 hint="`{r | f = e}` copies `r` with field `f` replaced — it only "
-                     "applies to a named record type (docs/records.md §2)",
+                     "applies to a named record type, applied generics included "
+                     "(docs/records.md §2)",
             )
-        declared = spec.get("fields", {})
         for name, value in expr.updates:
             if name not in declared:
                 raise RevlError(
@@ -3090,6 +3101,15 @@ def _infer_ast(expr, tenv: dict, types: dict, filename: str | None = None) -> st
 # an arrow applied in place, in both strata (issue #2515).
 ARROW_BODY_WHERE = "the body of this arrow (from its return annotation)"
 IN_PLACE_CALLEE = "this call's callee"
+
+
+def arrow_type_key(node: dict) -> str:
+    """The type-environment key under which the component lowering records
+    the function type of a stratum-3 arrow it lowered to `node`. The node
+    carries no signature of its own (item 75(a) §4: the IR does not move), so
+    the type sits beside it, keyed on the node, where `infer_ir` reads it
+    (issue #2579); same shape as the `req.` and `config.` keys."""
+    return f"arrow.{id(node)}"
 
 
 def arrow_annotations(expr) -> list:
@@ -3463,11 +3483,12 @@ def call_function_value(expr, fn_type: str, what: str, arg_types: list,
 def local_function_call_type(node: dict, tenv: dict, types: dict,
                              services: dict, filename: str | None,
                              line: int) -> str | None:
-    """The type of a lowered call on a local of function type, the `call` on
-    a `name` node a component position writes for a parameter or `let`-bound
-    arrow (`g(1)` in a provide method), as `infer_ast` types the same call
-    through `call_function_value`: the arity and every argument are held to
-    the function type, and the result is its return. Both spellings of a
+    """The type of a lowered call on a function value: the `call` on a `name`
+    node a component position writes for a parameter or `let`-bound arrow
+    (`g(1)` in a provide method), or on an arrow applied in place
+    (`((v: Int): Int => v)(n)`, issue #2515), as `infer_ast` types the same
+    call through `call_function_value`: the arity and every argument are held
+    to the function type, and the result is its return. Both spellings of a
     function type, `(Int) -> Str` and `Fn[Int, Str]`, take this path and are
     checked; admitting the generic spelling must not leave a call unjudged.
 
@@ -3477,11 +3498,19 @@ def local_function_call_type(node: dict, tenv: dict, types: dict,
     other callee, and for a name the type environment does not hold as a
     function type."""
     callee = node.get("callee")
-    if not isinstance(callee, dict) or callee.get("kind") != "name":
+    if not isinstance(callee, dict):
+        return None
+    if callee.get("kind") == "arrow":
+        fn_type = infer_ir(callee, tenv, types, services, filename, line)
+        if not is_function_type(fn_type):
+            return None
+        return _function_value_call_type(IN_PLACE_CALLEE, fn_type, node, tenv,
+                                         types, services, filename, line)
+    if callee.get("kind") != "name":
         return None
     name = callee.get("id")
     fn_type = tenv.get(name)
-    head, parts = parse_type(fn_type)
+    head = parse_type(fn_type)[0]
     if not is_function_type(fn_type):
         # issue #2544, the case-constructor half: a call on a local lowers to
         # this `call`/`name` shape, while a case call lowers to a `var`, so a
@@ -3496,13 +3525,22 @@ def local_function_call_type(node: dict, tenv: dict, types: dict,
             refuse_call_on_non_function(surface_name(name), fn_type, filename,
                                         line)
         return None
+    return _function_value_call_type(f"`{surface_name(name)}`", fn_type, node,
+                                     tenv, types, services, filename, line)
+
+
+def _function_value_call_type(what: str, fn_type: str, node: dict, tenv: dict,
+                              types: dict, services: dict,
+                              filename: str | None, line: int) -> str | None:
+    """The result of calling a value of `fn_type` with `node`'s arguments,
+    `what` naming the callee in a refusal."""
+    _, parts = parse_type(fn_type)
     if not parts or parts == [""]:
         # a bare `Fn`/`Fn[]` spelling has no signature to check the call
         # against; leave it untyped rather than index past an empty list
         return None
     params, returns = parts[:-1], parts[-1]
     args = node.get("args") or []
-    what = f"`{surface_name(name)}`"
     check_function_value_arity(what, fn_type, params, len(args), filename, line)
     arg_types = [infer_ir(a, tenv, types, services, filename, line)
                  for a in args]
@@ -4172,15 +4210,15 @@ def _infer_ir(node, tenv: dict, types: dict, services: dict,
     if kind == "arrow":
         # An arrow whose signature the lowering proved complete carries it in
         # the IR (`param_types` + `returns`); that is exactly the case where a
-        # function type is known, so name it. A partially annotated arrow keeps
-        # both keys absent and stays untyped — stratum 3 still does not CHECK an
-        # arrow body (docs/function-types.md §limits, item 75(a) §5.3).
+        # function type is known, so name it. Any other arrow keeps both keys
+        # absent, and the component lowering records the type `infer_ast`
+        # gives it beside the node instead (`arrow_type_key`, issue #2579).
         param_types = node.get("param_types")
         returns = node.get("returns")
         if param_types is not None and returns:
             return format_type(FN_HEAD,
                                [p or "Any" for p in param_types] + [returns])
-        return None
+        return tenv.get(arrow_type_key(node))
 
     if kind == "bin":
         lt = infer_ir(node.get("left"), tenv, types, services, filename, line)

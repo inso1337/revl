@@ -184,7 +184,7 @@ def test_the_module_exposes_no_write_primitive():
         "the mutating fs inverses must be `acquire` (a `pure` inverse would be " \
         "callable as a free primitive — item 422 F1 / the classification fix)"
     pure = {e["name"] for e in ir["externs"] if e["class"] == "pure"}
-    assert pure == set(_OBSERVERS) | {"settled"}, \
+    assert pure == set(_OBSERVERS) | {"read_bytes", "read_text", "settled"}, \
         "a new `pure` extern appeared on stdlib/fs.rvl; if it mutates, it is " \
         "item 422 F1 again — a `pure` extern here must only LOOK, never mutate"
 
@@ -212,12 +212,14 @@ def test_the_observations_route_through_the_family_1_guard():
     assert ws.PATH_FAMILIES["named-endpoint"] == ("resolve_within",)
     # The read helpers are a deliberate, pinned enumeration: each one is a new
     # way to LOOK at the filesystem through the jail, so widening this set has
-    # to be an edit in two places. `read_pinned_confined` (item 459 F6) is the
-    # one that yields file CONTENT rather than a fact about a name, and it is
-    # narrower than the others rather than wider: it returns the bytes only when
-    # they hash to a digest the caller already holds.
+    # to be an edit in two places. `read_pinned_confined` (item 459 F6) yields
+    # file CONTENT but is narrower than the others rather than wider: it
+    # returns the bytes only when they hash to a digest the caller already
+    # holds. `read_bytes_confined`/`read_text_confined` (issue #3456) are the
+    # unpinned content reads behind `read_bytes`/`read_text`.
     assert set(ws.READ_HELPERS) == {"lexists_confined", "is_dir_confined",
-                                    "read_pinned_confined"}
+                                    "read_pinned_confined", "read_bytes_confined",
+                                    "read_text_confined"}
     text = _FS_RVL.read_text(encoding="utf-8")
     for name, reads in (("resolve_within", ()),
                         ("lexists", ("_ws.lexists_confined(",)),
