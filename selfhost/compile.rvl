@@ -2945,13 +2945,57 @@ fn ad_same_module(a: Str, b: Str) -> Bool {
   return (ad_base(a) == ad_base(b)) && (read_module_text(a) == read_module_text(b))
 }
 
+// The local names the `use` lists of the module tokens `ts` bind: `name`, or
+// `local` for `name as local`.
+fn ad_use_locals(ts: List[Token]) -> List[Str] {
+  var out: List[Str] = []
+  var depth = 0
+  var k = 0
+  while (k < ts.length()) {
+    let tk = ts[k].kind
+    if ((tk == "{") || (tk == "[") || (tk == "(")) { depth += 1 }
+    if ((tk == "}") || (tk == "]") || (tk == ")")) { depth -= 1 }
+    if ((depth == 0) && ad_kw(ts, k, "use") && ad_kind(ts, k + 1, "string") && ad_kind(ts, k + 2, "{")) {
+      var j = k + 3
+      while (ad_kind(ts, j, "ident")) {
+        let aliased = ad_kw(ts, j + 1, "as") && ad_kind(ts, j + 2, "ident")
+        out = out.push(aliased ? ts[j + 2].text : ts[j].text)
+        j += 1
+        if (aliased) { j += 2 }
+        if (ad_kind(ts, j, ",")) { j += 1 }
+      }
+    }
+    k += 1
+  }
+  return out
+}
+
+// A name to suggest in place of `local` that the module tokens `ts` do not
+// already bind (`compiler.py::_unbound_name`): `OtherCtx` for a type,
+// `other_ind` for a fn or an extern, numbered when a `use` list or a
+// declaration of the module has that word.
+fn ad_unbound_name(ts: List[Token], local: Str, kind: Str) -> Str {
+  let decls = ad_decls(ts)
+  let locals = ad_use_locals(ts)
+  let base = kind == "type" ? "Other".concat(local) : "other_".concat(local)
+  var candidate = base
+  var number = 1
+  while (ul_has(locals, candidate) || ul_has(decls.open, candidate) || ul_has(decls.fns, candidate)
+         || ul_has(decls.types, candidate) || ul_has(decls.externs, candidate)) {
+    number += 1
+    candidate = base.concat(number.to_str())
+  }
+  return candidate
+}
+
 // Issue #3831: a `pub` name is scoped to the modules that import it, so the one
 // clash left is a file that sees two declarations under one word: the same
-// local name bound, in one namespace, by two `use` lists naming two modules
-// (`compiler.py::_bind_import`). `name` is imported as `local`, in namespace
-// `kind`, from the module at `dep` by the `use` at token `i` of the importer
-// `ts` at `path`; refused when an earlier `use` of `ts` binds `local` in that
-// namespace from another module, "" otherwise.
+// local name bound, in one namespace, by two `use` lists naming two
+// declarations (`compiler.py::_bind_import`). `name` is imported as `local`, in
+// namespace `kind`, from the module at `dep` by the `use` at token `i` of the
+// importer `ts` at `path`; refused when an earlier `use` of `ts` binds `local`
+// in that namespace to another module's declaration, or to another declaration
+// of the same module, "" otherwise.
 fn ad_two_imports_refusal(ts: List[Token], i: Int, path: Str, name: Str, local: Str,
                           kind: Str, dep: Str) -> Str {
   if (kind == "") { return "" }
@@ -2968,10 +3012,11 @@ fn ad_two_imports_refusal(ts: List[Token], i: Int, path: Str, name: Str, local: 
         let bound = aliased ? ts[j + 2].text : ts[j].text
         if (bound == local) {
           let prior = module_path(path, ts[k + 1].text)
-          if ((prior != "") && !ad_same_module(prior, dep)) {
+          // one declaration of one module imported twice is not a clash
+          if ((prior != "") && (!ad_same_module(prior, dep) || (ts[j].text != name))) {
             let prior_ts = lex_src(read_module_text(prior))
             if (ad_import_kind(prior_ts, ad_decls(prior_ts), ts[j].text) == kind) {
-              let other = kind == "type" ? "Other".concat(local) : "other_".concat(local)
+              let other = ad_unbound_name(ts, local, kind)
               return "`".concat(local).concat("` is imported from ").concat(ts[k + 1].text)
                 .concat(" on line ").concat(ts[k].line.to_str()).concat(" and from ")
                 .concat(ts[i + 1].text).concat(" on line ").concat(ts[i].line.to_str())

@@ -1666,6 +1666,30 @@ _IMPORT_REFUSED = {
             "sub/inner.rvl": "pub fn dice(x: Int) -> Int { return x }\n",
             "sub/more.rvl": "pub fn dice(x: Int) -> Int { return x + 1 }\n",
         }),
+    # The suggested name is one the file does not bind, and two declarations
+    # of ONE module under one word are a clash too.
+    "a_suggested_name_the_file_already_binds": (
+        "`Row` is imported from ./a.rvl on line 2 and from ./b.rvl on line 3; "
+        "give one of them another name in its `use` list: `Row as OtherRow2`", {
+            "sub/doc.rvl": ('use "./lib.rvl" { Store }\n'
+                            'use "./a.rvl" { Row, mk as OtherRow }\n'
+                            'use "./b.rvl" { Row }\n\n' + _STORE_COMPONENT % "1"),
+            "sub/lib.rvl": "pub service Store { fn put(x: Int) -> Str }\n",
+            "sub/a.rvl": ("pub type Row = { id: Int }\n"
+                          "pub fn mk() -> Int { return 1 }\n"),
+            "sub/b.rvl": "pub type Row = { name: Str }\n",
+        }),
+    "two_types_of_one_module_under_one_name": (
+        "`Held` is imported from ./a.rvl on line 2 and from ./a.rvl on line 3; "
+        "give one of them another name in its `use` list: `Tag as OtherHeld`", {
+            "sub/doc.rvl": ('use "./lib.rvl" { Store }\n'
+                            'use "./a.rvl" { Row as Held }\n'
+                            'use "./a.rvl" { Tag as Held }\n\n'
+                            + _STORE_COMPONENT % "1"),
+            "sub/lib.rvl": "pub service Store { fn put(x: Int) -> Str }\n",
+            "sub/a.rvl": ("pub type Row = { id: Int }\n"
+                          "pub type Tag = { name: Str }\n"),
+        }),
     # One `use` further down: the reference checks the names `lib.rvl` imports
     # too, though nothing of `inner.rvl` is carried.
     "a_private_fn_two_uses_away": ("`hidden` is module-private in", {

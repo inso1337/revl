@@ -6,6 +6,7 @@ the guarantee it enforces and, where possible, suggests the fix.
 
 from __future__ import annotations
 
+import contextvars
 import re
 
 from .why import WhyTrace, render as render_why
@@ -21,6 +22,50 @@ def source_spelling(text: str | None) -> str | None:
     if not text or "__m" not in text:
         return text
     return _MODULE_SUFFIX.sub("", text)
+
+
+# Issue #3831: two modules may each declare a name, and an import alias lets
+# one file hold both. With the suffix gone a message about the two reads
+# "expects `Ctx`, got `Ctx`". The privacy pass records the declaring file of
+# every spelling it told apart, so such a message can say which is which.
+_DECLARED_IN: contextvars.ContextVar[dict[str, str]] = contextvars.ContextVar(
+    "revl_declared_in", default={})
+_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def note_declaring_files(files: dict[str, str]) -> None:
+    """Record {merged spelling: declaring file} for the names of this compile
+    that two modules declare (`compiler._apply_module_privacy`)."""
+    _DECLARED_IN.set(files)
+
+
+def _told_apart(message: str | None) -> str | None:
+    """`message` in the author's spelling. Where it names two declarations
+    that are spelled alike once the module suffix is gone, each is followed by
+    the file that declares it."""
+    files = _DECLARED_IN.get()
+    if not message or "__m" not in message or not files:
+        return source_spelling(message)
+    spellings: dict[str, set[str]] = {}
+    for name in _NAME.findall(message):
+        if name in files:
+            spellings.setdefault(source_spelling(name), set()).add(name)
+    alike = {name for names in spellings.values() if len(names) > 1
+             for name in names}
+    spans = message.split("`")
+    if not alike or len(spans) % 2 == 0:
+        return source_spelling(message)
+    out: list[str] = []
+    for index, span in enumerate(spans):
+        if index % 2 == 0:  # prose between two quoted spans
+            out.append(source_spelling(span))
+            continue
+        out.append("`" + source_spelling(span) + "`")
+        where = list(dict.fromkeys(
+            files[name] for name in _NAME.findall(span) if name in alike))
+        if where:
+            out.append(" (declared in " + " and ".join(where) + ")")
+    return "".join(out)
 
 
 def _source_spelling_deep(value):
@@ -42,7 +87,7 @@ class RevlError(Exception):
                  fix: str | None = None, repair: dict | None = None,
                  acquire: dict | None = None, declared_class: dict | None = None,
                  repairs: list[dict] | None = None, plain: str | None = None):
-        message = source_spelling(message)
+        message = _told_apart(message)
         hint = source_spelling(hint)
         expected = source_spelling(expected)
         actual = source_spelling(actual)

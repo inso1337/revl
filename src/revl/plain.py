@@ -36,7 +36,11 @@ PLAIN: dict[str, dict[str, str]] = {
     "G1": {
         "two_imports": "`{name}` is brought in from two files here, so it is "
                        "not clear which one is meant: where one of them is "
-                       "brought in, write `{name} as` followed by a new name.",
+                       "brought in, write `as` and a new name after it.",
+        "import_and_own": "`{name}` is brought in from another file and is "
+                          "also written in this one, so it is not clear which "
+                          "one is meant: where it is brought in, write `as` "
+                          "and a new name after it.",
     },
     "G2": {
         "unbound": "This change names a place `{name}` that has not been "

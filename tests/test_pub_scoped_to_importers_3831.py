@@ -147,8 +147,30 @@ def test_a_file_that_imports_both_is_refused_and_told_to_alias(tmp_path):
     assert error.filename.endswith("main.rvl")
     record = classify(error)
     assert record["code"] == "G1"
-    assert record["fix"] == 'use "./rs_core.rvl" { Ctx as OtherCtx }'
-    assert "`Ctx`" in record["plain"] and " as" in record["plain"]
+    # the whole `use` line, the list's other names kept
+    assert record["fix"] == 'use "./rs_core.rvl" { Ctx as OtherCtx, rs_line }'
+    assert "`Ctx`" in record["plain"] and "`as`" in record["plain"]
+
+
+def test_the_suggested_name_is_one_the_file_does_not_bind(tmp_path):
+    error = _refusal(tmp_path, go_core=GO_CORE, rs_core=RS_CORE, main=(
+        'use "./go_core.rvl" { Ctx, go_line as OtherCtx }\n'
+        'use "./rs_core.rvl" { rs_line, Ctx }\n'
+        "type OtherCtx2 = { z: Int }\n"
+        "pub fn f(c: Ctx) -> Int { return c.depth }\n"))
+    assert error.message.endswith("`Ctx as OtherCtx3`"), error.message
+    assert error.fix == 'use "./rs_core.rvl" { rs_line, Ctx as OtherCtx3 }'
+
+
+def test_two_declarations_of_one_module_under_one_name_are_refused(tmp_path):
+    error = _refusal(tmp_path, go_core=GO_CORE + "pub type Dtx = { q: Int }\n", main=(
+        'use "./go_core.rvl" { Ctx as X }\n'
+        'use "./go_core.rvl" { Dtx as X }\n'
+        "pub fn f(c: X) -> Int { return 1 }\n"))
+    assert error.message == (
+        "`X` is imported from ./go_core.rvl on line 1 and from ./go_core.rvl "
+        "on line 2; give one of them another name in its `use` list: "
+        "`Dtx as OtherX`")
 
 
 def test_a_file_that_imports_both_functions_is_refused(tmp_path):
@@ -287,6 +309,193 @@ def test_one_declaration_imported_under_two_names(tmp_path):
     assert _run(ir)["f"]() == ">>>"
 
 
+# --------------------------------- an alias is the word of the file that writes it
+A_CTX = (
+    "pub type Ctx = { depth: Int }\n"
+    'pub fn ind(n: Int) -> Str { return ">".repeat(n) }\n')
+B_CTX = (
+    "pub type Ctx = { name: Str }\n"
+    'pub fn ind(n: Int) -> Str { return "-".repeat(n) }\n')
+
+
+def test_two_files_may_give_two_modules_declarations_one_alias(tmp_path):
+    """`a.Ctx as Core` in x and `b.Ctx as Core` in y: no file sees both."""
+    ir = _compile(
+        tmp_path, a=A_CTX, b=B_CTX,
+        x=('use "./a.rvl" { Ctx as Core, ind as line }\n'
+           "pub fn fx() -> Str { let c: Core = { depth: 2 }\n"
+           "  return line(c.depth) }\n"),
+        y=('use "./b.rvl" { Ctx as Core, ind as line }\n'
+           'pub fn fy() -> Str { let c: Core = { name: "n" }\n'
+           "  return line(3).concat(c.name) }\n"),
+        main=('use "./x.rvl" { fx }\n'
+              'use "./y.rvl" { fy }\n'
+              "pub fn f() -> Str { return fx().concat(fy()) }\n"))
+    assert _run(ir)["f"]() == ">>---n"
+    assert "Core" not in ir["types"] and "line" not in _fn_names(ir)
+
+
+def test_an_alias_does_not_reach_into_another_file(tmp_path):
+    """x calls `ind` `go_ind`. y imports `ind` plainly and has a `go_ind` of
+    its own, which is no business of x's alias."""
+    ir = _compile(
+        tmp_path, a=A_CTX,
+        x=('use "./a.rvl" { ind as go_ind, Ctx as GoCtx }\n'
+           "pub fn fx() -> Str { let c: GoCtx = { depth: 1 }\n"
+           "  return go_ind(c.depth) }\n"),
+        y=('use "./a.rvl" { ind }\n'
+           "type GoCtx = { n: Int }\n"
+           'fn go_ind(n: Int) -> Str { return "y".repeat(n) }\n'
+           "pub fn fy() -> Str { let c: GoCtx = { n: 2 }\n"
+           "  return ind(1).concat(go_ind(c.n)) }\n"),
+        main=('use "./x.rvl" { fx }\n'
+              'use "./y.rvl" { fy }\n'
+              "pub fn f() -> Str { return fx().concat(fy()) }\n"))
+    assert _run(ir)["f"]() == ">>yy"
+
+
+def test_a_file_is_told_the_name_it_wrote_not_another_files_alias(tmp_path):
+    error = _refusal(
+        tmp_path, a=A_CTX,
+        x=('use "./a.rvl" { Ctx as GoCtx }\n'
+           "pub fn fx() -> Int { let c: GoCtx = { depth: 1 }\n"
+           "  return c.depth }\n"),
+        y=('use "./a.rvl" { Ctx }\n'
+           'pub fn fy() -> Int { let c: Ctx = { depth: "no" }\n'
+           "  return c.depth }\n"),
+        main=('use "./x.rvl" { fx }\n'
+              'use "./y.rvl" { fy }\n'
+              "pub fn f() -> Int { return fx() + fy() }\n"))
+    assert "`Ctx`" in error.message and "GoCtx" not in str(error), str(error)
+
+
+def test_an_alias_and_the_original_name_of_the_files_own_declaration(tmp_path):
+    """The file keeps a private `Ctx` and `ind` beside the aliased imports."""
+    ir = _compile(tmp_path, a=A_CTX, main=(
+        'use "./a.rvl" { Ctx as Core, ind as go }\n'
+        "type Ctx = { z: Int }\n"
+        'fn ind(n: Int) -> Str { return "m".repeat(n) }\n'
+        "pub fn f() -> Str { let c: Core = { depth: 2 }\n"
+        "  let d: Ctx = { z: 1 }\n"
+        "  return go(c.depth).concat(ind(d.z)) }\n"))
+    assert _run(ir)["f"]() == ">>m"
+
+
+def test_two_same_named_types_in_one_message_name_their_files(tmp_path):
+    error = _refusal(tmp_path, a=A_CTX, b=B_CTX, main=(
+        'use "./a.rvl" { Ctx }\n'
+        'use "./b.rvl" { Ctx as BCtx }\n'
+        "pub fn want(c: Ctx) -> Int { return c.depth }\n"
+        "pub fn f(c: BCtx) -> Int { return want(c) }\n"))
+    assert error.message == (
+        "argument 1 of `want(...)` expects `Ctx` (declared in a.rvl), "
+        "got `Ctx` (declared in b.rvl)")
+
+
+def test_an_alias_two_root_files_share_is_refused(tmp_path):
+    """The root files are one composition and count as one file."""
+    error = _refusal(
+        tmp_path, roots=("main", "other"), a=A_CTX, b=B_CTX,
+        main=('use "./a.rvl" { Ctx as Core }\n'
+              "pub fn f(c: Core) -> Int { return c.depth }\n"),
+        other=('use "./b.rvl" { Ctx as Core }\n'
+               "pub fn g(c: Core) -> Str { return c.name }\n"))
+    assert error.message == (
+        "`Core` is imported from ./b.rvl on line 1 of other.rvl and from "
+        "./a.rvl on line 1; give one of them another name in its `use` list: "
+        "`Ctx as OtherCore`")
+    assert classify(error)["code"] == "G1" and "`as`" in error.plain
+
+
+def test_an_alias_another_root_file_declares_is_refused(tmp_path):
+    error = _refusal(
+        tmp_path, roots=("main", "other"), a=A_CTX,
+        main=('use "./a.rvl" { Ctx as Core }\n'
+              "pub fn f(c: Core) -> Int { return c.depth }\n"),
+        other=("type Core = { z: Int }\n"
+               "pub fn g(c: Core) -> Int { return c.z }\n"))
+    assert error.message == (
+        "`Core` is imported from ./a.rvl on line 1 and declared on line 1 of "
+        "other.rvl; give the import another name in its `use` list: "
+        "`Ctx as OtherCore`")
+    assert classify(error)["code"] == "G1" and "`Core`" in error.plain
+
+
+def test_an_alias_that_names_a_type_of_a_module_used_whole_is_refused(tmp_path):
+    """A type of a module used `as` an alias is written bare, so the file
+    sees it beside the import alias of the same name."""
+    error = _refusal(
+        tmp_path, a=A_CTX,
+        m="pub type Core = { z: Int }\npub fn mk() -> Int { return 1 }\n",
+        main=('use "./a.rvl" { Ctx as Core }\n'
+              'use "./m.rvl" as mm\n'
+              "pub fn f(c: Core) -> Int { return mm.mk() }\n"))
+    assert error.message.startswith(
+        "`Core` is imported from ./m.rvl on line 2 and from ./a.rvl on line 1")
+
+
+# ---------------------------------- a service binds what its own module imports
+ROWS = "pub type Row = { id: Int, label: Str }\n"
+STORE_OF_ROWS = (
+    'use "./rows.rvl" { Row }\n'
+    "service Store { fn put(row: Row) -> Str }\n")
+
+
+def _put_param(ir: dict) -> str:
+    return ir["services"]["Store"]["methods"]["put"]["params"][0]["type"]
+
+
+def test_a_service_reads_the_type_its_own_module_imported(tmp_path):
+    """`store.rvl` imports `rows.rvl`'s `Row`. The composition imports only
+    `Store`, and another file imports a different `Row`: `put` still takes
+    the `Row` that `store.rvl` named."""
+    ir = _compile(tmp_path, rows=ROWS, store=STORE_OF_ROWS, grid=OTHER_ROW,
+                  helper=USES_OTHER_ROW,
+                  main=('use "./store.rvl" { Store }\n'
+                        'use "./helper.rvl" { three }\n' + STORE_COMPONENT))
+    assert list(ir["types"][_put_param(ir)]["fields"]) == ["id", "label"]
+    assert len([name for name in ir["types"] if name.startswith("Row")]) == 2
+
+
+def test_a_service_reads_an_imported_type_under_its_alias(tmp_path):
+    ir = _compile(tmp_path, rows=ROWS, grid=OTHER_ROW, helper=USES_OTHER_ROW,
+                  store=('use "./rows.rvl" { Row as Entry }\n'
+                         "service Store { fn put(row: Entry) -> Str }\n"),
+                  main=('use "./store.rvl" { Store }\n'
+                        'use "./helper.rvl" { three }\n' + STORE_COMPONENT))
+    assert list(ir["types"][_put_param(ir)]["fields"]) == ["id", "label"]
+
+
+def test_a_type_carried_with_a_service_reads_what_its_module_imported(tmp_path):
+    ir = _compile(tmp_path, rows=ROWS, grid=OTHER_ROW, helper=USES_OTHER_ROW,
+                  store=('use "./rows.rvl" { Row }\n'
+                         "pub type Batch = { rows: List[Row] }\n"
+                         "service Store { fn put(b: Batch) -> Str }\n"),
+                  main=('use "./store.rvl" { Store }\n'
+                        'use "./helper.rvl" { three }\n'
+                        "component Impl provides store: Store {\n"
+                        "  provide store {\n"
+                        "    fn put(b) = three().to_str()\n"
+                        "  }\n"
+                        "}\n"))
+    assert ir["types"]["Batch"]["fields"]["rows"] == "List[Row]"
+    assert list(ir["types"]["Row"]["fields"]) == ["id", "label"]
+
+
+@pytest.mark.parametrize("more", ["", 'use "./extra.rvl" { extra }\n'])
+def test_a_service_signature_is_spelled_the_same_as_the_program_grows(tmp_path, more):
+    """The service's module is merged whole here (the root imports a fn of
+    it). Its signature names the `Row` it imported under the bare spelling,
+    with or without an unrelated `use` in the root."""
+    ir = _compile(tmp_path, rows=ROWS, grid=OTHER_ROW, helper=USES_OTHER_ROW,
+                  extra="pub fn extra() -> Int { return 1 }\n",
+                  store=STORE_OF_ROWS + "pub fn kept() -> Int { return 1 }\n",
+                  main=(more + 'use "./store.rvl" { Store, kept }\n'
+                        'use "./helper.rvl" { three }\n' + STORE_COMPONENT))
+    assert _put_param(ir) == "Row"
+    assert list(ir["types"]["Row"]["fields"]) == ["id", "label"]
+
+
 # ------------------------------------------------- G1: privacy does not weaken
 
 PRIVATE_A = (
@@ -389,6 +598,24 @@ def test_two_roots_declaring_the_name_stay_a_duplicate(tmp_path):
     error = _refusal(tmp_path, roots=("go_core", "rs_core"),
                      go_core=GO_CORE, rs_core=RS_CORE)
     assert "duplicate type `Ctx` (also declared in go_core.rvl:1)" in error.message
+    assert error.hint is None and error.fix is None
+
+
+def test_two_roots_importing_the_name_are_told_which_import_to_rename(tmp_path):
+    """Two root files that each import a `Ctx` stay a duplicate, and the
+    report says how to keep both."""
+    error = _refusal(
+        tmp_path, roots=("main", "other"), go_core=GO_CORE, rs_core=RS_CORE,
+        main=('use "./go_core.rvl" { Ctx, go_line }\n'
+              "pub fn f(c: Ctx) -> Str { return go_line(c, \"x\") }\n"),
+        other=('use "./rs_core.rvl" { Ctx, rs_line }\n'
+               "pub fn g(c: Ctx) -> Str { return rs_line(c, \"x\") }\n"))
+    assert "duplicate type `Ctx`" in error.message
+    assert error.hint == (
+        "`Ctx` is imported from ./go_core.rvl on line 1 of main.rvl and from "
+        "./rs_core.rvl on line 1 of other.rvl; give one of them another name "
+        "in its `use` list: `Ctx as OtherCtx`")
+    assert error.fix == 'use "./rs_core.rvl" { Ctx as OtherCtx, rs_line }'
 
 
 def test_a_root_declaration_beside_an_import_stays_a_duplicate(tmp_path):
@@ -399,6 +626,9 @@ def test_a_root_declaration_beside_an_import_stays_a_duplicate(tmp_path):
               "pub fn f(c: Ctx) -> Int { return c.depth }\n"),
         other="pub type Ctx = { name: Str }\n")
     assert "duplicate type `Ctx`" in error.message
+    assert error.hint == (
+        "`Ctx` is imported from ./go_core.rvl on line 1 of main.rvl; give the "
+        "import another name in its `use` list: `Ctx as OtherCtx`")
 
 
 def test_a_private_fn_is_still_refused_in_a_use_list(tmp_path):

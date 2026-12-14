@@ -124,9 +124,12 @@ def test_service_import_cannot_be_aliased(tmp_path, monkeypatch):
 
 
 def test_alias_colliding_with_a_local_type_is_a_duplicate(tmp_path, monkeypatch):
+    # issue #3831: the alias is this file's word and renames no declaration,
+    # so the clash is reported in this file, where both are written
     message = _refusal(tmp_path, monkeypatch, (
         'use "./b.rvl" { Header as HttpHeader }\n'
         "pub type HttpHeader = { z: Int }\n"
         "pub fn f() -> Int { return 1 }\n"
     ))
-    assert "duplicate type `HttpHeader` (also declared in main.rvl:2)" in message, message
+    assert ("`HttpHeader` is imported from ./b.rvl on line 1 and declared on "
+            "line 2; rename one of them") in message, message
