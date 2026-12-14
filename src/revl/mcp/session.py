@@ -1107,7 +1107,11 @@ _EMITTER_REVL_IMPORT = re.compile(
 
 
 def _emitter_reads(text: str) -> list[str]:
-    """The revl module names the emitter's own text imports, sorted."""
+    """The revl module names the emitter's own text imports, sorted.
+
+    Only the emitter's direct revl imports are seen, not what those modules
+    import in turn, so the digest built on this is a compatibility check
+    between processes and not authentication."""
     names: set[str] = set()
     for sub, imported in _EMITTER_REVL_IMPORT.findall(text):
         if sub:
@@ -3015,6 +3019,10 @@ class Session:
         be this process's own, or the offer is refused and nothing is kept: a
         render by another revl is not what this one would render. When None,
         the host vouches for the emitter too, as an in-process hand-over does.
+
+        `code`, bytes included, runs unverified: it must come from a process
+        the host trusts as itself, and `renderOffered` covers `source` only,
+        never `code`.
 
         The host vouches that `source` is what the py emitter renders for `ir`;
         the session keys it on the document but does not re-render to check.

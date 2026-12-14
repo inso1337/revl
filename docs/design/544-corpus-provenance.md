@@ -161,21 +161,22 @@ Eight named corpora, all enumerated by `tools/corpus_provenance.py`:
 | corpus | what it is | programs | floor |
 |---|---|---|---|
 | `census` | every input `gate_reference_census.py --check` runs | 1400 | 80% |
-| `selfhost_oracle` | the programs written to sit on a guarantee edge | 433 | 85% |
+| `selfhost_oracle` | the programs written to sit on a guarantee edge | 450 | 84% |
 | `emit_py_corpus` | the globbed python byte-agreement projection | 75 | 75% |
 | `emit_ts_corpus` | typescript | 49 | 75% |
-| `emit_rust_corpus` | rust | 62 | 75% |
+| `emit_rust_corpus` | rust | 75 | 73% |
 | `emit_java_corpus` | java | 37 | 75% |
 | `emit_wasm_corpus` | wasm | 23 | 75% |
-| `emit_go_corpus` | go | 38 | 75% |
+| `emit_go_corpus` | go | 41 | 73% |
 
 The floor is the minimum percent of a corpus that must remain independent of
 generation 1 and up. **The values are an operator decision** and live in the
 manifest, not in code. The reasoning behind the ones recorded: the oracle's
 boundary programs carry the most evidential weight per document and are held
-tightest at 85%; the per-tier emit corpora are the ones a loop grows fastest,
-since a generation that lands a lowering lands a document that reaches it, so
-they get the most headroom at 75%; the aggregate census sits between them.
+tightest, at 84% (85% until #FLOORS); the per-tier emit corpora are the ones a
+loop grows fastest, since a generation that lands a lowering lands a document
+that reaches it, so they get the most headroom at 75% (73% for go and rust
+since #FLOORS); the aggregate census sits between them.
 
 The oracle's floor was 90% until #2640. Each self-host parity case a fix adds
 is one more loop-authored document, so its share of the corpus falls with every
@@ -185,6 +186,27 @@ every document added since the loop started stays generation 1, and the loop's
 own work is not re-declared pre-loop to buy back independence. At the time of
 the change the corpus read 51 model of 433 total, 382 independent, 88.2%
 against the 85 floor.
+
+Three floors moved again in #FLOORS, as an explicit operator decision, and
+again the declarations did not. Each corpus crossed its floor by gaining new
+generation-1 documents, not by losing a generation-0 one:
+
+* `emit_go_corpus`, 75% to 73%: #3889 added
+  `tests/fixtures/emit_go_corpus/record_update.rvl`, a new program. The
+  generation-0 refusal fixture it replaced,
+  `tests/fixtures/emit_go_refusals/record_update.rvl`, shares only its name
+  and was never part of this corpus. 10 of 40 loop-authored (75.0%) became
+  11 of 41 (73.1%).
+* `emit_rust_corpus`, 75% to 73%: #3720 added `component_keyword_name.rvl`
+  and #3464 added `str_trim.rvl`. 18 of 73 (75.3%) became 20 of 75 (73.3%).
+* `selfhost_oracle`, 85% to 84%: #3714 added four record-destructuring
+  oracle programs. The corpus reads 68 model of 450 total, 382 independent,
+  84.8%.
+
+At today's counts the old floors come back with 3 more generation-0
+documents in the go corpus, 5 in the rust corpus and 4 in the oracle. Every
+new document is generation 1, so that is a decision #FLOORS tracks, and no
+existing document is re-declared pre-loop to get there.
 
 The floor is evaluated **per corpus**, never in aggregate. A tier whose corpus
 has gone model-authored must red even when the total across all eight is
