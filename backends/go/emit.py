@@ -2550,6 +2550,18 @@ def _emit_method_body(body, env: _Env, out, indent, ret_surface=None):
             # per-activation accumulator as the bare method-body effect
             # (`r.ctx.Effect`), guarded on the result so a `false` CAS's inverse
             # is the identity.
+            if (step.get("undo") is None
+                    and _witnessed_extern(step.get("acquire")) is not None):
+                # issue #3838: the bound form of the witnessed step above. This
+                # tier renders the statement form only, so it refuses the bind
+                # rather than emit a call whose inverse is never registered.
+                callee = step["acquire"].get("name")
+                raise EmitError(
+                    "a witnessed effect bound to a name in a provide method "
+                    "(`let %s = effect %s(...)`) is not rendered by the Go "
+                    "backend: the py, ts and java tiers render it, and this "
+                    "tier renders the statement form (`effect %s(...)`)"
+                    % (step.get("bind"), callee, callee))
             if not _is_map_cas(step.get("acquire")):
                 raise EmitError("let-effect not allowed inside a provide method")
             bind = _safe_local(step["bind"])

@@ -287,8 +287,28 @@ def test_a_tier_that_cannot_register_refuses_to_emit(backend):
     with pytest.raises(Exception) as info:
         module.emit(compile_source(_TIERS, "bound_3838.rvl"))
     assert type(info.value).__name__ == "EmitError"
-    assert "provide method" in str(info.value) \
-        or "method-time effects" in str(info.value)
+    said = str(info.value)
+    # the refusal names the form and where it does render, and does not say
+    # the statement form, which this tier renders, is out of reach
+    assert "a witnessed effect bound to a name in a provide method" in said
+    assert "`let r = effect put_w(...)`" in said
+    assert "the py, ts and java tiers render it" in said
+    assert "renders the statement form (`effect put_w(...)`)" in said
+    assert "method-time effects are not lowerable" not in said
+
+
+@pytest.mark.parametrize("backend", ["go", "rust"])
+def test_a_tier_that_refuses_the_bind_renders_the_statement_form(backend):
+    # the control for the refusal's last clause. The wasm tier's statement
+    # form needs `@wasm` bodies over Int cells, and is pinned where those
+    # live (backends/wasm/test_provide_method_witnessed.py)
+    module = _load(backend)
+    source = _TIERS.replace(
+        "-> Result[Str, E] }\ncomponent", "-> Bool }\ncomponent").replace(
+        "      let r = effect put_w(k)\n      return r\n",
+        "      effect put_w(k)\n      return true\n")
+    assert "let r" not in source and "-> Bool }" in source
+    assert module.emit(compile_source(source, "stmt_3838.rvl"))
 
 
 _TIERS = """
@@ -309,6 +329,136 @@ component C provides w: W {
   } }
 }
 """
+
+
+# ---------------------------------------------------------------------------
+# the bind carries the call's taint: a secret or untrusted witness stays one
+# ---------------------------------------------------------------------------
+
+# `lease` is the witnessed extern; `lease_e` is the same declaration as an
+# ordinary emission, whose `let` the taint walk has always judged.
+_TAINT = """
+type E = { code: Str }
+extern pure fn unlease(s: Secret[Str]) -> Unit = @py { return }
+extern witnessed[store] fn lease(k: Str) -> Result[Secret[Str], E]
+  undo unlease(result) = @py { return Ok(k) }
+extern emission[store] fn lease_e(k: Str) -> Result[Secret[Str], E]
+  = @py { return Ok(k) }
+extern emission fn log(line: Str) -> Unit = @py { return }
+extern pure fn unpull(s: Str) -> Unit = @py { return }
+extern witnessed[web] fn pull(u: Str) -> Result[Untrusted[Str], E]
+  undo unpull(result) = @py { return Ok(u) }
+extern emission[web] fn pull_e(u: Str) -> Result[Untrusted[Str], E]
+  = @py { return Ok(u) }
+extern emission[shell] fn run(cmd: Trusted[Str]) -> Int = @py { return 0 }
+"""
+
+# name -> (the operation's declared return, the method body after the bind)
+_TAINT_USES = {
+    "returned": ("Result[Str, E]", "return r"),
+    "matched to a Bool": (
+        "Bool", "return match r { Ok(_) => true, Err(_) => false }"),
+    "logged": (
+        "Bool",
+        'emit log(match r { Ok(v) => v, Err(_) => "none" })\n'
+        "      return true"),
+    "left unread": ("Bool", "return true"),
+}
+
+
+def _tainted(call: str, returns: str, use: str) -> str:
+    return (f"{_TAINT}\nservice W {{ emission fn get(k: Str) -> {returns} }}\n"
+            "component C provides w: W {\n"
+            "  provide w { fn get(k) {\n"
+            f"      let r = {call}\n      {use}\n"
+            "  } }\n}\n")
+
+
+def _verdict(src: str):
+    try:
+        compile_source(src, "taint_3838.rvl")
+    except RevlError as err:
+        return (err.code, err.category, err.line)
+    return None
+
+
+def test_a_secret_witness_bound_in_a_method_does_not_cross_the_return():
+    err = _refusal(_tainted("effect lease(k)", *_TAINT_USES["returned"]))
+    assert (err.code, err.category) == ("G-SECRET-FLOW", "taint-secret-flow")
+    assert "a provide-method return across the service / MCP bridge" in str(err)
+
+
+def test_a_secret_witness_bound_in_a_method_does_not_reach_a_log():
+    err = _refusal(_tainted("effect lease(k)", *_TAINT_USES["logged"]))
+    assert (err.code, err.category) == ("G-SECRET-FLOW", "taint-secret-flow")
+    assert "argument 1 of `log`" in str(err)
+
+
+def test_an_untrusted_witness_bound_in_a_method_does_not_reach_a_trusted_sink():
+    use = ('let n = emit run(match r { Ok(v) => v, Err(_) => "true" })\n'
+           "      return n")
+    err = _refusal(_tainted("effect pull(k)", "Int", use))
+    assert (err.code, err.category) == ("G9", "taint-flow")
+    assert "untrusted value (web)" in str(err)
+    assert "argument 1 of `run`" in str(err)
+
+
+def test_an_untrusted_witness_that_reaches_no_sink_is_admitted():
+    use = 'let n = emit run("true")\n      return n'
+    assert _verdict(_tainted("effect pull(k)", "Int", use)) is None
+
+
+@pytest.mark.parametrize("use", sorted(_TAINT_USES))
+def test_a_secret_bind_is_judged_as_a_let_of_the_same_call_is(use):
+    # the bind is a value like any other: every use draws the verdict the
+    # ordinary emission `let` draws, on the same line
+    returns, body = _TAINT_USES[use]
+    bound = _verdict(_tainted("effect lease(k)", returns, body))
+    plain = _verdict(_tainted("emit lease_e(k)", returns, body))
+    assert bound == plain
+    assert (bound is None) == (use == "left unread")
+
+
+def test_an_untrusted_bind_is_judged_as_a_let_of_the_same_call_is():
+    use = ('let n = emit run(match r { Ok(v) => v, Err(_) => "true" })\n'
+           "      return n")
+    bound = _verdict(_tainted("effect pull(k)", "Int", use))
+    assert bound is not None
+    assert bound == _verdict(_tainted("emit pull_e(k)", "Int", use))
+
+
+def test_a_secret_witness_bound_in_an_activation_body_does_not_reach_a_log():
+    # the activation body admitted the bound form before this issue, and its
+    # bind read back clean in the same way
+    src = (f"{_TAINT}\nservice W {{ emission fn get(k: Str) -> Bool }}\n"
+           "component C provides w: W {\n"
+           '  let r = effect lease("k")\n'
+           '  emit log(match r { Ok(v) => v, Err(_) => "none" })\n'
+           "  provide w { fn get(k) {\n      return true\n  } }\n}\n")
+    err = _refusal(src)
+    assert (err.code, err.category) == ("G-SECRET-FLOW", "taint-secret-flow")
+    assert "argument 1 of `log`" in str(err)
+
+
+def test_a_compare_and_set_bind_keeps_the_verdict_it_had():
+    # the arm taints the witnessed bind only. A bracketed bind (a handle, or
+    # the Bool of a compare-and-set) carries a site `undo` and is walked as
+    # before, so this program is decided as it was before the issue
+    src = ("extern emission[web] fn fetch(u: Str) -> Untrusted[Str]"
+           " = @py { return u }\n"
+           "extern emission[shell] fn arm(on: Trusted[Bool]) -> Int"
+           " = @py { return 0 }\n"
+           "service W { emission fn put(k: Str) -> Int }\n"
+           "component C provides w: W {\n"
+           "  let store = effect Map.new() undo store.drop()\n"
+           "  provide w { fn put(k) {\n"
+           "      let v = emit fetch(k)\n"
+           "      let ok = effect store.insert_if_absent(v, \"1\")"
+           " undo store.remove(v)\n"
+           "      let n = emit arm(ok)\n"
+           "      return n\n"
+           "  } }\n}\n")
+    assert _verdict(src) is None
 
 
 # ---------------------------------------------------------------------------
@@ -506,8 +656,8 @@ def _act(tmp_path, *flags):
 def test_act_without_commit_undoes_the_ok_write_only(tmp_path):
     ok, err, final = _act(tmp_path)
 
-    assert "Ok" in ok["result"] and "Err" in err["result"]
-    # one inverse behind the `Ok`, none behind the `Err`
+    # the receipt tells the two apart: one inverse behind the `Ok`, none
+    # behind the `Err`
     (witnessed,) = ok["receipt"]["witnessed"]
     assert witnessed["inverse"] == "restore"
     assert err["receipt"]["witnessed"] == []

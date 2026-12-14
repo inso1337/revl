@@ -349,7 +349,8 @@ def test_every_value_crossing_bounds_a_spawned_child_in_both(measured):
 # false admissions. Issue #3339 admits a bracket under `if` (the `ok_` documents
 # of that name) and keeps the loop, `verified` and `await` halves refused.
 # Issue #3838 admits a witnessed call BOUND in a provide method (the two
-# `ok_witnessed_let_effect_` documents) and keeps the bound `acquire` refused.
+# `ok_witnessed_let_effect_` documents) and keeps the bound `acquire` refused,
+# the bound `verified` form under an `if`, and a read of the bind after its arm.
 # The arrow-method G1 document is here for the line the gate now anchors it at, which this census does not compare (the in-file
 # `admit_all` test in selfhost/lower.rvl does). `g4_`/`t1_`/`g1_` both refuse
 # under that tag, `ok_` both admit.
@@ -360,7 +361,7 @@ def test_every_effect_statement_document_is_decided_alike_by_both(measured):
     _, (buckets, _) = measured
     got = {case: name for name, cases in buckets.items() for case in cases}
     docs = sorted(EFFECT_STATEMENT_RULES.glob("*.rvl"))
-    assert len(docs) == 20, f"the effect-statement corpus has {len(docs)} documents"
+    assert len(docs) == 22, f"the effect-statement corpus has {len(docs)} documents"
     wrong = []
     for doc in docs:
         case = doc.relative_to(ROOT).as_posix()

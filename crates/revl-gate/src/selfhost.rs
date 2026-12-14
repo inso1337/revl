@@ -10626,23 +10626,26 @@ fn acquire_extern_names(pg: Prog) -> Vec<String> {
     return out;
 }
 
-fn evl_hit(n: &str, x: EvlX, bound: &[String]) -> String {
+fn evl_hit(n: String, x: EvlX, bound: &[String]) -> String {
     if evl_acq(x.clone()) {
-        if ((!contains__m2(&x.aq, n)) || contains__m2(bound, n)) {
+        if evl_left_scope(n.clone(), x.cx.clone(), bound) {
+            return tagged("G1", &route_undeclared_msg(&n, &x.cx.compName));
+        }
+        if ((!contains__m2(&x.aq, &n)) || contains__m2(bound, &n)) {
             return String::from("");
         }
-        return acquire_value_msg(n, &x.where_);
+        return acquire_value_msg(&n, &x.where_);
     }
-    let ext = eval_of(x.cx.clone(), n);
-    if ((((ext == "") || (!contains__m2(&x.sn, n))) || contains__m2(bound, n)) || contains__m2(&x.cx.colored, n)) {
+    let ext = eval_of(x.cx.clone(), &n);
+    if ((((ext == "") || (!contains__m2(&x.sn, &n))) || contains__m2(bound, &n)) || contains__m2(&x.cx.colored, &n)) {
         return String::from("");
     }
-    return emission_value_msg(n, &ext);
+    return emission_value_msg(&n, &ext);
 }
 
 fn evl_expr(e: Expr, x: EvlX, bound: Vec<String>) -> String {
     return match e {
-    Expr::Var(n) => evl_hit(&n, x.clone(), &bound),
+    Expr::Var(n) => evl_hit(n, x.clone(), &bound),
     Expr::Call(c) => { let c = *c; evl_call(c.target.clone(), &c.args, x.clone(), bound.clone()) },
     Expr::OptCall(c) => { let c = *c; evl_call(c.target.clone(), &c.args, x.clone(), bound.clone()) },
     Expr::Field(f) => { let f = *f; evl_expr(f.target.clone(), x.clone(), bound.clone()) },
@@ -10693,6 +10696,27 @@ fn evl_direct_acquire(kind: &str, bind: &str, target: &str, e: Expr, x: EvlX, bo
 fn witnessed_root(e: Expr, wit: &[String], bound: &[String]) -> bool {
     let n = bare_callee(e.clone());
     return (((n != "") && contains__m2(wit, &n)) && (!contains__m2(bound, &n)));
+}
+
+fn evl_left_scope(n: String, cx: Ctx, bound: &[String]) -> bool {
+    return ((((((contains__m2(bound, &(String::from("!").revl_concat(&n))) && (!contains__m2(bound, &n))) && (!contains__m2(&cx.fnNames, &n))) && (!cx.reqMap.contains_key(&n))) && (!cx.provAlias.contains_key(&n))) && (n != "config")) && (!is_upper_head(&n)));
+}
+
+fn evl_close(bound: &[String], m: i64) -> Vec<String> {
+    let mut out = bound.revl_slice(0i64, m);
+    let mut i = m;
+    while (i < bound.revl_length()) {
+        let n = (bound)[(i) as usize].clone();
+        let h = n.revl_slice(0i64, 1i64);
+        if (h == "~") {
+            out.push(String::from("!").revl_concat(&n.revl_slice(1i64, n.revl_length())));
+        }
+        if (h == "!") {
+            out.push(n.clone());
+        }
+        i = (i).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return out;
 }
 
 fn evl_list(xs: &[Expr], i: i64, x: EvlX, bound: Vec<String>) -> String {
@@ -10807,7 +10831,7 @@ fn evl_stmts(ss: &[Stmt], i: i64, x: EvlX, bound: Vec<String>, marks: &[i64]) ->
             return EvlR { msg: t.clone(), line: s.line, bound: bound };
         }
         let m = (marks)[((marks.revl_length()).checked_sub(1i64).expect("revl: Int overflow")) as usize].clone();
-        let left = if ((k == "arm_close") && evl_acq(x.clone())) { evl_carry(&bound, m) } else { bound.revl_slice(0i64, m) };
+        let left = if ((k == "arm_close") && evl_acq(x.clone())) { evl_carry(&bound, m) } else { if (x.mode == "acquire") { evl_close(&bound, m) } else { bound.revl_slice(0i64, m) } };
         return evl_stmts(ss, (i).checked_add(1i64).expect("revl: Int overflow"), x, left, &(marks.revl_slice(0i64, (marks.revl_length()).checked_sub(1i64).expect("revl: Int overflow"))));
     }
     if ((k == "skip") && starts_with__m2(&s.edge, "pat:")) {
@@ -10823,7 +10847,8 @@ fn evl_stmts(ss: &[Stmt], i: i64, x: EvlX, bound: Vec<String>, marks: &[i64]) ->
         return EvlR { msg: r.clone(), line: s.line, bound: bound };
     }
     let next = if evl_acq(x.clone()) { evl_uncarry(&bound) } else { bound.clone() };
-    return evl_stmts(ss, (i).checked_add(1i64).expect("revl: Int overflow"), x, if (s.bind == "") { next.clone() } else { next.revl_push(s.bind.clone()) }, marks);
+    let held = if ((((x.mode == "acquire") && (k == "effect")) && (s.bind != "")) && witnessed_root(s.e.clone(), &x.wit, &seen)) { next.revl_push(String::from("~").revl_concat(&s.bind)) } else { next.clone() };
+    return evl_stmts(ss, (i).checked_add(1i64).expect("revl: Int overflow"), x, if (s.bind == "") { held.clone() } else { held.revl_push(s.bind.clone()) }, marks);
 }
 
 fn evl_any(sn: &[String], cx: Ctx, i: i64) -> bool {
@@ -10873,7 +10898,7 @@ fn aqv_component(comp: CompD, cx: Ctx, aq: Vec<String>, wit: Vec<String>) -> Ver
         while (mi < ms.revl_length()) {
             let r = evl_stmts(&(ms)[(mi) as usize].body, 0i64, x.clone(), union_into(s.bound.clone(), &(ms)[(mi) as usize].params), &(vec![]));
             if (r.msg != "") {
-                return mk_verd(tagged("G4", &r.msg), if (r.line == 0i64) { (ms)[(mi) as usize].line.clone() } else { r.line });
+                return mk_verd(if starts_with__m2(&r.msg, "G1|") { r.msg.clone() } else { tagged("G4", &r.msg) }, if (r.line == 0i64) { (ms)[(mi) as usize].line.clone() } else { r.line });
             }
             mi = (mi).checked_add(1i64).expect("revl: Int overflow");
         }
@@ -29224,7 +29249,7 @@ fn es_flow_block_verd(ts: &[Token], lo: i64, hi: i64, lp: bool, wit: &[String]) 
             if (lp || es_in_inner_loop(ts, lo, i.clone())) {
                 return mk_verd(tagged("T1", &es_teardown_in_loop_msg()), tkc(ts, h).line);
             }
-            if atw(ts, h, "verified") {
+            if (atw(ts, h, "verified") || atw(ts, (i).checked_sub(1i64).expect("revl: Int overflow"), "verified")) {
                 return mk_verd(tagged("T1", &es_verified_in_flow_msg()), tkc(ts, h).line);
             }
             let w = es_wit_verd(ts, i.clone(), (hi).checked_sub(1i64).expect("revl: Int overflow"), wit);
@@ -46465,6 +46490,24 @@ fn a_witnessed_effect_bound_in_a_provide_method_is_admitted() {
 fn a_witnessed_effect_bound_in_a_provide_method_is_held_to_its_declared_result() {
     let v = admit_src(String::from("type E = { code: Str }\nextern pure fn unput(k: Str) -> Unit = @py { return }\nextern witnessed[store] fn put_w(k: Str) -> Result[Str, E]\n  undo unput(result) = @py { return Ok(k) }\nservice W { emission fn put(k: Str) -> Bool }\ncomponent C provides w: W {\n  provide w { fn put(k) {\n      let r = effect put_w(k)\n      return r\n  } }\n}"));
     assert!((v == "T1|`put` returns expects `Bool`, got `Result[Str, E]`"));
+}
+
+#[test]
+fn a_witnessed_effect_bound_in_a_provide_method_is_read_only_in_its_own_block() {
+    let v = admit_src(String::from("type E = { code: Str }\nextern pure fn unput(k: Str) -> Unit = @py { return }\nextern witnessed[store] fn put_w(k: Str) -> Result[Str, E]\n  undo unput(result) = @py { return Ok(k) }\nservice W { emission fn put(k: Str) -> Result[Str, E] }\ncomponent C provides w: W {\n  provide w { fn put(k) {\n      if (k != \"\") {\n        let r = effect put_w(k)\n      }\n      return r\n  } }\n}"));
+    assert!((v == "G1|`r` is not a declared requirement of C"));
+}
+
+#[test]
+fn a_witnessed_effect_bound_in_a_provide_method_is_rebound_after_its_block() {
+    let v = admit_src(String::from("type E = { code: Str }\nextern pure fn unput(k: Str) -> Unit = @py { return }\nextern witnessed[store] fn put_w(k: Str) -> Result[Str, E]\n  undo unput(result) = @py { return Ok(k) }\nservice W { emission fn put(k: Str) -> Result[Str, E] }\ncomponent C provides w: W {\n  provide w { fn put(k) {\n      if (k != \"\") {\n        let r = effect put_w(k)\n      }\n      let r = effect put_w(\"z\")\n      return r\n  } }\n}"));
+    assert!((v == ""));
+}
+
+#[test]
+fn a_witnessed_effect_bound_in_a_provide_method_takes_no__verified__under_an__if_() {
+    let v = admit_src(String::from("type E = { code: Str }\nextern pure fn unput(k: Str) -> Unit = @py { return }\nextern witnessed[store] fn put_w(k: Str) -> Result[Str, E]\n  undo unput(result) = @py { return Ok(k) }\nservice W { emission fn put(k: Str) -> Bool }\ncomponent C provides w: W {\n  provide w { fn put(k) {\n      if (k != \"\") {\n        let r = verified effect put_w(k)\n      }\n      return true\n  } }\n}"));
+    assert!((v == "T1|a `verified effect` is not allowed inside a provide-method `if`/`while`/`for` body"));
 }
 
 #[test]
