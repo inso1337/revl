@@ -328,6 +328,47 @@ def test_a_revoked_key_id_matching_no_loaded_key_is_rejected_before_serving(
     assert attest.key_id(SIGNER_KEY) in err, err
 
 
+def _refused_at_startup(monkeypatch, capsys, argv):
+    from revl.cli.parser import build_parser
+
+    args = build_parser().parse_args(["deploy-admit", *argv])
+    monkeypatch.setattr(sys, "stdin", io.StringIO())
+    rc = deploy.deploy_admit_command(args)
+    return rc, capsys.readouterr().err
+
+
+@pytest.mark.parametrize("which", ["no-match", "matches-readable"])
+def test_a_revocation_with_an_unreadable_key_file_is_refused_before_serving(
+        monkeypatch, keys, tmp_path, capsys, which):
+    """With a `--key` file the runner cannot read, the key set a revocation is
+    checked against is not known, so a typo cannot be told from the id of the
+    unreadable key. The runner refuses to start and names the file, whether or
+    not the id matches the readable key."""
+    from revl import attest
+
+    signer, host = keys
+    gone = tmp_path / "gone.key"
+    revoked = ("nosuchkey" if which == "no-match"
+               else attest.key_id(SIGNER_KEY))
+    argv = ["--key", str(signer), "--key", str(gone), "--host-key", str(host),
+            "--revoked-key", revoked]
+    rc, err = _refused_at_startup(monkeypatch, capsys, argv)
+    assert rc == 1
+    assert "--revoked-key" in err and str(gone) in err, err
+
+
+def test_an_unreadable_key_file_without_a_revocation_still_starts(
+        monkeypatch, keys, tmp_path, capsys):
+    """No `--revoked-key`: the unreadable key is reported per request, as it
+    always was, so the runner starts."""
+    signer, host = keys
+    gone = tmp_path / "gone.key"
+    argv = ["--key", str(signer), "--key", str(gone), "--host-key", str(host)]
+    rc, err = _refused_at_startup(monkeypatch, capsys, argv)
+    assert rc == 0, err
+    assert err == ""
+
+
 # ---------------------------------------------------------------------------
 # source re-check: the host measures with its own frontend
 # ---------------------------------------------------------------------------

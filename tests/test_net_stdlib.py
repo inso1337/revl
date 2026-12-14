@@ -20,6 +20,15 @@ error returned AS DATA. What this suite pins:
     a host mismatch, a timeout and an oversized response are typed refusals
     before/without a wrong exchange; a redirect is returned, not followed; error
     text never carries the Authorization value;
+  * the STREAMED variant (issue #3920) is proven against a streaming stand-in
+    on the same loopback server: the reply is read as its chunks (one per
+    server flush) under an idle bound (`stream_idle_timeout` between chunks,
+    with the chunk that arrived before the silence still delivered) and a
+    whole bound (`stream_deadline` mid-trickle), the whole-body byte bound is
+    refused as `response_too_large`, and a connection that closes mid-body is
+    `body_truncated` (bytes arrived) where one that closes before any body
+    byte is `connection_closed` — two distinguishable errors, each carrying
+    the bytes/chunks received before the failure;
   * the STATIC per-host reach (a trusted-module wrapper with
     `emission[net(host="127.0.0.1")]`, the documented pattern) is named on the
     `revl audit` surface, and its runtime destination check refuses another
@@ -113,6 +122,42 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass  # a client that timed out already hung up
 
+    def _send_stream(self, chunks: list, gap: float = 0.12,
+                     stall: float = 0.0) -> None:
+        """A close-delimited event stream: each chunk is flushed the moment it
+        is produced, so a client that reads as the body arrives sees the
+        chunks one at a time instead of one buffered body."""
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            for i, chunk in enumerate(chunks):
+                self.wfile.write(chunk)
+                self.wfile.flush()
+                if i < len(chunks) - 1:
+                    time.sleep(stall if stall else gap)
+            if stall:
+                time.sleep(stall)  # then the connection just ends
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # a client whose idle bound fired already hung up
+        self.close_connection = True
+
+    def _send_cut(self, sent: bytes, declared: int) -> None:
+        """A body the server promises (`Content-Length: declared`) but does
+        not finish: the connection ends after `sent` (possibly zero) bytes."""
+        try:
+            self.send_response(200)
+            self.send_header("Content-Length", str(declared))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            if sent:
+                self.wfile.write(sent)
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        self.close_connection = True
+
     def do_GET(self):  # noqa: N802 - BaseHTTPRequestHandler spelling
         self._dispatch()
 
@@ -146,6 +191,19 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             self._send(302, b"moved", [("Location", "/target")])
         elif path == "/target":
             self._send(200, b"reached")
+        elif path == "/stream":
+            self._send_stream([b"data: one\n\n", b"data: two\n\n",
+                               b"data: three\n\n"])
+        elif path == "/stall":
+            # one chunk, then silence: an idle bound fires, a whole bound can.
+            self._send_stream([b"data: first\n\n"], stall=1.0)
+        elif path == "/slowstream":
+            # a steady trickle: inside the idle bound, past a small whole bound.
+            self._send_stream([b"tick\n"] * 6, gap=0.15)
+        elif path == "/cut":
+            self._send_cut(b"0123456789", declared=40)
+        elif path == "/cut-empty":
+            self._send_cut(b"", declared=40)
         else:
             self._send(200, b"hello")
 
@@ -317,6 +375,79 @@ def _err(namespace: dict, result) -> dict:
     return result.value
 
 
+def _stream_consumer(base: str, ca: Path) -> str:
+    """A consumer of the streamed variant (issue #3920), pointed at the same
+    loopback stand-in. Its `test` blocks are the revl-level acceptance: a
+    streamed reply is read as its chunks under an idle bound, and a mid-body
+    close is a distinguishable error from a pre-byte close."""
+    return f'''\
+use "stdlib/http.rvl" {{ Header }}
+use "stdlib/str.rvl" {{ str_newline }}
+use "stdlib/net.rvl" {{
+  NetStream, NetStreamError, NetStreamOptions,
+  get_streamed, post_json_streamed,
+}}
+
+// one server-sent-events frame: the payload plus the blank line that ends it.
+// (A plain "...\\n..." literal is a backslash and an n in revl, so the newline
+// comes from str_newline.)
+fn sse(text: Str) -> Str {{ return text + str_newline() + str_newline() }}
+
+fn stream_opts(idle_ms: Int, whole_ms: Int, max_bytes: Int) -> NetStreamOptions {{
+  return {{ idle_ms: idle_ms, whole_ms: whole_ms, max_bytes: max_bytes,
+            ca_file: Some({_ca_literal(ca)}) }}
+}}
+
+pub fn stream_get(host: Str, url: Str, idle_ms: Int, whole_ms: Int,
+                  max_bytes: Int) -> Result[NetStream, NetStreamError] {{
+  return get_streamed(host, url, [], stream_opts(idle_ms, whole_ms, max_bytes))
+}}
+
+pub fn stream_post(host: Str, url: Str, body: Str)
+    -> Result[NetStream, NetStreamError] {{
+  return post_json_streamed(host, url, body, [], stream_opts(2000, 10000, 1000000))
+}}
+
+test "a streamed reply arrives as its chunks" {{
+  let r = stream_get("127.0.0.1", "{base}/stream", 2000, 10000, 1000000)
+  let want = [sse("data: one"), sse("data: two"), sse("data: three")]
+  assert match r {{
+    Ok(s) => s.chunks == want
+             && s.body == sse("data: one") + sse("data: two") + sse("data: three"),
+    Err(_) => false,
+  }}
+}}
+
+test "the idle bound fires between chunks" {{
+  let r = stream_get("127.0.0.1", "{base}/stall", 200, 10000, 1000000)
+  assert match r {{
+    Err(e) => e.code == "stream_idle_timeout" && e.chunks == [sse("data: first")],
+    Ok(_) => false,
+  }}
+}}
+
+test "a mid-body close differs from a pre-byte close" {{
+  let cut = stream_get("127.0.0.1", "{base}/cut", 2000, 10000, 1000000)
+  let empty = stream_get("127.0.0.1", "{base}/cut-empty", 2000, 10000, 1000000)
+  assert match cut {{
+    Err(e) => e.code == "body_truncated" && e.bytes == 10,
+    Ok(_) => false,
+  }}
+  assert match empty {{
+    Err(e) => e.code == "connection_closed" && e.bytes == 0,
+    Ok(_) => false,
+  }}
+}}
+'''
+
+
+@pytest.fixture(scope="module")
+def live_stream(loopback, tmp_path_factory):
+    directory = tmp_path_factory.mktemp("net_stream")
+    path, ir = _compile_app(directory, _stream_consumer(loopback.url(""), loopback.ca))
+    return loopback, path, ir, _exec_python(ir)
+
+
 # ---------------------------------------------------------------------------
 # the module: classification, destination and surface
 # ---------------------------------------------------------------------------
@@ -332,7 +463,7 @@ fn f(host: Str, url: Str) -> Result[NetResponse, NetError] {
 }
 ''')
     externs = {e["name"]: e for e in ir["externs"]}
-    assert set(externs) == {"host_request"}
+    assert set(externs) == {"host_request", "host_request_streamed"}
     extern = externs["host_request"]
     # the DESIGNED classification: a request leaves the system, is not
     # revertible and does not read a local handle, so `emission` is the only
@@ -344,6 +475,13 @@ fn f(host: Str, url: Str) -> Result[NetResponse, NetError] {
     assert extern["returns"] == "NetReply"
     # py is the reference and the only tier with a body.
     assert set(extern["bodies"]) == {"py"}
+    # the streamed variant (issue #3920) is the SAME crossing: same class,
+    # same argument-bound destination token, same single py body.
+    streamed = externs["host_request_streamed"]
+    assert streamed["class"] == "emission"
+    assert streamed["capabilities"] == ["net(host=host)"]
+    assert streamed["returns"] == "NetStreamReply"
+    assert set(streamed["bodies"]) == {"py"}
     types = ir["types"]
     for name in ("NetOptions", "NetField", "NetResponse", "NetError",
                  "NetCall", "NetReply"):
@@ -545,6 +683,108 @@ def test_error_text_never_carries_the_authorization_value(live):
     assert refusal["code"] in ("network_error", "protocol_error")
     # neither the header value nor the URL query is echoed into the error.
     assert "DO-NOT-LEAK" not in json.dumps(refusal)
+
+
+# ---------------------------------------------------------------------------
+# the STREAMED variant (issue #3920): chunks as they arrive, idle bound, whole
+# bound, and a mid-body close distinguishable from a pre-byte close
+# ---------------------------------------------------------------------------
+
+STREAM_CHUNKS = ["data: one\n\n", "data: two\n\n", "data: three\n\n"]
+
+
+def test_py_tier_runs_the_streamed_loopback_contract(live_stream):
+    """The revl `test` blocks of the streamed consumer, run through the
+    standard runner against the streaming stand-in."""
+    _loopback, _path, ir, _ns = live_stream
+    verdict, detail = run_py(ir)
+    assert verdict == "pass", detail
+
+
+def test_stream_reads_chunks_as_they_arrive(live_stream):
+    loopback, _path, _ir, ns = live_stream
+    reply = _ok(ns, ns["stream_get"](
+        loopback.host, loopback.url("/stream"), 2000, 10000, 1000000))
+    assert reply["status"] == 200
+    # one chunk per server flush: the read boundaries are the arrival ones,
+    # not one buffered whole body.
+    assert reply["chunks"] == STREAM_CHUNKS
+    assert reply["body"] == "".join(STREAM_CHUNKS)
+
+
+def test_streamed_post_arrives_and_reads_chunks(live_stream):
+    loopback, _path, _ir, ns = live_stream
+    mark = len(RECORDS)
+    reply = _ok(ns, ns["stream_post"](
+        loopback.host, loopback.url("/stream"), '{"stream":true}'))
+    assert reply["chunks"] == STREAM_CHUNKS
+    (record,) = RECORDS[mark:]
+    assert record["method"] == "POST"
+    assert record["body"] == b'{"stream":true}'
+    assert _header(record["headers"], "content-type") == "application/json"
+
+
+def test_stream_idle_bound_fires_between_chunks(live_stream):
+    loopback, _path, _ir, ns = live_stream
+    refusal = _err(ns, ns["stream_get"](
+        loopback.host, loopback.url("/stall"), 200, 10000, 1000000))
+    assert refusal["code"] == "stream_idle_timeout"
+    # the chunk that arrived BEFORE the silence is still delivered on the error.
+    assert refusal["chunks"] == ["data: first\n\n"]
+    assert refusal["bytes"] == len(b"data: first\n\n")
+
+
+def test_stream_whole_bound_fires_mid_stream(live_stream):
+    loopback, _path, _ir, ns = live_stream
+    # each tick is inside the idle bound, but the whole exchange passes 400 ms.
+    refusal = _err(ns, ns["stream_get"](
+        loopback.host, loopback.url("/slowstream"), 5000, 400, 1000000))
+    assert refusal["code"] == "stream_deadline"
+    assert refusal["bytes"] > 0  # the ticks that arrived before the deadline
+
+
+def test_stream_body_bound_is_refused(live_stream):
+    loopback, _path, _ir, ns = live_stream
+    refusal = _err(ns, ns["stream_get"](
+        loopback.host, loopback.url("/stream"), 2000, 10000, 5))
+    assert refusal["code"] == "response_too_large"
+
+
+def test_mid_body_close_is_a_distinguishable_error(live_stream):
+    loopback, _path, _ir, ns = live_stream
+    # the server promised 40 bytes, sent 10, and closed: bytes arrived, so the
+    # error is body_truncated, not the pre-byte close.
+    cut = _err(ns, ns["stream_get"](
+        loopback.host, loopback.url("/cut"), 2000, 10000, 1000000))
+    assert cut["code"] == "body_truncated"
+    assert cut["bytes"] == 10
+    assert cut["chunks"] == ["0123456789"]
+    # the server promised 40 bytes, sent none, and closed: no byte arrived.
+    empty = _err(ns, ns["stream_get"](
+        loopback.host, loopback.url("/cut-empty"), 2000, 10000, 1000000))
+    assert empty["code"] == "connection_closed"
+    assert empty["bytes"] == 0
+    assert empty["chunks"] == []
+    assert cut["code"] != empty["code"]
+
+
+def test_streamed_call_shares_the_preflight_rules(live_stream):
+    loopback, _path, _ir, ns = live_stream
+    mark = len(RECORDS)
+    bad_scheme = _err(ns, ns["stream_get"](
+        loopback.host, f"http://127.0.0.1:{loopback.port}/stream",
+        2000, 10000, 1000000))
+    assert bad_scheme["code"] == "insecure_scheme"
+    mismatch = _err(ns, ns["stream_get"](
+        "api.example.com", loopback.url("/stream"), 2000, 10000, 1000000))
+    assert mismatch["code"] == "host_mismatch"
+    bad_idle = _err(ns, ns["stream_get"](
+        loopback.host, loopback.url("/stream"), 0, 10000, 1000000))
+    assert bad_idle["code"] == "invalid_idle_bound"
+    bad_whole = _err(ns, ns["stream_get"](
+        loopback.host, loopback.url("/stream"), 2000, 0, 1000000))
+    assert bad_whole["code"] == "invalid_whole_bound"
+    assert len(RECORDS) == mark  # every refusal happened before a socket opened
 
 
 # ---------------------------------------------------------------------------

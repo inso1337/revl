@@ -35,6 +35,7 @@ FAMILIES = frozenset({
     "taint-sink", "taint-declassify", "policy-capability", "policy-deny",
     "policy-tenant", "mcp-sandbox", "taint-flow", "approval", "ceiling",
     "ownership", "evidence", "adapter", "cache", "admit-profile",
+    "policy-only",
 })
 
 # who enacts an alternative - the field a harness routes on (design §3).

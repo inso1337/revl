@@ -539,12 +539,11 @@ them, and neither note contradicts the other.
   answered "unknown component" / "unknown service" with an empty known list, and
   `revl erase-report` answered "unknown realm". Each is a nonzero exit, and each a
   false statement about a name the composition does define.
-  `goal` is deliberately NOT on the door, and a test pins the omission so a
-  later reader knows it is a decision. `goal audit`'s zero exit over a
-  composition with no termination contract is item 441/458's, stated in
-  `docs/design/458-termination-language-surface.md` §2.1; changing the document
-  that decision is evaluated over belongs to that item's review, not to this
-  slice.
+  `goal` was left off the door by this slice. Issue #3532 later made the
+  module compiler refuse a pure composition document by name, and `goal` joined
+  the door then: `goal audit` reads the resolved rows, and over a composition
+  with no termination contract it still says "no goal service" and exits 0
+  (`docs/design/458-termination-language-surface.md` S2).
   Admission is the same as G8c's: whole-composition, `confine=True`, no
   `--trust-host-code`. Each of the five commands gained a `--root` with the same
   meaning it has on `revl audit` and `revl composition` (the project root row
@@ -562,7 +561,7 @@ them, and neither note contradicts the other.
   `::test_revl_compile_refuses_a_composition_beside_modules` and
   `::test_revl_compile_refuses_two_composition_documents`. The controls, green
   on both trees: `::test_revl_compile_over_a_module_is_unchanged` and
-  `::test_revl_goal_audit_over_a_composition_is_deliberately_untouched`.
+  `::test_revl_goal_audit_over_a_composition_without_a_goal_service_says_so`.
 - **The three BOUNDARY-POLICY doors resolve a composition too (CLOSED, slice
   G8e).** G8c and G8d closed one compile step. The item-33 boundary policy has
   three more doors, none of them on that step, and each compiled its `.rvl`

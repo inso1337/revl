@@ -170,6 +170,16 @@ also folds in the full agent story and the standing correctness debt.
 
 - Per-tool-call agent effects (H1) end to end on all six tiers, with residue
   enumeration.
+- The check reports every error in a file, not only the first (issue #3969):
+  a `fn`, `test` or `prop test` body recovers at the next statement and the
+  next declaration, as a component body already did. The first error keeps its
+  text, the rest follow in source order with file and line, a binding whose
+  initializer refused is poisoned so its uses add no cascade, and the list is
+  cut at twenty with `and N more errors` (`more` in the structured result).
+  A parse error still stops the file, and so do the checks that run before
+  any body and the passes that run after the fn bodies (externs, secrets,
+  default parameters); a refusal from those is reported once the body errors
+  are fixed.
 - Witnessed-inverse externs: an extern whose checked inverse is another host
   extern, so the reversible/irreversible boundary moves from fixed-by-the-world
   to moved-by-engineering. The six-tier teardown replays inverses on unload and
@@ -288,6 +298,12 @@ also folds in the full agent story and the standing correctness debt.
   with a `SessionError` (code `ARGS`). `call(..., check=False)` skips the check
   for arguments the session returned, and `Session.check_args(key, method, args)`
   checks without calling (#3345).
+- Turns admitted through the in-language `admit` crossing during one call are
+  decided against each other, as turns admitted in separate calls are: a second
+  provider of a key, a redeclared service or a repeated component name is
+  refused, and the session manifest after the call lists every wired turn.
+  The same turn source admitted twice in one call is refused as a repeated
+  component name, as it already was across two calls (#3346).
 
 ### Placement and interop
 
