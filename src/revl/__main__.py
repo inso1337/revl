@@ -511,6 +511,13 @@ def _runtime_ceiling_surface(wal_path: str) -> dict:
             "records": records}
 
 
+def _needs_label(pkg: dict) -> str:
+    """`faster_whisper (faster-whisper >= 1.0)`: the import name, then the
+    distribution and range when declared (issue #3443)."""
+    extra = " ".join(x for x in (pkg.get("dist"), pkg.get("spec")) if x)
+    return f"{pkg['module']} ({extra})" if extra else pkg["module"]
+
+
 def _run_audit(args, ir: dict) -> int:
     """`revl audit` — composition manifest + G8 boundary surface, with the
     item-33 policy gate (`--policy`), the authority-drift gate (`--diff`), and
@@ -666,6 +673,8 @@ def _run_audit(args, ir: dict) -> int:
          # can name what a crossing is bounded to. Absent unless declared, so the
          # `--json` audit of every existing composition is byte-identical.
          **({"reach": ext["reach"]} if ext.get("reach") else {}),
+         # issue #3443: the declared packages per tier, absent unless written.
+         **({"needs": ext["needs"]} if ext.get("needs") else {}),
          # item 484: carry the `deferred` modifier onto the audit extern entry.
          # The IR has always recorded it (`lower._lower_externs`), the surface
          # syntax has always admitted it (`extern emission deferred fn`), and
@@ -958,6 +967,10 @@ def _run_audit(args, ir: dict) -> int:
             deferred_str = " deferred" if ext.get("deferred") else ""
             print(f"  {ext['name']}  [{ext['class']}{deferred_str}]{reach_str}  "
                   f"backends: {', '.join(ext['backends']) or '—'}")
+            # issue #3443: one line per tier of declared packages.
+            for tier, pkgs in (ext.get("needs") or {}).items():
+                print(f"      needs on {tier}: "
+                      + ", ".join(_needs_label(p) for p in pkgs))
     if distribution:
         print("\ndistributability (interop-bridge §4: which services may cross a process seam):")
         width = max(len(name) for name in distribution)

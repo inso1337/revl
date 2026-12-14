@@ -1730,6 +1730,13 @@ class ExternDecl:
     # `{"caps": [...], "basis": "declared"}` (docs/design/1729-extern-reach-
     # declaration.md); `basis` is reserved for a future `verified` value.
     reaches: tuple[str, ...] | None = None
+    # issue #3443: the packages the host bodies need, spelled
+    # `needs { py: ["numpy", { module: "m", dist: "d", spec: ">= 1" }], ts: [...] }`
+    # after `reaches`. A declaration, not a sandbox: it narrows nothing, and
+    # `revl doctor FILES` resolves it before a run. `None` is an omitted clause
+    # (no IR key); otherwise `(tier, ((module, dist, spec), ...))` pairs in source
+    # order, `dist`/`spec` None when not written.
+    needs: tuple[tuple[str, tuple[tuple[str, str | None, str | None], ...]], ...] | None = None
     # item 379 / option (b) of docs/design/378-sync-extern-service-reach.md: a
     # typed `config { field: T = default, ... }` block, the same shape a
     # `ComponentDecl` carries (parser.py:284), letting a document-global extern
@@ -3541,6 +3548,70 @@ class Parser:
         self.expect("]")
         return tuple(names)
 
+    # The tiers a `needs` clause may name: the two whose packages `revl doctor`
+    # can resolve (an import name on py, a package on ts).
+    NEEDS_TIERS = ("py", "ts")
+    NEEDS_KEYS = ("module", "dist", "spec")
+
+    def _needs_clause(self, owner: str) -> tuple:
+        """`needs { <tier>: [<package>, ...], ... }` (issue #3443).
+
+        A package is a bare string (the import name, no version check) or a
+        record `{ module: "...", dist: "...", spec: "..." }`; `module` is
+        required, `dist` is the distribution name a package index knows and
+        `spec` a version range checked only when written. The shape is all the
+        parser checks: lowering refuses a py `spec` without `dist`."""
+        self.expect("ident", value="needs")
+        self.expect("{", what="`{` after `needs`")
+        tiers: list[tuple[str, tuple]] = []
+        while not self.at("}"):
+            tok = self.expect("ident", what="a tier name (`py` or `ts`)")
+            if tok.value not in self.NEEDS_TIERS:
+                raise self.err(
+                    tok.line, f"extern `{owner}` names tier `{tok.value}` in `needs`",
+                    hint="`needs` names the packages of a `py` or `ts` host body")
+            if any(t == tok.value for t, _ in tiers):
+                raise self.err(
+                    tok.line, f"extern `{owner}` names tier `{tok.value}` twice in `needs`",
+                    hint="list every package of one tier in a single `[...]`")
+            self.expect(":", what=f"`:` after `{tok.value}`")
+            self.expect("[", what=f"`[` after `{tok.value}:`")
+            pkgs: list[tuple[str, str | None, str | None]] = []
+            while not self.at("]"):
+                pkgs.append(self._needs_package(owner))
+                if self.at(","):
+                    self.next()
+            self.expect("]")
+            tiers.append((tok.value, tuple(pkgs)))
+            if self.at(","):
+                self.next()
+        self.expect("}")
+        return tuple(tiers)
+
+    def _needs_package(self, owner: str) -> tuple[str, str | None, str | None]:
+        if self.at("string"):
+            return (self.next().value, None, None)
+        brace = self.expect("{", what="a package: a string or `{ module: \"...\" }`")
+        fields: dict[str, str] = {}
+        while not self.at("}"):
+            key = self.expect("ident", what="`module`, `dist` or `spec`")
+            if key.value not in self.NEEDS_KEYS or key.value in fields:
+                raise self.err(
+                    key.line,
+                    f"extern `{owner}` writes `{key.value}` in a `needs` package",
+                    hint="a package record has `module`, and optionally `dist` "
+                         "and `spec`, each once")
+            self.expect(":", what=f"`:` after `{key.value}`")
+            fields[key.value] = self.expect("string", what="a string").value
+            if self.at(","):
+                self.next()
+        self.expect("}")
+        if "module" not in fields:
+            raise self.err(
+                brace.line, f"extern `{owner}` has a `needs` package without `module`",
+                hint="`module` is the name the body imports")
+        return (fields["module"], fields.get("dist"), fields.get("spec"))
+
     def model_council_decl(self) -> ModelCouncilDecl:
         """`model council NAME { <fn> -> <role>, ..., aggregate <rule> }`
         (roadmap item 516).
@@ -3880,6 +3951,11 @@ class Parser:
         reaches: tuple[str, ...] | None = None
         if self.at("ident", "reaches"):
             reaches = self._reaches_clause("an extern")
+        # issue #3443: `needs { ... }`, the declared packages, after `reaches`.
+        # Contextual like `reaches`; `{` after it keeps the lookahead unambiguous.
+        needs = None
+        if self.at("ident", "needs") and self.peek_ahead(1).kind == "{":
+            needs = self._needs_clause(name)
         # item 310: the `cache` trailing clause, after the return type and before
         # the teardown clauses (design §Surface: "before `=` or `undo`"). Grammar-
         # legal but admission-refused for externs until the interior-crossing slice
@@ -4010,7 +4086,7 @@ class Parser:
         return ExternDecl(name, classification, params, returns, undo, compensate, bodies, public, line,
                           capabilities=capabilities, type_params=type_params, async_=async_,
                           deferred=deferred, requires_approval=requires_approval,
-                          reach=reach, reaches=reaches, config=config, colour_poly=colour_poly,
+                          reach=reach, reaches=reaches, needs=needs, config=config, colour_poly=colour_poly,
                           undo_idempotent=undo_idempotent, undo_read=undo_read,
                           idempotent=idempotent,
                           idempotency_key=idempotency_key, cache=cache,

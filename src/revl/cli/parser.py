@@ -387,6 +387,9 @@ def build_parser() -> argparse.ArgumentParser:
         "doctor",
         help="diagnose each backend tier, runtime and dependency (OK/WARN/"
              "MISSING + version), then smoke-test every available tier")
+    doctor.add_argument("files", nargs="*", metavar="FILE",
+                        help="also check the packages each extern declares with "
+                             "`needs { py: [...], ts: [...] }` (issue #3443)")
     doctor.add_argument("--json", action="store_true",
                         help="machine-readable report (for an agent)")
     doctor.add_argument("--no-smoke", action="store_true",

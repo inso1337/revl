@@ -36566,6 +36566,83 @@ fn ir_cap_list(ts: List[Token], i: Int) -> CapR {
   return { js: out, i: k + 1 }
 }
 
+// Issue #3443: `needs { py: [...], ts: [...] }`, the packages an extern's host
+// bodies import, after `reaches`. It lowers to the reference's
+// `needs: {tier: [{module, dist, spec}]}`, `dist`/`spec` null when not written.
+// Anything off the shape the reference parser accepts, and the py `spec`
+// without `dist` the reference refuses, leaves the covered surface.
+type NeedsR = { js: Str, i: Int, ok: Bool }
+
+fn needs_bad(i: Int) -> NeedsR { return { js: "", i: i, ok: false } }
+
+fn needs_opt(set: Bool, v: Str) -> Str { return set ? jstr(v) : "null" }
+
+fn ir_needs_pkg(ts: List[Token], k: Int, tier: Str) -> NeedsR {
+  if (atk(ts, k, "string")) {
+    return { js: "{\"module\": ".concat(jstr(tkc(ts, k).text))
+                 .concat(", \"dist\": null, \"spec\": null}"),
+             i: k + 1, ok: true }
+  }
+  if (!atk(ts, k, "{")) { return needs_bad(k) }
+  var m = ""
+  var d = ""
+  var sp = ""
+  var hasM = false
+  var hasD = false
+  var hasS = false
+  var j = k + 1
+  while (!atk(ts, j, "}")) {
+    if (!(atk(ts, j, "ident") && atk(ts, j + 1, ":") && atk(ts, j + 2, "string"))) {
+      return needs_bad(j)
+    }
+    let key = tkc(ts, j).text
+    let v = tkc(ts, j + 2).text
+    if (key == "module" && !hasM) { m = v  hasM = true }
+    else if (key == "dist" && !hasD) { d = v  hasD = true }
+    else if (key == "spec" && !hasS) { sp = v  hasS = true }
+    else { return needs_bad(j) }
+    j += 3
+    if (atk(ts, j, ",")) { j += 1 }
+  }
+  if (!hasM) { return needs_bad(j) }
+  if (tier == "py" && hasS && !hasD) { return needs_bad(j) }
+  return { js: "{\"module\": ".concat(jstr(m)).concat(", \"dist\": ")
+               .concat(needs_opt(hasD, d)).concat(", \"spec\": ")
+               .concat(needs_opt(hasS, sp)).concat("}"),
+           i: j + 1, ok: true }
+}
+
+fn ir_needs(ts: List[Token], k: Int) -> NeedsR {
+  if (!(ati(ts, k, "needs") && atk(ts, k + 1, "{"))) { return needs_bad(k) }
+  var j = k + 2
+  var out = ""
+  var seenPy = false
+  var seenTs = false
+  while (!atk(ts, j, "}")) {
+    if (!(atk(ts, j, "ident") && atk(ts, j + 1, ":") && atk(ts, j + 2, "["))) {
+      return needs_bad(j)
+    }
+    let tier = tkc(ts, j).text
+    if (tier == "py" && !seenPy) { seenPy = true }
+    else if (tier == "ts" && !seenTs) { seenTs = true }
+    else { return needs_bad(j) }
+    var p = j + 3
+    var pkgs = ""
+    while (!atk(ts, p, "]")) {
+      let r = ir_needs_pkg(ts, p, tier)
+      if (!r.ok) { return needs_bad(p) }
+      pkgs = pkgs == "" ? r.js : pkgs.concat(", ").concat(r.js)
+      p = r.i
+      if (atk(ts, p, ",")) { p += 1 }
+    }
+    let row = jstr(tier).concat(": [").concat(pkgs).concat("]")
+    out = out == "" ? row : out.concat(", ").concat(row)
+    j = p + 1
+    if (atk(ts, j, ",")) { j += 1 }
+  }
+  return { js: out, i: j + 1, ok: true }
+}
+
 // Issue #2089: the host `refs` an extern declares. The producer reads the token
 // stream and nothing else, and a ref arm's PAYLOAD — the resolved root-relative
 // `path`, the target file's `sha256`, and the `root` kind — is a property of the
@@ -36717,6 +36794,15 @@ fn ir_extern(ts: List[Token], i: Int, decls: List[TaintDecl], al: Map[Str, Str],
     reachJson = rc.js
     hasReach = true
     k = rc.i
+  }
+  var needsJson = ""
+  var hasNeeds = false
+  if (ati(ts, k, "needs") && atk(ts, k + 1, "{")) {
+    let nr = ir_needs(ts, k)
+    if (!nr.ok) { return mk_irres(false, "") }
+    needsJson = nr.js
+    hasNeeds = true
+    k = nr.i
   }
   // Teardown slots. `undo [idempotent] [pure] <inverse>` (items 243/309/440) and
   // `compensate <inverse>` lower their inverse EXPRESSION with the same
@@ -36880,6 +36966,8 @@ fn ir_extern(ts: List[Token], i: Int, decls: List[TaintDecl], al: Map[Str, Str],
     js = js.concat(", \"reach\": {\"caps\": [").concat(reachJson)
       .concat("], \"basis\": \"declared\"}")
   }
+  // issue #3443: the declared packages, present only when `needs` was written.
+  if (hasNeeds) { js = js.concat(", \"needs\": {").concat(needsJson).concat("}") }
   // an EMPTY block writes no key: the reference gates the entry on a non-empty
   // `decl.config`, so `config { }` stays byte-identical to no block at all.
   if (hasCfg && cfgJson != "") { js = js.concat(", \"config\": [").concat(cfgJson).concat("]") }

@@ -104,6 +104,8 @@ def audit_report(ir: dict, spec_results: dict | None = None) -> dict:
          # item 373: carry the reach so the drift gate can read it. Absent unless
          # declared — a bare emission's audit entry is byte-identical to today's.
          **({"reach": ext["reach"]} if ext.get("reach") else {}),
+         # issue #3443: the declared packages per tier, absent unless written.
+         **({"needs": ext["needs"]} if ext.get("needs") else {}),
          # item 484: carry the `deferred` modifier, so `revl_audit`'s entry says
          # whether a crossing fires now or is held to the commit prompt. Must
          # match `__main__`'s entry key-for-key. Absent unless declared.

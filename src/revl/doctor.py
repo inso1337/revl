@@ -757,6 +757,243 @@ def diagnose(prober: Prober | None = None,
                   checkout=checkout_pythonpath(prober, backends_dir))
 
 
+# ------------------------------------------------------------- needs (#3443)
+#
+# `revl doctor FILES...` resolves the packages every extern declares with
+# `needs { py: [...], ts: [...] }`, one Check row per package, so a missing
+# package is found before a run instead of at the first call. py resolves in
+# this interpreter (the one `revl run` boots the py tier in); ts walks up from
+# the file to the nearest `node_modules/<package>/package.json`.
+
+_CMP = re.compile(r"\s*(\^|~=|~|>=|<=|==|!=|>|<|=)?\s*v?([0-9][0-9A-Za-z.*+-]*)\s*")
+
+
+def _release(version: str) -> tuple[int, ...]:
+    """The numeric release of a version: `1.10.0rc1` -> (1, 10, 0)."""
+    out = []
+    for part in re.split(r"[.+-]", version):
+        m = re.match(r"\d+", part)
+        if not m:
+            break
+        out.append(int(m.group()))
+        if m.group() != part:
+            break
+    return tuple(out)
+
+
+def _pad(a: tuple[int, ...], n: int) -> tuple[int, ...]:
+    return a + (0,) * (n - len(a))
+
+
+def _wanted(want: str) -> tuple[tuple[int, ...], bool]:
+    """The numeric prefix a clause writes and whether it ends in a wildcard:
+    `1.4.*` -> ((1, 4), True), `1.x` -> ((1,), True), `1.2` -> ((1, 2), False)."""
+    out: list[int] = []
+    for part in want.split("+")[0].split("."):
+        if part in ("*", "x", "X"):
+            return tuple(out), True
+        m = re.match(r"\d+", part)
+        if not m:
+            break
+        out.append(int(m.group()))
+        if m.group() != part:
+            break
+    return tuple(out), False
+
+
+def _bump(w: tuple[int, ...]) -> tuple[int, ...]:
+    """The first release past every version `w` prefixes: (1, 2) -> (1, 3)."""
+    return w[:-1] + (w[-1] + 1,)
+
+
+# A pre-release tag: PEP 440 `a`/`b`/`rc`/`dev` after a digit, or a semver
+# `-tag` before any `+build`.
+_PRE = re.compile(r"(?i)\d(a|b|c|rc|alpha|beta|pre|preview|dev)\d*\b|\.dev\d*")
+
+
+def _is_pre(version: str) -> bool:
+    core = version.split("+")[0]
+    return bool(_PRE.search(core)) or "-" in core.lstrip("v")
+
+
+def _suffix(version: str) -> str:
+    """What follows the numeric release, local part dropped: `1.4.5.post1` ->
+    `post1`, `1.4.5+local` -> ``. Exact equality compares it too."""
+    core = version.strip().lstrip("vV").split("+")[0]
+    return re.sub(r"^\d+(\.\d+)*", "", core).lstrip(".-_").lower()
+
+
+def _one_clause(op: str, want: str, have: tuple[int, ...],
+                version: str = "") -> bool:
+    w, wild = _wanted(want)
+    if not w:
+        # `*` or `x`: any version (and `!= *` none).
+        return op != "!="
+    n = max(len(w), len(have), 3)
+    h, wp = _pad(have, n), _pad(w, n)
+    prefix = h[:len(w)] == w
+    if op == "^":
+        # semver caret: fixed up to the left-most non-zero written component
+        # (`^1.2.3` fixes 1, `^0.2.3` fixes 0.2, `^0.0.3` fixes 0.0.3, `^0.x` 0).
+        lead = next((i for i, x in enumerate(w) if x), len(w) - 1)
+        return h >= wp and h[:lead + 1] == w[:lead + 1]
+    if op == "~=":
+        # PEP 440: `~=1.4.5` is `>= 1.4.5, == 1.4.*`.
+        keep = max(len(w) - 1, 1)
+        return h >= wp and h[:keep] == w[:keep]
+    if op == "~":
+        # semver: `~1.2.3` and `~1.2` fix major.minor, `~1` the major.
+        keep = min(len(w), 2)
+        return h >= wp and h[:keep] == w[:keep]
+    if op in ("", "="):
+        # a bare or `=` version is a semver X-range when partial or wild:
+        # `1`, `1.x` and `1.2` admit every release they prefix.
+        return (prefix if (wild or len(w) < 3)
+                else h == wp and _suffix(version) == _suffix(want))
+    if op in ("==", "!="):
+        # PEP 440: `== 1.4.*` is a prefix match; `== 1.2` without a wildcard
+        # is 1.2.0 exactly (zero padding), and `== 1.4.5` is not 1.4.5.post1.
+        match = prefix if wild else (h == wp and _suffix(version) == _suffix(want))
+        return match if op == "==" else not match
+    if wild:
+        # `<= 1.x` is `< 2`, `> 1.x` is `>= 2`; `>= 1.x` and `< 1.x` read
+        # the padded lower bound.
+        top = _pad(_bump(w), n)
+        return {">=": h >= wp, ">": h >= top, "<=": h < top, "<": h < wp}[op]
+    return {">=": h >= wp, ">": h > wp, "<=": h <= wp, "<": h < wp}[op]
+
+
+def version_satisfies(version: str, spec: str, tier: str = "py") -> bool | None:
+    """Whether `version` satisfies `spec`, or None when the spec cannot be read.
+
+    Covers the comparators a declaration writes in practice on both tiers
+    (`>=`, `>`, `<=`, `<`, `==`, `!=`, `~=`, `^`, `~`, a bare version, the
+    wildcards `*` and `x`), joined by `,` or spaces (all must hold) and `||`
+    (any group). On ts (npm semver) a pre-release satisfies a range only when
+    the range itself names a pre-release; on py an installed pre-release is
+    compared like any release, as PEP 440 accepts one already present.
+    Epochs (`1!2.0`) are not handled."""
+    have = _release(version)
+    if not have:
+        return None
+    groups = []
+    for group in spec.split("||"):
+        group = re.sub(r"(\^|~=|~|>=|<=|==|!=|>|<|=)\s+", r"\1", group.strip())
+        clauses = [c for c in re.split(r"[,\s]+", group) if c]
+        if not clauses:
+            return None
+        parsed = []
+        for clause in clauses:
+            if clause in ("*", "x", "X"):
+                parsed.append(("", clause))
+                continue
+            m = _CMP.fullmatch(clause)
+            if not m:
+                return None
+            parsed.append((m.group(1) or "", m.group(2)))
+        groups.append(all(_one_clause(op, want, have, version) for op, want in parsed))
+    if tier == "ts" and _is_pre(version) and not any(_is_pre(w) for w in re.split(r"[\s,|]+", spec)
+                                     if re.match(r"[\^~<>=!v]*\d", w)):
+        return False
+    return any(groups)
+
+
+def _needs_subject(ext: str, pkg: dict) -> str:
+    extra = " ".join(x for x in (pkg.get("dist"), pkg.get("spec")) if x)
+    label = f"`{pkg['module']}`" + (f" (`{extra}`)" if extra else "")
+    return f"`{ext}` needs {label}"
+
+
+def _check_py_need(prober: Prober, ext: str, pkg: dict) -> Check:
+    name = f"needs {ext} py: {pkg['module']}"
+    subject = _needs_subject(ext, pkg)
+    # Never import the package: `find_spec("pkg.sub")` imports `pkg` (runs its
+    # `__init__`), and a check before a run must not run the code it checks.
+    # A top-level `find_spec` only locates, so a dotted name is probed by its
+    # top-level package and the row says the submodule was not probed.
+    top = pkg["module"].split(".")[0]
+    if not prober.module_available(top):
+        return Check(name, MISSING, None, f"{subject} on py: not installed")
+    found = ("module found" if top == pkg["module"] else
+             f"package `{top}` found (submodule `{pkg['module']}` not probed)")
+    dist, spec = pkg.get("dist"), pkg.get("spec")
+    version = prober.dist_version(dist) if dist else None
+    if spec is None:
+        return Check(name, OK, version, found)
+    if version is None:
+        return Check(name, MISSING, None,
+                     f"{subject} on py: `{dist}` has no installed version")
+    ok = version_satisfies(version, spec)
+    if ok is None:
+        return Check(name, WARN, version, f"{subject} on py: cannot read `{spec}`")
+    if not ok:
+        return Check(name, MISSING, version,
+                     f"{subject} on py: found {version}, which `{spec}` excludes")
+    return Check(name, OK, version, f"{found}; {dist} {version} satisfies {spec}")
+
+
+def _check_ts_need(prober: Prober, ext: str, pkg: dict, base: Path) -> Check:
+    name = f"needs {ext} ts: {pkg['module']}"
+    subject = _needs_subject(ext, pkg)
+    text = None
+    for d in [base, *base.parents]:
+        text = prober.read_text(d / "node_modules" / pkg["module"] / "package.json")
+        if text is not None:
+            break
+    if text is None:
+        return Check(name, MISSING, None, f"{subject} on ts: not installed")
+    try:
+        version = json.loads(text).get("version")
+    except (ValueError, AttributeError):
+        version = None
+    spec = pkg.get("spec")
+    if spec is None:
+        return Check(name, OK, version, "package found")
+    if not isinstance(version, str):
+        return Check(name, MISSING, None,
+                     f"{subject} on ts: its package.json has no version")
+    ok = version_satisfies(version, spec, "ts")
+    if ok is None:
+        return Check(name, WARN, version, f"{subject} on ts: cannot read `{spec}`")
+    if not ok:
+        return Check(name, MISSING, version,
+                     f"{subject} on ts: found {version}, which `{spec}` excludes")
+    return Check(name, OK, version, f"package found; {version} satisfies {spec}")
+
+
+def check_needs(prober: Prober, ir: dict, tiers, base: Path) -> list[Check]:
+    """One Check per package every extern of `ir` declares, on the tiers in
+    `tiers` (the ones this box can run). A tier the box cannot run is one WARN
+    row per extern instead, so an unchecked declaration is never silent."""
+    out: list[Check] = []
+    for ext in ir.get("externs") or []:
+        for tier, pkgs in (ext.get("needs") or {}).items():
+            if tier not in tiers:
+                out.append(Check(f"needs {ext['name']} {tier}", WARN, None,
+                                 f"the {tier} tier is not available here, so its "
+                                 f"{len(pkgs)} declared package(s) are unchecked"))
+                continue
+            for pkg in pkgs:
+                out.append(_check_py_need(prober, ext["name"], pkg) if tier == "py"
+                           else _check_ts_need(prober, ext["name"], pkg, base))
+    return out
+
+
+def needs_report(files: list[str], prober: Prober, report: Report) -> list[Check]:
+    """Compile each file and check its declared packages against the tiers
+    `report` says are runnable (py always: it is the interpreter doctor runs in)."""
+    from .compiler import compile_files  # noqa: PLC0415 - lazy, keeps doctor light
+    tiers = {"py"}
+    if any(c.name == "typescript backend (node)" and c.status is OK
+           for c in report.checks):
+        tiers.add("ts")
+    checks: list[Check] = []
+    for f in files:
+        ir = compile_files([f])
+        checks.extend(check_needs(prober, ir, tiers, Path(f).resolve().parent))
+    return checks
+
+
 # ----------------------------------------------------------------- smoke
 #
 # A per-tier end-to-end smoke test: compile the trivial program to the tier and
@@ -960,6 +1197,15 @@ def doctor_command(args) -> int:
     available ones. Always exits 0: reporting the gaps is the job, so a missing
     or failing tier is a line in the report, never a nonzero exit."""
     report = diagnose()
+    files = list(getattr(args, "files", None) or [])
+    if files:
+        from .errors import RevlError, RevlErrors  # noqa: PLC0415
+        try:
+            report.checks.extend(needs_report(files, Prober(), report))
+        except (RevlError, RevlErrors) as exc:
+            print(f"revl doctor: cannot check the declared packages: {exc}",
+                  file=sys.stderr)
+            return 1
     if not getattr(args, "no_smoke", False):
         timeout = getattr(args, "smoke_timeout", None) or SMOKE_TIMEOUT
         report.smoke = run_smoke(report, timeout=timeout)
