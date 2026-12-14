@@ -82,6 +82,62 @@ function redactResidueError(error: unknown, args: unknown[]): string {
   return text
 }
 
+// The binary-operator helpers the workflow body's operators lower to, shared
+// VERBATIM with the cordis tier's module (issue #3874: `_t_expr` renders a
+// `bin` through the same `emit._binop`, so an Int `+ - *` here traps past
+// 2^63 through `revlI64` exactly like the main typescript tier, `==`/`!=`
+// go through `revlEq`, Str ordering through `revlStrCmp`, and Int32 through
+// `revlI32`). Same texts, so one guarantee does not read as two bugs.
+const REVL_I64_MIN = -(2n ** 63n)
+const REVL_I64_MAX = 2n ** 63n - 1n
+function revlI64(v: bigint): bigint {
+  if (BigInt.asIntN(64, v) !== v) throw new RangeError('revl: Int overflow')
+  return v
+}
+
+const REVL_I32_MIN = -(2 ** 31)
+const REVL_I32_MAX = 2 ** 31 - 1
+function revlI32(v: number): number {
+  if (v < REVL_I32_MIN || v > REVL_I32_MAX) throw new RangeError('revl: Int32 overflow')
+  return v
+}
+
+function revlEq(a: unknown, b: unknown): boolean {
+  if (a === b) return true
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) {
+    return false
+  }
+  const arrA = Array.isArray(a), arrB = Array.isArray(b)
+  if (arrA !== arrB) return false
+  if (arrA && arrB) {
+    const xs = a as unknown[], ys = b as unknown[]
+    return xs.length === ys.length && xs.every((x, i) => revlEq(x, ys[i]))
+  }
+  if (a instanceof Map && b instanceof Map) {
+    // revl equality is structural and order-independent (syntax-2.0 §3.4);
+    // for maps that means same key set, equal value under every key.
+    if (a.size !== b.size) return false
+    for (const [k, v] of a.entries()) {
+      if (!b.has(k) || !revlEq(v, b.get(k))) return false
+    }
+    return true
+  }
+  const ka = Object.keys(a as object), kb = Object.keys(b as object)
+  if (ka.length !== kb.length) return false
+  return ka.every((k) => Object.prototype.hasOwnProperty.call(b, k)
+    && revlEq((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]))
+}
+
+function revlStrCmp(a: string, b: string): number {
+  const A = Array.from(a), B = Array.from(b)
+  const n = Math.min(A.length, B.length)
+  for (let i = 0; i < n; i++) {
+    const x = A[i].codePointAt(0) as number, y = B[i].codePointAt(0) as number
+    if (x !== y) return x < y ? -1 : 1
+  }
+  return A.length === B.length ? 0 : (A.length < B.length ? -1 : 1)
+}
+
 // The residue envelope revl recover guarantees (outstanding/worldRemaining/proof), exposed for live inspection while an aborting BookTrip run drains (attack 7).
 export const BookTripResidue = defineQuery<Residue[]>("BookTrip.residue")
 

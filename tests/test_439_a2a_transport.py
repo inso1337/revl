@@ -1848,10 +1848,10 @@ def test_revl_audit_over_a_module_is_unchanged(tmp_path, capsys):
 #                 the composition does define — corrected, not repaired.
 #   erase-report  "unknown realm: 'books'", exit 1. FAIL-CLOSED, same shape.
 #
-# `goal` is deliberately left on the module step. `goal audit`'s zero exit over
-# a composition with no termination contract is item 441/458's own decision
-# (`docs/design/458-termination-language-surface.md` §2.1), and widening the
-# document that decision is evaluated over is that item's call, not this one's.
+# `goal` is on the door too (issue #3532): the module compiler refuses a pure
+# composition document by name, so `goal audit` reads the resolved rows. Over a
+# composition with no goal service it still says "no goal service" and exits 0
+# (`docs/design/458-termination-language-surface.md` S2).
 
 GROUP_SERVICES = AGENT + """
 service Ledger {
@@ -2070,17 +2070,13 @@ def test_revl_compile_refuses_two_composition_documents(tmp_path, capsys):
     assert "2 composition documents" in err
 
 
-# ------------------------------------------------------------ `goal` is LEFT
-def test_revl_goal_audit_over_a_composition_is_deliberately_untouched(tmp_path,
-                                                                      capsys):
-    """`goal audit` stays on the MODULE step, and this test pins that on
-    purpose so a later reader knows the omission is a decision.
-
-    Its zero exit over a composition with no termination contract is item
-    441/458's, stated in `docs/design/458-termination-language-surface.md`
-    §2.1. Routing it through this door would change the document that decision
-    is evaluated over without the review that belongs to it, so it is the one
-    command on the shared step this slice does not move.
+# ------------------------------------------------- `goal` reads the rows too
+def test_revl_goal_audit_over_a_composition_without_a_goal_service_says_so(tmp_path, capsys):
+    """`goal audit` over a composition goes through this door (issue #3532:
+    the module compiler refuses a pure composition document by name), and over
+    a composition with no termination contract it still says "no goal service"
+    and exits 0, as `docs/design/458-termination-language-surface.md` S2
+    states.
     """
     _group(tmp_path)
     assert _cli(["goal", "audit", str(tmp_path / "base.rvl")]) == 0

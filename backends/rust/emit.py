@@ -5377,7 +5377,19 @@ def _ui_scoped_method_body(env: "_Env", method: dict, scope: tuple, ret: str,
     out.append("        _revl_ui.close(&self.ctx, _revl_out)")
 
 
-def _method_body_lines(env: _Env, method: dict, out: list[str], indent: int) -> None:
+def _registers_under_control(step: dict) -> bool:
+    """Whether an `if` step holds a registering bracket (`effect`/`let-effect`)
+    in one of its arms (issue #3339). Such an arm renders through the method
+    step renderer, which owns the registration; an arm that registers nothing
+    keeps the shared pure renderer, so its output is unchanged."""
+    return any(inner.get("step") in ("effect", "let-effect")
+               for arm in ("then", "else")
+               for inner in _iter_method_steps(step.get(arm)))
+
+
+def _method_body_lines(env: _Env, method: dict, out: list[str], indent: int,
+                       steps: list | None = None, rename: dict | None = None,
+                       body_locals: set | None = None, prefix: str = "") -> None:
     """Lower effect/emit/return steps in a provide-method body.
 
     Effectful methods get an `Arc<Context>` on the impl struct, so the method
@@ -5385,15 +5397,23 @@ def _method_body_lines(env: _Env, method: dict, out: list[str], indent: int) -> 
     forget (`let _ = self.ctx.effect(...)`), matching the TS backend's
     `ctx.effect(() => ...)` which also cannot propagate a Rust `Result` through
     a non-`Result` method signature.
+
+    The keyword arguments render one arm of an `if` that registers (issue
+    #3339) with its own copy of the scope, so a binding made in the arm does
+    not leak past it; *prefix* keeps a registration's label unique across arms
+    (`3.then.0`).
     """
     pad = "    " * indent
-    rename = _method_scope_rename(env)
+    if steps is None:
+        steps = method.get("body") or []
+        rename = _method_scope_rename(env)
+        body_locals = set()
     # Method-body locals bound so far (`let key = ...`). A `move` undo closure
     # that reads one must capture a *clone* of it, because the acquire it pairs
     # with may have already consumed the original by value (a host-Map
     # `insert(key, ..)` moves its key without a call-site clone) — item 114.
-    body_locals: set[str] = set()
-    for index, step in enumerate(method.get("body") or []):
+    for position, step in enumerate(steps):
+        index = f"{prefix}{position}" if prefix else position
         kind = step.get("step")
         if kind == "return":
             if step.get("expr") is None:
@@ -5572,6 +5592,22 @@ def _method_body_lines(env: _Env, method: dict, out: list[str], indent: int) -> 
                 )
         elif kind == "await":
             raise EmitError("await steps are not allowed inside method bodies (A1)")
+        elif kind == "if" and _registers_under_control(step):
+            # issue #3339: an `if` whose arm registers renders each arm through
+            # this renderer, so a bracket registers where it executes. Rust
+            # blocks are statements, so the arm keeps its own scope and an
+            # untaken arm registers nothing.
+            cond = _expr(step["cond"], env, rename)
+            out.append(f"{pad}if {cond} {{")
+            _method_body_lines(env, method, out, indent + 1,
+                               step.get("then") or [], dict(rename),
+                               set(body_locals), f"{index}.then.")
+            if step.get("else"):
+                out.append(f"{pad}}} else {{")
+                _method_body_lines(env, method, out, indent + 1, step["else"],
+                                   dict(rename), set(body_locals),
+                                   f"{index}.else.")
+            out.append(f"{pad}}}")
         elif kind in ("if", "while", "for", "break", "continue"):
             # issue #548: a top-level `if`/`while`/`for` may sit beside the
             # effect/emit steps of an effectful method (e.g. a guard that
@@ -7661,6 +7697,89 @@ class _V3Ctx:
 
 
 
+def _binop(node: dict, ctx: _V3Ctx, rename: dict[str, str]) -> str:
+    """Render one `bin` node: the binary-operator arm of `_render_expr`, the
+    one expression renderer of this tier (the component `_expr` delegates to
+    it). `ctx` and `rename` are passed through to the operand renderings."""
+    if node.get("op") == "??":
+        # `a ?? b` (docs/syntax-2.0.md §3.2): `Opt[T]` is `Option<T>` on
+        # this tier, so the absent case is `None`. `unwrap_or_else` keeps
+        # `b` lazy — `??` must not evaluate its right operand when `a` is
+        # present, and `unwrap_or` would evaluate it unconditionally. This
+        # is the sole `??` lowering; both dialects funnel through here now.
+        left = _render_expr(node["left"], ctx, rename)
+        if node["left"].get("kind") not in _ATOMIC_KINDS:
+            left = f"({left})"
+        default = _render_expr(node["right"], ctx, rename)
+        # The DEFAULT-ARM half of the `Any`-boxing coercion: an
+        # `Opt[Any]` is `Option<Value>`, so `unwrap_or_else` must yield a
+        # `Value` — a concrete `3` default is E0308 there exactly as it
+        # would be in a `Value` parameter slot. Fires only when the left
+        # operand's `Opt[..]` payload is known (`_coerce_any_arg` is itself
+        # a no-op unless that payload erases to `Value`).
+        payload = _opt_payload_type(_v3_infer_type(node["left"], ctx))
+        if payload is not None:
+            default = _coerce_any_arg(node["right"], default, payload, ctx)
+        return f"{left}.unwrap_or_else(|| {default})"
+    if node.get("op") == "+" and (
+            _v3_is_str(node.get("left"), ctx) or _v3_is_str(node.get("right"), ctx)):
+        # Rust's `+` on strings takes `String + &str` only: `&str + String`
+        # and `String + String` are both errors, and which one a revl `+`
+        # becomes depends on where each side came from. `format!` accepts
+        # every combination and always yields `String`, which is what `Str`
+        # lowers to. (Both spellings shipped broken until `cargo check` ran
+        # over the emitted code — docs/conformance.md.)
+        return (f'format!("{{}}{{}}", {_render_expr(node["left"], ctx, rename)}, '
+                f'{_render_expr(node["right"], ctx, rename)})')
+    if node.get("op") in ("&", "|", "^", "<<", ">>"):
+        # Int32 bitwise operators (item 366, docs/arithmetic.md). `& | ^`
+        # are native on i32 and never trap. Shifts mask the count to 0..31
+        # (mod 32): rust panics on a shift amount >= 32, so masking keeps
+        # `<<`/`>>` panic-free, and it matches wasm/JS. `<<` drops the high
+        # bits (i32 two's complement); `>>` on the signed i32 is arithmetic.
+        left = _render_expr(node["left"], ctx, rename)
+        right = _render_expr(node["right"], ctx, rename)
+        if node["op"] in ("&", "|", "^"):
+            return f"({left} {node['op']} {right})"
+        return f"({left} {node['op']} (({right}) & 31))"
+    op = _V3_BIN_OPS.get(node.get("op"))
+    if op is None:
+        raise EmitError(f"unsupported binary operator {node.get('op')!r}")
+    left = _render_expr(node["left"], ctx, rename)
+    right = _render_expr(node["right"], ctx, rename)
+    if node.get("op") in ("+", "-", "*") and node.get("operands") == "Int":
+        # Int is bounded 64-bit and overflow TRAPS (docs/arithmetic.md):
+        # silent wraparound is the failure mode revl exists to remove, and
+        # rust only checks in debug builds by default.
+        m = {"+": "checked_add", "-": "checked_sub", "*": "checked_mul"}[node["op"]]
+        return (f'({left}).{m}({right}).expect("revl: Int overflow")')
+    if node.get("op") in ("+", "-", "*") and node.get("operands") == "Int32":
+        # Int32 traps at the i32 edge; rust's own `*`/`+`/`-` only check in
+        # debug, so the checked forms make it release-safe too
+        # (docs/arithmetic.md).
+        m = {"+": "checked_add", "-": "checked_sub", "*": "checked_mul"}[node["op"]]
+        return (f'({left}).{m}({right}).expect("revl: Int32 overflow")')
+    if node.get("op") == "%" and node.get("operands") in ("Int", "Int32"):
+        # The truncated remainder is defined for every pair rust's `%` is,
+        # plus one: `Int.MIN % -1` is 0 (the true quotient is what does not
+        # fit, not the remainder). Rust's `%` PANICS there anyway, because
+        # it computes the quotient on the way — so this tier faulted where
+        # py/ts/go/java/wasm all answer 0. `wrapping_rem` is the same
+        # operation everywhere else and still panics on a zero divisor,
+        # which is the fault every tier does give.
+        return f"({left}).wrapping_rem({right})"
+    if node.get("op") == "/" and node.get("operands") in ("Int", "Int32"):
+        # `/` is true division and yields Float (docs/arithmetic.md), but
+        # rust `/` on two i64 is integer division — it would compute 3 for
+        # `7 / 2` and then fail to typecheck against the f64 the checker
+        # declared. Widen both sides; IEEE division on f64 follows, so a
+        # zero divisor gives +/-inf rather than the i64 panic.
+        return f"(({left}) as f64 / ({right}) as f64)"
+    if node.get("op") in ("==", "!="):
+        left, right = _v3_str_eq_borrow(node, left, right, ctx)
+    return f"({left} {op} {right})"
+
+
 def _render_expr(node: dict, ctx: _V3Ctx, rename: dict[str, str] | None = None,
                  expected: str | None = None) -> str:
     """Lower one IR expression node to a Rust expression.
@@ -7802,83 +7921,7 @@ def _render_expr(node: dict, ctx: _V3Ctx, rename: dict[str, str] | None = None,
         )
 
     if kind == "bin":
-        if node.get("op") == "??":
-            # `a ?? b` (docs/syntax-2.0.md §3.2): `Opt[T]` is `Option<T>` on
-            # this tier, so the absent case is `None`. `unwrap_or_else` keeps
-            # `b` lazy — `??` must not evaluate its right operand when `a` is
-            # present, and `unwrap_or` would evaluate it unconditionally. This
-            # is the sole `??` lowering; both dialects funnel through here now.
-            left = _render_expr(node["left"], ctx, rename)
-            if node["left"].get("kind") not in _ATOMIC_KINDS:
-                left = f"({left})"
-            default = _render_expr(node["right"], ctx, rename)
-            # The DEFAULT-ARM half of the `Any`-boxing coercion: an
-            # `Opt[Any]` is `Option<Value>`, so `unwrap_or_else` must yield a
-            # `Value` — a concrete `3` default is E0308 there exactly as it
-            # would be in a `Value` parameter slot. Fires only when the left
-            # operand's `Opt[..]` payload is known (`_coerce_any_arg` is itself
-            # a no-op unless that payload erases to `Value`).
-            payload = _opt_payload_type(_v3_infer_type(node["left"], ctx))
-            if payload is not None:
-                default = _coerce_any_arg(node["right"], default, payload, ctx)
-            return f"{left}.unwrap_or_else(|| {default})"
-        if node.get("op") == "+" and (
-                _v3_is_str(node.get("left"), ctx) or _v3_is_str(node.get("right"), ctx)):
-            # Rust's `+` on strings takes `String + &str` only: `&str + String`
-            # and `String + String` are both errors, and which one a revl `+`
-            # becomes depends on where each side came from. `format!` accepts
-            # every combination and always yields `String`, which is what `Str`
-            # lowers to. (Both spellings shipped broken until `cargo check` ran
-            # over the emitted code — docs/conformance.md.)
-            return (f'format!("{{}}{{}}", {_render_expr(node["left"], ctx, rename)}, '
-                    f'{_render_expr(node["right"], ctx, rename)})')
-        if node.get("op") in ("&", "|", "^", "<<", ">>"):
-            # Int32 bitwise operators (item 366, docs/arithmetic.md). `& | ^`
-            # are native on i32 and never trap. Shifts mask the count to 0..31
-            # (mod 32): rust panics on a shift amount >= 32, so masking keeps
-            # `<<`/`>>` panic-free, and it matches wasm/JS. `<<` drops the high
-            # bits (i32 two's complement); `>>` on the signed i32 is arithmetic.
-            left = _render_expr(node["left"], ctx, rename)
-            right = _render_expr(node["right"], ctx, rename)
-            if node["op"] in ("&", "|", "^"):
-                return f"({left} {node['op']} {right})"
-            return f"({left} {node['op']} (({right}) & 31))"
-        op = _V3_BIN_OPS.get(node.get("op"))
-        if op is None:
-            raise EmitError(f"unsupported binary operator {node.get('op')!r}")
-        left = _render_expr(node["left"], ctx, rename)
-        right = _render_expr(node["right"], ctx, rename)
-        if node.get("op") in ("+", "-", "*") and node.get("operands") == "Int":
-            # Int is bounded 64-bit and overflow TRAPS (docs/arithmetic.md):
-            # silent wraparound is the failure mode revl exists to remove, and
-            # rust only checks in debug builds by default.
-            m = {"+": "checked_add", "-": "checked_sub", "*": "checked_mul"}[node["op"]]
-            return (f'({left}).{m}({right}).expect("revl: Int overflow")')
-        if node.get("op") in ("+", "-", "*") and node.get("operands") == "Int32":
-            # Int32 traps at the i32 edge; rust's own `*`/`+`/`-` only check in
-            # debug, so the checked forms make it release-safe too
-            # (docs/arithmetic.md).
-            m = {"+": "checked_add", "-": "checked_sub", "*": "checked_mul"}[node["op"]]
-            return (f'({left}).{m}({right}).expect("revl: Int32 overflow")')
-        if node.get("op") == "%" and node.get("operands") in ("Int", "Int32"):
-            # The truncated remainder is defined for every pair rust's `%` is,
-            # plus one: `Int.MIN % -1` is 0 (the true quotient is what does not
-            # fit, not the remainder). Rust's `%` PANICS there anyway, because
-            # it computes the quotient on the way — so this tier faulted where
-            # py/ts/go/java/wasm all answer 0. `wrapping_rem` is the same
-            # operation everywhere else and still panics on a zero divisor,
-            # which is the fault every tier does give.
-            return f"({left}).wrapping_rem({right})"
-        if node.get("op") == "/" and node.get("operands") in ("Int", "Int32"):
-            # `/` is true division and yields Float (docs/arithmetic.md), but
-            # rust `/` on two i64 is integer division — it would compute 3 for
-            # `7 / 2` and then fail to typecheck against the f64 the checker
-            # declared. Widen both sides; IEEE division on f64 follows, so a
-            # zero divisor gives +/-inf rather than the i64 panic.
-            return f"(({left}) as f64 / ({right}) as f64)"
-        if node.get("op") in ("==", "!="):
-            left, right = _v3_str_eq_borrow(node, left, right, ctx)
-        return f"({left} {op} {right})"
+        return _binop(node, ctx, rename)
 
     if kind == "un":
         operand = _render_expr(node.get("operand"), ctx, rename)
@@ -10387,17 +10430,21 @@ def _revl_timer_preamble() -> list[str]:
         "    mode: &'static str, // \"every\" | \"after\"",
         "    interval_ms: i64,",
         "    body: std::rc::Rc<dyn Fn()>,",
-        "    status: &'static str, // \"live\" | \"cancelled\" | \"done\"",
         "    next_at: i64,",
         "    fired: u64,",
         "}",
+        "",
+        "/// How many of the most recent firings `revl_clock_firings` keeps",
+        "/// (issue #3412, the python/ts `FIRINGS_CAP`). The log is a test aid; a",
+        "/// host that runs for hours never reads it.",
+        "pub const REVL_CLOCK_FIRINGS_CAP: usize = 1024;",
         "",
         "#[derive(Default)]",
         "struct RevlClock {",
         "    now: i64,",
         "    serial: u64,",
-        "    timers: Vec<RevlTimer>,",
-        "    firings: Vec<(u64, i64)>, // (timer serial, fired-at ms) in fire order",
+        "    timers: Vec<RevlTimer>, // live timers only, arm order",
+        "    firings: std::collections::VecDeque<(u64, i64)>, // (timer serial, fired-at ms) in fire order",
         "}",
         "",
         "thread_local! {",
@@ -10415,7 +10462,7 @@ def _revl_timer_preamble() -> list[str]:
         "        let next_at = clock.now + interval_ms;",
         "        clock.timers.push(RevlTimer {",
         "            serial, mode, interval_ms, body,",
-        "            status: \"live\", next_at, fired: 0,",
+        "            next_at, fired: 0,",
         "        });",
         "        serial",
         "    })",
@@ -10433,17 +10480,18 @@ def _revl_timer_preamble() -> list[str]:
         "",
         "/// The schedule's inverse — idempotent, a no-op once the timer is spent.",
         "/// Running it on teardown returns the live-resource slot arming took, so",
-        "/// the schedule leaves no residue.",
+        "/// the schedule leaves no residue. The clock holds a timer only while it",
+        "/// is live (issue #3412): cancelling releases it and drops its body.",
         "fn revl_cancel(serial: u64) -> bool {",
         "    let released = REVL_CLOCK.with(|c| {",
         "        let mut clock = c.borrow_mut();",
-        "        if let Some(t) = clock.timers.iter_mut().find(|t| t.serial == serial) {",
-        "            if t.status == \"live\" {",
-        "                t.status = \"cancelled\";",
-        "                return true;",
+        "        match clock.timers.iter().position(|t| t.serial == serial) {",
+        "            Some(i) => {",
+        "                clock.timers.remove(i);",
+        "                true",
         "            }",
+        "            None => false,",
         "        }",
-        "        false",
         "    });",
         "    if released {",
         "        REVL_LIVE_HOST_RESOURCES.with(|c| c.set(c.get() - 1));",
@@ -10466,7 +10514,7 @@ def _revl_timer_preamble() -> list[str]:
         "            let mut pick: Option<usize> = None;",
         "            for i in 0..clock.timers.len() {",
         "                let t = &clock.timers[i];",
-        "                if t.status != \"live\" || t.next_at > target {",
+        "                if t.next_at > target {",
         "                    continue;",
         "                }",
         "                match pick {",
@@ -10490,21 +10538,25 @@ def _revl_timer_preamble() -> list[str]:
         "            clock.timers[i].fired += 1;",
         "            let serial = clock.timers[i].serial;",
         "            let now = clock.now;",
-        "            clock.firings.push((serial, now));",
+        "            if clock.firings.len() == REVL_CLOCK_FIRINGS_CAP {",
+        "                clock.firings.pop_front();",
+        "            }",
+        "            clock.firings.push_back((serial, now));",
         "            let body = clock.timers[i].body.clone();",
         "            let mode = clock.timers[i].mode;",
-        "            Some((i, body, mode))",
+        "            Some((serial, body, mode))",
         "        });",
-        "        let (i, body, mode) = match step {",
+        "        let (serial, body, mode) = match step {",
         "            Some(v) => v,",
         "            None => break,",
         "        };",
         "        body();",
         "        if mode == \"after\" {",
-        "            // a one-shot is spent once it fires; release through the same",
-        "            // slot-return path cancel uses so the residue trace stays",
-        "            // balanced and teardown's own revl_cancel is a clean no-op.",
-        "            REVL_CLOCK.with(|c| c.borrow_mut().timers[i].status = \"done\");",
+        "            // a one-shot is spent once it fires; release it from the clock and",
+        "            // return its slot through the path cancel uses so the residue",
+        "            // trace stays balanced and teardown's own revl_cancel is a clean",
+        "            // no-op.",
+        "            REVL_CLOCK.with(|c| c.borrow_mut().timers.retain(|t| t.serial != serial));",
         "            REVL_LIVE_HOST_RESOURCES.with(|c| c.set(c.get() - 1));",
         "        }",
         "        count += 1;",
@@ -10521,13 +10573,23 @@ def _revl_timer_preamble() -> list[str]:
         "/// Live timers — a teardown that abandons one leaves this > 0 (the",
         "/// countable no-orphaned-interval proof).",
         "pub fn revl_clock_pending() -> usize {",
-        "    REVL_CLOCK.with(|c| c.borrow().timers.iter()",
-        "        .filter(|t| t.status == \"live\").count())",
+        "    REVL_CLOCK.with(|c| c.borrow().timers.len())",
         "}",
         "",
-        "/// The recorded firing log: (timer serial, fired-at ms) in fire order.",
+        "/// Milliseconds from now until the earliest live timer is due, or `None`",
+        "/// with no live timer. A host pumping `revl_clock_advance` from a real",
+        "/// monotonic source sleeps this long, then advances by it.",
+        "pub fn revl_clock_next_due() -> Option<i64> {",
+        "    REVL_CLOCK.with(|c| {",
+        "        let clock = c.borrow();",
+        "        clock.timers.iter().map(|t| t.next_at).min().map(|at| at - clock.now)",
+        "    })",
+        "}",
+        "",
+        "/// The recorded firing log: (timer serial, fired-at ms) in fire order, the",
+        "/// most recent `REVL_CLOCK_FIRINGS_CAP` firings only.",
         "pub fn revl_clock_firings() -> Vec<(u64, i64)> {",
-        "    REVL_CLOCK.with(|c| c.borrow().firings.clone())",
+        "    REVL_CLOCK.with(|c| c.borrow().firings.iter().cloned().collect())",
         "}",
         "",
         "/// Return the clock to time zero with no timers (call between scenarios).",

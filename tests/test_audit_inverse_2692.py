@@ -88,7 +88,7 @@ component C {
 
 _COMPENSATION = """\
 extern pure fn rollback() -> Unit = @py { return None }
-extern emission fn deposit(p: Str) -> Str compensate rollback() = @py { return p }
+extern emission fn deposit(p: Str) -> Str compensate rollback() = @py { return {"path": p} }
 component C {
   emit deposit("t")
 }

@@ -502,9 +502,24 @@ fn main() {
     }
 
     // 2. this process's own components, in load order
+    let single_process_halt =
+        !estop_latch.is_empty() && spec["proofOnStdin"].as_bool().unwrap_or(false);
     if let Some(list) = spec["components"].as_array() {
         for entry in list {
             let cname = entry.as_str().unwrap_or("");
+            // issue #3220 — the PLUG seam of a single-process run (the
+            // `proofOnStdin` spec `revl run` writes; a placement child keeps the
+            // conductor's own halt path). A halt written to an armed latch
+            // refuses the next plug, as the py tier's `plug` does: nothing new
+            // activates under an engaged halt. Like every halt it unwinds
+            // nothing: the process prints one FATAL line and exits nonzero, so
+            // the run never reaches `UP` against a latch an operator has pressed.
+            if single_process_halt && estop::estop_engaged() {
+                eprintln!("{}", confidential::revl_redact_text(format!(
+                    "[{name}] FATAL revl E-Stop engaged: this process is HALTED and \
+                     refuses to load component {cname} — docs/design/443-estop.md")));
+                std::process::exit(1);
+            }
             match components::_revl_load(&root, cname, &spec["config"]) {
                 Some(fiber) => {
                     // A component's activation can fail: an author's `fail` step

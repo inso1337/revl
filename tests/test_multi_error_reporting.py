@@ -185,12 +185,18 @@ component B requires ledger: Ledger {
 
 
 def test_type_table_error_truncates_without_cascade(tmp_path, monkeypatch):
-    """Design exit test 3: a phase-2 table failure (an unknown type in a
+    """Design exit test 3: a phase-2 table failure (a malformed type in a
     signature) still ABORTS — the table it poisons feeds everything downstream,
     so continuing would fabricate a cascade. The report carries that one error
-    and NONE of the downstream component refusals it truncates."""
+    and NONE of the downstream component refusals it truncates.
+
+    The signature used to be `fn broken() -> Nope`, whose refusal is the BODY's
+    (`return 1` against the implicit type parameter `Nope`), not the table's;
+    since issue #3969 a body refusal recovers and the component's own `ghost`
+    refusal is reported beside it (tests/test_3969_all_errors_in_a_file.py).
+    A malformed type is what the table refuses before any body is lowered."""
     truncating = """\
-fn broken() -> Nope { return 1 }
+fn broken() -> List[Int, Int] { return [1] }
 
 service Ledger { fn record(k: Str, v: Str) }
 component A requires ledger: Ledger {

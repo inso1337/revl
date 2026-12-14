@@ -314,6 +314,44 @@ and for a listen acknowledgment, touches neither the session nor the upstream,
 so it needs no lock either; an upstream's tool-list change is acted on by the
 next dispatched request, under the lock.
 
+## Which thread runs a body
+
+Some host libraries must own the process main thread (a native window
+toolkit, some audio and GPU libraries); others must not block it. On the py
+tier the session's asyncio loop is owned by one thread, the process main
+thread, under every command (issue #3444): `revl serve --http` idles that loop
+on the main thread and its HTTP handler threads submit each call to it and wait
+for the answer, one call at a time under the dispatch lock above. A body
+therefore runs on the same thread whether the composition is run or served.
+`tests/test_3444_host_body_thread.py` pins this table.
+
+| command | activation | call | tier |
+|---|---|---|---|
+| `revl run`, `revl call`, `revl act` | main thread | main thread | py |
+| `revl serve --http` | main thread | main thread (handler threads submit and wait) | py |
+| `revl serve --mcp` | main thread | main thread | py |
+| any, `--backend ts` | the worker's single JS thread | same | ts |
+| any, `--backend rust/go/java/wasm` | the tier process's main thread | same | bridge |
+
+Two consequences for a host body. A sync body blocks the owner loop for its
+duration, so every other route waits for it, as it waited for the lock before.
+And a toolkit that needs pumping can be pumped from the loop: the activation
+takes `asyncio.get_running_loop()` and schedules a repeating `call_later` tick
+(`root.update()` for Tk), which keeps firing between calls because the loop
+idles between them. Any task a call leaves pending advances the same way,
+outside the turn. A callback such a tick fires runs outside the dispatch
+lock, outside the caller binding and outside the session turn, so it may only
+submit work through the face (an HTTP request to the served address) and must
+never call an operation or a host object directly; a sync `Session.call` from
+it is refused with `SESSION_BUSY`. A component cannot declare that it owns the
+main thread; that declaration is deferred, with the trigger that reopens it
+recorded in the issue's design.
+
+A SIGTERM is raised into the main thread as a `KeyboardInterrupt`, so it lands
+inside a blocked sync body or at the loop's idle wait alike, unwinds to the
+serve's `finally`, and the composition is torn down LIFO there before the
+process exits.
+
 ## Beside `revl serve --http`: the operator listener
 
 `revl serve --http --operator-listen HOST:PORT --operator-profile P` runs this

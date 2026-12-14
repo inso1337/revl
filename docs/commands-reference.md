@@ -43,8 +43,8 @@ import.
 
 ## A COMPOSITION document argument
 
-Six commands share one compile step: `compile`, `audit`, `version`, `test`,
-`query` and `erase-report`. A `FILES` argument may be a MODULE or a single
+Seven commands share one compile step: `compile`, `audit`, `version`, `test`,
+`query`, `erase-report` and `goal audit`. A `FILES` argument may be a MODULE or a single
 COMPOSITION document, and a composition is RESOLVED rather than compiled as a
 module (roadmap item 439): its rows are compiled, and the providers a `remote`
 row SYNTHESIZES are in the document these commands answer from, with their
@@ -71,14 +71,13 @@ and a non-first-party stack-layer row is compiled under its own untrusted-author
 profile. Both are the over-refusing direction, and there is deliberately no
 `--trust-host-code` on this path.
 
-Each of the six takes `--root DIR`: the project root row provenance and origins
+The first six take `--root DIR`: the project root row provenance and origins
 are recorded against (default: the working directory), the same root `revl
-composition` takes. It is ignored for module arguments.
+composition` takes. It is ignored for module arguments. `goal audit` takes no
+`--root` and resolves a composition against the working directory.
 
-`revl goal` shares the same compile step and is deliberately NOT on this path.
-`goal audit`'s exit code over a composition with no termination contract is
-roadmap item 441/458's decision, and widening the document it is evaluated over
-belongs to that item.
+Over a composition with no goal service, `goal audit` prints "no goal service"
+and exits 0, as it does over a module (see `revl goal audit` below).
 
 ### The boundary-policy doors
 
@@ -1502,10 +1501,11 @@ Holds and opens a REPL by default; `--watch`, `--once`, or `--plan` change that.
   because that tier has no E-Stop seam. The halt report names every component
   left un-torn-down, one line each, and marks the residue it cannot enumerate
   UNKNOWN rather than omitting it.
-  Without `--placement`, the E-Stop is py-only: any other `--backend` refuses
-  the boot when a latch is named by this flag or by `REVL_ESTOP_LATCH`, rather
-  than running every crossing unwatched, until rust, go and java forward the
-  latch to their single-process runner.
+  Without `--placement`, the E-Stop is honoured on the py and rust tiers; any
+  other `--backend` refuses the boot when a latch is named by this flag or by
+  `REVL_ESTOP_LATCH`, rather than running every crossing unwatched, until go and
+  java forward the latch to their single-process runner and ts and wasm gain a
+  seam.
 - `--trace FILE` - write a causal lifecycle trace (JSONL); every transition
   carries the cause chain, queryable with `revl why` ([why-runtime.md](why-runtime.md)).
 - `--withdraw COMPONENT` - one-shot: boot, withdraw this live component while
@@ -2434,6 +2434,19 @@ Compile and run in-file `test` blocks (and `prop test` / `fault test` /
 - `--fault-profile-events N` - with `--fault-profile`, how many events to draw
   (default 8).
 
+SIGTERM and SIGINT stop the run by unwinding it. On the py tier the running
+`lifecycle test` tears its composition down (each loaded component's `undo`
+runs, except when the signal lands while that test is already disposing a
+component, in its own final teardown or an `unload` step: then a component
+can be left undisposed, #3868), the runner prints `stopped by SIGTERM after N test(s)` and exits 143
+(130 for SIGINT). A second signal that arrives while that teardown runs does
+not cut it short: it is recorded, noted once on stderr
+(`teardown in progress; the composition is being unloaded`) and named in the
+`stopped by` line. On the ts tier the signal is forwarded to the vitest run
+(SIGTERM, then SIGKILL after a grace of a tenth of the `REVL_TS_TIMEOUT` bound,
+at least 5 s), but vitest 4.1.12 runs no `afterEach`/`afterAll` hook on a
+signal, so teardown on a signal is a py-tier guarantee for now.
+
 ---
 
 ## Emitting and packaging
@@ -3236,10 +3249,14 @@ With no validator configured, every authenticated route answers `503`
 `auth_not_configured`, naming the variables to set. The any-token test stub
 (a non-blank token is that subject) runs only with
 `REVL_AUTH_INSECURE_DEV_STUB=1`, and is refused if a key is also set. With
-that flag set to any value, `revl serve --http` refuses to start on a
-non-loopback `--host` (exit 2, naming the flag and the address), before it
-loads or binds anything; `127.0.0.1`, `::1` and names that resolve only to
-loopback still start. The ts,
+that flag set to any value, `revl serve --http` refuses to start (exit 2,
+naming the flag), before it loads or binds anything, unless the command line
+also passes `--insecure-dev-auth`; that option is never read from the
+environment, so a stray value alone cannot turn authentication off, even on a
+loopback bind behind a reverse proxy. With both, it still refuses a
+non-loopback `--host` (naming the address); `127.0.0.1`, `::1` and names that
+resolve only to loopback start, with a warning that any token is accepted.
+The ts,
 rust, go, java and wasm tiers have no validator body, so emitting a composition
 that composes `stdlib/auth.rvl` for them is refused at compile time.
 
@@ -3260,8 +3277,11 @@ that composes `stdlib/auth.rvl` for them is refused at compile time.
     body is the operation's positional arguments as a JSON array (or an object
     `{"args": [...]}`, or empty for a no-argument call); a success replies
     `{"ok": true, "value": <encoded result>}`, the exact shape the placement
-    bridge returns. `GET /` returns the manifest: exactly the served surface
-    (its canonical operations with their compiler-derived
+    bridge returns. An operation that raises answers `500` with a generic
+    message and a `ref`, never the exception's text; the exception and its
+    traceback go to the server's log (logger `revl.serve.http`, stderr by
+    default) under the same `ref`. `GET /` returns the manifest: exactly the
+    served surface (its canonical operations with their compiler-derived
     `readOnly`/`emission` hints, and its routes) and the gate FRONTIER the face
     was projected under. The face is LOCAL contract only - it makes no safety
     claim about any callee it in turn reaches - and binds loopback by default.
@@ -3315,6 +3335,23 @@ options apply to `--http` only; with `--mcp` they are refused.
   durable. Without `--operator-listen` nothing can answer a ticket, so those
   requests stay pending (a warning says so at start). Without this option there
   is no policy, and a class-(c) crossing an app request reaches fires unapproved.
+- `--health-path PATH` - opt-in liveness route. The face serves one request
+  at a time, so a health check that is a declared route waits behind any slow
+  handler. With this option the listener answers `GET`/`HEAD PATH` itself,
+  before that queue and without the session: `200` with `{"ok": true,
+  "live": true, "halted": false}`, and `405` for other methods. It shows
+  that the process is up and accepting requests, NOT that the session can
+  serve one. After an E-Stop it still answers `200`, with `"halted": true`,
+  so a probe that restarts a process on a failed liveness check does not
+  restart (and so un-halt) a process an operator stopped; every other route
+  answers `503`. The Host and Origin checks still apply. `GET /` lists it as
+  `health`. A path that the manifest, a canonical operation path or a
+  declared route already answers refuses the start (exit 2), before the
+  load.
+- `--insecure-dev-auth` - opt-in, local development only. Allows the
+  any-token auth stub (`REVL_AUTH_INSECURE_DEV_STUB`) on a loopback bind;
+  without it the stub refuses the start. It does nothing when the stub is not
+  set.
 - `--refuse-ungated-emissions` - opt-in. While no approval policy is loaded,
   an app request that reaches a class-(c) crossing is refused by name instead
   of firing: `403` with `{"ok": false, "ungatedEmission": true, "code":
@@ -3480,9 +3517,10 @@ Two Python module entry points are not `revl` subcommands.
 and the module is the only spelling). The `-P` is PYTHONSAFEPATH, the safety bit
 that closes the CWD-shadowing window issue #317 names. It pushes
 `textDocument/publishDiagnostics` from the checker, answers
-`textDocument/hover` from the diagnostic explanations and symbol info, and
-answers `textDocument/definition` from the resolver, reusing the compiler
-surfaces read-only (`src/revl/lsp/`).
+`textDocument/hover` from the diagnostic explanations and symbol info,
+answers `textDocument/definition` and `textDocument/references` from the
+resolver, and `textDocument/documentSymbol` with the document outline, reusing
+the compiler surfaces read-only (`src/revl/lsp/`, see [lsp.md](lsp.md)).
 
 `python -P -m revl.otel run.jsonl` exports a `revl run --trace` lifecycle
 trace to OpenTelemetry spans, events, and links (a transition is a span, its

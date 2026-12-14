@@ -253,8 +253,13 @@ def _execute_statements(py_body: str) -> list:
 
     found = []
     for node in ast.walk(tree):
+        # only the driver's own `conn.execute(...)` calls build statements; the
+        # lock override's base-class `sqlite3.Connection.execute(self, ...)`
+        # is the locked primitive itself (issue #3842), not a statement build
         if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-                and node.func.attr == "execute" and node.args):
+                and node.func.attr == "execute" and node.args
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id == "conn"):
             continue
         text, stray = "", []
         for op in operands(node.args[0]):
@@ -557,8 +562,10 @@ def _file_backed_example(db: str, broken: str | None = None) -> str:
     src = SQLITE.read_text(encoding="utf-8")
     driver = src[:src.index(_LIFECYCLE_MARKER)]
     driver = _swap_once(
-        driver, 'sqlite3.connect(":memory:", factory=DeclaredConn)',
-        f"sqlite3.connect({json.dumps(db)}, factory=DeclaredConn)")
+        driver, 'sqlite3.connect(":memory:", factory=DeclaredConn,\n'
+                '                           check_same_thread=False)',
+        f"sqlite3.connect({json.dumps(db)}, factory=DeclaredConn,\n"
+        f"                           check_same_thread=False)")
     assert driver.count('"CREATE TABLE "') == 2, "the example's schema changed shape"
     driver = driver.replace('"CREATE TABLE "', '"CREATE TABLE IF NOT EXISTS "')
     if broken is not None:
