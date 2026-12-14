@@ -662,23 +662,18 @@ def test_human_summary_collected_follows_filter_and_failures(tmp_path):
     assert "2 test(s) passed; 2 collected" in filtered.stdout
 
 
-def test_tap_plan_comes_from_the_collected_count():
-    # issue #3508: a run that stopped early prints fewer lines than its plan
-    results = [{"name": "a", "status": "pass", "duration_ms": 1.0}]
-    out = test_module._render_report(results, "tap", planned=3)
-    lines = out.splitlines()
-    assert lines[1] == "1..3"
-    assert len(lines) == 3  # version, plan, one test line
-    # without a plan the older rule stands: the number of results
-    assert test_module._render_report(results, "tap").splitlines()[1] == "1..1"
-
-
-def test_tap_plan_counts_only_plain_tests_and_matches_a_filter(tmp_path):
-    source = _write_rvl(tmp_path, "mixed.rvl", _MIXED)
-    result = _cli(tmp_path, str(source), "--report", "tap", "--filter", "is")
-    lines = result.stdout.splitlines()
-    assert lines[1] == "1..2"
-    assert sum(1 for line in lines if line.startswith(("ok ", "not ok "))) == 2
+def test_summary_of_a_backend_that_emitted_nothing_still_states_collected(
+        tmp_path, monkeypatch):
+    # issue #3508: the "no tests emitted" line is the case where the count
+    # matters most: tests were collected and none ran
+    source = _write_rvl(tmp_path, "two.rvl",
+                        'test "a" { assert true }\ntest "b" { assert true }\n')
+    ir = compile_source(source.read_text(), str(source))
+    monkeypatch.setattr(test_module._emitter("python"), "emit",
+                        lambda _ir: "REVL_TESTS = []\n")
+    verdict, line = test_module.run_py(ir)
+    assert verdict == "pass"
+    assert line == "0 test(s) passed; no tests emitted by the backend; 2 collected"
 
 
 # --------------------------------------------------------------------------- #

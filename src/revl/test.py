@@ -364,8 +364,7 @@ _PY_RUNTIME_REMEDY = (
 
 
 def _render_report(results: list, report: str, function_specs: list | None = None,
-                   collected: int | None = None, ran: int | None = None,
-                   planned: int | None = None) -> str:
+                   collected: int | None = None, ran: int | None = None) -> str:
     """Serialize per-test results for `--report json|tap` (py tier).
 
     ``function_specs`` (issue #2705) is the per-function outcome of the
@@ -378,16 +377,9 @@ def _render_report(results: list, report: str, function_specs: list | None = Non
     one call's output instead of paying for a second compile with
     `--list --filter`. Both are omitted when the caller does not pass them,
     which keeps the older payload byte-identical.
-
-    ``planned`` is the TAP plan: how many plain `test` blocks this compilation
-    collected, the units that get a TAP line. The plan comes from what was
-    collected, not from what ran, so a run that stops early prints fewer lines
-    than its plan and a TAP consumer sees the shortfall. A caller that omits it
-    gets the older plan, the number of results.
     """
     if report == "tap":
-        plan = len(results) if planned is None else planned
-        lines = ["TAP version 13", f"1..{plan}"]
+        lines = ["TAP version 13", f"1..{len(results)}"]
         for index, result in enumerate(results, 1):
             mark = "ok" if result["status"] == "pass" else "not ok"
             lines.append(f"{mark} {index} - {result['name']} "
@@ -527,9 +519,9 @@ def _run_py(ir: dict, verbose: bool, report: "str | None",
     fault_entries = _fault(ir, module)
     if not entries and not fault_entries and not roundtrip_entries and not prop_entries:
         if report is not None:
-            print(_render_report([], report, collected=len(collected_tests(ir)), ran=0,
-                                 planned=_plain_collected(ir)))
-        return ("pass", _passed(0) + "; no tests emitted by the backend")
+            print(_render_report([], report, collected=len(collected_tests(ir)), ran=0))
+        return ("pass", _passed(0) + "; no tests emitted by the backend"
+                f"; {len(collected_tests(ir))} collected")
 
     failures = 0
     results = []  # per-test {"name", "status", "duration_ms"} for --report
@@ -583,8 +575,7 @@ def _run_py(ir: dict, verbose: bool, report: "str | None",
                 if report is not None:
                     print(_render_report(results, report,
                                          collected=len(collected_tests(ir)),
-                                         ran=len(results),
-                                         planned=_plain_collected(ir)))
+                                         ran=len(results)))
                 return ("skip", reason)
             summary.append(reason)
         else:
@@ -608,8 +599,7 @@ def _run_py(ir: dict, verbose: bool, report: "str | None",
                 if report is not None:
                     print(_render_report(results, report,
                                          collected=len(collected_tests(ir)),
-                                         ran=len(results),
-                                         planned=_plain_collected(ir)))
+                                         ran=len(results)))
                 return ("skip", reason)
             summary.append(reason)
         else:
@@ -636,8 +626,7 @@ def _run_py(ir: dict, verbose: bool, report: "str | None",
         print(_render_report(results, report,
                              function_specs=function_specs or None,
                              collected=len(collected_tests(ir)),
-                             ran=ran_total,
-                             planned=_plain_collected(ir)))
+                             ran=ran_total))
     # issue #3508: the summary states how many tests were collected beside how
     # many ran, so a runner without `--report json` has the same liveness check
     summary[0] = (f"{ran_total - failures} of {ran_total} test(s) passed"
@@ -1834,11 +1823,6 @@ def collected_tests(ir: dict) -> list:
             if name is not None:
                 units.append((kind, name))
     return units
-
-
-def _plain_collected(ir: dict) -> int:
-    """How many plain `test` blocks *ir* collects: the TAP plan of ``--report tap``."""
-    return sum(1 for kind, _name in collected_tests(ir) if kind == "test")
 
 
 def select_tests(ir: dict, pattern: str) -> dict:
