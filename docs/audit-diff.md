@@ -79,6 +79,7 @@ author-written bound; a VALUE is never in the audit at all (values arrive at
 | `scope_tightened` | the scope covers less | always passes |
 | `backends_added` | an extern gained a host backend body (`backend:<extern>:<backend>`), e.g. a `@ts` body beside `@py` | fails (exit 1) unless acknowledged |
 | `backends_removed` | an extern gave up a backend body | always passes |
+| `bodies_replaced` | an extern kept a backend but its inline body text changed (`body:<extern>:<backend>`), compared by the sha256 in each audit extern's `body_digests`; a baseline captured before the digests existed is not compared | fails (exit 1) unless acknowledged |
 | `recovery_dropped` | a recovery entry is gone and no `inverse:<name>` token carries it as a kind move (`recovery:<name>:<kind>`) | fails (exit 1) unless acknowledged |
 | `recovery_weakened` | a recovery entry's idempotency register dropped, on a kept entry or across a kind move | fails (exit 1) unless acknowledged |
 | `recovery_added` | a recovery entry appeared | always passes |
@@ -192,6 +193,7 @@ Accepting that widening on purpose:
 `added` / `removed` / `unchanged` / `reach_weakened` / `reach_tightened` /
 `inverse_weakened` / `inverse_strengthened` / `scope_widened` /
 `scope_tightened` / `backends_added` / `backends_removed` /
+`bodies_replaced` /
 `recovery_dropped` / `recovery_weakened` / `recovery_added` /
 `registers_weakened` / `registers_strengthened` / `cardinality_widened` /
 `cardinality_tightened` / `acknowledged` / `unacknowledged` / `widened`

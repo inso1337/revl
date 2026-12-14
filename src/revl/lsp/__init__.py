@@ -1,8 +1,9 @@
 """A human-facing Language Server for revl (roadmap item 126, slice 1).
 
 The MCP server (`revl.mcp`) is the agent-facing language server; this package
-is its counterpart for a person in an editor — inline diagnostics, hover, and
-go-to-definition over the same compiler surfaces, spoken as LSP.
+is its counterpart for a person in an editor: inline diagnostics, hover,
+go-to-definition, quick fixes, the document outline and find-references over
+the same compiler surfaces, spoken as LSP (`docs/lsp.md`).
 
 Slice 1 is deliberately small: three capabilities, each reusing machinery
 `revl` already runs (`compile_source` for diagnostics, `diagnostics.explain`
@@ -17,7 +18,9 @@ from .analysis import (
     compute_code_actions,
     compute_definition,
     compute_diagnostics,
+    compute_document_symbols,
     compute_hover,
+    compute_references,
 )
 from .document import Position
 from .fixgen import Fix, Repair, fix_code, generate_fix, generate_repairs
@@ -31,6 +34,8 @@ __all__ = [
     "compute_hover",
     "compute_definition",
     "compute_code_actions",
+    "compute_document_symbols",
+    "compute_references",
     "Fix",
     "Repair",
     "fix_code",

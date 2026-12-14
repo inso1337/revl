@@ -1079,6 +1079,9 @@ def _dispatch(args) -> int:
         return _run_explain(args)
     if args.command == "context":
         return _run_context(args)
+    if args.command == "split":
+        from .split import run_split  # noqa: PLC0415
+        return run_split(args)
     if args.command == "grammar":
         return _run_grammar(args)
     if args.command == "idiom":
@@ -1219,12 +1222,15 @@ def _dispatch(args) -> int:
     # `_composition_document` resolves it instead, and refuses by name for the
     # shapes it cannot.
     #
-    # `goal` is deliberately absent from this set: `goal audit`'s zero exit
-    # over a composition with no termination contract is item 441/458's own
-    # decision, and widening the document it is made over belongs to that item.
+    # `goal` is in this set (issue #3532): `goal audit` over a composition reads
+    # its resolved rows, and with no goal service still exits 0 (458 S2).
     ir = None
     if args.command in _RESOLVES_A_COMPOSITION:
-        resolved = _composition_document(args)
+        # `goal` is a command group: name the subcommand an operator runs, so a
+        # refusal's hint is a command line that works (`revl goal audit X`).
+        resolved = _composition_document(
+            args, label=(f"goal {args.goal_command}"
+                         if args.command == "goal" else None))
         if isinstance(resolved, int):
             return resolved
         ir = resolved

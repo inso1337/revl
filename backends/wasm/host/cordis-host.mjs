@@ -43,7 +43,9 @@ export class CordisHost {
   // reached through `call`, or the log callback is queued and applied, in
   // the order it was made, when the outer operation finishes.
   // The one exception is unloading the component that is activating: that
-  // marks it, and its step loop stops at the next step.
+  // marks it, and its step loop stops at the next step — unless a load of the
+  // same name is already queued, in which case the unload is queued behind
+  // that load and the pair cancels.
 
   #hostCoeffects = new Map(); // key -> { op: fn }
   #components = new Map(); // name -> record
@@ -193,12 +195,17 @@ export class CordisHost {
    * this host). Returns whether a component of that name was loaded.
    *
    * Unloading the component that is activating stops its activation at the
-   * next step. Any other unload called from inside activation, deactivation
-   * or the log callback is applied when the outer operation finishes.
+   * next step — unless a load of that same name is already queued, in which
+   * case this unload is queued behind it and the pair cancels. Any other
+   * unload called from inside activation, deactivation or the log callback is
+   * applied when the outer operation finishes.
    */
   unload(name) {
     const record = this.#components.get(name);
-    if (record?.state === "activating") {
+    // A load of this name is already queued: the unload is queued behind it,
+    // so the pair cancels — even when the name is the component activating.
+    const loadQueued = this.#depth > 0 && this.#predicted.get(name) === true;
+    if (record?.state === "activating" && !loadQueued) {
       record.unloadRequested = true;
       return true;
     }
@@ -299,7 +306,7 @@ export class CordisHost {
         try {
           mutation();
         } catch (error) {
-          this.#note(`a deferred host call threw: ${describe(error)}`);
+          this.#note(`a deferred host call threw: ${this.#describe(error)}`);
         }
       }
       this.#predicted.clear();
@@ -316,6 +323,12 @@ export class CordisHost {
     } finally {
       this.#depth--;
     }
+  }
+
+  /** describe() under the user-code guard: a thrown value's `message` getter
+   *  or toString is user code, so any host mutation it makes is deferred. */
+  #describe(error) {
+    return this.#user(() => describe(error));
   }
 
   /** The log callback; one that throws is ignored, it never changes state. */
@@ -464,7 +477,7 @@ export class CordisHost {
       this.#user(() => exports.deactivate());
     } catch (error) {
       if (!quiet) throw error;
-      this.#note(`${record.name}: deactivate after a failed activation threw: ${describe(error)}`);
+      this.#note(`${record.name}: deactivate after a failed activation threw: ${this.#describe(error)}`);
     }
   }
 
@@ -498,7 +511,7 @@ export class CordisHost {
     record.missing = [];
     record.instance = null;
     record.exports = null;
-    record.error = describe(error);
+    record.error = this.#describe(error);
     if (undo) this.#deactivate(record, exports, { quiet: true });
     this.#retire(record);
     this.#note(`failed ${record.name}: ${record.error}`);

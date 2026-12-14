@@ -251,6 +251,10 @@ _VAR_CMP = re.compile(r'\b(\w+)\s*[!=]=\s*"([^"]*)"')
 _BOOL_FLAG = re.compile(r'value_bool\(value_field\([^,]+,\s*"(\w+)"\)\)')
 
 
+# The helpers every emitter sibling imports instead of declaring its own.
+SHARED = ROOT / "selfhost" / "emit_shared.rvl"
+
+
 def port_sources(port: str) -> list[Path]:
     """`selfhost/<port>.rvl` plus the sibling files it was split into.
 
@@ -362,7 +366,10 @@ def survey() -> dict[str, dict[str, object]]:
     for tier, (package, port, _) in TIERS.items():
         reference = reference_constructs(ROOT / "backends" / package / "emit.py")
         sources = port_sources(port)
-        whole = "\n".join(p.read_text(encoding="utf-8") for p in sources)
+        # The accessor helpers (`node_kind`, ...) the emitter siblings share are
+        # declared once in emit_shared.rvl (issue #3777): read them with the
+        # port's own, but scan only the port for constructs.
+        whole = "\n".join(p.read_text(encoding="utf-8") for p in [*sources, SHARED])
         ported = set()
         for source in sources:
             ported |= selfhost_constructs(source, whole)
