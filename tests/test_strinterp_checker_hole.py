@@ -138,17 +138,9 @@ def test_literal_dollar_brace_is_written_as_a_triple_quoted_string():
     assert ir is not None
 
 
-def test_a_template_has_no_escape_processing_so_two_backslashes_are_two():
-    # #3503's rule: a template body is verbatim except for `${...}`, so `\\`
-    # (two source backslashes) is two characters, where a plain string's `\\`
-    # is one.
-    toks = lex("fn f() -> Str { return `a\\\\b` }\n", "t.rvl")
-    tmpl = next(t for t in toks if t.kind == "template")
-    assert tmpl.value == [("text", "a\\\\b")]
-
-
 def test_a_single_template_backslash_is_one_character():
-    # to build a regex `\(x`, the template takes ONE backslash, not two.
+    # #3503: a backslash before anything but `\` or a backtick stays itself,
+    # so the regex `\(x` takes one backslash here (or `\\`, as in a plain string).
     toks = lex("fn f() -> Str { return `\\(` }\n", "t.rvl")
     tmpl = next(t for t in toks if t.kind == "template")
     assert tmpl.value == [("text", "\\(")]
