@@ -42,7 +42,7 @@ def note_declaring_files(files: dict[str, str]) -> None:
 def _told_apart(message: str | None) -> str | None:
     """`message` in the author's spelling. Where it names two declarations
     that are spelled alike once the module suffix is gone, each is followed by
-    the file that declares it."""
+    the file that declares it, the first time the message names it."""
     files = _DECLARED_IN.get()
     if not message or "__m" not in message or not files:
         return source_spelling(message)
@@ -56,15 +56,18 @@ def _told_apart(message: str | None) -> str | None:
     if not alike or len(spans) % 2 == 0:
         return source_spelling(message)
     out: list[str] = []
+    told: set[str] = set()
     for index, span in enumerate(spans):
         if index % 2 == 0:  # prose between two quoted spans
             out.append(source_spelling(span))
             continue
         out.append("`" + source_spelling(span) + "`")
-        where = list(dict.fromkeys(
-            files[name] for name in _NAME.findall(span) if name in alike))
-        if where:
-            out.append(" (declared in " + " and ".join(where) + ")")
+        new = list(dict.fromkeys(name for name in _NAME.findall(span)
+                                 if name in alike and name not in told))
+        told.update(new)
+        if new:
+            out.append(" (declared in "
+                       + " and ".join(files[name] for name in new) + ")")
     return "".join(out)
 
 

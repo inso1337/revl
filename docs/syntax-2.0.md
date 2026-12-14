@@ -102,7 +102,8 @@ fn helper() -> Int { ... }                        // default: module-private
   sibling `go_core.rvl`, `rs.rvl` its own `Ctx` from `rs_core.rvl`, and a third
   file can use both `go.rvl` and `rs.rvl`. The two declarations are emitted
   under distinct names (`Ctx__m3`, `Ctx__m4`); a diagnostic shows the name as
-  written, and where one message names both it says which file declares each
+  written, and where one message names both it says which file declares each,
+  the first time it names it
   (``expects `Ctx` (declared in a.rvl), got `Ctx` (declared in b.rvl)``). A
   declaration keeps the bare spelling when it is the composition's own (a
   root file's declaration, a type carried with an imported service), or when
@@ -111,7 +112,11 @@ fn helper() -> Int { ... }                        // default: module-private
   reached only through an import: a file that imports neither declaration
   cannot name one. A service is read the same way: a type its signatures name
   is the one its own module declared or imported, whether the service is
-  imported with the rest of its module or by name alone. Case names are not
+  imported with the rest of its module or by name alone. A type that comes
+  with a service imported by name keeps the name it is declared under, so
+  beside a root type of that name it is a `duplicate`; the report names the
+  service that brought it and the import that keeps both
+  (`use "./rows.rvl" { Row as OtherRow }`). Case names are not
   scoped: two variant types
   of one program may share a type name, but a case name both of them declare
   is refused where it is constructed.
@@ -136,7 +141,10 @@ fn helper() -> Int { ... }                        // default: module-private
   file: another file may import the same declaration plainly or under another
   alias, may give another module's declaration the same alias, and may
   declare that word itself. A diagnostic names the declaration as it is
-  declared. In the file that writes it the alias is one more name the file
+  declared. The declaration is emitted under a per-module spelling
+  (`Header__m2`), never under the alias, so a local, a parameter or a type
+  parameter that has the declared name in the importing file does not stand
+  in for it. In the file that writes it the alias is one more name the file
   sees, so it is refused when it is also a declaration of that file, a type of
   a module the file uses `as` an alias, or a name another root file of the
   same compile declares or imports. An alias must be unique within its `use`

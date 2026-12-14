@@ -21,7 +21,8 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from revl import RevlError, compile_files  # noqa: E402
+from revl import RevlError, compile_files, compile_source  # noqa: E402
+from revl import errors as revl_errors  # noqa: E402
 from revl.diagnostics import classify  # noqa: E402
 
 
@@ -381,6 +382,71 @@ def test_an_alias_and_the_original_name_of_the_files_own_declaration(tmp_path):
     assert _run(ir)["f"]() == ">>m"
 
 
+# A local of the DECLARED name beside an alias of it. The alias is rewritten to
+# the declaration's spelling, which no binding of the file can hold.
+PAD = 'use "./a.rvl" { ind as pad }\n'
+
+
+def test_a_local_of_the_declared_name_does_not_capture_the_alias(tmp_path):
+    """`pad` is a.rvl's `ind`, whatever the file binds `ind` to."""
+    ir = _compile(tmp_path, a=A_CTX, main=PAD + (
+        'pub fn f() -> Str { let ind: (Int) -> Str = (n: Int) => "LOCAL"\n'
+        "  let g: (Int) -> Str = pad\n"
+        "  return g(1) }\n"))
+    assert _run(ir)["f"]() == ">"
+
+
+@pytest.mark.parametrize("body, call, result", [
+    ("pub fn f(ind: Int) -> Str { return pad(ind) }\n", (2,), ">>"),
+    ("pub fn f() -> Str { let ind: Int = 2\n  return pad(ind) }\n", (), ">>"),
+    ("pub fn f() -> Str { let g: (Int) -> Str = (ind: Int) => pad(ind)\n"
+     "  return g(3) }\n", (), ">>>"),
+], ids=["a_parameter", "a_let", "a_lambda_parameter"])
+def test_a_binding_of_the_declared_name_beside_the_alias_compiles(
+        tmp_path, body, call, result):
+    ir = _compile(tmp_path, a=A_CTX, main=PAD + body)
+    assert _run(ir)["f"](*call) == result
+
+
+def test_a_type_parameter_of_the_declared_name_beside_the_alias_compiles(tmp_path):
+    ir = _compile(tmp_path, a=A_CTX, main=(
+        'use "./a.rvl" { Ctx as Core }\n'
+        "pub fn first[Ctx](x: Ctx, c: Core) -> Int { return c.depth }\n"))
+    assert "first" in _fn_names(ir)
+
+
+def test_an_aliased_type_is_still_written_bare_where_no_use_names_it(tmp_path):
+    """A `pub` type only one module declares resolves by its bare word in a
+    file with no `use` of it. An alias in another file does not take that
+    away."""
+    ir = _compile(
+        tmp_path, a=A_CTX,
+        x=('use "./a.rvl" { Ctx as Core }\n'
+           "pub fn fx(c: Core) -> Int { return c.depth }\n"),
+        main=('use "./x.rvl" { fx }\n'
+              "pub fn f() -> Int { let c: Ctx = { depth: 4 }\n"
+              "  return fx(c) }\n"))
+    assert _run(ir)["f"]() == 4
+
+
+def test_each_declaring_file_is_named_once_in_a_message(tmp_path):
+    error = _refusal(tmp_path, a=A_CTX, b=B_CTX, main=(
+        'use "./a.rvl" { Ctx }\n'
+        'use "./b.rvl" { Ctx as BCtx }\n'
+        "pub fn f(c: BCtx) -> Int { let d: Ctx = c\n"
+        "  return 1 }\n"))
+    assert error.message == (
+        "`let d: Ctx` (declared in a.rvl) expects `Ctx`, "
+        "got `Ctx` (declared in b.rvl)")
+
+
+def test_the_declaring_files_of_one_compile_do_not_reach_the_next(tmp_path):
+    _compile(tmp_path, go_core=GO_CORE, rs_core=RS_CORE, go=GO, rs=RS, main=MAIN)
+    assert revl_errors._DECLARED_IN.get()
+    compile_source("pub fn f() -> Int { return 1 }\n")
+    assert revl_errors._DECLARED_IN.get() == {}
+
+
 def test_two_same_named_types_in_one_message_name_their_files(tmp_path):
     error = _refusal(tmp_path, a=A_CTX, b=B_CTX, main=(
         'use "./a.rvl" { Ctx }\n'
@@ -480,6 +546,29 @@ def test_a_type_carried_with_a_service_reads_what_its_module_imported(tmp_path):
                         "}\n"))
     assert ir["types"]["Batch"]["fields"]["rows"] == "List[Row]"
     assert list(ir["types"]["Row"]["fields"]) == ["id", "label"]
+
+
+def test_a_root_type_beside_a_carried_one_is_told_which_service_brought_it(tmp_path):
+    """The composition declares a `Row` and imports only `Store`, whose
+    module imported another `Row`. The carried type keeps its name, so the two
+    are a duplicate. The report names a file the composition never wrote a
+    `use` of, so it says which service brought the type and how to keep both."""
+    main = ('use "./store.rvl" { Store }\n'
+            "pub type Row = { cells: List[Int] }\n" + STORE_COMPONENT)
+    error = _refusal(tmp_path, rows=ROWS, store=STORE_OF_ROWS,
+                     helper="pub fn three() -> Int { return 3 }\n",
+                     main='use "./helper.rvl" { three }\n' + main)
+    assert "duplicate type `Row`" in error.message
+    assert error.hint == (
+        "service `Store` of store.rvl names the `Row` of rows.rvl, which "
+        "comes with it; to keep that `Row` beside the other, import it under "
+        'another name in main.rvl: `use "./rows.rvl" { Row as OtherRow }`')
+    assert error.fix == 'use "./rows.rvl" { Row as OtherRow }'
+    # the suggested line is enough
+    ir = _compile(tmp_path, main=('use "./helper.rvl" { three }\n' + error.fix
+                                  + "\n" + main))
+    assert list(ir["types"]["Row"]["fields"]) == ["cells"]
+    assert list(ir["types"][_put_param(ir)]["fields"]) == ["id", "label"]
 
 
 @pytest.mark.parametrize("more", ["", 'use "./extra.rvl" { extra }\n'])

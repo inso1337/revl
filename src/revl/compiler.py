@@ -1470,6 +1470,7 @@ def compile_source(source: str, filename: str = "<string>",
     Extern names are unique after lowering, so each name has one declaration
     source in this map.
     """
+    _note_declaring_files({})  # no table of an earlier compile (errors.py)
     if manifest is None and not modules:
         rule = _export_rule()
         if rule is not None and rule.applies(profile):
@@ -1762,6 +1763,7 @@ def _compile_files(paths: list[str], manifest: dict | None = None,
                    closed_world: bool = False,
                    cache_dir: str | None = None) -> dict:
     """One compile, exactly as the caller asked: `compile_files` above."""
+    _note_declaring_files({})  # no table of an earlier compile (errors.py)
     # item 426 S4: resolve the per-root profile map keyed by abspath. Every root
     # in `paths` gets an entry: its own profile from `profiles` (looked up by the
     # given spelling or its abspath) or, failing that, the single `profile`
@@ -1926,17 +1928,20 @@ def _compile_files(paths: list[str], manifest: dict | None = None,
     carried: list[tuple[_LoadedModule, int]] = []
     claims: dict[str, set[int]] = {}
     lent: list[_LoadedModule] = []
-    composed: list[tuple[_LoadedModule, ServiceDecl]] = [
-        (module, svc) for module in root_modules
+    # (service's module, service, root file that brought it, `use` path)
+    composed: list[tuple[_LoadedModule, ServiceDecl, _LoadedModule, str]] = [
+        (module, svc, module, "") for module in root_modules
         for svc in module.program.services]
     for module in root_modules:
         for use in module.program.uses:
             if use.names is None:
                 continue
             used = loader.load(loader.resolve_use(module.dir, module.path, use))
-            composed.extend((used, used.services[name]) for name in use.names
-                            if name in used.services)
-    for used, svc in composed:
+            composed.extend((used, used.services[name], module, use.path)
+                            for name in use.names if name in used.services)
+    # which service brought each carried type, for the duplicate report
+    carried_by: dict[tuple[int, int], tuple] = {}
+    for used, svc, root, use_path in composed:
         for owner, index in _service_type_closure(used, svc):
             if id(owner) in included_ids:
                 # merged with the rest of its module
@@ -1944,6 +1949,7 @@ def _compile_files(paths: list[str], manifest: dict | None = None,
                                   set()).add(id(owner))
             elif (owner, index) not in carried:
                 carried.append((owner, index))
+                carried_by[(id(owner), index)] = (svc.name, used, root, use_path)
         for owner in [used] + [owner for owner, _ in carried]:
             if id(owner) not in included_ids and owner not in lent:
                 lent.append(owner)
@@ -1962,7 +1968,7 @@ def _compile_files(paths: list[str], manifest: dict | None = None,
     # import, not reaching into another module's implementation.
     merged.module_private = _module_private_spellings(included, root_ids)
     merged.duplicate_advice = _apply_module_privacy(
-        included, carried, root_ids, claims, lent)
+        included, carried, root_ids, claims, lent, carried_by)
 
     for module in included:
         for index, decl in enumerate(module.program.type_decls):
@@ -2661,6 +2667,36 @@ def _duplicate_advice(name: str, kind: str, views: dict[int, dict[str, set[int]]
     return None
 
 
+def _carried_duplicate_advice(name: str, carried: list,
+                              carried_by: dict) -> tuple[str, str] | None:
+    """(hint, fix) for a duplicate of the type `name` in which one side came
+    with a service imported by name (issue #3831). The composition never
+    wrote a `use` of that type, and the report names its declaring file, so
+    the hint says which service brought it. A carried type keeps the name it
+    is declared under; imported under an alias it is merged with its module
+    and told apart from the other declaration."""
+    for used, index in carried:
+        brought = carried_by.get((id(used), index))
+        if brought is None or used.program.type_decls[index].name != name:
+            continue
+        service, lender, root, use_path = brought
+        where = relpath_or_abs(used.path)
+        if used is lender and use_path:
+            path = use_path
+        else:
+            path = os.path.relpath(used.path, root.dir).replace(os.sep, "/")
+            if not path.startswith("."):
+                path = "./" + path
+        other = _unbound_name(root.program, name, "type")
+        fix = f'use "{path}" {{ {name} as {other} }}'
+        hint = (f"service `{service}` of {relpath_or_abs(lender.path)} names "
+                f"the `{name}` of {where}, which comes with it; to keep "
+                f"that `{name}` beside the other, import it under another "
+                f"name in {relpath_or_abs(root.path)}: `{fix}`")
+        return hint, fix
+    return None
+
+
 def _pub_names_to_scope(owners: dict[str, set[int]], by_id: dict[int, _LoadedModule],
                         reaches: dict[str, set[int]], root_ids: set[int],
                         publics,
@@ -2771,6 +2807,7 @@ def _apply_module_privacy(included: list[_LoadedModule],
                           root_ids: set[int] | None = None,
                           claims: dict[str, set[int]] | None = None,
                           lent: list[_LoadedModule] | None = None,
+                          carried_by: dict | None = None,
                           ) -> dict[tuple[str, str], tuple[str, str]]:
     """Namespace every module-private top-level declaration (roadmap 228).
 
@@ -2880,6 +2917,9 @@ def _apply_module_privacy(included: list[_LoadedModule],
                                ("type", left_types, type_views)):
         for name in names:
             found = _duplicate_advice(name, kind, views, included, root_ids)
+            if found is None and kind == "type":
+                found = _carried_duplicate_advice(name, carried or [],
+                                                  carried_by or {})
             if found is not None:
                 advice[(kind, name)] = found
 
@@ -2887,21 +2927,45 @@ def _apply_module_privacy(included: list[_LoadedModule],
     # for all modules before any is rewritten (issue #3831): an importing file
     # is rewritten to the spelling of the declaration it named, which may sit
     # in a module later in `included`. An alias `{ imported as local }` (issue
-    # #3455) renames nothing here: it is the importing file's word, rewritten
-    # in that file like any other import.
+    # #3455) is the importing file's word, rewritten in that file like any
+    # other import, and no declaration is renamed TO it.
+    #
+    # A declaration some file imports under an alias takes the per-module
+    # spelling too. The alias is rewritten to the declaration's spelling inside
+    # a file that may bind the declared word itself (`use { ind as pad }`
+    # beside `let ind = ...`, a parameter `ind`), and a spelling the author
+    # can write would be captured by that binding. The shadow check of the
+    # rewrite reads the word the file wrote, so the word it writes in its
+    # place must be one no source binding holds.
+    aliased = {(id(binding.used), binding.kind == "type", binding.name)
+               for module in included for binding in module.bindings
+               if binding.local != binding.name}
     renames: list[tuple[dict[str, str], dict[str, str]]] = []
     for idx, module in enumerate(included):
         program = module.program
         val_renames: dict[str, str] = {}
         type_renames: dict[str, str] = {}
         for decl in list(program.fn_decls) + list(program.externs):
-            if _module_scopes_apart(decl, module, val_owners, scoped_vals):
+            if (_module_scopes_apart(decl, module, val_owners, scoped_vals)
+                    or (id(module), False, decl.name) in aliased):
                 val_renames[decl.name] = f"{decl.name}__m{idx}"
         for decl in program.type_decls:
-            if _module_scopes_apart(decl, module, type_owners, scoped_types):
+            if (_module_scopes_apart(decl, module, type_owners, scoped_types)
+                    or (id(module), True, decl.name) in aliased):
                 type_renames[decl.name] = f"{decl.name}__m{idx}"
         renames.append((val_renames, type_renames))
     spelled = {id(module): renames[idx] for idx, module in enumerate(included)}
+    # A name only one module declares is also written with no `use`, where
+    # the program lets it resolve bare: a `pub` type anywhere, an extern, a fn
+    # from a test or a component. When an alias moved that declaration off
+    # its bare spelling, those files are rewritten to follow it.
+    ambient: tuple[dict[str, str], dict[str, str]] = ({}, {})
+    for idx, module in enumerate(included):
+        for kind, owners in ((0, val_owners), (1, type_owners)):
+            for name, spelling in renames[idx][kind].items():
+                if ((id(module), bool(kind), name) in aliased
+                        and len(owners.get(name, ())) == 1):
+                    ambient[kind][name] = spelling
     # for a refusal that names two same-named declarations (errors.py)
     declared_in: dict[str, set[str]] = {}
     for kind, owners in ((0, val_owners), (1, type_owners)):
@@ -2924,7 +2988,8 @@ def _apply_module_privacy(included: list[_LoadedModule],
     for idx, module in enumerate(included):
         program = module.program
         val_renames, type_renames = (dict(table) for table in renames[idx])
-        _bind_imports_to_spellings(module, spelled, val_renames, type_renames)
+        _bind_imports_to_spellings(module, spelled, val_renames, type_renames,
+                                   ambient)
         if val_renames or type_renames:
             _rewrite_module(program, val_renames, type_renames)
 
@@ -2932,7 +2997,7 @@ def _apply_module_privacy(included: list[_LoadedModule],
     # with them, under the names it declares. What it imported is bound here.
     for module in lent or ():
         lent_renames: dict[str, str] = {}
-        _bind_imports_to_spellings(module, spelled, {}, lent_renames)
+        _bind_imports_to_spellings(module, spelled, {}, lent_renames, ambient)
         if not lent_renames:
             continue
         for svc in module.program.services:
@@ -2946,7 +3011,8 @@ def _apply_module_privacy(included: list[_LoadedModule],
 
 def _bind_imports_to_spellings(module: _LoadedModule, spelled: dict,
                                val_renames: dict[str, str],
-                               type_renames: dict[str, str]) -> None:
+                               type_renames: dict[str, str],
+                               ambient: tuple[dict, dict] = ({}, {})) -> None:
     """Add to a file's rename tables the names it imports whose declaration
     is spelled otherwise in the merged program (issue #3831): a `pub` name
     scoped to its importers, or one this file imported under an alias. A
@@ -2972,6 +3038,12 @@ def _bind_imports_to_spellings(module: _LoadedModule, spelled: dict,
             target = type_spellings.get(name, name)
             if target != name and name not in own_types:
                 type_renames.setdefault(name, target)
+    # a name written with no `use` whose one declaration is spelled otherwise
+    for own, table, names in ((own_vals, val_renames, ambient[0]),
+                              (own_types, type_renames, ambient[1])):
+        for name, target in names.items():
+            if name not in own:
+                table.setdefault(name, target)
     module.named_fns = {val_renames.get(n, n) for n in module.named_fns}
     module.named_externs = {val_renames.get(n, n) for n in module.named_externs}
     module.named_types = {type_renames.get(n, n) for n in module.named_types}
