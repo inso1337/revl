@@ -19789,7 +19789,37 @@ fn fb_walk(steps: List[FbStep], i: Int, scope: List[Bind], tys: List[Bind],
     if (lo != "") { return fb_type_refuse(lo, s.line, scope, tys) }
     return fb_walk(steps, i + 1, scope, tys, ret)
   }
-  if (s.kind == "assert") {
+  // issue #3450: a `let x = call key.op(...)` binding. Its arguments came
+  // before it as "expr" steps; the name joins the test's one scope, typed
+  // with the operation's declared return (`type_env[bind] = method.returns`).
+  if (s.kind == "lbind") {
+    if (tenv_get(scope, s.name) != "") {
+      return fb_refuse("G6", "`".concat(s.name)
+        .concat("` is already declared in this lifecycle test"), s.line, scope, tys)
+    }
+    let tys2 = s.declTy == "" ? tys : tenv_put(tys, s.name, s.declTy)
+    return fb_walk(steps, i + 1, tenv_put(scope, s.name, "let"),
+                   tenv_put(tys2, nr_bnd(s.name), "1"), ret)
+  }
+  // a `call` whose argument count is not its operation's
+  if (s.kind == "lrefuse") {
+    return fb_refuse("BAD", s.declTy, s.line, scope, tys)
+  }
+  // a `call` argument at its parameter's declared type (`check_ast`)
+  if (s.kind == "larg") {
+    let r = s.declTy == "" ? tk_infer(s.value, tys) : tk_check(s.value, s.declTy, tys, s.name)
+    if (r.v != "") { return fb_type_refuse(r.v, s.line, scope, tys) }
+    let lo = tk_low(s.value, tys)
+    if (lo != "") { return fb_type_refuse(lo, s.line, scope, tys) }
+    return fb_walk(steps, i + 1, scope, tys, ret)
+  }
+  // a lifecycle `assert <name>`: a name the test never bound is the
+  // reference's "unknown lifecycle assertion"; a bound one is an assertion
+  if (s.kind == "lassert" && tenv_get(scope, s.name) == "") {
+    return fb_refuse("BAD", "unknown lifecycle assertion `".concat(s.name).concat("`"),
+                     s.line, scope, tys)
+  }
+  if (s.kind == "assert" || s.kind == "lassert") {
     let r = tk_cond(s.value, tys, "assert")
     if (r.v != "") { return fb_type_refuse(r.v, s.line, scope, tys) }
     let lo = tk_low(s.value, tys)
@@ -20361,6 +20391,157 @@ fn tb_body(ts: List[Token], lo: Int, hi: Int, ps: List[ParamN], gtys: List[Bind]
                  fb_params_tys(ps, 0, env, [], al), "").v
 }
 
+// Issue #3450: a `lifecycle test` body, walked as `_lower_lifecycle_body`
+// walks it. Its pure statements go through the same binding and type rules a
+// plain test body does, in ONE scope with the names its `let x = call` steps
+// bind (typed with the operation's declared return), so the gate refuses what
+// the reference refuses there. A lifecycle step contributes what it reads: a
+// `call`'s arguments and a `load ... with` field value as expressions, an
+// `assert <expr>` as an assertion, and a `let x = call` binding as an
+// "lbind" step. `load`, `unload`, `advance`, `abort` and `assert no_residue`
+// read no expression and add nothing. A step this reader cannot read ends
+// the walk with no verdict (a "bail").
+fn ltb_body(ts: List[Token], lo: Int, hi: Int, gtys: List[Bind],
+           al: Map[Str, Str]) -> Verd {
+  let env = tenv_put(gtys, ba_ctx_test(), "1")
+  return fb_walk(ltb_scan(ts, lo, hi, al), 0, [], env, "").v
+}
+
+fn ltb_scan(ts: List[Token], lo: Int, hi: Int, al: Map[Str, Str]) -> List[FbStep] {
+  var i = lo
+  var out: List[FbStep] = []
+  while (i < hi && !atk(ts, i, "}")) {
+    if (atk(ts, i, ";")) { i += 1 }
+    else if (life_head_at(ts, i)) {
+      let st = lir_life_step(ts, i, hi, [], al)
+      if (!st.ok || st.i <= i) { out = out.push(fb_bail())  i = hi }
+      else { out = ltb_step(ts, i, st.i, al, out)  i = st.i }
+    }
+    else {
+      let so = fb_one(ts, i, hi, al)
+      out = out.push(so.step)
+      if (so.i <= i) { out = out.push(fb_bail())  i = hi } else { i = so.i }
+    }
+  }
+  return out
+}
+
+// What one lifecycle step at `i` (ending at `e`) adds to `out`.
+fn ltb_step(ts: List[Token], i: Int, e: Int, al: Map[Str, Str],
+           out: List[FbStep]) -> List[FbStep] {
+  let t = tkc(ts, i)
+  if (ati(ts, i, "load") && atw(ts, i + 2, "with")) {
+    return ltb_exprs(ts, i + 4, e - 1, true, out)
+  }
+  if (ati(ts, i, "call")) { return ltb_call_args(ts, i, e, al, out) }
+  if (atw(ts, i, "let")) {
+    let withArgs = ltb_call_args(ts, i + 3, e, al, out)
+    return withArgs.push(fb_step7("lbind", tkc(ts, i + 1).text, false, t.line,
+                                  NullLit, life_call_ret(ts, i + 3, al), ""))
+  }
+  if (atw(ts, i, "assert") && !ati(ts, i + 1, "no_residue")) {
+    let r = expr_at(ts, i + 1)
+    if (is_bad(r.e)) { return out.push(fb_bail()) }
+    // a bare name is the reference's "unknown lifecycle assertion" position
+    let bare = match r.e { Var(n) => n, _ => "", }
+    return out.push(fb_step7(bare == "" ? "assert" : "lassert", bare, false,
+                             t.line, r.e, "", ""))
+  }
+  return out
+}
+
+// The arguments of the `call key.op(...)` at `i`. Where the key's service is
+// declared here, `_lower_lifecycle_call` checks the argument count and then
+// each argument against its parameter's declared type (`check_ast`), so the
+// steps carry that type; otherwise each argument is read as an expression.
+fn ltb_call_args(ts: List[Token], i: Int, e: Int, al: Map[Str, Str],
+                 out: List[FbStep]) -> List[FbStep] {
+  var k = i + 2
+  var key = tkc(ts, i + 1).text
+  if (atk(ts, k, ":") && atk(ts, k + 1, ":")) {
+    key = key.concat("::").concat(tkc(ts, k + 2).text)
+    k += 3
+  }
+  let meth = tkc(ts, k + 1).text
+  // `e` is the index just past the call's `)`
+  let args = ltb_exprs(ts, k + 3, e - 1, false, [])
+  let svc = life_key_svc(ts, key)
+  let ps: List[ParamN] = svc == "" ? [] : svc_method_params(ts, svc, meth)
+  let where_ = "`".concat(key).concat(".").concat(meth).concat("`")
+  var acc = out
+  if (svc != "" && !ltb_svc_has(ts, svc, meth)) {
+    return acc.push(fb_step7("lrefuse", "", false, tkc(ts, i).line, NullLit,
+      where_.concat(" is not an operation of service ").concat(svc), ""))
+  }
+  if (svc != "" && ltb_no_bail(args, 0) && args.length() != ps.length()) {
+    return acc.push(fb_step7("lrefuse", "", false, tkc(ts, i).line, NullLit,
+      where_.concat(" takes ").concat(ps.length().to_str())
+        .concat(" argument(s), ").concat(args.length().to_str()).concat(" given"), ""))
+  }
+  var n = 0
+  while (n < args.length()) {
+    let a = args[n]
+    if (n < ps.length() && a.kind == "expr") {
+      acc = acc.push(fb_step7("larg", where_.concat(" argument `").concat(ps[n].name)
+                                .concat("`"), false, a.line, a.value,
+                              alias_subst(taint_strip(ps[n].ty), al), ""))
+    } else { acc = acc.push(a) }
+    n += 1
+  }
+  return acc
+}
+
+// Whether `service svc { ... }` declares the operation `meth`.
+fn ltb_svc_has(ts: List[Token], svc: Str, meth: Str) -> Bool {
+  var j = 0
+  while (j < ts.length() && !atk(ts, j, "eof")) {
+    if (atw(ts, j, "service") && tkc(ts, j + 1).text == svc && atk(ts, j + 2, "{")) {
+      let end = close_brace(ts, j + 2)
+      let hi = end == 0 - 1 ? j + 3 : end - 1
+      var k = j + 3
+      while (k < hi) {
+        if (atw(ts, k, "fn") && tkc(ts, k + 1).text == meth && atk(ts, k + 2, "(")) {
+          return true
+        }
+        k += 1
+      }
+      return false
+    }
+    j += 1
+  }
+  // a service this reader cannot find is not one it may call unknown
+  return true
+}
+
+fn ltb_no_bail(steps: List[FbStep], i: Int) -> Bool {
+  if (i >= steps.length()) { return true }
+  if (steps[i].kind == "bail") { return false }
+  return ltb_no_bail(steps, i + 1)
+}
+
+// The comma-separated expressions in `[lo, hi)` as "expr" steps; `fields`
+// reads `name: expr` pairs (a `load ... with` record).
+fn ltb_exprs(ts: List[Token], lo: Int, hi: Int, fields: Bool,
+            out: List[FbStep]) -> List[FbStep] {
+  var i = lo
+  var acc = out
+  while (i < hi) {
+    if (atk(ts, i, ",")) { i += 1 }
+    else {
+      var at = i
+      if (fields) {
+        if (!atk(ts, i, "ident") || !atk(ts, i + 1, ":")) { return acc.push(fb_bail()) }
+        at = i + 2
+      }
+      let r = expr_at(ts, at)
+      if (is_bad(r.e) || r.i <= at) { return acc.push(fb_bail()) }
+      acc = acc.push(fb_step7("expr", "", false, tkc(ts, at).line, r.e, "", ""))
+      i = r.i
+    }
+  }
+  return acc
+}
+
 // The plain pass (`prop` false) or the prop pass (`prop` true) from `i`.
 fn tb_refusal_at(ts: List[Token], i: Int, gtys: List[Bind], al: Map[Str, Str],
                  prop: Bool, seen: List[Str]) -> Verd {
@@ -20388,6 +20569,10 @@ fn tb_refusal_at(ts: List[Token], i: Int, gtys: List[Bind], al: Map[Str, Str],
       if (prop) {
         let pe = close_paren(ts, i + 3)
         let v = tb_body(ts, pe + 1, qe - 1, params_at(ts, i + 4).ps, gtys, al)
+        if (v.v != "") { return v }
+      }
+      if (!prop && atk(ts, i + 3, "{")) {
+        let v = ltb_body(ts, i + 4, qe - 1, gtys, al)
         if (v.v != "") { return v }
       }
       return tb_refusal_at(ts, qe, gtys, al, prop, seen.push(nm))
@@ -24724,6 +24909,31 @@ fn sg_test(ts: List[Token], i: Int) -> SgR {
   return sg_unk()
 }
 
+// Issue #3450: a `lifecycle test` body. Its pure statements take the
+// statement grammar a plain test body's do (a top-level `break` included);
+// its lifecycle steps are read to their end and skipped.
+fn sg_ltest(ts: List[Token], i: Int) -> SgR {
+  if (!atk(ts, i + 1, "string") || !atk(ts, i + 2, "{")) { return sg_unk() }
+  let hi = close_brace(ts, i + 2)
+  if (hi == 0 - 1) { return sg_unk() }
+  var j = i + 3
+  while (true) {
+    while (atk(ts, j, ";")) { j += 1 }
+    if (atk(ts, j, "}")) { return sg_ok(j + 1) }
+    if (atk(ts, j, "eof")) { return sg_unk() }
+    if (life_head_at(ts, j)) {
+      let st = lir_life_step(ts, j, hi, [], Map.empty())
+      if (!st.ok || st.i <= j) { return sg_unk() }
+      j = st.i
+    } else {
+      let s = sg_fstmt(ts, j, 0, false)
+      if (s.i < 0) { return s }
+      j = s.i
+    }
+  }
+  return sg_unk()
+}
+
 // `_reject_lifecycle_stmt_here`'s shapes: `load x`, `unload x`, `call x`,
 // `advance x` or `advance 5`, `abort`, `assert no_residue`.
 fn sg_lifecycle_head(ts: List[Token], i: Int) -> Bool {
@@ -24752,6 +24962,7 @@ fn sg_scan(ts: List[Token]) -> Verd {
       let modified = at_word(ts, i - 1, "prop") || at_word(ts, i - 1, "lifecycle")
         || at_word(ts, i - 1, "fault")
       if (atw(ts, i, "test") && !modified) { r = sg_test(ts, i) }
+      if (atw(ts, i, "test") && at_word(ts, i - 1, "lifecycle")) { r = sg_ltest(ts, i) }
       if (r.i == 0 - 1) { return mk_verd(tagged("BAD", r.why), r.line) }
     }
     if ((k == "{") || (k == "[") || (k == "(")) { depth += 1 }

@@ -1267,7 +1267,7 @@ def run_java(ir: dict) -> tuple[str, str]:
     except Exception as error:  # noqa: BLE001 — an emit refusal is a tier failure
         if _lifecycle_refusal(ir, error):
             return ("skip", "lifecycle tests are a documented follow-up on "
-                            f"this tier: {error}")
+                            f"this tier — {error}")
         return ("fail", f"emitter refused: {error}")
     with tempfile.TemporaryDirectory(prefix="revl_test_java_") as tmpd:
         tmp = Path(tmpd)

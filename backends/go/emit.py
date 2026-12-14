@@ -44,6 +44,19 @@ class EmitError(ValueError):
     pass
 
 
+# issue #3450: the code a refusal carries when this tier cannot lower a
+# construct the language admits (`revl explain TIER_REFUSED`), as opposed to a
+# document the compiler refuses.
+TIER_REFUSED = "TIER_REFUSED"
+
+
+def _tier_refused(message: str) -> EmitError:
+    """An `EmitError` that names this tier's limit, coded `TIER_REFUSED`."""
+    error = EmitError(message)
+    error.code = TIER_REFUSED
+    return error
+
+
 def _host_body_scanner():
     """The shared host-body scanner (`src/revl/host_body.py`).
 
@@ -5320,7 +5333,7 @@ def _emit_stc_lifecycle_tests(ir, out) -> None:
             else:
                 # issue #3450: a pure statement in a lifecycle body renders on
                 # py and ts; this tier refuses it by name rather than drop it
-                raise EmitError(
+                raise _tier_refused(
                     f"{where}: a pure `{kind}` statement in a lifecycle test body is not "
                     f"lowerable on the go tier yet: run it with `revl test --backend py` "
                     f"or `--backend ts`")

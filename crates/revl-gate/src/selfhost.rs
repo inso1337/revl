@@ -21457,7 +21457,31 @@ fn fb_walk(steps: &[FbStep], i: i64, scope: Vec<Bind>, tys: Vec<Bind>, ret: Stri
         }
         return fb_walk(steps, (i).checked_add(1i64).expect("revl: Int overflow"), scope, tys, ret);
     }
-    if (s.kind == "assert") {
+    if (s.kind == "lbind") {
+        if (tenv_get(&scope, &s.name) != "") {
+            return fb_refuse("G6", &((String::from("`").revl_concat(&s.name)).revl_concat("` is already declared in this lifecycle test")), s.line, scope, tys);
+        }
+        let tys2 = if (s.declTy == "") { tys.clone() } else { tenv_put(&tys, s.name.clone(), s.declTy.clone()) };
+        return fb_walk(steps, (i).checked_add(1i64).expect("revl: Int overflow"), tenv_put(&scope, s.name.clone(), String::from("let")), tenv_put(&tys2, nr_bnd(&s.name), String::from("1")), ret);
+    }
+    if (s.kind == "lrefuse") {
+        return fb_refuse("BAD", &s.declTy, s.line, scope, tys);
+    }
+    if (s.kind == "larg") {
+        let r = if (s.declTy == "") { tk_infer(s.value.clone(), tys.clone()) } else { tk_check(s.value.clone(), s.declTy.clone(), tys.clone(), &s.name) };
+        if (r.v != "") {
+            return fb_type_refuse(r.v.clone(), s.line, scope, tys);
+        }
+        let lo = tk_low(s.value.clone(), tys.clone());
+        if (lo != "") {
+            return fb_type_refuse(lo, s.line, scope, tys);
+        }
+        return fb_walk(steps, (i).checked_add(1i64).expect("revl: Int overflow"), scope, tys, ret);
+    }
+    if ((s.kind == "lassert") && (tenv_get(&scope, &s.name) == "")) {
+        return fb_refuse("BAD", &((String::from("unknown lifecycle assertion `").revl_concat(&s.name)).revl_concat("`")), s.line, scope, tys);
+    }
+    if ((s.kind == "assert") || (s.kind == "lassert")) {
         let r = tk_cond(s.value.clone(), tys.clone(), "assert");
         if (r.v != "") {
             return fb_type_refuse(r.v.clone(), s.line, scope, tys);
@@ -21984,6 +22008,155 @@ fn tb_body(ts: Vec<Token>, lo: i64, hi: i64, ps: &[ParamN], gtys: &[Bind], al: s
     return fb_walk(&fb_scan(ts, lo, hi, al.clone()), 0i64, fb_params_scope(ps, 0i64, vec![]), fb_params_tys(ps, 0i64, env, &(vec![]), al.clone()), String::from("")).v;
 }
 
+fn ltb_body(ts: Vec<Token>, lo: i64, hi: i64, gtys: &[Bind], al: std::collections::HashMap<String, String>) -> Verd {
+    let env = tenv_put(gtys, ba_ctx_test(), String::from("1"));
+    return fb_walk(&ltb_scan(ts, lo, hi, al), 0i64, vec![], env, String::from("")).v;
+}
+
+fn ltb_scan(ts: Vec<Token>, lo: i64, hi: i64, al: std::collections::HashMap<String, String>) -> Vec<FbStep> {
+    let mut i = lo;
+    let mut out: Vec<FbStep> = vec![];
+    while ((i < hi) && (!atk(&ts, i, "}"))) {
+        if atk(&ts, i, ";") {
+            i = (i).checked_add(1i64).expect("revl: Int overflow");
+        } else {
+            if life_head_at(&ts, i) {
+                let st = lir_life_step(ts.clone(), i, hi, vec![], al.clone());
+                if ((!st.ok) || (st.i <= i)) {
+                    out.push(fb_bail());
+                    i = hi;
+                } else {
+                    out = ltb_step(ts.clone(), i, st.i, al.clone(), out.clone());
+                    i = st.i;
+                }
+            } else {
+                let so = fb_one(ts.clone(), i, hi, al.clone());
+                out.push(so.step.clone());
+                if (so.i <= i) {
+                    out.push(fb_bail());
+                    i = hi;
+                } else {
+                    i = so.i;
+                }
+            }
+        }
+    }
+    return out;
+}
+
+fn ltb_step(ts: Vec<Token>, i: i64, e: i64, al: std::collections::HashMap<String, String>, out: Vec<FbStep>) -> Vec<FbStep> {
+    let t = tkc(&ts, i);
+    if (ati(&ts, i, "load") && atw(&ts, (i).checked_add(2i64).expect("revl: Int overflow"), "with")) {
+        return ltb_exprs(ts, (i).checked_add(4i64).expect("revl: Int overflow"), (e).checked_sub(1i64).expect("revl: Int overflow"), true, out);
+    }
+    if ati(&ts, i, "call") {
+        return ltb_call_args(ts, i, e, al, out);
+    }
+    if atw(&ts, i, "let") {
+        let withArgs = ltb_call_args(ts.clone(), (i).checked_add(3i64).expect("revl: Int overflow"), e, al.clone(), out.clone());
+        return withArgs.revl_push(fb_step7(String::from("lbind"), tkc(&ts, (i).checked_add(1i64).expect("revl: Int overflow")).text, false, t.line, Expr::NullLit, life_call_ret(ts.clone(), (i).checked_add(3i64).expect("revl: Int overflow"), al), String::from("")));
+    }
+    if (atw(&ts, i, "assert") && (!ati(&ts, (i).checked_add(1i64).expect("revl: Int overflow"), "no_residue"))) {
+        let r = expr_at(ts.clone(), (i).checked_add(1i64).expect("revl: Int overflow"));
+        if is_bad(r.e.clone()) {
+            return out.revl_push(fb_bail());
+        }
+        let bare = match r.e.clone() {
+    Expr::Var(n) => n,
+    _ => String::from(""),
+};
+        return out.revl_push(fb_step7(if (bare == "") { String::from("assert") } else { String::from("lassert") }, bare.clone(), false, t.line, r.e.clone(), String::from(""), String::from("")));
+    }
+    return out;
+}
+
+fn ltb_call_args(ts: Vec<Token>, i: i64, e: i64, al: std::collections::HashMap<String, String>, out: Vec<FbStep>) -> Vec<FbStep> {
+    let mut k = (i).checked_add(2i64).expect("revl: Int overflow");
+    let mut key = tkc(&ts, (i).checked_add(1i64).expect("revl: Int overflow")).text;
+    if (atk(&ts, k.clone(), ":") && atk(&ts, (k).checked_add(1i64).expect("revl: Int overflow"), ":")) {
+        key = (key.revl_concat("::")).revl_concat(&tkc(&ts, (k).checked_add(2i64).expect("revl: Int overflow")).text);
+        k = (k).checked_add(3i64).expect("revl: Int overflow");
+    }
+    let meth = tkc(&ts, (k).checked_add(1i64).expect("revl: Int overflow")).text;
+    let args = ltb_exprs(ts.clone(), (k).checked_add(3i64).expect("revl: Int overflow"), (e).checked_sub(1i64).expect("revl: Int overflow"), false, vec![]);
+    let svc = life_key_svc(&ts, &key);
+    let ps = if (svc == "") { vec![] } else { svc_method_params(ts.clone(), &svc, &meth) };
+    let where__ = (((String::from("`").revl_concat(&key)).revl_concat(".")).revl_concat(&meth)).revl_concat("`");
+    let mut acc = out;
+    if ((svc != "") && (!ltb_svc_has(&ts, &svc, &meth))) {
+        return acc.revl_push(fb_step7(String::from("lrefuse"), String::from(""), false, tkc(&ts, i).line, Expr::NullLit, (where__.revl_concat(" is not an operation of service ")).revl_concat(&svc), String::from("")));
+    }
+    if (((svc != "") && ltb_no_bail(&args, 0i64)) && (args.revl_length() != ps.revl_length())) {
+        return acc.revl_push(fb_step7(String::from("lrefuse"), String::from(""), false, tkc(&ts, i).line, Expr::NullLit, ((((where__.revl_concat(" takes ")).revl_concat(&((ps.revl_length())).to_string())).revl_concat(" argument(s), ")).revl_concat(&((args.revl_length())).to_string())).revl_concat(" given"), String::from("")));
+    }
+    let mut n = 0i64;
+    while (n < args.revl_length()) {
+        let a = (args)[(n) as usize].clone();
+        if ((n < ps.revl_length()) && (a.kind == "expr")) {
+            acc.push(fb_step7(String::from("larg"), ((where__.revl_concat(" argument `")).revl_concat(&(ps)[(n) as usize].name)).revl_concat("`"), false, a.line, a.value.clone(), alias_subst(taint_strip((ps)[(n) as usize].ty.clone()), al.clone()), String::from("")));
+        } else {
+            acc.push(a.clone());
+        }
+        n = (n).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return acc;
+}
+
+fn ltb_svc_has(ts: &[Token], svc: &str, meth: &str) -> bool {
+    let mut j = 0i64;
+    while ((j < ts.revl_length()) && (!atk(ts, j, "eof"))) {
+        if ((atw(ts, j, "service") && (tkc(ts, (j).checked_add(1i64).expect("revl: Int overflow")).text == svc)) && atk(ts, (j).checked_add(2i64).expect("revl: Int overflow"), "{")) {
+            let end = close_brace(ts, (j).checked_add(2i64).expect("revl: Int overflow"));
+            let hi = if (end == (0i64).checked_sub(1i64).expect("revl: Int overflow")) { (j).checked_add(3i64).expect("revl: Int overflow") } else { (end).checked_sub(1i64).expect("revl: Int overflow") };
+            let mut k = (j).checked_add(3i64).expect("revl: Int overflow");
+            while (k < hi) {
+                if ((atw(ts, k.clone(), "fn") && (tkc(ts, (k).checked_add(1i64).expect("revl: Int overflow")).text == meth)) && atk(ts, (k).checked_add(2i64).expect("revl: Int overflow"), "(")) {
+                    return true;
+                }
+                k = (k).checked_add(1i64).expect("revl: Int overflow");
+            }
+            return false;
+        }
+        j = (j).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return true;
+}
+
+fn ltb_no_bail(steps: &[FbStep], i: i64) -> bool {
+    if (i >= steps.revl_length()) {
+        return true;
+    }
+    if ((steps)[(i) as usize].kind == "bail") {
+        return false;
+    }
+    return ltb_no_bail(steps, (i).checked_add(1i64).expect("revl: Int overflow"));
+}
+
+fn ltb_exprs(ts: Vec<Token>, lo: i64, hi: i64, fields: bool, out: Vec<FbStep>) -> Vec<FbStep> {
+    let mut i = lo;
+    let mut acc = out;
+    while (i < hi) {
+        if atk(&ts, i, ",") {
+            i = (i).checked_add(1i64).expect("revl: Int overflow");
+        } else {
+            let mut at = i;
+            if fields {
+                if ((!atk(&ts, i, "ident")) || (!atk(&ts, (i).checked_add(1i64).expect("revl: Int overflow"), ":"))) {
+                    return acc.revl_push(fb_bail());
+                }
+                at = (i).checked_add(2i64).expect("revl: Int overflow");
+            }
+            let r = expr_at(ts.clone(), at);
+            if (is_bad(r.e.clone()) || (r.i <= at)) {
+                return acc.revl_push(fb_bail());
+            }
+            acc.push(fb_step7(String::from("expr"), String::from(""), false, tkc(&ts, at).line, r.e.clone(), String::from(""), String::from("")));
+            i = r.i;
+        }
+    }
+    return acc;
+}
+
 fn tb_refusal_at(ts: Vec<Token>, i: i64, gtys: &[Bind], al: std::collections::HashMap<String, String>, prop: bool, seen: &[String]) -> Verd {
     if ((i >= ts.revl_length()) || atk(&ts, i, "eof")) {
         return no_verd();
@@ -22016,6 +22189,12 @@ fn tb_refusal_at(ts: Vec<Token>, i: i64, gtys: &[Bind], al: std::collections::Ha
             if prop {
                 let pe = close_paren(&ts, (i).checked_add(3i64).expect("revl: Int overflow"));
                 let v = tb_body(ts.clone(), (pe).checked_add(1i64).expect("revl: Int overflow"), (qe).checked_sub(1i64).expect("revl: Int overflow"), &params_at(ts.clone(), (i).checked_add(4i64).expect("revl: Int overflow")).ps, gtys, al.clone());
+                if (v.v != "") {
+                    return v;
+                }
+            }
+            if ((!prop) && atk(&ts, (i).checked_add(3i64).expect("revl: Int overflow"), "{")) {
+                let v = ltb_body(ts.clone(), (i).checked_add(4i64).expect("revl: Int overflow"), (qe).checked_sub(1i64).expect("revl: Int overflow"), gtys, al.clone());
                 if (v.v != "") {
                     return v;
                 }
@@ -26219,6 +26398,42 @@ fn sg_test(ts: Vec<Token>, i: i64) -> SgR {
     return sg_unk();
 }
 
+fn sg_ltest(ts: Vec<Token>, i: i64) -> SgR {
+    if ((!atk(&ts, (i).checked_add(1i64).expect("revl: Int overflow"), "string")) || (!atk(&ts, (i).checked_add(2i64).expect("revl: Int overflow"), "{"))) {
+        return sg_unk();
+    }
+    let hi = close_brace(&ts, (i).checked_add(2i64).expect("revl: Int overflow"));
+    if (hi == (0i64).checked_sub(1i64).expect("revl: Int overflow")) {
+        return sg_unk();
+    }
+    let mut j = (i).checked_add(3i64).expect("revl: Int overflow");
+    while true {
+        while atk(&ts, j.clone(), ";") {
+            j = (j).checked_add(1i64).expect("revl: Int overflow");
+        }
+        if atk(&ts, j.clone(), "}") {
+            return sg_ok((j).checked_add(1i64).expect("revl: Int overflow"));
+        }
+        if atk(&ts, j.clone(), "eof") {
+            return sg_unk();
+        }
+        if life_head_at(&ts, j.clone()) {
+            let st = lir_life_step(ts.clone(), j.clone(), hi, vec![], std::collections::HashMap::new());
+            if ((!st.ok) || (st.i <= j)) {
+                return sg_unk();
+            }
+            j = st.i;
+        } else {
+            let s = sg_fstmt(ts.clone(), j, 0i64, false);
+            if (s.i < 0i64) {
+                return s;
+            }
+            j = s.i;
+        }
+    }
+    return sg_unk();
+}
+
 fn sg_lifecycle_head(ts: &[Token], i: i64) -> bool {
     let t = tkc(ts, i);
     let n = tkc(ts, (i).checked_add(1i64).expect("revl: Int overflow"));
@@ -26249,6 +26464,9 @@ fn sg_scan(ts: Vec<Token>) -> Verd {
             let modified = ((at_word(&ts, (i).checked_sub(1i64).expect("revl: Int overflow"), "prop") || at_word(&ts, (i).checked_sub(1i64).expect("revl: Int overflow"), "lifecycle")) || at_word(&ts, (i).checked_sub(1i64).expect("revl: Int overflow"), "fault"));
             if (atw(&ts, i, "test") && (!modified)) {
                 r = sg_test(ts.clone(), i);
+            }
+            if (atw(&ts, i, "test") && at_word(&ts, (i).checked_sub(1i64).expect("revl: Int overflow"), "lifecycle")) {
+                r = sg_ltest(ts.clone(), i);
             }
             if (r.i == (0i64).checked_sub(1i64).expect("revl: Int overflow")) {
                 return mk_verd(tagged("BAD", &r.why), r.line);

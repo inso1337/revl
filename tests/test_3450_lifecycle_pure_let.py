@@ -234,6 +234,18 @@ def test_the_tier_refusal_document_is_refused_by_name(tier, name):
         module.emit(compile_source(path.read_text(encoding="utf-8"), str(path)))
     assert (f"a pure `let` statement in a lifecycle test body is not lowerable "
             f"on the {name} tier yet") in str(excinfo.value)
+    assert excinfo.value.code == "TIER_REFUSED"
+
+
+@pytest.mark.parametrize("tier", ["go", "rust", "java"])
+def test_the_gate_reports_the_tier_refusal_as_tier_refused(tier):
+    """`revl.gate.compile_to` answers a tier limit as `TIER_REFUSED`, not as a
+    compile refusal: the document is admitted, the tier cannot render it."""
+    from revl import gate
+    result = gate.compile_to(ACCEPTANCE, tier)
+    assert result.output is None
+    assert result.verdict.code == "TIER_REFUSED"
+    assert "a pure `let` statement in a lifecycle test body" in result.verdict.message
 
 
 def _cordis_python() -> str | None:
@@ -267,6 +279,28 @@ def test_py_runs_a_lifecycle_test_with_pure_statements(tmp_path):
     failed = _revl_test(python, str(_broken(tmp_path)))
     assert failed.returncode == 1, failed.stdout + failed.stderr
     assert "[py] fail:" in failed.stdout + failed.stderr
+
+
+CLOSURE = _lifecycle("""  load Box
+  let k = 2
+  let f = (v: Int) => v + k
+  let x = call counter.bump(f(1))
+  assert x == 4
+  unload Box""")
+
+
+@pytest.mark.skipif(_cordis_python() is None, reason="cordis-py runtime not installed")
+@pytest.mark.parametrize("expected,ok", [("4", True), ("5", False)], ids=["holds", "fails"])
+def test_mock_world_runs_a_closure_over_a_pure_binding(tmp_path, expected, ok):
+    """`--mock-requires` runs a pure step in the test's bindings. A closure it
+    defines reads `k` through its globals, so the bindings must be in them."""
+    path = tmp_path / "closure.rvl"
+    path.write_text(CLOSURE.replace("assert x == 4", f"assert x == {expected}"),
+                    encoding="utf-8")
+    run = _revl_test(_cordis_python(), "--mock-requires", str(path))
+    out = run.stdout + run.stderr
+    assert "NameError" not in out
+    assert (run.returncode == 0) is ok, out
 
 
 @pytest.mark.skipif(
@@ -332,6 +366,52 @@ def test_the_selfhost_lowers_the_pure_steps_to_the_reference_ir(selfhost, src):
     assert selfhost["admit_src"](src) == ""
     got = json.loads(selfhost["lower_to_ir_at"](src, "doc.rvl"))["tests"]
     assert got == want
+
+
+# The pure statements of a lifecycle body go through the gate's binding and
+# type rules, with the `let x = call` bindings in scope, so the gate refuses
+# what the reference refuses there (and what it refuses in a plain test).
+GATE_PARITY = {
+    "undeclared-name": "  load Box\n  let y = zz + 1",
+    "undeclared-fn": "  load Box\n  let y = nosuch(1)",
+    "type-mismatch": '  load Box\n  let y: Int = "s"',
+    "duplicate-let": "  load Box\n  let y = 1\n  let y = 2",
+    "reassign-let": "  load Box\n  let y = 1\n  y = 2",
+    "top-level-break": "  load Box\n  break",
+    "component-state": "  load Box\n  let s = store",
+    "let-after-call-binding": "  load Box\n  let x = call counter.bump(1)\n  let x = x + 1",
+    "call-binding-after-let": "  load Box\n  let x = 1\n  let x = call counter.bump(1)",
+    "duplicate-call-binding": ("  load Box\n  let x = call counter.bump(1)\n"
+                               "  let x = call counter.bump(2)"),
+    "call-argument-undeclared": "  load Box\n  call counter.bump(zz)",
+    "call-argument-type": '  load Box\n  call counter.bump("s")',
+    "call-arity": "  load Box\n  call counter.bump(1, 2)",
+    "unknown-operation": "  load Box\n  call counter.nope(1)",
+    "assert-undeclared": "  load Box\n  assert zz == 1",
+    "unknown-assertion": "  load Box\n  assert zz",
+    "string-call-binding": "  load Box\n  let x = call counter.bump(1)\n  let s = x + \"a\"",
+}
+
+
+@pytest.mark.parametrize("body", list(GATE_PARITY.values()), ids=list(GATE_PARITY))
+def test_the_selfhost_gate_refuses_a_pure_statement_the_reference_refuses(selfhost, body):
+    src = _lifecycle(body)
+    refused = _refusal(src)
+    verdict = selfhost["admit_src"](src)
+    assert verdict != "", f"the gate admits what the reference refuses: {refused.message}"
+    assert verdict.split("|", 1)[1] == refused.message
+
+
+@pytest.mark.parametrize("body", [
+    "  load Box\n  let x = call counter.bump(1)\n  let y = x + 1\n  assert y == 3",
+    "  load Box\n  let k = 2\n  let f = (v: Int) => v + k\n  assert f(1) == 3",
+    "  load Box\n  if (true) { let q = 1 }\n  let q = 2\n  assert q == 2",
+    "  load Box\n  let y = 2\n  let x = call counter.bump(y + 1)\n  assert x == 4",
+], ids=["call-binding-read", "closure", "sibling-block-name", "argument-reads-let"])
+def test_the_selfhost_gate_admits_what_the_reference_admits(selfhost, body):
+    src = _lifecycle(body)
+    compile_source(src, "t.rvl")
+    assert selfhost["admit_src"](src) == ""
 
 
 @pytest.mark.parametrize("body", [

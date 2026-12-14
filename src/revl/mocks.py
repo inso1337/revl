@@ -399,10 +399,20 @@ async def _drive_mock_lifecycle(ir: dict, test: dict, module: Any, emit_mod: Any
             else:
                 # issue #3450: a pure statement (`let`, `var`, `if`, `for`,
                 # ...) runs in the test's binding scope, rendered exactly as
-                # the py tier renders it, so a later step reads what it binds
+                # the py tier renders it, so a later step reads what it binds.
+                # It runs in ONE merged globals dict, not separate globals and
+                # locals: a closure the statement defines (`let f = (v: Int)
+                # => v + k`) resolves free names through its globals only, so
+                # with the bindings held apart it could not see `k`.
                 lines = emit_mod._Lines()
                 emit_mod._fn_stmt(step, lines, 0)
-                exec(lines.text(), module.__dict__, bindings)  # noqa: S102
+                scope = {**module.__dict__, **bindings}
+                exec(lines.text(), scope)  # noqa: S102
+                for name, value in scope.items():
+                    if name == "__builtins__":
+                        continue
+                    if name in bindings or module.__dict__.get(name, scope) is not value:
+                        bindings[name] = value
     finally:
         runtime_mod.set_trace(None)
         for fiber in reversed(list(fibers.values())):
