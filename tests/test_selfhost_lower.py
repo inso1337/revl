@@ -213,6 +213,10 @@ def _classify(e: RevlError) -> str:
     this function. Anything still unrecognised is OUT-OF-SLICE."""
     if e.code in ("G4", "A1"):
         return e.code
+    # issue #3448: a dropped builtin result. The gate's fn-body walk spells the
+    # reference's sentence byte for byte (selfhost/lower.rvl's `fb_dropped`).
+    if e.code == "DROPPED_VALUE":
+        return e.code
     m = e.message
     # ---- issues #2224, #2275, #2309, #2334: folded names ------------------
     # Two component names, or two service names, that differ only in letter
@@ -886,6 +890,17 @@ _G2403 = "fn g(b: Box[Int]) -> Int { return b.v }\n"
 
 
 ACCEPTED_PROGRAMS = [
+    # issue #3448: a host handle's `remove` is an effect, and a kept builtin
+    # result is not dropped; both stay admitted
+    ("issue 3448: a host map remove and a kept push stay admitted", """fn f(k: Str) -> Int {
+  let m = Map.new()
+  m.insert(k, "v")
+  m.remove(k)
+  var xs: List[Int] = []
+  xs = xs.push(1)
+  return xs.length()
+}
+"""),
     # issue #3485: `emission[fs.ingest]` names the one crossing `emit fs.ingest`
     ("issue 3485: key dot verb narrows the emission scope",
      (ROOT / "examples" / "g4_required_verb_token.rvl").read_text(encoding="utf-8")),
@@ -2053,6 +2068,46 @@ fn f() -> Int {
 # reference's own text is the ground truth. Several are the documented
 # `expected error` of a checked-in rejection fixture.
 REJECTED_PROGRAMS = [
+    # issue #3448: a builtin method call whose result a statement drops. The
+    # issue's program, a Map value's `set`, a non-copy builtin, a receiver the
+    # message cannot spell, a `test` body and a nested block.
+    ("issue 3448: a dropped push on a var list", """fn build() -> Int {
+  var xs: List[Int] = []
+  xs.push(1)
+  return xs.length()
+}
+""", "DROPPED_VALUE"),
+    ("issue 3448: a dropped set on a Map value", """fn f() -> Int {
+  let m = Map.empty()
+  m.set("k", 1)
+  return 0
+}
+""", "DROPPED_VALUE"),
+    ("issue 3448: a dropped trim", """fn f(s: Str) -> Int {
+  s.trim()
+  return 0
+}
+""", "DROPPED_VALUE"),
+    ("issue 3448: a dropped push on a call result", """fn g(xs: List[Int]) -> List[Int] { return xs }
+fn f(xs: List[Int]) -> Int {
+  g(xs).push(1)
+  return 0
+}
+""", "DROPPED_VALUE"),
+    ("issue 3448: a dropped push in a test body", """test "t" {
+  var xs: List[Int] = []
+  xs.push(1)
+  assert xs.length() == 0
+}
+""", "DROPPED_VALUE"),
+    ("issue 3448: a dropped push inside an if", """fn f(b: Bool) -> Int {
+  var xs: List[Int] = []
+  if (b) {
+    xs.push(1)
+  }
+  return xs.length()
+}
+""", "DROPPED_VALUE"),
     # issue #3479: a bare deferred-extern value read in a fn body is still G4 —
     # the shadowing fix only excuses a name the body BINDS at the read.
     ("a bare deferred value read in a fn body", """

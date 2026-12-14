@@ -21342,6 +21342,74 @@ fn fb_type_refuse(v: String, line: i64, scope: Vec<Bind>, tys: Vec<Bind>) -> FbR
     return FbR { v: mk_verd(v, line), scope: scope, tys: tys };
 }
 
+fn fb_spell(e: Expr) -> String {
+    let n = callee_name(e.clone());
+    if (n != "") {
+        return n;
+    }
+    let f = match e.clone() {
+    Expr::Field(fd) => { let fd = *fd; fd },
+    _ => tk_no_field(),
+};
+    if (f.name == "") {
+        return String::from("");
+    }
+    let b = fb_spell(f.target.clone());
+    if (b == "") {
+        return String::from("");
+    }
+    return (b.revl_concat(".")).revl_concat(&f.name);
+}
+
+fn fb_dropped_copy(m: &str) -> String {
+    if (m == "push") {
+        return String::from("list");
+    }
+    if ((m == "set") || (m == "remove")) {
+        return String::from("map");
+    }
+    return String::from("");
+}
+
+fn fb_dropped_call(c: CallN, scope: &[Bind], tys: Vec<Bind>) -> String {
+    let f = match c.target.clone() {
+    Expr::Field(fd) => { let fd = *fd; fd },
+    _ => tk_no_field(),
+};
+    if ((f.name == "") || (!is_builtin_method(&f.name))) {
+        return String::from("");
+    }
+    if fb_host_value(f.target.clone(), scope) {
+        return String::from("");
+    }
+    let ty = tk_infer(f.target.clone(), tys.clone()).ty;
+    if (((ty == "") || tk_wild(&ty)) || tk_is_host_family(&ty)) {
+        return String::from("");
+    }
+    let h = tkp_head(ty.clone());
+    if ((!value_method_head(&h)) && (h != "Value")) {
+        return String::from("");
+    }
+    let recv = fb_spell(f.target.clone());
+    let mut call = (String::from("this `").revl_concat(&f.name)).revl_concat("` call");
+    if (recv != "") {
+        call = (((String::from("`").revl_concat(&recv)).revl_concat(".")).revl_concat(&f.name)).revl_concat(&if (c.args.revl_length() > 0i64) { String::from("(…)`") } else { String::from("()`") });
+    }
+    let copy = fb_dropped_copy(&f.name);
+    if (copy == "") {
+        return tagged("DROPPED_VALUE", &(((call.revl_concat(" computes a value and this line drops it: `")).revl_concat(&f.name)).revl_concat("` changes nothing on its own")));
+    }
+    let who = if (recv == "") { String::from("its receiver") } else { (String::from("`").revl_concat(&recv)).revl_concat("`") };
+    return tagged("DROPPED_VALUE", &((((((call.revl_concat(" builds a new ")).revl_concat(&copy)).revl_concat(" and this line drops it: `")).revl_concat(&f.name)).revl_concat("` does not change ")).revl_concat(&who)));
+}
+
+fn fb_dropped(e: Expr, scope: &[Bind], tys: Vec<Bind>) -> String {
+    return match e {
+    Expr::Call(c) => { let c = *c; fb_dropped_call(c, scope, tys) },
+    _ => String::from(""),
+};
+}
+
 fn fb_walk(steps: &[FbStep], i: i64, scope: Vec<Bind>, tys: Vec<Bind>, ret: String) -> FbR {
     if (i >= steps.revl_length()) {
         return fb_clean(scope, tys);
@@ -21454,6 +21522,10 @@ fn fb_walk(steps: &[FbStep], i: i64, scope: Vec<Bind>, tys: Vec<Bind>, ret: Stri
         let lo = tk_low(s.value.clone(), tys.clone());
         if (lo != "") {
             return fb_type_refuse(lo, s.line, scope, tys);
+        }
+        let dv = fb_dropped(s.value.clone(), &scope, tys.clone());
+        if (dv != "") {
+            return fb_type_refuse(dv, s.line, scope, tys);
         }
         return fb_walk(steps, (i).checked_add(1i64).expect("revl: Int overflow"), scope, tys, ret);
     }
@@ -45775,6 +45847,12 @@ fn a_dotted_capability_token_on_a_non_emitting_method_admits() {
 }
 
 #[test]
+fn a_dropped_push_on_a_var_list_is_refused__dropped_value_() {
+    let v = admit_src(String::from("fn f() -> Int { var xs: List[Int] = []  xs.push(1)  return xs.length() }"));
+    assert!((v == "DROPPED_VALUE|`xs.push(…)` builds a new list and this line drops it: `push` does not change `xs`"));
+}
+
+#[test]
 fn a_duplicate_let_in_one_straight_line_scope_is_refused__g6_() {
     let v = admit_src(String::from("fn pick(x: Int) -> Int { let y = x  let y = 0  return y }"));
     assert!((v == "G6|`y` is already declared in this function"));
@@ -45842,6 +45920,11 @@ fn a_host_acquisition_released_by_its_own_verb_is_admitted() {
 fn a_host_acquisition_s_undo_that_is_not_its_release_is_refused() {
     let v = admit_src(String::from("service S { fn go(k: Str) -> Int }\ncomponent C provides s: S {\n  let store = effect Map.new() undo store.get(\"x\")\n  provide s { fn go(k) = 1 }\n}"));
     assert!((v == "G4|the `undo` of `let store = effect Map.new(...)` must release THAT handle: write `undo store.drop()`"));
+}
+
+#[test]
+fn a_host_map_s_remove_is_an_effect__not_a_dropped_value() {
+    assert!((admit_src(String::from("fn f(k: Str) -> Int { let m = Map.new()  m.insert(k, \"v\")  m.remove(k)  return 0 }")) == ""));
 }
 
 #[test]
