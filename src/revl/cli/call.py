@@ -30,6 +30,7 @@ import contextlib
 import json
 import os
 import re
+import signal
 import sys
 
 from ..errors import RevlError
@@ -132,8 +133,10 @@ def call_preflight(ir: dict, key: str, method: str, positional: list[str],
             names = [p.get("name") if isinstance(p, dict) else p for p in params]
             extra = sorted(set(args_json) - set(names))
             if extra:
-                raise CallRefused(f"{where}: no parameter named "
-                                  f"{', '.join(extra)}", extra[0], code=ARG_TYPE)
+                # the given key is never printed, only the declared names
+                raise CallRefused(f"{where}: no such parameter (parameters: "
+                                  f"{', '.join(map(str, names)) or 'none'})",
+                                  where, code=ARG_TYPE)
             # bound in declared order up to the first one not given; a gap is
             # then the missing argument `args_error` names
             values = []
@@ -255,6 +258,12 @@ def _run_gated(args) -> int:
                 return 1
             server.SESSION = session
             ok = False
+            interrupted = False
+            # SIGINT stops the call where it is (a raised KeyboardInterrupt,
+            # even in a body that blocks); the abort below then undoes the
+            # witnessed effects. The handler in force is put back after.
+            previous = signal.getsignal(signal.SIGINT)
+            signal.signal(signal.SIGINT, signal.default_int_handler)
             try:
                 acted = session.act(key, method, values, raw=True)
                 out, err = render_call_result(acted["result"])
@@ -267,6 +276,16 @@ def _run_gated(args) -> int:
                 err = f"error: {error}"
             except Exception as exc:  # noqa: BLE001 - the call's outcome
                 err = f"error: {key}.{method} raised {type(exc).__name__}: {exc}"
+            except KeyboardInterrupt:
+                # SIGINT during the call: abort, so the witnessed effects are
+                # undone, print no result and exit 130
+                interrupted = True
+                out = None
+                err = (f"error: interrupted; {key}.{method} was stopped and "
+                       "its witnessed effects undone, no result")
+            finally:
+                signal.signal(signal.SIGINT, previous if previous is not None
+                              else signal.default_int_handler)
             print(f"== call {key}.{method} done, "
                   f"{'committing' if ok else 'aborting'} ==")
             finish = _finish(server, ok)
@@ -282,7 +301,7 @@ def _run_gated(args) -> int:
             return 1
     if err is not None:
         print(err, file=sys.stderr, flush=True)
-        return 1
+        return 130 if interrupted else 1
     if out is not None:
         print(out, flush=True)
     return 0

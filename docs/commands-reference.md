@@ -1642,7 +1642,10 @@ Exit status: `0` for a value or an `Ok`; `1` for an `Err` (its payload on
 stderr, as text when it is a `Str`, as JSON otherwise), a call that raised, a
 refused admission, a failed boot or a residue at teardown; `2` for a refusal
 before boot; `130` when interrupted (SIGINT) during the call, which tears the
-composition down and prints no result.
+composition down and prints no result. A body that blocks finishes before the
+first Ctrl-C takes effect and its result is thrown away; a second Ctrl-C stops
+it where it is. Under `--gate` one Ctrl-C stops the call and aborts it, which
+undoes its witnessed effects.
 
 There is no approval gate by default: like `revl run`, `revl call` is an
 operator command and the operation's effects are kept, `Err` or not. `--wal` and

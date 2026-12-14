@@ -132,6 +132,45 @@ component C provides p: P {
 }
 """
 
+#: a witnessed file move, then a body that blocks: the gated call to stop
+GATED_NAP = """type Stash = { path: Str, bak: Str }
+type FsError = { code: Str }
+extern pure fn unstash(w: Stash) -> Unit = @py {
+    import os
+    if os.path.exists(w['bak']):
+        os.replace(w['bak'], w['path'])
+    return
+}
+extern witnessed[fs] fn stash_path(p: Str) -> Result[Stash, FsError]
+  undo unstash(result) = @py {
+    import os
+    bak = p + '.bak'
+    os.replace(p, bak)
+    return Ok({'path': p, 'bak': bak})
+}
+extern local fn nap(ms: Int) -> Int = @py {
+    import time
+    time.sleep(ms / 1000)
+    return ms
+}
+service G { emission fn stash_nap(p: Str, ms: Int) -> Int }
+component C provides g: G {
+  provide g {
+    fn stash_nap(p, ms) {
+      effect stash_path(p)
+      let n = nap(ms)
+      return n
+    }
+  }
+}
+"""
+
+#: polymorphic recursion: each level names the type at a bigger argument
+POLY = """type Lst[T] = { head: T, next: Opt[Lst[List[T]]] }
+service S { fn count(xs: Lst[Int]) -> Int }
+component C provides s: S { provide s { fn count(xs) = 1 } }
+"""
+
 DEADLINE_S = 120
 LOADED = "== load composition =="
 
@@ -288,33 +327,103 @@ def test_a_malformed_argument_is_not_echoed(tmp_path):
     assert "hunter2" not in proc.stdout + proc.stderr
 
 
-def test_an_interrupt_tears_down_prints_no_result_and_exits_130(tmp_path):
+
+
+def _start(tmp_path, source: str, *argv, live: bool = True) -> subprocess.Popen:
+    """`revl call` started in the background. With `live`, returned once the
+    composition is live and the call is running (stderr read up to `LOADING
+    -> ACTIVE`); without it, at once (the gated path streams no trace)."""
     rvl = tmp_path / "op.rvl"
-    rvl.write_text(NAP, encoding="utf-8")
+    rvl.write_text(source, encoding="utf-8")
     env = {**os.environ,
            "PYTHONPATH": os.pathsep.join(
                p for p in (str(ROOT / "src"), os.environ.get("PYTHONPATH", ""))
                if p)}
     proc = subprocess.Popen(
-        [sys.executable, "-P", "-m", "revl", "call", str(rvl), "p.nap", "8000"],
+        [sys.executable, "-P", "-m", "revl", "call", str(rvl), *argv],
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
         stderr=subprocess.PIPE, text=True, cwd=str(tmp_path), env=env)
-    # wait until the composition is live and the call is running
     seen = []
     deadline = time.monotonic() + DEADLINE_S
-    while time.monotonic() < deadline:
+    while live and time.monotonic() < deadline:
         line = proc.stderr.readline()
         if not line:
             break
         seen.append(line)
         if "LOADING -> ACTIVE" in line:
             break
-    assert any("LOADING -> ACTIVE" in s for s in seen), "".join(seen)
-    time.sleep(1.0)
+    if live:
+        assert any("LOADING -> ACTIVE" in s for s in seen), "".join(seen)
+        time.sleep(1.0)
+    proc.seen = "".join(seen)
+    return proc
+
+
+def test_one_interrupt_discards_the_result_and_exits_130(tmp_path):
+    proc = _start(tmp_path, NAP, "p.nap", "2500")
     proc.send_signal(signal.SIGINT)
     out, err = proc.communicate(timeout=DEADLINE_S)
-    err = "".join(seen) + err
+    err = proc.seen + err
     assert proc.returncode == 130, (out, err)
     assert out == "", out
     assert "UNLOADING -> DISPOSED" in err, err
     assert "interrupted" in err, err
+
+
+def test_a_second_interrupt_stops_a_blocking_body_at_once(tmp_path):
+    proc = _start(tmp_path, NAP, "p.nap", "30000")
+    began = time.monotonic()
+    proc.send_signal(signal.SIGINT)
+    time.sleep(0.3)
+    proc.send_signal(signal.SIGINT)
+    out, err = proc.communicate(timeout=DEADLINE_S)
+    elapsed = time.monotonic() - began
+    err = proc.seen + err
+    assert elapsed < 2.0, (elapsed, err)
+    assert proc.returncode == 130, (out, err)
+    assert out == "", out
+    assert "UNLOADING -> DISPOSED" in err, err
+
+
+def test_an_interrupted_gated_call_undoes_its_witnessed_effects(tmp_path):
+    target = tmp_path / "artifact.txt"
+    target.write_text("deliverable", encoding="utf-8")
+    proc = _start(tmp_path, GATED_NAP, "g.stash_nap", str(target), "30000",
+                  "--gate", "--wal", str(tmp_path / "call.wal"), live=False)
+    # the move has happened before the body blocks
+    deadline = time.monotonic() + DEADLINE_S
+    while target.exists() and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert (tmp_path / "artifact.txt.bak").exists()
+    time.sleep(0.5)
+    began = time.monotonic()
+    proc.send_signal(signal.SIGINT)
+    out, err = proc.communicate(timeout=DEADLINE_S)
+    assert time.monotonic() - began < 5.0, err
+    assert proc.returncode == 130, (out, err)
+    assert out == "", out
+    assert "Traceback" not in err, err
+    assert target.read_text(encoding="utf-8") == "deliverable"
+    assert not (tmp_path / "artifact.txt.bak").exists()
+
+
+def test_a_polymorphically_recursive_type_is_walked_without_overflow(tmp_path):
+    proc = _call(tmp_path, "s.count", '{"head": 1, "next": null}', "--quiet",
+                 source=POLY)
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)
+    assert "RecursionError" not in proc.stderr, proc.stderr
+    assert proc.stdout == "1\n", proc.stdout
+
+
+def test_an_unknown_parameter_name_is_never_printed(tmp_path):
+    secret = "aHVudGVyMg=="
+    proc = _call(tmp_path, "s.plain", "--arg", f"{secret}=1",
+                 source=NESTED_SECRET)
+    assert proc.returncode == 2, (proc.stdout, proc.stderr)
+    assert "no such parameter" in proc.stderr and "n" in proc.stderr
+    assert "aHVudGVy" not in proc.stdout + proc.stderr
+    proc = _call(tmp_path, "s.plain", "--args-json", "-",
+                 source=NESTED_SECRET, stdin='{"n": 1, "%s": 2}' % secret)
+    assert proc.returncode == 2, (proc.stdout, proc.stderr)
+    assert "no such parameter" in proc.stderr, proc.stderr
+    assert "aHVudGVy" not in proc.stdout + proc.stderr

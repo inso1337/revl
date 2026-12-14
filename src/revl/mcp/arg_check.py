@@ -35,7 +35,6 @@ The first mismatch is reported with the method, the parameter and the path:
 from __future__ import annotations
 
 import dataclasses
-import re
 
 from ..type_schema import _parse_type
 
@@ -265,7 +264,6 @@ class CliArgError(ValueError):
 
 
 _SCALAR_PARSERS = {"Int", "Float", "Bool", "Str", "Bytes"}
-_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
 def _is_secret(param, types=None) -> bool:
@@ -279,22 +277,26 @@ def _is_secret(param, types=None) -> bool:
 
 
 def reaches_secret(type_name: str, types: dict, seen=None) -> bool:
-    """True when a value of `type_name` can hold a `Secret`. Declared types
-    are followed with their type arguments bound; a recursive type is walked
-    once (`seen`)."""
+    """True when a value of `type_name` can hold a `Secret`.
+
+    A `Secret` is found in the type itself or in a type argument. Otherwise a
+    declared type is walked as declared, with its parameters left unbound: an
+    argument that holds no secret cannot put one there, so binding them would
+    add nothing, and a polymorphically recursive type (`Lst[T]` naming
+    `Lst[List[T]]`) would grow without end. `seen` holds the declared names
+    already walked, so every recursive type is walked once."""
     if not type_name:
         return False
     seen = set() if seen is None else seen
-    if type_name in seen:
-        return False
-    seen.add(type_name)
     head, targs = _parse_type(type_name)
     if head == "Secret":
         return True
     if any(reaches_secret(a, types, seen) for a in targs):
         return True
+    if head in seen:
+        return False
+    seen.add(head)
     spec = types.get(head)
-    spec = _instantiate(spec, targs) if spec else None
     if not spec:
         return False
     if spec.get("kind") == "record":
@@ -355,10 +357,9 @@ def parse_cli_args(params, positional, named=None, types=None) -> list:
         if not eq:
             raise CliArgError("--arg expects NAME=VALUE")
         if name not in names:
-            # the text before `=` is named only when it reads as a name: a
-            # mistyped `--arg` may be a value, and a value is never echoed
-            said = f" {name!r}" if _NAME.fullmatch(name) else ""
-            raise CliArgError(f"no parameter named{said} (parameters: "
+            # the given name is never printed: a mistyped `--arg` may be a
+            # value, and a value is never echoed
+            raise CliArgError(f"no such parameter (parameters: "
                               f"{', '.join(map(str, names)) or 'none'})")
         index = names.index(name)
         if index in bound:

@@ -3070,19 +3070,38 @@ class _Driver:
 
         `asyncio.run`'s own SIGINT handler only cancels the main task, and a
         call that finishes anyway would print its result and exit 0. Here the
-        interrupt is recorded where it lands, even inside a blocking host body,
-        the call's task is cancelled, and the result is discarded. The handler
-        is put back before teardown, so the residue check sees the baseline."""
+        first SIGINT is recorded and the call's task cancelled: an async body
+        stops at its next await, and a body that blocks runs on until it
+        returns, when its result is thrown away. A second SIGINT puts the
+        previous handler back and raises `KeyboardInterrupt` where the body is
+        running, so a hung body can still be stopped. Either way the caller
+        tears down and prints no result. The handler is put back before
+        teardown, so the residue check sees the baseline."""
         loop = asyncio.get_running_loop()
-        task = asyncio.ensure_future(self._call_once_body(key, method, args))
-        interrupted = False
+        state = {"interrupts": 0}
+
+        async def guarded():
+            try:
+                return await self._call_once_body(key, method, args)
+            except KeyboardInterrupt:
+                return None, None
+
+        task = asyncio.ensure_future(guarded())
+        installed = False
+        previous = None
+
+        def restore():
+            signal.signal(signal.SIGINT, previous if previous is not None
+                          else signal.default_int_handler)
 
         def on_sigint(_signum, _frame):
-            nonlocal interrupted
-            interrupted = True
-            loop.call_soon_threadsafe(task.cancel)
+            state["interrupts"] += 1
+            if state["interrupts"] == 1:
+                loop.call_soon_threadsafe(task.cancel)
+                return
+            restore()
+            raise KeyboardInterrupt
 
-        installed = False
         try:
             previous = signal.getsignal(signal.SIGINT)
             signal.signal(signal.SIGINT, on_sigint)
@@ -3092,15 +3111,14 @@ class _Driver:
         try:
             try:
                 out, err = await task
-            except asyncio.CancelledError:
-                if not interrupted:
+            except (asyncio.CancelledError, KeyboardInterrupt):
+                if not state["interrupts"]:
                     raise
                 out = err = None
         finally:
             if installed:
-                signal.signal(signal.SIGINT, previous if previous is not None
-                              else signal.default_int_handler)
-        if interrupted:
+                restore()
+        if state["interrupts"]:
             return None, None, True
         return out, err, False
 
