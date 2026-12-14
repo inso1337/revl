@@ -6188,7 +6188,7 @@ class Parser:
                                       f"(layer `{layer}`)")
             seen.add(field_name)
             self.expect(":")
-            out.append((field_name, self.row_config_value(), fline))
+            out.append((field_name, self.row_config_value(field_name), fline))
             if self.at(","):
                 self.next()
         self.expect("}")
@@ -6563,7 +6563,7 @@ class Parser:
                 raise self.err(fline, f"duplicate config field `{field_name}` on row `@{label}`")
             seen.add(field_name)
             self.expect(":")
-            out.append((field_name, self.row_config_value(), fline))
+            out.append((field_name, self.row_config_value(field_name), fline))
             if self.at(","):
                 self.next()
         self.expect("}")
@@ -6641,6 +6641,15 @@ class Parser:
                      f"move `{fname}` into `boot component {owner or '<Boot>'}`'s config "
                      "block, or drop the bound (item 350)",
             )
+        return self._bound_spec(fname)
+
+    def _bound_spec(self, fname: str) -> dict:
+        """`under "<prefix>"` or `in [lit, ...]`, lowered to the bound dict
+        (`{"kind": "under", "prefix"}` / `{"kind": "in", "values"}`). The one
+        parse of the bound grammar: a boot config field's bound
+        (`_config_bound`) and a row config list item (`row_config_value`,
+        issue #3511) both read it here."""
+        tok = self.peek()
         if self.at("ident", "under"):
             self.next()
             prefix = self.expect("string", what="a path prefix string after `under`").value
@@ -6666,18 +6675,38 @@ class Parser:
             )
         return {"kind": "in", "values": values}
 
-    def row_config_value(self):
-        """A row config value: a literal, or `[literal, ...]` (issue #3357).
+    def row_config_value(self, fname: str = "?"):
+        """A row config value: a literal, or `[item, ...]` (issue #3357).
 
-        Lists of scalar literals only, no nesting and no expressions; the list
-        is checked element-wise against the field's declared `List[T]` at
-        resolution (`composition._row_value_type`)."""
+        A list item is a scalar literal, or a bound in the boot contract's
+        grammar, `under "<prefix>"` or `in [lit, ...]` (issue #3511), lowered
+        by the same `_bound_spec`. No other nesting and no expressions; the
+        list is checked element-wise against the field's declared `List[T]` at
+        resolution (`composition._row_value_type`, where a bound is a
+        `Bound`).
+
+        A row's `under` prefix must be absolute: a row config has no directory
+        a relative prefix could be read against, and a host that read it
+        against a working directory the program chooses would admit what the
+        row never named."""
         if not self.at("["):
             return self.literal()
         self.next()
         values = []
         while not self.at("]"):
-            values.append(self.literal())
+            if self.at("ident", "under") or self.at("kw", "in"):
+                tok = self.peek()
+                bound = self._bound_spec(fname)
+                if bound["kind"] == "under" and not bound["prefix"].startswith("/"):
+                    raise self.err(
+                        tok.line,
+                        f'config field `{fname}` declares `under "{bound["prefix"]}"`, '
+                        "a relative prefix",
+                        hint="a row's `under` prefix is an absolute path: write it "
+                             "from `/` (issue #3511)")
+                values.append(bound)
+            else:
+                values.append(self.literal())
             if self.at(","):
                 self.next()
         self.expect("]")

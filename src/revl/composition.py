@@ -496,6 +496,20 @@ def _variant_wire_type(value: object, declared: str | None,
     return f'variant wire tag {{"$kind": {kind!r}}}'
 
 
+def _is_bound(value: object) -> bool:
+    """A bound in the boot contract's grammar as `Parser._bound_spec` lowers
+    it, `{"kind": "under", "prefix"}` or `{"kind": "in", "values"}` (issue
+    #3511). It types as `Bound`, so a field declared `List[Bound]` takes a
+    list of them and nothing else."""
+    if not isinstance(value, dict):
+        return False
+    if value.get("kind") == "under":
+        return set(value) == {"kind", "prefix"} and isinstance(value["prefix"], str)
+    if value.get("kind") == "in":
+        return set(value) == {"kind", "values"} and isinstance(value["values"], list)
+    return False
+
+
 def _row_value_type(value: object, declared: str | None,
                     types: dict | None = None) -> str | None:
     """Surface type of a row config value, for the check against `declared`.
@@ -508,6 +522,8 @@ def _row_value_type(value: object, declared: str | None,
     scalar type. A dict against a variant-declared field is the wire tag
     (issue #3595)."""
     if not isinstance(value, list):
+        if _is_bound(value):
+            return "Bound"
         scalar = _config_default_type(value)
         if scalar is not None:
             return scalar
@@ -520,7 +536,8 @@ def _row_value_type(value: object, declared: str | None,
     if inner.startswith("List[") and inner.endswith("]"):
         elem = inner[len("List["):-1]
     for item in value:
-        got = _config_default_type(item) or _variant_wire_type(item, elem, types)
+        got = ("Bound" if _is_bound(item) else
+               _config_default_type(item) or _variant_wire_type(item, elem, types))
         if got is not None and (elem is None or not compatible(elem, got)):
             return f"List[{got}]"
     return f"List[{elem or '?'}]"

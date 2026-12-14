@@ -93,6 +93,213 @@ pub extern emission fn sh(cmd: Str) -> Str
   = @py { import revl_shell_host; return revl_shell_host.run_opaque(cmd) }
   = @ts { return (globalThis as any).__revlShell.runOpaque(cmd) }
 
+// ------------------------------------------------------------- argv runs (#3511)
+// `sh` is one shell string in and text out. `Procs` runs a host command as an
+// argv list, with its environment and working directory stated, a required time
+// bound, and an outcome that tells an exit code from a signal from the bound;
+// `start` gives a handle on a running child. `ProcHost` provides it: a row
+//
+//     row @proc from "stdlib/shell.rvl" provides proc
+//       config { allow: [in ["pytest"], under "/usr/bin/"], cwd_under: "/srv/app" }
+//
+// with a consumer that writes `requires proc: Procs`.
+//
+// The gates, both before anything is forked:
+//   * every verb is one `emission[proc.*]` token a policy grants or denies and
+//     `revl audit` shows as a crossing, `start` included;
+//   * the row's `allow` bounds argv[0], written in the boot contract's bound
+//     grammar: `under "<prefix>"` admits a path inside that absolute prefix
+//     (the boot contract's lexical rule, so `..` never climbs out), and
+//     `in [...]` admits exactly the names or absolute paths listed. A relative
+//     `under` prefix is refused when the row is parsed, and a relative argv[0]
+//     with a `/` in it is always refused. A bare name is looked up on the
+//     absolute entries of the PATH of the process running revl, never on the
+//     PATH the command gives its child, and the absolute path found is what
+//     runs. `allow` has no default: the row names it, and `[]` admits nothing,
+//     so composing the row is not itself a grant. An argv[0] outside it is
+//     `Err`.
+//
+// What a command gets, and nothing else:
+//   * argv is passed as a list and never joined into a shell line; a program
+//     that wants a shell names one (`["sh", "-c", ...]`) and `allow` admits it;
+//   * `env` is the child's environment when `inherit_env` is false; when true
+//     it is laid over the parent's;
+//   * `cwd` is the child's working directory, an absolute path; "" means the
+//     row's `cwd_under`, and with both empty the command is refused (the
+//     parent's is never taken silently); with `cwd_under` set, `cwd` must be
+//     under it once both are resolved, symlinks included;
+//   * stdin is closed (`/dev/null`);
+//   * `timeout_ms` is required, above 0 and at most 24 hours: there is no
+//     unbounded run.
+//
+// Lifetime: every child is the leader of its own session and process group,
+// and is signalled as a group, so the children of `["sh", "-c", ...]` die with
+// it. `run` kills the group when its bound runs out (`TimedOut`) and, when the
+// leader ends first, kills what it left behind before returning. A started
+// child also dies at its bound. The row owns every child: `proc_close` is the
+// one undo of its `acquire`, so teardown, abort and E-stop end them (TERM to
+// each live group, a grace period, KILL). A group with a live member at that
+// point, its leader running or already reaped, is teardown residue: it is
+// reported, then killed.
+//
+// Output: each stream is drained as it comes (a child nobody reads never
+// blocks on a full pipe) and holds at most 16 MiB not yet consumed; bytes past
+// that are dropped and one closing line says how many. `read_out` consumes a
+// started child's stdout incrementally; `wait`'s outcome carries what was not
+// consumed yet. Once `wait` has returned a child's outcome the table forgets
+// it (unless members of its group are still alive, which keeps it for the
+// teardown's residue check), so a second `wait` is `None`.
+//
+// Known limit: a child that leaves its process group (a double fork with
+// `setsid`, the classic daemon) is beyond the group signals and is not seen as
+// residue.
+//
+// Known limit: `allow` prefixes are checked on the path as written, without
+// following symlinks, so a symlink inside an `under` directory runs whatever it
+// points to. Keep only trusted entries in an allowed directory.
+//
+// Known limit: `cwd` is resolved and checked, then the child changes into it.
+// Something else writing inside `cwd_under` (a started child, say) could swap a
+// directory for a symlink in between and lead the child's cwd out.
+
+pub type Cmd = {
+  argv: List[Str],
+  cwd: Str,
+  env: Map[Str, Str],
+  inherit_env: Bool,
+  timeout_ms: Int,
+  merge_err: Bool,
+}
+
+// How a child ended: its exit code, the signal that ended it, or its bound.
+pub type Ended = Exited(Int) | Signaled(Int) | TimedOut
+
+pub type Outcome = { ended: Ended, out: Str, err: Str, ms: Int }
+
+// The cases carry a `Sig` prefix: a case name is one symbol per tier, so a bare
+// `Term` or `Stop` would clash with a consumer's own `Term` that imports only
+// `sh` from this module.
+pub type Sig = SigTerm | SigKill | SigStop | SigCont
+
+// One `allow` entry: a bound in the boot contract's grammar, as the row writes
+// it (`under "/usr/bin/"`, `in ["pytest"]`) and the compiler lowers it:
+// `kind` "under" with `prefix`, or "in" with `values`.
+pub type Bound = { kind: Str, prefix: Str, values: List[Str] }
+
+pub service Procs {
+  // Run one command to its end or its bound.
+  emission[proc.run] fn run(cmd: Cmd) -> Result[Outcome, Str]
+  // Run every command, at most `at_most` at once; results in the order asked.
+  emission[proc.run] fn run_all(cmds: List[Cmd], at_most: Int) -> List[Result[Outcome, Str]]
+  // Start a child; the Int is its id in the row's table.
+  emission[proc.start] fn start(cmd: Cmd) -> Result[Int, Str]
+  // Signal a started child's whole group. False: unknown, or nothing left.
+  emission[proc.signal] fn signal(child: Int, s: Sig) -> Bool
+  // Wait at most `timeout_ms` for a started child. None: still running.
+  emission[proc.wait] fn wait(child: Int, timeout_ms: Int) -> Opt[Outcome]
+  // Consume up to `most` bytes of a started child's stdout.
+  emission[proc.wait] fn read_out(child: Int, most: Int) -> Str
+}
+
+// One answer as the host hands it over. `kind` is "exited", "signaled" or
+// "timed_out"; `ok` false carries the refusal in `why`; `done` false from
+// `wait` means still running.
+type Raw = { ok: Bool, why: Str, kind: Str, code: Int, out: Str, err: Str,
+             ms: Int, child: Int, done: Bool }
+
+fn ended_of(r: Raw) -> Ended {
+  if (r.kind == "signaled") { return Signaled(r.code) }
+  if (r.kind == "timed_out") { return TimedOut }
+  return Exited(r.code)
+}
+
+fn outcome_of(r: Raw) -> Outcome {
+  return { ended: ended_of(r), out: r.out, err: r.err, ms: r.ms }
+}
+
+fn result_of(r: Raw) -> Result[Outcome, Str] {
+  if (r.ok) { return Ok(outcome_of(r)) }
+  return Err(r.why)
+}
+
+fn results_of(raws: List[Raw]) -> List[Result[Outcome, Str]] {
+  var out = []
+  for (r of raws) {
+    out = out.push(result_of(r))
+  }
+  return out
+}
+
+fn sig_str(s: Sig) -> Str {
+  return match s {
+    SigTerm => "Term",
+    SigKill => "Kill",
+    SigStop => "Stop",
+    SigCont => "Cont",
+  }
+}
+
+// `Table` is an opaque handle: the row's children and its bounds.
+pub type Table = Opaque
+
+extern acquire fn proc_open(allow: List[Bound], cwd_under: Str) -> Table undo proc_close(result)
+  = @py { from revl_shell_host import open_table; return open_table(allow, cwd_under) }
+  = @ts ref openTable from "../backends/typescript/revl_shell_host_ts.ts"
+// Ends every child of the table. An `acquire` with a `settled()` undo, not a
+// `pure` fn: it signals host processes, so it is an effect.
+extern acquire fn proc_close(t: Table) -> Unit undo settled()
+  = @py { from revl_shell_host import close_table; return close_table(t) }
+  = @ts ref closeTable from "../backends/typescript/revl_shell_host_ts.ts"
+extern pure fn settled() -> Unit
+  = @py { return None }
+  = @ts ref settled from "../backends/typescript/revl_shell_host_ts.ts"
+
+extern emission[proc.run] fn proc_run(t: Table, cmd: Cmd) -> Raw
+  = @py { from revl_shell_host import run_argv; return run_argv(t, cmd) }
+  = @ts ref runArgv from "../backends/typescript/revl_shell_host_ts.ts"
+extern emission[proc.run] fn proc_run_all(t: Table, cmds: List[Cmd], at_most: Int) -> List[Raw]
+  = @py { from revl_shell_host import run_all; return run_all(t, cmds, at_most) }
+  = @ts ref runAll from "../backends/typescript/revl_shell_host_ts.ts"
+extern emission[proc.start] fn proc_start(t: Table, cmd: Cmd) -> Raw
+  = @py { from revl_shell_host import start; return start(t, cmd) }
+  = @ts ref start from "../backends/typescript/revl_shell_host_ts.ts"
+extern emission[proc.signal] fn proc_signal(t: Table, child: Int, s: Str) -> Bool
+  = @py { from revl_shell_host import signal; return signal(t, child, s) }
+  = @ts ref signal from "../backends/typescript/revl_shell_host_ts.ts"
+extern emission[proc.wait] fn proc_wait(t: Table, child: Int, timeout_ms: Int) -> Raw
+  = @py { from revl_shell_host import wait; return wait(t, child, timeout_ms) }
+  = @ts ref wait from "../backends/typescript/revl_shell_host_ts.ts"
+extern emission[proc.wait] fn proc_read_out(t: Table, child: Int, most: Int) -> Str
+  = @py { from revl_shell_host import read_out; return read_out(t, child, most) }
+  = @ts ref readOut from "../backends/typescript/revl_shell_host_ts.ts"
+
+component ProcHost provides proc: Procs {
+  config { allow: List[Bound], cwd_under: Str = "" }
+  let table = effect proc_open(config.allow, config.cwd_under) undo proc_close(table)
+  provide proc {
+    fn run(cmd) {
+      let r = emit proc_run(table, cmd)
+      return result_of(r)
+    }
+    fn run_all(cmds, at_most) {
+      let raws = emit proc_run_all(table, cmds, at_most)
+      return results_of(raws)
+    }
+    fn start(cmd) {
+      let r = emit proc_start(table, cmd)
+      if (r.ok) { return Ok(r.child) }
+      return Err(r.why)
+    }
+    fn signal(child, s) = emit proc_signal(table, child, sig_str(s))
+    fn wait(child, timeout_ms) {
+      let r = emit proc_wait(table, child, timeout_ms)
+      if (r.ok && r.done) { return Some(outcome_of(r)) }
+      return None
+    }
+    fn read_out(child, most) = emit proc_read_out(table, child, most)
+  }
+}
+
 // ------------------------------------------------------------------------ the classifier
 // The pure verdict. `Any` is the plan record — inspect it with the accessors
 // below (or the stdlib/value.rvl accessors for the nested `ops`). PURE: no IO,
