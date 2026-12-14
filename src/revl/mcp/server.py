@@ -588,19 +588,18 @@ def _nul_path_refusal(name: str | None, arguments: dict) -> dict | None:
     noun = "path" if len(invalid) == 1 else "paths"
     verb = "contains" if len(invalid) == 1 else "contain"
     named = ", ".join(repr(path) for path in invalid)
-    diagnostic = {
+    refusal = {"ok": False, "diagnostics": [{
         "severity": "error", "code": "REVL", "category": "admission",
         "message": (f"refused: {noun} {named} {verb} a NUL byte and "
                     "cannot name a filesystem path"),
         "hint": "Remove NUL bytes from path values and retry; nothing was read or written",
-    }
+    }], "note": "nothing was read, compiled or loaded"}
     module_key = next((path for path in invalid if path in module_keys), None)
     if module_key is not None:
-        diagnostic.update(
+        refusal["diagnostics"][0].update(
             code="G2", fix="send the module under a key with no NUL byte",
             plain=_plain("G2", "nul_key", module_key.replace("\0", "\\0")))
-    return {"ok": False, "diagnostics": [diagnostic],
-            "note": "nothing was read, compiled or loaded"}
+    return refusal
 
 
 def _jail_refusal(arguments: dict, name: str | None = None) -> dict | None:
