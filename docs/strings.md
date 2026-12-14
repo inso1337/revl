@@ -177,16 +177,24 @@ code-point order, so it matches the reference on the boundary above (issue
 A plain double-quoted string `"..."` has exactly **two escape sequences** (item
 183): `\"` is a literal `"`, and `\\` is one literal `\`. So `"a\"b"` is the
 three characters `a`, `"`, `b`, and `"a\\b"` is the three characters `a`, `\`,
-`b`. Every other backslash sequence stays verbatim: `"a\nb"` is the four
-characters `a`, `\`, `n`, `b` (a backslash and an `n`), not a newline.
+`b`. A `\n`, `\t` or `\r` is refused (below); every other backslash sequence
+stays verbatim, so `"\d+"` is the three characters `\`, `d`, `+`.
 
-**Migrating ahead of the `\n` refusal (issue #3434).** A plain string holding
-`\n`, `\t` or `\r` is planned to draw a refusal, because its author almost
-always meant a line break, a tab or a carriage return and got a backslash and
-a letter. Rewrite each one by what it meant. If you meant the two characters
+**`\n`, `\t` and `\r` are refused (issue #3434).** A plain `"..."` or `'...'`
+string holding `\n`, `\t` or `\r` is a compile error with code
+`FALSE_ESCAPE`, naming the line and the column of the backslash. Before, it
+compiled to a backslash and a letter, when its author almost always meant a
+line break, a tab or a carriage return:
+
+```
+error: f.rvl:3: a plain string holds `\n` at column 30, which is a backslash and an `n`, not a line break
+  write the line break itself inside a backtick template spanning two lines, or `str_newline()` from stdlib/str.rvl, or a `"""..."""` block; for a literal backslash and `n` write `\\n` (docs/strings.md)
+```
+
+To migrate, rewrite each one by what it meant. If you meant the two characters
 (an emitter writing `\n` into generated source, a Windows path `"C:\\new"`, a
 regex `"\\t+"`), write `\\n`, `\\t` or `\\r`: the text is the same, so nothing
-changes. If you meant the control character, the code is wrong today: use
+changes. If you meant the control character, the old text never held it: use
 `str_newline()`, `str_tab()` or `str_char(13)` from stdlib/str.rvl (`str_crlf()`
 for CR LF), `c.is_space()` to test for whitespace, a backtick template spanning
 two lines, or a `"""..."""` block. Host bodies (`@py { ... }`, `@ts { ... }` and
