@@ -10,7 +10,7 @@ clean, so a one-hop helper `wash(x) { return endorse[web](x, ...) }` looked to
 every call site like a TOTAL sanitizer for all origins. `fs`/`secret`/... data
 laundered through it into an absolute-refusal shell sink and compiled clean.
 
-  * Finding 1 (CRITICAL): the signature is now origin-aware (`_Signature.clears`).
+  * Finding 1 (CRITICAL): the signature is now origin-aware (`_Signature.endorsed`).
     A `endorse[web]` helper clears only `web`; a cross-origin argument still
     refuses at the sink, across a plain call AND a service-operation boundary.
   * Finding 2 (HIGH): a top-level `fn` declassifier folds its downgrade onto the
