@@ -333,6 +333,31 @@ OTHER_CODES = {
         "fix": "re-run `revl_check` and pass the `repairId` its refusal "
                "returns",
     },
+    "FILES_CONTENT_WITHOUT_FILES": {
+        "category": "usage",
+        "guarantee": "`files_content` only gives text for entries of `files`, "
+                     "and `files` alone carries the names and the order",
+        "meaning": "the call sent `files_content` and no `files`, so the texts "
+                   "have no order and no candidate to stand for",
+        "fix": "list the files, in order, in `files` beside `files_content`",
+    },
+    "SOURCE_WITH_FILES_NOT_HELD": {
+        "category": "usage",
+        "guarantee": "a composition the session keeps is replayed from the "
+                     "one form it was admitted from",
+        "meaning": "`source` and `files` together were sent to a verb that "
+                   "keeps its result (load, admit, swap, ship); they compile "
+                   "together only on the check verbs",
+        "fix": "send the inline text as one more `files` entry with its text "
+               "in `files_content`, or drop `source` or `files`",
+    },
+    "FILES_CONTENT_KEY_NOT_IN_FILES": {
+        "category": "usage",
+        "guarantee": "every `files_content` key is a path `files` lists",
+        "meaning": "a `files_content` key names a path the call's `files` "
+                   "does not list, so its text has no place in the compile",
+        "fix": "add the path to `files`, or drop it from `files_content`",
+    },
     "MCP-IDENTITY": {
         "category": "identity",
         "guarantee": "every answer comes from the revision the client pinned",

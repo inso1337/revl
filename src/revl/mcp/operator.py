@@ -37,6 +37,7 @@ safeguard, not a new default.
 from __future__ import annotations
 
 import json
+import os
 import re
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
@@ -1247,10 +1248,12 @@ def _compile_candidate(arguments: dict, manifest: dict | None = None,
     from ..errors import RevlError as _RevlError  # noqa: PLC0415
 
     from .server import (AUTHORING,  # noqa: PLC0415  (cycle)
-                         _refuse_provider_displacement)
+                         _refuse_provider_displacement, candidate_modules)
 
     providers = dict(AUTHORING.providers or {})
-    modules = arguments.get("modules") or {}
+    # issue #3477: a `files` entry's `files_content` text rides here too, so
+    # the targets are derived from the text the handler compiles
+    modules = candidate_modules(arguments) or {}
     try:
         # issue #2763: the same refusal as the handler's own compile, so a
         # module at a provider's file derives no target set (fail closed)
@@ -1258,12 +1261,23 @@ def _compile_candidate(arguments: dict, manifest: dict | None = None,
         _refuse_provider_displacement(modules, providers)
         merged = dict(providers)
         merged.update(modules)
-        if arguments.get("source") is not None:
-            return compile_source(arguments["source"], "<candidate>.rvl",
+        source = arguments.get("source")
+        files = list(arguments.get("files") or ())
+        if source is not None and not files:
+            return compile_source(source, "<candidate>.rvl",
                                   manifest=manifest, replacing=replacing,
                                   modules=merged or None)
-        if arguments.get("files"):
-            return compile_files(list(arguments["files"]), manifest=manifest,
+        if files and (source is not None or arguments.get("files_content")):
+            # the handler's additive shape: inline text first, then `files`
+            texts = {os.path.abspath(p): t for p, t in merged.items()}
+            if source is not None:
+                candidate = os.path.abspath("<candidate>.rvl")
+                texts[candidate] = source
+                files.insert(0, candidate)
+            return compile_files(files, manifest=manifest,
+                                 replacing=replacing, sources=texts)
+        if files:
+            return compile_files(files, manifest=manifest,
                                  replacing=replacing)
     except _RevlError:
         return None

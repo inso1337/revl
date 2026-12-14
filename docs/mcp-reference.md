@@ -45,13 +45,27 @@ in one small answer, instead of re-reading `revl_state` (issue #2854).
 ## How to read this
 
 **Source input.** Every verb that takes a candidate composition accepts the
-same three-way input, and you pass exactly one form:
+same input. `source` and `files` may be combined on the verbs that only
+check (the inline text compiles first, then `files` in order); a verb whose
+result the session keeps (`revl_load`, `revl_admit`, `revl_swap`, `revl_ship`)
+refuses the pair (`SOURCE_WITH_FILES_NOT_HELD`), so send the inline text as a
+`files` entry with `files_content` there. `files_content` is text for `files`;
+`modules` is only for `use`:
 
 - `source` - inline `.rvl` text (use this for a generated component; it is
   never written to disk).
 - `files` - an array of `.rvl` paths, absolute or relative. A relative path
   resolves against the operator's sanctioned root(s), not the server's cwd; an
   absolute one outside every root is refused.
+- `files_content` - in-memory text for entries of `files`, keyed by the path
+  as written in `files` (a relative key resolves against the sanctioned root,
+  as `files` do). An entry with text here is compiled from it and never read
+  from disk; the others are read from disk as before. `files` keeps the order,
+  and the files compile together as one program, as `revl compile a.rvl
+  b.rvl` takes them, with no `use` between them. `files_content` without
+  `files` is refused (`FILES_CONTENT_WITHOUT_FILES`), and so is a key `files`
+  does not list (`FILES_CONTENT_KEY_NOT_IN_FILES`). The text arrived over the
+  transport, so it compiles under the authoring trust as `source` does.
 - `modules` - in-memory sources for `use` imports, keyed by the path the import
   names, so a multi-module candidate is checked without touching the
   filesystem.
@@ -172,6 +186,8 @@ emit.
 | `BAD_TIMEOUT` | usage | the timeout was not a positive number of seconds |
 | `DRAFT_HELD` | usage | a candidate was sent while an edit draft is held; checking it would replace the working set the draft is filling |
 | `EMPTY_SELECTION` | usage | the test selection was empty, so a run over nothing would read as green |
+| `FILES_CONTENT_KEY_NOT_IN_FILES` | usage | a `files_content` key names a path the call's `files` does not list, so its text has no place in the compile |
+| `FILES_CONTENT_WITHOUT_FILES` | usage | `files_content` gives in-memory text for entries of `files`, and the call listed no `files` for it to stand for |
 | `INTERNAL_REFUSED` | internal | the verb failed while answering |
 | `LEASE_REFUSED` | lease | another operator holds a lease on a component this call would replace |
 | `MODULES_WITHOUT_CANDIDATE` | usage | `modules` are the in-memory `use` imports of a candidate and do not name a candidate by themselves |
@@ -183,6 +199,7 @@ emit.
 | `RUNTIME_REFUSED` | runtime | the verb's runtime could not do what the call asked |
 | `SESSION_REFUSED` | session | the call did not fit the state the session held |
 | `SESSION_TAKES_NO_CANDIDATE` | usage | `session: true` asks to check the composition the session holds, so the call may not carry a `source`/`files` candidate of its own |
+| `SOURCE_WITH_FILES_NOT_HELD` | usage | `source` and `files` together were sent to a verb whose result the session keeps, and a kept composition is replayed from one form |
 | `STALE_REPAIR` | session | `repairId` was minted before a load, swap, rollback or undo moved the session's unit of work, so the candidate it repairs no longer belongs to this unit |
 | `TEST_RUN_FAILED` | runtime | the test runner could not be started by this server's interpreter |
 | `TIMEOUT` | runtime | the selected tests did not finish inside the timeout |
