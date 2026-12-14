@@ -16,7 +16,10 @@ Checked here:
   * a type the gate cannot express (untagged `Result`, `Map` keyed by a
     non-`Str`, a null-ambiguous `Opt`, a cycle) is a compile refusal with the
     gate's own wording, and a `Secret` member is refused under `G-SECRET`;
-  * the go, rust, java and wasm tiers refuse by name (`TIER_REFUSED`);
+  * go and rust run the same `test` blocks (issue #3611 slice 2), and a
+    wider document (`Bytes`, an `Opt` of a record, a `List` of a variant, a
+    `Map` of a `List`) plus each tier's `Int` range; a component body there,
+    and every form on java and wasm, refuse by name (`TIER_REFUSED`);
   * the same JSON is accepted by the `validated` door's check and by `decode`.
 """
 
@@ -72,8 +75,13 @@ fn notes_of(text: Str) -> Str {
 }
 
 fn sample() -> Assessment {
-  let m = Map.empty()
+  let m: Map[Str, Int] = Map.empty()
   return { verdict: Reject("too short"), score: 3, notes: None, tags: ["a", "b"], counts: m.set("x", 1), inner: { label: "l", weight: 1.5 } }
+}
+
+fn other() -> Assessment {
+  let s = sample()
+  return { verdict: Accept, score: s.score, notes: Some("n"), tags: s.tags, counts: s.counts, inner: s.inner }
 }
 
 fn roundtrip(a: Assessment) -> Bool {
@@ -136,7 +144,7 @@ test "encode writes every member, None as null, a variant tagged" {
 
 test "a record round-trips through encode and decode" {
   assert roundtrip(sample())
-  assert roundtrip({ sample() | notes = Some("n"), verdict = Accept })
+  assert roundtrip(other())
 }
 """
 
@@ -154,9 +162,101 @@ def _run_tier(tmp_path: Path, tier: str, source: str) -> str:
     return out
 
 
-@pytest.mark.parametrize("tier", ["py", "ts"])
+CODEC_TIERS = ["py", "ts", "go", "rust"]
+
+
+@pytest.mark.parametrize("tier", CODEC_TIERS)
 def test_decode_and_round_trip_run_on_the_tier(tmp_path, tier):
     out = _run_tier(tmp_path, tier, PROGRAM)
+    assert f"[{tier}] pass" in out, out[-2000:]
+
+
+WIDE = HEADER + r"""
+type Size = { w: Int, h: Float }
+type Shape = Dot | Box(Size) | Tags(List[Str])
+type Blob = { data: Bytes, size: Opt[Size], shapes: List[Shape], groups: Map[Str, List[Int]] }
+type N = { n: Int }
+
+fn int_of(text: Str) -> Str {
+  return match decode N from json_parse(text) {
+    Ok(v) => `${v.n}`,
+    Err(e) => `${e.path}|${e.expected}|${e.found}`,
+  }
+}
+
+fn blob_of(text: Str) -> Str {
+  return match decode Blob from json_parse(text) {
+    Ok(b) => json_stringify(encode b),
+    Err(e) => `${e.path}|${e.expected}|${e.found}`,
+  }
+}
+
+fn shapes_back(text: Str) -> Bool {
+  return match decode Blob from json_parse(text) {
+    Ok(b) => match decode List[Shape] from encode b.shapes {
+      Ok(s) => s == b.shapes,
+      Err(_) => false,
+    },
+    Err(_) => false,
+  }
+}
+
+test "a wider shape round-trips" {
+  assert blob_of("{\"data\":\"aGk=\",\"size\":{\"w\":2,\"h\":1.5},\"shapes\":[{\"tag\":\"Dot\"},{\"tag\":\"Box\",\"value\":{\"w\":1,\"h\":0.5}},{\"tag\":\"Tags\",\"value\":[\"a\"]}],\"groups\":{\"g\":[1,2]}}") == "{\"data\":\"aGk=\",\"size\":{\"w\":2,\"h\":1.5},\"shapes\":[{\"tag\":\"Dot\"},{\"tag\":\"Box\",\"value\":{\"w\":1,\"h\":0.5}},{\"tag\":\"Tags\",\"value\":[\"a\"]}],\"groups\":{\"g\":[1,2]}}"
+  assert blob_of("{\"data\":\"\",\"size\":null,\"shapes\":[],\"groups\":{}}") == "{\"data\":\"\",\"size\":null,\"shapes\":[],\"groups\":{}}"
+  assert shapes_back("{\"data\":\"\",\"size\":null,\"shapes\":[{\"tag\":\"Dot\"},{\"tag\":\"Tags\",\"value\":[]}],\"groups\":{}}")
+}
+
+test "a wider shape names its first error" {
+  assert blob_of("{\"data\":\"a\",\"size\":null,\"shapes\":[],\"groups\":{}}") == "$.data|Bytes (base64)|string"
+  assert blob_of("{\"data\":1,\"size\":null,\"shapes\":[],\"groups\":{}}") == "$.data|Bytes (base64)|integer"
+  assert blob_of("{\"size\":null,\"shapes\":[],\"groups\":{}}") == "$.data|Bytes|missing"
+  assert blob_of("{\"data\":\"\",\"size\":{\"w\":1},\"shapes\":[],\"groups\":{}}") == "$.size.h|Float|missing"
+  assert blob_of("{\"data\":\"\",\"size\":3,\"shapes\":[],\"groups\":{}}") == "$.size|Opt[Size] (null for None)|integer"
+  assert blob_of("{\"data\":\"\",\"size\":null,\"shapes\":[{\"tag\":\"Box\"}],\"groups\":{}}") == "$.shapes[0].value|Size|missing"
+  assert blob_of("{\"data\":\"\",\"size\":null,\"shapes\":[{\"tag\":\"Dot\",\"value\":1}],\"groups\":{}}") == "$.shapes[0].value|no such member (Shape.Dot is closed)|integer"
+  assert blob_of("{\"data\":\"\",\"size\":null,\"shapes\":[{\"tag\":7}],\"groups\":{}}") == "$.shapes[0].tag|Shape (Dot | Box | Tags)|integer"
+  assert blob_of("{\"data\":\"\",\"size\":null,\"shapes\":[{}],\"groups\":{}}") == "$.shapes[0].tag|Shape (Dot | Box | Tags)|missing"
+  assert blob_of("{\"data\":\"\",\"size\":null,\"shapes\":[\"Dot\"],\"groups\":{}}") == "$.shapes[0]|Shape (Dot | Box | Tags)|string"
+  assert blob_of("{\"data\":\"\",\"size\":null,\"shapes\":[],\"groups\":{\"g\":[1,\"x\"]}}") == "$.groups.g[1]|Int|string"
+  assert blob_of("{\"data\":\"\",\"size\":null,\"shapes\":[],\"groups\":[]}") == "$.groups|Map[Str, List[Int]]|array"
+  assert blob_of("{\"data\":\"\",\"size\":null,\"shapes\":{},\"groups\":{}}") == "$.shapes|List[Shape]|object"
+}
+
+test "an Int is read as this tier's Int contract says" {
+  assert int_of("{\"n\":-9223372036854775808}") == "@MIN@"
+  assert int_of("{\"n\":9007199254740991}") == "9007199254740991"
+  assert int_of("{\"n\":9007199254740993}") == "@P53@"
+  assert int_of("{\"n\":9223372036854775807}") == "@MAX@"
+  assert int_of("{\"n\":9223372036854775808}") == "$.n|Int|integer out of range"
+  assert int_of("{\"n\":18446744073709551616}") == "$.n|Int|integer out of range"
+  assert int_of("{\"n\":1.5}") == "$.n|Int|number"
+  assert int_of("{\"n\":2.0}") == "@WHOLE@"
+}
+"""
+
+# Each tier's `Int` contract for a decoded JSON integer. py, ts and rust read
+# an integer literal exactly (int, bigint, i64/u64) and take the whole i64
+# range. go's `json_parse` reads every number as a float64, so an integer of
+# 2^53 or more is already rounded (2^53 + 1 reads as 2^53): decode refuses it
+# there, and a float64 with no fractional part (`2.0`) is an integer, as the
+# `validated` check on go counts it.
+OUT_OF_RANGE = "$.n|Int|integer out of range"
+EXACT_INTS = {"@MIN@": "-9223372036854775808", "@P53@": "9007199254740993",
+              "@MAX@": "9223372036854775807", "@WHOLE@": "$.n|Int|number"}
+INT_CONTRACT = {
+    "py": EXACT_INTS, "ts": EXACT_INTS, "rust": EXACT_INTS,
+    "go": {"@MIN@": OUT_OF_RANGE, "@P53@": OUT_OF_RANGE,
+           "@MAX@": OUT_OF_RANGE, "@WHOLE@": "2"},
+}
+
+
+@pytest.mark.parametrize("tier", CODEC_TIERS)
+def test_a_wider_shape_and_the_int_range_run_on_the_tier(tmp_path, tier):
+    source = WIDE
+    for marker, expected in INT_CONTRACT[tier].items():
+        source = source.replace(marker, expected)
+    out = _run_tier(tmp_path, tier, source)
     assert f"[{tier}] pass" in out, out[-2000:]
 
 
@@ -363,7 +463,7 @@ def test_decode_needs_the_decode_error_type_in_scope(tmp_path):
 
 # ------------------------------------------------------------ tier refusals
 
-@pytest.mark.parametrize("tier", ["go", "rust", "java", "wasm"])
+@pytest.mark.parametrize("tier", ["java", "wasm"])
 def test_the_other_tiers_refuse_by_name(tier):
     """The gate turns a tier's named refusal into `TIER_REFUSED`
     (`gate._emit_for_tier` raises `TierRefusal`, which `compile_to` reports
@@ -376,6 +476,32 @@ def test_the_other_tiers_refuse_by_name(tier):
         _emit_for_tier(ir, tier)
     message = str(info.value)
     assert f"`decode` is not available on {tier} yet" in message
+    assert "py, ts, go and rust tiers" in message
+
+
+@pytest.mark.parametrize("tier", ["go", "rust"])
+def test_a_component_body_refuses_on_go_and_rust(tier):
+    """go and rust write their codec functions beside the typed core (fns and
+    tests); a form in a component body refuses by name there."""
+    from revl.gate import TierRefusal, _emit_for_tier
+    doc = ROOT / "tests" / "fixtures" / f"emit_{tier}_refusals" / "codec_decode_encode.rvl"
+    ir = compile_files([str(doc)])
+    with pytest.raises(TierRefusal) as info:
+        _emit_for_tier(ir, tier)
+    assert (f"`encode` is not available on {tier} yet in a component body"
+            in str(info.value))
+
+
+@pytest.mark.parametrize("tier", ["go", "rust"])
+def test_a_document_without_the_forms_carries_no_codec(tmp_path, tier):
+    """The codec functions are written only for a document that uses them."""
+    from revl.gate import _emit_for_tier
+    plain = compile_source(HEADER + TYPES + "fn f(a: Assessment) -> Int {\n"
+                           "  return a.score\n}\n", "plain.rvl", tmp_path)
+    used = compile_source(PROGRAM, "used.rvl", tmp_path)
+    marker = {"go": "revlCodecErr", "rust": "RevlCodecErr"}[tier]
+    assert marker not in _emit_for_tier(plain, tier)
+    assert marker in _emit_for_tier(used, tier)
 
 
 # --------------------------------------------- agreement with `validated`

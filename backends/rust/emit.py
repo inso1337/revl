@@ -7244,6 +7244,13 @@ def _v3_infer_type(node: object, ctx: "_V3Ctx") -> str | None:
         kind = node.get("kind")
         if kind in ("name", "var", "req"):
             return ctx.var_types.get(node.get("id") or node.get("name"))
+        if kind in ("decode", "encode") and "type" in node:
+            # issue #3611: `decode T from v` is a Result, `encode v` an Any
+            if kind == "encode":
+                return "Any"
+            from revl.codec_plan import decode_error_type
+            return (f"Result[{node['type']}, "
+                    f"{decode_error_type(ctx.types) or 'DecodeError'}]")
         if kind == "lit":
             # A bare `Int`/`Bool` literal is a Copy scalar, so typing it keeps a
             # reused loop counter (`var i = 0` pushed each iteration) from being
@@ -7816,6 +7823,13 @@ def _render_expr(node: dict, ctx: _V3Ctx, rename: dict[str, str] | None = None,
         return f"({_render_expr(inner, ctx, rename)} as i64)"
     rename = rename or {}
     kind = node["kind"]
+
+    if kind in ("decode", "encode") and "type" in node:
+        # issue #3611: a call into the codec functions `_rs_codec_section` writes
+        from revl.codec_plan import mangle
+        value = _render_expr(node["value"], ctx, rename)
+        form = "decode" if kind == "decode" else "encode"
+        return f"revl_{form}_{mangle(node['type'])}(&({value}))"
 
     if kind == "lit":
         return _rust_v3_lit(node)
@@ -12071,6 +12085,8 @@ def _emit_v3(ir: dict) -> str:
             out.extend(_emit_v3_lifecycle_tests(
                 lifecycle, types, functions, externs,
                 ir.get("services") or {}, components, analyses))
+    # issue #3611: the functions `decode`/`encode` call; nothing when unused
+    out.extend(_rs_codec_section(ir, types))
     out.extend(_emit_components(ir, components))
     return "\n".join(out).rstrip() + "\n"
 
@@ -12251,31 +12267,343 @@ def _dedup_colour_erased_poly_externs(ir: dict) -> dict:
 
 
 def _refuse_codec(ir: dict) -> None:
-    """Issue #3611: `decode`/`encode` run on the py and ts tiers. This tier has
-    no codec runtime yet, so it refuses by name rather than emit a call to
-    nothing (the gate reports it as TIER_REFUSED)."""
-    def walk(node):
-        if isinstance(node, dict):
-            if node.get("kind") in ("decode", "encode") and "type" in node \
-                    and "value" in node:
-                return node["kind"]
-            for value in node.values():
-                found = walk(value)
-                if found:
-                    return found
-        elif isinstance(node, list):
-            for value in node:
-                found = walk(value)
-                if found:
-                    return found
-        return None
+    """Issue #3611: `decode`/`encode` run in this tier's typed core (fns and
+    tests, `_emit_v3`). A component body has no codec functions here, so a
+    form there refuses by name rather than emit a call to nothing (the gate
+    reports it as TIER_REFUSED)."""
+    from revl.codec_plan import codec_nodes
+    found = codec_nodes(ir.get("components") if isinstance(ir, dict) else None)
+    if found:
+        raise EmitError(
+            f"`{found[0]['kind']}` is not available on rust yet in a component "
+            f"body: it runs in this tier's fns and tests, and in a component "
+            f"on the py and ts tiers (docs/stdlib-json.md)")
 
-    for section in ("functions", "tests", "components"):
-        form = walk(ir.get(section) if isinstance(ir, dict) else None)
-        if form:
-            raise EmitError(
-                f"`{form}` is not available on rust yet: it runs on the py and "
-                f"ts tiers (docs/stdlib-json.md)")
+
+# --------------------------------------------------------------------------
+# issue #3611: `decode T from v` and `encode v` on the rust tier
+# --------------------------------------------------------------------------
+#
+# A record is a struct and a variant an enum, so the codec is not a run-time
+# walk over a type table as on py and ts: the emitter writes one
+# `revl_dec_<T>` and one `revl_enc_<T>` per type the document's forms reach
+# (`revl.codec_plan`). They read and write the `serde_json::Value` that
+# `json_parse` boxes into `cordis::Value` on this tier, and give the same
+# first error, word for word, as the py tier's `decode_value`. A decoder takes
+# `None` for a record member the object does not have.
+#
+# Int: serde_json keeps an integer up to 2^64 - 1 exact (i64 or u64), so an
+# integer in the i64 range decodes and one past 2^63 - 1 is `integer out of
+# range`, as on py and ts. An integer literal past 2^64 - 1 is read as an f64;
+# a whole f64 of 2^63 or more is `integer out of range` too, and any other f64
+# is `number`.
+#
+# `encode` writes a record's members in declared order (serde_json carries
+# `preserve_order`) and a `Map`'s entries in sorted key order: a rust HashMap
+# has no insertion order to keep. A non-finite Float has no JSON spelling, so
+# `encode` of one panics, as `json_stringify` refuses one on every tier.
+
+_RS_CODEC_RUNTIME = """// ---- issue #3611: decode and encode -------------------------------------
+struct RevlCodecErr { path: String, expected: String, found: String }
+
+fn revl_codec_err(path: &str, expected: &str, found: &str) -> RevlCodecErr {
+    RevlCodecErr { path: path.to_string(), expected: expected.to_string(), found: found.to_string() }
+}
+
+/// The kind of JSON value found (never the value); `None` is a member the
+/// object does not have.
+fn revl_json_kind(v: Option<&serde_json::Value>) -> String {
+    match v {
+        None => "missing",
+        Some(serde_json::Value::Null) => "null",
+        Some(serde_json::Value::Bool(_)) => "boolean",
+        Some(serde_json::Value::Number(n)) => if n.is_f64() { "number" } else { "integer" },
+        Some(serde_json::Value::String(_)) => "string",
+        Some(serde_json::Value::Array(_)) => "array",
+        Some(serde_json::Value::Object(_)) => "object",
+    }.to_string()
+}
+
+fn revl_codec_fail(path: &str, expected: &str, v: Option<&serde_json::Value>) -> RevlCodecErr {
+    RevlCodecErr { path: path.to_string(), expected: expected.to_string(), found: revl_json_kind(v) }
+}
+
+/// An object's keys in code-point order (byte order of the UTF-8 is the same
+/// order), so the first error is the same on every tier.
+fn revl_codec_keys(m: &serde_json::Map<String, serde_json::Value>) -> Vec<&String> {
+    let mut keys: Vec<&String> = m.keys().collect();
+    keys.sort();
+    keys
+}
+
+const REVL_B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+fn revl_b64_encode(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity((bytes.len() + 2) / 3 * 4);
+    for chunk in bytes.chunks(3) {
+        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | (b[2] as u32);
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(REVL_B64[((n >> (18 - 6 * i)) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+fn revl_b64_digit(c: u8) -> Option<u32> {
+    match c {
+        b'A'..=b'Z' => Some((c - b'A') as u32),
+        b'a'..=b'z' => Some((c - b'a' + 26) as u32),
+        b'0'..=b'9' => Some((c - b'0' + 52) as u32),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    }
+}
+
+/// Padded standard base64, as the py tier's `b64decode(validate=True)` reads
+/// it; `None` for any other text.
+fn revl_b64_decode(text: &str) -> Option<Vec<u8>> {
+    let s = text.as_bytes();
+    if s.len() % 4 != 0 {
+        return None;
+    }
+    let pad = s.iter().rev().take_while(|c| **c == b'=').count();
+    if pad > 2 {
+        return None;
+    }
+    let body = &s[..s.len() - pad];
+    let mut out = Vec::with_capacity(s.len() / 4 * 3);
+    let mut n: u32 = 0;
+    let mut bits = 0;
+    for &c in body {
+        n = (n << 6) | revl_b64_digit(c)?;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((n >> bits) as u8);
+            n &= (1 << bits) - 1;
+        }
+    }
+    Some(out)
+}
+"""
+
+
+def _rs_codec_decoder(t: str, types: dict) -> list[str]:
+    from revl.codec_plan import mangle, split_type, variant_expected
+    rt = _rust_type(t, types)
+    head, args = split_type(t)
+    q = _string
+    J = "serde_json::Value"
+    out = ["#[allow(non_snake_case)]", f"fn revl_dec_{mangle(t)}(v: Option<&{J}>, path: &str) "
+           f"-> Result<{rt}, RevlCodecErr> {{"]
+    if t == "Str":
+        out += [f"    if let Some({J}::String(s)) = v {{ return Ok(s.clone()); }}",
+                f"    Err(revl_codec_fail(path, {q(t)}, v))"]
+    elif t == "Int":
+        out += [f"    if let Some({J}::Number(n)) = v {{",
+                "        if let Some(i) = n.as_i64() { return Ok(i); }",
+                "        let whole = n.as_f64().map(|f| f.fract() == 0.0 "
+                "&& f.abs() >= 9223372036854775808.0).unwrap_or(false);",
+                "        if n.is_u64() || whole {",
+                f"            return Err(revl_codec_err(path, {q(t)}, \"integer out of range\"));",
+                "        }", "    }",
+                f"    Err(revl_codec_fail(path, {q(t)}, v))"]
+    elif t == "Float":
+        out += [f"    if let Some({J}::Number(n)) = v {{",
+                "        if let Some(f) = n.as_f64() { return Ok(f); }", "    }",
+                f"    Err(revl_codec_fail(path, {q(t)}, v))"]
+    elif t == "Bool":
+        out += [f"    if let Some({J}::Bool(b)) = v {{ return Ok(*b); }}",
+                f"    Err(revl_codec_fail(path, {q(t)}, v))"]
+    elif t == "Bytes":
+        out += [f"    if let Some({J}::String(s)) = v {{",
+                "        return revl_b64_decode(s).ok_or_else(|| "
+                f"revl_codec_err(path, {q('Bytes (base64)')}, \"string\"));",
+                "    }",
+                f"    Err(revl_codec_fail(path, {q('Bytes (base64)')}, v))"]
+    elif head == "Opt" and len(args) == 1:
+        expected = f"{t} (null for None)"
+        out += ["    match v {",
+                f"        None => Err(revl_codec_err(path, {q(expected)}, \"missing\")),",
+                f"        Some({J}::Null) => Ok(None),",
+                f"        Some(_) => match revl_dec_{mangle(args[0])}(v, path) {{",
+                "            Ok(x) => Ok(Some(x)),",
+                f"            Err(e) if e.path == path => Err(revl_codec_err(path, {q(expected)}, &e.found)),",
+                "            Err(e) => Err(e),", "        },", "    }"]
+    elif head == "List" and len(args) == 1:
+        out += [f"    let Some({J}::Array(xs)) = v else {{ return Err(revl_codec_fail(path, {q(t)}, v)); }};",
+                "    let mut out = Vec::with_capacity(xs.len());",
+                "    for (i, item) in xs.iter().enumerate() {",
+                f"        out.push(revl_dec_{mangle(args[0])}(Some(item), &format!(\"{{}}[{{}}]\", path, i))?);",
+                "    }", "    Ok(out)"]
+    elif head == "Map" and len(args) == 2:
+        out += [f"    let Some({J}::Object(m)) = v else {{ return Err(revl_codec_fail(path, {q(t)}, v)); }};",
+                "    let mut out = std::collections::HashMap::new();",
+                "    for k in revl_codec_keys(m) {",
+                f"        let x = revl_dec_{mangle(args[1])}(m.get(k), &format!(\"{{}}.{{}}\", path, k))?;",
+                "        out.insert(k.clone(), x);", "    }", "    Ok(out)"]
+    elif (types.get(t) or {}).get("kind") == "record":
+        fields = types[t].get("fields") or {}
+        closed = f"no such member ({t} is closed)"
+        out += [f"    let Some({J}::Object(m)) = v else {{ return Err(revl_codec_fail(path, {q(t)}, v)); }};",
+                "    for k in revl_codec_keys(m) {",
+                "        match k.as_str() {"]
+        if fields:
+            out.append("            " + " | ".join(q(f) for f in fields) + " => {}")
+        out += [f"            _ => return Err(revl_codec_err(&format!(\"{{}}.{{}}\", path, k), {q(closed)}, &revl_json_kind(m.get(k)))),",
+                "        }", "    }"]
+        inits = []
+        for i, (field, ftype) in enumerate(fields.items()):
+            fpath = f"&format!(\"{{}}.{{}}\", path, {q(field)})"
+            if split_type(ftype)[0] == "Opt":
+                out.append(f"    let f{i} = revl_dec_{mangle(ftype)}(m.get({q(field)}), {fpath})?;")
+            else:
+                out += [f"    let f{i} = match m.get({q(field)}) {{",
+                        f"        None => return Err(revl_codec_err({fpath}, {q(ftype)}, \"missing\")),",
+                        f"        Some(item) => revl_dec_{mangle(ftype)}(Some(item), {fpath})?,",
+                        "    };"]
+            inits.append(f"{_ident(field, 'record field')}: f{i}")
+        out.append(f"    Ok({_ident(t, 'type name')} {{ {', '.join(inits)} }})")
+    elif (types.get(t) or {}).get("kind") == "variant":
+        spec = types[t]
+        ename = _ident(t, "type name")
+        expected = variant_expected(t, spec)
+        out += [f"    let Some({J}::Object(m)) = v else {{ return Err(revl_codec_fail(path, {q(expected)}, v)); }};",
+                "    let tagv = match m.get(\"tag\") {",
+                f"        None => return Err(revl_codec_err(&format!(\"{{}}.tag\", path), {q(expected)}, \"missing\")),",
+                "        Some(tagv) => tagv,", "    };",
+                f"    let {J}::String(tag) = tagv else {{",
+                f"        return Err(revl_codec_err(&format!(\"{{}}.tag\", path), {q(expected)}, &revl_json_kind(Some(tagv))));",
+                "    };",
+                "    match tag.as_str() {"]
+        for case in spec.get("cases") or []:
+            cname = case.get("name")
+            payload = case.get("payload")
+            closed = f"no such member ({t}.{cname} is closed)"
+            allowed = '"tag" | "value"' if payload else '"tag"'
+            cident = _ident(cname, "case name")
+            out += [f"        {q(cname)} => {{",
+                    "            for k in revl_codec_keys(m) {",
+                    f"                if !matches!(k.as_str(), {allowed}) {{",
+                    f"                    return Err(revl_codec_err(&format!(\"{{}}.{{}}\", path, k), {q(closed)}, &revl_json_kind(m.get(k))));",
+                    "                }", "            }"]
+            if payload:
+                out += ["            let pv = match m.get(\"value\") {",
+                        f"                None => return Err(revl_codec_err(&format!(\"{{}}.value\", path), {q(payload)}, \"missing\")),",
+                        "                Some(pv) => pv,", "            };",
+                        f"            Ok({ename}::{cident}(revl_dec_{mangle(payload)}(Some(pv), &format!(\"{{}}.value\", path))?))"]
+            else:
+                out.append(f"            Ok({ename}::{cident})")
+            out.append("        }")
+        out += [f"        _ => Err(revl_codec_err(&format!(\"{{}}.tag\", path), {q(expected)}, \"unknown case\")),",
+                "    }"]
+    else:
+        raise EmitError(
+            f"`decode` of `{t}` is not available on rust: a member of this "
+            f"type has no value on this tier")
+    out += ["}", ""]
+    return out
+
+
+def _rs_codec_encoder(t: str, types: dict) -> list[str]:
+    from revl.codec_plan import mangle, split_type
+    rt = _rust_type(t, types)
+    head, args = split_type(t)
+    q = _string
+    J = "serde_json::Value"
+    out = ["#[allow(non_snake_case)]", f"fn revl_enc_{mangle(t)}(x: &{rt}) -> {J} {{"]
+    if t == "Str":
+        out.append(f"    {J}::String(x.clone())")
+    elif t in ("Int", "Bool"):
+        out.append(f"    {J}::from(*x)")
+    elif t == "Float":
+        out.append(f"    {J}::Number(serde_json::Number::from_f64(*x).expect("
+                   f"\"encode: a non-finite Float has no JSON spelling\"))")
+    elif t == "Bytes":
+        out.append(f"    {J}::String(revl_b64_encode(x))")
+    elif head == "Opt" and len(args) == 1:
+        out.append(f"    match x {{ None => {J}::Null, Some(v) => revl_enc_{mangle(args[0])}(v) }}")
+    elif head == "List" and len(args) == 1:
+        out.append(f"    {J}::Array(x.iter().map(|v| revl_enc_{mangle(args[0])}(v)).collect())")
+    elif head == "Map" and len(args) == 2:
+        out += ["    let mut keys: Vec<&String> = x.keys().collect();",
+                "    keys.sort();",
+                "    let mut m = serde_json::Map::new();",
+                f"    for k in keys {{ m.insert(k.clone(), revl_enc_{mangle(args[1])}(&x[k])); }}",
+                f"    {J}::Object(m)"]
+    elif (types.get(t) or {}).get("kind") == "record":
+        out.append("    let mut m = serde_json::Map::new();")
+        for field, ftype in (types[t].get("fields") or {}).items():
+            out.append(f"    m.insert({q(field)}.to_string(), "
+                       f"revl_enc_{mangle(ftype)}(&x.{_ident(field, 'record field')}));")
+        out.append(f"    {J}::Object(m)")
+    elif (types.get(t) or {}).get("kind") == "variant":
+        ename = _ident(t, "type name")
+        out += ["    let mut m = serde_json::Map::new();", "    match x {"]
+        for case in types[t].get("cases") or []:
+            cname = case.get("name")
+            payload = case.get("payload")
+            cident = _ident(cname, "case name")
+            if payload:
+                out += [f"        {ename}::{cident}(v) => {{",
+                        f"            m.insert(\"tag\".to_string(), {J}::String({q(cname)}.to_string()));",
+                        f"            m.insert(\"value\".to_string(), revl_enc_{mangle(payload)}(v));",
+                        "        }"]
+            else:
+                out.append(f"        {ename}::{cident} => {{ m.insert(\"tag\".to_string(), "
+                           f"{J}::String({q(cname)}.to_string())); }}")
+        out += ["        #[allow(unreachable_patterns)]",
+                f"        _ => panic!({q('encode: a value that is no case of ' + t)}),",
+                "    }", f"    {J}::Object(m)"]
+    else:
+        raise EmitError(
+            f"`encode` of `{t}` is not available on rust: a member of this "
+            f"type has no value on this tier")
+    out += ["}", ""]
+    return out
+
+
+def _rs_codec_section(ir: dict, types: dict) -> list[str]:
+    """The codec runtime and the per-type functions a document's `decode` and
+    `encode` forms call, or nothing when it has none."""
+    from revl.codec_plan import codec_nodes, decode_error_type, mangle, reach
+    nodes = codec_nodes(ir.get("functions")) + codec_nodes(ir.get("tests"))
+    if not nodes:
+        return []
+    decode_roots = [n["type"] for n in nodes if n["kind"] == "decode"]
+    encode_roots = [n["type"] for n in nodes if n["kind"] == "encode"]
+    out = [_RS_CODEC_RUNTIME]
+    if decode_roots:
+        err_type = decode_error_type(types)
+        if err_type is None:
+            raise EmitError("`decode` needs `DecodeError` from stdlib/json.rvl")
+        rerr = _ident(err_type, "type name")
+        for t in reach(decode_roots, types):
+            out.extend(_rs_codec_decoder(t, types))
+        for t in dict.fromkeys(decode_roots):
+            rt = _rust_type(t, types)
+            out += ["#[allow(non_snake_case)]", f"fn revl_decode_{mangle(t)}(v: &Value) -> Result<{rt}, {rerr}> {{",
+                    "    let fail = |e: RevlCodecErr| "
+                    f"{rerr} {{ path: e.path, expected: e.expected, found: e.found }};",
+                    "    match v.downcast::<serde_json::Value>() {",
+                    f"        Ok(j) => revl_dec_{mangle(t)}(Some(&*j), \"$\").map_err(fail),",
+                    f"        Err(_) => Err(fail(revl_codec_err(\"$\", {_string(t)}, "
+                    "\"non-JSON value\"))),",
+                    "    }", "}", ""]
+    for t in reach(encode_roots, types):
+        out.extend(_rs_codec_encoder(t, types))
+    for t in dict.fromkeys(encode_roots):
+        rt = _rust_type(t, types)
+        out += ["#[allow(non_snake_case)]", f"fn revl_encode_{mangle(t)}(x: &{rt}) -> Value {{",
+                f"    Value::new(revl_enc_{mangle(t)}(x))", "}", ""]
+    return out
+
 
 def emit(ir: dict, record: bool = False) -> str:
     """Emit one Rust module (crate root) for an IR document.

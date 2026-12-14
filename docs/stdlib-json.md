@@ -110,8 +110,33 @@ read as a call or an index of a name `encode` and are refused as G1, so
 bind such an operand to a name first. `decode` with no
 `DecodeError` in scope is refused as T1.
 
-The forms run on the py and ts tiers. go, rust, java and wasm refuse them by
-name (`TIER_REFUSED`) until each has a runtime codec.
+The forms run on the py, ts, go and rust tiers, with the same `Ok`/`Err`
+and the same error text. On go and rust they run in fns and tests; a form
+in a component body there is refused by name (`TIER_REFUSED`). java has no
+`json_parse` yet (see "Crossing to rust and go" below) and wasm has no `Any`
+value, so both refuse the forms by name (`TIER_REFUSED`).
+
+Where the tiers differ is the `Int` each one reads, and the order `encode`
+gives a `Map`:
+
+| tier | an `Int` decodes when the JSON integer is | `2.0` for an `Int` |
+|---|---|---|
+| py, ts, rust | in -2^63 ..= 2^63 - 1 | `number` |
+| go | in -(2^53 - 1) ..= 2^53 - 1 | decodes to `2` |
+
+An integer outside that range is `Err` with `found: "integer out of range"`.
+go's `json_parse` reads every JSON number as a float64, so an integer of 2^53
+or more has already been rounded when `decode` sees it (`9007199254740993`
+reads as `9007199254740992`); go refuses it rather than return a value the
+document did not hold, and it counts a whole float64 as an integer, as its
+`validated` check does. rust reads an integer literal past 2^64 - 1 as a
+float, and reports a whole float of 2^63 or more as `integer out of range`
+too, so `1e19` for an `Int` says `integer out of range` on rust and `number`
+on py and ts.
+
+`encode` keeps a record's members in declared order on every tier. A `Map`
+keeps its insertion order on py and ts; go and rust maps have none, so there
+`json_stringify(encode m)` writes the entries in sorted key order.
 
 ## Implementation: extern bodies per tier
 
