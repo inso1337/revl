@@ -147,7 +147,12 @@ new value with `fs` cleared and leaves `m` as it was. This holds across a
 call too. A helper's result is cleared only where it IS the endorse result,
 or is computed from it; a helper that endorses its parameter and then returns
 the parameter, joins the parameter back on, or branches on it, returns a
-value as untrusted as its argument. A conditional `return`
+value as untrusted as its argument. What an endorse clears is the argument's
+origin only: an origin the body mints itself (a source it calls) stays on the
+result, even when the parameter's declared qualifier (`Untrusted[T]`,
+`Secret[T]`) names the same origin. Only a direct call of the endorsing
+helper is cleared; a call through a second helper, or a recursive call,
+keeps the argument's taint. A conditional `return`
 marks what leaves the body after it, a returned value or a state write; a
 binding assigned after it is marked only by the conditions of the blocks it
 is assigned in, as the `let x = if ...` form is. The rule is about values.
@@ -155,11 +160,16 @@ It does not refuse a statement for merely RUNNING under a tainted branch: a
 sink call whose arguments are all clean, an emission, a `fail` or an `assert`
 inside such a branch are outside it.
 
-A component state world carries the join of everything any method wrote into
-it. A read of the world carries that taint however it is spelled: through a
-method (`store.get(k)`), or by the world's own name (`return store`,
-`let s = store`, `helper(store)`). A method parameter of the same name hides
-the world inside that method.
+A component state world carries the join of everything any method, or the
+activation body, wrote into it. Inside the component, a read of the world
+carries that taint however it is spelled: through a method (`store.get(k)`),
+or by the world's own name (`return store`, `let s = store`,
+`helper(store)`). A method or lambda parameter of the same name hides the
+world. The taint does not yet leave the component: a provide method that
+returns the world, or a value read from it, hands its caller in another
+component a value the checker reads as clean, so a sink there is not refused
+for it. A world holding a `Secret[T]` is refused at that provide-method
+return itself.
 
 `G-MODEL-PLACE` is the placement half of the same family. A model role is a
 DECLARED PLACEMENT (`model role local on_device`) and a `route model on

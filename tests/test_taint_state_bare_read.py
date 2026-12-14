@@ -45,15 +45,17 @@ _STASH_CLEAN = 'effect store.insert("k", "safe")  undo store.remove("k")'
 
 
 def _component(go: str, stash: str, go_sig: str = "emission fn go(k: Str)",
-               go_params: str = "k") -> str:
+               go_params: str = "k", activation: str = "") -> str:
     """One component with a state world `store`: `stash` writes into it, and
-    `go` is the method under test."""
+    `go` is the method under test. `activation` is more of the activation
+    body, after the world is bound."""
     return (
         _EXTERNS
         + f"service Ops {{ emission fn stash(url: Str)  {go_sig} }}\n"
         "component Agent provides ops: Ops {\n"
         "  let store = effect Map.new() undo store.drop()\n"
-        "  provide ops {\n"
+        + (f"  {activation}\n" if activation else "")
+        + "  provide ops {\n"
         f"    fn stash(url) {{ {stash} }}\n"
         f"    fn go({go_params}) {{ {go} }}\n"
         "  }\n"
@@ -91,6 +93,18 @@ def test_a_bare_world_bound_to_a_local_keeps_its_taint(profile):
 @pytest.mark.parametrize("profile", _profiles())
 def test_a_bare_world_handed_to_a_trusted_sink_is_refused(profile):
     src = _component("emit run_all(store)", _STASH_UNTRUSTED)
+    err = _refused(src, "G9", profile)
+    assert "web" in err.message
+
+
+@pytest.mark.parametrize("profile", _profiles())
+def test_a_world_written_in_the_activation_body_reads_tainted_by_name(profile):
+    """The activation body puts a fetched page into the world; no method
+    writes anything tainted. The bare read in `go` still carries `web`."""
+    src = _component(
+        "emit run(dump(store))", _STASH_CLEAN,
+        activation='effect store.insert("a", emit fetch("u")) '
+                   'undo store.remove("a")')
     err = _refused(src, "G9", profile)
     assert "web" in err.message
 
@@ -138,3 +152,12 @@ def test_a_parameter_named_like_the_world_hides_it(profile):
     src = _component("emit run(store)", _STASH_UNTRUSTED,
                      go_sig="emission fn go(store: Str)", go_params="store")
     compile_source(src, "state_bare_shadow.rvl", profile=profile)
+
+
+@pytest.mark.parametrize("profile", _profiles())
+def test_a_lambda_parameter_named_like_the_world_hides_it(profile):
+    """Inside the lambda `store` is its own parameter, so `g("z")` is the
+    clean literal and not the tainted world."""
+    src = _component('let g = (store: Str) => store  emit run(g("z"))',
+                     _STASH_UNTRUSTED)
+    compile_source(src, "state_bare_lambda_shadow.rvl", profile=profile)

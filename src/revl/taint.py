@@ -1563,13 +1563,36 @@ def _endorsed_parts(origin: str) -> tuple | None:
     return None
 
 
+# A SEED marker. A parameter declared `Untrusted[T]` / `Secret[T]` /
+# `Retained[T, P]` carries that qualifier's origin inside its own body. During
+# inference the origin rides as `\x00s<i>\x00<origin>`, "the origin parameter
+# i's declaration seeds", and not as the bare origin: a body that mints the
+# SAME origin itself (a source it calls) then holds two different things, and
+# an `endorse` of a value joining them can drop the parameter's seed with the
+# parameter and keep what the body minted. The seed becomes the bare origin
+# again where the signature is read off the return (`_resolve_seeds`).
+_SEED_PREFIX = "\x00s"
+
+
+def _seed_marker(index: int, origin: str) -> str:
+    return f"{_SEED_PREFIX}{index}\x00{origin}"
+
+
+def _seed_parts(origin: str) -> tuple | None:
+    """`(parameter index, seeded origin)` behind a seed marker, or None."""
+    if isinstance(origin, str) and origin.startswith(_SEED_PREFIX):
+        index, _, seeded = origin[len(_SEED_PREFIX):].partition("\x00")
+        return int(index), seeded
+    return None
+
+
 def _param_index(origin: str) -> int | None:
-    """The parameter index behind a marker origin, plain or endorsed, or None
-    for a real origin. Every reach other than the return (a sink, a persistence
-    sink, a model crossing, a declassifier) reads both kinds alike."""
+    """The parameter index behind a marker origin (plain, endorsed or seed), or
+    None for a real origin. Every reach other than the return (a sink, a
+    persistence sink, a model crossing, a declassifier) reads them alike."""
     if isinstance(origin, str) and origin.startswith(_PARAM_PREFIX):
         return int(origin[len(_PARAM_PREFIX):])
-    parts = _endorsed_parts(origin)
+    parts = _endorsed_parts(origin) or _seed_parts(origin)
     return parts[0] if parts is not None else None
 
 
@@ -1681,6 +1704,28 @@ def _join(a: Taint, b: Taint) -> Taint:
                 if origin not in direct:
                     branch.setdefault(origin, note)
     return Taint(a.origins | b.origins, via, branch=branch)
+
+
+def _resolve_seeds(t: Taint) -> Taint:
+    """A body's return taint with each seed marker replaced by the origin it
+    stands for, so the signature's `mints` reads a declared parameter origin
+    that reached the return as the real origin it is."""
+    if not any(_seed_parts(o) is not None for o in t.origins):
+        return t
+    origins: set = set()
+    direct: set = set()
+    branch: dict = {}
+    for o in t.origins:
+        parts = _seed_parts(o)
+        real = parts[1] if parts is not None else o
+        origins.add(real)
+        note = t.branch.get(o)
+        if note is None:
+            direct.add(real)
+        else:
+            branch.setdefault(real, note)
+    return Taint(frozenset(origins), t.via,
+                 branch={o: n for o, n in branch.items() if o not in direct})
 
 
 # issue #3840: how a branch condition is spelled in a refusal. The lowered IR
@@ -2079,12 +2124,6 @@ class _FlowChecker:
         # verified-fn declassifier an argument reaches with the naming chain
         # behind it. See `_check_declassifier_reach`.
         self.declassify_hits: dict[int, tuple] = {}
-        # inference mode (item 249, Finding 1): per parameter index, the origins
-        # the callable's DECLARED qualifiers seed on that parameter inside its own
-        # body. An `endorse` result drops them with the plain marker they came in
-        # with: the call site rebuilds the parameter's contribution from the real
-        # argument. Set by `_infer_signatures`.
-        self.seeded_origins: dict[int, frozenset] = {}
         # the argument taints of the most-recently-walked call, so an `emit` step
         # can record the taint that flows OUTBOUND across the boundary (Decision 5)
         # — not only the emission's return, which is clean for a value-passing send.
@@ -2782,27 +2821,26 @@ class _FlowChecker:
             value_taint = arg_taints[0] if arg_taints else CLEAN
             if origin is None:
                 return CLEAN
-            # the origins the operand carries only because a parameter it was
-            # computed from is declared `Untrusted[T]` / `Secret[T]` / ...: they
-            # stand for the argument, which the call site supplies for real.
-            seeded: set = set()
-            for o in value_taint.origins:
-                pidx = _param_index(o)
-                if pidx is not None:
-                    seeded |= self.seeded_origins.get(pidx, frozenset())
             renamed: dict = {}
             for o in value_taint.origins:
                 parts = _endorsed_parts(o)
                 if parts is not None:
                     # an endorse of an endorse result: both origins are cleared
                     renamed[o] = _endorsed_marker(parts[0], parts[1] | {origin})
+                elif _seed_parts(o) is not None:
+                    # the origin a parameter's declared qualifier seeds stands
+                    # for the argument. It leaves with the plain marker: the
+                    # call site rebuilds the parameter's contribution from the
+                    # real argument.
+                    continue
                 elif _param_index(o) is not None:
                     renamed[o] = _endorsed_marker(_param_index(o), {origin})
-                elif o != origin and o not in seeded:
+                elif o != origin:
                     # a body-minted origin (a source called inside the body):
                     # the endorse clears only its own declared origin, with or
-                    # without a parameter joined into the same value. A matching
-                    # endorse (X over an X value) still clears to empty.
+                    # without a parameter joined into the same value, and even
+                    # when a parameter's declaration seeds the same origin. A
+                    # matching endorse (X over an X value) still clears to empty.
                     renamed[o] = o
             if not renamed:
                 return CLEAN
@@ -2895,6 +2933,19 @@ class _FlowChecker:
         return Taint(residual, value_taint.via) if residual else CLEAN
 
     # -- expression taint ------------------------------------------------------
+    def _taint_of_name(self, var: str, env: dict) -> Taint:
+        """What a bare name reads: the body's own binding, else a component
+        STATE world of that name (Slice B3). The world itself is the value, so
+        it carries what every writer put in it, exactly as a `store.get(k)`
+        read does. Without the second lookup a method that returns the world,
+        or hands it to a helper, read it clean."""
+        bound = env.get(var)
+        if bound is not None:
+            return bound
+        if var in self.state_names:
+            return self.state_env.get(var, CLEAN)
+        return CLEAN
+
     def taint_of(self, node, env: dict) -> Taint:
         if isinstance(node, list):
             result = CLEAN
@@ -2909,17 +2960,7 @@ class _FlowChecker:
         # a variable reference: whatever the binding carries
         var = self._var_name(node)
         if var is not None and kind in ("var", "name"):
-            bound = env.get(var)
-            if bound is not None:
-                return bound
-            # a component STATE world read by its bare name (Slice B3): the
-            # world itself is the value, so it carries what every writer put in
-            # it, exactly as a `store.get(k)` read does. Without this a method
-            # that returns the world, or hands it to a helper, read it clean. A
-            # body-local binding of the same name is in `env` and wins above.
-            if var in self.state_names:
-                return self.state_env.get(var, CLEAN)
-            return CLEAN
+            return self._taint_of_name(var, env)
 
         # a component config read. Ordinarily trusted by construction, exactly
         # like a literal — the author wrote the field and the operator supplies
@@ -3065,8 +3106,10 @@ class _FlowChecker:
         # parameter. The two walks are the pre-existing body walk (for sinks and
         # for inference) and the exact capture join (for the closure's value).
         if kind == "arrow":
+            # a parameter hides a state world of the same name as it hides an
+            # outer binding, so both are read through `_taint_of_name`
             shadowed = [p for p in _param_names(node.get("params") or [])
-                        if env.get(p, CLEAN).dirty]
+                        if self._taint_of_name(p, env).dirty]
             if not shadowed:
                 return self._union_children(node, env)
             inner = dict(env)
@@ -3602,8 +3645,12 @@ class _FlowChecker:
                     paths.append((_param_marker(index),
                                   arg_taints[index].origins))
                 for cleared in sorted(sig.endorsed.get(index, ()), key=sorted):
-                    paths.append((_endorsed_marker(index, cleared),
-                                  arg_taints[index].origins - cleared))
+                    # in inference the argument may be THIS body's own
+                    # parameter: its seed for a cleared origin is cleared too
+                    paths.append((_endorsed_marker(index, cleared), frozenset(
+                        o for o in arg_taints[index].origins
+                        if o not in cleared
+                        and (_seed_parts(o) or (None, None))[1] not in cleared)))
                 for marker, contributed in paths:
                     if not contributed:
                         continue
@@ -4470,22 +4517,23 @@ def _infer_signatures(fns, components, model: TaintModel, filename: str,
                                                else None))
             env: dict = {}
             seeded = _declared_param_origins(model, key)
-            checker.seeded_origins = seeded
             for i, pname in enumerate(params):
-                origins = {_param_marker(i)} | set(seeded.get(i, ()))
+                origins = {_param_marker(i)} | {
+                    _seed_marker(i, o) for o in seeded.get(i, ())}
                 (seed_target if config_fields else env)[pname] = Taint(
                     frozenset(origins), (pname,))
             checker.run(body, env)
-            signatures[key].note_return(checker.return_taint)
+            returned = _resolve_seeds(checker.return_taint)
+            signatures[key].note_return(returned)
             flows = {i for i in range(len(params))
-                     if _param_marker(i) in checker.return_taint.origins}
-            mints = {o for o in checker.return_taint.origins
+                     if _param_marker(i) in returned.origins}
+            mints = {o for o in returned.origins
                      if _param_index(o) is None}
             # the parameters that reach the return as an `endorse` result, with
             # the origins cleared on the way: read off the RETURN taint, so an
             # endorse whose result is dropped contributes nothing
             endorsed: dict = {}
-            for o in checker.return_taint.origins:
+            for o in returned.origins:
                 parts = _endorsed_parts(o)
                 if parts is not None:
                     endorsed.setdefault(parts[0], set()).add(parts[1])

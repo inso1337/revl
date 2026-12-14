@@ -187,6 +187,146 @@ def test_an_endorse_does_not_clear_a_foreign_origin_joined_with_a_parameter(prof
     assert "web" in excinfo.value.message
 
 
+# --- a body-minted origin the parameter's declaration also seeds -------------
+# A parameter declared `Untrusted[T]` (`Secret[T]`) carries `input`
+# (`confidential`) inside its body. A pure source called in the body mints the
+# same origin. The endorse drops the parameter's seed, which stands for the
+# argument, and must keep what the body minted: with a plain `Str` parameter
+# these two were already refused.
+
+_PURE_SOURCES = (
+    "extern pure fn pagep(x: Str) -> Untrusted[Str] = @py { return x }\n"
+    "extern pure fn secp(x: Str) -> Secret[Str] = @py { return x }\n"
+    "extern emission[log] fn logit(m: Str) -> Int = @py { return 0 }\n"
+)
+
+
+@pytest.mark.parametrize("profile", _profiles())
+def test_an_endorse_keeps_a_minted_origin_equal_to_the_parameter_seed(profile):
+    src = _program(
+        _PURE_SOURCES
+        + "endorse[fs] fn f(s: Untrusted[Str]) -> Str {\n"
+        '  let t = pagep("x")\n'
+        f"  return endorse[fs](s + t, {_REASON})\n"
+        "}")
+    with pytest.raises(RevlError) as excinfo:
+        compile_source(src, "endorse_seed_input.rvl", profile=profile)
+    assert classify(excinfo.value)["code"] == "G9"
+    assert "input" in excinfo.value.message
+
+
+@pytest.mark.parametrize("profile", _profiles())
+def test_an_endorse_keeps_a_minted_secret_equal_to_the_parameter_seed(profile):
+    src = (
+        _EXTERNS + _PURE_SOURCES
+        + "endorse[fs] fn f(s: Secret[Str]) -> Str {\n"
+        '  let t = secp("x")\n'
+        f"  return endorse[fs](s + t, {_REASON})\n"
+        "}\n"
+        "service Ops { emission fn go(p: Str) }\n"
+        "component Agent provides ops: Ops {\n"
+        "  provide ops { fn go(p) {\n"
+        '    emit logit(f("lit"))\n'
+        "  } }\n"
+        "}\n")
+    with pytest.raises(RevlError) as excinfo:
+        compile_source(src, "endorse_seed_secret.rvl", profile=profile)
+    assert classify(excinfo.value)["code"] == "G-SECRET-FLOW"
+
+
+@pytest.mark.parametrize("profile", _profiles())
+def test_an_endorse_of_a_declared_untrusted_parameter_alone_is_admitted(profile):
+    """Control for the two above: with nothing minted in the body, the seed
+    stands for the argument, and the argument's `fs` is what the endorse
+    clears."""
+    src = _program(
+        "endorse[fs] fn f(s: Untrusted[Str]) -> Str {\n"
+        f"  return endorse[fs](s, {_REASON})\n"
+        "}")
+    compile_source(src, "endorse_seed_alone.rvl", profile=profile)
+
+
+# --- the endorse result shares the return with a value it did not make -------
+# Each body returns the endorse result on one path and, on another, a value
+# chosen or built from the raw parameter. The call's result may be that value,
+# so the argument's taint stays on it.
+
+@pytest.mark.parametrize("profile", _profiles())
+def test_a_guard_on_the_parameter_before_the_endorse_is_refused(profile):
+    """`"all"` is chosen by a branch on the raw parameter."""
+    src = _program(
+        "endorse[fs] fn f(m: Str) -> Str {\n"
+        '  if (m == "") { return "all" }\n'
+        f"  return endorse[fs](m, {_REASON})\n"
+        "}")
+    _refused_g9(src, "endorse_guard.rvl", profile)
+
+
+@pytest.mark.parametrize("profile", _profiles())
+def test_a_guard_on_the_endorse_result_is_admitted(profile):
+    """The way out of the guard above: endorse the value the condition reads."""
+    src = _program(
+        "endorse[fs] fn f(m: Str) -> Str {\n"
+        f"  let e = endorse[fs](m, {_REASON})\n"
+        '  if (e == "") { return "all" }\n'
+        "  return e\n"
+        "}")
+    compile_source(src, "endorse_guard_endorsed.rvl", profile=profile)
+
+
+@pytest.mark.parametrize("profile", _profiles())
+def test_a_match_on_the_parameter_around_the_endorse_is_refused(profile):
+    """The `None` arm's `""` is chosen by a match on the raw parameter."""
+    src = _program(
+        "endorse[fs] fn f(m: Str) -> Str {\n"
+        "  return match Some(m) {\n"
+        f"    Some(v) => endorse[fs](v, {_REASON}),\n"
+        '    None => ""\n'
+        "  }\n"
+        "}")
+    _refused_g9(src, "endorse_match.rvl", profile)
+
+
+@pytest.mark.parametrize("profile", _profiles())
+def test_recursion_whose_base_case_returns_the_endorse_result_is_refused(profile):
+    """The recursive call is a call of an endorsing helper, and only a direct
+    call of one gets the origin cleared."""
+    src = _program(
+        "endorse[fs] fn f(m: Str, n: Int) -> Str {\n"
+        f"  if (n == 0) {{ return endorse[fs](m, {_REASON}) }}\n"
+        "  return f(m, n - 1)\n"
+        "}",
+        call="f(manifest, 3)")
+    _refused_g9(src, "endorse_recursion.rvl", profile)
+
+
+@pytest.mark.parametrize("profile", _profiles())
+def test_mutual_recursion_whose_base_case_returns_the_endorse_result_is_refused(
+        profile):
+    src = _program(
+        "endorse[fs] fn f(m: Str, n: Int) -> Str {\n"
+        f"  if (n == 0) {{ return endorse[fs](m, {_REASON}) }}\n"
+        "  return h(m, n - 1)\n"
+        "}\n"
+        "endorse[fs] fn h(m: Str, n: Int) -> Str {\n"
+        "  return f(m, n)\n"
+        "}",
+        call="f(manifest, 3)")
+    _refused_g9(src, "endorse_mutual_recursion.rvl", profile)
+
+
+@pytest.mark.parametrize("profile", _profiles())
+def test_an_index_into_a_list_of_the_endorse_result_and_the_parameter_is_refused(
+        profile):
+    """A list element is read as the join of the list."""
+    src = _program(
+        "endorse[fs] fn f(m: Str) -> Str {\n"
+        f"  let e = endorse[fs](m, {_REASON})\n"
+        "  return [e, m][0]\n"
+        "}")
+    _refused_g9(src, "endorse_list_index.rvl", profile)
+
+
 # --- the endorsed value is clean ---------------------------------------------
 
 @pytest.mark.parametrize("profile", _profiles())
