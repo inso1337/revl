@@ -17,7 +17,7 @@ revl refuses.)
 | `charAt(i)` | 1 | Str | 1-char string | `x[i]` | `x.charAt(i)` |
 | `charCodeAt(i)` | 1 | Str | code point at i | `ord(x[i])` | `x.charCodeAt(i)` |
 | `codepoint_at(i)` | 1 | Str | code point at i, returned directly (item 276) | `ord(x[i])` | `x.charCodeAt(i)` |
-| `indexOf(v)` | 1 | Str, List | first index, `-1` if absent | inline dispatch helper | `x.indexOf(v)` |
+| `indexOf(v)` / `indexOf(v, from)` | 1 or 2 | Str, List | first index at or after `from` (default 0), `-1` if absent | inline dispatch helper | `x.indexOf(v)` |
 | `concat(y)` | 1 | Str, List | joined copy | `x + y` | `x.concat(y)` |
 | `split(sep)` | 1 | Str | pieces between separators; `""` → 1-char strings; trailing empties kept | inline dispatch | `x.split(sep)` |
 | `join(sep)` | 1 | List[Str] | elements joined by sep | `sep.join(x)` | `x.join(sep)` |
@@ -97,6 +97,18 @@ revl refuses.)
   `List[Int]` `` (`src/revl/typecheck.py`).
 - Type dispatch for `indexOf` is a Python-side inline helper because
   `str.find`/`list.index` disagree about absence; both backends return `-1`.
+- `indexOf(v, from)` (issue #3512) starts the search at index `from`: a code
+  point on a Str, an element on a List. The answer indexes the whole receiver,
+  so a scan over every hit needs no `slice` of the tail and no `+ n` on the
+  result. `from` clamps into `[0, length]`: a negative value starts at 0 and a
+  value past the end starts at the end, so an empty needle answers the clamped
+  `from` (`"a.b.c".indexOf("", 9)` is `5`). A negative `from` clamps to 0 on a
+  List too: JavaScript's count-from-the-end for arrays is not followed. The
+  same holds on all six tiers, wasm included (`$str_index_from`,
+  `$list_index_from_str`, `$list_index_from_slot`). `from` is an `Int`, a
+  third argument is refused (``builtin `indexOf` takes 1 or 2 argument(s), 3
+  given``), and a Bytes receiver takes no start index.
+  `stdlib/str.rvl` spells it as the free function `index_of_from(s, sub, from)`.
 - `split` is pinned to the JS shape on every backend: `"a,,b".split(",")`
   has 3 elements, `"a,".split(",")` keeps the trailing empty (Java's
   regex-split drops it: its lowering passes `Pattern.quote(sep), -1`), and

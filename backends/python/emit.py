@@ -963,6 +963,8 @@ def _scan_uses(root) -> _UsesScan:
                     # same canonical helper `${aFloat}` pulls in.
                     scan.float_interp = True
                 scan.builtins.add(method)
+                if method == "indexOf" and len(node.get("args") or []) == 2:
+                    scan.builtins.add("indexOf_from")
             elif kind == "optcall":
                 # `?.m(..)` reaches the SAME render table a plain `.m(..)` does
                 # (`_render_builtin`), so it pulls in the same preamble. Reading
@@ -985,6 +987,8 @@ def _scan_uses(root) -> _UsesScan:
                     scan.opt_to_str = True
                     scan.float_interp = True
                 scan.builtins.add(method)
+                if method == "indexOf" and len(node.get("args") or []) == 2:
+                    scan.builtins.add("indexOf_from")
             elif kind == "interp":
                 # issue #3426: every fn-body template renders `_revl_interp`
                 scan.interp = True
@@ -1949,6 +1953,10 @@ def _render_builtin(method, target: str, args: list, recv: str | None = None) ->
     if method == "indexOf":
         # A preamble helper, not a lambda built and applied at every evaluation
         # (item 436 F6): one frame, no function-object allocation.
+        if len(args) == 2:
+            # `indexOf(v, from)` (issue #3512): `from` clamps into
+            # `[0, length]` inside the helper.
+            return f"_revl_index_from({target}, {args[0]}, {args[1]})"
         return f"_revl_index_of({target}, {args[0]})"
     if method == "split":
         # JS-shape split: "" -> 1-char strings (py str.split("") raises).
@@ -7959,6 +7967,16 @@ def emit(ir: dict) -> str:
         out.add(0, "    if isinstance(v, str):")
         out.add(0, "        return v.find(n)")
         out.add(0, "    return v.index(n) if n in v else -1")
+        out.add(0)
+    if "indexOf_from" in _scan.builtins:
+        out.add(0, "def _revl_index_from(v, n, f):")
+        out.add(0, '    """First index of `n` at or after `f`, -1 when absent. '
+                   '`f` clamps into [0, len(v)], so an empty needle answers '
+                   'the clamped index."""')
+        out.add(0, "    f = min(max(f, 0), len(v))")
+        out.add(0, "    if isinstance(v, str):")
+        out.add(0, "        return v.find(n, f)")
+        out.add(0, "    return next((i for i in range(f, len(v)) if v[i] == n), -1)")
         out.add(0)
     if "split" in _scan.builtins:
         out.add(0, "def _revl_split(v, s):")

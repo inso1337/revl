@@ -1864,6 +1864,11 @@ def _comp_builtin(method, recv_surface, target, args):
         return (("revlStrSlice(%s, %s, %s)" if is_str else "revlListSlice(%s, %s, %s)")
                 % (target, args[0], args[1]))
     if method == "indexOf":
+        if len(args) == 2:
+            # `indexOf(v, from)` (issue #3512), `from` clamped in the helper
+            return (("revlStrIndexFrom(%s, %s, %s)" if is_str
+                     else "revlListIndexFrom(%s, %s, %s)")
+                    % (target, args[0], args[1]))
         return (("revlStrIndexOf(%s, %s)" if is_str else "revlListIndexOf(%s, %s)")
                 % (target, args[0]))
     if method == "split":
@@ -8353,8 +8358,12 @@ def _go_v3_builtin(ctx, method, target_node, target, args):
         return (f"revlStrSlice({target}, {args[0]}, {args[1]})" if is_str
                 else f"revlListSlice({target}, {args[0]}, {args[1]})")
     if method == "indexOf":
+        # `indexOf(v, from)` (issue #3512): the same helpers with a `From`
+        # name and the start index last, clamped into [0, length] inside.
+        frm = f", {args[1]}" if len(args) == 2 else ""
+        name = "From" if frm else "Of"
         if is_str:
-            return f"revlStrIndexOf({target}, {args[0]})"
+            return f"revlStrIndex{name}({target}, {args[0]}{frm})"
         # revl has ONE equality and it is STRUCTURAL (syntax-2.0 §3.4). Go `==`
         # is field-wise for a comparable element and a COMPILE ERROR for one
         # that is not — a slice, or a struct holding one — so
@@ -8369,9 +8378,9 @@ def _go_v3_builtin(ctx, method, target_node, target, args):
                 if isinstance(rt, str) and rt.startswith("List[") and rt.endswith("]")
                 else None)
         if elem in _GO_SCALARS:
-            return f"revlListIndexOf({target}, {args[0]})"
+            return f"revlListIndex{name}({target}, {args[0]}{frm})"
         ctx.needs_reflect = True
-        return f"revlListIndexOfEq({target}, {args[0]})"
+        return f"revlListIndex{name}Eq({target}, {args[0]}{frm})"
     if method == "split":
         return f"revlStrSplit({target}, {args[0]})"
     if method == "join":
@@ -12414,6 +12423,20 @@ _V3_LIST_INDEX_OF_EQ = """func revlListIndexOfEq[T any](xs []T, x T) int64 {
 \t\t}
 \t}
 \treturn -1
+}
+
+// revlListIndexFromEq is revlListIndexOfEq from element index `from`, clamped
+// into [0, length] (issue #3512).
+func revlListIndexFromEq[T any](xs []T, x T, from int64) int64 {
+\tif from < 0 {
+\t\tfrom = 0
+\t}
+\tfor i := from; i < int64(len(xs)); i++ {
+\t\tif revlEq(xs[i], x) {
+\t\t\treturn i
+\t\t}
+\t}
+\treturn -1
 }"""
 
 
@@ -12498,6 +12521,49 @@ func revlStrIndexOf(s, sub string) int64 {
 \t\treturn -1
 \t}
 \tfor i := 0; i+len(rn) <= len(rs); i++ {
+\t\tok := true
+\t\tfor j := range rn {
+\t\t\tif rs[i+j] != rn[j] {
+\t\t\t\tok = false
+\t\t\t\tbreak
+\t\t\t}
+\t\t}
+\t\tif ok {
+\t\t\treturn int64(i)
+\t\t}
+\t}
+\treturn -1
+}
+
+// revlStrIndexFrom is revlStrIndexOf from code point `from` (issue #3512).
+// `from` clamps into [0, length]; an empty needle answers the clamped index.
+// The start is walked once over the bytes (an invalid byte is one step, as in
+// `[]rune`), then the search runs on the tail with no copy. Invalid UTF-8 on
+// either side keeps the `[]rune` scan.
+func revlStrIndexFrom(s, sub string, from int64) int64 {
+\tif from < 0 {
+\t\tfrom = 0
+\t}
+\tif utf8.ValidString(s) && utf8.ValidString(sub) {
+\t\tb := 0
+\t\tk := int64(0)
+\t\tfor k < from && b < len(s) {
+\t\t\t_, w := utf8.DecodeRuneInString(s[b:])
+\t\t\tb += w
+\t\t\tk++
+\t\t}
+\t\tat := strings.Index(s[b:], sub)
+\t\tif at < 0 {
+\t\t\treturn -1
+\t\t}
+\t\treturn k + int64(utf8.RuneCountInString(s[b:b+at]))
+\t}
+\trs := []rune(s)
+\trn := []rune(sub)
+\tif from > int64(len(rs)) {
+\t\tfrom = int64(len(rs))
+\t}
+\tfor i := int(from); i+len(rn) <= len(rs); i++ {
 \t\tok := true
 \t\tfor j := range rn {
 \t\t\tif rs[i+j] != rn[j] {
@@ -12636,6 +12702,20 @@ func revlListIndexOf[T comparable](xs []T, x T) int64 {
 \tfor i, v := range xs {
 \t\tif v == x {
 \t\t\treturn int64(i)
+\t\t}
+\t}
+\treturn -1
+}
+
+// revlListIndexFrom is revlListIndexOf from element index `from`, clamped
+// into [0, length] (issue #3512).
+func revlListIndexFrom[T comparable](xs []T, x T, from int64) int64 {
+\tif from < 0 {
+\t\tfrom = 0
+\t}
+\tfor i := from; i < int64(len(xs)); i++ {
+\t\tif xs[i] == x {
+\t\t\treturn i
 \t\t}
 \t}
 \treturn -1

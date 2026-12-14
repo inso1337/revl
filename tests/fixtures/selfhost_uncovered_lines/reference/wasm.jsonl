@@ -86,11 +86,11 @@
 
 ["reason", "remaining-assembly-paths-detect-in-file-test-name", "Remaining assembly paths detect in-file test name collisions, emit tests/externs/missing-body comments, and append other demand-driven helpers such as indexOf/split/join. Float formatting and k-ary concatenation are now covered."]
 
-["function", "remaining-assembly-paths-detect-in-file-test-name", "_V3Emitter.emit", 14, 14]
+["function", "remaining-assembly-paths-detect-in-file-test-name", "_V3Emitter.emit", 15, 15]
 
 ["reason", "remaining-branches-are-checked-division-indexof-split-join", "Remaining branches are checked division, indexOf/split/join/to_char helper demand, Map operations rejected by this backend, and wrong/void receiver or unsupported-method refusals. Covered length/concat/push and arithmetic conversions must not be conflated with these precise deferred families. Item 458 adds four: the `Int.MIN / -1` arm of checked division, which answers Err(\"revl: Int overflow\") as a value where `i64.div_s` used to trap. Same deferred family as the rest of the arm; the reference half is executed on all six tiers by tests/test_int_min_edges_cross_tier.py."]
 
-["function", "remaining-branches-are-checked-division-indexof-split-join", "_V3Emitter._builtin_expr", 53, 53]
+["function", "remaining-branches-are-checked-division-indexof-split-join", "_V3Emitter._builtin_expr", 59, 59]
 
 ["function", "remaining-branches-are-checked-division-indexof-split-join", "_V3Emitter._builtin_type", 28, 28]
 
@@ -349,6 +349,12 @@
 ["function", "the-remaining-call-paths-inline-a-deferred-arrow", "_V3Emitter._call_expr", 7, 7]
 
 ["reason", "these-helper-text-generators-are-demanded-only-by", "These helper text generators are demanded only by indexOf/join/split/to_char; the selfhost scaffold lacks those helpers and the oracle explicitly excludes those methods."]
+
+["function", "these-helper-text-generators-are-demanded-only-by", "_V3Emitter._helper_list_index_from_slot", 1, 1]
+
+["function", "these-helper-text-generators-are-demanded-only-by", "_V3Emitter._helper_list_index_from_str", 1, 1]
+
+["function", "these-helper-text-generators-are-demanded-only-by", "_V3Emitter._helper_str_index_from", 1, 1]
 
 ["function", "these-helper-text-generators-are-demanded-only-by", "_V3Emitter._helper_str_index_of", 1, 1]
 

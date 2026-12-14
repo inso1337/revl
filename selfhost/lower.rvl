@@ -18155,7 +18155,7 @@ fn tk_bsig_params(m: Str) -> List[Str] {
   if (m == "charAt" || m == "charCodeAt" || m == "codepoint_at"
       || m == "repeat") { return ["Int"] }
   if (m == "concat") { return ["@self"] }
-  if (m == "indexOf") { return ["@member"] }
+  if (m == "indexOf") { return ["@member", "Int"] }
   if (m == "split" || m == "join" || m == "startsWith"
       || m == "endsWith") { return ["Str"] }
   if (m == "div_trunc" || m == "div_floor" || m == "div_euclid" || m == "mod"
@@ -18171,6 +18171,27 @@ fn tk_bsig_params(m: Str) -> List[Str] {
 
 // `_BUILTIN_METHODS`: the declared arity, which is the row's parameter count.
 fn tk_builtin_arity(m: Str) -> Int { return tk_bsig_params(m).length() }
+
+// A `(min, max)` row (`_arity_ok`): `indexOf(v)` or `indexOf(v, from)`
+// (issue #3512) leaves its trailing start index out; every other row takes
+// exactly its parameter count.
+fn tk_builtin_arity_min(m: Str) -> Int {
+  return m == "indexOf" ? 1 : tk_builtin_arity(m)
+}
+
+// `_arity_text`: the arity as the refusal says it, `1` or `1 or 2`.
+fn tk_arity_text(m: Str) -> Str {
+  let lo = tk_builtin_arity_min(m)
+  let hi = tk_builtin_arity(m)
+  if (lo == hi) { return hi.to_str() }
+  var out = lo.to_str()
+  var k = lo + 1
+  while (k <= hi) {
+    out = out.concat(" or ").concat(k.to_str())
+    k = k + 1
+  }
+  return out
+}
 
 fn tk_sized_head(h: Str) -> Bool {
   return h == "Bytes" || h == "List" || h == "Str"
@@ -18267,6 +18288,13 @@ fn tk_builtin_check(method: Str, recv: Str, argTys: List[Str],
     return tk_no("TYPE",
       "builtin `".concat(method).concat("` needs a ").concat(fam)
         .concat(" receiver, got `").concat(tk_render(recv)).concat("`"))
+  }
+  // `indexOf(v, from)` (issue #3512) counts code points on a Str and elements
+  // on a List; a Bytes receiver has no such start index on any tier.
+  if (method == "indexOf" && argTys.length() == 2 && th0 == "Bytes") {
+    return tk_no("T1",
+      "builtin `indexOf` takes a start index only on a Str or List receiver, got `"
+        .concat(tk_render(recv)).concat("`"))
   }
   let specs = tk_bsig_params(method)
   var self_ = recv
@@ -18848,10 +18876,10 @@ fn tk_low_method(c: CallN, env: List[Bind]) -> Str {
       .concat("refuses to lower the call as the builtin"))
   }
   if (!tk_low_stdlib_proven(recv)) { return "" }
-  let arity = tk_builtin_arity(f.name)
-  if (c.args.length() != arity) {
+  if (c.args.length() < tk_builtin_arity_min(f.name)
+      || c.args.length() > tk_builtin_arity(f.name)) {
     return tagged("TYPE", "builtin `".concat(f.name).concat("` takes ")
-      .concat(arity.to_str()).concat(" argument(s), ")
+      .concat(tk_arity_text(f.name)).concat(" argument(s), ")
       .concat(c.args.length().to_str()).concat(" given"))
   }
   if (tk_divides_by(f.name) && c.args.length() > 0

@@ -2998,10 +2998,14 @@ class _ComponentEmitter:
             # splits/joins/searches keeps a byte-identical helper preamble.
             if "$str_index_of" in rendered:
                 lines.append(self.v3._helper_str_index_of())
-            # Str ordering and List.indexOf (issue #3145), same demand rule.
+            # Str ordering and List.indexOf (issue #3145), same demand rule;
+            # the `indexOf(v, from)` forms (issue #3512) likewise.
             for token, helper in (("$str_cmp", self.v3._helper_str_cmp),
                                   ("$list_index_of_str", self.v3._helper_list_index_of_str),
-                                  ("$list_index_of_slot", self.v3._helper_list_index_of_slot)):
+                                  ("$list_index_of_slot", self.v3._helper_list_index_of_slot),
+                                  ("$str_index_from", self.v3._helper_str_index_from),
+                                  ("$list_index_from_str", self.v3._helper_list_index_from_str),
+                                  ("$list_index_from_slot", self.v3._helper_list_index_from_slot)):
                 if token in rendered:
                     lines.append(helper())
             if "$str_split" in rendered:
@@ -4940,6 +4944,123 @@ class _V3Emitter:
         (br $loop)))
     (i32.const -1))"""
 
+    def _helper_list_index_from_str(self) -> str:
+        # List[Str].indexOf(needle, from) (issue #3512): `$list_index_of_str`
+        # starting at slot `from`, clamped into [0, length].
+        return """  (func $list_index_from_str (param $l i32) (param $x i32) (param $from i64) (result i32)
+    (local $n i32) (local $i i32)
+    (local.set $n (i32.load (local.get $l)))
+    (local.set $i
+      (if (result i32) (i64.lt_s (local.get $from) (i64.const 0))
+        (then (i32.const 0))
+        (else
+          (if (result i32) (i64.gt_s (local.get $from) (i64.extend_i32_u (local.get $n)))
+            (then (local.get $n))
+            (else (i32.wrap_i64 (local.get $from)))))))
+    (block $done
+      (loop $loop
+        (br_if $done (i32.ge_u (local.get $i) (local.get $n)))
+        (if (call $str_eq
+              (i32.wrap_i64
+                (i64.load
+                  (i32.add (local.get $l)
+                    (i32.add (i32.const 8) (i32.mul (local.get $i) (i32.const 8))))))
+              (local.get $x))
+          (then (return (local.get $i))))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $loop)))
+    (i32.const -1))"""
+
+    def _helper_list_index_from_slot(self) -> str:
+        # List[Int|Int32|Bool].indexOf(needle, from) (issue #3512):
+        # `$list_index_of_slot` starting at slot `from`, clamped into
+        # [0, length].
+        return """  (func $list_index_from_slot (param $l i32) (param $x i64) (param $from i64) (result i32)
+    (local $n i32) (local $i i32)
+    (local.set $n (i32.load (local.get $l)))
+    (local.set $i
+      (if (result i32) (i64.lt_s (local.get $from) (i64.const 0))
+        (then (i32.const 0))
+        (else
+          (if (result i32) (i64.gt_s (local.get $from) (i64.extend_i32_u (local.get $n)))
+            (then (local.get $n))
+            (else (i32.wrap_i64 (local.get $from)))))))
+    (block $done
+      (loop $loop
+        (br_if $done (i32.ge_u (local.get $i) (local.get $n)))
+        (if (i64.eq
+              (i64.load
+                (i32.add (local.get $l)
+                  (i32.add (i32.const 8) (i32.mul (local.get $i) (i32.const 8)))))
+              (local.get $x))
+          (then (return (local.get $i))))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $loop)))
+    (i32.const -1))"""
+
+    def _helper_str_index_from(self) -> str:
+        # Str.indexOf(needle, from) (issue #3512): `from` is a code-point
+        # index clamped into [0, length] by the walk (a negative one never
+        # enters it, a large one stops at the end). The walk moves `from` code
+        # points to a byte offset, then the same byte scan as `$str_index_of`
+        # runs from there and the code points skipped are added back. An
+        # empty needle answers the clamped index. The i32 result is
+        # sign-extended by the call site.
+        return """  (func $str_index_from (param $s i32) (param $needle i32) (param $from i64) (result i32)
+    (local $ls i32) (local $ln i32) (local $i i32) (local $j i32) (local $ok i32)
+    (local $cp i32) (local $b i32) (local $start i32)
+    (local.set $ls (i32.load (local.get $s)))
+    (local.set $ln (i32.load (local.get $needle)))
+    (local.set $i (i32.const 0))
+    (local.set $cp (i32.const 0))
+    (block $advdone
+      (loop $adv
+        (br_if $advdone (i32.ge_u (local.get $i) (local.get $ls)))
+        (br_if $advdone (i64.ge_s (i64.extend_i32_u (local.get $cp)) (local.get $from)))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (block $skipdone
+          (loop $skip
+            (br_if $skipdone (i32.ge_u (local.get $i) (local.get $ls)))
+            (local.set $b (i32.load8_u (i32.add (i32.add (local.get $s) (i32.const 4)) (local.get $i))))
+            (br_if $skipdone (i32.ne (i32.and (local.get $b) (i32.const 0xC0)) (i32.const 0x80)))
+            (local.set $i (i32.add (local.get $i) (i32.const 1)))
+            (br $skip)))
+        (local.set $cp (i32.add (local.get $cp) (i32.const 1)))
+        (br $adv)))
+    (if (i32.eqz (local.get $ln)) (then (return (local.get $cp))))
+    (local.set $start (local.get $i))
+    (block $notfound
+      (loop $scan
+        (br_if $notfound
+          (i32.gt_u (i32.add (local.get $i) (local.get $ln)) (local.get $ls)))
+        (local.set $ok (i32.const 1))
+        (local.set $j (i32.const 0))
+        (block $cmpdone
+          (loop $cmp
+            (br_if $cmpdone (i32.ge_u (local.get $j) (local.get $ln)))
+            (if (i32.ne
+                  (i32.load8_u (i32.add (i32.add (local.get $s) (i32.const 4))
+                                        (i32.add (local.get $i) (local.get $j))))
+                  (i32.load8_u (i32.add (i32.add (local.get $needle) (i32.const 4)) (local.get $j))))
+              (then (local.set $ok (i32.const 0)) (br $cmpdone)))
+            (local.set $j (i32.add (local.get $j) (i32.const 1)))
+            (br $cmp)))
+        (if (local.get $ok)
+          (then
+            (local.set $j (local.get $start))
+            (block $cpdone
+              (loop $cploop
+                (br_if $cpdone (i32.ge_u (local.get $j) (local.get $i)))
+                (local.set $b (i32.load8_u (i32.add (i32.add (local.get $s) (i32.const 4)) (local.get $j))))
+                (if (i32.ne (i32.and (local.get $b) (i32.const 0xC0)) (i32.const 0x80))
+                  (then (local.set $cp (i32.add (local.get $cp) (i32.const 1)))))
+                (local.set $j (i32.add (local.get $j) (i32.const 1)))
+                (br $cploop)))
+            (return (local.get $cp))))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $scan)))
+    (i32.const -1))"""
+
     def _helper_str_index_of(self) -> str:
         # Str.indexOf(needle): a byte substring scan; on a hit, the byte offset
         # is converted to the *code-point* index (the reference tiers return a
@@ -6086,6 +6207,15 @@ class _V3Emitter:
             # Byte-scan the haystack for the needle; `$str_index_of` returns a
             # code-point index (or -1), matching py/ts. The i32 result is
             # sign-extended so -1 crosses to the tier's Int as -1.
+            # `indexOf(v, from)` (issue #3512) calls the `_from` helper of the
+            # same receiver with the i64 start index last.
+            frm = ""
+            if len(args) == 2:
+                if target_ty == "Bytes":
+                    raise EmitError(
+                        f"{where}: indexOf with a start index is Str/List-only")
+                frm = "\n      " + self._expr(args[1], scope, where, "Int").wat
+            sfx = "from" if frm else "of"
             if _is_list_type(target_ty) and _list_elem(target_ty) in _INDEX_OF_ELEMS:
                 # List.indexOf: the first slot equal to the needle, by the
                 # element's own equality (Str bytes, or the slot's i64 pattern
@@ -6098,11 +6228,11 @@ class _V3Emitter:
                         f"{where}: indexOf needle is {arg.ty!r} but the List "
                         f"carries {elem!r}")
                 if elem == "Str":
-                    return _E(f"{target.wat}\n      {arg.wat}\n      "
-                              f"(call $list_index_of_str)\n      (i64.extend_i32_s)",
+                    return _E(f"{target.wat}\n      {arg.wat}{frm}\n      "
+                              f"(call $list_index_{sfx}_str)\n      (i64.extend_i32_s)",
                               "Int")
-                return _E(f"{target.wat}\n      {self._slot_value(arg.wat, elem)}\n      "
-                          f"(call $list_index_of_slot)\n      (i64.extend_i32_s)",
+                return _E(f"{target.wat}\n      {self._slot_value(arg.wat, elem)}{frm}\n      "
+                          f"(call $list_index_{sfx}_slot)\n      (i64.extend_i32_s)",
                           "Int")
             if target_ty not in ("Str", "Bytes"):
                 raise EmitError(
@@ -6112,7 +6242,7 @@ class _V3Emitter:
                     f"List[Bool] have one); use a hosted backend")
             target = self._expr(target_node, scope, where, target_ty)
             arg = self._expr(args[0], scope, where, "Str")
-            return _E(f"{target.wat}\n      {arg.wat}\n      (call $str_index_of)\n      (i64.extend_i32_s)", "Int")
+            return _E(f"{target.wat}\n      {arg.wat}{frm}\n      (call $str_index_{sfx})\n      (i64.extend_i32_s)", "Int")
         if method == "split":
             # Str.split(sep) → List[Str]: a fresh list of freshly allocated
             # pieces over the bump heap (docs/stdlib-2.0.md §split).
@@ -7097,6 +7227,13 @@ class _V3Emitter:
                                      for block in all_blocks)
         uses_list_index_of_slot = any("$list_index_of_slot" in block
                                       for block in all_blocks)
+        # `indexOf(v, from)` (issue #3512), the same demand rule.
+        index_from_helpers = [
+            helper for token, helper in (
+                ("$str_index_from", self._helper_str_index_from),
+                ("$list_index_from_str", self._helper_list_index_from_str),
+                ("$list_index_from_slot", self._helper_list_index_from_slot))
+            if any(token in block for block in all_blocks)]
         uses_split = any("$str_split" in block for block in all_blocks)
         uses_join = any("$str_join" in block for block in all_blocks)
         uses_code_point = any("$str_of_code_point" in block
@@ -7120,6 +7257,8 @@ class _V3Emitter:
                 lines.append(self._helper_list_index_of_str())
             if uses_list_index_of_slot:
                 lines.append(self._helper_list_index_of_slot())
+            for helper in index_from_helpers:
+                lines.append(helper())
             if uses_split:
                 lines.append(self._helper_str_split())
             if uses_join:

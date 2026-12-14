@@ -765,6 +765,10 @@ fn render_builtin(method: Str, target: Str, args: List[Str], arg_nodes: List[Any
   }
   if (method == "to_int32") { return { text: `revlI32(Number(${target}))`, counter: counter } }
   if (method == "concat") { return { text: `${target}.concat(${args[0]})`, counter: counter } }
+  // `indexOf(v, from)` (issue #3512): `from` clamps inside the helper.
+  if (method == "indexOf" && args.length() == 2) {
+    return { text: `revlIndexFrom(${target}, ${args[0]}, ${args[1]})`, counter: counter }
+  }
   if (method == "indexOf") { return { text: `revlIndexOf(${target}, ${args[0]})`, counter: counter } }
   // docs/stdlib-2.0.md §split: an empty separator splits by CODE POINT. Native
   // `String.prototype.split("")` walks UTF-16 code UNITS, so an astral scalar
@@ -2683,6 +2687,26 @@ fn revl_str_helper() -> Str {
   return o.join(newline())
 }
 
+// `indexOf(v, from)` (issue #3512), emitted only where the two-argument form
+// is called. Mirrors `_REVL_INDEX_FROM_HELPER`.
+fn revl_index_from_helper() -> Str {
+  var o = []
+  o = o.push("function revlIndexFrom(x: string | unknown[], v: unknown, from: bigint): bigint {")
+  o = o.push(`  if (typeof x !== "string") {`)
+  o = o.push("    const k = from < 0n ? 0 : from > BigInt(x.length) ? x.length : Number(from)")
+  o = o.push("    for (let i = k; i < x.length; i++) { if (revlEq(x[i], v)) return BigInt(i) }")
+  o = o.push("    return -1n")
+  o = o.push("  }")
+  o = o.push("  const c = revlCps(x)")
+  o = o.push("  const k = from < 0n ? 0 : from > BigInt(c.length) ? c.length : Number(from)")
+  o = o.push(`  if (typeof c === "string") return BigInt(x.indexOf(v as string, k))`)
+  o = o.push(`  const off = c.slice(0, k).join("").length`)
+  o = o.push("  const at = x.indexOf(v as string, off)")
+  o = o.push("  return BigInt(at < 0 ? -1 : k + Array.from(x.slice(off, at)).length)")
+  o = o.push("}")
+  return o.join(newline())
+}
+
 // A negative List index FAULTS on every tier (#549): `xs[-1]` reads
 // `undefined` in JS, so guard it here to throw the way go/rust/java panic and
 // python raises. Mirrors `_REVL_INDEX_HELPER`.
@@ -2911,6 +2935,17 @@ fn uses_opt_to_int(n: Any) -> Bool {
   return false
 }
 
+// `_uses_index_from`: does this IR call `indexOf(v, from)`, the two-argument
+// form routed through `revlIndexFrom` (issue #3512)?
+fn uses_index_from(n: Any) -> Bool {
+  if ((node_kind(n) == "builtin" || node_kind(n) == "optcall") && node_method(n) == "indexOf"
+      && value_list(value_field(n, "args")).length() == 2) { return true }
+  for (c of value_children(n)) {
+    if (uses_index_from(c)) { return true }
+  }
+  return false
+}
+
 // `_uses_split`: does this IR call `Str.split` — the only builtin routed
 // through `revlSplit` (the empty-separator code-point path, #549)?
 fn uses_split(n: Any) -> Bool {
@@ -2983,6 +3018,7 @@ pub fn revl_helpers(ir: Any) -> List[Str] {
   if (uses_int_arith(ir)) { out = out.push(revl_int_arith_helper()); out = out.push("") }
   if (uses_checked_arith(ir)) { out = out.push(revl_checked_arith_helper()); out = out.push("") }
   if (uses_str_methods(ir)) { out = out.push(revl_str_helper()); out = out.push("") }
+  if (uses_index_from(ir)) { out = out.push(revl_index_from_helper()); out = out.push("") }
   if (uses_split(ir)) { out = out.push(revl_split_helper()); out = out.push("") }
   if (uses_str_cmp(ir)) { out = out.push(revl_str_cmp_helper()); out = out.push("") }
   if (uses_parse_int(ir)) { out = out.push(revl_parse_int_helper()); out = out.push("") }

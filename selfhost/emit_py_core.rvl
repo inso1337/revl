@@ -536,6 +536,10 @@ pub fn py_render_builtin(method: Str, target: Str, args: List[Str], recv: Str) -
   if (method == "concat") { return `_revl_concat(${target}, ${args[0]})` }
   // A preamble helper, not a lambda built and applied at every evaluation
   // (item 436 F6): one frame, no function-object allocation.
+  // `indexOf(v, from)` (issue #3512): `from` clamps inside the helper.
+  if (method == "indexOf" && args.length() == 2) {
+    return `_revl_index_from(${target}, ${args[0]}, ${args[1]})`
+  }
   if (method == "indexOf") { return `_revl_index_of(${target}, ${args[0]})` }
   if (method == "split") { return `_revl_split(${target}, ${args[0]})` }
   // `join` builds a text out of the list, `repeat` a longer text out of the
