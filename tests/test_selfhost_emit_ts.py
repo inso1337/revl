@@ -441,6 +441,54 @@ def test_pre_3499_ir_keeps_the_old_assert_message(emitted, reference, keep_file,
     assert got == want
 
 
+# issue #3513: every shape of a `&&` chain operand, in a plain test body and in
+# a lifecycle body. An equality, an ordering (Int and Str) and a bare Bool each
+# name themselves under the chain; the chain crosses a line in both bodies.
+ASSERT_CHAIN_SRC = """service Ping { fn ping() -> Int }
+component P provides p: Ping {
+  provide p { fn ping() = 1 }
+}
+fn one() -> Int { return 1 }
+fn check(n: Int) {
+  assert n == 1 && n < 2
+}
+test "plain" {
+  let n = one()
+  let s = "x"
+  let ok = n == 1
+  assert (ok && n == 1) &&
+    n < 2 && s < "y" && s != "z"
+  assert ok
+  assert n >= 1
+  check(n)
+}
+lifecycle test "probe" {
+  load P
+  let n = call p.ping()
+  assert n > 0 && n == 1 &&
+    n < 2
+  assert n > 0
+}
+"""
+
+
+def test_assert_chain_operands_agree(emitted, reference):
+    ir = compile_source(ASSERT_CHAIN_SRC, "chain_3513.rvl")
+    want = reference.emit(ir)
+    # the reference renders each shape this case is here for
+    chain = 'chain_3513.rvl:13: assert (ok && n == 1) && n < 2 && s < \\"y\\" && s != \\"z\\"'
+    for operand, matcher in (("ok", "toBeTruthy()"), ("n == 1", "toBe(true)"),
+                             ("n < 2", "toBeTruthy()"), ('s < \\"y\\"', "toBeTruthy()"),
+                             ('s != \\"z\\"', "toBe(false)")):
+        lines = [ln for ln in want.splitlines()
+                 if f'"{chain}\\n  failed: {operand}"' in ln]
+        assert len(lines) == 1 and lines[0].rstrip(" }").endswith(matcher), (operand, lines)
+    assert 'expect(revlStrCmp($revl_l, $revl_r) < 0, ' in want
+    assert '"chain_3513.rvl:22: assert n > 0 && n == 1 && n < 2\\n  failed: n < 2"' in want
+    assert '"chain_3513.rvl:7: assert n == 1 && n < 2\\n  failed: n < 2"' in want
+    assert emitted["emit_ts_src"](ir) == want
+
+
 # Issue #2384: a namespaced provision key with no collision. The reference
 # spells `acme::greeter` as the host identifier `acme__greeter` (issue #1914's
 # `_host_key`) at every place a key becomes a host name: the context

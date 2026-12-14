@@ -1940,8 +1940,11 @@ fn assert_head(node: Any, text: Str) -> Str {
   if (file != "" && line != 0) { where = `${file}:${line}` }
   else if (file != "") { where = file }
   else if (line != 0) { where = `line ${line}` }
-  if (where == "") { return `assert ${text}` }
-  return `${where}: assert ${text}`
+  // issue #3513: a step split out of a `&&` chain names its own operand
+  let operand = value_str(value_field(node, "operand"))
+  let tail = operand == "" ? "" : newline().concat("  failed: ").concat(operand)
+  if (where == "") { return `assert ${text}${tail}` }
+  return `${where}: assert ${text}${tail}`
 }
 
 pub fn v3_stmt(node: Any, indent: Int, counter: Int, acx: ACx) -> StmtOut {
@@ -2054,7 +2057,8 @@ pub fn v3_stmt(node: Any, indent: Int, counter: Int, acx: ACx) -> StmtOut {
   if (step == "assert") {
     let e = value_field(node, "expr")
     let op = value_str(value_field(e, "op"))
-    if (a.test_mode) { return test_assert(node, e, pad, counter, a) }
+    let equality = list_contains(["==", "===", "!=", "!=="], op)
+    if (a.test_mode && node_kind(e) == "bin" && equality) { return test_assert(node, e, pad, counter, a) }
     if (node_kind(e) == "bin" && list_contains(["==", "===", "!=", "!==", "<", ">", "<=", ">="], op)) {
       let left = ts_expr(value_field(e, "left"), counter, a)
       let right = ts_expr(value_field(e, "right"), left.counter, a)
@@ -2066,19 +2070,28 @@ pub fn v3_stmt(node: Any, indent: Int, counter: Int, acx: ACx) -> StmtOut {
       if (node_operands(e) == "Str" && is_relational(op)) {
         condition = `revlStrCmp($revl_l, $revl_r) ${tsop} 0`
       }
-      if (list_contains(["==", "===", "!=", "!=="], op)) {
+      if (equality) {
         condition = "revlEq($revl_l, $revl_r)"
         if (op == "!=" || op == "!==") { condition = `!${condition}` }
       }
+      let values = `"\n  left  = " + revlShow($revl_l) + "\n  right = " + revlShow($revl_r)`
+      // an ordering in a test body keeps the truthy matcher, with the source
+      // position, the failed `&&` operand and both values as its message
+      // (issue #3513)
+      let check = a.test_mode
+        ? `${pad}  expect(${condition}, ${shown} + ${values}).toBeTruthy() }`
+        : `${pad}  if (!(${condition})) throw new Error(${shown} + ${values}) }`
       return { lines: [
         `${pad}{ const $revl_l = ${left.text}, $revl_r = ${right.text};`,
-        `${pad}  if (!(${condition})) throw new Error(${shown} + "\n  left  = " + revlShow($revl_l) + "\n  right = " + revlShow($revl_r)) }`
+        check
       ], counter: right.counter }
     }
     let r = ts_expr(e, counter, a)
     var source = value_str(value_field(node, "source"))
     if (source == "") { source = r.text }
-    return { lines: [`${pad}if (!(${r.text})) throw new Error(${ts_json_dumps(assert_head(node, source))})`], counter: r.counter }
+    let shown = ts_json_dumps(assert_head(node, source))
+    if (a.test_mode) { return { lines: [`${pad}expect(${r.text}, ${shown}).toBeTruthy()`], counter: r.counter } }
+    return { lines: [`${pad}if (!(${r.text})) throw new Error(${shown})`], counter: r.counter }
   }
   // item 379 / 391: bare loop control -> the host keyword (frame-neutral).
   if (step == "break") { return { lines: [`${pad}break`], counter: counter } }
@@ -2086,27 +2099,24 @@ pub fn v3_stmt(node: Any, indent: Int, counter: Int, acx: ACx) -> StmtOut {
   return { lines: [`${pad}<<UNSUPPORTED-STEP:${step}>>`], counter: counter }
 }
 
-// An `assert` inside an in-file `test` body. Equality lowers through `revlEq`
-// (revl's `==` is IEEE on Float, which vitest's `toStrictEqual` is not) inside
-// vitest's `expect`, with the rendered source and both values in the message;
-// the message shows the SOURCE operator. Anything else is `toBeTruthy()`.
+// An equality `assert` inside an in-file `test` body. It lowers through
+// `revlEq` (revl's `==` is IEEE on Float, which vitest's `toStrictEqual` is
+// not) inside vitest's `expect`, with the rendered source and both values in
+// the message; the message shows the SOURCE operator. `v3_stmt` renders every
+// other test assert as `toBeTruthy()` with the same message.
 fn test_assert(node: Any, e: Any, pad: Str, counter: Int, a: ACx) -> StmtOut {
   let op = value_str(value_field(e, "op"))
-  if (node_kind(e) == "bin" && list_contains(["==", "===", "!=", "!=="], op)) {
-    let left = ts_expr(value_field(e, "left"), counter, a)
-    let right = ts_expr(value_field(e, "right"), left.counter, a)
-    var want = "true"
-    if (op == "!=" || op == "!==") { want = "false" }
-    var source = value_str(value_field(node, "source"))
-    if (source == "") { source = `${left.text} ${op} ${right.text}` }
-    let shown = ts_json_dumps(assert_head(node, source))
-    return { lines: [
-      `${pad}{ const $revl_l = ${left.text}, $revl_r = ${right.text};`,
-      `${pad}  expect(revlEq($revl_l, $revl_r), ${shown} + "\n  left  = " + revlShow($revl_l) + "\n  right = " + revlShow($revl_r)).toBe(${want}) }`
-    ], counter: right.counter }
-  }
-  let r = ts_expr(e, counter, a)
-  return { lines: [`${pad}expect(${r.text}).toBeTruthy()`], counter: r.counter }
+  let left = ts_expr(value_field(e, "left"), counter, a)
+  let right = ts_expr(value_field(e, "right"), left.counter, a)
+  var want = "true"
+  if (op == "!=" || op == "!==") { want = "false" }
+  var source = value_str(value_field(node, "source"))
+  if (source == "") { source = `${left.text} ${op} ${right.text}` }
+  let shown = ts_json_dumps(assert_head(node, source))
+  return { lines: [
+    `${pad}{ const $revl_l = ${left.text}, $revl_r = ${right.text};`,
+    `${pad}  expect(revlEq($revl_l, $revl_r), ${shown} + "\n  left  = " + revlShow($revl_l) + "\n  right = " + revlShow($revl_r)).toBe(${want}) }`
+  ], counter: right.counter }
 }
 
 // ============================================================== UI UNITS

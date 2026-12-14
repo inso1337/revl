@@ -2157,7 +2157,7 @@ fn lifecycle_step(step: Any, services: Any, provided: Any, counter: Int, acx: AC
     return { lines: [line, "  await _revl_settle()"], counter: c }
   }
   if (kind == "assert") {
-    return v3_stmt({ step: "assert", expr: value_field(step, "expr") }, 2, counter, acx)
+    return v3_stmt(step, 2, counter, acx)
   }
   if (kind == "advance") {
     return { lines: [`  host.clockAdvance(${value_int(value_field(step, "ms"))})`, "  await _revl_settle()"], counter: counter }

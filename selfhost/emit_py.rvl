@@ -926,13 +926,17 @@ fn assert_head(node: Any, text: Str) -> Str {
   if (file != "" && line != 0) { where = `${file}:${line}` }
   else if (file != "") { where = file }
   else if (line != 0) { where = `line ${line}` }
-  if (where == "") { return `assert ${text}` }
-  return `${where}: assert ${text}`
+  // issue #3513: a step split out of a `&&` chain names its own operand
+  let operand = value_str(value_field_or(node, "operand", ""))
+  let tail = operand == "" ? "" : newline().concat("  failed: ").concat(operand)
+  if (where == "") { return `assert ${text}${tail}` }
+  return `${where}: assert ${text}${tail}`
 }
 
 // -------------------------------------------------------------- statements
 // `_emit_assert`: bind each side of a comparison once and report both values.
-fn emit_assert(node: Any, indent: Int) -> List[Str] {
+// `prefix` goes before the head (the lifecycle driver's `lifecycle test ...: `).
+fn emit_assert(node: Any, indent: Int, prefix: Str) -> List[Str] {
   var out = []
   // the assert STEP carries `expr` plus the `file`/`line`/`source` stamp
   // (issue #3499: when present, the failure shows `file:line: assert <revl
@@ -946,14 +950,14 @@ fn emit_assert(node: Any, indent: Int) -> List[Str] {
     out = out.push(line(indent, `_revl_rhs = ${right}`))
     var source = value_str(value_field_or(node, "source", ""))
     if (source == "") { source = `${left} ${pop} ${right}` }
-    let shown = py_repr(assert_head(node, source))
+    let shown = py_repr(prefix.concat(assert_head(node, source)))
     out = out.push(line(indent, `assert _revl_lhs ${pop} _revl_rhs, ${shown} + '\\n  left  = ' + repr(_revl_lhs) + '\\n  right = ' + repr(_revl_rhs)`))
     return out
   }
   let rendered = expr(ex)
   var source = value_str(value_field_or(node, "source", ""))
   if (source == "") { source = rendered }
-  out = out.push(line(indent, `assert ${rendered}, ${py_repr(assert_head(node, source))}`))
+  out = out.push(line(indent, `assert ${rendered}, ${py_repr(prefix.concat(assert_head(node, source)))}`))
   return out
 }
 
@@ -1075,7 +1079,7 @@ fn fn_stmt(node: Any, indent: Int) -> List[Str] {
     return out
   }
   if (step == "assert") {
-    return emit_assert(node, indent)
+    return emit_assert(node, indent, "")
   }
   // item 379 / 391: bare loop control -> the host keyword (frame-neutral).
   if (step == "break") {
@@ -1168,7 +1172,7 @@ fn dr_scan(node: Any, name: Str) -> DrScan {
     // An assert's diagnostic provenance is presentation text, not a value the
     // body reads: the author's `f['x']` spelling must not make every `f` field
     // read look direct (issue #3499, matching the reference's skip).
-    if (st == "assert" && (k == "source" || k == "file")) { continue }
+    if (st == "assert" && (k == "source" || k == "operand" || k == "file")) { continue }
     let v = value_field(node, k)
     if (value_kind(v) == "str" && value_str(v) == name) {
       if (k == "name" && (nk == "var" || nk == "field")) { continue }
@@ -1236,7 +1240,7 @@ fn dr_count(node: Any, counts: Map[Str, Any]) -> Map[Str, Any] {
     for (k of value_keys(node)) {
       // The assert provenance is presentation, not a reference the body makes
       // (issue #3499; the reference skips the same keys).
-      if (st == "assert" && (k == "source" || k == "file")) { continue }
+      if (st == "assert" && (k == "source" || k == "operand" || k == "file")) { continue }
       out = dr_tally(k, out, 1)
       out = dr_count(value_field(node, k), out)
     }
@@ -4799,9 +4803,7 @@ fn lifecycle_step(st: Any, indent: Int, where: Str) -> List[Str] {
   if (kind == "assert_no_residue") {
     return [line(indent, `_revl_no_residue(_revl_root, _revl_baseline, _revl_events, ${py_repr(where)})`)]
   }
-  if (kind == "assert") {
-    return [line(indent, `assert ${expr(value_field(st, "expr"))}, ${py_repr(where.concat(": assertion failed"))}`)]
-  }
+  if (kind == "assert") { return emit_assert(st, indent, where.concat(": ")) }
   return [line(indent, `<<UNSUPPORTED-LIFECYCLE-STEP:${kind}>>`)]
 }
 

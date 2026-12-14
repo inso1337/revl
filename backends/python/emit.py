@@ -1760,7 +1760,7 @@ def _dict_read_strings(node: Any, counts: dict) -> None:
         # `assert` carries the author-facing `source` text (issue #3499). It is
         # presentation, not a reference: the call it shows is already in `expr`,
         # and counting the raw spelling again would open the fast path (#3407).
-        skip = {"source", "file"} if node.get("step") == "assert" else ()
+        skip = {"source", "operand", "file"} if node.get("step") == "assert" else ()
         for k, v in node.items():
             if k in skip:
                 continue
@@ -5960,10 +5960,14 @@ def _assert_head(node: dict, expression: str) -> str:
     file = node.get("file") or ""
     line = node.get("line") or 0
     where = f"{file}:{line}" if file and line else (file or (f"line {line}" if line else ""))
-    return f"{where}: assert {expression}" if where else f"assert {expression}"
+    head = f"{where}: assert {expression}" if where else f"assert {expression}"
+    # issue #3513: a step split out of a `&&` chain names the one operand it
+    # checks under the chain, so the reader sees which half was false
+    operand = node.get("operand") or ""
+    return f"{head}\n  failed: {operand}" if operand else head
 
 
-def _emit_assert(node: dict, out: "_Lines", indent: int) -> None:
+def _emit_assert(node: dict, out: "_Lines", indent: int, prefix: str = "") -> None:
     """`assert a == b`, with both operand values in the failure message.
 
     A bare `assert` carries no message, so the runner has nothing to print but
@@ -5973,7 +5977,8 @@ def _emit_assert(node: dict, out: "_Lines", indent: int) -> None:
     always asserts a comparison, so that case binds each side to a temporary
     (evaluated exactly once, which a naive re-render would not guarantee) and
     reports both values alongside the expression as emitted. Anything else
-    keeps the plain form.
+    keeps the plain form. `prefix` goes before the head: the lifecycle driver
+    passes its `lifecycle test '<name>': `.
     """
     expr = node["expr"]
     if expr.get("kind") == "bin" and expr.get("op") in _ASSERT_COMPARISONS:
@@ -5985,13 +5990,14 @@ def _emit_assert(node: dict, out: "_Lines", indent: int) -> None:
         # the shown text is a repr, never an f-string, so quotes and braces in
         # the rendered source cannot break out of the literal
         source = node.get("source") or f"{left} {op} {right}"
-        shown = repr(_assert_head(node, source))
+        shown = repr(prefix + _assert_head(node, source))
         out.add(indent, f"assert _revl_lhs {op} _revl_rhs, {shown}"
                         " + '\\n  left  = ' + repr(_revl_lhs)"
                         " + '\\n  right = ' + repr(_revl_rhs)")
         return
     rendered = _expr(expr)
-    out.add(indent, f"assert {rendered}, {_assert_head(node, node.get('source') or rendered)!r}")
+    shown = repr(prefix + _assert_head(node, node.get("source") or rendered))
+    out.add(indent, f"assert {rendered}, {shown}")
 
 
 def _is_cache_pure(decl: dict) -> bool:
@@ -6707,8 +6713,9 @@ def _lifecycle_step(out: "_Lines", indent: int, step: dict, where: str) -> None:
     elif kind == "assert_no_residue":
         out.add(indent, f"_revl_no_residue(_revl_root, _revl_baseline, _revl_events, {where!r})")
     elif kind == "assert":
-        rendered = _expr(step["expr"])
-        out.add(indent, f"assert {rendered}, {where + ': assertion failed'!r}")
+        # the same rendering as a plain test's assert: source position, the
+        # failed `&&` operand and both values of a comparison
+        _emit_assert(step, out, indent, where + ": ")
     else:  # pragma: no cover — the lowerer emits nothing else
         raise EmitError(f"{where}: unknown lifecycle step {kind!r}")
 

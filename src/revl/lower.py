@@ -7001,10 +7001,10 @@ def _lower_lifecycle_body(decl: TestDecl, program: Program, services: dict, file
                          "after `assert` is a Bool expression over this test's `let` bindings",
                 )
             _bool_cond(expr, type_env, types, filename, "assert")
-            body.append(_assert_step(
+            body.extend(_assert_steps(
                 stmt,
-                _lower_pure_expr(expr, scope, callables, {}, filename,
-                                 type_env, types),
+                lambda operand: _lower_pure_expr(operand, scope, callables, {},
+                                                 filename, type_env, types),
                 filename))
         else:  # pragma: no cover — the lifecycle grammar produces nothing else
             raise RevlError(filename, getattr(stmt, "line", decl.line),
@@ -7421,16 +7421,40 @@ def _lower_try_return(stmt, scope: dict, callables: set, alias_fns: dict,
     body.append({"step": "return", "expr": value})
 
 
-def _assert_step(stmt, lowered: dict, filename: str) -> dict:
+def _assert_step(stmt, lowered: dict, filename: str,
+                 operand: str | None = None) -> dict:
     """The `assert` step, carrying where and what the author wrote.
 
     `file`/`line`/`source` are additive: the emitters that predate them fall
     back to the expression they render, and no checker reads them. `source`
     is the parser's exact span (issue #3499), empty for a synthetic node.
+    `operand` is present only on a step split out of a `&&` chain (issue
+    #3513): the text of the one operand this step checks.
     """
-    return {"step": "assert", "expr": lowered, "file": filename or "",
+    step = {"step": "assert", "expr": lowered, "file": filename or "",
             "line": getattr(stmt, "line", 0) or 0,
             "source": getattr(stmt, "source", "")}
+    if operand is not None:
+        step["operand"] = operand
+    return step
+
+
+def _assert_steps(stmt, lower, filename: str) -> list:
+    """One assert step per top-level `&&` operand, left to right (issue #3513).
+
+    A failure then reports the first false operand with its values exactly as
+    a single comparison does, and short-circuit semantics are unchanged: the
+    first false operand's assert raises first. Every step keeps the whole
+    statement as `source` and `line`; a split step adds its own `operand`
+    text, so the failure shows the chain and names the operand that was
+    false. `lower` lowers one operand expression.
+    """
+    operands = _split_and_chain(stmt.expr)
+    texts = getattr(stmt, "operands", None) or []
+    named = len(operands) > 1 and len(texts) == len(operands)
+    return [_assert_step(stmt, lower(operand), filename,
+                         texts[k] if named else None)
+            for k, operand in enumerate(operands)]
 
 
 def _split_and_chain(expr) -> list:
@@ -7714,23 +7738,11 @@ def _lower_pure_stmt(stmt, scope: dict, callables: set, alias_fns: dict, body: l
         body.append({"step": "expr", "expr": _lower_pure_expr(stmt.expr, scope, callables, alias_fns, filename, type_env, types)})
     elif isinstance(stmt, AssertStmt):
         _bool_cond(stmt.expr, type_env, types, filename, "assert")
-        # issue #3513: one assert step per top-level `&&` operand, so a failure
-        # reports the first false operand with its values exactly as a single
-        # comparison does. Short-circuit semantics are unchanged: the first
-        # false operand's assert raises first. Each operand step carries the
-        # file and that operand's own line and source text (issues #3499,
-        # #3513), so the failure names the operand that was false.
-        operands = _split_and_chain(stmt.expr)
-        spans = getattr(stmt, "operands", None) or []
-        for k, operand in enumerate(operands):
-            step = _assert_step(
-                stmt,
-                _lower_pure_expr(operand, scope, callables, alias_fns, filename,
-                                 type_env, types),
-                filename)
-            if len(spans) == len(operands):
-                step["line"], step["source"] = spans[k]
-            body.append(step)
+        body.extend(_assert_steps(
+            stmt,
+            lambda operand: _lower_pure_expr(operand, scope, callables, alias_fns,
+                                             filename, type_env, types),
+            filename))
     elif isinstance(stmt, BreakStmt):
         # item 379: additive step kind, no payload. The parser already refused a
         # `break` outside a loop, so lowering only records it; teardown is

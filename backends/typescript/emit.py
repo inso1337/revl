@@ -4386,7 +4386,10 @@ def _assert_head(node: dict, expression: str) -> str:
     file = node.get("file") or ""
     line = node.get("line") or 0
     where = f"{file}:{line}" if file and line else (file or (f"line {line}" if line else ""))
-    return f"{where}: assert {expression}" if where else f"assert {expression}"
+    head = f"{where}: assert {expression}" if where else f"assert {expression}"
+    # issue #3513: a step split out of a `&&` chain names its own operand
+    operand = node.get("operand") or ""
+    return f"{head}\n  failed: {operand}" if operand else head
 
 
 def _v3_stmt(node: dict, ctx: _Ctx, out: list[str], indent: int, *, test_mode: bool) -> None:
@@ -4486,8 +4489,6 @@ def _v3_stmt(node: dict, ctx: _Ctx, out: list[str], indent: int, *, test_mode: b
             out.append(f"{pad}  expect(revlEq($revl_l, $revl_r), {shown} + "
                        f'"\\n  left  = " + revlShow($revl_l) + '
                        f'"\\n  right = " + revlShow($revl_r)).toBe({want}) }}')
-        elif test_mode:
-            out.append(f"{pad}expect({_expr(expr, ctx)}).toBeTruthy()")
         elif expr.get("kind") == "bin" and expr.get("op") in (
                 "==", "===", "!=", "!==", "<", ">", "<=", ">="):
             op = _TS_V3_BIN_OPS[expr["op"]]
@@ -4505,18 +4506,26 @@ def _v3_stmt(node: dict, ctx: _Ctx, out: list[str], indent: int, *, test_mode: b
                 condition = "revlEq($revl_l, $revl_r)"
                 if expr["op"] in ("!=", "!=="):
                     condition = f"!{condition}"
+            values = ('"\\n  left  = " + revlShow($revl_l) + '
+                      '"\\n  right = " + revlShow($revl_r)')
             # item 143: `$`-sigil temporaries can't collide with a user binding.
             out.append(f"{pad}{{ const $revl_l = {left}, $revl_r = {right};")
-            out.append(f"{pad}  if (!({condition})) throw new Error({shown} + "
-                       f'"\\n  left  = " + revlShow($revl_l) + '
-                       f'"\\n  right = " + revlShow($revl_r)) }}')
+            if test_mode:
+                # an ordering in a test body keeps the truthy matcher, with the
+                # source position, the failed `&&` operand and both values as
+                # the matcher's message (issue #3513)
+                message = f"{shown} + {values}"
+                out.append(f"{pad}  expect({condition}, {message}).toBeTruthy() }}")
+            else:
+                out.append(f"{pad}  if (!({condition})) throw new Error("
+                           f"{shown} + {values}) }}")
         else:
             rendered = _expr(expr, ctx)
-            source = node.get("source") or rendered
-            out.append(
-                f"{pad}if (!({rendered})) "
-                f"throw new Error({json.dumps(_assert_head(node, source))})"
-            )
+            shown = json.dumps(_assert_head(node, node.get("source") or rendered))
+            if test_mode:
+                out.append(f"{pad}expect({rendered}, {shown}).toBeTruthy()")
+            else:
+                out.append(f"{pad}if (!({rendered})) throw new Error({shown})")
     else:
         raise EmitError(f"unsupported fn statement step {step!r}")
 
@@ -6284,8 +6293,7 @@ def _emit_ts_lifecycle_tests(tests: list, types: dict, functions: list,
             elif kind == "assert":
                 # reuse the pure-test assert rendering (equality goes through
                 # revlEq + vitest's matcher, with both sides in the message)
-                _v3_stmt({"step": "assert", "expr": step["expr"]}, ctx, body,
-                         2, test_mode=True)
+                _v3_stmt(step, ctx, body, 2, test_mode=True)
             elif kind == "advance":
                 # item 102: drive the clock coeffect forward. A firing is a
                 # deterministic timeline step, so `_revl_settle` after it lets
