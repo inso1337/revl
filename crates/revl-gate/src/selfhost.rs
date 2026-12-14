@@ -46616,7 +46616,7 @@ fn admit_src_refuses_a__try__that_is_not_a_whole_let_initializer_or_return_opera
 
 #[test]
 fn admit_src_refuses_a_non_builtin_method_on_a_list_literal_in_a_component__t1_() {
-    assert!(starts_with__m2(&admit_src(String::from("service Math { fn go(n: Int) -> Int } component C provides math: Math { provide math { fn go(n) = [1, 2].map((x) => x + n).length } }")), "T1|no builtin method `map` on `List[Int]` — the stdlib surface is "));
+    assert!(starts_with__m2(&admit_src(String::from("service Math { fn go(n: Int) -> Int } component C provides math: Math { provide math { fn go(n) = [1, 2].map((x) => x + n).length } }")), "T1|no builtin method `map` on `List[Int]`; use `list_map(xs, f)` from stdlib/list.rvl"));
 }
 
 #[test]
