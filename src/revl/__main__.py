@@ -652,7 +652,7 @@ def _run_audit(args, ir: dict) -> int:
     boundary = _boundary(ir)
     from .distribute import distributability  # noqa: PLC0415 - lazy, issue #2196
     distribution = distributability(ir)
-    from .audit_diff import extern_backends  # noqa: PLC0415
+    from .audit_diff import extern_backends, extern_body_digests  # noqa: PLC0415
     from .cardinality import cardinality  # noqa: PLC0415
     card = cardinality(ir)
     manifest = ir.get("manifest") or {}
@@ -665,6 +665,10 @@ def _run_audit(args, ir: dict) -> int:
          # item 396: a ref-only extern crosses on its ref tier, so the shared
          # helper unions the ref backends in (`audit_report` calls the same one).
          "backends": extern_backends(ext),
+         # issue #3182: a digest per host body or ref pin (`audit_report` calls
+         # the same helper). Absent when the extern has no host code.
+         **({"body_digests": digests}
+            if (digests := extern_body_digests(ext)) else {}),
          # item 373: carry the reach onto the audit extern entry so the surface
          # can name what a crossing is bounded to. Absent unless declared, so the
          # `--json` audit of every existing composition is byte-identical.
@@ -702,7 +706,7 @@ def _run_audit(args, ir: dict) -> int:
         from .audit_diff import (  # noqa: PLC0415
             _capability_registers, _env_surface, _function_specs_surface,
             _generated_surface, _recovery_surface, _retention_surface,
-            _secrets_surface)
+            _routes_surface, _secrets_surface)
         from .cardinality import cardinality  # noqa: PLC0415
         document = stamp(
             {"manifest": manifest, "boundary": boundary,
@@ -737,7 +741,11 @@ def _run_audit(args, ir: dict) -> int:
              # the last recorded check. Must match audit_report byte-for-byte
              # when no recorded run is supplied (the additive-body test does
              # not pass --spec-results), so it is the same call.
-             **_function_specs_surface(ir, spec_results)})
+             **_function_specs_surface(ir, spec_results),
+             # issue #3851: the route table. Must match audit_report
+             # byte-for-byte (test_version_is_additive_body_unchanged), so it
+             # is the same call. Additive, present only when a route exists.
+             **_routes_surface(ir)})
         if runtime_ceilings is not None:
             document["runtime_ceilings"] = runtime_ceilings
         if participant_surface is not None:
@@ -886,6 +894,19 @@ def _run_audit(args, ir: dict) -> int:
             print(f"  boundary: {'; '.join(detail)}")
         else:
             print("  boundary: none — fully revertible (G8)")
+    # issue #3851: the plain-text audit prints the same route table as the
+    # JSON `routes` key, so the human view answers "what can POST /notes
+    # reach" without reading the IR.
+    from .audit_diff import _routes_surface as _routes_plain  # noqa: PLC0415
+    routes = _routes_plain(ir).get("routes") or []
+    if routes:
+        print("\nroutes:")
+        for r in routes:
+            auth = f"  auth {r['auth']}" if r.get("auth") else ""
+            caps = (f"  reaches {', '.join(r['capabilities'])}"
+                    if r.get("capabilities") else "")
+            print(f"  {r['method']} {r['path']}  -> {r['op']}  "
+                  f"(handler {r['component']}{auth}{caps})")
     templates = manifest.get("templates") or []
     if templates:
         # G8: the instance dimension is dynamic (docs/design-v2-instances.md,
@@ -1677,6 +1698,9 @@ def _dispatch(args) -> int:
         return _run_explain(args)
     if args.command == "context":
         return _run_context(args)
+    if args.command == "split":
+        from .split import run_split  # noqa: PLC0415
+        return run_split(args)
     if args.command == "grammar":
         return _run_grammar(args)
     if args.command == "idiom":
@@ -1817,12 +1841,15 @@ def _dispatch(args) -> int:
     # `_composition_document` resolves it instead, and refuses by name for the
     # shapes it cannot.
     #
-    # `goal` is deliberately absent from this set: `goal audit`'s zero exit
-    # over a composition with no termination contract is item 441/458's own
-    # decision, and widening the document it is made over belongs to that item.
+    # `goal` is in this set (issue #3532): `goal audit` over a composition reads
+    # its resolved rows, and with no goal service still exits 0 (458 S2).
     ir = None
     if args.command in _RESOLVES_A_COMPOSITION:
-        resolved = _composition_document(args)
+        # `goal` is a command group: name the subcommand an operator runs, so a
+        # refusal's hint is a command line that works (`revl goal audit X`).
+        resolved = _composition_document(
+            args, label=(f"goal {args.goal_command}"
+                         if args.command == "goal" else None))
         if isinstance(resolved, int):
             return resolved
         ir = resolved

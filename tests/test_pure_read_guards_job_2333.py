@@ -40,6 +40,7 @@ GUARDS = (
     "tests/test_java_javac_gate_runs_in_ci.py",
     "tests/test_pure_read_guards_job_2333.py",
     "tests/test_required_checks_pinned.py",
+    "tests/test_required_suites_env_gates_3958.py",
     "tests/test_site_wheel_gate_runs_in_ci.py",
     "tests/test_ts_demo_runs_in_ci.py",
     "tests/test_ts_typecheck_gate_runs_in_ci.py",

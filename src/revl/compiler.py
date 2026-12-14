@@ -22,6 +22,7 @@ from .admit_profile import enforce_source as _enforce_source
 from .realm_placeholders import bind as _bind_realm_placeholders
 from . import operator_text as _operator_text
 from .errors import RevlError
+from .plain import plain as _plain
 from . import gen_types as _gen_types
 from .holes import refuse_admission
 from .hostfile import _contained
@@ -251,6 +252,11 @@ class _LoadedModule:
     # callers that named it, rather than any module that happens to declare it.
     named_from: dict[str, set[int]] = field(default_factory=dict)
     aliases: dict[str, "_LoadedModule"] = field(default_factory=dict)
+    # issue #3455: per-name import aliases `{ imported as local }`, as
+    # {local alias: (imported name, id of the module it was imported from)}.
+    # The imported declaration is bound under the alias in the merged
+    # namespace (see `_apply_module_privacy`).
+    named_aliases: dict[str, tuple[str, int]] = field(default_factory=dict)
     pure_dependencies: set[int] = field(default_factory=set)
 
 
@@ -321,6 +327,17 @@ def _read_module_text(abs_path: str, *, raw_texts: dict[str, str] | None = None)
     return raw.replace("\r\n", "\n").replace("\r", "\n")
 
 
+def _bare_use_refusal(filename: str, line: int) -> RevlError:
+    """The refusal for a `use` nothing in memory answers (issue #3395): what a
+    bare `compile_source` says about any `use`, and what a closed-world compile
+    says about one its sources do not supply."""
+    return RevlError(filename, line,
+                     "`use` declarations need `modules=` (in-memory sources) or "
+                     "compile_files with a real source path",
+                     hint="a bare source string has no module directory from which "
+                          "to resolve the import")
+
+
 class _ModuleLoader:
     """Loads modules and resolves `use` with cycle detection.
 
@@ -336,6 +353,11 @@ class _ModuleLoader:
     because its keys are paths the CALLER wrote; for the other doors the
     admitting directory is the operator's, so a relative import inside it is
     the operator's own layout.
+
+    `closed_world` (issue #3395) makes `sources` the whole world: no module is
+    read from the disk, whichever directory or search-path entry a `use` names.
+    A `use` that `sources` does not answer is refused with the message the bare
+    `compile_source` gives. The default False keeps the historical fallback.
     """
 
     def __init__(self, sources: dict[str, str] | None = None,
@@ -343,13 +365,20 @@ class _ModuleLoader:
                  profiles: dict[str, AdmissionProfile | None] | None = None,
                  operator_sources: dict[str, str] | None = None,
                  *, disk_relative_use: bool = True,
-                 record_module_inputs: bool = False) -> None:
+                 record_module_inputs: bool = False,
+                 closed_world: bool = False,
+                 unit_cache=None) -> None:
+        # issue #3395: the supplied sources are the only modules there are.
+        self._closed_world = closed_world
         # issue #3152: whether a `use` in an in-memory module may resolve
         # relative to that module's own (caller-named) directory on disk. True
         # is the historical behaviour and every operator door keeps it; the
         # bridge gate sets it False (see `resolve_use`).
         self._disk_relative_use = disk_relative_use
         self._cache: dict[str, _LoadedModule] = {}
+        # issue #3429: the opt-in on-disk compiled units (`revl.unit_cache`);
+        # None parses every module as before.
+        self.unit_cache = unit_cache
         # issue #1715: the operator's own text of the files an in-memory source
         # stands in for. `None` keeps every in-memory source wholly the author's
         # (the pre-#1715 behaviour); a dict, even empty, turns the diff rule on:
@@ -560,6 +589,8 @@ class _ModuleLoader:
             operator, os.path.abspath(importer_path))
 
     def _exists(self, path: str) -> bool:
+        if self._closed_world:
+            return self.has_source(path)
         return self.has_source(path) or os.path.exists(path)
 
     def resolve_use(self, importer_dir: str, importer_path: str, use: _ast.UseDecl,
@@ -620,6 +651,11 @@ class _ModuleLoader:
                     self._install_root_of.setdefault(os.path.abspath(candidate), base)
                 self._note_resolved_use(importer_path, use.path, candidate, f"search path {base}")
                 return candidate
+        if self._closed_world:
+            # Issue #3395: the same refusal the bare `compile_source` gives, so
+            # a caller that treats its sources as the whole world reads one
+            # message whether or not it supplied other modules.
+            raise _bare_use_refusal(importer_path, use.line)
         if not self._disk_relative_use:
             # Issue #3152: do not hand the caller the install tree either, and
             # keep the refusal independent of what sits beside the caller's key.
@@ -693,7 +729,10 @@ class _ModuleLoader:
                  + "or, for an installed module, use its search-path "
                  "spelling (`use \"stdlib/str.rvl\"`). A trusted author's file "
                  "on disk resolves its own imports unchanged",
-            category="admission",
+            # G8, as for an author-written `asset`: a compile-time file read
+            # whose path the untrusted author chooses (issue #3498)
+            code="G8", category="admission",
+            plain=_plain("G8", "use", f'use "{use.path}"'),
         )
 
     def _note_resolved_use(self, importer: str, written: str, resolved: str,
@@ -733,6 +772,13 @@ class _ModuleLoader:
         if entry not in self.stdlib_shadow:
             self.stdlib_shadow.append(entry)
 
+    def _parse(self, text: str, abs_path: str) -> Program:
+        """`parse_text`, through the compiled-unit cache when there is one
+        (issue #3429)."""
+        if self.unit_cache is None:
+            return parse_text(text, abs_path)
+        return self.unit_cache.parse(text, abs_path)
+
     def load(self, path: str) -> _LoadedModule:
         abs_path = os.path.abspath(path)
         if abs_path in self._stack:
@@ -753,11 +799,18 @@ class _ModuleLoader:
         try:
             virtual = self._sources.get(abs_path)
             if virtual is not None:
-                # issue #2513: through `parse_text`, so an in-memory module
-                # carries the same per-declaration provenance as a disk read;
-                # without it every component fell back to `paths[0]`
-                program = parse_text(virtual, abs_path)
+                # issue #2513: through the loader's parse seam, so an in-memory
+                # module carries the same per-declaration provenance as a disk
+                # read; without it every component fell back to `paths[0]`
+                program = self._parse(virtual, abs_path)
             else:
+                if self._closed_world:
+                    raise RevlError(
+                        abs_path, 1,
+                        "this module is not among the in-memory sources, and "
+                        "`closed_world` reads nothing from disk",
+                        hint="supply it in `sources=` (or `modules=`), keyed by "
+                             "the path it is named by")
                 # issue #1779: read ONCE and parse that text, so the report
                 # below is the text that was compiled rather than a later
                 # re-read of a path that may have moved. The read goes through
@@ -768,7 +821,7 @@ class _ModuleLoader:
                     self.module_realpaths[abs_path] = os.path.realpath(abs_path)
                 else:
                     read = _read_module_text(abs_path)
-                program = parse_text(read, abs_path)
+                program = self._parse(read, abs_path)
                 self.disk_reads[abs_path] = read
                 self._note_dependency(abs_path, read)
             self._check_generated(abs_path, virtual)
@@ -857,7 +910,8 @@ class _ModuleLoader:
                 used = self.load(dep_path)
                 if use.names is not None:
                     for name in use.names:
-                        self._import_named(module, used, name, use.line)
+                        self._import_named(module, used, name, use.line,
+                                           alias=use.aliases.get(name))
                     self._refuse_import_declared_locally(module, used, use)
                 else:
                     if use.alias in module.aliases:
@@ -881,14 +935,16 @@ class _ModuleLoader:
         the imported one was unreachable. Refused at the local declaration, the
         way a duplicate is. `use ... as alias` lists no names and is not
         affected."""
-        imported = [name for name in use.names
+        # issue #3455: an aliased import binds the ALIAS locally, so the local
+        # declaration it collides with is the alias, not the imported name.
+        imported = [(name, use.aliases.get(name, name)) for name in use.names
                     if name in used.public_fns or name in used.public_externs]
         if not imported:
             return
         local = sorted(
             (decl.line, decl.name)
             for decl in list(importer.program.fn_decls) + list(importer.program.externs)
-            if decl.name in imported)
+            if decl.name in {local for _, local in imported})
         if local:
             line, name = local[0]
             raise RevlError(
@@ -897,23 +953,41 @@ class _ModuleLoader:
                 f"declared on line {line}; rename one of them")
 
     def _import_named(self, importer: _LoadedModule, used: _LoadedModule,
-                      name: str, line: int) -> None:
+                      name: str, line: int, alias: str | None = None) -> None:
+        # issue #3455: `use "m.rvl" { Header as HttpHeader }` binds the imported
+        # declaration under the ALIAS in the merged namespace, so every scope
+        # table records the alias, not the original name; the original module's
+        # declaration is renamed to the alias by `_apply_module_privacy`.
+        local = alias if alias is not None else name
         if name in used.public_fns:
-            importer.named_fns.add(name)
-            importer.named_from.setdefault(name, set()).add(id(used))
+            importer.named_fns.add(local)
+            importer.named_from.setdefault(local, set()).add(id(used))
+            if alias is not None:
+                importer.named_aliases[alias] = (name, id(used))
             importer.pure_dependencies.add(id(used))
             return
         if name in used.public_types:
-            importer.named_types.add(name)
-            importer.named_from.setdefault(name, set()).add(id(used))
+            importer.named_types.add(local)
+            importer.named_from.setdefault(local, set()).add(id(used))
+            if alias is not None:
+                importer.named_aliases[alias] = (name, id(used))
             importer.pure_dependencies.add(id(used))
             return
         if name in used.public_externs:
-            importer.named_externs.add(name)
-            importer.named_from.setdefault(name, set()).add(id(used))
+            importer.named_externs.add(local)
+            importer.named_from.setdefault(local, set()).add(id(used))
+            if alias is not None:
+                importer.named_aliases[alias] = (name, id(used))
             importer.pure_dependencies.add(id(used))
             return
         if name in used.services:
+            if alias is not None:
+                # a service is referred to by its interface name, not a
+                # module-qualified one, so an alias has nothing to bind
+                raise RevlError(importer.path, line,
+                                f"a service import cannot be aliased: `{name}` "
+                                f"is a service of `{relpath_or_abs(used.path)}`",
+                                hint="import it by its interface name, without `as`")
             importer.named_services.add(name)
             return
 
@@ -1170,6 +1244,11 @@ def _canonicalize_identical_module_copies(
             name: {id(canonical(by_id[owner])) for owner in owners}
             for name, owners in module.named_from.items()
         }
+        # issue #3455: alias imports record the owning module too
+        module.named_aliases = {
+            alias: (original, id(canonical(by_id[owner])))
+            for alias, (original, owner) in module.named_aliases.items()
+        }
         module.pure_dependencies = {
             id(canonical(by_id[dependency]))
             for dependency in module.pure_dependencies
@@ -1178,12 +1257,48 @@ def _canonicalize_identical_module_copies(
         loader._cache[path] = canonical(module)
 
 
+def _declared_remote_rows(programs) -> list[dict]:
+    """The `remote` rows a set of programs declares, as a canonical IR member
+    (issue #3352).
+
+    The module compiler lowers services and components and has never carried
+    the composition's remote rows, so the IR `revl attest` signs had no trace
+    of a remote peer: two compositions differing only in a `remote` row's host
+    (or its TLS pin, issue #3328) attested to one identical composition hash.
+    Recorded here instead, ADDITIVE and only when a remote row exists, so a
+    composition with no remote rows is byte-identical to before.
+    """
+    rows: list[dict] = []
+    for program in programs:
+        for decl in program.compositions:
+            for remote in decl.remotes:
+                row = {
+                    "label": remote.label,
+                    "key": remote.key,
+                    "service": remote.service,
+                    "peer": remote.host,
+                }
+                if remote.pin is not None:
+                    row["pin"] = remote.pin
+                rows.append(row)
+    rows.sort(key=lambda r: (r["label"], r["key"], r["service"], r["peer"],
+                             r.get("pin", "")))
+    return rows
+
+
 def _refuse_composition_document(program, filename: str) -> None:
-    """Issue #3532: a composition document (a `composition`/`layer` declaration)
-    is not a module. The module compiler admits no rows from it and used to
-    answer OK with zero components, so the session verbs (revl_check,
-    revl_load, ...) saw an empty document with no error and no warning.
-    Refuse by name and point at the composition admission path."""
+    """Issue #3532: a composition document (a `composition`/`layer` declaration
+    and no module declaration) is not a module. The module compiler admits no
+    rows from it and used to answer OK with zero components, so the session
+    verbs (revl_check, revl_load, ...) saw an empty document with no error and
+    no warning. Refuse by name and point at the composition admission path.
+
+    A file that declares a component beside its composition keeps the module
+    path: its components are not empty, so it never reaches the zero-component
+    answer this guards against. Any other module declaration (a type alias, a
+    bare service, an extern) still compiles to zero components and is refused."""
+    if program.components:
+        return
     decl = None
     kind = ""
     if program.compositions:
@@ -1202,42 +1317,24 @@ def _refuse_composition_document(program, filename: str) -> None:
              "where its rows, layers and row config are resolved")
 
 
-def _has_module_decls(program) -> bool:
-    return any((program.services, program.components, program.type_decls,
-                program.event_decls, program.fn_decls, program.externs,
-                program.secrets, program.retentions, program.model_roles,
-                program.model_councils, program.tests, program.fault_tests,
-                program.prop_tests, program.capability_decls))
-
-
-def _refuse_prelinker_document(program, filename: str) -> None:
-    """Issue #3532: a composition/layer document reaching the MODULE compile
-    path used to return OK with zero components — the lowerer never reads those
-    decls, so the session verbs checked and planned an empty document. Refuse
-    by name instead; rows are admitted through the composition path (`revl run`
-    / `revl audit` / `revl compile` resolving the document, `admit_composition`).
-    A file that mixes module decls with a composition keeps the module path
-    (its components are not empty)."""
-    for decls, kind in ((program.compositions, "composition"),
-                        (program.layers, "layer")):
-        if decls and not _has_module_decls(program):
-            decl = decls[0]
-            raise RevlError(
-                filename, getattr(decl, "line", 1),
-                f"this is a {kind} document (`{kind} {decl.name}`), not a module — "
-                f"the module compiler admits no components from it",
-                hint=f"admit it through the composition path: `revl run` / `revl audit` "
-                     f"/ `revl compile` resolve {kind} documents, or "
-                     f"`admit_composition` (src/revl/composition.py)")
-
-
 def compile_source(source: str, filename: str = "<string>",
                    manifest: dict | None = None,
                    replacing: tuple[str, ...] = (),
                    modules: dict[str, str] | None = None,
                    profile: AdmissionProfile | None = None,
-                   report: dict | None = None) -> dict:
-    """Compile source text. Nothing is read from or written to the disk.
+                   report: dict | None = None,
+                   *, closed_world: bool = False) -> dict:
+    """Compile source text. A bare call reads nothing from and writes
+    nothing to the disk.
+
+    With `manifest=` or `modules=` the disk is read when a `use` is not
+    answered by the in-memory sources: the compile then resolves it the way
+    `compile_files` does (beside the source's path, then the search path and
+    the stdlib), and `report["disk_reads"]` lists what it read. `closed_world=True`
+    makes the in-memory sources the whole world: a `use` they do not answer is
+    refused with the message the bare call gives, and nothing is read from the
+    disk, so `report["disk_reads"]` stays empty. The default False keeps the
+    behaviour above. Nothing is ever written.
 
     `manifest` is the runtime-admission gate (see compile_files); `modules`
     supplies in-memory sources for `use` imports, keyed by the path the
@@ -1266,15 +1363,9 @@ def compile_source(source: str, filename: str = "<string>",
             # issue #2547: text read from a file under `.revl/export/`
             profile = rule.source_profile(filename, profile)
         program = Parser(source, filename).parse()
-        _refuse_composition_document(program, filename)
-        _refuse_prelinker_document(program, filename)   # issue #3532
+        _refuse_composition_document(program, filename)   # issue #3532
         if program.uses:
-            use = program.uses[0]
-            raise RevlError(filename, use.line,
-                            "`use` declarations need `modules=` (in-memory sources) or "
-                            "compile_files with a real source path",
-                            hint="a bare source string has no module directory from which "
-                                 "to resolve the import")
+            raise _bare_use_refusal(filename, program.uses[0].line)
         # no-extern refusal first (structural, no IO), so an untrusted author's
         # refusal is unchanged and precedes any body-file concern (item 396).
         _enforce_source([program], profile)
@@ -1345,6 +1436,11 @@ def compile_source(source: str, filename: str = "<string>",
             program, taint_strict=bool(profile and profile.taint_strict),
             untrusted=bool(profile and profile.untrusted))
         _enforce_document(document, profile)
+        # issue #3352: same remote-row member as the file path, so an
+        # in-memory source attesting a composition hashes the same way.
+        remote_rows = _declared_remote_rows([program])
+        if remote_rows:
+            document["remote_rows"] = remote_rows
         if report is not None:
             report["dependencies"] = {}
             host_externs = sorted(ext.name for ext in program.externs
@@ -1358,7 +1454,8 @@ def compile_source(source: str, filename: str = "<string>",
     for path, text in (modules or {}).items():
         virtual[os.path.abspath(path)] = text
     return compile_files([filename], manifest=manifest, replacing=replacing,
-                         sources=virtual, profile=profile, report=report)
+                         sources=virtual, profile=profile, report=report,
+                         closed_world=closed_world)
 
 
 def _refuse_unknown_ir_fields(manifest: dict, filename: str) -> None:
@@ -1429,7 +1526,9 @@ def compile_files(paths: list[str], manifest: dict | None = None,
                   profiles: dict[str, AdmissionProfile | None] | None = None,
                   operator_sources: dict[str, str] | None = None,
                   report: dict | None = None,
-                  *, disk_relative_use: bool = True) -> dict:
+                  *, disk_relative_use: bool = True,
+                  closed_world: bool = False,
+                  cache_dir: str | None = None) -> dict:
     """Compile a composition: all services and components across the files
     are checked and linked together (the composition manifest, DESIGN §4).
 
@@ -1441,6 +1540,13 @@ def compile_files(paths: list[str], manifest: dict | None = None,
     door whose source keys the CALLER wrote, such as the bridge gate
     (`gate_service.admit`): such a `use` resolves out of `sources` and the
     search path only, never from a file beside the caller-named key.
+
+    `closed_world` (issue #3395) makes `sources` the whole world: every path in
+    `paths` must be a key of `sources`, a `use` the sources do not answer is
+    refused (with the message a bare `compile_source` gives for any `use`), and
+    nothing is read from the disk, so `report["disk_reads"]` stays empty. It
+    differs from `disk_relative_use=False`, which still reads the search path
+    and the stdlib. The default False is the historical behaviour.
 
     `profiles` (roadmap item 426 S4, DESIGN §9.3 Part 2) makes the admission
     profile PER ROOT: a dict keyed by root path (any spelling in `paths`; both
@@ -1498,11 +1604,29 @@ def compile_files(paths: list[str], manifest: dict | None = None,
     server turned it off, an operator compile that names or reaches a file
     under `.revl/export/` compiles that file as author-written, under the
     authoring profile.
+
+    `cache_dir` (issue #3429) opts in to per-file compiled units kept in that
+    directory between compiles (`revl.unit_cache`): a file whose unit is there
+    under the same key is not parsed again. The document and every refusal are
+    the ones a compile without it gives. `None`, the default, reads and writes
+    nothing. With a `report`, `report["unit_cache"]` lists the files whose
+    unit this compile rebuilt and reused.
     """
+    if closed_world:
+        held = {os.path.abspath(k) for k in (sources or {})}
+        for path in paths:
+            if os.path.abspath(path) not in held:
+                raise RevlError(
+                    path, 1,
+                    "this root is not among the in-memory sources, and "
+                    "`closed_world` reads nothing from disk",
+                    hint="supply it in `sources=`, keyed by its path")
     rule = _export_rule()
     if rule is not None and rule.applies(profile):
         def once(**kwargs) -> dict:
-            return _compile_files(paths, manifest, replacing, **kwargs)
+            return _compile_files(paths, manifest, replacing,
+                                  closed_world=closed_world,
+                                  cache_dir=cache_dir, **kwargs)
 
         return rule.compile_files(once, paths, sources, profile, profiles,
                                   operator_sources, report,
@@ -1510,7 +1634,8 @@ def compile_files(paths: list[str], manifest: dict | None = None,
                                   disk_relative_use=disk_relative_use)
     return _compile_files(paths, manifest, replacing, sources, profile,
                           profiles, operator_sources, report,
-                          disk_relative_use=disk_relative_use)
+                          disk_relative_use=disk_relative_use,
+                          closed_world=closed_world, cache_dir=cache_dir)
 
 
 def _compile_files(paths: list[str], manifest: dict | None = None,
@@ -1520,7 +1645,9 @@ def _compile_files(paths: list[str], manifest: dict | None = None,
                    profiles: dict[str, AdmissionProfile | None] | None = None,
                    operator_sources: dict[str, str] | None = None,
                    report: dict | None = None,
-                   *, disk_relative_use: bool = True) -> dict:
+                   *, disk_relative_use: bool = True,
+                   closed_world: bool = False,
+                   cache_dir: str | None = None) -> dict:
     """One compile, exactly as the caller asked: `compile_files` above."""
     # item 426 S4: resolve the per-root profile map keyed by abspath. Every root
     # in `paths` gets an entry: its own profile from `profiles` (looked up by the
@@ -1546,8 +1673,10 @@ def _compile_files(paths: list[str], manifest: dict | None = None,
     loader = _ModuleLoader(sources, profile, profiles=per_root_profiles,
                            operator_sources=operator_sources,
                            disk_relative_use=disk_relative_use,
+                           closed_world=closed_world,
                            record_module_inputs=bool(report is not None
-                                                     and report.get("record_module_inputs")))
+                                                     and report.get("record_module_inputs")),
+                           unit_cache=_unit_cache_for(cache_dir))
     # item 396: mark every root abspath before loading, so the root-scoped
     # no-extern check and body-file resolution skip apply even to a root that is
     # reached as another root's `use` dependency.
@@ -1557,8 +1686,6 @@ def _compile_files(paths: list[str], manifest: dict | None = None,
     # be refused by name, never compiled to an empty document.
     for module in root_modules:
         _refuse_composition_document(module.program, module.path)
-    for module, path in zip(root_modules, paths):   # issue #3532
-        _refuse_prelinker_document(module.program, path)
     _canonicalize_identical_module_copies(loader, root_modules)
 
     merged = Program(filename=paths[0] if paths else "<none>")
@@ -2003,6 +2130,12 @@ def _compile_files(paths: list[str], manifest: dict | None = None,
     # IR key and every existing audit is byte-identical.
     if loader.stdlib_shadow:
         document["stdlib_shadow"] = loader.stdlib_shadow
+    # issue #3352: a `remote` row's peer address and TLS pin are admission facts
+    # the module IR never carried, so they were outside the attested hash.
+    # ADDITIVE and present only when a root document declares a remote row.
+    remote_rows = _declared_remote_rows([m.program for m in root_modules])
+    if remote_rows:
+        document["remote_rows"] = remote_rows
     # issue #1896: the model digest of each generated types file, checked at
     # load. ADDITIVE and present only when one was loaded.
     if loader.generated_from:
@@ -2037,7 +2170,18 @@ def _compile_files(paths: list[str], manifest: dict | None = None,
         report["host_extern_sources"] = {
             path: sorted(names) for path, names in host_extern_sources.items()
         }
+        if loader.unit_cache is not None:
+            report["unit_cache"] = loader.unit_cache.summary()
     return document
+
+
+def _unit_cache_for(cache_dir: str | None):
+    """The compiled-unit cache over `cache_dir` (issue #3429), or None when
+    the caller did not opt in. Imported only on opt-in."""
+    if cache_dir is None:
+        return None
+    from .unit_cache import UnitCache  # noqa: PLC0415 - lazy, no cycle
+    return UnitCache(cache_dir)
 
 
 def _extern_signature(ext) -> str:
@@ -2368,15 +2512,28 @@ def _apply_module_privacy(included: list[_LoadedModule],
     scoped_types = _pub_names_to_scope(type_owners, by_id, reaches, root_ids,
                                        _public_type_names)
 
+    # issue #3455: `{ imported as local }` binds the imported declaration
+    # under the alias in the merged namespace, whatever else collides with
+    # its original name: the rename below is the binding.
+    alias_renames: dict[tuple[int, str], str] = {}
+    for module in included:
+        for alias, (original, owner_id) in module.named_aliases.items():
+            if owner_id in by_id:
+                alias_renames[(owner_id, original)] = alias
+
     for idx, module in enumerate(included):
         program = module.program
         val_renames: dict[str, str] = {}
         type_renames: dict[str, str] = {}
         for decl in list(program.fn_decls) + list(program.externs):
-            if _module_scopes_apart(decl, module, val_owners, scoped_vals):
+            if (id(module), decl.name) in alias_renames:
+                val_renames[decl.name] = alias_renames[(id(module), decl.name)]
+            elif _module_scopes_apart(decl, module, val_owners, scoped_vals):
                 val_renames[decl.name] = f"{decl.name}__m{idx}"
         for decl in program.type_decls:
-            if _module_scopes_apart(decl, module, type_owners, scoped_types):
+            if (id(module), decl.name) in alias_renames:
+                type_renames[decl.name] = alias_renames[(id(module), decl.name)]
+            elif _module_scopes_apart(decl, module, type_owners, scoped_types):
                 type_renames[decl.name] = f"{decl.name}__m{idx}"
         if val_renames or type_renames:
             _rewrite_module(program, val_renames, type_renames)

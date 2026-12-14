@@ -166,6 +166,19 @@ def _add_serve_operator_arguments(serve) -> None:
                             "reaches a class-(c) crossing, instead of letting it "
                             "fire unapproved. Opt-in; with --approval-policy the "
                             "policy holds such a crossing instead")
+    serve.add_argument("--insecure-dev-auth", action="store_true",
+                       help="--http: allow the any-token auth stub "
+                            "(REVL_AUTH_INSECURE_DEV_STUB) on a loopback bind. "
+                            "Local development only; with the stub set and "
+                            "without this flag, the server refuses to start")
+    serve.add_argument("--health-path", default=None, metavar="PATH",
+                       help="--http: answer GET/HEAD PATH with 200 {\"ok\": true, "
+                            "\"live\": true} before the one-at-a-time dispatch "
+                            "lock and without the session, so a health check "
+                            "never waits behind a slow request. Liveness only: "
+                            "it shows the process is up, not that the session "
+                            "can serve. Still 200 after an E-Stop, with "
+                            "\"halted\": true")
     serve.add_argument("--operator-listen", default=None, metavar="HOST:PORT",
                        help="--http: also serve operators, on a second address, "
                             "over the MCP HTTP transport at /mcp against the same "
@@ -277,6 +290,26 @@ def build_parser() -> argparse.ArgumentParser:
                      help="shrink the pack to fit: docs off, then collapse, "
                           "from the last service backwards")
     ctx.add_argument("--json", action="store_true", help="machine-readable output")
+
+    split_cmd = sub.add_parser(
+        "split",
+        help="report a module split (issue #3899): given the program's files, "
+             "the file to split and a set of declarations, print the closure "
+             "that must move together, the `use` imports the new module "
+             "takes, and any name the move would collide with in the merged "
+             "program. Read-only: nothing is written")
+    split_cmd.add_argument("files", nargs="+",
+                           help="the whole program's .rvl files (the merged "
+                                "namespace collisions are read against)")
+    split_cmd.add_argument("--from", dest="from_file", required=True,
+                           metavar="FILE",
+                           help="the file to split; must be one of FILES")
+    split_cmd.add_argument("--decls", action="append", required=True,
+                           metavar="A,B,C",
+                           help="comma-separated declaration names to move; "
+                                "repeatable")
+    split_cmd.add_argument("--json", action="store_true",
+                           help="machine-readable report")
 
     grammar = sub.add_parser(
         "grammar",
@@ -2894,9 +2927,12 @@ def build_parser() -> argparse.ArgumentParser:
     attest_cmd.add_argument(
         "target", metavar="TARGET", nargs="?",
         help="what to attest: a composition (a `.rvl` source, a compiled IR, "
-             "or an `audit --json` document). With --verify, the attestation "
-             "JSON to check instead. With --anchor, optional: when given, its "
-             "canonical composition hash is added under the name 'composition'")
+             "or an `audit --json` document), or a `.revlbundle` directory, "
+             "which is signed as a bundle and gets its `attestation.json` "
+             "written for `revl deploy --bundle` (issue #3852). With "
+             "--verify, the attestation JSON to check instead. With "
+             "--anchor, optional: when given, its canonical composition hash "
+             "is added under the name 'composition'")
     attest_cmd.add_argument(
         "--verify", action="store_true",
         help="verify mode: TARGET is an attestation JSON — check its signature "
@@ -3164,6 +3200,12 @@ def build_parser() -> argparse.ArgumentParser:
                             help="the deploy/placement map (TOML or JSON): "
                                  "[processes.<p>] with an optional "
                                  "[processes.<p>.deploy] table per process")
+    deploy_cmd.add_argument(
+        "sources", nargs="*", metavar="SOURCE",
+        help="optional .rvl sources compiled for the admission check: with "
+             "--dry-run and no --bundle, the map's component names are resolved "
+             "against them, so an unknown name is refused at plan time "
+             "(issue #3857)")
     deploy_cmd.add_argument(
         "--dry-run", action="store_true",
         help="run the admission plan and stop before any COMMIT (design §1.1): "

@@ -50,7 +50,8 @@ def test_identical_compositions_diff_to_empty():
     assert delta["crossings"] == {"added": [], "removed": [],
                                   "reach_weakened": [],
                                   "scope_widened": [], "scope_tightened": [],
-                                  "backends_added": [], "backends_removed": []}
+                                  "backends_added": [], "backends_removed": [],
+                                  "bodies_replaced": []}
     assert delta["guarantees"] == []
 
 

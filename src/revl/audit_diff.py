@@ -49,6 +49,30 @@ def extern_backends(ext: dict) -> list[str]:
     return sorted(set(ext.get("bodies") or {}) | set(ext.get("refs") or {}))
 
 
+def extern_body_digests(ext: dict) -> dict[str, str]:
+    """`backend -> sha256` of an extern's host code, one entry per backend that
+    has any (issue #3182). An inline body is the hex sha256 of its verbatim
+    UTF-8 text with no normalisation; a host-module ref is the sha256 the ref
+    pins (issue #3347). It is the digest the MCP host-body disclosure record
+    carries (issue #3173). `backends` already names the tiers; this is what
+    lets `diff_bodies` see host code replaced under the same name, class and
+    backends. A ref that pins no hash has no digest. Empty for an extern with
+    no host code, so the audit entry omits the key and stays byte-identical.
+    """
+    import hashlib  # noqa: PLC0415 - stdlib
+
+    bodies = ext.get("bodies") or {}
+    refs = ext.get("refs") or {}
+    out: dict[str, str] = {}
+    for backend in sorted(set(bodies) | set(refs)):
+        if backend in bodies:
+            out[backend] = hashlib.sha256(
+                str(bodies[backend]).encode("utf-8")).hexdigest()
+        elif (refs[backend] or {}).get("sha256"):
+            out[backend] = refs[backend]["sha256"]
+    return out
+
+
 def audit_report(ir: dict, spec_results: dict | None = None) -> dict:
     """Build the same dict `revl audit --json` emits, from a compiled ir.
 
@@ -71,6 +95,12 @@ def audit_report(ir: dict, spec_results: dict | None = None) -> dict:
          # `__main__`'s entry key-for-key.
          "inverse": inverse_class(ext),
          "backends": extern_backends(ext),
+         # issue #3182: a digest per host body or ref pin, so host code replaced
+         # under the same name, class and backends is a gated drift. Absent when
+         # the extern has no host code. Must match `__main__`'s entry
+         # key-for-key.
+         **({"body_digests": digests}
+            if (digests := extern_body_digests(ext)) else {}),
          # item 373: carry the reach so the drift gate can read it. Absent unless
          # declared — a bare emission's audit entry is byte-identical to today's.
          **({"reach": ext["reach"]} if ext.get("reach") else {}),
@@ -164,6 +194,12 @@ def audit_report(ir: dict, spec_results: dict | None = None) -> dict:
         # last recorded result. ADDITIVE and present only when a fn states a
         # spec, so every other composition's audit is byte-identical.
         **_function_specs_surface(ir, spec_results),
+        # issue #3851: the route table — one entry per routed operation, with
+        # its method, path, op (`Service.op`), handling component, the
+        # credential it binds and the capabilities the handler can reach.
+        # ADDITIVE and present only when the composition declares a route, so
+        # a route-free composition's audit is byte-identical to before.
+        **_routes_surface(ir),
     }
 
 
@@ -220,6 +256,51 @@ def _secrets_surface(ir: dict) -> dict:
     (the same conditional-presence discipline as `_parallel_plan_surface`)."""
     table = _secrets_table(ir)
     return {"secrets": table} if table else {}
+
+
+def _routes_surface(ir: dict) -> dict:
+    """The additive `routes` audit key (issue #3851), or `{}` when the
+    composition declares no route, so a route-free audit stays byte-identical
+    (the same conditional-presence discipline as `_secrets_surface`).
+
+    One entry per routed service operation: HTTP method and path, the
+    operation as `Service.op`, the component whose `provide` step serves that
+    service, the credential the route binds (`auth`, absent when the route
+    binds none), and the capabilities the handler can reach — its injected
+    `requires` plus the capability labels its own emissions may cross. Sorted
+    for a deterministic document."""
+    from .boundary import _boundary  # noqa: PLC0415 — lazy, avoids import cycle
+
+    handler_of: dict[str, str] = {}
+    for comp in ir.get("components") or []:
+        for step in comp.get("body") or []:
+            if step.get("step") == "provide" and step.get("service"):
+                handler_of.setdefault(step["service"], comp.get("name"))
+    inject_of = {entry.get("name"): list(entry.get("inject") or [])
+                 for entry in (ir.get("manifest") or {}).get("components") or []}
+    boundary = _boundary(ir)
+    routes = []
+    for service, svc in (ir.get("services") or {}).items():
+        for op, method in (svc.get("methods") or {}).items():
+            route = method.get("route")
+            if not route:
+                continue
+            component = handler_of.get(service)
+            caps = set(inject_of.get(component) or [])
+            stats = boundary.get(component) or {}
+            caps |= set((stats.get("capabilities") or {}).keys())
+            entry = {
+                "method": str(route.get("method") or "").upper(),
+                "path": route.get("path"),
+                "op": f"{service}.{op}",
+                "component": component,
+                "capabilities": sorted(caps),
+            }
+            if route.get("auth"):
+                entry["auth"] = route["auth"]
+            routes.append(entry)
+    routes.sort(key=lambda r: (r["path"] or "", r["method"], r["op"]))
+    return {"routes": routes} if routes else {}
 
 
 def spec_results_from_report(report: dict) -> dict:
@@ -739,6 +820,44 @@ def diff_backends(prev: dict, new: dict) -> dict:
             "backends_removed": sorted(removed)}
 
 
+def diff_bodies(prev: dict, new: dict) -> dict:
+    """Diff the host code of every extern present in BOTH audits (issue #3182):
+    a body replaced, or a ref whose pin moved, under the same name, class and
+    backends is new host code that `diff_backends` cannot see, because the
+    backend set is unchanged.
+
+    Each extern entry carries `body_digests` (`backend -> sha256`, see
+    `extern_body_digests`). A backend the baseline digested, still present on
+    the extern now, whose digest moved or is no longer recorded is
+    `bodies_replaced` (`body:<extern>:<backend>`), a widening: the code an
+    approved crossing runs is no longer the code that was reviewed. That
+    includes an inline body swapped for a ref or the reverse. A backend that
+    only appears or disappears is `diff_backends`' bucket and is not repeated.
+
+    A baseline recorded before the digests existed has no `body_digests` on its
+    extern entry. That is not comparable, not unchanged: the extern is skipped,
+    as `diff_inverses` skips a missing `inverse`, so the field appearing is a
+    schema change and not drift. A baseline captured from this version on is
+    compared in full.
+    """
+    prev_d = {ext["name"]: ext["body_digests"]
+              for ext in prev.get("externs") or []
+              if isinstance(ext.get("body_digests"), dict)}
+    new_ext = {ext["name"]: ext for ext in new.get("externs") or []}
+    replaced: list[str] = []
+    for name, before in prev_d.items():
+        entry = new_ext.get(name)
+        if entry is None:
+            continue
+        after = entry.get("body_digests")
+        after = after if isinstance(after, dict) else {}
+        kept = set(entry.get("backends") or []) | set(after)
+        for backend, digest in before.items():
+            if backend in kept and after.get(backend) != digest:
+                replaced.append(f"body:{name}:{backend}")
+    return {"bodies_replaced": sorted(replaced)}
+
+
 def diff_inverses(prev: dict, new: dict) -> dict:
     """Diff the derived inverse-provenance class of every extern present in BOTH
     audits (issue #2692).
@@ -964,6 +1083,7 @@ GATED_BUCKETS: tuple[tuple[str, str], ...] = (
     ("inverseWeakened", "inverse_weakened"),
     ("scopesWidened", "scope_widened"),
     ("backendsAdded", "backends_added"),
+    ("bodiesReplaced", "bodies_replaced"),
     ("recoveryDropped", "recovery_dropped"),
     ("recoveryWeakened", "recovery_weakened"),
     ("registersWeakened", "registers_weakened"),
@@ -974,8 +1094,8 @@ GATED_BUCKETS: tuple[tuple[str, str], ...] = (
 def drift(prev: dict, new: dict) -> dict:
     """Every differ's buckets between two audits, merged into one dict.
 
-    The eight differs: the crossing set and its reach, inverse provenance,
-    per-emission capability scopes, host backends, recovery inverses,
+    The nine differs: the crossing set and its reach, inverse provenance,
+    per-emission capability scopes, host backends and body digests, recovery inverses,
     capability registers and emission cardinality. Their bucket names are
     disjoint, so the merge loses nothing.
     """
@@ -984,6 +1104,7 @@ def drift(prev: dict, new: dict) -> dict:
         **diff_inverses(prev, new),
         **diff_capability_scopes(prev, new),
         **diff_backends(prev, new),
+        **diff_bodies(prev, new),
         **diff_recovery(prev, new),
         **diff_registers(prev, new),
         **diff_cardinality(prev, new),
@@ -1044,6 +1165,7 @@ _REPORTED_BUCKETS: tuple[str, ...] = (
     "inverse_weakened", "inverse_strengthened",
     "scope_widened", "scope_tightened",
     "backends_added", "backends_removed",
+    "bodies_replaced",
     "recovery_dropped", "recovery_weakened", "recovery_added",
     "registers_weakened", "registers_strengthened",
     "cardinality_widened", "cardinality_tightened",
@@ -1135,7 +1257,7 @@ def render(result: dict, prev_label: str) -> str:
         for token in inverse_strengthened:
             lines.append(f"  - {token}")
 
-    # issue #3182: the five axes a crossing-set diff cannot see. Each widened
+    # issue #3182: the axes a crossing-set diff cannot see. Each widened
     # bucket fails the gate like an addition and is acknowledged through the
     # same `--accept` token; each safe bucket is listed only.
     for bucket, title in _WIDENED_SECTIONS:
@@ -1161,6 +1283,7 @@ _WIDENED_SECTIONS: tuple[tuple[str, str], ...] = (
     ("scope_widened", "capability scope WIDENED (a stable emission reaches "
      "more capabilities)"),
     ("backends_added", "host backend ADDED (new host code an extern can run)"),
+    ("bodies_replaced", "host body REPLACED (same backend, different code)"),
     ("recovery_dropped", "recovery DROPPED (a reversible effect lost its "
      "inverse)"),
     ("recovery_weakened", "recovery WEAKENED (a recovery entry lost "

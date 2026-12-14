@@ -89,7 +89,6 @@
 // One line: the self-host program grammar reads a `use` by its first line.
 use "./lower.rvl" { admit_src, admit_ambient, lower_to_ir, lower_to_ir_refs, lower_to_ir_refs_at, parse_prog, parse_refusal }
 use "./lexer.rvl" { Token, lex_src, mk_tok }
-use "./lower.rvl" { admit_src, admit_ambient, lower_to_ir, lower_to_ir_refs, lower_to_ir_refs_at, parse_prog, parse_refusal }
 use "./emit_py.rvl" { emit_py_src }
 use "./emit_rust.rvl" { emit_rust_src }
 use "./emit_ts.rvl" { emit_ts_src }
@@ -376,6 +375,60 @@ extern pure fn display_path(path: Str) -> Str = @py {
     except ValueError:
         return os.path.abspath(path)
 }
+  = @ts {
+    // `os.path.relpath` is lexical: both the path and the working directory are
+    // normalised and the common prefix dropped. `relpath("")` raises, and the py
+    // arm then answers `abspath("")`, the working directory itself.
+    const nodePath = (process as any).getBuiltinModule("node:path");
+    if (path === "") return process.cwd();
+    const rel = nodePath.relative(process.cwd(), nodePath.resolve(path));
+    return rel === "" ? "." : rel;
+  }
+  = @rs {
+    fn lexical_abs(p: &std::path::Path) -> std::path::PathBuf {
+        let joined = if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            std::env::current_dir().unwrap_or_default().join(p)
+        };
+        let mut out = std::path::PathBuf::new();
+        for c in joined.components() {
+            match c {
+                std::path::Component::ParentDir => {
+                    out.pop();
+                }
+                std::path::Component::CurDir => {}
+                other => out.push(other.as_os_str()),
+            }
+        }
+        out
+    }
+    // `os.path.relpath` is lexical: both the path and the working directory are
+    // normalised and the common prefix dropped. `relpath("")` raises, and the py
+    // arm then answers `abspath("")`, the working directory itself.
+    let cwd = lexical_abs(std::path::Path::new("."));
+    if path.is_empty() {
+        return cwd.to_string_lossy().into_owned();
+    }
+    let target = lexical_abs(std::path::Path::new(&path));
+    let t: Vec<std::path::Component> = target.components().collect();
+    let c: Vec<std::path::Component> = cwd.components().collect();
+    let mut i = 0;
+    while i < t.len() && i < c.len() && t[i] == c[i] {
+        i += 1;
+    }
+    let mut parts: Vec<String> = Vec::new();
+    for _ in i..c.len() {
+        parts.push(String::from(".."));
+    }
+    for comp in &t[i..] {
+        parts.push(comp.as_os_str().to_string_lossy().into_owned());
+    }
+    if parts.is_empty() {
+        return String::from(".");
+    }
+    parts.join("/")
+  }
 
 // Issue #2089: the SECOND host crossing, and the reason the first one cannot
 // double for it. An extern's `= @backend ref SYM from "PATH"` arm lowers to the
@@ -3142,10 +3195,9 @@ pub fn compile_to_at(source: Str, tier: Str, path: Str) -> Str {
   // A text-only compile still has the reference's default document name;
   // `path` is empty only because there is no module set to resolve.
   let doc = path == "" ? "<string>" : display_path(path)
+  // Issue #3499: the producer takes that name, so an assert step's `file` key
+  // is the same name the reference's `compile_files` stamps.
   let alone = lower_to_ir_refs_at(source, doc, rf_ref_rows(source, path))
-  // issue #3499: the producer takes the document's path, so an assert step's
-  // `file` key is the same name the reference's `compile_files` stamps.
-  let alone = lower_to_ir_refs_at(source, path, rf_ref_rows(source, path))
   let named = ul_rename_apart(source, path, alone)
   // Issue #2450: the carried declarations are not only an ADMISSION input. A
   // document the gate admits on its own read can still BUILD a carried variant
@@ -3175,7 +3227,7 @@ pub fn compile_to_at(source: Str, tier: Str, path: Str) -> Str {
   if (carried.refusal != "") { return "REFUSED|".concat(ad_priv_rewrite(carried.refusal, priv)) }
   let pre = carried.names.length() > 0 ? carried.names : full.names
   let lowered = carried.names.length() > 0 ? full.text : named
-  let own = lowered == source ? alone : lower_to_ir_refs_at_at(lowered, doc, path, rf_ref_rows(lowered, path))
+  let own = lowered == source ? alone : lower_to_ir_refs_at(lowered, doc, rf_ref_rows(lowered, path))
   let linked = ul_link_externs(ul_link_uses(own, source, path), source, path)
   if (linked.refusal != "") { return "REFUSED|".concat(linked.refusal) }
   // Issue #2308: then the types every imported service carries.
