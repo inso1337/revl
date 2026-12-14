@@ -9601,6 +9601,16 @@ _EA_EXTERN = (
     "}\n")
 
 
+_EA_REQ = (
+    "type S = Str\n"
+    "service Kv { fn get(k: Str) -> RET }\n"
+    "service Counter { fn value() -> Int }\n"
+    "component Worker requires kv: Kv provides counter: Counter {\n"
+    "  let rANN = effect kv.get(\"a\") undo kv.get(\"b\")\n"
+    "  provide counter { fn value() -> Int { return 0 } }\n"
+    "}\n")
+
+
 def _ea(template: str, ann: str) -> str:
     return template.replace("ANN", ann)
 
@@ -9648,6 +9658,18 @@ _EFFECT_ANNOTATION_3439 = [
     ("compare-and-set wrong result", _ea(_EA_CAS, ": Int"), _EA),
     ("an extern's declared return", _ea(_EA_EXTERN, ": Handle"), ""),
     ("not an extern's declared return", _ea(_EA_EXTERN, ": Str"), _EA),
+    # the reference compares the annotation with its aliases erased
+    ("an alias of an extern's return",
+     "type H = Handle\n" + _ea(_EA_EXTERN, ": H"), ""),
+    ("an alias of a requirement's return",
+     _ea(_EA_REQ, ": S").replace("RET", "Str"), ""),
+    ("a requirement returning an alias",
+     _ea(_EA_REQ, ": Str").replace("RET", "S"), ""),
+    ("a requirement returning an alias, another type",
+     _ea(_EA_REQ, ": Int").replace("RET", "S"), _EA),
+    # the family is the call's head, whatever the verb
+    ("a job started with a verb off its surface",
+     _ea_counter('let j: Job = effect Job.start("x") undo j.run("y")'), ""),
 ]
 
 

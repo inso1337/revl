@@ -9559,7 +9559,10 @@ fn mth_type_verdict(body: List[Stmt], i: Int, env: List[Bind], cx: Ctx,
 fn ea_verdict(s: Stmt, env: List[Bind], cx: Ctx) -> Str {
   if (s.kind != "effect" || s.bind == "" || s.bindTy == "") { return "" }
   let form = s.edge == "subscribe" ? "subscribe" : "effect"
-  let shown = "`let ".concat(s.bind).concat(": ").concat(s.bindTy).concat(" = ")
+  // the reference compares, and spells, the annotation with its aliases
+  // erased (`declared_type` is a swept annotation field)
+  let ann = ea_expand(s.bindTy, env)
+  let shown = "`let ".concat(s.bind).concat(": ").concat(ann).concat(" = ")
     .concat(form).concat(" …`")
   var family = ""
   var written = ""
@@ -9570,12 +9573,13 @@ fn ea_verdict(s: Stmt, env: List[Bind], cx: Ctx) -> Str {
     written = family
     what = "a `".concat(family).concat("` instance")
   } else {
-    var acq = hv_family(s)
+    var acq = ea_host_root(s.e)
     if (acq == "") { acq = ea_value_type(s.e, env, cx) }
     if (acq == "") {
       let inf = tk_infer(s.e, env)
       if (inf.v == "") { acq = inf.ty }
     }
+    acq = ea_expand(acq, env)
     if (acq == "") {
       return tagged("EFFECT_ANNOTATION", shown.concat(": what this acquisition makes ")
         .concat("has no type revl can name, so the annotation cannot be checked"))
@@ -9592,15 +9596,59 @@ fn ea_verdict(s: Stmt, env: List[Bind], cx: Ctx) -> Str {
     let host = (is_host_root(hd) || hd == "Subscription") ? "host " : ""
     what = "a ".concat(host).concat("`").concat(written).concat("`")
   }
-  let dp = ty_parse(s.bindTy)
+  let dp = ty_parse(ann)
   if (dp.head == family && dp.args.length() == 0) { return "" }
   if (!bare && ty_render(dp.head, dp.args) == written) { return "" }
   if (dp.head == family && bare) {
     return tagged("EFFECT_ANNOTATION", shown.concat(": ").concat(what)
       .concat(" carries no type arguments, so the annotation cannot name them"))
   }
-  return tagged("EFFECT_ANNOTATION", shown.concat(" names `").concat(s.bindTy)
+  return tagged("EFFECT_ANNOTATION", shown.concat(" names `").concat(ann)
     .concat("`, but the acquisition makes ").concat(what))
+}
+
+// The host family a `<Root>.<verb>(…)` acquisition makes: the reference reads
+// it off the call's head (`acquire["fn"]`), whatever the verb, so the verb
+// surface is not consulted here. `Map.empty()` is a value literal, not a host
+// acquisition.
+fn ea_host_root(e: Expr) -> Str {
+  return match e {
+    Call(c) => match c.target {
+      Field(fl) => match fl.target {
+        Var(v) => is_host_root(v) && !(v == "Map" && fl.name == "empty") ? v : "",
+        _ => "",
+      },
+      _ => "",
+    },
+    _ => "",
+  }
+}
+
+// The document's transparent aliases as `eaalias <Name>` rows (the key is not
+// a revl identifier), and a spelling with every one of them erased, the
+// reference's `subst` over the swept annotation.
+fn ea_alias_rows(al: Map[Str, Str], env: List[Bind]) -> List[Bind] {
+  let ks = al.keys()
+  var out = env
+  var i = 0
+  while (i < ks.length()) {
+    out = tenv_put(out, "eaalias ".concat(ks[i]), alias_at(al, ks[i]))
+    i += 1
+  }
+  return out
+}
+
+fn ea_expand(t: Str, env: List[Bind]) -> Str {
+  if (t == "") { return t }
+  let p = ty_parse(t)
+  if (p.args.length() > 0) {
+    var out: List[Str] = []
+    var i = 0
+    while (i < p.args.length()) { out = out.push(ea_expand(p.args[i], env))  i += 1 }
+    return ty_render(p.head, out)
+  }
+  let ex = tenv_get(env, "eaalias ".concat(p.head))
+  return ex == "" ? t : ex
 }
 
 // `lower._check_subscription_annotation`: a subscription is a
@@ -9611,17 +9659,18 @@ fn ea_sub_verdict(s: Stmt, merged: Bool, env: List[Bind]) -> Str {
   if (s.bind == "" || s.bindTy == "") { return "" }
   let elem = merged ? "" : ea_sub_elem(s.e, env)
   let full = elem == "" ? "" : "Stream[".concat(elem).concat(", Active]")
-  let dp = ty_parse(s.bindTy)
+  let ann = ea_expand(s.bindTy, env)
+  let dp = ty_parse(ann)
   if (dp.head == "Stream" && dp.args.length() == 0) { return "" }
   if (full != "" && ty_render(dp.head, dp.args) == full) { return "" }
-  let shown = "`let ".concat(s.bind).concat(": ").concat(s.bindTy)
+  let shown = "`let ".concat(s.bind).concat(": ").concat(ann)
     .concat(" = subscribe …`")
   if (dp.head == "Stream" && full == "") {
     return tagged("EFFECT_ANNOTATION", shown.concat(": revl does not know the ")
       .concat("element type of this subscription, so the annotation cannot name it"))
   }
   let what = full == "" ? "a `Stream`" : "a `".concat(full).concat("`")
-  return tagged("EFFECT_ANNOTATION", shown.concat(" names `").concat(s.bindTy)
+  return tagged("EFFECT_ANNOTATION", shown.concat(" names `").concat(ann)
     .concat("`, but the subscription is ").concat(what))
 }
 
@@ -9656,7 +9705,8 @@ fn ea_stream_req_elem(t: Str) -> Str {
 // requirement call's declared return, or a host verb's declared result
 // (`m.insert_if_absent(k, v)` is a `Bool`). "" otherwise.
 fn ea_value_type(e: Expr, env: List[Bind], cx: Ctx) -> Str {
-  let rq = tk_solid(ct_stmt_req_ret(e, cx), env)
+  // a declared return spelled through an alias is the aliased type
+  let rq = tk_solid(ea_expand(ct_stmt_req_ret(e, cx), env), env)
   if (rq != "") { return rq }
   return match e {
     Call(c) => match c.target {
@@ -11157,10 +11207,13 @@ fn check_component(comp: CompD, cx: Ctx, gtys: List[Bind],
   // is held to its service signature exactly as a method-body call is. The
   // environment it leaves behind is what every provide method starts from — the
   // reference lowers setup first and restores to that map after each method.
-  let setupTv = mth_type_verdict(comp.setup, 0,
-                                 ea_stream_rows(hm_rows(ir_stratum_env(gtys), comp), comp.streamReqs, 0),
-                                 scx,
-                                 "", "", comp.line)
+  // issue #3439: the activation body's acquisition rows, the required
+  // streams' element types and the document's aliases, which `ea_verdict`
+  // reads; carried into every provide method through `setupTys`
+  let eaEnv = ea_alias_rows(alias_map(ts),
+                            ea_stream_rows(hm_rows(ir_stratum_env(gtys), comp),
+                                           comp.streamReqs, 0))
+  let setupTv = mth_type_verdict(comp.setup, 0, eaEnv, scx, "", "", comp.line)
   if (setupTv.v != "") {
     // the per-statement A1 rules below are raised while the statements are
     // lowered too, so an A1 statement EARLIER than the type verdict wins
@@ -11172,7 +11225,7 @@ fn check_component(comp: CompD, cx: Ctx, gtys: List[Bind],
     }
     return setupTv
   }
-  let setupTys = mth_body_tys(comp.setup, 0, hm_rows(ir_stratum_env(gtys), comp), scx)
+  let setupTys = mth_body_tys(comp.setup, 0, eaEnv, scx)
   // rule C1 on the component lowering path (`_assert_colour_is_positional`): a
   // self-declared arrow colour in setup is refused as it is anywhere else.
   let setupSda = self_async_body(comp.setup, 0)

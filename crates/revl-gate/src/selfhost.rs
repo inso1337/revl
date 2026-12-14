@@ -12650,7 +12650,8 @@ fn ea_verdict(s: Stmt, env: Vec<Bind>, cx: Ctx) -> String {
         return String::from("");
     }
     let form = if (s.edge == "subscribe") { String::from("subscribe") } else { String::from("effect") };
-    let shown = (((((String::from("`let ").revl_concat(&s.bind)).revl_concat(": ")).revl_concat(&s.bindTy)).revl_concat(" = ")).revl_concat(&form)).revl_concat(" …`");
+    let ann = ea_expand(s.bindTy.clone(), &env);
+    let shown = (((((String::from("`let ").revl_concat(&s.bind)).revl_concat(": ")).revl_concat(&ann)).revl_concat(" = ")).revl_concat(&form)).revl_concat(" …`");
     let mut family = String::from("");
     let mut written = String::from("");
     let mut what = String::from("");
@@ -12660,7 +12661,7 @@ fn ea_verdict(s: Stmt, env: Vec<Bind>, cx: Ctx) -> String {
         written = family.clone();
         what = (String::from("a `").revl_concat(&family)).revl_concat("` instance");
     } else {
-        let mut acq = hv_family(s.clone());
+        let mut acq = ea_host_root(s.e.clone());
         if (acq == "") {
             acq = ea_value_type(s.e.clone(), &env, cx.clone());
         }
@@ -12670,6 +12671,7 @@ fn ea_verdict(s: Stmt, env: Vec<Bind>, cx: Ctx) -> String {
                 acq = inf.ty;
             }
         }
+        acq = ea_expand(acq.clone(), &env);
         if (acq == "") {
             return tagged("EFFECT_ANNOTATION", &((shown.revl_concat(": what this acquisition makes ")).revl_concat("has no type revl can name, so the annotation cannot be checked")));
         }
@@ -12687,7 +12689,7 @@ fn ea_verdict(s: Stmt, env: Vec<Bind>, cx: Ctx) -> String {
         let host = if (is_host_root(&hd) || (hd == "Subscription")) { String::from("host ") } else { String::from("") };
         what = (((String::from("a ").revl_concat(&host)).revl_concat("`")).revl_concat(&written)).revl_concat("`");
     }
-    let dp = ty_parse(s.bindTy.clone());
+    let dp = ty_parse(ann.clone());
     if ((dp.head == family) && (dp.args.revl_length() == 0i64)) {
         return String::from("");
     }
@@ -12697,7 +12699,49 @@ fn ea_verdict(s: Stmt, env: Vec<Bind>, cx: Ctx) -> String {
     if ((dp.head == family) && bare) {
         return tagged("EFFECT_ANNOTATION", &(((shown.revl_concat(": ")).revl_concat(&what)).revl_concat(" carries no type arguments, so the annotation cannot name them")));
     }
-    return tagged("EFFECT_ANNOTATION", &((((shown.revl_concat(" names `")).revl_concat(&s.bindTy)).revl_concat("`, but the acquisition makes ")).revl_concat(&what)));
+    return tagged("EFFECT_ANNOTATION", &((((shown.revl_concat(" names `")).revl_concat(&ann)).revl_concat("`, but the acquisition makes ")).revl_concat(&what)));
+}
+
+fn ea_host_root(e: Expr) -> String {
+    return match e {
+    Expr::Call(c) => { let c = *c; match c.target {
+    Expr::Field(fl) => { let fl = *fl; match fl.target.clone() {
+    Expr::Var(v) => if (is_host_root(&v) && (!((v == "Map") && (fl.name == "empty")))) { v.clone() } else { String::from("") },
+    _ => String::from(""),
+} },
+    _ => String::from(""),
+} },
+    _ => String::from(""),
+};
+}
+
+fn ea_alias_rows(al: std::collections::HashMap<String, String>, env: Vec<Bind>) -> Vec<Bind> {
+    let ks = { let mut ks: std::vec::Vec<String> = al.keys().cloned().collect(); ks.sort(); ks };
+    let mut out = env;
+    let mut i = 0i64;
+    while (i < ks.revl_length()) {
+        out = tenv_put(&out, String::from("eaalias ").revl_concat(&(ks)[(i) as usize]), alias_at(al.clone(), (ks)[(i) as usize].clone()));
+        i = (i).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return out;
+}
+
+fn ea_expand(t: String, env: &[Bind]) -> String {
+    if (t == "") {
+        return t;
+    }
+    let p = ty_parse(t.clone());
+    if (p.args.revl_length() > 0i64) {
+        let mut out: Vec<String> = vec![];
+        let mut i = 0i64;
+        while (i < p.args.revl_length()) {
+            out.push(ea_expand((p.args)[(i) as usize].clone(), env));
+            i = (i).checked_add(1i64).expect("revl: Int overflow");
+        }
+        return ty_render(p.head.clone(), &out);
+    }
+    let ex = tenv_get(env, &(String::from("eaalias ").revl_concat(&p.head)));
+    return if (ex == "") { t.clone() } else { ex.clone() };
 }
 
 fn ea_sub_verdict(s: Stmt, merged: bool, env: &[Bind]) -> String {
@@ -12706,19 +12750,20 @@ fn ea_sub_verdict(s: Stmt, merged: bool, env: &[Bind]) -> String {
     }
     let elem = if merged { String::from("") } else { ea_sub_elem(s.e.clone(), env) };
     let full = if (elem == "") { String::from("") } else { (String::from("Stream[").revl_concat(&elem)).revl_concat(", Active]") };
-    let dp = ty_parse(s.bindTy.clone());
+    let ann = ea_expand(s.bindTy.clone(), env);
+    let dp = ty_parse(ann.clone());
     if ((dp.head == "Stream") && (dp.args.revl_length() == 0i64)) {
         return String::from("");
     }
     if ((full != "") && (ty_render(dp.head.clone(), &dp.args) == full)) {
         return String::from("");
     }
-    let shown = (((String::from("`let ").revl_concat(&s.bind)).revl_concat(": ")).revl_concat(&s.bindTy)).revl_concat(" = subscribe …`");
+    let shown = (((String::from("`let ").revl_concat(&s.bind)).revl_concat(": ")).revl_concat(&ann)).revl_concat(" = subscribe …`");
     if ((dp.head == "Stream") && (full == "")) {
         return tagged("EFFECT_ANNOTATION", &((shown.revl_concat(": revl does not know the ")).revl_concat("element type of this subscription, so the annotation cannot name it")));
     }
     let what = if (full == "") { String::from("a `Stream`") } else { (String::from("a `").revl_concat(&full)).revl_concat("`") };
-    return tagged("EFFECT_ANNOTATION", &((((shown.revl_concat(" names `")).revl_concat(&s.bindTy)).revl_concat("`, but the subscription is ")).revl_concat(&what)));
+    return tagged("EFFECT_ANNOTATION", &((((shown.revl_concat(" names `")).revl_concat(&ann)).revl_concat("`, but the subscription is ")).revl_concat(&what)));
 }
 
 fn ea_sub_elem(e: Expr, env: &[Bind]) -> String {
@@ -12747,7 +12792,7 @@ fn ea_stream_req_elem(t: &str) -> String {
 }
 
 fn ea_value_type(e: Expr, env: &[Bind], cx: Ctx) -> String {
-    let rq = tk_solid(ct_stmt_req_ret(e.clone(), cx.clone()), env);
+    let rq = tk_solid(ea_expand(ct_stmt_req_ret(e.clone(), cx.clone()), env), env);
     if (rq != "") {
         return rq;
     }
@@ -14037,7 +14082,7 @@ fn mth_rebind_in(pm: ProvM, scope: &[String], compLs: &[BndL], compName: &str, m
     return mth_rebind_in(pm, &(scope.revl_push(s.bind.clone())), compLs, compName, marks, (i).checked_add(1i64).expect("revl: Int overflow"));
 }
 
-fn check_component(comp: CompD, cx: Ctx, gtys: &[Bind], fns: &[FnD], ts: &[Token]) -> Verd {
+fn check_component(comp: CompD, cx: Ctx, gtys: &[Bind], fns: &[FnD], ts: Vec<Token>) -> Verd {
     let cdv = cfg_default_verdict(comp.clone(), 0i64, gtys);
     if (cdv.v != "") {
         return cdv;
@@ -14051,7 +14096,8 @@ fn check_component(comp: CompD, cx: Ctx, gtys: &[Bind], fns: &[FnD], ts: &[Token
     if (sa.msg != "") {
         return mk_verd(tagged(&sa.tag, &sa.msg), body_line(&comp.setup, scx, comp.line));
     }
-    let setupTv = mth_type_verdict(&comp.setup, 0i64, ea_stream_rows(hm_rows(ir_stratum_env(gtys), comp.clone()), &comp.streamReqs, 0i64), scx.clone(), String::from(""), "", comp.line);
+    let eaEnv = ea_alias_rows(alias_map(ts.clone()), ea_stream_rows(hm_rows(ir_stratum_env(gtys), comp.clone()), &comp.streamReqs, 0i64));
+    let setupTv = mth_type_verdict(&comp.setup, 0i64, eaEnv.clone(), scx.clone(), String::from(""), "", comp.line);
     if (setupTv.v != "") {
         let eA1 = stmt_a1_verdict(comp.clone(), &comp.setup, 0i64, scx.clone());
         let eLn = stmt_a1_line(comp.clone(), &comp.setup, 0i64, scx.clone());
@@ -14060,7 +14106,7 @@ fn check_component(comp: CompD, cx: Ctx, gtys: &[Bind], fns: &[FnD], ts: &[Token
         }
         return setupTv;
     }
-    let setupTys = mth_body_tys(&comp.setup, 0i64, hm_rows(ir_stratum_env(gtys), comp.clone()), scx.clone());
+    let setupTys = mth_body_tys(&comp.setup, 0i64, eaEnv.clone(), scx.clone());
     let setupSda = self_async_body(&comp.setup, 0i64);
     if (setupSda != "") {
         return mk_verd(tagged("A1", &setupSda), comp.line);
@@ -14105,7 +14151,7 @@ fn check_component(comp: CompD, cx: Ctx, gtys: &[Bind], fns: &[FnD], ts: &[Token
             if (mrv.v != "") {
                 return mrv;
             }
-            let mrel = method_release_verdict(&pm.body, 1i64, cx.clone(), &map_handles(&comp.setup, 0i64, vec![]), fns, ts);
+            let mrel = method_release_verdict(&pm.body, 1i64, cx.clone(), &map_handles(&comp.setup, 0i64, vec![]), fns, &ts);
             if (mrel.v != "") {
                 return mrel;
             }
@@ -24106,7 +24152,7 @@ fn collect_nonlink(ts: Vec<Token>, pg: Prog, hands: &[MHand], wrefs: &[Verd], am
                 } else {
                     let cx = ctx_for(base.clone(), comp.clone());
                     let sv = effect_stmt_or(effect_stmt_verd(&ts, &comp.name, &wit), verified_method_verd(&ts, &comp.name, &wit), comp.line);
-                    let cv = effect_stmt_or(evl_component(comp.clone(), cx.clone()), effect_stmt_or(aqv_component(comp.clone(), cx.clone(), aqNames.clone()), check_component(comp.clone(), cx.clone(), &gtys, &pg.fns, &ts), comp.line), comp.line);
+                    let cv = effect_stmt_or(evl_component(comp.clone(), cx.clone()), effect_stmt_or(aqv_component(comp.clone(), cx.clone(), aqNames.clone()), check_component(comp.clone(), cx.clone(), &gtys, &pg.fns, ts.clone()), comp.line), comp.line);
                     let v = effect_stmt_or(sv.clone(), cv.clone(), comp.line);
                     if (v.v != "") {
                         refs.push(v.clone());
