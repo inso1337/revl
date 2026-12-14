@@ -94,24 +94,46 @@ fn helper() -> Int { ... }                        // default: module-private
 
 - `pub` marks exported declarations; services are `pub` by default (they are
   interfaces), components are never exported (composed, not imported).
-- **A `pub` name is module-scoped, not document-scoped (issue #1908).** Two
-  modules may each declare a `pub fn` (or `pub type`) with the same name and
-  co-compile into one document: a declaration is qualified by the module that
-  declares it, exactly as a private one is, so one never replaces the other.
-  `use "./a.rvl" { label }` names **a.rvl's** `label`, and a.rvl is the module
-  that keeps the bare spelling; another module's same-named declaration is
-  renamed apart. Importing two same-named `pub` declarations into ONE file is a
-  genuine clash and is refused with a `duplicate function` diagnostic naming
-  both modules; so is one document whose two root files each declare the name.
+- **A `pub` name is scoped to the modules that import it (issues #1908,
+  #3831).** Two modules may each declare a `pub fn`, `pub type` or
+  `pub extern` with the same name and compile into one program, whichever
+  modules import them. `use "./a.rvl" { label }` names **a.rvl's** `label` in
+  the importing file and in no other, so `go.rvl` can import `Ctx` from its
+  sibling `go_core.rvl`, `rs.rvl` its own `Ctx` from `rs_core.rvl`, and a third
+  file can use both `go.rvl` and `rs.rvl`. The two declarations are emitted
+  under distinct names (`Ctx__m3`, `Ctx__m4`); a diagnostic shows the name as
+  written. A declaration keeps the bare spelling when it is the composition's
+  own (a root file's declaration, a type carried with an imported service), or
+  when it is the only one of that name the root files import. A name scoped
+  this way is reached only through an import: a file that imports neither
+  declaration cannot name one. Case names are not scoped: two variant types
+  of one program may share a type name, but a case name both of them declare
+  is refused where it is constructed.
+- **One file that sees two declarations under one name is refused.** Importing
+  the name from two modules into one file is refused at the second `use`, and
+  the message says how to keep both:
+  `` `Ctx` is imported from ./go_core.rvl on line 1 and from ./rs_core.rvl on
+  line 2; give one of them another name in its `use` list: `Ctx as OtherCtx` ``.
+  A type and a function are two namespaces, and two `use` lists that name the
+  same module bind one declaration. The root files of one compile are one
+  composition and count as one file here: two roots that each declare the
+  name, or one that declares it while another imports it, are a `duplicate`
+  naming both files.
 - **A name in a `use` list can be aliased (issue #3455):**
   `use "./http.rvl" { Header as HttpHeader }` binds http.rvl's `Header` under
-  the local name `HttpHeader`, so two modules that both export `Header` can be
-  imported together when at least one of them is aliased:
+  the local name `HttpHeader`, so one file can import two modules that both
+  export `Header`:
   `use "./a.rvl" { Header }` and `use "./b.rvl" { Header as BHeader }` give the
-  file both `Header` (a.rvl's) and `BHeader` (b.rvl's). Without the alias the
-  duplicate refusal above stays. An alias must be unique within its `use` list,
-  and a service import cannot be aliased (a service is referred to by its
-  interface name).
+  file both `Header` (a.rvl's) and `BHeader` (b.rvl's). An alias is local to
+  the file that writes it: another file may import the same declaration
+  plainly or under another alias. An alias must be unique within its `use`
+  list, and a service import cannot be aliased (a service is referred to by
+  its interface name).
+- **Two modules used `as` aliases may export the same function name:**
+  `use "./a.rvl" as a` and `use "./b.rvl" as b` give the file `a.label()` and
+  `b.label()`. A module's types are written bare even when it is used `as` an
+  alias, so two such modules exporting one type name are still a
+  `duplicate type`; name the type in a `use` list and alias it.
 - **Another module's non-`pub` declarations are not reachable by bare name
   either (issue #3004).** A `fn`, `test` or `prop test` body, or a component,
   that names a non-`pub` `fn` or `extern` of a `use`d module unqualified is

@@ -8320,9 +8320,11 @@ def _lower_pure_expr_node(expr, scope: dict, callables: set, alias_fns: dict,
                     f"`{alias}.{name}` is not a public function in module `{alias}`",
                     hint=f"`use ... as {alias}` imports only `pub` declarations (G1)",
                 )
+            # issue #3831: the alias table maps the written name to the
+            # spelling the declaration has in the merged program
             return {
                 "kind": "call",
-                "callee": {"kind": "var", "name": name},
+                "callee": {"kind": "var", "name": alias_fns[alias][name]},
                 "args": [_lower_pure_expr(a, scope, callables, alias_fns, filename, type_env, types) for a in expr.args],
             }
     if isinstance(expr, ExprLit):

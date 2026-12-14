@@ -92,7 +92,11 @@ def test_duplicate_refusal_stays_without_alias(tmp_path, monkeypatch):
         'use "./b.rvl" { Header }\n'
         "pub fn f() -> Int { return 1 }\n"
     ))
-    assert message == "b.rvl:1: duplicate type `Header` (also declared in a.rvl:1)", message
+    # issue #3831: the file that imports both is the one refused, and told how
+    assert message.endswith(
+        "main.rvl:2: `Header` is imported from ./a.rvl on line 1 and from "
+        "./b.rvl on line 2; give one of them another name in its `use` list: "
+        "`Header as OtherHeader`"), message
 
 
 def test_duplicate_alias_in_one_use_list_refused(tmp_path, monkeypatch):

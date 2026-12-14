@@ -21,7 +21,7 @@ code the table does not hold, or names a kind its code has no sentence for.
 A later refusal an author can meet adds its row here rather than a new shape.
 
 Every code here is one `revl explain` answers for: an existing guarantee
-(`G2`, `G8`, `G9`, `T3`, `G-RETAIN`, `G-SECRET`, `G-SECRET-FLOW`,
+(`G1`, `G2`, `G8`, `G9`, `T3`, `G-RETAIN`, `G-SECRET`, `G-SECRET-FLOW`,
 `G-MODEL-PLACE`). A refusal that needs a new code of its own is an open
 question for the maintainer: tests/test_explain_coverage_2028.py and the
 evolution curriculum count a literal `RevlError(code="X")` outside the
@@ -33,6 +33,11 @@ is not settled. Settle that before adding one here.
 from __future__ import annotations
 
 PLAIN: dict[str, dict[str, str]] = {
+    "G1": {
+        "two_imports": "`{name}` is brought in from two files here, so it is "
+                       "not clear which one is meant: where one of them is "
+                       "brought in, write `{name} as` followed by a new name.",
+    },
     "G2": {
         "unbound": "This change names a place `{name}` that has not been "
                    "chosen yet: ask the operator to choose it, or write a "

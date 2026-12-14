@@ -55,6 +55,7 @@ AUTHOR_FACING = [
     (realm_placeholders, "_bind_route"),     # a route bound to one realm twice
     (holes, "refuse_admission"),             # a candidate with an open hole
     (compiler, "_confine_use"),              # a `use` reaching out of the tree
+    (compiler, "_bind_import"),              # one name imported from two files
     (taint, "_refuse_retention_declaration"),  # a write past its deadline
     (taint, "_resolve_policy_label"),        # `Retained[T]` with no rule
     (taint, "_derivation_of"),               # a malformed `derives` clause

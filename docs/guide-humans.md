@@ -148,7 +148,10 @@ fn helper() -> Int { ... }                        // module-private by default
 ```
 
 Components are *never* imported, they are *composed*, over a manifest.
-Import cycles between modules are a compile error.
+Import cycles between modules are a compile error. A `pub` name is scoped to
+the files that import it: two modules may export the same name, and a file
+that needs both imports one under another name
+(`use "./b.rvl" { Header as BHeader }`).
 
 ### Components & effects (§4)
 
