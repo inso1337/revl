@@ -408,6 +408,66 @@ def test_a_binding_of_the_declared_name_beside_the_alias_compiles(
     assert _run(ir)["f"](*call) == result
 
 
+# Whether the aliasing file writes the declared word is read off its tokens. A
+# `use "..." {` that is only text (in a comment, a string, a template) is not
+# a `use` list and hides none of the code after it.
+LOCAL_IND = (
+    "pub fn fx() -> Str {\n"
+    "%s"
+    '  let ind: (Int) -> Str = (n: Int) => "LOCAL"\n'
+    "  let g: (Int) -> Str = pad\n"
+    "  return g(2) }\n")
+ROOT_NAMES_IND = (
+    'use "./a.rvl" { ind }\n'
+    'use "./x.rvl" { fx }\n'
+    "pub fn f() -> Str { return fx().concat(ind(1)) }\n")
+
+
+@pytest.mark.parametrize("text", [
+    '  // was: use "./fmt.rvl" {\n',
+    '  let t: Str = """use "./fmt.rvl" {"""\n',
+    '  let t: Str = `use "./fmt.rvl" {`\n',
+    '  let t: Str = `${"use"} use "./fmt.rvl" {`\n',
+], ids=["a_comment", "a_string", "a_template", "a_template_with_code"])
+def test_text_that_looks_like_a_use_list_hides_no_binding(tmp_path, text):
+    """The root names `ind`, x aliases it and binds a local `ind`. An open
+    brace in text before the local must not make the file look free of the
+    word: `pad` stays a.rvl's `ind`."""
+    ir = _compile(tmp_path, a=A_CTX, main=ROOT_NAMES_IND,
+                  x=PAD + LOCAL_IND % text)
+    assert _run(ir)["f"]() == ">>>"
+    assert "ind" not in _fn_names(ir)
+
+
+def test_the_same_text_in_the_root_that_aliases_hides_no_binding(tmp_path):
+    ir = _compile(tmp_path, a=A_CTX, main=(
+        PAD + LOCAL_IND % '  // was: use "./fmt.rvl" {\n' +
+        "pub fn f() -> Str { return fx() }\n"))
+    assert _run(ir)["f"]() == ">>"
+
+
+@pytest.mark.parametrize("mention", [
+    "// ind is imported as pad here\n",
+    'pub fn note() -> Str { return "ind" }\n',
+    "pub fn note() -> Str { return `ind and more` }\n",
+], ids=["a_comment", "a_string", "template_text"])
+def test_the_declared_word_in_text_is_not_a_binding(tmp_path, mention):
+    """A comment or a string that holds the word binds nothing, so the
+    declaration the composition names keeps its name."""
+    ir = _compile(tmp_path, a=A_CTX, main=ROOT_NAMES_IND,
+                  x=PAD + mention + "pub fn fx() -> Str { return pad(2) }\n")
+    assert _run(ir)["f"]() == ">>>"
+    assert "ind" in _fn_names(ir)
+
+
+def test_the_declared_word_in_template_code_counts_as_written(tmp_path):
+    ir = _compile(tmp_path, a=A_CTX, main=ROOT_NAMES_IND, x=PAD + (
+        "pub fn fx() -> Str { let ind: Int = 2\n"
+        "  return `${pad(ind)}` }\n"))
+    assert _run(ir)["f"]() == ">>>"
+    assert "ind" not in _fn_names(ir)
+
+
 # A type parameter holds its word inside its declaration, whatever type of
 # that name another file declares, imports or aliases.
 ALIASES_CTX = (

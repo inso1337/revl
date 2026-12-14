@@ -35,6 +35,7 @@ from .hostref import resolve_assets as _resolve_assets
 from .hostref import resolve_refs as _resolve_refs
 from .lower import IR_SCHEMA_REVISIONS, IR_TOPLEVEL_FIELDS, check_and_lower
 from .lower import _same_file_two_copies
+from .lexer import lex as _lex
 from .parser import ExternDecl, FnDecl, Parser, Program, ServiceDecl, TypeDecl, parse_text
 from .type_arity import check_declared_type_arity as _check_declared_type_arity
 from .typecheck import _BUILTIN_TYPE_NAMES, format_type, parse_type
@@ -3032,18 +3033,57 @@ def _apply_module_privacy(included: list[_LoadedModule],
     return advice
 
 
-_USE_LIST = re.compile(r'use\s+"[^"\n]*"\s*\{[^}]*\}')
+def _words_written(tokens, top: bool = True):
+    """The identifier words of a token stream, outside the `{ ... }` lists of
+    its `use` declarations. The code of a `${...}` interpolation is read too.
+    Yields None for a stretch that was not tokenized, which may hold any
+    word."""
+    depth = 0
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        if (top and depth == 0 and token.kind == "kw" and token.value == "use"
+                and index + 2 < len(tokens)
+                and tokens[index + 1].kind == "string"
+                and tokens[index + 2].kind == "{"):
+            index += 3
+            while index < len(tokens) and tokens[index].kind not in ("}", "eof"):
+                index += 1
+            index += 1
+            continue
+        if token.kind in ("{", "[", "("):
+            depth += 1
+        elif token.kind in ("}", "]", ")"):
+            depth -= 1
+        elif token.kind in ("ident", "kw"):
+            yield token.value
+        elif token.kind == "template":
+            bodies = [part for part in token.value if part[0] == "expr"]
+            lexed = getattr(token, "interp_toks", None)
+            if bodies and (lexed is None or len(lexed) != len(bodies)):
+                yield None
+            for inner in lexed or ():
+                if inner is None:
+                    yield None
+                else:
+                    yield from _words_written(inner, top=False)
+        index += 1
 
 
 def _writes_word(module: _LoadedModule, word: str, source_of) -> bool:
-    """Whether the file writes `word` anywhere outside its `use` lists, read
-    off its source text: a comment or a string counts, so a "no" is certain.
-    A file whose text is not at hand is taken to write it."""
+    """Whether the file writes `word` as an identifier anywhere outside its
+    `use` lists. Read off the lexer's tokens, so a comment or the text of a
+    string or a template is not code and cannot hide code either. A file
+    whose text is not at hand, or does not tokenize, is taken to write it."""
     text = source_of(module) if source_of is not None else None
     if text is None:
         return True
-    return re.search(rf"(?<![A-Za-z0-9_]){re.escape(word)}(?![A-Za-z0-9_])",
-                     _USE_LIST.sub("", text)) is not None
+    try:
+        tokens = _lex(text, module.path)
+    except RevlError:
+        return True
+    return any(written is None or written == word
+               for written in _words_written(tokens))
 
 
 def _without_type_params(renames: dict[str, str], params) -> dict[str, str]:

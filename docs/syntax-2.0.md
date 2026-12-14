@@ -143,7 +143,9 @@ fn helper() -> Int { ... }                        // default: module-private
   declare that word itself. A diagnostic names the declaration as it is
   declared. The declaration is never emitted under the alias. It keeps its
   declared name when the composition names it and the aliasing file writes
-  that word nowhere else; otherwise it is emitted under a per-module spelling
+  that word as an identifier nowhere else in its code (a comment or the text
+  of a string does not count); otherwise it is emitted under a per-module
+  spelling
   (`Header__m2`), so a local or a parameter that has the declared name in the
   importing file does not stand in for it. A type parameter holds its word
   inside its own declaration (`fn same[Header]`, `type Wrap[Header]`),
