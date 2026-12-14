@@ -577,6 +577,28 @@ def _render_estop_clear(report: dict) -> str:
             "  stranded entries stay owed until `revl recover` reconciles them.")
 
 
+def _recover_procs(args) -> int:
+    """`revl recover --procs [DIR] [--kill]` (issue #3511): the process groups
+    a killed revl left running, read from the `ProcHost` sidecar files. Exit
+    status: 0 when no group that may be revl's is left running, 1 when one is
+    (or a sidecar could not be read), 2 on a misuse."""
+    if getattr(args, "wal", None):
+        print("error: `--procs` reads the process sidecars, not a WAL; run it "
+              "on its own, without --wal", file=sys.stderr)
+        return 2
+    from ..proc_residue import recover_procs, render  # noqa: PLC0415
+    try:
+        report = recover_procs(args.procs or None, kill=bool(getattr(args, "kill", False)))
+    except OSError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+    if getattr(args, "json", False):
+        print(json.dumps(report, indent=2))
+    else:
+        print(render(report))
+    return 1 if report["residue"] else 0
+
+
 def _run_recover(args) -> int:
     """`revl recover --wal FILE` — crash recovery over a write-ahead log
     (docs/crash-recovery.md). Reads the WAL, decides roll-forward vs roll-back,
@@ -591,6 +613,15 @@ def _run_recover(args) -> int:
     # backends/python is still put on the path for the `--restore` roll-forward
     # path, which re-admits the persisted generation through a real cordis
     # runtime; the core roll-back/roll-forward decision never touches it.
+    if getattr(args, "procs", None) is not None:
+        return _recover_procs(args)
+    if getattr(args, "kill", False):
+        print("error: `--kill` goes with `--procs`", file=sys.stderr)
+        return 2
+    if not getattr(args, "wal", None):
+        print("error: `revl recover` needs --wal FILE (or --procs [DIR] for the "
+              "process groups a killed revl left running)", file=sys.stderr)
+        return 2
     backend_dir = backends_root() / "python"
     if str(backend_dir) not in sys.path:
         sys.path.insert(0, str(backend_dir))

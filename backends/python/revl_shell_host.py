@@ -16,6 +16,13 @@ Two host surfaces back the shell module's externs:
     timeout or a close signals the whole group (the children of
     `["sh", "-c", ...]` die with it).
 
+Crash residue: a table writes the process groups it holds to a sidecar file,
+`<cwd_under>/.revl-proc/<session>.pgids` (`sidecar_dir`), when it starts a
+child and when it lets one go, and removes the file when it closes. A revl
+that is killed cannot close its table, so the file outlives it, and
+`revl recover --procs` reads it to report, and with `--kill` end, the groups
+left running (`src/revl/proc_residue.py`).
+
 `classify(cmd)` is re-exported from `revl_shell_classify` so the `@py` extern
 body in `stdlib/shell.rvl` is a one-line delegation.
 
@@ -27,10 +34,13 @@ from __future__ import annotations
 
 import json
 import os
+import itertools
 import shutil
 import signal as _signal
+import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -347,6 +357,8 @@ class _Child:
         self.deadline = self.started + timeout_s
         self.timed_out = False
         self.ended_ms: int | None = None
+        self.program = argv0
+        self.spawn_window = (0.0, 0.0)
         self.out = _Stream(popen.stdout)
         self.err = _Stream(popen.stderr) if popen.stderr is not None else None
         self.lock = threading.Lock()
@@ -409,6 +421,120 @@ def _group_alive(pgid: int) -> bool:
     return _killpg(pgid, 0)
 
 
+# ------------------------------------------------------------ the pgid sidecar
+#
+# The format is shared with the ts table and read by `revl recover --procs`
+# (`src/revl/proc_residue.py`, which keeps the same names):
+#
+#   {"revl_proc": 1,
+#    "owner": {"pid": <revl's pid>, "opened": <epoch s the table opened>},
+#    "groups": [{"pgid", "argv0", "program",
+#                "started": <epoch s just before the fork>,
+#                "spawned": <epoch s just after it>}]}
+#
+# `started`..`spawned` brackets the leader's start time, which recover checks
+# against the live process before it signals anything, so a group id the
+# system has since given to another process is never killed.
+
+SIDECAR_DIR = ".revl-proc"
+SIDECAR_SUFFIX = ".pgids"
+SIDECAR_VERSION = 1
+_SESSIONS = itertools.count(1)
+
+
+def state_dir() -> str:
+    """`revl/proc` under the user's state directory (`$XDG_STATE_HOME`, else
+    `~/.local/state`)."""
+    state = os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")
+    return os.path.join(state, "revl", "proc")
+
+
+def sidecar_dir(cwd_under: str) -> str:
+    """Where a table keeps its sidecar: `<cwd_under>/.revl-proc`, or
+    `state_dir()` for a row with no `cwd_under`."""
+    return os.path.join(cwd_under, SIDECAR_DIR) if cwd_under else state_dir()
+
+
+def _usable(directory: str) -> str | None:
+    """Why `directory` cannot hold a sidecar, or None; it is made (owner
+    only) when missing."""
+    try:
+        os.makedirs(directory, mode=0o700, exist_ok=True)
+        info = os.lstat(directory)
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid():
+            return f"{directory} is not a directory this user owns"
+        if not os.access(directory, os.W_OK | os.X_OK):
+            return f"{directory} is not writable"
+    except OSError as exc:
+        return str(exc)
+    return None
+
+
+def _sidecar_path(cwd_under: str) -> str | None:
+    """The table's sidecar file. A `cwd_under` revl cannot write in (`/`, a
+    read-only tree) records in `state_dir()` instead. None, with one line on
+    stderr, when neither can be used: the sidecar is what recovery reads
+    after a crash, not a gate, so the row still runs."""
+    directory = sidecar_dir(cwd_under)
+    why = _usable(directory)
+    if why is not None and cwd_under:
+        directory = state_dir()
+        why = _usable(directory)
+    if why is not None:
+        print(f"revl: process sidecar not written ({why}); a crash would leave "
+              "this table's children unreported", file=sys.stderr)
+        return None
+    session = f"{os.getpid()}-{int(time.time() * 1000)}-{next(_SESSIONS)}"
+    return os.path.join(directory, session + SIDECAR_SUFFIX)
+
+
+def _write_sidecar(table: "Table") -> None:
+    """Rewrite the table's sidecar with the groups it holds now. Called with
+    `table.lock` held. A fresh file is renamed over the old one, so a reader
+    never sees half of it and nothing planted at the name is written through."""
+    if table.sidecar is None:
+        return
+    groups = [{"pgid": c.pgid, "argv0": c.argv0, "program": c.program,
+               "started": c.spawn_window[0], "spawned": c.spawn_window[1]}
+              for c in table.children.values()]
+    document = {"revl_proc": SIDECAR_VERSION,
+                "owner": {"pid": os.getpid(), "opened": table.opened},
+                "groups": groups}
+    directory = os.path.dirname(table.sidecar)
+    try:
+        # another table's close may have removed the shared directory
+        os.makedirs(directory, mode=0o700, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=directory, prefix=".tmp-", suffix=SIDECAR_SUFFIX)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump(document, handle)
+            os.replace(tmp, table.sidecar)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+    except OSError as exc:
+        print(f"revl: process sidecar {table.sidecar} not updated ({exc})",
+              file=sys.stderr)
+
+
+def _drop_sidecar(table: "Table") -> None:
+    """A closed table holds no group: its file goes, and the directory with
+    it when nothing else is in there."""
+    if table.sidecar is None:
+        return
+    try:
+        os.unlink(table.sidecar)
+    except OSError:
+        pass
+    try:
+        os.rmdir(os.path.dirname(table.sidecar))
+    except OSError:
+        pass
+
+
 class Table:
     """The row's child table. `allow` and `cwd_under` are the row's config."""
 
@@ -424,6 +550,8 @@ class Table:
         self.closed = False
         self.spawned = 0                # how many processes this table forked
         self.lock = threading.Lock()
+        self.opened = time.time()
+        self.sidecar = _sidecar_path(self.cwd_under)
 
     def spawn(self, cmd: dict) -> _Child:
         """Check, then fork. Raises `_Refused` before any fork."""
@@ -433,6 +561,7 @@ class Table:
         with self.lock:
             if self.closed:
                 raise _Refused("the process table is closed")
+            before = time.time()
             try:
                 popen = subprocess.Popen(
                     argv,                # a list: never re-parsed by a shell
@@ -453,12 +582,16 @@ class Table:
             self.next_id += 1
             self.spawned += 1
             child = _Child(cid, popen, argv[0], timeout_s)
+            child.program = program
+            child.spawn_window = (before, time.time())
             self.children[cid] = child
+            _write_sidecar(self)
         return child
 
     def forget(self, child: _Child) -> None:
         with self.lock:
-            self.children.pop(child.id, None)
+            if self.children.pop(child.id, None) is not None:
+                _write_sidecar(self)
 
 
 def _err(why: str) -> dict:
@@ -513,6 +646,7 @@ def close_table(table: Table) -> None:
         child.settle(0.2)
     with table.lock:
         table.children.clear()
+        _drop_sidecar(table)
     for child, leader in live:
         record = {"pgid": child.pgid, "argv0": child.argv0, "leader": leader}
         with _RESIDUE_LOCK:

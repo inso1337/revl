@@ -2202,10 +2202,28 @@ def build_parser() -> argparse.ArgumentParser:
              "forward (resume the persisted generation) or roll back (run the "
              "boundary inverses LIFO), ending in a checked verdict + residue "
              "proof (docs/crash-recovery.md)")
-    recover.add_argument("--wal", required=True, metavar="FILE",
+    recover.add_argument("--wal", default=None, metavar="FILE",
                          help="a write-ahead log written by `revl run --wal`, or "
                               "the index of a `revl run --placement --wal` run, "
-                              "whose process WALs are recovered together")
+                              "whose process WALs are recovered together. "
+                              "Required unless --procs is given")
+    # issue #3511: the process groups a killed revl left running. A
+    # `stdlib/shell.rvl` `ProcHost` table records the groups it holds in
+    # `<cwd_under>/.revl-proc/`; this reads those records, not a WAL.
+    recover.add_argument("--procs", nargs="?", const="", default=None,
+                         metavar="DIR",
+                         help="report the process groups a killed revl left "
+                              "running, from the sidecar files a "
+                              "`stdlib/shell.rvl` ProcHost row writes under "
+                              "DIR/.revl-proc (DIR being the row's cwd_under; "
+                              "without DIR, the user's state directory, where "
+                              "a row with no cwd_under writes). On its own, "
+                              "without --wal")
+    recover.add_argument("--kill", action="store_true",
+                         help="with --procs: end each group proven to be the "
+                              "one revl started (its leader alive, this "
+                              "user's, and started when the record says): "
+                              "TERM, a one second grace, then KILL")
     recover.add_argument("--operator-resolved", type=int, action="append", default=[],
                          metavar="SEQ", help="acknowledge a reconciled crossing by sequence")
     recover.add_argument("--restore", default=None, metavar="SNAPSHOT.json",

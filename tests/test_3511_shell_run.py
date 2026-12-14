@@ -21,8 +21,9 @@ bound; `start` gives a handle on a running child. `ProcHost` provides it over
   8. the environment and the working directory are the command's own;
   9. the capture bound is on what is held, `wait` forgets a finished child,
      and a bound above 24 hours is refused;
- 10. `revl audit` lists every verb with its `proc.*` token, and `sh` is still
-     the opaque `emission` it was; the ts tier refs every extern.
+ 10. `revl audit` lists every verb with its `proc.*` token, and `sh` carries
+     `proc.sh` (tests/test_3511_shell_recover.py pins its audit row change);
+     the ts tier refs every extern.
 
 Every test fails on the base commit: `Procs`, `ProcHost` and the table do not
 exist there.
@@ -631,7 +632,7 @@ CROSSINGS = {
 }
 
 
-def test_audit_names_every_crossing_and_sh_is_unchanged(tmp_path, capsys):
+def test_audit_names_every_crossing_and_sh_carries_proc_sh(tmp_path, capsys):
     consumer = tmp_path / "checker.rvl"
     consumer.write_text(CONSUMER, encoding="utf-8")
     assert main(["audit", str(consumer), str(SHELL), "--json"]) == 0
@@ -646,7 +647,7 @@ def test_audit_names_every_crossing_and_sh_is_unchanged(tmp_path, capsys):
     assert "proc_start [proc.start] (emission, py+ts)" in text
     assert "proc_close (acquire, py+ts)" in text
     sh = {e["name"]: e for e in IR["externs"]}["sh"]
-    assert sh["class"] == "emission" and not sh.get("capabilities")
+    assert sh["class"] == "emission" and sh.get("capabilities") == ["proc.sh"]
 
 
 TS_ENGINE = "backends/typescript/revl_shell_host_ts.ts"

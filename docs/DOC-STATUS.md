@@ -174,6 +174,7 @@ regenerated rather than edited.
 | stdlib-json.md | needs-work | 56 |  |
 | stdlib-list.md | current | 14 |  |
 | stdlib-memory.md | current | 0 |  |
+| stdlib-shell.md | needs-work | 0 |  |
 | stdlib-str.md | current | 13 |  |
 | stdlib-value.md | current | 26 |  |
 | stdlib-version.md | needs-work | 0 |  |

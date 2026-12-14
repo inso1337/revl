@@ -1631,7 +1631,8 @@ Crash recovery: read a `revl run --wal` write-ahead log and roll forward
 LIFO), ending in a checked verdict + residue proof
 ([crash-recovery.md](crash-recovery.md)).
 
-- `--wal FILE` - a write-ahead log written by `revl run --wal` (required).
+- `--wal FILE` - a write-ahead log written by `revl run --wal` (required
+  unless `--procs` is given).
   For a `--placement` run, the index: recover finds every process WAL it
   names, recovers them consumers first, and gives one verdict naming each
   process's residue ([section 5d](crash-recovery.md#5d-recovering-a-placement-run-issue-1477)).
@@ -1682,6 +1683,22 @@ clean (with `--model-only` if the model stood in for any call), `1` honest
 residue, `3` clean in the model after the model stood in for at least one call,
 without `--model-only`, so nothing out there was reconciled. See [crash-recovery.md](crash-recovery.md#5b-the-model-is-not-the-world-issue-1477)
 and, for `--composition`, [section 5c](crash-recovery.md#5c-recovering-against-the-real-world-issue-1477).
+
+`revl recover --procs [DIR] [--kill]` (issue #3511) reads no WAL: it reports
+the process groups a killed revl left running. A `stdlib/shell.rvl`
+`ProcHost` row records the groups it holds in `DIR/.revl-proc/` (DIR being
+the row's `cwd_under`; without DIR, `revl/proc` under the user's state
+directory, where a row with no `cwd_under` records them), and its teardown
+removes the record, so a record that is left names a table that never closed.
+Each group is reported as ended, still running, or leaderless (its leader
+ended while members still run). `--kill` ends each still-running group whose
+leader is alive, belongs to this user and started inside the window the record
+holds (TERM, a one second grace, then KILL); a group id now held by another
+process, a record whose revl is still running, a record this user does not
+own or others may write, and a leaderless group are never signalled. Not with
+`--wal` (exit 2). Exit status: `0` when no group that may be revl's is left
+running, `1` when one is or a record could not be read. See
+[stdlib-shell.md](stdlib-shell.md#crash-residue).
 
 ### `revl estop`
 

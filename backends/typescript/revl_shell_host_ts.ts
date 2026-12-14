@@ -25,8 +25,15 @@
 // Each child is spawned `detached` (its own session and process group, the
 // leader's pid as the group id) with stdin ignored, from an argv array with no
 // shell. Signals go to the group (`process.kill(-pgid, ...)`).
+//
+// Crash residue: the worker writes the groups the table holds to the same
+// sidecar file the py table writes (`<cwd_under>/.revl-proc/<session>.pgids`,
+// see `sidecarDir`), when it starts a child and when it lets one go, and the
+// close removes it, so `revl recover --procs` can report and end the groups a
+// killed revl left running.
 
 import * as fs from 'node:fs'
+import * as os from 'node:os'
 import * as path from 'node:path'
 import { MessageChannel, type MessagePort, Worker, receiveMessageOnPort } from 'node:worker_threads'
 
@@ -69,6 +76,7 @@ type Checked = { kind: 'under', prefix: string } | { kind: 'in', values: string[
 export interface Table {
   allow: Checked[]
   cwdUnder: string
+  sidecar: string | null
   closed: boolean
   worker: Worker
   port: MessagePort
@@ -235,11 +243,43 @@ const WORKER = String.raw`
 const { workerData, parentPort } = require('node:worker_threads')
 const { spawn } = require('node:child_process')
 const { constants } = require('node:os')
-const { counter, port, bound, closeGrace, drainGrace } = workerData
+const fs = require('node:fs')
+const pathMod = require('node:path')
+const { counter, port, bound, closeGrace, drainGrace, sidecar, opened } = workerData
 const flag = new Int32Array(counter)
 const children = new Map()
 let nextId = 1
 let spawned = 0
+let tmpSeq = 0
+
+// The groups this table holds, in the sidecar format the py table writes and
+// revl recover --procs reads. A fresh file (created exclusively, owner only)
+// is renamed over the old one.
+function writeSidecar() {
+  if (!sidecar) return
+  const groups = [...children.values()].map((c) => ({
+    pgid: c.pgid, argv0: c.argv0, program: c.program,
+    started: c.before / 1000, spawned: c.spawnedAt / 1000,
+  }))
+  const doc = { revl_proc: 1, owner: { pid: process.pid, opened }, groups }
+  const dir = pathMod.dirname(sidecar)
+  try {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+    const tmp = pathMod.join(dir, '.tmp-' + process.pid + '-' + (++tmpSeq) + '-' +
+      Math.random().toString(36).slice(2) + '.pgids')
+    fs.writeFileSync(tmp, JSON.stringify(doc), { flag: 'wx', mode: 0o600 })
+    fs.renameSync(tmp, sidecar)
+  } catch (e) {
+    process.stderr.write('revl: process sidecar ' + sidecar + ' not updated (' +
+      (e.code || e.message) + ')\n')
+  }
+}
+
+function dropSidecar() {
+  if (!sidecar) return
+  try { fs.unlinkSync(sidecar) } catch (e) {}
+  try { fs.rmdirSync(pathMod.dirname(sidecar)) } catch (e) {}
+}
 
 const signum = (name) => (name ? constants.signals[name] || 0 : 0)
 function killpg(pgid, sig) {
@@ -290,6 +330,7 @@ class Stream {
 function launch(p) {
   return new Promise((resolve) => {
     let proc
+    const before = Date.now()
     try {
       proc = spawn(p.program, p.argv.slice(1), {
         argv0: p.argv[0], cwd: p.cwd, env: p.env, detached: true, shell: false,
@@ -309,6 +350,7 @@ function launch(p) {
       const c = {
         id: nextId++, proc, pgid: proc.pid, argv0: p.argv[0], started: Date.now(),
         timedOut: false, exit: null, endedMs: 0,
+        program: p.program, before, spawnedAt: Date.now(),
       }
       c.out = new Stream(proc.stdout)
       c.err = new Stream(p.mergeErr ? null : proc.stderr)
@@ -325,6 +367,7 @@ function launch(p) {
         killpg(c.pgid, 'SIGKILL')
       }, p.timeoutMs)
       children.set(c.id, c)
+      writeSidecar()
       resolve({ child: c })
     })
   })
@@ -353,6 +396,7 @@ async function runOne(p) {
   killpg(c.pgid, 'SIGKILL')
   await Promise.all([c.out.settle(drainGrace), c.err.settle(drainGrace)])
   children.delete(c.id)
+  writeSidecar()
   return ok(outcome(c), 0, true)
 }
 
@@ -391,6 +435,7 @@ async function close() {
   }
   await Promise.all(all.map((c) => Promise.race([c.exited, sleep(closeGrace)])))
   children.clear()
+  dropSidecar()
   return live.map(({ c, leader }) => ({ pgid: c.pgid, argv0: c.argv0, leader }))
 }
 
@@ -419,7 +464,7 @@ async function handle(m) {
       const o = outcome(c)
       // A finished child is forgotten, its buffers with it, unless members of
       // its group are still alive: then the close needs it for the residue check.
-      if (!alive(c.pgid)) children.delete(c.id)
+      if (!alive(c.pgid)) { children.delete(c.id); writeSidecar() }
       return ok(o, c.id, true)
     }
     case 'read_out': {
@@ -487,6 +532,55 @@ function refused(why: string): Raw {
 // Slack past a command's own bound for the worker to kill, drain and answer.
 const SLACK_MS = CLOSE_GRACE_MS + DRAIN_GRACE_MS + 5000
 
+// ------------------------------------------------------------ the pgid sidecar
+
+export const SIDECAR_DIR = '.revl-proc'
+export const SIDECAR_SUFFIX = '.pgids'
+let sessions = 0
+
+/** `revl/proc` under the user's state directory (`$XDG_STATE_HOME`, else
+ * `~/.local/state`). */
+export function stateDir(): string {
+  const state = process.env.XDG_STATE_HOME || path.join(os.homedir(), '.local', 'state')
+  return path.join(state, 'revl', 'proc')
+}
+
+/** Where a table keeps its sidecar: `<cwd_under>/.revl-proc`, or `stateDir()`
+ * for a row with no `cwd_under`. The py table picks the same. */
+export function sidecarDir(cwdUnder: string): string {
+  return cwdUnder !== '' ? path.join(cwdUnder, SIDECAR_DIR) : stateDir()
+}
+
+/** Why `dir` cannot hold a sidecar, or null; it is made (owner only) when
+ * missing. */
+function unusable(dir: string): string | null {
+  try {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+    const info = fs.lstatSync(dir)
+    const uid = typeof process.geteuid === 'function' ? process.geteuid() : info.uid
+    if (!info.isDirectory() || info.uid !== uid) return `${dir} is not a directory this user owns`
+    fs.accessSync(dir, fs.constants.W_OK | fs.constants.X_OK)
+  } catch (e) {
+    return (e as Error).message
+  }
+  return null
+}
+
+/** The table's sidecar file. A `cwd_under` revl cannot write in records in
+ * `stateDir()` instead; null, with one line on stderr, when neither can be
+ * used. The sidecar is what recovery reads after a crash, not a gate. */
+function sidecarPath(cwdUnder: string): string | null {
+  let dir = sidecarDir(cwdUnder)
+  let why = unusable(dir)
+  if (why !== null && cwdUnder !== '') { dir = stateDir(); why = unusable(dir) }
+  if (why !== null) {
+    process.stderr.write(`revl: process sidecar not written (${why}); ` +
+      'a crash would leave this table\'s children unreported\n')
+    return null
+  }
+  return path.join(dir, `${process.pid}-${Date.now()}-${++sessions}${SIDECAR_SUFFIX}`)
+}
+
 // ------------------------------------------------------------------ the externs
 
 export function openTable(allow: Bound[], cwdUnder: string): Table {
@@ -495,6 +589,7 @@ export function openTable(allow: Bound[], cwdUnder: string): Table {
   if (root !== '' && !path.isAbsolute(root)) throw new Error(`cwd_under ${q(root)} is not an absolute path`)
   // resolved once, so the check in `plan` compares resolved paths
   if (root !== '') { try { root = fs.realpathSync(root) } catch { root = path.normalize(root) } }
+  const sidecar = sidecarPath(root)
   const counter = new Int32Array(new SharedArrayBuffer(4))
   const { port1, port2 } = new MessageChannel()
   const worker = new Worker(WORKER, {
@@ -503,11 +598,12 @@ export function openTable(allow: Bound[], cwdUnder: string): Table {
     // (`--input-type=module` would make it a module with no `require`)
     execArgv: [],
     workerData: { counter: counter.buffer, port: port2, bound: OUT_BOUND,
-                  closeGrace: CLOSE_GRACE_MS, drainGrace: DRAIN_GRACE_MS },
+                  closeGrace: CLOSE_GRACE_MS, drainGrace: DRAIN_GRACE_MS,
+                  sidecar, opened: Date.now() / 1000 },
     transferList: [port2],
   })
   worker.unref()
-  const table: Table = { allow: checked, cwdUnder: root,
+  const table: Table = { allow: checked, cwdUnder: root, sidecar,
                          closed: false, worker, port: port1, counter, seq: 0 }
   // A worker that cannot start fails the row's activation here, by name,
   // rather than the first command later.

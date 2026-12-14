@@ -867,6 +867,20 @@ Two WALs read differently once a session has been forked.
 `revl compare LEFT.wal RIGHT.wal` diffs two histories that share a fork point
 (see [commands-reference.md](commands-reference.md)).
 
+### 5f. Child processes a killed revl left running (issue #3511)
+
+An `acquire` is not in the WAL, so the child processes a `stdlib/shell.rvl`
+`ProcHost` row started are not in it either: a revl that is killed runs no
+teardown, and its children keep running. The row's table keeps its own record
+instead, a sidecar file of process group ids under `<cwd_under>/.revl-proc/`,
+written when a child starts and when the table lets one go, and removed when
+the table closes. `revl recover --procs DIR` reads it, with no WAL: it reports
+each group still running, and with `--kill` ends the ones whose leader is
+alive, belongs to this user and started when the record says, so a group id
+the system has since given to another process is never signalled. Whether
+these records belong in the WAL itself is open. See
+[stdlib-shell.md](stdlib-shell.md#crash-residue).
+
 ---
 
 ## 6. What this refuses to promise

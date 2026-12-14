@@ -23,7 +23,11 @@
 //      as the absolute path found on revl's own PATH (relative entries
 //      skipped), and a symlink cannot lead `cwd` out of `cwd_under`;
 //  10. the capture bound is on what is held, `wait` forgets a finished child,
-//      and a bound above 24 hours is refused.
+//      and a bound above 24 hours is refused;
+//  11. the table records each group it holds in the pgid sidecar the py table
+//      writes, drops it when it lets the child go and removes the file at a
+//      close, and `revl recover --procs --kill` ends the group a SIGKILLed
+//      node process left running.
 // Then the same through `stdlib/shell.rvl` itself, emitted for this tier and
 // plugged into a cordis Context, and the module loaded the way the emitted
 // thunk loads it, under plain node.
@@ -32,12 +36,12 @@ import { Context } from 'cordis'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { pythonInterpreter } from '../scripts/emit-fixtures.ts'
 import {
   type Bound, type Cmd, MAX_TIMEOUT_MS, OUT_BOUND, type Table, closeTable, openTable, readOut,
-  residue, runAll, runArgv, signal, spawnedCount, start, wait,
+  residue, runAll, runArgv, signal, spawnedCount, start, wait, sidecarDir, stateDir,
 } from '../revl_shell_host_ts.ts'
 
 const BACKEND = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -398,6 +402,100 @@ describe('the emitted provider', () => {
     await fiber.dispose()           // the row's teardown: `proc_close(table)`
     expect(residue().map((r) => r.pgid)).toEqual([pgid])
     expect(await groupGone(pgid)).toBe(true)
+  })
+})
+
+describe('crash residue: the pgid sidecar', () => {
+  const sidecars = (root: string): string[] => {
+    const d = path.join(root, '.revl-proc')
+    return fs.existsSync(d) ? fs.readdirSync(d).filter((n) => n.endsWith('.pgids')).map((n) => path.join(d, n)) : []
+  }
+
+  it('records each group, drops a reaped one and is removed at a close', async () => {
+    const t = table()
+    expect(sidecars(dir)).toEqual([])
+    const { child } = start(t, cmd(['sh', '-c', 'echo $$; sleep 30'], { timeout_ms: 60000n }))
+    let heard = ''
+    const deadline = Date.now() + 5000
+    while (!heard.includes('\n') && Date.now() < deadline) { heard += readOut(t, child, 64n); await sleep(10) }
+    const pgid = Number(heard.split('\n')[0])
+    const [file] = sidecars(dir)
+    expect(fs.statSync(file).mode & 0o777).toBe(0o600)
+    const doc = JSON.parse(fs.readFileSync(file, 'utf8'))
+    expect(doc.revl_proc).toBe(1)
+    expect(doc.owner.pid).toBe(process.pid)
+    expect(doc.groups).toHaveLength(1)
+    expect(doc.groups[0]).toMatchObject({ pgid, argv0: 'sh' })
+    expect(doc.groups[0].program.endsWith('/sh')).toBe(true)
+    expect(doc.groups[0].started).toBeLessThanOrEqual(doc.groups[0].spawned)
+    expect(signal(t, child, 'Kill')).toBe(true)
+    expect(wait(t, child, 5000n).done).toBe(true)
+    expect(JSON.parse(fs.readFileSync(file, 'utf8')).groups).toEqual([])
+    start(t, cmd(['sh', '-c', 'sleep 30'], { timeout_ms: 60000n }))
+    closeTable(t)
+    expect(fs.existsSync(path.join(dir, '.revl-proc'))).toBe(false)
+  })
+
+  it('a row with no cwd_under records in the state directory', () => {
+    const saved = process.env.XDG_STATE_HOME
+    const t0 = table()                      // makes `dir`
+    closeTable(t0)
+    process.env.XDG_STATE_HOME = path.join(dir, 'state')
+    try {
+      expect(stateDir()).toBe(path.join(dir, 'state', 'revl', 'proc'))
+      expect(sidecarDir('')).toBe(stateDir())
+      const t = openTable([IN('sh')], '')
+      made.push(t)
+      start(t, cmd(['sh', '-c', 'sleep 30'], { cwd: dir, timeout_ms: 60000n }))
+      const files = fs.readdirSync(stateDir()).filter((n) => n.endsWith('.pgids'))
+      expect(files).toHaveLength(1)
+      closeTable(t)
+      expect(fs.existsSync(stateDir())).toBe(false)
+    } finally {
+      if (saved === undefined) delete process.env.XDG_STATE_HOME
+      else process.env.XDG_STATE_HOME = saved
+    }
+  })
+
+  it('revl recover --procs --kill ends the group a killed node process left', async () => {
+    const t0 = table()                      // makes `dir`
+    closeTable(t0)
+    const url = new URL('../revl_shell_host_ts.ts', import.meta.url).href
+    const holder = spawn(process.execPath, ['--input-type=module', '-e', [
+      "import { createRequire } from 'node:module'",
+      'const m = createRequire(import.meta.url)(new URL(process.argv[1]).pathname)',
+      "const t = m.openTable([{ kind: 'in', values: ['sh'] }], process.argv[2])",
+      "const r = m.start(t, { argv: ['sh', '-c', 'echo $$ > pgid; sleep 30 & wait'], cwd: '',",
+      '  env: new Map(), inherit_env: false, timeout_ms: 600000n, merge_err: false })',
+      "process.stdout.write(r.ok ? 'up\\n' : r.why + '\\n')",
+      'setInterval(() => {}, 1000)',
+    ].join('\n'), url, dir], { stdio: ['ignore', 'pipe', 'inherit'] })
+    let pgid = 0
+    try {
+      const deadline = Date.now() + 20000
+      const pgidFile = path.join(dir, 'pgid')
+      while (Date.now() < deadline && !(fs.existsSync(pgidFile) && fs.readFileSync(pgidFile, 'utf8').trim())) await sleep(20)
+      pgid = Number(fs.readFileSync(pgidFile, 'utf8').trim())
+      expect(pgid).toBeGreaterThan(0)
+    } finally {
+      holder.kill('SIGKILL')
+      await new Promise((r) => holder.once('exit', r))
+    }
+    try {
+      const recover = (...extra: string[]) => spawnSync(pythonInterpreter(),
+        ['-m', 'revl', 'recover', '--procs', dir, '--json', ...extra],
+        { encoding: 'utf8', env: { ...process.env, PYTHONPATH: path.join(ROOT, 'src') } })
+      const seen = recover()
+      expect(seen.status, seen.stderr).toBe(1)
+      expect(JSON.parse(seen.stdout).files[0].groups[0]).toMatchObject({ pgid, state: 'orphaned' })
+      const ended = recover('--kill')
+      expect(ended.status, ended.stderr).toBe(0)
+      expect(JSON.parse(ended.stdout).files[0].groups[0]).toMatchObject({ pgid, state: 'killed' })
+      expect(await groupGone(pgid)).toBe(true)
+      expect(sidecars(dir)).toEqual([])
+    } finally {
+      try { process.kill(-pgid, 'SIGKILL') } catch {}
+    }
   })
 })
 

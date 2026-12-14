@@ -14,10 +14,10 @@
 // …). Only the unrecognized tail stays one honest, irreversible `emission`.
 //
 // -------------------------------------------------------------- the two surfaces
-//   sh(cmd)        — the honest opaque fallback. One `emission`, no witness, no
-//                    inverse: irreversible by default. Reached for exactly the
-//                    commands the classifier could not PROVE fs-local.
-//   classify(cmd)  — the pure verdict. Returns a plan (Any): either a witnessed
+//   sh(cmd)        : the honest opaque fallback. One `emission[proc.sh]`, no
+//                    witness, no inverse: irreversible by default. Reached for
+//                    exactly the commands the classifier could not PROVE fs-local.
+//   classify(cmd)  : the pure verdict. Returns a plan (Any): either a witnessed
 //                    lowering (an ordered list of catalog ops, each carrying its
 //                    real inverse) or an explicit "emission" verdict with a
 //                    reason. "cannot classify" is a FIRST-CLASS result, never a
@@ -89,7 +89,11 @@
 // ------------------------------------------------------------------------ the fallback
 // The opaque terminal: one `emission`, irreversible by default. This is the
 // residue item 252 leaves — the commands the classifier could not lower.
-pub extern emission fn sh(cmd: Str) -> Str
+// It carries the `proc.sh` token (issue #3511), the same `proc.*` family as
+// `Procs`, so a policy grants or denies it by that token. Before, an unscoped
+// `sh` was graded by its own name: a policy rule naming `sh` names `proc.sh`
+// now, and a `proc.*` rule covers it.
+pub extern emission[proc.sh] fn sh(cmd: Str) -> Str
   = @py { import revl_shell_host; return revl_shell_host.run_opaque(cmd) }
   = @ts { return (globalThis as any).__revlShell.runOpaque(cmd) }
 
@@ -141,6 +145,15 @@ pub extern emission fn sh(cmd: Str) -> Str
 // each live group, a grace period, KILL). A group with a live member at that
 // point, its leader running or already reaped, is teardown residue: it is
 // reported, then killed.
+//
+// Crash residue: a revl that is killed runs no teardown, and an `acquire` is
+// not in the WAL. So the table records the groups it holds in a sidecar,
+// `<cwd_under>/.revl-proc/<session>.pgids` (the user's state directory for a
+// row with no `cwd_under`, or one revl cannot write in), rewritten when a
+// child starts and when the table lets one go, removed when it closes.
+// `revl recover --procs` reads what a killed revl left, and with `--kill`
+// ends each group whose leader is alive, this user's, and started when the
+// record says. docs/stdlib-shell.md has the whole surface.
 //
 // Output: each stream is drained as it comes (a child nobody reads never
 // blocks on a full pipe) and holds at most 16 MiB not yet consumed; bytes past

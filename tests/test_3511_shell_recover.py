@@ -1,0 +1,541 @@
+"""`stdlib/shell.rvl` slice 2 (issue #3511): `sh`'s token and crash residue.
+
+What this suite pins:
+
+  1. `sh` carries `emission[proc.sh]`: the IR, `revl audit` (JSON and text),
+     and `revl audit --diff` against the audit the previous stdlib gave (`sh`
+     unscoped) reports the row change as `host-scope:<component>:sh`, which
+     fails the gate until it is accepted. The new differ orders scopes as the
+     emission-scope differ does.
+  2. A `ProcHost` table writes the process groups it holds to a sidecar under
+     `<cwd_under>/.revl-proc/` when it starts a child, drops a group when it
+     lets the child go, and removes the file when it closes; a row with no
+     `cwd_under`, or one revl cannot write in, records under the user's state
+     directory.
+  3. `revl recover --procs DIR` reports the group a killed revl left running
+     (a real `revl run` and the bare table in a python process, both
+     SIGKILLed), and with `--kill` ends it and clears the record.
+  4. recover never signals a group it cannot prove is revl's: a pgid whose
+     leader started at another time (the id reused), a leaderless group, a
+     record whose revl is still running, and a record others may write.
+
+Every test fails on the base commit: `sh` is unscoped there, `revl recover`
+has no `--procs`, the table writes no sidecar, and `revl.proc_residue` and
+`audit_diff.diff_host_scopes` do not exist.
+"""
+
+from __future__ import annotations
+
+import copy
+import importlib.util
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(ROOT / "backends" / "python"))
+
+from revl import compile_files  # noqa: E402
+from revl.__main__ import main  # noqa: E402
+
+SHELL = ROOT / "stdlib" / "shell.rvl"
+IR = compile_files([str(SHELL)])
+
+needs_cordis = pytest.mark.skipif(
+    importlib.util.find_spec("cordis") is None,
+    reason="the provider runs in a live cordis-py session; install it with "
+           "`sh backends/python/setup.sh` and run under its venv",
+)
+
+
+def IN(*values) -> dict:
+    return {"kind": "in", "values": list(values)}
+
+
+def _cmd(argv, *, timeout_ms=60000) -> dict:
+    return {"argv": list(argv), "cwd": "", "env": {}, "inherit_env": False,
+            "timeout_ms": timeout_ms, "merge_err": False}
+
+
+def _group_gone(pgid: int, seconds: float = 3.0) -> bool:
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        try:
+            os.killpg(pgid, 0)
+        except ProcessLookupError:
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def _end(pgid: int) -> None:
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def _sidecars(root: Path) -> list[Path]:
+    directory = root / ".revl-proc"
+    return sorted(directory.glob("*.pgids")) if directory.is_dir() else []
+
+
+def _recover(capsys, *argv) -> tuple[int, dict]:
+    code = main(["recover", "--json", *argv])
+    return code, json.loads(capsys.readouterr().out)
+
+
+def _groups(report: dict) -> list[dict]:
+    return [g for f in report["files"] for g in f.get("groups") or []]
+
+
+# ---------------------------------------------------------------------------
+# 1. sh carries proc.sh, and audit --diff shows the row change
+# ---------------------------------------------------------------------------
+
+CONSUMER = '''\
+use "stdlib/shell.rvl" { sh }
+
+service Tool { emission fn go(cmd: Str) -> Str }
+
+component Runner provides tool: Tool {
+  provide tool {
+    fn go(cmd: Str) { return emit sh(cmd) }
+  }
+}
+'''
+
+
+def _sh_rows(document: dict) -> list[dict]:
+    return [e for comp in document["boundary"].values()
+            for e in comp.get("externs") or [] if e["name"] == "sh"]
+
+
+def test_sh_carries_the_proc_sh_token(tmp_path, capsys):
+    sh = {e["name"]: e for e in IR["externs"]}["sh"]
+    assert sh["class"] == "emission"
+    assert sh.get("capabilities") == ["proc.sh"]
+    consumer = tmp_path / "runner.rvl"
+    consumer.write_text(CONSUMER, encoding="utf-8")
+    assert main(["audit", str(consumer), str(SHELL), "--json"]) == 0
+    rows = _sh_rows(json.loads(capsys.readouterr().out))
+    assert rows and all(r.get("capabilities") == ["proc.sh"] for r in rows)
+    assert main(["audit", str(consumer), str(SHELL)]) == 0
+    assert "sh [proc.sh] (emission, py+ts)" in capsys.readouterr().out
+
+
+def test_audit_diff_reports_the_sh_row_change(tmp_path, capsys):
+    """The baseline is this audit with `sh` unscoped, which is what the
+    previous stdlib (`pub extern emission fn sh`) gave: the change is a gated
+    row change on a crossing that stays, and `--accept` acknowledges it."""
+    consumer = tmp_path / "runner.rvl"
+    consumer.write_text(CONSUMER, encoding="utf-8")
+    assert main(["audit", str(consumer), str(SHELL), "--json"]) == 0
+    before = json.loads(capsys.readouterr().out)
+    for row in _sh_rows(before):
+        row.pop("capabilities", None)
+    prev = tmp_path / "prev.json"
+    prev.write_text(json.dumps(before), encoding="utf-8")
+
+    assert main(["audit", str(consumer), str(SHELL), "--diff", str(prev)]) == 1
+    text = capsys.readouterr().out
+    assert "host extern policy token CHANGED" in text
+    assert "+ host-scope:Runner:sh" in text
+    assert main(["audit", str(consumer), str(SHELL), "--diff", str(prev), "--json"]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["host_scope_widened"] == ["host-scope:Runner:sh"]
+    assert report["unacknowledged"] == ["host-scope:Runner:sh"]
+    assert main(["audit", str(consumer), str(SHELL), "--diff", str(prev),
+                 "--accept", "host-scope:Runner:sh"]) == 0
+    capsys.readouterr()
+
+
+def _extern_audit(comp: str, name: str, caps=None) -> dict:
+    row = {"name": name, "class": "emission"}
+    if caps is not None:
+        row["capabilities"] = caps
+    return {"boundary": {comp: {"externs": [row]}}, "externs": []}
+
+
+@pytest.mark.parametrize("before,after,bucket", [
+    (None, ["proc.sh"], "host_scope_widened"),        # its name to a scope: moved
+    (["proc.sh"], None, "host_scope_widened"),        # a scope to its name: moved
+    (["proc.*"], ["proc.sh"], "host_scope_tightened"),
+    (["proc.sh"], ["proc.*"], "host_scope_widened"),
+])
+def test_the_host_scope_differ_orders_tokens_like_the_scope_differ(before, after, bucket):
+    from revl.audit_diff import evaluate, widening_from_audits
+    prev, new = _extern_audit("C", "sh", before), _extern_audit("C", "sh", after)
+    result = evaluate(prev, new)
+    assert result[bucket] == ["host-scope:C:sh"]
+    other = ({"host_scope_widened", "host_scope_tightened"} - {bucket}).pop()
+    assert result[other] == []
+    assert result["widened"] is (bucket == "host_scope_widened")
+    assert widening_from_audits(prev, new)["hostScopesWidened"] == (
+        ["host-scope:C:sh"] if bucket == "host_scope_widened" else [])
+
+
+def test_an_unchanged_extern_token_is_not_drift():
+    from revl.audit_diff import evaluate
+    same = _extern_audit("C", "proc_run", ["proc.run"])
+    assert evaluate(same, copy.deepcopy(same))["widened"] is False
+    bare = _extern_audit("C", "sh")
+    assert evaluate(bare, copy.deepcopy(bare))["host_scope_widened"] == []
+
+
+# ---------------------------------------------------------------------------
+# 2. the table writes the sidecar on spawn and clears it on reap
+# ---------------------------------------------------------------------------
+
+def _host():
+    import revl_shell_host as h
+    return h
+
+
+def _read_pid(h, table, child, seconds: float = 5.0) -> int:
+    heard = ""
+    deadline = time.monotonic() + seconds
+    while "\n" not in heard and time.monotonic() < deadline:
+        heard += h.read_out(table, child, 64)
+        time.sleep(0.01)
+    return int(heard.split()[0])
+
+
+def test_the_table_records_each_group_and_clears_it(tmp_path):
+    h = _host()
+    table = h.open_table([IN("sh")], str(tmp_path))
+    try:
+        assert _sidecars(tmp_path) == []          # nothing held, nothing written
+        child = h.start(table, _cmd(["sh", "-c", "echo $$; sleep 30"]))["child"]
+        pgid = _read_pid(h, table, child)
+        [path] = _sidecars(tmp_path)
+        assert oct(path.stat().st_mode & 0o777) == oct(0o600)
+        document = json.loads(path.read_text())
+        assert document["revl_proc"] == 1
+        assert document["owner"]["pid"] == os.getpid()
+        [group] = document["groups"]
+        assert group["pgid"] == pgid and group["argv0"] == "sh"
+        assert group["program"].endswith("/sh")
+        assert group["started"] <= group["spawned"] <= time.time()
+        # a run is recorded while it runs and dropped when it returns
+        h.run_argv(table, _cmd(["sh", "-c", "true"]))
+        assert [g["pgid"] for g in json.loads(path.read_text())["groups"]] == [pgid]
+        # a waited child whose group is empty is dropped
+        assert h.signal(table, child, "Kill")
+        assert h.wait(table, child, 5000)["done"]
+        assert json.loads(path.read_text())["groups"] == []
+    finally:
+        h.close_table(table)
+        h.take_residue()
+    assert not (tmp_path / ".revl-proc").exists()
+
+
+def test_a_row_with_no_cwd_under_records_in_the_state_dir(tmp_path, monkeypatch):
+    from revl import proc_residue
+    h = _host()
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    assert h.state_dir() == proc_residue.default_dir() == str(tmp_path / "state" / "revl" / "proc")
+    assert h.SIDECAR_DIR == proc_residue.SIDECAR_DIR
+    assert h.SIDECAR_SUFFIX == proc_residue.SIDECAR_SUFFIX
+    for cwd_under in ("", "/"):                   # none, and one revl cannot write in
+        table = h.open_table([IN("sh")], cwd_under)
+        try:
+            child = h.start(table, {**_cmd(["sh", "-c", "sleep 30"]), "cwd": str(tmp_path)})
+            assert child["ok"], child["why"]
+            [path] = sorted(Path(h.state_dir()).glob("*.pgids"))
+            assert len(json.loads(path.read_text())["groups"]) == 1
+        finally:
+            h.close_table(table)
+            h.take_residue()
+        assert not Path(h.state_dir()).exists()
+
+
+# ---------------------------------------------------------------------------
+# 3. recover reports and ends the group a killed revl left
+# ---------------------------------------------------------------------------
+
+HOLDER = '''\
+import sys, time
+sys.path.insert(0, sys.argv[2])
+import revl_shell_host as h
+t = h.open_table([{"kind": "in", "values": ["sh"]}], sys.argv[1])
+r = h.start(t, {"argv": ["sh", "-c", "echo $$ > pgid; sleep 30 & wait"], "cwd": "",
+                "env": {}, "inherit_env": False, "timeout_ms": 600000,
+                "merge_err": False})
+print("up" if r["ok"] else r["why"], flush=True)
+time.sleep(600)
+'''
+
+
+def _wait_for(path: Path, seconds: float = 30.0) -> str:
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if path.exists() and path.read_text().strip():
+            return path.read_text()
+        time.sleep(0.05)
+    raise AssertionError(f"{path} never appeared")
+
+
+def _kill_holder(tmp_path: Path) -> int:
+    """A python process holding a table with one live child group, SIGKILLed.
+    Returns the group id."""
+    script = tmp_path / "holder.py"
+    script.write_text(HOLDER, encoding="utf-8")
+    holder = subprocess.Popen([sys.executable, str(script), str(tmp_path),
+                               str(ROOT / "backends" / "python")],
+                              cwd=tmp_path, stdout=subprocess.PIPE, text=True)
+    try:
+        assert holder.stdout.readline().strip() == "up"
+        pgid = int(_wait_for(tmp_path / "pgid").split()[0])
+    finally:
+        holder.kill()
+        holder.wait()
+    return pgid
+
+
+def test_recover_reports_then_kills_the_group_a_killed_process_left(tmp_path, capsys):
+    pgid = _kill_holder(tmp_path)
+    try:
+        assert not _group_gone(pgid, 0.3)        # the table never closed
+        code, report = _recover(capsys, "--procs", str(tmp_path))
+        assert code == 1 and report["residue"] is True
+        [row] = _groups(report)
+        assert row["pgid"] == pgid and row["state"] == "orphaned"
+        assert len(row["members"]) >= 2           # sh and its sleep
+        assert not _group_gone(pgid, 0.3)        # reporting signals nothing
+        assert len(_sidecars(tmp_path)) == 1      # and changes nothing
+
+        code, report = _recover(capsys, "--procs", str(tmp_path), "--kill")
+        assert code == 0 and report["residue"] is False
+        assert [g["state"] for g in _groups(report)] == ["killed"]
+        assert _group_gone(pgid)
+        assert not (tmp_path / ".revl-proc").exists()
+        assert _recover(capsys, "--procs", str(tmp_path)) == (
+            0, {"dir": str(tmp_path / ".revl-proc"), "files": [], "residue": False})
+    finally:
+        _end(pgid)
+
+
+def test_recover_text_names_the_group(tmp_path, capsys):
+    pgid = _kill_holder(tmp_path)
+    try:
+        assert main(["recover", "--procs", str(tmp_path)]) == 1
+        text = capsys.readouterr().out
+        assert f'group {pgid} ("sh"): STILL RUNNING' in text
+        assert "RESIDUE LEFT" in text
+    finally:
+        _end(pgid)
+
+
+LEAVER = '''\
+use "stdlib/shell.rvl" { Procs, Cmd }
+
+service Leave { emission fn go() -> Str }
+
+component Leaver requires proc: Procs provides leave: Leave {
+  provide leave {
+    fn go() {
+      let r = emit proc.start({ argv: ["sh", "-c", "echo $$ > pgid; echo up; sleep 30 & wait"],
+                                cwd: "", env: Map.empty(), inherit_env: false,
+                                timeout_ms: 600000, merge_err: false })
+      return match r { Ok(_) => "started", Err(why) => why }
+    }
+  }
+}
+'''
+
+
+@needs_cordis
+def test_recover_kills_the_group_a_killed_revl_run_left(tmp_path, capsys):
+    """A real `revl run` holding a started child, SIGKILLed: its teardown
+    never runs, the group keeps running, and `revl recover --procs` finds and
+    ends it."""
+    (tmp_path / "leaver.rvl").write_text(LEAVER, encoding="utf-8")
+    (tmp_path / "config.json").write_text(json.dumps(
+        {"ProcHost": {"allow": [IN("sh")], "cwd_under": str(tmp_path)}}), encoding="utf-8")
+    revl = subprocess.Popen(
+        [sys.executable, "-m", "revl", "run", "--config", "config.json", "leaver.rvl",
+         str(SHELL)],
+        stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        text=True, cwd=tmp_path, env={**os.environ, "PYTHONPATH": str(ROOT / "src")})
+    pgid = 0
+    try:
+        revl.stdin.write("leave.go()\n")
+        revl.stdin.flush()
+        pgid = int(_wait_for(tmp_path / "pgid", 120).split()[0])
+        [path] = _sidecars(tmp_path)
+        assert json.loads(path.read_text())["owner"]["pid"] == revl.pid
+        code, report = _recover(capsys, "--procs", str(tmp_path))
+        assert code == 0 and report["files"][0]["state"] == "owner-running"
+    finally:
+        revl.kill()
+        revl.wait()
+    try:
+        assert not _group_gone(pgid, 0.3)
+        code, report = _recover(capsys, "--procs", str(tmp_path))
+        assert code == 1 and [g["pgid"] for g in _groups(report)] == [pgid]
+        code, report = _recover(capsys, "--procs", str(tmp_path), "--kill")
+        assert code == 0 and [g["state"] for g in _groups(report)] == ["killed"]
+        assert _group_gone(pgid)
+    finally:
+        _end(pgid)
+
+
+# ---------------------------------------------------------------------------
+# 4. what recover never signals
+# ---------------------------------------------------------------------------
+
+def _dead_pid() -> int:
+    done = subprocess.Popen(["true"])
+    done.wait()
+    return done.pid
+
+
+def _plant(root: Path, groups: list[dict], *, owner_pid=None, opened=None,
+           mode=0o600) -> Path:
+    directory = root / ".revl-proc"
+    directory.mkdir(mode=0o700, exist_ok=True)
+    path = directory / "planted.pgids"
+    path.write_text(json.dumps({
+        "revl_proc": 1,
+        "owner": {"pid": owner_pid or _dead_pid(),
+                  "opened": opened if opened is not None else time.time() - 7200},
+        "groups": groups}), encoding="utf-8")
+    path.chmod(mode)
+    return path
+
+
+def _group(pgid: int, argv0: str, started: float, spawned: float) -> dict:
+    return {"pgid": pgid, "argv0": argv0, "program": "/bin/" + argv0,
+            "started": started, "spawned": spawned}
+
+
+def test_a_reused_pgid_is_never_killed(tmp_path, capsys):
+    """The record's group ended and the system gave its id to a process revl
+    did not start: the live leader started at another time, so recover
+    leaves it alone, and knows the recorded group is gone."""
+    other = subprocess.Popen(["sleep", "30"], start_new_session=True)
+    try:
+        hour_ago = time.time() - 3600
+        _plant(tmp_path, [_group(other.pid, "sleep", hour_ago, hour_ago + 0.01)])
+        code, report = _recover(capsys, "--procs", str(tmp_path), "--kill")
+        assert [g["state"] for g in _groups(report)] == ["reused"]
+        assert code == 0 and report["residue"] is False
+        assert other.poll() is None and not _group_gone(other.pid, 0.3)
+        assert _sidecars(tmp_path) == []          # the record is settled
+    finally:
+        other.kill()
+        other.wait()
+
+
+ORPHAN = '''\
+import subprocess, time
+before = time.time()
+p = subprocess.Popen(["sleep", "30"], start_new_session=True, stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+print(p.pid, before, time.time(), flush=True)
+'''
+
+
+def test_the_same_group_with_its_recorded_start_is_killed(tmp_path, capsys):
+    """The positive control for the reuse test: the same kind of group, with
+    the fork window it really had, is proven and killed. Its parent exits
+    first, as a killed revl does, so the system reaps it."""
+    out = subprocess.run([sys.executable, "-c", ORPHAN], capture_output=True,
+                         text=True, check=True).stdout.split()
+    pgid, before, after = int(out[0]), float(out[1]), float(out[2])
+    try:
+        _plant(tmp_path, [_group(pgid, "sleep", before, after)])
+        code, report = _recover(capsys, "--procs", str(tmp_path), "--kill")
+        assert [g["state"] for g in _groups(report)] == ["killed"]
+        assert code == 0 and _group_gone(pgid)
+        assert _sidecars(tmp_path) == []
+    finally:
+        _end(pgid)
+
+
+def test_a_leaderless_group_is_reported_not_killed(tmp_path, capsys):
+    before = time.time()
+    leader = subprocess.Popen(["sh", "-c", "sleep 30 & echo $!"], start_new_session=True,
+                              stdout=subprocess.PIPE, text=True)
+    after = time.time()
+    pgid = leader.pid
+    try:
+        member = int(leader.stdout.readline())
+        leader.wait()
+        _plant(tmp_path, [_group(pgid, "sh", before, after)])
+        code, report = _recover(capsys, "--procs", str(tmp_path), "--kill")
+        [row] = _groups(report)
+        assert row["state"] == "leaderless" and row["members"] == [member]
+        assert code == 1 and report["residue"] is True
+        assert not _group_gone(pgid, 0.3)
+        assert len(_sidecars(tmp_path)) == 1      # kept for a later look
+        assert main(["recover", "--procs", str(tmp_path)]) == 1
+        assert f"kill -TERM -{pgid}" in capsys.readouterr().out
+    finally:
+        _end(pgid)
+
+
+def test_a_running_revls_record_is_left_alone(tmp_path, capsys):
+    before = time.time()
+    mine = subprocess.Popen(["sleep", "30"], start_new_session=True)
+    after = time.time()
+    try:
+        _plant(tmp_path, [_group(mine.pid, "sleep", before, after)],
+               owner_pid=os.getpid(), opened=time.time())
+        code, report = _recover(capsys, "--procs", str(tmp_path), "--kill")
+        assert code == 0 and report["files"][0]["state"] == "owner-running"
+        assert mine.poll() is None
+        assert len(_sidecars(tmp_path)) == 1
+    finally:
+        mine.kill()
+        mine.wait()
+
+
+@pytest.mark.parametrize("mode", [0o622, 0o606])
+def test_a_record_others_may_write_is_not_read(tmp_path, capsys, mode):
+    before = time.time()
+    mine = subprocess.Popen(["sleep", "30"], start_new_session=True)
+    after = time.time()
+    try:
+        _plant(tmp_path, [_group(mine.pid, "sleep", before, after)], mode=mode)
+        code, report = _recover(capsys, "--procs", str(tmp_path), "--kill")
+        assert code == 1 and report["files"][0]["state"] == "untrusted"
+        assert mine.poll() is None
+    finally:
+        mine.kill()
+        mine.wait()
+
+
+def test_no_process_listing_changes_nothing(tmp_path, capsys, monkeypatch):
+    """Without `ps` every group would read as ended and `--kill` would drop
+    records of groups that still run: recover stops instead."""
+    before = time.time()
+    mine = subprocess.Popen(["sleep", "30"], start_new_session=True)
+    after = time.time()
+    try:
+        _plant(tmp_path, [_group(mine.pid, "sleep", before, after)])
+        empty = tmp_path / "no-bin"
+        empty.mkdir()
+        monkeypatch.setenv("PATH", str(empty))
+        assert main(["recover", "--procs", str(tmp_path), "--kill"]) == 1
+        assert capsys.readouterr().err.startswith("error: ")
+        assert mine.poll() is None
+        assert len(_sidecars(tmp_path)) == 1
+    finally:
+        mine.kill()
+        mine.wait()
+
+
+def test_procs_and_wal_do_not_mix(tmp_path, capsys):
+    assert main(["recover", "--procs", str(tmp_path), "--wal", str(tmp_path / "w")]) == 2
+    assert main(["recover", "--kill", "--wal", str(tmp_path / "w")]) == 2
+    assert main(["recover"]) == 2
+    capsys.readouterr()

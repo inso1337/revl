@@ -794,6 +794,56 @@ def diff_capability_scopes(prev: dict, new: dict) -> dict:
             "scope_tightened": sorted(tightened)}
 
 
+def _host_tokens(audit: dict) -> dict[tuple[str, str], list]:
+    """`(component, extern) -> the policy token(s) the reached extern is
+    graded by`: its declared scope (`emission[proc.sh]` gives `proc.sh`), or
+    its own name when it is unscoped (docs/boundary-policy.md: an unscoped
+    extern names itself). Read off the per-component boundary rows, which carry
+    `capabilities` only for a scoped extern."""
+    out: dict[tuple[str, str], list] = {}
+    for comp, stats in (audit.get("boundary") or {}).items():
+        for ext in stats.get("externs") or []:
+            name = ext.get("name")
+            if not isinstance(name, str):
+                continue
+            out[(comp, name)] = sorted(ext.get("capabilities") or [name])
+    return out
+
+
+def diff_host_scopes(prev: dict, new: dict) -> dict:
+    """Diff the policy token of every host extern a component reaches in BOTH
+    audits (issue #3511): an extern that gains, loses or changes its declared
+    scope (`emission fn sh` becoming `emission[proc.sh] fn sh`) keeps its
+    `host:` crossing token, so `diff_crossings` cannot see it, yet every
+    policy rule that names it now reads another token.
+
+    The same order as `diff_capability_scopes`: a token set that covers
+    strictly more is a widening, one that covers strictly less a tightening,
+    and one that moved to an incomparable token (an extern's own name to a
+    scope, as `sh` to `proc.sh`) is conservatively a widening, since a rule
+    such as `may reach proc.*` admits it now and did not before. The token is
+    `host-scope:<component>:<extern>`."""
+    prev_tokens = _host_tokens(prev)
+    new_tokens = _host_tokens(new)
+    widened: list[str] = []
+    tightened: list[str] = []
+    for comp, name in prev_tokens.keys() & new_tokens.keys():
+        before, after = prev_tokens[(comp, name)], new_tokens[(comp, name)]
+        if before == after:
+            continue
+        after_covers = _scope_covers(after, before)
+        before_covers = _scope_covers(before, after)
+        if after_covers and before_covers:
+            continue
+        token = f"host-scope:{comp}:{name}"
+        if before_covers and not after_covers:
+            tightened.append(token)
+        else:
+            widened.append(token)
+    return {"host_scope_widened": sorted(widened),
+            "host_scope_tightened": sorted(tightened)}
+
+
 def diff_backends(prev: dict, new: dict) -> dict:
     """Diff the `backends` host-body set of every extern present in BOTH audits
     (the CRITICAL second instance: `backends: ["rust"] -> ["py","rust"]`).
@@ -1080,6 +1130,7 @@ GATED_BUCKETS: tuple[tuple[str, str], ...] = (
     ("reachWeakened", "reach_weakened"),
     ("inverseWeakened", "inverse_weakened"),
     ("scopesWidened", "scope_widened"),
+    ("hostScopesWidened", "host_scope_widened"),
     ("backendsAdded", "backends_added"),
     ("bodiesReplaced", "bodies_replaced"),
     ("recoveryDropped", "recovery_dropped"),
@@ -1092,8 +1143,9 @@ GATED_BUCKETS: tuple[tuple[str, str], ...] = (
 def drift(prev: dict, new: dict) -> dict:
     """Every differ's buckets between two audits, merged into one dict.
 
-    The nine differs: the crossing set and its reach, inverse provenance,
-    per-emission capability scopes, host backends and body digests, recovery inverses,
+    The ten differs: the crossing set and its reach, inverse provenance,
+    per-emission capability scopes, the policy token of a reached host extern,
+    host backends and body digests, recovery inverses,
     capability registers and emission cardinality. Their bucket names are
     disjoint, so the merge loses nothing.
     """
@@ -1101,6 +1153,7 @@ def drift(prev: dict, new: dict) -> dict:
         **diff_crossings(prev, new),
         **diff_inverses(prev, new),
         **diff_capability_scopes(prev, new),
+        **diff_host_scopes(prev, new),
         **diff_backends(prev, new),
         **diff_bodies(prev, new),
         **diff_recovery(prev, new),
@@ -1162,6 +1215,7 @@ _REPORTED_BUCKETS: tuple[str, ...] = (
     "reach_weakened", "reach_tightened",
     "inverse_weakened", "inverse_strengthened",
     "scope_widened", "scope_tightened",
+    "host_scope_widened", "host_scope_tightened",
     "backends_added", "backends_removed",
     "bodies_replaced",
     "recovery_dropped", "recovery_weakened", "recovery_added",
@@ -1280,6 +1334,9 @@ def render(result: dict, prev_label: str) -> str:
 _WIDENED_SECTIONS: tuple[tuple[str, str], ...] = (
     ("scope_widened", "capability scope WIDENED (a stable emission reaches "
      "more capabilities)"),
+    ("host_scope_widened", "host extern policy token CHANGED (a reached "
+     "extern is graded by another capability token; rules naming the old "
+     "one no longer match it)"),
     ("backends_added", "host backend ADDED (new host code an extern can run)"),
     ("bodies_replaced", "host body REPLACED (same backend, different code)"),
     ("recovery_dropped", "recovery DROPPED (a reversible effect lost its "
@@ -1294,6 +1351,7 @@ _WIDENED_SECTIONS: tuple[tuple[str, str], ...] = (
 
 _SAFE_SECTIONS: tuple[tuple[str, str], ...] = (
     ("scope_tightened", "capability scope tightened (safe)"),
+    ("host_scope_tightened", "host extern policy token narrowed (safe)"),
     ("backends_removed", "host backend removed (safe: host code given up)"),
     ("recovery_added", "recovery gained (safe)"),
     ("registers_strengthened", "idempotency register strengthened (safe)"),
