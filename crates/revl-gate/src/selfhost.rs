@@ -147,6 +147,7 @@ pub struct CompD {
     line: i64,
     svcRefs: Vec<SvcRef>,
     cfgDflts: Vec<CfgDflt>,
+    streamReqs: Vec<Bind>,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -6294,8 +6295,8 @@ fn mk_msig(nm: String, em: bool, cs: Vec<String>, asy: bool, ps: Vec<ParamN>, re
     return MSig { name: nm, isEm: em, caps: cs, isAsync: asy, ps: ps, ret: ret };
 }
 
-fn mk_compd(nm: String, pks: Vec<ProvKey>, pvs: Vec<Provide>, rq: Vec<Bind>, su: Vec<Stmt>, iso: Vec<ProvKey>, rts: Vec<Route>, ho: Bind, refuse: String, rln: i64, ln: i64, srefs: Vec<SvcRef>, cdfs: Vec<CfgDflt>) -> CompD {
-    return CompD { name: nm, provKeys: pks, provs: pvs, reqMap: rq, setup: su, iso: iso, routes: rts, hoff: ho, refuse: refuse, refuseLine: rln, line: ln, svcRefs: srefs, cfgDflts: cdfs };
+fn mk_compd(nm: String, pks: Vec<ProvKey>, pvs: Vec<Provide>, rq: Vec<Bind>, su: Vec<Stmt>, iso: Vec<ProvKey>, rts: Vec<Route>, ho: Bind, refuse: String, rln: i64, ln: i64, srefs: Vec<SvcRef>, cdfs: Vec<CfgDflt>, sreqs: Vec<Bind>) -> CompD {
+    return CompD { name: nm, provKeys: pks, provs: pvs, reqMap: rq, setup: su, iso: iso, routes: rts, hoff: ho, refuse: refuse, refuseLine: rln, line: ln, svcRefs: srefs, cfgDflts: cdfs, streamReqs: sreqs };
 }
 
 fn mk_provkey(k: String, r: String) -> ProvKey {
@@ -8573,6 +8574,7 @@ fn p_component(ts: Vec<Token>, i: i64, pg: Prog) -> PStep {
     let mut provh: Vec<Bind> = vec![];
     let mut reqRefs: Vec<SvcRef> = vec![];
     let mut provRefs: Vec<SvcRef> = vec![];
+    let mut streamReqs: Vec<Bind> = vec![];
     while (atw(&ts, j.clone(), "requires") || atw(&ts, j.clone(), "provides")) {
         let isReq = atw(&ts, j.clone(), "requires");
         let mut k = (j).checked_add(1i64).expect("revl: Int overflow");
@@ -8584,6 +8586,13 @@ fn p_component(ts: Vec<Token>, i: i64, pg: Prog) -> PStep {
                     reqs.push(pair.clone());
                 } else {
                     provh.push(pair.clone());
+                }
+                if (isReq && atk(&ts, ((k).checked_add(kl).expect("revl: Int overflow")).checked_add(2i64).expect("revl: Int overflow"), "[")) {
+                    let st = type_at(ts.clone(), ((k).checked_add(kl).expect("revl: Int overflow")).checked_add(1i64).expect("revl: Int overflow"));
+                    let se = if st.ok { ea_stream_req_elem(&st.ty) } else { String::from("") };
+                    if (se != "") {
+                        streamReqs.push(Bind { name: key_binding_of(&qkey_text(&ts, k.clone())), ty: se.clone() });
+                    }
                 }
                 if (!atk(&ts, ((k).checked_add(kl).expect("revl: Int overflow")).checked_add(2i64).expect("revl: Int overflow"), "[")) {
                     let ref__ = SvcRef { key: qkey_text(&ts, k.clone()), svc: tkc(&ts, ((k).checked_add(kl).expect("revl: Int overflow")).checked_add(1i64).expect("revl: Int overflow")).text, line: tkc(&ts, k.clone()).line, clause: if isReq { String::from("requires") } else { String::from("provides") } };
@@ -8619,7 +8628,7 @@ fn p_component(ts: Vec<Token>, i: i64, pg: Prog) -> PStep {
         pks.push(mk_provkey((pkeys)[(pi) as usize].clone(), realm_of(&body.iso, &(pkeys)[(pi) as usize], 0i64)));
         pi = (pi).checked_add(1i64).expect("revl: Int overflow");
     }
-    return mk_step(push_comp(pg, mk_compd(nm, pks, body.provs.clone(), reqs, body.setup.clone(), body.iso.clone(), body.routes.clone(), body.hoff.clone(), body.refuse.clone(), body.rline, tkc(&ts, i).line, concat_refs(reqRefs, &provRefs, 0i64), cfg_defaults_in(ts.clone(), (j).checked_add(1i64).expect("revl: Int overflow"), (end).checked_sub(1i64).expect("revl: Int overflow")))), end);
+    return mk_step(push_comp(pg, mk_compd(nm, pks, body.provs.clone(), reqs, body.setup.clone(), body.iso.clone(), body.routes.clone(), body.hoff.clone(), body.refuse.clone(), body.rline, tkc(&ts, i).line, concat_refs(reqRefs, &provRefs, 0i64), cfg_defaults_in(ts.clone(), (j).checked_add(1i64).expect("revl: Int overflow"), (end).checked_sub(1i64).expect("revl: Int overflow")), streamReqs)), end);
 }
 
 fn cfg_lit_ty(e: Expr) -> String {
@@ -12608,9 +12617,10 @@ fn mth_type_verdict(body: &[Stmt], i: i64, env: Vec<Bind>, cx: Ctx, ret: String,
     if (rq != "") {
         return mk_verd(rq, ln.clone());
     }
-    let ev = ea_verdict(s.clone(), env.clone(), cx.clone());
+    let merged = ((((i).checked_add(1i64).expect("revl: Int overflow") < body.revl_length()) && ((body)[((i).checked_add(1i64).expect("revl: Int overflow")) as usize].edge == "subscribe")) && ((body)[((i).checked_add(1i64).expect("revl: Int overflow")) as usize].kind == "expr"));
+    let ev = if (s.edge == "subscribe") { ea_sub_verdict(s.clone(), merged, &env) } else { ea_verdict(s.clone(), env.clone(), cx.clone()) };
     if (ev != "") {
-        return mk_verd(ev, ln.clone());
+        return mk_verd(ev.clone(), ln.clone());
     }
     if (((((s.bind != "") && (s.bindTy != "")) && (!ct_crossing(s.clone()))) && (!is_bad(s.e.clone()))) && (tk_solid(s.bindTy.clone(), &env) != "")) {
         let lc = tk_check(s.e.clone(), s.bindTy.clone(), env.clone(), &((((String::from("`let ").revl_concat(&s.bind)).revl_concat(": ")).revl_concat(&tk_render(s.bindTy.clone()))).revl_concat("`")));
@@ -12688,6 +12698,52 @@ fn ea_verdict(s: Stmt, env: Vec<Bind>, cx: Ctx) -> String {
         return tagged("EFFECT_ANNOTATION", &(((shown.revl_concat(": ")).revl_concat(&what)).revl_concat(" carries no type arguments, so the annotation cannot name them")));
     }
     return tagged("EFFECT_ANNOTATION", &((((shown.revl_concat(" names `")).revl_concat(&s.bindTy)).revl_concat("`, but the acquisition makes ")).revl_concat(&what)));
+}
+
+fn ea_sub_verdict(s: Stmt, merged: bool, env: &[Bind]) -> String {
+    if ((s.bind == "") || (s.bindTy == "")) {
+        return String::from("");
+    }
+    let elem = if merged { String::from("") } else { ea_sub_elem(s.e.clone(), env) };
+    let full = if (elem == "") { String::from("") } else { (String::from("Stream[").revl_concat(&elem)).revl_concat(", Active]") };
+    let dp = ty_parse(s.bindTy.clone());
+    if ((dp.head == "Stream") && (dp.args.revl_length() == 0i64)) {
+        return String::from("");
+    }
+    if ((full != "") && (ty_render(dp.head.clone(), &dp.args) == full)) {
+        return String::from("");
+    }
+    let shown = (((String::from("`let ").revl_concat(&s.bind)).revl_concat(": ")).revl_concat(&s.bindTy)).revl_concat(" = subscribe …`");
+    if ((dp.head == "Stream") && (full == "")) {
+        return tagged("EFFECT_ANNOTATION", &((shown.revl_concat(": revl does not know the ")).revl_concat("element type of this subscription, so the annotation cannot name it")));
+    }
+    let what = if (full == "") { String::from("a `Stream`") } else { (String::from("a `").revl_concat(&full)).revl_concat("`") };
+    return tagged("EFFECT_ANNOTATION", &((((shown.revl_concat(" names `")).revl_concat(&s.bindTy)).revl_concat("`, but the subscription is ")).revl_concat(&what)));
+}
+
+fn ea_sub_elem(e: Expr, env: &[Bind]) -> String {
+    return match e {
+    Expr::Var(v) => tenv_get(env, &(String::from("streamelem ").revl_concat(&v))),
+    Expr::Call(c) => { let c = *c; match c.target {
+    Expr::Field(fl) => { let fl = *fl; if ((fl.name == "filter") || (fl.name == "take")) { ea_sub_elem(fl.target.clone(), env) } else { String::from("") } },
+    _ => String::from(""),
+} },
+    _ => String::from(""),
+};
+}
+
+fn ea_stream_rows(env: Vec<Bind>, rs: &[Bind], i: i64) -> Vec<Bind> {
+    if (i >= rs.revl_length()) {
+        return env;
+    }
+    return ea_stream_rows(tenv_put(&env, String::from("streamelem ").revl_concat(&(rs)[(i) as usize].name), (rs)[(i) as usize].ty.clone()), rs, (i).checked_add(1i64).expect("revl: Int overflow"));
+}
+
+fn ea_stream_req_elem(t: &str) -> String {
+    if ((!t.revl_starts_with("Stream[")) || (!t.revl_ends_with("]"))) {
+        return String::from("");
+    }
+    return t.revl_slice(7i64, (t.revl_length()).checked_sub(1i64).expect("revl: Int overflow"));
 }
 
 fn ea_value_type(e: Expr, env: &[Bind], cx: Ctx) -> String {
@@ -13995,7 +14051,7 @@ fn check_component(comp: CompD, cx: Ctx, gtys: &[Bind], fns: &[FnD], ts: &[Token
     if (sa.msg != "") {
         return mk_verd(tagged(&sa.tag, &sa.msg), body_line(&comp.setup, scx, comp.line));
     }
-    let setupTv = mth_type_verdict(&comp.setup, 0i64, hm_rows(ir_stratum_env(gtys), comp.clone()), scx.clone(), String::from(""), "", comp.line);
+    let setupTv = mth_type_verdict(&comp.setup, 0i64, ea_stream_rows(hm_rows(ir_stratum_env(gtys), comp.clone()), &comp.streamReqs, 0i64), scx.clone(), String::from(""), "", comp.line);
     if (setupTv.v != "") {
         let eA1 = stmt_a1_verdict(comp.clone(), &comp.setup, 0i64, scx.clone());
         let eLn = stmt_a1_line(comp.clone(), &comp.setup, 0i64, scx.clone());

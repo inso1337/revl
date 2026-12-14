@@ -10,8 +10,11 @@ sources. The annotation is now held to what the acquisition makes:
   the type to write, and an entry `revl explain` answers;
 * a `spawn` binding's family is the component it instantiates, and the
   sentence names that component;
-* a `subscribe` binding's family is `Subscription`, the family its verbs
-  (`next`, `close`) are checked against.
+* a `subscribe` binding is a `Stream[T, Active]`: the bare head `Stream` is
+  admitted, and the full type when the element type is known (a required
+  `Stream[T]`, through `filter`/`take` stages). `Subscription`, the internal
+  family its verbs are checked against, is refused with a sentence naming
+  `Stream`.
 """
 
 from __future__ import annotations
@@ -60,6 +63,14 @@ component C requires sink: Sink {
   let src = effect Stream.source() undo src.close()
   let subANN = subscribe src undo sub.close()
   every o in sub { emit sink.write(o) }
+}
+"""
+
+_SUBSCRIBE_REQUIRED = """event Ord(key: id) { id: Str, n: Int }
+service Sink { emission fn write(v: Str) -> Int }
+component C requires feed: Stream[Ord], sink: Sink {
+  let subANN = subscribe feed.take(5) undo sub.close()
+  every o in sub { emit sink.write(o.id) }
 }
 """
 
@@ -130,9 +141,15 @@ def test_a_spawn_binding_names_the_component(program):
         compile_source(program.replace("ANN", ""), "t.rvl")
 
 
-def test_a_subscription_binding_names_its_family():
-    assert compile_source(_SUBSCRIBE.replace("ANN", ": Subscription"), "t.rvl") == \
+def test_a_subscription_binding_names_a_stream():
+    assert compile_source(_SUBSCRIBE.replace("ANN", ": Stream"), "t.rvl") == \
         compile_source(_SUBSCRIBE.replace("ANN", ""), "t.rvl")
+
+
+@pytest.mark.parametrize("ann", [": Stream", ": Stream[Ord, Active]"])
+def test_a_subscription_to_a_required_stream_names_its_element(ann):
+    assert compile_source(_SUBSCRIBE_REQUIRED.replace("ANN", ann), "t.rvl") == \
+        compile_source(_SUBSCRIBE_REQUIRED.replace("ANN", ""), "t.rvl")
 
 
 def test_a_bound_compare_and_set_names_its_result():
@@ -188,14 +205,35 @@ def test_a_wrong_spawn_annotation_names_the_component(program):
                          "makes: write `: Worker`, or leave the type off.")
 
 
-@pytest.mark.parametrize("ann", [": Stream", ": Stream[Str, Active]"])
-def test_a_wrong_subscription_annotation_is_refused(ann):
-    err = _refusal(_SUBSCRIBE.replace("ANN", ann))
+def test_the_internal_subscription_family_is_refused_naming_stream():
+    """No user-facing document shows `Subscription` as a type name."""
+    err = _refusal(_SUBSCRIBE.replace("ANN", ": Subscription"))
     assert err.code == "EFFECT_ANNOTATION"
     assert err.line == 4
-    assert err.message.startswith(f"`let sub{ann} = subscribe …` names ")
-    assert err.plain == ("`sub` holds the `Subscription` that its `subscribe` "
-                         "makes: write `: Subscription`, or leave the type off.")
+    assert err.message == ("`let sub: Subscription = subscribe …` names "
+                           "`Subscription`, but the subscription is a `Stream`")
+    assert err.plain == ("`sub` holds a subscription to a stream: write "
+                         "`: Stream`, or leave the type off.")
+
+
+def test_an_unknown_element_type_cannot_be_named():
+    """A stream source the component acquired itself has no element type."""
+    err = _refusal(_SUBSCRIBE.replace("ANN", ": Stream[Str, Active]"))
+    assert err.code == "EFFECT_ANNOTATION"
+    assert err.message == ("`let sub: Stream[Str, Active] = subscribe …`: revl "
+                           "does not know the element type of this "
+                           "subscription, so the annotation cannot name it")
+
+
+@pytest.mark.parametrize("ann", [": Stream[Str, Active]", ": Stream[Ord]",
+                                 ": Subscription"])
+def test_a_wrong_element_type_is_refused(ann):
+    err = _refusal(_SUBSCRIBE_REQUIRED.replace("ANN", ann))
+    assert err.code == "EFFECT_ANNOTATION"
+    assert err.message.endswith("but the subscription is a `Stream[Ord, Active]`")
+    assert err.plain == ("`sub` holds a subscription to a stream of `Ord`: "
+                         "write `: Stream` or `: Stream[Ord, Active]`, or leave "
+                         "the type off.")
 
 
 def test_a_wrong_compare_and_set_annotation_is_refused():

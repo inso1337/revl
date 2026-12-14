@@ -9572,6 +9572,13 @@ _EA_SUBSCRIBE = (
     "  let subANN = subscribe src undo sub.close()\n"
     "  every o in sub { emit sink.write(o) }\n"
     "}\n")
+_EA_SUBSCRIBE_REQ = (
+    "event Ord(key: id) { id: Str, n: Int }\n"
+    "service Sink { emission fn write(v: Str) -> Int }\n"
+    "component C requires feed: Stream[Ord], other: Stream[Ord], sink: Sink {\n"
+    "  let subANN = subscribe HEAD undo sub.close()\n"
+    "  every o in sub { emit sink.write(o.id) }\n"
+    "}\n")
 _EA_CAS = (
     "service Shelf { fn put(k: Str, v: Str) -> Bool }\n"
     "component Store provides sh: Shelf {\n"
@@ -9616,10 +9623,27 @@ _EFFECT_ANNOTATION_3439 = [
     ("spawn with type arguments", _ea(_EA_SPAWN_ACT, ": Worker[Int]"), _EA),
     ("method spawn names the component", _ea(_EA_SPAWN_METHOD, ": Worker"), ""),
     ("method spawn wrong family", _ea(_EA_SPAWN_METHOD, ": Task"), _EA),
-    ("subscription family", _ea(_EA_SUBSCRIBE, ": Subscription"), ""),
-    ("subscription as a stream", _ea(_EA_SUBSCRIBE, ": Stream"), _EA),
-    ("subscription as a stream state",
+    ("subscription as a stream", _ea(_EA_SUBSCRIBE, ": Stream"), ""),
+    ("subscription as its internal family", _ea(_EA_SUBSCRIBE, ": Subscription"),
+     _EA),
+    ("subscription with an unknown element",
      _ea(_EA_SUBSCRIBE, ": Stream[Str, Active]"), _EA),
+    ("required stream, its element",
+     _ea(_EA_SUBSCRIBE_REQ, ": Stream[Ord, Active]").replace("HEAD", "feed.take(5)"), ""),
+    ("required stream through filter, its element",
+     _ea(_EA_SUBSCRIBE_REQ, ": Stream[Ord, Active]")
+     .replace("HEAD", "feed.filter(o => o.n > 1)"), ""),
+    ("required stream, written without spaces",
+     _ea(_EA_SUBSCRIBE_REQ, ": Stream[Ord,Active]").replace("HEAD", "feed.take(5)"), ""),
+    ("required stream, another element",
+     _ea(_EA_SUBSCRIBE_REQ, ": Stream[Str, Active]").replace("HEAD", "feed.take(5)"), _EA),
+    ("required stream, no state index",
+     _ea(_EA_SUBSCRIBE_REQ, ": Stream[Ord]").replace("HEAD", "feed.take(5)"), _EA),
+    ("required stream, internal family",
+     _ea(_EA_SUBSCRIBE_REQ, ": Subscription").replace("HEAD", "feed.take(5)"), _EA),
+    ("required stream through map, element unknown",
+     _ea(_EA_SUBSCRIBE_REQ, ": Stream[Ord, Active]").replace("HEAD", "feed.map(o => o.id)"),
+     _EA),
     ("compare-and-set result", _ea(_EA_CAS, ": Bool"), ""),
     ("compare-and-set wrong result", _ea(_EA_CAS, ": Int"), _EA),
     ("an extern's declared return", _ea(_EA_EXTERN, ": Handle"), ""),

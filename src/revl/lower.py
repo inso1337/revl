@@ -15657,10 +15657,9 @@ def _lower_component(comp: ComponentDecl, services: dict[str, ServiceDecl], file
             # `subscribe: true` so the emitters render the bracket verbatim and
             # wasm can refuse the whole shape (design §5).
             body.append(_lower_subscribe_step(stmt, env, filename))
-            # issue #3439: the binding is a host local of the `Subscription`
-            # family (`_lower_subscribe_step`), so that is the type it names.
-            _check_effect_annotation(stmt, "Subscription", filename,
-                                     form="subscribe")
+            # issue #3439: the binding is a `Stream[T, Active]`, the type
+            # the language names a subscription by.
+            _check_subscription_annotation(stmt, env, filename)
         elif isinstance(stmt, LetEffect):
             if stmt.setup:
                 saved_locals = dict(env.locals)
@@ -18768,10 +18767,9 @@ def _check_effect_annotation(stmt: "LetEffect", acquired_type: str | None,
     unannotated binding lowers.
 
     What `T` must name is the acquisition's FAMILY: the host family of a host
-    acquisition (`Map`, `Pool`, `Job`, `Stream`, `Subscription` for a
-    `subscribe`), the component a `spawn` instantiates (its type is
-    `Instance[C]`, and `C` is what an author writes), or the head of any other
-    acquired type. A non-host value type may also be written in full
+    acquisition (`Map`, `Pool`, `Job`, `Stream`), the component a `spawn`
+    instantiates (its type is `Instance[C]`, and `C` is what an author
+    writes), or the head of any other acquired type. A non-host value type may also be written in full
     (`List[Int]`). A host family carries no type arguments of its own, so
     `Map[Str, Int]` on `Map.new()` is refused rather than read as a typed map.
     """
@@ -18829,6 +18827,57 @@ def _check_effect_annotation(stmt: "LetEffect", acquired_type: str | None,
         code=EFFECT_ANNOTATION, category="annotation",
         plain=f"`{bind}` holds {made}: write `: {written}`, or leave the type "
               "off.")
+
+
+def _subscription_elem(sub, env: "Env") -> str | None:
+    """The element type of the stream a `subscribe` consumes, where it is
+    known: a required `Stream[T]` named bare, through `filter`/`take` stages
+    (which keep the element). A `map` stage, a fan-in and a stream source the
+    component acquired itself carry no element type here."""
+    if any(stage.kind == "map" for stage in (sub.stages or [])):
+        return None
+    name = None
+    if isinstance(sub.stream, ExprVar):
+        name = sub.stream.name
+    elif isinstance(sub.stream, Postfix) and not sub.stream.ops:
+        name = sub.stream.head
+    return getattr(env, "stream_requires", {}).get(name) if name else None
+
+
+def _check_subscription_annotation(stmt: "LetEffect", env: "Env",
+                                   filename: str) -> None:
+    """Hold `let sub: T = subscribe …` to the subscription (issue #3439).
+
+    A subscription is a `Stream[T, Active]`: `T` is admitted as the bare head
+    `Stream`, or in full when the element type is known
+    (`_subscription_elem`). `Subscription`, the family its verbs are checked
+    against, is internal and is not a type an author writes."""
+    declared = getattr(stmt, "declared_type", None)
+    if declared is None:
+        return
+    bind = stmt.bind
+    elem = _subscription_elem(stmt.acquire, env)
+    full = format_type("Stream", [elem, "Active"]) if elem else None
+    d_head, d_args = parse_type(declared)
+    if d_head == "Stream" and not d_args:
+        return
+    if full is not None and format_type(d_head, d_args) == full:
+        return
+    shown = f"`let {bind}: {declared} = subscribe …`"
+    want = f"`: Stream` or `: {full}`" if full else "`: Stream`"
+    if d_head == "Stream" and full is None:
+        message = (f"{shown}: revl does not know the element type of this "
+                   "subscription, so the annotation cannot name it")
+    else:
+        what = f"a `{full}`" if full else "a `Stream`"
+        message = f"{shown} names `{declared}`, but the subscription is {what}"
+    of = f" of `{elem}`" if elem else ""
+    raise RevlError(
+        filename, stmt.line, message,
+        hint=f"write {want}, or leave the type off",
+        code=EFFECT_ANNOTATION, category="annotation",
+        plain=f"`{bind}` holds a subscription to a stream{of}: write {want}, "
+              "or leave the type off.")
 
 
 def _lower_lease_step(stmt: "LetEffect", env: Env, filename: str) -> dict:
