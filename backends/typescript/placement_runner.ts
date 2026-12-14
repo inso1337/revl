@@ -488,8 +488,14 @@ async function teardown(): Promise<void> {
     const now = snapshotRuntime(ctx)
     log('residue', 'registry', `${now.registrySize} live plugin(s)`)
     log('residue', 'provisions', `${now.serviceImpls.length} service(s) provided`)
+    // issue #3511: a child process group `stdlib/shell.rvl`'s table had to
+    // kill at its close is residue; the close killed it, this names it.
+    const children = ((globalThis as { __revlProcResidue?: { line?: string }[] })
+      .__revlProcResidue ?? []).splice(0)
+    for (const child of children) log('residue', 'children', child.line ?? 'a child group was killed')
     try {
       assertNoResidue(ctx, baseline)
+      if (children.length > 0) throw new Error(`${children.length} child process group(s) killed at teardown`)
       console.log(`[${proofName}] NO-RESIDUE — the composition left nothing behind`)
     } catch (error) {
       console.log(`[${proofName}] RESIDUE-LEFT — ${String(error).split('\n')[0]}`)
