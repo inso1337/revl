@@ -23,7 +23,12 @@
 //      as the absolute path found on revl's own PATH (relative entries
 //      skipped), and a symlink cannot lead `cwd` out of `cwd_under`;
 //  10. the capture bound is on what is held, `wait` forgets a finished child,
-//      and a bound above 24 hours is refused.
+//      and a bound above 24 hours is refused;
+//  11. the table records each group it holds in the pgid sidecar the py table
+//      writes, in the user's state directory and never under cwd_under, drops
+//      it when it lets the child go and removes the file at a close, and
+//      `revl recover --procs --kill` ends the group a SIGKILLed node process
+//      left running.
 // Then the same through `stdlib/shell.rvl` itself, emitted for this tier and
 // plugged into a cordis Context, and the module loaded the way the emitted
 // thunk loads it, under plain node.
@@ -32,12 +37,12 @@ import { Context } from 'cordis'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { pythonInterpreter } from '../scripts/emit-fixtures.ts'
 import {
   type Bound, type Cmd, MAX_TIMEOUT_MS, OUT_BOUND, type Table, closeTable, openTable, readOut,
-  residue, runAll, runArgv, signal, spawnedCount, start, wait,
+  residue, runAll, runArgv, signal, spawnedCount, start, wait, stateDir,
 } from '../revl_shell_host_ts.ts'
 
 const BACKEND = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -45,6 +50,10 @@ const ROOT = path.resolve(BACKEND, '..', '..')
 
 const made: Table[] = []
 let dir = ''
+
+// Every table records its groups in the user's state directory: point that at
+// a private one for this file, so no test writes under the real home.
+process.env.XDG_STATE_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'revl-3511-state-'))
 
 afterEach(() => {
   for (const t of made.splice(0)) closeTable(t)
@@ -401,8 +410,243 @@ describe('the emitted provider', () => {
   })
 })
 
+describe('crash residue: the pgid sidecar', () => {
+  const sidecars = (): string[] => {
+    const d = stateDir()
+    return fs.existsSync(d) ? fs.readdirSync(d).filter((n) => n.endsWith('.pgids')).map((n) => path.join(d, n)) : []
+  }
+
+  it('records each group in the state directory, drops a reaped one and is removed at a close', async () => {
+    const t = table()
+    expect(sidecars()).toEqual([])
+    const { child } = start(t, cmd(['sh', '-c', 'echo $$; sleep 30'], { timeout_ms: 60000n }))
+    let heard = ''
+    const deadline = Date.now() + 5000
+    while (!heard.includes('\n') && Date.now() < deadline) { heard += readOut(t, child, 64n); await sleep(10) }
+    const pgid = Number(heard.split('\n')[0])
+    const [file] = sidecars()
+    expect(fs.statSync(file).mode & 0o777).toBe(0o600)
+    expect(fs.statSync(stateDir()).mode & 0o777).toBe(0o700)
+    expect(fs.existsSync(path.join(dir, '.revl-proc'))).toBe(false)
+    const doc = JSON.parse(fs.readFileSync(file, 'utf8'))
+    expect(doc.revl_proc).toBe(1)
+    expect(doc.owner.pid).toBe(process.pid)
+    expect(doc.groups).toHaveLength(1)
+    expect(doc.groups[0]).toMatchObject({ pgid, argv0: 'sh' })
+    expect(doc.groups[0].program.endsWith('/sh')).toBe(true)
+    expect(doc.groups[0].started).toBeLessThanOrEqual(doc.groups[0].spawned)
+    expect(doc.groups[0].spawned - doc.groups[0].started).toBeLessThan(2)
+    expect(signal(t, child, 'Kill')).toBe(true)
+    expect(wait(t, child, 5000n).done).toBe(true)
+    expect(JSON.parse(fs.readFileSync(file, 'utf8')).groups).toEqual([])
+    start(t, cmd(['sh', '-c', 'sleep 30'], { timeout_ms: 60000n }))
+    closeTable(t)
+    expect(fs.existsSync(stateDir())).toBe(false)
+  })
+
+  it('a row records in the state directory when it is outside cwd_under', () => {
+    for (const under of ['', 'dir']) {
+      const t0 = table()                    // makes `dir`
+      closeTable(t0)
+      const t = openTable([IN('sh')], under === 'dir' ? dir : under)
+      made.push(t)
+      expect(t.noSidecar).toBe('')
+      start(t, cmd(['sh', '-c', 'sleep 30'], { cwd: dir, timeout_ms: 60000n }))
+      expect(sidecars()).toHaveLength(1)
+      closeTable(t)
+      expect(fs.existsSync(stateDir())).toBe(false)
+      expect(residue().splice(0).map((r) => r.noSidecar)).toEqual([undefined])
+    }
+  })
+
+  it('writes no record when the state directory is inside cwd_under or the workspace root', () => {
+    const home = fs.realpathSync(process.env.XDG_STATE_HOME!)
+    const t0 = table()                      // makes `dir`, beside the state home
+    closeTable(t0)
+    fs.mkdirSync(stateDir(), { recursive: true, mode: 0o700 })
+    const said: string[] = []
+    const write = process.stderr.write
+    process.stderr.write = ((chunk: string) => { said.push(String(chunk)); return true }) as typeof write
+    const saved = process.env.REVL_FS_WORKSPACE
+    try {
+      const rows: [string, string | undefined, RegExp][] = [
+        ['/', undefined, /inside cwd_under \//],
+        [home, undefined, /inside cwd_under /],
+        [dir, path.dirname(home), /inside the file workspace root /],
+      ]
+      for (const [under, workspace, why] of rows) {
+        if (workspace === undefined) delete process.env.REVL_FS_WORKSPACE
+        else process.env.REVL_FS_WORKSPACE = workspace
+        said.length = 0
+        const t = openTable([IN('sh')], under)
+        made.push(t)
+        expect(t.noSidecar).toMatch(why)
+        start(t, cmd(['sh', '-c', 'sleep 30'], { cwd: under === dir ? dir : home, timeout_ms: 60000n }))
+        expect(sidecars()).toEqual([])
+        closeTable(t)
+        expect(said.filter((l) => l.includes('process sidecar not written'))).toHaveLength(1)
+        const [r] = residue().splice(0)
+        expect(r.line).toMatch(/kept no crash record/)
+      }
+    } finally {
+      process.stderr.write = write
+      if (saved === undefined) delete process.env.REVL_FS_WORKSPACE
+      else process.env.REVL_FS_WORKSPACE = saved
+      fs.rmSync(stateDir(), { recursive: true, force: true })
+    }
+  })
+
+  it('a state home symlinked into cwd_under, its proc dir not made yet, is contained', () => {
+    const saved = process.env.XDG_STATE_HOME
+    const write = process.stderr.write
+    const said: string[] = []
+    try {
+      for (const made of [false, true]) {
+        const t0 = table()                  // makes `dir`, the row's cwd_under
+        closeTable(t0)
+        const inner = path.join(dir, 'inner')
+        if (made) fs.mkdirSync(inner)
+        const link = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'revl-3511-link-')))
+        fs.symlinkSync(inner, path.join(link, 'state'))
+        process.env.XDG_STATE_HOME = path.join(link, 'state')
+        said.length = 0
+        process.stderr.write = ((chunk: string) => { said.push(String(chunk)); return true }) as typeof write
+        const t = openTable([IN('sh')], dir)
+        expect(t.noSidecar).toMatch(/inside cwd_under /)
+        start(t, cmd(['sh', '-c', 'sleep 30'], { cwd: dir, timeout_ms: 60000n }))
+        closeTable(t)
+        process.stderr.write = write
+        expect(said.filter((l) => l.includes('process sidecar not written'))).toHaveLength(1)
+        expect(fs.existsSync(path.join(inner, 'revl'))).toBe(false)
+        expect(residue().splice(0)[0].line).toMatch(/kept no crash record/)
+        fs.rmSync(link, { recursive: true, force: true })
+      }
+    } finally {
+      process.stderr.write = write
+      process.env.XDG_STATE_HOME = saved
+    }
+  })
+
+  it('a relative dangling link resolves from its real parent; a link inside cwd_under is refused', () => {
+    const saved = process.env.XDG_STATE_HOME
+    const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'revl-3511-links-')))
+    const w = path.join(base, 'W')
+    try {
+      fs.mkdirSync(path.join(w, 'sub'), { recursive: true })
+      fs.mkdirSync(path.join(base, 'out'))
+      fs.mkdirSync(path.join(base, 'elsewhere'))
+      fs.symlinkSync(path.join(w, 'sub'), path.join(base, 'out', 'plink'))
+      fs.symlinkSync('../st', path.join(w, 'sub', 'statelink'))
+      fs.symlinkSync(path.join(base, 'elsewhere'), path.join(w, 'lexlink'))
+      const rows: [string, RegExp][] = [
+        // `../st` from the link's real parent W/sub is W/st, inside W
+        [path.join(base, 'out', 'plink', 'statelink'), new RegExp(`${w}/st/revl/proc is inside cwd_under ${w}`)],
+        // resolved it is outside W, but a writer in W can repoint the link
+        [path.join(w, 'lexlink'), new RegExp(`${w}/lexlink/revl/proc is inside cwd_under ${w}`)],
+      ]
+      for (const [home, why] of rows) {
+        process.env.XDG_STATE_HOME = home
+        const t = openTable([IN('sh')], w)
+        made.push(t)
+        expect(t.noSidecar).toMatch(why)
+        start(t, cmd(['sh', '-c', 'sleep 30'], { cwd: w, timeout_ms: 60000n }))
+        closeTable(t)
+        residue().splice(0)
+      }
+      expect(fs.existsSync(path.join(w, 'st'))).toBe(false)
+      expect(fs.existsSync(path.join(base, 'elsewhere', 'revl'))).toBe(false)
+      // the control: the same outside directory named directly records
+      process.env.XDG_STATE_HOME = path.join(base, 'elsewhere')
+      const t = openTable([IN('sh')], w)
+      made.push(t)
+      expect(t.noSidecar).toBe('')
+      start(t, cmd(['sh', '-c', 'sleep 30'], { cwd: w, timeout_ms: 60000n }))
+      expect(sidecars()).toHaveLength(1)
+      closeTable(t)
+      residue().splice(0)
+    } finally {
+      process.env.XDG_STATE_HOME = saved
+      fs.rmSync(base, { recursive: true, force: true })
+    }
+  })
+
+  it('a workspace root set after the open that holds the state dir drops the sidecar', async () => {
+    const home = fs.realpathSync(process.env.XDG_STATE_HOME!)
+    const saved = process.env.REVL_FS_WORKSPACE
+    const write = process.stderr.write
+    const said: string[] = []
+    try {
+      const t = table()                     // cwd_under `dir`, beside the state home
+      start(t, cmd(['sh', '-c', 'sleep 30'], { cwd: dir, timeout_ms: 60000n }))
+      expect(sidecars()).toHaveLength(1)
+      process.env.REVL_FS_WORKSPACE = path.dirname(home)
+      process.stderr.write = ((chunk: string) => { said.push(String(chunk)); return true }) as typeof write
+      start(t, cmd(['sh', '-c', 'sleep 30'], { cwd: dir, timeout_ms: 60000n }))   // the next write
+      expect(sidecars()).toEqual([])
+      closeTable(t)
+      // the worker's stderr reaches this thread's stream asynchronously
+      const deadline = Date.now() + 5000
+      while (!said.join('').includes('sidecar not written') && Date.now() < deadline) await sleep(10)
+      process.stderr.write = write
+      expect(said.filter((l) => l.includes('process sidecar not written'))).toHaveLength(1)
+      expect(said.join('')).toMatch(/inside the file workspace root /)
+      const rs = residue().splice(0)
+      expect(rs).toHaveLength(2)
+      for (const r of rs) expect(r.line).toMatch(/kept no crash record/)
+    } finally {
+      process.stderr.write = write
+      if (saved === undefined) delete process.env.REVL_FS_WORKSPACE
+      else process.env.REVL_FS_WORKSPACE = saved
+    }
+  })
+
+  it('revl recover --procs --kill ends the group a killed node process left', async () => {
+    const t0 = table()                      // makes `dir`
+    closeTable(t0)
+    const url = new URL('../revl_shell_host_ts.ts', import.meta.url).href
+    const holder = spawn(process.execPath, ['--input-type=module', '-e', [
+      "import { createRequire } from 'node:module'",
+      'const m = createRequire(import.meta.url)(new URL(process.argv[1]).pathname)',
+      "const t = m.openTable([{ kind: 'in', values: ['sh'] }], process.argv[2])",
+      "const r = m.start(t, { argv: ['sh', '-c', 'echo $$ > pgid; sleep 30 & wait'], cwd: '',",
+      '  env: new Map(), inherit_env: false, timeout_ms: 600000n, merge_err: false })',
+      "process.stdout.write(r.ok ? 'up\\n' : r.why + '\\n')",
+      'setInterval(() => {}, 1000)',
+    ].join('\n'), url, dir], { stdio: ['ignore', 'pipe', 'inherit'] })
+    let pgid = 0
+    try {
+      const deadline = Date.now() + 20000
+      const pgidFile = path.join(dir, 'pgid')
+      while (Date.now() < deadline && !(fs.existsSync(pgidFile) && fs.readFileSync(pgidFile, 'utf8').trim())) await sleep(20)
+      pgid = Number(fs.readFileSync(pgidFile, 'utf8').trim())
+      expect(pgid).toBeGreaterThan(0)
+    } finally {
+      holder.kill('SIGKILL')
+      await new Promise((r) => holder.once('exit', r))
+    }
+    try {
+      const recover = (...extra: string[]) => spawnSync(pythonInterpreter(),
+        ['-m', 'revl', 'recover', '--procs', '--json', ...extra],
+        { encoding: 'utf8', env: { ...process.env, PYTHONPATH: path.join(ROOT, 'src') } })
+      const seen = recover()
+      expect(seen.status, seen.stderr).toBe(1)
+      expect(JSON.parse(seen.stdout).files[0].groups[0]).toMatchObject({ pgid, state: 'orphaned' })
+      const ended = recover('--kill')
+      expect(ended.status, ended.stderr).toBe(0)
+      expect(JSON.parse(ended.stdout).files[0].groups[0]).toMatchObject({ pgid, state: 'killed' })
+      expect(await groupGone(pgid)).toBe(true)
+      expect(sidecars()).toEqual([])
+    } finally {
+      try { process.kill(-pgid, 'SIGKILL') } catch {}
+    }
+  })
+})
+
 describe('the module the emitted thunk loads', () => {
   it('loads under plain node through createRequire, every ref a function', () => {
+    // a cwd_under beside the state home, so the table keeps its sidecar and
+    // writes nothing on stderr
+    const under = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'revl-3511-')))
     const url = new URL('../revl_shell_host_ts.ts', import.meta.url).href
     const probe = spawnSync(process.execPath, ['--input-type=module', '-e', [
       "import { createRequire } from 'node:module'",
@@ -410,12 +654,13 @@ describe('the module the emitted thunk loads', () => {
       "for (const s of ['openTable', 'closeTable', 'settled', 'runArgv', 'runAll', 'start',",
       "                 'signal', 'wait', 'readOut'])",
       "  if (typeof m[s] !== 'function') throw new Error(s + ' is not a function')",
-      "const t = m.openTable([{ kind: 'in', values: ['sh'] }], '/')",
+      "const t = m.openTable([{ kind: 'in', values: ['sh'] }], process.argv[2])",
       "const r = m.runArgv(t, { argv: ['sh', '-c', 'echo ok'], cwd: '', env: new Map(),",
       '  inherit_env: false, timeout_ms: 5000n, merge_err: false })',
       "if (r.out !== 'ok\\n') throw new Error('runArgv under plain node: ' + JSON.stringify(r.out))",
       'm.closeTable(t)',
-    ].join('\n'), url], { encoding: 'utf8' })
+    ].join('\n'), url, under], { encoding: 'utf8' })
+    fs.rmSync(under, { recursive: true, force: true })
     expect(probe.stderr).toBe('')
     expect(probe.status).toBe(0)
   })

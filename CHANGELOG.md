@@ -609,7 +609,27 @@ but not seen. Every instance was closed. Representative fixes:
   working directory are stated per command, the time bound is required, and
   the outcome tells an exit code from a signal from the bound. Every child is
   its own process group; a timeout or the row's teardown kills the group, and
-  a group still alive at teardown is reported as residue. `sh` is unchanged.
+  a group still alive at teardown is reported as residue.
+- Migration: `sh` in `stdlib/shell.rvl` now carries `emission[proc.sh]` (part
+  of #3511). An unscoped `sh` was graded by its own name; it is graded by
+  `proc.sh` now. A policy rule that names `sh` stops matching until it is
+  changed to `proc.sh`: an allow rule then refuses (fails closed), and a deny
+  rule (`may not reach sh`) denies nothing, which fails OPEN wherever a broader
+  allow such as `may reach proc.*` covers `proc.sh`. Policy enforcement warns
+  that such a deny rule denies nothing (issue #1984). A `proc.*` rule now
+  covers `sh` as well as `Procs`. `revl audit --diff` against a baseline taken
+  before flags the move as `host-scope:<Component>:sh` (a host extern whose
+  policy token changed, a new gated bucket); acknowledge it with `--accept`
+  once the policy names `proc.sh`.
+- `revl recover --procs` reports the process groups a killed revl left
+  running, and with `--kill` ends them (part of #3511). A `ProcHost` table
+  records the groups it holds in the user's state directory, owner only, and
+  keeps no record when that directory is under its `cwd_under` or the file
+  workspace root; recover signals a group only when its leader is
+  alive, belongs to the user, started inside the recorded fork window and runs
+  the recorded program, and refuses a record whose window is not finite or is
+  wider than 2 seconds, a pgid recorded more than once across the files, and a
+  file of more than 4096 groups, so a reused group id is never acted on. `docs/stdlib-shell.md` documents the module.
 
 ### Live systems
 

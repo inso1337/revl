@@ -16,6 +16,15 @@ Two host surfaces back the shell module's externs:
     timeout or a close signals the whole group (the children of
     `["sh", "-c", ...]` die with it).
 
+Crash residue: a table writes the process groups it holds to a sidecar file,
+`<state>/revl/proc/<session>.pgids` (`state_dir`), when it starts a child and
+when it lets one go, and removes the file when it closes. A revl
+that is killed cannot close its table, so the file outlives it, and
+`revl recover --procs` reads it to report, and with `--kill` end, the groups
+left running (`src/revl/proc_residue.py`). No file is kept when the state
+directory is under `cwd_under` or the file workspace root, where a record
+could be planted.
+
 `classify(cmd)` is re-exported from `revl_shell_classify` so the `@py` extern
 body in `stdlib/shell.rvl` is a one-line delegation.
 
@@ -27,10 +36,13 @@ from __future__ import annotations
 
 import json
 import os
+import itertools
 import shutil
 import signal as _signal
+import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -106,8 +118,12 @@ def residue_line(record: dict) -> str:
         what = "was still running at teardown"
     else:
         what = "had ended, and its process group was still running at teardown"
-    return (f'child {_q(str(record.get("argv0")))} (process group {record.get("pgid")}) '
+    line = (f'child {_q(str(record.get("argv0")))} (process group {record.get("pgid")}) '
             f"{what}; the group was killed")
+    if record.get("no_sidecar"):
+        line += (f"; this table kept no crash record ({record['no_sidecar']}), so "
+                 "`revl recover --procs` could not have found it")
+    return line
 
 
 # ------------------------------------------------------------------ the checks
@@ -347,6 +363,8 @@ class _Child:
         self.deadline = self.started + timeout_s
         self.timed_out = False
         self.ended_ms: int | None = None
+        self.program = argv0
+        self.spawn_window = (0.0, 0.0)
         self.out = _Stream(popen.stdout)
         self.err = _Stream(popen.stderr) if popen.stderr is not None else None
         self.lock = threading.Lock()
@@ -409,6 +427,197 @@ def _group_alive(pgid: int) -> bool:
     return _killpg(pgid, 0)
 
 
+# ------------------------------------------------------------ the pgid sidecar
+#
+# The format is shared with the ts table and read by `revl recover --procs`
+# (`src/revl/proc_residue.py`, which keeps the same names):
+#
+#   {"revl_proc": 1,
+#    "owner": {"pid": <revl's pid>, "opened": <epoch s the table opened>},
+#    "groups": [{"pgid", "argv0", "program",
+#                "started": <epoch s just before the fork>,
+#                "spawned": <epoch s just after it>}]}
+#
+# `started`..`spawned` brackets the leader's start time, which recover checks
+# against the live process before it signals anything, so a group id the
+# system has since given to another process is never killed.
+#
+# The file lives only in the user's state directory, made owner only, never
+# under `cwd_under`: that is the children's own working tree, and a record
+# they could write would let them point recovery at any group of the user's.
+
+SIDECAR_SUFFIX = ".pgids"
+SIDECAR_VERSION = 1
+_SESSIONS = itertools.count(1)
+
+
+def state_dir() -> str:
+    """`revl/proc` under the user's state directory (`$XDG_STATE_HOME`, else
+    `~/.local/state`)."""
+    state = os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")
+    return os.path.join(state, "revl", "proc")
+
+
+def _usable(directory: str) -> str | None:
+    """Why `directory` cannot hold a sidecar, or None; it is made (owner
+    only) when missing."""
+    try:
+        os.makedirs(directory, mode=0o700, exist_ok=True)
+        info = os.lstat(directory)
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid():
+            return f"{directory} is not a directory this user owns"
+        if info.st_mode & 0o077:
+            os.chmod(directory, 0o700)      # owner only, as recover requires
+        if not os.access(directory, os.W_OK | os.X_OK):
+            return f"{directory} is not writable"
+    except OSError as exc:
+        return str(exc)
+    return None
+
+
+def _workspace_root() -> str:
+    """The process's file workspace root, or "" when none is set: the root
+    `bind_workspace_root` pinned, else `REVL_FS_WORKSPACE`. Read without
+    using the workspace, so opening a table never blocks a later binding."""
+    try:
+        from revl_fs_workspace import WORKSPACE_ENV, pinned_workspace_label
+    except ImportError:  # the fs module is not on the path
+        return os.environ.get("REVL_FS_WORKSPACE") or ""
+    return pinned_workspace_label() or os.environ.get(WORKSPACE_ENV) or ""
+
+
+def _resolve_existing(path: str) -> str:
+    """`path` with every symlink resolved the way the kernel walks it: one
+    component at a time from the root, each link's target read and walked in
+    its place (a relative target from the link's real parent), `..` taken
+    from the real path. A component that does not exist yet, and the rest
+    after it, are appended as written, so a state directory not made yet is
+    placed where its symlinked parents lead. A chain past 40 links is left
+    as written (the kernel refuses it). The ts table uses the same rule."""
+    pending = os.path.abspath(path).split(os.sep)
+    resolved, hops = os.sep, 0
+    while pending:
+        name = pending.pop(0)
+        if name in ("", "."):
+            continue
+        if name == "..":
+            resolved = os.path.dirname(resolved)
+            continue
+        candidate = os.path.join(resolved, name)
+        try:
+            target = os.readlink(candidate)
+        except OSError:          # not a link, or not there yet
+            target = None
+        if target is not None and hops < 40:
+            hops += 1
+            if os.path.isabs(target):
+                resolved = os.sep
+            pending[:0] = target.split(os.sep)
+            continue
+        resolved = candidate
+    return resolved
+
+
+def _inside(path: str, root: str) -> bool:
+    return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
+
+
+def _contained(directory: str, cwd_under: str) -> str | None:
+    """Why the state directory is reachable from where the table's children
+    or the program's file capability write, or None. A record there could be
+    planted by them, so no record is kept at all. The directory counts as
+    inside a root when it is, written (normalised) or resolved, at or under
+    that root written or resolved: a state home routed through a link inside
+    the root is refused too, since a writer there can repoint the link.
+    Checked when the table opens and again before every sidecar write (a
+    root bound later)."""
+    written = os.path.normpath(os.path.abspath(directory))
+    state = _resolve_existing(directory)
+    for label, root in (("cwd_under", cwd_under), ("the file workspace root",
+                                                   _workspace_root())):
+        if not root:
+            continue
+        roots = {os.path.normpath(os.path.abspath(root)), _resolve_existing(root)}
+        for r in sorted(roots):
+            for shown in dict.fromkeys((state, written)):
+                if _inside(shown, r):
+                    return (f"the state directory {shown} is inside {label} {r}, "
+                            "where a record could be planted")
+    return None
+
+
+def _say_no_sidecar(why: str) -> None:
+    print(f"revl: process sidecar not written ({why}); a crash would leave "
+          "this table's children unreported", file=sys.stderr)
+
+
+def _sidecar_path(cwd_under: str = "") -> tuple[str | None, str]:
+    """The table's sidecar file in `state_dir()`, and "" or why there is
+    none. None, with one line on stderr, when that directory cannot be used
+    or is inside `cwd_under` or the file workspace root: the sidecar is what
+    recovery reads after a crash, not a gate, so the row still runs."""
+    directory = state_dir()
+    why = _contained(directory, cwd_under) or _usable(directory)
+    if why is not None:
+        _say_no_sidecar(why)
+        return None, why
+    session = f"{os.getpid()}-{int(time.time() * 1000)}-{next(_SESSIONS)}"
+    return os.path.join(directory, session + SIDECAR_SUFFIX), ""
+
+
+def _write_sidecar(table: "Table") -> None:
+    """Rewrite the table's sidecar with the groups it holds now. Called with
+    `table.lock` held. A fresh file is renamed over the old one, so a reader
+    never sees half of it and nothing planted at the name is written through."""
+    if table.sidecar is None:
+        return
+    why = _contained(os.path.dirname(table.sidecar), table.cwd_under)
+    if why is not None:          # a workspace root bound since the open
+        _drop_sidecar(table)
+        table.sidecar, table.no_sidecar = None, why
+        _say_no_sidecar(why)
+        return
+    groups = [{"pgid": c.pgid, "argv0": c.argv0, "program": c.program,
+               "started": c.spawn_window[0], "spawned": c.spawn_window[1]}
+              for c in table.children.values()]
+    document = {"revl_proc": SIDECAR_VERSION,
+                "owner": {"pid": os.getpid(), "opened": table.opened},
+                "groups": groups}
+    directory = os.path.dirname(table.sidecar)
+    try:
+        # another table's close may have removed the shared directory
+        os.makedirs(directory, mode=0o700, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=directory, prefix=".tmp-", suffix=SIDECAR_SUFFIX)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump(document, handle)
+            os.replace(tmp, table.sidecar)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+    except OSError as exc:
+        print(f"revl: process sidecar {table.sidecar} not updated ({exc})",
+              file=sys.stderr)
+
+
+def _drop_sidecar(table: "Table") -> None:
+    """A closed table holds no group: its file goes, and the directory with
+    it when no other table's file is in there."""
+    if table.sidecar is None:
+        return
+    try:
+        os.unlink(table.sidecar)
+    except OSError:
+        pass
+    try:
+        os.rmdir(os.path.dirname(table.sidecar))
+    except OSError:
+        pass
+
+
 class Table:
     """The row's child table. `allow` and `cwd_under` are the row's config."""
 
@@ -424,6 +633,8 @@ class Table:
         self.closed = False
         self.spawned = 0                # how many processes this table forked
         self.lock = threading.Lock()
+        self.opened = time.time()
+        self.sidecar, self.no_sidecar = _sidecar_path(self.cwd_under)
 
     def spawn(self, cmd: dict) -> _Child:
         """Check, then fork. Raises `_Refused` before any fork."""
@@ -433,6 +644,7 @@ class Table:
         with self.lock:
             if self.closed:
                 raise _Refused("the process table is closed")
+            before = time.time()
             try:
                 popen = subprocess.Popen(
                     argv,                # a list: never re-parsed by a shell
@@ -453,12 +665,16 @@ class Table:
             self.next_id += 1
             self.spawned += 1
             child = _Child(cid, popen, argv[0], timeout_s)
+            child.program = program
+            child.spawn_window = (before, time.time())
             self.children[cid] = child
+            _write_sidecar(self)
         return child
 
     def forget(self, child: _Child) -> None:
         with self.lock:
-            self.children.pop(child.id, None)
+            if self.children.pop(child.id, None) is not None:
+                _write_sidecar(self)
 
 
 def _err(why: str) -> dict:
@@ -513,8 +729,11 @@ def close_table(table: Table) -> None:
         child.settle(0.2)
     with table.lock:
         table.children.clear()
+        _drop_sidecar(table)
     for child, leader in live:
         record = {"pgid": child.pgid, "argv0": child.argv0, "leader": leader}
+        if table.no_sidecar:
+            record["no_sidecar"] = table.no_sidecar
         with _RESIDUE_LOCK:
             _RESIDUE.append(record)
         print(f"revl: residue: {residue_line(record)}", file=sys.stderr)

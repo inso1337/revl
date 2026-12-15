@@ -25,10 +25,18 @@
 // Each child is spawned `detached` (its own session and process group, the
 // leader's pid as the group id) with stdin ignored, from an argv array with no
 // shell. Signals go to the group (`process.kill(-pgid, ...)`).
+//
+// Crash residue: the worker writes the groups the table holds to the same
+// sidecar file the py table writes (`<state>/revl/proc/<session>.pgids`, see
+// `stateDir`), when it starts a child and when it lets one go, and the close
+// removes it, so `revl recover --procs` can report and end the groups a killed
+// revl left running. No file is kept when the state directory is under
+// `cwd_under` or the file workspace root, where a record could be planted.
 
 import * as fs from 'node:fs'
+import * as os from 'node:os'
 import * as path from 'node:path'
-import { MessageChannel, type MessagePort, Worker, receiveMessageOnPort } from 'node:worker_threads'
+import { MessageChannel, type MessagePort, SHARE_ENV, Worker, receiveMessageOnPort } from 'node:worker_threads'
 
 /** What each captured stream keeps (bytes); past it bytes are dropped. */
 export const OUT_BOUND = 16 * 1024 * 1024
@@ -58,7 +66,7 @@ export interface Raw {
   done: boolean
 }
 
-export interface ResidueRecord { pgid: number, argv0: string, leader: 'running' | 'reaped', line?: string }
+export interface ResidueRecord { pgid: number, argv0: string, leader: 'running' | 'reaped', line?: string, noSidecar?: string }
 
 /** One `allow` entry as the compiler lowers the boot contract's bound
  * grammar: `under "<prefix>"` and `in [...]`. */
@@ -69,6 +77,9 @@ type Checked = { kind: 'under', prefix: string } | { kind: 'in', values: string[
 export interface Table {
   allow: Checked[]
   cwdUnder: string
+  sidecar: string | null
+  /** why the table keeps no sidecar, or '' */
+  noSidecar: string
   closed: boolean
   worker: Worker
   port: MessagePort
@@ -235,11 +246,58 @@ const WORKER = String.raw`
 const { workerData, parentPort } = require('node:worker_threads')
 const { spawn } = require('node:child_process')
 const { constants } = require('node:os')
-const { counter, port, bound, closeGrace, drainGrace } = workerData
+const fs = require('node:fs')
+const pathMod = require('node:path')
+const { counter, port, bound, closeGrace, drainGrace, opened, cwdUnder } = workerData
+let sidecar = workerData.sidecar
+let noSidecar = ''
+${resolveExisting.toString()}
+${containedWhy.toString()}
 const flag = new Int32Array(counter)
 const children = new Map()
 let nextId = 1
 let spawned = 0
+let tmpSeq = 0
+
+// The groups this table holds, in the sidecar format the py table writes and
+// revl recover --procs reads. A fresh file (created exclusively, owner only)
+// is renamed over the old one.
+function writeSidecar() {
+  if (!sidecar) return
+  // a workspace root set since the open: the record could now be planted
+  const why = containedWhy(fs, pathMod, pathMod.dirname(sidecar), cwdUnder,
+                           process.env.REVL_FS_WORKSPACE || '')
+  if (why !== null) {
+    dropSidecar()
+    sidecar = null
+    noSidecar = why
+    process.stderr.write('revl: process sidecar not written (' + why + '); ' +
+      "a crash would leave this table's children unreported\n")
+    return
+  }
+  const groups = [...children.values()].map((c) => ({
+    pgid: c.pgid, argv0: c.argv0, program: c.program,
+    started: c.before / 1000, spawned: c.spawnedAt / 1000,
+  }))
+  const doc = { revl_proc: 1, owner: { pid: process.pid, opened }, groups }
+  const dir = pathMod.dirname(sidecar)
+  try {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+    const tmp = pathMod.join(dir, '.tmp-' + process.pid + '-' + (++tmpSeq) + '-' +
+      Math.random().toString(36).slice(2) + '.pgids')
+    fs.writeFileSync(tmp, JSON.stringify(doc), { flag: 'wx', mode: 0o600 })
+    fs.renameSync(tmp, sidecar)
+  } catch (e) {
+    process.stderr.write('revl: process sidecar ' + sidecar + ' not updated (' +
+      (e.code || e.message) + ')\n')
+  }
+}
+
+function dropSidecar() {
+  if (!sidecar) return
+  try { fs.unlinkSync(sidecar) } catch (e) {}
+  try { fs.rmdirSync(pathMod.dirname(sidecar)) } catch (e) {}
+}
 
 const signum = (name) => (name ? constants.signals[name] || 0 : 0)
 function killpg(pgid, sig) {
@@ -290,6 +348,7 @@ class Stream {
 function launch(p) {
   return new Promise((resolve) => {
     let proc
+    const before = Date.now()
     try {
       proc = spawn(p.program, p.argv.slice(1), {
         argv0: p.argv[0], cwd: p.cwd, env: p.env, detached: true, shell: false,
@@ -309,6 +368,7 @@ function launch(p) {
       const c = {
         id: nextId++, proc, pgid: proc.pid, argv0: p.argv[0], started: Date.now(),
         timedOut: false, exit: null, endedMs: 0,
+        program: p.program, before, spawnedAt: Date.now(),
       }
       c.out = new Stream(proc.stdout)
       c.err = new Stream(p.mergeErr ? null : proc.stderr)
@@ -325,6 +385,7 @@ function launch(p) {
         killpg(c.pgid, 'SIGKILL')
       }, p.timeoutMs)
       children.set(c.id, c)
+      writeSidecar()
       resolve({ child: c })
     })
   })
@@ -353,6 +414,7 @@ async function runOne(p) {
   killpg(c.pgid, 'SIGKILL')
   await Promise.all([c.out.settle(drainGrace), c.err.settle(drainGrace)])
   children.delete(c.id)
+  writeSidecar()
   return ok(outcome(c), 0, true)
 }
 
@@ -391,7 +453,10 @@ async function close() {
   }
   await Promise.all(all.map((c) => Promise.race([c.exited, sleep(closeGrace)])))
   children.clear()
-  return live.map(({ c, leader }) => ({ pgid: c.pgid, argv0: c.argv0, leader }))
+  dropSidecar()
+  return live.map(({ c, leader }) => noSidecar
+    ? { pgid: c.pgid, argv0: c.argv0, leader, noSidecar }
+    : { pgid: c.pgid, argv0: c.argv0, leader })
 }
 
 async function handle(m) {
@@ -419,7 +484,7 @@ async function handle(m) {
       const o = outcome(c)
       // A finished child is forgotten, its buffers with it, unless members of
       // its group are still alive: then the close needs it for the residue check.
-      if (!alive(c.pgid)) children.delete(c.id)
+      if (!alive(c.pgid)) { children.delete(c.id); writeSidecar() }
       return ok(o, c.id, true)
     }
     case 'read_out': {
@@ -487,6 +552,111 @@ function refused(why: string): Raw {
 // Slack past a command's own bound for the worker to kill, drain and answer.
 const SLACK_MS = CLOSE_GRACE_MS + DRAIN_GRACE_MS + 5000
 
+// ------------------------------------------------------------ the pgid sidecar
+
+export const SIDECAR_SUFFIX = '.pgids'
+let sessions = 0
+
+/** `revl/proc` under the user's state directory (`$XDG_STATE_HOME`, else
+ * `~/.local/state`). */
+export function stateDir(): string {
+  const state = process.env.XDG_STATE_HOME || path.join(os.homedir(), '.local', 'state')
+  return path.join(state, 'revl', 'proc')
+}
+
+/** Why `dir` cannot hold a sidecar, or null; it is made (owner only) when
+ * missing. */
+function unusable(dir: string): string | null {
+  try {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+    const info = fs.lstatSync(dir)
+    const uid = typeof process.geteuid === 'function' ? process.geteuid() : info.uid
+    if (!info.isDirectory() || info.uid !== uid) return `${dir} is not a directory this user owns`
+    if (info.mode & 0o077) fs.chmodSync(dir, 0o700)   // owner only, as recover requires
+    fs.accessSync(dir, fs.constants.W_OK | fs.constants.X_OK)
+  } catch (e) {
+    return (e as Error).message
+  }
+  return null
+}
+
+/** `p` with every symlink resolved the way the kernel walks it: one component
+ * at a time from the root, each link's target read and walked in its place (a
+ * relative target from the link's real parent), `..` taken from the real
+ * path. A component that does not exist yet, and the rest after it, are
+ * appended as written, so a state directory not made yet is placed where its
+ * symlinked parents lead. A chain past 40 links is left as written (the
+ * kernel refuses it). The py table uses the same rule. It uses only its
+ * arguments, because its text is also the worker's copy (see WORKER). */
+function resolveExisting(fsm: typeof fs, pm: typeof path, p: string): string {
+  const pending = pm.resolve(p).split(pm.sep)
+  let resolved = pm.sep
+  let hops = 0
+  while (pending.length > 0) {
+    const name = pending.shift() as string
+    if (name === '' || name === '.') continue
+    if (name === '..') { resolved = pm.dirname(resolved); continue }
+    const candidate = pm.join(resolved, name)
+    let target: string | null = null
+    try { target = fsm.readlinkSync(candidate) } catch {}   // not a link, or not there yet
+    if (target !== null && hops < 40) {
+      hops += 1
+      if (pm.isAbsolute(target)) resolved = pm.sep
+      pending.unshift(...target.split(pm.sep))
+      continue
+    }
+    resolved = candidate
+  }
+  return resolved
+}
+
+/** Why the state directory is reachable from where the table's children or
+ * the program's file capability write (`cwdUnder`, the `REVL_FS_WORKSPACE`
+ * root), or null. A record there could be planted by them, so none is kept.
+ * The directory counts as inside a root when it is, written (normalised) or
+ * resolved, at or under that root written or resolved: a state home routed
+ * through a link inside the root is refused too. Checked when the table opens
+ * and by the worker before every sidecar write (a root set since the open);
+ * like `resolveExisting` its text is shared. */
+function containedWhy(fsm: typeof fs, pm: typeof path, dir: string, cwdUnder: string,
+                      workspace: string): string | null {
+  const written = pm.resolve(dir)
+  const state = resolveExisting(fsm, pm, dir)
+  const inside = (q: string, r: string): boolean =>
+    q === r || q.startsWith(r.endsWith(pm.sep) ? r : r + pm.sep)
+  const roots: [string, string][] = [['cwd_under', cwdUnder], ['the file workspace root', workspace]]
+  for (const [label, given] of roots) {
+    if (given === '') continue
+    for (const r of [...new Set([pm.resolve(given), resolveExisting(fsm, pm, given)])].sort()) {
+      for (const shown of [...new Set([state, written])]) {
+        if (inside(shown, r)) {
+          return 'the state directory ' + shown + ' is inside ' + label + ' ' + r +
+            ', where a record could be planted'
+        }
+      }
+    }
+  }
+  return null
+}
+
+const NO_SIDECAR = (why: string): string => `revl: process sidecar not written (${why}); ` +
+  'a crash would leave this table\'s children unreported\n'
+
+/** The table's sidecar file in `stateDir()`, and '' or why there is none. No
+ * file, with one line on stderr, when that directory cannot be used or is
+ * inside `cwdUnder` or the file workspace root. The sidecar is what recovery
+ * reads after a crash, not a gate. */
+function sidecarPath(cwdUnder: string): [string | null, string] {
+  const dir = stateDir()
+  const why = containedWhy(fs, path, dir, cwdUnder, process.env.REVL_FS_WORKSPACE ?? '') ??
+    unusable(dir)
+  if (why !== null) {
+    process.stderr.write(NO_SIDECAR(why))
+    return [null, why]
+  }
+  return [path.join(dir, `${process.pid}-${Date.now()}-${++sessions}${SIDECAR_SUFFIX}`), '']
+}
+
 // ------------------------------------------------------------------ the externs
 
 export function openTable(allow: Bound[], cwdUnder: string): Table {
@@ -495,6 +665,7 @@ export function openTable(allow: Bound[], cwdUnder: string): Table {
   if (root !== '' && !path.isAbsolute(root)) throw new Error(`cwd_under ${q(root)} is not an absolute path`)
   // resolved once, so the check in `plan` compares resolved paths
   if (root !== '') { try { root = fs.realpathSync(root) } catch { root = path.normalize(root) } }
+  const [sidecar, noSidecar] = sidecarPath(root)
   const counter = new Int32Array(new SharedArrayBuffer(4))
   const { port1, port2 } = new MessageChannel()
   const worker = new Worker(WORKER, {
@@ -503,11 +674,14 @@ export function openTable(allow: Bound[], cwdUnder: string): Table {
     // (`--input-type=module` would make it a module with no `require`)
     execArgv: [],
     workerData: { counter: counter.buffer, port: port2, bound: OUT_BOUND,
-                  closeGrace: CLOSE_GRACE_MS, drainGrace: DRAIN_GRACE_MS },
+                  closeGrace: CLOSE_GRACE_MS, drainGrace: DRAIN_GRACE_MS,
+                  sidecar, opened: Date.now() / 1000, cwdUnder: root },
+    // the worker reads REVL_FS_WORKSPACE as it is when it writes the sidecar
+    env: SHARE_ENV,
     transferList: [port2],
   })
   worker.unref()
-  const table: Table = { allow: checked, cwdUnder: root,
+  const table: Table = { allow: checked, cwdUnder: root, sidecar, noSidecar,
                          closed: false, worker, port: port1, counter, seq: 0 }
   // A worker that cannot start fails the row's activation here, by name,
   // rather than the first command later.
@@ -534,7 +708,10 @@ export function residueLine(r: ResidueRecord): string {
   const what = r.leader === 'running'
     ? 'was still running at teardown'
     : 'had ended, and its process group was still running at teardown'
-  return `child ${q(r.argv0)} (process group ${r.pgid}) ${what}; the group was killed`
+  const line = `child ${q(r.argv0)} (process group ${r.pgid}) ${what}; the group was killed`
+  return r.noSidecar
+    ? `${line}; this table kept no crash record (${r.noSidecar}), so \`revl recover --procs\` could not have found it`
+    : line
 }
 
 /** End every child: TERM to each live group, a grace period, KILL. A group
@@ -550,7 +727,9 @@ export function closeTable(table: Table): void {
     void table.worker.terminate()
     table.port.close()
   }
-  for (const r of killed) {
+  for (const k of killed) {
+    const why = k.noSidecar || table.noSidecar
+    const r = why ? { ...k, noSidecar: why } : k
     const line = residueLine(r)
     residue().push({ ...r, line })
     process.stderr.write(`revl: residue: ${line}\n`)
