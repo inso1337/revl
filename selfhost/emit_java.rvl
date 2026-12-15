@@ -3075,8 +3075,12 @@ fn stdlib_group_lines(name: Str) -> List[Str] {
     return [
       "private static long revlLength(String s) { return s.codePointCount(0, s.length()); }",
       "private static long revlLength(java.util.List<?> xs) { return xs.size(); }",
+      "// A Bytes value is a `byte[]`: its length is the byte count, never the",
+      "// identity text `[B@hash` that `String.valueOf(byte[])` would measure.",
+      "private static long revlLength(byte[] b) { return b.length; }",
       "private static long revlLength(Object x) {",
       "    if (x instanceof java.util.List<?>) { return ((java.util.List<?>) x).size(); }",
+      "    if (x instanceof byte[]) { return ((byte[]) x).length; }",
       "    String s = String.valueOf(x);",
       "    return s.codePointCount(0, s.length());",
       "}",
