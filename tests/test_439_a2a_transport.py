@@ -2488,7 +2488,7 @@ def _status_push(task_id, state):
 
 def _notify(ns, cfg, raw):
     return ns["_notify"](_push_id(cfg), {"token": cfg["token"]},
-                         {"body": {"$kind": "Text", "$value": raw}})
+                         {"body": raw.encode("utf-8")})
 
 
 def test_the_push_receiver_is_a_routed_endpoint(tmp_path):
@@ -2632,9 +2632,10 @@ def test_a_bad_push_token_is_401_and_deposits_nothing():
         cfg = _push_cfg(calls)
         pid = _push_id(cfg)
         resp = ns["_notify"](pid, {"token": "not-the-token"},
-                             {"body": {"$kind": "Text", "$value": json.dumps(
+                             {"body": json.dumps(
                                  {"statusUpdate": {"taskId": "t-42",
-                                                   "status": {"state": "completed"}}})}})
+                                                   "status": {"state": "completed"}}}
+                             ).encode("utf-8")})
         assert resp["status"] == 401
         # nothing was deposited: the poll crosses and sees the peer's working
         out = ns["_poll"]({"id": "t-42", "context": "c-1"})
@@ -2642,8 +2643,8 @@ def test_a_bad_push_token_is_401_and_deposits_nothing():
         assert len(calls) == 2
         # an unknown push id is the same refusal
         resp = ns["_notify"]("unknown", {"token": cfg["token"]},
-                             {"body": {"$kind": "Text", "$value": _status_push(
-                                 "t-42", "completed")}})
+                             {"body": _status_push(
+                                 "t-42", "completed").encode("utf-8")})
         assert resp["status"] == 401
 
 
@@ -2941,8 +2942,8 @@ def test_the_token_is_compared_in_constant_time_and_a_non_ascii_one_is_401():
         cfg = _push_cfg(calls)
         for tok in ("\u00e9\u00e9", "", None, cfg["token"] + "x", cfg["token"][:-1]):
             resp = ns["_notify"](_push_id(cfg), {"token": tok},
-                                 {"body": {"$kind": "Text",
-                                           "$value": _status_push("t-42", "working")}})
+                                 {"body": _status_push(
+                                     "t-42", "working").encode("utf-8")})
             assert resp["status"] == 401, tok
 
 

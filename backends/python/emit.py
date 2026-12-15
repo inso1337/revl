@@ -1992,6 +1992,16 @@ def _render_builtin(method, target: str, args: list, recv: str | None = None) ->
     # agrees on (#3265).
     if method == "trim":
         return f'({target}).strip(" \\t\\n\\r")'
+    # The UTF-8 pair (issue #3540, docs/stdlib-2.0.md §Bytes.text). `text`
+    # decodes with "replace", one U+FFFD per ill-formed subsequence, which is
+    # the rule the ts tier's TextDecoder follows. `bytes` goes through UTF-16
+    # first so a lone surrogate becomes U+FFFD as TextEncoder makes it, where a
+    # plain `encode("utf-8")` would raise.
+    if method == "text":
+        return f'({target}).decode("utf-8", "replace")'
+    if method == "bytes":
+        return (f'({target}).encode("utf-16-le", "surrogatepass")'
+                f'.decode("utf-16-le", "replace").encode("utf-8")')
     # The Map value type (docs/stdlib-2.0.md §Map): a python dict, copied
     # on write — `{**m, k: v}` IS the persistent set.
     if method == "set":
