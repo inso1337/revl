@@ -1240,6 +1240,10 @@ def extract_and_normalize(program, taint_strict: bool = False) -> TaintModel:
                     # marked at the same crossing (admission-only; see there).
                     model.secret_receivers.setdefault(method.name, set()).add(i)
                     secret_indices.add(i)
+                    # issue #3611: the written type, for `encode` (see
+                    # `_fnparam_setter`)
+                    method.written_secret = dict(getattr(method, "written_secret", {}))
+                    method.written_secret[i] = ptype
                 if routed:
                     # a declared qualifier states what the value IS, so it keeps
                     # its own label; the route is what makes it reachable, and it
@@ -1523,6 +1527,12 @@ def _warn_on_literal_secret_default(comp, cfield) -> None:
 
 def _fnparam_setter(param):
     def setter(value):
+        # issue #3611: the written type is kept where it mentions `Secret`, so
+        # `encode` can refuse an operand declared with a NESTED secret
+        # (`List[Secret[Str]]`), which mints no taint (only the outermost
+        # qualifier does)
+        if mentions_secret(param.type) and not hasattr(param, "written_secret"):
+            param.written_secret = param.type
         param.type = value
     return setter
 
@@ -2388,6 +2398,21 @@ class _FlowChecker:
             plain=_plain("G-SECRET", "flow", sink_name),
         )
 
+    def _refuse_codec_secret(self, value: Taint, node) -> None:
+        """Issue #3611: `encode` of a value that carries a secret. The flow
+        twin of the lowering's G-SECRET (a declared `Secret[_]` member)."""
+        chain = " -> ".join(value.via + ("encode",)) if value.via else "encode"
+        subject = value.via[0] if value.via else "the value"
+        raise RevlError(
+            self.filename, self._line_of(node),
+            f"`encode` of `{subject}` writes a secret as plain JSON; a secret "
+            "value is never read from or written to plain JSON",
+            hint="leave the secret out of the value you encode, and carry it "
+                 f"beside it (docs/stdlib-json.md). The path is {chain}.",
+            code="G-SECRET", category="taint-secret",
+            plain=_plain("G-SECRET", "codec", subject),
+        )
+
     def _refuse_confidential(self, sink_name: str, kind: str, index: int | None,
                              arg_taint: Taint, node) -> None:
         """A `Secret[T]` value (origin `confidential`, item 256 Slice 3) has
@@ -2721,6 +2746,17 @@ class _FlowChecker:
             if fname in target.fields:
                 return target.fields[fname]
             return Taint(target.origins, target.via)
+
+        # issue #3611: `encode v` writes `v` as plain JSON, a disclosure no
+        # declared receiver admits, so a value carrying a bound secret or a
+        # `Secret[T]` (confidential) origin is refused here, wherever it came
+        # from (a parameter, a `let`, a constructor, a container). The result
+        # is a plain JSON value with the operand's taint.
+        if kind == "encode":
+            value = self.taint_of(node.get("value"), env)
+            if _carries_secret(value) or _carries_confidential(value):
+                self._refuse_codec_secret(value, node)
+            return value
 
         # `endorse(...)` lowers to a marker node (Decision 3.2): its result is
         # declassified — trusted — and the audited downgrade is recorded.

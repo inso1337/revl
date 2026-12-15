@@ -12985,6 +12985,33 @@ def _refuse_validated_emissions(ir: dict) -> None:
 
 
 
+def _refuse_codec(ir: dict) -> None:
+    """Issue #3611: `decode`/`encode` run on the py and ts tiers. This tier has
+    no codec runtime yet, so it refuses by name rather than emit a call to
+    nothing (the gate reports it as TIER_REFUSED)."""
+    def walk(node):
+        if isinstance(node, dict):
+            if node.get("kind") in ("decode", "encode") and "type" in node \
+                    and "value" in node:
+                return node["kind"]
+            for value in node.values():
+                found = walk(value)
+                if found:
+                    return found
+        elif isinstance(node, list):
+            for value in node:
+                found = walk(value)
+                if found:
+                    return found
+        return None
+
+    for section in ("functions", "tests", "components"):
+        form = walk(ir.get(section) if isinstance(ir, dict) else None)
+        if form:
+            raise EmitError(
+                f"`{form}` is not available on go yet: it runs on the py and "
+                f"ts tiers (docs/stdlib-json.md)")
+
 
 #: The refusals that read the WHOLE document and answer about the TIER rather
 #: than about one rendering path. A hole has no implementation to lower, a
@@ -13014,6 +13041,7 @@ _DOCUMENT_REFUSALS = (
     _refuse_deferred_emissions,
     _refuse_validated_emissions,
     _refuse_fault_tests,
+    _refuse_codec,
 )
 
 

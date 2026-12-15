@@ -1312,6 +1312,14 @@ def _expr(node: object, ctx: "_Ctx") -> str:
     if kind == "lit":
         return _literal(node.get("value"))
 
+    if kind in ("decode", "encode"):
+        # issue #3611: the runtime codec, handed the record/variant table the
+        # type reaches (a JSON literal: the specs are names and type strings)
+        type_name = node.get("type") or ""
+        table = json.dumps(_codec_types(type_name, ctx.types))
+        fn = "revlDecode" if kind == "decode" else "revlEncode"
+        return f"{fn}({_expr(node.get('value'), ctx)}, {_string(type_name)}, {table})"
+
     if kind == "fn":
         return _fn_call(node, ctx)
 
@@ -6450,6 +6458,67 @@ def _uses_bracket_frame(ir: dict) -> bool:
     return any(_has_bracket(c) for c in ir.get("components") or [])
 
 
+def _codec_types(type_name: str, types: dict) -> dict:
+    """The record/variant specs `type_name` reaches, by name (issue #3611). The
+    frontend refused a cyclic or inexpressible type, so the walk is finite."""
+    out: dict = {}
+
+    def walk(name: str) -> None:
+        if not name:
+            return
+        if "[" in name and name.endswith("]"):
+            depth, start = 0, name.index("[") + 1
+            for i in range(start, len(name) - 1):
+                ch = name[i]
+                if ch == "[":
+                    depth += 1
+                elif ch == "]":
+                    depth -= 1
+                elif ch == "," and depth == 0:
+                    walk(name[start:i].strip())
+                    start = i + 1
+            walk(name[start:-1].strip())
+            return
+        spec = types.get(name)
+        if name in out or not isinstance(spec, dict):
+            return
+        if spec.get("kind") == "record":
+            out[name] = {"kind": "record", "fields": dict(spec.get("fields") or {})}
+            for ftype in out[name]["fields"].values():
+                walk(ftype)
+        elif spec.get("kind") == "variant":
+            cases = [{"name": c.get("name"), "payload": c.get("payload")}
+                     for c in spec.get("cases") or []]
+            out[name] = {"kind": "variant", "cases": cases}
+            for case in cases:
+                walk(case["payload"] or "")
+
+    walk(type_name)
+    return out
+
+
+def _codec_imports(ir: dict) -> list:
+    """The runtime codec names a document's `decode`/`encode` nodes call
+    (issue #3611), in a fixed order; empty for a document with neither."""
+    found: set = set()
+
+    def walk(node) -> None:
+        if isinstance(node, dict):
+            if node.get("kind") == "decode" and "schema" in node:
+                found.add("revlDecode")
+            elif node.get("kind") == "encode" and "type" in node:
+                found.add("revlEncode")
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    for section in ("functions", "tests", "components"):
+        walk(ir.get(section))
+    return [name for name in ("revlDecode", "revlEncode") if name in found]
+
+
 def _runtime_imports(ir: dict, runtime_import: str, doc_ctx: "_Ctx") -> str:
     """The `import { ... } from '<runtime>'` line. `spawn` is added only when a
     spawn node is present (docs/design-v2-instances.md phase 2); the lifecycle
@@ -6482,6 +6551,8 @@ def _runtime_imports(ir: dict, runtime_import: str, doc_ctx: "_Ctx") -> str:
         names.append("realmLabel")
     if _uses_spawn(ir):
         names.append("spawn")
+    # issue #3611: `decode`/`encode` call the runtime codec
+    names += _codec_imports(ir)
     if _uses_lifecycle_tests(ir):
         # issue #3053: the lifecycle driver is the only code that calls these
         # runtime helpers, and it calls them on ITS OWN behalf, so each is

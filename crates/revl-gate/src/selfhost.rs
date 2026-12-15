@@ -1255,6 +1255,13 @@ pub struct TestSecs {
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct DecodeError {
+    path: String,
+    expected: String,
+    found: String,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RsCtx {
     vt: std::collections::HashMap<String, String>,
     fr: std::collections::HashMap<String, String>,
@@ -1466,6 +1473,12 @@ pub struct RecUpdN {
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct DecodeN {
+    ty: String,
+    e: Expr,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "$kind", content = "$value")]
 pub enum Expr {
     IntLit(String),
@@ -1491,6 +1504,8 @@ pub enum Expr {
     Hole(HoleN),
     RecUpd(Box<RecUpdN>),
     Asset(String),
+    Decode(Box<DecodeN>),
+    Encode(Box<UnN>),
     Bad(String),
 }
 
@@ -6099,6 +6114,8 @@ fn self_async_expr(e: Expr) -> String {
     Expr::Bad(_) => String::from(""),
     Expr::Bin(b) => { let b = *b; or2(self_async_expr(b.l.clone()), self_async_expr(b.r.clone())) },
     Expr::Un(u) => { let u = *u; self_async_expr(u.e.clone()) },
+    Expr::Decode(u) => { let u = *u; self_async_expr(u.e.clone()) },
+    Expr::Encode(u) => { let u = *u; self_async_expr(u.e.clone()) },
     Expr::Emit(u) => { let u = *u; self_async_expr(u.e.clone()) },
     Expr::Call(c) => { let c = *c; or2(self_async_expr(c.target.clone()), self_async_exprs(&c.args, 0i64)) },
     Expr::Field(f) => { let f = *f; self_async_expr(f.target.clone()) },
@@ -7169,6 +7186,8 @@ fn calls_in(e: Expr, acc: Vec<String>) -> Vec<String> {
     Expr::Bad(_) => acc,
     Expr::Bin(b) => { let b = *b; calls_in(b.r.clone(), calls_in(b.l.clone(), acc.clone())) },
     Expr::Un(u) => { let u = *u; calls_in(u.e.clone(), acc.clone()) },
+    Expr::Decode(u) => { let u = *u; calls_in(u.e.clone(), acc.clone()) },
+    Expr::Encode(u) => { let u = *u; calls_in(u.e.clone(), acc.clone()) },
     Expr::Emit(u) => { let u = *u; calls_in(u.e.clone(), acc.clone()) },
     Expr::Call(c) => { let c = *c; call_calls(c.target.clone(), &c.args, acc.clone()) },
     Expr::Field(f) => { let f = *f; calls_in(f.target.clone(), acc.clone()) },
@@ -7267,6 +7286,8 @@ fn acalls_in(e: Expr, sl: std::collections::HashMap<String, Vec<i64>>, acc: Vec<
     Expr::Bad(_) => acc,
     Expr::Bin(b) => { let b = *b; acalls_in(b.r.clone(), sl.clone(), acalls_in(b.l.clone(), sl.clone(), acc.clone())) },
     Expr::Un(u) => { let u = *u; acalls_in(u.e.clone(), sl.clone(), acc.clone()) },
+    Expr::Decode(u) => { let u = *u; acalls_in(u.e.clone(), sl.clone(), acc.clone()) },
+    Expr::Encode(u) => { let u = *u; acalls_in(u.e.clone(), sl.clone(), acc.clone()) },
     Expr::Emit(u) => { let u = *u; acalls_in(u.e.clone(), sl.clone(), acc.clone()) },
     Expr::Call(c) => { let c = *c; acall_calls(c.target.clone(), &c.args, sl.clone(), acc.clone()) },
     Expr::Field(f) => { let f = *f; acalls_in(f.target.clone(), sl.clone(), acc.clone()) },
@@ -7700,6 +7721,8 @@ fn expr_has_emit(e: Expr) -> bool {
     Expr::Bad(_) => false,
     Expr::Bin(b) => { let b = *b; (expr_has_emit(b.l.clone()) || expr_has_emit(b.r.clone())) },
     Expr::Un(u) => { let u = *u; if (u.op == "try") { false } else { expr_has_emit(u.e.clone()) } },
+    Expr::Decode(u) => { let u = *u; expr_has_emit(u.e.clone()) },
+    Expr::Encode(u) => { let u = *u; expr_has_emit(u.e.clone()) },
     Expr::Emit(u) => { let u = *u; true },
     Expr::Call(c) => { let c = *c; (expr_has_emit(c.target.clone()) || exprs_have_emit(&c.args, 0i64)) },
     Expr::Field(f) => { let f = *f; expr_has_emit(f.target.clone()) },
@@ -10237,6 +10260,8 @@ fn walk_expr(e: Expr, marked: bool, cx: Ctx, a: Ac) -> Ac {
     Expr::Bad(_) => a,
     Expr::Bin(b) => { let b = *b; walk_expr(b.r.clone(), marked, cx.clone(), walk_expr(b.l.clone(), marked, cx.clone(), a.clone())) },
     Expr::Un(u) => { let u = *u; if (u.op == "try") { ac_refuse(a.clone(), String::from("T1"), try_component_msg()) } else { walk_expr(u.e.clone(), marked, cx.clone(), a.clone()) } },
+    Expr::Decode(u) => { let u = *u; walk_expr(u.e.clone(), marked, cx.clone(), a.clone()) },
+    Expr::Encode(u) => { let u = *u; walk_expr(u.e.clone(), marked, cx.clone(), a.clone()) },
     Expr::Emit(u) => { let u = *u; if (cx.emitPos == "args") { ac_refuse(a.clone(), String::from("G4"), nested_emit_msg()) } else { appr_check(u.e.clone(), "", cx.clone(), walk_expr(u.e.clone(), true, ctx_emit_pos(cx.clone(), emit_head_pos(marked, cx.clone())), a.clone())) } },
     Expr::Call(c) => { let c = *c; call_check(c.target.clone(), &c.args, marked, cx.clone(), a.clone()) },
     Expr::Field(f) => { let f = *f; field_check(f.target.clone(), marked, cx.clone(), a.clone()) },
@@ -12517,6 +12542,8 @@ fn ct_scan(e: Expr, cx: Ctx, env: Vec<Bind>) -> String {
     Expr::Bad(_) => String::from(""),
     Expr::Bin(b) => { let b = *b; ct_exprs(&(vec![b.l.clone(), b.r.clone()]), 0i64, cx.clone(), env.clone()) },
     Expr::Un(u) => { let u = *u; ct_scan(u.e.clone(), cx.clone(), env.clone()) },
+    Expr::Decode(u) => { let u = *u; ct_scan(u.e.clone(), cx.clone(), env.clone()) },
+    Expr::Encode(u) => { let u = *u; ct_scan(u.e.clone(), cx.clone(), env.clone()) },
     Expr::Emit(u) => { let u = *u; ct_scan(u.e.clone(), cx.clone(), env.clone()) },
     Expr::Call(c) => { let c = *c; ct_call(c.clone(), cx.clone(), env.clone()) },
     Expr::Field(f) => { let f = *f; ct_scan(f.target.clone(), cx.clone(), env.clone()) },
@@ -13032,6 +13059,8 @@ fn reach_scan(e: Expr, cx: Ctx, cr: bool, a: ReachAcc) -> ReachAcc {
     Expr::Bad(_) => a,
     Expr::Bin(b) => { let b = *b; reach_scan(b.r.clone(), cx.clone(), cr, reach_scan(b.l.clone(), cx.clone(), cr, a.clone())) },
     Expr::Un(u) => { let u = *u; reach_scan(u.e.clone(), cx.clone(), cr, a.clone()) },
+    Expr::Decode(u) => { let u = *u; reach_scan(u.e.clone(), cx.clone(), cr, a.clone()) },
+    Expr::Encode(u) => { let u = *u; reach_scan(u.e.clone(), cx.clone(), cr, a.clone()) },
     Expr::Emit(u) => { let u = *u; reach_scan(u.e.clone(), cx.clone(), cr, a.clone()) },
     Expr::Call(c) => { let c = *c; reach_call(c.target.clone(), &c.args, cx.clone(), cr, a.clone()) },
     Expr::Field(f) => { let f = *f; reach_scan(f.target.clone(), cx.clone(), cr, a.clone()) },
@@ -13197,6 +13226,8 @@ fn leaky_scan(e: Expr, coerced: bool, cx: Ctx, cr: bool) -> String {
     Expr::Bad(_) => String::from(""),
     Expr::Bin(b) => { let b = *b; or2(leaky_scan(b.l.clone(), false, cx.clone(), cr), leaky_scan(b.r.clone(), false, cx.clone(), cr)) },
     Expr::Un(u) => { let u = *u; leaky_scan(u.e.clone(), false, cx.clone(), cr) },
+    Expr::Decode(u) => { let u = *u; leaky_scan(u.e.clone(), false, cx.clone(), cr) },
+    Expr::Encode(u) => { let u = *u; leaky_scan(u.e.clone(), false, cx.clone(), cr) },
     Expr::Emit(u) => { let u = *u; leaky_scan(u.e.clone(), false, cx.clone(), cr) },
     Expr::Call(c) => { let c = *c; leaky_call(c.target.clone(), &c.args, cx.clone(), cr) },
     Expr::Field(f) => { let f = *f; leaky_scan(f.target.clone(), false, cx.clone(), cr) },
@@ -13303,6 +13334,8 @@ fn lc_scan(e: Expr, coerced: bool, k: LcK, cx: Ctx) -> String {
     Expr::Bad(_) => String::from(""),
     Expr::Bin(b) => { let b = *b; lc_or(lc_scan(b.l.clone(), false, k.clone(), cx.clone()), lc_scan(b.r.clone(), false, k.clone(), cx.clone())) },
     Expr::Un(u) => { let u = *u; lc_scan(u.e.clone(), false, k.clone(), cx.clone()) },
+    Expr::Decode(u) => { let u = *u; lc_scan(u.e.clone(), false, k.clone(), cx.clone()) },
+    Expr::Encode(u) => { let u = *u; lc_scan(u.e.clone(), false, k.clone(), cx.clone()) },
     Expr::Emit(u) => { let u = *u; lc_scan(u.e.clone(), false, k.clone(), cx.clone()) },
     Expr::Call(c) => { let c = *c; lc_call(c.target.clone(), &c.args, k.clone(), cx.clone()) },
     Expr::Field(f) => { let f = *f; lc_scan(f.target.clone(), false, k.clone(), cx.clone()) },
@@ -13453,6 +13486,8 @@ fn col_values(e: Expr, names: &[String], acc: Vec<String>) -> Vec<String> {
     Expr::Bad(_) => acc,
     Expr::Bin(b) => { let b = *b; col_values(b.r.clone(), names, col_values(b.l.clone(), names, acc.clone())) },
     Expr::Un(u) => { let u = *u; col_values(u.e.clone(), names, acc.clone()) },
+    Expr::Decode(u) => { let u = *u; col_values(u.e.clone(), names, acc.clone()) },
+    Expr::Encode(u) => { let u = *u; col_values(u.e.clone(), names, acc.clone()) },
     Expr::Emit(u) => { let u = *u; col_values(u.e.clone(), names, acc.clone()) },
     Expr::Call(c) => { let c = *c; col_call(c.target.clone(), &c.args, names, acc.clone()) },
     Expr::Field(f) => { let f = *f; col_values(f.target.clone(), names, acc.clone()) },
@@ -13629,6 +13664,8 @@ fn acq_in(e: Expr) -> String {
     Expr::Bad(_) => String::from(""),
     Expr::Bin(b) => { let b = *b; or2(acq_in(b.l.clone()), acq_in(b.r.clone())) },
     Expr::Un(u) => { let u = *u; acq_in(u.e.clone()) },
+    Expr::Decode(u) => { let u = *u; acq_in(u.e.clone()) },
+    Expr::Encode(u) => { let u = *u; acq_in(u.e.clone()) },
     Expr::Emit(u) => { let u = *u; acq_in(u.e.clone()) },
     Expr::Call(c) => { let c = *c; acq_call(c.target.clone(), &c.args) },
     Expr::Field(f) => { let f = *f; acq_in(f.target.clone()) },
@@ -17660,6 +17697,8 @@ fn ext_expr_verdict(e: Expr, nm: &str, slot: &str, bound: bool, declared: &[Stri
     Expr::Bad(_) => String::from(""),
     Expr::Bin(b) => { let b = *b; ext_first(&(vec![ext_expr_verdict(b.l.clone(), nm, slot, bound, declared), ext_expr_verdict(b.r.clone(), nm, slot, bound, declared)])) },
     Expr::Un(u) => { let u = *u; ext_expr_verdict(u.e.clone(), nm, slot, bound, declared) },
+    Expr::Decode(u) => { let u = *u; ext_expr_verdict(u.e.clone(), nm, slot, bound, declared) },
+    Expr::Encode(u) => { let u = *u; ext_expr_verdict(u.e.clone(), nm, slot, bound, declared) },
     Expr::Emit(u) => { let u = *u; ext_expr_verdict(u.e.clone(), nm, slot, bound, declared) },
     Expr::Call(c) => { let c = *c; ext_first(&(vec![ext_head_verdict(c.target.clone(), nm, slot, declared), ext_exprs_verdict(&c.args, 0i64, nm, slot, bound, declared)])) },
     Expr::Field(f) => { let f = *f; ext_expr_verdict(f.target.clone(), nm, slot, bound, declared) },
@@ -24723,6 +24762,12 @@ fn sg_primary(ts: Vec<Token>, i: i64) -> SgR {
         if ((t.text == "asset") && (n == "string")) {
             return sg_ok((i).checked_add(2i64).expect("revl: Int overflow"));
         }
+        if ((t.text == "decode") && (n == "ident")) {
+            return sg_unk();
+        }
+        if ((t.text == "encode") && (((((((n == "ident") || (n == "{")) || (n == "string")) || (n == "template")) || (n == "int")) || (n == "float")) || ((n == "kw") && contains__m2(&(vec![String::from("true"), String::from("false"), String::from("config")]), &tkc(&ts, (i).checked_add(1i64).expect("revl: Int overflow")).text)))) {
+            return sg_unk();
+        }
     }
     if sg_name(&ts, i) {
         if atk(&ts, (i).checked_add(1i64).expect("revl: Int overflow"), "=>") {
@@ -27529,6 +27574,8 @@ fn taint_expr_mentions(e: Expr, bn: &str) -> bool {
     Expr::Bad(_) => false,
     Expr::Bin(b) => { let b = *b; (taint_expr_mentions(b.l.clone(), bn) || taint_expr_mentions(b.r.clone(), bn)) },
     Expr::Un(u) => { let u = *u; taint_expr_mentions(u.e.clone(), bn) },
+    Expr::Decode(u) => { let u = *u; taint_expr_mentions(u.e.clone(), bn) },
+    Expr::Encode(u) => { let u = *u; taint_expr_mentions(u.e.clone(), bn) },
     Expr::Emit(u) => { let u = *u; taint_expr_mentions(u.e.clone(), bn) },
     Expr::Call(c) => { let c = *c; (taint_expr_mentions(c.target.clone(), bn) || taint_exprs_mention(&c.args, 0i64, bn)) },
     Expr::Field(f) => { let f = *f; taint_expr_mentions(f.target.clone(), bn) },
@@ -27599,6 +27646,8 @@ fn taint_witness_receiver(e: Expr, ds: &[TaintDecl]) -> bool {
     Expr::Bad(_) => false,
     Expr::Bin(b) => { let b = *b; (taint_witness_receiver(b.l.clone(), ds) || taint_witness_receiver(b.r.clone(), ds)) },
     Expr::Un(u) => { let u = *u; taint_witness_receiver(u.e.clone(), ds) },
+    Expr::Decode(u) => { let u = *u; taint_witness_receiver(u.e.clone(), ds) },
+    Expr::Encode(u) => { let u = *u; taint_witness_receiver(u.e.clone(), ds) },
     Expr::Emit(u) => { let u = *u; taint_witness_receiver(u.e.clone(), ds) },
     Expr::Call(c) => { let c = *c; ((taint_call_receiver(c.clone(), ds) || taint_witness_receiver(c.target.clone(), ds)) || taint_witness_receivers(&c.args, 0i64, ds)) },
     Expr::Field(f) => { let f = *f; taint_witness_receiver(f.target.clone(), ds) },
@@ -30058,8 +30107,38 @@ fn cir_expr(e: Expr, sc: Vec<Bind>, hostSc: &[String], cx: CCtx) -> IrRes {
     Expr::OptField(f) => { let f = *f; cir_opt_field(f.clone(), sc.clone(), hostSc, cx.clone()) },
     Expr::OptCall(c) => { let c = *c; cir_opt_call(c.clone(), sc.clone(), hostSc, cx.clone()) },
     Expr::Arrow(a) => { let a = *a; cir_arrow(a, sc.clone(), hostSc, cx.clone()) },
+    Expr::Decode(u) => { let u = *u; cir_decode(u.clone(), sc.clone(), hostSc, cx.clone()) },
+    Expr::Encode(u) => { let u = *u; cir_encode(u.clone(), sc.clone(), hostSc, cx.clone()) },
     _ => mk_irres(false, String::from("")),
 };
+}
+
+fn cir_decode(u: DecodeN, sc: Vec<Bind>, hostSc: &[String], cx: CCtx) -> IrRes {
+    let ty = alias_subst(u.ty.clone(), cx.al.clone());
+    let schema = mget_str(cx.al.clone(), String::from("@schema:").revl_concat(&ty));
+    if (schema == "") {
+        return mk_irres(false, String::from(""));
+    }
+    let ve = cir_expr(u.e.clone(), sc.clone(), hostSc, cx.clone());
+    if (!ve.ok) {
+        return ve;
+    }
+    return mk_irres(true, (((((String::from("{\"kind\": \"decode\", \"type\": ").revl_concat(&jstr(&ty))).revl_concat(", \"schema\": ")).revl_concat(&schema)).revl_concat(", \"value\": ")).revl_concat(&ve.js)).revl_concat("}"));
+}
+
+fn cir_encode(u: UnN, sc: Vec<Bind>, hostSc: &[String], cx: CCtx) -> IrRes {
+    let ty = match u.e.clone() {
+    Expr::Var(n) => alias_subst(scope_ty(&sc, &n), cx.al.clone()),
+    _ => String::from(""),
+};
+    if ((!codec_encodable(ty.clone(), cx.al.clone())) || codec_reads_secret(u.e.clone(), cx.al.clone())) {
+        return mk_irres(false, String::from(""));
+    }
+    let ve = cir_expr(u.e.clone(), sc.clone(), hostSc, cx.clone());
+    if (!ve.ok) {
+        return ve;
+    }
+    return mk_irres(true, (((String::from("{\"kind\": \"encode\", \"type\": ").revl_concat(&jstr(&ty))).revl_concat(", \"value\": ")).revl_concat(&ve.js)).revl_concat("}"));
 }
 
 fn cir_arrow(a: ArrowN, sc: Vec<Bind>, hostSc: &[String], cx: CCtx) -> IrRes {
@@ -31614,6 +31693,8 @@ fn timer_expr_req(e: Expr, cx: CCtx) -> bool {
     Expr::Bad(_) => false,
     Expr::Bin(b) => { let b = *b; (timer_expr_req(b.r.clone(), cx.clone()) || timer_expr_req(b.l.clone(), cx.clone())) },
     Expr::Un(u) => { let u = *u; timer_expr_req(u.e.clone(), cx.clone()) },
+    Expr::Decode(u) => { let u = *u; timer_expr_req(u.e.clone(), cx.clone()) },
+    Expr::Encode(u) => { let u = *u; timer_expr_req(u.e.clone(), cx.clone()) },
     Expr::Emit(u) => { let u = *u; timer_expr_req(u.e.clone(), cx.clone()) },
     Expr::Call(c) => { let c = *c; timer_call_req(c.target.clone(), &c.args, cx.clone()) },
     Expr::Field(f) => { let f = *f; timer_expr_req(f.target.clone(), cx.clone()) },
@@ -32934,6 +33015,8 @@ fn infer(e: Expr, env: Vec<Bind>) -> String {
     Expr::Var(n) => if (tenv_get(&env, &n) != "") { tenv_get(&env, &n) } else { infer_bare_case(&n, &env) },
     Expr::Bin(b) => { let b = *b; binop_ty(&b.op, infer(b.l.clone(), env.clone()), infer(b.r.clone(), env.clone())) },
     Expr::Un(u) => { let u = *u; if (u.op == "!") { String::from("Bool") } else { if (u.op == "try") { try_payload(infer(u.e.clone(), env.clone())) } else { infer(u.e.clone(), env.clone()) } } },
+    Expr::Decode(u) => { let u = *u; (String::from("Result[").revl_concat(&u.ty)).revl_concat(", DecodeError]") },
+    Expr::Encode(u) => { let u = *u; String::from("Any") },
     Expr::Emit(u) => { let u = *u; String::from("") },
     Expr::Call(c) => { let c = *c; infer_call_ty(c, env.clone()) },
     Expr::Field(f) => { let f = *f; infer_field(infer(f.target.clone(), env.clone()), &f.name, &env) },
@@ -33217,6 +33300,8 @@ fn mt_in(e: Expr, sl: std::collections::HashMap<String, Vec<i64>>, poly: &[Strin
     Expr::Bad(_) => acc,
     Expr::Bin(b) => { let b = *b; mt_in(b.r.clone(), sl.clone(), poly, colored, mt_in(b.l.clone(), sl.clone(), poly, colored, acc.clone())) },
     Expr::Un(u) => { let u = *u; mt_in(u.e.clone(), sl.clone(), poly, colored, acc.clone()) },
+    Expr::Decode(u) => { let u = *u; mt_in(u.e.clone(), sl.clone(), poly, colored, acc.clone()) },
+    Expr::Encode(u) => { let u = *u; mt_in(u.e.clone(), sl.clone(), poly, colored, acc.clone()) },
     Expr::Emit(u) => { let u = *u; mt_in(u.e.clone(), sl.clone(), poly, colored, acc.clone()) },
     Expr::Call(c) => { let c = *c; mt_call(c.target.clone(), &c.args, sl.clone(), poly, colored, acc.clone()) },
     Expr::Field(f) => { let f = *f; mt_in(f.target.clone(), sl.clone(), poly, colored, acc.clone()) },
@@ -34316,7 +34401,7 @@ fn lir_expr(e: Expr, env: Vec<Bind>, al: std::collections::HashMap<String, Strin
     Expr::NullLit => String::from("{\"kind\":\"lit\",\"value\":null}"),
     Expr::Var(n) => if ((((tagged_case_adt(&env, &n) != "") && (tenv_get(&env, &(String::from("payload ").revl_concat(&n))) == "")) && (!tagged_case_adt(&env, &n).revl_starts_with("Result"))) && (!tagged_case_adt(&env, &n).revl_starts_with("Opt"))) { lir_adt(&tagged_case_adt(&env, &n), &n, &(vec![]), env.clone(), al.clone()) } else { (String::from("{\"kind\":\"var\",\"name\":").revl_concat(&jstr(&(if (tenv_get(&env, &local_key(&n)) != "") { predeclared_mangle(n.clone()) } else { n.clone() })))).revl_concat("}") },
     Expr::Bin(b) => { let b = *b; lir_bin(b, env.clone(), al.clone()) },
-    Expr::Un(u) => { let u = *u; lir_un(u, env.clone(), al.clone()) },
+    Expr::Un(u) => { let u = *u; lir_un(u.clone(), env.clone(), al.clone()) },
     Expr::Emit(u) => { let u = *u; String::from("{\"kind\":\"bad\"}") },
     Expr::Call(c) => { let c = *c; lir_call(c.target.clone(), &c.args, env.clone(), al.clone()) },
     Expr::Field(f) => { let f = *f; lir_field(f.clone(), env.clone(), al.clone()) },
@@ -34332,9 +34417,134 @@ fn lir_expr(e: Expr, env: Vec<Bind>, al: std::collections::HashMap<String, Strin
     Expr::RecUpd(r) => { let r = *r; (((String::from("{\"kind\":\"record_update\",\"base\":").revl_concat(&lir_expr(r.base.clone(), env.clone(), al.clone()))).revl_concat(",\"updates\":[")).revl_concat(&lir_updates(&r.upds, 0i64, String::from(""), env.clone(), al.clone()))).revl_concat("]}") },
     Expr::Hole(h) => hole_json(h, String::from(""), al.clone()),
     Expr::Asset(_) => String::from("{\"kind\":\"bad\"}"),
+    Expr::Decode(u) => { let u = *u; lir_decode(&alias_subst(u.ty.clone(), al.clone()), u.e.clone(), env.clone(), al.clone()) },
+    Expr::Encode(u) => { let u = *u; if ((!codec_encodable(infer(u.e.clone(), env.clone()), al.clone())) || codec_reads_secret(u.e.clone(), al.clone())) { String::from("{\"kind\":\"bad\"}") } else { (((String::from("{\"kind\":\"encode\",\"type\":").revl_concat(&jstr(&infer(u.e.clone(), env.clone())))).revl_concat(",\"value\":")).revl_concat(&lir_expr(u.e.clone(), env.clone(), al.clone()))).revl_concat("}") } },
     Expr::Bad(m) => String::from("{\"kind\":\"bad\"}"),
     _ => unreachable!(),
 };
+}
+
+fn lir_decode(ty: &str, v: Expr, env: Vec<Bind>, al: std::collections::HashMap<String, String>) -> String {
+    let schema = mget_str(al.clone(), String::from("@schema:").revl_concat(&ty));
+    if (schema == "") {
+        return String::from("{\"kind\":\"bad\"}");
+    }
+    return (((((String::from("{\"kind\":\"decode\",\"type\":").revl_concat(&jstr(ty))).revl_concat(",\"schema\":")).revl_concat(&schema)).revl_concat(",\"value\":")).revl_concat(&lir_expr(v, env, al))).revl_concat("}");
+}
+
+fn codec_encodable(ty: String, al: std::collections::HashMap<String, String>) -> bool {
+    if (ty == "") {
+        return false;
+    }
+    if sc_scalar(&ty) {
+        return true;
+    }
+    let p = ty_parse(ty.clone());
+    if ((p.head == "List") && (p.args.revl_length() == 1i64)) {
+        return codec_encodable((p.args)[(0i64) as usize].clone(), al);
+    }
+    if ((p.head == "Opt") && (p.args.revl_length() == 1i64)) {
+        return ((!sc_admits_null((p.args)[(0i64) as usize].clone())) && codec_encodable((p.args)[(0i64) as usize].clone(), al));
+    }
+    if ((p.head == "Map") && (p.args.revl_length() == 2i64)) {
+        return (((p.args)[(0i64) as usize] == "Str") && codec_encodable((p.args)[(1i64) as usize].clone(), al));
+    }
+    return al.contains_key(&String::from("@codec:").revl_concat(&ty));
+}
+
+fn codec_reads_secret(e: Expr, al: std::collections::HashMap<String, String>) -> bool {
+    let row = mget_str(al.clone(), String::from("@secrets"));
+    if (row == "") {
+        return false;
+    }
+    return reads_free(e, &(row.revl_split(",")), vec![]);
+}
+
+fn codec_secret_names(ts: Vec<Token>) -> Vec<String> {
+    let mut names: Vec<String> = vec![];
+    let mut k = 0i64;
+    while ((k).checked_add(2i64).expect("revl: Int overflow") < ts.revl_length()) {
+        if (((ts)[(k) as usize].kind == "ident") && ((ts)[((k).checked_add(1i64).expect("revl: Int overflow")) as usize].kind == ":")) {
+            let tr = type_at(ts.clone(), (k).checked_add(2i64).expect("revl: Int overflow"));
+            if ((tr.ty.revl_index_of("Secret[") >= 0i64) && (!contains__m2(&names, &(ts)[(k) as usize].text))) {
+                names.push((ts)[(k) as usize].text.clone());
+            }
+        }
+        if (((ts)[(k) as usize].text == "fn") && ((ts)[((k).checked_add(1i64).expect("revl: Int overflow")) as usize].kind == "ident")) {
+            let mut j = (k).checked_add(2i64).expect("revl: Int overflow");
+            while ((((j < ts.revl_length()) && ((ts)[(j) as usize].text != "->")) && ((ts)[(j) as usize].kind != "{")) && ((ts)[(j) as usize].kind != "=")) {
+                j = (j).checked_add(1i64).expect("revl: Int overflow");
+            }
+            if (((j).checked_add(1i64).expect("revl: Int overflow") < ts.revl_length()) && ((ts)[(j) as usize].text == "->")) {
+                let rt = type_at(ts.clone(), (j).checked_add(1i64).expect("revl: Int overflow"));
+                if ((rt.ty.revl_index_of("Secret[") >= 0i64) && (!contains__m2(&names, &(ts)[((k).checked_add(1i64).expect("revl: Int overflow")) as usize].text))) {
+                    names.push((ts)[((k).checked_add(1i64).expect("revl: Int overflow")) as usize].text.clone());
+                }
+            }
+        }
+        k = (k).checked_add(1i64).expect("revl: Int overflow");
+    }
+    if (names.revl_length() == 0i64) {
+        return names;
+    }
+    k = 0i64;
+    while ((k).checked_add(2i64).expect("revl: Int overflow") < ts.revl_length()) {
+        if ((((ts)[(k) as usize].text == "let") || ((ts)[(k) as usize].text == "var")) && ((ts)[((k).checked_add(1i64).expect("revl: Int overflow")) as usize].kind == "ident")) {
+            let mut j = (k).checked_add(2i64).expect("revl: Int overflow");
+            let mut hit = false;
+            while ((j < ts.revl_length()) && ((ts)[(j) as usize].line == (ts)[(k) as usize].line)) {
+                if (((ts)[(j) as usize].kind == "ident") && contains__m2(&names, &(ts)[(j) as usize].text)) {
+                    hit = true;
+                }
+                j = (j).checked_add(1i64).expect("revl: Int overflow");
+            }
+            if (hit && (!contains__m2(&names, &(ts)[((k).checked_add(1i64).expect("revl: Int overflow")) as usize].text))) {
+                names.push((ts)[((k).checked_add(1i64).expect("revl: Int overflow")) as usize].text.clone());
+            }
+        }
+        k = (k).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return names;
+}
+
+fn codec_schema_rows(ts: Vec<Token>, al: std::collections::HashMap<String, String>) -> std::collections::HashMap<String, String> {
+    let mut targets: Vec<String> = vec![];
+    let mut encodes = false;
+    let mut k = 0i64;
+    while ((k).checked_add(1i64).expect("revl: Int overflow") < ts.revl_length()) {
+        if ((((ts)[(k) as usize].kind == "ident") && ((ts)[(k) as usize].text == "decode")) && ((ts)[((k).checked_add(1i64).expect("revl: Int overflow")) as usize].kind == "ident")) {
+            let tr = type_at(ts.clone(), (k).checked_add(1i64).expect("revl: Int overflow"));
+            if (tr.ty != "") {
+                targets.push(alias_subst(tr.ty.clone(), al.clone()));
+            }
+        }
+        if (((ts)[(k) as usize].kind == "ident") && ((ts)[(k) as usize].text == "encode")) {
+            encodes = true;
+        }
+        k = (k).checked_add(1i64).expect("revl: Int overflow");
+    }
+    if ((targets.revl_length() == 0i64) && (!encodes)) {
+        return al;
+    }
+    let env = schema_env(ts.clone(), 0i64, std::collections::HashMap::new(), al.clone());
+    let mut out = al.clone();
+    if encodes {
+        let secrets = codec_secret_names(ts.clone());
+        if (secrets.revl_length() > 0i64) {
+            out.insert(String::from("@secrets"), secrets.revl_join(","));
+        }
+        for nm in { let mut ks: std::vec::Vec<String> = env.keys().cloned().collect(); ks.sort(); ks } {
+            if sc_expressible(nm.clone(), env.clone(), &(vec![])) {
+                out.insert(String::from("@codec:").revl_concat(&nm), String::from("1"));
+            }
+        }
+    }
+    for t in targets {
+        if ((!out.contains_key(&String::from("@schema:").revl_concat(&t))) && sc_expressible(t.clone(), env.clone(), &(vec![]))) {
+            out.insert(String::from("@schema:").revl_concat(&t), sc_json(t.clone(), env.clone(), &(vec![])));
+        }
+    }
+    return out;
 }
 
 fn apply_ret_markers(node: String, expected: String, actual: String) -> String {
@@ -38020,9 +38230,9 @@ pub fn lower_to_ir_refs_at(src: String, fname: String, rows: Vec<String>) -> Str
     let slots = async_slots_map(&pg.fns);
     let colored = async_colored(&pg.fns, slots.clone());
     let plan = mono_plan(&pg.fns, colored.clone(), slots.clone(), al.clone());
-    let alx = { let mut c = ({ let mut c = plan.al.clone(); c.insert(String::from("@srcfile"), fname.clone()); c }).clone(); c.insert(String::from("@srclines"), src.clone()); c };
+    let alx = codec_schema_rows(ts.clone(), { let mut c = ({ let mut c = plan.al.clone(); c.insert(String::from("@srcfile"), fname.clone()); c }).clone(); c.insert(String::from("@srclines"), src.clone()); c });
     let fnty = extern_callable_binds(ts.clone(), plan.al.clone(), if (plan.origins.revl_length() == 0i64) { vec![] } else { module_callable_fnty(ts.clone(), plan.al.clone()) });
-    let a = ir_walk(ts.clone(), 0i64, mk_iracc(String::from(""), String::from(""), false, false, plan.colored.clone(), slots.clone()), &fname, al.clone(), src_text(&src));
+    let a = ir_walk(ts.clone(), 0i64, mk_iracc(String::from(""), String::from(""), false, false, plan.colored.clone(), slots.clone()), &fname, codec_schema_rows(ts.clone(), al.clone()), src_text(&src));
     let ver = if a.v3 { String::from("3") } else { if a.v2 { String::from("2") } else { String::from("1") } };
     let fo = fns_walk(ts.clone(), 0i64, String::from(""), return_only_rows(ts.clone(), case_binds(ts.clone(), plan.al.clone()), plan.al.clone()), &plan.colored, own_program_summary(ts.clone()), alx.clone(), plan.monos.clone(), &plan.origins, &fnty, std::collections::HashMap::new());
     let taken = lift_taken(&ts);
@@ -43219,6 +43429,8 @@ pub fn render(e: Expr) -> String {
     Expr::Hole(h) => (((String::from("(hole ").revl_concat(&if (h.ty == "") { String::from("_") } else { h.ty.clone() })).revl_concat(" ")).revl_concat(&if (h.msg == "") { String::from("_") } else { h.msg.clone() })).revl_concat(")"),
     Expr::RecUpd(r) => { let r = *r; (((String::from("(update ").revl_concat(&render(r.base.clone()))).revl_concat(" ")).revl_concat(&render_inits(&r.upds))).revl_concat(")") },
     Expr::Asset(p) => (String::from("(asset ").revl_concat(&p)).revl_concat(")"),
+    Expr::Decode(dc) => { let dc = *dc; (((String::from("(decode ").revl_concat(&dc.ty)).revl_concat(" ")).revl_concat(&render(dc.e.clone()))).revl_concat(")") },
+    Expr::Encode(u) => { let u = *u; (String::from("(encode ").revl_concat(&render(u.e.clone()))).revl_concat(")") },
     Expr::Bad(m) => String::from("(bad)"),
     _ => unreachable!(),
 };
@@ -44288,6 +44500,27 @@ fn p_primary(ts: &[Token], i: i64, d: i64) -> PR {
             return bad(String::from("an `asset` path must be a plain string literal, not a `${...}` template"));
         }
         return PR { i: (i).checked_add(2i64).expect("revl: Int overflow"), e: Expr::Asset(tk(ts, (i).checked_add(1i64).expect("revl: Int overflow")).text) };
+    }
+    if (((t.kind == "ident") && (t.text == "decode")) && at(ts, (i).checked_add(1i64).expect("revl: Int overflow"), "ident")) {
+        let dty = p_type(ts, (i).checked_add(1i64).expect("revl: Int overflow"), (d).checked_add(1i64).expect("revl: Int overflow"));
+        if (!dty.ok) {
+            return bad(String::from("bad decode type"));
+        }
+        if (!(at(ts, dty.i, "ident") && (tk(ts, dty.i).text == "from"))) {
+            return bad(String::from("expected `from` after `decode <Type>`"));
+        }
+        let dv = p_expr_d(ts, (dty.i).checked_add(1i64).expect("revl: Int overflow"), (d).checked_add(1i64).expect("revl: Int overflow"));
+        if is_bad(dv.e.clone()) {
+            return dv;
+        }
+        return PR { i: dv.i, e: Expr::Decode(Box::new(DecodeN { ty: dty.ty.clone(), e: dv.e.clone() })) };
+    }
+    if (((t.kind == "ident") && (t.text == "encode")) && ((((((((at(ts, (i).checked_add(1i64).expect("revl: Int overflow"), "ident") || at(ts, (i).checked_add(1i64).expect("revl: Int overflow"), "string")) || at(ts, (i).checked_add(1i64).expect("revl: Int overflow"), "template")) || at(ts, (i).checked_add(1i64).expect("revl: Int overflow"), "int")) || at(ts, (i).checked_add(1i64).expect("revl: Int overflow"), "float")) || at(ts, (i).checked_add(1i64).expect("revl: Int overflow"), "{")) || at_kw(ts, (i).checked_add(1i64).expect("revl: Int overflow"), "true")) || at_kw(ts, (i).checked_add(1i64).expect("revl: Int overflow"), "false")) || at_kw(ts, (i).checked_add(1i64).expect("revl: Int overflow"), "config"))) {
+        let ev = p_unary(ts, (i).checked_add(1i64).expect("revl: Int overflow"), (d).checked_add(1i64).expect("revl: Int overflow"));
+        if is_bad(ev.e.clone()) {
+            return ev;
+        }
+        return PR { i: ev.i, e: Expr::Encode(Box::new(UnN { op: String::from("encode"), e: ev.e.clone() })) };
     }
     if (t.kind == "ident") {
         if at(ts, (i).checked_add(1i64).expect("revl: Int overflow"), "=>") {

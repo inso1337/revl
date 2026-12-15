@@ -14,6 +14,7 @@ Guarantee enforcement map (DESIGN.md §4):
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import copy
 import dataclasses
 import json
@@ -30,6 +31,7 @@ from .why import CHAIN, SET, TraceStep, WhyTrace
 from .typecheck import (
     ARROW_BODY_WHERE,
     CASES_KEY,
+    DECODE_ERROR_TYPE,
     _reject_float_literal_range,
     FN_HEAD,
     FNS_KEY,
@@ -97,8 +99,11 @@ from .decode_grammar import (
     decode_grammar_for,
     grammar_refusal_reason,
 )
+from .plain import plain as _plain
 from .type_schema import (
+    _JSON_TYPES as _SCHEMA_SCALARS,
     _parse_type as _schema_parse_type,
+    admits_json_null,
     expressibility_reason,
     fully_expressible,
     has_revl_stub,
@@ -138,6 +143,8 @@ from .parser import (
     ExprBin,
     ExprBlockArm,
     ExprCall,
+    ExprDecode,
+    ExprEncode,
     ExprEndorse,
     ExprField,
     ExprHole,
@@ -1597,6 +1604,7 @@ _ANNOTATION_FIELDS: dict[type, tuple[str, ...]] = {
     LetStmt: ("type",),                   # `let g: Handler = ...`
     ExprArrow: ("written_param_types", "written_returns"),  # `(v: Handler) => ...`
     ExprHole: ("type",),                  # `hole[Handler]`
+    ExprDecode: ("type",),                # `decode Handler from v` (issue #3611)
     HandoffStmt: ("state_type",),         # `handoff kv: Handler`
 }
 
@@ -2078,6 +2086,8 @@ def _fn_call_graph(program: Program) -> dict[str, set[str]]:
                 collect_expr(item)
         elif isinstance(expr, ExprArrow):
             collect_expr(expr.body)
+        elif isinstance(expr, (ExprDecode, ExprEncode)):
+            collect_expr(expr.value)
 
     def collect_stmt(stmt) -> None:
         if isinstance(stmt, LetStmt):
@@ -2453,6 +2463,11 @@ def _lower_fns(program: Program, filename: str, types: dict | None = None,
                                 f"duplicate parameter `{param.name}` in fn {decl.name}")
             scope[param.name] = False
             type_env[param.name] = marked
+        # issue #3611: the parameters declared with a `Secret` anywhere in
+        # their type, for `encode` (`_CODEC_SECRET_BINDERS`)
+        _CODEC_SECRET_BINDERS.set({
+            p.name: p.written_secret for p in decl.params
+            if getattr(p, "written_secret", None)})
         module_callables = program.fn_scopes.get(id(decl), default_callables)
         callables = body_callables.get(id(module_callables))
         if callables is None:
@@ -2479,6 +2494,7 @@ def _lower_fns(program: Program, filename: str, types: dict | None = None,
                                          expected_return=marked_returns,
                                          errors=errors)
             types.pop(TRY_SINK, None)
+        _CODEC_SECRET_BINDERS.set({})  # issue #3611: the table is this body's
         # A body that recovered past a refused statement is not judged for its
         # returns: the refused statement may have been the `return`, and an
         # abort never reached this check. A clean body's missing return is
@@ -2952,6 +2968,8 @@ def _mutable_free_vars(expr, scope: dict, bound: set[str] | None = None) -> set[
         for _, value in expr.updates:
             found |= _mutable_free_vars(value, scope, bound)
         return found
+    if isinstance(expr, (ExprDecode, ExprEncode)):
+        return _mutable_free_vars(expr.value, scope, bound)
     if isinstance(expr, ExprList):
         found = set()
         for item in expr.items:
@@ -5046,6 +5064,234 @@ def _validated_response_ir(name: str, returns: str | None, is_emission: bool,
             f"grammar for `{stripped}` despite passing both gates ({exc}; "
             f"renderer/predicate drift, item 513 §4)") from exc
     return {"response_schema": schema, "response_grammar": grammar}
+
+
+# Issue #3611: what to write instead, per shape the expressibility gate refuses,
+# for the `plain` sentence of a `decode`/`encode` refusal.
+_CODEC_FIX = {
+    "map_key": "JSON object keys are text, so key it by `Str`",
+    "result": "declare a named variant with one case for each outcome and use "
+              "it instead",
+    "null_opt": "JSON has one `null`, so its two empty states look the same; "
+                "declare a named variant that names each one",
+    "cycle": "a type that contains itself has no fixed JSON shape here; use a "
+             "type that does not refer back to itself",
+    "unknown": "use records, variants, lists, `Map[Str, _]`, `Opt` and the "
+               "basic types",
+}
+
+
+def _codec_walk(type_name: str | None, types: dict, where: str,
+                seen: frozenset, visit) -> tuple | None:
+    """Walk a surface type the way `type_schema.fully_expressible` does, naming
+    each position `<Record>.<member>` / `<Variant>.<Case>`, and return the first
+    `visit(type_name, where, seen)` answer that is not None. The walk stops at a
+    nominal already on the path, so it terminates on a cyclic type."""
+    found = visit(type_name, where, seen)
+    if found is not None or not type_name:
+        return found
+    head, args = _schema_parse_type(type_name)
+    if head in ("List", "Opt", "Map", "Result") and args:
+        for arg in args:
+            found = _codec_walk(arg, types, where, seen, visit)
+            if found is not None:
+                return found
+        return None
+    if type_name in seen:
+        return None
+    spec = types.get(type_name)
+    if not isinstance(spec, dict):
+        return None
+    inner = seen | {type_name}
+    if spec.get("kind") == "record":
+        for field, ftype in (spec.get("fields") or {}).items():
+            found = _codec_walk(ftype, types, f"{type_name}.{field}", inner, visit)
+            if found is not None:
+                return found
+    elif spec.get("kind") == "variant":
+        for case in spec.get("cases") or []:
+            if case.get("payload"):
+                found = _codec_walk(case["payload"], types,
+                                    f"{type_name}.{case.get('name')}", inner, visit)
+                if found is not None:
+                    return found
+    return None
+
+
+def _codec_secret(type_name: str, types: dict) -> tuple | None:
+    """The first `Secret[_]` position reachable from `type_name`, as
+    `(where, secret_type)`, or None."""
+    def visit(t, where, _seen):
+        head, args = _schema_parse_type(t)
+        return (where, t) if head == "Secret" and args else None
+    return _codec_walk(type_name, types, type_name, frozenset(), visit)
+
+
+def _codec_offender(type_name: str, types: dict) -> tuple[str, str, str]:
+    """`(where, offending_type, fix_kind)` for a type `fully_expressible`
+    refused: the first position the gate itself refuses, in its order."""
+    def visit(t, where, seen):
+        if not t:
+            return (where, "", "unknown")
+        head, args = _schema_parse_type(t)
+        if head == "Opt" and args and admits_json_null(args[0]):
+            return (where, t, "null_opt")
+        if head == "Map" and len(args) == 2 and args[0] != "Str":
+            return (where, t, "map_key")
+        if head == "Result" and len(args) == 2:
+            return (where, t, "result")
+        if head in ("List", "Opt", "Map") and args:
+            return None
+        if t in _SCHEMA_SCALARS:
+            return None
+        if t in seen:
+            return (where, t, "cycle")
+        if not isinstance(types.get(t), dict) \
+                or types[t].get("kind") not in ("record", "variant"):
+            return (where, t, "unknown")
+        return None
+    found = _codec_walk(type_name, types, type_name, frozenset(), visit)
+    return found or (type_name, type_name, "unknown")
+
+
+# issue #3611: the binders of the body being lowered whose WRITTEN type mentions
+# `Secret` (a parameter `xs: List[Secret[Str]]`, and a `let` that reads one),
+# name -> written type. The taint pass strips the qualifier off a parameter
+# before lowering and mints taint for the OUTERMOST `Secret[T]` alone, so a
+# nested secret reaches `encode` with no other trace; `_codec_secret_operand`
+# reads this table instead. Set per fn / provide-method body.
+_CODEC_SECRET_BINDERS: contextvars.ContextVar[dict] = contextvars.ContextVar(
+    "codec_secret_binders", default={})
+
+
+def _codec_secret_reads(node, found: list) -> None:
+    """Every binder name `node` reads (`ExprVar`), skipping a call's callee
+    name, which is a function, not a value."""
+    if isinstance(node, ExprVar):
+        found.append(node.name)
+        return
+    if isinstance(node, (list, tuple)):
+        for item in node:
+            _codec_secret_reads(item, found)
+        return
+    if not dataclasses.is_dataclass(node) or isinstance(node, type):
+        return
+    for field in dataclasses.fields(node):
+        if isinstance(node, ExprCall) and field.name == "callee" \
+                and isinstance(node.callee, ExprVar):
+            continue
+        _codec_secret_reads(getattr(node, field.name, None), found)
+
+
+def _codec_secret_operand(operand) -> tuple | None:
+    """`(binder, written type)` for the first binder the `encode` operand reads
+    whose written type mentions `Secret`, or None."""
+    binders = _CODEC_SECRET_BINDERS.get()
+    if not binders or operand is None:
+        return None
+    names: list = []
+    _codec_secret_reads(operand, names)
+    for name in names:
+        if name in binders:
+            return name, binders[name]
+    return None
+
+
+def _codec_note_let(name: str, value) -> None:
+    """A `let` that reads a secret-declared binder is one itself."""
+    found = _codec_secret_operand(value)
+    if found is not None:
+        _CODEC_SECRET_BINDERS.get()[name] = found[1]
+
+
+def _refuse_codec_word(name: str, filename: str, line: int) -> None:
+    """Issue #3611: `encode (x)`, `encode [x]` and `encode(x)` read `encode` as
+    an ordinary name (a call or an index), since `decode`/`encode` are keyword
+    forms only before an operand that cannot continue a name. With no such
+    name declared, say how the form is written instead of "not declared"."""
+    if name not in ("decode", "encode"):
+        return
+    shape = ("`decode T from v`" if name == "decode" else "`encode v`")
+    raise RevlError(
+        filename, line,
+        f"`{name}` is read here as a name, not as the {shape} form: the form "
+        "takes its operand after a space, and an operand in parentheses or "
+        "brackets reads as a call or an index",
+        hint=f"bind the operand to a name first (`let v = ...`), then write "
+             f"{shape} (docs/stdlib-json.md)",
+        code="G1", category="binding",
+        plain=_plain("G1", "codec_operand", name))
+
+
+def _codec_refusal(form: str, type_name: str | None, types: dict,
+                   filename: str, line: int, operand=None) -> None:
+    """Issue #3611: refuse a `decode`/`encode` whose type has no exact JSON
+    shape, with the `validated` gate's own wording (`expressibility_reason`),
+    or whose type reaches a `Secret[_]` member: a confidential value is never
+    read from or written to plain JSON. `decode` also needs `DecodeError`,
+    the record its `Err` arm carries, in scope."""
+    spec = types.get(DECODE_ERROR_TYPE)
+    if form == "decode" and not (
+            isinstance(spec, dict) and spec.get("kind") == "record"
+            and spec.get("fields") == {"path": "Str", "expected": "Str",
+                                       "found": "Str"}):
+        raise RevlError(
+            filename, line,
+            f"`decode {type_name}` returns `Result[{type_name}, "
+            f"{DECODE_ERROR_TYPE}]`, and `{DECODE_ERROR_TYPE}` from "
+            "stdlib/json.rvl is not in scope",
+            hint="import it beside the parse: `use \"stdlib/json.rvl\" "
+                 "{ json_parse, DecodeError }`",
+            code="T1", category="type-mismatch",
+            plain=_plain("T1", "codec_error", f"decode {type_name}"))
+    secret = _codec_secret(type_name or "", types)
+    subject = f"`{form}` of `{type_name}` reaches"
+    if secret is None and form == "encode":
+        # a binder declared with a `Secret` the erased type no longer shows
+        secret = _codec_secret_operand(operand)
+        subject = "`encode` reads"
+    if secret is not None:
+        where, secret_type = secret
+        raise RevlError(
+            filename, line,
+            f"{subject} `{where}`, a `{secret_type}`; "
+            "a secret value is never read from or written to plain JSON",
+            hint="leave the secret out of the type you decode or encode, and "
+                 "carry it beside the value (docs/stdlib-json.md)",
+            code="G-SECRET", category="taint-secret",
+            plain=_plain("G-SECRET", "codec", where))
+    if fully_expressible(type_name, types):
+        return
+    reason = expressibility_reason(type_name, types) or "is not expressible"
+    where, offending, fix = _codec_offender(type_name or "", types)
+    raise RevlError(
+        filename, line,
+        f"`{form}` has type `{type_name}`, which {reason}",
+        hint="`decode` and `encode` read and write the `validated` boundary's "
+             "JSON shape, and refuse a type that shape cannot hold exactly "
+             "(docs/stdlib-json.md)",
+        code="G4", category="validated",
+        plain=_plain("G4", "codec", where, type=offending or type_name,
+                     fix=_CODEC_FIX[fix]))
+
+
+def _codec_node(form: str, type_name: str | None, value: dict, types: dict,
+                filename: str, line: int, operand=None) -> dict:
+    """Issue #3611: the IR node for `decode T from v` / `encode v`. `decode`
+    carries the `validated` boundary's schema for `T`, so the two doors accept
+    the same documents (but for issue #4012, an `Opt[<variant>]` holding
+    `null`); a runtime reads `T` against the document's `types`."""
+    _codec_refusal(form, type_name, types, filename, line, operand)
+    if form == "encode":
+        return {"kind": "encode", "type": type_name, "value": value}
+    schema = json_schema_for(type_name, types, validated=True)
+    if has_revl_stub(schema):  # pragma: no cover - predicate/renderer drift
+        raise RevlError(
+            filename, line,
+            f"internal: `decode {type_name}` derived an unconstrained schema "
+            "despite passing the expressibility gate (renderer/predicate drift)")
+    return {"kind": "decode", "type": type_name, "schema": schema,
+            "value": value}
 
 
 def _validated_retry_ir(name: str, validated: bool, retry: int, filename: str,
@@ -7232,6 +7478,8 @@ def _scan_index_bounds(expr, lens: dict, filename: str) -> None:
             _scan_index_bounds(value, lens, filename)
     elif isinstance(expr, ExprEndorse):
         _scan_index_bounds(expr.expr, lens, filename)
+    elif isinstance(expr, (ExprDecode, ExprEncode)):
+        _scan_index_bounds(expr.value, lens, filename)
     elif isinstance(expr, Interp):
         for kind, part in expr.parts:
             if kind == "expr":
@@ -7523,6 +7771,7 @@ def _lower_pure_stmt(stmt, scope: dict, callables: set, alias_fns: dict, body: l
     type_env = type_env if type_env is not None else {}
     types = types if types is not None else {}
     if isinstance(stmt, LetStmt):
+        _codec_note_let(stmt.name, stmt.value)  # issue #3611
         if stmt.name in scope:
             raise RevlError(filename, stmt.line,
                             f"`{stmt.name}` is already declared in this function",
@@ -8283,6 +8532,17 @@ def _lower_pure_expr_node(expr, scope: dict, callables: set, alias_fns: dict,
                 hint="move the approval-gated endorse into the provide method, or "
                      "drop the `with` clause (item 246/249)")
         return _endorse_node(inner, expr, None)
+    if isinstance(expr, ExprDecode):
+        value = _lower_pure_expr(expr.value, scope, callables, alias_fns,
+                                 filename, type_env, types)
+        return _codec_node("decode", expr.type, value, types, filename,
+                           expr.line)
+    if isinstance(expr, ExprEncode):
+        value = _lower_pure_expr(expr.value, scope, callables, alias_fns,
+                                 filename, type_env, types)
+        return _codec_node("encode",
+                           infer_ast(expr.value, type_env, types, None),
+                           value, types, filename, expr.line, expr.value)
     # ADT construction (Result / user variants) lowers to a tagged `adt` node
     # (Opt's Some/None are not tagged — handled as identity/null downstream).
     _cases = types.get(CASES_KEY) or {}
@@ -8331,6 +8591,7 @@ def _lower_pure_expr_node(expr, scope: dict, callables: set, alias_fns: dict,
         return {"kind": "lit", "value": _literal_value(expr.value, filename, expr.line)}
     if isinstance(expr, ExprVar):
         if expr.name not in scope and expr.name not in callables:
+            _refuse_codec_word(expr.name, filename, expr.line)  # issue #3611
             _reject_foreign_name(expr.name, filename, expr.line)  # item 384
             _reject_module_private(expr.name, filename, expr.line, types)
             # issue #3492: `P { ... }` (the Rust/Go/Swift spelling) names a
@@ -8874,6 +9135,8 @@ def _default_expr_callees(expr, out: set) -> None:
     elif isinstance(expr, ExprList):
         for item in expr.items:
             _default_expr_callees(item, out)
+    elif isinstance(expr, (ExprDecode, ExprEncode)):
+        _default_expr_callees(expr.value, out)
     elif isinstance(expr, Interp):
         for kind, part in expr.parts:
             if kind == "expr":
@@ -11149,6 +11412,18 @@ def _lower_component_pure_expr_node(expr, env: Env, scope: dict[str, str],
         approval = _lower_endorse_approval(expr, env, scope, callables, pure_only)
         return _endorse_node(inner, expr, approval)
 
+    if isinstance(expr, (ExprDecode, ExprEncode)):
+        # issue #3611: the component twin of the pure-fn lowering; the type
+        # `encode` writes is the type `infer_ir` recovers from its operand
+        value = _lower_component_pure_expr(expr.value, env, scope, callables,
+                                           pure_only)
+        if isinstance(expr, ExprDecode):
+            return _codec_node("decode", expr.type, value, env.types,
+                               filename, line)
+        return _codec_node("encode",
+                           infer_ir(value, env.type_env, env.types, env.services),
+                           value, env.types, filename, line, expr.value)
+
     # ADT construction (Result / user variants) — same tagged `adt` node as
     # the pure-fn path; Opt's Some/None stay untagged. A bound local shadows a
     # constructor of the same spelling here exactly as it does in a `fn` body
@@ -11311,6 +11586,7 @@ def _lower_component_pure_expr_node(expr, env: Env, scope: dict[str, str],
             _refuse_builtin_type_value(name, env, filename, line)
         # issue #3004: another module's non-`pub` fn/extern, named bare
         _reject_module_private(name, filename, line, getattr(env, "types", None))
+        _refuse_codec_word(name, filename, line)  # issue #3611
         if getattr(env, "_plain_body", False):
             declared = ", ".join(f"`{r}`" for r in env.requires) or "<nothing>"
             raise RevlError(
@@ -11895,6 +12171,7 @@ def _lower_component_setup_stmt(stmt, env: Env, scope: dict[str, str], callables
         return infer_ir(node, env.type_env, env.types, env.services, filename, line)
 
     if isinstance(stmt, LetStmt):
+        _codec_note_let(stmt.name, stmt.value)  # issue #3611
         safe = env.bind_local(stmt.name, stmt.line)
         scope[stmt.name] = safe
         if stmt.mutable:
@@ -16370,6 +16647,12 @@ def _lower_provide(stmt: ProvideStmt, provides: dict[str, str], provided_keys: s
             env.type_env[env.params[surface]] = ptype
             if _mentions_service(ptype, env):
                 env.service_params.add(env.params[surface])
+        # issue #3611: the parameters the service declared with a `Secret`
+        # anywhere in their type, for `encode` (`_CODEC_SECRET_BINDERS`)
+        _written = getattr(decl, "written_secret", {}) or {}
+        _codec_token = _CODEC_SECRET_BINDERS.set({
+            surface: _written[i] for i, surface in enumerate(method.params)
+            if i in _written})
 
         # L1 (roadmap item 441 / issue #120,
         # docs/design/458-termination-language-surface.md §3): a termination
@@ -17038,6 +17321,7 @@ def _lower_provide(stmt: ProvideStmt, provides: dict[str, str], provided_keys: s
         env.declared_intent = saved_intent
         env.stated_crossings = saved_stated
         env.type_env = saved_tenv
+        _CODEC_SECRET_BINDERS.reset(_codec_token)
         env.provision_locals = saved_provisions
         env.local_arrows = saved_arrows
         env.provision_values = saved_values

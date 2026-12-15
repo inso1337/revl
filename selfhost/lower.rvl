@@ -1161,6 +1161,8 @@ fn self_async_expr(e: Expr) -> Str {
     Bad(_)      => "",
     Bin(b)      => or2(self_async_expr(b.l), self_async_expr(b.r)),
     Un(u)       => self_async_expr(u.e),
+    Decode(u) => self_async_expr(u.e),
+    Encode(u) => self_async_expr(u.e),
     Emit(u)     => self_async_expr(u.e),
     Call(c)     => or2(self_async_expr(c.target), self_async_exprs(c.args, 0)),
     Field(f)    => self_async_expr(f.target),
@@ -2521,6 +2523,8 @@ fn calls_in(e: Expr, acc: List[Str]) -> List[Str] {
     Bad(_)     => acc,
     Bin(b)     => calls_in(b.r, calls_in(b.l, acc)),
     Un(u)      => calls_in(u.e, acc),
+    Decode(u) => calls_in(u.e, acc),
+    Encode(u) => calls_in(u.e, acc),
     Emit(u)    => calls_in(u.e, acc),
     Call(c)    => call_calls(c.target, c.args, acc),
     Field(f)   => calls_in(f.target, acc),
@@ -2632,6 +2636,8 @@ fn acalls_in(e: Expr, sl: Map[Str, List[Int]], acc: List[Str]) -> List[Str] {
     Bad(_)      => acc,
     Bin(b)      => acalls_in(b.r, sl, acalls_in(b.l, sl, acc)),
     Un(u)       => acalls_in(u.e, sl, acc),
+    Decode(u) => acalls_in(u.e, sl, acc),
+    Encode(u) => acalls_in(u.e, sl, acc),
     Emit(u)     => acalls_in(u.e, sl, acc),
     Call(c)     => acall_calls(c.target, c.args, sl, acc),
     Field(f)    => acalls_in(f.target, sl, acc),
@@ -3185,6 +3191,8 @@ fn expr_has_emit(e: Expr) -> Bool {
     // a `try` operand's `emit` is refused by the type walk with its own T1
     // (`try` cannot take an `emit` operand), not by this blanket scan.
     Un(u)      => u.op == "try" ? false : expr_has_emit(u.e),
+    Decode(u)  => expr_has_emit(u.e),
+    Encode(u)  => expr_has_emit(u.e),
     Emit(u)    => true,
     Call(c)    => expr_has_emit(c.target) || exprs_have_emit(c.args, 0),
     Field(f)   => expr_has_emit(f.target),
@@ -6380,6 +6388,8 @@ fn walk_expr(e: Expr, marked: Bool, cx: Ctx, a: Ac) -> Ac {
     Bin(b)     => walk_expr(b.r, marked, cx, walk_expr(b.l, marked, cx, a)),
     Un(u)      => u.op == "try" ? ac_refuse(a, "T1", try_component_msg())
                                     : walk_expr(u.e, marked, cx, a),
+    Decode(u)  => walk_expr(u.e, marked, cx, a),
+    Encode(u)  => walk_expr(u.e, marked, cx, a),
     Emit(u)    => cx.emitPos == "args"
                     ? ac_refuse(a, "G4", nested_emit_msg())
                     : appr_check(u.e, "", cx,
@@ -9348,6 +9358,8 @@ fn ct_scan(e: Expr, cx: Ctx, env: List[Bind]) -> Str {
     Bad(_)      => "",
     Bin(b)      => ct_exprs([b.l, b.r], 0, cx, env),
     Un(u)       => ct_scan(u.e, cx, env),
+    Decode(u) => ct_scan(u.e, cx, env),
+    Encode(u) => ct_scan(u.e, cx, env),
     Emit(u)     => ct_scan(u.e, cx, env),
     Call(c)     => ct_call(c, cx, env),
     Field(f)    => ct_scan(f.target, cx, env),
@@ -10051,6 +10063,8 @@ fn reach_scan(e: Expr, cx: Ctx, cr: Bool, a: ReachAcc) -> ReachAcc {
     Bad(_)      => a,
     Bin(b)      => reach_scan(b.r, cx, cr, reach_scan(b.l, cx, cr, a)),
     Un(u)       => reach_scan(u.e, cx, cr, a),
+    Decode(u) => reach_scan(u.e, cx, cr, a),
+    Encode(u) => reach_scan(u.e, cx, cr, a),
     Emit(u)     => reach_scan(u.e, cx, cr, a),
     Call(c)     => reach_call(c.target, c.args, cx, cr, a),
     Field(f)    => reach_scan(f.target, cx, cr, a),
@@ -10200,6 +10214,8 @@ fn leaky_scan(e: Expr, coerced: Bool, cx: Ctx, cr: Bool) -> Str {
     Bad(_)      => "",
     Bin(b)      => or2(leaky_scan(b.l, false, cx, cr), leaky_scan(b.r, false, cx, cr)),
     Un(u)       => leaky_scan(u.e, false, cx, cr),
+    Decode(u) => leaky_scan(u.e, false, cx, cr),
+    Encode(u) => leaky_scan(u.e, false, cx, cr),
     Emit(u)     => leaky_scan(u.e, false, cx, cr),
     Call(c)     => leaky_call(c.target, c.args, cx, cr),
     Field(f)    => leaky_scan(f.target, false, cx, cr),
@@ -10301,6 +10317,8 @@ fn lc_scan(e: Expr, coerced: Bool, k: LcK, cx: Ctx) -> Str {
     Bad(_)      => "",
     Bin(b)      => lc_or(lc_scan(b.l, false, k, cx), lc_scan(b.r, false, k, cx)),
     Un(u)       => lc_scan(u.e, false, k, cx),
+    Decode(u) => lc_scan(u.e, false, k, cx),
+    Encode(u) => lc_scan(u.e, false, k, cx),
     Emit(u)     => lc_scan(u.e, false, k, cx),
     Call(c)     => lc_call(c.target, c.args, k, cx),
     Field(f)    => lc_scan(f.target, false, k, cx),
@@ -10445,6 +10463,8 @@ fn col_values(e: Expr, names: List[Str], acc: List[Str]) -> List[Str] {
     Bad(_)      => acc,
     Bin(b)      => col_values(b.r, names, col_values(b.l, names, acc)),
     Un(u)       => col_values(u.e, names, acc),
+    Decode(u) => col_values(u.e, names, acc),
+    Encode(u) => col_values(u.e, names, acc),
     Emit(u)     => col_values(u.e, names, acc),
     Call(c)     => col_call(c.target, c.args, names, acc),
     Field(f)    => col_values(f.target, names, acc),
@@ -10614,6 +10634,8 @@ fn acq_in(e: Expr) -> Str {
     Bad(_)      => "",
     Bin(b)      => or2(acq_in(b.l), acq_in(b.r)),
     Un(u)       => acq_in(u.e),
+    Decode(u) => acq_in(u.e),
+    Encode(u) => acq_in(u.e),
     Emit(u)     => acq_in(u.e),
     Call(c)     => acq_call(c.target, c.args),
     Field(f)    => acq_in(f.target),
@@ -15457,6 +15479,8 @@ fn ext_expr_verdict(e: Expr, nm: Str, slot: Str, bound: Bool,
       ext_expr_verdict(b.l, nm, slot, bound, declared),
       ext_expr_verdict(b.r, nm, slot, bound, declared)]),
     Un(u) => ext_expr_verdict(u.e, nm, slot, bound, declared),
+    Decode(u) => ext_expr_verdict(u.e, nm, slot, bound, declared),
+    Encode(u) => ext_expr_verdict(u.e, nm, slot, bound, declared),
     Emit(u) => ext_expr_verdict(u.e, nm, slot, bound, declared),
     Call(c) => ext_first([
       ext_head_verdict(c.target, nm, slot, declared),
@@ -23653,6 +23677,14 @@ fn sg_primary(ts: List[Token], i: Int) -> SgR {
     if ((t.text == "endorse") && ((n == "[") || (n == "("))) { return sg_unk() }
     if ((t.text == "asset") && (n == "template")) { return sg_unk() }
     if ((t.text == "asset") && (n == "string")) { return sg_ok(i + 2) }
+    // issue #3611: a `decode`/`encode` form `expr_at` could not read is left
+    // unread rather than misread as a bare name
+    if ((t.text == "decode") && (n == "ident")) { return sg_unk() }
+    if ((t.text == "encode") && ((n == "ident") || (n == "{") || (n == "string")
+        || (n == "template") || (n == "int") || (n == "float")
+        || ((n == "kw") && contains(["true", "false", "config"], tkc(ts, i + 1).text)))) {
+      return sg_unk()
+    }
   }
   if (sg_name(ts, i)) {
     if (atk(ts, i + 1, "=>")) { return sg_arrow_body(ts, i + 2) }
@@ -26600,6 +26632,8 @@ fn taint_expr_mentions(e: Expr, bn: Str) -> Bool {
     Bad(_) => false,
     Bin(b) => taint_expr_mentions(b.l, bn) || taint_expr_mentions(b.r, bn),
     Un(u) => taint_expr_mentions(u.e, bn),
+    Decode(u) => taint_expr_mentions(u.e, bn),
+    Encode(u) => taint_expr_mentions(u.e, bn),
     Emit(u) => taint_expr_mentions(u.e, bn),
     Call(c) => taint_expr_mentions(c.target, bn)
               || taint_exprs_mention(c.args, 0, bn),
@@ -26665,6 +26699,8 @@ fn taint_witness_receiver(e: Expr, ds: List[TaintDecl]) -> Bool {
     Bin(b) => taint_witness_receiver(b.l, ds)
               || taint_witness_receiver(b.r, ds),
     Un(u) => taint_witness_receiver(u.e, ds),
+    Decode(u) => taint_witness_receiver(u.e, ds),
+    Encode(u) => taint_witness_receiver(u.e, ds),
     Emit(u) => taint_witness_receiver(u.e, ds),
     Call(c) => taint_call_receiver(c, ds)
                || taint_witness_receiver(c.target, ds)
@@ -29302,8 +29338,32 @@ fn cir_expr(e: Expr, sc: List[Bind], hostSc: List[Str], cx: CCtx) -> IrRes {
     OptField(f) => cir_opt_field(f, sc, hostSc, cx),
     OptCall(c)  => cir_opt_call(c, sc, hostSc, cx),
     Arrow(a)    => cir_arrow(a, sc, hostSc, cx),
+    // issue #3611: `decode T from v` reads its schema row as the fn path does;
+    // `encode v` is read where the producer knows the operand's type (a scope
+    // binder with a declared type), and refused elsewhere
+    Decode(u)   => cir_decode(u, sc, hostSc, cx),
+    Encode(u)   => cir_encode(u, sc, hostSc, cx),
     _           => mk_irres(false, ""),
   }
+}
+
+fn cir_decode(u: DecodeN, sc: List[Bind], hostSc: List[Str], cx: CCtx) -> IrRes {
+  let ty = alias_subst(u.ty, cx.al)
+  let schema = mget_str(cx.al, "@schema:".concat(ty))
+  if (schema == "") { return mk_irres(false, "") }
+  let ve = cir_expr(u.e, sc, hostSc, cx)
+  if (!ve.ok) { return ve }
+  return mk_irres(true, "{\"kind\": \"decode\", \"type\": ".concat(jstr(ty))
+    .concat(", \"schema\": ").concat(schema).concat(", \"value\": ").concat(ve.js).concat("}"))
+}
+
+fn cir_encode(u: UnN, sc: List[Bind], hostSc: List[Str], cx: CCtx) -> IrRes {
+  let ty = match u.e { Var(n) => alias_subst(scope_ty(sc, n), cx.al), _ => "" }
+  if (!codec_encodable(ty, cx.al) || codec_reads_secret(u.e, cx.al)) { return mk_irres(false, "") }
+  let ve = cir_expr(u.e, sc, hostSc, cx)
+  if (!ve.ok) { return ve }
+  return mk_irres(true, "{\"kind\": \"encode\", \"type\": ".concat(jstr(ty))
+    .concat(", \"value\": ").concat(ve.js).concat("}"))
 }
 
 // An arrow in a component position (issue #1844): `let g = (x: Int) => x + 1`
@@ -31060,6 +31120,8 @@ fn timer_expr_req(e: Expr, cx: CCtx) -> Bool {
     Bad(_)      => false,
     Bin(b)      => timer_expr_req(b.r, cx) || timer_expr_req(b.l, cx),
     Un(u)       => timer_expr_req(u.e, cx),
+    Decode(u) => timer_expr_req(u.e, cx),
+    Encode(u) => timer_expr_req(u.e, cx),
     Emit(u)     => timer_expr_req(u.e, cx),
     Call(c)     => timer_call_req(c.target, c.args, cx),
     Field(f)    => timer_expr_req(f.target, cx),
@@ -32423,6 +32485,9 @@ fn infer(e: Expr, env: List[Bind]) -> Str {
     Bin(b)      => binop_ty(b.op, infer(b.l, env), infer(b.r, env)),
     Un(u)       => u.op == "!" ? "Bool"
                    : (u.op == "try" ? try_payload(infer(u.e, env)) : infer(u.e, env)),
+    // issue #3611: the reference's `infer_ast` ExprDecode/ExprEncode arms
+    Decode(u)   => "Result[".concat(u.ty).concat(", DecodeError]"),
+    Encode(u)   => "Any",
     Emit(u)     => "",
     Call(c)     => infer_call_ty(c, env),
     Field(f)    => infer_field(infer(f.target, env), f.name, env),
@@ -32735,6 +32800,8 @@ fn mt_in(e: Expr, sl: Map[Str, List[Int]], poly: List[Str], colored: List[Str],
     Bad(_)      => acc,
     Bin(b)      => mt_in(b.r, sl, poly, colored, mt_in(b.l, sl, poly, colored, acc)),
     Un(u)       => mt_in(u.e, sl, poly, colored, acc),
+    Decode(u) => mt_in(u.e, sl, poly, colored, acc),
+    Encode(u) => mt_in(u.e, sl, poly, colored, acc),
     Emit(u)     => mt_in(u.e, sl, poly, colored, acc),
     Call(c)     => mt_call(c.target, c.args, sl, poly, colored, acc),
     Field(f)    => mt_in(f.target, sl, poly, colored, acc),
@@ -34010,8 +34077,132 @@ fn lir_expr(e: Expr, env: List[Bind], al: Map[Str, Str]) -> Str {
     // parser now READS the form, so the argument list holding it has the right
     // arity, and the projection says plainly that it cannot lower it.
     Asset(_)    => "{\"kind\":\"bad\"}",
+    // issue #3611: `decode T from v` carries the `validated` boundary's schema
+    // for `T`, read off the `@schema:` row `codec_schema_rows` stamped into the
+    // alias map; a type with no row is one the reference refuses, so the node
+    // is `bad`. `encode v` carries the static type of `v`.
+    Decode(u)   => lir_decode(alias_subst(u.ty, al), u.e, env, al),
+    Encode(u)   => (!codec_encodable(infer(u.e, env), al) || codec_reads_secret(u.e, al))
+                   ? "{\"kind\":\"bad\"}"
+                   : "{\"kind\":\"encode\",\"type\":".concat(jstr(infer(u.e, env)))
+                       .concat(",\"value\":").concat(lir_expr(u.e, env, al)).concat("}"),
     Bad(m)      => "{\"kind\":\"bad\"}",
   }
+}
+
+fn lir_decode(ty: Str, v: Expr, env: List[Bind], al: Map[Str, Str]) -> Str {
+  let schema = mget_str(al, "@schema:".concat(ty))
+  if (schema == "") { return "{\"kind\":\"bad\"}" }
+  return "{\"kind\":\"decode\",\"type\":".concat(jstr(ty)).concat(",\"schema\":")
+    .concat(schema).concat(",\"value\":").concat(lir_expr(v, env, al)).concat("}")
+}
+
+// issue #3611: whether `encode` can write a value of type `ty`: the gate's
+// expressibility rule (`sc_expressible`), with each declared record or variant
+// read off the `@codec:<T>` row `codec_schema_rows` stamped for it. A type the
+// reference refuses (a secret, a non-Str map key, a Result, `Any`) is `bad`.
+fn codec_encodable(ty: Str, al: Map[Str, Str]) -> Bool {
+  if (ty == "") { return false }
+  if (sc_scalar(ty)) { return true }
+  let p = ty_parse(ty)
+  if (p.head == "List" && p.args.length() == 1) { return codec_encodable(p.args[0], al) }
+  if (p.head == "Opt" && p.args.length() == 1) {
+    return !sc_admits_null(p.args[0]) && codec_encodable(p.args[0], al)
+  }
+  if (p.head == "Map" && p.args.length() == 2) {
+    return p.args[0] == "Str" && codec_encodable(p.args[1], al)
+  }
+  return al.has("@codec:".concat(ty))
+}
+
+// issue #3611: does the `encode` operand read a name the module declares with a
+// `Secret` anywhere in its type (the `@secrets` row)? The reference refuses
+// such an operand (G-SECRET): the qualifier is erased from the binder's type by
+// lowering, so the declaration is the only trace of it.
+fn codec_reads_secret(e: Expr, al: Map[Str, Str]) -> Bool {
+  let row = mget_str(al, "@secrets")
+  if (row == "") { return false }
+  return reads_free(e, row.split(","), [])
+}
+
+// The names `codec_reads_secret` reads: every binder written `<name>: <type>`
+// whose type mentions `Secret[`, every fn or extern whose return type does, and
+// every `let`/`var` whose value (on its line) reads one of those. Module-wide,
+// so a name reused in another body is read as a secret too: that body's
+// `encode` lowers to `bad`, the refusing direction.
+fn codec_secret_names(ts: List[Token]) -> List[Str] {
+  var names: List[Str] = []
+  var k = 0
+  while (k + 2 < ts.length()) {
+    if (ts[k].kind == "ident" && ts[k + 1].kind == ":") {
+      let tr = type_at(ts, k + 2)
+      if (tr.ty.indexOf("Secret[") >= 0 && !contains(names, ts[k].text)) { names = names.push(ts[k].text) }
+    }
+    if (ts[k].text == "fn" && ts[k + 1].kind == "ident") {
+      var j = k + 2
+      while (j < ts.length() && ts[j].text != "->" && ts[j].kind != "{" && ts[j].kind != "=") { j += 1 }
+      if (j + 1 < ts.length() && ts[j].text == "->") {
+        let rt = type_at(ts, j + 1)
+        if (rt.ty.indexOf("Secret[") >= 0 && !contains(names, ts[k + 1].text)) { names = names.push(ts[k + 1].text) }
+      }
+    }
+    k += 1
+  }
+  if (names.length() == 0) { return names }
+  k = 0
+  while (k + 2 < ts.length()) {
+    if ((ts[k].text == "let" || ts[k].text == "var") && ts[k + 1].kind == "ident") {
+      var j = k + 2
+      var hit = false
+      while (j < ts.length() && ts[j].line == ts[k].line) {
+        if (ts[j].kind == "ident" && contains(names, ts[j].text)) { hit = true }
+        j += 1
+      }
+      if (hit && !contains(names, ts[k + 1].text)) { names = names.push(ts[k + 1].text) }
+    }
+    k += 1
+  }
+  return names
+}
+
+// issue #3611: one `@schema:<T>` row per `decode <T> from` target the module
+// spells, holding `type_schema.json_schema_for(T, validated=True)` for a `T`
+// the expressibility gate accepts (the reference refuses every other one at
+// compile time). Rows ride the alias map under a reserved `@` key, as the
+// assert renderer's `@srcfile` does, so `lir_expr` reads them with no new
+// parameter. A module that spells `encode` also gets an `@codec:<T>` row for
+// each declared type `encode` can write (`codec_encodable`). A module that
+// spells neither builds no schema table.
+fn codec_schema_rows(ts: List[Token], al: Map[Str, Str]) -> Map[Str, Str] {
+  var targets: List[Str] = []
+  var encodes = false
+  var k = 0
+  while (k + 1 < ts.length()) {
+    if (ts[k].kind == "ident" && ts[k].text == "decode" && ts[k + 1].kind == "ident") {
+      let tr = type_at(ts, k + 1)
+      if (tr.ty != "") { targets = targets.push(alias_subst(tr.ty, al)) }
+    }
+    if (ts[k].kind == "ident" && ts[k].text == "encode") { encodes = true }
+    k += 1
+  }
+  if (targets.length() == 0 && !encodes) { return al }
+  let env = schema_env(ts, 0, Map.empty(), al)
+  var out = al
+  // an `@codec:<T>` row for every declared record or variant `encode` can write,
+  // and the `@secrets` row `codec_reads_secret` reads
+  if (encodes) {
+    let secrets = codec_secret_names(ts)
+    if (secrets.length() > 0) { out = out.set("@secrets", secrets.join(",")) }
+    for (nm of env.keys()) {
+      if (sc_expressible(nm, env, [])) { out = out.set("@codec:".concat(nm), "1") }
+    }
+  }
+  for (t of targets) {
+    if (!out.has("@schema:".concat(t)) && sc_expressible(t, env, [])) {
+      out = out.set("@schema:".concat(t), sc_json(t, env, []))
+    }
+  }
+  return out
 }
 
 // ---------------------------------------------------------------- stmt lowering
@@ -37973,7 +38164,7 @@ pub fn lower_to_ir_refs_at(src: Str, fname: Str, rows: List[Str]) -> Str {
   // reads them off the `al` every statement renderer already takes, without
   // widening a signature. Built on `plan.al` so the `@mono:` redirect rows
   // `mono_plan` stamps into it survive.
-  let alx = plan.al.set("@srcfile", fname).set("@srclines", src)
+  let alx = codec_schema_rows(ts, plan.al.set("@srcfile", fname).set("@srclines", src))
   // Issue #2945: the body environment a module `fn` is lowered under types a
   // sibling `fn` through `case_binds` but had no row for an `extern`, so a call
   // to one lowered as unknown. The extern rows join the callable table here,
@@ -37983,7 +38174,10 @@ pub fn lower_to_ir_refs_at(src: Str, fname: Str, rows: List[Str]) -> Str {
   // are added.
   let fnty = extern_callable_binds(
     ts, plan.al, plan.origins.length() == 0 ? [] : module_callable_fnty(ts, plan.al))
-  let a = ir_walk(ts, 0, mk_iracc("", "", false, false, plan.colored, slots), fname, al, src_text(src))
+  // issue #3611: the component reader reads the same `@schema:`/`@codec:` rows
+  // (a module that spells neither `decode` nor `encode` gets `al` unchanged)
+  let a = ir_walk(ts, 0, mk_iracc("", "", false, false, plan.colored, slots), fname,
+                  codec_schema_rows(ts, al), src_text(src))
   let ver = a.v3 ? "3" : (a.v2 ? "2" : "1")
   let fo = fns_walk(ts, 0, "", return_only_rows(ts, case_binds(ts, plan.al), plan.al), plan.colored, own_program_summary(ts),
                     alx, plan.monos, plan.origins, fnty, Map.empty())
