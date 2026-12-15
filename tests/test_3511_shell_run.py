@@ -59,6 +59,13 @@ needs_cordis = pytest.mark.skipif(
 )
 
 
+@pytest.fixture(autouse=True)
+def _private_state_dir(tmp_path, monkeypatch):
+    """A table records its groups in the user's state directory (the crash
+    residue sidecar); keep this file's tables out of the real one."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+
+
 def IN(*values) -> dict:
     """`in [...]` as the compiler lowers it."""
     return {"kind": "in", "values": list(values)}

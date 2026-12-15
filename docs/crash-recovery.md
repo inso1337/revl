@@ -872,14 +872,15 @@ Two WALs read differently once a session has been forked.
 An `acquire` is not in the WAL, so the child processes a `stdlib/shell.rvl`
 `ProcHost` row started are not in it either: a revl that is killed runs no
 teardown, and its children keep running. The row's table keeps its own record
-instead, a sidecar file of process group ids under `<cwd_under>/.revl-proc/`,
-written when a child starts and when the table lets one go, and removed when
-the table closes. `revl recover --procs DIR` reads it, with no WAL: it reports
-each group still running, and with `--kill` ends the ones whose leader is
-alive, belongs to this user and started when the record says, so a group id
-the system has since given to another process is never signalled. Whether
-these records belong in the WAL itself is open. See
-[stdlib-shell.md](stdlib-shell.md#crash-residue).
+instead, a sidecar file of process group ids in the user's state directory
+(owner only, never under `cwd_under`, where the children run), written when a
+child starts and when the table lets one go, and removed when the table closes.
+`revl recover --procs` reads it, with no WAL: it reports each group still
+running, and with `--kill` ends the ones whose leader is alive, belongs to this
+user, started inside the recorded fork window and runs the recorded program,
+so a group id the system has since given to another process, or a forged
+record, is never acted on. Whether these records belong in the WAL itself is
+open. See [stdlib-shell.md](stdlib-shell.md#crash-residue).
 
 ---
 

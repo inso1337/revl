@@ -33,8 +33,12 @@ end the child table, and take no capability token.
 
 `sh` carried a bare `emission` before #3511, and an unscoped extern is graded
 by its own name, so a policy rule had to name `sh`. It now carries
-`emission[proc.sh]`. A rule that named `sh` names `proc.sh`, and a `proc.*`
-rule now covers `sh` as well as `Procs`. `revl audit --diff` against a baseline
+`emission[proc.sh]`. A rule that names `sh` stops matching until it is
+changed to `proc.sh`: an allow rule then refuses, and a deny rule
+(`may not reach sh`) denies nothing, which fails open wherever a broader allow
+such as `may reach proc.*` covers `proc.sh`. Policy enforcement warns that
+such a deny rule denies nothing. A `proc.*` rule now covers `sh` as well as
+`Procs`. `revl audit --diff` against a baseline
 taken before the change reports it as `host-scope:<Component>:sh` under "host
 extern policy token CHANGED", which fails the gate until it is acknowledged
 with `--accept host-scope:<Component>:sh`.
@@ -146,34 +150,42 @@ gets `checks.children: false` with the groups in `detail.children`.
 
 A revl that is killed (SIGKILL, a crash, the OOM killer) runs no teardown, and
 an `acquire` is not in the WAL, so its children keep running. To find them, the
-table writes the groups it holds to a sidecar file:
+table writes the groups it holds to a sidecar file in the user's state
+directory:
 
 ```
-<cwd_under>/.revl-proc/<pid>-<ms>-<n>.pgids
+$XDG_STATE_HOME/revl/proc/<pid>-<ms>-<n>.pgids     (else ~/.local/state/revl/proc/)
 ```
 
-or, for a row with no `cwd_under` or one revl cannot write in, the same file
-under `revl/proc` in the user's state directory (`$XDG_STATE_HOME`, else
-`~/.local/state`). It is rewritten when a child starts and when the table lets
-one go, and removed when the table closes, so a file that is left names a
-table that never closed. The directory is created owner only and the file is
-`0600`. Each group is recorded with its argv[0], the program that ran, and the
-wall-clock window around its fork.
+It is rewritten when a child starts and when the table lets one go, and
+removed when the table closes, so a file that is left names a table that never
+closed. The directory is owner only (`0700`) and each file `0600`. The file is
+never written under `cwd_under`: that is the children's own working tree, and
+a record they could write would make an operator's `--kill` signal whatever
+group they named. Each group is recorded with its argv[0], the absolute path of
+the program that ran, and the wall-clock window around its fork.
 
-`revl recover --procs DIR` reads `DIR/.revl-proc` (`--procs` alone reads the
-state directory) and reports each recorded group:
+`revl recover --procs` reads the state directory and reports each recorded
+group (`--procs DIR` reads another directory, for a report only: `--kill` acts
+on nothing outside the state directory):
 
 | state | meaning | `--kill` |
 |---|---|---|
 | ended | no process of the group is left | the record is dropped |
-| STILL RUNNING | the leader is alive, this user's, and started inside the recorded window | TERM, one second, KILL |
+| STILL RUNNING | the leader is alive, this user's, started inside the recorded window, and runs the recorded program | TERM, one second, KILL |
 | reused | a live process holds the id but started at another time: the recorded group ended and the system gave the id to something else | left alone; the record is dropped |
 | leaderless | the leader has ended and members still run | left alone, with the `kill -TERM -<pgid>` to run by hand |
+| another program | the leader started inside the window but now runs another program (it exec'd, or the record is wrong) | left alone, with the `kill -TERM -<pgid>` to run by hand |
+| untrusted record | the pgid is not an integer above 1, or the fork window is not finite, runs backwards, or is wider than 2 seconds | never acted on |
+
+The program check compares the basename of the recorded path with what
+`ps -o comm=` reports (argv[0] as given on macOS, the first 15 bytes of the
+executable's name on Linux).
 
 recover never signals a group for a file whose revl is still running (its
-teardown owns them), a file this user does not own, or a file or directory
-others may write. Exit status: `0` when no group that may be revl's is left
-running, `1` when one is or a record could not be read.
+teardown owns them), or for a file or directory this user does not own or
+that is not owner only. Exit status: `0` when no group that may be revl's is
+left running, `1` when one is or a record could not be read or trusted.
 
 ## Known limits
 
@@ -200,9 +212,11 @@ running, `1` when one is or a record could not be read.
   which has one second resolution, with one second of slack. A pid reused
   within the same second as the recorded fork would pass that check; the
   leader must also belong to the same user.
-- **Who can write the record.** The sidecar lives under `cwd_under`, where the
-  children run as the same user. A child can rewrite it, and so point recover
-  at another group of that user's with its true start time; it could signal
-  that group itself anyway. recover refuses records others may write.
+- **Who can write the record.** The sidecar is in the user's state
+  directory, owner only, outside every `cwd_under`, so neither a child nor a
+  program that may only write files in its working tree can plant one there.
+  A process running as the user with write access to that directory could
+  still forge a record, with a group's true start time and program, and have
+  `--kill` signal it; such a process could signal that group itself anyway.
 - **Text capture.** `out` and `err` are `Str`; bytes that are not UTF-8 are
   replaced.

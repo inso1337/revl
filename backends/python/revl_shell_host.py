@@ -17,8 +17,8 @@ Two host surfaces back the shell module's externs:
     `["sh", "-c", ...]` die with it).
 
 Crash residue: a table writes the process groups it holds to a sidecar file,
-`<cwd_under>/.revl-proc/<session>.pgids` (`sidecar_dir`), when it starts a
-child and when it lets one go, and removes the file when it closes. A revl
+`<state>/revl/proc/<session>.pgids` (`state_dir`), when it starts a child and
+when it lets one go, and removes the file when it closes. A revl
 that is killed cannot close its table, so the file outlives it, and
 `revl recover --procs` reads it to report, and with `--kill` end, the groups
 left running (`src/revl/proc_residue.py`).
@@ -435,8 +435,11 @@ def _group_alive(pgid: int) -> bool:
 # `started`..`spawned` brackets the leader's start time, which recover checks
 # against the live process before it signals anything, so a group id the
 # system has since given to another process is never killed.
+#
+# The file lives only in the user's state directory, made owner only, never
+# under `cwd_under`: that is the children's own working tree, and a record
+# they could write would let them point recovery at any group of the user's.
 
-SIDECAR_DIR = ".revl-proc"
 SIDECAR_SUFFIX = ".pgids"
 SIDECAR_VERSION = 1
 _SESSIONS = itertools.count(1)
@@ -449,12 +452,6 @@ def state_dir() -> str:
     return os.path.join(state, "revl", "proc")
 
 
-def sidecar_dir(cwd_under: str) -> str:
-    """Where a table keeps its sidecar: `<cwd_under>/.revl-proc`, or
-    `state_dir()` for a row with no `cwd_under`."""
-    return os.path.join(cwd_under, SIDECAR_DIR) if cwd_under else state_dir()
-
-
 def _usable(directory: str) -> str | None:
     """Why `directory` cannot hold a sidecar, or None; it is made (owner
     only) when missing."""
@@ -463,6 +460,8 @@ def _usable(directory: str) -> str | None:
         info = os.lstat(directory)
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid():
             return f"{directory} is not a directory this user owns"
+        if info.st_mode & 0o077:
+            os.chmod(directory, 0o700)      # owner only, as recover requires
         if not os.access(directory, os.W_OK | os.X_OK):
             return f"{directory} is not writable"
     except OSError as exc:
@@ -470,16 +469,12 @@ def _usable(directory: str) -> str | None:
     return None
 
 
-def _sidecar_path(cwd_under: str) -> str | None:
-    """The table's sidecar file. A `cwd_under` revl cannot write in (`/`, a
-    read-only tree) records in `state_dir()` instead. None, with one line on
-    stderr, when neither can be used: the sidecar is what recovery reads
-    after a crash, not a gate, so the row still runs."""
-    directory = sidecar_dir(cwd_under)
+def _sidecar_path() -> str | None:
+    """The table's sidecar file, in `state_dir()`. None, with one line on
+    stderr, when that directory cannot be used: the sidecar is what recovery
+    reads after a crash, not a gate, so the row still runs."""
+    directory = state_dir()
     why = _usable(directory)
-    if why is not None and cwd_under:
-        directory = state_dir()
-        why = _usable(directory)
     if why is not None:
         print(f"revl: process sidecar not written ({why}); a crash would leave "
               "this table's children unreported", file=sys.stderr)
@@ -522,7 +517,7 @@ def _write_sidecar(table: "Table") -> None:
 
 def _drop_sidecar(table: "Table") -> None:
     """A closed table holds no group: its file goes, and the directory with
-    it when nothing else is in there."""
+    it when no other table's file is in there."""
     if table.sidecar is None:
         return
     try:
@@ -551,7 +546,7 @@ class Table:
         self.spawned = 0                # how many processes this table forked
         self.lock = threading.Lock()
         self.opened = time.time()
-        self.sidecar = _sidecar_path(self.cwd_under)
+        self.sidecar = _sidecar_path()
 
     def spawn(self, cmd: dict) -> _Child:
         """Check, then fork. Raises `_Refused` before any fork."""

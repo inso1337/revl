@@ -25,9 +25,10 @@
 //  10. the capture bound is on what is held, `wait` forgets a finished child,
 //      and a bound above 24 hours is refused;
 //  11. the table records each group it holds in the pgid sidecar the py table
-//      writes, drops it when it lets the child go and removes the file at a
-//      close, and `revl recover --procs --kill` ends the group a SIGKILLed
-//      node process left running.
+//      writes, in the user's state directory and never under cwd_under, drops
+//      it when it lets the child go and removes the file at a close, and
+//      `revl recover --procs --kill` ends the group a SIGKILLed node process
+//      left running.
 // Then the same through `stdlib/shell.rvl` itself, emitted for this tier and
 // plugged into a cordis Context, and the module loaded the way the emitted
 // thunk loads it, under plain node.
@@ -41,7 +42,7 @@ import { fileURLToPath } from 'node:url'
 import { pythonInterpreter } from '../scripts/emit-fixtures.ts'
 import {
   type Bound, type Cmd, MAX_TIMEOUT_MS, OUT_BOUND, type Table, closeTable, openTable, readOut,
-  residue, runAll, runArgv, signal, spawnedCount, start, wait, sidecarDir, stateDir,
+  residue, runAll, runArgv, signal, spawnedCount, start, wait, stateDir,
 } from '../revl_shell_host_ts.ts'
 
 const BACKEND = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -49,6 +50,10 @@ const ROOT = path.resolve(BACKEND, '..', '..')
 
 const made: Table[] = []
 let dir = ''
+
+// Every table records its groups in the user's state directory: point that at
+// a private one for this file, so no test writes under the real home.
+process.env.XDG_STATE_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'revl-3511-state-'))
 
 afterEach(() => {
   for (const t of made.splice(0)) closeTable(t)
@@ -406,21 +411,23 @@ describe('the emitted provider', () => {
 })
 
 describe('crash residue: the pgid sidecar', () => {
-  const sidecars = (root: string): string[] => {
-    const d = path.join(root, '.revl-proc')
+  const sidecars = (): string[] => {
+    const d = stateDir()
     return fs.existsSync(d) ? fs.readdirSync(d).filter((n) => n.endsWith('.pgids')).map((n) => path.join(d, n)) : []
   }
 
-  it('records each group, drops a reaped one and is removed at a close', async () => {
+  it('records each group in the state directory, drops a reaped one and is removed at a close', async () => {
     const t = table()
-    expect(sidecars(dir)).toEqual([])
+    expect(sidecars()).toEqual([])
     const { child } = start(t, cmd(['sh', '-c', 'echo $$; sleep 30'], { timeout_ms: 60000n }))
     let heard = ''
     const deadline = Date.now() + 5000
     while (!heard.includes('\n') && Date.now() < deadline) { heard += readOut(t, child, 64n); await sleep(10) }
     const pgid = Number(heard.split('\n')[0])
-    const [file] = sidecars(dir)
+    const [file] = sidecars()
     expect(fs.statSync(file).mode & 0o777).toBe(0o600)
+    expect(fs.statSync(stateDir()).mode & 0o777).toBe(0o700)
+    expect(fs.existsSync(path.join(dir, '.revl-proc'))).toBe(false)
     const doc = JSON.parse(fs.readFileSync(file, 'utf8'))
     expect(doc.revl_proc).toBe(1)
     expect(doc.owner.pid).toBe(process.pid)
@@ -428,32 +435,25 @@ describe('crash residue: the pgid sidecar', () => {
     expect(doc.groups[0]).toMatchObject({ pgid, argv0: 'sh' })
     expect(doc.groups[0].program.endsWith('/sh')).toBe(true)
     expect(doc.groups[0].started).toBeLessThanOrEqual(doc.groups[0].spawned)
+    expect(doc.groups[0].spawned - doc.groups[0].started).toBeLessThan(2)
     expect(signal(t, child, 'Kill')).toBe(true)
     expect(wait(t, child, 5000n).done).toBe(true)
     expect(JSON.parse(fs.readFileSync(file, 'utf8')).groups).toEqual([])
     start(t, cmd(['sh', '-c', 'sleep 30'], { timeout_ms: 60000n }))
     closeTable(t)
-    expect(fs.existsSync(path.join(dir, '.revl-proc'))).toBe(false)
+    expect(fs.existsSync(stateDir())).toBe(false)
   })
 
-  it('a row with no cwd_under records in the state directory', () => {
-    const saved = process.env.XDG_STATE_HOME
-    const t0 = table()                      // makes `dir`
-    closeTable(t0)
-    process.env.XDG_STATE_HOME = path.join(dir, 'state')
-    try {
-      expect(stateDir()).toBe(path.join(dir, 'state', 'revl', 'proc'))
-      expect(sidecarDir('')).toBe(stateDir())
-      const t = openTable([IN('sh')], '')
+  it('every row records in the state directory, whatever its cwd_under', () => {
+    for (const under of ['', '/']) {
+      const t0 = table()                    // makes `dir`
+      closeTable(t0)
+      const t = openTable([IN('sh')], under)
       made.push(t)
       start(t, cmd(['sh', '-c', 'sleep 30'], { cwd: dir, timeout_ms: 60000n }))
-      const files = fs.readdirSync(stateDir()).filter((n) => n.endsWith('.pgids'))
-      expect(files).toHaveLength(1)
+      expect(sidecars()).toHaveLength(1)
       closeTable(t)
       expect(fs.existsSync(stateDir())).toBe(false)
-    } finally {
-      if (saved === undefined) delete process.env.XDG_STATE_HOME
-      else process.env.XDG_STATE_HOME = saved
     }
   })
 
@@ -483,7 +483,7 @@ describe('crash residue: the pgid sidecar', () => {
     }
     try {
       const recover = (...extra: string[]) => spawnSync(pythonInterpreter(),
-        ['-m', 'revl', 'recover', '--procs', dir, '--json', ...extra],
+        ['-m', 'revl', 'recover', '--procs', '--json', ...extra],
         { encoding: 'utf8', env: { ...process.env, PYTHONPATH: path.join(ROOT, 'src') } })
       const seen = recover()
       expect(seen.status, seen.stderr).toBe(1)
@@ -492,7 +492,7 @@ describe('crash residue: the pgid sidecar', () => {
       expect(ended.status, ended.stderr).toBe(0)
       expect(JSON.parse(ended.stdout).files[0].groups[0]).toMatchObject({ pgid, state: 'killed' })
       expect(await groupGone(pgid)).toBe(true)
-      expect(sidecars(dir)).toEqual([])
+      expect(sidecars()).toEqual([])
     } finally {
       try { process.kill(-pgid, 'SIGKILL') } catch {}
     }

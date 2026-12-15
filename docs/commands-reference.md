@@ -1686,19 +1686,22 @@ and, for `--composition`, [section 5c](crash-recovery.md#5c-recovering-against-t
 
 `revl recover --procs [DIR] [--kill]` (issue #3511) reads no WAL: it reports
 the process groups a killed revl left running. A `stdlib/shell.rvl`
-`ProcHost` row records the groups it holds in `DIR/.revl-proc/` (DIR being
-the row's `cwd_under`; without DIR, `revl/proc` under the user's state
-directory, where a row with no `cwd_under` records them), and its teardown
-removes the record, so a record that is left names a table that never closed.
-Each group is reported as ended, still running, or leaderless (its leader
-ended while members still run). `--kill` ends each still-running group whose
-leader is alive, belongs to this user and started inside the window the record
-holds (TERM, a one second grace, then KILL); a group id now held by another
-process, a record whose revl is still running, a record this user does not
-own or others may write, and a leaderless group are never signalled. Not with
-`--wal` (exit 2). Exit status: `0` when no group that may be revl's is left
-running, `1` when one is or a record could not be read. See
-[stdlib-shell.md](stdlib-shell.md#crash-residue).
+`ProcHost` table records the groups it holds in `revl/proc` under the user's
+state directory (`$XDG_STATE_HOME`, else `~/.local/state`), owner only and
+never under the row's `cwd_under`, and its teardown removes the record, so a
+record that is left names a table that never closed. `--procs` reads the state
+directory; `--procs DIR` reads DIR for a report only. Each group is reported as
+ended, still running, leaderless (its leader ended while members still run),
+running another program than the one recorded, or an untrusted record (a pgid
+that is not an integer above 1, or a fork window that is not finite or is wider
+than 2 seconds). `--kill`, on records in the state directory only, ends each
+still-running group whose leader is alive, belongs to this user, started inside
+the window the record holds and runs the recorded program (TERM, a one second
+grace, then KILL). Nothing else is ever signalled, nor anything for a record
+whose revl is still running or a record or directory that is not this user's
+and owner only. Not with `--wal` (exit 2). Exit status: `0` when no group that
+may be revl's is left running, `1` when one is or a record could not be read or
+trusted. See [stdlib-shell.md](stdlib-shell.md#crash-residue).
 
 ### `revl estop`
 

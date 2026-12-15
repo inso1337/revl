@@ -7,17 +7,20 @@ What this suite pins:
      unscoped) reports the row change as `host-scope:<component>:sh`, which
      fails the gate until it is accepted. The new differ orders scopes as the
      emission-scope differ does.
-  2. A `ProcHost` table writes the process groups it holds to a sidecar under
-     `<cwd_under>/.revl-proc/` when it starts a child, drops a group when it
-     lets the child go, and removes the file when it closes; a row with no
-     `cwd_under`, or one revl cannot write in, records under the user's state
-     directory.
-  3. `revl recover --procs DIR` reports the group a killed revl left running
-     (a real `revl run` and the bare table in a python process, both
+  2. A `ProcHost` table writes the process groups it holds to a sidecar in
+     the user's state directory (never under `cwd_under`, the children's
+     working tree) when it starts a child, drops a group when it lets the
+     child go, and removes the file when it closes.
+  3. `revl recover --procs` reports the group a killed revl left running (a
+     real `revl run` and the bare table in a python process, both
      SIGKILLed), and with `--kill` ends it and clears the record.
   4. recover never signals a group it cannot prove is revl's: a pgid whose
      leader started at another time (the id reused), a leaderless group, a
-     record whose revl is still running, and a record others may write.
+     record whose revl is still running, a record others may reach, a record
+     outside the state directory, a forged fork window (too wide, not
+     finite) or pgid, and a leader that runs another program than the one
+     recorded. Each refusal has a positive control: the same group, recorded
+     as the table records it, is killed.
 
 Every test fails on the base commit: `sh` is unscoped there, `revl recover`
 has no `--procs`, the table writes no sidecar, and `revl.proc_residue` and
@@ -82,8 +85,19 @@ def _end(pgid: int) -> None:
         pass
 
 
-def _sidecars(root: Path) -> list[Path]:
-    directory = root / ".revl-proc"
+@pytest.fixture(autouse=True)
+def state_home(tmp_path, monkeypatch) -> Path:
+    """Every table and every recover in this file use a private state dir."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    return tmp_path / "state"
+
+
+def _state() -> Path:
+    return Path(os.environ["XDG_STATE_HOME"]) / "revl" / "proc"
+
+
+def _sidecars(directory: Path | None = None) -> list[Path]:
+    directory = directory or _state()
     return sorted(directory.glob("*.pgids")) if directory.is_dir() else []
 
 
@@ -157,6 +171,27 @@ def test_audit_diff_reports_the_sh_row_change(tmp_path, capsys):
     capsys.readouterr()
 
 
+def test_a_policy_still_naming_sh_is_flagged(tmp_path, capsys):
+    """The migration's hazard: a deny rule written against the old token no
+    longer matches, and under an allow that covers `proc.sh` it no longer
+    refuses. Policy enforcement warns that the rule denies nothing (issue
+    #1984), and the same rule on `proc.sh` refuses."""
+    from revl.errors import RevlError
+    from revl.policy import InertDenyPolicyWarning, enforce, parse_policy
+    consumer = tmp_path / "runner.rvl"
+    consumer.write_text(CONSUMER, encoding="utf-8")
+    assert main(["audit", str(consumer), str(SHELL), "--json"]) == 0
+    audit = json.loads(capsys.readouterr().out)
+    stale = parse_policy("component Runner may reach proc.*\n"
+                         "component Runner may not reach sh\n")
+    with pytest.warns(InertDenyPolicyWarning, match="may not reach sh"):
+        enforce(stale, audit)                  # fails open, loudly
+    fixed = parse_policy("component Runner may reach proc.*\n"
+                         "component Runner may not reach proc.sh\n")
+    with pytest.raises(RevlError, match="proc.sh"):
+        enforce(fixed, audit)
+
+
 def _extern_audit(comp: str, name: str, caps=None) -> dict:
     row = {"name": name, "class": "emission"}
     if caps is not None:
@@ -212,10 +247,10 @@ def test_the_table_records_each_group_and_clears_it(tmp_path):
     h = _host()
     table = h.open_table([IN("sh")], str(tmp_path))
     try:
-        assert _sidecars(tmp_path) == []          # nothing held, nothing written
+        assert _sidecars() == []          # nothing held, nothing written
         child = h.start(table, _cmd(["sh", "-c", "echo $$; sleep 30"]))["child"]
         pgid = _read_pid(h, table, child)
-        [path] = _sidecars(tmp_path)
+        [path] = _sidecars()
         assert oct(path.stat().st_mode & 0o777) == oct(0o600)
         document = json.loads(path.read_text())
         assert document["revl_proc"] == 1
@@ -231,30 +266,33 @@ def test_the_table_records_each_group_and_clears_it(tmp_path):
         assert h.signal(table, child, "Kill")
         assert h.wait(table, child, 5000)["done"]
         assert json.loads(path.read_text())["groups"] == []
+        assert not (tmp_path / ".revl-proc").exists()   # never in cwd_under
     finally:
         h.close_table(table)
         h.take_residue()
-    assert not (tmp_path / ".revl-proc").exists()
+    assert not _state().exists()
 
 
-def test_a_row_with_no_cwd_under_records_in_the_state_dir(tmp_path, monkeypatch):
+def test_every_row_records_in_the_state_dir_only(tmp_path):
     from revl import proc_residue
     h = _host()
-    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
-    assert h.state_dir() == proc_residue.default_dir() == str(tmp_path / "state" / "revl" / "proc")
-    assert h.SIDECAR_DIR == proc_residue.SIDECAR_DIR
+    assert h.state_dir() == proc_residue.default_dir() == str(_state())
     assert h.SIDECAR_SUFFIX == proc_residue.SIDECAR_SUFFIX
-    for cwd_under in ("", "/"):                   # none, and one revl cannot write in
+    work = tmp_path / "work"
+    work.mkdir()
+    for cwd_under in ("", "/", str(work)):   # none, unwritable, writable
         table = h.open_table([IN("sh")], cwd_under)
         try:
-            child = h.start(table, {**_cmd(["sh", "-c", "sleep 30"]), "cwd": str(tmp_path)})
+            child = h.start(table, {**_cmd(["sh", "-c", "sleep 30"]), "cwd": str(work)})
             assert child["ok"], child["why"]
-            [path] = sorted(Path(h.state_dir()).glob("*.pgids"))
+            [path] = _sidecars()
             assert len(json.loads(path.read_text())["groups"]) == 1
+            assert oct(_state().stat().st_mode & 0o777) == oct(0o700)
+            assert not (work / ".revl-proc").exists()
         finally:
             h.close_table(table)
             h.take_residue()
-        assert not Path(h.state_dir()).exists()
+        assert not _state().exists()
 
 
 # ---------------------------------------------------------------------------
@@ -304,21 +342,21 @@ def test_recover_reports_then_kills_the_group_a_killed_process_left(tmp_path, ca
     pgid = _kill_holder(tmp_path)
     try:
         assert not _group_gone(pgid, 0.3)        # the table never closed
-        code, report = _recover(capsys, "--procs", str(tmp_path))
+        code, report = _recover(capsys, "--procs")
         assert code == 1 and report["residue"] is True
         [row] = _groups(report)
         assert row["pgid"] == pgid and row["state"] == "orphaned"
         assert len(row["members"]) >= 2           # sh and its sleep
         assert not _group_gone(pgid, 0.3)        # reporting signals nothing
-        assert len(_sidecars(tmp_path)) == 1      # and changes nothing
+        assert len(_sidecars()) == 1      # and changes nothing
 
-        code, report = _recover(capsys, "--procs", str(tmp_path), "--kill")
+        code, report = _recover(capsys, "--procs", "--kill")
         assert code == 0 and report["residue"] is False
         assert [g["state"] for g in _groups(report)] == ["killed"]
         assert _group_gone(pgid)
-        assert not (tmp_path / ".revl-proc").exists()
-        assert _recover(capsys, "--procs", str(tmp_path)) == (
-            0, {"dir": str(tmp_path / ".revl-proc"), "files": [], "residue": False})
+        assert not _state().exists()
+        assert _recover(capsys, "--procs") == (
+            0, {"dir": str(_state()), "files": [], "residue": False})
     finally:
         _end(pgid)
 
@@ -326,7 +364,7 @@ def test_recover_reports_then_kills_the_group_a_killed_process_left(tmp_path, ca
 def test_recover_text_names_the_group(tmp_path, capsys):
     pgid = _kill_holder(tmp_path)
     try:
-        assert main(["recover", "--procs", str(tmp_path)]) == 1
+        assert main(["recover", "--procs"]) == 1
         text = capsys.readouterr().out
         assert f'group {pgid} ("sh"): STILL RUNNING' in text
         assert "RESIDUE LEFT" in text
@@ -370,18 +408,18 @@ def test_recover_kills_the_group_a_killed_revl_run_left(tmp_path, capsys):
         revl.stdin.write("leave.go()\n")
         revl.stdin.flush()
         pgid = int(_wait_for(tmp_path / "pgid", 120).split()[0])
-        [path] = _sidecars(tmp_path)
+        [path] = _sidecars()
         assert json.loads(path.read_text())["owner"]["pid"] == revl.pid
-        code, report = _recover(capsys, "--procs", str(tmp_path))
+        code, report = _recover(capsys, "--procs")
         assert code == 0 and report["files"][0]["state"] == "owner-running"
     finally:
         revl.kill()
         revl.wait()
     try:
         assert not _group_gone(pgid, 0.3)
-        code, report = _recover(capsys, "--procs", str(tmp_path))
+        code, report = _recover(capsys, "--procs")
         assert code == 1 and [g["pgid"] for g in _groups(report)] == [pgid]
-        code, report = _recover(capsys, "--procs", str(tmp_path), "--kill")
+        code, report = _recover(capsys, "--procs", "--kill")
         assert code == 0 and [g["state"] for g in _groups(report)] == ["killed"]
         assert _group_gone(pgid)
     finally:
@@ -399,9 +437,11 @@ def _dead_pid() -> int:
 
 
 def _plant(root: Path, groups: list[dict], *, owner_pid=None, opened=None,
-           mode=0o600) -> Path:
-    directory = root / ".revl-proc"
-    directory.mkdir(mode=0o700, exist_ok=True)
+           mode=0o600, directory: Path | None = None) -> Path:
+    """A record as a table writes it, in the state directory unless
+    `directory` says otherwise. `root` is unused but names the test's tree."""
+    directory = directory or _state()
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     path = directory / "planted.pgids"
     path.write_text(json.dumps({
         "revl_proc": 1,
@@ -425,11 +465,11 @@ def test_a_reused_pgid_is_never_killed(tmp_path, capsys):
     try:
         hour_ago = time.time() - 3600
         _plant(tmp_path, [_group(other.pid, "sleep", hour_ago, hour_ago + 0.01)])
-        code, report = _recover(capsys, "--procs", str(tmp_path), "--kill")
+        code, report = _recover(capsys, "--procs", "--kill")
         assert [g["state"] for g in _groups(report)] == ["reused"]
         assert code == 0 and report["residue"] is False
         assert other.poll() is None and not _group_gone(other.pid, 0.3)
-        assert _sidecars(tmp_path) == []          # the record is settled
+        assert _sidecars() == []          # the record is settled
     finally:
         other.kill()
         other.wait()
@@ -448,15 +488,125 @@ def test_the_same_group_with_its_recorded_start_is_killed(tmp_path, capsys):
     """The positive control for the reuse test: the same kind of group, with
     the fork window it really had, is proven and killed. Its parent exits
     first, as a killed revl does, so the system reaps it."""
-    out = subprocess.run([sys.executable, "-c", ORPHAN], capture_output=True,
-                         text=True, check=True).stdout.split()
-    pgid, before, after = int(out[0]), float(out[1]), float(out[2])
+    pgid, before, after = _orphan()
     try:
         _plant(tmp_path, [_group(pgid, "sleep", before, after)])
-        code, report = _recover(capsys, "--procs", str(tmp_path), "--kill")
+        code, report = _recover(capsys, "--procs", "--kill")
         assert [g["state"] for g in _groups(report)] == ["killed"]
         assert code == 0 and _group_gone(pgid)
-        assert _sidecars(tmp_path) == []
+        assert _sidecars() == []
+    finally:
+        _end(pgid)
+
+
+def _orphan() -> tuple[int, float, float]:
+    """A `sleep` group whose parent has exited, as a killed revl's children
+    are: `(pgid, before, after)` around its fork."""
+    out = subprocess.run([sys.executable, "-c", ORPHAN], capture_output=True,
+                         text=True, check=True).stdout.split()
+    return int(out[0]), float(out[1]), float(out[2])
+
+
+def _kill_states(capsys, *argv) -> tuple[int, list[str]]:
+    code, report = _recover(capsys, "--procs", *argv, "--kill")
+    return code, [g["state"] for g in _groups(report)]
+
+
+def test_a_forged_wide_window_is_refused(tmp_path, capsys):
+    """A record that admits every start time (`started: 0, spawned: 1e12`)
+    proves nothing: an untrusted record, never signalled. The control, the
+    same group with the window its fork really had, is killed."""
+    pgid, before, after = _orphan()
+    try:
+        path = _plant(tmp_path, [_group(pgid, "sleep", 0, 1e12)])
+        code, states = _kill_states(capsys)
+        assert states == ["untrusted-record"] and code == 1
+        assert not _group_gone(pgid, 0.3)
+        assert len(_sidecars()) == 1               # kept, not acted on
+        assert main(["recover", "--procs"]) == 1
+        assert "untrusted record" in capsys.readouterr().out
+        path.unlink()
+        _plant(tmp_path, [_group(pgid, "sleep", before, after)])
+        assert _kill_states(capsys) == (0, ["killed"])
+        assert _group_gone(pgid)
+    finally:
+        _end(pgid)
+
+
+@pytest.mark.parametrize("started,spawned", [
+    ("-Infinity", "Infinity"), ("0", "Infinity"), ("NaN", "1"),
+])
+def test_a_non_finite_window_is_refused(tmp_path, capsys, started, spawned):
+    pgid, before, after = _orphan()
+    try:
+        directory = _state()
+        directory.mkdir(mode=0o700, parents=True)
+        path = directory / "inf.pgids"
+        path.write_text(
+            '{"revl_proc": 1, "owner": {"pid": %d, "opened": 0}, "groups": '
+            '[{"pgid": %d, "argv0": "sleep", "program": "/bin/sleep", '
+            '"started": %s, "spawned": %s}]}' % (_dead_pid(), pgid, started, spawned),
+            encoding="utf-8")
+        path.chmod(0o600)
+        assert _kill_states(capsys) == (1, ["untrusted-record"])
+        assert not _group_gone(pgid, 0.3)
+        path.unlink()
+        _plant(tmp_path, [_group(pgid, "sleep", before, after)])
+        assert _kill_states(capsys) == (0, ["killed"])
+    finally:
+        _end(pgid)
+
+
+@pytest.mark.parametrize("pgid", [0, 1, -5, "7", True, 2.5])
+def test_a_pgid_that_names_no_single_group_is_refused(tmp_path, capsys, pgid):
+    """0 would be recover's own group, 1 launchd or init, a negative id a
+    broadcast."""
+    now = time.time()
+    _plant(tmp_path, [{"pgid": pgid, "argv0": "sleep", "program": "/bin/sleep",
+                       "started": now, "spawned": now}])
+    assert _kill_states(capsys) == (1, ["untrusted-record"])
+
+
+def test_a_record_under_cwd_under_is_never_acted_on(tmp_path, capsys):
+    """A record a child could have written, in its own working tree: `--kill`
+    reports it and signals nothing. The same record in the state directory is
+    acted on."""
+    pgid, before, after = _orphan()
+    try:
+        work = tmp_path / "work" / ".revl-proc"
+        _plant(tmp_path, [_group(pgid, "sleep", before, after)], directory=work)
+        code, report = _recover(capsys, "--procs", str(work), "--kill")
+        assert "state directory" in report["kill_refused"]
+        assert [g["state"] for g in _groups(report)] == ["orphaned"]
+        assert code == 1 and not _group_gone(pgid, 0.3)
+        assert len(_sidecars(work)) == 1
+        assert main(["recover", "--procs", str(work), "--kill"]) == 1
+        assert "not killing" in capsys.readouterr().out
+        _plant(tmp_path, [_group(pgid, "sleep", before, after)])
+        assert _kill_states(capsys) == (0, ["killed"])
+        assert _group_gone(pgid)
+    finally:
+        _end(pgid)
+
+
+def test_a_leader_running_another_program_is_report_only(tmp_path, capsys):
+    """The window matches but the leader runs `sleep`, not the recorded
+    program: reported with the manual kill command, not signalled. The
+    control, the same group recorded with its program, is killed."""
+    pgid, before, after = _orphan()
+    try:
+        path = _plant(tmp_path, [{**_group(pgid, "cat", before, after),
+                                  "program": "/bin/cat"}])
+        code, report = _recover(capsys, "--procs", "--kill")
+        [row] = _groups(report)
+        assert row["state"] == "mismatch" and code == 1
+        assert os.path.basename(row["comm"]) == "sleep"
+        assert not _group_gone(pgid, 0.3)
+        assert main(["recover", "--procs"]) == 1
+        assert f"kill -TERM -{pgid}" in capsys.readouterr().out
+        path.unlink()
+        _plant(tmp_path, [_group(pgid, "sleep", before, after)])
+        assert _kill_states(capsys) == (0, ["killed"])
     finally:
         _end(pgid)
 
@@ -471,13 +621,13 @@ def test_a_leaderless_group_is_reported_not_killed(tmp_path, capsys):
         member = int(leader.stdout.readline())
         leader.wait()
         _plant(tmp_path, [_group(pgid, "sh", before, after)])
-        code, report = _recover(capsys, "--procs", str(tmp_path), "--kill")
+        code, report = _recover(capsys, "--procs", "--kill")
         [row] = _groups(report)
         assert row["state"] == "leaderless" and row["members"] == [member]
         assert code == 1 and report["residue"] is True
         assert not _group_gone(pgid, 0.3)
-        assert len(_sidecars(tmp_path)) == 1      # kept for a later look
-        assert main(["recover", "--procs", str(tmp_path)]) == 1
+        assert len(_sidecars()) == 1      # kept for a later look
+        assert main(["recover", "--procs"]) == 1
         assert f"kill -TERM -{pgid}" in capsys.readouterr().out
     finally:
         _end(pgid)
@@ -490,10 +640,10 @@ def test_a_running_revls_record_is_left_alone(tmp_path, capsys):
     try:
         _plant(tmp_path, [_group(mine.pid, "sleep", before, after)],
                owner_pid=os.getpid(), opened=time.time())
-        code, report = _recover(capsys, "--procs", str(tmp_path), "--kill")
+        code, report = _recover(capsys, "--procs", "--kill")
         assert code == 0 and report["files"][0]["state"] == "owner-running"
         assert mine.poll() is None
-        assert len(_sidecars(tmp_path)) == 1
+        assert len(_sidecars()) == 1
     finally:
         mine.kill()
         mine.wait()
@@ -506,7 +656,7 @@ def test_a_record_others_may_write_is_not_read(tmp_path, capsys, mode):
     after = time.time()
     try:
         _plant(tmp_path, [_group(mine.pid, "sleep", before, after)], mode=mode)
-        code, report = _recover(capsys, "--procs", str(tmp_path), "--kill")
+        code, report = _recover(capsys, "--procs", "--kill")
         assert code == 1 and report["files"][0]["state"] == "untrusted"
         assert mine.poll() is None
     finally:
@@ -525,10 +675,10 @@ def test_no_process_listing_changes_nothing(tmp_path, capsys, monkeypatch):
         empty = tmp_path / "no-bin"
         empty.mkdir()
         monkeypatch.setenv("PATH", str(empty))
-        assert main(["recover", "--procs", str(tmp_path), "--kill"]) == 1
+        assert main(["recover", "--procs", "--kill"]) == 1
         assert capsys.readouterr().err.startswith("error: ")
         assert mine.poll() is None
-        assert len(_sidecars(tmp_path)) == 1
+        assert len(_sidecars()) == 1
     finally:
         mine.kill()
         mine.wait()

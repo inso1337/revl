@@ -147,13 +147,13 @@ pub extern emission[proc.sh] fn sh(cmd: Str) -> Str
 // reported, then killed.
 //
 // Crash residue: a revl that is killed runs no teardown, and an `acquire` is
-// not in the WAL. So the table records the groups it holds in a sidecar,
-// `<cwd_under>/.revl-proc/<session>.pgids` (the user's state directory for a
-// row with no `cwd_under`, or one revl cannot write in), rewritten when a
-// child starts and when the table lets one go, removed when it closes.
-// `revl recover --procs` reads what a killed revl left, and with `--kill`
-// ends each group whose leader is alive, this user's, and started when the
-// record says. docs/stdlib-shell.md has the whole surface.
+// not in the WAL. So the table records the groups it holds in a sidecar in
+// the user's state directory (owner only; never under `cwd_under`, the
+// children's own tree), rewritten when a child starts and when the table
+// lets one go, removed when it closes. `revl recover --procs` reads what a
+// killed revl left, and with `--kill` ends each group whose leader is alive,
+// this user's, started inside the recorded fork window and runs the recorded
+// program. docs/stdlib-shell.md has the whole surface.
 //
 // Output: each stream is drained as it comes (a child nobody reads never
 // blocks on a full pipe) and holds at most 16 MiB not yet consumed; bytes past

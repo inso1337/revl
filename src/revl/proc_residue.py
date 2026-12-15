@@ -4,28 +4,40 @@
 A `ProcHost` row owns every child it starts, and its teardown ends them. A
 revl that is killed (SIGKILL, a crash, the machine's OOM killer) runs no
 teardown, and an `acquire` is not in the WAL, so its children keep running.
-The row's table therefore writes the groups it holds to a sidecar file,
-`<cwd_under>/.revl-proc/<session>.pgids` (or `revl/proc` under the user's
-state directory for a row with no `cwd_under`, or one revl cannot write in),
-when it starts a child and
-when it lets one go, and removes the file when it closes. A file that is
-still there names a table that never closed.
+The row's table therefore writes the groups it holds to a sidecar file in
+the user's state directory, `<state>/revl/proc/<session>.pgids` (`$XDG_STATE_HOME`,
+else `~/.local/state`), when it starts a child and when it lets one go, and
+removes the file when it closes. A file that is still there names a table
+that never closed. The directory is never under `cwd_under`: that is the
+children's own working tree, and a record a child (or a program that may
+only write files there) could write would make an operator's `--kill`
+signal any group of the user's.
 
 This module reads those files. It reports each recorded group and, with
 `kill=True`, ends the ones it can prove are the groups revl started: TERM to
 the group, a grace period, then KILL. A group id is a process id, and the
 system reuses process ids, so before signalling anything recover checks that
 the group's leader (the process whose id is the group id) is alive, belongs
-to this user, and started inside the window the table recorded around its
-fork. A process's start time does not change, so a leader that started at
-another time is another process that was given the same id: its group is
-left alone, and the recorded one is known to be gone.
+to this user, started inside the window the table recorded around its fork,
+and still runs the program the table started. A process's start time does
+not change, so a leader that started at another time is another process
+that was given the same id: its group is left alone, and the recorded one is
+known to be gone.
 
 What is never signalled:
+  * anything at all, with `kill=True`, unless the files were read from the
+    state directory itself: a directory named on the command line is read
+    and reported only;
   * a file whose owner revl is still running (its table is open, and its
     teardown owns its children);
-  * a file this user does not own, or that others may write, so a sidecar
-    planted by someone else names nothing to kill;
+  * a file, or the directory, this user does not own or others may reach
+    (anything but owner-only permissions);
+  * a record that is not well formed: a pgid that is not an integer above 1,
+    or a fork window that is not finite, runs backwards, or is wider than
+    `MAX_WINDOW_S` (a record that admits every start time proves nothing);
+  * a group whose leader now runs another program than the one recorded
+    (it exec'd, or the record is wrong): reported with the command to end it
+    by hand;
   * a group whose leader has ended while members of it still run. Its id
     cannot be given to a new group while a member is alive, but recover has
     no record of those members, so it cannot tell this group from one that
@@ -39,6 +51,7 @@ The format is written by `backends/python/revl_shell_host.py` and
 from __future__ import annotations
 
 import json
+import math
 import os
 import signal
 import stat
@@ -47,7 +60,6 @@ import tempfile
 import time
 from dataclasses import dataclass
 
-SIDECAR_DIR = ".revl-proc"
 SIDECAR_SUFFIX = ".pgids"
 SIDECAR_VERSION = 1
 
@@ -55,27 +67,29 @@ SIDECAR_VERSION = 1
 # start time in whole seconds, so the leader's start time is compared with
 # this much slack on each side.
 START_SLACK_S = 1.0
+# The widest fork window a record may hold: the time between the table's
+# clock reading just before the fork and the one just after. A real fork
+# takes milliseconds; a wider window is refused, so a record cannot claim
+# every start time.
+MAX_WINDOW_S = 2.0
 # TERM, then this long for the group to go, then KILL.
 KILL_GRACE_S = 1.0
 
 
 def default_dir() -> str:
-    """The sidecar directory of a row with no `cwd_under` (or one revl cannot
-    write in): `revl/proc` under `$XDG_STATE_HOME`, else `~/.local/state`. The
-    host tables pick the same."""
+    """The sidecar directory: `revl/proc` under `$XDG_STATE_HOME`, else
+    `~/.local/state`. The host tables write there and nowhere else."""
     state = os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")
     return os.path.join(state, "revl", "proc")
 
 
 def sidecar_dir(root: str | None) -> str:
-    """The directory to read: `<root>/.revl-proc`, `root` itself when it is
-    already one, or `default_dir()` when no root is given."""
-    if not root:
-        return default_dir()
-    root = os.path.abspath(root)
-    if os.path.basename(os.path.normpath(root)) == SIDECAR_DIR:
-        return root
-    return os.path.join(root, SIDECAR_DIR)
+    """The directory to read: `root` when one is given, else `default_dir()`."""
+    return os.path.abspath(root) if root else default_dir()
+
+
+def _is_state_dir(directory: str) -> bool:
+    return os.path.realpath(directory) == os.path.realpath(default_dir())
 
 
 @dataclass(frozen=True)
@@ -84,7 +98,7 @@ class Proc:
     pgid: int
     uid: int
     started: float          # epoch seconds, whole seconds as `ps` gives them
-    command: str
+    comm: str               # the command name `ps -o comm=` gives
 
 
 def _parse_lstart(text: str) -> float | None:
@@ -98,7 +112,7 @@ def processes() -> list[Proc]:
     """Every process on the system, from `ps` (in the C locale, so the start
     time parses the same everywhere)."""
     done = subprocess.run(
-        ["ps", "-A", "-o", "pid=,pgid=,uid=,lstart=,command="],
+        ["ps", "-A", "-o", "pid=,pgid=,uid=,lstart=,comm="],
         capture_output=True, text=True, check=False,
         env={"LC_ALL": "C", "PATH": os.environ.get("PATH", os.defpath)})
     if done.returncode != 0 or not done.stdout.strip():
@@ -139,8 +153,8 @@ def _untrusted(path: str, *, directory: bool = False) -> str | None:
         return "it is not a regular file"
     if info.st_uid != os.geteuid():
         return "another user owns it"
-    if info.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
-        return "other users may write it"
+    if info.st_mode & 0o077:
+        return "its permissions are not owner only"
     return None
 
 
@@ -156,11 +170,49 @@ def _owner_running(owner: dict, procs: dict[int, Proc]) -> bool:
     return proc is not None and proc.started <= opened + START_SLACK_S
 
 
-def _classify(group: dict, procs: list[Proc], by_pid: dict[int, Proc]) -> dict:
+def _same_program(comm: str, program: str) -> bool:
+    """True when `ps -o comm=` names the recorded program: its basename, or
+    on Linux the first 15 bytes of it (the kernel's command name is cut
+    there). On macOS `comm` is argv[0] as given, which for a table's child
+    is the name or path that resolved to `program`."""
+    have = os.path.basename(comm.strip())
+    want = os.path.basename(program)
+    if not have or not want:
+        return False
+    return have == want or (len(have) == 15 and want.startswith(have))
+
+
+def _well_formed(group) -> str | None:
+    """Why a recorded group cannot be acted on, or None."""
+    if not isinstance(group, dict):
+        return "a group entry is not an object"
+    pgid = group.get("pgid")
+    if isinstance(pgid, bool) or not isinstance(pgid, int) or pgid <= 1:
+        return f"pgid {pgid!r} is not a process group id"
+    low, high = group.get("started"), group.get("spawned")
+    if not all(isinstance(t, (int, float)) and not isinstance(t, bool)
+               and math.isfinite(t) for t in (low, high)):
+        return "its fork window is not two finite times"
+    if high < low:
+        return "its fork window runs backwards"
+    if high - low > MAX_WINDOW_S:
+        return (f"its fork window is {high - low:.3g} s wide; a record wider "
+                f"than {MAX_WINDOW_S:g} s proves no start time")
+    if not isinstance(group.get("program"), str) or not group["program"]:
+        return "it names no program"
+    return None
+
+
+def _classify(group, procs: list[Proc], by_pid: dict[int, Proc]) -> dict:
     """One recorded group against the live process table."""
-    pgid = int(group["pgid"])
+    why = _well_formed(group)
+    if why is not None:
+        pgid = group.get("pgid") if isinstance(group, dict) else None
+        return {"pgid": pgid if isinstance(pgid, int) else None, "argv0": "",
+                "program": "", "members": [], "state": "untrusted-record", "why": why}
+    pgid = group["pgid"]
     row = {"pgid": pgid, "argv0": str(group.get("argv0", "")),
-           "program": str(group.get("program", ""))}
+           "program": group["program"]}
     members = [p for p in procs if p.pgid == pgid]
     row["members"] = [p.pid for p in members]
     if not members:
@@ -174,6 +226,10 @@ def _classify(group: dict, procs: list[Proc], by_pid: dict[int, Proc]) -> dict:
     if leader.uid != os.geteuid() or not _within(leader.started, low, high):
         # Another process holds the id now: the recorded group is gone.
         row["state"] = "reused"
+        return row
+    if not _same_program(leader.comm, row["program"]):
+        row["state"] = "mismatch"
+        row["comm"] = leader.comm
         return row
     row["state"] = "orphaned"
     return row
@@ -248,20 +304,27 @@ def _rewrite(path: str, document: dict, groups: list[dict]) -> None:
 
 def recover_procs(root: str | None, *, kill: bool = False,
                   snapshot=processes) -> dict:
-    """Read every sidecar under `root` (see `sidecar_dir`) and report the
-    groups it records. With `kill`, end each group proven to be the one
-    revl started, and drop from the files the groups that are gone (ended,
-    killed, or their id now someone else's). Without it nothing is changed.
+    """Read every sidecar in `root` (the state directory when None) and
+    report the groups it records. With `kill`, and only when the directory
+    read is the state directory, end each group proven to be the one revl
+    started, and drop from the files the groups that are gone (ended,
+    killed, or their id now someone else's). Otherwise nothing is changed.
 
     The report: `{"dir", "files": [...], "residue": bool}`. Each file is
     `{"file", "state", ...}`, `state` being "owner-running", "untrusted",
     "unreadable" or "orphaned" (its writer is gone); an orphaned file lists
     its `groups`, each with a `state`: "gone", "reused", "orphaned" (alive
-    and proven), "killed", "kill-failed" or "leaderless". `residue` is true
-    while a group that may be revl's is still running or a file could not
-    be read."""
+    and proven), "killed", "kill-failed", "leaderless", "mismatch" (the
+    leader runs another program) or "untrusted-record". `kill_refused` says
+    why `kill` was not acted on, when it was not. `residue` is true while a
+    group that may be revl's is still running or a record could not be
+    read."""
     directory = sidecar_dir(root)
     report: dict = {"dir": directory, "files": [], "residue": False}
+    if kill and not _is_state_dir(directory):
+        report["kill_refused"] = (f"--kill acts only on records in the state "
+                                  f"directory {default_dir()}; these are reported only")
+        kill = False
     if not os.path.lexists(directory):
         return report
     why = _untrusted(directory, directory=True)
@@ -306,12 +369,15 @@ def recover_procs(root: str | None, *, kill: bool = False,
                 if row["state"] == "orphaned":
                     row["state"] = "killed" if _end_group(row["pgid"]) else "kill-failed"
             kept = [g for g, row in zip(groups, rows)
-                    if row["state"] in ("leaderless", "kill-failed")]
+                    if row["state"] in _STILL_THERE]
             _rewrite(path, document, kept)
-        if any(row["state"] in ("orphaned", "leaderless", "kill-failed")
-               for row in rows):
+        if any(row["state"] in _STILL_THERE + ("orphaned",) for row in rows):
             report["residue"] = True
     return report
+
+
+# What may still be revl's after a kill: kept in the file, and residue.
+_STILL_THERE = ("leaderless", "kill-failed", "mismatch", "untrusted-record")
 
 
 def _q(text: str) -> str:
@@ -321,6 +387,8 @@ def _q(text: str) -> str:
 def render(report: dict) -> str:
     """The human report: one line per recorded group, then a verdict."""
     lines = [f"process sidecars in {report['dir']}"]
+    if report.get("kill_refused"):
+        lines.append(f"  not killing: {report['kill_refused']}")
     if not report["files"]:
         lines.append("  none: no table was left open")
     for entry in report["files"]:
@@ -334,8 +402,12 @@ def render(report: dict) -> str:
             continue
         lines.append(f"  {entry['file']}: its revl is gone")
         for row in entry.get("groups") or []:
-            what = f"group {row['pgid']} ({_q(row['argv0'])})"
             s = row["state"]
+            if s == "untrusted-record":
+                lines.append(f"    untrusted record (group {row['pgid']}): {row['why']}; "
+                             "not acted on")
+                continue
+            what = f"group {row['pgid']} ({_q(row['argv0'])})"
             if s == "gone":
                 lines.append(f"    {what}: ended")
             elif s == "reused":
@@ -348,6 +420,10 @@ def render(report: dict) -> str:
                 lines.append(f"    {what}: was still running; killed")
             elif s == "kill-failed":
                 lines.append(f"    {what}: was still running; could not be killed")
+            elif s == "mismatch":
+                lines.append(f"    {what}: its leader now runs {_q(row['comm'])}, not "
+                             f"{_q(row['program'])}; recover does not signal it "
+                             f"(`kill -TERM -{row['pgid']}` ends it if it is revl's)")
             elif s == "leaderless":
                 lines.append(f"    {what}: its leader has ended and "
                              f"{len(row['members'])} process(es) of the group still "

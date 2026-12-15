@@ -27,10 +27,11 @@
 // shell. Signals go to the group (`process.kill(-pgid, ...)`).
 //
 // Crash residue: the worker writes the groups the table holds to the same
-// sidecar file the py table writes (`<cwd_under>/.revl-proc/<session>.pgids`,
-// see `sidecarDir`), when it starts a child and when it lets one go, and the
-// close removes it, so `revl recover --procs` can report and end the groups a
-// killed revl left running.
+// sidecar file the py table writes (`<state>/revl/proc/<session>.pgids`, see
+// `stateDir`), when it starts a child and when it lets one go, and the close
+// removes it, so `revl recover --procs` can report and end the groups a killed
+// revl left running. The file is never under `cwd_under`, the children's own
+// working tree.
 
 import * as fs from 'node:fs'
 import * as os from 'node:os'
@@ -534,7 +535,6 @@ const SLACK_MS = CLOSE_GRACE_MS + DRAIN_GRACE_MS + 5000
 
 // ------------------------------------------------------------ the pgid sidecar
 
-export const SIDECAR_DIR = '.revl-proc'
 export const SIDECAR_SUFFIX = '.pgids'
 let sessions = 0
 
@@ -545,12 +545,6 @@ export function stateDir(): string {
   return path.join(state, 'revl', 'proc')
 }
 
-/** Where a table keeps its sidecar: `<cwd_under>/.revl-proc`, or `stateDir()`
- * for a row with no `cwd_under`. The py table picks the same. */
-export function sidecarDir(cwdUnder: string): string {
-  return cwdUnder !== '' ? path.join(cwdUnder, SIDECAR_DIR) : stateDir()
-}
-
 /** Why `dir` cannot hold a sidecar, or null; it is made (owner only) when
  * missing. */
 function unusable(dir: string): string | null {
@@ -559,6 +553,7 @@ function unusable(dir: string): string | null {
     const info = fs.lstatSync(dir)
     const uid = typeof process.geteuid === 'function' ? process.geteuid() : info.uid
     if (!info.isDirectory() || info.uid !== uid) return `${dir} is not a directory this user owns`
+    if (info.mode & 0o077) fs.chmodSync(dir, 0o700)   // owner only, as recover requires
     fs.accessSync(dir, fs.constants.W_OK | fs.constants.X_OK)
   } catch (e) {
     return (e as Error).message
@@ -566,13 +561,12 @@ function unusable(dir: string): string | null {
   return null
 }
 
-/** The table's sidecar file. A `cwd_under` revl cannot write in records in
- * `stateDir()` instead; null, with one line on stderr, when neither can be
- * used. The sidecar is what recovery reads after a crash, not a gate. */
-function sidecarPath(cwdUnder: string): string | null {
-  let dir = sidecarDir(cwdUnder)
-  let why = unusable(dir)
-  if (why !== null && cwdUnder !== '') { dir = stateDir(); why = unusable(dir) }
+/** The table's sidecar file, in `stateDir()`; null, with one line on stderr,
+ * when that directory cannot be used. The sidecar is what recovery reads after
+ * a crash, not a gate. */
+function sidecarPath(): string | null {
+  const dir = stateDir()
+  const why = unusable(dir)
   if (why !== null) {
     process.stderr.write(`revl: process sidecar not written (${why}); ` +
       'a crash would leave this table\'s children unreported\n')
@@ -589,7 +583,7 @@ export function openTable(allow: Bound[], cwdUnder: string): Table {
   if (root !== '' && !path.isAbsolute(root)) throw new Error(`cwd_under ${q(root)} is not an absolute path`)
   // resolved once, so the check in `plan` compares resolved paths
   if (root !== '') { try { root = fs.realpathSync(root) } catch { root = path.normalize(root) } }
-  const sidecar = sidecarPath(root)
+  const sidecar = sidecarPath()
   const counter = new Int32Array(new SharedArrayBuffer(4))
   const { port1, port2 } = new MessageChannel()
   const worker = new Worker(WORKER, {
