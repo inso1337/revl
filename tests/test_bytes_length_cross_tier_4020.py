@@ -62,11 +62,9 @@ test "a 3-byte Bytes has length 3" {
 TIERS = ("py", "ts", "go", "wasm")
 SLOW_TIERS = ("rust", "java")
 
-
 @pytest.fixture(scope="module")
 def ir():
     return compile_source(PROGRAM, "bytes_length_4020.rvl")
-
 
 def _check(tier: str, ir: dict) -> None:
     status, message = RUNNERS[tier](ir)
@@ -74,11 +72,9 @@ def _check(tier: str, ir: dict) -> None:
         pytest.skip(f"{tier}: {message}")
     assert status == "pass", f"{tier}: {message}"
 
-
 @pytest.mark.parametrize("tier", TIERS)
 def test_bytes_length_is_the_byte_count(tier: str, ir: dict):
     _check(tier, ir)
-
 
 @pytest.mark.skipif(not os.environ.get("REVL_CROSS_TIER_SLOW"),
                     reason="set REVL_CROSS_TIER_SLOW=1 (cargo/javac are slow)")
