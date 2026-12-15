@@ -651,6 +651,67 @@ def test_a_file_over_the_group_cap_is_refused_whole(tmp_path, capsys):
         _end(pgid)
 
 
+class _Group:
+    """A fake process group for `_end_group`: how it answers each signal,
+    and when it empties. `reaped_after` counts probes (signal 0) answered
+    EPERM, as a macOS group holding only unreaped zombies does, before it is
+    gone; None never empties."""
+
+    def __init__(self, *, refuse=(), reaped_after=None):
+        self.refuse, self.reaped_after, self.sent, self.dead = set(refuse), reaped_after, [], False
+
+    def killpg(self, pgid, sig):
+        self.sent.append(int(sig))
+        if self.dead:
+            raise ProcessLookupError(pgid)
+        if int(sig) == signal.SIGTERM:
+            return None
+        if int(sig) == 0 and self.reaped_after is not None:
+            if self.reaped_after <= 0:
+                self.dead = True
+                raise ProcessLookupError(pgid)
+            self.reaped_after -= 1
+            raise PermissionError(pgid)
+        if int(sig) in self.refuse or int(sig) == 0:
+            raise PermissionError(pgid)
+        return None
+
+
+@pytest.mark.parametrize("group,killed,kill_sent", [
+    # the leader dies of the TERM; its zombie makes the group refuse the
+    # SIGCONT and the probes (EPERM) until it is reaped: killed, no KILL
+    (lambda: _Group(refuse={signal.SIGCONT}, reaped_after=3), True, False),
+    # reaped only after the grace: the KILL is refused, then it empties
+    (lambda: _Group(refuse={signal.SIGCONT, signal.SIGKILL}, reaped_after=10 ** 9), None, True),
+    # the control: a group that never empties is not killed
+    (lambda: _Group(refuse={signal.SIGCONT}), False, True),
+])
+def test_a_group_that_refuses_signals_while_it_is_reaped(monkeypatch, group, killed, kill_sent):
+    """On macOS a TERMed leader is a zombie until it is reaped, and a group of
+    zombies answers EPERM. That is not a failed kill: recover waits, bounded,
+    for the group to empty, and reports `kill-failed` only for a group that
+    still has members at the end."""
+    from revl import proc_residue
+    g = group()
+    if killed is None:           # empties once the KILL has been tried
+        real = g.killpg
+
+        def killpg(pgid, sig):
+            if int(sig) == signal.SIGKILL:
+                g.reaped_after = 2
+            return real(pgid, sig)
+        monkeypatch.setattr(proc_residue.os, "killpg", killpg)
+        killed = True
+    else:
+        monkeypatch.setattr(proc_residue.os, "killpg", g.killpg)
+    monkeypatch.setattr(proc_residue, "KILL_GRACE_S", 0.2)
+    assert proc_residue._end_group(4242) is killed
+    assert g.sent[:2] == [signal.SIGTERM, signal.SIGCONT]
+    assert (signal.SIGKILL in g.sent) is kill_sent
+    if killed:                   # never signalled after it was seen empty
+        assert g.sent[-1] == 0 and g.dead
+
+
 @pytest.mark.parametrize("started,spawned", [
     ("-Infinity", "Infinity"), ("0", "Infinity"), ("NaN", "1"),
 ])

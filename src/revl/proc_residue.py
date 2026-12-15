@@ -253,6 +253,9 @@ def _classify(group, procs: list[Proc], by_pid: dict[int, Proc],
 
 
 def _group_empty(pgid: int) -> bool:
+    """No process is left in the group. A group that refuses the probe
+    (EPERM) still has members: on macOS a group whose members have all
+    exited but are not yet reaped (zombies) answers EPERM, not ESRCH."""
     try:
         os.killpg(pgid, 0)
         return False
@@ -262,35 +265,50 @@ def _group_empty(pgid: int) -> bool:
         return False
 
 
+def _signal(pgid: int, sig: int) -> str:
+    """"sent", "gone" (no member left) or "refused" (members, none of them
+    signallable: exited and not yet reaped, or another user's)."""
+    try:
+        os.killpg(pgid, sig)
+        return "sent"
+    except ProcessLookupError:
+        return "gone"
+    except PermissionError:
+        return "refused"
+
+
+def _wait_empty(pgid: int, seconds: float) -> bool:
+    """Poll every 10 ms, up to `seconds`, for the group to empty."""
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if _group_empty(pgid):
+            return True
+        time.sleep(0.01)
+    return _group_empty(pgid)
+
+
 def _end_group(pgid: int) -> bool:
     """TERM the group, wait up to the grace for it to empty, then KILL what
-    is left. The group is polled every 10 ms and is never signalled again
-    once it was seen empty, so the id is not signalled after it is free.
-    True when the group is gone."""
-    try:
-        os.killpg(pgid, signal.SIGTERM)
-        os.killpg(pgid, signal.SIGCONT)
-    except ProcessLookupError:
+    is left and wait again. The group is polled every 10 ms and is never
+    signalled again once it was seen empty, so the id is not signalled after
+    it is free. True when the group is gone.
+
+    A refused signal is not a failure by itself: a leader that dies of the
+    TERM is a zombie until it is reaped, and on macOS a group holding only
+    zombies refuses every signal (EPERM). So the SIGCONT that follows the
+    TERM may be refused, and a refused TERM or KILL is followed by the same
+    bounded wait for the group to empty; only a group still holding members
+    at the end of it is reported as not killed."""
+    first = _signal(pgid, signal.SIGTERM)
+    if first == "gone":
         return True
-    except PermissionError:
-        return False
-    deadline = time.monotonic() + KILL_GRACE_S
-    while time.monotonic() < deadline:
-        if _group_empty(pgid):
-            return True
-        time.sleep(0.01)
-    try:
-        os.killpg(pgid, signal.SIGKILL)
-    except ProcessLookupError:
+    if first == "sent":
+        _signal(pgid, signal.SIGCONT)   # a stopped group must see the TERM
+    if _wait_empty(pgid, KILL_GRACE_S):
         return True
-    except PermissionError:
-        return False
-    deadline = time.monotonic() + KILL_GRACE_S
-    while time.monotonic() < deadline:
-        if _group_empty(pgid):
-            return True
-        time.sleep(0.01)
-    return False
+    if _signal(pgid, signal.SIGKILL) == "gone":
+        return True
+    return _wait_empty(pgid, KILL_GRACE_S)
 
 
 def _rewrite(path: str, document: dict, groups: list[dict]) -> None:
