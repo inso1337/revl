@@ -10761,9 +10761,10 @@ def _dedup_colour_erased_poly_externs(ir: dict) -> dict:
 
 
 def _refuse_codec(ir: dict) -> None:
-    """Issue #3611: `decode`/`encode` run on the py and ts tiers. This tier has
-    no codec runtime yet, so it refuses by name rather than emit a call to
-    nothing (the gate reports it as TIER_REFUSED)."""
+    """Issue #3611: `decode`/`encode` run on the py, ts, go and rust tiers.
+    This tier has no JSON value yet (stdlib/json.rvl has no @java
+    `json_parse`), so it refuses by name rather than emit a call to nothing
+    (the gate reports it as TIER_REFUSED)."""
     def walk(node):
         if isinstance(node, dict):
             if node.get("kind") in ("decode", "encode") and "type" in node \
@@ -10784,8 +10785,8 @@ def _refuse_codec(ir: dict) -> None:
         form = walk(ir.get(section) if isinstance(ir, dict) else None)
         if form:
             raise EmitError(
-                f"`{form}` is not available on java yet: it runs on the py and "
-                f"ts tiers (docs/stdlib-json.md)")
+                f"`{form}` is not available on java yet: it runs on the py, "
+                f"ts, go and rust tiers (docs/stdlib-json.md)")
 
 def emit(ir: dict, package_name: str = "revl", record: bool = False) -> str:
     _check_host_keys(ir)

@@ -7120,6 +7120,12 @@ def _go_v3_infer_type(node, ctx: _V3GoCtx):
     if node.get("widen") == "Int":
         return "Int"  # Int32 widened to Int
     kind = node.get("kind")
+    if kind in ("decode", "encode") and "type" in node:
+        # issue #3611: `decode T from v` is a Result, `encode v` an Any
+        if kind == "encode":
+            return "Any"
+        from revl.codec_plan import decode_error_type
+        return f"Result[{node['type']}, {decode_error_type(ctx.types) or 'DecodeError'}]"
     if kind == "lit":
         v = node.get("value")
         if isinstance(v, bool):
@@ -7946,6 +7952,9 @@ def _go_v3_expr(node, ctx: _V3GoCtx, expected=None) -> str:
         inner = {k: v for k, v in node.items() if k != "widen"}
         return f"int64({_go_v3_expr(inner, ctx, expected)})"
     kind = node["kind"]
+
+    if kind in ("decode", "encode") and "type" in node:
+        return _go_codec_call(node, ctx)  # issue #3611
 
     if kind == "lit":
         return _go_v3_lit(node, ctx)
@@ -12660,10 +12669,18 @@ def _emit_v3_go(ir: dict, package: str) -> str:
         body.extend(_emit_v3_go_types(types))
     if externs:
         body.extend(_emit_v3_go_externs(externs, ctx))
-    if functions:
-        body.extend(_emit_v3_go_functions(functions, ctx))
-    if tests:
-        body.extend(_emit_v3_go_tests(tests, ctx))
+    global _GO_CODEC_ACTIVE
+    _GO_CODEC_ACTIVE = True
+    try:
+        if functions:
+            body.extend(_emit_v3_go_functions(functions, ctx))
+        if tests:
+            body.extend(_emit_v3_go_tests(tests, ctx))
+    finally:
+        _GO_CODEC_ACTIVE = False
+    # issue #3611: the functions `decode`/`encode` call; nothing when unused
+    codec = _go_codec_section(ir, types)
+    body.extend(codec)
 
     blob = json.dumps({
         "types": types, "functions": functions,
@@ -12727,6 +12744,7 @@ def _emit_v3_go(ir: dict, package: str) -> str:
     # _V3_MAP_PREAMBLE's revlMapKeys sorts with slices.Sort (item 434 (h)).
     if used_map:
         imports.append('\t"slices"')
+    imports.extend(_go_codec_imports(codec))
     # packages a @go extern body hoisted via `//revl:import` (e.g. encoding/json)
     _go_refuse_extern_alias_clash(imports, ctx)
     for import_spec in sorted(ctx.extern_imports):
@@ -12983,34 +13001,19 @@ def _refuse_validated_emissions(ir: dict) -> None:
         raise EmitError(exc.message) from None
 
 
-
-
 def _refuse_codec(ir: dict) -> None:
-    """Issue #3611: `decode`/`encode` run on the py and ts tiers. This tier has
-    no codec runtime yet, so it refuses by name rather than emit a call to
-    nothing (the gate reports it as TIER_REFUSED)."""
-    def walk(node):
-        if isinstance(node, dict):
-            if node.get("kind") in ("decode", "encode") and "type" in node \
-                    and "value" in node:
-                return node["kind"]
-            for value in node.values():
-                found = walk(value)
-                if found:
-                    return found
-        elif isinstance(node, list):
-            for value in node:
-                found = walk(value)
-                if found:
-                    return found
-        return None
-
-    for section in ("functions", "tests", "components"):
-        form = walk(ir.get(section) if isinstance(ir, dict) else None)
-        if form:
-            raise EmitError(
-                f"`{form}` is not available on go yet: it runs on the py and "
-                f"ts tiers (docs/stdlib-json.md)")
+    """Issue #3611: `decode`/`encode` run in this tier's typed core (fns and
+    tests, on `_emit_v3_go` and `_emit_v3_combined`). A component body renders
+    on the live stc-go side, which has no codec functions, so a form there
+    refuses by name rather than emit a call to nothing (the gate reports it as
+    TIER_REFUSED)."""
+    from revl.codec_plan import codec_nodes
+    found = codec_nodes(ir.get("components") if isinstance(ir, dict) else None)
+    if found:
+        raise EmitError(
+            f"`{found[0]['kind']}` is not available on go yet in a component "
+            f"body: it runs in this tier's fns and tests, and in a component "
+            f"on the py and ts tiers (docs/stdlib-json.md)")
 
 
 #: The refusals that read the WHOLE document and answer about the TIER rather
@@ -13100,6 +13103,377 @@ def _dedup_colour_erased_poly_externs(ir: dict) -> dict:
         if key in ir:
             ir[key] = _rewrite(ir[key])
     return ir
+
+
+# --------------------------------------------------------------------------
+# issue #3611: `decode T from v` and `encode v` on the go tier
+# --------------------------------------------------------------------------
+#
+# The go value of a record is a struct and of a variant a sealed interface, so
+# the codec is not a run-time walk over a type table as on py and ts: the
+# emitter writes one `revlDec_<T>` and one `revlEnc_<T>` per type the
+# document's forms reach (`revl.codec_plan`). They read and write the value
+# `json_parse` makes on this tier (`encoding/json` into `any`: `nil`, `bool`,
+# `float64`, `string`, `[]any`, `map[string]any`) and give the same first
+# error, word for word, as the py tier's `decode_value`.
+#
+# Int: `encoding/json` reads every JSON number as a float64, so an integer
+# of 2^53 or more has already been rounded when `decode` sees it (2^53 + 1
+# reads as 2^53). `decode` refuses such a number (`integer out of range`)
+# rather than hand back a value the document did not hold: this tier decodes
+# an Int in -(2^53 - 1) ..= 2^53 - 1, where py, ts and rust take the whole
+# i64 range. A number
+# with a fractional part is `number`, and one with none is `integer`, as the
+# `validated` check on this tier counts them (`_revlJSONTypeOk`).
+#
+# `encode` writes a record or a variant as a `*revlJSONObject`, which keeps
+# the declared member order through `json_stringify`; a `Map` is a
+# `map[string]any`, which `encoding/json` writes in sorted key order (a go map
+# has no insertion order to keep).
+
+# Set while `_emit_v3_go` renders: the codec functions exist only there.
+_GO_CODEC_ACTIVE = False
+
+_GO_CODEC_RUNTIME = '''// ---- issue #3611: decode and encode ------------------------------------
+type revlCodecErr struct{ Path, Expected, Found string }
+
+type revlCodecMissingT struct{}
+
+// revlCodecMissing stands for a record member the object does not have.
+var revlCodecMissing any = &revlCodecMissingT{}
+
+// revlJSONObject is an object `encode` writes: its keys keep their order
+// through json_stringify, where a map[string]any would be sorted.
+type revlJSONObject struct {
+\tkeys []string
+\tvals map[string]any
+}
+
+func (o *revlJSONObject) MarshalJSON() ([]byte, error) {
+\tvar buf bytes.Buffer
+\tbuf.WriteByte('{')
+\tfor i, k := range o.keys {
+\t\tif i > 0 {
+\t\t\tbuf.WriteByte(',')
+\t\t}
+\t\tfor j, part := range []any{k, o.vals[k]} {
+\t\t\tvar one bytes.Buffer
+\t\t\tenc := json.NewEncoder(&one)
+\t\t\tenc.SetEscapeHTML(false)
+\t\t\tif err := enc.Encode(part); err != nil {
+\t\t\t\treturn nil, err
+\t\t\t}
+\t\t\tbuf.Write(bytes.TrimRight(one.Bytes(), "\\n"))
+\t\t\tif j == 0 {
+\t\t\t\tbuf.WriteByte(':')
+\t\t\t}
+\t\t}
+\t}
+\tbuf.WriteByte('}')
+\treturn buf.Bytes(), nil
+}
+
+func revlCodecObject(v any) (map[string]any, bool) {
+\tswitch o := v.(type) {
+\tcase map[string]any:
+\t\treturn o, true
+\tcase *revlJSONObject:
+\t\treturn o.vals, true
+\t}
+\treturn nil, false
+}
+
+// revlCodecKeys is an object's keys in code-point order (byte order of the
+// UTF-8 is the same order), so the first error is the same on every tier.
+func revlCodecKeys(m map[string]any) []string {
+\tkeys := make([]string, 0, len(m))
+\tfor k := range m {
+\t\tkeys = append(keys, k)
+\t}
+\tsort.Strings(keys)
+\treturn keys
+}
+
+// revlJSONKind names the kind of JSON value found, never the value.
+func revlJSONKind(v any) string {
+\tif v == revlCodecMissing {
+\t\treturn "missing"
+\t}
+\tswitch x := v.(type) {
+\tcase nil:
+\t\treturn "null"
+\tcase bool:
+\t\treturn "boolean"
+\tcase int64:
+\t\treturn "integer"
+\tcase float64:
+\t\tif x == math.Trunc(x) && !math.IsInf(x, 0) {
+\t\t\treturn "integer"
+\t\t}
+\t\treturn "number"
+\tcase string:
+\t\treturn "string"
+\tcase []any:
+\t\treturn "array"
+\tcase map[string]any, *revlJSONObject:
+\t\treturn "object"
+\t}
+\treturn "non-JSON value"
+}
+
+func revlCodecFail(path, expected string, v any) *revlCodecErr {
+\treturn &revlCodecErr{path, expected, revlJSONKind(v)}
+}
+
+// revlCodecInt reads an Int: an integer this tier's parse holds exactly
+// (|n| < 2^53, see the note in the emitter), or the reason it is not one.
+// 2^53 itself is refused: 2^53 + 1 parses to it.
+func revlCodecInt(v any) (int64, string) {
+\tswitch x := v.(type) {
+\tcase int64:
+\t\treturn x, ""
+\tcase float64:
+\t\tif x != math.Trunc(x) || math.IsInf(x, 0) {
+\t\t\treturn 0, "number"
+\t\t}
+\t\tif math.Abs(x) >= 9007199254740992 {
+\t\t\treturn 0, "integer out of range"
+\t\t}
+\t\treturn int64(x), ""
+\t}
+\treturn 0, revlJSONKind(v)
+}
+'''
+
+
+def _go_codec_decoder(t: str, types: dict, err_type: str) -> list[str]:
+    from revl.codec_plan import mangle, split_type, variant_expected
+    gt = _go_v3_type(t, types)
+    name = f"revlDec_{mangle(t)}"
+    head, args = split_type(t)
+    q = _go_string
+    out = [f"func {name}(v any, path string) ({gt}, *revlCodecErr) {{",
+           f"\tvar zero {gt}"]
+    if t == "Str":
+        out += ["\tif s, ok := v.(string); ok {", "\t\treturn s, nil", "\t}",
+                f"\treturn zero, revlCodecFail(path, {q(t)}, v)"]
+    elif t == "Int":
+        out += ["\tn, why := revlCodecInt(v)", '\tif why == "" {',
+                "\t\treturn n, nil", "\t}",
+                f"\treturn zero, &revlCodecErr{{path, {q(t)}, why}}"]
+    elif t == "Float":
+        out += ["\tswitch x := v.(type) {", "\tcase float64:", "\t\treturn x, nil",
+                "\tcase int64:", "\t\treturn float64(x), nil", "\t}",
+                f"\treturn zero, revlCodecFail(path, {q(t)}, v)"]
+    elif t == "Bool":
+        out += ["\tif b, ok := v.(bool); ok {", "\t\treturn b, nil", "\t}",
+                f"\treturn zero, revlCodecFail(path, {q(t)}, v)"]
+    elif t == "Bytes":
+        out += ["\tif s, ok := v.(string); ok {",
+                "\t\tb, err := base64.StdEncoding.Strict().DecodeString(s)",
+                "\t\tif err != nil {",
+                f"\t\t\treturn zero, &revlCodecErr{{path, {q('Bytes (base64)')}, \"string\"}}",
+                "\t\t}", "\t\treturn b, nil", "\t}",
+                f"\treturn zero, revlCodecFail(path, {q('Bytes (base64)')}, v)"]
+    elif head == "Opt" and len(args) == 1:
+        inner = f"revlDec_{mangle(args[0])}"
+        expected = f"{t} (null for None)"
+        out += ["\tif v == nil {", "\t\treturn zero, nil", "\t}",
+                "\tif v == revlCodecMissing {",
+                f"\t\treturn zero, &revlCodecErr{{path, {q(expected)}, \"missing\"}}",
+                "\t}",
+                f"\tx, e := {inner}(v, path)",
+                "\tif e != nil {",
+                "\t\tif e.Path == path {",
+                f"\t\t\treturn zero, &revlCodecErr{{path, {q(expected)}, e.Found}}",
+                "\t\t}", "\t\treturn zero, e", "\t}",
+                f"\treturn {gt}{{Value: x, Ok: true}}, nil"]
+    elif head == "List" and len(args) == 1:
+        inner = f"revlDec_{mangle(args[0])}"
+        out += ["\txs, ok := v.([]any)", "\tif !ok {",
+                f"\t\treturn zero, revlCodecFail(path, {q(t)}, v)", "\t}",
+                f"\tout := make({gt}, 0, len(xs))",
+                "\tfor i, item := range xs {",
+                f"\t\tx, e := {inner}(item, path+\"[\"+strconv.Itoa(i)+\"]\")",
+                "\t\tif e != nil {", "\t\t\treturn zero, e", "\t\t}",
+                "\t\tout = append(out, x)", "\t}", "\treturn out, nil"]
+    elif head == "Map" and len(args) == 2:
+        inner = f"revlDec_{mangle(args[1])}"
+        out += ["\tm, ok := revlCodecObject(v)", "\tif !ok {",
+                f"\t\treturn zero, revlCodecFail(path, {q(t)}, v)", "\t}",
+                f"\tout := make({gt}, len(m))",
+                "\tfor _, k := range revlCodecKeys(m) {",
+                f"\t\tx, e := {inner}(m[k], path+\".\"+k)",
+                "\t\tif e != nil {", "\t\t\treturn zero, e", "\t\t}",
+                "\t\tout[k] = x", "\t}", "\treturn out, nil"]
+    elif (types.get(t) or {}).get("kind") == "record":
+        fields = types[t].get("fields") or {}
+        closed = f"no such member ({t} is closed)"
+        out += ["\tm, ok := revlCodecObject(v)", "\tif !ok {",
+                f"\t\treturn zero, revlCodecFail(path, {q(t)}, v)", "\t}",
+                "\tfor _, k := range revlCodecKeys(m) {", "\t\tswitch k {"]
+        if fields:
+            out.append("\t\tcase " + ", ".join(q(f) for f in fields) + ":")
+        out += ["\t\tdefault:",
+                f"\t\t\treturn zero, &revlCodecErr{{path + \".\" + k, {q(closed)}, revlJSONKind(m[k])}}",
+                "\t\t}", "\t}", f"\tvar out {gt}"]
+        for field, ftype in fields.items():
+            fpath = f'path + {q("." + field)}'
+            out += ["\t{", f"\t\titem, ok := m[{q(field)}]", "\t\tif !ok {"]
+            if split_type(ftype)[0] == "Opt":
+                out.append("\t\t\titem = revlCodecMissing")
+            else:
+                out.append(f"\t\t\treturn zero, &revlCodecErr{{{fpath}, {q(ftype)}, \"missing\"}}")
+            out += ["\t\t}",
+                    f"\t\tx, e := revlDec_{mangle(ftype)}(item, {fpath})",
+                    "\t\tif e != nil {", "\t\t\treturn zero, e", "\t\t}",
+                    f"\t\tout.{_v3_field_ident(field)} = x", "\t}"]
+        out.append("\treturn out, nil")
+    elif (types.get(t) or {}).get("kind") == "variant":
+        spec = types[t]
+        gname = _v3_ident(t, "type name")
+        expected = variant_expected(t, spec)
+        out += ["\tm, ok := revlCodecObject(v)", "\tif !ok {",
+                f"\t\treturn zero, revlCodecFail(path, {q(expected)}, v)", "\t}",
+                '\ttagv, ok := m["tag"]', "\tif !ok {",
+                f"\t\treturn zero, &revlCodecErr{{path + \".tag\", {q(expected)}, \"missing\"}}",
+                "\t}", "\ttag, isStr := tagv.(string)", "\tif !isStr {",
+                f"\t\treturn zero, &revlCodecErr{{path + \".tag\", {q(expected)}, revlJSONKind(tagv)}}",
+                "\t}", "\tswitch tag {"]
+        for case in spec.get("cases") or []:
+            cname = case.get("name")
+            payload = case.get("payload")
+            closed = f"no such member ({t}.{cname} is closed)"
+            allowed = '"tag", "value"' if payload else '"tag"'
+            out += [f"\tcase {q(cname)}:",
+                    "\t\tfor _, k := range revlCodecKeys(m) {",
+                    "\t\t\tswitch k {", f"\t\t\tcase {allowed}:", "\t\t\tdefault:",
+                    f"\t\t\t\treturn zero, &revlCodecErr{{path + \".\" + k, {q(closed)}, revlJSONKind(m[k])}}",
+                    "\t\t\t}", "\t\t}"]
+            if payload:
+                out += ['\t\tpv, ok := m["value"]', "\t\tif !ok {",
+                        f"\t\t\treturn zero, &revlCodecErr{{path + \".value\", {q(payload)}, \"missing\"}}",
+                        "\t\t}",
+                        f"\t\tx, e := revlDec_{mangle(payload)}(pv, path+\".value\")",
+                        "\t\tif e != nil {", "\t\t\treturn zero, e", "\t\t}",
+                        f"\t\treturn {gname}{cname}{{Value: x}}, nil"]
+            else:
+                out.append(f"\t\treturn {gname}{cname}{{}}, nil")
+        out += ["\t}",
+                f"\treturn zero, &revlCodecErr{{path + \".tag\", {q(expected)}, \"unknown case\"}}"]
+    else:
+        raise EmitError(
+            f"`decode` of a type that reaches `{t}` is not available on go: "
+            f"`{t}` has no JSON codec on this tier")
+    out += ["}", ""]
+    return out
+
+
+def _go_codec_encoder(t: str, types: dict) -> list[str]:
+    from revl.codec_plan import mangle, split_type
+    gt = _go_v3_type(t, types)
+    name = f"revlEnc_{mangle(t)}"
+    head, args = split_type(t)
+    q = _go_string
+    out = [f"func {name}(x {gt}) any {{"]
+    if t in ("Str", "Int", "Float", "Bool"):
+        out.append("\treturn x")
+    elif t == "Bytes":
+        out.append("\treturn base64.StdEncoding.EncodeToString(x)")
+    elif head == "Opt" and len(args) == 1:
+        out += ["\tif !x.Ok {", "\t\treturn nil", "\t}",
+                f"\treturn revlEnc_{mangle(args[0])}(x.Value)"]
+    elif head == "List" and len(args) == 1:
+        out += ["\tout := make([]any, 0, len(x))", "\tfor _, item := range x {",
+                f"\t\tout = append(out, revlEnc_{mangle(args[0])}(item))", "\t}",
+                "\treturn out"]
+    elif head == "Map" and len(args) == 2:
+        out += ["\tout := make(map[string]any, len(x))", "\tfor k, item := range x {",
+                f"\t\tout[k] = revlEnc_{mangle(args[1])}(item)", "\t}",
+                "\treturn out"]
+    elif (types.get(t) or {}).get("kind") == "record":
+        fields = types[t].get("fields") or {}
+        keys = ", ".join(q(f) for f in fields)
+        out.append(f"\treturn &revlJSONObject{{keys: []string{{{keys}}}, vals: map[string]any{{")
+        for field, ftype in fields.items():
+            out.append(f"\t\t{q(field)}: revlEnc_{mangle(ftype)}(x.{_v3_field_ident(field)}),")
+        out.append("\t}}")
+    elif (types.get(t) or {}).get("kind") == "variant":
+        gname = _v3_ident(t, "type name")
+        out.append("\tswitch c := x.(type) {")
+        for case in types[t].get("cases") or []:
+            cname = case.get("name")
+            payload = case.get("payload")
+            out.append(f"\tcase {gname}{cname}:")
+            if payload:
+                out.append(
+                    f"\t\treturn &revlJSONObject{{keys: []string{{\"tag\", \"value\"}}, "
+                    f"vals: map[string]any{{\"tag\": {q(cname)}, "
+                    f"\"value\": revlEnc_{mangle(payload)}(c.Value)}}}}")
+            else:
+                out.append(
+                    f"\t\treturn &revlJSONObject{{keys: []string{{\"tag\"}}, "
+                    f"vals: map[string]any{{\"tag\": {q(cname)}}}}}")
+        out += ["\t}", f"\tpanic({q('encode: a value that is no case of ' + t)})"]
+    else:
+        raise EmitError(
+            f"`encode` of a type that reaches `{t}` is not available on go: "
+            f"`{t}` has no JSON codec on this tier")
+    out += ["}", ""]
+    return out
+
+
+def _go_codec_section(ir: dict, types: dict) -> list[str]:
+    """The codec runtime and the per-type functions a document's `decode` and
+    `encode` forms call, or nothing when it has none."""
+    from revl.codec_plan import codec_nodes, decode_error_type, mangle, reach
+    nodes = (codec_nodes(ir.get("functions")) + codec_nodes(ir.get("tests")))
+    if not nodes:
+        return []
+    decode_roots = [n["type"] for n in nodes if n["kind"] == "decode"]
+    encode_roots = [n["type"] for n in nodes if n["kind"] == "encode"]
+    out = [_GO_CODEC_RUNTIME]
+    if decode_roots:
+        err_type = decode_error_type(types)
+        if err_type is None:
+            raise EmitError("`decode` needs `DecodeError` from stdlib/json.rvl")
+        gerr = _v3_ident(err_type, "type name")
+        for t in reach(decode_roots, types):
+            out.extend(_go_codec_decoder(t, types, gerr))
+        for t in dict.fromkeys(decode_roots):
+            gt = _go_v3_type(t, types)
+            rt = f"RevlResult[{gt}, {gerr}]"
+            out += [f"func revlDecode_{mangle(t)}(v any) {rt} {{",
+                    f"\tx, e := revlDec_{mangle(t)}(v, \"$\")",
+                    "\tif e != nil {",
+                    f"\t\treturn {rt}{{ErrV: {gerr}{{Path: e.Path, "
+                    "Expected: e.Expected, Found: e.Found}}",
+                    "\t}", f"\treturn {rt}{{OkV: x, Ok: true}}", "}", ""]
+    for t in reach(encode_roots, types):
+        out.extend(_go_codec_encoder(t, types))
+    return out
+
+
+def _go_codec_imports(section: list[str]) -> list[str]:
+    """The packages the codec section names (go refuses an unused import)."""
+    text = "\n".join(section)
+    return [f'\t"{path}"' for path, word in (
+        ("bytes", "bytes."), ("encoding/base64", "base64."),
+        ("encoding/json", "json."), ("math", "math."), ("sort", "sort."),
+        ("strconv", "strconv.")) if word in text]
+
+
+def _go_codec_call(node: dict, ctx) -> str:
+    from revl.codec_plan import mangle
+    if not _GO_CODEC_ACTIVE:
+        raise EmitError(
+            f"`{node['kind']}` is not available on go here: it runs in this "
+            f"tier's fns and tests (docs/stdlib-json.md)")
+    value = _go_v3_expr(node["value"], ctx,
+                        "Any" if node["kind"] == "decode" else node["type"])
+    if node["kind"] == "decode":
+        return f"revlDecode_{mangle(node['type'])}({value})"
+    return f"revlEnc_{mangle(node['type'])}({value})"
 
 
 def emit(ir: dict, package: str = "emitted", package_name: str | None = None,
@@ -14135,11 +14509,19 @@ def _emit_v3_combined(ir: dict, package: str, placement: bool = True) -> str:
         body.extend(_emit_v3_go_types(types))
     if externs:
         body.extend(_emit_v3_go_externs(externs, ctx, journal=_RECORD_MODE))
-    if functions:
-        body.extend(_emit_v3_go_functions(functions, ctx))
     pure_tests = [t for t in tests if not t.get("lifecycle")]
-    if pure_tests:
-        body.extend(_emit_v3_go_tests(pure_tests, ctx))
+    global _GO_CODEC_ACTIVE
+    _GO_CODEC_ACTIVE = True
+    try:
+        if functions:
+            body.extend(_emit_v3_go_functions(functions, ctx))
+        if pure_tests:
+            body.extend(_emit_v3_go_tests(pure_tests, ctx))
+    finally:
+        _GO_CODEC_ACTIVE = False
+    # issue #3611: the functions `decode`/`encode` call; nothing when unused
+    codec = _go_codec_section(ir, types)
+    body.extend(codec)
     if has_lifecycle:
         # a lifecycle test is a script over the live composition (FR-5): it
         # drives the stc-go LoadX helpers below, so it is emitted after them
@@ -14263,6 +14645,7 @@ def _emit_v3_combined(ir: dict, package: str, placement: bool = True) -> str:
     imports.append('\t"slices"')
     if has_spawn:
         imports.append('\tstdctx "context"')
+    imports.extend(_go_codec_imports(codec))
     # packages a @go extern body hoisted via `//revl:import` (issue #2457);
     # the `sorted(set(imports))` below drops one this block already imports
     _go_refuse_extern_alias_clash(

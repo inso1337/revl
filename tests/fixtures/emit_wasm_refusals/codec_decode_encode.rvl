@@ -1,6 +1,6 @@
-// Issue #3611: `decode T from v` and `encode v` run on the py and ts tiers
-// only. This tier's emitter refuses them by name (`_refuse_codec`), and the
-// gate reports that refusal as TIER_REFUSED
+// Issue #3611: `decode T from v` and `encode v` run on the py, ts, go and
+// rust tiers. This tier's emitter refuses them by name (`_refuse_codec`),
+// and the gate reports that refusal as TIER_REFUSED
 // (tests/test_3611_json_decode.py::test_the_other_tiers_refuse_by_name).
 // `DecodeError` is declared here with the shape stdlib/json.rvl gives it.
 type DecodeError = { path: Str, expected: Str, found: Str }

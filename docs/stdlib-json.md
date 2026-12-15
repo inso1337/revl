@@ -110,8 +110,46 @@ read as a call or an index of a name `encode` and are refused as G1, so
 bind such an operand to a name first. `decode` with no
 `DecodeError` in scope is refused as T1.
 
-The forms run on the py and ts tiers. go, rust, java and wasm refuse them by
-name (`TIER_REFUSED`) until each has a runtime codec.
+The forms run on the py, ts, go and rust tiers, with the same `Ok`/`Err`
+and the same error text. On go and rust they run in fns and tests; a form
+in a component body there is refused by name (`TIER_REFUSED`). java has no
+`json_parse` yet (see "Crossing to rust and go" below) and wasm has no `Any`
+value, so both refuse the forms by name (`TIER_REFUSED`).
+
+Where the tiers differ is the `Int` each one reads, the JSON kind each one
+can tell apart, and the order `encode` gives a `Map`.
+
+An `Int` decodes when the JSON integer is in -2^63 ..= 2^63 - 1 on py, ts and
+rust, and in -(2^53 - 1) ..= 2^53 - 1 on go; outside that it is `Err` with
+`found: "integer out of range"`. go's `json_parse` reads every JSON number as
+a float64, so an integer of 2^53 or more has already been rounded when
+`decode` sees it (`9007199254740993` reads as `9007199254740992`), and go
+refuses it rather than return a value the document did not hold.
+
+py and ts tell an integer literal from a number by its spelling: a literal
+with `.` or an exponent is a `number`. rust and go keep no spelling. rust
+reads an integer literal as an i64 or a u64, except `-0` and a literal past
+2^64 - 1, which serde_json reads as a float; it counts a negative zero and a
+whole float of 2^63 or more as integers. go counts every whole float64 as an
+integer, as its `validated` check does. So these documents give a different
+answer by tier (`found` is the kind reported for a `Str` member, `Int` the
+result for an `Int` member):
+
+| JSON | py, ts | rust | go |
+|---|---|---|---|
+| `-0` | `Int` 0, found `integer` | `Int` 0, found `integer` | `Int` 0, found `integer` |
+| `2.0` | `Int` `number`, found `number` | `Int` `number`, found `number` | `Int` 2, found `integer` |
+| `-0.0` | `Int` `number`, found `number` | `Int` 0, found `integer` | `Int` 0, found `integer` |
+| `1e19` | `Int` `number`, found `number` | `Int` `integer out of range`, found `integer` | `Int` `integer out of range`, found `integer` |
+| `99999999999999999999` | `Int` `integer out of range`, found `integer` | `Int` `integer out of range`, found `integer` | `Int` `integer out of range`, found `integer` |
+
+`encode` keeps a record's members in declared order on every tier. A `Map`
+keeps its insertion order on py and ts; go and rust maps have none, so there
+`json_stringify(encode m)` writes the entries in sorted key order.
+
+A type that reaches `Unit` (a member, a list element or a payload) is refused
+by name on go, which has no field type for it; py, ts and rust read it from
+`null`.
 
 ## Implementation: extern bodies per tier
 

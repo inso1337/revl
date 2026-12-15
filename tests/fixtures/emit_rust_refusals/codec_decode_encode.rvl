@@ -1,7 +1,8 @@
-// Issue #3611: `decode T from v` and `encode v` run on the py and ts tiers
-// only. This tier's emitter refuses them by name (`_refuse_codec`), and the
-// gate reports that refusal as TIER_REFUSED
-// (tests/test_3611_json_decode.py::test_the_other_tiers_refuse_by_name).
+// Issue #3611: `decode T from v` and `encode v` run in this tier's fns and
+// tests (`f` and `g` below). A component body renders on a path with no codec
+// functions, so this tier's emitter refuses a form there by name
+// (`_refuse_codec`), and the gate reports that refusal as TIER_REFUSED
+// (tests/test_3611_json_decode.py::test_a_component_body_refuses_on_go_and_rust).
 // `DecodeError` is declared here with the shape stdlib/json.rvl gives it.
 type DecodeError = { path: Str, expected: Str, found: Str }
 type P = { x: Int, tags: List[Str] }
@@ -12,4 +13,15 @@ fn f(v: Any) -> Bool {
 
 fn g(p: P) -> Any {
   return encode p
+}
+
+service Log { emission fn write(line: Any) -> Int }
+service Api { emission fn go() }
+component C requires log: Log provides api: Api {
+  config { label: Str }
+  provide api {
+    fn go() {
+      emit log.write(encode config.label)
+    }
+  }
 }
