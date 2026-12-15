@@ -8510,6 +8510,8 @@ def _go_v3_builtin(ctx, method, target_node, target, args):
                 f'{overflow_err}'
                 f'return RevlResult[int64, string]{{OkV: {quotient}, Ok: true}} }}'
                 f'({target}, {args[0]})')
+    if method in ("text", "bytes"):
+        raise EmitError(_utf8_pair_refusal(method))
     raise EmitError(f"unknown v3 builtin method {method!r}")
 
 
@@ -14512,6 +14514,16 @@ def main(argv):
         ir = json.load(f)
     sys.stdout.write(emit(ir, package, record=record))
     return 0
+
+
+
+def _utf8_pair_refusal(method: str) -> str:
+    """The by-name refusal for the UTF-8 pair (issue #3540): `Bytes.text()` and
+    `Str.bytes()` lower on py and ts, and this tier says so in one sentence
+    rather than as an unknown builtin."""
+    receiver = "Bytes" if method == "text" else "Str"
+    return (f"`{receiver}.{method}()` does not lower on the go tier; it "
+            f"lowers on py and ts only (issue #3540)")
 
 
 if __name__ == "__main__":

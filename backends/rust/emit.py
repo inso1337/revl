@@ -8692,6 +8692,8 @@ def _v3_builtin(method: str, target: str, args: list[str],
     if method == "trim":
         return (f"{{ let _rc: &str = &{target}; "
                 f"_rc.trim_matches(&[' ', '\\t', '\\n', '\\r'][..]).to_string() }}")
+    if method in ("text", "bytes"):
+        raise EmitError(_utf8_pair_refusal(method))
     raise EmitError(f"unknown builtin method {method!r}")
 
 
@@ -12367,6 +12369,16 @@ def _main(argv: list[str]) -> int:
         return 1
     sys.stdout.write(rendered)
     return 0
+
+
+
+def _utf8_pair_refusal(method: str) -> str:
+    """The by-name refusal for the UTF-8 pair (issue #3540): `Bytes.text()` and
+    `Str.bytes()` lower on py and ts, and this tier says so in one sentence
+    rather than as an unknown builtin."""
+    receiver = "Bytes" if method == "text" else "Str"
+    return (f"`{receiver}.{method}()` does not lower on the rust tier; it "
+            f"lowers on py and ts only (issue #3540)")
 
 
 if __name__ == "__main__":

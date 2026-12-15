@@ -61,6 +61,9 @@ service Upload {
 
   route post "/forged"
   fn forged(req: Request) -> RawResponse
+
+  route post "/twotypes"
+  fn twotypes(req: Request) -> RawResponse
 }
 
 component UploadHttp provides upload: Upload {
@@ -70,6 +73,10 @@ component UploadHttp provides upload: Upload {
     fn plain(req) = { status: 201, status_text: "Created", headers: [],
                       body: req.body }
     fn forged(req) = ok_bytes(req.body.text(), "x".bytes())
+    fn twotypes(req) = { status: 200, status_text: "OK",
+                         headers: [header("content-type", "text/plain"),
+                                   header("Content-Type", "text/html")],
+                         body: req.body }
   }
 }
 
@@ -107,6 +114,13 @@ test "text and bytes are inverse on UTF-8" {
   assert word.bytes().text() == word
   assert bytes_to_list(e_acute().bytes()) == [104, 195, 169]
   assert "".bytes().length() == 0
+}
+
+test "a leading byte order mark stays in the text" {
+  let t = bytes_from_list([239, 187, 191, 97]).text()
+  assert t.length() == 2
+  assert t.charCodeAt(0) == 65279
+  assert t.charCodeAt(1) == 97
 }
 
 test "each ill-formed sequence is one replacement character" {
@@ -165,6 +179,43 @@ def test_the_exports_name_a_bytes_answer(ir):
     assert "new Uint8Array(await __res.arrayBuffer())" in client
 
 
+TIERS = ("py", "ts", "rust", "go", "java", "wasm")
+
+HTTP_USER = """\
+use "stdlib/http.rvl" { Response, ok_text }
+
+fn hello() -> Response { return ok_text("hi") }
+"""
+
+
+@pytest.mark.parametrize("tier", TIERS)
+def test_a_program_importing_the_http_module_emits_on_every_tier(tmp_path, tier):
+    """`stdlib/http.rvl` is emitted whole into any program that imports from
+    it, so a builtin one of its functions uses must lower on every tier, or
+    `use ... { Response }` alone stops the program from emitting there."""
+    from revl.gate import _emit_for_tier
+
+    app = tmp_path / "hello_3540.rvl"
+    app.write_text(HTTP_USER, encoding="utf-8")
+    assert _emit_for_tier(compile_files([str(app)]), tier)
+
+
+@pytest.mark.parametrize("tier", ["rust", "go", "java", "wasm"])
+@pytest.mark.parametrize("src, named", [
+    ("fn f(b: Bytes) -> Str { return b.text() }\n", "`Bytes.text()`"),
+    ("fn f(s: Str) -> Bytes { return s.bytes() }\n", "`Str.bytes()`"),
+], ids=["text", "bytes"])
+def test_the_tiers_without_the_utf8_pair_refuse_it_by_name(tier, src, named):
+    from revl.gate import TIER_REFUSED, compile_to
+
+    verdict = compile_to(src, tier).verdict
+    assert not verdict.admitted
+    assert verdict.code == TIER_REFUSED
+    assert named in verdict.message
+    assert f"does not lower on the {tier} tier" in verdict.message
+    assert "lowers on py and ts only" in verdict.message
+
+
 @pytest.mark.parametrize("run", [run_py, run_ts], ids=["py", "ts"])
 def test_bytes_body_on_tier(ir, run):
     verdict, detail = run(ir)
@@ -212,15 +263,20 @@ def _serving(face):
         thread.join(timeout=2)
 
 
-def _post(port, path, body):
+def _exchange(port, path, body):
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
     try:
         conn.request("POST", path, body=body,
                      headers={"Content-Type": "application/octet-stream"})
         resp = conn.getresponse()
-        return resp.status, resp.getheader("Content-Type"), resp.read()
+        return resp, resp.read()
     finally:
         conn.close()
+
+
+def _post(port, path, body):
+    resp, read = _exchange(port, path, body)
+    return resp.status, resp.getheader("Content-Type"), read
 
 
 @needs_cordis
@@ -263,6 +319,27 @@ def test_a_content_type_that_would_split_the_head_is_refused(face):
     assert status == 500
     assert content_type == "application/json"
     assert b"X-Injected" not in body
+
+
+@needs_cordis
+def test_a_raw_response_tells_the_browser_not_to_sniff(face):
+    with _serving(face) as port:
+        resp, _ = _exchange(port, "/upload", WAV)
+        plain, _ = _exchange(port, "/plain", WAV)
+    assert resp.status == 200
+    assert resp.msg.get_all("X-Content-Type-Options") == ["nosniff"]
+    assert plain.msg.get_all("X-Content-Type-Options") == ["nosniff"]
+
+
+@needs_cordis
+def test_a_raw_response_naming_two_content_types_is_refused(face):
+    with _serving(face) as port:
+        resp, body = _exchange(port, "/twotypes", b"<b>hi</b>")
+    assert resp.status == 500
+    assert resp.getheader("Content-Type") == "application/json"
+    assert b"<b>hi</b>" not in body
+    assert b"unsafe_response_header" in body
+    assert b"more than one content-type" in body
 
 
 def test_the_face_checks_a_handler_content_type_like_any_header():

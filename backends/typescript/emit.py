@@ -3843,10 +3843,11 @@ def _ts_builtin(method, target: str, args: list, arg_nodes: list, ctx: "_Ctx",
         return (f'((_rc: string) => {{ let _a = 0; let _b = _rc.length; while (_a < _b) {{ const _c = _rc.charCodeAt(_a); if (_c !== 32 && _c !== 9 && _c !== 10 && _c !== 13) break; _a++ }} while (_b > _a) {{ const _c = _rc.charCodeAt(_b - 1); if (_c !== 32 && _c !== 9 && _c !== 10 && _c !== 13) break; _b-- }} return _rc.slice(_a, _b) }})({target})')
     # The UTF-8 pair (issue #3540, docs/stdlib-2.0.md §Bytes.text): a Bytes is
     # a Uint8Array here. TextDecoder's default is the replacement mode (one
-    # U+FFFD per ill-formed subsequence, as python's "replace"); TextEncoder
-    # writes a lone surrogate as U+FFFD.
+    # U+FFFD per ill-formed subsequence, as python's "replace"); `ignoreBOM`
+    # keeps a leading U+FEFF in the text as python does, where the default
+    # would drop it. TextEncoder writes a lone surrogate as U+FFFD.
     if method == "text":
-        return f'new TextDecoder().decode({target})'
+        return f'new TextDecoder("utf-8", {{ ignoreBOM: true }}).decode({target})'
     if method == "bytes":
         return f'new TextEncoder().encode({target})'
     # The Map value type (docs/stdlib-2.0.md §Map): the built-in JS Map,

@@ -53,10 +53,10 @@
 // every declaration here is PURE revl — records, variants, `match`, and the
 // base List surface — with no `@py` block, so there is nothing to defer per
 // tier: the module compiles and runs identically on every backend the moment it
-// emits variants and the base builtins. The one exception is `request`, whose
-// empty body is spelled `"".bytes()`: the `Str.bytes()` / `Bytes.text()` pair
-// lowers on py and ts today. The py tier is executed by the test suite
-// (tests/test_http_stdlib.py).
+// emits variants and the base builtins. The one host-bodied piece is
+// `empty_body`, which `request` needs for its empty `Bytes` body (revl has no
+// Bytes literal) and which carries a body for all six tiers. The py tier is executed by the test
+// suite (tests/test_http_stdlib.py).
 //
 // Import with a named `use`:
 //
@@ -238,11 +238,23 @@ pub fn header(name: Str, value: Str) -> Header {
   return { name: name, value: value }
 }
 
+// The empty Bytes, on every tier. revl has no Bytes literal, and the builtins
+// that make one (`Str.bytes()`) lower on py and ts only, so a builder this
+// module used would stop every program importing it from emitting on the other
+// four tiers. One obvious spelling per host instead.
+extern pure fn empty_body() -> Bytes =
+  @py { return b"" }
+  = @ts { return new Uint8Array(0); }
+  = @rs { Vec::new() }
+  = @go { return []byte{} }
+  = @java { return new byte[0]; }
+  = @wasm { (call $alloc_str (i32.const 0)) }
+
 // A bare request: no headers, empty body. Add headers/body by rebuilding the
 // record (revl records are immutable), exactly as `response` is specialised; a
-// text body is `"...".bytes()`.
+// text body is `"...".bytes()` on the tiers that carry it (py, ts).
 pub fn request(method: Method, path: Str) -> Request {
-  return { method: method, path: path, headers: [], body: "".bytes() }
+  return { method: method, path: path, headers: [], body: empty_body() }
 }
 
 // A response with an explicit status, reason phrase and body (the general

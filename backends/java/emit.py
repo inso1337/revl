@@ -1708,6 +1708,8 @@ def _v3_builtin(method: object, target: str, args: list[str],
     if method in _JAVA_CHAR_CLASS:
         return ("((java.util.function.Predicate<String>) (_rc) -> "
                 f"{_JAVA_CHAR_CLASS[method]}).test({target})")
+    if method in ("text", "bytes"):
+        raise EmitError(_utf8_pair_refusal(method))
     raise EmitError(f"unknown builtin method {method!r}")
 
 
@@ -10840,9 +10842,15 @@ def _main(argv: list[str]) -> int:
     return 0
 
 
+
+def _utf8_pair_refusal(method: str) -> str:
+    """The by-name refusal for the UTF-8 pair (issue #3540): `Bytes.text()` and
+    `Str.bytes()` lower on py and ts, and this tier says so in one sentence
+    rather than as an unknown builtin."""
+    receiver = "Bytes" if method == "text" else "Str"
+    return (f"`{receiver}.{method}()` does not lower on the java tier; it "
+            f"lowers on py and ts only (issue #3540)")
+
+
 if __name__ == "__main__":
     raise SystemExit(_main(sys.argv))
-
-
-
-

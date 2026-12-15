@@ -205,8 +205,12 @@ def _canonical_arg(value):
 
     A revl `Bytes` (python `bytes`; a routed `Request.body` is one, issue
     #3540) has no wire form on that encoding, so it digests as
-    `{"$bytes": <base64>}`, which no revl record can spell (a field name never
-    starts with `$`). A record or case is opened one level here rather than
+    `{"$bytes": <base64>}`. No record can spell that (a field name never
+    starts with `$`), but a `Map[Str, ...]` key can: the map
+    `{"$bytes": "YWFh"}` digests exactly as `b"aaa"` does, which is the same
+    collision class a map holding a `"$kind"` key already has with an emitted
+    case. Two such arguments share one approval. A record or case is opened
+    one level here rather than
     through `_encode_value`, so `json.dumps` comes back to this hook for a
     `Bytes` nested inside it; for every value without one the text is the
     same as `_encode_value` gives."""

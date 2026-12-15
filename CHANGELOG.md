@@ -173,8 +173,9 @@ also folds in the full agent story and the standing correctness debt.
   `req.body.text()`, which decodes the same way; a constructed request's body
   is `"...".bytes()`. `Response.body` is unchanged. A routed operation can
   answer bytes under its own content type by returning the new `RawResponse`
-  (`ok_bytes("audio/wav", data)`). `Bytes.text()` and `Str.bytes()` are new
-  builtins on py and ts.
+  (`ok_bytes("audio/wav", data)`), sent with `X-Content-Type-Options:
+  nosniff`. `Bytes.text()` and `Str.bytes()` are new builtins on py and ts;
+  rust, go, java and wasm refuse them by name (`TIER_REFUSED`).
 
 ### The agent story
 

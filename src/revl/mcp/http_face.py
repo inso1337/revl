@@ -974,7 +974,12 @@ class HttpComposedServer:
         Unlike a `Response`, whose body kind decides the content type, only the
         handler knows what these bytes are. The content type is checked like
         every other handler header before anything is written
-        (`_response_refusal`)."""
+        (`_response_refusal`), and a handler that names two is refused rather
+        than having one of them picked for it. The reply always carries
+        `X-Content-Type-Options: nosniff`, so a browser renders the bytes as the
+        type the handler named and never as one it guessed from the content;
+        the face owns that header, and a handler's own spelling of it is
+        replaced."""
         fields = _record_fields(value)
         body = fields.get("body") if isinstance(fields, dict) else None
         try:
@@ -986,17 +991,25 @@ class HttpComposedServer:
             return HttpReply.json(_SERVER_ERROR, {
                 "code": "internal_error",
                 "message": "handler returned a malformed RawResponse"})
-        content_type = _RAW_DEFAULT_CONTENT_TYPE
+        content_types = []
         extra = []
         for h in fields.get("headers") or []:
             h = _record_fields(h) or {}
             name = h.get("name")
             if not name:
                 continue
-            if name.lower() == "content-type":
-                content_type = h.get("value")
-            else:
+            if not isinstance(name, str):
                 extra.append((name, h.get("value")))
+            elif name.lower() == "content-type":
+                content_types.append(h.get("value"))
+            elif name.lower() != _NOSNIFF[0].lower():
+                extra.append((name, h.get("value")))
+        if len(content_types) > 1:
+            return HttpReply.json(_SERVER_ERROR, _err(
+                _TWO_CONTENT_TYPES.message, code=_TWO_CONTENT_TYPES.reason))
+        content_type = (content_types[0] if content_types
+                        else _RAW_DEFAULT_CONTENT_TYPE)
+        extra.append(_NOSNIFF)
         return HttpReply(status, bytes(body), content_type, tuple(extra),
                          fields.get("status_text") or "")
 
@@ -1017,6 +1030,11 @@ def _record_fields(value) -> dict | None:
 #: The content type of a `RawResponse` whose handler named none: bytes the face
 #: knows nothing about (RFC 9110 8.3).
 _RAW_DEFAULT_CONTENT_TYPE = "application/octet-stream"
+
+#: Sent with every `RawResponse`: the browser takes the handler's content type
+#: as given instead of sniffing the bytes for one (a handler answering a user's
+#: upload as `text/plain` must not have it rendered as HTML).
+_NOSNIFF = ("X-Content-Type-Options", "nosniff")
 
 
 def _clean_path(path: str) -> str:
@@ -1220,6 +1238,15 @@ _UNSAFE_RESPONSE_HEADER = _FramingRefusal(
     "any other control character, because either ends the field early and lets "
     "the rest of the value write further fields, a body, or a whole second "
     "reply (RFC 9110 5.1, 5.5)")
+
+# A `RawResponse` naming two content types (issue #3540): the face would have
+# to pick one, and which one the client sees is the handler's decision. The
+# code is the header refusal's, since it is a handler header the face will not
+# write.
+_TWO_CONTENT_TYPES = _FramingRefusal(
+    _SERVER_ERROR, "unsafe_response_header",
+    "the handler named more than one content-type for a RawResponse; a reply "
+    "has one content type, and the face does not pick between them")
 
 _INVALID_STATUS = _FramingRefusal(
     _SERVER_ERROR, "invalid_status",
