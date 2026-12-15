@@ -12294,9 +12294,11 @@ def _refuse_codec(ir: dict) -> None:
 #
 # Int: serde_json keeps an integer up to 2^64 - 1 exact (i64 or u64), so an
 # integer in the i64 range decodes and one past 2^63 - 1 is `integer out of
-# range`, as on py and ts. An integer literal past 2^64 - 1 is read as an f64;
-# a whole f64 of 2^63 or more is `integer out of range` too, and any other f64
-# is `number`.
+# range`, as on py and ts. serde_json reads `-0` and an integer literal past
+# 2^64 - 1 as an f64; `revl_json_is_integer` tells those by value (a negative
+# zero, a whole f64 of 2^63 or more), so `-0` decodes to 0 and the literal is
+# `integer out of range`. With no spelling kept, `-0.0` and `1e19` are counted
+# as integers too, where py and ts say `number`.
 #
 # `encode` writes a record's members in declared order (serde_json carries
 # `preserve_order`) and a `Map`'s entries in sorted key order: a rust HashMap
@@ -12317,11 +12319,24 @@ fn revl_json_kind(v: Option<&serde_json::Value>) -> String {
         None => "missing",
         Some(serde_json::Value::Null) => "null",
         Some(serde_json::Value::Bool(_)) => "boolean",
-        Some(serde_json::Value::Number(n)) => if n.is_f64() { "number" } else { "integer" },
+        Some(serde_json::Value::Number(n)) => if revl_json_is_integer(n) { "integer" } else { "number" },
         Some(serde_json::Value::String(_)) => "string",
         Some(serde_json::Value::Array(_)) => "array",
         Some(serde_json::Value::Object(_)) => "object",
     }.to_string()
+}
+
+/// Whether a JSON number is an integer as the py tier counts it (an integer
+/// literal). serde_json reads an integer literal as an i64 or a u64, except
+/// `-0` and a literal past 2^64 - 1, which it reads as an f64. Those two are
+/// told by value: a negative zero, or a whole f64 of 2^63 or more. serde_json
+/// keeps no spelling, so `-0.0` and `1e19` are counted as integers too.
+fn revl_json_is_integer(n: &serde_json::Number) -> bool {
+    match n.as_f64() {
+        Some(f) if n.is_f64() => (f == 0.0 && f.is_sign_negative())
+            || (f.fract() == 0.0 && f.abs() >= 9223372036854775808.0),
+        _ => true,
+    }
 }
 
 fn revl_codec_fail(path: &str, expected: &str, v: Option<&serde_json::Value>) -> RevlCodecErr {
@@ -12408,15 +12423,19 @@ def _rs_codec_decoder(t: str, types: dict) -> list[str]:
     elif t == "Int":
         out += [f"    if let Some({J}::Number(n)) = v {{",
                 "        if let Some(i) = n.as_i64() { return Ok(i); }",
-                "        let whole = n.as_f64().map(|f| f.fract() == 0.0 "
-                "&& f.abs() >= 9223372036854775808.0).unwrap_or(false);",
-                "        if n.is_u64() || whole {",
+                "        if n.is_f64() && revl_json_is_integer(n) && n.as_f64() == Some(0.0) {",
+                "            return Ok(0);",
+                "        }",
+                "        if revl_json_is_integer(n) {",
                 f"            return Err(revl_codec_err(path, {q(t)}, \"integer out of range\"));",
                 "        }", "    }",
                 f"    Err(revl_codec_fail(path, {q(t)}, v))"]
     elif t == "Float":
         out += [f"    if let Some({J}::Number(n)) = v {{",
                 "        if let Some(f) = n.as_f64() { return Ok(f); }", "    }",
+                f"    Err(revl_codec_fail(path, {q(t)}, v))"]
+    elif t == "Unit":
+        out += [f"    if let Some({J}::Null) = v {{ return Ok(()); }}",
                 f"    Err(revl_codec_fail(path, {q(t)}, v))"]
     elif t == "Bool":
         out += [f"    if let Some({J}::Bool(b)) = v {{ return Ok(*b); }}",
@@ -12505,8 +12524,8 @@ def _rs_codec_decoder(t: str, types: dict) -> list[str]:
                 "    }"]
     else:
         raise EmitError(
-            f"`decode` of `{t}` is not available on rust: a member of this "
-            f"type has no value on this tier")
+            f"`decode` of a type that reaches `{t}` is not available on "
+            f"rust: `{t}` has no JSON codec on this tier")
     out += ["}", ""]
     return out
 
@@ -12522,6 +12541,8 @@ def _rs_codec_encoder(t: str, types: dict) -> list[str]:
         out.append(f"    {J}::String(x.clone())")
     elif t in ("Int", "Bool"):
         out.append(f"    {J}::from(*x)")
+    elif t == "Unit":
+        out.append(f"    {J}::Null")
     elif t == "Float":
         out.append(f"    {J}::Number(serde_json::Number::from_f64(*x).expect("
                    f"\"encode: a non-finite Float has no JSON spelling\"))")
@@ -12563,8 +12584,8 @@ def _rs_codec_encoder(t: str, types: dict) -> list[str]:
                 "    }", f"    {J}::Object(m)"]
     else:
         raise EmitError(
-            f"`encode` of `{t}` is not available on rust: a member of this "
-            f"type has no value on this tier")
+            f"`encode` of a type that reaches `{t}` is not available on "
+            f"rust: `{t}` has no JSON codec on this tier")
     out += ["}", ""]
     return out
 

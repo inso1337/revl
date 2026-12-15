@@ -116,23 +116,32 @@ in a component body there is refused by name (`TIER_REFUSED`). java has no
 `json_parse` yet (see "Crossing to rust and go" below) and wasm has no `Any`
 value, so both refuse the forms by name (`TIER_REFUSED`).
 
-Where the tiers differ is the `Int` each one reads, and the order `encode`
-gives a `Map`:
+Where the tiers differ is the `Int` each one reads, the JSON kind each one
+can tell apart, and the order `encode` gives a `Map`.
 
-| tier | an `Int` decodes when the JSON integer is | `2.0` for an `Int` |
-|---|---|---|
-| py, ts, rust | in -2^63 ..= 2^63 - 1 | `number` |
-| go | in -(2^53 - 1) ..= 2^53 - 1 | decodes to `2` |
+An `Int` decodes when the JSON integer is in -2^63 ..= 2^63 - 1 on py, ts and
+rust, and in -(2^53 - 1) ..= 2^53 - 1 on go; outside that it is `Err` with
+`found: "integer out of range"`. go's `json_parse` reads every JSON number as
+a float64, so an integer of 2^53 or more has already been rounded when
+`decode` sees it (`9007199254740993` reads as `9007199254740992`), and go
+refuses it rather than return a value the document did not hold.
 
-An integer outside that range is `Err` with `found: "integer out of range"`.
-go's `json_parse` reads every JSON number as a float64, so an integer of 2^53
-or more has already been rounded when `decode` sees it (`9007199254740993`
-reads as `9007199254740992`); go refuses it rather than return a value the
-document did not hold, and it counts a whole float64 as an integer, as its
-`validated` check does. rust reads an integer literal past 2^64 - 1 as a
-float, and reports a whole float of 2^63 or more as `integer out of range`
-too, so `1e19` for an `Int` says `integer out of range` on rust and `number`
-on py and ts.
+py and ts tell an integer literal from a number by its spelling: a literal
+with `.` or an exponent is a `number`. rust and go keep no spelling. rust
+reads an integer literal as an i64 or a u64, except `-0` and a literal past
+2^64 - 1, which serde_json reads as a float; it counts a negative zero and a
+whole float of 2^63 or more as integers. go counts every whole float64 as an
+integer, as its `validated` check does. So these documents give a different
+answer by tier (`found` is the kind reported for a `Str` member, `Int` the
+result for an `Int` member):
+
+| JSON | py, ts | rust | go |
+|---|---|---|---|
+| `-0` | `Int` 0, found `integer` | `Int` 0, found `integer` | `Int` 0, found `integer` |
+| `2.0` | `Int` `number`, found `number` | `Int` `number`, found `number` | `Int` 2, found `integer` |
+| `-0.0` | `Int` `number`, found `number` | `Int` 0, found `integer` | `Int` 0, found `integer` |
+| `1e19` | `Int` `number`, found `number` | `Int` `integer out of range`, found `integer` | `Int` `integer out of range`, found `integer` |
+| `99999999999999999999` | `Int` `integer out of range`, found `integer` | `Int` `integer out of range`, found `integer` | `Int` `integer out of range`, found `integer` |
 
 `encode` keeps a record's members in declared order on every tier. A `Map`
 keeps its insertion order on py and ts; go and rust maps have none, so there

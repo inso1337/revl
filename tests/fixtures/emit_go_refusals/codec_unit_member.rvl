@@ -1,0 +1,16 @@
+// Issue #3611: a `Unit` member has no Go field type, so the go tier has no
+// codec for a type that reaches one. The fns render first, through the codec
+// arm of `_go_v3_expr`; the codec section then refuses `Unit` by name, and the
+// gate reports that refusal as TIER_REFUSED
+// (tests/test_3611_json_decode.py::test_a_unit_member_refuses_on_go).
+// `DecodeError` is declared here with the shape stdlib/json.rvl gives it.
+type DecodeError = { path: Str, expected: Str, found: Str }
+type U = { n: Int, u: Unit }
+
+fn f(v: Any) -> Bool {
+  return match decode U from v { Ok(_) => true, Err(_) => false }
+}
+
+fn g(x: U) -> Any {
+  return encode x
+}

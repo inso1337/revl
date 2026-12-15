@@ -13365,8 +13365,8 @@ def _go_codec_decoder(t: str, types: dict, err_type: str) -> list[str]:
                 f"\treturn zero, &revlCodecErr{{path + \".tag\", {q(expected)}, \"unknown case\"}}"]
     else:
         raise EmitError(
-            f"`decode` of `{t}` is not available on go: a member of this type "
-            f"has no value on this tier")
+            f"`decode` of a type that reaches `{t}` is not available on go: "
+            f"`{t}` has no JSON codec on this tier")
     out += ["}", ""]
     return out
 
@@ -13419,8 +13419,8 @@ def _go_codec_encoder(t: str, types: dict) -> list[str]:
         out += ["\t}", f"\tpanic({q('encode: a value that is no case of ' + t)})"]
     else:
         raise EmitError(
-            f"`encode` of `{t}` is not available on go: a member of this type "
-            f"has no value on this tier")
+            f"`encode` of a type that reaches `{t}` is not available on go: "
+            f"`{t}` has no JSON codec on this tier")
     out += ["}", ""]
     return out
 
@@ -14511,11 +14511,19 @@ def _emit_v3_combined(ir: dict, package: str, placement: bool = True) -> str:
         body.extend(_emit_v3_go_types(types))
     if externs:
         body.extend(_emit_v3_go_externs(externs, ctx, journal=_RECORD_MODE))
-    if functions:
-        body.extend(_emit_v3_go_functions(functions, ctx))
     pure_tests = [t for t in tests if not t.get("lifecycle")]
-    if pure_tests:
-        body.extend(_emit_v3_go_tests(pure_tests, ctx))
+    global _GO_CODEC_ACTIVE
+    _GO_CODEC_ACTIVE = True
+    try:
+        if functions:
+            body.extend(_emit_v3_go_functions(functions, ctx))
+        if pure_tests:
+            body.extend(_emit_v3_go_tests(pure_tests, ctx))
+    finally:
+        _GO_CODEC_ACTIVE = False
+    # issue #3611: the functions `decode`/`encode` call; nothing when unused
+    codec = _go_codec_section(ir, types)
+    body.extend(codec)
     if has_lifecycle:
         # a lifecycle test is a script over the live composition (FR-5): it
         # drives the stc-go LoadX helpers below, so it is emitted after them
@@ -14639,6 +14647,7 @@ def _emit_v3_combined(ir: dict, package: str, placement: bool = True) -> str:
     imports.append('\t"slices"')
     if has_spawn:
         imports.append('\tstdctx "context"')
+    imports.extend(_go_codec_imports(codec))
     # packages a @go extern body hoisted via `//revl:import` (issue #2457);
     # the `sorted(set(imports))` below drops one this block already imports
     _go_refuse_extern_alias_clash(
