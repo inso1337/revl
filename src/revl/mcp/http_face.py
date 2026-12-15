@@ -195,12 +195,18 @@ class HttpReply:
     byte-identical to before. The phrase is the one part of the head the handler
     owns, so it is validated like a field value (`_response_refusal`) rather
     than trusted: it is written into the status line, and a CR or LF in it would
-    end that line early."""
+    end that line early.
+
+    `close` marks a reply that refuses a handler's own reply framing before the
+    socket writer sees it (a `RawResponse` naming two content types, #3540): it
+    is written with `Connection: close`, exactly as a refusal `_response_refusal`
+    substitutes is."""
     status: int
     body: bytes
     content_type: str = "application/json"
     headers: tuple = ()
     status_text: str = ""
+    close: bool = False
 
     @classmethod
     def json(cls, status: int, payload) -> "HttpReply":
@@ -1005,8 +1011,9 @@ class HttpComposedServer:
             elif name.lower() != _NOSNIFF[0].lower():
                 extra.append((name, h.get("value")))
         if len(content_types) > 1:
-            return HttpReply.json(_SERVER_ERROR, _err(
+            refused = HttpReply.json(_SERVER_ERROR, _err(
                 _TWO_CONTENT_TYPES.message, code=_TWO_CONTENT_TYPES.reason))
+            return dataclasses.replace(refused, close=True)
         content_type = (content_types[0] if content_types
                         else _RAW_DEFAULT_CONTENT_TYPE)
         extra.append(_NOSNIFF)
@@ -1467,6 +1474,7 @@ def _make_handler(server: HttpComposedServer, exposure=None):
                 reply = HttpReply.json(refusal.status, _err(
                     refusal.message, code=refusal.reason))
                 close = True
+            close = close or reply.close
             # `message=None` (not `""`) when the handler expressed no phrase, so
             # the table fallback in `send_response_only` still runs and every
             # reply that is not a routed `Response` keeps its old status line.

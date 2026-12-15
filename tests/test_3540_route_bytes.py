@@ -327,6 +327,7 @@ def test_a_raw_response_tells_the_browser_not_to_sniff(face):
         resp, _ = _exchange(port, "/upload", WAV)
         plain, _ = _exchange(port, "/plain", WAV)
     assert resp.status == 200
+    assert resp.getheader("Connection") is None
     assert resp.msg.get_all("X-Content-Type-Options") == ["nosniff"]
     assert plain.msg.get_all("X-Content-Type-Options") == ["nosniff"]
 
@@ -337,6 +338,7 @@ def test_a_raw_response_naming_two_content_types_is_refused(face):
         resp, body = _exchange(port, "/twotypes", b"<b>hi</b>")
     assert resp.status == 500
     assert resp.getheader("Content-Type") == "application/json"
+    assert resp.getheader("Connection") == "close"
     assert b"<b>hi</b>" not in body
     assert b"unsafe_response_header" in body
     assert b"more than one content-type" in body
