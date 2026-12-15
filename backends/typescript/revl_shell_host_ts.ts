@@ -30,8 +30,8 @@
 // sidecar file the py table writes (`<state>/revl/proc/<session>.pgids`, see
 // `stateDir`), when it starts a child and when it lets one go, and the close
 // removes it, so `revl recover --procs` can report and end the groups a killed
-// revl left running. The file is never under `cwd_under`, the children's own
-// working tree.
+// revl left running. No file is kept when the state directory is under
+// `cwd_under` or the file workspace root, where a record could be planted.
 
 import * as fs from 'node:fs'
 import * as os from 'node:os'
@@ -66,7 +66,7 @@ export interface Raw {
   done: boolean
 }
 
-export interface ResidueRecord { pgid: number, argv0: string, leader: 'running' | 'reaped', line?: string }
+export interface ResidueRecord { pgid: number, argv0: string, leader: 'running' | 'reaped', line?: string, noSidecar?: string }
 
 /** One `allow` entry as the compiler lowers the boot contract's bound
  * grammar: `under "<prefix>"` and `in [...]`. */
@@ -78,6 +78,8 @@ export interface Table {
   allow: Checked[]
   cwdUnder: string
   sidecar: string | null
+  /** why the table keeps no sidecar, or '' */
+  noSidecar: string
   closed: boolean
   worker: Worker
   port: MessagePort
@@ -561,18 +563,37 @@ function unusable(dir: string): string | null {
   return null
 }
 
-/** The table's sidecar file, in `stateDir()`; null, with one line on stderr,
- * when that directory cannot be used. The sidecar is what recovery reads after
- * a crash, not a gate. */
-function sidecarPath(): string | null {
+/** Why the state directory is reachable from where the table's children or
+ * the program's file capability write (`cwdUnder`, the `REVL_FS_WORKSPACE`
+ * root), or null. A record there could be planted by them, so none is kept. */
+function contained(dir: string, cwdUnder: string): string | null {
+  const real = (p: string): string => { try { return fs.realpathSync(p) } catch { return path.resolve(p) } }
+  const state = real(dir)
+  const roots: [string, string][] = [['cwd_under', cwdUnder],
+    ['the file workspace root', process.env.REVL_FS_WORKSPACE ?? '']]
+  for (const [label, given] of roots) {
+    if (given === '') continue
+    const root = real(given)
+    if (state === root || state.startsWith(root.replace(/\/+$/, '') + path.sep)) {
+      return `the state directory ${state} is inside ${label} ${root}, where a record could be planted`
+    }
+  }
+  return null
+}
+
+/** The table's sidecar file in `stateDir()`, and '' or why there is none. No
+ * file, with one line on stderr, when that directory cannot be used or is
+ * inside `cwdUnder` or the file workspace root. The sidecar is what recovery
+ * reads after a crash, not a gate. */
+function sidecarPath(cwdUnder: string): [string | null, string] {
   const dir = stateDir()
-  const why = unusable(dir)
+  const why = contained(dir, cwdUnder) ?? unusable(dir)
   if (why !== null) {
     process.stderr.write(`revl: process sidecar not written (${why}); ` +
       'a crash would leave this table\'s children unreported\n')
-    return null
+    return [null, why]
   }
-  return path.join(dir, `${process.pid}-${Date.now()}-${++sessions}${SIDECAR_SUFFIX}`)
+  return [path.join(dir, `${process.pid}-${Date.now()}-${++sessions}${SIDECAR_SUFFIX}`), '']
 }
 
 // ------------------------------------------------------------------ the externs
@@ -583,7 +604,7 @@ export function openTable(allow: Bound[], cwdUnder: string): Table {
   if (root !== '' && !path.isAbsolute(root)) throw new Error(`cwd_under ${q(root)} is not an absolute path`)
   // resolved once, so the check in `plan` compares resolved paths
   if (root !== '') { try { root = fs.realpathSync(root) } catch { root = path.normalize(root) } }
-  const sidecar = sidecarPath()
+  const [sidecar, noSidecar] = sidecarPath(root)
   const counter = new Int32Array(new SharedArrayBuffer(4))
   const { port1, port2 } = new MessageChannel()
   const worker = new Worker(WORKER, {
@@ -597,7 +618,7 @@ export function openTable(allow: Bound[], cwdUnder: string): Table {
     transferList: [port2],
   })
   worker.unref()
-  const table: Table = { allow: checked, cwdUnder: root, sidecar,
+  const table: Table = { allow: checked, cwdUnder: root, sidecar, noSidecar,
                          closed: false, worker, port: port1, counter, seq: 0 }
   // A worker that cannot start fails the row's activation here, by name,
   // rather than the first command later.
@@ -624,7 +645,10 @@ export function residueLine(r: ResidueRecord): string {
   const what = r.leader === 'running'
     ? 'was still running at teardown'
     : 'had ended, and its process group was still running at teardown'
-  return `child ${q(r.argv0)} (process group ${r.pgid}) ${what}; the group was killed`
+  const line = `child ${q(r.argv0)} (process group ${r.pgid}) ${what}; the group was killed`
+  return r.noSidecar
+    ? `${line}; this table kept no crash record (${r.noSidecar}), so \`revl recover --procs\` could not have found it`
+    : line
 }
 
 /** End every child: TERM to each live group, a grace period, KILL. A group
@@ -640,7 +664,8 @@ export function closeTable(table: Table): void {
     void table.worker.terminate()
     table.port.close()
   }
-  for (const r of killed) {
+  for (const k of killed) {
+    const r = table.noSidecar ? { ...k, noSidecar: table.noSidecar } : k
     const line = residueLine(r)
     residue().push({ ...r, line })
     process.stderr.write(`revl: residue: ${line}\n`)

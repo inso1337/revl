@@ -159,11 +159,18 @@ $XDG_STATE_HOME/revl/proc/<pid>-<ms>-<n>.pgids     (else ~/.local/state/revl/pro
 
 It is rewritten when a child starts and when the table lets one go, and
 removed when the table closes, so a file that is left names a table that never
-closed. The directory is owner only (`0700`) and each file `0600`. The file is
-never written under `cwd_under`: that is the children's own working tree, and
-a record they could write would make an operator's `--kill` signal whatever
-group they named. Each group is recorded with its argv[0], the absolute path of
-the program that ran, and the wall-clock window around its fork.
+closed. The directory is owner only (`0700`) and each file `0600`. Each group
+is recorded with its argv[0], the absolute path of the program that ran, and
+the wall-clock window around its fork.
+
+A table keeps no sidecar at all when the state directory, after resolving
+symlinks, is at or under its `cwd_under` (a `cwd_under` of `/` included) or
+under the file workspace root (`REVL_FS_WORKSPACE`). Its children or the
+program's own file capability could write there, and a record they planted
+would make an operator's `--kill` signal whatever group they named. The table
+says so once on stderr when it opens, and each teardown residue line for it
+adds that the table kept no crash record, so `revl recover --procs` cannot
+help with that table after a crash.
 
 `revl recover --procs` reads the state directory and reports each recorded
 group (`--procs DIR` reads another directory, for a report only: `--kill` acts
@@ -176,7 +183,12 @@ on nothing outside the state directory):
 | reused | a live process holds the id but started at another time: the recorded group ended and the system gave the id to something else | left alone; the record is dropped |
 | leaderless | the leader has ended and members still run | left alone, with the `kill -TERM -<pgid>` to run by hand |
 | another program | the leader started inside the window but now runs another program (it exec'd, or the record is wrong) | left alone, with the `kill -TERM -<pgid>` to run by hand |
-| untrusted record | the pgid is not an integer above 1, or the fork window is not finite, runs backwards, or is wider than 2 seconds | never acted on |
+| untrusted record | the pgid is not an integer above 1; the fork window is not finite, runs backwards, or is wider than 2 seconds; or the pgid is recorded more than once across all the files read | never acted on |
+
+A table never holds two live children with one group id, so one pgid in two
+records means a record was planted: many narrow windows for one group would
+together admit any start time. A file that records more than 4096 groups is
+refused whole, as untrusted.
 
 The program check compares the basename of the recorded path with what
 `ps -o comm=` reports (argv[0] as given on macOS, the first 15 bytes of the
@@ -212,11 +224,17 @@ left running, `1` when one is or a record could not be read or trusted.
   which has one second resolution, with one second of slack. A pid reused
   within the same second as the recorded fork would pass that check; the
   leader must also belong to the same user.
-- **Who can write the record.** The sidecar is in the user's state
-  directory, owner only, outside every `cwd_under`, so neither a child nor a
-  program that may only write files in its working tree can plant one there.
-  A process running as the user with write access to that directory could
-  still forge a record, with a group's true start time and program, and have
-  `--kill` signal it; such a process could signal that group itself anyway.
+- **Who can write the record.** The sidecar is written only when the state
+  directory is outside the table's `cwd_under` and outside the file workspace
+  root, and it is owner only. A writer who can still reach the state directory
+  (an admitted program that writes to a path it is given, or a file
+  capability rooted elsewhere) can plant a record. With the duplicate check,
+  a planted record gets a kill only if it carries the victim's start second,
+  its pgid and its argv[0], one record per group; anything that does not match
+  all three is reported, never signalled.
+- **Program names on macOS.** `ps -o comm=` on macOS shows argv[0] as the
+  process gave it. A child started through an interpreter (a script with an
+  `env python3` shebang, say) reads as the interpreter, not the recorded
+  program, so it is "another program" and report-only.
 - **Text capture.** `out` and `err` are `Str`; bytes that are not UTF-8 are
   replaced.

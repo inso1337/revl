@@ -623,12 +623,13 @@ but not seen. Every instance was closed. Representative fixes:
   once the policy names `proc.sh`.
 - `revl recover --procs` reports the process groups a killed revl left
   running, and with `--kill` ends them (part of #3511). A `ProcHost` table
-  records the groups it holds in the user's state directory, owner only and
-  never under `cwd_under`; recover signals a group only when its leader is
+  records the groups it holds in the user's state directory, owner only, and
+  keeps no record when that directory is under its `cwd_under` or the file
+  workspace root; recover signals a group only when its leader is
   alive, belongs to the user, started inside the recorded fork window and runs
   the recorded program, and refuses a record whose window is not finite or is
-  wider than 2 seconds, so neither a reused group id nor a forged record is
-  acted on. `docs/stdlib-shell.md` documents the module.
+  wider than 2 seconds, a pgid recorded more than once across the files, and a
+  file of more than 4096 groups, so a reused group id is never acted on. `docs/stdlib-shell.md` documents the module.
 
 ### Live systems
 

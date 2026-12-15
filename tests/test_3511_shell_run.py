@@ -60,10 +60,12 @@ needs_cordis = pytest.mark.skipif(
 
 
 @pytest.fixture(autouse=True)
-def _private_state_dir(tmp_path, monkeypatch):
+def _private_state_dir(tmp_path_factory, monkeypatch):
     """A table records its groups in the user's state directory (the crash
-    residue sidecar); keep this file's tables out of the real one."""
-    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    residue sidecar); keep this file's tables out of the real one. Not under
+    `tmp_path`, which the rows here use as cwd_under: a state directory
+    inside cwd_under gets no sidecar."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path_factory.mktemp("state")))
 
 
 def IN(*values) -> dict:

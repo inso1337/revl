@@ -444,16 +444,55 @@ describe('crash residue: the pgid sidecar', () => {
     expect(fs.existsSync(stateDir())).toBe(false)
   })
 
-  it('every row records in the state directory, whatever its cwd_under', () => {
-    for (const under of ['', '/']) {
+  it('a row records in the state directory when it is outside cwd_under', () => {
+    for (const under of ['', 'dir']) {
       const t0 = table()                    // makes `dir`
       closeTable(t0)
-      const t = openTable([IN('sh')], under)
+      const t = openTable([IN('sh')], under === 'dir' ? dir : under)
       made.push(t)
+      expect(t.noSidecar).toBe('')
       start(t, cmd(['sh', '-c', 'sleep 30'], { cwd: dir, timeout_ms: 60000n }))
       expect(sidecars()).toHaveLength(1)
       closeTable(t)
       expect(fs.existsSync(stateDir())).toBe(false)
+      expect(residue().splice(0).map((r) => r.noSidecar)).toEqual([undefined])
+    }
+  })
+
+  it('writes no record when the state directory is inside cwd_under or the workspace root', () => {
+    const home = fs.realpathSync(process.env.XDG_STATE_HOME!)
+    const t0 = table()                      // makes `dir`, beside the state home
+    closeTable(t0)
+    fs.mkdirSync(stateDir(), { recursive: true, mode: 0o700 })
+    const said: string[] = []
+    const write = process.stderr.write
+    process.stderr.write = ((chunk: string) => { said.push(String(chunk)); return true }) as typeof write
+    const saved = process.env.REVL_FS_WORKSPACE
+    try {
+      const rows: [string, string | undefined, RegExp][] = [
+        ['/', undefined, /inside cwd_under \//],
+        [home, undefined, /inside cwd_under /],
+        [dir, path.dirname(home), /inside the file workspace root /],
+      ]
+      for (const [under, workspace, why] of rows) {
+        if (workspace === undefined) delete process.env.REVL_FS_WORKSPACE
+        else process.env.REVL_FS_WORKSPACE = workspace
+        said.length = 0
+        const t = openTable([IN('sh')], under)
+        made.push(t)
+        expect(t.noSidecar).toMatch(why)
+        start(t, cmd(['sh', '-c', 'sleep 30'], { cwd: under === dir ? dir : home, timeout_ms: 60000n }))
+        expect(sidecars()).toEqual([])
+        closeTable(t)
+        expect(said.filter((l) => l.includes('process sidecar not written'))).toHaveLength(1)
+        const [r] = residue().splice(0)
+        expect(r.line).toMatch(/kept no crash record/)
+      }
+    } finally {
+      process.stderr.write = write
+      if (saved === undefined) delete process.env.REVL_FS_WORKSPACE
+      else process.env.REVL_FS_WORKSPACE = saved
+      fs.rmSync(stateDir(), { recursive: true, force: true })
     }
   })
 
@@ -501,6 +540,9 @@ describe('crash residue: the pgid sidecar', () => {
 
 describe('the module the emitted thunk loads', () => {
   it('loads under plain node through createRequire, every ref a function', () => {
+    // a cwd_under beside the state home, so the table keeps its sidecar and
+    // writes nothing on stderr
+    const under = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'revl-3511-')))
     const url = new URL('../revl_shell_host_ts.ts', import.meta.url).href
     const probe = spawnSync(process.execPath, ['--input-type=module', '-e', [
       "import { createRequire } from 'node:module'",
@@ -508,12 +550,13 @@ describe('the module the emitted thunk loads', () => {
       "for (const s of ['openTable', 'closeTable', 'settled', 'runArgv', 'runAll', 'start',",
       "                 'signal', 'wait', 'readOut'])",
       "  if (typeof m[s] !== 'function') throw new Error(s + ' is not a function')",
-      "const t = m.openTable([{ kind: 'in', values: ['sh'] }], '/')",
+      "const t = m.openTable([{ kind: 'in', values: ['sh'] }], process.argv[2])",
       "const r = m.runArgv(t, { argv: ['sh', '-c', 'echo ok'], cwd: '', env: new Map(),",
       '  inherit_env: false, timeout_ms: 5000n, merge_err: false })',
       "if (r.out !== 'ok\\n') throw new Error('runArgv under plain node: ' + JSON.stringify(r.out))",
       'm.closeTable(t)',
-    ].join('\n'), url], { encoding: 'utf8' })
+    ].join('\n'), url, under], { encoding: 'utf8' })
+    fs.rmSync(under, { recursive: true, force: true })
     expect(probe.stderr).toBe('')
     expect(probe.status).toBe(0)
   })

@@ -8,10 +8,10 @@ The row's table therefore writes the groups it holds to a sidecar file in
 the user's state directory, `<state>/revl/proc/<session>.pgids` (`$XDG_STATE_HOME`,
 else `~/.local/state`), when it starts a child and when it lets one go, and
 removes the file when it closes. A file that is still there names a table
-that never closed. The directory is never under `cwd_under`: that is the
-children's own working tree, and a record a child (or a program that may
-only write files there) could write would make an operator's `--kill`
-signal any group of the user's.
+that never closed. A table keeps no file when that directory is under its
+`cwd_under` or the file workspace root: a record a child (or the program's
+file capability) could write would make an operator's `--kill` signal any
+group of the user's.
 
 This module reads those files. It reports each recorded group and, with
 `kill=True`, ends the ones it can prove are the groups revl started: TERM to
@@ -35,6 +35,10 @@ What is never signalled:
   * a record that is not well formed: a pgid that is not an integer above 1,
     or a fork window that is not finite, runs backwards, or is wider than
     `MAX_WINDOW_S` (a record that admits every start time proves nothing);
+  * every record whose pgid appears more than once across all the files
+    read. A table never holds two live children with one group id, and many
+    narrow windows for one pgid would together cover any start time; and a
+    file recording more than `MAX_GROUPS_PER_FILE` groups, whole;
   * a group whose leader now runs another program than the one recorded
     (it exec'd, or the record is wrong): reported with the command to end it
     by hand;
@@ -72,6 +76,9 @@ START_SLACK_S = 1.0
 # takes milliseconds; a wider window is refused, so a record cannot claim
 # every start time.
 MAX_WINDOW_S = 2.0
+# The most groups one file may record. A table holds one entry per live
+# child; a file past this is refused whole.
+MAX_GROUPS_PER_FILE = 4096
 # TERM, then this long for the group to go, then KILL.
 KILL_GRACE_S = 1.0
 
@@ -203,9 +210,19 @@ def _well_formed(group) -> str | None:
     return None
 
 
-def _classify(group, procs: list[Proc], by_pid: dict[int, Proc]) -> dict:
-    """One recorded group against the live process table."""
+def _pgid_of(group):
+    pgid = group.get("pgid") if isinstance(group, dict) else None
+    return pgid if isinstance(pgid, int) and not isinstance(pgid, bool) else None
+
+
+def _classify(group, procs: list[Proc], by_pid: dict[int, Proc],
+              repeated: frozenset = frozenset()) -> dict:
+    """One recorded group against the live process table. `repeated` holds
+    the pgids recorded more than once across the files read."""
     why = _well_formed(group)
+    if why is None and _pgid_of(group) in repeated:
+        why = ("its pgid is recorded more than once across the sidecars; a "
+               "table never holds two live children with one group id")
     if why is not None:
         pgid = group.get("pgid") if isinstance(group, dict) else None
         return {"pgid": pgid if isinstance(pgid, int) else None, "argv0": "",
@@ -338,6 +355,10 @@ def recover_procs(root: str | None, *, kill: bool = False,
         return report
     procs = snapshot()
     by_pid = {p.pid: p for p in procs}
+    # First every file is read, so a pgid recorded in two places (two files,
+    # or twice in one) is known before any record is acted on.
+    read: list[tuple[str, dict, dict | None, list]] = []
+    seen: dict[int, int] = {}
     for name in names:
         path = os.path.join(directory, name)
         entry: dict = {"file": path}
@@ -353,11 +374,24 @@ def recover_procs(root: str | None, *, kill: bool = False,
             if document.get("revl_proc") != SIDECAR_VERSION:
                 raise ValueError(f"not a version {SIDECAR_VERSION} process sidecar")
             groups = list(document.get("groups") or [])
-            rows = [_classify(g, procs, by_pid) for g in groups]
         except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
             entry.update(state="unreadable", why=str(exc))
             report["residue"] = True
             continue
+        if len(groups) > MAX_GROUPS_PER_FILE:
+            entry.update(state="untrusted",
+                         why=f"it records {len(groups)} groups, above the "
+                             f"{MAX_GROUPS_PER_FILE} a table could hold")
+            report["residue"] = True
+            continue
+        for group in groups:
+            pgid = _pgid_of(group)
+            if pgid is not None:
+                seen[pgid] = seen.get(pgid, 0) + 1
+        read.append((path, entry, document, groups))
+    repeated = frozenset(pgid for pgid, n in seen.items() if n > 1)
+    for path, entry, document, groups in read:
+        rows = [_classify(g, procs, by_pid, repeated) for g in groups]
         if _owner_running(document.get("owner") or {}, by_pid):
             entry.update(state="owner-running",
                          owner=(document.get("owner") or {}).get("pid"))

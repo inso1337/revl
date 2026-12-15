@@ -148,8 +148,9 @@ pub extern emission[proc.sh] fn sh(cmd: Str) -> Str
 //
 // Crash residue: a revl that is killed runs no teardown, and an `acquire` is
 // not in the WAL. So the table records the groups it holds in a sidecar in
-// the user's state directory (owner only; never under `cwd_under`, the
-// children's own tree), rewritten when a child starts and when the table
+// the user's state directory (owner only; none at all when that directory is
+// under `cwd_under` or the file workspace root, where a record could be
+// planted), rewritten when a child starts and when the table
 // lets one go, removed when it closes. `revl recover --procs` reads what a
 // killed revl left, and with `--kill` ends each group whose leader is alive,
 // this user's, started inside the recorded fork window and runs the recorded

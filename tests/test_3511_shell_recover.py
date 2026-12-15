@@ -86,10 +86,13 @@ def _end(pgid: int) -> None:
 
 
 @pytest.fixture(autouse=True)
-def state_home(tmp_path, monkeypatch) -> Path:
-    """Every table and every recover in this file use a private state dir."""
-    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
-    return tmp_path / "state"
+def state_home(tmp_path_factory, monkeypatch) -> Path:
+    """Every table and every recover in this file use a private state dir,
+    outside `tmp_path` (which tables here use as cwd_under: a state dir
+    inside cwd_under gets no sidecar)."""
+    home = tmp_path_factory.mktemp("state")
+    monkeypatch.setenv("XDG_STATE_HOME", str(home))
+    return home
 
 
 def _state() -> Path:
@@ -273,26 +276,80 @@ def test_the_table_records_each_group_and_clears_it(tmp_path):
     assert not _state().exists()
 
 
-def test_every_row_records_in_the_state_dir_only(tmp_path):
+def _one_row(h, cwd_under: str, work: Path) -> tuple[list[dict], list[dict]]:
+    """Open a table, start one child in `work`, close it: the sidecars seen
+    while the child ran, then the teardown residue."""
+    table = h.open_table([IN("sh")], cwd_under)
+    try:
+        child = h.start(table, {**_cmd(["sh", "-c", "sleep 30"]), "cwd": str(work)})
+        assert child["ok"], child["why"]
+        seen = [json.loads(p.read_text()) for p in _sidecars()]
+        if seen:
+            assert oct(_state().stat().st_mode & 0o777) == oct(0o700)
+        assert not (work / ".revl-proc").exists()
+    finally:
+        h.close_table(table)
+    return seen, h.take_residue()
+
+
+def test_a_row_records_in_the_state_dir_when_it_is_outside_cwd_under(tmp_path, capsys):
+    """The positive control for the containment tests: no cwd_under, or one
+    beside the state dir, records the group there and nowhere else."""
     from revl import proc_residue
     h = _host()
     assert h.state_dir() == proc_residue.default_dir() == str(_state())
     assert h.SIDECAR_SUFFIX == proc_residue.SIDECAR_SUFFIX
     work = tmp_path / "work"
     work.mkdir()
-    for cwd_under in ("", "/", str(work)):   # none, unwritable, writable
-        table = h.open_table([IN("sh")], cwd_under)
-        try:
-            child = h.start(table, {**_cmd(["sh", "-c", "sleep 30"]), "cwd": str(work)})
-            assert child["ok"], child["why"]
-            [path] = _sidecars()
-            assert len(json.loads(path.read_text())["groups"]) == 1
-            assert oct(_state().stat().st_mode & 0o777) == oct(0o700)
-            assert not (work / ".revl-proc").exists()
-        finally:
-            h.close_table(table)
-            h.take_residue()
+    for cwd_under in ("", str(work)):
+        seen, residue = _one_row(h, cwd_under, work)
+        assert [len(doc["groups"]) for doc in seen] == [1]
         assert not _state().exists()
+        assert [r.get("no_sidecar") for r in residue] == [None]
+    assert "sidecar not written" not in capsys.readouterr().err
+
+
+def test_no_record_when_the_state_dir_is_inside_cwd_under(tmp_path, state_home, capsys):
+    """A row whose children may write where the state dir is (cwd_under "/",
+    the state home itself, or a symlink to it) could plant a record: the
+    table writes none, says why on stderr once, and its teardown residue says
+    recover could not have found it."""
+    h = _host()
+    work = tmp_path / "work"
+    work.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(state_home)
+    (state_home / "revl" / "proc").mkdir(parents=True, mode=0o700)
+    for cwd_under, cwd in (("/", work), (str(state_home), state_home),
+                           (str(link), state_home)):
+        capsys.readouterr()
+        seen, residue = _one_row(h, cwd_under, cwd)
+        assert seen == []
+        err = capsys.readouterr().err
+        assert err.count("process sidecar not written") == 1
+        assert f"is inside cwd_under {os.path.realpath(cwd_under)}" in err
+        [record] = residue
+        assert "inside cwd_under" in record["no_sidecar"]
+        assert "kept no crash record" in h.residue_line(record)
+
+
+def test_no_record_when_the_state_dir_is_inside_the_workspace_root(
+        tmp_path, state_home, capsys, monkeypatch):
+    """The file workspace root (`REVL_FS_WORKSPACE`) holding the state dir
+    lets the program's own file capability plant a record: none is written.
+    The control: a workspace root beside the state dir records."""
+    h = _host()
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.setenv("REVL_FS_WORKSPACE", str(state_home.parent))
+    seen, residue = _one_row(h, str(work), work)
+    assert seen == []
+    assert "inside the file workspace root" in capsys.readouterr().err
+    assert "workspace root" in residue[0]["no_sidecar"]
+    monkeypatch.setenv("REVL_FS_WORKSPACE", str(work))
+    seen, residue = _one_row(h, str(work), work)
+    assert [len(doc["groups"]) for doc in seen] == [1]
+    assert residue[0].get("no_sidecar") is None
 
 
 # ---------------------------------------------------------------------------
@@ -437,12 +494,12 @@ def _dead_pid() -> int:
 
 
 def _plant(root: Path, groups: list[dict], *, owner_pid=None, opened=None,
-           mode=0o600, directory: Path | None = None) -> Path:
+           mode=0o600, directory: Path | None = None, name="planted") -> Path:
     """A record as a table writes it, in the state directory unless
     `directory` says otherwise. `root` is unused but names the test's tree."""
     directory = directory or _state()
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    path = directory / "planted.pgids"
+    path = directory / f"{name}.pgids"
     path.write_text(json.dumps({
         "revl_proc": 1,
         "owner": {"pid": owner_pid or _dead_pid(),
@@ -529,6 +586,67 @@ def test_a_forged_wide_window_is_refused(tmp_path, capsys):
         _plant(tmp_path, [_group(pgid, "sleep", before, after)])
         assert _kill_states(capsys) == (0, ["killed"])
         assert _group_gone(pgid)
+    finally:
+        _end(pgid)
+
+
+def test_many_narrow_windows_for_one_pgid_are_refused(tmp_path, capsys):
+    """Each record's window is 2 s, but 1801 of them for one pgid cover the
+    last hour, so together they admit any start time: every record of a pgid
+    recorded more than once is untrusted, and the group is never signalled.
+    The control, one record with the window the fork really had, is killed."""
+    pgid, before, after = _orphan()
+    try:
+        now = time.time()
+        path = _plant(tmp_path, [{**_group(pgid, "sleep", now - 3600 + 2 * i,
+                                           now - 3600 + 2 * i + 2)}
+                                 for i in range(1801)])
+        code, states = _kill_states(capsys)
+        assert set(states) == {"untrusted-record"} and len(states) == 1801
+        assert code == 1 and not _group_gone(pgid, 0.3)
+        path.unlink()
+        _plant(tmp_path, [_group(pgid, "sleep", before, after)])
+        assert _kill_states(capsys) == (0, ["killed"])
+        assert _group_gone(pgid)
+    finally:
+        _end(pgid)
+
+
+def test_one_pgid_in_two_files_is_refused(tmp_path, capsys):
+    """Two files each holding a true-looking record for one group: a table
+    never holds two live children with one group id, so both records are
+    untrusted and nothing is signalled. Dropping one file is the control."""
+    pgid, before, after = _orphan()
+    try:
+        _plant(tmp_path, [_group(pgid, "sleep", before, after)], name="a")
+        second = _plant(tmp_path, [_group(pgid, "sleep", before, after)], name="b")
+        assert _kill_states(capsys) == (1, ["untrusted-record", "untrusted-record"])
+        assert not _group_gone(pgid, 0.3)
+        assert len(_sidecars()) == 2
+        second.unlink()
+        assert _kill_states(capsys) == (0, ["killed"])
+        assert _group_gone(pgid)
+    finally:
+        _end(pgid)
+
+
+def test_a_file_over_the_group_cap_is_refused_whole(tmp_path, capsys):
+    """A file recording more groups than a table could hold is refused whole,
+    its one true record included. The control is that record alone."""
+    from revl.proc_residue import MAX_GROUPS_PER_FILE
+    pgid, before, after = _orphan()
+    try:
+        filler = [_group(10_000_000 + i, "sleep", before, after)
+                  for i in range(MAX_GROUPS_PER_FILE)]
+        path = _plant(tmp_path, [_group(pgid, "sleep", before, after)] + filler)
+        code, report = _recover(capsys, "--procs", "--kill")
+        [entry] = report["files"]
+        assert entry["state"] == "untrusted" and "groups" in entry["why"]
+        assert code == 1 and not _group_gone(pgid, 0.3)
+        assert path.exists()
+        path.unlink()
+        _plant(tmp_path, [_group(pgid, "sleep", before, after)])
+        assert _kill_states(capsys) == (0, ["killed"])
     finally:
         _end(pgid)
 
