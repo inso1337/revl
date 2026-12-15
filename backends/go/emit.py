@@ -13001,7 +13001,19 @@ def _refuse_validated_emissions(ir: dict) -> None:
         raise EmitError(exc.message) from None
 
 
-
+def _refuse_codec(ir: dict) -> None:
+    """Issue #3611: `decode`/`encode` run in this tier's typed core (fns and
+    tests, on `_emit_v3_go` and `_emit_v3_combined`). A component body renders
+    on the live stc-go side, which has no codec functions, so a form there
+    refuses by name rather than emit a call to nothing (the gate reports it as
+    TIER_REFUSED)."""
+    from revl.codec_plan import codec_nodes
+    found = codec_nodes(ir.get("components") if isinstance(ir, dict) else None)
+    if found:
+        raise EmitError(
+            f"`{found[0]['kind']}` is not available on go yet in a component "
+            f"body: it runs in this tier's fns and tests, and in a component "
+            f"on the py and ts tiers (docs/stdlib-json.md)")
 
 
 #: The refusals that read the WHOLE document and answer about the TIER rather
@@ -13032,6 +13044,7 @@ _DOCUMENT_REFUSALS = (
     _refuse_deferred_emissions,
     _refuse_validated_emissions,
     _refuse_fault_tests,
+    _refuse_codec,
 )
 
 
@@ -13090,21 +13103,6 @@ def _dedup_colour_erased_poly_externs(ir: dict) -> dict:
         if key in ir:
             ir[key] = _rewrite(ir[key])
     return ir
-
-
-
-def _refuse_codec(ir: dict) -> None:
-    """Issue #3611: `decode`/`encode` run in this tier's typed core (fns and
-    tests, `_emit_v3_go`). A component body renders on the live stc-go path,
-    which has no codec functions, so a form there refuses by name rather than
-    emit a call to nothing (the gate reports it as TIER_REFUSED)."""
-    from revl.codec_plan import codec_nodes
-    found = codec_nodes(ir.get("components") if isinstance(ir, dict) else None)
-    if found:
-        raise EmitError(
-            f"`{found[0]['kind']}` is not available on go yet in a component "
-            f"body: it runs in this tier's fns and tests, and in a component "
-            f"on the py and ts tiers (docs/stdlib-json.md)")
 
 
 # --------------------------------------------------------------------------
@@ -13477,11 +13475,11 @@ def _go_codec_call(node: dict, ctx) -> str:
         return f"revlDecode_{mangle(node['type'])}({value})"
     return f"revlEnc_{mangle(node['type'])}({value})"
 
+
 def emit(ir: dict, package: str = "emitted", package_name: str | None = None,
          record: bool = False) -> str:
     # Restore the per-emit component-tier globals on the way out so they never
     # leak into whatever runs next (see `_reset_v3_typed_component_state`).
-    _refuse_codec(ir)
     try:
         return _emit(ir, package, package_name, record)
     finally:
