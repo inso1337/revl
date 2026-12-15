@@ -29,6 +29,8 @@ revl refuses.)
 | `is_alnum()` | 0 | Str | single-char ASCII letter or digit | chained range compare | chained range compare |
 | `is_space()` | 0 | Str | single-char ASCII blank: space, tab, LF, CR | `x in (" ", "\t", "\n", "\r")` | equality set |
 | `trim()` | 0 | Str | drop the `is_space` set (space, tab, LF, CR) from both ends (issue #3361) | `x.strip(" \t\n\r")` | anchored regex replace |
+| `text()` | 0 | Bytes | the bytes as UTF-8 text, each ill-formed sequence one U+FFFD (issue #3540) | `x.decode("utf-8", "replace")` | `new TextDecoder().decode(x)` |
+| `bytes()` | 0 | Str | the text as UTF-8 bytes, a lone surrogate as U+FFFD (issue #3540) | through UTF-16, then `.encode("utf-8")` | `new TextEncoder().encode(x)` |
 | `div_trunc(b)` | 1 | Int | integer division rounding toward zero | built | `Math.trunc(a / b)` |
 | `div_floor(b)` | 1 | Int | integer division rounding toward −∞ | `a // b` | `Math.floor(a / b)` |
 | `div_euclid(b)` | 1 | Int | division whose remainder is ≥ 0 | built | built |
@@ -456,6 +458,25 @@ set is wider (it adds VT and FF, matching python's ASCII `strip()`).
 the tiers that lower `is_space`. Executed on all three by
 `tests/test_str_trim.py`. **go, java and wasm** refuse it with their unknown
 builtin message, as they refuse `is_space`.
+
+### `Bytes.text()` / `Str.bytes()`: UTF-8 between text and bytes (issue #3540)
+
+`b.text()` reads a `Bytes` as UTF-8 text. A byte sequence that is not UTF-8
+does not fail the call: each ill-formed subsequence becomes one U+FFFD, the
+WHATWG decoder's rule, which python's `"replace"` handler and the ts tier's
+`TextDecoder` both follow, so the text is the same on both tiers. `s.bytes()`
+is the inverse on well-formed text; a lone surrogate (which a `Str` decoded
+from JSON can hold) is written as U+FFFD's three bytes, as `TextEncoder` does.
+Both take no argument. They lower on py and ts; rust, go, java and wasm refuse
+them by name.
+
+```revl
+fn read_text(b: Bytes) -> Str { return b.text() }
+fn write_text(s: Str) -> Bytes { return s.bytes() }
+```
+
+The routed `Request.body` (stdlib/http.rvl) is the `Bytes` the client sent, so
+a handler that wants text writes `req.body.text()`.
 
 ### `Str.codepoint_at(i)`: codepoint-at-index scan (item 276)
 

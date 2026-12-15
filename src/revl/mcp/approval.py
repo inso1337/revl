@@ -31,6 +31,7 @@ over the reach-closure semantic entries, and the outstanding-ticket table
 
 from __future__ import annotations
 
+import base64
 import dataclasses
 import hashlib
 import json
@@ -168,7 +169,7 @@ def _check_canonical(value) -> None:
     canonical encoding. It only raises: a list it admits is digested by the same
     `json.dumps` text as before, so every JSON-able argument list keeps its
     digest byte for byte."""
-    if value is None or isinstance(value, (bool, int, float, str)):
+    if value is None or isinstance(value, (bool, int, float, str, bytes)):
         return
     if isinstance(value, (list, tuple)):
         for item in value:
@@ -200,9 +201,27 @@ def _canonical_arg(value):
     (`Method.Get`, `Empty`) digests exactly as the `{"$kind": ...}` form the
     canonical path carries (issue #3005). Only reached for a non-JSON value that
     `_check_canonical` admitted, so a JSON-able argument list digests byte for
-    byte as before."""
+    byte as before.
+
+    A revl `Bytes` (python `bytes`; a routed `Request.body` is one, issue
+    #3540) has no wire form on that encoding, so it digests as
+    `{"$bytes": <base64>}`, which no revl record can spell (a field name never
+    starts with `$`). A record or case is opened one level here rather than
+    through `_encode_value`, so `json.dumps` comes back to this hook for a
+    `Bytes` nested inside it; for every value without one the text is the
+    same as `_encode_value` gives."""
     from .http_face import _encode_value  # noqa: PLC0415 - http_face imports us
 
+    if isinstance(value, bytes):
+        return {"$bytes": base64.b64encode(value).decode("ascii")}
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return {f.name: getattr(value, f.name)
+                for f in dataclasses.fields(value)}
+    if _is_case_class(type(value)):
+        tagged = {"$kind": type(value).__name__}
+        if hasattr(value, "value"):
+            tagged["$value"] = value.value
+        return tagged
     try:
         return _encode_value(value)
     except TypeError as exc:

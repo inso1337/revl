@@ -810,6 +810,13 @@ fn render_builtin(method: Str, target: Str, args: List[Str], arg_nodes: List[Any
   if (method == "trim") {
     return { text: `((_rc: string) => { let _a = 0; let _b = _rc.length; while (_a < _b) { const _c = _rc.charCodeAt(_a); if (_c !== 32 && _c !== 9 && _c !== 10 && _c !== 13) break; _a++ } while (_b > _a) { const _c = _rc.charCodeAt(_b - 1); if (_c !== 32 && _c !== 9 && _c !== 10 && _c !== 13) break; _b-- } return _rc.slice(_a, _b) })(${target})`, counter: counter }
   }
+  // The UTF-8 pair (issue #3540): a Bytes is a Uint8Array on this tier.
+  if (method == "text") {
+    return { text: `new TextDecoder().decode(${target})`, counter: counter }
+  }
+  if (method == "bytes") {
+    return { text: `new TextEncoder().encode(${target})`, counter: counter }
+  }
   if (method == "set") {
     return { text: `(<K, V>(_m: Map<K, V>, _k: K, _v: V) => { const _c = new Map(_m); _c.set(_k, _v); return _c })(${target}, ${args[0]}, ${args[1]})`, counter: counter }
   }

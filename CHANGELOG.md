@@ -165,6 +165,16 @@ also folds in the full agent story and the standing correctness debt.
   generator, the shrinker and the minimal counterexample all apply, and
   `revl audit --spec-results` lists each spec with the result of its last
   recorded check (#2705, docs/function-specs.md).
+- **Breaking: `Request.body` is `Bytes` (#3540).** A routed operation's
+  `Request` carries the bytes the client sent, untouched, where it carried a
+  `Body` decoded with U+FFFD replacement, so a binary upload reached the
+  handler damaged. Migrate a text reader from `match req.body { Text(s) => s,
+  Json(s) => s, Empty => "" }` (or `body_text(req.body)`) to
+  `req.body.text()`, which decodes the same way; a constructed request's body
+  is `"...".bytes()`. `Response.body` is unchanged. A routed operation can
+  answer bytes under its own content type by returning the new `RawResponse`
+  (`ok_bytes("audio/wav", data)`). `Bytes.text()` and `Str.bytes()` are new
+  builtins on py and ts.
 
 ### The agent story
 

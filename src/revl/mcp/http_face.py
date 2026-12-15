@@ -865,25 +865,30 @@ class HttpComposedServer:
 
     def _build_request(self, route, match, query, body, headers) -> dict:
         """Construct the typed `Request` escape-hatch value (a record dict). The
-        `method`/`body` variants are rebuilt through the live module's decoder so
-        a handler that `match`es on `req.method` sees native cases."""
+        `method` variant is rebuilt through the live module's decoder so a
+        handler that `match`es on `req.method` sees native cases.
+
+        `body` is the request's bytes exactly as they arrived (issue #3540): it
+        used to be decoded here with U+FFFD replacement, so a binary upload
+        reached the handler with every byte that is not UTF-8 gone. The handler
+        reads text with `req.body.text()`, which does that same decoding where
+        the program asks for it."""
         verb = route.method.capitalize()
-        raw_body = body.decode("utf-8", "replace") if body else ""
-        body_val = ({"$kind": "Text", "$value": raw_body} if raw_body
-                    else {"$kind": "Empty"})
         header_list = [{"name": k, "value": v}
                        for k, v in (headers.items() if headers else [])]
         return {
             "method": self._decode({"$kind": verb}),
             "path": match.string,
             "headers": header_list,
-            "body": self._decode(body_val),
+            "body": bytes(body or b""),
         }
 
     def _encode_return(self, response: dict, value) -> HttpReply:
         kind = response.get("kind")
         if kind == "response":
             return self._encode_response_value(value)
+        if kind == "raw_response":
+            return self._encode_raw_response(value)
         if kind == "result":
             tag = type(value).__name__ if value is not None else None
             if tag == "Err":
@@ -961,6 +966,57 @@ class HttpComposedServer:
         return HttpReply(status, _text_body_bytes(text),
                          "text/plain; charset=utf-8", extra_headers,
                          status_text)
+
+    def _encode_raw_response(self, value) -> HttpReply:
+        """A handler-owned `RawResponse` (stdlib/http.rvl, issue #3540): the body
+        is written byte for byte and the handler's `content-type` header is the
+        reply's content type (`application/octet-stream` when it names none).
+        Unlike a `Response`, whose body kind decides the content type, only the
+        handler knows what these bytes are. The content type is checked like
+        every other handler header before anything is written
+        (`_response_refusal`)."""
+        fields = _record_fields(value)
+        body = fields.get("body") if isinstance(fields, dict) else None
+        try:
+            status = int(fields.get("status", _OK)) \
+                if isinstance(fields, dict) else None
+        except (TypeError, ValueError):
+            status = None
+        if status is None or not isinstance(body, (bytes, bytearray)):
+            return HttpReply.json(_SERVER_ERROR, {
+                "code": "internal_error",
+                "message": "handler returned a malformed RawResponse"})
+        content_type = _RAW_DEFAULT_CONTENT_TYPE
+        extra = []
+        for h in fields.get("headers") or []:
+            h = _record_fields(h) or {}
+            name = h.get("name")
+            if not name:
+                continue
+            if name.lower() == "content-type":
+                content_type = h.get("value")
+            else:
+                extra.append((name, h.get("value")))
+        return HttpReply(status, bytes(body), content_type, tuple(extra),
+                         fields.get("status_text") or "")
+
+
+def _record_fields(value) -> dict | None:
+    """A record's fields by name, one level deep, whether the tier hands it over
+    as a dict or a `@dataclass`; None for anything else. `_encode_value` is not
+    used for a `RawResponse` because its body is `bytes`, which the canonical
+    JSON encoding does not carry."""
+    if isinstance(value, dict):
+        return value
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return {f.name: getattr(value, f.name)
+                for f in dataclasses.fields(value)}
+    return None
+
+
+#: The content type of a `RawResponse` whose handler named none: bytes the face
+#: knows nothing about (RFC 9110 8.3).
+_RAW_DEFAULT_CONTENT_TYPE = "application/octet-stream"
 
 
 def _clean_path(path: str) -> str:
@@ -1274,6 +1330,12 @@ def _response_refusal(reply: HttpReply) -> "_FramingRefusal | None":
         return _INVALID_STATUS
     if not _is_field_value(reply.status_text):
         return _UNSAFE_STATUS_TEXT
+    # A `RawResponse` carries the handler's own content type (issue #3540), so
+    # it goes on the wire verbatim and is checked like any handler header; the
+    # face's own content types pass trivially.
+    if not isinstance(reply.content_type, str) or not reply.content_type \
+            or not _is_field_value(reply.content_type):
+        return _UNSAFE_RESPONSE_HEADER
     for name, value in reply.headers:
         if not name or (isinstance(name, str)
                         and name.lower() == "content-type"):

@@ -566,6 +566,12 @@ pub fn py_render_builtin(method: Str, target: Str, args: List[Str], recv: Str) -
   // trim (issue #3361): both ends, over exactly the is_space set; an explicit
   // `strip` argument, never python's wider default set.
   if (method == "trim") { return `(${target}).strip(" \t\n\r")` }
+  // The UTF-8 pair (issue #3540): decode with "replace" as the ts tier's
+  // TextDecoder does; encode through UTF-16 so a lone surrogate is U+FFFD.
+  if (method == "text") { return `(${target}).decode("utf-8", "replace")` }
+  if (method == "bytes") {
+    return `(${target}).encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace").encode("utf-8")`
+  }
   if (method == "set") { return `({**${target}, ${args[0]}: ${args[1]}})` }
   if (method == "lookup") { return `${target}.get(${args[0]})` }
   if (method == "has") { return `(${args[0]} in ${target})` }
