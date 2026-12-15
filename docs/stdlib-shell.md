@@ -163,14 +163,21 @@ closed. The directory is owner only (`0700`) and each file `0600`. Each group
 is recorded with its argv[0], the absolute path of the program that ran, and
 the wall-clock window around its fork.
 
-A table keeps no sidecar at all when the state directory, after resolving
-symlinks, is at or under its `cwd_under` (a `cwd_under` of `/` included) or
-under the file workspace root (`REVL_FS_WORKSPACE`). Its children or the
-program's own file capability could write there, and a record they planted
-would make an operator's `--kill` signal whatever group they named. The table
-says so once on stderr when it opens, and each teardown residue line for it
-adds that the table kept no crash record, so `revl recover --procs` cannot
-help with that table after a crash.
+A table keeps no sidecar at all when the state directory is at or under its
+`cwd_under` (a `cwd_under` of `/` included) or under the file workspace root
+(the root `bind_workspace_root` pinned, else `REVL_FS_WORKSPACE`). Its
+children or the program's own file capability could write there, and a record
+they planted would make an operator's `--kill` signal whatever group they
+named. Paths are compared after resolving symlinks: the longest part of each
+path that exists is resolved and the rest appended, so a state directory not
+made yet is placed where a symlinked state home leads. The check runs when the
+table opens and again before every sidecar write, on py and ts alike, so a
+workspace root bound or set after the open removes the sidecar and stops the
+writes. Reading the root for this check does not count as using the
+workspace, so it never blocks a later `bind_workspace_root`. The table says
+so once on stderr, and each teardown residue line for it adds that the table
+kept no crash record, so `revl recover --procs` cannot help with that table
+after a crash.
 
 `revl recover --procs` reads the state directory and reports each recorded
 group (`--procs DIR` reads another directory, for a report only: `--kill` acts
@@ -224,9 +231,10 @@ left running, `1` when one is or a record could not be read or trusted.
   which has one second resolution, with one second of slack. A pid reused
   within the same second as the recorded fork would pass that check; the
   leader must also belong to the same user.
-- **Who can write the record.** The sidecar is written only when the state
+- **Who can write the record.** The sidecar is written only while the state
   directory is outside the table's `cwd_under` and outside the file workspace
-  root, and it is owner only. A writer who can still reach the state directory
+  root, checked at open and before every write on both tiers, and it is
+  owner only. A writer who can still reach the state directory
   (an admitted program that writes to a path it is given, or a file
   capability rooted elsewhere) can plant a record. With the duplicate check,
   a planted record gets a kill only if it carries the victim's start second,

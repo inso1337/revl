@@ -589,6 +589,15 @@ def workspace_root() -> str:
     return process_workspace_root()
 
 
+def pinned_workspace_label() -> str | None:
+    """The label of the root `bind_workspace_root` pinned, or None. A peek:
+    unlike every workspace use it does not mark the workspace as used, so it
+    never stops a later binding (callers that only need to know where the
+    root is, such as the process table's sidecar check, use this)."""
+    with _binding_lock:
+        return _pinned_root.label if _pinned_root is not None else None
+
+
 def _binding_for_use() -> _PinnedRoot | None:
     global _workspace_used
     with _binding_lock:

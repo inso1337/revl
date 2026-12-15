@@ -352,6 +352,95 @@ def test_no_record_when_the_state_dir_is_inside_the_workspace_root(
     assert residue[0].get("no_sidecar") is None
 
 
+@pytest.mark.parametrize("made", [False, True])
+def test_a_state_home_symlinked_into_cwd_under_is_contained(tmp_path, capsys,
+                                                            monkeypatch, made):
+    """The normal first run: `<state>/revl/proc` does not exist yet, and the
+    state home is a symlink into cwd_under (its target made or not). The
+    check resolves the longest existing prefix, so the table writes nothing,
+    inside cwd_under or anywhere."""
+    h = _host()
+    work = tmp_path / "work"
+    work.mkdir()
+    inner = work / "inner"
+    if made:
+        inner.mkdir()
+    link = tmp_path / "statelink"
+    link.symlink_to(inner)
+    monkeypatch.setenv("XDG_STATE_HOME", str(link))
+    seen, residue = _one_row(h, str(work), work)
+    assert seen == []
+    assert f"is inside cwd_under {os.path.realpath(work)}" in capsys.readouterr().err
+    assert "inside cwd_under" in residue[0]["no_sidecar"]
+    assert not (inner / "revl").exists()
+
+
+BIND = '''\
+import json, os, sys, time
+sys.path.insert(0, sys.argv[1])
+import revl_shell_host as h, revl_fs_workspace as ws
+root, work = sys.argv[2], sys.argv[3]
+cmd = {"argv": ["sh", "-c", "sleep 30"], "cwd": work, "env": {}, "inherit_env": False,
+       "timeout_ms": 60000, "merge_err": False}
+d = h.state_dir()
+files = lambda: sorted(n for n in os.listdir(d) if n.endswith(".pgids")) if os.path.isdir(d) else []
+t = h.open_table([{"kind": "in", "values": ["sh"]}], work)
+assert h.start(t, cmd)["ok"]
+before = files()
+st = os.stat(root)
+fd = os.open(root, os.O_RDONLY)
+try:
+    ws.bind_workspace_root(fd, st.st_dev, st.st_ino, root_label=root)
+    bound = "bound"
+except Exception as exc:
+    bound = type(exc).__name__ + ": " + str(exc)
+assert h.start(t, cmd)["ok"]        # the next sidecar write
+after = files()
+h.close_table(t)
+print(json.dumps({"bound": bound, "before": before, "after": after,
+                  "residue": h.take_residue()}))
+'''
+
+
+def _bind_after_open(root: Path, work: Path, state_home: Path) -> dict:
+    """In a fresh process (a binding is once per process): open a table in
+    `work`, start a child, bind `root` as the workspace, start another."""
+    out = subprocess.run(
+        [sys.executable, "-c", BIND, str(ROOT / "backends" / "python"), str(root), str(work)],
+        capture_output=True, text=True, timeout=120,
+        env={**os.environ, "XDG_STATE_HOME": str(state_home), "REVL_FS_WORKSPACE": ""})
+    assert out.returncode == 0, out.stderr
+    return {**json.loads(out.stdout), "err": out.stderr}
+
+
+def test_opening_a_table_does_not_block_a_later_workspace_binding(tmp_path, state_home):
+    """Reading the workspace root for the sidecar check is a peek: a table
+    opened first leaves `bind_workspace_root` free (the embedding API), and
+    a root beside the state dir keeps the sidecar."""
+    work = tmp_path / "work"
+    work.mkdir()
+    got = _bind_after_open(work, work, state_home)
+    assert got["bound"] == "bound"
+    assert len(got["before"]) == 1 and got["after"] == got["before"]
+    assert [r.get("no_sidecar") for r in got["residue"]] == [None, None]
+
+
+def test_a_root_bound_after_open_that_holds_the_state_dir_drops_the_sidecar(
+        tmp_path, state_home):
+    """The containment check runs on every sidecar write: a workspace root
+    bound after the open that holds the state dir removes the sidecar, stops
+    the writes, says so once, and the residue notes it."""
+    work = tmp_path / "work"
+    work.mkdir()
+    got = _bind_after_open(state_home.parent, work, state_home)
+    assert got["bound"] == "bound"
+    assert len(got["before"]) == 1 and got["after"] == []
+    assert got["err"].count("process sidecar not written") == 1
+    assert "inside the file workspace root" in got["err"]
+    assert all("workspace root" in (r.get("no_sidecar") or "") for r in got["residue"])
+    assert len(got["residue"]) == 2
+
+
 # ---------------------------------------------------------------------------
 # 3. recover reports and ends the group a killed revl left
 # ---------------------------------------------------------------------------

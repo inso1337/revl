@@ -476,30 +476,62 @@ def _usable(directory: str) -> str | None:
 
 
 def _workspace_root() -> str:
-    """The process's file workspace root (`REVL_FS_WORKSPACE`, or the bound
-    root), resolved, or "" when none is set."""
+    """The process's file workspace root, or "" when none is set: the root
+    `bind_workspace_root` pinned, else `REVL_FS_WORKSPACE`. Read without
+    using the workspace, so opening a table never blocks a later binding."""
     try:
-        from revl_fs_workspace import process_workspace_root
-        return process_workspace_root()
-    except Exception:  # noqa: BLE001 - no root configured, or no fs module
-        root = os.environ.get("REVL_FS_WORKSPACE") or ""
-        return os.path.realpath(root) if root else ""
+        from revl_fs_workspace import WORKSPACE_ENV, pinned_workspace_label
+    except ImportError:  # the fs module is not on the path
+        return os.environ.get("REVL_FS_WORKSPACE") or ""
+    return pinned_workspace_label() or os.environ.get(WORKSPACE_ENV) or ""
+
+
+def _resolve_existing(path: str) -> str:
+    """`path` with every symlink resolved: the longest prefix that exists is
+    resolved with realpath and the rest appended, so a state directory not
+    made yet is still placed where its symlinked parent leads. A dangling
+    link is followed by hand. The ts table uses the same rule."""
+    head, rest, hops = os.path.abspath(path), [], 0
+    while True:
+        try:
+            return os.path.join(os.path.realpath(head, strict=True), *rest)
+        except OSError:
+            pass
+        try:
+            target = os.readlink(head)
+        except OSError:
+            target = None
+        if target is not None and hops < 40:
+            hops += 1
+            head = os.path.normpath(os.path.join(os.path.dirname(head), target))
+            continue
+        up = os.path.dirname(head)
+        if up == head:
+            return os.path.join(head, *rest)
+        rest.insert(0, os.path.basename(head))
+        head = up
 
 
 def _contained(directory: str, cwd_under: str) -> str | None:
     """Why the state directory is reachable from where the table's children
     or the program's file capability write, or None. A record there could be
-    planted by them, so no record is kept at all."""
-    state = os.path.realpath(directory)
+    planted by them, so no record is kept at all. Checked when the table
+    opens and again before every sidecar write (a root bound later)."""
+    state = _resolve_existing(directory)
     for label, root in (("cwd_under", cwd_under), ("the file workspace root",
                                                    _workspace_root())):
         if not root:
             continue
-        root = os.path.realpath(root)
+        root = _resolve_existing(root)
         if state == root or state.startswith(root.rstrip(os.sep) + os.sep):
             return (f"the state directory {state} is inside {label} {root}, where "
                     "a record could be planted")
     return None
+
+
+def _say_no_sidecar(why: str) -> None:
+    print(f"revl: process sidecar not written ({why}); a crash would leave "
+          "this table's children unreported", file=sys.stderr)
 
 
 def _sidecar_path(cwd_under: str = "") -> tuple[str | None, str]:
@@ -510,8 +542,7 @@ def _sidecar_path(cwd_under: str = "") -> tuple[str | None, str]:
     directory = state_dir()
     why = _contained(directory, cwd_under) or _usable(directory)
     if why is not None:
-        print(f"revl: process sidecar not written ({why}); a crash would leave "
-              "this table's children unreported", file=sys.stderr)
+        _say_no_sidecar(why)
         return None, why
     session = f"{os.getpid()}-{int(time.time() * 1000)}-{next(_SESSIONS)}"
     return os.path.join(directory, session + SIDECAR_SUFFIX), ""
@@ -522,6 +553,12 @@ def _write_sidecar(table: "Table") -> None:
     `table.lock` held. A fresh file is renamed over the old one, so a reader
     never sees half of it and nothing planted at the name is written through."""
     if table.sidecar is None:
+        return
+    why = _contained(os.path.dirname(table.sidecar), table.cwd_under)
+    if why is not None:          # a workspace root bound since the open
+        _drop_sidecar(table)
+        table.sidecar, table.no_sidecar = None, why
+        _say_no_sidecar(why)
         return
     groups = [{"pgid": c.pgid, "argv0": c.argv0, "program": c.program,
                "started": c.spawn_window[0], "spawned": c.spawn_window[1]}

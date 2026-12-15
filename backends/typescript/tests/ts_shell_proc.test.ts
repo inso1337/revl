@@ -496,6 +496,67 @@ describe('crash residue: the pgid sidecar', () => {
     }
   })
 
+  it('a state home symlinked into cwd_under, its proc dir not made yet, is contained', () => {
+    const saved = process.env.XDG_STATE_HOME
+    const write = process.stderr.write
+    const said: string[] = []
+    try {
+      for (const made of [false, true]) {
+        const t0 = table()                  // makes `dir`, the row's cwd_under
+        closeTable(t0)
+        const inner = path.join(dir, 'inner')
+        if (made) fs.mkdirSync(inner)
+        const link = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'revl-3511-link-')))
+        fs.symlinkSync(inner, path.join(link, 'state'))
+        process.env.XDG_STATE_HOME = path.join(link, 'state')
+        said.length = 0
+        process.stderr.write = ((chunk: string) => { said.push(String(chunk)); return true }) as typeof write
+        const t = openTable([IN('sh')], dir)
+        expect(t.noSidecar).toMatch(/inside cwd_under /)
+        start(t, cmd(['sh', '-c', 'sleep 30'], { cwd: dir, timeout_ms: 60000n }))
+        closeTable(t)
+        process.stderr.write = write
+        expect(said.filter((l) => l.includes('process sidecar not written'))).toHaveLength(1)
+        expect(fs.existsSync(path.join(inner, 'revl'))).toBe(false)
+        expect(residue().splice(0)[0].line).toMatch(/kept no crash record/)
+        fs.rmSync(link, { recursive: true, force: true })
+      }
+    } finally {
+      process.stderr.write = write
+      process.env.XDG_STATE_HOME = saved
+    }
+  })
+
+  it('a workspace root set after the open that holds the state dir drops the sidecar', async () => {
+    const home = fs.realpathSync(process.env.XDG_STATE_HOME!)
+    const saved = process.env.REVL_FS_WORKSPACE
+    const write = process.stderr.write
+    const said: string[] = []
+    try {
+      const t = table()                     // cwd_under `dir`, beside the state home
+      start(t, cmd(['sh', '-c', 'sleep 30'], { cwd: dir, timeout_ms: 60000n }))
+      expect(sidecars()).toHaveLength(1)
+      process.env.REVL_FS_WORKSPACE = path.dirname(home)
+      process.stderr.write = ((chunk: string) => { said.push(String(chunk)); return true }) as typeof write
+      start(t, cmd(['sh', '-c', 'sleep 30'], { cwd: dir, timeout_ms: 60000n }))   // the next write
+      expect(sidecars()).toEqual([])
+      closeTable(t)
+      // the worker's stderr reaches this thread's stream asynchronously
+      const deadline = Date.now() + 5000
+      while (!said.join('').includes('sidecar not written') && Date.now() < deadline) await sleep(10)
+      process.stderr.write = write
+      expect(said.filter((l) => l.includes('process sidecar not written'))).toHaveLength(1)
+      expect(said.join('')).toMatch(/inside the file workspace root /)
+      const rs = residue().splice(0)
+      expect(rs).toHaveLength(2)
+      for (const r of rs) expect(r.line).toMatch(/kept no crash record/)
+    } finally {
+      process.stderr.write = write
+      if (saved === undefined) delete process.env.REVL_FS_WORKSPACE
+      else process.env.REVL_FS_WORKSPACE = saved
+    }
+  })
+
   it('revl recover --procs --kill ends the group a killed node process left', async () => {
     const t0 = table()                      // makes `dir`
     closeTable(t0)
