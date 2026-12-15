@@ -168,9 +168,12 @@ A table keeps no sidecar at all when the state directory is at or under its
 (the root `bind_workspace_root` pinned, else `REVL_FS_WORKSPACE`). Its
 children or the program's own file capability could write there, and a record
 they planted would make an operator's `--kill` signal whatever group they
-named. Paths are compared after resolving symlinks: the longest part of each
-path that exists is resolved and the rest appended, so a state directory not
-made yet is placed where a symlinked state home leads. The check runs when the
+named. Paths are compared after resolving symlinks: each path is walked as
+the kernel walks it, each link from its real parent, and the part not made
+yet is appended, so a state directory not made yet is placed
+where a symlinked state home leads. The check refuses when the state home is
+inside either root, as written or resolved, so a state home routed through a
+link inside the root is refused too. The check runs when the
 table opens and again before every sidecar write, on py and ts alike, so a
 workspace root bound or set after the open removes the sidecar and stops the
 writes. Reading the root for this check does not count as using the

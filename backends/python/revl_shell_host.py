@@ -487,45 +487,62 @@ def _workspace_root() -> str:
 
 
 def _resolve_existing(path: str) -> str:
-    """`path` with every symlink resolved: the longest prefix that exists is
-    resolved with realpath and the rest appended, so a state directory not
-    made yet is still placed where its symlinked parent leads. A dangling
-    link is followed by hand. The ts table uses the same rule."""
-    head, rest, hops = os.path.abspath(path), [], 0
-    while True:
+    """`path` with every symlink resolved the way the kernel walks it: one
+    component at a time from the root, each link's target read and walked in
+    its place (a relative target from the link's real parent), `..` taken
+    from the real path. A component that does not exist yet, and the rest
+    after it, are appended as written, so a state directory not made yet is
+    placed where its symlinked parents lead. A chain past 40 links is left
+    as written (the kernel refuses it). The ts table uses the same rule."""
+    pending = os.path.abspath(path).split(os.sep)
+    resolved, hops = os.sep, 0
+    while pending:
+        name = pending.pop(0)
+        if name in ("", "."):
+            continue
+        if name == "..":
+            resolved = os.path.dirname(resolved)
+            continue
+        candidate = os.path.join(resolved, name)
         try:
-            return os.path.join(os.path.realpath(head, strict=True), *rest)
-        except OSError:
-            pass
-        try:
-            target = os.readlink(head)
-        except OSError:
+            target = os.readlink(candidate)
+        except OSError:          # not a link, or not there yet
             target = None
         if target is not None and hops < 40:
             hops += 1
-            head = os.path.normpath(os.path.join(os.path.dirname(head), target))
+            if os.path.isabs(target):
+                resolved = os.sep
+            pending[:0] = target.split(os.sep)
             continue
-        up = os.path.dirname(head)
-        if up == head:
-            return os.path.join(head, *rest)
-        rest.insert(0, os.path.basename(head))
-        head = up
+        resolved = candidate
+    return resolved
+
+
+def _inside(path: str, root: str) -> bool:
+    return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
 
 
 def _contained(directory: str, cwd_under: str) -> str | None:
     """Why the state directory is reachable from where the table's children
     or the program's file capability write, or None. A record there could be
-    planted by them, so no record is kept at all. Checked when the table
-    opens and again before every sidecar write (a root bound later)."""
+    planted by them, so no record is kept at all. The directory counts as
+    inside a root when it is, written (normalised) or resolved, at or under
+    that root written or resolved: a state home routed through a link inside
+    the root is refused too, since a writer there can repoint the link.
+    Checked when the table opens and again before every sidecar write (a
+    root bound later)."""
+    written = os.path.normpath(os.path.abspath(directory))
     state = _resolve_existing(directory)
     for label, root in (("cwd_under", cwd_under), ("the file workspace root",
                                                    _workspace_root())):
         if not root:
             continue
-        root = _resolve_existing(root)
-        if state == root or state.startswith(root.rstrip(os.sep) + os.sep):
-            return (f"the state directory {state} is inside {label} {root}, where "
-                    "a record could be planted")
+        roots = {os.path.normpath(os.path.abspath(root)), _resolve_existing(root)}
+        for r in sorted(roots):
+            for shown in dict.fromkeys((state, written)):
+                if _inside(shown, r):
+                    return (f"the state directory {shown} is inside {label} {r}, "
+                            "where a record could be planted")
     return None
 
 

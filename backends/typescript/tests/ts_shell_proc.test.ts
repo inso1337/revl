@@ -527,6 +527,49 @@ describe('crash residue: the pgid sidecar', () => {
     }
   })
 
+  it('a relative dangling link resolves from its real parent; a link inside cwd_under is refused', () => {
+    const saved = process.env.XDG_STATE_HOME
+    const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'revl-3511-links-')))
+    const w = path.join(base, 'W')
+    try {
+      fs.mkdirSync(path.join(w, 'sub'), { recursive: true })
+      fs.mkdirSync(path.join(base, 'out'))
+      fs.mkdirSync(path.join(base, 'elsewhere'))
+      fs.symlinkSync(path.join(w, 'sub'), path.join(base, 'out', 'plink'))
+      fs.symlinkSync('../st', path.join(w, 'sub', 'statelink'))
+      fs.symlinkSync(path.join(base, 'elsewhere'), path.join(w, 'lexlink'))
+      const rows: [string, RegExp][] = [
+        // `../st` from the link's real parent W/sub is W/st, inside W
+        [path.join(base, 'out', 'plink', 'statelink'), new RegExp(`${w}/st/revl/proc is inside cwd_under ${w}`)],
+        // resolved it is outside W, but a writer in W can repoint the link
+        [path.join(w, 'lexlink'), new RegExp(`${w}/lexlink/revl/proc is inside cwd_under ${w}`)],
+      ]
+      for (const [home, why] of rows) {
+        process.env.XDG_STATE_HOME = home
+        const t = openTable([IN('sh')], w)
+        made.push(t)
+        expect(t.noSidecar).toMatch(why)
+        start(t, cmd(['sh', '-c', 'sleep 30'], { cwd: w, timeout_ms: 60000n }))
+        closeTable(t)
+        residue().splice(0)
+      }
+      expect(fs.existsSync(path.join(w, 'st'))).toBe(false)
+      expect(fs.existsSync(path.join(base, 'elsewhere', 'revl'))).toBe(false)
+      // the control: the same outside directory named directly records
+      process.env.XDG_STATE_HOME = path.join(base, 'elsewhere')
+      const t = openTable([IN('sh')], w)
+      made.push(t)
+      expect(t.noSidecar).toBe('')
+      start(t, cmd(['sh', '-c', 'sleep 30'], { cwd: w, timeout_ms: 60000n }))
+      expect(sidecars()).toHaveLength(1)
+      closeTable(t)
+      residue().splice(0)
+    } finally {
+      process.env.XDG_STATE_HOME = saved
+      fs.rmSync(base, { recursive: true, force: true })
+    }
+  })
+
   it('a workspace root set after the open that holds the state dir drops the sidecar', async () => {
     const home = fs.realpathSync(process.env.XDG_STATE_HOME!)
     const saved = process.env.REVL_FS_WORKSPACE

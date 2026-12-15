@@ -580,47 +580,60 @@ function unusable(dir: string): string | null {
   return null
 }
 
-/** `p` with every symlink resolved: the longest prefix that exists is
- * resolved with realpath and the rest appended, so a state directory not made
- * yet is still placed where its symlinked parent leads; a dangling link is
- * followed by hand. The py table uses the same rule. It uses only its
+/** `p` with every symlink resolved the way the kernel walks it: one component
+ * at a time from the root, each link's target read and walked in its place (a
+ * relative target from the link's real parent), `..` taken from the real
+ * path. A component that does not exist yet, and the rest after it, are
+ * appended as written, so a state directory not made yet is placed where its
+ * symlinked parents lead. A chain past 40 links is left as written (the
+ * kernel refuses it). The py table uses the same rule. It uses only its
  * arguments, because its text is also the worker's copy (see WORKER). */
 function resolveExisting(fsm: typeof fs, pm: typeof path, p: string): string {
-  let head = pm.resolve(p)
-  const rest: string[] = []
+  const pending = pm.resolve(p).split(pm.sep)
+  let resolved = pm.sep
   let hops = 0
-  for (;;) {
-    try { return pm.join(fsm.realpathSync(head), ...rest) } catch {}
+  while (pending.length > 0) {
+    const name = pending.shift() as string
+    if (name === '' || name === '.') continue
+    if (name === '..') { resolved = pm.dirname(resolved); continue }
+    const candidate = pm.join(resolved, name)
     let target: string | null = null
-    try { target = fsm.readlinkSync(head) } catch {}
+    try { target = fsm.readlinkSync(candidate) } catch {}   // not a link, or not there yet
     if (target !== null && hops < 40) {
       hops += 1
-      head = pm.resolve(pm.dirname(head), target)
+      if (pm.isAbsolute(target)) resolved = pm.sep
+      pending.unshift(...target.split(pm.sep))
       continue
     }
-    const up = pm.dirname(head)
-    if (up === head) return pm.join(head, ...rest)
-    rest.unshift(pm.basename(head))
-    head = up
+    resolved = candidate
   }
+  return resolved
 }
 
 /** Why the state directory is reachable from where the table's children or
  * the program's file capability write (`cwdUnder`, the `REVL_FS_WORKSPACE`
  * root), or null. A record there could be planted by them, so none is kept.
- * Checked when the table opens and by the worker before every sidecar write
- * (a root set since the open); like `resolveExisting` its text is shared. */
+ * The directory counts as inside a root when it is, written (normalised) or
+ * resolved, at or under that root written or resolved: a state home routed
+ * through a link inside the root is refused too. Checked when the table opens
+ * and by the worker before every sidecar write (a root set since the open);
+ * like `resolveExisting` its text is shared. */
 function containedWhy(fsm: typeof fs, pm: typeof path, dir: string, cwdUnder: string,
                       workspace: string): string | null {
+  const written = pm.resolve(dir)
   const state = resolveExisting(fsm, pm, dir)
+  const inside = (q: string, r: string): boolean =>
+    q === r || q.startsWith(r.endsWith(pm.sep) ? r : r + pm.sep)
   const roots: [string, string][] = [['cwd_under', cwdUnder], ['the file workspace root', workspace]]
   for (const [label, given] of roots) {
     if (given === '') continue
-    const root = resolveExisting(fsm, pm, given)
-    const prefix = root.endsWith(pm.sep) ? root : root + pm.sep
-    if (state === root || state.startsWith(prefix)) {
-      return 'the state directory ' + state + ' is inside ' + label + ' ' + root +
-        ', where a record could be planted'
+    for (const r of [...new Set([pm.resolve(given), resolveExisting(fsm, pm, given)])].sort()) {
+      for (const shown of [...new Set([state, written])]) {
+        if (inside(shown, r)) {
+          return 'the state directory ' + shown + ' is inside ' + label + ' ' + r +
+            ', where a record could be planted'
+        }
+      }
     }
   }
   return null

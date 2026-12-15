@@ -375,6 +375,49 @@ def test_a_state_home_symlinked_into_cwd_under_is_contained(tmp_path, capsys,
     assert not (inner / "revl").exists()
 
 
+def test_a_relative_dangling_link_resolves_from_its_real_parent(tmp_path, capsys,
+                                                               monkeypatch):
+    """`out/plink -> W/sub` and `W/sub/statelink -> ../st` (not made yet): the
+    kernel walks `../st` from the link's real parent, `W/sub`, so the state
+    home is `W/st`, inside cwd_under `W`. Joining the target onto the path
+    as written (`out/st`) would place it outside and write the record in W."""
+    h = _host()
+    w = tmp_path / "W"
+    (w / "sub").mkdir(parents=True)
+    (tmp_path / "out").mkdir()
+    (tmp_path / "out" / "plink").symlink_to(w / "sub")
+    (w / "sub" / "statelink").symlink_to("../st")
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "out" / "plink" / "statelink"))
+    assert h._resolve_existing(h.state_dir()) == str(w / "st" / "revl" / "proc")
+    seen, residue = _one_row(h, str(w), w)
+    assert seen == [] and not (w / "st").exists()
+    assert "inside cwd_under" in residue[0]["no_sidecar"]
+    capsys.readouterr()
+
+
+def test_a_state_home_routed_through_a_link_inside_cwd_under_is_refused(
+        tmp_path, capsys, monkeypatch):
+    """`XDG_STATE_HOME=W/lexlink`, a link inside cwd_under `W` pointing
+    outside it: resolved, the state dir is outside, but a writer in W can
+    repoint the link, so the path as written counts too. The control, the
+    same target named directly, records."""
+    h = _host()
+    w = tmp_path / "W"
+    w.mkdir()
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (w / "lexlink").symlink_to(outside)
+    monkeypatch.setenv("XDG_STATE_HOME", str(w / "lexlink"))
+    seen, residue = _one_row(h, str(w), w)
+    assert seen == [] and not (outside / "revl").exists()
+    assert f"{w / 'lexlink'}/revl/proc is inside cwd_under {w}" in capsys.readouterr().err
+    assert "inside cwd_under" in residue[0]["no_sidecar"]
+    monkeypatch.setenv("XDG_STATE_HOME", str(outside))
+    seen, residue = _one_row(h, str(w), w)
+    assert [len(doc["groups"]) for doc in seen] == [1]
+    assert residue[0].get("no_sidecar") is None
+
+
 BIND = '''\
 import json, os, sys, time
 sys.path.insert(0, sys.argv[1])
