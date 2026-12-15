@@ -92,7 +92,7 @@
 
 ["function", "remaining-branches-are-checked-division-indexof-split-join", "_V3Emitter._builtin_expr", 53, 53]
 
-["function", "remaining-branches-are-checked-division-indexof-split-join", "_V3Emitter._builtin_type", 28, 28]
+["function", "remaining-branches-are-checked-division-indexof-split-join", "_V3Emitter._builtin_type", 27, 27]
 
 ["reason", "remaining-branches-capture-deferred-arrow-valued-lets-or", "Remaining branches capture deferred arrow-valued lets or reject undeclared assignment, void binding, bare typed return, loop control outside a loop and unknown steps. Ordinary loops and scalar/local statements are covered."]
 
