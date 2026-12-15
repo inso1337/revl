@@ -292,6 +292,21 @@ def _config_plain(code: str, kind: str, name: str) -> str:
     return CONFIG_PLAIN[code][kind].format(name=name)
 
 
+# Issue #3767: a `from arg` flag is given on a command line after `--`, so its
+# name is `--` then letters, digits, `_` and `-`; `--help` lists the flags and
+# is never one of them. The plain sentence of each refusal, keyed by kind;
+# `{flag}` is the declared flag, `{name}` the field.
+PROGRAM_FLAG_NAME = re.compile(r"--[A-Za-z0-9][A-Za-z0-9_-]*")
+PROGRAM_HELP_WORDS = ("--help", "-h")
+FLAG_NAME_PLAIN = {
+    "bad_name": "`{name}` reads `{flag}`, which cannot be given on a command "
+                "line as a program flag; name it `--` then letters, digits and "
+                "dashes, and not `--help`.",
+    "shared": "`{name}` reads `{flag}`, which another field already reads; "
+              "give each field its own flag.",
+}
+
+
 @dataclass
 class ConfigField:
     name: str
@@ -6658,7 +6673,39 @@ class Parser:
             if self.at(","):
                 self.next()
         self.expect("}")
+        self._check_program_flags(fields)
         return fields
+
+    def _check_program_flags(self, fields: list[ConfigField]) -> None:
+        """Each `from arg` flag can be typed on a command line, and no two
+        fields read the same flag (issue #3767), refused at the field's line."""
+        seen: dict[str, str] = {}
+        for field in fields:
+            source = field.source or {}
+            if source.get("kind") != "arg":
+                continue
+            flag = source.get("name") or ""
+            if (not PROGRAM_FLAG_NAME.fullmatch(flag)
+                    or flag in PROGRAM_HELP_WORDS):
+                raise self.err(
+                    field.line,
+                    f"config field `{field.name}` is declared `from arg \"{flag}\"`, "
+                    "which is not a flag a command line can give",
+                    hint="a program flag is `--` followed by letters, digits, `_` "
+                         "and `-`; `--help` lists the flags and is not one of them",
+                    code=CONFIG_SOURCE_CODE,
+                    plain=FLAG_NAME_PLAIN["bad_name"].format(name=field.name,
+                                                             flag=flag))
+            if flag in seen:
+                raise self.err(
+                    field.line,
+                    f"config fields `{seen[flag]}` and `{field.name}` are both "
+                    f"declared `from arg \"{flag}\"`",
+                    hint="one flag fills one field; give each its own flag",
+                    code=CONFIG_SOURCE_CODE,
+                    plain=FLAG_NAME_PLAIN["shared"].format(name=field.name,
+                                                           flag=flag))
+            seen[flag] = field.name
 
     def _config_bound(self, boot: bool, owner: str, fname: str) -> dict | None:
         """The optional ADMISSION BOUND on a `boot component` config field

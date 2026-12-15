@@ -257,27 +257,36 @@ def _program_args_epilog(command: str) -> str:
 
 def split_program_args(argv: list[str]) -> tuple[list[str], list[str] | None]:
     """`(revl's words, the program's words)` for a command that boots a
-    composition, cut at the first `--`; `(argv, None)` for every other command
-    or when no `--` is given, so their parsing is unchanged. The top-level
-    parser has no option that takes a value, so the first word that is not an
-    option is the command."""
+    composition, cut at the first `--` that follows a `.rvl` source file;
+    `(argv, None)` for every other command, or when no such `--` is given, so
+    their parsing is unchanged (`revl run --plan -- app.rvl` still ends revl's
+    options before the file). The top-level parser has no option that takes a
+    value, so the first word that is not an option is the command."""
     command = next((word for word in argv if not word.startswith("-")), None)
-    if command not in PROGRAM_ARG_COMMANDS or "--" not in argv:
+    if command not in PROGRAM_ARG_COMMANDS:
         return argv, None
-    cut = argv.index("--")
-    if cut < argv.index(command):
-        return argv, None
-    return argv[:cut], argv[cut + 1:]
+    seen_source = False
+    for at in range(argv.index(command) + 1, len(argv)):
+        word = argv[at]
+        if word == "--" and seen_source:
+            return argv[:at], argv[at + 1:]
+        if word.endswith(".rvl") and not word.startswith("-"):
+            seen_source = True
+    return argv, None
 
 
 def unknown_arguments_message(command: str | None, extra: list[str]) -> str:
     """argparse's refusal of words no option takes, with a pointer to `--` on
-    a command whose program may declare flags of its own (issue #3767)."""
+    a command whose program may declare flags of its own (issue #3767). The
+    example names only the flag-shaped words, cut at `=`, so a value argparse
+    already echoed is not printed a second time."""
     message = f"unrecognized arguments: {' '.join(extra)}"
     if command in PROGRAM_ARG_COMMANDS:
         example = _PROGRAM_ARG_EXAMPLE[command]
+        flags = [word.partition("=")[0] for word in extra if word.startswith("-")]
+        shown = " ".join(f"{flag} ..." for flag in flags) or "--flag ..."
         message += ("\na program's own flags go after `--`, as in "
-                    f"`{example} -- {' '.join(extra)}`; "
+                    f"`{example} -- {shown}`; "
                     f"`{example} -- --help` lists the flags it declares")
     return message
 

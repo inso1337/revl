@@ -49,6 +49,7 @@ from .compiler import compile_files
 from .holes import refuse_admission
 from .errors import RevlError
 from .parser import CONFIG_SOURCE_CODE
+from .parser import PROGRAM_HELP_WORDS
 from .refusal import refusals
 from . import lifecycle
 from . import diagnostics
@@ -667,16 +668,8 @@ FLAG_PLAIN = {
         "not_flag": "Word {word} after `--` is not a flag; a program takes "
                     "`--name value`, `--name=value`, or a bare `--name` for a "
                     "Bool.",
-        "bad_name": "`{flag}` cannot be given on a command line as a program "
-                    "flag; name it `--` then letters, digits and dashes, and "
-                    "not `--help`.",
-        "shared": "Two fields are read from `{flag}`; give each field its own "
-                  "flag.",
     },
 }
-
-_FLAG_NAME = re.compile(r"--[A-Za-z0-9][A-Za-z0-9_-]*")
-_HELP_WORDS = ("--help", "-h")
 
 
 def _flag_refusal(kind: str, message: str, hint: str, flag: str = "",
@@ -689,30 +682,24 @@ def _flag_refusal(kind: str, message: str, hint: str, flag: str = "",
 
 def _flag_fields(ir: dict) -> dict:
     """The boot contract fields read from a program flag, keyed by the flag.
-    A flag name no command line can carry, `--help`, or one flag declared by
-    two fields is refused here, before any word is read."""
+    The frontend has already refused a flag name no command line can carry
+    and one flag declared by two fields (`Parser._check_program_flags`)."""
     fields: dict = {}
     for field in (_boot_component(ir) or {}).get("config") or []:
         source = field.get("source") or {}
-        if source.get("kind") != "arg":
-            continue
-        flag = source.get("name") or ""
-        if not _FLAG_NAME.fullmatch(flag) or flag in _HELP_WORDS:
-            raise _flag_refusal(
-                "bad_name",
-                f"`{field['name']}` is declared `from arg \"{flag}\"`, which is "
-                "not a flag a command line can give",
-                "a program flag is `--` followed by letters, digits, `_` and "
-                "`-`; `--help` lists the flags and is not one of them",
-                flag=flag)
-        if flag in fields:
-            raise _flag_refusal(
-                "shared",
-                f"`{fields[flag]['name']}` and `{field['name']}` are both "
-                f"declared `from arg \"{flag}\"`",
-                "one flag fills one field", flag=flag)
-        fields[flag] = field
+        if source.get("kind") == "arg":
+            fields[source.get("name") or ""] = field
     return fields
+
+
+def _takes_next_word(field: dict | None, has_value: str, words: list,
+                     at: int) -> bool:
+    """Whether a flag in flag position takes the next word as its value: a
+    declared non-Bool flag with no `=value`, followed by a word that is not
+    itself flag-shaped."""
+    return (field is not None and not has_value
+            and field.get("type") != "Bool"
+            and at < len(words) and not words[at].startswith("--"))
 
 
 def _declared_flags_sentence(fields: dict) -> str:
@@ -724,9 +711,22 @@ def _declared_flags_sentence(fields: dict) -> str:
     return f"the declared flags are {listed}"
 
 
-def _wants_program_help(argv) -> bool:
-    """Whether the program's words ask for its flag listing (`-- --help`)."""
-    return any(word in _HELP_WORDS for word in argv or [])
+def _wants_program_help(ir: dict, argv) -> bool:
+    """Whether the program's words ask for its flag listing: `--help` or `-h`
+    in flag position, never as the value a preceding flag takes
+    (`-- --note -h` gives `--note` the text `-h`)."""
+    fields = _flag_fields(ir)
+    words = list(argv or [])
+    at = 0
+    while at < len(words):
+        word = words[at]
+        at += 1
+        if word in PROGRAM_HELP_WORDS:
+            return True
+        flag, has_value, _ = word.partition("=")
+        if _takes_next_word(fields.get(flag), has_value, words, at):
+            at += 1
+    return False
 
 
 def _read_program_flags(ir: dict, argv) -> dict:
@@ -768,7 +768,7 @@ def _read_program_flags(ir: dict, argv) -> dict:
         if not has_value:
             if field.get("type") == "Bool":
                 text = "true"
-            elif at < len(words) and not words[at].startswith("--"):
+            elif _takes_next_word(field, has_value, words, at):
                 text = words[at]
                 at += 1
             else:
@@ -3866,7 +3866,7 @@ def run_command(args, hold_once: bool = False) -> int:
     # refuses here, before anything is loaded.
     try:
         program_words = getattr(args, "program_args", None) or []
-        if _wants_program_help(program_words):
+        if _wants_program_help(ir, program_words):
             print(_program_flags_help(ir))
             return 0
         program_args = _read_program_flags(ir, program_words)

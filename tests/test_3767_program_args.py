@@ -26,7 +26,9 @@ import pytest
 import revl
 from revl.compiler import compile_source
 from revl.errors import RevlError
-from revl.run import _env_contract_problem, _merge_env, _read_program_flags
+from revl.run import (
+    _env_contract_problem, _merge_env, _read_program_flags, _wants_program_help,
+)
 
 SRC = Path(revl.__file__).resolve().parents[1]
 ROOT = SRC.parent
@@ -203,17 +205,62 @@ def test_a_secret_from_a_flag_is_refused_when_the_file_is_compiled():
     assert info.value.code == "G-SECRET"
 
 
-@pytest.mark.parametrize("flag", ["profile", "--help", "--two words", "-p"])
-def test_a_flag_name_a_command_line_cannot_carry_is_refused(flag):
+def _compile_refusal(src: str) -> RevlError:
+    with pytest.raises(RevlError) as info:
+        _ir(src)
+    return info.value
+
+
+# The line of the `profile` field in LAUNCH, where a flag refusal points.
+PROFILE_LINE = LAUNCH.splitlines().index(
+    next(line for line in LAUNCH.splitlines() if "profile: Str" in line)) + 1
+
+
+@pytest.mark.parametrize("flag", ["profile", "--help", "-h", "--two words", "-p"])
+def test_a_flag_name_a_command_line_cannot_carry_is_refused_when_compiled(flag):
     src = LAUNCH.replace('from arg "--profile"', f'from arg "{flag}"')
-    error = _refusal([], src)
+    error = _compile_refusal(src)
     assert error.code == "CONFIG_SOURCE"
+    assert error.line == PROFILE_LINE
+    assert "profile" in error.plain and flag in error.plain
 
 
-def test_two_fields_on_one_flag_are_refused():
+def test_two_fields_on_one_flag_are_refused_when_compiled():
     src = LAUNCH.replace('from arg "--port"', 'from arg "--profile"')
-    error = _refusal([], src)
-    assert "--profile" in error.plain
+    error = _compile_refusal(src)
+    assert error.code == "CONFIG_SOURCE"
+    assert "--profile" in error.plain and "port" in error.plain
+
+
+def test_revl_compile_refuses_a_bad_flag_name(tmp_path):
+    done = _revl(tmp_path, "compile", "APP",
+                 src=LAUNCH.replace('from arg "--profile"', 'from arg "-p"'))
+    assert done.returncode != 0
+    assert f"launch.rvl:{PROFILE_LINE}" in done.stderr and "-p" in done.stderr
+
+
+# `-h` / `--help` ask for the listing only in flag position
+
+NOTE = LAUNCH.replace('region: Str = "eu",', 'note: Str = "" from arg "--note",')
+
+
+@pytest.mark.parametrize("argv, wanted", [
+    (["--help"], True),
+    (["-h"], True),
+    (["--note", "x", "--help"], True),
+    (["--verbose", "-h"], True),
+    (["--note", "-h"], False),
+    (["--note=-h"], False),
+    (["--note", "--help"], True),
+])
+def test_help_is_asked_for_only_in_flag_position(argv, wanted):
+    assert _wants_program_help(_ir(NOTE), argv) is wanted
+
+
+def test_a_help_word_after_a_flag_that_takes_a_value_is_its_value(tmp_path):
+    done = _revl(tmp_path, "run", "APP", "--plan", "--", "--note", "-h", src=NOTE)
+    assert done.returncode == 0, done.stderr
+    assert "'note': '-h'" in done.stdout
 
 
 # the doors: `revl run` and `revl serve`
@@ -245,6 +292,23 @@ def test_a_program_flag_before_the_separator_gets_a_hint(tmp_path):
     done = _revl(tmp_path, "run", "APP", "--profile", "prod")
     assert done.returncode == 2
     assert "--profile" in done.stderr and "after `--`" in done.stderr
+
+
+def test_the_hint_does_not_repeat_a_value(tmp_path):
+    done = _revl(tmp_path, "run", "APP", "--token", "s3cr3t", "--mode=k3y")
+    assert done.returncode == 2
+    assert done.stderr.count("s3cr3t") == 1 and done.stderr.count("k3y") == 1
+    assert "-- --token ... --mode ..." in done.stderr
+
+
+def test_a_separator_before_the_files_still_ends_revls_options(tmp_path):
+    done = _revl(tmp_path, "run", "--plan", "--", "APP")
+    assert done.returncode == 0, done.stderr
+    assert "'profile'" not in done.stdout
+    # the first `--` after a source file is the program's
+    done = _revl(tmp_path, "run", "--plan", "--", "APP", "--", "--profile", "prod")
+    assert done.returncode == 0, done.stderr
+    assert "'profile': 'prod'" in done.stdout
 
 
 def test_help_after_the_separator_lists_the_flags_and_does_not_boot(tmp_path):

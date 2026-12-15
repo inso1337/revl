@@ -151,12 +151,16 @@ Before anything loads, these are refused with code `CONFIG_SOURCE`, naming
 flags and positions but never a value:
 
 - a flag the contract does not declare; the sentence names the declared flags;
-- a flag given twice, a flag with no value, or a word that is not a flag;
-- a declared flag name a command line cannot carry (it is `--` then letters,
-  digits, `_` and `-`, and never `--help`), or one flag declared by two fields.
+- a flag given twice, a flag with no value, or a word that is not a flag.
 
-`-- --help` lists the declared flags with their types, bounds and defaults,
-and boots nothing. A program flag given before `--` (`revl run app.rvl
+A declared flag name a command line cannot carry (it is `--` then letters,
+digits, `_` and `-`, and never `--help` or `-h`), or one flag declared by two
+fields, is refused when the file is compiled, at the field's line.
+
+`-- --help` (or `-h`) lists the declared flags with their types, bounds and
+defaults, and boots nothing; after a flag that takes a value it is that
+value instead (`-- --note -h`). The first `--` after a source file starts the
+program's words, so `revl run --plan -- app.rvl` still ends revl's options. A program flag given before `--` (`revl run app.rvl
 --profile prod`) is not one of revl's options, so it is refused with a pointer
 to `--`. The composition's file list stays the host's: choosing a different
 file from a flag is done in the program, by reading the field.

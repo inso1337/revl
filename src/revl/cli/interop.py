@@ -634,7 +634,7 @@ def _run_serve(args) -> int:
         # issue #3767: the program's own flags, after `--`, as `revl run`
         # reads them; `-- --help` lists them and serves nothing.
         program_words = getattr(args, "program_args", None) or []
-        if _wants_program_help(program_words):
+        if _wants_program_help(ir, program_words):
             print(_program_flags_help(ir))
             return 0
         program_args = _read_program_flags(ir, program_words)
