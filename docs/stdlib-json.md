@@ -147,6 +147,10 @@ result for an `Int` member):
 keeps its insertion order on py and ts; go and rust maps have none, so there
 `json_stringify(encode m)` writes the entries in sorted key order.
 
+A type that reaches `Unit` (a member, a list element or a payload) is refused
+by name on go, which has no field type for it; py, ts and rust read it from
+`null`.
+
 ## Implementation: extern bodies per tier
 
 Each operation is an `extern` whose implementation is the `@<backend>` body
