@@ -2850,6 +2850,12 @@ def _rewrite_expr(expr, val_renames, type_renames, bound: set[str]) -> None:
     # sub-expressions that may call the module's own renamed helper.
     elif isinstance(expr, (_ast.EmitExpr, _ast.ExprEndorse)):
         recur(expr.expr)
+    elif isinstance(expr, _ast.ExprDecode):
+        # issue #3611: the declared type is a type position
+        expr.type = _subst_type(expr.type, type_renames)
+        recur(expr.value)
+    elif isinstance(expr, _ast.ExprEncode):
+        recur(expr.value)
     elif isinstance(expr, _ast.SpawnExpr):
         for value in expr.config.values():
             recur(value)

@@ -97,6 +97,8 @@ _IMPORT_ALIAS = {
     "site_compensation": "_revl_site_compensation",
     "fail_error": "_revl_fail_error",
     "redact_text": "_revl_redact_text",
+    "decode_value": "_revl_decode_value",
+    "encode_value": "_revl_encode_value",
 }
 _RESERVED = _HOST_ROOTS | {"self"}
 
@@ -2872,6 +2874,8 @@ class _ComponentEmitter:
             inner = {k: v for k, v in expr.items() if k != "widen"}
             return f"float({self._expr(inner, where)})"
         kind = expr["kind"]
+        if kind in ("decode", "encode"):
+            return _codec_call(expr, self._expr(expr.get("value"), where))
         if kind == "builtin":
             t = self._expr(expr.get("target"), where)
             a = [self._expr(x, where) for x in expr.get("args") or []]
@@ -5493,6 +5497,59 @@ def _match_expr(scrutinee: str, arms: list, awaited: bool = False) -> str:
     return f"(({tmp} := {scrutinee}), {result})[1]"
 
 
+def _codec_types(type_name: str, types: dict) -> dict:
+    """The record/variant specs `type_name` reaches, by name (issue #3611). The
+    frontend refused a cyclic or inexpressible type, so the walk is finite."""
+    out: dict = {}
+
+    def walk(name: str) -> None:
+        if not name:
+            return
+        if "[" in name and name.endswith("]"):
+            depth, start = 0, name.index("[") + 1
+            for i in range(start, len(name) - 1):
+                ch = name[i]
+                if ch == "[":
+                    depth += 1
+                elif ch == "]":
+                    depth -= 1
+                elif ch == "," and depth == 0:
+                    walk(name[start:i].strip())
+                    start = i + 1
+            walk(name[start:-1].strip())
+            return
+        spec = types.get(name)
+        if name in out or not isinstance(spec, dict):
+            return
+        if spec.get("kind") == "record":
+            out[name] = {"kind": "record", "fields": dict(spec.get("fields") or {})}
+            for ftype in out[name]["fields"].values():
+                walk(ftype)
+        elif spec.get("kind") == "variant":
+            cases = [{"name": c.get("name"), "payload": c.get("payload")}
+                     for c in spec.get("cases") or []]
+            out[name] = {"kind": "variant", "cases": cases}
+            for case in cases:
+                walk(case["payload"] or "")
+
+    walk(type_name)
+    return out
+
+
+def _codec_call(node: dict, value: str) -> str:
+    """`decode T from v` / `encode v` (issue #3611): a call into the runtime
+    codec with the type table `T` reaches and each variant's case classes."""
+    type_name = node.get("type") or ""
+    table = _codec_types(type_name, _PY_TYPES)
+    ctors = "{" + ", ".join(
+        f"{name!r}: {{" + ", ".join(
+            f"{case['name']!r}: {_ident(case['name'], 'adt case')}"
+            for case in spec["cases"]) + "}"
+        for name, spec in table.items() if spec["kind"] == "variant") + "}"
+    fn = "decode_value" if node["kind"] == "decode" else "encode_value"
+    return (f"{_runtime_ref(fn)}({value}, {type_name!r}, {table!r}, {ctors})")
+
+
 def _expr(node: dict) -> str:
     global _PY_IN_ARROW
     if isinstance(node, dict) and node.get("kind") == "__rendered__":
@@ -5509,6 +5566,8 @@ def _expr(node: dict) -> str:
     kind = node["kind"]
     if kind == "lit":
         return repr(_finite_float(node["value"]))
+    if kind in ("decode", "encode"):
+        return _codec_call(node, _expr(node["value"]))
     if kind == "adt":
         # tagged ADT value: `Case(payload)` / `Case()`. The case class is
         # either a user variant (emitted by _emit_types) or the built-in
@@ -6803,6 +6862,29 @@ def _uses_builtin_result(ir: dict) -> bool:
     return walk(ir.get("components")) or walk(ir.get("functions")) or walk(ir.get("tests"))
 
 
+def _codec_imports(ir: dict) -> "set[str]":
+    """The runtime codec names a document's `decode`/`encode` nodes call
+    (issue #3611), or the empty set."""
+    found: set = set()
+
+    def walk(node) -> None:
+        if isinstance(node, dict):
+            if node.get("kind") == "decode" and "schema" in node:
+                found.add("decode_value")
+            elif node.get("kind") == "encode" and "type" in node:
+                found.add("encode_value")
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    walk(ir.get("functions"))
+    walk(ir.get("tests"))
+    walk(ir.get("components"))
+    return found
+
+
 def _builtin_result_imports(ir: dict) -> "set[str]":
     """The built-in `Result` case names this module must IMPORT from the shared
     runtime — `{"Ok", "Err"}`, or the empty set when the module uses no
@@ -7731,6 +7813,9 @@ def emit(ir: dict) -> str:
         # document HAS a validated crossing, so a document without one is
         # byte-identical to one compiled before this slice.
         | ({"register_grammars"} if grammar_registry else set())
+        # issue #3611: `decode`/`encode` call the runtime codec; a document
+        # with neither imports neither.
+        | _codec_imports(ir)
         # issue #1932: the built-in `Result` cases come from the shared runtime,
         # so a module that uses `Result` imports them instead of defining its
         # own — one class object per process, which is what lets a `Result`

@@ -1111,6 +1111,10 @@ pub fn expr_inner(node: Any) -> Str {
   if (kind == "adt") {
     return `${value_str(value_field(node, "case"))}(${commajoin(value_list(value_field(node, "args")))})`
   }
+  // issue #3611: `_codec_call`, its argument text stamped by `emit_py_src`
+  if (kind == "decode" || kind == "encode") {
+    return py_codec_call(kind, expr(value_field(node, "value")), node)
+  }
   if (kind == "maplit") { return "{}" }
   if (kind == "arrow") { return render_arrow(node) }
   if (kind == "match") {
@@ -1142,6 +1146,13 @@ pub fn expr_inner(node: Any) -> Str {
 
 // The implicit Int -> Float coercion marker (docs/arithmetic.md): render the
 // conversion the reference makes visible, then dispatch the un-widened node.
+// issue #3611: `_codec_call`'s text, with the type, table and constructor
+// arguments `emit_py_src` stamped on the node as `__codec__`.
+pub fn py_codec_call(kind: Str, value: Str, node: Any) -> Str {
+  let fn_name = kind == "decode" ? "_revl_decode_value" : "_revl_encode_value"
+  return `${fn_name}(${value}, ${value_str(value_field(node, "__codec__"))})`
+}
+
 pub fn expr(node: Any) -> Str {
   // An awaited call (see `colour`): the reference widens the SETTLED value,
   // so a Float widen on the call wraps the whole `(await ...)`.

@@ -12251,6 +12251,34 @@ def _dedup_colour_erased_poly_externs(ir: dict) -> dict:
     return ir
 
 
+
+def _refuse_codec(ir: dict) -> None:
+    """Issue #3611: `decode`/`encode` run on the py and ts tiers. This tier has
+    no codec runtime yet, so it refuses by name rather than emit a call to
+    nothing (the gate reports it as TIER_REFUSED)."""
+    def walk(node):
+        if isinstance(node, dict):
+            if node.get("kind") in ("decode", "encode") and "type" in node \
+                    and "value" in node:
+                return node["kind"]
+            for value in node.values():
+                found = walk(value)
+                if found:
+                    return found
+        elif isinstance(node, list):
+            for value in node:
+                found = walk(value)
+                if found:
+                    return found
+        return None
+
+    for section in ("functions", "tests", "components"):
+        form = walk(ir.get(section) if isinstance(ir, dict) else None)
+        if form:
+            raise EmitError(
+                f"`{form}` is not available on rust yet: it runs on the py and "
+                f"ts tiers (docs/stdlib-json.md)")
+
 def emit(ir: dict, record: bool = False) -> str:
     """Emit one Rust module (crate root) for an IR document.
 
@@ -12271,6 +12299,7 @@ def emit(ir: dict, record: bool = False) -> str:
     _refuse_holes(ir)
     _refuse_deferred_emissions(ir)
     _refuse_validated_emissions(ir)
+    _refuse_codec(ir)
     _check_host_keys(ir)
 
     _refuse_fault_tests(ir)

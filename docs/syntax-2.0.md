@@ -373,6 +373,32 @@ which case `try_0` holds. The locals are fresh: `try_<k>` skips any `k` whose
 names the fn already spells, so the desugar never reads or shadows an author's
 binding.
 
+### 3.7 `decode` and `encode`: JSON in and out of a declared type (issue #3611)
+
+`decode T from e` checks an `Any` (a parsed JSON document) against the
+declared type `T` and returns `Result[T, DecodeError]`; `encode e` turns a
+value of a declared type back into the `Any` that `json_stringify` writes.
+Both are keyword forms, like `spawn`; `decode` and `encode` stay ordinary
+names everywhere else (`decode(x)`, `encode.f`).
+
+```revl
+// `DecodeError` comes from stdlib/json.rvl via `use`
+type DecodeError = { path: Str, expected: Str, found: Str }
+
+type Point = { x: Int, y: Int, label: Opt[Str] }
+
+fn read(doc: Any) -> Result[Point, DecodeError] {
+  return decode Point from doc
+}
+
+fn write(p: Point) -> Any {
+  return encode p
+}
+```
+
+The JSON shape, the `DecodeError` fields and what is refused are in
+docs/stdlib-json.md.
+
 ## 4. Components and effects (unchanged core, new block forms)
 
 Stratum 3 is revl 1.x, deliberately untouched. These keywords are the

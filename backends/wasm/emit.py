@@ -7695,6 +7695,34 @@ def prune_unreachable_funcs(wat: str) -> str:
     return out
 
 
+
+def _refuse_codec(ir: dict) -> None:
+    """Issue #3611: `decode`/`encode` run on the py and ts tiers. This tier has
+    no codec runtime yet, so it refuses by name rather than emit a call to
+    nothing (the gate reports it as TIER_REFUSED)."""
+    def walk(node):
+        if isinstance(node, dict):
+            if node.get("kind") in ("decode", "encode") and "type" in node \
+                    and "value" in node:
+                return node["kind"]
+            for value in node.values():
+                found = walk(value)
+                if found:
+                    return found
+        elif isinstance(node, list):
+            for value in node:
+                found = walk(value)
+                if found:
+                    return found
+        return None
+
+    for section in ("functions", "tests", "components"):
+        form = walk(ir.get(section) if isinstance(ir, dict) else None)
+        if form:
+            raise EmitError(
+                f"`{form}` is not available on wasm yet: it runs on the py and "
+                f"ts tiers (docs/stdlib-json.md)")
+
 def emit(ir: dict, record: bool = False, prune: bool = True) -> dict[str, str]:
     """Lower one IR document to WAT modules (v1 components, v3 types/fns).
 
@@ -7715,6 +7743,7 @@ def emit(ir: dict, record: bool = False, prune: bool = True) -> dict[str, str]:
     _refuse_holes(ir)
     _refuse_deferred_emissions(ir)
     _refuse_validated_emissions(ir)
+    _refuse_codec(ir)
     _refuse_ui_transaction_units(ir)
 
     _refuse_fault_tests(ir)

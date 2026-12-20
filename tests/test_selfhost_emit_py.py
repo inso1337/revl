@@ -485,6 +485,9 @@ CORPUS = [
     "ui_transaction_unit.rvl",
     "to_char.rvl",  # Int.to_char, the primitive behind str_char (issue #2285)
     "list_index_guard.rvl",  # the inline List-index guard, every spelling (issue #2902)
+    # issue #3611: `decode`/`encode` hand the runtime codec the record/variant
+    # table their type reaches; an emitter oracle outside the census directories
+    "../../noncensus_corpus/codec_decode_encode.rvl",
 ]
 
 

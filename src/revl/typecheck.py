@@ -79,6 +79,9 @@ from .errors import RevlError, foreign_increment_refusal
 # with an underscore, so these cannot collide)
 FNS_KEY = "__fns__"      # {name: {"params": [type...], "returns": type|None}}
 CASES_KEY = "__cases__"  # {case: {"adt": name, "payload": type|None}}
+# issue #3611: the record `decode T from v` returns in its `Err` arm, declared
+# in stdlib/json.rvl as `{ path: Str, expected: Str, found: Str }`.
+DECODE_ERROR_TYPE = "DecodeError"
 
 _NUMERIC = {"Int", "Float", "Int32"}
 _SIZED_HEADS = {"Str", "Bytes", "List"}
@@ -2538,6 +2541,16 @@ def _infer_ast(expr, tenv: dict, types: dict, filename: str | None = None) -> st
             if kind == "expr":
                 infer_ast(part, tenv, types, filename)
         return "Str"
+    from .parser import ExprDecode, ExprEncode
+    if isinstance(expr, ExprDecode):
+        # issue #3611: the value is a parsed JSON value; the result is the
+        # declared type or the path that does not fit it. Which types `decode`
+        # can read is the lowering's expressibility gate, not this one.
+        infer_ast(expr.value, tenv, types, filename)
+        return f"Result[{expr.type}, {DECODE_ERROR_TYPE}]"
+    if isinstance(expr, ExprEncode):
+        infer_ast(expr.value, tenv, types, filename)
+        return "Any"
     if isinstance(expr, ExprVar):
         if expr.name == "None":
             return "Opt[Any]"
@@ -3980,6 +3993,13 @@ def _infer_ir(node, tenv: dict, types: dict, services: dict,
         if isinstance(v, str):
             return "Str"
         return None
+    if kind == "decode" and "schema" in node:
+        # issue #3611: the `infer_ast` ExprDecode/ExprEncode twins
+        infer_ir(node.get("value"), tenv, types, services, filename, line)
+        return f"Result[{node.get('type')}, {DECODE_ERROR_TYPE}]"
+    if kind == "encode" and "type" in node:
+        infer_ir(node.get("value"), tenv, types, services, filename, line)
+        return "Any"
     if kind in ("format", "interp"):
         # the interpolated operands are checked like any other expression
         # (issue #2478), the `infer_ast` Interp twin; the template is a Str
