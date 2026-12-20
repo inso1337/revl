@@ -16,6 +16,7 @@ import pytest
 from revl.lsp import (
     LspServer,
     Position,
+    compute_completions,
     compute_definition,
     compute_diagnostics,
     compute_document_symbols,
@@ -146,7 +147,8 @@ def test_initialize_advertises_the_slice_one_capabilities():
     # issue #2701 slice 1: the outline and find-references
     assert caps["documentSymbolProvider"] is True
     assert caps["referencesProvider"] is True
-    assert "completionProvider" not in caps
+    # slice 2: completion, with no resolve round trip and no trigger characters
+    assert caps["completionProvider"] == {"resolveProvider": False, "triggerCharacters": []}
     assert "renameProvider" not in caps
 
 
@@ -377,6 +379,181 @@ def test_document_symbol_and_references_requests_over_a_tracked_document():
     # an unopened document has no outline and no references
     out = server.handle({
         "jsonrpc": "2.0", "id": 13, "method": "textDocument/references",
+        "params": {"textDocument": {"uri": "file:///absent.rvl"},
+                   "position": {"line": 0, "character": 0}},
+    })
+    assert out[0]["result"] == []
+
+
+# ------------------------------------------------------------ binders
+
+def test_a_parameter_named_like_its_function_keeps_its_own_column():
+    text = (
+        "fn pick(pick: Int) -> Int {\n"
+        "  return pick\n"
+        "}\n"
+        "fn main() -> Int {\n"
+        "  return pick(1)\n"
+        "}\n"
+    )
+    # from the fn name: the declaration and the module call, not the parameter
+    assert _starts(compute_references(text, "file:///m.rvl", Position(0, 3))) == [
+        (0, 3), (4, 9)]
+    # from the parameter's use: the parameter and its use
+    assert _starts(compute_references(text, "file:///m.rvl", Position(1, 9))) == [
+        (0, 8), (1, 9)]
+    loc = compute_definition(text, "file:///m.rvl", Position(1, 9))
+    assert loc["range"]["start"]["line"] == 0
+
+
+BINDERS = (
+    "fn item(n: Int) -> Int {\n"
+    "  return n\n"
+    "}\n"
+    "fn walk(xs: List[Int]) -> Int {\n"
+    "  var sum = 0\n"
+    "  for (item of xs) {\n"
+    "    sum = sum + item\n"
+    "  }\n"
+    "  let got = match first(xs) {\n"
+    "    Some(item) => item,\n"
+    "    None => 0\n"
+    "  }\n"
+    "  let bump = (item) => item + 1\n"
+    "  return sum\n"
+    "}\n"
+    "fn main() -> Int {\n"
+    "  return item(2)\n"
+    "}\n"
+)
+
+
+def test_for_match_and_arrow_binders_are_not_references_to_a_module_function():
+    found = _starts(compute_references(BINDERS, "file:///m.rvl", Position(0, 3)))
+    assert found == [(0, 3), (16, 9)]
+
+
+def test_a_for_binder_is_a_local_from_its_own_name():
+    found = _starts(compute_references(BINDERS, "file:///m.rvl", Position(6, 16)))
+    # the first binding of `item` in `walk` is the `for` one; the match arm
+    # and the arrow bind the same name in the same scope
+    assert found[:2] == [(5, 7), (6, 16)]
+    hover = compute_hover(BINDERS, Position(6, 16))
+    assert hover["contents"]["value"] == "```revl\nfor item\n```"
+    assert compute_definition(BINDERS, "file:///m.rvl", Position(6, 16))["range"]["start"] == {
+        "line": 5, "character": 7}
+
+
+def test_a_match_arm_and_an_arrow_bind_their_names():
+    text = (
+        "fn walk(xs: List[Int]) -> Int {\n"
+        "  let got = match first(xs) {\n"
+        "    Some(hit) => hit,\n"
+        "    None => 0\n"
+        "  }\n"
+        "  let bump = (one) => one + 1\n"
+        "  return got\n"
+        "}\n"
+    )
+    assert _starts(compute_references(text, "file:///m.rvl", Position(2, 17))) == [
+        (2, 9), (2, 17)]
+    assert compute_hover(text, Position(2, 17))["contents"]["value"] == "```revl\nSome(hit)\n```"
+    assert _starts(compute_references(text, "file:///m.rvl", Position(5, 22))) == [
+        (5, 14), (5, 22)]
+
+
+def test_an_arrow_with_a_return_annotation_binds_from_its_own_name():
+    text = (
+        "fn walk(n: Int) -> Int {\n"
+        "  let step = (item): Int => item + n\n"
+        "  return step(n)\n"
+        "}\n"
+        "\n"
+        "fn item(n: Int) -> Int {\n"
+        "  return n + 1\n"
+        "}\n"
+    )
+    uri = "file:///m.rvl"
+    # the use resolves to the binder, not to the module fn
+    assert compute_definition(text, uri, Position(1, 28))["range"]["start"] == {
+        "line": 1, "character": 14}
+    assert _starts(compute_references(text, uri, Position(1, 28))) == [(1, 14), (1, 28)]
+    # before the binder's own name, `item` is still the module fn
+    for column in (0, 2):
+        details = {item["label"]: item["detail"]
+                   for item in compute_completions(text, Position(1, column))
+                   if item["kind"] != 14}
+        assert details["item"] == "fn item(n: Int) -> Int"
+
+
+# ------------------------------------------------------------ completion
+
+def _labels(items: list[dict]) -> list[str]:
+    return [item["label"] for item in items]
+
+
+def test_completion_offers_the_names_in_force_then_the_keywords():
+    position = _at("let later = pick", "pick")
+    items = compute_completions(NAVIGATION, position)
+    labels = _labels(items)
+    # the component's requires and config, the locals bound by this line, then
+    # the module declarations in source order
+    names = [item["label"] for item in items if item["kind"] != 14]
+    assert names == ["clock", "tag", "first", "pick", "Row", "Clock", "parse_port",
+                     "shown", "Labeler", "Picker", "again"]
+    # the local `pick` shadows the module one: listed once, as the local
+    pick = items[labels.index("pick")]
+    assert pick == {"label": "pick", "kind": 6, "detail": "let pick"}
+    assert items[labels.index("parse_port")] == {
+        "label": "parse_port", "kind": 3,
+        "detail": "extern pure fn parse_port(raw: Str) -> Int"}
+    assert items[labels.index("Row")]["kind"] == 22
+    assert items[labels.index("Clock")]["kind"] == 8
+    assert items[labels.index("Picker")]["kind"] == 7
+    keywords = [item for item in items if item["kind"] == 14]
+    assert {"fn", "let", "match", "return"} <= {item["label"] for item in keywords}
+    assert all(set(item) == {"label", "kind"} for item in keywords)
+    assert labels.index("again") < labels.index(keywords[0]["label"])
+
+
+def test_completion_before_a_let_offers_the_module_name():
+    # on the line that calls the module `pick`, the later `let pick` is not in
+    # force yet, nor is `first`, which this very line binds
+    items = compute_completions(NAVIGATION, _at("let first = pick(", "pick"))
+    labels = _labels(items)
+    assert "first" not in labels
+    assert items[labels.index("pick")]["detail"] == "fn pick(rows: List[Str], fallback: Str) -> Str"
+
+
+def test_completion_outside_any_declaration_offers_the_module_names():
+    items = compute_completions(NAVIGATION, Position(0, 0))
+    names = [item["label"] for item in items if item["kind"] != 14]
+    assert names == ["Row", "Clock", "parse_port", "pick", "shown", "Labeler",
+                     "Picker", "again"]
+
+
+def test_completion_on_a_document_that_does_not_parse_offers_the_keywords():
+    items = compute_completions("fn broken( {\n", Position(0, 3))
+    assert items and all(item["kind"] == 14 for item in items)
+
+
+def test_completion_request_over_a_tracked_document():
+    server = LspServer()
+    server.handle({
+        "jsonrpc": "2.0", "method": "textDocument/didOpen",
+        "params": {"textDocument": {"uri": NAV_URI, "text": NAVIGATION}},
+    })
+    position = _at("return later", "later")
+    out = server.handle({
+        "jsonrpc": "2.0", "id": 21, "method": "textDocument/completion",
+        "params": {"textDocument": {"uri": NAV_URI},
+                   "position": {"line": position.line, "character": position.character}},
+    })
+    assert out[0]["id"] == 21
+    assert out[0]["result"] == compute_completions(NAVIGATION, position, "/navigation.rvl")
+    assert "later" in _labels(out[0]["result"])
+    out = server.handle({
+        "jsonrpc": "2.0", "id": 22, "method": "textDocument/completion",
         "params": {"textDocument": {"uri": "file:///absent.rvl"},
                    "position": {"line": 0, "character": 0}},
     })
