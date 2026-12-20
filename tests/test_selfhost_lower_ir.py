@@ -1152,6 +1152,57 @@ def test_no_native_ir_document_carries_a_manifest(lower_to_ir):
         assert "manifest" not in native, rel
 
 
+# issue #3513: an `assert` over a `&&` chain is one step per operand, in a
+# plain test body, a fn body and a lifecycle body alike. Each step keeps the
+# statement's line and its whole text on one line, and adds its own operand.
+ASSERT_CHAIN_SRC = """service Ping { fn ping() -> Int }
+component P provides p: Ping {
+  provide p { fn ping() = 1 }
+}
+fn one() -> Int { return 1 }
+fn check(n: Int) {
+  assert n == 1 && n < 2
+}
+test "plain" {
+  let n = one()
+  let ok = n == 1
+  assert (ok && n == 1) &&
+    n < 2
+  assert n ==
+    1
+  check(n)
+}
+lifecycle test "probe" {
+  load P
+  let n = call p.ping()
+  assert n > 0 && n == 1 &&
+    n < 2
+  assert n ==
+    1
+}
+"""
+
+
+def test_native_ir_splits_an_assert_chain_like_the_reference(lower_to_ir):
+    native = json.loads(lower_to_ir(ASSERT_CHAIN_SRC))
+    reference = compile_source(ASSERT_CHAIN_SRC)
+    plain, probe = reference["tests"]
+    sites = [[(s["line"], s["source"], s.get("operand"))
+              for s in body if s["step"] == "assert"]
+             for body in (plain["body"], probe["body"])]
+    assert sites == [
+        [(12, "(ok && n == 1) && n < 2", "ok"),
+         (12, "(ok && n == 1) && n < 2", "n == 1"),
+         (12, "(ok && n == 1) && n < 2", "n < 2"),
+         (14, "n == 1", None)],
+        [(21, "n > 0 && n == 1 && n < 2", "n > 0"),
+         (21, "n > 0 && n == 1 && n < 2", "n == 1"),
+         (21, "n > 0 && n == 1 && n < 2", "n < 2"),
+         (23, "n == 1", None)]]
+    assert native["tests"] == reference["tests"]
+    assert native["functions"] == reference["functions"]
+
+
 def _without_assert_sites(value):
     """Strip the reference-only `assert` source metadata (issue #3499).
 

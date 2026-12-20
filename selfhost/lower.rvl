@@ -470,14 +470,16 @@ fn tkc(ts: List[Token], i: Int) -> Token {
 // records both, so a lowering path holding only the token stream can still
 // quote the author's assertion (issue #3499). A gap holding a line break is
 // one space, so a span that crosses lines reads on one line, as the
-// reference's `_span_text` does.
+// reference's `_span_text` does. The line break is `sc_nl()`: a `"\n"`
+// literal is a backslash and an `n`, which no gap holds.
 fn span_text(ts: List[Token], start: Int, end: Int) -> Str {
   if (end <= start) { return "" }
+  let nl = sc_nl()
   var out = ts[start].raw
   var k = start + 1
   while (k < end) {
     let gap = ts[k].before
-    out = out.concat(gap.indexOf("\n") != 0 - 1 ? " " : gap).concat(ts[k].raw)
+    out = out.concat(gap.indexOf(nl) != 0 - 1 ? " " : gap).concat(ts[k].raw)
     k += 1
   }
   return out
@@ -35922,6 +35924,41 @@ fn split_and_chain(e: Expr) -> List[Expr] {
   }
 }
 
+// issue #3513: the step(s) of the `assert` at token `at`, whose expression `e`
+// ends before `hi`: one step per top-level `&&` operand, so a failure reports
+// the first false operand with its values (the reference's `_assert_steps`).
+// Every step keeps the statement's line and whole source text; a split step
+// adds the text of its own operand (the reference's `_and_operand_spans`), so
+// the failure shows the chain and names the operand that was false. `sp` is
+// what the caller's JSON puts after `:` and `,`: "" in a fn or plain test
+// body, " " in a lifecycle body.
+fn lir_assert_steps(ts: List[Token], at: Int, hi: Int, e: Expr, env: List[Bind],
+                    al: Map[Str, Str], sp: Str) -> Str {
+  let t = tkc(ts, at)
+  let ops = split_and_chain(e)
+  let spans = and_spans(ts, e, at + 1, hi)
+  let named = ops.length() > 1 && spans.length() == 2 * ops.length()
+  let c = ":".concat(sp)
+  let n = ",".concat(sp)
+  let tail = n.concat("\"file\"").concat(c).concat(jstr(t.file))
+    .concat(n).concat("\"line\"").concat(c).concat(t.line.to_str())
+    .concat(n).concat("\"source\"").concat(c).concat(jstr(span_text(ts, at + 1, hi)))
+  var js = ""
+  var k = 0
+  while (k < ops.length()) {
+    var one = "{\"step\"".concat(c).concat("\"assert\"").concat(n).concat("\"expr\"").concat(c)
+      .concat(lir_expr(ops[k], env, al)).concat(tail)
+    if (named) {
+      one = one.concat(n).concat("\"operand\"").concat(c)
+        .concat(jstr(span_text(ts, spans[2 * k], spans[2 * k + 1])))
+    }
+    one = one.concat("}")
+    js = js == "" ? one : js.concat(n).concat(one)
+    k += 1
+  }
+  return js
+}
+
 fn lir_one_stmt(ts: List[Token], i: Int, hi: Int, env: List[Bind],
                 muts: List[Str], ret: Str, marks: Map[Str, Int],
                 births: Map[Str, Str], al: Map[Str, Str]) -> StmtOne {
@@ -36038,27 +36075,7 @@ fn lir_one_stmt(ts: List[Token], i: Int, hi: Int, env: List[Bind],
   if (t.kind == "kw" && t.text == "assert") {
     let r = expr_at(ts, i + 1)
     if (is_bad(r.e) || r.i <= i + 1) { return mk_one("", env, muts, hi) }
-    // issue #3513: one assert step per top-level `&&` operand, so a failure
-    // reports the first false operand with its values (the reference's
-    // `_split_and_chain`). Each operand step carries the file and that
-    // operand's own line and source text (the reference's
-    // `_and_operand_spans`), so the failure names the operand that was false.
-    let ops = split_and_chain(r.e)
-    let spans = and_spans(ts, r.e, i + 1, r.i)
-    let split = ops.length() > 1 && spans.length() == 2 * ops.length()
-    var js = ""
-    var k = 0
-    while (k < ops.length()) {
-      let op_lo = split ? spans[2 * k] : i + 1
-      let op_hi = split ? spans[2 * k + 1] : r.i
-      let one = "{\"step\":\"assert\",\"expr\":".concat(lir_expr(ops[k], env, al))
-        .concat(",\"file\":").concat(jstr(t.file))
-        .concat(",\"line\":").concat((split ? tkc(ts, op_lo).line : t.line).to_str())
-        .concat(",\"source\":").concat(jstr(span_text(ts, op_lo, op_hi))).concat("}")
-      js = js == "" ? one : js.concat(",").concat(one)
-      k += 1
-    }
-    return mk_one(js, env, muts, r.i)
+    return mk_one(lir_assert_steps(ts, i, r.i, r.e, env, al, ""), env, muts, r.i)
   }
   // item 379 / 391: bare loop control. Additive step kinds, no payload but a
   // `line` for diagnostics (the reference `_lower_pure_stmt` carries `line` on
@@ -38012,12 +38029,7 @@ fn lir_life_step(ts: List[Token], i: Int, hi: Int, env: List[Bind],
     }
     let r = expr_at(ts, i + 1)
     if (is_bad(r.e) || r.i <= i + 1) { return life_fail(env) }
-    let js = "{\"step\": \"assert\", \"expr\": "
-      .concat(lir_expr(r.e, env, al))
-      .concat(", \"file\": ").concat(jstr(t.file))
-      .concat(", \"line\": ").concat(t.line.to_str())
-      .concat(", \"source\": ").concat(jstr(span_text(ts, i + 1, r.i))).concat("}")
-    return life_step(js, r.i, env)
+    return life_step(lir_assert_steps(ts, i, r.i, r.e, env, al, " "), r.i, env)
   }
   return life_fail(env)
 }
@@ -41580,6 +41592,12 @@ test "lower_to_ir keeps both fns around a one-line named test block" {
     == """{"ir_version": 3, "services": {}, "components": [], "functions": [{"name":"one","params":[],"returns":"Int","public":false,"body":[{"step":"return","expr":{"kind":"lit","value":1}}]},{"name":"two","params":[],"returns":"Int","public":false,"body":[{"step":"return","expr":{"kind":"lit","value":2}}]}], "tests": [{"name": "t", "body": [{"step":"assert","expr":{"kind":"bin","op":"==","left":{"kind":"call","callee":{"kind":"var","name":"one"},"args":[]},"right":{"kind":"lit","value":1}},"file":"<string>","line":1,"source":"one() == 1"}]}]}"""
 }
 
+test "lower_to_ir leaves a single assert one step with no operand key" {
+  let ir = lower_to_ir("test \"t\" { assert 1 == 2 }")
+  assert ir.indexOf("\"line\":1,\"source\":\"1 == 2\"}") != 0 - 1
+  assert ir.indexOf("\"operand\"") == 0 - 1
+}
+
 test "lower_to_ir lowers a config read in a provide method (component spine)" {
   assert lower_to_ir("""service Conf { fn get() -> Str } component S provides conf: Conf { config { name: Str } provide conf { fn get() = config.name } }""")
     == """{"ir_version": 1, "services": {"Conf": {"methods": {"get": {"params": [], "returns": "Str", "emission": false}}}}, "components": [{"name": "S", "source": "<string>", "config": [{"name": "name", "type": "Str", "default": null}], "requires": {}, "provides": {"conf": "Conf"}, "body": [{"step": "provide", "name": "conf", "service": "Conf", "methods": [{"name": "get", "params": [], "body": [{"step": "return", "expr": {"kind": "config", "field": "name"}}]}]}]}]}"""
@@ -41634,15 +41652,17 @@ test "lower_to_ir renames a predeclared parameter in the signature (issue #1633)
     == "{\"ir_version\": 3, \"services\": {}, \"components\": [], \"functions\": [{\"name\":\"f\",\"params\":[{\"name\": \"len_\", \"type\": \"Int\"}, {\"name\": \"error\", \"type\": \"Int\"}],\"returns\":\"Int\",\"public\":false,\"body\":[{\"step\":\"return\",\"expr\":{\"kind\":\"bin\",\"op\":\"+\",\"left\":{\"kind\":\"var\",\"name\":\"len_\"},\"right\":{\"kind\":\"var\",\"name\":\"error\"},\"operands\":\"Int\"}}]}]}"
 }
 
-test "lower_to_ir splits an assert `&&` chain, each step quoting its own operand" {
-  // issue #3513: one step per top-level operand, each with that operand's
-  // start line and span text, as the reference's `_and_operand_spans` does
+test "lower_to_ir splits an assert `&&` chain, each step naming its own operand" {
+  // issue #3513: one step per top-level operand; each keeps the statement's
+  // line and whole text and adds its own operand's span text, as the
+  // reference's `_assert_steps` does
   let ir = lower_to_ir("""fn one() -> Int { return 1 }
 test "t" { assert (one() == 1 && true) &&
   one() == 2 }""")
-  assert ir.indexOf("\"line\":2,\"source\":\"one() == 1\"") != 0 - 1
-  assert ir.indexOf("\"line\":2,\"source\":\"true\"") != 0 - 1
-  assert ir.indexOf("\"line\":3,\"source\":\"one() == 2\"") != 0 - 1
+  let head = "\"line\":2,\"source\":\"(one() == 1 && true) && one() == 2\",\"operand\":"
+  assert ir.indexOf(head.concat("\"one() == 1\"}")) != 0 - 1
+  assert ir.indexOf(head.concat("\"true\"}")) != 0 - 1
+  assert ir.indexOf(head.concat("\"one() == 2\"}")) != 0 - 1
   assert ir.indexOf("&&\\n") == 0 - 1
 }
 

@@ -2306,9 +2306,9 @@ class AssertStmt:
     #: The revl text between `assert` and the expression's last token (issue
     #: #3499), empty when the statement was synthesised rather than parsed.
     source: str = ""
-    #: For a top-level `&&` chain, each operand's (start line, span text), left
-    #: to right (issue #3513): a failed operand names itself, not the chain.
-    #: Empty otherwise.
+    #: For a top-level `&&` chain, each operand's span text, left to right
+    #: (issue #3513): the failure names the operand that was false beside the
+    #: whole chain. Empty otherwise.
     operands: list = field(default_factory=list)
 
 
@@ -2718,9 +2718,9 @@ def _and_cut(toks: list, lo: int, hi: int) -> int:
 
 def _and_operand_spans(expr, source: str, toks: list, start: int,
                        end: int) -> list:
-    """Each operand of a top-level `&&` chain as (start line, span text), in
-    the order the lowering's `_split_and_chain` flattens it (issue #3513), or
-    `[]` when `expr` is not one or its tokens do not line up with it."""
+    """Each operand of a top-level `&&` chain as its span text, in the order
+    the lowering's `_split_and_chain` flattens it (issue #3513), or `[]` when
+    `expr` is not one or its tokens do not line up with it."""
     if not (isinstance(expr, ExprBin) and expr.op == "&&"):
         return []
     out: list = []
@@ -2734,7 +2734,7 @@ def _and_operand_spans(expr, source: str, toks: list, start: int,
             return walk(node.left, lo, cut) and walk(node.right, cut + 1, hi)
         if hi <= lo:
             return False
-        out.append((toks[lo].line, _span_text(source, toks, lo, hi)))
+        out.append(_span_text(source, toks, lo, hi))
         return True
 
     return out if walk(expr, start, end) else []

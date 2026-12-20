@@ -5567,11 +5567,12 @@ fn span_text(ts: &[Token], start: i64, end: i64) -> String {
     if (end <= start) {
         return String::from("");
     }
+    let nl = sc_nl();
     let mut out = (ts)[(start) as usize].raw.clone();
     let mut k = (start).checked_add(1i64).expect("revl: Int overflow");
     while (k < end) {
         let gap = (ts)[(k) as usize].before.clone();
-        out = (out.revl_concat(&if (gap.revl_index_of("\\n") != (0i64).checked_sub(1i64).expect("revl: Int overflow")) { String::from(" ") } else { gap.clone() })).revl_concat(&(ts)[(k) as usize].raw);
+        out = (out.revl_concat(&if (gap.revl_index_of(&nl) != (0i64).checked_sub(1i64).expect("revl: Int overflow")) { String::from(" ") } else { gap.clone() })).revl_concat(&(ts)[(k) as usize].raw);
         k = (k).checked_add(1i64).expect("revl: Int overflow");
     }
     return out;
@@ -36250,6 +36251,28 @@ fn split_and_chain(e: Expr) -> Vec<Expr> {
 };
 }
 
+fn lir_assert_steps(ts: &[Token], at: i64, hi: i64, e: Expr, env: Vec<Bind>, al: std::collections::HashMap<String, String>, sp: &str) -> String {
+    let t = tkc(ts, at);
+    let ops = split_and_chain(e.clone());
+    let spans = and_spans(ts, e.clone(), (at).checked_add(1i64).expect("revl: Int overflow"), hi);
+    let named = ((ops.revl_length() > 1i64) && (spans.revl_length() == (2i64).checked_mul(ops.revl_length()).expect("revl: Int overflow")));
+    let c = String::from(":").revl_concat(&sp);
+    let n = String::from(",").revl_concat(&sp);
+    let tail = ((((((((((n.revl_concat("\"file\"")).revl_concat(&c)).revl_concat(&jstr(&t.file))).revl_concat(&n)).revl_concat("\"line\"")).revl_concat(&c)).revl_concat(&(t.line).to_string())).revl_concat(&n)).revl_concat("\"source\"")).revl_concat(&c)).revl_concat(&jstr(&span_text(ts, (at).checked_add(1i64).expect("revl: Int overflow"), hi)));
+    let mut js = String::from("");
+    let mut k = 0i64;
+    while (k < ops.revl_length()) {
+        let mut one = ((((((String::from("{\"step\"").revl_concat(&c)).revl_concat("\"assert\"")).revl_concat(&n)).revl_concat("\"expr\"")).revl_concat(&c)).revl_concat(&lir_expr((ops)[(k) as usize].clone(), env.clone(), al.clone()))).revl_concat(&tail);
+        if named {
+            one = (((one.revl_concat(&n)).revl_concat("\"operand\"")).revl_concat(&c)).revl_concat(&jstr(&span_text(ts, (spans)[((2i64).checked_mul(k).expect("revl: Int overflow")) as usize].clone(), (spans)[(((2i64).checked_mul(k).expect("revl: Int overflow")).checked_add(1i64).expect("revl: Int overflow")) as usize].clone())));
+        }
+        one.push_str("}");
+        js = if (js == "") { one.clone() } else { (js.revl_concat(&n)).revl_concat(&one) };
+        k = (k).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return js;
+}
+
 fn lir_one_stmt(ts: Vec<Token>, i: i64, hi: i64, env: Vec<Bind>, muts: Vec<String>, ret: String, marks: std::collections::HashMap<String, i64>, births: std::collections::HashMap<String, String>, al: std::collections::HashMap<String, String>) -> StmtOne {
     if (lift_on(marks.clone()) && (!ba_block_head(&ts, i))) {
         let se = ba_extent(&ts, i, hi);
@@ -36347,19 +36370,7 @@ fn lir_one_stmt(ts: Vec<Token>, i: i64, hi: i64, env: Vec<Bind>, muts: Vec<Strin
         if (is_bad(r.e.clone()) || (r.i <= (i).checked_add(1i64).expect("revl: Int overflow"))) {
             return mk_one(String::from(""), env, muts, hi);
         }
-        let ops = split_and_chain(r.e.clone());
-        let spans = and_spans(&ts, r.e.clone(), (i).checked_add(1i64).expect("revl: Int overflow"), r.i);
-        let split = ((ops.revl_length() > 1i64) && (spans.revl_length() == (2i64).checked_mul(ops.revl_length()).expect("revl: Int overflow")));
-        let mut js = String::from("");
-        let mut k = 0i64;
-        while (k < ops.revl_length()) {
-            let op_lo = if split { (spans)[((2i64).checked_mul(k).expect("revl: Int overflow")) as usize].clone() } else { (i).checked_add(1i64).expect("revl: Int overflow") };
-            let op_hi = if split { (spans)[(((2i64).checked_mul(k).expect("revl: Int overflow")).checked_add(1i64).expect("revl: Int overflow")) as usize].clone() } else { r.i };
-            let one = (((((((String::from("{\"step\":\"assert\",\"expr\":").revl_concat(&lir_expr((ops)[(k) as usize].clone(), env.clone(), al.clone()))).revl_concat(",\"file\":")).revl_concat(&jstr(&t.file))).revl_concat(",\"line\":")).revl_concat(&((if split { tkc(&ts, op_lo.clone()).line } else { t.line })).to_string())).revl_concat(",\"source\":")).revl_concat(&jstr(&span_text(&ts, op_lo.clone(), op_hi)))).revl_concat("}");
-            js = if (js == "") { one.clone() } else { (js.revl_concat(",")).revl_concat(&one) };
-            k = (k).checked_add(1i64).expect("revl: Int overflow");
-        }
-        return mk_one(js, env, muts, r.i);
+        return mk_one(lir_assert_steps(&ts, i, r.i, r.e.clone(), env.clone(), al, ""), env.clone(), muts, r.i);
     }
     if ((t.kind == "kw") && ((t.text == "break") || (t.text == "continue"))) {
         let js = (((String::from("{\"step\":").revl_concat(&jstr(&t.text))).revl_concat(",\"line\":")).revl_concat(&(t.line).to_string())).revl_concat("}");
@@ -38094,8 +38105,7 @@ fn lir_life_step(ts: Vec<Token>, i: i64, hi: i64, env: Vec<Bind>, al: std::colle
         if (is_bad(r.e.clone()) || (r.i <= (i).checked_add(1i64).expect("revl: Int overflow"))) {
             return life_fail(env);
         }
-        let js = (((((((String::from("{\"step\": \"assert\", \"expr\": ").revl_concat(&lir_expr(r.e.clone(), env.clone(), al.clone()))).revl_concat(", \"file\": ")).revl_concat(&jstr(&t.file))).revl_concat(", \"line\": ")).revl_concat(&(t.line).to_string())).revl_concat(", \"source\": ")).revl_concat(&jstr(&span_text(&ts, (i).checked_add(1i64).expect("revl: Int overflow"), r.i)))).revl_concat("}");
-        return life_step(js, r.i, env);
+        return life_step(lir_assert_steps(&ts, i, r.i, r.e.clone(), env.clone(), al, " "), r.i, env.clone());
     }
     return life_fail(env);
 }
@@ -47477,6 +47487,13 @@ fn lower_to_ir_keeps_both_fns_around_a_one_line_named_test_block() {
 }
 
 #[test]
+fn lower_to_ir_leaves_a_single_assert_one_step_with_no_operand_key() {
+    let ir = lower_to_ir(String::from("test \"t\" { assert 1 == 2 }"));
+    assert!((ir.revl_index_of("\"line\":1,\"source\":\"1 == 2\"}") != (0i64).checked_sub(1i64).expect("revl: Int overflow")));
+    assert!((ir.revl_index_of("\"operand\"") == (0i64).checked_sub(1i64).expect("revl: Int overflow")));
+}
+
+#[test]
 fn lower_to_ir_lowers_a_config_read_in_a_provide_method__component_spine_() {
     assert!((lower_to_ir(String::from("service Conf { fn get() -> Str } component S provides conf: Conf { config { name: Str } provide conf { fn get() = config.name } }")) == "{\"ir_version\": 1, \"services\": {\"Conf\": {\"methods\": {\"get\": {\"params\": [], \"returns\": \"Str\", \"emission\": false}}}}, \"components\": [{\"name\": \"S\", \"source\": \"<string>\", \"config\": [{\"name\": \"name\", \"type\": \"Str\", \"default\": null}], \"requires\": {}, \"provides\": {\"conf\": \"Conf\"}, \"body\": [{\"step\": \"provide\", \"name\": \"conf\", \"service\": \"Conf\", \"methods\": [{\"name\": \"get\", \"params\": [], \"body\": [{\"step\": \"return\", \"expr\": {\"kind\": \"config\", \"field\": \"name\"}}]}]}]}]}"));
 }
@@ -47522,11 +47539,12 @@ fn lower_to_ir_renames_a_predeclared_parameter_in_the_signature__issue__1633_() 
 }
 
 #[test]
-fn lower_to_ir_splits_an_assert______chain__each_step_quoting_its_own_operand() {
+fn lower_to_ir_splits_an_assert______chain__each_step_naming_its_own_operand() {
     let ir = lower_to_ir(String::from("fn one() -> Int { return 1 }\ntest \"t\" { assert (one() == 1 && true) &&\n  one() == 2 }"));
-    assert!((ir.revl_index_of("\"line\":2,\"source\":\"one() == 1\"") != (0i64).checked_sub(1i64).expect("revl: Int overflow")));
-    assert!((ir.revl_index_of("\"line\":2,\"source\":\"true\"") != (0i64).checked_sub(1i64).expect("revl: Int overflow")));
-    assert!((ir.revl_index_of("\"line\":3,\"source\":\"one() == 2\"") != (0i64).checked_sub(1i64).expect("revl: Int overflow")));
+    let head = String::from("\"line\":2,\"source\":\"(one() == 1 && true) && one() == 2\",\"operand\":");
+    assert!((ir.revl_index_of(&head.revl_concat("\"one() == 1\"}")) != (0i64).checked_sub(1i64).expect("revl: Int overflow")));
+    assert!((ir.revl_index_of(&head.revl_concat("\"true\"}")) != (0i64).checked_sub(1i64).expect("revl: Int overflow")));
+    assert!((ir.revl_index_of(&head.revl_concat("\"one() == 2\"}")) != (0i64).checked_sub(1i64).expect("revl: Int overflow")));
     assert!((ir.revl_index_of("&&\\n") == (0i64).checked_sub(1i64).expect("revl: Int overflow")));
 }
 
