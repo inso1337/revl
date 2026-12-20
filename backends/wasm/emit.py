@@ -5382,6 +5382,8 @@ class _V3Emitter:
                 raise EmitError(
                     f"{method} is only lowerable on Str/Bytes values")
             return "Bool"
+        if method in ("text", "bytes"):
+            raise EmitError(_utf8_pair_refusal(method))
         raise EmitError(f"unsupported builtin method {method!r}")
 
     def _record_type(self, node: dict, scope: _Scope, expected: str | None) -> str:
@@ -6137,6 +6139,8 @@ class _V3Emitter:
             raise EmitError(
                 f"{where}: `{method}` is not lowerable on this tier yet — "
                 f"the Map value type has no representation here; use a hosted backend")
+        if method in ("text", "bytes"):
+            raise EmitError(f"{where}: {_utf8_pair_refusal(method)}")
         raise EmitError(f"{where}: unsupported builtin method {method!r}")
 
     def _field_expr(self, node: dict, scope: _Scope, where: str) -> _E:
@@ -7731,6 +7735,16 @@ def emit(ir: dict, record: bool = False, prune: bool = True) -> dict[str, str]:
         modules = {name: prune_unreachable_funcs(wat)
                    for name, wat in modules.items()}
     return modules
+
+
+
+def _utf8_pair_refusal(method: str) -> str:
+    """The by-name refusal for the UTF-8 pair (issue #3540): `Bytes.text()` and
+    `Str.bytes()` lower on py and ts, and this tier says so in one sentence
+    rather than as an unknown builtin."""
+    receiver = "Bytes" if method == "text" else "Str"
+    return (f"`{receiver}.{method}()` does not lower on the wasm tier; it "
+            f"lowers on py and ts only (issue #3540)")
 
 
 if __name__ == "__main__":

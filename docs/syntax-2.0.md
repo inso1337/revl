@@ -1300,8 +1300,9 @@ stdlib/http.rvl's `Method` variant, so the derived route table and the typed
 the grammar one production and no new keyword outside that position. The compiler
 resolves it to a bind table (path scalars by name, a `Bearer` header credential,
 a `Request` escape hatch, query parameters on safe verbs, one record body on
-unsafe verbs) and a return classification (`T`, `Result[T, ApiError]`, or a
-handler-owned `Response`), refusing anything ambiguous while naming the operation
+unsafe verbs) and a return classification (`T`, `Result[T, ApiError]`, a
+handler-owned `Response`, or a `RawResponse` whose `Bytes` body is written
+under the handler's own content type, issue #3540), refusing anything ambiguous while naming the operation
 and the parameter. A `route get` or `route head` on an operation whose reach is
 an emission is refused too (issue #3186): a browser sends no `Origin` on the
 cross-site GET a page can fire at any address, so a state-changing route must use

@@ -1858,6 +1858,13 @@ _BUILTIN_SIG = {
     # trimmed text is the same on every tier rather than each host's own
     # notion of whitespace (JS `trim()` and python `strip()` disagree, #3265).
     "trim": ("Str", [], "Str"),
+    # The UTF-8 pair between text and bytes (issue #3540, docs/stdlib-2.0.md
+    # §Bytes.text). `b.text()` decodes, each ill-formed sequence becoming one
+    # U+FFFD (the WHATWG decoder's rule, which python's "replace" handler
+    # follows), so a request body that is not UTF-8 still reads as text;
+    # `s.bytes()` encodes, a lone surrogate becoming U+FFFD's three bytes.
+    "text": ("Bytes", [], "Str"),
+    "bytes": ("Str", [], "Bytes"),
     # Integer division and modulo, named rather than defaulted (§0 keeps `/`
     # and `%` meaning what TypeScript means by them; these say what they do).
     # docs/arithmetic.md gives the definitions and the divergence they close.
@@ -2215,7 +2222,8 @@ def builtin_check(method: str, target_type: str | None, arg_types: list,
             raise RevlError(filename, line,
                             f"builtin `{method}` needs a Str/Bytes/List receiver, got `{render_type(target_type)}`",
                             hint=hint, fix=fix)
-        if family in ("List", "Str", "Int", "Int32", "Map", "Value") and thead != family:
+        if family in ("List", "Str", "Bytes", "Int", "Int32", "Map", "Value") \
+                and thead != family:
             raise RevlError(filename, line,
                             f"builtin `{method}` needs a {family} receiver, got `{render_type(target_type)}`")
     # `@elem` is the element/value parameter: a List's single argument for

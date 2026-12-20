@@ -336,6 +336,9 @@ _BUILTIN_METHODS = {
     # Both-ends whitespace strip over exactly the `is_space` set (issue #3361,
     # docs/stdlib-2.0.md §Str.trim): Str-only, no argument, Str result.
     "trim": 0,
+    # The UTF-8 pair between text and bytes (issue #3540, docs/stdlib-2.0.md
+    # §Bytes.text): `Bytes.text()` decodes, `Str.bytes()` encodes.
+    "text": 0, "bytes": 0,
     # Integer division and modulo. `/` and `%` keep the meaning TypeScript
     # gives them (§0); these name what they do, so no tier has to guess and
     # none can quietly pick its host's convention (docs/arithmetic.md).
@@ -5299,7 +5302,9 @@ def _route_response_ir(returns: str | None, types: dict, refuse, where: str) -> 
 
     `T` -> `{"kind": "plain", "type": T}` (200, or 204 for `Unit`);
     `Result[T, ApiError]` -> `{"kind": "result", "ok": T}` (Ok 200, Err status);
-    `Response` -> `{"kind": "response"}` (the handler owns the wire).
+    `Response` -> `{"kind": "response"}` (the handler owns the wire);
+    `RawResponse` -> `{"kind": "raw_response"}` (the handler owns the wire AND
+    the content type, and the body is bytes, issue #3540).
     A `Result[T, E]` with `E != ApiError` is a compile refusal: an error a client
     can act on needs a status."""
     stripped = strip_qualifiers(returns) if returns else None
@@ -5307,6 +5312,8 @@ def _route_response_ir(returns: str | None, types: dict, refuse, where: str) -> 
         return {"kind": "plain", "type": "Unit"}
     if stripped == "Response":
         return {"kind": "response"}
+    if stripped == "RawResponse":
+        return {"kind": "raw_response"}
     head, args = _schema_parse_type(stripped)
     if head == "Result" and len(args) == 2:
         ok_type, err_type = args
