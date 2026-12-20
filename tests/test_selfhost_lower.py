@@ -7946,6 +7946,33 @@ def test_the_call_and_signature_layer_reaches_a_module_fn_body(admit):
         assert admit(src) == expected, src
 
 
+def test_index_of_takes_an_optional_start_index(admit):
+    """Issue #3512: `indexOf(v, from)` is the one builtin row with an optional
+    trailing argument. The twin admits it on a Str and on a List receiver,
+    refuses a non-Int start index, a Bytes receiver and a third argument, each
+    with the reference's text."""
+    for ok in ('fn f(s: Str, i: Int) -> Int { return s.indexOf(".", i + 1) }\n',
+               "fn f(xs: List[Int], i: Int) -> Int { return xs.indexOf(1, i) }\n",
+               'fn f(s: Str) -> Int { return s.indexOf(".") }\n'):
+        assert _ref(ok) == ("", ""), ok
+        assert admit(ok) == "", ok
+    cases = [
+        ('fn f(s: Str) -> Int { return s.indexOf("a", "b") }\n',
+         "T1|builtin `indexOf` argument expects `Int`, got `Str`"),
+        ("fn f(b: Bytes) -> Int { return b.indexOf(1, 0) }\n",
+         "T1|builtin `indexOf` takes a start index only on a Str or List "
+         "receiver, got `Bytes`"),
+        ('fn f(s: Str) -> Int { return s.indexOf("a", 1, 2) }\n',
+         "TYPE|builtin `indexOf` takes 1 or 2 argument(s), 3 given"),
+        ("fn f(s: Str) -> Int { return s.indexOf() }\n",
+         "TYPE|builtin `indexOf` takes 1 or 2 argument(s), 0 given"),
+    ]
+    for src, expected in cases:
+        ref_tag, ref_msg = _ref(src)
+        assert f"{ref_tag}|{ref_msg}" == expected, f"the probe drifted:\n{src}"
+        assert admit(src) == expected, src
+
+
 def test_a_defaulted_parameter_list_is_marked_sigd_so_its_arity_is_not_counted(admit):
     """A signature carrying a DEFAULT (item 187) builds a `sigd` row and its
     arity window is never counted: a call omitting the default must not be

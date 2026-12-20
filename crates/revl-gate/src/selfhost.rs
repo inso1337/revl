@@ -5274,7 +5274,7 @@ fn module_header(version: i64) -> Vec<String> {
 }
 
 fn stdlib_helpers() -> Vec<String> {
-    return vec![String::from("trait RevlStrOps {"), String::from("    fn revl_length(&self) -> i64;"), String::from("    fn revl_slice(&self, a: i64, b: i64) -> String;"), String::from("    fn revl_index_of(&self, needle: &str) -> i64;"), String::from("    fn revl_concat(&self, other: &str) -> String;"), String::from("    fn revl_split(&self, sep: &str) -> Vec<String>;"), String::from("    fn revl_repeat(&self, n: i64) -> String;"), String::from("    fn revl_starts_with(&self, prefix: &str) -> bool;"), String::from("    fn revl_ends_with(&self, suffix: &str) -> bool;"), String::from("}"), String::from("impl RevlStrOps for str {"), String::from("    fn revl_length(&self) -> i64 { self.chars().count() as i64 }"), String::from("    fn revl_slice(&self, a: i64, b: i64) -> String {"), String::from("        // JS/Python slice: a negative bound counts from the end, then"), String::from("        // both bounds clamp into range (docs/stdlib-2.0.md §slice)."), String::from("        let n = self.chars().count() as i64;"), String::from("        let a2 = { let x = if a < 0 { a + n } else { a }; x.max(0).min(n) };"), String::from("        let b2 = { let x = if b < 0 { b + n } else { b }; x.max(0).min(n).max(a2) };"), String::from("        self.chars().skip(a2 as usize).take((b2 - a2) as usize).collect()"), String::from("    }"), String::from("    fn revl_index_of(&self, needle: &str) -> i64 {"), String::from("        match self.find(needle) {"), String::from("            Some(b) => self[..b].chars().count() as i64,"), String::from("            None => -1,"), String::from("        }"), String::from("    }"), String::from("    fn revl_concat(&self, other: &str) -> String { format!(\"{}{}\", self, other) }"), String::from("    fn revl_split(&self, sep: &str) -> Vec<String> {"), String::from("        if sep.is_empty() {"), String::from("            self.chars().map(|c| c.to_string()).collect()"), String::from("        } else {"), String::from("            self.split(sep).map(|s| s.to_string()).collect()"), String::from("        }"), String::from("    }"), String::from("    fn revl_repeat(&self, n: i64) -> String { self.repeat(n.max(0) as usize) }"), String::from("    fn revl_starts_with(&self, prefix: &str) -> bool { self.starts_with(prefix) }"), String::from("    fn revl_ends_with(&self, suffix: &str) -> bool { self.ends_with(suffix) }"), String::from("}"), String::from("trait RevlStrListOps {"), String::from("    fn revl_join(&self, sep: &str) -> String;"), String::from("}"), String::from("impl RevlStrListOps for Vec<String> {"), String::from("    fn revl_join(&self, sep: &str) -> String { self.join(sep) }"), String::from("}"), String::from("impl RevlStrListOps for [String] {"), String::from("    fn revl_join(&self, sep: &str) -> String { self.join(sep) }"), String::from("}"), String::from("trait RevlListOps<T> {"), String::from("    fn revl_length(&self) -> i64;"), String::from("    fn revl_slice(&self, a: i64, b: i64) -> Vec<T>;"), String::from("    fn revl_concat(&self, other: &Vec<T>) -> Vec<T>;"), String::from("    fn revl_push(&self, item: T) -> Vec<T>;"), String::from("}"), String::from("trait RevlListSearchOps<T> {"), String::from("    fn revl_index_of(&self, needle: &T) -> i64;"), String::from("}"), String::from("impl<T: Clone> RevlListOps<T> for Vec<T> {"), String::from("    fn revl_length(&self) -> i64 { self.len() as i64 }"), String::from("    fn revl_slice(&self, a: i64, b: i64) -> Vec<T> {"), String::from("        // JS/Python slice: a negative bound counts from the end, then"), String::from("        // both bounds clamp into range, never panic (docs §slice)."), String::from("        let len = self.len() as i64;"), String::from("        let a2 = { let x = if a < 0 { a + len } else { a }; x.max(0).min(len) as usize };"), String::from("        let b2 = { let x = if b < 0 { b + len } else { b }; (x.max(0).min(len) as usize).max(a2) };"), String::from("        self[a2..b2].to_vec()"), String::from("    }"), String::from("    fn revl_concat(&self, other: &Vec<T>) -> Vec<T> {"), String::from("        let mut _v = self.clone(); _v.extend(other.iter().cloned()); _v"), String::from("    }"), String::from("    fn revl_push(&self, item: T) -> Vec<T> {"), String::from("        let mut _v = self.clone(); _v.push(item); _v"), String::from("    }"), String::from("}"), String::from("impl<T: Clone + PartialEq> RevlListSearchOps<T> for Vec<T> {"), String::from("    fn revl_index_of(&self, needle: &T) -> i64 {"), String::from("        self.iter().position(|x| x == needle).map(|i| i as i64).unwrap_or(-1)"), String::from("    }"), String::from("}"), String::from("impl<T: Clone> RevlListOps<T> for [T] {"), String::from("    fn revl_length(&self) -> i64 { self.len() as i64 }"), String::from("    fn revl_slice(&self, a: i64, b: i64) -> Vec<T> {"), String::from("        // JS/Python slice: negative bounds count from the end (docs §slice)."), String::from("        let len = self.len() as i64;"), String::from("        let a2 = { let x = if a < 0 { a + len } else { a }; x.max(0).min(len) as usize };"), String::from("        let b2 = { let x = if b < 0 { b + len } else { b }; (x.max(0).min(len) as usize).max(a2) };"), String::from("        self[a2..b2].to_vec()"), String::from("    }"), String::from("    fn revl_concat(&self, other: &Vec<T>) -> Vec<T> { let mut out = self.to_vec(); out.extend(other.iter().cloned()); out }"), String::from("    fn revl_push(&self, item: T) -> Vec<T> { let mut out = self.to_vec(); out.push(item); out }"), String::from("}"), String::from("impl<T: Clone + PartialEq> RevlListSearchOps<T> for [T] {"), String::from("    fn revl_index_of(&self, needle: &T) -> i64 { self.iter().position(|x| x == needle).map_or(-1, |i| i as i64) }"), String::from("}")];
+    return vec![String::from("trait RevlStrOps {"), String::from("    fn revl_length(&self) -> i64;"), String::from("    fn revl_slice(&self, a: i64, b: i64) -> String;"), String::from("    fn revl_index_of(&self, needle: &str) -> i64;"), String::from("    fn revl_index_from(&self, needle: &str, from: i64) -> i64;"), String::from("    fn revl_concat(&self, other: &str) -> String;"), String::from("    fn revl_split(&self, sep: &str) -> Vec<String>;"), String::from("    fn revl_repeat(&self, n: i64) -> String;"), String::from("    fn revl_starts_with(&self, prefix: &str) -> bool;"), String::from("    fn revl_ends_with(&self, suffix: &str) -> bool;"), String::from("}"), String::from("impl RevlStrOps for str {"), String::from("    fn revl_length(&self) -> i64 { self.chars().count() as i64 }"), String::from("    fn revl_slice(&self, a: i64, b: i64) -> String {"), String::from("        // JS/Python slice: a negative bound counts from the end, then"), String::from("        // both bounds clamp into range (docs/stdlib-2.0.md §slice)."), String::from("        let n = self.chars().count() as i64;"), String::from("        let a2 = { let x = if a < 0 { a + n } else { a }; x.max(0).min(n) };"), String::from("        let b2 = { let x = if b < 0 { b + n } else { b }; x.max(0).min(n).max(a2) };"), String::from("        self.chars().skip(a2 as usize).take((b2 - a2) as usize).collect()"), String::from("    }"), String::from("    fn revl_index_of(&self, needle: &str) -> i64 {"), String::from("        match self.find(needle) {"), String::from("            Some(b) => self[..b].chars().count() as i64,"), String::from("            None => -1,"), String::from("        }"), String::from("    }"), String::from("    fn revl_index_from(&self, needle: &str, from: i64) -> i64 {"), String::from("        let k = from.max(0) as usize;"), String::from("        let (cp, b) = match self.char_indices().nth(k) {"), String::from("            Some((b, _)) => (k, b),"), String::from("            None => (self.chars().count(), self.len()),"), String::from("        };"), String::from("        match self[b..].find(needle) {"), String::from("            Some(at) => (cp + self[b..b + at].chars().count()) as i64,"), String::from("            None => -1,"), String::from("        }"), String::from("    }"), String::from("    fn revl_concat(&self, other: &str) -> String { format!(\"{}{}\", self, other) }"), String::from("    fn revl_split(&self, sep: &str) -> Vec<String> {"), String::from("        if sep.is_empty() {"), String::from("            self.chars().map(|c| c.to_string()).collect()"), String::from("        } else {"), String::from("            self.split(sep).map(|s| s.to_string()).collect()"), String::from("        }"), String::from("    }"), String::from("    fn revl_repeat(&self, n: i64) -> String { self.repeat(n.max(0) as usize) }"), String::from("    fn revl_starts_with(&self, prefix: &str) -> bool { self.starts_with(prefix) }"), String::from("    fn revl_ends_with(&self, suffix: &str) -> bool { self.ends_with(suffix) }"), String::from("}"), String::from("trait RevlStrListOps {"), String::from("    fn revl_join(&self, sep: &str) -> String;"), String::from("}"), String::from("impl RevlStrListOps for Vec<String> {"), String::from("    fn revl_join(&self, sep: &str) -> String { self.join(sep) }"), String::from("}"), String::from("impl RevlStrListOps for [String] {"), String::from("    fn revl_join(&self, sep: &str) -> String { self.join(sep) }"), String::from("}"), String::from("trait RevlListOps<T> {"), String::from("    fn revl_length(&self) -> i64;"), String::from("    fn revl_slice(&self, a: i64, b: i64) -> Vec<T>;"), String::from("    fn revl_concat(&self, other: &Vec<T>) -> Vec<T>;"), String::from("    fn revl_push(&self, item: T) -> Vec<T>;"), String::from("}"), String::from("trait RevlListSearchOps<T> {"), String::from("    fn revl_index_of(&self, needle: &T) -> i64;"), String::from("    fn revl_index_from(&self, needle: &T, from: i64) -> i64;"), String::from("}"), String::from("impl<T: Clone> RevlListOps<T> for Vec<T> {"), String::from("    fn revl_length(&self) -> i64 { self.len() as i64 }"), String::from("    fn revl_slice(&self, a: i64, b: i64) -> Vec<T> {"), String::from("        // JS/Python slice: a negative bound counts from the end, then"), String::from("        // both bounds clamp into range, never panic (docs §slice)."), String::from("        let len = self.len() as i64;"), String::from("        let a2 = { let x = if a < 0 { a + len } else { a }; x.max(0).min(len) as usize };"), String::from("        let b2 = { let x = if b < 0 { b + len } else { b }; (x.max(0).min(len) as usize).max(a2) };"), String::from("        self[a2..b2].to_vec()"), String::from("    }"), String::from("    fn revl_concat(&self, other: &Vec<T>) -> Vec<T> {"), String::from("        let mut _v = self.clone(); _v.extend(other.iter().cloned()); _v"), String::from("    }"), String::from("    fn revl_push(&self, item: T) -> Vec<T> {"), String::from("        let mut _v = self.clone(); _v.push(item); _v"), String::from("    }"), String::from("}"), String::from("impl<T: Clone + PartialEq> RevlListSearchOps<T> for Vec<T> {"), String::from("    fn revl_index_of(&self, needle: &T) -> i64 {"), String::from("        self.iter().position(|x| x == needle).map(|i| i as i64).unwrap_or(-1)"), String::from("    }"), String::from("    fn revl_index_from(&self, needle: &T, from: i64) -> i64 {"), String::from("        let k = (from.max(0) as usize).min(self.len());"), String::from("        self[k..].iter().position(|x| x == needle).map_or(-1, |i| (k + i) as i64)"), String::from("    }"), String::from("}"), String::from("impl<T: Clone> RevlListOps<T> for [T] {"), String::from("    fn revl_length(&self) -> i64 { self.len() as i64 }"), String::from("    fn revl_slice(&self, a: i64, b: i64) -> Vec<T> {"), String::from("        // JS/Python slice: negative bounds count from the end (docs §slice)."), String::from("        let len = self.len() as i64;"), String::from("        let a2 = { let x = if a < 0 { a + len } else { a }; x.max(0).min(len) as usize };"), String::from("        let b2 = { let x = if b < 0 { b + len } else { b }; (x.max(0).min(len) as usize).max(a2) };"), String::from("        self[a2..b2].to_vec()"), String::from("    }"), String::from("    fn revl_concat(&self, other: &Vec<T>) -> Vec<T> { let mut out = self.to_vec(); out.extend(other.iter().cloned()); out }"), String::from("    fn revl_push(&self, item: T) -> Vec<T> { let mut out = self.to_vec(); out.push(item); out }"), String::from("}"), String::from("impl<T: Clone + PartialEq> RevlListSearchOps<T> for [T] {"), String::from("    fn revl_index_of(&self, needle: &T) -> i64 { self.iter().position(|x| x == needle).map_or(-1, |i| i as i64) }"), String::from("    fn revl_index_from(&self, needle: &T, from: i64) -> i64 {"), String::from("        let k = (from.max(0) as usize).min(self.len());"), String::from("        self[k..].iter().position(|x| x == needle).map_or(-1, |i| (k + i) as i64)"), String::from("    }"), String::from("}")];
 }
 
 fn uses_stdlib(ir: Value) -> bool {
@@ -20207,7 +20207,7 @@ fn tk_bsig_params(m: &str) -> Vec<String> {
         return vec![String::from("@self")];
     }
     if (m == "indexOf") {
-        return vec![String::from("@member")];
+        return vec![String::from("@member"), String::from("Int")];
     }
     if ((((m == "split") || (m == "join")) || (m == "startsWith")) || (m == "endsWith")) {
         return vec![String::from("Str")];
@@ -20226,6 +20226,25 @@ fn tk_bsig_params(m: &str) -> Vec<String> {
 
 fn tk_builtin_arity(m: &str) -> i64 {
     return tk_bsig_params(m).revl_length();
+}
+
+fn tk_builtin_arity_min(m: &str) -> i64 {
+    return if (m == "indexOf") { 1i64 } else { tk_builtin_arity(m) };
+}
+
+fn tk_arity_text(m: &str) -> String {
+    let lo = tk_builtin_arity_min(m);
+    let hi = tk_builtin_arity(m);
+    if (lo == hi) {
+        return (hi).to_string();
+    }
+    let mut out = (lo).to_string();
+    let mut k = (lo).checked_add(1i64).expect("revl: Int overflow");
+    while (k <= hi) {
+        out = (out.revl_concat(" or ")).revl_concat(&(k).to_string());
+        k = (k).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return out;
 }
 
 fn tk_sized_head(h: &str) -> bool {
@@ -20327,6 +20346,9 @@ fn tk_builtin_check(method: &str, recv: String, argTys: &[String], env: &[Bind])
     }
     if (tk_family_pinned(&fam) && (th0 != fam)) {
         return tk_no("TYPE", &((((((String::from("builtin `").revl_concat(&method)).revl_concat("` needs a ")).revl_concat(&fam)).revl_concat(" receiver, got `")).revl_concat(&tk_render(recv))).revl_concat("`")));
+    }
+    if (((method == "indexOf") && (argTys.revl_length() == 2i64)) && (th0 == "Bytes")) {
+        return tk_no("T1", &((String::from("builtin `indexOf` takes a start index only on a Str or List receiver, got `").revl_concat(&tk_render(recv))).revl_concat("`")));
     }
     let specs = tk_bsig_params(method);
     let mut self__ = recv.clone();
@@ -20809,9 +20831,8 @@ fn tk_low_method(c: CallN, env: Vec<Bind>) -> String {
     if (!tk_low_stdlib_proven(recv.clone())) {
         return String::from("");
     }
-    let arity = tk_builtin_arity(&f.name);
-    if (c.args.revl_length() != arity) {
-        return tagged("TYPE", &((((((String::from("builtin `").revl_concat(&f.name)).revl_concat("` takes ")).revl_concat(&(arity).to_string())).revl_concat(" argument(s), ")).revl_concat(&((c.args.revl_length())).to_string())).revl_concat(" given")));
+    if ((c.args.revl_length() < tk_builtin_arity_min(&f.name)) || (c.args.revl_length() > tk_builtin_arity(&f.name))) {
+        return tagged("TYPE", &((((((String::from("builtin `").revl_concat(&f.name)).revl_concat("` takes ")).revl_concat(&tk_arity_text(&f.name))).revl_concat(" argument(s), ")).revl_concat(&((c.args.revl_length())).to_string())).revl_concat(" given")));
     }
     if ((tk_divides_by(&f.name) && (c.args.revl_length() > 0i64)) && tk_is_zero_lit((c.args)[(0i64) as usize].clone())) {
         return tagged("TYPE", &((String::from("`").revl_concat(&f.name)).revl_concat("` by a literal zero is undefined")));
@@ -40116,25 +40137,32 @@ fn render_builtin(node: Value, ctx_: RsCtx) -> String {
     if str_readonly_arg_builtin(method.clone()) {
         let recv_type = v3_infer_type(target_node.clone(), ctx_.clone());
         let mut refs: Vec<String> = vec![];
+        let mut arg_i = 0i64;
         for a in args.clone() {
+            arg_i = (arg_i).checked_add(1i64).expect("revl: Int overflow");
             let mut r = render_expr(a.clone(), ctx_.clone());
             let iplace = strip_index_clone(a.clone(), r.clone());
             if (iplace != "") {
                 r = iplace.clone();
             }
-            if (((method == "indexOf") && (recv_type != "Str")) && ctx_.bp.contains_key(&ref_name(a.clone()))) {
+            let by_value = ((method == "indexOf") && (arg_i == 2i64));
+            if ((((!by_value) && (method == "indexOf")) && (recv_type != "Str")) && ctx_.bp.contains_key(&ref_name(a.clone()))) {
                 r = format!("{}.to_string()", r);
             }
             let lit = borrowed_str_lit(a.clone());
-            if ((lit != "") && ((method != "indexOf") || (recv_type == "Str"))) {
-                refs.push(lit.clone());
+            if by_value {
+                refs.push(r.clone());
             } else {
-                refs.push(format!("&{}", r));
+                if ((lit != "") && ((method != "indexOf") || (recv_type == "Str"))) {
+                    refs.push(lit.clone());
+                } else {
+                    refs.push(format!("&{}", r));
+                }
             }
         }
         let mut helper = method.clone();
         if (method == "indexOf") {
-            helper = String::from("index_of");
+            helper = if (args.revl_length() == 2i64) { String::from("index_from") } else { String::from("index_of") };
         }
         if (method == "startsWith") {
             helper = String::from("starts_with");
@@ -42527,6 +42555,10 @@ pub fn contains(s: String, sub: String) -> bool {
 
 pub fn index_of(s: String, sub: String) -> i64 {
     return s.revl_index_of(&sub);
+}
+
+pub fn index_of_from(s: String, sub: String, from: i64) -> i64 {
+    return s.revl_index_from(&sub, from);
 }
 
 pub fn last_index_of(s: String, sub: String) -> i64 {
@@ -48080,6 +48112,7 @@ trait RevlStrOps {
     fn revl_length(&self) -> i64;
     fn revl_slice(&self, a: i64, b: i64) -> String;
     fn revl_index_of(&self, needle: &str) -> i64;
+    fn revl_index_from(&self, needle: &str, from: i64) -> i64;
     fn revl_concat(&self, other: &str) -> String;
     fn revl_split(&self, sep: &str) -> Vec<String>;
     fn revl_repeat(&self, n: i64) -> String;
@@ -48099,6 +48132,17 @@ impl RevlStrOps for str {
     fn revl_index_of(&self, needle: &str) -> i64 {
         match self.find(needle) {
             Some(b) => self[..b].chars().count() as i64,
+            None => -1,
+        }
+    }
+    fn revl_index_from(&self, needle: &str, from: i64) -> i64 {
+        let k = from.max(0) as usize;
+        let (cp, b) = match self.char_indices().nth(k) {
+            Some((b, _)) => (k, b),
+            None => (self.chars().count(), self.len()),
+        };
+        match self[b..].find(needle) {
+            Some(at) => (cp + self[b..b + at].chars().count()) as i64,
             None => -1,
         }
     }
@@ -48131,6 +48175,7 @@ trait RevlListOps<T> {
 }
 trait RevlListSearchOps<T> {
     fn revl_index_of(&self, needle: &T) -> i64;
+    fn revl_index_from(&self, needle: &T, from: i64) -> i64;
 }
 impl<T: Clone> RevlListOps<T> for Vec<T> {
     fn revl_length(&self) -> i64 { self.len() as i64 }
@@ -48153,6 +48198,10 @@ impl<T: Clone + PartialEq> RevlListSearchOps<T> for Vec<T> {
     fn revl_index_of(&self, needle: &T) -> i64 {
         self.iter().position(|x| x == needle).map(|i| i as i64).unwrap_or(-1)
     }
+    fn revl_index_from(&self, needle: &T, from: i64) -> i64 {
+        let k = (from.max(0) as usize).min(self.len());
+        self[k..].iter().position(|x| x == needle).map_or(-1, |i| (k + i) as i64)
+    }
 }
 impl<T: Clone> RevlListOps<T> for [T] {
     fn revl_length(&self) -> i64 { self.len() as i64 }
@@ -48168,4 +48217,8 @@ impl<T: Clone> RevlListOps<T> for [T] {
 }
 impl<T: Clone + PartialEq> RevlListSearchOps<T> for [T] {
     fn revl_index_of(&self, needle: &T) -> i64 { self.iter().position(|x| x == needle).map_or(-1, |i| i as i64) }
+    fn revl_index_from(&self, needle: &T, from: i64) -> i64 {
+        let k = (from.max(0) as usize).min(self.len());
+        self[k..].iter().position(|x| x == needle).map_or(-1, |i| (k + i) as i64)
+    }
 }

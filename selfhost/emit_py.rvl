@@ -591,6 +591,20 @@ fn uses_builtin_method(n: Any, name: Str) -> Bool {
   return false
 }
 
+// `_scan_uses`: an `indexOf(v, from)` (two arguments, issue #3512) pulls in
+// the clamping helper too.
+fn uses_index_from(n: Any) -> Bool {
+  let k = node_kind(n)
+  if ((k == "builtin" || k == "optcall") && value_str(value_field(n, "method")) == "indexOf"
+      && value_list(value_field(n, "args")).length() == 2) {
+    return true
+  }
+  for (c of value_children(n)) {
+    if (uses_index_from(c)) { return true }
+  }
+  return false
+}
+
 // issue #3426: does the IR add two Str with `+` (annotated `operands: "Str"`,
 // or unannotated — the only unannotated `+` the checker admits is Str-on-Str)?
 // The reference's `_scan_uses` `str_plus` flag; such a `+` renders `_revl_add`.
@@ -1935,6 +1949,19 @@ fn index_of_block() -> List[Str] {
   o = o.push("    if isinstance(v, str):")
   o = o.push("        return v.find(n)")
   o = o.push("    return v.index(n) if n in v else -1")
+  o = o.push("")
+  return o
+}
+
+// `indexOf(v, from)` (issue #3512): `from` clamps into [0, len(v)].
+fn index_from_block() -> List[Str] {
+  var o = []
+  o = o.push("def _revl_index_from(v, n, f):")
+  o = o.push("    \"\"\"First index of `n` at or after `f`, -1 when absent. `f` clamps into [0, len(v)], so an empty needle answers the clamped index.\"\"\"")
+  o = o.push("    f = min(max(f, 0), len(v))")
+  o = o.push("    if isinstance(v, str):")
+  o = o.push("        return v.find(n, f)")
+  o = o.push("    return next((i for i in range(f, len(v)) if v[i] == n), -1)")
   o = o.push("")
   return o
 }
@@ -5211,6 +5238,7 @@ pub fn emit_py_src(source_ir: Any) -> Str {
   if (uses_builtin_method(ir, "div_euclid")) { out = out.concat(div_euclid_block()) }
   if (uses_builtin_method(ir, "to_char")) { out = out.concat(to_char_block()) }
   if (uses_builtin_method(ir, "indexOf")) { out = out.concat(index_of_block()) }
+  if (uses_index_from(ir)) { out = out.concat(index_from_block()) }
   if (uses_builtin_method(ir, "split")) { out = out.concat(split_block()) }
   // issue #3426: the in-module bound-checked builders, in the reference's
   // order (checkers first, then one block per growing operation, each emitted

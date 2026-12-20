@@ -1092,6 +1092,8 @@ fn v3_builtin(method: Str, target: Str, args: List[Str], recv: Str) -> Str {
   if (method == "div_floor" || method == "div_euclid" || method == "mod") {
     return `<<UNSUPPORTED-int-arith:${method}>>`
   }
+  // `indexOf(v, from)` (issue #3512), `from` clamped in the helper
+  if (method == "indexOf" && args.length() == 2) { return `revlIndexFrom(${target}, ${args[0]}, ${args[1]})` }
   if (method == "indexOf") { return `revlIndexOf(${target}, ${args[0]})` }
   if (method == "split") { return `revlSplit(${target}, ${args[0]})` }
   if (method == "join") { return `revlJoin(${target}, ${args[0]})` }
@@ -3065,7 +3067,7 @@ fn stdlib_block_header() -> List[Str] {
 // The helper group ORDER of `_stdlib_helper_source` (first-declaration order),
 // which is the order `_emit_stdlib_helpers` emits the selected groups in.
 fn stdlib_group_names() -> List[Str] {
-  return ["revlLength", "revlSlice", "revlIndexOf", "revlCharAt", "revlCharCodeAt", "revlConcat", "revlPush", "revlSplit", "revlJoin", "revlRepeat", "revlParseInt", "revlMapSet", "revlMapGet", "revlMapHas", "revlStrCmp", "revlMapRemove", "revlMapKeys", "revlAdd", "revlSub", "revlMul", "revlNeg", "revlToInt32", "revlDivTrunc"]
+  return ["revlLength", "revlSlice", "revlIndexOf", "revlIndexFrom", "revlCharAt", "revlCharCodeAt", "revlConcat", "revlPush", "revlSplit", "revlJoin", "revlRepeat", "revlParseInt", "revlMapSet", "revlMapGet", "revlMapHas", "revlStrCmp", "revlMapRemove", "revlMapKeys", "revlAdd", "revlSub", "revlMul", "revlNeg", "revlToInt32", "revlDivTrunc"]
 }
 
 // Each group VERBATIM (its own leading comment lines ride with it, so a group
@@ -3116,6 +3118,23 @@ fn stdlib_group_lines(name: Str) -> List[Str] {
       "    return i < 0 ? -1 : s.codePointCount(0, i);",
       "}",
       "private static <T> long revlIndexOf(java.util.List<T> xs, T v) { return xs.indexOf(v); }",
+    ]
+  }
+  if (name == "revlIndexFrom") {
+    return [
+      "// indexOf(v, from) (issue #3512): `from` is a code-point (Str) or element",
+      "// (List) index clamped into [0, length]; the answer indexes the whole.",
+      "private static long revlIndexFrom(String s, String needle, long from) {",
+      "    int k = (int) Math.min(Math.max(from, 0L), (long) s.codePointCount(0, s.length()));",
+      "    int off = s.offsetByCodePoints(0, k);",
+      "    int i = s.indexOf(needle, off);",
+      "    return i < 0 ? -1 : k + s.codePointCount(off, i);",
+      "}",
+      "private static <T> long revlIndexFrom(java.util.List<T> xs, T v, long from) {",
+      "    int k = (int) Math.min(Math.max(from, 0L), (long) xs.size());",
+      "    int i = xs.subList(k, xs.size()).indexOf(v);",
+      "    return i < 0 ? -1 : k + i;",
+      "}",
     ]
   }
   if (name == "revlCharAt") {

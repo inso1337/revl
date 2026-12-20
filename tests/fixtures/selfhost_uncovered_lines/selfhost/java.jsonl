@@ -204,8 +204,6 @@
 
 ["function", "selfhost-emit-java-rvl-stdlib-block-header-stdlib", "stdlib_block_header", 1, 1]
 
-["function", "selfhost-emit-java-rvl-stdlib-block-header-stdlib", "stdlib_group_names", 1, 1]
-
 ["reason", "selfhost-emit-java-rvl-stdlib-group-lines-the", "selfhost/emit_java.rvl::stdlib_group_lines: the residual statement is the trailing empty-list return, reached only by a helper name outside the seventeen groups. `stdlib_group_names` is the only source of that argument, so no caller can spell one."]
 
 ["function", "selfhost-emit-java-rvl-stdlib-group-lines-the", "stdlib_group_lines", 1, 1]

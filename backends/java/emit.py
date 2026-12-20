@@ -1646,6 +1646,9 @@ def _v3_builtin(method: object, target: str, args: list[str],
     if method == "mod":
         return f"revlMod({target}, {args[0]})"
     if method == "indexOf":
+        if len(args) == 2:
+            # `indexOf(v, from)` (issue #3512), `from` clamped in the helper
+            return f"revlIndexFrom({target}, {args[0]}, {args[1]})"
         return f"revlIndexOf({target}, {args[0]})"
     if method == "split":
         return f"revlSplit({target}, {args[0]})"
@@ -1760,6 +1763,19 @@ def _stdlib_helper_source() -> list[str]:
         "    return i < 0 ? -1 : s.codePointCount(0, i);",
         "}",
         "private static <T> long revlIndexOf(java.util.List<T> xs, T v) { return xs.indexOf(v); }",
+        "// indexOf(v, from) (issue #3512): `from` is a code-point (Str) or element",
+        "// (List) index clamped into [0, length]; the answer indexes the whole.",
+        "private static long revlIndexFrom(String s, String needle, long from) {",
+        "    int k = (int) Math.min(Math.max(from, 0L), (long) s.codePointCount(0, s.length()));",
+        "    int off = s.offsetByCodePoints(0, k);",
+        "    int i = s.indexOf(needle, off);",
+        "    return i < 0 ? -1 : k + s.codePointCount(off, i);",
+        "}",
+        "private static <T> long revlIndexFrom(java.util.List<T> xs, T v, long from) {",
+        "    int k = (int) Math.min(Math.max(from, 0L), (long) xs.size());",
+        "    int i = xs.subList(k, xs.size()).indexOf(v);",
+        "    return i < 0 ? -1 : k + i;",
+        "}",
         "// charAt/charCodeAt are Str-only; the index and the returned scalar",
         "// are code points, not UTF-16 units (docs/strings.md). An index",
         "// outside `0 <= i < length()` FAULTS, as it does on every tier",
