@@ -3182,46 +3182,7 @@ class _ComponentEmitter:
             return _list_index(expr.get("target"), self._expr(expr.get("target"), where),
                                idx, self._expr(idx, where))
         if kind == "bin":
-            if expr.get("op") == "??":
-                # `x ?? d`: `Opt[T]` is represented as `T | None` at runtime
-                # (matching the TS backend's `T | undefined` shape). The left
-                # operand is evaluated ONCE; see `_opt_bind`.
-                left = expr.get("left")
-                rhs = self._expr(expr.get("right"), where)
-                binder, reader = _opt_bind(expr, left, self._expr(left, where))
-                if binder == f"({reader})":
-                    return f"({rhs} if {reader} is None else {reader})"
-                return f"({reader} if {binder} is not None else {rhs})"
-            # A component body is a second renderer on this tier, so an
-            # annotated `+ - * / %` here has to reach the SAME rendering a
-            # module `fn` gets: `_annotated_bin` is that one rendering
-            # (issue #2198). Spelling these with the host operator is what
-            # made `config.a % config.b` come back as python's floored `1`
-            # in a `provide` method and the truncated `-1` in a `fn`.
-            annotated = _annotated_bin(expr, lambda n: self._expr(n, where))
-            if annotated is not None:
-                return annotated
-            if expr.get("op") in ("&", "|", "^"):
-                # Int32 bitwise AND/OR/XOR (item 366), same rendering as the
-                # module-level `_expr` (issue #3866): for operands already in
-                # i32 range, python's `&`/`|`/`^` produce an in-range result,
-                # so no re-wrap is needed.
-                return (f"({self._expr(expr.get('left'), where)} {expr.get('op')} "
-                        f"{self._expr(expr.get('right'), where)})")
-            if expr.get("op") == ">>":
-                # Arithmetic (sign-extending) right shift; the count is taken
-                # mod 32 (`& 31`), matching wasm/JS (issue #3866).
-                return (f"({self._expr(expr.get('left'), where)} >> "
-                        f"({self._expr(expr.get('right'), where)} & 31))")
-            if expr.get("op") == "<<":
-                # Left shift wraps into 32-bit two's complement (a bit op, no
-                # trap): the count is taken mod 32 and the result re-wrapped.
-                return (f"_revl_i32_wrap({self._expr(expr.get('left'), where)} << "
-                        f"({self._expr(expr.get('right'), where)} & 31))")
-            op = _PY_BIN_OPS.get(expr.get("op"))
-            if op is None:
-                raise EmitError(f"{where}: unsupported binary operator {expr.get('op')!r}")
-            return f"({self._expr(expr.get('left'), where)} {op} {self._expr(expr.get('right'), where)})"
+            return _binop(expr, lambda n: self._expr(n, where), where)
         if kind == "un":
             if expr.get("op") == "!":
                 return f"(not {self._expr(expr.get('operand'), where)})"
@@ -4993,6 +4954,62 @@ _PY_BIN_OPS = {
     "&&": "and", "||": "or",
 }
 
+def _binop(node: dict, render, where: str | None = None) -> str:
+    """Render one `bin` node: THE binary-operator rendering of this tier.
+
+    Both expression renderers call it (the module-level `_expr` for a `fn`
+    body and `_ComponentEmitter._expr` for a component body), each passing its
+    own child renderer as `render`, so recursion and the component renderer's
+    `where` label stay with the caller. `where`, when given, prefixes the
+    unsupported-operator error.
+    """
+    op = node.get("op")
+    if op == "??":
+        # `x ?? d`: `Opt[T]` is represented as `T | None` at runtime
+        # (matching the TS backend's `T | undefined` shape). The left
+        # operand is evaluated ONCE; see `_opt_bind`.
+        left = node.get("left")
+        rhs = render(node.get("right"))
+        binder, reader = _opt_bind(node, left, render(left))
+        if binder == f"({reader})":
+            # a bare local/literal: re-reading it is free and observable
+            # only as the same value, so keep the plain spelling
+            return f"({rhs} if {reader} is None else {reader})"
+        # the walrus binds in the presence test, which a conditional
+        # expression evaluates FIRST, so the `then` branch reads a value
+        # the operand produced exactly once
+        return f"({reader} if {binder} is not None else {rhs})"
+    # Every annotated arithmetic node is rendered here for both renderers, so
+    # a `fn` body and a `provide`-method body cannot disagree about
+    # `+ - * / %` again (issue #2198): spelling these with the host operator
+    # is what made `config.a % config.b` come back as python's floored `1`
+    # in a `provide` method and the truncated `-1` in a `fn`.
+    annotated = _annotated_bin(node, render)
+    if annotated is not None:
+        return annotated
+    if op in ("&", "|", "^"):
+        # Int32 bitwise AND/OR/XOR (item 366). These are bit patterns, not
+        # arithmetic, so they never trap. python's ints are signed and, for
+        # two operands already in i32 range, `&`/`|`/`^` produce a result
+        # that is also in i32 range (the sign bit propagates consistently
+        # in python's two's-complement view), so no re-wrap is needed.
+        return f"({render(node.get('left'))} {op} {render(node.get('right'))})"
+    if op == ">>":
+        # Arithmetic (sign-extending) right shift; the count is taken mod
+        # 32 (`& 31`), matching wasm/JS. python `>>` is arithmetic and the
+        # magnitude only shrinks, so the result stays in i32 range.
+        return f"({render(node.get('left'))} >> ({render(node.get('right'))} & 31))"
+    if op == "<<":
+        # Left shift wraps into 32-bit two's complement (a bit op, no
+        # trap): the count is taken mod 32 and the result is re-wrapped.
+        return (f"_revl_i32_wrap({render(node.get('left'))} << "
+                f"({render(node.get('right'))} & 31))")
+    py_op = _PY_BIN_OPS.get(op)
+    if py_op is None:
+        prefix = f"{where}: " if where is not None else ""
+        raise EmitError(f"{prefix}unsupported binary operator {op!r}")
+    return f"({render(node.get('left'))} {py_op} {render(node.get('right'))})"
+
 
 def _split_fn_type(name: str) -> tuple[list[str], str] | None:
     """`"(Int, Str) -> Bool"` -> `(["Int", "Str"], "Bool")`, else None.
@@ -5597,48 +5614,7 @@ def _expr(node: dict) -> str:
         # site for a keyword-named local's *use* (item 165).
         return _mangle(name)
     if kind == "bin":
-        if node["op"] == "??":
-            left = node["left"]
-            rhs = _expr(node["right"])
-            binder, reader = _opt_bind(node, left, _expr(left))
-            if binder == f"({reader})":
-                # a bare local/literal: re-reading it is free and observable
-                # only as the same value, so keep the plain spelling
-                return f"({rhs} if {reader} is None else {reader})"
-            # the walrus binds in the presence test, which a conditional
-            # expression evaluates FIRST, so the `then` branch reads a value
-            # the operand produced exactly once
-            return f"({reader} if {binder} is not None else {rhs})"
-        # Every annotated arithmetic node is rendered by the ONE function the
-        # component renderer calls too (`_annotated_bin`), so a `fn` body and a
-        # `provide`-method body cannot disagree about `+ - * / %` again
-        # (issue #2198).
-        annotated = _annotated_bin(node, _expr)
-        if annotated is not None:
-            return annotated
-        if node["op"] in ("&", "|", "^"):
-            # Int32 bitwise AND/OR/XOR (item 366). These are bit patterns, not
-            # arithmetic, so they never trap. python's ints are signed and, for
-            # two operands already in i32 range, `&`/`|`/`^` produce a result
-            # that is also in i32 range — the sign bit propagates consistently
-            # in python's two's-complement view — so no re-wrap is needed.
-            return (f"({_expr(node['left'])} {node['op']} "
-                    f"{_expr(node['right'])})")
-        if node["op"] == ">>":
-            # Arithmetic (sign-extending) right shift; the count is taken mod
-            # 32 (`& 31`), matching wasm/JS. python `>>` is arithmetic and the
-            # magnitude only shrinks, so the result stays in i32 range.
-            return (f"({_expr(node['left'])} >> "
-                    f"({_expr(node['right'])} & 31))")
-        if node["op"] == "<<":
-            # Left shift wraps into 32-bit two's complement (a bit op, no
-            # trap): the count is taken mod 32 and the result is re-wrapped.
-            return (f"_revl_i32_wrap({_expr(node['left'])} << "
-                    f"({_expr(node['right'])} & 31))")
-        op = _PY_BIN_OPS.get(node["op"])
-        if op is None:
-            raise EmitError(f"unsupported binary operator {node['op']!r}")
-        return f"({_expr(node['left'])} {op} {_expr(node['right'])})"
+        return _binop(node, _expr)
     if kind == "un":
         if node["op"] == "!":
             return f"(not {_expr(node['operand'])})"
