@@ -2408,7 +2408,11 @@ Compile and run in-file `test` blocks (and `prop test` / `fault test` /
   (py tier only).
 - `--report {json,tap}` - emit a machine-readable per-test report (name, status,
   duration) in JSON or TAP form instead of the human per-test lines. Verdicts
-  and exit codes are unchanged; py tier only.
+  and exit codes are unchanged; py tier only. The JSON carries `collected` and
+  `ran`. The human summary line states the collected count too:
+  `3 test(s) passed; 3 collected`. Verified-effect round-trips count in
+  "passed" but not in "collected" (they have no name to list or select), so
+  `5 test(s) passed; 3 collected` is expected for a document that has them.
 - `--sweep` - fault sweep: inject failure at every step of every component and
   check L-Raise / no-residue / LIFO / siblings at each (py tier). With
   `--backend all`, sweep every runtime whose toolchain is present and assert
