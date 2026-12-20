@@ -206,7 +206,7 @@ def test_unknown_request_is_a_method_not_found_error():
 # issue #2701 slice 1. The fixture has one of each declaration kind and a
 # component whose method calls the module `pick` before `let pick` shadows it.
 
-NAVIGATION = (Path(__file__).parent / "fixtures" / "lsp" / "navigation.rvl").read_text()
+NAVIGATION = (Path(__file__).parent / "fixtures" / "lsp" / "navigation.rvl").read_text(encoding="utf-8")
 NAV_URI = "file:///navigation.rvl"
 
 

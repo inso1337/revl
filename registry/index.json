@@ -3,7 +3,7 @@
     "audited_database": {
       "capabilities": [],
       "emissions": 0,
-      "manifestHash": "90d801bd197de57c73798c18f2c4a1f634f18b1cddfba152021067452c224635",
+      "manifestHash": "59522cb1247e5ae2542aa2d80b0d2cafc001ed08c43cf17715372a8ae7ada87d",
       "provides": {
         "db": "Database"
       },
@@ -48,7 +48,7 @@
     "mysql_database": {
       "capabilities": [],
       "emissions": 0,
-      "manifestHash": "28baa9583877511a513c56c0b93b1158e7c5c32dca2621cbd8e816c7385c0c98",
+      "manifestHash": "78ded8ec2c4b8e0b9fe24c4d15bee59322e77b293a09354980cf6c859a92dc1d",
       "provides": {
         "db": "Database"
       },
@@ -88,7 +88,7 @@
     "pg_database": {
       "capabilities": [],
       "emissions": 0,
-      "manifestHash": "0ecdfa933bf1fd638edf4d85d972c813f5e1890aed3c11cf677f40904ed50744",
+      "manifestHash": "b9e71cebc279cc632b0e909f23331f0797591e70fa11ac79cf6a1d02033a279f",
       "provides": {
         "db": "Database"
       },
@@ -128,7 +128,7 @@
     "readonly_database": {
       "capabilities": [],
       "emissions": 0,
-      "manifestHash": "6323ed2e56e9e2f9c1a1bb46f78105efd5a1c5d2543159a3cc34efd86eb6bcf7",
+      "manifestHash": "654fadc2848f4c3e814e9b4be383885a543932e50d3a4711cee7737ecae96626",
       "provides": {
         "db": "Database"
       },
@@ -157,7 +157,7 @@
         "db"
       ],
       "emissions": 1,
-      "manifestHash": "c5ab8e40d59cfaed6c808c7e76a156e6b5d526501b8b0a62413f50ea3dcd4efe",
+      "manifestHash": "57e88d565f8c09646763e067d909ab4b8d8bbc2653290f511472e23f7ceb8768",
       "provides": {
         "cache": "Cache"
       },
