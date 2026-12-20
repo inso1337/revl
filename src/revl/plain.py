@@ -74,6 +74,9 @@ PLAIN: dict[str, dict[str, str]] = {
         "flow": "`{name}` would act on input nobody has checked yet: check it "
                 "first with a check you have been given, then pass on the "
                 "checked value.",
+        "branch": "`{name}` would act on a choice that input nobody has "
+                  "checked yet made: check that input first with a check you "
+                  "have been given, then choose from the checked value.",
         "undeclared_endorse": "`{name}` marks input as safe, but the function "
                               "it is in does not say it may: add `{name}` to "
                               "that function's own declaration, or remove it.",

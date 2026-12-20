@@ -557,6 +557,15 @@ but not seen. Every instance was closed. Representative fixes:
   the variable. A variable that is not set is named by role, never by name, in
   the unset-credential errors and the adapter and binding reprs, and `revl run
   --plan` prints a name only when it is set, because an upper-case key can still pass the shape check (#3126).
+- Taint follows a choice as well as a value. A value that a branch condition
+  chose carries the taint of what the condition read, wherever the choice is
+  written: an `if` expression, a binding assigned or a value returned under an
+  `if`, a loop, and a helper fn at any call depth. A program that picked
+  between literals on an untrusted condition inside a helper fn, or by
+  assigning under an `if`, compiled before and is now refused with G9 naming
+  the condition: declassify with a `verified fn` returning `Trusted[T]`, or
+  `endorse` the condition or the chosen value. The same holds for a
+  `Secret[T]` condition and G-SECRET-FLOW (#3840).
 
 ### Operations
 
