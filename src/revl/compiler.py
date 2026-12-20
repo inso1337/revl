@@ -2751,6 +2751,7 @@ def _rewrite_component_stmt(stmt, val_renames, type_renames,
         walk(stmt.acquire)
         if isinstance(stmt, _ast.LetEffect):
             bound.add(stmt.bind)
+            stmt.declared_type = subst(stmt.declared_type)
         walk(stmt.undo)
         walk(getattr(stmt, "replay", None))
     elif isinstance(stmt, _ast.TimerStmt):

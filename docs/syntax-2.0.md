@@ -445,6 +445,18 @@ let conn = effect {
   is unchanged. G5 still holds by construction: `undo` has no statement
   position.
 
+- **A written type on an acquisition binding** must name what the
+  acquisition makes, and changes nothing else: `let store: Map = effect
+  Map.new() undo store.drop()` lowers exactly as the line without `: Map`.
+  The type to write is the host family (`Map`, `Pool`, `Job`, `Stream`), the
+  component a `spawn` instantiates (`let w: Worker = effect spawn Worker
+  with { } undo w.dispose()`), or the type any other acquisition returns. A
+  `subscribe` binding is a `Stream[T, Active]`: write `Stream`, or the full
+  type when the stream is a required `Stream[T]` read directly or through
+  `filter`/`take` (`let sub: Stream[Order, Active] = subscribe orders.take(10)
+  undo sub.close()`). Anything else is refused with `EFFECT_ANNOTATION`; so is
+  `Map[Str, Int]` on `Map.new()`, because a host map carries no element types.
+
 - **`fail` statement** for deliberate L-Raise from an activation body:
   `if (config.replicas < 1) fail "at least one replica required"`, lowering
   to the A8 semantics (revert accumulated, land FAILED).
