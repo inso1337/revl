@@ -73,7 +73,6 @@ def test_test_body_returning_a_value_is_refused(tmp_path, body):
     assert "PASS" not in result.stdout
     assert "`assert`" in result.stdout + result.stderr, result.stdout + result.stderr
 
-
 def test_prop_test_body_returning_a_value_is_refused(tmp_path):
     source = _write_rvl(
         tmp_path, "x.rvl",
@@ -82,14 +81,12 @@ def test_prop_test_body_returning_a_value_is_refused(tmp_path):
     assert result.returncode != 0, result.stdout
     assert "`assert`" in result.stdout + result.stderr, result.stdout + result.stderr
 
-
 def test_test_body_bare_return_still_passes(tmp_path):
     source = _write_rvl(
         tmp_path, "x.rvl", 'test "early" {\n  assert true\n  return\n}\n')
     result = _cli(tmp_path, str(source))
     assert result.returncode == 0, result.stdout + result.stderr
     assert "[py] pass: 1 test(s) passed" in result.stdout
-
 
 @needs_wasmtime
 def test_backend_wasm_runs_tests(tmp_path):
