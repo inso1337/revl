@@ -264,7 +264,7 @@ export const PATH_FAMILIES: Record<string, readonly string[]> = {
     'parkCapturedSidecar', 'installParkedSidecar',
     'removeConfined', 'mkdirConfined', 'rmdirConfined', 'closeHandle',
     'discardWrite', 'readPinnedConfined', 'readBytesConfined',
-    'readTextConfined'],
+    'readTextConfined', 'listDirConfined'],
 }
 
 /** Read-only helpers an entry point may call. They observe and mutate nothing,
@@ -279,7 +279,8 @@ export const PATH_FAMILIES: Record<string, readonly string[]> = {
  * deliberate edit: a read helper is a new way to LOOK at the filesystem through
  * the jail. Peer of py `READ_HELPERS`. */
 export const READ_HELPERS: readonly string[] = ['lexistsConfined', 'isDirConfined',
-  'readPinnedConfined', 'readBytesConfined', 'readTextConfined']
+  'readPinnedConfined', 'readBytesConfined', 'readTextConfined',
+  'listDirConfined']
 
 /** Which positional arguments of a `syscall-time` entry point are PATHS (and so
  * must have come from a family 1-3 guard). The rest are handles or data. Peer
@@ -301,6 +302,7 @@ export const SYSCALL_PATH_ARGS: Record<string, readonly number[]> = {
   readPinnedConfined: [0],
   readBytesConfined: [0],
   readTextConfined: [0],
+  listDirConfined: [0],
 }
 
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW ?? 0
@@ -2087,6 +2089,64 @@ function rawReadTextConfined(real: string): string {
   return text
 }
 
+/** One entry of a directory listing. Mirrors `stdlib/fs.rvl`'s
+ * `DirEntry = { name, kind, inside }`. */
+export interface DirEntry {
+  name: string
+  kind: string
+  inside: boolean
+}
+
+/** The entries of the directory `real`, one level, sorted by name. A READ
+ * helper (issue #3979), peer of py `list_dir_confined`: `stdlib/fs.rvl`'s
+ * `list_dir` is built from this.
+ *
+ * Every component from the root down to `real` is re-walked
+ * (`assertRealDirChain`), so a directory swapped for a symlink after the
+ * membership test is refused rather than listed through; node has no
+ * `fdopendir`, so the listing re-walks by name, the residual stated at the top
+ * of this module. Each entry's kind is taken by `lstat` (a link is `link`,
+ * never followed), and a link's `inside` is whether `resolveWithin` admits it.
+ * The order is UTF-8 byte order, which is code point order, the order py
+ * sorts by; JS's default string order (UTF-16 units) would differ for names
+ * outside the BMP. */
+function rawListDirConfined(real: string): DirEntry[] {
+  try {
+    assertRealDirChain(real)
+  } catch (e) {
+    const code = errnoCode(e)
+    if (code === 'ENOENT') {
+      throw new FsOpError(
+        'ENOENT', 'the directory to list does not exist', sanitized(real))
+    }
+    if (code === 'ENOTDIR') {
+      throw new FsOpError(
+        'ENOTDIR', 'the path to list is not a directory', sanitized(real))
+    }
+    throw e
+  }
+  const names = fs.readdirSync(real)
+  names.sort((a, b) => Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8')))
+  return names.map((name) => {
+    const full = path.join(real, name)
+    const st = fs.lstatSync(full)
+    let kind = 'other'
+    if (st.isSymbolicLink()) kind = 'link'
+    else if (st.isDirectory()) kind = 'dir'
+    else if (st.isFile()) kind = 'file'
+    let inside = true
+    if (kind === 'link') {
+      try {
+        resolveWithin(full)
+      } catch (e) {
+        if (!(e instanceof FsOpError)) throw e
+        inside = false
+      }
+    }
+    return { name, kind, inside }
+  })
+}
+
 // ---------------------------------------------------------------------------
 // apply totality over the enumeration, then export the wrapped entry points
 // ---------------------------------------------------------------------------
@@ -2122,6 +2182,7 @@ const RAW: Record<string, (...a: never[]) => unknown> = {
   readPinnedConfined: rawReadPinnedConfined as (...a: never[]) => unknown,
   readBytesConfined: rawReadBytesConfined as (...a: never[]) => unknown,
   readTextConfined: rawReadTextConfined as (...a: never[]) => unknown,
+  listDirConfined: rawListDirConfined as (...a: never[]) => unknown,
 }
 
 const GUARD: Record<string, (...a: never[]) => unknown> = {}
@@ -2194,6 +2255,9 @@ export const readBytesConfined =
 /** read helper, see `rawReadTextConfined`. */
 export const readTextConfined =
   GUARD.readTextConfined as typeof rawReadTextConfined
+/** read helper, see `rawListDirConfined`. */
+export const listDirConfined =
+  GUARD.listDirConfined as typeof rawListDirConfined
 
 // -------------------------------------------------------- per-extern entry points
 // item 410 stage 5: the entry points a `stdlib/fs.rvl` `= @ts ref` thunk imports
@@ -2544,6 +2608,20 @@ export function fsReadText(p: string): FsResult<string> {
   try {
     const target = resolveWithin(p)
     return { kind: 'Ok', value: readTextConfined(target) }
+  } catch (e) {
+    if (e instanceof FsOpError) return { kind: 'Err', value: e.asError() }
+    throw e
+  }
+}
+
+/** The entries of the directory `p` names, once confined. The ts body of
+ * `stdlib/fs.rvl`'s `list_dir` (issue #3979). Same guard and same refusal
+ * vocabulary as `fsReadBytes`, with `ENOTDIR` for a path that is not a
+ * directory. */
+export function fsListDir(p: string): FsResult<DirEntry[]> {
+  try {
+    const target = resolveWithin(p)
+    return { kind: 'Ok', value: listDirConfined(target) }
   } catch (e) {
     if (e instanceof FsOpError) return { kind: 'Err', value: e.asError() }
     throw e

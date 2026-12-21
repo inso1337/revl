@@ -87,7 +87,7 @@
 // its module docstring. rs / go / java / wasm bodies remain Slice 2b.
 //
 // ----------------------------------------------------- the observation half
-// Five `pure` externs that only LOOK, and never mutate:
+// Six `pure` externs that only LOOK, and never mutate:
 //   resolve_within(path) -> Result[Str, FsError]
 //       The confinement decision alone: the resolved absolute path, or the
 //       guard's own refusal. Hand the Ok path to your own host body to read.
@@ -97,6 +97,9 @@
 //   read_text(path)      -> Result[Str, FsError]
 //       The content reads (issue #3456), with distinct errors for missing
 //       (`ENOENT`), not readable (`EACCES`) and not UTF-8 (`EENCODING`).
+//   list_dir(path)       -> Result[List[DirEntry], FsError]
+//       One level of a directory, sorted by name, links reported and never
+//       followed (issue #3979).
 //
 // These are the door a CONSUMER's host body uses to reach the jail. Every other
 // door is shut on purpose (396(B) jails a user ref to the user compile tree,
@@ -111,7 +114,7 @@
 // same way:
 //
 //     use "stdlib/fs.rvl" { write, rm, move, mkdir }
-//     use "stdlib/fs.rvl" { resolve_within, lexists, is_dir, read_bytes, read_text }
+//     use "stdlib/fs.rvl" { resolve_within, lexists, is_dir, read_bytes, read_text, list_dir }
 
 // ------------------------------------------------------------------------ types
 // The per-op witnesses. Each is a flat record of WAL-serializable data — no
@@ -148,7 +151,7 @@ pub type MoveWitness = { from: Str, to: Str }
 pub type MkdirWitness = { path: Str }
 
 // A fallible-op error. `code` is a short machine tag (`EOUTSIDE`, `ENOENT`,
-// `EEXIST`, `EWORKSPACE`, `EINVAL` for a name the host cannot express such as
+// `EEXIST`, `ENOTDIR`, `EWORKSPACE`, `EINVAL` for a name the host cannot express such as
 // one holding a NUL, `ENOTFILE`, `EMULTILINK`, `ESNAPSHOT` when no preimage
 // could be taken so the write would not be reversible, `ERACE` when a competing
 // writer parted the name from the inode that was written), `message` a human
@@ -161,7 +164,7 @@ pub type MkdirWitness = { path: Str }
 pub type FsError = { code: Str, message: Str, path: Str }
 
 // ------------------------------------------------------------- the observations
-// The OTHER half of this module: five `pure` externs that only LOOK.
+// The OTHER half of this module: six `pure` externs that only LOOK.
 //
 // They exist because a CONSUMER's own host body had no supported door to the
 // confinement guard. All three that might have served it are shut, by design:
@@ -273,6 +276,35 @@ pub extern pure fn read_text(path: Str) -> Result[Str, FsError] = @py {
         return Err(e.as_error())
     return Ok(text)
 } = @ts ref fsReadText from "../backends/typescript/revl_fs_ts.ts"
+
+// One entry of a directory listing (issue #3979). `name` is the entry's own
+// name (no directory part). `kind` is one of `"file"`, `"dir"`, `"link"` or
+// `"other"` (a fifo, socket or device), taken from the entry ITSELF, never from
+// what a link points at. `inside` answers whether `resolve_within` admits the
+// entry: true for every file and directory (they live in the listed directory,
+// which is inside the jail), and for a link whether its target, resolved, lands
+// inside the jail. A dangling link answers by where its target would be.
+pub type DirEntry = { name: Str, kind: Str, inside: Bool }
+
+// The entries of the directory `path` names, once confined (issue #3979), one
+// level, sorted by name (code point order, the same on every tier). Hidden
+// (dot) names are listed like any other; `.` and `..` are not. A link is
+// reported as a link and never followed: the listing does not open what it
+// points at, it only says whether that target is inside the jail. Refusals are
+// named: `ENOENT` for a missing path, `ENOTDIR` for a path that is not a
+// directory, `EACCES` when the process cannot read it, and the codes
+// `resolve_within` gives for a path outside the jail (`EOUTSIDE`,
+// `EWORKSPACE`, `EINVAL`). A `path` that is itself a link inside the jail to a
+// directory inside it lists that directory, as `resolve_within` resolves it.
+pub extern pure fn list_dir(path: Str) -> Result[List[DirEntry], FsError] = @py {
+    import revl_fs_workspace as _ws
+    try:
+        target = _ws.resolve_within(path)
+        entries = _ws.list_dir_confined(target)
+    except _ws.FsOpError as e:
+        return Err(e.as_error())
+    return Ok(entries)
+} = @ts ref fsListDir from "../backends/typescript/revl_fs_ts.ts"
 
 // ----------------------------------------------------------------- the inverses
 // Each inverse is an `acquire` extern (host-LOCAL restore/rename, non-emission
