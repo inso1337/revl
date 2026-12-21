@@ -5183,9 +5183,9 @@ def _codec_offender(type_name: str, types: dict) -> tuple[str, str, str]:
 # issue #3611: the binders of the body being lowered whose WRITTEN type mentions
 # `Secret` (a parameter `xs: List[Secret[Str]]`, and a `let` that reads one),
 # name -> written type. The taint pass strips the qualifier off a parameter
-# before lowering and mints taint for the OUTERMOST `Secret[T]` alone, so a
-# nested secret reaches `encode` with no other trace; `_codec_secret_operand`
-# reads this table instead. Set per fn / provide-method body.
+# before lowering, so a secret declared in the binder's type reaches `encode`
+# with no trace in the lowered type; `_codec_secret_operand` reads this table
+# instead. Set per fn / provide-method body.
 _CODEC_SECRET_BINDERS: contextvars.ContextVar[dict] = contextvars.ContextVar(
     "codec_secret_binders", default={})
 
