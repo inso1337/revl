@@ -817,9 +817,13 @@ def _ts_signal_group(process: subprocess.Popen, force: bool) -> None:
     command = ["taskkill", "/T", "/PID", str(process.pid)]
     if force:
         command.insert(1, "/F")
-    subprocess.run(command, stdout=subprocess.DEVNULL,
-                   stderr=subprocess.DEVNULL, check=False, text=True,
-                   encoding="utf-8", errors="surrogateescape")
+    done = subprocess.run(command, stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL, check=False, text=True,
+                          encoding="utf-8", errors="surrogateescape")
+    if force and done.returncode != 0:
+        # e.g. access denied: let the caller end the leader directly so the
+        # final `communicate()` cannot block on a child taskkill left alive.
+        raise OSError(f"taskkill /F /T exited {done.returncode}")
 
 
 def _ts_stop_group(process: subprocess.Popen, grace: int) -> None:
@@ -827,7 +831,9 @@ def _ts_stop_group(process: subprocess.Popen, grace: int) -> None:
 
     The SIGKILL is sent even when the leader exited in time: a vitest fork
     worker can outlive its parent (issue #2229), and the group id still names it.
-    On Windows the same two steps are `taskkill /T` then `taskkill /T /F`.
+    On Windows the same two steps are `taskkill /T` then `taskkill /T /F`;
+    taskkill without /F usually cannot stop a windowless node, so a Windows
+    bound waits out the grace before the forced step.
     """
     try:
         _ts_signal_group(process, force=False)
