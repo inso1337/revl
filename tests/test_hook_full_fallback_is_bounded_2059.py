@@ -113,6 +113,9 @@ def checkout(tmp_path):
     (repo / "tools" / "conformance.py").write_text(_CONFORMANCE, encoding="utf-8")
     (repo / "src" / "revl").mkdir(parents=True)
     (repo / "src" / "revl" / "__init__.py").write_text("", encoding="utf-8")
+    # the budget runner imports the shared process-group helper from the tree
+    shutil.copy2(ROOT / "src" / "revl" / "proc_group.py",
+                 repo / "src" / "revl" / "proc_group.py")
     (repo / ".gitignore").write_text(".venv/\n", encoding="utf-8")
     _git(repo, "init", "-q", "-b", "main", env=env)
     _git(repo, "config", "user.email", "t@example.com", env=env)

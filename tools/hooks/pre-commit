@@ -134,14 +134,15 @@ run_within_budget() {
     _budget=$1
     shift
     "$PY" -c '
-import os, signal, subprocess, sys
+import subprocess, sys
+from revl.proc_group import group_spawn_kwargs, signal_group
 p = subprocess.Popen(sys.argv[2:], stdout=subprocess.PIPE,
-                     stderr=subprocess.STDOUT, start_new_session=True)
+                     stderr=subprocess.STDOUT, **group_spawn_kwargs())
 try:
     out, _ = p.communicate(timeout=float(sys.argv[1]))
 except subprocess.TimeoutExpired:
     try:
-        os.killpg(p.pid, signal.SIGKILL)
+        signal_group(p, force=True)
     except OSError:
         p.kill()
     p.communicate()
