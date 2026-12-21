@@ -322,3 +322,29 @@ def test_keyboard_interrupt_leaves_no_child_alive(monkeypatch, tmp_path):
         time.sleep(0.1)
     os.kill(grandchild, 9)
     pytest.fail("the grandchild survived the interrupt")
+
+
+def test_windows_bound_stops_tree_without_killpg(monkeypatch):
+    """Issue #3973: with no `os.killpg` (Windows) the bound still ends in the
+    bound's own TimeoutExpired, the tree is stopped with `taskkill /T`, and
+    nothing raises AttributeError."""
+    monkeypatch.delattr(os, "killpg")
+    ran = []
+
+    class _Sub(_Subprocess):
+        CREATE_NEW_PROCESS_GROUP = 512
+        DEVNULL = subprocess.DEVNULL
+
+        @staticmethod
+        def run(argv, **kwargs):
+            ran.append(list(argv))
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(T, "subprocess", _Sub)
+    _World.hits_the_bound = True
+    with pytest.raises(subprocess.TimeoutExpired):
+        T._ts_foreground(["vitest"], ROOT, 30)
+    assert ran[0][:2] == ["taskkill", "/T"] and "/F" not in ran[0]
+    assert ran[-1][:3] == ["taskkill", "/F", "/T"]
+    assert "start_new_session" not in _World.calls[0].kwargs
+    assert _World.calls[0].kwargs["creationflags"] == 512
