@@ -3070,6 +3070,31 @@ def seam_typing(ir: dict, key_services: dict) -> dict:
     return {"signatures": signatures, "types": ir.get("types") or {}}
 
 
+def int_config_text(ir: dict, config: dict) -> dict:
+    """Each component's `Int` config values as decimal text, for a node process
+    (issue #4017): `{component: {field: "digits"}}`.
+
+    The spec's `config` reaches node through JSON.parse, which turns an `Int`
+    into a JS `number`: past 2^53 it is rounded (`1e+26`), and below it is
+    still a `number` where the ts tier's `Int` is a `bigint`. The runner
+    rebuilds each listed field with `BigInt(text)`, so the value arrives exact
+    by the field's declared type, whichever door it came through (`--env`, a
+    composition row, the host table). `config` itself is unchanged, so every
+    other tier's spec is too."""
+    out: dict = {}
+    for comp in ir.get("components") or []:
+        values = config.get(comp.get("name")) or {}
+        fields = {}
+        for field in comp.get("config") or []:
+            value = values.get(field.get("name"))
+            if (field.get("type") == "Int" and isinstance(value, int)
+                    and not isinstance(value, bool)):
+                fields[field["name"]] = str(value)
+        if fields:
+            out[comp["name"]] = fields
+    return out
+
+
 def host_ref_pins(ir: dict, own, files) -> dict:
     """The three host-module pin keys a placement spec carries for a process
     hosting the components `own` (item 396 option B / 410).
@@ -5044,6 +5069,7 @@ def run_placement(files, placement_path: str, once: bool = False,
             key_services = dict(provides[pname])
             key_services.update({k: e["service"] for k, e in proxies.items()})
             spec["typing"] = seam_typing(ir, key_services)
+            spec["intConfig"] = int_config_text(ir, own_config)
         if pname in model_handoffs:
             # item 515: this host's model schedule, re-derived and installed
             # by the child before any component activates. Absent for a host
