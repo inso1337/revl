@@ -1423,9 +1423,9 @@ class Session:
     # default where the page's event loop is always the running one
     # (`sys.platform == "emscripten"`, Pyodide, no JSPI, no worker thread);
     # a native host inside its own running loop (a notebook) may set it per
-    # session. When true, `_loop_for_drive` makes an `InlineLoop` — a
+    # session. When true, `_loop_for_drive` makes an `InlineLoop`: a
     # selector-less loop that steps the host's running loop aside for as long
-    # as it runs — instead of a loop of its own that `run_until_complete`
+    # as it runs, instead of a loop of its own that `run_until_complete`
     # would refuse to nest. False keeps the default selector loop and the
     # refusal under a running loop.
     inline_loop: bool = sys.platform == "emscripten"

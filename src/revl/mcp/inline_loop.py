@@ -6,13 +6,13 @@ thread, and the worker thread `Session.aclose` offloads to does not exist
 there. `InlineLoop` is the session's own doing instead: a selector-less
 `asyncio.BaseEventLoop` whose `run_until_complete` steps the host's running
 loop aside for as long as it runs, so one thread and one event loop are
-enough — no JSPI, no worker thread.
+enough: no JSPI, no worker thread.
 
 What it gives up, by design: it waits on nothing outside itself. A composition
 that awaits a socket, a subprocess or another thread's
 `call_soon_threadsafe` has nothing to wake it, so the loop refuses with the
 names of the waiting tasks (`Stuck`) where a selector loop would sleep. That
-is right for a page — there is no such thing to wait on there — and wrong as
+is right for a page, as there is no such thing to wait on there, and wrong as
 a native default, which is why `Session.inline_loop` defaults to true only on
 emscripten and a native host inside its own loop takes it as an option.
 
@@ -20,7 +20,7 @@ A timer armed inside the session is slept on (`time.sleep`), which holds the
 calling thread: in a page's worker that is what a blocking call does anyway;
 on a page's main thread it would freeze the tab.
 
-This leans on private parts of asyncio — `asyncio._get_running_loop` /
+This leans on private parts of asyncio: `asyncio._get_running_loop` /
 `_set_running_loop` (documented for loop implementers; Pyodide's WebLoop
 always reports itself running, which is why they are needed) and
 `BaseEventLoop`'s `_selector`, `_process_events` and `_write_to_self`.

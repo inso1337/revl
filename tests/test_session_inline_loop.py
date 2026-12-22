@@ -11,7 +11,7 @@ that nothing inside the session can end.
 On emscripten `inline_loop` defaults to true; a native host inside its own
 running loop (a notebook) may take it as an option, which is what these tests
 do. The default native session keeps its own selector loop and stays refused
-under a running loop — the control test.
+under a running loop: the control test.
 
 These tests need a real runtime, so the cordis-py gate is a per-test marker,
 matching `test_mcp_session.py` / `test_session_awaitable_teardown.py`.
@@ -33,7 +33,7 @@ from revl.mcp.session import Session  # noqa: E402
 
 needs_runtime = pytest.mark.skipif(
     importlib.util.find_spec("cordis") is None,
-    reason="the inline-loop tests need the cordis-py runtime — install "
+    reason="the inline-loop tests need the cordis-py runtime: install "
            "it with `sh backends/python/setup.sh`, then run this file under "
            "`backends/python/.venv/bin/pytest`",
 )
