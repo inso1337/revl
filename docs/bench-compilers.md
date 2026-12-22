@@ -8,8 +8,10 @@ The driver is `bench/compilers.rvl`.
 
 ## The answer
 
-Measured 2026-12-22 on commit 434df1295 (the driver's own commit, compiler
-unchanged from 72070fec9), 5 interleaved runs per cell, at a host load
+Measured 2026-12-22 with the driver as committed in 407198d2f (the run was
+made from that tree before it was committed, so the report's `commit` line
+reads its parent, 434df1295; the compiler is unchanged from 72070fec9), 5
+interleaved runs per cell, at a host load
 average of 9 to 55. Every table in this section is pasted from the driver's
 report (`results.md`), not worked out by hand.
 
@@ -264,7 +266,7 @@ list as a slice, or share one list and pass an index) are on that issue.
 
 ## Full results
 
-The driver's report, as written:
+The driver's report, as written (its `commit` line is the parent of the tree it ran from, 407198d2f; see above):
 
 ```
 machine: macOS-26.2-arm64-arm-64bit, 10 cpus, load average at start 9 12 55
