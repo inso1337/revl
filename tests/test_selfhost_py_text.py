@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import sys
+import unicodedata
 from pathlib import Path
 
 import pytest
@@ -19,6 +20,17 @@ sys.path.insert(0, str(ROOT / "tests"))
 from test_selfhost_sourcemap import _exec_emitted  # noqa: E402
 
 _CHUNK = 4096
+
+#: The Unicode version py_unprintable_ranges was generated from (Python 3.12).
+#: The table only shapes message text, so on a Python with another Unicode
+#: database the regenerate check and the full sweep skip; the fixed cases below
+#: use code points stable across versions and run everywhere.
+UNICODE_TABLES_VERSION = "15.0.0"
+
+_same_unicode = pytest.mark.skipif(
+    unicodedata.unidata_version != UNICODE_TABLES_VERSION,
+    reason=f"py_unprintable_ranges is Unicode {UNICODE_TABLES_VERSION}; this "
+           f"Python has Unicode {unicodedata.unidata_version}")
 
 
 @pytest.fixture(scope="module")
@@ -37,6 +49,7 @@ def _python_ranges() -> list[int]:
     return [x for pair in ranges for x in pair]
 
 
+@_same_unicode
 def test_the_table_is_this_pythons(ns):
     want = _python_ranges()
     assert list(ns["py_unprintable_ranges"]()) == want, (
@@ -44,6 +57,7 @@ def test_the_table_is_this_pythons(ns):
         f"regenerate py_unprintable_ranges in selfhost/py_text.rvl: {want}")
 
 
+@_same_unicode
 def test_repr_and_json_agree_on_every_code_point(ns):
     checked = 0
     for start in range(0, 0x110000, _CHUNK):
@@ -55,7 +69,7 @@ def test_repr_and_json_agree_on_every_code_point(ns):
 
 
 @pytest.mark.parametrize("text", ["it's", 'say "hi"', "both ' and \"", "\x7f",
-                                  "a\u200db", "\ufeff", "\U0001f600\U000e0001",
+                                  "a\u200db", "\ufeff", "\u3000", "\u2000", "\U0001f600\U000e0001",
                                   "\\", "", "\ud800x"])
 def test_quote_choice_and_single_escapes(ns, text):
     assert ns["py_repr_str"](text) == repr(text)
