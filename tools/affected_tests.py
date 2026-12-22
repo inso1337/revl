@@ -269,7 +269,6 @@ SELFHOST_ORACLE_TESTS = {
     "audit_bounds": ("tests/test_selfhost_audit_bounds.py",),
     "checker": ("tests/test_selfhost_checker.py",),
     "compile": ("tests/test_selfhost_compile.py",),
-    # The diagnostics text layer (wave 2 of the rewrite); its reference oracle.
     "diagnostics": ("tests/test_selfhost_diagnostics.py",),
     # The codec half of `decode`/`encode` emission (issue #3611), `use`d by
     # emit_py.rvl and emit_ts.rvl; both oracles cover it.
