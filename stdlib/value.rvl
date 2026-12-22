@@ -57,11 +57,20 @@
 //            already imposes (see each body's note). Verified byte-for-byte
 //            against the @py outputs in an isolation cargo crate over records,
 //            lists, nested shapes, every scalar, and mismatched receivers.
-//   * go / java / wasm — DEFERRED to a follow-up. Each needs its `@<backend>`
-//            bodies added here against that tier's dynamic value (go `any` with
-//            type switches; java a provider's JSON tree; wasm has no
-//            Float/Map/record substrate, so — as with json.rvl — a full `Value`
-//            has no representation there).
+//   * go  — `Value` erases to `any`, read through `reflect`: any map keyed by
+//            strings is a record, any slice a list, every integer kind an Int,
+//            both float kinds a Float. A Go map has no insertion order, so
+//            `value_keys` / `value_children` over a record read its keys in
+//            ascending byte order, the order go's `json_stringify` writes them
+//            in (the go record caveat in stdlib/json.rvl's header).
+//   * java — `Value` erases to `Object`: a record is a `java.util.Map` (a
+//            `LinkedHashMap` keeps insertion order, as py's dict does), a list
+//            a `java.util.List`, an Int a `Long` (any integral box, BigInteger
+//            included), a Float a `Double`. No JSON provider is needed to walk
+//            one. Both tiers are probed against the @py bodies by
+//            tests/test_extern_go_java_bodies_3143.py.
+//   * wasm — DEFERRED: wasm has no Float/Map/record substrate, so (as with
+//            json.rvl) a full `Value` has no representation there.
 //
 // Import with a named `use`:
 //
@@ -124,6 +133,41 @@ pub extern pure fn value_kind(v: Value) -> Str =
         Err(_) => String::from("null"),
     }
   }
+  = @go {
+    //revl:import reflect
+    // The discriminant is the boxed value's reflect kind: any map is a
+    // record, any slice or array a list, every integer kind an Int, both
+    // float kinds a Float. A nil box, or a kind with no revl shape, is "null".
+    if v == nil {
+        return "null"
+    }
+    switch reflect.ValueOf(v).Kind() {
+    case reflect.Map:
+        return "record"
+    case reflect.Slice, reflect.Array:
+        return "list"
+    case reflect.Bool:
+        return "bool"
+    case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+        reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+        return "int"
+    case reflect.Float32, reflect.Float64:
+        return "float"
+    case reflect.String:
+        return "str"
+    }
+    return "null"
+  }
+  = @java {
+    if (v == null) return "null";
+    if (v instanceof java.util.Map) return "record";
+    if (v instanceof java.util.List) return "list";
+    if (v instanceof Boolean) return "bool";
+    if (v instanceof Long || v instanceof Integer || v instanceof Short || v instanceof Byte || v instanceof java.math.BigInteger) return "int";
+    if (v instanceof Double || v instanceof Float) return "float";
+    if (v instanceof String) return "str";
+    return "null";
+  }
 
 pub extern pure fn value_is_null(v: Value) -> Bool =
   @py { return v is None }
@@ -133,6 +177,23 @@ pub extern pure fn value_is_null(v: Value) -> Bool =
         Ok(j) => matches!(&*j, serde_json::Value::Null),
         Err(_) => true,
     }
+  }
+  = @go {
+    //revl:import reflect
+    if v == nil {
+        return true
+    }
+    rv := reflect.ValueOf(v)
+    switch rv.Kind() {
+    case reflect.Map, reflect.Slice, reflect.Pointer, reflect.Interface:
+        // a nil slice or map is a typed empty value, not null; only a nil
+        // pointer or interface boxed in the `any` is
+        return (rv.Kind() == reflect.Pointer || rv.Kind() == reflect.Interface) && rv.IsNil()
+    }
+    return false
+  }
+  = @java {
+    return v == null;
   }
 
 // ------------------------------------------------------- shape discrimination
@@ -189,6 +250,22 @@ pub extern pure fn value_field(v: Value, name: Str) -> Value =
         Err(_) => Value::new(serde_json::Value::Null),
     }
   }
+  = @go {
+    //revl:import reflect
+    rv := reflect.ValueOf(v)
+    if v == nil || rv.Kind() != reflect.Map || rv.Type().Key().Kind() != reflect.String {
+        return nil
+    }
+    got := rv.MapIndex(reflect.ValueOf(name).Convert(rv.Type().Key()))
+    if !got.IsValid() {
+        return nil
+    }
+    return got.Interface()
+  }
+  = @java {
+    if (v instanceof java.util.Map<?, ?> m) return m.get(name);
+    return null;
+  }
 
 // The same lookup as an `Opt`: `None` for a missing key, a null value, or a
 // non-record receiver; otherwise `Some(child)`. `None` conflates an absent
@@ -225,6 +302,22 @@ pub extern pure fn value_opt(v: Value, name: Str) -> Opt[Value] =
         },
         Err(_) => None,
     }
+  }
+  = @go {
+    //revl:import reflect
+    rv := reflect.ValueOf(v)
+    if v == nil || rv.Kind() != reflect.Map || rv.Type().Key().Kind() != reflect.String {
+        return RevlOpt[any]{}
+    }
+    got := rv.MapIndex(reflect.ValueOf(name).Convert(rv.Type().Key()))
+    if !got.IsValid() || got.Interface() == nil {
+        return RevlOpt[any]{}
+    }
+    return RevlOpt[any]{Value: got.Interface(), Ok: true}
+  }
+  = @java {
+    if (v instanceof java.util.Map<?, ?> m) return java.util.Optional.ofNullable((Object) m.get(name));
+    return java.util.Optional.empty();
   }
 
 // The `dict.get(k, default)` analog (roadmap item 368): read a field if present,
@@ -266,6 +359,18 @@ pub extern pure fn value_has(v: Value, name: Str) -> Bool =
         Err(_) => false,
     }
   }
+  = @go {
+    //revl:import reflect
+    rv := reflect.ValueOf(v)
+    if v == nil || rv.Kind() != reflect.Map || rv.Type().Key().Kind() != reflect.String {
+        return false
+    }
+    got := rv.MapIndex(reflect.ValueOf(name).Convert(rv.Type().Key()))
+    return got.IsValid() && got.Interface() != nil
+  }
+  = @java {
+    return v instanceof java.util.Map<?, ?> m && m.get(name) != null;
+  }
 
 // Whether a record carries a key AT ALL, regardless of its value (#3819) —
 // the presence half of the absent/present-null distinction `value_has`
@@ -289,6 +394,17 @@ pub extern pure fn value_has_key(v: Value, name: Str) -> Bool =
         Ok(j) => j.get(name.as_str()).is_some(),
         Err(_) => false,
     }
+  }
+  = @go {
+    //revl:import reflect
+    rv := reflect.ValueOf(v)
+    if v == nil || rv.Kind() != reflect.Map || rv.Type().Key().Kind() != reflect.String {
+        return false
+    }
+    return rv.MapIndex(reflect.ValueOf(name).Convert(rv.Type().Key())).IsValid()
+  }
+  = @java {
+    return v instanceof java.util.Map<?, ?> m && m.containsKey(name);
   }
 
 // A record's field NAMES, in the host dict's INSERTION order — the order the
@@ -328,6 +444,30 @@ pub extern pure fn value_keys(v: Value) -> List[Str] =
         Err(_) => Vec::new(),
     }
   }
+  = @go {
+    //revl:import reflect
+    //revl:import sort
+    // A Go map has no insertion order, so the keys come back in ascending
+    // byte order, the order go's json_stringify writes a record in (the go
+    // record caveat in stdlib/json.rvl's header).
+    rv := reflect.ValueOf(v)
+    if v == nil || rv.Kind() != reflect.Map || rv.Type().Key().Kind() != reflect.String {
+        return []string{}
+    }
+    out := make([]string, 0, rv.Len())
+    for _, k := range rv.MapKeys() {
+        out = append(out, k.String())
+    }
+    sort.Strings(out)
+    return out
+  }
+  = @java {
+    java.util.List<String> out = new java.util.ArrayList<>();
+    if (v instanceof java.util.Map<?, ?> m) {
+        for (Object k : m.keySet()) out.add(String.valueOf(k));
+    }
+    return out;
+  }
 
 // ---------------------------------------------------------------- list access
 // The elements of a list, each a `Value`. Total: a non-list receiver yields `[]`.
@@ -346,6 +486,22 @@ pub extern pure fn value_list(v: Value) -> List[Value] =
         },
         Err(_) => Vec::new(),
     }
+  }
+  = @go {
+    //revl:import reflect
+    rv := reflect.ValueOf(v)
+    if v == nil || (rv.Kind() != reflect.Slice && rv.Kind() != reflect.Array) {
+        return []any{}
+    }
+    out := make([]any, rv.Len())
+    for i := range out {
+        out[i] = rv.Index(i).Interface()
+    }
+    return out
+  }
+  = @java {
+    if (v instanceof java.util.List<?> l) return new java.util.ArrayList<Object>(l);
+    return new java.util.ArrayList<Object>();
   }
 
 // One list element by index as a `Value`. Total: an out-of-range index or a
@@ -373,6 +529,21 @@ pub extern pure fn value_at(v: Value, i: Int) -> Value =
         },
         Err(_) => Value::new(serde_json::Value::Null),
     }
+  }
+  = @go {
+    //revl:import reflect
+    rv := reflect.ValueOf(v)
+    if v == nil || (rv.Kind() != reflect.Slice && rv.Kind() != reflect.Array) {
+        return nil
+    }
+    if i < 0 || i >= int64(rv.Len()) {
+        return nil
+    }
+    return rv.Index(int(i)).Interface()
+  }
+  = @java {
+    if (v instanceof java.util.List<?> l && i >= 0 && i < l.size()) return l.get((int) i);
+    return null;
   }
 
 // The children of a container — a record's values or a list's elements, `[]`
@@ -402,6 +573,43 @@ pub extern pure fn value_children(v: Value) -> List[Value] =
         },
         Err(_) => Vec::new(),
     }
+  }
+  = @go {
+    //revl:import reflect
+    //revl:import sort
+    // A record's values in its keys' ascending byte order (see value_keys).
+    rv := reflect.ValueOf(v)
+    if v == nil {
+        return []any{}
+    }
+    switch rv.Kind() {
+    case reflect.Slice, reflect.Array:
+        out := make([]any, rv.Len())
+        for i := range out {
+            out[i] = rv.Index(i).Interface()
+        }
+        return out
+    case reflect.Map:
+        if rv.Type().Key().Kind() != reflect.String {
+            return []any{}
+        }
+        keys := make([]string, 0, rv.Len())
+        for _, k := range rv.MapKeys() {
+            keys = append(keys, k.String())
+        }
+        sort.Strings(keys)
+        out := make([]any, 0, len(keys))
+        for _, k := range keys {
+            out = append(out, rv.MapIndex(reflect.ValueOf(k).Convert(rv.Type().Key())).Interface())
+        }
+        return out
+    }
+    return []any{}
+  }
+  = @java {
+    if (v instanceof java.util.List<?> l) return new java.util.ArrayList<Object>(l);
+    if (v instanceof java.util.Map<?, ?> m) return new java.util.ArrayList<Object>(m.values());
+    return new java.util.ArrayList<Object>();
   }
 
 // The number of elements (list), fields (record), or characters (str — CODE
@@ -442,6 +650,29 @@ pub extern pure fn value_len(v: Value) -> Int =
         Err(_) => 0,
     }
   }
+  = @go {
+    //revl:import reflect
+    //revl:import unicode/utf8
+    // A Str measures in code points (docs/strings.md), never UTF-8 bytes.
+    if v == nil {
+        return 0
+    }
+    rv := reflect.ValueOf(v)
+    switch rv.Kind() {
+    case reflect.String:
+        return int64(utf8.RuneCountInString(rv.String()))
+    case reflect.Slice, reflect.Array, reflect.Map:
+        return int64(rv.Len())
+    }
+    return 0
+  }
+  = @java {
+    // A Str measures in code points (docs/strings.md), never UTF-16 units.
+    if (v instanceof String s) return s.codePointCount(0, s.length());
+    if (v instanceof java.util.List<?> l) return l.size();
+    if (v instanceof java.util.Map<?, ?> m) return m.size();
+    return 0L;
+  }
 
 // ---------------------------------------------------------------- scalar exits
 // The checked exits back to concrete types, one per scalar kind: `value_str`
@@ -460,6 +691,15 @@ pub extern pure fn value_str(v: Value) -> Str =
         },
         Err(_) => String::new(),
     }
+  }
+  = @go {
+    if s, ok := v.(string); ok {
+        return s
+    }
+    return ""
+  }
+  = @java {
+    return v instanceof String s ? s : "";
   }
 pub extern pure fn value_int(v: Value) -> Int =
   @py { return v if isinstance(v, int) and not isinstance(v, bool) else 0 }
@@ -480,6 +720,25 @@ pub extern pure fn value_int(v: Value) -> Int =
         },
         Err(_) => 0,
     }
+  }
+  = @go {
+    //revl:import reflect
+    if v == nil {
+        return 0
+    }
+    rv := reflect.ValueOf(v)
+    switch rv.Kind() {
+    case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+        return rv.Int()
+    case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+        return int64(rv.Uint())
+    }
+    return 0
+  }
+  = @java {
+    if (v instanceof java.math.BigInteger b) return b.longValue();
+    if (v instanceof Long || v instanceof Integer || v instanceof Short || v instanceof Byte || v instanceof java.math.BigInteger) return ((Number) v).longValue();
+    return 0L;
   }
 // A Float out of a number (issue #3343). A float reads back as itself and an
 // integer as the Float of the same value, rounded to the nearest Float the way
@@ -525,6 +784,29 @@ pub extern pure fn value_float(v: Value) -> Float =
         Err(_) => 0.0,
     }
   }
+  = @go {
+    //revl:import reflect
+    if v == nil {
+        return 0.0
+    }
+    rv := reflect.ValueOf(v)
+    switch rv.Kind() {
+    case reflect.Float32, reflect.Float64:
+        return rv.Float()
+    case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+        return float64(rv.Int())
+    case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+        return float64(rv.Uint())
+    }
+    return 0.0
+  }
+  = @java {
+    // BigInteger.doubleValue answers +-Infinity past the double range, as
+    // the @py body's OverflowError arm does.
+    if (v instanceof Double || v instanceof Float) return ((Number) v).doubleValue();
+    if (v instanceof Long || v instanceof Integer || v instanceof Short || v instanceof Byte || v instanceof java.math.BigInteger) return ((Number) v).doubleValue();
+    return 0.0;
+  }
 pub extern pure fn value_bool(v: Value) -> Bool =
   @py { return v if isinstance(v, bool) else False }
   = @ts { return typeof v === "boolean" ? v : false; }
@@ -536,4 +818,13 @@ pub extern pure fn value_bool(v: Value) -> Bool =
         },
         Err(_) => false,
     }
+  }
+  = @go {
+    if b, ok := v.(bool); ok {
+        return b
+    }
+    return false
+  }
+  = @java {
+    return v instanceof Boolean b ? b : false;
   }

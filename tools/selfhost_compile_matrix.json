@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "digest": "9b60f91ad6a144176691e77fcc3c760c056e4830ce8bd44b5c2378c0b1754ac7",
+ "digest": "4d8bd496c2274a6be8d9d7b17ae8ad961deedf8327420890c0c7e704047ea635",
  "tiers": [
   "python",
   "typescript",
@@ -35,15 +35,15 @@
   "checker.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 373460
+    "bytes": 373857
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 347238
+    "bytes": 347981
    },
    "rust": {
     "kind": "ok",
-    "bytes": 336956
+    "bytes": 338014
    },
    "java": {
     "kind": "refused",
@@ -55,17 +55,17 @@
    },
    "go": {
     "kind": "ok",
-    "bytes": 246846
+    "bytes": 248571
    }
   },
   "compile.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 3787571
+    "bytes": 3808922
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 3703933
+    "bytes": 3733086
    },
    "rust": {
     "kind": "refused",
@@ -87,19 +87,19 @@
   "emit_codec.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 8604
+    "bytes": 8678
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 14940
+    "bytes": 15270
    },
    "rust": {
     "kind": "ok",
-    "bytes": 17968
+    "bytes": 19108
    },
    "java": {
     "kind": "refused",
-    "message": "extern `value_kind` has no @java body \u2014 not portable to this backend (available: py, rs, ts)"
+    "message": "unknown builtin method 'trim'"
    },
    "wasm": {
     "kind": "refused",
@@ -107,17 +107,17 @@
    },
    "go": {
     "kind": "refused",
-    "message": "extern `value_kind` has no @go body \u2014 not portable to this backend (available: py, rs, ts)"
+    "message": "unknown v3 builtin method 'trim'"
    }
   },
   "emit_go.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 320640
+    "bytes": 324453
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 336546
+    "bytes": 341716
    },
    "rust": {
     "kind": "refused",
@@ -139,11 +139,11 @@
   "emit_go_comp.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 290878
+    "bytes": 294201
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 306260
+    "bytes": 310108
    },
    "rust": {
     "kind": "refused",
@@ -165,11 +165,11 @@
   "emit_go_core.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 157642
+    "bytes": 158367
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 168274
+    "bytes": 169552
    },
    "rust": {
     "kind": "refused",
@@ -191,11 +191,11 @@
   "emit_go_module.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 200231
+    "bytes": 203338
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 211759
+    "bytes": 215463
    },
    "rust": {
     "kind": "refused",
@@ -217,15 +217,15 @@
   "emit_java.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 190887
+    "bytes": 191673
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 212634
+    "bytes": 214948
    },
    "rust": {
     "kind": "ok",
-    "bytes": 252447
+    "bytes": 255195
    },
    "java": {
     "kind": "refused",
@@ -243,11 +243,11 @@
   "emit_py.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 245335
+    "bytes": 247331
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 290929
+    "bytes": 293833
    },
    "rust": {
     "kind": "refused",
@@ -269,41 +269,41 @@
   "emit_py_core.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 34215
+    "bytes": 46457
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 44959
+    "bytes": 62399
    },
    "rust": {
     "kind": "ok",
-    "bytes": 56752
+    "bytes": 76083
    },
    "java": {
-    "kind": "refused",
-    "message": "extern `py_repr` has no @java body \u2014 not portable to this backend (available: py, rs, ts)"
+    "kind": "ok",
+    "bytes": 69557
    },
    "wasm": {
     "kind": "refused",
-    "message": "py_mangle: extern `mangle_with` has no @wasm body \u2014 not portable to this backend (available: py, rs, ts)"
+    "message": "py_mangle: extern `mangle_with` has no @wasm body \u2014 not portable to this backend (available: go, java, py, rs, ts)"
    },
    "go": {
-    "kind": "refused",
-    "message": "extern `py_repr` has no @go body \u2014 not portable to this backend (available: py, rs, ts)"
+    "kind": "ok",
+    "bytes": 59992
    }
   },
   "emit_rust.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 334553
+    "bytes": 336416
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 354733
+    "bytes": 357339
    },
    "rust": {
     "kind": "ok",
-    "bytes": 428758
+    "bytes": 431705
    },
    "java": {
     "kind": "refused",
@@ -321,15 +321,15 @@
   "emit_rust_core.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 161545
+    "bytes": 162370
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 180985
+    "bytes": 182448
    },
    "rust": {
     "kind": "ok",
-    "bytes": 217206
+    "bytes": 218848
    },
    "java": {
     "kind": "refused",
@@ -347,37 +347,37 @@
   "emit_shared.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 3273
+    "bytes": 17459
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 8602
+    "bytes": 28315
    },
    "rust": {
     "kind": "ok",
-    "bytes": 15839
+    "bytes": 34711
    },
    "java": {
-    "kind": "refused",
-    "message": "extern `newline` has no @java body \u2014 not portable to this backend (available: py, rs, ts)"
+    "kind": "ok",
+    "bytes": 28338
    },
    "wasm": {
     "kind": "refused",
     "message": "node_kind: parameter n: type 'Any' is not lowerable \u2014 this tier supports Int/Int32/Float/Bool/Str/Bytes/List/record/variant/Opt/Result values"
    },
    "go": {
-    "kind": "refused",
-    "message": "extern `newline` has no @go body \u2014 not portable to this backend (available: py, rs, ts)"
+    "kind": "ok",
+    "bytes": 28412
    }
   },
   "emit_ts.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 216039
+    "bytes": 230024
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 224934
+    "bytes": 244085
    },
    "rust": {
     "kind": "refused",
@@ -399,11 +399,11 @@
   "emit_ts_core.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 121214
+    "bytes": 135201
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 126138
+    "bytes": 145249
    },
    "rust": {
     "kind": "refused",
@@ -425,15 +425,15 @@
   "emit_wasm.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 177269
+    "bytes": 177740
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 163833
+    "bytes": 165120
    },
    "rust": {
     "kind": "ok",
-    "bytes": 175282
+    "bytes": 176532
    },
    "java": {
     "kind": "refused",
@@ -459,11 +459,11 @@
    },
    "rust": {
     "kind": "ok",
-    "bytes": 51881
+    "bytes": 52829
    },
    "java": {
     "kind": "ok",
-    "bytes": 45118
+    "bytes": 45401
    },
    "wasm": {
     "kind": "ok",
@@ -471,21 +471,21 @@
    },
    "go": {
     "kind": "ok",
-    "bytes": 36629
+    "bytes": 37944
    }
   },
   "lower.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 2250231
+    "bytes": 2262359
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 2107938
+    "bytes": 2123609
    },
    "rust": {
     "kind": "ok",
-    "bytes": 1882288
+    "bytes": 1894057
    },
    "java": {
     "kind": "refused",
@@ -511,11 +511,11 @@
    },
    "rust": {
     "kind": "ok",
-    "bytes": 110740
+    "bytes": 111688
    },
    "java": {
     "kind": "ok",
-    "bytes": 146138
+    "bytes": 146421
    },
    "wasm": {
     "kind": "ok",
@@ -523,21 +523,21 @@
    },
    "go": {
     "kind": "ok",
-    "bytes": 77756
+    "bytes": 79071
    }
   },
   "types.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 43599
+    "bytes": 43996
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 54070
+    "bytes": 54813
    },
    "rust": {
     "kind": "ok",
-    "bytes": 58214
+    "bytes": 59272
    },
    "java": {
     "kind": "refused",
@@ -549,7 +549,7 @@
    },
    "go": {
     "kind": "ok",
-    "bytes": 43651
+    "bytes": 45069
    }
   }
  }

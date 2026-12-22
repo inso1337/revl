@@ -198,16 +198,16 @@ infinite Float reads back as that Float.
 ## Tier status
 
 `Value` erases to each host's dynamic representation, exactly as
-`stdlib/json.rvl`'s `Any` does. The **py**, **ts**, and **rs** tiers ship;
-go/java are the additive follow-up.
+`stdlib/json.rvl`'s `Any` does. The **py**, **ts**, **rs**, **go** and **java**
+tiers ship; wasm has no dynamic representation.
 
 | tier | erases `Value` to | status |
 |---|---|---|
 | py | native object graph (`dict`/`list`/`bool`/`int`/`float`/`str`/`None`) | **executed by tests** (`tests/test_value_stdlib.py`) |
 | ts | JS value (record → object, list → array, `Int` → `bigint`, `Float` → `number`, null/absent → `null`/`undefined`), `typeof` / `Array.isArray` discrimination | **executed by tests** (`tests/test_value_total_field.py`, run under node) — the total field read is identical to py (item 368) |
 | rs | a `serde_json::Value` boxed in `cordis::Value` (as `json.rvl` already boxes); `.downcast::<serde_json::Value>()` reads it, each child is re-boxed with `Value::new` | **shipped** (item 391 / #106) — every accessor carries an `@rs` body, verified byte-for-byte against the `@py` outputs in an isolation crate. `value_keys` / `value_children` over a record read the host map in insertion order, so a `Value`-walking crate must build serde_json with `preserve_order` — the identical requirement `json.rvl`'s `json_stringify` canonical key order already imposes |
-| go | `any` (type-switch discrimination) | **deferred** — add `@go` bodies |
-| java | a provider's JSON tree (Jackson/Gson) | **deferred** — needs a provider on the classpath |
+| go | `any`, discriminated through `reflect` (any string-keyed map is a record, any slice a list, every integer kind an `Int`, both float kinds a `Float`) | **executed by tests** (`tests/test_extern_go_java_bodies_3143.py`, against the `@py` outputs). A Go map has no insertion order, so `value_keys` / `value_children` over a record read its keys in ascending byte order, the go record caveat `json.rvl`'s `json_stringify` already carries |
+| java | `Object`: record → `java.util.Map` (a `LinkedHashMap` keeps insertion order), list → `java.util.List`, `Int` → `Long` (any integral box), `Float` → `Double`; no JSON provider needed | **executed by tests** (`tests/test_extern_go_java_bodies_3143.py`, against the `@py` outputs) |
 | wasm | — | **no dynamic `Value` representation**: the tier has no `Any` boxing (it carries Int/Int32/Float/Bool/Str/List/record values natively; Map is a stated limit), the same reason `json.rvl` cannot erase |
 
 Adding a tier is purely additive: append its `@<backend>` body to each accessor

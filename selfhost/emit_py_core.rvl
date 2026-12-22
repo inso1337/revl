@@ -209,6 +209,218 @@ pub extern pure fn py_repr(v: Any) -> Str = @py { return repr(v) }
         Err(_) => String::new(),
     }
   }
+  = @go {
+    //revl:import math
+    //revl:import reflect
+    //revl:import strconv
+    //revl:import strings
+    //revl:import fmt
+    //revl:import sort
+    //revl:import unicode
+    pyFloat := func(f float64) string {
+        if math.IsNaN(f) {
+            return "nan"
+        }
+        if math.IsInf(f, 0) {
+            if f < 0 {
+                return "-inf"
+            }
+            return "inf"
+        }
+        // the shortest round-trip digits, placed the way Python's repr places them
+        e := strconv.FormatFloat(math.Abs(f), 'e', -1, 64)
+        at := strings.IndexByte(e, 'e')
+        digits := strings.Replace(e[:at], ".", "", 1)
+        exp, _ := strconv.Atoi(e[at+1:])
+        decpt := exp + 1
+        var body string
+        if decpt <= -4 || decpt > 16 {
+            body = digits[:1]
+            if len(digits) > 1 {
+                body += "." + digits[1:]
+            }
+            x := decpt - 1
+            sign := "+"
+            if x < 0 {
+                sign, x = "-", -x
+            }
+            xs := strconv.Itoa(x)
+            if len(xs) < 2 {
+                xs = "0" + xs
+            }
+            body += "e" + sign + xs
+        } else if decpt <= 0 {
+            body = "0." + strings.Repeat("0", -decpt) + digits
+        } else if decpt >= len(digits) {
+            body = digits + strings.Repeat("0", decpt-len(digits)) + ".0"
+        } else {
+            body = digits[:decpt] + "." + digits[decpt:]
+        }
+        if math.Signbit(f) {
+            return "-" + body
+        }
+        return body
+    }
+    str := func(s string) string {
+        q := "'"
+        if strings.Contains(s, "'") && !strings.Contains(s, "\"") {
+            q = "\""
+        }
+        var o strings.Builder
+        o.WriteString(q)
+        for _, ch := range s {
+            switch {
+            case string(ch) == q || ch == '\\':
+                o.WriteString("\\" + string(ch))
+            case ch == 0x0a:
+                o.WriteString("\\n")
+            case ch == 0x0d:
+                o.WriteString("\\r")
+            case ch == 0x09:
+                o.WriteString("\\t")
+            case ch < 0x20 || ch == 0x7f:
+                o.WriteString(fmt.Sprintf("\\x%02x", ch))
+            case ch < 0x7f:
+                o.WriteRune(ch)
+            case !unicode.IsPrint(ch):
+                // Go's IsPrint is Python's isprintable: letters, marks,
+                // numbers, punctuation and symbols, but no space but U+0020
+                if ch <= 0xff {
+                    o.WriteString(fmt.Sprintf("\\x%02x", ch))
+                } else if ch <= 0xffff {
+                    o.WriteString(fmt.Sprintf("\\u%04x", ch))
+                } else {
+                    o.WriteString(fmt.Sprintf("\\U%08x", ch))
+                }
+            default:
+                o.WriteRune(ch)
+            }
+        }
+        o.WriteString(q)
+        return o.String()
+    }
+    var rep func(x any) string
+    rep = func(x any) string {
+        if x == nil {
+            return "None"
+        }
+        rv := reflect.ValueOf(x)
+        switch rv.Kind() {
+        case reflect.String:
+            return str(rv.String())
+        case reflect.Bool:
+            if rv.Bool() {
+                return "True"
+            }
+            return "False"
+        case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+            return strconv.FormatInt(rv.Int(), 10)
+        case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+            return strconv.FormatUint(rv.Uint(), 10)
+        case reflect.Float32, reflect.Float64:
+            return pyFloat(rv.Float())
+        case reflect.Slice, reflect.Array:
+            parts := make([]string, rv.Len())
+            for i := range parts {
+                parts[i] = rep(rv.Index(i).Interface())
+            }
+            return "[" + strings.Join(parts, ", ") + "]"
+        case reflect.Map:
+            // a Go map has no insertion order: keys in ascending byte order
+            keys := make([]string, 0, rv.Len())
+            for _, k := range rv.MapKeys() {
+                keys = append(keys, k.String())
+            }
+            sort.Strings(keys)
+            parts := make([]string, len(keys))
+            for i, k := range keys {
+                parts[i] = str(k) + ": " + rep(rv.MapIndex(reflect.ValueOf(k).Convert(rv.Type().Key())).Interface())
+            }
+            return "{" + strings.Join(parts, ", ") + "}"
+        }
+        return "None"
+    }
+    return rep(v)
+  }
+  = @java {
+    java.util.function.DoubleFunction<String> pyFloat = f -> {
+        if (Double.isNaN(f)) return "nan";
+        if (Double.isInfinite(f)) return f < 0 ? "-inf" : "inf";
+        // Double.toString gives the shortest round-trip digits (JDK 19+);
+        // they are placed the way Python's repr places them
+        java.math.BigDecimal bd = new java.math.BigDecimal(Double.toString(Math.abs(f))).stripTrailingZeros();
+        // Double.toString keeps two significant digits where one round-trips
+        // (4.9E-324 for 5e-324): take the shortest that reads back the same
+        for (int n = 1; n < bd.precision(); n++) {
+            java.math.BigDecimal r = bd.round(new java.math.MathContext(n, java.math.RoundingMode.HALF_EVEN));
+            if (r.doubleValue() == Math.abs(f)) {
+                bd = r.stripTrailingZeros();
+                break;
+            }
+        }
+        String digits = bd.unscaledValue().toString();
+        int decpt = digits.length() - bd.scale();
+        String body;
+        if (decpt <= -4 || decpt > 16) {
+            int x = decpt - 1;
+            String xs = Integer.toString(Math.abs(x));
+            body = digits.substring(0, 1) + (digits.length() > 1 ? "." + digits.substring(1) : "")
+                + "e" + (x < 0 ? "-" : "+") + (xs.length() < 2 ? "0" + xs : xs);
+        } else if (decpt <= 0) {
+            body = "0." + "0".repeat(-decpt) + digits;
+        } else if (decpt >= digits.length()) {
+            body = digits + "0".repeat(decpt - digits.length()) + ".0";
+        } else {
+            body = digits.substring(0, decpt) + "." + digits.substring(decpt);
+        }
+        return Double.doubleToRawLongBits(f) < 0 ? "-" + body : body;
+    };
+    java.util.function.Function<String, String> str = s -> {
+        String q = s.contains("'") && !s.contains("\"") ? "\"" : "'";
+        StringBuilder o = new StringBuilder(q);
+        s.codePoints().forEach(cp -> {
+            int t = Character.getType(cp);
+            if (cp == q.charAt(0) || cp == 0x5c) o.append('\\').appendCodePoint(cp);
+            else if (cp == 0x0a) o.append("\\n");
+            else if (cp == 0x0d) o.append("\\r");
+            else if (cp == 0x09) o.append("\\t");
+            else if (cp < 0x20 || cp == 0x7f) o.append(String.format("\\x%02x", cp));
+            else if (cp < 0x7f) o.appendCodePoint(cp);
+            // Python's non-printable categories: Cc Cf Cs Co Cn Zl Zp Zs
+            else if (t == Character.CONTROL || t == Character.FORMAT || t == Character.SURROGATE
+                    || t == Character.PRIVATE_USE || t == Character.UNASSIGNED
+                    || t == Character.LINE_SEPARATOR || t == Character.PARAGRAPH_SEPARATOR
+                    || t == Character.SPACE_SEPARATOR) {
+                o.append(cp <= 0xff ? String.format("\\x%02x", cp)
+                    : cp <= 0xffff ? String.format("\\u%04x", cp) : String.format("\\U%08x", cp));
+            }
+            else o.appendCodePoint(cp);
+        });
+        return o.append(q).toString();
+    };
+    java.util.function.Function<Object, String>[] rep = new java.util.function.Function[1];
+    rep[0] = x -> {
+        if (x == null) return "None";
+        if (x instanceof String s) return str.apply(s);
+        if (x instanceof Boolean b) return b ? "True" : "False";
+        if (x instanceof Long || x instanceof Integer || x instanceof Short || x instanceof Byte || x instanceof java.math.BigInteger) return x.toString();
+        if (x instanceof Double || x instanceof Float) return pyFloat.apply(((Number) x).doubleValue());
+        if (x instanceof java.util.List<?> l) {
+            java.util.List<String> parts = new java.util.ArrayList<>();
+            for (Object e : l) parts.add(rep[0].apply(e));
+            return "[" + String.join(", ", parts) + "]";
+        }
+        if (x instanceof java.util.Map<?, ?> m) {
+            java.util.List<String> parts = new java.util.ArrayList<>();
+            for (java.util.Map.Entry<?, ?> e : m.entrySet()) {
+                parts.add(str.apply(String.valueOf(e.getKey())) + ": " + rep[0].apply(e.getValue()));
+            }
+            return "{" + String.join(", ", parts) + "}";
+        }
+        return "None";
+    };
+    return rep[0].apply(v);
+  }
 // The A3 rename (mirrors backends/python/emit.py::_mangle): a valid revl
 // identifier that is a Python keyword emits and RUNS instead of crashing, and
 // one that names a Python builtin this emitter calls BARE (`len` for
@@ -353,6 +565,79 @@ pub extern pure fn mangle_with(name: Str, builtins: Bool, types: Bool, temps: Bo
         root = &root[..root.len() - 1];
     }
     name
+  }
+  = @go {
+    //revl:import regexp
+    //revl:import strings
+    keywords := []string{
+        "False", "None", "True", "and", "as", "assert", "async", "await", "break",
+        "class", "continue", "def", "del", "elif", "else", "except", "finally", "for",
+        "from", "global", "if", "import", "in", "is", "lambda", "nonlocal", "not", "or",
+        "pass", "raise", "return", "try", "while", "with", "yield",
+        "_", "case", "match", "type",
+    }
+    builtinNames := []string{
+        "AssertionError", "AttributeError", "Exception", "IndexError", "KeyError",
+        "OverflowError", "RuntimeError", "TypeError",
+        "abs", "bool", "bytes", "callable", "chr", "dict", "float", "getattr",
+        "globals", "hasattr", "hash", "int", "isinstance", "len", "list", "max",
+        "min", "next", "object", "ord", "range", "realm_label", "repr", "reversed",
+        "set", "setattr", "sorted", "str", "tuple", "type",
+    }
+    typeNames := []string{"Ok", "Err", "_RevlNoLiveWorker", "_RevlRouter"}
+    tempNames := []string{"_bi", "_fv", "_rc", "_f", "_r", "_inspect", "_body", "_run"}
+    tempRe := regexp.MustCompile(`^(?:_ov\pN+|_effect_\pN+|_timer_\pN+(?:_h|_inflight|_cancel)?|_[A-Z0-9_]*_CONFIG|_+(?i:revl)[\pL\pN_]*)$`)
+    in := func(list []string, n string) bool {
+        for _, x := range list {
+            if x == n {
+                return true
+            }
+        }
+        return false
+    }
+    root := name
+    for root != "" {
+        if in(keywords, root) || (builtins && in(builtinNames, root)) || (types && in(typeNames, root)) ||
+            (temps && (in(tempNames, root) || tempRe.MatchString(root))) {
+            return name + "_"
+        }
+        if !strings.HasSuffix(root, "_") {
+            break
+        }
+        root = root[:len(root)-1]
+    }
+    return name
+  }
+  = @java {
+    java.util.Set<String> keywords = java.util.Set.of(
+        "False", "None", "True", "and", "as", "assert", "async", "await", "break",
+        "class", "continue", "def", "del", "elif", "else", "except", "finally", "for",
+        "from", "global", "if", "import", "in", "is", "lambda", "nonlocal", "not", "or",
+        "pass", "raise", "return", "try", "while", "with", "yield",
+        "_", "case", "match", "type");
+    java.util.Set<String> builtinNames = java.util.Set.of(
+        "AssertionError", "AttributeError", "Exception", "IndexError", "KeyError",
+        "OverflowError", "RuntimeError", "TypeError",
+        "abs", "bool", "bytes", "callable", "chr", "dict", "float", "getattr",
+        "globals", "hasattr", "hash", "int", "isinstance", "len", "list", "max",
+        "min", "next", "object", "ord", "range", "realm_label", "repr", "reversed",
+        "set", "setattr", "sorted", "str", "tuple", "type");
+    java.util.Set<String> typeNames = java.util.Set.of("Ok", "Err", "_RevlNoLiveWorker", "_RevlRouter");
+    java.util.Set<String> tempNames = java.util.Set.of("_bi", "_fv", "_rc", "_f", "_r", "_inspect", "_body", "_run");
+    java.util.regex.Pattern tempRe = java.util.regex.Pattern.compile(
+        "(?:_ov\\d+|_effect_\\d+|_timer_\\d+(?:_h|_inflight|_cancel)?|_[A-Z0-9_]*_CONFIG|(?i:_+revl\\w*))",
+        java.util.regex.Pattern.UNICODE_CHARACTER_CLASS);
+    String root = name;
+    while (!root.isEmpty()) {
+        if (keywords.contains(root) || (builtins && builtinNames.contains(root))
+                || (types && typeNames.contains(root))
+                || (temps && (tempNames.contains(root) || tempRe.matcher(root).matches()))) {
+            return name + "_";
+        }
+        if (!root.endsWith("_")) break;
+        root = root.substring(0, root.length() - 1);
+    }
+    return name;
   }
 pub fn py_mangle(name: Str) -> Str { return mangle_with(name, true, false, true) }
 

@@ -32,13 +32,13 @@
   },
   {
    "cell": "emit_codec.rvl::go",
-   "reason": "extern `value_kind` has no @go body",
-   "issue": 3143
+   "reason": "unknown v3 builtin method 'trim'",
+   "issue": 4068
   },
   {
    "cell": "emit_codec.rvl::java",
-   "reason": "extern `value_kind` has no @java body",
-   "issue": 3143
+   "reason": "unknown builtin method 'trim'",
+   "issue": 4068
   },
   {
    "cell": "emit_codec.rvl::wasm",
@@ -142,12 +142,12 @@
   },
   {
    "cell": "emit_py.rvl::go",
-   "reason": "extern `py_repr` has no @go body",
+   "reason": "extern `sha256_hex` has no @go body",
    "issue": 3143
   },
   {
    "cell": "emit_py.rvl::java",
-   "reason": "extern `py_repr` has no @java body",
+   "reason": "extern `sha256_hex` has no @java body",
    "issue": 3143
   },
   {
@@ -159,16 +159,6 @@
    "cell": "emit_py.rvl::wasm",
    "reason": "the wasm value representation has no Any",
    "out_of_scope": "#2899 records Any in the value representation as a design question, not a fix"
-  },
-  {
-   "cell": "emit_py_core.rvl::go",
-   "reason": "extern `py_repr` has no @go body",
-   "issue": 3143
-  },
-  {
-   "cell": "emit_py_core.rvl::java",
-   "reason": "extern `py_repr` has no @java body",
-   "issue": 3143
   },
   {
    "cell": "emit_py_core.rvl::wasm",
@@ -203,16 +193,6 @@
   {
    "cell": "emit_rust_core.rvl::wasm",
    "reason": "extern `mangle` has no @wasm body",
-   "issue": 3143
-  },
-  {
-   "cell": "emit_shared.rvl::go",
-   "reason": "extern `newline` has no @go body",
-   "issue": 3143
-  },
-  {
-   "cell": "emit_shared.rvl::java",
-   "reason": "extern `newline` has no @java body",
    "issue": 3143
   },
   {

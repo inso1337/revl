@@ -4,6 +4,7 @@
 // of compile.rvl; the ones whose body is the same on every tier live here once,
 // and each sibling imports what it reads.
 use "../stdlib/value.rvl" { value_field, value_str }
+use "../stdlib/str.rvl" { str_newline }
 
 // An IR node's `kind` / `op` / `operands` field as text ("" when absent).
 pub fn node_kind(n: Any) -> Str { return value_str(value_field(n, "kind")) }
@@ -15,14 +16,9 @@ pub fn map_get(m: Map[Str, Str], k: Str) -> Str {
 }
 // The three operators a fold or a widening treats alike.
 pub fn is_addsubmul(op: Str) -> Bool { return op == "+" || op == "-" || op == "*" }
-// A real newline, the line separator (`"\n".join(lines)` in the reference).
-pub extern pure fn newline() -> Str = @py { return chr(10) }
-  = @ts {
-    return "\n";
-  }
-  = @rs {
-    String::from("\n")
-  }
+// A real newline, the line separator (`"\n".join(lines)` in the reference):
+// stdlib/str.rvl's pure-revl one, so no tier needs a host body for it.
+pub fn newline() -> Str { return str_newline() }
 // The literal-body host numeral: an Int or Float literal rendered as `str(value)`.
 pub extern pure fn num_str(v: Any) -> Str = @py { return str(v) }
   = @ts {
@@ -119,4 +115,111 @@ pub extern pure fn num_str(v: Any) -> Str = @py { return str(v) }
         },
         Err(_) => String::new(),
     }
+  }
+  = @go {
+    //revl:import math
+    //revl:import reflect
+    //revl:import strconv
+    //revl:import strings
+    pyFloat := func(f float64) string {
+        if math.IsNaN(f) {
+            return "nan"
+        }
+        if math.IsInf(f, 0) {
+            if f < 0 {
+                return "-inf"
+            }
+            return "inf"
+        }
+        // the shortest round-trip digits, placed the way Python's repr places them
+        e := strconv.FormatFloat(math.Abs(f), 'e', -1, 64)
+        at := strings.IndexByte(e, 'e')
+        digits := strings.Replace(e[:at], ".", "", 1)
+        exp, _ := strconv.Atoi(e[at+1:])
+        decpt := exp + 1
+        var body string
+        if decpt <= -4 || decpt > 16 {
+            body = digits[:1]
+            if len(digits) > 1 {
+                body += "." + digits[1:]
+            }
+            x := decpt - 1
+            sign := "+"
+            if x < 0 {
+                sign, x = "-", -x
+            }
+            xs := strconv.Itoa(x)
+            if len(xs) < 2 {
+                xs = "0" + xs
+            }
+            body += "e" + sign + xs
+        } else if decpt <= 0 {
+            body = "0." + strings.Repeat("0", -decpt) + digits
+        } else if decpt >= len(digits) {
+            body = digits + strings.Repeat("0", decpt-len(digits)) + ".0"
+        } else {
+            body = digits[:decpt] + "." + digits[decpt:]
+        }
+        if math.Signbit(f) {
+            return "-" + body
+        }
+        return body
+    }
+    rv := reflect.ValueOf(v)
+    switch rv.Kind() {
+    case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+        return strconv.FormatInt(rv.Int(), 10)
+    case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+        return strconv.FormatUint(rv.Uint(), 10)
+    case reflect.Float32, reflect.Float64:
+        return pyFloat(rv.Float())
+    case reflect.Bool:
+        if rv.Bool() {
+            return "True"
+        }
+        return "False"
+    case reflect.String:
+        return rv.String()
+    }
+    return "None"
+  }
+  = @java {
+    java.util.function.DoubleFunction<String> pyFloat = f -> {
+        if (Double.isNaN(f)) return "nan";
+        if (Double.isInfinite(f)) return f < 0 ? "-inf" : "inf";
+        // Double.toString gives the shortest round-trip digits (JDK 19+);
+        // they are placed the way Python's repr places them
+        java.math.BigDecimal bd = new java.math.BigDecimal(Double.toString(Math.abs(f))).stripTrailingZeros();
+        // Double.toString keeps two significant digits where one round-trips
+        // (4.9E-324 for 5e-324): take the shortest that reads back the same
+        for (int n = 1; n < bd.precision(); n++) {
+            java.math.BigDecimal r = bd.round(new java.math.MathContext(n, java.math.RoundingMode.HALF_EVEN));
+            if (r.doubleValue() == Math.abs(f)) {
+                bd = r.stripTrailingZeros();
+                break;
+            }
+        }
+        String digits = bd.unscaledValue().toString();
+        int decpt = digits.length() - bd.scale();
+        String body;
+        if (decpt <= -4 || decpt > 16) {
+            int x = decpt - 1;
+            String xs = Integer.toString(Math.abs(x));
+            body = digits.substring(0, 1) + (digits.length() > 1 ? "." + digits.substring(1) : "")
+                + "e" + (x < 0 ? "-" : "+") + (xs.length() < 2 ? "0" + xs : xs);
+        } else if (decpt <= 0) {
+            body = "0." + "0".repeat(-decpt) + digits;
+        } else if (decpt >= digits.length()) {
+            body = digits + "0".repeat(decpt - digits.length()) + ".0";
+        } else {
+            body = digits.substring(0, decpt) + "." + digits.substring(decpt);
+        }
+        return Double.doubleToRawLongBits(f) < 0 ? "-" + body : body;
+    };
+    Object x = v;
+    if (x instanceof Long || x instanceof Integer || x instanceof Short || x instanceof Byte || x instanceof java.math.BigInteger) return x.toString();
+    if (x instanceof Double || x instanceof Float) return pyFloat.apply(((Number) x).doubleValue());
+    if (x instanceof Boolean b) return b ? "True" : "False";
+    if (x instanceof String s) return s;
+    return "None";
   }
