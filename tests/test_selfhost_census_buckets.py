@@ -42,6 +42,7 @@ BUCKETS = {
     # level (bound 1024), so it declines the file before admission. The file is
     # 138 KB, under MAX_SOURCE_BYTES, so this is not a size-class move.
     "compile.rvl": ["frontier-declined"],
+    "diagnostics.rvl": ["refuse-out-of-slice/BAD"],
     "emit_codec.rvl": ["refuse-out-of-slice/BAD"],
     "emit_go.rvl": ["refuse-out-of-slice/BAD"],
     "emit_go_comp.rvl": ["refuse-out-of-slice/BAD"],
