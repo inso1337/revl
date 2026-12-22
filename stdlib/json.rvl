@@ -373,6 +373,9 @@ pub extern pure fn json_parse(s: Str) -> Any
   = @rs { Value::new(serde_json::from_str::<serde_json::Value>(&s).unwrap_or(serde_json::Value::Null)) }
   = @go {
     //revl:import encoding/json
+    //revl:import errors
+    //revl:import io
+    //revl:import strings
     // A Str is a sequence of Unicode scalar values (docs/strings.md). An
     // unpaired \uXXXX escape has no UTF-8 encoding, and therefore no byte
     // spelling at all; refuse it the way the frontend refuses one in a literal
@@ -432,9 +435,50 @@ pub extern pure fn json_parse(s: Str) -> Any
         }
         return false
     }
+    // A JSON number is an Int when its text has no fraction or exponent and
+    // fits an int64, else a Float: the split py's `json.loads` makes. A plain
+    // Unmarshal would make every number a float64, so `value_kind` would read
+    // "float" and `value_int` 0 for an IR integer.
+    var revlNums func(x any) any
+    revlNums = func(x any) any {
+        switch t := x.(type) {
+        case json.Number:
+            if !strings.ContainsAny(string(t), ".eE") {
+                if n, err := t.Int64(); err == nil {
+                    return n
+                }
+            }
+            f, _ := t.Float64()
+            return f
+        case []any:
+            for i := range t {
+                t[i] = revlNums(t[i])
+            }
+            return t
+        case map[string]any:
+            for k := range t {
+                t[k] = revlNums(t[k])
+            }
+            return t
+        }
+        return x
+    }
+    revlDecode := func(t string) (any, error) {
+        dec := json.NewDecoder(strings.NewReader(t))
+        dec.UseNumber()
+        var v any
+        if err := dec.Decode(&v); err != nil {
+            return nil, err
+        }
+        // Unmarshal's rule: nothing but whitespace may follow the value
+        if _, err := dec.Token(); err != io.EOF {
+            return nil, errors.New("invalid character after top-level value")
+        }
+        return revlNums(v), nil
+    }
     var v any
     if !revlLoneSurrogate(s) {
-        _ = json.Unmarshal([]byte(s), &v)
+        v, _ = revlDecode(s)
     }
     return v
   }
@@ -594,6 +638,9 @@ pub extern pure fn json_try_parse(s: Str) -> Result[Any, Str]
   }
   = @go {
     //revl:import encoding/json
+    //revl:import errors
+    //revl:import io
+    //revl:import strings
     // `Result[Any, Str]` lowers to the two-value struct `RevlResult[any,
     // string]` (item 434 (d)): `Ok` discriminates, `OkV` carries the Ok payload
     // and `ErrV` the Err payload. A decode error routes into the Err channel
@@ -658,8 +705,49 @@ pub extern pure fn json_try_parse(s: Str) -> Result[Any, Str]
         return RevlResult[any, string]{
             ErrV: "json_parse: a lone surrogate has no JSON representation"}
     }
-    var v any
-    if err := json.Unmarshal([]byte(s), &v); err != nil {
+    // A JSON number is an Int when its text has no fraction or exponent and
+    // fits an int64, else a Float: the split py's `json.loads` makes. A plain
+    // Unmarshal would make every number a float64, so `value_kind` would read
+    // "float" and `value_int` 0 for an IR integer.
+    var revlNums func(x any) any
+    revlNums = func(x any) any {
+        switch t := x.(type) {
+        case json.Number:
+            if !strings.ContainsAny(string(t), ".eE") {
+                if n, err := t.Int64(); err == nil {
+                    return n
+                }
+            }
+            f, _ := t.Float64()
+            return f
+        case []any:
+            for i := range t {
+                t[i] = revlNums(t[i])
+            }
+            return t
+        case map[string]any:
+            for k := range t {
+                t[k] = revlNums(t[k])
+            }
+            return t
+        }
+        return x
+    }
+    revlDecode := func(t string) (any, error) {
+        dec := json.NewDecoder(strings.NewReader(t))
+        dec.UseNumber()
+        var v any
+        if err := dec.Decode(&v); err != nil {
+            return nil, err
+        }
+        // Unmarshal's rule: nothing but whitespace may follow the value
+        if _, err := dec.Token(); err != io.EOF {
+            return nil, errors.New("invalid character after top-level value")
+        }
+        return revlNums(v), nil
+    }
+    v, err := revlDecode(s)
+    if err != nil {
         return RevlResult[any, string]{ErrV: err.Error()}
     }
     return RevlResult[any, string]{OkV: v, Ok: true}

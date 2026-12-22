@@ -57,19 +57,19 @@
 //            already imposes (see each body's note). Verified byte-for-byte
 //            against the @py outputs in an isolation cargo crate over records,
 //            lists, nested shapes, every scalar, and mismatched receivers.
-//   * go  — `Value` erases to `any`, read through `reflect`: any map keyed by
+//   * go: `Value` erases to `any`, read through `reflect`: any map keyed by
 //            strings is a record, any slice a list, every integer kind an Int,
 //            both float kinds a Float. A Go map has no insertion order, so
 //            `value_keys` / `value_children` over a record read its keys in
 //            ascending byte order, the order go's `json_stringify` writes them
 //            in (the go record caveat in stdlib/json.rvl's header).
-//   * java — `Value` erases to `Object`: a record is a `java.util.Map` (a
+//   * java: `Value` erases to `Object`: a record is a `java.util.Map` (a
 //            `LinkedHashMap` keeps insertion order, as py's dict does), a list
 //            a `java.util.List`, an Int a `Long` (any integral box, BigInteger
 //            included), a Float a `Double`. No JSON provider is needed to walk
 //            one. Both tiers are probed against the @py bodies by
 //            tests/test_extern_go_java_bodies_3143.py.
-//   * wasm — DEFERRED: wasm has no Float/Map/record substrate, so (as with
+//   * wasm: DEFERRED: wasm has no Float/Map/record substrate, so (as with
 //            json.rvl) a full `Value` has no representation there.
 //
 // Import with a named `use`:

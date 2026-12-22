@@ -41,6 +41,12 @@ use "./emit_shared.rvl" { is_addsubmul, node_kind, node_op, node_operands }
 // char output and Python-keyword renaming, not IR navigation. `snake` / `pascal`
 // join them: identifier CASING is the same category (they mirror the reference's
 // pure string helpers `_snake` / `_pascal`, kin to `_mangle`).
+// The @go and @java bodies decide which characters are printable from their
+// host's own Unicode tables (Go's `unicode.IsPrint`, Java's
+// `Character.getType`), not Python's: on code points the host and Python's
+// Unicode versions classify differently (some thousands, such as U+0897 or
+// U+1C89 on go, U+088F or U+0C5C on java) one side prints the character and the
+// other escapes it. A known approximation, as the @ts body's regex is.
 pub extern pure fn py_repr(v: Any) -> Str = @py { return repr(v) }
   = @ts {
     const pyFloat = (f: number): string => {
@@ -586,7 +592,10 @@ pub extern pure fn mangle_with(name: Str, builtins: Bool, types: Bool, temps: Bo
     }
     typeNames := []string{"Ok", "Err", "_RevlNoLiveWorker", "_RevlRouter"}
     tempNames := []string{"_bi", "_fv", "_rc", "_f", "_r", "_inspect", "_body", "_run"}
-    tempRe := regexp.MustCompile(`^(?:_ov\pN+|_effect_\pN+|_timer_\pN+(?:_h|_inflight|_cancel)?|_[A-Z0-9_]*_CONFIG|_+(?i:revl)[\pL\pN_]*)$`)
+    // Python's `\d` is a decimal digit (Nd) and its `\w` a letter, any
+    // number (Nd, Nl, No) or `_`, so `²` and `Ⅻ` are word characters and a
+    // combining mark is not.
+    tempRe := regexp.MustCompile(`^(?:_ov\p{Nd}+|_effect_\p{Nd}+|_timer_\p{Nd}+(?:_h|_inflight|_cancel)?|_[A-Z0-9_]*_CONFIG|_+(?i:revl)[\p{L}\p{N}_]*)$`)
     in := func(list []string, n string) bool {
         for _, x := range list {
             if x == n {
@@ -625,8 +634,11 @@ pub extern pure fn mangle_with(name: Str, builtins: Bool, types: Bool, temps: Bo
     java.util.Set<String> typeNames = java.util.Set.of("Ok", "Err", "_RevlNoLiveWorker", "_RevlRouter");
     java.util.Set<String> tempNames = java.util.Set.of("_bi", "_fv", "_rc", "_f", "_r", "_inspect", "_body", "_run");
     java.util.regex.Pattern tempRe = java.util.regex.Pattern.compile(
-        "(?:_ov\\d+|_effect_\\d+|_timer_\\d+(?:_h|_inflight|_cancel)?|_[A-Z0-9_]*_CONFIG|(?i:_+revl\\w*))",
-        java.util.regex.Pattern.UNICODE_CHARACTER_CLASS);
+        // Python's `\d` is a decimal digit (Nd) and its `\w` a letter, any
+        // number (Nd, Nl, No) or `_`: spelled out, since Java's Unicode `\w`
+        // takes combining marks and connector punctuation and leaves out `²`.
+        "(?:_ov\\p{Nd}+|_effect_\\p{Nd}+|_timer_\\p{Nd}+(?:_h|_inflight|_cancel)?|_[A-Z0-9_]*_CONFIG|_+(?i:revl)[\\p{L}\\p{N}_]*)",
+        java.util.regex.Pattern.UNICODE_CASE);
     String root = name;
     while (!root.isEmpty()) {
         if (keywords.contains(root) || (builtins && builtinNames.contains(root))

@@ -48,7 +48,17 @@ VALUES = JSONV + RECORDS
 NAMES = ["a", "b", "k", "kind", "zz", ""]
 
 
+# Python's `\d` is Nd and its `\w` a letter, any number or `_`: superscript
+# two and a Roman numeral are word characters, a combining mark and a connector
+# punctuation are not, and only a decimal digit counts in `_ov<N>`.
+TEMP_NAMES = ["_ov\u00b2", "_ov\u216b", "_ov\u0663", "_ov\uff11", "_effect_\u0661",
+              "_revl\u0301", "_revl\u00b2", "_revl\u203f", "_revl\u216b", "_Revl\u00e9",
+              "_REVL\u65e5", "__revl\u00aa", "_ov1\u0301"]
+
+
 def _sets(name: str, params: list) -> list[list]:
+    if name == "mangle_with":
+        return _samples(name, params, "go") + [[n, False, False, True] for n in TEMP_NAMES]
     if not name.startswith("value_"):
         return _samples(name, params, "go")
     types = [t for _, t in params]
@@ -368,3 +378,48 @@ def test_java_bodies_match_the_py_bodies(tmp_path):
     proc = subprocess.run([java, "-cp", str(tmp_path), "Probe"], capture_output=True, text=True)
     assert proc.returncode == 0, proc.stderr[-3000:]
     _check(proc.stdout.splitlines(), _want(sorted_records=False))
+
+
+# ------------------------------------------- go: a json_parse'd document
+JSON = _externs(ROOT / "stdlib" / "json.rvl")
+PARSED = '[1, 1.5, -3, 1e2, -0, 0.0, 9007199254740993, {"n": 7, "f": 2.0}]'
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(shutil.which("go") is None, reason="go not installed")
+def test_go_json_parse_keeps_the_py_int_float_split(tmp_path):
+    """The self-host reads its IR through json_parse, so an IR integer must read
+    back as an Int on go, as it does on py: `value_kind` "int" and its
+    `value_int`, never a float64 with `value_int` 0."""
+    bodies = {"json_parse": JSON["json_parse"]}
+    bodies.update({n: VALUE[n] for n in ("value_kind", "value_int", "value_list", "value_field")})
+    imports = {"fmt"}
+    funcs = []
+    for name, (params, ret, b) in bodies.items():
+        body = textwrap.dedent(b["go"].strip("\n"))
+        imports |= set(re.findall(r"//revl:import (\S+)", body))
+        sig = ", ".join(f"{n} {GO_TYPES[t]}" for n, t in params)
+        funcs.append(f"func {name}({sig}) {GO_TYPES[ret]} {{\n{body}\n}}")
+    main = """
+func main() {
+	doc := json_parse(%s)
+	items := value_list(doc)
+	items = append(items, value_field(items[len(items)-1], "n"), value_field(items[len(items)-1], "f"))
+	for _, x := range items {
+		fmt.Println(value_kind(x), value_int(x))
+	}
+}
+""" % _go_lit(PARSED)
+    src = ("package main\n\nimport (\n" + "".join(f'\t"{i}"\n' for i in sorted(imports))
+           + ")\n\n" + "\n\n".join(funcs) + "\n" + main)
+    (tmp_path / "main.go").write_text(src, encoding="utf-8")
+    (tmp_path / "go.mod").write_text("module probe\n\ngo 1.21\n", encoding="utf-8")
+    proc = subprocess.run(["go", "run", "."], cwd=tmp_path, capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr[-3000:]
+    kind = _py_fn(VALUE["value_kind"][2]["py"], VALUE["value_kind"][0])
+    vint = _py_fn(VALUE["value_int"][2]["py"], VALUE["value_int"][0])
+    doc = _py_fn(JSON["json_parse"][2]["py"], JSON["json_parse"][0])(PARSED)
+    items = doc + [doc[-1]["n"], doc[-1]["f"]]
+    want = [f"{kind(x)} {vint(x)}" for x in items]
+    assert proc.stdout.splitlines() == want
+    assert want[:3] == ["int 1", "float 0", "int -3"]
