@@ -1126,11 +1126,9 @@ def _compile_candidate(source, files, manifest, modules, replacing, profile,
 _SHIP_COMPILES: contextvars.ContextVar = contextvars.ContextVar(
     "revl_ship_compiles", default=None)
 
-
 def _ship_compile_key(files, manifest, replacing) -> str:
     return json.dumps([list(files), manifest, list(replacing)],
                       sort_keys=True, default=repr)
-
 
 def _module_inputs_current(inputs: dict) -> bool:
     """Whether every module a compile read is still on disk as it read it, at
@@ -1155,7 +1153,6 @@ def _module_inputs_current(inputs: dict) -> bool:
         if now != resolved or now is None or os.path.realpath(now) != real:
             return False
     return True
-
 
 def _ship_compile_files(files, manifest, replacing, report,
                         profile: AdmissionProfile | None = None) -> dict:
@@ -1188,7 +1185,6 @@ def _ship_compile_files(files, manifest, replacing, report,
             seen.pop("module_inputs", None)
         report.update(seen)
     return document
-
 
 def _bound_only(profile: AdmissionProfile | None) -> AdmissionProfile | None:
     """`profile` carrying the operator's realm bindings (issue #1728). A
@@ -5237,7 +5233,6 @@ def _tool_ship(arguments: dict) -> dict:
         return _ship_stages(arguments)
     finally:
         _SHIP_COMPILES.reset(token)
-
 
 def _ship_stages(arguments: dict) -> dict:
     source, files, modules = _candidate_of(arguments)

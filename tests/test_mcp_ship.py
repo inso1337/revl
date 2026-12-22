@@ -299,7 +299,6 @@ def test_ship_applied_files_reuse_admission_only_for_the_same_imports(
     finally:
         _call("revl_unload", {})
 
-
 def test_ship_shared_compiles_answer_as_a_compile_per_stage(tmp_path, monkeypatch):
     """A rehearsal that shares its compiles answers byte for byte what one
     that compiles at every stage answers, with fewer compiles."""
