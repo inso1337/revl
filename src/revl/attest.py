@@ -540,6 +540,12 @@ NOT_A_RULE = {
                "reads it only on the emit path. Measured: making "
                "`refusal_class` answer None moves no verdict over the 230 "
                "programs under `examples/`.",
+    "plain": "the author-facing sentence a refusal carries beside its "
+             "message (issue #3498). The raise site has already decided the "
+             "refusal; this table only words it.",
+    "unit_cache": "the opt-in on-disk cache of parsed units (issue #3429). "
+                  "It is keyed by a digest over every revl module source, so "
+                  "it replays parser output and decides nothing.",
 }
 
 #: The modules SCANNED for the G-codes the ruleset cites. `diagnostics` is

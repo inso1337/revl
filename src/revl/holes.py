@@ -17,6 +17,7 @@ carries its own copy of the same walk.
 from __future__ import annotations
 
 from .errors import RevlError
+from .plain import plain as _plain
 
 # The IR sections a backend actually lowers. The obligation walk is scoped to
 # them so the compiler's own `holes` report (which is not IR) is never mistaken
@@ -67,6 +68,12 @@ def summarize(holes: list[dict], limit: int = 3) -> str:
     return shown + (f", and {rest} more" if rest > 0 else "")
 
 
+def spelling(hole: dict) -> str:
+    """How the author wrote the hole: `hole "<note>"`, or bare `hole`."""
+    note = hole.get("message")
+    return f'hole "{note}"' if note else "hole"
+
+
 def refuse_admission(ir: dict, holes: list[dict] | None = None) -> None:
     """The admission gate's hole rule: a draft may not enter a running system.
 
@@ -90,4 +97,5 @@ def refuse_admission(ir: dict, holes: list[dict] | None = None) -> None:
              "so it may never enter a running composition. `revl compile` "
              "lists every hole; fill them, then admit (docs/holes.md)",
         code="T3", category="admission",
+        plain=_plain("T3", "hole", spelling(first), line=first["line"] or 1),
     )
