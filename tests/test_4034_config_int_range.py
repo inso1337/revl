@@ -109,6 +109,31 @@ def test_a_config_default_past_the_range_is_refused_at_compile():
                    "app_4034.rvl")
 
 
+DEEP = """\
+type Node = { v: Int, next: Opt[Node] }
+type Box[T] = { v: T }
+type Shape = Point(Int) | Empty
+"""
+
+
+@pytest.mark.parametrize("declared,value,path", [
+    ("Node", {"v": 1, "next": {"v": 1, "next": {"v": MAX + 1}}},
+     "n.next.next.v"),
+    ("Box[Int]", {"v": MIN - 1}, "n.v"),
+    ("Box[List[Int]]", {"v": [1, MAX + 1]}, "n.v[1]"),
+    ("Shape", {"$kind": "Point", "$value": MAX + 1}, "n.Point"),
+    ("Secret[Int]", MIN - 1, "n"),
+])
+def test_every_depth_is_walked(declared, value, path):
+    from revl.composition import int_range_escape
+    types = compile_source(DEEP, "deep_4034.rvl")["types"]
+    assert int_range_escape(value, declared, "n", types) == path
+    # the bounds themselves pass at the same depth
+    ok = json.loads(json.dumps(value).replace(str(MAX + 1), str(MAX))
+                    .replace(str(MIN - 1), str(MIN)))
+    assert int_range_escape(ok, declared, "n", types) is None
+
+
 def test_the_mcp_load_seam_refuses_the_same_boot_value():
     from revl.mcp.session import Session, SessionError
     ir = _ir()
