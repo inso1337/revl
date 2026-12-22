@@ -175,6 +175,31 @@ _LIMITS_HINT = (
     "the default confinement (issue #2729)")
 
 
+#: The tiers whose confinement is physical: a component can reach only what
+#: its import section declares, under runtime-enforced ceilings. Every other
+#: tier runs host code in an ordinary process, so it confines nothing.
+CONFINED_TIERS = frozenset({"wasm"})
+
+
+def tier_refusal(policy, tier: str) -> str | None:
+    """Why ``policy`` refuses to load a generated component on ``tier``, or
+    ``None`` when it may load there.
+
+    Under ``wasm tier required`` (issue #2729, slice 2) a tier with no physical
+    confinement is refused by name; the component is never moved to another
+    tier on the operator's behalf, because a silent fallback is exactly the
+    unconfined run the policy forbids.
+    """
+    if policy is None or not getattr(policy, "wasm_tier_required", False):
+        return None
+    if tier in CONFINED_TIERS:
+        return None
+    return (f"the boundary policy declares `wasm tier required`, so a "
+            f"generated component runs only on the wasm tier, whose "
+            f"confinement is physical; the `{tier}` tier has none, so the "
+            f"component is refused rather than run unconfined (issue #2729)")
+
+
 # --------------------------------------------------------------------------- #
 # the byte-level import check
 # --------------------------------------------------------------------------- #

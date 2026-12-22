@@ -179,3 +179,63 @@ def test_placement_compile_error_is_reported_at_the_compile_stage(tmp_path):
     assert result.returncode == 1, result.stdout + result.stderr
     assert "lifecycle stage: compile" in result.stderr, result.stderr
     assert "cannot apply policy" not in result.stderr
+
+
+# issue #2729, slice 2: `wasm tier required` refuses every tier whose
+# confinement is not physical, by name, and never falls back to another tier.
+TIER = "wasm tier required\n"
+
+
+def test_wasm_tier_required_parses_in_dsl_and_json():
+    from revl.policy import parse_policy  # noqa: PLC0415
+
+    assert parse_policy(TIER).wasm_tier_required is True
+    assert parse_policy("wasm tier is required").wasm_tier_required is True
+    assert parse_policy('{"wasm": {"tierRequired": true}}').wasm_tier_required
+    assert parse_policy(UNRELATED).wasm_tier_required is False
+    assert not parse_policy(TIER).is_empty()
+
+
+def test_tier_refusal_names_the_policy_and_admits_wasm():
+    from revl.policy import parse_policy  # noqa: PLC0415
+    from revl.wasm_confinement import tier_refusal  # noqa: PLC0415
+
+    policy = parse_policy(TIER)
+    assert tier_refusal(policy, "wasm") is None
+    assert "wasm tier required" in tier_refusal(policy, "py")
+    assert tier_refusal(parse_policy(UNRELATED), "py") is None
+    assert tier_refusal(None, "py") is None
+
+
+@pytest.mark.parametrize("backend", ["py", "ts", "rust", "java", "go"])
+def test_wasm_tier_required_refuses_every_other_tier(tmp_path, backend):
+    app, pol = _write(tmp_path, TIER)
+    result = _cli("run", app, "--backend", backend, "--policy", pol, "--once")
+    out = result.stdout + result.stderr
+    assert result.returncode == 1, out
+    assert "wasm tier required" in result.stderr, out
+    assert f"the `{backend}` tier has none" in result.stderr, out
+    assert "lifecycle stage: admission" in result.stderr, out
+    assert MARK not in out
+
+
+def test_wasm_tier_required_refuses_a_placement_off_the_wasm_tier(tmp_path):
+    app, pol = _write(tmp_path, TIER)
+    placement = tmp_path / "p.toml"
+    placement.write_text('[processes.main]\nbackend = "py"\n'
+                         'components = ["Mailer"]\n', encoding="utf-8")
+    result = _cli("run", app, "--placement", str(placement), "--policy", pol,
+                  "--once")
+    out = result.stdout + result.stderr
+    assert result.returncode == 1, out
+    assert "wasm tier required" in result.stderr, out
+    assert "lifecycle stage: admission" in result.stderr, out
+    assert MARK not in out
+
+
+def test_wasm_tier_required_does_not_refuse_the_wasm_tier(tmp_path):
+    # the wasm run may still stop later (no @wasm body, no runtime), but never
+    # on the tier gate
+    app, pol = _write(tmp_path, TIER)
+    result = _cli("run", app, "--backend", "wasm", "--policy", pol, "--once")
+    assert "wasm tier required" not in result.stderr, result.stderr
