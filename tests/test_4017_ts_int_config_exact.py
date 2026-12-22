@@ -7,12 +7,16 @@ either. py keeps the value exact. The spec now carries each `Int` config
 value's decimal text (`intConfig`) and the runner rebuilds the field with
 `BigInt`, so the value arrives exact by its declared type.
 
-The component's activation refuses to boot unless the value it received is
-the one given, so a tier that boots with a different value fails the load.
+The same holds at any depth (`List[Int]`, `Opt[Int]`, `Map[Str, Int]`, a
+record field): the spec lists each `Int`'s path with its text. A variant that
+can hold an `Int` is refused on ts, naming the field. The components'
+activations refuse to boot unless each value received is the one given, so a
+tier that boots with a different value fails the load.
 """
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import shutil
 import subprocess
@@ -27,21 +31,51 @@ sys.path.insert(0, str(ROOT / "src"))
 from revl import compile_source  # noqa: E402
 
 APP = """\
+type Pt = { x: Int, label: Str }
+
 service Env { fn ok() -> Int }
+service Other { fn ok() -> Int }
 
 boot component B provides env: Env {
-  config { small: Int, big: Int, ratio: Float = 1.0 }
-  if (config.small != 9007199254740993) {
-    fail "small is not 2^53 + 1"
+  config {
+    small: Int, zero: Int, neg: Int, big: Int, dflt: Int = 7,
+    xs: List[Int], o: Opt[Int], ratio: Float = 1.0,
   }
-  if (config.big / 1000000000000 != 100000000000000) {
-    fail "big is not 10^26"
-  }
+  if (config.small != 5) { fail "small is not 5" }
+  if (config.zero != 0) { fail "zero is not 0" }
+  if (config.neg != 0 - 9007199254740993) { fail "neg is not -(2^53 + 1)" }
+  if (config.big / 1000000000000 != 100000000000000) { fail "big is not 10^26" }
+  if (config.dflt != 7) { fail "dflt is not 7" }
+  if (config.xs[0] != 5) { fail "xs[0] is not 5" }
+  if (config.xs[1] != 9007199254740993) { fail "xs[1] is not 2^53 + 1" }
+  if (config.o != Some(9007199254740993)) { fail "o is not Some(2^53 + 1)" }
   provide env { fn ok() = 1 }
+}
+
+component C provides other: Other {
+  config { m: Map[Str, Int], p: Pt }
+  if (config.m["a"] != 9007199254740993) { fail "m.a is not 2^53 + 1" }
+  if (config.p.x != 9007199254740993) { fail "p.x is not 2^53 + 1" }
+  provide other { fn ok() = 1 }
 }
 """
 
-ENV = "small = 9007199254740993\nbig = 100000000000000000000000000\nratio = 3\n"
+#: the boot component's values, through an `--env` file (a flat table)
+ENV = {"small": 5, "zero": 0, "neg": -(2 ** 53 + 1), "big": 10 ** 26,
+       "xs": [5, 2 ** 53 + 1], "o": 2 ** 53 + 1, "ratio": 3}
+
+#: the plain component's nested values, through the host `--config` table
+HOST = {"C": {"m": {"a": 2 ** 53 + 1}, "p": {"x": 2 ** 53 + 1, "label": "l"}}}
+
+SHAPE = """\
+type Shape = Point(Int) | Empty
+service S { fn ok() -> Int }
+component C provides s: S {
+  config { s: Shape }
+  provide s { fn ok() = 1 }
+}
+"""
+
 
 _REQUIRED = {t.strip() for t in os.environ.get("REVL_REQUIRE_TIERS", "").split(",") if t.strip()}
 
@@ -66,24 +100,40 @@ def _need_tier(tier: str) -> None:
     _need(tier, reason)
 
 
-def test_int_config_text_lists_only_int_fields_as_exact_text():
+def test_int_config_text_lists_every_int_path_as_exact_text():
     from revl.placement import int_config_text
     ir = compile_source(APP, "boot_4017.rvl")
-    config = {"B": {"small": 9007199254740993, "big": 10 ** 26, "ratio": 3}}
+    config = {"B": {**ENV, "dflt": 7}, **HOST}
+    big = str(2 ** 53 + 1)
     assert int_config_text(ir, config) == {
-        "B": {"small": "9007199254740993", "big": str(10 ** 26)}}
+        "B": [[["small"], "5"], [["zero"], "0"], [["neg"], "-" + big],
+              [["big"], str(10 ** 26)], [["dflt"], "7"],
+              [["xs", 0], "5"], [["xs", 1], big], [["o"], big]],
+        "C": [[["m", "a"], big], [["p", "x"], big]],
+    }
+
+
+def test_int_config_text_refuses_an_int_inside_a_variant_by_field():
+    from revl.placement import IntConfigRefusal, int_config_text
+    ir = compile_source(SHAPE, "shape_4017.rvl")
+    with pytest.raises(IntConfigRefusal) as err:
+        int_config_text(ir, {"C": {"s": {"$kind": "Point", "$value": 3}}})
+    assert 'config field "s" of C' in str(err.value)
+    assert "ts tier" in str(err.value)
 
 
 @pytest.mark.parametrize("tier", ["py", "ts"])
-def test_env_file_int_past_2_53_boots_exact(tier, tmp_path):
+def test_int_config_values_boot_exact_at_every_depth(tier, tmp_path):
     _need_tier(tier)
     app = tmp_path / "app.rvl"
     app.write_text(APP, encoding="utf-8")
-    env = tmp_path / "boot.toml"
-    env.write_text(ENV, encoding="utf-8")
+    env = tmp_path / "boot.json"
+    env.write_text(json.dumps(ENV), encoding="utf-8")
+    host = tmp_path / "host.json"
+    host.write_text(json.dumps(HOST), encoding="utf-8")
     proc = subprocess.run(
         [sys.executable, "-m", "revl", "run", str(app), "--backend", tier,
-         "--once", "--env", str(env)],
+         "--once", "--env", str(env), "--config", str(host)],
         capture_output=True, text=True, timeout=600, cwd=tmp_path,
         env={**os.environ, "PYTHONPATH": str(ROOT / "src")})
     out = proc.stdout + proc.stderr

@@ -3070,28 +3070,105 @@ def seam_typing(ir: dict, key_services: dict) -> dict:
     return {"signatures": signatures, "types": ir.get("types") or {}}
 
 
+class IntConfigRefusal(RuntimeError):
+    """A config value the node runner cannot carry exactly (issue #4017)."""
+
+
+def _int_paths(value, type_name, types: dict, path: list, out: list,
+               where: str) -> None:
+    """Append `[path, "digits"]` for every `Int` inside `value`, walked by its
+    declared type (`List`, `Opt`, `Map`, a record). A variant that can hold an
+    `Int` is refused, naming the field: its payload is not walked here."""
+    from .typecheck import parse_type
+    head, args = parse_type(type_name)
+    if value is None:
+        return
+    if head == "Int":
+        if isinstance(value, int) and not isinstance(value, bool):
+            out.append([list(path), str(value)])
+        return
+    if head in ("List", "Set") and len(args) == 1 and isinstance(value, list):
+        for index, item in enumerate(value):
+            _int_paths(item, args[0], types, path + [index], out, where)
+        return
+    if head == "Opt" and len(args) == 1:
+        _int_paths(value, args[0], types, path, out, where)
+        return
+    if head == "Map" and len(args) == 2 and isinstance(value, dict):
+        for key, item in value.items():
+            _int_paths(item, args[1], types, path + [key], out, where)
+        return
+    spec = types.get(head) if isinstance(head, str) else None
+    if isinstance(spec, dict) and spec.get("kind") == "record" and isinstance(value, dict):
+        for fname, ftype in (spec.get("fields") or {}).items():
+            if fname in value:
+                _int_paths(value[fname], ftype, types, path + [fname], out, where)
+        return
+    if isinstance(spec, dict) and spec.get("kind") == "variant" and \
+            _holds_int(type_name, types, set()):
+        raise IntConfigRefusal(
+            f"{where} is declared {type_name}, a variant that can hold an Int, "
+            "and the ts tier cannot carry an Int inside a variant config value "
+            "exactly; declare the field without the variant or run it on py")
+
+
+def _holds_int(type_name, types: dict, seen: set) -> bool:
+    from .typecheck import parse_type
+    head, args = parse_type(type_name)
+    if head == "Int":
+        return True
+    if any(_holds_int(a, types, seen) for a in args):
+        return True
+    spec = types.get(head) if isinstance(head, str) else None
+    if not isinstance(spec, dict) or head in seen:
+        return False
+    seen.add(head)
+    if spec.get("kind") == "record":
+        return any(_holds_int(t, types, seen)
+                   for t in (spec.get("fields") or {}).values())
+    return any(_holds_int(t, types, seen)
+               for case in spec.get("cases") or []
+               for t in _case_types(case))
+
+
+def _case_types(case) -> list:
+    payload = (case or {}).get("payload")
+    if isinstance(payload, str):
+        return [payload]
+    if isinstance(payload, dict):
+        return list(payload.values())
+    if isinstance(payload, list):
+        return [p.get("type") if isinstance(p, dict) else p for p in payload]
+    return []
+
+
 def int_config_text(ir: dict, config: dict) -> dict:
-    """Each component's `Int` config values as decimal text, for a node process
-    (issue #4017): `{component: {field: "digits"}}`.
+    """Where each component's config holds an `Int`, with its decimal text,
+    for a node process (issue #4017): `{component: [[path, "digits"], ...]}`,
+    `path` being the field name then the list indices and map/record keys
+    down to the value.
 
     The spec's `config` reaches node through JSON.parse, which turns an `Int`
     into a JS `number`: past 2^53 it is rounded (`1e+26`), and below it is
-    still a `number` where the ts tier's `Int` is a `bigint`. The runner
-    rebuilds each listed field with `BigInt(text)`, so the value arrives exact
-    by the field's declared type, whichever door it came through (`--env`, a
-    composition row, the host table). `config` itself is unchanged, so every
-    other tier's spec is too."""
+    still a `number` where the ts tier's `Int` is a `bigint`. The runner sets
+    each listed path to `BigInt(text)`, so every `Int` arrives exact by the
+    field's declared type, whichever door filled it (`--env`, a composition
+    row, the host table), at any depth of a `List`, `Opt`, `Map` or record.
+    `config` itself is unchanged, so every other tier's spec is too. Raises
+    `IntConfigRefusal`, naming the field, for a variant that can hold an
+    `Int`, rather than boot it with a different value than py."""
+    types = ir.get("types") or {}
     out: dict = {}
     for comp in ir.get("components") or []:
         values = config.get(comp.get("name")) or {}
-        fields = {}
+        paths: list = []
         for field in comp.get("config") or []:
-            value = values.get(field.get("name"))
-            if (field.get("type") == "Int" and isinstance(value, int)
-                    and not isinstance(value, bool)):
-                fields[field["name"]] = str(value)
-        if fields:
-            out[comp["name"]] = fields
+            fname = field.get("name")
+            if fname in values:
+                _int_paths(values[fname], field.get("type"), types, [fname],
+                           paths, f'config field "{fname}" of {comp["name"]}')
+        if paths:
+            out[comp["name"]] = paths
     return out
 
 

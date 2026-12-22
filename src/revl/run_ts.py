@@ -128,7 +128,7 @@ def _spec(ir: dict, config: dict, files, module: str) -> dict:
         "module": module,
         "components": _load_order(ir),
         "config": config,
-        # issue #4017: the `Int` config values as exact decimal text.
+        # issue #4017: where the config holds an `Int`, as exact decimal text.
         "intConfig": _placement.int_config_text(ir, config),
         "provides": list({k for c in ir.get("components") or []
                           for k in (c.get("provides") or {})}),
@@ -199,8 +199,12 @@ def run_ts(ir: dict, config: dict, files, once: bool = False,
         proof = OnceProof("run")
 
         spec_file = tmp / "run.spec.json"
-        spec_file.write_text(json.dumps({**_spec(ir, config, files, module_path),
-                                         SPEC_FLAG: True}),
+        try:
+            spec = _spec(ir, config, files, module_path)
+        except _placement.IntConfigRefusal as refusal:
+            print(f"error: {refusal}", file=sys.stderr)
+            return 2
+        spec_file.write_text(json.dumps({**spec, SPEC_FLAG: True}),
                              encoding="utf-8")
 
         print("== load composition (ts tier) ==", flush=True)

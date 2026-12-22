@@ -2516,8 +2516,12 @@ function applyConfigDefaults(
   // on this tier — so the trace line has to render one itself. Digits with no
   // `n` suffix and no quotes: the same text python/rust/java/go write for the
   // same value, which is what keeps the cross-tier trace comparison honest.
+  // issue #4017: a `List[Int]`, `Map`, `Opt` or record field holds bigints
+  // too, rendered as the same bare digits inside the structure.
   const show = (value: unknown) =>
-    typeof value === 'bigint' ? value.toString() : JSON.stringify(value)
+    typeof value === 'bigint' ? value.toString()
+      : JSON.stringify(value, (_key, v) => typeof v === 'bigint' ? `\u0000${v}\u0000` : v)
+        ?.replace(/"\\u0000(-?\d+)\\u0000"/g, '$1')
   const body = Object.keys(config)
     .sort()
     .map((key) => `${key}=`

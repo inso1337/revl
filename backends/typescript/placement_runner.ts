@@ -288,14 +288,16 @@ for (const [key, info] of Object.entries<any>(spec.proxies || {})) {
 // ts tier could not drive a faulting activation at all and the cross-tier
 // sweep skipped it.
 for (const cname of spec.components as string[]) {
-  // issue #4017: an `Int` config field is a `bigint` on this tier, and
-  // JSON.parse made it a `number` (rounded past 2^53). The spec carries each
-  // one's exact decimal text, so it is rebuilt by the declared type.
-  const exact = (spec.intConfig || {})[cname]
-  const config = exact
-    ? Object.fromEntries(Object.entries((spec.config || {})[cname] || {}).map(
-      ([field, value]) => [field, field in exact ? BigInt(exact[field]) : value]))
-    : (spec.config || {})[cname]
+  // issue #4017: an `Int` is a `bigint` on this tier, and JSON.parse made
+  // every one in the config a `number` (rounded past 2^53). The spec lists
+  // where each `Int` sits (field, then list indices and map/record keys) with
+  // its exact decimal text, so each is rebuilt by the declared type.
+  const config = (spec.config || {})[cname]
+  for (const [path, text] of ((spec.intConfig || {})[cname] || []) as [(string | number)[], string][]) {
+    let at: any = config
+    for (const step of path.slice(0, -1)) at = at[step]
+    at[path[path.length - 1]] = BigInt(text)
+  }
   // issue #2252: a component the bundle does not export is a FATAL spec/build
   // mismatch, as in the rust (#2200) and go runners. `plug` on `undefined`
   // died on a TypeError that named nothing and left the components already
