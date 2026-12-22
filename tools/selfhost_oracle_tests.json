@@ -143,8 +143,7 @@
   "tests/test_tokens_to_green.py",
   "tests/test_no_embedded_frontend_document_1120.py",
   "tests/test_workflow_path_filters_2872.py",
-  "tests/test_selfhost_audit_bounds.py",
-  "tests/test_bench_rescore_declarations_2755.py"
+  "tests/test_selfhost_audit_bounds.py"
  ],
  "bench_dependent_notes": {
   "tests/test_1265_undeclared_emission_boundary.py": "Censuses the whole tree's `.rvl` files to cost issue #1265's refuse-bare-`emission` arm, and most of that census is recorded model output under `bench/results/`, so a bench change must re-run it.",
