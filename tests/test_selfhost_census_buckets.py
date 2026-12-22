@@ -42,6 +42,7 @@ BUCKETS = {
     # level (bound 1024), so it declines the file before admission. The file is
     # 138 KB, under MAX_SOURCE_BYTES, so this is not a size-class move.
     "compile.rvl": ["frontier-declined"],
+    "diagnostics.rvl": ["refuse-out-of-slice/BAD"],
     "emit_codec.rvl": ["refuse-out-of-slice/BAD"],
     "emit_go.rvl": ["refuse-out-of-slice/BAD"],
     "emit_go_comp.rvl": ["refuse-out-of-slice/BAD"],
@@ -75,6 +76,7 @@ BUCKETS = {
     # The printable table (`nonprintable_ranges`) is 1424 integers in one list
     # literal, over the frontier scan's bound of 1024 items at one level.
     "hostref.rvl": ["frontier-declined"],
+    "host_body.rvl": ["agree-admit"],
     "lexer.rvl": ["agree-admit"],
     "lower.rvl": ["frontier-declined"],
     "parser.rvl": ["no-objection-out-of-slice"],
