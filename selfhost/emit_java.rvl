@@ -128,6 +128,7 @@ use "../stdlib/value.rvl" {
   value_list, value_at, value_str, value_bool, value_opt, value_int, value_children
 }
 use "../stdlib/str.rvl" { trim, split_top, last_index_of, rstrip }
+use "../stdlib/json.rvl" { json_parse }
 use "../stdlib/list.rvl" { list_contains, list_sort, list_dedup }
 
 // ------------------------------------------------- host formatting (kept @py)
@@ -666,7 +667,7 @@ type Ctx = {
   // call javac infers exactly from exact arguments; see `infers_exactly`
   gx: Map[Str, Bool],
   // issue #3144: the record each ambiguous literal of the top-level fn being
-  // emitted builds, keyed by the literal's JSON text (`pin_record_targets`);
+  // emitted builds, keyed by its `__rn` (`number_records`, `pin_record_targets`);
   // empty in every other body
   rt: Map[Str, Str]
 }
@@ -2062,33 +2063,32 @@ fn emit_v3_types(types: Any) -> List[Str] {
 // once more from the settled facts.
 //
 // The reference keys its answer by node identity; an IR value has none here,
-// so the answer is keyed by the literal's JSON text. Two literals with the same
-// text that one walk names differently (or names and leaves unnamed) are
-// recorded as a conflict, and the renderer then refuses them as ambiguous
-// rather than guess. The walk state is threaded as a `Pin` value: `ha` is the
+// so `number_records` first gives every record literal of the body its own
+// `__rn` key, which the walk and the renderer both read. The walk state is
+// threaded as a `Pin` value: `ha` is the
 // declared type each binding is handed on as, `cf` the bindings handed on to two
 // types, `al` the `let a = b` aliases, `bound` the names in scope with their
 // binding numbers (`n` the last number given), `scope` the types of the locals
-// in scope, `tg` the answer and `seen` what this walk named each literal.
+// in scope and `tg` the answer.
 type Pin = {
   ha: Map[Str, Str], cf: Map[Str, Bool], al: Map[Str, Int],
   scope: Map[Str, Str], bound: Map[Str, Int], n: Int,
-  tg: Map[Str, Str], seen: Map[Str, Str]
+  tg: Map[Str, Str]
 }
 type PinEnv = { ctx: Ctx, types: Any, fns: List[Any], ret: Str, none: Any }
 
 fn pin_of(ha: Map[Str, Str], cf: Map[Str, Bool], al: Map[Str, Int], scope: Map[Str, Str],
-          bound: Map[Str, Int], n: Int, tg: Map[Str, Str], seen: Map[Str, Str]) -> Pin {
-  return { ha: ha, cf: cf, al: al, scope: scope, bound: bound, n: n, tg: tg, seen: seen }
+          bound: Map[Str, Int], n: Int, tg: Map[Str, Str]) -> Pin {
+  return { ha: ha, cf: cf, al: al, scope: scope, bound: bound, n: n, tg: tg }
 }
 // a block's locals end with it: the names in scope go back to `scope`/`bound`
 fn pin_restore(st: Pin, scope: Map[Str, Str], bound: Map[Str, Int]) -> Pin {
-  return pin_of(st.ha, st.cf, st.al, scope, bound, st.n, st.tg, st.seen)
+  return pin_of(st.ha, st.cf, st.al, scope, bound, st.n, st.tg)
 }
 // a new binding for `name`, of type `ty` ("" when untyped)
 fn pin_bind(st: Pin, name: Str, ty: Str) -> Pin {
   return pin_of(st.ha, st.cf, st.al, st.scope.set(name, ty), st.bound.set(name, st.n + 1),
-                st.n + 1, st.tg, st.seen)
+                st.n + 1, st.tg)
 }
 fn pin_bound(st: Pin, name: Str) -> Int {
   return match st.bound.lookup(name) { Some(v) => v, None => 0 }
@@ -2122,7 +2122,7 @@ fn record_target_ok(ctx: Ctx, names: List[Str], t: Str) -> Bool {
 fn record_type_for_node(ctx: Ctx, node: Any, names: List[Str]) -> Str {
   let t = record_type_for_fields(ctx, names)
   if (t != "<<AMBIG>>") { return t }
-  let pinned = map_get(ctx.rt, json_dumps(node))
+  let pinned = map_get(ctx.rt, record_key(node))
   if (record_target_ok(ctx, names, pinned)) { return pinned }
   return t
 }
@@ -2133,17 +2133,45 @@ fn pin_resolve(ctx: Ctx, names: List[Str], declared: Str) -> Str {
   if (resolved(t)) { return t }
   return ""
 }
-// this walk names the literal `key` as `found` ("" when it names none)
+// the literal `key` builds `found` ("" when the walk names none)
 fn pin_note(st: Pin, key: Str, found: Str) -> Pin {
-  let prev = match st.seen.lookup(key) { Some(v) => v, None => "<<NEW>>" }
-  if (prev != "<<NEW>>" && prev != found) {
-    return pin_of(st.ha, st.cf, st.al, st.scope, st.bound, st.n,
-                  st.tg.set(key, "<<CONFLICT>>"), st.seen.set(key, "<<CONFLICT>>"))
-  }
-  var tg = st.tg
-  if (found != "") { tg = tg.set(key, found) }
-  return pin_of(st.ha, st.cf, st.al, st.scope, st.bound, st.n, tg, st.seen.set(key, found))
+  if (found == "" || key == "") { return st }
+  return pin_of(st.ha, st.cf, st.al, st.scope, st.bound, st.n, st.tg.set(key, found))
 }
+// A record literal's own key, given by `number_records`; "" outside a numbered
+// body, where no literal is pinned.
+fn record_key(node: Any) -> Str { return value_str(value_field(node, "__rn")) }
+// `node` again, as JSON text, with every record literal under it carrying a
+// distinct `__rn` key ("r1", "r2", ... in text order). The text is parsed back by
+// `number_records`. `n` threads the last number given.
+type Numbered = { text: Str, n: Int }
+fn number_json(node: Any, n: Int) -> Numbered {
+  let vk = value_kind(node)
+  if (vk == "list") {
+    var parts = []
+    var c = n
+    for (v of value_list(node)) {
+      let r = number_json(v, c)
+      parts = parts.push(r.text)
+      c = r.n
+    }
+    return { text: `[${parts.join(", ")}]`, n: c }
+  }
+  if (vk != "record") { return { text: json_dumps(node), n: n } }
+  var parts = []
+  var c = n
+  if (node_kind(node) == "record" && !value_is_null(value_field(node, "fields"))) {
+    c += 1
+    parts = parts.push(`"__rn": "r${c}"`)
+  }
+  for (k of value_keys(node)) {
+    let r = number_json(value_field(node, k), c)
+    parts = parts.push(`${json_dumps(k)}: ${r.text}`)
+    c = r.n
+  }
+  return { text: `{${parts.join(", ")}}`, n: c }
+}
+fn number_records(body: Any) -> Any { return json_parse(number_json(body, 0).text) }
 fn pin_infer(env: PinEnv, st: Pin, node: Any) -> Str {
   // a call of a top-level fn answers its declared return
   if (node_kind(node) == "call") {
@@ -2174,7 +2202,7 @@ fn pin_handed(env: PinEnv, st: Pin, node: Any, declared: Str) -> Pin {
     if (cur == "") { ha = ha.set(k, declared) } else { if (cur != declared) { cf = cf.set(k, true) } }
     ident = match st.al.lookup(k) { Some(v) => v, None => 0 }
   }
-  return pin_of(ha, cf, st.al, st.scope, st.bound, st.n, st.tg, st.seen)
+  return pin_of(ha, cf, st.al, st.scope, st.bound, st.n, st.tg)
 }
 fn pin_expr(env: PinEnv, st: Pin, node: Any, declared: Str) -> Pin {
   let vk = value_kind(node)
@@ -2187,7 +2215,7 @@ fn pin_expr(env: PinEnv, st: Pin, node: Any, declared: Str) -> Pin {
   let kind = node_kind(node)
   if (kind == "record") {
     let found = pin_resolve(env.ctx, field_names(node), declared)
-    var s = pin_note(st, json_dumps(node), found)
+    var s = pin_note(st, record_key(node), found)
     let slots = value_field(value_field(env.types, found), "fields")
     for (f of value_list(value_field(node, "fields"))) {
       s = pin_handed(env, s, value_at(f, 1), value_str(value_field(slots, value_str(value_at(f, 0)))))
@@ -2282,20 +2310,20 @@ fn pin_stmt(env: PinEnv, st: Pin, step: Any) -> Pin {
       let source = pin_bound(st, value_str(value_field(value, "name")))
       if (source > 0) { al = al.set(`${ident}`, source) }
     }
-    let s0 = pin_of(st.ha, st.cf, al, st.scope, st.bound, ident, st.tg, st.seen)
+    let s0 = pin_of(st.ha, st.cf, al, st.scope, st.bound, ident, st.tg)
     // the type the local is handed on as stands for a literal or an empty list
     // nothing else types
     let declared = pin_handed_as(s0, ident)
     let s1 = pin_expr(env, s0, value, declared)
-    let s2 = pin_of(s1.ha, s1.cf, s1.al, s1.scope, s1.bound.set(name, ident), s1.n, s1.tg, s1.seen)
+    let s2 = pin_of(s1.ha, s1.cf, s1.al, s1.scope, s1.bound.set(name, ident), s1.n, s1.tg)
     var found = pin_infer(env, s2, value)
     if (found == "" && node_kind(value) == "list" && value_list(value_field(value, "items")).length() == 0) {
       found = value_str(value_field(value, "expected"))
       if (found == "") { found = declared }
     } else {
-      if (found == "" && node_kind(value) == "record") { found = map_get(s2.tg, json_dumps(value)) }
+      if (found == "" && node_kind(value) == "record") { found = map_get(s2.tg, record_key(value)) }
     }
-    return pin_of(s2.ha, s2.cf, s2.al, s2.scope.set(name, found), s2.bound, s2.n, s2.tg, s2.seen)
+    return pin_of(s2.ha, s2.cf, s2.al, s2.scope.set(name, found), s2.bound, s2.n, s2.tg)
   }
   if (kind == "assign") {
     let name = value_str(value_field(step, "name"))
@@ -2333,7 +2361,7 @@ fn pin_stmt(env: PinEnv, st: Pin, step: Any) -> Pin {
 fn pin_walk(env: PinEnv, st: Pin, body: Any, params: List[Any]) -> Pin {
   let names: Map[Str, Str] = Map.empty()
   let bound: Map[Str, Int] = Map.empty()
-  var s = pin_of(st.ha, st.cf, st.al, names, bound, 0, st.tg, names)
+  var s = pin_of(st.ha, st.cf, st.al, names, bound, 0, st.tg)
   for (p of params) {
     let pname = value_str(value_field(p, "name"))
     if (pname != "") { s = pin_bind(s, pname, value_str(value_field(p, "type"))) }
@@ -2359,7 +2387,7 @@ fn pin_record_targets(body: Any, params: List[Any], ret: Str, ctx: Ctx, types: A
   let al: Map[Str, Int] = Map.empty()
   let names: Map[Str, Str] = Map.empty()
   let bound: Map[Str, Int] = Map.empty()
-  var st = pin_of(ha, cf, al, names, bound, 0, names, names)
+  var st = pin_of(ha, cf, al, names, bound, 0, names)
   let limit = pin_count(body) + 3
   var w = 0
   var settled = false
@@ -2371,7 +2399,7 @@ fn pin_record_targets(body: Any, params: List[Any], ret: Str, ctx: Ctx, types: A
     w += 1
   }
   if (!settled) { return Map.empty() }
-  st = pin_of(st.ha, st.cf, st.al, names, bound, 0, names, names)
+  st = pin_of(st.ha, st.cf, st.al, names, bound, 0, names)
   return pin_walk(env, st, body, params).tg
 }
 
@@ -2394,7 +2422,10 @@ fn emit_v3_functions(functions: List[Any], ctx: Ctx, types: Any) -> List[Str] {
       generics = `<${names.join(", ")}> `
     }
     lines = lines.push(`public static ${generics}${ret} ${name}(${ps.join(", ")}) {`)
-    let body = value_list(value_field(fnode, "body"))
+    // issue #3144: each record literal gets its own `__rn` key, read by the
+    // pin pass and the literal renderer alike
+    let numbered = number_records(value_field(fnode, "body"))
+    let body = value_list(numbered)
     // issue #2325: a parameter name a match arm rebinds is not counted.
     let binds = match_bind_names(value_field(fnode, "body"))
     var pn: Map[Str, Bool] = Map.empty()
@@ -2407,7 +2438,7 @@ fn emit_v3_functions(functions: List[Any], ctx: Ctx, types: Any) -> List[Str] {
       }
     }
     let fctx = set_rt(set_pn(ctx, pn, pt),
-                      pin_record_targets(value_field(fnode, "body"), value_list(value_field(fnode, "params")),
+                      pin_record_targets(numbered, value_list(value_field(fnode, "params")),
                                          value_str(value_field(fnode, "returns")), ctx, types, functions))
     if (body.length() == 0) {
       lines = lines.push("    // (empty body)")

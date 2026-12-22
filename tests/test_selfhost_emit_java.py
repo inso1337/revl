@@ -305,6 +305,11 @@ CORPUS = [
     # a record literal several records share the fields of, named by where it
     # flows (issue #3144, `pin_record_targets`)
     "record_targets.rvl",
+    # identical literal text bound for different records: each literal is
+    # named on its own, as the reference names each node
+    "record_targets_same_text_args.rvl",
+    "record_targets_same_text_blocks.rvl",
+    "record_targets_same_text_loop.rvl",
 ]
 
 
