@@ -1,0 +1,4 @@
+// issue #3540: `Bytes.text()` (and `Str.bytes()`) lower on py and ts only.
+// This tier refuses the call by name, naming the tiers that carry it, rather
+// than as an unknown builtin.
+fn body_text(b: Bytes) -> Str { return b.text() }

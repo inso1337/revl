@@ -937,7 +937,7 @@ _MUTATIONS = {
         '    if not _is_within(root, real):\n'
         '        raise ConfinementError(\n'
         '            "EOUTSIDE",\n'
-        '            "path escapes the session workspace root",\n'
+        '            _escape_message(root, real),\n'
         '            # the CALLER\'s spelling, never `real`: the resolved path expands\n'
         '            # every symlink outside the root, a fact about what lives there\n'
         '            # (#3184)\n'
@@ -964,8 +964,8 @@ _MUTATIONS = {
         '        raise ConfinementError(\n'
         '            "EWORKSPACE",'),
     "helper-not-listed": (
-        '                                 "read_pinned_confined")',
-        '                                 )'),
+        '"read_pinned_confined", "read_bytes_confined",',
+        '"read_bytes_confined",'),
     "helper-not-total": (
         'for _entry in READ_HELPERS:\n'
         '    globals()[_entry] = _make_total(_entry, globals()[_entry])',
