@@ -881,7 +881,8 @@ fn base_helpers(alloc_floor: Int) -> Str {
 }
 
 // ---------------------------------------------------------------- reading the core text
-fn is_ws(c: Int) -> Bool { return c == 32 || c == 9 || c == 10 || c == 13 || c == 11 || c == 12 }
+// Python's ASCII `\s`: tab, LF, VT, FF, CR, the separators 0x1c..0x1f, space.
+fn is_ws(c: Int) -> Bool { return c == 32 || (c >= 9 && c <= 13) || (c >= 28 && c <= 31) }
 
 // `[^\s()]+` from `i`, stopping early at a non-ASCII character: the end index of the run (== i when empty).
 fn id_end(s: Str, i: Int) -> Int {
@@ -1382,6 +1383,8 @@ pub fn canonical_core(ir: Any, svc_name: Str, package: Str, core: Str) -> Str {
   if (b.service_path) {
     let named = name_provide_funcs(core)
     let provided = provide_exports(core)
+    // The Unicode refusal here runs before the reference's own refusals (the
+    // param count, the provide key), so an input hitting both gets this one.
     let verdict = arena_safe(named)
     if (canonical_refused(verdict)) { return verdict }
     let arena = verdict == "safe"
@@ -1395,6 +1398,7 @@ pub fn canonical_core(ir: Any, svc_name: Str, package: Str, core: Str) -> Str {
     }
     return canonical_module(named, c, exports, arena)
   }
+  // As above: the Unicode refusal precedes the param-count refusal.
   let verdict = arena_safe(core)
   if (canonical_refused(verdict)) { return verdict }
   let arena = verdict == "safe"

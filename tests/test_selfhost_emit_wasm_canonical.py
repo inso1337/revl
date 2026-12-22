@@ -246,6 +246,29 @@ def test_a_non_ascii_scan_position_is_refused_by_name(emitted, reference, write)
     assert _refusal(emitted["canonical_wit"](ir, "Registry", PACKAGE, core)) == got
 
 
+@pytest.mark.parametrize("decl,write", [
+    ("(global $kept (mut i32) (i32.const 0))",
+     "(global.set $kept \x1c(i32.const 1))"),        # 0x1c after the name: const
+    ("(global $kept\x1f (mut i32) (i32.const 0))",
+     "(global.set $kept\x1f (local.get 0))"),          # 0x1f ends the name
+    ("(global $kept (mut i32) (i32.const 0))",
+     "(global.set $kept\x0b(i32.const 1))"),          # VT before the const
+], ids=["x1c-before-const", "x1f-ends-name", "vt-before-const"])
+def test_python_ascii_whitespace_classes_match(emitted, reference, monkeypatch,
+                                               decl, write):
+    """Python's `\\s` on str also matches 0x1c..0x1f; the scans read the same
+    ASCII set, so the arena verdict and the core text agree byte for byte."""
+    ir = compile_files([str(GOLDEN / "canonical_aggregates.revl")])
+    marker = "(global $__hp (mut i32)"
+    core = _core_input(reference, ir, "functions").replace(
+        marker, f"{decl}\n  (func $park {write})\n  " + marker, 1)
+    with monkeypatch.context() as m:
+        m.setattr(reference._emit_mod, "prune_unreachable_funcs", lambda wat: wat)
+        m.setattr(reference, "_emit_core", lambda doc, prune=True: {"functions": core})
+        want = reference.emit_component(ir, service="Registry")["core_wat"]
+    assert emitted["canonical_core"](ir, "Registry", PACKAGE, core) == want
+
+
 def test_direct_result_of_a_wrapped_record_or_enum_is_pinned(emitted, reference,
                                                               monkeypatch):
     """Issue #4074: the reference returns the inner cell's POINTER as the direct
