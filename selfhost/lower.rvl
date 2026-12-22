@@ -4994,6 +4994,14 @@ fn note_host_emission(s: Stmt, cx: Ctx, a: Ac) -> Ac {
 // (`handle_emit`, `svc_recv_note`), so a value-position crossing (`let r =
 // emit w.task.go()`) is read too, as it is in the reference.
 
+// A `requires <k>: Stream[T]` entry rides in `reqMap` under its head word.
+fn sub_names_req_stream(e: Expr, cx: Ctx) -> Bool {
+  return match e {
+    Var(n) => !contains(cx.scopeNames, n) && mget_str(cx.reqMap, n) == "Stream",
+    _ => false,
+  }
+}
+
 fn walk_one_stmt(s: Stmt, cx: Ctx, a: Ac) -> Ac {
   let marked = s.kind == "emit" || s.kind == "compensate"
   let scx = ctx_acq(cx, stmt_acq_where(s.kind))
@@ -5007,6 +5015,11 @@ fn walk_one_stmt(s: Stmt, cx: Ctx, a: Ac) -> Ac {
   // the op's declared scope where the call is walked, as the reference's
   // `_resolved_crossings` does.
   let na = note_host_emission(s, cx, a)
+  // issue #4010: a `subscribe` head that names a required stream directly
+  // (`subscribe feed`, or an operand of `merge(feed, other)`). The name is the
+  // requirement itself, which the reference reads as the stream, so there is
+  // no bare value to resolve. A local of that name is resolved as before.
+  if (s.edge == "subscribe" && sub_names_req_stream(s.e, cx)) { return na }
   let root = acq_root_of(s)
   if (root.hit) { return walk_exprs(root.args, 0, marked, scx, na) }
   // issue #2044: an `effect` bracket's OWN witnessed acquisition is effect

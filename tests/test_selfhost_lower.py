@@ -919,6 +919,16 @@ component Supervisor requires net: Kv provides sup: Sup {{
 """
 
 
+# Issue #4010: a component that requires two streams and subscribes to them.
+_SUB_4010 = """event Ord(key: id) {{ id: Str, n: Int }}
+service Sink {{ emission fn write(v: Str) -> Int }}
+component C requires feed: Stream[Ord], other: Stream[Ord], third: Stream[Ord], sink: Sink {{
+  let sub = subscribe {head} undo sub.close()
+  every o in sub {{ emit sink.write(o.id) }}
+}}
+"""
+
+
 # Issue #4000: an `acquire` extern with a declared `undo`, and the fn it names.
 _ACQ_4000 = """type H = { fd: Int }
 extern acquire fn open_h(p: Str) -> H undo close_h(result) = @py { return { "fd": 1 } }
@@ -2028,6 +2038,20 @@ component Supervisor requires net: Kv provides sup: Sup {
     ("item 309: the checked-in deferred idempotent fixture",
      (ROOT / "tests" / "fixtures" /
       "extern_idempotent_deferred.rvl").read_text(encoding="utf-8")),
+    # issue #4010: a `subscribe` head that names a required stream directly.
+    # The gate read the bare name as a value and answered G1 "`feed` is not a
+    # declared requirement of C" for a requirement the header declares. The
+    # staged heads were already admitted and stay as controls.
+    ("issue 4010: subscribe on a required stream",
+     _SUB_4010.format(head="feed")),
+    ("issue 4010: subscribe on a merge of two required streams",
+     _SUB_4010.format(head="merge(feed, other)")),
+    ("issue 4010: subscribe on a nested merge with a stage",
+     _SUB_4010.format(head="merge(merge(feed, other), third).take(3)")),
+    ("issue 4010: subscribe on a required stream through a stage",
+     _SUB_4010.format(head="feed.take(5)")),
+    ("issue 4010: subscribe on a required stream through a filter",
+     _SUB_4010.format(head="feed.filter(o => o.n > 1)")),
     # issue #3985: what the block-scope rule must NOT refuse. A name read
     # inside the block that binds it, the same name bound in both arms, a
     # rebinding after the block, an arrow parameter and a match payload named
@@ -2273,6 +2297,13 @@ extern emission deferred fn deliver(sink: Str, msg: Str) = @py { return }
 test "one" { assert 1 == 1 }
 test "two" { deliver("a", "b") }
 """, "G4"),
+    # ---- issue #4010: a subscribe head that names no stream ------------------
+    # The rule that admits a required stream must keep refusing a name the
+    # header does not declare, alone and as a `merge` operand (G1).
+    ("issue 4010: subscribe on an undeclared name",
+     _SUB_4010.format(head="nope"), "G1"),
+    ("issue 4010: subscribe on a merge with an undeclared operand",
+     _SUB_4010.format(head="merge(feed, nope)"), "G1"),
     # ---- issue #3985: block scope in a provide method -----------------------
     # The gate resolved a bare name against every binding of the method body,
     # so a name bound inside an `if` arm stayed visible after the arm. The
