@@ -1,10 +1,15 @@
 """Generated data: the non-ASCII letters of Unicode 15.0.0.
 
+Do not edit by hand. Regenerate with
+`python3 tests/test_selfhost_host_body.py --write-alpha` on a Python whose
+Unicode data is 15.0.0 (Python 3.12); it rewrites this file and the
+`alpha_ranges` table in selfhost/host_body.rvl.
+
 Inclusive (first, last) code point pairs, in ascending order, of every
-code point above U+007F where Python's `str.isalpha()` holds under Unicode
-15.0.0 (Python 3.12). The host-body scanner (`revl.host_body`) reads a
-TypeScript regex flag letter from this table, so its verdict does not
-depend on the Unicode version of the Python running it. The self-host twin
+code point above U+007F where `str.isalpha()` holds under Unicode 15.0.0.
+The host-body scanner (`revl.host_body`) reads a TypeScript regex flag
+letter from this table, so its verdict does not depend on the Unicode
+version of the Python running it. The self-host twin
 (selfhost/host_body.rvl, `alpha_ranges`) holds the same pairs, and
 tests/test_selfhost_host_body.py checks that the two are identical.
 """

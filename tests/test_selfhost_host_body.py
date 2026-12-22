@@ -189,7 +189,9 @@ def test_twin_and_reference_read_the_same_letter_table(twin):
     so the verdict does not follow the running Python's Unicode version."""
     from revl import _alpha_u15
     assert _alpha_u15.UNICODE_VERSION == "15.0.0"
-    assert twin["alpha_ranges"]() == _pinned_alpha_ranges()
+    assert twin["alpha_ranges"]() == _pinned_alpha_ranges(), (
+        "the two letter tables differ; regenerate both with `python3 "
+        "tests/test_selfhost_host_body.py --write-alpha`")
 
 
 @pytest.mark.skipif(unicodedata.unidata_version != "15.0.0",
@@ -199,7 +201,8 @@ def test_pinned_letter_table_is_unicode_15_letters():
     assert _pinned_alpha_ranges() == _python_alpha_ranges(), (
         "src/revl/_alpha_u15.py has drifted from Unicode 15.0.0 "
         "str.isalpha(); regenerate it and the alpha_ranges table in "
-        "selfhost/host_body.rvl")
+        "selfhost/host_body.rvl with `python3 tests/test_selfhost_host_body.py "
+        "--write-alpha` on a Python whose Unicode data is 15.0.0")
 
 
 _FLAG_CHARS = ["\u00e9", "\u2460", "\u0301", "\U0001f600", "\u00b2",
@@ -341,3 +344,77 @@ def test_a_long_java_body_with_escapes_is_scanned_quickly(twin):
     got = twin["check_host_body"]("java", body, "")
     assert got == _reference_text("java", body)
     assert time.monotonic() - started < 30
+
+
+# ------------------------------------------- the letter-table generator
+
+_ALPHA_MODULE = ROOT / "src" / "revl" / "_alpha_u15.py"
+_ALPHA_RVL = ROOT / "selfhost" / "host_body.rvl"
+_ALPHA_CHUNK = 500  # even, so no pair is split
+_ALPHA_HEADER = '''"""Generated data: the non-ASCII letters of Unicode 15.0.0.
+
+Do not edit by hand. Regenerate with
+`python3 tests/test_selfhost_host_body.py --write-alpha` on a Python whose
+Unicode data is 15.0.0 (Python 3.12); it rewrites this file and the
+`alpha_ranges` table in selfhost/host_body.rvl.
+
+Inclusive (first, last) code point pairs, in ascending order, of every
+code point above U+007F where `str.isalpha()` holds under Unicode 15.0.0.
+The host-body scanner (`revl.host_body`) reads a TypeScript regex flag
+letter from this table, so its verdict does not depend on the Unicode
+version of the Python running it. The self-host twin
+(selfhost/host_body.rvl, `alpha_ranges`) holds the same pairs, and
+tests/test_selfhost_host_body.py checks that the two are identical.
+"""
+'''
+
+
+def _rows(items: list[str], indent: str, width: int) -> list[str]:
+    rows, row = [], ""
+    for item in items:
+        if row and len(indent + row + " " + item) > width:
+            rows.append(indent + row)
+            row = item
+        else:
+            row = item if not row else row + " " + item
+    if row:
+        rows.append(indent + row)
+    return rows
+
+
+def _write_alpha() -> None:
+    if unicodedata.unidata_version != "15.0.0":
+        raise SystemExit(
+            "--write-alpha needs Unicode 15.0.0 data (Python 3.12); this "
+            f"Python has {unicodedata.unidata_version}")
+    flat = _python_alpha_ranges()
+    pairs = [f"({flat[k]}, {flat[k + 1]})," for k in range(0, len(flat), 2)]
+    module = (_ALPHA_HEADER + '\nUNICODE_VERSION = "15.0.0"\n\nALPHA_RANGES = (\n'
+              + "\n".join(_rows(pairs, "    ", 79)) + "\n)\n")
+    _ALPHA_MODULE.write_text(module, encoding="utf-8")
+    # one list literal per chunk: the frontier scan bounds the items at one
+    # bracket level
+    chunks = [flat[k:k + _ALPHA_CHUNK] for k in range(0, len(flat), _ALPHA_CHUNK)]
+    names = [f"alpha_ranges_{k}" for k in range(len(chunks))]
+    joined = f"{names[0]}()" + "".join(f".concat({n}())" for n in names[1:])
+    block = ("// BEGIN alpha_ranges\npub fn alpha_ranges() -> List[Int] {\n"
+             f"  return {joined}\n}}\n")
+    for name, chunk in zip(names, chunks):
+        numbers = [f"{code}," for code in chunk]
+        numbers[-1] = numbers[-1].rstrip(",")
+        block += (f"\nfn {name}() -> List[Int] {{\n  return [\n"
+                  + "\n".join(_rows(numbers, "    ", 100)) + "\n  ]\n}\n")
+    rvl = _ALPHA_RVL.read_text(encoding="utf-8")
+    begin = rvl.index("// BEGIN alpha_ranges\n")
+    end = rvl.index("// END alpha_ranges\n")
+    _ALPHA_RVL.write_text(rvl[:begin] + block + rvl[end:], encoding="utf-8")
+    print(f"wrote {len(pairs)} ranges to {_ALPHA_MODULE.relative_to(ROOT)} "
+          f"and {_ALPHA_RVL.relative_to(ROOT)}")
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--write-alpha"]:
+        _write_alpha()
+    else:
+        raise SystemExit(
+            "usage: python3 tests/test_selfhost_host_body.py --write-alpha")
