@@ -1361,11 +1361,12 @@ def _compute_str_param_borrows(functions: list) -> "dict[str, frozenset]":
     `_str_param_escapes` finds in an owned position (including a pass-through to a
     slot that has itself just been dropped). The set only shrinks, so it settles.
 
-    A `pub` function is exempt: its signature is the module's external contract,
-    called by hand-written Rust (the bench/test harness main, an embedder) that
-    expects the owned `Str` lowering (`String`), so its params stay owned. The
-    hot per-token clone item 282 targets lives in the module-internal scan
-    helpers, which a `pub` entry still lends its owned string to by borrow.
+    A `pub` function is analysed like any other (issue #2907). Its signature
+    is the module's external contract, called by hand-written Rust (the
+    bench/test harness main, an embedder) that expects the owned `Str` lowering
+    (`String`), so that signature stays on an owned wrapper; the set computed
+    here describes the borrowing internal function the wrapper forwards to and
+    every call inside the program goes to (`_pub_inner_ident`).
 
     The pass is gated on the module actually using the stdlib (a `builtin`/`len`
     node in some function): a stdlib-free module retains its existing signatures.
@@ -1385,9 +1386,6 @@ def _compute_str_param_borrows(functions: list) -> "dict[str, frozenset]":
     borrow: dict[str, frozenset] = {}
     for fn in functions:
         name = fn.get("name")
-        if fn.get("public"):
-            borrow[name] = frozenset()
-            continue
         if name in value_refs:
             borrow[name] = frozenset()
             continue
@@ -1420,7 +1418,11 @@ def _compute_str_param_borrows(functions: list) -> "dict[str, frozenset]":
 
 
 def _compute_list_param_borrows(functions: list) -> "dict[str, frozenset]":
-    """Find internal List parameters used only by read-only operations.
+    """Find List parameters used only by read-only operations.
+
+    A `pub` function is analysed like any other (issue #2907): its owned
+    signature stays on a wrapper, and the set describes the borrowing internal
+    function the wrapper forwards to.
 
     The fixpoint drops only the parameters that escape (issue #2906): one
     `return acc` no longer makes a read-only `ts` in the same function owned,
@@ -1430,7 +1432,7 @@ def _compute_list_param_borrows(functions: list) -> "dict[str, frozenset]":
     borrow = {
         fn.get("name"): frozenset(
             i for i, p in enumerate(fn.get("params") or [])
-            if not fn.get("public") and _is_list_type(p.get("type")))
+            if _is_list_type(p.get("type")))
         for fn in functions
     }
 
@@ -1479,6 +1481,16 @@ def _compute_list_param_borrows(functions: list) -> "dict[str, frozenset]":
                     borrow[fn.get("name")] = kept
                     changed = True
     return borrow
+
+
+def _pub_inner_ident(name: str) -> str:
+    """The borrowing internal function behind the `pub` function `name` (issue
+    #2907). `_ident` appends `_` to every user value name in the `revl_`
+    namespace, so a `revl_..` name that does not end in `_` is the emitter's
+    alone: this one cannot capture a user function, parameter or local. It is
+    built from the source name, which is injective, not from the mangled one."""
+    _ident(name, "function name")
+    return f"revl_{name}_borrowed"
 
 
 def _render_param_type(borrowed: bool, ftype: object, types: dict) -> str:
@@ -7359,13 +7371,23 @@ class _V3Analyses:
     the scans run once. The results are identical, so the emitted rust is
     byte-for-byte unchanged."""
 
-    __slots__ = ("fn_borrow", "fn_list_borrow", "fn_char_view",
+    __slots__ = ("fn_borrow", "fn_list_borrow", "fn_pub_inner", "fn_char_view",
                  "fn_char_local", "boxed_cases", "boxed_fields")
 
     def __init__(self, functions: list, types: dict) -> None:
         funcs = functions or []
         self.fn_borrow = _compute_str_param_borrows(funcs)
         self.fn_list_borrow = _compute_list_param_borrows(funcs)
+        # issue #2907: `pub` function name -> the name of its borrowing
+        # internal function, for those the analysis found something to lend.
+        # A `pub` function with nothing to borrow has no entry and emits as one
+        # function, as before.
+        self.fn_pub_inner: dict[str, str] = {
+            fn.get("name"): _pub_inner_ident(fn.get("name"))
+            for fn in funcs
+            if fn.get("public") and (self.fn_borrow.get(fn.get("name"))
+                                     or self.fn_list_borrow.get(fn.get("name")))
+        }
         self.fn_char_view, self.fn_char_local = _compute_char_views(funcs)
         self.boxed_cases, self.boxed_fields = _recursive_boxed_edges(types or {})
 
@@ -7485,6 +7507,9 @@ class _V3Ctx:
         # shared by every ctx (function bodies, tests, lifecycle tests).
         self.fn_borrow: dict[str, frozenset] = analyses.fn_borrow
         self.fn_list_borrow: dict[str, frozenset] = analyses.fn_list_borrow
+        # issue #2907: a call to one of these `pub` functions goes to its
+        # borrowing internal function, so the argument is lent, not copied.
+        self.fn_pub_inner: dict[str, str] = analyses.fn_pub_inner
         # Parameters of the function CURRENTLY being emitted that are borrowed
         # `&str` (a subset of its `Str` params). Set per fn by
         # `_emit_v3_functions`, empty in every other emit context, so a read of a
@@ -7894,7 +7919,8 @@ def _render_expr(node: dict, ctx: _V3Ctx, rename: dict[str, str] | None = None,
 
     if kind == "fn":
         # component dialect: a free-function call `name(..)`.
-        name = _ident(node.get("name"), "function")
+        name = (ctx.fn_pub_inner.get(node.get("name"))
+                or _ident(node.get("name"), "function"))
         borrow = ctx.fn_borrow.get(node.get("name"), frozenset())
         list_borrow = ctx.fn_list_borrow.get(node.get("name"), frozenset())
         fn_arg_nodes = node.get("args") or []
@@ -8004,9 +8030,18 @@ def _render_expr(node: dict, ctx: _V3Ctx, rename: dict[str, str] | None = None,
                 return ctx.constructor(callee_name, [
                     _by_value_arg(a, r, ctx)
                     for a, r in zip(arg_nodes, arg_exprs)])
-            callee = _render_expr(callee_node, ctx, rename)
-            if callee_node.get("kind") not in _ATOMIC_KINDS:
-                callee = f"({callee})"
+            # issue #2907: a call to a `pub` function that has a borrowing
+            # internal function goes to that one. A local of the same name (a
+            # callback parameter) is not the function: it keeps the owned call.
+            inner_callee = (ctx.fn_pub_inner.get(callee_name)
+                            if callee_name else None)
+            shadowed = inner_callee is not None and callee_name in ctx.var_types
+            if inner_callee is not None and not shadowed:
+                callee = inner_callee
+            else:
+                callee = _render_expr(callee_node, ctx, rename)
+                if callee_node.get("kind") not in _ATOMIC_KINDS:
+                    callee = f"({callee})"
             # A free-function / function-value call passes its arguments by value
             # (revl value semantics), so a non-Copy value or `impl Fn` argument
             # reused after the call would otherwise move (E0382). A read-only
@@ -8014,6 +8049,8 @@ def _render_expr(node: dict, ctx: _V3Ctx, rename: dict[str, str] | None = None,
             # a clone (item 282), so its whole string is never copied at the call.
             borrow = ctx.fn_borrow.get(callee_name, frozenset())
             list_borrow = ctx.fn_list_borrow.get(callee_name, frozenset())
+            if shadowed:
+                borrow = list_borrow = frozenset()
             # Declared parameter surface types, so a concrete scalar reaching an
             # `Any`/`Value` slot is boxed (`_coerce_any_arg`). A borrowed `&str`
             # slot (item 282) is never an `Any` slot, so the two never overlap.
@@ -9717,9 +9754,29 @@ def _emit_v3_functions(functions: list, types: dict, externs: list,
                 rendered_params.append(f"{view_id}: &[char]")
         params = ", ".join(rendered_params)
         returns = _rust_type(fn.get("returns") or "Unit", types, position="return")
-        visibility = "pub " if is_public else ""
         generics = _v3_fn_generics(fn, tparams, ctx)
-        out.append(f"{visibility}fn {name}{generics}({params}) -> {returns} {{")
+        # issue #2907: a `pub` function with something to lend keeps its owned
+        # signature on a wrapper, and its body moves to the borrowing internal
+        # function the wrapper (and every call in the program) goes to. The
+        # wrapper repeats the generics, and the forwarded call infers them from
+        # its arguments and from the return type it is the tail of.
+        inner_name = ctx.fn_pub_inner.get(fn.get("name"))
+        if inner_name is not None:
+            owned_params = ", ".join(
+                f"{_ident(p.get('name'), 'parameter name')}: "
+                f"{_render_param_type(False, p.get('type'), types)}"
+                for p in param_list)
+            forwarded = ", ".join(
+                ("&" if idx in borrow or idx in list_borrow else "")
+                + _ident(p.get("name"), "parameter name")
+                for idx, p in enumerate(param_list))
+            out.append(f"pub fn {name}{generics}({owned_params}) -> {returns} {{")
+            out.append(f"    {inner_name}({forwarded})")
+            out.append("}")
+            out.append("")
+        visibility = "pub " if is_public and inner_name is None else ""
+        out.append(
+            f"{visibility}fn {inner_name or name}{generics}({params}) -> {returns} {{")
         out.extend(view_prologue)
         if not fn.get("body"):
             out.append("    todo!()")
