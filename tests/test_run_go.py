@@ -336,3 +336,46 @@ def test_go_value_typed_bracket_acquisition_builds_and_runs():
     if status == "skip":
         pytest.skip(f"go: {message}")
     assert status == "pass", f"go tier did not pass: {message}"
+
+
+# issue #3830: functional record update `{r | f = e}` (docs/records.md §2) on
+# the go tier. Go structs are values, so the emitter copies the base into `_r`
+# and assigns the named fields inside an IIFE: the base is evaluated once, each
+# replacement after it in source order, and the base value is never written.
+RECORD_UPDATE_SRC = """\
+type Point = { x: Int, y: Int }
+
+fn swapped(p: Point) -> Point { return {p | x = p.y, y = p.x} }
+
+test "an update copies the base and replaces the named fields" {
+  let p = { x: 1, y: 2 }
+  let q = {p | x = p.x + 10}
+  assert q.x == 11
+  assert q.y == 2
+  assert p.x == 1
+  assert p.y == 2
+}
+
+test "several updates read the same base" {
+  let s = swapped({ x: 3, y: 4 })
+  assert s.x == 4
+  assert s.y == 3
+}
+"""
+
+
+@pytest.mark.skipif(shutil.which("go") is None, reason="needs a go toolchain")
+def test_go_record_update_builds_and_runs():
+    """A record update yields a copy with the named fields replaced and leaves
+    the base untouched; two replacements against one base both read the base
+    (`swapped` is a swap, not a shift). The emitted text pins the order: the
+    base is bound before any replacement runs."""
+    ir = compile_source(RECORD_UPDATE_SRC, "record_update.rvl")
+    from backends.go import emit as go_emit  # noqa: PLC0415
+    assert ("func() Point { _r := p; _r.X = p.Y; _r.Y = p.X; return _r }()"
+            in go_emit.emit(ir))
+    status, message = RUNNERS["go"](ir)
+    if status == "skip":
+        pytest.skip(f"go: {message}")
+    assert status == "pass", f"go tier did not pass: {message}"
+    assert RUNNERS["py"](ir)[0] == "pass"

@@ -74,9 +74,6 @@
       "Surviving service/config/extern secret markings select runtime redaction through _declares_secret only after Go's pure-module early return. The corpus already covers a Secret extern return wrapper, but it does not establish parameter/call-descriptor or secret-witness WAL redaction parity (roadmap 421F6).": [
         "secret=<true>"
       ],
-      "The Go reference explicitly raises for v3 record_update; this is a backend refusal, not a missing supported port corpus family.": [
-        "kind=record_update"
-      ],
       "The dotted `fn` spelling of the component tier's host arm (`_expr`'s `host` node), which only a live stc-go component carries. issue #106 ported the stdlib builtins, `len`, `Map.empty()` and the total division forms, and the pure-fn host constructor (`Map.new()` as `MapNew[string]`) is ported in `host_constructor` and reached by emit_py_corpus/hostroots.rvl; the live-tier host arm stays with the component world this port does not emit.": [
         "fn=Map.new"
       ],
@@ -350,10 +347,9 @@
         "pattern=_",
         "payload_type=Any"
       ],
-      "The WASM reference explicitly rejects record update and optional field/call chaining. Plain records/field reads and Opt construction are covered but do not provide these operations.": [
+      "The WASM reference explicitly rejects optional field/call chaining. Plain records/field reads and Opt construction are covered but do not provide these operations.": [
         "kind=optcall",
-        "kind=optfield",
-        "kind=record_update"
+        "kind=optfield"
       ],
       "The indexOf/join/split/to_char demand helper bodies remain explicitly deferred. Component format is the older $0-template encoding; pure v3 interpolation is now covered.": [
         "kind=format",
