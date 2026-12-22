@@ -1,0 +1,177 @@
+// Text forms the pipeline's Python reference writes into its output and its
+// refusals, spelled in revl so a ported module produces the same bytes.
+//
+//   * `py_repr`: Python's `repr` of a JSON value (`None`, `True`, `'text'`,
+//     `[1, 'a']`, `{'k': 2}`). The reference modules put `{value!r}` into
+//     refusal messages, so a port that names the same value has to spell it
+//     the same way.
+//   * `json_quote` / `json_dump`: `json.dumps` with its default
+//     `ensure_ascii=True` (every code point above U+007F as a `\uXXXX`
+//     escape, an astral one as a surrogate pair), compact separators. This is
+//     what the `revl sourcemap compose` door writes and what
+//     `gen_types._line_of` searches for, so it is not the canonical
+//     `json_stringify` form (which keeps non-ASCII raw).
+//
+// Used by selfhost/sourcemap.rvl and selfhost/gen_types.rvl.
+
+use "../stdlib/value.rvl" {
+  value_kind, value_keys, value_field, value_list, value_str, value_int,
+  value_bool, value_len, value_float
+}
+use "../stdlib/json.rvl" { json_stringify }
+use "../stdlib/str.rvl" { str_char }
+
+fn hex_digit(d: Int) -> Str { return "0123456789abcdef".slice(d, d + 1) }
+
+fn hex_width(n: Int, width: Int) -> Str {
+  var out = ""
+  var rest = n
+  var i = 0
+  while (i < width) {
+    out = hex_digit(rest.mod(16)) + out
+    rest = rest.div_floor(16)
+    i += 1
+  }
+  return out
+}
+
+fn backslash() -> Str { return str_char(92) }
+
+// ------------------------------------------------------------------ repr
+
+// Whether Python's `str.isprintable` is false for one code point, for the
+// code points a source map or a model document plausibly carries: the C0 and
+// C1 controls, DEL, no-break space, soft hyphen and the two Unicode line
+// separators. Every other code point is taken as printable.
+fn py_unprintable(c: Int) -> Bool {
+  if (c < 32 || c == 127) { return true }
+  if (c >= 128 && c <= 160) { return true }
+  if (c == 173 || c == 8232 || c == 8233) { return true }
+  return false
+}
+
+// Python's `repr` of a `str`.
+pub fn py_repr_str(s: Str) -> Str {
+  let bs = backslash()
+  let quote = s.indexOf("'") >= 0 && s.indexOf(str_char(34)) < 0 ? str_char(34) : "'"
+  var out = quote
+  var i = 0
+  let n = s.length()
+  while (i < n) {
+    let c = s.charCodeAt(i)
+    let ch = s.charAt(i)
+    if (ch == bs) {
+      out = out + bs + bs
+    } else if (ch == quote) {
+      out = out + bs + quote
+    } else if (c == 9) {
+      out = out + bs + "t"
+    } else if (c == 10) {
+      out = out + bs + "n"
+    } else if (c == 13) {
+      out = out + bs + "r"
+    } else if (py_unprintable(c)) {
+      out = c < 256 ? out + bs + "x" + hex_width(c, 2) : out + bs + "u" + hex_width(c, 4)
+    } else {
+      out = out + ch
+    }
+    i += 1
+  }
+  return out + quote
+}
+
+// Python's `repr` of a value `json.loads` returns.
+pub fn py_repr(v: Any) -> Str {
+  let k = value_kind(v)
+  if (k == "null") { return "None" }
+  if (k == "bool") { return value_bool(v) ? "True" : "False" }
+  if (k == "int") { return value_int(v).to_str() }
+  if (k == "float") { return json_stringify(v) }
+  if (k == "str") { return py_repr_str(value_str(v)) }
+  if (k == "list") {
+    var parts: List[Str] = []
+    for (item of value_list(v)) { parts = parts.push(py_repr(item)) }
+    return "[" + parts.join(", ") + "]"
+  }
+  var parts: List[Str] = []
+  for (key of value_keys(v)) {
+    parts = parts.push(py_repr_str(key) + ": " + py_repr(value_field(v, key)))
+  }
+  return "{" + parts.join(", ") + "}"
+}
+
+// Python truthiness of a JSON value (`x or default`).
+pub fn py_truthy(v: Any) -> Bool {
+  let k = value_kind(v)
+  if (k == "null") { return false }
+  if (k == "bool") { return value_bool(v) }
+  if (k == "int") { return value_int(v) != 0 }
+  if (k == "float") { return value_float(v) != 0.0 }
+  if (k == "str") { return value_str(v) != "" }
+  return value_len(v) > 0
+}
+
+// ------------------------------------------------------------------ json
+
+fn json_escape_unit(c: Int) -> Str {
+  return backslash() + "u" + hex_width(c, 4)
+}
+
+// `json.dumps(s)` for a `str`, `ensure_ascii=True`.
+pub fn json_quote(s: Str) -> Str {
+  let bs = backslash()
+  let dq = str_char(34)
+  var out = dq
+  var i = 0
+  let n = s.length()
+  while (i < n) {
+    let c = s.charCodeAt(i)
+    if (c == 34) {
+      out = out + bs + dq
+    } else if (c == 92) {
+      out = out + bs + bs
+    } else if (c == 10) {
+      out = out + bs + "n"
+    } else if (c == 13) {
+      out = out + bs + "r"
+    } else if (c == 9) {
+      out = out + bs + "t"
+    } else if (c == 8) {
+      out = out + bs + "b"
+    } else if (c == 12) {
+      out = out + bs + "f"
+    } else if (c < 32) {
+      out = out + json_escape_unit(c)
+    } else if (c < 128) {
+      out = out + s.charAt(i)
+    } else if (c < 65536) {
+      out = out + json_escape_unit(c)
+    } else {
+      let v = c - 65536
+      out = out + json_escape_unit(55296 + v.div_floor(1024))
+                + json_escape_unit(56320 + v.mod(1024))
+    }
+    i += 1
+  }
+  return out + dq
+}
+
+// `json.dumps(v, separators=(",", ":"))` for a value `json.loads` returns.
+pub fn json_dump(v: Any) -> Str {
+  let k = value_kind(v)
+  if (k == "null") { return "null" }
+  if (k == "bool") { return value_bool(v) ? "true" : "false" }
+  if (k == "int") { return value_int(v).to_str() }
+  if (k == "float") { return json_stringify(v) }
+  if (k == "str") { return json_quote(value_str(v)) }
+  if (k == "list") {
+    var parts: List[Str] = []
+    for (item of value_list(v)) { parts = parts.push(json_dump(item)) }
+    return "[" + parts.join(",") + "]"
+  }
+  var parts: List[Str] = []
+  for (key of value_keys(v)) {
+    parts = parts.push(json_quote(key) + ":" + json_dump(value_field(v, key)))
+  }
+  return "{" + parts.join(",") + "}"
+}

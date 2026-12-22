@@ -1,0 +1,694 @@
+// Source map composition (item 459, F2), the self-host port of
+// src/revl/sourcemap.py.
+//
+// Given the bundler's map (bundle <- generated file, other inputs) and the map
+// of one generated file (generated file <- template), `sourcemap_compose`
+// returns the one map that walks all the way back (bundle <- template, other
+// inputs). The rules are the reference's, unchanged; its module docstring is
+// the design note:
+//
+//   * a consumer resolves a generated position to the LAST mapping on its line
+//     at or before the column, so the composition is the walk a consumer would
+//     do by hand: compose(outer, inner).resolve == inner.resolve(outer.resolve);
+//   * a mapping into the generated file that the inner map does not cover is
+//     blanked (kept as a 1-field mapping), never deleted and never left
+//     pointing at the generated file;
+//   * the inner mapping's name wins, the outer one survives where the inner has
+//     none;
+//   * `sourceRoot` is folded into the source names, which stay TEXT: nothing
+//     here opens a path a map names;
+//   * every malformed document is refused naming what is wrong (version not 3,
+//     an index map, a bad VLQ run, a field count outside {1, 4, 5}, an index
+//     outside its array, a negative delta result, an unknown or ambiguous
+//     `--generated`);
+//   * each inner line is indexed once and every mapping into it is answered
+//     with a bisection, so a crafted one-line map cannot make the walk
+//     quadratic (issue #3195).
+//
+// The documents come in as the values `json.loads` returns (the `Any` the
+// json stdlib hands back) and the composed document goes out as the exact text
+// `revl sourcemap compose` writes: `json.dumps(doc, separators=(",", ":"))`.
+// A refusal comes back as `ok: false` with the reference's message. The Python
+// module stays the reference until the reference is deleted; the
+// differential test is tests/test_selfhost_sourcemap.py.
+
+use "../stdlib/value.rvl" {
+  value_kind, value_field, value_has_key, value_list, value_str, value_int,
+  value_float, value_is_null, value_is_list, value_is_object, value_len
+}
+use "../stdlib/list.rvl" { list_sort }
+use "./py_text.rvl" { py_repr, py_repr_str, py_truthy, json_quote, json_dump }
+
+// One decoded segment, absolute. `src == -1` is a 1-field segment (no
+// original position); `name == -1` is a segment with no name.
+pub type Seg = { col: Int, src: Int, oline: Int, ocol: Int, name: Int }
+
+pub type Decoded = { ok: Bool, err: Str, lines: List[List[Seg]] }
+
+pub type SmOut = { ok: Bool, text: Str }
+
+type Vlq = { ok: Bool, err: Str, values: List[Int] }
+
+// A `sources` entry: `present == false` is a JSON null.
+type Src = { present: Bool, name: Str }
+
+type Sources = { ok: Bool, err: Str, names: List[Src], contents: List[Any] }
+
+type Names = { ok: Bool, err: Str, names: List[Str] }
+
+type Targets = { ok: Bool, err: Str, hits: List[Int] }
+
+// One inner line, indexed: `cols` ascending, `last[i]` the document-order
+// index of the last segment whose column is at or before `cols[i]`.
+type LineIdx = { cols: List[Int], last: List[Int] }
+
+type Pair = { col: Int, idx: Int }
+
+fn blank(col: Int) -> Seg { return { col: col, src: 0 - 1, oline: 0 - 1, ocol: 0 - 1, name: 0 - 1 } }
+
+fn refuse(msg: Str) -> SmOut { return { ok: false, text: msg } }
+
+// ------------------------------------------------------------------ VLQ
+
+// The base64 digit value of one code point, -1 when it is not one.
+fn b64_digit(c: Int) -> Int {
+  if (c >= 65 && c <= 90) { return c - 65 }
+  if (c >= 97 && c <= 122) { return c - 71 }
+  if (c >= 48 && c <= 57) { return c + 4 }
+  if (c == 43) { return 62 }
+  if (c == 47) { return 63 }
+  return 0 - 1
+}
+
+fn b64_char(d: Int) -> Str {
+  return "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".slice(d, d + 1)
+}
+
+// A signed 32-bit value needs seven 5-bit digits and no more.
+fn max_vlq_digits() -> Int { return 7 }
+
+fn decode_vlq_field(field: Str, where: Str) -> Vlq {
+  var values: List[Int] = []
+  var mult = 1
+  var acc = 0
+  var digits = 0
+  var i = 0
+  let n = field.length()
+  while (i < n) {
+    let index = b64_digit(field.charCodeAt(i))
+    if (index < 0) {
+      return { ok: false, values: [],
+               err: where + ": " + py_repr_str(field.charAt(i)) + " is not a base64 digit, so the `mappings` field " + py_repr_str(field) + " is not a VLQ run" }
+    }
+    digits += 1
+    if (digits > max_vlq_digits()) {
+      return { ok: false, values: [],
+               err: where + ": VLQ run " + py_repr_str(field) + " carries more than " + max_vlq_digits().to_str() + " digits for one value" }
+    }
+    acc = acc + index.mod(32) * mult
+    if (index >= 32) {
+      mult = mult * 32
+    } else {
+      let half = acc.div_floor(2)
+      values = values.push(acc.mod(2) == 1 ? 0 - half : half)
+      mult = 1
+      acc = 0
+      digits = 0
+    }
+    i += 1
+  }
+  if (digits > 0) {
+    return { ok: false, values: [],
+             err: where + ": VLQ run " + py_repr_str(field) + " ends inside a value (the last digit asks for a continuation that is not there)" }
+  }
+  return { ok: true, err: "", values: values }
+}
+
+fn encode_vlq(value: Int) -> Str {
+  var rest = value < 0 ? (0 - value) * 2 + 1 : value * 2
+  var out = ""
+  while (true) {
+    var digit = rest.mod(32)
+    rest = rest.div_floor(32)
+    if (rest > 0) { digit = digit + 32 }
+    out = out + b64_char(digit)
+    if (rest == 0) { return out }
+  }
+  return out
+}
+
+// ------------------------------------------------------------------ mappings
+
+fn bad(msg: Str) -> Decoded { return { ok: false, err: msg, lines: [] } }
+
+// `mappings` as one list of absolute segments per generated line.
+pub fn decode_mappings(mappings: Str, where: Str) -> Decoded {
+  var lines: List[List[Seg]] = []
+  var source = 0
+  var original_line = 0
+  var original_column = 0
+  var name = 0
+  var line_number = 0
+  for (raw of mappings.split(";")) {
+    var segments: List[Seg] = []
+    var column = 0
+    if (raw != "") {
+      for (field of raw.split(",")) {
+        let ln = line_number.to_str()
+        if (field == "") {
+          return bad(where + ": empty segment on generated line " + ln)
+        }
+        let decoded = decode_vlq_field(field, where + " line " + ln)
+        if (!decoded.ok) { return bad(decoded.err) }
+        let values = decoded.values
+        let count = values.length()
+        if (count != 1 && count != 4 && count != 5) {
+          return bad(where + ": generated line " + ln + " carries a " + count.to_str() + "-field segment; Source Map v3 allows 1, 4 or 5")
+        }
+        column = column + values[0]
+        if (column < 0) {
+          return bad(where + ": generated line " + ln + " has a negative generated column")
+        }
+        if (count == 1) {
+          segments = segments.push(blank(column))
+        } else {
+          source = source + values[1]
+          original_line = original_line + values[2]
+          original_column = original_column + values[3]
+          if (source < 0 || original_line < 0 || original_column < 0) {
+            return bad(where + ": generated line " + ln + " resolves to a negative source index, line or column")
+          }
+          var this_name = 0 - 1
+          if (count == 5) {
+            name = name + values[4]
+            if (name < 0) {
+              return bad(where + ": generated line " + ln + " resolves to a negative name index")
+            }
+            this_name = name
+          }
+          segments = segments.push({ col: column, src: source, oline: original_line, ocol: original_column, name: this_name })
+        }
+      }
+    }
+    lines = lines.push(segments)
+    line_number += 1
+  }
+  return { ok: true, err: "", lines: lines }
+}
+
+// The inverse of `decode_mappings`: absolute segments back to deltas.
+pub fn encode_mappings(lines: List[List[Seg]]) -> Str {
+  var out: List[Str] = []
+  var source = 0
+  var original_line = 0
+  var original_column = 0
+  var name = 0
+  for (segments of lines) {
+    var column = 0
+    var fields: List[Str] = []
+    for (s of segments) {
+      var field = encode_vlq(s.col - column)
+      column = s.col
+      if (s.src >= 0) {
+        field = field + encode_vlq(s.src - source)
+        source = s.src
+        field = field + encode_vlq(s.oline - original_line)
+        original_line = s.oline
+        field = field + encode_vlq(s.ocol - original_column)
+        original_column = s.ocol
+        if (s.name >= 0) {
+          field = field + encode_vlq(s.name - name)
+          name = s.name
+        }
+      }
+      fields = fields.push(field)
+    }
+    out = out.push(fields.join(","))
+  }
+  return out.join(";")
+}
+
+fn opt_int(n: Int) -> Str { return n < 0 ? "null" : n.to_str() }
+
+fn seg_json(s: Seg) -> Str {
+  return "[" + s.col.to_str() + "," + opt_int(s.src) + "," + opt_int(s.oline) + "," + opt_int(s.ocol) + "," + opt_int(s.name) + "]"
+}
+
+// `decode_mappings` as compact JSON (a segment as a 5-array, null for an
+// absent field), or the refusal.
+pub fn sourcemap_decode(mappings: Str, where: Str) -> SmOut {
+  let d = decode_mappings(mappings, where)
+  if (!d.ok) { return refuse(d.err) }
+  var lines: List[Str] = []
+  for (segments of d.lines) {
+    var parts: List[Str] = []
+    for (s of segments) { parts = parts.push(seg_json(s)) }
+    lines = lines.push("[" + parts.join(",") + "]")
+  }
+  return { ok: true, text: "[" + lines.join(",") + "]" }
+}
+
+// `encode_mappings(decode_mappings(mappings))`.
+pub fn sourcemap_reencode(mappings: Str) -> SmOut {
+  let d = decode_mappings(mappings, "mappings")
+  if (!d.ok) { return refuse(d.err) }
+  return { ok: true, text: encode_mappings(d.lines) }
+}
+
+// What a consumer answers for a generated position: the last segment on
+// `line` at or before `column` (whole line scanned), as JSON, or `null`.
+pub fn sourcemap_resolve(mappings: Str, line: Int, column: Int) -> SmOut {
+  let d = decode_mappings(mappings, "mappings")
+  if (!d.ok) { return refuse(d.err) }
+  if (line < 0 || line >= d.lines.length()) { return { ok: true, text: "null" } }
+  var found = "null"
+  for (s of d.lines[line]) {
+    if (s.col <= column) { found = seg_json(s) }
+  }
+  return { ok: true, text: found }
+}
+
+// ------------------------------------------------------------- line index
+
+fn merge_pairs(a: List[Pair], b: List[Pair]) -> List[Pair] {
+  var out: List[Pair] = []
+  var i = 0
+  var j = 0
+  while (i < a.length() && j < b.length()) {
+    let x = a[i]
+    let y = b[j]
+    if (x.col < y.col || (x.col == y.col && x.idx <= y.idx)) {
+      out = out.push(x)
+      i += 1
+    } else {
+      out = out.push(y)
+      j += 1
+    }
+  }
+  while (i < a.length()) { out = out.push(a[i]); i += 1 }
+  while (j < b.length()) { out = out.push(b[j]); j += 1 }
+  return out
+}
+
+fn sort_pairs(xs: List[Pair]) -> List[Pair] {
+  let n = xs.length()
+  if (n <= 1) { return xs }
+  let mid = n.div_floor(2)
+  return merge_pairs(sort_pairs(xs.slice(0, mid)), sort_pairs(xs.slice(mid, n)))
+}
+
+// Index one inner line once. A line in column order bisects its own columns;
+// one out of order (which the format forbids but the reference tolerates)
+// bisects the sorted `(column, index)` pairs and keeps the running maximum
+// index, which names the last matching segment in DOCUMENT order.
+fn line_index(segments: List[Seg]) -> LineIdx {
+  var cols: List[Int] = []
+  var ordered = true
+  var prev = 0
+  var first = true
+  for (s of segments) {
+    if (!first && s.col < prev) { ordered = false }
+    prev = s.col
+    first = false
+    cols = cols.push(s.col)
+  }
+  var last: List[Int] = []
+  if (ordered) {
+    var i = 0
+    while (i < cols.length()) { last = last.push(i); i += 1 }
+    return { cols: cols, last: last }
+  }
+  var pairs: List[Pair] = []
+  var k = 0
+  for (c of cols) { pairs = pairs.push({ col: c, idx: k }); k += 1 }
+  let sorted = sort_pairs(pairs)
+  var sorted_cols: List[Int] = []
+  var running = 0 - 1
+  for (p of sorted) {
+    if (p.idx > running) { running = p.idx }
+    sorted_cols = sorted_cols.push(p.col)
+    last = last.push(running)
+  }
+  return { cols: sorted_cols, last: last }
+}
+
+fn empty_idx() -> LineIdx { return { cols: [], last: [] } }
+
+fn bisect_right(xs: List[Int], x: Int) -> Int {
+  var lo = 0
+  var hi = xs.length()
+  while (lo < hi) {
+    let mid = (lo + hi).div_floor(2)
+    if (x < xs[mid]) { hi = mid } else { lo = mid + 1 }
+  }
+  return lo
+}
+
+// ------------------------------------------------------------- source naming
+
+// `posixpath.normpath`: string algebra over `/`, no filesystem.
+fn normpath(path: Str) -> Str {
+  if (path == "") { return "." }
+  var initial = 0
+  if (path.startsWith("/")) {
+    initial = path.startsWith("//") && !path.startsWith("///") ? 2 : 1
+  }
+  var comps: List[Str] = []
+  for (comp of path.split("/")) {
+    if (comp == "" || comp == ".") { continue }
+    let n = comps.length()
+    if (comp != ".." || (initial == 0 && n == 0) || (n > 0 && comps[n - 1] == "..")) {
+      comps = comps.push(comp)
+    } else if (n > 0) {
+      comps = comps.slice(0, n - 1)
+    }
+  }
+  var out = comps.join("/")
+  if (initial > 0) { out = "/".repeat(initial) + out }
+  return out == "" ? "." : out
+}
+
+fn rstrip_slash(s: Str) -> Str {
+  var end = s.length()
+  while (end > 0 && s.charAt(end - 1) == "/") { end -= 1 }
+  return s.slice(0, end)
+}
+
+fn normalise_name(root: Str, source: Str) -> Str {
+  var joined = source
+  if (root != "" && source.indexOf("://") < 0 && !source.startsWith("/")) {
+    joined = rstrip_slash(root) + "/" + source
+  }
+  if (joined.indexOf("://") >= 0) { return joined }
+  return normpath(joined)
+}
+
+fn src_bad(msg: Str) -> Sources { return { ok: false, err: msg, names: [], contents: [] } }
+
+fn sources_of(document: Any, where: Str) -> Sources {
+  let sources = value_field(document, "sources")
+  if (!value_is_list(sources)) { return src_bad(where + ": `sources` must be an array") }
+  let root_value = value_field(document, "sourceRoot")
+  var root = ""
+  if (py_truthy(root_value)) {
+    if (value_kind(root_value) != "str") { return src_bad(where + ": `sourceRoot` must be a string") }
+    root = value_str(root_value)
+  }
+  var names: List[Src] = []
+  for (s of value_list(sources)) {
+    let k = value_kind(s)
+    if (k == "null") {
+      names = names.push({ present: false, name: "" })
+    } else if (k == "str") {
+      names = names.push({ present: true, name: normalise_name(root, value_str(s)) })
+    } else {
+      return src_bad(where + ": a `sources` entry must be a string or null")
+    }
+  }
+  let count = value_len(sources)
+  let raw = value_field(document, "sourcesContent")
+  var contents: List[Any] = []
+  if (value_is_null(raw)) {
+    var i = 0
+    while (i < count) { contents = contents.push(raw); i += 1 }
+    return { ok: true, err: "", names: names, contents: contents }
+  }
+  if (!value_is_list(raw)) { return src_bad(where + ": `sourcesContent` must be an array") }
+  if (value_len(raw) != count) {
+    return src_bad(where + ": `sourcesContent` has " + value_len(raw).to_str() + " entries for " + count.to_str() + " sources; the two arrays are positional")
+  }
+  for (c of value_list(raw)) { contents = contents.push(c) }
+  return { ok: true, err: "", names: names, contents: contents }
+}
+
+fn check_document(document: Any, where: Str) -> Str {
+  if (!value_is_object(document)) { return where + ": not a JSON object" }
+  if (value_has_key(document, "sections")) {
+    return where + ": this is an INDEX map (`sections`). Composing one means composing each section against its own offset, which this does not do; flatten it first rather than getting a map that is right only for the first section"
+  }
+  let version = value_field(document, "version")
+  let k = value_kind(version)
+  let is_three = (k == "int" && value_int(version) == 3) || (k == "float" && value_float(version) == 3.0)
+  if (!is_three) { return where + ": `version` is " + py_repr(version) + ", not 3" }
+  return ""
+}
+
+fn names_of(document: Any, where: Str) -> Names {
+  if (!value_has_key(document, "names")) { return { ok: true, err: "", names: [] } }
+  let names = value_field(document, "names")
+  if (!value_is_list(names)) { return { ok: false, err: where + ": `names` must be an array", names: [] } }
+  var out: List[Str] = []
+  for (entry of value_list(names)) {
+    if (value_kind(entry) != "str") {
+      return { ok: false, err: where + ": every `names` entry must be a string", names: [] }
+    }
+    out = out.push(value_str(entry))
+  }
+  return { ok: true, err: "", names: out }
+}
+
+// Which entries of `sources` name the generated file `wanted`: exact
+// (normalised) equality first, then a whole-segment suffix match that must
+// name one distinct source.
+fn match_generated(sources: List[Src], wanted: Str) -> Targets {
+  let target = normalise_name("", wanted)
+  var exact: List[Int] = []
+  var i = 0
+  for (s of sources) {
+    if (s.present && s.name == target) { exact = exact.push(i) }
+    i += 1
+  }
+  if (exact.length() > 0) { return { ok: true, err: "", hits: exact } }
+  let suffix = "/" + target
+  var hits: List[Int] = []
+  var distinct: List[Str] = []
+  var j = 0
+  for (s of sources) {
+    if (s.present && s.name.endsWith(suffix)) {
+      hits = hits.push(j)
+      if (distinct.indexOf(s.name) < 0) { distinct = distinct.push(s.name) }
+    }
+    j += 1
+  }
+  if (distinct.length() > 1) {
+    return { ok: false, hits: [],
+             err: "--generated " + py_repr_str(wanted) + " matches more than one source of the outer map (" + list_sort(distinct).join(", ") + "); name it exactly" }
+  }
+  return { ok: true, err: "", hits: hits }
+}
+
+fn src_repr(s: Src) -> Str { return s.present ? py_repr_str(s.name) : "None" }
+
+fn src_key(s: Src) -> Str { return s.present ? "s" + s.name : "n" }
+
+fn src_json(s: Src) -> Str { return s.present ? json_quote(s.name) : "null" }
+
+fn replace_at(xs: List[Any], at: Int, v: Any) -> List[Any] {
+  return xs.slice(0, at).push(v).concat(xs.slice(at + 1, xs.length()))
+}
+
+// ------------------------------------------------------------------ compose
+
+// `outer` with every mapping into `generated` rewritten through `inner`, as
+// the text `revl sourcemap compose` writes. `generated` is a `Str` naming the
+// input as `outer` spells it, or null for `inner`'s own `file`.
+pub fn sourcemap_compose(outer: Any, inner: Any, generated: Any) -> SmOut {
+  let outer_bad = check_document(outer, "outer map")
+  if (outer_bad != "") { return refuse(outer_bad) }
+  let inner_bad = check_document(inner, "inner map")
+  if (inner_bad != "") { return refuse(inner_bad) }
+
+  var wanted = ""
+  if (value_is_null(generated)) {
+    let file = value_field(inner, "file")
+    if (value_kind(file) != "str" || value_str(file) == "") {
+      return refuse("the inner map has no `file`, so there is nothing to say which source of the outer map it describes; pass --generated")
+    }
+    wanted = value_str(file)
+  } else {
+    wanted = value_str(generated)
+  }
+
+  let os = sources_of(outer, "outer map")
+  if (!os.ok) { return refuse(os.err) }
+  let is = sources_of(inner, "inner map")
+  if (!is.ok) { return refuse(is.err) }
+  let on = names_of(outer, "outer map")
+  if (!on.ok) { return refuse(on.err) }
+  let inn = names_of(inner, "inner map")
+  if (!inn.ok) { return refuse(inn.err) }
+  let outer_sources = os.names
+  let inner_sources = is.names
+  let outer_names = on.names
+  let inner_names = inn.names
+
+  let matched = match_generated(outer_sources, wanted)
+  if (!matched.ok) { return refuse(matched.err) }
+  if (matched.hits.length() == 0) {
+    var listed: List[Str] = []
+    for (s of outer_sources) { listed = listed.push(src_repr(s)) }
+    let shown = listed.length() == 0 ? "(none)" : listed.join(", ")
+    return refuse("the outer map has no source named " + py_repr_str(wanted) + "; its sources are " + shown + ". Composing against a source that is not there would return the outer map unchanged, which reads like a success")
+  }
+  var is_target: List[Bool] = []
+  var t = 0
+  while (t < outer_sources.length()) {
+    is_target = is_target.push(matched.hits.indexOf(t) >= 0)
+    t += 1
+  }
+
+  if (!value_has_key(outer, "mappings")) { return refuse("outer map: `mappings` is missing") }
+  if (!value_has_key(inner, "mappings")) { return refuse("inner map: `mappings` is missing") }
+  let om = value_field(outer, "mappings")
+  if (value_kind(om) != "str") { return refuse("outer map: `mappings` must be a string") }
+  let od = decode_mappings(value_str(om), "outer map")
+  if (!od.ok) { return refuse(od.err) }
+  let im = value_field(inner, "mappings")
+  if (value_kind(im) != "str") { return refuse("inner map: `mappings` must be a string") }
+  let idd = decode_mappings(value_str(im), "inner map")
+  if (!idd.ok) { return refuse(idd.err) }
+  let outer_lines = od.lines
+  let inner_lines = idd.lines
+
+  // The composed `sources`: the outer map's minus the generated file, then
+  // the inner map's, built up front so the document is a function of its
+  // inputs and not of which mapping came first.
+  var composed_sources: List[Src] = []
+  var composed_contents: List[Any] = []
+  var index_of: Map[Str, Int] = Map.empty()
+  var outer_index: List[Int] = []
+  var i = 0
+  for (s of outer_sources) {
+    if (is_target[i]) {
+      outer_index = outer_index.push(0 - 1)
+    } else {
+      let content = os.contents[i]
+      let at = match index_of.lookup(src_key(s)) { Some(v) => v, None => 0 - 1 }
+      if (at >= 0) {
+        if (value_is_null(composed_contents[at]) && !value_is_null(content)) {
+          composed_contents = replace_at(composed_contents, at, content)
+        }
+        outer_index = outer_index.push(at)
+      } else {
+        index_of = index_of.set(src_key(s), composed_sources.length())
+        outer_index = outer_index.push(composed_sources.length())
+        composed_sources = composed_sources.push(s)
+        composed_contents = composed_contents.push(content)
+      }
+    }
+    i += 1
+  }
+  var inner_index: List[Int] = []
+  var j = 0
+  for (s of inner_sources) {
+    let content = is.contents[j]
+    let at = match index_of.lookup(src_key(s)) { Some(v) => v, None => 0 - 1 }
+    if (at >= 0) {
+      if (value_is_null(composed_contents[at]) && !value_is_null(content)) {
+        composed_contents = replace_at(composed_contents, at, content)
+      }
+      inner_index = inner_index.push(at)
+    } else {
+      index_of = index_of.set(src_key(s), composed_sources.length())
+      inner_index = inner_index.push(composed_sources.length())
+      composed_sources = composed_sources.push(s)
+      composed_contents = composed_contents.push(content)
+    }
+    j += 1
+  }
+
+  var composed_names: List[Str] = []
+  var name_index: Map[Str, Int] = Map.empty()
+  var resolvers: Map[Str, LineIdx] = Map.empty()
+  var composed_lines: List[List[Seg]] = []
+  var gline = 0
+  for (segments of outer_lines) {
+    var out_segments: List[Seg] = []
+    for (seg of segments) {
+      if (seg.src < 0) {
+        out_segments = out_segments.push(blank(seg.col))
+        continue
+      }
+      if (seg.src >= outer_sources.length()) {
+        return refuse("outer map: generated line " + gline.to_str() + " names source " + seg.src.to_str() + ", outside a `sources` array of " + outer_sources.length().to_str())
+      }
+      if (seg.name >= outer_names.length()) {
+        return refuse("outer map: name index " + seg.name.to_str() + " is outside a `names` array of " + outer_names.length().to_str())
+      }
+      let outer_name = seg.name >= 0 ? outer_names[seg.name] : ""
+      if (!is_target[seg.src]) {
+        var nidx = 0 - 1
+        if (seg.name >= 0) {
+          let known = match name_index.lookup(outer_name) { Some(v) => v, None => 0 - 1 }
+          if (known >= 0) {
+            nidx = known
+          } else {
+            nidx = composed_names.length()
+            name_index = name_index.set(outer_name, nidx)
+            composed_names = composed_names.push(outer_name)
+          }
+        }
+        out_segments = out_segments.push({ col: seg.col, src: outer_index[seg.src], oline: seg.oline, ocol: seg.ocol, name: nidx })
+        continue
+      }
+      // Resolve through the inner map: the last inner segment on the line at
+      // or before the column, in document order.
+      var hit = blank(0)
+      var found = false
+      if (seg.oline < inner_lines.length()) {
+        let key = seg.oline.to_str()
+        var idx = match resolvers.lookup(key) { Some(v) => v, None => empty_idx() }
+        if (!resolvers.has(key)) {
+          idx = line_index(inner_lines[seg.oline])
+          resolvers = resolvers.set(key, idx)
+        }
+        let at = bisect_right(idx.cols, seg.ocol) - 1
+        if (at >= 0) {
+          hit = inner_lines[seg.oline][idx.last[at]]
+          found = true
+        }
+      }
+      if (!found || hit.src < 0) {
+        out_segments = out_segments.push(blank(seg.col))
+        continue
+      }
+      if (hit.src >= inner_sources.length()) {
+        return refuse("inner map: a mapping names source " + hit.src.to_str() + ", outside a `sources` array of " + inner_sources.length().to_str())
+      }
+      if (hit.name >= inner_names.length()) {
+        return refuse("inner map: name index " + hit.name.to_str() + " is outside a `names` array of " + inner_names.length().to_str())
+      }
+      var chosen = outer_name
+      var has_chosen = seg.name >= 0
+      if (hit.name >= 0) {
+        chosen = inner_names[hit.name]
+        has_chosen = true
+      }
+      var nidx = 0 - 1
+      if (has_chosen) {
+        let known = match name_index.lookup(chosen) { Some(v) => v, None => 0 - 1 }
+        if (known >= 0) {
+          nidx = known
+        } else {
+          nidx = composed_names.length()
+          name_index = name_index.set(chosen, nidx)
+          composed_names = composed_names.push(chosen)
+        }
+      }
+      out_segments = out_segments.push({ col: seg.col, src: inner_index[hit.src], oline: hit.oline, ocol: hit.ocol, name: nidx })
+    }
+    composed_lines = composed_lines.push(out_segments)
+    gline += 1
+  }
+
+  var sources_text: List[Str] = []
+  for (s of composed_sources) { sources_text = sources_text.push(src_json(s)) }
+  var contents_text: List[Str] = []
+  for (c of composed_contents) { contents_text = contents_text.push(json_dump(c)) }
+  var names_text: List[Str] = []
+  for (n of composed_names) { names_text = names_text.push(json_quote(n)) }
+  var doc = "{" + json_quote("version") + ":3," + json_quote("sources") + ":[" + sources_text.join(",") + "]," + json_quote("sourcesContent") + ":[" + contents_text.join(",") + "]," + json_quote("names") + ":[" + names_text.join(",") + "]," + json_quote("mappings") + ":" + json_quote(encode_mappings(composed_lines))
+  let file = value_field(outer, "file")
+  if (value_kind(file) == "str") { doc = doc + "," + json_quote("file") + ":" + json_quote(value_str(file)) }
+  return { ok: true, text: doc + "}" }
+}
