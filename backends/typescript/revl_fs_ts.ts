@@ -149,16 +149,19 @@
 // re-checked. A ts tier that needs the py tier's guarantee needs an `*at()`
 // binding, which is a native-addon decision this module does not get to make.
 //
-// `list_dir` has the same shape of residual: node cannot read a directory
-// through a descriptor, so `rawListDirConfined` reads the names by path. It
-// holds the directory by identity instead: the chain is walked and the
-// directory opened `O_DIRECTORY | O_NOFOLLOW` before the read, and walked and
-// compared by `(dev, ino)` after it. A swap made and undone entirely inside the
-// read keeps that identity, so the ctime of every directory from the root down
-// to the listed one's parent is compared too: a rename changes it and it
-// cannot be set back. Either mismatch discards the listing as `ERACE`. The
-// cost is that a sibling created or removed during the read also answers
-// `ERACE`, where the py tier, which reads through the descriptor, lists.
+// `list_dir`: the chain is walked and the directory opened `O_DIRECTORY |
+// O_NOFOLLOW`, which holds it by identity. On Linux the names are then read
+// through that descriptor (`/proc/self/fd/N` reaches the open directory, not a
+// path resolved again), so the listing is the admitted directory's. Node has no
+// such door elsewhere (macOS's `/dev/fd/N` cannot be read as a directory), so
+// there the names are read by path, and the listing is kept only if, after the
+// read, the walk still reaches the same `(dev, ino)` and the ctime of every
+// directory from the root down to the listed one's parent is unchanged (a
+// rename changes it and it cannot be set back). A raced listing is taken again
+// up to `OPEN_ATTEMPTS` times, then answers `ERACE`. The residual, named: on a
+// host without `/proc`, a swap made and undone within one timestamp tick of the
+// filesystem is not detected; and a sibling created or removed in a parent
+// directory on every attempt answers `ERACE` where py lists.
 //
 // The APFS CoW clone is the other casualty: `fs.copyFileSync` with
 // `COPYFILE_FICLONE` clones BY NAME, and reopening the target by name is
@@ -2132,62 +2135,92 @@ export interface DirEntry {
  * order is UTF-8 byte order, which is code point order, the order py sorts
  * by; JS's default string order (UTF-16 units) differs outside the BMP. */
 function rawListDirConfined(real: string): DirEntry[] {
-  let fd = -1
-  try {
-    assertRealDirChain(real)
-    fd = fs.openSync(
-      real, fs.constants.O_RDONLY | DIR_OPEN_FLAG | O_NOFOLLOW | O_NONBLOCK)
-  } catch (e) {
-    const code = errnoCode(e)
-    if (code === 'ENOENT') {
-      throw new FsOpError(
-        'ENOENT', 'the directory to list does not exist', sanitized(real))
+  // A listing that raced a writer is taken again, a bounded number of times,
+  // before answering `ERACE`: on the by-name path an unrelated sibling
+  // created in a parent directory also moves the stamp.
+  for (let attempt = 0; attempt < OPEN_ATTEMPTS; attempt++) {
+    let fd = -1
+    try {
+      assertRealDirChain(real)
+      fd = fs.openSync(
+        real, fs.constants.O_RDONLY | DIR_OPEN_FLAG | O_NOFOLLOW | O_NONBLOCK)
+    } catch (e) {
+      const code = errnoCode(e)
+      if (code === 'ENOENT') {
+        throw new FsOpError(
+          'ENOENT', 'the directory to list does not exist', sanitized(real))
+      }
+      if (code === 'ENOTDIR') {
+        throw new FsOpError(
+          'ENOTDIR', 'the path to list is not a directory', sanitized(real))
+      }
+      if (code === 'ELOOP') {
+        throw new ConfinementError(
+          'EOUTSIDE',
+          'the directory to list is a symlink, so the listing would leave the '
+          + 'session workspace root',
+          sanitized(real))
+      }
+      throw e
     }
-    if (code === 'ENOTDIR') {
-      throw new FsOpError(
-        'ENOTDIR', 'the path to list is not a directory', sanitized(real))
+    try {
+      const st = fs.fstatSync(fd)
+      if (!st.isDirectory()) {
+        throw new FsOpError(
+          'ENOTDIR', 'the path to list is not a directory', sanitized(real))
+      }
+      let readFrom = real
+      if (listDirThroughFd()) {
+        const viaFd = `${PROC_FD_DIR}/${fd}`
+        const held = fs.statSync(viaFd, { bigint: true })
+        if (`${held.dev}:${held.ino}` === fdIdentity(fd)) readFrom = viaFd
+      }
+      const byName = readFrom === real
+      const before = byName ? parentChainStamp(real) : ''
+      const dirents = fs.readdirSync(readFrom, { withFileTypes: true })
+      const found = dirents.map((d) => {
+        let kind = 'other'
+        if (d.isSymbolicLink()) kind = 'link'
+        else if (d.isDirectory()) kind = 'dir'
+        else if (d.isFile()) kind = 'file'
+        return { name: String(d.name), kind }
+      })
+      found.sort((a, b) =>
+        Buffer.compare(Buffer.from(a.name, 'utf8'), Buffer.from(b.name, 'utf8')))
+      const out = found.map(({ name, kind }) => ({
+        name, kind,
+        inside: kind !== 'link' || linkInside(path.join(real, name)),
+      }))
+      if (before === null || !dirIsFd(fd, real)
+          || (byName && parentChainStamp(real) !== before)) {
+        continue
+      }
+      return out
+    } finally {
+      fs.closeSync(fd)
     }
-    if (code === 'ELOOP') {
-      throw new ConfinementError(
-        'EOUTSIDE',
-        'the directory to list is a symlink, so the listing would leave the '
-        + 'session workspace root',
-        sanitized(real))
-    }
-    throw e
   }
+  throw new FsOpError(
+    'ERACE',
+    'the directory to list, or a directory above it, kept changing while it '
+    + 'was being read, so no listing was returned',
+    sanitized(real))
+}
+
+/** Where `/proc/self/fd/N` reaches the open file itself (Linux), the listing
+ * is read through the held descriptor rather than by name. */
+const PROC_FD_DIR = '/proc/self/fd'
+
+/** Does this host list through the held descriptor? True on Linux with
+ * `/proc` mounted; false elsewhere (macOS's `/dev/fd/N` cannot be read as a
+ * directory), where the by-name read with the identity and ctime checks is
+ * used. */
+export function listDirThroughFd(): boolean {
+  if (process.platform !== 'linux') return false
   try {
-    const before = parentChainStamp(real)
-    const st = fs.fstatSync(fd)
-    if (!st.isDirectory()) {
-      throw new FsOpError(
-        'ENOTDIR', 'the path to list is not a directory', sanitized(real))
-    }
-    const dirents = fs.readdirSync(real, { withFileTypes: true })
-    const found = dirents.map((d) => {
-      let kind = 'other'
-      if (d.isSymbolicLink()) kind = 'link'
-      else if (d.isDirectory()) kind = 'dir'
-      else if (d.isFile()) kind = 'file'
-      return { name: String(d.name), kind }
-    })
-    found.sort((a, b) =>
-      Buffer.compare(Buffer.from(a.name, 'utf8'), Buffer.from(b.name, 'utf8')))
-    const out = found.map(({ name, kind }) => ({
-      name, kind,
-      inside: kind !== 'link' || linkInside(path.join(real, name)),
-    }))
-    if (before === null || !dirIsFd(fd, real)
-        || parentChainStamp(real) !== before) {
-      throw new FsOpError(
-        'ERACE',
-        'the directory to list was replaced by a concurrent writer while it '
-        + 'was being read, so the listing was discarded',
-        sanitized(real))
-    }
-    return out
-  } finally {
-    fs.closeSync(fd)
+    return fs.statSync(PROC_FD_DIR).isDirectory()
+  } catch {
+    return false
   }
 }
 

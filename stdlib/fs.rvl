@@ -114,7 +114,8 @@
 // same way:
 //
 //     use "stdlib/fs.rvl" { write, rm, move, mkdir }
-//     use "stdlib/fs.rvl" { resolve_within, lexists, is_dir, read_bytes, read_text, list_dir }
+//     use "stdlib/fs.rvl" { resolve_within, lexists, is_dir, read_bytes, read_text,
+//                           list_dir }
 
 // ------------------------------------------------------------------------ types
 // The per-op witnesses. Each is a flat record of WAL-serializable data — no
@@ -151,12 +152,12 @@ pub type MoveWitness = { from: Str, to: Str }
 pub type MkdirWitness = { path: Str }
 
 // A fallible-op error. `code` is a short machine tag (`EOUTSIDE`, `ENOENT`,
-// `EEXIST`, `ENOTDIR`, `EWORKSPACE`, `EINVAL` for a name the host cannot express such as
-// one holding a NUL, `ENOTFILE`, `EMULTILINK`, `ESNAPSHOT` when no preimage
-// could be taken so the write would not be reversible, `ERACE` when a competing
-// writer parted the name from the inode that was written), `message` a human
-// sentence naming what the author can do next (item 274), `path` the offending
-// target (realpath'd where known).
+// `EEXIST`, `ENOTDIR`, `EWORKSPACE`, `EINVAL` for a name the host cannot
+// express such as one holding a NUL, `ENOTFILE`, `EMULTILINK`, `ESNAPSHOT` when
+// no preimage could be taken so the write would not be reversible, `ERACE` when
+// a competing writer parted the name from the inode that was written),
+// `message` a human sentence naming what the author can do next (item 274),
+// `path` the offending target (realpath'd where known).
 //
 // The guard's entry points are TOTAL: each raises `FsOpError` or nothing, so
 // every failure reaches these bodies as an `Err(FsError)` and the declared
@@ -319,7 +320,8 @@ fn entries_of(raws: List[RawEntry]) -> List[DirEntry] {
 // points at, it only says whether that target is inside the jail. Refusals are
 // named: `ENOENT` for a missing path, `ENOTDIR` for a path that is not a
 // directory, `EACCES` when the process cannot read it, `ERACE` when the
-// directory was replaced while it was being read, and the codes
+// directory, or one above it, kept changing while it was being read (a raced
+// listing is retried a bounded number of times first), and the codes
 // `resolve_within` gives for a path outside the jail (`EOUTSIDE`,
 // `EWORKSPACE`, `EINVAL`). A `path` that is itself a link inside the jail to a
 // directory inside it lists that directory, as `resolve_within` resolves it.

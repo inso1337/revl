@@ -422,3 +422,109 @@ def test_ts_listing_survives_entries_vanishing(workspace):
     proc = _with_churn(workspace, 3.0, run)
     assert proc.returncode == 0, proc.stderr
     assert json.loads(proc.stdout) == []
+
+
+# ===========================================================================
+# 8. A SIBLING CHANGING IN A PARENT never fails the call
+# ===========================================================================
+
+_PARENT_CHURN = """
+import os, sys, time
+d = sys.argv[1]; end = time.time() + float(sys.argv[2])
+while time.time() < end:
+    p = os.path.join(d, "sibling_tmp")
+    try:
+        open(p, "w").close(); os.unlink(p)
+    except OSError:
+        pass
+    time.sleep(0.001)
+"""
+
+
+def _with_parent_churn(root: Path, seconds: float, run):
+    churner = subprocess.Popen(
+        [sys.executable, "-c", _PARENT_CHURN, str(root / "box"), str(seconds)])
+    try:
+        return run()
+    finally:
+        churner.wait()
+
+
+def test_py_listing_survives_a_parent_changing(workspace, monkeypatch):
+    monkeypatch.setenv(ws.WORKSPACE_ENV, str(workspace))
+    target = ws.resolve_within("box/sub")
+
+    def run():
+        codes = set()
+        for _ in range(2000):
+            try:
+                ws.list_dir_confined(target)
+            except ws.FsOpError as e:
+                codes.add(e.code)
+        return codes
+
+    assert _with_parent_churn(workspace, 3.0, run) == set()
+
+
+@_needs_node
+def test_ts_listing_survives_a_parent_changing(workspace):
+    generated = _BACKEND_TS / "tests" / "generated"
+    generated.mkdir(parents=True, exist_ok=True)
+    harness = generated / "_fs_list_dir_3979_parent_churn.ts"
+    harness.write_text(
+        "const m = await import('../../revl_fs_ts.ts')\n"
+        "const codes: Record<string, number> = {}\n"
+        "for (let i = 0; i < 2000; i++) {\n"
+        "  const r: any = m.fsListDir('box/sub')\n"
+        "  if (r.kind !== 'Ok') codes[r.value.code] = (codes[r.value.code] ?? 0) + 1\n"
+        "}\n"
+        "process.stdout.write(JSON.stringify(codes))\n",
+        encoding="utf-8")
+    env = dict(os.environ, **{ws.WORKSPACE_ENV: str(workspace)})
+
+    def run():
+        return subprocess.run(["node", str(harness)], capture_output=True,
+                              text=True, cwd=str(_BACKEND_TS), env=env)
+
+    proc = _with_parent_churn(workspace, 3.0, run)
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout) == {}
+
+
+# ===========================================================================
+# 9. WHERE THE HOST CAN, the ts listing is read through the held descriptor
+# ===========================================================================
+
+_FD_PROBE = """
+import * as fs from 'node:fs'
+const m = await import('../../revl_fs_ts.ts')
+const base = process.argv[2]
+const out: Record<string, unknown> = { throughFd: m.listDirThroughFd() }
+if (out.throughFd) {
+  // the kernel promise the Linux path rests on: /proc/self/fd/N reads the
+  // directory the descriptor holds, not whatever the name points at now
+  fs.mkdirSync(base + '/a'); fs.writeFileSync(base + '/a/held.txt', '')
+  const fd = fs.openSync(base + '/a', fs.constants.O_RDONLY | fs.constants.O_DIRECTORY)
+  fs.renameSync(base + '/a', base + '/b')
+  fs.mkdirSync(base + '/a'); fs.writeFileSync(base + '/a/other.txt', '')
+  out.names = fs.readdirSync('/proc/self/fd/' + fd)
+  fs.closeSync(fd)
+}
+process.stdout.write(JSON.stringify(out))
+"""
+
+
+@_needs_node
+def test_ts_lists_through_the_descriptor_where_proc_exists(tmp_path):
+    generated = _BACKEND_TS / "tests" / "generated"
+    generated.mkdir(parents=True, exist_ok=True)
+    harness = generated / "_fs_list_dir_3979_fd_probe.ts"
+    harness.write_text(_FD_PROBE, encoding="utf-8")
+    proc = subprocess.run(["node", str(harness), str(tmp_path)],
+                          capture_output=True, text=True, cwd=str(_BACKEND_TS))
+    assert proc.returncode == 0, proc.stderr
+    out = json.loads(proc.stdout)
+    on_linux = sys.platform.startswith("linux") and os.path.isdir("/proc/self/fd")
+    assert out["throughFd"] is on_linux
+    if on_linux:
+        assert out["names"] == ["held.txt"]
