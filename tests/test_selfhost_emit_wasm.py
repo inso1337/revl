@@ -191,6 +191,9 @@ CORPUS = [
                     # locals numbered with the arithmetic forms, the zero
                     # divisor and Int.MIN / -1 Err cells, checked_mod without
                     # the overflow arm
+    "void_assign.rvl",  # `x = g()` with a result-less `g`: the reference emits
+                    # the call and the `local.set` for every local type (only a
+                    # `let` is refused), and the port emits the same bytes
 ]
 
 
@@ -633,13 +636,20 @@ EMPTY_LIST = "an untyped empty list literal needs an expected List type"
         "updated": ("record field 'x' is void", "<<UNSUPPORTED-VOID-FIELD:x>>"),
         "element": ("list element is void", "<<UNSUPPORTED-VOID-ELEMENT>>"),
         "negated": ("void operand in unary expression", "<<UNSUPPORTED-VOID-OPERAND>>"),
+        # no reason: the reference emits these two, with the call left out
+        "returned": (None, "<<UNSUPPORTED-VOID-RETURN>>"),
+        "returned_bare": (None, "<<UNSUPPORTED-VOID-RETURN>>"),
     }),
 ])
 def test_every_refused_site_is_named(emitted, reference, tmp_path, name, sites):
     """Programs the frontend accepts, the reference refuses, and the port
     emitted as a module with no marker. Each function is one such site: alone
     in a document the reference refuses it with the stated reason, and in the
-    fixture the port names it in that function's block."""
+    fixture the port names it in that function's block.
+
+    A site with no reason is one the reference emits wrongly: for `return g()`
+    with a result-less `g` it writes a bare `return` and the call is gone. The
+    port keeps the call and names the site instead of mirroring that."""
     helpers = "".join(f"\nfn {body}" for body in _fixture_functions(name)
                       if sites[body.split("(", 1)[0]] is None)
     seen = []
@@ -651,9 +661,50 @@ def test_every_refused_site_is_named(emitted, reference, tmp_path, name, sites):
         reason, marker = sites[fn_name]
         assert marker in block, fn_name
         alone.write_text(alone.read_text(encoding="utf-8") + helpers, encoding="utf-8")
+        if reason is None:
+            wat = reference.emit(compile_files([str(alone)]))["functions"]
+            dropped = wat.split(f"  (func $fn.{fn_name} ", 1)[1].split("\n\n", 1)[0]
+            assert dropped.endswith("\n    return)") and "(call " not in dropped, fn_name
+            assert "(call $fn.note)" in block, fn_name
+            continue
         with pytest.raises(reference.EmitError, match=reason):
             reference.emit(compile_files([str(alone)]))
     assert sorted(seen) == sorted(sites)
+
+
+def test_a_for_over_a_call_with_no_result_is_named(emitted, reference):
+    """`for (x of g())` with a result-less `g`: the reference refuses it, and
+    the port walked the missing value as a list. It names the site and emits
+    no loop."""
+    ir = compile_files([str(ROOT / "tests" / "fixtures" / "emit_wasm_refusals"
+                            / "for_over_void.rvl")])
+    with pytest.raises(reference.EmitError, match="iterates a List, got None"):
+        reference.emit(ir)
+    got = emitted["emit_wasm_src"](ir)
+    assert "<<UNSUPPORTED-FOR-ITERABLE>>" in got and "(loop" not in got
+
+
+def test_a_nested_list_literal_is_inferred_once_a_level(emitted, reference, tmp_path):
+    """An untyped list literal's type is inferred from its items. Inferring
+    the first item twice doubled the work at every level of nesting."""
+    depth = 12
+    path = tmp_path / "nested.rvl"
+    path.write_text("fn f(n: Int) -> Int {\n  let xs = " + "[" * depth + "n" + "]" * depth
+                    + "\n  return xs.length()\n}\n", encoding="utf-8")
+    ir = compile_files([str(path)])
+    infer, calls = emitted["infer_val_ty"], []
+
+    def counted(*args):
+        calls.append(1)
+        return infer(*args)
+
+    emitted["infer_val_ty"] = counted
+    try:
+        got = emitted["emit_wasm_src"](ir)
+    finally:
+        emitted["infer_val_ty"] = infer
+    assert got == reference.emit(ir)["functions"]
+    assert len(calls) <= 3 * depth
 
 
 def test_a_document_with_nothing_to_lower_is_named(emitted, reference):

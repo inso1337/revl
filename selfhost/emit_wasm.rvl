@@ -892,10 +892,12 @@ fn list_type_of(node: Any, s: Scope, expected: Str) -> Str {
   // form in any of them is the refusal (`!infer:<method>`), not a List type
   // ("all list elements must have the same type on this tier", which the
   // frontend lets through for an Int beside an Int32)
-  var elem = infer_val_ty(items[0], s)
+  var elem = ""
+  var first = true
   for (item of items) {
     let t = infer_val_ty(item, s)
-    elem = elem.startsWith("!infer:") ? elem : (t.startsWith("!infer:") ? t : (t != elem ? "!infer:list-elements" : elem))
+    elem = first ? t : (elem.startsWith("!infer:") ? elem : (t.startsWith("!infer:") ? t : (t != elem ? "!infer:list-elements" : elem)))
+    first = false
   }
   return elem.startsWith("!infer:") ? elem : "List[".concat(elem).concat("]")
 }
@@ -2284,10 +2286,12 @@ fn emit_stmt(node: Any, s: Scope, widths: Map[Str, Str], rty: Str, loopc: Int,
     // list/record literal (the reference passes `value_ty` as `expected`).
     let value = render_expr(valnode, scope_at(s, node, "value"), value_ty, 0)
     let nw = width_set(widths, `l_${name}`, wty(value_ty))
-    // "cannot bind a void expression": a value with no type here is a call to a
+    // "cannot bind a void expression": a `let` value with no type is a call to a
     // function with no result (alone, or as an `if`/`match` result), or a
-    // literal this port could not type; neither is bound without a name
-    var out = [(value.ty == "" || value.ty == "Unit") ? `<<UNSUPPORTED-BIND-TYPE:${name}>>${newline()}      ${value.wat}` : value.wat, `(local.set $l_${name})`]
+    // literal this port could not type; neither is bound without a name. An
+    // assignment is not checked: the reference takes the local's declared type
+    // there, so `x = g()` with a result-less `g` is emitted on both sides.
+    var out = [(step == "let" && (value.ty == "" || value.ty == "Unit")) ? `<<UNSUPPORTED-BIND-TYPE:${name}>>${newline()}      ${value.wat}` : value.wat, `(local.set $l_${name})`]
     let ns = scope_bind(s, name, `(local.get $l_${name})`, value_ty)
     return { lines: out, scope: ns, widths: nw, loop: loopc, brk: brkc }
   }
@@ -2295,7 +2299,9 @@ fn emit_stmt(node: Any, s: Scope, widths: Map[Str, Str], rty: Str, loopc: Int,
     let e = value_field(node, "expr")
     if (value_is_null(e)) { return { lines: ["return"], scope: s, widths: widths, loop: loopc, brk: brkc } }
     let value = render_expr(e, scope_at(s, node, "expr"), rty, 0)
-    return { lines: [value.wat, "return"], scope: s, widths: widths, loop: loopc, brk: brkc }
+    // `return g(..)` with a result-less `g`: the reference emits a bare
+    // `return` and drops the call. That is not mirrored; the site is named.
+    return { lines: [(value.ty == "" || value.ty == "Unit") ? `<<UNSUPPORTED-VOID-RETURN>>${newline()}      ${value.wat}` : value.wat, "return"], scope: s, widths: widths, loop: loopc, brk: brkc }
   }
   if (step == "if") {
     let cond = render_expr(value_field(node, "cond"), scope_at(s, node, "cond"), "Bool", 0)
@@ -2361,8 +2367,10 @@ fn emit_stmt(node: Any, s: Scope, widths: Map[Str, Str], rty: Str, loopc: Int,
     // width. Nested loops keep numbering from the returned counter.
     let n = loopc + 1
     let iter_ty = infer_val_ty(value_field(node, "iterable"), s)
-    if (iter_ty.startsWith("!infer:")) {
-      return { lines: [`<<UNSUPPORTED-BUILTIN-TYPE:${iter_ty.slice(7, iter_ty.length())}>>`], scope: s, widths: widths, loop: loopc, brk: brkc }
+    // a refused inference, or "`for .. of` iterates a List, got .." (a call
+    // with no result, which the frontend accepts as an iterable)
+    if (!is_list_type(iter_ty)) {
+      return { lines: [iter_ty.startsWith("!infer:") ? `<<UNSUPPORTED-BUILTIN-TYPE:${iter_ty.slice(7, iter_ty.length())}>>` : "<<UNSUPPORTED-FOR-ITERABLE>>"], scope: s, widths: widths, loop: loopc, brk: brkc }
     }
     let elem = list_elem(iter_ty)
     let bind = value_str(value_field(node, "bind"))

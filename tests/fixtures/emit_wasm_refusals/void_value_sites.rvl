@@ -3,6 +3,10 @@
 // expression", "void expression used as an argument", "record field .. is
 // void", "list element is void", "void operand in unary expression"), and the
 // port names each site.
+//
+// The last two are different: for `return note(n)` the reference emits a bare
+// `return` and leaves the call out of the module. The port does not mirror
+// that; it names the site.
 type Point = { x: Int, y: Int }
 
 fn note(n: Int) { }
@@ -28,3 +32,7 @@ fn updated(n: Int, p: Point) -> Point { return { p | x = note(n) } }
 fn element(n: Int) -> List[Int] { return [note(n)] }
 
 fn negated(n: Int) -> Int { return -note(n) }
+
+fn returned(n: Int) -> Int { return note(n) }
+
+fn returned_bare(n: Int) { return note(n) }
