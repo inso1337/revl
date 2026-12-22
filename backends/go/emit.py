@@ -9442,19 +9442,22 @@ def _shares_fields(node, ctx) -> bool:
 
 
 def _go_v3_is_unit_fn_call(expr, ctx: _V3GoCtx) -> bool:
-    """True for a call to a module fn declared with no result (issue #3982).
-
-    Such a fn is emitted as a Go func with no result, so its call can only
-    stand as a bare statement. A local binding of the same name shadows it."""
+    """True for a call to a module fn or extern declared with no result
+    (issue #3982). Either is emitted as a Go func with no result, so its call
+    can only stand as a bare statement."""
     if not isinstance(expr, dict) or expr.get("kind") != "call":
         return False
     callee = expr.get("callee") or {}
     nm = callee.get("name")
-    if callee.get("kind") != "var" or nm not in ctx.function_ret:
+    if callee.get("kind") != "var":
         return False
-    if nm in ctx.var_types:
+    if nm in ctx.function_ret:
+        ret = ctx.function_ret.get(nm)
+    elif nm in ctx.extern_ret:
+        ret = ctx.extern_ret.get(nm)
+    else:
         return False
-    return _go_v3_type(ctx.function_ret.get(nm), ctx.types) == ""
+    return _go_v3_type(ret, ctx.types) == ""
 
 
 def _go_v3_stmt(node: dict, ctx: _V3GoCtx, out: list, indent: int, *, t_name=None) -> None:
