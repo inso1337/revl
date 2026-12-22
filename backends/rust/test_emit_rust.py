@@ -1825,6 +1825,79 @@ def test_timer_runtime_on_real_cordis_rs(tmp_path):
     assert "1 passed" in result.stdout
 
 
+# Issue #3412: a long-running host must not accumulate timers or firings. The
+# module is appended to the emitted lib.rs so it can count what the clock HOLDS
+# (a private field), not only what `revl_clock_pending` reports.
+_CLOCK_BOUNDED_TEST_MODULE = """
+#[cfg(test)]
+mod revl_clock_bounded_3412 {
+    use super::*;
+
+    fn held() -> usize {
+        REVL_CLOCK.with(|c| c.borrow().timers.len())
+    }
+
+    #[test]
+    fn arm_and_cancel_cycles_hold_only_live_timers() {
+        revl_clock_reset();
+        let live = revl_schedule_every(7, || {});
+        for _ in 0..2000 {
+            let every = revl_schedule_every(10, || {});
+            assert!(revl_cancel(every));
+            assert!(!revl_cancel(every), "cancel is idempotent");
+            revl_schedule_after(5, || {});
+        }
+        assert_eq!(revl_clock_advance(5), 2000, "every `after` fires");
+        assert_eq!(held(), 1, "only the live every-timer is held");
+        assert_eq!(revl_clock_pending(), 1);
+        assert_eq!(REVL_LIVE_HOST_RESOURCES.with(|c| c.get()), 1);
+        assert!(revl_cancel(live));
+        assert_eq!(held(), 0);
+        assert_eq!(REVL_LIVE_HOST_RESOURCES.with(|c| c.get()), 0);
+    }
+
+    #[test]
+    fn firing_log_keeps_only_the_most_recent_cap() {
+        revl_clock_reset();
+        let cap = REVL_CLOCK_FIRINGS_CAP as i64;
+        revl_schedule_every(1, || {});
+        assert_eq!(revl_clock_advance(cap * 3), (cap * 3) as usize);
+        let log = revl_clock_firings();
+        assert_eq!(log.len(), REVL_CLOCK_FIRINGS_CAP);
+        assert_eq!(log[0], (1, cap * 2 + 1));
+        assert_eq!(log[log.len() - 1], (1, cap * 3));
+    }
+
+    #[test]
+    fn next_due_is_ms_to_the_earliest_live_timer() {
+        revl_clock_reset();
+        assert_eq!(revl_clock_next_due(), None);
+        let every = revl_schedule_every(30, || {});
+        revl_schedule_after(50, || {});
+        assert_eq!(revl_clock_next_due(), Some(30));
+        revl_clock_advance(10);
+        assert_eq!(revl_clock_next_due(), Some(20));
+        revl_clock_advance(25); // now 35: every -> 60
+        assert_eq!(revl_clock_next_due(), Some(15)); // the after, at 50
+        revl_cancel(every);
+        assert_eq!(revl_clock_next_due(), Some(15));
+        revl_clock_advance(15); // the after fires
+        assert_eq!(revl_clock_next_due(), None);
+    }
+}
+"""
+
+
+@needs_cargo
+def test_clock_holds_only_live_timers_and_a_bounded_firing_log(tmp_path):
+    """Issue #3412: the rust clock drops cancelled and spent timers, keeps the
+    last 1024 firings, and answers `next_due`, like the python and ts clocks."""
+    ir = compile_files([str(_TIMER_SCENARIO)])
+    result = _cargo_test(tmp_path, emit.emit(ir), _CLOCK_BOUNDED_TEST_MODULE)
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert "3 passed" in result.stdout
+
+
 # ---------------------------------------------------------------------------
 # Roadmap item 112 (rust half) — the `advance` lifecycle step. Item 102 gave
 # py/ts an `advance <n><unit>` lifecycle statement so a timer's firing is an

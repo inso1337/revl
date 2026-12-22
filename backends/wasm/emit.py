@@ -183,6 +183,17 @@ def _assert_realm_label(where: str, key: str, realm: str) -> None:
             f"authority address, not free text")
 
 
+
+def _method_body_steps(steps):
+    """Every step of a provide-method body, descending the `if` arms (issue
+    #3339 admits a registering step there). A loop body is not descended: a
+    registering step is refused under a loop."""
+    for step in steps or []:
+        yield step
+        if step.get("step") == "if":
+            yield from _method_body_steps(step.get("then"))
+            yield from _method_body_steps(step.get("else"))
+
 class EmitError(ValueError):
     """The IR document cannot be lowered to the wasm tier."""
 
@@ -272,28 +283,28 @@ def _finite_float(value):
 #
 # The tier's deliberate absences are listed here explicitly, each with a named
 # refusal in the emitter: host builtins (`Map`/`Pool`), the Map VALUE type
-# (`maplit` — no representation on this tier), functional record update
-# (docs/records.md §6), arrow values (the module has no closures), and
-# optional chaining (`?.` — unwrap with `match`/`??`). `req`/`config`/`host`/
-# `instance-get` are component-only and position-conditional on this tier (a
-# `req` is usable only as a call target, `config` only inside a spawn target
-# template, `instance-get` only in call position); the component dispatcher
-# handles those call/template forms and the value forms raise the named
-# position refusal. `hole` is refused at the document level by the pre-emit
-# walk.
+# (`maplit`, no representation on this tier), arrow values (the module has
+# no closures), and optional chaining (`?.`, unwrap with `match`/`??`).
+# `req`/`config`/`host`/`instance-get` are component-only and
+# position-conditional on this tier (a `req` is usable only as a call target,
+# `config` only inside a spawn target template, `instance-get` only in call
+# position); the component dispatcher handles those call/template forms and
+# the value forms raise the named position refusal. `hole` is refused at the
+# document level by the pre-emit walk.
 EXPR_DISPATCHERS: dict[str, frozenset[str]] = {
     "component": frozenset({
         "adt", "bin", "builtin", "call", "config", "field", "fn",
         "format", "if", "index", "instance-get", "interp", "len", "list",
-        "lit", "match", "name", "record", "req", "spawn", "un", "var",
+        "lit", "match", "name", "record", "record_update", "req", "spawn",
+        "un", "var",
     }),
     "fn": frozenset({
         "adt", "bin", "builtin", "call", "field", "if", "index", "interp",
-        "len", "list", "lit", "match", "record", "un", "var",
+        "len", "list", "lit", "match", "record", "record_update", "un", "var",
     }),
     "fn-infer": frozenset({
         "adt", "bin", "builtin", "call", "field", "if", "index", "interp",
-        "len", "list", "lit", "match", "record", "un", "var",
+        "len", "list", "lit", "match", "record", "record_update", "un", "var",
     }),
 }
 EXPR_REFUSED: dict[str, frozenset[str]] = {
@@ -303,14 +314,9 @@ EXPR_REFUSED: dict[str, frozenset[str]] = {
         "maplit",        # the Map value type has no representation here
         "optcall",       # `?.` — unwrap with `match`/`??`
         "optfield",      # `?.` — unwrap with `match`/`??`
-        "record_update", # docs/records.md §6 — lift into a helper fn
     }),
-    "fn": frozenset({
-        "arrow", "maplit", "optcall", "optfield", "record_update",
-    }),
-    "fn-infer": frozenset({
-        "arrow", "maplit", "optcall", "optfield", "record_update",
-    }),
+    "fn": frozenset({"arrow", "maplit", "optcall", "optfield"}),
+    "fn-infer": frozenset({"arrow", "maplit", "optcall", "optfield"}),
 }
 # kinds refused at the document level on every position
 EXPR_REFUSED_DOCUMENT: frozenset[str] = frozenset({"hole"})
@@ -939,8 +945,8 @@ class _ComponentEmitter:
     #: kinds the component path lowers itself, straight to i32 instructions.
     #: everything else that is a real expression goes to the v3 value engine.
     _DELEGATED = frozenset({
-        "if", "fn", "list", "record", "field", "index", "builtin", "len",
-        "adt", "match", "interp", "format", "arrow", "var",
+        "if", "fn", "list", "record", "record_update", "field", "index",
+        "builtin", "len", "adt", "match", "interp", "format", "arrow", "var",
     })
 
     def _expr(self, node: Any, scope: dict[str, str], where: str,
@@ -1110,11 +1116,6 @@ class _ComponentEmitter:
             return self._scalar_operator(node, scope, types, where)
         if kind in self._DELEGATED:
             return self._delegate(node, scope, types, where)
-        if kind == "record_update":
-            raise EmitError(
-                f"{where}: functional record update `{{r | f = e}}` is not "
-                "emitted by the wasm backend yet (implemented tiers: python, "
-                "typescript) — see docs/records.md §6; lift it into a helper fn instead")
         if kind == "maplit":
             raise EmitError(
                 f"{where}: the Map value type is not lowerable on this tier yet — "
@@ -1655,7 +1656,8 @@ class _ComponentEmitter:
                 # in `_module`, so it has to be planned here like the
                 # activation-body one.
                 for method in step.get("methods") or []:
-                    for mstep in method.get("body") or []:
+                    # issue #3339: the effect may sit in an `if` arm
+                    for mstep in _method_body_steps(method.get("body")):
                         if mstep.get("step") != "effect":
                             continue
                         wit = self._witnessed_extern(mstep.get("acquire"))
@@ -2996,10 +2998,14 @@ class _ComponentEmitter:
             # splits/joins/searches keeps a byte-identical helper preamble.
             if "$str_index_of" in rendered:
                 lines.append(self.v3._helper_str_index_of())
-            # Str ordering and List.indexOf (issue #3145), same demand rule.
+            # Str ordering and List.indexOf (issue #3145), same demand rule;
+            # the `indexOf(v, from)` forms (issue #3512) likewise.
             for token, helper in (("$str_cmp", self.v3._helper_str_cmp),
                                   ("$list_index_of_str", self.v3._helper_list_index_of_str),
-                                  ("$list_index_of_slot", self.v3._helper_list_index_of_slot)):
+                                  ("$list_index_of_slot", self.v3._helper_list_index_of_slot),
+                                  ("$str_index_from", self.v3._helper_str_index_from),
+                                  ("$list_index_from_str", self.v3._helper_list_index_from_str),
+                                  ("$list_index_from_slot", self.v3._helper_list_index_from_slot)):
                 if token in rendered:
                     lines.append(helper())
             if "$str_split" in rendered:
@@ -3845,6 +3851,7 @@ class _V3Emitter:
             self._helper_heap_grow(),
             self._helper_alloc(),
             self._helper_alloc_str(),
+            self._helper_record_clone(),
             self._helper_int_to_str(),
             self._helper_str_concat(),
             self._helper_str_eq(),
@@ -3960,6 +3967,15 @@ class _V3Emitter:
     (local $p i32)
     (local.set $p (call $alloc (i32.add (local.get $len) (i32.const 4))))
     (i32.store (local.get $p) (local.get $len))
+    (local.get $p))"""
+
+    def _helper_record_clone(self) -> str:
+        # a fresh copy of the `$n` bytes of record at `$src`: the linear-memory
+        # half of a functional record update, whose field stores follow inline
+        return """  (func $record_clone (param $src i32) (param $n i32) (result i32)
+    (local $p i32)
+    (local.set $p (call $alloc (local.get $n)))
+    (memory.copy (local.get $p) (local.get $src) (local.get $n))
     (local.get $p))"""
 
     def _helper_int_to_str(self) -> str:
@@ -4928,6 +4944,123 @@ class _V3Emitter:
         (br $loop)))
     (i32.const -1))"""
 
+    def _helper_list_index_from_str(self) -> str:
+        # List[Str].indexOf(needle, from) (issue #3512): `$list_index_of_str`
+        # starting at slot `from`, clamped into [0, length].
+        return """  (func $list_index_from_str (param $l i32) (param $x i32) (param $from i64) (result i32)
+    (local $n i32) (local $i i32)
+    (local.set $n (i32.load (local.get $l)))
+    (local.set $i
+      (if (result i32) (i64.lt_s (local.get $from) (i64.const 0))
+        (then (i32.const 0))
+        (else
+          (if (result i32) (i64.gt_s (local.get $from) (i64.extend_i32_u (local.get $n)))
+            (then (local.get $n))
+            (else (i32.wrap_i64 (local.get $from)))))))
+    (block $done
+      (loop $loop
+        (br_if $done (i32.ge_u (local.get $i) (local.get $n)))
+        (if (call $str_eq
+              (i32.wrap_i64
+                (i64.load
+                  (i32.add (local.get $l)
+                    (i32.add (i32.const 8) (i32.mul (local.get $i) (i32.const 8))))))
+              (local.get $x))
+          (then (return (local.get $i))))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $loop)))
+    (i32.const -1))"""
+
+    def _helper_list_index_from_slot(self) -> str:
+        # List[Int|Int32|Bool].indexOf(needle, from) (issue #3512):
+        # `$list_index_of_slot` starting at slot `from`, clamped into
+        # [0, length].
+        return """  (func $list_index_from_slot (param $l i32) (param $x i64) (param $from i64) (result i32)
+    (local $n i32) (local $i i32)
+    (local.set $n (i32.load (local.get $l)))
+    (local.set $i
+      (if (result i32) (i64.lt_s (local.get $from) (i64.const 0))
+        (then (i32.const 0))
+        (else
+          (if (result i32) (i64.gt_s (local.get $from) (i64.extend_i32_u (local.get $n)))
+            (then (local.get $n))
+            (else (i32.wrap_i64 (local.get $from)))))))
+    (block $done
+      (loop $loop
+        (br_if $done (i32.ge_u (local.get $i) (local.get $n)))
+        (if (i64.eq
+              (i64.load
+                (i32.add (local.get $l)
+                  (i32.add (i32.const 8) (i32.mul (local.get $i) (i32.const 8)))))
+              (local.get $x))
+          (then (return (local.get $i))))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $loop)))
+    (i32.const -1))"""
+
+    def _helper_str_index_from(self) -> str:
+        # Str.indexOf(needle, from) (issue #3512): `from` is a code-point
+        # index clamped into [0, length] by the walk (a negative one never
+        # enters it, a large one stops at the end). The walk moves `from` code
+        # points to a byte offset, then the same byte scan as `$str_index_of`
+        # runs from there and the code points skipped are added back. An
+        # empty needle answers the clamped index. The i32 result is
+        # sign-extended by the call site.
+        return """  (func $str_index_from (param $s i32) (param $needle i32) (param $from i64) (result i32)
+    (local $ls i32) (local $ln i32) (local $i i32) (local $j i32) (local $ok i32)
+    (local $cp i32) (local $b i32) (local $start i32)
+    (local.set $ls (i32.load (local.get $s)))
+    (local.set $ln (i32.load (local.get $needle)))
+    (local.set $i (i32.const 0))
+    (local.set $cp (i32.const 0))
+    (block $advdone
+      (loop $adv
+        (br_if $advdone (i32.ge_u (local.get $i) (local.get $ls)))
+        (br_if $advdone (i64.ge_s (i64.extend_i32_u (local.get $cp)) (local.get $from)))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (block $skipdone
+          (loop $skip
+            (br_if $skipdone (i32.ge_u (local.get $i) (local.get $ls)))
+            (local.set $b (i32.load8_u (i32.add (i32.add (local.get $s) (i32.const 4)) (local.get $i))))
+            (br_if $skipdone (i32.ne (i32.and (local.get $b) (i32.const 0xC0)) (i32.const 0x80)))
+            (local.set $i (i32.add (local.get $i) (i32.const 1)))
+            (br $skip)))
+        (local.set $cp (i32.add (local.get $cp) (i32.const 1)))
+        (br $adv)))
+    (if (i32.eqz (local.get $ln)) (then (return (local.get $cp))))
+    (local.set $start (local.get $i))
+    (block $notfound
+      (loop $scan
+        (br_if $notfound
+          (i32.gt_u (i32.add (local.get $i) (local.get $ln)) (local.get $ls)))
+        (local.set $ok (i32.const 1))
+        (local.set $j (i32.const 0))
+        (block $cmpdone
+          (loop $cmp
+            (br_if $cmpdone (i32.ge_u (local.get $j) (local.get $ln)))
+            (if (i32.ne
+                  (i32.load8_u (i32.add (i32.add (local.get $s) (i32.const 4))
+                                        (i32.add (local.get $i) (local.get $j))))
+                  (i32.load8_u (i32.add (i32.add (local.get $needle) (i32.const 4)) (local.get $j))))
+              (then (local.set $ok (i32.const 0)) (br $cmpdone)))
+            (local.set $j (i32.add (local.get $j) (i32.const 1)))
+            (br $cmp)))
+        (if (local.get $ok)
+          (then
+            (local.set $j (local.get $start))
+            (block $cpdone
+              (loop $cploop
+                (br_if $cpdone (i32.ge_u (local.get $j) (local.get $i)))
+                (local.set $b (i32.load8_u (i32.add (i32.add (local.get $s) (i32.const 4)) (local.get $j))))
+                (if (i32.ne (i32.and (local.get $b) (i32.const 0xC0)) (i32.const 0x80))
+                  (then (local.set $cp (i32.add (local.get $cp) (i32.const 1)))))
+                (local.set $j (i32.add (local.get $j) (i32.const 1)))
+                (br $cploop)))
+            (return (local.get $cp))))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $scan)))
+    (i32.const -1))"""
+
     def _helper_str_index_of(self) -> str:
         # Str.indexOf(needle): a byte substring scan; on a hit, the byte offset
         # is converted to the *code-point* index (the reference tiers return a
@@ -5198,6 +5331,8 @@ class _V3Emitter:
             return then_ty
         if kind == "record":
             return self._record_type(node, scope, expected)
+        if kind == "record_update":
+            return self._infer_type(node.get("base"), scope, expected)
         if kind == "list":
             return self._list_type(node, scope, expected)
         if kind == "interp":
@@ -5240,11 +5375,6 @@ class _V3Emitter:
             raise EmitError(
                 f"optional chaining (`?.`) is not yet lowerable on the wasm tier "
                 f"({kind!r}) — unwrap with `match` or `??` for now")
-        if kind == "record_update":
-            raise EmitError(
-                "functional record update `{r | f = e}` is not emitted by the "
-                "wasm backend yet (implemented tiers: python, typescript) — see "
-                "docs/records.md §6; lift it into a helper fn instead")
         raise EmitError(f"unsupported v3 expression kind {kind!r}")
 
     def _arrow_callee(self, callee: dict):
@@ -5373,6 +5503,8 @@ class _V3Emitter:
                 raise EmitError(
                     f"{method} is only lowerable on Str/Bytes values")
             return "Bool"
+        if method in ("text", "bytes"):
+            raise EmitError(_utf8_pair_refusal(method))
         raise EmitError(f"unsupported builtin method {method!r}")
 
     def _record_type(self, node: dict, scope: _Scope, expected: str | None) -> str:
@@ -5494,6 +5626,8 @@ class _V3Emitter:
             return self._if_expr(node, scope, where, expected)
         if kind == "record":
             return self._record_expr(node, scope, where, expected)
+        if kind == "record_update":
+            return self._record_update_expr(node, scope, where, expected)
         if kind == "list":
             return self._list_expr(node, scope, where, expected)
         if kind == "interp":
@@ -5508,11 +5642,6 @@ class _V3Emitter:
             raise EmitError(
                 f"{where}: the Map value type is not lowerable on this tier yet — "
                 f"no representation here; use a hosted backend")
-        if kind == "record_update":
-            raise EmitError(
-                f"{where}: functional record update `{{r | f = e}}` is not "
-                "emitted by the wasm backend yet (implemented tiers: python, "
-                "typescript) — see docs/records.md §6; lift it into a helper fn instead")
         if kind in ("optfield", "optcall"):
             raise EmitError(
                 f"{where}: optional chaining (`?.`) is not yet lowerable on the "
@@ -6080,6 +6209,15 @@ class _V3Emitter:
             # Byte-scan the haystack for the needle; `$str_index_of` returns a
             # code-point index (or -1), matching py/ts. The i32 result is
             # sign-extended so -1 crosses to the tier's Int as -1.
+            # `indexOf(v, from)` (issue #3512) calls the `_from` helper of the
+            # same receiver with the i64 start index last.
+            frm = ""
+            if len(args) == 2:
+                if target_ty == "Bytes":
+                    raise EmitError(
+                        f"{where}: indexOf with a start index is Str/List-only")
+                frm = "\n      " + self._expr(args[1], scope, where, "Int").wat
+            sfx = "from" if frm else "of"
             if _is_list_type(target_ty) and _list_elem(target_ty) in _INDEX_OF_ELEMS:
                 # List.indexOf: the first slot equal to the needle, by the
                 # element's own equality (Str bytes, or the slot's i64 pattern
@@ -6092,11 +6230,11 @@ class _V3Emitter:
                         f"{where}: indexOf needle is {arg.ty!r} but the List "
                         f"carries {elem!r}")
                 if elem == "Str":
-                    return _E(f"{target.wat}\n      {arg.wat}\n      "
-                              f"(call $list_index_of_str)\n      (i64.extend_i32_s)",
+                    return _E(f"{target.wat}\n      {arg.wat}{frm}\n      "
+                              f"(call $list_index_{sfx}_str)\n      (i64.extend_i32_s)",
                               "Int")
-                return _E(f"{target.wat}\n      {self._slot_value(arg.wat, elem)}\n      "
-                          f"(call $list_index_of_slot)\n      (i64.extend_i32_s)",
+                return _E(f"{target.wat}\n      {self._slot_value(arg.wat, elem)}{frm}\n      "
+                          f"(call $list_index_{sfx}_slot)\n      (i64.extend_i32_s)",
                           "Int")
             if target_ty not in ("Str", "Bytes"):
                 raise EmitError(
@@ -6106,7 +6244,7 @@ class _V3Emitter:
                     f"List[Bool] have one); use a hosted backend")
             target = self._expr(target_node, scope, where, target_ty)
             arg = self._expr(args[0], scope, where, "Str")
-            return _E(f"{target.wat}\n      {arg.wat}\n      (call $str_index_of)\n      (i64.extend_i32_s)", "Int")
+            return _E(f"{target.wat}\n      {arg.wat}{frm}\n      (call $str_index_{sfx})\n      (i64.extend_i32_s)", "Int")
         if method == "split":
             # Str.split(sep) → List[Str]: a fresh list of freshly allocated
             # pieces over the bump heap (docs/stdlib-2.0.md §split).
@@ -6131,6 +6269,8 @@ class _V3Emitter:
             raise EmitError(
                 f"{where}: `{method}` is not lowerable on this tier yet — "
                 f"the Map value type has no representation here; use a hosted backend")
+        if method in ("text", "bytes"):
+            raise EmitError(f"{where}: {_utf8_pair_refusal(method)}")
         raise EmitError(f"{where}: unsupported builtin method {method!r}")
 
     def _field_expr(self, node: dict, scope: _Scope, where: str) -> _E:
@@ -6243,6 +6383,41 @@ class _V3Emitter:
                      f"(local.set ${tmp})"]
             for position, (name, value) in enumerate(field_values):
                 offset = _SLOT * position
+                address = (f"(i32.add (local.get ${tmp}) (i32.const {offset}))"
+                           if offset else f"(local.get ${tmp})")
+                lines.append(self._slot_store(address, value.wat, value.ty))
+            lines.append(f"(local.get ${tmp})")
+        finally:
+            self._release_tmp()
+        return _E("\n      ".join(lines), ty)
+
+    def _record_update_expr(self, node: dict, scope: _Scope, where: str,
+                            expected: str | None) -> _E:
+        """`{r | f = e, ..}` (docs/records.md §2): `r` once, cloned slot for
+        slot by `$record_clone`, then each replacement stored over its copy in
+        source order. The base is never written, and every replacement that
+        reads it sees the un-updated record."""
+        ty = self._infer_type(node.get("base"), scope, expected)
+        fields = self._record_fields(ty)
+        if fields is None:
+            raise EmitError(f"{where}: record update on non-record type {ty!r}")
+        # The clone's pointer takes this record's scratch before the base and
+        # the replacements are lowered, as a literal's does: a replacement that
+        # is itself an allocation lands on a deeper scratch.
+        tmp = self._acquire_tmp()
+        try:
+            base = self._expr(node.get("base"), scope, where, ty)
+            lines = [f"(call $record_clone {base.wat} (i32.const {_SLOT * len(fields)}))",
+                     f"(local.set ${tmp})"]
+            for raw_name, raw_value in node.get("updates") or []:
+                name = _ident(raw_name, f"{where}: record update field")
+                if name not in fields:
+                    raise EmitError(f"{where}: record {ty!r} has no field {name!r}")
+                value = self._expr(raw_value, scope, where, fields[name])
+                if _is_unit_type(value.ty):
+                    raise EmitError(f"{where}: record field {name!r} is void")
+                self._check_type(value.ty, f"{where}: field {name!r}")
+                offset = _SLOT * list(fields).index(name)
                 address = (f"(i32.add (local.get ${tmp}) (i32.const {offset}))"
                            if offset else f"(local.get ${tmp})")
                 lines.append(self._slot_store(address, value.wat, value.ty))
@@ -7056,6 +7231,13 @@ class _V3Emitter:
                                      for block in all_blocks)
         uses_list_index_of_slot = any("$list_index_of_slot" in block
                                       for block in all_blocks)
+        # `indexOf(v, from)` (issue #3512), the same demand rule.
+        index_from_helpers = [
+            helper for token, helper in (
+                ("$str_index_from", self._helper_str_index_from),
+                ("$list_index_from_str", self._helper_list_index_from_str),
+                ("$list_index_from_slot", self._helper_list_index_from_slot))
+            if any(token in block for block in all_blocks)]
         uses_split = any("$str_split" in block for block in all_blocks)
         uses_join = any("$str_join" in block for block in all_blocks)
         uses_code_point = any("$str_of_code_point" in block
@@ -7079,6 +7261,8 @@ class _V3Emitter:
                 lines.append(self._helper_list_index_of_str())
             if uses_list_index_of_slot:
                 lines.append(self._helper_list_index_of_slot())
+            for helper in index_from_helpers:
+                lines.append(helper())
             if uses_split:
                 lines.append(self._helper_str_split())
             if uses_join:
@@ -7650,6 +7834,34 @@ def prune_unreachable_funcs(wat: str) -> str:
     return out
 
 
+
+def _refuse_codec(ir: dict) -> None:
+    """Issue #3611: `decode`/`encode` run on the py and ts tiers. This tier has
+    no codec runtime yet, so it refuses by name rather than emit a call to
+    nothing (the gate reports it as TIER_REFUSED)."""
+    def walk(node):
+        if isinstance(node, dict):
+            if node.get("kind") in ("decode", "encode") and "type" in node \
+                    and "value" in node:
+                return node["kind"]
+            for value in node.values():
+                found = walk(value)
+                if found:
+                    return found
+        elif isinstance(node, list):
+            for value in node:
+                found = walk(value)
+                if found:
+                    return found
+        return None
+
+    for section in ("functions", "tests", "components"):
+        form = walk(ir.get(section) if isinstance(ir, dict) else None)
+        if form:
+            raise EmitError(
+                f"`{form}` is not available on wasm yet: it runs on the py and "
+                f"ts tiers (docs/stdlib-json.md)")
+
 def emit(ir: dict, record: bool = False, prune: bool = True) -> dict[str, str]:
     """Lower one IR document to WAT modules (v1 components, v3 types/fns).
 
@@ -7670,6 +7882,7 @@ def emit(ir: dict, record: bool = False, prune: bool = True) -> dict[str, str]:
     _refuse_holes(ir)
     _refuse_deferred_emissions(ir)
     _refuse_validated_emissions(ir)
+    _refuse_codec(ir)
     _refuse_ui_transaction_units(ir)
 
     _refuse_fault_tests(ir)
@@ -7690,6 +7903,16 @@ def emit(ir: dict, record: bool = False, prune: bool = True) -> dict[str, str]:
         modules = {name: prune_unreachable_funcs(wat)
                    for name, wat in modules.items()}
     return modules
+
+
+
+def _utf8_pair_refusal(method: str) -> str:
+    """The by-name refusal for the UTF-8 pair (issue #3540): `Bytes.text()` and
+    `Str.bytes()` lower on py and ts, and this tier says so in one sentence
+    rather than as an unknown builtin."""
+    receiver = "Bytes" if method == "text" else "Str"
+    return (f"`{receiver}.{method}()` does not lower on the wasm tier; it "
+            f"lowers on py and ts only (issue #3540)")
 
 
 if __name__ == "__main__":

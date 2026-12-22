@@ -5,6 +5,32 @@ Components: PgDatabase, UserCache
 
 from runtime import ConfigSchema as _revl_ConfigSchema, Frame as _revl_Frame, Map, Pool, fmt as _revl_fmt
 
+_REVL_MEMORY_BOUND = [None, None]  # [max_text, max_list], set by the session driver per call (issue #3426)
+
+class _RevlMemoryBoundError(MemoryError):
+    """A call built a text or a list past the session's configured bound (issue #3426)."""
+
+def _revl_check_text(n):
+    bound = _REVL_MEMORY_BOUND
+    if bound[0] is not None and n > bound[0]:
+        raise _RevlMemoryBoundError(
+            f'revl: a call built a text of {n} chars, past the session bound '
+            f'of {bound[0]} (Session(max_text=...)); the call faulted '
+            'and the session is unchanged')
+
+def _revl_check_list(n):
+    bound = _REVL_MEMORY_BOUND
+    if bound[1] is not None and n > bound[1]:
+        raise _RevlMemoryBoundError(
+            f'revl: a call built a list of {n} items, past the session bound '
+            f'of {bound[1]} (Session(max_list=...)); the call faulted '
+            'and the session is unchanged')
+
+def _revl_format(template, *args):
+    """A component-body template: the bound is checked (conservatively, on the template plus its stringified args) before `_revl_fmt` allocates the result (issue #3426)."""
+    _revl_check_text(len(template) + sum(len(str(a)) for a in args))
+    return _revl_fmt(template, *args)
+
 SERVICES = {
     'Database': {
         'query': {'params': ['sql'], 'emission': False},
@@ -78,7 +104,7 @@ def _user_cache_apply(_revl_ctx, _revl_config):
                     store.insert(key, value)
                     yield _revl_frame._guard(lambda: store.remove(key))
                 _revl_frame.adopt_bracket(_revl_ctx.effect(_effect_0, 'UserCache.cache.put#1'))
-                _revl_ctx.db.execute(_revl_fmt('INSERT INTO cache_log VALUES ($0)', key))
+                _revl_ctx.db.execute(_revl_format('INSERT INTO cache_log VALUES ($0)', key))
 
         yield _revl_ctx.provide('cache')
         _revl_ctx.set('cache', _Cache())

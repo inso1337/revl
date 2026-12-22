@@ -49,7 +49,8 @@ def admit(source: str, granted) -> str:
     `granted` arrives as the revl `List[Str]` the crossing was called with (a
     Python list). The verdict is JSON so the revl side can carry it as a plain
     `Str` result: `{"admitted": bool, "message": str|null, "keys": [...],
-    "code": str|null}`. On admission the turn's handle stays on the session, its
+    "code": str|null, "plain": str|null}`, `plain` being the refusal's
+    sentence for the turn's author (issue #3498). On admission the turn's handle stays on the session, its
     provided `keys` callable through the enclosing composition; on refusal the
     `message` is the repair signal and the running system is untouched.
     """
@@ -60,7 +61,7 @@ def admit(source: str, granted) -> str:
             "message": "no live session is bound to the admit crossing — the "
                        "host must `revl.mcp.admit_bridge.bind(session)` (Session."
                        "load does this automatically)",
-            "keys": [], "code": None,
+            "keys": [], "code": None, "plain": None,
         })
     granted_list = list(granted) if granted is not None else []
     verdict = session.admit(source, granted_list)

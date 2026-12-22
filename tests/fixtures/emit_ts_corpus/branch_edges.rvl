@@ -28,6 +28,7 @@ fn chars(s: Opt[Str], n: Int) -> Opt[Str] { return s?.charAt(n) }
 fn codes(s: Opt[Str], n: Int) -> Opt[Int] { return s?.charCodeAt(n) }
 fn points(s: Opt[Str], n: Int) -> Opt[Int] { return s?.codepoint_at(n) }
 fn found(s: Opt[Str]) -> Opt[Int] { return s?.indexOf("x") }
+fn found_from(s: Opt[Str], i: Int) -> Opt[Int] { return s?.indexOf("x", i) }
 fn lengths(s: Str, xs: List[Int]) -> Int { return s.length + xs.length }
 fn optional(flag: Bool, n: Int) -> Opt[Int] {
   if (flag) { return Some(n) }
@@ -48,6 +49,15 @@ fn asserts(a: Int, b: Int, ok: Bool) {
   assert a != b
   assert ok
   return
+}
+// issue #3513: in a test body an ordering and a bare condition keep the truthy
+// matcher, and each operand of a `&&` chain is checked and named on its own.
+test "an ordering, a bare condition and a chain of them" {
+  let n = lengths("ab", [1])
+  let ok = n == 3
+  assert n > 2
+  assert ok && n < 4 &&
+    n == 3
 }
 fn destructured(r: Row, xs: List[Int]) -> Int {
   let { x } = r
