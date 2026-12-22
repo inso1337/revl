@@ -2018,6 +2018,14 @@ fn p_stmt_run(ts: List[Token], lo: Int, hi: Int) -> SRun {
     }
     return mk_srun(out2, rf.i)
   }
+  // issue #4000: `assert <cond>` in a fn or test body. Its condition is an
+  // expression like any other, and a call in it is a call of the body; read
+  // as a bad expression the whole statement was skipped unread.
+  if (t.kind == "kw" && t.text == "assert") {
+    let ra = expr_at(ts, lo + 1)
+    if (is_bad(ra.e)) { return mk_srun([mkstmt("skip", ra.e)], hi) }
+    return mk_srun([mkstmt("expr", ra.e)], ra.i)
+  }
   let r2 = expr_at(ts, lo)
   if (is_bad(r2.e)) { return mk_srun([mkstmt("skip", r2.e)], hi) }
   return mk_srun([mkstmt("expr", r2.e)], r2.i)
@@ -8083,10 +8091,11 @@ fn svc_local_refusal(recv: Expr, op: Str, marked: Bool, cx: Ctx) -> Str {
 //
 // FAIL-FAST and first in walk order: `fn`s in declaration order, then `test`
 // blocks, then components; within a call, the call itself before its callee
-// and arguments. The reference reports a `witnessed` violation ahead of these,
-// and an `acquire`-with-`undo` call in the same first-of slot; the gate ports
-// neither, so a program that trips one of those together with a deferred one
-// may report a different first refusal (none in the corpus does).
+// and arguments. An `acquire`-with-`undo` call shares the first-of slot (issue
+// #4000, `dfr_acquire_mark`). The reference reports a `witnessed` violation
+// ahead of these; the gate does not port that one here, so a program that
+// trips it together with one of these may report a different first refusal
+// (none in the corpus does).
 
 fn deferred_extern_names(ts: List[Token]) -> List[Str] {
   var out: List[Str] = []
@@ -8126,6 +8135,24 @@ fn dfr_value_msg(name: Str, where: Str) -> Str {
 
 fn dfr_callee_name(e: Expr) -> Str {
   return match e { Var(n) => n, _ => "", }
+}
+
+// Issue #4000 (lower.py `_refuse_effect_position_bound_externs_in_fn_body`, the
+// `acquire_undo` arm): the reference decides the `acquire` call in the same
+// walk and the same first-of slot as the `deferred` arms, so the acquire
+// externs ride in `dn` beside the deferred names. An entry is marked with a
+// space, which no identifier holds, so a value read never matches one.
+fn dfr_acquire_mark(name: Str) -> Str { return "acquire ".concat(name) }
+
+fn dfr_with_acquires(dn: List[Str], aq: List[Str], i: Int) -> List[Str] {
+  if (i >= aq.length()) { return dn }
+  return dfr_with_acquires(dn.push(dfr_acquire_mark(aq[i])), aq, i + 1)
+}
+
+fn dfr_acquire_call_msg(name: Str, where: Str) -> Str {
+  return "`acquire` extern `".concat(name).concat("` cannot be called in ")
+    .concat(where)
+    .concat("; its declared `undo` teardown would be dropped, leaving the acquisition irreversible (G4)")
 }
 
 // The first refusal one expression holds, or "". `calls` is false in a
@@ -8190,6 +8217,13 @@ fn dfr_call(target: Expr, args: List[Expr], dn: List[Str],
             emissionValues: Map[Str, Str], where: Str,
             inArrow: Bool, calls: Bool, bound: List[Str]) -> Str {
   let head = dfr_callee_name(target)
+  // issue #4000: an `acquire` extern with a declared `undo`, called in a
+  // fn/test body, where no teardown accumulator registers that `undo`. A name
+  // the body binds in scope at the call is that binding, not the extern.
+  if (calls && head != "" && contains(dn, dfr_acquire_mark(head))
+      && !contains(bound, head)) {
+    return dfr_acquire_call_msg(head, where)
+  }
   if (head != "" && contains(dn, head)) {
     // the CALL position: refused in a fn/test body, enqueued in a component
     if (calls) { return dfr_call_msg(head, where, inArrow) }
@@ -8283,7 +8317,9 @@ fn dfr_tests(ts: List[Token]) -> List[DfTest] {
       if (e == 0 - 1) { return out }
       let raw = tkc(ts, i + 1).text
       out = out.push({ name: raw, body: p_stmts(ts, i + 3, e - 1, []) })
-      i = e + 1
+      // `close_brace` answers the index PAST the brace: `e + 1` stepped over
+      // the head of a `test` written right after this one (issue #4000)
+      i = e
     } else {
       if (atk(ts, i, "{")) { depth += 1 }
       if (atk(ts, i, "}")) { depth -= 1 }
@@ -8294,7 +8330,7 @@ fn dfr_tests(ts: List[Token]) -> List[DfTest] {
 }
 
 fn deferred_reach_refusal(ts: List[Token], pg: Prog) -> Verd {
-  let dn = deferred_extern_names(ts)
+  let dn = dfr_with_acquires(deferred_extern_names(ts), acquire_extern_names(pg), 0)
   if (dn.length() == 0) { return no_verd() }
   var i = 0
   while (i < pg.fns.length()) {

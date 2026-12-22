@@ -890,6 +890,13 @@ _BOX2403 = "type Box[T] = { v: T }\n"
 _G2403 = "fn g(b: Box[Int]) -> Int { return b.v }\n"
 
 
+# Issue #4000: an `acquire` extern with a declared `undo`, and the fn it names.
+_ACQ_4000 = """type H = { fd: Int }
+extern acquire fn open_h(p: Str) -> H undo close_h(result) = @py { return { "fd": 1 } }
+fn close_h(r: H) { return }
+"""
+
+
 ACCEPTED_PROGRAMS = [
     # issue #3485: `emission[fs.ingest]` names the one crossing `emit fs.ingest`
     ("issue 3485: key dot verb narrows the emission scope",
@@ -1992,6 +1999,22 @@ component Supervisor requires net: Kv provides sup: Sup {
     ("item 309: the checked-in deferred idempotent fixture",
      (ROOT / "tests" / "fixtures" /
       "extern_idempotent_deferred.rvl").read_text(encoding="utf-8")),
+    # issue #4000: what the acquire-call rule must NOT refuse. The value read
+    # in a test body (tests keep no value rule), and a parameter that shadows
+    # the extern in a fn body.
+    ("issue 4000: an acquire extern read as a value in a test body",
+     _ACQ_4000 + """
+test "t" {
+  let f = open_h
+  assert 1 == 1
+}
+"""),
+    ("issue 4000: a parameter named like an acquire extern shadows it",
+     _ACQ_4000 + """
+fn user(open_h: Int) -> Int {
+  return open_h
+}
+"""),
     # issue #3479: a parameter / `let` / arrow parameter named like a `deferred`
     # extern is that binding, not a read of the extern — admitted on both
     # engines (the reference's `bound` test, now ported to the gate's dfr walk).
@@ -2067,6 +2090,59 @@ fn k() -> Int {
   let g = deliver
   return 0
 }
+""", "G4"),
+    # ---- issue #4000: an `acquire` extern called in a fn or test body -------
+    # The declared `undo` is registered by a teardown accumulator that a fn or
+    # test body does not have, so the reference refuses the call (G4). The gate
+    # ported only the `deferred` arm of that walk and admitted every one of
+    # these. The last three pin what the same walk did not read: an `assert`
+    # condition, and a `test` written right after another one.
+    ("issue 4000: an acquire extern called in a test body", _ACQ_4000 + """
+test "t" {
+  let h = open_h("x")
+  assert h.fd == 1
+}
+""", "G4"),
+    ("issue 4000: an acquire extern called under an if in a test body",
+     _ACQ_4000 + """
+test "t" {
+  if (1 == 1) {
+    let h = open_h("x")
+    assert h.fd == 1
+  }
+}
+""", "G4"),
+    ("issue 4000: an acquire extern called inside an arrow in a test body",
+     _ACQ_4000 + """
+test "t" {
+  let f = (p: Str) => open_h(p)
+  assert 1 == 1
+}
+""", "G4"),
+    ("issue 4000: an acquire extern called in a fn body", _ACQ_4000 + """
+fn user() -> Int {
+  let h = open_h("x")
+  return h.fd
+}
+""", "G4"),
+    ("issue 4000: an acquire extern called in an assert condition",
+     _ACQ_4000 + """
+test "t" {
+  assert open_h("x").fd == 1
+}
+""", "G4"),
+    ("issue 4000: an acquire extern called in the second of two tests",
+     _ACQ_4000 + """
+test "one" { assert 1 == 1 }
+test "two" {
+  let h = open_h("x")
+  assert h.fd == 1
+}
+""", "G4"),
+    ("issue 4000: a deferred extern called in the second of two tests", """
+extern emission deferred fn deliver(sink: Str, msg: Str) = @py { return }
+test "one" { assert 1 == 1 }
+test "two" { deliver("a", "b") }
 """, "G4"),
     # ---- issue #1728: an unbound realm placeholder ---------------------------
     # The reference binds `realm(?<name>)` before lowering and refuses an
