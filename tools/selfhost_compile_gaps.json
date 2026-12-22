@@ -361,6 +361,26 @@
    "issue": 4133
   },
   {
+   "cell": "hostref.rvl::go",
+   "reason": "extern `sha256` has no @go body",
+   "issue": 3143
+  },
+  {
+   "cell": "hostref.rvl::java",
+   "reason": "extern `sha256` has no @java body",
+   "issue": 3143
+  },
+  {
+   "cell": "hostref.rvl::rust",
+   "reason": "extern `sha256` has no @rs body",
+   "issue": 3143
+  },
+  {
+   "cell": "hostref.rvl::wasm",
+   "reason": "the wasm value representation has no Map",
+   "out_of_scope": "#2899 records Map in the value representation as a design question, not a fix"
+  },
+  {
    "cell": "lower.rvl::go",
    "reason": "extern `sc_sha256` has no @go body",
    "issue": 3143

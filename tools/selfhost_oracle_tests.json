@@ -73,6 +73,9 @@
   "host_body": [
    "tests/test_selfhost_host_body.py"
   ],
+  "hostref": [
+   "tests/test_selfhost_hostref.py"
+  ],
   "lexer": [
    "tests/test_selfhost_lexer.py"
   ],

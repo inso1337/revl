@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "digest": "708bfeb5641f293bb7e3fe9daba58bfe384f550ede86ce7f5c945f96f59d7464",
+ "digest": "f3c42a9cba64ec2f46074b5fe21bfecb6c0fb8323e1a79ea760004c8a1512935",
  "tiers": [
   "python",
   "typescript",
@@ -32,6 +32,7 @@
   "emit_wasm_canonical.rvl",
   "export_area.rvl",
   "host_body.rvl",
+  "hostref.rvl",
   "lexer.rvl",
   "lower.rvl",
   "parser.rvl",
@@ -610,6 +611,32 @@
    "go": {
     "kind": "ok",
     "bytes": 52052
+   }
+  },
+  "hostref.rvl": {
+   "python": {
+    "kind": "ok",
+    "bytes": 71701
+   },
+   "typescript": {
+    "kind": "ok",
+    "bytes": 96376
+   },
+   "rust": {
+    "kind": "refused",
+    "message": "extern `sha256` has no @rs body \u2014 not portable to this backend (available: py, ts)"
+   },
+   "java": {
+    "kind": "refused",
+    "message": "extern `sha256` has no @java body \u2014 not portable to this backend (available: py, ts)"
+   },
+   "wasm": {
+    "kind": "refused",
+    "message": "body_file_memory: parameter sources: type 'Map[Str, Str]' is not lowerable \u2014 this tier supports Int/Int32/Float/Bool/Str/Bytes/List/record/variant/Opt/Result values"
+   },
+   "go": {
+    "kind": "refused",
+    "message": "extern `sha256` has no @go body \u2014 not portable to this backend (available: py, ts)"
    }
   },
   "lexer.rvl": {
