@@ -1,0 +1,1463 @@
+// The decision layer of composition rows, the self-host port of the checks in
+// src/revl/composition.py, src/revl/synthesize.py and src/revl/tls_pin.py that
+// decide, from a declaration alone, whether a row may stand: what a remote,
+// seam or host row may wrap, which peer address, transport and pinned identity
+// it may name, what a row is granted, what a config value may reach, and what a
+// `replace` may inherit. Every refusal carries the reference's message and
+// hint; a check returns a `Refusal` whose `refused` is false when the reference
+// returns without raising.
+//
+// Ported from composition.py: `qualified`, `claim_str`, `_dedupe`,
+// `_require_granted`, `_check_granted`, `_check_claims`, `_check_open_reach`,
+// `_host_of`, `_check_reach_bounds`, `_merge_replacement_reach`,
+// `_merge_replacement_open`, `_refuse_shipped_look_alike`, the three
+// synthesized-source paths, `_seam_inner_key`, `_seam_reach_ceiling`,
+// `_check_seam_through`, `row_trust`.
+// From synthesize.py: `_snake`, `_pascal`, `cap_token`, `_type_head`,
+// `_projectable`, `_refuse_type`, `check_remotable`, `check_transport`,
+// `check_address`, `_check_a2a_method`, `_check_task_method`,
+// `_classify_task_ops`, `_check_long_running`, `check_seam_kind`,
+// `check_decidable`, `check_hostable` and the tables they read.
+// From tls_pin.py: `normalize_pin`, `check_pin`.
+//
+// Declarations come in as records (a service is its name and its methods in
+// declaration order), so the module reads no file and no parse tree.
+//
+// Two places are narrower than the reference, and both refuse by name rather
+// than accept:
+//   * `host_of` does not decide a bracketed (IPv6) or non-ASCII authority, which
+//     the reference reads through `urllib.parse.urlsplit`; it answers status 2
+//     and every caller refuses, naming the field.
+//   * a config value that is not text reaches `check_reach_bounds` with its
+//     display form supplied by the caller (`shown`): the value is refused either
+//     way, and only the hint quotes it.
+// A list that names one field twice (the config values or the reach bounds of
+// one row) is refused by name: the reference holds these in a mapping, so such
+// a list has no counterpart there. An open set passed as absent is read as
+// absent whatever list comes with it.
+// `py_repr_str` treats every code point outside the C0 and C1 controls, DEL,
+// U+00A0, U+00AD, U+2028 and U+2029 as printable; it is used only inside the
+// text of a refusal.
+//
+// Not ported here: the resolver and the layer fold (`resolve`, `fold`, the row,
+// remote, seam and host resolution, config typing, SLO bounds, placement), the
+// source text a synthesized provider is made of, and everything in
+// a2a_boundary.py, a2a_task.py, crossing_redirect.py and the runtime half of
+// tls_pin.py. The Python modules remain the reference until the reference is
+// deleted; the differential test is tests/test_selfhost_composition.py.
+
+use "../stdlib/str.rvl" { str_char }
+
+pub type Refusal = { refused: Bool, doc: Str, line: Int, message: Str, hint: Str }
+
+pub type Param = { name: Str, ty: Str }
+
+// `returns` is "" for a method that returns nothing. `bounded` is false for a
+// bare `emission` (the reference's `capabilities is None`).
+pub type Method = { name: Str, emits: Bool, is_async: Bool, returns: Str,
+                    bounded: Bool, caps: List[Str], params: List[Param] }
+
+pub type Service = { name: Str, methods: List[Method] }
+
+pub type TypeHead = { head: Str, args: List[Str] }
+
+pub type PinOut = { ok: Bool, pin: Str, message: Str }
+
+pub type PinCheck = { err: Refusal, present: Bool, pin: Str }
+
+// status 0: no host can be read (the reference's `None`); 1: `host` is the
+// authority; 2: not decided by this port (bracketed or non-ASCII authority).
+pub type HostOut = { status: Int, host: Str }
+
+pub type CfgValue = { name: Str, is_text: Bool, text: Str, shown: Str }
+
+pub type Bound = { field: Str, bound: Str }
+
+pub type ReachOut = { err: Refusal, present: Bool, reach: List[Bound] }
+
+pub type OpenOut = { err: Refusal, present: Bool, fields: List[Str] }
+
+pub type NameLine = { name: Str, line: Int }
+
+pub type ReachDecl = { name: Str, bound: Str, line: Int }
+
+pub type OpenReachOut = { err: Refusal, open_present: Bool, open_fields: List[Str],
+                          reach_present: Bool, reach: List[Bound] }
+
+pub type KeyRealm = { key: Str, in_realm: Bool, rlm: Str }
+
+pub type ClaimsOut = { err: Refusal, claims: List[KeyRealm], extra: List[KeyRealm] }
+
+pub type GrantedOut = { err: Refusal, present: Bool, allowed: List[Str] }
+
+pub type Ceiling = { bounded: Bool, caps: List[Str] }
+
+pub type Prov = { level: Int, op: Str }
+
+pub type ShimCap = { op: Str, cap: Str }
+
+pub type Shim = { found: Bool, module: Str, package: Str, caps: List[ShimCap] }
+
+pub type Modality = { err: Refusal, in_modality: Str, out_modality: Str }
+
+pub type TaskGroup = { base: Str, start: Str, poll: Str, reply: Str, cancel: Str }
+
+pub type TaskOps = { err: Refusal, groups: List[TaskGroup] }
+
+// ------------------------------------------------------------------ text
+
+fn nl() -> Str { return str_char(10) }
+
+fn tick(s: Str) -> Str { return "`" + s + "`" }
+
+// `", ".join(f"`{k}`" for k in xs)`
+fn ticked(xs: List[Str]) -> Str {
+  var out: List[Str] = []
+  for (x of xs) { out = out.push(tick(x)) }
+  return out.join(", ")
+}
+
+fn or_text(s: Str, fallback: Str) -> Str {
+  if (s == "") { return fallback }
+  return s
+}
+
+fn accept() -> Refusal { return { refused: false, doc: "", line: 0, message: "", hint: "" } }
+
+fn refuse(doc: Str, line: Int, message: Str, hint: Str) -> Refusal {
+  return { refused: true, doc: doc, line: line, message: message, hint: hint }
+}
+
+fn is_digit(c: Int) -> Bool { return c >= 48 && c <= 57 }
+fn is_upper(c: Int) -> Bool { return c >= 65 && c <= 90 }
+fn is_lower(c: Int) -> Bool { return c >= 97 && c <= 122 }
+fn is_alpha(c: Int) -> Bool { return is_upper(c) || is_lower(c) }
+fn is_alnum(c: Int) -> Bool { return is_alpha(c) || is_digit(c) }
+fn is_hex(c: Int) -> Bool {
+  return is_digit(c) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)
+}
+
+// `str.lower()` over text already known to be ASCII.
+fn ascii_lower(s: Str) -> Str {
+  var out = ""
+  var i = 0
+  while (i < s.length()) {
+    let c = s.charCodeAt(i)
+    if (is_upper(c)) { out = out + str_char(c + 32) } else { out = out + s.charAt(i) }
+    i += 1
+  }
+  return out
+}
+
+fn ascii_upper_first(s: Str) -> Str {
+  if (s.length() == 0) { return s }
+  let c = s.charCodeAt(0)
+  if (is_lower(c)) { return str_char(c - 32) + s.slice(1, s.length()) }
+  return s
+}
+
+// The code points Python's `str.strip()` removes.
+fn is_py_space(c: Int) -> Bool {
+  return (c >= 9 && c <= 13) || (c >= 28 && c <= 32) || c == 133 || c == 160
+    || c == 5760 || (c >= 8192 && c <= 8202) || c == 8232 || c == 8233
+    || c == 8239 || c == 8287 || c == 12288
+}
+
+fn py_strip(s: Str) -> Str {
+  var lo = 0
+  var hi = s.length()
+  while (lo < hi && is_py_space(s.charCodeAt(lo))) { lo += 1 }
+  while (hi > lo && is_py_space(s.charCodeAt(hi - 1))) { hi -= 1 }
+  return s.slice(lo, hi)
+}
+
+fn hex_digit(n: Int) -> Str {
+  return ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"][n]
+}
+
+fn hex2(c: Int) -> Str { return hex_digit(c.div_floor(16)) + hex_digit(c.mod(16)) }
+
+// Python's `repr` of a `str` (see the header for the printable set).
+pub fn py_repr_str(s: Str) -> Str {
+  var q = "'"
+  if (s.indexOf("'") >= 0 && s.indexOf("\"") < 0) { q = "\"" }
+  var out = q
+  var i = 0
+  while (i < s.length()) {
+    let c = s.charCodeAt(i)
+    let ch = s.charAt(i)
+    if (ch == "\\") {
+      out = out + "\\\\"
+    } else if (ch == q) {
+      out = out + "\\" + q
+    } else if (c == 10) {
+      out = out + "\\n"
+    } else if (c == 13) {
+      out = out + "\\r"
+    } else if (c == 9) {
+      out = out + "\\t"
+    } else if (c < 32 || (c >= 127 && c <= 160) || c == 173) {
+      out = out + "\\x" + hex2(c)
+    } else if (c == 8232 || c == 8233) {
+      out = out + "\\u20" + hex2(c - 8192)
+    } else {
+      out = out + ch
+    }
+    i += 1
+  }
+  return out + q
+}
+
+// `_doc_text._comment_safe`: every run of line terminators becomes one space.
+fn is_line_break(c: Int) -> Bool {
+  return c == 10 || c == 13 || c == 11 || c == 12 || c == 28 || c == 29 || c == 30
+    || c == 133 || c == 8232 || c == 8233
+}
+
+fn comment_safe(s: Str) -> Str {
+  var out = ""
+  var in_run = false
+  var i = 0
+  while (i < s.length()) {
+    if (is_line_break(s.charCodeAt(i))) {
+      if (!in_run) { out = out + " " }
+      in_run = true
+    } else {
+      out = out + s.charAt(i)
+      in_run = false
+    }
+    i += 1
+  }
+  return out
+}
+
+fn same_list(a: List[Str], b: List[Str]) -> Bool {
+  if (a.length() != b.length()) { return false }
+  var i = 0
+  while (i < a.length()) {
+    if (a[i] != b[i]) { return false }
+    i += 1
+  }
+  return true
+}
+
+fn list_contains(xs: List[Str], x: Str) -> Bool {
+  for (y of xs) {
+    if (y == x) { return true }
+  }
+  return false
+}
+
+// `a < b` as Python orders `str`: by code point, a prefix first.
+fn str_lt(a: Str, b: Str) -> Bool {
+  var i = 0
+  while (i < a.length() && i < b.length()) {
+    let ca = a.charCodeAt(i)
+    let cb = b.charCodeAt(i)
+    if (ca < cb) { return true }
+    if (ca > cb) { return false }
+    i += 1
+  }
+  return a.length() < b.length()
+}
+
+// `sorted(xs)`: a stable insertion sort; the lists here are a handful of names.
+fn list_sort(xs: List[Str]) -> List[Str] {
+  var out: List[Str] = []
+  for (x of xs) {
+    var next: List[Str] = []
+    var placed = false
+    for (y of out) {
+      if (!placed && str_lt(x, y)) {
+        next = next.push(x)
+        placed = true
+      }
+      next = next.push(y)
+    }
+    if (!placed) { next = next.push(x) }
+    out = next
+  }
+  return out
+}
+
+// `list(dict.fromkeys(keys))`: first occurrence kept, order kept.
+pub fn dedupe(keys: List[Str]) -> List[Str] {
+  var out: List[Str] = []
+  for (k of keys) {
+    if (!list_contains(out, k)) { out = out.push(k) }
+  }
+  return out
+}
+
+// `sorted(set(xs))`
+fn sorted_set(xs: List[Str]) -> List[Str] { return list_sort(dedupe(xs)) }
+
+fn last_index(s: Str, ch: Str) -> Int {
+  var i = s.length() - 1
+  while (i >= 0) {
+    if (s.charAt(i) == ch) { return i }
+    i -= 1
+  }
+  return -1
+}
+
+fn shown_returns(returns: Str) -> Str {
+  if (returns == "") { return "nothing" }
+  return tick(returns)
+}
+
+// ------------------------------------------------------------ tls_pin.py
+
+pub fn pin_hex_len() -> Int { return 64 }
+
+// 64 hex digits, the whole text.
+fn is_pin(pin: Str) -> Bool {
+  if (pin.length() != 64) { return false }
+  var i = 0
+  while (i < 64) {
+    if (!is_hex(pin.charCodeAt(i))) { return false }
+    i += 1
+  }
+  return true
+}
+
+pub fn normalize_pin(pin: Str) -> PinOut {
+  if (!is_pin(pin)) {
+    return { ok: false, pin: "", message: "a pin is the full SHA-256 hex of the peer's TLS leaf SubjectPublicKeyInfo: 64 hex "
+      + "characters (32 bytes)" }
+  }
+  return { ok: true, pin: ascii_lower(pin), message: "" }
+}
+
+// `present` false is the reference's `pin is None`: no pin, nothing to check.
+pub fn check_pin(present: Bool, pin: Str, doc: Str, line: Int, label: Str) -> PinCheck {
+  if (!present) { return { err: accept(), present: false, pin: "" } }
+  let got = normalize_pin(pin)
+  if (!got.ok) {
+    return { err: refuse(doc, line,
+      "the pinned identity of remote row `@" + label + "` is malformed: " + py_repr_str(pin),
+      "the pin is the FULL SHA-256 hex (64 hex characters) of the peer's TLS leaf "
+        + "SubjectPublicKeyInfo, the DER key `openssl x509 -pubkey -noout` names. Compute it "
+        + "with `openssl x509 -in peer.crt -pubkey -noout | openssl pkey -pubin -outform DER | "
+        + "sha256sum`. A short digest is refused rather than padded (issue #2719)"), present: false, pin: "" }
+  }
+  return { err: accept(), present: true, pin: got.pin }
+}
+
+// ---------------------------------------------------------- synthesize.py
+
+pub fn synth_kinds() -> List[Str] { return ["remote", "seam", "host"] }
+
+pub fn seam_kinds() -> List[Str] { return ["observe", "decide"] }
+
+pub fn bound_transports() -> List[Str] { return ["a2a", "a2a_rest"] }
+
+// `OBSERVER_METHOD`
+pub fn observer_method(kind: Str) -> Str {
+  if (kind == "observe") { return "saw" }
+  if (kind == "decide") { return "allow" }
+  return ""
+}
+
+fn scalars() -> List[Str] { return ["Str", "Int", "Int32", "Float", "Bool"] }
+
+// `_A2A_MODALITY`; "" for a type that is not a `Part`.
+fn modality(ty: Str) -> Str {
+  if (ty == "Str") { return "text" }
+  if (ty == "Bytes") { return "file" }
+  return ""
+}
+
+// `HOST_SHIMS`
+pub fn host_shim_names() -> List[Str] { return ["Server"] }
+
+pub fn host_shim(service_name: Str) -> Shim {
+  if (service_name == "Server") {
+    return { found: true, module: "../backends/typescript/revl_server_ts.ts",
+      package: "@cordisjs/server",
+      caps: [{ op: "get", cap: "host.server.get" }, { op: "post", cap: "host.server.post" },
+        { op: "put", cap: "host.server.put" }, { op: "patch", cap: "host.server.patch" },
+        { op: "delete", cap: "host.server.delete" }, { op: "head", cap: "host.server.head" }] }
+  }
+  return { found: false, module: "", package: "", caps: [] }
+}
+
+// `re.sub(r"[^0-9A-Za-z]+", "_", name).strip("_").lower()`
+pub fn snake(name: Str) -> Str {
+  var out = ""
+  var in_run = false
+  var i = 0
+  while (i < name.length()) {
+    if (is_alnum(name.charCodeAt(i))) {
+      out = out + name.charAt(i)
+      in_run = false
+    } else {
+      if (!in_run) { out = out + "_" }
+      in_run = true
+    }
+    i += 1
+  }
+  var lo = 0
+  var hi = out.length()
+  while (lo < hi && out.charAt(lo) == "_") { lo += 1 }
+  while (hi > lo && out.charAt(hi - 1) == "_") { hi -= 1 }
+  return ascii_lower(out.slice(lo, hi))
+}
+
+pub fn pascal(name: Str) -> Str {
+  var out = ""
+  for (part of snake(name).split("_")) {
+    if (part != "") { out = out + ascii_upper_first(part) }
+  }
+  return out
+}
+
+fn cut_at(s: Str, sep: Str) -> Str {
+  let i = s.indexOf(sep)
+  if (i < 0) { return s }
+  return s.slice(0, i)
+}
+
+// `import_openapi._authority_host`
+fn authority_host(server: Str) -> Str {
+  var hostport = server
+  let scheme = server.indexOf("://")
+  if (scheme >= 0) {
+    var authority = server.slice(scheme + 3, server.length())
+    authority = cut_at(cut_at(cut_at(authority, "/"), "?"), "#")
+    let at = last_index(authority, "@")
+    if (at >= 0) { authority = authority.slice(at + 1, authority.length()) }
+    hostport = authority
+  }
+  if (hostport.startsWith("[")) {
+    let end = hostport.indexOf("]")
+    if (end >= 0) { return hostport.slice(1, end) }
+    return hostport.slice(1, hostport.length())
+  }
+  return cut_at(hostport, ":")
+}
+
+// `_IDENT_RE` over a `snake` token, which holds letters, digits and `_` only.
+fn is_ident(s: Str) -> Bool {
+  if (s.length() == 0 || !is_lower(s.charCodeAt(0))) { return false }
+  var i = 1
+  while (i < s.length()) {
+    let c = s.charCodeAt(i)
+    if (!is_lower(c) && !is_digit(c) && c != 95) { return false }
+    i += 1
+  }
+  return true
+}
+
+// The reach token for a peer host: `net.<token>` (D-424c.10), folded from the
+// host alone.
+pub fn cap_token(host: Str) -> Str {
+  var token = snake(authority_host(host))
+  if (token == "") { return "net.peer" }
+  if (!is_ident(token)) { token = "h_" + token }
+  if (is_ident(token)) { return "net." + token }
+  return "net.peer"
+}
+
+// `Result[Str, Str]` is head `Result`, args `Str`, `Str`: split at the top
+// level only.
+pub fn type_head(spelling: Str) -> TypeHead {
+  let text = py_strip(spelling)
+  let open = text.indexOf("[")
+  if (!text.endsWith("]") || open < 0) { return { head: text, args: [] } }
+  let head = text.slice(0, open)
+  let rest = text.slice(open + 1, text.length() - 1)
+  var args: List[Str] = []
+  var inner = ""
+  var depth = 0
+  var i = 0
+  while (i < rest.length()) {
+    let ch = rest.charAt(i)
+    i += 1
+    if (ch == "[") { depth += 1 } else if (ch == "]") { depth -= 1 }
+    if (ch == "," && depth == 0) {
+      args = args.push(py_strip(inner))
+      inner = ""
+      continue
+    }
+    inner = inner + ch
+  }
+  args = args.push(py_strip(inner))
+  var kept: List[Str] = []
+  for (a of args) {
+    if (a != "") { kept = kept.push(a) }
+  }
+  return { head: py_strip(head), args: kept }
+}
+
+// The JSON-transparent subset: a scalar, or an `Opt` or `List` of one.
+pub fn projectable(spelling: Str) -> Bool {
+  let th = type_head(spelling)
+  if (th.args.length() == 0) { return list_contains(scalars(), th.head) }
+  if ((th.head == "Opt" || th.head == "List") && th.args.length() == 1) {
+    return projectable(th.args[0])
+  }
+  return false
+}
+
+pub fn refuse_type(doc: Str, line: Int, label: Str, op: Str, what: Str,
+                   spelling: Str) -> Refusal {
+  return refuse(doc, line,
+    "remote row `@" + label + "` cannot project " + what + " of method `" + op + "`: `"
+      + spelling + "` is not in the JSON-transparent subset",
+    "this slice marshals scalars (Str, Int, Int32, Float, Bool) and `Opt`/`List` of "
+      + "them. A record or an ADT needs the tagged half of the canonical encoding "
+      + "(`{\"$kind\", \"$value\"}`, docs/interop-bridge.md), which lives in the placement "
+      + "bridge and is not reachable from a generated host body; `revl export client` (424 "
+      + "slice C1) builds that projection, and a remote row will use it rather than grow a "
+      + "second copy")
+}
+
+fn is_result2(returns: Str) -> Bool {
+  let th = type_head(returns)
+  return th.head == "Result" && th.args.length() == 2
+}
+
+// D-424c.2 and D-424c.3: is this service remotable at all?
+pub fn check_remotable(svc: Service, doc: Str, line: Int, label: Str,
+                       on_failure: Str, on_failure_line: Int) -> Refusal {
+  if (svc.methods.length() == 0) {
+    return refuse(doc, line,
+      "remote row `@" + label + "` remotes service `" + svc.name
+        + "`, which declares no methods",
+      "a remote row synthesizes one crossing per method; a service with none has nothing "
+        + "to remote")
+  }
+  for (m of svc.methods) {
+    let op = m.name
+    if (!m.emits && !m.is_async) {
+      return refuse(doc, line,
+        "service `" + svc.name + "` is not remotable: method `" + op
+          + "` is a plain `fn` (remote row `@" + label + "`)",
+        "every method of a remotable service declares an emission bound — `emission fn` or "
+          + "`emission[cap] fn` — or is `async`. This is G4 read at the client, not a new rule: "
+          + "a network call is a boundary crossing, and a provider may be purer than it declares "
+          + "but never less pure (424 D-424c.2)")
+    }
+  }
+  if (on_failure != "result") { return accept() }
+  for (m of svc.methods) {
+    let op = m.name
+    if (!is_result2(m.returns)) {
+      return refuse(doc, on_failure_line,
+        "`on_failure(result)` on remote row `@" + label + "` needs every method of `"
+          + svc.name + "` to return `Result[T, E]`, and `" + op + "` returns "
+          + shown_returns(m.returns),
+        "`on_failure(result)` means the transport failure comes back IN BAND, so every "
+          + "method needs somewhere to put it. Drop the clause to get the default, "
+          + "`on_failure(withdraw)`, which reuses peer-death withdrawal (R2/R3); silently "
+          + "swallowing a transport failure has no spelling (424 D-424c.3)")
+    }
+  }
+  return accept()
+}
+
+// `through <wire>`: `named` false is the default wire (`through` omitted).
+pub fn check_transport(named: Bool, transport: Str, doc: Str, line: Int,
+                       label: Str) -> Refusal {
+  if (!named || list_contains(bound_transports(), transport)) { return accept() }
+  return refuse(doc, line,
+    "remote row `@" + label + "` names transport `" + transport
+      + "` with `through`, but the synthesizer binds no transport by that name",
+    "omit `through` for the default wire — the canonical envelope over HTTPS "
+      + "(`{\"key\",\"method\",\"args\"}` -> `{\"ok\",\"value\"|\"error\"}`, docs/composition-rows.md) — "
+      + "or write `through a2a` (A2A 1.0.0 over JSON-RPC 2.0 `message/send`) or `through "
+      + "a2a_rest` (A2A 1.0.0 over HTTP+JSON/REST `POST /v1/message:send`), item 439. gRPC "
+      + "is the third A2A transport and is NOT bound: it is a binary transport over HTTP/2 "
+      + "with protobuf framing, not the JSON POST this synthesizer emits, so it cannot ship "
+      + "under any label. Refusing a named wire the generated body would not actually speak "
+      + "is the honesty rule the version and redirect checks already keep (424 D-424c.1, "
+      + "item 439)")
+}
+
+fn digits_1_to_5(s: Str) -> Bool {
+  if (s.length() < 1 || s.length() > 5) { return false }
+  var i = 0
+  while (i < s.length()) {
+    if (!is_digit(s.charCodeAt(i))) { return false }
+    i += 1
+  }
+  return true
+}
+
+// `:[0-9]{1,5}` or nothing.
+fn is_port_tail(s: Str) -> Bool {
+  if (s == "") { return true }
+  return s.charAt(0) == ":" && digits_1_to_5(s.slice(1, s.length()))
+}
+
+// A bracketed IPv6 literal or a host name, then an optional port, the whole
+// text.
+fn is_authority(host: Str) -> Bool {
+  let s = host
+  if (s.startsWith("[")) {
+    let close = s.indexOf("]")
+    if (close < 2) { return false }
+    var i = 1
+    while (i < close) {
+      let c = s.charCodeAt(i)
+      if (!is_hex(c) && c != 58 && c != 46) { return false }
+      i += 1
+    }
+    return is_port_tail(s.slice(close + 1, s.length()))
+  }
+  let colon = s.indexOf(":")
+  var body = s
+  var tail = ""
+  if (colon >= 0) {
+    body = s.slice(0, colon)
+    tail = s.slice(colon, s.length())
+  }
+  if (!is_port_tail(tail)) { return false }
+  let n = body.length()
+  if (n == 0 || !is_alnum(body.charCodeAt(0)) || !is_alnum(body.charCodeAt(n - 1))) {
+    return false
+  }
+  var j = 1
+  while (j < n - 1) {
+    let c = body.charCodeAt(j)
+    if (!is_alnum(c) && c != 45 && c != 46) { return false }
+    j += 1
+  }
+  return true
+}
+
+// A peer address is a bare authority: `host` or `host:port`, never a URL and
+// never one carrying userinfo (D-424c.10).
+pub fn check_address(host: Str, doc: Str, line: Int, label: Str) -> Refusal {
+  if (host.indexOf("@") >= 0) {
+    return refuse(doc, line,
+      "the peer address of remote row `@" + label + "` carries userinfo",
+      "a credential in an address is a live secret, not an identifier: it must never reach "
+        + "a capability spelling, a ticket, a WAL record or a composition document (424 "
+        + "D-424c.10, roadmap 421 F4). Write the bare `host:port` and supply the credential "
+        + "through a capability-bound secret (item 256)")
+  }
+  if (host.indexOf("://") >= 0 || host.indexOf("/") >= 0) {
+    return refuse(doc, line,
+      "the peer address of remote row `@" + label + "` is a URL, not an authority",
+      "write `at host(\"billing.internal:8443\")` — the scheme and the path are the "
+        + "transport's, and the reach bound is derived from the host and port alone (424 "
+        + "D-424c.10)")
+  }
+  if (!is_authority(host)) {
+    return refuse(doc, line,
+      "`" + comment_safe(host) + "` is not a usable peer address for remote row `@" + label
+        + "`",
+      "a peer address is `host` or `host:port` (an IPv6 literal in brackets). It is "
+        + "interpolated into generated source, so it is validated up front rather than escaped "
+        + "afterwards")
+  }
+  return accept()
+}
+
+fn a2a_hint() -> Str {
+  return "A2A 1.0.0 `message/send` crosses ONE `Part`: `through a2a` binds a method of shape "
+    + "`emission fn <op>(m: Str|Bytes) -> Str|Bytes` (or `-> Result[Str|Bytes, Str]` under "
+    + "`on_failure(result)`). A `Str` is carried as a text `Part`, a `Bytes` as a file "
+    + "`Part` with inline base64 bytes. A `DataPart` (arbitrary structured JSON) needs the "
+    + "tagged half of the canonical encoding (424 slice C1) and is refused rather than "
+    + "flattened; more than one parameter has no single `Part` to become (item 439)."
+}
+
+fn no_modality(err: Refusal) -> Modality {
+  return { err: err, in_modality: "", out_modality: "" }
+}
+
+// One method of a `through a2a` row: one `Part` in, one `Part` out.
+pub fn check_a2a_method(svc: Service, m: Method, in_band: Bool, doc: Str, line: Int,
+                        label: Str, transport: Str) -> Modality {
+  let op = m.name
+  let hint = a2a_hint()
+  if (m.params.length() != 1) {
+    let count_text = `${m.params.length()}`
+    return no_modality(refuse(doc, line,
+      "remote row `@" + label + "` over `through " + transport + "` needs method `" + op
+        + "` of service `" + svc.name + "` to take exactly one message parameter, and it takes "
+        + count_text,
+      hint))
+  }
+  let pname = m.params[0].name
+  let ptype = m.params[0].ty
+  if (modality(ptype) == "") {
+    return no_modality(refuse(doc, line,
+      "remote row `@" + label + "` over `through " + transport + "`: method `" + op
+        + "`'s parameter `" + pname + "` is `" + ptype
+        + "`, not a `Str` (a text `Part`) or a `Bytes` (a file `Part`)",
+      hint))
+  }
+  if (in_band) {
+    let th = type_head(m.returns)
+    var payload = ""
+    if (th.args.length() == 2) { payload = th.args[0] }
+    if (th.head != "Result" || modality(payload) == "" || th.args[1] != "Str") {
+      return no_modality(refuse(doc, line,
+        "remote row `@" + label + "` over `through " + transport
+          + "` with `on_failure(result)` needs method `" + op
+          + "` to return `Result[Str, Str]` or `Result[Bytes, Str]`, not "
+          + shown_returns(m.returns),
+        hint))
+    }
+    return { err: accept(), in_modality: modality(ptype), out_modality: modality(payload) }
+  }
+  let ret = m.returns
+  if (modality(ret) == "") {
+    return no_modality(refuse(doc, line,
+      "remote row `@" + label + "` over `through " + transport + "` needs method `" + op
+        + "` to return `Str` (the reply text) or `Bytes` (a reply file `Part`), not "
+        + shown_returns(ret),
+      hint))
+  }
+  return { err: accept(), in_modality: modality(ptype), out_modality: modality(ret) }
+}
+
+// a2a_task.py: the four Task-lifecycle operations and their shapes.
+pub fn task_suffixes() -> List[Str] { return ["start", "poll", "reply", "cancel"] }
+
+pub fn task_return_type(suffix: Str) -> Str {
+  if (suffix == "start") { return "TaskRef" }
+  if (suffix == "poll" || suffix == "reply") { return "TaskEvent" }
+  if (suffix == "cancel") { return "Unit" }
+  return ""
+}
+
+pub fn task_params(suffix: Str) -> List[Param] {
+  if (suffix == "start") { return [{ name: "message", ty: "Str" }] }
+  if (suffix == "reply") {
+    return [{ name: "task", ty: "TaskRef" }, { name: "message", ty: "Str" }]
+  }
+  if (suffix == "poll" || suffix == "cancel") { return [{ name: "task", ty: "TaskRef" }] }
+  return []
+}
+
+pub fn task_op_name(base: Str, suffix: Str) -> Str { return base + "_" + suffix }
+
+pub fn task_hint() -> Str {
+  return "a `long_running` A2A row projects the four-op Task lifecycle "
+    + "(docs/design/439-a2a-task-lifecycle.md T1), so its service declares one or more "
+    + "complete quadruples sharing a base name:" + nl()
+    + "  emission fn <base>_start(message: Str) -> TaskRef" + nl()
+    + "  emission fn <base>_poll(task: TaskRef) -> TaskEvent" + nl()
+    + "  emission fn <base>_reply(task: TaskRef, message: Str) -> TaskEvent" + nl()
+    + "  emission fn <base>_cancel(task: TaskRef) -> Unit" + nl()
+    + "with `TaskRef`/`TaskState`/`TaskEvent` from `stdlib/a2a.rvl`. Under the default "
+    + "`on_failure(withdraw)` the returns are the bare vocabulary types, exactly as the "
+    + "terminal wire returns a bare `Str`."
+}
+
+pub fn check_task_method(m: Method, base: Str, suffix: Str, doc: Str, line: Int,
+                         label: Str, service_name: Str) -> Refusal {
+  let op = task_op_name(base, suffix)
+  let want_params = task_params(suffix)
+  let want_ret = task_return_type(suffix)
+  var got_params: List[Str] = []
+  for (p of m.params) { got_params = got_params.push(p.ty) }
+  var want_types: List[Str] = []
+  var want_parts: List[Str] = []
+  for (p of want_params) {
+    want_types = want_types.push(p.ty)
+    want_parts = want_parts.push(p.name + ": " + p.ty)
+  }
+  if (!same_list(got_params, want_types)) {
+    let want = want_parts.join(", ")
+    let got_text = or_text(got_params.join(", "), "no parameters")
+    return refuse(doc, line,
+      "remote row `@" + label + "` (`long_running`): method `" + op + "` of service `"
+        + service_name + "` must take (" + want + "), not (" + got_text + ")",
+      task_hint())
+  }
+  if (m.returns != want_ret) {
+    return refuse(doc, line,
+      "remote row `@" + label + "` (`long_running`): method `" + op + "` of service `"
+        + service_name + "` must return `" + want_ret + "`, not " + shown_returns(m.returns),
+      task_hint())
+  }
+  return accept()
+}
+
+fn empty_group(base: Str) -> TaskGroup {
+  return { base: base, start: "", poll: "", reply: "", cancel: "" }
+}
+
+fn group_op(g: TaskGroup, suffix: Str) -> Str {
+  if (suffix == "start") { return g.start }
+  if (suffix == "poll") { return g.poll }
+  if (suffix == "reply") { return g.reply }
+  return g.cancel
+}
+
+fn group_with(g: TaskGroup, suffix: Str, op: Str) -> TaskGroup {
+  if (suffix == "start") {
+    return { base: g.base, start: op, poll: g.poll, reply: g.reply, cancel: g.cancel }
+  }
+  if (suffix == "poll") {
+    return { base: g.base, start: g.start, poll: op, reply: g.reply, cancel: g.cancel }
+  }
+  if (suffix == "reply") {
+    return { base: g.base, start: g.start, poll: g.poll, reply: op, cancel: g.cancel }
+  }
+  return { base: g.base, start: g.start, poll: g.poll, reply: g.reply, cancel: op }
+}
+
+fn group_index(groups: List[TaskGroup], base: Str) -> Int {
+  var i = 0
+  while (i < groups.length()) {
+    if (groups[i].base == base) { return i }
+    i += 1
+  }
+  return -1
+}
+
+// Group a `long_running` service's methods into complete Task quadruples. The
+// groups come back with the bases whose first operation seen was `_start`
+// first, then the others, each in the order first seen.
+pub fn classify_task_ops(svc: Service, doc: Str, line: Int, label: Str) -> TaskOps {
+  var groups: List[TaskGroup] = []
+  var order: List[Str] = []
+  for (m of svc.methods) {
+    let op = m.name
+    var base = ""
+    var suffix = ""
+    for (s of task_suffixes()) {
+      let tail = "_" + s
+      if (suffix == "" && op.endsWith(tail) && op.length() > tail.length()) {
+        base = op.slice(0, op.length() - tail.length())
+        suffix = s
+      }
+    }
+    if (suffix == "") {
+      return { err: refuse(doc, line,
+        "remote row `@" + label + "` (`long_running`): method `" + op + "` of service `"
+          + svc.name + "` is not one of the four Task-lifecycle operations",
+        task_hint()), groups: [] }
+    }
+    let bad = check_task_method(m, base, suffix, doc, line, label, svc.name)
+    if (bad.refused) { return { err: bad, groups: [] } }
+    var at = group_index(groups, base)
+    if (at < 0) {
+      groups = groups.push(empty_group(base))
+      at = groups.length() - 1
+      if (suffix == "start") { order = order.push(base) }
+    }
+    if (group_op(groups[at], suffix) != "") {
+      return { err: refuse(doc, line,
+        "remote row `@" + label + "` (`long_running`): duplicate `" + suffix
+          + "` operation for base `" + base + "` of service `" + svc.name + "`",
+        task_hint()), groups: [] }
+    }
+    var next: List[TaskGroup] = []
+    var k = 0
+    while (k < groups.length()) {
+      if (k == at) { next = next.push(group_with(groups[k], suffix, op)) } else { next = next.push(groups[k]) }
+      k += 1
+    }
+    groups = next
+  }
+  for (g of groups) {
+    let base = g.base
+    var missing: List[Str] = []
+    for (s of task_suffixes()) {
+      if (group_op(g, s) == "") { missing = missing.push(tick(task_op_name(base, s))) }
+    }
+    if (missing.length() > 0) {
+      let missing_text = missing.join(", ")
+      return { err: refuse(doc, line,
+        "remote row `@" + label + "` (`long_running`): the Task-lifecycle base `" + base
+          + "` of service `" + svc.name + "` is missing " + missing_text,
+        task_hint()), groups: [] }
+    }
+    if (!list_contains(order, base)) { order = order.push(base) }
+  }
+  var out: List[TaskGroup] = []
+  for (b of order) { out = out.push(groups[group_index(groups, b)]) }
+  return { err: accept(), groups: out }
+}
+
+// `named` false is the default wire, where the reference's transport is `None`.
+pub fn check_long_running(is_a2a: Bool, in_band: Bool, doc: Str, line: Int,
+                          label: Str, named: Bool, transport: Str) -> Refusal {
+  if (!is_a2a) {
+    var where = "the default (canonical) wire"
+    if (named) { where = "`through " + transport + "`" }
+    return refuse(doc, line,
+      "remote row `@" + label + "` writes `long_running`, but its transport is " + where,
+      "the A2A Task lifecycle (`_start`/`_poll`/`_reply`/`_cancel`) is an A2A protocol "
+        + "shape spoken over `tasks/get` / `tasks/cancel` / `message/send`; write `through "
+        + "a2a` or `through a2a_rest` on the row (item 439 T1)")
+  }
+  if (in_band) {
+    return refuse(doc, line,
+      "remote row `@" + label + "` combines `long_running` with `on_failure(result)`",
+      "the four-op Task lifecycle IS the failure settlement: a fault on any crossing "
+        + "withdraws (T0), and a `Faulted`/terminal `TaskEvent` closes the feed. "
+        + "`on_failure(result)` would fold that back into one bare `Err` with no `TaskEvent` "
+        + "to carry it. Drop the clause to get the default `on_failure(withdraw)` (item 439 T1)")
+  }
+  return accept()
+}
+
+// `observe` and `decide` are the two kinds a seam carries (D-424b.4).
+pub fn check_seam_kind(kind: Str, doc: Str, line: Int, label: Str) -> Refusal {
+  if (list_contains(seam_kinds(), kind)) { return accept() }
+  return refuse(doc, line,
+    "seam row `@" + label + "` names kind `" + kind + "`, which is not a seam kind",
+    "a seam is `observe` (the forwarder calls the inner method and returns it unchanged) "
+      + "or `decide` (a `Deny` suppresses the call and becomes the method's `Err`). "
+      + "`rewrite` has no spelling: argument substitution between describe and execute is "
+      + "roadmap 427 F2's approve-one-run-another shape, still unfixed (424 D-424b.4)")
+}
+
+// D-424b.4: a `decide` seam needs every method to return `Result[T, E]`.
+pub fn check_decidable(svc: Service, doc: Str, line: Int, label: Str) -> Refusal {
+  for (m of svc.methods) {
+    let op = m.name
+    if (!is_result2(m.returns)) {
+      return refuse(doc, line,
+        "`decide` seam `@" + label + "` needs every method of `" + svc.name
+          + "` to return `Result[T, E]`, and `" + op + "` returns " + shown_returns(m.returns),
+        "a `decide` seam turns a `Deny` into the method's `Err`, so the method needs "
+          + "somewhere to put it. Use `observe` (which returns the inner result unchanged and "
+          + "needs no `Result`), or declare the method `-> Result[T, E]` (424 D-424b.4)")
+    }
+  }
+  return accept()
+}
+
+fn shim_cap(shim: Shim, op: Str) -> Str {
+  for (entry of shim.caps) {
+    if (entry.op == op) { return entry.cap }
+  }
+  return ""
+}
+
+// Is this service reachable as a host service (item 457 S3)? A shim with
+// `found` false is the reference's `shim is None`.
+pub fn check_hostable(svc: Service, shim: Shim, doc: Str, line: Int, label: Str) -> Refusal {
+  if (!shim.found) {
+    let known = or_text(ticked(list_sort(host_shim_names())), "<none>")
+    return refuse(doc, line,
+      "host row `@" + label + "` hosts service `" + svc.name
+        + "`, which has no shipped host shim",
+      "services with a host shim: " + known
+        + ". A `host` row binds the service to the host runtime's own ambient service through "
+        + "a reviewed `@ts ref` shim; a service with none cannot be hosted (item 457 S3)")
+  }
+  if (svc.methods.length() == 0) {
+    return refuse(doc, line,
+      "host row `@" + label + "` hosts service `" + svc.name + "`, which declares no methods",
+      "a host row synthesizes one host-shim binding per method; a service with none has "
+        + "nothing to host")
+  }
+  for (m of svc.methods) {
+    let op = m.name
+    if (!m.emits && !m.is_async) {
+      return refuse(doc, line,
+        "service `" + svc.name + "` is not hostable: method `" + op
+          + "` is a plain `fn` (host row `@" + label + "`)",
+        "every method of a host service declares an emission bound — `emission fn` or "
+          + "`emission[cap] fn` — or is `async`. Reaching the host runtime is a boundary "
+          + "crossing (a route registration, an SSO check), so this is G4 read at the host "
+          + "boundary, not a new rule (item 457 S3, mirroring D-424c.2)")
+    }
+    var declared: List[Str] = []
+    if (m.bounded) { declared = sorted_set(m.caps) }
+    var expected: List[Str] = []
+    let cap = shim_cap(shim, op)
+    if (cap != "") { expected = [cap] }
+    if (!same_list(declared, expected)) {
+      let named = or_text(ticked(declared), "none")
+      let wanted = or_text(ticked(expected), "none")
+      var spelled = "`emission fn " + op + "(...)`"
+      if (expected.length() > 0) { spelled = "`emission[" + expected[0] + "] fn " + op + "(...)`" }
+      return refuse(doc, line,
+        "service `" + svc.name + "` is not hostable: method `" + op + "` declares " + named
+          + ", but the shipped shim for `" + svc.name + "` reaches " + wanted,
+        "the shim this host row is reached through is `" + shim.module + "` (over `"
+          + shim.package
+          + "`); its exported boundary is what the provider may cross, so the declaration names "
+          + "it exactly — " + spelled)
+    }
+  }
+  return accept()
+}
+
+// --------------------------------------------------------- composition.py
+
+pub fn project_origin() -> Str { return "." }
+
+fn shipped_prefix() -> Str { return "stdlib:" }
+
+pub fn qualified(origin: Str, label: Str) -> Str { return origin + "::@" + label }
+
+// `in_realm` false is the shared realm (the reference's `None`).
+pub fn claim_str(key: Str, in_realm: Bool, rlm: Str) -> Str {
+  if (!in_realm) { return "key(\"" + key + "\")" }
+  return "key(\"" + key + "\", realm: \"" + rlm + "\")"
+}
+
+fn synth_scope(origin: Str) -> Str {
+  if (origin == project_origin()) { return "_project" }
+  return origin
+}
+
+pub fn synth_path(origin: Str, label: Str) -> Str {
+  return ".revl/synthesized/" + synth_scope(origin) + "/" + label + ".remote.rvl"
+}
+
+pub fn synth_host_path(origin: Str, label: Str) -> Str {
+  return ".revl/synthesized/" + synth_scope(origin) + "/" + label + ".host.rvl"
+}
+
+pub fn synth_seam_path(origin: Str, label: Str) -> Str {
+  return ".revl/synthesized/" + synth_scope(origin) + "/" + label + ".seam.rvl"
+}
+
+pub fn seam_inner_key(key: Str) -> Str { return key + "__seamed" }
+
+pub fn refuse_shipped_look_alike(rel: Str, written: Str, doc: Str, line: Int,
+                                 what: Str) -> Refusal {
+  if (!rel.startsWith(shipped_prefix())) { return accept() }
+  return refuse(doc, line,
+    what + " `" + written + "` resolves to `" + rel
+      + "`, which is the reserved form of a shipped-stdlib source",
+    "a path may not begin with `" + shipped_prefix() + "`; rename the file or its directory")
+}
+
+// Every key a row reaches is listed in `allowed`, or the row is refused.
+pub fn require_granted(label: Str, needs: List[Str], allowed: List[Str], doc: Str,
+                       line: Int, where: Str) -> Refusal {
+  for (key of needs) {
+    if (!list_contains(allowed, key)) {
+      let listed = or_text(ticked(allowed), "<empty>")
+      return refuse(doc, line,
+        "row `" + label + "` requires `" + key + "`, which " + where + " does not list",
+        "granted on `" + label + "`: " + listed
+          + ". `granted` defaults to EMPTY, so every key the row reaches is listed explicitly "
+          + "(424 R2, 426 §9.3 Part 2)")
+    }
+  }
+  return accept()
+}
+
+// `present` false is a row with no `granted` clause.
+pub fn check_granted(label: Str, present: Bool, granted: List[Str], needs: List[Str],
+                     doc: Str, line: Int) -> GrantedOut {
+  if (!present) { return { err: accept(), present: false, allowed: [] } }
+  let err = require_granted("@" + label, needs, granted, doc, line, "its `granted` clause")
+  if (err.refused) { return { err: err, present: false, allowed: [] } }
+  return { err: err, present: true, allowed: granted }
+}
+
+fn realm_entry(realms: List[KeyRealm], key: Str) -> KeyRealm {
+  var out = { key: key, in_realm: false, rlm: "" }
+  for (r of realms) {
+    if (r.key == key && r.in_realm) { out = { key: key, in_realm: true, rlm: r.rlm } }
+  }
+  return out
+}
+
+// A row's `provides` clause is an assertion: every asserted key must be one the
+// component serves. `serves` is the component's provided keys in order.
+pub fn check_claims(label: Str, claims: List[NameLine], header_name: Str,
+                    serves: List[Str], realms: List[KeyRealm], doc: Str,
+                    rel: Str) -> ClaimsOut {
+  var asserted: List[Str] = []
+  for (c of claims) {
+    let key = c.name
+    let line = c.line
+    if (!list_contains(serves, key)) {
+      let served = or_text(ticked(serves), "nothing")
+      return { err: refuse(doc, line,
+        "row `@" + label + "` asserts `provides " + key + "`, but component `" + header_name
+          + "` in `" + rel + "` provides " + served,
+        "a row's `provides` clause is an assertion the composition cannot lie about; either "
+          + "the key was renamed or removed upstream, or the assertion is wrong (426 §1.3, §1.4)"), claims: [], extra: [] }
+    }
+    asserted = asserted.push(key)
+  }
+  var out: List[KeyRealm] = []
+  for (key of asserted) { out = out.push(realm_entry(realms, key)) }
+  var extra: List[KeyRealm] = []
+  for (key of serves) {
+    if (!list_contains(asserted, key)) { extra = extra.push(realm_entry(realms, key)) }
+  }
+  return { err: accept(), claims: out, extra: extra }
+}
+
+fn set_bound(reach: List[Bound], field: Str, bound: Str) -> List[Bound] {
+  var out: List[Bound] = []
+  var found = false
+  for (b of reach) {
+    if (b.field == field) {
+      out = out.push({ field: field, bound: bound })
+      found = true
+    } else {
+      out = out.push(b)
+    }
+  }
+  if (!found) { out = out.push({ field: field, bound: bound }) }
+  return out
+}
+
+fn no_open_reach(err: Refusal) -> OpenReachOut {
+  return { err: err, open_present: false, open_fields: [], reach_present: false, reach: [] }
+}
+
+// `open` and `reach` name config fields of the component, or the row is
+// refused. `cfg_fields` is the component's config field names in order.
+pub fn check_open_reach(label: Str, open_present: Bool, opened: List[NameLine],
+                        reach_present: Bool, reach: List[ReachDecl], header_name: Str,
+                        cfg_fields: List[Str], doc: Str, rel: Str) -> OpenReachOut {
+  var open_fields: List[Str] = []
+  if (open_present) {
+    for (entry of opened) {
+      let name = entry.name
+      let line = entry.line
+      if (!list_contains(cfg_fields, name)) {
+        let known = or_text(ticked(cfg_fields), "<none>")
+        return no_open_reach(refuse(doc, line,
+          "`open` on row `@" + label + "` names `" + name
+            + "`, which is not a config field of `" + header_name + "`",
+          "config fields of `" + header_name + "` in `" + rel + "`: " + known + " (426 §8.6)"))
+      }
+      open_fields = open_fields.push(name)
+    }
+  }
+  var bounds: List[Bound] = []
+  if (reach_present) {
+    for (entry of reach) {
+      let name = entry.name
+      let line = entry.line
+      if (!list_contains(cfg_fields, name)) {
+        let known = or_text(ticked(cfg_fields), "<none>")
+        return no_open_reach(refuse(doc, line,
+          "`reach` on row `@" + label + "` bounds `" + name
+            + "`, which is not a config field of `" + header_name + "`",
+          "config fields of `" + header_name + "` in `" + rel + "`: " + known
+            + ". `reach` bounds a host-bearing config field (426 §8.3)"))
+      }
+      bounds = set_bound(bounds, name, entry.bound)
+    }
+  }
+  return { err: accept(), open_present: open_present, open_fields: sorted_set(open_fields),
+    reach_present: reach_present, reach: bounds }
+}
+
+fn no_host() -> HostOut { return { status: 0, host: "" } }
+
+fn is_scheme(s: Str) -> Bool {
+  var i = 0
+  while (i < s.length()) {
+    let c = s.charCodeAt(i)
+    if (!is_alnum(c) && c != 43 && c != 45 && c != 46) { return false }
+    i += 1
+  }
+  return true
+}
+
+// The decimal port of an authority, or -1 where the reference's `.port` raises.
+fn port_number(port: Str) -> Int {
+  if (port.length() > 4300) { return -1 }
+  var i = 0
+  while (i < port.length()) {
+    if (!is_digit(port.charCodeAt(i))) { return -1 }
+    i += 1
+  }
+  var lo = 0
+  while (lo < port.length() - 1 && port.charAt(lo) == "0") { lo += 1 }
+  if (port.length() - lo > 5) { return -1 }
+  var n = 0
+  var j = lo
+  while (j < port.length()) {
+    n = n * 10 + (port.charCodeAt(j) - 48)
+    j += 1
+  }
+  if (n > 65535) { return -1 }
+  return n
+}
+
+// The `host[:port]` authority a config value or a reach bound names: what the
+// reference reads with `urllib.parse.urlsplit`. A backslash, whitespace, a
+// control character, an empty host or a bad port leaves no readable host.
+pub fn host_of(value: Str) -> HostOut {
+  if (value.length() == 0) { return no_host() }
+  var i = 0
+  while (i < value.length()) {
+    let c = value.charCodeAt(i)
+    if (c == 92 || c <= 32 || c == 127) { return no_host() }
+    i += 1
+  }
+  var url = value
+  if (value.indexOf("://") < 0) {
+    url = "//" + value
+  } else {
+    let colon = url.indexOf(":")
+    if (colon > 0 && is_alpha(url.charCodeAt(0)) && is_scheme(url.slice(0, colon))) {
+      url = url.slice(colon + 1, url.length())
+    }
+  }
+  if (!url.startsWith("//")) { return no_host() }
+  let netloc = cut_at(cut_at(cut_at(url.slice(2, url.length()), "/"), "?"), "#")
+  var k = 0
+  while (k < netloc.length()) {
+    let c = netloc.charCodeAt(k)
+    if (c > 126 || c == 91 || c == 93) { return { status: 2, host: "" } }
+    k += 1
+  }
+  let at = last_index(netloc, "@")
+  let hostinfo = netloc.slice(at + 1, netloc.length())
+  let sep = hostinfo.indexOf(":")
+  var hostname = hostinfo
+  var port = ""
+  if (sep >= 0) {
+    hostname = hostinfo.slice(0, sep)
+    port = hostinfo.slice(sep + 1, hostinfo.length())
+  }
+  var number = 0
+  if (port != "") {
+    number = port_number(port)
+    if (number < 0) { return no_host() }
+  }
+  if (hostname == "") { return no_host() }
+  let zone = hostname.indexOf("%")
+  var host = ascii_lower(hostname)
+  if (zone >= 0) {
+    host = ascii_lower(hostname.slice(0, zone)) + hostname.slice(zone, hostname.length())
+  }
+  if (port == "") { return { status: 1, host: host } }
+  return { status: 1, host: `${host}:${number}` }
+}
+
+fn undecided(doc: Str, line: Int, what: Str, field: Str) -> Refusal {
+  return refuse(doc, line,
+    what + " names a bracketed or non-ASCII host authority on `" + field
+      + "`, which the self-hosted reach check does not decide",
+    "an IPv6 literal or a non-ASCII authority is read by the reference compiler "
+      + "only; this check refuses it by name rather than accept a host it has not read")
+}
+
+// The first name a list holds twice, or "".
+fn first_repeat(names: List[Str]) -> Str {
+  var seen: List[Str] = []
+  for (n of names) {
+    if (list_contains(seen, n)) { return n }
+    seen = seen.push(n)
+  }
+  return ""
+}
+
+fn fields_of(reach: List[Bound]) -> List[Str] {
+  var out: List[Str] = []
+  for (b of reach) { out = out.push(b.field) }
+  return out
+}
+
+// A list that names one field twice is refused rather than read by its first
+// or its last entry.
+fn repeated(doc: Str, line: Int, what: Str, field: Str) -> Refusal {
+  return refuse(doc, line,
+    what + " names `" + field + "` more than once",
+    "a field is configured once and bounded once; a list that repeats a name is "
+      + "refused rather than read by one of its entries")
+}
+
+fn cfg_named(cfg: List[CfgValue], name: Str) -> Int {
+  var i = 0
+  while (i < cfg.length()) {
+    if (cfg[i].name == name) { return i }
+    i += 1
+  }
+  return -1
+}
+
+// Every bounded field a row configures stays inside the reach declared for it
+// (426 section 8.3). An empty `reach` checks nothing.
+pub fn check_reach_bounds(label: Str, cfg: List[CfgValue], reach: List[Bound], doc: Str,
+                          line: Int, where: Str) -> Refusal {
+  var cfg_names: List[Str] = []
+  for (c of cfg) { cfg_names = cfg_names.push(c.name) }
+  let cfg_twice = first_repeat(cfg_names)
+  if (cfg_twice != "") {
+    return repeated(doc, line, "the config of row `@" + label + "` (" + where + ")", cfg_twice)
+  }
+  let reach_twice = first_repeat(fields_of(reach))
+  if (reach_twice != "") {
+    return repeated(doc, line, "the reach of row `@" + label + "` (" + where + ")", reach_twice)
+  }
+  for (entry of reach) {
+    let field = entry.field
+    let at = cfg_named(cfg, field)
+    if (at < 0) { continue }
+    let value = cfg[at]
+    var got_host = no_host()
+    var shown = value.shown
+    if (value.is_text) {
+      got_host = host_of(value.text)
+      shown = py_repr_str(value.text)
+    }
+    let want_host = host_of(entry.bound)
+    if (got_host.status == 2 || want_host.status == 2) {
+      return undecided(doc, line, "row `@" + label + "` (" + where + ")", field)
+    }
+    var want = entry.bound
+    if (want_host.status == 1) { want = want_host.host }
+    if (got_host.status == 0) {
+      return refuse(doc, line,
+        "row `@" + label + "` configures `" + field + "` (" + where
+          + ") to a value whose host cannot be read, so it cannot be checked against the reach "
+          + "declared for it in the composition",
+        "declared:  host(\"" + want + "\")" + nl() + "requested: " + shown + nl()
+          + "a bounded field takes a value with one plain host authority (no backslash, empty "
+          + "host or bad port); fix the value or refuse the layer (426 §8.3)")
+    }
+    let got = got_host.host
+    if (got != want) {
+      return refuse(doc, line,
+        "row `@" + label + "` configures `" + field + "` (" + where
+          + ") to a value outside the reach declared for it in the composition",
+        "declared:  host(\"" + want + "\")" + nl() + "requested: host(\"" + got + "\")" + nl()
+          + "Widen the bound in your site layer, or refuse the layer (426 §8.3)")
+    }
+  }
+  return accept()
+}
+
+fn bound_of(reach: List[Bound], field: Str) -> Int {
+  var i = 0
+  while (i < reach.length()) {
+    if (reach[i].field == field) { return i }
+    i += 1
+  }
+  return -1
+}
+
+fn layer_doc(layer_source: Str) -> Str { return or_text(layer_source, "<layer>") }
+
+// A `replace` inherits the base row's reach and may narrow it, never widen or
+// redirect it (426 sections 8.3 and 8.6). An absent or empty reach on either
+// side is passed as an empty list; `present` false in the answer is the
+// reference's `None`.
+pub fn merge_replacement_reach(base_reach: List[Bound], repl_reach: List[Bound],
+                               layer_name: Str, layer_source: Str, line: Int,
+                               target: Str) -> ReachOut {
+  var twice = first_repeat(fields_of(base_reach))
+  if (twice == "") { twice = first_repeat(fields_of(repl_reach)) }
+  if (twice != "") {
+    return { err: repeated(layer_doc(layer_source), line,
+      "the reach in layer `" + layer_name + "` replacing row `" + target + "`", twice),
+      present: false, reach: [] }
+  }
+  var merged = repl_reach
+  for (entry of base_reach) {
+    let field = entry.field
+    let at = bound_of(repl_reach, field)
+    if (at >= 0) {
+      let base_read = host_of(entry.bound)
+      let repl_read = host_of(repl_reach[at].bound)
+      if (base_read.status == 2 || repl_read.status == 2) {
+        return { err: undecided(layer_doc(layer_source), line,
+          "layer `" + layer_name + "` replacing row `" + target + "`", field),
+          present: false, reach: [] }
+      }
+      var base_host = entry.bound
+      if (base_read.status == 1) { base_host = base_read.host }
+      var repl_host = repl_reach[at].bound
+      if (repl_read.status == 1) { repl_host = repl_read.host }
+      if (repl_host != base_host) {
+        return { err: refuse(layer_doc(layer_source), line,
+          "layer `" + layer_name + "` replaces row `" + target
+            + "` with a component whose `reach` on `" + field
+            + "` widens the bound the base composition declared",
+          "inherited: host(\"" + base_host + "\")" + nl() + "requested: host(\"" + repl_host
+            + "\")" + nl()
+            + "a `replace` inherits the base's reach and may narrow it, never widen or redirect "
+            + "it; drop the wider bound or refuse the layer (426 §8.3/§8.6)"), present: false, reach: [] }
+      }
+    }
+    merged = set_bound(merged, field, entry.bound)
+  }
+  return { err: accept(), present: merged.length() > 0, reach: merged }
+}
+
+// A `replace` inherits the base row's open set and may narrow it, never widen
+// it (426 sections 8.6 and 8.3). `fields` in the answer is sorted.
+pub fn merge_replacement_open(base_present: Bool, base_open: List[Str],
+                              repl_present: Bool, repl_open: List[Str],
+                              layer_name: Str, layer_source: Str, line: Int,
+                              target: Str) -> OpenOut {
+  var base_set: List[Str] = []
+  if (base_present) { base_set = sorted_set(base_open) }
+  if (!repl_present) {
+    return { err: accept(), present: base_present, fields: base_set }
+  }
+  let repl_set = sorted_set(repl_open)
+  var widened: List[Str] = []
+  for (f of repl_set) {
+    if (!list_contains(base_set, f)) { widened = widened.push(f) }
+  }
+  if (widened.length() > 0) {
+    let opened = ticked(widened)
+    let inherited = or_text(ticked(base_set), "<none>")
+    let requested = or_text(ticked(repl_set), "<none>")
+    return { err: refuse(layer_doc(layer_source), line,
+      "layer `" + layer_name + "` replaces row `" + target
+        + "` with a component whose `open` set opens " + opened
+        + ", which the base composition kept closed",
+      "inherited: open { " + inherited + " }" + nl() + "requested: open { " + requested + " }"
+        + nl() + "a `replace` inherits the base's open set and may narrow it (open fewer, keep "
+        + "closed), never widen it; a later stack layer could configure a field the base "
+        + "withheld. Drop the wider `open` or refuse the layer (426 §8.6/§8.3)"), present: false, fields: [] }
+  }
+  return { err: accept(), present: true, fields: repl_set }
+}
+
+// The reach a seam may name with `through`: the union of the wrapped service's
+// own `emission[...]` capabilities. `bounded` false is a bare `emission`, which
+// sets no ceiling.
+pub fn seam_reach_ceiling(svc: Service) -> Ceiling {
+  var caps: List[Str] = []
+  for (m of svc.methods) {
+    if (!m.emits) { continue }
+    if (!m.bounded) { return { bounded: false, caps: [] } }
+    for (c of m.caps) { caps = caps.push(c) }
+  }
+  return { bounded: true, caps: sorted_set(caps) }
+}
+
+pub fn check_seam_through(svc: Service, through: List[Str], label: Str, line: Int,
+                          doc: Str) -> Refusal {
+  if (through.length() == 0) { return accept() }
+  let ceiling = seam_reach_ceiling(svc)
+  if (!ceiling.bounded) { return accept() }
+  for (cap of through) {
+    if (!list_contains(ceiling.caps, cap)) {
+      let declared = or_text(ticked(ceiling.caps), "<none>")
+      return refuse(doc, line,
+        "seam row `@" + label + "` declares `through " + cap
+          + "`, a reach the wrapped service `" + svc.name + "` does not grant (it declares "
+          + declared + ")",
+        "§2.4's fallback bounds a seam's `through` reach by the wrapped service's own "
+          + "`emission[...]` declaration: `through` may name only a capability the service "
+          + "already declares. Reaching a capability the service did NOT declare is the D-424b.5 "
+          + "WIDENING, reserved for the architect and dependent on 426 S5's `seam:` token (424 "
+          + "D-424b.5, §2.4)")
+    }
+  }
+  return accept()
+}
+
+// Who a row's component came from: a row a stack layer wrote, added or replaced
+// is not first-party.
+pub fn row_trust(provenance: List[Prov]) -> Str {
+  var level = 0
+  for (p of provenance) {
+    if (p.op == "row" || p.op == "add" || p.op == "replace") { level = p.level }
+  }
+  if (level == 1) { return "non-first-party" }
+  return "first-party"
+}

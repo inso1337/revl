@@ -265,6 +265,9 @@ BENCH_DEPENDENT_TESTS = (
 SELFHOST_ORACLE_TESTS = {
     "checker": ("tests/test_selfhost_checker.py",),
     "compile": ("tests/test_selfhost_compile.py",),
+    # The decision layer of composition rows (wave 2 of the rewrite); its
+    # reference oracle.
+    "composition": ("tests/test_selfhost_composition.py",),
     "emit_go": ("tests/test_selfhost_emit_go.py",),
     # The Go emitter is split across files (issue #3098); one oracle covers all.
     "emit_go_comp": ("tests/test_selfhost_emit_go.py",),
