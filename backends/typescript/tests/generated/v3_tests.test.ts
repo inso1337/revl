@@ -47,16 +47,16 @@ export function add(a: bigint, b: bigint): bigint {
 
 it("add works", () => {
     { const $revl_l = add(1n, 2n), $revl_r = 3n;
-      expect(revlEq($revl_l, $revl_r), "add(1n, 2n) == 3n" + "\n  left  = " + revlShow($revl_l) + "\n  right = " + revlShow($revl_r)).toBe(true) }
+      expect(revlEq($revl_l, $revl_r), "assert add(1n, 2n) == 3n" + "\n  left  = " + revlShow($revl_l) + "\n  right = " + revlShow($revl_r)).toBe(true) }
 })
 
 it("bool works", () => {
     const t = true
-    expect(t).toBeTruthy()
+    expect(t, "assert t").toBeTruthy()
 })
 
 it("assert temp does not collide with a user r binding (item 110/143)", () => {
     const r = "hello from revl"
     { const $revl_l = r, $revl_r = "hello from revl";
-      expect(revlEq($revl_l, $revl_r), "r == \"hello from revl\"" + "\n  left  = " + revlShow($revl_l) + "\n  right = " + revlShow($revl_r)).toBe(true) }
+      expect(revlEq($revl_l, $revl_r), "assert r == \"hello from revl\"" + "\n  left  = " + revlShow($revl_l) + "\n  right = " + revlShow($revl_r)).toBe(true) }
 })

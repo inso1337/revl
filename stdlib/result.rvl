@@ -1,0 +1,50 @@
+// The revl stdlib RESULT module (issue #3453, docs/stdlib-2.0.md).
+//
+// Reading a `Result` always took a full `match` in revl — `r.unwrap_or(d)`,
+// `r()?` and `if let Ok(v) = r` are all rejected, so every read of a fallible
+// call was four lines of match and the `Err` arm quietly picked the default.
+// This module is the small pure-revl kit that reads a `Result` in one call:
+//
+//   * `result_unwrap_or(r, d)` — the value, or `d` on `Err` (the `or 0` shape);
+//   * `result_is_ok(r)`        — the test half, without taking the value;
+//   * `result_ok(r)`           — the value as `Opt[T]` (`Some`/`None`), for
+//                                composing with `??` and optional reads;
+//   * `result_map(r, f)`       — map the `Ok` payload, pass `Err` through.
+//
+// ---------------------------------------------------------------- pure revl
+// Like stdlib/list.rvl, every function here is PURE revl built on the base
+// `match` / `Ok` / `Err` / `Some` / `None` surface — there is no `@py` block,
+// so there is NOTHING to defer per tier: the kit compiles and runs identically
+// on EVERY backend (py/ts/rs/go/java/wasm) the moment they emit `match` on a
+// variant. The py tier is executed by the test suite
+// (tests/test_3453_result_stdlib.py); the other tiers inherit for free.
+//
+// `result_map` is the one function that takes a FUNCTION-VALUE parameter, the
+// same shape as list.rvl's map/filter/reduce trio (roadmap item 383): a
+// program that reaches it refuses at emit on the java and wasm tiers, which
+// cannot represent a function value — see docs/function-types.md §4 and
+// tests/test_list_transforms.py. The other three take no function and run
+// everywhere.
+
+// the `Ok` payload, or `d` when the call failed — `parse(s) or 0` in one call.
+pub fn result_unwrap_or[T, E](r: Result[T, E], d: T) -> T {
+  return match r { Ok(v) => v, Err(_) => d }
+}
+
+// the test half of a `Result`, without taking the value out.
+pub fn result_is_ok[T, E](r: Result[T, E]) -> Bool {
+  return match r { Ok(_) => true, Err(_) => false }
+}
+
+// the `Ok` payload as `Opt[T]`: `Some(v)` on success, `None` on `Err`, so a
+// fallible read composes with `??` and optional record reads.
+pub fn result_ok[T, E](r: Result[T, E]) -> Opt[T] {
+  return match r { Ok(v) => Some(v), Err(_) => None }
+}
+
+// map the `Ok` payload through `f`; an `Err` passes through untouched.
+// NOTE: takes a function value — refuses at emit on the java/wasm tiers
+// (docs/function-types.md §4), like list.rvl's map/filter/reduce.
+pub fn result_map[T, U, E](r: Result[T, E], f: (T) -> U) -> Result[U, E] {
+  return match r { Ok(v) => Ok(f(v)), Err(e) => Err(e) }
+}

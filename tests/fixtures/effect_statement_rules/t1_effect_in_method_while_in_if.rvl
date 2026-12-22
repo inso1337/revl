@@ -1,0 +1,15 @@
+// T1 (issue #3339): an `if` arm admits a bracket, a loop nested in the arm does
+// not (a registration per iteration is the next slice).
+service W { fn put(k: Str) }
+component C provides w: W {
+  let store = effect Map.new() undo store.drop()
+  provide w { fn put(k) {
+      if (k == "a") {
+        var n = 0
+        while (n < 2) {
+          effect store.insert(k, "1") undo store.remove(k)
+          n += 1
+        }
+      }
+  } }
+}

@@ -2000,9 +2000,15 @@ def _swap_inline(arguments: dict, stored: dict, replacing: tuple, before,
         else:
             if (not ship_admission.matches(source, files, modules, replacing)
                     or _ship_module_inputs(compile_report) != ship_admission.inputs):
+                # issue #1691: the remedy is the same applied ship, which
+                # admits and plans the inputs as they now are.
+                again = {"files": list(ship_admission.files), "apply": True}
+                if ship_admission.replacing:
+                    again["replacing"] = list(ship_admission.replacing)
                 return _session_error(
                     "candidate inputs or admission context changed during ship; run revl_ship again",
-                    admitted=False, swapped=False)
+                    admitted=False, swapped=False,
+                    next=_remedy.call("revl_ship", again))
 
     if full is None:
         try:

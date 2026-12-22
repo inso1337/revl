@@ -18,6 +18,7 @@ call — between tool calls the composition is simply idle.
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import contextlib
 import contextvars
 import copy
@@ -39,6 +40,7 @@ from .._paths import backends_root, python_backend_emitter, venv_python
 from ..gate import _ir_referenced_names
 from ..holes import collect as collect_holes
 from ..holes import summarize as summarize_holes
+from ..plain import plain as _plain_sentence
 from ..refusal import refusals
 from ..taint import REDACTED_SECRET
 from ..typecheck import compatible
@@ -88,6 +90,13 @@ def _busy(session, why: str) -> SessionError:
         code="SESSION_BUSY")
 
 
+def _close_unawaited(coro) -> None:
+    """Close a coroutine a refusal kept from running, so it never warns."""
+    close = getattr(coro, "close", None)
+    if close is not None:
+        close()
+
+
 class _SessionTurn:
     """The process's session turn for one session (issue #3380)."""
 
@@ -101,10 +110,24 @@ class _SessionTurn:
     def __enter__(self):
         held = _TURN_HOLDER
         me = threading.get_ident()
+        if (getattr(self.session, "_concurrent_serve", False)
+                and self.session._owner_thread is not None):
+            # issue #3813: the served session's loop idles on its owner thread
+            # (#3444) and asyncio runs any number of tasks on one loop, so
+            # several request threads may drive this one session at once; the
+            # turn stays exclusive for every other session (#3380). A drive
+            # from the owner thread itself never reaches here: `_run` refuses
+            # it as re-entry before taking the turn.
+            self.nested = True
+            return self
         if held["thread"] == me:
+            # nested unless this thread is the one running the session's
+            # loop (inside a body or a loop callback): issue #3444 keys this
+            # on the running loop, not on `loop.is_running()`, which is true
+            # on every thread while the owner thread idles the loop
             loop = self.session._loop
             if held["session"] is self.session and not (
-                    loop is not None and loop.is_running()):
+                    loop is not None and asyncio._get_running_loop() is loop):
                 self.nested = True
                 return self
             raise _busy(self.session, f"{held['label']} holds the process's "
@@ -184,11 +207,16 @@ def _lend_turn():
     held = _TURN_HOLDER
     me = threading.get_ident()
     with _TURN_BORROW:
-        lending = (held["thread"] == me and held["lend"] is None
-                   and not held["borrowed"])
+        # a holder lends; so does a borrower (a body on the owner loop, issue
+        # #3444), whose own borrow is put back when the block ends; a thread
+        # already lending lends nothing more
+        lending = held["thread"] == me and (held["lend"] is None
+                                            or held["borrowed"])
         if lending:
+            borrow = ((held["lend"], held["lender"]) if held["borrowed"]
+                      else None)
             token = object()
-            held.update(lend=token, lender=me)
+            held.update(lend=token, lender=me, borrowed=False)
     if not lending:
         yield
         return
@@ -203,8 +231,12 @@ def _lend_turn():
         _TURN_LENT.reset(reset)
         with _TURN_BORROW:
             outlived = held["borrowed"] or held["thread"] != me
-            # an orphan keeps `lender`, so this thread is refused at once
-            held.update(lend=None, lender=me if outlived else None)
+            if borrow is not None and not outlived:
+                # the lender was itself a borrower: its borrow is back
+                held.update(lend=borrow[0], lender=borrow[1], borrowed=True)
+            else:
+                # an orphan keeps `lender`, so this thread is refused at once
+                held.update(lend=None, lender=me if outlived else None)
         if outlived:
             raise SessionError(
                 f"{held['label']} still runs under the session turn "
@@ -583,20 +615,24 @@ class AdmitVerdict:
     uniformly with every other crossing in the session.
     """
 
-    __slots__ = ("admitted", "message", "handle", "keys", "code")
+    __slots__ = ("admitted", "message", "handle", "keys", "code", "plain")
 
     def __init__(self, admitted: bool, *, message: str | None = None,
                  handle: "AdmitHandle | None" = None,
-                 keys: tuple[str, ...] = (), code: str | None = None) -> None:
+                 keys: tuple[str, ...] = (), code: str | None = None,
+                 plain: str | None = None) -> None:
         self.admitted = admitted
         self.message = message
         self.handle = handle
         self.keys = tuple(keys)
         self.code = code
+        # issue #3498: the refusal's sentence for the turn's author
+        self.plain = plain
 
     def as_dict(self) -> dict:
         return {"admitted": self.admitted, "message": self.message,
-                "keys": list(self.keys), "code": self.code}
+                "keys": list(self.keys), "code": self.code,
+                "plain": self.plain}
 
 
 class AdmitHandle:
@@ -1382,8 +1418,36 @@ class Session:
     fails at once; a host body that boots one on a worker thread it joins
     lends it the turn (`_lend_turn`). `estop` does not wait."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, max_text: int | None = None,
+                 max_list: int | None = None) -> None:
+        # issue #3426: the memory bound a host gives this session — the
+        # longest text (`max_text`, in chars) and the longest list
+        # (`max_list`, in items) ONE call may build. Installed in the runtime
+        # while each `call` runs; a call that would pass it faults with the
+        # runtime's `MemoryBoundError` instead of allocating. None (the
+        # default) leaves calls unbounded, exactly as before.
+        if max_text is not None and (not isinstance(max_text, int)
+                                     or isinstance(max_text, bool)
+                                     or max_text <= 0):
+            raise ValueError("max_text must be a positive int or None")
+        if max_list is not None and (not isinstance(max_list, int)
+                                     or isinstance(max_list, bool)
+                                     or max_list <= 0):
+            raise ValueError("max_list must be a positive int or None")
+        self._max_text = max_text
+        self._max_list = max_list
         self._loop: asyncio.AbstractEventLoop | None = None
+        # issue #3444: the thread idling in `run_owner_loop`, and the future
+        # whose result ends that idle; None otherwise
+        self._owner_thread: int | None = None
+        self._owner_stop: asyncio.Future | None = None
+        # the drives in flight on that loop: task -> (coroutine, waiter)
+        self._owner_tasks: dict = {}
+        # issue #3813: set by `serve_concurrently` (`revl serve --http` without
+        # an operator listener). While it holds and the loop idles on its
+        # owner thread (#3444), several request threads may dispatch into
+        # this one session at once instead of taking the turn exclusively
+        self._concurrent_serve = False
         self._driver = None
         # issue #3383: the rendered text and compiled code of the last few
         # documents loaded or swapped in, so a swap back onto one skips both
@@ -1769,7 +1833,9 @@ class Session:
         # that call returns (a turn is never wired mid-call, exactly as the
         # self-evolution loop never swaps synchronously). Empty in every session
         # that does not admit, so nothing changes for one that does not.
-        self._pending_admits: list[dict] = []
+        # Each entry is `(turn_doc, bundle)`, in admission order; a later turn
+        # is decided against the composition widened by the ones before it.
+        self._pending_admits: list[tuple[dict, dict]] = []
         # design 460 §4 (two-phase admission, Slice 2 — same-process half): the
         # applied set keyed by a turn's CONTENT decision key, so re-wiring the
         # identical turn plugs once and returns the recorded keys. This closes the
@@ -1845,30 +1911,262 @@ class Session:
     # -- plumbing ----------------------------------------------------------
 
     def _run(self, coro):
+        loop = self._loop
+        if loop is not None and asyncio._get_running_loop() is loop:
+            # issue #3444: a sync drive from a callback or a body on this
+            # loop's own thread cannot nest `run_until_complete`; refused by
+            # name instead of asyncio's "already running"
+            _close_unawaited(coro)
+            raise _busy(self, "it is driven from inside its own running loop, "
+                        "which is re-entry")
         turn = _SessionTurn(self)
         try:
             turn.__enter__()
         except SessionError:
-            close = getattr(coro, "close", None)
-            if close is not None:
-                close()        # refused before it ran: never awaited, by design
+            _close_unawaited(coro)   # refused before it ran: never awaited
             raise
         try:
-            if self._loop is None:
-                # issue #3380: a new loop registers its self-pipe reader with a
-                # copy of the current context, which here holds this session's
-                # owner, and the owner reaches back to the session. Made under
-                # an empty context, the loop holds no such reference, so a
-                # session dropped while loaded can still be collected.
-                self._loop = contextvars.Context().run(asyncio.new_event_loop)
-                # a session dropped while still loaded never reaches `_reset`;
-                # close its loop when it is collected rather than leave that to
-                # the loop's own finalizer and its ResourceWarning (issue #1720)
-                weakref.finalize(self, _close_abandoned_loop, self._loop)
+            loop = self._loop_for_drive()
+            if self._owner_thread is not None and loop.is_running():
+                # issue #3444: another thread owns this loop (`run_owner_loop`),
+                # so the drive is submitted to it and waited for here
+                return self._drive_on_owner(coro)
             self._own_host_trace()
-            return self._loop.run_until_complete(coro)
+            return loop.run_until_complete(coro)
         finally:
             turn.__exit__(None, None, None)
+
+    def _loop_for_drive(self) -> asyncio.AbstractEventLoop:
+        if self._loop is None:
+            # issue #3380: a new loop registers its self-pipe reader with a
+            # copy of the current context, which here holds this session's
+            # owner, and the owner reaches back to the session. Made under
+            # an empty context, the loop holds no such reference, so a
+            # session dropped while loaded can still be collected.
+            self._loop = contextvars.Context().run(asyncio.new_event_loop)
+            # a session dropped while still loaded never reaches `_reset`;
+            # close its loop when it is collected rather than leave that to
+            # the loop's own finalizer and its ResourceWarning (issue #1720)
+            weakref.finalize(self, _close_abandoned_loop, self._loop)
+        return self._loop
+
+    # -- the owner thread (issue #3444) -------------------------------------
+
+    def run_owner_loop(self, then=None) -> None:
+        """Idle this session's loop on the calling thread, which owns it until
+        `stop_owner_loop` (issue #3444).
+
+        `revl serve --http` calls this on the process main thread after the
+        load, so activation and every call run on the same thread under every
+        command: while it runs, a drive from any other thread (`call` from an
+        HTTP handler, an operator verb from the listener) is submitted to this
+        loop and waited for (`_drive_on_owner`), and a drive from this thread's
+        own callbacks is refused as re-entry. One call at a time is the
+        caller's lock (`http_guard.DispatchLock`), as before; the session turn
+        (#3380) is taken per call by the thread that submits it and lent to
+        this one for the drive, so the loop idles holding nothing between
+        calls. `then` runs on the loop once it is running (the HTTP listener's
+        start), so no request can arrive before the loop is."""
+        if self._owner_thread is not None:
+            raise _busy(self, "another thread already owns its loop")
+        loop = self._loop_for_drive()
+        if loop.is_running():
+            raise _busy(self, "its loop is already running")
+        # the idle is a drive of one future, not `run_forever`: a stop that
+        # lands after this returns is then a no-op on a done future, where a
+        # late `loop.stop()` would end the next `run_until_complete` early
+        self._owner_thread = threading.get_ident()
+        self._owner_stop = stop = loop.create_future()
+        if then is not None:
+            loop.call_soon(then)
+        try:
+            interrupt = loop.run_until_complete(stop)
+        finally:
+            self._owner_thread = None
+            # a drive still pending (a body awaiting something) must not
+            # resume inside the teardown's own drives, and its waiter must not
+            # be left holding the turn: cancelled and run out here, on this
+            # thread, so each releases its borrow and answers its waiter
+            # before anything else drives the loop; cancelled here, before
+            # the loop runs again, so a task whose first step is already
+            # queued is cancelled at that step rather than started
+            pending = dict(self._owner_tasks)
+            for task in pending:
+                task.cancel()
+            loop.run_until_complete(self._settle_owner_tasks(pending))
+            self._owner_stop = None
+        if interrupt is not None:
+            # a SIGTERM raised into a body's frame by `_owner_drive`: it ends
+            # the serve as one raised at the idle wait does
+            raise interrupt
+
+    async def _settle_owner_tasks(self, pending: dict) -> None:
+        """Wait for the cancelled drives still pending on the owner loop to
+        finish, so each turn comes back and each waiter is answered. One loop
+        turn runs even with nothing pending: a `submit` that landed as the
+        owner left is refused there rather than left in the ready queue."""
+        if pending:
+            await asyncio.wait(pending, timeout=30)   # a body that eats its
+        await asyncio.sleep(0)                         # cancel is not waited on
+        for task, (coro, done) in pending.items():
+            if task.done() and not done.done():
+                # cancelled before its first step: `_owner_drive` never ran,
+                # so its coroutine and its waiter are settled here
+                _close_unawaited(coro)
+                done.set_exception(SessionError(
+                    f"{_turn_label(self)} did not finish its call: the served "
+                    "session is shutting down (cancelled before it started, "
+                    "issue #3444)", code="SESSION_BUSY"))
+            if task.done():
+                self._owner_tasks.pop(task, None)
+
+    def stop_owner_loop(self) -> None:
+        """Ask the owner thread to leave `run_owner_loop`, from any thread. A
+        drive in flight finishes its current step first; a drive still pending
+        is cancelled by the owner on its way out and its waiter answered with
+        `SESSION_BUSY`. A no-op when nothing owns the loop."""
+        self._end_owner_loop(None)
+
+    def serve_concurrently(self) -> None:
+        """Let several requests dispatch into this session at once (issue #3813).
+
+        `revl serve --http` calls this (without an operator listener, which
+        shares one dispatch lock with the face): the session's loop already
+        idles on its owner thread (#3444) and asyncio runs any number of
+        tasks on one loop, so a request thread submits its call and waits
+        without taking the process-wide session turn exclusively, and
+        handlers that await interleave. The turn still refuses a drive from
+        the loop's own thread (re-entry), and every other session in the
+        process still runs one at a time (#3380)."""
+        self._concurrent_serve = True
+
+    @property
+    def concurrent_dispatch(self) -> bool:
+        """Whether several requests may dispatch into this session at once
+        (issue #3813): `serve_concurrently` was set and the loop is idling on
+        its owner thread."""
+        return self._concurrent_serve and self._owner_thread is not None
+
+    def _end_owner_loop(self, interrupt) -> bool:
+        stop, loop = self._owner_stop, self._loop
+        if stop is None or loop is None or loop.is_closed():
+            return False
+
+        def end() -> None:
+            if not stop.done():
+                stop.set_result(interrupt)
+
+        try:
+            loop.call_soon_threadsafe(end)
+        except RuntimeError:
+            return False   # closed between the check and the call
+        return True
+
+    def _drive_on_owner(self, coro):
+        """Run `coro` on the owner thread's loop and wait for it, under the
+        session turn this thread holds (issue #3444).
+
+        The turn is lent (`_lend_turn`) and the task borrows it with a copy of
+        this thread's context, so the body sees the same context-local session
+        owner `call` set here. The wait is bounded by the loop: when the owner
+        thread leaves `run_owner_loop` with the drive still pending, the
+        caller gets a refusal instead of waiting on a loop nobody runs."""
+        loop = self._loop
+        done: concurrent.futures.Future = concurrent.futures.Future()
+        gave_up = None
+        # issue #3813: under `serve_concurrently` the caller's `_run` took the
+        # turn as nested (not exclusively), so there is nothing to lend: the
+        # task runs on the owner loop under a copy of this thread's context,
+        # like any concurrent drive
+        concurrent_serve = self._concurrent_serve
+        try:
+            with (_lend_turn() if not concurrent_serve
+                  else contextlib.nullcontext()):
+                token = _TURN_LENT.get()
+                if (not concurrent_serve
+                        and (token is None or token is not _TURN_HOLDER["lend"])):
+                    _close_unawaited(coro)
+                    raise _busy(self, "its owner loop cannot borrow this "
+                                "thread's session turn from inside another lend")
+                context = contextvars.copy_context()
+
+                def submit() -> None:
+                    if done.cancelled():
+                        _close_unawaited(coro)   # the caller gave up first
+                        return
+                    stop = self._owner_stop
+                    if self._owner_thread is None or stop is None or stop.done():
+                        # routed as the owner was leaving: the body is not
+                        # started during the teardown
+                        _close_unawaited(coro)
+                        done.set_exception(_busy(
+                            self, "its owner thread is leaving the loop, so the "
+                            "call was not started (issue #3444)"))
+                        return
+                    # registered here, not at the task's first step: a task
+                    # created in the iteration an interrupt ends has had none,
+                    # and the owner's settle must still see it
+                    task = loop.create_task(self._owner_drive(coro, done),
+                                            context=context)
+                    self._owner_tasks[task] = (coro, done)
+
+                try:
+                    loop.call_soon_threadsafe(submit)
+                except RuntimeError as exc:
+                    _close_unawaited(coro)
+                    raise _busy(self, f"its owner loop is closed ({exc})") from exc
+                grace = 5   # polls after the owner left, for the teardown's cancel
+                while True:
+                    try:
+                        return done.result(timeout=0.2)
+                    except concurrent.futures.TimeoutError:
+                        if self._owner_stop is not None:
+                            continue   # the owner idles, or settles on its way out
+                        grace -= 1
+                        if grace <= 0:
+                            done.cancel()
+                            gave_up = SessionError(
+                                f"{_turn_label(self)} did not finish its call: "
+                                "the owner thread left the session's loop while "
+                                "it was pending (issue #3444)", code="SESSION_BUSY")
+                            raise gave_up
+        except SessionError as exc:
+            if gave_up is not None and exc is not gave_up:
+                # the lend's own complaint: its borrower, the pending task,
+                # is still out there; the caller's answer is the give-up
+                raise gave_up from exc
+            raise
+
+    async def _owner_drive(self, coro, done: concurrent.futures.Future) -> None:
+        if done.cancelled():
+            _close_unawaited(coro)
+            return
+        result = failure = None
+        task = asyncio.current_task()
+        try:
+            with _SessionTurn(self):   # the lent turn, borrowed for the drive
+                self._own_host_trace()
+                result = await coro
+        except Exception as exc:  # noqa: BLE001 - handed to the waiting thread
+            failure = exc
+        except BaseException as exc:
+            # cancelled by `_close_loop`, or a SIGTERM raised into the body's
+            # frame on the main thread: the waiter is told, and the interrupt
+            # ends the owner's idle rather than sitting unretrieved on a task
+            failure = SessionError(
+                f"{_turn_label(self)} did not finish its call: the served "
+                f"session is shutting down ({type(exc).__name__}, issue #3444)",
+                code="SESSION_BUSY")
+            if (isinstance(exc, asyncio.CancelledError)
+                    or not self._end_owner_loop(exc)):
+                raise
+        finally:
+            self._owner_tasks.pop(task, None)
+            if not done.done():
+                if failure is None:
+                    done.set_result(result)
+                else:
+                    done.set_exception(failure)
 
     def _own_host_trace(self) -> None:
         """Route the host stubs' trace to THIS session's driver while it runs
@@ -1922,6 +2220,31 @@ class Session:
     @property
     def loaded(self) -> bool:
         return self._driver is not None
+
+    @property
+    def module(self):
+        """Issue #3614: the emitted module of the composition currently loaded,
+        for a host that must call a pure function of it by name (a rule written
+        in revl that decides whether a run may start) without reading a private
+        attribute.
+
+        - None before `load`, after a `load` that failed, and after any
+          teardown that resets the session (`unload`, `abort`, a resolved
+          `aclose`).
+        - After a live `swap` (so also `rollback` and `undo`) it is the module
+          of the composition now running; a swap that was rejected and rolled
+          back leaves the predecessor's composition (re-emitted after a
+          teardown, so a new object, not the pre-swap one).
+        - A completed `apply` replaces it with the module of the resulting
+          composition; an `apply` that rolled back leaves it untouched.
+        - Components an admitted turn adds are wired from a module of their own
+          and are not part of this one: it keeps the module of the last whole
+          composition loaded, swapped or applied.
+
+        A read handle: call its pure functions and its case classes; do not
+        mutate it. The session replaces the object on the next load or swap, so
+        read the property again rather than caching the module across them."""
+        return self._module
 
     def start_wall_clock(self) -> bool:
         """Issue #3440: drive the timer clock from the wall while this session
@@ -2900,7 +3223,8 @@ class Session:
         # aborted (it was made permanent — the swap-owner-scoping data-loss bug).
         self._install_session_owner(ir)
         try:
-            self._run(driver._load(ir, self._prepare_module(ir, plan.rendered)))
+            module = self._prepare_module(ir, plan.rendered)
+            self._run(driver._load(ir, module))
             # item 334 (EDGE 1): the POST-ACTIVATION HEALTH GATE. `driver._load`
             # returns WITHOUT raising for the two most likely candidate faults —
             # item 372 makes a mid-body FAILED activation "honest and observable"
@@ -2913,6 +3237,8 @@ class Session:
             # which routes to `_abort_swap` (revert to gen N, keep serving gen N).
             self._assert_successor_activated(ir, plan.pre_resolved,
                                              plan.pre_pending)
+            # issue #3614: the successor is the composition now running.
+            self._module = module
         except BaseException as exc:
             # item 372: the successor's activation did not complete — roll the
             # whole swap back to the predecessor (which activated cleanly) so the
@@ -3218,8 +3544,10 @@ class Session:
         self._install_session_owner(old_ir)
         try:
             rendered = self._render_cached(driver, old_ir)
-            self._run(driver._load(old_ir,
-                                   self._prepare_module(old_ir, rendered)))
+            module = self._prepare_module(old_ir, rendered)
+            self._run(driver._load(old_ir, module))
+            # issue #3614: the reloaded predecessor is the composition running.
+            self._module = module
         finally:
             driver.runtime.clear_session_owner()
         for name, info in pre.items():
@@ -4697,6 +5025,8 @@ class Session:
             }
 
         self.previous = None  # a completed apply is not a swap to roll back to
+        # issue #3614: the resulting composition is what runs now.
+        self._module = result_module
         # A completed apply is a new admitted generation, and its disclosure
         # provenance is the RESULTING composition: the live call/act ticket
         # reads `SESSION.origin`, so a body the apply installed or changed has
@@ -6242,6 +6572,14 @@ class Session:
             "disposables": driver.root.fiber._disposables.length,
             "disposablesBaseline": driver._baseline_disposables,
         }
+        # issue #3511: a child process group the shell table had to kill at
+        # its close is residue (killed already, named here). Present only when
+        # there is one, so a session that ran no command is byte-identical.
+        from ..stdlib_hosts import take_child_residue  # noqa: PLC0415
+        children = take_child_residue()
+        if children:
+            checks["children"] = False
+            detail["children"] = [dict(record, line=line) for record, line in children]
         unverified = self._check_host_resources(driver, checks, detail)
         driver.runtime.set_trace(None)
         report = {"noResidue": all(checks.values()) and not unverified,
@@ -6314,6 +6652,7 @@ class Session:
         # trace the measurement reads lives on the driver.
         self._seal_generation()
         self._driver = None
+        self._module = None  # issue #3614: no composition, no module
         self._close_loop()
         # issue #1720: a plain unload left the generation's WAL file open, and
         # the next `load` opens a new recorder and log, so every recorded load
@@ -6417,6 +6756,9 @@ class Session:
         # here — a halt is process-global and only an operator (or a fresh
         # process) lifts it, which is why `unload` under a halt still strands.
         self._halted = False
+        # a turn queued by a call that never drained belongs to the composition
+        # being torn down; it must not shape the next admission surface.
+        self._pending_admits = []
 
     # -- the per-turn admit+run crossing (roadmap item 330) ----------------
 
@@ -6469,16 +6811,23 @@ class Session:
                 "composition first, so the turn's crossings have a frame to "
                 "register into")
         profile = AdmissionProfile.untrusted_author(granted or ())
+        # the composition this turn is decided against: the running one widened
+        # by every turn already queued in this call, so two turns admitted in one
+        # call are checked against each other exactly as two admitted in separate
+        # calls are. Nothing is queued outside a call that drives the loop, and
+        # the surface is then the running composition itself.
+        surface = self._admission_surface()
         try:
-            turn_doc = compile_source(source, filename, manifest=self.ir,
+            turn_doc = compile_source(source, filename, manifest=surface,
                                       modules=modules, profile=profile)
         except RevlError as error:
             # the refusal is the repair signal — returned as a verdict, the
             # running composition untouched, never raised into the turn.
             return AdmitVerdict(False, message=str(error),
-                                code=getattr(error, "code", None))
+                                code=getattr(error, "code", None),
+                                plain=getattr(error, "plain", None))
 
-        running = {c["name"] for c in (self.ir or {}).get("components") or []}
+        running = {c["name"] for c in surface.get("components") or []}
         clash = sorted(c["name"] for c in turn_doc["components"]
                        if c["name"] in running)
         if clash:
@@ -6487,7 +6836,8 @@ class Session:
                 f"component(s) {', '.join(clash)}. An admitted turn composes "
                 f"granted providers into the running composition; it does not "
                 f"swap them (item 330 is additive-only — hot-swap is `revl_swap`, "
-                f"a separate, operator-gated verb)."))
+                f"a separate, operator-gated verb)."),
+                plain=_plain_sentence("G2", "replace", clash[0]))
 
         keys = tuple(k for c in turn_doc["components"]
                      for k in (c.get("provides") or {}))
@@ -6853,13 +7203,29 @@ class Session:
             sort_keys=True, separators=(",", ":"))
         return "sha256:" + hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
-    def _merged_turn_ir(self, turn_doc: dict) -> dict:
+    def _admission_surface(self) -> dict:
+        """The composition an admit is decided against: the running ir, widened in
+        order by each turn queued in this call and not yet wired (`admit` queues a
+        turn admitted from inside a live call and `_drain_pending_admits` wires
+        it when the call returns). With nothing queued this is `self.ir` itself.
+        Each queued turn was compiled over the surface before it, so the last
+        one's manifest already lists the base and every queued turn, and it is
+        the manifest the drain leaves on the session."""
+        surface = self.ir or {}
+        for queued, _bundle in self._pending_admits:
+            surface = self._merged_turn_ir(queued, base=surface)
+        return surface
+
+    def _merged_turn_ir(self, turn_doc: dict, *,
+                        base: dict | None = None) -> dict:
         """The composition that WILL be live once `turn_doc` is wired: the running
-        ir widened by the turn's components, services and externs, over the turn's
-        manifest (which already describes base + turn). A fresh dict over fresh
-        containers, so building it cannot mutate the running composition — a gate
-        that refuses leaves nothing behind."""
-        base = self.ir or {}
+        ir (or `base`, the running ir already widened by the turns queued ahead of
+        this one) widened by the turn's components, services and externs, over the
+        turn's manifest (which already describes base + turn). A fresh dict over
+        fresh containers, so building it cannot mutate the running composition — a
+        gate that refuses leaves nothing behind."""
+        if base is None:
+            base = self.ir or {}
         merged = dict(base)
         merged["components"] = list(base.get("components") or []) \
             + list(turn_doc.get("components") or [])
@@ -7010,9 +7376,24 @@ class Session:
         # the finally, so no later stray frame joins this session's registry.
         runtime_mod = driver.runtime
         runtime_mod.set_session_owner(self._owner)
+        # issue #3426: install this session's memory bound on the live module
+        # for the duration of the call, scoped exactly like the session owner
+        # above — one session drives at a time (issue #3380), so the
+        # module-level slot is safe, and it is restored in the finally whether
+        # the call returns or faults. A call whose builder would pass the
+        # bound raises the module's `_RevlMemoryBoundError` (a MemoryError)
+        # instead of allocating; a session with no bound configured leaves the
+        # slot at [None, None], and every check passes, exactly as before.
+        module = self._module
+        bound_slot = getattr(module, "_REVL_MEMORY_BOUND", None)
+        prev_bound = list(bound_slot) if bound_slot is not None else None
+        if bound_slot is not None:
+            bound_slot[:] = [self._max_text, self._max_list]
         try:
             result = self._run(invoke())
         finally:
+            if bound_slot is not None:
+                bound_slot[:] = prev_bound
             runtime_mod.clear_session_owner()
             if self.recorder is not None:
                 self.recorder.activation_origin()

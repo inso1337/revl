@@ -154,7 +154,8 @@ def test_the_index_and_the_reader_cannot_disagree(nothing_loaded):
 
 @pytest.mark.parametrize("symbol", ["list_sort", "str.rvl:trim", "Str.concat",
                                     "List.push", "Map.keys", "Int.div_trunc",
-                                    "builtin:Str.length"])
+                                    "builtin:Str.length", "Str.indexOf",
+                                    "Bytes.indexOf", "List.indexOf"])
 def test_a_stdlib_symbol_resolves_with_nothing_loaded(nothing_loaded, symbol):
     """Acceptance 2: a stdlib symbol resolves against the packaged `stdlib/`
     with no user buffer loaded — a bare name, a `<module>.rvl:Name`, or a base
