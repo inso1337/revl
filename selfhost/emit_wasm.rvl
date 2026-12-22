@@ -251,6 +251,15 @@ fn wd_of(widths: Map[Str, Str], n: Str) -> Str {
   return w
 }
 
+// `_declare_local`: record local `name` at wasm width `wd`. A wasm local has one
+// type, so a name bound at two widths on different paths is refused; the first
+// such conflict is kept under the `!conflict` key and named by `emit_function`.
+fn width_set(w: Map[Str, Str], name: Str, wd: Str) -> Map[Str, Str] {
+  let prev = map_get(w, name)
+  let clash = prev != "" && prev != wd && map_get(w, "!conflict") == ""
+  return clash ? w.set(name, wd).set("!conflict", `${name}:${prev}:${wd}`) : w.set(name, wd)
+}
+
 // Distinct from stdlib/str.rvl's rstrip imported with the UTF-8 encoder.
 fn wat_rstrip(s: Str) -> Str {
   var i = s.length()
@@ -439,7 +448,7 @@ fn scope_cdiv(s: Scope, lo: Int, hi: Int) -> Scope {
 // `node.values()` order) come before the ones under `key`.
 fn scope_at(s: Scope, node: Any, key: Str) -> Scope {
   var lo = s.cdiv
-  if (is_checked_form(value_str(value_field(node, "method")))) { lo = lo + 1 }
+  if (is_numbered(node)) { lo = lo + 1 }
   for (k of value_keys(node)) {
     if (k == key) { return scope_cdiv(s, lo, lo + count_cdivs(value_field(node, k))) }
     lo = lo + count_cdivs(value_field(node, k))
@@ -485,11 +494,21 @@ fn is_checked_form(m: Str) -> Bool {
       || m == "checked_div_euclid" || m == "checked_mod"
 }
 
-// The total-form calls under `node`, in pre-order (`_collect_cdiv_locals`).
+// A node that takes a function-wide id: a total-form call (`_collect_cdiv_locals`)
+// or a `match` (`_collect_match_locals`). Both reference passes walk the body in
+// the same pre-order, so one combined position list serves both counters: an
+// id is the rank of a node among the entries of its own family.
+fn is_numbered(node: Any) -> Bool {
+  if (value_kind(node) != "record") { return false }
+  if (is_checked_form(value_str(value_field(node, "method")))) { return true }
+  return node_kind(node) == "match"
+}
+
+// The numbered nodes under `node`, in pre-order.
 fn collect_cdivs(node: Any, acc: List[Any]) -> List[Any] {
   var a = acc
   let k = value_kind(node)
-  if (k == "record" && is_checked_form(value_str(value_field(node, "method")))) { a = a.push(node) }
+  if (is_numbered(node)) { a = a.push(node) }
   if (k == "record" || k == "list") {
     for (c of value_children(node)) { a = collect_cdivs(c, a) }
   }
@@ -522,9 +541,23 @@ fn node_sig(node: Any) -> Str {
 // the scope of a call starts at the call's own pre-order position. The id is
 // that position plus one; the structural check is the guard that a render path
 // which did not narrow is named instead of answered with a neighbour's locals.
-fn cdiv_id(node: Any, s: Scope) -> Int {
-  if (s.cdiv < s.cdiv_hi && s.cdivs[s.cdiv] == node_sig(node)) { return s.cdiv + 1 }
-  return 0
+fn cdiv_id(node: Any, s: Scope) -> Int { return numbered_rank(node, s, false) }
+
+// The reference's `msc_<id>` id of the `match` node `node` (`_match_counter`).
+fn match_id(node: Any, s: Scope) -> Int { return numbered_rank(node, s, true) }
+
+// The 1-based rank of `node` among the numbered nodes of its family (`matches`
+// picks the match family, told apart by the signature's leading `kind`, else the
+// total forms) up to its own position; 0 when the scope is not at `node`.
+fn numbered_rank(node: Any, s: Scope, matches: Bool) -> Int {
+  var r = 0
+  var j = 0
+  let placed = s.cdiv < s.cdiv_hi && s.cdivs[s.cdiv] == node_sig(node)
+  while (placed && j <= s.cdiv) {
+    if (s.cdivs[j].startsWith("{kind=\"match\"") == matches) { r = r + 1 }
+    j = j + 1
+  }
+  return r
 }
 
 // The total arithmetic forms (`_builtin_expr`'s `_CHECKED_ARITH` arm): both
@@ -694,9 +727,8 @@ fn record_type_of(node: Any, s: Scope, expected: Str) -> Str {
 // is the case's index stored as an i32 discriminant, and the payload is one
 // 8-byte slot (0 for a nullary case). This block mirrors the reference's
 // `_tagged_layout` / `_tag_of` / `_make_tagged` byte-for-byte for construction
-// (`Some`/`None`, `Ok`/`Err`, and user-variant cases); READING a cell (`match`,
-// `??`) mints match/scrutinee locals with their own header ordering and stays
-// out of this slice.
+// (`Some`/`None`, `Ok`/`Err`, and user-variant cases). READING a cell (`match`,
+// `??`) is the tagged-reads block beside `render_inner`.
 
 // One case of a tagged union: its name and payload type ("" = a nullary case).
 type TagCase = { name: Str, payload: Str }
@@ -784,9 +816,15 @@ fn list_type_of(node: Any, s: Scope, expected: Str) -> Str {
 // `_builtin_type` (subset): the surface type of a `builtin` method result. Only
 // the methods whose helpers live in the always-emitted preamble are covered;
 // `indexOf`/`split`/`join` (demand-pulled helpers) and the Map methods are out.
+// The reference's `_infer_type` refuses a total-form call by name
+// (`_builtin_type`: "unsupported builtin method"); `infer_val_ty` answers it with
+// a poison type spelled `!infer:<method>`, which the inferences over it pass on
+// and every site that infers names as `<<UNSUPPORTED-BUILTIN-TYPE:<method>>>`.
+
 fn builtin_type(node: Any, s: Scope) -> Str {
   let method = value_str(value_field(node, "method"))
   let tty = infer_val_ty(value_field(node, "target"), s)
+  if (is_checked_form(method) || tty.startsWith("!infer:")) { return tty.startsWith("!infer:") ? tty : `!infer:${method}` }
   if (method == "length") { return "Int" }
   if (method == "to_int" && tty == "Int32") { return "Int" }
   if (method == "to_int32") { return "Int32" }
@@ -831,8 +869,21 @@ fn infer_val_ty(node: Any, s: Scope) -> Str {
   if (value_str(value_field(node, "widen")) == "Float") { return "Float" }
   let k = node_kind(node)
   if (k == "if") { return infer_val_ty(value_field(node, "then"), s) }
+  // a match is typed by its first arm, inferred where the arm's payload binding
+  // is bound (`_infer_type`'s match arm)
+  if (k == "match" && value_list(value_field(node, "arms")).length() > 0) {
+    let arms = value_list(value_field(node, "arms"))
+    let st = infer_val_ty(value_field(node, "scrutinee"), s)
+    let layout = tagged_layout(s.rectypes, st)
+    return st.startsWith("!infer:") ? st : infer_val_ty(value_field(arms[0], "body"), arm_scope(s, arms[0], layout))
+  }
   if (k == "bin") {
     let op = node_op(node)
+    let lt = infer_val_ty(value_field(node, "left"), s)
+    if (op == "??") { return lt.startsWith("!infer:") ? lt : opt_payload(s.rectypes, lt) }
+    if (lt.startsWith("!infer:")) { return lt }
+    let rt = infer_val_ty(value_field(node, "right"), s)
+    if (rt.startsWith("!infer:")) { return rt }
     if (op == "/") { return "Float" }
     if (op == "+" || op == "-" || op == "*" || op == "%") {
       let left = infer_val_ty(value_field(node, "left"), s)
@@ -871,7 +922,7 @@ fn infer_val_ty(node: Any, s: Scope) -> Str {
         let it = infer_val_ty(args[0], s)
         if (it != "") { inner = it }
       }
-      return "Opt[".concat(inner).concat("]")
+      return inner.startsWith("!infer:") ? inner : "Opt[".concat(inner).concat("]")
     }
     let sig = function_sig(value_str(value_field(callee, "name")), s)
     return value_str(value_field(sig, "returns"))
@@ -1036,6 +1087,18 @@ fn expr_max_depth(node: Any, base: Int) -> Int {
       let pair = value_list(part)
       if (value_str(pair[0]) == "expr") { m = max_i(m, expr_max_depth(pair[1], base)) }
     }
+    return m
+  }
+  // `??` holds its Opt cell in the scratch at `base`; both sides lower one
+  // level deeper. A `match` acquires nothing: its scratch is its own `msc_<id>`.
+  if (k == "bin" && node_op(node) == "??") {
+    let l = expr_max_depth(value_field(node, "left"), base + 1)
+    let r = expr_max_depth(value_field(node, "right"), base + 1)
+    return max_i(base, max_i(l, r))
+  }
+  if (k == "match") {
+    var m = expr_max_depth(value_field(node, "scrutinee"), base)
+    for (arm of value_list(value_field(node, "arms"))) { m = max_i(m, expr_max_depth(value_field(arm, "body"), base)) }
     return m
   }
   if (k == "bin") {
@@ -1251,11 +1314,13 @@ fn float_instr(op: Str) -> Str {
 
 fn render_bin(node: Any, s: Scope, depth: Int) -> WExpr {
   let op = node_op(node)
-  if (op == "??") { return { wat: "<<UNSUPPORTED-coalesce>>", ty: "" } }
+  if (op == "??") { return render_coalesce(node, s, depth) }
   let ln = value_field(node, "left")
   let rn = value_field(node, "right")
   let lty = infer_val_ty(ln, s)
   let rty = infer_val_ty(rn, s)
+  let bad = lty.startsWith("!infer:") ? lty : rty
+  if (bad.startsWith("!infer:")) { return { wat: `<<UNSUPPORTED-BUILTIN-TYPE:${bad.slice(7, bad.length())}>>`, ty: "" } }
   if (lty == "Str" && rty == "Str" && (op == "+" || op == "==" || op == "!=" || op == "===" || op == "!==")) {
     let left = render_expr(ln, scope_at(s, node, "left"), "Str", depth)
     let right = render_expr(rn, scope_at(s, node, "right"), "Str", depth)
@@ -1639,6 +1704,141 @@ fn render_interp(node: Any, s: Scope, depth: Int) -> WExpr {
       (call ${helper})`, ty: "Str" }
 }
 
+// ================================================= tagged reads (`match`, `??`)
+// `_opt_payload`: the `Some` payload type of an `Opt[T]` ("" when `ty` is not an
+// Opt-shaped tagged union).
+fn opt_payload(rectypes: Any, ty: Str) -> Str {
+  let layout = tagged_layout(rectypes, ty)
+  let opt = layout.length() == 2 && layout[0].name == "None" && layout[1].name == "Some"
+  return opt ? layout[1].payload : ""
+}
+
+// The type an arm's payload binding reads at: its own annotation, else what the
+// scrutinee's layout carries for the case, else Int (a slot is always written
+// as a whole i64, so the full-width read returns what was stored).
+fn arm_payload_ty(arm: Any, layout: List[TagCase]) -> Str {
+  let given = value_str(value_field(arm, "payload_type"))
+  let known = given != "" && given != "Any"
+  let pty = known ? given : payload_ty_of(layout, value_str(value_field(arm, "pattern")))
+  return pty == "" || pty == "Any" ? "Int" : pty
+}
+
+// `_match_expr.arm_scope`: the arm's body sees its payload binding as `l_<bind>`.
+fn arm_scope(s: Scope, arm: Any, layout: List[TagCase]) -> Scope {
+  let bind = value_str(value_field(arm, "bind"))
+  if (bind == "") { return s }
+  return scope_bind(s, bind, `(local.get $l_${bind})`, arm_payload_ty(arm, layout))
+}
+
+// `_nullish_expr`: `a ?? b` reads the Opt cell's tag (Some = 1) and takes the
+// payload slot, else the default. The cell is held in the scratch at `depth`, so
+// both sides lower one level deeper.
+fn render_coalesce(node: Any, s: Scope, depth: Int) -> WExpr {
+  let ln = value_field(node, "left")
+  let lty = infer_val_ty(ln, s)
+  if (lty.startsWith("!infer:")) { return { wat: `<<UNSUPPORTED-BUILTIN-TYPE:${lty.slice(7, lty.length())}>>`, ty: "" } }
+  let pty = opt_payload(s.rectypes, lty)
+  let tmp = tmp_name(s.tmp, depth)
+  let left = render_expr(ln, scope_at(s, node, "left"), lty, depth + 1)
+  let right = render_expr(value_field(node, "right"), scope_at(s, node, "right"), pty, depth + 1)
+  // the frontend types `??` (an Opt on the left, a default of its payload type)
+  if (pty == "" || right.ty != pty) { return { wat: `<<UNSUPPORTED-coalesce:${lty}:${right.ty}>>`, ty: "" } }
+  let payload = slot_load(`(i32.add (local.get $${tmp}) (i32.const 8))`, pty)
+  let nl = newline()
+  let isSome = `(i32.eq (i32.load (local.get $${tmp})) (i32.const 1))`
+  return { wat: `${left.wat}${nl}      (local.set $${tmp})${nl}      (if (result ${wty(pty)})${nl}        ${isSome}${nl}        (then ${payload})${nl}        (else ${right.wat}))`, ty: pty }
+}
+
+// One arm's value, preceded by the load of its payload binding.
+fn match_arm(node: Any, s: Scope, i: Int, layout: List[TagCase], mloc: Str, rty: Str, depth: Int) -> Str {
+  let arm = value_list(value_field(node, "arms"))[i]
+  let inner = arm_scope(scope_item(s, node, "arms", i), arm, layout)
+  let v = render_expr(value_field(arm, "body"), scope_at(inner, arm, "body"), rty, depth)
+  if (wty(v.ty) != wty(rty)) { return `<<UNSUPPORTED-MATCH-ARM-WIDTH:${v.ty}>>` }
+  let bind = value_str(value_field(arm, "bind"))
+  if (bind == "") { return v.wat }
+  let payload = slot_load(`(i32.add (local.get $${mloc}) (i32.const 8))`, map_get(inner.types, bind))
+  return `(local.set $l_${bind} ${payload})${newline()}      ${v.wat}`
+}
+
+// `_match_expr`: the scrutinee cell goes to its own `msc_<id>` local, then a
+// nested `(if (result W))` chain tests each non-wildcard arm's tag in source
+// order; the first wildcard arm (else `unreachable`) closes the chain.
+fn render_match(node: Any, s: Scope, expected: Str, depth: Int) -> WExpr {
+  let id = match_id(node, s)
+  let scrut = render_expr(value_field(node, "scrutinee"), scope_at(s, node, "scrutinee"), "", depth)
+  let layout = tagged_layout(s.rectypes, scrut.ty)
+  // the frontend types the scrutinee; an id of 0 is a render path that did not
+  // narrow the scope to this node, named rather than given a neighbour's local
+  if (id == 0 || layout.length() == 0) { return { wat: `<<UNSUPPORTED-MATCH:${num_str(id)}:${scrut.ty}>>`, ty: "" } }
+  let mloc = `msc_${num_str(id)}`
+  let arms = value_list(value_field(node, "arms"))
+  var rty = expected
+  if (rty == "" && arms.length() > 0) {
+    rty = infer_val_ty(value_field(arms[0], "body"), arm_scope(s, arms[0], layout))
+  }
+  let nl = newline()
+  var chain = "(unreachable)"
+  var i = arms.length() - 1
+  while (i >= 0) {
+    if (value_str(value_field(arms[i], "pattern")) == "_") { chain = match_arm(node, s, i, layout, mloc, rty, depth) }
+    i = i - 1
+  }
+  i = arms.length() - 1
+  while (i >= 0) {
+    let pat = value_str(value_field(arms[i], "pattern"))
+    if (pat != "_") {
+      let cond = `(i32.eq (i32.load (local.get $${mloc})) (i32.const ${num_str(tag_of(layout, pat))}))`
+      let body = match_arm(node, s, i, layout, mloc, rty, depth)
+      chain = `(if (result ${wty(rty)})${nl}        ${cond}${nl}        (then ${body})${nl}        (else ${chain}))`
+    }
+    i = i - 1
+  }
+  return { wat: `${scrut.wat}${nl}      (local.set $${mloc})${nl}      ${chain}`, ty: rty }
+}
+
+// The widths of the `l_<bind>` locals the matches of one statement's own
+// expressions bind (the reference records them through `_declare_local` while
+// lowering an arm). Nested statement blocks are walked by their own `emit_stmts`.
+fn match_bind_widths(node: Any, s: Scope, w: Map[Str, Str]) -> Map[Str, Str] {
+  var acc = w
+  let k = value_kind(node)
+  if (k == "list") {
+    for (c of value_children(node)) { acc = match_bind_widths(c, s, acc) }
+    return acc
+  }
+  if (k != "record") { return acc }
+  if (node_kind(node) == "match") {
+    let layout = tagged_layout(s.rectypes, infer_val_ty(value_field(node, "scrutinee"), s))
+    acc = match_bind_widths(value_field(node, "scrutinee"), s, acc)
+    for (arm of value_list(value_field(node, "arms"))) {
+      let inner = arm_scope(s, arm, layout)
+      let bind = value_str(value_field(arm, "bind"))
+      if (bind != "") { acc = width_set(acc, `l_${bind}`, wty(map_get(inner.types, bind))) }
+      acc = match_bind_widths(value_field(arm, "body"), inner, acc)
+    }
+    return acc
+  }
+  for (c of value_children(node)) { acc = match_bind_widths(c, s, acc) }
+  return acc
+}
+
+// Every payload-binding name of every match under `node`.
+fn match_binds(node: Any, acc: List[Str]) -> List[Str] {
+  var a = acc
+  let k = value_kind(node)
+  if (k == "record" && node_kind(node) == "match") {
+    for (arm of value_list(value_field(node, "arms"))) {
+      let bind = value_str(value_field(arm, "bind"))
+      if (bind != "") { a = a.push(bind) }
+    }
+  }
+  if (k == "record" || k == "list") {
+    for (c of value_children(node)) { a = match_binds(c, a) }
+  }
+  return a
+}
+
 fn render_inner(node: Any, s: Scope, expected: Str, depth: Int) -> WExpr {
   let k = node_kind(node)
   if (k == "lit") {
@@ -1700,6 +1900,7 @@ fn render_inner(node: Any, s: Scope, expected: Str, depth: Int) -> WExpr {
   if (k == "builtin") { return render_builtin(node, s, expected, depth) }
   if (k == "adt") { return render_adt(node, s, expected, depth) }
   if (k == "if") { return render_if(node, s, expected, depth) }
+  if (k == "match") { return render_match(node, s, expected, depth) }
   return { wat: `<<UNSUPPORTED-EXPR:${k}>>`, ty: "" }
 }
 
@@ -1731,6 +1932,12 @@ fn emit_stmts(nodes: List[Any], s: Scope, widths: Map[Str, Str], rty: Str, loopc
   var cd = s.cdiv
   for (n of nodes) {
     let cn = count_cdivs(n)
+    // a statement's own expressions are its record-valued fields; its nested
+    // blocks are lists, walked when `emit_stmt` lowers them
+    for (key of value_keys(n)) {
+      let v = value_field(n, key)
+      if (value_kind(v) == "record") { w = match_bind_widths(v, sc, w) }
+    }
     let r = emit_stmt(n, scope_cdiv(sc, cd, cd + cn), w, rty, lc, bk, lctx)
     cd = cd + cn
     lines = lines.concat(r.lines)
@@ -1759,10 +1966,13 @@ fn emit_stmt(node: Any, s: Scope, widths: Map[Str, Str], rty: Str, loopc: Int,
     var value_ty = ""
     if (step == "let") { value_ty = infer_val_ty(valnode, s) }
     else { value_ty = map_get(s.types, name) }
+    if (value_ty.startsWith("!infer:")) {
+      return { lines: [`<<UNSUPPORTED-BUILTIN-TYPE:${value_ty.slice(7, value_ty.length())}>>`], scope: scope_bind(s, name, `(local.get $l_${name})`, ""), widths: widths, loop: loopc, brk: brkc }
+    }
     // The inferred/declared type is the `expected` the renderer needs to pin a
     // list/record literal (the reference passes `value_ty` as `expected`).
     let value = render_expr(valnode, scope_at(s, node, "value"), value_ty, 0)
-    let nw = widths.set(`l_${name}`, wty(value_ty))
+    let nw = width_set(widths, `l_${name}`, wty(value_ty))
     var out = [value.wat, `(local.set $l_${name})`]
     let ns = scope_bind(s, name, `(local.get $l_${name})`, value_ty)
     return { lines: out, scope: ns, widths: nw, loop: loopc, brk: brkc }
@@ -1840,7 +2050,7 @@ fn emit_stmt(node: Any, s: Scope, widths: Map[Str, Str], rty: Str, loopc: Int,
     let elem = list_elem(iter_ty)
     let bind = value_str(value_field(node, "bind"))
     let it = render_expr(value_field(node, "iterable"), scope_at(s, node, "iterable"), iter_ty, 0)
-    let w1 = widths.set(`l_${bind}`, wty(elem))
+    let w1 = width_set(widths, `l_${bind}`, wty(elem))
     let bscope = scope_bind(s, bind, `(local.get $l_${bind})`, elem)
     let body = value_list(value_field(node, "body"))
     let ptr = `for_ptr_${num_str(n)}`
@@ -2044,12 +2254,21 @@ fn emit_function(fnode: Any, strs: Map[Str, Str], rectypes: Any, functions: List
       scope = scope_bind(scope, nm, `(local.get $l_${nm})`, "")
     }
   }
+  // a match payload binding no `let`/`assign` already declares, sorted
+  for (bn of list_sort(list_dedup(match_binds(value_field(fnode, "body"), [])))) {
+    if (!list_contains(names, bn)) { localOrder = localOrder.push(`l_${bn}`) }
+  }
   // each call's i64 operand scratch (plus the computed value for the
   // arithmetic forms), after the `l_<name>` locals as the reference declares
   // them (`_declare_local(.., "Int", ..)` makes them i64)
   var wempty: Map[Str, Str] = Map.empty()
   var ci = 1
+  var mscs = []
   for (c of cdnodes) {
+    if (node_kind(c) == "match") {
+      mscs = mscs.push(`msc_${num_str(mscs.length() + 1)}`)
+      continue
+    }
     var names3 = [`cdiv_${num_str(ci)}_a`, `cdiv_${num_str(ci)}_b`]
     if (is_checked_arith(value_str(value_field(c, "method")))) { names3 = names3.push(`cdiv_${num_str(ci)}_r`) }
     for (cn of names3) {
@@ -2058,6 +2277,8 @@ fn emit_function(fnode: Any, strs: Map[Str, Str], rectypes: Any, functions: List
     }
     ci = ci + 1
   }
+  // one scrutinee pointer per match, sorted as text (`msc_10` before `msc_2`)
+  localOrder = localOrder.concat(list_sort(mscs))
   // `for`-loop cursor triples, in loop-id order (`_for_temps`): the reference
   // declares them after the `l_<name>` locals and before the base scratch. Ids
   // run 1..N over the fors in pre-order, exactly the order `emit_stmt` assigns.
@@ -2084,6 +2305,8 @@ fn emit_function(fnode: Any, strs: Map[Str, Str], rectypes: Any, functions: List
 
   let r = emit_stmts(body, scope, wempty, return_ty, 0, 0, no_loop())
   var bodyLines = r.lines
+  let conflict = map_get(r.widths, "!conflict")
+  if (conflict != "") { bodyLines = [`<<UNSUPPORTED-LOCAL-WIDTH:${conflict}>>`].concat(bodyLines) }
   var lastStep = ""
   if (body.length() > 0) { lastStep = value_str(value_field(body[body.length() - 1], "step")) }
   if (bodyLines.length() > 0 && return_ty != "Unit" && return_ty != "" && lastStep != "return" && diverges(body)) {

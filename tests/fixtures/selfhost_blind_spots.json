@@ -296,15 +296,15 @@
   },
   "wasm": {
     "blind": {
-      "Tagged reads are explicitly deferred: coalescing and match require tag/payload loads and arm binding. WASM tagged construction is covered; it does not implement the match wildcard/Any-payload inference paths.": [
-        "op=??"
-      ],
       "parser._CANONICAL_OPS rewrites source ===/!== to ==/!= before typed IR. Compatibility aliases remain in cmp_suffix, but canonical source equality already exercises ==/!=.": [
         "op=!==",
         "op===="
       ]
     },
     "unported": {
+      "A match arm whose payload annotation is Any (an inferred Result[Any, Any]) reads at the scrutinee layout's payload type. Typed source arms carry their payload type, so no corpus document reaches the fallback.": [
+        "payload_type=Any"
+      ],
       "Inline arrow/capture lowering is explicitly deferred by the selfhost oracle, and escaping function values/declared function-type signatures are refused by the WASM MVP reference. The kind=fn spelling also serves legacy component calls, unlike canonical v3 callee nodes.": [
         "kind=arrow",
         "kind=fn"
@@ -367,11 +367,6 @@
         "method=remove",
         "method=set",
         "method=size"
-      ],
-      "Tagged reads are explicitly deferred: coalescing and match require tag/payload loads and arm binding. WASM tagged construction is covered; it does not implement the match wildcard/Any-payload inference paths.": [
-        "kind=match",
-        "pattern=_",
-        "payload_type=Any"
       ],
       "The WASM reference explicitly rejects optional field/call chaining. Plain records/field reads and Opt construction are covered but do not provide these operations.": [
         "kind=optcall",

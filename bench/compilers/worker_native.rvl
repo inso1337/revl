@@ -1,0 +1,25 @@
+// The part of bench/compilers/worker.rvl that builds on the native tiers.
+//
+// selfhost/compile.rvl does not emit to rust (tools/selfhost_compile_matrix.json),
+// so the native worker composes the stages that do: the lexer, lower.rvl and
+// the rust emitter. Its e2e_rust is compile.rvl's compile_to for the rust tier,
+// spelled out: admit, lower, parse the IR, emit. Stages it lacks answer
+// UNSUPPORTED_STAGE and are reported as not measured.
+use "../../selfhost/lower.rvl" { admit_src, lower_to_ir_at }
+use "../../selfhost/lexer.rvl" { lex_src }
+use "../../selfhost/emit_rust.rvl" { emit_rust_src }
+use "../../stdlib/json.rvl" { json_parse }
+
+pub fn drive(stage: Str, input: Str, path: Str) -> Str {
+  if (stage == "none") { return "" }
+  if (stage == "lex") { return `${lex_src(input).length()}` }
+  if (stage == "check") { return admit_src(input) }
+  if (stage == "lower") { return lower_to_ir_at(input, path) }
+  if (stage == "emit_rust") { return emit_rust_src(json_parse(input)) }
+  if (stage == "e2e_rust") {
+    let verdict = admit_src(input)
+    if (verdict != "") { return `REFUSED|${verdict}` }
+    return emit_rust_src(json_parse(lower_to_ir_at(input, path)))
+  }
+  return `UNSUPPORTED_STAGE|${stage}`
+}

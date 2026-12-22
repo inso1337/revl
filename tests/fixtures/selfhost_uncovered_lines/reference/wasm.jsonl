@@ -50,10 +50,6 @@
 
 ["function", "item-459-f6-refuse-bodyless-extern-states-by", "_V3Emitter._refuse_bodyless_extern", 3, 3]
 
-["reason", "one-refusal-no-corpus-document-can-carry-the", "One refusal no corpus document can carry: the raise in `_declare_local` that rejects rebinding one emitted local name at incompatible WASM widths. Valid typed source locals retain their declared width, so a document the reference emits never reaches it, and a document that does reach it is refused, so it has no bytes for the oracle to hold."]
-
-["function", "one-refusal-no-corpus-document-can-carry-the", "_V3Emitter._declare_local", 1, 1]
-
 ["reason", "only-the-negative-lookup-for-a-nonvariant-non", "Only the negative lookup for a nonvariant, non-Opt/Result type remains. The no-expected-type lookup is covered by bare Some; typed tagged constructors supply a valid tagged layout."]
 
 ["function", "only-the-negative-lookup-for-a-nonvariant-non", "_V3Emitter._tagged_layout", 1, 1]
@@ -82,7 +78,7 @@
 
 ["reason", "remaining-arms-cover-explicitly-deferred-coalescing-float-op", "Remaining arms cover deferred coalescing, invalid/void operand refusals, and legacy List +. Float numeric operations are now covered by float_scalar.rvl. The frontend rejects List + (only numeric or Str +). Item 458 short-circuit lowering is reached by shortcircuit.rvl and arith.rvl; its void-operand refusal stays unrun."]
 
-["function", "remaining-arms-cover-explicitly-deferred-coalescing-float-op", "_V3Emitter._bin_expr", 19, 19]
+["function", "remaining-arms-cover-explicitly-deferred-coalescing-float-op", "_V3Emitter._bin_expr", 18, 18]
 
 ["reason", "remaining-assembly-paths-detect-in-file-test-name", "Remaining assembly paths detect in-file test name collisions, emit tests/externs/missing-body comments, and append other demand-driven helpers such as indexOf/split/join. Float formatting and k-ary concatenation are now covered."]
 
@@ -92,7 +88,7 @@
 
 ["function", "remaining-branches-are-checked-division-indexof-split-join", "_V3Emitter._builtin_expr", 60, 60]
 
-["function", "remaining-branches-are-checked-division-indexof-split-join", "_V3Emitter._builtin_type", 27, 27]
+["function", "remaining-branches-are-checked-division-indexof-split-join", "_V3Emitter._builtin_type", 26, 26]
 
 ["reason", "remaining-branches-capture-deferred-arrow-valued-lets-or", "Remaining branches capture deferred arrow-valued lets or reject undeclared assignment, void binding, bare typed return, loop control outside a loop and unknown steps. Ordinary loops and scalar/local statements are covered."]
 
@@ -122,7 +118,7 @@
 
 ["reason", "remaining-expression-paths-are-malformed-unbound-unsupported", "Remaining expression paths are malformed/unbound/unsupported literals, component-injected __wat, tagged reads, and explicit refusals of escaping arrow values, Map, optional chaining and record update."]
 
-["function", "remaining-expression-paths-are-malformed-unbound-unsupported", "_V3Emitter._expr", 14, 14]
+["function", "remaining-expression-paths-are-malformed-unbound-unsupported", "_V3Emitter._expr", 12, 12]
 
 ["reason", "remaining-fallback-declines-folding-when-textual-constant-wi", "Remaining fallback declines folding when textual constant width disagrees with the typed operand width; canonical rendering and widening select matching widths before this call."]
 
@@ -136,9 +132,9 @@
 
 ["function", "remaining-generation-uniquing-of-in-file-test-export", "test_export_names", 10, 10]
 
-["reason", "remaining-inference-includes-deferred-coalescing-interpolati", "Remaining inference includes deferred coalescing/match/component __wat, legacy List + and Str index rejected by today's frontend, and malformed/unbound/unsupported kinds and type errors. Float and interpolation inference are now covered."]
+["reason", "remaining-inference-includes-deferred-coalescing-interpolati", "Remaining inference includes component __wat, legacy List + and Str index rejected by today's frontend, and malformed/unbound/unsupported kinds and type errors. Float, interpolation, match and ?? inference are covered."]
 
-["function", "remaining-inference-includes-deferred-coalescing-interpolati", "_V3Emitter._infer_type", 35, 35]
+["function", "remaining-inference-includes-deferred-coalescing-interpolati", "_V3Emitter._infer_type", 22, 22]
 
 ["reason", "remaining-literal-pool-branches-collect-checked-division-err", "Remaining literal-pool branches collect checked-division error text and legacy-format text. Interpolation segments and UTF-8 pool offsets are now covered; format is component vocabulary. Checked quotient forms carry two Err reasons."]
 
@@ -254,25 +250,21 @@
 
 ["function", "rendering-a-wasm-bodied-extern-as-a-real", "_emit_extern_func", 19, 19]
 
-["reason", "residual-declarations-allocate-locals-for-deferred-match-bin", "Residual declarations allocate locals for deferred match bindings/scrutinees and inline arrows; test_mode appends its success result. The empty non-Unit body fallback is a defensive path: frontend return checking rejects such functions. Empty Unit source is covered and emits nop, not unreachable."]
+["reason", "residual-declarations-allocate-locals-for-deferred-match-bin", "Residual declarations allocate locals for inline arrows; test_mode appends its success result. The empty non-Unit body fallback is a defensive path: frontend return checking rejects such functions. Empty Unit source is covered and emits nop, not unreachable."]
 
-["function", "residual-declarations-allocate-locals-for-deferred-match-bin", "_V3Emitter._emit_function", 6, 6]
+["function", "residual-declarations-allocate-locals-for-deferred-match-bin", "_V3Emitter._emit_function", 3, 3]
 
-["reason", "tagged-value-reads-match-scrutinee-payload-temporaries-per", "Tagged-value reads: match scrutinee/payload temporaries, per-arm binding/result blocks and Opt coalescing payload selection. The port constructs tagged values but explicitly defers match and ?? reads; construction coverage does not imply these helpers are ported."]
+["reason", "tagged-value-reads-match-scrutinee-payload-temporaries-per", "Tagged-value reads (match, ??) are ported and in the corpus (tagged_reads.rvl). What remains are refusals the frontend makes unreachable: a match scrutinee that is not a tagged union, an Any arm payload falling back to the layout, and `??` on a non-Opt left operand."]
 
-["function", "tagged-value-reads-match-scrutinee-payload-temporaries-per", "_V3Emitter._collect_match_locals", 6, 6]
+["function", "tagged-value-reads-match-scrutinee-payload-temporaries-per", "_V3Emitter._match_expr", 1, 1]
 
-["function", "tagged-value-reads-match-scrutinee-payload-temporaries-per", "_V3Emitter._match_expr", 16, 16]
+["function", "tagged-value-reads-match-scrutinee-payload-temporaries-per", "_V3Emitter._match_expr.arm_scope", 2, 2]
 
-["function", "tagged-value-reads-match-scrutinee-payload-temporaries-per", "_V3Emitter._match_expr.arm_body", 13, 13]
+["function", "tagged-value-reads-match-scrutinee-payload-temporaries-per", "_V3Emitter._nullish_expr", 1, 1]
 
-["function", "tagged-value-reads-match-scrutinee-payload-temporaries-per", "_V3Emitter._match_expr.arm_scope", 15, 15]
+["function", "tagged-value-reads-match-scrutinee-payload-temporaries-per", "_V3Emitter._nullish_type", 1, 1]
 
-["function", "tagged-value-reads-match-scrutinee-payload-temporaries-per", "_V3Emitter._nullish_expr", 15, 15]
-
-["function", "tagged-value-reads-match-scrutinee-payload-temporaries-per", "_V3Emitter._nullish_type", 4, 4]
-
-["function", "tagged-value-reads-match-scrutinee-payload-temporaries-per", "_V3Emitter._opt_payload", 4, 4]
+["function", "tagged-value-reads-match-scrutinee-payload-temporaries-per", "_V3Emitter._opt_payload", 1, 1]
 
 ["reason", "the-demand-pulled-helper-preambles-emitted-only-for", "the demand-pulled helper preambles: emitted only for a document that reaches them, and the corpus reaches few."]
 

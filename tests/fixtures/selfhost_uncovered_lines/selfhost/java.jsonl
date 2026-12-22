@@ -8,6 +8,20 @@
 
 ["function", "issue-1512-the-port-of-the-reference-method-name-service-par", "service_param_type", 1, 1]
 
+["reason", "partially-exercised-the-corpus-does-call-this-function", "Issue #3144: `pin_record_targets` and its walk (`pin_expr`, `pin_stmt`, `pin_handed`), the port of the reference's `_pin_record_targets`. tests/fixtures/emit_java_corpus/record_targets*.rvl reach the returned, argument, pushed, nested-field, let-bound, assigned and sibling-block hand-ons, and identical literal text bound for different records. The statements left are the same arms the reference half records under this issue: a body whose hand-ons do not settle, a variant payload, `match` and arrow bodies, a list literal under a declared element type, a `let` pattern and a local handed on to two records."]
+
+["function", "partially-exercised-the-corpus-does-call-this-function", "pin_elem", 1, 1]
+
+["function", "partially-exercised-the-corpus-does-call-this-function", "pin_expr", 4, 4]
+
+["function", "partially-exercised-the-corpus-does-call-this-function", "pin_handed", 1, 1]
+
+["function", "partially-exercised-the-corpus-does-call-this-function", "pin_handed_as", 1, 1]
+
+["function", "partially-exercised-the-corpus-does-call-this-function", "pin_record_targets", 1, 1]
+
+["function", "partially-exercised-the-corpus-does-call-this-function", "pin_stmt", 8, 8]
+
 ["reason", "selfhost-emit-java-rvl-bind-type-the-empty", "selfhost/emit_java.rvl::bind_type: The empty Map surface branch cannot occur: component_map_values always supplies at least Str. Remaining record/list/scalar inference requires nonhost let-effect, explicitly excluded by body_step_supported."]
 
 ["function", "selfhost-emit-java-rvl-bind-type-the-empty", "bind_type", 27, 27]
@@ -130,7 +144,7 @@
 
 ["reason", "selfhost-emit-java-rvl-map-value-expr-type", "selfhost/emit_java.rvl::map_value_expr_type: An absent named function can be an extern (deferred). Compatibility callee.field req calls are not canonical target/method IR. Missing typed node/config/record/ctx data and null values cannot arise on valid admitted calls; supported host Map data cases are covered, the builtin arm included since item 429's java blind-spot closure (tests/fixtures/emit_java_corpus/map_inference_builtins.rvl)."]
 
-["function", "selfhost-emit-java-rvl-map-value-expr-type", "map_value_expr_type", 16, 16]
+["function", "selfhost-emit-java-rvl-map-value-expr-type", "map_value_expr_type", 14, 14]
 
 ["reason", "selfhost-emit-java-rvl-match-expr-only-nonexhaustive", "selfhost/emit_java.rvl::match_expr: Only nonexhaustive user-variant default generation remains. lower.py rejects nonexhaustive source matches; ignored binds, exhaustive cases and wildcard defaults are covered."]
 
@@ -155,10 +169,6 @@
 ["reason", "selfhost-emit-java-rvl-newline-the-emitted-python", "selfhost/emit_java.rvl::newline: The emitted Python definition has zero Name-call sites; the newline constant is inlined into every production caller. Its retained wrapper is unreachable from emit_src."]
 
 ["function", "selfhost-emit-java-rvl-newline-the-emitted-python", "newline", 1, 1]
-
-["reason", "selfhost-emit-java-rvl-node-ref-name-residual", "selfhost/emit_java.rvl::node_ref_name: Residual name-field fallback handles pure kind=var nodes. Host Map inference runs on component-lowered names with id fields; pure/value Map inference and arrow-local names are the explicitly deferred paths that would require the alternate name spelling."]
-
-["function", "selfhost-emit-java-rvl-node-ref-name-residual", "node_ref_name", 1, 1]
 
 ["reason", "selfhost-emit-java-rvl-opt-arm-body-only", "selfhost/emit_java.rvl::opt_arm_body: Only missing-arm empty text remains. Frontend exhaustiveness checks require Some/None or a wildcard, so valid Optional matches always supply the requested arm."]
 
