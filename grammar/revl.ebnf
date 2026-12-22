@@ -47,7 +47,7 @@ r_fn_stmt = r__fn_stmt ;
 r__reach_clause = "(" "confined" ":" ident ")" ;
 r__idempotency_key_clause = "(" "key" ":" ident ")" ;
 r__reaches_clause = "reaches" "[" { ("*" | ident { "." ident } r__capability_params) [ "," ] } "]" ;
-r_lifecycle_stmt = "load" ident [ "with" "{" { r__name ":" r_pure_expr [ "," ] } "}" ] | "unload" ident | ("let" | "var") ident "=" r__call_stmt | r__call_stmt | "advance" r__advance_duration_ms | "abort" | "assert" "no_residue" | "assert" r_pure_expr ;
+r_lifecycle_stmt = "load" r__load_stmt | ("let" | "var") ident "=" "load" r__load_stmt | ("let" | "var") ident "=" r__call_stmt | "unload" ident | r__call_stmt | "advance" r__advance_duration_ms | "abort" | "assert" "no_residue" | "assert" r_pure_expr ;
 r__reject_lifecycle_stmt_here = "" ;
 r_literal = "-" int | int | float | string | "true" | "false" | "null" ;
 r__expect_word__opsb1d6b9 = ident ;
@@ -94,6 +94,7 @@ r_record_literal = "{" { r__record_key_name ":" ("[" { r_literal [ "," ] } "]" |
 r_provide = "provide" r__provision_key "{" { [ "async" ] "fn" ident "(" { r__name [ ":" r_type_ ] [ "," ] } ")" [ "->" r_type_ ] ("=" r__reject_equals_block_body r_pure_expr | "{" { r__skip_semis r_stmt__in_method_on } r__skip_semis "}") } "}" ;
 r__ternary = r__ternary_body ;
 r__fn_stmt = ("let" | "var") r__record_pattern "=" r_pure_expr | ("let" | "var") r__list_pattern "=" r_pure_expr | ("let" | "var") ident [ ":" r_type_ ] "=" r_pure_expr | "return" [ r_pure_expr ] | r_if_stmt | r_while_stmt | r_for_stmt | "assert" r_pure_expr | r__loop_control_stmt | ident ("=" | ("+" | "-" | "*" | "/" | "%") "=") r_pure_expr | r_pure_expr ;
+r__load_stmt = ident [ "with" "{" { r__name ":" r_pure_expr [ "," ] } "}" ] [ "refused" ] ;
 r__call_stmt = "call" r__provision_key "." ident "(" { r_pure_expr [ "," ] } ")" ;
 r__advance_duration_ms = int ("d" | "h" | "m" | "ms" | "s") ;
 r__expect_word__ops62a8d8 = ident ;
