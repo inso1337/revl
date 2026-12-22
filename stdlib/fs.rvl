@@ -98,8 +98,8 @@
 //       The content reads (issue #3456), with distinct errors for missing
 //       (`ENOENT`), not readable (`EACCES`) and not UTF-8 (`EENCODING`).
 //   list_dir(path)       -> Result[List[DirEntry], FsError]
-//       One level of a directory, sorted by name, links reported and never
-//       followed (issue #3979).
+//       One level of a directory, sorted by name, each entry's `EntryKind`
+//       taken from the entry itself, links never followed (issue #3979).
 //
 // These are the door a CONSUMER's host body uses to reach the jail. Every other
 // door is shut on purpose (396(B) jails a user ref to the user compile tree,
@@ -277,14 +277,40 @@ pub extern pure fn read_text(path: Str) -> Result[Str, FsError] = @py {
     return Ok(text)
 } = @ts ref fsReadText from "../backends/typescript/revl_fs_ts.ts"
 
-// One entry of a directory listing (issue #3979). `name` is the entry's own
-// name (no directory part). `kind` is one of `"file"`, `"dir"`, `"link"` or
-// `"other"` (a fifo, socket or device), taken from the entry ITSELF, never from
-// what a link points at. `inside` answers whether `resolve_within` admits the
-// entry: true for every file and directory (they live in the listed directory,
-// which is inside the jail), and for a link whether its target, resolved, lands
-// inside the jail. A dangling link answers by where its target would be.
-pub type DirEntry = { name: Str, kind: Str, inside: Bool }
+// What a listed entry is (issue #3979), taken from the entry ITSELF, never from
+// what a link points at: a regular file, a directory, a symlink, or anything
+// else (a fifo, socket or device). The cases carry an `Entry` prefix for the
+// reason `shell.rvl`'s `Sig` cases carry `Sig`: a case name is one symbol per
+// tier, so a bare `File` or `Link` would clash with a consumer's own.
+pub type EntryKind = EntryFile | EntryDir | EntryLink | EntryOther
+
+// One entry of a directory listing. `name` is the entry's own name (no
+// directory part). `inside` answers whether `resolve_within` admits the entry:
+// true for every file and directory (they live in the listed directory, which
+// is inside the jail), and for a link whether its target, resolved, lands
+// inside the jail. A dangling link answers by where its target would be; a link
+// that cannot be resolved (a loop) answers false. In pinned mode
+// (revl.fs_workspace, which refuses symlinks) every link answers false.
+pub type DirEntry = { name: Str, kind: EntryKind, inside: Bool }
+
+// One entry as the host hands it over: `kind` is "file", "dir", "link" or
+// "other", turned into an `EntryKind` here so no host body encodes a case.
+type RawEntry = { name: Str, kind: Str, inside: Bool }
+
+fn entry_kind_of(k: Str) -> EntryKind {
+  if (k == "file") { return EntryFile }
+  if (k == "dir") { return EntryDir }
+  if (k == "link") { return EntryLink }
+  return EntryOther
+}
+
+fn entries_of(raws: List[RawEntry]) -> List[DirEntry] {
+  var out = []
+  for (r of raws) {
+    out = out.push({ name: r.name, kind: entry_kind_of(r.kind), inside: r.inside })
+  }
+  return out
+}
 
 // The entries of the directory `path` names, once confined (issue #3979), one
 // level, sorted by name (code point order, the same on every tier). Hidden
@@ -292,11 +318,20 @@ pub type DirEntry = { name: Str, kind: Str, inside: Bool }
 // reported as a link and never followed: the listing does not open what it
 // points at, it only says whether that target is inside the jail. Refusals are
 // named: `ENOENT` for a missing path, `ENOTDIR` for a path that is not a
-// directory, `EACCES` when the process cannot read it, and the codes
+// directory, `EACCES` when the process cannot read it, `ERACE` when the
+// directory was replaced while it was being read, and the codes
 // `resolve_within` gives for a path outside the jail (`EOUTSIDE`,
 // `EWORKSPACE`, `EINVAL`). A `path` that is itself a link inside the jail to a
 // directory inside it lists that directory, as `resolve_within` resolves it.
-pub extern pure fn list_dir(path: Str) -> Result[List[DirEntry], FsError] = @py {
+pub fn list_dir(path: Str) -> Result[List[DirEntry], FsError] {
+  return match list_dir_raw(path) {
+    Ok(raws) => Ok(entries_of(raws)),
+    Err(e) => Err(e)
+  }
+}
+
+// The host half of `list_dir`: the same listing with `kind` as a plain tag.
+extern pure fn list_dir_raw(path: Str) -> Result[List[RawEntry], FsError] = @py {
     import revl_fs_workspace as _ws
     try:
         target = _ws.resolve_within(path)

@@ -57,8 +57,8 @@ def test_stamp_is_the_expected_bumped_counter():
     # The stamp is a monotonic counter bumped once per public stdlib change
     # (add/remove/signature). Pinning the literal here makes every future bump
     # DELIBERATE: a public addition that forgets to bump reds this test instead
-    # of shipping a stale stamp. It is "19" as of `stdlib/fs.rvl`'s `list_dir`
-    # and `DirEntry` (issue #3979); "18" was `stdlib/net.rvl`'s streamed
+    # of shipping a stale stamp. It is "19" as of `stdlib/fs.rvl`'s `list_dir`,
+    # `DirEntry` and `EntryKind` (issue #3979); "18" was `stdlib/net.rvl`'s streamed
     # outbound variant (issue #3920: `get_streamed`, `post_json_streamed`,
     # `host_request_streamed`, the `NetStream*` records); "17" was
     # `stdlib/memory.rvl` (issue

@@ -184,7 +184,7 @@ def test_the_module_exposes_no_write_primitive():
         "the mutating fs inverses must be `acquire` (a `pure` inverse would be " \
         "callable as a free primitive — item 422 F1 / the classification fix)"
     pure = {e["name"] for e in ir["externs"] if e["class"] == "pure"}
-    assert pure == set(_OBSERVERS) | {"read_bytes", "read_text", "list_dir",
+    assert pure == set(_OBSERVERS) | {"read_bytes", "read_text", "list_dir_raw",
                                      "settled"}, \
         "a new `pure` extern appeared on stdlib/fs.rvl; if it mutates, it is " \
         "item 422 F1 again — a `pure` extern here must only LOOK, never mutate"

@@ -2873,24 +2873,41 @@ def read_text_confined(real: str) -> str:
 
 def _dir_entry_kind(entry: os.DirEntry) -> str:
     """`file`, `dir`, `link` or `other` for one listed entry, from the entry
-    ITSELF: a link is a link whatever it points at, and nothing is followed."""
-    if entry.is_symlink():
-        return "link"
-    if entry.is_dir(follow_symlinks=False):
-        return "dir"
-    if entry.is_file(follow_symlinks=False):
-        return "file"
+    ITSELF: a link is a link whatever it points at, and nothing is followed.
+    An entry the host cannot type (it vanished mid-listing on a filesystem
+    without `d_type`) is `other`, never an error naming it."""
+    try:
+        if entry.is_symlink():
+            return "link"
+        if entry.is_dir(follow_symlinks=False):
+            return "dir"
+        if entry.is_file(follow_symlinks=False):
+            return "file"
+    except OSError:
+        pass
     return "other"
 
 
 def _link_inside(real_dir: str, name: str) -> bool:
     """Does the link `name` in `real_dir` resolve inside the jail? Asked of the
-    family-1 guard itself, so the answer is exactly whether `resolve_within`
-    would admit the entry. The target is never opened."""
+    family-1 guard, plus one check: the resolved path must hold no symlink
+    component. `os.path.realpath` leaves a link LOOP unresolved rather than
+    raising, so without it a loop would answer inside; the ts peer refuses a
+    loop, and both tiers answer `False` for it. The target is never opened."""
     try:
-        resolve_within(os.path.join(real_dir, name))
+        resolved = resolve_within(os.path.join(real_dir, name))
     except FsOpError:
         return False
+    root = workspace_root()
+    rel = os.path.relpath(resolved, root)
+    cur = root
+    for part in ([] if rel == os.curdir else rel.split(os.sep)):
+        cur = os.path.join(cur, part)
+        try:
+            if stat.S_ISLNK(os.lstat(cur).st_mode):
+                return False
+        except OSError:
+            return True     # a missing component: a dangling target, by place
     return True
 
 

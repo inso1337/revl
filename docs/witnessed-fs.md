@@ -325,7 +325,7 @@ Four `pure` externs expose that half:
 | `resolve_within(path) -> Result[Str, FsError]` | the confinement decision alone: the resolved absolute path, or the guard's own refusal |
 | `lexists(path) -> Result[Bool, FsError]` | does it name something, once confined |
 | `is_dir(path) -> Result[Bool, FsError]` | is it a directory, once confined |
-| `list_dir(path) -> Result[List[DirEntry], FsError]` | the entries of a directory, once confined: one level, sorted by name (code point order), hidden names included; each `DirEntry` is `{ name, kind, inside }` with `kind` one of `file`, `dir`, `link`, `other` taken from the entry itself, and `inside` whether `resolve_within` admits it (for a link, whether its target lands in the jail). A link is never followed. `ENOENT` for a missing path, `ENOTDIR` for a file (issue #3979) |
+| `list_dir(path) -> Result[List[DirEntry], FsError]` | the entries of a directory, once confined: one level, sorted by name (code point order), hidden names included; each `DirEntry` is `{ name, kind, inside }` with `kind` an `EntryKind` (`EntryFile`, `EntryDir`, `EntryLink`, `EntryOther`) taken from the entry itself, and `inside` whether `resolve_within` admits it (for a link, whether its target lands in the jail; a loop, and every link in pinned mode, answers false). A link is never followed. `ENOENT` for a missing path, `ENOTDIR` for a file, `ERACE` when the directory was replaced while it was read (issue #3979) |
 
 They go through the same family-1 `resolve_within` guard every mutation and
 every inverse uses, so the jail is unchanged: a path these refuse is a path no

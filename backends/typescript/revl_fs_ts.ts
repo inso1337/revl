@@ -149,6 +149,17 @@
 // re-checked. A ts tier that needs the py tier's guarantee needs an `*at()`
 // binding, which is a native-addon decision this module does not get to make.
 //
+// `list_dir` has the same shape of residual: node cannot read a directory
+// through a descriptor, so `rawListDirConfined` reads the names by path. It
+// holds the directory by identity instead: the chain is walked and the
+// directory opened `O_DIRECTORY | O_NOFOLLOW` before the read, and walked and
+// compared by `(dev, ino)` after it. A swap made and undone entirely inside the
+// read keeps that identity, so the ctime of every directory from the root down
+// to the listed one's parent is compared too: a rename changes it and it
+// cannot be set back. Either mismatch discards the listing as `ERACE`. The
+// cost is that a sibling created or removed during the read also answers
+// `ERACE`, where the py tier, which reads through the descriptor, lists.
+//
 // The APFS CoW clone is the other casualty: `fs.copyFileSync` with
 // `COPYFILE_FICLONE` clones BY NAME, and reopening the target by name is
 // exactly the race the fd exists to avoid, so `snapshotPreimage` copies through
@@ -2101,18 +2112,31 @@ export interface DirEntry {
  * helper (issue #3979), peer of py `list_dir_confined`: `stdlib/fs.rvl`'s
  * `list_dir` is built from this.
  *
- * Every component from the root down to `real` is re-walked
- * (`assertRealDirChain`), so a directory swapped for a symlink after the
- * membership test is refused rather than listed through; node has no
- * `fdopendir`, so the listing re-walks by name, the residual stated at the top
- * of this module. Each entry's kind is taken by `lstat` (a link is `link`,
- * never followed), and a link's `inside` is whether `resolveWithin` admits it.
- * The order is UTF-8 byte order, which is code point order, the order py
- * sorts by; JS's default string order (UTF-16 units) would differ for names
- * outside the BMP. */
+ * Node has no `fdopendir`, so the listing itself is read by name. What holds
+ * it to the directory the membership test admitted:
+ *
+ *   * every component from the root down to `real` is walked
+ *     (`assertRealDirChain`), refusing a symlinked component by type;
+ *   * `real` is then opened `O_DIRECTORY | O_NOFOLLOW`, so a link at the leaf
+ *     is refused, and the descriptor pins the directory's identity;
+ *   * after the names are read and typed, the chain is walked again and the
+ *     name's `(dev, ino)` must still equal the descriptor's, else `ERACE`.
+ *
+ * Kinds come from the directory entries themselves (`withFileTypes`), so a
+ * link is `link` and is never followed, an entry needs no per-name `lstat`
+ * (a readable directory without search permission lists as it does on py),
+ * and an entry removed while the listing runs is still listed rather than
+ * failing the call. An entry whose type the host cannot report is `other`.
+ * A link's `inside` is whether `resolveWithin` admits it and the resolved
+ * path holds no symlink, so a link loop answers `false` here as on py. The
+ * order is UTF-8 byte order, which is code point order, the order py sorts
+ * by; JS's default string order (UTF-16 units) differs outside the BMP. */
 function rawListDirConfined(real: string): DirEntry[] {
+  let fd = -1
   try {
     assertRealDirChain(real)
+    fd = fs.openSync(
+      real, fs.constants.O_RDONLY | DIR_OPEN_FLAG | O_NOFOLLOW | O_NONBLOCK)
   } catch (e) {
     const code = errnoCode(e)
     if (code === 'ENOENT') {
@@ -2123,28 +2147,114 @@ function rawListDirConfined(real: string): DirEntry[] {
       throw new FsOpError(
         'ENOTDIR', 'the path to list is not a directory', sanitized(real))
     }
+    if (code === 'ELOOP') {
+      throw new ConfinementError(
+        'EOUTSIDE',
+        'the directory to list is a symlink, so the listing would leave the '
+        + 'session workspace root',
+        sanitized(real))
+    }
     throw e
   }
-  const names = fs.readdirSync(real)
-  names.sort((a, b) => Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8')))
-  return names.map((name) => {
-    const full = path.join(real, name)
-    const st = fs.lstatSync(full)
-    let kind = 'other'
-    if (st.isSymbolicLink()) kind = 'link'
-    else if (st.isDirectory()) kind = 'dir'
-    else if (st.isFile()) kind = 'file'
-    let inside = true
-    if (kind === 'link') {
-      try {
-        resolveWithin(full)
-      } catch (e) {
-        if (!(e instanceof FsOpError)) throw e
-        inside = false
-      }
+  try {
+    const before = parentChainStamp(real)
+    const st = fs.fstatSync(fd)
+    if (!st.isDirectory()) {
+      throw new FsOpError(
+        'ENOTDIR', 'the path to list is not a directory', sanitized(real))
     }
-    return { name, kind, inside }
-  })
+    const dirents = fs.readdirSync(real, { withFileTypes: true })
+    const found = dirents.map((d) => {
+      let kind = 'other'
+      if (d.isSymbolicLink()) kind = 'link'
+      else if (d.isDirectory()) kind = 'dir'
+      else if (d.isFile()) kind = 'file'
+      return { name: String(d.name), kind }
+    })
+    found.sort((a, b) =>
+      Buffer.compare(Buffer.from(a.name, 'utf8'), Buffer.from(b.name, 'utf8')))
+    const out = found.map(({ name, kind }) => ({
+      name, kind,
+      inside: kind !== 'link' || linkInside(path.join(real, name)),
+    }))
+    if (before === null || !dirIsFd(fd, real)
+        || parentChainStamp(real) !== before) {
+      throw new FsOpError(
+        'ERACE',
+        'the directory to list was replaced by a concurrent writer while it '
+        + 'was being read, so the listing was discarded',
+        sanitized(real))
+    }
+    return out
+  } finally {
+    fs.closeSync(fd)
+  }
+}
+
+/** `O_DIRECTORY` where the host has it, so the open itself refuses a
+ * non-directory; the `fstat` check after the open covers a host without it. */
+const DIR_OPEN_FLAG = fs.constants.O_DIRECTORY ?? 0
+
+/** `(ino, ctime)` of every directory from the workspace root down to the
+ * PARENT of `real`, or `null` when one cannot be read. Renaming a name in a
+ * directory changes that directory's ctime, and ctime cannot be set back by a
+ * caller, so a swap of `real` (or of any directory above it) that is made and
+ * undone while the listing is read still changes this stamp. */
+function parentChainStamp(real: string): string | null {
+  const root = workspaceRoot()
+  const rel = path.relative(root, path.dirname(real))
+  if (real === root || rel.startsWith('..')) return ''
+  const parts = rel === '' ? [] : rel.split(path.sep)
+  const out: string[] = []
+  let cur = root
+  try {
+    for (const part of ['', ...parts]) {
+      if (part !== '') cur = path.join(cur, part)
+      const st = fs.lstatSync(cur, { bigint: true })
+      out.push(`${st.ino}:${st.ctimeNs}`)
+    }
+  } catch {
+    return null
+  }
+  return out.join('/')
+}
+
+/** Does the directory `real` still name the inode `fd` holds? The chain is
+ * walked again first, so a component swapped for a symlink answers no. */
+function dirIsFd(fd: number, real: string): boolean {
+  try {
+    assertRealDirChain(real)
+  } catch {
+    return false
+  }
+  const named = nameIdentity(real)
+  return named !== null && named === fdIdentity(fd)
+}
+
+/** Does the link `full` resolve inside the jail? Asked of the family-1 guard,
+ * plus one check: the resolved path must hold no symlink component, which is
+ * what a link loop leaves behind (an unresolvable path). Never opens the
+ * target. Peer of py `_link_inside`. */
+function linkInside(full: string): boolean {
+  let resolved: string
+  try {
+    resolved = resolveWithin(full)
+  } catch (e) {
+    if (e instanceof FsOpError) return false
+    throw e
+  }
+  const root = workspaceRoot()
+  const rel = path.relative(root, resolved)
+  let cur = root
+  for (const part of rel === '' ? [] : rel.split(path.sep)) {
+    cur = path.join(cur, part)
+    try {
+      if (fs.lstatSync(cur).isSymbolicLink()) return false
+    } catch {
+      return true      // a missing component: a dangling target, judged by place
+    }
+  }
+  return true
 }
 
 // ---------------------------------------------------------------------------

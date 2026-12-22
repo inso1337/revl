@@ -47,7 +47,7 @@ _FS_RVL = _ROOT / "stdlib" / "fs.rvl"
 #: The `@py` body of every extern in the module, keyed by extern name. Bodies
 #: are already indented one level, so they parse as a function body verbatim.
 _BODY_RE = re.compile(
-    r"^pub extern [^\n]*?\bfn (?P<name>\w+)\(.*?= @py \{\n(?P<body>.*?)\n\}",
+    r"^(?:pub )?extern [^\n]*?\bfn (?P<name>\w+)\(.*?= @py \{\n(?P<body>.*?)\n\}",
     re.S | re.M,
 )
 

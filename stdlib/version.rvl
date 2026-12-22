@@ -150,8 +150,8 @@
 //        and `post_json_streamed`. A vendored copy under the old stamp cannot
 //        read a server-sent-events reply as it arrives, so its author is still
 //        writing the request as a host `@py` body.
-//  19 -> `stdlib/fs.rvl` gains `list_dir` and its `DirEntry` record (issue
-//        #3979): one level of a directory, sorted by name, links reported and
+//  19 -> `stdlib/fs.rvl` gains `list_dir`, its `DirEntry` record and the
+//        closed `EntryKind` variant (issue #3979): one level of a directory, sorted by name, links reported and
 //        never followed, under the same jail as `resolve_within`. A vendored
 //        copy under the old stamp has no listing, so its author is still
 //        writing a host body for it.
