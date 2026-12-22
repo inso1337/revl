@@ -251,6 +251,15 @@ fn wd_of(widths: Map[Str, Str], n: Str) -> Str {
   return w
 }
 
+// `_declare_local`: record local `name` at wasm width `wd`. A wasm local has one
+// type, so a name bound at two widths on different paths is refused; the first
+// such conflict is kept under the `!conflict` key and named by `emit_function`.
+fn width_set(w: Map[Str, Str], name: Str, wd: Str) -> Map[Str, Str] {
+  let prev = map_get(w, name)
+  let clash = prev != "" && prev != wd && map_get(w, "!conflict") == ""
+  return clash ? w.set(name, wd).set("!conflict", `${name}:${prev}:${wd}`) : w.set(name, wd)
+}
+
 // Distinct from stdlib/str.rvl's rstrip imported with the UTF-8 encoder.
 fn wat_rstrip(s: Str) -> Str {
   var i = s.length()
@@ -807,9 +816,15 @@ fn list_type_of(node: Any, s: Scope, expected: Str) -> Str {
 // `_builtin_type` (subset): the surface type of a `builtin` method result. Only
 // the methods whose helpers live in the always-emitted preamble are covered;
 // `indexOf`/`split`/`join` (demand-pulled helpers) and the Map methods are out.
+// The reference's `_infer_type` refuses a total-form call by name
+// (`_builtin_type`: "unsupported builtin method"); `infer_val_ty` answers it with
+// a poison type spelled `!infer:<method>`, which the inferences over it pass on
+// and every site that infers names as `<<UNSUPPORTED-BUILTIN-TYPE:<method>>>`.
+
 fn builtin_type(node: Any, s: Scope) -> Str {
   let method = value_str(value_field(node, "method"))
   let tty = infer_val_ty(value_field(node, "target"), s)
+  if (is_checked_form(method) || tty.startsWith("!infer:")) { return tty.startsWith("!infer:") ? tty : `!infer:${method}` }
   if (method == "length") { return "Int" }
   if (method == "to_int" && tty == "Int32") { return "Int" }
   if (method == "to_int32") { return "Int32" }
@@ -858,12 +873,17 @@ fn infer_val_ty(node: Any, s: Scope) -> Str {
   // is bound (`_infer_type`'s match arm)
   if (k == "match" && value_list(value_field(node, "arms")).length() > 0) {
     let arms = value_list(value_field(node, "arms"))
-    let layout = tagged_layout(s.rectypes, infer_val_ty(value_field(node, "scrutinee"), s))
-    return infer_val_ty(value_field(arms[0], "body"), arm_scope(s, arms[0], layout))
+    let st = infer_val_ty(value_field(node, "scrutinee"), s)
+    let layout = tagged_layout(s.rectypes, st)
+    return st.startsWith("!infer:") ? st : infer_val_ty(value_field(arms[0], "body"), arm_scope(s, arms[0], layout))
   }
   if (k == "bin") {
     let op = node_op(node)
-    if (op == "??") { return opt_payload(s.rectypes, infer_val_ty(value_field(node, "left"), s)) }
+    let lt = infer_val_ty(value_field(node, "left"), s)
+    if (op == "??") { return lt.startsWith("!infer:") ? lt : opt_payload(s.rectypes, lt) }
+    if (lt.startsWith("!infer:")) { return lt }
+    let rt = infer_val_ty(value_field(node, "right"), s)
+    if (rt.startsWith("!infer:")) { return rt }
     if (op == "/") { return "Float" }
     if (op == "+" || op == "-" || op == "*" || op == "%") {
       let left = infer_val_ty(value_field(node, "left"), s)
@@ -902,7 +922,7 @@ fn infer_val_ty(node: Any, s: Scope) -> Str {
         let it = infer_val_ty(args[0], s)
         if (it != "") { inner = it }
       }
-      return "Opt[".concat(inner).concat("]")
+      return inner.startsWith("!infer:") ? inner : "Opt[".concat(inner).concat("]")
     }
     let sig = function_sig(value_str(value_field(callee, "name")), s)
     return value_str(value_field(sig, "returns"))
@@ -1299,6 +1319,8 @@ fn render_bin(node: Any, s: Scope, depth: Int) -> WExpr {
   let rn = value_field(node, "right")
   let lty = infer_val_ty(ln, s)
   let rty = infer_val_ty(rn, s)
+  let bad = lty.startsWith("!infer:") ? lty : rty
+  if (bad.startsWith("!infer:")) { return { wat: `<<UNSUPPORTED-BUILTIN-TYPE:${bad.slice(7, bad.length())}>>`, ty: "" } }
   if (lty == "Str" && rty == "Str" && (op == "+" || op == "==" || op == "!=" || op == "===" || op == "!==")) {
     let left = render_expr(ln, scope_at(s, node, "left"), "Str", depth)
     let right = render_expr(rn, scope_at(s, node, "right"), "Str", depth)
@@ -1714,6 +1736,7 @@ fn arm_scope(s: Scope, arm: Any, layout: List[TagCase]) -> Scope {
 fn render_coalesce(node: Any, s: Scope, depth: Int) -> WExpr {
   let ln = value_field(node, "left")
   let lty = infer_val_ty(ln, s)
+  if (lty.startsWith("!infer:")) { return { wat: `<<UNSUPPORTED-BUILTIN-TYPE:${lty.slice(7, lty.length())}>>`, ty: "" } }
   let pty = opt_payload(s.rectypes, lty)
   let tmp = tmp_name(s.tmp, depth)
   let left = render_expr(ln, scope_at(s, node, "left"), lty, depth + 1)
@@ -1791,7 +1814,7 @@ fn match_bind_widths(node: Any, s: Scope, w: Map[Str, Str]) -> Map[Str, Str] {
     for (arm of value_list(value_field(node, "arms"))) {
       let inner = arm_scope(s, arm, layout)
       let bind = value_str(value_field(arm, "bind"))
-      if (bind != "") { acc = acc.set(`l_${bind}`, wty(map_get(inner.types, bind))) }
+      if (bind != "") { acc = width_set(acc, `l_${bind}`, wty(map_get(inner.types, bind))) }
       acc = match_bind_widths(value_field(arm, "body"), inner, acc)
     }
     return acc
@@ -1943,10 +1966,13 @@ fn emit_stmt(node: Any, s: Scope, widths: Map[Str, Str], rty: Str, loopc: Int,
     var value_ty = ""
     if (step == "let") { value_ty = infer_val_ty(valnode, s) }
     else { value_ty = map_get(s.types, name) }
+    if (value_ty.startsWith("!infer:")) {
+      return { lines: [`<<UNSUPPORTED-BUILTIN-TYPE:${value_ty.slice(7, value_ty.length())}>>`], scope: scope_bind(s, name, `(local.get $l_${name})`, ""), widths: widths, loop: loopc, brk: brkc }
+    }
     // The inferred/declared type is the `expected` the renderer needs to pin a
     // list/record literal (the reference passes `value_ty` as `expected`).
     let value = render_expr(valnode, scope_at(s, node, "value"), value_ty, 0)
-    let nw = widths.set(`l_${name}`, wty(value_ty))
+    let nw = width_set(widths, `l_${name}`, wty(value_ty))
     var out = [value.wat, `(local.set $l_${name})`]
     let ns = scope_bind(s, name, `(local.get $l_${name})`, value_ty)
     return { lines: out, scope: ns, widths: nw, loop: loopc, brk: brkc }
@@ -2024,7 +2050,7 @@ fn emit_stmt(node: Any, s: Scope, widths: Map[Str, Str], rty: Str, loopc: Int,
     let elem = list_elem(iter_ty)
     let bind = value_str(value_field(node, "bind"))
     let it = render_expr(value_field(node, "iterable"), scope_at(s, node, "iterable"), iter_ty, 0)
-    let w1 = widths.set(`l_${bind}`, wty(elem))
+    let w1 = width_set(widths, `l_${bind}`, wty(elem))
     let bscope = scope_bind(s, bind, `(local.get $l_${bind})`, elem)
     let body = value_list(value_field(node, "body"))
     let ptr = `for_ptr_${num_str(n)}`
@@ -2279,6 +2305,8 @@ fn emit_function(fnode: Any, strs: Map[Str, Str], rectypes: Any, functions: List
 
   let r = emit_stmts(body, scope, wempty, return_ty, 0, 0, no_loop())
   var bodyLines = r.lines
+  let conflict = map_get(r.widths, "!conflict")
+  if (conflict != "") { bodyLines = [`<<UNSUPPORTED-LOCAL-WIDTH:${conflict}>>`].concat(bodyLines) }
   var lastStep = ""
   if (body.length() > 0) { lastStep = value_str(value_field(body[body.length() - 1], "step")) }
   if (bodyLines.length() > 0 && return_ty != "Unit" && return_ty != "" && lastStep != "return" && diverges(body)) {

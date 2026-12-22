@@ -30,7 +30,7 @@
 
 ["reason", "only-non-generic-and-unrecognized-generic-negative-layout", "Only non-generic and unrecognized-generic negative layout lookups remain. Valid tagged declarations resolve their layouts; bare Some covers the empty-expected-type return."]
 
-["function", "only-non-generic-and-unrecognized-generic-negative-layout", "tagged_layout", 2, 2]
+["function", "only-non-generic-and-unrecognized-generic-negative-layout", "tagged_layout", 1, 1]
 
 ["reason", "only-unsupported-literal-kind-markers-and-the-unknown", "Only unsupported literal/kind markers, the direct-IR non-finite Float literal marker (tested separately), and the unknown Some-payload default Int remain. Supported payloads have an inferable type."]
 

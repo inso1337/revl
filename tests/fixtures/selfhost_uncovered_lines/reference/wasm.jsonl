@@ -50,10 +50,6 @@
 
 ["function", "item-459-f6-refuse-bodyless-extern-states-by", "_V3Emitter._refuse_bodyless_extern", 3, 3]
 
-["reason", "one-refusal-no-corpus-document-can-carry-the", "One refusal no corpus document can carry: the raise in `_declare_local` that rejects rebinding one emitted local name at incompatible WASM widths. Valid typed source locals retain their declared width, so a document the reference emits never reaches it, and a document that does reach it is refused, so it has no bytes for the oracle to hold."]
-
-["function", "one-refusal-no-corpus-document-can-carry-the", "_V3Emitter._declare_local", 1, 1]
-
 ["reason", "only-the-negative-lookup-for-a-nonvariant-non", "Only the negative lookup for a nonvariant, non-Opt/Result type remains. The no-expected-type lookup is covered by bare Some; typed tagged constructors supply a valid tagged layout."]
 
 ["function", "only-the-negative-lookup-for-a-nonvariant-non", "_V3Emitter._tagged_layout", 1, 1]
@@ -92,7 +88,7 @@
 
 ["function", "remaining-branches-are-checked-division-indexof-split-join", "_V3Emitter._builtin_expr", 59, 59]
 
-["function", "remaining-branches-are-checked-division-indexof-split-join", "_V3Emitter._builtin_type", 27, 27]
+["function", "remaining-branches-are-checked-division-indexof-split-join", "_V3Emitter._builtin_type", 26, 26]
 
 ["reason", "remaining-branches-capture-deferred-arrow-valued-lets-or", "Remaining branches capture deferred arrow-valued lets or reject undeclared assignment, void binding, bare typed return, loop control outside a loop and unknown steps. Ordinary loops and scalar/local statements are covered."]
 

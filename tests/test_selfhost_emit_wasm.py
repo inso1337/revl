@@ -381,10 +381,16 @@ def test_an_untyped_empty_list_is_named(emitted, reference):
      "<<UNSUPPORTED-MATCH-ARM-WIDTH:Int32>>"),
     ("coalesce_default_width.rvl", "the `??` default is 'Int32'",
      "<<UNSUPPORTED-coalesce:Opt[Int]:Int32>>"),
+    ("bind_width_conflict.rvl", "`l_v` is bound to both a i64 and a i32",
+     "<<UNSUPPORTED-LOCAL-WIDTH:l_v:i64:i32>>"),
+    ("total_form_inferred.rvl", "unsupported builtin method 'checked_add'",
+     "<<UNSUPPORTED-BUILTIN-TYPE:checked_add>>"),
 ])
 def test_tagged_read_width_refusals_are_named(emitted, reference, name, reason, marker):
-    """A tagged read whose value widths disagree (a match arm, a `??` default)
-    is a reference REFUSAL with no bytes to agree with; the port names it."""
+    """A tagged read the reference REFUSES has no bytes to agree with; the port
+    names it: value widths that disagree (a match arm, a `??` default, one local
+    name bound at two widths) and a total-form call the reference would have to
+    infer a type for."""
     ir = compile_files([str(ROOT / "tests" / "fixtures" / "emit_wasm_refusals" / name)])
     with pytest.raises(reference.EmitError, match=reason.replace("?", r"\?")):
         reference.emit(ir)
