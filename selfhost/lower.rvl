@@ -29172,9 +29172,9 @@ fn es_no_undo_first(ts: List[Token]) -> EsHit {
         // are refused at parse. The gate keeps both in this one scan.
         if (atk(ts, i + 1, "ident") && atk(ts, i + 2, "(")
             && contains(locals, tkc(ts, i + 1).text)) {
-          return mk_verd(tagged("G4", "effect has no `undo` and `"
+          return { v: mk_verd(tagged("G4", "effect has no `undo` and `"
             .concat(tkc(ts, i + 1).text).concat("` is a `local` extern")),
-            tkc(ts, h).line)
+            tkc(ts, h).line), h: h }
         }
       }
       i += 1
