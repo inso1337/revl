@@ -5,7 +5,7 @@ fn edge_wider(n: Int32) -> Int { return n }
 fn edge_bytes(value: Bytes) -> Bytes { return value }
 fn edge_bare() { return }
 fn edge_empty() {}
-fn edge_escaped() -> Str { return "\"\\\n\r\t" }
+fn edge_escaped() -> Str { return "\"\\\\n\\r\\t" }
 fn edge_field(flag: Bool, a: EdgeCell, b: EdgeCell) -> Str {
   return (flag ? a : b).text
 }

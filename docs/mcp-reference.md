@@ -73,6 +73,23 @@ that admits, so an agent gets rule + call-chain + fix in one response, never a
 second round-trip. A rejected candidate never deploys: the compile runs before
 the transition, so the running system keeps serving.
 
+**Every error in the file, in one check.** The check does not stop at the first
+error: it recovers at the next statement and the next declaration (a `fn`,
+`test`, `prop test` or component body), so `diagnostics` lists every error the
+file has, in source order, each with its file and line (issue #3969). The first
+entry is exactly what a single-error check reported, so a consumer that reads
+only `diagnostics[0]` sees no change. An error caused only by an earlier one is
+not listed: a binding whose initializer refused is poisoned, and its later uses
+say nothing. The list is cut at twenty, and `more` then carries the count left
+out (absent when the list is complete). A parse error still stops the file, as
+one diagnostic. The text form (`revl test`, `revl compile`) is the same list,
+ending in `and N more errors` when cut. The checks that run before any body
+(type tables, signatures, the fn name scan) and the passes that run after the
+fn bodies (extern bodies, secrets, default parameters, the async colouring)
+still stop at their first refusal; a refusal from one of the later passes is
+reported once the body errors are fixed, since the bodies it read may be
+incomplete.
+
 **Refusals carry their next call.** A refusal with a known remedy returns it as
 data in `next`, beside the prose (issue #1691):
 
@@ -128,12 +145,15 @@ the source, naming their own identifier and no code, item number or profile
 term, for example "This change may not carry its own code for the machine it
 runs on: remove `peek` and use what you have been given." A product shows that
 sentence to its user and keeps `code`, `message` and `hint` for whoever wants
-them. The sentences live in `revl.admit_profile.PLAIN`, one per refusal (issue
-#3432). It rides every diagnostic built from the compile refusal (`revl_check`,
+them. The sentences live in `revl.admit_profile.PLAIN` for the profile's own
+refusals (issue #3432) and in `revl.plain.PLAIN` for the other refusals an
+untrusted author can meet (issue #3498). It rides every diagnostic built from the compile refusal (`revl_check`,
 `revl_load`, `revl_swap` and `--json-diagnostics`), the answer's `refusal`, and
 the session refusals that rewrap one (a `revl_rollback` that would move a
-provider out of its realm). The in-language `admit(...)` verdict and the gate's
-`propose` result carry the refusal's `message` and `code` only.
+provider out of its realm). The in-language `admit(...)` verdict, the gate's
+`admit` and `propose` results and a `GateError` over a refusal carry it as
+`plain` beside `message` and `code`. The gate's `Verdict.to_json()`, the wire
+shape shared with the native gate, does not.
 
 **Refusal codes.** The stable contract across the converted verbs. Message text
 stays free to improve; a script or an agent branches on the code and its

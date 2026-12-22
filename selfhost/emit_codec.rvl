@@ -1,0 +1,126 @@
+// Issue #3611: the emitter half of `decode T from v` and `encode v`, shared by
+// selfhost/emit_py.rvl and selfhost/emit_ts.rvl.
+//
+// The reference emitters hand the runtime codec the record/variant table the
+// codec's type reaches (`_codec_types` in backends/python/emit.py and
+// backends/typescript/emit.py). They read the document's `types` section from
+// a module global; a self-host renderer sees one node at a time, so the entry
+// stamps every `decode`/`encode` node ONCE, before any byte is rendered, with
+// the call's argument text (`__codec__`). The caller's IR is never mutated:
+// every rebuilt node is a fresh map or list, as `colour` builds them.
+
+use "../stdlib/value.rvl" {
+  value_field, value_has, value_is_list, value_is_null, value_is_object,
+  value_keys, value_list, value_str
+}
+
+fn codec_kind(n: Any) -> Str {
+  if (!value_is_object(n)) { return "" }
+  let k = value_str(value_field(n, "kind"))
+  if (k == "decode" && value_has(n, "schema")) { return k }
+  if (k == "encode" && value_has(n, "type")) { return k }
+  return ""
+}
+
+// Does any node under `n` call the codec as `kind` (`decode` or `encode`)?
+pub fn codec_uses(n: Any, kind: Str) -> Bool {
+  if (value_is_list(n)) {
+    for (item of value_list(n)) { if (codec_uses(item, kind)) { return true } }
+    return false
+  }
+  if (!value_is_object(n)) { return false }
+  if (codec_kind(n) == kind) { return true }
+  for (key of value_keys(n)) { if (codec_uses(value_field(n, key), kind)) { return true } }
+  return false
+}
+
+// The type names the document's `decode`/`encode` nodes name, first use first.
+pub fn codec_types_in(n: Any, acc: List[Str]) -> List[Str] {
+  if (value_is_list(n)) {
+    var out = acc
+    for (item of value_list(n)) { out = codec_types_in(item, out) }
+    return out
+  }
+  if (!value_is_object(n)) { return acc }
+  var out = acc
+  if (codec_kind(n) != "") {
+    let t = value_str(value_field(n, "type"))
+    var seen = false
+    for (x of out) { if (x == t) { seen = true } }
+    if (!seen) { out = out.push(t) }
+  }
+  for (key of value_keys(n)) { out = codec_types_in(value_field(n, key), out) }
+  return out
+}
+
+// The top-level arguments of `Head[a, b[c, d]]`: `["a", "b[c, d]"]`.
+fn codec_args(name: Str) -> List[Str] {
+  var out: List[Str] = []
+  var depth = 0
+  let open = name.indexOf("[")
+  var start = open + 1
+  var i = start
+  while (i < name.length() - 1) {
+    let ch = name.charAt(i)
+    if (ch == "[") { depth += 1 }
+    if (ch == "]") { depth -= 1 }
+    if (ch == "," && depth == 0) {
+      out = out.push(name.slice(start, i).trim())
+      start = i + 1
+    }
+    i += 1
+  }
+  return out.push(name.slice(start, name.length() - 1).trim())
+}
+
+// `_codec_types`' walk: the record/variant names `name` reaches, in the order
+// the reference's dict receives them (a nominal before the types it holds).
+pub fn codec_order(name: Str, types: Any, seen: List[Str]) -> List[Str] {
+  if (name == "") { return seen }
+  if (name.indexOf("[") >= 0 && name.endsWith("]")) {
+    var out = seen
+    for (a of codec_args(name)) { out = codec_order(a, types, out) }
+    return out
+  }
+  for (x of seen) { if (x == name) { return seen } }
+  if (!value_is_object(types) || !value_has(types, name)) { return seen }
+  let spec = value_field(types, name)
+  if (!value_is_object(spec)) { return seen }
+  let k = value_str(value_field(spec, "kind"))
+  if (k == "record") {
+    var out = seen.push(name)
+    let fields = value_field(spec, "fields")
+    if (value_is_object(fields)) {
+      for (f of value_keys(fields)) { out = codec_order(value_str(value_field(fields, f)), types, out) }
+    }
+    return out
+  }
+  if (k == "variant") {
+    var out = seen.push(name)
+    for (c of value_list(value_field(spec, "cases"))) {
+      let p = value_field(c, "payload")
+      out = codec_order(value_is_null(p) ? "" : value_str(p), types, out)
+    }
+    return out
+  }
+  return seen
+}
+
+// Each `decode`/`encode` node under `n`, rebuilt with `__codec__` set to the
+// argument text `stamps` holds for its type.
+pub fn codec_stamp(n: Any, stamps: Map[Str, Str]) -> Any {
+  if (value_is_list(n)) {
+    var items: List[Any] = []
+    for (item of value_list(n)) { items = items.push(codec_stamp(item, stamps)) }
+    return items
+  }
+  if (!value_is_object(n)) { return n }
+  var fields: Map[Str, Any] = Map.empty()
+  for (key of value_keys(n)) { fields = fields.set(key, codec_stamp(value_field(n, key), stamps)) }
+  if (codec_kind(n) != "") {
+    let t = value_str(value_field(n, "type"))
+    let text = match stamps.lookup(t) { Some(s) => s, None => "" }
+    fields = fields.set("__codec__", text)
+  }
+  return fields
+}

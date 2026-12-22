@@ -12,7 +12,7 @@
 // all and teardown raises.
 //
 // expected error:
-//   `store` is already bound in `set`
+//   `store` is already bound in component C's `let` at line 20
 
 service Cache { fn set(key: Str) }
 

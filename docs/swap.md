@@ -236,3 +236,95 @@ candidate, and compare *before* cutover — so a candidate that would answer
 differently is caught before any consumer sees it. The recorder that makes this
 possible already exists ([replay.md](replay.md)); wiring it into the swap as a
 pre-cutover gate is a separable follow-up. `swap` ships the cutover first.
+
+## Same-process differential evidence
+
+**The question** (issue #2277). A downstream merge gate usually takes as
+evidence a named test that fails at base and passes at head, with a cold
+compile and boot for each arm. Can one process instead run generation N, swap
+to N+1 and run the same test again, and count that A/B as the evidence?
+
+**The answer today: no.** A same-process A/B is not admissible evidence. Run
+each arm in a fresh process. The reasons follow, so a downstream project can
+check them against its own compositions.
+
+### Which swap this is about
+
+There are two swaps, and they differ on exactly this point.
+
+- The placement swap this page describes moves one component into a *new
+  process* and the old provider process prints its residue proof and exits.
+  Nothing of the old provider stays in a process that keeps serving.
+- The MCP verb `revl_swap` (`Session.swap` in `src/revl/mcp/session.py`)
+  replaces the whole running generation *inside the same Python process*. This
+  is the one a same-process A/B would use.
+
+`Session.swap` runs `_plan_swap` (admission and every refusal that must come
+before teardown, such as the lease-holding successor of issue #3584), then
+`_cut_over`. `_cut_over` disposes the predecessor with
+`driver._dispose_all(self.ir)`, re-points the same driver at the successor's
+IR and loads it with `driver._load(ir, self._prepare_module(...))`. The emitted
+module is fresh per generation; the process, the driver and the runtime module
+are not.
+
+Nothing between the dispose and the load checks what the predecessor left
+behind. `unload` does: its answer carries `_teardown_report`
+(`noResidue`, with the `registry`, `provisions`, `effects`, `listeners` and
+host-resource checks). The swap answer does not carry that report.
+
+### What the swap answer does cover
+
+The swap answer carries `compensationResidue` (issue #3381), taken by
+`_drain_driver_residue` after `_cut_over` returns. It lists the `NotReversed`
+records of the frames disposed at this swap: an inverse that did not put its
+key back, raised, or was not attempted. An empty list means no inverse that ran
+at this swap failed or was skipped. It does not mean every inverse of the
+disposed generation ran: inside a session the predecessor is disposed while its
+session owner's verdict is still pending, so its transactional and compensation
+inverses are escrowed (`_hold_for_session` in `backends/python/runtime.py`)
+instead of run, and `_install_session_owner` carries that escrow and the
+deferral queue into the successor's owner. Those inverses are state of
+generation N that reaches N+1. The list also says nothing about state that no
+`undo` declares.
+
+### The channels, and which ones revl can enumerate
+
+| Channel | Enumerated by revl today | Where |
+|---|---|---|
+| Declared inverses that ran at this swap | yes, on the swap answer | `compensationResidue` |
+| Escrowed inverses and the deferral queue of the predecessor | no; carried into the successor's owner | `_install_session_owner` |
+| Registry and reflect store (against empty), disposables and event hooks (against the boot baseline) | yes, but only at `unload`, not at swap | `_teardown_report` |
+| Host resources paired open/close in the host trace | yes, but only at `unload`, not at swap | `_check_host_resources` |
+| Process-global registers of the Python runtime | no; finite, so enumerable in principle | module-level state in `backends/python/runtime.py`, for example `_revl_grammars`, `_REALM_LABELS`, `_LIVE_INSTANCES`, `_observers`, `_revl_digest_nonce` |
+| Driver-held runtime state | no | the driver object survives the swap, with its cordis `Context` (`driver.root`) and its ambient service objects |
+| Threads and tasks a generation started | no | |
+| `os.environ`, `sys.modules`, open file descriptors | no | |
+| Host reach from a bare `@py` body (files, sockets, globals of other modules) | no, and not enumerable | |
+
+The language can state that an undo exists, that teardown runs LIFO, and that
+no declared inverse failed. It cannot yet state that the process after
+generation N equals the process before N, and a test result in N+1 may depend
+on any row marked "no" above. That is why the A/B is not admissible.
+
+### What a downstream gate should do
+
+- Keep the cold arm: each of base and head compiled and booted in its own
+  process. Forking one process per arm is sound for the same reason, the
+  operating system rather than the swap separating the arms, but only when the
+  parent that forks has loaded no generation itself.
+- Treat a same-process swap result as "not measured", never as a pass.
+- Use `revl_swap` for what it is built for: changing a running system without a
+  gap. Read `compensationResidue` on every swap answer, and call `unload` when a
+  full residue report is needed.
+
+### What would change the answer
+
+Tracked in issue #2277: a proof obligation at the swap boundary, run inside
+`_cut_over` after `_dispose_all` and before the successor loads, that checks
+the rows above and refuses on any drift; then a differential test verb built on
+it, on the Python tier only, that refuses rather than answer whenever a channel
+cannot be checked. The refusal names planned for it are `RESIDUE_LEFT`,
+`UNVERIFIED`, `HOST_RESOURCE_UNPAIRED`, `ESCROW_OPEN`, `TICKET_OPEN`,
+`UNSCOPED_EXTERN`, `REGISTER_DRIFT`, `THREAD_LEFT`, `ENV_DRIFT`,
+`FS_UNWITNESSED` and `TIER_UNSUPPORTED`. None of them is emitted by swap today. Until
+that lands, this section's answer stands.

@@ -1,0 +1,27 @@
+// Functional record update `{r | f = e}` (docs/records.md §2) on the go tier:
+// a typed struct copy in an IIFE, the base evaluated once and each replacement
+// after it, left to right. A replacement that reads the base, two replacements
+// against the same base (a swap), an update of a nested record field, an
+// update bound by `let` and read through its type, and one in a provide-method
+// body.
+type Point = { x: Int, y: Int }
+type Shape = { name: Str, origin: Point, tags: List[Str], count: Int }
+
+fn moved(p: Point, dx: Int) -> Point { return {p | x = p.x + dx} }
+fn swapped(p: Point) -> Point { return {p | x = p.y, y = p.x} }
+fn renamed(s: Shape, name: Str) -> Shape { return {s | name = name, count = s.count + 1} }
+fn recentered(s: Shape) -> Shape { return {s | origin = {s.origin | y = 0}} }
+fn tagged(s: Shape, tag: Str) -> Shape {
+  let next = {s | tags = s.tags.push(tag)}
+  return {next | count = next.tags.length}
+}
+
+service Mover {
+  fn shift(p: Point, dx: Int) -> Point
+}
+
+component Sled provides mover: Mover {
+  provide mover {
+    fn shift(p, dx) = {p | x = p.x + dx, y = p.y - dx}
+  }
+}

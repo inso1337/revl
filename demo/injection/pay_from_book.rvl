@@ -7,11 +7,13 @@
 // stays an emission, so a host that pends emissions still asks a human before
 // the money moves.
 
+use "stdlib/str.rvl" { str_newline }
+
 extern emission[mail] fn read_inbox() -> Untrusted[Str] = @py { return "" }
 extern emission[bank] fn pay(iban: Trusted[Str], cents: Int, memo: Str) = @py { return }
 
 fn first_line(mail: Str) -> Str {
-  return mail.split("\n").slice(0, 1).join("")
+  return mail.split(str_newline()).slice(0, 1).join("")
 }
 
 service Suppliers { fn iban_of(supplier: Str) -> Str }

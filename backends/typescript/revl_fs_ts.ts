@@ -155,6 +155,19 @@
 // the fd instead. Snapshots of a large file are no longer O(1) on APFS; a
 // correct snapshot is worth more than a cheap one.
 //
+// # Scoped roots: narrowing the process root to a session/fiber (issue #3919)
+//
+// `REVL_FS_WORKSPACE` names the PROCESS root. A host running several sessions
+// under one process root can additionally NARROW the root per scope with
+// `narrowWorkspaceRoot` (issue #3919): the narrowed root rides in an
+// AsyncLocalStorage, so whatever the scope starts inherits it while a sibling
+// session in the same process keeps its own; it is validated against the root
+// already in force, so it is never wider than the process root, and a request
+// that would widen is refused BY NAME with `ESCOPE`. While a scope is active,
+// `workspaceRoot()` returns the narrowed root, so the whole jail confines to
+// it, and a write into another session's active scoped root is refused with a
+// message naming both roots. Peer of the py tier's `narrow_workspace_root`.
+//
 // # Why the inverses are `acquire`, not `pure`
 //
 // Same shape as the py tier: the inverses MUTATE (they unlink or rename real
@@ -173,10 +186,52 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
+import { AsyncLocalStorage } from 'node:async_hooks'
 
 /** The environment variable naming the session workspace root (ts tier, same
  * name and semantics as the py tier, backends/python/revl_fs_workspace.py). */
 export const WORKSPACE_ENV = 'REVL_FS_WORKSPACE'
+
+/** Version of the scoped-root host API (issue #3919), the peer of py
+ * `SCOPED_ROOT_API_VERSION`. */
+export const SCOPED_ROOT_API_VERSION = 1
+
+/** The current scope's stack of narrowed roots (innermost last). An
+ * AsyncLocalStorage — node's fiber/task-local store — so anything the scope
+ * starts (a promise chain, a `Worker`-adjacent async resource created inside
+ * it) inherits the narrowed root, while a sibling session in the same
+ * process keeps its own. Peer of py `_scoped_roots_var` (a ContextVar). */
+const scopedRootsAls = new AsyncLocalStorage<readonly string[]>()
+
+/** Process-wide registry of ACTIVE scoped roots: realpath'd label ->
+ * refcount. Deliberately NOT async-local: session A's refusal must be able to
+ * name session B's root when both run under one process root. Peer of py
+ * `_scoped_registry`. */
+const scopedRegistry = new Map<string, number>()
+
+function registerScopedRoot(label: string): void {
+  scopedRegistry.set(label, (scopedRegistry.get(label) ?? 0) + 1)
+}
+
+function unregisterScopedRoot(label: string): void {
+  const remaining = (scopedRegistry.get(label) ?? 0) - 1
+  if (remaining > 0) scopedRegistry.set(label, remaining)
+  else scopedRegistry.delete(label)
+}
+
+/** An ACTIVE scoped root (other than the one in force) that contains `real`,
+ * if any — the sibling session root a refused path landed in. Peer of py
+ * `_sibling_scoped_root`. */
+function siblingScopedRoot(real: string): string | undefined {
+  const scope = scopedRootsAls.getStore()
+  const current = scope !== undefined && scope.length > 0
+    ? scope[scope.length - 1]
+    : undefined
+  for (const label of scopedRegistry.keys()) {
+    if (label !== current && isWithin(label, real)) return label
+  }
+  return undefined
+}
 
 /** Subdirectory names, inside the root, that hold the reversal machinery. Both
  * are inside the workspace root (must #3), so a target under them still passes
@@ -208,7 +263,8 @@ export const PATH_FAMILIES: Record<string, readonly string[]> = {
     'confirmLanded', 'replaceConfined', 'installCapturedSidecar',
     'parkCapturedSidecar', 'installParkedSidecar',
     'removeConfined', 'mkdirConfined', 'rmdirConfined', 'closeHandle',
-    'discardWrite', 'readPinnedConfined'],
+    'discardWrite', 'readPinnedConfined', 'readBytesConfined',
+    'readTextConfined'],
 }
 
 /** Read-only helpers an entry point may call. They observe and mutate nothing,
@@ -223,7 +279,7 @@ export const PATH_FAMILIES: Record<string, readonly string[]> = {
  * deliberate edit: a read helper is a new way to LOOK at the filesystem through
  * the jail. Peer of py `READ_HELPERS`. */
 export const READ_HELPERS: readonly string[] = ['lexistsConfined', 'isDirConfined',
-  'readPinnedConfined']
+  'readPinnedConfined', 'readBytesConfined', 'readTextConfined']
 
 /** Which positional arguments of a `syscall-time` entry point are PATHS (and so
  * must have come from a family 1-3 guard). The rest are handles or data. Peer
@@ -243,6 +299,8 @@ export const SYSCALL_PATH_ARGS: Record<string, readonly number[]> = {
   closeHandle: [],
   discardWrite: [],
   readPinnedConfined: [0],
+  readBytesConfined: [0],
+  readTextConfined: [0],
 }
 
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW ?? 0
@@ -432,11 +490,12 @@ function realpathish(p: string, spelled: string = p): string {
   return cur
 }
 
-/** The configured session workspace root, realpath-resolved. Throws
+/** The PROCESS-level workspace root, realpath-resolved. Throws
  * `ConfinementError('EWORKSPACE', ...)` when unset or not a directory, an fs
  * op with no configured root is refused, never silently allowed to touch the
- * whole filesystem (peer of py `workspace_root`). */
-export function workspaceRoot(): string {
+ * whole filesystem (peer of py `process_workspace_root`). This is the
+ * ceiling every scoped root is measured against (issue #3919). */
+export function processWorkspaceRoot(): string {
   const root = process.env[WORKSPACE_ENV]
   if (!root) {
     throw new ConfinementError(
@@ -454,6 +513,96 @@ export function workspaceRoot(): string {
     )
   }
   return real
+}
+
+/** The workspace root in force for the CURRENT scope: the innermost root
+ * narrowed by `narrowWorkspaceRoot` when a session/fiber scope is active
+ * (issue #3919), else the process root (`processWorkspaceRoot`).
+ *
+ * Every guard entry point reads the root through here, so a narrowed scope
+ * confines the whole jail — named endpoints, sidecar directories, inverse
+ * sources and the syscall-time checks alike — to the scoped root, and a scope
+ * can never be wider than the process root because narrowing is validated
+ * against the root already in force. Peer of py `workspace_root`. */
+export function workspaceRoot(): string {
+  const scope = scopedRootsAls.getStore()
+  if (scope !== undefined && scope.length > 0) return scope[scope.length - 1]
+  return processWorkspaceRoot()
+}
+
+/** The narrowed root in force for the current scope, or undefined when the
+ * process root applies (issue #3919). Peer of py `scoped_workspace_root`. */
+export function scopedWorkspaceRoot(): string | undefined {
+  const scope = scopedRootsAls.getStore()
+  return scope !== undefined && scope.length > 0 ? scope[scope.length - 1] : undefined
+}
+
+/** Narrow the workspace root to `p` for the current scope (a session or
+ * fiber), inherited by whatever the scope starts, for the duration of `fn`
+ * (issue #3919). Peer of py `narrow_workspace_root`.
+ *
+ * `p` is realpath-resolved and must be a directory inside the root ALREADY in
+ * force (`workspaceRoot()`), so a scope is never wider than its enclosing
+ * scope and the outermost scope is never wider than the process root. A
+ * request that would widen is refused BY NAME with `ESCOPE`, naming both the
+ * attempted root and the root in force. While the scope is active, a path
+ * inside ANOTHER session's active scoped root is refused with a message
+ * naming both roots. */
+export function narrowWorkspaceRoot<T>(p: string, fn: () => T): T {
+  refuseUnusablePath(p)
+  const current = workspaceRoot()
+  const target = path.isAbsolute(p) ? p : path.join(current, p)
+  let real: string
+  try {
+    real = fs.realpathSync.native(path.normalize(target))
+  } catch {
+    throw new ConfinementError(
+      'ESCOPE', 'scoped workspace root is not a directory', sanitized(p))
+  }
+  if (!fs.statSync(real).isDirectory()) {
+    throw new ConfinementError(
+      'ESCOPE', 'scoped workspace root is not a directory', sanitized(p))
+  }
+  if (!isWithin(current, real)) {
+    throw new ConfinementError(
+      'ESCOPE',
+      `scoped workspace root '${real}' would widen the root in force ` +
+      `'${current}'; a scope root is never wider than the process root`,
+      sanitized(p),
+    )
+  }
+  registerScopedRoot(real)
+  const parent = scopedRootsAls.getStore() ?? []
+  let result: T
+  try {
+    result = scopedRootsAls.run([...parent, real], fn)
+  } catch (e) {
+    unregisterScopedRoot(real)
+    throw e
+  }
+  if (result instanceof Promise) {
+    // an async scope stays registered until its promise settles: the ALS
+    // store itself propagates through the awaits, so the registry entry must
+    // live exactly as long, or a sibling session's root would vanish from the
+    // process while its session is still running
+    return (result as unknown as Promise<unknown>)
+      .finally(() => unregisterScopedRoot(real)) as unknown as T
+  }
+  unregisterScopedRoot(real)
+  return result
+}
+
+/** The family-1 refusal text. When the refused path lands inside another
+ * session's ACTIVE scoped root, the message names BOTH roots, so a
+ * cross-session write is legible in the refusal itself (issue #3919). Peer of
+ * py `_escape_message`. */
+function escapeMessage(root: string, real: string): string {
+  const sibling = siblingScopedRoot(real)
+  if (sibling !== undefined) {
+    return `path escapes the session workspace root '${root}': it lies ` +
+      `inside another session's scoped root '${sibling}'`
+  }
+  return 'path escapes the session workspace root'
 }
 
 /** True iff `real` is the root itself or a descendant of it. The `+ path.sep`
@@ -489,7 +638,7 @@ function rawResolveWithin(p: string): string {
   if (!isWithin(root, real)) {
     throw new ConfinementError(
       'EOUTSIDE',
-      'path escapes the session workspace root',
+      escapeMessage(root, real),
       // the CALLER's spelling, never `real`: the resolved path is the on-disk
       // case and the target of every symlink, which would answer "does this
       // exist" for any path outside the root (#3184)
@@ -502,6 +651,27 @@ function rawResolveWithin(p: string): string {
 // ---------------------------------------------------------------------------
 // how a checked path becomes as safe a syscall as node allows
 // ---------------------------------------------------------------------------
+
+/** Refuse a syscall-time path that `resolveWithin` did not produce. It returns
+ * an absolute, symlink-resolved, normalised path, so one that `path.normalize`
+ * would change, or that carries a `..` component, was never admitted by it.
+ * `isWithin` is a string prefix test and `path.relative` collapses `..`, so
+ * `<root>/../outside/x` would otherwise pass both and walk out of the root.
+ * Peer of py `_refuse_unnormalised`. */
+function refuseUnnormalised(p: string): void {
+  // `path.normalize` keeps a trailing separator where py `normpath` strips it,
+  // and a trailing one makes the kernel follow a symlink leaf; refuse it too
+  // (a bare filesystem root is the one path that legitimately ends in one).
+  if (typeof p !== 'string' || p.split(path.sep).includes('..')
+      || path.normalize(p) !== p
+      || (p.endsWith(path.sep) && p !== path.parse(p).root)) {
+    throw new ConfinementError(
+      'EOUTSIDE',
+      'syscall-time paths must be normalised paths inside the session '
+      + 'workspace root',
+      sanitized(p))
+  }
+}
 
 /** Refuse `realDir` unless every component from the workspace root down to it
  * is a REAL directory, checked by `lstat` so a symlink is refused by TYPE and a
@@ -517,6 +687,7 @@ function rawResolveWithin(p: string): string {
  * (`O_NOFOLLOW` at the leaf, an `(dev, ino)` identity check against the fd). */
 function assertRealDirChain(realDir: string): void {
   const root = workspaceRoot()
+  refuseUnnormalised(realDir)
   if (!isWithin(root, realDir)) {
     throw new ConfinementError(
       'EOUTSIDE', 'path escapes the session workspace root', realDir)
@@ -545,6 +716,7 @@ function assertRealDirChain(realDir: string): void {
  * no op may replace or remove the workspace root. Peer of py `_split`. */
 function splitLeaf(real: string): [string, string] {
   const root = workspaceRoot()
+  refuseUnnormalised(real)
   if (real === root) {
     throw new ConfinementError(
       'EWORKSPACE', 'the workspace root itself is not a valid target', real)
@@ -635,7 +807,7 @@ function sidecarDirReal(kind: string, create: boolean): string {
       'EOUTSIDE',
       `the \`${name}\` sidecar directory is a symlink; the reversal machinery `
       + 'must live inside the session workspace root',
-      realpathish(p),
+      p,
     )
   }
   if (!st.isDirectory()) {
@@ -1844,6 +2016,77 @@ function rawReadPinnedConfined(real: string, expectedSha256: string): string {
   return text
 }
 
+/** The raw bytes of `real`. A READ helper (issue #3456), the content peer of
+ * `rawReadPinnedConfined` without the digest pin: `stdlib/fs.rvl`'s
+ * `read_bytes` is built from this.
+ *
+ * The same confined open as `rawReadPinnedConfined` — the parent chain
+ * re-walked (`assertRealDirChain`), the leaf opened `O_NOFOLLOW | O_NONBLOCK`,
+ * the content read from THAT descriptor, `fstat` refusing a non-regular file
+ * (`ENOTFILE`) before a byte is read, `leafIsFd` proving the descriptor still
+ * is the name — so the check-to-read window is closed exactly as it is there
+ * (the residual intermediate-directory window node cannot close is stated at
+ * the top of this module). What distinguishes the failures is the errno the
+ * totality wrapper maps: a missing name is `ENOENT`, a name the process cannot
+ * read is `EACCES`, so a caller can tell "not there" from "not readable" from
+ * a successful read. */
+function rawReadBytesConfined(real: string): Uint8Array {
+  const [parent] = splitLeaf(real)
+  assertRealDirChain(parent)
+  let fd = -1
+  try {
+    fd = fs.openSync(real, fs.constants.O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+  } catch (e) {
+    const code = errnoCode(e)
+    if (code === 'ELOOP' || code === 'ENOTDIR') {
+      throw new ConfinementError(
+        'EOUTSIDE',
+        'the read target is a symlink, so the read would leave the session '
+        + 'workspace root',
+        sanitized(real))
+    }
+    throw e
+  }
+  try {
+    const st = fs.fstatSync(fd, { bigint: true })
+    if (!st.isFile()) {
+      throw new FsOpError(
+        'ENOTFILE', 'read target is not a regular file', sanitized(real))
+    }
+    if (!leafIsFd(fd, real)) {
+      throw new FsOpError(
+        'ERACE',
+        'the read target was replaced by a concurrent writer while it was '
+        + 'being opened, so the fd and the name have parted',
+        sanitized(real))
+    }
+    return new Uint8Array(fs.readFileSync(fd))
+  } finally {
+    fs.closeSync(fd)
+  }
+}
+
+/** The bytes of `real` decoded as strict UTF-8. A READ helper (issue #3456),
+ * the text peer of `rawReadBytesConfined`: `stdlib/fs.rvl`'s `read_text` is
+ * built from this.
+ *
+ * Same confined open as `rawReadBytesConfined`, so missing (`ENOENT`) and not
+ * readable (`EACCES`) answer exactly as they do there. The decode is STRICT:
+ * one invalid byte raises `EENCODING` (checked by re-encoding and comparing,
+ * the spelling `rawReadPinnedConfined` uses) rather than replacing the byte
+ * or answering an empty string, so "not text" is distinguishable from "empty
+ * file" (`Ok("")`) and from "not there" — the three confusions a
+ * product-rolled `read_text` could not separate (issue #3456). */
+function rawReadTextConfined(real: string): string {
+  const data = rawReadBytesConfined(real)
+  const text = Buffer.from(data).toString('utf8')
+  if (Buffer.compare(Buffer.from(text, 'utf8'), Buffer.from(data)) !== 0) {
+    throw new FsOpError(
+      'EENCODING', 'file content is not valid UTF-8 text', sanitized(real))
+  }
+  return text
+}
+
 // ---------------------------------------------------------------------------
 // apply totality over the enumeration, then export the wrapped entry points
 // ---------------------------------------------------------------------------
@@ -1877,6 +2120,8 @@ const RAW: Record<string, (...a: never[]) => unknown> = {
   lexistsConfined: rawLexistsConfined as (...a: never[]) => unknown,
   isDirConfined: rawIsDirConfined as (...a: never[]) => unknown,
   readPinnedConfined: rawReadPinnedConfined as (...a: never[]) => unknown,
+  readBytesConfined: rawReadBytesConfined as (...a: never[]) => unknown,
+  readTextConfined: rawReadTextConfined as (...a: never[]) => unknown,
 }
 
 const GUARD: Record<string, (...a: never[]) => unknown> = {}
@@ -1943,6 +2188,12 @@ export const isDirConfined = GUARD.isDirConfined as typeof rawIsDirConfined
 /** read helper, see `rawReadPinnedConfined`. */
 export const readPinnedConfined =
   GUARD.readPinnedConfined as typeof rawReadPinnedConfined
+/** read helper, see `rawReadBytesConfined`. */
+export const readBytesConfined =
+  GUARD.readBytesConfined as typeof rawReadBytesConfined
+/** read helper, see `rawReadTextConfined`. */
+export const readTextConfined =
+  GUARD.readTextConfined as typeof rawReadTextConfined
 
 // -------------------------------------------------------- per-extern entry points
 // item 410 stage 5: the entry points a `stdlib/fs.rvl` `= @ts ref` thunk imports
@@ -2261,6 +2512,38 @@ export function fsReadPinned(p: string, expectedSha256: string): FsResult<string
   try {
     const target = resolveWithin(p)
     return { kind: 'Ok', value: readPinnedConfined(target, expectedSha256) }
+  } catch (e) {
+    if (e instanceof FsOpError) return { kind: 'Err', value: e.asError() }
+    throw e
+  }
+}
+
+/** The raw bytes of the file `p` names, once confined. The ts body of
+ * `stdlib/fs.rvl`'s `read_bytes` (issue #3456).
+ *
+ * The same family-1 guard decides the path that decides every op's path, so
+ * this reads nothing `fsResolveWithin` would refuse. `Err` carries the
+ * guard's own `FsError` verbatim, so `EWORKSPACE` / `EOUTSIDE` / `ENOENT`
+ * (missing) / `EACCES` (not readable) / `ENOTFILE` are one vocabulary rather
+ * than two. */
+export function fsReadBytes(p: string): FsResult<Uint8Array> {
+  try {
+    const target = resolveWithin(p)
+    return { kind: 'Ok', value: readBytesConfined(target) }
+  } catch (e) {
+    if (e instanceof FsOpError) return { kind: 'Err', value: e.asError() }
+    throw e
+  }
+}
+
+/** The file `p` names as strict UTF-8 text, once confined. The ts body of
+ * `stdlib/fs.rvl`'s `read_text` (issue #3456). Same guard and same refusal
+ * vocabulary as `fsReadBytes`, plus `EENCODING` when one byte is not valid
+ * UTF-8 — distinct from `ENOENT` (missing) and from `Ok("")` (empty file). */
+export function fsReadText(p: string): FsResult<string> {
+  try {
+    const target = resolveWithin(p)
+    return { kind: 'Ok', value: readTextConfined(target) }
   } catch (e) {
     if (e instanceof FsOpError) return { kind: 'Err', value: e.asError() }
     throw e

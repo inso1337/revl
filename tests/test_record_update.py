@@ -145,9 +145,10 @@ def test_rust_copies_the_base_then_assigns():
 
 
 # ---------------------------------------------------------------- refusals
+# wasm (#3830) and go (#3889) emit a record update now; they left this list.
 
 @pytest.mark.parametrize("backend,tier", [
-    ("java", "java"), ("go", "go"), ("wasm", "wasm"),
+    ("java", "java"),
 ])
 def test_deferred_tiers_refuse_naming_the_tier(backend, tier):
     sys.path.insert(0, str(ROOT / "backends" / backend))

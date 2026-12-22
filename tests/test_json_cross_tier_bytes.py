@@ -77,7 +77,7 @@ CORPUS = [
     # `expected` is the RAW canonical byte string (quoted, with the JSON `\"`
     # and `\\` escapes as literal characters); _run re-escapes it for the revl
     # assert literal.
-    ("string_escapes", r'fn v() -> Str { return "a\"b\\c\nd\te" }',
+    ("string_escapes", r'fn v() -> Str { return "a\"b\\c\\nd\\te" }',
      r'"a\"b\\c\\nd\\te"'),
     ("string_unicode", 'fn v() -> Str { return "café ☕ 日本" }',
      r'"café ☕ 日本"'),
