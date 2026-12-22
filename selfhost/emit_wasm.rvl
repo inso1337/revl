@@ -41,14 +41,17 @@
 //     helper (fractional or out-of-range finite values still trap); UTF-8
 //     template text and k-ary concatenation share the existing memory ABI.
 //
+//   * the demand-pulled readers (indexOf over Str and List, split, join,
+//     to_char, the ASCII classifiers, Str ordering), each helper appended only
+//     when a body calls it, and the total forms (checked_add/sub/mul and the
+//     four checked divisions) with their per-call operand locals.
+//
 // ============================================================ WHAT IT DEFERS
 // Reported for follow-on wasm-emitter slices, deliberately OUT of this slice —
 // each is a real reference surface this slice does not reach (its fixtures avoid
 // it), NOT an approximation:
-//   * Remaining demand-driven builtins (including str_split, str_join,
-//     str_index_of, to_char), tagged reads/match/coalescing, and total
-//     checked division; the scalar Float formatting fence matches the
-//     reference and is not extended by the port.
+//   * The Map methods (a named refusal in the reference); the scalar Float
+//     formatting fence matches the reference and is not extended by the port.
 //   * COMPONENTS / SERVICES entirely (`_ComponentEmitter` — realms, `provide`/
 //     `req`/`config`, spawn/instances, the component-dialect expression kinds),
 //     `match`/`adt` over tagged cells, arrow values (no closures on this tier),
@@ -483,8 +486,7 @@ fn scope_rec_field(s: Scope, node: Any, fname: Str) -> Scope {
 // ====================================================== total forms (docs/arithmetic.md)
 // `checked_add/sub/mul` answer an overflow as Err("revl: Int overflow"); the
 // division forms answer a zero divisor too. Both families are numbered together
-// (`_CHECKED_FORMS`), but only the arithmetic one is lowered by this port: the
-// division family stays behind its `<<UNSUPPORTED-BUILTIN:..>>` marker.
+// (`_CHECKED_FORMS`) and both are lowered here.
 fn is_checked_arith(m: Str) -> Bool {
   return m == "checked_add" || m == "checked_sub" || m == "checked_mul"
 }
@@ -560,9 +562,10 @@ fn numbered_rank(node: Any, s: Scope, matches: Bool) -> Int {
   return r
 }
 
-// The total arithmetic forms (`_builtin_expr`'s `_CHECKED_ARITH` arm): both
-// operands go to scratch locals once, the value is computed into a third, and
-// the overflow test the trapping `$int_add/$int_sub/$int_mul` helpers run picks
+// The total forms (`_builtin_expr`'s `_CHECKED_FORMS` arm): both operands go to
+// scratch locals once. The division family continues in `render_checked_div`.
+// For the arithmetic one the value is computed into a third local, and the
+// overflow test the trapping `$int_add/$int_sub/$int_mul` helpers run picks
 // the Err or the Ok cell. Multiply branches a zero operand out before its
 // divide-back readback (a zero divisor traps) and names Int.MIN * -1 first.
 fn render_checked_arith(node: Any, s: Scope, expected: Str, depth: Int) -> WExpr {
@@ -572,6 +575,7 @@ fn render_checked_arith(node: Any, s: Scope, expected: Str, depth: Int) -> WExpr
   let id = cdiv_id(node, s)
   if (id == 0) { return { wat: `<<UNSUPPORTED-BUILTIN:${method}-unplaced>>`, ty: "" } }
   let n = num_str(id)
+  if (!is_checked_arith(method)) { return render_checked_div(node, s, ty, n, depth) }
   let ra = `(local.get $cdiv_${n}_a)`
   let rb = `(local.get $cdiv_${n}_b)`
   let rr = `(local.get $cdiv_${n}_r)`
@@ -610,6 +614,47 @@ fn render_checked_arith(node: Any, s: Scope, expected: Str, depth: Int) -> WExpr
     `        ${overflow}`,
     `        (then ${err_cell.wat})`,
     `        (else ${ok_cell.wat}))`
+  ].join(nl)
+  return { wat: wat, ty: ty }
+}
+
+// The total division forms (the `_CHECKED_DIVS` half of the arm), for the call
+// numbered `n` with cell type `ty`: a zero divisor picks the Err cell, and so
+// does `Int.MIN / -1`, whose quotient (2^63) does not fit and would trap in
+// `i64.div_s`. `checked_mod` answers 0 at that divisor, so it carries the zero
+// test only. The quotient is computed inside the Ok cell's payload store.
+fn render_checked_div(node: Any, s: Scope, ty: Str, n: Str, depth: Int) -> WExpr {
+  let method = value_str(value_field(node, "method"))
+  let ra = `(local.get $cdiv_${n}_a)`
+  let rb = `(local.get $cdiv_${n}_b)`
+  let left = render_expr(value_field(node, "target"), scope_at(s, node, "target"), "Int", depth)
+  let right = render_expr(value_list(value_field(node, "args"))[0], scope_item(s, node, "args", 0), "Int", depth)
+  var quotient = `(call $int_mod ${ra} ${rb})`
+  if (method == "checked_div_trunc") { quotient = `(i64.div_s ${ra} ${rb})` }
+  if (method == "checked_div_floor") { quotient = `(call $int_div_floor ${ra} ${rb})` }
+  if (method == "checked_div_euclid") { quotient = `(call $int_div_euclid ${ra} ${rb})` }
+  let ok_cell = tagged_cell(ty, "Ok", quotient, "Int", s, depth)
+  let err_cell = tagged_cell(ty, "Err", map_get(s.strs, "revl: division by zero"), "Str", s, depth)
+  let nl = newline()
+  var inner = ok_cell.wat
+  if (method != "checked_mod") {
+    let overflow_cell = tagged_cell(ty, "Err", map_get(s.strs, "revl: Int overflow"), "Str", s, depth)
+    inner = [
+      "(if (result i32)",
+      "        (i32.and",
+      `          (i64.eq ${ra} (i64.const -9223372036854775808))`,
+      `          (i64.eq ${rb} (i64.const -1)))`,
+      `        (then ${overflow_cell.wat})`,
+      `        (else ${ok_cell.wat}))`
+    ].join(nl)
+  }
+  let wat = [
+    left.wat, `      (local.set $cdiv_${n}_a)`,
+    `      ${right.wat}`, `      (local.set $cdiv_${n}_b)`,
+    "      (if (result i32)",
+    `        (i64.eqz ${rb})`,
+    `        (then ${err_cell.wat})`,
+    `        (else ${inner}))`
   ].join(nl)
   return { wat: wat, ty: ty }
 }
@@ -810,12 +855,19 @@ fn list_type_of(node: Any, s: Scope, expected: Str) -> Str {
   if (expected == "" && is_list_type(pin)) { return pin }
   let items = value_list(value_field(node, "items"))
   if (items.length() == 0) { return "" }
-  return "List[".concat(infer_val_ty(items[0], s)).concat("]")
+  // the element type is the first item's; every item is inferred, so a total
+  // form in any of them is the refusal (`!infer:<method>`), not a List type
+  var elem = infer_val_ty(items[0], s)
+  for (item of items) {
+    let t = infer_val_ty(item, s)
+    elem = (t.startsWith("!infer:") && !elem.startsWith("!infer:")) ? t : elem
+  }
+  return elem.startsWith("!infer:") ? elem : "List[".concat(elem).concat("]")
 }
 
-// `_builtin_type` (subset): the surface type of a `builtin` method result. Only
-// the methods whose helpers live in the always-emitted preamble are covered;
-// `indexOf`/`split`/`join` (demand-pulled helpers) and the Map methods are out.
+// `_builtin_type` (subset): the surface type of a `builtin` method result. The
+// Map methods are out, and so is `indexOf` over a List whose element has no
+// equality on this tier (anything but Str/Int/Int32/Bool).
 // The reference's `_infer_type` refuses a total-form call by name
 // (`_builtin_type`: "unsupported builtin method"); `infer_val_ty` answers it with
 // a poison type spelled `!infer:<method>`, which the inferences over it pass on
@@ -837,7 +889,31 @@ fn builtin_type(node: Any, s: Scope) -> Str {
   if (method == "startsWith" || method == "endsWith") { return "Bool" }
   if (method == "to_int" && tty == "Str") { return "Opt[Int]" }
   if (method == "div_trunc" || method == "div_floor" || method == "div_euclid" || method == "mod") { return "Int" }
+  if (method == "to_char" && tty == "Int") { return "Str" }
+  if (method == "indexOf" && (tty == "Str" || tty == "Bytes" || index_of_elem(tty))) { return "Int" }
+  if (method == "split" && (tty == "Str" || tty == "Bytes")) { return "List[Str]" }
+  if (method == "join" && tty == "List[Str]") { return "Str" }
+  if (char_class(method) != "" && (tty == "Str" || tty == "Bytes")) { return "Bool" }
   return ""
+}
+
+// `_INDEX_OF_ELEMS`: is `ty` a List whose element `indexOf` can compare here
+// (Str by bytes, Int/Int32/Bool by the slot's i64 pattern)?
+fn index_of_elem(ty: Str) -> Bool {
+  if (!is_list_type(ty)) { return false }
+  let e = list_elem(ty)
+  return e == "Str" || e == "Int" || e == "Int32" || e == "Bool"
+}
+
+// The `$class` argument `$str_char_class` takes for a single-character ASCII
+// classifier; "" for any other method.
+fn char_class(method: Str) -> Str {
+  var cls = ""
+  if (method == "is_digit") { cls = "0" }
+  if (method == "is_alpha") { cls = "1" }
+  if (method == "is_alnum") { cls = "2" }
+  if (method == "is_space") { cls = "3" }
+  return cls
 }
 
 // Does `layout` have a case named `case`? (Set membership over the tag names.)
@@ -868,7 +944,11 @@ fn infer_val_ty(node: Any, s: Scope) -> Str {
   if (value_str(value_field(node, "widen")) == "Int") { return "Int" }
   if (value_str(value_field(node, "widen")) == "Float") { return "Float" }
   let k = node_kind(node)
-  if (k == "if") { return infer_val_ty(value_field(node, "then"), s) }
+  if (k == "if") {
+    let tt = infer_val_ty(value_field(node, "then"), s)
+    let et = infer_val_ty(value_field(node, "else"), s)
+    return (et.startsWith("!infer:") && !tt.startsWith("!infer:")) ? et : tt
+  }
   // a match is typed by its first arm, inferred where the arm's payload binding
   // is bound (`_infer_type`'s match arm)
   if (k == "match" && value_list(value_field(node, "arms")).length() > 0) {
@@ -892,20 +972,27 @@ fn infer_val_ty(node: Any, s: Scope) -> Str {
           infer_val_ty(value_field(node, "right"), s) == "Float") { return "Float" }
     }
   }
-  if (k == "un" && node_op(node) == "-" &&
-      (node_operands(node) == "Float" || infer_val_ty(value_field(node, "operand"), s) == "Float")) { return "Float" }
+  if (k == "un" && node_op(node) == "-") {
+    let ot = infer_val_ty(value_field(node, "operand"), s)
+    if (node_operands(node) == "Float" || ot == "Float" || ot.startsWith("!infer:")) {
+      return ot.startsWith("!infer:") ? ot : "Float"
+    }
+  }
   if (k == "interp") { return "Str" }
   if (k == "list") { return list_type_of(node, s, "") }
-  if (k == "record") { return record_type_of(node, s, "") }
+  if (k == "record") {
+    let rp = record_poison(node, s, "")
+    return rp != "" ? rp : record_type_of(node, s, "")
+  }
   if (k == "record_update") { return infer_val_ty(value_field(node, "base"), s) }
   if (k == "field") {
     let tty = infer_val_ty(value_field(node, "target"), s)
     let fields = value_field(value_field(s.rectypes, tty), "fields")
-    return value_str(value_field(fields, value_str(value_field(node, "name"))))
+    return tty.startsWith("!infer:") ? tty : value_str(value_field(fields, value_str(value_field(node, "name"))))
   }
   if (k == "index") {
     let tty = infer_val_ty(value_field(node, "target"), s)
-    if (tty == "Str" || tty == "Bytes") { return "Str" }
+    if (tty == "Str" || tty == "Bytes" || tty.startsWith("!infer:")) { return tty.startsWith("!infer:") ? tty : "Str" }
     if (is_list_type(tty)) { return list_elem(tty) }
     return ""
   }
@@ -991,6 +1078,72 @@ fn render_record(node: Any, s: Scope, expected: Str, depth: Int) -> WExpr {
   }
   lines = lines.push(`(local.get $${tmp})`)
   return { wat: lines.join(newline().concat("      ")), ty: ty }
+}
+
+// ------------------------------------------- total forms the reference infers
+// The reference's `_infer_type` refuses a total-form call by name
+// (`_builtin_type`: "unsupported builtin method"), so a total form lowers only
+// where no type is inferred over it. `infer_val_ty` answers such a call, and
+// every value built over one, with `!infer:<method>`. The three functions here
+// find it where the reference's lowering infers, so `render_inner` can name it.
+
+// `_record_type`: the type of every field value of a literal is inferred, in
+// source order. A field's `expected` is its declared type only when a record
+// type flowed into the literal (`expected`); otherwise it has none.
+fn record_poison(node: Any, s: Scope, expected: Str) -> Str {
+  let fieldsMap = value_field(value_field(s.rectypes, expected), "fields")
+  var p = ""
+  for (pair of value_list(value_field(node, "fields"))) {
+    let pl = value_list(pair)
+    if (p == "") { p = value_poison(pl[1], s, value_str(value_field(fieldsMap, value_str(pl[0])))) }
+  }
+  return p
+}
+
+// `_infer_type(node, expected)`: a tagged constructor and a list with an
+// expected List type take that type as given; a literal is inferred field by
+// field, an `if` through both branches, a `match` through its scrutinee and
+// then its first arm, each with the same `expected`.
+fn value_poison(node: Any, s: Scope, expected: Str) -> Str {
+  let k = node_kind(node)
+  if (k == "adt" || (k == "list" && is_list_type(expected))) { return "" }
+  if (k == "record") { return record_poison(node, s, expected) }
+  if (k == "if") {
+    let p = value_poison(value_field(node, "then"), s, expected)
+    return p != "" ? p : value_poison(value_field(node, "else"), s, expected)
+  }
+  if (k == "match" && value_list(value_field(node, "arms")).length() > 0) {
+    let arm = value_list(value_field(node, "arms"))[0]
+    let st = infer_val_ty(value_field(node, "scrutinee"), s)
+    return st.startsWith("!infer:") ? st : value_poison(value_field(arm, "body"), arm_scope(s, arm, tagged_layout(s.rectypes, st)), expected)
+  }
+  let t = infer_val_ty(node, s)
+  return t.startsWith("!infer:") ? t : ""
+}
+
+// The inference the reference's lowering of `node` runs before it renders
+// anything: a unary operand (`!` excepted), the receiver of a method, field,
+// index or length read, both branches of an `if`, the fields of a record
+// literal, the base of an update, the items of a list with no expected List
+// type, and the payload of a `Some` with no expected cell type. A binary
+// operand, a `??` left side, a `let` value and the first arm of a `match` with
+// no expected type are named where they lower.
+fn lowering_poison(node: Any, s: Scope, expected: Str) -> Str {
+  let k = node_kind(node)
+  var t = ""
+  if (k == "un" && node_op(node) != "!") { t = infer_val_ty(value_field(node, "operand"), s) }
+  if (k == "builtin" || k == "field" || k == "index" || k == "len") { t = infer_val_ty(value_field(node, "target"), s) }
+  if (k == "if") {
+    t = value_poison(value_field(node, "then"), s, expected)
+    if (t == "") { t = value_poison(value_field(node, "else"), s, expected) }
+  }
+  if (k == "record") { t = record_poison(node, s, expected) }
+  if (k == "record_update") { t = value_poison(value_field(node, "base"), s, expected) }
+  if (k == "list") { t = list_type_of(node, s, expected) }
+  if (k == "call" && !is_tagged(s.rectypes, expected) && value_str(value_field(value_field(node, "callee"), "name")) == "Some") {
+    t = infer_val_ty(value_list(value_field(node, "args"))[0], s)
+  }
+  return t.startsWith("!infer:") ? t : ""
 }
 
 // `_record_update_expr`: `{r | f = e, ..}` is the base cloned slot for slot by
@@ -1118,8 +1271,8 @@ fn expr_max_depth(node: Any, base: Int) -> Int {
   if (k == "builtin") {
     var m = expr_max_depth(value_field(node, "target"), base)
     for (a of value_list(value_field(node, "args"))) { m = max_i(m, expr_max_depth(a, base)) }
-    // a total arithmetic form builds its Ok/Err cell at this depth
-    if (is_checked_arith(value_str(value_field(node, "method")))) { m = max_i(m, base) }
+    // a total form builds its Ok/Err cell at this depth
+    if (is_checked_form(value_str(value_field(node, "method")))) { m = max_i(m, base) }
     return m
   }
   if (k == "call") {
@@ -1331,6 +1484,17 @@ fn render_bin(node: Any, s: Scope, depth: Int) -> WExpr {
     if (op == "!=" || op == "!==") { wat = wat.concat(`${newline()}      (i32.eqz)`) }
     return { wat: wat, ty: op == "+" ? "Str" : "Bool" }
   }
+  // Str ordering is code-point order on every tier, and byte order over UTF-8
+  // is the same order: `$str_cmp` (-1/0/1) is compared to 0.
+  if (lty == "Str" && rty == "Str" && (op == "<" || op == ">" || op == "<=" || op == ">=")) {
+    let left = render_expr(ln, scope_at(s, node, "left"), "Str", depth)
+    let right = render_expr(rn, scope_at(s, node, "right"), "Str", depth)
+    return { wat: `${left.wat}
+      ${right.wat}
+      (call $str_cmp)
+      (i32.const 0)
+      (i32.${cmp_suffix(op)})`, ty: "Bool" }
+  }
   if ((is_cmp(op) || op == "+" || op == "-" || op == "*" || op == "/" || op == "%") &&
       (op == "/" || node_operands(node) == "Float" || lty == "Float" || rty == "Float")) {
     let left = to_f64(render_expr(ln, scope_at(s, node, "left"), "", depth))
@@ -1338,6 +1502,11 @@ fn render_bin(node: Any, s: Scope, depth: Int) -> WExpr {
     return { wat: `${left.wat}
       ${right.wat}
       (${float_instr(op)})`, ty: is_cmp(op) ? "Bool" : "Float" }
+  }
+  // a Str ordered against anything but a Str has no lowering (the reference:
+  // "relational operator .. is only lowerable for Int/Int32/Float/Str")
+  if ((lty == "Str" || rty == "Str") && (op == "<" || op == ">" || op == "<=" || op == ">=")) {
+    return { wat: `<<UNSUPPORTED-RELATIONAL:${lty}:${rty}>>`, ty: "" }
   }
   if (is_bool_op(op) && !trap_free_operand(rn, s)) {
     // item 458. `&&`/`||` SHORT-CIRCUIT: the right operand runs only when the
@@ -1390,7 +1559,8 @@ fn render_bin(node: Any, s: Scope, depth: Int) -> WExpr {
 
 fn render_un(node: Any, s: Scope, depth: Int) -> WExpr {
   let op = node_op(node)
-  let operand = render_expr(value_field(node, "operand"), scope_at(s, node, "operand"), "", depth)
+  // a `!` operand is expected Bool, so a `match` under it infers nothing
+  let operand = render_expr(value_field(node, "operand"), scope_at(s, node, "operand"), op == "!" ? "Bool" : "", depth)
   if (op == "!") {
     return { wat: `${operand.wat}
       (i32.eqz)`, ty: "Bool" }
@@ -1471,18 +1641,19 @@ fn render_len(node: Any, s: Scope, depth: Int) -> WExpr {
   return { wat: `(i64.extend_i32_u (i32.load ${target.wat}))`, ty: "Int" }
 }
 
-// `_builtin_expr` (subset): the stdlib method surface whose runtime helpers are
-// all in the always-emitted preamble. `length` mirrors `len`; the width
-// conversions, the integer divisions, `to_str`/`to_int`, and the Str/List
-// `push`/`concat`/`slice`/`charAt`/`charCodeAt`/`startsWith`/`endsWith` probes
-// each lower to a single preamble call. `indexOf`/`split`/`join` (demand-pulled
-// helpers not in the preamble) and the Map methods stay out.
+// `_builtin_expr` (subset): the stdlib method surface. `length` mirrors `len`;
+// the width conversions, the integer divisions, `to_str`/`to_int`, and the
+// Str/List `push`/`concat`/`slice`/`charAt`/`charCodeAt`/`startsWith`/`endsWith`
+// probes each lower to a single preamble call. `indexOf`/`split`/`join`/
+// `to_char` and the ASCII classifiers call helpers that are not in the
+// preamble: `demand_helpers` appends each one a body calls. The Map methods
+// stay out, as does a receiver type the reference refuses for a method.
 fn render_builtin(node: Any, s: Scope, expected: Str, depth: Int) -> WExpr {
   let method = value_str(value_field(node, "method"))
   let tnode = value_field(node, "target")
   let tty = infer_val_ty(tnode, s)
   let args = value_list(value_field(node, "args"))
-  if (is_checked_arith(method)) { return render_checked_arith(node, s, expected, depth) }
+  if (is_checked_form(method)) { return render_checked_arith(node, s, expected, depth) }
   if (method == "length") {
     let t = render_expr(tnode, scope_at(s, node, "target"), tty, depth)
     if (tty == "Str") { return { wat: `(i64.extend_i32_u (call $str_cp_length ${t.wat}))`, ty: "Int" } }
@@ -1580,7 +1751,68 @@ fn render_builtin(node: Any, s: Scope, expected: Str, depth: Int) -> WExpr {
       ${arg.wat}
       (call ${helper})`, ty: "Bool" }
   }
+  if (char_class(method) != "" && (tty == "Str" || tty == "Bytes")) {
+    let t = render_expr(tnode, scope_at(s, node, "target"), tty, depth)
+    return { wat: `${t.wat}
+      (i32.const ${char_class(method)})
+      (call $str_char_class)`, ty: "Bool" }
+  }
+  if (method == "to_char" && tty == "Int") {
+    let t = render_expr(tnode, scope_at(s, node, "target"), "Int", depth)
+    return { wat: `(call $str_of_code_point ${t.wat})`, ty: "Str" }
+  }
+  if (method == "indexOf") { return render_index_of(node, s, tty, depth) }
+  if (method == "split" && (tty == "Str" || tty == "Bytes")) {
+    let t = render_expr(tnode, scope_at(s, node, "target"), tty, depth)
+    let arg = render_expr(args[0], scope_item(s, node, "args", 0), "Str", depth)
+    return { wat: `${t.wat}
+      ${arg.wat}
+      (call $str_split)`, ty: "List[Str]" }
+  }
+  if (method == "join" && tty == "List[Str]") {
+    let t = render_expr(tnode, scope_at(s, node, "target"), tty, depth)
+    let arg = render_expr(args[0], scope_item(s, node, "args", 0), "Str", depth)
+    return { wat: `${t.wat}
+      ${arg.wat}
+      (call $str_join)`, ty: "Str" }
+  }
   return { wat: `<<UNSUPPORTED-BUILTIN:${method}>>`, ty: "" }
+}
+
+// `indexOf` (`_builtin_expr`'s arm): a Str/Bytes receiver byte-scans for the
+// needle and answers a code-point index; a List receiver answers the first slot
+// equal to the needle, by Str bytes or by the slot's i64 pattern (an Int needle
+// sits there natively, a narrower one is zero-extended). Each helper returns an
+// i32 that is sign-extended, so -1 reaches the tier's Int as -1.
+// `indexOf(v, from)` calls the `_from` twin with the i64 start index last.
+// Refused, as the reference refuses them: a List whose element has no equality
+// here, a start index on a Bytes receiver, and a needle that is not the List's
+// element type.
+fn render_index_of(node: Any, s: Scope, tty: Str, depth: Int) -> WExpr {
+  let args = value_list(value_field(node, "args"))
+  let listy = index_of_elem(tty)
+  var elem = "Str"
+  if (listy) { elem = list_elem(tty) }
+  let arg = render_expr(args[0], scope_item(s, node, "args", 0), elem, depth)
+  if ((!listy && tty != "Str" && tty != "Bytes") || (listy && arg.ty != elem) ||
+      (args.length() == 2 && tty == "Bytes")) {
+    return { wat: "<<UNSUPPORTED-BUILTIN:indexOf>>", ty: "" }
+  }
+  let t = render_expr(value_field(node, "target"), scope_at(s, node, "target"), tty, depth)
+  var needle = arg.wat
+  if (listy && elem != "Str" && elem != "Int") { needle = `(i64.extend_i32_u ${arg.wat})` }
+  var sfx = "of"
+  if (args.length() == 2) {
+    let start = render_expr(args[1], scope_item(s, node, "args", 1), "Int", depth)
+    needle = `${needle}${newline()}      ${start.wat}`
+    sfx = "from"
+  }
+  var helper = `$str_index_${sfx}`
+  if (listy) { helper = elem == "Str" ? `$list_index_${sfx}_str` : `$list_index_${sfx}_slot` }
+  return { wat: `${t.wat}
+      ${needle}
+      (call ${helper})
+      (i64.extend_i32_s)`, ty: "Int" }
 }
 
 // `_make_tagged`: a two-slot `[u32 tag][pad][slot payload]` cell. Acquire the
@@ -1777,6 +2009,9 @@ fn render_match(node: Any, s: Scope, expected: Str, depth: Int) -> WExpr {
   if (rty == "" && arms.length() > 0) {
     rty = infer_val_ty(value_field(arms[0], "body"), arm_scope(s, arms[0], layout))
   }
+  // no expected type: the result type is inferred from the first arm, and a
+  // total form there is the reference's refusal (see `lowering_poison`)
+  if (rty.startsWith("!infer:")) { return { wat: `<<UNSUPPORTED-BUILTIN-TYPE:${rty.slice(7, rty.length())}>>`, ty: "" } }
   let nl = newline()
   var chain = "(unreachable)"
   var i = arms.length() - 1
@@ -1841,6 +2076,8 @@ fn match_binds(node: Any, acc: List[Str]) -> List[Str] {
 
 fn render_inner(node: Any, s: Scope, expected: Str, depth: Int) -> WExpr {
   let k = node_kind(node)
+  let poison = lowering_poison(node, s, expected)
+  if (poison != "") { return { wat: `<<UNSUPPORTED-BUILTIN-TYPE:${poison.slice(7, poison.length())}>>`, ty: "" } }
   if (k == "lit") {
     let v = value_field(node, "value")
     let vk = value_kind(v)
@@ -2047,6 +2284,9 @@ fn emit_stmt(node: Any, s: Scope, widths: Map[Str, Str], rty: Str, loopc: Int,
     // width. Nested loops keep numbering from the returned counter.
     let n = loopc + 1
     let iter_ty = infer_val_ty(value_field(node, "iterable"), s)
+    if (iter_ty.startsWith("!infer:")) {
+      return { lines: [`<<UNSUPPORTED-BUILTIN-TYPE:${iter_ty.slice(7, iter_ty.length())}>>`], scope: s, widths: widths, loop: loopc, brk: brkc }
+    }
     let elem = list_elem(iter_ty)
     let bind = value_str(value_field(node, "bind"))
     let it = render_expr(value_field(node, "iterable"), scope_at(s, node, "iterable"), iter_ty, 0)
@@ -2919,9 +3159,15 @@ fn collect_lits(node: Any, acc: List[Str]) -> List[Str] {
         if (value_str(pair[0]) == "text") { a = a.push(value_str(pair[1])) }
       }
     }
-    // a total arithmetic form's Err reason comes from the emitter, not from a
-    // literal in the source, so it is pooled where the call sits
-    if (is_checked_arith(value_str(value_field(node, "method")))) { a = a.push("revl: Int overflow") }
+    // a total form's Err reasons come from the emitter, not from a literal in
+    // the source, so they are pooled where the call sits: the division forms
+    // carry the zero-divisor reason, and every form but `checked_mod` (whose
+    // answer at `Int.MIN mod -1` is 0) the overflow reason
+    let total = value_str(value_field(node, "method"))
+    if (is_checked_form(total)) {
+      if (!is_checked_arith(total)) { a = a.push("revl: division by zero") }
+      if (total != "checked_mod") { a = a.push("revl: Int overflow") }
+    }
     for (c of value_children(node)) { a = collect_lits(c, a) }
   } else {
     if (k == "list") {
@@ -3135,6 +3381,402 @@ fn float_mod_helper() -> Str { return """  (func $f64_mod (param $a f64) (param 
         (br $outer)))
     (f64.copysign (local.get $x) (local.get $a)))""" }
 
+// ------------------------------------------------ the demand-pulled readers
+// The reader helpers are not part of the always-emitted preamble: the reference
+// appends each one only when a rendered body calls it, in the fixed order below
+// (indexOf over Str, Str ordering, indexOf over List, the `from` twins, split,
+// join, to_char, the classifiers), so a module that calls none keeps its bytes.
+// Each text is the reference's helper verbatim (`_helper_str_index_of` ..
+// `_helper_str_char_class`). `pre` is the preamble so far; the result is `pre`
+// with the demanded helpers appended.
+fn demand_helpers(pre: Str, rendered: Str) -> Str {
+  var out = pre
+  let nl = newline()
+  // Str.indexOf: a byte scan answering a code-point index
+  if (calls_name(rendered, "$str_index_of")) { out = out.concat(nl).concat("""  (func $str_index_of (param $s i32) (param $needle i32) (result i32)
+    (local $ls i32) (local $ln i32) (local $i i32) (local $j i32) (local $ok i32)
+    (local $cp i32) (local $b i32)
+    (local.set $ls (i32.load (local.get $s)))
+    (local.set $ln (i32.load (local.get $needle)))
+    (if (i32.eqz (local.get $ln)) (then (return (i32.const 0))))
+    (local.set $i (i32.const 0))
+    (block $notfound
+      (loop $scan
+        (br_if $notfound
+          (i32.gt_u (i32.add (local.get $i) (local.get $ln)) (local.get $ls)))
+        (local.set $ok (i32.const 1))
+        (local.set $j (i32.const 0))
+        (block $cmpdone
+          (loop $cmp
+            (br_if $cmpdone (i32.ge_u (local.get $j) (local.get $ln)))
+            (if (i32.ne
+                  (i32.load8_u (i32.add (i32.add (local.get $s) (i32.const 4))
+                                        (i32.add (local.get $i) (local.get $j))))
+                  (i32.load8_u (i32.add (i32.add (local.get $needle) (i32.const 4)) (local.get $j))))
+              (then (local.set $ok (i32.const 0)) (br $cmpdone)))
+            (local.set $j (i32.add (local.get $j) (i32.const 1)))
+            (br $cmp)))
+        (if (local.get $ok)
+          (then
+            (local.set $cp (i32.const 0))
+            (local.set $j (i32.const 0))
+            (block $cpdone
+              (loop $cploop
+                (br_if $cpdone (i32.ge_u (local.get $j) (local.get $i)))
+                (local.set $b (i32.load8_u (i32.add (i32.add (local.get $s) (i32.const 4)) (local.get $j))))
+                (if (i32.ne (i32.and (local.get $b) (i32.const 0xC0)) (i32.const 0x80))
+                  (then (local.set $cp (i32.add (local.get $cp) (i32.const 1)))))
+                (local.set $j (i32.add (local.get $j) (i32.const 1)))
+                (br $cploop)))
+            (return (local.get $cp))))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $scan)))
+    (i32.const -1))""") }
+  // Str ordering: -1/0/1 by bytes, the shorter of two equal prefixes first
+  if (calls_name(rendered, "$str_cmp")) { out = out.concat(nl).concat("""  (func $str_cmp (param $a i32) (param $b i32) (result i32)
+    (local $na i32) (local $nb i32) (local $n i32) (local $i i32)
+    (local $ca i32) (local $cb i32)
+    (local.set $na (i32.load (local.get $a)))
+    (local.set $nb (i32.load (local.get $b)))
+    (local.set $n
+      (select (local.get $na) (local.get $nb) (i32.lt_u (local.get $na) (local.get $nb))))
+    (local.set $i (i32.const 0))
+    (block $done
+      (loop $loop
+        (br_if $done (i32.ge_u (local.get $i) (local.get $n)))
+        (local.set $ca
+          (i32.load8_u (i32.add (i32.add (local.get $a) (i32.const 4)) (local.get $i))))
+        (local.set $cb
+          (i32.load8_u (i32.add (i32.add (local.get $b) (i32.const 4)) (local.get $i))))
+        (if (i32.ne (local.get $ca) (local.get $cb))
+          (then
+            (return
+              (select (i32.const -1) (i32.const 1)
+                      (i32.lt_u (local.get $ca) (local.get $cb))))))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $loop)))
+    (if (i32.lt_u (local.get $na) (local.get $nb)) (then (return (i32.const -1))))
+    (if (i32.gt_u (local.get $na) (local.get $nb)) (then (return (i32.const 1))))
+    (i32.const 0))""") }
+  // List[Str].indexOf: `$str_eq` per slot
+  if (calls_name(rendered, "$list_index_of_str")) { out = out.concat(nl).concat("""  (func $list_index_of_str (param $l i32) (param $x i32) (result i32)
+    (local $n i32) (local $i i32)
+    (local.set $n (i32.load (local.get $l)))
+    (local.set $i (i32.const 0))
+    (block $done
+      (loop $loop
+        (br_if $done (i32.ge_u (local.get $i) (local.get $n)))
+        (if (call $str_eq
+              (i32.wrap_i64
+                (i64.load
+                  (i32.add (local.get $l)
+                    (i32.add (i32.const 8) (i32.mul (local.get $i) (i32.const 8))))))
+              (local.get $x))
+          (then (return (local.get $i))))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $loop)))
+    (i32.const -1))""") }
+  // List[Int|Int32|Bool].indexOf: the slot's i64 pattern
+  if (calls_name(rendered, "$list_index_of_slot")) { out = out.concat(nl).concat("""  (func $list_index_of_slot (param $l i32) (param $x i64) (result i32)
+    (local $n i32) (local $i i32)
+    (local.set $n (i32.load (local.get $l)))
+    (local.set $i (i32.const 0))
+    (block $done
+      (loop $loop
+        (br_if $done (i32.ge_u (local.get $i) (local.get $n)))
+        (if (i64.eq
+              (i64.load
+                (i32.add (local.get $l)
+                  (i32.add (i32.const 8) (i32.mul (local.get $i) (i32.const 8)))))
+              (local.get $x))
+          (then (return (local.get $i))))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $loop)))
+    (i32.const -1))""") }
+  // Str.indexOf(needle, from)
+  if (calls_name(rendered, "$str_index_from")) { out = out.concat(nl).concat("""  (func $str_index_from (param $s i32) (param $needle i32) (param $from i64) (result i32)
+    (local $ls i32) (local $ln i32) (local $i i32) (local $j i32) (local $ok i32)
+    (local $cp i32) (local $b i32) (local $start i32)
+    (local.set $ls (i32.load (local.get $s)))
+    (local.set $ln (i32.load (local.get $needle)))
+    (local.set $i (i32.const 0))
+    (local.set $cp (i32.const 0))
+    (block $advdone
+      (loop $adv
+        (br_if $advdone (i32.ge_u (local.get $i) (local.get $ls)))
+        (br_if $advdone (i64.ge_s (i64.extend_i32_u (local.get $cp)) (local.get $from)))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (block $skipdone
+          (loop $skip
+            (br_if $skipdone (i32.ge_u (local.get $i) (local.get $ls)))
+            (local.set $b (i32.load8_u (i32.add (i32.add (local.get $s) (i32.const 4)) (local.get $i))))
+            (br_if $skipdone (i32.ne (i32.and (local.get $b) (i32.const 0xC0)) (i32.const 0x80)))
+            (local.set $i (i32.add (local.get $i) (i32.const 1)))
+            (br $skip)))
+        (local.set $cp (i32.add (local.get $cp) (i32.const 1)))
+        (br $adv)))
+    (if (i32.eqz (local.get $ln)) (then (return (local.get $cp))))
+    (local.set $start (local.get $i))
+    (block $notfound
+      (loop $scan
+        (br_if $notfound
+          (i32.gt_u (i32.add (local.get $i) (local.get $ln)) (local.get $ls)))
+        (local.set $ok (i32.const 1))
+        (local.set $j (i32.const 0))
+        (block $cmpdone
+          (loop $cmp
+            (br_if $cmpdone (i32.ge_u (local.get $j) (local.get $ln)))
+            (if (i32.ne
+                  (i32.load8_u (i32.add (i32.add (local.get $s) (i32.const 4))
+                                        (i32.add (local.get $i) (local.get $j))))
+                  (i32.load8_u (i32.add (i32.add (local.get $needle) (i32.const 4)) (local.get $j))))
+              (then (local.set $ok (i32.const 0)) (br $cmpdone)))
+            (local.set $j (i32.add (local.get $j) (i32.const 1)))
+            (br $cmp)))
+        (if (local.get $ok)
+          (then
+            (local.set $j (local.get $start))
+            (block $cpdone
+              (loop $cploop
+                (br_if $cpdone (i32.ge_u (local.get $j) (local.get $i)))
+                (local.set $b (i32.load8_u (i32.add (i32.add (local.get $s) (i32.const 4)) (local.get $j))))
+                (if (i32.ne (i32.and (local.get $b) (i32.const 0xC0)) (i32.const 0x80))
+                  (then (local.set $cp (i32.add (local.get $cp) (i32.const 1)))))
+                (local.set $j (i32.add (local.get $j) (i32.const 1)))
+                (br $cploop)))
+            (return (local.get $cp))))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $scan)))
+    (i32.const -1))""") }
+  // List[Str].indexOf(x, from)
+  if (calls_name(rendered, "$list_index_from_str")) { out = out.concat(nl).concat("""  (func $list_index_from_str (param $l i32) (param $x i32) (param $from i64) (result i32)
+    (local $n i32) (local $i i32)
+    (local.set $n (i32.load (local.get $l)))
+    (local.set $i
+      (if (result i32) (i64.lt_s (local.get $from) (i64.const 0))
+        (then (i32.const 0))
+        (else
+          (if (result i32) (i64.gt_s (local.get $from) (i64.extend_i32_u (local.get $n)))
+            (then (local.get $n))
+            (else (i32.wrap_i64 (local.get $from)))))))
+    (block $done
+      (loop $loop
+        (br_if $done (i32.ge_u (local.get $i) (local.get $n)))
+        (if (call $str_eq
+              (i32.wrap_i64
+                (i64.load
+                  (i32.add (local.get $l)
+                    (i32.add (i32.const 8) (i32.mul (local.get $i) (i32.const 8))))))
+              (local.get $x))
+          (then (return (local.get $i))))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $loop)))
+    (i32.const -1))""") }
+  // List[Int|Int32|Bool].indexOf(x, from)
+  if (calls_name(rendered, "$list_index_from_slot")) { out = out.concat(nl).concat("""  (func $list_index_from_slot (param $l i32) (param $x i64) (param $from i64) (result i32)
+    (local $n i32) (local $i i32)
+    (local.set $n (i32.load (local.get $l)))
+    (local.set $i
+      (if (result i32) (i64.lt_s (local.get $from) (i64.const 0))
+        (then (i32.const 0))
+        (else
+          (if (result i32) (i64.gt_s (local.get $from) (i64.extend_i32_u (local.get $n)))
+            (then (local.get $n))
+            (else (i32.wrap_i64 (local.get $from)))))))
+    (block $done
+      (loop $loop
+        (br_if $done (i32.ge_u (local.get $i) (local.get $n)))
+        (if (i64.eq
+              (i64.load
+                (i32.add (local.get $l)
+                  (i32.add (i32.const 8) (i32.mul (local.get $i) (i32.const 8)))))
+              (local.get $x))
+          (then (return (local.get $i))))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $loop)))
+    (i32.const -1))""") }
+  // Str.split: a fresh List[Str] of fresh pieces
+  if (calls_name(rendered, "$str_split")) { out = out.concat(nl).concat("""  (func $str_split (param $s i32) (param $sep i32) (result i32)
+    (local $ls i32) (local $lsep i32) (local $list i32) (local $start i32)
+    (local $i i32) (local $j i32) (local $ok i32) (local $seg i32) (local $seglen i32) (local $b i32)
+    (local.set $ls (i32.load (local.get $s)))
+    (local.set $lsep (i32.load (local.get $sep)))
+    (local.set $list (call $alloc (i32.const 8)))
+    (i32.store (local.get $list) (i32.const 0))
+    (if (i32.eqz (local.get $lsep))
+      (then
+        (local.set $i (i32.const 0))
+        (block $cpdone
+          (loop $cploop
+            (br_if $cpdone (i32.ge_u (local.get $i) (local.get $ls)))
+            (local.set $j (i32.add (local.get $i) (i32.const 1)))
+            (block $skipdone
+              (loop $skip
+                (br_if $skipdone (i32.ge_u (local.get $j) (local.get $ls)))
+                (local.set $b (i32.load8_u (i32.add (i32.add (local.get $s) (i32.const 4)) (local.get $j))))
+                (br_if $skipdone (i32.ne (i32.and (local.get $b) (i32.const 0xC0)) (i32.const 0x80)))
+                (local.set $j (i32.add (local.get $j) (i32.const 1)))
+                (br $skip)))
+            (local.set $seglen (i32.sub (local.get $j) (local.get $i)))
+            (local.set $seg (call $alloc_str (local.get $seglen)))
+            (memory.copy (i32.add (local.get $seg) (i32.const 4))
+                         (i32.add (i32.add (local.get $s) (i32.const 4)) (local.get $i))
+                         (local.get $seglen))
+            (local.set $list (call $list_push (local.get $list) (i64.extend_i32_u (local.get $seg))))
+            (local.set $i (local.get $j))
+            (br $cploop)))
+        (return (local.get $list))))
+    (local.set $start (i32.const 0))
+    (local.set $i (i32.const 0))
+    (block $done
+      (loop $scan
+        (br_if $done (i32.gt_u (i32.add (local.get $i) (local.get $lsep)) (local.get $ls)))
+        (local.set $ok (i32.const 1))
+        (local.set $j (i32.const 0))
+        (block $cmpdone
+          (loop $cmp
+            (br_if $cmpdone (i32.ge_u (local.get $j) (local.get $lsep)))
+            (if (i32.ne
+                  (i32.load8_u (i32.add (i32.add (local.get $s) (i32.const 4))
+                                        (i32.add (local.get $i) (local.get $j))))
+                  (i32.load8_u (i32.add (i32.add (local.get $sep) (i32.const 4)) (local.get $j))))
+              (then (local.set $ok (i32.const 0)) (br $cmpdone)))
+            (local.set $j (i32.add (local.get $j) (i32.const 1)))
+            (br $cmp)))
+        (if (local.get $ok)
+          (then
+            (local.set $seglen (i32.sub (local.get $i) (local.get $start)))
+            (local.set $seg (call $alloc_str (local.get $seglen)))
+            (memory.copy (i32.add (local.get $seg) (i32.const 4))
+                         (i32.add (i32.add (local.get $s) (i32.const 4)) (local.get $start))
+                         (local.get $seglen))
+            (local.set $list (call $list_push (local.get $list) (i64.extend_i32_u (local.get $seg))))
+            (local.set $i (i32.add (local.get $i) (local.get $lsep)))
+            (local.set $start (local.get $i))
+            (br $scan)))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $scan)))
+    (local.set $seglen (i32.sub (local.get $ls) (local.get $start)))
+    (local.set $seg (call $alloc_str (local.get $seglen)))
+    (memory.copy (i32.add (local.get $seg) (i32.const 4))
+                 (i32.add (i32.add (local.get $s) (i32.const 4)) (local.get $start))
+                 (local.get $seglen))
+    (local.set $list (call $list_push (local.get $list) (i64.extend_i32_u (local.get $seg))))
+    (local.get $list))""") }
+  // List[Str].join: one length pass, one allocation
+  if (calls_name(rendered, "$str_join")) { out = out.concat(nl).concat("""  (func $str_join (param $list i32) (param $sep i32) (result i32)
+    (local $n i32) (local $lsep i32) (local $i i32) (local $total i32)
+    (local $elem i32) (local $elen i32) (local $out i32) (local $cur i32)
+    (local.set $n (i32.load (local.get $list)))
+    (local.set $lsep (i32.load (local.get $sep)))
+    (if (i32.eqz (local.get $n))
+      (then (return (call $alloc_str (i32.const 0)))))
+    (local.set $total (i32.mul (i32.sub (local.get $n) (i32.const 1)) (local.get $lsep)))
+    (local.set $i (i32.const 0))
+    (block $sumdone
+      (loop $sum
+        (br_if $sumdone (i32.ge_u (local.get $i) (local.get $n)))
+        (local.set $elem (i32.wrap_i64
+          (i64.load (i32.add (i32.add (local.get $list) (i32.const 8))
+                             (i32.mul (local.get $i) (i32.const 8))))))
+        (local.set $total (i32.add (local.get $total) (i32.load (local.get $elem))))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $sum)))
+    (local.set $out (call $alloc_str (local.get $total)))
+    (local.set $cur (i32.add (local.get $out) (i32.const 4)))
+    (local.set $i (i32.const 0))
+    (block $wdone
+      (loop $write
+        (br_if $wdone (i32.ge_u (local.get $i) (local.get $n)))
+        (if (i32.gt_u (local.get $i) (i32.const 0))
+          (then
+            (memory.copy (local.get $cur) (i32.add (local.get $sep) (i32.const 4)) (local.get $lsep))
+            (local.set $cur (i32.add (local.get $cur) (local.get $lsep)))))
+        (local.set $elem (i32.wrap_i64
+          (i64.load (i32.add (i32.add (local.get $list) (i32.const 8))
+                             (i32.mul (local.get $i) (i32.const 8))))))
+        (local.set $elen (i32.load (local.get $elem)))
+        (memory.copy (local.get $cur) (i32.add (local.get $elem) (i32.const 4)) (local.get $elen))
+        (local.set $cur (i32.add (local.get $cur) (local.get $elen)))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $write)))
+    (local.get $out))""") }
+  // Int.to_char: one scalar value as UTF-8, "" otherwise
+  if (calls_name(rendered, "$str_of_code_point")) { out = out.concat(nl).concat("""  (func $str_of_code_point (param $n i64) (result i32)
+    (local $c i32)
+    (local $p i32)
+    (if (i32.or
+          (i32.or (i64.lt_s (local.get $n) (i64.const 0))
+                  (i64.gt_s (local.get $n) (i64.const 1114111)))
+          (i32.and (i64.ge_s (local.get $n) (i64.const 55296))
+                   (i64.le_s (local.get $n) (i64.const 57343))))
+      (then (return (call $alloc_str (i32.const 0)))))
+    (local.set $c (i32.wrap_i64 (local.get $n)))
+    (if (i32.lt_u (local.get $c) (i32.const 128))
+      (then
+        (local.set $p (call $alloc_str (i32.const 1)))
+        (i32.store8 (i32.add (local.get $p) (i32.const 4)) (local.get $c))
+        (return (local.get $p))))
+    (if (i32.lt_u (local.get $c) (i32.const 2048))
+      (then
+        (local.set $p (call $alloc_str (i32.const 2)))
+        (i32.store8 (i32.add (local.get $p) (i32.const 4))
+          (i32.or (i32.const 192) (i32.shr_u (local.get $c) (i32.const 6))))
+        (i32.store8 (i32.add (local.get $p) (i32.const 5))
+          (i32.or (i32.const 128) (i32.and (local.get $c) (i32.const 63))))
+        (return (local.get $p))))
+    (if (i32.lt_u (local.get $c) (i32.const 65536))
+      (then
+        (local.set $p (call $alloc_str (i32.const 3)))
+        (i32.store8 (i32.add (local.get $p) (i32.const 4))
+          (i32.or (i32.const 224) (i32.shr_u (local.get $c) (i32.const 12))))
+        (i32.store8 (i32.add (local.get $p) (i32.const 5))
+          (i32.or (i32.const 128)
+            (i32.and (i32.shr_u (local.get $c) (i32.const 6)) (i32.const 63))))
+        (i32.store8 (i32.add (local.get $p) (i32.const 6))
+          (i32.or (i32.const 128) (i32.and (local.get $c) (i32.const 63))))
+        (return (local.get $p))))
+    (local.set $p (call $alloc_str (i32.const 4)))
+    (i32.store8 (i32.add (local.get $p) (i32.const 4))
+      (i32.or (i32.const 240) (i32.shr_u (local.get $c) (i32.const 18))))
+    (i32.store8 (i32.add (local.get $p) (i32.const 5))
+      (i32.or (i32.const 128)
+        (i32.and (i32.shr_u (local.get $c) (i32.const 12)) (i32.const 63))))
+    (i32.store8 (i32.add (local.get $p) (i32.const 6))
+      (i32.or (i32.const 128)
+        (i32.and (i32.shr_u (local.get $c) (i32.const 6)) (i32.const 63))))
+    (i32.store8 (i32.add (local.get $p) (i32.const 7))
+      (i32.or (i32.const 128) (i32.and (local.get $c) (i32.const 63))))
+    (local.get $p))""") }
+  // the ASCII classifiers: one byte, `$class` 0 digit, 1 alpha, 2 alnum, 3 space
+  if (calls_name(rendered, "$str_char_class")) { out = out.concat(nl).concat("""  (func $str_char_class (param $s i32) (param $class i32) (result i32)
+    (local $len i32) (local $b i32)
+    (local.set $len (i32.load (local.get $s)))
+    (if (i32.ne (local.get $len) (i32.const 1))
+      (then (return (i32.const 0))))
+    (local.set $b (i32.load8_u (i32.add (local.get $s) (i32.const 4))))
+    (if (i32.eq (local.get $class) (i32.const 0))
+      (then (return (i32.and (i32.ge_u (local.get $b) (i32.const 48))
+                             (i32.le_u (local.get $b) (i32.const 57))))))
+    (if (i32.eq (local.get $class) (i32.const 1))
+      (then (return (i32.or (i32.and (i32.ge_u (local.get $b) (i32.const 97))
+                                     (i32.le_u (local.get $b) (i32.const 122)))
+                            (i32.and (i32.ge_u (local.get $b) (i32.const 65))
+                                     (i32.le_u (local.get $b) (i32.const 90)))))))
+    (if (i32.eq (local.get $class) (i32.const 3))
+      (then (return (i32.or (i32.or (i32.eq (local.get $b) (i32.const 9))
+                                    (i32.eq (local.get $b) (i32.const 10)))
+                            (i32.or (i32.eq (local.get $b) (i32.const 13))
+                                    (i32.eq (local.get $b) (i32.const 32)))))))
+    (i32.or (i32.and (i32.ge_u (local.get $b) (i32.const 48))
+                     (i32.le_u (local.get $b) (i32.const 57)))
+            (i32.or (i32.and (i32.ge_u (local.get $b) (i32.const 97))
+                             (i32.le_u (local.get $b) (i32.const 122)))
+                    (i32.and (i32.ge_u (local.get $b) (i32.const 65))
+                             (i32.le_u (local.get $b) (i32.const 90))))))""") }
+  return out
+}
+
 // Read only complete k-ary calls, then deduplicate and sort numerically:
 // helper order is independent of the order templates occur in the source.
 fn concat_arities(rendered: Str) -> List[Int] {
@@ -3334,6 +3976,7 @@ pub fn emit_wasm_src(ir: Any) -> Str {
   var pre = helper_preamble()
   if (calls_name(rendered, "$f64_to_str")) { pre = pre.concat(newline()).concat(float_to_str_helper()) }
   if (calls_name(rendered, "$f64_mod")) { pre = pre.concat(newline()).concat(float_mod_helper()) }
+  pre = demand_helpers(pre, rendered)
   var concat_helpers: List[Str] = []
   for (k of concat_arities(rendered)) { concat_helpers = concat_helpers.push(concat_n_helper(k)) }
   // The generated helpers are already demanded; their calls also root
