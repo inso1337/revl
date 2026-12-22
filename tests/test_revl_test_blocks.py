@@ -15,6 +15,10 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+
+from revl.test import required_tiers  # noqa: E402
+
 _TEST_BLOCK = re.compile(r'^\s*test\s+"', re.MULTILINE)
 
 
@@ -24,11 +28,19 @@ def _files():
     return [f for f in out if _TEST_BLOCK.search((ROOT / f).read_text(encoding="utf-8"))]
 
 
+def _revl(*args):
+    return subprocess.run([sys.executable, "-m", "revl", "test", *args],
+                          cwd=ROOT, capture_output=True, text=True)
+
+
 @pytest.mark.parametrize("backend", ["py", "rust"])
 @pytest.mark.parametrize("path", _files())
 def test_revl_test_blocks_pass(path, backend):
-    if backend == "rust" and shutil.which("cargo") is None:
-        pytest.skip("cargo not on PATH: the rust tier cannot run here")
-    run = subprocess.run([sys.executable, "-m", "revl", "test", "--backend", backend, path],
-                         cwd=ROOT, capture_output=True, text=True)
-    assert run.returncode == 0 and f"[{backend}] pass:" in run.stdout, run.stdout + run.stderr
+    if backend == "rust" and shutil.which("cargo") is None and "rust" not in required_tiers():
+        pytest.skip("cargo not on PATH and rust not in REVL_REQUIRE_TIERS")
+    listed = re.search(r"^(\d+) test\(s\) collected$", _revl("--list", path).stdout, re.MULTILINE)
+    run = _revl("--backend", backend, path)
+    passed = re.search(rf"^\[{backend}\] pass: (?:cargo test: )?(\d+) test\(s\) passed",
+                       run.stdout, re.MULTILINE)
+    assert run.returncode == 0 and listed and passed, run.stdout + run.stderr
+    assert 0 < int(passed.group(1)) == int(listed.group(1)), run.stdout

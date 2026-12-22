@@ -633,7 +633,7 @@ test "byte vector decodes" {
 
 test "standard base64 alphabet is refused" {
   assert match b64url_decode("+/8") { Ok(_) => "", Err(e) => e.code } == "invalid-character"
-  assert match b64url_decode("-_8") { Ok(_) => "", Err(e) => e.code } != "invalid-character"
+  assert match b64url_decode("-_8") { Ok(_) => false, Err(e) => e.code != "invalid-character" }
 }
 
 test "every byte value round trips" {

@@ -12,7 +12,6 @@ suite pins both:
 
 The module is PURE revl (no `@py`, no `@<backend>` body, no extern at all),
 built on the base Str/Int surface, so it lowers on every tier the day it lands.
-The py tier is executed here.
 
 Checked here:
   * the module imports through `use`, its public names reach the IR, it
@@ -128,3 +127,17 @@ def test_rfc4648_vectors_are_the_unpadded_url_safe_spelling():
     for _, encoded in RFC4648_VECTORS:
         assert "=" not in encoded
         assert "+" not in encoded and "/" not in encoded
+
+
+@pytest.mark.xfail(strict=True, reason="imported test blocks carried; fixed by the use-tests PR")
+def test_importer_of_crypto_collects_only_its_own_test(tmp_path):
+    # stdlib/crypto.rvl `use`s base64.rvl; base64's own `test` blocks must not
+    # reach an importer of crypto, which here declares exactly one test.
+    (tmp_path / "stdlib").mkdir()
+    for name in ("crypto.rvl", "base64.rvl"):
+        (tmp_path / "stdlib" / name).write_text(
+            (ROOT / "stdlib" / name).read_text(encoding="utf-8"), encoding="utf-8")
+    main = tmp_path / "main.rvl"
+    main.write_text('use "stdlib/crypto.rvl" { sha256_b64url }\n'
+                    'test "own" { assert sha256_b64url("") != "" }\n', encoding="utf-8")
+    assert len(compile_files([str(main)])["tests"]) == 1
