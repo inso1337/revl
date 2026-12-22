@@ -342,9 +342,68 @@ def test_run_deploy_refuses_clean_on_a_bad_chain(bundle, keyfile):
     assert result["residue"]["clean"] is True
 
 
-def test_remote_abort_is_unresolved_not_a_false_rollback(bundle, keyfile):
-    """Slice 1's honest boundary: no ABORT leg over the runner protocol yet, so
-    the coordinator reports `unresolved`, never a rollback it did not obtain."""
-    p = _participant(bundle, _transport(keyfile))
-    with pytest.raises(deploy.Unreachable):
-        p.abort()
+class _RefuseCommit:
+    """A host whose COMMIT fails: it answers a commit-request with an unsigned
+    refusal, which the conductor's hard gate refuses as unattributable."""
+
+    def __init__(self, inner):
+        self._inner = inner
+
+    def send(self, request_wire, *, now=None):
+        if request_wire.get('kind') == deploy.COMMIT_REQUEST_KIND:
+            receipt = deploy._refusal(deploy.LINK_ARTIFACT,
+                                      'the host could not load its slice')
+            return deploy.CommitResponse(
+                receipt=receipt,
+                challenge=request_wire['challenge']).to_wire()
+        return self._inner.send(request_wire, now=now)
+
+
+class _DropAbort:
+    """A host that committed and then went away: its ABORT exchange comes back
+    as the transport refusal a dead ssh channel yields, not as an answer."""
+
+    def __init__(self, inner):
+        self._inner = inner
+
+    def send(self, request_wire, *, now=None):
+        if request_wire.get('kind') == deploy.ABORT_REQUEST_KIND:
+            return deploy._refusal(deploy.LINK_TRANSPORT,
+                                   'the runner exited 255: connection reset')
+        return self._inner.send(request_wire, now=now)
+
+
+def test_a_committed_remote_host_is_unwound_when_a_later_host_fails(
+        bundle, keyfile, tmp_path):
+    """Two remote hosts, the second fails COMMIT: the first had committed, so it
+    is sent ABORT over the runner protocol and reported rolled back, under a
+    durable abort decision written before the ABORT went out."""
+    decision = tmp_path / 'decision.jsonl'
+    first = _participant(bundle, _transport(keyfile), identity='proc/a')
+    second = _participant(bundle, _RefuseCommit(_transport(keyfile)),
+                          identity='proc/b')
+    result = deploy.run_deploy([first, second], approval_path=str(decision))
+    assert result['verdict'] == deploy.DEPLOY_ABORTED_CLEAN, result
+    assert result['failedAt'] == 'proc/b'
+    assert result['abortOrder'] == ['proc/a']
+    assert result['participants']['proc/a']['outcome'] == deploy.ROLLED_BACK_CLEAN
+    assert (result['participants']['proc/b']['outcome']
+            == deploy.NEVER_COMMITTED)
+    kind, record = deploy.read_decision(str(decision))
+    assert kind == deploy.FEDERATION_ABORTED
+    assert record['failed'] == 'proc/b'
+
+
+def test_an_unreachable_remote_host_stays_unresolved(bundle, keyfile, tmp_path):
+    """A committed host the conductor cannot reach for ABORT is `unresolved`,
+    never a rollback it did not obtain."""
+    decision = tmp_path / 'decision.jsonl'
+    first = _participant(bundle, _DropAbort(_transport(keyfile)),
+                         identity='proc/a')
+    second = _participant(bundle, _RefuseCommit(_transport(keyfile)),
+                          identity='proc/b')
+    result = deploy.run_deploy([first, second], approval_path=str(decision))
+    assert result['verdict'] == deploy.DEPLOY_ABORTED_WITH_RESIDUE, result
+    assert result['participants']['proc/a']['outcome'] == deploy.UNRESOLVED
+    assert result['residue']['clean'] is False
+    assert deploy.read_decision(str(decision))[0] == deploy.FEDERATION_ABORTED
