@@ -102,8 +102,6 @@
 //     int-arith block, so `div_floor`/`div_euclid`/`mod` stay behind a loud
 //     `<<UNSUPPORTED-int-arith:..>>` (`div_trunc` is the `revlDivTrunc` stdlib group and IS
 //     covered);
-//   * functional record-update `{r | f = e}` — the JAVA reference itself RAISES on
-//     `record_update` (only python/typescript emit it), a structural exclusion;
 //   * externs (`_emit_v3_externs`), in-file `test`/lifecycle-test emission, and
 //     the canonical Float->Str `revlFtoa` (so `${aFloat}` interpolation is
 //     excluded, since it also pulls in the `_emit_ftoa_helper` block, and a Float
@@ -569,7 +567,8 @@ fn fn_name(name: Str) -> Str {
 }
 
 // The postfix-safe primaries (`_V3_POSTFIX_SAFE_KINDS`): a `.method()` suffix
-// appends without wrapping parens.
+// appends without wrapping parens. A record update renders as a
+// `.with_<f>(..)` chain, itself postfix-safe.
 fn is_postfix_safe(kind: Str) -> Bool {
   if (kind == "var") { return true }
   if (kind == "field") { return true }
@@ -580,7 +579,8 @@ fn is_postfix_safe(kind: Str) -> Bool {
   if (kind == "req") { return true }
   if (kind == "config") { return true }
   if (kind == "host") { return true }
-  return kind == "fn"
+  if (kind == "fn") { return true }
+  return kind == "record_update"
 }
 // `_V3_ATOMIC_KINDS`: a target renders as a Java primary, so `.field`/`.get(..)`
 // appends without parens.
@@ -1229,6 +1229,25 @@ fn render_record(node: Any, ctx: Ctx, counter: Int) -> Rendered {
   return { text: `new ${ctor}(${out_args.join(", ")})`, counter: c }
 }
 
+// Functional record update (docs/records.md §2): one `with_<f>` call per
+// updated field, chained in source order. Each call is a copy of its receiver
+// with that field replaced (`emit_v3_types`), so the base is evaluated once,
+// before every replacement, and a replacement that reads the base reads the
+// untouched original.
+fn render_record_update(node: Any, ctx: Ctx, counter: Int) -> Rendered {
+  let bn = value_field(node, "base")
+  let br = render_expr(bn, ctx, counter)
+  var out = br.text
+  if (!is_postfix_safe(node_kind(bn))) { out = `(${out})` }
+  var c = br.counter
+  for (u of value_list(value_field(node, "updates"))) {
+    let r = render_expr(value_at(u, 1), ctx, c)
+    out = `${out}.with_${mangle(value_str(value_at(u, 0)))}(${r.text})`
+    c = r.counter
+  }
+  return { text: out, counter: c }
+}
+
 // `_match_bind_names`: every name a `match` arm binds anywhere under *node* (a
 // record carrying a `pattern` key and a Str `bind`).
 fn match_bind_names(node: Any) -> List[Str] {
@@ -1642,6 +1661,7 @@ fn render_inner(node: Any, ctx: Ctx, counter: Int) -> Rendered {
     return { text: v3_len(lr.text), counter: lr.counter }
   }
   if (kind == "record") { return render_record(node, ctx, counter) }
+  if (kind == "record_update") { return render_record_update(node, ctx, counter) }
   if (kind == "match") { return match_expr(node, ctx, counter) }
   if (kind == "if") {
     let cr = render_expr(value_field(node, "cond"), ctx, counter)
@@ -1950,14 +1970,19 @@ fn type_params(spec: Any) -> Str {
 // final fields + a canonical ctor + the structural `equals`/`hashCode` above), a
 // `variant` type as a `public sealed interface … permits …` with one
 // `final class … implements` per case, each with the same pair.
-fn emit_v3_types(types: Any) -> List[Str] {
+// *withers* adds a `with_<f>` copy method per record field, the target of a
+// functional record update (docs/records.md §2); set exactly when the document
+// contains one (`uses_record_update`), so every other document's record
+// classes are byte-identical to before.
+fn emit_v3_types(types: Any, withers: Bool) -> List[Str] {
   var out = []
   for (name of value_keys(types)) {
     let mn = mangle(name)
     let spec = value_field(types, name)
     let kind = value_str(value_field(spec, "kind"))
     if (kind == "record") {
-      out = out.push(`public static final class ${mn}${type_params(spec)} {`)
+      let tparams = type_params(spec)
+      out = out.push(`public static final class ${mn}${tparams} {`)
       let fields = value_field(spec, "fields")
       let fnames = value_keys(fields)
       for (f of fnames) {
@@ -1972,6 +1997,18 @@ fn emit_v3_types(types: Any) -> List[Str] {
         out = out.push(`        this.${mangle(f)} = ${mangle(f)};`)
       }
       out = out.push("    }")
+      if (withers) {
+        for (f of fnames) {
+          let mf = mangle(f)
+          var args = []
+          for (g of fnames) {
+            if (mangle(g) == mf) { args = args.push(mf) } else { args = args.push(`this.${mangle(g)}`) }
+          }
+          out = out.push(`    public ${mn}${tparams} with_${mf}(${java_v3_type(value_field(fields, f), false)} ${mf}) {`)
+          out = out.push(`        return new ${mn}${tparams}(${args.join(", ")});`)
+          out = out.push("    }")
+        }
+      }
       var eq_terms = []
       var hash_terms = []
       for (f of fnames) {
@@ -3027,6 +3064,33 @@ fn component_needs_frame(comp: Any, wnames: List[Str]) -> Bool {
 // `uses_revl_frame`).
 fn is_equality_op(op: Str) -> Bool {
   return op == "==" || op == "===" || op == "!=" || op == "!=="
+}
+
+// `_uses_record_update`: a functional record update anywhere in the document,
+// so the record classes carry the `with_<f>` methods it calls.
+fn node_uses_record_update(v: Any) -> Bool {
+  let k = value_kind(v)
+  if (k == "record") {
+    if (node_kind(v) == "record_update") { return true }
+    for (key of value_keys(v)) {
+      if (node_uses_record_update(value_field(v, key))) { return true }
+    }
+    return false
+  }
+  if (k == "list") {
+    for (child of value_list(v)) {
+      if (node_uses_record_update(child)) { return true }
+    }
+    return false
+  }
+  return false
+}
+
+fn uses_record_update(ir: Any) -> Bool {
+  return node_uses_record_update(value_field(ir, "components"))
+    || node_uses_record_update(value_field(ir, "functions"))
+    || node_uses_record_update(value_field(ir, "tests"))
+    || node_uses_record_update(value_field(ir, "externs"))
 }
 
 fn node_uses_equality(v: Any) -> Bool {
@@ -4631,7 +4695,7 @@ pub fn emit_java_src(ir: Any) -> Str {
     out = out.push("")
   }
   if (value_keys(types).length() > 0) {
-    for (l of emit_v3_types(types)) {
+    for (l of emit_v3_types(types, uses_record_update(ir))) {
       if (l == "") { out = out.push("") } else { out = out.push("    ".concat(l)) }
     }
   }

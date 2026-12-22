@@ -709,13 +709,11 @@ EXPR_DISPATCHERS: dict[str, frozenset[str]] = {
     "renderer": frozenset({
         "adt", "bin", "builtin", "call", "config", "field", "fn", "format",
         "host", "if", "index", "instance-get", "interp", "len", "list", "lit",
-        "maplit", "match", "name", "record", "req", "spawn", "un", "var",
+        "maplit", "match", "name", "record", "record_update", "req", "spawn",
+        "un", "var",
     }),
 }
 EXPR_REFUSED: frozenset[str] = frozenset({
-    # functional record update (docs/records.md §6): refused with a named
-    # error — "lift it into a helper fn instead"
-    "record_update",
     # optional chaining (docs/syntax-2.0.md §3.2): refused with a named
     # error — "unwrap with `match` or `??` for now"
     "optfield", "optcall",
@@ -1219,7 +1217,9 @@ _V3_ATOMIC_KINDS = {"var", "field", "index", "call", "lit"}
 # Kinds that render as a Java postfix-safe primary, so a `.method()` suffix can
 # be appended without wrapping them in parentheses. Wider than the set above
 # because `_expr` also renders the v1 component dialect (`req`, `config`, ..).
-_V3_POSTFIX_SAFE_KINDS = _V3_ATOMIC_KINDS | {"name", "req", "config", "host", "fn"}
+# A record update renders as a `.with_<f>(..)` chain, itself postfix-safe.
+_V3_POSTFIX_SAFE_KINDS = _V3_ATOMIC_KINDS | {
+    "name", "req", "config", "host", "fn", "record_update"}
 _HOST_ROOTS = {"Pool", "Map", "Job", "Stream"}
 
 # item 416a: host roots this tier emits no runtime class for. `_emit_host_stubs`
@@ -2018,6 +2018,23 @@ def _emit_stdlib_helpers(names: set[str] | None = None) -> list[str]:
 _EQUALITY_OPS = ("==", "===", "!=", "!==")
 
 
+def _uses_record_update(ir: dict) -> bool:
+    """True when a functional record update appears anywhere in the document,
+    so the record classes carry the `with_<f>` methods it calls (the same
+    gating idiom as `_uses_equality`)."""
+    def walk(node) -> bool:
+        if isinstance(node, dict):
+            if node.get("kind") == "record_update":
+                return True
+            return any(walk(value) for value in node.values())
+        if isinstance(node, list):
+            return any(walk(value) for value in node)
+        return False
+
+    return (walk(ir.get("components")) or walk(ir.get("functions"))
+            or walk(ir.get("tests")) or walk(ir.get("externs")))
+
+
 def _uses_equality(ir: dict) -> bool:
     """True when any `==`/`!=` appears anywhere in the document, so `revlEq`
     is emitted exactly where it is called (the same gating idiom as
@@ -2695,10 +2712,20 @@ def _expr(
         )
 
     if kind == "record_update":
-        raise EmitError(
-            "functional record update `{r | f = e}` is not emitted by the java "
-            "backend yet (implemented tiers: python, typescript) — see "
-            "docs/records.md §6; lift it into a helper fn instead")
+        # functional record update (docs/records.md §2): one `with_<f>` call
+        # per updated field, chained in source order. Each call is a copy of
+        # its receiver with that field replaced (`_emit_v3_types`), so the
+        # base is evaluated once, before every replacement, and a replacement
+        # that reads the base reads the untouched original.
+        base_node = node.get("base")
+        out = _expr(base_node, ctx, rename, env)
+        if not (isinstance(base_node, dict)
+                and base_node.get("kind") in _V3_POSTFIX_SAFE_KINDS):
+            out = f"({out})"
+        for field_name, value in node.get("updates") or []:
+            out += (f".with_{_ident(field_name, 'record field')}"
+                    f"({_expr(value, ctx, rename, env)})")
+        return out
 
     if kind == "record":
         fields = node.get("fields") or []
@@ -4098,14 +4125,22 @@ def _v3_type_params(spec: dict) -> str:
     return "<" + ", ".join(params) + ">" if params else ""
 
 
-def _emit_v3_types(types: dict) -> list[str]:
+def _emit_v3_types(types: dict, *, withers: bool = False) -> list[str]:
+    """The document's record and variant declarations.
+
+    *withers* adds a `with_<f>` copy method per record field, the target of
+    a functional record update (docs/records.md §2); it is set exactly when
+    the document contains one (`_uses_record_update`), so every other
+    document's record classes are byte-identical to before.
+    """
     lines: list[str] = []
     for name, spec in types.items():
         name = _ident(name, "type name")
         if spec.get("kind") == "record":
             shape = " implements RevlSecretShape" if _SECRET_MODE else ""
+            tparams = _v3_type_params(spec)
             lines.append(
-                f"public static final class {name}{_v3_type_params(spec)}{shape} {{")
+                f"public static final class {name}{tparams}{shape} {{")
             fields = spec.get("fields") or {}
             for field, ftype in fields.items():
                 field = _ident(field, "record field")
@@ -4119,6 +4154,19 @@ def _emit_v3_types(types: dict) -> list[str]:
                 field = _ident(field, "record field")
                 lines.append(f"        this.{field} = {field};")
             lines.append("    }")
+            if withers:
+                for field, ftype in fields.items():
+                    field = _ident(field, "record field")
+                    args = ", ".join(
+                        field if _ident(f, "record field") == field
+                        else f"this.{_ident(f, 'record field')}"
+                        for f in fields
+                    )
+                    lines.append(
+                        f"    public {name}{tparams} with_{field}"
+                        f"({_java_v3_type(ftype)} {field}) {{")
+                    lines.append(f"        return new {name}{tparams}({args});")
+                    lines.append("    }")
             components = [
                 (_java_v3_type(ftype), _ident(field, "record field"))
                 for field, ftype in fields.items()
@@ -10509,7 +10557,8 @@ def _emit_v3(ir: dict, package_name: str) -> str:
     if _uses_builtin_result(ir):
         out.extend(["    " + line if line else line for line in _emit_result_type()])
     if types:
-        out.extend(["    " + line if line else line for line in _emit_v3_types(types)])
+        out.extend(["    " + line if line else line
+                    for line in _emit_v3_types(types, withers=_uses_record_update(ir))])
     if services:
         out.extend(["    " + line if line else line for line in _emit_service_interfaces_v3(services)])
     out.extend(["    " + line if line else line for line in _emit_host_stubs(ir)])
