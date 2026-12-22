@@ -168,6 +168,12 @@ extern pure fn precompile_py(path: Str) -> Str = @py {
     return ""
 }
 
+// Where the import of the module at `path` looks for its bytecode cache.
+extern pure fn py_cache_of(path: Str) -> Str = @py {
+    import importlib.util
+    return importlib.util.cache_from_source(path)
+}
+
 // Does running `argv` import the module at `path` from its bytecode cache?
 // Runs it once with `-v` and bytecode writing off, so a cache it reads is one
 // that was there before the run.
@@ -330,6 +336,14 @@ pub fn py_layout(emitted: Str, d: Str) -> Str {
   return precompile_py(`${d}/selfhost_worker.py`)
 }
 
+// Can the py worker in `d` be reused? Only in the layout above with its
+// bytecode cache: a worker built before #4136 ran the whole module as the
+// script, and one whose precompile failed would compile it on every start.
+pub fn py_current(d: Str) -> Bool {
+  let m = `${d}/selfhost_worker.py`
+  return exists(m) && exists(py_cache_of(m))
+}
+
 pub fn ts_main() -> Str {
   return [
     "", "const __a = process.argv.slice(2);",
@@ -389,8 +403,7 @@ pub fn prepare(cfg: Str, out: Str) -> Built {
   if (sub == "") { return built(cfg, false, [], "unknown configuration", t0) }
   let d = `${out}/build-${cfg}`
   let pre = prebuilt(cfg, d)
-  // A py worker built before #4136 ran the whole module as the script: rebuild it.
-  let current = cfg != "py" || exists(`${d}/selfhost_worker.py`)
+  let current = cfg != "py" || py_current(d)
   if (reuses(cfg) && pre.length() > 0 && exists(pre[pre.length() - 1]) && current) {
     return built(cfg, true, pre, "reused the worker built by an earlier run", t0)
   }
@@ -860,6 +873,21 @@ test "the py worker imports its module from the bytecode cache the build wrote" 
   assert exists(`${w}/worker.py`)
   assert imports_from_cache([python_exe(), `${w}/worker.py`, "none", src, "x.rvl"], `${w}/selfhost_worker.py`)
   assert first_line([python_exe(), `${w}/worker.py`, "none", src, "x.rvl"]) == "none:x.rvl"
+  remove_tree(d)
+}
+
+test "a py worker is reused only in the cached layout" {
+  let d = "build/bench-compilers-test-reuse"
+  let src = `${d}/emitted-py.txt`
+  write_text(src, ["def drive(stage, src, rel):", "    return stage", ""].join(nl()))
+  let w = `${d}/build-py`
+  assert py_layout(src, w) == ""
+  assert py_current(w)
+  remove_tree(`${w}/__pycache__`)
+  assert !py_current(w)
+  remove_tree(w)
+  write_text(`${w}/worker.py`, "")
+  assert !py_current(w)
   remove_tree(d)
 }
 

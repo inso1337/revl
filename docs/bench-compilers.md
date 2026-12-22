@@ -22,7 +22,7 @@ other three:
 - **Self-host on CPython (py):** correct, and 5 to 12 times slower. Its py
   output is byte-identical to the reference on all six inputs. It costs 0.47 to
   2.9 s of CPU per compile, against 0.07 to 0.24 s for the reference, and
-  starts 0.3 s slower.
+  started 0.3 s slower before #4136 (see the notes below).
 - **Self-host on node (ts):** 1 to 6 times slower than the reference, and its
   py output is not byte-identical on any input (#4113), so it does not count.
 - **Self-host in rust:** starts in 3 ms against 475 ms for the reference.
