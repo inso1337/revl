@@ -1,12 +1,14 @@
 #!/bin/sh
 # One-command setup for the revl cordis-py backend.
 #
-# Clones the target runtime (cordis-py, branch harden-fiber-lifecycle — the
-# fork carrying the lifecycle reentrancy fixes the R1-R5 semantics depend
-# on) at a PINNED revision (roadmap item 76(c): a fresh clone must not drift
-# onto the branch's moving HEAD — bump CORDIS_PY_PIN deliberately), creates a
-# local venv, and installs it editable with the test deps — plus revl itself,
-# editable, so this interpreter can run the toolchain.
+# Clones the target runtime (cordis-py, the fork carrying the
+# lifecycle reentrancy fixes the R1-R5 semantics depend on) at a PINNED
+# revision (roadmap item 76(c), issue #3960: a fresh clone must not name or
+# drift onto a moving branch — the clone takes no branch ref and the
+# checkout below always lands on CORDIS_PY_PIN; bump CORDIS_PY_PIN
+# deliberately), creates a local venv, and installs it editable with the test
+# deps — plus revl itself, editable, so this interpreter can run the
+# toolchain.
 #
 # The revl package is installed twice: once with `uv` for the cheap dep
 # resolution, then once more with `python -m pip` so `[project.scripts]`
@@ -34,11 +36,16 @@ CORDIS_PY="${CORDIS_PY:-.cordis-py}"
 # 70a8ce7 on top of 1c5e6f1 = the outer stack an effect records for its
 # failure note, taken by a plain frame walk and formatted lazily (#3390). A
 # fresh clone must not drift onto the branch's moving HEAD (roadmap 76c);
-# bump this pin deliberately when the runtime moves, and record why.
+# bump this pin deliberately when the runtime moves, and record why. The pin
+# is a full commit sha, never a branch name: no tag exists on the fork yet
+# (#3960 follow-up: cut a tagged release from harden-fiber-lifecycle and pin
+# to the tag), so the sha is the immutable ref of record.
 # Override with CORDIS_PY_PIN.
 CORDIS_PY_PIN="${CORDIS_PY_PIN:-70a8ce7129b4b5c171743644557cbd37810bf524}"
 if [ ! -d "$CORDIS_PY" ]; then
-    git clone --branch harden-fiber-lifecycle https://github.com/inso1337/cordis-py "$CORDIS_PY"
+    # No `--branch`: a branch is a moving ref, and the checkout below is what
+    # pins the vintage (#3960). Clone the default HEAD and move to the pin.
+    git clone https://github.com/inso1337/cordis-py "$CORDIS_PY"
 fi
 # Existing clones (e.g. from an older setup.sh) may sit on the moving branch
 # HEAD; always move the checkout to the tested pin.

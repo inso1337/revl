@@ -289,3 +289,52 @@ def test_the_census_is_not_satisfied_by_a_reordering():
         "test step, so the suite's failure now silences them: the silence "
         f"moved rather than went away; found {len(gates)}"
     )
+
+
+# Issue #3770: a duplicate mapping key is legal for PyYAML (the last one wins)
+# but GitHub refuses the whole file ("'if' is already defined"), so a merge
+# that duplicated an `if:` stopped main's CI with no run at all. The loader
+# below raises instead, on every workflow file.
+class _UniqueKeyLoader(yaml.SafeLoader):
+    pass
+
+
+def _construct_unique_mapping(loader, node, deep=False):
+    seen: dict = {}
+    for key_node, _ in node.value:
+        key = loader.construct_object(key_node, deep=deep)
+        if key in seen:
+            raise yaml.constructor.ConstructorError(
+                None, None,
+                f"duplicate key {key!r} at line {key_node.start_mark.line + 1} "
+                f"(first at line {seen[key]})",
+                key_node.start_mark,
+            )
+        seen[key] = key_node.start_mark.line + 1
+    return yaml.SafeLoader.construct_mapping(loader, node, deep=deep)
+
+
+_UniqueKeyLoader.add_constructor(
+    yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _construct_unique_mapping
+)
+
+
+def _duplicate_key_error(path: Path) -> str | None:
+    try:
+        yaml.load(path.read_text(encoding="utf-8"), Loader=_UniqueKeyLoader)
+    except yaml.constructor.ConstructorError as e:
+        return f"{path.name}: {e.problem}"
+    return None
+
+
+@pytest.mark.parametrize(
+    "path", sorted((ROOT / ".github/workflows").glob("*.yml")), ids=lambda p: p.name
+)
+def test_workflow_has_no_duplicate_mapping_key(path):
+    assert _duplicate_key_error(path) is None, _duplicate_key_error(path)
+
+
+def test_the_duplicate_key_check_fires_on_a_repeated_if(tmp_path):
+    bad = tmp_path / "bad.yml"
+    bad.write_text("jobs:\n  a:\n    steps:\n      - run: x\n        if: a\n        if: b\n")
+    assert "duplicate key 'if' at line 6" in _duplicate_key_error(bad)

@@ -1129,7 +1129,7 @@ def _is_float_expr(node: object) -> bool:
     return False
 
 
-def _float_operand(node: object, ctx: "_Ctx") -> str:
+def _float_operand(node: object, ctx: "_Ctx", expr=None) -> str:
     """Render *node* so the result is a JS `number`.
 
     Two things arrive in a Float position: an actual Float, and an `Int` that
@@ -1141,12 +1141,17 @@ def _float_operand(node: object, ctx: "_Ctx") -> str:
     A numeric literal is re-rendered as a `number` (`2`, not `2n`); anything
     already provably Float is left alone; everything else goes through
     `Number()`, which is exactly the identity on a `number`.
+
+    `expr` is the operand renderer and defaults to `_expr`; the Temporal sink
+    shares this function and passes its own `_t_expr` so a `config` read or a
+    crossing call inside a Float operand keeps its workflow shape (issue #3874).
     """
     if isinstance(node, dict) and node.get("kind") == "lit":
         rendered = _float_literal(node.get("value"))
         if rendered is not None:
             return rendered
-    rendered = _expr(node, ctx)
+    render = _expr if expr is None else expr
+    rendered = render(node, ctx)
     return rendered if _is_float_expr(node) else f"Number({rendered})"
 
 
@@ -1191,6 +1196,82 @@ def _stream_head(node: object, ctx: "_Ctx") -> str:
     return _expr(node, ctx)
 
 
+def _binop(node: dict, ctx: "_Ctx", expr=None) -> str:
+    """Render one `bin` node: the binary-operator arm of `_expr`, which is
+    this file's one expression dispatcher. `ctx` is passed through to the
+    operand renderings.
+
+    `expr` is the operand renderer and defaults to `_expr`; the Temporal sink
+    shares this function and passes its own `_t_expr`, so an operand keeps its
+    workflow shape (a `config` read, a crossing activity call) while the
+    OPERATOR semantics — the Int bound that traps, structural equality, true
+    division — are exactly this tier's (issue #3874)."""
+    render = _expr if expr is None else expr
+    if node.get("op") == "??":
+        return f"({render(node['left'], ctx)} ?? {render(node['right'], ctx)})"
+    # revl has ONE equality and it is structural (syntax-2.0 §3.4). JS `===`
+    # is identity for objects and arrays, so lowering to it made
+    # `{a: 1} == {a: 1}` and `[1] == [1]` false on this tier and true on
+    # python — a silent wrong answer, not a refusal. Java already did this
+    # correctly via `Objects.equals`; `revlEq` is the same idea.
+    if node.get("op") in _TS_EQUALITY_OPS:
+        left = render(node["left"], ctx)
+        right = render(node["right"], ctx)
+        if _ts_strict_equality(node):
+            op = "===" if node["op"] in ("==", "===") else "!=="
+            left = _ts_widened_literal(node["left"], left)
+            right = _ts_widened_literal(node["right"], right)
+            return f"({left} {op} {right})"
+        call = f"revlEq({left}, {right})"
+        return call if node["op"] in ("==", "===") else f"(!{call})"
+    op = _TS_V3_BIN_OPS.get(node.get("op"))
+    if op is None:
+        raise EmitError(f"unsupported binary operator {node.get('op')!r}")
+    operands = node.get("operands")
+    if operands == "Str" and op in ("<", ">", "<=", ">="):
+        # `Str` ordering is lexicographic by CODE POINT (docs/strings.md),
+        # the same unit `length`/`charAt`/`slice` count in. JS `<` on a
+        # string compares UTF-16 CODE UNITS, which agrees only below
+        # U+FFFF: `"￿" < "\u{10000}"` is `false` here and `true` on
+        # python, go and rust, because the astral scalar begins with the
+        # high surrogate U+D800. `revlStrCmp` compares scalars.
+        return (f"(revlStrCmp({render(node['left'], ctx)}, "
+                f"{render(node['right'], ctx)}) {op} 0)")
+    if op == "/":
+        # `/` is TRUE division and yields Float even on two Ints
+        # (docs/arithmetic.md), so both sides become `number` whatever they
+        # were. That keeps it IEEE: a zero divisor gives Infinity/NaN — a
+        # *value*, never a throw — where BigInt `/` would raise RangeError.
+        # `Number()` on a bigint past 2^53 rounds; that is inherent to a
+        # binary64 result and is the same rounding rust's `as f64` does.
+        return (f"({_float_operand(node['left'], ctx, render)} / "
+                f"{_float_operand(node['right'], ctx, render)})")
+    if operands == "Float":
+        # A Float operation: every operand is a `number`, including an Int
+        # that widened into it.
+        return (f"({_float_operand(node['left'], ctx, render)} {op} "
+                f"{_float_operand(node['right'], ctx, render)})")
+    left, right = render(node["left"], ctx), render(node["right"], ctx)
+    if op in ("+", "-", "*") and operands == "Int":
+        # Int is bounded 64-bit and overflow TRAPS (docs/arithmetic.md).
+        # BigInt is arbitrary precision, so — exactly like python — this
+        # tier has to *impose* the bound rather than detect it; without the
+        # check a program that faults on rust/java/go would quietly grow a
+        # 65-bit value here. Inside a function body the range test is
+        # written inline (issue #2904, `_inline_i64`).
+        return _bounded_i64(f"{left} {op} {right}", ctx)
+    if op in ("+", "-", "*") and operands == "Int32":
+        # Int32 is a `number`; the double result holds the exact i32 product
+        # up to 2^53, so `revlI32` only has to re-impose the 32-bit bound
+        # (docs/arithmetic.md).
+        return f"revlI32({left} {op} {right})"
+    # `%` on two bigints is already the TRUNCATED remainder (sign of the
+    # dividend), which is what `%` means (§0), and it throws RangeError on
+    # a zero divisor — the fault every tier gives for integer remainder at
+    # zero, where the old `number` lowering returned NaN.
+    return f"({left} {op} {right})"
+
+
 def _expr(node: object, ctx: "_Ctx") -> str:
     """The single expression renderer for both of revl's IR dialects.
 
@@ -1230,6 +1311,14 @@ def _expr(node: object, ctx: "_Ctx") -> str:
     # ---- kinds shared by both dialects (rendered identically) ----
     if kind == "lit":
         return _literal(node.get("value"))
+
+    if kind in ("decode", "encode"):
+        # issue #3611: the runtime codec, handed the record/variant table the
+        # type reaches (a JSON literal: the specs are names and type strings)
+        type_name = node.get("type") or ""
+        table = json.dumps(_codec_types(type_name, ctx.types))
+        fn = "revlDecode" if kind == "decode" else "revlEncode"
+        return f"{fn}({_expr(node.get('value'), ctx)}, {_string(type_name)}, {table})"
 
     if kind == "fn":
         return _fn_call(node, ctx)
@@ -1416,69 +1505,7 @@ def _expr(node: object, ctx: "_Ctx") -> str:
         return _v3_var(node, ctx)
 
     if kind == "bin":
-        if node.get("op") == "??":
-            return f"({_expr(node['left'], ctx)} ?? {_expr(node['right'], ctx)})"
-        # revl has ONE equality and it is structural (syntax-2.0 §3.4). JS `===`
-        # is identity for objects and arrays, so lowering to it made
-        # `{a: 1} == {a: 1}` and `[1] == [1]` false on this tier and true on
-        # python — a silent wrong answer, not a refusal. Java already did this
-        # correctly via `Objects.equals`; `revlEq` is the same idea.
-        if node.get("op") in _TS_EQUALITY_OPS:
-            left = _expr(node["left"], ctx)
-            right = _expr(node["right"], ctx)
-            if _ts_strict_equality(node):
-                op = "===" if node["op"] in ("==", "===") else "!=="
-                left = _ts_widened_literal(node["left"], left)
-                right = _ts_widened_literal(node["right"], right)
-                return f"({left} {op} {right})"
-            call = f"revlEq({left}, {right})"
-            return call if node["op"] in ("==", "===") else f"(!{call})"
-        op = _TS_V3_BIN_OPS.get(node.get("op"))
-        if op is None:
-            raise EmitError(f"unsupported binary operator {node.get('op')!r}")
-        operands = node.get("operands")
-        if operands == "Str" and op in ("<", ">", "<=", ">="):
-            # `Str` ordering is lexicographic by CODE POINT (docs/strings.md),
-            # the same unit `length`/`charAt`/`slice` count in. JS `<` on a
-            # string compares UTF-16 CODE UNITS, which agrees only below
-            # U+FFFF: `"￿" < "\u{10000}"` is `false` here and `true` on
-            # python, go and rust, because the astral scalar begins with the
-            # high surrogate U+D800. `revlStrCmp` compares scalars.
-            return (f"(revlStrCmp({_expr(node['left'], ctx)}, "
-                    f"{_expr(node['right'], ctx)}) {op} 0)")
-        if op == "/":
-            # `/` is TRUE division and yields Float even on two Ints
-            # (docs/arithmetic.md), so both sides become `number` whatever they
-            # were. That keeps it IEEE: a zero divisor gives Infinity/NaN — a
-            # *value*, never a throw — where BigInt `/` would raise RangeError.
-            # `Number()` on a bigint past 2^53 rounds; that is inherent to a
-            # binary64 result and is the same rounding rust's `as f64` does.
-            return (f"({_float_operand(node['left'], ctx)} / "
-                    f"{_float_operand(node['right'], ctx)})")
-        if operands == "Float":
-            # A Float operation: every operand is a `number`, including an Int
-            # that widened into it.
-            return (f"({_float_operand(node['left'], ctx)} {op} "
-                    f"{_float_operand(node['right'], ctx)})")
-        left, right = _expr(node["left"], ctx), _expr(node["right"], ctx)
-        if op in ("+", "-", "*") and operands == "Int":
-            # Int is bounded 64-bit and overflow TRAPS (docs/arithmetic.md).
-            # BigInt is arbitrary precision, so — exactly like python — this
-            # tier has to *impose* the bound rather than detect it; without the
-            # check a program that faults on rust/java/go would quietly grow a
-            # 65-bit value here. Inside a function body the range test is
-            # written inline (issue #2904, `_inline_i64`).
-            return _bounded_i64(f"{left} {op} {right}", ctx)
-        if op in ("+", "-", "*") and operands == "Int32":
-            # Int32 is a `number`; the double result holds the exact i32 product
-            # up to 2^53, so `revlI32` only has to re-impose the 32-bit bound
-            # (docs/arithmetic.md).
-            return f"revlI32({left} {op} {right})"
-        # `%` on two bigints is already the TRUNCATED remainder (sign of the
-        # dividend), which is what `%` means (§0), and it throws RangeError on
-        # a zero divisor — the fault every tier gives for integer remainder at
-        # zero, where the old `number` lowering returned NaN.
-        return f"({left} {op} {right})"
+        return _binop(node, ctx)
 
     if kind == "un":
         operand = _expr(node.get("operand"), ctx)
@@ -3761,6 +3788,10 @@ def _ts_builtin(method, target: str, args: list, arg_nodes: list, ctx: "_Ctx",
     if method == "concat":
         return f"{target}.concat({args[0]})"
     if method == "indexOf":
+        if len(args) == 2:
+            # `indexOf(v, from)` (issue #3512): `from` is a code-point (Str) or
+            # element (List) index, clamped into [0, length] in the helper.
+            return f"revlIndexFrom({target}, {args[0]}, {args[1]})"
         return f"revlIndexOf({target}, {args[0]})"
     if method == "split":
         # docs/stdlib-2.0.md §split: an empty separator splits by CODE POINT.
@@ -3814,6 +3845,23 @@ def _ts_builtin(method, target: str, args: list, arg_nodes: list, ctx: "_Ctx",
     if method == "is_space":
         return (f'((_rc: string) => _rc === " " || _rc === "\\t" '
                 f'|| _rc === "\\n" || _rc === "\\r")({target})')
+    # trim (issue #3361): both ends, over exactly the is_space set above. Not
+    # the host `trim()`, whose set is the Unicode White_Space class plus
+    # U+FEFF and differs from every other tier's (#3265). An index scan from
+    # each end, not a regex: `/[set]+$/` retries at every interior run and is
+    # quadratic on a long run of spaces inside the text. The four characters
+    # are ASCII, so a UTF-16 index never splits a surrogate pair.
+    if method == "trim":
+        return (f'((_rc: string) => {{ let _a = 0; let _b = _rc.length; while (_a < _b) {{ const _c = _rc.charCodeAt(_a); if (_c !== 32 && _c !== 9 && _c !== 10 && _c !== 13) break; _a++ }} while (_b > _a) {{ const _c = _rc.charCodeAt(_b - 1); if (_c !== 32 && _c !== 9 && _c !== 10 && _c !== 13) break; _b-- }} return _rc.slice(_a, _b) }})({target})')
+    # The UTF-8 pair (issue #3540, docs/stdlib-2.0.md §Bytes.text): a Bytes is
+    # a Uint8Array here. TextDecoder's default is the replacement mode (one
+    # U+FFFD per ill-formed subsequence, as python's "replace"); `ignoreBOM`
+    # keeps a leading U+FEFF in the text as python does, where the default
+    # would drop it. TextEncoder writes a lone surrogate as U+FFFD.
+    if method == "text":
+        return f'new TextDecoder("utf-8", {{ ignoreBOM: true }}).decode({target})'
+    if method == "bytes":
+        return f'new TextEncoder().encode({target})'
     # The Map value type (docs/stdlib-2.0.md §Map): the built-in JS Map,
     # copied on write. There is no expression-form copy, so `set` goes
     # through an immediately-applied closure: operands evaluate exactly
@@ -4349,6 +4397,22 @@ def _v3_empty_list_types(body: object, params: object, returns: object) -> dict:
     return resolved
 
 
+def _assert_head(node: dict, expression: str) -> str:
+    """`<file>:<line>: assert <source>` — where the author wrote it (issue #3499).
+
+    Mirrors the python backend's helper: the runner prefixes `FAIL <name>:`, so
+    a failing assertion names its source line before its operands. A document
+    with no `source` key falls back to the caller's rendered expression.
+    """
+    file = node.get("file") or ""
+    line = node.get("line") or 0
+    where = f"{file}:{line}" if file and line else (file or (f"line {line}" if line else ""))
+    head = f"{where}: assert {expression}" if where else f"assert {expression}"
+    # issue #3513: a step split out of a `&&` chain names its own operand
+    operand = node.get("operand") or ""
+    return f"{head}\n  failed: {operand}" if operand else head
+
+
 def _v3_stmt(node: dict, ctx: _Ctx, out: list[str], indent: int, *, test_mode: bool) -> None:
     step = node.get("step")
     if step in ("let", "assign"):
@@ -4434,7 +4498,8 @@ def _v3_stmt(node: dict, ctx: _Ctx, out: list[str], indent: int, *, test_mode: b
             left = _expr(expr["left"], ctx)
             right = _expr(expr["right"], ctx)
             want = "false" if expr["op"] in ("!=", "!==") else "true"
-            shown = json.dumps(f"{left} {expr['op']} {right}")
+            source = node.get("source") or f"{left} {expr['op']} {right}"
+            shown = json.dumps(_assert_head(node, source))
             # item 143: the assert temporaries carry a `$` sigil — not in revl's
             # identifier alphabet — so `const $revl_l = <left>` can never read a
             # user binding named `l`/`r` before its own TDZ ends (the same
@@ -4445,14 +4510,13 @@ def _v3_stmt(node: dict, ctx: _Ctx, out: list[str], indent: int, *, test_mode: b
             out.append(f"{pad}  expect(revlEq($revl_l, $revl_r), {shown} + "
                        f'"\\n  left  = " + revlShow($revl_l) + '
                        f'"\\n  right = " + revlShow($revl_r)).toBe({want}) }}')
-        elif test_mode:
-            out.append(f"{pad}expect({_expr(expr, ctx)}).toBeTruthy()")
         elif expr.get("kind") == "bin" and expr.get("op") in (
                 "==", "===", "!=", "!==", "<", ">", "<=", ">="):
             op = _TS_V3_BIN_OPS[expr["op"]]
             left = _expr(expr["left"], ctx)
             right = _expr(expr["right"], ctx)
-            shown = json.dumps(f"{left} {op} {right}")
+            source = node.get("source") or f"{left} {op} {right}"
+            shown = json.dumps(_assert_head(node, source))
             condition = f"$revl_l {op} $revl_r"
             if expr.get("operands") == "Str" and op in ("<", ">", "<=", ">="):
                 # the same code-point order `_expr` gives a `Str` comparison
@@ -4463,16 +4527,26 @@ def _v3_stmt(node: dict, ctx: _Ctx, out: list[str], indent: int, *, test_mode: b
                 condition = "revlEq($revl_l, $revl_r)"
                 if expr["op"] in ("!=", "!=="):
                     condition = f"!{condition}"
+            values = ('"\\n  left  = " + revlShow($revl_l) + '
+                      '"\\n  right = " + revlShow($revl_r)')
             # item 143: `$`-sigil temporaries can't collide with a user binding.
             out.append(f"{pad}{{ const $revl_l = {left}, $revl_r = {right};")
-            out.append(f"{pad}  if (!({condition})) throw new Error({shown} + "
-                       f'"\\n  left  = " + revlShow($revl_l) + '
-                       f'"\\n  right = " + revlShow($revl_r)) }}')
+            if test_mode:
+                # an ordering in a test body keeps the truthy matcher, with the
+                # source position, the failed `&&` operand and both values as
+                # the matcher's message (issue #3513)
+                message = f"{shown} + {values}"
+                out.append(f"{pad}  expect({condition}, {message}).toBeTruthy() }}")
+            else:
+                out.append(f"{pad}  if (!({condition})) throw new Error("
+                           f"{shown} + {values}) }}")
         else:
-            out.append(
-                f"{pad}if (!({_expr(expr, ctx)})) "
-                f'throw new Error("assertion failed")'
-            )
+            rendered = _expr(expr, ctx)
+            shown = json.dumps(_assert_head(node, node.get("source") or rendered))
+            if test_mode:
+                out.append(f"{pad}expect({rendered}, {shown}).toBeTruthy()")
+            else:
+                out.append(f"{pad}if (!({rendered})) throw new Error({shown})")
     else:
         raise EmitError(f"unsupported fn statement step {step!r}")
 
@@ -4878,6 +4952,8 @@ def _revl_helpers(ir: dict) -> list[str]:
         out.extend([_REVL_CHECKED_ARITH_HELPER, ""])
     if _uses_str_methods(ir):
         out.extend([_REVL_STR_HELPER, ""])
+    if _uses_index_from(ir):
+        out.extend([_REVL_INDEX_FROM_HELPER, ""])
     if _uses_split(ir):
         out.extend([_REVL_SPLIT_HELPER, ""])
     if _uses_str_cmp(ir):
@@ -4953,6 +5029,21 @@ def _uses_map_index(node) -> bool:
         return any(_uses_map_index(v) for v in node.values())
     if isinstance(node, list):
         return any(_uses_map_index(v) for v in node)
+    return False
+
+
+def _uses_index_from(node) -> bool:
+    """Does this IR call `indexOf(v, from)`, the two-argument form routed
+    through `revlIndexFrom` (issue #3512)? Only then is the helper emitted, so
+    every other module keeps its helper preamble byte for byte."""
+    if isinstance(node, dict):
+        if (node.get("kind") in ("builtin", "optcall")
+                and node.get("method") == "indexOf"
+                and len(node.get("args") or []) == 2):
+            return True
+        return any(_uses_index_from(v) for v in node.values())
+    if isinstance(node, list):
+        return any(_uses_index_from(v) for v in node)
     return False
 
 
@@ -5260,6 +5351,26 @@ function revlIndexOf(x: string | unknown[], v: unknown): bigint {
   }
   for (let i = 0; i < x.length; i++) { if (revlEq(x[i], v)) return BigInt(i) }
   return -1n
+}"""
+
+# `indexOf(v, from)` (issue #3512): `from` clamps into [0, length]. A Str
+# receiver answers in code points: with no surrogate in the text the UTF-16
+# search is already a code-point one; otherwise `from` is turned into a UTF-16
+# offset and the hit back into code points. A List receiver walks from `from`
+# with `revlEq`. It sits beside `_REVL_STR_HELPER` (`revlCps`, and `revlEq`
+# through it), which any `indexOf` call pulls in.
+_REVL_INDEX_FROM_HELPER = """function revlIndexFrom(x: string | unknown[], v: unknown, from: bigint): bigint {
+  if (typeof x !== "string") {
+    const k = from < 0n ? 0 : from > BigInt(x.length) ? x.length : Number(from)
+    for (let i = k; i < x.length; i++) { if (revlEq(x[i], v)) return BigInt(i) }
+    return -1n
+  }
+  const c = revlCps(x)
+  const k = from < 0n ? 0 : from > BigInt(c.length) ? c.length : Number(from)
+  if (typeof c === "string") return BigInt(x.indexOf(v as string, k))
+  const off = c.slice(0, k).join("").length
+  const at = x.indexOf(v as string, off)
+  return BigInt(at < 0 ? -1 : k + Array.from(x.slice(off, at)).length)
 }"""
 
 _STR_METHOD_NAMES = {"length", "slice", "charAt", "charCodeAt", "codepoint_at",
@@ -5877,6 +5988,83 @@ def _calls_any(node: Any, names: set) -> bool:
     return False
 
 
+def _called_names(node: Any, out: set) -> None:
+    """Collect into *out* every function name *node* (any IR subtree) calls.
+
+    Both call spellings the IR carries: a v3 first-class call
+    (``{"kind": "call", "callee": {"kind": "var", "name": ...}}``) and the
+    component-position ``{"kind": "fn", "name": ...}`` node.
+    """
+    if isinstance(node, dict):
+        if node.get("kind") == "fn" and isinstance(node.get("name"), str):
+            out.add(node["name"])
+        if node.get("kind") == "call":
+            callee = node.get("callee")
+            if (isinstance(callee, dict) and callee.get("kind") == "var"
+                    and isinstance(callee.get("name"), str)):
+                out.add(callee["name"])
+        for value in node.values():
+            _called_names(value, out)
+    elif isinstance(node, list):
+        for item in node:
+            _called_names(item, out)
+
+
+def _reached_extern_names(ir: dict) -> set:
+    """The externs the document's (already selected) `tests` can reach.
+
+    A test body reaches an extern directly, or through a module-level pure fn
+    it calls (transitively), or through a component a `lifecycle test` loads.
+    Used by the ts TEST runner only (issue #3454): an extern no selected test
+    reaches must not refuse the whole module on this tier, the way the py tier
+    runs it. Anything outside that reach keeps the strict refusal.
+    """
+    externs = {ext.get("name") for ext in ir.get("externs") or []}
+    functions = {fn.get("name"): fn.get("body")
+                 for fn in ir.get("functions") or []}
+    components = {comp.get("name"): comp for comp in ir.get("components") or []}
+    frontier: list = []
+    for test in ir.get("tests") or []:
+        frontier.append(test.get("body"))
+        for step in test.get("body") or []:
+            if isinstance(step, dict) and step.get("step") == "load":
+                component = components.get(step.get("component"))
+                if component is not None:
+                    frontier.append(component.get("body"))
+    reached: set = set()
+    expanded: set = set()
+    while frontier:
+        node = frontier.pop()
+        called: set = set()
+        _called_names(node, called)
+        for name in called:
+            if name in externs:
+                reached.add(name)
+            elif name in functions and name not in expanded:
+                expanded.add(name)
+                frontier.append(functions[name])
+    return reached
+
+
+def _ts_unreached_extern_stub(ext: dict, name: str, params: str,
+                              returns: str) -> list[str]:
+    """The emitted stand-in for an extern with no `@ts` body that no selected
+    test reaches (issue #3454): a function that throws the same refusal the
+    emitter would have raised, so the name resolves in the module and any
+    call that does reach it fails loudly at run time instead of silently."""
+    bodies = ext.get("bodies") or {}
+    refs = ext.get("refs") or {}
+    available = ", ".join(sorted(set(bodies) | set(refs))) or "none"
+    message = (f"extern `{ext.get('name') or name}` has no @ts body — not "
+               f"portable to this backend (available: {available})")
+    throw = f'  throw new Error({_string(message)})'
+    if ext.get("async"):
+        return [f"export async function {name}({params}): Promise<{returns}> {{",
+                throw, "}", ""]
+    return [f"export function {name}({params}): {returns} {{",
+            throw, "}", ""]
+
+
 def _ui_crossing_wrapper(ext: dict, name: str, impl: str, params: str,
                          arg_list: str, returns: str) -> list[str]:
     """The exported wrapper of a computer-use extern (issue #1369): the ts
@@ -5911,7 +6099,12 @@ def _ui_crossing_wrapper(ext: dict, name: str, impl: str, params: str,
     ]
 
 
-def _emit_ts_externs(externs: list, ui_externs: Optional[set] = None) -> list[str]:
+def _emit_ts_externs(externs: list, ui_externs: Optional[set] = None,
+                     reached: Optional[set] = None) -> list[str]:
+    """Emit the externs. *reached* is the set of extern names the document's
+    selected tests can reach (issue #3454); when it is given, an extern with no
+    `@ts` body outside that set emits a throwing stub instead of refusing the
+    module. ``None`` (every non-test caller) keeps the strict refusal."""
     lines: list[str] = []
     # item 378 Stage 5: emit the config seam once, before the externs, when any
     # extern carries a config schema (byte-identical when none do).
@@ -5941,6 +6134,12 @@ def _emit_ts_externs(externs: list, ui_externs: Optional[set] = None) -> list[st
                                             ext, refs["ts"]))
             continue
         if "ts" not in bodies:
+            if reached is not None and name not in reached:
+                # issue #3454: no selected test reaches this extern, so the ts
+                # test runner emits a stub that throws the same refusal if a
+                # call ever does reach it, instead of refusing the module.
+                lines.extend(_ts_unreached_extern_stub(ext, name, params, returns))
+                continue
             raise EmitError(
                 f"extern `{name}` has no @ts body — not portable to this backend "
                 f"(available: {', '.join(sorted(set(bodies) | set(refs))) or 'none'})"
@@ -6152,8 +6351,7 @@ def _emit_ts_lifecycle_tests(tests: list, types: dict, functions: list,
             elif kind == "assert":
                 # reuse the pure-test assert rendering (equality goes through
                 # revlEq + vitest's matcher, with both sides in the message)
-                _v3_stmt({"step": "assert", "expr": step["expr"]}, ctx, body,
-                         2, test_mode=True)
+                _v3_stmt(step, ctx, body, 2, test_mode=True)
             elif kind == "advance":
                 # item 102: drive the clock coeffect forward. A firing is a
                 # deterministic timeline step, so `_revl_settle` after it lets
@@ -6318,6 +6516,67 @@ def _uses_bracket_frame(ir: dict) -> bool:
     return any(_has_bracket(c) for c in ir.get("components") or [])
 
 
+def _codec_types(type_name: str, types: dict) -> dict:
+    """The record/variant specs `type_name` reaches, by name (issue #3611). The
+    frontend refused a cyclic or inexpressible type, so the walk is finite."""
+    out: dict = {}
+
+    def walk(name: str) -> None:
+        if not name:
+            return
+        if "[" in name and name.endswith("]"):
+            depth, start = 0, name.index("[") + 1
+            for i in range(start, len(name) - 1):
+                ch = name[i]
+                if ch == "[":
+                    depth += 1
+                elif ch == "]":
+                    depth -= 1
+                elif ch == "," and depth == 0:
+                    walk(name[start:i].strip())
+                    start = i + 1
+            walk(name[start:-1].strip())
+            return
+        spec = types.get(name)
+        if name in out or not isinstance(spec, dict):
+            return
+        if spec.get("kind") == "record":
+            out[name] = {"kind": "record", "fields": dict(spec.get("fields") or {})}
+            for ftype in out[name]["fields"].values():
+                walk(ftype)
+        elif spec.get("kind") == "variant":
+            cases = [{"name": c.get("name"), "payload": c.get("payload")}
+                     for c in spec.get("cases") or []]
+            out[name] = {"kind": "variant", "cases": cases}
+            for case in cases:
+                walk(case["payload"] or "")
+
+    walk(type_name)
+    return out
+
+
+def _codec_imports(ir: dict) -> list:
+    """The runtime codec names a document's `decode`/`encode` nodes call
+    (issue #3611), in a fixed order; empty for a document with neither."""
+    found: set = set()
+
+    def walk(node) -> None:
+        if isinstance(node, dict):
+            if node.get("kind") == "decode" and "schema" in node:
+                found.add("revlDecode")
+            elif node.get("kind") == "encode" and "type" in node:
+                found.add("revlEncode")
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    for section in ("functions", "tests", "components"):
+        walk(ir.get(section))
+    return [name for name in ("revlDecode", "revlEncode") if name in found]
+
+
 def _runtime_imports(ir: dict, runtime_import: str, doc_ctx: "_Ctx") -> str:
     """The `import { ... } from '<runtime>'` line. `spawn` is added only when a
     spawn node is present (docs/design-v2-instances.md phase 2); the lifecycle
@@ -6350,6 +6609,8 @@ def _runtime_imports(ir: dict, runtime_import: str, doc_ctx: "_Ctx") -> str:
         names.append("realmLabel")
     if _uses_spawn(ir):
         names.append("spawn")
+    # issue #3611: `decode`/`encode` call the runtime codec
+    names += _codec_imports(ir)
     if _uses_lifecycle_tests(ir):
         # issue #3053: the lifecycle driver is the only code that calls these
         # runtime helpers, and it calls them on ITS OWN behalf, so each is
@@ -6446,9 +6707,14 @@ def _emit_v1(ir: dict, *, runtime_import: str) -> str:
     return "\n".join(out).rstrip() + "\n"
 
 
-def _emit_v3(ir: dict, *, runtime_import: str) -> str:
+def _emit_v3(ir: dict, *, runtime_import: str,
+             tolerate_unreached_externs: bool = False) -> str:
     """Emit an IR v3 module: types, pure functions, externs, tests, and any
-    v1-shaped component bodies carried alongside them."""
+    v1-shaped component bodies carried alongside them.
+
+    *tolerate_unreached_externs* is the ts test runner's flag (issue #3454):
+    an extern with no `@ts` body that no selected test reaches emits a throwing
+    stub instead of refusing the whole module."""
     services = ir.get("services") or {}
     components = ir.get("components") or []
     types = ir.get("types") or {}
@@ -6523,7 +6789,9 @@ def _emit_v3(ir: dict, *, runtime_import: str) -> str:
     if types:
         out.extend(_emit_ts_types(types))
     if externs:
-        out.extend(_emit_ts_externs(externs, doc_ctx.ui_externs))
+        out.extend(_emit_ts_externs(
+            externs, doc_ctx.ui_externs,
+            _reached_extern_names(ir) if tolerate_unreached_externs else None))
     if functions:
         out.extend(_emit_ts_functions(functions, types, externs))
     if tests:
@@ -6787,14 +7055,21 @@ def _module_value_names(ir: dict) -> frozenset:
 
 
 def emit(ir: dict, *, runtime_import: str = "../runtime.ts",
-         target: str = "cordis") -> str:
+         target: str = "cordis",
+         tolerate_unreached_externs: bool = False) -> str:
     """Emit one TypeScript module for an IR document (docs/backend-ir.md).
 
     `target` selects the RENDERING of this emitter (roadmap item 253 §4), a
     dimension orthogonal to `--backend`: `"cordis"` (the default) is this
     backend's native cordis-v4 runtime, byte-identical to before item 253;
     `"temporal"` renders the same IR walk against the Temporal TS SDK. A target
-    is NOT a new tier — nothing new to boot or place."""
+    is NOT a new tier — nothing new to boot or place.
+
+    `tolerate_unreached_externs` is set only by the ts test runner
+    (src/revl/test.py, issue #3454): an extern with no `@ts` body that no
+    selected test reaches emits a throwing stub instead of refusing the module,
+    matching what the py tier does with the same selection. Every other caller
+    keeps the strict whole-module refusal."""
     if not isinstance(ir, dict):
         raise EmitError("IR document must be an object")
     if target == "temporal":
@@ -6823,7 +7098,8 @@ def emit(ir: dict, *, runtime_import: str = "../runtime.ts",
         if version in (1, 2):
             return _emit_v1(ir, runtime_import=runtime_import)
         if version == 3:
-            return _emit_v3(ir, runtime_import=runtime_import)
+            return _emit_v3(ir, runtime_import=runtime_import,
+                            tolerate_unreached_externs=tolerate_unreached_externs)
     finally:
         _MODULE_NAMES.reset(token)
     raise EmitError(f"unsupported ir_version: {version!r}")

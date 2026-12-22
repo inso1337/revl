@@ -96,6 +96,68 @@ def test_mappable_component_emits_temporal_workflow_golden():
     assert "export interface RevlActivities {" in got
 
 
+# ------------------------------------------- shared operator semantics (#3874)
+
+# One workflow body exercising every operator the old sink got wrong: an Int
+# `+` one past 2^63 (must trap, not grow a 65-bit BigInt), unary `-` on an Int
+# (same bound at Int.MIN), `==`/`!=` (were refused) and `/` (was refused; true
+# division yielding Float). Every name starts with `zq` so the reserved-name
+# probes above stay unaffected.
+_ARITH_SRC = (
+    "service ZqPay { emission fn zqCharge(zqCard: Str, zqTotal: Int) -> Str\n"
+    "                emission fn zqRefund(zqCard: Str, zqTotal: Int) -> Str }\n"
+    "extern pure fn zqKeep(zqB: Bool) = @ts { return }\n"
+    "extern pure fn zqDrop(zqN: Float) = @ts { return }\n"
+    "extern pure fn zqNeg(zqN: Int) = @ts { return }\n"
+    "component ZqArith requires zqPay: ZqPay {\n"
+    "  config { zqCount: Int = 2 }\n"
+    '  emit zqPay.zqCharge("visa", 9223372036854775807 + 1)'
+    ' compensate zqPay.zqRefund("visa", 1)\n'
+    "  effect zqNeg(-config.zqCount) undo zqNeg(0)\n"
+    "  effect zqKeep(config.zqCount == 3) undo zqKeep(true)\n"
+    "  effect zqKeep(config.zqCount != 3) undo zqKeep(false)\n"
+    "  effect zqDrop(config.zqCount / 2) undo zqDrop(0.0)\n"
+    "}\n"
+)
+
+
+def test_int_overflow_in_workflow_body_traps_like_main_typescript_tier():
+    """Issue #3874: a `bin` in a workflow body renders through the cordis
+    tier's own `_binop`, so an Int `+ - *` (and unary `-`) past 2^63 is wrapped
+    in `revlI64` — the same RangeError('revl: Int overflow') fault the main
+    typescript tier gives — instead of the bare BigInt operator, and the helper
+    ships in the emitted module."""
+    ir = compile_source(_ARITH_SRC, "zq_arith.revl")
+    temporal = EMIT.emit(ir, target="temporal")
+    main = EMIT.emit(ir)
+    # the Int `+` one past Int.MAX lowers identically on both targets
+    assert "revlI64(9223372036854775807n + 1n)" in temporal
+    assert "revlI64(9223372036854775807n + 1n)" in main
+    # unary minus on an Int re-imposes the same bound on both targets
+    assert "await zqNeg(revlI64(-input.zqCount))" in temporal
+    assert "zqNeg(revlI64(-config.zqCount))" in main
+    # the trap itself is the module's own revlI64, with every tier's text
+    assert "function revlI64(v: bigint): bigint {" in temporal
+    assert "throw new RangeError('revl: Int overflow')" in temporal
+
+
+def test_eq_ne_and_div_admitted_on_temporal_target():
+    """Issue #3874: `==`, `!=` and `/` on Int are no longer refused under
+    --target temporal; they lower through the same `_binop` as the main tier
+    (`revlEq`, negated `revlEq`, true division through `Number(...)`), with
+    only the operand shapes differing (`input.<field>` for a config read)."""
+    ir = compile_source(_ARITH_SRC, "zq_arith.revl")
+    temporal = EMIT.emit(ir, target="temporal")
+    main = EMIT.emit(ir)
+    assert "await zqKeep(revlEq(input.zqCount, 3n))" in temporal
+    assert "revlEq(config.zqCount, 3n)" in main
+    assert "await zqKeep((!revlEq(input.zqCount, 3n)))" in temporal
+    assert "(!revlEq(config.zqCount, 3n))" in main
+    assert "await zqDrop((Number(input.zqCount) / 2))" in temporal
+    assert "(Number(config.zqCount) / 2)" in main
+    assert "function revlEq(a: unknown, b: unknown): boolean {" in temporal
+
+
 # --------------------------------------------------------------- write-ahead (CRITICAL 1)
 
 def test_compensation_registered_write_ahead_before_forward_await():
@@ -386,6 +448,31 @@ def test_near_miss_binding_does_not_shadow_the_saga_stack():
     assert 'saga.push({ name: "saga_.undo"' in got
 
 
+@pytest.mark.parametrize("name", [
+    "fetch", "Date", "process", "host", "revlFoo", "class", "new", "undefined",
+    "fetch_", "class_",
+])
+def test_renamed_binding_is_read_by_its_declared_spelling_in_the_undo(name):
+    """Issue #3391: a `let` whose name the emitter renames (a host global, a
+    keyword, emitter scaffolding) is declared under the renamed spelling, so
+    the undo's call and its recorded args must read that same spelling. A read
+    of the source name reaches the host's own value (`fetch`), or a spelling
+    nothing declares (`class___`)."""
+    src = (
+        "extern pure fn zqClose(h: RHandle) = @ts { return }\n"
+        "extern acquire fn zqOpen(n: Int) -> RHandle undo zqClose(result)"
+        ' = @ts { return "h" }\n'
+        "component Job {\n"
+        f"  let {name} = effect zqOpen(0) undo zqClose({name})\n"
+        "}\n"
+    )
+    got = EMIT.emit(compile_source(src, "renamed_binding.rvl"), target="temporal")
+    declared = re.search(rf"let ({_TS_IDENT}): unknown = undefined", got).group(1)
+    assert f"if ({declared} !== undefined) {{ await zqClose({declared}) }}" in got
+    assert f"args: () => [{declared}]" in got
+    assert f"{declared} = await zqOpen(0n)" in got
+
+
 # The host globals the emitted workflow module itself reads: `Date.now()` in
 # the abort path, `String`/`Set`/`Array`/`Object` in the redaction helpers,
 # and `Promise`, which the async functions read as a value once compiled
@@ -393,11 +480,15 @@ def test_near_miss_binding_does_not_shadow_the_saga_stack():
 # global it does not read is not shadowed by anything.
 _JS_GLOBALS_AT_MODULE_SCOPE = [
     "Date", "String", "Set", "Promise", "Object", "Array",
+    # read by the shared binary-operator helpers (issue #3874): `Map` in
+    # `revlEq`, `BigInt`/`RangeError` in `revlI64`, `Math` in `revlStrCmp`,
+    # `Number` in a true-division operand.
+    "Map", "BigInt", "RangeError", "Math", "Number",
 ]
 
 # Host globals the emitted workflow module never reads: an activity or a
 # component may take these spellings on this target, as on the main TS target.
-_JS_GLOBALS_THE_MODULE_NEVER_READS = ["fetch", "console", "setTimeout", "Map"]
+_JS_GLOBALS_THE_MODULE_NEVER_READS = ["fetch", "console", "setTimeout"]
 
 
 @pytest.mark.parametrize("name", _JS_GLOBALS_AT_MODULE_SCOPE)
@@ -640,8 +731,29 @@ def _brace_span(code: str, start: int) -> tuple[int, int]:
     raise AssertionError("unbalanced braces in the emitted module")
 
 
+def _split_top_level_commas(declarators: str) -> list:
+    """Split a `const` declarator list on its top-level commas, so
+    `const A = f(a), B = g(b)` yields both `A` and `B` (commas inside
+    brackets/parens stay inside their declarator)."""
+    parts, depth, start = [], 0, 0
+    for i, ch in enumerate(declarators):
+        depth += {"(": 1, "[": 1, "{": 1, ")": -1, "]": -1, "}": -1}.get(ch, 0)
+        if ch == "," and depth == 0:
+            parts.append(declarators[start:i])
+            start = i + 1
+    parts.append(declarators[start:])
+    return parts
+
+
 def _declared_in(text: str) -> set:
     names = set(re.findall(rf"\b(?:const|let|var)\s+({_TS_IDENT})", text))
+    # comma-separated declarators of one const/let/var statement (the shared
+    # helpers spell `const A = ..., B = ...` inside their sealed function body)
+    for m in re.finditer(r"\b(?:const|let|var)\s+([^\n;]+)", text):
+        for part in _split_top_level_commas(m.group(1)):
+            dm = re.match(rf"\s*({_TS_IDENT})", part)
+            if dm:
+                names.add(dm.group(1))
     names |= set(re.findall(rf"\bcatch\s*\(\s*({_TS_IDENT})", text))
     params = (re.findall(rf"\bfunction\s+{_TS_IDENT}\s*\(([^()]*)\)", text)
               + re.findall(r"\(([^()]*)\)\s*=>", text))
@@ -718,18 +830,24 @@ def test_every_author_name_read_free_is_refused_as_a_host_global():
     reads: each respelling must be refused, since the bare call would reach
     the host's `fetch`."""
     free = _free_author_names()
-    assert {"zqClose", "zqOpen", "zqDrop", "zqLease"} <= free  # positive control
-    emitted = []
-    for name in sorted(free):
-        src = re.sub(rf"\b{name}\b", "fetch", _SCAFFOLDING_PROBE)
-        try:
-            EMIT.emit(compile_source(src, f"{name}_as_fetch.rvl"), target="temporal")
-        except EMIT.EmitError as exc:
-            if "reserves" not in str(exc):
-                emitted.append(f"{name}: {exc}")
-        else:
-            emitted.append(name)
-    assert not emitted, f"free author names that may take a host global: {emitted}"
+    # issues #3386/#3393: externs reached in an effect/undo position are now
+    # BOUND as activities (destructured out of proxyActivities), not read free -
+    # so the probe's zq externs must NOT be in the free set anymore.
+    assert not ({"zqClose", "zqOpen", "zqDrop", "zqLease"} & free), free
+    code = _strip_ts_comments_and_strings(EMIT.emit(
+        compile_source(_SCAFFOLDING_PROBE, "zq_probe.rvl"), target="temporal"))
+    bound_groups = re.findall(r"const\s*\{([^}]*)\}\s*=\s*proxyActivities", code)
+    bound = {n.strip() for g in bound_groups for n in g.split(",")}
+    assert {"zqClose", "zqOpen", "zqDrop", "zqLease"} <= bound  # positive control
+    # a name still read free - an extern the program never reaches - respelled
+    # as the host global `fetch` must still be refused (fail-closed, issue #3187).
+    probe = _SCAFFOLDING_PROBE + "extern pure fn fetch(zqX: Int) = @ts { return }\n"
+    try:
+        EMIT.emit(compile_source(probe, "fetch_probe.rvl"), target="temporal")
+    except EMIT.EmitError as exc:
+        assert "reserves" in str(exc), exc
+    else:
+        raise AssertionError("an unreached pure extern named `fetch` was admitted")
 
 
 def test_scaffolding_identifier_collector_sees_every_kind_of_name():
@@ -850,6 +968,11 @@ export function proxyActivities() {
         // saga aborts AFTER h has already been assigned the real (canary)
         // value by the acquire that landed just before it.
         if (prop === "boomTrigger") throw new Error("boom activity failed")
+        // issues #3386/#3393: the acquire/inverse externs are activities now,
+        // bound out of this proxy - the driver implements them here, not as
+        // same-named functions in its own file (that would redeclare them).
+        if (prop === "r_open") return globalThis.__CANARY__
+        if (prop === "r_close") throw new Error(`r_close failed for handle ${args[0]}`)
       }
     },
   })
@@ -875,8 +998,7 @@ export function __runQuery(query) { return handlers.get(query)() }
 import {{ __runQuery }} from "./temporal-stub.mjs"
 {workflow_src}
 const CANARY = {json.dumps(canary)}
-async function r_open(n) {{ return CANARY }}
-function r_close(h) {{ throw new Error(`r_close failed for handle ${{h}}`) }}
+globalThis.__CANARY__ = CANARY
 
 async function main() {{
   try {{
@@ -962,7 +1084,7 @@ _DETERMINISTIC_BUILTIN_ALLOWLIST = frozenset({
     "indexOf", "split", "join", "repeat", "startsWith", "endsWith", "is_alnum",
     "is_digit", "is_alpha", "is_space", "has", "keys", "list", "lookup",
     "remove", "set", "size", "field", "str", "to_int", "to_int32", "to_str",
-    "to_char",
+    "to_char", "trim",
     "div_trunc", "div_floor", "div_euclid", "mod", "checked_div_trunc",
     "checked_div_floor", "checked_div_euclid", "checked_mod",
     # Total Int `+`/`-`/`*` (docs/arithmetic.md). The ts tier lowers each to a
@@ -1029,7 +1151,7 @@ def test_emission_extern_crossing_renders_as_an_activity():
     no input that ever clears the bar."""
     got = _emit_temporal_module().emit_temporal(compile_source(_KEYED_SRC, "pay.revl"))
     assert "await charge(\"visa\", 100n)" in got
-    assert 'saga.push({ name: "refund", run: () => refund("visa", 100n)' in got
+    assert 'saga.push({ name: "refund", run: async () => { await refund("visa", 100n) }' in got
     assert "  charge(card: string, total: bigint): Promise<string>" in got
 
 

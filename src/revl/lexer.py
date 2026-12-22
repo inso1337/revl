@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import unicodedata
 from dataclasses import dataclass
 
@@ -205,8 +206,18 @@ def _skip_trivia(source: str, i: int, n: int, tv: _Trivia) -> int:
         end = _char_literal_end(source, i, n)
         return end if end is not None else i
     if mode == "raw":
-        j = source.find(c, i + 1)
-        return n if j < 0 else j + 1
+        # issue #3503: a raw (backtick) span honours the backslash-backtick
+        # and backslash-backslash escapes, so an escaped backtick does not
+        # close it.
+        j = i + 1
+        while j < n:
+            if source[j] == "\\":
+                j += 2
+                continue
+            if source[j] == c:
+                return j + 1
+            j += 1
+        return n
     if mode == "escape":
         j = i + 1
         while j < n:
@@ -220,12 +231,38 @@ def _skip_trivia(source: str, i: int, n: int, tv: _Trivia) -> int:
     return i
 
 
+# First characters that can begin a string/char literal or comment in a
+# trivia table, cached per table as a set plus a one-character-class regex:
+# `_match_brace` jumps straight to the next one of these instead of probing
+# every character (issue #3398 — the raw-capture fallback scans a whole 100 KB
+# interpolation once).
+_TRIVIA_TRIGGERS: dict[int, tuple[frozenset[str], "re.Pattern[str]"]] = {}
+
+
+def _trivia_triggers(tv: _Trivia) -> tuple[frozenset[str], "re.Pattern[str]"]:
+    entry = _TRIVIA_TRIGGERS.get(id(tv))
+    if entry is None:
+        chars = {"{", "}"}
+        for opener, _closer in tv.block_comments:
+            chars.add(opener[0])
+        for opener in tv.line_comments:
+            chars.add(opener[0])
+        for triple in tv.triples:
+            chars.add(triple[0])
+        chars.update(tv.strings)
+        rx = re.compile("[" + "".join(re.escape(c) for c in sorted(chars)) + "]")
+        entry = (frozenset(chars), rx)
+        _TRIVIA_TRIGGERS[id(tv)] = entry
+    return entry
+
+
 def _match_brace(source: str, open_idx: int, tv: _Trivia) -> int | None:
     """`source[open_idx]` is the opening `{`. Return the index of the matching
     `}`, counting only structural braces (those outside strings/comments per
     `tv`), or None if the input ends first.
     """
     n = len(source)
+    trig, trig_rx = _trivia_triggers(tv)
     depth = 0
     i = open_idx
     while i < n:
@@ -238,9 +275,14 @@ def _match_brace(source: str, open_idx: int, tv: _Trivia) -> int | None:
             if depth == 0:
                 return i
             i += 1
-        else:
+        elif c in trig:
             j = _skip_trivia(source, i, n, tv)
             i = j if j > i else i + 1
+        else:
+            # plain text: nothing here can open a literal or comment, so jump
+            # to the next character that can (braces included) in one C pass.
+            m = trig_rx.search(source, i + 1)
+            i = m.start() if m is not None else n
     return None
 
 
@@ -348,6 +390,11 @@ class Token:
     kind: str          # 'ident' | 'kw' | 'int' | 'float' | 'string' | 'template' | 'arrow' | symbol | 'eof'
     value: object
     line: int
+    # Half-open source span, for readers that need the text between tokens
+    # rather than its value (issue #3499's failed-assert message). Side-band
+    # like `stray_backtick`: `-1` when a fragment was not produced by `lex`.
+    start: int = -1
+    end: int = -1
 
 
 def lex(source: str, filename: str, line_offset: int = 0) -> list[Token]:
@@ -373,11 +420,81 @@ def lex(source: str, filename: str, line_offset: int = 0) -> list[Token]:
             if 0xD800 <= ord(character) <= 0xDFFF:
                 line = line_offset + source.count("\n", 0, position) + 1
                 raise RevlError(filename, line, "source contains a lone surrogate")
+    tokens, _, _, _ = _scan(source, 0, len(source), 1 + line_offset, filename)
+    return tokens
+
+
+# How many levels of nested backtick templates `lex` expands in place (issue
+# #3398). A `${...}` body is lexed by the SAME pass that lexes the template
+# around it — `_scan` re-enters itself for the interpolation with a brace-depth
+# stop, so every character of the file is scanned once, not once per nesting
+# level. The re-entry recurses two python frames per template level, so the
+# expansion is capped here and deeper levels fall back to raw capture (the
+# pre-#3398 behaviour): the parser's `NESTING_LIMIT` (200) refuses long before
+# the fallback's re-lex can cost more than one extra pass.
+_INLINE_INTERP_DEPTH = 190
+
+
+class _AbortInline(Exception):
+    """Raised by `_scan` in `stop_brace` mode when the interpolation body holds
+    a construct whose brace delimitation must stay exactly `_match_brace`'s
+    (issue #3398): a single-quoted string or a triple-quoted verbatim string.
+    `_REVL_TRIVIA` — the trivia table `_match_brace` balances an interpolation
+    with — knows `"` strings, backtick spans and `//` comments, but NOT the
+    `'` and triple-quote spellings (item 382), so on those inputs the old
+    raw-capture path delimited the interpolation differently than a full revl
+    lex of the body would. The inline scan aborts and `_lex_template` falls
+    back to that exact path, so accept/refuse verdicts are untouched; the
+    fallback costs one extra `_match_brace` pass over the body, never more
+    than the pre-#3398 cost.
+    """
+
+
+def _scan(source: str, i: int, n: int, line: int, filename: str,
+          base: int = 0, stop_brace: bool = False, depth: int = 0):
+    """The token loop of `lex`, over `source[i:n]` starting at `line`.
+
+    `base` is subtracted from every token's source span, so a fragment lexed
+    in place (the body of a `${...}` interpolation, issue #3398) gets spans
+    relative to the fragment, exactly as if it had been lexed on its own.
+
+    With `stop_brace` the scan is the body of a `${...}` interpolation: brace
+    depth starts at one and the scan stops at the `}` that closes it (that
+    brace mints no token; an `eof` token takes its place), returning
+    `closed=True` with `i` AT the closing brace. Strings, comments and nested
+    templates are consumed as units before the brace test, so a `}` inside
+    them never closes the interpolation early — the same brace-awareness
+    `_match_brace` gave the raw-capture path.
+
+    `depth` is the template nesting depth so far, carried so the lexer never
+    recurses past `_INLINE_INTERP_DEPTH` (see `_lex_template`).
+
+    Returns (tokens, i, line, closed).
+    """
     tokens: list[Token] = []
-    i, line, n = 0, 1 + line_offset, len(source)
+
+    def add(tok: Token, start: int, end: int) -> None:
+        tok.start, tok.end = start - base, end - base
+        tokens.append(tok)
+    brace_depth = 1 if stop_brace else 0
     while i < n:
         c = source[i]
-        if c == "\n":
+        if stop_brace and c == "}":
+            if brace_depth == 1:
+                add(Token("eof", None, line), i, i)
+                return tokens, i, line, True
+            brace_depth -= 1
+            add(Token("}", "}", line), i, i + 1)
+            i += 1
+        elif stop_brace and c == "{":
+            brace_depth += 1
+            add(Token("{", "{", line), i, i + 1)
+            i += 1
+        elif stop_brace and (c == "'" or source.startswith('"""', i)):
+            # see _AbortInline: `'`/`"""` inside an interpolation are delimited
+            # by the raw-capture path, not by a full lex of the body.
+            raise _AbortInline
+        elif c == "\n":
             line += 1
             i += 1
         elif c.isspace():
@@ -388,25 +505,28 @@ def lex(source: str, filename: str, line_offset: int = 0) -> list[Token]:
         elif c in _OPERATORS_BY_FIRST and (matched := next(
                 (op for op in _OPERATORS_BY_FIRST[c]
                  if source.startswith(op, i)), None)) is not None:
-            tokens.append(Token("arrow" if matched == "->" else matched, matched, line))
+            add(Token("arrow" if matched == "->" else matched, matched, line), i, i + len(matched))
             i += len(matched)
         elif source.startswith('"""', i):
             # Triple-quoted verbatim string: raw text (newlines included) up to
             # the next `"""`. Distinct from the single-`"` form only in that it
             # may span lines; both yield the same `string` token kind.
             start_line = line
+            start = i
             i, value, line = _lex_triple_string(source, i + 3, line, filename)
-            tokens.append(Token("string", value, start_line))
+            add(Token("string", value, start_line), start, i)
         elif c == '"':
+            start = i
             i, value = _lex_string(source, i + 1, line, filename)
-            tokens.append(Token("string", value, line))
+            add(Token("string", value, line), start, i)
         elif c == "'":
             # Single-quoted string (item 382). revl has no char type, so `'a'`
             # / `'hello'` lex as a `Str`, identical in token kind and escape
             # handling to `"..."` — the same dual-spelling muscle-memory ergonomic
             # revl already grants with `==`/`===`. Only `\'` and `\\` are escapes.
+            start = i
             i, value = _lex_string(source, i + 1, line, filename, quote="'")
-            tokens.append(Token("string", value, line))
+            add(Token("string", value, line), start, i)
         elif c == '`':
             # The token's line is where the template OPENS, not where it closes
             # (issue #313). A template spanning lines 2-5 used to report every
@@ -414,21 +534,29 @@ def lex(source: str, filename: str, line_offset: int = 0) -> list[Token]:
             # line 5, pointing the reader at the closing backtick instead of at
             # the expression. `"""` strings above already do this correctly.
             start_line = line
-            i, parts, line, suspect, interp_lines = _lex_template(
-                source, i + 1, line, filename)
+            start = i
+            i, parts, line, suspect, interp_lines, interp_toks = _lex_template(
+                source, i + 1, line, filename, depth)
             tok = Token("template", parts, start_line)
             # Side-band, for the same reason `stray_backtick` is: the absolute
             # line each `${...}` body starts on, so the parser can re-parse it
             # with a line offset. Token equality and every accepted program lex
             # identically without it.
             tok.interp_lines = interp_lines
+            # Side-band, same shape (issue #3398): the tokens of each `${...}`
+            # body, lexed in place by this same pass (one entry per `("expr",
+            # ...)` part, `None` where the depth cap fell back to raw capture),
+            # so the parser's sub-parser consumes them instead of re-lexing the
+            # raw text one level down.
+            tok.interp_toks = interp_toks
             if suspect is not None:
                 # Side-band marker for the parser's stray-backtick diagnostic
                 # (item 365). Not a Token field, so token equality and every
                 # accepted program lex identically; only the error path reads it.
                 tok.stray_backtick = suspect
-            tokens.append(tok)
+            add(tok, start, i)
         elif c in _IDENT_START:
+            start = i
             j = i
             while j < n and source[j] in _IDENT_CONT:
                 j += 1
@@ -460,12 +588,14 @@ def lex(source: str, filename: str, line_offset: int = 0) -> list[Token]:
                     hint="interpolation needs a backtick template: write "
                          "`` `hi ${name}` `` (docs/strings.md)",
                 )
-            tokens.append(Token("kw" if word in KEYWORDS else "ident", word, line))
+            add(Token("kw" if word in KEYWORDS else "ident", word, line), start, j)
             i = j
         elif c in _ASCII_DIGIT:
+            start = i
             i, tok = _lex_number(source, i, line, filename)
-            tokens.append(tok)
+            add(tok, start, i)
         elif c == "@" and i + 1 < n and source[i + 1] in _IDENT_START:
+            start = i
             # Host block: `@backend { <verbatim, brace-balanced> }`.
             # The body is host text, not revl, so it is consumed here by
             # scanning balanced braces rather than tokenizing the contents.
@@ -484,14 +614,14 @@ def lex(source: str, filename: str, line_offset: int = 0) -> list[Token]:
                 if p is None:
                     raise RevlError(filename, line, f"unterminated @{backend} host body")
                 body = source[k + 1:p]
-                tokens.append(Token("hostbody", (backend, body), line))
+                add(Token("hostbody", (backend, body), line), start, p + 1)
                 line += source[i:p + 1].count("\n")
                 i = p + 1
             else:
-                tokens.append(Token("@", "@", line))
+                add(Token("@", "@", line), start, start + 1)
                 i += 1
         elif c in SYMBOLS or c in SINGLE_OPERATORS:
-            tokens.append(Token(c, c, line))
+            add(Token(c, c, line), i, i + 1)
             i += 1
         elif c == "#":
             # item 384: `#` is the Python/shell line-comment lead-in — revl
@@ -511,8 +641,8 @@ def lex(source: str, filename: str, line_offset: int = 0) -> list[Token]:
             _reject_non_ascii_ident(source, i, line, filename)
         else:
             raise RevlError(filename, line, f"unexpected character {c!r}")
-    tokens.append(Token("eof", None, line))
-    return tokens
+    add(Token("eof", None, line), i, i)
+    return tokens, i, line, False
 
 
 # Non-decimal integer prefixes (item 381): the letter after a leading `0`
@@ -676,10 +806,12 @@ def _reject_dollar_interpolation(text: str, line: int, filename: str) -> None:
         return
     raise RevlError(
         filename, line,
-        'a plain `"..."` string does not interpolate — the `${...}` is emitted '
-        "as literal text",
+        'a plain `"..."` string does not interpolate — a complete `${...}` in it '
+        "is refused, not emitted literally (issue #3502)",
         hint="interpolation needs a backtick template: write "
-             "`` `hi ${name}` `` (docs/strings.md)",
+             "`` `hi ${name}` ``; for literal `${...}` text (shell, JS, another "
+             "template) use a triple-quoted string `\"\"\"echo ${HOME}\"\"\"` "
+             "(docs/strings.md)",
     )
 
 
@@ -725,9 +857,9 @@ def _closing_backtick_is_stray(source: str, body_start: int, close: int) -> bool
 
     revl backtick templates most often carry a host language (JS/HTML/CSS), and
     a host `//` line comment or `/* … */` block comment can legitimately contain
-    a backtick — ``// read the `answer` field``. Since the template has no
-    backtick escape, that first embedded backtick closes the template and the
-    host tail reparses as revl. We flag the close as suspect when BOTH hold:
+    a backtick — ``// read the `answer` field``. An UNESCAPED embedded backtick
+    (a backslash-backtick is the escape, issue #3503) still closes the template
+    and the host tail reparses as revl. We flag the close as suspect when BOTH hold:
 
     * the closing backtick's own line, within the template body, opens a host
       comment before the backtick — a `//` on the line, or an unclosed `/*`
@@ -766,13 +898,21 @@ def _has_open_block_comment(source: str, start: int, end: int) -> bool:
     return source.find("*/", last_open + 2, end) == -1
 
 
-def _lex_template(source: str, i: int, line: int, filename: str):
+def _lex_template(source: str, i: int, line: int, filename: str, depth: int = 0):
     """Backtick template with `${expr}` interpolation; bare `$` is literal.
 
-    Returns (index-after-closing-backtick, parts, line, suspect, interp_lines)
-    where parts is a list of ("text", str) and ("expr", raw_source) segments.
-    The `${...}` body is captured as raw source with balanced braces; the parser
-    re-parses it into a full expression (§3.2).
+    Returns (index-after-closing-backtick, parts, line, suspect, interp_lines,
+    interp_toks) where parts is a list of ("text", str) and ("expr", raw_source)
+    segments. The `${...}` body is captured as raw source with balanced braces;
+    the parser parses it into a full expression (§3.2).
+
+    `interp_toks` holds one token list per ("expr", ...) part, in order — the
+    body lexed IN PLACE by the same `_scan` pass that is lexing the template
+    around it (issue #3398), so a template nested in an interpolation is not
+    re-lexed at every level of nesting. The entry is `None` past
+    `_INLINE_INTERP_DEPTH` levels, where the body is captured raw as before
+    and the parser's sub-parser lexes it (the parser's own `NESTING_LIMIT`
+    refuses such input long before the fallback can matter).
 
     `interp_lines` holds one absolute line per ("expr", ...) part, in order: the
     line the interpolation's first non-space character sits on. The parser feeds
@@ -782,8 +922,9 @@ def _lex_template(source: str, i: int, line: int, filename: str):
     `suspect` is `None`, or `(start_line, close_line)` when the closing backtick
     looks like a STRAY backtick that closed the template early — one sitting
     inside a host-language `//` line comment or an open `/*` block comment, with
-    live host text still trailing it on the same line (item 365). revl has no
-    backtick escape, so a contributor's `` // read the `answer` field `` closes
+    live host text still trailing it on the same line (item 365). An unescaped
+    backtick still closes it (a backslash-backtick is the escape, issue #3503),
+    so a contributor's `` // read the `answer` field `` closes
     the template at the first embedded backtick and its tail reparses as revl
     declarations; the parser turns this flag into a diagnostic that points back
     here instead of naming the unrelated identifier the tail happens to hold.
@@ -792,35 +933,70 @@ def _lex_template(source: str, i: int, line: int, filename: str):
     """
     parts: list[tuple[str, str]] = []
     interp_lines: list[int] = []
+    interp_toks: list[list | None] = []
     buf: list[str] = []
     n = len(source)
     start_line = line
     body_start = i
     while i < n:
         c = source[i]
+        if c == "\\" and i + 1 < n and source[i + 1] in ("`", "\\"):
+            # issue #3503: a template has the same two escapes as a plain
+            # string -- a backslash-backtick is a literal backtick (and does
+            # not close the template), a backslash-backslash is one literal
+            # backslash -- so the two single-line forms differ only in
+            # interpolation. Any other backslash-x stays verbatim, exactly as
+            # in a plain string.
+            buf.append(source[i + 1])
+            i += 2
+            continue
         if c == '`':
             if buf:
                 parts.append(("text", "".join(buf)))
             suspect = None
-            if _closing_backtick_is_stray(source, body_start, i):
+            # The stray-close heuristic is only ever read by the TOP-LEVEL
+            # parse's error path (`Parser._maybe_stray_backtick_error` scans
+            # the top-level token list, which holds only outermost templates),
+            # so it is not computed for a template nested inside an
+            # interpolation (issue #3398): there it would scan the whole
+            # remaining body once per nesting level for a flag nobody reads.
+            if depth == 0 and _closing_backtick_is_stray(source, body_start, i):
                 suspect = (start_line, line)
-            return i + 1, parts, line, suspect, interp_lines
+            return i + 1, parts, line, suspect, interp_lines, interp_toks
         if c == "\n":
             buf.append(c)
             line += 1
             i += 1
             continue
         if c == "$" and i + 1 < n and source[i + 1] == "{":
-            # capture the interpolated expression as raw source, balancing
-            # nested braces (record literals, etc.). Balancing is string- and
-            # comment-aware so a `}` inside a string — `${m.lookup("}")}` — or
-            # after a `//` does not close the interpolation early.
+            # the interpolated expression, with balanced braces (record
+            # literals, etc.). Up to `_INLINE_INTERP_DEPTH` levels of template
+            # nesting the body is LEXED HERE, in place, by re-entering `_scan`
+            # with a brace-depth stop (issue #3398) — strings, comments and
+            # nested templates inside it are consumed as units, so a `}` in
+            # `${m.lookup("}")}` or after a `//` does not close the
+            # interpolation early, exactly as `_match_brace`'s trivia-aware
+            # scan guaranteed. Deeper levels keep the raw-capture path.
             dollar_line = line
-            j = _match_brace(source, i + 1, _REVL_TRIVIA)
-            if j is None:
-                raise RevlError(filename, dollar_line,
-                                "unterminated `${` interpolation")
-            line += source[i:j].count("\n")
+            subtoks = None
+            if depth < _INLINE_INTERP_DEPTH:
+                try:
+                    subtoks, j, line, closed = _scan(
+                        source, i + 2, n, line, filename,
+                        base=i + 2, stop_brace=True, depth=depth + 1)
+                    if not closed:
+                        raise RevlError(filename, dollar_line,
+                                        "unterminated `${` interpolation")
+                except _AbortInline:
+                    # a `'`/`"""` in the body: delimit exactly as the
+                    # raw-capture path always did (see _AbortInline).
+                    subtoks = None
+            if subtoks is None:
+                j = _match_brace(source, i + 1, _REVL_TRIVIA)
+                if j is None:
+                    raise RevlError(filename, dollar_line,
+                                    "unterminated `${` interpolation")
+                line += source[i:j].count("\n")
             raw_inner = source[i + 2:j]
             inner = raw_inner.strip()
             if not inner:
@@ -833,6 +1009,14 @@ def _lex_template(source: str, i: int, line: int, filename: str):
             # expression starts further down than the `$` does.
             lead = len(raw_inner) - len(raw_inner.lstrip())
             interp_lines.append(dollar_line + raw_inner[:lead].count("\n"))
+            if subtoks is not None:
+                # the sub-parser parses the STRIPPED body, so shift the spans
+                # (lexed from the unstripped fragment) onto it, exactly as a
+                # standalone lex of the stripped text would have minted them.
+                for t in subtoks:
+                    t.start -= lead
+                    t.end -= lead
+            interp_toks.append(subtoks)
             i = j + 1
             continue
         buf.append(c)

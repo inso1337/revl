@@ -689,13 +689,18 @@ def _run_serve(args) -> int:
                                                          for f in args.files]}
                                               if operator is not None else None),
                                       refuse_ungated_emissions=getattr(
-                                          args, "refuse_ungated_emissions", False))
+                                          args, "refuse_ungated_emissions", False),
+                                      wall_clock=True,
+                                      insecure_dev_auth=getattr(
+                                          args, "insecure_dev_auth", False),
+                                      health_path=getattr(args, "health_path",
+                                                          None))
             except (ExposureError, TransportError) as error:
                 print(f"error: {error}", file=sys.stderr)
                 return 1
         from ..mcp.composed import serve_composition  # noqa: PLC0415
         return serve_composition(ir, config, composition=args.composition,
-                                 declared=declared)
+                                 declared=declared, wall_clock=True)
     except SessionError as error:
         print(f"error: {error}", file=sys.stderr)
         return 3
@@ -737,6 +742,9 @@ def _serve_operator_options(args, http: bool):
         for flag, value in (("--approval-policy", getattr(args, "approval_policy", None)),
                             ("--refuse-ungated-emissions",
                              getattr(args, "refuse_ungated_emissions", False)),
+                            ("--insecure-dev-auth",
+                             getattr(args, "insecure_dev_auth", False)),
+                            ("--health-path", getattr(args, "health_path", None)),
                             ("--operator-listen", listen),
                             ("--operator-profile", profile)):
             if value:

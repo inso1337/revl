@@ -165,11 +165,32 @@ also folds in the full agent story and the standing correctness debt.
   generator, the shrinker and the minimal counterexample all apply, and
   `revl audit --spec-results` lists each spec with the result of its last
   recorded check (#2705, docs/function-specs.md).
+- **Breaking: `Request.body` is `Bytes` (#3540).** A routed operation's
+  `Request` carries the bytes the client sent, untouched, where it carried a
+  `Body` decoded with U+FFFD replacement, so a binary upload reached the
+  handler damaged. Migrate a text reader from `match req.body { Text(s) => s,
+  Json(s) => s, Empty => "" }` (or `body_text(req.body)`) to
+  `req.body.text()`, which decodes the same way; a constructed request's body
+  is `"...".bytes()`. `Response.body` is unchanged. A routed operation can
+  answer bytes under its own content type by returning the new `RawResponse`
+  (`ok_bytes("audio/wav", data)`), sent with `X-Content-Type-Options:
+  nosniff`. `Bytes.text()` and `Str.bytes()` are new builtins on py and ts;
+  rust, go, java and wasm refuse them by name (`TIER_REFUSED`).
 
 ### The agent story
 
 - Per-tool-call agent effects (H1) end to end on all six tiers, with residue
   enumeration.
+- The check reports every error in a file, not only the first (issue #3969):
+  a `fn`, `test` or `prop test` body recovers at the next statement and the
+  next declaration, as a component body already did. The first error keeps its
+  text, the rest follow in source order with file and line, a binding whose
+  initializer refused is poisoned so its uses add no cascade, and the list is
+  cut at twenty with `and N more errors` (`more` in the structured result).
+  A parse error still stops the file, and so do the checks that run before
+  any body and the passes that run after the fn bodies (externs, secrets,
+  default parameters); a refusal from those is reported once the body errors
+  are fixed.
 - Witnessed-inverse externs: an extern whose checked inverse is another host
   extern, so the reversible/irreversible boundary moves from fixed-by-the-world
   to moved-by-engineering. The six-tier teardown replays inverses on unload and
@@ -281,6 +302,19 @@ also folds in the full agent story and the standing correctness debt.
   running composition has a name that the held proposal removed, the message
   lists what the proposal removed and how to proceed, and every such refusal
   carries the `proposal` block (#2428, closes #2230).
+- `Session.call` checks its arguments against the parameter types the service
+  declares and refuses a mismatch at the call, naming the method, the parameter
+  and the path (`shapes.keep: b.h is missing`), instead of handing an ill-shaped
+  record to the method. A call that passed such a value before is now refused
+  with a `SessionError` (code `ARGS`). `call(..., check=False)` skips the check
+  for arguments the session returned, and `Session.check_args(key, method, args)`
+  checks without calling (#3345).
+- Turns admitted through the in-language `admit` crossing during one call are
+  decided against each other, as turns admitted in separate calls are: a second
+  provider of a key, a redeclared service or a repeated component name is
+  refused, and the session manifest after the call lists every wired turn.
+  The same turn source admitted twice in one call is refused as a repeated
+  component name, as it already was across two calls (#3346).
 
 ### Placement and interop
 
@@ -523,6 +557,15 @@ but not seen. Every instance was closed. Representative fixes:
   the variable. A variable that is not set is named by role, never by name, in
   the unset-credential errors and the adapter and binding reprs, and `revl run
   --plan` prints a name only when it is set, because an upper-case key can still pass the shape check (#3126).
+- Taint follows a choice as well as a value. A value that a branch condition
+  chose carries the taint of what the condition read, wherever the choice is
+  written: an `if` expression, a binding assigned or a value returned under an
+  `if`, a loop, and a helper fn at any call depth. A program that picked
+  between literals on an untrusted condition inside a helper fn, or by
+  assigning under an `if`, compiled before and is now refused with G9 naming
+  the condition: declassify with a `verified fn` returning `Trusted[T]`, or
+  `endorse` the condition or the chosen value. The same holds for a
+  `Secret[T]` condition and G-SECRET-FLOW (#3840).
 
 ### Operations
 
@@ -577,6 +620,14 @@ but not seen. Every instance was closed. Representative fixes:
 - The WAL stops its writers on a failed fsync on go, rust, java and wasm
   (#2354). Service compensations are journaled, and unsynced records are cut on
   go, rust and java (#2372, closes #2345).
+- `stdlib/shell.rvl` runs a host command as an argv list (part of #3511): the
+  `Procs` service (`run`, `run_all`, `start`, `signal`, `wait`, `read_out`),
+  each verb one `proc.*` token, provided by the `ProcHost` row on py and ts.
+  The row's `allow` bounds argv[0] before anything is forked, environment and
+  working directory are stated per command, the time bound is required, and
+  the outcome tells an exit code from a signal from the bound. Every child is
+  its own process group; a timeout or the row's teardown kills the group, and
+  a group still alive at teardown is reported as residue. `sh` is unchanged.
 
 ### Live systems
 

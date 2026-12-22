@@ -41,12 +41,13 @@ fault.
 
 | fn | signature | semantics |
 |---|---|---|
-| `is_space(c)` | `Str -> Bool` | is the first code point ASCII whitespace (`space`/`\t`/`\n`/`\v`/`\f`/`\r`); `""` → `false` |
-| `trim(s)` | `Str -> Str` | strip leading+trailing ASCII whitespace (Python `str.strip()` for ASCII) |
+| `is_space(c)` | `Str -> Bool` | is the first code point ASCII whitespace (`space`/`\t`/`\n`/`\r`), the same set as the `Str.is_space()` builtin; VT and FF are not whitespace here; `""` → `false` |
+| `trim(s)` | `Str -> Str` | strip leading+trailing ASCII whitespace (space, tab, LF, CR); VT and FF are kept |
 | `lstrip(s)` | `Str -> Str` | strip leading ASCII whitespace |
 | `rstrip(s)` | `Str -> Str` | strip trailing ASCII whitespace |
 | `contains(s, sub)` | `(Str, Str) -> Bool` | does `s` contain `sub`; `""` is contained in every string |
 | `index_of(s, sub)` | `(Str, Str) -> Int` | first index of `sub`, or `-1` (named alias of `Str.indexOf`) |
+| `index_of_from(s, sub, from)` | `(Str, Str, Int) -> Int` | first index of `sub` at or after code point `from`, or `-1` (alias of `s.indexOf(sub, from)`); `from` clamps into `[0, s.length()]` |
 | `last_index_of(s, sub)` | `(Str, Str) -> Int` | **last** index of `sub`, or `-1`; `""` → `s.length()` (Python `rfind`) |
 | `ident_tokens(s)` | `Str -> List[Str]` | maximal identifier runs, i.e. `re.findall(r"[A-Za-z_]\w*", s)` (ASCII `\w`) |
 | `split_top(s, sep)` | `(Str, Str) -> List[Str]` | split on single-char `sep` at bracket depth 0 (`[]` and `()`), each part trimmed; `""` → `[]` |
@@ -122,8 +123,8 @@ It reproduces CPython's `Lib/textwrap.py` algorithm exactly:
    tab-indented line share the empty margin).
 4. strip `margin` from the start of every line.
 
-The whitespace class in dedent is **only `[ \t]`** — never `\n\r\v\f` — which is
-why `dedent` uses the private `is_sp_tab`, not the wider `is_space`. Byte-
+The whitespace class in dedent is **only `[ \t]`** — never `\n\r`, which is
+why `dedent` uses the private `is_sp_tab`, not the line/CR set `is_space` carries. Byte-
 exactness is pinned in `tests/test_str_stdlib.py` two ways: a table of
 hand-picked cases covering every branch (tab margins, whitespace-only-line
 normalisation, divergent margins → empty common prefix, no-trailing-newline),

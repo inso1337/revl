@@ -127,9 +127,11 @@ its own PR series. Listed in the review's own priority order.
    half-registers and the activation frame still owns every inverse, registered
    at the method's top level. A guard-then-emit method (a top-level `if` that
    `return`s early, then a top-level `emit`) is the realistic shape this
-   admits. REMAINDER: a conditional/looped teardown-registering step needs the
-   teardown contract amended; its note is
-   `docs/design/3339-registration-under-control-flow.md` (issue #3339).
+   admits. SLICE 1 OF ITS REMAINDER LANDED (issue #3339): a bracket
+   (`effect`, `let x = effect ...`) registers under an `if` arm, exactly when
+   the arm runs. REMAINDER: a looped teardown-registering step, `await`, timer
+   and approval under control flow, and a compensated `emit`; the design is
+   `docs/design/3339-registration-under-control-flow.md`.
 
 9. **`while`/`for` in provide-method bodies (review item 1).** LANDED for the
    PURE case alongside item 8. `while`/`for` STATEMENTS now compute values in a
@@ -161,6 +163,9 @@ its own PR series. Listed in the review's own priority order.
 12. **Opaque host `Map` values (review item).** A host `Map`'s value type is
     unmodelled, so reads off it stay on the G8 audit surface. Typing it is a
     host-frontier decision (`docs/contract-errata.md`), design-only here.
+    Issue #3342 slice 1 types one case: the single host Map of a component
+    whose `handoff` declares `Map[K, V]` (`docs/state-handoff.md`). Every
+    other host Map is still unmodelled.
 
 13. **Coeffects: `time`/`random` (review item).** No ambient clock or RNG in a
     provide body. A new coeffect family, design-only.

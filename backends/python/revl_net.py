@@ -36,25 +36,57 @@ name only.
   * No redirect following. `http.client` never follows, so a 3xx is returned as
     an ordinary response with its status and `Location` header.
   * No retries, no proxy support, no cookies, no client certificates, no
-    streaming, no decompression. `Accept-Encoding: identity` is sent by default
-    and a caller-supplied `Accept-Encoding` is refused so the returned bytes are
-    not silently compressed.
-  * One timeout per socket operation, not a whole-request deadline.
+    decompression. `Accept-Encoding: identity` is sent by default and a
+    caller-supplied `Accept-Encoding` is refused so the returned bytes are not
+    silently compressed. The NON-streamed `perform` reads the whole body up to
+    `max_bytes`; the streamed `perform_streamed` (issue #3920) instead returns
+    the body as the chunks that arrived, under an idle bound, a whole bound and
+    a whole-body byte bound, and distinguishes a mid-body close from a pre-byte
+    close (see below).
+  * One timeout per socket operation, not a whole-request deadline. In the
+    streamed call the per-read timeout IS the idle bound (`idle_ms`), and
+    `whole_ms` is the whole-request deadline on top of it.
   * `max_bytes` bounds the RESPONSE BODY only; response headers are bounded by
     `http.client`'s own cap (100 headers) and are not counted against it.
   * Bodies are text: request bodies are sent as UTF-8, responses must decode as
     strict UTF-8 (a non-UTF-8 body is `response_not_utf8`, never a lossy
-    replacement).
+    replacement). The streamed reader decodes incrementally, so a multi-byte
+    character split across two chunks is not a fault.
   * Only `GET` and `POST`. The wire record carries a method string, and the
     public builders are the typed way to fill it.
+
+# The streamed variant (issue #3920)
+
+`perform_streamed(call, expected_host)` answers a server-sent-events style
+reply without host code in the caller: it returns the body AS THE CHUNKS THAT
+ARRIVED (`chunks`, plus `bytes`), under three bounds the non-streamed call does
+not have:
+
+  * `idle_ms` bounds the SILENCE between two reads: each socket read carries
+    that timeout, so a server that stops sending is refused with
+    `stream_idle_timeout` instead of hanging until the whole bound;
+  * `whole_ms` bounds the WHOLE exchange (a deadline, not a per-read timeout);
+    a read never waits past it, and crossing it is `stream_deadline`;
+  * `max_bytes` bounds the whole body, exactly as in `perform`
+    (`response_too_large`).
+
+A connection that ends before the body is complete is reported with an error
+that says whether ANY byte arrived first: `body_truncated` when at least one
+body byte did (the caller may have done billed work; not safely retryable) and
+`connection_closed` when none did (safe to retry). The partial chunks are
+still returned on the error reply, so a caller can process what arrived. The
+non-streamed `perform` cannot make that distinction: any mid-body close is
+just `protocol_error` there.
 """
 
 from __future__ import annotations
 
+import codecs
 import http.client
 import re
 import socket
 import ssl
+import time
 from urllib.parse import urlencode, urlsplit
 
 #: The methods the module sends. A wire record naming anything else is refused
@@ -72,6 +104,16 @@ CONTENT_TYPES = ("", CONTENT_JSON, CONTENT_FORM)
 #: than one request.
 MAX_TIMEOUT_MS = 600_000
 MAX_RESPONSE_BYTES = 64 * 1024 * 1024
+
+#: The streamed call's whole-exchange bound (issue #3920): a deadline, larger
+#: than a single operation's timeout because a server-sent-events reply can
+#: legitimately take minutes. 1 to 3600000 ms (one hour).
+MAX_WHOLE_MS = 3_600_000
+
+#: How many bytes one streamed read asks for. Small enough that a read returns
+#: as soon as the server's flush arrives (the chunk boundary is observable),
+#: large enough that a fast stream is not read one byte at a time.
+STREAM_READ_SIZE = 65536
 
 #: Headers the module computes itself. Setting one from the caller would let a
 #: request smuggle a mismatched transport claim past the caller's own intent,
@@ -111,6 +153,36 @@ def _ok(status, headers, body):
         "body": body,
         "code": "",
         "message": "",
+    }
+
+
+def _stream_ok(status, headers, chunks, total):
+    """A streamed success: the body AS THE CHUNKS THAT ARRIVED, plus the byte
+    count. `chunks` joined is the whole body."""
+    return {
+        "ok": True,
+        "status": status,
+        "headers": headers,
+        "chunks": chunks,
+        "bytes": total,
+        "code": "",
+        "message": "",
+    }
+
+
+def _stream_err(code, message, status=0, headers=None, chunks=None, total=0):
+    """A streamed refusal. `chunks`/`bytes` carry what arrived BEFORE the
+    failure, so an error says whether any byte arrived before the connection
+    ended (the `body_truncated` / `connection_closed` distinction): `bytes` is
+    0 exactly when the connection ended before any body byte."""
+    return {
+        "ok": False,
+        "status": status,
+        "headers": headers if headers is not None else [],
+        "chunks": chunks if chunks is not None else [],
+        "bytes": total,
+        "code": code,
+        "message": message,
     }
 
 
@@ -218,35 +290,46 @@ def perform(call, expected_host=None):
         )
 
 
-def _perform(call, expected_host):
+def _check_bounds(value, ceiling, code, label):
+    """A bound field must be an int in `1..ceiling` (bool is not an int here)."""
+    if not isinstance(value, int) or isinstance(value, bool) \
+            or value < 1 or value > ceiling:
+        return _err(
+            code,
+            "net: " + label + " must be a whole number from 1 to " + str(ceiling),
+        )
+    return None
+
+
+def _preflight(call, expected_host):
+    """Everything a call is checked for BEFORE a socket opens, shared by the
+    plain and the streamed call so the two cannot drift: the record shape, the
+    method, the body bound, the URL (scheme, userinfo, parse), the declared
+    destination, the headers, the body/content-type/form agreement, the TLS
+    context and the encoded request body.
+
+    Returns `(error_reply, None)` on a refusal, else `(None, prepared)` with
+    the pieces the exchange needs: method, host, port, target, header_pairs,
+    body_bytes, context, max_bytes. The per-operation timeout is NOT checked
+    here: the plain call reads `timeout_ms`, the streamed call reads `idle_ms`,
+    and each validates its own field first (same position in the order)."""
     if not isinstance(call, dict):
-        return _err("invalid_request", "net: the call is not a record")
+        return _err("invalid_request", "net: the call is not a record"), None
 
     method = call.get("method")
     if method not in METHODS:
-        return _err("invalid_request", "net: method must be GET or POST")
-
-    timeout_ms = call.get("timeout_ms")
-    if not isinstance(timeout_ms, int) or isinstance(timeout_ms, bool) \
-            or timeout_ms < 1 or timeout_ms > MAX_TIMEOUT_MS:
-        return _err(
-            "invalid_timeout",
-            "net: timeout_ms must be a whole number from 1 to "
-            + str(MAX_TIMEOUT_MS),
-        )
+        return _err("invalid_request", "net: method must be GET or POST"), None
 
     max_bytes = call.get("max_bytes")
-    if not isinstance(max_bytes, int) or isinstance(max_bytes, bool) \
-            or max_bytes < 1 or max_bytes > MAX_RESPONSE_BYTES:
-        return _err(
-            "invalid_size_bound",
-            "net: max_bytes must be a whole number from 1 to "
-            + str(MAX_RESPONSE_BYTES),
-        )
+    bound_err = _check_bounds(max_bytes, MAX_RESPONSE_BYTES,
+                              "invalid_size_bound", "max_bytes")
+    if bound_err:
+        return bound_err, None
 
     url = call.get("url")
     if not isinstance(url, str) or not url:
-        return _err("url_not_parseable", "net: the url must be a non-empty string")
+        return _err("url_not_parseable",
+                    "net: the url must be a non-empty string"), None
     host, port, target = _host_of(url)
     if host is None:
         if target == "insecure_scheme":
@@ -254,51 +337,54 @@ def _perform(call, expected_host):
                 "insecure_scheme",
                 "net: only https URLs are sent; this request was refused "
                 "before a connection was opened",
-            )
+            ), None
         if target == "credentials_in_url":
             return _err(
                 "credentials_in_url",
                 "net: the url carries credentials; a secret belongs in a "
                 "header, never in a URL",
-            )
-        return _err("url_not_parseable", "net: the url could not be parsed")
+            ), None
+        return _err("url_not_parseable",
+                    "net: the url could not be parsed"), None
 
     if expected_host is not None:
         if not isinstance(expected_host, str) or not expected_host:
             return _err(
                 "invalid_request",
                 "net: the declared destination host must be a non-empty string",
-            )
+            ), None
         if host.lower() != expected_host.lower():
             return _err(
                 "host_mismatch",
                 "net: the url host is not the destination the declared reach "
                 "names (the request does not state its host twice); the "
                 "request was refused",
-            )
+            ), None
 
     pairs, problem = _headers_of(call.get("headers"))
     if problem:
-        return _err("invalid_header", "net: a request header was refused (" + problem + ")")
+        return _err("invalid_header",
+                    "net: a request header was refused (" + problem + ")"), None
 
     body = call.get("body")
     if not isinstance(body, str):
-        return _err("invalid_request", "net: the request body must be a string")
+        return _err("invalid_request",
+                    "net: the request body must be a string"), None
     content_type = call.get("content_type")
     if content_type not in CONTENT_TYPES:
-        return _err("invalid_request", "net: unsupported content type")
+        return _err("invalid_request", "net: unsupported content type"), None
     form = call.get("form")
     if not isinstance(form, list):
-        return _err("invalid_request", "net: form must be a list of fields")
+        return _err("invalid_request", "net: form must be a list of fields"), None
     if form and content_type != CONTENT_FORM:
         return _err(
             "invalid_request",
             "net: form fields are only sent with the urlencoded content type",
-        )
+        ), None
 
     if method == "GET":
         if body or form:
-            return _err("invalid_request", "net: GET carries no body")
+            return _err("invalid_request", "net: GET carries no body"), None
     else:
         if content_type == CONTENT_FORM:
             encoded, problem = _form_body(form)
@@ -306,10 +392,11 @@ def _perform(call, expected_host):
                 return _err(
                     "invalid_request",
                     "net: a form field was refused (" + problem + ")",
-                )
+                ), None
             body = encoded
         elif form:
-            return _err("invalid_request", "net: form fields need the urlencoded content type")
+            return _err("invalid_request",
+                        "net: form fields need the urlencoded content type"), None
 
     # A caller-supplied content type is refused above (reserved header), so the
     # wire's declared body kind is the only one sent. http.client takes a
@@ -322,28 +409,60 @@ def _perform(call, expected_host):
 
     ca_file = call.get("ca_file")
     if ca_file is not None and not isinstance(ca_file, str):
-        return _err("invalid_request", "net: ca_file must be a path or absent")
+        return _err("invalid_request",
+                    "net: ca_file must be a path or absent"), None
     try:
         context = ssl.create_default_context(cafile=ca_file)
     except (OSError, ssl.SSLError):
         return _err(
             "ca_file_unreadable",
             "net: the cafile could not be read; the request was not sent",
-        )
+        ), None
     context.minimum_version = ssl.TLSVersion.TLSv1_2
 
     body_bytes = body.encode("utf-8") if method == "POST" and body else None
     if method == "POST" and body == "" and content_type:
         body_bytes = b""
 
+    prepared = {
+        "method": method,
+        "host": host,
+        "port": port,
+        "target": target,
+        "header_pairs": header_pairs,
+        "body_bytes": body_bytes,
+        "context": context,
+        "max_bytes": max_bytes,
+    }
+    return None, prepared
+
+
+def _perform(call, expected_host):
+    # Same check order as always: record shape, method, THEN the timeout, then
+    # the shared preflight (body bound, URL, destination, headers, body, TLS).
+    if not isinstance(call, dict):
+        return _err("invalid_request", "net: the call is not a record")
+    if call.get("method") not in METHODS:
+        return _err("invalid_request", "net: method must be GET or POST")
+    timeout_ms = call.get("timeout_ms")
+    timeout_err = _check_bounds(timeout_ms, MAX_TIMEOUT_MS,
+                                "invalid_timeout", "timeout_ms")
+    if timeout_err:
+        return timeout_err
+    error, prep = _preflight(call, expected_host)
+    if error:
+        return error
+
+    host = prep["host"]
     connection = None
     try:
         connection = http.client.HTTPSConnection(
-            host, port, timeout=timeout_ms / 1000, context=context)
-        connection.request(method, target, body=body_bytes, headers=header_pairs)
+            host, prep["port"], timeout=timeout_ms / 1000, context=prep["context"])
+        connection.request(prep["method"], prep["target"], body=prep["body_bytes"],
+                           headers=prep["header_pairs"])
         response = connection.getresponse()
-        data = response.read(max_bytes + 1)
-        if len(data) > max_bytes:
+        data = response.read(prep["max_bytes"] + 1)
+        if len(data) > prep["max_bytes"]:
             return _err(
                 "response_too_large",
                 "net: the response body from " + host + " exceeded max_bytes",
@@ -382,3 +501,200 @@ def _perform(call, expected_host):
     finally:
         if connection is not None:
             connection.close()
+
+
+# ---------------------------------------------------------------------------
+# the streamed call (issue #3920)
+# ---------------------------------------------------------------------------
+
+def perform_streamed(call, expected_host=None):
+    """Execute one streamed `NetStreamCall` and return a `NetStreamReply` dict.
+    Never raises.
+
+    Same contract as `perform`, plus: the body is returned as the chunks that
+    arrived (`chunks`, `bytes`), reads are bounded by `idle_ms` (the silence
+    between two chunks) and the whole exchange by `whole_ms` (a deadline), and
+    a connection that ends mid-body is `body_truncated` when at least one body
+    byte arrived, `connection_closed` when none did. The error reply still
+    carries the chunks received before the failure."""
+    try:
+        return _perform_streamed(call, expected_host)
+    except Exception as error:  # noqa: BLE001 - the wire contract is data, not raises
+        return _stream_err(
+            "internal_error",
+            "net: the streamed request could not be prepared ("
+            + type(error).__name__ + ")",
+        )
+
+
+def _perform_streamed(call, expected_host):
+    if not isinstance(call, dict):
+        return _stream_err("invalid_request", "net: the call is not a record")
+    if call.get("method") not in METHODS:
+        return _stream_err("invalid_request", "net: method must be GET or POST")
+    idle_ms = call.get("idle_ms")
+    idle_err = _check_bounds(idle_ms, MAX_TIMEOUT_MS,
+                             "invalid_idle_bound", "idle_ms")
+    if idle_err:
+        return _stream_err(idle_err["code"], idle_err["message"])
+    whole_ms = call.get("whole_ms")
+    whole_err = _check_bounds(whole_ms, MAX_WHOLE_MS,
+                              "invalid_whole_bound", "whole_ms")
+    if whole_err:
+        return _stream_err(whole_err["code"], whole_err["message"])
+
+    error, prep = _preflight(call, expected_host)
+    if error:
+        return _stream_err(error["code"], error["message"])
+
+    host = prep["host"]
+    deadline = time.monotonic() + whole_ms / 1000.0
+    connection = None
+    try:
+        connection = http.client.HTTPSConnection(
+            host, prep["port"], timeout=idle_ms / 1000, context=prep["context"])
+        connection.request(prep["method"], prep["target"], body=prep["body_bytes"],
+                           headers=prep["header_pairs"])
+        response = connection.getresponse()
+        headers = [
+            {"name": name, "value": value} for name, value in response.getheaders()
+        ]
+        chunks, total, failure = _read_streamed_body(
+            response, connection, idle_ms, deadline, prep["max_bytes"], host)
+        if failure is not None:
+            return _stream_err(failure["code"], failure["message"],
+                               status=response.status, headers=headers,
+                               chunks=chunks, total=total)
+        return _stream_ok(response.status, headers, chunks, total)
+    except (socket.timeout, TimeoutError):
+        # No byte (or no chunk) arrived within the bound that was in force.
+        if time.monotonic() >= deadline:
+            return _stream_err(
+                "stream_deadline",
+                "net: the streamed response from " + host + " passed the whole "
+                "bound of " + str(whole_ms) + " ms",
+            )
+        return _stream_err(
+            "stream_idle_timeout",
+            "net: no response chunk arrived from " + host + " within the idle "
+            "bound of " + str(idle_ms) + " ms",
+        )
+    except ssl.SSLCertVerificationError:
+        return _stream_err(
+            "tls_verification",
+            "net: the certificate presented by " + host + " did not verify",
+        )
+    except ssl.SSLError:
+        return _stream_err("tls_error", "net: TLS failed for " + host)
+    except (ConnectionError, OSError):
+        return _stream_err("network_error", "net: could not reach " + host)
+    except http.client.HTTPException:
+        return _stream_err(
+            "protocol_error",
+            "net: the response from " + host + " was not valid HTTP",
+        )
+    finally:
+        if connection is not None:
+            connection.close()
+
+
+def _read_streamed_body(response, connection, idle_ms, deadline, max_bytes, host):
+    """Read the response body AS IT ARRIVES.
+
+    Returns `(chunks, total_bytes, failure)` where `failure` is None on a
+    complete body or a `{"code", "message"}` dict. `read1` returns what a
+    single server flush delivered, so the chunk boundaries the caller sees are
+    the arrival boundaries. Each read's socket timeout is the SMALLER of the
+    idle bound and the time left before the whole deadline, so neither bound
+    can be exceeded by one blocking read. The body is decoded with an
+    incremental UTF-8 decoder: a multi-byte character split across two chunks
+    is reassembled, not a fault."""
+    chunks = []
+    total = 0
+    decoder = codecs.getincrementaldecoder("utf-8")()
+
+    def _truncated(extra=b""):
+        # The connection ended before the body was complete. The error says
+        # whether ANY byte arrived: that is the retry-safe distinction.
+        nonlocal total
+        if extra:
+            total += len(extra)
+            try:
+                text = decoder.decode(extra, True)
+            except UnicodeDecodeError:
+                text = ""
+            if text:
+                chunks.append(text)
+        if total > 0:
+            return {"code": "body_truncated",
+                    "message": "net: the connection to " + host + " ended after "
+                               + str(total) + " body byte(s), before the body "
+                               "was complete"}
+        return {"code": "connection_closed",
+                "message": "net: the connection to " + host + " ended before "
+                           "any body byte arrived"}
+
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return chunks, total, {
+                "code": "stream_deadline",
+                "message": "net: the streamed response from " + host
+                           + " passed the whole bound",
+            }
+        if connection.sock is not None:
+            connection.sock.settimeout(min(idle_ms / 1000.0, remaining))
+        try:
+            raw = response.read1(STREAM_READ_SIZE)
+        except (socket.timeout, TimeoutError):
+            if deadline - time.monotonic() <= 0:
+                return chunks, total, {
+                    "code": "stream_deadline",
+                    "message": "net: the streamed response from " + host
+                               + " passed the whole bound",
+                }
+            return chunks, total, {
+                "code": "stream_idle_timeout",
+                "message": "net: no response chunk arrived from " + host
+                           + " within the idle bound of " + str(idle_ms) + " ms",
+            }
+        except http.client.IncompleteRead as error:
+            # A Content-Length or chunked body the connection did not deliver.
+            return chunks, total, _truncated(error.partial or b"")
+        except (ConnectionError, OSError):
+            # A reset mid-body is a truncation when bytes already arrived.
+            return chunks, total, _truncated()
+        if not raw:
+            break  # clean EOF: the body is complete
+        total += len(raw)
+        if total > max_bytes:
+            return chunks, total, {
+                "code": "response_too_large",
+                "message": "net: the response body from " + host
+                           + " exceeded max_bytes",
+            }
+        try:
+            text = decoder.decode(raw)
+        except UnicodeDecodeError:
+            return chunks, total, {
+                "code": "response_not_utf8",
+                "message": "net: the response body from " + host
+                           + " is not UTF-8 text",
+            }
+        if text:
+            chunks.append(text)
+
+    try:
+        tail = decoder.decode(b"", True)
+    except UnicodeDecodeError:
+        return chunks, total, {
+            "code": "response_not_utf8",
+            "message": "net: the response body from " + host + " is not UTF-8 text",
+        }
+    if tail:
+        chunks.append(tail)
+    # A known Content-Length that the connection did not satisfy means the
+    # server closed mid-body; `read1` alone returns a short read silently.
+    if getattr(response, "length", None):
+        return chunks, total, _truncated()
+    return chunks, total, None

@@ -37,6 +37,7 @@ import os
 import signal
 import sys
 import time
+import traceback
 import types
 from pathlib import Path
 from typing import NamedTuple
@@ -225,6 +226,19 @@ def component_config(ir: dict, config: dict, name: str) -> dict:
     if not seeded:
         return supplied
     return {**seeded, **supplied}
+
+
+def _decode_wire_config(config: dict, module) -> dict:
+    """Issue #3595: a variant config value arrives from the host config in the
+    wire form `{"$kind": "<case>"}` and is rebuilt into the emitted module's
+    case instance here, at load, so `config.c == Green` compares like with
+    like. A config with no wire tags is returned unchanged (byte-identical
+    path); an unknown `$kind` refuses fail-closed (bridge.SeamTagError)."""
+    if not any(isinstance(v, dict) and "$kind" in v for v in config.values()):
+        return config
+    import bridge  # noqa: PLC0415 — the backend dir is on sys.path at load
+    return {key: bridge._decode_value(value, module)
+            for key, value in config.items()}
 
 
 # ── item 350: the environment contract (`boot component`) ───────────────────
@@ -698,6 +712,24 @@ def unserved_key_reason(ir: dict, key: str) -> str | None:
     return None
 
 
+def _plan_safe_config(declared: list, cfg: dict) -> dict:
+    """`--plan` never prints a Secret config value (issue #3872).
+
+    The plan is meant to be shared in a review or pasted into a ticket, so a
+    field the declaration marks `secret` (a `Secret[T]` config field, whatever
+    its source: `--env` file, `from env`, a composition row, the host table)
+    renders as `<secret>`. Bound secrets (`secret NAME for cap`) were already
+    never echoed; this extends the same treatment to the config seam. A schema
+    with no secret field returns the table unchanged, so every other plan line
+    is byte-identical."""
+    if not cfg:
+        return cfg
+    secret_fields = {f.get("name") for f in declared or [] if f.get("secret")}
+    if not secret_fields:
+        return cfg
+    return {k: ("<secret>" if k in secret_fields else v) for k, v in cfg.items()}
+
+
 def _print_plan(ir: dict, config: dict, backend: str) -> None:
     order = _load_order(ir)
     by_name = {c["name"]: c for c in _components(ir)}
@@ -707,7 +739,7 @@ def _print_plan(ir: dict, config: dict, backend: str) -> None:
         comp = by_name[name]
         requires = ", ".join(comp.get("requires") or {}) or "-"
         provides = ", ".join(comp.get("provides") or {}) or "-"
-        cfg = component_config(ir, config, name)
+        cfg = _plan_safe_config(comp.get("config"), component_config(ir, config, name))
         print(f"\ncomponent {name}")
         print(f"  requires: {requires}")
         print(f"  provides: {provides}")
@@ -715,7 +747,7 @@ def _print_plan(ir: dict, config: dict, backend: str) -> None:
     # item 379: document-global config externs are configured at the same seam,
     # so list them alongside components when a composition declares any.
     for ext in _config_externs(ir):
-        cfg = config.get(ext["name"])
+        cfg = _plan_safe_config(ext.get("config"), config.get(ext["name"]))
         fields = ", ".join(f["name"] for f in ext.get("config") or [])
         print(f"\nextern {ext['name']} (config: {fields})")
         print(f"  config:   {cfg if cfg else '(none)'}")
@@ -1191,6 +1223,17 @@ _FLUSH_TIMER_HORIZON = 0.002
 _IN_FLIGHT = "_revl_executor_in_flight"
 
 
+def _signal_handlers() -> dict[int, object] | None:
+    """The process signal handlers as they are right now (issue #3445).
+
+    None off the main thread, where no handler can be installed or restored.
+    """
+    try:
+        return {sig: signal.getsignal(sig) for sig in signal.valid_signals()}
+    except ValueError:  # not the main thread
+        return None
+
+
 def _track_executor_work(loop) -> None:
     """Count the jobs `loop` hands to an executor until each one is done
     (issue #3379), so `_flush` keeps turning while a thread is still working
@@ -1240,6 +1283,21 @@ def _loop_has_runnable(loop) -> bool:
                for timer in scheduled)
 
 
+def _failure_cause(err) -> str:
+    """One line naming a FAILED settle's cause (issue #3473): the exception
+    type and message for a host body that raised, the refusal text itself
+    for a :class:`RevlError` (its ``str`` already carries the location and
+    hint, so the type name would only repeat it). ``None`` means the fiber
+    carries no error object at all — said plainly, never fabricated."""
+    if err is None:
+        return "no cause recorded"
+    if isinstance(err, RevlError):
+        return str(err) or type(err).__name__
+    text = str(err)
+    name = type(err).__name__
+    return f"{name}: {text}" if text else name
+
+
 class _Driver:
     """Boots and holds one composition on a cordis.Context, with a compact
     trace, an interactive REPL, and a no-residue teardown. Modeled on
@@ -1253,7 +1311,8 @@ class _Driver:
                  root_dirs: list | None = None, secrets: dict | None = None,
                  secrets_may_be_absent: bool = False,
                  estop_latch: str | None = None, ambient: dict | None = None,
-                 ambient_check=None, run_header: dict | None = None):
+                 ambient_check=None, run_header: dict | None = None,
+                 receipts: dict | None = None):
         self.ir = ir
         self.config = config
         # item 256 Slice 1: an optional caller-supplied secret store (name ->
@@ -1349,6 +1408,18 @@ class _Driver:
                     "WAL contains unresolved crossings: " + json.dumps(unresolved)
                 )
         self.recorder = self._make_recorder() if (record or wal_path) else None
+        # issue #2757: signed action receipts. The recorder observes every record
+        # the WAL makes durable, so a receipt can only describe a crossing the
+        # log also holds. Engaged BEFORE the WAL is opened (`open_wal`), so the
+        # log's header, which names the bundle digest, is observed too.
+        self._receipts = receipts
+        self._receipt_recorder = None
+        self.receipts_error: str | None = None
+        if receipts is not None and self.recorder is not None and wal_path:
+            from .action_receipt_writer import ReceiptRecorder  # noqa: PLC0415
+            self._receipt_recorder = ReceiptRecorder(
+                worker=receipts["worker"], task=receipts["session"])
+            self.recorder.engage_receipts(self._receipt_recorder.observe)
 
         # -- causal trace (docs/why-runtime.md) ----------------------------
         # `trace_path`/`withdraw` turn on the causal-trace recorder: every
@@ -1388,6 +1459,12 @@ class _Driver:
         self.root.on("internal/status", self._on_fiber)
         self._baseline_hooks = self._hooks()
         self._baseline_disposables = self.root.fiber._disposables.length
+        # issue #3445: a host body of an extern can replace a process signal
+        # handler with `signal.signal` — process-wide state that outlives the
+        # component's `undo`. Snapshot the handlers at boot so teardown can
+        # both report a leftover and restore the previous handler.
+        self._snapshot_signals()
+        self._signals_snapshotted_in_loop = False
         # item 515 S2: an ambient model host is a consumer of the provisions of
         # the managed roles it routes to. It is opened BEFORE it is provided,
         # so the member is loaded on the scheduled device before any component
@@ -1409,6 +1486,10 @@ class _Driver:
             # see the host provision before the first component loads.
             self._ambient_disposers.append(self.root.reflect.provide(key, service))
         self._compensation_residue: list[dict] = []
+        # issue #3436: component fibers that settled FAILED during this run
+        # (at boot or at teardown), in transition order, so the run's exit
+        # code can say the composition failed and name them.
+        self._failed_fibers: list[str] = []
 
     # -- backwards replay (docs/replay.md) ---------------------------------
 
@@ -1416,6 +1497,51 @@ class _Driver:
         from .mcp.session import replay_module  # noqa: PLC0415 — lazy, no cordis
 
         return replay_module().Recorder(self.ir)
+
+    def _export_receipts(self, *, failed: bool) -> None:
+        """Sign the run's receipts and write the chain (issue #2757).
+
+        The verdict is the log's own when it records one (`commit-approved` or
+        an `aborted` marker). Otherwise it is `aborted` when the run died, when
+        teardown failed or when it left residue, and `committed` only when the
+        run ended in a teardown that completed with none of those and no abort
+        recorded. A log that records BOTH markers is refused by the recorder.
+        A refusal (a gap in the chain, an unreadable key) is held in
+        `receipts_error` for `run_command` to turn into a non-zero exit, never
+        swallowed: a run that asked for receipts and cannot give a complete
+        chain has not delivered what it was asked for.
+
+        The chain is written to a temporary file and moved into place, so a
+        reader never sees a half-written chain."""
+        recorder = self._receipt_recorder
+        if recorder is None or self.receipts_error is not None:
+            return
+        verdict = recorder.session_verdict() or ("aborted" if failed else "committed")
+        out = self._receipts["out"]
+        temporary = out + ".partial"
+        try:
+            chain = recorder.export(self._receipts["key"],
+                                    session=self._receipts["session"],
+                                    session_verdict=verdict)
+            with open(temporary, "w", encoding="utf-8") as handle:
+                json.dump(chain, handle, indent=2, sort_keys=True)
+                handle.write("\n")
+            os.replace(temporary, out)
+        except (RevlError, ValueError, OSError) as error:
+            self.receipts_error = str(error)
+            self._log("receipts", "NOT written", self.receipts_error)
+            try:
+                os.unlink(temporary)
+            except OSError:
+                pass
+            return
+        self._log("receipts", "written",
+                  f"{chain['count']} receipt(s), {verdict} -> {out}")
+        if recorder.unsettled:
+            self._log("receipts", "unsettled",
+                      f"{recorder.unsettled} deferred emission(s) never "
+                      "settled: no receipt, they did not cross or no record "
+                      "says they did")
 
     def _commit_wal(self) -> None:
         """Activation finished cleanly — stamp the WAL's `activation-complete`
@@ -1434,9 +1560,58 @@ class _Driver:
         head, _, rest = event.partition(" ")
         self._log("host", head, rest)
 
+    def _log_failure(self, name: str, err) -> None:
+        """Issue #3473: the moment a fiber settles FAILED, its cause goes to
+        stderr on one line naming the component - the exception type and
+        message for a host body that raised, the refusal text and code for a
+        RevlError (a failed requirement). The full traceback is printed behind
+        the causal-trace flag (`--trace`/`--withdraw`) only. `_error` is
+        cordis's own attribute; a FAILED settle that carries none says so
+        rather than inventing a cause."""
+        if err is None:
+            detail = "FAILED with no error recorded on the fiber"
+        elif isinstance(err, RevlError):
+            code = diagnostics.classify(err).get("code")
+            detail = f"FAILED: {err.message}"
+            if code:
+                detail = f"{detail} ({code})"
+        else:
+            detail = f"FAILED: {type(err).__name__}: {err}"
+        print(f"  cause  | {name:<18}| {detail}".rstrip(), file=sys.stderr,
+              flush=True)
+        if self.tracing and err is not None and not isinstance(err, RevlError):
+            tb = "".join(traceback.format_exception(
+                type(err), err, err.__traceback__)).rstrip()
+            for line in tb.splitlines():
+                print(f"         | {'':<18}| {line}", file=sys.stderr, flush=True)
+
     def _on_fiber(self, _this, fiber, old) -> None:
         new = self.FiberState(fiber.state).name
         self._log("fiber", fiber.name, f"{self.FiberState(old).name} -> {new}")
+        # issue #3436: remember every FAILED settle so the run's exit code can
+        # fail the composition, not only the log line.
+        if new == "FAILED" and fiber.name not in self._failed_fibers:
+            self._failed_fibers.append(fiber.name)
+        if new == "FAILED":
+            # issue #3473: a FAILED settle prints its cause on stderr, so a
+            # red run names why (a host body's exception, a failed
+            # requirement's refusal) instead of forcing a bisect. The full
+            # traceback rides the causal trace behind --trace.
+            err = getattr(fiber, "_error", None)
+            print(f"error: component `{fiber.name}` FAILED: {_failure_cause(err)}",
+                  file=sys.stderr, flush=True)
+            if self.tracing:
+                record = self._stamp_header(why_runtime.make_event(
+                    self._seq, self.generation, "fiber-failed", fiber.name,
+                    f"{self.FiberState(old).name} -> FAILED",
+                    why_runtime.cause_trigger(_failure_cause(err)),
+                    ts=time.monotonic()))
+                if err is not None:
+                    record["traceback"] = "".join(traceback.format_exception(err))
+                self._events.append(record)
+                self._seq += 1
+        if new == "FAILED":
+            self._log_failure(fiber.name, getattr(fiber, "_error", None))
         # observation window (open during a `--withdraw`): capture each fiber
         # the moment it comes to rest in a down state. `from` is the fiber's
         # state at the START of the window, so a UNLOADING waypoint collapses
@@ -2007,6 +2182,14 @@ class _Driver:
         # issue #3379: count the loop's executor jobs from the first load, so
         # `_flush` sees a thread job started by an activation
         _track_executor_work(asyncio.get_running_loop())
+        # issue #3445: re-take the signal-handler baseline inside the loop,
+        # before any host body can run, so handlers the runtime's own
+        # scaffolding installs there (asyncio.run's SIGINT) are baseline, not
+        # residue. Once per driver: a reload must not fold the previous
+        # generation's leftover into the baseline.
+        if not self._signals_snapshotted_in_loop:
+            self._snapshot_signals()
+            self._signals_snapshotted_in_loop = True
         by_name = {c["name"]: c for c in _components(ir)}
         load_causes = why_runtime.load_causes(ir) if self.tracing else {}
         # Ambient host provisions are installed above (in `__init__`); their
@@ -2041,7 +2224,8 @@ class _Driver:
             # a bare ctx.plugin.
             fiber = self.runtime.plug(
                 self.root, getattr(module, name),
-                component_config(ir, self.config, name))
+                _decode_wire_config(component_config(ir, self.config, name),
+                                    module))
             self.fibers[name] = fiber
             await self._flush()
             # roadmap item 372: DRIVE the deferred activation to completion and
@@ -2736,6 +2920,26 @@ class _Driver:
         except replay.ReplayError as exc:
             self._log("refused", type(exc).__name__, str(exc))
 
+    def _run_exit_code(self) -> int:
+        """Issue #3436: a run whose composition has a component that ended
+        FAILED (at boot or at teardown) or an inverse that failed to replay is
+        not a success -- the caller reads the exit code as exactly that, so
+        return nonzero and name what failed on stderr (the `cause` line above
+        already carries the error itself)."""
+        if not self._failed_fibers and not self._compensation_residue:
+            return 0
+        problems = []
+        if self._failed_fibers:
+            problems.append("component(s) FAILED: " + ", ".join(self._failed_fibers))
+        if self._compensation_residue:
+            names = sorted({r.get("component") for r in self._compensation_residue
+                            if isinstance(r, dict) and r.get("component")})
+            where = f" on {', '.join(names)}" if names else ""
+            problems.append(
+                f"{len(self._compensation_residue)} inverse(s) failed to replay{where}")
+        print("error: " + "; ".join(problems), file=sys.stderr, flush=True)
+        return 1
+
     async def hold_repl(self, once: bool = False) -> int:
         module = self._emit_module(self.ir)
         print("== load composition ==")
@@ -2744,13 +2948,20 @@ class _Driver:
         if once:
             print("\n== once — boot complete, tearing down ==")
             await self._teardown()
-            return 0
+            return self._run_exit_code()
         print("\n== live — call provided services (`:keys` to list, `:q` or Ctrl-D to quit) ==")
         if self.recorder is not None:
             print("   recording — `:timeline`, `:inspect k`, `:back k [!]`, "
                   "`:forward k`, `:bisect <expr>` (see docs/replay.md)")
         self._print_keys()
         loop = asyncio.get_running_loop()
+        # issue #3440: while the composition is held live, drive the timer
+        # clock from the wall so `every` timers fire at run time. The pump is
+        # a task on this loop, so a firing runs here exactly as a test-driven
+        # `advance` does; tests keep the virtual clock because nothing starts
+        # this task but a live `revl run`.
+        pump_stop = asyncio.Event()
+        pump = asyncio.ensure_future(self.runtime.pump_clock_from_wall(pump_stop))
         try:
             while True:
                 try:
@@ -2775,8 +2986,14 @@ class _Driver:
                     continue
                 await self._eval(line)
         finally:
+            pump_stop.set()
+            pump.cancel()
+            try:
+                await pump
+            except asyncio.CancelledError:
+                pass
             await self._teardown()
-        return 0
+        return self._run_exit_code()
 
     # -- one-shot withdrawal (records the causal trace + runs the oracle) --
 
@@ -2793,7 +3010,7 @@ class _Driver:
         if report is not None:
             print("\n" + why_runtime.render_oracle(report))
         await self._teardown()
-        return 0
+        return self._run_exit_code()
 
     # -- watch -------------------------------------------------------------
 
@@ -2808,8 +3025,18 @@ class _Driver:
         stop = asyncio.Event()
         try:
             loop.add_signal_handler(signal.SIGINT, stop.set)
+            # issue #3445: the handler the runtime installs for itself is part
+            # of the baseline, so the teardown residue check catches only a
+            # handler a host body left behind, not this one
+            if self._baseline_signals is not None:
+                self._baseline_signals[signal.SIGINT] = signal.getsignal(signal.SIGINT)
         except (NotImplementedError, RuntimeError):  # pragma: no cover — non-unix
             pass
+        # issue #3440: the watched composition is held live, so the timer
+        # clock is driven from the wall for the whole watch (same pump as
+        # `hold_repl`; stopped before teardown so no firing outlives it)
+        pump_stop = asyncio.Event()
+        pump = asyncio.ensure_future(self.runtime.pump_clock_from_wall(pump_stop))
         try:
             while not stop.is_set():
                 try:
@@ -2822,8 +3049,14 @@ class _Driver:
                     seen = current
                     await self._reload(files)
         finally:
+            pump_stop.set()
+            pump.cancel()
+            try:
+                await pump
+            except asyncio.CancelledError:
+                pass
             await self._teardown()
-        return 0
+        return self._run_exit_code()
 
     async def _reload(self, files: list[str]) -> None:
         print("\n== change detected — recompile ==")
@@ -2861,6 +3094,44 @@ class _Driver:
 
     # -- teardown + residue report -----------------------------------------
 
+    def _snapshot_signals(self) -> None:
+        """(Re)capture the process signal handler baseline (issue #3445).
+
+        Called at boot and again at the first load, inside the loop and
+        before any host body runs, so a handler the runtime's own
+        scaffolding installs there (asyncio.run's SIGINT handler, the watch
+        loop's) is part of the baseline — only a host body's leftover counts
+        as residue at teardown.
+        """
+        self._baseline_signals = _signal_handlers()
+
+    def _restore_signal_handlers(self) -> dict[int, object]:
+        """Restore the process signal handlers a host body replaced (#3445).
+
+        Returns the signals whose handler differed from the boot baseline,
+        mapped to the baseline handler each was restored to, so the residue
+        proof can name them. Handlers the runtime itself installed after the
+        boot snapshot (watch mode's SIGINT) are folded into the baseline where
+        they are installed, so only a component's leftover is caught here.
+        """
+        baseline = self._baseline_signals
+        if baseline is None:  # not the main thread: nothing to restore
+            return {}
+        changed: dict[int, object] = {}
+        for sig, handler in baseline.items():
+            try:
+                if signal.getsignal(sig) == handler:
+                    continue
+                signal.signal(sig, handler)
+            except (ValueError, OSError, RuntimeError):
+                # off the main thread, or a signal the platform refuses to
+                # set: the leftover cannot be undone here, so it is reported
+                # without a restore
+                changed[sig] = handler
+                continue
+            changed[sig] = handler
+        return changed
+
     async def _teardown(self) -> None:
         print("\n== teardown — unload everything, then prove no residue ==")
         # A revl-owned component whose own disposer raises must not cost the
@@ -2869,10 +3140,20 @@ class _Driver:
         # original fault is re-raised afterwards so the failed teardown is still
         # reported as a failure.
         failure: BaseException | None = None
+        # issue #2757: teardown also runs when the run itself died (an error out
+        # of load or eval reaches `finally`), and that is not an orderly end, so
+        # a receipt chain must not call the session committed.
+        in_flight = sys.exc_info()[0] is not None
         try:
             await self._dispose_all(self.ir)
         except BaseException as exc:  # noqa: BLE001 (reported below, then re-raised)
             failure = exc
+        # issue #3445: restore the process signal handlers a host body of an
+        # extern replaced, so the runtime's own exit semantics survive the
+        # composition. A leftover is still reported as residue below, naming
+        # the signal; the restore makes the process genuinely clean, not just
+        # the report.
+        changed_signals = self._restore_signal_handlers()
         checks = [
             ("registry", self.root.registry.size == 0,
              f"registry.size={self.root.registry.size}"),
@@ -2882,9 +3163,22 @@ class _Driver:
              f"disposables={self.root.fiber._disposables.length} (baseline {self._baseline_disposables})"),
             ("listeners", self._hooks() == self._baseline_hooks,
              "event hooks back to baseline"),
+            ("signals", not changed_signals,
+             "; ".join(f"{signal.Signals(sig).name} handler left installed, "
+                       f"restored to its boot handler"
+                       for sig in sorted(changed_signals))
+             or "process signal handlers back to baseline"),
             ("inverse residue", not self._compensation_residue,
              f"{len(self._compensation_residue)} inverse failure(s) recorded"),
         ]
+        # issue #3511: a child process group `stdlib/shell.rvl`'s table had to
+        # kill at its close (the leader still running, or reaped with members
+        # of its group alive) is residue. The close already killed it; this
+        # names it. Absent when no command ran, so the checks are unchanged.
+        from .stdlib_hosts import take_child_residue  # noqa: PLC0415
+        children = take_child_residue()
+        if children:
+            checks.append(("children", False, "; ".join(line for _, line in children)))
         if getattr(self, "_model_hosts", None):
             # item 515 S2: every loaded model member unloaded once, and the
             # server no longer reports it loaded
@@ -2907,6 +3201,7 @@ class _Driver:
               if all(ok for _, ok, _ in checks)
               else "  RESIDUE LEFT — see FAILs above")
         if failure is not None:
+            self._export_receipts(failed=True)
             raise failure
         self.runtime.set_trace(None)
         if self.trace_path is not None:
@@ -2920,6 +3215,7 @@ class _Driver:
         # steady-state work as orphaned residue.
         if self.recorder is not None and self.wal_path is not None:
             self.recorder.close_wal(clean=True)
+            self._export_receipts(failed=in_flight or bool(left))
 
 
 # --------------------------------------------------------------------------
@@ -3002,9 +3298,10 @@ def _is_model_refusal(exc: BaseException) -> bool:
 #: The tiers whose SINGLE-PROCESS `revl run` path reads the E-Stop latch at
 #: its crossing seams (issue #3200). This is narrower than
 #: `revl.estop.TIERS_WITH_ESTOP`, which names the tiers whose PLACEMENT runners
-#: honour the latch: the rust, go and java single-process runs do not forward
+#: honour the latch: the go and java single-process runs do not forward
 #: `--estop-latch` to their runner yet, and ts and wasm have no seam at all.
-SINGLE_PROCESS_ESTOP_TIERS = frozenset({"py"})
+#: rust forwards it in the runner spec (issue #3220).
+SINGLE_PROCESS_ESTOP_TIERS = frozenset({"py", "rust"})
 
 
 def _estop_seam_problem(backend: str, flag_latch: str | None) -> str | None:
@@ -3089,6 +3386,51 @@ def run_command(args, hold_once: bool = False) -> int:
             return 2
         print("warning: --allow-unsynced-wal disables the WAL fsync guarantee",
               file=sys.stderr)
+    receipts = None
+    if getattr(args, "receipts_out", None):
+        # issue #2757: the receipts are derived from the write-ahead log, so a
+        # run with no log has nothing to derive them from. Refuse the pair
+        # rather than accept a flag that would silently sign nothing, and
+        # resolve the key BEFORE anything boots: a run that cannot sign its
+        # receipts should not run first and fail after.
+        if (not getattr(args, "wal", None) or getattr(args, "placement", None)
+                or getattr(args, "backend", "py") != "py"):
+            print("error: --receipts-out requires --wal and the single-process "
+                  "Python backend", file=sys.stderr)
+            return 2
+        if not getattr(args, "receipts_worker", None):
+            print("error: --receipts-out requires --receipts-worker: the log "
+                  "holds no identity to attribute the actions to",
+                  file=sys.stderr)
+            return 2
+        from . import action_receipt  # noqa: PLC0415
+        try:
+            receipt_keys = action_receipt.resolve_keys(
+                [args.receipts_key] if getattr(args, "receipts_key", None) else [])
+        except RevlError as error:
+            print(f"error: {error}", file=sys.stderr)
+            return 2
+        if len(receipt_keys) != 1:
+            print("error: --receipts-out signs with exactly one key",
+                  file=sys.stderr)
+            return 2
+        # a chain already at this path is not this run's. Removed now, so a
+        # boot that fails before teardown cannot leave a stale chain that still
+        # verifies sitting where this run's was promised.
+        if os.path.isfile(args.receipts_out):
+            try:
+                os.unlink(args.receipts_out)
+            except OSError as error:
+                print(f"error: cannot replace {args.receipts_out}: {error}",
+                      file=sys.stderr)
+                return 2
+        receipts = {
+            "out": args.receipts_out, "key": receipt_keys[0],
+            "worker": args.receipts_worker,
+            "session": (getattr(args, "receipts_session", None)
+                        or os.path.splitext(os.path.basename(args.wal))[0]
+                        or "session"),
+        }
     if getattr(args, "require_settled_wal", False):
         from .wal import read_wal, unresolved_crossings, WALIntegrityError
         wal_path = getattr(args, "wal", None)
@@ -3288,7 +3630,9 @@ def run_command(args, hold_once: bool = False) -> int:
         interactive = sys.stdin.isatty()
         if backend == "rust":
             from .run_rust import run_rust  # noqa: PLC0415 — lazy: no cargo needed to compile/plan
-            return run_rust(ir, config, args.files, once=once, interactive=interactive)
+            from .estop import latch_path  # noqa: PLC0415 - lazy
+            return run_rust(ir, config, args.files, once=once, interactive=interactive,
+                            estop_latch=latch_path(getattr(args, "estop_latch", None)))
         if backend == "java":
             from .run_java import run_java  # noqa: PLC0415 — lazy: no JDK needed to compile/plan
             return run_java(ir, config, args.files, once=once, interactive=interactive)
@@ -3380,7 +3724,8 @@ def run_command(args, hold_once: bool = False) -> int:
                          ambient_check=_both_checks(
                              _model_host_check(args, model_hosts),
                              _policy_check(run_policy)),
-                         run_header=run_header)
+                         run_header=run_header,
+                         receipts=receipts)
     except UnsettledWalError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

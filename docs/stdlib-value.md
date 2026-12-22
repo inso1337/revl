@@ -57,6 +57,7 @@ untrusted or partially-shaped document cannot fault.
 | `value_opt(v, name)` | `(Value, Str) -> Opt[Value]` | field as `Opt`; missing/null/non-record → `None` |
 | `value_field_or(v, name, default)` | `(Value, Str, Value) -> Value` | field or the caller's `default` — the `dict.get(k, default)` total read (item 368); missing/null/non-record → `default`, never a raise |
 | `value_has(v, name)` | `(Value, Str) -> Bool` | record carries a non-null key |
+| `value_has_key(v, name)` | `(Value, Str) -> Bool` | record carries the key at all, even with a null value (#3819) — distinguishes present-null from absent; non-record → `false` |
 | `value_keys(v)` | `Value -> List[Str]` | record field names in insertion order (item 188); non-record → `[]` |
 | `value_list(v)` | `Value -> List[Value]` | list elements; non-list → `[]` |
 | `value_at(v, i)` | `(Value, Int) -> Value` | list element by index; OOB/non-list → null `Value` |
@@ -64,6 +65,7 @@ untrusted or partially-shaped document cannot fault.
 | `value_len(v)` | `Value -> Int` | length of list/record/str; a str counts CODE POINTS, never UTF-16 units (docs/strings.md); scalar/null → `0` |
 | `value_str(v)` | `Value -> Str` | as string; non-str → `""` |
 | `value_int(v)` | `Value -> Int` | as int (bool excluded); non-int → `0` |
+| `value_float(v)` | `Value -> Float` | a float as itself, an int as the Float of the same value (so `json_parse("3")` and `json_parse("3.0")` read back equal; an int past the Float range is the signed infinity on py and ts; rust refuses the document); anything else, bool included → `0.0` (issue #3343) |
 | `value_bool(v)` | `Value -> Bool` | as bool; non-bool → `false` |
 
 ```revl
@@ -182,6 +184,16 @@ What it does **not** replace, correctly: `py_repr` (host `repr()` of a literal),
 would move behind their own stdlib surfaces — a `repr`/format module — not this
 one.) `selfhost/*` is owned by item 171 and was not edited here; the mapping
 above is the specification for that rewrite.
+
+### NaN and infinity from a parsed `Value` (`value_float`)
+
+`json_parse` refuses the `NaN`, `Infinity` and `-Infinity` tokens on every
+tier (RFC 8259 section 6), so no NaN comes out of a parsed document. An
+out-of-range number literal such as `1e400` is different: py `json.loads` and
+the ts parser read it as an infinity, while rust's `serde_json` refuses the
+document. So on py and ts an infinity can come out of a parsed `Value`, and
+`value_float` returns it unchanged. A `Value` built in revl from a NaN or
+infinite Float reads back as that Float.
 
 ## Tier status
 

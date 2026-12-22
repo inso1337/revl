@@ -92,6 +92,17 @@ class InertPairPolicyWarning(UserWarning):
     Enforcing such a rule reads exactly like a clean pass, so this warns loudly
     rather than passing clean."""
 
+
+class InertOnlyPolicyWarning(UserWarning):
+    """An owner-set rule (`only component X may reach C`) appeared in this
+    audit, but no NON-owner component reaches C, so the rule refuses nothing
+    (issue #3656, the owner-set form of the fail-open issue #1984 closed for
+    deny-lists).
+
+    The rule states the owner set instead of the excluded set; when every
+    component reaching the capability is an owner, enforcing it reads exactly
+    like a clean pass, so this warns loudly rather than passing clean."""
+
 # a reach of `*` is an unbounded emission or a first-class dispatch — a
 # boundary the analysis cannot name (docs/capabilities.md). It is the token no
 # allow-list can bound implicitly, exactly as G4 treats it.
@@ -190,6 +201,36 @@ class CompositionPairRule:
         """Render the rule back to the line an operator writes."""
         return (f"composition may not reach {self.first} "
                 f"together with {self.second}")
+
+
+@dataclass(frozen=True)
+class OnlyRule:
+    """``only component <glob> may reach <cap>[, ...]`` (issue #3656): the
+    owner-set reach rule.
+
+    The other reach rules state the EXCLUDED set — `component * may not reach
+    net.send` refuses everyone, owner included, and `except` is not part of the
+    grammar. This rule states the OWNER set instead: the components matching
+    `selector` are the only ones that may reach the `patterns` capabilities.
+    A component the selector does NOT match is refused when its reach, the
+    same `Reach` set the allow/deny legs read, contains a token matching any
+    pattern; the owner itself is not constrained by this rule (a closed
+    allow-list still bounds what it may reach, and a deny-list still wins).
+
+    It is not a deny-list over a negated selector and not an allow-list: it
+    adds nothing to the owner's own bounds and refuses only non-owners."""
+
+    selector: str                    # glob over component names (the owner set)
+    patterns: tuple[str, ...]        # capability globs only the owner may reach
+
+    def selects(self, name: str) -> bool:
+        """Whether `name` is an OWNER the rule names."""
+        return fnmatchcase(name, self.selector)
+
+    def to_dsl(self) -> str:
+        """Render the rule back to the line an operator writes."""
+        return (f"only component {self.selector} may reach "
+                f"{', '.join(self.patterns)}")
 
 
 # the units a `ttl` duration may name — parsed to milliseconds, the unit the
@@ -900,6 +941,11 @@ class Policy:
     # <cap>`. The same pair over the union of every component's reach, realm
     # blind. Empty by default, so every earlier policy is byte-identical.
     composition_pair_rules: tuple[CompositionPairRule, ...] = ()
+    # issue #3656: `only component <glob> may reach <cap>[, ...]` — the owner-set
+    # reach rule: only the components matching the glob may reach the patterns;
+    # any other component reaching one is refused. Empty by default, so every
+    # policy written before this rule parses and behaves byte-identically.
+    only_rules: tuple[OnlyRule, ...] = ()
 
     def is_empty(self) -> bool:
         return not self.rules and not self.tenants_isolated \
@@ -913,6 +959,7 @@ class Policy:
             and not self.never_standing_rules \
             and not self.pair_rules \
             and not self.composition_pair_rules \
+            and not self.only_rules \
             and not self.approvals_bounded \
             and not self.wasm_confined \
             and self.wasm_fuel is None and self.wasm_memory_bytes is None \
@@ -1393,6 +1440,7 @@ def _parse_dsl(text: str, source: str | None) -> Policy:
 
         component <glob>  may reach      <cap>[, <cap> ...]
         component <glob>  may not reach  <cap>[, <cap> ...]
+        only component <glob> may reach  <cap>[, <cap> ...]   (issue #3656)
         realm <name>      may reach      <cap>[, <cap> ...]
         realm <name>      may not reach  <cap>[, <cap> ...]
         mcp               may reach      <cap>[, <cap> ...]
@@ -1422,6 +1470,7 @@ def _parse_dsl(text: str, source: str | None) -> Policy:
     never_standing_rules: list[NeverStandingRule] = []
     pair_rules: list[PairRule] = []
     composition_pair_rules: list[CompositionPairRule] = []
+    only_rules: list[OnlyRule] = []
     evidence_root_local = False
     for lineno, raw in enumerate(text.splitlines(), start=1):
         line = raw.split("#", 1)[0].strip()
@@ -1686,6 +1735,48 @@ def _parse_dsl(text: str, source: str | None) -> Policy:
         # the generic reach loop (they CONTAIN `may not reach`) so the two
         # capabilities are read as a pair rather than as one whitespace-bearing
         # token.
+        # issue #3656: `only component <glob> may reach <cap>[, ...]` — the
+        # owner-set reach rule: only the components matching the glob may
+        # reach the capabilities; any other component reaching one is refused.
+        # Checked before the pair and generic reach loops (the line CONTAINS
+        # `may reach`, and its head is `only component <glob>`, which the
+        # generic loop would refuse as an unrecognised subject).
+        if low.startswith("only "):
+            only_form = "only component <glob> may reach <cap>[, ...]"
+            if " may not reach " in low:
+                raise PolicyError(
+                    source, lineno,
+                    f"the owner-set rule is an allow form: {only_form}, not "
+                    f"`may not reach`; got {raw.strip()!r}")
+            idx = low.find(" may reach ")
+            if idx == -1:
+                raise PolicyError(source, lineno,
+                                  f"an `only` rule is {only_form}, got "
+                                  f"{raw.strip()!r}")
+            head = line[:idx].strip()
+            raw_caps = line[idx + len(" may reach "):]
+            caps = _split_caps(raw_caps)
+            if not caps:
+                raise PolicyError(source, lineno,
+                                  f"an `only` rule names the capabilities only "
+                                  f"the owner may reach: {only_form}, got "
+                                  f"{raw.strip()!r}")
+            try:
+                _validate_cap_globs(caps, raw_caps, source, lineno)
+            except PolicyError as exc:
+                raise PolicyError(
+                    source, lineno,
+                    f"{exc.message} An owner-set rule is {only_form}.") \
+                    from exc
+            parts = head.split()
+            if len(parts) != 3 or parts[0].lower() != "only" \
+                    or parts[1].lower() != "component":
+                raise PolicyError(
+                    source, lineno,
+                    f"the owner-set rule selects components: {only_form}, got "
+                    f"{raw.strip()!r}")
+            only_rules.append(OnlyRule(parts[2], caps))
+            continue
         pair_forms = ("`component <glob> may not reach <cap> together with "
                       "<cap>` or `composition may not reach <cap> together "
                       "with <cap>`")
@@ -1785,7 +1876,8 @@ def _parse_dsl(text: str, source: str | None) -> Policy:
                   wasm_memory_bytes=wasm_memory_bytes,
                   wasm_wall_seconds=wasm_wall_seconds,
                   pair_rules=tuple(pair_rules),
-                  composition_pair_rules=tuple(composition_pair_rules))
+                  composition_pair_rules=tuple(composition_pair_rules),
+                  only_rules=tuple(only_rules))
 
 
 def _parse_json(text: str, source: str | None) -> Policy:
@@ -2017,6 +2109,21 @@ def _parse_json(text: str, source: str | None) -> Policy:
         first, second = (str(token) for token in together)
         _validate_pair_globs(first, second, json.dumps(together), source, 1)
         composition_pair_rules.append(CompositionPairRule(first, second))
+    # issue #3656: the `only` array, the JSON equivalent of
+    # `only component <glob> may reach <cap>[, ...]`. Each entry is
+    # {"component": "<glob>", "reach": ["<cap>", ...]}.
+    only_rules: list[OnlyRule] = []
+    for entry in doc.get("only") or []:
+        component = entry.get("component") if isinstance(entry, dict) else None
+        reach = entry.get("reach") if isinstance(entry, dict) else None
+        if not component or not isinstance(reach, list) or not reach:
+            raise PolicyError(
+                source, 1,
+                "an owner-set rule needs a `component` glob and a non-empty "
+                "`reach` list of capability patterns: {\"component\": "
+                "\"Owner\", \"reach\": [\"net.send\"]}")
+        caps = _json_caps(reach, source)
+        only_rules.append(OnlyRule(str(component), caps))
     # issue #2729: the `wasm` object, the JSON equivalent of the two DSL
     # clauses. `limits` implies confinement; `confined` without `limits` is
     # parsed (so the policy reads as written) but refused at use.
@@ -2085,7 +2192,8 @@ def _parse_json(text: str, source: str | None) -> Policy:
                   wasm_memory_bytes=wasm_memory_bytes,
                   wasm_wall_seconds=wasm_wall_seconds,
                   pair_rules=tuple(pair_rules),
-                  composition_pair_rules=tuple(composition_pair_rules))
+                  composition_pair_rules=tuple(composition_pair_rules),
+                  only_rules=tuple(only_rules))
 
 
 def parse_policy(text: str, source: str | None = None) -> Policy:
@@ -2285,6 +2393,11 @@ def capability_verdict(policy: Policy, name: str, realms: frozenset[str],
     realm-scoped rule needs `realms`, which only a compiled composition has."""
     for rule in _deny_for(policy, name, realms):
         if _deny_matches(token, rule.patterns):
+            return "deny"
+    # issue #3656: the owner-set rule refuses the capability to every
+    # component outside the owner glob, deny-list style.
+    for rule in policy.only_rules:
+        if not rule.selects(name) and _deny_matches(token, rule.patterns):
             return "deny"
     allow = _allow_for(policy, name, realms)
     if allow is not None and not _allowed(token, allow):
@@ -2783,6 +2896,10 @@ def unpredicted_rules(policy: Policy) -> list[str]:
     out += [rule.to_dsl() for rule in policy.pair_rules]
     # the composition form reads every OTHER component's reach as well.
     out += [rule.to_dsl() for rule in policy.composition_pair_rules]
+    # issue #3656: an owner-set rule reads the candidate's own reach against
+    # the owner glob, which a candidate standing alone does not carry into
+    # `predict_refusals`.
+    out += [rule.to_dsl() for rule in policy.only_rules]
     return out
 
 
@@ -2919,6 +3036,14 @@ def evaluate(policy: Policy, audit: dict,
                 if _deny_matches(r.token, rule.patterns):
                     violations.append(
                         _deny_violation(manifest, name, r, rule, profile))
+            # issue #3656: the owner-set rule — only the components matching
+            # the glob may reach the patterns; any other component reaching
+            # one is refused, named with the rule and its chain.
+            for rule in policy.only_rules:
+                if not rule.selects(name) \
+                        and _deny_matches(r.token, rule.patterns):
+                    violations.append(
+                        _only_violation(manifest, name, r, rule, profile))
             # a closed component/realm allow-list
             if allow is not None and not _allowed(r.token, allow):
                 violations.append(
@@ -3033,6 +3158,7 @@ def evaluate(policy: Policy, audit: dict,
     _warn_if_deny_rules_are_inert(policy, audit)
     _warn_if_pair_rules_are_inert(policy, audit)
     _warn_if_composition_pair_rules_are_inert(policy, audit)
+    _warn_if_only_rules_are_inert(policy, audit)
     return violations
 
 
@@ -3143,6 +3269,31 @@ def _warn_if_composition_pair_rules_are_inert(policy: Policy,
             f"(`revl audit`). An inert pair rule is not a protecting one "
             f"(issue #2686).",
             InertPairPolicyWarning, stacklevel=2)
+
+
+def _warn_if_only_rules_are_inert(policy: Policy, audit: dict) -> None:
+    """The owner-set form of `_warn_if_deny_rules_are_inert` (issue #3656). An
+    `only component <glob> may reach <cap>` rule protects only when a NON-owner
+    component reaches the capability. When every component reaching it is an
+    owner, the rule enforces exactly like a clean pass. Warn in that case —
+    an inert owner-set rule is not a protecting one (issue #1984)."""
+    if not policy.only_rules:
+        return
+    names = _components(audit)
+    reaches = {name: component_reach(audit, name) for name in names}
+    for rule in policy.only_rules:
+        non_owners = [name for name in names if not rule.selects(name)]
+        if not non_owners:
+            continue
+        if any(_deny_matches(reach.token, rule.patterns)
+               for name in non_owners for reach in reaches[name]):
+            continue
+        warnings.warn(
+            f"`{rule.to_dsl()}` refuses nothing: no component outside "
+            f"`{rule.selector}` reaches any of [{', '.join(rule.patterns)}]. "
+            f"Check the patterns against the reach surface (`revl audit`). An "
+            f"inert owner-set rule is not a protecting one (issue #3656).",
+            InertOnlyPolicyWarning, stacklevel=2)
 
 
 def _allow_violation(manifest: dict, name: str, reach: Reach,
@@ -3298,6 +3449,50 @@ def _deny_navigate(reach: Reach, rule: Rule, profile) -> dict:
     return nav.record(family="policy-deny",
                       refused={"token": reach.token, "kind": reach.kind,
                                "denied": list(rule.patterns)},
+                      blocked=False, alternatives=alts, profile=profile)
+
+
+def _only_violation(manifest: dict, name: str, reach: Reach,
+                    rule: OnlyRule, profile=None) -> Violation:
+    """A non-owner component reaching a capability of an owner-set rule (issue
+    #3656). The message names the rule, the offending component and the
+    capability; the why-trace is the reach chain, as for a deny refusal."""
+    detail = (f"via emission `{reach.via}`" if reach.kind == "emission"
+              else "through host code")
+    message = (f"policy violation: only components matching "
+               f"`{rule.selector}` may reach "
+               f"[{', '.join(rule.patterns)}], but `{name}` reaches "
+               f"`{reach.token}` {detail} — admission refused "
+               f"(boundary policy, issue #3656)")
+    why = WhyTrace(kind="policy-authority", subject=name, shape=CHAIN,
+                   steps=_reach_step(manifest, name, reach))
+    nav = _only_navigate(reach, rule, profile)
+    return Violation("only", name, reach.token, message, why, navigate=nav)
+
+
+def _only_navigate(reach: Reach, rule: OnlyRule, profile) -> dict:
+    """An owner-set refusal: drop the reach (author), or widen the owner set
+    (operator). The capability is not denied outright — the owner may still
+    reach it — so the operator edit names the owner glob, not a deny rule."""
+    from . import navigate as nav  # noqa: PLC0415 — lazy, additive
+    drop_where = ("the emission" if reach.kind == "emission" else "the host-code")
+    alts = [
+        nav.alternative(
+            enacts=nav.ENACTS_AUTHOR,
+            action=(f"drop the reach: remove {drop_where} edge that reaches "
+                    f"`{reach.token}` (the why-trace names it)"),
+            ref=reach.token, clears=True),
+        nav.alternative(
+            enacts=nav.ENACTS_OPERATOR,
+            action=(f"widen the owner set: add this component to the "
+                    f"`only component {rule.selector}` rule so it may reach "
+                    f"`{reach.token}` (referenced, not applied)"),
+            ref=reach.token),
+    ]
+    return nav.record(family="policy-only",
+                      refused={"token": reach.token, "kind": reach.kind,
+                               "owners": rule.selector,
+                               "capabilities": list(rule.patterns)},
                       blocked=False, alternatives=alts, profile=profile)
 
 

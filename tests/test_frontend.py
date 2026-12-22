@@ -463,7 +463,7 @@ REJECTIONS = {
     # A method-local binding may not shadow an activation-body one: the method
     # lowers into a closure over the activation frame, and the shadow took the
     # component local's own host-safe name.
-    "g6_method_local_shadows_component.rvl": "`store` is already bound in `set`",
+    "g6_method_local_shadows_component.rvl": "`store` is already bound in component C's `let` at line",
     # G9 carriers: a closure CAPTURE (not an argument) and a spawn config
     # hand-off. Both were reported CLEAN into a `Trusted[T]` sink.
     "g9_closure_capture_launders_taint.rvl":
@@ -523,6 +523,12 @@ REJECTIONS = {
     # carries the retained value out of a clean argument list, so the same
     # join of the callee value's taint is what puts the origin at the sink.
     "gretain_closure_capture_at_persistence_sink.rvl":
+        "data past its retention deadline may not be written to durable storage",
+    # The closure ARGUMENT shape of the same refusal (issue #3349): the value
+    # reaches the sink as the arrow's parameter, whose own type is a plain
+    # `Str`, so the unnameable indirect call treats the argument as a
+    # persistence sink and refuses at the call.
+    "gretain_closure_argument_at_persistence_sink.rvl":
         "data past its retention deadline may not be written to durable storage",
     "g6_impure_statement.rvl": "plain expressions have no effect to record (G6)",
     # roadmap item 129: closures capture BY VALUE (syntax-2.0 §3.5). A closure

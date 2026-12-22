@@ -34,7 +34,7 @@
 // a plain-declared provision method whose body reaches an `emission`
 // extern (directly or through a named fn call chain) is refused.
 
-use "./lexer.rvl" { Token, lex_src }
+use "./lexer.rvl" { Token, lex_src, mk_tok }
 use "./parser.rvl" { Expr, ParamN, InitN, ArmN, PartN, CallN, FieldN,
                     parse_expr_str, is_bad, expr_at, params_at, type_at }
 // The stdlib kits (items 193/194) that replace this file's hand-rolled string
@@ -487,11 +487,23 @@ fn binop_type(op: Str, lt: Str, rt: Str, tt: Tt) -> Infer {
     }
   }
   if (op == "+" || op == "-" || op == "*" || op == "/" || op == "%") {
+    // issue #3491: `+` is not arithmetic-only (`Str + Str` concatenates), so
+    // its refusal names the whole accepted set; `-`, `*`, `/`, `%` keep `Int`.
+    // A List operand of `+` has working forms (concat/push) the refusal names.
+    let want = op == "+" ? "Int, Float, Int32 or Str" : "Int"
     if (lt != "" && !is_numeric(lt)) {
-      return mismatch("operand of `".concat(op).concat("`"), "Int", lt)
+      if (op == "+" && parse_type(lt).head == "List") {
+        return refuse("T1", "`+` does not join lists (got `".concat(render_type(lt))
+                              .concat("` as the left operand)"))
+      }
+      return mismatch("operand of `".concat(op).concat("`"), want, lt)
     }
     if (rt != "" && !is_numeric(rt)) {
-      return mismatch("operand of `".concat(op).concat("`"), "Int", rt)
+      if (op == "+" && parse_type(rt).head == "List") {
+        return refuse("T1", "`+` does not join lists (got `".concat(render_type(rt))
+                              .concat("` as the right operand)"))
+      }
+      return mismatch("operand of `".concat(op).concat("`"), want, rt)
     }
     if (op == "/") {
       // TRUE division: Float even on two Ints (docs/arithmetic.md §0).
@@ -1656,7 +1668,7 @@ pub type Prog = { services: List[SvcD], fns: List[FnD], comps: List[CompD],
 // account). Total means total.
 fn tkc(ts: List[Token], i: Int) -> Token {
   if (i >= 0 && i < ts.length()) { return ts[i] }
-  return { kind: "eof", text: "", line: 0 }
+  return mk_tok("eof", "", 0)
 }
 
 fn atk(ts: List[Token], i: Int, k: Str) -> Bool { return tkc(ts, i).kind == k }
@@ -3047,6 +3059,8 @@ fn calls_in(e: Expr, acc: List[Str]) -> List[Str] {
     Bad(_)     => acc,
     Bin(b)     => calls_in(b.r, calls_in(b.l, acc)),
     Un(u)      => calls_in(u.e, acc),
+    Decode(u) => calls_in(u.e, acc),
+    Encode(u) => calls_in(u.e, acc),
     Emit(u)    => calls_in(u.e, acc),
     Call(c)    => call_calls(c.target, c.args, acc),
     Field(f)   => calls_in(f.target, acc),
@@ -3647,6 +3661,8 @@ fn walk_expr(e: Expr, mode: Int, ck: Ck) -> Ck {
     Bad(_)     => ck,
     Bin(b)     => walk_expr(b.r, mode, walk_expr(b.l, mode, ck)),
     Un(u)      => walk_expr(u.e, mode, ck),
+    Decode(u) => walk_expr(u.e, mode, ck),
+    Encode(u) => walk_expr(u.e, mode, ck),
     Emit(u)    => walk_emit(u.e, mode, ck),
     Call(c)    => call_check(c.target, c.args, mode, ck),
     Field(f)   => walk_expr(f.target, mode, ck),
@@ -4166,8 +4182,11 @@ fn is_fn_type(name: Str) -> Bool {
   return false
 }
 
+// Space, tab, LF or CR, the `is_space` set. A plain string has only the
+// `\"` and `\\` escapes, so the earlier `"\t"`, `"\n"` and `"\r"` here were
+// two characters each and never matched a real tab, LF or CR (issue #3434).
 fn is_space_ch(c: Str) -> Bool {
-  return c == " " || c == "\t" || c == "\n" || c == "\r"
+  return c.is_space()
 }
 
 // Port of typecheck.check_type_wellformed: a builtin generic head used with

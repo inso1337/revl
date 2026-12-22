@@ -40,6 +40,7 @@ from pathlib import Path
 
 from ._paths import backends_root, stdlib_root
 from .refusal import refusals
+from .runner_signals import RunnerStopped, stop_on_signal
 
 BACKENDS = backends_root()
 
@@ -362,12 +363,20 @@ _PY_RUNTIME_REMEDY = (
     "                    backends/python/.venv/bin/python -P -m revl test    # absolute-interpreter fallback (the `-P` is PYTHONSAFEPATH, issue #317)")
 
 
-def _render_report(results: list, report: str, function_specs: list | None = None) -> str:
+def _render_report(results: list, report: str, function_specs: list | None = None,
+                   collected: int | None = None, ran: int | None = None) -> str:
     """Serialize per-test results for `--report json|tap` (py tier).
 
     ``function_specs`` (issue #2705) is the per-function outcome of the
     `ensures` clauses this run checked; a document without one renders the
     same JSON it did before.
+
+    ``collected`` (issue #3508) is the number of named test units this
+    compilation collected — the same number `--list` prints — and ``ran`` is
+    how many ran, so a runner can check "every collected test ran" from this
+    one call's output instead of paying for a second compile with
+    `--list --filter`. Both are omitted when the caller does not pass them,
+    which keeps the older payload byte-identical.
     """
     if report == "tap":
         lines = ["TAP version 13", f"1..{len(results)}"]
@@ -382,6 +391,10 @@ def _render_report(results: list, report: str, function_specs: list | None = Non
         "failed": sum(1 for r in results if r["status"] == "fail"),
         "total": len(results),
     }
+    if collected is not None:
+        payload["collected"] = collected
+    if ran is not None:
+        payload["ran"] = ran
     if function_specs:
         payload["function_specs"] = function_specs
     return json.dumps(payload, indent=2)
@@ -420,6 +433,30 @@ def _function_spec_report(ir: dict, prop_entries: list,
 
 def run_py(ir: dict, verbose: bool = False, report: str = None) -> tuple[str, str]:
     """Exec the cordis-py output in-process (the original runner).
+
+    SIGTERM and SIGINT stop the run by unwinding it (issue #3461): the first
+    one raises `RunnerStopped` in whatever the main thread is running, so the
+    running `lifecycle test` tears its composition down through the driver's
+    own `finally` dispose loop, and the runner then exits 143 or 130. Any
+    teardown that is a `finally` path (a test's deferred calls, a file-level
+    fixture) is covered the same way; a fixture belongs in a `try/finally`
+    around the test loop in `_run_py`, inside this handler's scope.
+    """
+    with stop_on_signal() as stop:
+        finished: list = []
+        try:
+            return _run_py(ir, verbose, report, finished)
+        except RunnerStopped:
+            pass
+    # under `--report` stdout carries the machine-readable payload only
+    print(stop.line(f"after {len(finished)} test(s)"), flush=True,
+          file=sys.stdout if report is None else sys.stderr)
+    raise SystemExit(stop.exit_code)
+
+
+def _run_py(ir: dict, verbose: bool, report: "str | None",
+            finished: list) -> tuple[str, str]:
+    """The py runner proper; ``finished`` collects each test's name as it ends.
 
     ``verbose`` appends a per-test duration to the one-line-per-test output the
     py tier already prints. ``report`` (``"json"`` or ``"tap"``) suppresses the
@@ -482,8 +519,9 @@ def run_py(ir: dict, verbose: bool = False, report: str = None) -> tuple[str, st
     fault_entries = _fault(ir, module)
     if not entries and not fault_entries and not roundtrip_entries and not prop_entries:
         if report is not None:
-            print(_render_report([], report))
-        return ("pass", _passed(0) + "; no tests emitted by the backend")
+            print(_render_report([], report, collected=len(collected_tests(ir)), ran=0))
+        return ("pass", _passed(0) + "; no tests emitted by the backend"
+                f"; {len(collected_tests(ir))} collected")
 
     failures = 0
     results = []  # per-test {"name", "status", "duration_ms"} for --report
@@ -505,6 +543,7 @@ def run_py(ir: dict, verbose: bool = False, report: str = None) -> tuple[str, st
             status = "pass"
         duration_ms = round((time.perf_counter() - started) * 1000, 3)
         results.append({"name": name, "status": status, "duration_ms": duration_ms})
+        finished.append(name)
         if report is None:
             suffix = f" ({duration_ms:.2f}ms)" if verbose else ""
             if status == "pass":
@@ -534,7 +573,9 @@ def run_py(ir: dict, verbose: bool = False, report: str = None) -> tuple[str, st
                       f"sh backends/python/setup.sh)")
             if not entries:
                 if report is not None:
-                    print(_render_report(results, report))
+                    print(_render_report(results, report,
+                                         collected=len(collected_tests(ir)),
+                                         ran=len(results)))
                 return ("skip", reason)
             summary.append(reason)
         else:
@@ -556,7 +597,9 @@ def run_py(ir: dict, verbose: bool = False, report: str = None) -> tuple[str, st
                       f"sh backends/python/setup.sh)")
             if not entries and not fault_entries:
                 if report is not None:
-                    print(_render_report(results, report))
+                    print(_render_report(results, report,
+                                         collected=len(collected_tests(ir)),
+                                         ran=len(results)))
                 return ("skip", reason)
             summary.append(reason)
         else:
@@ -581,9 +624,14 @@ def run_py(ir: dict, verbose: bool = False, report: str = None) -> tuple[str, st
 
     if report is not None:
         print(_render_report(results, report,
-                             function_specs=function_specs or None))
+                             function_specs=function_specs or None,
+                             collected=len(collected_tests(ir)),
+                             ran=ran_total))
+    # issue #3508: the summary states how many tests were collected beside how
+    # many ran, so a runner without `--report json` has the same liveness check
     summary[0] = (f"{ran_total - failures} of {ran_total} test(s) passed"
                   if failures else _passed(ran_total))
+    summary.append(f"{len(collected_tests(ir))} collected")
     if failures:
         return ("fail", "; ".join(summary))
     return ("pass", "; ".join(summary))
@@ -654,7 +702,7 @@ def _node_version() -> "tuple[int, int] | None":
 # assertion failures, and both passed on a quiet host.
 #
 # `REVL_TS_TIMEOUT` (seconds) raises the bound. The vitest bound INSIDE the run
-# is derived from the SAME variable in backends/typescript/vitest.config.ts, at
+# is derived from the SAME variable in backends/typescript/vitest.shared.ts, at
 # the ratio the two literals already had (60/180), so an unset variable is
 # byte-identical to the old behaviour and an exported one moves both. Keeping
 # the inner bound strictly below the outer is deliberate: vitest then reports
@@ -675,7 +723,7 @@ def _ts_timeout_seconds() -> int:
 
     Read at call time, not at import: the same `os.environ` this returns from is
     the one handed to the vitest child below, so the outer bound and the inner
-    one `vitest.config.ts` derives from it always come from one snapshot.
+    one `vitest.shared.ts` derives from it always come from one snapshot.
     """
     raw = os.environ.get("REVL_TS_TIMEOUT")
     if raw is None:
@@ -715,23 +763,58 @@ def _ts_foreground(argv: list, cwd: Path, timeout: int,
     `start_new_session=True` makes the child the leader of that group, so its
     pid IS the group id, and no `getpgid` lookup is needed.
     """
-    process = subprocess.Popen(argv, cwd=cwd, stdout=subprocess.PIPE,
-                               stderr=subprocess.PIPE, text=True,
-                               encoding="utf-8", errors="surrogateescape",
-                               start_new_session=True, env=env)
-    try:
-        stdout, stderr = process.communicate(timeout=timeout)
-    except BaseException:
-        # Any exit from the wait (the bound, KeyboardInterrupt, ...) must take
-        # the group down: with its own session a terminal Ctrl-C no longer
-        # reaches the child.
+    # issue #3461: SIGTERM or SIGINT to the runner is forwarded to the group
+    # (with its own session a terminal Ctrl-C no longer reaches it) instead of
+    # leaving it running. Measured on vitest 4.1.12: it exits on either signal
+    # without running `afterEach`/`afterAll`, so on this tier the forward
+    # stops the run but tears nothing down; teardown on a signal is a py-tier
+    # guarantee. The handlers go in BEFORE the spawn: a signal that lands
+    # while the child starts must still reach it.
+    with stop_on_signal() as stop:
+        process = None
         try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except OSError:
-            process.kill()
-        process.communicate()
-        raise
+            process = subprocess.Popen(argv, cwd=cwd, stdout=subprocess.PIPE,
+                                       stderr=subprocess.PIPE, text=True,
+                                       encoding="utf-8", errors="surrogateescape",
+                                       start_new_session=True, env=env)
+            stdout, stderr = process.communicate(timeout=timeout)
+        except BaseException:
+            # Any exit from the wait (the bound, a signal, ...) must take the
+            # group down: SIGTERM first, SIGKILL after a grace period. Shielded,
+            # so a signal during the grace is recorded and the SIGKILL still
+            # runs; a recorded signal then wins over the bound's own failure.
+            stop.shield()
+            if process is not None:
+                _ts_stop_group(process, max(5, timeout // 10))
+            if stop.signum is None:
+                raise
+    if stop.signum is not None:
+        print(stop.line("during the ts tier's vitest run (vitest runs no "
+                        "teardown on a signal)"), flush=True)
+        raise SystemExit(stop.exit_code)
     return _captured(list(argv), process.returncode, stdout, stderr)
+
+
+def _ts_stop_group(process: subprocess.Popen, grace: int) -> None:
+    """SIGTERM the child's group, then SIGKILL whatever is left after `grace`.
+
+    The SIGKILL is sent even when the leader exited in time: a vitest fork
+    worker can outlive its parent (issue #2229), and the group id still names it.
+    """
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+    except OSError:
+        process.terminate()
+    try:
+        process.communicate(timeout=grace)
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except OSError:
+        if process.poll() is None:
+            process.kill()
+    process.communicate()
 
 
 def _ts_timeout_message(ir: dict, bound: int) -> str:
@@ -789,6 +872,9 @@ def _ts_runtime_contract(path: Path) -> tuple[str, str]:
 # `vitest.cmd`/`vitest.ps1`), so executing the entry through node is the one
 # spelling that is the same on every platform (issue #1940).
 VITEST_ENTRY = BACKENDS / "typescript" / "node_modules" / "vitest" / "vitest.mjs"
+# The config `run_ts` hands vitest (#3508); backends/typescript/vitest.shared.ts
+# says why it is not the compiler suite's vitest.config.ts.
+VITEST_USER_CONFIG = BACKENDS / "typescript" / "vitest.user.config.ts"
 
 
 def vitest_command() -> list[str] | None:
@@ -814,8 +900,13 @@ def run_ts(ir: dict) -> tuple[str, str]:
         return ("fail", str(error))
     note = _fault_note(ir, "ts")
     try:
-        source = _emitter("typescript").emit(_without_fault_tests(ir),
-                                             runtime_import="../../runtime.ts")
+        # issue #3454: the test tier tolerates an extern with no `@ts` body
+        # that no selected test reaches — the py tier runs the same selection
+        # — so the emitter stubs those instead of refusing the whole module;
+        # an extern a selected test DOES reach still refuses at emit time.
+        source = _emitter("typescript").emit(
+            _without_fault_tests(ir), runtime_import="../../runtime.ts",
+            tolerate_unreached_externs=True)
     except Exception as error:  # noqa: BLE001 — an emit refusal is a tier failure
         return ("fail", f"emitter refused: {error}")
     generated = BACKENDS / "typescript" / "tests" / "generated"
@@ -853,9 +944,15 @@ def run_ts(ir: dict) -> tuple[str, str]:
         bound = _ts_timeout_seconds()
         try:
             result = _ts_foreground(
-                [*vitest, "run", str(path)], BACKENDS / "typescript", bound,
-                # vitest.config.ts re-runs emit.py through REVL_PYTHON; hand it
-                # this interpreter rather than have it guess `python3` (#2892).
+                # The user config, not the compiler suite's vitest.config.ts:
+                # that one re-emits every fixture module through emit.py before
+                # collection, which this one generated module never needs and
+                # which was most of the fixed cost of each call (#3508).
+                [*vitest, "run", "--config", str(VITEST_USER_CONFIG), str(path)],
+                BACKENDS / "typescript", bound,
+                # Only vitest.config.ts runs emit.py (through REVL_PYTHON,
+                # #2892); the user config does not, so this is a harmless
+                # hand-off kept for a config that someday does.
                 env={**os.environ, "CI": "1",
                      "REVL_PYTHON": os.environ.get("REVL_PYTHON") or sys.executable},
             )

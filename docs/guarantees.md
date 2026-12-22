@@ -80,7 +80,7 @@ source docs. A4 and A7 are not assigned. Definitions are quoted from the
 
 | Code | Rule (one line) | Enforced at | Origin |
 | ---- | --------------- | ----------- | ------ |
-| [A1](rejections.md#a1-iteration-boundaries-exist-only-during-activation) | iteration boundaries exist only during activation (`await` only in a component body) | lower | Cordis paradigm (paper section 4.3.2, cited in rejections.md#a1) |
+| [A1](rejections.md#a1-iteration-boundaries-exist-only-during-activation) | iteration boundaries exist only during activation (`await` only in a component body) | lower | Cordis paradigm (paper section 4.3.2, cited in rejections.md#a1-iteration-boundaries-exist-only-during-activation) |
 | [A2](rejections.md#a2-no-acquisition-after-a-provision) | no acquisition after a provision | linker | Cordis paradigm lifecycle ordering (LIFO + withdrawal guard); explicit paper anchor unconfirmed |
 | [A3](rejections.md#a3-host-safe-identifiers) | host-safe identifiers (renames, never refuses) | lowering transform | revl-original (lowering rename transform) |
 | [A5](rejections.md#a5-compensation-accompanies-an-emission) | compensation accompanies an emission: a verb whose reversibility class is `compensatable` must fill its `compensate` slot, and one whose class has no inverse may not | parser (extern declaration), via the `ui_family` registry; reported as G4 / `reversibility` | revl-original (emission/compensation design, DESIGN.md section 3.5; computer-use reversibility registry, `src/revl/ui_family.py`, roadmap item 522) |
@@ -124,6 +124,30 @@ groups "the `Secret` families" with G9 as the same no-paper-anchor family.
 | [G-MODEL-PLACE](rejections.md#the-families) | a model role declared `off_device` never receives a confidentiality origin, an action reaches only the roles its `route model` block names, and a role reaches no capability the component routing through it holds | checker (declaration; `src/revl/model_route.py`) | revl-original (items 512 / 519); no paper anchor |
 | [G-COUNCIL-SPLIT](rejections.md#the-families) | a model council never resolves disagreement toward allow: its aggregation is written down, is total over the DECLARED members, and names no value rather than admitting when the members disagree or one of them is silent | checker (declaration; `src/revl/model_council.py`) | revl-original (item 516); no paper anchor |
 | [G-RETAIN](rejections.md#the-families) | a `Retained[T, P]` value past `P`'s retention deadline never reaches a persistence sink (a `db`/`fs`/`store`/`kv`/`blob`/`archive`/`index`/`cache`/`queue`/`wal` crossing), unless `P` declares a legal hold, which overrides the deadline | lower (taint: declaration and flow) | revl-original (item 472); no paper anchor |
+
+Taint follows a CHOICE as well as a value (issue #3840). A value that a
+branch condition chose carries the taint of what the condition read, even
+when the value itself is a literal: `if (manifest == "release") { "release" }
+else { "all" }` is as untrusted as `manifest`. The rule does not depend on
+where the choice is written. It holds for an `if` expression, for a binding
+assigned or a value returned under an `if`, for a value returned after a
+conditional `return` (a `try` included), for what a loop assigns or returns
+when its condition, its iterable, a `break` or a `continue` read the tainted
+value, for a write into a component state world made under such a branch, and
+through a helper fn at any call depth: a helper's result carries the taint of
+the arguments its branch conditions read. So `shell.run("make " +
+make_goal(manifest))` is refused with G9 whether `make_goal` returns its
+argument or only picks between literals, and the refusal names the condition
+and the fn it is in. The same holds for every origin a value can carry, so a
+helper that branches on a `Secret[T]` returns a confidential value. The way
+out is the declared one: a `verified fn` returning `Trusted[T]`, or an
+`endorse` of the condition or of the chosen value. A conditional `return`
+marks what leaves the body after it, a returned value or a state write; a
+binding assigned after it is marked only by the conditions of the blocks it
+is assigned in, as the `let x = if ...` form is. The rule is about values.
+It does not refuse a statement for merely RUNNING under a tainted branch: a
+sink call whose arguments are all clean, an emission, a `fail` or an `assert`
+inside such a branch are outside it.
 
 `G-MODEL-PLACE` is the placement half of the same family. A model role is a
 DECLARED PLACEMENT (`model role local on_device`) and a `route model on

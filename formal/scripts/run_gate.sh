@@ -151,6 +151,14 @@ python3 scripts/axioms_gate.py \
   RevL.CapCeilings.no_star_amplification \
   RevL.CapCeilings.parameter_widening_refused \
   RevL.CapCeilings.ceiling_check_not_subsumed \
+  RevL.Cardinality.runs_le_bound \
+  RevL.Cardinality.cardinality_not_vacuous \
+  RevL.Cardinality.witness_seq_runs \
+  RevL.Cardinality.witness_branch_runs \
+  RevL.Cardinality.witness_branch_other_arm_runs \
+  RevL.Cardinality.witness_loop_runs \
+  RevL.Cardinality.body_bound_bounds_runs \
+  RevL.Cardinality.witness_body_runs \
   RevL.R4.residue_is_exactly_what_remains \
   RevL.R4.abort_leaves_no_residue \
   RevL.R4.residue_complete \
@@ -182,6 +190,18 @@ python3 scripts/axioms_gate.py \
   RevL.A8.deferred_abort_run \
   RevL.A8.deferred_commit_run \
   RevL.A8.deferred_commit_run_from_queued \
+  RevL.A8.commit_flush_is_discharged_or_owed \
+  RevL.A8.flush_residue_run \
+  RevL.A8.flush_crash_cut_witness \
+  RevL.A8.flush_hypotheses_are_inhabited \
+  RevL.A8.split_complete_is_sem \
+  RevL.A8.crash_window_recovery \
+  RevL.A8.orphan_is_invisible_to_recovery \
+  RevL.A8.window_breaks_exact_residue \
+  RevL.A8.crash_window_witness \
+  RevL.A8.window_hypotheses_are_inhabited \
+  RevL.A8.window_log_is_the_log_before_the_mutation \
+  RevL.A8.mutate_witness \
   RevL.A8.revert_witness \
   RevL.A8.revert_witness_restores \
   RevL.CapCeilings.derived_held_tokens_are_declared_keys \
@@ -341,6 +361,16 @@ python3 scripts/axioms_gate.py \
   RevL.G1Access.declaring_admits \
   RevL.G1Access.fixtures_decided \
   RevL.G1Access.g1_access_not_vacuous \
+  RevL.G1Access.classify_ok_iff \
+  RevL.G1Access.scopeAccessB_iff \
+  RevL.G1Access.componentAccessB_iff \
+  RevL.G1Access.scopeAccess_iff_roots_declared \
+  RevL.G1Access.undeclared_root_refuses_scope \
+  RevL.G1Access.scope_access_mono \
+  RevL.G1Access.other_scope_local_does_not_resolve \
+  RevL.G1Access.same_use_two_classes \
+  RevL.G1Access.file_kinds_resolve_without_a_requirement \
+  RevL.G1Access.g1_scope_access_not_vacuous \
   RevL.G1Coverage.coversAccessB_iff \
   RevL.G1Coverage.scopeParamNames_eq \
   RevL.G1Coverage.coversAccessBodyB_iff \
@@ -512,6 +542,11 @@ python3 scripts/axioms_gate.py \
   RevLOracle.fenced_not_reissued \
   RevLOracle.declared_idempotent_reissued \
   RevLOracle.reportedSeqLabels_nil_iff_clean \
+  RevLOracle.mem_owedOf_iff \
+  RevLOracle.owedSeqLabels_nil_of_unapproved \
+  RevLOracle.mem_flushedOf_iff \
+  RevLOracle.skCut_is_a_run \
+  RevLOracle.pending_survives_recovery \
   RevLOracle.a9RowB_iff \
   RevLOracle.parseStep_stepName \
   RevLOracle.a2OKB_iff \
@@ -520,6 +555,8 @@ python3 scripts/axioms_gate.py \
   RevLOracle.approvalRowB_iff \
   RevLOracle.bindingRowB_iff \
   RevLOracle.accessRowB_iff \
+  RevLOracle.scopeAccessRowB_iff \
+  RevLOracle.className_inj \
   RevLOracle.asyncRowB_iff \
   RevLOracle.sigRowB_iff \
   RevLOracle.preludeRowB_iff \
@@ -531,6 +568,7 @@ python3 scripts/axioms_gate.py \
   RevLOracle.g9RowB_iff \
   RevLOracle.gcRowB_iff \
   RevLOracle.accessCoverageRowB_iff \
+  RevLOracle.cardRowB_iff \
   RevLOracle.retainRowB_iff RevLOracle.gretainRowB_iff \
   RevLOracle.g4InvRowB_iff RevLOracle.g4invRowB_iff \
   RevLOracle.swRowB_iff RevLOracle.swRowBAll_iff \

@@ -122,12 +122,18 @@ BENCH_DEPENDENT_TESTS = (
     # lines on synthetic fixture records (it does not re-derive the committed
     # receipt's figures), so a bench change can change its verdict.
     "tests/test_bench_compare_runs.py",
+    # Drives bench/run.py's attempt loop with the mock runner and checks that
+    # the compiler's verified edits are applied before the model is re-asked.
+    "tests/test_bench_autofix.py",
     # Issue #1800: drives bench/rescore.py's and bench/run.py's compiler
     # loaders and checks they leave one `revl` in the process.
     "tests/test_bench_compiler_reload_keeps_one_revl.py",
     # Issue #1702: checks the blast-radius task set, its expected states, its
     # TypeScript renderings and its scorer, all under bench/blast_radius/.
     "tests/test_blast_radius_bench.py",
+    # Issue #2755: reads the program family specs in bench/specs.json and
+    # checks bench/run.py runs them unchanged.
+    "tests/test_bench_declarations_2755.py",
     # Issue #2736: loads `bench/saga_defects/run.py` by path, checks the
     # corpus data and the refusal codes, and (in the slow lane) re-measures
     # every row against the committed table.
@@ -266,8 +272,17 @@ SELFHOST_ORACLE_TESTS = {
     "emit_go_module": ("tests/test_selfhost_emit_go.py",),
     "emit_java": ("tests/test_selfhost_emit_java.py",),
     "emit_py": ("tests/test_selfhost_emit_py.py",),
+    # The Python emitter is split across files (issue #3622); one oracle covers all.
+    "emit_py_core": ("tests/test_selfhost_emit_py.py",),
     "emit_rust": ("tests/test_selfhost_emit_rust.py",),
+    # The Rust emitter is split across files (issue #3621); one oracle covers all.
+    "emit_rust_core": ("tests/test_selfhost_emit_rust.py",),
+    # The helpers the go, py, rust and ts siblings share; every one of their oracles.
+    "emit_shared": ("tests/test_selfhost_emit_go.py", "tests/test_selfhost_emit_py.py",
+                    "tests/test_selfhost_emit_rust.py", "tests/test_selfhost_emit_ts.py"),
     "emit_ts": ("tests/test_selfhost_emit_ts.py",),
+    # The TypeScript emitter is split across files (issue #3777); one oracle covers all.
+    "emit_ts_core": ("tests/test_selfhost_emit_ts.py",),
     "emit_wasm": ("tests/test_selfhost_emit_wasm.py",),
     "lexer": ("tests/test_selfhost_lexer.py",),
     # tests/test_oracle_construct_reach.py rides with lower.rvl because the
@@ -294,9 +309,15 @@ SELFHOST_ORACLE_TESTS = {
 # self-host edit selects its oracle and the gate covering it does not run, which
 # is a gate that cannot fire for the change most likely to trip it. It costs
 # under two seconds.
+#
+# The `pub`-name rule of the self-host program (issue #3777) is here for the
+# same reason: a helper two modules both export is a whole-program refusal that
+# no per-file oracle compiles. The rule test is static and runs in well under a
+# second; the whole-program compile it guards is marked slow.
 SELFHOST_ALWAYS = (
     "tests/test_selfhost_line_coverage.py",
     "tests/test_no_embedded_frontend_document_1120.py",
+    "tests/test_selfhost_pub_names_3777.py",
 )
 
 # The text-mode `open()` encoding guard (issue #2648) walks every `.py` in the

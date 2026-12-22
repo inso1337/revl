@@ -41,6 +41,78 @@ object/array/string/number/boolean/undefined), and re-wrapping them into a
 revl variant on every tier is exactly the broad surface this pass chose not
 to build. The type system's wildcard does the admission for free.
 
+## Decoding into a declared type, and encoding out of one (issue #3611)
+
+`json_parse` hands back an `Any`, and a typed binding (`let tc: ToolCall =
+json_parse(s)`) takes it on trust. `decode` checks it instead:
+
+```revl
+// `DecodeError` comes from stdlib/json.rvl via `use` (the surface above),
+// beside `json_parse` and `json_stringify`
+type DecodeError = { path: Str, expected: Str, found: Str }
+
+type Verdict = Accept | Reject(Str)
+type Assessment = { verdict: Verdict, score: Int, notes: Opt[Str] }
+
+fn read(doc: Any) -> Result[Assessment, DecodeError] {
+  return decode Assessment from doc      // doc = json_parse(s)
+}
+
+fn write(a: Assessment) -> Any {
+  return encode a                        // json_stringify(encode a) is the text
+}
+```
+
+`decode T from v` takes an `Any` and returns `Result[T, DecodeError]`;
+`encode v` takes a value of a declared type and returns the `Any` that
+`json_stringify` writes. Both are keyword forms, as `spawn` is, and
+`DecodeError = { path: Str, expected: Str, found: Str }` is declared in
+stdlib/json.rvl, which a module that decodes brings into scope.
+
+The JSON shape is the one a `validated` operation's response is checked
+against (`type_schema.json_schema_for`), so the two doors accept the same
+documents, with one known exception: the `validated` check refuses `null` for
+an `Opt` whose payload is a variant, which `decode` accepts as `None` (a bug in
+the `validated` check, issue #4012):
+
+| revl type | JSON |
+|---|---|
+| `Str`, `Bool`, `Float` | string, boolean, number |
+| `Int` | an integer number in the signed 64-bit range |
+| `Bytes` | a base64 string |
+| `List[T]` | an array |
+| `Map[Str, T]` | an object |
+| record | an object with exactly the declared members, none extra |
+| `Opt[T]` member | required, and `null` for `None` |
+| variant | `{"tag": "<Case>"}`, plus `"value"` for a case with a payload |
+
+A `DecodeError` names where the document went wrong and what was wanted
+there, never the value it found: `path` is a JSON path (`$.inner.weight`,
+`$.tags[2]`, `$.verdict.tag`), `expected` the type wanted there, and `found`
+the JSON kind that stood in its place (`string`, `null`, `missing`, ...). A
+map key or a member name in a path goes through the same secret scrub as
+every other diagnostic. A decode reports the first error it meets, and that
+error is the same on every tier: extra members are reported first, in sorted
+key order, then declared members in declared order; `Map` entries are checked
+in sorted key order.
+
+Refused at compile time, with the gate's wording (G4, category
+`validated`): a `Map` whose keys are not `Str`, a `Result` (JSON has no tag
+for it), an `Opt` whose payload already admits `null` (`Opt[Opt[T]]`), a
+recursive type, and a type with no JSON form. A member of type `Secret[T]`
+is refused as G-SECRET: a secret is never read from or written to plain
+JSON, so it travels beside the value instead. So is an `encode` whose
+operand holds a secret: a value declared `Secret[_]` anywhere in its type
+(`Secret[Str]`, `List[Secret[Str]]`, `Box[Secret[Str]]`), a `let` of one,
+or a value read from a secret source such as a `Secret` config field.
+`encode` takes its operand after a space; `encode (x)` and `encode [x]`
+read as a call or an index of a name `encode` and are refused as G1, so
+bind such an operand to a name first. `decode` with no
+`DecodeError` in scope is refused as T1.
+
+The forms run on the py and ts tiers. go, rust, java and wasm refuse them by
+name (`TIER_REFUSED`) until each has a runtime codec.
+
 ## Implementation: extern bodies per tier
 
 Each operation is an `extern` whose implementation is the `@<backend>` body
@@ -147,6 +219,15 @@ self-consistency):
 - **Key order** is record-declaration / insertion order (py dict, ts object).
 - **Booleans/null** spelled `true`/`false`/`null`; **ints** exact, incl. beyond
   2^53 (py int, ts bigint replacer, go int64 — see the two Int/bigint notes).
+- **An absent `Opt` member keeps its key as `null`** on py and ts (issue
+  #3642): ts represents `None` as `undefined`, which `JSON.stringify` drops
+  from an object, so the @ts replacer maps `undefined` to `null` — the same
+  bytes py's `json.dumps(None)` writes. **Go caveat:** go lowers an Opt to the
+  two-value `RevlOpt` struct (item 434 (d)), which `encoding/json` marshals as
+  `{"Value":"","Ok":false}` rather than `null`, on every Opt value — pinned by
+  `test_go_opt_still_marshals_as_the_revlopt_struct` until the go prelude
+  teaches `RevlOpt` a `MarshalJSON` (its own roadmap item, like the record
+  caveat before item 390).
 - **Floats**: values that share a decimal form across Python and JS (`1.5`,
   `-0.25`) are byte-identical. A **whole-number float** (`1.0` vs `1`), `-0.0`,
   or an extreme-exponent float can still format differently between the two
@@ -180,6 +261,16 @@ answered `Err`/`null`. Python's `json.loads` was the sole exception —
 where three tiers returned a decode error. The @py body now passes a
 `parse_constant` that raises, so `json_parse` and `json_try_parse` agree
 across tiers (`json_try_parse("NaN")` is `Err` everywhere).
+
+A **number past the Float range** (`1e400`, or an integer literal so large
+its float conversion overflows) is refused the same way on every tier
+(issue #3465): `serde_json` errors on it, and the @py body's `parse_float`/
+`parse_int` hooks and the @ts parser's `num()` both fail the parse, so
+`json_try_parse("1e400")` is `Err` on py, ts and rust alike. Before, py and
+ts decoded it to the signed infinity while rust refused the document, so the
+same input read on two tiers gave two different program states. Numbers
+inside the Float range still parse (py/ts keep an integer literal exact,
+matching item 311's bigint rule); only the unrepresentable ones are refused.
 
 A **string** escape has the mirror hazard, and there three of the four tiers
 were wrong. RFC 8259 §7 lets a string spell a code point as `\uXXXX`, and a

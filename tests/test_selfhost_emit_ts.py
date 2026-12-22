@@ -98,6 +98,7 @@ section), temporal expressions and the canonical ABI. These remain explicit
 source-backed boundaries rather than implied full compiler parity.
 """
 
+import copy
 import importlib.util
 import shutil
 import subprocess
@@ -123,6 +124,7 @@ CORPUS_DIR = ROOT / "tests" / "fixtures" / "emit_ts_corpus"
 CORPUS = [
     "arith.rvl",       # bounded int/int32, division/modulo, comparisons, unary
     "local_reserved_names.rvl",  # locals named BigInt/revlI64/undefined (issue #3431)
+    "case_global_names.rvl",  # ADT case named like a JS global (issue #3404)
     "int_inline_2904.rvl",  # inline Int bound test in fn/test bodies, call in arrows and arms (issue #2904)
     "bitwise.rvl",  # Int32 bitwise & | ^ << >> and unary ~ (item 366, item 391 self-host port)
     "strings.rvl",     # the stdlib string builtins and `${…}` interpolation
@@ -340,6 +342,9 @@ CORPUS = [
     # imported name, a helper or the scaffolding, renamed one rung up at the
     # declaration and at every read (`mangle_module`).
     "module_name_family.rvl",
+    # issue #3611: `decode`/`encode` hand the runtime codec the record/variant
+    # table their type reaches; an emitter oracle outside the census directories
+    "../../noncensus_corpus/codec_decode_encode.rvl",
 ]
 
 def _load_reference_emit():
@@ -400,6 +405,92 @@ def test_selfhosted_ts_emitter_is_byte_identical(emitted, reference, rel):
         f"self-hosted TS emitter diverged from the reference on {rel}\n"
         f"--- lengths ref={len(want)} got={len(got)} ---"
     )
+
+
+def _legacy_assert_ir(ir, *, keep_file, keep_line):
+    """A pre-#3499 IR: assert steps carry no `source`, and maybe no position."""
+    variant = copy.deepcopy(ir)
+
+    def walk(node):
+        if isinstance(node, dict):
+            if node.get("step") == "assert":
+                node.pop("source", None)
+                if not keep_file:
+                    node.pop("file", None)
+                if not keep_line:
+                    node.pop("line", None)
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    walk(variant)
+    return variant
+
+
+@pytest.mark.parametrize("keep_file,keep_line", [
+    (True, False), (False, True), (False, False),
+])
+def test_pre_3499_ir_keeps_the_old_assert_message(emitted, reference, keep_file, keep_line):
+    """A document built before the provenance keys still emits its old text.
+
+    The reference supports it, and the port mirrors the fallback; the corpus
+    cannot produce such an IR because current lowering always stamps the keys.
+    """
+    ir = compile_files([str(CORPUS_DIR / "branch_edges.rvl")])
+    legacy = _legacy_assert_ir(ir, keep_file=keep_file, keep_line=keep_line)
+    want = reference.emit(legacy)
+    got = emitted["emit_ts_src"](legacy)
+    assert got == want
+
+
+# issue #3513: every shape of a `&&` chain operand, in a plain test body and in
+# a lifecycle body. An equality, an ordering (Int and Str) and a bare Bool each
+# name themselves under the chain; the chain crosses a line in both bodies.
+ASSERT_CHAIN_SRC = """service Ping { fn ping() -> Int }
+component P provides p: Ping {
+  provide p { fn ping() = 1 }
+}
+fn one() -> Int { return 1 }
+fn check(n: Int) {
+  assert n == 1 && n < 2
+}
+test "plain" {
+  let n = one()
+  let s = "x"
+  let ok = n == 1
+  assert (ok && n == 1) &&
+    n < 2 && s < "y" && s != "z"
+  assert ok
+  assert n >= 1
+  check(n)
+}
+lifecycle test "probe" {
+  load P
+  let n = call p.ping()
+  assert n > 0 && n == 1 &&
+    n < 2
+  assert n > 0
+}
+"""
+
+
+def test_assert_chain_operands_agree(emitted, reference):
+    ir = compile_source(ASSERT_CHAIN_SRC, "chain_3513.rvl")
+    want = reference.emit(ir)
+    # the reference renders each shape this case is here for
+    chain = 'chain_3513.rvl:13: assert (ok && n == 1) && n < 2 && s < \\"y\\" && s != \\"z\\"'
+    for operand, matcher in (("ok", "toBeTruthy()"), ("n == 1", "toBe(true)"),
+                             ("n < 2", "toBeTruthy()"), ('s < \\"y\\"', "toBeTruthy()"),
+                             ('s != \\"z\\"', "toBe(false)")):
+        lines = [ln for ln in want.splitlines()
+                 if f'"{chain}\\n  failed: {operand}"' in ln]
+        assert len(lines) == 1 and lines[0].rstrip(" }").endswith(matcher), (operand, lines)
+    assert 'expect(revlStrCmp($revl_l, $revl_r) < 0, ' in want
+    assert '"chain_3513.rvl:22: assert n > 0 && n == 1 && n < 2\\n  failed: n < 2"' in want
+    assert '"chain_3513.rvl:7: assert n == 1 && n < 2\\n  failed: n < 2"' in want
+    assert emitted["emit_ts_src"](ir) == want
 
 
 # Issue #2384: a namespaced provision key with no collision. The reference
@@ -526,6 +617,45 @@ def test_a_reserved_service_key_is_refused_by_name(emitted, reference):
     for where in ("Then.then", "Logger.logger", "Ctor.constructor"):
         assert f"<<UNSUPPORTED-RESERVED-SERVICE-KEY:{where}>>" in got
     assert got.count("<<UNSUPPORTED-RESERVED-SERVICE-KEY:") == 3
+
+
+def test_a_provider_capture_named_ctx_ladders_like_the_reference(emitted, reference):
+    """Issue #3573: a capture named `ctx` is bound by the frontend as `ctx_`;
+    the local ladder must take the scaffolding (`EMITTER_RESERVED`) rung too, so
+    both emitters declare `const ctx__` and read `ctx__` — byte-identical."""
+    source = """
+fn seed() -> Int {
+  return 0
+}
+
+service Store {
+  fn get(key: Str) -> Opt[Int]
+  emission fn put(key: Str, value: Int)
+}
+
+component Ledger provides store: Store {
+  let ctx = effect Map.new() undo ctx.drop()
+
+  provide store {
+    fn get(key) = ctx.get(key)
+    fn put(key, value) {
+      effect ctx.insert(key, value)
+      undo   ctx.remove(key)
+    }
+  }
+}
+"""
+    ir = compile_source(source, "capture_ctx_3573.rvl")
+    want = reference.emit(ir)
+    assert "const ctx__ = host.Map.new()" in want
+    assert "return ctx__.get(key)" in want
+    got = emitted["emit_ts_src"](ir)
+    assert got == want
+    # the same document with a non-scaffolding capture name is unchanged
+    ir2 = compile_source(source.replace("let ctx", "let cfg").replace("undo ctx", "undo cfg")
+                         .replace("ctx.get", "cfg.get").replace("ctx.insert", "cfg.insert")
+                         .replace("ctx.remove", "cfg.remove"), "capture_cfg.rvl")
+    assert emitted["emit_ts_src"](ir2) == reference.emit(ir2)
 
 
 def test_an_ordinary_service_key_carries_no_reserved_marker(

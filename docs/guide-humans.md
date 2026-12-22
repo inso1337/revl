@@ -267,6 +267,7 @@ below; the exhaustive per-command flag reference is
 |---|---|---|
 | `revl compile FILES` | parse → check → link → IR (`-o OUT`, `--json-diagnostics`) | [commands-reference.md](commands-reference.md#revl-compile) · [backend-ir-v1.md](backend-ir-v1.md) |
 | `revl explain CODE` | what a diagnostic code guarantees and how to fix it | [commands-reference.md](commands-reference.md#revl-explain) · [why-traces.md](why-traces.md) |
+| `revl context FILES` | the service declarations a component may call and must provide, with no bodies (`--component`, `--budget`, `--json`) | [commands-reference.md](commands-reference.md#revl-context) · [context.md](context.md) |
 | `revl idiom` | the minimal admitted example of one construct and the rules that make it correct | [commands-reference.md](commands-reference.md#revl-idiom) |
 | `revl grammar` | the language surface, sized for a prompt (`--prompt` prints the full pinnable grammar, `--format lark\|gbnf\|ebnf` a grammar derived from the parser for constrained decoding) | [commands-reference.md](commands-reference.md#revl-grammar) · [syntax-2.0.md](syntax-2.0.md) |
 | `revl doctor` | diagnose each backend tier, runtime and dependency (OK/WARN/MISSING + version), then smoke-test every available tier (`--json`, `--no-smoke`, `--smoke-timeout`) | [commands-reference.md](commands-reference.md#revl-doctor) |
@@ -297,6 +298,7 @@ below; the exhaustive per-command flag reference is
 | `revl query emitted-between --timeline F --from X --to Y` | which emissions crossed between two steps of a recorded run | [queries.md](queries.md) |
 | `revl query touched COMPONENT` | everything a component touched (`--trace` lifecycle JSONL, `--timeline` replay recording) | [queries.md](queries.md) |
 | `revl fmt FILES` | canonical formatting (IR-equivalence gated); `--migrate` rewrites 1.x `$`, `--check` for CI | [fmt.md](fmt.md) |
+| `revl split FILES --from FILE --decls A,B` | read-only report of a module split: the closure that must move together, the `use` lines the new module takes, and the names that would collide (`--json`) | [commands-reference.md](commands-reference.md#revl-split) |
 | `revl docs gen\|check FILES` | write or verify the behavior comment block derived from the IR above each component: effect summary, capability requirements, realm placement, extern surface and the IR digest; `check` refuses a stale block | [commands-reference.md](commands-reference.md#revl-docs) |
 | `revl test FILES` | run `test`/`prop test`/`fault test`/`lifecycle test` blocks; `--backend {py,ts,rust,java,wasm,go,all}`, `--sweep` fault sweep, `--list` to collect without running, `--filter PATTERN` to select by name | [prop-test.md](prop-test.md) · [fault-tests.md](fault-tests.md) |
 | `revl quarantine FILES [--service NAME] [--policy POLICY]` | grade a candidate with the gauntlet, then run its lifecycle + fault battery inside the wasm sandbox where an escape is a trap | [quarantine-tier.md](quarantine-tier.md) |

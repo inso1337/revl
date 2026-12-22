@@ -1,0 +1,46 @@
+type ApiError = { status: Int, code: Str, message: Str }
+type Item = { id: Str, name: Str }
+type NewItem = { name: Str }
+
+service ItemStore {
+  fn get(id: Str) -> Opt[Item]
+  fn size() -> Int
+  emission[store] fn create(row: Item)
+}
+
+service ItemsApi {
+  route get "/items/{id}"
+  fn get_item(id: Str) -> Result[Item, ApiError]
+
+  route post "/items"
+  emission[store] fn create_item(item: NewItem) -> Result[Item, ApiError]
+}
+
+component MemoryItemStore provides store: ItemStore {
+  let rows = effect Map.new() undo rows.drop()
+
+  provide store {
+    fn get(id) = rows.get(id)
+    fn size() = rows.size()
+    fn create(row) {
+      effect rows.insert(row.id, row)
+      undo   rows.remove(row.id)
+    }
+  }
+}
+
+component ItemsHttp requires store: ItemStore provides items_api: ItemsApi {
+  provide items_api {
+    fn get_item(id) {
+      return match store.get(id) {
+        Some(i) => Ok(i),
+        None    => Err({ status: 404, code: "not_found", message: "no item with that id" }),
+      }
+    }
+    fn create_item(item) {
+      let row = { id: "item-" + store.size().to_str(), name: item.name }
+      emit store.create(row)
+      return Ok(row)
+    }
+  }
+}

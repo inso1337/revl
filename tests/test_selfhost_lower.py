@@ -73,6 +73,7 @@ import contextlib
 import importlib.util
 import random
 import re
+import signal
 import sys
 import time
 import types
@@ -211,6 +212,11 @@ def _classify(e: RevlError) -> str:
     census can see the measured false-admit gap; see the block at the end of
     this function. Anything still unrecognised is OUT-OF-SLICE."""
     if e.code in ("G4", "A1"):
+        return e.code
+    # issue #3439: a type written on an acquisition binding that does not name
+    # what the acquisition makes. The gate spells every sentence byte for byte
+    # (`ea_verdict` in selfhost/lower.rvl), so the code is a claim of agreement.
+    if e.code == "EFFECT_ANNOTATION":
         return e.code
     m = e.message
     # ---- issues #2224, #2275, #2309, #2334: folded names ------------------
@@ -485,6 +491,14 @@ def _classify(e: RevlError) -> str:
             or ("acquire extern `" in m and "must declare `undo`" in m)
             or "cannot declare `undo`" in m):
         return "G4"
+    # issue #2971 / #3613: a `reaches [...]` claim may not omit the extern's own
+    # declared `emission[X]`/`witnessed[X]` scope — the one fact the compiler
+    # holds about an opaque host body. Code-less in the reference
+    # (`_lower_externs`); the gate now spells the sentence byte for byte
+    # (selfhost/lower.rvl's `ext_reach_scope_verdict`), so naming it here turns
+    # a parked divergence into a measured agreement.
+    if "declares a `reaches [...]` that omits" in m:
+        return "G4"
     # ---- the self-host TYPE LAYER (docs/design/457, slice T0; item 429) -----
     # The reference's type layer refuses a program the gate has no phase for, so
     # `admit_src` waves it through. Every such refusal used to fall here to
@@ -560,11 +574,17 @@ def _classify(e: RevlError) -> str:
             # `if`/`while`/`for` body. Code-less; the gate spells it byte for
             # byte (selfhost/lower.rvl's effect-statement section).
             or ("a teardown-registering step (`effect`/`let-effect`/`await`) "
-                "is not allowed inside a provide-method ") in m):
+                "is not allowed inside a provide-method ") in m
+            # issue #3339: the `verified effect` half of the same rule.
+            or ("a `verified effect` is not allowed inside a provide-method "
+                "`if`/`while`/`for` body") in m):
         return "T1"
     if ("is not a case of" in m
             or "record update names" in m
             or "record destructuring requires a record" in m
+            # issue #3592: the unknown-field arm, now that the gate ports it
+            # for structural, nominal and applied-generic records alike.
+            or "record destructuring names" in m
             or "type alias cycle" in m
             # all four of `_DIVIDES_BY`, not only `mod`: `div_trunc`,
             # `div_floor` and `div_euclid` draw the identical sentence and were
@@ -1740,6 +1760,24 @@ fn f(r: R) -> Int {
     # The accepting twins of the G1 read rows in REJECTED_PROGRAMS. Each names
     # one member of `callables` or one binder, and a rule that missed any of
     # them would refuse a program the reference admits.
+    # issue #3657 accepting twin: per-scope G1 admits each provide method's OWN
+    # binding, so the same name bound in both methods is admitted on both
+    # engines.
+    ("a name bound in both provide methods", """service Pair { fn first() -> Int
+               fn second() -> Int }
+component Holder provides pair: Pair {
+  provide pair {
+    fn first() {
+      let tmp = 1
+      return tmp
+    }
+    fn second() {
+      let tmp = 2
+      return tmp
+    }
+  }
+}
+"""),
     ("every callable universe member read by name", """
 type Shape = Circle | Square
 extern pure fn ext(n: Int) -> Int = @py { return n }
@@ -1864,6 +1902,16 @@ fn f() -> Int {
   return x
 }
 """),
+    # issue #3592: the applied generic instantiates (`Box[Int]` is `{v: Int}`),
+    # so its real field binds and the field type flows.
+    ("record destructuring of a generic record, real field", """
+type Box[T] = { v: T }
+
+fn f(b: Box[Int]) -> Int {
+  let { v } = b
+  return v + 1
+}
+"""),
     # ---- a scoped extern crossing a provide-method boundary (issue #1240) --
     # The documents this corpus did NOT have. `emit_caps_reach` seeded a
     # boundary-crossing extern with its own NAME, so `emission[db]` implemented
@@ -1944,6 +1992,22 @@ component Supervisor requires net: Kv provides sup: Sup {
     ("item 309: the checked-in deferred idempotent fixture",
      (ROOT / "tests" / "fixtures" /
       "extern_idempotent_deferred.rvl").read_text(encoding="utf-8")),
+    # issue #3479: a parameter / `let` / arrow parameter named like a `deferred`
+    # extern is that binding, not a read of the extern — admitted on both
+    # engines (the reference's `bound` test, now ported to the gate's dfr walk).
+    ("a parameter named like a deferred extern shadows it", """
+extern emission deferred fn deliver(sink: Str, msg: Str) = @py { return }
+
+fn f(deliver: Int) -> Int { return deliver }
+"""),
+    ("a let binding named like a deferred extern shadows it", """
+extern emission deferred fn deliver(sink: Str, msg: Str) = @py { return }
+
+fn f() -> Int {
+  let deliver = 2
+  return deliver
+}
+"""),
     ("item 309: a bare idempotent emission", _IDEM.format(mods="idempotent")),
     ("item 309: a keyed idempotent emission",
      _IDEM.format(mods="idempotent(key: id)")),
@@ -1994,6 +2058,16 @@ component Supervisor requires net: Kv provides sup: Sup {
 # reference's own text is the ground truth. Several are the documented
 # `expected error` of a checked-in rejection fixture.
 REJECTED_PROGRAMS = [
+    # issue #3479: a bare deferred-extern value read in a fn body is still G4 —
+    # the shadowing fix only excuses a name the body BINDS at the read.
+    ("a bare deferred value read in a fn body", """
+extern emission deferred fn deliver(sink: Str, msg: Str) = @py { return }
+
+fn k() -> Int {
+  let g = deliver
+  return 0
+}
+""", "G4"),
     # ---- issue #1728: an unbound realm placeholder ---------------------------
     # The reference binds `realm(?<name>)` before lowering and refuses an
     # unbound one by name; the gate takes no bindings, so it refuses every one,
@@ -2394,6 +2468,35 @@ component C provides s: S {
 service S { fn go() -> Int }
 component C requires d: D provides s: S {
   provide s { fn go() { let x = d   return 0 } }
+}
+""", "G1"),
+    # issue #3657: G1 is PER SCOPE for provide methods — a method sees its own
+    # parameters and locals plus the activation bindings made before its
+    # `provide` block, never a sibling method's. A local bound in `first` and
+    # read in `second` is the same `is not a declared requirement of` refusal
+    # the reference draws; a parameter of one method read in another is the
+    # same. The accepting twin (bound in BOTH methods) is in ACCEPTED_PROGRAMS.
+    ("g1 name bound in one provide method read in another", """service Pair { fn first() -> Int
+               fn second() -> Int }
+component Holder provides pair: Pair {
+  provide pair {
+    fn first() {
+      let tmp = 1
+      return tmp
+    }
+    fn second() {
+      return tmp
+    }
+  }
+}
+""", "G1"),
+    ("g1 parameter of one provide method read in another", """service Pair { fn first(x: Int) -> Int
+               fn second() -> Int }
+component Holder provides pair: Pair {
+  provide pair {
+    fn first(x) { return x }
+    fn second() { return x }
+  }
 }
 """, "G1"),
     # G1 bare-value in a SETUP body. The reference resolves a bare head the
@@ -2812,14 +2915,14 @@ component C requires kv: Kv {
          "      undo store.remove(id)\n"
          "      effect store.insert(id, (store.get(id) ?? []).push(msg))"),
      "G4"),
-    ("g4 2640: a same-key effect nested under if is refused before G4",
+    ("g4 2640: a same-key effect nested under if breaks the append proof",
      _APPEND2640.replace(
          "      effect store.insert(id, (store.get(id) ?? []).push(msg))",
          "      if (msg != \"\") {\n"
          "        effect store.insert(id, [\"between\"]) undo store.remove(id)\n"
          "      }\n"
          "      effect store.insert(id, (store.get(id) ?? []).push(msg))"),
-     "T1"),
+     "G4"),
     ("g4 host acquire in a component-reachable fn body",
      _fixture("g4_fn_body_host_acquire"), "G4"),
     # the same rule at the two positions no checked-in fixture occupies
@@ -3605,6 +3708,33 @@ type Status = Active | Retired
 fn f(s: Status) -> Int {
   let { a } = s
   return 1
+}
+""", "TYPE"),
+    # issue #3592: the unknown-field arm, for a nominal record, a structural
+    # record and an APPLIED GENERIC (the reference resolved the field table by
+    # the full spelling `Box[Int]`, which is not a declared name, so it used
+    # to admit these).
+    ("record destructuring of a nominal record naming a missing field", """
+type P = { x: Int }
+
+fn f(p: P) -> Int {
+  let { zz } = p
+  return 0
+}
+""", "TYPE"),
+    ("record destructuring of a structural record naming a missing field", """
+fn f() -> Int {
+  let r = { x: 1 }
+  let { q } = r
+  return 0
+}
+""", "TYPE"),
+    ("record destructuring of a generic record naming a missing field", """
+type Box[T] = { v: T }
+
+fn f(b: Box[Int]) -> Int {
+  let { z } = b
+  return 0
 }
 """, "TYPE"),
     # ---- the `a host emission` reach label (issue #1254) -------------------
@@ -4498,8 +4628,10 @@ def test_provided_variant_exhaustiveness_matches_reference(admit, name, src):
     _agree(admit, src)
 
 
-# Issue #2981: the `event` field case, whose two refusals differ in tag (see
-# the test below), so it is held to both pinned verdicts instead of `_agree`.
+# Issue #2981: the `event` field case. Since issue #3396 the gate runs the
+# event-contract check itself, so both trees refuse it with the SAME G4 wire;
+# before that, the gate could only reach the T1 exhaustiveness refusal one
+# phase later, and the two verdicts differed in tag.
 PROVIDED_VARIANT_EVENT_FIELD_2981 = """event Voted(key: id) { id: Str, a: Aggregate[Str] }
 
 fn settle(v: Voted) -> Str {
@@ -4512,10 +4644,13 @@ fn settle(v: Voted) -> Str {
 
 
 def _assert_event_field_verdicts_2981(admit, src):
+    # issue #3396: the gate now refuses with the reference's G4 wire, so full
+    # agreement holds (before, the gate's only verdict here was the T1
+    # exhaustiveness refusal, one phase later).
     assert _ref(src) == ("G4", "`event Voted` reaches `Aggregate[Str]`, which "
                          "has no JSON-Schema derivation, so its delivered "
                          "items cannot be checked against a schema")
-    assert admit(src) == "T1|non-exhaustive match: missing case `Agreed`"
+    _agree(admit, src)
 
 
 def test_provided_variant_event_field_seeds_the_gate_fail_closed(admit):
@@ -4523,11 +4658,10 @@ def test_provided_variant_event_field_seeds_the_gate_fail_closed(admit):
     seeds from, because its parser adds every event to `program.type_decls`.
 
     The reference refuses this program on G4 (no JSON-Schema derivation for
-    `Aggregate[Str]`), a check the gate does not run; the gate refuses it on
-    the missing `Agreed` case only because its provided-type walk reads event
-    fields. Without that arm the gate admits a program the reference refuses.
+    `Aggregate[Str]`); since issue #3396 the gate runs that same check and
+    refuses with the same G4 wire, ahead of the exhaustiveness phase. Before
+    #3396 the gate could only reach the missing-`Agreed` T1 refusal.
     """
-    # `_agree` cannot hold: both refuse, under different tags (G4 vs T1).
     _assert_event_field_verdicts_2981(admit, PROVIDED_VARIANT_EVENT_FIELD_2981)
 
 
@@ -4600,6 +4734,31 @@ component Layers requires layer: Layer provides layer: Layer {
     assert _ref_all(src) == [(11, "ROUTE")]
     _agree(admit, src)
 
+def test_issue_3481_a_later_route_keeps_the_refused_router(admit):
+    """A router refused for an unknown strategy still carries its later route,
+    so neither side fabricates a G3 self-cycle for the second key."""
+    src = """service Layer { fn told(what: Str) -> Str }
+service Other { fn ping() -> Str }
+component Flat provides layer: Layer, other: Other {
+  isolate layer in realm("flat")
+  isolate other in realm("flat")
+  provide layer { fn told(what) = "flat:" + what }
+  provide other { fn ping() = "flat" }
+}
+component Deep provides layer: Layer, other: Other {
+  isolate layer in realm("deep")
+  isolate other in realm("deep")
+  provide layer { fn told(what) = "deep:" + what }
+  provide other { fn ping() = "deep" }
+}
+component Layers requires layer: Layer, other: Other provides layer: Layer, other: Other {
+  isolate layer in realms("flat", "deep") strategy(all)
+  isolate other in realms("flat", "deep")
+}
+"""
+    assert _ref_all(src) == [(16, "ROUTE")]
+    _agree(admit, src)
+
 
 # Parse refusals the gate spells in the reference's words. They cannot be
 # `REJECTED_PROGRAMS` rows: `_classify` files a parse error as "OUT:<message>"
@@ -4608,27 +4767,34 @@ component Layers requires layer: Layer provides layer: Layer {
 # statement grammar ported the reference's `type_` rule (issue #2396).
 PARSE_REFUSED_PROGRAMS = [
     ("issue 2396: a return arrow with no type", "fn f() -> { }"),
-    # the gate's host-body skip stepped over the clause and admitted it
-    ("issue 2705: a spec on an extern",
-     "extern pure fn f(x: Int) -> Int ensures result == x = @py { return x }"),
-    ("issue 2705: a spec on a service operation",
-     "service Ops { fn f(x: Int) -> Int ensures result == x }"),
-    ("issue 2705: a spec on a provided method",
-     "service Ops { fn f(x: Int) -> Int }\n"
-     "component C provides s: Ops {\n"
-     "  provide s { fn f(x) ensures result == x { return x } }\n"
-     "}"),
+    ("issue 2469: a config field type that is a structural record",
+     "component C { config { h: { a: List[{ c: Int, b: (Str) -> Str }] } } }"),
 ]
 
 
-def test_an_unclassified_extern_with_a_spec_is_refused_as_unclassified(admit):
-    """Issue #2705: the reference reads an extern's classification before its
-    signature, so a spec on an unclassified extern is the G8 refusal, not the
-    spec one."""
-    src = "extern fn f(x: Int) -> Int ensures result == x = @py { return x }"
-    ref_tag, ref_msg = _ref(src)
-    assert ref_tag == "G8", (ref_tag, ref_msg)
-    assert admit(src) == f"G8|{ref_msg}"
+# There is no pytest-timeout in this environment, and the gate is pure emitted
+# Python, so a SIGALRM interrupts a regressed infinite loop and fails the test
+# instead of hanging the suite. Issue 2469 is the reason this exists: a config
+# field's unread type (-1) used to rewind the field walk into the block it was
+# reading, forever.
+@contextlib.contextmanager
+def _bounded(seconds: int):
+    if not hasattr(signal, "SIGALRM"):
+        yield
+        return
+
+    def fire(signum, frame):
+        raise AssertionError(
+            f"the self-host gate did not return within {seconds}s (issue 2469: "
+            "an unread config field type must be refused, not re-walked)")
+
+    old = signal.signal(signal.SIGALRM, fire)
+    signal.alarm(seconds)
+    try:
+        yield
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, old)
 
 
 @pytest.mark.parametrize("case", PARSE_REFUSED_PROGRAMS,
@@ -4638,7 +4804,38 @@ def test_parse_refused_programs_agree(admit, case):
     ref_tag, ref_msg = _ref(src)
     assert ref_tag == "OUT:" + ref_msg, \
         f"corpus bug: the reference does not refuse {name} at parse time"
-    assert admit(src) == "BAD|" + ref_msg
+    with _bounded(20):
+        assert admit(src) == "BAD|" + ref_msg
+
+# #3401, #3446: the reference has no `_lower_pure_expr` arm for an `emit`, so a
+# module fn holding one in a brace body is refused. The gate used to read the
+# body as ordinary statements and admit it.
+_EMIT_IN_FN_BODY_PROGRAMS = [
+    ("returned emit",
+     "fn f(x: Int) -> Int { return emit x }"),
+    ("let-bound emit",
+     "fn f(x: Int) -> Int {\n  let y = emit x\n  return y\n}"),
+    ("emit statement",
+     "fn f(x: Int) -> Int {\n  emit x\n  return x\n}"),
+    ("let-bound emission call (#3446)",
+     "service Bus { emission fn send(n: Int) -> Int }\n"
+     "fn f(n: Int) -> Int {\n"
+     "  let x = emit bus.send(n)\n"
+     "  return n\n"
+     "}"),
+]
+
+
+@pytest.mark.parametrize("case", _EMIT_IN_FN_BODY_PROGRAMS,
+                         ids=[n for n, _ in _EMIT_IN_FN_BODY_PROGRAMS])
+def test_an_emit_in_a_module_fn_body_is_refused(admit, case):
+    name, src = case
+    ref_tag, ref_msg = _ref(src)
+    assert ref_tag == "OUT:" + ref_msg, \
+        f"corpus bug: the reference does not refuse {name} while lowering"
+    assert ref_msg == "unexpected expression in fn body", (name, ref_msg)
+    assert admit(src) == "BAD|" + ref_msg, name
+
 
 
 @pytest.mark.parametrize("binding", ["let", "var"])
@@ -7196,6 +7393,40 @@ def test_oracle_b_handoff_state_compatibility(admit_ambient, name, running,
     assert got == _ref_ambient(incoming, running, replacing=replacing), name
 
 
+#: A hand-off whose state type is a NOMINAL record: the spelling is the same on
+#: both sides and only the declaration behind the name differs. The reference
+#: resolves each spelling against its own version's declarations
+#: (`admission._handoff_compatible`); the wire carries the running spelling
+#: alone, so the gate has no running declaration to resolve it against.
+_H_NOMINAL_OLD = _h_comp("Store", "St", extra="type St = { a: Int }\n")
+_H_NOMINAL_NEW = _h_comp("Store", "St", extra="type St = { a: Int, b: Int }\n")
+
+
+def test_handoff_nominal_record_unchanged_agrees(admit_ambient):
+    """The control for the divergence below: the same record on both sides
+    admits on the gate and on the reference."""
+    assert _gate_ambient(admit_ambient, _H_NOMINAL_OLD, _H_NOMINAL_OLD,
+                         replacing=("Store",)) == ""
+    assert _ref_ambient(_H_NOMINAL_OLD, _H_NOMINAL_OLD,
+                        replacing=("Store",)) == ""
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="KNOWN DIVERGENCE: the self-host gate compares hand-off SPELLINGS "
+           "only. `C=k:T` carries the running spelling and no declaration, so "
+           "a nominal record whose declaration changed under the same name "
+           "admits here while the reference refuses it. Closing it needs the "
+           "running declarations on the wire (a new row kind) and the "
+           "incoming declarations read off the text.")
+def test_handoff_nominal_record_changed_is_refused_like_the_reference(
+        admit_ambient):
+    ref = _ref_ambient(_H_NOMINAL_NEW, _H_NOMINAL_OLD, replacing=("Store",))
+    assert ref.startswith("G2|state hand-off on `db` differs"), ref
+    assert _gate_ambient(admit_ambient, _H_NOMINAL_NEW, _H_NOMINAL_OLD,
+                         replacing=("Store",)) == ref
+
+
 def test_manifest_wire_renders_the_handoff_row():
     """`C=k:T` rides with its component, after that component's requirement and
     route rows and ahead of the service block: it is a per-component COMPOSITION
@@ -7708,6 +7939,33 @@ def test_the_call_and_signature_layer_reaches_a_module_fn_body(admit):
         # `Map.empty()` takes none
         ('fn f() -> Map[Str, Int] { return Map.empty("k") }\n',
          "TYPE|`Map.empty()` takes no arguments, 1 given"),
+    ]
+    for src, expected in cases:
+        ref_tag, ref_msg = _ref(src)
+        assert f"{ref_tag}|{ref_msg}" == expected, f"the probe drifted:\n{src}"
+        assert admit(src) == expected, src
+
+
+def test_index_of_takes_an_optional_start_index(admit):
+    """Issue #3512: `indexOf(v, from)` is the one builtin row with an optional
+    trailing argument. The twin admits it on a Str and on a List receiver,
+    refuses a non-Int start index, a Bytes receiver and a third argument, each
+    with the reference's text."""
+    for ok in ('fn f(s: Str, i: Int) -> Int { return s.indexOf(".", i + 1) }\n',
+               "fn f(xs: List[Int], i: Int) -> Int { return xs.indexOf(1, i) }\n",
+               'fn f(s: Str) -> Int { return s.indexOf(".") }\n'):
+        assert _ref(ok) == ("", ""), ok
+        assert admit(ok) == "", ok
+    cases = [
+        ('fn f(s: Str) -> Int { return s.indexOf("a", "b") }\n',
+         "T1|builtin `indexOf` argument expects `Int`, got `Str`"),
+        ("fn f(b: Bytes) -> Int { return b.indexOf(1, 0) }\n",
+         "T1|builtin `indexOf` takes a start index only on a Str or List "
+         "receiver, got `Bytes`"),
+        ('fn f(s: Str) -> Int { return s.indexOf("a", 1, 2) }\n',
+         "TYPE|builtin `indexOf` takes 1 or 2 argument(s), 3 given"),
+        ("fn f(s: Str) -> Int { return s.indexOf() }\n",
+         "TYPE|builtin `indexOf` takes 1 or 2 argument(s), 0 given"),
     ]
     for src, expected in cases:
         ref_tag, ref_msg = _ref(src)
@@ -8930,6 +9188,20 @@ component D provides r: R {
 # neither form, because the parse stopped before every later stage, the match
 # totality check included. Both are read now, and the verdict comes from the
 # stage the reference reaches.
+# ---- issue #3342: a `handoff <key>: Map[K, V]` types the component's one Map --
+def _handoff_map_3342(put_ty: str = "Str", state: str | None = "Map[Str, Int]",
+                      get_ret: str = "Int", get_body: str = 'm.get("k") ?? 0',
+                      extra: str = "",
+                      plus_body: str = '(m.get("k") ?? 0) + 1') -> str:
+    handoff = f"  handoff k: {state}\n" if state else ""
+    return (f"service K {{ emission fn put(v: {put_ty})\n"
+            f"  fn get() -> {get_ret}\n  fn plus() -> Int }}\n"
+            f"component C provides k: K {{\n{handoff}"
+            "  let m = effect Map.new() undo m.drop()\n"
+            f"{extra}  provide k {{\n"
+            '    fn put(v) { effect m.insert("k", v) undo m.remove("k") }\n'
+            f"    fn get() = {get_body}\n"
+            f"    fn plus() = {plus_body}\n  }}\n}}\n")
 
 GATE_3107_ADMITTED = [
     ("shorthand", "fn twice(x: Int) -> Int = x * 2\n"),
@@ -8942,6 +9214,30 @@ GATE_3107_ADMITTED = [
     ("verified_before_an_ordinary_fn",
      "verified fn one() -> Int { return 1 }\n"
      "fn two() -> Int { return 2 }\n"),
+]
+
+_HANDOFF_MAP_3342 = [
+    ("wrong_value", _handoff_map_3342(), "T1"),
+    ("wrong_read", _handoff_map_3342(put_ty="Int", get_ret="Str",
+                                     get_body='m.get("k") ?? "none"'), "T1"),
+    ("wrong_key", _handoff_map_3342(put_ty="Int", state="Map[Int, Int]",
+                                    get_body="m.get(1) ?? 0"), "T1"),
+    ("wrong_get_key", _handoff_map_3342(put_ty="Int",
+                                        get_body="m.get(1) ?? 0"), "T1"),
+    ("activation_insert", _handoff_map_3342(
+        put_ty="Int",
+        extra='  effect m.insert("seed", "x") undo m.remove("seed")\n'), "T1"),
+    ("declared", _handoff_map_3342(put_ty="Int"), ""),
+    ("no_handoff", _handoff_map_3342(state=None), ""),
+    ("two_maps", _handoff_map_3342(
+        extra="  let n = effect Map.new() undo n.drop()\n"), ""),
+    # K and V are checked with qualifiers erased, as every other type is
+    ("secret_value", _handoff_map_3342(
+        put_ty="Secret[Str]", state="Map[Str, Secret[Str]]",
+        get_ret="Int", get_body="0", plus_body="1"), ""),
+    ("plain_into_secret", _handoff_map_3342(
+        put_ty="Int", state="Map[Str, Secret[Str]]",
+        get_ret="Opt[Secret[Str]]", get_body='m.get("k")', plus_body="1"), "T1"),
 ]
 
 
@@ -9082,7 +9378,7 @@ def test_provided_variant_exhaustiveness_in_the_3107_spellings(admit, name, src)
     _verified_2981(PROVIDED_VARIANT_EVENT_FIELD_2981),
 ], ids=["shorthand", "verified"])
 def test_provided_variant_event_field_in_the_3107_spellings(admit, src):
-    # `_agree` cannot hold: both refuse, under different tags (G4 vs T1).
+    # since #3396 both refuse with the same G4 wire: `_agree` holds.
     _assert_event_field_verdicts_2981(admit, src)
 
 
@@ -9199,7 +9495,7 @@ GATE_3107_LOUD_REFUSALS: dict[str, tuple[str, str]] = {
         "recursion (verified totality, syntax-2.0 §7)"),
     "endorse_before_verified": (
         "endorse[web] verified fn f(n: Int) -> Int = n\n",
-        "BAD|unexpected token at top level"),
+        "BAD|expected a top-level declaration, found 'endorse'"),
     "verified_before_endorse": (
         "verified endorse[web] fn f(n: Int) -> Int = n\n",
         "BAD|unexpected declaration"),
@@ -9257,3 +9553,340 @@ def test_an_annotated_provide_method_let_is_checked_as_the_reference_checks_it(
         "  }\n"
         "}\n")
     _agree(admit, src)
+@pytest.mark.parametrize("case", _HANDOFF_MAP_3342,
+                         ids=[n for n, _, _ in _HANDOFF_MAP_3342])
+def test_handoff_typed_map_agrees_3342(admit, case):
+    name, src, tag = case
+    assert _ref(src)[0] == tag, f"corpus bug: {name}"
+    _agree(admit, src)
+
+
+# ---------------------------------------------------------------- issue #3439
+#
+# A type written on an acquisition binding is held to what the acquisition
+# makes (`lower._check_effect_annotation`, `ea_verdict` in the gate). Before
+# the change the reference refused every annotation at parse while the gate
+# typed the binding by it: `: Map` was admitted by the gate and refused by the
+# reference, `: Str` drew a gate T1 on `m.drop()`.
+
+def _ea_counter(bind: str) -> str:
+    return ("service Counter { fn value() -> Int }\n"
+            "component Worker provides counter: Counter {\n"
+            f"  {bind}\n"
+            "  provide counter { fn value() -> Int { return 0 } }\n"
+            "}\n")
+
+
+_EA_SPAWN = ("service Task { fn go() -> Int }\n"
+             "service Sup { fn run() -> Int }\n"
+             "component Worker provides task: Task "
+             "{ provide task { fn go() { return 0 } } }\n")
+_EA_SPAWN_ACT = _EA_SPAWN + (
+    "component Supervisor provides sup: Sup {\n"
+    "  let wANN = effect spawn Worker with { } undo w.dispose()\n"
+    "  provide sup { fn run() { return 0 } }\n"
+    "}\n")
+_EA_SPAWN_METHOD = _EA_SPAWN + (
+    "component Supervisor provides sup: Sup {\n"
+    "  provide sup { fn run() { let wANN = effect spawn Worker with { } "
+    "undo w.dispose()\n"
+    "                           return 0 } }\n"
+    "}\n")
+_EA_SUBSCRIBE = (
+    "service Sink { emission fn write(v: Str) -> Int }\n"
+    "component C requires sink: Sink {\n"
+    "  let src = effect Stream.source() undo src.close()\n"
+    "  let subANN = subscribe src undo sub.close()\n"
+    "  every o in sub { emit sink.write(o) }\n"
+    "}\n")
+_EA_SUBSCRIBE_REQ = (
+    "event Ord(key: id) { id: Str, n: Int }\n"
+    "service Sink { emission fn write(v: Str) -> Int }\n"
+    "component C requires feed: Stream[Ord], other: Stream[Ord], sink: Sink {\n"
+    "  let subANN = subscribe HEAD undo sub.close()\n"
+    "  every o in sub { emit sink.write(o.id) }\n"
+    "}\n")
+_EA_CAS = (
+    "service Shelf { fn put(k: Str, v: Str) -> Bool }\n"
+    "component Store provides sh: Shelf {\n"
+    "  let m = effect Map.new() undo m.drop()\n"
+    "  provide sh { fn put(k, v) {\n"
+    "    let okANN = effect m.insert_if_absent(k, v) undo m.remove(k)\n"
+    "    return ok\n"
+    "  } }\n"
+    "}\n")
+
+_EA_EXTERN = (
+    "type Handle = { fd: Int }\n"
+    "extern acquire fn open_h(n: Int) -> Handle undo release_h(result) "
+    "= @py { return {\"fd\": n} }\n"
+    "extern local fn release_h(h: Handle) -> Unit = @py { return None }\n"
+    "service Counter { fn value() -> Int }\n"
+    "component Worker provides counter: Counter {\n"
+    "  let hANN = effect open_h(1) undo release_h(h)\n"
+    "  provide counter { fn value() -> Int { return 0 } }\n"
+    "}\n")
+
+
+_EA_REQ = (
+    "type S = Str\n"
+    "service Kv { fn get(k: Str) -> RET }\n"
+    "service Counter { fn value() -> Int }\n"
+    "component Worker requires kv: Kv provides counter: Counter {\n"
+    "  let rANN = effect kv.get(\"a\") undo kv.get(\"b\")\n"
+    "  provide counter { fn value() -> Int { return 0 } }\n"
+    "}\n")
+
+
+def _ea(template: str, ann: str) -> str:
+    return template.replace("ANN", ann)
+
+
+_EA = "EFFECT_ANNOTATION"
+_EFFECT_ANNOTATION_3439 = [
+    ("map family", _ea_counter("let m: Map = effect Map.new() undo m.drop()"), ""),
+    ("pool family",
+     _ea_counter('let p: Pool = effect Pool.open("db", 4) undo p.close()'), ""),
+    ("wrong family", _ea_counter("let m: Str = effect Map.new() undo m.drop()"), _EA),
+    ("another host family",
+     _ea_counter('let p: Job = effect Pool.open("db", 4) undo p.close()'), _EA),
+    ("type arguments on a host map",
+     _ea_counter("let m: Map[Str, Int] = effect Map.new() undo m.drop()"), _EA),
+    ("the block form",
+     _ea_counter("let m: Str = effect {\n    let n = 1\n    Map.new()\n"
+                 "  } undo m.drop()"), _EA),
+    ("spawn names the component", _ea(_EA_SPAWN_ACT, ": Worker"), ""),
+    ("spawn wrong family", _ea(_EA_SPAWN_ACT, ": Task"), _EA),
+    ("spawn with type arguments", _ea(_EA_SPAWN_ACT, ": Worker[Int]"), _EA),
+    ("method spawn names the component", _ea(_EA_SPAWN_METHOD, ": Worker"), ""),
+    ("method spawn wrong family", _ea(_EA_SPAWN_METHOD, ": Task"), _EA),
+    ("subscription as a stream", _ea(_EA_SUBSCRIBE, ": Stream"), ""),
+    ("subscription as its internal family", _ea(_EA_SUBSCRIBE, ": Subscription"),
+     _EA),
+    ("subscription with an unknown element",
+     _ea(_EA_SUBSCRIBE, ": Stream[Str, Active]"), _EA),
+    ("required stream, its element",
+     _ea(_EA_SUBSCRIBE_REQ, ": Stream[Ord, Active]").replace("HEAD", "feed.take(5)"), ""),
+    ("required stream through filter, its element",
+     _ea(_EA_SUBSCRIBE_REQ, ": Stream[Ord, Active]")
+     .replace("HEAD", "feed.filter(o => o.n > 1)"), ""),
+    ("required stream, written without spaces",
+     _ea(_EA_SUBSCRIBE_REQ, ": Stream[Ord,Active]").replace("HEAD", "feed.take(5)"), ""),
+    ("required stream, another element",
+     _ea(_EA_SUBSCRIBE_REQ, ": Stream[Str, Active]").replace("HEAD", "feed.take(5)"), _EA),
+    ("required stream, no state index",
+     _ea(_EA_SUBSCRIBE_REQ, ": Stream[Ord]").replace("HEAD", "feed.take(5)"), _EA),
+    ("required stream, internal family",
+     _ea(_EA_SUBSCRIBE_REQ, ": Subscription").replace("HEAD", "feed.take(5)"), _EA),
+    ("required stream through map, element unknown",
+     _ea(_EA_SUBSCRIBE_REQ, ": Stream[Ord, Active]").replace("HEAD", "feed.map(o => o.id)"),
+     _EA),
+    ("compare-and-set result", _ea(_EA_CAS, ": Bool"), ""),
+    ("compare-and-set wrong result", _ea(_EA_CAS, ": Int"), _EA),
+    ("an extern's declared return", _ea(_EA_EXTERN, ": Handle"), ""),
+    ("not an extern's declared return", _ea(_EA_EXTERN, ": Str"), _EA),
+    # the reference compares the annotation with its aliases erased
+    ("an alias of an extern's return",
+     "type H = Handle\n" + _ea(_EA_EXTERN, ": H"), ""),
+    ("an alias of a requirement's return",
+     _ea(_EA_REQ, ": S").replace("RET", "Str"), ""),
+    ("a requirement returning an alias",
+     _ea(_EA_REQ, ": Str").replace("RET", "S"), ""),
+    ("a requirement returning an alias, another type",
+     _ea(_EA_REQ, ": Int").replace("RET", "S"), _EA),
+    # the family is the call's head, whatever the verb
+    ("a job started with a verb off its surface",
+     _ea_counter('let j: Job = effect Job.start("x") undo j.run("y")'), ""),
+]
+
+
+@pytest.mark.parametrize("case", _EFFECT_ANNOTATION_3439,
+                         ids=[n for n, _, _ in _EFFECT_ANNOTATION_3439])
+def test_effect_annotation_agrees_3439(admit, case):
+    name, src, tag = case
+    assert _ref(src)[0] == tag, f"corpus bug: {name}"
+    _agree(admit, src)
+
+
+# ---------------------------------------------------------------- issue #3406
+#
+# Two parse-stage gaps between the gate and the reference. A spec scan over a
+# whole service (or provide block) named the spec refusal even when the reference
+# stopped earlier on an unrelated parse error; and every `extern local` was
+# refused, though the reference admits one.
+
+def _same_parse_refusal(admit, src: str) -> None:
+    """The reference refuses at parse (a code-less error) and the gate answers
+    BAD with the same sentence."""
+    ref_tag, ref_msg = _ref(src)
+    assert ref_tag.startswith("OUT:"), ref_tag
+    assert admit(src) == "BAD|" + ref_msg
+
+
+_SPEC_SVC_OK = ("service Ops {\n  fn a(x: Int) -> Int\n"
+                "  fn f(x: Int) -> Int ensures result == x\n}\n")
+_SPEC_SVC_UNTYPED = ("service Ops {\n  fn a(x Int) -> Int\n"
+                     "  fn f(x: Int) -> Int ensures result == x\n}\n")
+_SPEC_SVC_BAD_RET = ("service Ops {\n  fn a(x: Int) ->\n"
+                     "  fn f(x: Int) -> Int ensures result == x\n}\n")
+_SPEC_PROV = ("service Ops { fn m(x: Int) -> Int }\n"
+              "component C provides ops: Ops { provide ops {\n"
+              "{first}\n"
+              "  fn m(x: Int) -> Int ensures result == x { return x }\n"
+              "} }\n")
+
+
+def test_a_service_spec_is_named_only_when_no_earlier_operation_is_malformed(admit):
+    """The spec message is the reference's FIRST refusal only when every
+    operation before the one carrying `ensures` parses. An earlier operation
+    with an untyped parameter or a broken return type stops the reference there,
+    so the gate must not name the spec; it still refuses the program."""
+    spec = "a spec (`ensures`) is only supported on a top-level `fn`, not on a service operation"
+    ref_tag, ref_msg = _ref(_SPEC_SVC_OK)
+    assert ref_msg == spec, ref_msg
+    _same_parse_refusal(admit, _SPEC_SVC_OK)
+    _same_parse_refusal(
+        admit, "service Ops {\n  fn f(x: Int) -> Int ensures result == x\n}\n")
+    for src in (_SPEC_SVC_UNTYPED, _SPEC_SVC_BAD_RET):
+        ref_msg = _ref(src)[1]
+        assert ref_msg and ref_msg != spec, ref_msg
+        got = admit(src)
+        assert got.startswith("BAD|"), got
+        assert spec not in got, got
+
+
+def test_a_provided_method_spec_is_named_only_when_no_earlier_method_is_malformed(admit):
+    spec = "a spec (`ensures`) is only supported on a top-level `fn`, not on a provided method"
+    ok = _SPEC_PROV.replace("{first}", "  fn m(x: Int) -> Int { return x }")
+    untyped = _SPEC_PROV.replace("{first}", "  fn m(x) { return x }")
+    bad = _SPEC_PROV.replace("{first}", "  fn m(x: ) -> Int { return x }")
+    for src in (ok, untyped):
+        assert _ref(src)[1] == spec
+        _same_parse_refusal(admit, src)
+    ref_msg = _ref(bad)[1]
+    assert ref_msg and ref_msg != spec, ref_msg
+    got = admit(bad)
+    assert got.startswith("BAD|") and spec not in got, got
+
+
+_LOCAL = 'extern local fn record(p: Str) -> Unit = @py { return None }\n'
+_LOCAL_SETTLED = ('extern pure fn settled() -> Unit = @py { return None }\n')
+_LOCAL_JOURNAL = ('service Journal { fn append(n: Str) -> Unit }\n'
+                  'component W provides j: Journal {\n'
+                  '  provide j { fn append(n) = record("r") }\n}\n')
+
+_LOCAL_ADMITTED = [
+    ("a local extern alone", _LOCAL),
+    ("an async local extern",
+     'extern local async fn record(p: Str) -> Unit = @py { return None }\n'),
+    ("an async local extern called from a fn",
+     'extern local async fn record(p: Str) -> Unit = @py { return None }\n'
+     "fn go(x: Str) -> Unit { return record(x) }\n"),
+    ("a fn calling it", _LOCAL + "fn go(x: Str) -> Unit { return record(x) }\n"),
+    ("a provide method calling it", _LOCAL + _LOCAL_JOURNAL),
+    ("a cached pure fn that does not reach it",
+     _LOCAL + "fn go(x: Str) -> Int cache pure { return 1 }\n"),
+    ("`local` as an ordinary name",
+     "fn local(x: Int) -> Int { return x }\n"
+     "fn g() -> Int { let local = 1\n return local }\n"),
+]
+
+
+@pytest.mark.parametrize("name,src", _LOCAL_ADMITTED,
+                         ids=[n for n, _ in _LOCAL_ADMITTED])
+def test_an_extern_local_is_admitted_as_the_reference_admits_it(admit, name, src):
+    assert _ref(src) == ("", ""), name
+    assert admit(src) == "", name
+
+
+_LOCAL_REFUSED = [
+    ("undo", _LOCAL_SETTLED
+     + 'extern local fn record(p: Str) -> Unit undo settled()'
+       ' = @py { return None }\n'),
+    ("compensate", _LOCAL_SETTLED
+     + 'extern local fn record(p: Str) -> Unit compensate settled()'
+       ' = @py { return None }\n'),
+    ("an effect of its plain call with no undo",
+     _LOCAL + "service Journal { fn append(n: Str) -> Int }\n"
+     "component W provides j: Journal {\n"
+     '  provide j { fn append(n) { effect record("r")\n return 1 } }\n}\n'),
+    ("a cached pure fn reaching an async one",
+     'extern local async fn record(p: Str) -> Unit = @py { return None }\n'
+     "fn go(x: Str) -> Unit cache pure { return record(x) }\n"),
+    ("an undo-less effect of an async one",
+     'extern local async fn record(p: Str) -> Unit = @py { return None }\n'
+     "service Journal { fn append(n: Str) -> Int }\n"
+     "component W provides j: Journal {\n"
+     '  provide j { fn append(n) { effect record("r")\n return 1 } }\n}\n'),
+    ("a call with the wrong argument type",
+     _LOCAL + "fn go() -> Unit { return record(1) }\n"),
+    ("a call whose result is read as an Int",
+     _LOCAL + 'fn go() -> Int { return record("x") }\n'),
+    ("a cached pure fn reaching it as a value",
+     _LOCAL + "fn go(x: Str) -> Int cache pure { let f = record\n return 1 }\n"),
+    ("a cached pure fn reaching it directly",
+     _LOCAL + "fn go(x: Str) -> Unit cache pure { record(x) }\n"),
+    ("a cached pure fn reaching it through a helper",
+     _LOCAL + "fn g(x: Str) -> Unit { record(x) }\n"
+     "fn go(x: Str) -> Unit cache pure { g(x) }\n"),
+]
+
+
+@pytest.mark.parametrize("name,src", _LOCAL_REFUSED,
+                         ids=[n for n, _ in _LOCAL_REFUSED])
+def test_an_extern_local_refusal_agrees_with_the_reference(admit, name, src):
+    assert _ref(src)[0] != "", name
+    _agree(admit, src)
+
+
+def test_a_spec_on_a_local_extern_is_named_as_on_any_extern(admit):
+    _same_parse_refusal(admit, "extern local fn record(p: Str) -> Unit ensures true\n")
+
+
+@pytest.mark.parametrize("tail", [
+    "-> Unit requires approval",
+    "-> Unit cache pure",
+])
+def test_a_local_extern_header_clause_the_reference_refuses_stays_refused(admit, tail):
+    src = f"extern local fn record(p: Str) {tail} = @py {{ return None }}\n"
+    assert _ref(src)[0] != ""
+    assert admit(src) != ""
+
+
+@pytest.mark.parametrize("modifier", ["deferred", "idempotent", "[fs]"])
+def test_a_local_extern_with_a_modifier_the_reference_refuses_stays_refused(admit, modifier):
+    """The reference refuses `deferred`, `idempotent` and a capability scope on
+    a `local` extern. The gate does not judge those blocks, so it keeps refusing
+    the declaration at the parse rather than admit what the reference refuses."""
+    sep = "" if modifier.startswith("[") else " "
+    src = (f"extern local{sep}{modifier} fn record(p: Str) -> Unit"
+           " = @py { return None }\n")
+    assert _ref(src)[0] != ""
+    assert admit(src) != ""
+
+
+def test_a_reach_that_omits_the_scope_is_a_known_open_gate_gap(admit):
+    """Issue #3613 (the reference's #2971, PR #3329): a `reaches [...]` clause
+    that omits the extern's own declared `emission[X]`/`witnessed[X]` scope
+    narrows the declaration against itself — the unsound direction — and the
+    reference refuses it with `cap_order.covers_set` naming the omitted scope.
+    The gate now runs the same fold (`cap_covers_set`) and spells the same
+    sentence, so this formerly open gate gap agrees; the covering spellings
+    (`reaches [fs, net]`, `reaches [*]`, no clause at all) stay admitted on both
+    sides."""
+    refused = [
+        'extern emission[fs] fn w(p: Str) -> Int reaches [net] = @py { return 1 }\n',
+        'extern witnessed[fs] fn s(p: Str) -> Int reaches [net] = @py { return 1 }\n',
+        'extern emission[fs] fn w(p: Str) -> Int reaches [] = @py { return 1 }\n',
+    ]
+    for src in refused:
+        assert _ref(src)[0] == "G4", src
+        _agree(admit, src)
+    admitted = [
+        'extern emission[fs] fn w(p: Str) -> Int reaches [fs, net] = @py { return 1 }\n',
+        'extern emission[fs] fn w(p: Str) -> Int reaches [*] = @py { return 1 }\n',
+        'extern emission[fs] fn w(p: Str) -> Int = @py { return 1 }\n',
+    ]
+    for src in admitted:
+        assert _ref(src) == ("", ""), src
+        _agree(admit, src)

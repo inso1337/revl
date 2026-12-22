@@ -138,10 +138,264 @@ extern pure fn json_dumps(v: Any) -> Str = @py {
     import json
     return json.dumps(v)
 }
+  = @ts {
+    const pyFloat = (f: number): string => {
+      if (Number.isNaN(f)) return "nan";
+      if (!Number.isFinite(f)) return f < 0 ? "-inf" : "inf";
+      const [mant, exp] = Math.abs(f).toExponential().split("e");
+      const digits = mant.replace(".", "");
+      const decpt = parseInt(exp, 10) + 1;
+      let body: string;
+      if (decpt <= -4 || decpt > 16) {
+        const x = decpt - 1;
+        body = digits[0] + (digits.length > 1 ? "." + digits.slice(1) : "") + "e" + (x < 0 ? "-" : "+") + String(Math.abs(x)).padStart(2, "0");
+      } else if (decpt <= 0) {
+        body = "0." + "0".repeat(-decpt) + digits;
+      } else if (decpt >= digits.length) {
+        body = digits + "0".repeat(decpt - digits.length) + ".0";
+      } else {
+        body = digits.slice(0, decpt) + "." + digits.slice(decpt);
+      }
+      return f < 0 || Object.is(f, -0) ? "-" + body : body;
+    };
+    const str = (s: string): string => {
+      let o = "\"";
+      for (let i = 0; i < s.length; i++) {
+        const c = s.charCodeAt(i);
+        if (c === 0x22) o += "\\\"";
+        else if (c === 0x5c) o += "\\\\";
+        else if (c === 0x0a) o += "\\n";
+        else if (c === 0x0d) o += "\\r";
+        else if (c === 0x09) o += "\\t";
+        else if (c === 0x08) o += "\\b";
+        else if (c === 0x0c) o += "\\f";
+        else if (c < 0x20 || c > 0x7e) o += "\\u" + c.toString(16).padStart(4, "0");
+        else o += s[i];
+      }
+      return o + "\"";
+    };
+    const dump = (x: any): string => {
+      if (x === null || x === undefined) return "null";
+      if (typeof x === "string") return str(x);
+      if (typeof x === "boolean") return x ? "true" : "false";
+      if (typeof x === "bigint") return x.toString();
+      if (typeof x === "number") return Number.isNaN(x) ? "NaN" : !Number.isFinite(x) ? (x < 0 ? "-Infinity" : "Infinity") : pyFloat(x);
+      if (Array.isArray(x)) return "[" + x.map(dump).join(", ") + "]";
+      return "{" + Object.keys(x).map((k) => str(k) + ": " + dump(x[k])).join(", ") + "}";
+    };
+    return dump(v);
+  }
+  = @rs {
+    fn py_float(f: f64) -> String {
+        if f.is_nan() { return String::from("nan"); }
+        if f.is_infinite() {
+            if f < 0.0 { return String::from("-inf"); }
+            return String::from("inf");
+        }
+        let negative = f.is_sign_negative();
+        let mag = f.abs();
+        let e = format!("{:e}", mag);
+        let (mant, exp_str) = match e.split_once('e') {
+            Some(parts) => parts,
+            None => (e.as_str(), "0"),
+        };
+        let exp: i32 = exp_str.parse().unwrap_or(0);
+        let digits: String = mant.chars().filter(|c| *c != '.').collect();
+        let dv: Vec<char> = digits.chars().collect();
+        let ndigits = dv.len() as i32;
+        let decpt = exp + 1;
+        let body: String;
+        if decpt <= -4 || decpt > 16 {
+            let mut m = String::new();
+            m.push(dv[0]);
+            if dv.len() > 1 {
+                m.push('.');
+                for c in &dv[1..] { m.push(*c); }
+            }
+            let e2 = decpt - 1;
+            let eabs = e2.abs();
+            let edig = if eabs < 10 { format!("0{}", eabs) } else { format!("{}", eabs) };
+            let esign = if e2 < 0 { "-" } else { "+" };
+            body = format!("{}e{}{}", m, esign, edig);
+        } else if decpt <= 0 {
+            let mut m = String::from("0.");
+            for _ in 0..(-decpt) { m.push('0'); }
+            m.push_str(&digits);
+            body = m;
+        } else if decpt >= ndigits {
+            let mut m = digits.clone();
+            for _ in 0..(decpt - ndigits) { m.push('0'); }
+            m.push_str(".0");
+            body = m;
+        } else {
+            let mut m = String::new();
+            for i in 0..decpt { m.push(dv[i as usize]); }
+            m.push('.');
+            for i in decpt..ndigits { m.push(dv[i as usize]); }
+            body = m;
+        }
+        if negative { format!("-{}", body) } else { body }
+    }
+    fn jstr(s: &str) -> String {
+        let mut o = String::from("\"");
+        for ch in s.chars() {
+            let cp = ch as u32;
+            if cp == 0x22 {
+                o.push_str("\\\"");
+            } else if cp == 0x5C {
+                o.push_str("\\\\");
+            } else if cp == 0x0A {
+                o.push_str("\\n");
+            } else if cp == 0x0D {
+                o.push_str("\\r");
+            } else if cp == 0x09 {
+                o.push_str("\\t");
+            } else if cp == 0x08 {
+                o.push_str("\\b");
+            } else if cp == 0x0C {
+                o.push_str("\\f");
+            } else if cp >= 0x20 && cp <= 0x7E {
+                o.push(ch);
+            } else {
+                let mut buf = [0u16; 2];
+                for u in ch.encode_utf16(&mut buf).iter() {
+                    o.push_str(&format!("\\u{:04x}", u));
+                }
+            }
+        }
+        o.push_str("\"");
+        o
+    }
+    fn dump(v: &serde_json::Value) -> String {
+        match v {
+            serde_json::Value::Null => String::from("null"),
+            serde_json::Value::Bool(b) => String::from(if *b { "true" } else { "false" }),
+            serde_json::Value::Number(n) => {
+                if let Some(i) = n.as_i64() {
+                    format!("{}", i)
+                } else if let Some(u) = n.as_u64() {
+                    format!("{}", u)
+                } else if let Some(f) = n.as_f64() {
+                    py_float(f)
+                } else {
+                    String::new()
+                }
+            }
+            serde_json::Value::String(s) => jstr(s),
+            serde_json::Value::Array(a) => {
+                let parts: Vec<String> = a.iter().map(|x| dump(x)).collect();
+                format!("[{}]", parts.join(", "))
+            }
+            serde_json::Value::Object(m) => {
+                let parts: Vec<String> = m.iter().map(|(k, x)| format!("{}: {}", jstr(k), dump(x))).collect();
+                format!("{{{}}}", parts.join(", "))
+            }
+        }
+    }
+    match v.downcast::<serde_json::Value>() {
+        Ok(j) => dump(&*j),
+        Err(_) => String::new(),
+    }
+  }
 // The literal-body host numeral: `_lit` renders an int as `f"{value}L"` and a
 // float as `f"{value}d"`, both `str(value)`. Sourced here so the numeral text is
 // exactly Python's.
 extern pure fn num_str(v: Any) -> Str = @py { return str(v) }
+  = @ts {
+    const pyFloat = (f: number): string => {
+      if (Number.isNaN(f)) return "nan";
+      if (!Number.isFinite(f)) return f < 0 ? "-inf" : "inf";
+      const [mant, exp] = Math.abs(f).toExponential().split("e");
+      const digits = mant.replace(".", "");
+      const decpt = parseInt(exp, 10) + 1;
+      let body: string;
+      if (decpt <= -4 || decpt > 16) {
+        const x = decpt - 1;
+        body = digits[0] + (digits.length > 1 ? "." + digits.slice(1) : "") + "e" + (x < 0 ? "-" : "+") + String(Math.abs(x)).padStart(2, "0");
+      } else if (decpt <= 0) {
+        body = "0." + "0".repeat(-decpt) + digits;
+      } else if (decpt >= digits.length) {
+        body = digits + "0".repeat(decpt - digits.length) + ".0";
+      } else {
+        body = digits.slice(0, decpt) + "." + digits.slice(decpt);
+      }
+      return f < 0 || Object.is(f, -0) ? "-" + body : body;
+    };
+    if (typeof v === "bigint") return v.toString();
+    if (typeof v === "number") return pyFloat(v);
+    if (typeof v === "boolean") return v ? "True" : "False";
+    if (v === null || v === undefined) return "None";
+    return String(v);
+  }
+  = @rs {
+    fn py_float(f: f64) -> String {
+        if f.is_nan() { return String::from("nan"); }
+        if f.is_infinite() {
+            if f < 0.0 { return String::from("-inf"); }
+            return String::from("inf");
+        }
+        let negative = f.is_sign_negative();
+        let mag = f.abs();
+        let e = format!("{:e}", mag);
+        let (mant, exp_str) = match e.split_once('e') {
+            Some(parts) => parts,
+            None => (e.as_str(), "0"),
+        };
+        let exp: i32 = exp_str.parse().unwrap_or(0);
+        let digits: String = mant.chars().filter(|c| *c != '.').collect();
+        let dv: Vec<char> = digits.chars().collect();
+        let ndigits = dv.len() as i32;
+        let decpt = exp + 1;
+        let body: String;
+        if decpt <= -4 || decpt > 16 {
+            let mut m = String::new();
+            m.push(dv[0]);
+            if dv.len() > 1 {
+                m.push('.');
+                for c in &dv[1..] { m.push(*c); }
+            }
+            let e2 = decpt - 1;
+            let eabs = e2.abs();
+            let edig = if eabs < 10 { format!("0{}", eabs) } else { format!("{}", eabs) };
+            let esign = if e2 < 0 { "-" } else { "+" };
+            body = format!("{}e{}{}", m, esign, edig);
+        } else if decpt <= 0 {
+            let mut m = String::from("0.");
+            for _ in 0..(-decpt) { m.push('0'); }
+            m.push_str(&digits);
+            body = m;
+        } else if decpt >= ndigits {
+            let mut m = digits.clone();
+            for _ in 0..(decpt - ndigits) { m.push('0'); }
+            m.push_str(".0");
+            body = m;
+        } else {
+            let mut m = String::new();
+            for i in 0..decpt { m.push(dv[i as usize]); }
+            m.push('.');
+            for i in decpt..ndigits { m.push(dv[i as usize]); }
+            body = m;
+        }
+        if negative { format!("-{}", body) } else { body }
+    }
+    match v.downcast::<serde_json::Value>() {
+        Ok(j) => match &*j {
+            serde_json::Value::Number(n) => {
+                if let Some(i) = n.as_i64() {
+                    format!("{}", i)
+                } else if let Some(u) = n.as_u64() {
+                    format!("{}", u)
+                } else if let Some(f) = n.as_f64() {
+                    py_float(f)
+                } else {
+                    String::new()
+                }
+            }
+            _ => String::new(),
+        },
+        Err(_) => String::new(),
+    }
+  }
 // `_camel` verbatim (item 207 bridges the identical body for rust): a provision
 // key -> its PascalCase struct suffix, `"".join(part.capitalize() for part in
 // name.split("_"))`. The java reference `_camel` IS this python byte-for-byte, so
@@ -150,6 +404,30 @@ extern pure fn num_str(v: Any) -> Str = @py { return str(v) }
 extern pure fn camel(name: Str) -> Str = @py {
     return "".join(part.capitalize() for part in name.split("_"))
 }
+  = @ts {
+    return name.split("_").map((part) => {
+      if (part === "") return "";
+      const first = String.fromCodePoint(part.codePointAt(0) as number);
+      return first.toUpperCase() + part.slice(first.length).toLowerCase();
+    }).join("");
+  }
+  = @rs {
+    let mut out = String::new();
+    for part in name.split('_') {
+        let mut cs = part.chars();
+        if let Some(first) = cs.next() {
+            for uc in first.to_uppercase() {
+                out.push(uc);
+            }
+            for ch in cs {
+                for lc in ch.to_lowercase() {
+                    out.push(lc);
+                }
+            }
+        }
+    }
+    out
+  }
 
 // A real newline (U+000A) as the line SEPARATOR (`"\n".join(out)` in the
 // reference). PURE revl: revl `"..."` carries no escapes, but a backtick
@@ -383,7 +661,10 @@ type Ctx = {
   // those parameters (`pt`) and the return of each non-generic top-level fn
   // (`fret`); see `selector_type_args`.
   gen: Map[Str, Bool], gfns: Map[Str, Bool], pn: Map[Str, Bool],
-  pt: Map[Str, Str], fret: Map[Str, Str]
+  pt: Map[Str, Str], fret: Map[Str, Str],
+  // the generic fns whose every type parameter a parameter binds (`gx`), whose
+  // call javac infers exactly from exact arguments; see `infers_exactly`
+  gx: Map[Str, Bool]
 }
 // A rendered expression: its text AND the running match-temp counter.
 type Rendered = { text: Str, counter: Int }
@@ -458,8 +739,11 @@ fn type_map(name: Str) -> Str {
 fn java_v3_type(tv: Any, boxed: Bool) -> Str {
   if (value_is_null(tv)) { return "void" }
   let raw = value_str(tv)
-  let name = trim(raw)
+  var name = trim(raw)
   if (name == "") { return "Object" }
+  // the checker marks a type parameter inside its own generic fn `?T`; the
+  // Java method declares it as `T` (issue #2325)
+  if (name.startsWith("?")) { name = name.slice(1, name.length()) }
   // item 383 (self-host port): a declared function type `(P, ..) -> R` is NOT
   // lowerable on the Java tier — a Java lambda needs a nominal target type and
   // the JDK's functional interfaces are neither generic over arity nor usable
@@ -808,6 +1092,8 @@ fn v3_builtin(method: Str, target: Str, args: List[Str], recv: Str) -> Str {
   if (method == "div_floor" || method == "div_euclid" || method == "mod") {
     return `<<UNSUPPORTED-int-arith:${method}>>`
   }
+  // `indexOf(v, from)` (issue #3512), `from` clamped in the helper
+  if (method == "indexOf" && args.length() == 2) { return `revlIndexFrom(${target}, ${args[0]}, ${args[1]})` }
   if (method == "indexOf") { return `revlIndexOf(${target}, ${args[0]})` }
   if (method == "split") { return `revlSplit(${target}, ${args[0]})` }
   if (method == "join") { return `revlJoin(${target}, ${args[0]})` }
@@ -990,8 +1276,16 @@ fn infers_exactly(node: Any, ctx: Ctx) -> Bool {
     let callee = value_field(node, "callee")
     var name = ""
     if (node_kind(callee) == "var") { name = value_str(value_field(callee, "name")) }
-    if (has_fn(ctx, name)) { return !bool_get(ctx.gfns, name) }
     let args = value_list(value_field(node, "args"))
+    if (has_fn(ctx, name)) {
+      if (!bool_get(ctx.gfns, name)) { return true }
+      // a generic fn's return type is inferred from its arguments too: exact
+      // only when a parameter binds every type parameter and every argument
+      // infers exactly (issue #2325)
+      if (!bool_get(ctx.gx, name)) { return false }
+      for (a of args) { if (!infers_exactly(a, ctx)) { return false } }
+      return true
+    }
     return name == "Some" && map_get(ctx.ca, name) == "" && args.length() == 1
       && infers_exactly(args[0], ctx)
   }
@@ -1742,7 +2036,15 @@ fn emit_v3_functions(functions: List[Any], ctx: Ctx) -> List[Str] {
       ps = ps.push(`${java_v3_type(value_field(p, "type"), false)} ${ident_binding(value_str(value_field(p, "name")))}`)
     }
     let ret = java_v3_type(value_field(fnode, "returns"), false)
-    lines = lines.push(`public static ${ret} ${name}(${ps.join(", ")}) {`)
+    // issue #2325: a generic fn declares its type parameters
+    var generics = ""
+    let tps = fn_type_params(fnode, ctx.tys)
+    if (tps.length() > 0) {
+      var names = []
+      for (t of tps) { names = names.push(mangle(t)) }
+      generics = `<${names.join(", ")}> `
+    }
+    lines = lines.push(`public static ${generics}${ret} ${name}(${ps.join(", ")}) {`)
     let body = value_list(value_field(fnode, "body"))
     // issue #2325: a parameter name a match arm rebinds is not counted.
     let binds = match_bind_names(value_field(fnode, "body"))
@@ -1820,11 +2122,6 @@ fn build_ctx(ir: Any) -> Ctx {
   var fret: Map[Str, Str] = Map.empty()
   for (fnode of value_list(value_field(ir, "functions"))) {
     fns = fns.set(value_str(value_field(fnode, "name")), true)
-    if (value_list(value_field(fnode, "type_params")).length() > 0) {
-      gfns = gfns.set(value_str(value_field(fnode, "name")), true)
-    } else {
-      fret = fret.set(value_str(value_field(fnode, "name")), value_str(value_field(fnode, "returns")))
-    }
   }
   var gen: Map[Str, Bool] = Map.empty()
   var ca: Map[Str, Str] = Map.empty()
@@ -1866,22 +2163,97 @@ fn build_ctx(ir: Any) -> Ctx {
   }
   var tys: Map[Str, Bool] = Map.empty()
   for (name of value_keys(types)) { tys = tys.set(name, true) }
+  // issue #2325: the generic fns (`gfns`), the ones a parameter binds every
+  // type parameter of (`gx`) and the return of each non-generic fn (`fret`),
+  // read from the derived type parameters so an implicit `T` counts too.
+  var gx: Map[Str, Bool] = Map.empty()
+  for (fnode of value_list(value_field(ir, "functions"))) {
+    let fname = value_str(value_field(fnode, "name"))
+    let tps = fn_type_params(fnode, tys)
+    if (tps.length() > 0) {
+      gfns = gfns.set(fname, true)
+      if (params_bind_all(fnode, tps)) { gx = gx.set(fname, true) }
+    } else {
+      fret = fret.set(fname, value_str(value_field(fnode, "returns")))
+    }
+  }
   return { fns: fns, ca: ca, cp: cp, rbf: rbf, vcases: vcases, rfields: rfields, rn: Map.empty(), tys: tys,
-           gen: gen, gfns: gfns, pn: Map.empty(), pt: Map.empty(), fret: fret }
+           gen: gen, gfns: gfns, pn: Map.empty(), pt: Map.empty(), fret: fret, gx: gx }
+}
+
+// `_JAVA_TYPE_WORD.findall`: the identifier words of a surface type, in order.
+fn type_words(surface: Str) -> List[Str] {
+  var out: List[Str] = []
+  var word = ""
+  var i = 0
+  while (i < surface.length()) {
+    let ch = surface.charAt(i)
+    if (ch != "" && "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_".indexOf(ch) >= 0) {
+      word = word.concat(ch)
+    } else {
+      if (word != "") { out = out.push(word) }
+      word = ""
+    }
+    i = i + 1
+  }
+  if (word != "") { out = out.push(word) }
+  return out
+}
+
+// `_v3_fn_type_params` (issue #2325): the type parameters of a function
+// signature, in first-use order. The IR carries the author's spelling, so the
+// emitter applies the checker's implicit rule (a single-uppercase name no
+// `type` declares is a type parameter); an explicit list rides the IR as
+// `type_params` and is used instead, minus a name no parameter or return
+// mentions.
+fn fn_type_params(fnode: Any, tys: Map[Str, Bool]) -> List[Str] {
+  var surfaces: List[Str] = []
+  for (p of value_list(value_field(fnode, "params"))) { surfaces = surfaces.push(value_str(value_field(p, "type"))) }
+  surfaces = surfaces.push(value_str(value_field(fnode, "returns")))
+  let listed = value_list(value_field(fnode, "type_params"))
+  var found: List[Str] = []
+  if (listed.length() > 0) {
+    var used: List[Str] = []
+    for (surface of surfaces) { used = used.concat(type_words(surface)) }
+    for (t of listed) {
+      if (used.indexOf(value_str(t)) >= 0) { found = found.push(value_str(t)) }
+    }
+    return found
+  }
+  for (surface of surfaces) {
+    for (word of type_words(surface)) {
+      if (word.length() == 1 && "ABCDEFGHIJKLMNOPQRSTUVWXYZ".indexOf(word) >= 0
+          && !bool_get(tys, word) && found.indexOf(word) < 0) {
+        found = found.push(word)
+      }
+    }
+  }
+  return found
+}
+
+// Whether the parameter types mention every one of `tps`: a type parameter only
+// the return mentions is inferred from the call's target, not its arguments.
+fn params_bind_all(fnode: Any, tps: List[Str]) -> Bool {
+  var words: List[Str] = []
+  for (p of value_list(value_field(fnode, "params"))) {
+    words = words.concat(type_words(value_str(value_field(p, "type"))))
+  }
+  for (t of tps) { if (words.indexOf(t) < 0) { return false } }
+  return true
 }
 
 // Swap in a fresh rename map (the component-capture scope for one render); the
 // modern provide-method path threads `{req -> this.req, bind -> this.bind}`.
 fn set_rn(ctx: Ctx, rn: Map[Str, Str]) -> Ctx {
   return { fns: ctx.fns, ca: ctx.ca, cp: ctx.cp, rbf: ctx.rbf, vcases: ctx.vcases, rfields: ctx.rfields, rn: rn, tys: ctx.tys,
-           gen: ctx.gen, gfns: ctx.gfns, pn: ctx.pn, pt: ctx.pt, fret: ctx.fret }
+           gen: ctx.gen, gfns: ctx.gfns, pn: ctx.pn, pt: ctx.pt, fret: ctx.fret, gx: ctx.gx }
 }
 
 // Swap in the parameter names and types of the top-level fn being emitted
 // (issue #2325).
 fn set_pn(ctx: Ctx, pn: Map[Str, Bool], pt: Map[Str, Str]) -> Ctx {
   return { fns: ctx.fns, ca: ctx.ca, cp: ctx.cp, rbf: ctx.rbf, vcases: ctx.vcases, rfields: ctx.rfields, rn: ctx.rn, tys: ctx.tys,
-           gen: ctx.gen, gfns: ctx.gfns, pn: pn, pt: pt, fret: ctx.fret }
+           gen: ctx.gen, gfns: ctx.gfns, pn: pn, pt: pt, fret: ctx.fret, gx: ctx.gx }
 }
 
 // ============================================================ components/services
@@ -2695,7 +3067,7 @@ fn stdlib_block_header() -> List[Str] {
 // The helper group ORDER of `_stdlib_helper_source` (first-declaration order),
 // which is the order `_emit_stdlib_helpers` emits the selected groups in.
 fn stdlib_group_names() -> List[Str] {
-  return ["revlLength", "revlSlice", "revlIndexOf", "revlCharAt", "revlCharCodeAt", "revlConcat", "revlPush", "revlSplit", "revlJoin", "revlRepeat", "revlParseInt", "revlMapSet", "revlMapGet", "revlMapHas", "revlStrCmp", "revlMapRemove", "revlMapKeys", "revlAdd", "revlSub", "revlMul", "revlNeg", "revlToInt32", "revlDivTrunc"]
+  return ["revlLength", "revlSlice", "revlIndexOf", "revlIndexFrom", "revlCharAt", "revlCharCodeAt", "revlConcat", "revlPush", "revlSplit", "revlJoin", "revlRepeat", "revlParseInt", "revlMapSet", "revlMapGet", "revlMapHas", "revlStrCmp", "revlMapRemove", "revlMapKeys", "revlAdd", "revlSub", "revlMul", "revlNeg", "revlToInt32", "revlDivTrunc"]
 }
 
 // Each group VERBATIM (its own leading comment lines ride with it, so a group
@@ -2705,8 +3077,12 @@ fn stdlib_group_lines(name: Str) -> List[Str] {
     return [
       "private static long revlLength(String s) { return s.codePointCount(0, s.length()); }",
       "private static long revlLength(java.util.List<?> xs) { return xs.size(); }",
+      "// A Bytes value is a `byte[]`: its length is the byte count, never the",
+      "// identity text `[B@hash` that `String.valueOf(byte[])` would measure.",
+      "private static long revlLength(byte[] b) { return b.length; }",
       "private static long revlLength(Object x) {",
       "    if (x instanceof java.util.List<?>) { return ((java.util.List<?>) x).size(); }",
+      "    if (x instanceof byte[]) { return ((byte[]) x).length; }",
       "    String s = String.valueOf(x);",
       "    return s.codePointCount(0, s.length());",
       "}",
@@ -2742,6 +3118,23 @@ fn stdlib_group_lines(name: Str) -> List[Str] {
       "    return i < 0 ? -1 : s.codePointCount(0, i);",
       "}",
       "private static <T> long revlIndexOf(java.util.List<T> xs, T v) { return xs.indexOf(v); }",
+    ]
+  }
+  if (name == "revlIndexFrom") {
+    return [
+      "// indexOf(v, from) (issue #3512): `from` is a code-point (Str) or element",
+      "// (List) index clamped into [0, length]; the answer indexes the whole.",
+      "private static long revlIndexFrom(String s, String needle, long from) {",
+      "    int k = (int) Math.min(Math.max(from, 0L), (long) s.codePointCount(0, s.length()));",
+      "    int off = s.offsetByCodePoints(0, k);",
+      "    int i = s.indexOf(needle, off);",
+      "    return i < 0 ? -1 : k + s.codePointCount(off, i);",
+      "}",
+      "private static <T> long revlIndexFrom(java.util.List<T> xs, T v, long from) {",
+      "    int k = (int) Math.min(Math.max(from, 0L), (long) xs.size());",
+      "    int i = xs.subList(k, xs.size()).indexOf(v);",
+      "    return i < 0 ? -1 : k + i;",
+      "}",
     ]
   }
   if (name == "revlCharAt") {

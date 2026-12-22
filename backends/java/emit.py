@@ -1293,6 +1293,10 @@ def _java_v3_type(name: object, *, boxed: bool = False) -> str:
     if not isinstance(name, str) or not name.strip():
         return "Object"
     name = name.strip()
+    if name.startswith("?"):
+        # the checker marks a type parameter inside its own generic fn `?T`
+        # (typecheck `_TPARAM`); the Java method declares it as `T` (issue #2325)
+        name = name[1:]
     _reject_fn_type(name)
     if name in TYPE_MAP:
         java_type = TYPE_MAP[name]
@@ -1642,6 +1646,9 @@ def _v3_builtin(method: object, target: str, args: list[str],
     if method == "mod":
         return f"revlMod({target}, {args[0]})"
     if method == "indexOf":
+        if len(args) == 2:
+            # `indexOf(v, from)` (issue #3512), `from` clamped in the helper
+            return f"revlIndexFrom({target}, {args[0]}, {args[1]})"
         return f"revlIndexOf({target}, {args[0]})"
     if method == "split":
         return f"revlSplit({target}, {args[0]})"
@@ -1704,6 +1711,8 @@ def _v3_builtin(method: object, target: str, args: list[str],
     if method in _JAVA_CHAR_CLASS:
         return ("((java.util.function.Predicate<String>) (_rc) -> "
                 f"{_JAVA_CHAR_CLASS[method]}).test({target})")
+    if method in ("text", "bytes"):
+        raise EmitError(_utf8_pair_refusal(method))
     raise EmitError(f"unknown builtin method {method!r}")
 
 
@@ -1721,8 +1730,12 @@ def _stdlib_helper_source() -> list[str]:
         "// codePointCount/offsetByCodePoints. The List overloads are unchanged.",
         "private static long revlLength(String s) { return s.codePointCount(0, s.length()); }",
         "private static long revlLength(java.util.List<?> xs) { return xs.size(); }",
+        "// A Bytes value is a `byte[]`: its length is the byte count, never the",
+        "// identity text `[B@hash` that `String.valueOf(byte[])` would measure.",
+        "private static long revlLength(byte[] b) { return b.length; }",
         "private static long revlLength(Object x) {",
         "    if (x instanceof java.util.List<?>) { return ((java.util.List<?>) x).size(); }",
+        "    if (x instanceof byte[]) { return ((byte[]) x).length; }",
         "    String s = String.valueOf(x);",
         "    return s.codePointCount(0, s.length());",
         "}",
@@ -1750,6 +1763,19 @@ def _stdlib_helper_source() -> list[str]:
         "    return i < 0 ? -1 : s.codePointCount(0, i);",
         "}",
         "private static <T> long revlIndexOf(java.util.List<T> xs, T v) { return xs.indexOf(v); }",
+        "// indexOf(v, from) (issue #3512): `from` is a code-point (Str) or element",
+        "// (List) index clamped into [0, length]; the answer indexes the whole.",
+        "private static long revlIndexFrom(String s, String needle, long from) {",
+        "    int k = (int) Math.min(Math.max(from, 0L), (long) s.codePointCount(0, s.length()));",
+        "    int off = s.offsetByCodePoints(0, k);",
+        "    int i = s.indexOf(needle, off);",
+        "    return i < 0 ? -1 : k + s.codePointCount(off, i);",
+        "}",
+        "private static <T> long revlIndexFrom(java.util.List<T> xs, T v, long from) {",
+        "    int k = (int) Math.min(Math.max(from, 0L), (long) xs.size());",
+        "    int i = xs.subList(k, xs.size()).indexOf(v);",
+        "    return i < 0 ? -1 : k + i;",
+        "}",
         "// charAt/charCodeAt are Str-only; the index and the returned scalar",
         "// are code points, not UTF-16 units (docs/strings.md). An index",
         "// outside `0 <= i < length()` FAULTS, as it does on every tier",
@@ -2420,6 +2446,64 @@ def _v3_call(
     return f"{callee_s}.apply({', '.join(args)})"
 
 
+def _binop(node: dict, ctx: "_V3Ctx", rename: dict[str, str] | None,
+           env: "_Env | None") -> str:
+    """Render one `bin` node: the binary-operator arm of `_expr`, the one
+    expression renderer of this backend. `ctx`, `rename` and `env` are
+    passed through to the operand renderings."""
+    op = node.get("op")
+    if op == "??":
+        # `a ?? b` (docs/syntax-2.0.md §3.2): `Opt[T]` is
+        # `java.util.Optional<T>` on this tier, so the absent case is
+        # `Optional.empty()`. `orElseGet` keeps `b` lazy — `??` must not
+        # evaluate its right operand when `a` is present, and `orElse`
+        # would evaluate it unconditionally.
+        left_opt = _expr(node["left"], ctx, rename, env)
+        if node["left"].get("kind") not in _V3_POSTFIX_SAFE_KINDS:
+            left_opt = f"({left_opt})"
+        right_opt = _expr(node["right"], ctx, rename, env)
+        return f"{left_opt}.orElseGet(() -> {right_opt})"
+    left = _expr(node["left"], ctx, rename, env)
+    right = _expr(node["right"], ctx, rename, env)
+    if op in ("==", "==="):
+        return f"revlEq({left}, {right})"
+    if op in ("!=", "!=="):
+        return f"!revlEq({left}, {right})"
+    if op == "/" and node.get("operands") in ("Int", "Int32"):
+        # `Int / Int` is TRUE division and yields `Float`
+        # (docs/arithmetic.md: "§0 governs, syntax revl shares with
+        # TypeScript means what TypeScript means"). Java's `/` on two
+        # `long`s is INTEGER division, so falling through to the plain
+        # operator made `1 / 2` be `0.0` here and `0.5` on python,
+        # TypeScript, rust and go. The `/` node already carries `operands`
+        # for exactly this reason, so widen both sides first. That is the
+        # shape rust emits (`(a) as f64 / (b) as f64`) and go emits
+        # (`revlDiv(float64(a), float64(b))`).
+        return f"(((double) ({left})) / ((double) ({right})))"
+    if op in ("+", "-", "*") and node.get("operands") in ("Int", "Int32"):
+        # Int/Int32 overflow traps (docs/arithmetic.md). Math.*Exact throws
+        # ArithmeticException("long overflow"), the JDK's words, so the
+        # helpers re-raise it as revl's own `revl: Int overflow` (#2381),
+        # the text every other hosted tier gives. Each helper has an `int`
+        # overload as well as a `long` one, so an Int32 operand (a Java
+        # `int`) resolves to the 32-bit check and says `revl: Int32 overflow`.
+        helper = {"+": "revlAdd", "-": "revlSub", "*": "revlMul"}[op]
+        return f"{helper}({left}, {right})"
+    if op in ("<", ">", "<=", ">=") and node.get("operands") == "Str":
+        # Java has NO relational operator on `String`: `(a < b)` reached
+        # javac as "bad operand types for binary operator '<'", so a
+        # document that ordered two `Str` values compiled on the frontend
+        # and on five tiers and would not build on this one. `revlStrCmp`
+        # is the code-point order revl promises (docs/strings.md) —
+        # `String.compareTo` would be UTF-16 code-unit order, the same
+        # boundary bug the Map.keys() comparator already avoids.
+        return f"(revlStrCmp({left}, {right}) {op} 0)"
+    java_op = _JAVA_V3_BIN_OPS.get(op)
+    if java_op is None:
+        raise EmitError(f"unsupported binary operator {op!r}")
+    return f"({left} {java_op} {right})"
+
+
 def _expr(
     node: object,
     ctx: "_V3Ctx | None" = None,
@@ -2544,57 +2628,7 @@ def _expr(
         return f"{fn_name}({args})"
 
     if kind == "bin":
-        op = node.get("op")
-        if op == "??":
-            # `a ?? b` (docs/syntax-2.0.md §3.2): `Opt[T]` is
-            # `java.util.Optional<T>` on this tier, so the absent case is
-            # `Optional.empty()`. `orElseGet` keeps `b` lazy — `??` must not
-            # evaluate its right operand when `a` is present, and `orElse`
-            # would evaluate it unconditionally.
-            left_opt = _expr(node["left"], ctx, rename, env)
-            if node["left"].get("kind") not in _V3_POSTFIX_SAFE_KINDS:
-                left_opt = f"({left_opt})"
-            right_opt = _expr(node["right"], ctx, rename, env)
-            return f"{left_opt}.orElseGet(() -> {right_opt})"
-        left = _expr(node["left"], ctx, rename, env)
-        right = _expr(node["right"], ctx, rename, env)
-        if op in ("==", "==="):
-            return f"revlEq({left}, {right})"
-        if op in ("!=", "!=="):
-            return f"!revlEq({left}, {right})"
-        if op == "/" and node.get("operands") in ("Int", "Int32"):
-            # `Int / Int` is TRUE division and yields `Float`
-            # (docs/arithmetic.md: "§0 governs, syntax revl shares with
-            # TypeScript means what TypeScript means"). Java's `/` on two
-            # `long`s is INTEGER division, so falling through to the plain
-            # operator made `1 / 2` be `0.0` here and `0.5` on python,
-            # TypeScript, rust and go. The `/` node already carries `operands`
-            # for exactly this reason, so widen both sides first. That is the
-            # shape rust emits (`(a) as f64 / (b) as f64`) and go emits
-            # (`revlDiv(float64(a), float64(b))`).
-            return f"(((double) ({left})) / ((double) ({right})))"
-        if op in ("+", "-", "*") and node.get("operands") in ("Int", "Int32"):
-            # Int/Int32 overflow traps (docs/arithmetic.md). Math.*Exact throws
-            # ArithmeticException("long overflow"), the JDK's words, so the
-            # helpers re-raise it as revl's own `revl: Int overflow` (#2381),
-            # the text every other hosted tier gives. Each helper has an `int`
-            # overload as well as a `long` one, so an Int32 operand (a Java
-            # `int`) resolves to the 32-bit check and says `revl: Int32 overflow`.
-            helper = {"+": "revlAdd", "-": "revlSub", "*": "revlMul"}[op]
-            return f"{helper}({left}, {right})"
-        if op in ("<", ">", "<=", ">=") and node.get("operands") == "Str":
-            # Java has NO relational operator on `String`: `(a < b)` reached
-            # javac as "bad operand types for binary operator '<'", so a
-            # document that ordered two `Str` values compiled on the frontend
-            # and on five tiers and would not build on this one. `revlStrCmp`
-            # is the code-point order revl promises (docs/strings.md) —
-            # `String.compareTo` would be UTF-16 code-unit order, the same
-            # boundary bug the Map.keys() comparator already avoids.
-            return f"(revlStrCmp({left}, {right}) {op} 0)"
-        java_op = _JAVA_V3_BIN_OPS.get(op)
-        if java_op is None:
-            raise EmitError(f"unsupported binary operator {op!r}")
-        return f"({left} {java_op} {right})"
+        return _binop(node, ctx, rename, env)
 
     if kind == "un":
         operand = _expr(node.get("operand"), ctx, rename, env)
@@ -3015,7 +3049,7 @@ def _selector_type_args(scrutinee: object, owner: str, ctx: _V3Ctx,
                 and callee.get("kind") == "var" else None)
         if name in ctx.function_names and name not in ctx.arrows:
             fn = next(f for f in ctx.functions if f.get("name") == name)
-            if not fn.get("type_params"):
+            if not _v3_fn_type_params(fn, ctx.types):
                 declared = fn.get("returns")
     if not isinstance(declared, str):
         return ""
@@ -3075,11 +3109,20 @@ def _infers_exactly(node: object, ctx: _V3Ctx) -> bool:
     if kind == "call":
         callee = node.get("callee")
         name = callee.get("name") if isinstance(callee, dict) and callee.get("kind") == "var" else None
-        if name in ctx.function_names and name not in ctx.arrows:
-            # a generic fn's return type is inferred from its arguments too
-            return not any(fn.get("name") == name and fn.get("type_params")
-                           for fn in ctx.functions)
         args = node.get("args") or []
+        if name in ctx.function_names and name not in ctx.arrows:
+            fn = next((f for f in ctx.functions if f.get("name") == name), None)
+            tparams = _v3_fn_type_params(fn, ctx.types) if fn else []
+            if not tparams:
+                return True
+            # A generic fn's return type is inferred from its arguments too
+            # (issue #2325): exact only when every type parameter is bound by
+            # a parameter (a return-only `T` infers `Object`) and every
+            # argument infers exactly.
+            bound = {w for p in fn.get("params") or []
+                     for w in _JAVA_TYPE_WORD.findall(str(p.get("type") or ""))}
+            return (all(t in bound for t in tparams)
+                    and all(_infers_exactly(a, ctx) for a in args))
         return (name == "Some" and name not in ctx.case_owners and len(args) == 1
                 and _infers_exactly(args[0], ctx))
     return False
@@ -4367,6 +4410,32 @@ def _has_emission_externs(externs: list) -> bool:
     return any(ext.get("class") == "emission" for ext in externs)
 
 
+def _java_extern_param(ext_name: object, pname: object) -> str:
+    """The Java spelling of a parameter of an extern with an inline `@java`
+    body (issue #3620). The body is host text copied verbatim and names its
+    parameters itself, so they keep their spelling: no `java.lang`/scaffolding
+    rung (a parameter `String` was emitted `String_` while its body read the
+    class `String`). A spelling Java cannot bind as a parameter (a keyword,
+    including the single `_`), or one in the emitter's helper namespace
+    (`_REVL_NAMESPACE_RE`, which the config/secret/journal seams bind inside
+    the same body), cannot keep it, so it is refused at emit naming the
+    extern, the parameter and the tier rather than renamed away from the
+    body's spelling. `java.lang` type names (`String`, `Math`, ...) bind fine
+    as Java parameters and are kept verbatim."""
+    if not isinstance(pname, str) or not _IDENT_RE.match(pname):
+        raise EmitError(
+            f"extern `{ext_name}`: invalid extern parameter identifier: {pname!r}")
+    if pname in _JAVA_RESERVED or pname in ("null", "true", "false") or pname == "_":
+        why = "is a Java keyword or literal"
+    elif _REVL_NAMESPACE_RE.match(pname) is not None:
+        why = "is in the emitter's helper namespace"
+    else:
+        return pname
+    raise EmitError(
+        f"extern `{ext_name}` parameter {pname!r} {why}, so the java tier cannot "
+        "keep the spelling its inline @java body uses: rename the parameter")
+
+
 def _emit_v3_externs(externs: list, journal: bool = False) -> list[str]:
     """`journal` (record mode with components, issue #2345) wraps each
     `extern emission fn` so its durable start record is written first."""
@@ -4378,10 +4447,6 @@ def _emit_v3_externs(externs: list, journal: bool = False) -> list[str]:
         lines.extend(_java_extern_config_constants(externs))
     for ext in externs:
         name = _fn_name(ext.get("name"))
-        params = ", ".join(
-            f"{_java_v3_type(p.get('type'))} {_ident(p.get('name'), 'extern parameter name')}"
-            for p in ext.get("params") or []
-        )
         ret = _java_v3_type(ext.get("returns"))
         bodies = ext.get("bodies") or {}
         if "java" not in bodies:
@@ -4389,6 +4454,13 @@ def _emit_v3_externs(externs: list, journal: bool = False) -> list[str]:
                 f"extern `{name}` has no @java body — not portable to this backend "
                 f"(available: {', '.join(sorted(bodies)) or 'none'})"
             )
+        # issue #3620: an inline @java body spells its parameters by their
+        # source names, so the signature keeps that spelling
+        # (`_java_extern_param` refuses a name Java cannot bind, by name).
+        params = ", ".join(
+            f"{_java_v3_type(p.get('type'))} {_java_extern_param(ext.get('name'), p.get('name'))}"
+            for p in ext.get("params") or []
+        )
         # item 421 F6, the origin end: `taint.py` strips the qualifier before
         # lowering, so `secret_return` is the only surviving record that this
         # extern's declared return was `Secret[T]`. The verbatim @java body
@@ -4398,13 +4470,13 @@ def _emit_v3_externs(externs: list, journal: bool = False) -> list[str]:
         if journal and ext.get("class") == "emission":
             wrapper, name = _journalled_emission(
                 name, params,
-                ", ".join(_ident(p.get("name"), "extern parameter name")
+                ", ".join(_java_extern_param(ext.get("name"), p.get("name"))
                           for p in ext.get("params") or []),
                 ret)
             lines.extend(wrapper)
         if secret_return:
             impl = f"_revl_secret_{name}"
-            forward = ", ".join(_ident(p.get("name"), "extern parameter name")
+            forward = ", ".join(_java_extern_param(ext.get("name"), p.get("name"))
                                 for p in ext.get("params") or [])
             lines.append(f"public static {ret} {name}({params}) {{")
             lines.append(f"    return revlSecretResult({impl}({forward}));")
@@ -4432,6 +4504,38 @@ def _emit_v3_externs(externs: list, journal: bool = False) -> list[str]:
         lines.append("}")
         lines.append("")
     return lines
+
+
+_JAVA_TYPE_WORD = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\b")
+
+
+def _v3_fn_type_params(fn: dict, types: dict) -> list[str]:
+    """The type parameters of a function signature, in first-use order.
+
+    The IR carries the author's spelling (`fn id[T](x: T) -> T` arrives as
+    params typed `T`, with no parameter list), so the emitter applies the
+    checker's implicit rule: a single-uppercase name that no `type` declares
+    is a type parameter. An explicit list (`fn first[Elem](xs: List[Elem])`)
+    rides the IR as `type_params` and is used instead, in declaration order;
+    a listed name no parameter or return mentions is dropped, as nothing at a
+    call could bind it. The go and rust tiers read the same rule (issue #2325).
+    """
+    surfaces = [p.get("type") for p in fn.get("params") or []] + [fn.get("returns")]
+    explicit = fn.get("type_params")
+    if isinstance(explicit, list) and explicit:
+        used = {w for s in surfaces if isinstance(s, str)
+                for w in _JAVA_TYPE_WORD.findall(s)}
+        return [t for t in explicit if isinstance(t, str) and t in used]
+    found: list[str] = []
+    declared = types if isinstance(types, dict) else {}
+    for surface in surfaces:
+        if not isinstance(surface, str):
+            continue
+        for word in _JAVA_TYPE_WORD.findall(surface):
+            if (len(word) == 1 and word.isupper() and word not in declared
+                    and word not in found):
+                found.append(word)
+    return found
 
 
 def _pin_record_targets(body: object, params: object, ret_type: object,
@@ -4710,6 +4814,11 @@ def _emit_v3_functions(functions: list, types: dict, externs: list) -> list[str]
     lines: list[str] = []
     for fn in functions:
         name = _fn_name(fn.get("name"))
+        tparams = _v3_fn_type_params(fn, types)
+        # issue #2325: a generic fn declares its type parameters, so `T` in a
+        # parameter or return names a type javac can resolve
+        generics = (f"<{', '.join(_ident(t, 'type parameter') for t in tparams)}> "
+                    if tparams else "")
         params = ", ".join(
             f"{_java_v3_type(p.get('type'))} {_ident(p.get('name'), 'parameter name')}"
             for p in fn.get("params") or []
@@ -4722,7 +4831,7 @@ def _emit_v3_functions(functions: list, types: dict, externs: list) -> list[str]
                            if p.get("name") in ctx.param_names}
         _pin_value_map_locals(fn.get("body"), fn.get("params"), ctx)
         _pin_record_targets(fn.get("body"), fn.get("params"), fn.get("returns"), ctx)
-        lines.append(f"public static {ret} {name}({params}) {{")
+        lines.append(f"public static {generics}{ret} {name}({params}) {{")
         if not fn.get("body"):
             lines.append("    // (empty body)")
         else:
@@ -10672,6 +10781,34 @@ def _dedup_colour_erased_poly_externs(ir: dict) -> dict:
     return ir
 
 
+
+def _refuse_codec(ir: dict) -> None:
+    """Issue #3611: `decode`/`encode` run on the py and ts tiers. This tier has
+    no codec runtime yet, so it refuses by name rather than emit a call to
+    nothing (the gate reports it as TIER_REFUSED)."""
+    def walk(node):
+        if isinstance(node, dict):
+            if node.get("kind") in ("decode", "encode") and "type" in node \
+                    and "value" in node:
+                return node["kind"]
+            for value in node.values():
+                found = walk(value)
+                if found:
+                    return found
+        elif isinstance(node, list):
+            for value in node:
+                found = walk(value)
+                if found:
+                    return found
+        return None
+
+    for section in ("functions", "tests", "components"):
+        form = walk(ir.get(section) if isinstance(ir, dict) else None)
+        if form:
+            raise EmitError(
+                f"`{form}` is not available on java yet: it runs on the py and "
+                f"ts tiers (docs/stdlib-json.md)")
+
 def emit(ir: dict, package_name: str = "revl", record: bool = False) -> str:
     _check_host_keys(ir)
     """Emit one Java source file for an IR document (ir_version 1, 2, or 3).
@@ -10685,6 +10822,7 @@ def emit(ir: dict, package_name: str = "revl", record: bool = False) -> str:
         raise EmitError("IR document must be a dict")
     ir = _dedup_colour_erased_poly_externs(ir)  # item 388, stage 6
     _refuse_holes(ir)
+    _refuse_codec(ir)
     _refuse_deferred_emissions(ir)
     _refuse_validated_emissions(ir)
 
@@ -10753,9 +10891,15 @@ def _main(argv: list[str]) -> int:
     return 0
 
 
+
+def _utf8_pair_refusal(method: str) -> str:
+    """The by-name refusal for the UTF-8 pair (issue #3540): `Bytes.text()` and
+    `Str.bytes()` lower on py and ts, and this tier says so in one sentence
+    rather than as an unknown builtin."""
+    receiver = "Bytes" if method == "text" else "Str"
+    return (f"`{receiver}.{method}()` does not lower on the java tier; it "
+            f"lowers on py and ts only (issue #3540)")
+
+
 if __name__ == "__main__":
     raise SystemExit(_main(sys.argv))
-
-
-
-

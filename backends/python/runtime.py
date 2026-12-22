@@ -401,6 +401,253 @@ _VALIDATE_MISSING = object()
 
 
 # ---------------------------------------------------------------------------
+# issue #3611: `decode T from v` and `encode v`
+#
+# The codec between a parsed JSON value and a declared type. It reads the
+# shape `type_schema.json_schema_for(T, validated=True)` describes, and so the
+# shape `_json_schema_error` above checks at a `validated` boundary: records
+# closed with every member required, an `Opt` member present and nullable, a
+# variant as `{"tag": ..., "value": ...}`, a `Map[Str, V]` as an object, and
+# `Bytes` as base64 text. Where that check only says yes or no, `decode` also
+# BUILDS the revl value (records as dicts, variant cases from `ctors`, `Bytes`
+# from base64) and, on a refusal, returns the first path that does not fit.
+#
+# `types` is the record/variant table for the nominal types `T` reaches, and
+# `ctors` maps each variant to its case classes. The emitter writes both at the
+# call site from the document's `types` section. The compiler has already
+# refused every type the gate cannot express (and every `Secret` member), so
+# the walk below never meets a `Result`, a non-`Str` map key, a null-ambiguous
+# `Opt` or a cycle.
+#
+# A `DecodeError` names the path, the declared type and the KIND of JSON value
+# found there (`_json_kind`), never the value: a refusal must not carry input
+# text into a log. A map key or an unexpected member name is part of the path,
+# and goes through the same secret scrub the `validated` check applies.
+
+_INT_MIN, _INT_MAX = -(2 ** 63), 2 ** 63 - 1
+_CODEC_SCALARS = frozenset(("Str", "Int", "Float", "Bool", "Bytes", "Unit"))
+
+
+class _DecodeRefusal(Exception):
+    def __init__(self, path: str, expected: str, found: str):
+        super().__init__(path)
+        self.path, self.expected, self.found = path, expected, found
+
+
+def _codec_type(name: str):
+    """`List[Str]` -> ("List", ["Str"]); a bare name -> (name, [])."""
+    if "[" not in name or not name.endswith("]"):
+        return name, []
+    head, _, rest = name.partition("[")
+    args, depth, start = [], 0, 0
+    inner = rest[:-1]
+    for i, ch in enumerate(inner):
+        if ch == "[":
+            depth += 1
+        elif ch == "]":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            args.append(inner[start:i].strip())
+            start = i + 1
+    args.append(inner[start:].strip())
+    return head, args
+
+
+def _json_kind(value) -> str:
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "boolean"
+    if isinstance(value, int):
+        return "integer"
+    if isinstance(value, float):
+        return "number"
+    if isinstance(value, str):
+        return "string"
+    if isinstance(value, list):
+        return "array"
+    if isinstance(value, dict):
+        return "object"
+    return "non-JSON value"
+
+
+def _variant_expected(name: str, spec: dict) -> str:
+    cases = " | ".join(c.get("name", "") for c in spec.get("cases") or [])
+    return f"{name} ({cases})"
+
+
+def _decode_at(value, type_name: str, types: dict, ctors: dict, path: str):
+    head, args = _codec_type(type_name)
+    if type_name == "Str":
+        if isinstance(value, str):
+            return value
+    elif type_name == "Int":
+        if isinstance(value, int) and not isinstance(value, bool):
+            if _INT_MIN <= value <= _INT_MAX:
+                return value
+            raise _DecodeRefusal(path, "Int", "integer out of range")
+    elif type_name == "Float":
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return float(value)
+    elif type_name == "Bool":
+        if isinstance(value, bool):
+            return value
+    elif type_name == "Unit":
+        if value is None:
+            return None
+    elif type_name == "Bytes":
+        if isinstance(value, str):
+            import base64
+            import binascii
+            try:
+                return base64.b64decode(value.encode("ascii"), validate=True)
+            except (binascii.Error, UnicodeEncodeError, ValueError):
+                raise _DecodeRefusal(path, "Bytes (base64)", "string") from None
+        raise _DecodeRefusal(path, "Bytes (base64)", _json_kind(value))
+    elif head == "Opt" and args:
+        if value is None:
+            return None
+        if value is _VALIDATE_MISSING:
+            raise _DecodeRefusal(path, f"{type_name} (null for None)", "missing")
+        try:
+            return _decode_at(value, args[0], types, ctors, path)
+        except _DecodeRefusal as refusal:
+            if refusal.path == path:
+                raise _DecodeRefusal(path, f"{type_name} (null for None)",
+                                     refusal.found) from None
+            raise
+    elif head == "List" and args:
+        if isinstance(value, list):
+            return [_decode_at(item, args[0], types, ctors, f"{path}[{i}]")
+                    for i, item in enumerate(value)]
+    elif head == "Map" and len(args) == 2:
+        if isinstance(value, dict):
+            # entries are checked in sorted key order, so the FIRST error is
+            # the same on every tier (a JS object lists integer-like keys
+            # first); the value keeps the document's order
+            decoded = {key: _decode_at(value[key], args[1], types, ctors,
+                                       f"{path}.{_json_schema_key(key)}")
+                       for key in sorted(value)}
+            return {key: decoded[key] for key in value}
+    else:
+        spec = types.get(type_name) or {}
+        if spec.get("kind") == "record":
+            if isinstance(value, dict):
+                fields = spec.get("fields") or {}
+                # an extra member is reported in sorted key order, then the
+                # declared members in declared order (the same on every tier)
+                for key in sorted(value):
+                    item = value[key]
+                    if key not in fields:
+                        raise _DecodeRefusal(
+                            f"{path}.{_json_schema_key(key)}",
+                            f"no such member ({type_name} is closed)",
+                            _json_kind(item))
+                out = {}
+                for field, ftype in fields.items():
+                    item = value.get(field, _VALIDATE_MISSING)
+                    if item is _VALIDATE_MISSING and _codec_type(ftype)[0] != "Opt":
+                        raise _DecodeRefusal(f"{path}.{field}", ftype, "missing")
+                    out[field] = _decode_at(item, ftype, types, ctors,
+                                            f"{path}.{field}")
+                return out
+        elif spec.get("kind") == "variant":
+            expected = _variant_expected(type_name, spec)
+            if isinstance(value, dict):
+                if "tag" not in value:
+                    raise _DecodeRefusal(f"{path}.tag", expected, "missing")
+                tag = value["tag"]
+                case = next((c for c in spec.get("cases") or []
+                             if c.get("name") == tag), None)
+                if case is None:
+                    raise _DecodeRefusal(
+                        f"{path}.tag", expected,
+                        "unknown case" if isinstance(tag, str) else _json_kind(tag))
+                payload = case.get("payload")
+                for key in sorted(value):
+                    item = value[key]
+                    if key == "tag" or (key == "value" and payload):
+                        continue
+                    raise _DecodeRefusal(
+                        f"{path}.{_json_schema_key(key)}",
+                        f"no such member ({type_name}.{tag} is closed)",
+                        _json_kind(item))
+                ctor = (ctors.get(type_name) or {}).get(tag)
+                if payload:
+                    if "value" not in value:
+                        raise _DecodeRefusal(f"{path}.value", payload, "missing")
+                    inner = _decode_at(value["value"], payload, types, ctors,
+                                       f"{path}.value")
+                    return ctor(inner)
+                return ctor()
+            raise _DecodeRefusal(path, expected, _json_kind(value))
+        if value is _VALIDATE_MISSING:
+            raise _DecodeRefusal(path, type_name, "missing")
+        raise _DecodeRefusal(path, type_name, _json_kind(value))
+    if value is _VALIDATE_MISSING:
+        raise _DecodeRefusal(path, type_name, "missing")
+    raise _DecodeRefusal(path, type_name, _json_kind(value))
+
+
+def decode_value(value, type_name: str, types: dict, ctors: dict):
+    """`decode T from v`: `Ok(<the revl value>)`, or `Err(<DecodeError>)` with
+    the first path that does not fit `type_name`."""
+    try:
+        return Ok(_decode_at(value, type_name, types or {}, ctors or {}, "$"))
+    except _DecodeRefusal as refusal:
+        return Err({"path": refusal.path, "expected": refusal.expected,
+                    "found": refusal.found})
+    except RecursionError:
+        return Err({"path": "$", "expected": type_name,
+                    "found": "value nested too deeply"})
+
+
+def _encode_at(value, type_name: str, types: dict, ctors: dict):
+    head, args = _codec_type(type_name)
+    if type_name in _CODEC_SCALARS:
+        if type_name == "Bytes":
+            import base64
+            return base64.b64encode(bytes(value)).decode("ascii")
+        if type_name == "Unit":
+            return None
+        if type_name == "Float":
+            return float(value)
+        return value
+    if head == "Opt" and args:
+        return None if value is None else _encode_at(value, args[0], types, ctors)
+    if head == "List" and args:
+        return [_encode_at(item, args[0], types, ctors) for item in value]
+    if head == "Map" and len(args) == 2:
+        return {key: _encode_at(item, args[1], types, ctors)
+                for key, item in value.items()}
+    spec = types.get(type_name) or {}
+    if spec.get("kind") == "record":
+        def field_of(name):
+            return value[name] if isinstance(value, dict) else getattr(value, name)
+        return {field: _encode_at(field_of(field), ftype, types, ctors)
+                for field, ftype in (spec.get("fields") or {}).items()}
+    if spec.get("kind") == "variant":
+        classes = ctors.get(type_name) or {}
+        for case in spec.get("cases") or []:
+            name = case.get("name")
+            cls = classes.get(name)
+            if cls is not None and isinstance(value, cls):
+                if case.get("payload"):
+                    return {"tag": name,
+                            "value": _encode_at(value.value, case["payload"],
+                                                types, ctors)}
+                return {"tag": name}
+        raise TypeError(f"encode: a value that is no case of {type_name}")
+    raise TypeError(f"encode: no JSON shape for {type_name}")
+
+
+def encode_value(value, type_name: str, types: dict, ctors: dict):
+    """`encode v`: the plain JSON value `decode` of `type_name` accepts, with
+    every record member present (`None` as `null`) in declaration order."""
+    return _encode_at(value, type_name, types or {}, ctors or {})
+
+
+# ---------------------------------------------------------------------------
 # item 513 slice 2: the provider seam
 # (docs/design/542-grammar-constrained-decoding.md, §9)
 #
@@ -523,10 +770,10 @@ def grammar_honoured_error(value, schema, path: str = "$"):
     escaping are already gone and no recogniser can see them. What is NOT gone is
     member order, because Python preserves a JSON object's key order on load --
     and member order is exactly the thing the GBNF derivation pins (§5) and the
-    thing item 257's validator is blind to. So this check is precisely the DELTA
-    between the two derivations, which makes it the only part worth checking
-    separately: everything else the grammar says about a value, the validator has
-    already said.
+    thing item 257's validator is blind to. Closure and member presence are not
+    part of the delta: the validator requires every declared member and refuses
+    an undeclared one (issue #3196). So the value-observable addition here is
+    member ORDER, which makes it the part worth checking separately.
 
     It is therefore necessary and not sufficient, and §9.5 says so plainly rather
     than letting "the grammar was honoured" read as a proof.
@@ -600,12 +847,15 @@ def _grammar_claim_error(value, schema, grammar):
         # describe member order, and refusing a provider that honoured exactly
         # what it was handed is the false reject §5 forbids.
         #
-        # There is still a residue, and missing it would have been fail-open.
-        # The artifact the provider was handed is the WIRE schema, which is
-        # strictly tighter than the schema item 257 validates against: it closes
-        # the nested objects 257 leaves open and requires every member. So a
-        # json-schema claim is judged against the artifact that was actually
-        # handed over, not against the looser one the validator uses. §10.3.
+        # The claim is judged against the artifact the provider was actually
+        # handed: the WIRE schema, not the (nullable-spelled) schema item 257
+        # validates against. When this seam landed the wire schema was strictly
+        # tighter than the validator's, closing nested records 257 left open, so
+        # skipping this check would have been fail-open. Issue #3196 closed the
+        # record branch of the derived schema, so at value level the two now
+        # agree and this is the named artifact re-checked rather than a stricter
+        # residue. It stays because a claim must be checked against the artifact
+        # it names even when the two derivations coincide. §10.3.
         return _json_schema_error(value, wire.get("schema") or {}, "$")
     return grammar_honoured_error(value, schema)
 
@@ -1837,13 +2087,44 @@ def revl_prompt_digest(args, arg_origins, taint_engaged: bool) -> "Optional[dict
 
 
 def _revl_hop_text(value):
-    """Issue #2527 backstop: redact a host-reported leaf when it is text.
+    """Issue #2527 backstop: redact every host-reported leaf that is text.
 
     A number passes through untouched, so the ordinary shape of
     `tokensIn`/`tokensOut`/`cost.amount` is byte-identical; a caller that hands
     a string into one of those numeric slots still cannot carry a registered
-    secret into either sink."""
+    secret into either sink. A dict, list or tuple is rebuilt recursively
+    (keys included): the provider wires pass the endpoint's JSON through as
+    `usage.get(...)`, so a structured value is a real shape, and redacting
+    only top-level strings would let the secret survive one level down. The
+    rebuilt containers preserve their type and every non-secret value."""
+    if isinstance(value, str):
+        return confidential.redact_text(value)
+    if isinstance(value, dict):
+        return {_revl_hop_text(key): _revl_hop_text(item)
+                for key, item in value.items()}
+    if isinstance(value, list):
+        return [_revl_hop_text(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_revl_hop_text(item) for item in value)
+    return value
+
+
+def redact_text(value):
+    """The text funnel for error text a residue record carries (issue #3348):
+    the same `confidential.redact_text` scrub `fail_error` (#3141) and the
+    `emission-failed` rows (#3279) apply, so a host inverse or flush that
+    raises quoting a registered `Secret[T]` value cannot write the secret into
+    a compensation/flush residue row or the teardown report. Exact-valued: an
+    error that quotes no registered secret is byte-identical."""
     return confidential.redact_text(value) if isinstance(value, str) else value
+
+
+def _error_record(error) -> dict:
+    """`{"type", "message"}` for one recorded error, the message scrubbed
+    through `redact_text` (issue #3348). Every residue/WAL site that records a
+    host error's text routes through this, so none of them can leak a
+    `Secret[T]` the error quoted."""
+    return {"type": type(error).__name__, "message": redact_text(str(error))}
 
 
 def revl_model_hop(*, model, tokens_in, tokens_out, cost, latency_seconds,
@@ -1871,9 +2152,11 @@ def revl_model_hop(*, model, tokens_in, tokens_out, cost, latency_seconds,
     and the numeric slots `tokensIn`/`tokensOut`/`cost.amount` if a caller
     hands them text) is funnelled through `confidential.redact_text` before it
     can reach the trace or the WAL's model-decision record, the same
-    exact-value scrub the console trace applies at `_record`. A host body that
-    echoed a registered `Secret[T]` value into one of them would otherwise put
-    it in the trace. The match is exact against values a declared `Secret[T]`
+    exact-value scrub the console trace applies at `_record`. A structured
+    value in a usage slot is rebuilt leaf by leaf, so a secret nested in a
+    dict or list cannot pass through untouched. A host body that echoed a
+    registered `Secret[T]` value into one of them would otherwise put it in
+    the trace. The match is exact against values a declared `Secret[T]`
     marking registered, so a run with no secret is byte-identical. The WAL's
     read (`revl_host_usage`) refuses a non-numeric usage before it gets here;
     this backstop is what keeps the TRACE clean for a caller that does not go
@@ -4232,8 +4515,7 @@ class Frame:
                 self.compensation_residue.append(_residue_record(
                     entry, outcome="failed", attempted_flag=True,
                     attempted={"phase": 2},
-                    error={"type": type(entry.error).__name__,
-                           "message": str(entry.error)}))
+                    error=_error_record(entry.error)))
 
     def _record_phase1_residue(self, disposer: Any, error: BaseException) -> None:
         """Record ONE Phase-1 inverse that raised, into the merged residue
@@ -4252,7 +4534,7 @@ class Frame:
             method=_inverse_label(disposer),
             outcome="failed", attempted_flag=True,
             attempted={"phase": 1},
-            error={"type": type(error).__name__, "message": str(error)}))
+            error=_error_record(error)))
 
     def _strand_registered(self, reason: str) -> list:
         """Enumerate every entry this frame can NAME at halt time, as
@@ -4874,7 +5156,7 @@ class Frame:
             "unit": unit.name,
             "failedStep": unit.failed_step,
             "crossed": list(unit.crossed),
-            "error": {"type": type(error).__name__, "message": str(error)},
+            "error": _error_record(error),
         }
         if self._halted:
             run.update(ran=[], replayed=[], residue=[], halted=True)
@@ -6358,7 +6640,7 @@ class SessionOwner:
                     wal.record_flushed(d.seq)
             except BaseException as error:  # noqa: BLE001 — best-effort, recorded
                 d.error = error
-                info = {"type": type(error).__name__, "message": str(error)}
+                info = _error_record(error)
                 residue.append({"seq": d.seq, **info})
                 self.flush_residue.append({"seq": d.seq, "error": info})
                 self.prompts["residue"] += 1
@@ -6436,8 +6718,7 @@ class SessionOwner:
                 self.compensation_residue.append(_residue_record(
                     entry, kind=_RESTORE_RESIDUE, outcome="failed",
                     attempted_flag=True, attempted={"phase": 1},
-                    error={"type": type(error).__name__,
-                           "message": str(error)}))
+                    error=_error_record(error)))
             # a restore that raised did not run to completion, so the `aborted`
             # record does not name it as replayed
             if entry.replayed and entry.seq is not None \
@@ -6452,8 +6733,7 @@ class SessionOwner:
                 self.compensation_residue.append(_residue_record(
                     entry, outcome="failed", attempted_flag=True,
                     attempted={"phase": 2},
-                    error={"type": type(entry.error).__name__,
-                           "message": str(entry.error)}))
+                    error=_error_record(entry.error)))
         self._escrow = []
         # collect the seqs the live frames replayed too (their inverses ran
         # during the driver's unload)
@@ -6550,9 +6830,18 @@ def _flush_config_trace(name: str) -> Optional[dict]:
     resolved, defaulted, secret_fields = _pending_config
     _pending_config = None
     RESOLVED_CONFIG[name] = resolved
+    def _dump(value):
+        try:
+            return json.dumps(value)
+        except TypeError:
+            # issue #3595: a variant config value is a native case instance at
+            # runtime; the trace line carries its wire form instead.
+            import bridge  # noqa: PLC0415 — same backend dir as runtime
+            return json.dumps(bridge._encode_value(value))
+
     body = ", ".join(
         f"{key}=" + (f'"{confidential.REDACTED}"' if key in secret_fields
-                     else json.dumps(resolved[key]))
+                     else _dump(resolved[key]))
         for key in sorted(resolved))
     tail = f" [defaults: {', '.join(defaulted)}]" if defaulted else ""
     _record(f"{name}.config {{{body}}}{tail}")
@@ -8086,8 +8375,10 @@ class Stream:
 # `Clock.advance(ms)` — `revl test`/replay drives it — so a firing is a
 # deterministic step in the timeline (`fires on the 3rd tick`), never a race,
 # and the fault sweep (item 30) can inject "fail at the third firing". A
-# production driver would pump `advance` from a real monotonic source; the
-# reference tier keeps it explicit so tests are reproducible.
+# production driver pumps `advance` from a real monotonic source (issue #3440:
+# `pump_clock_from_wall` under `revl run`, `WallClockPump` under `revl serve`);
+# `revl test`/replay keeps the explicit harness-driven clock so tests are
+# reproducible.
 
 
 class TimerHandle:
@@ -8243,6 +8534,71 @@ def schedule_every(interval_ms: int, body: Callable[[], Any]) -> TimerHandle:
 def schedule_after(interval_ms: int, body: Callable[[], Any]) -> TimerHandle:
     """Arm a one-shot delayed timer against the clock coeffect (`after`)."""
     return TimerHandle("after", interval_ms, body)
+
+
+def _wall_elapsed_ms(anchor: float) -> int:
+    """Wall-clock milliseconds since `anchor`, mapped onto the logical clock's
+    unit (issue #3440)."""
+    return int((time.monotonic() - anchor) * 1000)
+
+
+async def pump_clock_from_wall(stop: "asyncio.Event", poll_s: float = 0.02) -> None:
+    """Drive :meth:`Clock.advance` from a real monotonic source (issue #3440).
+
+    Runs as a task on the composition's OWN event loop (`revl run`), so a
+    firing — sync inline, async spawned — happens on that loop exactly as a
+    test-driven `advance` does; the virtual clock of `revl test`/replay is
+    untouched because nothing here runs unless a host starts this task. Wall
+    time is mapped onto the logical clock by an anchor: each pass advances by
+    the wall-ms elapsed since the anchor minus what the clock already holds,
+    so a timer fires on its tick (`next_due`), not on a fixed slice.
+    """
+    anchor = time.monotonic()
+    while not stop.is_set():
+        elapsed_ms = _wall_elapsed_ms(anchor)
+        now = Clock.now()
+        if elapsed_ms > now:
+            Clock.advance(elapsed_ms - now)
+        due = Clock.next_due()
+        wait = poll_s if due is None else min(due / 1000.0, poll_s)
+        try:
+            await asyncio.wait_for(stop.wait(), wait)
+        except asyncio.TimeoutError:
+            pass
+
+
+class WallClockPump:
+    """Thread-based wall-clock driver for hosts whose event loop does not run
+    continuously (issue #3440, `revl serve`): a daemon thread maps
+    `time.monotonic()` onto :meth:`Clock.advance` until :meth:`stop`."""
+
+    def __init__(self, poll_s: float = 0.02) -> None:
+        self._poll_s = poll_s
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._anchor = 0.0
+
+    def start(self) -> "WallClockPump":
+        if self._thread is not None:
+            return self
+        self._anchor = time.monotonic()
+        self._thread = threading.Thread(target=self._run, name="revl-wall-clock",
+                                        daemon=True)
+        self._thread.start()
+        return self
+
+    def _run(self) -> None:
+        while not self._stop.wait(self._poll_s):
+            elapsed_ms = _wall_elapsed_ms(self._anchor)
+            now = Clock.now()
+            if elapsed_ms > now:
+                Clock.advance(elapsed_ms - now)
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=2.0)
+            self._thread = None
 
 
 # ---------------------------------------------------------------------------

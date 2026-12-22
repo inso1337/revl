@@ -10,14 +10,14 @@ The verb set, in the order the parser declares it:
 
 <!-- docgen:cli-verbs begin -->
 ```text
-compile  explain  grammar  idiom  adapt  doctor  scaffold  composition
-layer  audit  goal  policy  simulate  diff  changelog  update  version
-migrate  contract  erase-report  retention-receipt  receipts  plan
-apply  undo  canary  promote  query  fmt  quarantine  analyze  test  mcp
-gen-types  docs  import  export  sourcemap  serve  run  dev  recover
-act  estop  slo  branch  compare  replay  why  metrics  trace  profile
-pool  attest  dash  repair  bundle  emit  verify  deploy  deploy-admit
-federation-apply  truc
+compile  explain  context  grammar  idiom  adapt  doctor  scaffold
+composition  layer  audit  goal  policy  simulate  diff  changelog
+update  version  migrate  contract  erase-report  retention-receipt
+receipts  plan  apply  undo  canary  promote  query  fmt  quarantine
+analyze  test  mcp  gen-types  docs  import  export  sourcemap  serve
+run  dev  recover  act  estop  slo  branch  compare  replay  why
+metrics  trace  profile  pool  attest  dash  repair  bundle  emit
+verify  deploy  deploy-admit  federation-apply  truc
 ```
 <!-- docgen:cli-verbs end -->
 
@@ -43,8 +43,8 @@ import.
 
 ## A COMPOSITION document argument
 
-Six commands share one compile step: `compile`, `audit`, `version`, `test`,
-`query` and `erase-report`. A `FILES` argument may be a MODULE or a single
+Seven commands share one compile step: `compile`, `audit`, `version`, `test`,
+`query`, `erase-report` and `goal audit`. A `FILES` argument may be a MODULE or a single
 COMPOSITION document, and a composition is RESOLVED rather than compiled as a
 module (roadmap item 439): its rows are compiled, and the providers a `remote`
 row SYNTHESIZES are in the document these commands answer from, with their
@@ -71,14 +71,13 @@ and a non-first-party stack-layer row is compiled under its own untrusted-author
 profile. Both are the over-refusing direction, and there is deliberately no
 `--trust-host-code` on this path.
 
-Each of the six takes `--root DIR`: the project root row provenance and origins
+The first six take `--root DIR`: the project root row provenance and origins
 are recorded against (default: the working directory), the same root `revl
-composition` takes. It is ignored for module arguments.
+composition` takes. It is ignored for module arguments. `goal audit` takes no
+`--root` and resolves a composition against the working directory.
 
-`revl goal` shares the same compile step and is deliberately NOT on this path.
-`goal audit`'s exit code over a composition with no termination contract is
-roadmap item 441/458's decision, and widening the document it is evaluated over
-belongs to that item.
+Over a composition with no goal service, `goal audit` prints "no goal service"
+and exits 0, as it does over a module (see `revl goal audit` below).
 
 ### The boundary-policy doors
 
@@ -154,7 +153,10 @@ Parse, check, link, and lower `FILES` to a backend IR document.
   provenance and origins are recorded against (default: the working
   directory). Ignored for module arguments.
 - `--json-diagnostics` - on rejection, print a structured diagnostic (code,
-  guarantee, expected/actual, `fix` hint) instead of the human rendering.
+  guarantee, expected/actual, `fix` hint) instead of the human rendering. A
+  refusal of the untrusted-author profile also carries `plain`: one sentence
+  for the person who wrote the source, naming their own identifier and no
+  internal term, for a product to show in place of the message (issue #3432).
 - `--taint-strict` - derive taint sinks and sources with no annotation (item
   249, slice D): a shell/exec/terminal-scoped crossing refuses untrusted
   input, and a web/net/fs/model/input emission mints its origin. Additive: a
@@ -243,6 +245,29 @@ Every idiom compiles, admits for an untrusted author, and, with its internal
 revl idiom                      # the list
 revl idiom emission-method      # one idiom, as text
 revl idiom effect-undo --json
+```
+
+### `revl context`
+
+The service declarations a component must provide and may require, cut
+verbatim from the source with no provider body, so an agent grounds on
+signatures instead of reading the composition. Builds from the parse: a
+component whose body does not check yet still gets its pack. Each service
+carries the clause to write, its providers, the `use` line when it lives in a
+non-root module, and a hash that moves on a signature edit and never on a doc
+edit ([context.md](context.md)).
+
+- `FILES` - the composition's `.rvl` files, required.
+- `--component NAME` - ground this component. Without it, every service the
+  files load. An unknown name exits 1 and lists the components.
+- `--budget TOKENS` - shrink the pack to fit: docs off, then collapse, from the
+  last service backwards. Every service stays named; `fits: false` when even
+  the collapsed pack is over.
+- `--json` - the rows, the pack, and its token size beside the raw files.
+
+```bash
+revl context examples/mediator.rvl --component NotesConsumer
+revl context examples/app/notes.rvl --component NotesConsole --budget 200 --json
 ```
 
 ### `revl grammar`
@@ -1444,6 +1469,22 @@ Holds and opens a REPL by default; `--watch`, `--once`, or `--plan` change that.
   `--placement`, each process writes its own WAL (`FILE.<process>`) and FILE
   is the run's index; py processes only, unsandboxed, and no `revl swap`
   ([section 5d](crash-recovery.md#5d-recovering-a-placement-run-issue-1477)).
+- `--receipts-out FILE` - at teardown, write a signed, chained receipt per
+  consequential action the run's WAL recorded (issue #2757, see
+  [`revl receipts`](#revl-receipts)). A plain run journals emission crossings;
+  deferred emissions and approval spends are receipted when the log holds them.
+  Requires `--wal`, `--receipts-worker` and a key, and the single-process Python
+  backend; refused before anything boots otherwise. A chain that cannot be
+  completed is not written and the run exits non-zero, and a chain already at
+  the path is removed before the run. The verdict is `aborted` when the run
+  died, teardown failed or residue was left, and `committed` otherwise.
+- `--receipts-key PATH` - the receipt signing key file; falls back to
+  `REVL_RECEIPT_KEY_FILE` (a path) then `REVL_RECEIPT_KEY` (the secret), never
+  hardcoded.
+- `--receipts-worker NAME` - the identity the receipts attribute the run's
+  actions to.
+- `--receipts-session NAME` - the session the chain is bound to (default: the
+  WAL file's name without its extension).
 - `--require-settled-wal` - refuse a new run while the `--wal` file still
   holds unresolved emissions (crossings neither completed nor acknowledged
   with `revl recover --operator-resolved`); the run exits 1 and prints them.
@@ -1460,10 +1501,11 @@ Holds and opens a REPL by default; `--watch`, `--once`, or `--plan` change that.
   because that tier has no E-Stop seam. The halt report names every component
   left un-torn-down, one line each, and marks the residue it cannot enumerate
   UNKNOWN rather than omitting it.
-  Without `--placement`, the E-Stop is py-only: any other `--backend` refuses
-  the boot when a latch is named by this flag or by `REVL_ESTOP_LATCH`, rather
-  than running every crossing unwatched, until rust, go and java forward the
-  latch to their single-process runner.
+  Without `--placement`, the E-Stop is honoured on the py and rust tiers; any
+  other `--backend` refuses the boot when a latch is named by this flag or by
+  `REVL_ESTOP_LATCH`, rather than running every crossing unwatched, until go and
+  java forward the latch to their single-process runner and ts and wasm gain a
+  seam.
 - `--trace FILE` - write a causal lifecycle trace (JSONL); every transition
   carries the cause chain, queryable with `revl why` ([why-runtime.md](why-runtime.md)).
 - `--withdraw COMPONENT` - one-shot: boot, withdraw this live component while
@@ -2246,9 +2288,22 @@ anchoring option, is [design/570-action-receipt-chain.md](design/570-action-rece
   names `receipt_kind` (`effect-crossing` or `approval-use`), `task`,
   `component`, `capability`, `worker`, `input` and `result`; `bundle`,
   `policy`, `approval` and the two origins lists are optional.
+- `--wal FILE` - instead of `--actions`, derive the actions from a write-ahead
+  log (`revl run --wal`): every emission crossing, every deferred emission that
+  fired and every approval spend, in the order the log recorded them, with a
+  declared `Secret[T]` argument suppressed. Needs `--worker`. The rules, and
+  what is not covered, are section 12 of the design note.
+- `--worker NAME` - with `--wal`: the identity the receipts attribute the
+  actions to (the log holds none).
+- `--task NAME` - with `--wal`: the task the actions belong to (default: the
+  session name).
+- `--policy-digest HEX` - with `--wal`: the 64-hex digest of the policy in
+  force, bound as given; omitted means the run had none.
 - `--session NAME` - the session the chain belongs to (required).
 - `--session-verdict VERDICT` - `committed` or `aborted`, bound into every
-  receipt. Absence of the session commit marker is the abort verdict.
+  receipt. With `--actions` the default is `committed`. With `--wal` it is read
+  from the log (`commit-approved` or an `aborted` marker), and a log that says
+  neither is refused until this is given.
 - `--key PATH` - the signing key file; falls back to `REVL_RECEIPT_KEY_FILE` (a
   path) then `REVL_RECEIPT_KEY` (the secret), never a default in the tree.
 - `--salt HEX` - the 64-hex commitment salt; random when omitted.
@@ -2321,6 +2376,23 @@ lower to the same IR).
 - `-o`, `--output PATH` - write the result to this path instead of in place
   (single input).
 
+### `revl split`
+
+Report a module split (issue #3899), read-only: nothing is written. Given the
+program's files, the file to split and a set of declarations, it prints the
+closure that must move together (the declarations in the file the selected ones
+transitively reference), the `use` lines the new module takes for names
+declared in other program files, and any name the move would make collide with
+a declaration in another file of the merged program.
+
+- `FILES` (required) - the whole program's `.rvl` files (the merged namespace
+  collisions are read against).
+- `--from FILE` (required) - the file to split; must be one of `FILES`, else
+  exit 1.
+- `--decls A,B,C` (required) - comma-separated declaration names to move;
+  repeatable. An unknown name exits 2 naming it.
+- `--json` - machine-readable report.
+
 ### `revl test`
 
 Compile and run in-file `test` blocks (and `prop test` / `fault test` /
@@ -2353,7 +2425,11 @@ Compile and run in-file `test` blocks (and `prop test` / `fault test` /
   (py tier only).
 - `--report {json,tap}` - emit a machine-readable per-test report (name, status,
   duration) in JSON or TAP form instead of the human per-test lines. Verdicts
-  and exit codes are unchanged; py tier only.
+  and exit codes are unchanged; py tier only. The JSON carries `collected` and
+  `ran`. The human summary line states the collected count too:
+  `3 test(s) passed; 3 collected`. Verified-effect round-trips count in
+  "passed" but not in "collected" (they have no name to list or select), so
+  `5 test(s) passed; 3 collected` is expected for a document that has them.
 - `--sweep` - fault sweep: inject failure at every step of every component and
   check L-Raise / no-residue / LIFO / siblings at each (py tier). With
   `--backend all`, sweep every runtime whose toolchain is present and assert
@@ -2378,6 +2454,19 @@ Compile and run in-file `test` blocks (and `prop test` / `fault test` /
   end contained (py tier; section 11 of [fault-tests.md](fault-tests.md)).
 - `--fault-profile-events N` - with `--fault-profile`, how many events to draw
   (default 8).
+
+SIGTERM and SIGINT stop the run by unwinding it. On the py tier the running
+`lifecycle test` tears its composition down (each loaded component's `undo`
+runs, except when the signal lands while that test is already disposing a
+component, in its own final teardown or an `unload` step: then a component
+can be left undisposed, #3868), the runner prints `stopped by SIGTERM after N test(s)` and exits 143
+(130 for SIGINT). A second signal that arrives while that teardown runs does
+not cut it short: it is recorded, noted once on stderr
+(`teardown in progress; the composition is being unloaded`) and named in the
+`stopped by` line. On the ts tier the signal is forwarded to the vitest run
+(SIGTERM, then SIGKILL after a grace of a tenth of the `REVL_TS_TIMEOUT` bound,
+at least 5 s), but vitest 4.1.12 runs no `afterEach`/`afterAll` hook on a
+signal, so teardown on a signal is a py-tier guarantee for now.
 
 ---
 
@@ -3181,10 +3270,14 @@ With no validator configured, every authenticated route answers `503`
 `auth_not_configured`, naming the variables to set. The any-token test stub
 (a non-blank token is that subject) runs only with
 `REVL_AUTH_INSECURE_DEV_STUB=1`, and is refused if a key is also set. With
-that flag set to any value, `revl serve --http` refuses to start on a
-non-loopback `--host` (exit 2, naming the flag and the address), before it
-loads or binds anything; `127.0.0.1`, `::1` and names that resolve only to
-loopback still start. The ts,
+that flag set to any value, `revl serve --http` refuses to start (exit 2,
+naming the flag), before it loads or binds anything, unless the command line
+also passes `--insecure-dev-auth`; that option is never read from the
+environment, so a stray value alone cannot turn authentication off, even on a
+loopback bind behind a reverse proxy. With both, it still refuses a
+non-loopback `--host` (naming the address); `127.0.0.1`, `::1` and names that
+resolve only to loopback start, with a warning that any token is accepted.
+The ts,
 rust, go, java and wasm tiers have no validator body, so emitting a composition
 that composes `stdlib/auth.rvl` for them is refused at compile time.
 
@@ -3205,8 +3298,11 @@ that composes `stdlib/auth.rvl` for them is refused at compile time.
     body is the operation's positional arguments as a JSON array (or an object
     `{"args": [...]}`, or empty for a no-argument call); a success replies
     `{"ok": true, "value": <encoded result>}`, the exact shape the placement
-    bridge returns. `GET /` returns the manifest: exactly the served surface
-    (its canonical operations with their compiler-derived
+    bridge returns. An operation that raises answers `500` with a generic
+    message and a `ref`, never the exception's text; the exception and its
+    traceback go to the server's log (logger `revl.serve.http`, stderr by
+    default) under the same `ref`. `GET /` returns the manifest: exactly the
+    served surface (its canonical operations with their compiler-derived
     `readOnly`/`emission` hints, and its routes) and the gate FRONTIER the face
     was projected under. The face is LOCAL contract only - it makes no safety
     claim about any callee it in turn reaches - and binds loopback by default.
@@ -3260,6 +3356,23 @@ options apply to `--http` only; with `--mcp` they are refused.
   durable. Without `--operator-listen` nothing can answer a ticket, so those
   requests stay pending (a warning says so at start). Without this option there
   is no policy, and a class-(c) crossing an app request reaches fires unapproved.
+- `--health-path PATH` - opt-in liveness route. The face serves one request
+  at a time, so a health check that is a declared route waits behind any slow
+  handler. With this option the listener answers `GET`/`HEAD PATH` itself,
+  before that queue and without the session: `200` with `{"ok": true,
+  "live": true, "halted": false}`, and `405` for other methods. It shows
+  that the process is up and accepting requests, NOT that the session can
+  serve one. After an E-Stop it still answers `200`, with `"halted": true`,
+  so a probe that restarts a process on a failed liveness check does not
+  restart (and so un-halt) a process an operator stopped; every other route
+  answers `503`. The Host and Origin checks still apply. `GET /` lists it as
+  `health`. A path that the manifest, a canonical operation path or a
+  declared route already answers refuses the start (exit 2), before the
+  load.
+- `--insecure-dev-auth` - opt-in, local development only. Allows the
+  any-token auth stub (`REVL_AUTH_INSECURE_DEV_STUB`) on a loopback bind;
+  without it the stub refuses the start. It does nothing when the stub is not
+  set.
 - `--refuse-ungated-emissions` - opt-in. While no approval policy is loaded,
   an app request that reaches a class-(c) crossing is refused by name instead
   of firing: `403` with `{"ok": false, "ungatedEmission": true, "code":
@@ -3311,6 +3424,42 @@ An operator credential sent to the face is only an app request: the face has no
 `/mcp` endpoint and no operator route, and an `Authorization` header there is
 bound, untouched, only into a routed `Bearer` parameter for the application's
 own validation (item 457).
+
+**Updating a served composition without a restart (issue #3430).** The
+operator listener serves the compiler server's swap verbs on the face's
+session, so a new version is admitted and cut over while the face keeps its
+port and its process:
+
+```sh
+revl serve --http app.rvl --operator-listen 127.0.0.1:8471 \
+    --operator-profile ops.profile
+# ops.profile grants the operator that updates it:
+#   operator deploy key sha256:<sha256 of the bearer secret>
+#   operator deploy may swap, undo on *
+```
+
+Each step is one MCP `tools/call` to `http://127.0.0.1:8471/mcp` with
+`Authorization: Bearer <secret>` (any MCP client over the Streamable HTTP
+transport, [mcp-http-transport.md](mcp-http-transport.md)):
+
+1. `revl_plan` with `{"source": "<the new app.rvl>"}` (or `files`/`modules`):
+   the delta against the running composition, nothing applied. Needs no grant.
+2. `revl_swap` with the same arguments (grant `swap`): the candidate is admitted
+   against the running composition, then cut over. The face answers the next
+   app request from the new generation. A candidate admission refuses is an
+   `"ok": false` answer and the face keeps answering from the running one.
+3. `revl_undo` (grant `undo`) returns to the previous generation (`to` names an
+   older retained one), through the same admission.
+
+What a swap can change: operation bodies, components, wiring, anything the
+served surface does not show. What it cannot: the face's routes and public
+surface are bound at boot, so a successor that adds, drops or moves a route, or
+changes a served operation's parameters, return, route bindings or a type they
+name, is refused with `"code": "SERVED_SURFACE_CHANGED"`, naming each operation,
+and the running composition is untouched. Restart `revl serve` to serve a new
+surface, as `revl run --watch` asks for a change its boot-bound hosts cannot
+serve (issue #1569). An undo or rollback to a generation with another surface is
+refused the same way.
 
 ---
 
@@ -3389,9 +3538,10 @@ Two Python module entry points are not `revl` subcommands.
 and the module is the only spelling). The `-P` is PYTHONSAFEPATH, the safety bit
 that closes the CWD-shadowing window issue #317 names. It pushes
 `textDocument/publishDiagnostics` from the checker, answers
-`textDocument/hover` from the diagnostic explanations and symbol info, and
-answers `textDocument/definition` from the resolver, reusing the compiler
-surfaces read-only (`src/revl/lsp/`).
+`textDocument/hover` from the diagnostic explanations and symbol info,
+answers `textDocument/definition` and `textDocument/references` from the
+resolver, and `textDocument/documentSymbol` with the document outline, reusing
+the compiler surfaces read-only (`src/revl/lsp/`, see [lsp.md](lsp.md)).
 
 `python -P -m revl.otel run.jsonl` exports a `revl run --trace` lifecycle
 trace to OpenTelemetry spans, events, and links (a transition is a span, its

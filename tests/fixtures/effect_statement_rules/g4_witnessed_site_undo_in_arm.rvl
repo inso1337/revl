@@ -1,0 +1,21 @@
+// G4 (issue #3339): a witnessed extern called with a site `undo` under a
+// provide-method `if` arm. The arm admits a bracket, so the witnessed-site rule
+// has to decide it there as it does at the method's top level: the declared
+// inverse is the one the teardown accumulator registers.
+type E = { code: Str }
+extern pure fn unput(k: Str) -> Unit = @py {
+    return
+}
+extern witnessed[store] fn put_w(k: Str) -> Result[Str, E]
+  undo unput(result) = @py {
+    return Ok(k)
+}
+
+service W { emission fn put(k: Str) }
+component C provides w: W {
+  provide w { fn put(k) {
+      if (k != "") {
+        effect put_w(k) undo unput(k)
+      }
+  } }
+}

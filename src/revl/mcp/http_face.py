@@ -39,10 +39,13 @@ from __future__ import annotations
 import dataclasses
 import ipaddress
 import json
+import logging
 import os
 import re
+import secrets
 import socket
 import sys
+import threading
 import urllib.parse
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -192,12 +195,18 @@ class HttpReply:
     byte-identical to before. The phrase is the one part of the head the handler
     owns, so it is validated like a field value (`_response_refusal`) rather
     than trusted: it is written into the status line, and a CR or LF in it would
-    end that line early."""
+    end that line early.
+
+    `close` marks a reply that refuses a handler's own reply framing before the
+    socket writer sees it (a `RawResponse` naming two content types, #3540): it
+    is written with `Connection: close`, exactly as a refusal `_response_refusal`
+    substitutes is."""
     status: int
     body: bytes
     content_type: str = "application/json"
     headers: tuple = ()
     status_text: str = ""
+    close: bool = False
 
     @classmethod
     def json(cls, status: int, payload) -> "HttpReply":
@@ -390,8 +399,18 @@ class HttpComposedServer:
 
     def __init__(self, session, composition: str = "revl", decode=None, *,
                  public=(), declared: DeclaredTypes | None = None,
-                 decoder_for=None, refuse_ungated_emissions: bool = False) -> None:
+                 decoder_for=None, refuse_ungated_emissions: bool = False,
+                 health_path: str | None = None) -> None:
         self.composition = composition
+        # the liveness route the listener answers itself, before the dispatch
+        # lock and without the session (`health_reply`); None serves none
+        if health_path is not None:
+            refusal = health_path_refusal(session.ir or {}, health_path,
+                                          composition)
+            if refusal is not None:
+                raise ValueError(refusal)
+            health_path = _clean_path(health_path)
+        self.health_path = health_path
         self._composed = ComposedServer(session, composition=composition,
                                         declared=declared)
         self.session = session
@@ -424,6 +443,7 @@ class HttpComposedServer:
         # for the manifest so the fourth quadrant's compiler-derived
         # readOnly/emission classification rides this transport too.
         public = set(public)
+        self._public = frozenset(public)
         self._by_path: dict[str, tuple[str, str, list[str]]] = {}
         self._hints: dict[str, dict] = {}
         for tool in self._composed._advertised:
@@ -441,6 +461,12 @@ class HttpComposedServer:
         # item 457: the declared HTTP routes, resolved from the IR `route` entry.
         self._routes_457: list[_Route] = self._build_routes(session.ir or {})
         self.frontier = gate_version().get("frontier", "")
+        # issue #3430: the routes, the public surface and the declared types are
+        # bound here, at boot, and a body-only swap keeps them. A successor that
+        # would change what this face serves is refused by the session, before
+        # the running generation is touched.
+        self._surface = served_surface(session.ir or {}, self._public)
+        self._guard(session)
 
     # -- the operator listener (issue #1553) -------------------------------
     def attach_operator(self, binding, *, caller, halted, before=None) -> None:
@@ -476,6 +502,12 @@ class HttpComposedServer:
         inside that same lock, so the face follows it here before it dispatches
         anything: the branch is the only live continuation (item 250)."""
         if self._binding is None:
+            if getattr(self.session, "concurrent_dispatch", False):
+                # issue #3813: the served session's loop idles on its owner
+                # thread (#3444) and runs several calls at once, so this
+                # request dispatches without waiting for the dispatch lock
+                yield
+                return
             with self.dispatch_lock:
                 yield
             return
@@ -484,10 +516,28 @@ class HttpComposedServer:
             self._follow(session)
             yield
 
+    def _guard(self, session) -> None:
+        if session is not None and hasattr(session, "served_surface_check"):
+            session.served_surface_check = self.surface_change
+
+    def surface_change(self, ir: dict) -> str | None:
+        """Why this face cannot serve `ir`, or None when it can: a successor
+        that adds, drops or moves a route, changes a served operation's
+        parameters, return or route bindings, or a type they name (issue
+        #3430). Operation bodies are free to change."""
+        changed = _surface_diff(self._surface, served_surface(ir, self._public))
+        if not changed:
+            return None
+        return ("the successor changes what `revl serve --http` serves ("
+                + ", ".join(changed) + "): the face's routes and public surface "
+                "are bound at boot, so the running composition is untouched; "
+                "restart `revl serve` to serve the new surface (issue #3430)")
+
     def _follow(self, session) -> None:
         if session is None or session is self.session:
             return
         self.session = session
+        self._guard(session)
         self._composed.session = session
         if self._decoder_for is not None:
             self._decode = self._decoder_for(session) or (lambda v: v)
@@ -529,7 +579,8 @@ class HttpComposedServer:
         return "c" if reach.get("class") == "c" else "none"
 
     # -- route table (item 457) -------------------------------------------
-    def _build_routes(self, ir: dict) -> list["_Route"]:
+    @staticmethod
+    def _build_routes(ir: dict) -> list["_Route"]:
         services = ir.get("services") or {}
         routes: list[_Route] = []
         for component in ir.get("components") or []:
@@ -590,6 +641,7 @@ class HttpComposedServer:
                 for r in self._routes_457
                 if (r.key, r.op) not in self._withheld_ops
             ],
+            **({"health": self.health_path} if self.health_path else {}),
             # D-424c.8: LOCAL contract only. This face is typed and bounded on
             # THIS side; it makes no safety claim about what any callee it
             # reaches ultimately runs, and there is no verified-remote badge. A
@@ -652,9 +704,10 @@ class HttpComposedServer:
         except Exception as exc:  # the callee raised — a result, not a crash
             if _is_halt(exc):
                 return _SERVICE_UNAVAILABLE, _halted()
+            ref = _log_raised(key, op, exc)
             return _SERVER_ERROR, {"ok": False, "raised": True, "diagnostics": [{
                 "severity": "error", "code": "REVL", "category": "runtime",
-                "message": f"{type(exc).__name__}: {exc}"}]}
+                "message": _raised_message(ref), "ref": ref}]}
 
         # the placement bridge's exact reply shape, same encoder: a value
         # marshals identical bytes here as over the placement seam.
@@ -672,11 +725,13 @@ class HttpComposedServer:
         field and the handler is never invoked), then maps the handler's return
         per the return rules. A path that matches a template with the wrong method
         is `405`; a path no route and no canonical operation matches is `404`."""
+        if self.is_health(path):
+            return self.health_reply(method)
         if self.halted():
             # issue #1553: after an operator's E-Stop nothing is dispatched,
             # including a request that was queued behind the one in flight
             return HttpReply.json(_SERVICE_UNAVAILABLE, _halted())
-        clean = path.split("?", 1)[0].rstrip("/") or "/"
+        clean = _clean_path(path)
         query = urllib.parse.parse_qs(path.split("?", 1)[1]) \
             if "?" in path else {}
 
@@ -703,6 +758,24 @@ class HttpComposedServer:
         # no route matched — the canonical fourth-quadrant path, wrapped as JSON.
         status, payload = self.dispatch(method, path, body)
         return HttpReply.json(status, payload)
+
+    # -- the liveness route ------------------------------------------------
+    def is_health(self, path: str) -> bool:
+        return self.health_path is not None and _clean_path(path) == self.health_path
+
+    def health_reply(self, method: str) -> HttpReply:
+        """The liveness answer, made without the dispatch lock or the session:
+        it says this process is up and accepting requests, NOT that the
+        session can serve one (a handler may hold the lock for as long as it
+        runs). After an operator's E-Stop it is still `200`, with `halted`
+        true: a probe that restarts a process whose liveness fails would
+        otherwise restart, and so un-halt, a process an operator stopped."""
+        if method not in ("GET", "HEAD"):
+            return HttpReply.json(_METHOD_NOT_ALLOWED, _err(
+                f"`{self.health_path}` is the liveness route: GET or HEAD",
+                code="method"))
+        return HttpReply.json(_OK, {"ok": True, "live": True,
+                                    "halted": self.halted()})
 
     def _serve_route(self, route: "_Route", match, query: dict, body: bytes,
                      headers) -> HttpReply:
@@ -788,34 +861,40 @@ class HttpComposedServer:
         except Exception as exc:  # the callee raised — a result, not a crash
             if _is_halt(exc):
                 return HttpReply.json(_SERVICE_UNAVAILABLE, _halted())
+            ref = _log_raised(route.key, route.op, exc)
             return HttpReply.json(_SERVER_ERROR, {
-                "code": "internal_error",
-                "message": f"{type(exc).__name__}: {exc}"})
+                "code": "internal_error", "message": _raised_message(ref),
+                "ref": ref})
 
         # 3. map the handler's return per the return rules (item 457).
         return self._encode_return(route.response, result.get("result"))
 
     def _build_request(self, route, match, query, body, headers) -> dict:
         """Construct the typed `Request` escape-hatch value (a record dict). The
-        `method`/`body` variants are rebuilt through the live module's decoder so
-        a handler that `match`es on `req.method` sees native cases."""
+        `method` variant is rebuilt through the live module's decoder so a
+        handler that `match`es on `req.method` sees native cases.
+
+        `body` is the request's bytes exactly as they arrived (issue #3540): it
+        used to be decoded here with U+FFFD replacement, so a binary upload
+        reached the handler with every byte that is not UTF-8 gone. The handler
+        reads text with `req.body.text()`, which does that same decoding where
+        the program asks for it."""
         verb = route.method.capitalize()
-        raw_body = body.decode("utf-8", "replace") if body else ""
-        body_val = ({"$kind": "Text", "$value": raw_body} if raw_body
-                    else {"$kind": "Empty"})
         header_list = [{"name": k, "value": v}
                        for k, v in (headers.items() if headers else [])]
         return {
             "method": self._decode({"$kind": verb}),
             "path": match.string,
             "headers": header_list,
-            "body": self._decode(body_val),
+            "body": bytes(body or b""),
         }
 
     def _encode_return(self, response: dict, value) -> HttpReply:
         kind = response.get("kind")
         if kind == "response":
             return self._encode_response_value(value)
+        if kind == "raw_response":
+            return self._encode_raw_response(value)
         if kind == "result":
             tag = type(value).__name__ if value is not None else None
             if tag == "Err":
@@ -893,6 +972,111 @@ class HttpComposedServer:
         return HttpReply(status, _text_body_bytes(text),
                          "text/plain; charset=utf-8", extra_headers,
                          status_text)
+
+    def _encode_raw_response(self, value) -> HttpReply:
+        """A handler-owned `RawResponse` (stdlib/http.rvl, issue #3540): the body
+        is written byte for byte and the handler's `content-type` header is the
+        reply's content type (`application/octet-stream` when it names none).
+        Unlike a `Response`, whose body kind decides the content type, only the
+        handler knows what these bytes are. The content type is checked like
+        every other handler header before anything is written
+        (`_response_refusal`), and a handler that names two is refused rather
+        than having one of them picked for it. The reply always carries
+        `X-Content-Type-Options: nosniff`, so a browser renders the bytes as the
+        type the handler named and never as one it guessed from the content;
+        the face owns that header, and a handler's own spelling of it is
+        replaced."""
+        fields = _record_fields(value)
+        body = fields.get("body") if isinstance(fields, dict) else None
+        try:
+            status = int(fields.get("status", _OK)) \
+                if isinstance(fields, dict) else None
+        except (TypeError, ValueError):
+            status = None
+        if status is None or not isinstance(body, (bytes, bytearray)):
+            return HttpReply.json(_SERVER_ERROR, {
+                "code": "internal_error",
+                "message": "handler returned a malformed RawResponse"})
+        content_types = []
+        extra = []
+        for h in fields.get("headers") or []:
+            h = _record_fields(h) or {}
+            name = h.get("name")
+            if not name:
+                continue
+            if not isinstance(name, str):
+                extra.append((name, h.get("value")))
+            elif name.lower() == "content-type":
+                content_types.append(h.get("value"))
+            elif name.lower() != _NOSNIFF[0].lower():
+                extra.append((name, h.get("value")))
+        if len(content_types) > 1:
+            refused = HttpReply.json(_SERVER_ERROR, _err(
+                _TWO_CONTENT_TYPES.message, code=_TWO_CONTENT_TYPES.reason))
+            return dataclasses.replace(refused, close=True)
+        content_type = (content_types[0] if content_types
+                        else _RAW_DEFAULT_CONTENT_TYPE)
+        extra.append(_NOSNIFF)
+        return HttpReply(status, bytes(body), content_type, tuple(extra),
+                         fields.get("status_text") or "")
+
+
+def _record_fields(value) -> dict | None:
+    """A record's fields by name, one level deep, whether the tier hands it over
+    as a dict or a `@dataclass`; None for anything else. `_encode_value` is not
+    used for a `RawResponse` because its body is `bytes`, which the canonical
+    JSON encoding does not carry."""
+    if isinstance(value, dict):
+        return value
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return {f.name: getattr(value, f.name)
+                for f in dataclasses.fields(value)}
+    return None
+
+
+#: The content type of a `RawResponse` whose handler named none: bytes the face
+#: knows nothing about (RFC 9110 8.3).
+_RAW_DEFAULT_CONTENT_TYPE = "application/octet-stream"
+
+#: Sent with every `RawResponse`: the browser takes the handler's content type
+#: as given instead of sniffing the bytes for one (a handler answering a user's
+#: upload as `text/plain` must not have it rendered as HTML).
+_NOSNIFF = ("X-Content-Type-Options", "nosniff")
+
+
+def _clean_path(path: str) -> str:
+    """`path` without its query and trailing slashes, the form every route
+    lookup on this face compares."""
+    return path.split("?", 1)[0].rstrip("/") or "/"
+
+
+def health_path_refusal(ir: dict, path: str, composition: str) -> str | None:
+    """Why `path` cannot be the `--health-path` liveness route, or None. It
+    must be a plain absolute path that no declared route, no canonical
+    operation path and not the manifest (`GET /`) already answers: the
+    liveness route is answered before routing, so it would hide them."""
+    problem = None
+    clean = _clean_path(path) if path.startswith("/") else path
+    if not path.startswith("/"):
+        problem = "it must start with `/`"
+    elif "?" in path or "#" in path or not all(
+            c.isascii() and c.isprintable() and not c.isspace()
+            and c not in "{}" for c in path):
+        problem = ("it must be a plain ASCII path, with no query, template "
+                   "or space")
+    elif clean == "/":
+        problem = "`/` is the manifest"
+    elif clean.startswith(f"/{composition}/"):
+        problem = f"`/{composition}/` is where the canonical operation paths live"
+    else:
+        for route in HttpComposedServer._build_routes(ir):
+            if route.regex.match(clean):
+                problem = (f"the declared route `{route.method} {route.template}` "
+                           f"({route.key}.{route.op}) answers it")
+                break
+    if problem is None:
+        return None
+    return f"--health-path {path!r} cannot be served: {problem}"
 
 
 def _opt_inner(type_name: str | None) -> str | None:
@@ -972,6 +1156,24 @@ def _halted() -> dict:
                         "the request was not run")}
 
 
+#: where a raised handler's detail goes: the server's log, never the reply
+_log = logging.getLogger("revl.serve.http")
+
+
+def _log_raised(key: str, op: str, exc: BaseException) -> str:
+    """Log the exception a handler raised, with its traceback, under a fresh
+    reference, and return the reference. The reply carries only the reference:
+    an exception message is whatever the program put in it (a path, a
+    connection string, part of a credential), so it stays on the server."""
+    ref = secrets.token_hex(8)
+    _log.error("%s.%s raised (ref %s)", key, op, ref, exc_info=exc)
+    return ref
+
+
+def _raised_message(ref: str) -> str:
+    return f"the operation failed with an internal error (ref {ref})"
+
+
 def _is_halt(exc: BaseException) -> bool:
     """An E-Stop refusal raised from inside a call: the runtime's `EstopHalted`
     at a crossing seam (matched by name, so this module stays runtime-free)."""
@@ -1043,6 +1245,15 @@ _UNSAFE_RESPONSE_HEADER = _FramingRefusal(
     "any other control character, because either ends the field early and lets "
     "the rest of the value write further fields, a body, or a whole second "
     "reply (RFC 9110 5.1, 5.5)")
+
+# A `RawResponse` naming two content types (issue #3540): the face would have
+# to pick one, and which one the client sees is the handler's decision. The
+# code is the header refusal's, since it is a handler header the face will not
+# write.
+_TWO_CONTENT_TYPES = _FramingRefusal(
+    _SERVER_ERROR, "unsafe_response_header",
+    "the handler named more than one content-type for a RawResponse; a reply "
+    "has one content type, and the face does not pick between them")
 
 _INVALID_STATUS = _FramingRefusal(
     _SERVER_ERROR, "invalid_status",
@@ -1153,6 +1364,12 @@ def _response_refusal(reply: HttpReply) -> "_FramingRefusal | None":
         return _INVALID_STATUS
     if not _is_field_value(reply.status_text):
         return _UNSAFE_STATUS_TEXT
+    # A `RawResponse` carries the handler's own content type (issue #3540), so
+    # it goes on the wire verbatim and is checked like any handler header; the
+    # face's own content types pass trivially.
+    if not isinstance(reply.content_type, str) or not reply.content_type \
+            or not _is_field_value(reply.content_type):
+        return _UNSAFE_RESPONSE_HEADER
     for name, value in reply.headers:
         if not name or (isinstance(name, str)
                         and name.lower() == "content-type"):
@@ -1257,6 +1474,7 @@ def _make_handler(server: HttpComposedServer, exposure=None):
                 reply = HttpReply.json(refusal.status, _err(
                     refusal.message, code=refusal.reason))
                 close = True
+            close = close or reply.close
             # `message=None` (not `""`) when the handler expressed no phrase, so
             # the table fallback in `send_response_only` still runs and every
             # reply that is not a routed `Response` keeps its old status line.
@@ -1312,6 +1530,11 @@ def _make_handler(server: HttpComposedServer, exposure=None):
                     refusal.message, code=refusal.reason)), close=True)
                 return
             body = self.rfile.read(length) if length else b""
+            if server.is_health(self.path):
+                # answered here, never behind `dispatching()`: a handler can
+                # hold the lock for as long as its slowest outbound call
+                self._write(server.health_reply(method))
+                return
             if server.halted():
                 # issue #1553: refused before it waits for the lock
                 self._write(HttpReply.json(_SERVICE_UNAVAILABLE, _halted()))
@@ -1363,6 +1586,48 @@ def build_http_server(server: HttpComposedServer, host: str, port: int, *,
     return Listener(exposure, _make_handler(server, exposure))
 
 
+def served_surface(ir: dict, public=frozenset()) -> dict:
+    """What a face serves from `ir`, keyed by `key.op`: each routed or public
+    operation's signature (its service method entry, route included) and the
+    definitions of the types it names, transitively. Operation bodies live in
+    the components and are not part of it (issue #3430)."""
+    services = ir.get("services") or {}
+    types = ir.get("types") or {}
+    surface = {}
+    for component in ir.get("components") or []:
+        for key, service_name in (component.get("provides") or {}).items():
+            methods = (services.get(service_name) or {}).get("methods") or {}
+            for op_name, op in methods.items():
+                if not op.get("route") and (key, op_name) not in public:
+                    continue
+                surface[f"{key}.{op_name}"] = json.dumps(
+                    {"op": op, "types": _named_types(op, types)},
+                    sort_keys=True, default=str)
+    return surface
+
+
+def _named_types(value, types: dict) -> dict:
+    """The definitions in `types` that `value` names, closed over theirs."""
+    found: dict = {}
+    pending = [json.dumps(value, sort_keys=True, default=str)]
+    while pending:
+        text = pending.pop()
+        for name in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", text):
+            if name in types and name not in found:
+                found[name] = types[name]
+                pending.append(json.dumps(types[name], sort_keys=True,
+                                          default=str))
+    return found
+
+
+def _surface_diff(before: dict, after: dict) -> list[str]:
+    added = sorted(set(after) - set(before))
+    dropped = sorted(set(before) - set(after))
+    changed = sorted(k for k in set(before) & set(after) if before[k] != after[k])
+    return ([f"adds `{k}`" for k in added] + [f"drops `{k}`" for k in dropped]
+            + [f"changes `{k}`" for k in changed])
+
+
 def _served_ops(face: "HttpComposedServer") -> set:
     """Every `(key, op)` the face serves: its public canonical operations and
     its routed ones, less the withheld."""
@@ -1378,7 +1643,7 @@ def _live_decoder(session):
     Lazy import: the backend decoder is only reachable on the live path (Session
     already pulled cordis), keeping the pure wire layer decoupled; the escape
     hatch degrades to identity when it cannot be built."""
-    module = getattr(session, "_module", None)
+    module = getattr(session, "module", None)
     if module is None:
         return None
     try:
@@ -1418,12 +1683,32 @@ def _is_loopback_host(host: str) -> bool:
         return False
 
 
-def dev_stub_bind_refusal(host: str, environ=None) -> str | None:
+#: the command-line opt-in the dev stub also needs. It is never read from the
+#: environment: a stray environment value alone must not turn auth off.
+AUTH_DEV_STUB_OPTION = "--insecure-dev-auth"
+
+
+def dev_stub_bind_refusal(host: str, environ=None, *,
+                          opted_in: bool = False) -> str | None:
     """Design 569 question 5 (issue #1554): the any-token auth stub never
-    listens on the network. With the dev flag set (to anything) and a bind
-    address that is not loopback, name the flag and the address; else None."""
+    listens on the network, and never runs by accident. With the dev flag set
+    (to anything), name it and refuse unless `opted_in` (the command line's
+    `--insecure-dev-auth`) and the bind address is loopback; else None.
+
+    Loopback alone is not enough: a service bound to loopback behind a reverse
+    proxy is reachable from the network, so the environment flag by itself
+    would turn authentication off without anyone having asked for that."""
     env = os.environ if environ is None else environ
-    if not env.get(AUTH_DEV_STUB_FLAG) or _is_loopback_host(host):
+    if not env.get(AUTH_DEV_STUB_FLAG):
+        return None
+    if not opted_in:
+        return (f"refusing to serve: {AUTH_DEV_STUB_FLAG} is set, and with it "
+                f"stdlib/auth accepts any bearer token as that user. To run the "
+                f"dev stub, also pass {AUTH_DEV_STUB_OPTION} on the command "
+                f"line (local development only); otherwise unset "
+                f"{AUTH_DEV_STUB_FLAG} and configure a real validator "
+                f"(REVL_AUTH_HS256_SECRET, REVL_AUTH_ISSUER, REVL_AUTH_AUDIENCE)")
+    if _is_loopback_host(host):
         return None
     return (f"refusing to serve on {host!r}: {AUTH_DEV_STUB_FLAG} is set, and "
             f"with it stdlib/auth accepts any bearer token as that user. The "
@@ -1440,7 +1725,10 @@ def serve_http(ir: dict, config: dict | None = None, *,
                approval_policy: str | None = None,
                operator: dict | None = None,
                origin: dict | None = None,
-               refuse_ungated_emissions: bool = False) -> int:
+               refuse_ungated_emissions: bool = False,
+               wall_clock: bool = False,
+               insecure_dev_auth: bool = False,
+               health_path: str | None = None) -> int:
     """Boot `ir` into a live session and serve its operations over HTTP.
 
     Booting is admission, so this loads through the same `Session.load` the MCP
@@ -1457,10 +1745,17 @@ def serve_http(ir: dict, config: dict | None = None, *,
     `refuse_ungated_emissions` (569 section 6) refuses, by name, an app request
     that reaches a class-(c) crossing while no approval policy is loaded.
 
-    The auth dev stub refuses a non-loopback bind before anything is loaded or
-    bound (`dev_stub_bind_refusal`), and the call returns 2.
+    `health_path` serves a liveness route the listener answers before the
+    dispatch lock (`HttpComposedServer.health_reply`); a path a route or the
+    canonical surface already answers refuses the start, before the load.
+
+    The auth dev stub refuses to start without `insecure_dev_auth` (the
+    command line's `--insecure-dev-auth`), and on a non-loopback bind, before
+    anything is loaded or bound (`dev_stub_bind_refusal`); the call returns 2.
     """
-    refusal = dev_stub_bind_refusal(host)
+    refusal = dev_stub_bind_refusal(host, opted_in=insecure_dev_auth)
+    if refusal is None and health_path is not None:
+        refusal = health_path_refusal(ir, health_path, composition)
     if refusal is not None:
         print(f"error: {refusal}", file=sys.stderr)
         return 2
@@ -1485,12 +1780,28 @@ def serve_http(ir: dict, config: dict | None = None, *,
     # an approval policy needs its spend durable (item 246, Decision 2)
     session.load(ir, config or {}, record=approval_policy is not None,
                  origin=origin)
+    # issue #3813: without an operator listener there is no shared dispatch
+    # lock to honour, so the face dispatches several requests into the
+    # session at once (the loop idles on this thread, #3444). getattr: a test
+    # double session may not carry the method.
+    if listener is None:
+        _concurrent = getattr(session, "serve_concurrently", None)
+        if _concurrent is not None:
+            _concurrent()
+    # issue #3440: while the composition is served live, drive the timer
+    # clock from the wall so `every` timers fire (stopped in the finally).
+    # getattr: a test double session may not carry the pump methods.
+    if wall_clock:
+        _start = getattr(session, "start_wall_clock", None)
+        if _start is not None:
+            _start()
     # item 457: wire the live module's decoder so a routed handler binding a typed
     # `Request` (whose `method`/`body` are variants) sees native case instances.
     decode = _live_decoder(session)
     face = HttpComposedServer(session, composition=composition, decode=decode,
                               declared=declared, decoder_for=_live_decoder,
-                              refuse_ungated_emissions=refuse_ungated_emissions)
+                              refuse_ungated_emissions=refuse_ungated_emissions,
+                              health_path=health_path)
     httpd = build_http_server(face, host, port, exposure=exposure)
     if listener is not None:
         listener.face = face
@@ -1501,6 +1812,19 @@ def serve_http(ir: dict, config: dict | None = None, *,
             raise
     bound_host, bound_port = httpd.server_address[:2]
     scheme = "https" if httpd.tls_context is not None else "http"
+    # issue #3444: the session's loop idles on this thread, the process main
+    # thread, so every host body runs where `revl run` runs it; the listener
+    # takes a thread of its own, and each handler submits its call to the loop
+    # and waits (`Session._run`). A listener that stops ends the serve.
+    run_owner_loop = getattr(session, "run_owner_loop", None)
+    listening: threading.Thread | None = None
+
+    def _listen() -> None:
+        try:
+            httpd.serve_forever()
+        finally:
+            session.stop_owner_loop()
+
     try:
         # inside the try: a SIGTERM (turned into KeyboardInterrupt) that lands
         # while these lines print must still reach the `finally` that stops
@@ -1514,6 +1838,14 @@ def serve_http(ir: dict, config: dict | None = None, *,
               "contract only — no safety claim about any callee.", file=sys.stderr)
         for withheld in face._withheld_ops.values():
             print(f"  withheld: {withheld.message()}", file=sys.stderr)
+        if face.health_path is not None:
+            print(f"  liveness: GET/HEAD {face.health_path}, answered without waiting "
+                  "for a request in flight; it shows the process is up, not "
+                  "that the session can serve", file=sys.stderr)
+        if os.environ.get(AUTH_DEV_STUB_FLAG):
+            print(f"  warning: {AUTH_DEV_STUB_FLAG} with {AUTH_DEV_STUB_OPTION}: "
+                  "stdlib/auth accepts ANY bearer token as that user; local "
+                  "development only", file=sys.stderr)
         if listener is not None:
             for line in listener.describe():
                 print(f"  {line}", file=sys.stderr)
@@ -1527,11 +1859,29 @@ def serve_http(ir: dict, config: dict | None = None, *,
             print("  warning: the approval policy holds every class-(c) crossing an "
                   "app request reaches, and without --operator-listen nothing can "
                   "answer its ticket, so those requests stay pending", file=sys.stderr)
-        httpd.serve_forever()
+        if run_owner_loop is None:
+            httpd.serve_forever()   # a test double session without a loop
+        else:
+            listening = threading.Thread(target=_listen, name="revl-http-listener",
+                                         daemon=True)
+            run_owner_loop(then=listening.start)
     except KeyboardInterrupt:
         pass
     finally:
+        _stop = getattr(session, "stop_wall_clock", None)
+        if _stop is not None:
+            _stop()
         if listener is not None:
             listener.stop()
+        if listening is not None and listening.is_alive():
+            httpd.shutdown()
         httpd.server_close()
+        if run_owner_loop is not None and getattr(session, "loaded", False):
+            # issue #3444: a SIGTERM reaches this `finally` on the main thread
+            # with the loop stopped, so the composition is torn down LIFO here
+            # (its undo ran nowhere before) and the verdict is printed
+            report = session.unload()
+            print("revl serve --http: torn down, noResidue="
+                  f"{str(report.get('noResidue', False)).lower()}",
+                  file=sys.stderr)
     return 0

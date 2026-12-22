@@ -346,8 +346,9 @@ def test_every_value_crossing_bounds_a_spawned_child_in_both(measured):
 # Three statement rules the gate did not decide: a witnessed extern called with
 # a site `undo`, an undo-less effect over a dotted call, and a
 # teardown-registering step inside a provide-method `if`/`while`/`for`. All were
-# false admissions. The arrow-method G1 document is here for the line the gate
-# now anchors it at, which this census does not compare (the in-file
+# false admissions. Issue #3339 admits a bracket under `if` (the `ok_` documents
+# of that name) and keeps the loop, `verified` and `await` halves refused.
+# The arrow-method G1 document is here for the line the gate now anchors it at, which this census does not compare (the in-file
 # `admit_all` test in selfhost/lower.rvl does). `g4_`/`t1_`/`g1_` both refuse
 # under that tag, `ok_` both admit.
 EFFECT_STATEMENT_RULES = ROOT / "tests" / "fixtures" / "effect_statement_rules"
@@ -357,7 +358,7 @@ def test_every_effect_statement_document_is_decided_alike_by_both(measured):
     _, (buckets, _) = measured
     got = {case: name for name, cases in buckets.items() for case in cases}
     docs = sorted(EFFECT_STATEMENT_RULES.glob("*.rvl"))
-    assert len(docs) == 14, f"the effect-statement corpus has {len(docs)} documents"
+    assert len(docs) == 17, f"the effect-statement corpus has {len(docs)} documents"
     wrong = []
     for doc in docs:
         case = doc.relative_to(ROOT).as_posix()
@@ -914,6 +915,16 @@ def test_the_admission_mirror_matches_the_rust(census):
                    "service S {\n  fn __proto__(x: Int) -> Int\n}\n",
                    "service S {\n  fn __x__()\n}\n"):
         assert not certify(source), source
+    # `a_name_python_would_mangle_is_not_certified` (issue #3135): a method
+    # name that starts with `__` and does not end with `__`.
+    for source in ("service S {\n  fn __a()\n}\n",
+                   "service S {\n  fn __approve(x: Int) -> Int\n}\n",
+                   "service S {\n  fn ___a()\n}\n"):
+        assert not certify(source), source
+    for source in ("service S {\n  fn _a()\n}\n",
+                   "service S {\n  fn a__()\n}\n",
+                   "service S {\n  fn f(__a: Int) -> Int\n}\n"):
+        assert certify(source), source
     # The other name positions this surface sees are admitted by the reference
     # and stay inside it, and `___` has no byte between its `__` pairs.
     for source in ("service __init__ {\n}\n", "type __k__ = Str\n",

@@ -70,6 +70,37 @@ def test_a_composition_left_loaded_is_caught(tmp_path):
     assert "(R4)" in result.stdout
 
 
+def test_a_failed_assert_chain_names_the_operand_and_its_values(tmp_path):
+    """Issue #3513: a `&&` chain in a lifecycle body fails on its first false
+    operand, and the report shows the chain on one line, that operand and what
+    each side of it was."""
+    path = tmp_path / "chain.rvl"
+    path.write_text(
+        'service Box { fn label() -> Str  fn n() -> Int }\n'
+        'component BoxC provides box: Box {\n'
+        '  provide box {\n'
+        '    fn label() = "b"\n'
+        '    fn n() = 1\n'
+        '  }\n'
+        '}\n'
+        'lifecycle test "life" {\n'
+        '  load BoxC\n'
+        '  let s = call box.label()\n'
+        '  let k = call box.n()\n'
+        '  assert s == "b" &&\n'
+        '    k == 2\n'
+        '  unload BoxC\n'
+        '}\n', encoding="utf-8")
+
+    result = _revl_test(str(path))
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "FAIL life: lifecycle test 'life': " in result.stdout
+    assert ('chain.rvl:12: assert s == "b" && k == 2\n'
+            "  failed: k == 2\n"
+            "  left  = 1\n"
+            "  right = 2\n") in result.stdout, result.stdout
+
+
 def test_the_composition_really_ran(tmp_path):
     """Guard against a driver that emits an inert test: the assertions inside
     the body must actually observe the live composition."""
@@ -82,7 +113,9 @@ def test_the_composition_really_ran(tmp_path):
     result = _revl_test(str(path))
     assert result.returncode == 1
     assert "FAIL cache reverts cleanly" in result.stdout
-    assert "assertion failed" in result.stdout
+    # the failure names the assert as written and what each side was
+    assert 'wrong.rvl:50: assert hit == Some("WRONG")\n  left  = ' in result.stdout
+    assert "\n  right = " in result.stdout
 
 
 def test_pure_and_lifecycle_tests_coexist_in_one_document(tmp_path):
