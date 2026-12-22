@@ -334,6 +334,26 @@
    "cell": "types.rvl::wasm",
    "reason": "the wasm value representation has no Map",
    "out_of_scope": "#2899 records Map in the value representation as a design question, not a fix"
+  },
+  {
+   "cell": "unit_cache.rvl::go",
+   "reason": "stdlib extern `sha256` has no @go body",
+   "issue": 4103
+  },
+  {
+   "cell": "unit_cache.rvl::java",
+   "reason": "stdlib extern `sha256` has no @java body",
+   "issue": 4103
+  },
+  {
+   "cell": "unit_cache.rvl::rust",
+   "reason": "stdlib extern `sha256` has no @rs body",
+   "issue": 4103
+  },
+  {
+   "cell": "unit_cache.rvl::wasm",
+   "reason": "json_compact: parameter v: type 'Any' is not lowerable on wasm",
+   "out_of_scope": "#2899 records Any in the value representation as a design question, not a fix"
   }
  ]
 }
