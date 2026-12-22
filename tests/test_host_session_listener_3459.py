@@ -23,10 +23,12 @@ fork; a skip is not a pass.
 import hashlib
 import http.client
 import importlib.util
+import io
 import json
 import sys
 import threading
 import time
+import types
 from pathlib import Path
 
 import pytest
@@ -99,13 +101,24 @@ component Agent provides info: Info {
 
 # ---------------------------------------------------------------- clients
 
+#: port -> the listener's transport, so a request can be driven through it
+_TRANSPORTS: dict = {}
+
+
 def _mcp(port, name, arguments=None, *, token=None, method="tools/call"):
-    """One MCP request over HTTP: (status, JSON body)."""
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=120)
-    headers = {"Content-Type": "application/json",
-               "Accept": "application/json, text/event-stream",
-               "MCP-Protocol-Version": PROTOCOL_VERSION,
-               "Mcp-Method": method}
+    """One MCP request through the listener's own transport: (status, JSON
+    body). It runs the transport's whole request path (the Host and Origin
+    guard, authentication, framing, dispatch) on an in-memory request, so the
+    suite also runs where a sandbox refuses a loopback connect; the socket
+    itself is the shared `HttpTransport`'s, covered by the 1553 and 3430
+    suites."""
+    headers = http.client.HTTPMessage()
+    for key, value in {"Host": f"127.0.0.1:{port}",
+                       "Content-Type": "application/json",
+                       "Accept": "application/json, text/event-stream",
+                       "MCP-Protocol-Version": PROTOCOL_VERSION,
+                       "Mcp-Method": method}.items():
+        headers[key] = value
     params = {"_meta": {"io.modelcontextprotocol/protocolVersion": PROTOCOL_VERSION,
                         "io.modelcontextprotocol/clientCapabilities": {}}}
     if method == "tools/call":
@@ -114,12 +127,15 @@ def _mcp(port, name, arguments=None, *, token=None, method="tools/call"):
     if token is not None:
         headers["Authorization"] = f"Bearer {token}"
     message = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
-    conn.request("POST", "/mcp", body=json.dumps(message).encode("utf-8"),
-                 headers=headers)
-    response = conn.getresponse()
-    payload = response.read()
-    conn.close()
-    return response.status, (json.loads(payload) if payload else None)
+    body = json.dumps(message).encode("utf-8")
+    headers["Content-Length"] = str(len(body))
+    request = types.SimpleNamespace(headers=headers, path="/mcp",
+                                    request=object(), rfile=io.BytesIO(body),
+                                    wfile=io.BytesIO(), connection=None)
+    status, reply, _extra = _TRANSPORTS[port].respond(request, "POST")
+    stream = getattr(request, "_revl_stream", None)
+    assert stream is None or not stream.finish(reply), "an SSE reply"
+    return status, reply
 
 
 def _operator(port, who, name, arguments=None):
@@ -148,6 +164,7 @@ class _Host:
             server_module=server)
         self.listener.start()
         self.port = self.listener.exposure.port_in_use
+        _TRANSPORTS[self.port] = self.listener.transport
 
     def op(self, name, arguments=None, who="ops"):
         return _operator(self.port, who, name, arguments)
