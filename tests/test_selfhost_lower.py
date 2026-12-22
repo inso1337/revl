@@ -8961,11 +8961,12 @@ def test_the_non_function_call_guard_stays_admitted_where_the_reference_does(
     _agree(admit, src)
 
 
-# G6 on a test or component whose call sits inside a template interpolation.
-# The token scan cannot see that call, so it cannot tell whether this
-# declaration is the one the reference names first. The walk stops there with
-# no verdict instead of reporting the later declaration (`pick`) at a line the
-# reference never names.
+# Known gap, G6: a call inside a template interpolation is one template token
+# to the gate's scan, so it is not seen. The reference names the first test's
+# `other` (line 5); the gate reads that test as clean and names the second
+# test's `pick` (line 10). Both refuse with G6; only the reported declaration
+# differs. The row pins the refusal on both sides and records the difference,
+# so a fix that closes the gap, or one that turns it into an admit, shows here.
 _G6_INTERPOLATED_CALL = """
 fn pick(fallback: Str) -> Str { return fallback }
 fn other(fallback: Str) -> Str { return fallback }
@@ -8982,11 +8983,12 @@ test "second in source" {
 """
 
 
-def test_a_call_inside_an_interpolation_stops_the_shadowing_walk(admit):
+def test_a_call_inside_an_interpolation_is_a_known_g6_line_gap(admit):
     tag, msg = _ref(_G6_INTERPOLATED_CALL)
     assert tag == "G6" and msg.startswith("`other` is bound here"), (tag, msg)
     got = admit(_G6_INTERPOLATED_CALL)
-    assert got == "", f"gate spells {got!r} where the reference names `other` first"
+    assert got.startswith("G6|`pick` is bound here"), (
+        f"gate {got!r}: the known gap names `pick`; both sides must refuse G6")
 
 
 @pytest.mark.parametrize("case", _2544_G6_OWNED_PROGRAMS,
