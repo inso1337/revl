@@ -203,7 +203,10 @@ def test_the_py_driver_renders_a_pure_step_between_two_awaited_calls():
     source = _emitter("python").emit(compile_source(ACCEPTANCE, "t.rvl"))
     call = source.index("            x = await _revl_call(")
     pure = source.index("            y = (_bi if _REVL_I64_MIN <= (_bi := twice(x) + 1)")
-    assert call < pure < source.index("            assert (y == 5)")
+    # the assert is anchored on its source text, not on its full rendering,
+    # which carries positions and operand values
+    check = source.index("assert y == 5", pure)
+    assert call < pure < check
 
 
 def test_the_ts_driver_renders_a_pure_step_at_the_driver_depth():

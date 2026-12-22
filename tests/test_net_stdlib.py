@@ -463,7 +463,9 @@ fn f(host: Str, url: Str) -> Result[NetResponse, NetError] {
 }
 ''')
     externs = {e["name"]: e for e in ir["externs"]}
-    assert set(externs) == {"host_request", "host_request_streamed"}
+    # empty_body is stdlib/http.rvl's pure, six-tier empty Bytes (#3540)
+    assert set(externs) == {"host_request", "host_request_streamed",
+                            "empty_body"}
     extern = externs["host_request"]
     # the DESIGNED classification: a request leaves the system, is not
     # revertible and does not read a local handle, so `emission` is the only

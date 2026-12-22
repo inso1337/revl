@@ -489,6 +489,9 @@ CORPUS = [
     # `call` binding, `var`/`for`/`if` between two calls), rendered by the
     # fn-statement renderer inside the async driver.
     "lifecycle_pure_steps.rvl",
+    # issue #3611: `decode`/`encode` hand the runtime codec the record/variant
+    # table their type reaches; an emitter oracle outside the census directories
+    "../../noncensus_corpus/codec_decode_encode.rvl",
 ]
 
 
@@ -1044,6 +1047,21 @@ lifecycle test "probe" {
 }
 """
 
+# issue #3513: a `&&` chain that crosses a line, in a lifecycle body. Each
+# operand is its own assert, and the driver renders it as a plain test does:
+# the chain on one line, the operand that was false, both sides of a comparison.
+LIFECYCLE_CHAIN_SRC = """service Ping { fn ping() -> Int }
+component P provides p: Ping {
+  provide p { fn ping() = 1 }
+}
+lifecycle test "probe" {
+  load P
+  let n = call p.ping()
+  assert n > 0 && n == 1 &&
+    n < 2
+}
+"""
+
 FAULT_TEST_SRC = """service Ping { fn ping() -> Int }
 component P provides p: Ping {
   let scratch = effect Map.new() undo scratch.drop()
@@ -1074,7 +1092,11 @@ def test_comment_only_blocks_agree(emitted, reference, tmp_path, name):
 
 @pytest.mark.parametrize("source, reference_token", [
     pytest.param(IN_FILE_TEST_SRC, "REVL_TESTS.append(('probe', test_0))", id="in-file-tests"),
-    pytest.param(LIFECYCLE_TEST_SRC, "lifecycle test 'probe': assertion failed", id="lifecycle-tests"),
+    pytest.param(LIFECYCLE_TEST_SRC, "sections.rvl:7: assert true\"", id="lifecycle-tests"),
+    pytest.param(LIFECYCLE_CHAIN_SRC,
+                 "sections.rvl:8: assert n > 0 && n == 1 && n < 2\\n  failed: n < 2\""
+                 " + '\\n  left  = ' + repr(_revl_lhs)",
+                 id="lifecycle-assert-chain"),
     pytest.param(FAULT_TEST_SRC, "REVL_FAULT_TESTS = [", id="fault-tests"),
 ])
 def test_in_file_test_sections_agree(emitted, reference, tmp_path, source, reference_token):

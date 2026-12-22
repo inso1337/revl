@@ -49,3 +49,6 @@ component Chains provides sums: Sums {
 fn widened(a: Int, x: Float) -> Bool {
   return x == a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a
 }
+
+// issue #3512: `?.indexOf(v, from)` pulls in the same start-index helper.
+fn next_opt(s: Opt[Str], i: Int) -> Opt[Int] { return s?.indexOf(".", i) }

@@ -79,6 +79,9 @@ from .errors import RevlError, foreign_increment_refusal
 # with an underscore, so these cannot collide)
 FNS_KEY = "__fns__"      # {name: {"params": [type...], "returns": type|None}}
 CASES_KEY = "__cases__"  # {case: {"adt": name, "payload": type|None}}
+# issue #3611: the record `decode T from v` returns in its `Err` arm, declared
+# in stdlib/json.rvl as `{ path: Str, expected: Str, found: Str }`.
+DECODE_ERROR_TYPE = "DecodeError"
 
 _NUMERIC = {"Int", "Float", "Int32"}
 _SIZED_HEADS = {"Str", "Bytes", "List"}
@@ -1829,7 +1832,10 @@ _BUILTIN_SIG = {
     # Str receiver, one Int index, Int result — the family of charCodeAt.
     "codepoint_at": ("Str", ["Int"], "Int"),
     "concat": ("sized", ["@self"], "@self"),
-    "indexOf": ("sized", ["@member"], "Int"),
+    # The second parameter is the optional start index `from` (issue #3512),
+    # a code-point (Str) or element (List) index clamped into [0, length]; the
+    # sweep below `zip`s, so a one-argument call checks only the needle.
+    "indexOf": ("sized", ["@member", "Int"], "Int"),
     "split": ("Str", ["Str"], "List[Str]"),
     "join": ("List", ["Str"], "Str"),
     "repeat": ("Str", ["Int"], "Str"),
@@ -1858,6 +1864,13 @@ _BUILTIN_SIG = {
     # trimmed text is the same on every tier rather than each host's own
     # notion of whitespace (JS `trim()` and python `strip()` disagree, #3265).
     "trim": ("Str", [], "Str"),
+    # The UTF-8 pair between text and bytes (issue #3540, docs/stdlib-2.0.md
+    # §Bytes.text). `b.text()` decodes, each ill-formed sequence becoming one
+    # U+FFFD (the WHATWG decoder's rule, which python's "replace" handler
+    # follows), so a request body that is not UTF-8 still reads as text;
+    # `s.bytes()` encodes, a lone surrogate becoming U+FFFD's three bytes.
+    "text": ("Bytes", [], "Str"),
+    "bytes": ("Str", [], "Bytes"),
     # Integer division and modulo, named rather than defaulted (§0 keeps `/`
     # and `%` meaning what TypeScript means by them; these say what they do).
     # docs/arithmetic.md gives the definitions and the divergence they close.
@@ -1968,6 +1981,11 @@ _BUILTIN_SIG = {
         "Float": ("Float", [], "Str"),
     },
 }
+
+#: Builtins whose last `_BUILTIN_SIG` parameter may be left out, mapped to the
+#: receiver heads that accept it and the value an omitted one stands for. Any
+#: other receiver takes the method without it.
+_BUILTIN_OPTIONAL_LAST = {"indexOf": (("Str", "List"), "0")}
 
 
 # Host builtins (DESIGN §7). Each backend already carried its own copy of
@@ -2215,7 +2233,8 @@ def builtin_check(method: str, target_type: str | None, arg_types: list,
             raise RevlError(filename, line,
                             f"builtin `{method}` needs a Str/Bytes/List receiver, got `{render_type(target_type)}`",
                             hint=hint, fix=fix)
-        if family in ("List", "Str", "Int", "Int32", "Map", "Value") and thead != family:
+        if family in ("List", "Str", "Bytes", "Int", "Int32", "Map", "Value") \
+                and thead != family:
             raise RevlError(filename, line,
                             f"builtin `{method}` needs a {family} receiver, got `{render_type(target_type)}`")
     # `@elem` is the element/value parameter: a List's single argument for
@@ -2270,6 +2289,15 @@ def builtin_check(method: str, target_type: str | None, arg_types: list,
             f"`{render_type(target_type)}` "
             f"(join concatenates string elements; map to `Str` first, e.g. "
             f"`xs.map(n => n.to_str()).join(sep)`)",
+            code="T1", category="type-mismatch")
+    # `indexOf(v, from)` (issue #3512) counts code points on a Str and elements
+    # on a List; a Bytes receiver has no such start index on any tier.
+    if method == "indexOf" and len(arg_types) == 2 and filename \
+            and thead not in _BUILTIN_OPTIONAL_LAST["indexOf"][0]:
+        raise RevlError(
+            filename, line,
+            "builtin `indexOf` takes a start index only on a Str or List "
+            f"receiver, got `{render_type(target_type)}`",
             code="T1", category="type-mismatch")
     for spec, actual in zip(params, arg_types):
         expected = {"@elem": elem, "@member": elem if thead == "List" else ("Str" if thead == "Str" else None), "@self": target_type}.get(spec, spec)
@@ -2530,6 +2558,16 @@ def _infer_ast(expr, tenv: dict, types: dict, filename: str | None = None) -> st
             if kind == "expr":
                 infer_ast(part, tenv, types, filename)
         return "Str"
+    from .parser import ExprDecode, ExprEncode
+    if isinstance(expr, ExprDecode):
+        # issue #3611: the value is a parsed JSON value; the result is the
+        # declared type or the path that does not fit it. Which types `decode`
+        # can read is the lowering's expressibility gate, not this one.
+        infer_ast(expr.value, tenv, types, filename)
+        return f"Result[{expr.type}, {DECODE_ERROR_TYPE}]"
+    if isinstance(expr, ExprEncode):
+        infer_ast(expr.value, tenv, types, filename)
+        return "Any"
     if isinstance(expr, ExprVar):
         if expr.name == "None":
             return "Opt[Any]"
@@ -3972,6 +4010,13 @@ def _infer_ir(node, tenv: dict, types: dict, services: dict,
         if isinstance(v, str):
             return "Str"
         return None
+    if kind == "decode" and "schema" in node:
+        # issue #3611: the `infer_ast` ExprDecode/ExprEncode twins
+        infer_ir(node.get("value"), tenv, types, services, filename, line)
+        return f"Result[{node.get('type')}, {DECODE_ERROR_TYPE}]"
+    if kind == "encode" and "type" in node:
+        infer_ir(node.get("value"), tenv, types, services, filename, line)
+        return "Any"
     if kind in ("format", "interp"):
         # the interpolated operands are checked like any other expression
         # (issue #2478), the `infer_ast` Interp twin; the template is a Str

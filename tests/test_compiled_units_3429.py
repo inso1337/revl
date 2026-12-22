@@ -167,7 +167,7 @@ def test_a_damaged_entry_is_rebuilt(damage, tree, tmp_path):
     assert entries
     for entry in entries:
         if damage == "truncate":
-            entry.write_text(entry.read_text()[: len(entry.read_text()) // 2],
+            entry.write_text(entry.read_text(encoding="utf-8")[: len(entry.read_text(encoding="utf-8")) // 2],
                              encoding="utf-8")
         elif damage == "garbage":
             entry.write_text("!!!", encoding="utf-8")

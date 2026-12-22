@@ -167,12 +167,14 @@ def test_the_writes_revl_admits_as_acquire_are_declared_acquire():
         NOTES_SQLITE: {
             "sq_open": "acquire", "sq_close": "acquire", "settled": "pure",
             "sq_get": "pure", "sq_all": "pure", "sq_size": "pure",
-            "sq_insert": "pure", "sq_remove": "acquire"},
+            "sq_insert": "pure", "sq_remove": "acquire",
+            # stdlib/http.rvl's empty Bytes, six-tier and pure (#3540)
+            "empty_body": "pure"},
         PRIVATE_SQLITE: {
             "subject_of": "pure", "sq_open": "acquire", "sq_close": "acquire",
             "settled": "pure", "sq_get": "pure", "sq_owned_by": "pure",
             "sq_insert": "acquire", "sq_remove": "acquire",
-            "host_validate": "pure"},
+            "host_validate": "pure", "empty_body": "pure"},
     }
     for app, classes in want.items():
         audit = json.loads(subprocess.run(

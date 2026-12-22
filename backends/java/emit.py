@@ -1659,6 +1659,9 @@ def _v3_builtin(method: object, target: str, args: list[str],
     if method == "mod":
         return f"revlMod({target}, {args[0]})"
     if method == "indexOf":
+        if len(args) == 2:
+            # `indexOf(v, from)` (issue #3512), `from` clamped in the helper
+            return f"revlIndexFrom({target}, {args[0]}, {args[1]})"
         return f"revlIndexOf({target}, {args[0]})"
     if method == "split":
         return f"revlSplit({target}, {args[0]})"
@@ -1721,6 +1724,8 @@ def _v3_builtin(method: object, target: str, args: list[str],
     if method in _JAVA_CHAR_CLASS:
         return ("((java.util.function.Predicate<String>) (_rc) -> "
                 f"{_JAVA_CHAR_CLASS[method]}).test({target})")
+    if method in ("text", "bytes"):
+        raise EmitError(_utf8_pair_refusal(method))
     raise EmitError(f"unknown builtin method {method!r}")
 
 
@@ -1738,8 +1743,12 @@ def _stdlib_helper_source() -> list[str]:
         "// codePointCount/offsetByCodePoints. The List overloads are unchanged.",
         "private static long revlLength(String s) { return s.codePointCount(0, s.length()); }",
         "private static long revlLength(java.util.List<?> xs) { return xs.size(); }",
+        "// A Bytes value is a `byte[]`: its length is the byte count, never the",
+        "// identity text `[B@hash` that `String.valueOf(byte[])` would measure.",
+        "private static long revlLength(byte[] b) { return b.length; }",
         "private static long revlLength(Object x) {",
         "    if (x instanceof java.util.List<?>) { return ((java.util.List<?>) x).size(); }",
+        "    if (x instanceof byte[]) { return ((byte[]) x).length; }",
         "    String s = String.valueOf(x);",
         "    return s.codePointCount(0, s.length());",
         "}",
@@ -1767,6 +1776,19 @@ def _stdlib_helper_source() -> list[str]:
         "    return i < 0 ? -1 : s.codePointCount(0, i);",
         "}",
         "private static <T> long revlIndexOf(java.util.List<T> xs, T v) { return xs.indexOf(v); }",
+        "// indexOf(v, from) (issue #3512): `from` is a code-point (Str) or element",
+        "// (List) index clamped into [0, length]; the answer indexes the whole.",
+        "private static long revlIndexFrom(String s, String needle, long from) {",
+        "    int k = (int) Math.min(Math.max(from, 0L), (long) s.codePointCount(0, s.length()));",
+        "    int off = s.offsetByCodePoints(0, k);",
+        "    int i = s.indexOf(needle, off);",
+        "    return i < 0 ? -1 : k + s.codePointCount(off, i);",
+        "}",
+        "private static <T> long revlIndexFrom(java.util.List<T> xs, T v, long from) {",
+        "    int k = (int) Math.min(Math.max(from, 0L), (long) xs.size());",
+        "    int i = xs.subList(k, xs.size()).indexOf(v);",
+        "    return i < 0 ? -1 : k + i;",
+        "}",
         "// charAt/charCodeAt are Str-only; the index and the returned scalar",
         "// are code points, not UTF-16 units (docs/strings.md). An index",
         "// outside `0 <= i < length()` FAULTS, as it does on every tier",
@@ -10776,6 +10798,34 @@ def _dedup_colour_erased_poly_externs(ir: dict) -> dict:
     return ir
 
 
+
+def _refuse_codec(ir: dict) -> None:
+    """Issue #3611: `decode`/`encode` run on the py and ts tiers. This tier has
+    no codec runtime yet, so it refuses by name rather than emit a call to
+    nothing (the gate reports it as TIER_REFUSED)."""
+    def walk(node):
+        if isinstance(node, dict):
+            if node.get("kind") in ("decode", "encode") and "type" in node \
+                    and "value" in node:
+                return node["kind"]
+            for value in node.values():
+                found = walk(value)
+                if found:
+                    return found
+        elif isinstance(node, list):
+            for value in node:
+                found = walk(value)
+                if found:
+                    return found
+        return None
+
+    for section in ("functions", "tests", "components"):
+        form = walk(ir.get(section) if isinstance(ir, dict) else None)
+        if form:
+            raise EmitError(
+                f"`{form}` is not available on java yet: it runs on the py and "
+                f"ts tiers (docs/stdlib-json.md)")
+
 def emit(ir: dict, package_name: str = "revl", record: bool = False) -> str:
     _check_host_keys(ir)
     """Emit one Java source file for an IR document (ir_version 1, 2, or 3).
@@ -10789,6 +10839,7 @@ def emit(ir: dict, package_name: str = "revl", record: bool = False) -> str:
         raise EmitError("IR document must be a dict")
     ir = _dedup_colour_erased_poly_externs(ir)  # item 388, stage 6
     _refuse_holes(ir)
+    _refuse_codec(ir)
     _refuse_deferred_emissions(ir)
     _refuse_validated_emissions(ir)
 
@@ -10857,9 +10908,15 @@ def _main(argv: list[str]) -> int:
     return 0
 
 
+
+def _utf8_pair_refusal(method: str) -> str:
+    """The by-name refusal for the UTF-8 pair (issue #3540): `Bytes.text()` and
+    `Str.bytes()` lower on py and ts, and this tier says so in one sentence
+    rather than as an unknown builtin."""
+    receiver = "Bytes" if method == "text" else "Str"
+    return (f"`{receiver}.{method}()` does not lower on the java tier; it "
+            f"lowers on py and ts only (issue #3540)")
+
+
 if __name__ == "__main__":
     raise SystemExit(_main(sys.argv))
-
-
-
-

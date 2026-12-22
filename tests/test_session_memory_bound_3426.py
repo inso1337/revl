@@ -140,7 +140,9 @@ def test_bound_arguments_are_validated():
 
 
 def test_the_bound_helpers_are_emitted_only_where_used():
-    import emit as emit_mod
+    from revl._paths import python_backend_emitter  # noqa: PLC0415
+
+    emit_mod = python_backend_emitter()
 
     def emitted(src):
         return emit_mod.emit(compile_source(src, "t.rvl"))

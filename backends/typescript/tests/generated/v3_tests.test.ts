@@ -52,7 +52,7 @@ it("add works", () => {
 
 it("bool works", () => {
     const t = true
-    expect(t).toBeTruthy()
+    expect(t, "assert t").toBeTruthy()
 })
 
 it("assert temp does not collide with a user r binding (item 110/143)", () => {

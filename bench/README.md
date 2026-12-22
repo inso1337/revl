@@ -540,6 +540,17 @@ records for further analysis.
 The headline is `attempt-1` only — the file the model produced before it ever
 saw a compiler message. Later attempts are the error-feedback loop.
 
+After those tables comes a per-spec declaration table over every attempt
+(issue #2755): cells admitted, cells admitted only by the compiler's own
+verified edit (`autofixed` in `results.jsonl`), mean retries before admission,
+and the refusals split into the declaration family (G1, G4, G5, G8, G9:
+undeclared requirements, missing or wrong undo, emission through an undeclared
+key, deferred obligations, unclassified boundaries, untrusted input at a
+trusted sink) and everything else. `bench/results/mock-declarations/` is a
+hand-written corpus for the program specs 31-34, written through `run.py`'s
+own loop, with one deliberately wrong declaration in each spec except the
+sound 32-pipeline; `python3 bench/rescore.py --run mock-declarations` shows it.
+
 ## Comparing two runs of one cell
 
 A cell measured once cannot distinguish a difference between arms from a

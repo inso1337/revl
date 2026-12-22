@@ -92,11 +92,10 @@
 
 ["reason", "named-marker-fallbacks-and-guards-of-the-pure", "Named-marker fallbacks and guards of the pure-path port that the frontend never feeds (issue #106), each the mirror of a reference refusal or fallback recorded on the reference half: the unknown builtin (`builtin_call`, `builtin_text_tail`, which also keeps the `to_str` row for an Int32 receiver the checker rejects), a `lookup` on a receiver that is not a Map (`builtin_ret_type`), a config default that is not a scalar literal (`go_literal`), an optional-chaining receiver that is not an Opt (`render_optchain`), an unpinned `Map.empty()` (`render_maplit`), a field call that is not on a host root (`host_constructor`), `.length` with arguments (`len_receiver`), a `body` list on a statement that is not a loop (`own_continue`), the three guards of the item 445 destructive rebind (`self_rebind`), a constructor with the wrong arity, an ambiguous or unknown constructor and the `any` fallbacks for a type argument that renders empty (`render_construct`), a scrutinee typed exactly `any` (`is_interface`), and the non-exhaustive panics the checker keeps out of an admitted document (`match_two_value`)."]
 
-["function", "named-marker-fallbacks-and-guards-of-the-pure", "builtin_call", 1, 1]
 
 ["function", "named-marker-fallbacks-and-guards-of-the-pure", "builtin_ret_type", 1, 1]
 
-["function", "named-marker-fallbacks-and-guards-of-the-pure", "builtin_text_tail", 2, 2]
+["function", "named-marker-fallbacks-and-guards-of-the-pure", "builtin_text_tail", 1, 1]
 
 ["function", "named-marker-fallbacks-and-guards-of-the-pure", "go_literal", 1, 1]
 

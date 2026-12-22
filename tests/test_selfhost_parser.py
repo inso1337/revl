@@ -142,6 +142,10 @@ def _render(n) -> str:
             for k, v in n.parts) + ")"
     if isinstance(n, P.ExprHole):
         return f"(hole {n.type or '_'} {n.message or '_'})"
+    if isinstance(n, P.ExprDecode):
+        return f"(decode {n.type} {_render(n.value)})"
+    if isinstance(n, P.ExprEncode):
+        return f"(encode {_render(n.value)})"
     raise AssertionError(f"no renderer for {type(n).__name__}")
 
 
@@ -219,6 +223,16 @@ ACCEPTED = [
     "a.b ?? c.d", "xs[0] ?? 1", "f(a ?? b)", "[a ?? b]", "{ k: a ?? b }",
     "(a && b) ?? c", "a ?? (b && c)",
     "x => y => x + y", "f(x => x + 1)", "[x => x, y => y]",
+    # issue #3611: `decode <Type> from <value>` and `encode <value>`; the value
+    # of `decode` is a whole expression, the operand of `encode` a unary one
+    "decode P from v", "decode List[Str] from f(x)", "decode Map[Str, Int] from a.b",
+    "decode Opt[P] from v ?? w", "f(decode P from v)", "encode a", "encode a.b",
+    "encode a + 1", "encode { a: 1 }", "encode f(x)", 'encode "s"', "encode 1",
+    "f(encode a, 2)", "encode encode a", "encode config.k", "encode true",
+    # ... and the negative controls: both words are idents, read as the forms
+    # only when something is juxtaposed after them
+    "decode", "decode(x)", "decode.f", "encode", "encode(x)", "encode[0]",
+    "f(decode, encode)",
 ]
 
 REJECTED = [
@@ -232,6 +246,8 @@ REJECTED = [
     # cannot depend on a runtime value: a template path is refused rather than
     # read (parser.py's `_asset_expr` raises, this parser returns `Bad`)
     "asset `x`", "asset `${p}`",
+    # issue #3611: `decode` needs its `from` and a value
+    "decode P", "decode P v", "decode P from", "decode P to v",
 ]
 
 

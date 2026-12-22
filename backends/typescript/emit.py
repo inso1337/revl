@@ -1312,6 +1312,14 @@ def _expr(node: object, ctx: "_Ctx") -> str:
     if kind == "lit":
         return _literal(node.get("value"))
 
+    if kind in ("decode", "encode"):
+        # issue #3611: the runtime codec, handed the record/variant table the
+        # type reaches (a JSON literal: the specs are names and type strings)
+        type_name = node.get("type") or ""
+        table = json.dumps(_codec_types(type_name, ctx.types))
+        fn = "revlDecode" if kind == "decode" else "revlEncode"
+        return f"{fn}({_expr(node.get('value'), ctx)}, {_string(type_name)}, {table})"
+
     if kind == "fn":
         return _fn_call(node, ctx)
 
@@ -3780,6 +3788,10 @@ def _ts_builtin(method, target: str, args: list, arg_nodes: list, ctx: "_Ctx",
     if method == "concat":
         return f"{target}.concat({args[0]})"
     if method == "indexOf":
+        if len(args) == 2:
+            # `indexOf(v, from)` (issue #3512): `from` is a code-point (Str) or
+            # element (List) index, clamped into [0, length] in the helper.
+            return f"revlIndexFrom({target}, {args[0]}, {args[1]})"
         return f"revlIndexOf({target}, {args[0]})"
     if method == "split":
         # docs/stdlib-2.0.md §split: an empty separator splits by CODE POINT.
@@ -3841,6 +3853,15 @@ def _ts_builtin(method, target: str, args: list, arg_nodes: list, ctx: "_Ctx",
     # are ASCII, so a UTF-16 index never splits a surrogate pair.
     if method == "trim":
         return (f'((_rc: string) => {{ let _a = 0; let _b = _rc.length; while (_a < _b) {{ const _c = _rc.charCodeAt(_a); if (_c !== 32 && _c !== 9 && _c !== 10 && _c !== 13) break; _a++ }} while (_b > _a) {{ const _c = _rc.charCodeAt(_b - 1); if (_c !== 32 && _c !== 9 && _c !== 10 && _c !== 13) break; _b-- }} return _rc.slice(_a, _b) }})({target})')
+    # The UTF-8 pair (issue #3540, docs/stdlib-2.0.md §Bytes.text): a Bytes is
+    # a Uint8Array here. TextDecoder's default is the replacement mode (one
+    # U+FFFD per ill-formed subsequence, as python's "replace"); `ignoreBOM`
+    # keeps a leading U+FEFF in the text as python does, where the default
+    # would drop it. TextEncoder writes a lone surrogate as U+FFFD.
+    if method == "text":
+        return f'new TextDecoder("utf-8", {{ ignoreBOM: true }}).decode({target})'
+    if method == "bytes":
+        return f'new TextEncoder().encode({target})'
     # The Map value type (docs/stdlib-2.0.md §Map): the built-in JS Map,
     # copied on write. There is no expression-form copy, so `set` goes
     # through an immediately-applied closure: operands evaluate exactly
@@ -4386,7 +4407,10 @@ def _assert_head(node: dict, expression: str) -> str:
     file = node.get("file") or ""
     line = node.get("line") or 0
     where = f"{file}:{line}" if file and line else (file or (f"line {line}" if line else ""))
-    return f"{where}: assert {expression}" if where else f"assert {expression}"
+    head = f"{where}: assert {expression}" if where else f"assert {expression}"
+    # issue #3513: a step split out of a `&&` chain names its own operand
+    operand = node.get("operand") or ""
+    return f"{head}\n  failed: {operand}" if operand else head
 
 
 def _v3_stmt(node: dict, ctx: _Ctx, out: list[str], indent: int, *, test_mode: bool) -> None:
@@ -4486,8 +4510,6 @@ def _v3_stmt(node: dict, ctx: _Ctx, out: list[str], indent: int, *, test_mode: b
             out.append(f"{pad}  expect(revlEq($revl_l, $revl_r), {shown} + "
                        f'"\\n  left  = " + revlShow($revl_l) + '
                        f'"\\n  right = " + revlShow($revl_r)).toBe({want}) }}')
-        elif test_mode:
-            out.append(f"{pad}expect({_expr(expr, ctx)}).toBeTruthy()")
         elif expr.get("kind") == "bin" and expr.get("op") in (
                 "==", "===", "!=", "!==", "<", ">", "<=", ">="):
             op = _TS_V3_BIN_OPS[expr["op"]]
@@ -4505,18 +4527,26 @@ def _v3_stmt(node: dict, ctx: _Ctx, out: list[str], indent: int, *, test_mode: b
                 condition = "revlEq($revl_l, $revl_r)"
                 if expr["op"] in ("!=", "!=="):
                     condition = f"!{condition}"
+            values = ('"\\n  left  = " + revlShow($revl_l) + '
+                      '"\\n  right = " + revlShow($revl_r)')
             # item 143: `$`-sigil temporaries can't collide with a user binding.
             out.append(f"{pad}{{ const $revl_l = {left}, $revl_r = {right};")
-            out.append(f"{pad}  if (!({condition})) throw new Error({shown} + "
-                       f'"\\n  left  = " + revlShow($revl_l) + '
-                       f'"\\n  right = " + revlShow($revl_r)) }}')
+            if test_mode:
+                # an ordering in a test body keeps the truthy matcher, with the
+                # source position, the failed `&&` operand and both values as
+                # the matcher's message (issue #3513)
+                message = f"{shown} + {values}"
+                out.append(f"{pad}  expect({condition}, {message}).toBeTruthy() }}")
+            else:
+                out.append(f"{pad}  if (!({condition})) throw new Error("
+                           f"{shown} + {values}) }}")
         else:
             rendered = _expr(expr, ctx)
-            source = node.get("source") or rendered
-            out.append(
-                f"{pad}if (!({rendered})) "
-                f"throw new Error({json.dumps(_assert_head(node, source))})"
-            )
+            shown = json.dumps(_assert_head(node, node.get("source") or rendered))
+            if test_mode:
+                out.append(f"{pad}expect({rendered}, {shown}).toBeTruthy()")
+            else:
+                out.append(f"{pad}if (!({rendered})) throw new Error({shown})")
     else:
         raise EmitError(f"unsupported fn statement step {step!r}")
 
@@ -4922,6 +4952,8 @@ def _revl_helpers(ir: dict) -> list[str]:
         out.extend([_REVL_CHECKED_ARITH_HELPER, ""])
     if _uses_str_methods(ir):
         out.extend([_REVL_STR_HELPER, ""])
+    if _uses_index_from(ir):
+        out.extend([_REVL_INDEX_FROM_HELPER, ""])
     if _uses_split(ir):
         out.extend([_REVL_SPLIT_HELPER, ""])
     if _uses_str_cmp(ir):
@@ -4997,6 +5029,21 @@ def _uses_map_index(node) -> bool:
         return any(_uses_map_index(v) for v in node.values())
     if isinstance(node, list):
         return any(_uses_map_index(v) for v in node)
+    return False
+
+
+def _uses_index_from(node) -> bool:
+    """Does this IR call `indexOf(v, from)`, the two-argument form routed
+    through `revlIndexFrom` (issue #3512)? Only then is the helper emitted, so
+    every other module keeps its helper preamble byte for byte."""
+    if isinstance(node, dict):
+        if (node.get("kind") in ("builtin", "optcall")
+                and node.get("method") == "indexOf"
+                and len(node.get("args") or []) == 2):
+            return True
+        return any(_uses_index_from(v) for v in node.values())
+    if isinstance(node, list):
+        return any(_uses_index_from(v) for v in node)
     return False
 
 
@@ -5304,6 +5351,26 @@ function revlIndexOf(x: string | unknown[], v: unknown): bigint {
   }
   for (let i = 0; i < x.length; i++) { if (revlEq(x[i], v)) return BigInt(i) }
   return -1n
+}"""
+
+# `indexOf(v, from)` (issue #3512): `from` clamps into [0, length]. A Str
+# receiver answers in code points: with no surrogate in the text the UTF-16
+# search is already a code-point one; otherwise `from` is turned into a UTF-16
+# offset and the hit back into code points. A List receiver walks from `from`
+# with `revlEq`. It sits beside `_REVL_STR_HELPER` (`revlCps`, and `revlEq`
+# through it), which any `indexOf` call pulls in.
+_REVL_INDEX_FROM_HELPER = """function revlIndexFrom(x: string | unknown[], v: unknown, from: bigint): bigint {
+  if (typeof x !== "string") {
+    const k = from < 0n ? 0 : from > BigInt(x.length) ? x.length : Number(from)
+    for (let i = k; i < x.length; i++) { if (revlEq(x[i], v)) return BigInt(i) }
+    return -1n
+  }
+  const c = revlCps(x)
+  const k = from < 0n ? 0 : from > BigInt(c.length) ? c.length : Number(from)
+  if (typeof c === "string") return BigInt(x.indexOf(v as string, k))
+  const off = c.slice(0, k).join("").length
+  const at = x.indexOf(v as string, off)
+  return BigInt(at < 0 ? -1 : k + Array.from(x.slice(off, at)).length)
 }"""
 
 _STR_METHOD_NAMES = {"length", "slice", "charAt", "charCodeAt", "codepoint_at",
@@ -6284,8 +6351,7 @@ def _emit_ts_lifecycle_tests(tests: list, types: dict, functions: list,
             elif kind == "assert":
                 # reuse the pure-test assert rendering (equality goes through
                 # revlEq + vitest's matcher, with both sides in the message)
-                _v3_stmt({"step": "assert", "expr": step["expr"]}, ctx, body,
-                         2, test_mode=True)
+                _v3_stmt(step, ctx, body, 2, test_mode=True)
             elif kind == "advance":
                 # item 102: drive the clock coeffect forward. A firing is a
                 # deterministic timeline step, so `_revl_settle` after it lets
@@ -6453,6 +6519,67 @@ def _uses_bracket_frame(ir: dict) -> bool:
     return any(_has_bracket(c) for c in ir.get("components") or [])
 
 
+def _codec_types(type_name: str, types: dict) -> dict:
+    """The record/variant specs `type_name` reaches, by name (issue #3611). The
+    frontend refused a cyclic or inexpressible type, so the walk is finite."""
+    out: dict = {}
+
+    def walk(name: str) -> None:
+        if not name:
+            return
+        if "[" in name and name.endswith("]"):
+            depth, start = 0, name.index("[") + 1
+            for i in range(start, len(name) - 1):
+                ch = name[i]
+                if ch == "[":
+                    depth += 1
+                elif ch == "]":
+                    depth -= 1
+                elif ch == "," and depth == 0:
+                    walk(name[start:i].strip())
+                    start = i + 1
+            walk(name[start:-1].strip())
+            return
+        spec = types.get(name)
+        if name in out or not isinstance(spec, dict):
+            return
+        if spec.get("kind") == "record":
+            out[name] = {"kind": "record", "fields": dict(spec.get("fields") or {})}
+            for ftype in out[name]["fields"].values():
+                walk(ftype)
+        elif spec.get("kind") == "variant":
+            cases = [{"name": c.get("name"), "payload": c.get("payload")}
+                     for c in spec.get("cases") or []]
+            out[name] = {"kind": "variant", "cases": cases}
+            for case in cases:
+                walk(case["payload"] or "")
+
+    walk(type_name)
+    return out
+
+
+def _codec_imports(ir: dict) -> list:
+    """The runtime codec names a document's `decode`/`encode` nodes call
+    (issue #3611), in a fixed order; empty for a document with neither."""
+    found: set = set()
+
+    def walk(node) -> None:
+        if isinstance(node, dict):
+            if node.get("kind") == "decode" and "schema" in node:
+                found.add("revlDecode")
+            elif node.get("kind") == "encode" and "type" in node:
+                found.add("revlEncode")
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    for section in ("functions", "tests", "components"):
+        walk(ir.get(section))
+    return [name for name in ("revlDecode", "revlEncode") if name in found]
+
+
 def _runtime_imports(ir: dict, runtime_import: str, doc_ctx: "_Ctx") -> str:
     """The `import { ... } from '<runtime>'` line. `spawn` is added only when a
     spawn node is present (docs/design-v2-instances.md phase 2); the lifecycle
@@ -6485,6 +6612,8 @@ def _runtime_imports(ir: dict, runtime_import: str, doc_ctx: "_Ctx") -> str:
         names.append("realmLabel")
     if _uses_spawn(ir):
         names.append("spawn")
+    # issue #3611: `decode`/`encode` call the runtime codec
+    names += _codec_imports(ir)
     if _uses_lifecycle_tests(ir):
         # issue #3053: the lifecycle driver is the only code that calls these
         # runtime helpers, and it calls them on ITS OWN behalf, so each is
