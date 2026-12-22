@@ -72,6 +72,7 @@ BUCKETS = {
     "lexer.rvl": ["agree-admit"],
     "lower.rvl": ["frontier-declined"],
     "parser.rvl": ["no-objection-out-of-slice"],
+    "policy.rvl": ["refuse-out-of-slice/BAD"],
     "types.rvl": ["no-objection-out-of-slice"],
 }
 

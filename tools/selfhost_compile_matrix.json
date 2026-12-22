@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "digest": "dc49247539d0ab189074319b43053c0e7caa1e8585043777394cab2c8af9bef8",
+ "digest": "c0f2f0684637ba9c3318452bcc98a68ace6212532f314bc5c2875523bc968330",
  "tiers": [
   "python",
   "typescript",
@@ -31,6 +31,7 @@
   "lexer.rvl",
   "lower.rvl",
   "parser.rvl",
+  "policy.rvl",
   "types.rvl",
   "unit_cache.rvl"
  ],
@@ -579,6 +580,32 @@
    "go": {
     "kind": "ok",
     "bytes": 77756
+   }
+  },
+  "policy.rvl": {
+   "python": {
+    "kind": "ok",
+    "bytes": 90814
+   },
+   "typescript": {
+    "kind": "ok",
+    "bytes": 103432
+   },
+   "rust": {
+    "kind": "ok",
+    "bytes": 106200
+   },
+   "java": {
+    "kind": "refused",
+    "message": "extern `value_kind` has no @java body \u2014 not portable to this backend (available: py, rs, ts)"
+   },
+   "wasm": {
+    "kind": "refused",
+    "message": "truthy: parameter v: type 'Any' is not lowerable \u2014 this tier supports Int/Int32/Float/Bool/Str/Bytes/List/record/variant/Opt/Result values"
+   },
+   "go": {
+    "kind": "refused",
+    "message": "extern `value_kind` has no @go body \u2014 not portable to this backend (available: py, rs, ts)"
    }
   },
   "types.rvl": {

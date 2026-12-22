@@ -326,6 +326,21 @@
    "issue": 3619
   },
   {
+   "cell": "policy.rvl::go",
+   "reason": "extern `value_kind` has no @go body",
+   "issue": 3143
+  },
+  {
+   "cell": "policy.rvl::java",
+   "reason": "extern `value_kind` has no @java body",
+   "issue": 3143
+  },
+  {
+   "cell": "policy.rvl::wasm",
+   "reason": "truthy: parameter v: type 'Any' is not lowerable on wasm",
+   "out_of_scope": "#2899 records Any in the value representation as a design question, not a fix"
+  },
+  {
    "cell": "types.rvl::java",
    "reason": "a declared function type needs a nominal Java interface per shape",
    "out_of_scope": "#2899 records function-typed values on Java as a design question, not a fix (docs/function-types.md)"
