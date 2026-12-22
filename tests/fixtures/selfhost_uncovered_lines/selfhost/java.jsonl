@@ -204,8 +204,6 @@
 
 ["function", "selfhost-emit-java-rvl-stdlib-block-header-stdlib", "stdlib_block_header", 1, 1]
 
-["function", "selfhost-emit-java-rvl-stdlib-block-header-stdlib", "stdlib_group_names", 1, 1]
-
 ["reason", "selfhost-emit-java-rvl-stdlib-group-lines-the", "selfhost/emit_java.rvl::stdlib_group_lines: the residual statement is the trailing empty-list return, reached only by a helper name outside the seventeen groups. `stdlib_group_names` is the only source of that argument, so no caller can spell one."]
 
 ["function", "selfhost-emit-java-rvl-stdlib-group-lines-the", "stdlib_group_lines", 1, 1]
@@ -232,7 +230,7 @@
 
 ["reason", "selfhost-emit-java-rvl-v3-builtin-the-four", "selfhost/emit_java.rvl::v3_builtin: the four residual statements are the loud deferral markers for the families this port does not carry, each excluded from the corpus by tests/test_selfhost_emit_java.py: the Result-valued `checked_*` division forms, the `revlDivFloor`/`revlDivEuclid`/`revlMod` int-arith block, a Float `to_str` (the canonical `revlFtoa`), and the unknown-method fallback the reference spells as a raise. A document reaching one diverges from the reference by design; the covered dispatch is tests/fixtures/emit_java_corpus/stdlib_builtins.rvl."]
 
-["function", "selfhost-emit-java-rvl-v3-builtin-the-four", "v3_builtin", 4, 4]
+["function", "selfhost-emit-java-rvl-v3-builtin-the-four", "v3_builtin", 3, 3]
 
 ["reason", "selfhost-emit-java-rvl-v3-stmt-only-unsupported", "selfhost/emit_java.rvl::v3_stmt: Only unsupported-step output remains; local destructuring is explicitly deferred and unknown IR steps are invalid. Supported pure-function control flow is covered."]
 

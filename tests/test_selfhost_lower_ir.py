@@ -534,18 +534,21 @@ def test_native_ir_types_a_constructor_in_scrutinee_position(lower_to_ir):
     assert [a["payload_type"] for a in ok_arms] == ["Int", "Any"]
     assert native == reference
 
-    # issue #2472: an INLINE user generic variant scrutinee (`match Jj(1)`) now
-    # types `Mb[Int]` rather than the bare head, and the reference's
-    # spelling-keyed `_arm_payload_type` stamps NO `payload_type` on its arms.
-    # The bare head used to match the case table's ADT exactly and stamped the
-    # declared `T` — a latent IR divergence this pins closed.
+    # issue #2472: an INLINE user generic variant scrutinee (`match Jj(1)`)
+    # types `Mb[Int]` rather than the bare head. Since #3051,
+    # `_variant_case_payload` substitutes the scrutinee's type arguments, so
+    # the `Jj(v)` arm binds `Int` (not the declared `T`) and the payload-less
+    # `Nn` arm carries none. The self-host lowering mirrors the substitution,
+    # so both producers agree (issue #3772).
     generic = (
         "type Mb[T] = Jj(T) | Nn\n"
         "fn inline() -> Int { return match Jj(1) { Jj(v) => v, Nn => 0 } }\n"
     )
     gen_ref = compile_source(generic)["functions"]
     gen_native = json.loads(lower_to_ir(generic))["functions"]
-    assert "payload_type" not in gen_ref[0]["body"][0]["expr"]["arms"][0]
+    gen_arms = gen_ref[0]["body"][0]["expr"]["arms"]
+    assert gen_arms[0]["payload_type"] == "Int"
+    assert "payload_type" not in gen_arms[1]
     assert gen_native == gen_ref
 
 
@@ -723,6 +726,59 @@ def test_native_ir_marks_numeric_return_widening(lower_to_ir, actual, expected):
     native = json.loads(lower_to_ir(source))["functions"]
     assert reference[0]["body"][0]["expr"]["widen"] == expected
     assert native == reference
+
+
+CODEC_DOC = ROOT / "tests" / "noncensus_corpus" / "codec_decode_encode.rvl"
+
+
+def test_native_ir_lowers_decode_and_encode(lower_to_ir):
+    """Issue #3611: `decode T from v` lowers to a `decode` node carrying the
+    `validated` boundary's schema for `T`, and `encode v` to an `encode` node
+    carrying the static type of `v`, on the self-host frontend exactly as on
+    the reference."""
+    source = CODEC_DOC.read_text(encoding="utf-8")
+    native = json.loads(lower_to_ir(source))
+    reference = compile_source(source)
+    assert native["functions"] == reference["functions"]
+    assert native["types"] == reference["types"]
+    kinds = json.dumps(native["functions"])
+    assert '"kind": "decode"' in kinds and '"kind": "encode"' in kinds
+
+
+CODEC_REFUSED_HEAD = (
+    "type DecodeError = { path: Str, expected: Str, found: Str }\n"
+    "type Scores = { scores: Map[Int, Str] }\n"
+    "type Login = { user: Str, token: Secret[Str] }\n"
+    "type Tree = { label: Str, kids: List[Tree] }\n"
+)
+
+
+@pytest.mark.parametrize("fn", [
+    "fn f(v: Any) -> Result[Scores, DecodeError] { return decode Scores from v }",
+    "fn f(v: Any) -> Result[Login, DecodeError] { return decode Login from v }",
+    "fn f(v: Any) -> Result[Tree, DecodeError] { return decode Tree from v }",
+    "fn f(s: Scores) -> Any { return encode s }",
+    "fn f(l: Login) -> Any { return encode l }",
+    "fn f(t: Tree) -> Any { return encode t }",
+    "fn f(v: Any) -> Any { return encode v }",
+    # a value declared `Secret[_]`, bare, nested or through a `let`
+    "fn f(s: Secret[Str]) -> Any { return encode s }",
+    "fn f(xs: List[Secret[Str]]) -> Any { return encode xs }",
+    "fn f(s: Secret[Str]) -> Any {\n  let t = s\n  return encode t\n}",
+    # an extern's `Secret[_]` return, through a `let`
+    "extern pure fn api_key() -> Secret[Str] = @py { return 'k' } = @ts { return 'k'; }\n"
+    "fn f() -> Any {\n  let k = api_key()\n  return encode k\n}",
+])
+def test_native_ir_never_lowers_a_codec_the_reference_refuses(lower_to_ir, fn):
+    """Issue #3611: a `decode`/`encode` of a type the reference refuses (a
+    non-Str map key, a secret member, a recursive type, `Any`) is never a
+    codec node on the self-host frontend: it lowers to `bad`."""
+    source = CODEC_REFUSED_HEAD + fn + "\n"
+    with pytest.raises(RevlError):
+        compile_source(source)
+    body = json.dumps(json.loads(lower_to_ir(source))["functions"])
+    assert '"kind": "decode"' not in body and '"kind": "encode"' not in body
+    assert '"kind": "bad"' in body
 
 
 @pytest.mark.parametrize("body", [
@@ -1094,6 +1150,57 @@ def test_no_native_ir_document_carries_a_manifest(lower_to_ir):
     for rel in COMPONENT_DOCS:
         native = json.loads(lower_to_ir((CORPUS_DIR / rel).read_text(encoding="utf-8")))
         assert "manifest" not in native, rel
+
+
+# issue #3513: an `assert` over a `&&` chain is one step per operand, in a
+# plain test body, a fn body and a lifecycle body alike. Each step keeps the
+# statement's line and its whole text on one line, and adds its own operand.
+ASSERT_CHAIN_SRC = """service Ping { fn ping() -> Int }
+component P provides p: Ping {
+  provide p { fn ping() = 1 }
+}
+fn one() -> Int { return 1 }
+fn check(n: Int) {
+  assert n == 1 && n < 2
+}
+test "plain" {
+  let n = one()
+  let ok = n == 1
+  assert (ok && n == 1) &&
+    n < 2
+  assert n ==
+    1
+  check(n)
+}
+lifecycle test "probe" {
+  load P
+  let n = call p.ping()
+  assert n > 0 && n == 1 &&
+    n < 2
+  assert n ==
+    1
+}
+"""
+
+
+def test_native_ir_splits_an_assert_chain_like_the_reference(lower_to_ir):
+    native = json.loads(lower_to_ir(ASSERT_CHAIN_SRC))
+    reference = compile_source(ASSERT_CHAIN_SRC)
+    plain, probe = reference["tests"]
+    sites = [[(s["line"], s["source"], s.get("operand"))
+              for s in body if s["step"] == "assert"]
+             for body in (plain["body"], probe["body"])]
+    assert sites == [
+        [(12, "(ok && n == 1) && n < 2", "ok"),
+         (12, "(ok && n == 1) && n < 2", "n == 1"),
+         (12, "(ok && n == 1) && n < 2", "n < 2"),
+         (14, "n == 1", None)],
+        [(21, "n > 0 && n == 1 && n < 2", "n > 0"),
+         (21, "n > 0 && n == 1 && n < 2", "n == 1"),
+         (21, "n > 0 && n == 1 && n < 2", "n < 2"),
+         (23, "n == 1", None)]]
+    assert native["tests"] == reference["tests"]
+    assert native["functions"] == reference["functions"]
 
 
 def _without_assert_sites(value):

@@ -28,7 +28,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from .. import _paths
-from ..typecheck import _BUILTIN_SIG, _SIZED_HEADS
+from ..typecheck import _BUILTIN_OPTIONAL_LAST, _BUILTIN_SIG, _SIZED_HEADS
 from . import symbols as _symbols
 from .persist import (ORIGIN_DEPENDENCIES, ORIGIN_FILES, ORIGIN_MODULES,
                       ORIGIN_SOURCE)
@@ -82,10 +82,21 @@ def _substitute(type_name: str, head: str) -> str:
 def _signature(name: str, params, returns, head: str) -> str:
     """One builtin method as a declaration line. Parameters are positional and
     the table names none, so they are `a0`, `a1`, ... — the call is positional
-    too."""
-    args = ", ".join(f"a{index}: {_substitute(param, head)}"
-                     for index, param in enumerate(params))
-    return f"fn {name}({args}) -> {_substitute(returns, head)}"
+    too. A last parameter that may be left out is dropped on a receiver that
+    does not take it and, where it is taken, named optional in a trailing
+    comment (a `service` signature has no default syntax), so the line never
+    advertises a call that does not compile."""
+    args = [f"a{index}: {_substitute(param, head)}"
+            for index, param in enumerate(params)]
+    note = ""
+    if name in _BUILTIN_OPTIONAL_LAST:
+        heads, default = _BUILTIN_OPTIONAL_LAST[name]
+        if head in heads:
+            note = f"  // a{len(args) - 1} is optional, default {default}"
+        else:
+            args.pop()
+    return (f"fn {name}({', '.join(args)}) -> {_substitute(returns, head)}"
+            f"{note}")
 
 
 def _head_surface(head: str) -> str:

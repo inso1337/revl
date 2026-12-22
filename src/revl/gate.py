@@ -128,17 +128,21 @@ class Verdict:
     shape crosses a crate ABI (335/336) or a wasm-component boundary unchanged.
     """
 
-    __slots__ = ("admitted", "code", "message")
+    __slots__ = ("admitted", "code", "message", "plain")
 
     def __init__(self, admitted: bool, *, code: str | None = None,
-                 message: str | None = None) -> None:
+                 message: str | None = None, plain: str | None = None) -> None:
         self.admitted = bool(admitted)
         self.code = code
         self.message = message
+        # issue #3498: the refusal's sentence for the person who wrote the
+        # source. Structured only: `as_dict()` carries it, `to_json()` (the
+        # cross-tier wire shape, byte-equal to the native gate's) does not.
+        self.plain = plain
 
     def as_dict(self) -> dict:
         return {"admitted": self.admitted, "code": self.code,
-                "message": self.message}
+                "message": self.message, "plain": self.plain}
 
     def kind(self) -> str:
         """The stable wire arm name, shared with the native crate's
@@ -217,7 +221,7 @@ def _verdict_from_error(error: Exception) -> "Verdict":
     `error: ` prefix, so the gate's message is the reference message, byte for
     byte."""
     return Verdict(False, code=getattr(error, "code", None),
-                   message=str(error))
+                   message=str(error), plain=getattr(error, "plain", None))
 
 
 # The control code for a compiler FAULT — the gate answering "I could not
@@ -433,7 +437,23 @@ def gate_version() -> dict:
 class GateError(RuntimeError):
     """The one boundary exception type of the layer-2 facade. The facade raises
     `revl.gate` types only, never internal `SessionError`/`RevlError` classes,
-    so a host's compatibility surface is the facade, not the internals."""
+    so a host's compatibility surface is the facade, not the internals.
+
+    One that rewraps a refusal keeps its `code` and its `plain` sentence for
+    the author (issue #3498); both are None where the facade itself refuses."""
+
+    def __init__(self, *args: object, code: str | None = None,
+                 plain: str | None = None) -> None:
+        super().__init__(*args)
+        self.code = code
+        self.plain = plain
+
+    @classmethod
+    def from_refusal(cls, error: BaseException) -> "GateError":
+        """The facade's error for an internal refusal: its rendered text, its
+        code and its sentence for the author."""
+        return cls(str(error), code=getattr(error, "code", None),
+                   plain=getattr(error, "plain", None))
 
 
 class GateRefused(GateError):
@@ -494,7 +514,7 @@ class Handle:
             # an embedder catching only `GateError` sees a raw internal
             # `SessionError` cross the library edge, from the two `call` methods
             # that lacked the wrapper every sibling carries.
-            raise GateError(str(error)) from error
+            raise GateError.from_refusal(error) from error
 
 
 class AdmitResult:
@@ -503,20 +523,23 @@ class AdmitResult:
     touches the running composition; an admission carries a `handle` whose
     crossings register into THIS session's 245 frame. Never the artifact."""
 
-    __slots__ = ("admitted", "code", "message", "keys", "handle")
+    __slots__ = ("admitted", "code", "message", "keys", "handle", "plain")
 
     def __init__(self, admitted: bool, *, code: str | None = None,
                  message: str | None = None, keys: tuple[str, ...] = (),
-                 handle: "Handle | None" = None) -> None:
+                 handle: "Handle | None" = None,
+                 plain: str | None = None) -> None:
         self.admitted = bool(admitted)
         self.code = code
         self.message = message
         self.keys = tuple(keys)
         self.handle = handle
+        self.plain = plain
 
     def as_dict(self) -> dict:
         return {"admitted": self.admitted, "code": self.code,
-                "message": self.message, "keys": list(self.keys)}
+                "message": self.message, "plain": self.plain,
+                "keys": list(self.keys)}
 
 
 class ProposeResult:
@@ -581,14 +604,15 @@ class ProposeResult:
       because silently dropping the state would be residue."""
 
     __slots__ = ("admitted", "swapped", "reverted", "code", "message", "keys",
-                 "state", "migration", "rejection")
+                 "state", "migration", "rejection", "plain")
 
     def __init__(self, admitted: bool, *, swapped: bool = False,
                  reverted: bool = False, code: str | None = None,
                  message: str | None = None, keys: tuple[str, ...] = (),
                  state: dict | None = None,
                  migration: dict | None = None,
-                 rejection: dict | None = None) -> None:
+                 rejection: dict | None = None,
+                 plain: str | None = None) -> None:
         self.admitted = bool(admitted)
         self.swapped = bool(swapped)
         self.reverted = bool(reverted)
@@ -598,12 +622,16 @@ class ProposeResult:
         self.state = state
         self.migration = migration
         self.rejection = rejection
+        # issue #3498: the refused candidate's sentence for its author, also
+        # in `rejection` where the compile refused
+        self.plain = plain
 
     def as_dict(self) -> dict:
         return {"admitted": self.admitted, "swapped": self.swapped,
                 "reverted": self.reverted, "code": self.code,
-                "message": self.message, "keys": list(self.keys),
-                "migration": self.migration, "rejection": self.rejection}
+                "message": self.message, "plain": self.plain,
+                "keys": list(self.keys), "migration": self.migration,
+                "rejection": self.rejection}
 
 
 # The service names that reach the decider — the admit/swap/owner-state control
@@ -854,7 +882,7 @@ class Gate:
                 self._session.load, ir, dict(config) if config else None,
                 self._record)
         except _session_error() as error:
-            raise GateError(str(error)) from error
+            raise GateError.from_refusal(error) from error
         self._loaded = True
         return state
 
@@ -874,7 +902,7 @@ class Gate:
                        if text is not None}
             return compile_files(paths, sources=virtual or None)
         except RevlError as error:
-            raise GateError(str(error)) from error
+            raise GateError.from_refusal(error) from error
         except Exception as error:  # noqa: BLE001 — the boundary type is the
             # contract: an embedder catching `GateError` has handled the
             # boundary, and a compiler fault must not walk past it as some
@@ -900,9 +928,10 @@ class Gate:
                 self._session.admit, source, list(granted),
                 modules=dict(modules) if modules else None))
         except _session_error() as error:
-            raise GateError(str(error)) from error
+            raise GateError.from_refusal(error) from error
         if not verdict.admitted:
-            return AdmitResult(False, code=verdict.code, message=verdict.message)
+            return AdmitResult(False, code=verdict.code, message=verdict.message,
+                               plain=getattr(verdict, "plain", None))
         return AdmitResult(True, keys=verdict.keys,
                            handle=Handle(self, verdict.handle))
 
@@ -1039,6 +1068,7 @@ class Gate:
             # 334 <-> item 148). The running composition is untouched.
             return ProposeResult(False, code=getattr(error, "code", None),
                                  message=str(error),
+                                 plain=getattr(error, "plain", None),
                                  rejection=_propose_rejection(error))
 
         # 2. Build the SELF-CONTAINED composition for the TRANSITION (the agent
@@ -1049,6 +1079,7 @@ class Gate:
         except RevlError as error:
             return ProposeResult(False, code=getattr(error, "code", None),
                                  message=str(error),
+                                 plain=getattr(error, "plain", None),
                                  rejection=_propose_rejection(error))
 
         # 0b. FORBIDDEN-GRANT, the STRUCTURAL half. The step-0 name check above
@@ -1210,7 +1241,7 @@ class Gate:
             # not callable, a faulted crossing) reaches here, and it fails
             # closed either way — this is a boundary-type fix, not a behavior
             # change.
-            raise GateError(str(error)) from error
+            raise GateError.from_refusal(error) from error
 
     def commit(self) -> dict:
         """Commit the session: the audited two-step (enumerate, then confirm the
@@ -1222,7 +1253,7 @@ class Gate:
             manifest = self._session.commit()
             result = self._session.commit_confirm(manifest["hash"])
         except _session_error() as error:
-            raise GateError(str(error)) from error
+            raise GateError.from_refusal(error) from error
         self._loaded = False
         return result
 
@@ -1234,7 +1265,7 @@ class Gate:
         try:
             result = self._session.abort()
         except _session_error() as error:
-            raise GateError(str(error)) from error
+            raise GateError.from_refusal(error) from error
         self._loaded = False
         return result
 
@@ -1259,7 +1290,7 @@ class Gate:
         try:
             return self._session.estop(reason, operator=operator)
         except _session_error() as error:
-            raise GateError(str(error)) from error
+            raise GateError.from_refusal(error) from error
 
     def estop_report(self) -> dict:
         """The halt inventory (item 443): what the halt could NAME when it
@@ -1272,7 +1303,7 @@ class Gate:
         try:
             return self._session.estop_report()
         except _session_error() as error:
-            raise GateError(str(error)) from error
+            raise GateError.from_refusal(error) from error
 
     def unload(self) -> dict:
         """Tear down and report the residue checks. Under a session owner a
@@ -1282,7 +1313,7 @@ class Gate:
         try:
             result = self._session.unload()
         except _session_error() as error:
-            raise GateError(str(error)) from error
+            raise GateError.from_refusal(error) from error
         self._loaded = False
         return result
 

@@ -7,10 +7,11 @@ that are revl identifiers, the Python and JavaScript reserved words (the
 cordis-wasm host is Python, and wasm modules are also hosted from JS), and
 the names the emitter and the runtime use for their own exports and helpers
 (`activate_step`, `deactivate`, `alloc`, `memory`, `req`, `route`, ...). The
-frontend admits 124 of the 148; the other 24 are revl keywords or reserved
-spellings and are refused at compile time by name. Every one of the 124
+frontend admits 122 of the 148; the other 26 are revl keywords, reserved
+spellings or names Python would mangle (`__heap_grow`, issue #3135) and are
+refused at compile time by name. Every one of the 122
 crosses: a provider exports it, a consumer imports it through a required
-service, and a call reaches the provider, alone and all 124 in one
+service, and a call reaches the provider, alone and all 122 in one
 composition. A `lifecycle test` that calls each directly and through the
 consumer passes under `revl test --backend wasm`, and fails when one expected
 value is wrong.
@@ -122,9 +123,10 @@ def _lifecycle(names: list[str]) -> str:
 def test_the_frontend_hands_the_emitter_these_names():
     """Pinned so a frontend change that admits or refuses another name is seen
     here: the emitter must carry every name it is handed."""
-    assert len(CANDIDATES) == 148 and len(ADMITTED) == 123
+    assert len(CANDIDATES) == 148 and len(ADMITTED) == 122
     refused = set(CANDIDATES) - set(ADMITTED)
-    assert {"if", "return", "match", "type", "provide", "config", "spawn"} <= refused
+    assert {"if", "return", "match", "type", "provide", "config", "spawn",
+            "__heap_grow"} <= refused
     assert {"func", "module", "memory", "call", "end", "class", "def",
             "deactivate", "alloc", "req", "_"} <= set(ADMITTED)
 
