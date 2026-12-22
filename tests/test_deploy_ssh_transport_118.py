@@ -25,7 +25,8 @@ pinned:
     the host;
   * `run_deploy` drives a :class:`deploy.RemoteParticipant` over the same
     contract — applied on a good chain, refused clean on a bad one — and the
-    cross-machine ABORT leg is honestly `unresolved`, not a false rollback.
+    cross-machine ABORT leg rolls a committed host back only on its signed
+    settlement, leaving an unreachable one `unresolved`, never a false rollback.
 """
 
 from __future__ import annotations
