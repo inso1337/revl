@@ -23258,12 +23258,14 @@ fn collect_nonlink(ts: List[Token], pg: Prog, hands: List[MHand],
   // is there to compare against
   var mtys: List[CfgTy] = []
   var tysKnown = htysKnown
+  var evNames: List[Str] = []
   if (hands.length() > 0) {
     mtys = cfg_erase_decls(cfg_collect_types(ts), al)
     tysKnown = htysKnown && ho_text_complete(ts)
+    evNames = ho_event_names(ts)
   }
   refs = append_verds(refs, handoff_refusals(pg.comps, hands, poisoned, al, mtys,
-                                             htys, tysKnown, 0))
+                                             htys, tysKnown, evNames, 0))
   refs = append_verds(refs, wrefs)
   // the spawn-boundary bounds (G4/G6) and capability attenuation (item 66) run
   // once every component is lowered, before the G2/G3 link — the reference's
@@ -26460,14 +26462,33 @@ fn ho_text_complete(ts: List[Token]) -> Bool {
   return true
 }
 
-// The first name both spellings mention that is not a builtin type, "" when
-// there is none. Such a name is what the two declaration tables decide.
-fn ho_shared_nominal(accepted: Str, exported: Str) -> Str {
+// The names the incoming text declares with `event`. An event may take any
+// name, a builtin type's included.
+fn ho_event_names(ts: List[Token]) -> List[Str] {
+  var out: List[Str] = []
+  var i = 0
+  while (i < ts.length()) {
+    if (at_event(ts, i)) { out = out.push(tkc(ts, i + 1).text) }
+    i += 1
+  }
+  return out
+}
+
+// The first name both spellings mention that a declaration table decides, ""
+// when there is none: a name that is not a builtin type, or one the incoming
+// text declares with `event` (`evs`). A wire without the `!types` header
+// cannot say that the running version declared an event under a builtin
+// name; the renderer always writes the header beside a handoff row, so only
+// a wire written by hand or by an older renderer is read that way.
+fn ho_shared_nominal(accepted: Str, exported: Str, evs: List[Str]) -> Str {
   let an = ho_names(accepted)
   let en = ho_names(exported)
   var i = 0
   while (i < an.length()) {
-    if (contains(en, an[i]) && !is_builtin_type_name(an[i])) { return an[i] }
+    if (contains(en, an[i])
+        && (!is_builtin_type_name(an[i]) || contains(evs, an[i]))) {
+      return an[i]
+    }
     i += 1
   }
   return ""
@@ -26747,12 +26768,13 @@ fn handoff_drift_msg(key: Str, newName: Str, accepted: Str, acceptedAt: Str,
 // erased spelling, since it is rendered from the lowered IR.
 fn handoff_refusals(comps: List[CompD], hands: List[MHand],
                     poisoned: List[Str], al: Map[Str, Str], mine: List[CfgTy],
-                    theirs: List[CfgTy], known: Bool, i: Int) -> List[Verd] {
+                    theirs: List[CfgTy], known: Bool, evs: List[Str],
+                    i: Int) -> List[Verd] {
   if (i >= comps.length()) { return [] }
   let c = comps[i]
   if (c.hoff.name == "") {
     return handoff_refusals(comps, hands, poisoned, al, mine, theirs,
-                            known, i + 1)
+                            known, evs, i + 1)
   }
   // issue #1127: `_admit_handoff_replacement` runs over `live_components`,
   // which `check_and_lower` builds by DROPPING every component whose body
@@ -26767,15 +26789,15 @@ fn handoff_refusals(comps: List[CompD], hands: List[MHand],
   // the NAME and never the verdict.
   if (contains(poisoned, c.name)) {
     return handoff_refusals(comps, hands, poisoned, al, mine, theirs,
-                            known, i + 1)
+                            known, evs, i + 1)
   }
   let old = find_mhand(hands, c.hoff.name, 0, { comp: "", key: "", ty: "" })
   if (old.comp == "") { return handoff_refusals(comps, hands, poisoned, al, mine, theirs,
-                            known, i + 1) }
+                            known, evs, i + 1) }
   let accepted = alias_subst(c.hoff.ty, al)
   // either table incomplete: a name the tables would decide is not decided
   // here. Declining to compare is a refusal, never an admission.
-  let und = known ? "" : ho_shared_nominal(accepted, old.ty)
+  let und = known ? "" : ho_shared_nominal(accepted, old.ty, evs)
   if (und != "") {
     return [mk_verd(tagged("UNSUPPORTED",
                            handoff_undecided_msg(c.hoff.name, und)), c.line)]
@@ -26787,7 +26809,7 @@ fn handoff_refusals(comps: List[CompD], hands: List[MHand],
   if (ho_compatible(ho_tag(accepted, changed, "@successor"),
                     ho_tag(old.ty, changed, "@predecessor"))) {
     return handoff_refusals(comps, hands, poisoned, al, mine, theirs,
-                            known, i + 1)
+                            known, evs, i + 1)
   }
   let shown = ho_own(changed, mine, theirs)
   return [mk_verd(tagged("G2", handoff_drift_msg(c.hoff.name, c.name, accepted,

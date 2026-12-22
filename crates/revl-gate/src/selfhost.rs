@@ -24236,11 +24236,13 @@ fn collect_nonlink(ts: Vec<Token>, pg: Prog, hands: &[MHand], htys: &[CfgTy], ht
     }
     let mut mtys: Vec<CfgTy> = vec![];
     let mut tysKnown = htysKnown;
+    let mut evNames: Vec<String> = vec![];
     if (hands.revl_length() > 0i64) {
         mtys = cfg_erase_decls(&cfg_collect_types(ts.clone()), al.clone());
         tysKnown = (htysKnown && ho_text_complete(&ts));
+        evNames = ho_event_names(&ts);
     }
-    refs = append_verds(refs.clone(), &handoff_refusals(&pg.comps, hands, &poisoned, al.clone(), &mtys, htys, tysKnown, 0i64));
+    refs = append_verds(refs.clone(), &handoff_refusals(&pg.comps, hands, &poisoned, al.clone(), &mtys, htys, tysKnown, &evNames, 0i64));
     refs = append_verds(refs.clone(), wrefs);
     let sv = check_spawn(&ts, pg.clone(), base.clone());
     if (sv.v != "") {
@@ -27496,12 +27498,24 @@ fn ho_text_complete(ts: &[Token]) -> bool {
     return true;
 }
 
-fn ho_shared_nominal(accepted: &str, exported: &str) -> String {
+fn ho_event_names(ts: &[Token]) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    let mut i = 0i64;
+    while (i < ts.revl_length()) {
+        if at_event(ts, i) {
+            out.push(tkc(ts, (i).checked_add(1i64).expect("revl: Int overflow")).text);
+        }
+        i = (i).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return out;
+}
+
+fn ho_shared_nominal(accepted: &str, exported: &str, evs: &[String]) -> String {
     let an = ho_names(accepted);
     let en = ho_names(exported);
     let mut i = 0i64;
     while (i < an.revl_length()) {
-        if (contains__m2(&en, &(an)[(i) as usize]) && (!is_builtin_type_name(&(an)[(i) as usize]))) {
+        if (contains__m2(&en, &(an)[(i) as usize]) && ((!is_builtin_type_name(&(an)[(i) as usize])) || contains__m2(evs, &(an)[(i) as usize]))) {
             return (an)[(i) as usize].clone();
         }
         i = (i).checked_add(1i64).expect("revl: Int overflow");
@@ -27767,29 +27781,29 @@ fn handoff_drift_msg(key: &str, newName: &str, accepted: &str, acceptedAt: &str,
     return ((((((((((((((String::from("state hand-off on `").revl_concat(&key)).revl_concat("` differs from the running manifest: `")).revl_concat(&newName)).revl_concat("` accepts `")).revl_concat(&accepted)).revl_concat("`")).revl_concat(&acceptedAt)).revl_concat(", but `")).revl_concat(&oldName)).revl_concat("` exports `")).revl_concat(&exported)).revl_concat("`")).revl_concat(&exportedAt)).revl_concat(" — the successor cannot hold the predecessor's state, and ")).revl_concat("dropping it on the swap would be residue");
 }
 
-fn handoff_refusals(comps: &[CompD], hands: &[MHand], poisoned: &[String], al: std::collections::HashMap<String, String>, mine: &[CfgTy], theirs: &[CfgTy], known: bool, i: i64) -> Vec<Verd> {
+fn handoff_refusals(comps: &[CompD], hands: &[MHand], poisoned: &[String], al: std::collections::HashMap<String, String>, mine: &[CfgTy], theirs: &[CfgTy], known: bool, evs: &[String], i: i64) -> Vec<Verd> {
     if (i >= comps.revl_length()) {
         return vec![];
     }
     let c = (comps)[(i) as usize].clone();
     if (c.hoff.name == "") {
-        return handoff_refusals(comps, hands, poisoned, al, mine, theirs, known, (i).checked_add(1i64).expect("revl: Int overflow"));
+        return handoff_refusals(comps, hands, poisoned, al, mine, theirs, known, evs, (i).checked_add(1i64).expect("revl: Int overflow"));
     }
     if contains__m2(poisoned, &c.name) {
-        return handoff_refusals(comps, hands, poisoned, al, mine, theirs, known, (i).checked_add(1i64).expect("revl: Int overflow"));
+        return handoff_refusals(comps, hands, poisoned, al, mine, theirs, known, evs, (i).checked_add(1i64).expect("revl: Int overflow"));
     }
     let old = find_mhand(hands, &c.hoff.name, 0i64, MHand { comp: String::from(""), key: String::from(""), ty: String::from("") });
     if (old.comp == "") {
-        return handoff_refusals(comps, hands, poisoned, al, mine, theirs, known, (i).checked_add(1i64).expect("revl: Int overflow"));
+        return handoff_refusals(comps, hands, poisoned, al, mine, theirs, known, evs, (i).checked_add(1i64).expect("revl: Int overflow"));
     }
     let accepted = alias_subst(c.hoff.ty.clone(), al.clone());
-    let und = if known { String::from("") } else { ho_shared_nominal(&accepted, &old.ty) };
+    let und = if known { String::from("") } else { ho_shared_nominal(&accepted, &old.ty, evs) };
     if (und != "") {
         return vec![mk_verd(tagged("UNSUPPORTED", &handoff_undecided_msg(&c.hoff.name, &und)), c.line)];
     }
     let changed = ho_changed(&accepted, &old.ty, mine, theirs);
     if ho_compatible(ho_tag(accepted.clone(), &changed, "@successor"), ho_tag(old.ty.clone(), &changed, "@predecessor")) {
-        return handoff_refusals(comps, hands, poisoned, al, mine, theirs, known, (i).checked_add(1i64).expect("revl: Int overflow"));
+        return handoff_refusals(comps, hands, poisoned, al, mine, theirs, known, evs, (i).checked_add(1i64).expect("revl: Int overflow"));
     }
     let shown = ho_own(changed.clone(), mine, theirs);
     return vec![mk_verd(tagged("G2", &handoff_drift_msg(&c.hoff.name, &c.name, &accepted, &ho_detail(&shown, mine), &old.comp, &old.ty, &ho_detail(&shown, theirs))), c.line)];
