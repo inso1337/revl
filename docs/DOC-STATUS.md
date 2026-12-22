@@ -63,6 +63,7 @@ regenerated rather than edited.
 | backend-ir-v3.md | needs-work | 0 |  |
 | backend-ir.md | needs-work | 11 |  |
 | backends-roadmap.md | needs-work | 40 |  |
+| bench-compilers.md | needs-work | 3 |  |
 | bench-selfhost.md | live-owned (not audited) | 49 |  |
 | boundary-policy.md | needs-work | 32 |  |
 | bundle.md | needs-work | 0 |  |
@@ -113,6 +114,7 @@ regenerated rather than edited.
 | guide-humans.md | stale-fixed | 0 | yes |
 | harness-gate-guide.md | needs-work | 0 |  |
 | holes.md | needs-work | 29 |  |
+| host-ratchet.md | needs-work | 0 |  |
 | import-a2a.md | current | 16 |  |
 | import-cordis.md | needs-work | 58 |  |
 | import-openapi.md | needs-work | 45 |  |

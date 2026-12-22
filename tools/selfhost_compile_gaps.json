@@ -368,7 +368,7 @@
   {
    "cell": "schema.rvl::wasm",
    "reason": "obj: return: type 'Map[Str, Any]' is not lowerable on wasm",
-   "out_of_scope": "#2899 records Map in the value representation as a design question, not a fix"
+   "out_of_scope": "#2899 records Any in the value representation as a design question, not a fix"
   },
   {
    "cell": "types.rvl::java",

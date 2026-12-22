@@ -36,7 +36,6 @@ CASES = ROOT / "docs" / "census-artifact" / "cases" / "selfhost"
 # The census bucket of each self-host source, as the committed record has it.
 # A change here is a change in what the gate says about the file.
 BUCKETS = {
-    # The inverse, resources, distribute and boundary audits (#4108).
     "audit_bounds.rvl": ["refuse-out-of-slice/BAD"],
     "checker.rvl": ["frontier-declined"],
     # Re-recorded by d49c0af: the frontier scan sees 1035 items at one bracket
@@ -70,18 +69,13 @@ BUCKETS = {
     "emit_ts_core.rvl": ["refuse-out-of-slice/BAD"],
     "emit_ts_temporal.rvl": ["refuse-out-of-slice/BAD"],
     "emit_wasm.rvl": ["refuse-out-of-slice/BAD"],
-    # The wasm canonical-ABI component target (#4070).
     "emit_wasm_canonical.rvl": ["refuse-out-of-slice/BAD"],
-    # The pure parts of export_area and operator_text (#4106): no component,
-    # so the gate has nothing to object to.
     "export_area.rvl": ["no-objection-out-of-slice"],
     "lexer.rvl": ["agree-admit"],
     "lower.rvl": ["frontier-declined"],
     "parser.rvl": ["no-objection-out-of-slice"],
-    # type_schema, decode_grammar and tool_schema (#4097).
     "schema.rvl": ["refuse-out-of-slice/BAD"],
     "types.rvl": ["no-objection-out-of-slice"],
-    # The unit cache entry key, digest and hit or miss decision (#4112).
     "unit_cache.rvl": ["refuse-out-of-slice/BAD"],
 }
 
