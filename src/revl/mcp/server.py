@@ -64,6 +64,7 @@ layout and resolve unchanged.
 
 from __future__ import annotations
 
+import contextvars
 import json
 import os
 import secrets
@@ -1095,6 +1096,10 @@ def _compile_candidate(source, files, manifest, modules, replacing, profile,
             return compile_source(source, "<candidate>.rvl", manifest=manifest,
                                   replacing=replacing, modules=merged or None,
                                   profile=prof, report=into)
+        if files and prof is None and not in_memory:
+            # one ship compiles each distinct argument set once
+            return _ship_compile_files(files, manifest, replacing, into,
+                                       profile=prof)
         if files:
             return compile_files(list(files), manifest=manifest,
                                  replacing=replacing, profile=prof,
@@ -1111,6 +1116,78 @@ def _compile_candidate(source, files, manifest, modules, replacing, profile,
         # RETURNED — the one whose `use` resolution the caller is holding.
         return _compile_once(_bound_only(None), providers, report)
     return _compile_once(_bound_only(profile), providers, report)
+
+
+# The compiles one `revl_ship` call has made, keyed by their arguments, or
+# `None` outside a ship. Only an unprofiled files-only compile with no
+# in-memory text is shared, and only while every file it read, and the way
+# each `use` resolved, is still what it was: a changed input is compiled
+# again, never mixed with the earlier result.
+_SHIP_COMPILES: contextvars.ContextVar = contextvars.ContextVar(
+    "revl_ship_compiles", default=None)
+
+
+def _ship_compile_key(files, manifest, replacing) -> str:
+    return json.dumps([list(files), manifest, list(replacing)],
+                      sort_keys=True, default=repr)
+
+
+def _module_inputs_current(inputs: dict) -> bool:
+    """Whether every module a compile read is still on disk as it read it, at
+    the same real path, and each of its `use`s would resolve to the same file."""
+    from ..compiler import _default_search_path  # noqa: PLC0415 - same package
+
+    for path, text in inputs["raw_texts"].items():
+        try:
+            with open(path, encoding="utf-8", newline="") as handle:
+                if handle.read() != text:
+                    return False
+        except (OSError, UnicodeDecodeError):
+            return False
+        if os.path.realpath(path) != inputs["realpaths"].get(path):
+            return False
+    search_path = _default_search_path()
+    for importer, written, resolved, real, _origin in inputs["resolutions"]:
+        now = os.path.join(os.path.dirname(importer), written)
+        if not os.path.exists(now):
+            now = next((os.path.join(base, written) for base in search_path
+                        if os.path.exists(os.path.join(base, written))), None)
+        if now != resolved or now is None or os.path.realpath(now) != real:
+            return False
+    return True
+
+
+def _ship_compile_files(files, manifest, replacing, report,
+                        profile: AdmissionProfile | None = None) -> dict:
+    """`compile_files` for an unprofiled files-only candidate, shared across
+    the stages of one ship (`_SHIP_COMPILES`). A profiled compile is never
+    shared."""
+    memo = _SHIP_COMPILES.get()
+    if memo is None or profile is not None:
+        return compile_files(list(files), manifest=manifest,
+                             replacing=replacing, profile=profile,
+                             report=report)
+    key = _ship_compile_key(files, manifest, replacing)
+    entry = memo.get(key)
+    if entry is not None and _module_inputs_current(entry[1]["module_inputs"]):
+        document, seen = deepcopy(entry)
+    else:
+        memo.pop(key, None)
+        seen = {"record_module_inputs": True}
+        document = compile_files(list(files), manifest=manifest,
+                                 replacing=replacing, profile=profile,
+                                 report=seen)
+        inputs = seen.get("module_inputs")
+        if (inputs is not None and seen.get("host_file_reads") == []
+                and inputs["raw_texts"].keys() == (seen.get("disk_reads") or {}).keys()
+                and all(path == real for path, real in inputs["realpaths"].items())):
+            memo[key] = deepcopy((document, seen))
+    if report is not None:
+        if not report.get("record_module_inputs"):
+            seen.pop("record_module_inputs", None)
+            seen.pop("module_inputs", None)
+        report.update(seen)
+    return document
 
 
 def _bound_only(profile: AdmissionProfile | None) -> AdmissionProfile | None:
@@ -5110,6 +5187,8 @@ def _tool_plan(arguments: dict) -> dict:
         modules=arguments.get("modules"),
         replacing=tuple(arguments.get("replacing") or ()),
         include_ir=True,
+        compile_files_with=(_ship_compile_files
+                            if _SHIP_COMPILES.get() is not None else None),
     )
     # issue #1707: the class diff reads the resulting composition; the IR
     # itself is not part of a plan's answer.
@@ -5149,7 +5228,18 @@ def _tool_ship(arguments: dict) -> dict:
     wasted work), and the manifest defaults to the running composition this
     server already holds — so the running IR is not re-sent to admit against
     it. The orchestration lives in `ship.py`; this is the thin wiring that
-    hands it the existing per-stage handlers and the live session."""
+    hands it the existing per-stage handlers and the live session.
+
+    Within the call, a files-only candidate is compiled once per distinct
+    set of compile arguments (`_SHIP_COMPILES`), not once per stage."""
+    token = _SHIP_COMPILES.set({})
+    try:
+        return _ship_stages(arguments)
+    finally:
+        _SHIP_COMPILES.reset(token)
+
+
+def _ship_stages(arguments: dict) -> dict:
     source, files, modules = _candidate_of(arguments)
     if (arguments.get("apply") and source is None and files and not modules
             and arguments.get("manifest") is None and SESSION.loaded
