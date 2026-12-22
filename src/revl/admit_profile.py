@@ -1369,18 +1369,30 @@ def _string_leaves(node, out: set) -> None:
             _string_leaves(value, out)
 
 
-def _referenced(document: dict, name: str) -> set:
-    """`name` plus every component and function of `document` its declaration
-    names, transitively: a helper `fn` it calls, a template it spawns, and
-    whatever those name in turn. Read off every string in the lowered
-    declaration, so it can only name too much, which here refuses too much."""
+def _declarations(document: dict) -> dict:
+    """Every component, `fn` and extern of `document`, by name. A name can be
+    held by more than one kind, so each name maps to all of them."""
     functions = document.get("functions") or []
     if isinstance(functions, dict):
         functions = list(functions.values())
     decls: dict = {}
-    for decl in list(functions) + list(document.get("components") or []):
-        if isinstance(decl, dict) and isinstance(decl.get("name"), str):
-            decls.setdefault(decl["name"], decl)
+    for kind, group in (("fn", functions),
+                        ("component", document.get("components") or []),
+                        ("extern", document.get("externs") or [])):
+        for decl in group:
+            if isinstance(decl, dict) and isinstance(decl.get("name"), str):
+                decls.setdefault(decl["name"], []).append((kind, decl))
+    return decls
+
+
+def _referenced(document: dict, name: str, decls: dict | None = None) -> set:
+    """`name` plus every component, function and extern of `document` its
+    declaration names, transitively: a helper `fn` it calls, a template it
+    spawns, and whatever those name in turn. Read off every string in the
+    lowered declaration, so it can only name too much, which here refuses too
+    much."""
+    if decls is None:
+        decls = _declarations(document)
     seen: set = set()
     todo = [name]
     while todo:
@@ -1389,9 +1401,44 @@ def _referenced(document: dict, name: str) -> set:
             continue
         seen.add(current)
         leaves: set = set()
-        _string_leaves(decls[current], leaves)
+        _string_leaves([decl for _kind, decl in decls[current]], leaves)
         todo.extend(leaf for leaf in leaves if leaf in decls and leaf not in seen)
     return seen
+
+
+#: where a declaration was written, not what it is: an edit elsewhere in the
+#: file moves these and changes nothing the declaration resolves to
+_POSITION_KEYS = frozenset({"line", "col", "column", "end_line", "end_col",
+                            "span", "source", "file", "pos", "loc"})
+
+
+def _without_positions(node):
+    if isinstance(node, dict):
+        return {key: _without_positions(value) for key, value in node.items()
+                if key not in _POSITION_KEYS}
+    if isinstance(node, list):
+        return [_without_positions(value) for value in node]
+    return node
+
+
+def _resolved_closure(document: dict, name: str) -> str | None:
+    """What the component `name` resolves to in `document`: its own lowered
+    declaration and that of every `fn`, component and extern it reaches,
+    host bodies included, with source positions left out. Two documents in
+    which a component's text is identical can still differ here: a name it
+    calls is bound to another declaration by a `use`, or the declaration under
+    that name was rewritten. `None` when the document does not carry the
+    component's body."""
+    import json  # noqa: PLC0415
+    decls = _declarations(document)
+    if not any(kind == "component" and "body" in decl
+               for kind, decl in decls.get(name, ())):
+        return None
+    closure = sorted(_referenced(document, name, decls))
+    return json.dumps(
+        [[other, kind, _without_positions(decl)]
+         for other in closure for kind, decl in decls[other]],
+        sort_keys=True, default=str)
 
 
 def _runs_host_code(running: dict, name: str, surfaces: dict) -> bool:
@@ -1418,8 +1465,7 @@ def _runs_host_code(running: dict, name: str, surfaces: dict) -> bool:
 
 
 def check_running_owner(document: dict, withdrawn: list, running: dict,
-                        owners: dict, authored: frozenset = frozenset(),
-                        if_authored: dict | None = None) -> None:
+                        owners: dict, if_authored: dict | None = None) -> None:
     """Refuse a candidate whose author is not trusted when it takes the place
     of a running provider that is not the author's to replace.
 
@@ -1442,10 +1488,12 @@ def check_running_owner(document: dict, withdrawn: list, running: dict,
     refusal is the one the per-turn admit door gives: G2, kind `replace`.
 
     Under the diff rule a component can be the operator's unchanged text and
-    still run the author's: it calls a `fn`, or spawns a template, that the
-    author rewrote. `authored` names every declaration the author wrote, and
-    such a component is decided under `if_authored[name]`, the profile it
-    would carry had the author written it.
+    still run something else: a `fn` it calls or a template it spawns was
+    rewritten, or a name it calls is bound to another declaration by a `use`.
+    `if_authored` gives, for such a component, the profile it would carry had
+    the author written it. It is decided under that profile unless everything
+    it resolves to is the same in the running and the candidate documents
+    (`_resolved_closure`), compared by declaration and not by name.
     """
     taken = {entry.get("name"): entry for entry in withdrawn or ()
              if isinstance(entry, dict) and entry.get("provides")}
@@ -1456,9 +1504,15 @@ def check_running_owner(document: dict, withdrawn: list, running: dict,
     for comp in document.get("components") or []:
         name = comp.get("name")
         profile = owners.get(name)
-        if profile is None and authored and name in taken \
-                and _referenced(document, name) & authored:
-            profile = (if_authored or {}).get(name)
+        if profile is None and if_authored and name in taken:
+            wider = if_authored.get(name)
+            if wider is not None and (
+                    wider.granted is not None
+                    or (wider.no_extern
+                        and _runs_host_code(running, name, surfaces))):
+                before = _resolved_closure(running, name)
+                if before is None or before != _resolved_closure(document, name):
+                    profile = wider
         if profile is None or not (profile.no_extern
                                    or profile.granted is not None):
             continue

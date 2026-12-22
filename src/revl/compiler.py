@@ -2120,6 +2120,9 @@ def _compile_files(paths: list[str], manifest: dict | None = None,
     if ambient is not None and ambient["withdrawn"]:
         # the running owner of a provision is decided before the allowlist
         # reads the candidate's provision of that key as its own wiring
+        # Per-root `profiles=` is the composition fold's delta: what it
+        # withdraws is the composition document's own `replace`, already
+        # decided there, and the same rows admit in the full compile.
         if _owners is None:
             _check_running_owner(
                 document, ambient["withdrawn"], manifest,
@@ -2129,13 +2132,8 @@ def _compile_files(paths: list[str], manifest: dict | None = None,
             _check_running_owner(
                 document, ambient["withdrawn"], manifest,
                 {name: owner[1] for name, owner in _owners.items()},
-                _authored_names(loader, list(root_modules) + list(included)),
                 {name: per_root_profiles.get(os.path.abspath(path), profile)
                  for name, path in seen_components.items()})
-        else:
-            _check_running_owner(
-                document, ambient["withdrawn"], manifest,
-                {name: owner[1] for name, owner in _owners.items()})
     if loader.diffs_operator_text:
         _enforce_document_per_root(document, _owners)
     elif profiles is None:
@@ -2914,17 +2912,6 @@ def _enforce_authored_imports(loader: _ModuleLoader, included: list,
         _check_no_extern([authored], profile)
         _check_no_host_extern_reach([authored], merged.fn_decls, included_host,
                                     profile)
-
-
-def _authored_names(loader: _ModuleLoader, modules: list) -> frozenset:
-    """Every component and `fn` the author wrote or changed under the diff
-    rule, across the roots and the in-memory modules they import."""
-    names: set[str] = set()
-    for module in modules:
-        delta = loader.delta_for(os.path.abspath(module.path), module.program)
-        names.update(comp.name for comp in delta.components)
-        names.update(fn.name for fn in delta.fn_decls)
-    return frozenset(names)
 
 
 def _authored_owners(loader: _ModuleLoader, root_modules: list,

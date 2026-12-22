@@ -213,6 +213,59 @@ def test_rewritten_helper_of_a_provider_without_host_code_is_admitted(tmp_path):
     assert {c["name"] for c in document["components"]} == {"FsProvider", "Plain"}
 
 
+# The provider's own text is unchanged in each of these: what the name it
+# calls resolves to is not.
+_HOST_LIB = _HOST_EXTERN + "pub fn helper(p: Str) -> Str = host_read(p)\n"
+_OTHER_LIB = 'pub fn helper(p: Str) -> Str = "other:" + p\n'
+_VIA_USE = 'use "lib.rvl" { helper }\n' + _FS + (
+    "component FsProvider provides fs: Fs {\n"
+    "  provide fs { fn read(p) = helper(p) }\n"
+    "}\n"
+)
+_DIRECT = _FS + _HOST_PROVIDER
+
+
+def _edit_project(tmp_path, files: dict, edited: str, profile):
+    for name, text in files.items():
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    path = str(tmp_path / "base.rvl")
+    running = compile_files([path])
+    return compile_files([path], manifest=running, sources={path: edited},
+                         operator_sources={path: files["base.rvl"]},
+                         profile=profile)
+
+
+@pytest.mark.parametrize("profile", [_UNTRUSTED_NO_ALLOWLIST, _UNTRUSTED],
+                         ids=["allowlist-off", "granted-set"])
+def test_callee_rebound_by_a_use_alias_is_refused(tmp_path, profile):
+    edited = ('use "stdlib/str.rvl" { upper as host_read }\n'
+              + _DIRECT.replace(_HOST_EXTERN, ""))
+    with pytest.raises(RevlError) as caught:
+        _edit_project(tmp_path, {"base.rvl": _DIRECT}, edited, profile)
+    _assert_replace_refusal(caught.value, "FsProvider")
+
+
+@pytest.mark.parametrize("profile", [_UNTRUSTED_NO_ALLOWLIST, _UNTRUSTED],
+                         ids=["allowlist-off", "granted-set"])
+def test_use_repointed_to_another_module_is_refused(tmp_path, profile):
+    edited = _VIA_USE.replace("lib.rvl", "other.rvl")
+    assert edited != _VIA_USE
+    with pytest.raises(RevlError) as caught:
+        _edit_project(tmp_path, {"base.rvl": _VIA_USE, "lib.rvl": _HOST_LIB,
+                                 "other.rvl": _OTHER_LIB}, edited, profile)
+    _assert_replace_refusal(caught.value, "FsProvider")
+
+
+def test_edit_that_only_moves_the_host_provider_down_is_admitted(tmp_path):
+    edited = _THROUGH_HELPER.replace(
+        "fn tag(s: Str) -> Str = s\n",
+        "fn tag(s: Str) -> Str {\n  let t = s\n  return t\n}\n")
+    assert edited != _THROUGH_HELPER
+    document = _edit_file(tmp_path, _THROUGH_HELPER, edited,
+                          _UNTRUSTED_NO_ALLOWLIST)
+    assert {c["name"] for c in document["components"]} == {"FsProvider", "Plain"}
+
+
 def test_unchanged_operator_text_is_admitted_under_a_granted_set(tmp_path):
     document = _edit_file(tmp_path, _THROUGH_HELPER, _THROUGH_HELPER, _UNTRUSTED)
     assert {c["name"] for c in document["components"]} == {"FsProvider", "Plain"}
@@ -321,3 +374,11 @@ def test_trusted_edit_of_the_running_host_provider_still_swaps(loaded):
         {"symbol": "FsProvider", "replacement": _fs_provider("FsProvider")}]})
     assert result["ok"] is True and result.get("swapped") is True, result
     assert _look() == "own:x"
+
+
+@needs_cordis
+def test_edit_rebinding_the_host_providers_callee_is_refused(loaded):
+    result = _call("revl_edit", {"edits": [
+        {"symbol": "host_read",
+         "replacement": 'use "stdlib/str.rvl" { upper as host_read }'}]})
+    _assert_door_refused(result)
