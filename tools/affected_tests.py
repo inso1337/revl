@@ -265,6 +265,8 @@ BENCH_DEPENDENT_TESTS = (
 # tests/test_affected_tests.py recomputes the key set from selfhost/*.rvl on disk
 # and checks every mapped test exists, so a new self-host file (or a renamed
 # oracle) cannot silently fall back to the unmapped FULL gate this rule replaced.
+# A split emitter's files share one oracle: Go #3098, Python #3622, Rust #3621,
+# TypeScript #3777.
 SELFHOST_ORACLE_TESTS = {
     "audit_bounds": ("tests/test_selfhost_audit_bounds.py",),
     "checker": ("tests/test_selfhost_checker.py",),
@@ -273,22 +275,18 @@ SELFHOST_ORACLE_TESTS = {
     # emit_py.rvl and emit_ts.rvl; both oracles cover it.
     "emit_codec": ("tests/test_selfhost_emit_py.py", "tests/test_selfhost_emit_ts.py"),
     "emit_go": ("tests/test_selfhost_emit_go.py",),
-    # The Go emitter is split across files (issue #3098); one oracle covers all.
     "emit_go_comp": ("tests/test_selfhost_emit_go.py",),
     "emit_go_core": ("tests/test_selfhost_emit_go.py",),
     "emit_go_module": ("tests/test_selfhost_emit_go.py",),
     "emit_java": ("tests/test_selfhost_emit_java.py",),
     "emit_py": ("tests/test_selfhost_emit_py.py",),
-    # The Python emitter is split across files (issue #3622); one oracle covers all.
     "emit_py_core": ("tests/test_selfhost_emit_py.py",),
     "emit_rust": ("tests/test_selfhost_emit_rust.py",),
-    # The Rust emitter is split across files (issue #3621); one oracle covers all.
     "emit_rust_core": ("tests/test_selfhost_emit_rust.py",),
     # The helpers the go, py, rust and ts siblings share; every one of their oracles.
     "emit_shared": ("tests/test_selfhost_emit_go.py", "tests/test_selfhost_emit_py.py",
                     "tests/test_selfhost_emit_rust.py", "tests/test_selfhost_emit_ts.py"),
     "emit_ts": ("tests/test_selfhost_emit_ts.py",),
-    # The TypeScript emitter is split across files (issue #3777); one oracle covers all.
     "emit_ts_core": ("tests/test_selfhost_emit_ts.py",),
     "emit_ts_temporal": ("tests/test_selfhost_emit_ts_temporal.py",),
     "emit_wasm": ("tests/test_selfhost_emit_wasm.py",),
