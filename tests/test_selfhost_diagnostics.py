@@ -39,6 +39,14 @@ from revl.errors import (  # noqa: E402
 from revl.why import TraceStep, WhyTrace, render as why_render  # noqa: E402
 
 
+# The Unicode version the committed code-point tables in
+# selfhost/diagnostics.rvl were generated from (the reference's Python 3.12).
+# They only shape message text. On another version the tables are not
+# regenerated and compared, and every parity input below uses code points
+# whose digit and space classes are the same in Unicode 14.0, 15.0 and 15.1.
+UNICODE_TABLES_VERSION = "15.0.0"
+
+
 def _j(value) -> str:
     return json.dumps(value, ensure_ascii=False)
 
@@ -125,6 +133,10 @@ def _ranges(pred) -> list:
     return out
 
 
+@pytest.mark.skipif(
+    unicodedata.unidata_version != UNICODE_TABLES_VERSION,
+    reason=f"the tables are Unicode {UNICODE_TABLES_VERSION}; this Python has "
+           f"{unicodedata.unidata_version}")
 def test_code_point_tables_match_the_running_python(rv):
     # `re`'s `\d` is exactly category Nd; `strip()` removes `isspace()`
     assert rv.nd_digit_ranges() == _ranges(lambda c: unicodedata.category(c) == "Nd")
