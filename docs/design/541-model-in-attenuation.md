@@ -95,6 +95,16 @@ Four states, and the fourth is the one that matters:
 | `reaches []` | declared empty: the role reaches nothing |
 | clause omitted | **undeclared**, which is NOT empty. See section 3 |
 
+**`reaches [...]` is an unverified author claim.** The compiler checks it
+against the components that route to the role, and nothing else: it is not
+verified against what the model behind the role can actually be made to call,
+so a role declared `reaches [model.complete]` whose member can in fact be
+steered into `shell.exec` is admitted on the author's word. What would verify
+it is a measurement of the member, not of the program: the tool list or
+endpoint set the provider actually exposes to the model, bound to the
+placement digest item 515 records, compared at load against the declared
+reach and refused when it is wider. Section 9 lists it.
+
 ### 2.1 Undeclared is not empty
 
 `model_route.UNDECLARED_REACH` is `("*",)`. A role with no clause reaches the
@@ -477,8 +487,18 @@ whether the set is COMPLETE is section 9's second bullet and is unchanged.
 ## 9. Things stated here that are not verified
 
 * That a role's `reaches [...]` corresponds to anything a real model member can
-  or cannot do. It is a declared claim, checked against the components that
-  route to it, and nothing measures a member (section 5).
+  or cannot do. It is an UNVERIFIED AUTHOR CLAIM, checked at compile time
+  against the components that route to it, and nothing measures a member
+  (section 5). What would verify it is a load-time comparison of the tool or
+  endpoint set the provider actually exposes to the member, bound to the
+  item-515 placement digest, against the declared reach (section 2).
+* That a fallback's ceilings bound what it actually spends. A fallback in an
+  ordered candidate set is refused when its `reaches [...]` binds a larger
+  `calls`/`size` budget or a later `time` deadline than the head's, or drops a
+  ceiling the head binds (`_check_fallback_ceilings`, the item-260 rule with
+  the head in place of a spawner). That compares DECLARED ceilings; what the
+  primary has actually spent before the fallback runs is not subtracted, the
+  same first cut item 260 section 5.3 makes for a spawn.
 * That `_consults_a_model` is complete. It asks the design note's question now
   (does the component reach anything?) rather than the token proxy it used
   before issue #1193 slice 6, so the shape this bullet used to name (a

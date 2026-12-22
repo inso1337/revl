@@ -412,3 +412,34 @@ def test_the_record_is_a_manifest_row_and_not_a_route_section():
     assert ir["ir_version"] == bare["ir_version"]
     # and no fifth top-level section appeared to carry it.
     assert set(ir) == set(bare)
+
+
+# --------------------------------------------------------------------------
+# A swap re-runs the full check (issue #1193, coverage)
+# --------------------------------------------------------------------------
+
+def test_a_swap_to_a_wider_model_is_refused_at_readmission():
+    """Changing the model behind a running component is a re-admission: the
+    successor is compiled against the running manifest (`replacing=`, the
+    hot-swap gate), and that compile runs the same reach fold a fresh
+    admission runs, so a successor whose role reaches past the component is
+    refused with both sets named."""
+    running = compile_source(CONSULTS % "reaches [model.complete]", "swap.rvl")
+    with pytest.raises(RevlError) as excinfo:
+        compile_source(CONSULTS % "reaches [shell.exec]", "swap.rvl",
+                       manifest=running, replacing=("Classifier",))
+    record, text = classify(excinfo.value), str(excinfo.value)
+    assert record["code"] == CODE
+    assert "shell.exec" in text and "model.complete" in text
+
+
+def test_a_swap_to_a_model_within_the_ceiling_is_readmitted_and_recorded():
+    """The control: a successor whose role stays inside what the component
+    holds is re-admitted, and the re-admitted composition carries its own
+    `model_reach` row rather than the predecessor's."""
+    running = compile_source(CONSULTS % "reaches [model.complete]", "swap.rvl")
+    swapped = compile_source(CONSULTS % "reaches []", "swap.rvl",
+                             manifest=running, replacing=("Classifier",))
+    rows = (swapped.get("manifest") or {}).get("model_reach")
+    assert rows and rows[0]["reaches"] == []
+    assert rows[0]["attenuated"] == ["model.complete"]
