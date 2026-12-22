@@ -135,15 +135,16 @@ documents are byte-identical:
 
 | form | python | typescript | rust | java | go | wasm |
 |---|---|---|---|---|---|---|
-| record update | ✅ spread | ✅ spread | refused | refused | refused | refused |
+| record update | ✅ spread | ✅ spread | ✅ struct update | refused | refused | refused |
 | block arms | ✅ lift | ✅ lift | ✅ lift | ✅ lift | ✅ lift | ✅ lift |
 
 Block arms lower to a helper fn + call (see §5), so every tier that emits a
 `fn` call emits them — the lift is tier-agnostic and needs no per-backend work.
 
 Record-update refusals name the tier and point here; nothing half-emits.
-Rust/Java need a
-per-record copy constructor walk; Go needs typed struct copies; Wasm needs a
+Rust lowers to struct-update syntax (`Foo { f: e, ..base }`,
+issue #3830); Java needs a per-record copy constructor walk; Go needs typed
+struct copies; Wasm needs a
 linear-memory clone routine — each is mechanical but unproven, and an
 unverified emitter is worse than a loud refusal on a tier whose contract is
 byte-exact output.

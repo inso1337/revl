@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "digest": "9b60f91ad6a144176691e77fcc3c760c056e4830ce8bd44b5c2378c0b1754ac7",
+ "digest": "01db10941592bc70fa7bccc85a4ddc7ad678cdb9a764aba5e6209bf3865c16a1",
  "tiers": [
   "python",
   "typescript",
@@ -35,15 +35,15 @@
   "checker.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 373460
+    "bytes": 373857
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 347238
+    "bytes": 347981
    },
    "rust": {
     "kind": "ok",
-    "bytes": 336956
+    "bytes": 338014
    },
    "java": {
     "kind": "refused",
@@ -55,21 +55,21 @@
    },
    "go": {
     "kind": "ok",
-    "bytes": 246846
+    "bytes": 248571
    }
   },
   "compile.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 3787571
+    "bytes": 3810194
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 3703933
+    "bytes": 3734954
    },
    "rust": {
-    "kind": "refused",
-    "message": "cannot infer Rust struct type for record literal with fields ['expr', 'kind']: no record declares exactly those fields"
+    "kind": "ok",
+    "bytes": 3705897
    },
    "java": {
     "kind": "refused",
@@ -87,15 +87,15 @@
   "emit_codec.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 8604
+    "bytes": 8678
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 14940
+    "bytes": 15270
    },
    "rust": {
     "kind": "ok",
-    "bytes": 17968
+    "bytes": 19108
    },
    "java": {
     "kind": "refused",
@@ -113,15 +113,15 @@
   "emit_go.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 320640
+    "bytes": 325081
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 336546
+    "bytes": 342644
    },
    "rust": {
-    "kind": "refused",
-    "message": "functional record update `{r | f = e}` is not emitted by the rust backend yet (implemented tiers: python, typescript) \u2014 see docs/records.md \u00a76; lift it into a helper fn instead"
+    "kind": "ok",
+    "bytes": 406861
    },
    "java": {
     "kind": "refused",
@@ -139,15 +139,15 @@
   "emit_go_comp.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 290878
+    "bytes": 294874
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 306260
+    "bytes": 311036
    },
    "rust": {
-    "kind": "refused",
-    "message": "functional record update `{r | f = e}` is not emitted by the rust backend yet (implemented tiers: python, typescript) \u2014 see docs/records.md \u00a76; lift it into a helper fn instead"
+    "kind": "ok",
+    "bytes": 380373
    },
    "java": {
     "kind": "refused",
@@ -165,15 +165,15 @@
   "emit_go_core.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 157642
+    "bytes": 159103
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 168274
+    "bytes": 170480
    },
    "rust": {
-    "kind": "refused",
-    "message": "functional record update `{r | f = e}` is not emitted by the rust backend yet (implemented tiers: python, typescript) \u2014 see docs/records.md \u00a76; lift it into a helper fn instead"
+    "kind": "ok",
+    "bytes": 200567
    },
    "java": {
     "kind": "refused",
@@ -191,15 +191,15 @@
   "emit_go_module.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 200231
+    "bytes": 204065
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 211759
+    "bytes": 216391
    },
    "rust": {
-    "kind": "refused",
-    "message": "functional record update `{r | f = e}` is not emitted by the rust backend yet (implemented tiers: python, typescript) \u2014 see docs/records.md \u00a76; lift it into a helper fn instead"
+    "kind": "ok",
+    "bytes": 261211
    },
    "java": {
     "kind": "refused",
@@ -217,15 +217,15 @@
   "emit_java.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 190887
+    "bytes": 191673
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 212634
+    "bytes": 214948
    },
    "rust": {
     "kind": "ok",
-    "bytes": 252447
+    "bytes": 255195
    },
    "java": {
     "kind": "refused",
@@ -243,15 +243,15 @@
   "emit_py.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 245335
+    "bytes": 248103
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 290929
+    "bytes": 294761
    },
    "rust": {
-    "kind": "refused",
-    "message": "cannot infer Rust struct type for record literal with fields ['expr', 'kind']: no record declares exactly those fields"
+    "kind": "ok",
+    "bytes": 333187
    },
    "java": {
     "kind": "refused",
@@ -269,15 +269,15 @@
   "emit_py_core.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 34215
+    "bytes": 35523
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 44959
+    "bytes": 46663
    },
    "rust": {
     "kind": "ok",
-    "bytes": 56752
+    "bytes": 59813
    },
    "java": {
     "kind": "refused",
@@ -295,15 +295,15 @@
   "emit_rust.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 334553
+    "bytes": 338035
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 354733
+    "bytes": 359197
    },
    "rust": {
     "kind": "ok",
-    "bytes": 428758
+    "bytes": 434283
    },
    "java": {
     "kind": "refused",
@@ -321,15 +321,15 @@
   "emit_rust_core.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 161545
+    "bytes": 164016
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 180985
+    "bytes": 184306
    },
    "rust": {
     "kind": "ok",
-    "bytes": 217206
+    "bytes": 221426
    },
    "java": {
     "kind": "refused",
@@ -347,15 +347,15 @@
   "emit_shared.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 3273
+    "bytes": 4153
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 8602
+    "bytes": 9870
    },
    "rust": {
     "kind": "ok",
-    "bytes": 15839
+    "bytes": 18441
    },
    "java": {
     "kind": "refused",
@@ -373,15 +373,15 @@
   "emit_ts.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 216039
+    "bytes": 219274
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 224934
+    "bytes": 228438
    },
    "rust": {
-    "kind": "refused",
-    "message": "functional record update `{r | f = e}` is not emitted by the rust backend yet (implemented tiers: python, typescript) \u2014 see docs/records.md \u00a76; lift it into a helper fn instead"
+    "kind": "ok",
+    "bytes": 275282
    },
    "java": {
     "kind": "refused",
@@ -399,15 +399,15 @@
   "emit_ts_core.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 121214
+    "bytes": 124498
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 126138
+    "bytes": 129622
    },
    "rust": {
-    "kind": "refused",
-    "message": "functional record update `{r | f = e}` is not emitted by the rust backend yet (implemented tiers: python, typescript) \u2014 see docs/records.md \u00a76; lift it into a helper fn instead"
+    "kind": "ok",
+    "bytes": 157479
    },
    "java": {
     "kind": "refused",
@@ -425,15 +425,15 @@
   "emit_wasm.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 177269
+    "bytes": 177740
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 163833
+    "bytes": 165120
    },
    "rust": {
     "kind": "ok",
-    "bytes": 175282
+    "bytes": 176532
    },
    "java": {
     "kind": "refused",
@@ -459,11 +459,11 @@
    },
    "rust": {
     "kind": "ok",
-    "bytes": 51881
+    "bytes": 52829
    },
    "java": {
     "kind": "ok",
-    "bytes": 45118
+    "bytes": 45401
    },
    "wasm": {
     "kind": "ok",
@@ -471,21 +471,21 @@
    },
    "go": {
     "kind": "ok",
-    "bytes": 36629
+    "bytes": 37944
    }
   },
   "lower.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 2250231
+    "bytes": 2262359
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 2107938
+    "bytes": 2123609
    },
    "rust": {
     "kind": "ok",
-    "bytes": 1882288
+    "bytes": 1894057
    },
    "java": {
     "kind": "refused",
@@ -511,11 +511,11 @@
    },
    "rust": {
     "kind": "ok",
-    "bytes": 110740
+    "bytes": 111688
    },
    "java": {
     "kind": "ok",
-    "bytes": 146138
+    "bytes": 146421
    },
    "wasm": {
     "kind": "ok",
@@ -523,21 +523,21 @@
    },
    "go": {
     "kind": "ok",
-    "bytes": 77756
+    "bytes": 79071
    }
   },
   "types.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 43599
+    "bytes": 43996
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 54070
+    "bytes": 54813
    },
    "rust": {
     "kind": "ok",
-    "bytes": 58214
+    "bytes": 59272
    },
    "java": {
     "kind": "refused",
@@ -549,7 +549,7 @@
    },
    "go": {
     "kind": "ok",
-    "bytes": 43651
+    "bytes": 45069
    }
   }
  }
