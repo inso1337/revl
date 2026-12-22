@@ -9000,6 +9000,15 @@ class Parser:
         if tok.kind == "kw" and tok.value == "return":
             self.next()
             value = None if self.at("}") else self.pure_expr()
+            if value is not None and self._plain_test_depth > 0:
+                # a test fails only when an `assert` fails, so a returned value
+                # was discarded and `return false` passed a test unchecked
+                raise self.err(
+                    tok.line,
+                    "a test body cannot return a value: a test fails only when an `assert` fails",
+                    hint="write the check as `assert <bool expr>`; a bare `return` still ends "
+                         "the test early",
+                )
             return ReturnStmt(value, tok.line)
         if tok.kind == "kw" and tok.value == "if":
             return self.if_stmt()

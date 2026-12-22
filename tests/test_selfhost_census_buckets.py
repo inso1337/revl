@@ -41,6 +41,7 @@ BUCKETS = {
     # level (bound 1024), so it declines the file before admission. The file is
     # 138 KB, under MAX_SOURCE_BYTES, so this is not a size-class move.
     "compile.rvl": ["frontier-declined"],
+    "emit_codec.rvl": ["refuse-out-of-slice/BAD"],
     "emit_go.rvl": ["refuse-out-of-slice/BAD"],
     "emit_go_comp.rvl": ["refuse-out-of-slice/BAD"],
     "emit_go_core.rvl": ["refuse-out-of-slice/BAD"],
@@ -59,8 +60,16 @@ BUCKETS = {
     # the same.
     "emit_rust.rvl": ["refuse-out-of-slice/BAD"],
     "emit_rust_core.rvl": ["refuse-out-of-slice/BAD"],
-    "emit_ts.rvl": ["frontier-declined"],
+    "emit_shared.rvl": ["no-objection-out-of-slice"],
+    # emit_ts.rvl was split (issue #3777): the entry is under the bound again,
+    # so its record moved from frontier-declined to refuse-out-of-slice/BAD;
+    # emit_ts_core.rvl and emit_ts_temporal.rvl record the same, and
+    # emit_codec.rvl (issue #3611, shared by emit_py and emit_ts) too.
+    "emit_ts.rvl": ["refuse-out-of-slice/BAD"],
+    "emit_ts_core.rvl": ["refuse-out-of-slice/BAD"],
+    "emit_ts_temporal.rvl": ["refuse-out-of-slice/BAD"],
     "emit_wasm.rvl": ["refuse-out-of-slice/BAD"],
+    "host_body.rvl": ["agree-admit"],
     "lexer.rvl": ["agree-admit"],
     "lower.rvl": ["frontier-declined"],
     "parser.rvl": ["no-objection-out-of-slice"],

@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "digest": "9b60f91ad6a144176691e77fcc3c760c056e4830ce8bd44b5c2378c0b1754ac7",
+ "digest": "a782958af70caecf82ea7ee4dabde5cac4a74ebdb907a4941642fe330f313208",
  "tiers": [
   "python",
   "typescript",
@@ -10,6 +10,7 @@
   "go"
  ],
  "files": [
+  "audit_bounds.rvl",
   "checker.rvl",
   "compile.rvl",
   "emit_codec.rvl",
@@ -25,13 +26,42 @@
   "emit_shared.rvl",
   "emit_ts.rvl",
   "emit_ts_core.rvl",
+  "emit_ts_temporal.rvl",
   "emit_wasm.rvl",
+  "host_body.rvl",
   "lexer.rvl",
   "lower.rvl",
   "parser.rvl",
-  "types.rvl"
+  "types.rvl",
+  "unit_cache.rvl"
  ],
  "cells": {
+  "audit_bounds.rvl": {
+   "python": {
+    "kind": "ok",
+    "bytes": 81647
+   },
+   "typescript": {
+    "kind": "ok",
+    "bytes": 98156
+   },
+   "rust": {
+    "kind": "ok",
+    "bytes": 111335
+   },
+   "java": {
+    "kind": "refused",
+    "message": "extern `value_kind` has no @java body \u2014 not portable to this backend (available: py, rs, ts)"
+   },
+   "wasm": {
+    "kind": "refused",
+    "message": "is_rec: parameter v: type 'Any' is not lowerable \u2014 this tier supports Int/Int32/Float/Bool/Str/Bytes/List/record/variant/Opt/Result values"
+   },
+   "go": {
+    "kind": "refused",
+    "message": "extern `value_kind` has no @go body \u2014 not portable to this backend (available: py, rs, ts)"
+   }
+  },
   "checker.rvl": {
    "python": {
     "kind": "ok",
@@ -422,6 +452,32 @@
     "message": "extern `ts_json_dumps` has no @go body \u2014 not portable to this backend (available: py, rs, ts)"
    }
   },
+  "emit_ts_temporal.rvl": {
+   "python": {
+    "kind": "ok",
+    "bytes": 183977
+   },
+   "typescript": {
+    "kind": "ok",
+    "bytes": 187863
+   },
+   "rust": {
+    "kind": "refused",
+    "message": "functional record update `{r | f = e}` is not emitted by the rust backend yet (implemented tiers: python, typescript) \u2014 see docs/records.md \u00a76; lift it into a helper fn instead"
+   },
+   "java": {
+    "kind": "refused",
+    "message": "extern `newline` has no @java body \u2014 not portable to this backend (available: py, rs, ts)"
+   },
+   "wasm": {
+    "kind": "refused",
+    "message": "absent: parameter v: type 'Any' is not lowerable \u2014 this tier supports Int/Int32/Float/Bool/Str/Bytes/List/record/variant/Opt/Result values"
+   },
+   "go": {
+    "kind": "refused",
+    "message": "extern `newline` has no @go body \u2014 not portable to this backend (available: py, rs, ts)"
+   }
+  },
   "emit_wasm.rvl": {
    "python": {
     "kind": "ok",
@@ -446,6 +502,32 @@
    "go": {
     "kind": "refused",
     "message": "extern `num_str` has no @go body \u2014 not portable to this backend (available: py, rs, ts)"
+   }
+  },
+  "host_body.rvl": {
+   "python": {
+    "kind": "ok",
+    "bytes": 62355
+   },
+   "typescript": {
+    "kind": "ok",
+    "bytes": 67894
+   },
+   "rust": {
+    "kind": "ok",
+    "bytes": 64870
+   },
+   "java": {
+    "kind": "ok",
+    "bytes": 72761
+   },
+   "wasm": {
+    "kind": "refused",
+    "message": "skip_rust_raw: unsupported builtin method 'repeat'"
+   },
+   "go": {
+    "kind": "ok",
+    "bytes": 52052
    }
   },
   "lexer.rvl": {
@@ -550,6 +632,32 @@
    "go": {
     "kind": "ok",
     "bytes": 43651
+   }
+  },
+  "unit_cache.rvl": {
+   "python": {
+    "kind": "ok",
+    "bytes": 71411
+   },
+   "typescript": {
+    "kind": "ok",
+    "bytes": 101485
+   },
+   "rust": {
+    "kind": "refused",
+    "message": "extern `sha256` has no @rs body \u2014 not portable to this backend (available: py, ts)"
+   },
+   "java": {
+    "kind": "refused",
+    "message": "extern `sha256` has no @java body \u2014 not portable to this backend (available: py, ts)"
+   },
+   "wasm": {
+    "kind": "refused",
+    "message": "json_compact: parameter v: type 'Any' is not lowerable \u2014 this tier supports Int/Int32/Float/Bool/Str/Bytes/List/record/variant/Opt/Result values"
+   },
+   "go": {
+    "kind": "refused",
+    "message": "extern `sha256` has no @go body \u2014 not portable to this backend (available: py, ts)"
    }
   }
  }
