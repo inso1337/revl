@@ -144,8 +144,11 @@ def consumer_ir(tmp_path_factory):
 def test_module_imports_and_types_reach_the_ir(consumer_ir):
     names = {f["name"] for f in consumer_ir["functions"]}
     assert {"frame", "refusal", "sentence", "too_large", "count", "all_values"} <= names
-    # PURE revl: the module introduces no @py externs
-    assert consumer_ir.get("externs", []) == []
+    # PURE revl: no host crossing. The one extern is stdlib/http.rvl's empty
+    # Bytes (#3540), pure and bodied for all six tiers.
+    assert [(e["name"], e["class"], sorted(e["bodies"]))
+            for e in consumer_ir.get("externs", [])] == [
+        ("empty_body", "pure", ["go", "java", "py", "rs", "ts", "wasm"])]
 
 
 def test_module_file_is_the_documented_surface():
@@ -419,7 +422,7 @@ def test_a_component_that_imports_http_rvl_too_compiles(tmp_path):
     # decision writes BOTH `use` lines, and both resolve through the search path
     # to the checkout's own stdlib, so there is one `Header` in the program and
     # one `body_length`: this is the shape a real component has, and it lowers
-    # with no externs.
+    # with no extern but http.rvl's pure, six-tier empty Bytes (#3540).
     main = tmp_path / "transport.rvl"
     main.write_text("""\
 use "stdlib/framing.rvl" { body_length, status_for, message_of }
@@ -453,7 +456,9 @@ fn doubled() -> Int {
     ir = compile_files([str(main)])
     names = {f["name"] for f in ir["functions"]}
     assert {"body_to_read", "refusal_for", "frames_request", "doubled"} <= names
-    assert ir.get("externs", []) == []
+    assert [(e["name"], e["class"], sorted(e["bodies"]))
+            for e in ir.get("externs", [])] == [
+        ("empty_body", "pure", ["go", "java", "py", "rs", "ts", "wasm"])]
 
 
 def test_the_two_shipped_header_readers_agree_about_presence(tmp_path):

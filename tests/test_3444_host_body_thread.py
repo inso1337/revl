@@ -260,7 +260,9 @@ def test_a_raising_body_releases_the_dispatch_lock(tmp_path):
     process, port = _serve(tmp_path)
     try:
         status, body = _request(port, "POST", "/boom")
-        assert status == 500 and "boom" in body["message"], body
+        # the raised detail stays off the wire (#3781): a 500 with a reference
+        assert status == 500 and body["code"] == "internal_error", body
+        assert "boom" not in body["message"], body
         assert _request(port, "GET", "/where") == (200, "call:main:MainThread")
     finally:
         _end(process)
