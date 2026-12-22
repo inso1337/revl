@@ -172,6 +172,7 @@ emit.
 | `BAD_TIMEOUT` | usage | the timeout was not a positive number of seconds |
 | `DRAFT_HELD` | usage | a candidate was sent while an edit draft is held; checking it would replace the working set the draft is filling |
 | `EMPTY_SELECTION` | usage | the test selection was empty, so a run over nothing would read as green |
+| `HOST_NO_FORK` | session | the session belongs to a host process that holds it directly, so a fork, which would replace it with a branch the host does not hold, is refused on the host listener |
 | `INTERNAL_REFUSED` | internal | the verb failed while answering |
 | `LEASE_REFUSED` | lease | another operator holds a lease on a component this call would replace |
 | `MODULES_WITHOUT_CANDIDATE` | usage | `modules` are the in-memory `use` imports of a candidate and do not name a candidate by themselves |

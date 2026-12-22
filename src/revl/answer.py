@@ -121,6 +121,13 @@ REFUSALS: dict[str, Entry] = {
         "session's unit of work, so the candidate it repairs no longer belongs "
         "to this unit"),
 
+    # a host's session exposed through `host_listener.SessionListener` (#3459)
+    "HOST_NO_FORK": Entry(
+        "session",
+        "the session belongs to a host process that holds it directly, so a "
+        "fork, which would replace it with a branch the host does not hold, "
+        "is refused on the host listener"),
+
     # fallbacks for a refusal made before a verb's handler ran
     "USAGE": Entry(
         "usage",
