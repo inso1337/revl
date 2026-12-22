@@ -12,6 +12,7 @@
  "files": [
   "checker.rvl",
   "compile.rvl",
+  "composition.rvl",
   "emit_codec.rvl",
   "emit_go.rvl",
   "emit_go_comp.rvl",
@@ -82,6 +83,32 @@
    "go": {
     "kind": "refused",
     "message": "extern `module_path` has no @go body \u2014 not portable to this backend (available: py, rs, ts)"
+   }
+  },
+  "composition.rvl": {
+   "python": {
+    "kind": "ok",
+    "bytes": 80382
+   },
+   "typescript": {
+    "kind": "ok",
+    "bytes": 80550
+   },
+   "rust": {
+    "kind": "ok",
+    "bytes": 97853
+   },
+   "java": {
+    "kind": "ok",
+    "bytes": 108296
+   },
+   "wasm": {
+    "kind": "ok",
+    "bytes": 1
+   },
+   "go": {
+    "kind": "ok",
+    "bytes": 70148
    }
   },
   "emit_codec.rvl": {
