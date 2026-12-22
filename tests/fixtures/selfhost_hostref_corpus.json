@@ -235,7 +235,7 @@
   "backend": "py",
   "decl": "e",
   "fn": "ref_written",
-  "written": "/tmp/hrc/pytest/test_jail_absolute_refused0/host/engine.py"
+  "written": "/tmp/x/pytest/test_jail_absolute_refused0/host/engine.py"
  },
  {
   "backend": "py",
@@ -259,28 +259,28 @@
   "fn": "lexical_roots",
   "install_root": null,
   "roots": [
-   "/tmp/hrc/pytest/test_in_memory_ref_resolves_th0"
+   "/tmp/x/pytest/test_in_memory_ref_resolves_th0"
   ]
  },
  {
   "backend": "py",
   "decl": "engine",
   "fn": "ref_memory",
-  "module_dir": "/tmp/hrc/pytest/test_in_memory_ref_resolves_th0",
+  "module_dir": "/tmp/x/pytest/test_in_memory_ref_resolves_th0",
   "path": "host/engine.py",
   "root_kind": null,
   "roots": [
-   "/tmp/hrc/pytest/test_in_memory_ref_resolves_th0"
+   "/tmp/x/pytest/test_in_memory_ref_resolves_th0"
   ],
   "sources": {
-   "/tmp/hrc/pytest/test_in_memory_ref_resolves_th0/host/engine.py": "def do_engine(x):\n    return x\n"
+   "/tmp/x/pytest/test_in_memory_ref_resolves_th0/host/engine.py": "def do_engine(x):\n    return x\n"
   }
  },
  {
   "fn": "pick_root_lexical",
-  "key": "/tmp/hrc/pytest/test_in_memory_ref_resolves_th0/host/engine.py",
+  "key": "/tmp/x/pytest/test_in_memory_ref_resolves_th0/host/engine.py",
   "roots": [
-   "/tmp/hrc/pytest/test_in_memory_ref_resolves_th0"
+   "/tmp/x/pytest/test_in_memory_ref_resolves_th0"
   ]
  },
  {
@@ -581,52 +581,52 @@
   "fn": "lexical_roots",
   "install_root": null,
   "roots": [
-   "/tmp/hrc/pytest/test_an_asset_under_a_symlinke0/link"
+   "/tmp/x/pytest/test_an_asset_under_a_symlinke0/link"
   ]
  },
  {
   "fn": "asset_memory",
-  "module_dir": "/tmp/hrc/pytest/test_an_asset_under_a_symlinke0/link",
+  "module_dir": "/tmp/x/pytest/test_an_asset_under_a_symlinke0/link",
   "root_kind": null,
   "roots": [
-   "/tmp/hrc/pytest/test_an_asset_under_a_symlinke0/link"
+   "/tmp/x/pytest/test_an_asset_under_a_symlinke0/link"
   ],
   "sources": {
-   "/tmp/hrc/pytest/test_an_asset_under_a_symlinke0/link/frontend/e.ts": "export default 1\n"
+   "/tmp/x/pytest/test_an_asset_under_a_symlinke0/link/frontend/e.ts": "export default 1\n"
   },
   "written": "./frontend/e.ts"
  },
  {
   "fn": "pick_root_lexical",
-  "key": "/tmp/hrc/pytest/test_an_asset_under_a_symlinke0/link/frontend/e.ts",
+  "key": "/tmp/x/pytest/test_an_asset_under_a_symlinke0/link/frontend/e.ts",
   "roots": [
-   "/tmp/hrc/pytest/test_an_asset_under_a_symlinke0/link"
+   "/tmp/x/pytest/test_an_asset_under_a_symlinke0/link"
   ]
  },
  {
   "fn": "lexical_roots",
   "install_root": null,
   "roots": [
-   "/tmp/hrc/pytest/test_it_resolves_to_the_handle0/link"
+   "/tmp/x/pytest/test_it_resolves_to_the_handle0/link"
   ]
  },
  {
   "fn": "asset_memory",
-  "module_dir": "/tmp/hrc/pytest/test_it_resolves_to_the_handle0/link",
+  "module_dir": "/tmp/x/pytest/test_it_resolves_to_the_handle0/link",
   "root_kind": null,
   "roots": [
-   "/tmp/hrc/pytest/test_it_resolves_to_the_handle0/link"
+   "/tmp/x/pytest/test_it_resolves_to_the_handle0/link"
   ],
   "sources": {
-   "/tmp/hrc/pytest/test_it_resolves_to_the_handle0/link/frontend/e.ts": "export default 1\n"
+   "/tmp/x/pytest/test_it_resolves_to_the_handle0/link/frontend/e.ts": "export default 1\n"
   },
   "written": "./frontend/e.ts"
  },
  {
   "fn": "pick_root_lexical",
-  "key": "/tmp/hrc/pytest/test_it_resolves_to_the_handle0/link/frontend/e.ts",
+  "key": "/tmp/x/pytest/test_it_resolves_to_the_handle0/link/frontend/e.ts",
   "roots": [
-   "/tmp/hrc/pytest/test_it_resolves_to_the_handle0/link"
+   "/tmp/x/pytest/test_it_resolves_to_the_handle0/link"
   ]
  },
  {
@@ -639,28 +639,28 @@
   "fn": "lexical_roots",
   "install_root": null,
   "roots": [
-   "/tmp/hrc/pytest/test_a_ref_under_a_symlinked_r0/link"
+   "/tmp/x/pytest/test_a_ref_under_a_symlinked_r0/link"
   ]
  },
  {
   "backend": "py",
   "decl": "f",
   "fn": "ref_memory",
-  "module_dir": "/tmp/hrc/pytest/test_a_ref_under_a_symlinked_r0/link",
+  "module_dir": "/tmp/x/pytest/test_a_ref_under_a_symlinked_r0/link",
   "path": "h.py",
   "root_kind": null,
   "roots": [
-   "/tmp/hrc/pytest/test_a_ref_under_a_symlinked_r0/link"
+   "/tmp/x/pytest/test_a_ref_under_a_symlinked_r0/link"
   ],
   "sources": {
-   "/tmp/hrc/pytest/test_a_ref_under_a_symlinked_r0/link/h.py": "def f():\n    return 1\n"
+   "/tmp/x/pytest/test_a_ref_under_a_symlinked_r0/link/h.py": "def f():\n    return 1\n"
   }
  },
  {
   "fn": "pick_root_lexical",
-  "key": "/tmp/hrc/pytest/test_a_ref_under_a_symlinked_r0/link/h.py",
+  "key": "/tmp/x/pytest/test_a_ref_under_a_symlinked_r0/link/h.py",
   "roots": [
-   "/tmp/hrc/pytest/test_a_ref_under_a_symlinked_r0/link"
+   "/tmp/x/pytest/test_a_ref_under_a_symlinked_r0/link"
   ]
  },
  {
@@ -681,26 +681,26 @@
   "fn": "lexical_roots",
   "install_root": null,
   "roots": [
-   "/tmp/hrc/pytest/test_an_escape_from_a_symlinke0/link"
+   "/tmp/x/pytest/test_an_escape_from_a_symlinke0/link"
   ]
  },
  {
   "fn": "asset_memory",
-  "module_dir": "/tmp/hrc/pytest/test_an_escape_from_a_symlinke0/link",
+  "module_dir": "/tmp/x/pytest/test_an_escape_from_a_symlinke0/link",
   "root_kind": null,
   "roots": [
-   "/tmp/hrc/pytest/test_an_escape_from_a_symlinke0/link"
+   "/tmp/x/pytest/test_an_escape_from_a_symlinke0/link"
   ],
   "sources": {
-   "/tmp/hrc/pytest/test_an_escape_from_a_symlinke0/outside.ts": "def f():\n    return 1\n"
+   "/tmp/x/pytest/test_an_escape_from_a_symlinke0/outside.ts": "def f():\n    return 1\n"
   },
   "written": "../outside.ts"
  },
  {
   "fn": "pick_root_lexical",
-  "key": "/tmp/hrc/pytest/test_an_escape_from_a_symlinke0/outside.ts",
+  "key": "/tmp/x/pytest/test_an_escape_from_a_symlinke0/outside.ts",
   "roots": [
-   "/tmp/hrc/pytest/test_an_escape_from_a_symlinke0/link"
+   "/tmp/x/pytest/test_an_escape_from_a_symlinke0/link"
   ]
  },
  {
@@ -713,28 +713,28 @@
   "fn": "lexical_roots",
   "install_root": null,
   "roots": [
-   "/tmp/hrc/pytest/test_an_escape_from_a_symlinke1/link"
+   "/tmp/x/pytest/test_an_escape_from_a_symlinke1/link"
   ]
  },
  {
   "backend": "py",
   "decl": "f",
   "fn": "ref_memory",
-  "module_dir": "/tmp/hrc/pytest/test_an_escape_from_a_symlinke1/link",
+  "module_dir": "/tmp/x/pytest/test_an_escape_from_a_symlinke1/link",
   "path": "../outside.py",
   "root_kind": null,
   "roots": [
-   "/tmp/hrc/pytest/test_an_escape_from_a_symlinke1/link"
+   "/tmp/x/pytest/test_an_escape_from_a_symlinke1/link"
   ],
   "sources": {
-   "/tmp/hrc/pytest/test_an_escape_from_a_symlinke1/outside.py": "def f():\n    return 1\n"
+   "/tmp/x/pytest/test_an_escape_from_a_symlinke1/outside.py": "def f():\n    return 1\n"
   }
  },
  {
   "fn": "pick_root_lexical",
-  "key": "/tmp/hrc/pytest/test_an_escape_from_a_symlinke1/outside.py",
+  "key": "/tmp/x/pytest/test_an_escape_from_a_symlinke1/outside.py",
   "roots": [
-   "/tmp/hrc/pytest/test_an_escape_from_a_symlinke1/link"
+   "/tmp/x/pytest/test_an_escape_from_a_symlinke1/link"
   ]
  },
  {
@@ -962,9 +962,9 @@
   "backend": "py",
   "decl": "addstr",
   "fn": "body_file_memory",
-  "module_dir": "/tmp/hrc/pytest/test_in_memory_resolves_throug0",
+  "module_dir": "/tmp/x/pytest/test_in_memory_resolves_throug0",
   "sources": {
-   "/tmp/hrc/pytest/test_in_memory_resolves_throug0/body.py": "return 'FROM_MEMORY'"
+   "/tmp/x/pytest/test_in_memory_resolves_throug0/body.py": "return 'FROM_MEMORY'"
   },
   "written": "body.py"
  },
@@ -976,7 +976,7 @@
   "backend": "py",
   "decl": "addstr",
   "fn": "body_file_memory",
-  "module_dir": "/tmp/hrc/pytest/test_in_memory_no_disk_fallbac0",
+  "module_dir": "/tmp/x/pytest/test_in_memory_no_disk_fallbac0",
   "sources": {},
   "written": "body.py"
  },
@@ -1120,2028 +1120,2028 @@
   "root": "/foo"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/_collections_abc.py",
+  "child": "/opt/python/lib/_collections_abc.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_async_ref_to_valid_awaita0"
+  "root": "/tmp/x/pytest/test_async_ref_to_valid_awaita0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/_compat_pickle.py",
+  "child": "/opt/python/lib/_compat_pickle.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_plug_appends_not_prepends0"
+  "root": "/tmp/x/pytest/test_plug_appends_not_prepends0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/_compression.py",
+  "child": "/opt/python/lib/_compression.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_stdlib_ref_runs_on_py0/proj"
+  "root": "/tmp/x/pytest/test_stdlib_ref_runs_on_py0/proj"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/_sitebuiltins.py",
+  "child": "/opt/python/lib/_sitebuiltins.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_user_ref_not_deployed_sti0/proj"
+  "root": "/tmp/x/pytest/test_user_ref_not_deployed_sti0/proj"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/abc.py",
+  "child": "/opt/python/lib/abc.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_legit_user_ref_still_plug0"
+  "root": "/tmp/x/pytest/test_legit_user_ref_still_plug0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/argparse.py",
+  "child": "/opt/python/lib/argparse.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_replug_reimports_transiti0"
+  "root": "/tmp/x/pytest/test_replug_reimports_transiti0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/ast.py",
+  "child": "/opt/python/lib/ast.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_sync_ref_to_async_def_rai0"
+  "root": "/tmp/x/pytest/test_sync_ref_to_async_def_rai0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/asyncio/base_events.py",
+  "child": "/opt/python/lib/asyncio/base_events.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_async_ref_to_valid_awaita0"
+  "root": "/tmp/x/pytest/test_async_ref_to_valid_awaita0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/asyncio/base_futures.py",
+  "child": "/opt/python/lib/asyncio/base_futures.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_plug_appends_not_prepends0"
+  "root": "/tmp/x/pytest/test_plug_appends_not_prepends0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/asyncio/base_subprocess.py",
+  "child": "/opt/python/lib/asyncio/base_subprocess.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_stdlib_ref_runs_on_py0/proj"
+  "root": "/tmp/x/pytest/test_stdlib_ref_runs_on_py0/proj"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/asyncio/base_tasks.py",
+  "child": "/opt/python/lib/asyncio/base_tasks.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_user_ref_not_deployed_sti0/proj"
+  "root": "/tmp/x/pytest/test_user_ref_not_deployed_sti0/proj"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/asyncio/coroutines.py",
+  "child": "/opt/python/lib/asyncio/coroutines.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_legit_user_ref_still_plug0"
+  "root": "/tmp/x/pytest/test_legit_user_ref_still_plug0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/asyncio/events.py",
+  "child": "/opt/python/lib/asyncio/events.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_replug_reimports_transiti0"
+  "root": "/tmp/x/pytest/test_replug_reimports_transiti0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/asyncio/exceptions.py",
+  "child": "/opt/python/lib/asyncio/exceptions.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_sync_ref_to_async_def_rai0"
+  "root": "/tmp/x/pytest/test_sync_ref_to_async_def_rai0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/asyncio/futures.py",
+  "child": "/opt/python/lib/asyncio/futures.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_async_ref_to_valid_awaita0"
+  "root": "/tmp/x/pytest/test_async_ref_to_valid_awaita0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/asyncio/locks.py",
+  "child": "/opt/python/lib/asyncio/locks.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_plug_appends_not_prepends0"
+  "root": "/tmp/x/pytest/test_plug_appends_not_prepends0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/asyncio/log.py",
+  "child": "/opt/python/lib/asyncio/log.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_stdlib_ref_runs_on_py0/proj"
+  "root": "/tmp/x/pytest/test_stdlib_ref_runs_on_py0/proj"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/asyncio/mixins.py",
+  "child": "/opt/python/lib/asyncio/mixins.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_user_ref_not_deployed_sti0/proj"
+  "root": "/tmp/x/pytest/test_user_ref_not_deployed_sti0/proj"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/asyncio/queues.py",
+  "child": "/opt/python/lib/asyncio/queues.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_legit_user_ref_still_plug0"
+  "root": "/tmp/x/pytest/test_legit_user_ref_still_plug0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/asyncio/runners.py",
+  "child": "/opt/python/lib/asyncio/runners.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_replug_reimports_transiti0"
+  "root": "/tmp/x/pytest/test_replug_reimports_transiti0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/asyncio/selector_events.py",
+  "child": "/opt/python/lib/asyncio/selector_events.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_sync_ref_to_async_def_rai0"
+  "root": "/tmp/x/pytest/test_sync_ref_to_async_def_rai0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/asyncio/staggered.py",
+  "child": "/opt/python/lib/asyncio/staggered.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_async_ref_to_valid_awaita0"
+  "root": "/tmp/x/pytest/test_async_ref_to_valid_awaita0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/asyncio/streams.py",
+  "child": "/opt/python/lib/asyncio/streams.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_plug_appends_not_prepends0"
+  "root": "/tmp/x/pytest/test_plug_appends_not_prepends0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/asyncio/subprocess.py",
+  "child": "/opt/python/lib/asyncio/subprocess.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_stdlib_ref_runs_on_py0/proj"
+  "root": "/tmp/x/pytest/test_stdlib_ref_runs_on_py0/proj"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/asyncio/taskgroups.py",
+  "child": "/opt/python/lib/asyncio/taskgroups.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_user_ref_not_deployed_sti0/proj"
+  "root": "/tmp/x/pytest/test_user_ref_not_deployed_sti0/proj"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/asyncio/threads.py",
+  "child": "/opt/python/lib/asyncio/threads.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_legit_user_ref_still_plug0"
+  "root": "/tmp/x/pytest/test_legit_user_ref_still_plug0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/asyncio/timeouts.py",
+  "child": "/opt/python/lib/asyncio/timeouts.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_replug_reimports_transiti0"
+  "root": "/tmp/x/pytest/test_replug_reimports_transiti0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/asyncio/transports.py",
+  "child": "/opt/python/lib/asyncio/transports.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_sync_ref_to_async_def_rai0"
+  "root": "/tmp/x/pytest/test_sync_ref_to_async_def_rai0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/asyncio/unix_events.py",
+  "child": "/opt/python/lib/asyncio/unix_events.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_async_ref_to_valid_awaita0"
+  "root": "/tmp/x/pytest/test_async_ref_to_valid_awaita0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/base64.py",
+  "child": "/opt/python/lib/base64.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_plug_appends_not_prepends0"
+  "root": "/tmp/x/pytest/test_plug_appends_not_prepends0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/bdb.py",
+  "child": "/opt/python/lib/bdb.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_stdlib_ref_runs_on_py0/proj"
+  "root": "/tmp/x/pytest/test_stdlib_ref_runs_on_py0/proj"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/bisect.py",
+  "child": "/opt/python/lib/bisect.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_user_ref_not_deployed_sti0/proj"
+  "root": "/tmp/x/pytest/test_user_ref_not_deployed_sti0/proj"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/calendar.py",
+  "child": "/opt/python/lib/calendar.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_legit_user_ref_still_plug0"
+  "root": "/tmp/x/pytest/test_legit_user_ref_still_plug0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/cmd.py",
+  "child": "/opt/python/lib/cmd.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_replug_reimports_transiti0"
+  "root": "/tmp/x/pytest/test_replug_reimports_transiti0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/code.py",
+  "child": "/opt/python/lib/code.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_sync_ref_to_async_def_rai0"
+  "root": "/tmp/x/pytest/test_sync_ref_to_async_def_rai0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/codeop.py",
+  "child": "/opt/python/lib/codeop.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_async_ref_to_valid_awaita0"
+  "root": "/tmp/x/pytest/test_async_ref_to_valid_awaita0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/collections/__init__.py",
+  "child": "/opt/python/lib/collections/__init__.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_plug_appends_not_prepends0"
+  "root": "/tmp/x/pytest/test_plug_appends_not_prepends0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/collections/abc.py",
+  "child": "/opt/python/lib/collections/abc.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_stdlib_ref_runs_on_py0/proj"
+  "root": "/tmp/x/pytest/test_stdlib_ref_runs_on_py0/proj"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/concurrent/__init__.py",
+  "child": "/opt/python/lib/concurrent/__init__.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_user_ref_not_deployed_sti0/proj"
+  "root": "/tmp/x/pytest/test_user_ref_not_deployed_sti0/proj"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/concurrent/futures/_base.py",
+  "child": "/opt/python/lib/concurrent/futures/_base.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_legit_user_ref_still_plug0"
+  "root": "/tmp/x/pytest/test_legit_user_ref_still_plug0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/contextlib.py",
+  "child": "/opt/python/lib/contextlib.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_legit_user_ref_still_plug0"
+  "root": "/tmp/x/pytest/test_legit_user_ref_still_plug0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/contextvars.py",
+  "child": "/opt/python/lib/contextvars.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_replug_reimports_transiti0"
+  "root": "/tmp/x/pytest/test_replug_reimports_transiti0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/copy.py",
+  "child": "/opt/python/lib/copy.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_sync_ref_to_async_def_rai0"
+  "root": "/tmp/x/pytest/test_sync_ref_to_async_def_rai0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/csv.py",
+  "child": "/opt/python/lib/csv.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_async_ref_to_valid_awaita0"
+  "root": "/tmp/x/pytest/test_async_ref_to_valid_awaita0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/ctypes/__init__.py",
+  "child": "/opt/python/lib/ctypes/__init__.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_stdlib_ref_runs_on_py0/proj"
+  "root": "/tmp/x/pytest/test_stdlib_ref_runs_on_py0/proj"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/ctypes/macholib/__init__.py",
+  "child": "/opt/python/lib/ctypes/macholib/__init__.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_user_ref_not_deployed_sti0/proj"
+  "root": "/tmp/x/pytest/test_user_ref_not_deployed_sti0/proj"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/ctypes/macholib/framework.py",
+  "child": "/opt/python/lib/ctypes/macholib/framework.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_legit_stdlib_ref_still_pl0/userroot"
+  "root": "/tmp/x/pytest/test_legit_stdlib_ref_still_pl0/userroot"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/dataclasses.py",
+  "child": "/opt/python/lib/dataclasses.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_legit_user_ref_still_plug0"
+  "root": "/tmp/x/pytest/test_legit_user_ref_still_plug0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/datetime.py",
+  "child": "/opt/python/lib/datetime.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_replug_reimports_transiti0"
+  "root": "/tmp/x/pytest/test_replug_reimports_transiti0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/decimal.py",
+  "child": "/opt/python/lib/decimal.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_sync_ref_to_async_def_rai0"
+  "root": "/tmp/x/pytest/test_sync_ref_to_async_def_rai0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/dis.py",
+  "child": "/opt/python/lib/dis.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_async_ref_to_valid_awaita0"
+  "root": "/tmp/x/pytest/test_async_ref_to_valid_awaita0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/email/__init__.py",
+  "child": "/opt/python/lib/email/__init__.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_plug_appends_not_prepends0"
+  "root": "/tmp/x/pytest/test_plug_appends_not_prepends0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/email/_encoded_words.py",
+  "child": "/opt/python/lib/email/_encoded_words.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_stdlib_ref_runs_on_py0/proj"
+  "root": "/tmp/x/pytest/test_stdlib_ref_runs_on_py0/proj"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/email/_parseaddr.py",
+  "child": "/opt/python/lib/email/_parseaddr.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_user_ref_not_deployed_sti0/proj"
+  "root": "/tmp/x/pytest/test_user_ref_not_deployed_sti0/proj"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/email/base64mime.py",
+  "child": "/opt/python/lib/email/base64mime.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_legit_user_ref_still_plug0"
+  "root": "/tmp/x/pytest/test_legit_user_ref_still_plug0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/email/charset.py",
+  "child": "/opt/python/lib/email/charset.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_replug_reimports_transiti0"
+  "root": "/tmp/x/pytest/test_replug_reimports_transiti0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/email/encoders.py",
+  "child": "/opt/python/lib/email/encoders.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_sync_ref_to_async_def_rai0"
+  "root": "/tmp/x/pytest/test_sync_ref_to_async_def_rai0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/email/feedparser.py",
+  "child": "/opt/python/lib/email/feedparser.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_async_ref_to_valid_awaita0"
+  "root": "/tmp/x/pytest/test_async_ref_to_valid_awaita0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/email/header.py",
+  "child": "/opt/python/lib/email/header.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_plug_appends_not_prepends0"
+  "root": "/tmp/x/pytest/test_plug_appends_not_prepends0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/email/iterators.py",
+  "child": "/opt/python/lib/email/iterators.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_stdlib_ref_runs_on_py0/proj"
+  "root": "/tmp/x/pytest/test_stdlib_ref_runs_on_py0/proj"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/email/message.py",
+  "child": "/opt/python/lib/email/message.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_user_ref_not_deployed_sti0/proj"
+  "root": "/tmp/x/pytest/test_user_ref_not_deployed_sti0/proj"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/email/quoprimime.py",
+  "child": "/opt/python/lib/email/quoprimime.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_legit_user_ref_still_plug0"
+  "root": "/tmp/x/pytest/test_legit_user_ref_still_plug0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/email/utils.py",
+  "child": "/opt/python/lib/email/utils.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_replug_reimports_transiti0"
+  "root": "/tmp/x/pytest/test_replug_reimports_transiti0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/encodings/__init__.py",
+  "child": "/opt/python/lib/encodings/__init__.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_sync_ref_to_async_def_rai0"
+  "root": "/tmp/x/pytest/test_sync_ref_to_async_def_rai0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/encodings/unicode_escape.py",
+  "child": "/opt/python/lib/encodings/unicode_escape.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_async_ref_to_valid_awaita0"
+  "root": "/tmp/x/pytest/test_async_ref_to_valid_awaita0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/encodings/utf_8.py",
+  "child": "/opt/python/lib/encodings/utf_8.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_plug_appends_not_prepends0"
+  "root": "/tmp/x/pytest/test_plug_appends_not_prepends0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/encodings/utf_8_sig.py",
+  "child": "/opt/python/lib/encodings/utf_8_sig.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_stdlib_ref_runs_on_py0/proj"
+  "root": "/tmp/x/pytest/test_stdlib_ref_runs_on_py0/proj"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/enum.py",
+  "child": "/opt/python/lib/enum.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_user_ref_not_deployed_sti0/proj"
+  "root": "/tmp/x/pytest/test_user_ref_not_deployed_sti0/proj"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/functools.py",
+  "child": "/opt/python/lib/functools.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_legit_user_ref_still_plug0"
+  "root": "/tmp/x/pytest/test_legit_user_ref_still_plug0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/genericpath.py",
+  "child": "/opt/python/lib/genericpath.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_replug_reimports_transiti0"
+  "root": "/tmp/x/pytest/test_replug_reimports_transiti0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/getpass.py",
+  "child": "/opt/python/lib/getpass.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_sync_ref_to_async_def_rai0"
+  "root": "/tmp/x/pytest/test_sync_ref_to_async_def_rai0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/glob.py",
+  "child": "/opt/python/lib/glob.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_async_ref_to_valid_awaita0"
+  "root": "/tmp/x/pytest/test_async_ref_to_valid_awaita0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/hashlib.py",
+  "child": "/opt/python/lib/hashlib.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_plug_appends_not_prepends0"
+  "root": "/tmp/x/pytest/test_plug_appends_not_prepends0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/heapq.py",
+  "child": "/opt/python/lib/heapq.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_stdlib_ref_runs_on_py0/proj"
+  "root": "/tmp/x/pytest/test_stdlib_ref_runs_on_py0/proj"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/hmac.py",
+  "child": "/opt/python/lib/hmac.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_user_ref_not_deployed_sti0/proj"
+  "root": "/tmp/x/pytest/test_user_ref_not_deployed_sti0/proj"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/html/entities.py",
+  "child": "/opt/python/lib/html/entities.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_legit_user_ref_still_plug0"
+  "root": "/tmp/x/pytest/test_legit_user_ref_still_plug0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/http/__init__.py",
+  "child": "/opt/python/lib/http/__init__.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_replug_reimports_transiti0"
+  "root": "/tmp/x/pytest/test_replug_reimports_transiti0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/http/client.py",
+  "child": "/opt/python/lib/http/client.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_sync_ref_to_async_def_rai0"
+  "root": "/tmp/x/pytest/test_sync_ref_to_async_def_rai0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/importlib/_abc.py",
+  "child": "/opt/python/lib/importlib/_abc.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_async_ref_to_valid_awaita0"
+  "root": "/tmp/x/pytest/test_async_ref_to_valid_awaita0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/importlib/_bootstrap.py",
+  "child": "/opt/python/lib/importlib/_bootstrap.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_plug_appends_not_prepends0"
+  "root": "/tmp/x/pytest/test_plug_appends_not_prepends0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/importlib/_bootstrap_external.py",
+  "child": "/opt/python/lib/importlib/_bootstrap_external.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_stdlib_ref_runs_on_py0/proj"
+  "root": "/tmp/x/pytest/test_stdlib_ref_runs_on_py0/proj"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/importlib/abc.py",
+  "child": "/opt/python/lib/importlib/abc.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_user_ref_not_deployed_sti0/proj"
+  "root": "/tmp/x/pytest/test_user_ref_not_deployed_sti0/proj"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/importlib/metadata/__init__.py",
+  "child": "/opt/python/lib/importlib/metadata/__init__.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_legit_user_ref_still_plug0"
+  "root": "/tmp/x/pytest/test_legit_user_ref_still_plug0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/importlib/metadata/_adapters.py",
+  "child": "/opt/python/lib/importlib/metadata/_adapters.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_replug_reimports_transiti0"
+  "root": "/tmp/x/pytest/test_replug_reimports_transiti0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/importlib/metadata/_collections.py",
+  "child": "/opt/python/lib/importlib/metadata/_collections.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_sync_ref_to_async_def_rai0"
+  "root": "/tmp/x/pytest/test_sync_ref_to_async_def_rai0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/importlib/metadata/_itertools.py",
+  "child": "/opt/python/lib/importlib/metadata/_itertools.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_async_ref_to_valid_awaita0"
+  "root": "/tmp/x/pytest/test_async_ref_to_valid_awaita0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/importlib/metadata/_meta.py",
+  "child": "/opt/python/lib/importlib/metadata/_meta.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_plug_appends_not_prepends0"
+  "root": "/tmp/x/pytest/test_plug_appends_not_prepends0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/importlib/metadata/_text.py",
+  "child": "/opt/python/lib/importlib/metadata/_text.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_stdlib_ref_runs_on_py0/proj"
+  "root": "/tmp/x/pytest/test_stdlib_ref_runs_on_py0/proj"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/importlib/resources/__init__.py",
+  "child": "/opt/python/lib/importlib/resources/__init__.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_user_ref_not_deployed_sti0/proj"
+  "root": "/tmp/x/pytest/test_user_ref_not_deployed_sti0/proj"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/importlib/resources/_common.py",
+  "child": "/opt/python/lib/importlib/resources/_common.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_legit_user_ref_still_plug0"
+  "root": "/tmp/x/pytest/test_legit_user_ref_still_plug0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/importlib/resources/_itertools.py",
+  "child": "/opt/python/lib/importlib/resources/_itertools.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_replug_reimports_transiti0"
+  "root": "/tmp/x/pytest/test_replug_reimports_transiti0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/importlib/resources/_legacy.py",
+  "child": "/opt/python/lib/importlib/resources/_legacy.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_sync_ref_to_async_def_rai0"
+  "root": "/tmp/x/pytest/test_sync_ref_to_async_def_rai0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/importlib/resources/readers.py",
+  "child": "/opt/python/lib/importlib/resources/readers.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_async_ref_to_valid_awaita0"
+  "root": "/tmp/x/pytest/test_async_ref_to_valid_awaita0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/importlib/util.py",
+  "child": "/opt/python/lib/importlib/util.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_plug_appends_not_prepends0"
+  "root": "/tmp/x/pytest/test_plug_appends_not_prepends0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/inspect.py",
+  "child": "/opt/python/lib/inspect.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_stdlib_ref_runs_on_py0/proj"
+  "root": "/tmp/x/pytest/test_stdlib_ref_runs_on_py0/proj"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/io.py",
+  "child": "/opt/python/lib/io.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_user_ref_not_deployed_sti0/proj"
+  "root": "/tmp/x/pytest/test_user_ref_not_deployed_sti0/proj"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/json/__init__.py",
+  "child": "/opt/python/lib/json/__init__.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_legit_user_ref_still_plug0"
+  "root": "/tmp/x/pytest/test_legit_user_ref_still_plug0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/json/decoder.py",
+  "child": "/opt/python/lib/json/decoder.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_replug_reimports_transiti0"
+  "root": "/tmp/x/pytest/test_replug_reimports_transiti0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/json/encoder.py",
+  "child": "/opt/python/lib/json/encoder.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_sync_ref_to_async_def_rai0"
+  "root": "/tmp/x/pytest/test_sync_ref_to_async_def_rai0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/keyword.py",
+  "child": "/opt/python/lib/keyword.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_async_ref_to_valid_awaita0"
+  "root": "/tmp/x/pytest/test_async_ref_to_valid_awaita0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/linecache.py",
+  "child": "/opt/python/lib/linecache.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_plug_appends_not_prepends0"
+  "root": "/tmp/x/pytest/test_plug_appends_not_prepends0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/locale.py",
+  "child": "/opt/python/lib/locale.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_stdlib_ref_runs_on_py0/proj"
+  "root": "/tmp/x/pytest/test_stdlib_ref_runs_on_py0/proj"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/logging/__init__.py",
+  "child": "/opt/python/lib/logging/__init__.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_user_ref_not_deployed_sti0/proj"
+  "root": "/tmp/x/pytest/test_user_ref_not_deployed_sti0/proj"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/ntpath.py",
+  "child": "/opt/python/lib/ntpath.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_legit_user_ref_still_plug0"
+  "root": "/tmp/x/pytest/test_legit_user_ref_still_plug0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/numbers.py",
+  "child": "/opt/python/lib/numbers.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_replug_reimports_transiti0"
+  "root": "/tmp/x/pytest/test_replug_reimports_transiti0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/opcode.py",
+  "child": "/opt/python/lib/opcode.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_sync_ref_to_async_def_rai0"
+  "root": "/tmp/x/pytest/test_sync_ref_to_async_def_rai0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/os.py",
+  "child": "/opt/python/lib/os.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_async_ref_to_valid_awaita0"
+  "root": "/tmp/x/pytest/test_async_ref_to_valid_awaita0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/pathlib.py",
+  "child": "/opt/python/lib/pathlib.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_plug_appends_not_prepends0"
+  "root": "/tmp/x/pytest/test_plug_appends_not_prepends0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/pdb.py",
+  "child": "/opt/python/lib/pdb.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_stdlib_ref_runs_on_py0/proj"
+  "root": "/tmp/x/pytest/test_stdlib_ref_runs_on_py0/proj"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/pickle.py",
+  "child": "/opt/python/lib/pickle.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_user_ref_not_deployed_sti0/proj"
+  "root": "/tmp/x/pytest/test_user_ref_not_deployed_sti0/proj"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/posixpath.py",
+  "child": "/opt/python/lib/posixpath.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_legit_user_ref_still_plug0"
+  "root": "/tmp/x/pytest/test_legit_user_ref_still_plug0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/pprint.py",
+  "child": "/opt/python/lib/pprint.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_replug_reimports_transiti0"
+  "root": "/tmp/x/pytest/test_replug_reimports_transiti0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/quopri.py",
+  "child": "/opt/python/lib/quopri.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_replug_reimports_transiti0"
+  "root": "/tmp/x/pytest/test_replug_reimports_transiti0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/random.py",
+  "child": "/opt/python/lib/random.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_sync_ref_to_async_def_rai0"
+  "root": "/tmp/x/pytest/test_sync_ref_to_async_def_rai0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/re/_casefix.py",
+  "child": "/opt/python/lib/re/_casefix.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_async_ref_to_valid_awaita0"
+  "root": "/tmp/x/pytest/test_async_ref_to_valid_awaita0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/re/_compiler.py",
+  "child": "/opt/python/lib/re/_compiler.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_plug_appends_not_prepends0"
+  "root": "/tmp/x/pytest/test_plug_appends_not_prepends0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/re/_constants.py",
+  "child": "/opt/python/lib/re/_constants.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_stdlib_ref_runs_on_py0/proj"
+  "root": "/tmp/x/pytest/test_stdlib_ref_runs_on_py0/proj"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/re/_parser.py",
+  "child": "/opt/python/lib/re/_parser.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_user_ref_not_deployed_sti0/proj"
+  "root": "/tmp/x/pytest/test_user_ref_not_deployed_sti0/proj"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/secrets.py",
+  "child": "/opt/python/lib/secrets.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_legit_user_ref_still_plug0"
+  "root": "/tmp/x/pytest/test_legit_user_ref_still_plug0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/selectors.py",
+  "child": "/opt/python/lib/selectors.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_replug_reimports_transiti0"
+  "root": "/tmp/x/pytest/test_replug_reimports_transiti0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/shlex.py",
+  "child": "/opt/python/lib/shlex.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_sync_ref_to_async_def_rai0"
+  "root": "/tmp/x/pytest/test_sync_ref_to_async_def_rai0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/signal.py",
+  "child": "/opt/python/lib/signal.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_async_ref_to_valid_awaita0"
+  "root": "/tmp/x/pytest/test_async_ref_to_valid_awaita0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/site.py",
+  "child": "/opt/python/lib/site.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_plug_appends_not_prepends0"
+  "root": "/tmp/x/pytest/test_plug_appends_not_prepends0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/socket.py",
+  "child": "/opt/python/lib/socket.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_stdlib_ref_runs_on_py0/proj"
+  "root": "/tmp/x/pytest/test_stdlib_ref_runs_on_py0/proj"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/ssl.py",
+  "child": "/opt/python/lib/ssl.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_user_ref_not_deployed_sti0/proj"
+  "root": "/tmp/x/pytest/test_user_ref_not_deployed_sti0/proj"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/string.py",
+  "child": "/opt/python/lib/string.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_legit_user_ref_still_plug0"
+  "root": "/tmp/x/pytest/test_legit_user_ref_still_plug0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/struct.py",
+  "child": "/opt/python/lib/struct.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_replug_reimports_transiti0"
+  "root": "/tmp/x/pytest/test_replug_reimports_transiti0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/subprocess.py",
+  "child": "/opt/python/lib/subprocess.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_sync_ref_to_async_def_rai0"
+  "root": "/tmp/x/pytest/test_sync_ref_to_async_def_rai0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/tempfile.py",
+  "child": "/opt/python/lib/tempfile.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_async_ref_to_valid_awaita0"
+  "root": "/tmp/x/pytest/test_async_ref_to_valid_awaita0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/textwrap.py",
+  "child": "/opt/python/lib/textwrap.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_plug_appends_not_prepends0"
+  "root": "/tmp/x/pytest/test_plug_appends_not_prepends0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/threading.py",
+  "child": "/opt/python/lib/threading.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_stdlib_ref_runs_on_py0/proj"
+  "root": "/tmp/x/pytest/test_stdlib_ref_runs_on_py0/proj"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/token.py",
+  "child": "/opt/python/lib/token.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_user_ref_not_deployed_sti0/proj"
+  "root": "/tmp/x/pytest/test_user_ref_not_deployed_sti0/proj"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/tomllib/__init__.py",
+  "child": "/opt/python/lib/tomllib/__init__.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_legit_user_ref_still_plug0"
+  "root": "/tmp/x/pytest/test_legit_user_ref_still_plug0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/tomllib/_parser.py",
+  "child": "/opt/python/lib/tomllib/_parser.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_replug_reimports_transiti0"
+  "root": "/tmp/x/pytest/test_replug_reimports_transiti0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/tomllib/_re.py",
+  "child": "/opt/python/lib/tomllib/_re.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_sync_ref_to_async_def_rai0"
+  "root": "/tmp/x/pytest/test_sync_ref_to_async_def_rai0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/traceback.py",
+  "child": "/opt/python/lib/traceback.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_async_ref_to_valid_awaita0"
+  "root": "/tmp/x/pytest/test_async_ref_to_valid_awaita0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/types.py",
+  "child": "/opt/python/lib/types.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_plug_appends_not_prepends0"
+  "root": "/tmp/x/pytest/test_plug_appends_not_prepends0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/typing.py",
+  "child": "/opt/python/lib/typing.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_stdlib_ref_runs_on_py0/proj"
+  "root": "/tmp/x/pytest/test_stdlib_ref_runs_on_py0/proj"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/unittest/__init__.py",
+  "child": "/opt/python/lib/unittest/__init__.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_user_ref_not_deployed_sti0/proj"
+  "root": "/tmp/x/pytest/test_user_ref_not_deployed_sti0/proj"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/unittest/loader.py",
+  "child": "/opt/python/lib/unittest/loader.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_legit_user_ref_still_plug0"
+  "root": "/tmp/x/pytest/test_legit_user_ref_still_plug0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/unittest/main.py",
+  "child": "/opt/python/lib/unittest/main.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_replug_reimports_transiti0"
+  "root": "/tmp/x/pytest/test_replug_reimports_transiti0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/unittest/result.py",
+  "child": "/opt/python/lib/unittest/result.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_sync_ref_to_async_def_rai0"
+  "root": "/tmp/x/pytest/test_sync_ref_to_async_def_rai0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/unittest/signals.py",
+  "child": "/opt/python/lib/unittest/signals.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_async_ref_to_valid_awaita0"
+  "root": "/tmp/x/pytest/test_async_ref_to_valid_awaita0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/unittest/suite.py",
+  "child": "/opt/python/lib/unittest/suite.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_plug_appends_not_prepends0"
+  "root": "/tmp/x/pytest/test_plug_appends_not_prepends0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/unittest/util.py",
+  "child": "/opt/python/lib/unittest/util.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_stdlib_ref_runs_on_py0/proj"
+  "root": "/tmp/x/pytest/test_stdlib_ref_runs_on_py0/proj"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/urllib/__init__.py",
+  "child": "/opt/python/lib/urllib/__init__.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_user_ref_not_deployed_sti0/proj"
+  "root": "/tmp/x/pytest/test_user_ref_not_deployed_sti0/proj"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/urllib/parse.py",
+  "child": "/opt/python/lib/urllib/parse.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_legit_user_ref_still_plug0"
+  "root": "/tmp/x/pytest/test_legit_user_ref_still_plug0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/urllib/request.py",
+  "child": "/opt/python/lib/urllib/request.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_replug_reimports_transiti0"
+  "root": "/tmp/x/pytest/test_replug_reimports_transiti0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/urllib/response.py",
+  "child": "/opt/python/lib/urllib/response.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_sync_ref_to_async_def_rai0"
+  "root": "/tmp/x/pytest/test_sync_ref_to_async_def_rai0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/warnings.py",
+  "child": "/opt/python/lib/warnings.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_async_ref_to_valid_awaita0"
+  "root": "/tmp/x/pytest/test_async_ref_to_valid_awaita0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/weakref.py",
+  "child": "/opt/python/lib/weakref.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_plug_appends_not_prepends0"
+  "root": "/tmp/x/pytest/test_plug_appends_not_prepends0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/xml/__init__.py",
+  "child": "/opt/python/lib/xml/__init__.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_stdlib_ref_runs_on_py0/proj"
+  "root": "/tmp/x/pytest/test_stdlib_ref_runs_on_py0/proj"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/xml/etree/ElementPath.py",
+  "child": "/opt/python/lib/xml/etree/ElementPath.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_user_ref_not_deployed_sti0/proj"
+  "root": "/tmp/x/pytest/test_user_ref_not_deployed_sti0/proj"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/xml/etree/__init__.py",
+  "child": "/opt/python/lib/xml/etree/__init__.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_legit_user_ref_still_plug0"
+  "root": "/tmp/x/pytest/test_legit_user_ref_still_plug0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/zipfile/__init__.py",
+  "child": "/opt/python/lib/zipfile/__init__.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_replug_reimports_transiti0"
+  "root": "/tmp/x/pytest/test_replug_reimports_transiti0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/zipfile/_path/__init__.py",
+  "child": "/opt/python/lib/zipfile/_path/__init__.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_sync_ref_to_async_def_rai0"
+  "root": "/tmp/x/pytest/test_sync_ref_to_async_def_rai0"
  },
  {
-  "child": "/home/u/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/lib/python3.12/zipimport.py",
+  "child": "/opt/python/lib/zipimport.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_async_ref_to_valid_awaita0"
+  "root": "/tmp/x/pytest/test_async_ref_to_valid_awaita0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/managers/rewrite/hostref/record.py",
+  "child": "/opt/tools/record.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_plug_appends_not_prepends0"
+  "root": "/tmp/x/pytest/test_plug_appends_not_prepends0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/_pytest/__init__.py",
+  "child": "/opt/venv/site-packages/_pytest/__init__.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_stdlib_ref_runs_on_py0/proj"
+  "root": "/tmp/x/pytest/test_stdlib_ref_runs_on_py0/proj"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/_pytest/_argcomplete.py",
+  "child": "/opt/venv/site-packages/_pytest/_argcomplete.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_user_ref_not_deployed_sti0/proj"
+  "root": "/tmp/x/pytest/test_user_ref_not_deployed_sti0/proj"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/_pytest/_code/code.py",
+  "child": "/opt/venv/site-packages/_pytest/_code/code.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_legit_user_ref_still_plug0"
+  "root": "/tmp/x/pytest/test_legit_user_ref_still_plug0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/_pytest/_code/source.py",
+  "child": "/opt/venv/site-packages/_pytest/_code/source.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_replug_reimports_transiti0"
+  "root": "/tmp/x/pytest/test_replug_reimports_transiti0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/_pytest/_io/__init__.py",
+  "child": "/opt/venv/site-packages/_pytest/_io/__init__.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_sync_ref_to_async_def_rai0"
+  "root": "/tmp/x/pytest/test_sync_ref_to_async_def_rai0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/_pytest/_io/saferepr.py",
+  "child": "/opt/venv/site-packages/_pytest/_io/saferepr.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_async_ref_to_valid_awaita0"
+  "root": "/tmp/x/pytest/test_async_ref_to_valid_awaita0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/_pytest/_io/terminalwriter.py",
+  "child": "/opt/venv/site-packages/_pytest/_io/terminalwriter.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_plug_appends_not_prepends0"
+  "root": "/tmp/x/pytest/test_plug_appends_not_prepends0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/_pytest/_io/wcwidth.py",
+  "child": "/opt/venv/site-packages/_pytest/_io/wcwidth.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_stdlib_ref_runs_on_py0/proj"
+  "root": "/tmp/x/pytest/test_stdlib_ref_runs_on_py0/proj"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/_pytest/_py/__init__.py",
+  "child": "/opt/venv/site-packages/_pytest/_py/__init__.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_user_ref_not_deployed_sti0/proj"
+  "root": "/tmp/x/pytest/test_user_ref_not_deployed_sti0/proj"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/_pytest/_py/path.py",
+  "child": "/opt/venv/site-packages/_pytest/_py/path.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_legit_user_ref_still_plug0"
+  "root": "/tmp/x/pytest/test_legit_user_ref_still_plug0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/_pytest/_version.py",
+  "child": "/opt/venv/site-packages/_pytest/_version.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_replug_reimports_transiti0"
+  "root": "/tmp/x/pytest/test_replug_reimports_transiti0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/_pytest/approx.py",
+  "child": "/opt/venv/site-packages/_pytest/approx.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_sync_ref_to_async_def_rai0"
+  "root": "/tmp/x/pytest/test_sync_ref_to_async_def_rai0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/_pytest/assertion/_compare_any.py",
+  "child": "/opt/venv/site-packages/_pytest/assertion/_compare_any.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_async_ref_to_valid_awaita0"
+  "root": "/tmp/x/pytest/test_async_ref_to_valid_awaita0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/_pytest/assertion/_compare_mapping.py",
+  "child": "/opt/venv/site-packages/_pytest/assertion/_compare_mapping.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_plug_appends_not_prepends0"
+  "root": "/tmp/x/pytest/test_plug_appends_not_prepends0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/_pytest/assertion/_compare_sequence.py",
+  "child": "/opt/venv/site-packages/_pytest/assertion/_compare_sequence.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_stdlib_ref_runs_on_py0/proj"
+  "root": "/tmp/x/pytest/test_stdlib_ref_runs_on_py0/proj"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/_pytest/assertion/_compare_set.py",
+  "child": "/opt/venv/site-packages/_pytest/assertion/_compare_set.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_user_ref_not_deployed_sti0/proj"
+  "root": "/tmp/x/pytest/test_user_ref_not_deployed_sti0/proj"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/_pytest/assertion/_typing.py",
+  "child": "/opt/venv/site-packages/_pytest/assertion/_typing.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_legit_user_ref_still_plug0"
+  "root": "/tmp/x/pytest/test_legit_user_ref_still_plug0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/_pytest/assertion/compare_text.py",
+  "child": "/opt/venv/site-packages/_pytest/assertion/compare_text.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_replug_reimports_transiti0"
+  "root": "/tmp/x/pytest/test_replug_reimports_transiti0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/_pytest/assertion/highlight.py",
+  "child": "/opt/venv/site-packages/_pytest/assertion/highlight.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_sync_ref_to_async_def_rai0"
+  "root": "/tmp/x/pytest/test_sync_ref_to_async_def_rai0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/_pytest/assertion/truncate.py",
+  "child": "/opt/venv/site-packages/_pytest/assertion/truncate.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_async_ref_to_valid_awaita0"
+  "root": "/tmp/x/pytest/test_async_ref_to_valid_awaita0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/_pytest/assertion/util.py",
+  "child": "/opt/venv/site-packages/_pytest/assertion/util.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_plug_appends_not_prepends0"
+  "root": "/tmp/x/pytest/test_plug_appends_not_prepends0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/_pytest/cacheprovider.py",
+  "child": "/opt/venv/site-packages/_pytest/cacheprovider.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_stdlib_ref_runs_on_py0/proj"
+  "root": "/tmp/x/pytest/test_stdlib_ref_runs_on_py0/proj"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/_pytest/capture.py",
+  "child": "/opt/venv/site-packages/_pytest/capture.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_user_ref_not_deployed_sti0/proj"
+  "root": "/tmp/x/pytest/test_user_ref_not_deployed_sti0/proj"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/_pytest/config/__init__.py",
+  "child": "/opt/venv/site-packages/_pytest/config/__init__.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_legit_user_ref_still_plug0"
+  "root": "/tmp/x/pytest/test_legit_user_ref_still_plug0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/_pytest/config/argparsing.py",
+  "child": "/opt/venv/site-packages/_pytest/config/argparsing.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_replug_reimports_transiti0"
+  "root": "/tmp/x/pytest/test_replug_reimports_transiti0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/_pytest/config/exceptions.py",
+  "child": "/opt/venv/site-packages/_pytest/config/exceptions.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_sync_ref_to_async_def_rai0"
+  "root": "/tmp/x/pytest/test_sync_ref_to_async_def_rai0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/_pytest/debugging.py",
+  "child": "/opt/venv/site-packages/_pytest/debugging.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_async_ref_to_valid_awaita0"
+  "root": "/tmp/x/pytest/test_async_ref_to_valid_awaita0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/_pytest/deprecated.py",
+  "child": "/opt/venv/site-packages/_pytest/deprecated.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_plug_appends_not_prepends0"
+  "root": "/tmp/x/pytest/test_plug_appends_not_prepends0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/_pytest/doctest.py",
+  "child": "/opt/venv/site-packages/_pytest/doctest.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_stdlib_ref_runs_on_py0/proj"
+  "root": "/tmp/x/pytest/test_stdlib_ref_runs_on_py0/proj"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/_pytest/faulthandler.py",
+  "child": "/opt/venv/site-packages/_pytest/faulthandler.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_user_ref_not_deployed_sti0/proj"
+  "root": "/tmp/x/pytest/test_user_ref_not_deployed_sti0/proj"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/_pytest/freeze_support.py",
+  "child": "/opt/venv/site-packages/_pytest/freeze_support.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_legit_user_ref_still_plug0"
+  "root": "/tmp/x/pytest/test_legit_user_ref_still_plug0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/_pytest/helpconfig.py",
+  "child": "/opt/venv/site-packages/_pytest/helpconfig.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_replug_reimports_transiti0"
+  "root": "/tmp/x/pytest/test_replug_reimports_transiti0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/_pytest/hookspec.py",
+  "child": "/opt/venv/site-packages/_pytest/hookspec.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_sync_ref_to_async_def_rai0"
+  "root": "/tmp/x/pytest/test_sync_ref_to_async_def_rai0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/_pytest/legacypath.py",
+  "child": "/opt/venv/site-packages/_pytest/legacypath.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_async_ref_to_valid_awaita0"
+  "root": "/tmp/x/pytest/test_async_ref_to_valid_awaita0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/_pytest/logging.py",
+  "child": "/opt/venv/site-packages/_pytest/logging.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_plug_appends_not_prepends0"
+  "root": "/tmp/x/pytest/test_plug_appends_not_prepends0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/_pytest/main.py",
+  "child": "/opt/venv/site-packages/_pytest/main.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_stdlib_ref_runs_on_py0/proj"
+  "root": "/tmp/x/pytest/test_stdlib_ref_runs_on_py0/proj"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/_pytest/mark/__init__.py",
+  "child": "/opt/venv/site-packages/_pytest/mark/__init__.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_user_ref_not_deployed_sti0/proj"
+  "root": "/tmp/x/pytest/test_user_ref_not_deployed_sti0/proj"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/_pytest/mark/structures.py",
+  "child": "/opt/venv/site-packages/_pytest/mark/structures.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_legit_user_ref_still_plug0"
+  "root": "/tmp/x/pytest/test_legit_user_ref_still_plug0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/_pytest/monkeypatch.py",
+  "child": "/opt/venv/site-packages/_pytest/monkeypatch.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_replug_reimports_transiti0"
+  "root": "/tmp/x/pytest/test_replug_reimports_transiti0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/_pytest/nodeid.py",
+  "child": "/opt/venv/site-packages/_pytest/nodeid.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_sync_ref_to_async_def_rai0"
+  "root": "/tmp/x/pytest/test_sync_ref_to_async_def_rai0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/_pytest/outcomes.py",
+  "child": "/opt/venv/site-packages/_pytest/outcomes.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_async_ref_to_valid_awaita0"
+  "root": "/tmp/x/pytest/test_async_ref_to_valid_awaita0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/_pytest/pastebin.py",
+  "child": "/opt/venv/site-packages/_pytest/pastebin.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_plug_appends_not_prepends0"
+  "root": "/tmp/x/pytest/test_plug_appends_not_prepends0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/_pytest/pathlib.py",
+  "child": "/opt/venv/site-packages/_pytest/pathlib.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_stdlib_ref_runs_on_py0/proj"
+  "root": "/tmp/x/pytest/test_stdlib_ref_runs_on_py0/proj"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/_pytest/pytester.py",
+  "child": "/opt/venv/site-packages/_pytest/pytester.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_user_ref_not_deployed_sti0/proj"
+  "root": "/tmp/x/pytest/test_user_ref_not_deployed_sti0/proj"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/_pytest/raises.py",
+  "child": "/opt/venv/site-packages/_pytest/raises.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_legit_user_ref_still_plug0"
+  "root": "/tmp/x/pytest/test_legit_user_ref_still_plug0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/_pytest/recwarn.py",
+  "child": "/opt/venv/site-packages/_pytest/recwarn.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_replug_reimports_transiti0"
+  "root": "/tmp/x/pytest/test_replug_reimports_transiti0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/_pytest/reports.py",
+  "child": "/opt/venv/site-packages/_pytest/reports.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_sync_ref_to_async_def_rai0"
+  "root": "/tmp/x/pytest/test_sync_ref_to_async_def_rai0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/_pytest/scope.py",
+  "child": "/opt/venv/site-packages/_pytest/scope.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_async_ref_to_valid_awaita0"
+  "root": "/tmp/x/pytest/test_async_ref_to_valid_awaita0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/_pytest/setuponly.py",
+  "child": "/opt/venv/site-packages/_pytest/setuponly.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_plug_appends_not_prepends0"
+  "root": "/tmp/x/pytest/test_plug_appends_not_prepends0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/_pytest/setupplan.py",
+  "child": "/opt/venv/site-packages/_pytest/setupplan.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_stdlib_ref_runs_on_py0/proj"
+  "root": "/tmp/x/pytest/test_stdlib_ref_runs_on_py0/proj"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/_pytest/skipping.py",
+  "child": "/opt/venv/site-packages/_pytest/skipping.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_user_ref_not_deployed_sti0/proj"
+  "root": "/tmp/x/pytest/test_user_ref_not_deployed_sti0/proj"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/_pytest/subtests.py",
+  "child": "/opt/venv/site-packages/_pytest/subtests.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_legit_user_ref_still_plug0"
+  "root": "/tmp/x/pytest/test_legit_user_ref_still_plug0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/_pytest/terminal.py",
+  "child": "/opt/venv/site-packages/_pytest/terminal.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_replug_reimports_transiti0"
+  "root": "/tmp/x/pytest/test_replug_reimports_transiti0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/_pytest/threadexception.py",
+  "child": "/opt/venv/site-packages/_pytest/threadexception.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_sync_ref_to_async_def_rai0"
+  "root": "/tmp/x/pytest/test_sync_ref_to_async_def_rai0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/_pytest/tmpdir.py",
+  "child": "/opt/venv/site-packages/_pytest/tmpdir.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_async_ref_to_valid_awaita0"
+  "root": "/tmp/x/pytest/test_async_ref_to_valid_awaita0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/_pytest/tracemalloc.py",
+  "child": "/opt/venv/site-packages/_pytest/tracemalloc.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_plug_appends_not_prepends0"
+  "root": "/tmp/x/pytest/test_plug_appends_not_prepends0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/_pytest/unittest.py",
+  "child": "/opt/venv/site-packages/_pytest/unittest.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_stdlib_ref_runs_on_py0/proj"
+  "root": "/tmp/x/pytest/test_stdlib_ref_runs_on_py0/proj"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/_pytest/unraisableexception.py",
+  "child": "/opt/venv/site-packages/_pytest/unraisableexception.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_user_ref_not_deployed_sti0/proj"
+  "root": "/tmp/x/pytest/test_user_ref_not_deployed_sti0/proj"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/_pytest/warnings.py",
+  "child": "/opt/venv/site-packages/_pytest/warnings.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_legit_user_ref_still_plug0"
+  "root": "/tmp/x/pytest/test_legit_user_ref_still_plug0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/iniconfig/__init__.py",
+  "child": "/opt/venv/site-packages/iniconfig/__init__.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_replug_reimports_transiti0"
+  "root": "/tmp/x/pytest/test_replug_reimports_transiti0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/iniconfig/_parse.py",
+  "child": "/opt/venv/site-packages/iniconfig/_parse.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_sync_ref_to_async_def_rai0"
+  "root": "/tmp/x/pytest/test_sync_ref_to_async_def_rai0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/pluggy/__init__.py",
+  "child": "/opt/venv/site-packages/pluggy/__init__.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_async_ref_to_valid_awaita0"
+  "root": "/tmp/x/pytest/test_async_ref_to_valid_awaita0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/pluggy/_caller.py",
+  "child": "/opt/venv/site-packages/pluggy/_caller.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_plug_appends_not_prepends0"
+  "root": "/tmp/x/pytest/test_plug_appends_not_prepends0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/pluggy/_callers.py",
+  "child": "/opt/venv/site-packages/pluggy/_callers.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_stdlib_ref_runs_on_py0/proj"
+  "root": "/tmp/x/pytest/test_stdlib_ref_runs_on_py0/proj"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/pluggy/_compat.py",
+  "child": "/opt/venv/site-packages/pluggy/_compat.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_user_ref_not_deployed_sti0/proj"
+  "root": "/tmp/x/pytest/test_user_ref_not_deployed_sti0/proj"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/pluggy/_decorators.py",
+  "child": "/opt/venv/site-packages/pluggy/_decorators.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_legit_user_ref_still_plug0"
+  "root": "/tmp/x/pytest/test_legit_user_ref_still_plug0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/pluggy/_execution.py",
+  "child": "/opt/venv/site-packages/pluggy/_execution.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_replug_reimports_transiti0"
+  "root": "/tmp/x/pytest/test_replug_reimports_transiti0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/pluggy/_hooks.py",
+  "child": "/opt/venv/site-packages/pluggy/_hooks.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_sync_ref_to_async_def_rai0"
+  "root": "/tmp/x/pytest/test_sync_ref_to_async_def_rai0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/pluggy/_manager.py",
+  "child": "/opt/venv/site-packages/pluggy/_manager.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_async_ref_to_valid_awaita0"
+  "root": "/tmp/x/pytest/test_async_ref_to_valid_awaita0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/pluggy/_result.py",
+  "child": "/opt/venv/site-packages/pluggy/_result.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_plug_appends_not_prepends0"
+  "root": "/tmp/x/pytest/test_plug_appends_not_prepends0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/pluggy/_tracing.py",
+  "child": "/opt/venv/site-packages/pluggy/_tracing.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_stdlib_ref_runs_on_py0/proj"
+  "root": "/tmp/x/pytest/test_stdlib_ref_runs_on_py0/proj"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/pluggy/_warnings.py",
+  "child": "/opt/venv/site-packages/pluggy/_warnings.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_user_ref_not_deployed_sti0/proj"
+  "root": "/tmp/x/pytest/test_user_ref_not_deployed_sti0/proj"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/pygments/__init__.py",
+  "child": "/opt/venv/site-packages/pygments/__init__.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_legit_user_ref_still_plug0"
+  "root": "/tmp/x/pytest/test_legit_user_ref_still_plug0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/pygments/console.py",
+  "child": "/opt/venv/site-packages/pygments/console.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_replug_reimports_transiti0"
+  "root": "/tmp/x/pytest/test_replug_reimports_transiti0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/pygments/filter.py",
+  "child": "/opt/venv/site-packages/pygments/filter.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_sync_ref_to_async_def_rai0"
+  "root": "/tmp/x/pytest/test_sync_ref_to_async_def_rai0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/pygments/formatter.py",
+  "child": "/opt/venv/site-packages/pygments/formatter.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_async_ref_to_valid_awaita0"
+  "root": "/tmp/x/pytest/test_async_ref_to_valid_awaita0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/pygments/formatters/__init__.py",
+  "child": "/opt/venv/site-packages/pygments/formatters/__init__.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_plug_appends_not_prepends0"
+  "root": "/tmp/x/pytest/test_plug_appends_not_prepends0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/pygments/formatters/_mapping.py",
+  "child": "/opt/venv/site-packages/pygments/formatters/_mapping.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_stdlib_ref_runs_on_py0/proj"
+  "root": "/tmp/x/pytest/test_stdlib_ref_runs_on_py0/proj"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/pygments/formatters/terminal.py",
+  "child": "/opt/venv/site-packages/pygments/formatters/terminal.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_user_ref_not_deployed_sti0/proj"
+  "root": "/tmp/x/pytest/test_user_ref_not_deployed_sti0/proj"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/pygments/lexers/__init__.py",
+  "child": "/opt/venv/site-packages/pygments/lexers/__init__.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_legit_user_ref_still_plug0"
+  "root": "/tmp/x/pytest/test_legit_user_ref_still_plug0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/pygments/lexers/_mapping.py",
+  "child": "/opt/venv/site-packages/pygments/lexers/_mapping.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_replug_reimports_transiti0"
+  "root": "/tmp/x/pytest/test_replug_reimports_transiti0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/pygments/lexers/diff.py",
+  "child": "/opt/venv/site-packages/pygments/lexers/diff.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_sync_ref_to_async_def_rai0"
+  "root": "/tmp/x/pytest/test_sync_ref_to_async_def_rai0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/pygments/modeline.py",
+  "child": "/opt/venv/site-packages/pygments/modeline.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_async_ref_to_valid_awaita0"
+  "root": "/tmp/x/pytest/test_async_ref_to_valid_awaita0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/pygments/plugin.py",
+  "child": "/opt/venv/site-packages/pygments/plugin.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_plug_appends_not_prepends0"
+  "root": "/tmp/x/pytest/test_plug_appends_not_prepends0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/pygments/regexopt.py",
+  "child": "/opt/venv/site-packages/pygments/regexopt.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_stdlib_ref_runs_on_py0/proj"
+  "root": "/tmp/x/pytest/test_stdlib_ref_runs_on_py0/proj"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/pygments/styles/__init__.py",
+  "child": "/opt/venv/site-packages/pygments/styles/__init__.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_user_ref_not_deployed_sti0/proj"
+  "root": "/tmp/x/pytest/test_user_ref_not_deployed_sti0/proj"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/pygments/token.py",
+  "child": "/opt/venv/site-packages/pygments/token.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_legit_user_ref_still_plug0"
+  "root": "/tmp/x/pytest/test_legit_user_ref_still_plug0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/pygments/unistring.py",
+  "child": "/opt/venv/site-packages/pygments/unistring.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_replug_reimports_transiti0"
+  "root": "/tmp/x/pytest/test_replug_reimports_transiti0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/pygments/util.py",
+  "child": "/opt/venv/site-packages/pygments/util.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_sync_ref_to_async_def_rai0"
+  "root": "/tmp/x/pytest/test_sync_ref_to_async_def_rai0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/pytest_asyncio/__init__.py",
+  "child": "/opt/venv/site-packages/pytest_asyncio/__init__.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_async_ref_to_valid_awaita0"
+  "root": "/tmp/x/pytest/test_async_ref_to_valid_awaita0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/pytest_asyncio/plugin.py",
+  "child": "/opt/venv/site-packages/pytest_asyncio/plugin.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_plug_appends_not_prepends0"
+  "root": "/tmp/x/pytest/test_plug_appends_not_prepends0"
  },
  {
-  "child": "/home/u/Projects/revl-lanes/venv-selfhost-hostref/lib/python3.12/site-packages/typing_extensions.py",
+  "child": "/opt/venv/site-packages/typing_extensions.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_stdlib_ref_runs_on_py0/proj"
+  "root": "/tmp/x/pytest/test_stdlib_ref_runs_on_py0/proj"
  },
  {
-  "child": "/src/revl/backends/python/confidential.py",
+  "child": "/repo/backends/python/confidential.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_stdlib_ref_runs_on_py0/proj"
+  "root": "/tmp/x/pytest/test_stdlib_ref_runs_on_py0/proj"
  },
  {
-  "child": "/src/revl/backends/python/revl_fs_workspace.py",
+  "child": "/repo/backends/python/revl_fs_workspace.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_async_ref_to_valid_awaita0"
+  "root": "/tmp/x/pytest/test_async_ref_to_valid_awaita0"
  },
  {
-  "child": "/src/revl/backends/python/runtime.py",
+  "child": "/repo/backends/python/runtime.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_stdlib_ref_runs_on_py0/proj"
+  "root": "/tmp/x/pytest/test_stdlib_ref_runs_on_py0/proj"
  },
  {
-  "child": "/src/revl/backends/typescript/emit.py",
+  "child": "/repo/backends/typescript/emit.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_sync_ref_to_async_def_rai0"
+  "root": "/tmp/x/pytest/test_sync_ref_to_async_def_rai0"
  },
  {
-  "child": "/src/revl/bench/rescore.py",
+  "child": "/repo/bench/rescore.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_sync_ref_returning_corout0"
+  "root": "/tmp/x/pytest/test_sync_ref_returning_corout0"
  },
  {
-  "child": "/src/revl/src/revl/__main__.py",
+  "child": "/repo/repo/__main__.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_additivity_user_ref_no_ro0"
+  "root": "/tmp/x/pytest/test_additivity_user_ref_no_ro0"
  },
  {
-  "child": "/src/revl/src/revl/_childproc.py",
+  "child": "/repo/repo/_childproc.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_no_load_execution_leaf_an0"
+  "root": "/tmp/x/pytest/test_no_load_execution_leaf_an0"
  },
  {
-  "child": "/src/revl/src/revl/_doc_text.py",
+  "child": "/repo/repo/_doc_text.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_replug_runs_new_code0"
+  "root": "/tmp/x/pytest/test_replug_runs_new_code0"
  },
  {
-  "child": "/src/revl/src/revl/_ecdsa_backend.py",
+  "child": "/repo/repo/_ecdsa_backend.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_user_kind_ref_never_appen0/userroot"
+  "root": "/tmp/x/pytest/test_user_kind_ref_never_appen0/userroot"
  },
  {
-  "child": "/src/revl/src/revl/_paths.py",
+  "child": "/repo/repo/_paths.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_user_ref_not_deployed_sti0/proj"
+  "root": "/tmp/x/pytest/test_user_ref_not_deployed_sti0/proj"
  },
  {
-  "child": "/src/revl/src/revl/_safepath.py",
+  "child": "/repo/repo/_safepath.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_legit_user_ref_still_plug0"
+  "root": "/tmp/x/pytest/test_legit_user_ref_still_plug0"
  },
  {
-  "child": "/src/revl/src/revl/_update_consents.py",
+  "child": "/repo/repo/_update_consents.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_replug_reimports_transiti0"
+  "root": "/tmp/x/pytest/test_replug_reimports_transiti0"
  },
  {
-  "child": "/src/revl/src/revl/a2a_task.py",
+  "child": "/repo/repo/a2a_task.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_user_kind_ref_never_appen0/userroot"
+  "root": "/tmp/x/pytest/test_user_kind_ref_never_appen0/userroot"
  },
  {
-  "child": "/src/revl/src/revl/admission.py",
+  "child": "/repo/repo/admission.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_legit_user_ref_still_plug0"
+  "root": "/tmp/x/pytest/test_legit_user_ref_still_plug0"
  },
  {
-  "child": "/src/revl/src/revl/admit_profile.py",
+  "child": "/repo/repo/admit_profile.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_replug_reimports_transiti0"
+  "root": "/tmp/x/pytest/test_replug_reimports_transiti0"
  },
  {
-  "child": "/src/revl/src/revl/answer.py",
+  "child": "/repo/repo/answer.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_sync_ref_to_async_def_rai0"
+  "root": "/tmp/x/pytest/test_sync_ref_to_async_def_rai0"
  },
  {
-  "child": "/src/revl/src/revl/audit_diff.py",
+  "child": "/repo/repo/audit_diff.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_async_ref_to_valid_awaita0"
+  "root": "/tmp/x/pytest/test_async_ref_to_valid_awaita0"
  },
  {
-  "child": "/src/revl/src/revl/boundary.py",
+  "child": "/repo/repo/boundary.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_plug_appends_not_prepends0"
+  "root": "/tmp/x/pytest/test_plug_appends_not_prepends0"
  },
  {
-  "child": "/src/revl/src/revl/bundle.py",
+  "child": "/repo/repo/bundle.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_stdlib_ref_runs_on_py0/proj"
+  "root": "/tmp/x/pytest/test_stdlib_ref_runs_on_py0/proj"
  },
  {
-  "child": "/src/revl/src/revl/cap_order.py",
+  "child": "/repo/repo/cap_order.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_user_ref_not_deployed_sti0/proj"
+  "root": "/tmp/x/pytest/test_user_ref_not_deployed_sti0/proj"
  },
  {
-  "child": "/src/revl/src/revl/cert.py",
+  "child": "/repo/repo/cert.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_legit_user_ref_still_plug0"
+  "root": "/tmp/x/pytest/test_legit_user_ref_still_plug0"
  },
  {
-  "child": "/src/revl/src/revl/cli/__init__.py",
+  "child": "/repo/repo/cli/__init__.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_replug_reimports_transiti0"
+  "root": "/tmp/x/pytest/test_replug_reimports_transiti0"
  },
  {
-  "child": "/src/revl/src/revl/cli/document.py",
+  "child": "/repo/repo/cli/document.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_sync_ref_to_async_def_rai0"
+  "root": "/tmp/x/pytest/test_sync_ref_to_async_def_rai0"
  },
  {
-  "child": "/src/revl/src/revl/compiler.py",
+  "child": "/repo/repo/compiler.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_async_ref_to_valid_awaita0"
+  "root": "/tmp/x/pytest/test_async_ref_to_valid_awaita0"
  },
  {
-  "child": "/src/revl/src/revl/context.py",
+  "child": "/repo/repo/context.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_async_ref_to_valid_awaita0"
+  "root": "/tmp/x/pytest/test_async_ref_to_valid_awaita0"
  },
  {
-  "child": "/src/revl/src/revl/decode_grammar.py",
+  "child": "/repo/repo/decode_grammar.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_async_ref_to_valid_awaita0"
+  "root": "/tmp/x/pytest/test_async_ref_to_valid_awaita0"
  },
  {
-  "child": "/src/revl/src/revl/deploy.py",
+  "child": "/repo/repo/deploy.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_plug_appends_not_prepends0"
+  "root": "/tmp/x/pytest/test_plug_appends_not_prepends0"
  },
  {
-  "child": "/src/revl/src/revl/diagnostics.py",
+  "child": "/repo/repo/diagnostics.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_stdlib_ref_runs_on_py0/proj"
+  "root": "/tmp/x/pytest/test_stdlib_ref_runs_on_py0/proj"
  },
  {
-  "child": "/src/revl/src/revl/distribute.py",
+  "child": "/repo/repo/distribute.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_user_ref_not_deployed_sti0/proj"
+  "root": "/tmp/x/pytest/test_user_ref_not_deployed_sti0/proj"
  },
  {
-  "child": "/src/revl/src/revl/errors.py",
+  "child": "/repo/repo/errors.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_legit_user_ref_still_plug0"
+  "root": "/tmp/x/pytest/test_legit_user_ref_still_plug0"
  },
  {
-  "child": "/src/revl/src/revl/estop.py",
+  "child": "/repo/repo/estop.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_replug_reimports_transiti0"
+  "root": "/tmp/x/pytest/test_replug_reimports_transiti0"
  },
  {
-  "child": "/src/revl/src/revl/export_area.py",
+  "child": "/repo/repo/export_area.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_sync_ref_to_async_def_rai0"
+  "root": "/tmp/x/pytest/test_sync_ref_to_async_def_rai0"
  },
  {
-  "child": "/src/revl/src/revl/gate.py",
+  "child": "/repo/repo/gate.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_async_ref_to_valid_awaita0"
+  "root": "/tmp/x/pytest/test_async_ref_to_valid_awaita0"
  },
  {
-  "child": "/src/revl/src/revl/gate_service.py",
+  "child": "/repo/repo/gate_service.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_plug_appends_not_prepends0"
+  "root": "/tmp/x/pytest/test_plug_appends_not_prepends0"
  },
  {
-  "child": "/src/revl/src/revl/gen_types.py",
+  "child": "/repo/repo/gen_types.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_stdlib_ref_runs_on_py0/proj"
+  "root": "/tmp/x/pytest/test_stdlib_ref_runs_on_py0/proj"
  },
  {
-  "child": "/src/revl/src/revl/grammar_summary.py",
+  "child": "/repo/repo/grammar_summary.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_user_ref_not_deployed_sti0/proj"
+  "root": "/tmp/x/pytest/test_user_ref_not_deployed_sti0/proj"
  },
  {
-  "child": "/src/revl/src/revl/host_body.py",
+  "child": "/repo/repo/host_body.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_legit_user_ref_still_plug0"
+  "root": "/tmp/x/pytest/test_legit_user_ref_still_plug0"
  },
  {
-  "child": "/src/revl/src/revl/hostfile.py",
+  "child": "/repo/repo/hostfile.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_replug_reimports_transiti0"
+  "root": "/tmp/x/pytest/test_replug_reimports_transiti0"
  },
  {
-  "child": "/src/revl/src/revl/hostref.py",
+  "child": "/repo/repo/hostref.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_sync_ref_to_async_def_rai0"
+  "root": "/tmp/x/pytest/test_sync_ref_to_async_def_rai0"
  },
  {
-  "child": "/src/revl/src/revl/import_a2a.py",
+  "child": "/repo/repo/import_a2a.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_legit_stdlib_ref_still_pl0/userroot"
+  "root": "/tmp/x/pytest/test_legit_stdlib_ref_still_pl0/userroot"
  },
  {
-  "child": "/src/revl/src/revl/intent.py",
+  "child": "/repo/repo/intent.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_sync_ref_to_async_def_rai0"
+  "root": "/tmp/x/pytest/test_sync_ref_to_async_def_rai0"
  },
  {
-  "child": "/src/revl/src/revl/inverse.py",
+  "child": "/repo/repo/inverse.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_sync_ref_to_async_def_rai0"
+  "root": "/tmp/x/pytest/test_sync_ref_to_async_def_rai0"
  },
  {
-  "child": "/src/revl/src/revl/knowledge.py",
+  "child": "/repo/repo/knowledge.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_async_ref_to_valid_awaita0"
+  "root": "/tmp/x/pytest/test_async_ref_to_valid_awaita0"
  },
  {
-  "child": "/src/revl/src/revl/lexer.py",
+  "child": "/repo/repo/lexer.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_plug_appends_not_prepends0"
+  "root": "/tmp/x/pytest/test_plug_appends_not_prepends0"
  },
  {
-  "child": "/src/revl/src/revl/lower.py",
+  "child": "/repo/repo/lower.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_plug_appends_not_prepends0"
+  "root": "/tmp/x/pytest/test_plug_appends_not_prepends0"
  },
  {
-  "child": "/src/revl/src/revl/lsp/__init__.py",
+  "child": "/repo/repo/lsp/__init__.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_stdlib_ref_runs_on_py0/proj"
+  "root": "/tmp/x/pytest/test_stdlib_ref_runs_on_py0/proj"
  },
  {
-  "child": "/src/revl/src/revl/lsp/analysis.py",
+  "child": "/repo/repo/lsp/analysis.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_user_ref_not_deployed_sti0/proj"
+  "root": "/tmp/x/pytest/test_user_ref_not_deployed_sti0/proj"
  },
  {
-  "child": "/src/revl/src/revl/lsp/fixgen.py",
+  "child": "/repo/repo/lsp/fixgen.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_legit_user_ref_still_plug0"
+  "root": "/tmp/x/pytest/test_legit_user_ref_still_plug0"
  },
  {
-  "child": "/src/revl/src/revl/lsp/protocol.py",
+  "child": "/repo/repo/lsp/protocol.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_replug_reimports_transiti0"
+  "root": "/tmp/x/pytest/test_replug_reimports_transiti0"
  },
  {
-  "child": "/src/revl/src/revl/lsp/server.py",
+  "child": "/repo/repo/lsp/server.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_sync_ref_to_async_def_rai0"
+  "root": "/tmp/x/pytest/test_sync_ref_to_async_def_rai0"
  },
  {
-  "child": "/src/revl/src/revl/mcp/__init__.py",
+  "child": "/repo/repo/mcp/__init__.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_async_ref_to_valid_awaita0"
+  "root": "/tmp/x/pytest/test_async_ref_to_valid_awaita0"
  },
  {
-  "child": "/src/revl/src/revl/mcp/ambient.py",
+  "child": "/repo/repo/mcp/ambient.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_async_ref_to_valid_awaita0"
+  "root": "/tmp/x/pytest/test_async_ref_to_valid_awaita0"
  },
  {
-  "child": "/src/revl/src/revl/mcp/approval.py",
+  "child": "/repo/repo/mcp/approval.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_plug_appends_not_prepends0"
+  "root": "/tmp/x/pytest/test_plug_appends_not_prepends0"
  },
  {
-  "child": "/src/revl/src/revl/mcp/arg_check.py",
+  "child": "/repo/repo/mcp/arg_check.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_stdlib_ref_runs_on_py0/proj"
+  "root": "/tmp/x/pytest/test_stdlib_ref_runs_on_py0/proj"
  },
  {
-  "child": "/src/revl/src/revl/mcp/artifacts.py",
+  "child": "/repo/repo/mcp/artifacts.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_user_ref_not_deployed_sti0/proj"
+  "root": "/tmp/x/pytest/test_user_ref_not_deployed_sti0/proj"
  },
  {
-  "child": "/src/revl/src/revl/mcp/boolargs.py",
+  "child": "/repo/repo/mcp/boolargs.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_legit_user_ref_still_plug0"
+  "root": "/tmp/x/pytest/test_legit_user_ref_still_plug0"
  },
  {
-  "child": "/src/revl/src/revl/mcp/brief.py",
+  "child": "/repo/repo/mcp/brief.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_replug_reimports_transiti0"
+  "root": "/tmp/x/pytest/test_replug_reimports_transiti0"
  },
  {
-  "child": "/src/revl/src/revl/mcp/canonical.py",
+  "child": "/repo/repo/mcp/canonical.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_sync_ref_to_async_def_rai0"
+  "root": "/tmp/x/pytest/test_sync_ref_to_async_def_rai0"
  },
  {
-  "child": "/src/revl/src/revl/mcp/deploy.py",
+  "child": "/repo/repo/mcp/deploy.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_async_ref_to_valid_awaita0"
+  "root": "/tmp/x/pytest/test_async_ref_to_valid_awaita0"
  },
  {
-  "child": "/src/revl/src/revl/mcp/disclosure.py",
+  "child": "/repo/repo/mcp/disclosure.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_plug_appends_not_prepends0"
+  "root": "/tmp/x/pytest/test_plug_appends_not_prepends0"
  },
  {
-  "child": "/src/revl/src/revl/mcp/draft.py",
+  "child": "/repo/repo/mcp/draft.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_stdlib_ref_runs_on_py0/proj"
+  "root": "/tmp/x/pytest/test_stdlib_ref_runs_on_py0/proj"
  },
  {
-  "child": "/src/revl/src/revl/mcp/edit.py",
+  "child": "/repo/repo/mcp/edit.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_user_ref_not_deployed_sti0/proj"
+  "root": "/tmp/x/pytest/test_user_ref_not_deployed_sti0/proj"
  },
  {
-  "child": "/src/revl/src/revl/mcp/export_jail.py",
+  "child": "/repo/repo/mcp/export_jail.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_legit_user_ref_still_plug0"
+  "root": "/tmp/x/pytest/test_legit_user_ref_still_plug0"
  },
  {
-  "child": "/src/revl/src/revl/mcp/fillspec.py",
+  "child": "/repo/repo/mcp/fillspec.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_replug_reimports_transiti0"
+  "root": "/tmp/x/pytest/test_replug_reimports_transiti0"
  },
  {
-  "child": "/src/revl/src/revl/mcp/gauntlet.py",
+  "child": "/repo/repo/mcp/gauntlet.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_sync_ref_to_async_def_rai0"
+  "root": "/tmp/x/pytest/test_sync_ref_to_async_def_rai0"
  },
  {
-  "child": "/src/revl/src/revl/mcp/knowledge_index.py",
+  "child": "/repo/repo/mcp/knowledge_index.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_async_ref_to_valid_awaita0"
+  "root": "/tmp/x/pytest/test_async_ref_to_valid_awaita0"
  },
  {
-  "child": "/src/revl/src/revl/mcp/leases.py",
+  "child": "/repo/repo/mcp/leases.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_plug_appends_not_prepends0"
+  "root": "/tmp/x/pytest/test_plug_appends_not_prepends0"
  },
  {
-  "child": "/src/revl/src/revl/mcp/loop_axes.py",
+  "child": "/repo/repo/mcp/loop_axes.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_stdlib_ref_runs_on_py0/proj"
+  "root": "/tmp/x/pytest/test_stdlib_ref_runs_on_py0/proj"
  },
  {
-  "child": "/src/revl/src/revl/mcp/notes.py",
+  "child": "/repo/repo/mcp/notes.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_user_ref_not_deployed_sti0/proj"
+  "root": "/tmp/x/pytest/test_user_ref_not_deployed_sti0/proj"
  },
  {
-  "child": "/src/revl/src/revl/mcp/persist.py",
+  "child": "/repo/repo/mcp/persist.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_legit_user_ref_still_plug0"
+  "root": "/tmp/x/pytest/test_legit_user_ref_still_plug0"
  },
  {
-  "child": "/src/revl/src/revl/mcp/proposal.py",
+  "child": "/repo/repo/mcp/proposal.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_replug_reimports_transiti0"
+  "root": "/tmp/x/pytest/test_replug_reimports_transiti0"
  },
  {
-  "child": "/src/revl/src/revl/mcp/quarantine.py",
+  "child": "/repo/repo/mcp/quarantine.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_sync_ref_to_async_def_rai0"
+  "root": "/tmp/x/pytest/test_sync_ref_to_async_def_rai0"
  },
  {
-  "child": "/src/revl/src/revl/mcp/quorum.py",
+  "child": "/repo/repo/mcp/quorum.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_async_ref_to_valid_awaita0"
+  "root": "/tmp/x/pytest/test_async_ref_to_valid_awaita0"
  },
  {
-  "child": "/src/revl/src/revl/mcp/refusal_repair.py",
+  "child": "/repo/repo/mcp/refusal_repair.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_async_ref_to_valid_awaita0"
+  "root": "/tmp/x/pytest/test_async_ref_to_valid_awaita0"
  },
  {
-  "child": "/src/revl/src/revl/mcp/remedy.py",
+  "child": "/repo/repo/mcp/remedy.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_plug_appends_not_prepends0"
+  "root": "/tmp/x/pytest/test_plug_appends_not_prepends0"
  },
  {
-  "child": "/src/revl/src/revl/mcp/repair.py",
+  "child": "/repo/repo/mcp/repair.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_stdlib_ref_runs_on_py0/proj"
+  "root": "/tmp/x/pytest/test_stdlib_ref_runs_on_py0/proj"
  },
  {
-  "child": "/src/revl/src/revl/mcp/repeat.py",
+  "child": "/repo/repo/mcp/repeat.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_user_ref_not_deployed_sti0/proj"
+  "root": "/tmp/x/pytest/test_user_ref_not_deployed_sti0/proj"
  },
  {
-  "child": "/src/revl/src/revl/mcp/schema.py",
+  "child": "/repo/repo/mcp/schema.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_legit_user_ref_still_plug0"
+  "root": "/tmp/x/pytest/test_legit_user_ref_still_plug0"
  },
  {
-  "child": "/src/revl/src/revl/mcp/server.py",
+  "child": "/repo/repo/mcp/server.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_replug_reimports_transiti0"
+  "root": "/tmp/x/pytest/test_replug_reimports_transiti0"
  },
  {
-  "child": "/src/revl/src/revl/mcp/session.py",
+  "child": "/repo/repo/mcp/session.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_sync_ref_to_async_def_rai0"
+  "root": "/tmp/x/pytest/test_sync_ref_to_async_def_rai0"
  },
  {
-  "child": "/src/revl/src/revl/mcp/stdlib.py",
+  "child": "/repo/repo/mcp/stdlib.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_async_ref_to_valid_awaita0"
+  "root": "/tmp/x/pytest/test_async_ref_to_valid_awaita0"
  },
  {
-  "child": "/src/revl/src/revl/mcp/undo_record.py",
+  "child": "/repo/repo/mcp/undo_record.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_plug_appends_not_prepends0"
+  "root": "/tmp/x/pytest/test_plug_appends_not_prepends0"
  },
  {
-  "child": "/src/revl/src/revl/mcp/unknownargs.py",
+  "child": "/repo/repo/mcp/unknownargs.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_stdlib_ref_runs_on_py0/proj"
+  "root": "/tmp/x/pytest/test_stdlib_ref_runs_on_py0/proj"
  },
  {
-  "child": "/src/revl/src/revl/mcp/update_tools.py",
+  "child": "/repo/repo/mcp/update_tools.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_user_ref_not_deployed_sti0/proj"
+  "root": "/tmp/x/pytest/test_user_ref_not_deployed_sti0/proj"
  },
  {
-  "child": "/src/revl/src/revl/model_council.py",
+  "child": "/repo/repo/model_council.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_legit_user_ref_still_plug0"
+  "root": "/tmp/x/pytest/test_legit_user_ref_still_plug0"
  },
  {
-  "child": "/src/revl/src/revl/model_profile.py",
+  "child": "/repo/repo/model_profile.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_replug_reimports_transiti0"
+  "root": "/tmp/x/pytest/test_replug_reimports_transiti0"
  },
  {
-  "child": "/src/revl/src/revl/model_route.py",
+  "child": "/repo/repo/model_route.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_sync_ref_to_async_def_rai0"
+  "root": "/tmp/x/pytest/test_sync_ref_to_async_def_rai0"
  },
  {
-  "child": "/src/revl/src/revl/operator_text.py",
+  "child": "/repo/repo/operator_text.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_async_ref_to_valid_awaita0"
+  "root": "/tmp/x/pytest/test_async_ref_to_valid_awaita0"
  },
  {
-  "child": "/src/revl/src/revl/ownership.py",
+  "child": "/repo/repo/ownership.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_plug_appends_not_prepends0"
+  "root": "/tmp/x/pytest/test_plug_appends_not_prepends0"
  },
  {
-  "child": "/src/revl/src/revl/parallel.py",
+  "child": "/repo/repo/parallel.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_stdlib_ref_runs_on_py0/proj"
+  "root": "/tmp/x/pytest/test_stdlib_ref_runs_on_py0/proj"
  },
  {
-  "child": "/src/revl/src/revl/parser.py",
+  "child": "/repo/repo/parser.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_user_ref_not_deployed_sti0/proj"
+  "root": "/tmp/x/pytest/test_user_ref_not_deployed_sti0/proj"
  },
  {
-  "child": "/src/revl/src/revl/peer_offer.py",
+  "child": "/repo/repo/peer_offer.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_legit_user_ref_still_plug0"
+  "root": "/tmp/x/pytest/test_legit_user_ref_still_plug0"
  },
  {
-  "child": "/src/revl/src/revl/placement.py",
+  "child": "/repo/repo/placement.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_replug_reimports_transiti0"
+  "root": "/tmp/x/pytest/test_replug_reimports_transiti0"
  },
  {
-  "child": "/src/revl/src/revl/placement_wal.py",
+  "child": "/repo/repo/placement_wal.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_sync_ref_to_async_def_rai0"
+  "root": "/tmp/x/pytest/test_sync_ref_to_async_def_rai0"
  },
  {
-  "child": "/src/revl/src/revl/plan.py",
+  "child": "/repo/repo/plan.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_async_ref_to_valid_awaita0"
+  "root": "/tmp/x/pytest/test_async_ref_to_valid_awaita0"
  },
  {
-  "child": "/src/revl/src/revl/policy.py",
+  "child": "/repo/repo/policy.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_plug_appends_not_prepends0"
+  "root": "/tmp/x/pytest/test_plug_appends_not_prepends0"
  },
  {
-  "child": "/src/revl/src/revl/query.py",
+  "child": "/repo/repo/query.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_stdlib_ref_runs_on_py0/proj"
+  "root": "/tmp/x/pytest/test_stdlib_ref_runs_on_py0/proj"
  },
  {
-  "child": "/src/revl/src/revl/realm_placeholders.py",
+  "child": "/repo/repo/realm_placeholders.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_user_ref_not_deployed_sti0/proj"
+  "root": "/tmp/x/pytest/test_user_ref_not_deployed_sti0/proj"
  },
  {
-  "child": "/src/revl/src/revl/refusal.py",
+  "child": "/repo/repo/refusal.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_legit_user_ref_still_plug0"
+  "root": "/tmp/x/pytest/test_legit_user_ref_still_plug0"
  },
  {
-  "child": "/src/revl/src/revl/resources.py",
+  "child": "/repo/repo/resources.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_legit_user_ref_still_plug0"
+  "root": "/tmp/x/pytest/test_legit_user_ref_still_plug0"
  },
  {
-  "child": "/src/revl/src/revl/retention.py",
+  "child": "/repo/repo/retention.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_replug_reimports_transiti0"
+  "root": "/tmp/x/pytest/test_replug_reimports_transiti0"
  },
  {
-  "child": "/src/revl/src/revl/runner_signals.py",
+  "child": "/repo/repo/runner_signals.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_no_load_execution_leaf_an0"
+  "root": "/tmp/x/pytest/test_no_load_execution_leaf_an0"
  },
  {
-  "child": "/src/revl/src/revl/sandbox_runtime.py",
+  "child": "/repo/repo/sandbox_runtime.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_replug_runs_new_code0"
+  "root": "/tmp/x/pytest/test_replug_runs_new_code0"
  },
  {
-  "child": "/src/revl/src/revl/shared_parse.py",
+  "child": "/repo/repo/shared_parse.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_no_load_execution_leaf_an0"
+  "root": "/tmp/x/pytest/test_no_load_execution_leaf_an0"
  },
  {
-  "child": "/src/revl/src/revl/source_grammar.py",
+  "child": "/repo/repo/source_grammar.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_replug_runs_new_code0"
+  "root": "/tmp/x/pytest/test_replug_runs_new_code0"
  },
  {
-  "child": "/src/revl/src/revl/symbols.py",
+  "child": "/repo/repo/symbols.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_user_kind_ref_never_appen0/userroot"
+  "root": "/tmp/x/pytest/test_user_kind_ref_never_appen0/userroot"
  },
  {
-  "child": "/src/revl/src/revl/taint.py",
+  "child": "/repo/repo/taint.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_user_kind_ref_never_appen0/userroot"
+  "root": "/tmp/x/pytest/test_user_kind_ref_never_appen0/userroot"
  },
  {
-  "child": "/src/revl/src/revl/tee_quote.py",
+  "child": "/repo/repo/tee_quote.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_legit_stdlib_ref_still_pl0/userroot"
+  "root": "/tmp/x/pytest/test_legit_stdlib_ref_still_pl0/userroot"
  },
  {
-  "child": "/src/revl/src/revl/test.py",
+  "child": "/repo/repo/test.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_replug_reimports_same_pac0"
+  "root": "/tmp/x/pytest/test_replug_reimports_same_pac0"
  },
  {
-  "child": "/src/revl/src/revl/tiers.py",
+  "child": "/repo/repo/tiers.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_sync_ref_returning_corout0"
+  "root": "/tmp/x/pytest/test_sync_ref_returning_corout0"
  },
  {
-  "child": "/src/revl/src/revl/truc/__init__.py",
+  "child": "/repo/repo/truc/__init__.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_sync_ref_returning_corout0"
+  "root": "/tmp/x/pytest/test_sync_ref_returning_corout0"
  },
  {
-  "child": "/src/revl/src/revl/truc/_launcher.py",
+  "child": "/repo/repo/truc/_launcher.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_additivity_user_ref_no_ro0"
+  "root": "/tmp/x/pytest/test_additivity_user_ref_no_ro0"
  },
  {
-  "child": "/src/revl/src/revl/truc/reproduce.py",
+  "child": "/repo/repo/truc/reproduce.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_no_load_execution_leaf_an0"
+  "root": "/tmp/x/pytest/test_no_load_execution_leaf_an0"
  },
  {
-  "child": "/src/revl/src/revl/type_arity.py",
+  "child": "/repo/repo/type_arity.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_replug_runs_new_code0"
+  "root": "/tmp/x/pytest/test_replug_runs_new_code0"
  },
  {
-  "child": "/src/revl/src/revl/type_schema.py",
+  "child": "/repo/repo/type_schema.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_user_kind_ref_never_appen0/userroot"
+  "root": "/tmp/x/pytest/test_user_kind_ref_never_appen0/userroot"
  },
  {
-  "child": "/src/revl/src/revl/ui_family.py",
+  "child": "/repo/repo/ui_family.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_legit_stdlib_ref_still_pl0/userroot"
+  "root": "/tmp/x/pytest/test_legit_stdlib_ref_still_pl0/userroot"
  },
  {
-  "child": "/src/revl/src/revl/update/__init__.py",
+  "child": "/repo/repo/update/__init__.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_replug_reimports_same_pac0"
+  "root": "/tmp/x/pytest/test_replug_reimports_same_pac0"
  },
  {
-  "child": "/src/revl/src/revl/update/errors.py",
+  "child": "/repo/repo/update/errors.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_sync_ref_returning_corout0"
+  "root": "/tmp/x/pytest/test_sync_ref_returning_corout0"
  },
  {
-  "child": "/src/revl/src/revl/update/fetch.py",
+  "child": "/repo/repo/update/fetch.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_additivity_user_ref_no_ro0"
+  "root": "/tmp/x/pytest/test_additivity_user_ref_no_ro0"
  },
  {
-  "child": "/src/revl/src/revl/update/identity.py",
+  "child": "/repo/repo/update/identity.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_no_load_execution_leaf_an0"
+  "root": "/tmp/x/pytest/test_no_load_execution_leaf_an0"
  },
  {
-  "child": "/src/revl/src/revl/update/journal.py",
+  "child": "/repo/repo/update/journal.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_replug_runs_new_code0"
+  "root": "/tmp/x/pytest/test_replug_runs_new_code0"
  },
  {
-  "child": "/src/revl/src/revl/update/manifest.py",
+  "child": "/repo/repo/update/manifest.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_user_kind_ref_never_appen0/userroot"
+  "root": "/tmp/x/pytest/test_user_kind_ref_never_appen0/userroot"
  },
  {
-  "child": "/src/revl/src/revl/update/semver.py",
+  "child": "/repo/repo/update/semver.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_legit_stdlib_ref_still_pl0/userroot"
+  "root": "/tmp/x/pytest/test_legit_stdlib_ref_still_pl0/userroot"
  },
  {
-  "child": "/src/revl/src/revl/update/signing.py",
+  "child": "/repo/repo/update/signing.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_replug_reimports_same_pac0"
+  "root": "/tmp/x/pytest/test_replug_reimports_same_pac0"
  },
  {
-  "child": "/src/revl/src/revl/wasm_confinement.py",
+  "child": "/repo/repo/wasm_confinement.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_legit_stdlib_ref_still_pl0/userroot"
+  "root": "/tmp/x/pytest/test_legit_stdlib_ref_still_pl0/userroot"
  },
  {
-  "child": "/src/revl/src/revl/why.py",
+  "child": "/repo/repo/why.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_replug_reimports_same_pac0"
+  "root": "/tmp/x/pytest/test_replug_reimports_same_pac0"
  },
  {
-  "child": "/src/revl/src/revl/why_runtime.py",
+  "child": "/repo/repo/why_runtime.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_sync_ref_returning_corout0"
+  "root": "/tmp/x/pytest/test_sync_ref_returning_corout0"
  },
  {
-  "child": "/src/revl/tests/_backend_import.py",
+  "child": "/repo/tests/_backend_import.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_replug_reimports_same_pac0"
+  "root": "/tmp/x/pytest/test_replug_reimports_same_pac0"
  },
  {
-  "child": "/src/revl/tests/_compiled_ir.py",
+  "child": "/repo/tests/_compiled_ir.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_sync_ref_returning_corout0"
+  "root": "/tmp/x/pytest/test_sync_ref_returning_corout0"
  },
  {
-  "child": "/src/revl/tests/test_admission_use_confinement.py",
+  "child": "/repo/tests/test_admission_use_confinement.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_additivity_user_ref_no_ro0"
+  "root": "/tmp/x/pytest/test_additivity_user_ref_no_ro0"
  },
  {
-  "child": "/src/revl/tests/test_asset_runtime_load_459.py",
+  "child": "/repo/tests/test_asset_runtime_load_459.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_no_load_execution_leaf_an0"
+  "root": "/tmp/x/pytest/test_no_load_execution_leaf_an0"
  },
  {
-  "child": "/src/revl/tests/test_bundle.py",
+  "child": "/repo/tests/test_bundle.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_replug_runs_new_code0"
+  "root": "/tmp/x/pytest/test_replug_runs_new_code0"
  },
  {
-  "child": "/src/revl/tests/test_extern_host_file_396.py",
+  "child": "/repo/tests/test_extern_host_file_396.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_user_kind_ref_never_appen0/userroot"
+  "root": "/tmp/x/pytest/test_user_kind_ref_never_appen0/userroot"
  },
  {
-  "child": "/src/revl/tests/test_extern_host_ref_396b.py",
+  "child": "/repo/tests/test_extern_host_ref_396b.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_legit_stdlib_ref_still_pl0/userroot"
+  "root": "/tmp/x/pytest/test_legit_stdlib_ref_still_pl0/userroot"
  },
  {
-  "child": "/src/revl/tests/test_fs_confinement_escapes.py",
+  "child": "/repo/tests/test_fs_confinement_escapes.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_replug_reimports_same_pac0"
+  "root": "/tmp/x/pytest/test_replug_reimports_same_pac0"
  },
  {
-  "child": "/src/revl/tests/test_in_memory_jail_symlinked_root_1776.py",
+  "child": "/repo/tests/test_in_memory_jail_symlinked_root_1776.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_sync_ref_returning_corout0"
+  "root": "/tmp/x/pytest/test_sync_ref_returning_corout0"
  },
  {
-  "child": "/src/revl/tests/test_rescore_no_self_score.py",
+  "child": "/repo/tests/test_rescore_no_self_score.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_additivity_user_ref_no_ro0"
+  "root": "/tmp/x/pytest/test_additivity_user_ref_no_ro0"
  },
  {
-  "child": "/src/revl/tests/test_stdlib_ref_plug_failclosed_410.py",
+  "child": "/repo/tests/test_stdlib_ref_plug_failclosed_410.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_no_load_execution_leaf_an0"
+  "root": "/tmp/x/pytest/test_no_load_execution_leaf_an0"
  },
  {
-  "child": "/src/revl/tests/test_windows_paths_1939_1940_1944.py",
+  "child": "/repo/tests/test_windows_paths_1939_1940_1944.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_replug_runs_new_code0"
+  "root": "/tmp/x/pytest/test_replug_runs_new_code0"
  },
  {
-  "child": "/tmp/hrc/pytest/test_a_running_program_reads_i0/app/main.rvl",
+  "child": "/tmp/x/pytest/test_a_running_program_reads_i0/app/main.rvl",
   "fn": "contained",
-  "root": "/src/revl/stdlib"
+  "root": "/repo/stdlib"
  },
  {
-  "child": "/tmp/hrc/pytest/test_additivity_user_ref_no_ro0/m.rvl",
+  "child": "/tmp/x/pytest/test_additivity_user_ref_no_ro0/m.rvl",
   "fn": "contained",
-  "root": "/src/revl/stdlib"
+  "root": "/repo/stdlib"
  },
  {
-  "child": "/tmp/hrc/pytest/test_bundle_roundtrips_stdlib_0/install_b/stdlib/mymod.rvl",
+  "child": "/tmp/x/pytest/test_bundle_roundtrips_stdlib_0/install_b/stdlib/mymod.rvl",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_bundle_roundtrips_stdlib_0/install_b/stdlib"
+  "root": "/tmp/x/pytest/test_bundle_roundtrips_stdlib_0/install_b/stdlib"
  },
  {
-  "child": "/tmp/hrc/pytest/test_in_memory_ref_resolves_th0/m.rvl",
+  "child": "/tmp/x/pytest/test_in_memory_ref_resolves_th0/m.rvl",
   "fn": "contained",
-  "root": "/src/revl/stdlib"
+  "root": "/repo/stdlib"
  },
  {
-  "child": "/tmp/hrc/pytest/test_locate_answers_the_confin0/app/frontend/page.tpl",
+  "child": "/tmp/x/pytest/test_locate_answers_the_confin0/app/frontend/page.tpl",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_locate_answers_the_confin0/app"
+  "root": "/tmp/x/pytest/test_locate_answers_the_confin0/app"
  },
  {
-  "child": "/tmp/hrc/pytest/test_multi_module_one_file_bun0/restored.revlbundle/source/main.rvl",
+  "child": "/tmp/x/pytest/test_multi_module_one_file_bun0/restored.revlbundle/source/main.rvl",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_multi_module_one_file_bun0/restored.revlbundle"
+  "root": "/tmp/x/pytest/test_multi_module_one_file_bun0/restored.revlbundle"
  },
  {
-  "child": "/tmp/hrc/pytest/test_one_file_round_trips_byte0/restored.revlbundle/runtime-manifest.json",
+  "child": "/tmp/x/pytest/test_one_file_round_trips_byte0/restored.revlbundle/runtime-manifest.json",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_one_file_round_trips_byte0/restored.revlbundle"
+  "root": "/tmp/x/pytest/test_one_file_round_trips_byte0/restored.revlbundle"
  },
  {
-  "child": "/tmp/hrc/pytest/test_ref_refused_on_unsolved_t1/host/engine.py",
+  "child": "/tmp/x/pytest/test_ref_refused_on_unsolved_t1/host/engine.py",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_ref_refused_on_unsolved_t1"
+  "root": "/tmp/x/pytest/test_ref_refused_on_unsolved_t1"
  },
  {
-  "child": "/tmp/hrc/pytest/test_reproducible_hash_and_cha0/m.rvl",
+  "child": "/tmp/x/pytest/test_reproducible_hash_and_cha0/m.rvl",
   "fn": "contained",
-  "root": "/src/revl/stdlib"
+  "root": "/repo/stdlib"
  },
  {
-  "child": "/tmp/hrc/pytest/test_stdlib_ref_runs_on_py0/install/stdlib/mymod.rvl",
+  "child": "/tmp/x/pytest/test_stdlib_ref_runs_on_py0/install/stdlib/mymod.rvl",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_stdlib_ref_runs_on_py0/install/stdlib"
+  "root": "/tmp/x/pytest/test_stdlib_ref_runs_on_py0/install/stdlib"
  },
  {
-  "child": "/tmp/hrc/pytest/test_ts_async_ref_dynamic_impo0/host/engine.ts",
+  "child": "/tmp/x/pytest/test_ts_async_ref_dynamic_impo0/host/engine.ts",
   "fn": "contained",
-  "root": "/tmp/hrc/pytest/test_ts_async_ref_dynamic_impo0"
+  "root": "/tmp/x/pytest/test_ts_async_ref_dynamic_impo0"
  },
  {
-  "child": "/tmp/hrc/revl-onefile-verify-95dmqann/emitted/rust/components.rs",
+  "child": "/tmp/x/revl-onefile-verify-95dmqann/emitted/rust/components.rs",
   "fn": "contained",
-  "root": "/tmp/hrc/revl-onefile-verify-95dmqann"
+  "root": "/tmp/x/revl-onefile-verify-95dmqann"
  },
  {
-  "child": "/tmp/hrc/revl-onefile-verify-imfe7wti/emitted/typescript/components.ts",
+  "child": "/tmp/x/revl-onefile-verify-imfe7wti/emitted/typescript/components.ts",
   "fn": "contained",
-  "root": "/tmp/hrc/revl-onefile-verify-imfe7wti"
+  "root": "/tmp/x/revl-onefile-verify-imfe7wti"
  },
  {
-  "child": "/tmp/hrc/revl-onefile-verify-l9ovxmsu/emitted/wasm/functions.wat",
+  "child": "/tmp/x/revl-onefile-verify-l9ovxmsu/emitted/wasm/functions.wat",
   "fn": "contained",
-  "root": "/tmp/hrc/revl-onefile-verify-l9ovxmsu"
+  "root": "/tmp/x/revl-onefile-verify-l9ovxmsu"
  },
  {
-  "child": "/tmp/hrc/revl-onefile-verify-quh9shm1/ir/ir.json",
+  "child": "/tmp/x/revl-onefile-verify-quh9shm1/ir/ir.json",
   "fn": "contained",
-  "root": "/tmp/hrc/revl-onefile-verify-quh9shm1"
+  "root": "/tmp/x/revl-onefile-verify-quh9shm1"
  },
  {
-  "child": "/tmp/hrc/revl-onefile-verify-x7m35d41/runtime-manifest.json",
+  "child": "/tmp/x/revl-onefile-verify-x7m35d41/runtime-manifest.json",
   "fn": "contained",
-  "root": "/tmp/hrc/revl-onefile-verify-x7m35d41"
+  "root": "/tmp/x/revl-onefile-verify-x7m35d41"
  }
 ]

@@ -26,6 +26,7 @@ import json
 import os
 import sys
 import types
+import unicodedata
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -39,11 +40,19 @@ from revl.errors import RevlError  # noqa: E402
 
 CORPUS = json.loads(
     (ROOT / "tests" / "fixtures" / "selfhost_hostref_corpus.json").read_text(encoding="utf-8"))
-CWD = "/src/revl"
+CWD = "/repo"
 FOLD = sys.platform in ("darwin", "win32")
+# The Unicode version of the printable table selfhost/hostref.rvl carries
+# (Python 3.12). Checks that depend on it run only on a Python with these tables.
+UNICODE_TABLES_VERSION = "15.0.0"
+same_unicode = pytest.mark.skipif(
+    unicodedata.unidata_version != UNICODE_TABLES_VERSION,
+    reason=f"the printable table is Unicode {UNICODE_TABLES_VERSION}; "
+           f"this Python carries {unicodedata.unidata_version}")
 
 _ODD = ["", "/abs/x.py", "a/../b.py", "a\\..\\b", "ok/x.py", "it's.py", "q\"'.py",
-        "tab\tx", "nl\nx", "\x7f", "\u00a0x", "\u2028", "caf\u00e9/x", "\U0001f600"]
+        "tab\tx", "nl\nx", "\x7f", "\u00a0x", "\u2028", "caf\u00e9/x", "\U0001f600",
+        "\u3000", "\u0600", "\U000e0041", "\u0378", "\ud800", "\U0010ffff", "\x85\xad"]
 SAMPLE = (
     [{"fn": "normalize_body", "text": t} for t in
      ["\n\n\tA\n\t  B\n\n", "  a\n \n  b", "", "\n\n", "x\r\n  y", "    a\n\t b", "\n  only\n"]]
@@ -66,7 +75,7 @@ SAMPLE = (
        [["/r", "/r/a"], ["/r/a", "/r"], ["/s"], [], ["r"], ["/r/a/", "/r/./a/b"], ["/R"]]]
     + [{"fn": "lexical_roots", "roots": ["a", "/b/../c", "."], "install_root": i} for i in (None, "inst", "/i/")]
     + [{"fn": "body_file_memory", "module_dir": d, "written": w, "backend": "py", "decl": "f__m9",
-        "sources": {"/m/x.py": "\n    a\n      b\n", "/src/revl/rel/x.py": "z"}}
+        "sources": {"/m/x.py": "\n    a\n      b\n", "/repo/rel/x.py": "z"}}
        for d, w in [("/m", "x.py"), ("/m", "y.py"), ("/m", "../m/x.py"), ("rel", "x.py"), ("/m", "./x.py"), ("/", "")]]
     + [{"fn": "ref_memory", "path": p, "backend": b, "decl": "f", "module_dir": "/r/app", "roots": rs,
         "root_kind": k, "sources": {"/r/app/h.py": "1", "/r/lib/class/h.py": "2", "/r/app/h.ts": "3", "/r/app/h": "4"}}
@@ -82,7 +91,22 @@ SAMPLE = (
        [{}, {"externs": None}, {"externs": [{"name": "a"}]},
         {"externs": [{"name": "a", "refs": {"ts": {"path": "x.ts", "symbol": "s", "sha256": "0"}}},
                      {"refs": {"py": {"path": "p/q.py", "symbol": "s", "sha256": "1", "root": "stdlib"}}},
-                     {"name": "b", "refs": {"py": {"path": "r.py", "symbol": "t", "sha256": "2"}}}]}]]
+                     {"name": "b", "refs": {"py": {"path": "r.py", "symbol": "t", "sha256": "2"}}}]},
+        {"externs": [{"name": "a", "refs": {"py": None}}]},
+        {"externs": [{"name": "a", "refs": {"py": {"symbol": "s", "sha256": "0"}}}]},
+        {"externs": [{"name": "a", "refs": {"py": {"path": "a.py", "sha256": "0"}}}]},
+        {"externs": [{"name": "a", "refs": {"py": {"path": "a.py", "symbol": "s"}}}]}]]
+    + [{"fn": "ref_written_memory", "path": p, "backend": b, "decl": "f", "module_dir": "/r/app", "roots": rs,
+        "install_root": i, "sources": {"/r/app/h.py": "1", "/r/lib/h.py": "2", "/i/h.ts": "3"}}
+       for p, b, rs, i in [("h.py", "py", ["/r"], None), ("", "py", ["/r"], None), ("/h.py", "py", ["/r"], None),
+                           ("../lib/h.py", "py", ["r", "/r/app"], None), ("h.py", "py", ["/r"], "/r/app"),
+                           ("../../i/h.ts", "ts", ["/r"], "/i/"), ("../../i/h.ts", "ts", ["/r"], None),
+                           ("x.py", "py", [], None)]]
+    + [{"fn": "asset_written_memory", "written": w, "module_dir": "/r/app", "roots": rs, "install_root": i,
+        "sources": {"/r/app/a.css": "a", "/i/b.js": "b"}}
+       for w, rs, i in [("a.css", ["/r"], None), ("", ["/r"], None), ("/a.css", ["/r"], None),
+                        ("a.css", ["/r"], "/r/app"), ("../../i/b.js", ["/r"], "/i"), ("../../i/b.js", ["/r"], None),
+                        ("a.css", [], None)]]
 )
 
 
@@ -179,9 +203,37 @@ def _pair(port, rec):  # noqa: PLR0911
         got = port["asset_memory_in"](rec["sources"], rec["module_dir"], rec["written"], rec["roots"],
                                       rec["root_kind"] or "", CWD, FOLD)
         return _refused(call), _resolved(got)
+    if fn == "ref_written_memory":
+        body = SimpleNamespace(path=rec["path"], backend=rec["backend"], line=1)
+        kind = "stdlib" if rec["install_root"] is not None else None
+
+        def call():  # the virtual arm of resolve_refs for one body
+            hostref._reject_bad_written_path(body.path, body.backend, rec["decl"], "f", 1)
+            hostref._resolve_ref_memory(body, rec["decl"], rec["module_dir"], rec["sources"],
+                                        hostref._lexical_roots(rec["roots"], rec["install_root"]), "f", kind)
+            return (body.rel_path, body.sha256)
+        got = port["ref_memory"](rec["sources"], rec["module_dir"], rec["path"], rec["backend"], rec["decl"],
+                                 rec["roots"], rec["install_root"] or "", CWD, FOLD)
+        return _refused(call), _resolved(got)
+    if fn == "asset_written_memory":
+        node = SimpleNamespace(written=rec["written"], line=1)
+        kind = "stdlib" if rec["install_root"] is not None else None
+
+        def call():  # the virtual arm of resolve_assets for one asset
+            hostref._reject_bad_asset_path(node, "f")
+            hostref._resolve_asset_memory(node, rec["module_dir"], rec["sources"],
+                                          hostref._lexical_roots(rec["roots"], rec["install_root"]), "f", kind)
+            return (node.rel_path, node.sha256)
+        got = port["asset_memory"](rec["sources"], rec["module_dir"], rec["written"], rec["roots"],
+                                   rec["install_root"] or "", CWD, FOLD)
+        return _refused(call), _resolved(got)
     if fn == "ir_refs":
-        want = [{k: v for k, v in r.items() if v is not None} for r in hostref.ir_refs(rec["ir"])]
-        return want, [dict(m) for m in port["ir_refs"](rec["ir"])]
+        try:
+            want = ("ok", [{k: v for k, v in r.items() if v is not None} for r in hostref.ir_refs(rec["ir"])])
+        except KeyError as exc:
+            want = ("refused", str(exc))
+        r = port["ir_refs"](rec["ir"])
+        return want, (("refused", r["message"]) if r["refused"] else ("ok", [dict(m) for m in r["refs"]]))
     raise AssertionError(f"unknown corpus function {fn}")
 
 
@@ -204,7 +256,43 @@ def test_corpus_covers_every_function_and_both_outcomes(port, monkeypatch):
     assert {r["fn"] for r in recs} == {
         "normalize_body", "file_written", "ref_written", "asset_written", "validate_specifier",
         "dotted_module", "contained", "pick_root_lexical", "lexical_roots", "body_file_memory",
-        "ref_memory", "asset_memory", "ir_refs"}
+        "ref_memory", "asset_memory", "ir_refs", "ref_written_memory", "asset_written_memory"}
     outcomes = {_pair(port, r)[0][0] for r in recs
-                if r["fn"] in ("file_written", "ref_written", "ref_memory", "asset_memory", "body_file_memory")}
+                if r["fn"] in ("file_written", "ref_written", "ref_memory", "asset_memory", "body_file_memory",
+                               "ref_written_memory", "asset_written_memory", "ir_refs")}
     assert outcomes == {"ok", "refused"}
+
+
+def _nonprintable_ranges() -> list[int]:
+    """The code points the running Python's `str.isprintable` rejects, as flat
+    inclusive [first, last] pairs: what selfhost/hostref.rvl carries as data."""
+    out: list[int] = []
+    start = None
+    for c in range(0x110000):
+        bad = not chr(c).isprintable()
+        if bad and start is None:
+            start = c
+        elif not bad and start is not None:
+            out += [start, c - 1]
+            start = None
+    if start is not None:
+        out += [start, 0x10FFFF]
+    return out
+
+
+@same_unicode
+def test_the_printable_table_is_this_pythons(port):
+    """The repr port's table of non-printable code points is the one the running
+    Python computes, on a Python with the same Unicode tables."""
+    assert list(port["nonprintable_ranges"]()) == _nonprintable_ranges()
+
+
+@same_unicode
+def test_repr_matches_at_every_table_boundary(port):
+    """`repr` of each code point on either side of every range edge."""
+    table = _nonprintable_ranges()
+    points = sorted({p for edge in table for p in (edge - 1, edge, edge + 1) if 0 <= p <= 0x10FFFF})
+    text = "".join(chr(p) for p in points)
+    for i in range(0, len(text), 64):
+        chunk = text[i:i + 64]
+        assert port["py_repr"](chunk) == repr(chunk)
