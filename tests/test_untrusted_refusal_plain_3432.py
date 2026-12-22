@@ -30,8 +30,8 @@ from pathlib import Path
 
 import pytest
 
-from revl import (admit_profile, compiler, diagnostics, holes, model_route,
-                  realm_placeholders, taint)
+from revl import (admit_profile, compiler, diagnostics, holes, lower,
+                  model_route, realm_placeholders, taint)
 from revl.admit_profile import AdmissionProfile
 from revl.compiler import compile_files
 from revl.diagnostics import report
@@ -66,10 +66,13 @@ AUTHOR_FACING = [
     (taint, "_endorse"),                     # a downgrade not declared
     (taint, "_refuse_secret"),               # a bound key leaves its code
     (taint, "_refuse_confidential"),         # a `Secret[T]` value is disclosed
+    (taint, "_refuse_codec_secret"),         # `encode` of a secret (#3611)
     (taint, "_refuse_retention"),            # a kept value stored past its date
     (taint, "_check_model_ceiling"),         # private data to a far model
     (taint, "_check_model_reach"),           # a model the action does not list
     (server, "_refuse_provider_displacement"),  # a module key a provider holds
+    (lower, "_codec_refusal"),               # `decode`/`encode` of a type JSON cannot hold
+    (lower, "_refuse_codec_word"),           # `encode (x)`: the form read as a name
 ]
 
 #: The one code the roster passes by name rather than as a literal: the model

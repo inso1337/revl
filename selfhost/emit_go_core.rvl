@@ -2625,7 +2625,7 @@ fn builtin_text(method: Str, rt: Str, target: Str, args: List[Str], alias: Str) 
     if (is_str) { return `revlStrSlice(${target}, ${args[0]}, ${args[1]})` }
     return `revlListSlice(${target}, ${args[0]}, ${args[1]})`
   }
-  if (method == "indexOf") { return index_of_text(rt, target, args[0]) }
+  if (method == "indexOf") { return index_of_text(rt, target, args) }
   if (method == "split") { return `revlStrSplit(${target}, ${args[0]})` }
   if (method == "join") { return `revlJoin(${target}, ${args[0]})` }
   if (method == "repeat") { return `revlStrRepeat(${target}, ${args[0]})` }
@@ -2640,12 +2640,17 @@ fn builtin_text(method: Str, rt: Str, target: Str, args: List[Str], alias: Str) 
 // The structural `indexOf` on a List: a scalar element keeps the native `==`
 // helper, anything else goes through `revlEq` (reflect.DeepEqual), since Go `==`
 // is a compile error on a slice element.
-fn index_of_text(rt: Str, target: Str, arg: Str) -> Str {
-  if (rt == "Str") { return `revlStrIndexOf(${target}, ${arg})` }
+// `indexOf(v, from)` (issue #3512) takes the same helpers with a `From` name
+// and the start index last, clamped into [0, length] inside.
+fn index_of_text(rt: Str, target: Str, args: List[Str]) -> Str {
+  let arg = args[0]
+  let frm = args.length() == 2 ? `, ${args[1]}` : ""
+  let name = args.length() == 2 ? "From" : "Of"
+  if (rt == "Str") { return `revlStrIndex${name}(${target}, ${arg}${frm})` }
   var elem = ""
   if (rt.startsWith("List[") && rt.endsWith("]")) { elem = trim(rt.slice(5, rt.length() - 1)) }
-  if (is_scalar(elem)) { return `revlListIndexOf(${target}, ${arg})` }
-  return `revlListIndexOfEq(${target}, ${arg})`
+  if (is_scalar(elem)) { return `revlListIndex${name}(${target}, ${arg}${frm})` }
+  return `revlListIndex${name}Eq(${target}, ${arg}${frm})`
 }
 
 fn builtin_text_tail(method: Str, rt: Str, target: Str, args: List[Str], alias: Str) -> Str {

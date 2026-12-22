@@ -131,6 +131,9 @@ BENCH_DEPENDENT_TESTS = (
     # Issue #1702: checks the blast-radius task set, its expected states, its
     # TypeScript renderings and its scorer, all under bench/blast_radius/.
     "tests/test_blast_radius_bench.py",
+    # Issue #2755: reads the program family specs in bench/specs.json and
+    # checks bench/run.py runs them unchanged.
+    "tests/test_bench_declarations_2755.py",
     # Issue #2736: loads `bench/saga_defects/run.py` by path, checks the
     # corpus data and the refusal codes, and (in the slow lane) re-measures
     # every row against the committed table.

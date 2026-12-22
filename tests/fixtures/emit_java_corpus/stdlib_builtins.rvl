@@ -27,6 +27,9 @@ fn trailing(s: Str, p: Str) -> Bool { return s.endsWith(p) }
 fn llen(xs: List[Int]) -> Int { return xs.length() }
 fn catL(xs: List[Int], ys: List[Int]) -> List[Int] { return xs.concat(ys) }
 fn findL(xs: List[Int], v: Int) -> Int { return xs.indexOf(v) }
+// issue #3512: `indexOf(v, from)` on a Str and on a List.
+fn findFromS(s: Str, sub: Str, from: Int) -> Int { return s.indexOf(sub, from) }
+fn findFromL(xs: List[Int], v: Int, from: Int) -> Int { return xs.indexOf(v, from + 1) }
 fn pushL(xs: List[Int], v: Int) -> List[Int] { return xs.push(v) }
 fn takeL(xs: List[Int], a: Int, b: Int) -> List[Int] { return xs.slice(a, b) }
 

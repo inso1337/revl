@@ -125,6 +125,35 @@ def test_python_bare_assert_names_its_source_line():
     assert message.startswith("assertdiag.rvl:9: assert ok"), message
 
 
+LIFECYCLE_SOURCE = """
+service Box { fn n() -> Int }
+component BoxC provides box: Box {
+  provide box { fn n() = 1 }
+}
+lifecycle test "life" {
+  load BoxC
+  let k = call box.n()
+  assert k == 2
+  assert k > 0 && k < 1
+}
+"""
+
+
+def test_python_lifecycle_assert_reports_both_operands():
+    """Issue #3513: an assert in a `lifecycle test` body is rendered as in a
+    plain test (source position, the failed `&&` operand, both values), behind
+    the driver's own `lifecycle test '<name>': `. It used to say only
+    `assertion failed`."""
+    lines = [line.strip() for line in _emit("python", LIFECYCLE_SOURCE).splitlines()]
+    values = " + '\\n  left  = ' + repr(_revl_lhs) + '\\n  right = ' + repr(_revl_rhs)"
+    head = "lifecycle test 'life': assertdiag.rvl:"
+    assert ("assert _revl_lhs == _revl_rhs, "
+            f'"{head}9: assert k == 2"' + values) in lines, lines
+    assert ("assert _revl_lhs < _revl_rhs, "
+            f'"{head}10: assert k > 0 && k < 1\\n  failed: k < 1"' + values) in lines
+    assert not any("assertion failed" in line for line in lines)
+
+
 def test_typescript_equality_asserts_through_revl_equality():
     """Assertions must use the *language's* equality, not vitest's.
 

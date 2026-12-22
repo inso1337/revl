@@ -424,6 +424,22 @@ OTHER_CODES = {
                "bodies may change), or restart `revl serve` to serve the new "
                "surface",
     },
+    # ---- the compiler's verdicts about a written type
+    "EFFECT_ANNOTATION": {
+        "category": "annotation",
+        "guarantee": "a type written on a name is checked, never taken on "
+                     "trust",
+        "meaning": "a type was written on a name bound by `effect` or "
+                   "`subscribe`, and it does not name what the acquisition "
+                   "makes: a host family (`Map`, `Pool`, `Job`, `Stream`), "
+                   "`Stream` or `Stream[T, Active]` for a `subscribe`, or the "
+                   "component a `spawn` instantiates. A host family carries no "
+                   "type arguments, so `Map[Str, Int]` on `Map.new()` is "
+                   "refused rather than read as a typed map (issue #3439)",
+        "fix": "write the type the message names (`let m: Map = effect "
+               "Map.new() undo m.drop()`), or leave the type off: the name "
+               "takes its type from what the acquisition makes",
+    },
     # ---- the HTTP face's routed error bodies
     "method": {
         "category": "http",

@@ -425,7 +425,8 @@ type CfgDflt = { fname: Str, fty: Str, litTy: Str, line: Int }
 type CompD   = { name: Str, provKeys: List[ProvKey], provs: List[Provide],
                  reqMap: List[Bind], setup: List[Stmt], iso: List[ProvKey],
                  routes: List[Route], hoff: Bind, refuse: Str, refuseLine: Int, line: Int,
-                 svcRefs: List[SvcRef], cfgDflts: List[CfgDflt] }
+                 svcRefs: List[SvcRef], cfgDflts: List[CfgDflt],
+                 streamReqs: List[Bind] }
 
 type Bind = { name: Str, ty: Str }
 
@@ -469,14 +470,16 @@ fn tkc(ts: List[Token], i: Int) -> Token {
 // records both, so a lowering path holding only the token stream can still
 // quote the author's assertion (issue #3499). A gap holding a line break is
 // one space, so a span that crosses lines reads on one line, as the
-// reference's `_span_text` does.
+// reference's `_span_text` does. The line break is `sc_nl()`: a `"\n"`
+// literal is a backslash and an `n`, which no gap holds.
 fn span_text(ts: List[Token], start: Int, end: Int) -> Str {
   if (end <= start) { return "" }
+  let nl = sc_nl()
   var out = ts[start].raw
   var k = start + 1
   while (k < end) {
     let gap = ts[k].before
-    out = out.concat(gap.indexOf("\n") != 0 - 1 ? " " : gap).concat(ts[k].raw)
+    out = out.concat(gap.indexOf(nl) != 0 - 1 ? " " : gap).concat(ts[k].raw)
     k += 1
   }
   return out
@@ -1161,6 +1164,8 @@ fn self_async_expr(e: Expr) -> Str {
     Bad(_)      => "",
     Bin(b)      => or2(self_async_expr(b.l), self_async_expr(b.r)),
     Un(u)       => self_async_expr(u.e),
+    Decode(u) => self_async_expr(u.e),
+    Encode(u) => self_async_expr(u.e),
     Emit(u)     => self_async_expr(u.e),
     Call(c)     => or2(self_async_expr(c.target), self_async_exprs(c.args, 0)),
     Field(f)    => self_async_expr(f.target),
@@ -1376,10 +1381,10 @@ fn mk_msig(nm: Str, em: Bool, cs: List[Str], asy: Bool,
 fn mk_compd(nm: Str, pks: List[ProvKey], pvs: List[Provide],
             rq: List[Bind], su: List[Stmt], iso: List[ProvKey],
             rts: List[Route], ho: Bind, refuse: Str, rln: Int, ln: Int,
-            srefs: List[SvcRef], cdfs: List[CfgDflt]) -> CompD {
+            srefs: List[SvcRef], cdfs: List[CfgDflt], sreqs: List[Bind]) -> CompD {
   return { name: nm, provKeys: pks, provs: pvs, reqMap: rq, setup: su, iso: iso,
            routes: rts, hoff: ho, refuse: refuse, refuseLine: rln, line: ln,
-           svcRefs: srefs, cfgDflts: cdfs }
+           svcRefs: srefs, cfgDflts: cdfs, streamReqs: sreqs }
 }
 
 fn mk_provkey(k: Str, r: Str) -> ProvKey { return { key: k, rlm: r } }
@@ -1431,10 +1436,11 @@ fn mkstmt_aw(kind: Str, e: Expr, bind: Str, aw: Bool, ty: Str) -> Stmt {
 // A `spawn <target>` acquisition bound to handle `bn`. It is an `effect`
 // statement (an acquisition, an action for the prelude rule); its expression is
 // an inert placeholder — the spawn's admission is decided from `spawnTarget`,
-// not by walking an expression parser.rvl cannot produce.
-fn mkstmt_spawn(bn: Str, target: Str) -> Stmt {
+// not by walking an expression parser.rvl cannot produce. `ty` is the type
+// written on the handle, "" when none (issue #3439).
+fn mkstmt_spawn(bn: Str, target: Str, ty: Str) -> Stmt {
   return { kind: "effect", e: int_lit0(), bind: bn, spawnTarget: target,
-           awaited: false, line: 0, inTimer: false, bindTy: "", edge: "" }
+           awaited: false, line: 0, inTimer: false, bindTy: ty, edge: "" }
 }
 
 // An UNBOUND `effect spawn <target>` (no `let` handle). A spawn's inverse is the
@@ -1709,9 +1715,16 @@ fn p_stmt_run(ts: List[Token], lo: Int, hi: Int) -> SRun {
   if (t.kind == "kw" && (t.text == "let" || t.text == "var")) {
     var eq = lo + 2
     var ann = ""
+    // issue #3439: an acquisition binding keeps the type AS WRITTEN, since
+    // what it is held to is the acquisition's family (`ea_verdict`) and the
+    // reference's sentence spells the annotation unchanged
+    var annW = ""
     if (atk(ts, eq, ":")) {
       let ta = type_at(ts, eq + 1)
-      if (ta.ok) { ann = taint_strip(ta.ty) }
+      if (ta.ok) {
+        ann = taint_strip(ta.ty)
+        annW = ta.ty
+      }
       eq = ta.i
     }
     if (!atk(ts, eq, "=")) {
@@ -1762,7 +1775,7 @@ fn p_stmt_run(ts: List[Token], lo: Int, hi: Int) -> SRun {
         return mk_srun([mkstmt("skip", int_lit0())], hi)
       }
       let q = skip_sub_quals(ts, sh.i, hi)
-      var subs: List[Stmt] = [sub_head_stmt(mkstmt_aw("effect", sh.es[0], bn, false, ""))]
+      var subs: List[Stmt] = [sub_head_stmt(mkstmt_aw("effect", sh.es[0], bn, false, annW))]
       var si = 1
       while (si < sh.es.length()) {
         subs = subs.push(sub_head_stmt(mkstmt("expr", sh.es[si])))
@@ -1790,7 +1803,7 @@ fn p_stmt_run(ts: List[Token], lo: Int, hi: Int) -> SRun {
         let ce = close_brace(ts, sk + 1)
         if (ce != 0 - 1) { sk = ce }
       }
-      let sp = mkstmt_spawn(bn, tgt)
+      let sp = mkstmt_spawn(bn, tgt, annW)
       if (atw(ts, sk, "undo")) {
         let su = expr_at(ts, sk + 1)
         if (!is_bad(su.e)) { return mk_srun([sp, mkstmt("undo", su.e)], su.i) }
@@ -1802,14 +1815,14 @@ fn p_stmt_run(ts: List[Token], lo: Int, hi: Int) -> SRun {
     // is the block's LAST statement. Without this the `{` was read as a record
     // literal and the tail became a statement of the enclosing body.
     if (kd == "effect" && atk(ts, j, "{")) {
-      return p_effect_block(ts, j, bn, ann, hi)
+      return p_effect_block(ts, j, bn, annW, hi)
     }
     if (kd == "effect" && at_word(ts, j, "shared") && atk(ts, j + 1, "{")) {
-      return p_effect_block(ts, j + 1, bn, ann, hi)
+      return p_effect_block(ts, j + 1, bn, annW, hi)
     }
     let r = operand_at(ts, j)
     if (is_bad(r.e)) { return mk_srun([mkstmt("skip", r.e)], hi) }
-    let out: List[Stmt] = [mkstmt_aw(kd, r.e, bn, r.aw, ann)]
+    let out: List[Stmt] = [mkstmt_aw(kd, r.e, bn, r.aw, kd == "effect" ? annW : ann)]
     if (atw(ts, r.i, "undo")) {
       let u = operand_at(ts, r.i + 1)
       if (!is_bad(u.e)) {
@@ -2521,6 +2534,8 @@ fn calls_in(e: Expr, acc: List[Str]) -> List[Str] {
     Bad(_)     => acc,
     Bin(b)     => calls_in(b.r, calls_in(b.l, acc)),
     Un(u)      => calls_in(u.e, acc),
+    Decode(u) => calls_in(u.e, acc),
+    Encode(u) => calls_in(u.e, acc),
     Emit(u)    => calls_in(u.e, acc),
     Call(c)    => call_calls(c.target, c.args, acc),
     Field(f)   => calls_in(f.target, acc),
@@ -2632,6 +2647,8 @@ fn acalls_in(e: Expr, sl: Map[Str, List[Int]], acc: List[Str]) -> List[Str] {
     Bad(_)      => acc,
     Bin(b)      => acalls_in(b.r, sl, acalls_in(b.l, sl, acc)),
     Un(u)       => acalls_in(u.e, sl, acc),
+    Decode(u) => acalls_in(u.e, sl, acc),
+    Encode(u) => acalls_in(u.e, sl, acc),
     Emit(u)     => acalls_in(u.e, sl, acc),
     Call(c)     => acall_calls(c.target, c.args, sl, acc),
     Field(f)    => acalls_in(f.target, sl, acc),
@@ -3185,6 +3202,8 @@ fn expr_has_emit(e: Expr) -> Bool {
     // a `try` operand's `emit` is refused by the type walk with its own T1
     // (`try` cannot take an `emit` operand), not by this blanket scan.
     Un(u)      => u.op == "try" ? false : expr_has_emit(u.e),
+    Decode(u)  => expr_has_emit(u.e),
+    Encode(u)  => expr_has_emit(u.e),
     Emit(u)    => true,
     Call(c)    => expr_has_emit(c.target) || exprs_have_emit(c.args, 0),
     Field(f)   => expr_has_emit(f.target),
@@ -4308,6 +4327,9 @@ fn p_component(ts: List[Token], i: Int, pg: Prog) -> PStep {
   // name-to-type pair and three other walks read it.
   var reqRefs: List[SvcRef] = []
   var provRefs: List[SvcRef] = []
+  // issue #3439: each `requires <k>: Stream[T]`, as key -> `T`, so a
+  // `subscribe` on it knows the element type an annotation may name
+  var streamReqs: List[Bind] = []
   while (atw(ts, j, "requires") || atw(ts, j, "provides")) {
     let isReq = atw(ts, j, "requires")
     var k = j + 1
@@ -4318,6 +4340,13 @@ fn p_component(ts: List[Token], i: Int, pg: Prog) -> PStep {
           && atk(ts, k + kl + 1, "ident")) {
         let pair = { name: qkey_text(ts, k), ty: tkc(ts, k + kl + 1).text }
         if (isReq) { reqs = reqs.push(pair) } else { provh = provh.push(pair) }
+        if (isReq && atk(ts, k + kl + 2, "[")) {
+          let st = type_at(ts, k + kl + 1)
+          let se = st.ok ? ea_stream_req_elem(st.ty) : ""
+          if (se != "") {
+            streamReqs = streamReqs.push({ name: key_binding_of(qkey_text(ts, k)), ty: se })
+          }
+        }
         // `Stream[T]` and every other PARAMETERIZED capability is skipped: the
         // reference resolves only a bare service name against its service
         // table, and the bracketed forms are out of this slice entirely.
@@ -4364,7 +4393,7 @@ fn p_component(ts: List[Token], i: Int, pg: Prog) -> PStep {
                           body.routes, body.hoff, body.refuse, body.rline,
                           tkc(ts, i).line,
                           concat_refs(reqRefs, provRefs, 0),
-                          cfg_defaults_in(ts, j + 1, end - 1))),
+                          cfg_defaults_in(ts, j + 1, end - 1), streamReqs)),
                  end)
 }
 
@@ -6380,6 +6409,8 @@ fn walk_expr(e: Expr, marked: Bool, cx: Ctx, a: Ac) -> Ac {
     Bin(b)     => walk_expr(b.r, marked, cx, walk_expr(b.l, marked, cx, a)),
     Un(u)      => u.op == "try" ? ac_refuse(a, "T1", try_component_msg())
                                     : walk_expr(u.e, marked, cx, a),
+    Decode(u)  => walk_expr(u.e, marked, cx, a),
+    Encode(u)  => walk_expr(u.e, marked, cx, a),
     Emit(u)    => cx.emitPos == "args"
                     ? ac_refuse(a, "G4", nested_emit_msg())
                     : appr_check(u.e, "", cx,
@@ -9348,6 +9379,8 @@ fn ct_scan(e: Expr, cx: Ctx, env: List[Bind]) -> Str {
     Bad(_)      => "",
     Bin(b)      => ct_exprs([b.l, b.r], 0, cx, env),
     Un(u)       => ct_scan(u.e, cx, env),
+    Decode(u) => ct_scan(u.e, cx, env),
+    Encode(u) => ct_scan(u.e, cx, env),
     Emit(u)     => ct_scan(u.e, cx, env),
     Call(c)     => ct_call(c, cx, env),
     Field(f)    => ct_scan(f.target, cx, env),
@@ -9442,12 +9475,17 @@ fn mth_type_verdict(body: List[Stmt], i: Int, env: List[Bind], cx: Ctx,
                     ret: Str, mname: Str, fallback: Int) -> Verd {
   if (i >= body.length()) { return no_verd() }
   let s = body[i]
+  let ln = s.line == 0 ? fallback : s.line
+  // issue #3439: a type written on a spawn handle names the component
+  if (s.spawnTarget != "") {
+    let sv = ea_verdict(s, env, cx)
+    if (sv != "") { return mk_verd(sv, ln) }
+  }
   // a `skip` carries the parser's failure node and a spawn an inert placeholder;
   // neither is an expression the reference types.
   if (s.kind == "skip" || s.spawnTarget != "") {
     return mth_type_verdict(body, i + 1, env, cx, ret, mname, fallback)
   }
-  let ln = s.line == 0 ? fallback : s.line
   // issue #1942: raised while the statement is lowered, so ahead of both the
   // `return` check and the sweep below
   let vm = is_bad(s.e) ? "" : vm_scan(s.e, cx, env)
@@ -9488,6 +9526,14 @@ fn mth_type_verdict(body: List[Stmt], i: Int, env: List[Bind], cx: Ctx,
   if (r.v != "") { return mk_verd(r.v, ln) }
   let rq = s.edge == "subscribe" ? ct_sub_head(s.e, cx, env) : ct_scan(s.e, cx, env)
   if (rq != "") { return mk_verd(rq, ln) }
+  // issue #3439: a type written on an acquisition binding, held to what the
+  // acquisition makes once the acquisition itself has been judged
+  // A fan-in head leaves its other sources as the `subscribe`-edge
+  // expression statements right after this one (`p_stmt_run`).
+  let merged = i + 1 < body.length() && body[i + 1].edge == "subscribe"
+    && body[i + 1].kind == "expr"
+  let ev = s.edge == "subscribe" ? ea_sub_verdict(s, merged, env) : ea_verdict(s, env, cx)
+  if (ev != "") { return mk_verd(ev, ln) }
   // issue #3212: an ANNOTATED binding is a checking position against what it
   // writes (`_do_let`'s `check_ir`), after the sweep above and before the name
   // is bound. A crossing binding is not one: its type is the boundary's.
@@ -9502,14 +9548,190 @@ fn mth_type_verdict(body: List[Stmt], i: Int, env: List[Bind], cx: Ctx,
     // the type a binding takes: its own annotation first, then the declared
     // RETURN of the requirement call it binds (`let r = effect s.get()` binds
     // the service's declared result, which is what the reference writes into
-    // `type_env` for it), then what the value itself infers to.
-    var bound = tk_solid(s.bindTy, env)
+    // `type_env` for it), then what the value itself infers to. An
+    // acquisition's annotation types nothing: the reference keeps the type the
+    // acquisition settles, and `ea_verdict` above held the annotation to it.
+    var bound = ct_crossing(s) ? "" : tk_solid(s.bindTy, env)
     if (bound == "") { bound = tk_solid(ct_stmt_req_ret(s.e, cx), env) }
     if (bound == "" && !ct_crossing(s)) { bound = r.ty }
     if (bound != "") { next = tenv_put(env, s.bind, bound) }
     next = hv_bind(next, s)
   }
   return mth_type_verdict(body, i + 1, next, cx, ret, mname, fallback)
+}
+
+// Issue #3439 (`lower._check_effect_annotation`): a type written on an
+// acquisition binding must name what the acquisition makes. The family is the
+// component a `spawn` instantiates, the host family of a host acquisition,
+// or the type of a requirement call or a host verb with a declared result (a
+// `subscribe` is `ea_sub_verdict`'s). A host family and an instance carry no
+// type arguments, so `Map[Str, Int]` on `Map.new()` is refused rather than
+// read as a typed map. Any other acquisition is typed by the statement
+// layer's own inference; one it cannot type (a lease, say) is refused with the
+// reference's sentence for an acquisition with no nameable type, so a type the
+// gate cannot check is never admitted on trust.
+fn ea_verdict(s: Stmt, env: List[Bind], cx: Ctx) -> Str {
+  if (s.kind != "effect" || s.bind == "" || s.bindTy == "") { return "" }
+  let form = s.edge == "subscribe" ? "subscribe" : "effect"
+  // the reference compares, and spells, the annotation with its aliases
+  // erased (`declared_type` is a swept annotation field)
+  let ann = ea_expand(s.bindTy, env)
+  let shown = "`let ".concat(s.bind).concat(": ").concat(ann).concat(" = ")
+    .concat(form).concat(" …`")
+  var family = ""
+  var written = ""
+  var what = ""
+  var bare = true
+  if (s.spawnTarget != "") {
+    family = s.spawnTarget
+    written = family
+    what = "a `".concat(family).concat("` instance")
+  } else {
+    var acq = ea_host_root(s.e)
+    if (acq == "") { acq = ea_value_type(s.e, env, cx) }
+    if (acq == "") {
+      let inf = tk_infer(s.e, env)
+      if (inf.v == "") { acq = inf.ty }
+    }
+    acq = ea_expand(acq, env)
+    if (acq == "") {
+      return tagged("EFFECT_ANNOTATION", shown.concat(": what this acquisition makes ")
+        .concat("has no type revl can name, so the annotation cannot be checked"))
+    }
+    let ap = ty_parse(acq)
+    var k = 0
+    while (k < ap.args.length()) {
+      if (ap.args[k] != "Any") { bare = false }
+      k += 1
+    }
+    let hd = ap.head
+    family = hd
+    written = bare ? hd : ty_render(hd, ap.args)
+    let host = (is_host_root(hd) || hd == "Subscription") ? "host " : ""
+    what = "a ".concat(host).concat("`").concat(written).concat("`")
+  }
+  let dp = ty_parse(ann)
+  if (dp.head == family && dp.args.length() == 0) { return "" }
+  if (!bare && ty_render(dp.head, dp.args) == written) { return "" }
+  if (dp.head == family && bare) {
+    return tagged("EFFECT_ANNOTATION", shown.concat(": ").concat(what)
+      .concat(" carries no type arguments, so the annotation cannot name them"))
+  }
+  return tagged("EFFECT_ANNOTATION", shown.concat(" names `").concat(ann)
+    .concat("`, but the acquisition makes ").concat(what))
+}
+
+// The host family a `<Root>.<verb>(…)` acquisition makes: the reference reads
+// it off the call's head (`acquire["fn"]`), whatever the verb, so the verb
+// surface is not consulted here. `Map.empty()` is a value literal, not a host
+// acquisition.
+fn ea_host_root(e: Expr) -> Str {
+  return match e {
+    Call(c) => match c.target {
+      Field(fl) => match fl.target {
+        Var(v) => is_host_root(v) && !(v == "Map" && fl.name == "empty") ? v : "",
+        _ => "",
+      },
+      _ => "",
+    },
+    _ => "",
+  }
+}
+
+// The document's transparent aliases as `eaalias <Name>` rows (the key is not
+// a revl identifier), and a spelling with every one of them erased, the
+// reference's `subst` over the swept annotation.
+fn ea_alias_rows(al: Map[Str, Str], env: List[Bind]) -> List[Bind] {
+  let ks = al.keys()
+  var out = env
+  var i = 0
+  while (i < ks.length()) {
+    out = tenv_put(out, "eaalias ".concat(ks[i]), alias_at(al, ks[i]))
+    i += 1
+  }
+  return out
+}
+
+fn ea_expand(t: Str, env: List[Bind]) -> Str {
+  if (t == "") { return t }
+  let p = ty_parse(t)
+  if (p.args.length() > 0) {
+    var out: List[Str] = []
+    var i = 0
+    while (i < p.args.length()) { out = out.push(ea_expand(p.args[i], env))  i += 1 }
+    return ty_render(p.head, out)
+  }
+  let ex = tenv_get(env, "eaalias ".concat(p.head))
+  return ex == "" ? t : ex
+}
+
+// `lower._check_subscription_annotation`: a subscription is a
+// `Stream[T, Active]`. The bare head `Stream` is admitted, and the full type
+// when the element is known (`ea_sub_elem`); anything else, `Subscription`
+// included, is refused with a sentence naming `Stream`.
+fn ea_sub_verdict(s: Stmt, merged: Bool, env: List[Bind]) -> Str {
+  if (s.bind == "" || s.bindTy == "") { return "" }
+  let elem = merged ? "" : ea_sub_elem(s.e, env)
+  let full = elem == "" ? "" : "Stream[".concat(elem).concat(", Active]")
+  let ann = ea_expand(s.bindTy, env)
+  let dp = ty_parse(ann)
+  if (dp.head == "Stream" && dp.args.length() == 0) { return "" }
+  if (full != "" && ty_render(dp.head, dp.args) == full) { return "" }
+  let shown = "`let ".concat(s.bind).concat(": ").concat(ann)
+    .concat(" = subscribe …`")
+  if (dp.head == "Stream" && full == "") {
+    return tagged("EFFECT_ANNOTATION", shown.concat(": revl does not know the ")
+      .concat("element type of this subscription, so the annotation cannot name it"))
+  }
+  let what = full == "" ? "a `Stream`" : "a `".concat(full).concat("`")
+  return tagged("EFFECT_ANNOTATION", shown.concat(" names `").concat(ann)
+    .concat("`, but the subscription is ").concat(what))
+}
+
+// The element type of the stream a `subscribe` head names: a required
+// `Stream[T]` read bare or through `filter`/`take` stages, which keep the
+// element. A `map` stage and a stream source the component acquired itself
+// carry none ("").
+fn ea_sub_elem(e: Expr, env: List[Bind]) -> Str {
+  return match e {
+    Var(v) => tenv_get(env, "streamelem ".concat(v)),
+    Call(c) => match c.target {
+      Field(fl) => (fl.name == "filter" || fl.name == "take") ? ea_sub_elem(fl.target, env) : "",
+      _ => "",
+    },
+    _ => "",
+  }
+}
+
+// The activation body's `streamelem <k>` rows: the element type of each
+// required `Stream[T]` (`CompD.streamReqs`), read by `ea_sub_elem`.
+fn ea_stream_rows(env: List[Bind], rs: List[Bind], i: Int) -> List[Bind] {
+  if (i >= rs.length()) { return env }
+  return ea_stream_rows(tenv_put(env, "streamelem ".concat(rs[i].name), rs[i].ty), rs, i + 1)
+}
+
+fn ea_stream_req_elem(t: Str) -> Str {
+  if (!t.startsWith("Stream[") || !t.endsWith("]")) { return "" }
+  return t.slice(7, t.length() - 1)
+}
+
+// The type a NON-host acquisition settles, where this gate knows it: a
+// requirement call's declared return, or a host verb's declared result
+// (`m.insert_if_absent(k, v)` is a `Bool`). "" otherwise.
+fn ea_value_type(e: Expr, env: List[Bind], cx: Ctx) -> Str {
+  // a declared return spelled through an alias is the aliased type
+  let rq = tk_solid(ea_expand(ct_stmt_req_ret(e, cx), env), env)
+  if (rq != "") { return rq }
+  return match e {
+    Call(c) => match c.target {
+      Field(fl) => match fl.target {
+        Var(v) => hv_fam(env, v) == "" ? "" : tk_host_result(hv_fam(env, v), fl.name),
+        _ => "",
+      },
+      _ => "",
+    },
+    _ => "",
+  }
 }
 
 // A statement that CROSSES the boundary: an `effect` acquisition or an `emit`.
@@ -9581,7 +9803,7 @@ fn mth_body_tys(body: List[Stmt], i: Int, env: List[Bind], cx: Ctx) -> List[Bind
   if (s.kind == "skip" || s.spawnTarget != "" || s.bind == "") {
     return mth_body_tys(body, i + 1, env, cx)
   }
-  var bound = tk_solid(s.bindTy, env)
+  var bound = ct_crossing(s) ? "" : tk_solid(s.bindTy, env)
   if (bound == "") { bound = tk_solid(ct_stmt_req_ret(s.e, cx), env) }
   if (bound == "" && ct_swept(s)) { bound = tk_infer(s.e, env).ty }
   return mth_body_tys(body, i + 1,
@@ -10051,6 +10273,8 @@ fn reach_scan(e: Expr, cx: Ctx, cr: Bool, a: ReachAcc) -> ReachAcc {
     Bad(_)      => a,
     Bin(b)      => reach_scan(b.r, cx, cr, reach_scan(b.l, cx, cr, a)),
     Un(u)       => reach_scan(u.e, cx, cr, a),
+    Decode(u) => reach_scan(u.e, cx, cr, a),
+    Encode(u) => reach_scan(u.e, cx, cr, a),
     Emit(u)     => reach_scan(u.e, cx, cr, a),
     Call(c)     => reach_call(c.target, c.args, cx, cr, a),
     Field(f)    => reach_scan(f.target, cx, cr, a),
@@ -10200,6 +10424,8 @@ fn leaky_scan(e: Expr, coerced: Bool, cx: Ctx, cr: Bool) -> Str {
     Bad(_)      => "",
     Bin(b)      => or2(leaky_scan(b.l, false, cx, cr), leaky_scan(b.r, false, cx, cr)),
     Un(u)       => leaky_scan(u.e, false, cx, cr),
+    Decode(u) => leaky_scan(u.e, false, cx, cr),
+    Encode(u) => leaky_scan(u.e, false, cx, cr),
     Emit(u)     => leaky_scan(u.e, false, cx, cr),
     Call(c)     => leaky_call(c.target, c.args, cx, cr),
     Field(f)    => leaky_scan(f.target, false, cx, cr),
@@ -10301,6 +10527,8 @@ fn lc_scan(e: Expr, coerced: Bool, k: LcK, cx: Ctx) -> Str {
     Bad(_)      => "",
     Bin(b)      => lc_or(lc_scan(b.l, false, k, cx), lc_scan(b.r, false, k, cx)),
     Un(u)       => lc_scan(u.e, false, k, cx),
+    Decode(u) => lc_scan(u.e, false, k, cx),
+    Encode(u) => lc_scan(u.e, false, k, cx),
     Emit(u)     => lc_scan(u.e, false, k, cx),
     Call(c)     => lc_call(c.target, c.args, k, cx),
     Field(f)    => lc_scan(f.target, false, k, cx),
@@ -10445,6 +10673,8 @@ fn col_values(e: Expr, names: List[Str], acc: List[Str]) -> List[Str] {
     Bad(_)      => acc,
     Bin(b)      => col_values(b.r, names, col_values(b.l, names, acc)),
     Un(u)       => col_values(u.e, names, acc),
+    Decode(u) => col_values(u.e, names, acc),
+    Encode(u) => col_values(u.e, names, acc),
     Emit(u)     => col_values(u.e, names, acc),
     Call(c)     => col_call(c.target, c.args, names, acc),
     Field(f)    => col_values(f.target, names, acc),
@@ -10614,6 +10844,8 @@ fn acq_in(e: Expr) -> Str {
     Bad(_)      => "",
     Bin(b)      => or2(acq_in(b.l), acq_in(b.r)),
     Un(u)       => acq_in(u.e),
+    Decode(u) => acq_in(u.e),
+    Encode(u) => acq_in(u.e),
     Emit(u)     => acq_in(u.e),
     Call(c)     => acq_call(c.target, c.args),
     Field(f)    => acq_in(f.target),
@@ -10999,8 +11231,13 @@ fn check_component(comp: CompD, cx: Ctx, gtys: List[Bind],
   // is held to its service signature exactly as a method-body call is. The
   // environment it leaves behind is what every provide method starts from — the
   // reference lowers setup first and restores to that map after each method.
-  let setupTv = mth_type_verdict(comp.setup, 0, hm_rows(ir_stratum_env(gtys), comp), scx,
-                                 "", "", comp.line)
+  // issue #3439: the activation body's acquisition rows, the required
+  // streams' element types and the document's aliases, which `ea_verdict`
+  // reads; carried into every provide method through `setupTys`
+  let eaEnv = ea_alias_rows(alias_map(ts),
+                            ea_stream_rows(hm_rows(ir_stratum_env(gtys), comp),
+                                           comp.streamReqs, 0))
+  let setupTv = mth_type_verdict(comp.setup, 0, eaEnv, scx, "", "", comp.line)
   if (setupTv.v != "") {
     // the per-statement A1 rules below are raised while the statements are
     // lowered too, so an A1 statement EARLIER than the type verdict wins
@@ -11012,7 +11249,7 @@ fn check_component(comp: CompD, cx: Ctx, gtys: List[Bind],
     }
     return setupTv
   }
-  let setupTys = mth_body_tys(comp.setup, 0, hm_rows(ir_stratum_env(gtys), comp), scx)
+  let setupTys = mth_body_tys(comp.setup, 0, eaEnv, scx)
   // rule C1 on the component lowering path (`_assert_colour_is_positional`): a
   // self-declared arrow colour in setup is refused as it is anywhere else.
   let setupSda = self_async_body(comp.setup, 0)
@@ -15457,6 +15694,8 @@ fn ext_expr_verdict(e: Expr, nm: Str, slot: Str, bound: Bool,
       ext_expr_verdict(b.l, nm, slot, bound, declared),
       ext_expr_verdict(b.r, nm, slot, bound, declared)]),
     Un(u) => ext_expr_verdict(u.e, nm, slot, bound, declared),
+    Decode(u) => ext_expr_verdict(u.e, nm, slot, bound, declared),
+    Encode(u) => ext_expr_verdict(u.e, nm, slot, bound, declared),
     Emit(u) => ext_expr_verdict(u.e, nm, slot, bound, declared),
     Call(c) => ext_first([
       ext_head_verdict(c.target, nm, slot, declared),
@@ -18134,7 +18373,8 @@ fn tk_bsig_family(m: Str, th: Str) -> Str {
   if (m == "charAt" || m == "charCodeAt" || m == "codepoint_at" || m == "split"
       || m == "repeat" || m == "startsWith" || m == "endsWith"
       || m == "is_alnum" || m == "is_digit" || m == "is_alpha"
-      || m == "is_space" || m == "trim") { return "Str" }
+      || m == "is_space" || m == "trim" || m == "bytes") { return "Str" }
+  if (m == "text") { return "Bytes" }
   if (m == "div_trunc" || m == "div_floor" || m == "div_euclid" || m == "mod"
       || m == "to_int32" || m == "to_char" || m == "checked_add"
       || m == "checked_sub" || m == "checked_mul" || m == "checked_div_trunc"
@@ -18155,7 +18395,7 @@ fn tk_bsig_params(m: Str) -> List[Str] {
   if (m == "charAt" || m == "charCodeAt" || m == "codepoint_at"
       || m == "repeat") { return ["Int"] }
   if (m == "concat") { return ["@self"] }
-  if (m == "indexOf") { return ["@member"] }
+  if (m == "indexOf") { return ["@member", "Int"] }
   if (m == "split" || m == "join" || m == "startsWith"
       || m == "endsWith") { return ["Str"] }
   if (m == "div_trunc" || m == "div_floor" || m == "div_euclid" || m == "mod"
@@ -18172,13 +18412,34 @@ fn tk_bsig_params(m: Str) -> List[Str] {
 // `_BUILTIN_METHODS`: the declared arity, which is the row's parameter count.
 fn tk_builtin_arity(m: Str) -> Int { return tk_bsig_params(m).length() }
 
+// A `(min, max)` row (`_arity_ok`): `indexOf(v)` or `indexOf(v, from)`
+// (issue #3512) leaves its trailing start index out; every other row takes
+// exactly its parameter count.
+fn tk_builtin_arity_min(m: Str) -> Int {
+  return m == "indexOf" ? 1 : tk_builtin_arity(m)
+}
+
+// `_arity_text`: the arity as the refusal says it, `1` or `1 or 2`.
+fn tk_arity_text(m: Str) -> Str {
+  let lo = tk_builtin_arity_min(m)
+  let hi = tk_builtin_arity(m)
+  if (lo == hi) { return hi.to_str() }
+  var out = lo.to_str()
+  var k = lo + 1
+  while (k <= hi) {
+    out = out.concat(" or ").concat(k.to_str())
+    k = k + 1
+  }
+  return out
+}
+
 fn tk_sized_head(h: Str) -> Bool {
   return h == "Bytes" || h == "List" || h == "Str"
 }
 
 fn tk_family_pinned(f: Str) -> Bool {
-  return f == "List" || f == "Str" || f == "Int" || f == "Int32" || f == "Map"
-      || f == "Value"
+  return f == "List" || f == "Str" || f == "Bytes" || f == "Int" || f == "Int32"
+      || f == "Map" || f == "Value"
 }
 
 // The element/value parameter of a container receiver.
@@ -18267,6 +18528,13 @@ fn tk_builtin_check(method: Str, recv: Str, argTys: List[Str],
     return tk_no("TYPE",
       "builtin `".concat(method).concat("` needs a ").concat(fam)
         .concat(" receiver, got `").concat(tk_render(recv)).concat("`"))
+  }
+  // `indexOf(v, from)` (issue #3512) counts code points on a Str and elements
+  // on a List; a Bytes receiver has no such start index on any tier.
+  if (method == "indexOf" && argTys.length() == 2 && th0 == "Bytes") {
+    return tk_no("T1",
+      "builtin `indexOf` takes a start index only on a Str or List receiver, got `"
+        .concat(tk_render(recv)).concat("`"))
   }
   let specs = tk_bsig_params(method)
   var self_ = recv
@@ -18794,13 +19062,13 @@ fn tk_no_call() -> CallN { return { target: NullLit, args: [] } }
 // `_BUILTIN_METHODS`, sorted — the surface the refusal lists. Held byte-exact
 // against the reference by `tests/test_selfhost_lower.py`.
 fn tk_stdlib_surface() -> Str {
-  return "charAt, charCodeAt, checked_add, checked_div_euclid, "
+  return "bytes, charAt, charCodeAt, checked_add, checked_div_euclid, "
     .concat("checked_div_floor, checked_div_trunc, checked_mod, checked_mul, ")
     .concat("checked_sub, codepoint_at, concat, div_euclid, div_floor, ")
     .concat("div_trunc, endsWith, field, has, indexOf, is_alnum, is_alpha, ")
     .concat("is_digit, is_space, join, keys, length, list, lookup, mod, push, ")
     .concat("remove, repeat, set, size, slice, split, startsWith, str, ")
-    .concat("to_char, to_int, to_int32, to_str, trim")
+    .concat("text, to_char, to_int, to_int32, to_str, trim")
 }
 
 fn tk_divides_by(m: Str) -> Bool {
@@ -18848,10 +19116,10 @@ fn tk_low_method(c: CallN, env: List[Bind]) -> Str {
       .concat("refuses to lower the call as the builtin"))
   }
   if (!tk_low_stdlib_proven(recv)) { return "" }
-  let arity = tk_builtin_arity(f.name)
-  if (c.args.length() != arity) {
+  if (c.args.length() < tk_builtin_arity_min(f.name)
+      || c.args.length() > tk_builtin_arity(f.name)) {
     return tagged("TYPE", "builtin `".concat(f.name).concat("` takes ")
-      .concat(arity.to_str()).concat(" argument(s), ")
+      .concat(tk_arity_text(f.name)).concat(" argument(s), ")
       .concat(c.args.length().to_str()).concat(" given"))
   }
   if (tk_divides_by(f.name) && c.args.length() > 0
@@ -23653,6 +23921,14 @@ fn sg_primary(ts: List[Token], i: Int) -> SgR {
     if ((t.text == "endorse") && ((n == "[") || (n == "("))) { return sg_unk() }
     if ((t.text == "asset") && (n == "template")) { return sg_unk() }
     if ((t.text == "asset") && (n == "string")) { return sg_ok(i + 2) }
+    // issue #3611: a `decode`/`encode` form `expr_at` could not read is left
+    // unread rather than misread as a bare name
+    if ((t.text == "decode") && (n == "ident")) { return sg_unk() }
+    if ((t.text == "encode") && ((n == "ident") || (n == "{") || (n == "string")
+        || (n == "template") || (n == "int") || (n == "float")
+        || ((n == "kw") && contains(["true", "false", "config"], tkc(ts, i + 1).text)))) {
+      return sg_unk()
+    }
   }
   if (sg_name(ts, i)) {
     if (atk(ts, i + 1, "=>")) { return sg_arrow_body(ts, i + 2) }
@@ -26600,6 +26876,8 @@ fn taint_expr_mentions(e: Expr, bn: Str) -> Bool {
     Bad(_) => false,
     Bin(b) => taint_expr_mentions(b.l, bn) || taint_expr_mentions(b.r, bn),
     Un(u) => taint_expr_mentions(u.e, bn),
+    Decode(u) => taint_expr_mentions(u.e, bn),
+    Encode(u) => taint_expr_mentions(u.e, bn),
     Emit(u) => taint_expr_mentions(u.e, bn),
     Call(c) => taint_expr_mentions(c.target, bn)
               || taint_exprs_mention(c.args, 0, bn),
@@ -26665,6 +26943,8 @@ fn taint_witness_receiver(e: Expr, ds: List[TaintDecl]) -> Bool {
     Bin(b) => taint_witness_receiver(b.l, ds)
               || taint_witness_receiver(b.r, ds),
     Un(u) => taint_witness_receiver(u.e, ds),
+    Decode(u) => taint_witness_receiver(u.e, ds),
+    Encode(u) => taint_witness_receiver(u.e, ds),
     Emit(u) => taint_witness_receiver(u.e, ds),
     Call(c) => taint_call_receiver(c, ds)
                || taint_witness_receiver(c.target, ds)
@@ -29302,8 +29582,32 @@ fn cir_expr(e: Expr, sc: List[Bind], hostSc: List[Str], cx: CCtx) -> IrRes {
     OptField(f) => cir_opt_field(f, sc, hostSc, cx),
     OptCall(c)  => cir_opt_call(c, sc, hostSc, cx),
     Arrow(a)    => cir_arrow(a, sc, hostSc, cx),
+    // issue #3611: `decode T from v` reads its schema row as the fn path does;
+    // `encode v` is read where the producer knows the operand's type (a scope
+    // binder with a declared type), and refused elsewhere
+    Decode(u)   => cir_decode(u, sc, hostSc, cx),
+    Encode(u)   => cir_encode(u, sc, hostSc, cx),
     _           => mk_irres(false, ""),
   }
+}
+
+fn cir_decode(u: DecodeN, sc: List[Bind], hostSc: List[Str], cx: CCtx) -> IrRes {
+  let ty = alias_subst(u.ty, cx.al)
+  let schema = mget_str(cx.al, "@schema:".concat(ty))
+  if (schema == "") { return mk_irres(false, "") }
+  let ve = cir_expr(u.e, sc, hostSc, cx)
+  if (!ve.ok) { return ve }
+  return mk_irres(true, "{\"kind\": \"decode\", \"type\": ".concat(jstr(ty))
+    .concat(", \"schema\": ").concat(schema).concat(", \"value\": ").concat(ve.js).concat("}"))
+}
+
+fn cir_encode(u: UnN, sc: List[Bind], hostSc: List[Str], cx: CCtx) -> IrRes {
+  let ty = match u.e { Var(n) => alias_subst(scope_ty(sc, n), cx.al), _ => "" }
+  if (!codec_encodable(ty, cx.al) || codec_reads_secret(u.e, cx.al)) { return mk_irres(false, "") }
+  let ve = cir_expr(u.e, sc, hostSc, cx)
+  if (!ve.ok) { return ve }
+  return mk_irres(true, "{\"kind\": \"encode\", \"type\": ".concat(jstr(ty))
+    .concat(", \"value\": ").concat(ve.js).concat("}"))
 }
 
 // An arrow in a component position (issue #1844): `let g = (x: Int) => x + 1`
@@ -31060,6 +31364,8 @@ fn timer_expr_req(e: Expr, cx: CCtx) -> Bool {
     Bad(_)      => false,
     Bin(b)      => timer_expr_req(b.r, cx) || timer_expr_req(b.l, cx),
     Un(u)       => timer_expr_req(u.e, cx),
+    Decode(u) => timer_expr_req(u.e, cx),
+    Encode(u) => timer_expr_req(u.e, cx),
     Emit(u)     => timer_expr_req(u.e, cx),
     Call(c)     => timer_call_req(c.target, c.args, cx),
     Field(f)    => timer_expr_req(f.target, cx),
@@ -31973,6 +32279,8 @@ fn is_builtin_method(m: Str) -> Bool {
     || m == "join" || m == "repeat" || m == "startsWith" || m == "endsWith"
     || m == "is_alnum" || m == "is_digit" || m == "is_alpha" || m == "is_space"
     || m == "trim"
+    // The UTF-8 pair between text and bytes (issue #3540).
+    || m == "text" || m == "bytes"
     || m == "div_trunc" || m == "div_floor" || m == "div_euclid" || m == "mod"
     || m == "to_int" || m == "to_int32" || m == "checked_add" || m == "checked_sub"
     || m == "checked_mul" || m == "checked_div_trunc"
@@ -32014,6 +32322,9 @@ fn builtin_ret(method: Str, recvTy: Str) -> Str {
   if (method == "repeat") { return "Str" }
   // Both-ends whitespace strip over the is_space set (issue #3361).
   if (method == "trim") { return "Str" }
+  // The UTF-8 pair (issue #3540): `Bytes.text()` decodes, `Str.bytes()` encodes.
+  if (method == "text") { return "Str" }
+  if (method == "bytes") { return "Bytes" }
   if (method == "startsWith" || method == "endsWith" || method == "has") { return "Bool" }
   // `mod` is the named integer remainder that rides the same Int-family dispatch
   // as its `div_*` siblings (issue #549). Without it here `a.mod(b)` inferred as
@@ -32423,6 +32734,9 @@ fn infer(e: Expr, env: List[Bind]) -> Str {
     Bin(b)      => binop_ty(b.op, infer(b.l, env), infer(b.r, env)),
     Un(u)       => u.op == "!" ? "Bool"
                    : (u.op == "try" ? try_payload(infer(u.e, env)) : infer(u.e, env)),
+    // issue #3611: the reference's `infer_ast` ExprDecode/ExprEncode arms
+    Decode(u)   => "Result[".concat(u.ty).concat(", DecodeError]"),
+    Encode(u)   => "Any",
     Emit(u)     => "",
     Call(c)     => infer_call_ty(c, env),
     Field(f)    => infer_field(infer(f.target, env), f.name, env),
@@ -32735,6 +33049,8 @@ fn mt_in(e: Expr, sl: Map[Str, List[Int]], poly: List[Str], colored: List[Str],
     Bad(_)      => acc,
     Bin(b)      => mt_in(b.r, sl, poly, colored, mt_in(b.l, sl, poly, colored, acc)),
     Un(u)       => mt_in(u.e, sl, poly, colored, acc),
+    Decode(u) => mt_in(u.e, sl, poly, colored, acc),
+    Encode(u) => mt_in(u.e, sl, poly, colored, acc),
     Emit(u)     => mt_in(u.e, sl, poly, colored, acc),
     Call(c)     => mt_call(c.target, c.args, sl, poly, colored, acc),
     Field(f)    => mt_in(f.target, sl, poly, colored, acc),
@@ -34010,8 +34326,132 @@ fn lir_expr(e: Expr, env: List[Bind], al: Map[Str, Str]) -> Str {
     // parser now READS the form, so the argument list holding it has the right
     // arity, and the projection says plainly that it cannot lower it.
     Asset(_)    => "{\"kind\":\"bad\"}",
+    // issue #3611: `decode T from v` carries the `validated` boundary's schema
+    // for `T`, read off the `@schema:` row `codec_schema_rows` stamped into the
+    // alias map; a type with no row is one the reference refuses, so the node
+    // is `bad`. `encode v` carries the static type of `v`.
+    Decode(u)   => lir_decode(alias_subst(u.ty, al), u.e, env, al),
+    Encode(u)   => (!codec_encodable(infer(u.e, env), al) || codec_reads_secret(u.e, al))
+                   ? "{\"kind\":\"bad\"}"
+                   : "{\"kind\":\"encode\",\"type\":".concat(jstr(infer(u.e, env)))
+                       .concat(",\"value\":").concat(lir_expr(u.e, env, al)).concat("}"),
     Bad(m)      => "{\"kind\":\"bad\"}",
   }
+}
+
+fn lir_decode(ty: Str, v: Expr, env: List[Bind], al: Map[Str, Str]) -> Str {
+  let schema = mget_str(al, "@schema:".concat(ty))
+  if (schema == "") { return "{\"kind\":\"bad\"}" }
+  return "{\"kind\":\"decode\",\"type\":".concat(jstr(ty)).concat(",\"schema\":")
+    .concat(schema).concat(",\"value\":").concat(lir_expr(v, env, al)).concat("}")
+}
+
+// issue #3611: whether `encode` can write a value of type `ty`: the gate's
+// expressibility rule (`sc_expressible`), with each declared record or variant
+// read off the `@codec:<T>` row `codec_schema_rows` stamped for it. A type the
+// reference refuses (a secret, a non-Str map key, a Result, `Any`) is `bad`.
+fn codec_encodable(ty: Str, al: Map[Str, Str]) -> Bool {
+  if (ty == "") { return false }
+  if (sc_scalar(ty)) { return true }
+  let p = ty_parse(ty)
+  if (p.head == "List" && p.args.length() == 1) { return codec_encodable(p.args[0], al) }
+  if (p.head == "Opt" && p.args.length() == 1) {
+    return !sc_admits_null(p.args[0]) && codec_encodable(p.args[0], al)
+  }
+  if (p.head == "Map" && p.args.length() == 2) {
+    return p.args[0] == "Str" && codec_encodable(p.args[1], al)
+  }
+  return al.has("@codec:".concat(ty))
+}
+
+// issue #3611: does the `encode` operand read a name the module declares with a
+// `Secret` anywhere in its type (the `@secrets` row)? The reference refuses
+// such an operand (G-SECRET): the qualifier is erased from the binder's type by
+// lowering, so the declaration is the only trace of it.
+fn codec_reads_secret(e: Expr, al: Map[Str, Str]) -> Bool {
+  let row = mget_str(al, "@secrets")
+  if (row == "") { return false }
+  return reads_free(e, row.split(","), [])
+}
+
+// The names `codec_reads_secret` reads: every binder written `<name>: <type>`
+// whose type mentions `Secret[`, every fn or extern whose return type does, and
+// every `let`/`var` whose value (on its line) reads one of those. Module-wide,
+// so a name reused in another body is read as a secret too: that body's
+// `encode` lowers to `bad`, the refusing direction.
+fn codec_secret_names(ts: List[Token]) -> List[Str] {
+  var names: List[Str] = []
+  var k = 0
+  while (k + 2 < ts.length()) {
+    if (ts[k].kind == "ident" && ts[k + 1].kind == ":") {
+      let tr = type_at(ts, k + 2)
+      if (tr.ty.indexOf("Secret[") >= 0 && !contains(names, ts[k].text)) { names = names.push(ts[k].text) }
+    }
+    if (ts[k].text == "fn" && ts[k + 1].kind == "ident") {
+      var j = k + 2
+      while (j < ts.length() && ts[j].text != "->" && ts[j].kind != "{" && ts[j].kind != "=") { j += 1 }
+      if (j + 1 < ts.length() && ts[j].text == "->") {
+        let rt = type_at(ts, j + 1)
+        if (rt.ty.indexOf("Secret[") >= 0 && !contains(names, ts[k + 1].text)) { names = names.push(ts[k + 1].text) }
+      }
+    }
+    k += 1
+  }
+  if (names.length() == 0) { return names }
+  k = 0
+  while (k + 2 < ts.length()) {
+    if ((ts[k].text == "let" || ts[k].text == "var") && ts[k + 1].kind == "ident") {
+      var j = k + 2
+      var hit = false
+      while (j < ts.length() && ts[j].line == ts[k].line) {
+        if (ts[j].kind == "ident" && contains(names, ts[j].text)) { hit = true }
+        j += 1
+      }
+      if (hit && !contains(names, ts[k + 1].text)) { names = names.push(ts[k + 1].text) }
+    }
+    k += 1
+  }
+  return names
+}
+
+// issue #3611: one `@schema:<T>` row per `decode <T> from` target the module
+// spells, holding `type_schema.json_schema_for(T, validated=True)` for a `T`
+// the expressibility gate accepts (the reference refuses every other one at
+// compile time). Rows ride the alias map under a reserved `@` key, as the
+// assert renderer's `@srcfile` does, so `lir_expr` reads them with no new
+// parameter. A module that spells `encode` also gets an `@codec:<T>` row for
+// each declared type `encode` can write (`codec_encodable`). A module that
+// spells neither builds no schema table.
+fn codec_schema_rows(ts: List[Token], al: Map[Str, Str]) -> Map[Str, Str] {
+  var targets: List[Str] = []
+  var encodes = false
+  var k = 0
+  while (k + 1 < ts.length()) {
+    if (ts[k].kind == "ident" && ts[k].text == "decode" && ts[k + 1].kind == "ident") {
+      let tr = type_at(ts, k + 1)
+      if (tr.ty != "") { targets = targets.push(alias_subst(tr.ty, al)) }
+    }
+    if (ts[k].kind == "ident" && ts[k].text == "encode") { encodes = true }
+    k += 1
+  }
+  if (targets.length() == 0 && !encodes) { return al }
+  let env = schema_env(ts, 0, Map.empty(), al)
+  var out = al
+  // an `@codec:<T>` row for every declared record or variant `encode` can write,
+  // and the `@secrets` row `codec_reads_secret` reads
+  if (encodes) {
+    let secrets = codec_secret_names(ts)
+    if (secrets.length() > 0) { out = out.set("@secrets", secrets.join(",")) }
+    for (nm of env.keys()) {
+      if (sc_expressible(nm, env, [])) { out = out.set("@codec:".concat(nm), "1") }
+    }
+  }
+  for (t of targets) {
+    if (!out.has("@schema:".concat(t)) && sc_expressible(t, env, [])) {
+      out = out.set("@schema:".concat(t), sc_json(t, env, []))
+    }
+  }
+  return out
 }
 
 // ---------------------------------------------------------------- stmt lowering
@@ -35484,6 +35924,41 @@ fn split_and_chain(e: Expr) -> List[Expr] {
   }
 }
 
+// issue #3513: the step(s) of the `assert` at token `at`, whose expression `e`
+// ends before `hi`: one step per top-level `&&` operand, so a failure reports
+// the first false operand with its values (the reference's `_assert_steps`).
+// Every step keeps the statement's line and whole source text; a split step
+// adds the text of its own operand (the reference's `_and_operand_spans`), so
+// the failure shows the chain and names the operand that was false. `sp` is
+// what the caller's JSON puts after `:` and `,`: "" in a fn or plain test
+// body, " " in a lifecycle body.
+fn lir_assert_steps(ts: List[Token], at: Int, hi: Int, e: Expr, env: List[Bind],
+                    al: Map[Str, Str], sp: Str) -> Str {
+  let t = tkc(ts, at)
+  let ops = split_and_chain(e)
+  let spans = and_spans(ts, e, at + 1, hi)
+  let named = ops.length() > 1 && spans.length() == 2 * ops.length()
+  let c = ":".concat(sp)
+  let n = ",".concat(sp)
+  let tail = n.concat("\"file\"").concat(c).concat(jstr(t.file))
+    .concat(n).concat("\"line\"").concat(c).concat(t.line.to_str())
+    .concat(n).concat("\"source\"").concat(c).concat(jstr(span_text(ts, at + 1, hi)))
+  var js = ""
+  var k = 0
+  while (k < ops.length()) {
+    var one = "{\"step\"".concat(c).concat("\"assert\"").concat(n).concat("\"expr\"").concat(c)
+      .concat(lir_expr(ops[k], env, al)).concat(tail)
+    if (named) {
+      one = one.concat(n).concat("\"operand\"").concat(c)
+        .concat(jstr(span_text(ts, spans[2 * k], spans[2 * k + 1])))
+    }
+    one = one.concat("}")
+    js = js == "" ? one : js.concat(n).concat(one)
+    k += 1
+  }
+  return js
+}
+
 fn lir_one_stmt(ts: List[Token], i: Int, hi: Int, env: List[Bind],
                 muts: List[Str], ret: Str, marks: Map[Str, Int],
                 births: Map[Str, Str], al: Map[Str, Str]) -> StmtOne {
@@ -35600,27 +36075,7 @@ fn lir_one_stmt(ts: List[Token], i: Int, hi: Int, env: List[Bind],
   if (t.kind == "kw" && t.text == "assert") {
     let r = expr_at(ts, i + 1)
     if (is_bad(r.e) || r.i <= i + 1) { return mk_one("", env, muts, hi) }
-    // issue #3513: one assert step per top-level `&&` operand, so a failure
-    // reports the first false operand with its values (the reference's
-    // `_split_and_chain`). Each operand step carries the file and that
-    // operand's own line and source text (the reference's
-    // `_and_operand_spans`), so the failure names the operand that was false.
-    let ops = split_and_chain(r.e)
-    let spans = and_spans(ts, r.e, i + 1, r.i)
-    let split = ops.length() > 1 && spans.length() == 2 * ops.length()
-    var js = ""
-    var k = 0
-    while (k < ops.length()) {
-      let op_lo = split ? spans[2 * k] : i + 1
-      let op_hi = split ? spans[2 * k + 1] : r.i
-      let one = "{\"step\":\"assert\",\"expr\":".concat(lir_expr(ops[k], env, al))
-        .concat(",\"file\":").concat(jstr(t.file))
-        .concat(",\"line\":").concat((split ? tkc(ts, op_lo).line : t.line).to_str())
-        .concat(",\"source\":").concat(jstr(span_text(ts, op_lo, op_hi))).concat("}")
-      js = js == "" ? one : js.concat(",").concat(one)
-      k += 1
-    }
-    return mk_one(js, env, muts, r.i)
+    return mk_one(lir_assert_steps(ts, i, r.i, r.e, env, al, ""), env, muts, r.i)
   }
   // item 379 / 391: bare loop control. Additive step kinds, no payload but a
   // `line` for diagnostics (the reference `_lower_pure_stmt` carries `line` on
@@ -37574,12 +38029,7 @@ fn lir_life_step(ts: List[Token], i: Int, hi: Int, env: List[Bind],
     }
     let r = expr_at(ts, i + 1)
     if (is_bad(r.e) || r.i <= i + 1) { return life_fail(env) }
-    let js = "{\"step\": \"assert\", \"expr\": "
-      .concat(lir_expr(r.e, env, al))
-      .concat(", \"file\": ").concat(jstr(t.file))
-      .concat(", \"line\": ").concat(t.line.to_str())
-      .concat(", \"source\": ").concat(jstr(span_text(ts, i + 1, r.i))).concat("}")
-    return life_step(js, r.i, env)
+    return life_step(lir_assert_steps(ts, i, r.i, r.e, env, al, " "), r.i, env)
   }
   return life_fail(env)
 }
@@ -37973,7 +38423,7 @@ pub fn lower_to_ir_refs_at(src: Str, fname: Str, rows: List[Str]) -> Str {
   // reads them off the `al` every statement renderer already takes, without
   // widening a signature. Built on `plan.al` so the `@mono:` redirect rows
   // `mono_plan` stamps into it survive.
-  let alx = plan.al.set("@srcfile", fname).set("@srclines", src)
+  let alx = codec_schema_rows(ts, plan.al.set("@srcfile", fname).set("@srclines", src))
   // Issue #2945: the body environment a module `fn` is lowered under types a
   // sibling `fn` through `case_binds` but had no row for an `extern`, so a call
   // to one lowered as unknown. The extern rows join the callable table here,
@@ -37983,7 +38433,10 @@ pub fn lower_to_ir_refs_at(src: Str, fname: Str, rows: List[Str]) -> Str {
   // are added.
   let fnty = extern_callable_binds(
     ts, plan.al, plan.origins.length() == 0 ? [] : module_callable_fnty(ts, plan.al))
-  let a = ir_walk(ts, 0, mk_iracc("", "", false, false, plan.colored, slots), fname, al, src_text(src))
+  // issue #3611: the component reader reads the same `@schema:`/`@codec:` rows
+  // (a module that spells neither `decode` nor `encode` gets `al` unchanged)
+  let a = ir_walk(ts, 0, mk_iracc("", "", false, false, plan.colored, slots), fname,
+                  codec_schema_rows(ts, al), src_text(src))
   let ver = a.v3 ? "3" : (a.v2 ? "2" : "1")
   let fo = fns_walk(ts, 0, "", return_only_rows(ts, case_binds(ts, plan.al), plan.al), plan.colored, own_program_summary(ts),
                     alx, plan.monos, plan.origins, fnty, Map.empty())
@@ -41139,6 +41592,12 @@ test "lower_to_ir keeps both fns around a one-line named test block" {
     == """{"ir_version": 3, "services": {}, "components": [], "functions": [{"name":"one","params":[],"returns":"Int","public":false,"body":[{"step":"return","expr":{"kind":"lit","value":1}}]},{"name":"two","params":[],"returns":"Int","public":false,"body":[{"step":"return","expr":{"kind":"lit","value":2}}]}], "tests": [{"name": "t", "body": [{"step":"assert","expr":{"kind":"bin","op":"==","left":{"kind":"call","callee":{"kind":"var","name":"one"},"args":[]},"right":{"kind":"lit","value":1}},"file":"<string>","line":1,"source":"one() == 1"}]}]}"""
 }
 
+test "lower_to_ir leaves a single assert one step with no operand key" {
+  let ir = lower_to_ir("test \"t\" { assert 1 == 2 }")
+  assert ir.indexOf("\"line\":1,\"source\":\"1 == 2\"}") != 0 - 1
+  assert ir.indexOf("\"operand\"") == 0 - 1
+}
+
 test "lower_to_ir lowers a config read in a provide method (component spine)" {
   assert lower_to_ir("""service Conf { fn get() -> Str } component S provides conf: Conf { config { name: Str } provide conf { fn get() = config.name } }""")
     == """{"ir_version": 1, "services": {"Conf": {"methods": {"get": {"params": [], "returns": "Str", "emission": false}}}}, "components": [{"name": "S", "source": "<string>", "config": [{"name": "name", "type": "Str", "default": null}], "requires": {}, "provides": {"conf": "Conf"}, "body": [{"step": "provide", "name": "conf", "service": "Conf", "methods": [{"name": "get", "params": [], "body": [{"step": "return", "expr": {"kind": "config", "field": "name"}}]}]}]}]}"""
@@ -41193,15 +41652,17 @@ test "lower_to_ir renames a predeclared parameter in the signature (issue #1633)
     == "{\"ir_version\": 3, \"services\": {}, \"components\": [], \"functions\": [{\"name\":\"f\",\"params\":[{\"name\": \"len_\", \"type\": \"Int\"}, {\"name\": \"error\", \"type\": \"Int\"}],\"returns\":\"Int\",\"public\":false,\"body\":[{\"step\":\"return\",\"expr\":{\"kind\":\"bin\",\"op\":\"+\",\"left\":{\"kind\":\"var\",\"name\":\"len_\"},\"right\":{\"kind\":\"var\",\"name\":\"error\"},\"operands\":\"Int\"}}]}]}"
 }
 
-test "lower_to_ir splits an assert `&&` chain, each step quoting its own operand" {
-  // issue #3513: one step per top-level operand, each with that operand's
-  // start line and span text, as the reference's `_and_operand_spans` does
+test "lower_to_ir splits an assert `&&` chain, each step naming its own operand" {
+  // issue #3513: one step per top-level operand; each keeps the statement's
+  // line and whole text and adds its own operand's span text, as the
+  // reference's `_assert_steps` does
   let ir = lower_to_ir("""fn one() -> Int { return 1 }
 test "t" { assert (one() == 1 && true) &&
   one() == 2 }""")
-  assert ir.indexOf("\"line\":2,\"source\":\"one() == 1\"") != 0 - 1
-  assert ir.indexOf("\"line\":2,\"source\":\"true\"") != 0 - 1
-  assert ir.indexOf("\"line\":3,\"source\":\"one() == 2\"") != 0 - 1
+  let head = "\"line\":2,\"source\":\"(one() == 1 && true) && one() == 2\",\"operand\":"
+  assert ir.indexOf(head.concat("\"one() == 1\"}")) != 0 - 1
+  assert ir.indexOf(head.concat("\"true\"}")) != 0 - 1
+  assert ir.indexOf(head.concat("\"one() == 2\"}")) != 0 - 1
   assert ir.indexOf("&&\\n") == 0 - 1
 }
 
