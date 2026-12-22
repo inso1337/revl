@@ -679,14 +679,14 @@ type Ctx = {
   // empty in every other body
   rt: Map[Str, Str],
   // the local `let`s bound to an arrow (`_V3Ctx.arrows`)
-  arrows: Map[Str, Arrow],
+  arrows: Map[Str, LocalArrow],
   // keys of `rn` whose argument has to run: `true` once only, `false` may
   // repeat but not be left out (`inline_arrow`)
   held: Map[Str, Bool]
 }
 // A local arrow: its node and, per captured `var`, its snapshot local.
-type Arrow = { arrow: Any, captures: Map[Str, Str] }
-fn arrow_of(arrow: Any, captures: Map[Str, Str]) -> Arrow {
+type LocalArrow = { arrow: Any, captures: Map[Str, Str] }
+fn arrow_of(arrow: Any, captures: Map[Str, Str]) -> LocalArrow {
   return { arrow: arrow, captures: captures }
 }
 // A rendered expression: its text AND the running match-temp counter.
@@ -695,7 +695,7 @@ type Rendered = { text: Str, counter: Int }
 type Sout = { lines: List[Str], counter: Int }
 // Fn-body lines and the state they leave: the match counter, the
 // destructure index (`_V3Ctx._gensym_counter`) and the arrows in scope.
-type Body = { lines: List[Str], counter: Int, gensym: Int, arrows: Map[Str, Arrow] }
+type Body = { lines: List[Str], counter: Int, gensym: Int, arrows: Map[Str, LocalArrow] }
 fn body_of(lines: List[Str], counter: Int, gensym: Int, ctx: Ctx) -> Body {
   return { lines: lines, counter: counter, gensym: gensym, arrows: ctx.arrows }
 }
@@ -1234,7 +1234,7 @@ fn calls_arrow(callee: Any, ctx: Ctx) -> Bool {
   let ck = node_kind(callee)
   return ck == "arrow" || (ck == "var" && ctx.arrows.has(value_str(value_field(callee, "name"))))
 }
-fn arrow_callee(callee: Any, ctx: Ctx) -> Arrow {
+fn arrow_callee(callee: Any, ctx: Ctx) -> LocalArrow {
   let none: Map[Str, Str] = Map.empty()
   return match ctx.arrows.lookup(value_str(value_field(callee, "name"))) {
     Some(b) => b,
@@ -1391,7 +1391,7 @@ fn scope_leak(node: Any, bound: List[Str], rn: Map[Str, Str]) -> Str {
 // argument (keyed by the MANGLED name, as in the reference) and each captured
 // `var` to its snapshot. `bound` is false for a literal applied on the spot.
 // The checker refuses a wrong arity, so that guard has no counterpart.
-fn inline_arrow(b: Arrow, bound: Bool, arg_nodes: List[Any], args: List[Str], ctx: Ctx, counter: Int) -> Rendered {
+fn inline_arrow(b: LocalArrow, bound: Bool, arg_nodes: List[Any], args: List[Str], ctx: Ctx, counter: Int) -> Rendered {
   let body = value_field(b.arrow, "body")
   let params = value_list(value_field(b.arrow, "params"))
   // The reference's refusals, in its order. It renders every argument, read
@@ -2963,7 +2963,7 @@ fn set_rt(ctx: Ctx, rt: Map[Str, Str]) -> Ctx {
            arrows: ctx.arrows, held: ctx.held }
 }
 
-fn set_arrows(ctx: Ctx, arrows: Map[Str, Arrow]) -> Ctx {
+fn set_arrows(ctx: Ctx, arrows: Map[Str, LocalArrow]) -> Ctx {
   return { fns: ctx.fns, ca: ctx.ca, cp: ctx.cp, rbf: ctx.rbf, vcases: ctx.vcases, rfields: ctx.rfields, rn: ctx.rn, tys: ctx.tys,
            gen: ctx.gen, gfns: ctx.gfns, pn: ctx.pn, pt: ctx.pt, fret: ctx.fret, gx: ctx.gx, rt: ctx.rt,
            arrows: arrows, held: ctx.held }

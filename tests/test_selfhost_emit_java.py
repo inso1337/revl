@@ -406,6 +406,13 @@ def test_selfhosted_emitter_output_scaffold(emitted):
     assert src.endswith("}\n")
 
 
+def test_the_compiler_entry_still_compiles_with_the_java_emitter():
+    """selfhost/compile.rvl uses both parser.rvl (its `Arrow` variant) and
+    emit_java.rvl; a type of the same name in the emitter is a duplicate name
+    across the `use` edge and compile.rvl stops compiling."""
+    compile_files([str(ROOT / "selfhost" / "compile.rvl")])
+
+
 def test_selfhosted_emitter_in_file_tests_pass(emitted):
     """The .rvl file's own `test` blocks run under the python backend."""
     tests = emitted.get("REVL_TESTS")
