@@ -1786,15 +1786,83 @@ fn parse_operation(token: &str) -> Option<Sig<'_>> {
     })
 }
 
-/// `@Name = <declaration>`: a type row. Only its outline is checked here; a
-/// row the fold cannot read is refused by the fold.
-fn is_type_row(row: &str) -> bool {
-    match row.strip_prefix('@') {
-        Some(body) => match body.split_once(" = ") {
-            Some((head, _)) => {
-                let name = head.split('[').next().unwrap_or("");
-                is_wire_name(name)
+/// The parts of `text` between its top-level commas, trimmed. Bracket and
+/// paren depth are counted, so `Map[Str, Int]` and `(Int, Str) -> Int` each
+/// stay one part.
+fn top_level_parts(text: &str) -> Vec<&str> {
+    let mut out: Vec<&str> = Vec::new();
+    let mut depth: i32 = 0;
+    let mut start = 0;
+    for (i, c) in text.char_indices() {
+        match c {
+            '[' | '(' => depth += 1,
+            ']' | ')' => depth -= 1,
+            ',' if depth == 0 => {
+                out.push(text[start..i].trim_matches(' '));
+                start = i + 1;
             }
+            _ => {}
+        }
+    }
+    out.push(text[start..].trim_matches(' '));
+    out
+}
+
+/// `@Name = <declaration>`: a type row, held to the shape the fold's own
+/// reader (`ho_type_row` in `selfhost/lower.rvl`) accepts, and to nothing
+/// looser: a row the fold refuses is a row this surface cannot read either.
+fn is_type_row(row: &str) -> bool {
+    let Some(body) = row.strip_prefix('@') else {
+        return false;
+    };
+    let Some((head, rhs)) = body.split_once(" = ") else {
+        return false;
+    };
+    let name = match head.split_once('[') {
+        Some((name, params)) => {
+            let Some(params) = params.strip_suffix(']') else {
+                return false;
+            };
+            if !params.split(',').all(|p| is_wire_name(p.trim_matches(' '))) {
+                return false;
+            }
+            name
+        }
+        None => head,
+    };
+    if !is_wire_name(name) {
+        return false;
+    }
+    if let Some(fields) = rhs.strip_prefix('{') {
+        let Some(fields) = fields.strip_suffix('}') else {
+            return false;
+        };
+        if fields.trim_matches(' ').is_empty() {
+            return true;
+        }
+        return top_level_parts(fields).iter().all(|field| match field.split_once(':') {
+            Some((label, ty)) => is_wire_name(label) && !ty.trim_matches(' ').is_empty(),
+            None => false,
+        });
+    }
+    if rhs.is_empty() {
+        return true;
+    }
+    rhs.split(" | ").all(|case| match case.split_once('(') {
+        Some((cname, payload)) => {
+            is_wire_name(cname) && payload.len() > 1 && payload.ends_with(')')
+        }
+        None => is_wire_name(case),
+    })
+}
+
+/// `!types` or `!types,X,Y`: the header of the type rows, with the names of
+/// the declarations the wire leaves out.
+fn is_types_header(row: &str) -> bool {
+    match row.strip_prefix("!types") {
+        Some("") => true,
+        Some(rest) => match rest.strip_prefix(',') {
+            Some(names) => names.split(',').all(is_wire_name),
             None => false,
         },
         None => false,
@@ -1820,7 +1888,7 @@ fn manifest_shape(manifest: &str) -> Option<Running<'_>> {
             services = Some(Vec::new());
             continue;
         }
-        if row == "!types" || row.starts_with("!types,") || is_type_row(row) {
+        if is_types_header(row) || is_type_row(row) {
             // The declarations a handoff row's type is written against, and
             // their header. The fold reads them when it compares a hand-off;
             // this surface counts them as nothing, as it counts the handoff
@@ -2225,9 +2293,21 @@ mod tests {
             "Kv/store/;Kv=store:List[G[V]];!types,Other,More;@G[T] = {v: T};@V = A(Int) | B"
         )
         .is_some());
-        // a row that only starts like one is still a row this surface cannot read
+        assert!(certify_into(
+            "",
+            "Kv/store/;Kv=store:St;!types;@St = {f: (Int, Str) -> Int, m: Map[Str, Int]};@E = "
+        )
+        .is_some());
+        // a row that only starts like one, or one the fold's reader refuses, is
+        // still a row this surface cannot read
         for wire in ["Kv/store/;Kv=store:St;!typesX", "Kv/store/;Kv=store:St;!types;@St",
-                     "Kv/store/;Kv=store:St;!types;@ = {a: Int}"] {
+                     "Kv/store/;Kv=store:St;!types;@ = {a: Int}",
+                     "Kv/store/;Kv=store:St;!types,X,1y", "Kv/store/;Kv=store:St;!types,",
+                     "Kv/store/;Kv=store:St;!types;@St = {a",
+                     "Kv/store/;Kv=store:St;!types;@St = {a}",
+                     "Kv/store/;Kv=store:St;!types;@V = 1x",
+                     "Kv/store/;Kv=store:St;!types;@V = A()",
+                     "Kv/store/;Kv=store:St;!types;@St[1] = {a: Int}"] {
             assert!(certify_into("", wire).is_none(), "must not certify into {:?}", wire);
         }
     }
