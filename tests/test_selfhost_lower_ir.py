@@ -736,6 +736,45 @@ def test_native_ir_stamps_expected_on_a_component_let(lower_to_ir):
     assert native["components"] == reference["components"]
 
 
+def test_native_ir_pins_a_block_arm_let_as_the_reference(lower_to_ir):
+    """An annotated `let` in a component block arm (`_lower_component_block_arm`)
+    takes the generic-record pin and nothing else: `{ v: z }` at `Bx[Int]`, at
+    `Bx[List[Int]]` and at the alias `B` carries `expected`, while an empty list
+    at `List[Int]` does not. The binding holds the annotation with its alias
+    resolved, so `mm[k] + 1` over `let mm: M = m` stamps `operands`."""
+    head = (
+        "type Sw = On | Off(Int)\n"
+        "type M = Map[Str, Int]\n"
+        "type Bx[T] = { v: T }\n"
+        "type B = Bx[Int]\n"
+        "service Dup { fn dup(k: Str, s: Sw) -> Int }\n"
+        "component D provides dup: Dup {\n"
+        "  provide dup {\n"
+        "    fn dup(k, s) {\n"
+        "      var m: Map[Str, Int] = Map.empty()\n"
+    )
+    arms = {
+        "Bx[Int]": "let b: Bx[Int] = { v: z }\n b.v",
+        "Bx[List[Int]]": "let b: Bx[List[Int]] = { v: [z] }\n b.v[0]",
+        "B": "let b: B = { v: z }\n b.v",
+        "List[Int]": "let e: List[Int] = []\n z + e.length()",
+        "M": "let mm: M = m\n mm[k] + 1",
+    }
+    pins = {"Bx[Int]": "Bx[Int]", "Bx[List[Int]]": "Bx[List[Int]]",
+            "B": "Bx[Int]", "List[Int]": None, "M": None}
+    for ty, arm in arms.items():
+        source = (head + "      return match s { Off(z) => { " + arm
+                  + " }, _ => 0 }\n    }\n  }\n}\n")
+        reference = compile_source(source)
+        native = json.loads(lower_to_ir(source))
+        do = reference["components"][0]["body"][0]["methods"][0]["body"][1]
+        do = do["expr"]["arms"][0]["body"]
+        assert do["stmts"][0]["value"].get("expected") == pins[ty], ty
+        if ty == "M":
+            assert do["tail"]["operands"] == "Int"
+        assert native["components"] == reference["components"], ty
+
+
 @pytest.mark.parametrize("source", [
     "fn caller(x: Int) -> Int { let f = later return f(x) + 1 }\n"
     "pub fn later(x: Int) -> Int { return x }\n",
