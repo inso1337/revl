@@ -36,6 +36,7 @@ CASES = ROOT / "docs" / "census-artifact" / "cases" / "selfhost"
 # The census bucket of each self-host source, as the committed record has it.
 # A change here is a change in what the gate says about the file.
 BUCKETS = {
+    "audit_bounds.rvl": ["refuse-out-of-slice/BAD"],
     "checker.rvl": ["frontier-declined"],
     # Re-recorded by d49c0af: the frontier scan sees 1035 items at one bracket
     # level (bound 1024), so it declines the file before admission. The file is
@@ -69,10 +70,17 @@ BUCKETS = {
     "emit_ts_core.rvl": ["refuse-out-of-slice/BAD"],
     "emit_ts_temporal.rvl": ["refuse-out-of-slice/BAD"],
     "emit_wasm.rvl": ["refuse-out-of-slice/BAD"],
+    "emit_wasm_canonical.rvl": ["refuse-out-of-slice/BAD"],
+    "export_area.rvl": ["no-objection-out-of-slice"],
+    # The printable table (`nonprintable_ranges`) is 1424 integers in one list
+    # literal, over the frontier scan's bound of 1024 items at one level.
+    "hostref.rvl": ["frontier-declined"],
     "lexer.rvl": ["agree-admit"],
     "lower.rvl": ["frontier-declined"],
     "parser.rvl": ["no-objection-out-of-slice"],
+    "schema.rvl": ["refuse-out-of-slice/BAD"],
     "types.rvl": ["no-objection-out-of-slice"],
+    "unit_cache.rvl": ["refuse-out-of-slice/BAD"],
 }
 
 # Files larger than `MAX_SOURCE_BYTES` today. lower.rvl is the gate crate's own
