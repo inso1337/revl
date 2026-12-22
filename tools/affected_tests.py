@@ -1663,9 +1663,9 @@ def select(changed, root) -> dict:
             return _full(f"unmapped source path {f} -> full")
 
         # --- tools/*.py ----------------------------------------------------- #
-        if f == "tools/affected_tests.py":
+        if f in ("tools/affected_tests.py", "tools/selfhost_oracle_tests.json"):
             pytest_nodes.add("tests/test_affected_tests.py")
-            reasons.append("tools/affected_tests.py (selector self-test)")
+            reasons.append(f"{f} (selector self-test)")
             continue
         if f in ("tools/pre_pr.sh", "tools/pre_pr_merge_ref.py"):
             pytest_nodes.add("tests/test_pre_pr_merge_ref_2848.py")

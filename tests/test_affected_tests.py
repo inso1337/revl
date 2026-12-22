@@ -2049,3 +2049,15 @@ def test_the_corpus_inputs_are_empty_without_a_workflow_and_keep_a_deleted_test(
         "      - run: pytest tests/test_gone.py\n", encoding="utf-8")
     assert at.ci_backend_corpus_inputs(tmp_path) == frozenset(
         {"tests/test_gone.py"})
+
+
+def test_a_change_to_the_oracle_data_file_selects_only_the_selector_test(tmp_path):
+    """A new self-host row edits tools/selfhost_oracle_tests.json; that must not
+    cost the full gate (it used to select only this test, as an edit to
+    tools/affected_tests.py does)."""
+    from tools.affected_tests import select
+
+    root = Path(__file__).resolve().parent.parent
+    plan = select(["tools/selfhost_oracle_tests.json"], root)
+    assert not plan.get("full"), plan
+    assert plan["pytest"] == ["tests/test_affected_tests.py"], plan
