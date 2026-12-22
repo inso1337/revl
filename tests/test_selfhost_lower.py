@@ -7612,20 +7612,38 @@ def test_handoff_over_an_unchanged_declaration_brought_in_by_use(
     assert admit_ambient(text, wire) == _h_undecided("E1")
 
 
-def test_handoff_builtin_shape_beside_a_use_list_is_still_compared(
+def test_handoff_builtin_shape_beside_any_use_is_not_compared(
         admit_ambient, tmp_path):
+    """A `use` opens a module that may declare any name, so beside one even a
+    builtin spelling is not compared, with a list or without."""
     text = _h_comp("Store", "Str", extra=_H_USE)
     wire, ref = _ref_ambient_files(
         tmp_path, {"m.rvl": text, "t.rvl": _H_T1},
         {"m.rvl": text, "t.rvl": _H_T1})
     assert ref == ""
-    assert admit_ambient(text, wire) == ""
-    # a `use` with no list names nothing the gate can rule out
+    assert admit_ambient(text, wire) == _h_undecided("Str")
     bare = _h_comp("Store", "Str", extra='use "./t.rvl"\n')
     assert admit_ambient(bare, wire) == _h_undecided("Str")
-    # and a list may bind a builtin type's name
     named = _h_comp("Store", "Str", extra='use "./t.rvl" { E1 as Str }\n')
     assert admit_ambient(named, wire) == _h_undecided("Str")
+
+
+@pytest.mark.parametrize("builtin,decl", [
+    ("Int", "pub type Int = { q: Float }\n"),
+    ("Str", "pub type Str = { q: Float }\n"),
+])
+def test_handoff_over_a_builtin_name_a_used_module_declares(
+        admit_ambient, tmp_path, builtin, decl):
+    """The module a `use` opens declares a type under a builtin name, which
+    the list does not mention. The reference refuses; the gate does not
+    compare."""
+    shape = f"List[{builtin}]"
+    incoming = _h_comp("Store", shape, extra=_H_USE)
+    wire, ref = _ref_ambient_files(
+        tmp_path, {"m.rvl": _h_comp("Store", shape)},
+        {"m.rvl": incoming, "t.rvl": _H_T1 + decl})
+    assert ref.startswith("G2|state hand-off on `db` differs"), ref
+    assert admit_ambient(incoming, wire) == _h_undecided("List")
 
 
 def test_handoff_difference_through_a_declaration_the_wire_leaves_out(

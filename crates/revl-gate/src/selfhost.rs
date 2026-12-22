@@ -27545,17 +27545,7 @@ fn ho_event_names(ts: &[Token]) -> Vec<String> {
             out.push(tkc(ts, (i).checked_add(1i64).expect("revl: Int overflow")).text);
         }
         if atw(ts, i, "use") {
-            if atk(ts, (i).checked_add(2i64).expect("revl: Int overflow"), "{") {
-                let mut j = (i).checked_add(3i64).expect("revl: Int overflow");
-                while (((j < ts.revl_length()) && (!atk(ts, j.clone(), "}"))) && (!atk(ts, j.clone(), "eof"))) {
-                    if atk(ts, j.clone(), "ident") {
-                        out.push(tkc(ts, j.clone()).text);
-                    }
-                    j = (j).checked_add(1i64).expect("revl: Int overflow");
-                }
-            } else {
-                out.push(String::from("*"));
-            }
+            out.push(String::from("*"));
         }
         i = (i).checked_add(1i64).expect("revl: Int overflow");
     }
@@ -27567,10 +27557,17 @@ fn ho_shared_nominal(accepted: &str, exported: &str, evs: &[String]) -> String {
     let en = ho_names(exported);
     let mut i = 0i64;
     while (i < an.revl_length()) {
-        if (contains__m2(&en, &(an)[(i) as usize]) && (((!is_builtin_type_name(&(an)[(i) as usize])) || contains__m2(evs, &(an)[(i) as usize])) || contains__m2(evs, "*"))) {
+        if (contains__m2(&en, &(an)[(i) as usize]) && (!is_builtin_type_name(&(an)[(i) as usize]))) {
             return (an)[(i) as usize].clone();
         }
         i = (i).checked_add(1i64).expect("revl: Int overflow");
+    }
+    let mut k = 0i64;
+    while (k < an.revl_length()) {
+        if (contains__m2(&en, &(an)[(k) as usize]) && (contains__m2(evs, &(an)[(k) as usize]) || contains__m2(evs, "*"))) {
+            return (an)[(k) as usize].clone();
+        }
+        k = (k).checked_add(1i64).expect("revl: Int overflow");
     }
     return String::from("");
 }

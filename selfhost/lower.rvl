@@ -26503,25 +26503,18 @@ fn ho_text_complete(ts: List[Token]) -> Bool {
   return true
 }
 
-// The names the incoming text declares outside a `type` declaration: with
-// `event`, or by a `use` list (`use "m.rvl" { A, B as C }`, every name in the
-// braces). Such a name may be any name, a builtin type's included. A `use`
-// with no list brings in names this gate cannot enumerate, which is entered
-// as "*": every name is then one the incoming text may declare.
+// The names the incoming text declares outside a `type` declaration. An
+// `event` names its record, and that may be any name, a builtin type's
+// included. A `use` is entered as "*", with or without a list: the module it
+// opens may declare any name, a builtin type's included, and a listed
+// declaration brings the ones it is written in terms of with it. Every name
+// is then one the incoming text may declare.
 fn ho_event_names(ts: List[Token]) -> List[Str] {
   var out: List[Str] = []
   var i = 0
   while (i < ts.length()) {
     if (at_event(ts, i)) { out = out.push(tkc(ts, i + 1).text) }
-    if (atw(ts, i, "use")) {
-      if (atk(ts, i + 2, "{")) {
-        var j = i + 3
-        while (j < ts.length() && !atk(ts, j, "}") && !atk(ts, j, "eof")) {
-          if (atk(ts, j, "ident")) { out = out.push(tkc(ts, j).text) }
-          j += 1
-        }
-      } else { out = out.push("*") }
-    }
+    if (atw(ts, i, "use")) { out = out.push("*") }
     i += 1
   }
   return out
@@ -26536,14 +26529,18 @@ fn ho_event_names(ts: List[Token]) -> List[Str] {
 fn ho_shared_nominal(accepted: Str, exported: Str, evs: List[Str]) -> Str {
   let an = ho_names(accepted)
   let en = ho_names(exported)
+  // a name that is no builtin type is named first: it is the one a reader
+  // will look for
   var i = 0
   while (i < an.length()) {
-    if (contains(en, an[i])
-        && (!is_builtin_type_name(an[i]) || contains(evs, an[i])
-            || contains(evs, "*"))) {
-      return an[i]
-    }
+    if (contains(en, an[i]) && !is_builtin_type_name(an[i])) { return an[i] }
     i += 1
+  }
+  var k = 0
+  while (k < an.length()) {
+    if (contains(en, an[k])
+        && (contains(evs, an[k]) || contains(evs, "*"))) { return an[k] }
+    k += 1
   }
   return ""
 }
