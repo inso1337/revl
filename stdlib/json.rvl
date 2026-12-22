@@ -439,29 +439,42 @@ pub extern pure fn json_parse(s: Str) -> Any
     // fits an int64, else a Float: the split py's `json.loads` makes. A plain
     // Unmarshal would make every number a float64, so `value_kind` would read
     // "float" and `value_int` 0 for an IR integer.
-    var revlNums func(x any) any
-    revlNums = func(x any) any {
+    // A number outside the Float range (`1e400`, an integer too long for a
+    // float64) is refused, as on every tier (#3465).
+    var revlNums func(x any) (any, error)
+    revlNums = func(x any) (any, error) {
         switch t := x.(type) {
         case json.Number:
             if !strings.ContainsAny(string(t), ".eE") {
                 if n, err := t.Int64(); err == nil {
-                    return n
+                    return n, nil
                 }
             }
-            f, _ := t.Float64()
-            return f
+            f, err := t.Float64()
+            if err != nil {
+                return nil, errors.New("json_parse: " + string(t) + " is outside the Float range")
+            }
+            return f, nil
         case []any:
             for i := range t {
-                t[i] = revlNums(t[i])
+                e, err := revlNums(t[i])
+                if err != nil {
+                    return nil, err
+                }
+                t[i] = e
             }
-            return t
+            return t, nil
         case map[string]any:
             for k := range t {
-                t[k] = revlNums(t[k])
+                e, err := revlNums(t[k])
+                if err != nil {
+                    return nil, err
+                }
+                t[k] = e
             }
-            return t
+            return t, nil
         }
-        return x
+        return x, nil
     }
     revlDecode := func(t string) (any, error) {
         dec := json.NewDecoder(strings.NewReader(t))
@@ -474,7 +487,7 @@ pub extern pure fn json_parse(s: Str) -> Any
         if _, err := dec.Token(); err != io.EOF {
             return nil, errors.New("invalid character after top-level value")
         }
-        return revlNums(v), nil
+        return revlNums(v)
     }
     var v any
     if !revlLoneSurrogate(s) {
@@ -709,29 +722,42 @@ pub extern pure fn json_try_parse(s: Str) -> Result[Any, Str]
     // fits an int64, else a Float: the split py's `json.loads` makes. A plain
     // Unmarshal would make every number a float64, so `value_kind` would read
     // "float" and `value_int` 0 for an IR integer.
-    var revlNums func(x any) any
-    revlNums = func(x any) any {
+    // A number outside the Float range (`1e400`, an integer too long for a
+    // float64) is refused, as on every tier (#3465).
+    var revlNums func(x any) (any, error)
+    revlNums = func(x any) (any, error) {
         switch t := x.(type) {
         case json.Number:
             if !strings.ContainsAny(string(t), ".eE") {
                 if n, err := t.Int64(); err == nil {
-                    return n
+                    return n, nil
                 }
             }
-            f, _ := t.Float64()
-            return f
+            f, err := t.Float64()
+            if err != nil {
+                return nil, errors.New("json_parse: " + string(t) + " is outside the Float range")
+            }
+            return f, nil
         case []any:
             for i := range t {
-                t[i] = revlNums(t[i])
+                e, err := revlNums(t[i])
+                if err != nil {
+                    return nil, err
+                }
+                t[i] = e
             }
-            return t
+            return t, nil
         case map[string]any:
             for k := range t {
-                t[k] = revlNums(t[k])
+                e, err := revlNums(t[k])
+                if err != nil {
+                    return nil, err
+                }
+                t[k] = e
             }
-            return t
+            return t, nil
         }
-        return x
+        return x, nil
     }
     revlDecode := func(t string) (any, error) {
         dec := json.NewDecoder(strings.NewReader(t))
@@ -744,7 +770,7 @@ pub extern pure fn json_try_parse(s: Str) -> Result[Any, Str]
         if _, err := dec.Token(); err != io.EOF {
             return nil, errors.New("invalid character after top-level value")
         }
-        return revlNums(v), nil
+        return revlNums(v)
     }
     v, err := revlDecode(s)
     if err != nil {

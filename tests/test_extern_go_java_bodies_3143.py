@@ -423,3 +423,32 @@ func main() {
     want = [f"{kind(x)} {vint(x)}" for x in items]
     assert proc.stdout.splitlines() == want
     assert want[:3] == ["int 1", "float 0", "int -3"]
+
+
+OUT_OF_RANGE = ["1e400", "-1e400", "[1, 1e400]", '{"n": -1e400}', "1" + "0" * 400,
+                "-" + "9" * 400]
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(shutil.which("go") is None, reason="go not installed")
+def test_go_json_parse_refuses_a_number_outside_the_float_range(tmp_path):
+    """Decoding with UseNumber must not turn `1e400` into +Inf: every tier
+    refuses a number outside the Float range (#3465), json_parse with null and
+    json_try_parse with Err."""
+    funcs, imports = [], {"fmt"}
+    for name, sig in (("json_parse", "func json_parse(s string) any"),
+                      ("json_try_parse", "func json_try_parse(s string) RevlResult[any, string]")):
+        body = textwrap.dedent(JSON[name][2]["go"].strip("\n"))
+        imports |= set(re.findall(r"//revl:import (\S+)", body))
+        funcs.append(f"{sig} {{\n{body}\n}}")
+    calls = "\n".join(
+        f"\tfmt.Println(json_parse({_go_lit(t)}) == nil, json_try_parse({_go_lit(t)}).Ok)"
+        for t in OUT_OF_RANGE + ["[1, 2.5]"])
+    src = ("package main\n\nimport (\n" + "".join(f'\t"{i}"\n' for i in sorted(imports))
+           + ")\n\ntype RevlResult[T any, E any] struct {\n\tOkV  T\n\tErrV E\n\tOk   bool\n}\n\n"
+           + "\n\n".join(funcs) + "\n\nfunc main() {\n" + calls + "\n}\n")
+    (tmp_path / "main.go").write_text(src, encoding="utf-8")
+    (tmp_path / "go.mod").write_text("module probe\n\ngo 1.21\n", encoding="utf-8")
+    proc = subprocess.run(["go", "run", "."], cwd=tmp_path, capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr[-3000:]
+    assert proc.stdout.splitlines() == ["true false"] * len(OUT_OF_RANGE) + ["false true"]
