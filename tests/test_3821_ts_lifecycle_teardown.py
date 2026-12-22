@@ -30,6 +30,7 @@ for _p in (ROOT / "src", ROOT / "tests"):
         sys.path.insert(0, str(_p))
 
 from revl import compile_files  # noqa: E402
+from revl.test import required_tiers  # noqa: E402
 from _backend_import import backend_emitter  # noqa: E402
 
 EXTERNS = """extern acquire fn hold(path: Str) -> Handle undo release(result)
@@ -96,6 +97,8 @@ CASES = {
     # Breaker (loaded last, torn down first) has an undo that throws; as on
     # py, that is swallowed and Holder is still torn down
     "undo_throws": ("load Holder\n  load Breaker\n  let n = call p.ping()\n  assert n == 1", True),
+    # an explicit unload, then a failing assert: the undo runs once, at unload
+    "unload_then_fail": ("load Holder\n  let n = call p.ping()\n  unload Holder\n  assert n == 2", False),
 }
 
 
@@ -142,8 +145,14 @@ def _ts_runtime_missing() -> bool:
 @pytest.mark.parametrize("case", sorted(CASES))
 @pytest.mark.parametrize("backend", ["py", "ts"])
 def test_undo_runs_when_the_test_ends_loaded(backend, case, tmp_path):
+    def skip(why: str) -> None:
+        # a tier REVL_REQUIRE_TIERS names must really run: fail, never skip
+        if backend in required_tiers():
+            pytest.fail(f"{backend} is a required tier but {why}")
+        pytest.skip(why)
+
     if backend == "ts" and _ts_runtime_missing():
-        pytest.skip("vitest is not installed in backends/typescript")
+        skip("vitest is not installed in backends/typescript")
     marker = tmp_path / "marker.flag"
     path = tmp_path / "t.rvl"
     path.write_text(_program(case, str(marker)), encoding="utf-8")
@@ -154,7 +163,11 @@ def test_undo_runs_when_the_test_ends_loaded(backend, case, tmp_path):
         cwd=ROOT, env=env, capture_output=True, text=True, timeout=900)
     out = result.stdout + result.stderr
     if f"[{backend}] skip:" in out:
-        pytest.skip(f"{backend} runtime not installed")
+        skip(f"the {backend} runtime is not installed")
     passes = CASES[case][1]
     assert (result.returncode == 0) == passes, out[-2000:]
+    if not passes:
+        # the run failed on the test's own assert, not on a compile error or
+        # a missing-tier failure
+        assert "assert n == 2" in out, out[-2000:]
     assert not marker.exists(), f"undo did not run on {backend}:\n{out[-2000:]}"

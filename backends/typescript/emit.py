@@ -6328,8 +6328,11 @@ def _emit_ts_lifecycle_tests(tests: list, types: dict, functions: list,
                 body.append("  }")
             elif kind == "unload":
                 component = step["component"]
-                body.append(f"  await (await $revl_fibers.get({_string(component)})).dispose()")
-                body.append("  $revl_fibers.delete(" + _string(component) + ")")
+                # issue #3821: forget the fiber before awaiting its dispose (py
+                # pops first), so a dispose that rejects is not run again by
+                # the driver's teardown `finally`.
+                key = _string(component)
+                body.append(f"  {{ const $revl_u = $revl_fibers.get({key}); $revl_fibers.delete({key}); await (await $revl_u).dispose() }}")
                 body.append("  await _revl_settle()")
             elif kind == "call":
                 key = step["key"]
