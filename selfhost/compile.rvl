@@ -274,24 +274,37 @@ extern pure fn module_path(base: Str, target: Str) -> Str = @py {
     # The toolchain's `stdlib/` parent, from `revl._paths.stdlib_root()`. The
     # file is found and run on its own, so the `revl` package itself is not
     # imported: that would load the whole reference compiler (issue #4139).
+    # The file is read through the package's loader, so a zipped `revl` works
+    # as it does for an import. A miss is kept too: a module without
+    # `stdlib_root`, so the search runs once per process.
     import sys
     paths = sys.modules.get("revl._paths") or sys.modules.get("_revl_selfhost_paths")
     if paths is None:
+        import types
+        paths = types.ModuleType("_revl_selfhost_paths")
         try:
             import importlib.util
             spec = importlib.util.find_spec("revl")
+            get_data = getattr(spec.loader, "get_data", None) if spec else None
             for loc in (spec.submodule_search_locations or []) if spec else []:
                 found = os.path.join(loc, "_paths.py")
-                if os.path.isfile(found):
-                    one = importlib.util.spec_from_file_location("_revl_selfhost_paths", found)
-                    paths = importlib.util.module_from_spec(one)
-                    one.loader.exec_module(paths)
-                    sys.modules["_revl_selfhost_paths"] = paths
-                    break
+                try:
+                    if get_data is not None:
+                        source = get_data(found)
+                    else:
+                        with open(found, "rb") as fh:
+                            source = fh.read()
+                except OSError:
+                    continue
+                paths.__file__ = found
+                exec(compile(source, found, "exec"), paths.__dict__)
+                break
         except (ImportError, ValueError):
-            paths = None
-    if paths is not None:
-        roots.append(str(paths.stdlib_root().parent))
+            paths = types.ModuleType("_revl_selfhost_paths")
+        sys.modules["_revl_selfhost_paths"] = paths
+    stdlib_root = getattr(paths, "stdlib_root", None)
+    if stdlib_root is not None:
+        roots.append(str(stdlib_root().parent))
     for root in roots:
         cand = os.path.join(root, target)
         if os.path.exists(cand):

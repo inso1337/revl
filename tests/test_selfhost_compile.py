@@ -51,6 +51,7 @@ import shutil
 import subprocess
 import sys
 import types
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -1732,17 +1733,25 @@ def test_native_driver_resolves_a_use_on_the_import_path(
 
 
 # Issue #4139: the emitted py driver, run in a process of its own. It prints
-# the py output of the document, the `revl` modules loaded afterwards, and
-# where `module_path` resolves `stdlib/json.rvl` from that document.
+# the py output of the document, the `revl` modules loaded afterwards, where
+# `module_path` resolves `stdlib/json.rvl` from that document, the stdlib root
+# it read, and (mode "miss", with `revl` not found) how often it searched.
 _FRESH_PROBE = """\
-import json, sys
+import importlib.util, json, sys
 import selfhost_compile as m
-doc = sys.argv[1]
-out = m.compile_to_at(open(doc, encoding="utf-8").read(), "py", doc) if sys.argv[2] == "compile" else ""
+doc, mode = sys.argv[1], sys.argv[2]
+out = m.compile_to_at(open(doc, encoding="utf-8").read(), "py", doc) if mode == "compile" else ""
+calls = []
+if mode == "miss":
+    importlib.util.find_spec = lambda name, *a: calls.append(name)
+found = [m.module_path(doc, "stdlib/json.rvl") for _ in range(3)][0]
+root = getattr(sys.modules.get("_revl_selfhost_paths"), "stdlib_root", None)
 print(json.dumps({
     "out": out,
     "loaded": sorted(k for k in sys.modules if k == "revl" or k.startswith("revl.")),
-    "json": m.module_path(doc, "stdlib/json.rvl"),
+    "json": found,
+    "root": str(root()) if root else "",
+    "searches": len(calls),
 }))
 """
 
@@ -1812,6 +1821,24 @@ def test_native_stdlib_root_is_the_reference_s_stdlib_root_4139(
     installed = run(str(tmp_path / "site"), mode="root")
     assert installed["loaded"] == []
     assert installed["json"] == str(pkg.resolve() / "stdlib" / "json.rvl")
+
+    # A zipped package: `_paths.py` is read through its zipimport loader.
+    zipped = tmp_path / "revl.zip"
+    with zipfile.ZipFile(zipped, "w") as zf:
+        zf.write(pkg / "__init__.py", "revl/__init__.py")
+        zf.write(pkg / "_paths.py", "revl/_paths.py")
+    inzip = run(str(zipped), mode="root")
+    assert inzip["loaded"] == []
+    assert inzip["root"] == str(zipped.resolve() / "revl" / "stdlib")
+
+
+def test_native_stdlib_root_miss_is_searched_once_4139(fresh_py_driver):
+    """Issue #4139: when `revl` is not found, the driver does not search for
+    it again on every `use`."""
+    doc, run = fresh_py_driver
+    miss = run(mode="miss")
+    assert miss["searches"] == 1
+    assert miss["root"] == "" and miss["loaded"] == []
 
 
 def test_native_driver_refuses_a_bare_private_call_3004_3544(
