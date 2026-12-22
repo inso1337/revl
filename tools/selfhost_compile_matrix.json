@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "digest": "d9fc8b66748cc623cdfac537345476b1a824bb0bf5b563e8de7884429a090074",
+ "digest": "a524cb34106304363e57b60fbd8c59a4a4d59b3b62f99b8c8afe3105d822c2b2",
  "tiers": [
   "python",
   "typescript",
@@ -13,6 +13,7 @@
   "audit_bounds.rvl",
   "checker.rvl",
   "compile.rvl",
+  "diagnostics.rvl",
   "emit_codec.rvl",
   "emit_go.rvl",
   "emit_go_comp.rvl",
@@ -114,6 +115,32 @@
    "go": {
     "kind": "refused",
     "message": "extern `module_path` has no @go body \u2014 not portable to this backend (available: py, rs, ts)"
+   }
+  },
+  "diagnostics.rvl": {
+   "python": {
+    "kind": "ok",
+    "bytes": 82039
+   },
+   "typescript": {
+    "kind": "ok",
+    "bytes": 102365
+   },
+   "rust": {
+    "kind": "ok",
+    "bytes": 121620
+   },
+   "java": {
+    "kind": "refused",
+    "message": "extern `json_parse` has no @java body \u2014 not portable to this backend (available: go, py, rs, ts)"
+   },
+   "wasm": {
+    "kind": "refused",
+    "message": "null_value: return: type 'Any' is not lowerable \u2014 this tier supports Int/Int32/Float/Bool/Str/Bytes/List/record/variant/Opt/Result values"
+   },
+   "go": {
+    "kind": "refused",
+    "message": "extern `value_kind` has no @go body \u2014 not portable to this backend (available: py, rs, ts)"
    }
   },
   "emit_codec.rvl": {

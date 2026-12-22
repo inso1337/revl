@@ -46,6 +46,21 @@
    "issue": 3143
   },
   {
+   "cell": "diagnostics.rvl::go",
+   "reason": "extern `value_kind` has no @go body",
+   "issue": 3143
+  },
+  {
+   "cell": "diagnostics.rvl::java",
+   "reason": "extern `json_parse` has no @java body",
+   "issue": 3143
+  },
+  {
+   "cell": "diagnostics.rvl::wasm",
+   "reason": "null_value: return type 'Any' is not lowerable on wasm",
+   "out_of_scope": "#2899 records Any in the value representation as a design question, not a fix"
+  },
+  {
    "cell": "emit_codec.rvl::go",
    "reason": "extern `value_kind` has no @go body",
    "issue": 3143

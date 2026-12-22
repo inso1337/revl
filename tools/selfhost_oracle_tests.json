@@ -12,6 +12,9 @@
   "compile": [
    "tests/test_selfhost_compile.py"
   ],
+  "diagnostics": [
+   "tests/test_selfhost_diagnostics.py"
+  ],
   "emit_codec": [
    "tests/test_selfhost_emit_py.py",
    "tests/test_selfhost_emit_ts.py"
