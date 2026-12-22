@@ -23024,7 +23024,7 @@ fn verified_totality_refusal(pg: Prog) -> Verd {
 }
 
 fn collect_nonlink(ts: List[Token], pg: Prog, hands: List[MHand],
-                   htys: List[CfgTy],
+                   htys: List[CfgTy], htysKnown: Bool,
                    wrefs: List[Verd], ambSvcs: List[Str],
                    ambSvcsKnown: Bool, ambOps: List[SvcOps]) -> NoLink {
   // the ADT constructors the program declares join the callable universe a bare
@@ -23257,9 +23257,13 @@ fn collect_nonlink(ts: List[Token], pg: Prog, hands: List[MHand],
   // the incoming text's own declarations are read only when a running export
   // is there to compare against
   var mtys: List[CfgTy] = []
-  if (hands.length() > 0) { mtys = cfg_erase_decls(cfg_collect_types(ts), al) }
+  var tysKnown = htysKnown
+  if (hands.length() > 0) {
+    mtys = cfg_erase_decls(cfg_collect_types(ts), al)
+    tysKnown = htysKnown && ho_text_complete(ts)
+  }
   refs = append_verds(refs, handoff_refusals(pg.comps, hands, poisoned, al, mtys,
-                                             htys, 0))
+                                             htys, tysKnown, 0))
   refs = append_verds(refs, wrefs)
   // the spawn-boundary bounds (G4/G6) and capability attenuation (item 66) run
   // once every component is lowered, before the G2/G3 link — the reference's
@@ -23386,7 +23390,7 @@ fn collect_refusals(ts: List[Token], pg: Prog) -> List[Verd] {
   // the single-source path: no running hand-off table, no ambient
   // services, and the text IS the whole world, so its own service
   // declarations are the complete set.
-  let nl = collect_nonlink(ts, pg, [], [], [], [], true, [])
+  let nl = collect_nonlink(ts, pg, [], [], true, [], [], true, [])
   if (nl.done) { return nl.refs }
   // the G2/ROUTE/G3 link collects the rest, in that order (empty seed: a single
   // source composes only against its own text — no ambient provisions,
@@ -25905,6 +25909,11 @@ fn parse_row(row: Str, man: Manifest) -> Manifest {
                svcs: man.svcs, svcsKnown: true, svcOps: man.svcOps,
                bad: "" }
     }
+    // the completeness claim over the `@` rows: with it, the type rows
+    // ENUMERATE the running version's declarations. `manifest_types_known`
+    // reads it off the same wire; without it the running declarations are
+    // unknown, never empty.
+    if (row == "!types") { return man }
     return man_bad(man, "unrecognized manifest header row `".concat(row)
       .concat("`"))
   }
@@ -26347,9 +26356,11 @@ fn ho_compatible(expected: Str, actual: Str) -> Bool {
 // both spellings mention whose declaration, or anything it reaches, differs
 // between the two versions is a different shape on each side.
 //
-// A wire that carries no type row gives the running side an empty table, the
-// reference's reading of a manifest with no `types`: a name the incoming text
-// declares is then declared on one side only, which differs, which refuses.
+// Both tables have to be the whole table for that to be decided. The wire says
+// so with a `!types` header, and the incoming text is read in full only when
+// `type` is the one form it declares types in (`ho_text_complete`). When
+// either is not, a hand-off whose two spellings share a nominal name is not
+// compared and comes back `UNSUPPORTED`, which is a refusal.
 
 // One `@` row as a declaration; `name` "" when the row does not spell one.
 fn ho_type_row(row: Str) -> CfgTy {
@@ -26358,7 +26369,7 @@ fn ho_type_row(row: Str) -> CfgTy {
   if (eq == 0 - 1) { return cfg_ty_none() }
   let hp = ty_parse(body.slice(0, eq))
   let rhs = body.slice(eq + 3, body.length())
-  if (!bare_ident(hp.head, 0) || rhs == "") { return cfg_ty_none() }
+  if (!bare_ident(hp.head, 0)) { return cfg_ty_none() }
   var pi = 0
   while (pi < hp.args.length()) {
     if (!bare_ident(hp.args[pi], 0)) { return cfg_ty_none() }
@@ -26381,7 +26392,10 @@ fn ho_type_row(row: Str) -> CfgTy {
     return { name: hp.head, kind: "record", fields: fields, cases: [],
              params: hp.args, rhs: "", line: 0 }
   }
-  let alts = rhs.split(" | ")
+  // an empty right-hand side is a declaration with no case at all, which is
+  // how `type E = {}` is declared on both sides
+  var alts: List[Str] = []
+  if (rhs != "") { alts = rhs.split(" | ") }
   var cases: List[CfgCaseD] = []
   var k = 0
   while (k < alts.length()) {
@@ -26415,6 +26429,55 @@ fn manifest_types(m: Str) -> List[CfgTy] {
     rest = row.rest
   }
   return out
+}
+
+// Does this wire ENUMERATE the running version's declarations? The `!types`
+// header is the claim. A wire with a handoff row and no header (one rendered
+// before the type rows existed, or written by hand) says nothing about them.
+fn manifest_types_known(m: Str) -> Bool {
+  var rest = m
+  while (rest != "") {
+    let row = cut(rest, ";")
+    if (row.s == "!types") { return true }
+    rest = row.rest
+  }
+  return false
+}
+
+// Does the incoming text declare its types in the one form this gate reads,
+// the `type` declaration? An `event` declares a record too, and a signature
+// naming a provided model-answer type brings its declaration in; the gate
+// reads neither, so its table for such a text is not the whole table.
+fn ho_text_complete(ts: List[Token]) -> Bool {
+  var i = 0
+  while (i < ts.length()) {
+    if (at_event(ts, i)) { return false }
+    let t = tkc(ts, i)
+    if (t.kind == "ident" && (t.text == "Answer" || t.text == "Aggregate"
+                              || t.text == "DissentEntry")) { return false }
+    i += 1
+  }
+  return true
+}
+
+// The first name both spellings mention that is not a builtin type, "" when
+// there is none. Such a name is what the two declaration tables decide.
+fn ho_shared_nominal(accepted: Str, exported: Str) -> Str {
+  let an = ho_names(accepted)
+  let en = ho_names(exported)
+  var i = 0
+  while (i < an.length()) {
+    if (contains(en, an[i]) && !is_builtin_type_name(an[i])) { return an[i] }
+    i += 1
+  }
+  return ""
+}
+
+fn handoff_undecided_msg(key: Str, name: Str) -> Str {
+  return "the state hand-off on `".concat(key)
+    .concat("` is not compared by the self-host gate: it names `").concat(name)
+    .concat("`, and the declarations it is written against are not all ones ")
+    .concat("this gate reads")
 }
 
 // The declaration of `name`, LAST one winning as in the reference's table (a
@@ -26684,12 +26747,12 @@ fn handoff_drift_msg(key: Str, newName: Str, accepted: Str, acceptedAt: Str,
 // erased spelling, since it is rendered from the lowered IR.
 fn handoff_refusals(comps: List[CompD], hands: List[MHand],
                     poisoned: List[Str], al: Map[Str, Str], mine: List[CfgTy],
-                    theirs: List[CfgTy], i: Int) -> List[Verd] {
+                    theirs: List[CfgTy], known: Bool, i: Int) -> List[Verd] {
   if (i >= comps.length()) { return [] }
   let c = comps[i]
   if (c.hoff.name == "") {
     return handoff_refusals(comps, hands, poisoned, al, mine, theirs,
-                            i + 1)
+                            known, i + 1)
   }
   // issue #1127: `_admit_handoff_replacement` runs over `live_components`,
   // which `check_and_lower` builds by DROPPING every component whose body
@@ -26704,12 +26767,19 @@ fn handoff_refusals(comps: List[CompD], hands: List[MHand],
   // the NAME and never the verdict.
   if (contains(poisoned, c.name)) {
     return handoff_refusals(comps, hands, poisoned, al, mine, theirs,
-                            i + 1)
+                            known, i + 1)
   }
   let old = find_mhand(hands, c.hoff.name, 0, { comp: "", key: "", ty: "" })
   if (old.comp == "") { return handoff_refusals(comps, hands, poisoned, al, mine, theirs,
-                            i + 1) }
+                            known, i + 1) }
   let accepted = alias_subst(c.hoff.ty, al)
+  // either table incomplete: a name the tables would decide is not decided
+  // here. Declining to compare is a refusal, never an admission.
+  let und = known ? "" : ho_shared_nominal(accepted, old.ty)
+  if (und != "") {
+    return [mk_verd(tagged("UNSUPPORTED",
+                           handoff_undecided_msg(c.hoff.name, und)), c.line)]
+  }
   // each spelling means what ITS version declares: a name both mention whose
   // declaration differs is tagged per side, so the two meet as different
   // nominals (`admission._handoff_compatible`)
@@ -26717,7 +26787,7 @@ fn handoff_refusals(comps: List[CompD], hands: List[MHand],
   if (ho_compatible(ho_tag(accepted, changed, "@successor"),
                     ho_tag(old.ty, changed, "@predecessor"))) {
     return handoff_refusals(comps, hands, poisoned, al, mine, theirs,
-                            i + 1)
+                            known, i + 1)
   }
   let shown = ho_own(changed, mine, theirs)
   return [mk_verd(tagged("G2", handoff_drift_msg(c.hoff.name, c.name, accepted,
@@ -26814,6 +26884,7 @@ pub fn admit_ambient(src: Str, manifest: Str) -> Str {
   // `live_components` and so has to know which components the loop poisoned
   // (issue #1127); the withdrawal reads the FULL list and so is computed here.
   let nl = collect_nonlink(ts, pg, man.hands, manifest_types(manifest),
+    manifest_types_known(manifest),
     withdrawal_refusals(keptReqs, lost, pg.comps, 0),
     man.svcs, manifest_svcs_known(man), man.svcOps)
   if (nl.done) { return pick_min(nl.refs) }

@@ -7397,7 +7397,7 @@ def test_oracle_b_handoff_state_compatibility(admit_ambient, name, running,
 #: on both sides while the declaration behind the name differs. The reference
 #: reads each spelling against its own version's declarations
 #: (`admission._handoff_compatible`); the wire carries the running version's as
-#: `@` rows and the gate reads the incoming ones off the text.
+#: `@` rows under a `!types` header and the gate reads the incoming ones off the text.
 _H_INNER = "type Inner = { x: Int }\n"
 _H_INNER2 = "type Inner = { x: Int, y: Int }\n"
 
@@ -7470,6 +7470,11 @@ _HANDOFF_NOMINAL_CORPUS = (
     ("a function-typed field, unchanged",
      "type St = { f: (Int, Str) -> Int }\n", "St",
      "type St = { f: (Int, Str) -> Int }\n", "St", True),
+    ("an empty record beside the state type",
+     "type E = {}\ntype St = { a: Int }\n", "St",
+     "type E = {}\ntype St = { a: Int }\n", "St", True),
+    ("an empty record as the state type, then given a field",
+     "type St = {}\n", "St", "type St = { a: Int }\n", "St", False),
 )
 
 
@@ -7494,31 +7499,76 @@ def test_oracle_b_handoff_nominal_state_types(admit_ambient, name, old_decls,
     assert _gate_ambient(admit_ambient, incoming, running) == ref, name
 
 
-def test_handoff_wire_without_type_rows_reads_the_running_side_as_undeclared(
-        admit_ambient):
-    """A wire that carries a handoff row and no type row gives the running
-    side no declaration, as a manifest with no `types` gives the reference: a
-    name the incoming text declares is then declared on one side only."""
+def _h_undecided(name: str, key: str = "db") -> str:
+    return ("UNSUPPORTED|the state hand-off on `" + key + "` is not compared "
+            "by the self-host gate: it names `" + name + "`, and the "
+            "declarations it is written against are not all ones this gate "
+            "reads")
+
+
+def test_handoff_wire_without_the_types_header_is_not_compared(admit_ambient):
+    """A wire with a handoff row and no `!types` header says nothing about the
+    running declarations, so a hand-off whose spellings share a nominal name
+    is not compared. A builtin spelling needs no declaration and still is."""
     src = _h_comp("Store", "St", extra="type St = { a: Int }\n")
-    ir = compile_source(src, "running.rvl")
-    bare = {k: v for k, v in ir.items() if k != "types"}
-    try:
-        compile_source(src, "diff.rvl", manifest=bare, replacing=("Store",))
-        ref = ""
-    except RevlErrors as error:
-        ref = _classify(error.errors[0]) + "|" + error.errors[0].message
-    except RevlError as error:
-        ref = _classify(error) + "|" + error.message
-    assert "`St` is not declared" in ref, ref
-    assert admit_ambient(src, "Store/db/;Store=db:St;-Store") == ref
+    assert admit_ambient(src, "Store/db/;Store=db:St;-Store") == _h_undecided("St")
+    assert admit_ambient(_h_comp("Store", "List[St]"),
+                         "Store/db/;Store=db:List[St]") == _h_undecided("St")
+    assert admit_ambient(_H_M, "Store/db/;Store=db:Str;-Store") == ""
+    assert admit_ambient(_h_comp("Store", "Int"),
+                         "Store/db/;Store=db:Str;-Store") == _h_drift("Int", "Str")
+    # with the header, an empty list is the claim that nothing is declared
+    ref_like = admit_ambient(src, "Store/db/;Store=db:St;!types;-Store")
+    assert ref_like.startswith("G2|state hand-off on `db` differs"), ref_like
+    assert "`St` is not declared" in ref_like
 
 
-@pytest.mark.parametrize("row", ["@", "@St", "@St = ", "@St = {a}",
+#: Incoming texts that declare a type in a form the gate does not read: an
+#: `event` is a record too, and a signature naming a provided model-answer
+#: type brings its declaration in. (name, running, incoming, shared name).
+_H_EV = "event Ev(key: id) { id: Str, n: Int }\n"
+_HANDOFF_UNREAD_CORPUS = (
+    ("an event declared on the incoming side only",
+     _h_comp("Store", "Ev"), _h_comp("Store", "Ev", extra=_H_EV), "Ev"),
+    ("an event declared alike on both sides",
+     _h_comp("Store", "Ev", extra=_H_EV), _h_comp("Store", "Ev", extra=_H_EV),
+     "Ev"),
+    ("a record beside an event",
+     _h_comp("Store", "St", extra="type St = { a: Int }\n"),
+     _h_comp("Store", "St", extra=_H_EV + "type St = { a: Int }\n"), "St"),
+    ("a provided type named by a signature on the incoming side only",
+     _h_comp("Store", "Answer[Str]"),
+     _h_comp("Store", "Answer[Str]",
+             extra="fn f(x: Answer[Str]) -> Int { return 1 }\n"), "Answer"),
+)
+
+
+@pytest.mark.parametrize("name,running,incoming,shared", _HANDOFF_UNREAD_CORPUS,
+                         ids=[c[0] for c in _HANDOFF_UNREAD_CORPUS])
+def test_handoff_over_declarations_the_gate_does_not_read_is_not_compared(
+        admit_ambient, name, running, incoming, shared):
+    """The gate declines to compare, whatever the reference answers: it never
+    admits a hand-off the reference refuses, and here it does not decide."""
+    _ref_ambient(incoming, running, replacing=("Store",))  # both sides compile
+    assert _gate_ambient(admit_ambient, incoming, running,
+                         replacing=("Store",)) == _h_undecided(shared), name
+
+
+def test_handoff_builtin_shape_beside_an_event_is_still_compared(admit_ambient):
+    running = _h_comp("Store", "Str", extra=_H_EV)
+    for accepts in ("Str", "Int"):
+        incoming = _h_comp("Store", accepts, extra=_H_EV)
+        assert (_gate_ambient(admit_ambient, incoming, running,
+                              replacing=("Store",))
+                == _ref_ambient(incoming, running, replacing=("Store",)))
+
+
+@pytest.mark.parametrize("row", ["@", "@St", "@St = {a}",
                                  "@St = {a: Int", "@1x = {a: Int}",
                                  "@St = A(", "@St = A()", "@St[1] = {a: Int}"])
 def test_a_type_row_that_spells_no_declaration_refuses_the_wire(admit_ambient,
                                                                 row):
-    got = admit_ambient(_H_M, "Store/db/;Store=db:Str;" + row)
+    got = admit_ambient(_H_M, "Store/db/;Store=db:Str;!types;" + row)
     assert got.startswith("MANIFEST|manifest type row"), got
 
 
@@ -7532,8 +7582,10 @@ def test_manifest_wire_renders_the_type_rows():
                         "type V = A(Int) | B\n")
     rows = manifest_wire(compile_source(src, "running.rvl"),
                          replacing=("Store",)).split(";")
-    assert rows[-3:] == ["@St = {a: Int, m: Map[Str, Int]}", "@V = A(Int) | B",
-                         "-Store"]
+    assert rows[-4:] == ["!types", "@St = {a: Int, m: Map[Str, Int]}",
+                         "@V = A(Int) | B", "-Store"]
+    # the header is the completeness claim, so it is there with nothing to list
+    assert manifest_wire(compile_source(_H_M, "running.rvl")).endswith(";!types")
     assert rows.index("!services") < rows.index("@St = {a: Int, m: Map[Str, Int]}")
     bare = manifest_wire(compile_source(
         _h_comp("Store", None, extra="type St = { a: Int }\n"), "running.rvl"))

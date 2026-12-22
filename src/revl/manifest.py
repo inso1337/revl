@@ -283,6 +283,10 @@ def _handoff_row(name: str, handoff: dict | None) -> list[str]:
 #: handoff row's type spelling is written against.
 TYPE_MARKER = "@"
 
+#: The header of the type rows: the claim that they ENUMERATE the running
+#: version's declarations. Without it a reader knows nothing about them.
+TYPES_HEADER = "!types"
+
 #: Characters a type row's own structure is built from, beyond the row
 #: separator: a declaration whose spellings need one cannot be read back.
 _TYPE_ROW_STRUCTURE = ";|{}"
@@ -308,8 +312,6 @@ def _type_row(name: str, spec: object) -> str:
         cases = spec.get("cases") or []
         names = [c.get("name") for c in cases]
         spellings = [c.get("payload") for c in cases if c.get("payload")]
-        if not cases:
-            return unspellable
     else:
         fields = spec.get("fields") or {}
         names, spellings = list(fields), list(fields.values())
@@ -322,14 +324,17 @@ def _type_row(name: str, spec: object) -> str:
 
 
 def _type_rows(ir: dict, handoffs: dict) -> list[str]:
-    """The type rows of the wire: every declaration of the running version,
-    in declaration order, when some running provider exports state. They are
+    """The type rows of the wire: the ``!types`` header, then every declaration
+    of the running version, in declaration order, when some running provider
+    exports state. The header is rendered even when there is no declaration,
+    because it is what tells a reader the list is complete. They are
     what `compiler` hands the reference as ``handoff_types``. A composition
     that declares no `handoff` renders none, so its wire is unchanged."""
     if not handoffs:
         return []
     types = ir.get("types") or {}
-    return [_type_row(name, spec) for name, spec in types.items()]
+    return [TYPES_HEADER] + [_type_row(name, spec)
+                             for name, spec in types.items()]
 
 
 def _requirement_row(name: str, key: str, entry: dict) -> str:
@@ -392,7 +397,7 @@ def manifest_wire(ir: dict, replacing: Iterable[str] = ()) -> str:
     first), and leaves both the provision/requirement positions and the `mnames`
     DFS seed order untouched.
 
-    The TYPE rows (``@St = {a: Int}``) follow the service block and precede the
+    The TYPE rows (``!types``, then ``@St = {a: Int}``) follow the service block and precede the
     withdrawal rows. They are rendered only for a composition that has a handoff
     row, and they carry the running version's declarations, which the handoff
     type spellings are written against. A reader from before this row refuses

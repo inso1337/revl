@@ -24108,7 +24108,7 @@ fn verified_totality_refusal(pg: Prog) -> Verd {
     return no_verd();
 }
 
-fn collect_nonlink(ts: Vec<Token>, pg: Prog, hands: &[MHand], htys: &[CfgTy], wrefs: &[Verd], ambSvcs: &[String], ambSvcsKnown: bool, ambOps: &[SvcOps]) -> NoLink {
+fn collect_nonlink(ts: Vec<Token>, pg: Prog, hands: &[MHand], htys: &[CfgTy], htysKnown: bool, wrefs: &[Verd], ambSvcs: &[String], ambSvcsKnown: bool, ambOps: &[SvcOps]) -> NoLink {
     let base = ctx_evals(ctx_appr(ctx_amb_ops(ctx_with_callables(build_maps(pg.clone()), &type_ctors(&ts)), amb_ops_map(ambOps, 0i64, std::collections::HashMap::new())), appr_info(&ts, pg.clone())), &ts, pg.clone());
     let dav = declared_arity_refusal(ts.clone());
     if (dav.v != "") {
@@ -24235,10 +24235,12 @@ fn collect_nonlink(ts: Vec<Token>, pg: Prog, hands: &[MHand], htys: &[CfgTy], wr
         ci = (ci).checked_add(1i64).expect("revl: Int overflow");
     }
     let mut mtys: Vec<CfgTy> = vec![];
+    let mut tysKnown = htysKnown;
     if (hands.revl_length() > 0i64) {
         mtys = cfg_erase_decls(&cfg_collect_types(ts.clone()), al.clone());
+        tysKnown = (htysKnown && ho_text_complete(&ts));
     }
-    refs = append_verds(refs.clone(), &handoff_refusals(&pg.comps, hands, &poisoned, al.clone(), &mtys, htys, 0i64));
+    refs = append_verds(refs.clone(), &handoff_refusals(&pg.comps, hands, &poisoned, al.clone(), &mtys, htys, tysKnown, 0i64));
     refs = append_verds(refs.clone(), wrefs);
     let sv = check_spawn(&ts, pg.clone(), base.clone());
     if (sv.v != "") {
@@ -24352,7 +24354,7 @@ fn event_decls_walk(ts: Vec<Token>, i: i64, al: std::collections::HashMap<String
 }
 
 fn collect_refusals(ts: Vec<Token>, pg: Prog) -> Vec<Verd> {
-    let nl = collect_nonlink(ts.clone(), pg.clone(), &(vec![]), &(vec![]), &(vec![]), &(vec![]), true, &(vec![]));
+    let nl = collect_nonlink(ts.clone(), pg.clone(), &(vec![]), &(vec![]), true, &(vec![]), &(vec![]), true, &(vec![]));
     if nl.done {
         return nl.refs;
     }
@@ -27146,6 +27148,9 @@ fn parse_row(row: String, man: Manifest) -> Manifest {
         if (row == "!services") {
             return Manifest { provs: man.provs.clone(), reqs: man.reqs.clone(), routes: man.routes.clone(), hands: man.hands.clone(), mnames: man.mnames.clone(), repl: man.repl.clone(), halted: man.halted, svcs: man.svcs.clone(), svcsKnown: true, svcOps: man.svcOps.clone(), bad: String::from("") };
         }
+        if (row == "!types") {
+            return man;
+        }
         return man_bad(man, &((String::from("unrecognized manifest header row `").revl_concat(&row)).revl_concat("`")));
     }
     if (row.revl_slice(0i64, 1i64) == ":") {
@@ -27394,7 +27399,7 @@ fn ho_type_row(row: &str) -> CfgTy {
     }
     let hp = ty_parse(body.revl_slice(0i64, eq));
     let rhs = body.revl_slice((eq).checked_add(3i64).expect("revl: Int overflow"), body.revl_length());
-    if ((!bare_ident(&hp.head, 0i64)) || (rhs == "")) {
+    if (!bare_ident(&hp.head, 0i64)) {
         return cfg_ty_none();
     }
     let mut pi = 0i64;
@@ -27426,7 +27431,10 @@ fn ho_type_row(row: &str) -> CfgTy {
         }
         return CfgTy { name: hp.head.clone(), kind: String::from("record"), fields: fields, cases: vec![], params: hp.args.clone(), rhs: String::from(""), line: 0i64 };
     }
-    let alts = rhs.revl_split(" | ");
+    let mut alts: Vec<String> = vec![];
+    if (rhs != "") {
+        alts = rhs.revl_split(" | ");
+    }
     let mut cases: Vec<CfgCaseD> = vec![];
     let mut k = 0i64;
     while (k < alts.revl_length()) {
@@ -27459,6 +27467,50 @@ fn manifest_types(m: String) -> Vec<CfgTy> {
         rest = row.rest;
     }
     return out;
+}
+
+fn manifest_types_known(m: String) -> bool {
+    let mut rest = m;
+    while (rest != "") {
+        let row = cut(rest.clone(), ";");
+        if (row.s == "!types") {
+            return true;
+        }
+        rest = row.rest;
+    }
+    return false;
+}
+
+fn ho_text_complete(ts: &[Token]) -> bool {
+    let mut i = 0i64;
+    while (i < ts.revl_length()) {
+        if at_event(ts, i) {
+            return false;
+        }
+        let t = tkc(ts, i);
+        if ((t.kind == "ident") && (((t.text == "Answer") || (t.text == "Aggregate")) || (t.text == "DissentEntry"))) {
+            return false;
+        }
+        i = (i).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return true;
+}
+
+fn ho_shared_nominal(accepted: &str, exported: &str) -> String {
+    let an = ho_names(accepted);
+    let en = ho_names(exported);
+    let mut i = 0i64;
+    while (i < an.revl_length()) {
+        if (contains__m2(&en, &(an)[(i) as usize]) && (!is_builtin_type_name(&(an)[(i) as usize]))) {
+            return (an)[(i) as usize].clone();
+        }
+        i = (i).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return String::from("");
+}
+
+fn handoff_undecided_msg(key: &str, name: &str) -> String {
+    return ((((String::from("the state hand-off on `").revl_concat(&key)).revl_concat("` is not compared by the self-host gate: it names `")).revl_concat(&name)).revl_concat("`, and the declarations it is written against are not all ones ")).revl_concat("this gate reads");
 }
 
 fn ho_decl(ds: &[CfgTy], name: &str) -> CfgTy {
@@ -27715,25 +27767,29 @@ fn handoff_drift_msg(key: &str, newName: &str, accepted: &str, acceptedAt: &str,
     return ((((((((((((((String::from("state hand-off on `").revl_concat(&key)).revl_concat("` differs from the running manifest: `")).revl_concat(&newName)).revl_concat("` accepts `")).revl_concat(&accepted)).revl_concat("`")).revl_concat(&acceptedAt)).revl_concat(", but `")).revl_concat(&oldName)).revl_concat("` exports `")).revl_concat(&exported)).revl_concat("`")).revl_concat(&exportedAt)).revl_concat(" — the successor cannot hold the predecessor's state, and ")).revl_concat("dropping it on the swap would be residue");
 }
 
-fn handoff_refusals(comps: &[CompD], hands: &[MHand], poisoned: &[String], al: std::collections::HashMap<String, String>, mine: &[CfgTy], theirs: &[CfgTy], i: i64) -> Vec<Verd> {
+fn handoff_refusals(comps: &[CompD], hands: &[MHand], poisoned: &[String], al: std::collections::HashMap<String, String>, mine: &[CfgTy], theirs: &[CfgTy], known: bool, i: i64) -> Vec<Verd> {
     if (i >= comps.revl_length()) {
         return vec![];
     }
     let c = (comps)[(i) as usize].clone();
     if (c.hoff.name == "") {
-        return handoff_refusals(comps, hands, poisoned, al, mine, theirs, (i).checked_add(1i64).expect("revl: Int overflow"));
+        return handoff_refusals(comps, hands, poisoned, al, mine, theirs, known, (i).checked_add(1i64).expect("revl: Int overflow"));
     }
     if contains__m2(poisoned, &c.name) {
-        return handoff_refusals(comps, hands, poisoned, al, mine, theirs, (i).checked_add(1i64).expect("revl: Int overflow"));
+        return handoff_refusals(comps, hands, poisoned, al, mine, theirs, known, (i).checked_add(1i64).expect("revl: Int overflow"));
     }
     let old = find_mhand(hands, &c.hoff.name, 0i64, MHand { comp: String::from(""), key: String::from(""), ty: String::from("") });
     if (old.comp == "") {
-        return handoff_refusals(comps, hands, poisoned, al, mine, theirs, (i).checked_add(1i64).expect("revl: Int overflow"));
+        return handoff_refusals(comps, hands, poisoned, al, mine, theirs, known, (i).checked_add(1i64).expect("revl: Int overflow"));
     }
     let accepted = alias_subst(c.hoff.ty.clone(), al.clone());
+    let und = if known { String::from("") } else { ho_shared_nominal(&accepted, &old.ty) };
+    if (und != "") {
+        return vec![mk_verd(tagged("UNSUPPORTED", &handoff_undecided_msg(&c.hoff.name, &und)), c.line)];
+    }
     let changed = ho_changed(&accepted, &old.ty, mine, theirs);
     if ho_compatible(ho_tag(accepted.clone(), &changed, "@successor"), ho_tag(old.ty.clone(), &changed, "@predecessor")) {
-        return handoff_refusals(comps, hands, poisoned, al, mine, theirs, (i).checked_add(1i64).expect("revl: Int overflow"));
+        return handoff_refusals(comps, hands, poisoned, al, mine, theirs, known, (i).checked_add(1i64).expect("revl: Int overflow"));
     }
     let shown = ho_own(changed.clone(), mine, theirs);
     return vec![mk_verd(tagged("G2", &handoff_drift_msg(&c.hoff.name, &c.name, &accepted, &ho_detail(&shown, mine), &old.comp, &old.ty, &ho_detail(&shown, theirs))), c.line)];
@@ -27790,7 +27846,7 @@ pub fn admit_ambient(src: String, manifest: String) -> String {
         return rfold;
     }
     let lost = lost_provs(&split_provs(&man.provs, &drop, true, 0i64, vec![]), &live_provs(&live, 0i64, keptProvs.clone()), 0i64, vec![]);
-    let nl = collect_nonlink(ts.clone(), pg.clone(), &man.hands, &manifest_types(manifest.clone()), &withdrawal_refusals(&keptReqs, &lost, &pg.comps, 0i64), &man.svcs, manifest_svcs_known(man.clone()), &man.svcOps);
+    let nl = collect_nonlink(ts.clone(), pg.clone(), &man.hands, &manifest_types(manifest.clone()), manifest_types_known(manifest.clone()), &withdrawal_refusals(&keptReqs, &lost, &pg.comps, 0i64), &man.svcs, manifest_svcs_known(man.clone()), &man.svcOps);
     if nl.done {
         return pick_min(&nl.refs);
     }
