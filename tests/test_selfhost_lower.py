@@ -8870,8 +8870,9 @@ _2544_ADMITTED_PROGRAMS = [
 
 # The strata where item 445's G6 sentence is the reference's answer, so the
 # #2544 guard must not spell its T1 sentence there. The reference's scan is
-# complete; this gate's token scan bails on the `=>` and does not walk
-# component-method or test scopes, so its no-objection is the allowed direction.
+# complete; this gate's token scan bails on the `=>` and leaves a component
+# undecided when a candidate name occurs outside its brace-bodied provide
+# methods, so its no-objection is the allowed direction.
 _2544_G6_OWNED_PROGRAMS = [
     # a module `fn` body with an arrow: the `=>` fence stands the G6 scan down
     ("fn_arrow_fence", "fn tag(s: Str) -> Str { return s }\n"
@@ -8879,18 +8880,6 @@ _2544_G6_OWNED_PROGRAMS = [
                        "  let g: (Int) -> Int = (n: Int) => n\n"
                        '  return tag("x")\n'
                        "}\n"),
-    # a provide-method LOCAL: item 445 sees a method `let`, this gate's
-    # component scan does not reach one
-    ("method_let", "fn tag(s: Str) -> Str { return s }\n"
-                   "service Cache { fn f(key: Str) -> Str }\n"
-                   "component C provides cache: Cache {\n"
-                   "  provide cache {\n"
-                   "    fn f(key) {\n"
-                   '      let tag = "x"\n'
-                   "      return tag(key)\n"
-                   "    }\n"
-                   "  }\n"
-                   "}\n"),
     # a method PARAMETER whose name is also bound by a sibling method's `let`:
     # the reference's component-wide scan answers G6 at the `let`, so the guard
     # must stand down even though the parameter is the missed binder
@@ -8906,12 +8895,6 @@ _2544_G6_OWNED_PROGRAMS = [
      "    }\n"
      "  }\n"
      "}\n"),
-    # a test block's local
-    ("test_local", "fn tag(s: Str) -> Str { return s }\n"
-                   'test "t" {\n'
-                   '  let tag = "x"\n'
-                   '  assert tag("y") == "y"\n'
-                   "}\n"),
 ]
 
 # The G6-first strata this gate's token scan DOES cover: the guard must leave
@@ -8928,6 +8911,24 @@ _2544_G6_AGREED_PROGRAMS = [
                      '  let tag = "z"\n'
                      '  return tag("x")\n'
                      "}\n"),
+    # a provide-method LOCAL: every occurrence of the name is inside a
+    # brace-bodied provide method, so the component walk decides it
+    ("method_let", "fn tag(s: Str) -> Str { return s }\n"
+                   "service Cache { fn f(key: Str) -> Str }\n"
+                   "component C provides cache: Cache {\n"
+                   "  provide cache {\n"
+                   "    fn f(key) {\n"
+                   '      let tag = "x"\n'
+                   "      return tag(key)\n"
+                   "    }\n"
+                   "  }\n"
+                   "}\n"),
+    # a test block's local, read the way a module `fn` body is
+    ("test_local", "fn tag(s: Str) -> Str { return s }\n"
+                   'test "t" {\n'
+                   '  let tag = "x"\n'
+                   '  assert tag("y") == "y"\n'
+                   "}\n"),
 ]
 
 

@@ -261,6 +261,26 @@
    "out_of_scope": "#2899 records Any in the value representation as a design question, not a fix"
   },
   {
+   "cell": "emit_ts_temporal.rvl::go",
+   "reason": "extern `newline` has no @go body",
+   "issue": 3143
+  },
+  {
+   "cell": "emit_ts_temporal.rvl::java",
+   "reason": "extern `newline` has no @java body",
+   "issue": 3143
+  },
+  {
+   "cell": "emit_ts_temporal.rvl::rust",
+   "reason": "functional record update `{r | f = e}` is not emitted by the rust backend yet",
+   "issue": 3830
+  },
+  {
+   "cell": "emit_ts_temporal.rvl::wasm",
+   "reason": "absent: parameter v: type 'Any' is not lowerable on wasm",
+   "out_of_scope": "#2899 records Any in the value representation as a design question, not a fix"
+  },
+  {
    "cell": "emit_wasm.rvl::go",
    "reason": "extern `num_str` has no @go body",
    "issue": 3143

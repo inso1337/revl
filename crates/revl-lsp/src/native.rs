@@ -335,6 +335,19 @@ pub const NATIVE_SOURCE: &str = "revl-native";
 /// same code (`verified fn` totality, issue #3107, is one such row).
 const NATIVE_PARSE_FAILURE: &str = "BAD";
 
+/// Whether a reference row already carries the gate's sentence. The reference
+/// raises some refusals with no structured code (the callable-shadowing G6 is
+/// one), and those publish under its fallback code, so a code comparison alone
+/// would add the same refusal a second time and call it unreported. A
+/// reference message is the sentence, optionally followed by a newline and the
+/// fix hint; only the whole sentence counts.
+fn says_the_same(reference_message: Option<&str>, sentence: &str) -> bool {
+    let Some(shown) = reference_message else {
+        return false;
+    };
+    !sentence.is_empty() && shown.split('\n').next() == Some(sentence)
+}
+
 /// The native gate's ADDITIONAL squiggles for a document — never a replacement
 /// for the reference's.
 ///
@@ -367,8 +380,9 @@ pub fn extra_diagnostics(text: &str, reference: &Value) -> Vec<Value> {
     }
     let already = reference.as_array().is_some_and(|rows| {
         rows.iter()
-            .any(|row| row["code"].as_str() == Some(code.as_str())
-                 && row["source"].as_str() == Some(REFERENCE_SOURCE))
+            .any(|row| row["source"].as_str() == Some(REFERENCE_SOURCE)
+                 && (row["code"].as_str() == Some(code.as_str())
+                     || says_the_same(row["message"].as_str(), &message)))
     });
     if already {
         return Vec::new();
@@ -493,6 +507,31 @@ mod tests {
         assert_eq!(native.len(), 1, "{native:?}");
         assert_eq!(native[0]["code"], "G7");
         assert_eq!(native[0]["source"], NATIVE_SOURCE);
+    }
+
+    #[test]
+    fn a_refusal_the_reference_reports_without_a_code_is_not_added_twice() {
+        // The reference raises the callable-shadowing refusal with no code, so
+        // it publishes as `REVL` while the gate tags the same sentence G6.
+        let source = "fn tag(s: Str) -> Str { return s }\n\
+                      fn f(g: Int) -> Str {\n  let tag = \"z\"\n  return tag(\"x\")\n}\n";
+        let sentence = "`tag` is bound here and called in this body, and a module \
+                        function of that name is in scope";
+        let native = extra_diagnostics(source, &json!([]));
+        assert_eq!(native.len(), 1, "{native:?}");
+        assert_eq!(native[0]["code"], "G6");
+        let with_hint = format!("{sentence}\nrename the binding");
+        for shown in [sentence, with_hint.as_str()] {
+            let rows = json!([{"code": "REVL", "source": "revl", "message": shown}]);
+            assert!(extra_diagnostics(source, &rows).is_empty(), "{shown}");
+        }
+        // a different sentence, a longer first line, or another source does not
+        for other in ["`pick` is bound here", &format!("{sentence} and more")] {
+            let rows = json!([{"code": "REVL", "source": "revl", "message": other}]);
+            assert_eq!(extra_diagnostics(source, &rows).len(), 1, "{other}");
+        }
+        let foreign = json!([{"code": "REVL", "source": "other", "message": sentence}]);
+        assert_eq!(extra_diagnostics(source, &foreign).len(), 1);
     }
 
     #[test]
