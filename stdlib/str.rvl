@@ -23,8 +23,8 @@
 // Import with a named `use`:
 //
 //     use "stdlib/str.rvl" { trim, lstrip, rstrip, contains, index_of,
-//                            last_index_of, ident_tokens, split_top, dedent,
-//                            lower, upper, lines, slice_from,
+//                            index_of_from, last_index_of, ident_tokens,
+//                            split_top, dedent, lower, upper, lines, slice_from,
 //                            str_newline, str_char }
 
 // ------------------------------------------------------------ character classes
@@ -110,6 +110,14 @@ pub fn contains(s: Str, sub: Str) -> Bool {
 // kit rather than mixing method- and free-function spellings.
 pub fn index_of(s: Str, sub: Str) -> Int {
   return s.indexOf(sub)
+}
+
+// First index of `sub` in `s` at or after the code-point index `from`, or `-1`
+// if absent (issue #3512): the free-function spelling of `s.indexOf(sub, from)`.
+// `from` clamps into `[0, s.length()]` and the answer indexes the whole of `s`,
+// so a scan over every hit needs no `slice` of the tail and no `+ n`.
+pub fn index_of_from(s: Str, sub: Str, from: Int) -> Int {
+  return s.indexOf(sub, from)
 }
 
 // LAST index of `sub` in `s`, or `-1` if absent. Generalises the hand-rolled

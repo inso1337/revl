@@ -6,7 +6,7 @@
 //
 //     import { expect, it } from 'vitest'          (emit.py, `import` line)
 //     it(<name>, () => { ... })                    (sync and async forms)
-//     expect(<value>).toBeTruthy()                 (a bare `assert <expr>`)
+//     expect(<value>, <message>).toBeTruthy()      (a bare or ordering `assert`)
 //     expect(revlEq(l, r), <message>).toBe(true|false)   (an `==` / `!=` assert)
 //
 // `scripts/node-tier-runner.mjs` resolves the specifier `vitest` to THIS file

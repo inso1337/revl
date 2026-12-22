@@ -1,0 +1,6 @@
+// issue #3540: the same refusal for `Str.bytes()`, reached here through the
+// type of a `let` rather than a returned expression.
+fn byte_count(s: Str) -> Int {
+  let b = s.bytes()
+  return 1
+}

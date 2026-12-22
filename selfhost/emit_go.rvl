@@ -258,7 +258,7 @@ fn emit_module(ir: Any, combined: Bool) -> Str {
   let uses_float_rem = rendered.indexOf("math.Mod(") >= 0 || comp_frem
   let uses_float_lit = rendered.indexOf("revlF(") >= 0
   let uses_any_index = rendered.indexOf("revlAnyIndex(") >= 0
-  let uses_reflect = uses_any_index || rendered.indexOf("revlEq(") >= 0 || rendered.indexOf("revlListIndexOfEq(") >= 0
+  let uses_reflect = uses_any_index || rendered.indexOf("revlEq(") >= 0 || rendered.indexOf("revlListIndexOfEq(") >= 0 || rendered.indexOf("revlListIndexFromEq(") >= 0
   let uses_ftoa = rendered.indexOf("revlFtoa(") >= 0
   let uses_parse_int = rendered.indexOf("revlParseInt(") >= 0
   let uses_int_arith = text_has_any(rendered, ["revlDivTrunc(", "revlDivFloor(", "revlDivEuclid(", "revlMod("])
