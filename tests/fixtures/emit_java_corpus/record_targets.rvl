@@ -1,0 +1,68 @@
+// A record literal whose field-set several records share (issue #3144) names
+// its record from the declared type it flows into.
+type PR = { i: Int, e: Str }
+type AtExpr = { i: Int, e: Int }
+type Bind = { name: Str, ty: Str }
+type Param = { name: Str, ty: Str }
+type Field = { name: Str, ty: Str }
+type Env = { binds: List[Bind], n: Int }
+
+// a returned literal
+fn bad(msg: Str) -> PR { return { i: 0 - 1, e: msg } }
+fn at_e(n: Int) -> AtExpr { return { i: n, e: n + 1 } }
+
+// a literal handed to a parameter
+fn show(p: PR) -> Str { return p.e }
+pub fn via_arg() -> Str { return show({ i: 1, e: "arg" }) }
+
+// a `push` onto a typed receiver
+fn binds(names: List[Str]) -> List[Bind] {
+  var out: List[Bind] = []
+  var i = 0
+  while (i < names.length()) {
+    out = out.push({ name: names[i], ty: "Int" })
+    i += 1
+  }
+  return out
+}
+fn params(names: List[Str]) -> List[Param] {
+  var out: List[Param] = []
+  for (nm of names) { out = out.push({ name: nm, ty: "Str" }) }
+  return out
+}
+
+// a field of a record already resolved
+fn env(bs: List[Bind]) -> Env { return { binds: bs.push({ name: "z", ty: "Bool" }), n: 1 } }
+
+// a let-bound literal, named by the push that takes it
+fn field_of(nm: Str) -> List[Field] {
+  var out: List[Field] = []
+  let f = { name: nm, ty: "Float" }
+  out = out.push(f)
+  return out
+}
+
+// a let-bound literal, named by the return
+fn pr(n: Int) -> PR {
+  let p = { i: n, e: "ret" }
+  return p
+}
+
+// an assignment to a typed local
+fn assigned(n: Int) -> AtExpr {
+  var cur: AtExpr = { i: 0, e: 0 }
+  cur = { i: n, e: n * 2 }
+  return cur
+}
+
+// the same local name in two sibling blocks, each handed to a different record
+fn sibling(flag: Bool, bs: List[Bind], ps: List[Param]) -> Int {
+  if (flag) {
+    let p = { name: "b", ty: "Int" }
+    return bs.push(p).length()
+  } else {
+    let p = { name: "p", ty: "Str" }
+    return ps.push(p).length() + 10
+  }
+}
+
