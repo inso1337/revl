@@ -1,6 +1,7 @@
-//! The item-336 exit test: the native binary's `publishDiagnostics`, `hover`
-//! and `definition` are byte-identical to `python -P -m revl.lsp` over a
-//! corpus (the `-P` is the PYTHONSAFEPATH safety bit; the test script
+//! The item-336 exit test: the native binary's `publishDiagnostics`, `hover`,
+//! `definition`, `documentSymbol`, `references` and `completion` are
+//! byte-identical to
+//! `python -P -m revl.lsp` over a corpus (the `-P` is the PYTHONSAFEPATH safety bit; the test script
 //! `tools/affected_tests.py` runs both halves under `-P` so the CWD-shadowing
 //! window issue #317 names cannot drift a result).
 //!
@@ -192,6 +193,27 @@ const INLINE: &[(&str, &str)] = &[
         "clean_type_shadows_fn",
         "type Row = { id: Int }\n\nfn Row() -> Int {\n  return 1\n}\n",
     ),
+    // issue #2701: one of each declaration kind, and a module call before the
+    // `let` that shadows the name, shared with `tests/test_lsp.py`
+    (
+        "navigation",
+        include_str!("../../../tests/fixtures/lsp/navigation.rvl"),
+    ),
+    // a clean document whose `for` binder is named like a module fn: the
+    // reference resolves the loop's uses to the binder, so the native table,
+    // which does not track `for` binders, must not answer the module fn there
+    (
+        "clean_for_binder_shadows_fn",
+        "fn walk(xs: List[Int]) -> Int {\n  for (item of xs) {\n    return item\n  }\n\
+         \x20 return 0\n}\n\nfn item(n: Int) -> Int {\n  return n + 1\n}\n",
+    ),
+    // the same, for an arrow whose return annotation sits between its `)` and
+    // its `=>`: the binder scans must read past `: Int`
+    (
+        "clean_annotated_arrow_binder_shadows_fn",
+        "fn walk(n: Int) -> Int {\n  let step = (item): Int => item + n\n  return step(n)\n}\n\n\
+         fn item(n: Int) -> Int {\n  return n + 1\n}\n",
+    ),
 ];
 
 // ------------------------------------------------------------------ the tests
@@ -224,6 +246,32 @@ fn binary_matches_the_reference_byte_for_byte() {
         .iter()
         .filter(|m| m["result"].get("uri").is_some())
         .count();
+    // the outline and find-references (issue #2701): a stream of empty lists
+    // would agree just as trivially
+    let outlines = replies
+        .iter()
+        .filter(|m| m["result"].get(0).and_then(|s| s.get("selectionRange")).is_some())
+        .count();
+    let references: usize = replies
+        .iter()
+        .filter_map(|m| m["result"].as_array())
+        .filter(|rows| rows.iter().all(|r| r.get("uri").is_some() && r.get("range").is_some()))
+        .map(Vec::len)
+        .sum();
+    // completion lists that name a local (kind 6, Variable): keywords and
+    // module names alone would not show the binding rule was compared
+    let completions_with_locals = replies
+        .iter()
+        .filter_map(|m| m["result"].as_array())
+        .filter(|rows| rows.iter().any(|r| r["kind"] == json!(14)))
+        .filter(|rows| rows.iter().any(|r| r["kind"] == json!(6)))
+        .count();
+    assert!(
+        outlines >= 5 && references >= 40 && completions_with_locals >= 20,
+        "the compared stream carries too few outlines, references or completions \
+         to prove anything: {outlines} outlines, {references} reference locations, \
+         {completions_with_locals} completion lists naming a local"
+    );
     let squiggles: usize = replies
         .iter()
         .filter(|m| m.get("method") == Some(&json!("textDocument/publishDiagnostics")))
@@ -383,9 +431,31 @@ fn native_navigation_answers_and_never_disagrees() {
     let input = frame_all(&session);
 
     let reference = by_id(&parse_stream(&context.run_reference(&input)));
-    let native = by_id(&parse_stream(&context.run_binary_native_only(&input)));
+    // the outline, find-references and completion have no native path: they
+    // are always forwarded to the reference, so they would agree by
+    // construction and pad the count below. codeAction is excluded for the
+    // same reason (issue #3861): its answers must not let the native path meet
+    // the navigation bound below without answering hover/definition requests.
+    let forwarded: Vec<i64> = session
+        .iter()
+        .filter(|m| matches!(m["method"].as_str(),
+                             Some("textDocument/documentSymbol"
+                                  | "textDocument/references"
+                                  | "textDocument/completion"
+                                  | "textDocument/codeAction")))
+        .filter_map(|m| m["id"].as_i64())
+        .collect();
+    let native: Vec<(i64, Value)> = by_id(&parse_stream(&context.run_binary_native_only(&input)))
+        .into_iter()
+        .filter(|(id, _)| !forwarded.contains(id))
+        .collect();
 
+    let methods: std::collections::HashMap<i64, &str> = session
+        .iter()
+        .filter_map(|m| Some((m["id"].as_i64()?, m["method"].as_str()?)))
+        .collect();
     let mut answered = 0;
+    let mut nav_answered = 0;
     let mut deferred = 0;
     for (id, mine) in &native {
         let theirs = &reference
@@ -402,12 +472,18 @@ fn native_navigation_answers_and_never_disagrees() {
             "request {id}: the native navigation answer is not the reference's"
         );
         answered += 1;
+        // issue #3861: the bound below counts hover/definition answers only.
+        // Measured on the current documents the native path answers 14 hovers
+        // and 14 definitions; codeAction and initialize no longer pad it.
+        if matches!(methods.get(id), Some(&"textDocument/hover" | &"textDocument/definition")) {
+            nav_answered += 1;
+        }
     }
     assert!(
-        answered >= 40,
-        "the native path answered only {answered} of {} navigation requests \
-         ({deferred} deferred) — agreement bought by silence proves nothing",
-        answered + deferred
+        nav_answered >= 28,
+        "the native path answered only {nav_answered} hover/definition requests —
+         ({answered} answered in all, {deferred} deferred) — agreement bought
+         by silence or by non-navigation answers proves nothing"
     );
 
     // ... and it answered every declaration kind the native table carries,
@@ -466,7 +542,28 @@ fn build_session(context: &Context) -> Vec<Value> {
     for (name, source) in context.documents() {
         let uri = uri_for(&name);
         messages.push(did_open(&uri, &source));
-        for (line, character) in sample_positions(&source) {
+        messages.push(request(
+            id,
+            "textDocument/documentSymbol",
+            json!({"textDocument": {"uri": uri}}),
+        ));
+        id += 1;
+        for (index, (line, character)) in sample_positions(&source).into_iter().enumerate() {
+            // both settings of `includeDeclaration`, alternating by probe
+            messages.push(request(
+                id,
+                "textDocument/references",
+                json!({"textDocument": {"uri": uri},
+                       "position": {"line": line, "character": character},
+                       "context": {"includeDeclaration": index % 2 == 0}}),
+            ));
+            messages.push(request(
+                id + 1,
+                "textDocument/completion",
+                json!({"textDocument": {"uri": uri},
+                       "position": {"line": line, "character": character}}),
+            ));
+            id += 2;
             messages.push(request(
                 id,
                 "textDocument/hover",

@@ -22,18 +22,28 @@
   },
   {
    "cell": "compile.rvl::rust",
-   "reason": "extern `module_path` has no @rs body",
-   "issue": 3143
-  },
-  {
-   "cell": "compile.rvl::typescript",
-   "reason": "extern `module_path` has no @ts body",
-   "issue": 3143
+   "reason": "record literal with fields ['expr', 'kind'] matches no declared record on the rust tier's anonymous-record resolution",
+   "issue": 3904
   },
   {
    "cell": "compile.rvl::wasm",
-   "reason": "extern `json_parse` has no @wasm body",
+   "reason": "extern `display_path` has no @wasm body",
    "issue": 3143
+  },
+  {
+   "cell": "emit_codec.rvl::go",
+   "reason": "extern `value_kind` has no @go body",
+   "issue": 3143
+  },
+  {
+   "cell": "emit_codec.rvl::java",
+   "reason": "extern `value_kind` has no @java body",
+   "issue": 3143
+  },
+  {
+   "cell": "emit_codec.rvl::wasm",
+   "reason": "codec_kind: parameter n: type 'Any' is not lowerable on wasm",
+   "out_of_scope": "#2899 records Any in the value representation as a design question, not a fix"
   },
   {
    "cell": "emit_go.rvl::go",
@@ -47,16 +57,71 @@
   },
   {
    "cell": "emit_go.rvl::rust",
+   "reason": "functional record update `{r | f = e}` is not emitted by the rust backend yet",
+   "issue": 3830
+  },
+  {
+   "cell": "emit_go.rvl::wasm",
+   "reason": "EmitGo.render param 'ir': type 'Any' is not lowerable on wasm",
+   "out_of_scope": "#2899 records Any in the value representation as a design question, not a fix"
+  },
+  {
+   "cell": "emit_go_comp.rvl::go",
+   "reason": "extern `tab` has no @go body",
+   "issue": 3143
+  },
+  {
+   "cell": "emit_go_comp.rvl::java",
+   "reason": "extern `tab` has no @java body",
+   "issue": 3143
+  },
+  {
+   "cell": "emit_go_comp.rvl::rust",
    "reason": "extern `tab` has no @rs body",
    "issue": 3143
   },
   {
-   "cell": "emit_go.rvl::typescript",
-   "reason": "extern `tab` has no @ts body",
+   "cell": "emit_go_comp.rvl::wasm",
+   "reason": "the wasm value representation has no Any",
+   "out_of_scope": "#2899 records Any in the value representation as a design question, not a fix"
+  },
+  {
+   "cell": "emit_go_core.rvl::go",
+   "reason": "extern `tab` has no @go body",
    "issue": 3143
   },
   {
-   "cell": "emit_go.rvl::wasm",
+   "cell": "emit_go_core.rvl::java",
+   "reason": "extern `tab` has no @java body",
+   "issue": 3143
+  },
+  {
+   "cell": "emit_go_core.rvl::rust",
+   "reason": "extern `tab` has no @rs body",
+   "issue": 3143
+  },
+  {
+   "cell": "emit_go_core.rvl::wasm",
+   "reason": "extern `stdlib_mark` has no @wasm body",
+   "issue": 3143
+  },
+  {
+   "cell": "emit_go_module.rvl::go",
+   "reason": "extern `tab` has no @go body",
+   "issue": 3143
+  },
+  {
+   "cell": "emit_go_module.rvl::java",
+   "reason": "extern `tab` has no @java body",
+   "issue": 3143
+  },
+  {
+   "cell": "emit_go_module.rvl::rust",
+   "reason": "extern `tab` has no @rs body",
+   "issue": 3143
+  },
+  {
+   "cell": "emit_go_module.rvl::wasm",
    "reason": "the wasm value representation has no Any",
    "out_of_scope": "#2899 records Any in the value representation as a design question, not a fix"
   },
@@ -68,16 +133,6 @@
   {
    "cell": "emit_java.rvl::java",
    "reason": "extern `json_dumps` has no @java body",
-   "issue": 3143
-  },
-  {
-   "cell": "emit_java.rvl::rust",
-   "reason": "extern `json_dumps` has no @rs body",
-   "issue": 3143
-  },
-  {
-   "cell": "emit_java.rvl::typescript",
-   "reason": "extern `json_dumps` has no @ts body",
    "issue": 3143
   },
   {
@@ -101,14 +156,24 @@
    "issue": 3143
   },
   {
-   "cell": "emit_py.rvl::typescript",
-   "reason": "extern `py_repr` has no @ts body",
-   "issue": 3143
-  },
-  {
    "cell": "emit_py.rvl::wasm",
    "reason": "the wasm value representation has no Any",
    "out_of_scope": "#2899 records Any in the value representation as a design question, not a fix"
+  },
+  {
+   "cell": "emit_py_core.rvl::go",
+   "reason": "extern `py_repr` has no @go body",
+   "issue": 3143
+  },
+  {
+   "cell": "emit_py_core.rvl::java",
+   "reason": "extern `py_repr` has no @java body",
+   "issue": 3143
+  },
+  {
+   "cell": "emit_py_core.rvl::wasm",
+   "reason": "extern `mangle_with` has no @wasm body",
+   "issue": 3143
   },
   {
    "cell": "emit_rust.rvl::go",
@@ -121,13 +186,38 @@
    "issue": 3143
   },
   {
-   "cell": "emit_rust.rvl::typescript",
-   "reason": "extern `string_lit` has no @ts body",
+   "cell": "emit_rust.rvl::wasm",
+   "reason": "the wasm value representation has no Any",
+   "out_of_scope": "#2899 records Any in the value representation as a design question, not a fix"
+  },
+  {
+   "cell": "emit_rust_core.rvl::go",
+   "reason": "extern `string_lit` has no @go body",
    "issue": 3143
   },
   {
-   "cell": "emit_rust.rvl::wasm",
-   "reason": "the wasm value representation has no Any",
+   "cell": "emit_rust_core.rvl::java",
+   "reason": "extern `string_lit` has no @java body",
+   "issue": 3143
+  },
+  {
+   "cell": "emit_rust_core.rvl::wasm",
+   "reason": "extern `mangle` has no @wasm body",
+   "issue": 3143
+  },
+  {
+   "cell": "emit_shared.rvl::go",
+   "reason": "extern `newline` has no @go body",
+   "issue": 3143
+  },
+  {
+   "cell": "emit_shared.rvl::java",
+   "reason": "extern `newline` has no @java body",
+   "issue": 3143
+  },
+  {
+   "cell": "emit_shared.rvl::wasm",
+   "reason": "node_kind: parameter n: type 'Any' is not lowerable on wasm",
    "out_of_scope": "#2899 records Any in the value representation as a design question, not a fix"
   },
   {
@@ -146,13 +236,28 @@
    "issue": 3143
   },
   {
-   "cell": "emit_ts.rvl::typescript",
-   "reason": "extern `json_dumps` has no @ts body",
+   "cell": "emit_ts.rvl::wasm",
+   "reason": "the wasm value representation has no Any",
+   "out_of_scope": "#2899 records Any in the value representation as a design question, not a fix"
+  },
+  {
+   "cell": "emit_ts_core.rvl::go",
+   "reason": "extern `ts_json_dumps` has no @go body",
    "issue": 3143
   },
   {
-   "cell": "emit_ts.rvl::wasm",
-   "reason": "the wasm value representation has no Any",
+   "cell": "emit_ts_core.rvl::java",
+   "reason": "extern `ts_json_dumps` has no @java body",
+   "issue": 3143
+  },
+  {
+   "cell": "emit_ts_core.rvl::rust",
+   "reason": "functional record update `{r | f = e}` is not emitted by the rust backend yet",
+   "issue": 3830
+  },
+  {
+   "cell": "emit_ts_core.rvl::wasm",
+   "reason": "node_method: parameter n: type 'Any' is not lowerable on wasm",
    "out_of_scope": "#2899 records Any in the value representation as a design question, not a fix"
   },
   {
@@ -166,24 +271,9 @@
    "issue": 3143
   },
   {
-   "cell": "emit_wasm.rvl::rust",
-   "reason": "extern `num_str` has no @rs body",
-   "issue": 3143
-  },
-  {
-   "cell": "emit_wasm.rvl::typescript",
-   "reason": "extern `num_str` has no @ts body",
-   "issue": 3143
-  },
-  {
    "cell": "emit_wasm.rvl::wasm",
    "reason": "the wasm value representation has no Any",
    "out_of_scope": "#2899 records Any in the value representation as a design question, not a fix"
-  },
-  {
-   "cell": "lexer.rvl::wasm",
-   "reason": "unsupported builtin method 'is_alnum'",
-   "issue": 3619
   },
   {
    "cell": "lower.rvl::go",
@@ -196,18 +286,8 @@
    "issue": 3143
   },
   {
-   "cell": "lower.rvl::typescript",
-   "reason": "extern `sc_sha256` has no @ts body",
-   "issue": 3143
-  },
-  {
    "cell": "lower.rvl::wasm",
    "reason": "unsupported builtin method 'is_alpha'",
-   "issue": 3619
-  },
-  {
-   "cell": "parser.rvl::wasm",
-   "reason": "unsupported builtin method 'is_digit'",
    "issue": 3619
   },
   {

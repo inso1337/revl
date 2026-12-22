@@ -139,3 +139,74 @@ func TestEmitted_Timer_DeterministicFiring_UnloadCancels(t *testing.T) {
 		t.Fatalf("advance after unload fired %d, want 0 (no orphaned interval)", fired)
 	}
 }
+
+// Issue #3412: a long-running host must not accumulate timers or firings. The
+// clock holds a timer only while it is live, keeps the most recent
+// RevlClockFiringsCap firings, and answers RevlClockNextDue like the python and
+// ts clocks.
+func TestEmitted_Timer_ClockHoldsOnlyLiveTimersAndBoundedLog(t *testing.T) {
+	HostReset()
+	RevlClockReset()
+	held := func() int { return len(_revlClockTimers) }
+
+	live := revlScheduleEvery(7, func() {})
+	for i := 0; i < 2000; i++ {
+		every := revlScheduleEvery(10, func() {})
+		if !every.Cancel() || every.Cancel() {
+			t.Fatalf("cancel must succeed once and then be a no-op")
+		}
+		revlScheduleAfter(5, func() {})
+	}
+	if fired := RevlClockAdvance(5); fired != 2000 {
+		t.Fatalf("advance(5) fired %d, want 2000 (every after)", fired)
+	}
+	if n := held(); n != 1 {
+		t.Fatalf("clock holds %d timers after 2000 arm/cancel cycles, want 1", n)
+	}
+	if n := RevlClockPending(); n != 1 {
+		t.Fatalf("pending = %d, want 1", n)
+	}
+	if !live.Cancel() || held() != 0 || revlHostLive() != 0 {
+		t.Fatalf("cancelling the last timer left held=%d live=%d", held(), revlHostLive())
+	}
+
+	RevlClockReset()
+	capN := int64(RevlClockFiringsCap)
+	revlScheduleEvery(1, func() {})
+	if fired := RevlClockAdvance(capN * 3); int64(fired) != capN*3 {
+		t.Fatalf("advance fired %d, want %d", fired, capN*3)
+	}
+	log := RevlClockFirings()
+	if int64(len(log)) != capN {
+		t.Fatalf("firing log holds %d entries, want %d", len(log), capN)
+	}
+	if log[0] != [2]int64{1, capN*2 + 1} || log[len(log)-1] != [2]int64{1, capN * 3} {
+		t.Fatalf("firing log kept the wrong window: first %v last %v", log[0], log[len(log)-1])
+	}
+}
+
+func TestEmitted_Timer_NextDue(t *testing.T) {
+	HostReset()
+	RevlClockReset()
+	if _, ok := RevlClockNextDue(); ok {
+		t.Fatalf("next due with no timer must report none")
+	}
+	every := revlScheduleEvery(30, func() {})
+	revlScheduleAfter(50, func() {})
+	want := func(ms int64, ok bool) {
+		t.Helper()
+		got, gotOk := RevlClockNextDue()
+		if got != ms || gotOk != ok {
+			t.Fatalf("next due = (%d, %v), want (%d, %v)", got, gotOk, ms, ok)
+		}
+	}
+	want(30, true)
+	RevlClockAdvance(10)
+	want(20, true)
+	RevlClockAdvance(25) // now 35: every -> 60
+	want(15, true)       // the after, at 50
+	every.Cancel()
+	want(15, true)
+	RevlClockAdvance(15) // the after fires
+	want(0, false)
+}

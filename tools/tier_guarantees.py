@@ -1032,7 +1032,8 @@ def support_matrix(*, report: dict | None = None,
                                "evidence": selfhost_emit_evidence},
         })
 
-    return {"tiers": [_short(tier) for tier in conformance.TIERS], "rows": rows}
+    return {"tiers": [_short(tier) for tier in conformance.TIERS], "rows": rows,
+            "selfhost_emit_digest": (emit_ledger or {}).get("digest")}
 
 
 def support_markdown(data: dict | None = None) -> str:
@@ -1064,6 +1065,17 @@ def support_markdown(data: dict | None = None) -> str:
             cell(row[key]) for key in
             ("emits", "executes", "durable_recovery", "selfhost_agreement",
              "selfhost_emits")) + " |")
+    measured_at = data.get("selfhost_emit_digest")
+    if measured_at:
+        # Which measurement the column shows. The ledger is refreshed by the
+        # change that moves a cell, not by every commit that touches a source,
+        # so the table names the digest it was taken at instead of refusing a
+        # tree that has moved on.
+        out += ["",
+                "The self-host emit column shows the measurement recorded at "
+                f"source digest `{measured_at[:12]}`; "
+                "`python3 tools/selfhost_matrix.py --check` reports when the "
+                "sources have moved since."]
     return "\n".join(out)
 
 

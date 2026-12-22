@@ -171,6 +171,7 @@ def _emission_bounds(source: str) -> str:
 
 # ---- 6. the CLI verb -------------------------------------------------------
 
+
 def _cli(*args, **kwargs):
     return subprocess.run(
         [sys.executable, "-m", "revl", "scaffold", *args],
@@ -205,3 +206,60 @@ def test_cli_json_carries_skeleton_obligations_and_fill_specs():
     assert doc["holeCount"] == 3
     assert "component AnalysisProvider" in doc["source"]
     assert all("fillSpec" in o for o in doc["obligations"])
+
+
+# ---- 7. issue #3836: the three scaffold rough edges ------------------------
+
+def test_multiple_requires_render_as_one_comma_separated_list():
+    # the form the docs and examples use, not a repeated `requires` keyword
+    spec = build_spec(service="Pipeline", provides="pipeline", component="Etl",
+                      requires=["source:Source", "sink:Sink"],
+                      capabilities=["source", "sink"],
+                      emits=["run(key: Str) -> Str"], effect=False)
+    source = build_skeleton(spec)
+    assert ("component Etl requires source: Source, sink: Sink "
+            "provides pipeline: Pipeline {") in source
+    assert source.count("requires") == 1
+
+
+def test_a_self_bounded_provider_may_emit_through_its_own_key():
+    # the notes.rvl pattern: `emission[store]` on the service the component
+    # itself provides, filled with an `effect ... undo ...` on its own Map
+    spec = build_spec(service="ItemStore", provides="store",
+                      component="MemoryItemStore",
+                      methods=["get(id: Str) -> Opt[Item]"],
+                      emits=["create(row: Item) -> Unit"],
+                      resource_type="Map[Str, Item]")
+    doc = scaffold_document(spec, "MemoryItemStore.rvl")
+    assert "emission[store] fn create(row: Item) -> Unit" in doc["source"]
+    assert "component MemoryItemStore provides store: ItemStore {" in doc["source"]
+    # the fill is a write on the component's own resource, not an `emit`
+    create = next(l for l in doc["source"].splitlines() if "fn create(row)" in l)
+    assert "write on `resource` with a declared undo" in create
+    assert "do not emit through another key" in create
+    assert "must not emit" not in create
+
+
+def test_an_emission_that_is_not_a_self_bounded_write_is_still_refused():
+    # self-bounding covers only a `Unit` write on the component's own
+    # resource; a value-returning emission with no injected boundary is still
+    # the "any boundary" widening the generator refuses
+    with pytest.raises(ScaffoldError) as excinfo:
+        build_spec(service="ItemStore", provides="store",
+                   emits=["create(row: Item) -> Str"],
+                   resource_type="Map[Str, Item]")
+    assert "boundary" in str(excinfo.value)
+
+
+def test_a_pure_unit_method_over_a_resource_names_the_emit_rule_plainly():
+    # next to a service block declaring `emission[store]`, "a fill must not
+    # emit" reads as a contradiction; the spec says what it means instead
+    spec = build_spec(service="ItemStore", provides="store",
+                      component="MemoryItemStore",
+                      methods=["create(row: Item) -> Unit"],
+                      resource_type="Map[Str, Item]")
+    source = build_skeleton(spec)
+    create = next(l for l in source.splitlines() if "fn create(row)" in l)
+    assert "write on `resource` with a declared undo" in create
+    assert "do not emit through another key" in create
+    assert "a fill must not emit" not in create

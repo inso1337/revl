@@ -63,10 +63,10 @@ Three rules make the comparison mean what it says:
 ## Freshness
 
 The pair tool refuses the same file twice, two names for one byte-identical
-file, and two records with the same recorded run stamp (`proc_id` and
-`started_at`), checked pairwise among the runs that carry both fields. It
-prints each run's digest and stamp, so the report shows what distinguished the
-runs.
+file, and two records that share a `proc_id` (different processes never
+share one, so one process wrote both), checked pairwise among the runs that
+carry it. It prints each run's digest and stamp, so the report shows what
+distinguished the runs.
 
 The sweep tool performs the same file and byte checks, checks the run stamps
 across the two files, and prints the file digests and the process ids each file
@@ -167,7 +167,7 @@ The sweep:
 Both exit 0 only when every compared field or position reproduced. Exit 1
 means something moved, and the per-field or per-position lines say what. Exit
 2 means the input cannot support a claim: the same file or identical bytes
-twice, a repeated run stamp, an identity mismatch or absent identity field, an
+twice, a repeated run stamp or shared `proc_id`, an identity mismatch or absent identity field, an
 ambiguous rep, a field set with nothing populated, or a sweep with positions
 present in only one file.
 

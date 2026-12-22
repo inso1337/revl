@@ -20,6 +20,7 @@ a 17 digit float one ulp off.
 from __future__ import annotations
 
 import json
+import keyword
 import os
 import re
 import shutil
@@ -36,8 +37,9 @@ sys.path.insert(0, str(ROOT / "src"))
 from revl.lexer import _HOST_TRIVIA, _match_brace  # noqa: E402
 
 SELFHOST = ROOT / "selfhost"
-FILES = ["compile", "emit_go", "emit_java", "emit_py", "emit_rust", "emit_ts",
-         "emit_wasm", "lower"]
+FILES = ["compile", "emit_go", "emit_go_core", "emit_java", "emit_py", "emit_py_core",
+         "emit_rust", "emit_rust_core", "emit_shared", "emit_ts", "emit_ts_core", "emit_wasm",
+         "lower"]
 
 _DECL = re.compile(
     r"^(?:pub )?extern (?:pure )?fn (\w+)\(([^)]*)\)\s*->\s*([^\n=]+?)\s*(?==|\n|$)", re.M)
@@ -110,6 +112,13 @@ MANGLE = ["lambda", "lambda_", "len", "len_", "foo", "None", "match", "match__",
           "_effect_2", "_timer_3_h", "_timer_3x", "_timer_3", "_timer_3_inflight",
           "_FOO_CONFIG", "__CONFIG", "_CONFIG", "_revl", "_REVLx", "__Revl_a",
           "revl", "_bi", "_bi_", "x_", "print", "Self", "self_", "ctx", "plugin__"]
+# `type` is a soft keyword from Python 3.12 on. The `@py` bodies ask the running
+# interpreter (`keyword.issoftkeyword`), as the reference emitter does, while the
+# `@ts` / `@rs` bodies spell the 3.12 list; on 3.11 the tiers do not agree on it
+# by construction, so it is probed without builtins only where the interpreter
+# knows it. With builtins the tiers agree: `type` is in all three builtin lists.
+_SOFT_TYPE = keyword.issoftkeyword("type")
+_MANGLE_SOFT = MANGLE if _SOFT_TYPE else [n for n in MANGLE if n != "type"]
 SPACE = ["  a  ", "\t\nx\r\n", "\x1c\x1dz\x1e\x1f", "\u00a0a\u00a0", "\u3000b\u2003",
          "\ufeffc\ufeff", "\x85d\x85", "", "   ", "a b", "\u200bz\u200b"]
 LINES = ["", "a", "a\n", "a\n\n", "a\nb", "a\r\nb", "a\rb",
@@ -118,14 +127,35 @@ DEDENT = ["", "    a\n    b", "    a\n  b", "\t a\n \tb", "  a\n\n  b\n   \n  c"
           "  a\r\n  b", "  \n  x", "   \n", " a\n  b\n c", "\tx\n\ty\n", "  a\n  \n",
           "  a\n \n"]
 HASH = ["", "abc", "é日本😀", "a" * 1000, "x" * 55, "y" * 56, "z" * 64, "w" * 119]
+FLOATS = [v for v in NUMS if isinstance(v, float)] + [2.2250738585072014e-308, 4.9e-324,
+                                                       1.0, -1.0, 2.0, 0.5, 65536.0]
+# `display_path` is `os.path.relpath` from the working directory; the probes are
+# spelled off that directory so the three tiers see the same tree.
+_CWD = os.getcwd()
+PATHS = [os.path.join(_CWD, "selfhost", "compile.rvl"), "selfhost/compile.rvl",
+         "./selfhost/../selfhost/compile.rvl", os.path.join(_CWD, "a", "..", "b.rvl"),
+         os.path.join(os.path.dirname(_CWD), "x.rvl"), _CWD, ".", "", "a/", "/",
+         "/tmp/x.rvl", "../.."]
+# plain parameter names beside the keyword, soft-keyword and scaffolding ones
+PARAMS = _MANGLE_SOFT + ["case", "_revl_ctx", "__revlx", "_REVL", "revl_x", "_x", "x", "async", "await"]
 
 
 def _samples(name: str, params: list, tier: str) -> list[list]:
     strs = STRS + (TS_ONLY_STRS if tier == "ts" else [])
+    # a sibling's helper renamed apart from its twins carries its tier as a
+    # prefix (`go_camel`, `rs_mangle`): the probe set is the bare name's
+    name = {"go_camel": "camel", "rs_mangle": "mangle",
+            "ts_json_dumps": "json_dumps"}.get(name, name)
     if name in ("tab", "newline", "stdlib_mark", "flag_char"):
         return [[]]
     if name == "num_str":
         return [[v] for v in NUMS]
+    if name == "float_hex":
+        return [[v] for v in FLOATS]
+    if name == "display_path":
+        return [[p] for p in PATHS]
+    if name in ("ctx_read", "host_param_refusal"):
+        return [[n] for n in PARAMS]
     if name in ("json_dumps", "py_repr"):
         extra = TS_ONLY_STRS if tier == "ts" and name == "py_repr" else []
         return [[v] for v in JSONV + extra]
@@ -141,10 +171,11 @@ def _samples(name: str, params: list, tier: str) -> list[list]:
         extra = {"snake": ["ÀB"], "camel": ["Éa_b", "é_ü"]}.get(name, ["Éa_b", "é_ü", "ß", "ÀB"])
         return [[s] for s in IDENTS + extra]
     if name == "mangle":
-        return [[n] for n in MANGLE]
+        return [[n] for n in _MANGLE_SOFT]
     if name == "mangle_with":
         return [[n, b, t, tm] for n in MANGLE for b in (False, True)
-                for t in (False, True) for tm in (False, True)]
+                for t in (False, True) for tm in (False, True)
+                if b or n in _MANGLE_SOFT]
     if name in ("py_rstrip", "py_strip"):
         return [[s] for s in SPACE]
     if name == "py_strip_nl":
@@ -335,7 +366,8 @@ def test_go_float_literals_are_num_str_wrapped():
     `"revlF(" + num_str(v) + ")"`, which is the same text because `repr` and
     `str` agree for an int and a float."""
     assert all(repr(v) == str(v) for v in NUMS)
-    go = (SELFHOST / "emit_go.rvl").read_text(encoding="utf-8")
+    # emit_go.rvl is an entry file; the wrappers live in its used sibling.
+    go = (SELFHOST / "emit_go_core.rvl").read_text(encoding="utf-8")
     for name in ("float_lit", "widen_float_lit"):
         assert f'fn {name}(v: Any) -> Str {{ return "revlF(".concat(num_str(v)).concat(")") }}' in go
         assert f"extern pure fn {name}" not in go

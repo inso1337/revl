@@ -109,7 +109,7 @@ EXPR_DISPATCHERS: dict[str, frozenset[str]] = {
     "fn": frozenset({
         "adt", "arrow", "bin", "builtin", "call", "field", "if", "index",
         "interp", "len", "list", "lit", "maplit", "match", "name", "optcall",
-        "optfield", "record", "un", "var",
+        "optfield", "record", "record_update", "un", "var",
     }),
 }
 EXPR_REFUSED: dict[str, frozenset[str]] = {
@@ -121,12 +121,10 @@ EXPR_REFUSED: dict[str, frozenset[str]] = {
         "optcall",    # `?.` has no lowering in the stc-go world yet
         "optfield",   # `?.` has no lowering in the stc-go world yet
         "record",     # needs a declared record type the v1/v2 tier carries none of
-        "record_update",
+        "record_update",  # the copy needs that same declared struct type
     }),
     # kinds the fn dispatcher deliberately refuses
-    "fn": frozenset({
-        "record_update",  # docs/records.md §6 — "lift it into a helper fn instead"
-    }),
+    "fn": frozenset(),
 }
 # kinds refused at the document level on every position
 EXPR_REFUSED_DOCUMENT: frozenset[str] = frozenset({"hole"})
@@ -604,47 +602,108 @@ _COMP_CHECKED_INT_OPS = {"+": "revlAdd", "-": "revlSub", "*": "revlMul"}
 _COMP_CHECKED_INT32_OPS = {"+": "revlAddI32", "-": "revlSubI32", "*": "revlMulI32"}
 
 
-def _comp_typed_arith(node, left: str, right: str, env: _Env):
-    """The component method body's rendering of an arithmetic `bin` node the
-    lowering annotated with `operands`, or None for the plain Go operator.
+class _CompBinCtx:
+    """`_binop`'s view of a component/method body (`_expr`).
 
-    It keys on `operands` as the top-level fn renderer (`_go_v3_expr`) does,
-    so one expression means the same thing in a `fn` and in a provide method
-    (docs/arithmetic.md): Int `+ - *` trap on overflow (issue #2259), `/` is
-    true division answering a Float, and a Float `%` is IEEE `fmod`. Before
-    this arm the method body wrote the bare Go operator, so Int arithmetic
-    wrapped silently and `Int / Int` was integer division that did not build
-    into a `float64` return (issue #2198)."""
-    op = node.get("op")
-    operands = node.get("operands")
-    if operands == "Float":
-        # a mixed Int/Float operand widens, as the fn renderer's does
-        if _comp_infer(node.get("left"), env) in ("Int", "Int32"):
-            left = "float64(%s)" % left
-        if _comp_infer(node.get("right"), env) in ("Int", "Int32"):
-            right = "float64(%s)" % right
-    if op in _COMP_CHECKED_INT_OPS and operands == "Int":
+    Operand types come from `_comp_infer` over `env`, and a helper the text
+    uses sets the module-level `_COMP_NEEDS_*` flag the component prelude
+    reads (issue #2198)."""
+
+    def __init__(self, node, env: _Env):
+        self.node = node
+        self.env = env
+
+    def operand_type(self, side: str):
+        return _comp_infer(self.node.get(side), self.env)
+
+    def checked_int(self, op: str, left: str, right: str) -> str:
         return _comp_checked_int(_COMP_CHECKED_INT_OPS[op], left, right)
-    if op in _COMP_CHECKED_INT32_OPS and operands == "Int32":
+
+    def checked_int32(self, op: str, left: str, right: str) -> str:
         return _comp_checked_int32(_COMP_CHECKED_INT32_OPS[op], left, right)
-    if op == "/" and operands in ("Int", "Int32", "Float"):
-        # Go `/` on two ints is integer division, and a constant zero divisor
-        # is a compile error where IEEE defines it, so the division goes
-        # through the runtime helper.
+
+    def need_float_div(self) -> None:
         global _COMP_NEEDS_FLOAT_DIV
         _COMP_NEEDS_FLOAT_DIV = True
-        if operands != "Float":
-            return "revlDiv(float64(%s), float64(%s))" % (left, right)
-        return "revlDiv(%s, %s)" % (left, right)
-    if op == "%" and operands == "Float":
-        # Go's `%` is not defined on float64 (issue #721).
+
+    def need_float_rem(self) -> None:
         global _COMP_NEEDS_FLOAT_REM
         _COMP_NEEDS_FLOAT_REM = True
-        return "math.Mod(%s, %s)" % (left, right)
-    if operands == "Float":
-        return "(%s %s %s)" % (left, _V3_GO_BIN_OPS[op], right)
-    return None
 
+
+class _V3BinCtx:
+    """`_binop`'s view of a v3 body (`_go_v3_expr`).
+
+    Operand types come from `_go_v3_infer_type`, and a helper the text uses
+    sets its flag on the `_V3GoCtx` the v3 prelude reads."""
+
+    def __init__(self, node, ctx: "_V3GoCtx"):
+        self.node = node
+        self.ctx = ctx
+
+    def operand_type(self, side: str):
+        return _go_v3_infer_type(self.node.get(side), self.ctx)
+
+    def checked_int(self, op: str, left: str, right: str) -> str:
+        self.ctx.needs_overflow = True
+        return f"{_COMP_CHECKED_INT_OPS[op]}({left}, {right})"
+
+    def checked_int32(self, op: str, left: str, right: str) -> str:
+        self.ctx.needs_overflow32 = True
+        return f"{_COMP_CHECKED_INT32_OPS[op]}({left}, {right})"
+
+    def need_float_div(self) -> None:
+        self.ctx.needs_float_div = True
+
+    def need_float_rem(self) -> None:
+        self.ctx.needs_float_rem = True
+
+
+def _binop(op: str, left: str, right: str, operands, ctx) -> str:
+    """Render a `bin` node from its rendered operand texts.
+
+    THE arithmetic, shift and comparison rendering of this tier, keyed on the
+    `operands` annotation, so one expression means the same thing in a `fn`
+    and in a provide method (docs/arithmetic.md). Both expression renderers
+    call it after rendering the operands: `_go_v3_expr` with a `_V3BinCtx`,
+    the component `_expr` with a `_CompBinCtx`. `??` and structural equality
+    stay with each renderer, because their Opt and value shapes differ.
+    """
+    if operands == "Float":
+        # A Float operation: an Int or Int32 operand widens into it.
+        if ctx.operand_type("left") in ("Int", "Int32"):
+            left = f"float64({left})"
+        if ctx.operand_type("right") in ("Int", "Int32"):
+            right = f"float64({right})"
+    if op in ("+", "-", "*") and operands == "Int":
+        # Int overflow traps (docs/arithmetic.md). Go has no checked
+        # arithmetic in the standard library, so the helpers detect it.
+        return ctx.checked_int(op, left, right)
+    if op in ("+", "-", "*") and operands == "Int32":
+        # Int32 traps at the i32 edge; Go's int32 wraps, so the helpers
+        # detect it exactly as the i64 ones do (docs/arithmetic.md).
+        return ctx.checked_int32(op, left, right)
+    if op == "/":
+        # `/` is true division and yields Float (docs/arithmetic.md). Go
+        # `/` on two int64 is integer division, and a *constant* `1.0/0.0`
+        # is a compile error where IEEE defines +Inf: the helper makes it
+        # a runtime float division, which is both.
+        ctx.need_float_div()
+        if operands in ("Int", "Int32"):
+            return f"revlDiv(float64({left}), float64({right}))"
+        return f"revlDiv({left}, {right})"
+    if op == "%" and operands == "Float":
+        # Go's `%` is not DEFINED on float64 (issue #721). `math.Mod` is the
+        # IEEE `fmod` the other tiers compute, zero divisor (NaN) included.
+        ctx.need_float_rem()
+        return f"math.Mod({left}, {right})"
+    if op in ("<<", ">>"):
+        # Int32 shift: mask the count to 0..31 as an unsigned value, because
+        # Go neither masks the count nor accepts a negative signed one. `<<`
+        # drops the high bits (int32 two's complement); `>>` on the signed
+        # int32 is arithmetic (docs/arithmetic.md, item 366).
+        return f"({left} {op} (uint32({right}) & 31))"
+    return f"({left} {_V3_GO_BIN_OPS[op]} {right})"
 
 def _comp_checked_int(helper: str, left: str, right: str) -> str:
     """Render a checked Int `+ - *` (or unary `-` as `0 - x`) in a component
@@ -850,21 +909,23 @@ def _expr(node, env: _Env, expected=None) -> str:
                         "return %s }()" % (gt, left, right))
             return ("func() %s { _v, _ok := %s; if _ok { return _v }; "
                     "return %s }()" % (gt, left, right))
-        if op in ("<<", ">>"):
-            # Int32 shift: mask the count to 0..31 unsigned (Go neither masks
-            # the count nor accepts a negative signed one), matching the v3
-            # path and wasm/JS (docs/arithmetic.md, item 366).
-            return "(%s %s (uint32(%s) & 31))" % (
-                _expr(node["left"], env), op, _expr(node["right"], env))
-        go_op = _V3_GO_BIN_OPS.get(op)
-        if go_op is None:
+        if op not in _V3_GO_BIN_OPS:
             raise EmitError("unsupported binary operator: %r" % (op,))
         left = _expr(node["left"], env)
         right = _expr(node["right"], env)
-        typed = _comp_typed_arith(node, left, right, env)
-        if typed is not None:
-            return typed
-        return "(%s %s %s)" % (left, go_op, right)
+        if op in ("==", "===", "!=", "!=="):
+            # revl equality is structural (syntax-2.0 §3.4). Go `==` does not
+            # build on a slice and compares a pointer by identity, so an
+            # operand known to be non-scalar goes through `revlEq`, as it does
+            # in `_go_v3_expr`.
+            types = (_comp_infer(node.get("left"), env),
+                     _comp_infer(node.get("right"), env))
+            if any(t is not None and t not in _GO_SCALARS for t in types):
+                global _COMP_NEEDS_EQ
+                _COMP_NEEDS_EQ = True
+                call = "revlEq(%s, %s)" % (left, right)
+                return call if op in ("==", "===") else "(!%s)" % call
+        return _binop(op, left, right, node.get("operands"), _CompBinCtx(node, env))
     if kind == "un":
         operand = _expr(node.get("operand"), env)
         if node.get("op") == "!":
@@ -1016,10 +1077,29 @@ def _expr(node, env: _Env, expected=None) -> str:
             f"tier has no match/arrow/`?.` lowering in component bodies) - "
             f"lift it into a helper fn instead")
     if kind == "record_update":
-        raise EmitError(
-            "functional record update `{r | f = e}` is not emitted by the go "
-            "backend yet (implemented tiers: python, typescript) - see "
-            "docs/records.md §6; lift it into a helper fn instead")
+        # functional record update (docs/records.md §2), v3 typed-core only as
+        # `record` above. Go structs are values, so `_r := base` is the copy:
+        # the base is evaluated once, then each replacement left to right,
+        # inside an IIFE so the update stays an expression.
+        if not (_V3_MODE and _V3_TYPED_COMPONENTS and _V3_TYPES):
+            raise EmitError(
+                "record_update is not lowerable in the stc-go component world "
+                "(ir_version 1/2 documents carry no record/ADT types, and this "
+                "tier has no record lowering in component bodies) - "
+                "lift it into a helper fn instead")
+        base_node = node.get("base")
+        tt = _comp_infer(base_node, env)
+        if not (isinstance(tt, str) and tt in _V3_TYPES
+                and _V3_TYPES[tt].get("kind") == "record"):
+            raise EmitError(
+                "functional record update needs the base's declared record "
+                "type, which this position does not name - bind the base to "
+                "a typed local first")
+        assigns = "".join(
+            "_r.%s = %s; " % (_v3_field_ident(k), _expr(v, env))
+            for k, v in node.get("updates") or [])
+        return ("func() %s { _r := %s; %sreturn _r }()"
+                % (_go_type(tt), _expr(base_node, env), assigns))
     raise EmitError("unsupported expr kind: %r" % (kind,))
 
 
@@ -1554,6 +1634,9 @@ def _comp_infer(node, env: _Env):
                 and _V3_TYPES[tt].get("kind") == "record":
             return (_V3_TYPES[tt].get("fields") or {}).get(node.get("name"))
         return None
+    if k == "record_update":
+        # a copy of the base keeps its type
+        return _comp_infer(node.get("base"), env)
     return None
 
 
@@ -1655,6 +1738,9 @@ _COMP_NEEDS_OVERFLOW = False
 # `%` flags the `math` import for `math.Mod` the same way (issue #2198).
 _COMP_NEEDS_FLOAT_DIV = False
 _COMP_NEEDS_FLOAT_REM = False
+# A structural `==`/`!=` in a component body: flags `revlEq` and the
+# `reflect` import, as `ctx.needs_reflect` does on the typed-core path.
+_COMP_NEEDS_EQ = False
 # A `timer` step (item 57) in a component body: flags the clock coeffect +
 # timer scheduler preamble (_TIMER_PREAMBLE). Timers lower to a revertible
 # schedule whose inverse is cancellation, wired into the same effect ledger.
@@ -1778,6 +1864,11 @@ def _comp_builtin(method, recv_surface, target, args):
         return (("revlStrSlice(%s, %s, %s)" if is_str else "revlListSlice(%s, %s, %s)")
                 % (target, args[0], args[1]))
     if method == "indexOf":
+        if len(args) == 2:
+            # `indexOf(v, from)` (issue #3512), `from` clamped in the helper
+            return (("revlStrIndexFrom(%s, %s, %s)" if is_str
+                     else "revlListIndexFrom(%s, %s, %s)")
+                    % (target, args[0], args[1]))
         return (("revlStrIndexOf(%s, %s)" if is_str else "revlListIndexOf(%s, %s)")
                 % (target, args[0]))
     if method == "split":
@@ -7055,6 +7146,9 @@ def _go_v3_infer_type(node, ctx: _V3GoCtx):
         if spec and spec.get("kind") == "record":
             return (spec.get("fields") or {}).get(node.get("name"))
         return None
+    if kind == "record_update":
+        # a copy of the base keeps its type
+        return _go_v3_infer_type(node.get("base"), ctx)
     if kind == "index":
         # a Map subscript answers the map's declared VALUE type (#957); without
         # it the binding is untyped and a later `.length()`/`.slice()` on it
@@ -7936,46 +8030,7 @@ def _go_v3_expr(node, ctx: _V3GoCtx, expected=None) -> str:
         # recovery threaded into both sides.)
         left = _go_v3_expr(node["left"], ctx)
         right = _go_v3_expr(node["right"], ctx)
-        if node.get("operands") == "Float":
-            if _go_v3_infer_type(node["left"], ctx) in ("Int", "Int32"):
-                left = f"float64({left})"
-            if _go_v3_infer_type(node["right"], ctx) in ("Int", "Int32"):
-                right = f"float64({right})"
-        if op in ("+", "-", "*") and node.get("operands") == "Int":
-            # Int overflow traps (docs/arithmetic.md). Go has no checked
-            # arithmetic in the standard library, so the helpers detect it.
-            ctx.needs_overflow = True
-            helper = {"+": "revlAdd", "-": "revlSub", "*": "revlMul"}[op]
-            return f"{helper}({left}, {right})"
-        if op in ("+", "-", "*") and node.get("operands") == "Int32":
-            # Int32 traps at the i32 edge; Go's int32 wraps, so the helpers
-            # detect it exactly as the i64 ones do (docs/arithmetic.md).
-            ctx.needs_overflow32 = True
-            helper = {"+": "revlAddI32", "-": "revlSubI32", "*": "revlMulI32"}[op]
-            return f"{helper}({left}, {right})"
-        if op == "/":
-            # `/` is true division and yields Float (docs/arithmetic.md). Go
-            # `/` on two int64 is integer division, and a *constant* `1.0/0.0`
-            # is a compile error where IEEE defines +Inf — the helper makes it
-            # a runtime float division, which is both.
-            ctx.needs_float_div = True
-            if node.get("operands") in ("Int", "Int32"):
-                return f"revlDiv(float64({left}), float64({right}))"
-            return f"revlDiv({left}, {right})"
-        if op == "%" and node.get("operands") == "Float":
-            # Go's `%` is not DEFINED on float64 — `a % b` there is a compile
-            # error in the emitted package, which is how this tier used to
-            # answer a Float remainder (issue #721). `math.Mod` is the IEEE
-            # `fmod` the other tiers compute, zero divisor (NaN) included.
-            ctx.needs_float_rem = True
-            return f"math.Mod({left}, {right})"
-        if op in ("<<", ">>"):
-            # Int32 shift: mask the count to 0..31 as an unsigned value, because
-            # Go neither masks the count nor accepts a negative signed one. `<<`
-            # drops the high bits (int32 two's complement); `>>` on the signed
-            # int32 is arithmetic (docs/arithmetic.md, item 366).
-            return f"({left} {op} (uint32({right}) & 31))"
-        return f"({left} {go_op} {right})"
+        return _binop(op, left, right, node.get("operands"), _V3BinCtx(node, ctx))
 
     if kind == "un":
         operand = _go_v3_expr(node.get("operand"), ctx)
@@ -8078,10 +8133,25 @@ def _go_v3_expr(node, ctx: _V3GoCtx, expected=None) -> str:
         return f"revlStrLen({target})" if rt == "Str" else f"revlListLen({target})"
 
     if kind == "record_update":
-        raise EmitError(
-            "functional record update `{r | f = e}` is not emitted by the go "
-            "backend yet (implemented tiers: python, typescript) - see "
-            "docs/records.md §6; lift it into a helper fn instead")
+        # functional record update (docs/records.md §2): a copy of the base
+        # with the named fields replaced. Go structs are values, so `_r :=
+        # base` is the copy: the base is evaluated once, then each replacement
+        # left to right, inside an IIFE so the update stays an expression. The
+        # base's record type names the struct and types each replacement.
+        base_node = node.get("base")
+        raw_type = _go_v3_infer_type(base_node, ctx) or expected
+        spec = ctx.types.get(raw_type) if isinstance(raw_type, str) else None
+        if not spec or spec.get("kind") != "record":
+            raise EmitError(
+                "functional record update needs the base's declared record "
+                "type, which this position does not name - bind the base to "
+                "a typed local first")
+        field_types = spec.get("fields") or {}
+        assigns = "".join(
+            f"_r.{_v3_field_ident(k)} = {_go_v3_expr(v, ctx, field_types.get(k))}; "
+            for k, v in node.get("updates") or [])
+        return (f"func() {_go_v3_type(raw_type, ctx.types)} {{ _r := "
+                f"{_go_v3_expr(base_node, ctx)}; {assigns}return _r }}()")
 
     if kind == "record":
         fields = node.get("fields") or []
@@ -8288,8 +8358,12 @@ def _go_v3_builtin(ctx, method, target_node, target, args):
         return (f"revlStrSlice({target}, {args[0]}, {args[1]})" if is_str
                 else f"revlListSlice({target}, {args[0]}, {args[1]})")
     if method == "indexOf":
+        # `indexOf(v, from)` (issue #3512): the same helpers with a `From`
+        # name and the start index last, clamped into [0, length] inside.
+        frm = f", {args[1]}" if len(args) == 2 else ""
+        name = "From" if frm else "Of"
         if is_str:
-            return f"revlStrIndexOf({target}, {args[0]})"
+            return f"revlStrIndex{name}({target}, {args[0]}{frm})"
         # revl has ONE equality and it is STRUCTURAL (syntax-2.0 §3.4). Go `==`
         # is field-wise for a comparable element and a COMPILE ERROR for one
         # that is not — a slice, or a struct holding one — so
@@ -8304,9 +8378,9 @@ def _go_v3_builtin(ctx, method, target_node, target, args):
                 if isinstance(rt, str) and rt.startswith("List[") and rt.endswith("]")
                 else None)
         if elem in _GO_SCALARS:
-            return f"revlListIndexOf({target}, {args[0]})"
+            return f"revlListIndex{name}({target}, {args[0]}{frm})"
         ctx.needs_reflect = True
-        return f"revlListIndexOfEq({target}, {args[0]})"
+        return f"revlListIndex{name}Eq({target}, {args[0]}{frm})"
     if method == "split":
         return f"revlStrSplit({target}, {args[0]})"
     if method == "join":
@@ -8445,6 +8519,8 @@ def _go_v3_builtin(ctx, method, target_node, target, args):
                 f'{overflow_err}'
                 f'return RevlResult[int64, string]{{OkV: {quotient}, Ok: true}} }}'
                 f'({target}, {args[0]})')
+    if method in ("text", "bytes"):
+        raise EmitError(_utf8_pair_refusal(method))
     raise EmitError(f"unknown v3 builtin method {method!r}")
 
 
@@ -10708,7 +10784,9 @@ func (t *RevlTimer) tag() string { return fmt.Sprintf("timer#%d", t.serial) }
 
 // Cancel is the schedule's inverse — idempotent, and a no-op once the timer is
 // spent (a fired `after`). Running it on teardown proves the schedule leaves no
-// residue: it returns the live-resource slot arming took.
+// residue: it returns the live-resource slot arming took. The clock holds a
+// timer only while it is live (issue #3412): cancelling releases it and drops
+// its body.
 func (t *RevlTimer) Cancel() bool {
 	_revlClockMu.Lock()
 	defer _revlClockMu.Unlock()
@@ -10716,18 +10794,39 @@ func (t *RevlTimer) Cancel() bool {
 		return false
 	}
 	t.state = "cancelled"
+	revlClockRelease(t)
 	hostRecord(t.tag() + ".cancel")
 	revlHostRelease()
 	return true
 }
 
+// RevlClockFiringsCap is how many of the most recent firings RevlClockFirings
+// keeps (issue #3412, the python/ts FIRINGS_CAP). The log is a test aid; a host
+// that runs for hours never reads it.
+const RevlClockFiringsCap = 1024
+
 var (
 	_revlClockMu      sync.Mutex
 	_revlClockNow     int64
 	_revlClockSerial  int
-	_revlClockTimers  []*RevlTimer
-	_revlClockFirings [][2]int64 // (timer serial, fired-at ms) in fire order
+	_revlClockTimers  []*RevlTimer // live timers only, arm order
+	_revlClockFirings [][2]int64   // (timer serial, fired-at ms) in fire order
 )
+
+// revlClockRelease takes a spent timer out of the clock and drops its body, so
+// advance never scans a dead timer and a swapped-out generation is not kept
+// alive through it. The caller holds _revlClockMu.
+func revlClockRelease(t *RevlTimer) {
+	for i, u := range _revlClockTimers {
+		if u == t {
+			copy(_revlClockTimers[i:], _revlClockTimers[i+1:])
+			_revlClockTimers[len(_revlClockTimers)-1] = nil
+			_revlClockTimers = _revlClockTimers[:len(_revlClockTimers)-1]
+			break
+		}
+	}
+	t.body = nil
+}
 
 func revlSchedule(mode string, intervalMs int64, body func()) *RevlTimer {
 	_revlClockMu.Lock()
@@ -10763,7 +10862,7 @@ func RevlClockAdvance(ms int64) int {
 	for {
 		var due *RevlTimer
 		for _, t := range _revlClockTimers {
-			if t.state != "live" || t.nextAt > target {
+			if t.nextAt > target {
 				continue
 			}
 			if due == nil || t.nextAt < due.nextAt ||
@@ -10779,6 +10878,10 @@ func RevlClockAdvance(ms int64) int {
 			due.nextAt += due.intervalMs
 		}
 		due.fired++
+		if len(_revlClockFirings) == RevlClockFiringsCap {
+			copy(_revlClockFirings, _revlClockFirings[1:])
+			_revlClockFirings = _revlClockFirings[:RevlClockFiringsCap-1]
+		}
 		_revlClockFirings = append(_revlClockFirings,
 			[2]int64{int64(due.serial), _revlClockNow})
 		hostRecord(fmt.Sprintf("%s.fire #%d at %dms", due.tag(), due.fired, _revlClockNow))
@@ -10787,10 +10890,11 @@ func RevlClockAdvance(ms int64) int {
 		body() // run the firing body without the clock lock (scope: emissions)
 		_revlClockMu.Lock()
 		if due.mode == "after" {
-			// a one-shot is spent once it fires; release through the same
-			// `cancel` verb so the residue trace stays balanced and teardown's
-			// own Cancel() is a clean no-op.
+			// a one-shot is spent once it fires; release it from the clock and
+			// through the same `cancel` verb so the residue trace stays
+			// balanced and teardown's own Cancel() is a clean no-op.
 			due.state = "done"
+			revlClockRelease(due)
 			hostRecord(due.tag() + ".cancel")
 			revlHostRelease()
 		}
@@ -10813,16 +10917,29 @@ func RevlClockNow() int64 {
 func RevlClockPending() int {
 	_revlClockMu.Lock()
 	defer _revlClockMu.Unlock()
-	n := 0
-	for _, t := range _revlClockTimers {
-		if t.state == "live" {
-			n++
-		}
-	}
-	return n
+	return len(_revlClockTimers)
 }
 
-// RevlClockFirings is the recorded firing log: (timer serial, fired-at ms).
+// RevlClockNextDue is the milliseconds from now until the earliest live timer
+// is due, and false with no live timer. A host pumping RevlClockAdvance from a
+// real monotonic source sleeps this long, then advances by it.
+func RevlClockNextDue() (int64, bool) {
+	_revlClockMu.Lock()
+	defer _revlClockMu.Unlock()
+	if len(_revlClockTimers) == 0 {
+		return 0, false
+	}
+	at := _revlClockTimers[0].nextAt
+	for _, t := range _revlClockTimers[1:] {
+		if t.nextAt < at {
+			at = t.nextAt
+		}
+	}
+	return at - _revlClockNow, true
+}
+
+// RevlClockFirings is the recorded firing log: (timer serial, fired-at ms), the
+// most recent RevlClockFiringsCap firings only.
 func RevlClockFirings() [][2]int64 {
 	_revlClockMu.Lock()
 	defer _revlClockMu.Unlock()
@@ -12308,6 +12425,20 @@ _V3_LIST_INDEX_OF_EQ = """func revlListIndexOfEq[T any](xs []T, x T) int64 {
 \t\t}
 \t}
 \treturn -1
+}
+
+// revlListIndexFromEq is revlListIndexOfEq from element index `from`, clamped
+// into [0, length] (issue #3512).
+func revlListIndexFromEq[T any](xs []T, x T, from int64) int64 {
+\tif from < 0 {
+\t\tfrom = 0
+\t}
+\tfor i := from; i < int64(len(xs)); i++ {
+\t\tif revlEq(xs[i], x) {
+\t\t\treturn i
+\t\t}
+\t}
+\treturn -1
 }"""
 
 
@@ -12392,6 +12523,49 @@ func revlStrIndexOf(s, sub string) int64 {
 \t\treturn -1
 \t}
 \tfor i := 0; i+len(rn) <= len(rs); i++ {
+\t\tok := true
+\t\tfor j := range rn {
+\t\t\tif rs[i+j] != rn[j] {
+\t\t\t\tok = false
+\t\t\t\tbreak
+\t\t\t}
+\t\t}
+\t\tif ok {
+\t\t\treturn int64(i)
+\t\t}
+\t}
+\treturn -1
+}
+
+// revlStrIndexFrom is revlStrIndexOf from code point `from` (issue #3512).
+// `from` clamps into [0, length]; an empty needle answers the clamped index.
+// The start is walked once over the bytes (an invalid byte is one step, as in
+// `[]rune`), then the search runs on the tail with no copy. Invalid UTF-8 on
+// either side keeps the `[]rune` scan.
+func revlStrIndexFrom(s, sub string, from int64) int64 {
+\tif from < 0 {
+\t\tfrom = 0
+\t}
+\tif utf8.ValidString(s) && utf8.ValidString(sub) {
+\t\tb := 0
+\t\tk := int64(0)
+\t\tfor k < from && b < len(s) {
+\t\t\t_, w := utf8.DecodeRuneInString(s[b:])
+\t\t\tb += w
+\t\t\tk++
+\t\t}
+\t\tat := strings.Index(s[b:], sub)
+\t\tif at < 0 {
+\t\t\treturn -1
+\t\t}
+\t\treturn k + int64(utf8.RuneCountInString(s[b:b+at]))
+\t}
+\trs := []rune(s)
+\trn := []rune(sub)
+\tif from > int64(len(rs)) {
+\t\tfrom = int64(len(rs))
+\t}
+\tfor i := int(from); i+len(rn) <= len(rs); i++ {
 \t\tok := true
 \t\tfor j := range rn {
 \t\t\tif rs[i+j] != rn[j] {
@@ -12530,6 +12704,20 @@ func revlListIndexOf[T comparable](xs []T, x T) int64 {
 \tfor i, v := range xs {
 \t\tif v == x {
 \t\t\treturn int64(i)
+\t\t}
+\t}
+\treturn -1
+}
+
+// revlListIndexFrom is revlListIndexOf from element index `from`, clamped
+// into [0, length] (issue #3512).
+func revlListIndexFrom[T comparable](xs []T, x T, from int64) int64 {
+\tif from < 0 {
+\t\tfrom = 0
+\t}
+\tfor i := from; i < int64(len(xs)); i++ {
+\t\tif xs[i] == x {
+\t\t\treturn i
 \t\t}
 \t}
 \treturn -1
@@ -12879,6 +13067,33 @@ def _refuse_validated_emissions(ir: dict) -> None:
 
 
 
+def _refuse_codec(ir: dict) -> None:
+    """Issue #3611: `decode`/`encode` run on the py and ts tiers. This tier has
+    no codec runtime yet, so it refuses by name rather than emit a call to
+    nothing (the gate reports it as TIER_REFUSED)."""
+    def walk(node):
+        if isinstance(node, dict):
+            if node.get("kind") in ("decode", "encode") and "type" in node \
+                    and "value" in node:
+                return node["kind"]
+            for value in node.values():
+                found = walk(value)
+                if found:
+                    return found
+        elif isinstance(node, list):
+            for value in node:
+                found = walk(value)
+                if found:
+                    return found
+        return None
+
+    for section in ("functions", "tests", "components"):
+        form = walk(ir.get(section) if isinstance(ir, dict) else None)
+        if form:
+            raise EmitError(
+                f"`{form}` is not available on go yet: it runs on the py and "
+                f"ts tiers (docs/stdlib-json.md)")
+
 
 #: The refusals that read the WHOLE document and answer about the TIER rather
 #: than about one rendering path. A hole has no implementation to lower, a
@@ -12908,6 +13123,7 @@ _DOCUMENT_REFUSALS = (
     _refuse_deferred_emissions,
     _refuse_validated_emissions,
     _refuse_fault_tests,
+    _refuse_codec,
 )
 
 
@@ -13089,7 +13305,7 @@ def _emit(ir: dict, package: str = "emitted", package_name: str | None = None,
     global _COMP_NEEDS_STDLIB, _COMP_NEEDS_MAP, _COMP_NEEDS_PARSE_INT
     global _COMP_NEEDS_STRCONV, _COMP_NEEDS_OVERFLOW32, _COMP_NEEDS_OVERFLOW
     global _COMP_NEEDS_ARITH32
-    global _COMP_NEEDS_FLOAT_DIV, _COMP_NEEDS_FLOAT_REM
+    global _COMP_NEEDS_FLOAT_DIV, _COMP_NEEDS_FLOAT_REM, _COMP_NEEDS_EQ
     global _COMP_NEEDS_TIMER, _TIMER_COUNTER, _STREAM_ITER_COUNTER
     global _WITNESSED_EXTERNS, _COMP_NEEDS_TEARDOWN, _WITNESSED_COUNTER
     global _COMPENSATED_EXTERNS
@@ -13163,6 +13379,7 @@ def _emit(ir: dict, package: str = "emitted", package_name: str | None = None,
     _COMP_NEEDS_OVERFLOW = False
     _COMP_NEEDS_FLOAT_DIV = False
     _COMP_NEEDS_FLOAT_REM = False
+    _COMP_NEEDS_EQ = False
 
     # Emit the body first so `_COMP_NEEDS_STDLIB` settles before the import
     # block and preamble are assembled. For ir_version 1/2 no v3 feature is
@@ -13224,6 +13441,8 @@ def _emit(ir: dict, package: str = "emitted", package_name: str | None = None,
         # item 421 F6(e): revlRememberSecret walks a declared value with
         # reflect, so a container's leaves register beside its own faces (Go
         # rejects a repeated import, hence the guard).
+        out.append('\t"reflect"')
+    if _COMP_NEEDS_EQ and not has_lifecycle and not _SECRET_MODE:
         out.append('\t"reflect"')
     if _COMP_NEEDS_STDLIB:
         out.append('\t"strings"')
@@ -13307,6 +13526,11 @@ def _emit(ir: dict, package: str = "emitted", package_name: str | None = None,
     if _COMP_NEEDS_FLOAT_DIV:
         # true division in a method body (issue #2198)
         out.append(_REVL_DIV_HELPER)
+        out.append("")
+    if _COMP_NEEDS_EQ and not has_lifecycle:
+        # structural equality in a method body; the lifecycle-test preamble
+        # already defines `revlEq`
+        out.append("func revlEq(a, b any) bool { return reflect.DeepEqual(a, b) }")
         out.append("")
     if needs_result_preamble:
         # component tier keeps the sealed interface (see _COMP_RESULT_PREAMBLE):
@@ -13914,7 +14138,7 @@ def _emit_v3_combined(ir: dict, package: str, placement: bool = True) -> str:
     global _COMP_NEEDS_STDLIB, _COMP_NEEDS_MAP, _COMP_NEEDS_PARSE_INT
     global _COMP_NEEDS_STRCONV, _COMP_NEEDS_OVERFLOW32, _COMP_NEEDS_OVERFLOW
     global _COMP_NEEDS_ARITH32
-    global _COMP_NEEDS_FLOAT_DIV, _COMP_NEEDS_FLOAT_REM
+    global _COMP_NEEDS_FLOAT_DIV, _COMP_NEEDS_FLOAT_REM, _COMP_NEEDS_EQ
     global _COMP_NEEDS_TIMER, _TIMER_COUNTER, _COMP_NEEDS_STREAM
     global _COMP_NEEDS_STREAM_DRAIN, _COMP_NEEDS_STREAM_EVENT
     global _STREAM_ITER_COUNTER
@@ -13944,6 +14168,7 @@ def _emit_v3_combined(ir: dict, package: str, placement: bool = True) -> str:
     _COMP_NEEDS_OVERFLOW = False
     _COMP_NEEDS_FLOAT_DIV = False
     _COMP_NEEDS_FLOAT_REM = False
+    _COMP_NEEDS_EQ = False
     _COMP_NEEDS_TIMER = False
     _TIMER_COUNTER = 0
     _STREAM_ITER_COUNTER = 0
@@ -14070,7 +14295,7 @@ def _emit_v3_combined(ir: dict, package: str, placement: bool = True) -> str:
         imports.append('\t"reflect"')
         imports.append('\t"time"')
         imports.append('\tstdctx "context"')
-    if ctx.needs_reflect and not has_lifecycle:
+    if (ctx.needs_reflect or _COMP_NEEDS_EQ) and not has_lifecycle:
         imports.append('\t"reflect"')
     if _SECRET_MODE and not has_lifecycle and not ctx.needs_reflect:
         # item 421 F6(e): revlRememberSecret walks a declared value with
@@ -14151,7 +14376,7 @@ def _emit_v3_combined(ir: dict, package: str, placement: bool = True) -> str:
     out.append("var _ = fmt.Sprintf")
     out.append("")
     out.append(_host_runtime())
-    if ctx.needs_reflect and not has_lifecycle:
+    if (ctx.needs_reflect or _COMP_NEEDS_EQ) and not has_lifecycle:
         # structural equality (record/ADT `==` through DeepEqual)
         out.append("func revlEq(a, b any) bool { return reflect.DeepEqual(a, b) }")
         out.append("")
@@ -14397,6 +14622,16 @@ def main(argv):
         ir = json.load(f)
     sys.stdout.write(emit(ir, package, record=record))
     return 0
+
+
+
+def _utf8_pair_refusal(method: str) -> str:
+    """The by-name refusal for the UTF-8 pair (issue #3540): `Bytes.text()` and
+    `Str.bytes()` lower on py and ts, and this tier says so in one sentence
+    rather than as an unknown builtin."""
+    receiver = "Bytes" if method == "text" else "Str"
+    return (f"`{receiver}.{method}()` does not lower on the go tier; it "
+            f"lowers on py and ts only (issue #3540)")
 
 
 if __name__ == "__main__":
