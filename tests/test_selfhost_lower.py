@@ -2071,20 +2071,22 @@ component Supervisor requires net: Kv provides sup: Sup {
      _SUB_4010.format(head="feed.take(5)")),
     ("issue 4010: subscribe on a required stream through a filter",
      _SUB_4010.format(head="feed.filter(o => o.n > 1)")),
-    ("issue 4010: subscribe on a merge with stages and qualifiers",
-     _SUB_4010.format(head="merge(feed, other).filter(o => o.n > 1).take(2)"
-                           " policy drop_oldest buffer 4")),
+    ("issue 4010: an annotated subscription written over two lines",
+     _SUB_4010_BODY.format(body=(
+         "  let a: Stream[Ord, Active] = subscribe feed\n"
+         "    undo a.close()\n"
+         "  every o in a { fail \"stop\" }"))),
     ("issue 4010: two subscriptions, one required stream each",
      _SUB_4010_BODY.format(body=(
          "  let a = subscribe feed undo a.close()\n"
-         "  let b = subscribe other undo b.close()\n"
+         "  let b = subscribe other.take(2) undo b.close()\n"
          "  every o in a { emit sink.write(o.id) }\n"
          "  every p in b { emit sink.write(p.id) }"))),
     ("issue 4010: a handler on one required stream, a subscription on another",
      _SUB_4010_BODY.format(body=(
          "  on Pay as q { emit sink.write(q.id) }\n"
          "  let a = subscribe merge(feed, other) undo a.close()\n"
-         "  on Ord as o in a { emit sink.write(o.id) }"))),
+         "  every o in a { emit sink.write(o.id) }"))),
     ("issue 4010: a required stream beside a service named Stream",
      """event Ord(key: id) { id: Str, n: Int }
 service Stream { emission fn write(v: Str) -> Int }
@@ -5385,6 +5387,78 @@ component C requires feed: Stream[Ord] provides api: Api {
                          ids=[n for n, _ in _SUB_4010_MISUSE_CASES])
 def test_required_stream_outside_a_source_is_refused(admit, case, oneline):
     name, src = case
+    if oneline:
+        src = _oneline(src)
+    ref_tag, _ = _ref(src)
+    assert ref_tag != "", f"corpus bug: the reference admits {name}"
+    assert admit(src) != ""
+
+
+# Issue #4010: a bare source is admitted only in a component the gate reads
+# whole. Each body below holds one thing the gate does not check beside a
+# subscription to a required stream, and the reference refuses each for that
+# thing. The gate keeps the G1 it answered before the source was admitted; what
+# is held is that neither admits.
+_SUB_4010_EVERY = "\n  every o in a { emit sink.write(o.id) }"
+
+_SUB_4010_CLOSED_CASES = [
+    ("a second subscription after a semicolon",
+     "  let a = subscribe merge(feed, other) undo a.close();"
+     " let b = subscribe feed undo b.close()" + _SUB_4010_EVERY),
+    ("a subscription after a semicolon on a later line",
+     "  let a = subscribe feed undo a.close()" + _SUB_4010_EVERY +
+     "\n  emit sink.write(\"x\"); let b = subscribe feed undo b.close()"),
+    ("a statement the body grammar refuses",
+     "  let a = subscribe feed undo a.close()" + _SUB_4010_EVERY + "\n  break"),
+    ("a return in the activation body",
+     "  let a = subscribe feed undo a.close()" + _SUB_4010_EVERY + "\n  return 1"),
+    ("an unbound subscription beside a bound one",
+     "  let a = subscribe feed undo a.close()" + _SUB_4010_EVERY +
+     "\n  subscribe other undo other.close()"),
+    ("a second subscription inside a match arm",
+     "  let a = subscribe feed undo a.close()" + _SUB_4010_EVERY +
+     "\n  let x = match 1 {\n    1 => { let b = subscribe feed undo b.close()\n"
+     "           2 },\n    _ => 3,\n  }"),
+    ("a subscription with no undo",
+     "  let a = subscribe feed" + _SUB_4010_EVERY),
+    ("an undo that closes another stream",
+     "  let a = subscribe feed undo other.close()" + _SUB_4010_EVERY),
+    ("an undo that reaches next",
+     "  let a = subscribe feed undo a.next()" + _SUB_4010_EVERY),
+    ("an unknown policy",
+     "  let a = subscribe feed policy bogus undo a.close()" + _SUB_4010_EVERY),
+    ("a take of zero on a merge",
+     "  let a = subscribe merge(feed, other).take(0) undo a.close()" + _SUB_4010_EVERY),
+    ("an unknown combinator on a merge",
+     "  let a = subscribe merge(feed, other).bogus(1) undo a.close()" + _SUB_4010_EVERY),
+    ("a malformed replay",
+     "  let a = subscribe feed replay(cursor: nope) undo a.close()" + _SUB_4010_EVERY),
+    ("a drain with no block policy",
+     "  let a = subscribe feed drain 5s undo a.close()" + _SUB_4010_EVERY),
+    ("a local named like a requirement, merged with a required stream",
+     "  let other = effect Stream.source() undo other.close()\n"
+     "  let a = subscribe merge(feed, other) undo a.close()" + _SUB_4010_EVERY),
+    ("an iteration over no subscription",
+     "  let a = subscribe feed undo a.close()\n"
+     "  every o in nosub { emit sink.write(o.id) }"),
+    ("a subscription iterated twice",
+     "  let a = subscribe feed undo a.close()" + _SUB_4010_EVERY +
+     "\n  every p in a { emit sink.write(p.id) }"),
+    ("two subscriptions bound to one name",
+     "  let a = subscribe feed undo a.close()\n"
+     "  let a = subscribe other undo a.close()" + _SUB_4010_EVERY),
+    ("a handler whose event two requirements carry",
+     "  let a = subscribe pays undo a.close()\n"
+     "  on Ord as q { emit sink.write(q.id) }"),
+]
+
+
+@pytest.mark.parametrize("oneline", [False, True], ids=["multiline", "oneline"])
+@pytest.mark.parametrize("case", _SUB_4010_CLOSED_CASES,
+                         ids=[n for n, _ in _SUB_4010_CLOSED_CASES])
+def test_required_stream_source_fails_closed(admit, case, oneline):
+    name, body = case
+    src = _SUB_4010_BODY.format(body=body)
     if oneline:
         src = _oneline(src)
     ref_tag, _ = _ref(src)
