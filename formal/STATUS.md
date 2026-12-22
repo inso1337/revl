@@ -2019,7 +2019,7 @@ and the census total are built on.
 | `missed-G1-coverage` | 0 | **FATAL** |
 | `missed-G1-coverage-observation` | 0 | **FATAL** |
 | `missed-G2` | 0 | **FATAL** |
-| `missed-G4` | 1 | **FATAL** |
+| `missed-G4` | 0 | **FATAL** |
 | `missed-G5` | 0 | **FATAL** |
 | `missed-G6` | 0 | **FATAL** |
 | `missed-G9` | 0 | **FATAL** |
@@ -2040,11 +2040,6 @@ holds equal to its bucket in both directions; `python3
 formal/harness/diff_corpus.py --show-ledger` prints them, sorted,
 without running the corpus. A list here put two pull requests that each
 added a name next to the other's in conflict (issue #1768).
-
-The files in a FATAL bucket, which is empty on every run that passes the
-gate:
-
-- `missed-G4`: `tests/fixtures/effect_statement_rules/g4_witnessed_site_undo_in_arm.rvl`
 
 `agree-G5` says which row saw the crossing: the `U5` registration count,
 or the `G` row refusing the component through the marker rule.
