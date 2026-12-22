@@ -361,7 +361,7 @@ fn comp_go_type(tv: Any, types: Any) -> Str {
     }
     return `${v3_ident(av.head)}[${rendered.join(", ")}]`
   }
-  // issue #3847: the record twin of the variant arm — an applied generic
+  // issue #3847: the record twin of the variant arm: an applied generic
   // record (`Box[Int]`) is its Go instantiation `Box[int64]`; a bare generic
   // record head answers `Box[any]`.
   let ar = applied_record(t, gv_of(types))

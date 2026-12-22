@@ -165,17 +165,65 @@ test "a generic record round-trips" {
 """
 
 
-def test_issue_program_agrees_and_runs_on_go(tmp_path):
+# A typed local and an untyped local of a generic record name the instantiation
+# (a bare head is no target), and a record whose fields carry the parameter
+# inside other types (`List[T]`, `Box[T]`, `Opt[T]`) substitutes it there too;
+# a record update on a typed generic local is typed by its instantiation.
+LOCALS = """type Box[T] = { v: T, n: Int }
+type Bag[T] = { xs: List[T], b: Box[T], o: Opt[T] }
+
+fn mk(x: Int) -> Bag[Int] { return { xs: [x], b: { v: x, n: 0 }, o: Some(x) } }
+
+fn typed_local() -> Int {
+  let x: Box[Int] = { v: 1, n: 1 }
+  return x.v + 1
+}
+
+fn inferred_local() -> Int {
+  let b = { v: 41, n: 1 }
+  return b.v + 1
+}
+
+fn updated() -> Int {
+  let x: Box[Int] = { v: 1, n: 1 }
+  let y = {x | v = 7}
+  return y.v
+}
+
+test "typed and inferred locals" {
+  assert typed_local() == 2
+  assert updated() == 7
+  assert inferred_local() == 42
+  let g = mk(3)
+  assert g.b.v == 3
+  assert g.b.n == 0
+}
+"""
+
+_CASES = {
+    "issue_program": (RUNTIME, ["type Box[T any] struct {"]),
+    "locals_and_nested_fields": (LOCALS, [
+        "x := Box[int64]{V: 1, N: 1}", "b := Box[int64]{V: 41, N: 1}", "return revlAdd(b.V, 1)",
+        "y := func() Box[int64] { _r := x; _r.V = 7; return _r }()",
+        "Xs: []int64{x}, B: Box[int64]{V: x, N: 0}, O: RevlOpt[int64]{"]),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_CASES))
+def test_program_agrees_and_runs_on_go(tmp_path, case):
     if GO_BIN is None:
         pytest.skip("no Go toolchain on PATH")
     sys.path.insert(0, str(ROOT / "tests"))
     import test_selfhost_emit_go as sh
     from revl import compile_source
-    ir = compile_source(RUNTIME)
+    source, present = _CASES[case]
+    ir = compile_source(source)
     want = sh._load_reference_emit().emit(ir)
     assert sh._exec_emitted()["emit_go_src"](ir) == want
-    assert "type Box[T any] struct {" in want
-    assert "Box[Int]" not in want
+    for text in present:
+        assert text in want, text
+    assert "Box[Int]" not in want and "Box[any]" not in want
+    assert "[]T{" not in want and "Box[T]{" not in want
     path = tmp_path / "emitted_test.go"
     path.write_text(want, encoding="utf-8")
     proc = subprocess.run(

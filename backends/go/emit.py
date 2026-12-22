@@ -6660,6 +6660,29 @@ def _v3_generic_record(surface, types):
     return head, params, args
 
 
+def _v3_record_instance(node, raw_type, ctx, expected):
+    """The type arguments of a generic record literal (issue #3847), as
+    surface types, or None for a non-generic record. An applied target
+    (`Box[Int]`, from the flow position or the node's own `expected`) names
+    them; a bare head is no target. Otherwise each parameter is bound from
+    the field values' inferred types, and one no field binds is `any`."""
+    spec = ctx.types.get(raw_type) if isinstance(raw_type, str) else None
+    params = spec.get("params") if isinstance(spec, dict) else None
+    if not params:
+        return None
+    for target in (expected, node.get("expected")):
+        if isinstance(target, str) and "[" in target:
+            grec = _v3_generic_record(target, ctx.types)
+            if grec is not None and grec[0] == raw_type and "[" in target.strip()[len(raw_type):]:
+                return list(grec[2])
+    bound: dict = {}
+    declared = spec.get("fields") or {}
+    for k, v in node.get("fields") or []:
+        _v3_unify(declared.get(k) or "", _go_v3_infer_type(v, ctx) or "",
+                  params, bound)
+    return [bound.get(p, "any") for p in params]
+
+
 def _v3_subst(surface, mapping: dict):
     """`surface` with each whole-word type parameter replaced from `mapping`."""
     if not (isinstance(surface, str) and mapping):
@@ -7288,9 +7311,12 @@ def _go_v3_infer_type(node, ctx: _V3GoCtx):
                 or _go_v3_infer_type(node.get("else"), ctx))
     if kind == "record":
         try:
-            return ctx.record_type_for_fields([f[0] for f in node.get("fields") or []])
+            raw = ctx.record_type_for_fields([f[0] for f in node.get("fields") or []])
         except EmitError:
             return None
+        args = _v3_record_instance(node, raw, ctx, None)
+        # issue #3847: a generic record literal answers its instantiation
+        return f"{raw}[{', '.join(args)}]" if args is not None else raw
     if kind == "adt":
         case = node.get("case")
         if case in ("Some", "None", "Ok", "Err"):
@@ -8196,13 +8222,20 @@ def _go_v3_expr(node, ctx: _V3GoCtx, expected=None) -> str:
         # base's record type names the struct and types each replacement.
         base_node = node.get("base")
         raw_type = _go_v3_infer_type(base_node, ctx) or expected
-        spec = ctx.types.get(raw_type) if isinstance(raw_type, str) else None
+        grec = _v3_generic_record(raw_type, ctx.types)
+        head = grec[0] if grec is not None else raw_type
+        spec = ctx.types.get(head) if isinstance(head, str) else None
         if not spec or spec.get("kind") != "record":
             raise EmitError(
                 "functional record update needs the base's declared record "
                 "type, which this position does not name - bind the base to "
                 "a typed local first")
         field_types = spec.get("fields") or {}
+        if grec is not None:
+            # issue #3847: an applied generic record base (`Box[Int]`) types
+            # each replacement with the parameters substituted
+            mapping = dict(zip(grec[1], grec[2]))
+            field_types = {k: _v3_subst(t, mapping) for k, t in field_types.items()}
         assigns = "".join(
             f"_r.{_v3_field_ident(k)} = {_go_v3_expr(v, ctx, field_types.get(k))}; "
             for k, v in node.get("updates") or [])
@@ -8212,31 +8245,19 @@ def _go_v3_expr(node, ctx: _V3GoCtx, expected=None) -> str:
     if kind == "record":
         fields = node.get("fields") or []
         raw_type = ctx.resolve_record([k for k, _ in fields], expected)
-        spec = ctx.types.get(raw_type) or {}
-        params = spec.get("params") if isinstance(spec, dict) else None
-        type_name = None
-        grec = _v3_generic_record(expected, ctx.types) if isinstance(expected, str) else None
-        if grec is not None and grec[0] == raw_type:
-            # issue #3847: the declared target is an applied generic record
-            # (`return { v: x, n: 1 }` in a `-> Box[Int]` fn), so the literal
-            # is that instantiation, spelled `Box[int64]{...}`.
-            type_name = _go_v3_type(expected, ctx.types)
-        elif params:
-            # issue #3847: no target names the instantiation, so bind the
-            # record's type parameters from the field values' inferred types
-            # (`{ v: x, n: 1 }` with `x: Int` binds `T` to `Int`); a parameter
-            # no field value binds stays `any`.
-            bound: dict = {}
-            declared_fields = spec.get("fields") or {}
-            for k, v in fields:
-                _v3_unify(declared_fields.get(k) or "", _go_v3_infer_type(v, ctx) or "",
-                          params, bound)
-            args = [bound.get(p, "any") for p in params]
+        args = _v3_record_instance(node, raw_type, ctx, expected)
+        field_types = ctx.types[raw_type].get("fields") or {}
+        if args is None:
+            type_name = _v3_ident(raw_type, "type name")
+        else:
+            # issue #3847: a generic record literal names its instantiation
+            # (`Box[int64]{...}`), and each field value flows against its
+            # declared type with the parameters substituted (`List[T]` ->
+            # `List[Int]`), so no field spells an undefined `T`.
+            mapping = dict(zip(ctx.types[raw_type]["params"], args))
+            field_types = {k: _v3_subst(t, mapping) for k, t in field_types.items()}
             rendered = ", ".join(_go_v3_type(a, ctx.types) or "any" for a in args)
             type_name = f"{_v3_ident(raw_type, 'type name')}[{rendered}]"
-        if type_name is None:
-            type_name = _v3_ident(raw_type, "type name")
-        field_types = ctx.types[raw_type].get("fields") or {}
         body = ", ".join(
             f"{_v3_field_ident(k)}: {_go_v3_expr(v, ctx, field_types.get(k))}"
             for k, v in fields

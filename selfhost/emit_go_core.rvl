@@ -711,7 +711,7 @@ fn generic_params(gv: Map[Str, Str], head: Str) -> List[Str] {
   return split_generic_args(raw.slice(2, raw.length()))
 }
 
-// issue #3847: the record twin of `generic_params` — a generic record's type
+// issue #3847: the record twin of `generic_params`: a generic record's type
 // parameters, from the `r:`-tagged entry.
 fn record_params(gv: Map[Str, Str], head: Str) -> List[Str] {
   let raw = map_get(gv, head)
@@ -991,6 +991,9 @@ fn infer_type(node: Any, ctx: GoCtx) -> Str {
     for (f of value_list(value_field(node, "fields"))) { names = names.push(value_str(value_at(f, 0))) }
     let tn = go_record_type_for_fields(ctx, names)
     if (tn == "<<DEFER-record>>") { return "" }
+    // issue #3847: a generic record literal answers its instantiation
+    let inst = record_instance(node, tn, ctx, "")
+    if (inst.given) { return `${tn}[${inst.names.join(", ")}]` }
     return tn
   }
   // a copy of the base keeps its type
@@ -1537,47 +1540,60 @@ fn render_field(node: Any, ctx: GoCtx) -> Str {
 // `_go_v3_expr` record branch: a nominal `Struct{f: v, ..}` literal. Go copies by
 // value, so there is no clone (unlike the rust tier); the struct name is inferred
 // from the (sorted) field set. Declared field types pin empty nested collections.
+// `_v3_record_instance` (issue #3847): the type arguments of a generic record
+// literal, as surface types (`given` false for a non-generic record). An
+// applied target (`Box[Int]`, from the flow position or the node's own
+// `expected`) names them; a bare head is no target. Otherwise each parameter is
+// bound from the field values' inferred types, and one no field binds is `any`.
+fn record_instance(node: Any, raw_type: Str, ctx: GoCtx, expected: Str) -> ListedTparams {
+  let rp = record_params(ctx.gv, raw_type)
+  if (rp.length() == 0) { return { given: false, names: [] } }
+  for (target of [expected, value_str(value_field(node, "expected"))]) {
+    if (trim_str(target).indexOf("[") > 0) {
+      let ar = applied_record(target, ctx.gv)
+      if (ar.generic && ar.head == raw_type) { return { given: true, names: ar.args } }
+    }
+  }
+  var bound: Map[Str, Str] = Map.empty()
+  for (f of value_list(value_field(node, "fields"))) {
+    let k = value_str(value_at(f, 0))
+    bound = go_v3_unify(map_get(ctx.rf, `${raw_type}.${k}`), infer_type(value_at(f, 1), ctx), rp, bound)
+  }
+  var args: List[Str] = []
+  for (p of rp) {
+    let got = map_get(bound, p)
+    args = args.push(got == "" ? "any" : got)
+  }
+  return { given: true, names: args }
+}
+
 fn render_record(node: Any, ctx: GoCtx, expected: Str) -> Str {
   let fields = value_list(value_field(node, "fields"))
   var names = []
   for (f of fields) { names = names.push(value_str(value_at(f, 0))) }
   let raw_type = map_get(ctx.rbf, go_sorted_key(names))
   var tn = go_record_type_for_fields(ctx, names)
-  let ar = applied_record(expected, ctx.gv)
-  if (ar.generic && ar.head == raw_type) {
-    // issue #3847: the flow target is an applied generic record (`return
-    // { v: x, n: 1 }` in a `-> Box[Int]` fn), so the literal is that
-    // instantiation, spelled `Box[int64]{...}`.
-    tn = go_type(expected, ctx.gv)
-  } else {
-    let rp = record_params(ctx.gv, raw_type)
-    if (rp.length() > 0) {
-      // issue #3847: no target names the instantiation, so bind the record's
-      // type parameters from the field values' inferred types (`{ v: x, n: 1 }`
-      // with `x: Int` binds `T` to `Int`); a parameter no field binds is `any`.
-      var bound: Map[Str, Str] = Map.empty()
-      for (f of fields) {
-        let k = value_str(value_at(f, 0))
-        bound = go_v3_unify(map_get(ctx.rf, `${raw_type}.${k}`), infer_type(value_at(f, 1), ctx), rp, bound)
-      }
-      var args: List[Str] = []
-      for (p of rp) {
-        let b = map_get(bound, p)
-        args = args.push(b == "" ? "any" : b)
-      }
-      var rendered: List[Str] = []
-      for (a of args) {
-        let got = go_type(a, ctx.gv)
-        rendered = rendered.push(got == "" ? "any" : got)
-      }
-      tn = `${v3_ident(raw_type)}[${rendered.join(", ")}]`
+  let inst = record_instance(node, raw_type, ctx, expected)
+  var mapping: Map[Str, Str] = Map.empty()
+  if (inst.given) {
+    // issue #3847: a generic record literal names its instantiation
+    // (`Box[int64]{...}`), and each field value flows against its declared
+    // type with the parameters substituted (`List[T]` -> `List[Int]`).
+    mapping = pair_map(record_params(ctx.gv, raw_type), inst.names)
+    var rendered: List[Str] = []
+    for (a of inst.names) {
+      let got = go_type(a, ctx.gv)
+      rendered = rendered.push(got == "" ? "any" : got)
     }
+    tn = `${v3_ident(raw_type)}[${rendered.join(", ")}]`
   }
   var body = []
   for (f of fields) {
     let k = value_str(value_at(f, 0))
     let vnode = value_at(f, 1)
-    body = body.push(`${v3_field_ident(k)}: ${render_expr(vnode, ctx, map_get(ctx.rf, `${raw_type}.${k}`))}`)
+    let declared = map_get(ctx.rf, `${raw_type}.${k}`)
+    let ft = inst.given && declared != "" ? go_v3_subst(declared, mapping) : declared
+    body = body.push(`${v3_field_ident(k)}: ${render_expr(vnode, ctx, ft)}`)
   }
   return `${tn}{${body.join(", ")}}`
 }
@@ -1592,13 +1608,20 @@ fn render_record_update(node: Any, ctx: GoCtx, expected: Str) -> Str {
   let base = value_field(node, "base")
   var raw_type = infer_type(base, ctx)
   if (raw_type == "") { raw_type = expected }
-  if (!list_contains(ctx.tnames, raw_type) || list_contains(ctx.variants, raw_type)) {
+  // issue #3847: an applied generic record base (`Box[Int]`) is checked by its
+  // head and types each replacement with the parameters substituted
+  let ar = applied_record(raw_type, ctx.gv)
+  let head = ar.generic ? ar.head : raw_type
+  if (!list_contains(ctx.tnames, head) || list_contains(ctx.variants, head)) {
     return "<<UNSUPPORTED-RECORD-UPDATE-TYPE>>"
   }
+  let mapping = ar.generic ? pair_map(ar.params, ar.args) : Map.empty()
   var assigns = ""
   for (u of value_list(value_field(node, "updates"))) {
     let k = value_str(value_at(u, 0))
-    assigns = assigns.concat(`_r.${v3_field_ident(k)} = ${render_expr(value_at(u, 1), ctx, map_get(ctx.rf, `${raw_type}.${k}`))}; `)
+    let declared = map_get(ctx.rf, `${head}.${k}`)
+    let ft = ar.generic && declared != "" ? go_v3_subst(declared, mapping) : declared
+    assigns = assigns.concat(`_r.${v3_field_ident(k)} = ${render_expr(value_at(u, 1), ctx, ft)}; `)
   }
   return `func() ${go_type(raw_type, ctx.gv)} { _r := ${render_expr(base, ctx, "")}; ${assigns}return _r }()`
 }
