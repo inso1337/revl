@@ -2,7 +2,7 @@
 
 **Roadmap:** no item (the deferred remainder of design note 478 items 8 and 9,
 which the issue #548 control-flow slice left "to its own note") · **Issue:**
-#3339 · **Status:** DESIGN, no code in this note · **Kin:** 478
+#3339 · **Status:** DESIGN; slice 1 (`if`) LANDED, slices 2 and 3 open · **Kin:** 478
 (`docs/design/478-component-author-ergonomics.md` §Group 3 items 8, 9), 379
 (`docs/design/379-break-continue.md`, the frame-neutrality theorem),
 `docs/design/teardown-contract.md` (the one LIFO stack), 243 (Ok-conditional

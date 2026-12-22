@@ -2,7 +2,6 @@
 """Whether each reference emitter can emit the self-host sources (issue #2899).
 
     python3 tools/selfhost_matrix.py --measure   # re-measure, write the ledger
-    python3 tools/selfhost_matrix.py --check     # the cheap staleness and acknowledgement gate
     python3 tools/selfhost_matrix.py --check     # the cheap acknowledgement gate
     python3 tools/selfhost_matrix.py --check --base origin/main   # + the branch gate
     python3 tools/selfhost_matrix.py --json      # the committed ledger
@@ -33,22 +32,17 @@ THE MEASUREMENT IS SLOW, SO IT IS A LEDGER
 Compiling the self-host once per file and emitting it once per tier costs
 minutes on a loaded machine, which is too much for a pre-commit gate and for
 the test that regenerates the support table. So `--measure` writes the measured
-cells to `tools/selfhost_compile_matrix.json` and `--check` is cheap:
+cells to `tools/selfhost_compile_matrix.json` and `--check` is cheap. It refuses
+only what is wrong with the LEDGER ITSELF:
 
-  * the ledger's `digest` covers every self-host source, every stdlib source
-    the self-host imports, and every tier emitter, so a change to any of them
-    marks the ledger stale by construction and the fix is to measure again, not
-    to edit a cell;
   * every non-`ok` cell must be named in `tools/selfhost_compile_gaps.json`
     with an issue number or an out-of-scope reason, and an acknowledgement whose
     cell now emits is stale too. This is the same ratchet as
     `tools/tier_guarantees.py::ACKNOWLEDGED`: the gap list can only move
-    deliberately, and a gap cannot exist without somewhere to track it.
+    deliberately, and a gap cannot exist without somewhere to track it;
+  * an acknowledgement needs a reason, and a cell the ledger does not carry
+    cannot be acknowledged.
 
-The digest deliberately does not cover `src/revl/`: a frontend change does not
-change what an emitter does with a given IR, and the tiers' own suites cover
-the frontend. A change that DOES move this table through the frontend is caught
-by the next `--measure`.
 THE MOVED DIGEST IS A FACT, NOT A REFUSAL
 -----------------------------------------
 The ledger records a `digest` over every self-host source, every stdlib source
@@ -59,11 +53,6 @@ red main on every commit that touches a self-host source, an emitter or a
 stdlib file (a large share of the history), and would force every unrelated pull
 request to re-measure for minutes and then conflict on the digest line.
 
-WHAT --CHECK CANNOT SEE. The digest covers the measurement's INPUTS, not its
-cells, so a hand-edited ledger whose digest still matches is indistinguishable
-from a measured one, and the frontend exclusion above is the one fail-silent
-path. Coverage and acknowledgement are gated; truth is not, and a cell that
-looks wrong is settled by running `--measure` again.
 So `--check` REPORTS a moved digest on stdout and exits 0, the support table
 says which measurement it shows (the recorded digest), and `--measure` refreshes
 the ledger in the change that has a reason to: one that moves a cell. A cell that
@@ -183,7 +172,14 @@ def changed_paths(base_ref: str, root: Path | None = None) -> list[str]:
 
 
 def _first_line(exc: BaseException) -> str:
-    return str(exc).splitlines()[0] if str(exc) else type(exc).__name__
+    """The message a cell records: its first line, with repository paths relative.
+
+    The frontend names the file it stopped in by the absolute path it was handed,
+    which is this machine's checkout; the ledger is committed, so it keeps the
+    path relative to the repository root.
+    """
+    line = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
+    return line.replace(str(ROOT) + "/", "")
 
 
 def measure() -> dict:
@@ -258,9 +254,6 @@ def tier_counts(data: dict | None, tier: str) -> tuple[int, int] | None:
     return sum(1 for kind in kinds if kind == OK), len(kinds)
 
 
-def problems(data: dict | None = None, gaps: list[dict] | None = None,
-             expected_digest: str | None = None) -> list[str]:
-    """Every reason the committed ledger may not be published as it stands."""
 def digest_moved(data: dict | None, current: str | None = None) -> bool:
     """True when the sources a measurement reads have moved since it was taken.
 
@@ -300,11 +293,6 @@ def problems(data: dict | None = None, gaps: list[dict] | None = None) -> list[s
         return [f"{LEDGER.name} is missing or unreadable; run "
                 "`python3 tools/selfhost_matrix.py --measure`"]
     found = []
-    expected = digest() if expected_digest is None else expected_digest
-    if data.get("digest") != expected:
-        found.append(
-            f"{LEDGER.name} was measured against different self-host, stdlib or "
-            "tier emitter sources; run `python3 tools/selfhost_matrix.py --measure`")
     measured = cells_of(data)
     acknowledged: dict[str, dict] = {}
     for entry in gaps:
@@ -342,8 +330,6 @@ def main(argv: list[str] | None = None) -> int:
                         help="re-measure every self-host file against every tier "
                              "and write the ledger (slow: minutes)")
     parser.add_argument("--check", action="store_true",
-                        help="fail if the ledger is stale, a non-emitting cell is "
-                             "unacknowledged, or an acknowledgement is stale")
                         help="fail if a non-emitting cell is unacknowledged or an "
                              "acknowledgement is stale; a moved source digest is "
                              "reported, not refused")
@@ -378,7 +364,6 @@ def main(argv: list[str] | None = None) -> int:
             print(problem, file=sys.stderr)
         if found:
             return 1
-        print(f"{LEDGER.name} is current and every gap is acknowledged.")
         print(f"{LEDGER.name}: every non-emitting cell is acknowledged.")
         if digest_moved(data):
             print(f"note: it was measured at source digest {data['digest'][:12]}, "

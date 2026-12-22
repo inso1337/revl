@@ -79,6 +79,9 @@ from .errors import RevlError, foreign_increment_refusal
 # with an underscore, so these cannot collide)
 FNS_KEY = "__fns__"      # {name: {"params": [type...], "returns": type|None}}
 CASES_KEY = "__cases__"  # {case: {"adt": name, "payload": type|None}}
+# issue #3611: the record `decode T from v` returns in its `Err` arm, declared
+# in stdlib/json.rvl as `{ path: Str, expected: Str, found: Str }`.
+DECODE_ERROR_TYPE = "DecodeError"
 
 _NUMERIC = {"Int", "Float", "Int32"}
 _SIZED_HEADS = {"Str", "Bytes", "List"}
@@ -1663,6 +1666,11 @@ def _binop_type(op: str, lt: str | None, rt: str | None,
         # this one function types every binary node on both strata
         # (`infer_ast` and the IR-level `infer_ir`).
         raise foreign_increment_refusal(filename, line, op, lt, rt)
+    if is_poison(lt) or is_poison(rt):
+        # item 386 Stage 2 / issue #3969: an operand bound by a statement that
+        # already refused reads as the absorbing sentinel; the operation is
+        # poison too and says nothing, so one mistake is one error.
+        return POISON
     if op in ("==", "!=", "===", "!=="):
         # `types` is the declared-type table: without it a record LITERAL
         # compared with a value of a declared record type (`p == { x: 1, y: 2 }`)
@@ -1824,7 +1832,10 @@ _BUILTIN_SIG = {
     # Str receiver, one Int index, Int result — the family of charCodeAt.
     "codepoint_at": ("Str", ["Int"], "Int"),
     "concat": ("sized", ["@self"], "@self"),
-    "indexOf": ("sized", ["@member"], "Int"),
+    # The second parameter is the optional start index `from` (issue #3512),
+    # a code-point (Str) or element (List) index clamped into [0, length]; the
+    # sweep below `zip`s, so a one-argument call checks only the needle.
+    "indexOf": ("sized", ["@member", "Int"], "Int"),
     "split": ("Str", ["Str"], "List[Str]"),
     "join": ("List", ["Str"], "Str"),
     "repeat": ("Str", ["Int"], "Str"),
@@ -1853,6 +1864,13 @@ _BUILTIN_SIG = {
     # trimmed text is the same on every tier rather than each host's own
     # notion of whitespace (JS `trim()` and python `strip()` disagree, #3265).
     "trim": ("Str", [], "Str"),
+    # The UTF-8 pair between text and bytes (issue #3540, docs/stdlib-2.0.md
+    # §Bytes.text). `b.text()` decodes, each ill-formed sequence becoming one
+    # U+FFFD (the WHATWG decoder's rule, which python's "replace" handler
+    # follows), so a request body that is not UTF-8 still reads as text;
+    # `s.bytes()` encodes, a lone surrogate becoming U+FFFD's three bytes.
+    "text": ("Bytes", [], "Str"),
+    "bytes": ("Str", [], "Bytes"),
     # Integer division and modulo, named rather than defaulted (§0 keeps `/`
     # and `%` meaning what TypeScript means by them; these say what they do).
     # docs/arithmetic.md gives the definitions and the divergence they close.
@@ -1963,6 +1981,11 @@ _BUILTIN_SIG = {
         "Float": ("Float", [], "Str"),
     },
 }
+
+#: Builtins whose last `_BUILTIN_SIG` parameter may be left out, mapped to the
+#: receiver heads that accept it and the value an omitted one stands for. Any
+#: other receiver takes the method without it.
+_BUILTIN_OPTIONAL_LAST = {"indexOf": (("Str", "List"), "0")}
 
 
 # Host builtins (DESIGN §7). Each backend already carried its own copy of
@@ -2210,7 +2233,8 @@ def builtin_check(method: str, target_type: str | None, arg_types: list,
             raise RevlError(filename, line,
                             f"builtin `{method}` needs a Str/Bytes/List receiver, got `{render_type(target_type)}`",
                             hint=hint, fix=fix)
-        if family in ("List", "Str", "Int", "Int32", "Map", "Value") and thead != family:
+        if family in ("List", "Str", "Bytes", "Int", "Int32", "Map", "Value") \
+                and thead != family:
             raise RevlError(filename, line,
                             f"builtin `{method}` needs a {family} receiver, got `{render_type(target_type)}`")
     # `@elem` is the element/value parameter: a List's single argument for
@@ -2265,6 +2289,15 @@ def builtin_check(method: str, target_type: str | None, arg_types: list,
             f"`{render_type(target_type)}` "
             f"(join concatenates string elements; map to `Str` first, e.g. "
             f"`xs.map(n => n.to_str()).join(sep)`)",
+            code="T1", category="type-mismatch")
+    # `indexOf(v, from)` (issue #3512) counts code points on a Str and elements
+    # on a List; a Bytes receiver has no such start index on any tier.
+    if method == "indexOf" and len(arg_types) == 2 and filename \
+            and thead not in _BUILTIN_OPTIONAL_LAST["indexOf"][0]:
+        raise RevlError(
+            filename, line,
+            "builtin `indexOf` takes a start index only on a Str or List "
+            f"receiver, got `{render_type(target_type)}`",
             code="T1", category="type-mismatch")
     for spec, actual in zip(params, arg_types):
         expected = {"@elem": elem, "@member": elem if thead == "List" else ("Str" if thead == "Str" else None), "@self": target_type}.get(spec, spec)
@@ -2525,6 +2558,16 @@ def _infer_ast(expr, tenv: dict, types: dict, filename: str | None = None) -> st
             if kind == "expr":
                 infer_ast(part, tenv, types, filename)
         return "Str"
+    from .parser import ExprDecode, ExprEncode
+    if isinstance(expr, ExprDecode):
+        # issue #3611: the value is a parsed JSON value; the result is the
+        # declared type or the path that does not fit it. Which types `decode`
+        # can read is the lowering's expressibility gate, not this one.
+        infer_ast(expr.value, tenv, types, filename)
+        return f"Result[{expr.type}, {DECODE_ERROR_TYPE}]"
+    if isinstance(expr, ExprEncode):
+        infer_ast(expr.value, tenv, types, filename)
+        return "Any"
     if isinstance(expr, ExprVar):
         if expr.name == "None":
             return "Opt[Any]"
@@ -2762,11 +2805,17 @@ def _infer_ast(expr, tenv: dict, types: dict, filename: str | None = None) -> st
         # field-checked against its own shape — the same three §3 rules, named
         # against the structural type. This is the path that used to escape.
         struct = structural_fields(base_t)
-        spec = types.get(base_t)
+        # issue #3844: an APPLIED generic record (`Box[Int]`) resolves at its
+        # instantiation - `nominal_record_fields` looks the HEAD up and
+        # substitutes the type arguments into the declared field types, so
+        # `{ b | n = e }` on a `Box[Int]` base is checked like the non-generic
+        # case. The old `types.get(base_t)` looked the whole applied name up
+        # and never found it, so every generic record instance was refused.
+        nominal = nominal_record_fields(base_t, types)
         if struct is not None:
             declared = struct
-        elif spec is not None and spec.get("kind") == "record":
-            declared = spec.get("fields", {})
+        elif nominal is not None:
+            declared = nominal
         else:
             declared = None
         # Without a filename this is the non-raising oracle: report the type
@@ -2794,15 +2843,15 @@ def _infer_ast(expr, tenv: dict, types: dict, filename: str | None = None) -> st
                 check_ast(value, declared.get(name), tenv, types, filename,
                           f"update of field `{name}`")
             return base_t
-        if spec is None or spec.get("kind") != "record":
+        if declared is None:
             raise RevlError(
                 filename, line,
                 f"record update requires a record type, "
                 f"`{render_type(base_t) or 'unknown'}` is not one",
                 hint="`{r | f = e}` copies `r` with field `f` replaced — it only "
-                     "applies to a named record type (docs/records.md §2)",
+                     "applies to a named record type, applied generics included "
+                     "(docs/records.md §2)",
             )
-        declared = spec.get("fields", {})
         for name, value in expr.updates:
             if name not in declared:
                 raise RevlError(
@@ -3090,6 +3139,15 @@ def _infer_ast(expr, tenv: dict, types: dict, filename: str | None = None) -> st
 # an arrow applied in place, in both strata (issue #2515).
 ARROW_BODY_WHERE = "the body of this arrow (from its return annotation)"
 IN_PLACE_CALLEE = "this call's callee"
+
+
+def arrow_type_key(node: dict) -> str:
+    """The type-environment key under which the component lowering records
+    the function type of a stratum-3 arrow it lowered to `node`. The node
+    carries no signature of its own (item 75(a) §4: the IR does not move), so
+    the type sits beside it, keyed on the node, where `infer_ir` reads it
+    (issue #2579); same shape as the `req.` and `config.` keys."""
+    return f"arrow.{id(node)}"
 
 
 def arrow_annotations(expr) -> list:
@@ -3463,11 +3521,12 @@ def call_function_value(expr, fn_type: str, what: str, arg_types: list,
 def local_function_call_type(node: dict, tenv: dict, types: dict,
                              services: dict, filename: str | None,
                              line: int) -> str | None:
-    """The type of a lowered call on a local of function type, the `call` on
-    a `name` node a component position writes for a parameter or `let`-bound
-    arrow (`g(1)` in a provide method), as `infer_ast` types the same call
-    through `call_function_value`: the arity and every argument are held to
-    the function type, and the result is its return. Both spellings of a
+    """The type of a lowered call on a function value: the `call` on a `name`
+    node a component position writes for a parameter or `let`-bound arrow
+    (`g(1)` in a provide method), or on an arrow applied in place
+    (`((v: Int): Int => v)(n)`, issue #2515), as `infer_ast` types the same
+    call through `call_function_value`: the arity and every argument are held
+    to the function type, and the result is its return. Both spellings of a
     function type, `(Int) -> Str` and `Fn[Int, Str]`, take this path and are
     checked; admitting the generic spelling must not leave a call unjudged.
 
@@ -3477,11 +3536,19 @@ def local_function_call_type(node: dict, tenv: dict, types: dict,
     other callee, and for a name the type environment does not hold as a
     function type."""
     callee = node.get("callee")
-    if not isinstance(callee, dict) or callee.get("kind") != "name":
+    if not isinstance(callee, dict):
+        return None
+    if callee.get("kind") == "arrow":
+        fn_type = infer_ir(callee, tenv, types, services, filename, line)
+        if not is_function_type(fn_type):
+            return None
+        return _function_value_call_type(IN_PLACE_CALLEE, fn_type, node, tenv,
+                                         types, services, filename, line)
+    if callee.get("kind") != "name":
         return None
     name = callee.get("id")
     fn_type = tenv.get(name)
-    head, parts = parse_type(fn_type)
+    head = parse_type(fn_type)[0]
     if not is_function_type(fn_type):
         # issue #2544, the case-constructor half: a call on a local lowers to
         # this `call`/`name` shape, while a case call lowers to a `var`, so a
@@ -3496,13 +3563,22 @@ def local_function_call_type(node: dict, tenv: dict, types: dict,
             refuse_call_on_non_function(surface_name(name), fn_type, filename,
                                         line)
         return None
+    return _function_value_call_type(f"`{surface_name(name)}`", fn_type, node,
+                                     tenv, types, services, filename, line)
+
+
+def _function_value_call_type(what: str, fn_type: str, node: dict, tenv: dict,
+                              types: dict, services: dict,
+                              filename: str | None, line: int) -> str | None:
+    """The result of calling a value of `fn_type` with `node`'s arguments,
+    `what` naming the callee in a refusal."""
+    _, parts = parse_type(fn_type)
     if not parts or parts == [""]:
         # a bare `Fn`/`Fn[]` spelling has no signature to check the call
         # against; leave it untyped rather than index past an empty list
         return None
     params, returns = parts[:-1], parts[-1]
     args = node.get("args") or []
-    what = f"`{surface_name(name)}`"
     check_function_value_arity(what, fn_type, params, len(args), filename, line)
     arg_types = [infer_ir(a, tenv, types, services, filename, line)
                  for a in args]
@@ -3934,6 +4010,13 @@ def _infer_ir(node, tenv: dict, types: dict, services: dict,
         if isinstance(v, str):
             return "Str"
         return None
+    if kind == "decode" and "schema" in node:
+        # issue #3611: the `infer_ast` ExprDecode/ExprEncode twins
+        infer_ir(node.get("value"), tenv, types, services, filename, line)
+        return f"Result[{node.get('type')}, {DECODE_ERROR_TYPE}]"
+    if kind == "encode" and "type" in node:
+        infer_ir(node.get("value"), tenv, types, services, filename, line)
+        return "Any"
     if kind in ("format", "interp"):
         # the interpolated operands are checked like any other expression
         # (issue #2478), the `infer_ast` Interp twin; the template is a Str
@@ -4172,15 +4255,15 @@ def _infer_ir(node, tenv: dict, types: dict, services: dict,
     if kind == "arrow":
         # An arrow whose signature the lowering proved complete carries it in
         # the IR (`param_types` + `returns`); that is exactly the case where a
-        # function type is known, so name it. A partially annotated arrow keeps
-        # both keys absent and stays untyped — stratum 3 still does not CHECK an
-        # arrow body (docs/function-types.md §limits, item 75(a) §5.3).
+        # function type is known, so name it. Any other arrow keeps both keys
+        # absent, and the component lowering records the type `infer_ast`
+        # gives it beside the node instead (`arrow_type_key`, issue #2579).
         param_types = node.get("param_types")
         returns = node.get("returns")
         if param_types is not None and returns:
             return format_type(FN_HEAD,
                                [p or "Any" for p in param_types] + [returns])
-        return None
+        return tenv.get(arrow_type_key(node))
 
     if kind == "bin":
         lt = infer_ir(node.get("left"), tenv, types, services, filename, line)

@@ -274,13 +274,18 @@ def test_ship_applied_files_reuse_admission_only_for_the_same_imports(
             assert _server.SESSION.ir and {
                 component["name"] for component in _server.SESSION.ir["components"]
             } == {"C"}
+            # issue #1691: the refusal names its remedy as a callable next,
+            # the same applied ship, used verbatim for the retry below.
+            assert payload["next"]["tool"] == "revl_ship", payload
+            assert payload["next"]["ready"] is True
+            assert payload["next"]["arguments"]["apply"] is True
         assert compiles.count(True) == (3 if case == "explicit-manifest" else 2), compiles
         assert len(compiles) == (5 if case == "explicit-manifest" else 4)
         if edited:
             # Start again so admission and the plan both see the edited import.
             monkeypatch.setattr(_server, "_tool_plan", original_plan)
             compiles.clear()
-            payload = _call("revl_ship", arguments)
+            payload = _call("revl_ship", payload["next"]["arguments"])
             assert len(compiles) == 4 and compiles.count(True) == 2, compiles
         assert payload.get("shipped"), payload
         result = _call("revl_call", {"key": "log", "method": "note", "args": ["test"]})

@@ -44,8 +44,10 @@ def test_str_contains_points_at_str_contains():
 def test_other_list_and_str_methods_point_at_their_function():
     e = _refusal('test "t" { let xs = [1, 2] assert xs.sort() == [1, 2] }\n')
     assert "use `list_sort(xs)` from stdlib/list.rvl" in (e.hint or "")
-    e = _refusal('test "t" { let s = " abc " assert s.trim() == "abc" }\n')
-    assert "use `trim(s)` from stdlib/str.rvl" in (e.hint or "")
+    # `s.trim()` is a builtin method since issue #3361 (docs/stdlib-2.0.md
+    # §Str.trim), so it compiles; `rstrip` is still a stdlib free function.
+    e = _refusal('test "t" { let s = " abc " assert s.rstrip() == " abc" }\n')
+    assert "use `rstrip(s)` from stdlib/str.rvl" in (e.hint or "")
     # camelCase method -> snake_case function
     e = _refusal('test "t" { let s = "a.b" assert s.lastIndexOf(".") == 1 }\n')
     assert "use `last_index_of(s)` from stdlib/str.rvl" in (e.hint or "")

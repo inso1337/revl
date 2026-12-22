@@ -456,10 +456,10 @@ def test_python_emit_is_valid_python():
 # refusals — the arms are pure, and the parser's redirects stand
 # ---------------------------------------------------------------------------
 
-def test_effect_inside_control_flow_is_still_refused():
-    # an `effect` REGISTERS an inverse on the activation frame, so a conditional
-    # one is still the deferred teardown-contract question (design note 478
-    # §Group 3). The message no longer names `emit`, which registers nothing.
+def test_effect_inside_an_if_arm_registers_where_it_runs():
+    # issue #3339, slice 1: a bracket registers where it executes, so an `if`
+    # arm carries the SAME `effect` step the method's top level builds. The
+    # loop half stays refused (next test).
     src = """
 service Cache { fn put(key: Str, value: Str) }
 component C provides cache: Cache {
@@ -472,12 +472,37 @@ component C provides cache: Cache {
   }
 }
 """
-    with pytest.raises(RevlError) as ei:
-        compile_source(src, "x.rvl")
-    text = str(ei.value)
-    # the message no longer LISTS `emit` among the refused forms: a bare
-    # crossing is admitted here, and only the registering forms are named.
-    assert "a teardown-registering step (`effect`/`let-effect`/`await`)" in text
+    ir = compile_source(src, "x.rvl")
+    method = next(m for c in ir["components"] for s in c["body"]
+                  if s.get("step") == "provide" for m in s["methods"])
+    guard = method["body"][0]
+    assert guard["step"] == "if"
+    assert [s["step"] for s in guard["then"]] == ["effect"]
+    assert guard["then"][0]["inverse"] == "table"
+
+
+def test_effect_inside_a_loop_body_is_still_refused():
+    # a registration per iteration is the next slice of #3339; until then the
+    # loop half of the refusal names the loop, not `if`.
+    for loop in ("while (key.length() > 5) {", "for (x of [1, 2]) {"):
+        src = """
+service Cache { fn put(key: Str, value: Str) }
+component C provides cache: Cache {
+  let store = effect Map.new() undo store.drop()
+  provide cache {
+    fn put(key, value) {
+      %s effect store.insert(key, value)
+        undo   store.remove(key) }
+    }
+  }
+}
+""" % loop
+        with pytest.raises(RevlError) as ei:
+            compile_source(src, "x.rvl")
+        text = str(ei.value)
+        assert "a teardown-registering step (`effect`/`let-effect`/`await`)" in text
+        assert "`while`/`for` body" in text and "`if`/`while`" not in text
+        assert "3339-registration-under-control-flow.md" in text
 
 
 def test_emit_with_compensate_inside_control_flow_is_refused():
