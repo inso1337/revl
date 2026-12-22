@@ -7393,38 +7393,151 @@ def test_oracle_b_handoff_state_compatibility(admit_ambient, name, running,
     assert got == _ref_ambient(incoming, running, replacing=replacing), name
 
 
-#: A hand-off whose state type is a NOMINAL record: the spelling is the same on
-#: both sides and only the declaration behind the name differs. The reference
-#: resolves each spelling against its own version's declarations
-#: (`admission._handoff_compatible`); the wire carries the running spelling
-#: alone, so the gate has no running declaration to resolve it against.
-_H_NOMINAL_OLD = _h_comp("Store", "St", extra="type St = { a: Int }\n")
-_H_NOMINAL_NEW = _h_comp("Store", "St", extra="type St = { a: Int, b: Int }\n")
+#: A hand-off whose state type is a NOMINAL type: the spelling can be the same
+#: on both sides while the declaration behind the name differs. The reference
+#: reads each spelling against its own version's declarations
+#: (`admission._handoff_compatible`); the wire carries the running version's as
+#: `@` rows and the gate reads the incoming ones off the text.
+_H_INNER = "type Inner = { x: Int }\n"
+_H_INNER2 = "type Inner = { x: Int, y: Int }\n"
+
+#: (name, running declarations, running type, incoming declarations, incoming
+#: type, does the reference admit).
+_HANDOFF_NOMINAL_CORPUS = (
+    ("record, unchanged",
+     "type St = { a: Int }\n", "St", "type St = { a: Int }\n", "St", True),
+    ("record, a field added",
+     "type St = { a: Int }\n", "St", "type St = { a: Int, b: Int }\n", "St",
+     False),
+    ("record, fields reordered",
+     "type St = { a: Int, b: Str }\n", "St",
+     "type St = { b: Str, a: Int }\n", "St", True),
+    ("record, a field retyped",
+     "type St = { a: Int }\n", "St", "type St = { a: Str }\n", "St", False),
+    ("List of a record, unchanged",
+     "type St = { a: Int }\n", "List[St]", "type St = { a: Int }\n",
+     "List[St]", True),
+    ("List of a record, a field added",
+     "type St = { a: Int }\n", "List[St]", "type St = { a: Int, b: Int }\n",
+     "List[St]", False),
+    ("Map value, unchanged",
+     "type St = { a: Int }\n", "Map[Str, St]", "type St = { a: Int }\n",
+     "Map[Str, St]", True),
+    ("Map value, a field removed",
+     "type St = { a: Int, b: Int }\n", "Map[Str, St]",
+     "type St = { a: Int }\n", "Map[Str, St]", False),
+    ("Opt of a record, a field added",
+     "type St = { a: Int }\n", "Opt[St]", "type St = { a: Int, b: Int }\n",
+     "Opt[St]", False),
+    ("nested record, unchanged",
+     _H_INNER + "type St = { i: Inner, m: Map[Str, Inner] }\n", "St",
+     _H_INNER + "type St = { i: Inner, m: Map[Str, Inner] }\n", "St", True),
+    ("nested record, the inner one changed",
+     _H_INNER + "type St = { i: Inner }\n", "St",
+     _H_INNER2 + "type St = { i: Inner }\n", "St", False),
+    ("nested under List and Opt, the inner one changed",
+     _H_INNER + "type St = { i: List[Opt[Inner]] }\n", "St",
+     _H_INNER2 + "type St = { i: List[Opt[Inner]] }\n", "St", False),
+    ("both the outer and the inner one changed",
+     _H_INNER + "type St = { i: Inner }\n", "St",
+     _H_INNER2 + "type St = { i: Inner, n: Int }\n", "St", False),
+    ("a field behind an alias, unchanged",
+     "type N = Int\ntype St = { a: N }\n", "St",
+     "type St = { a: Int }\n", "St", True),
+    ("a field behind an alias, the alias retargeted",
+     "type N = Int\ntype St = { a: N }\n", "St",
+     "type N = Str\ntype St = { a: N }\n", "St", False),
+    ("variant, unchanged",
+     "type V = A(Int) | B\n", "V", "type V = A(Int) | B\n", "V", True),
+    ("variant, a case added",
+     "type V = A(Int) | B\n", "V", "type V = A(Int) | B | C\n", "V", False),
+    ("variant, a payload retyped",
+     "type V = A(Int) | B\n", "V", "type V = A(Str) | B\n", "V", False),
+    ("generic record, unchanged",
+     "type G[T] = { v: T }\n", "G[Int]", "type G[T] = { v: T }\n", "G[Int]",
+     True),
+    ("generic record, a field added",
+     "type G[T] = { v: T }\n", "G[Int]", "type G[T] = { v: T, w: List[T] }\n",
+     "G[Int]", False),
+    ("a record becoming a variant",
+     "type St = { a: Int }\n", "St", "type St = A(Int) | B\n", "St", False),
+    ("a changed record the shapes do not share is not compared",
+     "type St = { a: Int }\ntype X = { p: Int }\n", "St",
+     "type St = { a: Int }\ntype X = { p: Int, q: Int }\n", "St", True),
+    ("a changed record reached on the incoming side only",
+     "type St = { a: Int }\ntype X = { p: Int }\n", "St",
+     "type X = { p: Int, q: Int }\ntype St = { a: Int, x: X }\n", "St", False),
+    ("a function-typed field, unchanged",
+     "type St = { f: (Int, Str) -> Int }\n", "St",
+     "type St = { f: (Int, Str) -> Int }\n", "St", True),
+)
 
 
-def test_handoff_nominal_record_unchanged_agrees(admit_ambient):
-    """The control for the divergence below: the same record on both sides
-    admits on the gate and on the reference."""
-    assert _gate_ambient(admit_ambient, _H_NOMINAL_OLD, _H_NOMINAL_OLD,
-                         replacing=("Store",)) == ""
-    assert _ref_ambient(_H_NOMINAL_OLD, _H_NOMINAL_OLD,
-                        replacing=("Store",)) == ""
+@pytest.mark.parametrize("name,old_decls,old_ty,new_decls,new_ty,admits",
+                         _HANDOFF_NOMINAL_CORPUS,
+                         ids=[c[0] for c in _HANDOFF_NOMINAL_CORPUS])
+def test_oracle_b_handoff_nominal_state_types(admit_ambient, name, old_decls,
+                                              old_ty, new_decls, new_ty,
+                                              admits):
+    """ORACLE B over a nominal hand-off type: the gate and the reference agree
+    byte for byte, and the reference's own answer is the stated one."""
+    running = _h_comp("Store", old_ty, extra=old_decls)
+    incoming = _h_comp("Store", new_ty, extra=new_decls)
+    ref = _ref_ambient(incoming, running, replacing=("Store",))
+    if admits:
+        assert ref == "", name
+    else:
+        assert ref.startswith("G2|state hand-off on `db` differs"), ref
+    assert _gate_ambient(admit_ambient, incoming, running,
+                         replacing=("Store",)) == ref, name
+    # the implicit same-name replacement asks the same question
+    assert _gate_ambient(admit_ambient, incoming, running) == ref, name
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="KNOWN DIVERGENCE: the self-host gate compares hand-off SPELLINGS "
-           "only. `C=k:T` carries the running spelling and no declaration, so "
-           "a nominal record whose declaration changed under the same name "
-           "admits here while the reference refuses it. Closing it needs the "
-           "running declarations on the wire (a new row kind) and the "
-           "incoming declarations read off the text.")
-def test_handoff_nominal_record_changed_is_refused_like_the_reference(
+def test_handoff_wire_without_type_rows_reads_the_running_side_as_undeclared(
         admit_ambient):
-    ref = _ref_ambient(_H_NOMINAL_NEW, _H_NOMINAL_OLD, replacing=("Store",))
-    assert ref.startswith("G2|state hand-off on `db` differs"), ref
-    assert _gate_ambient(admit_ambient, _H_NOMINAL_NEW, _H_NOMINAL_OLD,
-                         replacing=("Store",)) == ref
+    """A wire that carries a handoff row and no type row gives the running
+    side no declaration, as a manifest with no `types` gives the reference: a
+    name the incoming text declares is then declared on one side only."""
+    src = _h_comp("Store", "St", extra="type St = { a: Int }\n")
+    ir = compile_source(src, "running.rvl")
+    bare = {k: v for k, v in ir.items() if k != "types"}
+    try:
+        compile_source(src, "diff.rvl", manifest=bare, replacing=("Store",))
+        ref = ""
+    except RevlErrors as error:
+        ref = _classify(error.errors[0]) + "|" + error.errors[0].message
+    except RevlError as error:
+        ref = _classify(error) + "|" + error.message
+    assert "`St` is not declared" in ref, ref
+    assert admit_ambient(src, "Store/db/;Store=db:St;-Store") == ref
+
+
+@pytest.mark.parametrize("row", ["@", "@St", "@St = ", "@St = {a}",
+                                 "@St = {a: Int", "@1x = {a: Int}",
+                                 "@St = A(", "@St = A()", "@St[1] = {a: Int}"])
+def test_a_type_row_that_spells_no_declaration_refuses_the_wire(admit_ambient,
+                                                                row):
+    got = admit_ambient(_H_M, "Store/db/;Store=db:Str;" + row)
+    assert got.startswith("MANIFEST|manifest type row"), got
+
+
+def test_manifest_wire_renders_the_type_rows():
+    """The type rows follow the service block and precede the withdrawal rows,
+    and a composition with no hand-off renders none."""
+    from revl import manifest_wire
+
+    src = _h_comp("Store", "St",
+                  extra="type St = { a: Int, m: Map[Str, Int] }\n"
+                        "type V = A(Int) | B\n")
+    rows = manifest_wire(compile_source(src, "running.rvl"),
+                         replacing=("Store",)).split(";")
+    assert rows[-3:] == ["@St = {a: Int, m: Map[Str, Int]}", "@V = A(Int) | B",
+                         "-Store"]
+    assert rows.index("!services") < rows.index("@St = {a: Int, m: Map[Str, Int]}")
+    bare = manifest_wire(compile_source(
+        _h_comp("Store", None, extra="type St = { a: Int }\n"), "running.rvl"))
+    assert "@" not in bare, bare
 
 
 def test_manifest_wire_renders_the_handoff_row():

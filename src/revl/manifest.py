@@ -279,6 +279,59 @@ def _handoff_row(name: str, handoff: dict | None) -> list[str]:
     return [f"{name}={handoff['key']}:{handoff.get('type') or ''}"]
 
 
+#: The marker of a TYPE row: one declaration of the running version, which a
+#: handoff row's type spelling is written against.
+TYPE_MARKER = "@"
+
+#: Characters a type row's own structure is built from, beyond the row
+#: separator: a declaration whose spellings need one cannot be read back.
+_TYPE_ROW_STRUCTURE = ";|{}"
+
+
+def _type_row(name: str, spec: object) -> str:
+    """One declaration of the running version as a wire row: ``@St = {a: Int}``
+    or ``@V = A(Int) | B``, the text `admission._render_decl` prints, so the
+    gate reads the declaration and prints it back the same way.
+
+    A declaration the row cannot spell (a name that is not an identifier, a
+    spelling that needs the row's own structure) renders ``@name`` with no
+    body. The gate refuses that row by name, which fails closed: it never
+    reads a running name as undeclared when the running version declared it."""
+    from .admission import _render_decl
+
+    unspellable = f"{TYPE_MARKER}{name if _wire_name(name) else '?'}"
+    if not isinstance(spec, dict) or not _wire_name(name):
+        return unspellable
+    if not all(_wire_name(p) for p in spec.get("params") or ()):
+        return unspellable
+    if spec.get("kind") == "variant":
+        cases = spec.get("cases") or []
+        names = [c.get("name") for c in cases]
+        spellings = [c.get("payload") for c in cases if c.get("payload")]
+        if not cases:
+            return unspellable
+    else:
+        fields = spec.get("fields") or {}
+        names, spellings = list(fields), list(fields.values())
+    if not all(_wire_name(n) for n in names):
+        return unspellable
+    if any(not isinstance(t, str) or not t
+           or any(ch in t for ch in _TYPE_ROW_STRUCTURE) for t in spellings):
+        return unspellable
+    return TYPE_MARKER + _render_decl(name, spec).strip("`")
+
+
+def _type_rows(ir: dict, handoffs: dict) -> list[str]:
+    """The type rows of the wire: every declaration of the running version,
+    in declaration order, when some running provider exports state. They are
+    what `compiler` hands the reference as ``handoff_types``. A composition
+    that declares no `handoff` renders none, so its wire is unchanged."""
+    if not handoffs:
+        return []
+    types = ir.get("types") or {}
+    return [_type_row(name, spec) for name, spec in types.items()]
+
+
 def _requirement_row(name: str, key: str, entry: dict) -> str:
     """One requirement row for `key`, carrying the realm the running consumer
     resolves it in — which is what makes the gate's per-(key, realm) reasoning
@@ -339,6 +392,12 @@ def manifest_wire(ir: dict, replacing: Iterable[str] = ()) -> str:
     first), and leaves both the provision/requirement positions and the `mnames`
     DFS seed order untouched.
 
+    The TYPE rows (``@St = {a: Int}``) follow the service block and precede the
+    withdrawal rows. They are rendered only for a composition that has a handoff
+    row, and they carry the running version's declarations, which the handoff
+    type spellings are written against. A reader from before this row refuses
+    it as an unknown row kind, which fails closed.
+
     The SERVICE BLOCK sits between the composition rows and the withdrawal rows:
     it describes the composition, and a withdrawal acts on what precedes it. So
     the withdrawal rows stay last, and a wire rendered with no `replacing` grows
@@ -366,5 +425,6 @@ def manifest_wire(ir: dict, replacing: Iterable[str] = ()) -> str:
         rows.append(SERVICES_HEADER)
         rows.extend(f"{SERVICE_MARKER}{name}," + ",".join(ops)
                     for name, ops in services)
+    rows.extend(_type_rows(ir, handoffs))
     rows.extend(f"-{name}" for name in replacing)
     return ";".join(rows)
