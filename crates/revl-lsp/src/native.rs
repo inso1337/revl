@@ -335,7 +335,13 @@ pub const NATIVE_SOURCE: &str = "revl-native";
 /// same code (`verified fn` totality, issue #3107, is one such row).
 const NATIVE_PARSE_FAILURE: &str = "BAD";
 
-/// Whether a reference row already carries the gate's sentence. The reference
+/// The code the reference publishes a refusal under when it raised it with
+/// none (`diagnostics.classify`'s fallback).
+const REFERENCE_CODELESS: &str = "REVL";
+
+/// Whether a reference row already carries the gate's sentence. Asked only of
+/// a row published under the fallback code: a row with a code of its own is a
+/// different refusal, whatever it says. The reference
 /// raises some refusals with no structured code (the callable-shadowing G6 is
 /// one), and those publish under its fallback code, so a code comparison alone
 /// would add the same refusal a second time and call it unreported. A
@@ -382,7 +388,8 @@ pub fn extra_diagnostics(text: &str, reference: &Value) -> Vec<Value> {
         rows.iter()
             .any(|row| row["source"].as_str() == Some(REFERENCE_SOURCE)
                  && (row["code"].as_str() == Some(code.as_str())
-                     || says_the_same(row["message"].as_str(), &message)))
+                     || (row["code"].as_str() == Some(REFERENCE_CODELESS)
+                         && says_the_same(row["message"].as_str(), &message))))
     });
     if already {
         return Vec::new();
@@ -532,6 +539,20 @@ mod tests {
         }
         let foreign = json!([{"code": "REVL", "source": "other", "message": sentence}]);
         assert_eq!(extra_diagnostics(source, &foreign).len(), 1);
+    }
+
+    #[test]
+    fn a_coded_reference_row_with_the_same_sentence_does_not_hide_the_refusal() {
+        // Only the fallback code means "raised with no code". A row the
+        // reference filed under another guarantee is not the gate's G6.
+        let source = "fn tag(s: Str) -> Str { return s }\n\
+                      fn f(g: Int) -> Str {\n  let tag = \"z\"\n  return tag(\"x\")\n}\n";
+        let sentence = "`tag` is bound here and called in this body, and a module \
+                        function of that name is in scope";
+        let coded = json!([{"code": "T1", "source": "revl", "message": sentence}]);
+        let native = extra_diagnostics(source, &coded);
+        assert_eq!(native.len(), 1, "{native:?}");
+        assert_eq!(native[0]["code"], "G6");
     }
 
     #[test]

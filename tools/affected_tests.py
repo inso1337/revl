@@ -245,6 +245,9 @@ BENCH_DEPENDENT_TESTS = (
     # three `bench/` documents the smoke corpora read, and derives that set
     # from the tree, so a bench change must re-run it.
     "tests/test_workflow_path_filters_2872.py",
+    # Reads recorded attempts under `bench/results/` as audit inputs, so a
+    # bench change must re-run it.
+    "tests/test_selfhost_audit_bounds.py",
 )
 
 # Self-host oracle tests, keyed by the selfhost/<stem>.rvl file they check.
@@ -294,6 +297,7 @@ SELFHOST_ORACLE_TESTS = {
     "emit_wasm": ("tests/test_selfhost_emit_wasm.py",),
     # The canonical-ABI component target (backends/wasm/canonical.py's twin).
     "emit_wasm_canonical": ("tests/test_selfhost_emit_wasm_canonical.py",),
+    "export_area": ("tests/test_selfhost_export_area.py",),
     "lexer": ("tests/test_selfhost_lexer.py",),
     # tests/test_oracle_construct_reach.py rides with lower.rvl because the
     # `gate_census` row of tools/oracle_construct_reach.py RUNS `admit_src`
