@@ -3696,6 +3696,42 @@ class _FlowChecker:
         if step == "if":
             self._if(stmt, env)
             return
+        if step == "let-effect":
+            # issue #3838: a witnessed acquisition bound to a name. The bind is
+            # the extern's checked `Result`, a VALUE the body goes on to read
+            # (`return r`, `match r { ... }`), so it carries the call's taint
+            # exactly as a `let` does: a `Secret[T]` in the declared return, an
+            # untrusted origin the extern mints, and whatever its arguments
+            # carried. Without this the name read back CLEAN and a secret
+            # witness crossed a provide-method return or an `emit` unjudged.
+            #
+            # The shape is the one `lower._lower_effect_step` builds for a
+            # `witnessed` extern and for nothing else: an extern call with no
+            # `undo` key. Every other bound acquisition carries a site `undo`
+            # and binds a HANDLE (a host world, an `acquire` extern's resource,
+            # a spawn instance), whose taint is the state world's
+            # (`state_env`), not a value's; those are walked as before.
+            acquired = CLEAN
+            for key, value in stmt.items():
+                if key in ("step", "name", "kind"):
+                    continue
+                if isinstance(value, list):
+                    self._stmt(value, env)
+                elif isinstance(value, dict):
+                    if value.get("step") is not None:
+                        self._stmt(value, env)
+                    elif key == "acquire":
+                        acquired = self.taint_of(value, env)
+                    else:
+                        self.taint_of(value, env)
+            bind = stmt.get("bind")
+            acquire = stmt.get("acquire")
+            if (isinstance(bind, str) and "undo" not in stmt
+                    and isinstance(acquire, dict)
+                    and acquire.get("kind") == "fn"):
+                env[bind] = acquired
+                self.fn_refs.pop(bind, None)
+            return
         if step in ("return", "emit", "expr", "fail"):
             self._emit_args = None
             expr = stmt.get("expr") or stmt.get("value")

@@ -876,9 +876,28 @@ component Store provides rows: Rows {
 }
 ```
 
-In an activation body the outcome can be bound and matched
-(`let r = effect write("a.txt", "hi")`). In a provide-method body the call is
-a statement: only `spawn` and a result-declared host verb may be bound there.
+The outcome can be bound and matched, in an activation body and in a
+provide-method body alike (`let r = effect write(name, text)`). The bind names
+the checked `Result`, not a handle, so a method can return it or match on it,
+and the declared inverse is still registered on `Ok` only:
+
+```revl fragment
+service Files { emission fn put(name: Str, text: Str) -> Result[WriteWitness, FsError] }
+
+component Store provides files: Files {
+  provide files {
+    fn put(name, text) {
+      let r = effect write(name, text)
+      return r
+    }
+  }
+}
+```
+
+Nothing else widens: of the other acquisitions only `spawn` and a
+result-declared host verb may be bound in a provide method, and the service
+operation is still declared `emission`. The py, ts and java tiers render the
+bound form; go, rust and wasm refuse it when they emit.
 
 ### 6.1.1 `local`: a durable write that is not a boundary crossing (item 2146)
 

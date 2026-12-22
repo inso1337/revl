@@ -1,0 +1,21 @@
+// T1 (issue #3838): the bound form of a `verified` witnessed effect inside a
+// provide-method `if`. The control-flow rule decides it, as it decides the
+// statement form (`t1_verified_effect_in_method_if`).
+type E = { code: Str }
+extern pure fn unput(k: Str) -> Unit = @py {
+    return
+}
+extern witnessed[store] fn put_w(k: Str) -> Result[Str, E]
+  undo unput(result) = @py {
+    return Ok(k)
+}
+
+service W { emission fn put(k: Str) -> Bool }
+component C provides w: W {
+  provide w { fn put(k) {
+      if (k != "") {
+        let r = verified effect put_w(k)
+      }
+      return true
+  } }
+}
