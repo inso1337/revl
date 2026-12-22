@@ -223,6 +223,10 @@ with functions or types yet):
   load of 300 or more the rust compile of selfhost/lexer.rvl ran for more than
   8 hours without finishing, in a run outside the driver (recorded on #2907:
   https://github.com/inso1337/revl/issues/2907#issuecomment-7950630180).
+- The py worker's emitted module is imported by a small entry script, from a
+  bytecode cache the build writes (#4136). The numbers on this page predate
+  that: their py worker ran the module as the script, which CPython compiles
+  from source on every start, and that compile was most of its start CPU.
 - The ts worker is built with two edits to the emitted module: the local
   `public` in selfhost/compile.rvl is renamed (the ts emitter does not escape
   it, #4085), and the vitest import that test blocks bring is stubbed. Each
