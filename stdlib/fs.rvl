@@ -87,12 +87,16 @@
 // its module docstring. rs / go / java / wasm bodies remain Slice 2b.
 //
 // ----------------------------------------------------- the observation half
-// Three `pure` externs that only LOOK, and never mutate:
+// Five `pure` externs that only LOOK, and never mutate:
 //   resolve_within(path) -> Result[Str, FsError]
 //       The confinement decision alone: the resolved absolute path, or the
 //       guard's own refusal. Hand the Ok path to your own host body to read.
 //   lexists(path)        -> Result[Bool, FsError]
 //   is_dir(path)         -> Result[Bool, FsError]
+//   read_bytes(path)     -> Result[Bytes, FsError]
+//   read_text(path)      -> Result[Str, FsError]
+//       The content reads (issue #3456), with distinct errors for missing
+//       (`ENOENT`), not readable (`EACCES`) and not UTF-8 (`EENCODING`).
 //
 // These are the door a CONSUMER's host body uses to reach the jail. Every other
 // door is shut on purpose (396(B) jails a user ref to the user compile tree,
@@ -107,7 +111,7 @@
 // same way:
 //
 //     use "stdlib/fs.rvl" { write, rm, move, mkdir }
-//     use "stdlib/fs.rvl" { resolve_within, lexists, is_dir }
+//     use "stdlib/fs.rvl" { resolve_within, lexists, is_dir, read_bytes, read_text }
 
 // ------------------------------------------------------------------------ types
 // The per-op witnesses. Each is a flat record of WAL-serializable data — no
@@ -157,7 +161,7 @@ pub type MkdirWitness = { path: Str }
 pub type FsError = { code: Str, message: Str, path: Str }
 
 // ------------------------------------------------------------- the observations
-// The OTHER half of this module: three `pure` externs that only LOOK.
+// The OTHER half of this module: five `pure` externs that only LOOK.
 //
 // They exist because a CONSUMER's own host body had no supported door to the
 // confinement guard. All three that might have served it are shut, by design:
@@ -172,7 +176,7 @@ pub type FsError = { code: Str, message: Str, path: Str }
 //
 // So the door is a revl one rather than a host one. A consumer writes
 //
-//     use "stdlib/fs.rvl" { resolve_within, lexists, is_dir }
+//     use "stdlib/fs.rvl" { resolve_within, lexists, is_dir, read_bytes, read_text }
 //
 // asks revl for the confinement decision, and reads the CONFINED absolute path
 // it gets back with plain `os` / `node:fs` in its own body — no import of any
@@ -236,6 +240,39 @@ pub extern pure fn is_dir(path: Str) -> Result[Bool, FsError] = @py {
         return Err(e.as_error())
     return Ok(found)
 } = @ts ref fsIsDir from "../backends/typescript/revl_fs_ts.ts"
+
+// The raw bytes of the file `path` names, once confined (issue #3456). The
+// content read, still observation only: it registers no inverse and mutates
+// nothing. The failures are DISTINCT so a caller can tell them apart —
+// `ENOENT` when the name is missing, `EACCES` when the process cannot read it,
+// `ENOTFILE` when it is not a regular file, `EOUTSIDE`/`EWORKSPACE`/`EINVAL`
+// with the same codes `resolve_within` gives for a path outside the jail —
+// and an empty file is `Ok` of zero bytes, never an error.
+pub extern pure fn read_bytes(path: Str) -> Result[Bytes, FsError] = @py {
+    import revl_fs_workspace as _ws
+    try:
+        target = _ws.resolve_within(path)
+        data = _ws.read_bytes_confined(target)
+    except _ws.FsOpError as e:
+        return Err(e.as_error())
+    return Ok(data)
+} = @ts ref fsReadBytes from "../backends/typescript/revl_fs_ts.ts"
+
+// The file `path` names decoded as STRICT UTF-8 text, once confined (issue
+// #3456). Same shape and same refusals as `read_bytes`, plus `EENCODING` when
+// one byte is not valid UTF-8 — so "not text" is distinguishable from "empty
+// file" (`Ok("")`) and from "not there" (`ENOENT`), the three confusions a
+// product-rolled `read_text` could not separate. The decode never replaces
+// bytes and never answers an empty string for a non-text file.
+pub extern pure fn read_text(path: Str) -> Result[Str, FsError] = @py {
+    import revl_fs_workspace as _ws
+    try:
+        target = _ws.resolve_within(path)
+        text = _ws.read_text_confined(target)
+    except _ws.FsOpError as e:
+        return Err(e.as_error())
+    return Ok(text)
+} = @ts ref fsReadText from "../backends/typescript/revl_fs_ts.ts"
 
 // ----------------------------------------------------------------- the inverses
 // Each inverse is an `acquire` extern (host-LOCAL restore/rename, non-emission

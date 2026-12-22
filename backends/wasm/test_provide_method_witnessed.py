@@ -329,3 +329,43 @@ def test_mw_live_drains_to_zero_on_abort():
     assert seen[0] == _CALLS
     assert seen[-1] == 0
     assert seen == sorted(seen, reverse=True), f"count did not fall monotonically: {seen}"
+
+
+# 5. a witnessed effect under an `if` arm registers only when the arm runs ----
+#    (issue #3339, slice 1)
+
+_ARM_SOURCE = _SOURCE.replace("      effect stash(v)",
+                              "      if (v != 1) { effect stash(v) }")
+
+
+def test_a_witnessed_effect_in_an_if_arm_registers_only_when_the_arm_runs():
+    wasmtime = pytest.importorskip("wasmtime", reason="wasmtime Python package not installed")
+    wat = _emitter().emit(compile_source(_ARM_SOURCE, "arm.rvl"))["Agent"]
+    store, exports = _instantiate(wasmtime, wat)
+    _activate(store, exports)
+    for v in range(_CALLS):
+        exports["provide:ops.touch"](store, v)
+    # slot 1 took the untaken arm: nothing mutated, nothing registered
+    assert _mutated(store, exports, 0) and _mutated(store, exports, 2)
+    assert _pristine(store, exports, 1)
+    assert exports["mw_live"](store) == 2
+
+    exports["abort"](store)
+    exports["deactivate"](store)
+    assert all(_pristine(store, exports, v) for v in range(_CALLS))
+    assert exports["mw_live"](store) == 0
+
+
+def test_a_plain_method_effect_in_an_if_arm_stays_refused_on_wasm():
+    src = '''
+    type Bracket = { fd: Int }
+    extern acquire fn tick() -> Bracket undo untick(0) = @wasm { (i32.const 0) }
+    extern pure fn untick(r: Int) -> Unit = @wasm { }
+    service S { emission fn f(x: Int) }
+    component C provides s: S {
+      provide s { fn f(x) { if (x > 0) { effect tick() undo untick(0) } } }
+    }
+    '''
+    emitter = _emitter()
+    with pytest.raises(emitter.EmitError, match="method-time effects are not lowerable"):
+        emitter.emit(compile_source(src, "t.rvl"))

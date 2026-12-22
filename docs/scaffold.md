@@ -70,7 +70,7 @@ scaffold with the minimal fill its spec offers and compiles the result.
 | `--requires KEY[:Service]` | an injected dependency; repeatable. A bare `KEY` defaults its service to `KEY` capitalized |
 | `--capabilities CAP` | a boundary the component may emit through; repeatable |
 | `--method 'name(p: T) -> R'` | a pure service method; repeatable |
-| `--emits 'name(p: T) -> R'` | an emission service method, bound to the wired capabilities; repeatable |
+| `--emits 'name(p: T) -> R'` | an emission service method, bound to the wired capabilities — or, when every emission is a `Unit` write on the component's own `--resource`, to the component's own provision key; repeatable |
 | `--config name:Type` | a component config field; repeatable |
 | `--resource Type` | the effect-acquired resource's type (default: `<Service>Resource`). A type application like `Map[Str, Str]` names a host family whose `Unit`-returning operations a `Unit` method's fill spec lists (issue #1948) |
 | `--no-effect` | omit the acquire/undo effect block |
@@ -108,7 +108,13 @@ language: the generator never grants authority the spec did not ask for.
   scaffold is regenerated.
 * **An emission with nowhere to go is refused.** `--emits` with no wired
   capability would force a bare `emission` ("any boundary"). The generator
-  refuses rather than write it.
+  refuses rather than write it — unless the provider is *self-bounded*: every
+  `--emits` method returns `Unit` and the spec declares a `--resource`, so each
+  fill is a write on the component's own resource with a declared undo. Then
+  the emission is bound to the component's own provision key
+  (`emission[store]` on a `provides store` component), the pattern of
+  `examples/app/notes.rvl`, and the fill spec says so: write on `resource`,
+  do not emit through another key (issue #3836).
 * **A method that returns `Unit` is a crossing or nothing.** revl has no unit
   value, so a `Unit` hole is filled only by a call that returns nothing. An
   `--emits` method returning `Unit` gets a hole whose fill is the crossing:

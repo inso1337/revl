@@ -25,6 +25,7 @@ from __future__ import annotations
 import re
 
 from .errors import RevlError
+from .plain import plain as _plain
 
 # the realm-label grammar `Parser.realm_label` enforces on a literal, applied
 # to the operator's bound value too
@@ -101,7 +102,9 @@ def _bound(program, stmt, name: str, bindings: dict, *, route: bool = False) -> 
                   f"on `revl compile` or `revl mcp serve` (the operator's "
                   f"side), or write `realm(\"<label>\")` if you are the "
                   f"operator (issue #1728)"),
-            code="G2", category="admission")
+            code="G2", category="admission",
+            plain=_plain("G2", "unbound_route" if route else "unbound",
+                         f"?{name}"))
     return realm
 
 
@@ -124,7 +127,8 @@ def _bind_route(program, stmt, bindings: dict) -> None:
                 hint=("the operator binds each placeholder; bind "
                       + ", ".join(spelled) + " to distinct realms, or drop the "
                       "repeated entry (issue #1728)"),
-                code="G2", category="admission")
+                code="G2", category="admission",
+                plain=_plain("G2", "twice", stmt.key))
     stmt.realms = realms
 
 

@@ -251,4 +251,6 @@ def test_h1_a_leaky_undo_is_caught_by_the_in_language_assert(tmp_path):
     result = _revl_test(path)
     assert result.returncode == 1, result.stdout + result.stderr
     assert "FAIL abort restores the workspace byte-for-byte" in result.stdout
-    assert "assertion failed" in result.stdout
+    # the failure names the assert as written and shows both digests
+    assert ": assert post == pre\n  left  = " in result.stdout
+    assert "\n  right = " in result.stdout
