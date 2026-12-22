@@ -382,7 +382,7 @@
 
 ["function", "backends-java-emit-py-v3-spawn-spawn-bindings", "_v3_spawn", 18, 18]
 
-["reason", "backends-java-emit-py-v3-stmt-remaining-local", "backends/java/emit.py::_v3_stmt: Only the final unknown-step raise remains, a reference refusal of a step lower.py does not produce. Local arrows and let_pattern record/list/rest destructuring are covered by tests/fixtures/emit_java_corpus/local_arrows.rvl and destructure.rvl."]
+["reason", "backends-java-emit-py-v3-stmt-remaining-local", "backends/java/emit.py::_v3_stmt: Only the final unknown-step raise remains, a reference refusal of a step lower.py does not produce. Local arrows and let_pattern record/list/rest destructuring are covered by tests/fixtures/emit_java_corpus/local_arrows.rvl."]
 
 ["function", "backends-java-emit-py-v3-stmt-remaining-local", "_v3_stmt", 1, 1]
 
@@ -486,7 +486,7 @@
 
 ["function", "map-subscript-lowering-issue-957-uses-map-index", "_uses_map_index.walk", 1, 1]
 
-["reason", "partially-exercised-the-corpus-does-call-this-function", "Issue #3144: the `_pin_record_targets` pass that names a record literal several records share the fields of from the declared type it flows into. It is ported to selfhost/emit_java.rvl as `pin_record_targets`, and tests/fixtures/emit_java_corpus/record_targets.rvl holds the byte-checked document (returned, argument, pushed, nested-field, let-bound, assigned and sibling-block literals); local_arrows.rvl and destructure.rvl carry the arrow-body and `let`-pattern arms. The statements left are the refusal of a body whose hand-ons do not settle and a local handed on to two records. Shape-checked by tests/test_char_class_record_target_go_java_3144.py and executed on the JVM by backends/java/test_char_class_record_target_java_3144.py."]
+["reason", "partially-exercised-the-corpus-does-call-this-function", "Issue #3144: the `_pin_record_targets` pass that names a record literal several records share the fields of from the declared type it flows into. It is ported to selfhost/emit_java.rvl as `pin_record_targets`, and tests/fixtures/emit_java_corpus/record_targets.rvl holds the byte-checked document (returned, argument, pushed, nested-field, let-bound, assigned and sibling-block literals); local_arrows.rvl carries the arrow-body and `let`-pattern arms. The statements left are the refusal of a body whose hand-ons do not settle and a local handed on to two records. Shape-checked by tests/test_char_class_record_target_go_java_3144.py and executed on the JVM by backends/java/test_char_class_record_target_java_3144.py."]
 
 ["function", "partially-exercised-the-corpus-does-call-this-function", "_pin_record_targets", 1, 1]
 

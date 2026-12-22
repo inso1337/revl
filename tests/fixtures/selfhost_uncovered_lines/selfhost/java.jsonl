@@ -8,7 +8,7 @@
 
 ["function", "issue-1512-the-port-of-the-reference-method-name-service-par", "service_param_type", 1, 1]
 
-["reason", "partially-exercised-the-corpus-does-call-this-function", "Issue #3144: `pin_record_targets` and its walk (`pin_expr`, `pin_stmt`, `pin_handed`), the port of the reference's `_pin_record_targets`. tests/fixtures/emit_java_corpus/record_targets*.rvl reach the returned, argument, pushed, nested-field, let-bound, assigned and sibling-block hand-ons, and identical literal text bound for different records; local_arrows.rvl and destructure.rvl reach the arrow-body and `let`-pattern arms. The statements left are the same arms the reference half records under this issue: a body whose hand-ons do not settle, a list literal under a declared element type and a local handed on to two records."]
+["reason", "partially-exercised-the-corpus-does-call-this-function", "Issue #3144: `pin_record_targets` and its walk (`pin_expr`, `pin_stmt`, `pin_handed`), the port of the reference's `_pin_record_targets`. tests/fixtures/emit_java_corpus/record_targets*.rvl reach the returned, argument, pushed, nested-field, let-bound, assigned and sibling-block hand-ons, and identical literal text bound for different records; local_arrows.rvl reaches the arrow-body and `let`-pattern arms. The statements left are the same arms the reference half records under this issue: a body whose hand-ons do not settle, a list literal under a declared element type and a local handed on to two records."]
 
 ["function", "partially-exercised-the-corpus-does-call-this-function", "pin_elem", 1, 1]
 
@@ -17,6 +17,18 @@
 ["function", "partially-exercised-the-corpus-does-call-this-function", "pin_handed_as", 1, 1]
 
 ["function", "partially-exercised-the-corpus-does-call-this-function", "pin_record_targets", 1, 1]
+
+["reason", "selfhost-emit-java-rvl-arrow-shapes-the-reference-emits-wrongly", "selfhost/emit_java.rvl: the refusals of the arrow shapes the reference emits as wrong Java (issue #4141): a `match` bind the rename map carries, a bound arrow reading a name the caller's rename map carries, and an argument that would be evaluated more than once or on some path not at all. `inline_arrow` returns the four markers; `shadowed_bind` and `scope_leak` return the offending name; `binds_param` and `evals` answer for an arrow applied on the spot whose parameter hides the outer one. Every statement here is reached only by a document the reference EMITS, so it can be neither a corpus document (the port's bytes differ on purpose) nor a refusal document (the reference does not refuse it). tests/fixtures/emit_java_reference_defects/ holds those documents and tests/test_selfhost_emit_java.py runs each (test_a_reference_defect_is_refused_by_the_port_and_not_mirrored). The walks' other paths are covered by tests/fixtures/emit_java_corpus/local_arrows.rvl (`paths`)."]
+
+["function", "selfhost-emit-java-rvl-arrow-shapes-the-reference-emits-wrongly", "binds_param", 1, 1]
+
+["function", "selfhost-emit-java-rvl-arrow-shapes-the-reference-emits-wrongly", "evals", 1, 1]
+
+["function", "selfhost-emit-java-rvl-arrow-shapes-the-reference-emits-wrongly", "inline_arrow", 4, 4]
+
+["function", "selfhost-emit-java-rvl-arrow-shapes-the-reference-emits-wrongly", "scope_leak", 3, 3]
+
+["function", "selfhost-emit-java-rvl-arrow-shapes-the-reference-emits-wrongly", "shadowed_bind", 2, 2]
 
 ["reason", "selfhost-emit-java-rvl-bind-type-the-empty", "selfhost/emit_java.rvl::bind_type: The empty Map surface branch cannot occur: component_map_values always supplies at least Str. Remaining record/list/scalar inference requires nonhost let-effect, explicitly excluded by body_step_supported."]
 
@@ -190,10 +202,6 @@
 
 ["function", "selfhost-emit-java-rvl-render-format-only-out", "render_format", 1, 1]
 
-["reason", "selfhost-emit-java-rvl-render-inner-only-the", "selfhost/emit_java.rvl::render_inner: Only the final unsupported-expression marker remains. Explicitly deferred arrow/builtin/len/spawn/instance/extern forms reach it in strict boundary tests; malformed kinds are not a supported source branch."]
-
-["function", "selfhost-emit-java-rvl-render-inner-only-the", "render_inner", 1, 1]
-
 ["reason", "selfhost-emit-java-rvl-render-interp-only-revlftoa", "selfhost/emit_java.rvl::render_interp: Only revlFtoa insertion remains, the explicitly deferred Float-to-Str boundary retained by floats.rvl. Empty segment-list interpolation is now covered."]
 
 ["function", "selfhost-emit-java-rvl-render-interp-only-revlftoa", "render_interp", 1, 1]
@@ -218,9 +226,9 @@
 
 ["function", "selfhost-emit-java-rvl-step-needs-frame-residual", "step_needs_frame", 3, 3]
 
-["reason", "selfhost-emit-java-rvl-uses-builtin-result-short-circuit", "selfhost/emit_java.rvl::uses_builtin_result: the witnessed-extern, Result adt, Ok/Err arm and checked-division answers are short-circuited in the corpus: every document that builds or matches a Result also names it in a signature, so the signature scan (issue #2325) answers first, and no java corpus document holds a witnessed extern or a checked division."]
+["reason", "selfhost-emit-java-rvl-uses-builtin-result-short-circuit", "selfhost/emit_java.rvl::uses_builtin_result: the witnessed-extern, Result adt and checked-division answers are not reached: every corpus document that builds a Result also names it in a signature, so the signature scan (issue #2325) answers first, and no java corpus document holds a witnessed extern or a checked division. The Ok/Err arm answer is reached."]
 
-["function", "selfhost-emit-java-rvl-uses-builtin-result-short-circuit", "uses_builtin_result", 4, 4]
+["function", "selfhost-emit-java-rvl-uses-builtin-result-short-circuit", "uses_builtin_result", 3, 3]
 
 ["reason", "selfhost-emit-java-rvl-uses-revl-frame-only", "selfhost/emit_java.rvl::uses_revl_frame: Only the missing-components early return remains. lower.py always materializes components, even when empty, in every versioned document (6637)."]
 

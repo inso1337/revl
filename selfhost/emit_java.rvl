@@ -64,23 +64,14 @@
 //     rest of the emitted unit CALLS are spliced in, closed over helper-to-helper
 //     calls. Corpus: tests/fixtures/emit_java_corpus/stdlib_builtins.rvl and
 //     map_inference_builtins.rvl.
-//   * LOCAL ARROWS and destructuring in a fn body. A `let` bound to an arrow
-//     emits no declaration, only a `final` snapshot of each captured `var`
-//     (`_bind_local_arrow`); a call of it, of an alias of it, or of an arrow
-//     literal emits the body with each argument substituted for its parameter
-//     (`_inline_arrow`, with `_arrow_repeatable` / `_name_uses` / `_subexprs`
-//     deciding whether an argument may be substituted more than once). The
-//     bindings in scope ride on the `Ctx` (`arrows`) and each statement hands
-//     the next one the bindings it leaves, as the reference's one mutable
-//     `_V3Ctx.arrows` does. `let_pattern` declares its `__revl_destructure_N`
-//     temporary from the reference's emission-order index, threaded beside the
-//     match counter. An arrow in value position, an argument that cannot be
-//     substituted twice, and an arrow parameter or capture that spells a
-//     scaffolding name are refused by the reference and named here
-//     (`<<UNSUPPORTED-EXPR:arrow>>`, `<<UNSUPPORTED-arrow-arg:..>>`,
-//     `<<UNSUPPORTED-arrow-param:..>>`, `<<UNSUPPORTED-arrow-capture:..>>`).
-//     Corpus: tests/fixtures/emit_java_corpus/local_arrows.rvl and
-//     destructure.rvl; refusals: tests/fixtures/emit_java_refusals/arrow_*.rvl.
+//   * LOCAL ARROWS and `let` patterns in a fn body (`_bind_local_arrow`,
+//     `_inline_arrow`, the `let_pattern` step; corpus local_arrows.rvl). What
+//     the reference refuses is named (`<<UNSUPPORTED-EXPR:arrow>>`,
+//     `<<UNSUPPORTED-arrow-arg|param|capture:..>>`). NOT MIRRORED (issue #4141):
+//     shapes the reference emits as wrong Java are refused by name instead
+//     (`<<UNSUPPORTED-arrow-bind|scope|repeat|unread:..>>`, see `inline_arrow`;
+//     fixtures emit_java_reference_defects/).
+//
 //
 // ============================================================ WHAT IT DEFERS
 // Reported for follow-on java-emitter slices, deliberately OUT of this slice —
@@ -144,7 +135,7 @@ use "../stdlib/value.rvl" {
   value_list, value_at, value_str, value_bool, value_opt, value_int, value_children,
   value_has_key
 }
-use "../stdlib/str.rvl" { trim, split_top, last_index_of, rstrip }
+use "../stdlib/str.rvl" { trim, split_top, last_index_of, rstrip, contains }
 use "../stdlib/json.rvl" { json_parse }
 use "../stdlib/list.rvl" { list_contains, list_sort, list_dedup }
 
@@ -687,12 +678,13 @@ type Ctx = {
   // emitted builds, keyed by its `__rn` (`number_records`, `pin_record_targets`);
   // empty in every other body
   rt: Map[Str, Str],
-  // the local `let`s bound to an arrow in the body being emitted
-  // (`_V3Ctx.arrows`); see `inline_arrow`
-  arrows: Map[Str, Arrow]
+  // the local `let`s bound to an arrow (`_V3Ctx.arrows`)
+  arrows: Map[Str, Arrow],
+  // keys of `rn` whose argument has to run: `true` once only, `false` may
+  // repeat but not be left out (`inline_arrow`)
+  held: Map[Str, Bool]
 }
-// One local arrow binding: the arrow node and, per captured `var`, the `final`
-// snapshot local its body reads instead.
+// A local arrow: its node and, per captured `var`, its snapshot local.
 type Arrow = { arrow: Any, captures: Map[Str, Str] }
 fn arrow_of(arrow: Any, captures: Map[Str, Str]) -> Arrow {
   return { arrow: arrow, captures: captures }
@@ -701,12 +693,15 @@ fn arrow_of(arrow: Any, captures: Map[Str, Str]) -> Arrow {
 type Rendered = { text: Str, counter: Int }
 // One or more statement lines AND the threaded match counter.
 type Sout = { lines: List[Str], counter: Int }
-// The lines of one or more fn-body statements and the state they leave for the
-// next one: the match counter, the destructure index (`_V3Ctx._gensym_counter`)
-// and the arrow bindings in scope.
+// Fn-body lines and the state they leave: the match counter, the
+// destructure index (`_V3Ctx._gensym_counter`) and the arrows in scope.
 type Body = { lines: List[Str], counter: Int, gensym: Int, arrows: Map[Str, Arrow] }
 fn body_of(lines: List[Str], counter: Int, gensym: Int, ctx: Ctx) -> Body {
   return { lines: lines, counter: counter, gensym: gensym, arrows: ctx.arrows }
+}
+// a block's lines closed with `}`, and the state its last statement leaves
+fn closed(lines: List[Str], pad: Str, br: Body) -> Body {
+  return { lines: lines.push(pad.concat("}")), counter: br.counter, gensym: br.gensym, arrows: br.arrows }
 }
 
 fn map_get(m: Map[Str, Str], k: Str) -> Str {
@@ -987,10 +982,8 @@ fn host_root_of(hfn: Str) -> Str {
 }
 
 // -------------------------------------------------------------- expressions
-// `_v3_var`, by name. A name the rename map carries is an inlined arrow's
-// parameter or capture and wins over a top-level fn of the same name; a local
-// arrow has no Java declaration to refer to, so naming one as a value is the
-// reference's arrow-value refusal.
+// `_v3_var`, by name. A renamed name wins over a top-level fn; a local arrow
+// named as a value is refused.
 fn render_var(name: Str, ctx: Ctx) -> Str {
   let renamed = ctx.rn.has(name)
   if (!renamed && has_fn(ctx, name)) { return fn_name(name) }
@@ -1212,12 +1205,11 @@ fn render_adt(case: Str, args: List[Str], ctx: Ctx) -> Str {
 }
 
 // ------------------------------------------------------------ local arrows
-// An arrow has no Java declaration: a lambda needs a target type and an arrow's
-// parameters are untyped. So `let g = v => ..` emits nothing and `g(a)` emits
-// the body with `a` substituted for `v` (see the reference's "arrows" note).
+// An arrow has no Java declaration: `let g = v => ..` emits nothing and `g(a)`
+// emits the body with `a` substituted for `v`. The bindings in scope ride on
+// the `Ctx` (`arrows`), handed from statement to statement.
 
-// `_subexprs`: the expression children of a node, each a record value or a
-// list item that carries a `kind`.
+// `_subexprs`: the children, direct or list items, with a `kind`.
 fn subexprs(node: Any) -> List[Any] {
   var out = []
   for (v of value_children(node)) {
@@ -1228,7 +1220,7 @@ fn subexprs(node: Any) -> List[Any] {
   }
   return out
 }
-// `_name_uses`: how many times an expression reads `name`.
+// `_name_uses`
 fn name_uses(node: Any, name: Str) -> Int {
   let kind = node_kind(node)
   var total = 0
@@ -1237,9 +1229,7 @@ fn name_uses(node: Any, name: Str) -> Int {
   for (sub of subexprs(node)) { total += name_uses(sub, name) }
   return total
 }
-// `_arrow_callee`, as a test and a read: the callee is an arrow literal applied
-// on the spot, or names a local `let` bound to one. Read `arrow_callee` only
-// where `calls_arrow` holds; a literal answers itself, with no captures.
+// `_arrow_callee`, as a test and a read: a literal, or a `let` bound to one.
 fn calls_arrow(callee: Any, ctx: Ctx) -> Bool {
   let ck = node_kind(callee)
   return ck == "arrow" || (ck == "var" && ctx.arrows.has(value_str(value_field(callee, "name"))))
@@ -1251,52 +1241,207 @@ fn arrow_callee(callee: Any, ctx: Ctx) -> Arrow {
     None => arrow_of(callee, none)
   }
 }
-// `_ARROW_REPEATABLE_KINDS`: pure and cheap enough to substitute at more than
-// one occurrence of a parameter; anything else would be evaluated again.
 fn arrow_repeatable_kind(kind: Str) -> Bool {
   return list_contains(["lit", "var", "name", "config", "req", "field", "index", "un", "bin",
                         "if", "len"], kind)
 }
-fn all_repeatable(nodes: List[Any], ctx: Ctx) -> Bool {
-  for (n of nodes) { if (!arrow_repeatable(n, ctx)) { return false } }
+fn all_repeatable(nodes: List[Any], ctx: Ctx, strict: Bool) -> Bool {
+  for (n of nodes) { if (!arrow_repeatable(n, ctx, strict)) { return false } }
   return true
 }
-// `_arrow_repeatable`. A call of another local arrow is itself inlined, so it
-// is judged by what it expands to.
-fn arrow_repeatable(node: Any, ctx: Ctx) -> Bool {
+// `_arrow_repeatable`. A call of a local arrow is judged by what it expands
+// to. `strict` adds what the reference misses: a name renamed to an argument
+// that may run once only (`ctx.held`).
+fn arrow_repeatable(node: Any, ctx: Ctx, strict: Bool) -> Bool {
   let kind = node_kind(node)
   if (kind == "call") {
     let callee = value_field(node, "callee")
     if (!calls_arrow(callee, ctx)) { return false }
-    return arrow_repeatable(value_field(arrow_callee(callee, ctx).arrow, "body"), ctx)
-      && all_repeatable(value_list(value_field(node, "args")), ctx)
+    return arrow_repeatable(value_field(arrow_callee(callee, ctx).arrow, "body"), ctx, strict)
+      && all_repeatable(value_list(value_field(node, "args")), ctx, strict)
   }
   if (!arrow_repeatable_kind(kind)) { return false }
-  return all_repeatable(subexprs(node), ctx)
+  if (strict && (kind == "var" || kind == "name")
+      && runs_once(ctx, value_str(value_field(node, kind == "var" ? "name" : "id")))) { return false }
+  return all_repeatable(subexprs(node), ctx, strict)
 }
-// `_inline_arrow`: the body, with each parameter renamed to its parenthesised
-// argument and each captured `var` to its snapshot. `args` are the arguments
-// already rendered, in order, under the caller's own rename map. The checker
-// refuses a call of the wrong arity, so the reference's arity guard has no
-// counterpart here. The rename map is keyed by the MANGLED parameter name, as
-// in the reference.
-fn inline_arrow(b: Arrow, arg_nodes: List[Any], args: List[Str], ctx: Ctx, counter: Int) -> Rendered {
+
+// ---- issue #4141: NOT ports. The reference emits wrong Java for the shapes
+// these walks find.
+
+fn runs_once(ctx: Ctx, name: Str) -> Bool {
+  return match ctx.held.lookup(name) { Some(once) => once, None => false }
+}
+// Whether leaving the argument out cannot be observed: no call and no trap
+// (an operator can overflow, an index can be out of range).
+fn arrow_droppable(node: Any, ctx: Ctx) -> Bool {
+  let kind = node_kind(node)
+  if (!list_contains(["lit", "var", "name", "config", "req", "field", "if", "len"], kind)) { return false }
+  if ((kind == "var" || kind == "name")
+      && ctx.held.has(value_str(value_field(node, kind == "var" ? "name" : "id")))) { return false }
+  for (sub of subexprs(node)) { if (!arrow_droppable(sub, ctx)) { return false } }
+  return true
+}
+
+// The nodes below `v`, `record` fields and `match` arms included.
+fn nodes_below(v: Any) -> List[Any] {
+  var out = []
+  for (c of value_children(v)) {
+    if (value_has_key(c, "kind")) {
+      out = out.push(c)
+    } else {
+      for (n of nodes_below(c)) { out = out.push(n) }
+    }
+  }
+  return out
+}
+fn binds_param(arrow: Any, name: Str) -> Bool {
+  for (p of value_list(value_field(arrow, "params"))) {
+    if (value_str(p) == name) { return true }
+  }
+  return false
+}
+// How many reads of `name` one run evaluates, at most (`most`) or at least.
+// A `match` arm, a branch and the right of `&&`, `||`, `??` run on some paths
+// only; a bind or parameter of the same name hides it; a callee is not a read.
+fn evals(node: Any, name: Str, most: Bool) -> Int {
+  let kind = node_kind(node)
+  if (kind == "var" || kind == "name") {
+    return value_str(value_field(node, kind == "var" ? "name" : "id")) == name ? 1 : 0
+  }
+  if (kind == "arrow" && binds_param(node, name)) { return 0 }
+  if (kind == "match") {
+    var pick = 0
+    var first = true
+    for (arm of value_list(value_field(node, "arms"))) {
+      var n = 0
+      if (value_str(value_field(arm, "bind")) != name) { n = evals(value_field(arm, "body"), name, most) }
+      if (first || (most && n > pick) || (!most && n < pick)) { pick = n }
+      first = false
+    }
+    return evals(value_field(node, "scrutinee"), name, most) + pick
+  }
+  if (kind == "if") {
+    let a = evals(value_field(node, "then"), name, most)
+    let b = evals(value_field(node, "else"), name, most)
+    let hi = a > b ? a : b
+    let lo = a > b ? b : a
+    return evals(value_field(node, "cond"), name, most) + (most ? hi : lo)
+  }
+  if (kind == "bin" && list_contains(["&&", "||", "??"], value_str(value_field(node, "op")))) {
+    let right = most ? evals(value_field(node, "right"), name, most) : 0
+    return evals(value_field(node, "left"), name, most) + right
+  }
+  if (kind == "call" && node_kind(value_field(node, "callee")) == "var") {
+    var args = 0
+    for (a of value_list(value_field(node, "args"))) { args += evals(a, name, most) }
+    return args
+  }
+  var total = 0
+  for (k of nodes_below(node)) { total += evals(k, name, most) }
+  return total
+}
+// A `match` bind the rename map carries and its arm reads: the reference
+// prints the map's text for it. "" when there is none.
+fn shadowed_bind(node: Any, keys: Map[Str, Str]) -> Str {
+  if (node_kind(node) == "match") {
+    for (arm of value_list(value_field(node, "arms"))) {
+      let bind = value_str(value_field(arm, "bind"))
+      if (keys.has(bind) && evals(value_field(arm, "body"), bind, true) > 0) { return bind }
+    }
+  }
+  for (k of nodes_below(node)) {
+    let below = shadowed_bind(k, keys)
+    if (below != "") { return below }
+  }
+  return ""
+}
+// A name a bound arrow reads from outside itself (`bound` holds its own)
+// that the caller's rename map carries. "" when there is none.
+fn scope_leak(node: Any, bound: List[Str], rn: Map[Str, Str]) -> Str {
+  let kind = node_kind(node)
+  if (kind == "var" || kind == "name") {
+    let name = value_str(value_field(node, kind == "var" ? "name" : "id"))
+    return (rn.has(name) && !list_contains(bound, name)) ? name : ""
+  }
+  var inner = bound
+  if (kind == "arrow") {
+    for (p of value_list(value_field(node, "params"))) { inner = inner.push(value_str(p)) }
+  }
+  if (kind == "match") {
+    let scrutinee = scope_leak(value_field(node, "scrutinee"), bound, rn)
+    if (scrutinee != "") { return scrutinee }
+    for (arm of value_list(value_field(node, "arms"))) {
+      let leak = scope_leak(value_field(arm, "body"), bound.push(value_str(value_field(arm, "bind"))), rn)
+      if (leak != "") { return leak }
+    }
+    return ""
+  }
+  var below = nodes_below(node)
+  if (kind == "call" && node_kind(value_field(node, "callee")) == "var") {
+    below = value_list(value_field(node, "args"))
+  }
+  for (k of below) {
+    let leak = scope_leak(k, inner, rn)
+    if (leak != "") { return leak }
+  }
+  return ""
+}
+// `_inline_arrow`: the body, each parameter renamed to its parenthesised
+// argument (keyed by the MANGLED name, as in the reference) and each captured
+// `var` to its snapshot. `bound` is false for a literal applied on the spot.
+// The checker refuses a wrong arity, so that guard has no counterpart.
+fn inline_arrow(b: Arrow, bound: Bool, arg_nodes: List[Any], args: List[Str], ctx: Ctx, counter: Int) -> Rendered {
   let body = value_field(b.arrow, "body")
-  var inner = ctx.rn
-  for (k of b.captures.keys()) { inner = inner.set(k, map_get(b.captures, k)) }
-  var i = 0
-  for (p of value_list(value_field(b.arrow, "params"))) {
+  let params = value_list(value_field(b.arrow, "params"))
+  // The reference's refusals, in its order. It renders every argument, read
+  // or not, so a marker in one is never dropped.
+  for (p of params) {
     if (list_contains(emitter_reserved(), value_str(p))) {
       return { text: `<<UNSUPPORTED-arrow-param:${value_str(p)}>>`, counter: counter }
     }
+  }
+  var i = 0
+  for (p of params) {
     let param = mangle(value_str(p))
-    if (name_uses(body, param) > 1 && !arrow_repeatable(arg_nodes[i], ctx)) {
+    if (name_uses(body, param) > 1 && !arrow_repeatable(arg_nodes[i], ctx, false)) {
       return { text: `<<UNSUPPORTED-arrow-arg:${param}>>`, counter: counter }
     }
+    if (contains(args[i], "<<UNSUPPORTED")) { return { text: args[i], counter: counter } }
+    i += 1
+  }
+  // What the reference emits wrongly (issue #4141).
+  var inner = ctx.rn
+  var held = ctx.held
+  var own = []
+  for (k of b.captures.keys()) {
+    inner = inner.set(k, map_get(b.captures, k))
+    held = held.remove(k)
+    own = own.push(k)
+  }
+  for (p of params) { own = own.push(value_str(p)) }
+  if (bound) {
+    let leak = scope_leak(body, own, ctx.rn)
+    if (leak != "") { return { text: `<<UNSUPPORTED-arrow-scope:${leak}>>`, counter: counter } }
+  }
+  i = 0
+  for (p of params) {
+    let param = mangle(value_str(p))
+    let once = !arrow_repeatable(arg_nodes[i], ctx, true)
+    let stays = !arrow_droppable(arg_nodes[i], ctx)
+    if (once && evals(body, param, true) > 1) {
+      return { text: `<<UNSUPPORTED-arrow-repeat:${param}>>`, counter: counter }
+    }
+    if (stays && evals(body, param, false) < 1) {
+      return { text: `<<UNSUPPORTED-arrow-unread:${param}>>`, counter: counter }
+    }
+    held = (once || stays) ? held.set(param, once) : held.remove(param)
     inner = inner.set(param, `(${args[i]})`)
     i += 1
   }
-  let r = render_expr(body, set_rn(ctx, inner), counter)
+  let hidden = shadowed_bind(body, inner)
+  if (hidden != "") { return { text: `<<UNSUPPORTED-arrow-bind:${hidden}>>`, counter: counter } }
+  let r = render_expr(body, set_inline(ctx, inner, held), counter)
   return { text: `(${r.text})`, counter: r.counter }
 }
 
@@ -1321,9 +1466,10 @@ fn render_call(node: Any, ctx: Ctx, counter: Int) -> Rendered {
     let tr = render_expr(tn, ctx, c)
     return { text: `${tr.text}.${method_name(value_str(value_field(node, "method")))}(${args.join(", ")})`, counter: tr.counter }
   }
-  // an arrow is only ever called on this tier, so a call is resolved against
-  // the local arrow bindings before anything else
-  if (calls_arrow(callee, ctx)) { return inline_arrow(arrow_callee(callee, ctx), arg_nodes, args, ctx, c) }
+  // a call is resolved against the local arrows first
+  if (calls_arrow(callee, ctx)) {
+    return inline_arrow(arrow_callee(callee, ctx), node_kind(callee) != "arrow", arg_nodes, args, ctx, c)
+  }
   let ck = node_kind(callee)
   if (ck == "var") {
     let name = value_str(value_field(callee, "name"))
@@ -1933,11 +2079,8 @@ fn emit_stmts(nodes: List[Any], ctx: Ctx, indent: Int, counter: Int, gensym: Int
   return body_of(lines, c, g, cx)
 }
 
-// `_bind_local_arrow`: a `let` whose right-hand side is an arrow, or an alias of
-// one. The arrow emits no declaration; only the by-value snapshot of each
-// captured `var` does (captures are by value, and the call site may be reached
-// after the `var` has moved on). A capture that spells a scaffolding name is
-// refused by the reference.
+// `_bind_local_arrow`: a `let` of an arrow or an alias of one emits only the
+// by-value snapshot of each captured `var`.
 fn bind_local_arrow(nm: Str, raw: Any, ctx: Ctx, pad: Str, counter: Int, gensym: Int) -> Body {
   if (node_kind(raw) != "arrow") {
     return body_of([], counter, gensym, set_arrows(ctx, ctx.arrows.set(nm, arrow_callee(raw, ctx))))
@@ -1956,10 +2099,9 @@ fn bind_local_arrow(nm: Str, raw: Any, ctx: Ctx, pad: Str, counter: Int, gensym:
   return body_of(out, counter, gensym, set_arrows(ctx, ctx.arrows.set(nm, arrow_of(raw, captures))))
 }
 
-// `_v3_stmt`: one fn-body step -> its emitted (indented) lines. The bindings
-// are keyed by the MANGLED binding name, as in the reference, and a binding
-// made inside a block is still there after it: the reference keeps one map per
-// body and drops a name only when a `let`, an assignment or a loop rebinds it.
+// `_v3_stmt`: one fn-body step -> its lines. Arrow bindings are keyed by the
+// MANGLED name and outlive their block, as in the reference: a name is dropped
+// only when a `let`, an assignment or a loop rebinds it.
 fn v3_stmt(node: Any, ctx: Ctx, indent: Int, counter: Int, gensym: Int) -> Body {
   let pad = ind(indent)
   let step = value_str(value_field(node, "step"))
@@ -1992,29 +2134,21 @@ fn v3_stmt(node: Any, ctx: Ctx, indent: Int, counter: Int, gensym: Int) -> Body 
       br = emit_stmts(els, set_arrows(ctx, br.arrows), indent + 1, br.counter, br.gensym)
       out = out.concat(br.lines)
     }
-    out = out.push(pad.concat("}"))
-    return { lines: out, counter: br.counter, gensym: br.gensym, arrows: br.arrows }
+    return closed(out, pad, br)
   }
   if (step == "while") {
     let cr = render_expr(value_field(node, "cond"), ctx, counter)
-    var out = [pad.concat(`while (${cr.text}) {`)]
     let br = emit_stmts(value_list(value_field(node, "body")), ctx, indent + 1, cr.counter, gensym)
-    out = out.concat(br.lines)
-    out = out.push(pad.concat("}"))
-    return { lines: out, counter: br.counter, gensym: br.gensym, arrows: br.arrows }
+    return closed([pad.concat(`while (${cr.text}) {`)].concat(br.lines), pad, br)
   }
   if (step == "for") {
     let bind = ident_binding(value_str(value_field(node, "bind")))
     let cx = set_arrows(ctx, ctx.arrows.remove(bind))
     let ir = render_expr(value_field(node, "iterable"), cx, counter)
-    var out = [pad.concat(`for (var ${bind} : ${ir.text}) {`)]
     let br = emit_stmts(value_list(value_field(node, "body")), cx, indent + 1, ir.counter, gensym)
-    out = out.concat(br.lines)
-    out = out.push(pad.concat("}"))
-    return { lines: out, counter: br.counter, gensym: br.gensym, arrows: br.arrows }
+    return closed([pad.concat(`for (var ${bind} : ${ir.text}) {`)].concat(br.lines), pad, br)
   }
-  // `let_pattern`: the value is bound once to a temporary named from the
-  // emission-order index, then each name reads its field or its position.
+  // `let_pattern`: one temporary, then each name reads its field or position
   if (step == "let_pattern") {
     let r = render_expr(value_field(node, "value"), ctx, counter)
     let tmp = `__revl_destructure_${gensym + 1}`
@@ -2596,8 +2730,7 @@ fn pin_record_targets(body: Any, params: List[Any], ret: Str, ctx: Ctx, types: A
 fn emit_v3_functions(functions: List[Any], ctx: Ctx, types: Any) -> List[Str] {
   var lines = []
   var c = 0
-  // the destructure index runs on across the document's fns, as the match
-  // counter does; the arrow bindings are local to one body
+  // the destructure index runs on across fns; arrow bindings do not
   var g = 0
   for (fnode of functions) {
     let name = fn_name(value_str(value_field(fnode, "name")))
@@ -2755,7 +2888,7 @@ fn build_ctx(ir: Any) -> Ctx {
   }
   return { fns: fns, ca: ca, cp: cp, rbf: rbf, vcases: vcases, rfields: rfields, rn: Map.empty(), tys: tys,
            gen: gen, gfns: gfns, pn: Map.empty(), pt: Map.empty(), fret: fret, gx: gx, rt: Map.empty(),
-           arrows: Map.empty() }
+           arrows: Map.empty(), held: Map.empty() }
 }
 
 // `_JAVA_TYPE_WORD.findall`: the identifier words of a surface type, in order.
@@ -2821,24 +2954,25 @@ fn params_bind_all(fnode: Any, tps: List[Str]) -> Bool {
 
 // Swap in a fresh rename map (the component-capture scope for one render); the
 // modern provide-method path threads `{req -> this.req, bind -> this.bind}`.
-fn set_rn(ctx: Ctx, rn: Map[Str, Str]) -> Ctx {
-  return { fns: ctx.fns, ca: ctx.ca, cp: ctx.cp, rbf: ctx.rbf, vcases: ctx.vcases, rfields: ctx.rfields, rn: rn, tys: ctx.tys,
-           gen: ctx.gen, gfns: ctx.gfns, pn: ctx.pn, pt: ctx.pt, fret: ctx.fret, gx: ctx.gx, rt: ctx.rt,
-           arrows: ctx.arrows }
-}
+fn set_rn(ctx: Ctx, rn: Map[Str, Str]) -> Ctx { return set_inline(ctx, rn, ctx.held) }
 
 // Swap in the record targets of the top-level fn being emitted (issue #3144).
 fn set_rt(ctx: Ctx, rt: Map[Str, Str]) -> Ctx {
   return { fns: ctx.fns, ca: ctx.ca, cp: ctx.cp, rbf: ctx.rbf, vcases: ctx.vcases, rfields: ctx.rfields, rn: ctx.rn, tys: ctx.tys,
            gen: ctx.gen, gfns: ctx.gfns, pn: ctx.pn, pt: ctx.pt, fret: ctx.fret, gx: ctx.gx, rt: rt,
-           arrows: ctx.arrows }
+           arrows: ctx.arrows, held: ctx.held }
 }
 
-// Swap in the arrow bindings a statement leaves in scope.
 fn set_arrows(ctx: Ctx, arrows: Map[Str, Arrow]) -> Ctx {
   return { fns: ctx.fns, ca: ctx.ca, cp: ctx.cp, rbf: ctx.rbf, vcases: ctx.vcases, rfields: ctx.rfields, rn: ctx.rn, tys: ctx.tys,
            gen: ctx.gen, gfns: ctx.gfns, pn: ctx.pn, pt: ctx.pt, fret: ctx.fret, gx: ctx.gx, rt: ctx.rt,
-           arrows: arrows }
+           arrows: arrows, held: ctx.held }
+}
+
+fn set_inline(ctx: Ctx, rn: Map[Str, Str], held: Map[Str, Bool]) -> Ctx {
+  return { fns: ctx.fns, ca: ctx.ca, cp: ctx.cp, rbf: ctx.rbf, vcases: ctx.vcases, rfields: ctx.rfields, rn: rn, tys: ctx.tys,
+           gen: ctx.gen, gfns: ctx.gfns, pn: ctx.pn, pt: ctx.pt, fret: ctx.fret, gx: ctx.gx, rt: ctx.rt,
+           arrows: ctx.arrows, held: held }
 }
 
 // Swap in the parameter names and types of the top-level fn being emitted
@@ -2846,7 +2980,7 @@ fn set_arrows(ctx: Ctx, arrows: Map[Str, Arrow]) -> Ctx {
 fn set_pn(ctx: Ctx, pn: Map[Str, Bool], pt: Map[Str, Str]) -> Ctx {
   return { fns: ctx.fns, ca: ctx.ca, cp: ctx.cp, rbf: ctx.rbf, vcases: ctx.vcases, rfields: ctx.rfields, rn: ctx.rn, tys: ctx.tys,
            gen: ctx.gen, gfns: ctx.gfns, pn: pn, pt: pt, fret: ctx.fret, gx: ctx.gx, rt: ctx.rt,
-           arrows: ctx.arrows }
+           arrows: ctx.arrows, held: ctx.held }
 }
 
 // ============================================================ components/services

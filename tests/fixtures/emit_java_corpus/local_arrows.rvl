@@ -1,8 +1,11 @@
-// Local arrows on the Java tier: an arrow has no Java declaration, so a `let`
-// bound to one emits nothing and each call emits the body with the arguments
-// substituted for the parameters.
+// Local arrows and `let` patterns on the Java tier. An arrow has no Java
+// declaration, so a `let` bound to one emits nothing and each call emits the
+// body with the arguments substituted for the parameters. A `let` pattern
+// binds its value once to a temporary numbered in emission order across the
+// document, then each name reads its field or its position.
 type Shape = Circle(Int) | Square(Int)
 type Pt = { x: Int, y: Int }
+type Named = { name: Str, at: Pt }
 
 fn bump(a: Int) -> Int { return a + 1 }
 
@@ -47,11 +50,27 @@ fn repeats(a: Int, p: Pt, xs: List[Int]) -> Int {
   return lit + name + sum + field + item + size + cond + neg + nested + both
 }
 
-// a parameter used once takes any argument, a call included
+// a parameter used once takes any argument, a call included; a parameter the
+// body never reads takes an argument that costs nothing to leave out
 fn once(a: Int, xs: List[Int]) -> Int {
   let inc = (n: Int) => n + 1
   let keep = (n: Int, unused: Int) => n
-  return inc(bump(a)) + keep(bump(a), bump(a)) + inc(xs.length())
+  return inc(bump(a)) + keep(bump(a), a) + keep(a, 0) + inc(xs.length())
+}
+
+// an argument that calls a fn is still evaluated exactly once when every arm
+// reads the parameter once, when only the condition reads it, when it sits on
+// the left of `&&`, and when the body hands it on to another arrow, bound or
+// applied on the spot, that reads it once
+fn paths(a: Int, o: Opt[Int]) -> Int {
+  let inc = (n: Int) => n + 1
+  let either = (v: Int) => match o { Some(w) => w + v, None => v }
+  let gate = (n: Int, k: Int) => n > 0 ? k : 0 - k
+  let both = (n: Int, k: Int) => n > 0 && k > 0
+  let via = (x: Int) => inc(x)
+  let wrap = (n: Int) => ((m: Int) => m * 2)(n)
+  let flag = both(bump(a), a)
+  return either(bump(a)) + gate(bump(a), a) + via(bump(a)) + wrap(bump(a)) + (flag ? 1 : 0)
 }
 
 // an arrow built from other arrows, and an arrow literal applied on the spot
@@ -119,6 +138,51 @@ fn blocks(a: Int, xs: List[Int]) -> Int {
   if (a > 3) {
     let h = 7
     t = t + h
+  }
+  return t
+}
+
+// `let` patterns: a record, a list, a rest, `var`, a computed value
+fn fields(p: Pt) -> Int {
+  let { x, y } = p
+  return x + y
+}
+fn one_field(n: Named) -> Str {
+  let { name } = n
+  return name
+}
+fn positions(xs: List[Int]) -> Int {
+  let [first, second] = xs
+  return first + second
+}
+fn with_rest(xs: List[Int]) -> Int {
+  let [head, ...tail] = xs
+  return head + tail.length()
+}
+fn mutable(p: Pt, xs: List[Int]) -> Int {
+  var { x, y } = p
+  var [a, ...others] = xs
+  x = x + 1
+  a = a + y
+  return x + a + others.length()
+}
+// the value is any expression, evaluated once
+fn computed(n: Named, xs: List[List[Int]]) -> Int {
+  let { x, y } = n.at
+  let [a, b] = xs[0]
+  return x + y + a + b
+}
+// inside blocks, and beside a local arrow that reads the names
+fn nested(p: Pt, xs: List[Int]) -> Int {
+  var t = 0
+  if (xs.length() > 1) {
+    let [a, b] = xs
+    t = a + b
+  }
+  for (q of [p, p]) {
+    let { x, y } = q
+    let sum = (m: Int, n: Int) => m + n
+    t = t + sum(x, y)
   }
   return t
 }
