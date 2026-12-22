@@ -271,6 +271,9 @@ class _ClientExporter:
         if kind == "response":
             return ("{ status: number, statusText: string; headers: Array<{ name: "
                     "string, value: string }>; body: string }")
+        if kind == "raw_response":
+            return ("{ status: number, statusText: string; headers: Array<{ name: "
+                    "string, value: string }>; body: Uint8Array }")
         ok_type = response.get("type")
         return self.ts_type(ok_type) if ok_type and ok_type != "Unit" else "null"
 
@@ -353,6 +356,14 @@ class _ClientExporter:
         if kind == "response":
             return [
                 "    const __body = await __res.text();",
+                "    const __h: Array<{ name: string, value: string }> = [];",
+                "    __res.headers.forEach((value, name) => __h.push({ name, value }));",
+                "    return { status: __res.status, statusText: __res.statusText, "
+                "headers: __h, body: __body };",
+            ]
+        if kind == "raw_response":
+            return [
+                "    const __body = new Uint8Array(await __res.arrayBuffer());",
                 "    const __h: Array<{ name: string, value: string }> = [];",
                 "    __res.headers.forEach((value, name) => __h.push({ name, value }));",
                 "    return { status: __res.status, statusText: __res.statusText, "
