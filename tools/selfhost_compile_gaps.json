@@ -311,6 +311,36 @@
    "out_of_scope": "#2899 records Any in the value representation as a design question, not a fix"
   },
   {
+   "cell": "emit_wasm_canonical.rvl::go",
+   "reason": "extern `value_kind` has no @go body",
+   "issue": 3143
+  },
+  {
+   "cell": "emit_wasm_canonical.rvl::java",
+   "reason": "extern `value_kind` has no @java body",
+   "issue": 3143
+  },
+  {
+   "cell": "emit_wasm_canonical.rvl::rust",
+   "reason": "functional record update `{r | f = e}` is not emitted by the rust backend yet",
+   "issue": 3830
+  },
+  {
+   "cell": "emit_wasm_canonical.rvl::wasm",
+   "reason": "sget: parameter v: type 'Any' is not lowerable on wasm",
+   "out_of_scope": "#2899 records Any in the value representation as a design question, not a fix"
+  },
+  {
+   "cell": "export_area.rvl::java",
+   "reason": "a declared function type needs a nominal Java interface per shape",
+   "out_of_scope": "#2899 records function-typed values on Java as a design question, not a fix (docs/function-types.md)"
+  },
+  {
+   "cell": "export_area.rvl::wasm",
+   "reason": "the wasm value representation has no Map",
+   "out_of_scope": "#2899 records Map in the value representation as a design question, not a fix"
+  },
+  {
    "cell": "lower.rvl::go",
    "reason": "extern `sc_sha256` has no @go body",
    "issue": 3143
@@ -324,6 +354,21 @@
    "cell": "lower.rvl::wasm",
    "reason": "unsupported builtin method 'is_alpha'",
    "issue": 3619
+  },
+  {
+   "cell": "schema.rvl::go",
+   "reason": "extern `sha256_hex` has no @go body",
+   "issue": 3143
+  },
+  {
+   "cell": "schema.rvl::java",
+   "reason": "extern `sha256_hex` has no @java body",
+   "issue": 3143
+  },
+  {
+   "cell": "schema.rvl::wasm",
+   "reason": "obj: return: type 'Map[Str, Any]' is not lowerable on wasm",
+   "out_of_scope": "#2899 records Any in the value representation as a design question, not a fix"
   },
   {
    "cell": "types.rvl::java",

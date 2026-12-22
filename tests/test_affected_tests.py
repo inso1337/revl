@@ -283,7 +283,7 @@ def test_selfhost_oracle_map_covers_the_tree():
         f"  unmapped self-host files (would fall back to FULL): "
         f"{sorted(on_disk - mapped)}\n"
         f"  stale keys (no such selfhost file): {sorted(mapped - on_disk)}\n"
-        "Update tools/affected_tests.py::SELFHOST_ORACLE_TESTS."
+        "Update tools/selfhost_oracle_tests.json (selfhost_oracle_tests)."
     )
     for stem, tests in SELFHOST_ORACLE_TESTS.items():
         for t in tuple(tests) + tuple(SELFHOST_ALWAYS):
@@ -537,7 +537,7 @@ def test_bench_dependent_tests_is_the_actual_set_of_bench_readers():
         f"  missing from the tuple (a bench change would NOT select these): "
         f"{sorted(actual - declared)}\n"
         f"  stale entries (no longer mention bench/): {sorted(declared - actual)}\n"
-        "Update tools/affected_tests.py::BENCH_DEPENDENT_TESTS."
+        "Update tools/selfhost_oracle_tests.json (bench_dependent_tests)."
     )
 
 
@@ -1372,6 +1372,9 @@ def test_the_unreachable_arm_check_reds_on_a_shadowed_arm(tmp_path):
 
     copy = tmp_path / "affected_tests_shadowed.py"
     copy.write_text(shadowed, encoding="utf-8")
+    (tmp_path / "selfhost_oracle_tests.json").write_text(
+        (ROOT / "tools" / "selfhost_oracle_tests.json").read_text(encoding="utf-8"),
+        encoding="utf-8")
     spec = importlib.util.spec_from_file_location("at_shadowed", copy)
     mutant = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mutant)
