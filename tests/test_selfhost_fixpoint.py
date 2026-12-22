@@ -45,9 +45,12 @@ and prints the wall and cpu time of each stage:
     python3 tests/test_selfhost_fixpoint.py --add      # new sources, unmeasured
 
 `--budget-s N` (default 120) is the cpu budget of one cell and stage; a cell
-that passes it is written `unmeasured`, never guessed. `--add` records a row of
-`unmeasured` cells for each source the ledger lacks (or the ones named) without
-measuring anything: it is what a change that adds a `selfhost/*.rvl` file runs.
+that passes it is written `unmeasured`, never guessed, unless the ledger
+already holds a measured state for it, which `--write` keeps and lists. `--add`
+records a row of `unmeasured` cells for each source the ledger lacks (or the
+ones named) and drops the rows of sources that are gone, without measuring
+anything: it is what a change that adds, deletes or renames a `selfhost/*.rvl`
+file runs.
 
 That walk is cpu-hours today (a refused cell lowers its whole `use` closure
 before it refuses), so the suite does not repeat all of it:
@@ -80,7 +83,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
-LEDGER = ROOT / "tests" / "fixtures" / "selfhost_fixpoint.json"
+_LEDGER_PATH = "tests/fixtures/selfhost_fixpoint.json"
+LEDGER = ROOT / _LEDGER_PATH
 SCHEMA = 1
 DRIVER = "compile.rvl"
 TIERS = ("py", "rust")
@@ -118,10 +122,16 @@ def refusal_state(out: str) -> str | None:
     return None
 
 
-def backward_moves(before: dict, after: dict) -> list[str]:
-    """Every cell of `before` that `after` dropped or holds at an earlier state."""
+def backward_moves(before: dict, after: dict, known=None) -> list[str]:
+    """Every cell of `before` that `after` dropped or holds at an earlier state.
+
+    With `known`, the names of the sources that exist now, a row of `before`
+    whose source is gone is not a move: a deleted or renamed source takes its
+    row with it."""
     moved = []
     for name in sorted(before):
+        if known is not None and name not in known:
+            continue
         for tier in sorted(before[name]):
             was = before[name][tier]
             now = after.get(name, {}).get(tier)
@@ -172,6 +182,25 @@ def measure(names, tiers, stage0, reference, build):
     return states
 
 
+def written(recorded: dict, measured: dict) -> tuple[dict, list[str]]:
+    """What `--write` records: `measured` over `recorded`, and the cells kept.
+
+    A cell this run left `unmeasured` (it passed the budget, or the driver's
+    cell did) does not replace a measured state the ledger already holds: the
+    run learned nothing about it. Those cells keep the recorded state and are
+    returned by name, so the caller can say so."""
+    out = {name: dict(row) for name, row in recorded.items()}
+    kept = []
+    for name in sorted(measured):
+        for tier, state in measured[name].items():
+            was = recorded.get(name, {}).get(tier)
+            if state == UNMEASURED and was not in (None, UNMEASURED):
+                kept.append(f"{name}::{tier}: {was}")
+            else:
+                out.setdefault(name, {})[tier] = state
+    return out, kept
+
+
 def added(recorded: dict, names, known) -> dict:
     """`recorded` with an all-`unmeasured` row for each of `names` it lacks,
     and without the rows of sources that are no longer in `known`."""
@@ -187,8 +216,8 @@ def sources() -> list[str]:
     return sorted(p.name for p in (ROOT / "selfhost").glob("*.rvl"))
 
 
-def load(path: Path = LEDGER) -> dict:
-    return json.loads(path.read_text(encoding="utf-8"))
+def load(path: Path | None = None) -> dict:
+    return json.loads((path or LEDGER).read_text(encoding="utf-8"))
 
 
 def render(states: dict) -> str:
@@ -420,7 +449,7 @@ def _base_ledger() -> tuple[dict | None, str]:
         "rev-parse", "--verify", "origin/main^{commit}")
     if not base:
         return None, ""
-    text = git("show", f"{base}:{LEDGER.relative_to(ROOT).as_posix()}")
+    text = git("show", f"{base}:{_LEDGER_PATH}")
     if not text:
         return None, base
     return json.loads(text)["states"], base
@@ -594,6 +623,58 @@ def test_the_ledger_records_every_source_on_both_tiers():
     assert render(ledger["states"]) == LEDGER.read_text(encoding="utf-8")
 
 
+def _moved_backward(before: dict) -> list[str]:
+    """The forward-only rule against `before`, for the sources that exist."""
+    return backward_moves(before, load()["states"], set(sources()))
+
+
+def test_write_keeps_a_measured_cell_the_run_did_not_decide():
+    recorded = {"a.rvl": {"py": EQUALS, "rust": "refused:LINK"},
+                "b.rvl": {"py": UNMEASURED, "rust": UNMEASURED},
+                "c.rvl": {"py": FIXPOINT, "rust": DIFFERS}}
+    # This run passed its budget on a.rvl::py and on both cells of b.rvl,
+    # decided a.rvl::rust afresh, and measured a row the ledger did not hold.
+    measured = {"a.rvl": {"py": UNMEASURED, "rust": "refused:BAD"},
+                "b.rvl": {"py": UNMEASURED, "rust": "refused:LINK"},
+                "new.rvl": {"py": UNMEASURED, "rust": DIFFERS}}
+    after, kept = written(recorded, measured)
+    assert after == {"a.rvl": {"py": EQUALS, "rust": "refused:BAD"},
+                     "b.rvl": {"py": UNMEASURED, "rust": "refused:LINK"},
+                     "c.rvl": {"py": FIXPOINT, "rust": DIFFERS},
+                     "new.rvl": {"py": UNMEASURED, "rust": DIFFERS}}
+    assert kept == ["a.rvl::py: stage1-equals-reference"]
+    assert backward_moves(recorded, after) == []
+    # The rule it replaces: the plain overlay moved a.rvl::py backward.
+    assert backward_moves(recorded, {**recorded, **measured}) == [
+        "a.rvl::py: stage1-equals-reference -> unmeasured"]
+    assert recorded["a.rvl"] == {"py": EQUALS, "rust": "refused:LINK"}
+
+
+def test_a_removed_source_takes_its_row_and_the_suite_still_passes(
+        tmp_path, monkeypatch, capsys):
+    """Delete (or rename away) a source, run `--add`: the row goes, the
+    coverage test passes, and the forward-only rule does not call it a move."""
+    this = sys.modules[__name__]
+    recorded = load()["states"]
+    gone = "lexer.rvl"
+    assert rank(recorded[gone]["py"]) > 0, "pick a row with a measured state"
+    remaining = [name for name in sources() if name != gone]
+    ledger = tmp_path / "selfhost_fixpoint.json"
+    ledger.write_text(render(recorded), encoding="utf-8")
+    monkeypatch.setattr(this, "LEDGER", ledger)
+    monkeypatch.setattr(this, "sources", lambda: list(remaining))
+    # Before `--add`, the coverage test names the stale row and the command.
+    with pytest.raises(AssertionError, match=r"still records \['lexer.rvl'\]"):
+        test_the_ledger_records_every_source_on_both_tiers()
+    assert main(["--add"]) == 0
+    assert "dropped ['lexer.rvl']" in capsys.readouterr().out
+    assert sorted(load()["states"]) == remaining
+    test_the_ledger_records_every_source_on_both_tiers()
+    assert _moved_backward(recorded) == []
+    # Without the exemption the dropped row reads as two backward moves.
+    assert len(backward_moves(recorded, load()["states"])) == len(TIERS)
+
+
 def test_no_recorded_state_moved_backward_from_the_base():
     before, base = _base_ledger()
     if not base:
@@ -606,7 +687,7 @@ def test_no_recorded_state_moved_backward_from_the_base():
             "where no base exists")
     if before is None:
         pytest.skip(f"no ledger at the base {base[:12]}")
-    moved = backward_moves(before, load()["states"])
+    moved = _moved_backward(before)
     assert not moved, (
         f"the fixpoint ledger is forward-only, and against {base[:12]} these "
         "cells moved backward:\n  " + "\n  ".join(moved))
@@ -665,7 +746,7 @@ def main(argv: list[str]) -> int:
         recorded = load()["states"] if LEDGER.exists() else {}
         after = added(recorded, args.add or sources(), set(sources()))
         LEDGER.write_text(render(after), encoding="utf-8")
-        print(f"wrote {LEDGER.relative_to(ROOT)}: "
+        print(f"wrote {_LEDGER_PATH}: "
               f"added {sorted(set(after) - set(recorded)) or 'nothing'}, "
               f"dropped {sorted(set(recorded) - set(after)) or 'nothing'}")
         return 0
@@ -681,9 +762,13 @@ def main(argv: list[str]) -> int:
     # Read after the walk, which is long: the ledger may have moved meanwhile.
     recorded = load()["states"] if LEDGER.exists() else {}
     if args.write:
-        after = added({**recorded, **states}, [], set(sources()))
-        LEDGER.write_text(render(after), encoding="utf-8")
-        print(f"wrote {LEDGER.relative_to(ROOT)}")
+        after, kept = written(recorded, states)
+        if kept:
+            print("kept the recorded state of the cells this run did not "
+                  "decide:\n  " + "\n  ".join(kept))
+        LEDGER.write_text(render(added(after, [], set(sources()))),
+                          encoding="utf-8")
+        print(f"wrote {_LEDGER_PATH}")
         return 0
     drift = [f"{name}::{tier}: recorded {recorded.get(name, {}).get(tier)}, "
              f"measured {states[name][tier]}"

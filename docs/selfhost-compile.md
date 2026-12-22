@@ -610,11 +610,14 @@ The ledger is written by the test file's own command, never by hand:
   run over some rows decides them as a run over all would.
 - `--budget-s N` (default 120) is the cpu budget of one cell in one stage. A
   cell that passes it is written `unmeasured`, never guessed; raise the budget
-  to decide it.
+  to decide it. Where the ledger already holds a measured state for that cell,
+  `--write` keeps it and lists the cells it kept: a run that learned nothing
+  about a cell does not lower it.
 - `--add` records an `unmeasured` row for every source the ledger lacks (or
   `--add NAME...` for the ones named) and drops the rows of removed sources. It
-  measures nothing and takes a second: a change that adds a `selfhost/*.rvl`
-  file runs it, and the row moves forward when someone measures it.
+  measures nothing and takes a second: a change that adds, deletes or renames
+  a `selfhost/*.rvl` file runs it, and a new row moves forward when someone
+  measures it. A row whose source is gone is not a backward move.
 
 The suite repeats the stages only for the rows past `refused`, under the slow
 marker and with no budget, because a refused cell lowers its whole `use`
