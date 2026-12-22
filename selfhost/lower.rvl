@@ -6353,6 +6353,81 @@ fn group_end(ss: List[Stmt], i: Int) -> Int {
 // `_method_emissions`, and so the only walk whose labels are ordered this way.
 // A component activation body computes its reach elsewhere on the reference and
 // keeps the plain walk.
+// --------------------------------- issue #3985: block scope in a provide method
+//
+// The method walk resolves a bare name against every binding of the body
+// (`stmt_binds`, flat), so a name bound inside an `if` arm stayed visible after
+// the arm, and a name was visible ahead of its own `let`. The reference
+// resolves a read against the bindings in scope where it stands (`env.locals`,
+// restored when a block ends) and refuses it under G1. A plain `let`, a
+// compare-and-set bind and a spawn handle are all one case here: each is a
+// statement's `bind`.
+//
+// This pass walks the body lexically. A statement that reads a name the body
+// binds somewhere, at a point where that binding is not in scope, is walked
+// once more under the scope it really has, and what that walk refuses is the
+// verdict, in the walk's own words. A statement that reads no such name is not
+// walked again, so nothing else about the method's verdict moves. The names of
+// a match block arm stay visible after the arm, because the statement that
+// carries the match reads the arm's tail (`ba_rw`).
+fn msc_hidden(reads: List[Str], all: List[Str], vis: List[Str], i: Int) -> Bool {
+  if (i >= reads.length()) { return false }
+  if (contains(all, reads[i]) && !contains(vis, reads[i])) { return true }
+  return msc_hidden(reads, all, vis, i + 1)
+}
+
+// The context a statement is walked under: the names in scope, and the spawn
+// handles among them. `cx.handles` is the component's whole handle table, so a
+// handle the body binds elsewhere is taken out of it here.
+fn msc_ctx(cx: Ctx, all: List[Str], bound: List[Str]) -> Ctx {
+  var hs: Map[Str, Str] = Map.empty()
+  let ks = cx.handles.keys()
+  var i = 0
+  while (i < ks.length()) {
+    if (!contains(all, ks[i]) || contains(bound, ks[i])) {
+      hs = hs.set(ks[i], match cx.handles.lookup(ks[i]) { Some(c) => c, None => "" })
+    }
+    i += 1
+  }
+  return { svcs: cx.svcs, ambOps: cx.ambOps, reqMap: cx.reqMap,
+           caps: cx.caps, colored: cx.colored,
+           emittingNames: cx.emittingNames, asyncExterns: cx.asyncExterns,
+           scopeNames: bound, fnNames: cx.fnNames,
+           compName: cx.compName, fnAsyncSlots: cx.fnAsyncSlots,
+           underArrow: cx.underArrow, handles: hs,
+           provKeySvc: cx.provKeySvc, provAlias: cx.provAlias, svcTys: cx.svcTys,
+           localArrows: cx.localArrows, acqWhere: cx.acqWhere,
+           emitPos: cx.emitPos, acqRoot: cx.acqRoot, appr: cx.appr }
+}
+
+fn msc_stmts(ss: List[Stmt], i: Int, cx: Ctx, all: List[Str], bound: List[Str],
+             marks: List[Int]) -> Verd {
+  if (i >= ss.length()) { return no_verd() }
+  let s = ss[i]
+  let k = s.kind
+  if (k == "scope_open" || k == "arm_open") {
+    return msc_stmts(ss, i + 1, cx, all, bound, marks.push(bound.length()))
+  }
+  if ((k == "scope_close" || k == "arm_close") && marks.length() > 0) {
+    let m = marks[marks.length() - 1]
+    return msc_stmts(ss, i + 1, cx, all,
+                     k == "scope_close" ? bound.slice(0, m) : bound,
+                     marks.slice(0, marks.length() - 1))
+  }
+  if (k == "skip" && starts_with(s.edge, "pat:")) {
+    return msc_stmts(ss, i + 1, cx, all,
+                     bound.push(s.edge.slice(4, s.edge.length())), marks)
+  }
+  if (msc_hidden(ba_reads(s.e, []), all, bound, 0)) {
+    // the statement is read again from the list: `k` above took `s.kind`, and
+    // the rust tier does not hand a record on whole after a field left it
+    let a = walk_one_stmt(ss[i], msc_ctx(cx, all, bound), empty_ac())
+    if (a.msg != "") { return mk_verd(tagged(a.tag, a.msg), s.line) }
+  }
+  return msc_stmts(ss, i + 1, cx, all, s.bind == "" ? bound : bound.push(s.bind),
+                   marks)
+}
+
 fn walk_method_stmts(ss: List[Stmt], i: Int, cx: Ctx, a: Ac) -> Ac {
   if (i >= ss.length() || a.msg != "") { return a }
   let j = group_end(ss, i)
@@ -11342,11 +11417,19 @@ fn check_component(comp: CompD, cx: Ctx, gtys: List[Bind],
       let rb = mth_rebind(pm, union_into(pm.params, compLocals),
                           stmt_bind_lines(comp.setup, 0, []), comp.name, 0)
       let a = walk_method_stmts(pm.body, 0, mcx, empty_ac())
+      // issue #3985: the same body under the scope each statement really has
+      // (`msc_stmts`). It is ordered against the walk and the rebind by source
+      // line, as the reference raises all three in statement order.
+      let sc = msc_stmts(pm.body, 0, mcx, stmt_binds(pm.body, 0, []),
+                         union_into(compLocals, pm.params), [])
       if (a.msg != "") {
         let rl = refusal_line(pm.body, 0, mcx, empty_ac())
-        if (rb.v != "" && (rl == 0 || rb.line < rl)) { return rb }
+        if (rb.v != "" && (rl == 0 || rb.line < rl)
+            && (sc.v == "" || rb.line <= sc.line)) { return rb }
+        if (sc.v != "" && (rl == 0 || sc.line < rl)) { return sc }
         return mk_verd(tagged(a.tag, a.msg), body_line(pm.body, mcx, comp.line))
       }
+      if (sc.v != "" && (rb.v == "" || sc.line < rb.line)) { return sc }
       // docs/design/457 T3a, the provide-method half: the reference lowers a
       // provide-method body with the ordinary fn-body machinery
       // (`_lower_pure_stmt`), so every expression in one is TYPED exactly as a

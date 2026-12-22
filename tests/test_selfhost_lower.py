@@ -890,6 +890,35 @@ _BOX2403 = "type Box[T] = { v: T }\n"
 _G2403 = "fn g(b: Box[Int]) -> Int { return b.v }\n"
 
 
+# Issue #3985: a provide method whose body binds a name inside a block and
+# reads it where that binding is out of scope.
+_SCOPE_3985 = """service S {{ fn get(ok: Bool) -> Int }}
+component C provides s: S {{
+  let ledger = effect Map.new() undo ledger.drop()
+  provide s {{
+    fn get(ok) {{
+{body}
+    }}
+  }}
+}}
+"""
+
+_SPAWN_3985 = """service Kv {{ emission fn write(row: Str) -> Int }}
+service Task {{ emission[net] fn go() -> Int }}
+service Sup {{ emission[net] fn run(ok: Bool) -> Int }}
+component Worker requires net: Kv provides task: Task {{
+  provide task {{ fn go() {{ emit net.write("x")  return 0 }} }}
+}}
+component Supervisor requires net: Kv provides sup: Sup {{
+  provide sup {{
+    fn run(ok) {{
+{body}
+    }}
+  }}
+}}
+"""
+
+
 # Issue #4000: an `acquire` extern with a declared `undo`, and the fn it names.
 _ACQ_4000 = """type H = { fd: Int }
 extern acquire fn open_h(p: Str) -> H undo close_h(result) = @py { return { "fd": 1 } }
@@ -1999,6 +2028,60 @@ component Supervisor requires net: Kv provides sup: Sup {
     ("item 309: the checked-in deferred idempotent fixture",
      (ROOT / "tests" / "fixtures" /
       "extern_idempotent_deferred.rvl").read_text(encoding="utf-8")),
+    # issue #3985: what the block-scope rule must NOT refuse. A name read
+    # inside the block that binds it, the same name bound in both arms, a
+    # rebinding after the block, an arrow parameter and a match payload named
+    # like a later block-local, and a bind used inside its own block.
+    ("issue 3985: a let read inside its own if", _SCOPE_3985.format(body="""\
+      if (ok) {
+        let n = 1
+        return n
+      }
+      return 0""")),
+    ("issue 3985: the same name bound in both arms", _SCOPE_3985.format(body="""\
+      if (ok) {
+        let n = 1
+        return n
+      } else {
+        let n = 2
+        return n
+      }""")),
+    ("issue 3985: a name bound again after its if", _SCOPE_3985.format(body="""\
+      if (ok) {
+        let n = 1
+      }
+      let n = 2
+      return n""")),
+    ("issue 3985: an arrow parameter named like a later block-local",
+     _SCOPE_3985.format(body="""\
+      let f = (n: Int) => n + 1
+      if (ok) {
+        let n = f(1)
+        return n
+      }
+      return f(2)""")),
+    ("issue 3985: a loop element and a loop-local read inside the loop",
+     _SCOPE_3985.format(body="""\
+      var t = 0
+      for (x of [1, 2]) {
+        let n = x
+        t = t + n
+      }
+      return t""")),
+    ("issue 3985: a compare-and-set bind used inside its own if",
+     _SCOPE_3985.format(body="""\
+      if (ok) {
+        let fresh = effect ledger.insert_if_absent("k", 2) undo ledger.remove("k")
+        return fresh ? 1 : 0
+      }
+      return 0""")),
+    ("issue 3985: a spawn handle used inside its own if",
+     _SPAWN_3985.format(body="""\
+      if (ok) {
+        let w = effect spawn Worker with { } undo w.dispose()
+        emit w.task.go()
+      }
+      return 0""")),
     # issue #4002: scripts the lifecycle model must NOT refuse. A defaulted
     # config field left out, a reload after `unload` and after `abort`, and a
     # key called while its provider is loaded, across two tests.
@@ -2190,6 +2273,64 @@ extern emission deferred fn deliver(sink: Str, msg: Str) = @py { return }
 test "one" { assert 1 == 1 }
 test "two" { deliver("a", "b") }
 """, "G4"),
+    # ---- issue #3985: block scope in a provide method -----------------------
+    # The gate resolved a bare name against every binding of the method body,
+    # so a name bound inside an `if` arm stayed visible after the arm. The
+    # reference resolves against the bindings in scope at the read (G1). One
+    # row per binding form the issue names, then the neighbouring shapes.
+    ("issue 3985: a plain let read after its if", _SCOPE_3985.format(body="""\
+      if (ok) {
+        let n = 1
+      }
+      return n"""), "G1"),
+    ("issue 3985: a compare-and-set bind read after its if",
+     _SCOPE_3985.format(body="""\
+      if (ok) {
+        let n = effect ledger.insert_if_absent("k", 2) undo ledger.remove("k")
+      }
+      return n ? 1 : 0"""), "G1"),
+    ("issue 3985: a spawn handle used after its if",
+     _SPAWN_3985.format(body="""\
+      if (ok) {
+        let w = effect spawn Worker with { } undo w.dispose()
+      }
+      emit w.task.go()
+      return 0"""), "G1"),
+    ("issue 3985: a let in the then arm read in the else arm",
+     _SCOPE_3985.format(body="""\
+      if (ok) {
+        let n = 1
+      } else {
+        return n
+      }
+      return 0"""), "G1"),
+    ("issue 3985: a let in a while body read after the loop",
+     _SCOPE_3985.format(body="""\
+      var i = 0
+      while (i < 1) {
+        let n = 1
+        i += 1
+      }
+      return n"""), "G1"),
+    ("issue 3985: a let in a nested if read in the outer arm",
+     _SCOPE_3985.format(body="""\
+      if (ok) {
+        if (ok) {
+          let n = 1
+        }
+        return n
+      }
+      return 0"""), "G1"),
+    ("issue 3985: a name read ahead of its own let", _SCOPE_3985.format(body="""\
+      let m = n
+      let n = 1
+      return m"""), "G1"),
+    ("issue 3985: a let read as a call argument after its if",
+     _SCOPE_3985.format(body="""\
+      if (ok) {
+        let n = 1
+      }
+      return [n].length"""), "G1"),
     # ---- issue #4002: the type of a lifecycle `load` config value ------------
     ("issue 4002: a config value of the wrong type in a lifecycle load", """
 service Counter { emission[mem] fn bump(by: Int) -> Int }
