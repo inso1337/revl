@@ -8961,6 +8961,34 @@ def test_the_non_function_call_guard_stays_admitted_where_the_reference_does(
     _agree(admit, src)
 
 
+# G6 on a test or component whose call sits inside a template interpolation.
+# The token scan cannot see that call, so it cannot tell whether this
+# declaration is the one the reference names first. The walk stops there with
+# no verdict instead of reporting the later declaration (`pick`) at a line the
+# reference never names.
+_G6_INTERPOLATED_CALL = """
+fn pick(fallback: Str) -> Str { return fallback }
+fn other(fallback: Str) -> Str { return fallback }
+test "first in source" {
+  let a = "b"
+  let other = a
+  assert `${other("b")}` == "b"
+}
+test "second in source" {
+  let first = pick("b")
+  let pick = first
+  assert pick == "b"
+}
+"""
+
+
+def test_a_call_inside_an_interpolation_stops_the_shadowing_walk(admit):
+    tag, msg = _ref(_G6_INTERPOLATED_CALL)
+    assert tag == "G6" and msg.startswith("`other` is bound here"), (tag, msg)
+    got = admit(_G6_INTERPOLATED_CALL)
+    assert got == "", f"gate spells {got!r} where the reference names `other` first"
+
+
 @pytest.mark.parametrize("case", _2544_G6_OWNED_PROGRAMS,
                          ids=[n for n, _ in _2544_G6_OWNED_PROGRAMS])
 def test_the_non_function_guard_leaves_the_item_445_strata_to_the_reference(

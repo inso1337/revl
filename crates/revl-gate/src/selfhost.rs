@@ -22627,6 +22627,17 @@ fn csh_inter(a: &[String], b: &[String]) -> Vec<String> {
     return out;
 }
 
+fn csh_interp_free(ts: &[Token], lo: i64, hi: i64) -> bool {
+    let mut j = lo;
+    while (j < hi) {
+        if ((tkc(ts, j).kind == "template") && (interp_levels(&tkc(ts, j).raw) > 0i64)) {
+            return false;
+        }
+        j = (j).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return true;
+}
+
 fn csh_arrow_free(ts: &[Token], lo: i64, hi: i64) -> bool {
     let mut j = lo;
     while (j < hi) {
@@ -22836,6 +22847,9 @@ fn csh_inside(ts: &[Token], lo: i64, hi: i64, names: &[String], sps: &[CshSp]) -
 }
 
 fn csh_component(ts: Vec<Token>, sp: CshSp, u: CshU) -> CshD {
+    if (!csh_interp_free(&ts, sp.lo, sp.hi)) {
+        return csh_stop();
+    }
     let amb = csh_inter(&csh_called_decl(&ts, sp.lo, sp.hi), &u.all);
     if (amb.revl_length() == 0i64) {
         return csh_clean();
@@ -22883,6 +22897,9 @@ fn csh_test(ts: Vec<Token>, sp: CshSp, u: CshU) -> CshD {
     let hi = (sp.hi).checked_sub(1i64).expect("revl: Int overflow");
     if (lo > hi) {
         return csh_clean();
+    }
+    if (!csh_interp_free(&ts, lo.clone(), hi.clone())) {
+        return csh_stop();
     }
     let amb = csh_inter(&csh_called(&ts, lo.clone(), hi.clone()), &u.all);
     if (amb.revl_length() == 0i64) {

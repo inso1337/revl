@@ -45,8 +45,8 @@
     "raised": [
      {
       "to": 765,
-      "why": "grew in #3811 (self-host gate: spec scan stops at an earlier malformed operation, admit extern local); recorded at the measured size",
-      "pr": 3811
+      "why": "grew in #3839 (Point the acquire-Result and undo-scope refusals at witnessed externs); recorded at the measured size",
+      "pr": 3839
      }
     ]
    },
@@ -67,8 +67,8 @@
     "raised": [
      {
       "to": 746,
-      "why": "grew in #3811 (self-host gate: spec scan stops at an earlier malformed operation, admit extern local); recorded at the measured size",
-      "pr": 3811
+      "why": "grew in #3886 (Type a lambda in a component body as a fn body does); recorded at the measured size",
+      "pr": 3886
      },
      {
       "to": 759,
@@ -83,8 +83,8 @@
     "raised": [
      {
       "to": 470,
-      "why": "grew in #3811 (self-host gate: spec scan stops at an earlier malformed operation, admit extern local); recorded at the measured size",
-      "pr": 3811
+      "why": "grew in #3864 (Dunder-name reds: #3582 test expectations and record literal __z); recorded at the measured size",
+      "pr": 3864
      },
      {
       "to": 482,
@@ -131,8 +131,8 @@
     "raised": [
      {
       "to": 219,
-      "why": "grew in #3811 (self-host gate: spec scan stops at an earlier malformed operation, admit extern local); recorded at the measured size",
-      "pr": 3811
+      "why": "grew in #3824 (assert: one source contract, the && split restored; isolate pins and test-body shadowing back); recorded at the measured size",
+      "pr": 3824
      }
     ]
    },
@@ -147,8 +147,8 @@
     "raised": [
      {
       "to": 214,
-      "why": "grew in #3811 (self-host gate: spec scan stops at an earlier malformed operation, admit extern local); recorded at the measured size",
-      "pr": 3811
+      "why": "grew in #3824 (assert: one source contract, the && split restored; isolate pins and test-body shadowing back); recorded at the measured size",
+      "pr": 3824
      }
     ]
    },
@@ -419,8 +419,8 @@
     "raised": [
      {
       "to": 267,
-      "why": "grew in #3811 (self-host gate: spec scan stops at an earlier malformed operation, admit extern local); recorded at the measured size",
-      "pr": 3811
+      "why": "grew in #3826 (Admit a composition to goal audit through its rows; keep one #3532 refusal); recorded at the measured size",
+      "pr": 3826
      },
      {
       "to": 270,
@@ -436,9 +436,14 @@
     "ceiling": 523,
     "raised": [
      {
+      "to": 506,
+      "why": "grew in #3793 (audit --diff: gate on a replaced host body or moved ref pin) while still in __main__.py; #3841 moved it here unchanged; recorded at the measured size",
+      "pr": 3793
+     },
+     {
       "to": 523,
-      "why": "grew while still in __main__.py, between the stage-0 snapshot and #3841, which moved it here at this size; recorded at the measured size",
-      "pr": 3841
+      "why": "grew in #3938 (#3851: `revl audit` carries the route table, in JSON and plain text) while still in __main__.py; #3841 moved it here unchanged; recorded at the measured size",
+      "pr": 3938
      }
     ]
    }
@@ -493,8 +498,8 @@
     "raised": [
      {
       "to": 407,
-      "why": "grew in #3811 (self-host gate: spec scan stops at an earlier malformed operation, admit extern local); recorded at the measured size",
-      "pr": 3811
+      "why": "grew in #3884 (go emit: one _binop for the component and v3 expression renderers); recorded at the measured size",
+      "pr": 3884
      }
     ]
    },
@@ -509,8 +514,8 @@
     "raised": [
      {
       "to": 364,
-      "why": "grew in #3811 (self-host gate: spec scan stops at an earlier malformed operation, admit extern local); recorded at the measured size",
-      "pr": 3811
+      "why": "grew in #3884 (go emit: one _binop for the component and v3 expression renderers); recorded at the measured size",
+      "pr": 3884
      }
     ]
    },
@@ -524,9 +529,14 @@
     "ceiling": 361,
     "raised": [
      {
+      "to": 359,
+      "why": "grew in #3889 (go: emit functional record update); recorded at the measured size",
+      "pr": 3889
+     },
+     {
       "to": 361,
-      "why": "grew in #3811 (self-host gate: spec scan stops at an earlier malformed operation, admit extern local); recorded at the measured size",
-      "pr": 3811
+      "why": "grew in #3884 (go emit: one _binop for the component and v3 expression renderers); recorded at the measured size",
+      "pr": 3884
      }
     ]
    },
@@ -648,8 +658,8 @@
     "raised": [
      {
       "to": 465,
-      "why": "grew in #3811 (self-host gate: spec scan stops at an earlier malformed operation, admit extern local); recorded at the measured size",
-      "pr": 3811
+      "why": "grew in #3865 (mcp: a served host body runs on the main thread, one call at a time); recorded at the measured size",
+      "pr": 3865
      },
      {
       "to": 467,

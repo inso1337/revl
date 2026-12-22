@@ -20858,8 +20858,11 @@ fn test_refusals(ts: List[Token], gtys: List[Bind], al: Map[Str, Str]) -> List[V
 // Components, `test` blocks and prop tests are checked by the reference after
 // every module `fn`, in that order, and are decided below (`csh_component`,
 // `csh_test`) under the same two fences plus one of their own: a declaration
-// this reader cannot decide ends the walk with no verdict, so a later
-// declaration is never reported ahead of one the reference would name first.
+// this reader cannot decide ends the walk with no verdict. A template holding
+// `${` is one of those: a call inside the interpolation is invisible to the
+// token scan, so the declaration may be the one the reference names first,
+// and it stops the walk rather than letting a later declaration be reported
+// at the wrong line.
 
 type CshBind = { name: Str, line: Int }
 // The binders of one declaration in source order, and whether they are ALL of
@@ -21005,6 +21008,17 @@ fn csh_inter(a: List[Str], b: List[Str]) -> List[Str] {
     i += 1
   }
   return out
+}
+
+// No template in the span carries an interpolation (`${`), whose calls the
+// token scan cannot see.
+fn csh_interp_free(ts: List[Token], lo: Int, hi: Int) -> Bool {
+  var j = lo
+  while (j < hi) {
+    if (tkc(ts, j).kind == "template" && interp_levels(tkc(ts, j).raw) > 0) { return false }
+    j += 1
+  }
+  return true
 }
 
 fn csh_arrow_free(ts: List[Token], lo: Int, hi: Int) -> Bool {
@@ -21213,6 +21227,7 @@ fn csh_inside(ts: List[Token], lo: Int, hi: Int, names: List[Str],
 }
 
 fn csh_component(ts: List[Token], sp: CshSp, u: CshU) -> CshD {
+  if (!csh_interp_free(ts, sp.lo, sp.hi)) { return csh_stop() }
   let amb = csh_inter(csh_called_decl(ts, sp.lo, sp.hi), u.all)
   if (amb.length() == 0) { return csh_clean() }
   let live = csh_live(ts, sp.lo, sp.hi, amb)
@@ -21245,6 +21260,7 @@ fn csh_test(ts: List[Token], sp: CshSp, u: CshU) -> CshD {
   let lo = prop ? close_paren(ts, nm + 1) + 1 : nm + 2
   let hi = sp.hi - 1
   if (lo > hi) { return csh_clean() }
+  if (!csh_interp_free(ts, lo, hi)) { return csh_stop() }
   let amb = csh_inter(csh_called(ts, lo, hi), u.all)
   if (amb.length() == 0) { return csh_clean() }
   let live = csh_live(ts, nm, hi, amb)
