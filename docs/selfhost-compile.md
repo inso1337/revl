@@ -564,7 +564,7 @@ What Stage 4 still needs after this is no longer an emit gap:
 "Revl compiles itself" above is a statement about the covered surface: the
 reference builds the driver, and the driver reproduces the reference's bytes on
 the corpus. A bootstrap seed needs a stronger property: the driver compiles its
-own twenty sources, and the compiler built from that output writes the same
+own sources, and the compiler built from that output writes the same
 bytes again. `tests/test_selfhost_fixpoint.py` measures that per source on the
 two seed tiers (py and rust) and holds the answer in
 `tests/fixtures/selfhost_fixpoint.json`.
@@ -574,24 +574,23 @@ two seed tiers (py and rust) and holds the answer in
 - stage 1: the stage-0 compiler compiles every `selfhost/*.rvl` to the tier.
 - stage 2: the driver's stage-1 output, built, compiles every source again.
 
-A cell's state is `refused:<TAG>`, `stage1-differs`, `stage1-equals-reference`
-or `fixpoint` (stage 1 equals the reference and stage 2 equals stage 1). The
-ledger is forward-only: a recomputed state has to equal the recorded one, and a
-recorded state may not move to an earlier one than the base branch holds.
+A cell's state is `unmeasured`, `refused:<TAG>`, `stage1-differs`,
+`stage1-equals-reference` or `fixpoint` (stage 1 equals the reference and
+stage 2 equals stage 1), in that order. The ledger is forward-only: a
+recomputed state has to equal the recorded one, and a recorded state may not
+move to an earlier one than the base branch holds. `unmeasured` is a cell that
+is not decided yet, so any measured state is forward of it.
 
-First measured 2026-12-22, 20 sources on each tier. No cell is `fixpoint`: the
+First measured 2026-12-22, 21 sources on each tier. No cell is `fixpoint`: the
 driver's own cell is refused on both tiers, so there is no stage-1 compiler to
 run stage 2 with.
 
 | py | rust | files |
 |---|---|---|
 | `refused:BAD` | `refused:BAD` | 11: `checker.rvl`, `compile.rvl`, `emit_codec.rvl`, `emit_go_core.rvl`, `emit_go_module.rvl`, `emit_java.rvl`, `emit_py.rvl`, `emit_py_core.rvl`, `emit_rust_core.rvl`, `emit_ts_core.rvl`, `emit_wasm.rvl` |
-| `unmeasured` | `unmeasured` | 5: `emit_go.rvl`, `emit_go_comp.rvl`, `emit_rust.rvl`, `emit_ts.rvl`, `lower.rvl` |
+| `unmeasured` | `unmeasured` | 6: `emit_go.rvl`, `emit_go_comp.rvl`, `emit_rust.rvl`, `emit_ts.rvl`, `emit_ts_temporal.rvl`, `lower.rvl` |
 | `refused:LINK` | `refused:LINK` | 3: `emit_shared.rvl`, `parser.rvl`, `types.rvl` |
 | `stage1-equals-reference` | `stage1-differs` | 1: `lexer.rvl` |
-
-`unmeasured` marks a cell whose measurement had not completed when the ledger
-was first recorded; any measured state is forward of it.
 
 The refusals have three causes. `BAD` is a `use` import list that spans lines
 (the self-host reads a `use` by its first line), except for `emit_py.rvl`, whose
@@ -599,12 +598,29 @@ host body holds braces inside host strings that the self-host lexer does not
 skip, and `compile.rvl`, which uses `emit_py.rvl`. `LINK` is a used module that
 declares functions, which the native link does not carry. The rust difference
 on `lexer.rvl` is the self-hosted rust emitter writing unsupported-builtin
-markers for string builtins the reference emits.
+markers for string builtins the reference emits. The `unmeasured` rows had not
+answered within the cpu budget.
 
-`python3 tests/test_selfhost_fixpoint.py` runs the three stages over the whole
-tree and compares with the ledger (`--write` records). The suite repeats the
-stages only for the rows past `refused`, under the slow marker, because a
-refused cell lowers its whole `use` closure before it answers.
+The ledger is written by the test file's own command, never by hand:
+
+- `python3 tests/test_selfhost_fixpoint.py` runs the three stages over the
+  whole tree and compares every decided cell with the ledger.
+- `--write` records what was measured; `--write NAME...` measures and records
+  only those rows. The driver's own stage-1 cell is measured in every run, so a
+  run over some rows decides them as a run over all would.
+- `--budget-s N` (default 120) is the cpu budget of one cell in one stage. A
+  cell that passes it is written `unmeasured`, never guessed; raise the budget
+  to decide it.
+- `--add` records an `unmeasured` row for every source the ledger lacks (or
+  `--add NAME...` for the ones named) and drops the rows of removed sources. It
+  measures nothing and takes a second: a change that adds a `selfhost/*.rvl`
+  file runs it, and the row moves forward when someone measures it.
+
+The suite repeats the stages only for the rows past `refused`, under the slow
+marker and with no budget, because a refused cell lowers its whole `use`
+closure before it answers. The forward-only check reads the ledger at the merge
+base with `origin/main`; where that ref does not resolve it fails and says so,
+unless `REVL_FIXPOINT_NO_BASE=1`.
 
 ## Files
 

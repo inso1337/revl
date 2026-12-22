@@ -66,6 +66,10 @@
    "py": "refused:BAD",
    "rust": "refused:BAD"
   },
+  "emit_ts_temporal.rvl": {
+   "py": "unmeasured",
+   "rust": "unmeasured"
+  },
   "emit_wasm.rvl": {
    "py": "refused:BAD",
    "rust": "refused:BAD"

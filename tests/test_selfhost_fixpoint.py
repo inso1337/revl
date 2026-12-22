@@ -18,7 +18,9 @@ The stages:
 
 Per file and tier the measured state is one of, in order:
 
-    unmeasured                no measurement of the cell has completed yet
+    unmeasured                the cell is not decided: its source was added
+                              with `--add`, or a stage passed the per-cell
+                              cpu budget before it answered
     refused:<TAG>             stage 1 refused the file (`REFUSED|<TAG>|...`)
     stage1-differs            stage 1 emitted bytes the reference does not emit
                               (other bytes, or the reference refuses the file)
@@ -40,6 +42,12 @@ and prints the wall and cpu time of each stage:
     python3 tests/test_selfhost_fixpoint.py            # measure and compare
     python3 tests/test_selfhost_fixpoint.py --write    # measure and record
     python3 tests/test_selfhost_fixpoint.py --write lexer.rvl   # some rows
+    python3 tests/test_selfhost_fixpoint.py --add      # new sources, unmeasured
+
+`--budget-s N` (default 120) is the cpu budget of one cell and stage; a cell
+that passes it is written `unmeasured`, never guessed. `--add` records a row of
+`unmeasured` cells for each source the ledger lacks (or the ones named) without
+measuring anything: it is what a change that adds a `selfhost/*.rvl` file runs.
 
 That walk is cpu-hours today (a refused cell lowers its whole `use` closure
 before it refuses), so the suite does not repeat all of it:
@@ -53,6 +61,7 @@ exercised over constructed compilers.
 from __future__ import annotations
 
 import argparse
+import ctypes
 import importlib.util
 import json
 import os
@@ -75,7 +84,8 @@ LEDGER = ROOT / "tests" / "fixtures" / "selfhost_fixpoint.json"
 SCHEMA = 1
 DRIVER = "compile.rvl"
 TIERS = ("py", "rust")
-TIER_SUBDIR = {"py": "python", "rust": "rust"}
+BUDGET_S = 120.0
+NO_BASE_ENV = "REVL_FIXPOINT_NO_BASE"
 
 UNMEASURED = "unmeasured"
 REFUSED = "refused:"
@@ -128,27 +138,47 @@ def measure(names, tiers, stage0, reference, build):
     `stage0(name, tier)` is the stage-0 compiler's verdict for a source;
     `reference(name, tier)` the reference's bytes, or None where it refuses;
     `build(tier, source)` turns the driver's stage-1 output into the stage-1
-    compiler, a callable with stage0's signature.
+    compiler, a callable with stage0's signature. A compiler answers None for
+    a cell it did not decide within its budget.
+
+    The driver's own stage-1 cell is asked for whether or not the driver is
+    among `names`: it is what says whether a second stage exists, so a
+    measurement of some rows decides them as a measurement of all would. A
+    cell is `unmeasured` exactly when a verdict its state rests on is None.
     """
     states: dict = {name: {} for name in names}
     for tier in tiers:
-        stage1 = {name: stage0(name, tier) for name in names}
-        driver = stage1.get(DRIVER)
+        driver = stage0(DRIVER, tier)
         again = None
         if driver is not None and refusal_state(driver) is None:
             again = build(tier, driver)
         for name in names:
-            out = stage1[name]
-            state = refusal_state(out)
-            if state is None:
-                if out != reference(name, tier):
-                    state = DIFFERS
-                elif again is None or again(name, tier) != out:
-                    state = EQUALS
-                else:
-                    state = FIXPOINT
+            out = driver if name == DRIVER else stage0(name, tier)
+            if out is None:
+                state = UNMEASURED
+            elif refusal_state(out) is not None:
+                state = refusal_state(out)
+            elif out != reference(name, tier):
+                state = DIFFERS
+            elif driver is None:
+                state = UNMEASURED
+            elif again is None:
+                state = EQUALS
+            else:
+                second = again(name, tier)
+                state = (UNMEASURED if second is None
+                         else FIXPOINT if second == out else EQUALS)
             states[name][tier] = state
     return states
+
+
+def added(recorded: dict, names, known) -> dict:
+    """`recorded` with an all-`unmeasured` row for each of `names` it lacks,
+    and without the rows of sources that are no longer in `known`."""
+    out = {name: row for name, row in recorded.items() if name in known}
+    for name in names:
+        out.setdefault(name, {tier: UNMEASURED for tier in TIERS})
+    return out
 
 
 # ------------------------------------------------------- the measured tree
@@ -194,12 +224,17 @@ class _Clock:
 
 
 def _emitter(tier: str):
-    spec = importlib.util.spec_from_file_location(
-        "fixpoint_ref_emit_" + tier,
-        ROOT / "backends" / TIER_SUBDIR[tier] / "emit.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module.emit
+    """The reference emitter of a tier, through the loader the line-coverage
+    oracle already has (`tools/selfhost_line_coverage.py::load_reference`)."""
+    if "tool" not in _WORKER:
+        spec = importlib.util.spec_from_file_location(
+            "selfhost_line_coverage_tool",
+            ROOT / "tools" / "selfhost_line_coverage.py")
+        tool = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = tool
+        spec.loader.exec_module(tool)
+        _WORKER["tool"] = tool
+    return _WORKER["tool"].load_reference(tier).emit
 
 
 def _exec_driver(source: str, label: str):
@@ -234,15 +269,17 @@ _DEEP_FRAMES = 1_000_000
 _DEEP_STACK = 512 * 1024 * 1024
 
 
-def _worker_build(source_file: str, label: str) -> None:
-    _WORKER["compiler"] = _exec_driver(
-        Path(source_file).read_text(encoding="utf-8"), label)
+class _OverBudget(BaseException):
+    """Raised inside a cell's thread once the cell has passed its cpu budget."""
 
 
-def _deep(fn, *args):
+def _deep(fn, *args, budget: float | None = None):
     """`fn(*args)` on a thread with a large stack and python's recursion limit
     raised. The py build of the driver descends with the size of its input: at
-    the default limit it raises RecursionError on its own source."""
+    the default limit it raises RecursionError on its own source.
+
+    With a `budget`, in cpu seconds of this process, the call is abandoned
+    once it has spent that much: `_OverBudget` is raised inside the thread."""
     box: dict = {}
 
     def run():
@@ -256,27 +293,44 @@ def _deep(fn, *args):
     sys.setrecursionlimit(max(previous, _DEEP_FRAMES))
     try:
         thread = threading.Thread(target=run)
+        start = time.process_time()
         thread.start()
-        thread.join()
+        while thread.is_alive():
+            thread.join(0.2)
+            spent = time.process_time() - start
+            if budget is not None and spent > budget and "value" not in box:
+                ctypes.pythonapi.PyThreadState_SetAsyncExc(
+                    ctypes.c_ulong(thread.ident), ctypes.py_object(_OverBudget))
     finally:
         sys.setrecursionlimit(previous)
         threading.stack_size(stack)
-    if "error" in box:
-        raise box["error"]
-    return box["value"]
+    if "value" in box:
+        return box["value"]
+    raise box.get("error") or _OverBudget()
+
+
+def _worker_build(source_file: str, label: str, budget) -> None:
+    _WORKER["budget"] = budget
+    _WORKER["compiler"] = _exec_driver(
+        Path(source_file).read_text(encoding="utf-8"), label)
 
 
 def _worker_cell(cell):
     name, tier = cell
     cpu = time.process_time()
-    out = _deep(_WORKER["compiler"], name, tier)
+    try:
+        out = _deep(_WORKER["compiler"], name, tier, budget=_WORKER["budget"])
+    except _OverBudget:
+        out = None
     return name, tier, out, time.process_time() - cpu
 
 
-def _verdicts(driver_source: str, label: str, cells, jobs: int, clock, stage):
+def _verdicts(driver_source: str, label: str, cells, jobs: int, budget, clock,
+              stage):
     """`{(name, tier): verdict}` from one built driver, over a process pool:
     a cell lowers its whole `use` closure before it answers, which is minutes
-    of cpu for the larger sources, and the cells are independent."""
+    of cpu for the larger sources, and the cells are independent. A verdict is
+    None for a cell that passed `budget` cpu seconds."""
     out: dict = {}
     wall = time.perf_counter()
     with tempfile.TemporaryDirectory() as scratch:
@@ -284,7 +338,7 @@ def _verdicts(driver_source: str, label: str, cells, jobs: int, clock, stage):
         built.write_text(driver_source, encoding="utf-8")
         with ProcessPoolExecutor(max_workers=max(1, min(jobs, len(cells))),
                                  initializer=_worker_build,
-                                 initargs=(str(built), label)) as pool:
+                                 initargs=(str(built), label, budget)) as pool:
             # Largest sources first, so the long cells start at once.
             order = sorted(cells, reverse=True, key=lambda cell: (
                 (ROOT / "selfhost" / cell[0]).stat().st_size, cell))
@@ -313,9 +367,12 @@ def _reference_driver() -> str:
     return _emitter("py")(compile_files([str(ROOT / "selfhost" / DRIVER)]))
 
 
-def measure_tree(names=None, jobs: int = 1, report=print) -> dict:
+def measure_tree(names=None, jobs: int = 1, budget: float | None = None,
+                 report=print) -> dict:
     """Run stage 0, 1 and 2 over `names` (every source by default) on both
-    tiers; `report` gets the per-stage timing lines."""
+    tiers; `report` gets the per-stage timing lines. The driver's stage-1 cell
+    is always among the cells run. `budget` is the cpu seconds one cell may
+    spend in one stage before it is left `unmeasured`; None is no budget."""
     from revl import compile_files  # noqa: PLC0415
 
     names = sources() if names is None else sorted(names)
@@ -333,14 +390,14 @@ def measure_tree(names=None, jobs: int = 1, report=print) -> dict:
 
     stage0 = clock.run("stage0 build", _reference_driver)
     stage1 = _verdicts(stage0, "selfhost_stage0_compile.py",
-                       [(name, tier) for name in names for tier in TIERS],
-                       jobs, clock, "stage1")
+                       [(name, tier) for name in sorted({*names, DRIVER})
+                        for tier in TIERS], jobs, budget, clock, "stage1")
 
     def build(tier: str, source: str):
         _require_stage2_runner(tier)
         stage2 = _verdicts(source, "selfhost_stage1_compile.py",
-                           [(name, tier) for name in names], jobs, clock,
-                           "stage2")
+                           [(name, tier) for name in names], jobs, budget,
+                           clock, "stage2")
         return lambda name, t: stage2[(name, t)]
 
     states = measure(
@@ -353,7 +410,8 @@ def measure_tree(names=None, jobs: int = 1, report=print) -> dict:
 
 
 def _base_ledger() -> tuple[dict | None, str]:
-    """The ledger at the merge base with origin/main, or (None, why not)."""
+    """The ledger at the merge base with origin/main, or (None, why not).
+    The base is None as well when origin/main itself does not resolve."""
     def git(*args):
         done = subprocess.run(["git", "-C", str(ROOT), *args],
                               capture_output=True, text=True, check=False)
@@ -361,10 +419,10 @@ def _base_ledger() -> tuple[dict | None, str]:
     base = git("merge-base", "origin/main", "HEAD") or git(
         "rev-parse", "--verify", "origin/main^{commit}")
     if not base:
-        return None, "origin/main does not resolve in this checkout"
+        return None, ""
     text = git("show", f"{base}:{LEDGER.relative_to(ROOT).as_posix()}")
     if not text:
-        return None, f"no ledger at the base {base[:12]}"
+        return None, base
     return json.loads(text)["states"], base
 
 
@@ -433,6 +491,68 @@ def test_a_second_stage_refusal_is_not_a_fixpoint():
     assert states["a.rvl"] == {"py": EQUALS}
 
 
+def test_a_measurement_of_some_rows_still_asks_the_driver():
+    """`--write lexer.rvl` must decide the row as a whole-tree run would: the
+    second stage exists whenever the driver emits, named or not."""
+    out = {DRIVER: "driver bytes", "a.rvl": "a bytes"}
+    states = measure(["a.rvl"], ["py"], _fake(out), _fake(out),
+                     lambda tier, source: _fake(out))
+    assert states == {"a.rvl": {"py": FIXPOINT}}
+
+
+def test_a_cell_that_was_not_decided_is_unmeasured_and_nothing_else_is():
+    reference = {DRIVER: "driver bytes", "a.rvl": "a bytes", "b.rvl": "b bytes",
+                 "c.rvl": "c bytes", "d.rvl": "d bytes"}
+    names = sorted(reference)
+    # Stage 1 passed its budget on one cell: only that cell is undecided.
+    out = {**reference, "a.rvl": None, "c.rvl": "REFUSED|LINK|no"}
+    states = measure(names, ["py"], _fake(out), _fake(reference),
+                     lambda tier, source: _fake(reference))
+    assert states["a.rvl"] == {"py": UNMEASURED}
+    assert states["b.rvl"] == {"py": FIXPOINT}
+    assert states["c.rvl"] == {"py": "refused:LINK"}
+    # Stage 2 passed its budget on one cell.
+    second = {**reference, "b.rvl": None}
+    states = measure(names, ["py"], _fake(reference), _fake(reference),
+                     lambda tier, source: _fake(second))
+    assert states["b.rvl"] == {"py": UNMEASURED}
+    assert states["d.rvl"] == {"py": FIXPOINT}
+    # The driver's own cell passed its budget: whether a second stage exists
+    # is unknown, so a cell that equals the reference is undecided, while a
+    # refusal and a difference are decided by stage 1 alone.
+    out = {**reference, DRIVER: None, "c.rvl": "REFUSED|BAD|no", "d.rvl": "x"}
+
+    def build(tier, source):
+        raise AssertionError("an undecided driver builds nothing")
+
+    states = measure(names, ["py"], _fake(out), _fake(reference), build)
+    assert states == {DRIVER: {"py": UNMEASURED}, "a.rvl": {"py": UNMEASURED},
+                      "b.rvl": {"py": UNMEASURED},
+                      "c.rvl": {"py": "refused:BAD"}, "d.rvl": {"py": DIFFERS}}
+
+
+def test_a_call_past_its_cpu_budget_is_abandoned():
+    def spin():
+        while True:
+            pass
+
+    with pytest.raises(_OverBudget):
+        _deep(spin, budget=0.2)
+    assert _deep(lambda value: value + 1, 1, budget=60.0) == 2
+    assert _deep(lambda: "no budget") == "no budget"
+    with pytest.raises(KeyError):
+        _deep(lambda: {}["missing"])
+
+
+def test_add_records_unmeasured_rows_and_measures_nothing():
+    recorded = {"a.rvl": {"py": EQUALS, "rust": "refused:LINK"},
+                "gone.rvl": {"py": FIXPOINT, "rust": FIXPOINT}}
+    after = added(recorded, ["a.rvl", "new.rvl"], {"a.rvl", "new.rvl"})
+    assert after == {"a.rvl": {"py": EQUALS, "rust": "refused:LINK"},
+                     "new.rvl": {"py": UNMEASURED, "rust": UNMEASURED}}
+    assert backward_moves({"a.rvl": recorded["a.rvl"]}, after) == []
+
+
 def test_a_tier_without_a_second_stage_runner_fails_by_name():
     with pytest.raises(AssertionError, match="needs a runner"):
         _require_stage2_runner("rust")
@@ -457,9 +577,13 @@ def test_the_ledger_records_every_source_on_both_tiers():
     assert ledger["schema"] == SCHEMA
     assert ledger["driver"] == DRIVER
     assert ledger["tiers"] == list(TIERS)
-    assert sorted(ledger["states"]) == sources(), (
-        "the ledger and selfhost/*.rvl name different files; re-measure with "
-        "`python3 tests/test_selfhost_fixpoint.py --write`")
+    lacks = sorted(set(sources()) - set(ledger["states"]))
+    stale = sorted(set(ledger["states"]) - set(sources()))
+    assert not lacks and not stale, (
+        f"the fixpoint ledger lacks {lacks or 'nothing'} and still records "
+        f"{stale or 'nothing'}. `python3 tests/test_selfhost_fixpoint.py "
+        "--add` brings the rows in line with selfhost/*.rvl without measuring "
+        "(a new source starts `unmeasured`); `--write NAME` measures a row")
     for name, row in ledger["states"].items():
         assert sorted(row) == sorted(TIERS), name
         for tier, state in row.items():
@@ -472,8 +596,16 @@ def test_the_ledger_records_every_source_on_both_tiers():
 
 def test_no_recorded_state_moved_backward_from_the_base():
     before, base = _base_ledger()
+    if not base:
+        if os.environ.get(NO_BASE_ENV) == "1":
+            pytest.skip(f"origin/main does not resolve, and {NO_BASE_ENV}=1")
+        pytest.fail(
+            "origin/main does not resolve in this checkout, so the forward-only "
+            "rule of the fixpoint ledger cannot be checked. Fetch it (`git "
+            f"fetch origin main`), or set {NO_BASE_ENV}=1 to skip this check "
+            "where no base exists")
     if before is None:
-        pytest.skip(base)
+        pytest.skip(f"no ledger at the base {base[:12]}")
     moved = backward_moves(before, load()["states"])
     assert not moved, (
         f"the fixpoint ledger is forward-only, and against {base[:12]} these "
@@ -489,10 +621,10 @@ def _emitting(states: dict) -> list[str]:
 @pytest.mark.slow
 def test_the_emitting_rows_recompute_to_the_ledger():
     """Stage 0, 1 and 2 again, over every row that holds a state past
-    `refused`: the cells a regression could move backward. The refused rows
-    are re-measured by the whole-tree command in this file's header, which is
-    cpu-hours rather than minutes while a refusal costs a full lowering of the
-    source's `use` closure."""
+    `refused`: the cells a regression could move backward, with no cpu budget.
+    The refused rows are re-measured by the whole-tree command in this file's
+    header, which is cpu-hours rather than minutes while a refusal costs a full
+    lowering of the source's `use` closure."""
     recorded = load()["states"]
     names = _emitting(recorded)
     measured = measure_tree(names, jobs=os.cpu_count() or 1)
@@ -510,28 +642,59 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--write", action="store_true",
                         help="record the measured states in the ledger")
+    parser.add_argument("--add", nargs="*", metavar="SOURCE", default=None,
+                        help="record `unmeasured` rows for these sources (every "
+                             "source the ledger lacks when none is named) and "
+                             "drop the rows of removed ones; measures nothing")
+    parser.add_argument("--budget-s", type=float, default=BUDGET_S,
+                        help="cpu seconds one cell may spend in one stage "
+                             "before it is left `unmeasured` (default: "
+                             f"{BUDGET_S:.0f}; 0 for no budget)")
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 1,
                         help="worker processes (default: one per cpu)")
     parser.add_argument("names", nargs="*", metavar="SOURCE",
                         help="measure only these selfhost sources (default: "
-                             "every one); stage 2 runs when the driver, "
-                             f"{DRIVER}, is among them")
+                             "every one)")
     args = parser.parse_args(argv)
-    unknown = sorted(set(args.names) - set(sources()))
+    unknown = sorted({*args.names, *(args.add or [])} - set(sources()))
     if unknown:
         parser.error("not a selfhost source: " + ", ".join(unknown))
-    states = measure_tree(args.names or None, jobs=args.jobs)
+    if args.add is not None:
+        if args.write or args.names:
+            parser.error("--add measures nothing: give it alone")
+        recorded = load()["states"] if LEDGER.exists() else {}
+        after = added(recorded, args.add or sources(), set(sources()))
+        LEDGER.write_text(render(after), encoding="utf-8")
+        print(f"wrote {LEDGER.relative_to(ROOT)}: "
+              f"added {sorted(set(after) - set(recorded)) or 'nothing'}, "
+              f"dropped {sorted(set(recorded) - set(after)) or 'nothing'}")
+        return 0
+    states = measure_tree(args.names or None, jobs=args.jobs,
+                          budget=args.budget_s or None)
     for name in sorted(states):
         print(f"{name:<22}" + "".join(f" {t}={states[name][t]:<26}" for t in TIERS))
+    over = [f"{name}::{tier}" for name in sorted(states) for tier in TIERS
+            if states[name][tier] == UNMEASURED]
+    if over:
+        print(f"not decided within {args.budget_s:.0f} cpu-seconds a cell "
+              "(see --budget-s): " + ", ".join(over))
+    # Read after the walk, which is long: the ledger may have moved meanwhile.
     recorded = load()["states"] if LEDGER.exists() else {}
     if args.write:
-        LEDGER.write_text(render({**recorded, **states}), encoding="utf-8")
+        after = added({**recorded, **states}, [], set(sources()))
+        LEDGER.write_text(render(after), encoding="utf-8")
         print(f"wrote {LEDGER.relative_to(ROOT)}")
         return 0
-    if any(recorded.get(name) != row for name, row in states.items()):
-        print("the measured states differ from the ledger; see --write")
+    drift = [f"{name}::{tier}: recorded {recorded.get(name, {}).get(tier)}, "
+             f"measured {states[name][tier]}"
+             for name in sorted(states) for tier in TIERS
+             if states[name][tier] != UNMEASURED
+             and recorded.get(name, {}).get(tier) != states[name][tier]]
+    if drift:
+        print("the measured states differ from the ledger; see --write:\n  "
+              + "\n  ".join(drift))
         return 1
-    print("the measured states equal the ledger")
+    print("every decided cell equals the ledger")
     return 0
 
 
