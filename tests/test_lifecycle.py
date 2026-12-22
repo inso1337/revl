@@ -188,10 +188,13 @@ def test_var_in_a_lifecycle_body_is_refused():
     assert "`var` has no meaning in a lifecycle test" in str(excinfo.value)
 
 
-def test_a_non_lifecycle_statement_in_a_lifecycle_body_is_named():
+def test_return_in_a_lifecycle_body_is_named():
+    """A lifecycle body admits pure statements (issue #3450), but it is a
+    script, not a function: a `return` is refused by name."""
     with pytest.raises(RevlError) as excinfo:
         compile_source(PAIR + 'lifecycle test "t" { return 1 }')
-    assert "expected a lifecycle statement" in str(excinfo.value)
+    assert "a `lifecycle test` body has no `return`" in str(excinfo.value)
+    assert excinfo.value.code == "TEST_FORM"
 
 
 def test_duplicate_test_names_across_both_forms():

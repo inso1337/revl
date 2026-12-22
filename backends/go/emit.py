@@ -44,6 +44,19 @@ class EmitError(ValueError):
     pass
 
 
+# issue #3450: the code a refusal carries when this tier cannot lower a
+# construct the language admits (`revl explain TIER_REFUSED`), as opposed to a
+# document the compiler refuses.
+TIER_REFUSED = "TIER_REFUSED"
+
+
+def _tier_refused(message: str) -> EmitError:
+    """An `EmitError` that names this tier's limit, coded `TIER_REFUSED`."""
+    error = EmitError(message)
+    error.code = TIER_REFUSED
+    return error
+
+
 def _host_body_scanner():
     """The shared host-body scanner (`src/revl/host_body.py`).
 
@@ -5322,8 +5335,13 @@ def _emit_stc_lifecycle_tests(ir, out) -> None:
                 # (docs/time-coeffect.md §advance).
                 out.append("\t_revlAt = %s" % _go_string("advance %dms" % int(step["ms"])))
                 out.append("\tRevlClockAdvance(%d)" % int(step["ms"]))
-            else:  # pragma: no cover — the lowerer emits nothing else
-                raise EmitError(f"{where}: unknown lifecycle step {kind!r}")
+            else:
+                # issue #3450: a pure statement in a lifecycle body renders on
+                # py and ts; this tier refuses it by name rather than drop it
+                raise _tier_refused(
+                    f"{where}: a pure `{kind}` statement in a lifecycle test body is not "
+                    f"lowerable on the go tier yet: run it with `revl test --backend py` "
+                    f"or `--backend ts`")
         out.append("}")
         out.append("")
 

@@ -2231,7 +2231,9 @@ fn lifecycle_step(step: Any, services: Any, provided: Any, counter: Int, acx: AC
       "  await _revl_settle()"
     ], counter: counter }
   }
-  return { lines: [`  <<UNSUPPORTED-LIFECYCLE-STEP:${kind}>>`], counter: counter }
+  // issue #3450: a pure statement (`let`, `var`, `if`, `for`, ...) renders as
+  // it does in a plain test body, at the driver's own depth
+  return v3_stmt(step, 1, counter, acx)
 }
 
 fn lifecycle_test_lines(tests: List[Any], services: Any, components: List[Any], module: Map[Str, Str]) -> List[Str] {

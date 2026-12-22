@@ -4880,7 +4880,9 @@ fn lifecycle_step(st: Any, indent: Int, where: Str) -> List[Str] {
     return [line(indent, `_revl_no_residue(_revl_root, _revl_baseline, _revl_events, ${py_repr(where)})`)]
   }
   if (kind == "assert") { return emit_assert(st, indent, where.concat(": ")) }
-  return [line(indent, `<<UNSUPPORTED-LIFECYCLE-STEP:${kind}>>`)]
+  // issue #3450: a pure statement (`let`, `var`, `if`, `for`, ...) renders as
+  // it does in a plain test body, between the awaited steps around it
+  return fn_stmt(st, indent)
 }
 
 // `_emit_lifecycle_test`: the async driver over a live composition, run with

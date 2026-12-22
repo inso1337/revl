@@ -56,6 +56,28 @@ from .lexer import Token, lex
 # same accepted tree.
 NESTING_LIMIT = 200
 
+# A test-only form written where a test cannot run it, or a test body shaped in
+# a way the runner cannot read (syntax-2.0 §7, §7.1). `revl explain TEST_FORM`
+# answers for it (`diagnostics.OTHER_CODES`).
+TEST_FORM = "TEST_FORM"
+
+#: The sentence each TEST_FORM refusal gives the person who wrote the test,
+#: keyed by which refusal it is. `{name}` is the author's own word.
+TEST_FORM_PLAIN = {
+    "lifecycle-outside": "`{name}` drives running components, so it is written "
+                         "only at the top level of a `lifecycle test` body: "
+                         "move it there.",
+    "return-in-lifecycle": "A `lifecycle test` body has no `return`: delete it, "
+                           "or move the computation into a `fn`.",
+    "return-in-test": "A test passes or fails only by its `assert` lines, so a "
+                      "value it returns is never checked: write `assert` with "
+                      "the condition instead of returning it.",
+}
+
+
+def _test_form_plain(kind: str, name: str) -> str:
+    return TEST_FORM_PLAIN[kind].format(name=name)
+
 # Realm labels become part of capability addresses on some backends. Keep the
 # address grammar deliberately narrower than a general string literal so labels
 # cannot introduce namespace or target-language syntax.
@@ -2771,6 +2793,12 @@ class Parser:
         # same way `load`/`call` are, instead of falling through to the
         # generic "unexpected expression in fn body".
         self._plain_test_depth = 0
+        # issue #3450: depth of `lifecycle test` bodies being parsed. A pure
+        # statement there (`let`, `var`, `if`, `for`, ...) is read by
+        # `fn_stmt`; inside it a lifecycle statement is refused by name, and a
+        # `return` anywhere in the body is refused (the body is a script, not a
+        # function).
+        self._lifecycle_depth = 0
         # issue #1938: the capability resource DIMENSIONS this program declares,
         # token -> {name: kind}. Filled by `_collect_capability_decls` BEFORE the
         # real pass (so a use may precede its declaration) and re-registered,
@@ -8555,20 +8583,26 @@ class Parser:
             raise self.err(tok.line, "a test name cannot be empty")
         self.expect("{")
         body = []
-        if not lifecycle:
+        if lifecycle:
+            self._lifecycle_depth += 1
+        else:
             self._plain_test_depth += 1
         try:
             while True:
                 self._skip_semis()
                 if self.at("}"):
                     break
-                if lifecycle:
+                if lifecycle and self._at_lifecycle_stmt():
                     body.append(self.lifecycle_stmt())
                 else:
+                    # issue #3450: a lifecycle body admits the pure statement
+                    # set next to its own statements (syntax-2.0 §7.1)
                     self._reject_lifecycle_stmt_here()
                     body.append(self.fn_stmt())
         finally:
-            if not lifecycle:
+            if lifecycle:
+                self._lifecycle_depth -= 1
+            else:
                 self._plain_test_depth -= 1
         self.expect("}")
         return TestDecl(name, body, line, lifecycle)
@@ -8580,11 +8614,52 @@ class Parser:
     # `lifecycle test` body reads them as statements.
     _LIFECYCLE_STMT_WORDS = ("load", "unload", "call", "advance")
 
+    def _at_lifecycle_stmt(self) -> bool:
+        """Whether the statement at the cursor, at the top level of a
+        `lifecycle test` body, is a lifecycle statement (issue #3450).
+
+        The lifecycle words (`load`, `unload`, `call`, `advance`, `abort`, the
+        refused `swap`), every `assert`, and a binding whose right side begins
+        with `call` (`let x = call ...`, and the refused `var x = call ...`)
+        are. Anything else is a pure statement and is read by `fn_stmt`."""
+        tok = self.peek()
+        if tok.kind == "ident" and tok.value in self._LIFECYCLE_STMT_WORDS + ("abort", "swap"):
+            return True
+        if tok.kind == "kw" and tok.value == "assert":
+            return True
+        if tok.kind == "kw" and tok.value in ("let", "var"):
+            name, eq, rhs = (self.peek_ahead(1), self.peek_ahead(2), self.peek_ahead(3))
+            # `call` must head `call key.op(...)`: `let z = call + 1` reads a
+            # local named `call`, as the nested check does
+            return (name.kind == "ident" and eq.kind == "="
+                    and rhs.kind == "ident" and rhs.value == "call"
+                    and self.peek_ahead(4).kind == "ident")
+        return False
+
     def _reject_lifecycle_stmt_here(self) -> None:
         """A lifecycle statement inside a plain `test` (or any pure body) is
-        refused by name rather than by a confusing expression-parse error."""
+        refused by name rather than by a confusing expression-parse error.
+
+        Inside a `lifecycle test` body this runs for the pure statements and
+        everything nested in them, so a lifecycle statement inside an `if` or a
+        `for` there is refused too: the composition is driven only from the
+        body's top level (issue #3450)."""
         tok = self.peek()
         nxt = self.peek_ahead(1)
+        in_lifecycle = self._lifecycle_depth > 0
+        if (in_lifecycle and tok.kind == "kw" and tok.value in ("let", "var")
+                and nxt.kind == "ident" and self.peek_ahead(2).kind == "="
+                and self.peek_ahead(3).kind == "ident"
+                and self.peek_ahead(3).value == "call"
+                and self.peek_ahead(4).kind == "ident"):
+            raise self.err(
+                tok.line,
+                f"`{tok.value} {nxt.value} = call` is only allowed at the top level of a "
+                "`lifecycle test` body",
+                hint="the composition is driven only from the body's top level; "
+                     "move the call out of the block (syntax-2.0 §7.1)",
+                code=TEST_FORM,
+                plain=_test_form_plain("lifecycle-outside", "call"))
         word = None
         # `advance` is followed by a duration (`advance 30s`), so its lookahead
         # is an int; the others name a component/key and are followed by an ident.
@@ -8603,11 +8678,21 @@ class Parser:
             word = "assert no_residue"
         if word is None:
             return
+        if in_lifecycle:
+            raise self.err(
+                tok.line,
+                f"`{word}` is only allowed at the top level of a `lifecycle test` body",
+                hint="the composition is driven only from the body's top level; "
+                     f"move the `{word}` out of the block (syntax-2.0 §7.1)",
+                code=TEST_FORM,
+                plain=_test_form_plain("lifecycle-outside", word))
         raise self.err(
             tok.line,
             f"`{word}` is only allowed in a `lifecycle test` body",
             hint='a plain `test` block is pure (syntax-2.0 §7); write `lifecycle test "name" '
                  "{ ... }` to drive a composition (§7.1)",
+            code=TEST_FORM,
+            plain=_test_form_plain("lifecycle-outside", word),
         )
 
     def lifecycle_stmt(self):
@@ -8954,6 +9039,11 @@ class Parser:
         try:
             if self._stmt_nesting > NESTING_LIMIT:
                 raise self._stmt_nesting_too_deep()
+            if self._plain_test_depth > 0 or self._lifecycle_depth > 0:
+                # issue #3450: a statement nested in a test body (an `if`/
+                # `for`/`while` body, a match block arm) is checked as the
+                # body's own statements are, so `load` there is refused by name
+                self._reject_lifecycle_stmt_here()
             return self._fn_stmt()
         finally:
             self._stmt_nesting -= 1
@@ -8999,7 +9089,29 @@ class Parser:
             return LetStmt(name, self.pure_expr(), mutable, tok.line, declared)
         if tok.kind == "kw" and tok.value == "return":
             self.next()
+            if self._lifecycle_depth > 0:
+                # issue #3450: a lifecycle body is a script over a live
+                # composition, not a function; there is nothing to return to
+                raise self.err(
+                    tok.line,
+                    "a `lifecycle test` body has no `return`",
+                    hint="delete it, or move the computation into a `fn` and call "
+                         "that from the test (syntax-2.0 §7.1)",
+                    code=TEST_FORM,
+                    plain=_test_form_plain("return-in-lifecycle", "return"))
             value = None if self.at("}") else self.pure_expr()
+            if value is not None and self._plain_test_depth > 0:
+                # issue #3966: a test fails only when an `assert` fails, so a
+                # returned value (`return false`) is never checked and the test
+                # would pass. A bare `return` still ends a test early.
+                raise self.err(
+                    tok.line,
+                    "a test body cannot return a value",
+                    hint="a test fails only when an `assert` fails, so the returned "
+                         "value is never checked: write `assert <condition>` "
+                         "instead (a bare `return` still ends the test early)",
+                    code=TEST_FORM,
+                    plain=_test_form_plain("return-in-test", "return"))
             return ReturnStmt(value, tok.line)
         if tok.kind == "kw" and tok.value == "if":
             return self.if_stmt()

@@ -6394,8 +6394,11 @@ def _emit_ts_lifecycle_tests(tests: list, types: dict, functions: list,
                 # lives on the frame (a fresh activation builds a fresh one),
                 # so clearing the map is the whole reset.
                 body.append("  await _revl_settle()")
-            else:  # pragma: no cover — the lowerer's lifecycle steps are all above
-                raise EmitError(f"{where}: unknown lifecycle step {kind!r}")
+            else:
+                # issue #3450: a pure statement (`let`, `var`, `if`, `for`,
+                # ...) renders as it does in a plain test body, at the
+                # driver's own depth
+                _v3_stmt(step, ctx, body, 1, test_mode=True)
         # One `extend` per region rather than a statement per emitted line: a
         # lifecycle driver is a small number of regions, and the corpus reaches
         # them through a document with in-file tests (issue #1911's

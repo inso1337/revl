@@ -139,7 +139,7 @@
 
 ["reason", "remaining-branches-handle-null-malformed-unresolved-inferenc", "Remaining branches handle null/malformed/unresolved inference, missing List element/index type, nonreference callees, an unknown left + operand, unknown operators/conditional branches, ambiguous records and unresolved constructors. The late Float % fallback is frontend-rejected; supported Int32 complement and Float arithmetic are covered."]
 
-["function", "remaining-branches-handle-null-malformed-unresolved-inferenc", "infer_type", 9, 9]
+["function", "remaining-branches-handle-null-malformed-unresolved-inferenc", "infer_type", 8, 8]
 
 ["reason", "remaining-branches-mark-a-component-style-call-with", "Remaining branches mark a component-style call with no callee and read the payload type of a user constructor in call shape; the frontend lowers user constructors as `adt`, and a component call only appears in a document already refused by its component marker."]
 

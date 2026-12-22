@@ -546,6 +546,9 @@ def _classify(e: RevlError) -> str:
         return "G1"
     if ("cannot reassign" in m
             or "is already declared in this function" in m
+            # issue #3450: a lifecycle body's one namespace, which the gate
+            # walks with the plain test body's rules
+            or "is already declared in this lifecycle test" in m
             # issue #1813: a module fn and an extern fn of one name
             or ("is already declared as an extern on line " in m)
             or ("is already declared as a function on line " in m)
