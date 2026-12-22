@@ -770,13 +770,13 @@ def test_selfhosted_mangle_covers_both_reserved_sets(emitted, reference):
     reserved = reference._RUST_RESERVED | reference._EMITTER_RESERVED
     for word in sorted(reserved):
         ladder = [word + "_" * depth for depth in range(4)]
-        images = [emitted["mangle"](name) for name in ladder]
+        images = [emitted["rs_mangle"](name) for name in ladder]
         assert images == [name + "_" for name in ladder], word
         assert images == [reference._mangle(name) for name in ladder], word
         assert len(set(images)) == len(ladder), word
         assert not set(images) & reserved, word
     for name in ("value", "value_", "context", "rooted", "_ctx", "_"):
-        assert emitted["mangle"](name) == reference._mangle(name) == name
+        assert emitted["rs_mangle"](name) == reference._mangle(name) == name
 
 
 def test_selfhosted_emitter_reserved_names_at_declarations_and_uses(emitted):

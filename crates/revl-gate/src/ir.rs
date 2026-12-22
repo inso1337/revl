@@ -41,6 +41,7 @@ pub const KNOWN_IR_FIELDS: &[&str] = &[
     "ir_version",
     "manifest",
     "prop_tests",
+    "remote_rows",
     "rows",
     "secrets",
     "services",

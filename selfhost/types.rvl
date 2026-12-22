@@ -57,8 +57,11 @@ fn starts_with(s: Str, p: Str) -> Bool {
   return s.slice(0, p.length()) == p
 }
 
+// Space, tab, LF or CR, the `is_space` set. A plain string has only the
+// `\"` and `\\` escapes, so the earlier `"\t"`, `"\n"` and `"\r"` here were
+// two characters each and never matched a real tab, LF or CR (issue #3434).
 fn is_space_ch(c: Str) -> Bool {
-  return c == " " || c == "\t" || c == "\n" || c == "\r"
+  return c.is_space()
 }
 
 // A single-uppercase test, code-point exact against Python's `str.isupper()`

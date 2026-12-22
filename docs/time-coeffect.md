@@ -126,6 +126,12 @@ drops its body, so `advance` and `pending` cost the same after hundreds of
 swaps as after none. `Clock.firings()` keeps the most recent
 `Clock.FIRINGS_CAP` (1024) firings; it is a test aid, not a history.
 
+The go and rust clocks follow the same contract (issue #3412): they hold a
+timer only while it is live, keep the most recent 1024 firings
+(`RevlClockFiringsCap`, `REVL_CLOCK_FIRINGS_CAP`) and answer the next-due
+question (`RevlClockNextDue() (int64, bool)`, `revl_clock_next_due() ->
+Option<i64>`).
+
 ### The `advance` lifecycle statement (item 102)
 
 Property 3 above is driven by a *host* call to `Clock.advance`. Item 57 left a

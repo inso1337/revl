@@ -213,6 +213,11 @@ def _classify(e: RevlError) -> str:
     this function. Anything still unrecognised is OUT-OF-SLICE."""
     if e.code in ("G4", "A1"):
         return e.code
+    # issue #3439: a type written on an acquisition binding that does not name
+    # what the acquisition makes. The gate spells every sentence byte for byte
+    # (`ea_verdict` in selfhost/lower.rvl), so the code is a claim of agreement.
+    if e.code == "EFFECT_ANNOTATION":
+        return e.code
     m = e.message
     # ---- issues #2224, #2275, #2309, #2334: folded names ------------------
     # Two component names, or two service names, that differ only in letter
@@ -486,6 +491,14 @@ def _classify(e: RevlError) -> str:
             or ("acquire extern `" in m and "must declare `undo`" in m)
             or "cannot declare `undo`" in m):
         return "G4"
+    # issue #2971 / #3613: a `reaches [...]` claim may not omit the extern's own
+    # declared `emission[X]`/`witnessed[X]` scope — the one fact the compiler
+    # holds about an opaque host body. Code-less in the reference
+    # (`_lower_externs`); the gate now spells the sentence byte for byte
+    # (selfhost/lower.rvl's `ext_reach_scope_verdict`), so naming it here turns
+    # a parked divergence into a measured agreement.
+    if "declares a `reaches [...]` that omits" in m:
+        return "G4"
     # ---- the self-host TYPE LAYER (docs/design/457, slice T0; item 429) -----
     # The reference's type layer refuses a program the gate has no phase for, so
     # `admit_src` waves it through. Every such refusal used to fall here to
@@ -561,7 +574,10 @@ def _classify(e: RevlError) -> str:
             # `if`/`while`/`for` body. Code-less; the gate spells it byte for
             # byte (selfhost/lower.rvl's effect-statement section).
             or ("a teardown-registering step (`effect`/`let-effect`/`await`) "
-                "is not allowed inside a provide-method ") in m):
+                "is not allowed inside a provide-method ") in m
+            # issue #3339: the `verified effect` half of the same rule.
+            or ("a `verified effect` is not allowed inside a provide-method "
+                "`if`/`while`/`for` body") in m):
         return "T1"
     if ("is not a case of" in m
             or "record update names" in m
@@ -2903,14 +2919,14 @@ component C requires kv: Kv {
          "      undo store.remove(id)\n"
          "      effect store.insert(id, (store.get(id) ?? []).push(msg))"),
      "G4"),
-    ("g4 2640: a same-key effect nested under if is refused before G4",
+    ("g4 2640: a same-key effect nested under if breaks the append proof",
      _APPEND2640.replace(
          "      effect store.insert(id, (store.get(id) ?? []).push(msg))",
          "      if (msg != \"\") {\n"
          "        effect store.insert(id, [\"between\"]) undo store.remove(id)\n"
          "      }\n"
          "      effect store.insert(id, (store.get(id) ?? []).push(msg))"),
-     "T1"),
+     "G4"),
     ("g4 host acquire in a component-reachable fn body",
      _fixture("g4_fn_body_host_acquire"), "G4"),
     # the same rule at the two positions no checked-in fixture occupies
@@ -7934,6 +7950,33 @@ def test_the_call_and_signature_layer_reaches_a_module_fn_body(admit):
         assert admit(src) == expected, src
 
 
+def test_index_of_takes_an_optional_start_index(admit):
+    """Issue #3512: `indexOf(v, from)` is the one builtin row with an optional
+    trailing argument. The twin admits it on a Str and on a List receiver,
+    refuses a non-Int start index, a Bytes receiver and a third argument, each
+    with the reference's text."""
+    for ok in ('fn f(s: Str, i: Int) -> Int { return s.indexOf(".", i + 1) }\n',
+               "fn f(xs: List[Int], i: Int) -> Int { return xs.indexOf(1, i) }\n",
+               'fn f(s: Str) -> Int { return s.indexOf(".") }\n'):
+        assert _ref(ok) == ("", ""), ok
+        assert admit(ok) == "", ok
+    cases = [
+        ('fn f(s: Str) -> Int { return s.indexOf("a", "b") }\n',
+         "T1|builtin `indexOf` argument expects `Int`, got `Str`"),
+        ("fn f(b: Bytes) -> Int { return b.indexOf(1, 0) }\n",
+         "T1|builtin `indexOf` takes a start index only on a Str or List "
+         "receiver, got `Bytes`"),
+        ('fn f(s: Str) -> Int { return s.indexOf("a", 1, 2) }\n',
+         "TYPE|builtin `indexOf` takes 1 or 2 argument(s), 3 given"),
+        ("fn f(s: Str) -> Int { return s.indexOf() }\n",
+         "TYPE|builtin `indexOf` takes 1 or 2 argument(s), 0 given"),
+    ]
+    for src, expected in cases:
+        ref_tag, ref_msg = _ref(src)
+        assert f"{ref_tag}|{ref_msg}" == expected, f"the probe drifted:\n{src}"
+        assert admit(src) == expected, src
+
+
 def test_a_defaulted_parameter_list_is_marked_sigd_so_its_arity_is_not_counted(admit):
     """A signature carrying a DEFAULT (item 187) builds a `sigd` row and its
     arity window is never counted: a call omitting the default must not be
@@ -9520,6 +9563,337 @@ def test_handoff_typed_map_agrees_3342(admit, case):
     name, src, tag = case
     assert _ref(src)[0] == tag, f"corpus bug: {name}"
     _agree(admit, src)
+
+
+# ---------------------------------------------------------------- issue #3439
+#
+# A type written on an acquisition binding is held to what the acquisition
+# makes (`lower._check_effect_annotation`, `ea_verdict` in the gate). Before
+# the change the reference refused every annotation at parse while the gate
+# typed the binding by it: `: Map` was admitted by the gate and refused by the
+# reference, `: Str` drew a gate T1 on `m.drop()`.
+
+def _ea_counter(bind: str) -> str:
+    return ("service Counter { fn value() -> Int }\n"
+            "component Worker provides counter: Counter {\n"
+            f"  {bind}\n"
+            "  provide counter { fn value() -> Int { return 0 } }\n"
+            "}\n")
+
+
+_EA_SPAWN = ("service Task { fn go() -> Int }\n"
+             "service Sup { fn run() -> Int }\n"
+             "component Worker provides task: Task "
+             "{ provide task { fn go() { return 0 } } }\n")
+_EA_SPAWN_ACT = _EA_SPAWN + (
+    "component Supervisor provides sup: Sup {\n"
+    "  let wANN = effect spawn Worker with { } undo w.dispose()\n"
+    "  provide sup { fn run() { return 0 } }\n"
+    "}\n")
+_EA_SPAWN_METHOD = _EA_SPAWN + (
+    "component Supervisor provides sup: Sup {\n"
+    "  provide sup { fn run() { let wANN = effect spawn Worker with { } "
+    "undo w.dispose()\n"
+    "                           return 0 } }\n"
+    "}\n")
+_EA_SUBSCRIBE = (
+    "service Sink { emission fn write(v: Str) -> Int }\n"
+    "component C requires sink: Sink {\n"
+    "  let src = effect Stream.source() undo src.close()\n"
+    "  let subANN = subscribe src undo sub.close()\n"
+    "  every o in sub { emit sink.write(o) }\n"
+    "}\n")
+_EA_SUBSCRIBE_REQ = (
+    "event Ord(key: id) { id: Str, n: Int }\n"
+    "service Sink { emission fn write(v: Str) -> Int }\n"
+    "component C requires feed: Stream[Ord], other: Stream[Ord], sink: Sink {\n"
+    "  let subANN = subscribe HEAD undo sub.close()\n"
+    "  every o in sub { emit sink.write(o.id) }\n"
+    "}\n")
+_EA_CAS = (
+    "service Shelf { fn put(k: Str, v: Str) -> Bool }\n"
+    "component Store provides sh: Shelf {\n"
+    "  let m = effect Map.new() undo m.drop()\n"
+    "  provide sh { fn put(k, v) {\n"
+    "    let okANN = effect m.insert_if_absent(k, v) undo m.remove(k)\n"
+    "    return ok\n"
+    "  } }\n"
+    "}\n")
+
+_EA_EXTERN = (
+    "type Handle = { fd: Int }\n"
+    "extern acquire fn open_h(n: Int) -> Handle undo release_h(result) "
+    "= @py { return {\"fd\": n} }\n"
+    "extern local fn release_h(h: Handle) -> Unit = @py { return None }\n"
+    "service Counter { fn value() -> Int }\n"
+    "component Worker provides counter: Counter {\n"
+    "  let hANN = effect open_h(1) undo release_h(h)\n"
+    "  provide counter { fn value() -> Int { return 0 } }\n"
+    "}\n")
+
+
+_EA_REQ = (
+    "type S = Str\n"
+    "service Kv { fn get(k: Str) -> RET }\n"
+    "service Counter { fn value() -> Int }\n"
+    "component Worker requires kv: Kv provides counter: Counter {\n"
+    "  let rANN = effect kv.get(\"a\") undo kv.get(\"b\")\n"
+    "  provide counter { fn value() -> Int { return 0 } }\n"
+    "}\n")
+
+
+def _ea(template: str, ann: str) -> str:
+    return template.replace("ANN", ann)
+
+
+_EA = "EFFECT_ANNOTATION"
+_EFFECT_ANNOTATION_3439 = [
+    ("map family", _ea_counter("let m: Map = effect Map.new() undo m.drop()"), ""),
+    ("pool family",
+     _ea_counter('let p: Pool = effect Pool.open("db", 4) undo p.close()'), ""),
+    ("wrong family", _ea_counter("let m: Str = effect Map.new() undo m.drop()"), _EA),
+    ("another host family",
+     _ea_counter('let p: Job = effect Pool.open("db", 4) undo p.close()'), _EA),
+    ("type arguments on a host map",
+     _ea_counter("let m: Map[Str, Int] = effect Map.new() undo m.drop()"), _EA),
+    ("the block form",
+     _ea_counter("let m: Str = effect {\n    let n = 1\n    Map.new()\n"
+                 "  } undo m.drop()"), _EA),
+    ("spawn names the component", _ea(_EA_SPAWN_ACT, ": Worker"), ""),
+    ("spawn wrong family", _ea(_EA_SPAWN_ACT, ": Task"), _EA),
+    ("spawn with type arguments", _ea(_EA_SPAWN_ACT, ": Worker[Int]"), _EA),
+    ("method spawn names the component", _ea(_EA_SPAWN_METHOD, ": Worker"), ""),
+    ("method spawn wrong family", _ea(_EA_SPAWN_METHOD, ": Task"), _EA),
+    ("subscription as a stream", _ea(_EA_SUBSCRIBE, ": Stream"), ""),
+    ("subscription as its internal family", _ea(_EA_SUBSCRIBE, ": Subscription"),
+     _EA),
+    ("subscription with an unknown element",
+     _ea(_EA_SUBSCRIBE, ": Stream[Str, Active]"), _EA),
+    ("required stream, its element",
+     _ea(_EA_SUBSCRIBE_REQ, ": Stream[Ord, Active]").replace("HEAD", "feed.take(5)"), ""),
+    ("required stream through filter, its element",
+     _ea(_EA_SUBSCRIBE_REQ, ": Stream[Ord, Active]")
+     .replace("HEAD", "feed.filter(o => o.n > 1)"), ""),
+    ("required stream, written without spaces",
+     _ea(_EA_SUBSCRIBE_REQ, ": Stream[Ord,Active]").replace("HEAD", "feed.take(5)"), ""),
+    ("required stream, another element",
+     _ea(_EA_SUBSCRIBE_REQ, ": Stream[Str, Active]").replace("HEAD", "feed.take(5)"), _EA),
+    ("required stream, no state index",
+     _ea(_EA_SUBSCRIBE_REQ, ": Stream[Ord]").replace("HEAD", "feed.take(5)"), _EA),
+    ("required stream, internal family",
+     _ea(_EA_SUBSCRIBE_REQ, ": Subscription").replace("HEAD", "feed.take(5)"), _EA),
+    ("required stream through map, element unknown",
+     _ea(_EA_SUBSCRIBE_REQ, ": Stream[Ord, Active]").replace("HEAD", "feed.map(o => o.id)"),
+     _EA),
+    ("compare-and-set result", _ea(_EA_CAS, ": Bool"), ""),
+    ("compare-and-set wrong result", _ea(_EA_CAS, ": Int"), _EA),
+    ("an extern's declared return", _ea(_EA_EXTERN, ": Handle"), ""),
+    ("not an extern's declared return", _ea(_EA_EXTERN, ": Str"), _EA),
+    # the reference compares the annotation with its aliases erased
+    ("an alias of an extern's return",
+     "type H = Handle\n" + _ea(_EA_EXTERN, ": H"), ""),
+    ("an alias of a requirement's return",
+     _ea(_EA_REQ, ": S").replace("RET", "Str"), ""),
+    ("a requirement returning an alias",
+     _ea(_EA_REQ, ": Str").replace("RET", "S"), ""),
+    ("a requirement returning an alias, another type",
+     _ea(_EA_REQ, ": Int").replace("RET", "S"), _EA),
+    # the family is the call's head, whatever the verb
+    ("a job started with a verb off its surface",
+     _ea_counter('let j: Job = effect Job.start("x") undo j.run("y")'), ""),
+]
+
+
+@pytest.mark.parametrize("case", _EFFECT_ANNOTATION_3439,
+                         ids=[n for n, _, _ in _EFFECT_ANNOTATION_3439])
+def test_effect_annotation_agrees_3439(admit, case):
+    name, src, tag = case
+    assert _ref(src)[0] == tag, f"corpus bug: {name}"
+    _agree(admit, src)
+
+
+# ---------------------------------------------------------------- issue #3406
+#
+# Two parse-stage gaps between the gate and the reference. A spec scan over a
+# whole service (or provide block) named the spec refusal even when the reference
+# stopped earlier on an unrelated parse error; and every `extern local` was
+# refused, though the reference admits one.
+
+def _same_parse_refusal(admit, src: str) -> None:
+    """The reference refuses at parse (a code-less error) and the gate answers
+    BAD with the same sentence."""
+    ref_tag, ref_msg = _ref(src)
+    assert ref_tag.startswith("OUT:"), ref_tag
+    assert admit(src) == "BAD|" + ref_msg
+
+
+_SPEC_SVC_OK = ("service Ops {\n  fn a(x: Int) -> Int\n"
+                "  fn f(x: Int) -> Int ensures result == x\n}\n")
+_SPEC_SVC_UNTYPED = ("service Ops {\n  fn a(x Int) -> Int\n"
+                     "  fn f(x: Int) -> Int ensures result == x\n}\n")
+_SPEC_SVC_BAD_RET = ("service Ops {\n  fn a(x: Int) ->\n"
+                     "  fn f(x: Int) -> Int ensures result == x\n}\n")
+_SPEC_PROV = ("service Ops { fn m(x: Int) -> Int }\n"
+              "component C provides ops: Ops { provide ops {\n"
+              "{first}\n"
+              "  fn m(x: Int) -> Int ensures result == x { return x }\n"
+              "} }\n")
+
+
+def test_a_service_spec_is_named_only_when_no_earlier_operation_is_malformed(admit):
+    """The spec message is the reference's FIRST refusal only when every
+    operation before the one carrying `ensures` parses. An earlier operation
+    with an untyped parameter or a broken return type stops the reference there,
+    so the gate must not name the spec; it still refuses the program."""
+    spec = "a spec (`ensures`) is only supported on a top-level `fn`, not on a service operation"
+    ref_tag, ref_msg = _ref(_SPEC_SVC_OK)
+    assert ref_msg == spec, ref_msg
+    _same_parse_refusal(admit, _SPEC_SVC_OK)
+    _same_parse_refusal(
+        admit, "service Ops {\n  fn f(x: Int) -> Int ensures result == x\n}\n")
+    for src in (_SPEC_SVC_UNTYPED, _SPEC_SVC_BAD_RET):
+        ref_msg = _ref(src)[1]
+        assert ref_msg and ref_msg != spec, ref_msg
+        got = admit(src)
+        assert got.startswith("BAD|"), got
+        assert spec not in got, got
+
+
+def test_a_provided_method_spec_is_named_only_when_no_earlier_method_is_malformed(admit):
+    spec = "a spec (`ensures`) is only supported on a top-level `fn`, not on a provided method"
+    ok = _SPEC_PROV.replace("{first}", "  fn m(x: Int) -> Int { return x }")
+    untyped = _SPEC_PROV.replace("{first}", "  fn m(x) { return x }")
+    bad = _SPEC_PROV.replace("{first}", "  fn m(x: ) -> Int { return x }")
+    for src in (ok, untyped):
+        assert _ref(src)[1] == spec
+        _same_parse_refusal(admit, src)
+    ref_msg = _ref(bad)[1]
+    assert ref_msg and ref_msg != spec, ref_msg
+    got = admit(bad)
+    assert got.startswith("BAD|") and spec not in got, got
+
+
+_LOCAL = 'extern local fn record(p: Str) -> Unit = @py { return None }\n'
+_LOCAL_SETTLED = ('extern pure fn settled() -> Unit = @py { return None }\n')
+_LOCAL_JOURNAL = ('service Journal { fn append(n: Str) -> Unit }\n'
+                  'component W provides j: Journal {\n'
+                  '  provide j { fn append(n) = record("r") }\n}\n')
+
+_LOCAL_ADMITTED = [
+    ("a local extern alone", _LOCAL),
+    ("an async local extern",
+     'extern local async fn record(p: Str) -> Unit = @py { return None }\n'),
+    ("an async local extern called from a fn",
+     'extern local async fn record(p: Str) -> Unit = @py { return None }\n'
+     "fn go(x: Str) -> Unit { return record(x) }\n"),
+    ("a fn calling it", _LOCAL + "fn go(x: Str) -> Unit { return record(x) }\n"),
+    ("a provide method calling it", _LOCAL + _LOCAL_JOURNAL),
+    ("a cached pure fn that does not reach it",
+     _LOCAL + "fn go(x: Str) -> Int cache pure { return 1 }\n"),
+    ("`local` as an ordinary name",
+     "fn local(x: Int) -> Int { return x }\n"
+     "fn g() -> Int { let local = 1\n return local }\n"),
+]
+
+
+@pytest.mark.parametrize("name,src", _LOCAL_ADMITTED,
+                         ids=[n for n, _ in _LOCAL_ADMITTED])
+def test_an_extern_local_is_admitted_as_the_reference_admits_it(admit, name, src):
+    assert _ref(src) == ("", ""), name
+    assert admit(src) == "", name
+
+
+_LOCAL_REFUSED = [
+    ("undo", _LOCAL_SETTLED
+     + 'extern local fn record(p: Str) -> Unit undo settled()'
+       ' = @py { return None }\n'),
+    ("compensate", _LOCAL_SETTLED
+     + 'extern local fn record(p: Str) -> Unit compensate settled()'
+       ' = @py { return None }\n'),
+    ("an effect of its plain call with no undo",
+     _LOCAL + "service Journal { fn append(n: Str) -> Int }\n"
+     "component W provides j: Journal {\n"
+     '  provide j { fn append(n) { effect record("r")\n return 1 } }\n}\n'),
+    ("a cached pure fn reaching an async one",
+     'extern local async fn record(p: Str) -> Unit = @py { return None }\n'
+     "fn go(x: Str) -> Unit cache pure { return record(x) }\n"),
+    ("an undo-less effect of an async one",
+     'extern local async fn record(p: Str) -> Unit = @py { return None }\n'
+     "service Journal { fn append(n: Str) -> Int }\n"
+     "component W provides j: Journal {\n"
+     '  provide j { fn append(n) { effect record("r")\n return 1 } }\n}\n'),
+    ("a call with the wrong argument type",
+     _LOCAL + "fn go() -> Unit { return record(1) }\n"),
+    ("a call whose result is read as an Int",
+     _LOCAL + 'fn go() -> Int { return record("x") }\n'),
+    ("a cached pure fn reaching it as a value",
+     _LOCAL + "fn go(x: Str) -> Int cache pure { let f = record\n return 1 }\n"),
+    ("a cached pure fn reaching it directly",
+     _LOCAL + "fn go(x: Str) -> Unit cache pure { record(x) }\n"),
+    ("a cached pure fn reaching it through a helper",
+     _LOCAL + "fn g(x: Str) -> Unit { record(x) }\n"
+     "fn go(x: Str) -> Unit cache pure { g(x) }\n"),
+]
+
+
+@pytest.mark.parametrize("name,src", _LOCAL_REFUSED,
+                         ids=[n for n, _ in _LOCAL_REFUSED])
+def test_an_extern_local_refusal_agrees_with_the_reference(admit, name, src):
+    assert _ref(src)[0] != "", name
+    _agree(admit, src)
+
+
+def test_a_spec_on_a_local_extern_is_named_as_on_any_extern(admit):
+    _same_parse_refusal(admit, "extern local fn record(p: Str) -> Unit ensures true\n")
+
+
+@pytest.mark.parametrize("tail", [
+    "-> Unit requires approval",
+    "-> Unit cache pure",
+])
+def test_a_local_extern_header_clause_the_reference_refuses_stays_refused(admit, tail):
+    src = f"extern local fn record(p: Str) {tail} = @py {{ return None }}\n"
+    assert _ref(src)[0] != ""
+    assert admit(src) != ""
+
+
+@pytest.mark.parametrize("modifier", ["deferred", "idempotent", "[fs]"])
+def test_a_local_extern_with_a_modifier_the_reference_refuses_stays_refused(admit, modifier):
+    """The reference refuses `deferred`, `idempotent` and a capability scope on
+    a `local` extern. The gate does not judge those blocks, so it keeps refusing
+    the declaration at the parse rather than admit what the reference refuses."""
+    sep = "" if modifier.startswith("[") else " "
+    src = (f"extern local{sep}{modifier} fn record(p: Str) -> Unit"
+           " = @py { return None }\n")
+    assert _ref(src)[0] != ""
+    assert admit(src) != ""
+
+
+def test_a_reach_that_omits_the_scope_is_a_known_open_gate_gap(admit):
+    """Issue #3613 (the reference's #2971, PR #3329): a `reaches [...]` clause
+    that omits the extern's own declared `emission[X]`/`witnessed[X]` scope
+    narrows the declaration against itself — the unsound direction — and the
+    reference refuses it with `cap_order.covers_set` naming the omitted scope.
+    The gate now runs the same fold (`cap_covers_set`) and spells the same
+    sentence, so this formerly open gate gap agrees; the covering spellings
+    (`reaches [fs, net]`, `reaches [*]`, no clause at all) stay admitted on both
+    sides."""
+    refused = [
+        'extern emission[fs] fn w(p: Str) -> Int reaches [net] = @py { return 1 }\n',
+        'extern witnessed[fs] fn s(p: Str) -> Int reaches [net] = @py { return 1 }\n',
+        'extern emission[fs] fn w(p: Str) -> Int reaches [] = @py { return 1 }\n',
+    ]
+    for src in refused:
+        assert _ref(src)[0] == "G4", src
+        _agree(admit, src)
+    admitted = [
+        'extern emission[fs] fn w(p: Str) -> Int reaches [fs, net] = @py { return 1 }\n',
+        'extern emission[fs] fn w(p: Str) -> Int reaches [*] = @py { return 1 }\n',
+        'extern emission[fs] fn w(p: Str) -> Int = @py { return 1 }\n',
+    ]
+    for src in admitted:
+        assert _ref(src) == ("", ""), src
+        _agree(admit, src)
 
 
 _PUT_W = ("type E = { code: Str }\n"

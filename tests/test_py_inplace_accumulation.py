@@ -1,11 +1,11 @@
 """In-place accumulation on the cordis-py tier (roadmap item 436 F1).
 
-`xs.push(v)` renders `(xs + [v])`, a whole copy of the receiver, so the
+`xs.push(v)` renders `_revl_push(xs, v)`, a whole copy of the receiver, so the
 ordinary `var out = []; for (..) { out = out.push(..) }` loop is EMITTED
 O(n^2) where the developer wrote O(n). `stdlib/list.rvl` writes `list_map`,
 `list_filter` and `list_dedup` as push loops, so the defect is on `xs.map(f)`
 and not only on hand-written loops. It is invisible to an opcode or profile
-counter: `xs + [v]` is one bytecode instruction that copies `len(xs)` pointers
+counter: `_revl_push(xs, v)` still copies `len(xs)` pointers (issue #3426 adds the bound check)
 in C, and the audit measured the loop at 0.96x in ops against 500x in elements
 copied.
 
@@ -77,7 +77,7 @@ fn build(n: Int) -> List[Int] {
 def test_push_loop_becomes_append():
     src = emit_py(BUILD)
     assert "out.append(i)" in src
-    assert "(out + [i])" not in src
+    assert "_revl_push(out, i)" not in src
     assert run(BUILD)["build"](4) == [0, 1, 2, 3]
 
 
@@ -128,7 +128,7 @@ fn doubled(xs: List[Int]) -> List[Int] { return xs.map(x => x * 2) }
 """
     src = emit_py(source)
     assert "out.append(f(x))" in src
-    assert "(out + [" not in src
+    assert "_revl_push(out, " not in src
     assert run(source)["doubled"]([1, 2, 3]) == [2, 4, 6]
 
 
@@ -251,7 +251,7 @@ def test_escaping_accumulator_keeps_the_copy(name, source, call, want):
     # the same body may legitimately still be rewritten
     src = emit_py(source)
     assert "out.append(" not in src, f"{name}: the accumulator escapes, so the copy must stay"
-    assert "(out + [i])" in src
+    assert "_revl_push(out, i)" in src
     assert run(source)[name](*call) == want
 
 
@@ -279,7 +279,7 @@ fn observed(n: Int) -> Int {
 """
     src = emit_py(source)
     assert "out.append(i)" in src
-    assert "(out + [i])" not in src
+    assert "_revl_push(out, i)" not in src
     assert run(source)["observed"](4) == 10
 
 
@@ -303,7 +303,7 @@ fn observed(n: Int) -> Int {
 """
     src = emit_py(source)
     assert "out.append(i)" not in src
-    assert "(out + [i])" in src
+    assert "_revl_push(out, i)" in src
     assert run(source)["observed"](4) == 4
 
 
@@ -324,7 +324,7 @@ fn observed(n: Int) -> Int {
 """
     src = emit_py(source)
     assert "out.append(i)" not in src
-    assert "(out + [i])" in src
+    assert "_revl_push(out, i)" in src
 
 
 def test_a_local_shadowing_an_unimported_fn_name_gets_no_summary(tmp_path):
@@ -362,7 +362,7 @@ fn shadowed(g: (List[Int]) -> Int, n: Int) -> List[Int] {
     assert "out.append(i)" not in src, (
         "`helper` names the local `g` here, so the module fn's summary must "
         "not apply")
-    assert "(out + [i])" in src
+    assert "_revl_push(out, i)" in src
 
     # and the value: a `g` that KEEPS what it is handed must not watch the list
     # it kept grow under it
@@ -404,7 +404,7 @@ fn selfiter(n: Int) -> Int {
 }
 """
     src = emit_py(source)
-    assert "(out + [x])" in src, "the push inside the loop must keep the copy"
+    assert "_revl_push(out, x)" in src, "the push inside the loop must keep the copy"
     assert run(source)["selfiter"](3) == 3
 
 
@@ -461,7 +461,7 @@ fn insert_all(xs: List[Int]) -> List[Int] {
 
 
 def test_the_copying_form_rebirths_the_local():
-    """A write the analysis refuses emits `out = out + [v]`, which rebinds the
+    """A write the analysis refuses emits `out = _revl_push(out, v)`, which rebinds the
     name to a BRAND-NEW container — so the name owns that outright and the next
     write may be in place. Either form leaves the local owned afterwards, which
     is what makes the per-write question well-founded."""
@@ -480,7 +480,7 @@ fn twice(n: Int) -> Int {
 }
 """
     src = emit_py(source)
-    assert "(out + [i])" in src, "the write after the escape must copy"
+    assert "_revl_push(out, i)" in src, "the write after the escape must copy"
     assert "out.append(" in src, "the write after the copy owns it"
     # keep[1] is the 2-element snapshot taken at i == 1; out ends with 6
     assert run(source)["twice"](3) == 2 + 6

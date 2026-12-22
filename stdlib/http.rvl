@@ -53,14 +53,21 @@
 // every declaration here is PURE revl — records, variants, `match`, and the
 // base List surface — with no `@py` block, so there is nothing to defer per
 // tier: the module compiles and runs identically on every backend the moment it
-// emits variants and the base builtins. The py tier is executed by the test
-// suite (tests/test_http_stdlib.py); the other tiers inherit for free.
+// emits variants and the base builtins. The one host-bodied piece is
+// `empty_body`, which `request` needs for its empty `Bytes` body (revl has no
+// Bytes literal) and which carries a body for all six tiers. The py tier is executed by the test
+// suite (tests/test_http_stdlib.py).
 //
 // Import with a named `use`:
 //
 //     use "stdlib/http.rvl" { Request, Response, Outcome, Body, Method,
 //                             ok_text, not_found, handled, not_handled,
 //                             status_of }
+//
+// A routed operation that takes a `Request` reads its body as the raw bytes the
+// client sent (`req.body: Bytes`), and as text with `req.body.text()` (UTF-8,
+// each ill-formed sequence one U+FFFD). An operation that answers bytes with its
+// own content type returns a `RawResponse` (issue #3540).
 
 // ---------------------------------------------------------------- method
 
@@ -136,12 +143,16 @@ pub type Body =
 
 // The handler-facing request, tracking `@cordisjs/server`'s `Request`
 // (body.ts): `method`, `path`, `headers`. `method` is the typed `Method` rather
-// than Cordis's `Str`; `body` is the typed `Body` rather than a stream.
+// than Cordis's `Str`. `body` is the bytes the client sent, untouched: a
+// multipart upload or a WAV reaches the handler whole, and `req.body.text()`
+// reads a text body (issue #3540). An empty body has length 0. It is not the
+// typed `Body` a response carries, because the face cannot know what kind of
+// payload a client meant, only which bytes arrived.
 pub type Request = {
   method: Method,
   path: Str,
   headers: List[Header],
-  body: Body,
+  body: Bytes,
 }
 
 // ---------------------------------------------------------------- response
@@ -157,6 +168,18 @@ pub type Response = {
   status_text: Str,
   headers: List[Header],
   body: Body,
+}
+
+// A response the handler writes byte for byte (issue #3540): the body is
+// `Bytes`, and the `content-type` among `headers` is the one the client sees
+// (`application/octet-stream` when the handler names none). A routed
+// operation returning `RawResponse` answers an audio file, an image or any
+// other payload that is not text.
+pub type RawResponse = {
+  status: Int,
+  status_text: Str,
+  headers: List[Header],
+  body: Bytes,
 }
 
 // ---------------------------------------------------------------- outcome
@@ -215,10 +238,23 @@ pub fn header(name: Str, value: Str) -> Header {
   return { name: name, value: value }
 }
 
+// The empty Bytes, on every tier. revl has no Bytes literal, and the builtins
+// that make one (`Str.bytes()`) lower on py and ts only, so a builder this
+// module used would stop every program importing it from emitting on the other
+// four tiers. One obvious spelling per host instead.
+extern pure fn empty_body() -> Bytes =
+  @py { return b"" }
+  = @ts { return new Uint8Array(0); }
+  = @rs { Vec::new() }
+  = @go { return []byte{} }
+  = @java { return new byte[0]; }
+  = @wasm { (call $alloc_str (i32.const 0)) }
+
 // A bare request: no headers, empty body. Add headers/body by rebuilding the
-// record (revl records are immutable), exactly as `response` is specialised.
+// record (revl records are immutable), exactly as `response` is specialised; a
+// text body is `"...".bytes()` on the tiers that carry it (py, ts).
 pub fn request(method: Method, path: Str) -> Request {
-  return { method: method, path: path, headers: [], body: Empty }
+  return { method: method, path: path, headers: [], body: empty_body() }
 }
 
 // A response with an explicit status, reason phrase and body (the general
@@ -249,6 +285,20 @@ pub fn ok_json(payload: Str) -> Response {
 // and which Cordis collapses into a single fallback status.
 pub fn not_found() -> Response {
   return { status: 404, status_text: "Not Found", headers: [], body: Empty }
+}
+
+// A 200 answering `body` byte for byte under the handler's own content type,
+// e.g. `ok_bytes("audio/wav", wav)`.
+pub fn ok_bytes(content_type: Str, body: Bytes) -> RawResponse {
+  return { status: 200, status_text: "OK",
+           headers: [header("content-type", content_type)], body: body }
+}
+
+// A raw response with an explicit status and reason phrase.
+pub fn raw_response(status: Int, status_text: Str, content_type: Str,
+                    body: Bytes) -> RawResponse {
+  return { status: status, status_text: status_text,
+           headers: [header("content-type", content_type)], body: body }
 }
 
 pub fn handled(r: Response) -> Outcome { return Handled(r) }

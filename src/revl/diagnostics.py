@@ -15,7 +15,7 @@ from __future__ import annotations
 import os
 import re
 
-from .errors import RevlError
+from .errors import RevlError, capped
 from ._paths import relpath_or_abs
 
 # guarantee/amendment tag embedded in the message, e.g. "... (G4)"
@@ -397,6 +397,22 @@ OTHER_CODES = {
         "fix": "swap a successor that keeps the served surface (operation "
                "bodies may change), or restart `revl serve` to serve the new "
                "surface",
+    },
+    # ---- the compiler's verdicts about a written type
+    "EFFECT_ANNOTATION": {
+        "category": "annotation",
+        "guarantee": "a type written on a name is checked, never taken on "
+                     "trust",
+        "meaning": "a type was written on a name bound by `effect` or "
+                   "`subscribe`, and it does not name what the acquisition "
+                   "makes: a host family (`Map`, `Pool`, `Job`, `Stream`), "
+                   "`Stream` or `Stream[T, Active]` for a `subscribe`, or the "
+                   "component a `spawn` instantiates. A host family carries no "
+                   "type arguments, so `Map[Str, Int]` on `Map.new()` is "
+                   "refused rather than read as a typed map (issue #3439)",
+        "fix": "write the type the message names (`let m: Map = effect "
+               "Map.new() undo m.drop()`), or leave the type off: the name "
+               "takes its type from what the acquisition makes",
     },
     # ---- the HTTP face's routed error bodies
     "method": {
@@ -846,7 +862,15 @@ def report(error: RevlError, *, sources: dict[str, str] | None = None,
     """
     errors = getattr(error, "errors", None) or [error]
     records = [classify(e) for e in errors]
-    payload = {"ok": False, "diagnostics": records}
+    # issue #3969: the structured list is the text's list, cut at the same cap
+    # and with the same count of what was left out (`more`, absent when the
+    # list is complete, so a short report keeps its shape). The repair and the
+    # fix baseline below read the whole list: a candidate's re-check returns
+    # every refusal, so a baseline cut short would read the rest as new ones.
+    shown, more = capped(records)
+    payload = {"ok": False, "diagnostics": shown}
+    if more:
+        payload["more"] = more
     for one in errors:
         repair = getattr(one, "repair", None)
         if repair is not None:

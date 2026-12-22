@@ -39,6 +39,14 @@ fn append(s: Str) -> Str {
 fn literal_find(s: Str, xs: List[Str]) -> Int {
   return s.indexOf("é") + xs.indexOf("é")
 }
+// issue #3512: `indexOf(v, from)`; `from` is an `i64` by value, the needle a
+// `&str` (a literal or a borrow) on a Str and `&String` on a List.
+fn find_from(s: Str, needle: Str, from: Int) -> Int {
+  return s.indexOf(needle, from) + s.indexOf("é", from + 1)
+}
+fn list_find_from(xs: List[Str], needle: Str, from: Int) -> Int {
+  return xs.indexOf(needle, from) + xs.indexOf("é", 0 - 1)
+}
 fn calls(s: Str) -> Int {
   let local = "é"
   return forward(s) + forward(local) + forward("ß") + forward(show("é"))
