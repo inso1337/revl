@@ -70,6 +70,9 @@
   "export_area": [
    "tests/test_selfhost_export_area.py"
   ],
+  "gen_types": [
+   "tests/test_selfhost_gen_types.py"
+  ],
   "host_body": [
    "tests/test_selfhost_host_body.py"
   ],
@@ -86,8 +89,14 @@
   "parser": [
    "tests/test_selfhost_parser.py"
   ],
+  "py_text": [
+   "tests/test_selfhost_py_text.py"
+  ],
   "schema": [
    "tests/test_selfhost_schema.py"
+  ],
+  "sourcemap": [
+   "tests/test_selfhost_sourcemap.py"
   ],
   "types": [
    "tests/test_selfhost_types.py"

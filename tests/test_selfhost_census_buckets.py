@@ -73,6 +73,7 @@ BUCKETS = {
     "emit_wasm.rvl": ["refuse-out-of-slice/BAD"],
     "emit_wasm_canonical.rvl": ["refuse-out-of-slice/BAD"],
     "export_area.rvl": ["no-objection-out-of-slice"],
+    "gen_types.rvl": ["refuse-out-of-slice/BAD"],
     # The printable table (`nonprintable_ranges`) is 1424 integers in one list
     # literal, over the frontier scan's bound of 1024 items at one level.
     "hostref.rvl": ["frontier-declined"],
@@ -80,7 +81,9 @@ BUCKETS = {
     "lexer.rvl": ["agree-admit"],
     "lower.rvl": ["frontier-declined"],
     "parser.rvl": ["no-objection-out-of-slice"],
+    "py_text.rvl": ["refuse-out-of-slice/BAD"],
     "schema.rvl": ["refuse-out-of-slice/BAD"],
+    "sourcemap.rvl": ["refuse-out-of-slice/BAD"],
     "types.rvl": ["no-objection-out-of-slice"],
     "unit_cache.rvl": ["refuse-out-of-slice/BAD"],
 }
