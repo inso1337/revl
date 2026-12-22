@@ -1401,6 +1401,8 @@
    "stdlib/result.rvl",
    "stdlib/socket.rvl",
    "stdlib/wire.rvl",
+   "tests/fixtures/effect_annotation/host_family_mismatch.rvl",
+   "tests/fixtures/effect_annotation/spawn_family_mismatch.rvl",
    "tests/fixtures/effect_statement_rules/g4_witnessed_site_undo_in_arm.rvl",
    "tests/fixtures/effect_statement_rules/ok_effect_in_method_else.rvl",
    "tests/fixtures/effect_statement_rules/ok_effect_in_method_if.rvl",
