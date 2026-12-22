@@ -383,7 +383,7 @@ def _env_contract_problem(ir: dict, env: dict, config: dict) -> str | None:
         problems.append(
             f"{name} is the boot component: its values arrive through --env, not --config"
         )
-    problems.extend(_contract_violations(boot, env))
+    problems.extend(_contract_violations(boot, env, ir.get("types")))
     if not problems:
         return None
     rendered = "\n".join(f"  - {entry}" for entry in problems)
@@ -395,7 +395,8 @@ def _env_contract_problem(ir: dict, env: dict, config: dict) -> str | None:
     )
 
 
-def _contract_violations(boot: dict, env: dict) -> list[str]:
+def _contract_violations(boot: dict, env: dict,
+                         types: dict | None = None) -> list[str]:
     """Rules 2 and 4 over one name->value map: an undeclared key, a value of the
     wrong declared type, and a value outside its declared bound.
 
@@ -405,6 +406,8 @@ def _contract_violations(boot: dict, env: dict) -> list[str]:
     MCP `revl_load` seam has a single config channel, so a boot component's entry
     there IS the environment injection and is checked with exactly these rules
     (`revl.mcp.session.Session._enforce_environment_contract`)."""
+    from .composition import INT_RANGE_TEXT, int_range_escape  # noqa: PLC0415
+
     fields = {f["name"]: f for f in (boot.get("config") or [])}
     problems: list[str] = []
     name = boot["name"]
@@ -428,6 +431,15 @@ def _contract_violations(boot: dict, env: dict) -> list[str]:
                          or (field.get("type") != "Bool" and isinstance(value, bool))):
             problems.append(
                 f'"{key}" is declared {field.get("type")} and the injected value is not'
+            )
+            continue
+        # issue #4034: `Int` is 64-bit on every tier, at any depth of the value
+        where = int_range_escape(value, field.get("type"), key, types)
+        if where is not None:
+            at = "is" if where == key else f"holds an Int at `{where}`"
+            problems.append(
+                f'"{key}" is declared {field.get("type")} and the injected value '
+                f"{at} outside {INT_RANGE_TEXT}"
             )
             continue
         bound = field.get("bound")
