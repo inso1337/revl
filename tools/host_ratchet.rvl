@@ -16,8 +16,8 @@
 // every two parallel PRs. tools/host_floor.json holds globs only.
 //
 // What is counted, on tracked files:
-//   * lines of host-language files: a `host_suffixes` suffix, or no
-//     extension and a `#!` first line. Each file is in one class: generated,
+//   * lines of host-language files: a `host_suffixes` suffix, or any file
+//     whose first line is a `#!`. Each file is in one class: generated,
 //     vendored, floor-test, floor, oracle, reference, or debt (the default),
 //     first matching class wins;
 //   * host code inside extern bodies in `.rvl` files (`= @py { ... }` and the
@@ -119,23 +119,16 @@ fn listed_exactly(globs: List[Str], path: Str) -> Bool {
   return false
 }
 
-fn basename(path: Str) -> Str = path.slice(last_index_of(path, "/") + 1, path.length())
-
-// No dot in the file name (a leading dot alone does not count as one).
-fn extensionless(path: Str) -> Bool {
-  let b = basename(path)
-  return b.slice(1, b.length()).indexOf(".") == 0 - 1
-}
 
 pub fn has_host_suffix(f: Floor, path: Str) -> Bool {
   for (sfx of f.host_suffixes) { if (path.endsWith(sfx)) { return true } }
   return false
 }
 
-// A host file by name alone, or an extensionless script by its first line.
+// A host file by its suffix, or any file whose first line is a `#!`.
 pub fn is_host_text(f: Floor, path: Str, text: Str) -> Bool {
   if (path.endsWith(".rvl")) { return false }
-  return has_host_suffix(f, path) || (extensionless(path) && text.startsWith("#!"))
+  return has_host_suffix(f, path) || text.startsWith("#!")
 }
 
 // The class of a path; first match wins, in this order.
@@ -297,7 +290,7 @@ fn facts_of(f: Floor, m: Map[Str, Facts], c: Change) -> Facts {
     Some(v) => v,
     None => { base_host: c.status != "A" && is_host_text(f, base_path(c), ""),
               head_host: c.status != "D" && is_host_text(f, c.path, ""),
-              base_lines: 0, head_lines: 0, base_ext: zero(), head_ext: zero() },
+              base_lines: c.removed, head_lines: c.added, base_ext: zero(), head_ext: zero() },
   }
 }
 
@@ -374,9 +367,11 @@ fn arrives(f: Floor, c: Change, x: Facts) -> Bool {
   return c.status == "R" && class_of(f, c.old) != class_of(f, c.path)
 }
 
+// A new generated, floor or oracle file is listed by its exact path: a glob
+// classes the files that exist, it does not admit new ones.
 fn new_path_allowed(f: Floor, path: Str) -> Bool {
   let cls = class_of(f, path)
-  if (cls == "generated") { return true }
+  if (cls == "generated") { return listed_exactly(f.generated, path) }
   if (cls == "floor") { return listed_exactly(f.floor, path) }
   if (cls == "oracle") { return listed_exactly(f.oracle, path) }
   return false
@@ -506,14 +501,14 @@ fn script_paths(shebangs: Str) -> Map[Str, Bool] {
 }
 
 // Totals per class at one commit, from `git grep -I -c ""` and the shebang
-// listing for extensionless scripts.
+// listing (a `#!` on line 1 makes any file a host file).
 pub fn totals(f: Floor, grep_c: Str, shebangs: Str) -> Str {
   let scripts = script_paths(shebangs)
   var files: Map[Str, Int] = Map.empty()
   var lines: Map[Str, Int] = Map.empty()
   for (ln of grep_c.split(nl())) {
     let path = grep_path(ln)
-    let host = has_host_suffix(f, path) || (extensionless(path) && scripts.has(path))
+    let host = has_host_suffix(f, path) || scripts.has(path)
     if (path != "" && host && !path.endsWith(".rvl")) {
       let cls = class_of(f, path)
       files = files.set(cls, get0(files, cls) + 1)
@@ -535,11 +530,11 @@ fn get0(m: Map[Str, Int], k: Str) -> Int {
   }
 }
 
-// Which changes need their contents read: renames, `.rvl` files and
-// extensionless files (a shebang decides whether they are host files).
-pub fn needs_text(c: Change) -> Bool {
+// Which changes need their contents read: renames, `.rvl` files, and any
+// file without a host suffix (a `#!` first line makes it a host file).
+pub fn needs_text(f: Floor, c: Change) -> Bool {
   return c.status == "R" || c.path.endsWith(".rvl") || c.old.endsWith(".rvl")
-    || extensionless(c.path)
+    || !has_host_suffix(f, c.path)
 }
 
 pub fn facts_from(f: Floor, c: Change, base_text: Str, head_text: Str) -> Facts {
@@ -562,7 +557,8 @@ fn tiny_floor() -> Floor {
            floor_test: ["backends/go/placement_runner/**/*_test.go"],
            oracle: ["tests/test_selfhost_*.py"],
            reference: ["src/revl/lexer.py"],
-           generated: ["backends/*/golden/**", "backends/go/scenarios/emitted/**"],
+           generated: ["backends/*/golden/**", "backends/go/scenarios/emitted/**",
+                       "tree-sitter-revl/src/tree_sitter/*.h"],
            vendored: ["forks/**", "**/node_modules/**"],
            test_inputs: ["tests/fixtures/**", "**/testdata/**", "backends/*/scenarios/**"],
            twins: [{ host: "src/revl/lexer.py", rvl: "selfhost/lexer.rvl" }] }
@@ -631,16 +627,39 @@ test "generated globs are anchored to the real directories" {
   assert class_of(f, "tools/golden/run.py") == "debt"
 }
 
-test "host files: wider suffixes, extensionless scripts by shebang" {
+test "host files: wider suffixes, any file by its shebang" {
   let f = tiny_floor()
   assert is_host_text(f, "a/b.cjs", "")
   assert is_host_text(f, "a/b.tsx", "")
   assert is_host_text(f, "a/b.pyi", "")
   assert is_host_text(f, "tools/run", "#!/usr/bin/env python3")
+  assert is_host_text(f, "tools/newtool.command", "#!/bin/sh")
+  assert is_host_text(f, "tools/newtool.in", "#!/usr/bin/env python3")
   assert !is_host_text(f, "tools/README", "plain text")
   assert !is_host_text(f, "stdlib/x.rvl", "#!x")
   let cs = [add("tools/run", 2)]
   assert !ok_of(cs, with_texts(cs, 0, "", lines_of(2, "#!/bin/sh")))
+  let cmd = [add("tools/newtool.command", 2)]
+  assert !ok_of(cmd, with_texts(cmd, 0, "", lines_of(2, "#!/bin/sh")))
+  assert needs_text(f, add("tools/newtool.in", 2))
+  assert !needs_text(f, add("tools/new.py", 2))
+}
+
+test "an added file counts its lines, a deleted one counts its removal" {
+  let added = judge(tiny_floor(), [add("backends/python/revl_listed.py", 60)], no_facts())
+  var floor_added = 0
+  for (r of added.rows) { if (r.cls == "floor") { floor_added += r.added } }
+  assert floor_added == 60
+  assert !added.ok
+  let gone = judge(tiny_floor(), [ch("D", "", "src/revl/_childproc.py", 0, 66)], no_facts())
+  assert gone.ok
+  assert gone.notes[0] == "debt host lines went down by 66"
+  assert !ok_of([add("a/b.cjs", 60), add("a/c.tsx", 60), add("a/d.pyi", 60)], no_facts())
+}
+
+test "a new generated file must be listed by exact path" {
+  assert !ok_of([add("backends/python/golden/helper.py", 3)], no_facts())
+  assert class_of(tiny_floor(), "tree-sitter-revl/src/tree_sitter/helper.py") == "debt"
 }
 
 test "a raised debt count fails" {
@@ -807,7 +826,7 @@ test "the tree keeps host lines from rising against its merge base" {
                               git_out(["diff", "-z", "-M", "--numstat", base, head]))
   var facts: Map[Str, Facts] = Map.empty()
   for (c of changes) {
-    if (needs_text(c)) {
+    if (needs_text(floor, c)) {
       let bt = (c.status == "A") ? "" : git_out(["show", `${base}:${base_path(c)}`])
       let ht = (c.status == "D") ? "" : git_out(["show", `${head}:${c.path}`])
       facts = facts.set(c.path, facts_from(floor, c, bt, ht))

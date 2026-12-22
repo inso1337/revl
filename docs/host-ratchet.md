@@ -21,8 +21,8 @@ removed" and ".rvl lines added" from that block in the PR description.
 
 A tracked file with one of the `host_suffixes` in `tools/host_floor.json`
 (Python, TypeScript and JavaScript in all their module flavours, Go, Rust,
-Java, shell and a few more), or an extensionless file whose first line is a
-`#!`. A host path may not be a symbolic link.
+Java, shell and a few more), or any file whose first line is a `#!`,
+whatever its extension. A host path may not be a symbolic link.
 
 ## Classes
 
@@ -41,8 +41,8 @@ that matches, in this order:
 
 New files and moves:
 
-- A new host file is refused unless it is generated, or a floor or oracle
-  file listed in `tools/host_floor.json` by its exact path. A glob classes
+- A new host file is refused unless it is a generated, floor or oracle file
+  listed in `tools/host_floor.json` by its exact path. A glob classes
   files that already exist; it does not admit new ones.
 - A rename that keeps a file's class is not a new file. A rename that moves a
   debt file into any other class is refused: debt leaves by being ported.

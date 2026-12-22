@@ -6,7 +6,7 @@
     "floor_test, floor, oracle, reference; anything else is debt.",
     "floor: what emitted programs import at run time and the engines behind",
     "stdlib extern bodies. It may not grow unless the same change removes at",
-    "least as many debt lines. A NEW floor or oracle file must be listed here",
+    "least as many debt lines. A NEW generated, floor or oracle file must be listed here",
     "by its exact path; a glob only classes files that already exist. Each",
     "tier glob names that tier's suffix. Adding an entry is a design change:",
     "state why the file cannot be revl in the PR body.",
@@ -78,7 +78,7 @@
     "backends/go/scenarios/emitted/**",
     "bench/codegen/*/emitted/**",
     "tree-sitter-revl/src/parser.c",
-    "tree-sitter-revl/src/tree_sitter/**"
+    "tree-sitter-revl/src/tree_sitter/*.h"
   ],
   "vendored": [
     "forks/**",
