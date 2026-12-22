@@ -1,0 +1,160 @@
+// The revl stdlib COMPRESS module (issue #4026).
+//
+// A zip archive (and so a docx or xlsx file) is a layout of headers, offsets
+// and little-endian fields around members that are DEFLATE-compressed and
+// CRC-32-checksummed. `stdlib/bytes.rvl` already builds the layout from
+// numbers; this module is the rest:
+//
+//     use "stdlib/compress.rvl" { deflate_raw, inflate_raw, crc32 }
+//
+//   deflate_raw(data, level)    -> Bytes               raw DEFLATE (RFC 1951)
+//   inflate_raw(data, max_out)  -> Result[Bytes, Str]  bounded inverse
+//   crc32(data)                 -> Int                 zip/gzip CRC-32
+//
+// "Raw" means no zlib or gzip wrapper: the stream a zip member holds (method
+// 8). The SHA-256 of bytes lives beside the Str form, as `sha256_bytes` in
+// `stdlib/crypto.rvl`.
+//
+// Tier status: `deflate_raw` level 0 (stored blocks) is revl over the
+// `stdlib/bytes.rvl` pair, so it runs wherever that pair has bodies. Levels
+// 1..9, `inflate_raw` and `crc32` are per-tier externs with @py bodies
+// (`zlib`) and @ts bodies (`node:zlib` through `process.getBuiltinModule`, a
+// hand-written table CRC-32); a tier with no body
+// refuses the extern with the standard "no @<tier> body" refusal. go, rust,
+// java and wasm have no body yet: each needs its own deflate, and the py and
+// ts bodies are the only ones whose output is checked byte for byte here.
+//
+// Determinism: level 0 is NOT left to the host. The stored-block layout zlib
+// writes depends on the size of the host's output buffer, so py and node split
+// the same input into different blocks. Here level 0 is written in revl, one
+// stored block per 65535 bytes, so it is the same bytes on every tier. Levels
+// 1..9 are valid DEFLATE on every tier but the bytes depend on the host's zlib
+// build: py's system zlib and the zlib node bundles (Chromium's, in recent node
+// releases) find matches differently, so the compressed bytes can differ for
+// the same input and level. Both inflate each other's output. A program that
+// needs reproducible bytes across tiers (a content hash of the zip) uses level
+// 0 or hashes the uncompressed members.
+//
+// Cost: level 0 goes through List[Int] and appends one block at a time, so it
+// is quadratic in the number of 64 KB blocks; fine for document parts, slow
+// past a few MB.
+
+// stdlib/bytes.rvl is the Bytes <-> List[Int] pair; level 0 is built over it.
+use "stdlib/bytes.rvl" { bytes_from_list, bytes_to_list }
+
+// Raw DEFLATE (RFC 1951) of `data` at compression `level` 0..9 (0 stores,
+// 6 is zlib's default, 9 is smallest). A level outside 0..9 fails the call
+// naming the function, at the boundary.
+pub fn deflate_raw(data: Bytes, level: Int) -> Bytes {
+  if (level == 0) {
+    return deflate_stored(data)
+  }
+  return deflate_host(data, level)
+}
+
+// Level 0: stored blocks (RFC 1951 section 3.2.4). Each block is a header
+// byte (BFINAL in bit 0, BTYPE 00), then LEN and its ones' complement NLEN as
+// 16-bit little-endian, then LEN raw bytes. Empty input is one empty final
+// block.
+fn deflate_stored(data: Bytes) -> Bytes {
+  // Built as a List[Int] and turned into Bytes once: `Bytes.concat` does not
+  // lower on the ts tier yet (it emits a `.concat` that Uint8Array lacks).
+  let xs = bytes_to_list(data)
+  let n = xs.length()
+  var out: List[Int] = []
+  var start = 0
+  var last = false
+  while (!last) {
+    var len = n - start
+    if (len > 65535) {
+      len = 65535
+    }
+    last = start + len >= n
+    var head = 0
+    if (last) {
+      head = 1
+    }
+    let nlen = 65535 - len
+    out = out.concat([head, len % 256, len.div_trunc(256), nlen % 256, nlen.div_trunc(256)])
+    out = out.concat(xs.slice(start, start + len))
+    start = start + len
+  }
+  return bytes_from_list(out)
+}
+
+extern pure fn deflate_host(data: Bytes, level: Int) -> Bytes =
+  @py {
+    import zlib
+    if not isinstance(level, int) or isinstance(level, bool) or level < 0 or level > 9:
+      raise ValueError("deflate_raw: level outside 0..9: %r" % (level,))
+    c = zlib.compressobj(level, zlib.DEFLATED, -15)
+    return c.compress(bytes(data)) + c.flush()
+  }
+  = @ts {
+    if (typeof level !== "bigint" || level < 0n || level > 9n)
+      throw new RangeError("deflate_raw: level outside 0..9: " + level)
+    const zlib = (process as any).getBuiltinModule("node:zlib");
+    return new Uint8Array(zlib.deflateRawSync(data, { level: Number(level) }))
+  }
+
+// The inverse, bounded: at most `max_out` bytes of output. Err when the stream
+// is malformed, ends early, or would inflate past `max_out` (a reader of an
+// untrusted zip needs the bound: a few KB of input can claim gigabytes).
+// Bytes after the end of the stream are ignored, as a zip member's are.
+pub extern pure fn inflate_raw(data: Bytes, max_out: Int) -> Result[Bytes, Str] =
+  @py {
+    import zlib
+    if max_out < 0:
+      return Err("inflate_raw: max_out is negative: %d" % max_out)
+    import sys
+    d = zlib.decompressobj(-15)
+    try:
+      out = d.decompress(bytes(data), min(max_out, sys.maxsize - 1) + 1)
+    except zlib.error as e:
+      return Err("inflate_raw: malformed deflate stream: %s" % e)
+    if len(out) > max_out:
+      return Err("inflate_raw: output exceeds max_out (%d bytes)" % max_out)
+    if not d.eof:
+      if d.unconsumed_tail:
+        return Err("inflate_raw: output exceeds max_out (%d bytes)" % max_out)
+      return Err("inflate_raw: deflate stream ends early")
+    return Ok(out)
+  }
+  = @ts {
+    if (max_out < 0n)
+      return { kind: "Err", value: "inflate_raw: max_out is negative: " + max_out };
+    const zlib = (process as any).getBuiltinModule("node:zlib");
+    const cap = (process as any).getBuiltinModule("node:buffer").constants.MAX_LENGTH;
+    try {
+      const out = zlib.inflateRawSync(data, { maxOutputLength: Math.min(cap, Math.max(1, Number(max_out))) });
+      if (out.length > Number(max_out))
+        return { kind: "Err", value: "inflate_raw: output exceeds max_out (" + max_out + " bytes)" };
+      return { kind: "Ok", value: new Uint8Array(out) };
+    } catch (e: any) {
+      if (e && e.code === "ERR_BUFFER_TOO_LARGE")
+        return { kind: "Err", value: "inflate_raw: output exceeds max_out (" + max_out + " bytes)" };
+      if (e && e.code === "Z_BUF_ERROR")
+        return { kind: "Err", value: "inflate_raw: deflate stream ends early" };
+      return { kind: "Err", value: "inflate_raw: malformed deflate stream: " + (e && e.message) };
+    }
+  }
+
+// CRC-32 of `data` as zip and gzip use it (IEEE 802.3 polynomial, reflected,
+// 0xEDB88320), an Int in 0..4294967295. crc32("123456789") = 0xCBF43926.
+pub extern pure fn crc32(data: Bytes) -> Int =
+  @py {
+    import zlib
+    return zlib.crc32(bytes(data)) & 0xFFFFFFFF
+  }
+  = @ts {
+    // A table CRC-32, so the body needs no host module and no node version.
+    const table = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) {
+      let c = n;
+      for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+      table[n] = c >>> 0;
+    }
+    let crc = 0xffffffff;
+    for (let i = 0; i < data.length; i++) crc = table[(crc ^ data[i]) & 0xff] ^ (crc >>> 8);
+    return BigInt((crc ^ 0xffffffff) >>> 0)
+  }
