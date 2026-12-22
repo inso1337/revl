@@ -59,7 +59,7 @@ pub type Floor = { comment: List[Str], host_suffixes: List[Str],
                    floor: List[Str], floor_test: List[Str], oracle: List[Str],
                    reference: List[Str], generated: List[Str],
                    vendored: List[Str], test_inputs: List[Str],
-                   twins: List[Twin] }
+                   hand_written: List[Str], twins: List[Twin] }
 
 pub fn read_floor(text: Str) -> Result[Floor, DecodeError] {
   return decode Floor from json_parse(text)
@@ -132,9 +132,12 @@ pub fn is_host_text(f: Floor, path: Str, text: Str) -> Bool {
 }
 
 // The class of a path; first match wins, in this order.
+// `hand_written` names, by exact path, files that sit inside a generated or
+// vendored directory but are written by hand: they take their real class.
 pub fn class_of(f: Floor, path: Str) -> Str {
-  if (any_match(f.generated, path)) { return "generated" }
-  if (any_match(f.vendored, path)) { return "vendored" }
+  let by_hand = listed_exactly(f.hand_written, path)
+  if (!by_hand && any_match(f.generated, path)) { return "generated" }
+  if (!by_hand && any_match(f.vendored, path)) { return "vendored" }
   if (any_match(f.floor_test, path)) { return "floor-test" }
   if (any_match(f.floor, path)) { return "floor" }
   if (any_match(f.oracle, path)) { return "oracle" }
@@ -210,9 +213,9 @@ fn nul() -> Str = 0.to_char()
 
 // One changed path from `git diff -z -M --raw`: `status` A, M, D, T or R (a
 // rename, `old` its source; a copy reads as an add), the two file modes, and
-// the line counts git's numstat reports (0 for a binary).
+// the line counts git's numstat reports (`binary` when it reports `-`).
 pub type Change = { status: Str, old: Str, path: Str, old_mode: Str, new_mode: Str,
-                    added: Int, removed: Int }
+                    added: Int, removed: Int, binary: Bool }
 
 fn to_int0(s: Str) -> Int {
   return match s.to_int() {
@@ -223,6 +226,7 @@ fn to_int0(s: Str) -> Int {
 
 pub fn parse_changes(raw: Str, numstat: Str) -> List[Change] {
   var counts: Map[Str, List[Int]] = Map.empty()
+  var binaries: Map[Str, Bool] = Map.empty()
   let ns = numstat.split(nul())
   var i = 0
   while (i < ns.length()) {
@@ -233,13 +237,10 @@ pub fn parse_changes(raw: Str, numstat: Str) -> List[Change] {
       let parts = head.split(tab())
       let a = to_int0(parts[0])
       let r = to_int0(parts[1])
-      if (parts.length() > 2 && parts[2] != "") {
-        counts = counts.set(parts[2], [a, r])
-        i += 1
-      } else {
-        counts = counts.set(ns[i + 2], [a, r])
-        i += 3
-      }
+      let key = (parts.length() > 2 && parts[2] != "") ? parts[2] : ns[i + 2]
+      counts = counts.set(key, [a, r])
+      if (parts[0] == "-") { binaries = binaries.set(key, true) }
+      i += (parts.length() > 2 && parts[2] != "") ? 1 : 3
     }
   }
   var out: List[Change] = []
@@ -269,7 +270,8 @@ pub fn parse_changes(raw: Str, numstat: Str) -> List[Change] {
       let status = (code == "C") ? "A" : code
       let old_path = (code == "C") ? "" : old
       out = out.push({ status: status, old: old_path, path: path, old_mode: meta[0],
-                       new_mode: meta[1], added: ar[0], removed: ar[1] })
+                       new_mode: meta[1], added: ar[0], removed: ar[1],
+                       binary: binaries.has(path) })
     }
   }
   return out
@@ -394,6 +396,13 @@ pub fn judge(f: Floor, changes: List[Change], facts: Map[Str, Facts]) -> Verdict
     }
     if (c.status != "D" && c.new_mode == "120000" && (has_host_suffix(f, c.path) || x.head_host)) {
       failures = failures.push(`a host path is a symbolic link: ${c.path}`)
+    }
+    if (c.binary && c.status != "D" && (has_host_suffix(f, c.path) || x.head_host)) {
+      failures = failures.push(`binary change to a host file: ${c.path}; list it or revert`)
+    }
+    if (c.status == "R" && x.base_host && !x.head_host && !c.path.endsWith(".rvl")) {
+      failures = failures.push(
+        `host code moved to a non-host suffix: ${c.old} -> ${c.path}; delete it, or port it to revl`)
     }
   }
   let debt = net(rows, "debt")
@@ -561,12 +570,13 @@ fn tiny_floor() -> Floor {
                        "tree-sitter-revl/src/tree_sitter/*.h"],
            vendored: ["forks/**", "**/node_modules/**"],
            test_inputs: ["tests/fixtures/**", "**/testdata/**", "backends/*/scenarios/**"],
+           hand_written: ["backends/wasm/golden/regen_canonical.py"],
            twins: [{ host: "src/revl/lexer.py", rvl: "selfhost/lexer.rvl" }] }
 }
 
 fn ch(status: Str, old: Str, path: Str, added: Int, removed: Int) -> Change {
   return { status: status, old: old, path: path, old_mode: "100644", new_mode: "100644",
-           added: added, removed: removed }
+           added: added, removed: removed, binary: false }
 }
 
 fn mod(path: Str, added: Int, removed: Int) -> Change = ch("M", "", path, added, removed)
@@ -771,9 +781,35 @@ test "a host file renamed to .rvl leaves its class and the body is counted" {
   assert ext == 3
 }
 
+test "a binary change to a host file is refused" {
+  let bin = { status: "M", old: "", path: "demo.ts", old_mode: "100644",
+              new_mode: "100644", added: 0, removed: 0, binary: true }
+  let v = judge(tiny_floor(), [bin], no_facts())
+  assert !v.ok
+  assert v.failures[0] == "binary change to a host file: demo.ts; list it or revert"
+  let img = { status: "A", old: "", path: "docs/a.png", old_mode: "000000",
+              new_mode: "100644", added: 0, removed: 0, binary: true }
+  assert ok_of([img], no_facts())
+}
+
+test "host code renamed to a non-host suffix is refused, a deletion is credited" {
+  let cs = [ren("src/revl/_childproc.py", "src/revl/_childproc.txt")]
+  let v = judge(tiny_floor(), cs, with_texts(cs, 0, lines_of(66, "x = 1"), lines_of(65, "x = 1")))
+  assert !v.ok
+  assert v.failures.indexOf(
+    "host code moved to a non-host suffix: src/revl/_childproc.py -> src/revl/_childproc.txt; delete it, or port it to revl") != 0 - 1
+  assert ok_of([ch("D", "", "src/revl/_childproc.py", 0, 66)], no_facts())
+}
+
+test "a hand-written file inside a generated directory takes its real class" {
+  assert class_of(tiny_floor(), "backends/wasm/golden/regen_canonical.py") == "debt"
+  assert class_of(tiny_floor(), "backends/wasm/golden/other.py") == "generated"
+  assert !ok_of([mod("backends/wasm/golden/regen_canonical.py", 5, 0)], no_facts())
+}
+
 test "a host path may not be a symbolic link" {
   let link = { status: "T", old: "", path: "src/revl/a.py", old_mode: "100644",
-               new_mode: "120000", added: 1, removed: 65 }
+               new_mode: "120000", added: 1, removed: 65, binary: false }
   assert !ok_of([link], no_facts())
 }
 

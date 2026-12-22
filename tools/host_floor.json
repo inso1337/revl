@@ -14,6 +14,8 @@
     "reference: the Python compiler pipeline with a revl twin in selfhost/;",
     "a file grows only when the same change edits its twin (twins below).",
     "test_inputs: .rvl compiler inputs whose extern bodies are not counted.",
+    "hand_written: exact paths inside generated or vendored globs that are",
+    "written by hand; they take their real class (usually debt).",
     "See docs/host-ratchet.md."
   ],
   "host_suffixes": [".py", ".pyi", ".pyx", ".ts", ".tsx", ".mts", ".cts", ".mjs", ".cjs",
@@ -88,6 +90,17 @@
     "tests/fixtures/**",
     "**/testdata/**",
     "backends/*/scenarios/**"
+  ],
+  "hand_written": [
+    "backends/wasm/golden/regen_canonical.py",
+    "backends/go/scenarios/emitted/ui_transaction/_gen_ui_transaction.py",
+    "backends/go/scenarios/emitted/extern_compensate/exec_test.go",
+    "backends/go/scenarios/emitted/method_compensate/exec_test.go",
+    "backends/go/scenarios/emitted/provide_method_witnessed/exec_test.go",
+    "backends/go/scenarios/emitted/secret_trace/exec_test.go",
+    "backends/go/scenarios/emitted/ui_transaction/exec_test.go",
+    "backends/go/scenarios/emitted/witnessed_teardown/exec_test.go",
+    "backends/go/scenarios/emitted/witnessed_teardown/panic_guard_test.go"
   ],
   "twins": [
     { "host": "src/revl/lexer.py", "rvl": "selfhost/lexer.rvl" },

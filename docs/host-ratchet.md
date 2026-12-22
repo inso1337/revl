@@ -50,6 +50,13 @@ New files and moves:
   counted as removed from the old side and added in full on the new side.
 - Each tier's floor glob names that tier's suffix, so a Python file under the
   go placement runner is debt.
+- A rename from a host path to a non-host path (a `.py` to a `.txt`) is
+  refused; deleting the file earns the credit instead.
+- A binary change to a host file (git cannot count its lines) is refused.
+- A new generated host file (a golden, an emitted scenario) must be listed by
+  exact path under `generated`, like a new floor or oracle file.
+- `hand_written` lists, by exact path, files inside a generated directory that
+  are written by hand; they take their real class.
 
 ## Extern bodies count
 
