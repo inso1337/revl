@@ -79,6 +79,7 @@ BUCKETS = {
     # literal, over the frontier scan's bound of 1024 items at one level.
     "hostref.rvl": ["frontier-declined"],
     "host_body.rvl": ["agree-admit"],
+    "kernel_boundary.rvl": ["agree-admit"],
     "lexer.rvl": ["agree-admit"],
     "lower.rvl": ["frontier-declined"],
     "parser.rvl": ["no-objection-out-of-slice"],

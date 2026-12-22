@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "digest": "1abbf56db30bc7269dc795b2e80cc5e7c104c39a2739898a6b9aa06e462bc973",
+ "digest": "925112a98c1fc0b53d10bce8b6f043afc493d8ce46b8f3718f3c47a371551c25",
  "tiers": [
   "python",
   "typescript",
@@ -35,6 +35,7 @@
   "gen_types.rvl",
   "host_body.rvl",
   "hostref.rvl",
+  "kernel_boundary.rvl",
   "lexer.rvl",
   "lower.rvl",
   "parser.rvl",
@@ -693,6 +694,32 @@
    "go": {
     "kind": "refused",
     "message": "extern `sha256` has no @go body \u2014 not portable to this backend (available: py, ts)"
+   }
+  },
+  "kernel_boundary.rvl": {
+   "python": {
+    "kind": "ok",
+    "bytes": 44470
+   },
+   "typescript": {
+    "kind": "ok",
+    "bytes": 45789
+   },
+   "rust": {
+    "kind": "ok",
+    "bytes": 36743
+   },
+   "java": {
+    "kind": "ok",
+    "bytes": 48212
+   },
+   "wasm": {
+    "kind": "ok",
+    "bytes": 1
+   },
+   "go": {
+    "kind": "ok",
+    "bytes": 40322
    }
   },
   "lexer.rvl": {

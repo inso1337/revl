@@ -82,6 +82,9 @@
   "hostref": [
    "tests/test_selfhost_hostref.py"
   ],
+  "kernel_boundary": [
+   "tests/test_selfhost_kernel_boundary.py"
+  ],
   "lexer": [
    "tests/test_selfhost_lexer.py"
   ],
