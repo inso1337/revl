@@ -27153,6 +27153,12 @@ fn parse_row(row: String, man: Manifest) -> Manifest {
         if (row == "!types") {
             return man;
         }
+        if row.revl_starts_with("!types,") {
+            if (!ho_names_ok(&((row.revl_slice(7i64, row.revl_length())).revl_split(",")))) {
+                return man_bad(man, &((String::from("manifest types header `").revl_concat(&row)).revl_concat("` does not name a declaration")));
+            }
+            return man;
+        }
         return man_bad(man, &((String::from("unrecognized manifest header row `").revl_concat(&row)).revl_concat("`")));
     }
     if (row.revl_slice(0i64, 1i64) == ":") {
@@ -27455,6 +27461,17 @@ fn ho_type_row(row: &str) -> CfgTy {
     return CfgTy { name: hp.head.clone(), kind: String::from("variant"), fields: vec![], cases: cases, params: hp.args.clone(), rhs: String::from(""), line: 0i64 };
 }
 
+fn ho_names_ok(names: &[String]) -> bool {
+    let mut i = 0i64;
+    while (i < names.revl_length()) {
+        if (!bare_ident(&(names)[(i) as usize], 0i64)) {
+            return false;
+        }
+        i = (i).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return true;
+}
+
 fn manifest_types(m: String) -> Vec<CfgTy> {
     let mut out: Vec<CfgTy> = vec![];
     let mut rest = m;
@@ -27466,16 +27483,35 @@ fn manifest_types(m: String) -> Vec<CfgTy> {
                 out.push(d.clone());
             }
         }
+        if row.s.revl_starts_with("!types,") {
+            let names = (row.s.revl_slice(7i64, row.s.revl_length())).revl_split(",");
+            let mut i = 0i64;
+            while (i < names.revl_length()) {
+                out.push(CfgTy { name: (names)[(i) as usize].clone(), kind: String::from("omitted"), fields: vec![], cases: vec![], params: vec![], rhs: String::from(""), line: 0i64 });
+                i = (i).checked_add(1i64).expect("revl: Int overflow");
+            }
+        }
         rest = row.rest;
     }
     return out;
+}
+
+fn ho_omitted(names: &[String], theirs: &[CfgTy]) -> String {
+    let mut i = 0i64;
+    while (i < names.revl_length()) {
+        if (ho_decl(theirs, &(names)[(i) as usize]).kind == "omitted") {
+            return (names)[(i) as usize].clone();
+        }
+        i = (i).checked_add(1i64).expect("revl: Int overflow");
+    }
+    return String::from("");
 }
 
 fn manifest_types_known(m: String) -> bool {
     let mut rest = m;
     while (rest != "") {
         let row = cut(rest.clone(), ";");
-        if (row.s == "!types") {
+        if ((row.s == "!types") || row.s.revl_starts_with("!types,")) {
             return true;
         }
         rest = row.rest;
@@ -27484,6 +27520,9 @@ fn manifest_types_known(m: String) -> bool {
 }
 
 fn ho_text_complete(ts: &[Token]) -> bool {
+    if has_use_decl(ts) {
+        return false;
+    }
     let mut i = 0i64;
     while (i < ts.revl_length()) {
         if at_event(ts, i) {
@@ -27505,6 +27544,19 @@ fn ho_event_names(ts: &[Token]) -> Vec<String> {
         if at_event(ts, i) {
             out.push(tkc(ts, (i).checked_add(1i64).expect("revl: Int overflow")).text);
         }
+        if atw(ts, i, "use") {
+            if atk(ts, (i).checked_add(2i64).expect("revl: Int overflow"), "{") {
+                let mut j = (i).checked_add(3i64).expect("revl: Int overflow");
+                while (((j < ts.revl_length()) && (!atk(ts, j.clone(), "}"))) && (!atk(ts, j.clone(), "eof"))) {
+                    if atk(ts, j.clone(), "ident") {
+                        out.push(tkc(ts, j.clone()).text);
+                    }
+                    j = (j).checked_add(1i64).expect("revl: Int overflow");
+                }
+            } else {
+                out.push(String::from("*"));
+            }
+        }
         i = (i).checked_add(1i64).expect("revl: Int overflow");
     }
     return out;
@@ -27515,7 +27567,7 @@ fn ho_shared_nominal(accepted: &str, exported: &str, evs: &[String]) -> String {
     let en = ho_names(exported);
     let mut i = 0i64;
     while (i < an.revl_length()) {
-        if (contains__m2(&en, &(an)[(i) as usize]) && ((!is_builtin_type_name(&(an)[(i) as usize])) || contains__m2(evs, &(an)[(i) as usize]))) {
+        if (contains__m2(&en, &(an)[(i) as usize]) && (((!is_builtin_type_name(&(an)[(i) as usize])) || contains__m2(evs, &(an)[(i) as usize])) || contains__m2(evs, "*"))) {
             return (an)[(i) as usize].clone();
         }
         i = (i).checked_add(1i64).expect("revl: Int overflow");
@@ -27554,6 +27606,9 @@ fn ho_field_ty(fs: &[CfgField], name: &str) -> String {
 fn ho_decl_same(a: CfgTy, b: CfgTy) -> bool {
     if ((a.name == "") || (b.name == "")) {
         return (a.name == b.name);
+    }
+    if ((a.kind == "omitted") || (b.kind == "omitted")) {
+        return false;
     }
     if ((a.kind == "variant") != (b.kind == "variant")) {
         return false;
@@ -27806,6 +27861,10 @@ fn handoff_refusals(comps: &[CompD], hands: &[MHand], poisoned: &[String], al: s
         return handoff_refusals(comps, hands, poisoned, al, mine, theirs, known, evs, (i).checked_add(1i64).expect("revl: Int overflow"));
     }
     let shown = ho_own(changed.clone(), mine, theirs);
+    let left = ho_omitted(&shown, theirs);
+    if (left != "") {
+        return vec![mk_verd(tagged("UNSUPPORTED", &handoff_undecided_msg(&c.hoff.name, &left)), c.line)];
+    }
     return vec![mk_verd(tagged("G2", &handoff_drift_msg(&c.hoff.name, &c.name, &accepted, &ho_detail(&shown, mine), &old.comp, &old.ty, &ho_detail(&shown, theirs))), c.line)];
 }
 

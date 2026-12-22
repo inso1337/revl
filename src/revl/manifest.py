@@ -324,17 +324,35 @@ def _type_row(name: str, spec: object) -> str:
 
 
 def _type_rows(ir: dict, handoffs: dict) -> list[str]:
-    """The type rows of the wire: the ``!types`` header, then every declaration
-    of the running version, in declaration order, when some running provider
-    exports state. The header is rendered even when there is no declaration,
-    because it is what tells a reader the list is complete. They are
+    """The type rows of the wire, when some running provider exports state:
+    the ``!types`` header, then the declarations a handoff type reaches, in
+    declaration order. The header also names the declarations left out
+    (``!types,X,Y``), so the row count follows the hand-off shapes and not the
+    size of the program, and a reader can still tell a declaration the wire
+    left out from one the running version never had. The header is rendered
+    even with nothing to list, because it is what says the list is complete. They are
     what `compiler` hands the reference as ``handoff_types``. A composition
     that declares no `handoff` renders none, so its wire is unchanged."""
     if not handoffs:
         return []
+    from .admission import _decl_refs, _spelling_names
+
     types = ir.get("types") or {}
-    return [TYPES_HEADER] + [_type_row(name, spec)
-                             for name, spec in types.items()]
+    reached: set[str] = set()
+    todo = [n for h in handoffs.values() for n in _spelling_names(h.get("type"))]
+    while todo:
+        name = todo.pop()
+        spec = types.get(name)
+        if name in reached or not isinstance(spec, dict):
+            continue
+        reached.add(name)
+        todo += [r for t in _decl_refs(spec) for r in _spelling_names(t)]
+    rows = [_type_row(name, spec) for name, spec in types.items()
+            if name in reached or not _wire_name(name)]
+    left_out = [name for name in types
+                if name not in reached and _wire_name(name)]
+    header = TYPES_HEADER + "".join(f",{name}" for name in left_out)
+    return [header] + rows
 
 
 def _requirement_row(name: str, key: str, entry: dict) -> str:

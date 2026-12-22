@@ -7464,8 +7464,8 @@ _HANDOFF_NOMINAL_CORPUS = (
     ("a changed record the shapes do not share is not compared",
      "type St = { a: Int }\ntype X = { p: Int }\n", "St",
      "type St = { a: Int }\ntype X = { p: Int, q: Int }\n", "St", True),
-    ("a changed record reached on the incoming side only",
-     "type St = { a: Int }\ntype X = { p: Int }\n", "St",
+    ("a record reached on the incoming side only, declared there alone",
+     "type St = { a: Int }\n", "St",
      "type X = { p: Int, q: Int }\ntype St = { a: Int, x: X }\n", "St", False),
     ("a function-typed field, unchanged",
      "type St = { f: (Int, Str) -> Int }\n", "St",
@@ -7561,6 +7561,110 @@ def test_handoff_over_declarations_the_gate_does_not_read_is_not_compared(
                          replacing=("Store",)) == _h_undecided(shared), name
 
 
+def _ref_ambient_files(tmp_path, running: dict, incoming: dict) -> str:
+    """The reference leg over module files: `m.rvl` is the text the gate
+    reads, the other files are what its `use` declarations open."""
+    from revl import compile_files, manifest_wire
+
+    for side, files in (("old", running), ("new", incoming)):
+        (tmp_path / side).mkdir()
+        for name, text in files.items():
+            (tmp_path / side / name).write_text(text)
+    ir = compile_files([str(tmp_path / "old" / "m.rvl")])
+    wire = manifest_wire(ir, replacing=("Store",))
+    try:
+        compile_files([str(tmp_path / "new" / "m.rvl")], manifest=ir,
+                      replacing=("Store",))
+        return wire, ""
+    except RevlErrors as error:
+        return wire, _classify(error.errors[0]) + "|" + error.errors[0].message
+    except RevlError as error:
+        return wire, _classify(error) + "|" + error.message
+
+
+_H_USE = 'use "./t.rvl" { E1 }\n'
+_H_T1 = "pub type E1 = { a: Int }\n"
+_H_T2 = "pub type E1 = { a: Int, b: Int }\n"
+
+
+def test_handoff_over_a_declaration_brought_in_by_use_is_not_compared(
+        admit_ambient, tmp_path):
+    """The gate reads one text and does not open the module a `use` names, so
+    a hand-off naming a type the text brings in is not compared: the
+    reference refuses this one and the gate does not admit it."""
+    incoming = _h_comp("Store", "List[E1]", extra=_H_USE)
+    wire, ref = _ref_ambient_files(
+        tmp_path, {"m.rvl": _h_comp("Store", "List[E1]")},
+        {"m.rvl": incoming, "t.rvl": _H_T2})
+    assert ref.startswith("G2|state hand-off on `db` differs"), ref
+    assert admit_ambient(incoming, wire) == _h_undecided("E1")
+
+
+def test_handoff_over_an_unchanged_declaration_brought_in_by_use(
+        admit_ambient, tmp_path):
+    """The same program on both sides: the reference admits, and the gate
+    declines to compare rather than answer from half a table."""
+    text = _h_comp("Store", "E1", extra=_H_USE)
+    wire, ref = _ref_ambient_files(
+        tmp_path, {"m.rvl": text, "t.rvl": _H_T1},
+        {"m.rvl": text, "t.rvl": _H_T1})
+    assert ref == ""
+    assert admit_ambient(text, wire) == _h_undecided("E1")
+
+
+def test_handoff_builtin_shape_beside_a_use_list_is_still_compared(
+        admit_ambient, tmp_path):
+    text = _h_comp("Store", "Str", extra=_H_USE)
+    wire, ref = _ref_ambient_files(
+        tmp_path, {"m.rvl": text, "t.rvl": _H_T1},
+        {"m.rvl": text, "t.rvl": _H_T1})
+    assert ref == ""
+    assert admit_ambient(text, wire) == ""
+    # a `use` with no list names nothing the gate can rule out
+    bare = _h_comp("Store", "Str", extra='use "./t.rvl"\n')
+    assert admit_ambient(bare, wire) == _h_undecided("Str")
+    # and a list may bind a builtin type's name
+    named = _h_comp("Store", "Str", extra='use "./t.rvl" { E1 as Str }\n')
+    assert admit_ambient(named, wire) == _h_undecided("Str")
+
+
+def test_handoff_difference_through_a_declaration_the_wire_leaves_out(
+        admit_ambient):
+    """The wire carries the declarations the hand-off types reach. A
+    difference that runs through another running declaration is refused, in
+    the gate's own sentence, because the reference's prints that one."""
+    running = _h_comp("Store", "St",
+                      extra="type St = { a: Int }\ntype X = { p: Int }\n")
+    incoming = _h_comp(
+        "Store", "St",
+        extra="type X = { p: Int, q: Int }\ntype St = { a: Int, x: X }\n")
+    ref = _ref_ambient(incoming, running, replacing=("Store",))
+    assert ref.startswith("G2|state hand-off on `db` differs"), ref
+    assert _gate_ambient(admit_ambient, incoming, running,
+                         replacing=("Store",)) == _h_undecided("X")
+    # the header names what it leaves out, and nothing else is a header
+    assert admit_ambient(_H_M, "Store/db/;Store=db:Str;!types,X,1y").startswith(
+        "MANIFEST|manifest types header")
+
+
+def test_manifest_wire_type_rows_follow_the_handoff_shapes():
+    """Only the declarations a handoff type reaches are rendered, so the row
+    count does not grow with the program; the rest are named in the header."""
+    from revl import manifest_wire
+
+    many = "".join(f"type T{i} = {{ a: Int }}\n" for i in range(600))
+    src = _h_comp("Store", "Map[Str, St]",
+                  extra=many + "type In = { x: Int }\n"
+                               "type St = { i: List[In] }\n")
+    rows = manifest_wire(compile_source(src, "running.rvl"),
+                         replacing=("Store",)).split(";")
+    assert len(rows) < 12, len(rows)
+    header = next(r for r in rows if r.startswith("!types"))
+    assert header.split(",")[1:] == [f"T{i}" for i in range(600)]
+    assert [r for r in rows if r.startswith("@")] == [
+        "@In = {x: Int}", "@St = {i: List[In]}"]
+
+
 def test_handoff_builtin_shape_beside_an_event_is_still_compared(admit_ambient):
     running = _h_comp("Store", "Str", extra=_H_EV)
     for accepts in ("Str", "Int"):
@@ -7589,8 +7693,8 @@ def test_manifest_wire_renders_the_type_rows():
                         "type V = A(Int) | B\n")
     rows = manifest_wire(compile_source(src, "running.rvl"),
                          replacing=("Store",)).split(";")
-    assert rows[-4:] == ["!types", "@St = {a: Int, m: Map[Str, Int]}",
-                         "@V = A(Int) | B", "-Store"]
+    assert rows[-3:] == ["!types,V", "@St = {a: Int, m: Map[Str, Int]}",
+                         "-Store"]
     # the header is the completeness claim, so it is there with nothing to list
     assert manifest_wire(compile_source(_H_M, "running.rvl")).endswith(";!types")
     assert rows.index("!services") < rows.index("@St = {a: Int, m: Map[Str, Int]}")

@@ -1261,6 +1261,21 @@ fn parse_operation(token: &str) -> Option<Sig<'_>> {
     })
 }
 
+/// `@Name = <declaration>`: a type row. Only its outline is checked here; a
+/// row the fold cannot read is refused by the fold.
+fn is_type_row(row: &str) -> bool {
+    match row.strip_prefix('@') {
+        Some(body) => match body.split_once(" = ") {
+            Some((head, _)) => {
+                let name = head.split('[').next().unwrap_or("");
+                is_wire_name(name)
+            }
+            None => false,
+        },
+        None => false,
+    }
+}
+
 fn manifest_shape(manifest: &str) -> Option<Running<'_>> {
     let mut provided: Vec<&str> = Vec::new();
     let mut required: Vec<&str> = Vec::new();
@@ -1278,6 +1293,13 @@ fn manifest_shape(manifest: &str) -> Option<Running<'_>> {
                 return None;
             }
             services = Some(Vec::new());
+            continue;
+        }
+        if row == "!types" || row.starts_with("!types,") || is_type_row(row) {
+            // The declarations a handoff row's type is written against, and
+            // their header. The fold reads them when it compares a hand-off;
+            // this surface counts them as nothing, as it counts the handoff
+            // row's own type as nothing.
             continue;
         }
         if let Some(spec) = row.strip_prefix(':') {
@@ -1662,6 +1684,25 @@ mod tests {
         // a garbled handoff row is still a row this surface cannot read
         for wire in ["Kv/store/;Kv=store", "Kv/store/;Kv=store:", "Kv/store/;Kv=:Str",
                      "Kv/store/;=store:Str"] {
+            assert!(certify_into("", wire).is_none(), "must not certify into {:?}", wire);
+        }
+    }
+
+    #[test]
+    fn the_type_rows_are_read_rather_than_tripped_over() {
+        // the wire as `revl.manifest.manifest_wire` renders it for a running
+        // provider that hands off a declared record: the `!types` header, with
+        // or without the names it leaves out, and one `@` row per declaration
+        assert!(certify_into("", "Kv/store/;Kv=store:Str;!types").is_some());
+        assert!(certify_into("", "Kv/store/;Kv=store:St;!types;@St = {a: Int}").is_some());
+        assert!(certify_into(
+            "",
+            "Kv/store/;Kv=store:List[G[V]];!types,Other,More;@G[T] = {v: T};@V = A(Int) | B"
+        )
+        .is_some());
+        // a row that only starts like one is still a row this surface cannot read
+        for wire in ["Kv/store/;Kv=store:St;!typesX", "Kv/store/;Kv=store:St;!types;@St",
+                     "Kv/store/;Kv=store:St;!types;@ = {a: Int}"] {
             assert!(certify_into("", wire).is_none(), "must not certify into {:?}", wire);
         }
     }
