@@ -8,7 +8,7 @@
 
 ["function", "issue-1512-the-port-of-the-reference-method-name-service-par", "service_param_type", 1, 1]
 
-["reason", "partially-exercised-the-corpus-does-call-this-function", "Issue #3144: `pin_record_targets` and its walk (`pin_expr`, `pin_stmt`, `pin_handed`, `pin_note`), the port of the reference's `_pin_record_targets`. tests/fixtures/emit_java_corpus/record_targets.rvl reaches the returned, argument, pushed, nested-field, let-bound, assigned and sibling-block hand-ons. The statements left are the same arms the reference half records under this issue: a body whose hand-ons do not settle, a variant payload, `match` and arrow bodies, a list literal under a declared element type, a `let` pattern, a local handed on to two records, and two identical literals one walk names differently."]
+["reason", "partially-exercised-the-corpus-does-call-this-function", "Issue #3144: `pin_record_targets` and its walk (`pin_expr`, `pin_stmt`, `pin_handed`), the port of the reference's `_pin_record_targets`. tests/fixtures/emit_java_corpus/record_targets*.rvl reach the returned, argument, pushed, nested-field, let-bound, assigned and sibling-block hand-ons, and identical literal text bound for different records. The statements left are the same arms the reference half records under this issue: a body whose hand-ons do not settle, a variant payload, `match` and arrow bodies, a list literal under a declared element type, a `let` pattern and a local handed on to two records."]
 
 ["function", "partially-exercised-the-corpus-does-call-this-function", "pin_elem", 1, 1]
 
@@ -17,8 +17,6 @@
 ["function", "partially-exercised-the-corpus-does-call-this-function", "pin_handed", 1, 1]
 
 ["function", "partially-exercised-the-corpus-does-call-this-function", "pin_handed_as", 1, 1]
-
-["function", "partially-exercised-the-corpus-does-call-this-function", "pin_note", 1, 1]
 
 ["function", "partially-exercised-the-corpus-does-call-this-function", "pin_record_targets", 1, 1]
 
