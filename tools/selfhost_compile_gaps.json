@@ -276,6 +276,21 @@
    "out_of_scope": "#2899 records Any in the value representation as a design question, not a fix"
   },
   {
+   "cell": "gen_types.rvl::go",
+   "reason": "extern `value_kind` has no @go body",
+   "issue": 3143
+  },
+  {
+   "cell": "gen_types.rvl::java",
+   "reason": "extern `value_kind` has no @java body",
+   "issue": 3143
+  },
+  {
+   "cell": "gen_types.rvl::wasm",
+   "reason": "check_object: parameter value: type 'Any' is not lowerable on wasm",
+   "out_of_scope": "#2899 records Any in the value representation as a design question, not a fix"
+  },
+  {
    "cell": "lower.rvl::go",
    "reason": "extern `sc_sha256` has no @go body",
    "issue": 3143
@@ -289,6 +304,36 @@
    "cell": "lower.rvl::wasm",
    "reason": "unsupported builtin method 'is_alpha'",
    "issue": 3619
+  },
+  {
+   "cell": "py_text.rvl::go",
+   "reason": "extern `value_kind` has no @go body",
+   "issue": 3143
+  },
+  {
+   "cell": "py_text.rvl::java",
+   "reason": "extern `json_parse` has no @java body",
+   "issue": 3143
+  },
+  {
+   "cell": "py_text.rvl::wasm",
+   "reason": "py_repr: parameter v: type 'Any' is not lowerable on wasm",
+   "out_of_scope": "#2899 records Any in the value representation as a design question, not a fix"
+  },
+  {
+   "cell": "sourcemap.rvl::go",
+   "reason": "extern `value_kind` has no @go body",
+   "issue": 3143
+  },
+  {
+   "cell": "sourcemap.rvl::java",
+   "reason": "extern `value_kind` has no @java body",
+   "issue": 3143
+  },
+  {
+   "cell": "sourcemap.rvl::wasm",
+   "reason": "src_bad: list element: type 'Any' is not lowerable on wasm",
+   "out_of_scope": "#2899 records Any in the value representation as a design question, not a fix"
   },
   {
    "cell": "types.rvl::java",

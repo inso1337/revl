@@ -364,7 +364,7 @@ fn normpath(path: Str) -> Str {
     }
   }
   var out = comps.join("/")
-  if (initial > 0) { out = "/".repeat(initial) + out }
+  if (initial > 0) { out = (initial == 2 ? "//" : "/") + out }
   return out == "" ? "." : out
 }
 

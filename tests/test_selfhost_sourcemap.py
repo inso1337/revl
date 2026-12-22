@@ -70,7 +70,7 @@ def _hand_cases() -> list[tuple]:
     the falsy `sourceRoot` spellings, a float version, null and duplicated
     sources, and the refusals not covered there."""
     inner = {"version": 3, "file": "gen.ts", "sources": ["tpl/é.tpl", None],
-             "sourcesContent": ["caf\u00e9 \u2713 \U0001f600\n\t\"x\"\\", None],
+             "sourcesContent": ["caf\u00e9 \u2713 \U0001f600\n\t\"x\"\\\x7f", None],
              "names": ["n\u00e9", "plain"],
              "mappings": "AAAAA,EAAEC,CAAC;AACA,GAAGD;;AAAA"}
     outer = {"version": 3.0, "file": "bundle \u00e9.js",
@@ -96,6 +96,8 @@ def _hand_cases() -> list[tuple]:
         ({**outer, "names": [1]}, inner, None),
         ({k: v for k, v in outer.items() if k != "names"}, inner, None),
         ({**outer, "sources": []}, inner, "gen.ts"),
+        ({**outer, "sources": ["\U0001f468\u200d\U0001f469.js", "\ufeffa\u3000b"],
+          "sourcesContent": [None, None]}, inner, "gen\u2000.ts"),
         ({**outer, "mappings": "AAAB"}, inner, None),
         ({**outer, "mappings": "D"}, inner, None),
         ({**outer, "mappings": "AAAAD"}, inner, None),

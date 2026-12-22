@@ -284,6 +284,7 @@ SELFHOST_ORACLE_TESTS = {
     # The TypeScript emitter is split across files (issue #3777); one oracle covers all.
     "emit_ts_core": ("tests/test_selfhost_emit_ts.py",),
     "emit_wasm": ("tests/test_selfhost_emit_wasm.py",),
+    "gen_types": ("tests/test_selfhost_gen_types.py",),
     "lexer": ("tests/test_selfhost_lexer.py",),
     # tests/test_oracle_construct_reach.py rides with lower.rvl because the
     # `gate_census` row of tools/oracle_construct_reach.py RUNS `admit_src`
@@ -295,6 +296,10 @@ SELFHOST_ORACLE_TESTS = {
     "lower": ("tests/test_selfhost_lower_ir.py",
               "tests/test_oracle_construct_reach.py"),
     "parser": ("tests/test_selfhost_parser.py",),
+    # The text helpers sourcemap.rvl and gen_types.rvl share; both oracles too.
+    "py_text": ("tests/test_selfhost_py_text.py", "tests/test_selfhost_sourcemap.py",
+                "tests/test_selfhost_gen_types.py"),
+    "sourcemap": ("tests/test_selfhost_sourcemap.py",),
     "types": ("tests/test_selfhost_types.py",),
 }
 
