@@ -190,6 +190,37 @@ def test_sidecar_symlink_cannot_plant_attacker_bytes_outside(workspace, outside)
     assert planted == [], f"attacker bytes planted outside the root: {planted}"
 
 
+@pytest.mark.parametrize("dirname", [ws.GARBAGE_DIRNAME, ws.PREIMAGE_DIRNAME])
+def test_sidecar_symlink_refusal_names_the_in_root_path_only(
+        workspace, outside, tmp_path, dirname):
+    """Issue #3394: the refusal's `path` reaches the program as part of the error
+    value, so it must name the sidecar as spelled inside the root. Resolving the
+    link let a program that can plant one read back where an outside path leads:
+    here a chain of two outside links ending in a second outside directory."""
+    far = tmp_path / "far-outside"
+    far.mkdir()
+    hop = outside / "hop"
+    hop.symlink_to(far, target_is_directory=True)
+    (workspace / dirname).symlink_to(hop, target_is_directory=True)
+    expected = os.path.join(str(workspace), dirname)
+
+    with pytest.raises(ws.ConfinementError) as ei:
+        ws.garbage_dir() if dirname == ws.GARBAGE_DIRNAME else ws.preimage_dir()
+    assert ei.value.code == "EOUTSIDE"
+    assert ei.value.path == expected
+    for leak in (str(outside), str(far)):
+        assert leak not in ei.value.path
+
+    # and the same record reaches the program through a forward op
+    mod = _fs_module()
+    (workspace / "payload.txt").write_text("x", encoding="utf-8")
+    result = (mod.write("artifact.txt", "v2") if dirname == ws.PREIMAGE_DIRNAME
+              else mod.rm("payload.txt"))
+    assert isinstance(result, mod.Err)
+    assert result.value["code"] == "EOUTSIDE"
+    assert result.value["path"] == expected
+
+
 # ===========================================================================
 # F3 (HIGH) — hardlink write-through, and the undo that does not revert it
 # ===========================================================================

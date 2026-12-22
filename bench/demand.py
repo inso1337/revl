@@ -267,7 +267,9 @@ def _record(table, refusals, code, category, message, source, cell) -> None:
         slot = table[key] = Demand(kind, symbol)
     slot.add(code, category, message, source, cell)
     refusals.append({"kind": kind, "symbol": symbol, "code": code,
-                     "category": category, "source": source, "cell": cell,
+                     "category": category,
+                     "family": rescore.refusal_family(code),
+                     "source": source, "cell": cell,
                      "message": message.splitlines()[0] if message else ""})
 
 

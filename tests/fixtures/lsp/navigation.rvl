@@ -1,0 +1,42 @@
+// Navigation fixture for the language servers (issue #2701): one of each
+// declaration kind, and a component that calls the module `pick` before its
+// own `let pick` shadows the name. The call before the `let` is the module
+// function; the uses after it are the local. The compiler refuses that
+// shadow (the tiers disagree which `pick` a call names), and the editor
+// still resolves every position while the author fixes it.
+
+type Row = { id: Int, label: Str }
+
+service Clock {
+  fn now() -> Int
+}
+
+extern pure fn parse_port(raw: Str) -> Int = @py { return int(raw) }
+
+fn pick(rows: List[Str], fallback: Str) -> Str {
+  return fallback
+}
+
+pub fn shown(n: Int) -> Int {
+  return n + 1
+}
+
+service Labeler {
+  fn label() -> Str
+}
+
+component Picker requires clock: Clock provides labeler: Labeler {
+  config { tag: Str }
+  provide labeler {
+    fn label() -> Str {
+      let first = pick(["a"], "b")
+      let pick = first
+      let later = pick + first
+      return later
+    }
+  }
+}
+
+fn again() -> Str {
+  return pick(["b"], "c")
+}
