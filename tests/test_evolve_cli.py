@@ -50,11 +50,9 @@ component Fetcher requires net: Net {
 }
 """
 
-
 def write(path: Path, text: str) -> str:
     path.write_text(text, encoding="utf-8")
     return str(path)
-
 
 def evolve(tmp_path, incumbent: str, candidate: str, *extra) -> tuple:
     out = tmp_path / "out"
@@ -65,11 +63,9 @@ def evolve(tmp_path, incumbent: str, candidate: str, *extra) -> tuple:
     report = json.loads((out / "verdict.json").read_text(encoding="utf-8"))
     return code, out, report
 
-
 def stage(report: dict, name: str) -> dict:
     return next(s for s in report["verdict"]["stages"]
                 if s["component"] == name)
-
 
 def test_a_widening_candidate_is_refused_before_any_measurement(tmp_path):
     code, out, report = evolve(tmp_path, INCUMBENT.replace("BODY", ONE),
@@ -84,7 +80,6 @@ def test_a_widening_candidate_is_refused_before_any_measurement(tmp_path):
     assert report["produced_by"] == "revl evolve"
     assert report["gate_config"]["candidate_supplied"] is False
 
-
 def test_a_narrowing_candidate_leaves_the_records_it_produced(tmp_path):
     code, out, report = evolve(tmp_path, INCUMBENT.replace("BODY", TWO),
                                INCUMBENT.replace("BODY", ONE))
@@ -97,7 +92,6 @@ def test_a_narrowing_candidate_leaves_the_records_it_produced(tmp_path):
     assert report["verdict"]["decision"] == "REFUSE" and code == 2
     assert stage(report, "shadow")["code"] == "STAGE_SKIPPED"
     assert set(report["not_reached"]) == {"shadow", "canary", "observe"}
-
 
 def test_a_caller_supplied_stage_record_is_ignored(tmp_path):
     out = tmp_path / "out"
@@ -113,14 +107,12 @@ def test_a_caller_supplied_stage_record_is_ignored(tmp_path):
     written = json.loads((out / "authority.json").read_text(encoding="utf-8"))
     assert written["evidence"] != ["trust me"]
 
-
 def test_a_candidate_that_grants_itself_a_capability_is_refused(tmp_path):
     code, _out, report = evolve(tmp_path, INCUMBENT.replace("BODY", ONE),
                                 INCUMBENT.replace("BODY", ONE) + NET_SIBLING)
     assert code == 2
     assert report["verdict"]["measurements_read"] is False
     assert stage(report, "admit")["verdict"] == "failed"
-
 
 def test_a_candidate_holding_the_admission_kernel_is_refused(tmp_path):
     kernel = "\nservice Admission {\n  emission fn admit(src: Str) -> Str\n}\n"

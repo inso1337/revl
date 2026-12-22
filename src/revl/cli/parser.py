@@ -1205,7 +1205,6 @@ def build_parser() -> argparse.ArgumentParser:
     evolve_cmd.add_argument("--json", action="store_true",
                             help="machine-readable report document")
 
-
     query = sub.add_parser(
         "query", help="ask the composition a question (docs/queries.md)")
     query_sub = query.add_subparsers(dest="query_command", required=True)

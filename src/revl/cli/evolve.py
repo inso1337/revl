@@ -61,7 +61,6 @@ NOT_REACHED = {
     "observe": "follows a canary, which has not run",
 }
 
-
 def _controller():
     """`tools/evolution_controller.py`, or None outside a source checkout.
 
@@ -85,7 +84,6 @@ def _controller():
         raise
     return module
 
-
 def _git(tree: Path, *args) -> str:
     env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
     proc = subprocess.run(
@@ -96,7 +94,6 @@ def _git(tree: Path, *args) -> str:
         raise RuntimeError(f"git {' '.join(args)}: {proc.stderr.strip()}")
     return proc.stdout.strip()
 
-
 def _place(tree: Path, paths) -> None:
     target = tree / TREE_DIR
     if target.exists():
@@ -104,7 +101,6 @@ def _place(tree: Path, paths) -> None:
     target.mkdir(parents=True)
     for path in paths:
         (target / Path(path).name).write_bytes(Path(path).read_bytes())
-
 
 def _build_tree(tree: Path, incumbent, candidate) -> str:
     """The measured tree: the incumbent committed as the base, the candidate
@@ -120,7 +116,6 @@ def _build_tree(tree: Path, incumbent, candidate) -> str:
     _git(tree, "commit", "-q", "--allow-empty", "-m", "candidate")
     return base
 
-
 def _service_names(ir: dict) -> list:
     services = ir.get("services") or {}
     if isinstance(services, dict):
@@ -128,11 +123,9 @@ def _service_names(ir: dict) -> list:
     return sorted(str(s["name"]) for s in services
                   if isinstance(s, dict) and s.get("name"))
 
-
 def _refused(code: str, reason: str, evidence) -> dict:
     return {"verified": False, "code": code, "reason": reason,
             "evidence": list(evidence)}
-
 
 def _admit(candidate, granted) -> tuple:
     """`(admit_record, attest_record)`: the self-extension compile, the
@@ -181,7 +174,6 @@ def _admit(candidate, granted) -> tuple:
                          f"revl.attest.run_gate: {gate.composition_hash}"]
             }, attest
 
-
 def _authority(running_ir: dict, candidate) -> dict:
     from ..compiler import compile_files  # noqa: PLC0415
     from ..errors import RevlError  # noqa: PLC0415
@@ -202,15 +194,12 @@ def _authority(running_ir: dict, candidate) -> dict:
         record["diff"] = judged["diff"]
     return record
 
-
 def _sha256(path) -> str:
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
-
 
 def _write(path: Path, document) -> None:
     path.write_text(json.dumps(document, indent=1, sort_keys=True) + "\n",
                     encoding="utf-8")
-
 
 def _run_evolve(args) -> int:
     from ..compiler import compile_files  # noqa: PLC0415

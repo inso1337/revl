@@ -13,11 +13,11 @@ The verb set, in the order the parser declares it:
 compile  explain  context  grammar  idiom  adapt  doctor  scaffold
 composition  layer  audit  goal  policy  simulate  diff  changelog
 update  version  migrate  contract  erase-report  retention-receipt
-receipts  plan  apply  undo  canary  promote  query  fmt  quarantine
-analyze  test  mcp  gen-types  docs  import  export  sourcemap  serve
-run  dev  recover  act  estop  slo  branch  compare  replay  why
-metrics  trace  profile  pool  attest  dash  repair  bundle  emit
-verify  deploy  deploy-admit  federation-apply  truc
+receipts  plan  apply  undo  canary  promote  evolve  query  fmt
+quarantine  analyze  test  mcp  gen-types  docs  import  export
+sourcemap  serve  run  dev  recover  act  estop  slo  branch  compare
+replay  why  metrics  trace  profile  pool  attest  dash  repair  bundle
+emit  verify  deploy  deploy-admit  federation-apply  truc
 ```
 <!-- docgen:cli-verbs end -->
 
