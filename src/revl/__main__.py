@@ -86,6 +86,7 @@ _run_profile = _deferred(".cli.observe", "_run_profile")
 _run_trace = _deferred(".cli.observe", "_run_trace")
 _run_why = _deferred(".cli.observe", "_run_why")
 _run_promote = _deferred(".cli.promote", "_run_promote")
+_run_evolve = _deferred(".cli.evolve", "_run_evolve")
 _run_slo = _deferred(".cli.slo", "_run_slo")
 _run_audit = _deferred(".cli.audit", "_run_audit")
 _recovery_audit_view = _deferred(".cli.audit", "_recovery_audit_view")
@@ -1173,6 +1174,8 @@ def _dispatch(args) -> int:
         return _run_canary(args)
     if args.command == "promote":
         return _run_promote(args)
+    if args.command == "evolve":
+        return _run_evolve(args)
     if args.command == "quarantine":
         return _run_quarantine(args)
     if args.command == "contract":

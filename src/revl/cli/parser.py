@@ -1181,6 +1181,30 @@ def build_parser() -> argparse.ArgumentParser:
     promote_cmd.add_argument("--json", action="store_true",
                              help="machine-readable, versioned verdict document")
 
+    evolve_cmd = sub.add_parser(
+        "evolve",
+        help="run the evolution controller's preconditions with the real "
+             "tools: admit (self-extension compile + attest gate) and the "
+             "measured authority diff, write the stage records it produced, "
+             "print the controller verdict (item 520). Decides; does not land")
+    evolve_cmd.add_argument("files", nargs="+",
+                            help="the running (incumbent) composition's .rvl "
+                                 "files")
+    evolve_cmd.add_argument("--candidate", action="append", required=True,
+                            metavar="FILE",
+                            help="the candidate composition's .rvl files; "
+                                 "repeatable")
+    evolve_cmd.add_argument("--profile", required=True, choices=["safe-agent"],
+                            help="the gate configuration, built into revl")
+    evolve_cmd.add_argument("--fault", required=True, metavar="ID",
+                            help="the localized fault the candidate repairs (a "
+                                 "failing test or trace id)")
+    evolve_cmd.add_argument("--out", default="revl-evolve", metavar="DIR",
+                            help="where the stage records, the measured tree "
+                                 "and the verdict are written")
+    evolve_cmd.add_argument("--json", action="store_true",
+                            help="machine-readable report document")
+
 
     query = sub.add_parser(
         "query", help="ask the composition a question (docs/queries.md)")

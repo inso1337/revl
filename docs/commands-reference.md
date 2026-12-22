@@ -1335,6 +1335,50 @@ Not to be confused with the peer pool's `promote`, the verb issue #1198 adds as
 *peer*'s tier inside a private pool; this one promotes a *generation*. The two
 share only the word.
 
+### `revl evolve`
+
+Run the evolution controller's preconditions with the real tools and print
+its verdict (item 520, issue #1194). The command produces every stage record
+the controller reads; no stage record is taken from the caller or read back
+from the output directory.
+
+The verbs and code paths it chains, in order:
+
+1. `admit`: the standalone self-extension compile `Gate.propose` runs
+   (`AdmissionProfile.self_extension`), with the forbidden-grant rule in both
+   its name and structural halves. The granted set is the services the
+   incumbent declares, so a candidate that reaches another service has granted
+   itself a capability and is refused, and a grant of the admission kernel
+   (`Admission`, `AdmitGate`) is `FORBIDDEN_GRANT`.
+2. `attest`: the reference gate `revl attest` signs over (`attest.run_gate`).
+   Its result is recorded; nothing is signed.
+3. The authority diff: computed from the two compiled compositions by the
+   measurement `revl canary` and `revl promote` take, never declared. A
+   widening candidate is `REFUSE` with `measurements_read: false`.
+4. `tools/evolution_controller.py`: judges the records above, and measures the
+   changed-file set itself from a git tree the command builds with the
+   incumbent as its base commit.
+
+The stages it cannot yet run are `shadow`, `canary` and `observe`: they need
+the incumbent and the candidate running side by side (issue #1192). They carry
+no record, so a candidate that passes every precondition is refused at
+`shadow` rather than promoted. Persisting the evolved component to the registry
+and the WAL is not done either; the command decides and does not land.
+
+The gate configuration is the named profile built into revl, never anything
+the candidate supplies, and the report's `gate_config` says so.
+
+- `FILES` - the running (incumbent) composition's `.rvl` files (required).
+- `--candidate FILE` - the candidate composition's `.rvl` files; repeatable,
+  required.
+- `--profile safe-agent` - the gate configuration (required).
+- `--fault ID` - the localized fault the candidate repairs (required).
+- `--out DIR` - where the stage records, the measured tree and `verdict.json`
+  are written (default `revl-evolve`).
+- `--json` - machine-readable report document.
+
+Exit status is the controller's: 0 `PROMOTE`, 1 `ROLL_BACK`, 2 `REFUSE`.
+
 ### `revl repair`
 
 The repair loop (roadmap item 62): a faulting component fixes itself within
