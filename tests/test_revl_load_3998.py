@@ -18,6 +18,13 @@ Claims, and the mutation that makes each fail:
 * L6  `cache_dir` writes the per-file unit and a second load from it gives
       the same result. Mutation: ignore `cache_dir`.
 * L7  the call is documented. Mutation: delete the doc page.
+* L8  a document the py emitter refuses raises the public `revl.RevlError`
+      with the emitter's message, not the backend's private `EmitError`.
+      Mutation: let the emitter's own exception escape.
+* L9  `name=` replaces only a module an earlier load made: reloading under
+      the same name is allowed, a name held by any other module is refused
+      and that module stays in place. Mutation: overwrite `sys.modules[name]`
+      unconditionally.
 """
 
 from __future__ import annotations
@@ -111,3 +118,29 @@ def test_documented():
     assert "from revl.host import load" in page
     assert "load(path, tier=\"py\"" in page
     assert "python-load.md" in (REPO / "docs" / "README.md").read_text()
+
+
+def test_emitter_refusal_raises_public_revl_error(tmp_path):
+    # the py emitter reserves `_revl*` names for its scaffolding; the checker
+    # accepts this one, so the refusal comes from the emitter
+    src = _write(tmp_path, "scaffold.rvl", "fn _revl_x() -> Int = 1\n")
+    with pytest.raises(revl.RevlError) as caught:
+        load(src)
+    assert type(caught.value) is revl.RevlError
+    assert "the py emitter refused" in str(caught.value)
+    assert "collides with emitter scaffolding" in str(caught.value)
+
+
+def test_name_replaces_only_an_earlier_load(tmp_path):
+    src = _write(tmp_path, "add.rvl", ADD)
+    first = load(src, name="revl_load_test_reload")
+    second = load(src, name="revl_load_test_reload")
+    assert second is not first
+    assert sys.modules["revl_load_test_reload"] is second
+    import json
+    with pytest.raises(ValueError, match="will not replace the module 'json'"):
+        load(src, name="json")
+    assert sys.modules["json"] is json
+    with pytest.raises(ValueError, match="will not replace the module 'sys'"):
+        load(src, name="sys")
+    assert sys.modules["sys"] is sys

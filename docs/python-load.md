@@ -17,14 +17,20 @@ public module `revl.host`. It is a module of its own rather than an attribute of
 revl` stays the compile path only.
 
 - `path`: one `.rvl` file, or a list of files compiled together as one
-  composition (the same list `revl.compile_files` takes).
+  composition (the same list `revl.compile_files` takes). As with
+  `compile_files`, the suffix is not checked: a file with another suffix is
+  compiled as revl source.
 - `tier`: `"py"`, the only tier that yields a module object inside a Python
   process. Any other tier (`"ts"`, `"rust"`, `"go"`, ...) raises `ValueError`
   saying so; those tiers run in their own toolchain through
   `revl run --backend <tier>`.
 - `name`: the module name. The module is registered in `sys.modules` under
-  it, as the other in-process runners of the py tier do. By default it is `revl_loaded_<stem>_<hash>`, the hash taken over
-  the resolved paths, so loading the same files again replaces the module.
+  it, as the other in-process runners of the py tier do. By default it is
+  `revl_loaded_<stem>_<hash>`, the hash taken over the absolute paths, so
+  loading the same files again replaces the module. A load replaces only a
+  module an earlier load made: a name `sys.modules` holds for any other
+  module (`"sys"`, `"json"`, your own) raises `ValueError` and nothing is
+  replaced.
 - `cache_dir`: opts in to the compiler's per-file unit cache (the one
   `revl.compile_files(..., cache_dir=...)` keeps). A file is parsed again only
   when its text, its path or the compiler version changed, and the compiled
