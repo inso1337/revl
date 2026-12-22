@@ -1,0 +1,834 @@
+// The host-body scanner, in revl: the twin of src/revl/host_body.py
+// (#3130, #3131, #3162, #3164, #3166). The reference stays the compiler's
+// scanner until the reference side is retired; this twin gives the same
+// refusal text, byte for byte, for every body and backend
+// (tests/test_selfhost_host_body.py).
+//
+// An extern body is spliced between a function header and a closing token
+// the emitter writes, and written out line by line. A body the HOST language
+// reads as unbalanced closes the extern's function early, and a line
+// separator other than LF or CR can cut a comment in two. `check_host_body`
+// re-reads the body under the host's lexical rules and returns the refusal
+// text ("" when the body is safe); `host_body_lines` is the line split.
+//
+// Characters are compared by code point: 10 LF, 13 CR, 0x2028 / 0x2029 the
+// Unicode line and paragraph separators.
+//
+// The scan is a forward pass over lexical states. A state's key is the
+// reading context (what a `/` may be, how many template literals are open,
+// code or template text, which open parentheses are statement heads); its
+// value is the interval of brace depths, flattened as lo/hi pairs, for the
+// top level and each open template interpolation. States reaching the same
+// key at the same position merge by widening, so each key at each position
+// is stepped once. Positions only grow, so the pass visits positions in
+// ascending order (the reference pops them from a heap in the same order)
+// and keeps each position's states in arrival order.
+
+type Prof = { key: Str, host: Str, open: Str, close: Str, line: Str,
+              line_ends: Str, block_open: Str, block_close: Str, nests: Bool,
+              strings: Str, char: Str, raw: Bool, raw_quotes: Str,
+              multiline: Bool, text_block: Bool, template: Bool, regex: Bool,
+              separators: Bool, uescapes: Bool }
+
+type Hs = { before: Str, tpl: Int, code: Bool, parens: Str, depths: List[Int] }
+type Nx = { pos: Int, st: Hs }
+type StepOut = { nx: List[Nx], underflow: Bool, sep: Str }
+type JsTok = { end: Int, before: Str, parens: Str }
+type Scan = { n: Int, limit: Int, depth: Int, underflow: Bool, sep: Str,
+              exhausted: Bool, too_deep: Bool, unterminated: Bool }
+
+fn ch(c: Int) -> Str { return c.to_char() }
+
+fn lf() -> Str { return ch(10) }
+fn cr() -> Str { return ch(13) }
+
+// `_SEPARATORS`, in the reference's order (the first one listed that occurs
+// in a comment is the one the refusal names).
+fn separators() -> Str {
+  return ch(11).concat(ch(12)).concat(ch(28)).concat(ch(29)).concat(ch(30))
+    .concat(ch(133)).concat(ch(8232)).concat(ch(8233))
+}
+
+fn is_sep(c: Str) -> Bool {
+  if (c == "") { return false }
+  let k = c.codepoint_at(0)
+  if ((k >= 11) && (k <= 12)) { return true }
+  if ((k >= 28) && (k <= 30)) { return true }
+  return (k == 133) || (k == 8232) || (k == 8233)
+}
+
+fn separator_text(c: Str) -> Str {
+  let k = c.codepoint_at(0)
+  if (k == 11) { return "U+000B (vertical tab)" }
+  if (k == 12) { return "U+000C (form feed)" }
+  if (k == 28) { return "U+001C (file separator)" }
+  if (k == 29) { return "U+001D (group separator)" }
+  if (k == 30) { return "U+001E (record separator)" }
+  if (k == 133) { return "U+0085 (next line)" }
+  if (k == 8232) { return "U+2028 (line separator)" }
+  return "U+2029 (paragraph separator)"
+}
+
+fn js_line_ends() -> Str { return lf().concat(cr()).concat(ch(8232)).concat(ch(8233)) }
+
+fn is_js_line_end(c: Str) -> Bool {
+  if (c == "") { return false }
+  let k = c.codepoint_at(0)
+  return (k == 10) || (k == 13) || (k == 8232) || (k == 8233)
+}
+
+// `_js_space`: ECMAScript white space and line terminators, plus the Zs
+// category (listed: U+0020, U+00A0, U+1680, U+2000..U+200A, U+202F,
+// U+205F, U+3000).
+fn js_space(c: Str) -> Bool {
+  if (c == "") { return false }
+  let k = c.codepoint_at(0)
+  if ((k == 32) || (k == 9) || (k == 10) || (k == 13) || (k == 11) || (k == 12)) { return true }
+  if ((k == 160) || (k == 65279) || (k == 8232) || (k == 8233)) { return true }
+  if ((k == 5760) || ((k >= 8192) && (k <= 8202))) { return true }
+  return (k == 8239) || (k == 8287) || (k == 12288)
+}
+
+fn ident_cont(c: Str) -> Bool {
+  return c.is_alnum() || (c == "_") || (c == "$")
+}
+
+// `_js_word_char`: a character that can continue an identifier, keyword or
+// number; any non-ASCII character that is not white space or a separator.
+fn js_word_char(c: Str) -> Bool {
+  if (c == "") { return false }
+  if (ident_cont(c) || (c == "\\")) { return true }
+  return (c.codepoint_at(0) > 127) && !is_sep(c) && !js_space(c)
+}
+
+fn at(s: Str, i: Int) -> Str { return s.slice(i, i + 1) }
+
+fn starts_at(s: Str, i: Int, p: Str) -> Bool { return s.slice(i, i + p.length()) == p }
+
+fn profile(backend: Str) -> Prof {
+  let base = { key: backend, host: "", open: "{", close: "}", line: "//",
+               line_ends: lf().concat(cr()), block_open: "/*", block_close: "*/",
+               nests: false, strings: "\"", char: "", raw: false, raw_quotes: "",
+               multiline: false, text_block: false, template: false, regex: false,
+               separators: true, uescapes: false }
+  if (backend == "ts") {
+    return { key: base.key, host: "JavaScript", open: base.open, close: base.close,
+             line: base.line, line_ends: js_line_ends(), block_open: base.block_open,
+             block_close: base.block_close, nests: false, strings: "\"'", char: "",
+             raw: false, raw_quotes: "", multiline: false, text_block: false,
+             template: true, regex: true, separators: true, uescapes: false }
+  }
+  if (backend == "rs") {
+    return { key: base.key, host: "Rust", open: base.open, close: base.close,
+             line: base.line, line_ends: base.line_ends, block_open: base.block_open,
+             block_close: base.block_close, nests: true, strings: "\"", char: "rust",
+             raw: true, raw_quotes: "", multiline: true, text_block: false,
+             template: false, regex: false, separators: true, uescapes: false }
+  }
+  if (backend == "java") {
+    return { key: base.key, host: "Java", open: base.open, close: base.close,
+             line: base.line, line_ends: base.line_ends, block_open: base.block_open,
+             block_close: base.block_close, nests: false, strings: "\"", char: "java",
+             raw: false, raw_quotes: "", multiline: false, text_block: true,
+             template: false, regex: false, separators: true, uescapes: true }
+  }
+  if (backend == "go") {
+    return { key: base.key, host: "Go", open: base.open, close: base.close,
+             line: base.line, line_ends: base.line_ends, block_open: base.block_open,
+             block_close: base.block_close, nests: false, strings: "\"", char: "go",
+             raw: false, raw_quotes: "`", multiline: false, text_block: false,
+             template: false, regex: false, separators: true, uescapes: false }
+  }
+  if (backend == "wasm") {
+    return { key: base.key, host: "WAT", open: "(", close: ")", line: ";;",
+             line_ends: base.line_ends, block_open: "(;", block_close: ";)",
+             nests: true, strings: "\"", char: "", raw: false, raw_quotes: "",
+             multiline: false, text_block: false, template: false, regex: false,
+             separators: false, uescapes: false }
+  }
+  return base
+}
+
+// `_plain_stops`: the characters at which a rule of a non-JavaScript host
+// can start.
+fn plain_stops(p: Prof) -> Str {
+  var out = p.open.concat(p.close).concat(p.line.slice(0, 1))
+    .concat(p.block_open.slice(0, 1)).concat(p.strings).concat(p.raw_quotes)
+  if (p.raw) { out = out.concat("bcr") }
+  if (p.char != "") { out = out.concat("'") }
+  if (p.text_block) { out = out.concat("\"") }
+  return out.concat(separators())
+}
+
+// `body_lines`: CR LF and a lone CR end a line, then split on LF only; a
+// trailing LF ends the last line; an empty body is one empty line.
+pub fn host_body_lines(body: Str) -> List[Str] {
+  let normalised = normalise_line_ends(body)
+  var lines = normalised.split(lf())
+  if ((lines.length() > 0) && (lines[lines.length() - 1] == "")) {
+    lines = lines.slice(0, lines.length() - 1)
+  }
+  if (lines.length() == 0) { return [""] }
+  return lines
+}
+
+fn hex_digit(c: Str) -> Int {
+  let d = "0123456789abcdef".indexOf(c)
+  if (d >= 0) { return d }
+  let u = "ABCDEF".indexOf(c)
+  if (u >= 0) { return u + 10 }
+  return -1
+}
+
+// `_decode_unicode_escapes`: Java's `\uXXXX` translation before lexing. A
+// `\` starts an escape when an odd number of contiguous raw backslashes ends
+// at it; a decoded separator becomes a space. A decoded surrogate, which has
+// no one-code-point Str, becomes U+FFFD: both are plain text to the scan.
+fn decode_unicode_escapes(src: Str) -> Str {
+  var out = ""
+  var i = 0
+  var run = 0
+  let n = src.length()
+  while (i < n) {
+    let c = at(src, i)
+    var done = false
+    if ((c == "\\") && (run % 2 == 0) && (at(src, i + 1) == "u")) {
+      var j = i + 1
+      while ((j < n) && (at(src, j) == "u")) { j += 1 }
+      if (j + 4 <= n) {
+        let a = hex_digit(at(src, j))
+        let b = hex_digit(at(src, j + 1))
+        let e = hex_digit(at(src, j + 2))
+        let f = hex_digit(at(src, j + 3))
+        if ((a >= 0) && (b >= 0) && (e >= 0) && (f >= 0)) {
+          let code = (((a * 16 + b) * 16 + e) * 16) + f
+          var decoded = code.to_char()
+          if (decoded == "") { decoded = ch(65533) }
+          if (is_sep(decoded)) { decoded = " " }
+          out = out.concat(decoded)
+          i = j + 4
+          run = 0
+          done = true
+        }
+      }
+    }
+    if (!done) {
+      if (c == "\\") { run = run + 1 } else { run = 0 }
+      out = out.concat(c)
+      i += 1
+    }
+  }
+  return out
+}
+
+// ---------------------------------------------------------------- skippers
+// Each returns one past the end; n + 1 marks an unterminated literal.
+
+fn skip_line(s: Str, n: Int, i: Int, p: Prof) -> Int {
+  var j = i + p.line.length()
+  while ((j < n) && (p.line_ends.indexOf(at(s, j)) < 0)) { j += 1 }
+  return j
+}
+
+fn skip_block(s: Str, n: Int, i: Int, p: Prof) -> Int {
+  var j = i + p.block_open.length()
+  var depth = 1
+  while (j < n) {
+    if (p.nests && starts_at(s, j, p.block_open)) {
+      depth += 1
+      j += p.block_open.length()
+    } else {
+      if (starts_at(s, j, p.block_close)) {
+        depth -= 1
+        j += p.block_close.length()
+        if (depth == 0) { return j }
+      } else { j += 1 }
+    }
+  }
+  return n + 1
+}
+
+fn skip_quote(s: Str, n: Int, i: Int, q: Str, p: Prof) -> Int {
+  var j = i + 1
+  while (j < n) {
+    let c = at(s, j)
+    if (c == "\\") {
+      if (starts_at(s, j + 1, cr().concat(lf()))) { j += 3 } else { j += 2 }
+    } else {
+      if (c == q) { return j + 1 }
+      if (!p.multiline && ((c == lf()) || (c == cr()))) { return j }
+      j += 1
+    }
+  }
+  return n + 1
+}
+
+fn skip_raw_quote(s: Str, n: Int, i: Int, q: Str) -> Int {
+  let e = s.indexOf(q, i + 1)
+  if (e < 0) { return n + 1 }
+  return e + 1
+}
+
+// `_skip_char`: -1 when the quote opens no char literal (a Rust lifetime,
+// or an unclosed Go or Java quote).
+fn skip_char(s: Str, n: Int, i: Int, p: Prof) -> Int {
+  if (p.char == "rust") {
+    var j = i + 1
+    if ((j >= n) || (at(s, j) == lf()) || (at(s, j) == cr())) { return -1 }
+    if (at(s, j) == "\\") {
+      j += 2
+      while ((j < n) && (at(s, j) != "'") && (at(s, j) != lf()) && (at(s, j) != cr())) { j += 1 }
+      if ((j < n) && (at(s, j) == "'")) { return j + 1 }
+      return -1
+    }
+    if ((at(s, j) != "'") && (j + 1 < n) && (at(s, j + 1) == "'")) { return j + 2 }
+    return -1
+  }
+  var k = i + 1
+  while (k < n) {
+    let c = at(s, k)
+    if (c == "\\") { k += 2 } else {
+      if (c == "'") { return k + 1 }
+      if ((c == lf()) || (c == cr())) { return -1 }
+      k += 1
+    }
+  }
+  return -1
+}
+
+// `_skip_rust_raw`: -1 when no raw string opens at `i`.
+fn skip_rust_raw(s: Str, n: Int, i: Int) -> Int {
+  if ((i > 0) && ident_cont(at(s, i - 1))) { return -1 }
+  for (prefix of ["br", "cr", "r"]) {
+    if (starts_at(s, i, prefix)) {
+      var j = i + prefix.length()
+      var hashes = 0
+      while ((j < n) && (at(s, j) == "#")) {
+        hashes += 1
+        j += 1
+      }
+      if ((j < n) && (at(s, j) == "\"")) {
+        let close = "\"".concat("#".repeat(hashes))
+        let e = s.indexOf(close, j + 1)
+        if (e < 0) { return n + 1 }
+        return e + close.length()
+      }
+    }
+  }
+  return -1
+}
+
+fn skip_java_text_block(s: Str, n: Int, i: Int) -> Int {
+  var j = i + 3
+  while (j < n) {
+    if (at(s, j) == "\\") { j += 2 } else {
+      if (starts_at(s, j, "\"\"\"")) { return j + 3 }
+      j += 1
+    }
+  }
+  return n + 1
+}
+
+// `_skip_regex`: -1 when no regex literal can end on this line. The flags
+// after the closing `/` are its letters; a non-ASCII word character there
+// reads as a word that also only divides, so it is taken with the flags.
+fn skip_regex(s: Str, n: Int, i: Int) -> Int {
+  var j = i + 1
+  var in_class = false
+  while (j < n) {
+    let c = at(s, j)
+    if (c == "\\") {
+      if ((j + 1 < n) && is_js_line_end(at(s, j + 1))) { return -1 }
+      j += 2
+    } else {
+      if (is_js_line_end(c)) { return -1 }
+      if (c == "[") { in_class = true }
+      else {
+        if (c == "]") { in_class = false }
+        else {
+          if ((c == "/") && !in_class) {
+            j += 1
+            while ((j < n) && flag_char(at(s, j))) { j += 1 }
+            return j
+          }
+        }
+      }
+      j += 1
+    }
+  }
+  return -1
+}
+
+fn flag_char(c: Str) -> Bool {
+  if (c.is_alpha()) { return true }
+  return (c != "") && (c.codepoint_at(0) > 127) && js_word_char(c)
+}
+
+// `_token`: the end of the string or comment at `i` and whether it is a
+// literal ("lit", separators inside are allowed) or a comment ("com"); end
+// -1 for ordinary code.
+type Tok = { end: Int, kind: Str }
+
+fn token_at(s: Str, n: Int, i: Int, p: Prof) -> Tok {
+  if (starts_at(s, i, p.block_open)) { return { end: skip_block(s, n, i, p), kind: "com" } }
+  if (starts_at(s, i, p.line)) { return { end: skip_line(s, n, i, p), kind: "com" } }
+  if (p.text_block && starts_at(s, i, "\"\"\"")) {
+    return { end: skip_java_text_block(s, n, i), kind: "lit" }
+  }
+  if (p.raw) {
+    let r = skip_rust_raw(s, n, i)
+    if (r >= 0) { return { end: r, kind: "lit" } }
+  }
+  let c = at(s, i)
+  if ((p.raw_quotes != "") && (p.raw_quotes.indexOf(c) >= 0)) {
+    return { end: skip_raw_quote(s, n, i, c), kind: "lit" }
+  }
+  if (p.strings.indexOf(c) >= 0) { return { end: skip_quote(s, n, i, c, p), kind: "lit" } }
+  if ((p.char != "") && (c == "'")) {
+    let e = skip_char(s, n, i, p)
+    if (e >= 0) { return { end: e, kind: "lit" } }
+  }
+  return { end: -1, kind: "" }
+}
+
+// ------------------------------------------------------- JavaScript tokens
+
+fn regex_keyword(w: Str) -> Bool {
+  return (w == "await") || (w == "case") || (w == "default") || (w == "delete")
+    || (w == "do") || (w == "else") || (w == "extends") || (w == "in")
+    || (w == "instanceof") || (w == "new") || (w == "of") || (w == "return")
+    || (w == "throw") || (w == "typeof") || (w == "void") || (w == "yield")
+}
+
+fn word_before_slash(w: Str, before: Str) -> Str {
+  if (before == "dot") { return "div" }
+  if ((w == "if") || (w == "while") || (w == "for") || (w == "with")
+      || ((w == "await") && (before == "head"))) { return "head" }
+  if ((w == "await") || (w == "yield") || (w == "of")) { return "either" }
+  if (regex_keyword(w)) { return "regex" }
+  return "div"
+}
+
+fn in_class(c: Str, cls: Str) -> Bool { return (c != "") && (cls.indexOf(c) >= 0) }
+
+// `[cls](?:_?[cls])*` at `j`: its end, or -1 when `j` holds no digit of cls.
+fn digit_run(s: Str, j: Int, cls: Str) -> Int {
+  if (!in_class(at(s, j), cls)) { return -1 }
+  var k = j + 1
+  var going = true
+  while (going) {
+    if (in_class(at(s, k), cls)) { k += 1 }
+    else {
+      if ((at(s, k) == "_") && in_class(at(s, k + 1), cls)) { k += 2 } else { going = false }
+    }
+  }
+  return k
+}
+
+fn plain_digits(s: Str, j: Int, cls: Str) -> Int {
+  var k = j
+  while (in_class(at(s, k), cls)) { k += 1 }
+  return k
+}
+
+// `(?:[eE][+-]?D)?` at `j` where D is `digits` (a run, with `_` or not).
+fn exponent_end(s: Str, j: Int, underscores: Bool) -> Int {
+  let e = at(s, j)
+  if ((e != "e") && (e != "E")) { return j }
+  var k = j + 1
+  if ((at(s, k) == "+") || (at(s, k) == "-")) { k += 1 }
+  if (underscores) {
+    let d = digit_run(s, k, "0123456789")
+    if (d < 0) { return j }
+    return d
+  }
+  let d = plain_digits(s, k, "0123456789")
+  if (d == k) { return j }
+  return d
+}
+
+// `(?:0|[1-9](?:_?[0-9])*)` at `j`: its end, or -1.
+fn decimal_int(s: Str, j: Int) -> Int {
+  let c = at(s, j)
+  if (c == "0") { return j + 1 }
+  if (in_class(c, "123456789")) { return digit_run(s, j, "0123456789") }
+  return -1
+}
+
+fn radix_end(s: Str, i: Int, marks: Str, cls: Str) -> Int {
+  if ((at(s, i) != "0") || !in_class(at(s, i + 1), marks)) { return -1 }
+  let d = digit_run(s, i + 2, cls)
+  if (d < 0) { return -1 }
+  if (at(s, d) == "n") { return d + 1 }
+  return d
+}
+
+// `_JS_NUMBER.match(s, i)`: the end of the numeric literal at `i`, or -1.
+// The alternatives are tried in the reference pattern's order.
+fn js_number_end(s: Str, i: Int) -> Int {
+  let hex = "0123456789abcdefABCDEF"
+  let dec = "0123456789"
+  let x = radix_end(s, i, "xX", hex)
+  if (x >= 0) { return x }
+  let o = radix_end(s, i, "oO", "01234567")
+  if (o >= 0) { return o }
+  let b = radix_end(s, i, "bB", "01")
+  if (b >= 0) { return b }
+  if (at(s, i) == "0") {
+    // 0[0-7]+ not followed by a digit (legacy octal)
+    let oct = plain_digits(s, i + 1, "01234567")
+    if ((oct > i + 1) && !in_class(at(s, oct), dec)) { return oct }
+    // 0 D* [89] D* [. D*] [exponent] (legacy non-octal decimal)
+    let run = plain_digits(s, i + 1, dec)
+    let digits = s.slice(i + 1, run)
+    if ((digits.indexOf("8") >= 0) || (digits.indexOf("9") >= 0)) {
+      var k = run
+      if (at(s, k) == ".") { k = plain_digits(s, k + 1, dec) }
+      return exponent_end(s, k, false)
+    }
+  }
+  let d = decimal_int(s, i)
+  if (d >= 0) {
+    if (at(s, d) == "n") { return d + 1 }
+    var k = d
+    if (at(s, k) == ".") {
+      let f = digit_run(s, k + 1, dec)
+      if (f < 0) { k = k + 1 } else { k = f }
+    }
+    return exponent_end(s, k, true)
+  }
+  if (at(s, i) == ".") {
+    let f = digit_run(s, i + 1, dec)
+    if (f >= 0) { return exponent_end(s, f, true) }
+  }
+  return -1
+}
+
+fn has_line_end(s: Str, a: Int, b: Int) -> Bool {
+  var k = a
+  while (k < b) {
+    if (is_js_line_end(at(s, k))) { return true }
+    k += 1
+  }
+  return false
+}
+
+fn regex_opener(c: Str) -> Bool { return in_class(c, "([{,;:=!&|?+-*%^~<>") }
+
+// `_js_code`: one JavaScript code token at `i`, what it lets a following
+// `/` be, and the open parentheses after it ("h" for the head of `if`,
+// `while`, `for` or `with`, "p" for any other).
+fn js_code(s: Str, n: Int, i: Int, before: Str, parens: Str) -> JsTok {
+  let c = at(s, i)
+  if (js_space(c)) {
+    if ((before == "div") && is_js_line_end(c)) { return { end: i + 1, before: "either", parens: parens } }
+    return { end: i + 1, before: before, parens: parens }
+  }
+  let num = js_number_end(s, i)
+  if (num >= 0) { return { end: num, before: "div", parens: parens } }
+  if (starts_at(s, i, "...")) { return { end: i + 3, before: "regex", parens: parens } }
+  if (js_word_char(c) || (c == "#")) {
+    var j = i + 1
+    while ((j < n) && js_word_char(at(s, j))) { j += 1 }
+    return { end: j, before: word_before_slash(s.slice(i, j), before), parens: parens }
+  }
+  if (c == ".") { return { end: i + 1, before: "dot", parens: parens } }
+  if (c == "(") {
+    if (before == "head") { return { end: i + 1, before: "regex", parens: parens.concat("h") } }
+    return { end: i + 1, before: "regex", parens: parens.concat("p") }
+  }
+  if (c == ")") {
+    if (parens == "") { return { end: i + 1, before: "either", parens: parens } }
+    let rest = parens.slice(0, parens.length() - 1)
+    if (parens.slice(parens.length() - 1, parens.length()) == "h") {
+      return { end: i + 1, before: "regex", parens: rest }
+    }
+    return { end: i + 1, before: "div", parens: rest }
+  }
+  let operand = (before == "regex") || (before == "head")
+  if (((c == "+") || (c == "-")) && (i + 1 < n) && (at(s, i + 1) == c)) {
+    if (operand) { return { end: i + 2, before: "regex", parens: parens } }
+    return { end: i + 2, before: "either", parens: parens }
+  }
+  if (c == "!") {
+    if (operand) { return { end: i + 1, before: "regex", parens: parens } }
+    return { end: i + 1, before: "either", parens: parens }
+  }
+  if ((c == ">") && (i > 0) && (at(s, i - 1) == "=")) { return { end: i + 1, before: "regex", parens: parens } }
+  if (regex_opener(c) && (c != ">")) { return { end: i + 1, before: "regex", parens: parens } }
+  if (c == "]") { return { end: i + 1, before: "div", parens: parens } }
+  return { end: i + 1, before: "either", parens: parens }
+}
+
+// ------------------------------------------------------------------ states
+
+fn hs(before: Str, tpl: Int, code: Bool, parens: Str, depths: List[Int]) -> Hs {
+  return { before: before, tpl: tpl, code: code, parens: parens, depths: depths }
+}
+
+fn nx(pos: Int, st: Hs) -> Nx { return { pos: pos, st: st } }
+
+fn same_key(a: Hs, b: Hs) -> Bool {
+  return (a.before == b.before) && (a.tpl == b.tpl) && (a.code == b.code) && (a.parens == b.parens)
+}
+
+// `_widen`: the interval hull, pair by pair (zip: the shorter length).
+fn widen(a: List[Int], b: List[Int]) -> List[Int] {
+  var out: List[Int] = []
+  var k = 0
+  while ((k + 1 < a.length()) && (k + 1 < b.length())) {
+    out = out.push(imin(a[k], b[k])).push(imax(a[k + 1], b[k + 1]))
+    k += 2
+  }
+  return out
+}
+
+fn drop_last_pair(d: List[Int]) -> List[Int] { return d.slice(0, d.length() - 2) }
+
+fn one(pos: Int, st: Hs) -> StepOut { return { nx: [nx(pos, st)], underflow: false, sep: "" } }
+
+// `_note_separators`: the first separator, in `_SEPARATORS` order, inside
+// s[a:b], or "".
+fn first_separator(s: Str, a: Int, b: Int) -> Str {
+  let chunk = s.slice(a, b)
+  let seps = separators()
+  var k = 0
+  while (k < seps.length()) {
+    let c = at(seps, k)
+    if (chunk.indexOf(c) >= 0) { return c }
+    k += 1
+  }
+  return ""
+}
+
+fn template_text(s: Str, n: Int, i: Int, st: Hs) -> StepOut {
+  var j = i
+  while (j < n) {
+    let c = at(s, j)
+    if (c == "\\") {
+      if (starts_at(s, j + 1, cr().concat(lf()))) { j += 3 } else { j += 2 }
+    } else {
+      if (c == "`") { return one(j + 1, hs("div", st.tpl - 1, true, st.parens, st.depths)) }
+      if ((c == "$") && (at(s, j + 1) == "{")) {
+        return one(j + 2, hs("regex", st.tpl, true, st.parens, st.depths.push(0).push(0)))
+      }
+      j += 1
+    }
+  }
+  return one(n, hs("div", st.tpl, false, st.parens, st.depths))
+}
+
+fn close_at(i: Int, st: Hs) -> StepOut {
+  let d = st.depths
+  let lo = d[d.length() - 2]
+  let hi = d[d.length() - 1]
+  if (st.tpl == 0) {
+    if (lo == 0) { return { nx: [], underflow: true, sep: "" } }
+    return one(i + 1, hs("either", 0, true, st.parens, [lo - 1, hi - 1]))
+  }
+  var out: List[Nx] = []
+  if (lo == 0) { out = out.push(nx(i + 1, hs("div", st.tpl, false, st.parens, drop_last_pair(d)))) }
+  if (hi > 0) {
+    let inner = drop_last_pair(d).push(imax(lo, 1) - 1).push(hi - 1)
+    out = out.push(nx(i + 1, hs("either", st.tpl, true, st.parens, inner)))
+  }
+  return { nx: out, underflow: false, sep: "" }
+}
+
+fn plain_run(s: Str, n: Int, i: Int, stops: Str) -> Int {
+  var j = i + 1
+  while ((j < n) && (stops.indexOf(at(s, j)) < 0)) { j += 1 }
+  return j
+}
+
+// `_step`: the states one token at `i` leads to.
+fn step(s: Str, n: Int, p: Prof, stops: Str, i: Int, st: Hs) -> StepOut {
+  if (!st.code) { return template_text(s, n, i, st) }
+  let c = at(s, i)
+  if (p.regex && (c == "/") && !starts_at(s, i, "//") && !starts_at(s, i, "/*")) {
+    var end = -1
+    if (st.before != "div") { end = skip_regex(s, n, i) }
+    var out: List[Nx] = []
+    if (end >= 0) { out = out.push(nx(end, hs("div", st.tpl, true, st.parens, st.depths))) }
+    if ((end < 0) || (st.before != "regex")) {
+      out = out.push(nx(i + 1, hs("regex", st.tpl, true, st.parens, st.depths)))
+    }
+    return { nx: out, underflow: false, sep: "" }
+  }
+  if (p.template && (c == "`")) {
+    return one(i + 1, hs("div", st.tpl + 1, false, st.parens, st.depths))
+  }
+  let tok = token_at(s, n, i, p)
+  if (tok.end >= 0) {
+    if (tok.kind == "lit") { return one(tok.end, hs("div", st.tpl, true, st.parens, st.depths)) }
+    var sep = ""
+    if (p.separators) { sep = first_separator(s, i, tok.end) }
+    var before = st.before
+    if ((before == "div") && has_line_end(s, i, tok.end)) { before = "either" }
+    return { nx: [nx(tok.end, hs(before, st.tpl, true, st.parens, st.depths))], underflow: false, sep: sep }
+  }
+  let d = st.depths
+  if (c == p.open) {
+    let grown = drop_last_pair(d).push(d[d.length() - 2] + 1).push(d[d.length() - 1] + 1)
+    return one(i + 1, hs("regex", st.tpl, true, st.parens, grown))
+  }
+  if (c == p.close) { return close_at(i, st) }
+  var sep = ""
+  if (p.separators && is_sep(c)) { sep = c }
+  if (p.regex) {
+    let t = js_code(s, n, i, st.before, st.parens)
+    return { nx: [nx(t.end, hs(t.before, st.tpl, true, t.parens, d))], underflow: false, sep: sep }
+  }
+  return { nx: [nx(plain_run(s, n, i, stops), st)], underflow: false, sep: sep }
+}
+
+fn steps_per_char() -> Int { return 8 }
+fn steps_floor() -> Int { return 4096 }
+fn max_nesting() -> Int { return 64 }
+
+// `_Scan.run`: every reading of the body, positions in ascending order.
+fn scan(s: Str, p: Prof) -> Scan {
+  let n = s.length()
+  var r = { n: n, limit: steps_per_char() * n + steps_floor(), depth: 0, underflow: false,
+            sep: "", exhausted: false, too_deep: false, unterminated: false }
+  if (n == 0) { return r }
+  let stops = plain_stops(p)
+  var steps = 0
+  var pending: Map[Str, List[Hs]] = Map.empty()
+  pending = pending.set("0", [hs("regex", 0, true, "", [0, 0])])
+  var pos = 0
+  while (pos < n) {
+    let here = pos.to_str()
+    if (pending.has(here)) {
+      let bucket: List[Hs] = match pending.lookup(here) { Some(v) => v, None => [] }
+      pending = pending.remove(here)
+      for (st of bucket) {
+        steps += 1
+        if (steps > r.limit) {
+          return { n: n, limit: r.limit, depth: r.depth, underflow: r.underflow, sep: r.sep,
+                   exhausted: true, too_deep: r.too_deep, unterminated: r.unterminated }
+        }
+        let out = step(s, n, p, stops, pos, st)
+        if (out.underflow) {
+          r = { n: n, limit: r.limit, depth: r.depth, underflow: true, sep: r.sep,
+                exhausted: false, too_deep: false, unterminated: r.unterminated }
+        }
+        if ((out.sep != "") && (r.sep == "")) {
+          r = { n: n, limit: r.limit, depth: r.depth, underflow: r.underflow, sep: out.sep,
+                exhausted: false, too_deep: false, unterminated: r.unterminated }
+        }
+        for (next of out.nx) {
+          if (r.underflow) { return r }
+          if ((next.st.tpl > max_nesting()) || (next.st.parens.length() > max_nesting())) {
+            return { n: n, limit: r.limit, depth: r.depth, underflow: r.underflow, sep: r.sep,
+                     exhausted: false, too_deep: true, unterminated: r.unterminated }
+          }
+          if (next.pos >= n) {
+            r = finish(r, next)
+          } else {
+            let k = next.pos.to_str()
+            let known: List[Hs] = match pending.lookup(k) { Some(v) => v, None => [] }
+            pending = pending.set(k, merge(known, next.st))
+          }
+        }
+      }
+    }
+    pos += 1
+  }
+  return r
+}
+
+fn merge(bucket: List[Hs], st: Hs) -> List[Hs] {
+  var out: List[Hs] = []
+  var found = false
+  for (old of bucket) {
+    if (!found && same_key(old, st)) {
+      out = out.push(hs(old.before, old.tpl, old.code, old.parens, widen(old.depths, st.depths)))
+      found = true
+    } else { out = out.push(old) }
+  }
+  if (!found) { out = out.push(st) }
+  return out
+}
+
+// `_finish`: a skipper's n + 1, an open template or template text left open
+// is unterminated; the first reading that ends at a nonzero depth sets it.
+fn finish(r: Scan, next: Nx) -> Scan {
+  let unterminated = r.unterminated || (next.pos > r.n) || (next.st.tpl != 0) || !next.st.code
+  let lo = next.st.depths[0]
+  let hi = next.st.depths[1]
+  var depth = r.depth
+  if (((lo != 0) || (hi != 0)) && (depth == 0)) {
+    if (hi != 0) { depth = hi } else { depth = lo }
+  }
+  return { n: r.n, limit: r.limit, depth: depth, underflow: r.underflow, sep: r.sep,
+           exhausted: r.exhausted, too_deep: r.too_deep, unterminated: unterminated }
+}
+
+pub fn host_body_backend_known(backend: Str) -> Bool {
+  return (backend == "py") || (backend == "ts") || (backend == "rs") || (backend == "java")
+    || (backend == "go") || (backend == "wasm")
+}
+
+fn balanced(p: Prof) -> Str {
+  if (p.open == "{") { return "brace" }
+  return "parenthesis"
+}
+
+// `check_host_body`: "" when the body may be spliced as written, else the
+// refusal text the reference raises. `where` names the extern ("" for
+// none). A `py` body and an unknown backend give "" (the reference raises a
+// programming error for the latter; ask `host_body_backend_known`).
+pub fn check_host_body(backend: Str, body: Str, where: Str) -> Str {
+  if ((backend == "py") || !host_body_backend_known(backend)) { return "" }
+  let p = profile(backend)
+  var text = body
+  if (p.separators) { text = normalise_line_ends(text) }
+  if (p.uescapes) { text = decode_unicode_escapes(text) }
+  let r = scan(text, p)
+  var prefix = ""
+  if (where != "") { prefix = where.concat(": ") }
+  let head = prefix.concat("the @").concat(backend).concat(" host body ")
+  let rules = " lexical rules"
+  if (r.unterminated) {
+    return head.concat("ends inside a string, comment or template literal under ")
+      .concat(p.host).concat(rules)
+      .concat(", so the code the emitter writes after the body would be read as part of it. Close it inside the body.")
+  }
+  if (r.exhausted) {
+    return head.concat("has more possible readings under ").concat(p.host).concat(rules)
+      .concat(" than the scanner checks (").concat(r.limit.to_str()).concat(" steps for ")
+      .concat(r.n.to_str())
+      .concat(" characters): too many `/` that may open a regex literal or divide, whose readings disagree. Split the body or simplify those expressions.")
+  }
+  if (r.too_deep) {
+    return head.concat("nests more than ").concat(max_nesting().to_str())
+      .concat(" template literals or parentheses in one reading under ").concat(p.host).concat(rules)
+      .concat(", deeper than the scanner follows. Split the body or flatten those expressions.")
+  }
+  if (r.underflow) {
+    return head.concat("is not ").concat(balanced(p)).concat("-balanced under ").concat(p.host)
+      .concat(rules).concat(": a '").concat(p.close)
+      .concat("' closes the function the body is spliced into, so the rest of the body would run outside the extern's call. Split it across the extern boundary or remove the stray '")
+      .concat(p.close).concat("'.")
+  }
+  if (r.depth != 0) {
+    return head.concat("is not ").concat(balanced(p)).concat("-balanced under ").concat(p.host)
+      .concat(rules).concat(": it ends with ").concat(r.depth.to_str()).concat(" unclosed '")
+      .concat(p.open).concat("', so it absorbs the function's closing '").concat(p.close)
+      .concat("'. Split it across the extern boundary or close it.")
+  }
+  if (r.sep != "") {
+    return head.concat("contains ").concat(separator_text(r.sep))
+      .concat(" outside a string literal; some readers treat that character as a line end, so text that reads as a comment can execute as a statement. Remove it or put it inside a string literal.")
+  }
+  return ""
+}
+
+// CR LF and a lone CR become LF (the emitter's line ends).
+fn normalise_line_ends(s: Str) -> Str {
+  return s.split(cr().concat(lf())).join(lf()).split(cr()).join(lf())
+}
+
+fn imin(a: Int, b: Int) -> Int { if (a < b) { return a } return b }
+fn imax(a: Int, b: Int) -> Int { if (a > b) { return a } return b }
