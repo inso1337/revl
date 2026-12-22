@@ -73,6 +73,7 @@ BUCKETS = {
     "emit_wasm.rvl": ["refuse-out-of-slice/BAD"],
     "emit_wasm_canonical.rvl": ["refuse-out-of-slice/BAD"],
     "export_area.rvl": ["no-objection-out-of-slice"],
+    "host_body.rvl": ["agree-admit"],
     "lexer.rvl": ["agree-admit"],
     "lower.rvl": ["frontier-declined"],
     "parser.rvl": ["no-objection-out-of-slice"],

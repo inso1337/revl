@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "digest": "a524cb34106304363e57b60fbd8c59a4a4d59b3b62f99b8c8afe3105d822c2b2",
+ "digest": "708bfeb5641f293bb7e3fe9daba58bfe384f550ede86ce7f5c945f96f59d7464",
  "tiers": [
   "python",
   "typescript",
@@ -31,6 +31,7 @@
   "emit_wasm.rvl",
   "emit_wasm_canonical.rvl",
   "export_area.rvl",
+  "host_body.rvl",
   "lexer.rvl",
   "lower.rvl",
   "parser.rvl",
@@ -583,6 +584,32 @@
    "go": {
     "kind": "ok",
     "bytes": 27201
+   }
+  },
+  "host_body.rvl": {
+   "python": {
+    "kind": "ok",
+    "bytes": 62355
+   },
+   "typescript": {
+    "kind": "ok",
+    "bytes": 67894
+   },
+   "rust": {
+    "kind": "ok",
+    "bytes": 64870
+   },
+   "java": {
+    "kind": "ok",
+    "bytes": 72761
+   },
+   "wasm": {
+    "kind": "refused",
+    "message": "skip_rust_raw: unsupported builtin method 'repeat'"
+   },
+   "go": {
+    "kind": "ok",
+    "bytes": 52052
    }
   },
   "lexer.rvl": {

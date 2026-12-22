@@ -70,6 +70,9 @@
   "export_area": [
    "tests/test_selfhost_export_area.py"
   ],
+  "host_body": [
+   "tests/test_selfhost_host_body.py"
+  ],
   "lexer": [
    "tests/test_selfhost_lexer.py"
   ],
