@@ -142,35 +142,59 @@ use "../stdlib/json.rvl" { json_stringify }
 // MAX_SOURCE_BYTES; `emit_py_src` and the in-file tests stay here.
 
 use "./emit_py_core.rvl" {
-  annotated_bin,
-  annotated_un,
-  async_arrow,
-  bind_payload,
-  chain_spine,
-  chain_text,
-  dr_word_char,
-  expr,
-  field_read,
-  interp_is_float,
-  is_addsubmul,
-  is_checked_div,
-  is_checked_form,
-  is_some_var,
-  is_trivial_node,
-  list_index,
-  mangle,
-  mangle_with,
-  match_expr,
-  match_folds,
-  node_kind,
-  node_op,
-  node_operands,
-  opt_binder,
-  opt_reader,
-  opt_temp,
-  py_bin_op,
-  py_repr,
-  render_builtin
+  annotated_bin, annotated_un, async_arrow, bind_payload, chain_spine,
+  chain_text, dr_word_char, expr, field_read, interp_is_float, is_checked_div,
+  is_checked_form, is_some_var, is_trivial_node, list_index, mangle_with,
+  match_expr, match_folds, opt_binder, opt_reader, opt_temp, py_bin_op,
+  py_mangle, py_render_builtin, py_repr, py_codec_call,
+  ind, line, split_types, int_shape, int_record_keys, int_row, extern_int_helpers
+}
+use "./emit_shared.rvl" { is_addsubmul, node_kind, node_op, node_operands }
+use "./emit_codec.rvl" { codec_order, codec_stamp, codec_types_in, codec_uses }
+
+// issue #3611: the arguments `_codec_call` writes after the value: the type,
+// the record/variant table it reaches and each variant's case classes, each
+// in Python `repr` form exactly as the reference's `{table!r}` renders them.
+fn py_codec_spec(spec: Any) -> Str {
+  if (value_str(value_field(spec, "kind")) == "record") {
+    let fields = value_field(spec, "fields")
+    return "{'kind': 'record', 'fields': ".concat(value_is_object(fields) ? py_repr(fields) : "{}").concat("}")
+  }
+  var cases: List[Str] = []
+  for (c of value_list(value_field(spec, "cases"))) {
+    cases = cases.push("{'name': ".concat(py_repr(value_field(c, "name"))).concat(", 'payload': ")
+      .concat(py_repr(value_field(c, "payload"))).concat("}"))
+  }
+  return "{'kind': 'variant', 'cases': [".concat(cases.join(", ")).concat("]}")
+}
+
+fn py_codec_args(t: Str, types: Any) -> Str {
+  var table: List[Str] = []
+  var ctors: List[Str] = []
+  for (name of codec_order(t, types, [])) {
+    let spec = value_field(types, name)
+    table = table.push(py_repr(name).concat(": ").concat(py_codec_spec(spec)))
+    if (value_str(value_field(spec, "kind")) == "variant") {
+      var cs: List[Str] = []
+      for (c of value_list(value_field(spec, "cases"))) {
+        let cn = value_str(value_field(c, "name"))
+        cs = cs.push(py_repr(cn).concat(": ").concat(cn))
+      }
+      ctors = ctors.push(py_repr(name).concat(": {").concat(cs.join(", ")).concat("}"))
+    }
+  }
+  return py_repr(t).concat(", {").concat(table.join(", ")).concat("}, {")
+    .concat(ctors.join(", ")).concat("}")
+}
+
+// The document with every `decode`/`encode` node stamped; a document with
+// neither is returned as it came.
+fn py_codec_doc(ir: Any) -> Any {
+  let ts = codec_types_in(ir, [])
+  if (ts.length() == 0) { return ir }
+  var stamps: Map[Str, Str] = Map.empty()
+  for (t of ts) { stamps = stamps.set(t, py_codec_args(t, value_field(ir, "types"))) }
+  return codec_stamp(ir, stamps)
 }
 
 // Lower-case hex SHA-256 of the UTF-8 bytes of `text` (`grammar_digest`).
@@ -309,29 +333,15 @@ extern pure fn ctx_read(key: Str) -> Str = @py {
       "class", "continue", "def", "del", "elif", "else", "except", "finally", "for",
       "from", "global", "if", "import", "in", "is", "lambda", "nonlocal", "not", "or",
       "pass", "raise", "return", "try", "while", "with", "yield",
-      "_", "case", "match", "type",
     ];
-    const builtinNames = [
-      "AssertionError", "AttributeError", "Exception", "IndexError", "KeyError",
-      "OverflowError", "RuntimeError", "TypeError",
-      "abs", "bool", "bytes", "callable", "chr", "dict", "float", "getattr",
-      "globals", "hasattr", "hash", "int", "isinstance", "len", "list", "max",
-      "min", "next", "object", "ord", "range", "realm_label", "repr", "reversed",
-      "set", "setattr", "sorted", "str", "tuple", "type",
-    ];
-    const typeNames = ["Ok", "Err", "_RevlNoLiveWorker", "_RevlRouter"];
-    const tempNames = ["_bi", "_fv", "_rc", "_f", "_r", "_inspect", "_body", "_run"];
-    const tempRe = /^(?:_ov\d+|_effect_\d+|_timer_\d+(?:_h|_inflight|_cancel)?|_[A-Z0-9_]*_CONFIG|_+[rR][eE][vV][lL][\p{L}\p{N}_]*)$/u;
-    const isTemp = (n: string): boolean => temps && (tempNames.includes(n) || tempRe.test(n));
-    let root = name;
-    while (root !== "") {
-      if (keywords.includes(root) || (builtins && builtinNames.includes(root)) || (types && typeNames.includes(root)) || isTemp(root)) {
-        return name + "_";
-      }
-      if (!root.endsWith("_")) break;
-      root = root.slice(0, -1);
+    if (keywords.includes(key)) {
+      // Python's repr of a str: single quotes unless the text holds one and no
+      // double quote, with the backslash and the chosen quote escaped.
+      const q = key.includes("'") && !key.includes('"') ? '"' : "'";
+      const body = key.replace(/\\/g, "\\\\").replace(new RegExp(q, "g"), "\\" + q);
+      return "getattr(_revl_ctx, " + q + body + q + ")";
     }
-    return name;
+    return "_revl_ctx." + key;
   }
   = @rs {
     let keywords = [
@@ -339,63 +349,21 @@ extern pure fn ctx_read(key: Str) -> Str = @py {
         "class", "continue", "def", "del", "elif", "else", "except", "finally", "for",
         "from", "global", "if", "import", "in", "is", "lambda", "nonlocal", "not", "or",
         "pass", "raise", "return", "try", "while", "with", "yield",
-        "_", "case", "match", "type",
     ];
-    let builtin_names = [
-        "AssertionError", "AttributeError", "Exception", "IndexError", "KeyError",
-        "OverflowError", "RuntimeError", "TypeError",
-        "abs", "bool", "bytes", "callable", "chr", "dict", "float", "getattr",
-        "globals", "hasattr", "hash", "int", "isinstance", "len", "list", "max",
-        "min", "next", "object", "ord", "range", "realm_label", "repr", "reversed",
-        "set", "setattr", "sorted", "str", "tuple", "type",
-    ];
-    let type_names = ["Ok", "Err", "_RevlNoLiveWorker", "_RevlRouter"];
-    let temp_names = ["_bi", "_fv", "_rc", "_f", "_r", "_inspect", "_body", "_run"];
-    let digits_to_end = |s: &str| -> bool { !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()) };
-    let is_temp = |n: &str| -> bool {
-        if temp_names.contains(&n) { return true; }
-        if let Some(rest) = n.strip_prefix("_ov") {
-            if digits_to_end(rest) { return true; }
-        }
-        if let Some(rest) = n.strip_prefix("_effect_") {
-            if digits_to_end(rest) { return true; }
-        }
-        if let Some(rest) = n.strip_prefix("_timer_") {
-            for suffix in ["_h", "_inflight", "_cancel", ""] {
-                if let Some(d) = rest.strip_suffix(suffix) {
-                    if digits_to_end(d) { return true; }
-                }
+    if keywords.contains(&key.as_str()) {
+        // Python's repr of a str: single quotes unless the text holds one and no
+        // double quote, with the backslash and the chosen quote escaped.
+        let q = if key.contains('\'') && !key.contains('"') { '"' } else { '\'' };
+        let mut body = String::new();
+        for ch in key.chars() {
+            if ch == '\\' || ch == q {
+                body.push('\\');
             }
+            body.push(ch);
         }
-        if n.len() >= 8 && n.starts_with("_") && n.ends_with("_CONFIG") {
-            let mid = &n[1..n.len() - 7];
-            if mid.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_') { return true; }
-        }
-        let stripped = n.trim_start_matches('_');
-        if stripped.len() < n.len() {
-            let head: String = stripped.chars().take(4).collect();
-            if head.to_lowercase() == "revl" {
-                let tail: String = stripped.chars().skip(4).collect();
-                if tail.chars().all(|c| c.is_alphanumeric() || c == '_') { return true; }
-            }
-        }
-        false
-    };
-    let mut root: &str = name.as_str();
-    while !root.is_empty() {
-        let hit = keywords.contains(&root)
-            || (builtins && builtin_names.contains(&root))
-            || (types && type_names.contains(&root))
-            || (temps && is_temp(root));
-        if hit {
-            return format!("{}_", name);
-        }
-        if !root.ends_with('_') {
-            break;
-        }
-        root = &root[..root.len() - 1];
+        return format!("getattr(_revl_ctx, {}{}{})", q, body, q);
     }
-    name
+    format!("_revl_ctx.{}", key)
   }
 fn mangle_kw(name: Str) -> Str { return mangle_with(name, false, false, false) }
 fn mangle_type(name: Str) -> Str { return mangle_with(name, true, true, true) }
@@ -411,6 +379,34 @@ extern pure fn host_param_refusal(name: Str) -> Str = @py {
         return "scaffolding"
     return ""
 }
+  = @ts {
+    const keywords = [
+      "False", "None", "True", "and", "as", "assert", "async", "await", "break",
+      "class", "continue", "def", "del", "elif", "else", "except", "finally", "for",
+      "from", "global", "if", "import", "in", "is", "lambda", "nonlocal", "not", "or",
+      "pass", "raise", "return", "try", "while", "with", "yield",
+      "_", "case", "match", "type",
+    ];
+    if (keywords.includes(name)) return "keyword";
+    if (name.startsWith("_") && name.replace(/^_+/, "").startsWith("revl")) return "scaffolding";
+    return "";
+  }
+  = @rs {
+    let keywords = [
+        "False", "None", "True", "and", "as", "assert", "async", "await", "break",
+        "class", "continue", "def", "del", "elif", "else", "except", "finally", "for",
+        "from", "global", "if", "import", "in", "is", "lambda", "nonlocal", "not", "or",
+        "pass", "raise", "return", "try", "while", "with", "yield",
+        "_", "case", "match", "type",
+    ];
+    if keywords.contains(&name.as_str()) {
+        return String::from("keyword");
+    }
+    if name.starts_with('_') && name.trim_start_matches('_').starts_with("revl") {
+        return String::from("scaffolding");
+    }
+    String::new()
+  }
 // `_snake` / `_pascal` verbatim (backends/python/emit.py): the component's apply
 // fn name is `_<snake>_apply`, a provision class is `_<Pascal>`.
 extern pure fn snake(name: Str) -> Str = @py {
@@ -464,12 +460,7 @@ extern pure fn upper(s: Str) -> Str = @py { return s.upper() }
     s.to_uppercase()
   }
 
-fn ind(n: Int) -> Str { return "    ".repeat(n) }
 
-fn line(indent: Int, text: Str) -> Str {
-  if (text == "") { return "" }
-  return ind(indent).concat(text)
-}
 
 // `_Lines.close_block` (issue #2284): Python has no empty block, so every block
 // body rendered from the author's steps closes here. When none of its lines is
@@ -592,6 +583,56 @@ fn uses_builtin_method(n: Any, name: Str) -> Bool {
   }
   for (c of value_children(n)) {
     if (uses_builtin_method(c, name)) { return true }
+  }
+  return false
+}
+
+// `_scan_uses`: an `indexOf(v, from)` (two arguments, issue #3512) pulls in
+// the clamping helper too.
+fn uses_index_from(n: Any) -> Bool {
+  let k = node_kind(n)
+  if ((k == "builtin" || k == "optcall") && value_str(value_field(n, "method")) == "indexOf"
+      && value_list(value_field(n, "args")).length() == 2) {
+    return true
+  }
+  for (c of value_children(n)) {
+    if (uses_index_from(c)) { return true }
+  }
+  return false
+}
+
+// issue #3426: does the IR add two Str with `+` (annotated `operands: "Str"`,
+// or unannotated — the only unannotated `+` the checker admits is Str-on-Str)?
+// The reference's `_scan_uses` `str_plus` flag; such a `+` renders `_revl_add`.
+fn uses_str_plus(n: Any) -> Bool {
+  if (node_kind(n) == "bin" && node_op(n) == "+"
+      && (node_operands(n) == "" || node_operands(n) == "Str")) {
+    return true
+  }
+  for (c of value_children(n)) {
+    if (uses_str_plus(c)) { return true }
+  }
+  return false
+}
+
+// issue #3426: does the IR carry a fn-body `${…}` template (`interp` node)?
+// The reference's `_scan_uses` `interp` flag; every template renders
+// `_revl_interp`.
+fn uses_interp_node(n: Any) -> Bool {
+  if (node_kind(n) == "interp") { return true }
+  for (c of value_children(n)) {
+    if (uses_interp_node(c)) { return true }
+  }
+  return false
+}
+
+// issue #3426: does the IR carry a component-body `${…}` template (`format`
+// node)? The reference's `_scan_uses` `format` flag; every such template
+// renders `_revl_format`.
+fn uses_format_node(n: Any) -> Bool {
+  if (node_kind(n) == "format") { return true }
+  for (c of value_children(n)) {
+    if (uses_format_node(c)) { return true }
   }
   return false
 }
@@ -907,7 +948,7 @@ fn is_inplace_write(node: Any) -> Bool {
 // the in-place statements replacing a proven-unique persistent copy; operand
 // evaluation order matches the copying form they replace
 fn inplace_stmts(name: Str, value: Any) -> List[Str] {
-  let recv = mangle(name)
+  let recv = py_mangle(name)
   if (node_kind(value) == "record_update") {
     // `.update(<mapping>)` builds the whole replacement BEFORE writing any of
     // it, so a swap stays simultaneous exactly as the `{**p, ..}` spread was
@@ -941,13 +982,17 @@ fn assert_head(node: Any, text: Str) -> Str {
   if (file != "" && line != 0) { where = `${file}:${line}` }
   else if (file != "") { where = file }
   else if (line != 0) { where = `line ${line}` }
-  if (where == "") { return `assert ${text}` }
-  return `${where}: assert ${text}`
+  // issue #3513: a step split out of a `&&` chain names its own operand
+  let operand = value_str(value_field_or(node, "operand", ""))
+  let tail = operand == "" ? "" : newline().concat("  failed: ").concat(operand)
+  if (where == "") { return `assert ${text}${tail}` }
+  return `${where}: assert ${text}${tail}`
 }
 
 // -------------------------------------------------------------- statements
 // `_emit_assert`: bind each side of a comparison once and report both values.
-fn emit_assert(node: Any, indent: Int) -> List[Str] {
+// `prefix` goes before the head (the lifecycle driver's `lifecycle test ...: `).
+fn emit_assert(node: Any, indent: Int, prefix: Str) -> List[Str] {
   var out = []
   // the assert STEP carries `expr` plus the `file`/`line`/`source` stamp
   // (issue #3499: when present, the failure shows `file:line: assert <revl
@@ -961,14 +1006,14 @@ fn emit_assert(node: Any, indent: Int) -> List[Str] {
     out = out.push(line(indent, `_revl_rhs = ${right}`))
     var source = value_str(value_field_or(node, "source", ""))
     if (source == "") { source = `${left} ${pop} ${right}` }
-    let shown = py_repr(assert_head(node, source))
+    let shown = py_repr(prefix.concat(assert_head(node, source)))
     out = out.push(line(indent, `assert _revl_lhs ${pop} _revl_rhs, ${shown} + '\\n  left  = ' + repr(_revl_lhs) + '\\n  right = ' + repr(_revl_rhs)`))
     return out
   }
   let rendered = expr(ex)
   var source = value_str(value_field_or(node, "source", ""))
   if (source == "") { source = rendered }
-  out = out.push(line(indent, `assert ${rendered}, ${py_repr(assert_head(node, source))}`))
+  out = out.push(line(indent, `assert ${rendered}, ${py_repr(prefix.concat(assert_head(node, source)))}`))
   return out
 }
 
@@ -984,14 +1029,14 @@ fn let_pattern_stmt(node: Any, indent: Int) -> List[Str] {
   for (n of value_list(value_field(node, "names"))) { names = names.push(value_str(n)) }
   if (pattern == "record") {
     // a record value is a dict: the read is `_field_read`, as `row.name` is
-    for (n of names) { out = out.push(line(indent, `${mangle(n)} = ${field_read(tmp, py_repr(n), true, false)}`)) }
+    for (n of names) { out = out.push(line(indent, `${py_mangle(n)} = ${field_read(tmp, py_repr(n), true, false)}`)) }
     return out
   }
   var mangled = []
-  for (n of names) { mangled = mangled.push(mangle(n)) }
+  for (n of names) { mangled = mangled.push(py_mangle(n)) }
   let rest = value_field(node, "rest")
   if (!value_is_null(rest)) {
-    out = out.push(line(indent, `${mangled.join(", ")}, *${mangle(value_str(rest))} = ${tmp}`))
+    out = out.push(line(indent, `${mangled.join(", ")}, *${py_mangle(value_str(rest))} = ${tmp}`))
   } else if (mangled.length() == 1) {
     out = out.push(line(indent, `${mangled[0]} = ${tmp}[0]`))
   } else {
@@ -1052,10 +1097,10 @@ fn fn_stmt(node: Any, indent: Int) -> List[Str] {
     if (container != "") {
       // born off another name: ONE copy here, where the persistent form made
       // one per write
-      out = out.push(line(indent, `${mangle(nm)} = ${container}(${expr(value)})`))
+      out = out.push(line(indent, `${py_mangle(nm)} = ${container}(${expr(value)})`))
       return out
     }
-    out = out.push(line(indent, `${mangle(nm)} = ${expr(value)}`))
+    out = out.push(line(indent, `${py_mangle(nm)} = ${expr(value)}`))
     return out
   }
   if (step == "return") {
@@ -1082,7 +1127,7 @@ fn fn_stmt(node: Any, indent: Int) -> List[Str] {
     return out.concat(fn_block(value_list(value_field(node, "body")), indent + 1))
   }
   if (step == "for") {
-    out = out.push(line(indent, `for ${mangle(value_str(value_field(node, "bind")))} in ${expr(value_field(node, "iterable"))}:`))
+    out = out.push(line(indent, `for ${py_mangle(value_str(value_field(node, "bind")))} in ${expr(value_field(node, "iterable"))}:`))
     return out.concat(fn_block(value_list(value_field(node, "body")), indent + 1))
   }
   if (step == "expr") {
@@ -1090,7 +1135,7 @@ fn fn_stmt(node: Any, indent: Int) -> List[Str] {
     return out
   }
   if (step == "assert") {
-    return emit_assert(node, indent)
+    return emit_assert(node, indent, "")
   }
   // item 379 / 391: bare loop control -> the host keyword (frame-neutral).
   if (step == "break") {
@@ -1107,7 +1152,7 @@ fn fn_stmt(node: Any, indent: Int) -> List[Str] {
 
 fn fn_params(params: List[Any]) -> Str {
   var ps = []
-  for (p of params) { ps = ps.push(mangle(value_str(value_field(p, "name")))) }
+  for (p of params) { ps = ps.push(py_mangle(value_str(value_field(p, "name")))) }
   return ps.join(", ")
 }
 
@@ -1183,7 +1228,7 @@ fn dr_scan(node: Any, name: Str) -> DrScan {
     // An assert's diagnostic provenance is presentation text, not a value the
     // body reads: the author's `f['x']` spelling must not make every `f` field
     // read look direct (issue #3499, matching the reference's skip).
-    if (st == "assert" && (k == "source" || k == "file")) { continue }
+    if (st == "assert" && (k == "source" || k == "operand" || k == "file")) { continue }
     let v = value_field(node, k)
     if (value_kind(v) == "str" && value_str(v) == name) {
       if (k == "name" && (nk == "var" || nk == "field")) { continue }
@@ -1251,7 +1296,7 @@ fn dr_count(node: Any, counts: Map[Str, Any]) -> Map[Str, Any] {
     for (k of value_keys(node)) {
       // The assert provenance is presentation, not a reference the body makes
       // (issue #3499; the reference skips the same keys).
-      if (st == "assert" && (k == "source" || k == "file")) { continue }
+      if (st == "assert" && (k == "source" || k == "operand" || k == "file")) { continue }
       out = dr_tally(k, out, 1)
       out = dr_count(value_field(node, k), out)
     }
@@ -1474,7 +1519,7 @@ fn emit_functions(source_functions: List[Any], ir: Any) -> List[Str] {
   // one destructure counter for the whole functions section
   let functions = value_list(number_patterns(source_functions, 0).node)
   for (fnode of functions) {
-    let name = mangle(value_str(value_field(fnode, "name")))
+    let name = py_mangle(value_str(value_field(fnode, "name")))
     let params = fn_params(value_list(value_field(fnode, "params")))
     let memoized = is_cache_pure_fn(fnode)
     let body_name = memoized ? "_revl_uncached_".concat(name) : name
@@ -1697,200 +1742,6 @@ fn reaches_computer_use(node: Any, names: List[Str]) -> Bool {
   return false
 }
 
-// issue #3441: the declared-`Int` check at the extern boundary. The mirror of
-// `_extern_int_shape` and its helpers in backends/python/emit.py; shapes are
-// python source text, "" standing for the reference's None.
-type PyTyParts = { head: Str, args: List[Str] }
-fn py_ty_parts(raw: Str) -> PyTyParts {
-  let name = trim(raw)
-  if (name.indexOf("[") < 0 || name.slice(name.length() - 1, name.length()) != "]") { return { head: name, args: [] } }
-  let bi = name.indexOf("[")
-  let close = last_index_of(name, "]")
-  return { head: name.slice(0, bi), args: split_types(name.slice(bi + 1, close)) }
-}
-
-fn int_ident_char(ch: Str) -> Bool {
-  return "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_".indexOf(ch) >= 0
-}
-
-// A record field's declared type with the record's parameters bound to the
-// arguments it was spelled with (every whole identifier token naming one).
-fn int_subst(ftype: Str, params: List[Str], args: List[Str]) -> Str {
-  if (params.length() == 0) { return ftype }
-  var out = ""
-  var tok = ""
-  var i = 0
-  let n = ftype.length()
-  while (i <= n) {
-    var ch = ""
-    if (i < n) { ch = ftype.slice(i, i + 1) }
-    if (ch != "" && int_ident_char(ch)) {
-      tok = tok.concat(ch)
-    } else {
-      if (tok != "") {
-        var bound = tok
-        var j = 0
-        while (j < params.length() && j < args.length()) {
-          if (params[j] == tok) { bound = args[j] }
-          j += 1
-        }
-        out = out.concat(bound)
-        tok = ""
-      }
-      out = out.concat(ch)
-    }
-    i += 1
-  }
-  return out
-}
-
-// `_record_fields`: `key` is the type's own spelling; `names`/`ftypes` are the
-// fields in declaration order with the parameters bound. `ok` is false when
-// `head` is not a record.
-type PyIntRec = { ok: Bool, key: Str, names: List[Str], ftypes: List[Str] }
-fn int_record_fields(head: Str, args: List[Str], types: Any) -> PyIntRec {
-  let none = { ok: false, key: "", names: [], ftypes: [] }
-  let spec = value_field(types, head)
-  if (value_is_null(spec)) { return none }
-  let fields = value_field(spec, "fields")
-  if (value_is_null(fields)) { return none }
-  var params: List[Str] = []
-  for (pn of value_list(value_field(spec, "params"))) { params = params.push(value_str(pn)) }
-  var names: List[Str] = []
-  var ftypes: List[Str] = []
-  for (fname of value_keys(fields)) {
-    names = names.push(fname)
-    ftypes = ftypes.push(int_subst(value_str(value_field(fields, fname)), params, args))
-  }
-  var key = head
-  if (args.length() > 0) { key = `${head}[${args.join(", ")}]` }
-  return { ok: true, key: key, names: names, ftypes: ftypes }
-}
-
-fn int_reaches(raw: Str, types: Any, seen: List[Str]) -> Bool {
-  let parts = py_ty_parts(raw)
-  let head = parts.head
-  if (head == "Int" && parts.args.length() == 0) { return true }
-  if ((head == "Opt" || head == "List" || head == "Map") && parts.args.length() > 0) {
-    for (a of parts.args) {
-      if (int_reaches(a, types, seen)) { return true }
-    }
-    return false
-  }
-  let rec = int_record_fields(head, parts.args, types)
-  if (!rec.ok) { return false }
-  if (list_contains(seen, rec.key)) { return false }
-  let seen2 = seen.push(rec.key)
-  for (ft of rec.ftypes) {
-    if (int_reaches(ft, types, seen2)) { return true }
-  }
-  return false
-}
-
-fn int_shape(raw: Str, types: Any) -> Str {
-  if (!int_reaches(raw, types, [])) { return "" }
-  let parts = py_ty_parts(raw)
-  let head = parts.head
-  if (head == "Int") { return "('i',)" }
-  if (head == "Opt") { return int_shape(parts.args[0], types) }
-  if (head == "List") { return `('l', ${int_shape(parts.args[0], types)})` }
-  if (head == "Map") {
-    var ks = int_shape(parts.args[0], types)
-    var vs = int_shape(parts.args[1], types)
-    if (ks == "") { ks = "None" }
-    if (vs == "") { vs = "None" }
-    return `('m', ${ks}, ${vs})`
-  }
-  let rec = int_record_fields(head, parts.args, types)
-  return `('r', ${py_repr(rec.key)})`
-}
-
-fn int_record_keys(raw: Str, types: Any, keys: List[Str]) -> List[Str] {
-  if (!int_reaches(raw, types, [])) { return keys }
-  let parts = py_ty_parts(raw)
-  let head = parts.head
-  if (head == "Opt" || head == "List" || head == "Map") {
-    var acc = keys
-    for (a of parts.args) { acc = int_record_keys(a, types, acc) }
-    return acc
-  }
-  let rec = int_record_fields(head, parts.args, types)
-  if (!rec.ok) { return keys }
-  if (list_contains(keys, rec.key)) { return keys }
-  var acc = keys.push(rec.key)
-  for (ft of rec.ftypes) { acc = int_record_keys(ft, types, acc) }
-  return acc
-}
-
-fn int_row(key: Str, types: Any) -> Str {
-  let parts = py_ty_parts(key)
-  let rec = int_record_fields(parts.head, parts.args, types)
-  var out = []
-  var i = 0
-  while (i < rec.names.length()) {
-    let shape = int_shape(rec.ftypes[i], types)
-    if (shape != "") { out = out.push(`${py_repr(rec.names[i])}: ${shape}`) }
-    i += 1
-  }
-  return "{".concat(out.join(", ")).concat("}")
-}
-
-// `_extern_int_helpers`: the module-level helpers of the check (#3441).
-fn extern_int_helpers(table: Str, sync: Bool, is_async: Bool) -> List[Str] {
-  var o = []
-  o = o.push(`_REVL_EXTERN_INT_RECORDS = ${table}`)
-  o = o.push("")
-  o = o.push("def _revl_extern_int_walk(_name, _v, _s):")
-  o = o.push(line(1, "if _v is None:"))
-  o = o.push(line(2, "return"))
-  o = o.push(line(1, "_k = _s[0]"))
-  o = o.push(line(1, "if _k == 'i':"))
-  o = o.push(line(2, "if (isinstance(_v, int) and not isinstance(_v, bool)"))
-  o = o.push(line(2, "        and not -(2 ** 63) <= _v <= 2 ** 63 - 1):"))
-  o = o.push(line(3, "raise OverflowError("))
-  o = o.push(line(4, "'revl: extern `' + _name + '` returned an Int outside the '"))
-  o = o.push(line(4, "'64-bit range')"))
-  o = o.push(line(1, "elif _k == 'l':"))
-  o = o.push(line(2, "if isinstance(_v, (list, tuple)):"))
-  o = o.push(line(3, "for _e in _v:"))
-  o = o.push(line(4, "_revl_extern_int_walk(_name, _e, _s[1])"))
-  o = o.push(line(1, "elif _k == 'm':"))
-  o = o.push(line(2, "if isinstance(_v, dict):"))
-  o = o.push(line(3, "for _key, _e in _v.items():"))
-  o = o.push(line(4, "if _s[1] is not None:"))
-  o = o.push(line(5, "_revl_extern_int_walk(_name, _key, _s[1])"))
-  o = o.push(line(4, "if _s[2] is not None:"))
-  o = o.push(line(5, "_revl_extern_int_walk(_name, _e, _s[2])"))
-  o = o.push(line(1, "else:"))
-  o = o.push(line(2, "for _f, _fs in _REVL_EXTERN_INT_RECORDS[_s[1]].items():"))
-  o = o.push(line(3, "if isinstance(_v, dict):"))
-  o = o.push(line(4, "_e = _v.get(_f)"))
-  o = o.push(line(3, "else:"))
-  o = o.push(line(4, "_e = getattr(_v, _f, None)"))
-  o = o.push(line(3, "_revl_extern_int_walk(_name, _e, _fs)"))
-  o = o.push("")
-  if (sync) { o = o.concat(extern_int_decorator("_revl_extern_int", "def", "")) }
-  if (is_async) { o = o.concat(extern_int_decorator("_revl_extern_int_async", "async def", "await ")) }
-  return o
-}
-
-fn extern_int_decorator(deco: Str, kw: Str, aw: Str) -> List[Str] {
-  var o = []
-  o = o.push(`def ${deco}(_name, _s):`)
-  o = o.push(line(1, "def _wrap(_fn):"))
-  o = o.push(line(2, `${kw} _checked(*_a, **_k):`))
-  o = o.push(line(3, `_v = ${aw}_fn(*_a, **_k)`))
-  o = o.push(line(3, "_revl_extern_int_walk(_name, _v, _s)"))
-  o = o.push(line(3, "return _v"))
-  o = o.push(line(2, "_checked.__name__ = _fn.__name__"))
-  o = o.push(line(2, "_checked.__qualname__ = _fn.__qualname__"))
-  o = o.push(line(2, "_checked.__doc__ = _fn.__doc__"))
-  o = o.push(line(2, "return _checked"))
-  o = o.push(line(1, "return _wrap"))
-  o = o.push("")
-  return o
-}
-
 fn emit_externs(externs: List[Any], gated: Bool, types: Any) -> List[Str] {
   var out = []
   var any_secret = false
@@ -1931,7 +1782,7 @@ fn emit_externs(externs: List[Any], gated: Bool, types: Any) -> List[Str] {
     out = out.concat(extern_int_helpers("{".concat(rows.join(", ")).concat("}"), int_sync, int_async))
   }
   for (ext of externs) {
-    let name = mangle(value_str(value_field(ext, "name")))
+    let name = py_mangle(value_str(value_field(ext, "name")))
     var ps = []
     var refused = ""
     for (p of value_list(value_field(ext, "params"))) {
@@ -2003,7 +1854,7 @@ fn emit_externs(externs: List[Any], gated: Bool, types: Any) -> List[Str] {
       // item 256 Slice 1: a bound secret is the FIRST body local of the
       // emission extern it is bound to, and nowhere else.
       var lines = []
-      for (sn of value_list(value_field(ext, "secrets"))) { lines = lines.push(line(1, `${mangle(value_str(sn))} = _revl_secret(${py_repr(sn)})`)) }
+      for (sn of value_list(value_field(ext, "secrets"))) { lines = lines.push(line(1, `${py_mangle(value_str(sn))} = _revl_secret(${py_repr(sn)})`)) }
       let schema = value_list(value_field(ext, "config"))
       if (schema.length() > 0) { lines = lines.push(line(1, extern_config_bind(name, schema))) }
       let body = dedent(strip_nl(value_str(py_body)))
@@ -2143,6 +1994,19 @@ fn index_of_block() -> List[Str] {
   return o
 }
 
+// `indexOf(v, from)` (issue #3512): `from` clamps into [0, len(v)].
+fn index_from_block() -> List[Str] {
+  var o = []
+  o = o.push("def _revl_index_from(v, n, f):")
+  o = o.push("    \"\"\"First index of `n` at or after `f`, -1 when absent. `f` clamps into [0, len(v)], so an empty needle answers the clamped index.\"\"\"")
+  o = o.push("    f = min(max(f, 0), len(v))")
+  o = o.push("    if isinstance(v, str):")
+  o = o.push("        return v.find(n, f)")
+  o = o.push("    return next((i for i in range(f, len(v)) if v[i] == n), -1)")
+  o = o.push("")
+  return o
+}
+
 // Int.to_char (issue #2285): total, "" outside the Unicode scalar values.
 fn to_char_block() -> List[Str] {
   var o = []
@@ -2160,6 +2024,116 @@ fn split_block() -> List[Str] {
   o = o.push("def _revl_split(v, s):")
   o = o.push(`    """JS-shape split: an empty separator yields 1-char strings (py raises)."""`)
   o = o.push(`    return list(v) if s == "" else v.split(s)`)
+  o = o.push("")
+  return o
+}
+
+// issue #3426: the in-module memory bound, mirroring the reference's preamble
+// block. The session driver sets `_REVL_MEMORY_BOUND` on the live module while
+// one call runs (`Session(max_text=..., max_list=...)`); the builders below
+// check it BEFORE allocating, so a call that would pass the bound faults with
+// `_RevlMemoryBoundError` instead of building the oversized value. A module
+// exec'd without a session (no driver ever sets the slot) runs unbounded.
+fn mem_check_blocks() -> List[Str] {
+  var o = []
+  o = o.push("_REVL_MEMORY_BOUND = [None, None]  # [max_text, max_list], set by the session driver per call (issue #3426)")
+  o = o.push("")
+  o = o.push("class _RevlMemoryBoundError(MemoryError):")
+  o = o.push("    \"\"\"A call built a text or a list past the session's configured bound (issue #3426).\"\"\"")
+  o = o.push("")
+  o = o.push("def _revl_check_text(n):")
+  o = o.push("    bound = _REVL_MEMORY_BOUND")
+  o = o.push("    if bound[0] is not None and n > bound[0]:")
+  o = o.push("        raise _RevlMemoryBoundError(")
+  o = o.push(`            f'revl: a call built a text of {n} chars, past the session bound '`)
+  o = o.push(`            f'of {bound[0]} (Session(max_text=...)); the call faulted '`)
+  o = o.push(`            'and the session is unchanged')`)
+  o = o.push("")
+  o = o.push("def _revl_check_list(n):")
+  o = o.push("    bound = _REVL_MEMORY_BOUND")
+  o = o.push("    if bound[1] is not None and n > bound[1]:")
+  o = o.push("        raise _RevlMemoryBoundError(")
+  o = o.push(`            f'revl: a call built a list of {n} items, past the session bound '`)
+  o = o.push(`            f'of {bound[1]} (Session(max_list=...)); the call faulted '`)
+  o = o.push(`            'and the session is unchanged')`)
+  o = o.push("")
+  return o
+}
+
+fn mem_concat_block() -> List[Str] {
+  var o = []
+  o = o.push("def _revl_concat(a, b):")
+  o = o.push("    \"\"\"`concat`: a Str joins into a longer text, a List into a longer list; both are checked before the result is built (issue #3426).\"\"\"")
+  o = o.push("    if isinstance(a, str):")
+  o = o.push("        _revl_check_text(len(a) + len(b))")
+  o = o.push("    else:")
+  o = o.push("        _revl_check_list(len(a) + len(b))")
+  o = o.push("    return a + b")
+  o = o.push("")
+  return o
+}
+
+fn mem_repeat_block() -> List[Str] {
+  var o = []
+  o = o.push("def _revl_repeat(s, n):")
+  o = o.push("    \"\"\"`Str.repeat`, checked before the result is built (issue #3426).\"\"\"")
+  o = o.push("    _revl_check_text(len(s) * n if n > 0 else 0)")
+  o = o.push("    return s * n")
+  o = o.push("")
+  return o
+}
+
+fn mem_push_block() -> List[Str] {
+  var o = []
+  o = o.push("def _revl_push(xs, x):")
+  o = o.push("    \"\"\"The persistent `List.push`, checked before the copy is built (issue #3426).\"\"\"")
+  o = o.push("    _revl_check_list(len(xs) + 1)")
+  o = o.push("    return [*xs, x]")
+  o = o.push("")
+  return o
+}
+
+fn mem_join_block() -> List[Str] {
+  var o = []
+  o = o.push("def _revl_join(sep, xs):")
+  o = o.push("    \"\"\"`List.join` on a list of Str, checked before the text is built (issue #3426).\"\"\"")
+  o = o.push("    _revl_check_text(len(sep) * max(0, len(xs) - 1) + sum(len(x) for x in xs))")
+  o = o.push("    return sep.join(xs)")
+  o = o.push("")
+  return o
+}
+
+fn mem_add_block() -> List[Str] {
+  var o = []
+  o = o.push("def _revl_add(a, b):")
+  o = o.push("    \"\"\"`+` on two Str is concat, checked before the result is built; any other `+` dispatches on the runtime types (issue #3426).\"\"\"")
+  o = o.push("    if isinstance(a, str) and isinstance(b, str):")
+  o = o.push("        _revl_check_text(len(a) + len(b))")
+  o = o.push("        return a + b")
+  o = o.push("    if isinstance(a, list) and isinstance(b, list):")
+  o = o.push("        _revl_check_list(len(a) + len(b))")
+  o = o.push("        return a + b")
+  o = o.push("    return a + b")
+  o = o.push("")
+  return o
+}
+
+fn mem_interp_block() -> List[Str] {
+  var o = []
+  o = o.push("def _revl_interp(*pieces):")
+  o = o.push("    \"\"\"A backtick template's pieces, joined by one call whose total length is checked before the join allocates it (issue #3426), the builder a doubling loop rides.\"\"\"")
+  o = o.push("    _revl_check_text(sum(len(p) for p in pieces))")
+  o = o.push(`    return "".join(pieces)`)
+  o = o.push("")
+  return o
+}
+
+fn mem_format_block() -> List[Str] {
+  var o = []
+  o = o.push("def _revl_format(template, *args):")
+  o = o.push("    \"\"\"A component-body template: the bound is checked (conservatively, on the template plus its stringified args) before `_revl_fmt` allocates the result (issue #3426).\"\"\"")
+  o = o.push("    _revl_check_text(len(template) + sum(len(str(a)) for a in args))")
+  o = o.push("    return _revl_fmt(template, *args)")
   o = o.push("")
   return o
 }
@@ -2402,7 +2376,7 @@ fn carrow(node: Any) -> Str {
   // NOTE: unlike the fn-body arrow, the component arrow appends NO `=capture`
   // params (the reference `_ComponentEmitter._expr` arrow branch omits them).
   var ps = []
-  for (p of value_list(value_field(node, "params"))) { ps = ps.push(mangle(value_str(p))) }
+  for (p of value_list(value_field(node, "params"))) { ps = ps.push(py_mangle(value_str(p))) }
   let lp = ps.join(", ")
   return async_arrow(value_str(value_field(node, "__async_shape__")), `lambda ${lp}: ${cexpr(value_field(node, "body"))}`)
 }
@@ -2433,6 +2407,23 @@ fn cbin(node: Any) -> Str {
   let rb = cexpr(value_field(node, "right"))
   let ann = annotated_bin(node, lb, rb)
   if (ann != "") { return ann }
+  // Int32 bitwise arms, same as the module renderer's (issue #3866): the
+  // component renderer must write the same text a `fn` body gets.
+  if (op == "&" || op == "|" || op == "^") {
+    // Int32 bitwise AND/OR/XOR (item 366): for operands already in i32 range,
+    // python's `&`/`|`/`^` produce an in-range result, so no re-wrap is needed.
+    return `(${lb} ${op} ${rb})`
+  }
+  if (op == ">>") {
+    // Arithmetic (sign-extending) right shift; the count is taken mod 32
+    // (`& 31`), matching wasm/JS.
+    return `(${lb} >> (${rb} & 31))`
+  }
+  if (op == "<<") {
+    // Left shift wraps into 32-bit two's complement (a bit op, no trap): the
+    // count is taken mod 32 and the result is re-wrapped.
+    return `_revl_i32_wrap(${lb} << (${rb} & 31))`
+  }
   let pop = py_bin_op(op)
   return `(${lb} ${pop} ${rb})`
 }
@@ -2440,6 +2431,12 @@ fn cbin(node: Any) -> Str {
 fn cun(node: Any) -> Str {
   let op = node_op(node)
   if (op == "!") { return `(not ${cexpr(value_field(node, "operand"))})` }
+  if (op == "~") {
+    // Int32 bitwise complement (item 366), same as the module renderer's
+    // `render_un` (issue #3866): `~x == -x - 1`, which stays in i32 range for
+    // any in-range `x`, so no re-wrap is needed.
+    return `(~${cexpr(value_field(node, "operand"))})`
+  }
   if (op == "-") {
     let ob = cexpr(value_field(node, "operand"))
     let ann = annotated_un(node, ob)
@@ -2513,7 +2510,7 @@ fn cexpr(node: Any) -> Str {
     var binds = []
     for (s of value_list(value_field(node, "stmts"))) {
       if (value_str(value_field(s, "step")) != "let") { return "<<UNSUPPORTED-COMPONENT-BLOCK-STEP>>" }
-      let name = mangle(value_str(value_field(s, "name")))
+      let name = py_mangle(value_str(value_field(s, "name")))
       binds = binds.push(`(${name} := ${cexpr(value_field(s, "value"))})`)
     }
     let tail = cexpr(value_field(node, "tail"))
@@ -2525,7 +2522,7 @@ fn cexpr(node: Any) -> Str {
     let nm = value_str(value_field(node, "name"))
     if (nm == "None") { return "None" }
     if (nm == "Some") { return "(lambda _v: _v)" }
-    return mangle(nm)
+    return py_mangle(nm)
   }
   if (kind == "name") {
     let id = value_str(value_field(node, "id"))
@@ -2534,7 +2531,7 @@ fn cexpr(node: Any) -> Str {
     // namespace (issue #2913). No user name reaches here with that prefix: a
     // component identifier in `_revl*` is refused.
     if (id.startsWith("_revl_route_")) { return id }
-    return mangle(id)
+    return py_mangle(id)
   }
   if (kind == "req") { return ctx_read(value_str(value_field(node, "name"))) }
   // `config.<field>` (slice 4): a read of the resolved config dict. The field
@@ -2594,10 +2591,13 @@ fn cexpr(node: Any) -> Str {
   if (kind == "builtin") {
     var args = []
     for (a of value_list(value_field(node, "args"))) { args = args.push(cexpr(a)) }
-    return render_builtin(value_str(value_field(node, "method")), cexpr(value_field(node, "target")), args, value_str(value_field(node, "recv")))
+    return py_render_builtin(value_str(value_field(node, "method")), cexpr(value_field(node, "target")), args, value_str(value_field(node, "recv")))
   }
   if (kind == "adt") {
     return `${value_str(value_field(node, "case"))}(${ccommajoin(value_list(value_field(node, "args")))})`
+  }
+  if (kind == "decode" || kind == "encode") {
+    return py_codec_call(kind, cexpr(value_field(node, "value")), node)
   }
   if (kind == "maplit") { return "{}" }
   if (kind == "optfield") {
@@ -2610,11 +2610,11 @@ fn cexpr(node: Any) -> Str {
     let t = cexpr(tgt)
     var args = []
     for (a of value_list(value_field(node, "args"))) { args = args.push(cexpr(a)) }
-    let body = render_builtin(value_str(value_field(node, "method")), opt_reader(node, tgt, t), args, "?")
+    let body = py_render_builtin(value_str(value_field(node, "method")), opt_reader(node, tgt, t), args, "?")
     return `(None if ${opt_binder(node, tgt, t)} is None else ${body})`
   }
   if (kind == "fn") {
-    return `${mangle(value_str(value_field(node, "name")))}(${ccommajoin(value_list(value_field(node, "args")))})`
+    return `${py_mangle(value_str(value_field(node, "name")))}(${ccommajoin(value_list(value_field(node, "args")))})`
   }
   // A host builtin in a component or method body (`Map.new()`,
   // `Pool.open(…)`, `Job.run(…)`, `Stream.source()`): the dotted name is
@@ -2640,7 +2640,9 @@ fn cexpr(node: Any) -> Str {
   if (kind == "format") {
     var args = ""
     for (a of value_list(value_field(node, "args"))) { args = args.concat(", ").concat(cexpr(a)) }
-    return `${runtime_ref("fmt")}(${py_repr(value_field(node, "template"))}${args})`
+    // issue #3426: the wrapper checks the session's text bound BEFORE
+    // `_revl_fmt` allocates the result (a doubling loop rides this).
+    return `_revl_format(${py_repr(value_field(node, "template"))}${args})`
   }
   // item 130: a `subscribe` without a replay request (see render_subscribe).
   if (kind == "subscribe" && value_is_null(value_field(node, "replay"))) { return render_subscribe(node) }
@@ -2719,7 +2721,7 @@ fn py_tuple(items: List[Any]) -> Str {
 // of emitter state, so that wrapper is a deferred async slice, not a divergence
 // on the sync surface.
 fn extern_emit_fire(expr: Any) -> Str {
-  let name = mangle(value_str(value_field(expr, "name")))
+  let name = py_mangle(value_str(value_field(expr, "name")))
   var args = ccommajoin(value_list(value_field(expr, "args")))
   if (args.length() > 0) { args = args.concat(",") }
   return `${runtime_ref("extern_emit")}(_revl_ctx, ${py_repr(name)}, ${name}, (${args}))`
@@ -2734,7 +2736,7 @@ fn extern_emit_fire(expr: Any) -> Str {
 // pairs the entry with the recorded emission now that registration sits on the
 // fire line rather than the next one.
 fn extern_emit_fire_compensated(expr: Any, compensation: Str) -> Str {
-  let name = mangle(value_str(value_field(expr, "name")))
+  let name = py_mangle(value_str(value_field(expr, "name")))
   var args = ccommajoin(value_list(value_field(expr, "args")))
   if (args.length() > 0) { args = args.concat(",") }
   return `${runtime_ref("extern_emit")}(_revl_ctx, ${py_repr(name)}, ${name}, (${args}), compensate=lambda: _revl_frame.compensation(${compensation}, crossing=${py_repr(name)}))`
@@ -2781,7 +2783,7 @@ fn setup_step(step: Any, indent: Int) -> List[Str] {
   let kind = value_str(value_field(step, "step"))
   var out = []
   if (kind == "let" || kind == "assign") {
-    out = out.push(line(indent, `${mangle(value_str(value_field(step, "name")))} = ${cexpr(value_field(step, "value"))}`))
+    out = out.push(line(indent, `${py_mangle(value_str(value_field(step, "name")))} = ${cexpr(value_field(step, "value"))}`))
     return out
   }
   if (kind == "expr") { out = out.push(line(indent, cexpr(value_field(step, "expr")))); return out }
@@ -2864,7 +2866,7 @@ fn coalescable_bracket(step: Any) -> Bool {
 fn method_step(step: Any, indent: Int, provide_name: Str, method_name: Str, comp_name: Str, counter: Int, externs: List[Any]) -> EmitLines {
   let kind = value_str(value_field(step, "step"))
   if (kind == "let" || kind == "assign") {
-    var out = [line(indent, `${mangle(value_str(value_field(step, "name")))} = ${method_value(value_field(step, "value"), externs)}`)]
+    var out = [line(indent, `${py_mangle(value_str(value_field(step, "name")))} = ${method_value(value_field(step, "value"), externs)}`)]
     return { lines: out, counter: counter }
   }
   if (kind == "effect") {
@@ -2895,7 +2897,7 @@ fn method_step(step: Any, indent: Int, provide_name: Str, method_name: Str, comp
   if (kind == "let-effect") {
     let wit = witnessed_extern(value_field(step, "acquire"), externs)
     if (!value_is_null(wit)) { return witnessed_step(step, indent, wit, counter, true) }
-    let bind = mangle(value_str(value_field(step, "bind")))
+    let bind = py_mangle(value_str(value_field(step, "bind")))
     let acq = cexpr(value_field(step, "acquire"))
     let inv = cexpr(value_field(step, "undo"))
     let head = inverse_lambda(step, "undo", bind)
@@ -2975,7 +2977,7 @@ fn method_control(step: Any, indent: Int, provide_name: Str, method_name: Str, c
     return { lines: out.concat(b.lines), counter: b.counter }
   }
   if (kind == "for") {
-    let binder = mangle(value_str(value_field(step, "bind")))
+    let binder = py_mangle(value_str(value_field(step, "bind")))
     var out = [line(indent, `for ${binder} in ${method_value(value_field(step, "iterable"), externs)}:`)]
     let b = method_block(value_list(value_field(step, "body")), indent + 1, provide_name, method_name, comp_name, counter, externs)
     return { lines: out.concat(b.lines), counter: b.counter }
@@ -3009,7 +3011,7 @@ fn method_secret_params(m: Any, specs: Any) -> List[Str] {
   var i = 0
   for (p of value_list(value_field(m, "params"))) {
     if (i < declared.length() && value_bool(value_field(declared[i], "secret"))) {
-      out = out.push(mangle(value_str(p)))
+      out = out.push(py_mangle(value_str(p)))
     }
     i += 1
   }
@@ -3024,7 +3026,7 @@ fn method_lines(m: Any, indent: Int, provide_name: Str, comp_name: Str, counter:
   // wrapped every call its body awaits.
   let is_async = value_bool(value_field(value_field(specs, value_str(value_field(m, "name"))), "async"))
   var head = `${is_async ? "async def" : "def"} ${name}(self`
-  for (p of value_list(value_field(m, "params"))) { head = head.concat(", ").concat(mangle(value_str(p))) }
+  for (p of value_list(value_field(m, "params"))) { head = head.concat(", ").concat(py_mangle(value_str(p))) }
   head = head.concat("):")
   var out = []
   out = out.push(line(indent, head))
@@ -3078,7 +3080,7 @@ fn provide_lines(step: Any, indent: Int, comp_name: Str, counter: Int, services:
   // unchanged by the builtin ladder); `name` is the escaped python identifier
   // derived from it.
   let key = host_key(value_str(value_field(step, "name")))
-  let name = mangle(key)
+  let name = py_mangle(key)
   let svc = value_str(value_field(step, "service"))
   // item 421 F6: the provided service's method specs, the only place the
   // `Secret[T]` param stamps survive.
@@ -3255,7 +3257,7 @@ fn ctor_map(schema: Any) -> Str {
   var parts = []
   for (arm of value_list(value_field(schema, "oneOf"))) {
     let tag = value_field(value_field(value_field(arm, "properties"), "tag"), "const")
-    if (value_kind(tag) == "str") { parts = parts.push(`${py_repr(value_str(tag))}: ${mangle(value_str(tag))}`) }
+    if (value_kind(tag) == "str") { parts = parts.push(`${py_repr(value_str(tag))}: ${py_mangle(value_str(tag))}`) }
   }
   return parts.length() == 0 ? "None" : `{${parts.join(", ")}}`
 }
@@ -3509,7 +3511,7 @@ fn inverse_lambda(step: Any, slot: Str, params: Str) -> Str {
   var bound = []
   if (params != "") { bound = bound.push(params) }
   for (n of value_list(value_field(step, slot.concat("_captures")))) {
-    let m = mangle(value_str(n))
+    let m = py_mangle(value_str(n))
     bound = bound.push(`${m}=${m}`)
   }
   if (bound.length() == 0) { return "lambda" }
@@ -3590,7 +3592,7 @@ fn witnessed_step(step: Any, indent: Int, ext: Any, counter: Int, method: Bool) 
   }
   out = out.push(line(indent + 1, register.concat("((lambda result: ").concat(inverse_expr).concat("), ").concat(tmp).concat(".value").concat(kwargs).concat(")")))
   if (value_str(value_field(step, "step")) == "let-effect") {
-    out = out.push(line(indent, `${mangle(value_str(value_field(step, "bind")))} = ${tmp}`))
+    out = out.push(line(indent, `${py_mangle(value_str(value_field(step, "bind")))} = ${tmp}`))
   }
   return { lines: out, counter: c }
 }
@@ -3603,7 +3605,7 @@ fn witnessed_step(step: Any, indent: Int, ext: Any, counter: Int, method: Bool) 
 // second rename bound a builtin-named item as `len___` while the body read
 // `len__`).
 fn stream_iter(step: Any, indent: Int, comp_name: Str, counter: Int, services: Any, externs: List[Any]) -> EmitLines {
-  let item = mangle(value_str(value_field(step, "bind")))
+  let item = py_mangle(value_str(value_field(step, "bind")))
   let subject = cexpr(value_field(step, "subject"))
   let contract = value_field(step, "event")
   var out = []
@@ -3613,8 +3615,8 @@ fn stream_iter(step: Any, indent: Int, comp_name: Str, counter: Int, services: A
   if (!value_is_null(contract)) {
     c = c + 1
     gate = `_revl_event${c}`
-    ename = mangle(value_str(value_field(contract, "name")))
-    out = out.push(line(indent, `${gate} = Stream.contract(${py_repr(ename)}, ${py_repr(value_field(contract, "schema"))}, ${py_repr(mangle(value_str(value_field(contract, "key"))))}, ${value_int(value_field(contract, "window"))})`))
+    ename = py_mangle(value_str(value_field(contract, "name")))
+    out = out.push(line(indent, `${gate} = Stream.contract(${py_repr(ename)}, ${py_repr(value_field(contract, "schema"))}, ${py_repr(py_mangle(value_str(value_field(contract, "key"))))}, ${value_int(value_field(contract, "window"))})`))
   }
   out = out.push(line(indent, "while True:"))
   out = out.push(line(indent + 1, `${item} = await ${subject}.next()`))
@@ -3640,7 +3642,7 @@ fn body_step(step: Any, indent: Int, comp_name: Str, counter: Int, services: Any
       let e = witnessed_step(step, indent, wit, counter, false)
       return { lines: out.concat(e.lines).push(""), counter: e.counter }
     }
-    let bind = mangle(value_str(value_field(step, "bind")))
+    let bind = py_mangle(value_str(value_field(step, "bind")))
     // issue #1945: journal the host Map keys the bracket writes
     out = out.push(line(indent, "_revl_frame._journal_begin()"))
     out = out.push(line(indent, `${bind} = ${await_prefix(step)}${cexpr(value_field(step, "acquire"))}`))
@@ -3883,7 +3885,7 @@ fn colour_component(steps: Any, cx: Colour, services: Any) -> Any {
 }
 
 fn component_body(comp: Any, services: Any, externs: List[Any], ir: Any) -> List[Str] {
-  let name = mangle(value_str(value_field(comp, "name")))
+  let name = py_mangle(value_str(value_field(comp, "name")))
   let sn = snake(name)
   var out = []
   // slice 4: the resolved-config schema, emitted BEFORE the apply closure and
@@ -4072,29 +4074,6 @@ fn emit_services_table(services: Any) -> List[Str] {
 // comma-split whose per-part `trim` is now str.rvl's) stays local.
 
 // `_split_types`: comma-split a bracket inner at depth zero, each part stripped.
-fn split_types(inner: Str) -> List[Str] {
-  var parts = []
-  var depth = 0
-  var cur = ""
-  var i = 0
-  let n = inner.length()
-  while (i < n) {
-    let ch = inner.slice(i, i + 1)
-    if (ch == "[" || ch == "(") { depth += 1 }
-    else {
-      if (ch == "]" || ch == ")") { depth -= 1 }
-    }
-    if (ch == "," && depth == 0) {
-      parts = parts.push(trim(cur))
-      cur = ""
-    } else {
-      cur = cur.concat(ch)
-    }
-    i += 1
-  }
-  if (cur != "") { parts = parts.push(trim(cur)) }
-  return parts
-}
 
 // `_split_fn_type`: `"(Int, Str) -> Bool"` -> params + return, else `ok=false`.
 type FnType = { ok: Bool, params: List[Str], ret: Str }
@@ -4165,10 +4144,14 @@ fn py_type(raw: Str) -> Str {
 
 // `_ann`: render a field/payload annotation, quoting a forward reference (a
 // mentioned type name not yet emitted) so Python's eager annotation eval holds.
-fn type_ann(ftype: Str, all_names: List[Str], emitted: List[Str]) -> Str {
+fn type_ann(ftype: Str, all_names: List[Str], emitted: List[Str], params: List[Str]) -> Str {
   let rendered = py_type(ftype)
   for (tok of ident_tokens(ftype)) {
-    if (list_contains(all_names, tok) && !list_contains(emitted, tok)) { return py_repr(rendered) }
+    // issue #3844 (ported): a generic record's own type PARAMETER is quoted
+    // like a forward ref - `type Box[T] = { v: T }` would otherwise emit
+    // `class Box: v: T` and fail to LOAD (Python evaluates class-body
+    // annotations at class-definition time, `NameError: name 'T'`).
+    if ((list_contains(all_names, tok) && !list_contains(emitted, tok)) || list_contains(params, tok)) { return py_repr(rendered) }
   }
   return rendered
 }
@@ -4215,9 +4198,10 @@ fn emit_types(types: Any) -> List[Str] {
       let fields = value_field(spec, "fields")
       let fkeys = value_keys(fields)
       if (fkeys.length() == 0) { out = out.push(line(1, "pass")) }
+      let params = value_list(value_opt(spec, "params") ?? [])
       for (f of fkeys) {
         let ftype = value_str(value_field(fields, f))
-        out = out.push(line(1, `${mangle_kw(f)}: ${type_ann(ftype, all_names, emitted)}`))
+        out = out.push(line(1, `${mangle_kw(f)}: ${type_ann(ftype, all_names, emitted, params)}`))
       }
       emitted = emitted.push(name)
     } else {
@@ -4226,7 +4210,7 @@ fn emit_types(types: Any) -> List[Str] {
       emitted = emitted.push(name)
       out = out.push("")
       for (c of value_list(value_field(spec, "cases"))) {
-        let cname = mangle(value_str(value_field(c, "name")))
+        let cname = py_mangle(value_str(value_field(c, "name")))
         if (value_is_null(value_field(c, "payload"))) {
           out = out.push(`class ${cname}(${name}):`)
           out = out.push(line(1, "__slots__ = ()"))
@@ -4854,7 +4838,7 @@ fn providers_map_line(ir: Any) -> Str {
         if (host_key(key) == host) { has = true }
       }
       if (has) {
-        names = names.push(py_repr(mangle(value_str(value_field(c, "name")))))
+        names = names.push(py_repr(py_mangle(value_str(value_field(c, "name")))))
       }
     }
     entries = entries.push(`${py_repr(host)}: [${names.join(", ")}]`)
@@ -4866,7 +4850,7 @@ fn providers_map_line(ir: Any) -> Str {
 fn lifecycle_step(st: Any, indent: Int, where: Str) -> List[Str] {
   let kind = value_str(value_field(st, "step"))
   if (kind == "load") {
-    let comp = mangle(value_str(value_field(st, "component")))
+    let comp = py_mangle(value_str(value_field(st, "component")))
     let cfg = value_field(st, "config")
     var parts = []
     for (k of value_keys(cfg)) { parts = parts.push(`${py_repr(k)}: ${expr(value_field(cfg, k))}`) }
@@ -4875,7 +4859,7 @@ fn lifecycle_step(st: Any, indent: Int, where: Str) -> List[Str] {
             line(indent, `_revl_load_failed(_revl_fibers[${py_repr(comp)}], ${py_repr(comp)}, ${py_repr(where)})`)]
   }
   if (kind == "unload") {
-    let comp = mangle(value_str(value_field(st, "component")))
+    let comp = py_mangle(value_str(value_field(st, "component")))
     return [line(indent, `_revl_fiber = _revl_fibers.pop(${py_repr(comp)})`),
             line(indent, "await _revl_fiber.dispose()"),
             line(indent, "_REVL_INVERSE_RESIDUE.extend(_revl_collect_inverse_residue(_revl_fiber))"),
@@ -4886,7 +4870,7 @@ fn lifecycle_step(st: Any, indent: Int, where: Str) -> List[Str] {
     for (a of value_list(value_field(st, "args"))) { args = args.push(expr(a)) }
     let call = `await _revl_call(_revl_root, ${py_repr(host_key(value_str(value_field(st, "key"))))}, ${py_repr(value_field(st, "method"))}, [${args.join(", ")}], ${py_repr(where)})`
     let bind = value_field(st, "bind")
-    let first = value_is_null(bind) ? call : `${mangle(value_str(bind))} = ${call}`
+    let first = value_is_null(bind) ? call : `${py_mangle(value_str(bind))} = ${call}`
     return [line(indent, first), line(indent, "await _revl_settle()")]
   }
   if (kind == "advance") {
@@ -4909,9 +4893,7 @@ fn lifecycle_step(st: Any, indent: Int, where: Str) -> List[Str] {
   if (kind == "assert_no_residue") {
     return [line(indent, `_revl_no_residue(_revl_root, _revl_baseline, _revl_events, ${py_repr(where)})`)]
   }
-  if (kind == "assert") {
-    return [line(indent, `assert ${expr(value_field(st, "expr"))}, ${py_repr(where.concat(": assertion failed"))}`)]
-  }
+  if (kind == "assert") { return emit_assert(st, indent, where.concat(": ")) }
   return [line(indent, `<<UNSUPPORTED-LIFECYCLE-STEP:${kind}>>`)]
 }
 
@@ -5094,7 +5076,7 @@ fn host_key_collision_markers(ir: Any) -> List[Str] {
 }
 
 pub fn emit_py_src(source_ir: Any) -> Str {
-  let ir = inline_pure_fns(source_ir)
+  let ir = py_codec_doc(inline_pure_fns(source_ir))
   var out = []
   let ver = value_int(value_opt(ir, "ir_version") ?? 1)
   out = out.push(`"""Generated by the revl cordis-py backend (ir_version ${ver}) — do not edit.`)
@@ -5208,6 +5190,9 @@ pub fn emit_py_src(source_ir: Any) -> Str {
   if (validates) { imports = imports.push("validate_response as _revl_validate") }
   if (need_estop_gated) { imports = imports.push("estop_gated as _revl_estop_gated") }
   if (need_declared_crossing) { imports = imports.push("declared_crossing as _revl_declared_crossing") }
+  // issue #3611: `decode`/`encode` call the runtime codec
+  if (codec_uses(ir, "decode")) { imports = imports.push("decode_value as _revl_decode_value") }
+  if (codec_uses(ir, "encode")) { imports = imports.push("encode_value as _revl_encode_value") }
   // issue #1932: the built-in `Result` cases are DEFINED in the shared runtime
   // and imported, never written into the module (the reference moved
   // `_emit_builtin_result`'s two classes here). A per-module `class Ok` is a
@@ -5269,7 +5254,23 @@ pub fn emit_py_src(source_ir: Any) -> Str {
   if (uses_builtin_method(ir, "div_euclid")) { out = out.concat(div_euclid_block()) }
   if (uses_builtin_method(ir, "to_char")) { out = out.concat(to_char_block()) }
   if (uses_builtin_method(ir, "indexOf")) { out = out.concat(index_of_block()) }
+  if (uses_index_from(ir)) { out = out.concat(index_from_block()) }
   if (uses_builtin_method(ir, "split")) { out = out.concat(split_block()) }
+  // issue #3426: the in-module bound-checked builders, in the reference's
+  // order (checkers first, then one block per growing operation, each emitted
+  // only where its operation is used).
+  if (uses_builtin_method(ir, "concat") || uses_builtin_method(ir, "repeat")
+      || uses_builtin_method(ir, "push") || uses_builtin_method(ir, "join")
+      || uses_str_plus(ir) || uses_interp_node(ir) || uses_format_node(ir)) {
+    out = out.concat(mem_check_blocks())
+  }
+  if (uses_builtin_method(ir, "concat")) { out = out.concat(mem_concat_block()) }
+  if (uses_builtin_method(ir, "repeat")) { out = out.concat(mem_repeat_block()) }
+  if (uses_builtin_method(ir, "push")) { out = out.concat(mem_push_block()) }
+  if (uses_builtin_method(ir, "join")) { out = out.concat(mem_join_block()) }
+  if (uses_str_plus(ir)) { out = out.concat(mem_add_block()) }
+  if (uses_interp_node(ir)) { out = out.concat(mem_interp_block()) }
+  if (uses_format_node(ir)) { out = out.concat(mem_format_block()) }
   if (uses_builtin_method(ir, "to_int")) {
     out = out.concat(str_to_int_block())
     if (uses_opt_to_int(ir)) { out = out.concat(opt_to_int_block()) }
@@ -5327,7 +5328,7 @@ pub fn emit_py_src(source_ir: Any) -> Str {
   }
   var pairs = []
   for (c of components) {
-    let nm = mangle(value_str(value_field(c, "name")))
+    let nm = py_mangle(value_str(value_field(c, "name")))
     pairs = pairs.push(`${py_repr(nm)}: ${nm}`)
   }
   out = out.push("COMPONENTS = {".concat(pairs.join(", ")).concat("}"))
@@ -5344,19 +5345,19 @@ test "operator table maps longest revl ops" {
 }
 
 test "the Python-keyword mangle is injective" {
-  assert mangle("lambda") == "lambda_"
-  assert mangle("class") == "class_"
-  assert mangle("value") == "value"
+  assert py_mangle("lambda") == "lambda_"
+  assert py_mangle("class") == "class_"
+  assert py_mangle("value") == "value"
   // `lambda` and the equally legal revl identifier `lambda_` must not both land
   // on `lambda_`: the ladder shifts up a rung instead of collapsing.
-  assert mangle("lambda_") == "lambda__"
-  assert mangle("lambda__") == "lambda___"
+  assert py_mangle("lambda_") == "lambda__"
+  assert py_mangle("lambda__") == "lambda___"
   // `_` is a soft keyword, so the all-underscore ladder shifts too
-  assert mangle("_") == "__"
-  assert mangle("__") == "___"
+  assert py_mangle("_") == "__"
+  assert py_mangle("__") == "___"
   // a name with no keyword root is verbatim, trailing underscores and all
-  assert mangle("value_") == "value_"
-  assert mangle("classic") == "classic"
+  assert py_mangle("value_") == "value_"
+  assert py_mangle("classic") == "classic"
 }
 
 test "py indentation is four spaces per level" {
@@ -5367,10 +5368,10 @@ test "py indentation is four spaces per level" {
 }
 
 test "builtin surface renders portable python" {
-  assert render_builtin("length", "xs", ["ignored"], "") == "len(xs)"
-  assert render_builtin("concat", "a", ["b"], "") == "(a + b)"
-  assert render_builtin("push", "xs", ["e"], "") == "(xs + [e])"
-  assert render_builtin("to_str", "n", ["ignored"], "") == "str(n)"
+  assert py_render_builtin("length", "xs", ["ignored"], "") == "len(xs)"
+  assert py_render_builtin("concat", "a", ["b"], "") == "_revl_concat(a, b)"
+  assert py_render_builtin("push", "xs", ["e"], "") == "_revl_push(xs, e)"
+  assert py_render_builtin("to_str", "n", ["ignored"], "") == "str(n)"
 }
 
 test "empty match is the non-exhaustive throw" {

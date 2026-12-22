@@ -144,7 +144,6 @@ def test_element_outside_0_255_is_refused(ns, bad):
 # ------------------------------------------------------------------ ts tier
 
 def test_ts_emits_uint8array_constructor():
-    d = Path(__file__).parent / "_bytes_ts_probe"
     text = TS_EMIT.emit(compile_files([str(ROOT / "stdlib" / "bytes.rvl")]))
     if isinstance(text, dict):
         text = "\n".join(v for v in text.values() if isinstance(v, str))

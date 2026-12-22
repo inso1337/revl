@@ -1,0 +1,60 @@
+// Issue #3611: `decode T from v` and `encode v` over a record holding a nested
+// record, a variant, a `List`, a `Map[Str, _]` and an `Opt`. An emitter oracle
+// for the self-host frontend and emitters (tests/test_selfhost_lower_ir.py,
+// tests/test_selfhost_emit_py.py, tests/test_selfhost_emit_ts.py), kept outside
+// the census directories. `DecodeError` is declared here with the shape
+// stdlib/json.rvl gives it, because the self-host frontend reads one file.
+type DecodeError = { path: Str, expected: Str, found: Str }
+type Verdict = Accept | Reject(Str)
+type Inner = { label: Str, weight: Float, grid: Map[Str, List[Int]] }
+type Assessment = { verdict: Verdict, score: Int, notes: Opt[Str], tags: List[Str], counts: Map[Str, Int], inner: Inner }
+
+fn read(v: Any) -> Result[Assessment, DecodeError] {
+  return decode Assessment from v
+}
+
+fn read_tags(v: Any) -> Bool {
+  return match decode List[Str] from v {
+    Ok(_) => true,
+    Err(_) => false,
+  }
+}
+
+fn write(a: Assessment) -> Any {
+  return encode a
+}
+
+fn write_verdict(v: Verdict) -> Any {
+  let out = encode v
+  return out
+}
+
+type Doc = Assessment
+
+fn read_alias(v: Any) -> Result[Doc, DecodeError] {
+  return decode Doc from v
+}
+
+extern pure fn parse_doc(s: Str) -> Any = @py { import json; return json.loads(s) }
+  = @ts { return JSON.parse(s); }
+
+extern pure fn doc_text(v: Any) -> Str = @py { import json; return json.dumps(v) }
+  = @ts { return JSON.stringify(v); }
+
+service Inspect {
+  fn label(text: Str) -> Str
+  fn pack(inner: Inner) -> Str
+}
+
+// a component body decodes and encodes too
+component Inspector provides inspect: Inspect {
+  provide inspect {
+    fn label(text) {
+      let r = decode Inner from parse_doc(text)
+      return match r { Ok(i) => i.label, Err(e) => e.path }
+    }
+    fn pack(inner) {
+      return doc_text(encode inner)
+    }
+  }
+}

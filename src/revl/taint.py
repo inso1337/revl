@@ -45,6 +45,7 @@ from dataclasses import dataclass, field
 
 from . import retention as _retention
 from .errors import RevlError
+from .plain import plain as _plain
 from .typecheck import parse_type, format_type, FN_HEAD, is_function_type
 
 
@@ -566,6 +567,9 @@ class TaintModel:
     # `config.api_key` was seeded CLEAN and was therefore invisible to every §7
     # rule, the provide-method return crossing included.
     secret_config: dict[str, frozenset] = field(default_factory=dict)
+    # The components whose `handoff <key>: Map[K, V]` mentions `Secret[...]`:
+    # a read off that Map is confidential (`handoff_secret_seed`).
+    secret_handoff: set = field(default_factory=set)
     # issues #3122/#3128: the declarations that make a lowered bare call an
     # emission crossing. Lowering ERASES the `emit` marker on a call written in
     # value position (`let r = emit svc.op(x)`, a nested `emit`, a ternary arm),
@@ -651,7 +655,7 @@ class TaintModel:
         return bool(self.sources or self.sinks or self.untrusted_params
                     or self.declassifiers or self.declared_endorse
                     or self.secret_receivers or self.secret_config
-                    or self.retained_params or self.retention_policies
+                    or self.secret_handoff or self.retained_params or self.retention_policies
                     or self.derivations or self.model_routes)
 
 
@@ -726,7 +730,8 @@ def _refuse_retention_declaration(filename: str, ext, index: int, policy,
         f"{as_of.isoformat().replace('+00:00', 'Z')} — data past its retention "
         f"deadline may not be written to durable storage (G-RETAIN)." + made,
         hint=_retention_hint(policy, scope),
-        code="G-RETAIN", category="retention")
+        code="G-RETAIN", category="retention",
+        plain=_plain("G-RETAIN", "past_deadline", ext.name))
 
 
 def _resolve_policy_label(label: str, policies, filename: str, name: str,
@@ -746,7 +751,9 @@ def _resolve_policy_label(label: str, policies, filename: str, name: str,
             hint="write `Retained[T, <policy>]` naming a `retention "
                  "<policy> { ... }` declaration — a retention qualifier "
                  "with no policy carries no deadline, no residence and no "
-                 "deleters, so nothing could enforce it (item 472)")
+                 "deleters, so nothing could enforce it (item 472)",
+            code="G-RETAIN", category="retention",
+            plain=_plain("G-RETAIN", "no_policy", name))
     policy = policies.get(label)
     if policy is None:
         declared = ", ".join(f"`{k}`" for k in sorted(policies)) or "none"
@@ -755,7 +762,9 @@ def _resolve_policy_label(label: str, policies, filename: str, name: str,
             f"`{name}` names retention policy `{label}`, which this program "
             f"does not declare",
             hint=f"declared policies: {declared}. Add `retention {label} "
-                 "{ until: ..., residence: ..., deleters: ... }` (item 472)")
+                 "{ until: ..., residence: ..., deleters: ... }` (item 472)",
+            code="G-RETAIN", category="retention",
+            plain=_plain("G-RETAIN", "unknown_policy", name, policy=label))
     return policy
 
 
@@ -788,7 +797,8 @@ def _derivation_of(decl, policies, filename: str):
             hint=f"the vocabulary is closed: {known}. A class no erasure path "
                  "can enumerate would read as a guarantee without being one "
                  "(item 472, issue #2695)",
-            code="G-RETAIN", category="retention")
+            code="G-RETAIN", category="retention",
+            plain=_plain("G-RETAIN", "derives_kind", name, kind=clause.kind))
     params = {p.name: p.type for p in decl.params}
     if clause.source not in params:
         declared = ", ".join(f"`{p}`" for p in params) or "none"
@@ -799,7 +809,9 @@ def _derivation_of(decl, policies, filename: str):
             hint=f"it declares {declared}; a derivation names the parameter "
                  "that carries the retained value the derivative is made from "
                  "(issue #2695)",
-            code="G-RETAIN", category="retention")
+            code="G-RETAIN", category="retention",
+            plain=_plain("G-RETAIN", "derives_input", name,
+                         source=clause.source))
     label = retained_policy(params[clause.source])
     if label is None:
         raise RevlError(
@@ -810,7 +822,9 @@ def _derivation_of(decl, policies, filename: str):
                  "<policy>]` — a derivation names the RETAINED value it is made "
                  "from, because that is where the policy, the deadline and the "
                  "covered derivative classes come from (issue #2695)",
-            code="G-RETAIN", category="retention")
+            code="G-RETAIN", category="retention",
+            plain=_plain("G-RETAIN", "derives_unkept", name,
+                         source=clause.source))
     policy = _resolve_policy_label(label, policies, filename, name, line)
     if not policy.covers_derivative(clause.kind):
         covered = ", ".join(f"`{k}`" for k in policy.derivatives) or "none"
@@ -824,7 +838,9 @@ def _derivation_of(decl, policies, filename: str):
                  "derivative the policy does not cover is refused HERE rather "
                  "than reported `not-covered` at erasure time, because the "
                  "receipt could not claim it erased (item 472, issue #2695)",
-            code="G-RETAIN", category="retention")
+            code="G-RETAIN", category="retention",
+            plain=_plain("G-RETAIN", "derives_uncovered", name,
+                         kind=clause.kind, policy=policy.name))
     if retained_policy(getattr(decl, "returns", None)) is not None:
         raise RevlError(
             filename, line,
@@ -835,7 +851,8 @@ def _derivation_of(decl, policies, filename: str):
                  "two: keep `derives <class> of <param>` and a bare return "
                  "type, or keep `Retained[T, <policy>]` and no derivation "
                  "(issue #2695)",
-            code="G-RETAIN", category="retention")
+            code="G-RETAIN", category="retention",
+            plain=_plain("G-RETAIN", "derives_twice", name))
     return _retention.Derivation(callee=name, kind=clause.kind,
                                  source=clause.source, policy=policy.name,
                                  line=clause.line)
@@ -1223,6 +1240,10 @@ def extract_and_normalize(program, taint_strict: bool = False) -> TaintModel:
                     # marked at the same crossing (admission-only; see there).
                     model.secret_receivers.setdefault(method.name, set()).add(i)
                     secret_indices.add(i)
+                    # issue #3611: the written type, for `encode` (see
+                    # `_fnparam_setter`)
+                    method.written_secret = dict(getattr(method, "written_secret", {}))
+                    method.written_secret[i] = ptype
                 if routed:
                     # a declared qualifier states what the value IS, so it keeps
                     # its own label; the route is what makes it reachable, and it
@@ -1328,6 +1349,10 @@ def extract_and_normalize(program, taint_strict: bool = False) -> TaintModel:
         if requires:
             model.component_requires[comp.name] = {
                 local: service for (local, service, _line) in requires}
+        for stmt in getattr(comp, "body", ()) or ():
+            if (type(stmt).__name__ == "HandoffStmt"
+                    and mentions_secret(getattr(stmt, "state_type", None))):
+                model.secret_handoff.add(comp.name)
         confidential_fields: set = set()
         for cfield in getattr(comp, "config", ()) or ():
             # `mentions_secret`, not `top_qualifier`: a config field that holds
@@ -1502,6 +1527,12 @@ def _warn_on_literal_secret_default(comp, cfield) -> None:
 
 def _fnparam_setter(param):
     def setter(value):
+        # issue #3611: the written type is kept where it mentions `Secret`, so
+        # `encode` can refuse an operand declared with a NESTED secret
+        # (`List[Secret[Str]]`), which mints no taint (only the outermost
+        # qualifier does)
+        if mentions_secret(param.type) and not hasattr(param, "written_secret"):
+            param.written_secret = param.type
         param.type = value
     return setter
 
@@ -1537,11 +1568,20 @@ class Taint:
     clean field of a partly-untrusted record stays clean. It is empty for every
     non-record value, and is dropped on `_join` (a joined value is no longer a
     known record shape), so the record's `origins` union remains the sound
-    over-approximation whenever the field structure is lost."""
+    over-approximation whenever the field structure is lost.
+
+    `branch` names, per origin, the branch condition that origin arrived
+    through when it arrived ONLY that way (issue #3840): the value was chosen
+    by a branch whose condition read the origin, and no part of the value was
+    computed from it. It is diagnostic only. An origin in `branch` is in
+    `origins` like any other and is refused at the same sinks; the note is what
+    lets the refusal name the condition. An origin that also flows directly is
+    not listed."""
 
     origins: frozenset = frozenset()
     via: tuple = ()
     fields: dict = field(default_factory=dict)
+    branch: dict = field(default_factory=dict)
 
     @property
     def dirty(self) -> bool:
@@ -1615,7 +1655,88 @@ def _join(a: Taint, b: Taint) -> Taint:
     if not b.origins:
         return a
     via = a.via if len(a.via) <= len(b.via) else b.via
-    return Taint(a.origins | b.origins, via)
+    branch: dict = {}
+    if a.branch or b.branch:
+        # an origin stays a branch-only origin only while NEITHER side carries
+        # it directly (issue #3840)
+        direct = ((a.origins - a.branch.keys())
+                  | (b.origins - b.branch.keys()))
+        for side in (a.branch, b.branch):
+            for origin, note in side.items():
+                if origin not in direct:
+                    branch.setdefault(origin, note)
+    return Taint(a.origins | b.origins, via, branch=branch)
+
+
+# issue #3840: how a branch condition is spelled in a refusal. The lowered IR
+# carries no source text for a condition, so the note is rebuilt from the node:
+# enough of the common shapes to read as what the author wrote, an ellipsis for
+# the rest, and a length cap so a long condition cannot swamp the sentence.
+_COND_TEXT_LIMIT = 60
+_TRY_TEMP_RE = re.compile(r"^try_\d+$")
+# the helper fn a `match` block arm is lifted into (`lower._lift_block_arm`
+# names it); a generated name the author never wrote
+_LIFTED_ARM_RE = re.compile(r"^match_arm_\d+$")
+
+
+def _expr_text(node) -> str:
+    """A short source-like spelling of a lowered expression, for a diagnostic."""
+    if not isinstance(node, dict):
+        return "..."
+    kind = node.get("kind")
+    if kind in ("var", "name"):
+        return str(node.get("name") or node.get("id") or "...")
+    if kind == "lit":
+        value = node.get("value")
+        if isinstance(value, bool):
+            return "true" if value else "false"
+        if isinstance(value, str):
+            return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+        return str(value)
+    if kind == "bin":
+        return (f"{_expr_text(node.get('left'))} {node.get('op')} "
+                f"{_expr_text(node.get('right'))}")
+    if kind == "un":
+        return f"{node.get('op')}{_expr_text(node.get('operand'))}"
+    if kind == "field":
+        return f"{_expr_text(node.get('target'))}.{node.get('name')}"
+    if kind == "config":
+        return f"config.{node.get('field')}"
+    if kind == "index":
+        return (f"{_expr_text(node.get('target'))}"
+                f"[{_expr_text(node.get('index'))}]")
+    args = node.get("args")
+    if isinstance(args, list) and kind in ("call", "builtin", "fn", "adt"):
+        rendered = ", ".join(_expr_text(a) for a in args)
+        target, method = node.get("target"), node.get("method")
+        if isinstance(target, dict) and isinstance(method, str):
+            return f"{_expr_text(target)}.{method}({rendered})"
+        callee = node.get("callee")
+        name = (_expr_text(callee) if isinstance(callee, dict)
+                else node.get("name") or node.get("case"))
+        if isinstance(name, str) and name:
+            return f"{name}({rendered})"
+    return "..."
+
+
+def _cond_text(node) -> str:
+    """`_expr_text`, capped; empty when nothing of the condition is nameable."""
+    text = _expr_text(node)
+    if not text.strip(". "):
+        return ""
+    if len(text) > _COND_TEXT_LIMIT:
+        text = text[:_COND_TEXT_LIMIT - 3].rstrip() + "..."
+    return text
+
+
+# issue #3840: the state-world methods that only READ. Any other method called
+# on a state world under a tainted branch is a write the branch decided, so the
+# world takes the condition's taint. A short allowlist, because a world is a
+# host object whose method set is open: an unknown method counts as a write.
+_STATE_READ_METHODS = frozenset({
+    "get", "has", "contains", "contains_key", "keys", "values", "items",
+    "entries", "len", "length", "size", "count", "is_empty",
+})
 
 
 @dataclass
@@ -1663,6 +1784,32 @@ class _Signature:
     # declassifier returns CLEAN, so without this record the wrapper's signature
     # says its parameter goes nowhere and the caller's value comes back clean.
     declassifies_at: dict = field(default_factory=dict)
+    # issue #3840: the IMPLICIT flow. A parameter read by a branch condition
+    # decides which value the body returns, so it is in `flows_to_return` like
+    # a parameter the value is computed from. These two fields only say HOW it
+    # got there, for the diagnostic: `branch_notes` maps an origin (a parameter
+    # marker, or a concrete origin the body mints) to the condition it was read
+    # by, and `direct` holds the origins that ALSO reach the return as data. A
+    # call site names the condition only for an origin with a note that is not
+    # in `direct`. Neither is part of the fixed point's `changed` signal.
+    branch_notes: dict = field(default_factory=dict)
+    direct: set = field(default_factory=set)
+
+    def branch_note(self, origin: str) -> str | None:
+        """The condition `origin` reaches the return through, when a branch
+        condition is the ONLY way it gets there."""
+        if origin in self.direct:
+            return None
+        return self.branch_notes.get(origin)
+
+    def note_return(self, return_taint: "Taint") -> None:
+        """Record how each origin of one body walk's return taint got there."""
+        for origin in return_taint.origins:
+            note = return_taint.branch.get(origin)
+            if note is None:
+                self.direct.add(origin)
+            else:
+                self.branch_notes.setdefault(origin, note)
 
     def merge(self, flows: set, mints: set, sink_hits: dict,
               clears: dict | None = None,
@@ -1875,6 +2022,31 @@ class _FlowChecker:
         # the naming chain behind it.
         self.return_taint: Taint = CLEAN
         self.sink_hits: dict[int, tuple] = {}
+        # issue #3840: the CONTROL context, the taint of every branch condition
+        # the statement being walked depends on. A value assigned, returned or
+        # written into a state world under it was chosen by those conditions,
+        # so it carries their taint (`_under_control`). Three parts:
+        # `_pc` is the structured part, the conditions of the enclosing
+        # `if`/`while`/`for`, restored when the block ends; `_exit_pc` is what a
+        # `return` left behind, since every statement after a conditional
+        # `return` runs only when that condition went the other way, to the end
+        # of the body; `_loop_pc` is the same for `break`/`continue`, to the end
+        # of the enclosing loop.
+        #
+        # `_exit_pc` is taken by what LEAVES the body, a returned value and a
+        # state write, and not by an assignment. A binding assigned after a
+        # conditional `return` cannot outlive the body except through one of
+        # those two, which take the context themselves; joining it on the
+        # assignment too would refuse `var a = "x"  if (c) { a = a + "y" }`
+        # after an untrusted early return where `let a = if (c) ...` is
+        # admitted. `_pc` and `_loop_pc` end before the body does, so an
+        # assignment has to carry them out of their block.
+        self._pc: Taint = CLEAN
+        self._exit_pc: Taint = CLEAN
+        self._loop_pc: Taint = CLEAN
+        # the operand text of each `try` temporary, so the early return a `try`
+        # lowers to is named by what the author wrote
+        self._try_text: dict[str, str] = {}
         # inference-mode accumulator (item 472 follow-up): per parameter index,
         # the PERSISTENCE sink an argument reaches with the naming chain behind
         # it — the retention sibling of `sink_hits`, and the reason a refusal can
@@ -1909,6 +2081,51 @@ class _FlowChecker:
         # (callee, node, argument taints), so each crossing in the slot gets
         # the emission-crossing checks, not only the outermost (issue #3180).
         self._call_log: list | None = None
+
+    # -- the control context (issue #3840) -------------------------------------
+    def _control(self) -> Taint:
+        """The taint of every condition the current statement depends on."""
+        return _join(_join(self._pc, self._exit_pc), self._loop_pc)
+
+    def _under_control(self, value: Taint, leaves: bool = True) -> Taint:
+        """`value` as returned or stored at this point (`leaves`), or as
+        assigned to a binding: its own taint joined with the control context
+        that chose it. An assignment takes the enclosing blocks' conditions
+        only; see `_exit_pc`."""
+        control = (self._control() if leaves
+                   else _join(self._pc, self._loop_pc))
+        return _join(value, control) if control.dirty else value
+
+    def _where(self) -> str:
+        return self.qualname or self.endorse_label
+
+    def _branch_taint(self, cond: Taint, node, what: str = "") -> Taint:
+        """The taint a dirty condition puts on what it decides: the condition's
+        origins, each marked as arriving through this condition, with the
+        condition named as one more step of the chain."""
+        if not what:
+            text = _cond_text(node)
+            what = (f"the branch condition `{text}`" if text
+                    else "a branch condition")
+        where = self._where()
+        if _LIFTED_ARM_RE.match(where):
+            note = f"{what} in a `match` arm block"
+        else:
+            note = f"{what} in `{where}`" if where else what
+        return Taint(cond.origins, cond.via + (note,),
+                     branch={origin: note for origin in cond.origins})
+
+    def _if_note(self, cond) -> str:
+        """How the condition of an `if` step is named. A `try` lowers to an
+        `if` over a generated temporary; that one is named by its operand."""
+        if isinstance(cond, dict) and cond.get("kind") == "match":
+            scrutinee = cond.get("scrutinee")
+            name = self._var_name(scrutinee) if isinstance(scrutinee, dict) else None
+            if isinstance(name, str) and name in self._try_text:
+                text = self._try_text[name]
+                return (f"the early return of `try {text}`" if text
+                        else "the early return of a `try`")
+        return ""
 
     # -- callee-name extraction across the two IR dialects ---------------------
     @staticmethod
@@ -2098,6 +2315,12 @@ class _FlowChecker:
                 if pidx is None:
                     continue
                 via = (self.qualname,) + internal_via if self.qualname else internal_via
+                note = arg_taint.branch.get(origin)
+                if note is not None:
+                    # issue #3840: the parameter reaches this sink only by
+                    # deciding a branch; keep the condition in the chain.
+                    via = via[:1] + (note,) + via[1:] if self.qualname \
+                        else (note,) + via
                 prev = self.sink_hits.get(pidx)
                 if prev is None or len(via) < len(prev[2]):
                     self.sink_hits[pidx] = (sink_name, kind, via)
@@ -2109,12 +2332,24 @@ class _FlowChecker:
         origins = ", ".join(concrete_origins)
         chain_parts = arg_taint.via + internal_via
         chain = " -> ".join(chain_parts) if chain_parts else "an untrusted value"
+        # issue #3840: a value that carries the origin only because a branch
+        # condition read it has no untrusted DATA in it. The refusal names the
+        # condition; without it the author is told a literal is untrusted.
+        authority = [o for o in concrete_origins
+                     if _retention.policy_of_origin(o) is None]
+        chosen = ""
+        if authority and all(o in arg_taint.branch for o in authority):
+            chosen = (": the value was chosen by "
+                      f"{arg_taint.branch[authority[0]]}")
         raise RevlError(
             self.filename, self._line_of(node),
             f"untrusted value ({origins}) flows into {kind} at argument "
             f"{index + 1} of `{sink_name}` — untrusted input cannot directly "
-            f"create authority (G9)",
-            hint="declassify it on the way in: parse it with a `verified fn` that "
+            f"create authority (G9)" + chosen,
+            hint=("no untrusted data is in the value, but an untrusted "
+                  "condition chose it, so it is as untrusted as the condition. "
+                  "To admit it, " if chosen else "")
+                 + "declassify it on the way in: parse it with a `verified fn` that "
                  "returns `Trusted[T]` (the failure branch is a typed `Result`, "
                  "not a smuggled string), or endorse it at a declared point — "
                  "`endorse[<origin>](<value>, reason = \"...\")`, an audited, "
@@ -2122,6 +2357,7 @@ class _FlowChecker:
                  f"grant. The tainting path is {chain}.",
             code="G9", category="taint-flow",
             navigate=self._sink_navigate(sink_name, kind, concrete_origins),
+            plain=_plain("G9", "branch" if chosen else "flow", sink_name),
         )
 
     def _on_persistence(self, sink_name: str, scope: str, arg_taints: list,
@@ -2286,6 +2522,7 @@ class _FlowChecker:
                 raise RevlError(
                     self.filename, self._line_of(node), message,
                     hint=hint, code=_mr.CODE, category=_mr.CATEGORY,
+                    plain=_plain("G-MODEL-PLACE", "ceiling", crossing),
                 )
 
     def _check_model_reach(self, crossing: str, capability: str, node) -> None:
@@ -2332,6 +2569,7 @@ class _FlowChecker:
         raise RevlError(
             self.filename, self._line_of(node), message,
             hint=hint, code=_mr.CODE, category=_mr.CATEGORY,
+            plain=_plain("G-MODEL-PLACE", "reach", crossing),
         )
 
     def _refuse_secret(self, sink_name: str, kind: str, index: int | None,
@@ -2361,6 +2599,22 @@ class _FlowChecker:
                  f"reflecting path is {chain} "
                  "(docs/design/256-capability-bound-secrets.md §4).",
             code="G-SECRET", category="taint-secret",
+            plain=_plain("G-SECRET", "flow", sink_name),
+        )
+
+    def _refuse_codec_secret(self, value: Taint, node) -> None:
+        """Issue #3611: `encode` of a value that carries a secret. The flow
+        twin of the lowering's G-SECRET (a declared `Secret[_]` member)."""
+        chain = " -> ".join(value.via + ("encode",)) if value.via else "encode"
+        subject = value.via[0] if value.via else "the value"
+        raise RevlError(
+            self.filename, self._line_of(node),
+            f"`encode` of `{subject}` writes a secret as plain JSON; a secret "
+            "value is never read from or written to plain JSON",
+            hint="leave the secret out of the value you encode, and carry it "
+                 f"beside it (docs/stdlib-json.md). The path is {chain}.",
+            code="G-SECRET", category="taint-secret",
+            plain=_plain("G-SECRET", "codec", subject),
         )
 
     def _refuse_confidential(self, sink_name: str, kind: str, index: int | None,
@@ -2377,13 +2631,21 @@ class _FlowChecker:
         chain = " -> ".join(chain_parts) if chain_parts else "a Secret[T] value"
         where = (f" at argument {index + 1} of `{sink_name}`"
                  if index is not None else f" of `{sink_name}`")
+        # issue #3840: the value may hold none of the secret and still be a
+        # choice a condition on the secret made; name that condition.
+        note = arg_taint.branch.get(CONFIDENTIAL_ORIGIN)
+        chosen = f": the value was chosen by {note}" if note else ""
         raise RevlError(
             self.filename, self._line_of(node),
             f"a Secret[T] value flows into {kind}{where} - a confidential value "
             f"may not reach a disclosure sink (a log, an ordinary serialization, "
             f"an LLM prompt, an MCP tool return, or a capability crossing whose "
-            f"receiver does not declare `Secret[T]`) (G-SECRET-FLOW)",
-            hint="a `Secret[T]` value crosses a boundary ONLY where the receiving "
+            f"receiver does not declare `Secret[T]`) (G-SECRET-FLOW)" + chosen,
+            hint=("the value is a choice a condition on the secret made, so it "
+                  "discloses what that condition learned: endorse the "
+                  "condition, or the chosen value, at a declared "
+                  "`endorse[confidential]` slot. " if chosen else "")
+                 + "a `Secret[T]` value crosses a boundary ONLY where the receiving "
                  "side declares a `Secret[T]` parameter (the dual of a `Trusted[T]` "
                  "sink), and downgrades ONLY at a declared, audited "
                  "`endorse[confidential](<value>, reason = \"...\")` slot. Route it "
@@ -2391,6 +2653,7 @@ class _FlowChecker:
                  f"declared point. The disclosing path is {chain} "
                  "(docs/design/256-capability-bound-secrets.md §7).",
             code="G-SECRET-FLOW", category="taint-secret-flow",
+            plain=_plain("G-SECRET-FLOW", "flow", sink_name),
         )
 
     def _refuse_retention(self, sink_name: str, scope: str, index: int,
@@ -2441,7 +2704,8 @@ class _FlowChecker:
             f"retention deadline may not be written to durable storage "
             f"(G-RETAIN)." + made + f" The retaining path is {chain}",
             hint=_retention_hint(policy, scope),
-            code="G-RETAIN", category="retention")
+            code="G-RETAIN", category="retention",
+            plain=_plain("G-RETAIN", "past_deadline", sink_name))
 
     def _sink_navigate(self, sink_name: str, kind: str, origins: list) -> dict:
         """The taint-sink family's nearest allowed (item 274, design §2.1),
@@ -2559,6 +2823,7 @@ class _FlowChecker:
                      "as a revl value (docs/design/256-capability-bound-secrets.md "
                      "§4a.3).",
                 code="G-SECRET", category="taint-secret",
+                plain=_plain("G-SECRET", "endorse", "endorse[secret]"),
             )
         # the declared-slot authorisation: the enclosing fn / operation must
         # declare `endorse[<origin>]`, or the downgrade is refused at admission —
@@ -2578,6 +2843,7 @@ class _FlowChecker:
                      f"today. A declared endorse is auditable and "
                      f"policy-forbiddable (item 249, Slice C).",
                 code="G9", category="taint-declassify",
+                plain=_plain("G9", "undeclared_endorse", f"endorse[{origin}]"),
             )
         # record the downgraded origin on the audit surface (Decision 5).
         value_taint = arg_taints[0] if arg_taints else CLEAN
@@ -2691,7 +2957,18 @@ class _FlowChecker:
             fname = node.get("name")
             if fname in target.fields:
                 return target.fields[fname]
-            return Taint(target.origins, target.via)
+            return Taint(target.origins, target.via, branch=target.branch)
+
+        # issue #3611: `encode v` writes `v` as plain JSON, a disclosure no
+        # declared receiver admits, so a value carrying a bound secret or a
+        # `Secret[T]` (confidential) origin is refused here, wherever it came
+        # from (a parameter, a `let`, a constructor, a container). The result
+        # is a plain JSON value with the operand's taint.
+        if kind == "encode":
+            value = self.taint_of(node.get("value"), env)
+            if _carries_secret(value) or _carries_confidential(value):
+                self._refuse_codec_secret(value, node)
+            return value
 
         # `endorse(...)` lowers to a marker node (Decision 3.2): its result is
         # declassified — trusted — and the audited downgrade is recorded.
@@ -2715,6 +2992,27 @@ class _FlowChecker:
                 self._check_sinks(f"{child}#config", arg_taints, node)
                 self._check_config_hand_off(child, fields, arg_taints, node)
             return self._union_children(node, env)
+
+        # an `if` EXPRESSION: the value is one of the arms, chosen by the
+        # condition, so it carries the condition's taint as well as the arms'.
+        # The union fallback always did that; this arm only marks the
+        # condition's origins as arriving through the branch, so the refusal
+        # names the condition exactly as it does for the statement form and
+        # for a helper fn (issue #3840).
+        if kind == "if" and "cond" in node:
+            cond_taint = self.taint_of(node.get("cond"), env)
+            chose = (self._branch_taint(cond_taint, node.get("cond"))
+                     if cond_taint.dirty else CLEAN)
+            # the arms run under the condition, as the arms of the statement
+            # form do: a state write inside one is a write the condition chose
+            saved_pc = self._pc
+            self._pc = _join(saved_pc, chose)
+            arms = CLEAN
+            for key, value in node.items():
+                if key not in ("kind", "cond", "line", "src_line"):
+                    arms = _join(arms, self.taint_of(value, env))
+            self._pc = saved_pc
+            return _join(arms, chose)
 
         # a `match`: each arm's binder is the scrutinee's payload, so it carries
         # the scrutinee's taint into the arm body (issue #3190). Without this the
@@ -2774,6 +3072,22 @@ class _FlowChecker:
         the arm the scrutinee selects is itself a flow from it."""
         scrutinee = self.taint_of(node.get("scrutinee"), env)
         result = scrutinee
+        # issue #3840: which arm runs is the scrutinee's choice, so an arm body
+        # is under it as an `if` arm is under its condition. The match VALUE
+        # already joins the scrutinee; this is for a state write inside an arm.
+        saved_pc = self._pc
+        if scrutinee.dirty:
+            text = _cond_text(node.get("scrutinee"))
+            self._pc = _join(saved_pc, self._branch_taint(
+                scrutinee, None,
+                f"the `match` on `{text}`" if text else "a `match`"))
+        try:
+            return self._match_arms(node, env, scrutinee, result)
+        finally:
+            self._pc = saved_pc
+
+    def _match_arms(self, node: dict, env: dict, scrutinee: Taint,
+                    result: Taint) -> Taint:
         for arm in node.get("arms") or []:
             if not isinstance(arm, dict):
                 result = _join(result, self.taint_of(arm, env))
@@ -2899,10 +3213,17 @@ class _FlowChecker:
         combined = CLEAN
         for t in arg_taints:
             combined = _join(combined, t)
-        if combined.dirty:
-            real = frozenset(o for o in combined.origins if _param_index(o) is None)
+        # issue #3840: a write a tainted branch decided stores that branch's
+        # choice, so the world takes the control context even when every
+        # argument is a literal. A method known to only read is left out.
+        written = combined
+        if node.get("method") not in _STATE_READ_METHODS:
+            written = self._under_control(combined)
+        if written.dirty:
+            real = frozenset(o for o in written.origins if _param_index(o) is None)
             if real:
-                write = Taint(real, combined.via)
+                write = Taint(real, written.via, branch={
+                    o: n for o, n in written.branch.items() if o in real})
                 self.state_writes[name] = _join(
                     self.state_writes.get(name, CLEAN), write)
         return _join(self.state_env.get(name, CLEAN), combined)
@@ -3044,7 +3365,8 @@ class _FlowChecker:
             # for a closure whose captured values are clean.
             result = _join(result, env.get(callee, CLEAN))
             if result.dirty:
-                result = Taint(result.origins, result.via + (f"{callee}()",))
+                result = Taint(result.origins, result.via + (f"{callee}()",),
+                               branch=result.branch)
             return result
 
         callee = resolved
@@ -3233,7 +3555,14 @@ class _FlowChecker:
         if sig is not None:
             origins: frozenset = frozenset(sig.mints)
             via: tuple = (f"{callee}()",) if sig.mints else ()
-            for index in sig.flows_to_return:
+            # issue #3840: which origins the result carries only because a
+            # branch condition inside the callee read them, and which as data.
+            # `flows_to_return` holds both kinds; the split is for the message.
+            direct: set = {o for o in sig.mints if sig.branch_note(o) is None}
+            branch: dict = {o: sig.branch_note(o) for o in sig.mints
+                            if sig.branch_note(o) is not None}
+            branch_via: tuple = ()
+            for index in sorted(sig.flows_to_return):
                 if index < len(arg_taints) and arg_taints[index].dirty:
                     # item 249, Finding 1: subtract the origins the callee's
                     # scoped `endorse[<origin>]` cleared FOR THIS PARAMETER. The
@@ -3245,9 +3574,27 @@ class _FlowChecker:
                     if not contributed:
                         continue
                     origins = origins | contributed
-                    if not via:
-                        via = arg_taints[index].via + (f"{callee}()",)
-            return self._with_derivation(callee, Taint(origins, via))
+                    note = sig.branch_note(_param_marker(index))
+                    if note is None:
+                        # an origin the argument itself only carries through a
+                        # branch stays branch-only across a data flow
+                        for o in contributed:
+                            inner = arg_taints[index].branch.get(o)
+                            if inner is None:
+                                direct.add(o)
+                            else:
+                                branch.setdefault(o, inner)
+                        if not via:
+                            via = arg_taints[index].via + (f"{callee}()",)
+                    else:
+                        for o in contributed:
+                            branch.setdefault(o, note)
+                        if not branch_via:
+                            branch_via = (arg_taints[index].via
+                                          + (note, f"{callee}()"))
+            branch = {o: n for o, n in branch.items() if o not in direct}
+            return self._with_derivation(
+                callee, Taint(origins, via or branch_via, branch=branch))
 
         # item 256 (4a.2 kind 2): a plain (non-declared-sink, non-source) extern
         # call is a host crossing. A `secret`-carrying argument to it is refused -
@@ -3282,7 +3629,7 @@ class _FlowChecker:
                       if callee in _PAYLOAD_WRAPPERS and len(arg_taints) == 1
                       else {})
             result = Taint(result.origins, result.via + (f"{callee}()",),
-                           fields)
+                           fields, result.branch)
         return self._with_derivation(callee, result)
 
     # -- statement / block walk ------------------------------------------------
@@ -3305,14 +3652,24 @@ class _FlowChecker:
             value = stmt.get("value")
             env[stmt["name"]] = self.taint_of(value, env)
             self._note_fn_ref(stmt.get("name"), value)
+            if _TRY_TEMP_RE.match(stmt["name"]):
+                self._try_text[stmt["name"]] = _cond_text(value)
             return
         if step == "assign":
             # a `var` reassignment carries taint across the binding (and, inside a
             # loop, across the back edge — the loop fixpoint below re-walks until
-            # the joined environment stabilises).
+            # the joined environment stabilises). An assignment under a tainted
+            # branch condition is a choice that condition made, so the binding
+            # takes the conditions of its enclosing blocks too (issue #3840).
             value = stmt.get("value")
-            env[stmt["name"]] = self.taint_of(value, env)
+            env[stmt["name"]] = self._under_control(
+                self.taint_of(value, env), leaves=False)
             self._note_fn_ref(stmt.get("name"), value)
+            return
+        if step in ("break", "continue"):
+            # issue #3840: the rest of the loop body runs only when the
+            # conditions this exit sits under went the other way.
+            self._loop_pc = _join(self._loop_pc, self._pc)
             return
         if step == "let_pattern":
             # a destructuring `let`: each name is a part of the value, so it
@@ -3321,7 +3678,7 @@ class _FlowChecker:
             # the record shape is known, exactly as a field read does; a list
             # pattern binds elements and the rest, each the whole list's taint.
             value = self.taint_of(stmt.get("value"), env)
-            whole = Taint(value.origins, value.via)
+            whole = Taint(value.origins, value.via, branch=value.branch)
             record = stmt.get("pattern") == "record"
             for name in stmt.get("names") or []:
                 if isinstance(name, str):
@@ -3353,6 +3710,16 @@ class _FlowChecker:
             self._emit_stmt_node = expr if step == "emit" else None
             result = self.taint_of(expr, env)
             self._emit_stmt_node = None
+            if step == "return":
+                # issue #3840: WHICH `return` runs is decided by the branch
+                # conditions it sits under and by every conditional `return`
+                # before it, so the returned value carries their taint: a
+                # helper that only returns literals still hands its caller a
+                # value its untrusted argument chose. Every statement after
+                # this one runs only when those conditions went the other way.
+                result = self._under_control(result)
+                self._exit_pc = _join(self._exit_pc,
+                                      _join(self._pc, self._loop_pc))
             if step == "return" and self.infer:
                 # inference mode: the return value's taint (parameter markers
                 # and minted origins) feeds `flows_to_return` and `mints`.
@@ -3420,6 +3787,16 @@ class _FlowChecker:
         # sink checks) are visited, and any nested block threads the same env.
         for key, value in stmt.items():
             if key in ("step", "name", "kind"):
+                continue
+            if step == "provide" and key == "methods" and isinstance(value, list):
+                # the whole-component walk (the config pseudo-callable) reaches
+                # every method through here. Each method is its own body: a
+                # conditional `return` in one decides nothing in the next, so
+                # the control context starts over for each (issue #3840).
+                for method in value:
+                    saved = (self._pc, self._exit_pc, self._loop_pc)
+                    self._stmt(method, env)
+                    self._pc, self._exit_pc, self._loop_pc = saved
                 continue
             if isinstance(value, list):
                 self._stmt(value, env)
@@ -3566,8 +3943,13 @@ class _FlowChecker:
         way, keeping a reference only when every path agrees on it, so an
         indirect call off a branch-bound name stays over-approximated."""
         cond = stmt.get("cond")
-        if cond is not None:
-            self.taint_of(cond, env)  # visit the condition's sinks
+        # visit the condition's sinks, and keep its taint: it is the control
+        # context of both arms (issue #3840)
+        cond_taint = self.taint_of(cond, env) if cond is not None else CLEAN
+        saved_pc = self._pc
+        if cond_taint.dirty:
+            self._pc = _join(saved_pc, self._branch_taint(
+                cond_taint, cond, self._if_note(cond)))
         paths = [dict(env)]
         ref_paths = [dict(self.fn_refs)]
         for slot in ("then", "else"):
@@ -3584,6 +3966,7 @@ class _FlowChecker:
                 self.fn_refs = saved_refs
             paths.append(branch_env)
             ref_paths.append(branch_refs)
+        self._pc = saved_pc
         merged: dict = {}
         for path in paths:
             for key, value in path.items():
@@ -3607,21 +3990,43 @@ class _FlowChecker:
         JOINING the environment across passes (a may-analysis over the loop), until
         no binding's taint grows — monotone over the finite lattice, so it stops."""
         body = stmt.get("body") or []
-        if stmt.get("step") == "for":
+        is_for = stmt.get("step") == "for"
+        head = CLEAN
+        if is_for:
             # the loop variable carries the iterable's element taint (coarse: the
             # iterable's join), so a tainted collection taints every iteration.
-            it = self.taint_of(stmt.get("iterable"), env)
+            head = self.taint_of(stmt.get("iterable"), env)
             if stmt.get("bind"):
-                env[stmt["bind"]] = it
-        else:
-            self.taint_of(stmt.get("cond"), env)  # visit the condition's sinks
+                env[stmt["bind"]] = head
+        # issue #3840: the loop head is a branch condition. How often the body
+        # runs is decided by the `while` condition, or by the length of the
+        # `for` iterable, so what the body assigns or returns carries that
+        # taint. A `break`/`continue` inside adds its own conditions for the
+        # rest of the body (`_loop_pc`), which ends with the loop. The `while`
+        # condition is read again on every pass: the body may taint what it
+        # reads. Growth of the control context is growth of the fixed point,
+        # as a binding's is.
+        saved_pc, saved_loop = self._pc, self._loop_pc
         merged = dict(env)
-        bound = 2 * (len(body) + 1) + 4
+        bound = 2 * (len(body) + 1) + 4 + len(env)
         while bound > 0:
             bound -= 1
             trial = dict(merged)
+            if is_for:
+                text = _cond_text(stmt.get("iterable"))
+                what = (f"the `for` loop over `{text}`" if text
+                        else "a `for` loop")
+            else:
+                # visits the condition's sinks too
+                head = self.taint_of(stmt.get("cond"), trial)
+                text = _cond_text(stmt.get("cond"))
+                what = (f"the loop condition `{text}`" if text
+                        else "a loop condition")
+            self._pc = (_join(saved_pc, self._branch_taint(head, None, what))
+                        if head.dirty else saved_pc)
+            before = (self._loop_pc.origins, self._exit_pc.origins)
             self.run(body, trial)
-            grew = False
+            grew = before != (self._loop_pc.origins, self._exit_pc.origins)
             for key, value in trial.items():
                 old = merged.get(key)
                 joined = value if old is None else _join(old, value)
@@ -3630,6 +4035,7 @@ class _FlowChecker:
                     grew = True
             if not grew:
                 break
+        self._pc, self._loop_pc = saved_pc, saved_loop
         env.update(merged)
 
 
@@ -3789,11 +4195,38 @@ def _state_bindings(body) -> frozenset:
     return frozenset(names)
 
 
+def handoff_secret_seed(comp) -> dict:
+    """A read off a Secret-declared handoff Map is confidential.
+
+    When a component's `handoff <key>: Map[K, V]` mentions `Secret[...]` in K
+    or V, its Map state starts `confidential`, as a `Secret[T]` config field
+    does: what the Map holds was declared confidential whichever compilation
+    wrote it. The IR records the declaration but not which binding it names,
+    so every `Map.new()` acquisition of such a component is seeded. The result
+    seeds `_infer_state_env`; empty for any other component."""
+    if not isinstance(comp, dict):
+        return {}
+    handoff = comp.get("handoff")
+    if not isinstance(handoff, dict):
+        return {}
+    head, targs = parse_type(handoff.get("type") or "")
+    if head != "Map" or len(targs) != 2 or not any(map(mentions_secret, targs)):
+        return {}
+    seed = Taint(frozenset({CONFIDENTIAL_ORIGIN}),
+                 (f"handoff {handoff.get('key')}",))
+    return {s["bind"]: seed for s in comp.get("body") or ()
+            if isinstance(s, dict) and s.get("step") == "let-effect"
+            and isinstance(s.get("bind"), str)
+            and (s.get("acquire") or {}).get("fn") == "Map.new"}
+
+
 def _infer_state_env(body, model: TaintModel, source: str, line: int,
                      signatures: dict, state_names: frozenset,
                      known: frozenset, any_sink: bool,
                      secret_config: frozenset = frozenset(),
-                     scope_env: dict | None = None) -> dict:
+                     scope_env: dict | None = None,
+                     seed: dict | None = None,
+                     component: str = "") -> dict:
     """The per-component state environment (Slice B3), to a fixed point: seed each
     world from its activation binding, then join in every tainted write from every
     method (methods run in unknown order, so the join over all writers is the only
@@ -3801,8 +4234,9 @@ def _infer_state_env(body, model: TaintModel, source: str, line: int,
 
     `scope_env` (issue #1983) is the persistence-resource table a state read may
     mint from, so a value read out of a store and parked in a state world keeps
-    the origin the store was carrying."""
-    state_env: dict = {}
+    the origin the store was carrying. `seed` is a starting taint per world
+    (`handoff_secret_seed`)."""
+    state_env: dict = dict(seed or {})
     act_steps = [s for s in body
                  if isinstance(s, dict) and s.get("step") != "provide"]
     act = _FlowChecker(model, source, line, signatures=signatures, enforce=False,
@@ -3816,7 +4250,8 @@ def _infer_state_env(body, model: TaintModel, source: str, line: int,
         if seeded is not None and seeded.dirty:
             real = frozenset(o for o in seeded.origins if _param_index(o) is None)
             if real:
-                state_env[name] = Taint(real, seeded.via)
+                state_env[name] = _join(state_env.get(name, CLEAN),
+                                        Taint(real, seeded.via))
     # A WRITE INTO a state world from the activation body counts too. There are
     # two ways a world becomes tainted, and the loop above sees only the first:
     #
@@ -3853,7 +4288,11 @@ def _infer_state_env(body, model: TaintModel, source: str, line: int,
                 model, source, method.get("line") or line, signatures=signatures,
                 enforce=False, known_callables=known, any_sink=any_sink,
                 state_env=state_env, state_names=state_names,
-                secret_config=secret_config, scope_env=scope_env)
+                secret_config=secret_config, scope_env=scope_env,
+                # only names the body in a branch note; a non-enforcing walk
+                # authorises and records no `endorse`
+                endorse_label=(f"{component}.{mname}" if component
+                               else (mname or "")))
             env: dict = {}
             _seed_param_env(model, mname, method.get("params"), env)
             checker.run(method.get("body") or [], env)
@@ -3992,6 +4431,7 @@ def _infer_signatures(fns, components, model: TaintModel, filename: str,
                 (seed_target if config_fields else env)[pname] = Taint(
                     frozenset(origins), (pname,))
             checker.run(body, env)
+            signatures[key].note_return(checker.return_taint)
             flows = {i for i in range(len(params))
                      if _param_marker(i) in checker.return_taint.origins}
             mints = {o for o in checker.return_taint.origins
@@ -4163,7 +4603,9 @@ def check_taint(program, fns, components, model: TaintModel,
         secret_config = secret_config_fields(comp)
         state_env = (_infer_state_env(comp_body, model, source, line, signatures,
                                       state_names, known, any_sink,
-                                      secret_config, scope_env=scope_env)
+                                      secret_config, scope_env=scope_env,
+                                      seed=handoff_secret_seed(comp),
+                                      component=comp.get("name") or "")
                      if state_names else {})
         reaches, declassified, records, approvals = _walk_component_methods(
             comp_body, model, source, line, signatures,

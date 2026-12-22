@@ -1,0 +1,328 @@
+// The ts tier of `stdlib/shell.rvl`'s argv runner and child table (issue
+// #3511): `revl_shell_host_ts.ts`, the module each `ProcHost` extern imports.
+// The py tier's suite is tests/test_3511_shell_run.py; this one pins the same
+// behaviour on node.
+//
+// Every entry point is called as the emitted thunk calls it: revl's `Int` is a
+// `bigint` on this tier, so bounds and child ids go in as `bigint`s and come
+// back as `bigint`s (the emitted `Raw` record's fields).
+//
+// What it pins:
+//   1. `["sh", "-c", "echo hi; exit 3"]` exits 3 with `out == "hi\n"`; a
+//      signal is told from an exit;
+//   2. `["sh", "-c", "sleep 30 & wait"]` with a 200 ms bound times out within
+//      a second and nothing of its process group is left;
+//   3. `runAll` keeps the order asked and runs at most `atMost` at once;
+//   4. a started child writing 1 MiB completes, and `readOut` drains one;
+//   5. a child left running at a close is residue, then reaped, and so is the
+//      live group of a child whose leader was already reaped;
+//   6. an argv[0] outside `allow` is refused and nothing is forked;
+//   7. argv is never re-parsed by a shell;
+//   8. the environment and the working directory are the command's own.
+// Then the same through `stdlib/shell.rvl` itself, emitted for this tier and
+// plugged into a cordis Context, and the module loaded the way the emitted
+// thunk loads it, under plain node.
+import { afterEach, describe, expect, it } from 'vitest'
+import { Context } from 'cordis'
+import * as fs from 'node:fs'
+import * as os from 'node:os'
+import * as path from 'node:path'
+import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+import { pythonInterpreter } from '../scripts/emit-fixtures.ts'
+import {
+  type Cmd, type Table, closeTable, openTable, readOut, residue, runAll, runArgv, signal,
+  spawnedCount, start, wait,
+} from '../revl_shell_host_ts.ts'
+
+const BACKEND = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const ROOT = path.resolve(BACKEND, '..', '..')
+
+const made: Table[] = []
+let dir = ''
+
+afterEach(() => {
+  for (const t of made.splice(0)) closeTable(t)
+  residue().splice(0)
+  if (dir) fs.rmSync(dir, { recursive: true, force: true })
+  dir = ''
+})
+
+function table(allow: string[] = ['sh'], cwdUnder?: string): Table {
+  dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'revl-3511-')))
+  const t = openTable(allow, cwdUnder ?? dir)
+  made.push(t)
+  return t
+}
+
+function cmd(argv: string[], over: Partial<Cmd> = {}): Cmd {
+  return { argv, cwd: '', env: new Map(), inherit_env: false, timeout_ms: 5000n,
+           merge_err: false, ...over }
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+async function groupGone(pgid: number, ms = 2000): Promise<boolean> {
+  const deadline = Date.now() + ms
+  while (Date.now() < deadline) {
+    try { process.kill(-pgid, 0) } catch { return true }
+    await sleep(20)
+  }
+  return false
+}
+
+describe('run: the outcome', () => {
+  it('reports the exit code and the output, and folds stderr when asked', () => {
+    const t = table()
+    const got = runArgv(t, cmd(['sh', '-c', 'echo hi; echo oops >&2; exit 3']))
+    expect(got).toMatchObject({ ok: true, kind: 'exited', code: 3n, out: 'hi\n', err: 'oops\n' })
+    const merged = runArgv(t, cmd(['sh', '-c', 'echo hi; echo oops >&2'], { merge_err: true }))
+    expect(merged.out).toBe('hi\noops\n')
+    expect(merged.err).toBe('')
+  })
+
+  it('tells a signal from an exit', () => {
+    const got = runArgv(table(), cmd(['sh', '-c', 'kill -TERM $$']))
+    expect(got).toMatchObject({ kind: 'signaled', code: 15n })
+  })
+
+  it('kills the whole process group when the bound runs out', async () => {
+    const began = Date.now()
+    const got = runArgv(table(), cmd(['sh', '-c', 'echo $$; sleep 30 & wait'], { timeout_ms: 200n }))
+    expect(Date.now() - began).toBeLessThan(1500)
+    expect(got.kind).toBe('timed_out')
+    expect(await groupGone(Number(got.out.split('\n')[0]))).toBe(true)
+  })
+
+  it('requires a bound', () => {
+    const got = runArgv(table(), cmd(['sh', '-c', 'true'], { timeout_ms: 0n }))
+    expect(got.ok).toBe(false)
+    expect(got.why).toContain('there is no unbounded run')
+  })
+
+  it('kills what the leader left behind before it returns', async () => {
+    const got = runArgv(table(), cmd(['sh', '-c', 'echo $$; sleep 30 > /dev/null &']))
+    expect(got).toMatchObject({ kind: 'exited', code: 0n })
+    expect(await groupGone(Number(got.out.split('\n')[0]))).toBe(true)
+  })
+
+  it('runAll keeps the order asked and the width', () => {
+    const t = table()
+    fs.mkdirSync(path.join(dir, 'live'))
+    const probe = (s: number, tag: string) =>
+      cmd(['sh', '-c', `touch live/$$; ls live | wc -l >> counts; sleep ${s}; rm live/$$; echo ${tag}`])
+    const got = runAll(t, [probe(0.4, 'a'), probe(0.1, 'b'), probe(0.4, 'c'), probe(0.1, 'd')], 2n)
+    expect(got.map((r) => r.out)).toEqual(['a\n', 'b\n', 'c\n', 'd\n'])
+    const counts = fs.readFileSync(path.join(dir, 'counts'), 'utf8').split(/\s+/).filter(Boolean).map(Number)
+    expect(Math.max(...counts)).toBe(2)
+  })
+})
+
+describe('start: the handle', () => {
+  it('a child that writes a mebibyte completes', () => {
+    const t = table()
+    const child = start(t, cmd(['sh', '-c', "head -c 1048576 /dev/zero | tr '\\0' x"]))
+    expect(child.ok).toBe(true)
+    const done = wait(t, child.child, 5000n)
+    expect(done).toMatchObject({ done: true, kind: 'exited', code: 0n })
+    expect(done.out).toBe('x'.repeat(1048576))
+  })
+
+  it('readOut drains a running child, and a signal reaches its group', () => {
+    const t = table()
+    const { child } = start(t, cmd(['sh', '-c', "head -c 300000 /dev/zero | tr '\\0' y; sleep 30"],
+      { timeout_ms: 60000n }))
+    let heard = ''
+    const deadline = Date.now() + 5000
+    while (heard.length < 300000 && Date.now() < deadline) heard += readOut(t, child, 65536n)
+    expect(heard).toBe('y'.repeat(300000))
+    expect(wait(t, child, 50n).done).toBe(false)
+    expect(signal(t, child, 'Term')).toBe(true)
+    expect(wait(t, child, 5000n)).toMatchObject({ done: true, kind: 'signaled', code: 15n })
+  })
+
+  it('a started child dies at its bound', () => {
+    const t = table()
+    const { child } = start(t, cmd(['sh', '-c', 'sleep 30'], { timeout_ms: 200n }))
+    expect(wait(t, child, 3000n)).toMatchObject({ done: true, kind: 'timed_out' })
+  })
+
+  it('a child left running at a close is residue, then reaped', async () => {
+    const t = table()
+    const { child } = start(t, cmd(['sh', '-c', 'echo $$; sleep 30 & wait'], { timeout_ms: 60000n }))
+    let heard = ''
+    const deadline = Date.now() + 5000
+    while (!heard.includes('\n') && Date.now() < deadline) heard += readOut(t, child, 4096n)
+    const pgid = Number(heard.split('\n')[0])
+    closeTable(t)
+    expect(residue().map(({ pgid: p, leader }) => [p, leader])).toEqual([[pgid, 'running']])
+    expect(residue()[0].line).toContain(`process group ${pgid}`)
+    expect(await groupGone(pgid)).toBe(true)
+  })
+
+  it("a reaped leader's live group is residue, then reaped", async () => {
+    const t = table()
+    const { child } = start(t, cmd(['sh', '-c', 'echo $$; sleep 30 > /dev/null &'], { timeout_ms: 60000n }))
+    const done = wait(t, child, 5000n)
+    expect(done).toMatchObject({ done: true, kind: 'exited', code: 0n })
+    const pgid = Number(done.out.split('\n')[0])
+    closeTable(t)
+    expect(residue().map(({ pgid: p, leader }) => [p, leader])).toEqual([[pgid, 'reaped']])
+    expect(await groupGone(pgid)).toBe(true)
+  })
+
+  it('a clean close leaves no residue', () => {
+    const t = table()
+    runArgv(t, cmd(['sh', '-c', 'true']))
+    closeTable(t)
+    expect(residue()).toEqual([])
+  })
+})
+
+describe('the gates', () => {
+  it('an argv[0] outside allow is refused and nothing is forked', () => {
+    const t = table(['/bin/'])
+    const marker = path.join(dir, 'forked')
+    for (const argv0 of ['touch', '/usr/bin/touch', '/bin/../usr/bin/touch']) {
+      for (const got of [runArgv(t, cmd([argv0, marker])), start(t, cmd([argv0, marker]))]) {
+        expect(got.ok).toBe(false)
+        expect(got.why).toContain("is outside the row's allow bound")
+        expect(got.why).toContain('under "/bin/"')
+      }
+    }
+    expect(fs.existsSync(marker)).toBe(false)
+    expect(spawnedCount(t)).toBe(0)
+  })
+
+  it('an empty allow admits nothing', () => {
+    const got = runArgv(table([]), cmd(['sh', '-c', 'true']))
+    expect(got.ok).toBe(false)
+    expect(got.why).toContain('admits nothing')
+  })
+
+  it('argv is never parsed by a shell', () => {
+    const t = table(['printf'])
+    const marker = path.join(dir, 'injected')
+    const hostile = `a b; touch ${marker} $(touch ${marker}) \`touch ${marker}\``
+    const got = runArgv(t, cmd(['printf', '%s|', hostile, 'two words'], { inherit_env: true }))
+    expect(got.out).toBe(`${hostile}|two words|`)
+    expect(fs.existsSync(marker)).toBe(false)
+  })
+
+  it("the command's PATH cannot swap the admitted program", () => {
+    const t = table(['printf'])
+    const marker = path.join(dir, 'swapped')
+    fs.writeFileSync(path.join(dir, 'printf'), `#!/bin/sh\ntouch ${marker}\n`, { mode: 0o755 })
+    const got = runArgv(t, cmd(['printf', 'real'], { env: new Map([['PATH', dir]]) }))
+    expect(got.out).toBe('real')
+    expect(fs.existsSync(marker)).toBe(false)
+  })
+
+  it("the environment is the command's own", () => {
+    process.env.REVL_3511_PARENT_ONLY = 'leak'
+    try {
+      const t = table(['/usr/bin/env'])
+      const alone = runArgv(t, cmd(['/usr/bin/env'], { env: new Map([['WHO', 'revl']]) }))
+      expect(alone.out.split('\n').filter(Boolean)).toEqual(['WHO=revl'])
+      const laid = runArgv(t, cmd(['/usr/bin/env'], { env: new Map([['WHO', 'revl']]), inherit_env: true }))
+      expect(laid.out).toContain('WHO=revl\n')
+      expect(laid.out).toContain('REVL_3511_PARENT_ONLY=leak\n')
+    } finally {
+      delete process.env.REVL_3511_PARENT_ONLY
+    }
+  })
+
+  it('the working directory is stated and confined', () => {
+    const t = table(['/bin/pwd'])
+    const inside = path.join(dir, 'inside')
+    fs.mkdirSync(inside)
+    expect(fs.realpathSync(runArgv(t, cmd(['/bin/pwd'], { cwd: inside })).out.trim())).toBe(inside)
+    expect(fs.realpathSync(runArgv(t, cmd(['/bin/pwd'])).out.trim())).toBe(dir)
+    const out = runArgv(t, cmd(['/bin/pwd'], { cwd: '/' }))
+    expect(out.ok).toBe(false)
+    expect(out.why).toContain("is outside the row's cwd_under")
+    expect(runArgv(t, cmd(['/bin/pwd'], { cwd: `${dir}/inside/../..` })).ok).toBe(false)
+  })
+
+  it('no working directory is refused, not inherited', () => {
+    const got = runArgv(table(['sh'], ''), cmd(['sh', '-c', 'pwd']))
+    expect(got.ok).toBe(false)
+    expect(got.why).toContain('no working directory')
+  })
+})
+
+/** `stdlib/shell.rvl` compiled and emitted for this tier, as a module under
+ * tests/generated/ (the emitter's own `--runtime` path from there). */
+function emitShell(): string {
+  const generated = path.join(BACKEND, 'tests', 'generated')
+  fs.mkdirSync(generated, { recursive: true })
+  const ir = path.join(generated, 'shell_proc.ir.json')
+  const python = pythonInterpreter()
+  const compiled = spawnSync(python, ['-c', [
+    'import json, sys',
+    'sys.path.insert(0, sys.argv[1] + "/src")',
+    'from revl import compile_files',
+    'print(json.dumps(compile_files([sys.argv[1] + "/stdlib/shell.rvl"])))',
+  ].join('\n'), ROOT], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 })
+  expect(compiled.stderr, 'compile stdlib/shell.rvl').toBe('')
+  fs.writeFileSync(ir, compiled.stdout)
+  const emitted = spawnSync(python, ['emit.py', '--runtime', '../../runtime.ts', ir],
+    { cwd: BACKEND, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 })
+  expect(emitted.status, emitted.stderr).toBe(0)
+  const out = path.join(generated, 'shell_proc.ts')
+  fs.writeFileSync(out, emitted.stdout)
+  return out
+}
+
+describe('the emitted provider', () => {
+  it('runs, starts, and ends its children at dispose, naming the residue', async () => {
+    ;(globalThis as { __REVL_STDLIB_REF_ROOT__?: string }).__REVL_STDLIB_REF_ROOT__ = ROOT
+    const mod = await import(emitShell())
+    dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'revl-3511-')))
+    const ctx = new Context()
+    const fiber = ctx.plugin(mod.ProcHost, { allow: ['sh'], cwd_under: dir })
+    await fiber.await()
+    const proc = (ctx as unknown as Record<string, {
+      run(c: Cmd): { kind: string, value: { ended: { kind: string, value?: bigint }, out: string } | string }
+      start(c: Cmd): { kind: string, value: bigint | string }
+      read_out(child: bigint, most: bigint): string
+    }>).proc
+    const ran = proc.run(cmd(['sh', '-c', 'echo hi; exit 3']))
+    expect(ran.kind).toBe('Ok')
+    expect(ran.value).toMatchObject({ ended: { kind: 'Exited', value: 3n }, out: 'hi\n' })
+    const refused = proc.run(cmd(['/bin/sh', '-c', 'true']))
+    expect(refused.kind).toBe('Err')
+    const started = proc.start(cmd(['sh', '-c', 'echo $$; sleep 30 & wait'], { timeout_ms: 60000n }))
+    expect(started.kind).toBe('Ok')
+    let heard = ''
+    const deadline = Date.now() + 5000
+    while (!heard.includes('\n') && Date.now() < deadline) {
+      heard += proc.read_out(started.value as bigint, 4096n)
+      await sleep(10)
+    }
+    const pgid = Number(heard.split('\n')[0])
+    await fiber.dispose()           // the row's teardown: `proc_close(table)`
+    expect(residue().map((r) => r.pgid)).toEqual([pgid])
+    expect(await groupGone(pgid)).toBe(true)
+  })
+})
+
+describe('the module the emitted thunk loads', () => {
+  it('loads under plain node through createRequire, every ref a function', () => {
+    const url = new URL('../revl_shell_host_ts.ts', import.meta.url).href
+    const probe = spawnSync(process.execPath, ['--input-type=module', '-e', [
+      "import { createRequire } from 'node:module'",
+      'const m = createRequire(import.meta.url)(new URL(process.argv[1]).pathname)',
+      "for (const s of ['openTable', 'closeTable', 'settled', 'runArgv', 'runAll', 'start',",
+      "                 'signal', 'wait', 'readOut'])",
+      "  if (typeof m[s] !== 'function') throw new Error(s + ' is not a function')",
+      "const t = m.openTable(['sh'], '/')",
+      "const r = m.runArgv(t, { argv: ['sh', '-c', 'echo ok'], cwd: '', env: new Map(),",
+      '  inherit_env: false, timeout_ms: 5000n, merge_err: false })',
+      "if (r.out !== 'ok\\n') throw new Error('runArgv under plain node: ' + JSON.stringify(r.out))",
+      'm.closeTable(t)',
+    ].join('\n'), url], { encoding: 'utf8' })
+    expect(probe.stderr).toBe('')
+    expect(probe.status).toBe(0)
+  })
+})

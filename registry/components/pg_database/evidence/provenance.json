@@ -1,10 +1,10 @@
 {
   "kind": "revl.provenance",
-  "manifestSha256": "0ecdfa933bf1fd638edf4d85d972c813f5e1890aed3c11cf677f40904ed50744",
+  "manifestSha256": "b9e71cebc279cc632b0e909f23331f0797591e70fa11ac79cf6a1d02033a279f",
   "publisher": "revl-ci",
-  "schemaVersion": "1.0",
-  "sourceSha256": "753b0a4ff8aecf01e0ad37cf0748c20ea7bab5aed6ea6d5381fb37ec1cd048cb",
+  "schemaVersion": "1.1",
+  "sourceSha256": "7c73ea0f2be9455c4de8abb5c0de553edff6db9b0804ac2c784b17fa82ebfd71",
   "toolchain": {
-    "interchange": "1.0"
+    "interchange": "1.1"
   }
 }

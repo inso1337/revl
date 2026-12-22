@@ -48,11 +48,8 @@
 
 ["function", "remaining-aliases-are-frontend-normalized-to-before-canonica", "cmp_suffix", 2, 2]
 
-["reason", "remaining-empty-defer-return-handles-methods-outside-the", "Remaining empty/defer return handles methods outside the port's implemented builtin set, including explicitly deferred checked division and indexOf/split/join, or invalid receiver/method combinations."]
 
-["function", "remaining-empty-defer-return-handles-methods-outside-the", "builtin_type", 1, 1]
 
-["function", "remaining-empty-defer-return-handles-methods-outside-the", "render_builtin", 1, 1]
 
 ["reason", "remaining-empty-name-fallback-finds-no-matching-declared", "Remaining empty-name fallback finds no matching declared record layout; anonymous record fallback is explicitly deferred by the WASM oracle."]
 
