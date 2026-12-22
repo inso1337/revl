@@ -1,0 +1,141 @@
+{
+ "comment": [
+  "Committed data for tools/affected_tests.py. A new self-host file adds its row to selfhost_oracle_tests here; a test that reads bench/ adds itself to bench_dependent_tests. Data, not host code: new rows cost no host line. tests/test_affected_tests.py checks both against the tree."
+ ],
+ "selfhost_oracle_tests": {
+  "audit_bounds": [
+   "tests/test_selfhost_audit_bounds.py"
+  ],
+  "checker": [
+   "tests/test_selfhost_checker.py"
+  ],
+  "compile": [
+   "tests/test_selfhost_compile.py"
+  ],
+  "emit_codec": [
+   "tests/test_selfhost_emit_py.py",
+   "tests/test_selfhost_emit_ts.py"
+  ],
+  "emit_go": [
+   "tests/test_selfhost_emit_go.py"
+  ],
+  "emit_go_comp": [
+   "tests/test_selfhost_emit_go.py"
+  ],
+  "emit_go_core": [
+   "tests/test_selfhost_emit_go.py"
+  ],
+  "emit_go_module": [
+   "tests/test_selfhost_emit_go.py"
+  ],
+  "emit_java": [
+   "tests/test_selfhost_emit_java.py"
+  ],
+  "emit_py": [
+   "tests/test_selfhost_emit_py.py"
+  ],
+  "emit_py_core": [
+   "tests/test_selfhost_emit_py.py"
+  ],
+  "emit_rust": [
+   "tests/test_selfhost_emit_rust.py"
+  ],
+  "emit_rust_core": [
+   "tests/test_selfhost_emit_rust.py"
+  ],
+  "emit_shared": [
+   "tests/test_selfhost_emit_go.py",
+   "tests/test_selfhost_emit_py.py",
+   "tests/test_selfhost_emit_rust.py",
+   "tests/test_selfhost_emit_ts.py"
+  ],
+  "emit_ts": [
+   "tests/test_selfhost_emit_ts.py"
+  ],
+  "emit_ts_core": [
+   "tests/test_selfhost_emit_ts.py"
+  ],
+  "emit_ts_temporal": [
+   "tests/test_selfhost_emit_ts_temporal.py"
+  ],
+  "emit_wasm": [
+   "tests/test_selfhost_emit_wasm.py"
+  ],
+  "emit_wasm_canonical": [
+   "tests/test_selfhost_emit_wasm_canonical.py"
+  ],
+  "export_area": [
+   "tests/test_selfhost_export_area.py"
+  ],
+  "lexer": [
+   "tests/test_selfhost_lexer.py"
+  ],
+  "lower": [
+   "tests/test_selfhost_lower_ir.py",
+   "tests/test_oracle_construct_reach.py"
+  ],
+  "parser": [
+   "tests/test_selfhost_parser.py"
+  ],
+  "policy": [
+   "tests/test_selfhost_policy.py"
+  ],
+  "schema": [
+   "tests/test_selfhost_schema.py"
+  ],
+  "types": [
+   "tests/test_selfhost_types.py"
+  ],
+  "unit_cache": [
+   "tests/test_selfhost_unit_cache.py"
+  ]
+ },
+ "bench_dependent_tests": [
+  "tests/test_1265_undeclared_emission_boundary.py",
+  "tests/test_affected_tests.py",
+  "tests/test_admission_latency.py",
+  "tests/test_answer_ledger_2859.py",
+  "tests/test_shape_ab_2847.py",
+  "tests/test_bench_agentic_drivers.py",
+  "tests/test_bench_compare_runs.py",
+  "tests/test_bench_autofix.py",
+  "tests/test_bench_compiler_reload_keeps_one_revl.py",
+  "tests/test_blast_radius_bench.py",
+  "tests/test_bench_declarations_2755.py",
+  "tests/test_bench_rescore_declarations_2755.py",
+  "tests/test_saga_defect_corpus_2736.py",
+  "tests/test_saga_defect_temporal_2736.py",
+  "tests/test_compile_hot_path_2195_2197.py",
+  "tests/test_constrained_decoding_1462.py",
+  "tests/test_cross_tier_kernels_2709.py",
+  "tests/test_demand_ranking.py",
+  "tests/test_extern_call_cost_2709.py",
+  "tests/test_framework_bench.py",
+  "tests/test_framework_unload_survey_tarslip.py",
+  "tests/test_inprocess_gate.py",
+  "tests/test_inprocess_gate_rust.py",
+  "tests/test_knowledge_index_1745.py",
+  "tests/test_load_by_path_is_the_only_by_path_loader.py",
+  "tests/test_mcp_admission_walkthrough_2748.py",
+  "tests/test_mcp_edit.py",
+  "tests/test_mcp_response_size.py",
+  "tests/test_mcp_ship.py",
+  "tests/test_model_providers_1461.py",
+  "tests/test_rescore_no_self_score.py",
+  "tests/test_roadmap_claims_gate.py",
+  "tests/test_census_artifact.py",
+  "tests/test_regen_generated.py",
+  "tests/test_ci_backend_gate.py",
+  "tests/test_selfhost_compile.py",
+  "tests/test_selfhost_emit_go.py",
+  "tests/test_71_codegen_perf_findings.py",
+  "tests/test_116_rust_perf_accepted.py",
+  "tests/test_selfhost_emit_java.py",
+  "tests/test_selfhost_emit_py.py",
+  "tests/test_selfhost_emit_ts.py",
+  "tests/test_tokens_to_green.py",
+  "tests/test_no_embedded_frontend_document_1120.py",
+  "tests/test_workflow_path_filters_2872.py",
+  "tests/test_selfhost_audit_bounds.py"
+ ]
+}

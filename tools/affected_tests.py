@@ -57,12 +57,16 @@ import ast
 import hashlib
 import importlib.util
 import io
+import json
 import os
 import re
 import subprocess
 import sys
 import tokenize
 from pathlib import Path
+
+# Committed data, kept out of this file so a new row is not a new host line.
+_REGISTRY = json.loads((Path(__file__).resolve().parent / "selfhost_oracle_tests.json").read_text(encoding="utf-8"))
 
 # Every backend tier that has a checked-in emitter / golden tree.
 BACKEND_TIERS = ("python", "go", "rust", "wasm", "java", "typescript")
@@ -96,156 +100,7 @@ DOCUMENTED_CORE = (
 # constant. A change under `bench/` selects exactly these instead of the FULL
 # gate. Kept honest by tests/test_affected_tests.py, which recomputes the set
 # from the tree and fails if this tuple has drifted.
-BENCH_DEPENDENT_TESTS = (
-    # Censuses the whole tree's `.rvl` files to cost issue #1265's
-    # refuse-bare-`emission` arm, and most of that census is recorded model
-    # output under `bench/results/`, so a bench change must re-run it.
-    "tests/test_1265_undeclared_emission_boundary.py",
-    # The guard below is itself bench-dependent: it validates this very
-    # mapping, so a bench change must re-run it.
-    "tests/test_affected_tests.py",
-    "tests/test_admission_latency.py",
-    # Issue #2859: the answer ledger's committed table is
-    # `bench/results/answer-ledger.md`, and the module checks that the
-    # committed table reproduces, so a bench change must re-run it.
-    "tests/test_answer_ledger_2859.py",
-    # Issue #2847: the shape A/B's committed table is
-    # `bench/results/shape-ab.md`, replayed over the corpus under
-    # `bench/results/`, so a bench change must re-run it.
-    "tests/test_shape_ab_2847.py",
-    # Issue #2621: reads the tracked drivers and their manifest under
-    # bench/agentic/, and pins their hashes and docstring identity, so a bench
-    # change must re-run it.
-    "tests/test_bench_agentic_drivers.py",
-    # The run comparison protocol: imports `bench/compare_runs.py` and
-    # `bench/compare_sweep.py` by path and checks their exit codes and report
-    # lines on synthetic fixture records (it does not re-derive the committed
-    # receipt's figures), so a bench change can change its verdict.
-    "tests/test_bench_compare_runs.py",
-    # Drives bench/run.py's attempt loop with the mock runner and checks that
-    # the compiler's verified edits are applied before the model is re-asked.
-    "tests/test_bench_autofix.py",
-    # Issue #1800: drives bench/rescore.py's and bench/run.py's compiler
-    # loaders and checks they leave one `revl` in the process.
-    "tests/test_bench_compiler_reload_keeps_one_revl.py",
-    # Issue #1702: checks the blast-radius task set, its expected states, its
-    # TypeScript renderings and its scorer, all under bench/blast_radius/.
-    "tests/test_blast_radius_bench.py",
-    # Issue #2755: reads the program family specs in bench/specs.json and
-    # checks bench/run.py runs them unchanged.
-    "tests/test_bench_declarations_2755.py",
-    # Issue #2755: checks bench/rescore.py's declaration column against the
-    # committed bench/results/mock-declarations corpus.
-    "tests/test_bench_rescore_declarations_2755.py",
-    # Issue #2736: loads `bench/saga_defects/run.py` by path, checks the
-    # corpus data and the refusal codes, and (in the slow lane) re-measures
-    # every row against the committed table.
-    "tests/test_saga_defect_corpus_2736.py",
-    # Issue #2736, second slice: loads `bench/saga_defects/run_temporal.py`,
-    # derives every Temporal port, and checks the committed Temporal results
-    # against the corpus data and the revl results.
-    "tests/test_saga_defect_temporal_2736.py",
-    # Issues #2195 / #2197: loads `bench/admission_latency.py` by path and runs
-    # its scenario against the compile hot path.
-    "tests/test_compile_hot_path_2195_2197.py",
-    # Issue #1462: runs `bench/structured_output_bench.py` against a fake
-    # server.
-    "tests/test_constrained_decoding_1462.py",
-    # Issue #2709, second slice: loads `bench/cross_tier_kernels/harness.py`,
-    # emits its kernels and pins the checksums the cross-tier table gates on.
-    "tests/test_cross_tier_kernels_2709.py",
-    "tests/test_demand_ranking.py",
-    # Issue #2709: measures a host extern call on the Python tier by running
-    # `bench/extern_call_cost.py`'s arms, so a bench change must re-run it.
-    "tests/test_extern_call_cost_2709.py",
-    # FRAMEWORK-BENCH-1. It reads `bench/hosts.json` and the committed report,
-    # survey and injection artifacts, and it is the gate that catches a
-    # committed artifact drifting from the ledgers it was recomputed from, so a
-    # bench change has to re-run it.
-    "tests/test_framework_bench.py",
-    # Issue #2124 / CodeQL alert 87: drives `bench/framework_unload_survey.py`'s
-    # tar and zip extraction guards with crafted members, so a bench change to
-    # that module can change its verdict.
-    "tests/test_framework_unload_survey_tarslip.py",
-    "tests/test_inprocess_gate.py",
-    "tests/test_inprocess_gate_rust.py",
-    # Indexes every tracked `.rvl` outside `bench/results/` for its
-    # `// expected error:` blocks (issue #1745), bench's own sources included,
-    # so a bench change can change its verdict.
-    "tests/test_knowledge_index_1745.py",
-    # Issue #1829: the bare-name guard walks every importable `.py` in the
-    # repository, `bench/` included (five `bench/**/run.py` files are why it
-    # exists), so a new or renamed bench module can change its verdict.
-    "tests/test_load_by_path_is_the_only_by_path_loader.py",
-    # Issue #2748, whose module #2764 landed: its README test reads
-    # `bench/results/admission-latency.md` and checks README.md quotes the
-    # committed median, so a bench change to that artifact can change its verdict.
-    "tests/test_mcp_admission_walkthrough_2748.py",
-    "tests/test_mcp_edit.py",
-    # Issue #2939: imports `bench/mcp_response_size.py` by path and pins the
-    # per-verb response-size ceilings recorded from it, so a bench change must
-    # re-run it.
-    "tests/test_mcp_response_size.py",
-    "tests/test_mcp_ship.py",
-    # Issue #1461: loads `bench/run.py` by path and checks that the bench
-    # endpoint clients send through the runtime adapters.
-    "tests/test_model_providers_1461.py",
-    "tests/test_rescore_no_self_score.py",
-    # Does not READ bench. Its synthetic tree mirrors the real suffix
-    # collision between `backends/typescript/runtime.ts` and
-    # `bench/codegen/typescript/runtime.ts`, which is the ambiguity the
-    # roadmap's abbreviated `typescript/runtime.ts` citations depend on
-    # resolving. Declared because the guard below is mention-based, and
-    # over-selecting is the safe direction for this gate.
-    "tests/test_roadmap_claims_gate.py",
-    # Does not READ bench. Its diff-filter test (issue #1572) names a
-    # `bench/results/...` path as one the census does NOT read, since `bench`
-    # is outside the census's corpus directories. Declared for the same reason
-    # as the entry above: the guard below is mention-based, and over-selecting
-    # is the safe direction.
-    "tests/test_census_artifact.py",
-    # Does not READ bench. Issue #1784's regenerator leaves `bench/results/`
-    # conflicts alone unless asked, and its tests build a synthetic
-    # `bench/results/` inside a throwaway repository to prove it. Declared
-    # because the guard below is mention-based.
-    "tests/test_regen_generated.py",
-    # Issue #1817: pins that a bench/ change runs the six backend jobs, because
-    # backends/typescript runs a bench script. A bench change re-runs it.
-    "tests/test_ci_backend_gate.py",
-    # The self-host capstone oracle pins four `bench/results/…` candidate
-    # documents as members of the emit_java corpus (roadmap item 146 gap 2's
-    # located-gap ratchet), so a bench change must re-run it.
-    "tests/test_selfhost_compile.py",
-    # Issue #106: the go oracle's combined-path CORPUS names
-    # `bench/codegen/java/cases/interp_format/case.rvl` and three
-    # `bench/results/...` attempts (the audit-logger, replicator and
-    # billing-ledger tasks) as byte-agreement documents, and builds each one
-    # against stc-go, so a bench change must re-run it.
-    "tests/test_selfhost_emit_go.py",
-    # Drives the codegen-perf harness (bench/codegen/python/run.py) to gate the
-    # roadmap-436 / issue-71 python-emitter findings, so a bench change re-runs it.
-    "tests/test_71_codegen_perf_findings.py",
-    # Reads the rust codegen-perf audit (bench/codegen/rust/) that gates the
-    # roadmap-116 rust-emitter findings, so a bench change must re-run it.
-    "tests/test_116_rust_perf_accepted.py",
-    # These self-host emit oracles read real bench corpus programs
-    # (bench/results/... and bench/codegen/...) as additional emit witnesses,
-    # so a bench change must re-run them.
-    "tests/test_selfhost_emit_java.py",
-    "tests/test_selfhost_emit_py.py",
-    "tests/test_selfhost_emit_ts.py",
-    "tests/test_tokens_to_green.py",
-    # Scans EVERY `.rvl` in the repository, `bench/` included — 485 of the 1,035
-    # files it reads live there — so a bench change must re-run it. It also
-    # names `bench/results/...` explicitly: three model outputs under it do not
-    # lex, and they are the only exercise the gate's unlexable-file fallback
-    # gets.
-    "tests/test_no_embedded_frontend_document_1120.py",
-    # Issue #2872: pins the smoke lane's push `paths:` filter, which names
-    # three `bench/` documents the smoke corpora read, and derives that set
-    # from the tree, so a bench change must re-run it.
-    "tests/test_workflow_path_filters_2872.py",
-)
+BENCH_DEPENDENT_TESTS = tuple(_REGISTRY["bench_dependent_tests"])
 
 # Self-host oracle tests, keyed by the selfhost/<stem>.rvl file they check.
 # selfhost/*.rvl is revl SOURCE compiled by the reference compiler INSIDE these
@@ -265,51 +120,7 @@ BENCH_DEPENDENT_TESTS = (
 # tests/test_affected_tests.py recomputes the key set from selfhost/*.rvl on disk
 # and checks every mapped test exists, so a new self-host file (or a renamed
 # oracle) cannot silently fall back to the unmapped FULL gate this rule replaced.
-SELFHOST_ORACLE_TESTS = {
-    "audit_bounds": ("tests/test_selfhost_audit_bounds.py",),
-    "checker": ("tests/test_selfhost_checker.py",),
-    "compile": ("tests/test_selfhost_compile.py",),
-    # The codec half of `decode`/`encode` emission (issue #3611), `use`d by
-    # emit_py.rvl and emit_ts.rvl; both oracles cover it.
-    "emit_codec": ("tests/test_selfhost_emit_py.py", "tests/test_selfhost_emit_ts.py"),
-    "emit_go": ("tests/test_selfhost_emit_go.py",),
-    # The Go emitter is split across files (issue #3098); one oracle covers all.
-    "emit_go_comp": ("tests/test_selfhost_emit_go.py",),
-    "emit_go_core": ("tests/test_selfhost_emit_go.py",),
-    "emit_go_module": ("tests/test_selfhost_emit_go.py",),
-    "emit_java": ("tests/test_selfhost_emit_java.py",),
-    "emit_py": ("tests/test_selfhost_emit_py.py",),
-    # The Python emitter is split across files (issue #3622); one oracle covers all.
-    "emit_py_core": ("tests/test_selfhost_emit_py.py",),
-    "emit_rust": ("tests/test_selfhost_emit_rust.py",),
-    # The Rust emitter is split across files (issue #3621); one oracle covers all.
-    "emit_rust_core": ("tests/test_selfhost_emit_rust.py",),
-    # The helpers the go, py, rust and ts siblings share; every one of their oracles.
-    "emit_shared": ("tests/test_selfhost_emit_go.py", "tests/test_selfhost_emit_py.py",
-                    "tests/test_selfhost_emit_rust.py", "tests/test_selfhost_emit_ts.py"),
-    "emit_ts": ("tests/test_selfhost_emit_ts.py",),
-    # The TypeScript emitter is split across files (issue #3777); one oracle covers all.
-    "emit_ts_core": ("tests/test_selfhost_emit_ts.py",),
-    "emit_ts_temporal": ("tests/test_selfhost_emit_ts_temporal.py",),
-    "emit_wasm": ("tests/test_selfhost_emit_wasm.py",),
-    # The canonical-ABI component target (backends/wasm/canonical.py's twin).
-    "emit_wasm_canonical": ("tests/test_selfhost_emit_wasm_canonical.py",),
-    "lexer": ("tests/test_selfhost_lexer.py",),
-    # tests/test_oracle_construct_reach.py rides with lower.rvl because the
-    # `gate_census` row of tools/oracle_construct_reach.py RUNS `admit_src`
-    # over the census corpus and reports the guarantee families no document
-    # draws (issue #1215). A refusal this file stops issuing is a construct
-    # that becomes unreached, which is the ratchet's RED — and the dependents
-    # walk below carries the same selection to lexer/parser/types.rvl, the
-    # rest of `admit_src`'s `use` closure.
-    "lower": ("tests/test_selfhost_lower_ir.py",
-              "tests/test_oracle_construct_reach.py"),
-    "parser": ("tests/test_selfhost_parser.py",),
-    "policy": ("tests/test_selfhost_policy.py",),
-    "schema": ("tests/test_selfhost_schema.py",),
-    "types": ("tests/test_selfhost_types.py",),
-    "unit_cache": ("tests/test_selfhost_unit_cache.py",),
-}
+SELFHOST_ORACLE_TESTS = {k: tuple(v) for k, v in _REGISTRY["selfhost_oracle_tests"].items()}
 
 # The item-429 line-coverage gate re-runs on ANY self-host source change (it
 # asserts every self-host line stays exercised), so it is added on top of the
@@ -1852,9 +1663,9 @@ def select(changed, root) -> dict:
             return _full(f"unmapped source path {f} -> full")
 
         # --- tools/*.py ----------------------------------------------------- #
-        if f == "tools/affected_tests.py":
+        if f in ("tools/affected_tests.py", "tools/selfhost_oracle_tests.json"):
             pytest_nodes.add("tests/test_affected_tests.py")
-            reasons.append("tools/affected_tests.py (selector self-test)")
+            reasons.append(f"{f} (selector self-test)")
             continue
         if f in ("tools/pre_pr.sh", "tools/pre_pr_merge_ref.py"):
             pytest_nodes.add("tests/test_pre_pr_merge_ref_2848.py")
