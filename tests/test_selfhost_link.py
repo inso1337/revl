@@ -41,10 +41,13 @@ A `use` resolves as the reference resolves it: beside the importing file, then
 under each directory of the reference's search path, which the tests pass to
 `link_sources_on`. Nothing is matched by the tail of its path.
 
-The scope table (`SCOPE_CASES`) holds the rule for the names: the link never
-admits a document the reference refuses, whether a function of another module
-is called, read as a value or written in a template hole. The line map
-(`link_line_map`) says which file and line each merged line was written at.
+The scope table (`SCOPE_CASES`) is 40 small documents with the reference's
+verdict on each: a function of another module called, read as a value or
+written in a template hole, types, externs, case names, chains and resolution.
+Every case the reference refuses is refused by the link. That is a claim about
+these cases; a shape that is not in the table is not covered by it. The line
+map (`link_line_map`) says which file and line each merged line was written
+at.
 """
 
 from __future__ import annotations
@@ -107,6 +110,8 @@ REFERENCE_REFUSED = {
 # the merge both declare (the reference renames the private one apart), or the
 # name one module calls without importing it.
 COLLISIONS: dict[str, str] = {
+    "bench/compilers/worker.rvl": "host_key_collision_markers",
+    "bench/compilers/worker_native.rvl": "is_space",
     "selfhost/checker.rvl": "starts_with",
     "selfhost/compile.rvl": "newline",
     "selfhost/emit_go.rvl": "is_go_language_keyword",
@@ -116,11 +121,13 @@ COLLISIONS: dict[str, str] = {
     "selfhost/emit_rust.rvl": "rstrip",
     "selfhost/emit_ts_temporal.rvl": "local_ident",
     "selfhost/lower.rvl": "BlkR",
+    "selfhost/unit_cache.rvl": "utf8_encode_scalar",
+    "tools/host_ratchet.rvl": "count_nl",
 }
 
 # The self-host documents among them: what the privacy rename has to clear
 # before the self-host links itself.
-SELFHOST_COLLISIONS = 9
+SELFHOST_COLLISIONS = 10
 
 # A used module's `assert` (file, line) or `continue` (line): the first
 # differing path. Equal once `file` and `line` are taken off every step.
@@ -528,9 +535,10 @@ def test_a_service_import_links_the_service_and_its_types_only(
 # ---------------------------------------------------------------- scopes
 #
 # One merged text has one scope; the reference keeps one per module. Each case
-# is a small document, the reference's verdict on it and the link's. The rule
-# the table holds: the link never admits what the reference refuses. Where
-# both admit, the merged text lowers to the reference IR.
+# is a small document, the reference's verdict on it and the link's. What the
+# table holds, for the cases in it and no others: a case the reference refuses
+# is refused by the link, and where both admit, the merged text lowers to the
+# reference IR.
 
 SCOPE_LIB = """\
 pub type Item = { qty: Int }
@@ -716,7 +724,7 @@ def _reference_verdict(root: str):
 
 
 @pytest.mark.parametrize("name", sorted(SCOPE_CASES))
-def test_the_link_never_admits_what_the_reference_refuses(
+def test_the_link_refuses_each_scope_case_the_reference_refuses(
         link_sources, lower_to_ir_at, tmp_path, name):
     files, needle = SCOPE_CASES[name]
     merged = _link_written(link_sources, tmp_path, files)

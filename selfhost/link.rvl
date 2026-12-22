@@ -2,8 +2,12 @@
 // merge of that closure into ONE source text. The reference does this in
 // `src/revl/compiler.py` (`_ModuleLoader.load` / `resolve_use` for the closure,
 // `_compile_files` for the merge) over parsed programs; this file does it over
-// source text, so the result can be handed to any single-source entry
-// (`lower_to_ir`, `admit_src`, an emitter chain) unchanged.
+// source text, so the result is one source for a single-source entry. What is
+// checked is narrower than that: tests/test_selfhost_link.py compares the
+// native lowering (`lower_to_ir_at`) and the reference frontend on the merged
+// text with the reference, over its corpus and its written cases. No other
+// entry (`admit_src`, an emitter chain) is checked on a merged text, and the
+// scope rules below are held on the cases of that test, not proved.
 //
 //   link_sources(root, paths, texts) -> Str
 //   link_sources_on(root, paths, texts, bases) -> Str
