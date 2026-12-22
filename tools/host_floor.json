@@ -76,7 +76,9 @@
     "crates/revl-gate/src/selfhost.rs",
     "backends/*/golden/**",
     "backends/go/scenarios/emitted/**",
-    "bench/codegen/*/emitted/**"
+    "bench/codegen/*/emitted/**",
+    "tree-sitter-revl/src/parser.c",
+    "tree-sitter-revl/src/tree_sitter/**"
   ],
   "vendored": [
     "forks/**",
