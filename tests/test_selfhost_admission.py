@@ -126,11 +126,16 @@ def _value(fn, *args):
         return FAULT
 
 
+def _outside(ours: str) -> bool:
+    """Is the port's answer its refusal of a document outside its domain?"""
+    return ours.startswith("{") and list(json.loads(ours)) == ["input"]
+
+
 def _same(theirs, ours: str, what) -> None:
-    """The port's answer is the reference's; where the reference faulted, the
-    port did not admit."""
+    """The port's answer is the reference's; where the reference has no
+    answer, the port refuses the document as outside its domain."""
     if theirs is FAULT:
-        assert ours not in ("", "true", "null"), what
+        assert _outside(ours), (what, ours)
     else:
         assert ours == theirs, what
 
@@ -225,7 +230,7 @@ TYPES = [None, "Int", "Float", "Int32", "Str", "Opt[Int]", "Opt[Float]",
          "List[Int]", "List[Float]", "Any", "Never", "Value", "St",
          "(Int) -> Str", "(Float) -> Str", "Fn[Int, Str]", "{a: Int}",
          "{a: Float}", "Map[Str, Int]", "Async[Int]", "Result[Int, Str]", "?T",
-         ""]
+         "", "Fn", "->", "List[Fn]", "List[->]", "(Fn) -> Int", "(->) -> Int"]
 CAPS = [None, [], ["net"], ["net", "fs"], ["fs", "net"], ["db"]]
 FLAGS = [True, False, None, 0, 1, "", "yes", [], {}]
 
@@ -331,21 +336,27 @@ DRIFT_PHRASES = [
 
 def test_the_service_relation_is_the_reference_relation(port):
     seen: set[str] = set()
-    counts = {"equal": 0, "compatible": 0, "drift": 0}
+    counts = {"equal": 0, "compatible": 0, "drift": 0, "fault": 0}
     for old, new in _service_pairs(21, 5000):
         old_decl, new_decl = _decl("Store", old), _decl("Store", new)
         equal = admission._service_equal(new_decl, old_decl)
         assert port["service_same"](new, old) == json.dumps(equal), (new, old)
         counts["equal"] += equal
         for strict in (False, True):
-            drift = admission._service_compatible(new_decl, old_decl, strict)
-            assert port["service_drift"](new, old, strict) == _drift_text(drift), \
-                (new, old, strict)
+            drift = _value(admission._service_compatible, new_decl, old_decl,
+                           strict)
+            _same(drift if drift is FAULT else _drift_text(drift),
+                  port["service_drift"](new, old, strict), (new, old, strict))
+            if drift is FAULT:
+                counts["fault"] += 1
+                continue
             counts["drift" if drift else "compatible"] += 1
             if drift:
                 seen.update(p for p in DRIFT_PHRASES if p in drift.reason)
     assert sorted(seen) == sorted(DRIFT_PHRASES)
-    assert min(counts.values()) > 300, counts
+    # every verdict is reached, the reference's own fault among them
+    assert counts["fault"] > 0, counts
+    assert min(counts["equal"], counts["compatible"], counts["drift"]) > 300, counts
 
 
 KEYS = ["store", "cache", "db", "log", "zz"]
@@ -400,7 +411,7 @@ def test_the_running_touchers_are_the_reference_touchers(port):
 
 def test_a_service_replacement_is_admitted_or_refused_alike(port):
     rnd = random.Random(41)
-    refused = admitted = spared = 0
+    refused = admitted = spared = faults = 0
     for old, new in _service_pairs(42, 4000):
         ambient = _touch_ambient(rnd)
         program = _program("cand.rvl", [])
@@ -408,8 +419,10 @@ def test_a_service_replacement_is_admitted_or_refused_alike(port):
                        _decl("Store", new, 7), _decl("Store", old), ambient)
         ours = port["admit_service_replacement"]("cand.rvl", 7, "Store", new,
                                                  old, ambient)
-        assert ours == theirs, (new, old, ambient)
-        if theirs:
+        _same(theirs, ours, (new, old, ambient))
+        if theirs is FAULT:
+            faults += 1
+        elif theirs:
             refused += 1
         else:
             admitted += 1
@@ -417,8 +430,9 @@ def test_a_service_replacement_is_admitted_or_refused_alike(port):
             if not (touch.consumers or touch.providers or touch.unresolved):
                 spared += admission._service_compatible(
                     _decl("Store", new), _decl("Store", old), False) is not None
-    # refusals, admissions, and admissions of a drift nothing running touches
-    assert refused > 500 and admitted > 500 and spared > 20
+    # refusals, admissions, admissions of a drift nothing running touches, and
+    # pairs the reference has no answer for
+    assert refused > 500 and admitted > 500 and spared > 20 and faults > 0
 
 
 # ------------------------------------------------------------ state hand-off
@@ -428,7 +442,8 @@ FIELD_TYPES = ["Int", "Str", "St", "Row", "List[Row]", "Opt[Tree]", "Box[St]",
                "Map[Str, Leaf]", "T", "{x: Leaf}", "(St) -> Row", "", None]
 STATE_TYPES = ["St", "Row", "List[St]", "Map[Str, Row]", "Opt[Box[St]]",
                "{a: St}", "{St: St}", "(St) -> Row", "Tree", "Box[Tree]", "Int",
-               "Float", "Opt[Int]", "Leaf", "St ", "Result[St, Row]", None, ""]
+               "Float", "Opt[Int]", "Leaf", "St ", "Result[St, Row]", None, "",
+               "Fn", "->", "List[Fn]", "List[->]"]
 
 
 def _declaration(rnd: random.Random) -> dict | None:
@@ -486,21 +501,23 @@ def _tables(rnd: random.Random):
 
 def test_the_handoff_relation_is_the_reference_relation(port):
     rnd = random.Random(51)
-    verdicts = {True: 0, False: 0}
+    verdicts = {True: 0, False: 0, "fault": 0}
     detailed = renamed = 0
     for _ in range(5000):
         mine, theirs = _tables(rnd)
         accepted = rnd.choice(STATE_TYPES)
         exported = accepted if rnd.random() < 0.6 else rnd.choice(STATE_TYPES)
         args = (accepted, exported, mine, theirs)
-        fits = admission._handoff_compatible(*args)
-        verdicts[fits] += 1
+        fits = _value(admission._handoff_compatible, *args)
+        verdicts["fault" if fits is FAULT else fits] += 1
         renamed += bool(admission._changed_names(*args))
-        assert port["handoff_verdict"](*args) == json.dumps(fits), args
+        _same(fits if fits is FAULT else json.dumps(fits),
+              port["handoff_verdict"](*args), args)
         detail = admission._handoff_detail(*args)
         detailed += bool(detail[0])
         assert port["handoff_detail_text"](*args) == json.dumps(list(detail)), args
-    assert min(verdicts.values()) > 500 and detailed > 300 and renamed > 300
+    assert verdicts[True] > 500 and verdicts[False] > 500 and verdicts["fault"] > 0
+    assert detailed > 300 and renamed > 300
 
 
 def test_a_spelling_names_what_the_reference_reads(port):
@@ -560,15 +577,18 @@ def _port_handoff(port: dict, call: dict) -> str:
 
 def test_a_handoff_is_admitted_or_refused_alike(port):
     rnd = random.Random(53)
-    refused = admitted = shown = 0
+    refused = admitted = shown = faults = 0
     for _ in range(4000):
         call = _handoff_call(rnd)
         theirs = _ref_handoff(call)
-        assert _port_handoff(port, call) == theirs, call
+        _same(theirs, _port_handoff(port, call), call)
+        if theirs is FAULT:
+            faults += 1
+            continue
         refused += bool(theirs)
         admitted += not theirs
         shown += " is not declared" in theirs or " = {" in theirs
-    assert refused > 500 and admitted > 500 and shown > 100
+    assert refused > 500 and admitted > 500 and shown > 100 and faults > 0
 
 
 # ------------------------------------------------------------ withdrawn provisions
@@ -639,7 +659,9 @@ def test_a_withdrawal_is_admitted_or_refused_alike(port):
     for _ in range(5000):
         call = _withdrawal_call(rnd)
         theirs = _ref_withdrawal(call)
-        assert _port_withdrawal(port, call) == theirs, call
+        _same(theirs, _port_withdrawal(port, call), call)
+        if theirs is FAULT:
+            continue
         refused += bool(theirs)
         admitted += not theirs
         in_realm += " in realm `" in theirs
@@ -985,6 +1007,92 @@ def test_a_document_outside_the_domain_is_refused(port):
         outcomes[outcome] += 1
         assert list(json.loads(ours)) == ["input"], (leg, args, ours)
     assert all(outcomes.values()), outcomes
+
+
+# Pairs of spellings (`expected`, `actual`) the type relation has no answer
+# for, at each depth a rule of the relation recurses through; and pairs where
+# an element met earlier already settles the answer.
+NO_ANSWER = [
+    ("Fn", "->"), ("->", "Fn"), ("List[Fn]", "List[->]"), ("Opt[Fn]", "->"),
+    ("Opt[->]", "Opt[Fn]"), ("Async[Fn]", "->"), ("Async[->]", "Async[Fn]"),
+    ("{a: Fn}", "{a: ->}"), ("(Fn) -> Int", "(->) -> Int"),
+    ("(Int) -> Fn", "(Int) -> ->"), ("Fn[Fn, Int]", "(->) -> Int"),
+    ("Fn[Int, Fn]", "Fn[Int, ->]"), ("Result[Int, ->]", "Result[Int, Fn]"),
+    ("Result[Fn, Int]", "Result[->, Str]"), ("{a: Fn, b: Int}", "{a: ->, b: Str}"),
+    ("Map[Str, List[->]]", "Map[Str, List[Fn]]"),
+]
+SETTLED_FIRST = [
+    ("{a: Int, b: Fn}", "{a: Str, b: ->}"), ("Result[Int, Fn]", "Result[Str, ->]"),
+    ("(Int, Fn) -> Int", "(Str, ->) -> Int"), ("Fn[]", "->"), ("Fn", "Fn[]"),
+    ("() ->", "Fn"),
+]
+TOUCHED = {
+    "by nothing": {},
+    "by a consumer": {"provision_services": {"store": "Store"},
+                      "components": [{"name": "App", "inject": ["store"]}]},
+    "by a provider": {"provision_services": {"store": "Store"},
+                      "components": [{"name": "Kv", "provides": ["store"]}]},
+}
+
+
+def _typed(param, returns) -> dict:
+    return {"methods": {"get": {"params": [{"name": "k", "type": param}],
+                                "returns": returns}}}
+
+
+def test_a_pair_the_type_relation_has_no_answer_for_is_refused_by_every_gate(port):
+    """Where the reference has no answer the port has none either: it refuses
+    the document, from every entry point that reaches the relation, whatever
+    is running. An element that settles the answer first still settles it."""
+    faults = {"type": 0, "relation": 0, "service": 0, "state": 0, "handoff": 0}
+    answered = 0
+    for pairs, outside in ((NO_ANSWER, True), (SETTLED_FIRST, False)):
+        for expected, actual in pairs:
+            theirs = _value(compatible, expected, actual)
+            assert (theirs is FAULT) == outside, (expected, actual)
+            faults["type"] += outside
+            _same(theirs if outside else json.dumps(theirs),
+                  port["type_compatible"](expected, actual), (expected, actual))
+            # a parameter meets the relation as (new, old), a return as (old, new)
+            for new, old in ((_typed(expected, "Int"), _typed(actual, "Int")),
+                             (_typed("Int", actual), _typed("Int", expected))):
+                new_decl, old_decl = _decl("Store", new, 7), _decl("Store", old)
+                drift = _value(admission._service_compatible, new_decl, old_decl,
+                               False)
+                assert (drift is FAULT) == outside, (new, old)
+                faults["relation"] += outside
+                _same(drift if outside else _drift_text(drift),
+                      port["service_drift"](new, old, False), (new, old))
+                for touched, ambient in TOUCHED.items():
+                    verdict = _gate(admission._admit_service_replacement,
+                                    _program("cand.rvl", []), new_decl, old_decl,
+                                    ambient)
+                    ours = port["admit_service_replacement"](
+                        "cand.rvl", 7, "Store", new, old, ambient)
+                    _same(verdict, ours, (new, old, touched))
+                    if verdict is FAULT:
+                        faults["service"] += 1
+                    else:
+                        answered += 1
+                    # the retained provider's identity rule answers first
+                    assert (verdict is FAULT) == (
+                        outside and touched != "by a provider"), (new, old, touched)
+            fits = _value(admission._handoff_compatible, expected, actual, {}, {})
+            assert (fits is FAULT) == outside, (expected, actual)
+            faults["state"] += outside
+            _same(fits if outside else json.dumps(fits),
+                  port["handoff_verdict"](expected, actual, {}, {}),
+                  (expected, actual))
+            call = _handoff_case(expected, actual, types={}, running_types={},
+                                 lines=[{"name": "Cache", "line": 9}])[1]
+            verdict = _ref_handoff(call)
+            assert (verdict is FAULT) == outside, call
+            faults["handoff"] += outside
+            _same(verdict, _port_handoff(port, call), call)
+    n = len(NO_ANSWER)
+    assert faults == {"type": n, "relation": 2 * n, "service": 4 * n, "state": n,
+                      "handoff": n}, faults
+    assert answered == 2 * n + 6 * len(SETTLED_FIRST)
 
 
 def test_component_lines_of_the_wrong_shape_are_refused(port):

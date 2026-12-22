@@ -532,43 +532,48 @@ fn is_wildcard(t: Ty) -> Bool {
   return t.s == "Any" || t.s == "Never" || t.s == "!poison" || starts(t.s, "?")
 }
 
-// May a value of type `actual` flow into a position typed `expected`?
-fn compat(expected: Ty, actual: Ty) -> Bool {
+// May a value of type `actual` flow into a position typed `expected`? The
+// answer is 1 (it may), 0 (it may not) or 2: the pair is outside the
+// relation, which has no answer for two function types with no result
+// position. Elements are met in the reference's order and the first that is
+// not a yes is the answer, so a pair is outside the relation only where the
+// reference gets as far as asking.
+fn compat(expected: Ty, actual: Ty) -> Int {
   let ep = parse_type(expected)
-  if (head_is(ep, "Never") && !is_wildcard(actual)) { return false }
-  if (is_wildcard(expected) || is_wildcard(actual)) { return true }
+  if (head_is(ep, "Never") && !is_wildcard(actual)) { return 0 }
+  if (is_wildcard(expected) || is_wildcard(actual)) { return 1 }
   let ap = parse_type(actual)
-  if (head_is(ep, "Value") || head_is(ap, "Value")) { return true }
-  if (expected.s == actual.s) { return true }
+  if (head_is(ep, "Value") || head_is(ap, "Value")) { return 1 }
+  if (expected.s == actual.s) { return 1 }
   let es = structural_fields(expected)
   let fs = structural_fields(actual)
   if (es.ok && fs.ok) {
-    if (!subset(es.names, fs.names) || !subset(fs.names, es.names)) { return false }
+    if (!subset(es.names, fs.names) || !subset(fs.names, es.names)) { return 0 }
     var i = 0
     while (i < es.names.length()) {
       let at = index_of_str(fs.names, es.names[i])
-      if (!compat(es.types[i], fs.types[at])) { return false }
+      let r = compat(es.types[i], fs.types[at])
+      if (r != 1) { return r }
       i += 1
     }
-    return true
+    return 1
   }
-  if (head_is(ep, "Float") && head_is(ap, "Int")) { return true }
+  if (head_is(ep, "Float") && head_is(ap, "Int")) { return 1 }
   if ((head_is(ep, "Int") || head_is(ep, "Float")) && head_is(ap, "Int32")) {
-    return true
+    return 1
   }
   if (head_is(ep, "Async") && !head_is(ap, "Async")) {
     return compat(first_arg(ep), actual)
   }
   if (fn_head(ep) && fn_head(ap)) {
     let n = ep.args.length()
-    if (n != ap.args.length()) { return false }
-    // A function head with no argument list has no return position: the
-    // reference faults there, and a fault is not an admission.
-    if (n == 0) { return false }
+    if (n != ap.args.length()) { return 0 }
+    if (n == 0) { return 2 }
     var i = 0
     while (i < n - 1) {
       // parameters meet contravariantly
-      if (!compat(ty_of(ap.args[i]), ty_of(ep.args[i]))) { return false }
+      let r = compat(ty_of(ap.args[i]), ty_of(ep.args[i]))
+      if (r != 1) { return r }
       i += 1
     }
     return compat(ty_of(ep.args[n - 1]), ty_of(ap.args[n - 1]))
@@ -580,12 +585,26 @@ fn compat(expected: Ty, actual: Ty) -> Bool {
   if (ty_eq(ep.head, ap.head) && ep.args.length() == ap.args.length()) {
     var i = 0
     while (i < ep.args.length()) {
-      if (!compat(ty_of(ep.args[i]), ty_of(ap.args[i]))) { return false }
+      let r = compat(ty_of(ep.args[i]), ty_of(ap.args[i]))
+      if (r != 1) { return r }
       i += 1
     }
-    return true
+    return 1
   }
-  return false
+  return 0
+}
+
+fn fits(expected: Ty, actual: Ty) -> Bool { return compat(expected, actual) == 1 }
+
+// The refusal of a pair the relation has no answer for.
+fn refuse_pair() -> Str {
+  return refuse_input("a function type has no result position")
+}
+
+// A three-valued answer as text: "true", "false", or the input refusal.
+fn janswer(r: Int) -> Str {
+  if (r == 2) { return refuse_pair() }
+  return jbool(r == 1)
 }
 
 // `typecheck.compatible(expected, actual)` over two spellings, as text:
@@ -595,7 +614,7 @@ pub fn type_compatible(expected: Any, actual: Any) -> Str {
   if (bad != "") { return refuse_input(bad) }
   bad = check_spelling(actual, "the actual type")
   if (bad != "") { return refuse_input(bad) }
-  return jbool(compat(ty_read(expected), ty_read(actual)))
+  return janswer(compat(ty_read(expected), ty_read(actual)))
 }
 
 // ------------------------------------------------------------ services
@@ -694,14 +713,24 @@ fn witnessed_caps(m: Method) -> Caps {
 
 // One reason a replacement interface is not compatible (`_Drift`); `found`
 // is false for a compatible one, `whole` marks a service-wide clash.
-type Drift = { found: Bool, whole: Bool, method: Str, what: Str, reason: Str }
+// `outside` marks a pair of services the type relation has no answer for.
+type Drift = {
+  found: Bool, outside: Bool, whole: Bool, method: Str, what: Str, reason: Str
+}
 
 fn no_drift() -> Drift {
-  return { found: false, whole: false, method: "", what: "", reason: "" }
+  return { found: false, outside: false, whole: false, method: "", what: "",
+           reason: "" }
 }
 
 fn drift(method: Str, what: Str, reason: Str) -> Drift {
-  return { found: true, whole: false, method: method, what: what, reason: reason }
+  return { found: true, outside: false, whole: false, method: method, what: what,
+           reason: reason }
+}
+
+fn outside_drift() -> Drift {
+  return { found: true, outside: true, whole: false, method: "", what: "",
+           reason: "" }
 }
 
 // `_service_compatible`: is `new` an admissible replacement for the running
@@ -713,7 +742,8 @@ fn service_compatible(new: Service, old: Service, strict: Bool) -> Drift {
   if (service_equal(new, old)) { return no_drift() }
   if (old.comm != new.comm) {
     let verb = old.comm ? "drops" : "adds"
-    return { found: true, whole: true, method: "", what: "commutative",
+    return { found: true, outside: false, whole: true, method: "",
+             what: "commutative",
              reason: "the service " + verb + " its `commutative` promise, which "
                      + "reorders every provider's calls" }
   }
@@ -761,11 +791,15 @@ fn service_compatible(new: Service, old: Service, strict: Bool) -> Drift {
                        q + " parameter " + npn + " is now " + bt(ty_text(npt))
                        + ", was untyped — it may reject a value a consumer passes")
         }
-        if (!npt.nil && !compat(npt, opt)) {
-          return drift(mname, "signature",
-                       q + " parameter " + npn + " narrows from " + bt(ty_text(opt))
-                       + " to " + bt(ty_text(npt)) + " — a value a consumer passes "
-                       + "no longer fits")
+        if (!npt.nil) {
+          let r = compat(npt, opt)
+          if (r == 2) { return outside_drift() }
+          if (r == 0) {
+            return drift(mname, "signature",
+                         q + " parameter " + npn + " narrows from " + bt(ty_text(opt))
+                         + " to " + bt(ty_text(npt)) + " — a value a consumer "
+                         + "passes no longer fits")
+          }
         }
       }
       i += 1
@@ -784,7 +818,9 @@ fn service_compatible(new: Service, old: Service, strict: Bool) -> Drift {
                        q + " no longer returns a value (was " + was
                        + "), but a consumer uses the result")
         }
-        if (!compat(om.result, nm.result)) {
+        let r = compat(om.result, nm.result)
+        if (r == 2) { return outside_drift() }
+        if (r == 0) {
           return drift(mname, "signature",
                        q + " return widens from " + was + " to " + now
                        + " — a consumer uses the result as " + was)
@@ -855,6 +891,7 @@ fn service_compatible(new: Service, old: Service, strict: Bool) -> Drift {
 
 fn jdrift(d: Drift) -> Str {
   if (!d.found) { return "null" }
+  if (d.outside) { return refuse_pair() }
   return jobj([
     jkv("method", d.whole ? "null" : jstr(d.method)),
     jkv("kind", jstr(d.what)), jkv("reason", jstr(d.reason))
@@ -1013,6 +1050,7 @@ pub fn admit_service_replacement(filename: Str, line: Int, name: Str, new: Any,
   let retained = t.providers.length() > 0 || t.unresolved
   let d = service_compatible(service_from_ir(new), service_from_ir(old), retained)
   if (!d.found) { return "" }
+  if (d.outside) { return refuse_pair() }
   // nothing running touches the service and every key resolved: the change
   // breaks no one
   if (t.consumers.length() == 0 && t.providers.length() == 0 && !t.unresolved) {
@@ -1273,7 +1311,7 @@ fn handoff_detail(accepted: Ty, exported: Ty, mine: Any, theirs: Any) -> Detail 
 // only a name: one both spellings mention whose declaration (or anything it
 // reaches) differs between the two versions is renamed per side first, so the
 // two then differ as opaque nominals, which the relation refuses.
-fn handoff_compatible(accepted: Ty, exported: Ty, mine: Any, theirs: Any) -> Bool {
+fn handoff_compatible(accepted: Ty, exported: Ty, mine: Any, theirs: Any) -> Int {
   let changed = changed_names(accepted, exported, mine, theirs)
   if (changed.length() > 0) {
     return compat(tag_names(accepted, changed, "@successor"),
@@ -1328,8 +1366,8 @@ pub fn handoff_verdict(accepted: Any, exported: Any, accepted_types: Any,
                        exported_types: Any) -> Str {
   let bad = check_handoff_pair(accepted, exported, accepted_types, exported_types)
   if (bad != "") { return refuse_input(bad) }
-  return jbool(handoff_compatible(ty_read(accepted), ty_read(exported),
-                                  accepted_types, exported_types))
+  return janswer(handoff_compatible(ty_read(accepted), ty_read(exported),
+                                    accepted_types, exported_types))
 }
 
 // `_handoff_detail` as text: the two suffixes, as a JSON list.
@@ -1420,7 +1458,9 @@ pub fn admit_handoff_replacement(filename: Str, lines: Any, components: Any,
     if (!is_rec(old)) { continue }
     let accepted = ty_read(fld(h, "type"))
     let exported = ty_read(fld(old, "type"))
-    if (handoff_compatible(accepted, exported, types, running_types)) { continue }
+    let r = handoff_compatible(accepted, exported, types, running_types)
+    if (r == 1) { continue }
+    if (r == 2) { return refuse_pair() }
     let line = line_of(lines, ty_read(fld(comp, "name")))
     let d = handoff_detail(accepted, exported, types, running_types)
     let old_name = str_or(fld(old, "component"), "the running provider")
@@ -1599,43 +1639,46 @@ fn withdrawal_refusal(filename: Str, lines: Any, consumer: Str, key: Str,
 fn t(s: Str) -> Ty { return ty_of(s) }
 
 test "a value flows where its type, or a wider one, is expected" {
-  assert compat(t("Int"), t("Int"))
-  assert compat(t("Float"), t("Int"))
-  assert !compat(t("Int"), t("Float"))
-  assert compat(t("Int"), t("Int32"))
-  assert !compat(t("Int32"), t("Int"))
-  assert compat(t("Opt[Int]"), t("Int"))
-  assert !compat(t("Int"), t("Opt[Int]"))
-  assert compat(t("List[Float]"), t("List[Int]"))
-  assert !compat(t("List[Int]"), t("Map[Str, Int]"))
+  assert fits(t("Int"), t("Int"))
+  assert fits(t("Float"), t("Int"))
+  assert !fits(t("Int"), t("Float"))
+  assert fits(t("Int"), t("Int32"))
+  assert !fits(t("Int32"), t("Int"))
+  assert fits(t("Opt[Int]"), t("Int"))
+  assert !fits(t("Int"), t("Opt[Int]"))
+  assert fits(t("List[Float]"), t("List[Int]"))
+  assert !fits(t("List[Int]"), t("Map[Str, Int]"))
 }
 
 test "nothing flows into a bottom, and a bottom flows out" {
-  assert !compat(t("Never"), t("Int"))
-  assert compat(t("Int"), t("Never"))
-  assert !compat(t("List[Never]"), t("List[Int]"))
+  assert !fits(t("Never"), t("Int"))
+  assert fits(t("Int"), t("Never"))
+  assert !fits(t("List[Never]"), t("List[Int]"))
 }
 
 test "function parameters meet contravariantly" {
-  assert compat(t("(Int) -> Str"), t("(Float) -> Str"))
-  assert !compat(t("(Float) -> Str"), t("(Int) -> Str"))
-  assert compat(t("Fn[Int, Str]"), t("(Int) -> Str"))
-  assert !compat(t("(Int) -> Str"), t("(Int, Int) -> Str"))
-  assert !compat(t("->"), t("Fn"))
+  assert fits(t("(Int) -> Str"), t("(Float) -> Str"))
+  assert !fits(t("(Float) -> Str"), t("(Int) -> Str"))
+  assert fits(t("Fn[Int, Str]"), t("(Int) -> Str"))
+  assert !fits(t("(Int) -> Str"), t("(Int, Int) -> Str"))
+  assert compat(t("->"), t("Fn")) == 2
+  assert compat(t("List[Fn]"), t("List[->]")) == 2
+  assert compat(t("{a: Int, b: Fn}"), t("{a: Str, b: ->}")) == 0
+  assert fits(t("Fn"), t("Fn"))
 }
 
 test "an empty spelling is not the absent one" {
-  assert compat(ty_none(), t("Int"))
-  assert !compat(t(""), t("Int"))
-  assert !compat(t("Opt[]"), t("Int"))
-  assert compat(t("Opt"), t("Int"))
+  assert fits(ty_none(), t("Int"))
+  assert !fits(t(""), t("Int"))
+  assert !fits(t("Opt[]"), t("Int"))
+  assert fits(t("Opt"), t("Int"))
 }
 
 test "a record type meets another field by field" {
-  assert compat(t("{a: Int, b: Str}"), t("{b: Str, a: Int}"))
-  assert !compat(t("{a: Int}"), t("{a: Int, b: Str}"))
-  assert !compat(t("{a: Int, a: Int}"), t("{a: Int, b: Int}"))
-  assert !compat(t("{a: Int}"), t("St"))
+  assert fits(t("{a: Int, b: Str}"), t("{b: Str, a: Int}"))
+  assert !fits(t("{a: Int}"), t("{a: Int, b: Str}"))
+  assert !fits(t("{a: Int, a: Int}"), t("{a: Int, b: Int}"))
+  assert !fits(t("{a: Int}"), t("St"))
 }
 
 test "a name before a colon is a field label, not a type" {
