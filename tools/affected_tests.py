@@ -134,6 +134,9 @@ BENCH_DEPENDENT_TESTS = (
     # Issue #2755: reads the program family specs in bench/specs.json and
     # checks bench/run.py runs them unchanged.
     "tests/test_bench_declarations_2755.py",
+    # Issue #2755: checks bench/rescore.py's declaration column against the
+    # committed bench/results/mock-declarations corpus.
+    "tests/test_bench_rescore_declarations_2755.py",
     # Issue #2736: loads `bench/saga_defects/run.py` by path, checks the
     # corpus data and the refusal codes, and (in the slow lane) re-measures
     # every row against the committed table.
@@ -265,6 +268,9 @@ BENCH_DEPENDENT_TESTS = (
 SELFHOST_ORACLE_TESTS = {
     "checker": ("tests/test_selfhost_checker.py",),
     "compile": ("tests/test_selfhost_compile.py",),
+    # The codec half of `decode`/`encode` emission (issue #3611), `use`d by
+    # emit_py.rvl and emit_ts.rvl; both oracles cover it.
+    "emit_codec": ("tests/test_selfhost_emit_py.py", "tests/test_selfhost_emit_ts.py"),
     "emit_go": ("tests/test_selfhost_emit_go.py",),
     # The Go emitter is split across files (issue #3098); one oracle covers all.
     "emit_go_comp": ("tests/test_selfhost_emit_go.py",),
