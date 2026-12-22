@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "digest": "4033a63025c45185fc094adcdd43f0160de0c45f6000963c9d2969704b7e603c",
+ "digest": "1abbf56db30bc7269dc795b2e80cc5e7c104c39a2739898a6b9aa06e462bc973",
  "tiers": [
   "python",
   "typescript",
@@ -10,6 +10,7 @@
   "go"
  ],
  "files": [
+  "admission.rvl",
   "audit_bounds.rvl",
   "checker.rvl",
   "compile.rvl",
@@ -44,6 +45,32 @@
   "unit_cache.rvl"
  ],
  "cells": {
+  "admission.rvl": {
+   "python": {
+    "kind": "ok",
+    "bytes": 89252
+   },
+   "typescript": {
+    "kind": "ok",
+    "bytes": 92215
+   },
+   "rust": {
+    "kind": "ok",
+    "bytes": 98709
+   },
+   "java": {
+    "kind": "refused",
+    "message": "extern `value_kind` has no @java body \u2014 not portable to this backend (available: py, rs, ts)"
+   },
+   "wasm": {
+    "kind": "refused",
+    "message": "fld: parameter v: type 'Any' is not lowerable \u2014 this tier supports Int/Int32/Float/Bool/Str/Bytes/List/record/variant/Opt/Result values"
+   },
+   "go": {
+    "kind": "refused",
+    "message": "extern `value_kind` has no @go body \u2014 not portable to this backend (available: py, rs, ts)"
+   }
+  },
   "audit_bounds.rvl": {
    "python": {
     "kind": "ok",

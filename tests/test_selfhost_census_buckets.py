@@ -36,6 +36,7 @@ CASES = ROOT / "docs" / "census-artifact" / "cases" / "selfhost"
 # The census bucket of each self-host source, as the committed record has it.
 # A change here is a change in what the gate says about the file.
 BUCKETS = {
+    "admission.rvl": ["refuse-out-of-slice/BAD"],
     "audit_bounds.rvl": ["refuse-out-of-slice/BAD"],
     "checker.rvl": ["frontier-declined"],
     # Re-recorded by d49c0af: the frontier scan sees 1035 items at one bracket
