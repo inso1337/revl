@@ -47,6 +47,7 @@ an exhaustive listing. `ls docs/` has more.
 - [deploy.md](deploy.md): attested admission with re-hash-on-receive, peer-authenticated seam correlation, and the coordinated cross-process commit/abort
 - [composition-rows.md](composition-rows.md): the composition as declared ROWS (a stable label per row, the claim assertion checked against the component header, typed row config)
 - [composition-bootstrap.md](composition-bootstrap.md): a composition manifest that declares its own file list, and the two-stage host bootstrap that gets it running
+- [python-load.md](python-load.md): `revl.load`, the one Python call a host program uses to compile, emit and execute a composition as a module
 - [environment-binding.md](environment-binding.md): the `boot` component, the declared, bounded, audited contract for the values (port, token, data dir, model provider) the host must inject before the composition exists
 - [frontend-assets.md](frontend-assets.md): shipping a real Vite/Vue frontend behind a typed boundary (the `webui` coeffect, `webui.add_entry`, the G1/G8 audit surface, and what is not expressible yet)
 - [model-providers.md](model-providers.md): bind each `model role` to a runtime adapter (OpenAI-compatible, Anthropic, Gemini, Ollama) with `revl run --providers`, checked against the program's placement
