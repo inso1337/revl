@@ -6,12 +6,22 @@
 // (`lower_to_ir`, `admit_src`, an emitter chain) unchanged.
 //
 //   link_sources(root, paths, texts) -> Str
+//   link_sources_on(root, paths, texts, bases) -> Str
+//   link_line_map(root, paths, texts, bases) -> List[LinkSpan]
 //
 // `paths[i]` names the file whose text is `texts[i]`; `root` is one of them.
 // Every file the document can reach is passed in, so this file reads nothing
 // and has no host body. The answer is the merged source, or a refusal
 // `REFUSED|LINK|<message>` that names what stopped the link. A refusal is
 // never a partial source.
+//
+// A `use "target"` names the file at `target` beside the importing file, or
+// else under one of `bases`, in order (the reference's search path). It names
+// no other file: a target is never matched by the tail of a path.
+//
+// The line map says, for every line of the merged source, the file and the
+// line it was written at. The merged text has one line numbering; a
+// diagnostic raised on it is carried back to its own file through the map.
 //
 // WHAT THE MERGE IS (the reference's order, section by section)
 //   1. the root document, without its `use` declarations;
@@ -31,9 +41,13 @@
 // and a privacy rename, neither of which a merged text has)
 //   * a function or extern name, or a type name, declared by two modules of
 //     the merge: the reference renames module-private declarations apart;
-//   * a call, in one module, of another module's function that it does not
-//     import (or of another module's private extern): one merged scope would
-//     resolve it where the reference does not;
+//   * a variant case name that another module of the merge declares, as a
+//     case or as a function, extern or type: a case cannot be renamed apart;
+//   * a use, in one module, of another module's function that it does not
+//     import (or of another module's private extern), whether the name is
+//     called, read as a value or written in a template hole: one merged scope
+//     would resolve it where the reference does not. A local binding of the
+//     same name hides the function, as it does in the reference;
 //   * `use "m" as alias` and `use "m" { a as b }`;
 //   * a used module that declares a `secret`;
 //   * an import cycle, an import that does not resolve, an imported name that
@@ -49,7 +63,9 @@ type LkItem = { kind: Str, name: Str, public: Bool,
 
 // One `use` declaration. `form` is "names" for `use "t" { a, b }`, "alias" for
 // `use "t" as m`, "renamed" for a list holding `a as b`, "bare" for neither.
-type LkUse = { target: Str, names: List[Str], form: Str }
+// `dep` is the path of the file the target resolves to, "" when it resolves
+// to none.
+type LkUse = { target: Str, names: List[Str], form: Str, dep: Str }
 
 type LkMod = { path: Str, text: Str, toks: List[Token],
                items: List[LkItem], uses: List[LkUse] }
@@ -64,10 +80,27 @@ type LkState = { mods: List[LkMod], refusal: Str }
 type LkName = { name: Str, mod: Int, kind: Str, public: Bool }
 
 type LkNames = { vals: Map[Str, Int], types: Map[Str, Int],
-                 rows: List[LkName], refusal: Str }
+                 cases: Map[Str, Int], rows: List[LkName], refusal: Str }
 
 // The carried types: parallel lists of a module index and an item index.
 type LkCarry = { mods: List[Int], items: List[Int] }
+
+// One run of lines of the merged source: merged lines `line .. line + count - 1`
+// are lines `at .. at + count - 1` of `file`. A diagnostic raised on the merged
+// source is carried back to the file it was written in through these.
+pub type LinkSpan = { line: Int, count: Int, file: Str, at: Int }
+
+// One piece of the merged source: its text, the file it was cut from and the
+// line of that file its first line is.
+type LkPiece = { text: Str, file: Str, at: Int }
+
+type LkPlan = { pieces: List[LkPiece], refusal: Str }
+
+// The local bindings of one declaration that carry the name of a function or
+// extern of the merge: `names[i]` is bound over the tokens `from[i] .. until[i]`.
+// `skip` holds the tokens that are a binding's own name.
+type LkShields = { names: List[Str], from: List[Int], until: List[Int],
+                   skip: List[Int] }
 
 fn lk_nl() -> Str {
   return `
@@ -266,14 +299,14 @@ fn lk_head(ts: List[Token], i: Int) -> LkHead {
 }
 
 // The `use` declaration whose keyword is at token `i`.
-fn lk_use_at(ts: List[Token], i: Int) -> LkUse {
+fn lk_use_at(ts: List[Token], i: Int, dep: Str) -> LkUse {
   var names: List[Str] = []
   let target = lk_text_at(ts, i + 1)
   if (lk_tok_is(ts, i + 2, "kw", "as")) {
-    return { target: target, names: names, form: "alias" }
+    return { target: target, names: names, form: "alias", dep: dep }
   }
   if (!lk_kind_is(ts, i + 2, "{")) {
-    return { target: target, names: names, form: "bare" }
+    return { target: target, names: names, form: "bare", dep: dep }
   }
   var form = "names"
   var k = i + 3
@@ -285,13 +318,13 @@ fn lk_use_at(ts: List[Token], i: Int) -> LkUse {
     }
     k += 1
   }
-  return { target: target, names: names, form: form }
+  return { target: target, names: names, form: form, dep: dep }
 }
 
 // A module's text cut into its top-level declarations. The items cover the
 // whole text, in order: `text.slice(items[k].ca, items[k].cb)` joined over `k`
 // is `text`.
-fn lk_scan(path: Str, text: Str) -> LkMod {
+fn lk_scan(path: Str, text: Str, paths: List[Str], bases: List[Str]) -> LkMod {
   let ts = lex_src(text)
   var items: List[LkItem] = []
   var uses: List[LkUse] = []
@@ -309,7 +342,10 @@ fn lk_scan(path: Str, text: Str) -> LkMod {
     if (ts[e].kind == "eof") { cb = text.length() }
     items = items.push({ kind: h.kind, name: h.name, public: h.public,
                          ca: pos, cb: cb, ta: i, tb: e })
-    if (h.kind == "use") { uses = uses.push(lk_use_at(ts, i)) }
+    if (h.kind == "use") {
+      let at = lk_resolve(path, h.name, paths, bases)
+      uses = uses.push(lk_use_at(ts, i, at < 0 ? "" : paths[at]))
+    }
     pos = cb
     i = e
   }
@@ -380,26 +416,20 @@ fn lk_join(dir: Str, target: Str) -> Str {
   return lk_norm(dir.concat("/").concat(target))
 }
 
-fn lk_ends_with(s: Str, tail: Str) -> Bool {
-  let n = s.length()
-  let m = tail.length()
-  if (m > n) { return false }
-  return s.slice(n - m, n) == tail
-}
 
 // The index in `paths` of the file a `use "target"` written in `importer`
-// names, or -1. Relative to the importing file first, as the reference
-// resolves it; then the first supplied file that `target` spells from a search
-// path base (`use "stdlib/json.rvl"` finds `<base>/stdlib/json.rvl`).
-fn lk_resolve(importer: Str, target: Str, paths: List[Str]) -> Int {
+// names, or -1. Relative to the importing file first; then under each search
+// base, in order. Both are the reference's `resolve_use`: a target is joined
+// to a directory and must name a supplied file exactly. Nothing is matched by
+// its tail, so `use "./lib.rvl"` never finds a `lib.rvl` of another directory.
+fn lk_resolve(importer: Str, target: Str, paths: List[Str], bases: List[Str]) -> Int {
+  if (target == "") { return 0 - 1 }
   let primary = lk_index(paths, lk_join(lk_dirname(importer), target))
   if (primary >= 0) { return primary }
-  let spelled = lk_norm(target)
-  if (spelled == "") { return 0 - 1 }
-  let tail = "/".concat(spelled)
   var k = 0
-  while (k < paths.length()) {
-    if ((paths[k] == spelled) || lk_ends_with(paths[k], tail)) { return k }
+  while (k < bases.length()) {
+    let at = lk_index(paths, lk_join(bases[k], target))
+    if (at >= 0) { return at }
     k += 1
   }
   return 0 - 1
@@ -452,14 +482,14 @@ fn lk_cycle(stack: List[Str], path: Str) -> Str {
 // `st` with the module at `path` loaded, and every module it reaches. Each
 // `use` is resolved, loaded and checked name by name, in declaration order,
 // as `_ModuleLoader.load` does; the first failure is the refusal.
-fn lk_load(st: LkState, path: Str, stack: List[Str],
-           paths: List[Str], texts: List[Str]) -> LkState {
+fn lk_load(st: LkState, path: Str, stack: List[Str], paths: List[Str],
+           texts: List[Str], bases: List[Str]) -> LkState {
   if (st.refusal != "") { return st }
   if (lk_in(stack, path)) {
     return { mods: st.mods, refusal: lk_refuse("import cycle: ".concat(lk_cycle(stack, path))) }
   }
   if (lk_mod_at(st.mods, path) >= 0) { return st }
-  let m = lk_scan(path, texts[lk_index(paths, path)])
+  let m = lk_scan(path, texts[lk_index(paths, path)], paths, bases)
   var cur: LkState = { mods: st.mods.push(m), refusal: "" }
   let inner = stack.push(path)
   var u = 0
@@ -469,19 +499,18 @@ fn lk_load(st: LkState, path: Str, stack: List[Str],
       return { mods: cur.mods, refusal: lk_refuse("`use \"".concat(ud.target)
         .concat("\"` in `").concat(path).concat("` lists no names and has no alias")) }
     }
-    let at = lk_resolve(path, ud.target, paths)
-    if (at < 0) {
+    if (ud.dep == "") {
       return { mods: cur.mods, refusal: lk_refuse("cannot find imported module `"
         .concat(ud.target).concat("`, used by `").concat(path).concat("`")) }
     }
-    cur = lk_load(cur, paths[at], inner, paths, texts)
+    cur = lk_load(cur, ud.dep, inner, paths, texts, bases)
     if (cur.refusal != "") { return cur }
     if (ud.form != "names") {
       return { mods: cur.mods, refusal: lk_refuse("`use \"".concat(ud.target)
         .concat("\"` in `").concat(path)
         .concat("` imports by alias, which the link does not carry")) }
     }
-    let dep = cur.mods[lk_mod_at(cur.mods, paths[at])]
+    let dep = cur.mods[lk_mod_at(cur.mods, ud.dep)]
     var n = 0
     while (n < ud.names.length()) {
       let what = lk_export(dep, ud.names[n])
@@ -521,16 +550,15 @@ fn lk_insert_sorted(xs: List[Str], x: Str) -> List[Str] {
 
 // The modules `m` depends on for a pure declaration, each once, sorted by
 // path: the reference's `pure_dependencies`, iterated as it iterates them.
-fn lk_pure_deps(m: LkMod, mods: List[LkMod], paths: List[Str]) -> List[Str] {
+fn lk_pure_deps(m: LkMod, mods: List[LkMod]) -> List[Str] {
   var deps: List[Str] = []
   var u = 0
   while (u < m.uses.length()) {
     let ud = m.uses[u]
-    let dep_path = paths[lk_resolve(m.path, ud.target, paths)]
-    let dep = mods[lk_mod_at(mods, dep_path)]
+    let dep = mods[lk_mod_at(mods, ud.dep)]
     var n = 0
     while (n < ud.names.length()) {
-      if (lk_export(dep, ud.names[n]) == "pure") { deps = lk_insert_sorted(deps, dep_path) }
+      if (lk_export(dep, ud.names[n]) == "pure") { deps = lk_insert_sorted(deps, ud.dep) }
       n += 1
     }
     u += 1
@@ -539,11 +567,11 @@ fn lk_pure_deps(m: LkMod, mods: List[LkMod], paths: List[Str]) -> List[Str] {
 }
 
 // The merge order: the root, then its pure closure breadth first.
-fn lk_included(root: Str, mods: List[LkMod], paths: List[Str]) -> List[Str] {
+fn lk_included(root: Str, mods: List[LkMod]) -> List[Str] {
   var included: List[Str] = [root]
   var q = 0
   while (q < included.length()) {
-    let deps = lk_pure_deps(mods[lk_mod_at(mods, included[q])], mods, paths)
+    let deps = lk_pure_deps(mods[lk_mod_at(mods, included[q])], mods)
     var d = 0
     while (d < deps.length()) {
       if (!lk_in(included, deps[d])) { included = included.push(deps[d]) }
@@ -655,17 +683,15 @@ fn lk_carry_has(c: LkCarry, mod: Int, item: Int) -> Bool {
 }
 
 // The types the root's service imports carry from modules outside the merge.
-fn lk_carried(root: LkMod, mods: List[LkMod], included: List[Str],
-              paths: List[Str]) -> LkCarry {
+fn lk_carried(root: LkMod, mods: List[LkMod], included: List[Str]) -> LkCarry {
   let no_mods: List[Int] = []
   let no_items: List[Int] = []
   var c: LkCarry = { mods: no_mods, items: no_items }
   var u = 0
   while (u < root.uses.length()) {
     let ud = root.uses[u]
-    let dep_path = paths[lk_resolve(root.path, ud.target, paths)]
-    if (!lk_in(included, dep_path)) {
-      let at = lk_mod_at(mods, dep_path)
+    if (!lk_in(included, ud.dep)) {
+      let at = lk_mod_at(mods, ud.dep)
       var n = 0
       while (n < ud.names.length()) {
         let svc = lk_service_item(mods[at], ud.names[n])
@@ -695,15 +721,72 @@ fn lk_clash(name: Str, a: Str, b: Str) -> Str {
     .concat("`, and the link does not rename module-private declarations apart"))
 }
 
-// Every function, extern and type name of the merge with the module that
-// declares it, or the first name two modules declare.
+fn lk_case_clash(name: Str, a: Str, b: Str) -> Str {
+  return lk_refuse("`".concat(name).concat("` is a variant case in `").concat(a)
+    .concat("` and is declared again in `").concat(b)
+    .concat("`: a case name cannot be renamed apart, and one merged scope gives it two meanings"))
+}
+
+fn lk_copy(xs: List[Str]) -> List[Str] {
+  var out: List[Str] = []
+  var i = 0
+  while (i < xs.length()) {
+    out = out.push(xs[i])
+    i += 1
+  }
+  return out
+}
+
+// The case names of type item `it`: the words that follow `=` or `|` outside
+// every bracket, when the declaration is a variant (it has a `|`, or a case
+// with a payload). `type A = B` alone reads as an alias and has none.
+fn lk_cases(m: LkMod, it: LkItem) -> List[Str] {
+  var out: List[Str] = []
+  let none: List[Str] = []
+  if (it.kind != "type") { return none }
+  var depth = 0
+  var variant = false
+  var defined = false
+  var k = it.ta
+  while (k < it.tb) {
+    let kind = m.toks[k].kind
+    if (lk_closes(kind) && (depth > 0)) { depth = depth - 1 }
+    if (depth == 0) {
+      if (defined && (kind == "|")) { variant = true }
+      if (defined && (kind == "ident")
+          && ((m.toks[k - 1].kind == "=") || (m.toks[k - 1].kind == "|"))) {
+        out = out.push(m.toks[k].text)
+        if (lk_kind_is(m.toks, k + 1, "(")) { variant = true }
+      }
+      if (kind == "=") { defined = true }
+    }
+    if (lk_opens(kind)) { depth += 1 }
+    k += 1
+  }
+  if (!variant) { return none }
+  return out
+}
+
+// Every function, extern, type and variant case name of the merge with the
+// module that declares it, or the first name two modules declare. The reference
+// renames a private function or type apart (`_apply_module_privacy`) and
+// refuses a case name another module spends on a declaration
+// (`_reject_cross_module_case_collisions`); a case two modules both declare it
+// drops from the constructor table, so every use of it refuses. The link
+// refuses all three by name.
 fn lk_names(mods: List[LkMod], included: List[Str], carry: LkCarry) -> LkNames {
   var vals: Map[Str, Int] = Map.empty()
   var types: Map[Str, Int] = Map.empty()
+  var cases: Map[Str, Int] = Map.empty()
   var rows: List[LkName] = []
+  // The type declarations of the merge, for the case pass: module, item, rank.
+  var tm: List[Int] = []
+  var ti: List[Int] = []
+  var tr: List[Int] = []
   var r = 0
   while (r < included.length()) {
-    let m = mods[lk_mod_at(mods, included[r])]
+    let at = lk_mod_at(mods, included[r])
+    let m = mods[at]
     var i = 0
     while (i < m.items.length()) {
       let it = m.items[i]
@@ -712,7 +795,7 @@ fn lk_names(mods: List[LkMod], included: List[Str], carry: LkCarry) -> LkNames {
           if (vals.has(it.name)) {
             let was = rows[vals[it.name]]
             if (was.mod != r) {
-              return { vals: vals, types: types, rows: rows,
+              return { vals: vals, types: types, cases: cases, rows: rows,
                        refusal: lk_clash(it.name, included[was.mod], m.path) }
             }
           } else {
@@ -721,10 +804,13 @@ fn lk_names(mods: List[LkMod], included: List[Str], carry: LkCarry) -> LkNames {
           }
         }
         if (lk_is_type(it)) {
+          tm = tm.push(at)
+          ti = ti.push(i)
+          tr = tr.push(r)
           if (types.has(it.name)) {
             let was = rows[types[it.name]]
             if (was.mod != r) {
-              return { vals: vals, types: types, rows: rows,
+              return { vals: vals, types: types, cases: cases, rows: rows,
                        refusal: lk_clash(it.name, included[was.mod], m.path) }
             }
           } else {
@@ -738,17 +824,20 @@ fn lk_names(mods: List[LkMod], included: List[Str], carry: LkCarry) -> LkNames {
     r += 1
   }
   // A carried type sits outside the merge order: its module is ranked past it.
-  var owners: List[Str] = included
+  var owners = lk_copy(included)
   var c = 0
   while (c < carry.mods.length()) {
     let m = mods[carry.mods[c]]
     let it = m.items[carry.items[c]]
     if (!lk_in(owners, m.path)) { owners = owners.push(m.path) }
     let rank = lk_index(owners, m.path)
+    tm = tm.push(carry.mods[c])
+    ti = ti.push(carry.items[c])
+    tr = tr.push(rank)
     if (types.has(it.name)) {
       let was = rows[types[it.name]]
       if (was.mod != rank) {
-        return { vals: vals, types: types, rows: rows,
+        return { vals: vals, types: types, cases: cases, rows: rows,
                  refusal: lk_clash(it.name, owners[was.mod], m.path) }
       }
     } else {
@@ -757,7 +846,394 @@ fn lk_names(mods: List[LkMod], included: List[Str], carry: LkCarry) -> LkNames {
     }
     c += 1
   }
-  return { vals: vals, types: types, rows: rows, refusal: "" }
+  var t = 0
+  while (t < tm.length()) {
+    let m = mods[tm[t]]
+    let names = lk_cases(m, m.items[ti[t]])
+    var n = 0
+    while (n < names.length()) {
+      let nm = names[n]
+      var other = 0 - 1
+      if (vals.has(nm)) { other = rows[vals[nm]].mod }
+      if (((other < 0) || (other == tr[t])) && types.has(nm)) { other = rows[types[nm]].mod }
+      if (((other < 0) || (other == tr[t])) && cases.has(nm)) { other = rows[cases[nm]].mod }
+      if ((other >= 0) && (other != tr[t])) {
+        return { vals: vals, types: types, cases: cases, rows: rows,
+                 refusal: lk_case_clash(nm, m.path, owners[other]) }
+      }
+      if (!cases.has(nm)) {
+        cases = cases.set(nm, rows.length())
+        rows = rows.push({ name: nm, mod: tr[t], kind: "case", public: true })
+      }
+      n += 1
+    }
+    t += 1
+  }
+  return { vals: vals, types: types, cases: cases, rows: rows, refusal: "" }
+}
+
+// ---------------------------------------------------------------- scopes
+//
+// One merged text has one scope; the reference has one per module. A name
+// that reaches another module's function or extern must be refused wherever
+// the reference would not resolve it, whether it is called, read as a value,
+// or written in a template hole. A local binding of the same name (a
+// parameter, a `let`, a loop variable, an arrow parameter, a match binding)
+// hides the function inside its own scope, as it does in the reference. Where
+// the end of a scope cannot be read off the tokens, the binding is taken to
+// cover LESS, so a doubtful reference refuses.
+
+fn lk_shield_add(sh: LkShields, name: Str, from: Int, until: Int, at: Int) -> LkShields {
+  return { names: sh.names.push(name), from: sh.from.push(from),
+           until: sh.until.push(until), skip: sh.skip.push(at) }
+}
+
+fn lk_shielded(sh: LkShields, name: Str, k: Int) -> Bool {
+  var i = 0
+  while (i < sh.names.length()) {
+    if ((sh.names[i] == name) && (sh.from[i] <= k) && (k < sh.until[i])) { return true }
+    i += 1
+  }
+  return false
+}
+
+// The closer of the bracket that encloses token `k`, looking forward, or `b`.
+fn lk_block_end(ts: List[Token], k: Int, b: Int) -> Int {
+  var depth = 0
+  var j = k
+  while (j < b) {
+    if (lk_closes(ts[j].kind)) {
+      if (depth == 0) { return j }
+      depth = depth - 1
+    }
+    if (lk_opens(ts[j].kind)) { depth += 1 }
+    j += 1
+  }
+  return b
+}
+
+fn lk_expr_final(t: Token) -> Bool {
+  if ((t.kind == "ident") || (t.kind == "int") || (t.kind == "float")
+      || (t.kind == "string") || (t.kind == "template")) { return true }
+  if ((t.kind == ")") || (t.kind == "]") || (t.kind == "}")) { return true }
+  return (t.kind == "kw") && ((t.text == "true") || (t.text == "false") || (t.text == "null"))
+}
+
+fn lk_stmt_kw(t: Token) -> Bool {
+  return (t.kind == "kw") && lk_in(["let", "var", "return", "if", "while", "for",
+                                    "assert", "break", "continue"], t.text)
+}
+
+// The first token after `k` that surely begins the next statement of the same
+// block: after a `;`, or after a token an expression can end on, a statement
+// keyword, or a word that starts a line. The block's own closer if none does.
+fn lk_next_stmt(ts: List[Token], k: Int, b: Int) -> Int {
+  var depth = 0
+  var j = k
+  while (j < b) {
+    let kind = ts[j].kind
+    if (lk_closes(kind)) {
+      if (depth == 0) { return j }
+      depth = depth - 1
+    } else {
+      if ((depth == 0) && (j > k)) {
+        if (ts[j - 1].kind == ";") { return j }
+        if (lk_expr_final(ts[j - 1])) {
+          if (lk_stmt_kw(ts[j])) { return j }
+          if ((kind == "ident") && lk_first_on_line(ts, j)) { return j }
+        }
+      }
+      if (lk_opens(kind)) { depth += 1 }
+    }
+    j += 1
+  }
+  return b
+}
+
+// Where the expression that starts at `k` has surely not ended before: the
+// first `,`, `;`, closer of an enclosing bracket, or token that starts a line.
+fn lk_expr_end(ts: List[Token], k: Int, b: Int) -> Int {
+  var depth = 0
+  var j = k
+  while (j < b) {
+    let kind = ts[j].kind
+    if (lk_closes(kind)) {
+      if (depth == 0) { return j }
+      depth = depth - 1
+    } else {
+      if (depth == 0) {
+        if ((kind == ",") || (kind == ";")) { return j }
+        if ((j > k) && lk_first_on_line(ts, j)) { return j }
+      }
+      if (lk_opens(kind)) { depth += 1 }
+    }
+    j += 1
+  }
+  return b
+}
+
+// The end of the body that starts at `k`: a block to its closer, an
+// expression as far as `lk_expr_end` reads it.
+fn lk_body_end(ts: List[Token], k: Int, b: Int) -> Int {
+  if (k >= b) { return b }
+  if (ts[k].kind == "{") {
+    let close = lk_close(ts, k)
+    if (close + 1 < b) { return close + 1 }
+    return b
+  }
+  return lk_expr_end(ts, k, b)
+}
+
+// `sh` with the parameters of the `fn` at token `k`. The parameters of the
+// declaration itself (`head`) are bound to its end; those of a method inside
+// a component are bound over the method's body.
+fn lk_fn_shields(ts: List[Token], k: Int, b: Int, vals: Map[Str, Int],
+                 sh: LkShields, head: Bool) -> LkShields {
+  var j = k + 1
+  if (lk_kind_is(ts, j, "ident")) { j += 1 }
+  if (lk_kind_is(ts, j, "[")) { j = lk_close(ts, j) + 1 }
+  if ((j >= b) || !lk_kind_is(ts, j, "(")) { return sh }
+  let pc = lk_close(ts, j)
+  var until = b
+  if (!head) {
+    until = pc + 1
+    var m = pc + 1
+    var depth = 0
+    var looking = true
+    while (looking && (m < b)) {
+      let kind = ts[m].kind
+      if ((depth == 0) && (kind == "{")) {
+        until = lk_body_end(ts, m, b)
+        looking = false
+      } else {
+        if ((depth == 0) && (kind == "=")) {
+          until = lk_expr_end(ts, m + 1, b)
+          looking = false
+        } else {
+          if (lk_closes(kind)) {
+            if (depth == 0) {
+              looking = false
+            } else {
+              depth = depth - 1
+            }
+          }
+          if (lk_opens(kind)) { depth += 1 }
+          m += 1
+        }
+      }
+    }
+  }
+  var out = sh
+  var p = j + 1
+  var d = 0
+  while (p < pc) {
+    let kind = ts[p].kind
+    if (lk_closes(kind) && (d > 0)) { d = d - 1 }
+    if ((d == 0) && (kind == "ident") && vals.has(ts[p].text)
+        && ((ts[p - 1].kind == "(") || (ts[p - 1].kind == ","))) {
+      out = lk_shield_add(out, ts[p].text, pc, until, p)
+    }
+    if (lk_opens(kind)) { d += 1 }
+    p += 1
+  }
+  return out
+}
+
+// `sh` with the loop variables of the `for (x of xs) { ... }` at token `k`,
+// bound over the loop's block.
+fn lk_for_shields(ts: List[Token], k: Int, b: Int, vals: Map[Str, Int],
+                  sh: LkShields) -> LkShields {
+  let pc = lk_close(ts, k + 1)
+  if ((pc + 1 >= b) || !lk_kind_is(ts, pc + 1, "{")) { return sh }
+  let until = lk_body_end(ts, pc + 1, b)
+  var out = sh
+  var p = k + 2
+  while ((p < pc) && !lk_tok_is(ts, p, "kw", "of") && !lk_tok_is(ts, p, "kw", "in")) {
+    if ((ts[p].kind == "ident") && vals.has(ts[p].text)) {
+      out = lk_shield_add(out, ts[p].text, pc + 1, until, p)
+    }
+    p += 1
+  }
+  return out
+}
+
+// `sh` with what the `=>` at token `k` binds: the parameters of an arrow or
+// the bindings of a match pattern, over the arrow's body or the arm.
+fn lk_arrow_shields(ts: List[Token], k: Int, a: Int, b: Int, vals: Map[Str, Int],
+                    sh: LkShields) -> LkShields {
+  if (k <= a) { return sh }
+  let until = lk_body_end(ts, k + 1, b)
+  if (ts[k - 1].kind == "ident") {
+    if (vals.has(ts[k - 1].text)) {
+      return lk_shield_add(sh, ts[k - 1].text, k + 1, until, k - 1)
+    }
+    return sh
+  }
+  if (ts[k - 1].kind != ")") { return sh }
+  var depth = 0
+  var o = k - 1
+  var found = false
+  while ((o >= a) && !found) {
+    if (lk_closes(ts[o].kind)) { depth += 1 }
+    if (lk_opens(ts[o].kind)) {
+      depth = depth - 1
+      if (depth == 0) { found = true }
+    }
+    if (!found) { o = o - 1 }
+  }
+  if (!found) { return sh }
+  var out = sh
+  var p = o + 1
+  while (p < k - 1) {
+    if ((ts[p].kind == "ident") && vals.has(ts[p].text)
+        && ((ts[p - 1].kind == "(") || (ts[p - 1].kind == ","))) {
+      out = lk_shield_add(out, ts[p].text, k + 1, until, p)
+    }
+    p += 1
+  }
+  return out
+}
+
+// The local bindings of the declaration at tokens `[a, b)` that carry a name
+// of `vals`.
+fn lk_shields(ts: List[Token], a: Int, b: Int, vals: Map[Str, Int],
+              is_fn: Bool, is_component: Bool) -> LkShields {
+  let no_names: List[Str] = []
+  let no_from: List[Int] = []
+  let no_until: List[Int] = []
+  let no_skip: List[Int] = []
+  var sh: LkShields = { names: no_names, from: no_from, until: no_until, skip: no_skip }
+  var depth = 0
+  var head_done = false
+  var k = a
+  while (k < b) {
+    let t = ts[k]
+    if (lk_closes(t.kind) && (depth > 0)) { depth = depth - 1 }
+    if (t.kind == "kw") {
+      if (t.text == "fn") {
+        let head = is_fn && (depth == 0) && !head_done
+        if (head) { head_done = true }
+        sh = lk_fn_shields(ts, k, b, vals, sh, head)
+      }
+      if (((t.text == "let") || (t.text == "var")) && (k + 2 < b)
+          && lk_kind_is(ts, k + 1, "ident") && vals.has(ts[k + 1].text)) {
+        sh = lk_shield_add(sh, ts[k + 1].text, lk_next_stmt(ts, k + 2, b),
+                           lk_block_end(ts, k, b), k + 1)
+      }
+      // `let { a, b } = e` and `let [a, ...rest] = e`
+      if ((t.text == "let") && (k + 2 < b)
+          && (lk_kind_is(ts, k + 1, "{") || lk_kind_is(ts, k + 1, "["))) {
+        let pc = lk_close(ts, k + 1)
+        if ((pc + 1 < b) && lk_kind_is(ts, pc + 1, "=")) {
+          let from = lk_next_stmt(ts, pc + 2, b)
+          let until = lk_block_end(ts, k, b)
+          var p = k + 2
+          while (p < pc) {
+            if ((ts[p].kind == "ident") && vals.has(ts[p].text)) {
+              sh = lk_shield_add(sh, ts[p].text, from, until, p)
+            }
+            p += 1
+          }
+        }
+      }
+      if ((t.text == "for") && (k + 1 < b) && lk_kind_is(ts, k + 1, "(")) {
+        sh = lk_for_shields(ts, k, b, vals, sh)
+      }
+    }
+    if (t.kind == "=>") { sh = lk_arrow_shields(ts, k, a, b, vals, sh) }
+    if (is_component && (depth == 0) && (t.kind == "ident") && vals.has(t.text)
+        && lk_kind_is(ts, k + 1, ":")) {
+      sh = lk_shield_add(sh, t.text, k, b, k)
+    }
+    if (lk_opens(t.kind)) { depth += 1 }
+    k += 1
+  }
+  return sh
+}
+
+// A template part as written: the lexer joins parts with `|` and escapes `%`
+// as `%%` and `|` as `%p`.
+fn lk_unescape(s: Str) -> Str {
+  var out = ""
+  var i = 0
+  let n = s.length()
+  while (i < n) {
+    let c = s.slice(i, i + 1)
+    if ((c == "%") && (i + 1 < n)) {
+      out = out.concat(s.slice(i + 1, i + 2) == "p" ? "|" : s.slice(i + 1, i + 2))
+      i += 2
+    } else {
+      out = out.concat(c)
+      i += 1
+    }
+  }
+  return out
+}
+
+// The source of every `${...}` hole of a template token's text.
+fn lk_holes(text: Str) -> List[Str] {
+  var out: List[Str] = []
+  let parts = text.split("|")
+  var i = 0
+  while (i < parts.length()) {
+    if (parts[i].slice(0, 2) == "v:") {
+      out = out.push(lk_unescape(parts[i].slice(2, parts[i].length())))
+    }
+    i += 1
+  }
+  return out
+}
+
+// The names of `vals` that tokens `[a, b)` refer to and no local binding
+// hides: a word that is not a field after `.`, not a declared name after
+// `fn`, not a record key or a parameter (`name:` after `{`, `,` or `(`), and
+// not bound where it stands. A template's holes are read as source. `outer`
+// holds the names bound around these tokens.
+fn lk_refs(ts: List[Token], a: Int, b: Int, vals: Map[Str, Int], outer: List[Str],
+           is_fn: Bool, is_component: Bool) -> List[Str] {
+  let sh = lk_shields(ts, a, b, vals, is_fn, is_component)
+  var out: List[Str] = []
+  var k = a
+  while (k < b) {
+    let t = ts[k]
+    if (t.kind == "template") {
+      let holes = lk_holes(t.text)
+      if (holes.length() > 0) {
+        var bound = lk_copy(outer)
+        var s = 0
+        while (s < sh.names.length()) {
+          if ((sh.from[s] <= k) && (k < sh.until[s])) { bound = bound.push(sh.names[s]) }
+          s += 1
+        }
+        var h = 0
+        while (h < holes.length()) {
+          let hts = lex_src(holes[h])
+          let inner = lk_refs(hts, 0, hts.length() - 1, vals, bound, false, false)
+          var n = 0
+          while (n < inner.length()) {
+            out = out.push(inner[n])
+            n += 1
+          }
+          h += 1
+        }
+      }
+    }
+    if ((t.kind == "ident") && vals.has(t.text) && !lk_in(outer, t.text)) {
+      var counts = true
+      if (k > a) {
+        let p = ts[k - 1]
+        if ((p.kind == ".") || (p.kind == "?.")) { counts = false }
+        if ((p.kind == "kw") && (p.text == "fn")) { counts = false }
+        if (lk_kind_is(ts, k + 1, ":")
+            && ((p.kind == "{") || (p.kind == ",") || (p.kind == "("))) { counts = false }
+      }
+      if (counts && !lk_int_in(sh.skip, k) && !lk_shielded(sh, t.text, k)) {
+        out = out.push(t.text)
+      }
+    }
+    k += 1
+  }
+  return out
 }
 
 fn lk_use_names(m: LkMod) -> List[Str] {
@@ -774,13 +1250,15 @@ fn lk_use_names(m: LkMod) -> List[Str] {
   return out
 }
 
-// The first call that one merged scope would resolve and the reference's
+// The first name that one merged scope would resolve and the reference's
 // per-module scopes do not, as a refusal, or "". In a function body the
 // reference sees the module's own functions, the functions it imports by name
 // and every extern that is not private to another used module. In a test or a
 // component it sees every function and extern except those private to a used
-// module.
+// module; every other declaration that is not a type or an extern is read by
+// that second rule too. Called or read as a value makes no difference.
 fn lk_scope_refusal(mods: List[LkMod], included: List[Str], names: LkNames) -> Str {
+  let none: List[Str] = []
   var r = 0
   while (r < included.length()) {
     let m = mods[lk_mod_at(mods, included[r])]
@@ -790,24 +1268,20 @@ fn lk_scope_refusal(mods: List[LkMod], included: List[Str], names: LkNames) -> S
       let it = m.items[i]
       let strict = it.kind == "fn"
       let block = (it.kind == "test") || (it.kind == "prop") || (it.kind == "component")
-        || (it.kind == "lifecycle") || (it.kind == "fault")
+        || (it.kind == "lifecycle") || (it.kind == "fault") || (it.kind == "other")
       if ((strict || block) && !lk_left_behind(it, r)) {
-        var k = it.ta + 1
-        while (k + 1 < it.tb) {
-          if ((m.toks[k].kind == "ident") && (m.toks[k + 1].kind == "(")
-              && (m.toks[k - 1].kind != ".") && (m.toks[k - 1].kind != "?.")
-              && !lk_tok_is(m.toks, k - 1, "kw", "fn")) {
-            let nm = m.toks[k].text
-            if (names.vals.has(nm)) {
-              let row = names.rows[names.vals[nm]]
-              if ((row.mod != r) && !lk_in(imported, nm)) {
-                let hidden = (row.mod != 0) && !row.public
-                if (hidden || (strict && (row.kind == "fn"))) {
-                  return lk_refuse("`".concat(nm).concat("` of `").concat(included[row.mod])
-                    .concat("` is called in `").concat(m.path)
-                    .concat("`, which does not import it, and the link merges both into one scope"))
-                }
-              }
+        let refs = lk_refs(m.toks, it.ta, it.tb, names.vals, none, strict,
+                           it.kind == "component")
+        var k = 0
+        while (k < refs.length()) {
+          let nm = refs[k]
+          let row = names.rows[names.vals[nm]]
+          if ((row.mod != r) && !lk_in(imported, nm)) {
+            let hidden = (row.mod != 0) && !row.public
+            if (hidden || (strict && (row.kind == "fn"))) {
+              return lk_refuse("`".concat(nm).concat("` of `").concat(included[row.mod])
+                .concat("` is used in `").concat(m.path)
+                .concat("`, which does not import it, and the link merges both into one scope"))
             }
           }
           k += 1
@@ -827,9 +1301,13 @@ fn lk_item_text(m: LkMod, it: LkItem) -> Str {
 }
 
 // As many line breaks as `s` holds.
+fn lk_breaks(s: Str) -> Int {
+  return s.split(lk_nl()).length() - 1
+}
+
 fn lk_blank_lines(s: Str) -> Str {
   var out = ""
-  var n = s.split(lk_nl()).length() - 1
+  var n = lk_breaks(s)
   while (n > 0) {
     out = out.concat(lk_nl())
     n = n - 1
@@ -839,8 +1317,9 @@ fn lk_blank_lines(s: Str) -> Str {
 
 // Module `m` at `rank` in the merge order, as the text it contributes. A
 // declaration that stays behind leaves its line breaks, so every declaration
-// of the root keeps the line number it has in its own file: the IR records the
-// line of an `assert` and of a `continue`.
+// that is kept stays on the line it has in its own file: the IR records the
+// line of an `assert` and of a `continue`, and the line map below is one span
+// per module.
 fn lk_module_text(m: LkMod, rank: Int) -> Str {
   var out = ""
   var i = 0
@@ -854,6 +1333,13 @@ fn lk_module_text(m: LkMod, rank: Int) -> Str {
     i += 1
   }
   return out.concat(lk_nl())
+}
+
+// Item `it` of `m` as a piece of its own: its text, and the line of `m` its
+// first line is (the line its leading gap starts on).
+fn lk_item_piece(m: LkMod, it: LkItem) -> LkPiece {
+  return { text: lk_item_text(m, it).concat(lk_nl()), file: m.path,
+           at: lk_breaks(m.text.slice(0, it.ca)) + 1 }
 }
 
 // The first `secret` a used module of the merge declares, as a refusal, or "".
@@ -874,9 +1360,9 @@ fn lk_secret_refusal(mods: List[LkMod], included: List[Str]) -> Str {
   return ""
 }
 
-// The services the root imports by name, as text, in `use` order and each
-// once; or a refusal where a name is declared twice.
-fn lk_service_text(root: LkMod, mods: List[LkMod], paths: List[Str]) -> Str {
+// `pieces` with the services the root imports by name, in `use` order and
+// each once; or a refusal where a name is declared twice.
+fn lk_service_pieces(root: LkMod, mods: List[LkMod], pieces: List[LkPiece]) -> LkPlan {
   var seen: List[Str] = []
   var from: List[Str] = []
   var i = 0
@@ -887,11 +1373,11 @@ fn lk_service_text(root: LkMod, mods: List[LkMod], paths: List[Str]) -> Str {
     }
     i += 1
   }
-  var out = ""
+  var out = pieces
   var u = 0
   while (u < root.uses.length()) {
     let ud = root.uses[u]
-    let dep = mods[lk_mod_at(mods, paths[lk_resolve(root.path, ud.target, paths)])]
+    let dep = mods[lk_mod_at(mods, ud.dep)]
     var n = 0
     while (n < ud.names.length()) {
       let svc = lk_service_item(dep, ud.names[n])
@@ -900,12 +1386,12 @@ fn lk_service_text(root: LkMod, mods: List[LkMod], paths: List[Str]) -> Str {
         if (at < 0) {
           seen = seen.push(ud.names[n])
           from = from.push(dep.path)
-          out = out.concat(lk_item_text(dep, dep.items[svc])).concat(lk_nl())
+          out = out.push(lk_item_piece(dep, dep.items[svc]))
         } else {
           if (from[at] != dep.path) {
-            return lk_refuse("duplicate service `".concat(ud.names[n])
+            return { pieces: out, refusal: lk_refuse("duplicate service `".concat(ud.names[n])
               .concat("`: declared in `").concat(from[at]).concat("` and in `")
-              .concat(dep.path).concat("`"))
+              .concat(dep.path).concat("`")) }
           }
         }
       }
@@ -913,7 +1399,54 @@ fn lk_service_text(root: LkMod, mods: List[LkMod], paths: List[Str]) -> Str {
     }
     u += 1
   }
-  return out
+  return { pieces: out, refusal: "" }
+}
+
+// The merge as its pieces in order, or the refusal that stopped it.
+fn lk_plan(root: Str, paths: List[Str], texts: List[Str], bases: List[Str]) -> LkPlan {
+  let no_pieces: List[LkPiece] = []
+  if (paths.length() != texts.length()) {
+    return { pieces: no_pieces,
+             refusal: lk_refuse("the link was given a different number of paths and texts") }
+  }
+  if (!lk_in(paths, root)) {
+    return { pieces: no_pieces, refusal: lk_refuse("`".concat(root)
+      .concat("` is not among the sources given to the link")) }
+  }
+  let none: List[Str] = []
+  let unloaded: List[LkMod] = []
+  let fresh: LkState = { mods: unloaded, refusal: "" }
+  let st = lk_load(fresh, root, none, paths, texts, bases)
+  if (st.refusal != "") { return { pieces: no_pieces, refusal: st.refusal } }
+  let mods = st.mods
+  let included = lk_included(root, mods)
+  let root_mod = mods[lk_mod_at(mods, root)]
+  let secret = lk_secret_refusal(mods, included)
+  if (secret != "") { return { pieces: no_pieces, refusal: secret } }
+  let carry = lk_carried(root_mod, mods, included)
+  let names = lk_names(mods, included, carry)
+  if (names.refusal != "") { return { pieces: no_pieces, refusal: names.refusal } }
+  let scope = lk_scope_refusal(mods, included, names)
+  if (scope != "") { return { pieces: no_pieces, refusal: scope } }
+  let first: LkPiece = { text: lk_module_text(root_mod, 0), file: root, at: 1 }
+  let with_services = lk_service_pieces(root_mod, mods, no_pieces.push(first))
+  if (with_services.refusal != "") {
+    return { pieces: no_pieces, refusal: with_services.refusal }
+  }
+  var pieces = with_services.pieces
+  var r = 1
+  while (r < included.length()) {
+    let m = mods[lk_mod_at(mods, included[r])]
+    pieces = pieces.push({ text: lk_module_text(m, r), file: m.path, at: 1 })
+    r += 1
+  }
+  var c = 0
+  while (c < carry.mods.length()) {
+    let m = mods[carry.mods[c]]
+    pieces = pieces.push(lk_item_piece(m, m.items[carry.items[c]]))
+    c += 1
+  }
+  return { pieces: pieces, refusal: "" }
 }
 
 fn lk_is_refusal(s: Str) -> Bool {
@@ -922,44 +1455,63 @@ fn lk_is_refusal(s: Str) -> Bool {
 
 // The document at `root` and everything it imports, as one source text, or
 // `REFUSED|LINK|<message>`. `paths[i]` is the path of `texts[i]`; `root` is one
-// of `paths`. See the head of this file for the order and the refusals.
-pub fn link_sources(root: Str, paths: List[Str], texts: List[Str]) -> Str {
-  if (paths.length() != texts.length()) {
-    return lk_refuse("the link was given a different number of paths and texts")
-  }
-  if (!lk_in(paths, root)) {
-    return lk_refuse("`".concat(root).concat("` is not among the sources given to the link"))
-  }
-  let none: List[Str] = []
-  let unloaded: List[LkMod] = []
-  let fresh: LkState = { mods: unloaded, refusal: "" }
-  let st = lk_load(fresh, root, none, paths, texts)
-  if (st.refusal != "") { return st.refusal }
-  let mods = st.mods
-  let included = lk_included(root, mods, paths)
-  let root_mod = mods[lk_mod_at(mods, root)]
-  let secret = lk_secret_refusal(mods, included)
-  if (secret != "") { return secret }
-  let carry = lk_carried(root_mod, mods, included, paths)
-  let names = lk_names(mods, included, carry)
-  if (names.refusal != "") { return names.refusal }
-  let scope = lk_scope_refusal(mods, included, names)
-  if (scope != "") { return scope }
-  let services = lk_service_text(root_mod, mods, paths)
-  if (lk_is_refusal(services)) { return services }
-  var out = lk_module_text(root_mod, 0).concat(services)
-  var r = 1
-  while (r < included.length()) {
-    out = out.concat(lk_module_text(mods[lk_mod_at(mods, included[r])], r))
-    r += 1
-  }
-  var c = 0
-  while (c < carry.mods.length()) {
-    let m = mods[carry.mods[c]]
-    out = out.concat(lk_item_text(m, m.items[carry.items[c]])).concat(lk_nl())
-    c += 1
+// of `paths`. A `use` resolves beside the importing file, then under each of
+// `bases` in order (the reference's search path: `REVL_IMPORT_PATH`, then the
+// directory that holds `stdlib/`). See the head of this file for the order and
+// the refusals.
+pub fn link_sources_on(root: Str, paths: List[Str], texts: List[Str],
+                       bases: List[Str]) -> Str {
+  let plan = lk_plan(root, paths, texts, bases)
+  if (plan.refusal != "") { return plan.refusal }
+  var out = ""
+  var i = 0
+  while (i < plan.pieces.length()) {
+    out = out.concat(plan.pieces[i].text)
+    i += 1
   }
   return out
+}
+
+// `link_sources_on` with no search base: every `use` resolves beside the file
+// that writes it.
+pub fn link_sources(root: Str, paths: List[Str], texts: List[Str]) -> Str {
+  let none: List[Str] = []
+  return link_sources_on(root, paths, texts, none)
+}
+
+// Where each line of `link_sources_on(root, paths, texts, bases)` was written:
+// the spans in merged order, covering every line of the merged source. Empty
+// when the link refuses.
+pub fn link_line_map(root: Str, paths: List[Str], texts: List[Str],
+                     bases: List[Str]) -> List[LinkSpan] {
+  var spans: List[LinkSpan] = []
+  let plan = lk_plan(root, paths, texts, bases)
+  if (plan.refusal != "") { return spans }
+  var line = 1
+  var i = 0
+  while (i < plan.pieces.length()) {
+    let count = lk_breaks(plan.pieces[i].text)
+    spans = spans.push({ line: line, count: count, file: plan.pieces[i].file,
+                         at: plan.pieces[i].at })
+    line = line + count
+    i += 1
+  }
+  return spans
+}
+
+// The file and line that `line` of the merged source was written at, as a
+// one-line span, from the spans of `link_line_map`. `file` is "" for a line
+// the map does not cover.
+pub fn link_origin(spans: List[LinkSpan], line: Int) -> LinkSpan {
+  var i = 0
+  while (i < spans.length()) {
+    if ((spans[i].line <= line) && (line < spans[i].line + spans[i].count)) {
+      return { line: line, count: 1, file: spans[i].file,
+               at: spans[i].at + line - spans[i].line }
+    }
+    i += 1
+  }
+  return { line: line, count: 0, file: "", at: 0 }
 }
 
 // ---------------------------------------------------------------- tests
@@ -974,8 +1526,14 @@ fn lk_main(body: Str) -> Str {
   return "use \"./lib.rvl\" { bump, Item }".concat(lk_nl()).concat(body).concat(lk_nl())
 }
 
+// The link of `main` beside the library above.
+fn lk_try(main: Str) -> Str {
+  return link_sources("/p/main.rvl", ["/p/main.rvl", "/p/lib.rvl"], [main, lk_lib()])
+}
+
 test "a module text is cut into declarations that cover it" {
-  let m = lk_scan("/p/lib.rvl", lk_lib())
+  let none: List[Str] = []
+  let m = lk_scan("/p/lib.rvl", lk_lib(), none, none)
   assert m.items.length() == 3
   assert m.items[0].kind == "type"
   assert m.items[0].public
@@ -986,25 +1544,28 @@ test "a module text is cut into declarations that cover it" {
 }
 
 test "an extern is named past its class" {
-  let m = lk_scan("/p/x.rvl", "pub extern emission[kv.memory] fn put(k: Str) -> Int = @py { return 1 }")
+  let none: List[Str] = []
+  let m = lk_scan("/p/x.rvl", "pub extern emission[kv.memory] fn put(k: Str) -> Int = @py { return 1 }", none, none)
   assert m.items.length() == 1
   assert m.items[0].kind == "extern"
   assert m.items[0].name == "put"
-  let g = lk_scan("/p/x.rvl", "extern witnessed[store] fn get[T](k: Str) -> Opt[T] = @py { return None }")
+  let g = lk_scan("/p/x.rvl", "extern witnessed[store] fn get[T](k: Str) -> Opt[T] = @py { return None }", none, none)
   assert g.items[0].name == "get"
   assert !g.items[0].public
 }
 
-test "paths resolve beside the importer, then by search path spelling" {
+test "a use resolves beside the importer, then under a search base, never by its tail" {
+  let none: List[Str] = []
   assert lk_join("/a/b", "../c/./d.rvl") == "/a/c/d.rvl"
-  assert lk_resolve("/a/b/m.rvl", "./lib.rvl", ["/a/b/m.rvl", "/a/b/lib.rvl"]) == 1
-  assert lk_resolve("/a/b/m.rvl", "stdlib/json.rvl", ["/a/b/m.rvl", "/r/stdlib/json.rvl"]) == 1
-  assert lk_resolve("/a/b/m.rvl", "json.rvl", ["/a/b/m.rvl", "/r/stdlib/xjson.rvl"]) == 0 - 1
+  assert lk_resolve("/a/b/m.rvl", "./lib.rvl", ["/a/b/m.rvl", "/a/b/lib.rvl"], none) == 1
+  assert lk_resolve("/a/b/m.rvl", "stdlib/json.rvl", ["/a/b/m.rvl", "/r/stdlib/json.rvl"], ["/r"]) == 1
+  assert lk_resolve("/a/b/m.rvl", "stdlib/json.rvl", ["/a/b/m.rvl", "/r/stdlib/json.rvl"], none) == 0 - 1
+  assert lk_resolve("/a/m.rvl", "./lib.rvl", ["/a/m.rvl", "/a/sub/lib.rvl"], ["/r"]) == 0 - 1
+  assert lk_resolve("/a/m.rvl", "lib.rvl", ["/a/m.rvl", "/a/sub/lib.rvl"], ["/r"]) == 0 - 1
 }
 
 test "a used module follows the root without its use line" {
-  let main = lk_main("fn twice(i: Item) -> Item { return bump(bump(i)) }")
-  let out = link_sources("/p/main.rvl", ["/p/main.rvl", "/p/lib.rvl"], [main, lk_lib()])
+  let out = lk_try(lk_main("fn twice(i: Item) -> Item { return bump(bump(i)) }"))
   assert out.indexOf("use ") == 0 - 1
   assert out.indexOf("fn twice") < out.indexOf("fn helper")
   assert out.indexOf("pub fn bump") > 0
@@ -1012,17 +1573,40 @@ test "a used module follows the root without its use line" {
 }
 
 test "a name two modules declare refuses by name" {
-  let main = lk_main("fn helper(x: Int) -> Int { return x }")
-  let out = link_sources("/p/main.rvl", ["/p/main.rvl", "/p/lib.rvl"], [main, lk_lib()])
+  let out = lk_try(lk_main("fn helper(x: Int) -> Int { return x }"))
   assert lk_is_refusal(out)
   assert out.indexOf("`helper` is declared by `/p/main.rvl` and by `/p/lib.rvl`") > 0
 }
 
 test "a call of a function that is not imported refuses" {
-  let main = lk_main("fn sneak(x: Int) -> Int { return helper(x) }")
-  let out = link_sources("/p/main.rvl", ["/p/main.rvl", "/p/lib.rvl"], [main, lk_lib()])
+  let out = lk_try(lk_main("fn sneak(x: Int) -> Int { return helper(x) }"))
   assert lk_is_refusal(out)
-  assert out.indexOf("`helper` of `/p/lib.rvl` is called in `/p/main.rvl`") > 0
+  assert out.indexOf("`helper` of `/p/lib.rvl` is used in `/p/main.rvl`") > 0
+}
+
+test "a function read as a value, or written in a hole of a string, refuses like a call" {
+  let used = "`helper` of `/p/lib.rvl` is used in `/p/main.rvl`"
+  assert lk_try(lk_main("fn pick() -> (Int) -> Int { return helper }")).indexOf(used) > 0
+  assert lk_try(lk_main("fn f(x: Int) -> Int { let g = helper return g(x) }")).indexOf(used) > 0
+  assert lk_try(lk_main("fn s(x: Int) -> Str { return `v=${helper(x)}` }")).indexOf(used) > 0
+  assert lk_try(lk_main("fn s(x: Int) -> Str { return `a|b ${1 + helper(x)} %` }")).indexOf(used) > 0
+  assert !lk_is_refusal(lk_try(lk_main("fn s(x: Int) -> Str { return `helper(${x})` }")))
+}
+
+test "a local binding hides a function of another module inside its scope" {
+  assert !lk_is_refusal(lk_try(lk_main("fn run(helper: Int, x: Int) -> Int { return helper + x }")))
+  assert !lk_is_refusal(lk_try(lk_main("fn run(helper: (Int) -> Int, x: Int) -> Int { return helper(x) }")))
+  assert !lk_is_refusal(lk_try(lk_main("fn run(helper: (Int) -> Int, x: Int) -> Str { return `${helper(x)}` }")))
+  assert !lk_is_refusal(lk_try(lk_main("fn run(xs: List[Int]) -> Int { for (helper of xs) { return helper } return 0 }")))
+  assert !lk_is_refusal(lk_try(lk_main("fn f(x: Int) -> Int { let helper = x + 1 return helper }")))
+  assert !lk_is_refusal(lk_try(lk_main("fn f(xs: List[Int]) -> Int { let [helper, ...rest] = xs return helper }")))
+  assert !lk_is_refusal(lk_try(lk_main("fn s(helper: Int) -> Str { return `v=${helper}` }")))
+  assert !lk_is_refusal(lk_try(lk_main("fn f(i: Item) -> Int { return i.helper + { helper: 1 }.helper }")))
+  // the binding's own initialiser is outside its scope
+  assert lk_is_refusal(lk_try(lk_main("fn f(x: Int) -> Int { let helper = helper(x) return helper }")))
+  // and so is what follows the block it was made in
+  assert lk_is_refusal(lk_try(lk_main("fn f(x: Int) -> Int { if (x > 0) { let helper = 1 } return helper(x) }")))
+  assert lk_is_refusal(lk_try(lk_main("fn f(x: Int) -> Int { if (x > 0) { let helper = 1 } let g = helper return 1 }")))
 }
 
 test "a private import, a missing module and a cycle refuse" {
@@ -1031,6 +1615,8 @@ test "a private import, a missing module and a cycle refuse" {
   assert a.indexOf("`helper` is module-private in `/p/lib.rvl`") > 0
   let b = link_sources("/p/main.rvl", ["/p/main.rvl"], [private])
   assert b.indexOf("cannot find imported module `./lib.rvl`") > 0
+  let elsewhere = link_sources("/p/main.rvl", ["/p/main.rvl", "/p/sub/lib.rvl"], [private, lk_lib()])
+  assert elsewhere.indexOf("cannot find imported module `./lib.rvl`") > 0
   let back = "use \"./main.rvl\" { f }".concat(lk_nl()).concat("pub fn g() -> Int { return 1 }")
   let fwd = "use \"./lib.rvl\" { g }".concat(lk_nl()).concat("pub fn f() -> Int { return g() }")
   let c = link_sources("/p/main.rvl", ["/p/main.rvl", "/p/lib.rvl"], [fwd, back])
@@ -1056,4 +1642,40 @@ test "an alias import refuses" {
   let main = "use \"./lib.rvl\" as lib".concat(lk_nl())
   let out = link_sources("/p/main.rvl", ["/p/main.rvl", "/p/lib.rvl"], [main, lk_lib()])
   assert out.indexOf("imports by alias") > 0
+}
+
+test "a variant case another module declares refuses by name" {
+  let lib = "pub type Tok = Circle(Int) | Dot".concat(lk_nl())
+    .concat("pub fn n(t: Tok) -> Int { return 1 }").concat(lk_nl())
+  let use_n = "use \"./lib.rvl\" { n }".concat(lk_nl())
+  let again = link_sources("/p/main.rvl", ["/p/main.rvl", "/p/lib.rvl"],
+    [use_n.concat("type Shape = Circle(Str) | Sq").concat(lk_nl()), lib])
+  assert again.indexOf("`Circle` is a variant case in `/p/lib.rvl` and is declared again in `/p/main.rvl`") > 0
+  let as_type = link_sources("/p/main.rvl", ["/p/main.rvl", "/p/lib.rvl"],
+    [use_n.concat("type Dot = { x: Int }").concat(lk_nl()), lib])
+  assert as_type.indexOf("`Dot` is a variant case in `/p/lib.rvl`") > 0
+  let alias = link_sources("/p/main.rvl", ["/p/main.rvl", "/p/lib.rvl"],
+    [use_n.concat("type Mine = { x: Int }").concat(lk_nl()), lib])
+  assert !lk_is_refusal(alias)
+}
+
+test "the line map carries a merged line back to its file" {
+  let none: List[Str] = []
+  let main = lk_main("fn twice(i: Item) -> Item { return bump(bump(i)) }")
+  let paths = ["/p/main.rvl", "/p/lib.rvl"]
+  let spans = link_line_map("/p/main.rvl", paths, [main, lk_lib()], none)
+  assert spans.length() == 2
+  assert spans[0].file == "/p/main.rvl"
+  assert spans[0].line == 1
+  assert spans[1].file == "/p/lib.rvl"
+  assert spans[1].at == 1
+  let merged = link_sources("/p/main.rvl", paths, [main, lk_lib()]).split(lk_nl())
+  let at = spans[1].line + 1
+  assert merged[at - 1] == "fn helper(x: Int) -> Int { return x + 1 }"
+  let origin = link_origin(spans, at)
+  assert origin.file == "/p/lib.rvl"
+  assert origin.at == 2
+  assert link_origin(spans, 2).file == "/p/main.rvl"
+  assert link_origin(spans, 2).at == 2
+  assert link_origin(spans, 999).file == ""
 }
