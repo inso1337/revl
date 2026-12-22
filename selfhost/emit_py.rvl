@@ -146,9 +146,55 @@ use "./emit_py_core.rvl" {
   chain_text, dr_word_char, expr, field_read, interp_is_float, is_checked_div,
   is_checked_form, is_some_var, is_trivial_node, list_index, mangle_with,
   match_expr, match_folds, opt_binder, opt_reader, opt_temp, py_bin_op,
-  py_mangle, py_render_builtin, py_repr
+  py_mangle, py_render_builtin, py_repr, py_codec_call
 }
 use "./emit_shared.rvl" { is_addsubmul, node_kind, node_op, node_operands }
+use "./emit_codec.rvl" { codec_order, codec_stamp, codec_types_in, codec_uses }
+
+// issue #3611: the arguments `_codec_call` writes after the value: the type,
+// the record/variant table it reaches and each variant's case classes, each
+// in Python `repr` form exactly as the reference's `{table!r}` renders them.
+fn py_codec_spec(spec: Any) -> Str {
+  if (value_str(value_field(spec, "kind")) == "record") {
+    let fields = value_field(spec, "fields")
+    return "{'kind': 'record', 'fields': ".concat(value_is_object(fields) ? py_repr(fields) : "{}").concat("}")
+  }
+  var cases: List[Str] = []
+  for (c of value_list(value_field(spec, "cases"))) {
+    cases = cases.push("{'name': ".concat(py_repr(value_field(c, "name"))).concat(", 'payload': ")
+      .concat(py_repr(value_field(c, "payload"))).concat("}"))
+  }
+  return "{'kind': 'variant', 'cases': [".concat(cases.join(", ")).concat("]}")
+}
+
+fn py_codec_args(t: Str, types: Any) -> Str {
+  var table: List[Str] = []
+  var ctors: List[Str] = []
+  for (name of codec_order(t, types, [])) {
+    let spec = value_field(types, name)
+    table = table.push(py_repr(name).concat(": ").concat(py_codec_spec(spec)))
+    if (value_str(value_field(spec, "kind")) == "variant") {
+      var cs: List[Str] = []
+      for (c of value_list(value_field(spec, "cases"))) {
+        let cn = value_str(value_field(c, "name"))
+        cs = cs.push(py_repr(cn).concat(": ").concat(cn))
+      }
+      ctors = ctors.push(py_repr(name).concat(": {").concat(cs.join(", ")).concat("}"))
+    }
+  }
+  return py_repr(t).concat(", {").concat(table.join(", ")).concat("}, {")
+    .concat(ctors.join(", ")).concat("}")
+}
+
+// The document with every `decode`/`encode` node stamped; a document with
+// neither is returned as it came.
+fn py_codec_doc(ir: Any) -> Any {
+  let ts = codec_types_in(ir, [])
+  if (ts.length() == 0) { return ir }
+  var stamps: Map[Str, Str] = Map.empty()
+  for (t of ts) { stamps = stamps.set(t, py_codec_args(t, value_field(ir, "types"))) }
+  return codec_stamp(ir, stamps)
+}
 
 // Lower-case hex SHA-256 of the UTF-8 bytes of `text` (`grammar_digest`).
 extern pure fn sha256_hex(text: Str) -> Str = @py {
@@ -545,6 +591,20 @@ fn uses_builtin_method(n: Any, name: Str) -> Bool {
   return false
 }
 
+// `_scan_uses`: an `indexOf(v, from)` (two arguments, issue #3512) pulls in
+// the clamping helper too.
+fn uses_index_from(n: Any) -> Bool {
+  let k = node_kind(n)
+  if ((k == "builtin" || k == "optcall") && value_str(value_field(n, "method")) == "indexOf"
+      && value_list(value_field(n, "args")).length() == 2) {
+    return true
+  }
+  for (c of value_children(n)) {
+    if (uses_index_from(c)) { return true }
+  }
+  return false
+}
+
 // issue #3426: does the IR add two Str with `+` (annotated `operands: "Str"`,
 // or unannotated — the only unannotated `+` the checker admits is Str-on-Str)?
 // The reference's `_scan_uses` `str_plus` flag; such a `+` renders `_revl_add`.
@@ -926,13 +986,17 @@ fn assert_head(node: Any, text: Str) -> Str {
   if (file != "" && line != 0) { where = `${file}:${line}` }
   else if (file != "") { where = file }
   else if (line != 0) { where = `line ${line}` }
-  if (where == "") { return `assert ${text}` }
-  return `${where}: assert ${text}`
+  // issue #3513: a step split out of a `&&` chain names its own operand
+  let operand = value_str(value_field_or(node, "operand", ""))
+  let tail = operand == "" ? "" : newline().concat("  failed: ").concat(operand)
+  if (where == "") { return `assert ${text}${tail}` }
+  return `${where}: assert ${text}${tail}`
 }
 
 // -------------------------------------------------------------- statements
 // `_emit_assert`: bind each side of a comparison once and report both values.
-fn emit_assert(node: Any, indent: Int) -> List[Str] {
+// `prefix` goes before the head (the lifecycle driver's `lifecycle test ...: `).
+fn emit_assert(node: Any, indent: Int, prefix: Str) -> List[Str] {
   var out = []
   // the assert STEP carries `expr` plus the `file`/`line`/`source` stamp
   // (issue #3499: when present, the failure shows `file:line: assert <revl
@@ -946,14 +1010,14 @@ fn emit_assert(node: Any, indent: Int) -> List[Str] {
     out = out.push(line(indent, `_revl_rhs = ${right}`))
     var source = value_str(value_field_or(node, "source", ""))
     if (source == "") { source = `${left} ${pop} ${right}` }
-    let shown = py_repr(assert_head(node, source))
+    let shown = py_repr(prefix.concat(assert_head(node, source)))
     out = out.push(line(indent, `assert _revl_lhs ${pop} _revl_rhs, ${shown} + '\\n  left  = ' + repr(_revl_lhs) + '\\n  right = ' + repr(_revl_rhs)`))
     return out
   }
   let rendered = expr(ex)
   var source = value_str(value_field_or(node, "source", ""))
   if (source == "") { source = rendered }
-  out = out.push(line(indent, `assert ${rendered}, ${py_repr(assert_head(node, source))}`))
+  out = out.push(line(indent, `assert ${rendered}, ${py_repr(prefix.concat(assert_head(node, source)))}`))
   return out
 }
 
@@ -1075,7 +1139,7 @@ fn fn_stmt(node: Any, indent: Int) -> List[Str] {
     return out
   }
   if (step == "assert") {
-    return emit_assert(node, indent)
+    return emit_assert(node, indent, "")
   }
   // item 379 / 391: bare loop control -> the host keyword (frame-neutral).
   if (step == "break") {
@@ -1168,7 +1232,7 @@ fn dr_scan(node: Any, name: Str) -> DrScan {
     // An assert's diagnostic provenance is presentation text, not a value the
     // body reads: the author's `f['x']` spelling must not make every `f` field
     // read look direct (issue #3499, matching the reference's skip).
-    if (st == "assert" && (k == "source" || k == "file")) { continue }
+    if (st == "assert" && (k == "source" || k == "operand" || k == "file")) { continue }
     let v = value_field(node, k)
     if (value_kind(v) == "str" && value_str(v) == name) {
       if (k == "name" && (nk == "var" || nk == "field")) { continue }
@@ -1236,7 +1300,7 @@ fn dr_count(node: Any, counts: Map[Str, Any]) -> Map[Str, Any] {
     for (k of value_keys(node)) {
       // The assert provenance is presentation, not a reference the body makes
       // (issue #3499; the reference skips the same keys).
-      if (st == "assert" && (k == "source" || k == "file")) { continue }
+      if (st == "assert" && (k == "source" || k == "operand" || k == "file")) { continue }
       out = dr_tally(k, out, 1)
       out = dr_count(value_field(node, k), out)
     }
@@ -1893,6 +1957,19 @@ fn index_of_block() -> List[Str] {
   return o
 }
 
+// `indexOf(v, from)` (issue #3512): `from` clamps into [0, len(v)].
+fn index_from_block() -> List[Str] {
+  var o = []
+  o = o.push("def _revl_index_from(v, n, f):")
+  o = o.push("    \"\"\"First index of `n` at or after `f`, -1 when absent. `f` clamps into [0, len(v)], so an empty needle answers the clamped index.\"\"\"")
+  o = o.push("    f = min(max(f, 0), len(v))")
+  o = o.push("    if isinstance(v, str):")
+  o = o.push("        return v.find(n, f)")
+  o = o.push("    return next((i for i in range(f, len(v)) if v[i] == n), -1)")
+  o = o.push("")
+  return o
+}
+
 // Int.to_char (issue #2285): total, "" outside the Unicode scalar values.
 fn to_char_block() -> List[Str] {
   var o = []
@@ -2481,6 +2558,9 @@ fn cexpr(node: Any) -> Str {
   }
   if (kind == "adt") {
     return `${value_str(value_field(node, "case"))}(${ccommajoin(value_list(value_field(node, "args")))})`
+  }
+  if (kind == "decode" || kind == "encode") {
+    return py_codec_call(kind, cexpr(value_field(node, "value")), node)
   }
   if (kind == "maplit") { return "{}" }
   if (kind == "optfield") {
@@ -4799,9 +4879,7 @@ fn lifecycle_step(st: Any, indent: Int, where: Str) -> List[Str] {
   if (kind == "assert_no_residue") {
     return [line(indent, `_revl_no_residue(_revl_root, _revl_baseline, _revl_events, ${py_repr(where)})`)]
   }
-  if (kind == "assert") {
-    return [line(indent, `assert ${expr(value_field(st, "expr"))}, ${py_repr(where.concat(": assertion failed"))}`)]
-  }
+  if (kind == "assert") { return emit_assert(st, indent, where.concat(": ")) }
   return [line(indent, `<<UNSUPPORTED-LIFECYCLE-STEP:${kind}>>`)]
 }
 
@@ -4984,7 +5062,7 @@ fn host_key_collision_markers(ir: Any) -> List[Str] {
 }
 
 pub fn emit_py_src(source_ir: Any) -> Str {
-  let ir = inline_pure_fns(source_ir)
+  let ir = py_codec_doc(inline_pure_fns(source_ir))
   var out = []
   let ver = value_int(value_opt(ir, "ir_version") ?? 1)
   out = out.push(`"""Generated by the revl cordis-py backend (ir_version ${ver}) — do not edit.`)
@@ -5098,6 +5176,9 @@ pub fn emit_py_src(source_ir: Any) -> Str {
   if (validates) { imports = imports.push("validate_response as _revl_validate") }
   if (need_estop_gated) { imports = imports.push("estop_gated as _revl_estop_gated") }
   if (need_declared_crossing) { imports = imports.push("declared_crossing as _revl_declared_crossing") }
+  // issue #3611: `decode`/`encode` call the runtime codec
+  if (codec_uses(ir, "decode")) { imports = imports.push("decode_value as _revl_decode_value") }
+  if (codec_uses(ir, "encode")) { imports = imports.push("encode_value as _revl_encode_value") }
   // issue #1932: the built-in `Result` cases are DEFINED in the shared runtime
   // and imported, never written into the module (the reference moved
   // `_emit_builtin_result`'s two classes here). A per-module `class Ok` is a
@@ -5159,6 +5240,7 @@ pub fn emit_py_src(source_ir: Any) -> Str {
   if (uses_builtin_method(ir, "div_euclid")) { out = out.concat(div_euclid_block()) }
   if (uses_builtin_method(ir, "to_char")) { out = out.concat(to_char_block()) }
   if (uses_builtin_method(ir, "indexOf")) { out = out.concat(index_of_block()) }
+  if (uses_index_from(ir)) { out = out.concat(index_from_block()) }
   if (uses_builtin_method(ir, "split")) { out = out.concat(split_block()) }
   // issue #3426: the in-module bound-checked builders, in the reference's
   // order (checkers first, then one block per growing operation, each emitted

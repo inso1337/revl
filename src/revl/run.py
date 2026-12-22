@@ -3371,6 +3371,14 @@ class _Driver:
             ("inverse residue", not self._compensation_residue,
              f"{len(self._compensation_residue)} inverse failure(s) recorded"),
         ]
+        # issue #3511: a child process group `stdlib/shell.rvl`'s table had to
+        # kill at its close (the leader still running, or reaped with members
+        # of its group alive) is residue. The close already killed it; this
+        # names it. Absent when no command ran, so the checks are unchanged.
+        from .stdlib_hosts import take_child_residue  # noqa: PLC0415
+        children = take_child_residue()
+        if children:
+            checks.append(("children", False, "; ".join(line for _, line in children)))
         if getattr(self, "_model_hosts", None):
             # item 515 S2: every loaded model member unloaded once, and the
             # server no longer reports it loaded
