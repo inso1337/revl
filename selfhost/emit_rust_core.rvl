@@ -1461,18 +1461,13 @@ pub fn render_call_to(node: Any, ctx: RsCtx, expected: Str) -> Str {
   var callee = render_expr(callee_node, ctx)
   if (!is_atomic(ckind)) { callee = `(${callee})` }
   // issue #2907: a call to a `pub` function with a borrowing internal function
-  // goes to that one; a local of the same name keeps the owned call.
+  // goes to that one (admission rejects a local named like a module function)
   let inner = pub_inner_ident(callee_name, ctx)
-  let shadowed = inner != "" && ctx.vt.has(callee_name)
-  if (inner != "" && !shadowed) { callee = inner }
+  if (inner != "") { callee = inner }
   var bv = []
   var i = 0
   while (i < arg_nodes.length()) {
-    if (shadowed) {
-      bv = bv.push(by_value_arg(arg_nodes[i], arg_exprs[i], ctx))
-    } else {
-      bv = bv.push(call_arg(callee_name, i, arg_nodes[i], arg_exprs[i], ctx))
-    }
+    bv = bv.push(call_arg(callee_name, i, arg_nodes[i], arg_exprs[i], ctx))
     i = i + 1
   }
   // issue #2545: a return-only type parameter is written at the call

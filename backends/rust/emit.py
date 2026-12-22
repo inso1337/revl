@@ -1487,8 +1487,9 @@ def _pub_inner_ident(name: str) -> str:
     """The borrowing internal function behind the `pub` function `name` (issue
     #2907). `_ident` appends `_` to every user value name in the `revl_`
     namespace, so a `revl_..` name that does not end in `_` is the emitter's
-    alone: this one cannot capture a user function, parameter or local. It is
-    built from the source name, which is injective, not from the mangled one."""
+    alone: this one cannot capture a user function, parameter or local, and
+    `_emit_v3_tests` takes it before naming a `#[test] fn`. It is built from
+    the source name, which is injective, not from the mangled one."""
     _ident(name, "function name")
     return f"revl_{name}_borrowed"
 
@@ -8031,12 +8032,11 @@ def _render_expr(node: dict, ctx: _V3Ctx, rename: dict[str, str] | None = None,
                     _by_value_arg(a, r, ctx)
                     for a, r in zip(arg_nodes, arg_exprs)])
             # issue #2907: a call to a `pub` function that has a borrowing
-            # internal function goes to that one. A local of the same name (a
-            # callback parameter) is not the function: it keeps the owned call.
+            # internal function goes to that one. No local can shadow it here:
+            # admission rejects calling a binding named like a module function.
             inner_callee = (ctx.fn_pub_inner.get(callee_name)
                             if callee_name else None)
-            shadowed = inner_callee is not None and callee_name in ctx.var_types
-            if inner_callee is not None and not shadowed:
+            if inner_callee is not None:
                 callee = inner_callee
             else:
                 callee = _render_expr(callee_node, ctx, rename)
@@ -8049,8 +8049,6 @@ def _render_expr(node: dict, ctx: _V3Ctx, rename: dict[str, str] | None = None,
             # a clone (item 282), so its whole string is never copied at the call.
             borrow = ctx.fn_borrow.get(callee_name, frozenset())
             list_borrow = ctx.fn_list_borrow.get(callee_name, frozenset())
-            if shadowed:
-                borrow = list_borrow = frozenset()
             # Declared parameter surface types, so a concrete scalar reaching an
             # `Any`/`Value` slot is boxed (`_coerce_any_arg`). A borrowed `&str`
             # slot (item 282) is never an `Any` slot, so the two never overlap.
@@ -10217,6 +10215,9 @@ def _emit_v3_tests(tests: list, types: dict, functions: list, externs: list,
     used |= {
         _ident(ext.get("name"), "extern name") for ext in externs or []
     }
+    # issue #2907: the borrowing function behind a `pub` wrapper is a bare
+    # `fn` in the same namespace, so its name is taken too
+    used |= set(ctx.fn_pub_inner.values())
     for test in tests:
         if test.get("lifecycle"):
             # lifecycle tests are emitted by _emit_v3_lifecycle_tests — their

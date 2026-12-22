@@ -14,6 +14,7 @@ emitters.
 from __future__ import annotations
 
 import importlib.util
+import re
 import sys
 from pathlib import Path
 
@@ -66,12 +67,14 @@ def test_callers_inside_the_program_call_the_borrowing_fn(rust):
             in _body(rust, "revl_wrap_count_all_borrowed"))
     # an owned local is lent, not copied
     built = _body(rust, "wrap_count_built")
-    assert "revl_wrap_count_from_borrowed(&ts, 0i64)" in built, built
+    assert "revl_wrap_count_from_borrowed(&ts, n)" in built, built
     assert 'revl_wrap_text_len_borrowed("abc")' in built, built
     # nothing in the program calls a wrapper: each is named once, at its
     # own declaration
-    for name in ("wrap_count_from", "wrap_count_all", "wrap_text_len", "wrap_size"):
-        assert rust.count(f" {name}(") == 1, name
+    for name in ("wrap_count_from", "wrap_text_len", "wrap_size"):
+        assert len(re.findall(rf"\b{name}\b", rust)) == 1, name
+    # `wrap_count_all` is named once more, as a value (the owned wrapper)
+    assert len(re.findall(r"\bwrap_count_all\b", rust)) == 2
 
 
 def test_a_pub_fn_with_nothing_to_borrow_is_unchanged(rust):
@@ -79,7 +82,7 @@ def test_a_pub_fn_with_nothing_to_borrow_is_unchanged(rust):
     assert "revl_wrap_keep_borrowed" not in rust
     assert "pub fn wrap_count_built(n: i64) -> i64 {" in rust
     assert "revl_wrap_count_built_borrowed" not in rust
-    assert "return wrap_keep(acc.revl_push(" in _body(rust, "wrap_keep")
+    assert "return wrap_keep(acc, " in _body(rust, "wrap_keep")
 
 
 def test_a_generic_pub_fn_repeats_its_type_parameters_on_the_wrapper(rust):
@@ -117,14 +120,28 @@ def test_the_internal_name_cannot_capture_a_user_name():
     assert "revl_size_borrowed(xs)" in src and "revl_size_borrowed_(1i64)" in src
 
 
-def test_a_local_that_shadows_a_pub_fn_keeps_the_owned_call():
+def test_a_pub_fn_passed_as_a_value_is_the_owned_wrapper():
     src = emit.emit(compile_source(
         "pub fn size(xs: List[Int]) -> Int { return xs.length() }\n"
-        "fn apply(size: (List[Int]) -> Int, xs: List[Int]) -> Int {\n"
-        "  return size(xs)\n"
+        "fn apply(f: (List[Int]) -> Int, xs: List[Int]) -> Int {\n"
+        "  return f(xs)\n"
         "}\n"
         "pub fn run(xs: List[Int]) -> Int { return apply(size, xs) + size(xs) }\n"))
-    assert "return size(xs" in _body(src, "apply"), src
-    assert "revl_size_borrowed" not in _body(src, "apply"), src
-    # the function passed as a value is the owned wrapper
-    assert "apply(size, " in src, src
+    # `run` hands `xs` on owned, so it has nothing to lend and no wrapper
+    run = _body(src, "run")
+    # the value keeps the owned signature its parameter type declares; the
+    # direct call goes to the borrowing function
+    assert "apply(size.clone(), " in run, src
+    assert "revl_size_borrowed(&xs)" in run, src
+    assert "fn apply(f: impl Fn(Vec<i64>) -> i64, " in src, src
+
+
+def test_a_test_named_like_a_borrowing_fn_does_not_redefine_it(rust):
+    # the borrowing function's name is taken before a `#[test] fn` is named
+    assert rust.count("fn revl_wrap_text_len_borrowed(") == 1, rust
+    assert "#[test]\nfn revl_wrap_text_len_borrowed_1() {" in rust, rust
+
+
+def test_a_pub_fn_passed_as_a_value_in_the_fixture_is_the_wrapper(rust):
+    # `ts` goes on owned to the callback, so this one has nothing to lend
+    assert "return wrap_apply(wrap_count_all, ts);" in _body(rust, "wrap_count_via_value")

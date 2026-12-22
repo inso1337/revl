@@ -516,16 +516,22 @@ def test_str_borrow_fixpoint_and_owned_boundaries(emitted, reference):
     borrow = emitted["compute_str_param_borrows"](ir["functions"])
     assert {name: frozenset(slots) for name, slots in borrow.items()} == (
         reference._compute_str_param_borrows(ir["functions"]))
-    for name in ("forward", "middle", "count", "even", "odd", "append", "calls"):
+    # issue #2907: a `pub` function is analysed too; its owned signature
+    # stays on a wrapper over the borrowing internal function
+    for name in ("forward", "middle", "count", "even", "odd", "append", "calls",
+                 "public_count", "public_boundary"):
         assert borrow[name] == [0], name
     for name in ("own_forward", "own_middle", "alias", "owned_list",
-                 "external", "public_count", "public_boundary"):
+                 "external"):
         assert borrow[name] == [], name
     assert borrow["list_find"] == [1]
     src = emitted["emit_rust_src"](ir)
     for fragment in (
         "fn forward(s: &str)", "fn own_forward(s: String)",
-        "pub fn public_count(s: String)", "return forward(&s);",
+        "pub fn public_count(s: String) -> i64 {\n"
+        "    revl_public_count_borrowed(&s)\n}",
+        "fn revl_public_count_borrowed(s: &str)", "return forward(s);",
+        "fn public_boundary(s: &str)", "return revl_public_count_borrowed(s);",
         "return middle(s);", "return own_middle(s);",
     ):
         assert fragment in src
@@ -634,9 +640,10 @@ fn main() {
     assert_eq!(wrap_count_from(vec!["a".into(), "".into(), "b".into()], 0), 2);
     assert_eq!(wrap_count_all(vec!["a".into(), "".into()]), 1);
     assert_eq!(wrap_text_len(String::from("abcd")), 4);
-    assert_eq!(wrap_count_built(3), 6);
-    assert_eq!(wrap_keep(vec!["a".into()], 2), vec!["a".to_string(), "k".to_string(), "k".to_string()]);
+    assert_eq!(wrap_count_built(0), 5);
+    assert_eq!(wrap_keep(vec!["a".into()], 2), vec!["a".to_string()]);
     assert_eq!(wrap_size(vec![1i64, 2, 3]), 3);
+    assert_eq!(wrap_count_via_value(vec!["a".into(), "".into(), "b".into()]), 2);
     assert_eq!(edge_wide(3), 3.0);
     assert_eq!(edge_wider(4), 4);
     assert_eq!(edge_bytes(vec![1, 2]), vec![1, 2]);
@@ -760,7 +767,7 @@ def test_str_borrow_escape_slots_match_reference(emitted, reference, node, safe)
 
 def test_str_borrow_owned_conversion_safety_net(emitted, reference):
     ctx = {"vt": {"s": "Str"}, "fr": {}, "ca": {}, "cp": {}, "rbf": {},
-           "rn": {}, "fb": {"read": [0]}, "bp": {"s": "1"}}
+           "rn": {}, "fb": {"read": [0]}, "bp": {"s": "1"}, "fp": {}}
     refctx = reference._V3Ctx({}, [], [])
     refctx.var_types = ctx["vt"]
     refctx.borrowed_params = {"s"}

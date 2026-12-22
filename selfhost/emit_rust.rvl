@@ -3785,6 +3785,16 @@ fn emit_v3_tests(tests: List[Any], functions: List[Any], externs: List[Any], fr:
   for (e of externs) { used = used.push(fn_ident(value_str(value_field(e, "name")))) }
   let borrow = compute_str_param_borrows(functions)
   let list_borrow = compute_list_param_borrows(functions)
+  // issue #2907: the borrowing function behind a `pub` wrapper is a bare `fn`
+  // in the same namespace, so its name is taken too
+  for (f of functions) {
+    let fname = value_str(value_field(f, "name"))
+    if (value_bool(value_field(f, "public"))
+        && ((borrow.lookup(fname) ?? []).length() > 0
+            || (list_borrow.lookup(fname) ?? []).length() > 0)) {
+      used = used.push(`revl_${fname}_borrowed`)
+    }
+  }
   // a generic call inside a test body binds its type parameters from the same
   // parameter table a function body uses (issue #2495); the test's own type
   // parameter list is empty, as the reference clears it per test

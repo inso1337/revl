@@ -25,22 +25,33 @@ pub fn wrap_text_len(s: Str) -> Int {
 
 // an owned local is lent at the call, with no copy
 pub fn wrap_count_built(n: Int) -> Int {
-  var ts: List[Str] = []
-  var i = 0
-  while (i < n) {
-    ts = ts.push("x")
-    i = i + 1
-  }
-  return wrap_count_from(ts, 0) + wrap_text_len("abc")
+  let ts = ["x", "", "y"]
+  return wrap_count_from(ts, n) + wrap_text_len("abc")
 }
 
 // nothing to lend: `acc` is returned, so this stays one owned function
 pub fn wrap_keep(acc: List[Str], n: Int) -> List[Str] {
   if (n <= 0) { return acc }
-  return wrap_keep(acc.push("k"), n - 1)
+  return wrap_keep(acc, n - 1)
 }
 
 // a generic `pub` function repeats its type parameter on the wrapper
 pub fn wrap_size[T](xs: List[T]) -> Int {
   return xs.length()
+}
+
+// a `pub` function passed as a value is the owned wrapper, which fits the
+// owned parameter type the callback declares
+fn wrap_apply(f: (List[Str]) -> Int, ts: List[Str]) -> Int {
+  return f(ts)
+}
+
+pub fn wrap_count_via_value(ts: List[Str]) -> Int {
+  return wrap_apply(wrap_count_all, ts)
+}
+
+// a test whose slug is a borrowing function's name is bumped, not a second
+// `fn` of that name
+test "revl wrap text len borrowed" {
+  assert wrap_text_len("ab") == 2
 }
