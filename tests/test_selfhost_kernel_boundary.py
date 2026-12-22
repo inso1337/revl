@@ -584,6 +584,9 @@ PATH_LISTS = [
     # refused: each names no tracked file
     ("form",), ("formal", "tools/score"), ("tools/score.py/",), ("missing.py",),
     ("formal", "formal3"), ("FORMAL",), ("formal/deep/b.lean/x",), ("",),
+    # refused on the segment boundary: a listed file starts with the path's
+    # characters and is neither the path nor under it
+    ("tools/score.py", "tools/score"), ("formal2", "form"),
 ]
 
 
@@ -614,7 +617,7 @@ class TestProtocolDigestOracle:
         verdicts = [(_reference_files(root, paths)[1] is None,
                      _port_files(native, root, paths)["ok"]) for paths in PATH_LISTS]
         assert [a for a, _ in verdicts] == [b for _, b in verdicts]
-        assert [a for a, _ in verdicts].count(False) == 8
+        assert [a for a, _ in verdicts].count(False) == 10
 
     def test_this_checkout_s_evaluator_listing(self, native):
         for paths in (ref.EVALUATOR_PATHS, ref.KERNEL_PATHS,
@@ -637,6 +640,35 @@ class TestProtocolDigestOracle:
         got = _port_files(native, outside, ("formal",))
         assert (got["ok"], got["kind"], got["message"], got["files"]) == (
             False, "RuntimeError", refusal[1], [])
+
+    @pytest.mark.parametrize("returncode", [-9, -15, -1, 1, 128, 255])
+    def test_a_listing_that_did_not_exit_zero_is_refused(
+            self, native, monkeypatch, returncode):
+        """Any non-zero exit refuses, whatever was printed. A listing ended by
+        a signal has a negative code and can leave a complete-looking stdout."""
+        stdout = b"formal/a.lean\0formal/deep/b.lean\0"
+        stderr = b" terminated \n"
+        ended = subprocess.CompletedProcess(["git"], returncode, stdout, stderr)
+        monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: ended)
+        want, refusal = _reference_files("/r", ("formal",))
+        monkeypatch.undo()
+        assert want is None and refusal[0] == "RuntimeError"
+        got = native["evaluator_files"]("/r", ["formal"], returncode,
+                                        stdout.decode("utf-8"),
+                                        stderr.decode("utf-8"))
+        assert (got["ok"], got["kind"], got["message"], got["files"]) == (
+            False, "RuntimeError", refusal[1], [])
+
+    def test_the_same_listing_is_read_when_it_exits_zero(self, native, monkeypatch):
+        stdout = b"formal/a.lean\0formal/deep/b.lean\0"
+        ended = subprocess.CompletedProcess(["git"], 0, stdout, b" terminated \n")
+        monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: ended)
+        want, refusal = _reference_files("/r", ("formal",))
+        monkeypatch.undo()
+        assert refusal is None
+        got = native["evaluator_files"]("/r", ["formal"], 0, stdout.decode("utf-8"),
+                                        " terminated \n")
+        assert (got["ok"], got["files"]) == (True, want)
 
     @pytest.mark.parametrize("stderr", [
         "", "fatal: x", "  fatal: x \n", "\n\t fatal\u00a0", "\u2003wide\u3000",
