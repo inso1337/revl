@@ -134,6 +134,9 @@ BENCH_DEPENDENT_TESTS = (
     # Issue #2755: reads the program family specs in bench/specs.json and
     # checks bench/run.py runs them unchanged.
     "tests/test_bench_declarations_2755.py",
+    # Issue #2755: checks bench/rescore.py's declaration column against the
+    # committed bench/results/mock-declarations corpus.
+    "tests/test_bench_rescore_declarations_2755.py",
     # Issue #2736: loads `bench/saga_defects/run.py` by path, checks the
     # corpus data and the refusal codes, and (in the slow lane) re-measures
     # every row against the committed table.
@@ -263,8 +266,12 @@ BENCH_DEPENDENT_TESTS = (
 # and checks every mapped test exists, so a new self-host file (or a renamed
 # oracle) cannot silently fall back to the unmapped FULL gate this rule replaced.
 SELFHOST_ORACLE_TESTS = {
+    "audit_bounds": ("tests/test_selfhost_audit_bounds.py",),
     "checker": ("tests/test_selfhost_checker.py",),
     "compile": ("tests/test_selfhost_compile.py",),
+    # The codec half of `decode`/`encode` emission (issue #3611), `use`d by
+    # emit_py.rvl and emit_ts.rvl; both oracles cover it.
+    "emit_codec": ("tests/test_selfhost_emit_py.py", "tests/test_selfhost_emit_ts.py"),
     "emit_go": ("tests/test_selfhost_emit_go.py",),
     # The Go emitter is split across files (issue #3098); one oracle covers all.
     "emit_go_comp": ("tests/test_selfhost_emit_go.py",),
@@ -285,6 +292,8 @@ SELFHOST_ORACLE_TESTS = {
     "emit_ts_core": ("tests/test_selfhost_emit_ts.py",),
     "emit_ts_temporal": ("tests/test_selfhost_emit_ts_temporal.py",),
     "emit_wasm": ("tests/test_selfhost_emit_wasm.py",),
+    # The canonical-ABI component target (backends/wasm/canonical.py's twin).
+    "emit_wasm_canonical": ("tests/test_selfhost_emit_wasm_canonical.py",),
     "lexer": ("tests/test_selfhost_lexer.py",),
     "link": ("tests/test_selfhost_link.py",),
     # tests/test_oracle_construct_reach.py rides with lower.rvl because the
@@ -297,7 +306,9 @@ SELFHOST_ORACLE_TESTS = {
     "lower": ("tests/test_selfhost_lower_ir.py",
               "tests/test_oracle_construct_reach.py"),
     "parser": ("tests/test_selfhost_parser.py",),
+    "schema": ("tests/test_selfhost_schema.py",),
     "types": ("tests/test_selfhost_types.py",),
+    "unit_cache": ("tests/test_selfhost_unit_cache.py",),
 }
 
 # The item-429 line-coverage gate re-runs on ANY self-host source change (it
