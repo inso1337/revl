@@ -3342,6 +3342,39 @@ def test_a_host_body_the_self_host_lexer_closes_elsewhere_is_refused(compile_rvl
     assert compile_rvl["compile_to"](text, "py").startswith("REFUSED|")
 
 
+# Issue #4091: braces and quotes inside host strings, regular expressions and
+# char literals. The reference skips them with each host language's trivia
+# rules (a ts regex is not trivia: its `"` opens a string to the end of the
+# line), and so does the self-host lexer since #4079, so the driver admits the
+# document and emits what the reference emits.
+_HOST_TRIVIA_BRACES = (
+    "extern pure fn close_count(s: Str) -> Int = @py {\n"
+    "    return s.count(\"}\")\n"
+    "}\n"
+    "  = @ts {\n"
+    "    const q = '\\'';\n"
+    "    return (s.match(/[{}\"]/g) || []).length + q.length - 1;\n"
+    "  }\n"
+    "  = @rs {\n"
+    "    let open = '{';\n"
+    "    s.chars().filter(|c| *c == open).count() as i64\n"
+    "  }\n"
+    "\n"
+    "fn twice(s: Str) -> Int { return close_count(s) * 2 }\n"
+)
+
+
+@pytest.mark.parametrize("tier", ("py", "ts", "rust"))
+def test_a_host_body_with_braces_in_host_trivia_compiles_as_the_reference(
+        compile_rvl, reference_emit, tmp_path, tier):
+    doc = tmp_path / "doc.rvl"
+    doc.write_text(_HOST_TRIVIA_BRACES, encoding="utf-8")
+    assert compile_rvl["rl_lex_refusal"](_HOST_TRIVIA_BRACES) == ""
+    want = reference_emit[tier](compile_files([str(doc)]))
+    got = compile_rvl["compile_to_at"](_HOST_TRIVIA_BRACES, tier, str(doc))
+    assert got == want
+
+
 # Issue #2396: where `expr_at` or `type_at` failed, the statement grammar left
 # the rest unread, and top-level `fn` and `test` bodies were not read by it at
 # all, so these forms the reference refuses were admitted and emitted.

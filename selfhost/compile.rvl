@@ -88,7 +88,7 @@
 
 // One line: the self-host program grammar reads a `use` by its first line.
 use "./lower.rvl" { admit_src, admit_ambient, lower_to_ir, lower_to_ir_refs, lower_to_ir_refs_at, parse_prog, parse_refusal }
-use "./lexer.rvl" { Token, lex_src, mk_tok }
+use "./lexer.rvl" { Token, host_body_end, lex_src, mk_tok }
 use "./emit_py.rvl" { emit_py_src }
 use "./emit_rust.rvl" { emit_rust_src }
 use "./emit_ts.rvl" { emit_ts_src }
@@ -1724,10 +1724,10 @@ fn rl_opaque_end(s: Str, i: Int) -> Int {
 }
 
 // Issue #2359: why `s` does not lex as the reference lexer reads it, or "".
-// The self-host lexer balances a host body on `"` strings alone, so a body
-// whose `'` string or block comment holds an unmatched brace (`@ts { … /'/g …
-// }`) closes where the reference's `_match_brace` does not, and the reference
-// reports an unterminated body. Each comment, string, template and host body
+// A body whose `'` string or block comment holds an unmatched brace (`@ts { …
+// /'/g … }`) is unterminated for the reference's `_match_brace`. Since #4079
+// the self-host lexer skips the same host trivia, so a body with braces in
+// host strings, regexes or comments closes where the reference closes it. Each comment, string, template and host body
 // is stepped over as `lex` steps over it, and the first that does not close,
 // or a host body the self-host lexer closes elsewhere, is refused on its line.
 fn rl_lex_refusal(s: Str) -> Str {
@@ -1740,9 +1740,10 @@ fn rl_lex_refusal(s: Str) -> Str {
       return "line ".concat(line.to_str())
         .concat(": an unterminated string, template or host body (the reference lexer reads it to the end of the text)")
     }
-    // a host body the self-host lexer would close at another brace than the
-    // reference does carries other host text, so it is refused, not emitted
-    if ((past > i + 1) && (s.slice(i, i + 1) == "@") && (ul_host_body_end(s, i) != past)) {
+    // a host body the self-host lexer (lexer.rvl `host_body_end`, issue
+    // #4091) would close at another brace than the reference does carries
+    // other host text, so it is refused, not emitted
+    if ((past > i + 1) && (s.slice(i, i + 1) == "@") && (host_body_end(s, i) != past)) {
       return "line ".concat(line.to_str())
         .concat(": a host body whose braces sit in host strings or comments the self-host lexer does not skip")
     }
