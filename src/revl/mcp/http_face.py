@@ -1882,10 +1882,10 @@ def serve_http(ir: dict, config: dict | None = None, *,
             # (its undo ran nowhere before) and the verdict is printed.
             # issue #3437: a stop is a teardown, so every `undo` runs and the
             # exit status says whether anything was left behind.
-            owned = (run_owner_loop is not None
-                     and getattr(session, "loaded", False))
-            clean = unload_served(session, label="revl serve --http")
-            if owned:
-                print("revl serve --http: torn down, noResidue="
-                      f"{str(clean).lower()}", file=sys.stderr)
+            clean = True
+            if getattr(session, "loaded", False):
+                clean = unload_served(session, label="revl serve --http")
+                if run_owner_loop is not None:
+                    print("revl serve --http: torn down, noResidue="
+                          f"{str(clean).lower()}", file=sys.stderr)
     return 0 if clean else 1

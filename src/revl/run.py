@@ -2955,7 +2955,7 @@ class _Driver:
         # service manager, a container runtime or a closed terminal stops it.
         # Armed before the banner: whatever signals on seeing it is heard.
         stop = asyncio.Event()
-        restore = _stop_on_signals(loop, stop, self._baseline_signals)
+        restore = _stop_on_signals(loop, stop, self._signal_prior)
         print("\n== live — call provided services (`:keys` to list, `:q` or Ctrl-D to quit) ==")
         if self.recorder is not None:
             print("   recording — `:timeline`, `:inspect k`, `:back k [!]`, "
@@ -3036,10 +3036,10 @@ class _Driver:
         paths = [Path(f).resolve() for f in files]
         loop = asyncio.get_running_loop()
         stop = asyncio.Event()
-        # issue #3445: the handlers the runtime installs for itself are folded
-        # into the signal baseline, so the teardown residue check catches only
-        # a handler a host body left behind, not these
-        restore = _stop_on_signals(loop, stop, self._baseline_signals)
+        # issue #3445: the handlers found in place when the runtime's own stop
+        # handlers go in are kept, so the teardown residue check still sees a
+        # handler a host body installed at load
+        restore = _stop_on_signals(loop, stop, self._signal_prior)
         print(f"\n== watching {', '.join(p.name for p in paths)} — edit a source; Ctrl-C to quit ==")
         seen = {p: p.stat().st_mtime_ns for p in paths if p.exists()}
         # issue #3440: the watched composition is held live, so the timer
@@ -3117,21 +3117,31 @@ class _Driver:
         as residue at teardown.
         """
         self._baseline_signals = _signal_handlers()
+        # the handlers `_stop_on_signals` found in place and will put back
+        self._signal_prior = {}
 
     def _restore_signal_handlers(self) -> dict[int, object]:
         """Restore the process signal handlers a host body replaced (#3445).
 
         Returns the signals whose handler differed from the boot baseline,
         mapped to the baseline handler each was restored to, so the residue
-        proof can name them. Handlers the runtime itself installed after the
-        boot snapshot (watch mode's SIGINT) are folded into the baseline where
-        they are installed, so only a component's leftover is caught here.
+        proof can name them. A signal the runtime's own stop handler holds
+        (`_stop_on_signals`, issue #3437) is judged by the handler that was in
+        place when the stop handler went in: a host body's handler there is
+        residue, and the baseline, not that handler, is what the stop
+        handler's restore puts back.
         """
         baseline = self._baseline_signals
         if baseline is None:  # not the main thread: nothing to restore
             return {}
+        prior = getattr(self, "_signal_prior", None) or {}
         changed: dict[int, object] = {}
         for sig, handler in baseline.items():
+            if sig in prior:
+                if prior[sig] != handler:
+                    prior[sig] = handler
+                    changed[sig] = handler
+                continue
             try:
                 if signal.getsignal(sig) == handler:
                     continue
@@ -3239,7 +3249,7 @@ _STOP_SIGNALS = tuple(
     getattr(signal, name) for name in ("SIGINT", "SIGTERM") if hasattr(signal, name))
 
 
-def _stop_on_signals(loop, stop: asyncio.Event, baseline: dict | None = None):
+def _stop_on_signals(loop, stop: asyncio.Event, prior: dict | None = None):
     """Set `stop` on the first SIGINT or SIGTERM; a second one while the
     teardown is still running forces the exit (128 + the signal), so a
     teardown that hangs cannot make the process unstoppable. The forcing
@@ -3248,10 +3258,10 @@ def _stop_on_signals(loop, stop: asyncio.Event, baseline: dict | None = None):
     signal. Returns the function that puts the previous handlers back. Where
     the loop cannot take signal handlers (not the main thread, or not unix)
     nothing is installed and the run is stopped by `:q` or end of input as
-    before. *baseline*, when given, is the driver's signal handler baseline
-    (issue #3445): every handler installed here is recorded in it, so the
-    teardown residue check does not count the runtime's own handlers."""
-    previous = {}
+    before. *prior*, when given, is filled with the handlers found in place
+    (and later put back), so the teardown residue check (issue #3445) can judge
+    them and replace a host body's leftover with the baseline."""
+    previous = prior if prior is not None else {}
 
     def force_exit(signum, _frame) -> None:
         try:
@@ -3266,8 +3276,6 @@ def _stop_on_signals(loop, stop: asyncio.Event, baseline: dict | None = None):
         stop.set()
         for signum in previous:
             signal.signal(signum, force_exit)
-            if baseline is not None:
-                baseline[signum] = force_exit
 
     for signum in _STOP_SIGNALS:
         try:
@@ -3276,8 +3284,6 @@ def _stop_on_signals(loop, stop: asyncio.Event, baseline: dict | None = None):
         except (NotImplementedError, RuntimeError, ValueError):  # pragma: no cover
             continue
         previous[signum] = before
-        if baseline is not None:
-            baseline[signum] = signal.getsignal(signum)
 
     def restore() -> None:
         for signum, before in previous.items():
@@ -3320,12 +3326,21 @@ class _StdinLines:
     and it was parked in the read, so a signal was never acted on (#3437). A
     daemon thread that reads the descriptor itself is neither joined nor
     holding the `sys.stdin` buffer lock when the interpreter finalizes. `next`
-    returns the next line without its terminator, or None at end of input."""
+    returns the next line without its terminator, or None at end of input.
+
+    The thread reads only when the prompt asks for a line, and reads the
+    descriptor a byte at a time up to the newline, so nothing past the line is
+    taken: input a host body reads from stdin while a call runs is still there
+    for it, as it was with `input()`."""
 
     def __init__(self, loop) -> None:
+        import threading  # noqa: PLC0415
+
         self._loop = loop
         self._queue: asyncio.Queue = asyncio.Queue()
+        self._wanted = threading.Semaphore(0)
         self._started = False
+        self._ended = False
 
     def _start(self) -> None:
         import threading  # noqa: PLC0415
@@ -3350,25 +3365,25 @@ class _StdinLines:
 
         decoder = codecs.getincrementaldecoder(
             getattr(sys.stdin, "encoding", None) or "utf-8")(errors="replace")
-        pending = ""
         while True:
-            chunk = os.read(fd, 65536)
-            pending += decoder.decode(chunk, final=not chunk)
+            pending = ""
             while True:
-                head, sep, rest = pending.partition("\n")
-                if not sep:
+                byte = os.read(fd, 1)
+                pending += decoder.decode(byte, final=not byte)
+                if not byte or pending.endswith("\n"):
                     break
-                yield head.rstrip("\r")
-                pending = rest
-            if not chunk:
-                if pending:
-                    yield pending
-                return
+            if pending.endswith("\n"):
+                yield pending[:-1].rstrip("\r")
+                continue
+            if pending:
+                yield pending
+            return
 
     def _pump(self) -> None:
         try:
             for line in self._source():
                 self._loop.call_soon_threadsafe(self._queue.put_nowait, line)
+                self._wanted.acquire()
         except Exception:  # noqa: BLE001 - an unreadable stdin is the end of input
             pass
         try:
@@ -3377,12 +3392,15 @@ class _StdinLines:
             pass
 
     async def next(self) -> str | None:
+        if self._ended:
+            return None
         if not self._started:
             self._start()
+        else:
+            self._wanted.release()
         line = await self._queue.get()
         if line is None:
-            # keep answering end of input to a caller that asks again
-            self._queue.put_nowait(None)
+            self._ended = True
         return line
 
 

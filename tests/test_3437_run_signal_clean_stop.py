@@ -268,3 +268,89 @@ def test_serve_http_second_signal_during_teardown_forces_the_exit(tmp_path):
     code, out = _finish(proc, err, "a second SIGTERM")
     assert code == 128 + signal.SIGTERM, (code, out)
     assert not marker.exists()
+
+
+# The stop handlers this run installs for itself must not hide a handler a
+# host body installed at load from the #3445 residue check, and must not be
+# reported as residue when nothing else touched the signals. Held runs (the
+# REPL waits for `:q`), not --once, since only a held run installs them.
+SIGNAL_GRAB = """extern acquire fn grab(name: Str) -> Mark undo release(result) = @py {
+    import signal
+    def h(signum, frame):
+        pass
+    signal.signal(signal.SIGTERM, h)
+    return 1
+}
+extern pure fn release(h: Mark) = @py { return 1 }
+component Once {
+  let h = effect grab("x") undo release(h)
+}
+"""
+
+SIGNAL_CLEAN = """pub extern pure fn ok() -> Int = @py { return 1 }
+pub extern pure fn ok2() -> Int = @py { return 1 }
+component Once {
+  let h = effect ok() undo ok2()
+}
+"""
+
+
+def _held_run(tmp_path, source: str, stdin_text: str) -> subprocess.CompletedProcess:
+    rvl = tmp_path / "app.rvl"
+    rvl.write_text(source, encoding="utf-8")
+    env = {**os.environ,
+           "PYTHONPATH": os.pathsep.join(
+               p for p in (str(ROOT / "src"), os.environ.get("PYTHONPATH", "")) if p)}
+    return subprocess.run(
+        [sys.executable, "-m", "revl", "run", str(rvl)],
+        input=stdin_text, capture_output=True, text=True,
+        timeout=BOOT_DEADLINE_S, cwd=str(tmp_path), env=env)
+
+
+def test_held_run_reports_a_host_body_signal_handler(tmp_path):
+    result = _held_run(tmp_path, SIGNAL_GRAB, ":q\n")
+    out = result.stdout + result.stderr
+    assert "== teardown" in out, out
+    assert "SIGTERM handler left installed" in out, out
+    assert "RESIDUE LEFT" in out, out
+
+
+def test_held_run_with_no_signal_touched_reports_no_residue(tmp_path):
+    result = _held_run(tmp_path, SIGNAL_CLEAN, ":q\n")
+    out = result.stdout + result.stderr
+    assert result.returncode == 0, out
+    assert "process signal handlers back to baseline" in out, out
+    assert "no residue" in out, out
+
+
+def test_prompt_reader_takes_no_input_past_the_line(monkeypatch):
+    """The prompt's stdin reader stops at the end of the line it was asked
+    for, so what follows is still on the descriptor for a host body that
+    reads stdin while a call runs."""
+    import asyncio  # noqa: PLC0415
+
+    from revl.run import _StdinLines  # noqa: PLC0415
+
+    r, w = os.pipe()
+    os.write(w, b"first\nfor the host body\n")
+    os.close(w)
+
+    class _Stdin:
+        encoding = "utf-8"
+
+        def fileno(self):
+            return r
+
+    monkeypatch.setattr(sys, "stdin", _Stdin())
+
+    async def scenario():
+        lines = _StdinLines(asyncio.get_running_loop())
+        first = await lines.next()
+        await asyncio.sleep(0.2)  # a reader that runs ahead would do it now
+        return first
+
+    try:
+        assert asyncio.run(scenario()) == "first"
+        assert os.read(r, 4096) == b"for the host body\n"
+    finally:
+        os.close(r)
