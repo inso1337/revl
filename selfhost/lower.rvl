@@ -1580,36 +1580,12 @@ fn p_sub_args(ts: List[Token], k: Int, acc: List[Expr]) -> SubHead {
   return { es: nx, i: r.i, ok: false }
 }
 
-// ------------------------------------ issue #4010: a required stream as a head
+// ------------------------------------ issue #4010: required streams
 //
-// `subscribe feed` and `subscribe merge(feed, other)` name a `requires <k>:
-// Stream[T]` entry directly, and the walk lets that one read through
-// (`sub_names_req_stream`). The reference admits the name in exactly one
-// place: a SOURCE of a head in the activation body, written as one bare word
-// (parser.py `subscribe_form`, `_stream_operand`). Every other read of it is
-// refused, so each name a head holds is first read once more as a plain
-// expression, ahead of the head. `sub_setup` then takes that read away where
-// the reference admits the source, and nowhere else.
-
-// The stream names a head reads as sources, at the token level: the head word,
-// or each operand of a `merge` that is one bare word. `ok` is false for a head
-// holding anything else, which then has no source this reader answers for.
-type SubSrcs = { ns: List[Str], i: Int, ok: Bool }
-
-fn sub_srcs(ts: List[Token], k: Int, acc: List[Str]) -> SubSrcs {
-  if (atk(ts, k, "ident") && tkc(ts, k).text == "merge" && atk(ts, k + 1, "(")) {
-    return sub_src_ops(ts, k + 2, acc)
-  }
-  if (atk(ts, k, "ident")) { return { ns: acc.push(tkc(ts, k).text), i: k + 1, ok: true } }
-  return { ns: acc, i: k, ok: false }
-}
-
-fn sub_src_ops(ts: List[Token], k: Int, acc: List[Str]) -> SubSrcs {
-  let one = sub_srcs(ts, k, acc)
-  if (!one.ok) { return one }
-  if (atk(ts, one.i, ",")) { return sub_src_ops(ts, one.i + 1, one.ns) }
-  return { ns: one.ns, i: one.i + 1, ok: atk(ts, one.i, ")") }
-}
+// A `requires <k>: Stream[T]` entry named as a bare head (`subscribe feed`,
+// an operand of `merge(feed, other)`) is not modelled here: the walk
+// resolves the name as a plain value and refuses it. What this section reads
+// is the fan-in's own grammar and rule 3.1 for a required stream.
 
 fn sub_var(e: Expr) -> Str {
   return match e {
@@ -1622,255 +1598,6 @@ fn sub_edge(s: Stmt, edge: Str) -> Stmt {
   return { kind: s.kind, e: s.e, bind: s.bind, spawnTarget: s.spawnTarget,
            awaited: s.awaited, line: s.line, inTimer: s.inTimer,
            bindTy: s.bindTy, edge: edge }
-}
-
-fn sub_drop_at(xs: List[Str], at: Int) -> List[Str] {
-  var out: List[Str] = []
-  var i = 0
-  while (i < xs.length()) {
-    if (i != at) { out = out.push(xs[i]) }
-    i += 1
-  }
-  return out
-}
-
-// The plain reads that go ahead of a head. A name the head reads as a source
-// rides the `sub-guard` edge; a name it holds anywhere else (inside
-// parentheses, as a stage argument) rides `sub-read`.
-fn sub_guards(es: List[Expr], srcs: List[Str]) -> List[Stmt] {
-  var out: List[Stmt] = []
-  var left = srcs
-  var i = 0
-  while (i < es.length()) {
-    let n = sub_var(es[i])
-    if (n != "") {
-      let at = left.indexOf(n)
-      out = out.push(sub_edge(mkstmt("expr", es[i]), at < 0 ? "sub-read" : "sub-guard"))
-      if (at >= 0) { left = sub_drop_at(left, at) }
-    }
-    i += 1
-  }
-  return out
-}
-
-// A statement list read through `p_stmts` is a block or a method body, never
-// the top of an activation body, and the reference admits no `subscribe`
-// there: a source read in one stays a read.
-fn sub_inner(ss: List[Stmt]) -> List[Stmt] {
-  var out: List[Stmt] = []
-  var i = 0
-  while (i < ss.length()) {
-    out = out.push(ss[i].edge == "sub-guard" ? sub_edge(ss[i], "sub-read") : ss[i])
-    i += 1
-  }
-  return out
-}
-
-// The activation body's reader takes up again at the next token after a
-// statement it cannot read, so a run may start inside a block (a `match` arm
-// written over several lines). `i` is where the run starts; it is at the top
-// when one brace, the body's own, is open since the `component` word.
-fn sub_top_run(ts: List[Token], i: Int, ss: List[Stmt]) -> List[Stmt] {
-  var has = false
-  var g = 0
-  while (g < ss.length()) {
-    if (ss[g].edge == "sub-guard") { has = true }
-    g += 1
-  }
-  if (!has) { return ss }
-  var depth = 0
-  var k = i - 1
-  while (k >= 0 && !atw(ts, k, "component")) {
-    if (atk(ts, k, "{")) { depth += 1 }
-    if (atk(ts, k, "}")) { depth -= 1 }
-    k -= 1
-  }
-  return depth == 1 ? ss : sub_inner(ss)
-}
-
-// The activation body with the reads `sub_guards` wrote settled. One is kept
-// only for a name the walk would let through, a requirement whose type word is
-// `Stream`; a source read goes when that requirement is a `Stream[T]` and the
-// whole component is one this gate reads (`clean`, from `sub_comp_clean`).
-fn sub_setup(ss: List[Stmt], reqs: List[Bind], sreqs: List[Bind], clean: Bool) -> List[Stmt] {
-  var out: List[Stmt] = []
-  var i = 0
-  while (i < ss.length()) {
-    let g = ss[i].edge
-    var keep = true
-    if (g == "sub-guard" || g == "sub-read") {
-      let n = sub_var(ss[i].e)
-      keep = sub_req_word(reqs, n, 0) == "Stream"
-        && (g == "sub-read" || !clean || !bind_has(sreqs, n))
-    }
-    if (keep) { out = out.push(ss[i]) }
-    i += 1
-  }
-  return out
-}
-
-// Whether the activation body holds a source read `sub_setup` could drop.
-fn sub_wants(ss: List[Stmt], sreqs: List[Bind]) -> Bool {
-  var i = 0
-  while (i < ss.length()) {
-    if (ss[i].edge == "sub-guard" && bind_has(sreqs, sub_var(ss[i].e))) { return true }
-    i += 1
-  }
-  return false
-}
-
-// The subscriptions the statement reader took at the top of the body.
-fn sub_heads(ss: List[Stmt]) -> Int {
-  var n = 0
-  var i = 0
-  while (i < ss.length()) {
-    if (ss[i].edge == "subscribe" && ss[i].kind == "effect") { n += 1 }
-    i += 1
-  }
-  return n
-}
-
-// ---- issue #4010: a component this gate reads whole ------------------------
-//
-// A source read is dropped only where every rule the reference keeps for the
-// component's subscriptions is one this gate holds, so the test is on the
-// whole component, at the token level, and it fails closed:
-//
-//   * no `;` anywhere (a statement after one is not read);
-//   * no local or binding named like a requirement;
-//   * every `subscribe` is `let <x> = subscribe <head> undo <x>.close()` at
-//     the top of the activation body, the head a bare word or a well-formed
-//     `merge`, staged by `.take(<positive count>)` only, with no qualifier;
-//   * a subscription is iterated at most once, by `every <y> in <x> { … }`,
-//     and that body, like an `on <Event> as <y> { … }` body, is `emit` and
-//     `fail` steps only; the handler's event names exactly one requirement;
-//   * the statement reader took as many subscriptions as are written;
-//   * with those statements taken out and each `Stream[T]` in the header read
-//     as `Stream`, the grammar mirror reads the component to its end.
-
-// The index past a clean `subscribe` statement whose keyword is at `k`, or -1.
-fn sub_stmt_end(ts: List[Token], k: Int, bind: Str) -> Int {
-  var i = k + 1
-  if (atk(ts, i, "ident") && tkc(ts, i).text == "merge" && atk(ts, i + 1, "(")) {
-    let f = sub_merge_fault(ts, i)
-    if (!f.ok) { return 0 - 1 }
-    i = f.i
-  } else {
-    if (!atk(ts, i, "ident")) { return 0 - 1 }
-    i += 1
-  }
-  while (atk(ts, i, ".")) {
-    if (!at_word(ts, i + 1, "take") || !atk(ts, i + 2, "(") || !atk(ts, i + 3, "int")
-        || !atk(ts, i + 4, ")")) { return 0 - 1 }
-    let c = tkc(ts, i + 3).text
-    var d = 0
-    while (d < c.length()) {
-      if ("0123456789".indexOf(c.charAt(d)) < (d == 0 ? 1 : 0)) { return 0 - 1 }
-      d += 1
-    }
-    i += 5
-  }
-  if (!atw(ts, i, "undo") || !atk(ts, i + 1, "ident") || tkc(ts, i + 1).text != bind
-      || !atk(ts, i + 2, ".") || !at_word(ts, i + 3, "close") || !atk(ts, i + 4, "(")
-      || !atk(ts, i + 5, ")")) { return 0 - 1 }
-  // nothing after the inverse may carry the expression on
-  let nx = tkc(ts, i + 6).kind
-  if (nx != "kw" && nx != "ident" && nx != "}" && nx != "eof") { return 0 - 1 }
-  return i + 6
-}
-
-// The index past an iteration or handler body opening at `b`, or -1.
-fn sub_body_end(ts: List[Token], b: Int) -> Int {
-  var j = b + 1
-  while (!atk(ts, j, "}")) {
-    if (!atw(ts, j, "emit") && !atw(ts, j, "fail")) { return 0 - 1 }
-    let r = sg_stmt(ts, j, false, false, 0)
-    if (r.i <= j) { return 0 - 1 }
-    j = r.i
-  }
-  return j + 1
-}
-
-// `ci` is the `component` word; `heads` is `sub_heads` of its activation body.
-fn sub_comp_clean(ts: List[Token], ci: Int, reqs: List[Bind], sreqs: List[Bind],
-                  locals: List[Str], heads: Int) -> Bool {
-  var q = 0
-  while (q < reqs.length()) {
-    if (contains(locals, key_binding_of(reqs[q].name))) { return false }
-    q += 1
-  }
-  var out: List[Token] = []
-  var k = ci
-  while (!atk(ts, k, "{") && !atk(ts, k, "eof")) {
-    if (atk(ts, k, ";")) { return false }
-    out = out.push(ts[k])
-    if (at_word(ts, k, "Stream") && atk(ts, k + 1, "[")) {
-      var bd = 0
-      k += 1
-      while (!atk(ts, k, "eof") && (bd > 1 || !atk(ts, k, "]"))) {
-        if (atk(ts, k, "[")) { bd += 1 }
-        if (atk(ts, k, "]")) { bd -= 1 }
-        k += 1
-      }
-    }
-    k += 1
-  }
-  if (!atk(ts, k, "{")) { return false }
-  out = out.push(ts[k])
-  k += 1
-  var depth = 1
-  var binds: List[Str] = []
-  var live: List[Str] = []
-  while (depth > 0) {
-    if (atk(ts, k, "eof") || atk(ts, k, ";")) { return false }
-    var step = 0
-    if (depth == 1 && atw(ts, k, "let") && atk(ts, k + 1, "ident")) {
-      var e = k + 2
-      if (atk(ts, e, ":")) {
-        while (!atk(ts, e, "=") && !atk(ts, e, "kw") && !atk(ts, e, "{") && !atk(ts, e, "}")
-               && !atk(ts, e, "eof")) { e += 1 }
-      }
-      if (atk(ts, e, "=") && atw(ts, e + 1, "subscribe")) {
-        let bn = tkc(ts, k + 1).text
-        let se = sub_stmt_end(ts, e + 1, bn)
-        if (se < 0 || contains(binds, bn)) { return false }
-        binds = binds.push(bn)
-        live = live.push(bn)
-        step = se
-      }
-    }
-    if (depth == 1 && atw(ts, k, "every") && atk(ts, k + 1, "ident") && atw(ts, k + 2, "in")
-        && atk(ts, k + 3, "ident") && atk(ts, k + 4, "{")) {
-      let at = live.indexOf(tkc(ts, k + 3).text)
-      let be = sub_body_end(ts, k + 4)
-      if (at < 0 || be < 0) { return false }
-      live = sub_drop_at(live, at)
-      step = be
-    }
-    if (depth == 1 && at_word(ts, k, "on") && atk(ts, k + 1, "ident") && atw(ts, k + 2, "as")
-        && atk(ts, k + 3, "ident") && atk(ts, k + 4, "{")) {
-      let be = sub_body_end(ts, k + 4)
-      if (be < 0 || sub_on_source(sreqs, tkc(ts, k + 1).text) == "") { return false }
-      step = be
-    }
-    if (step > 0) {
-      k = step
-    } else {
-      if (atw(ts, k, "subscribe")) { return false }
-      if (atk(ts, k, "{")) { depth += 1 }
-      if (atk(ts, k, "}")) { depth -= 1 }
-      out = out.push(ts[k])
-      k += 1
-    }
-  }
-  if (binds.length() != heads) { return false }
-  return sg_component(out, 0).i >= 0
-}
-
-fn sub_req_word(reqs: List[Bind], n: Str, i: Int) -> Str {
-  if (i >= reqs.length()) { return "" }
-  if (key_binding_of(reqs[i].name) == n) { return reqs[i].ty }
-  return sub_req_word(reqs, n, i + 1)
 }
 
 // The fan-in's own grammar (parser.py `_stream_merge`), read at the `merge`
@@ -2169,11 +1896,7 @@ fn p_stmt_run(ts: List[Token], lo: Int, hi: Int) -> SRun {
         return mk_srun([mkstmt("skip", int_lit0())], hi)
       }
       let q = skip_sub_quals(ts, sh.i, hi)
-      // `let x = effect subscribe …` is no form of the reference's, so its
-      // head has no source either
-      let sr = sub_srcs(ts, j + 1, [])
-      var subs: List[Stmt] = sub_guards(sh.es, sr.ok && atk(ts, j - 1, "=") ? sr.ns : [])
-        .push(sub_head_stmt(mkstmt_aw("effect", sh.es[0], bn, false, annW)))
+      var subs: List[Stmt] = [sub_head_stmt(mkstmt_aw("effect", sh.es[0], bn, false, annW))]
       var si = 1
       while (si < sh.es.length()) {
         subs = subs.push(sub_head_stmt(mkstmt("expr", sh.es[si])))
@@ -2612,12 +2335,11 @@ fn p_stmts(ts: List[Token], lo: Int, hi: Int, acc: List[Stmt]) -> List[Stmt] {
   if (lo >= hi) { return acc }
   if (atk(ts, lo, "}")) { return p_stmts(ts, lo + 1, hi, acc) }
   let ba = ba_stmt(ts, lo, hi)
-  if (ba.i > lo) { return p_stmts(ts, ba.i, hi, append_stmts(acc, sub_inner(ba.ss))) }
+  if (ba.i > lo) { return p_stmts(ts, ba.i, hi, append_stmts(acc, ba.ss)) }
   let le = line_end(ts, lo, hi)
   let r = p_run(ts, lo, le)
   let nx = r.i > lo ? r.i : le
-  return p_stmts(ts, nx, hi,
-                 append_stmts(acc, stamp_lines(sub_inner(r.ss), tkc(ts, lo).line)))
+  return p_stmts(ts, nx, hi, append_stmts(acc, stamp_lines(r.ss, tkc(ts, lo).line)))
 }
 
 // ------------------------------------------- match block arms (issue #1699)
@@ -4630,8 +4352,7 @@ fn p_comp_body(ts: List[Token], i: Int, end: Int, provh: List[Bind],
   // method body, so a setup refusal is anchored at its statement rather than
   // falling back to the component line
   return p_comp_body(ts, nx, end, provh, reqh, cname, provs,
-                     append_stmts(setup, stamp_lines(sub_top_run(ts, i, r.ss),
-                                                     tkc(ts, i).line)),
+                     append_stmts(setup, stamp_lines(r.ss, tkc(ts, i).line)),
                      iso, rts, icept, hoff, true)
 }
 
@@ -4799,13 +4520,7 @@ fn p_component(ts: List[Token], i: Int, pg: Prog) -> PStep {
     pi += 1
   }
   return mk_step(push_comp(pg,
-                 mk_compd(nm, pks, body.provs, reqs,
-                          sub_setup(body.setup, reqs, streamReqs,
-                                    sub_wants(body.setup, streamReqs)
-                                    && sub_comp_clean(ts, i, reqs, streamReqs,
-                                                      stmt_binds(body.setup, 0, []),
-                                                      sub_heads(body.setup))),
-                          body.iso,
+                 mk_compd(nm, pks, body.provs, reqs, body.setup, body.iso,
                           body.routes, body.hoff, body.refuse, body.rline,
                           tkc(ts, i).line,
                           concat_refs(reqRefs, provRefs, 0),
@@ -5402,14 +5117,6 @@ fn note_host_emission(s: Stmt, cx: Ctx, a: Ac) -> Ac {
 // (`handle_emit`, `svc_recv_note`), so a value-position crossing (`let r =
 // emit w.task.go()`) is read too, as it is in the reference.
 
-// A `requires <k>: Stream[T]` entry rides in `reqMap` under its head word.
-fn sub_names_req_stream(e: Expr, cx: Ctx) -> Bool {
-  return match e {
-    Var(n) => !contains(cx.scopeNames, n) && mget_str(cx.reqMap, n) == "Stream",
-    _ => false,
-  }
-}
-
 fn walk_one_stmt(s: Stmt, cx: Ctx, a: Ac) -> Ac {
   let marked = s.kind == "emit" || s.kind == "compensate"
   let scx = ctx_acq(cx, stmt_acq_where(s.kind))
@@ -5423,11 +5130,6 @@ fn walk_one_stmt(s: Stmt, cx: Ctx, a: Ac) -> Ac {
   // the op's declared scope where the call is walked, as the reference's
   // `_resolved_crossings` does.
   let na = note_host_emission(s, cx, a)
-  // issue #4010: a `subscribe` head that names a required stream directly
-  // (`subscribe feed`, or an operand of `merge(feed, other)`). The name is the
-  // requirement itself, which the reference reads as the stream, so there is
-  // no bare value to resolve. A local of that name is resolved as before.
-  if (s.edge == "subscribe" && sub_names_req_stream(s.e, cx)) { return na }
   let root = acq_root_of(s)
   if (root.hit) { return walk_exprs(root.args, 0, marked, scx, na) }
   // issue #2044: an `effect` bracket's OWN witnessed acquisition is effect

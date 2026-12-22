@@ -2057,45 +2057,12 @@ component Supervisor requires net: Kv provides sup: Sup {
     ("item 309: the checked-in deferred idempotent fixture",
      (ROOT / "tests" / "fixtures" /
       "extern_idempotent_deferred.rvl").read_text(encoding="utf-8")),
-    # issue #4010: a `subscribe` head that names a required stream directly.
-    # The gate read the bare name as a value and answered G1 "`feed` is not a
-    # declared requirement of C" for a requirement the header declares. The
-    # staged heads were already admitted and stay as controls.
-    ("issue 4010: subscribe on a required stream",
-     _SUB_4010.format(head="feed")),
-    ("issue 4010: subscribe on a merge of two required streams",
-     _SUB_4010.format(head="merge(feed, other)")),
-    ("issue 4010: subscribe on a nested merge with a stage",
-     _SUB_4010.format(head="merge(merge(feed, other), third).take(3)")),
+    # issue #4010: a required stream read through a stage is admitted. The
+    # bare heads the gate still refuses are in `_SUB_4010_BARE_CASES`.
     ("issue 4010: subscribe on a required stream through a stage",
      _SUB_4010.format(head="feed.take(5)")),
     ("issue 4010: subscribe on a required stream through a filter",
      _SUB_4010.format(head="feed.filter(o => o.n > 1)")),
-    ("issue 4010: an annotated subscription written over two lines",
-     _SUB_4010_BODY.format(body=(
-         "  let a: Stream[Ord, Active] = subscribe feed\n"
-         "    undo a.close()\n"
-         "  every o in a { fail \"stop\" }"))),
-    ("issue 4010: two subscriptions, one required stream each",
-     _SUB_4010_BODY.format(body=(
-         "  let a = subscribe feed undo a.close()\n"
-         "  let b = subscribe other.take(2) undo b.close()\n"
-         "  every o in a { emit sink.write(o.id) }\n"
-         "  every p in b { emit sink.write(p.id) }"))),
-    ("issue 4010: a handler on one required stream, a subscription on another",
-     _SUB_4010_BODY.format(body=(
-         "  on Pay as q { emit sink.write(q.id) }\n"
-         "  let a = subscribe merge(feed, other) undo a.close()\n"
-         "  every o in a { emit sink.write(o.id) }"))),
-    ("issue 4010: a required stream beside a service named Stream",
-     """event Ord(key: id) { id: Str, n: Int }
-service Stream { emission fn write(v: Str) -> Int }
-service Sink { emission fn write(v: Str) -> Int }
-component C requires feed: Stream[Ord], sink: Sink {
-  let sub = subscribe feed undo sub.close()
-  every o in sub { emit sink.write(o.id) }
-}
-"""),
     # issue #3985: what the block-scope rule must NOT refuse. A name read
     # inside the block that binds it, the same name bound in both arms, a
     # rebinding after the block, an arrow parameter and a match payload named
@@ -2342,12 +2309,8 @@ test "one" { assert 1 == 1 }
 test "two" { deliver("a", "b") }
 """, "G4"),
     # ---- issue #4010: a subscribe head that names no stream ------------------
-    # The rule that admits a required stream must keep refusing a name the
-    # header does not declare, alone and as a `merge` operand (G1).
     ("issue 4010: subscribe on an undeclared name",
      _SUB_4010.format(head="nope"), "G1"),
-    ("issue 4010: subscribe on a merge with an undeclared operand",
-     _SUB_4010.format(head="merge(feed, nope)"), "G1"),
     # ---- issue #3985: block scope in a provide method -----------------------
     # The gate resolved a bare name against every binding of the method body,
     # so a name bound inside an `if` arm stayed visible after the arm. The
@@ -5157,8 +5120,9 @@ def _bounded(seconds: int):
 
 
 # Issue #4010: the fan-in's own grammar. An operand is one bare word or a
-# nested `merge`, and there are exactly two (parser.py `_stream_merge`). Once a
-# required stream was admitted as a source, each of these was admitted with it.
+# nested `merge`, and there are exactly two (parser.py `_stream_merge`). The
+# gate answered G1 for the required stream the head names; it now answers the
+# reference's own sentence.
 PARSE_REFUSED_PROGRAMS += [
     ("issue 4010: merge of one stream",
      _SUB_4010.format(head="merge(feed)")),
@@ -5270,67 +5234,144 @@ def test_lifecycle_script_model_decides_nothing_under_a_use_declaration(admit):
 # subscription, one fan-in or one `on <Event> as <x>` handler. The reference's
 # sentences carry the `lifecycle` code, which `_classify` files as
 # "OUT:<message>"; the gate tags them LIFECYCLE and the message is compared.
+# The last field is False for a body that names a required stream as a bare
+# source: the gate refuses that head first (G1), so only the direction is held.
 _SUB_4010_TWICE = "`merge` refuses the same stream source twice"
 _SUB_4010_AGAIN = " is already subscribed"
 
 _SUB_4010_ONCE_CASES = [
+    ("two staged subscriptions to one stream",
+     "  let a = subscribe feed.take(2) undo a.close()\n"
+     "  let b = subscribe feed.take(3) undo b.close()",
+     "`feed`" + _SUB_4010_AGAIN, True),
+    ("a handler, then a staged subscription to its stream",
+     "  on Pay as q { emit sink.write(q.id) }\n"
+     "  let a = subscribe pays.take(1) undo a.close()",
+     "`pays`" + _SUB_4010_AGAIN, True),
+    ("a staged subscription, then a handler on its stream",
+     "  let a = subscribe pays.take(1) undo a.close()\n"
+     "  on Pay as q { emit sink.write(q.id) }",
+     "`pays`" + _SUB_4010_AGAIN, True),
+    ("two handlers on one stream",
+     "  on Pay as q { emit sink.write(q.id) }\n"
+     "  on Pay as r { emit sink.write(r.id) }", "`pays`" + _SUB_4010_AGAIN, True),
     ("merge of a stream with itself",
-     "  let a = subscribe merge(feed, feed) undo a.close()", _SUB_4010_TWICE),
+     "  let a = subscribe merge(feed, feed) undo a.close()", _SUB_4010_TWICE, False),
     ("merge of a stream with itself, staged",
-     "  let a = subscribe merge(feed, feed).take(1) undo a.close()", _SUB_4010_TWICE),
+     "  let a = subscribe merge(feed, feed).take(1) undo a.close()",
+     _SUB_4010_TWICE, False),
     ("nested merge reaching a stream twice",
      "  let a = subscribe merge(feed, merge(feed, other)) undo a.close()",
-     _SUB_4010_TWICE),
+     _SUB_4010_TWICE, False),
     ("two nested merges reaching a stream twice",
      "  let a = subscribe merge(merge(feed, other), merge(pays, feed)) undo a.close()",
-     _SUB_4010_TWICE),
+     _SUB_4010_TWICE, False),
     ("two subscriptions to one stream",
      "  let a = subscribe feed undo a.close()\n"
-     "  let b = subscribe feed undo b.close()", "`feed`" + _SUB_4010_AGAIN),
+     "  let b = subscribe feed undo b.close()", "`feed`" + _SUB_4010_AGAIN, False),
     ("a subscription, then a merge over the same stream",
      "  let a = subscribe feed undo a.close()\n"
      "  let b = subscribe merge(other, feed) undo b.close()",
-     "`feed`" + _SUB_4010_AGAIN),
+     "`feed`" + _SUB_4010_AGAIN, False),
     ("a merge, then a subscription to one of its streams",
      "  let a = subscribe merge(feed, other) undo a.close()\n"
-     "  let b = subscribe other undo b.close()", "`other`" + _SUB_4010_AGAIN),
+     "  let b = subscribe other undo b.close()", "`other`" + _SUB_4010_AGAIN, False),
     ("a staged subscription, then a second one",
      "  let a = subscribe feed.take(2) undo a.close()\n"
-     "  let b = subscribe feed undo b.close()", "`feed`" + _SUB_4010_AGAIN),
+     "  let b = subscribe feed undo b.close()", "`feed`" + _SUB_4010_AGAIN, False),
     ("a subscription, then a staged one",
      "  let a = subscribe feed undo a.close()\n"
-     "  let b = subscribe feed.take(2) undo b.close()", "`feed`" + _SUB_4010_AGAIN),
+     "  let b = subscribe feed.take(2) undo b.close()", "`feed`" + _SUB_4010_AGAIN, False),
     ("a handler, then a subscription to its stream",
      "  on Pay as q { emit sink.write(q.id) }\n"
-     "  let a = subscribe pays undo a.close()", "`pays`" + _SUB_4010_AGAIN),
+     "  let a = subscribe pays undo a.close()", "`pays`" + _SUB_4010_AGAIN, False),
     ("a subscription, then a handler on its stream",
      "  let a = subscribe pays undo a.close()\n"
-     "  on Pay as q { emit sink.write(q.id) }", "`pays`" + _SUB_4010_AGAIN),
-    ("two handlers on one stream",
-     "  on Pay as q { emit sink.write(q.id) }\n"
-     "  on Pay as r { emit sink.write(r.id) }", "`pays`" + _SUB_4010_AGAIN),
+     "  on Pay as q { emit sink.write(q.id) }", "`pays`" + _SUB_4010_AGAIN, False),
 ]
 
 
 @pytest.mark.parametrize("oneline", [False, True], ids=["multiline", "oneline"])
 @pytest.mark.parametrize("case", _SUB_4010_ONCE_CASES,
-                         ids=[n for n, _, _ in _SUB_4010_ONCE_CASES])
+                         ids=[n for n, _, _, _ in _SUB_4010_ONCE_CASES])
 def test_required_stream_is_consumed_once(admit, case, oneline):
-    name, body, marker = case
+    name, body, marker, exact = case
     src = _SUB_4010_BODY.format(body=body)
     if oneline:
         src = _oneline(src)
     ref_tag, ref_msg = _ref(src)
     assert ref_tag == "OUT:" + ref_msg and marker in ref_msg, \
         f"corpus bug: the reference verdict for {name} is {ref_tag!r}"
-    assert admit(src) == "LIFECYCLE|" + ref_msg
+    if exact:
+        assert admit(src) == "LIFECYCLE|" + ref_msg
+    else:
+        assert admit(src) != ""
+
+
+# Issue #4010: the known false refusals. The reference admits a required
+# stream named as a bare source, alone or as an operand of `merge`; the gate
+# resolves the name as a plain value and answers G1.
+_SUB_4010_BARE_REASON = "#4010: the gate refuses a Stream[T] requirement as a bare source"
+
+_SUB_4010_BARE_CASES = [
+    ("subscribe on a required stream",
+     _SUB_4010.format(head="feed")),
+    ("subscribe on a merge of two required streams",
+     _SUB_4010.format(head="merge(feed, other)")),
+    ("subscribe on a nested merge with a stage",
+     _SUB_4010.format(head="merge(merge(feed, other), third).take(3)")),
+    ("an annotated subscription written over two lines",
+     _SUB_4010_BODY.format(body=(
+         "  let a: Stream[Ord, Active] = subscribe feed\n"
+         "    undo a.close()\n"
+         "  every o in a { fail \"stop\" }"))),
+    ("two subscriptions, one required stream each",
+     _SUB_4010_BODY.format(body=(
+         "  let a = subscribe feed undo a.close()\n"
+         "  let b = subscribe other.take(2) undo b.close()\n"
+         "  every o in a { emit sink.write(o.id) }\n"
+         "  every p in b { emit sink.write(p.id) }"))),
+    ("a handler on one required stream, a subscription on another",
+     _SUB_4010_BODY.format(body=(
+         "  on Pay as q { emit sink.write(q.id) }\n"
+         "  let a = subscribe merge(feed, other) undo a.close()\n"
+         "  every o in a { emit sink.write(o.id) }"))),
+    ("a required stream beside a service named Stream",
+     """event Ord(key: id) { id: Str, n: Int }
+service Stream { emission fn write(v: Str) -> Int }
+service Sink { emission fn write(v: Str) -> Int }
+component C requires feed: Stream[Ord], sink: Sink {
+  let sub = subscribe feed undo sub.close()
+  every o in sub { emit sink.write(o.id) }
+}
+"""),
+]
+
+
+@pytest.mark.parametrize("case", _SUB_4010_BARE_CASES,
+                         ids=[n for n, _ in _SUB_4010_BARE_CASES])
+def test_required_stream_bare_source_reference_admits(case):
+    name, src = case
+    assert _ref(src) == ("", ""), f"corpus bug: the reference refuses {name}"
+    assert _ref(_oneline(src)) == ("", ""), f"corpus bug: the reference refuses {name}"
+
+
+@pytest.mark.xfail(strict=True, reason=_SUB_4010_BARE_REASON)
+@pytest.mark.parametrize("oneline", [False, True], ids=["multiline", "oneline"])
+@pytest.mark.parametrize("case", _SUB_4010_BARE_CASES,
+                         ids=[n for n, _ in _SUB_4010_BARE_CASES])
+def test_required_stream_bare_source_is_admitted(admit, case, oneline):
+    name, src = case
+    assert admit(_oneline(src) if oneline else src) == ""
 
 
 # Issue #4010: where a required stream is NOT a source. The reference refuses
 # each of these with a sentence of its own that carries no code; the gate
-# answers the G1 it answered before the bare source was admitted (G4 in a
-# provide method). What is held here is the direction: neither admits.
+# answers G1 (G4 in a provide method). What is held here is the direction:
+# neither admits.
 _SUB_4010_MISUSE_CASES = [
+    ("a merge with an undeclared operand",
+     _SUB_4010.format(head="merge(feed, nope)")),
     ("a service named Stream, required without an element",
      _SUB_4010_SVC.format(reqs="feed: Stream", head="feed")),
     ("a service named Stream, merged with a required stream",
@@ -5382,6 +5423,39 @@ component C requires feed: Stream[Ord] provides api: Api {
 ]
 
 
+_SUB_4010_MISUSE_CASES += [
+    ("an emit on an operation that is no emission",
+     """event Ord(key: id) { id: Str, n: Int }
+service Sink { fn read() -> Int }
+component C requires feed: Stream[Ord], sink: Sink {
+  let a = subscribe feed undo a.close()
+  emit sink.read()
+}
+"""),
+    ("a handler on an alias of the event",
+     """event Ord(key: id) { id: Str, n: Int }
+type P = Ord
+service Sink { emission fn write(v: Str) -> Int }
+component C requires feed: Stream[Ord], p2: Stream[P], sink: Sink {
+  let a = subscribe feed undo a.close()
+  on P as q { emit sink.write(q.id) }
+}
+"""),
+    ("a stream requirement with two elements",
+     """event Ord(key: id) { id: Str, n: Int }
+component C requires feed: Stream[Ord, Ord] {
+  let a = subscribe feed undo a.close()
+}
+"""),
+    ("a stream requirement declared twice",
+     """event Ord(key: id) { id: Str, n: Int }
+component C requires feed: Stream[Ord], feed: Stream[Ord] {
+  let a = subscribe feed undo a.close()
+}
+"""),
+]
+
+
 @pytest.mark.parametrize("oneline", [False, True], ids=["multiline", "oneline"])
 @pytest.mark.parametrize("case", _SUB_4010_MISUSE_CASES,
                          ids=[n for n, _ in _SUB_4010_MISUSE_CASES])
@@ -5394,11 +5468,10 @@ def test_required_stream_outside_a_source_is_refused(admit, case, oneline):
     assert admit(src) != ""
 
 
-# Issue #4010: a bare source is admitted only in a component the gate reads
-# whole. Each body below holds one thing the gate does not check beside a
-# subscription to a required stream, and the reference refuses each for that
-# thing. The gate keeps the G1 it answered before the source was admitted; what
-# is held is that neither admits.
+# Issue #4010: a subscription to a required stream beside one thing the
+# reference refuses. The gate answers G1 for the bare source; what is held is
+# that neither admits, so a later rule that reads the source as a stream has
+# to check each of these first.
 _SUB_4010_EVERY = "\n  every o in a { emit sink.write(o.id) }"
 
 _SUB_4010_CLOSED_CASES = [
@@ -5450,6 +5523,34 @@ _SUB_4010_CLOSED_CASES = [
     ("a handler whose event two requirements carry",
      "  let a = subscribe pays undo a.close()\n"
      "  on Ord as q { emit sink.write(q.id) }"),
+    ("a required stream read as a value",
+     "  let a = subscribe feed undo a.close()\n  fail feed"),
+    ("a required stream called as a service",
+     "  let a = subscribe feed undo a.close()\n  emit feed.write(\"x\")"),
+    ("a required stream acquired as a resource",
+     "  let a = subscribe feed undo a.close()\n"
+     "  let h = effect feed.open() undo feed.close()"),
+    ("an empty annotation",
+     "  let a: = subscribe feed undo a.close()" + _SUB_4010_EVERY),
+    ("a subscription to a subscription",
+     "  let a = subscribe feed undo a.close()\n"
+     "  let b = subscribe a undo b.close()"),
+    ("a merge over a subscription",
+     "  let a = subscribe feed undo a.close()\n"
+     "  let b = subscribe merge(other, a) undo b.close()"),
+    ("an empty iteration body",
+     "  let a = subscribe feed undo a.close()\n  every o in a { }"),
+    ("a subscription closed as a step",
+     "  let a = subscribe feed undo a.close()\n  emit a.close()"),
+    ("an iteration binding named like its subscription",
+     "  let a = subscribe feed undo a.close()\n"
+     "  every a in a { emit sink.write(a.id) }"),
+    ("a handler reading a field its event does not have",
+     "  let a = subscribe feed undo a.close()\n"
+     "  on Pay as q { emit sink.write(q.nope) }"),
+    ("a step in a guard beside the subscription",
+     "  let a = subscribe feed undo a.close()\n"
+     "  if (true) { emit sink.write(\"x\") }"),
 ]
 
 
@@ -5461,6 +5562,31 @@ def test_required_stream_source_fails_closed(admit, case, oneline):
     src = _SUB_4010_BODY.format(body=body)
     if oneline:
         src = _oneline(src)
+    ref_tag, _ = _ref(src)
+    assert ref_tag != "", f"corpus bug: the reference admits {name}"
+    assert admit(src) != ""
+
+
+# Issue #4010: a subscription to a required stream written on its own lines
+# between the parentheses of a condition. The reference refuses the condition
+# at parse time; the gate answers G1 for the bare source.
+_SUB_4010_CONDITION_CASES = [
+    ("a subscription inside a condition",
+     "  if (\n  let a = subscribe feed undo a.close()\n  true) { fail \"x\" }"),
+    ("a subscription and its iteration inside a condition",
+     "  if (\n  let a = subscribe feed undo a.close()" + _SUB_4010_EVERY +
+     "\n  true) { fail \"x\" }"),
+    ("a subscription and a handler inside a condition",
+     "  if (\n  let a = subscribe feed undo a.close()\n"
+     "  on Pay as q { emit sink.write(q.id) }\n  true) { fail \"x\" }"),
+]
+
+
+@pytest.mark.parametrize("case", _SUB_4010_CONDITION_CASES,
+                         ids=[n for n, _ in _SUB_4010_CONDITION_CASES])
+def test_required_stream_source_inside_a_condition_is_refused(admit, case):
+    name, body = case
+    src = _SUB_4010_BODY.format(body=body)
     ref_tag, _ = _ref(src)
     assert ref_tag != "", f"corpus bug: the reference admits {name}"
     assert admit(src) != ""
