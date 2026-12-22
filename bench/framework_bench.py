@@ -487,7 +487,7 @@ THREE_HOST_NEEDS = (
     "no corpus from one model across all three hosts is committed. It is one "
     "command, `python3 bench/run.py --runner local --base-url "
     "http://127.0.0.1:11434/v1 --model <the pinned tag> --variants "
-    "v2,raw-ts,mcp --timeout 3600 --label <label>`, then "
+    "v2,raw-ts,mcp --specs 30 --timeout 3600 --label <label>`, then "
     "`python3 bench/framework_bench.py --three-host-from <label> --write`. It "
     "needs the pinned weights on a local endpoint that nothing else is using, "
     "`npm ci` in backends/typescript and in bench/mcp_host, and time: up to "

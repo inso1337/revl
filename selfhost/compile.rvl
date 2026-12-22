@@ -89,7 +89,6 @@
 // One line: the self-host program grammar reads a `use` by its first line.
 use "./lower.rvl" { admit_src, admit_ambient, lower_to_ir, lower_to_ir_refs, lower_to_ir_refs_at, parse_prog, parse_refusal }
 use "./lexer.rvl" { Token, lex_src, mk_tok }
-use "./lower.rvl" { admit_src, admit_ambient, lower_to_ir, lower_to_ir_refs, lower_to_ir_refs_at, parse_prog, parse_refusal }
 use "./emit_py.rvl" { emit_py_src }
 use "./emit_rust.rvl" { emit_rust_src }
 use "./emit_ts.rvl" { emit_ts_src }
@@ -376,6 +375,60 @@ extern pure fn display_path(path: Str) -> Str = @py {
     except ValueError:
         return os.path.abspath(path)
 }
+  = @ts {
+    // `os.path.relpath` is lexical: both the path and the working directory are
+    // normalised and the common prefix dropped. `relpath("")` raises, and the py
+    // arm then answers `abspath("")`, the working directory itself.
+    const nodePath = (process as any).getBuiltinModule("node:path");
+    if (path === "") return process.cwd();
+    const rel = nodePath.relative(process.cwd(), nodePath.resolve(path));
+    return rel === "" ? "." : rel;
+  }
+  = @rs {
+    fn lexical_abs(p: &std::path::Path) -> std::path::PathBuf {
+        let joined = if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            std::env::current_dir().unwrap_or_default().join(p)
+        };
+        let mut out = std::path::PathBuf::new();
+        for c in joined.components() {
+            match c {
+                std::path::Component::ParentDir => {
+                    out.pop();
+                }
+                std::path::Component::CurDir => {}
+                other => out.push(other.as_os_str()),
+            }
+        }
+        out
+    }
+    // `os.path.relpath` is lexical: both the path and the working directory are
+    // normalised and the common prefix dropped. `relpath("")` raises, and the py
+    // arm then answers `abspath("")`, the working directory itself.
+    let cwd = lexical_abs(std::path::Path::new("."));
+    if path.is_empty() {
+        return cwd.to_string_lossy().into_owned();
+    }
+    let target = lexical_abs(std::path::Path::new(&path));
+    let t: Vec<std::path::Component> = target.components().collect();
+    let c: Vec<std::path::Component> = cwd.components().collect();
+    let mut i = 0;
+    while i < t.len() && i < c.len() && t[i] == c[i] {
+        i += 1;
+    }
+    let mut parts: Vec<String> = Vec::new();
+    for _ in i..c.len() {
+        parts.push(String::from(".."));
+    }
+    for comp in &t[i..] {
+        parts.push(comp.as_os_str().to_string_lossy().into_owned());
+    }
+    if parts.is_empty() {
+        return String::from(".");
+    }
+    parts.join("/")
+  }
 
 // Issue #2089: the SECOND host crossing, and the reason the first one cannot
 // double for it. An extern's `= @backend ref SYM from "PATH"` arm lowers to the
@@ -1041,7 +1094,10 @@ fn ul_has_prefix(line: Str, prefixes: List[Str]) -> Bool {
 // #2308) is not read as a declaration.
 fn ul_foreign_decl(source: Str) -> Str {
   let externs = ["extern ", "pub extern "]
-  let allowed = ["use ", "service ", "pub service ", "component ", "pub component "]
+  // issue #3611: a module's record and variant types travel with its externs
+  // (stdlib/json.rvl declares `DecodeError`), so a `type` line is carried
+  let allowed = ["use ", "service ", "pub service ", "component ", "pub component ",
+    "type ", "pub type "]
   var i = 0
   let n = source.length()
   while (i < n) {
@@ -1138,16 +1194,17 @@ fn ul_dep_refusal(dep: Str, source: Str, ir: Str) -> Str {
   var i = 0
   while (i < keys.length()) {
     let k = keys[i]
-    if ((k != "ir_version") && (k != "services") && (k != "components") && (k != "externs")) {
+    if ((k != "ir_version") && (k != "services") && (k != "components") && (k != "externs")
+        && (k != "types")) {
       return "LINK|`".concat(dep).concat("` declares `").concat(k)
-        .concat("`, which the native link does not carry (only a used module's externs travel)")
+        .concat("`, which the native link does not carry (only a used module's externs and types travel)")
     }
     i += 1
   }
   let foreign = ul_foreign_decl(source)
   if (foreign != "") {
     return "LINK|`".concat(dep).concat("` declares `").concat(foreign)
-      .concat("`, which the native link does not carry (only a used module's externs travel)")
+      .concat("`, which the native link does not carry (only a used module's externs and types travel)")
   }
   if (ul_declares_extern(source) && (ul_array_items(ir, "externs") == "")) {
     return "LINK|the externs of `".concat(dep).concat("` did not lower natively")
@@ -1307,6 +1364,25 @@ fn ul_link_externs(ir: Str, source: Str, path: Str) -> UlLinked {
         .concat("` collides with a declaration of the same name, and the native link does not rename module-private declarations apart") }
     }
     out = ul_append_externs(out, items)
+    // issue #3611: and the module's whole `types` table, after the document's
+    // own, as `compile_files` merges it. The reference renames a PRIVATE
+    // document type apart from a carried one of the same name; this driver
+    // does not rename, so a collision is refused.
+    let tv = ul_key_value(closure.irs[i], "types")
+    if (tv.length() > 2) {
+      let own = ul_top_keys(ul_key_value(out, "types"))
+      let theirs = ul_top_keys(tv)
+      var j = 0
+      while (j < theirs.length()) {
+        if (ul_has(own, theirs[j])) {
+          return { ir: ir, refusal: "LINK|type `".concat(theirs[j]).concat("` of `")
+            .concat(closure.paths[i])
+            .concat("` collides with a declaration of the same name, and the native link does not rename module-private declarations apart") }
+        }
+        j += 1
+      }
+      out = ul_bump_v3(ul_append_types(out, tv.slice(1, tv.length() - 1)))
+    }
     i += 1
   }
   return { ir: out, refusal: "" }
@@ -3142,10 +3218,9 @@ pub fn compile_to_at(source: Str, tier: Str, path: Str) -> Str {
   // A text-only compile still has the reference's default document name;
   // `path` is empty only because there is no module set to resolve.
   let doc = path == "" ? "<string>" : display_path(path)
+  // Issue #3499: the producer takes that name, so an assert step's `file` key
+  // is the same name the reference's `compile_files` stamps.
   let alone = lower_to_ir_refs_at(source, doc, rf_ref_rows(source, path))
-  // issue #3499: the producer takes the document's path, so an assert step's
-  // `file` key is the same name the reference's `compile_files` stamps.
-  let alone = lower_to_ir_refs_at(source, path, rf_ref_rows(source, path))
   let named = ul_rename_apart(source, path, alone)
   // Issue #2450: the carried declarations are not only an ADMISSION input. A
   // document the gate admits on its own read can still BUILD a carried variant
@@ -3175,7 +3250,7 @@ pub fn compile_to_at(source: Str, tier: Str, path: Str) -> Str {
   if (carried.refusal != "") { return "REFUSED|".concat(ad_priv_rewrite(carried.refusal, priv)) }
   let pre = carried.names.length() > 0 ? carried.names : full.names
   let lowered = carried.names.length() > 0 ? full.text : named
-  let own = lowered == source ? alone : lower_to_ir_refs_at_at(lowered, doc, path, rf_ref_rows(lowered, path))
+  let own = lowered == source ? alone : lower_to_ir_refs_at(lowered, doc, rf_ref_rows(lowered, path))
   let linked = ul_link_externs(ul_link_uses(own, source, path), source, path)
   if (linked.refusal != "") { return "REFUSED|".concat(linked.refusal) }
   // Issue #2308: then the types every imported service carries.

@@ -207,6 +207,46 @@ impl Engine {
         }))
     }
 
+    pub fn document_symbols(
+        &mut self,
+        text: &str,
+        filename: &str,
+        uri: &Value,
+    ) -> Result<Value, String> {
+        self.request(json!({
+            "op": "documentSymbol", "text": text, "filename": filename, "uri": uri,
+        }))
+    }
+
+    pub fn references(
+        &mut self,
+        text: &str,
+        filename: &str,
+        uri: &Value,
+        line: i64,
+        character: i64,
+        include_declaration: bool,
+    ) -> Result<Value, String> {
+        self.request(json!({
+            "op": "references", "text": text, "filename": filename, "uri": uri,
+            "line": line, "character": character,
+            "includeDeclaration": include_declaration,
+        }))
+    }
+
+    pub fn completions(
+        &mut self,
+        text: &str,
+        filename: &str,
+        line: i64,
+        character: i64,
+    ) -> Result<Value, String> {
+        self.request(json!({
+            "op": "completion", "text": text, "filename": filename,
+            "line": line, "character": character,
+        }))
+    }
+
     /// `{language, python}` of the reference this binary is analysing with —
     /// the skew surface, so a client can tell a stale pairing from a current
     /// one before trusting the binary's greens.

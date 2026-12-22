@@ -1848,10 +1848,10 @@ def test_revl_audit_over_a_module_is_unchanged(tmp_path, capsys):
 #                 the composition does define — corrected, not repaired.
 #   erase-report  "unknown realm: 'books'", exit 1. FAIL-CLOSED, same shape.
 #
-# `goal` is deliberately left on the module step. `goal audit`'s zero exit over
-# a composition with no termination contract is item 441/458's own decision
-# (`docs/design/458-termination-language-surface.md` §2.1), and widening the
-# document that decision is evaluated over is that item's call, not this one's.
+# `goal` is on the door too (issue #3532): the module compiler refuses a pure
+# composition document by name, so `goal audit` reads the resolved rows. Over a
+# composition with no goal service it still says "no goal service" and exits 0
+# (`docs/design/458-termination-language-surface.md` S2).
 
 GROUP_SERVICES = AGENT + """
 service Ledger {
@@ -2070,17 +2070,13 @@ def test_revl_compile_refuses_two_composition_documents(tmp_path, capsys):
     assert "2 composition documents" in err
 
 
-# ------------------------------------------------------------ `goal` is LEFT
-def test_revl_goal_audit_over_a_composition_is_deliberately_untouched(tmp_path,
-                                                                      capsys):
-    """`goal audit` stays on the MODULE step, and this test pins that on
-    purpose so a later reader knows the omission is a decision.
-
-    Its zero exit over a composition with no termination contract is item
-    441/458's, stated in `docs/design/458-termination-language-surface.md`
-    §2.1. Routing it through this door would change the document that decision
-    is evaluated over without the review that belongs to it, so it is the one
-    command on the shared step this slice does not move.
+# ------------------------------------------------- `goal` reads the rows too
+def test_revl_goal_audit_over_a_composition_without_a_goal_service_says_so(tmp_path, capsys):
+    """`goal audit` over a composition goes through this door (issue #3532:
+    the module compiler refuses a pure composition document by name), and over
+    a composition with no termination contract it still says "no goal service"
+    and exits 0, as `docs/design/458-termination-language-surface.md` S2
+    states.
     """
     _group(tmp_path)
     assert _cli(["goal", "audit", str(tmp_path / "base.rvl")]) == 0
@@ -2492,7 +2488,7 @@ def _status_push(task_id, state):
 
 def _notify(ns, cfg, raw):
     return ns["_notify"](_push_id(cfg), {"token": cfg["token"]},
-                         {"body": {"$kind": "Text", "$value": raw}})
+                         {"body": raw.encode("utf-8")})
 
 
 def test_the_push_receiver_is_a_routed_endpoint(tmp_path):
@@ -2636,9 +2632,10 @@ def test_a_bad_push_token_is_401_and_deposits_nothing():
         cfg = _push_cfg(calls)
         pid = _push_id(cfg)
         resp = ns["_notify"](pid, {"token": "not-the-token"},
-                             {"body": {"$kind": "Text", "$value": json.dumps(
+                             {"body": json.dumps(
                                  {"statusUpdate": {"taskId": "t-42",
-                                                   "status": {"state": "completed"}}})}})
+                                                   "status": {"state": "completed"}}}
+                             ).encode("utf-8")})
         assert resp["status"] == 401
         # nothing was deposited: the poll crosses and sees the peer's working
         out = ns["_poll"]({"id": "t-42", "context": "c-1"})
@@ -2646,8 +2643,8 @@ def test_a_bad_push_token_is_401_and_deposits_nothing():
         assert len(calls) == 2
         # an unknown push id is the same refusal
         resp = ns["_notify"]("unknown", {"token": cfg["token"]},
-                             {"body": {"$kind": "Text", "$value": _status_push(
-                                 "t-42", "completed")}})
+                             {"body": _status_push(
+                                 "t-42", "completed").encode("utf-8")})
         assert resp["status"] == 401
 
 
@@ -2945,8 +2942,8 @@ def test_the_token_is_compared_in_constant_time_and_a_non_ascii_one_is_401():
         cfg = _push_cfg(calls)
         for tok in ("\u00e9\u00e9", "", None, cfg["token"] + "x", cfg["token"][:-1]):
             resp = ns["_notify"](_push_id(cfg), {"token": tok},
-                                 {"body": {"$kind": "Text",
-                                           "$value": _status_push("t-42", "working")}})
+                                 {"body": _status_push(
+                                     "t-42", "working").encode("utf-8")})
             assert resp["status"] == 401, tok
 
 

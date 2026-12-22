@@ -39,7 +39,7 @@ from pathlib import Path
 
 # MAJOR.MINOR. Bump MINOR for an additive change (a new optional member);
 # bump MAJOR only for a breaking one (a removed or re-shaped member).
-INTERCHANGE_VERSION = "1.0"
+INTERCHANGE_VERSION = "1.1"
 
 # Self-identifying tag: lets a consumer tell an interchange document apart
 # from any other JSON without sniffing its shape.

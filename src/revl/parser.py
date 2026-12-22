@@ -340,6 +340,10 @@ class LetEffect:
     # refuses it anywhere else); absent, the source holds no backlog and every
     # `replay(…)` at a `subscribe` on it is the §4.5 undeclared-argument error.
     replay: object = None
+    # issue #3439: the type written on the binding (`let m: Map = effect …`),
+    # or None. The lowering compares it with what the acquisition makes
+    # (`lower._check_effect_annotation`); it never types the binding itself.
+    declared_type: str | None = None
 
 
 @dataclass
@@ -1565,6 +1569,9 @@ class UseDecl:
     names: list[str] | None  # None = module namespace import
     alias: str | None
     line: int
+    # issue #3455: per-name aliases inside the braces, { imported as local }:
+    # maps the imported (original) name to the local binding name.
+    aliases: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -1964,6 +1971,27 @@ class ExprEndorse:
 
 
 @dataclass
+class ExprDecode:
+    """`decode <Type> from <value>` (issue #3611): read a parsed JSON value
+    (`Any`) as the declared `type`, as `Result[T, DecodeError]`. The
+    accepted shape is the `validated` boundary's (`type_schema.json_schema_for`
+    with `validated=True`); a type it cannot express is refused at lowering.
+    `decode` and `from` are contextual words, not keywords."""
+    type: str
+    value: object
+    line: int
+
+
+@dataclass
+class ExprEncode:
+    """`encode <value>` (issue #3611): write a value of a declared type as the
+    plain `Any` that `decode` of the same type accepts. The type is the
+    checker's static type of `value`, recorded on the IR node at lowering."""
+    value: object
+    line: int
+
+
+@dataclass
 class ExprBin:
     op: str
     left: object
@@ -2278,10 +2306,10 @@ class AssertStmt:
     #: The revl text between `assert` and the expression's last token (issue
     #: #3499), empty when the statement was synthesised rather than parsed.
     source: str = ""
-    # issue #3499: the raw source text of the whole `assert ...` statement, so
-    # a failed test prints the revl source, not the lowered host expression.
-    # Captured at parse; None when the text is unavailable.
-    src: str | None = None
+    #: For a top-level `&&` chain, each operand's span text, left to right
+    #: (issue #3513): the failure names the operand that was false beside the
+    #: whole chain. Empty otherwise.
+    operands: list = field(default_factory=list)
 
 
 @dataclass
@@ -2639,17 +2667,93 @@ def _span_text(source: str, toks: list, start: int, end: int) -> str:
     # `lex` drops a leading BOM before counting offsets; keep this source slice
     # on the same origin.
     base = 1 if source.startswith("\ufeff") else 0
-    return source[base + first.start:base + last.end]
+    # a span that crosses lines is shown on one line: each gap between two
+    # tokens that holds a line break becomes one space. A gap on one line, and
+    # the text of every token, is kept exactly.
+    out = [source[base + first.start:base + first.end]]
+    prev = first
+    for tok in toks[start + 1:end]:
+        if tok.start < prev.end:
+            return source[base + first.start:base + last.end]
+        gap = source[base + prev.end:base + tok.start]
+        out.append(" " if "\n" in gap else gap)
+        out.append(source[base + tok.start:base + tok.end])
+        prev = tok
+    return "".join(out)
+
+
+_OPEN_BRACKETS = ("(", "[", "{")
+_CLOSE_BRACKETS = (")", "]", "}")
+
+
+def _strip_parens(toks: list, lo: int, hi: int) -> tuple[int, int]:
+    """[`lo`, `hi`) without the bracket pairs that wrap all of it."""
+    while hi - lo >= 2 and toks[lo].kind == "(" and toks[hi - 1].kind == ")":
+        depth = 0
+        for k in range(lo, hi):
+            if toks[k].kind in _OPEN_BRACKETS:
+                depth += 1
+            elif toks[k].kind in _CLOSE_BRACKETS:
+                depth -= 1
+            if depth == 0 and k < hi - 1:
+                return lo, hi  # `(a) && (b)`: the first `(` closes early
+        lo, hi = lo + 1, hi - 1
+    return lo, hi
+
+
+def _and_cut(toks: list, lo: int, hi: int) -> int:
+    """The last `&&` token outside brackets in [`lo`, `hi`), or -1: `&&` is
+    left-associative, so it is the one joining the root's two sides."""
+    depth, cut = 0, -1
+    for k in range(lo, hi):
+        kind = toks[k].kind
+        if kind in _OPEN_BRACKETS:
+            depth += 1
+        elif kind in _CLOSE_BRACKETS:
+            depth -= 1
+        elif kind == "&&" and depth == 0:
+            cut = k
+    return cut
+
+
+def _and_operand_spans(expr, source: str, toks: list, start: int,
+                       end: int) -> list:
+    """Each operand of a top-level `&&` chain as its span text, in the order
+    the lowering's `_split_and_chain` flattens it (issue #3513), or `[]` when
+    `expr` is not one or its tokens do not line up with it."""
+    if not (isinstance(expr, ExprBin) and expr.op == "&&"):
+        return []
+    out: list = []
+
+    def walk(node, lo: int, hi: int) -> bool:
+        if isinstance(node, ExprBin) and node.op == "&&":
+            lo, hi = _strip_parens(toks, lo, hi)
+            cut = _and_cut(toks, lo, hi)
+            if cut <= lo or cut >= hi - 1:
+                return False
+            return walk(node.left, lo, cut) and walk(node.right, cut + 1, hi)
+        if hi <= lo:
+            return False
+        out.append(_span_text(source, toks, lo, hi))
+        return True
+
+    return out if walk(expr, start, end) else []
 
 
 class Parser:
-    def __init__(self, source: str, filename: str, line_offset: int = 0):
+    def __init__(self, source: str, filename: str, line_offset: int = 0,
+                 toks: list | None = None):
         self.filename = filename
         # `line_offset` is non-zero only for a sub-parse of a fragment — the
         # body of a `${...}` interpolation — so its tokens, its AST nodes and
         # every checker diagnostic on them carry the line the fragment occupies
-        # in the real file instead of line 1 (issue #313).
-        self.toks = lex(source, filename, line_offset=line_offset)
+        # in the real file instead of line 1 (issue #313). `toks` is the same
+        # fragment's tokens PRE-LEXED by the one pass over the whole file
+        # (issue #3398): when given, they are used as-is — their lines are
+        # already absolute and their spans already fragment-relative — and the
+        # fragment is not lexed again.
+        self.toks = (lex(source, filename, line_offset=line_offset)
+                     if toks is None else toks)
         self._source = source
         # issue #1952: the lexer drops `//` comments, so the raw text is kept
         # (already split into lines, so a file with many operations is scanned
@@ -2778,35 +2882,6 @@ class Parser:
     def err(self, line: int, message: str, hint: str | None = None,
             **fields) -> RevlError:
         return RevlError(self.filename, line, message, hint, **fields)
-
-    def _assert_source(self, start_line: int) -> str | None:
-        """The raw source text of an `assert` statement (issue #3499): from the
-        `assert` keyword's line through the line the parsed expression ended on
-        (the token just consumed), whitespace-collapsed. Read off `self._src_lines`
-        the same way `_doc_above` reads comment blocks. `None` only if the token
-        stream is empty."""
-        if self.pos <= 0:
-            return None
-        end = self.toks[self.pos - 1].line
-        if end < start_line:
-            end = start_line
-        if start_line - 1 >= len(self._src_lines):
-            return None
-        lines = list(self._src_lines[start_line - 1:end])
-        # start at the `assert` keyword itself, not the line start: the line may
-        # carry the enclosing `test "..." {` opener
-        m = re.search(r"\bassert\b", lines[0])
-        if m is not None:
-            lines[0] = lines[0][m.start():]
-        raw = "\n".join(lines)
-        text = " ".join(raw.split())
-        text = text.rstrip(";").rstrip()
-        # a one-liner `test "x" { assert ... }` captures the closing brace too;
-        # drop exactly one unbalanced trailing `}` (a record literal in the
-        # expression keeps its own balanced braces)
-        if text.endswith("}") and text.count("}") > text.count("{"):
-            text = text[:-1].rstrip()
-        return text
 
     def _doc_above(self, line: int, floor: int | None = None) -> str | None:
         """The comment block directly above `line` (issue #1952).
@@ -3289,11 +3364,23 @@ class Parser:
             raise self.err(line, "`use` path cannot be empty")
         names = None
         alias = None
+        aliases: dict[str, str] = {}
         if self.at("{"):
             self.next()
             names = []
             while not self.at("}"):
-                names.append(self.expect("ident").value)
+                name = self.expect("ident").value
+                if self.at("kw", "as"):
+                    # issue #3455: `use "m.rvl" { Header as HttpHeader }` binds
+                    # the imported `Header` under the local name `HttpHeader`.
+                    as_tok = self.next()
+                    local = self.expect("ident").value
+                    if local in aliases.values() or local in names:
+                        raise self.err(
+                            as_tok.line,
+                            f"`{local}` is bound twice in this `use` list")
+                    aliases[name] = local
+                names.append(name)
                 if self.at(","):
                     self.next()
             self.expect("}")
@@ -3303,7 +3390,7 @@ class Parser:
         else:
             tok = self.peek()
             raise self.err(tok.line, f"expected `{{` or `as` after `use` path, found {tok.value!r}")
-        return UseDecl(path, names, alias, line)
+        return UseDecl(path, names, alias, line, aliases)
 
     def secret_decl(self) -> SecretDecl:
         """`secret NAME for CAP` (roadmap item 256). NAME is an ordinary
@@ -6681,45 +6768,27 @@ class Parser:
                                         "round-trip testing: `let x = verified effect … undo …`")
                 verified_effect = True
             if not mutable and self.at("kw", "effect"):
-                if declared is not None:
-                    # an acquisition binds a *host-valued* object, which the
-                    # checker's frontier documents as untyped; accepting an
-                    # annotation here and then ignoring it would be a silent lie
-                    raise self.err(
-                        tok.line,
-                        f"`let {bind}: {declared} = effect …` — an acquisition "
-                        "binding cannot be annotated",
-                        hint="`effect` binds a host-valued object, whose type "
-                             "revl does not model (see the frontier in "
-                             "src/revl/typecheck.py); drop the annotation",
-                    )
                 acquire, undo, line, setup, is_async, mode, replay = \
                     self.effect_form(tok.line, bind=bind)
                 return LetEffect(bind, acquire, undo, line, setup, verified_effect,
-                                 is_async, mode=mode, replay=replay)
+                                 is_async, mode=mode, replay=replay,
+                                 declared_type=declared)
             # item 130: `let sub = subscribe <stream> undo sub.close()` — a
             # subscription bracket. It is deliberately the `effect … undo …`
             # shape (a subscription IS an acquisition), so the bracket
             # registration and the teardown-reachability argument fall out of the
-            # existing lowering (design §1). An acquisition binding is never
-            # annotated (it holds a host-valued subscription on the frontier).
+            # existing lowering (design §1). A type written on the binding is
+            # carried to the lowering, which holds it to the subscription
+            # (issue #3439).
             if not mutable and self.at("kw", "subscribe"):
-                if declared is not None:
-                    raise self.err(
-                        tok.line,
-                        f"`let {bind}: {declared} = subscribe …` — a subscription "
-                        "binding cannot be annotated",
-                        hint="`subscribe` binds a `Stream[T, Active]` subscription "
-                             "whose state index the checker tracks; drop the "
-                             "annotation (item 130)",
-                    )
                 (stream, stages, policy, buffer, drain_ms, replay, undo,
                  line) = self.subscribe_form(tok.line, bind)
                 return LetEffect(
                     bind,
                     SubscribeExpr(stream, policy, line, stages, buffer, drain_ms,
                                   replay),
-                    undo, line, subscribe=True)
+                    undo, line, subscribe=True,
+                    declared_type=declared)
             # item 246: `let a = await approval[C] { fields }` — an acquisition-
             # shaped suspension that yields an `Approval[C]`. Allowed in the
             # activation body exactly where `let x = effect …` is (both bind a
@@ -8610,9 +8679,9 @@ class Parser:
             start = self.pos
             expr = self.pure_expr()
             return AssertStmt(expr, tok.line,
-                              _span_text(self._source, self.toks, start, self.pos))
-            expr = self.pure_expr()
-            return AssertStmt(expr, tok.line, self._assert_source(tok.line))
+                              _span_text(self._source, self.toks, start, self.pos),
+                              _and_operand_spans(expr, self._source, self.toks,
+                                                 start, self.pos))
         if tok.kind == "ident" and tok.value == "swap":
             # `swap C -> C2` cannot exist: G2 forbids two components in one
             # document from providing the same key, so a replacement provider
@@ -8943,9 +9012,9 @@ class Parser:
             start = self.pos
             expr = self.pure_expr()
             return AssertStmt(expr, tok.line,
-                              _span_text(self._source, self.toks, start, self.pos))
-            expr = self.pure_expr()
-            return AssertStmt(expr, tok.line, self._assert_source(tok.line))
+                              _span_text(self._source, self.toks, start, self.pos),
+                              _and_operand_spans(expr, self._source, self.toks,
+                                                 start, self.pos))
         if tok.kind == "kw" and tok.value in ("break", "continue"):
             return self._loop_control_stmt(tok)
         if tok.kind == "ident" and self._assign_ahead():
@@ -9127,9 +9196,10 @@ class Parser:
 
     # pure expressions — precedence climbing (§3.2)
 
-    def _parse_template_parts(self, raw_parts, line: int, interp_lines=None):
+    def _parse_template_parts(self, raw_parts, line: int, interp_lines=None,
+                              interp_toks=None):
         """Turn lexer template parts into ("text", str) / ("expr", ast): each
-        `${...}` body is re-parsed as a full pure expression (§3.2).
+        `${...}` body is parsed as a full pure expression (§3.2).
 
         `interp_lines` is the lexer's side-band list of absolute start lines,
         one per `${...}`, and becomes the sub-parser's line offset. Without it
@@ -9139,6 +9209,14 @@ class Parser:
         (issue #313). It is read defensively: a `template` token minted by
         something other than `lex` (the formatter, a test) has no such list, and
         the template's own line is the honest fallback.
+
+        `interp_toks` is the lexer's side-band of the same shape (issue #3398):
+        each `${...}` body's tokens, already lexed in place by the one pass
+        over the whole file. When present, the sub-parser consumes them instead
+        of re-lexing the raw text — a template nested in an interpolation was
+        otherwise lexed again at every level of nesting, so a deeply nested
+        100 KB text cost one lex per level. A `None` entry (past the lexer's
+        inline depth cap) falls back to lexing the raw text as before.
         """
         parts = []
         expr_index = 0
@@ -9151,7 +9229,11 @@ class Parser:
             else:
                 interp_line = line
             expr_index += 1
-            sub = Parser(value, self.filename, line_offset=interp_line - 1)
+            sub_toks = None
+            if interp_toks is not None and expr_index <= len(interp_toks):
+                sub_toks = interp_toks[expr_index - 1]
+            sub = Parser(value, self.filename, line_offset=interp_line - 1,
+                         toks=sub_toks)
             # the interpolation is nested INSIDE this expression: carry the
             # depth across so `${`${`${...}`}`}` is bounded too (issue #310)
             sub._nesting = self._nesting
@@ -9483,6 +9565,20 @@ class Parser:
                  "`match` or `??` before the next access",
         )
 
+    def _decode_expr(self) -> ExprDecode:
+        """`decode <Type> from <value>` (issue #3611). The value is a full pure
+        expression, so `decode P from json_parse(text)` reads as written."""
+        line = self.next().line  # consume `decode`
+        type_name = self.type_()
+        if not self.at("ident", "from"):
+            raise self.err(
+                self.peek().line,
+                f"expected `from` after `decode {type_name}`",
+                hint="write `decode <Type> from <value>`, where the value is a "
+                     "parsed JSON value of type `Any` (docs/stdlib-json.md)")
+        self.next()  # `from`
+        return ExprDecode(type_name, self.pure_expr(), line)
+
     def _endorse_expr(self) -> ExprEndorse:
         """`endorse[<origin>](<value>, reason = "...")` [`with <appr>`] — the
         scoped, reasoned declassifier (item 249, Slice C).
@@ -9763,7 +9859,8 @@ class Parser:
         if tok.kind == "template":
             self.next()
             return Interp(self._parse_template_parts(
-                tok.value, tok.line, getattr(tok, "interp_lines", None)), tok.line)
+                tok.value, tok.line, getattr(tok, "interp_lines", None),
+                getattr(tok, "interp_toks", None)), tok.line)
         if tok.kind == "kw" and tok.value in ("true", "false", "null"):
             self.next()
             return ExprLit({"true": True, "false": False, "null": None}[tok.value], tok.line)
@@ -9800,6 +9897,25 @@ class Parser:
                 and self.pos + 1 < len(self.toks)
                 and self.peek_ahead(1).kind in ("string", "template")):
             return self._asset_expr()
+        # issue #3611: `decode <Type> from <value>` and `encode <value>`. Both
+        # words are idents, intercepted only when an identifier (or, for
+        # `encode`, a literal or a record/list opener) is JUXTAPOSED after
+        # them, a shape no other expression has, so a value or function named
+        # `decode`/`encode` (`decode(x)`, `encode.f`) reads exactly as before.
+        if (tok.kind == "ident" and tok.value == "decode"
+                and self.pos + 1 < len(self.toks)
+                and self.peek_ahead(1).kind == "ident"):
+            return self._decode_expr()
+        if (tok.kind == "ident" and tok.value == "encode"
+                and self.pos + 1 < len(self.toks)
+                and (self.peek_ahead(1).kind in ("ident", "string", "template",
+                                                 "int", "float", "{")
+                     or (self.peek_ahead(1).kind == "kw"
+                         and self.peek_ahead(1).value in ("true", "false",
+                                                          "config")))):
+            # `config` so a component config read encodes (`encode config.x`)
+            line = self.next().line  # consume `encode`
+            return ExprEncode(self._unary(), line)
         if self._is_name_tok(tok):
             # item 158: a variable *reference* is a name position too — a param
             # (or record field) named with a contextual noun must be usable, and
@@ -10187,7 +10303,8 @@ class Parser:
         elif tok.kind == "template":
             self.next()
             base = Interp(self._parse_template_parts(
-                tok.value, tok.line, getattr(tok, "interp_lines", None)), tok.line)
+                tok.value, tok.line, getattr(tok, "interp_lines", None),
+                getattr(tok, "interp_toks", None)), tok.line)
         elif tok.kind == "kw" and tok.value in ("true", "false", "null"):
             self.next()
             base = Lit({"true": True, "false": False, "null": None}[tok.value], tok.line)
@@ -10449,6 +10566,17 @@ def parse_text(text: str, path: str) -> Program:
     reports the text it compiled, and the session anchors knowledge records to
     it). `parse_file` is this, one read earlier, and is byte-identical."""
     program = Parser(text, path).parse()
+    record_provenance(program, path)
+    return program
+
+
+def record_provenance(program: Program, path: str) -> None:
+    """Stamp a freshly parsed `program` with the file it was parsed as.
+
+    The second half of `parse_text`, split out so a parse read back from a
+    compiled-unit cache (issue #3429, `revl.unit_cache`) is stamped by the same
+    code as a fresh one: `decl_files` is keyed by `id(decl)`, an identity that
+    only the process holding the declarations can record."""
     # provenance is recorded relative to the invocation cwd so IR documents
     # stay machine-independent when compiled from the project root; a file on
     # another Windows drive has no relative path and keeps its absolute one
@@ -10479,4 +10607,3 @@ def parse_text(text: str, path: str) -> Program:
         program.decl_files[id(decl)] = source
     for fn in program.fn_decls:
         fn.source = source
-    return program

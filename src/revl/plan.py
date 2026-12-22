@@ -164,6 +164,41 @@ def _parsed_entries(source: str | None, files: list[str] | None,
 
 # ---------------------------------------------------------------- the plan
 
+def _service_signature_spellings(services: dict, name: str) -> list[str]:
+    """The type spellings one service's operations are written in: every
+    parameter type and every return, the places a running signature names a
+    declared type."""
+    spec = services.get(name) or {}
+    out: list[str] = []
+    for method in (spec.get("methods") or {}).values():
+        out += [p.get("type") for p in method.get("params") or [] if p.get("type")]
+        if method.get("returns"):
+            out.append(method["returns"])
+    return out
+
+
+def _reached_type_names(roots: list[str], types: dict) -> set[str]:
+    """Every type name the root spellings reach, followed through fields and
+    cases — the same walk `admission._decl_differs` does to compare two
+    declarations. A name with no declaration (a builtin like `Int`) reaches
+    nothing further."""
+    from .admission import _decl_refs, _spelling_names  # noqa: PLC0415 — lazy, mirrors _boundary_of
+    reached: set[str] = set()
+    todo = [name for spelling in roots for name in _spelling_names(spelling)]
+    while todo:
+        name = todo.pop()
+        if name in reached:
+            continue
+        reached.add(name)
+        spec = types.get(name)
+        if not isinstance(spec, dict):
+            continue
+        params = set(spec.get("params") or ())
+        for ref in _decl_refs(spec):
+            todo.extend(_spelling_names(ref) - params)
+    return reached
+
+
 def _merge_resulting_ir(running_ir: dict | None, candidate_ir: dict,
                         dropped: set) -> dict:
     """The full resulting composition, bodies and all — running survivors
@@ -186,11 +221,41 @@ def _merge_resulting_ir(running_ir: dict | None, candidate_ir: dict,
     # merges by name the same way; a candidate's fn replaces a running one
     functions = {f["name"]: f for f in running_ir.get("functions") or []}
     functions.update({f["name"]: f for f in candidate_ir.get("functions") or []})
+    services = {**(running_ir.get("services") or {}),
+                **(candidate_ir.get("services") or {})}
+    # The declared types the merged services and hand-offs are spelled
+    # against. This document is the running manifest of the NEXT admission,
+    # which reads a name in a running signature or hand-off against these
+    # declarations, so it carries the running table under the candidate's own
+    # (the candidate's declaration wins on a shared name). Issue #3363: an
+    # INHERITED entry the resulting composition no longer reaches is dropped
+    # — a name not reachable from the signatures of the services the surviving
+    # components carry, nor from their hand-off shapes, followed through
+    # fields and cases. What the candidate declares itself always stays. A
+    # running side without component bodies has no reachable anchors to read,
+    # so there the union is kept whole.
+    running_types = running_ir.get("types") or {}
+    candidate_types = candidate_ir.get("types") or {}
+    types = {**running_types, **candidate_types}
+    if running_types and running_ir.get("components"):
+        roots: list[str] = []
+        for comp in components:
+            carried = {*(comp.get("provides") or {}).values(),
+                       *(comp.get("requires") or {}).values()}
+            for svc in carried:
+                roots += _service_signature_spellings(services, svc)
+            handoff = comp.get("handoff")
+            if isinstance(handoff, dict) and handoff.get("type"):
+                roots.append(handoff["type"])
+        reached = _reached_type_names(roots, types)
+        inherited = set(running_types) - set(candidate_types)
+        types = {name: spec for name, spec in types.items()
+                 if name not in inherited or name in reached}
     return {
         "ir_version": candidate_ir.get("ir_version") or running_ir.get("ir_version"),
         "components": components,
-        "services": {**(running_ir.get("services") or {}),
-                     **(candidate_ir.get("services") or {})},
+        "services": services,
+        **({"types": types} if types else {}),
         "functions": list(functions.values()),
         "externs": list(externs.values()),
         "manifest": candidate_ir.get("manifest") or running_ir.get("manifest") or {},

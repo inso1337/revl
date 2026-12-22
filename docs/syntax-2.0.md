@@ -103,6 +103,15 @@ fn helper() -> Int { ... }                        // default: module-private
   renamed apart. Importing two same-named `pub` declarations into ONE file is a
   genuine clash and is refused with a `duplicate function` diagnostic naming
   both modules; so is one document whose two root files each declare the name.
+- **A name in a `use` list can be aliased (issue #3455):**
+  `use "./http.rvl" { Header as HttpHeader }` binds http.rvl's `Header` under
+  the local name `HttpHeader`, so two modules that both export `Header` can be
+  imported together when at least one of them is aliased:
+  `use "./a.rvl" { Header }` and `use "./b.rvl" { Header as BHeader }` give the
+  file both `Header` (a.rvl's) and `BHeader` (b.rvl's). Without the alias the
+  duplicate refusal above stays. An alias must be unique within its `use` list,
+  and a service import cannot be aliased (a service is referred to by its
+  interface name).
 - **Another module's non-`pub` declarations are not reachable by bare name
   either (issue #3004).** A `fn`, `test` or `prop test` body, or a component,
   that names a non-`pub` `fn` or `extern` of a `use`d module unqualified is
@@ -364,6 +373,32 @@ which case `try_0` holds. The locals are fresh: `try_<k>` skips any `k` whose
 names the fn already spells, so the desugar never reads or shadows an author's
 binding.
 
+### 3.7 `decode` and `encode`: JSON in and out of a declared type (issue #3611)
+
+`decode T from e` checks an `Any` (a parsed JSON document) against the
+declared type `T` and returns `Result[T, DecodeError]`; `encode e` turns a
+value of a declared type back into the `Any` that `json_stringify` writes.
+Both are keyword forms, like `spawn`; `decode` and `encode` stay ordinary
+names everywhere else (`decode(x)`, `encode.f`).
+
+```revl
+// `DecodeError` comes from stdlib/json.rvl via `use`
+type DecodeError = { path: Str, expected: Str, found: Str }
+
+type Point = { x: Int, y: Int, label: Opt[Str] }
+
+fn read(doc: Any) -> Result[Point, DecodeError] {
+  return decode Point from doc
+}
+
+fn write(p: Point) -> Any {
+  return encode p
+}
+```
+
+The JSON shape, the `DecodeError` fields and what is refused are in
+docs/stdlib-json.md.
+
 ## 4. Components and effects (unchanged core, new block forms)
 
 Stratum 3 is revl 1.x, deliberately untouched. These keywords are the
@@ -409,6 +444,18 @@ let conn = effect {
   The block body is stratum-1 pure code plus the final acquisition; `undo`
   is unchanged. G5 still holds by construction: `undo` has no statement
   position.
+
+- **A written type on an acquisition binding** must name what the
+  acquisition makes, and changes nothing else: `let store: Map = effect
+  Map.new() undo store.drop()` lowers exactly as the line without `: Map`.
+  The type to write is the host family (`Map`, `Pool`, `Job`, `Stream`), the
+  component a `spawn` instantiates (`let w: Worker = effect spawn Worker
+  with { } undo w.dispose()`), or the type any other acquisition returns. A
+  `subscribe` binding is a `Stream[T, Active]`: write `Stream`, or the full
+  type when the stream is a required `Stream[T]` read directly or through
+  `filter`/`take` (`let sub: Stream[Order, Active] = subscribe orders.take(10)
+  undo sub.close()`). Anything else is refused with `EFFECT_ANNOTATION`; so is
+  `Map[Str, Int]` on `Map.new()`, because a host map carries no element types.
 
 - **`fail` statement** for deliberate L-Raise from an activation body:
   `if (config.replicas < 1) fail "at least one replica required"`, lowering
@@ -754,6 +801,84 @@ One ergonomic that *used* to complicate this is gone: a multi-line `@py`/`@ts`
 extern body no longer has to start in column 0. The py and ts emitters
 `textwrap.dedent` the body (roadmap item 78), so `os.open(...)` can sit at a
 natural indent inside the `= @py { … }` block.
+
+#### A fallible, reversible host write is `witnessed`
+
+An `acquire` returns a handle, so it cannot return a `Result`, and its teardown
+sees only `result`, so it cannot name the arguments it was called with. A host
+write that can fail and whose undo must put the previous content back is
+therefore not an `acquire`. It is a `witnessed` extern (item 243): it returns
+`Result[W, E]`, the `Ok` value `W` is a witness that records the preimage, and
+its declared `undo <inverse>(result)` is registered only on `Ok`, replayed on
+abort and discharged on commit. Both refusals say so:
+
+```revl reject G4
+extern pure fn settled() -> Unit = @py { return } = @ts { return }
+
+// refused (item 308, R0): an acquire return is a handle, not a `Result`
+extern acquire fn remove_file(name: Str) -> Result[Bool, Str] undo settled()
+  = @py { return Ok(True) }
+  = @ts { return { kind: "Ok", value: true } }
+```
+
+For files the shape already ships: `stdlib/fs.rvl` `write` and `rm`, whose
+inverses `restore(result)` and `unrm(result)` write the previous content back
+and bring a removed file back from where it was parked.
+
+```revl fragment
+use "stdlib/fs.rvl" { write, rm, WriteWitness, RmWitness, FsError }
+
+service Files {
+  emission fn put(name: Str, text: Str)
+  emission fn drop(name: Str)
+}
+
+component Store provides files: Files {
+  provide files {
+    fn put(name, text) { effect write(name, text) }   // undo restore(result), on Ok only
+    fn drop(name) { effect rm(name) }                 // undo unrm(result): parked, not lost
+  }
+}
+```
+
+(The block is a `fragment` here only because the doc gate compiles without
+module resolution; `tests/test_3515_witnessed_hint.py` compiles it with
+`stdlib/fs.rvl` loaded.)
+
+For a write the stdlib does not cover, declare the same shape by hand. The
+witness is plain data, because after a crash only the write-ahead log survives
+and the inverse is replayed from it (a host-handle witness is refused, G8). The
+inverse mutates the host, so it is an `acquire ... undo settled()`, never
+`pure`: a `pure` spelling would be a false statement of effect, as
+`stdlib/fs.rvl` explains above its own inverses.
+
+```revl
+pub type RowWitness = { key: Str, before: Opt[Str] }
+pub type KvError = { code: Str, message: Str }
+
+extern witnessed[kv] fn put_row(key: Str, value: Str) -> Result[RowWitness, KvError]
+  undo restore_row(result)
+  = @py { return Ok({"key": key, "before": None}) }
+  = @ts { return { kind: "Ok", value: { key: key, before: null } } }
+
+// the inverse writes the preimage back: host-mutating, so `acquire`
+extern acquire fn restore_row(w: RowWitness) -> Unit undo settled()
+  = @py { return None }
+  = @ts { return }
+extern pure fn settled() -> Unit = @py { return } = @ts { return }
+
+service Rows { emission fn put(key: Str, value: Str) }
+
+component Store provides rows: Rows {
+  provide rows {
+    fn put(key, value) { effect put_row(key, value) }
+  }
+}
+```
+
+In an activation body the outcome can be bound and matched
+(`let r = effect write("a.txt", "hi")`). In a provide-method body the call is
+a statement: only `spawn` and a result-declared host verb may be bound there.
 
 ### 6.1.1 `local`: a durable write that is not a boundary crossing (item 2146)
 
@@ -1213,8 +1338,9 @@ stdlib/http.rvl's `Method` variant, so the derived route table and the typed
 the grammar one production and no new keyword outside that position. The compiler
 resolves it to a bind table (path scalars by name, a `Bearer` header credential,
 a `Request` escape hatch, query parameters on safe verbs, one record body on
-unsafe verbs) and a return classification (`T`, `Result[T, ApiError]`, or a
-handler-owned `Response`), refusing anything ambiguous while naming the operation
+unsafe verbs) and a return classification (`T`, `Result[T, ApiError]`, a
+handler-owned `Response`, or a `RawResponse` whose `Bytes` body is written
+under the handler's own content type, issue #3540), refusing anything ambiguous while naming the operation
 and the parameter. A `route get` or `route head` on an operation whose reach is
 an emission is refused too (issue #3186): a browser sends no `Origin` on the
 cross-site GET a page can fire at any address, so a state-changing route must use
