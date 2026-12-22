@@ -133,9 +133,21 @@ pytest_counted() {
 run_within_budget() {
     _budget=$1
     shift
-    "$PY" -c '
-import subprocess, sys
-from revl.proc_group import group_spawn_kwargs, signal_group
+    REVL_PG_ROOT="$root" "$PY" -c '
+import os, signal, subprocess, sys
+try:  # the shared helper, loaded by path: no package import, no compiler load
+    import importlib.util
+    _spec = importlib.util.spec_from_file_location(
+        "revl_proc_group",
+        os.path.join(os.environ["REVL_PG_ROOT"], "src", "revl", "proc_group.py"))
+    _pg = importlib.util.module_from_spec(_spec)
+    _spec.loader.exec_module(_pg)
+    group_spawn_kwargs, signal_group = _pg.group_spawn_kwargs, _pg.signal_group
+except Exception:  # a tree without it: the POSIX behaviour, inline
+    def group_spawn_kwargs():
+        return {"start_new_session": True}
+    def signal_group(p, force):
+        os.killpg(p.pid, signal.SIGKILL)
 p = subprocess.Popen(sys.argv[2:], stdout=subprocess.PIPE,
                      stderr=subprocess.STDOUT, **group_spawn_kwargs())
 try:

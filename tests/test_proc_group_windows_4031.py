@@ -14,6 +14,7 @@ import re
 import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -38,6 +39,7 @@ def _fake_taskkill(monkeypatch, ran):
 
 def test_federation_probe_timeout_uses_taskkill_without_killpg(monkeypatch):
     monkeypatch.delattr(os, "killpg")
+    monkeypatch.setattr(os, "name", "nt")
     ran: list[list[str]] = []
     _fake_taskkill(monkeypatch, ran)
     result = F._run_probe([sys.executable, "-c", "import time; time.sleep(30)"],
@@ -48,10 +50,13 @@ def test_federation_probe_timeout_uses_taskkill_without_killpg(monkeypatch):
 
 def test_federation_probe_forced_taskkill_failure_kills_leader(monkeypatch):
     monkeypatch.delattr(os, "killpg")
+    monkeypatch.setattr(os, "name", "nt")
     monkeypatch.setattr(PG.subprocess, "run", lambda argv, **kw:
                         subprocess.CompletedProcess(argv, 1, "", ""))
+    started = time.monotonic()
     result = F._run_probe([sys.executable, "-c", "import time; time.sleep(30)"],
                           str(ROOT), 0.5)
+    assert time.monotonic() - started < 10, "the leader was not ended"
     assert result["ok"] is False and "did not finish" in result["reason"]
 
 
@@ -62,17 +67,16 @@ def test_hook_budget_runner_uses_taskkill_without_killpg(tmp_path):
     log = tmp_path / "ran.txt"
     driver = (
         "import os, signal, subprocess, sys\n"
-        "from revl import proc_group\n"
-        "del os.killpg\n"
+                "del os.killpg\n"
         "def run(argv, **kw):\n"
         f"    open({str(log)!r}, 'a').write(' '.join(argv) + '\\n')\n"
         "    if '/F' in argv: os.kill(int(argv[-1]), signal.SIGKILL)\n"
         "    return subprocess.CompletedProcess(argv, 0, '', '')\n"
-        "proc_group.subprocess.run = run\n"
+        "subprocess.run = run\n"
         "sys.argv = ['x', '0.5', sys.executable, '-c',\n"
         "            'import time; time.sleep(30)']\n"
         f"exec({snippet!r})\n")
-    env = dict(os.environ, PYTHONPATH=str(ROOT / "src"))
+    env = dict(os.environ, REVL_PG_ROOT=str(ROOT))
     done = subprocess.run([sys.executable, "-c", driver], env=env,
                           capture_output=True, text=True, timeout=60)
     assert done.returncode == 124, done.stderr
