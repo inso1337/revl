@@ -288,6 +288,7 @@ SELFHOST_ORACLE_TESTS = {
     "emit_ts": ("tests/test_selfhost_emit_ts.py",),
     # The TypeScript emitter is split across files (issue #3777); one oracle covers all.
     "emit_ts_core": ("tests/test_selfhost_emit_ts.py",),
+    "emit_ts_temporal": ("tests/test_selfhost_emit_ts_temporal.py",),
     "emit_wasm": ("tests/test_selfhost_emit_wasm.py",),
     "lexer": ("tests/test_selfhost_lexer.py",),
     # tests/test_oracle_construct_reach.py rides with lower.rvl because the
