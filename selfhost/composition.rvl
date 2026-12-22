@@ -31,6 +31,10 @@
 //   * a config value that is not text reaches `check_reach_bounds` with its
 //     display form supplied by the caller (`shown`): the value is refused either
 //     way, and only the hint quotes it.
+// A list that names one field twice (the config values or the reach bounds of
+// one row) is refused by name: the reference holds these in a mapping, so such
+// a list has no counterpart there. An open set passed as absent is read as
+// absent whatever list comes with it.
 // `py_repr_str` treats every code point outside the C0 and C1 controls, DEL,
 // U+00A0, U+00AD, U+2028 and U+2029 as printable; it is used only inside the
 // text of a refusal.
@@ -306,11 +310,9 @@ fn shown_returns(returns: Str) -> Str {
 
 pub fn pin_hex_len() -> Int { return 64 }
 
-// `_PIN_RE.match(pin)`, as Python's `re` reads the pattern.
+// 64 hex digits, the whole text.
 fn is_pin(pin: Str) -> Bool {
-  var n = pin.length()
-  if (n == 65 && pin.charCodeAt(64) == 10) { n = 64 }
-  if (n != 64) { return false }
+  if (pin.length() != 64) { return false }
   var i = 0
   while (i < 64) {
     if (!is_hex(pin.charCodeAt(i))) { return false }
@@ -589,11 +591,10 @@ fn is_port_tail(s: Str) -> Bool {
   return s.charAt(0) == ":" && digits_1_to_5(s.slice(1, s.length()))
 }
 
-// `_AUTHORITY_RE.match(host)`, as Python's `re` reads the pattern: a bracketed
-// IPv6 literal or a host name, then an optional port.
+// A bracketed IPv6 literal or a host name, then an optional port, the whole
+// text.
 fn is_authority(host: Str) -> Bool {
-  var s = host
-  if (s.length() > 0 && s.charCodeAt(s.length() - 1) == 10) { s = s.slice(0, s.length() - 1) }
+  let s = host
   if (s.startsWith("[")) {
     let close = s.indexOf("]")
     if (close < 2) { return false }
@@ -1240,6 +1241,31 @@ fn undecided(doc: Str, line: Int, what: Str, field: Str) -> Refusal {
       + "only; this check refuses it by name rather than accept a host it has not read")
 }
 
+// The first name a list holds twice, or "".
+fn first_repeat(names: List[Str]) -> Str {
+  var seen: List[Str] = []
+  for (n of names) {
+    if (list_contains(seen, n)) { return n }
+    seen = seen.push(n)
+  }
+  return ""
+}
+
+fn fields_of(reach: List[Bound]) -> List[Str] {
+  var out: List[Str] = []
+  for (b of reach) { out = out.push(b.field) }
+  return out
+}
+
+// A list that names one field twice is refused rather than read by its first
+// or its last entry.
+fn repeated(doc: Str, line: Int, what: Str, field: Str) -> Refusal {
+  return refuse(doc, line,
+    what + " names `" + field + "` more than once",
+    "a field is configured once and bounded once; a list that repeats a name is "
+      + "refused rather than read by one of its entries")
+}
+
 fn cfg_named(cfg: List[CfgValue], name: Str) -> Int {
   var i = 0
   while (i < cfg.length()) {
@@ -1253,6 +1279,16 @@ fn cfg_named(cfg: List[CfgValue], name: Str) -> Int {
 // (426 section 8.3). An empty `reach` checks nothing.
 pub fn check_reach_bounds(label: Str, cfg: List[CfgValue], reach: List[Bound], doc: Str,
                           line: Int, where: Str) -> Refusal {
+  var cfg_names: List[Str] = []
+  for (c of cfg) { cfg_names = cfg_names.push(c.name) }
+  let cfg_twice = first_repeat(cfg_names)
+  if (cfg_twice != "") {
+    return repeated(doc, line, "the config of row `@" + label + "` (" + where + ")", cfg_twice)
+  }
+  let reach_twice = first_repeat(fields_of(reach))
+  if (reach_twice != "") {
+    return repeated(doc, line, "the reach of row `@" + label + "` (" + where + ")", reach_twice)
+  }
   for (entry of reach) {
     let field = entry.field
     let at = cfg_named(cfg, field)
@@ -1309,6 +1345,13 @@ fn layer_doc(layer_source: Str) -> Str { return or_text(layer_source, "<layer>")
 pub fn merge_replacement_reach(base_reach: List[Bound], repl_reach: List[Bound],
                                layer_name: Str, layer_source: Str, line: Int,
                                target: Str) -> ReachOut {
+  var twice = first_repeat(fields_of(base_reach))
+  if (twice == "") { twice = first_repeat(fields_of(repl_reach)) }
+  if (twice != "") {
+    return { err: repeated(layer_doc(layer_source), line,
+      "the reach in layer `" + layer_name + "` replacing row `" + target + "`", twice),
+      present: false, reach: [] }
+  }
   var merged = repl_reach
   for (entry of base_reach) {
     let field = entry.field
@@ -1347,10 +1390,11 @@ pub fn merge_replacement_open(base_present: Bool, base_open: List[Str],
                               repl_present: Bool, repl_open: List[Str],
                               layer_name: Str, layer_source: Str, line: Int,
                               target: Str) -> OpenOut {
+  var base_set: List[Str] = []
+  if (base_present) { base_set = sorted_set(base_open) }
   if (!repl_present) {
-    return { err: accept(), present: base_present, fields: sorted_set(base_open) }
+    return { err: accept(), present: base_present, fields: base_set }
   }
-  let base_set = sorted_set(base_open)
   let repl_set = sorted_set(repl_open)
   var widened: List[Str] = []
   for (f of repl_set) {

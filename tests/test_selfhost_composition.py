@@ -483,11 +483,25 @@ def _undecided_authority(text: str) -> bool:
     return any(ch in "[]" or ord(ch) > 126 for ch in text)
 
 
+def _left_out(record: dict) -> bool:
+    """A peer address or a pin that ends in a line feed is not compared; the
+    port's own answer on it is in `test_the_port_reads_the_whole_text`."""
+    args = record["args"]
+    if record["fn"] == "check_address":
+        return args["host"].endswith("\n")
+    if record["fn"] in ("check_pin", "normalize_pin"):
+        return args["pin"].endswith("\n")
+    return False
+
+
 def _compare(rv, records: list) -> dict:
     """Replay records through the port. Returns counts; fails on any
     difference that is not the asserted `host_of` narrowing."""
-    counts = {"same": 0, "refusals": 0, "undecided": 0}
+    counts = {"same": 0, "refusals": 0, "undecided": 0, "left_out": 0}
     for record in records:
+        if _left_out(record):
+            counts["left_out"] += 1
+            continue
         got = _port(rv, record)
         want = record["want"]
         if _j(got) == _j(want):
@@ -541,7 +555,7 @@ def test_every_call_of_the_existing_tests_agrees(rv, recorded):
         assert by_fn.get(key), f"no recorded call of {key}"
     counts = _compare(rv, recorded)
     assert counts["refusals"] > 0
-    assert counts["same"] + counts["undecided"] == len(recorded)
+    assert counts["same"] + counts["undecided"] + counts["left_out"] == len(recorded)
 
 
 # ------------------------------------------------------------------- tables
@@ -658,8 +672,7 @@ def test_peer_address_transport_and_pin_agree(rv):
     addresses = _ADDRESSES + _seeded(_ADDRESS_PIECES, 3000, seed=439)
     hexes = "0123456789abcdefABCDEF"
     rng = random.Random(2719)
-    pins = [None, "", "ab" * 32, "AB" * 32, "ab" * 32 + "\n", "ab" * 32 + "\n\n",
-            "\n" + "ab" * 32, "ab" * 31, "ab" * 33, "g" * 64, "ab" * 31 + "a ",
+    pins = [None, "", "ab" * 32, "AB" * 32, "\n" + "ab" * 32, "ab" * 31, "ab" * 33, "g" * 64, "ab" * 31 + "a ",
             "it's", 'say "x"', "both ' and \"", "back\\slash", "tab\tcr\rnl\n",
             "nul\x00del\x7f", "caf\u00e9 \u03bb \u4e2d", "\u00a0\u00ad\u2028\u2029\x85"]
     pins += ["".join(rng.choice(hexes) for _ in range(rng.choice([63, 64, 64, 64, 65])))
@@ -680,6 +693,70 @@ def test_peer_address_transport_and_pin_agree(rv):
             "observe", "decide", "rewrite", "", "Observe")]))
     counts = _compare(rv, records)
     assert counts["undecided"] == 0 and counts["refusals"] > 500
+
+
+def test_the_port_reads_the_whole_text(rv):
+    """A pin is 64 hex digits and a peer address is an authority, with nothing
+    after it."""
+    pin = "ab" * 32
+    assert rv.normalize_pin(pin) == {"ok": True, "pin": pin, "message": ""}
+    for text in (pin + "\n", pin + "\n\n", pin + " ", pin + "\r\n", "AB" * 32 + "\n"):
+        assert rv.normalize_pin(text)["ok"] is False, text
+        checked = rv.check_pin(True, text, "app.rvl", 7, "billing")
+        assert checked["err"]["refused"] and not checked["present"], text
+    assert not rv.check_address("billing.internal:8443", "app.rvl", 7, "billing")["refused"]
+    for text in ("billing.internal:8443\n", "billing.internal\n", "b\n", "[::1]\n",
+                 "[::1]:8443\n", "billing.internal:8443\n\n", "billing.internal\r\n"):
+        assert rv.check_address(text, "app.rvl", 7, "billing")["refused"], text
+
+
+def test_inputs_with_no_reference_counterpart_are_refused(rv):
+    """The port takes lists where the reference holds mappings and sets. A list
+    that repeats a field name is refused, and an open set passed as absent is
+    absent whatever list comes with it."""
+    layer = types.SimpleNamespace(name="ops", source="layers/ops.rvl")
+
+    def text(name, value):
+        return {"name": name, "is_text": True, "text": value, "shown": repr(value)}
+
+    def bound(field, value):
+        return {"field": field, "bound": value}
+
+    good = rv.check_reach_bounds("b", [text("e", "a.example")], [bound("e", "a.example")],
+                                 "app.rvl", 9, "layer `ops`")
+    assert not good["refused"]
+    for cfg, reach in (
+            ([text("e", "a.example"), text("e", "evil.example")], [bound("e", "a.example")]),
+            ([text("e", "evil.example"), text("e", "a.example")], [bound("e", "a.example")]),
+            ([text("e", "a.example")], [bound("e", "a.example"), bound("e", "evil.example")]),
+            ([text("e", "a.example"), text("e", "a.example")], []),
+            ([text("x", "1"), text("e", "a.example"), text("x", "2")], [])):
+        got = rv.check_reach_bounds("b", cfg, reach, "app.rvl", 9, "layer `ops`")
+        assert got["refused"] and "more than once" in got["message"], (cfg, reach)
+        assert (got["doc"], got["line"]) == ("app.rvl", 9)
+
+    merged = rv.merge_replacement_reach([bound("e", "a.example")], [bound("e", "a.example")],
+                                        "ops", "layers/ops.rvl", 4, ".::@b")
+    assert not merged["err"]["refused"] and merged["reach"] == [bound("e", "a.example")]
+    for base, repl in (
+            ([bound("e", "a.example")], [bound("e", "a.example"), bound("e", "evil.example")]),
+            ([bound("e", "a.example")], [bound("e", "evil.example"), bound("e", "a.example")]),
+            ([bound("e", "a.example"), bound("e", "evil.example")], [bound("e", "a.example")]),
+            ([bound("e", "a.example"), bound("e", "a.example")], [])):
+        got = rv.merge_replacement_reach(base, repl, "ops", "layers/ops.rvl", 4, ".::@b")
+        assert got["err"]["refused"] and "more than once" in got["err"]["message"], (base, repl)
+        assert not got["present"] and got["reach"] == []
+
+    # base open set absent: the list that comes with it is not read
+    want = _reference("merge_replacement_open", None, {"x"}, layer, 5, ".::@b")[0]["want"]
+    assert want["err"]["refused"]
+    for stray in ([], ["x"], ["x", "y"]):
+        got = rv.merge_replacement_open(False, stray, True, ["x"], "ops", "layers/ops.rvl",
+                                        5, ".::@b")
+        assert _j(got["err"]) == _j(want["err"]), stray
+        kept = rv.merge_replacement_open(False, stray, False, [], "ops", "layers/ops.rvl",
+                                         5, ".::@b")
+        assert kept == {"err": _OK, "present": False, "fields": []}, stray
 
 
 _SPELLINGS = ["Str", "Int", "Int32", "Float", "Bool", "Bytes", "Unit", "", " Str ",
