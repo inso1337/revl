@@ -120,6 +120,18 @@
 
 ["function", "issue-2545-type-parameter-residuals", "turbofish", 2, 2]
 
+["reason", "issue-3873-record-field-value-residuals", "issue #3873: a record literal's field values take the reference's per-field rule (`_record_field_value`): the boxing into an erased `Any` field (`coerce_any_value`, the field-side half of `_coerce_any_arg`, marked `#any` by `record_field_markers`), the `Box::new` wrap for a recursive field (`#box`), and the reduced derive set of an item carrying the erased `Value` (`value_carrying_types`, `surface_reaches_carrying`, issue #3019). No corpus document declares an `Any` field or builds a recursive record; tests/test_selfhost_emit_rust.py drives both through a test-local document, byte-compared with the reference and run under cargo."]
+
+["function", "issue-3873-record-field-value-residuals", "coerce_any_value", 8, 8]
+
+["function", "issue-3873-record-field-value-residuals", "record_field_markers", 3, 3]
+
+["function", "issue-3873-record-field-value-residuals", "record_field_value", 2, 2]
+
+["function", "issue-3873-record-field-value-residuals", "surface_reaches_carrying", 2, 2]
+
+["function", "issue-3873-record-field-value-residuals", "value_carrying_types", 6, 6]
+
 ["reason", "item-391-by-value-reuse-residuals-emit-rust", "Item 391 by-value reuse residuals (emit_rust_corpus/by_value_reuse.rvl holds the rest of the port to byte agreement): `builtin_return_type` mirrors the reference's `_BUILTIN_RESULT` table, and its `to_int32`, `field` and `list` rows name methods this port renders `<<UNSUPPORTED-BUILTIN:...>>`, so no corpus document can bind one; its final `return \"\"` is reached only by a method the table does not name, and every method the port renders is named. Its `checked_add`/`checked_sub`/`checked_mul` row is reached only by emit_py_corpus/checked_arith_read.rvl, which tests/test_selfhost_emit_rust.py compares with the reference outside `CORPUS` to keep the emit_rust_corpus provenance floor. `by_value_tail`'s borrowed-`&str` arm is the reference's own safety net (`_by_value_tail`, recorded there too): the borrow analysis keeps a borrowed param out of an owned position. `decl_site_names`' `let_pattern` arm declares destructured names, and the port renders destructuring as `<<UNSUPPORTED-STEP:let_pattern>>`."]
 
 ["function", "item-391-by-value-reuse-residuals-emit-rust", "builtin_return_type", 5, 5]
