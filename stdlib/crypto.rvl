@@ -19,6 +19,7 @@
 //
 // ------------------------------------------------------------ the four
 //   sha256(data)        -> Str   hex SHA-256 of the UTF-8 bytes of `data`
+//   sha256_bytes(data)  -> Str   hex SHA-256 of the raw bytes `data` (Bytes)
 //   hmac_sha256(key, d) -> Str   hex HMAC-SHA256 (RFC 2104) over UTF-8 bytes
 //   ct_equal(a, b)      -> Bool  constant-time equality of two strings
 //   random_token(n)     -> Str   2n hex chars from n cryptographic random bytes
@@ -93,8 +94,11 @@
 // ----------------------------------------------------------------- tier status
 // py + ts are the exit bar (item 272); other tiers land as they come.
 //   * py  — hashlib / hmac / secrets (the reference); executed by the test suite.
-//   * ts  — a self-contained pure-JS SHA-256 core (no host import, exactly as
-//           stdlib/json.rvl ships a pure-JS parser), `globalThis.crypto.
+//   * ts  — a self-contained pure-JS SHA-256 core for `sha256`/`hmac_sha256`
+//           (no host import, exactly as stdlib/json.rvl ships a pure-JS
+//           parser); `sha256_bytes` alone uses node:crypto through
+//           `process.getBuiltinModule` and throws naming itself where that
+//           builtin is absent (a page); `globalThis.crypto.
 //           getRandomValues` for the entropy draw (a WHATWG global, synchronous,
 //           no import), drawn in 65536-byte windows because one call is capped
 //           at that size. Verified against Node's own `crypto` and RFC 4231.
@@ -103,8 +107,8 @@
 //
 // Import with a named `use`:
 //
-//     use "stdlib/crypto.rvl" { sha256, hmac_sha256, ct_equal, random_token,
-//       hex_to_bytes, hex_to_b64url, sha256_b64url }
+//     use "stdlib/crypto.rvl" { sha256, sha256_bytes, hmac_sha256, ct_equal,
+//       random_token, hex_to_bytes, hex_to_b64url, sha256_b64url }
 
 // The base64url byte encoder the hex/digest bridge below is built on.
 // stdlib/base64.rvl is pure revl with no externs, so this import adds no
@@ -177,6 +181,24 @@ pub extern pure fn sha256(data: Str) -> Str
     let hex = "";
     for (const x of words) hex += (x >>> 0).toString(16).padStart(8, "0");
     return hex;
+  }
+
+// -------------------------------------------------------------- sha256_bytes
+// Hex-encoded SHA-256 of the raw bytes `data` (issue #4026): the digest of a
+// binary output (a zip, an image) that `sha256(Str)` cannot take, since a Str
+// is hashed as its UTF-8. Lower-case hex, 64 chars, the same spelling as
+// `sha256`. The ts body uses node:crypto through `process.getBuiltinModule`
+// (the stdlib/kdf.rvl route) rather than a second copy of the pure-JS core.
+pub extern pure fn sha256_bytes(data: Bytes) -> Str
+  = @py {
+    import hashlib
+    return hashlib.sha256(bytes(data)).hexdigest()
+  }
+  = @ts {
+    const gbm = (globalThis as any).process?.getBuiltinModule;
+    if (typeof gbm !== "function")
+      throw new Error("sha256_bytes: needs node:crypto (process.getBuiltinModule), absent on this host");
+    return gbm("node:crypto").createHash("sha256").update(data).digest("hex");
   }
 
 // ---------------------------------------------------------------- hmac_sha256

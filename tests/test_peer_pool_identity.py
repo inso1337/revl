@@ -927,8 +927,8 @@ def test_the_identity_module_implements_no_curve_of_its_own():
 def test_the_pool_publishes_no_asymmetric_primitive_to_revl_programs():
     """The exposure decision, held so it cannot drift silently.
 
-    ``stdlib/crypto.rvl`` publishes four symmetric primitives and nothing
-    asymmetric. If a later change publishes a signer or a verifier there, that
+    ``stdlib/crypto.rvl`` publishes symmetric primitives (and, since #4026,
+    ``sha256_bytes``, the same hash over Bytes) and nothing asymmetric. If a later change publishes a signer or a verifier there, that
     is a decision with its own tier bar and its own differential, and it should
     fail this test and be argued rather than appear."""
     stdlib = Path(__file__).resolve().parents[1] / "stdlib" / "crypto.rvl"
@@ -936,7 +936,8 @@ def test_the_pool_publishes_no_asymmetric_primitive_to_revl_programs():
     published = {line.split("fn ")[1].split("(")[0]
                  for line in text.splitlines()
                  if line.startswith("pub extern") and "fn " in line}
-    assert published == {"sha256", "hmac_sha256", "ct_equal", "random_token"}
+    assert published == {"sha256", "sha256_bytes", "hmac_sha256", "ct_equal",
+                         "random_token"}
 
 
 @pytest.mark.parametrize("hostile", [

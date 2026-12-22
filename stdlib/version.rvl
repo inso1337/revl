@@ -150,6 +150,10 @@
 //        and `post_json_streamed`. A vendored copy under the old stamp cannot
 //        read a server-sent-events reply as it arrives, so its author is still
 //        writing the request as a host `@py` body.
+//  19 -> adds `stdlib/compress.rvl` (issue #4026): `deflate_raw`, `inflate_raw`
+//        and `crc32`, and `sha256_bytes` in `stdlib/crypto.rvl`. A vendored
+//        copy under the old stamp cannot compress or checksum a zip member, so
+//        its author is still packing a docx or xlsx in a host body.
 pub fn stdlib_version() -> Str {
-  return "18"
+  return "19"
 }

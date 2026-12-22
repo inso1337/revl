@@ -591,6 +591,7 @@ file lives in the repo as `stdlib/crypto.rvl`.
 | fn | signature | class | semantics |
 |---|---|---|---|
 | `sha256(data)` | `Str -> Str` | `pure` | lower-case hex SHA-256 of the UTF-8 bytes of `data` (64 chars) |
+| `sha256_bytes(data)` | `Bytes -> Str` | `pure` | the same digest over raw bytes (issue #4026); ts body via `node:crypto` |
 | `hmac_sha256(key, data)` | `(Str, Str) -> Str` | `pure` | hex HMAC-SHA256 (RFC 2104) with `key` over `data`, both UTF-8 |
 | `ct_equal(a, b)` | `(Str, Str) -> Bool` | `pure` | constant-time equality: full-width, no early exit |
 | `random_token(n)` | `Int -> Str` | **`emission`** | `n` cryptographic random bytes as `2n` hex chars |
@@ -699,6 +700,24 @@ pub extern emission fn random_token(n: Int) -> Str = @py {
 // mint a 32-hex-char session id (16 random bytes)
 pub fn new_session_id() -> Str { return random_token(16) }
 ```
+
+## Compression: `stdlib/compress.rvl` (issue #4026)
+
+The rest of what a zip (docx, xlsx) writer needs besides `stdlib/bytes.rvl`:
+`use "stdlib/compress.rvl" { deflate_raw, inflate_raw, crc32 }`.
+
+| fn | signature | semantics |
+|---|---|---|
+| `deflate_raw(data, level)` | `(Bytes, Int) -> Bytes` | raw DEFLATE (RFC 1951, no zlib header) at level 0..9; outside 0..9 fails the call |
+| `inflate_raw(data, max_out)` | `(Bytes, Int) -> Result[Bytes, Str]` | the inverse, Err past `max_out` bytes of output, on a malformed stream or one that ends early |
+| `crc32(data)` | `Bytes -> Int` | the zip/gzip CRC-32 (IEEE polynomial), 0..4294967295 |
+
+Level 0 (stored blocks) is revl over `stdlib/bytes.rvl`, one block per 65535 bytes.
+Levels 1..9, `inflate_raw` and `crc32` are py (`zlib`) and ts (`node:zlib`, a
+table CRC-32) externs. Level 0 gives the same bytes on py and ts; levels 1..9
+are valid DEFLATE on both but the bytes depend on the host's zlib build (node
+bundles its own), so they can differ across tiers. go, rust, java and wasm
+have no body yet.
 
 ## Versioning
 

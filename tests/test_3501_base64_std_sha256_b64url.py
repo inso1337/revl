@@ -117,9 +117,10 @@ def test_base64_module_stays_pure_revl():
 
 
 def test_crypto_import_of_base64_adds_no_extern(consumer_ir):
-    # crypto.rvl's own externs are unchanged; stdlib/base64.rvl contributes none
+    # crypto.rvl's own externs (sha256_bytes since #4026); stdlib/base64.rvl contributes none
     externs = {e["name"] for e in consumer_ir["externs"]}
-    assert externs == {"sha256", "hmac_sha256", "ct_equal", "random_token"}
+    assert externs == {"sha256", "sha256_bytes", "hmac_sha256", "ct_equal",
+                       "random_token"}
 
 
 def test_new_functions_reach_the_ir(consumer_ir):

@@ -113,7 +113,9 @@ def crypto_ir(tmp_path_factory):
 
 def test_module_imports_and_externs_reach_the_ir(crypto_ir):
     externs = {e["name"]: e for e in crypto_ir["externs"]}
-    assert set(externs) == {"sha256", "hmac_sha256", "ct_equal", "random_token"}
+    assert set(externs) == {"sha256", "sha256_bytes", "hmac_sha256", "ct_equal",
+                            "random_token"}
+    assert externs["sha256_bytes"]["class"] == "pure"
     # the DESIGNED classifications (the item's central decision)
     assert externs["sha256"]["class"] == "pure"
     assert externs["hmac_sha256"]["class"] == "pure"

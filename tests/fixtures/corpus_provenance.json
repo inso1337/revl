@@ -1384,6 +1384,7 @@
    "oracle-reject:issue 2842: an emission extern stored in a record field is refused",
    "stdlib/bytes.rvl",
    "stdlib/channel.rvl",
+   "stdlib/compress.rvl",
    "stdlib/net.rvl",
    "stdlib/result.rvl",
    "stdlib/socket.rvl",
