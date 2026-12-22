@@ -106,6 +106,12 @@
 
 ["function", "timer-emission-colouring-fallbacks-emission-is-async-returns", "emission_is_async", 3, 3]
 
+["reason", "ts-port-mangle-trailing-underscore", "`mangle_js_global` strips trailing underscores to find a reserved or global root (`class__` to `class`). No ts corpus document names an identifier ending in `_`, so the strip step and its fall-through return never run, and neither does `mangle`'s matching return."]
+
+["function", "ts-port-mangle-trailing-underscore", "mangle", 1, 1]
+
+["function", "ts-port-mangle-trailing-underscore", "mangle_js_global", 2, 2]
+
 ["reason", "type-string-parser-sentinels-fn-type-arrow-index", "Type-string parser sentinels: `fn_type_arrow_index` returns -2 for a leading parenthesis not followed by `->` or with no closing parenthesis; `last_index` reaches -1 when a generic close bracket is missing. Canonical type strings originate in the frontend and exercise balanced function/generic forms"]
 
 ["function", "type-string-parser-sentinels-fn-type-arrow-index", "fn_type_arrow_index", 2, 2]
