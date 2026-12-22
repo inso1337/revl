@@ -263,6 +263,7 @@ BENCH_DEPENDENT_TESTS = (
 # and checks every mapped test exists, so a new self-host file (or a renamed
 # oracle) cannot silently fall back to the unmapped FULL gate this rule replaced.
 SELFHOST_ORACLE_TESTS = {
+    "audit_bounds": ("tests/test_selfhost_audit_bounds.py",),
     "checker": ("tests/test_selfhost_checker.py",),
     "compile": ("tests/test_selfhost_compile.py",),
     "emit_go": ("tests/test_selfhost_emit_go.py",),
