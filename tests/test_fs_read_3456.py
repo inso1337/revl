@@ -41,7 +41,6 @@ from __future__ import annotations
 
 import json
 import os
-import stat
 import subprocess
 import sys
 import types
@@ -49,8 +48,7 @@ from pathlib import Path
 
 import pytest
 
-from revl.compiler import compile_files, compile_source
-from revl.errors import RevlError
+from revl.compiler import compile_files
 
 from _backend_import import backend_emitter  # noqa: E402
 from _node_capability import node_ts_skip_reason  # noqa: E402

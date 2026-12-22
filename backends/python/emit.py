@@ -97,6 +97,8 @@ _IMPORT_ALIAS = {
     "site_compensation": "_revl_site_compensation",
     "fail_error": "_revl_fail_error",
     "redact_text": "_revl_redact_text",
+    "decode_value": "_revl_decode_value",
+    "encode_value": "_revl_encode_value",
 }
 _RESERVED = _HOST_ROOTS | {"self"}
 
@@ -963,6 +965,8 @@ def _scan_uses(root) -> _UsesScan:
                     # same canonical helper `${aFloat}` pulls in.
                     scan.float_interp = True
                 scan.builtins.add(method)
+                if method == "indexOf" and len(node.get("args") or []) == 2:
+                    scan.builtins.add("indexOf_from")
             elif kind == "optcall":
                 # `?.m(..)` reaches the SAME render table a plain `.m(..)` does
                 # (`_render_builtin`), so it pulls in the same preamble. Reading
@@ -985,6 +989,8 @@ def _scan_uses(root) -> _UsesScan:
                     scan.opt_to_str = True
                     scan.float_interp = True
                 scan.builtins.add(method)
+                if method == "indexOf" and len(node.get("args") or []) == 2:
+                    scan.builtins.add("indexOf_from")
             elif kind == "interp":
                 # issue #3426: every fn-body template renders `_revl_interp`
                 scan.interp = True
@@ -1760,7 +1766,7 @@ def _dict_read_strings(node: Any, counts: dict) -> None:
         # `assert` carries the author-facing `source` text (issue #3499). It is
         # presentation, not a reference: the call it shows is already in `expr`,
         # and counting the raw spelling again would open the fast path (#3407).
-        skip = {"source", "file"} if node.get("step") == "assert" else ()
+        skip = {"source", "operand", "file"} if node.get("step") == "assert" else ()
         for k, v in node.items():
             if k in skip:
                 continue
@@ -1949,6 +1955,10 @@ def _render_builtin(method, target: str, args: list, recv: str | None = None) ->
     if method == "indexOf":
         # A preamble helper, not a lambda built and applied at every evaluation
         # (item 436 F6): one frame, no function-object allocation.
+        if len(args) == 2:
+            # `indexOf(v, from)` (issue #3512): `from` clamps into
+            # `[0, length]` inside the helper.
+            return f"_revl_index_from({target}, {args[0]}, {args[1]})"
         return f"_revl_index_of({target}, {args[0]})"
     if method == "split":
         # JS-shape split: "" -> 1-char strings (py str.split("") raises).
@@ -1992,6 +2002,16 @@ def _render_builtin(method, target: str, args: list, recv: str | None = None) ->
     # agrees on (#3265).
     if method == "trim":
         return f'({target}).strip(" \\t\\n\\r")'
+    # The UTF-8 pair (issue #3540, docs/stdlib-2.0.md §Bytes.text). `text`
+    # decodes with "replace", one U+FFFD per ill-formed subsequence, which is
+    # the rule the ts tier's TextDecoder follows. `bytes` goes through UTF-16
+    # first so a lone surrogate becomes U+FFFD as TextEncoder makes it, where a
+    # plain `encode("utf-8")` would raise.
+    if method == "text":
+        return f'({target}).decode("utf-8", "replace")'
+    if method == "bytes":
+        return (f'({target}).encode("utf-16-le", "surrogatepass")'
+                f'.decode("utf-16-le", "replace").encode("utf-8")')
     # The Map value type (docs/stdlib-2.0.md §Map): a python dict, copied
     # on write — `{**m, k: v}` IS the persistent set.
     if method == "set":
@@ -2862,6 +2882,8 @@ class _ComponentEmitter:
             inner = {k: v for k, v in expr.items() if k != "widen"}
             return f"float({self._expr(inner, where)})"
         kind = expr["kind"]
+        if kind in ("decode", "encode"):
+            return _codec_call(expr, self._expr(expr.get("value"), where))
         if kind == "builtin":
             t = self._expr(expr.get("target"), where)
             a = [self._expr(x, where) for x in expr.get("args") or []]
@@ -3160,46 +3182,7 @@ class _ComponentEmitter:
             return _list_index(expr.get("target"), self._expr(expr.get("target"), where),
                                idx, self._expr(idx, where))
         if kind == "bin":
-            if expr.get("op") == "??":
-                # `x ?? d`: `Opt[T]` is represented as `T | None` at runtime
-                # (matching the TS backend's `T | undefined` shape). The left
-                # operand is evaluated ONCE; see `_opt_bind`.
-                left = expr.get("left")
-                rhs = self._expr(expr.get("right"), where)
-                binder, reader = _opt_bind(expr, left, self._expr(left, where))
-                if binder == f"({reader})":
-                    return f"({rhs} if {reader} is None else {reader})"
-                return f"({reader} if {binder} is not None else {rhs})"
-            # A component body is a second renderer on this tier, so an
-            # annotated `+ - * / %` here has to reach the SAME rendering a
-            # module `fn` gets: `_annotated_bin` is that one rendering
-            # (issue #2198). Spelling these with the host operator is what
-            # made `config.a % config.b` come back as python's floored `1`
-            # in a `provide` method and the truncated `-1` in a `fn`.
-            annotated = _annotated_bin(expr, lambda n: self._expr(n, where))
-            if annotated is not None:
-                return annotated
-            if expr.get("op") in ("&", "|", "^"):
-                # Int32 bitwise AND/OR/XOR (item 366), same rendering as the
-                # module-level `_expr` (issue #3866): for operands already in
-                # i32 range, python's `&`/`|`/`^` produce an in-range result,
-                # so no re-wrap is needed.
-                return (f"({self._expr(expr.get('left'), where)} {expr.get('op')} "
-                        f"{self._expr(expr.get('right'), where)})")
-            if expr.get("op") == ">>":
-                # Arithmetic (sign-extending) right shift; the count is taken
-                # mod 32 (`& 31`), matching wasm/JS (issue #3866).
-                return (f"({self._expr(expr.get('left'), where)} >> "
-                        f"({self._expr(expr.get('right'), where)} & 31))")
-            if expr.get("op") == "<<":
-                # Left shift wraps into 32-bit two's complement (a bit op, no
-                # trap): the count is taken mod 32 and the result re-wrapped.
-                return (f"_revl_i32_wrap({self._expr(expr.get('left'), where)} << "
-                        f"({self._expr(expr.get('right'), where)} & 31))")
-            op = _PY_BIN_OPS.get(expr.get("op"))
-            if op is None:
-                raise EmitError(f"{where}: unsupported binary operator {expr.get('op')!r}")
-            return f"({self._expr(expr.get('left'), where)} {op} {self._expr(expr.get('right'), where)})"
+            return _binop(expr, lambda n: self._expr(n, where), where)
         if kind == "un":
             if expr.get("op") == "!":
                 return f"(not {self._expr(expr.get('operand'), where)})"
@@ -4971,6 +4954,62 @@ _PY_BIN_OPS = {
     "&&": "and", "||": "or",
 }
 
+def _binop(node: dict, render, where: str | None = None) -> str:
+    """Render one `bin` node: THE binary-operator rendering of this tier.
+
+    Both expression renderers call it (the module-level `_expr` for a `fn`
+    body and `_ComponentEmitter._expr` for a component body), each passing its
+    own child renderer as `render`, so recursion and the component renderer's
+    `where` label stay with the caller. `where`, when given, prefixes the
+    unsupported-operator error.
+    """
+    op = node.get("op")
+    if op == "??":
+        # `x ?? d`: `Opt[T]` is represented as `T | None` at runtime
+        # (matching the TS backend's `T | undefined` shape). The left
+        # operand is evaluated ONCE; see `_opt_bind`.
+        left = node.get("left")
+        rhs = render(node.get("right"))
+        binder, reader = _opt_bind(node, left, render(left))
+        if binder == f"({reader})":
+            # a bare local/literal: re-reading it is free and observable
+            # only as the same value, so keep the plain spelling
+            return f"({rhs} if {reader} is None else {reader})"
+        # the walrus binds in the presence test, which a conditional
+        # expression evaluates FIRST, so the `then` branch reads a value
+        # the operand produced exactly once
+        return f"({reader} if {binder} is not None else {rhs})"
+    # Every annotated arithmetic node is rendered here for both renderers, so
+    # a `fn` body and a `provide`-method body cannot disagree about
+    # `+ - * / %` again (issue #2198): spelling these with the host operator
+    # is what made `config.a % config.b` come back as python's floored `1`
+    # in a `provide` method and the truncated `-1` in a `fn`.
+    annotated = _annotated_bin(node, render)
+    if annotated is not None:
+        return annotated
+    if op in ("&", "|", "^"):
+        # Int32 bitwise AND/OR/XOR (item 366). These are bit patterns, not
+        # arithmetic, so they never trap. python's ints are signed and, for
+        # two operands already in i32 range, `&`/`|`/`^` produce a result
+        # that is also in i32 range (the sign bit propagates consistently
+        # in python's two's-complement view), so no re-wrap is needed.
+        return f"({render(node.get('left'))} {op} {render(node.get('right'))})"
+    if op == ">>":
+        # Arithmetic (sign-extending) right shift; the count is taken mod
+        # 32 (`& 31`), matching wasm/JS. python `>>` is arithmetic and the
+        # magnitude only shrinks, so the result stays in i32 range.
+        return f"({render(node.get('left'))} >> ({render(node.get('right'))} & 31))"
+    if op == "<<":
+        # Left shift wraps into 32-bit two's complement (a bit op, no
+        # trap): the count is taken mod 32 and the result is re-wrapped.
+        return (f"_revl_i32_wrap({render(node.get('left'))} << "
+                f"({render(node.get('right'))} & 31))")
+    py_op = _PY_BIN_OPS.get(op)
+    if py_op is None:
+        prefix = f"{where}: " if where is not None else ""
+        raise EmitError(f"{prefix}unsupported binary operator {op!r}")
+    return f"({render(node.get('left'))} {py_op} {render(node.get('right'))})"
+
 
 def _split_fn_type(name: str) -> tuple[list[str], str] | None:
     """`"(Int, Str) -> Bool"` -> `(["Int", "Str"], "Bool")`, else None.
@@ -5483,6 +5522,59 @@ def _match_expr(scrutinee: str, arms: list, awaited: bool = False) -> str:
     return f"(({tmp} := {scrutinee}), {result})[1]"
 
 
+def _codec_types(type_name: str, types: dict) -> dict:
+    """The record/variant specs `type_name` reaches, by name (issue #3611). The
+    frontend refused a cyclic or inexpressible type, so the walk is finite."""
+    out: dict = {}
+
+    def walk(name: str) -> None:
+        if not name:
+            return
+        if "[" in name and name.endswith("]"):
+            depth, start = 0, name.index("[") + 1
+            for i in range(start, len(name) - 1):
+                ch = name[i]
+                if ch == "[":
+                    depth += 1
+                elif ch == "]":
+                    depth -= 1
+                elif ch == "," and depth == 0:
+                    walk(name[start:i].strip())
+                    start = i + 1
+            walk(name[start:-1].strip())
+            return
+        spec = types.get(name)
+        if name in out or not isinstance(spec, dict):
+            return
+        if spec.get("kind") == "record":
+            out[name] = {"kind": "record", "fields": dict(spec.get("fields") or {})}
+            for ftype in out[name]["fields"].values():
+                walk(ftype)
+        elif spec.get("kind") == "variant":
+            cases = [{"name": c.get("name"), "payload": c.get("payload")}
+                     for c in spec.get("cases") or []]
+            out[name] = {"kind": "variant", "cases": cases}
+            for case in cases:
+                walk(case["payload"] or "")
+
+    walk(type_name)
+    return out
+
+
+def _codec_call(node: dict, value: str) -> str:
+    """`decode T from v` / `encode v` (issue #3611): a call into the runtime
+    codec with the type table `T` reaches and each variant's case classes."""
+    type_name = node.get("type") or ""
+    table = _codec_types(type_name, _PY_TYPES)
+    ctors = "{" + ", ".join(
+        f"{name!r}: {{" + ", ".join(
+            f"{case['name']!r}: {_ident(case['name'], 'adt case')}"
+            for case in spec["cases"]) + "}"
+        for name, spec in table.items() if spec["kind"] == "variant") + "}"
+    fn = "decode_value" if node["kind"] == "decode" else "encode_value"
+    return (f"{_runtime_ref(fn)}({value}, {type_name!r}, {table!r}, {ctors})")
+
+
 def _expr(node: dict) -> str:
     global _PY_IN_ARROW
     if isinstance(node, dict) and node.get("kind") == "__rendered__":
@@ -5499,6 +5591,8 @@ def _expr(node: dict) -> str:
     kind = node["kind"]
     if kind == "lit":
         return repr(_finite_float(node["value"]))
+    if kind in ("decode", "encode"):
+        return _codec_call(node, _expr(node["value"]))
     if kind == "adt":
         # tagged ADT value: `Case(payload)` / `Case()`. The case class is
         # either a user variant (emitted by _emit_types) or the built-in
@@ -5520,48 +5614,7 @@ def _expr(node: dict) -> str:
         # site for a keyword-named local's *use* (item 165).
         return _mangle(name)
     if kind == "bin":
-        if node["op"] == "??":
-            left = node["left"]
-            rhs = _expr(node["right"])
-            binder, reader = _opt_bind(node, left, _expr(left))
-            if binder == f"({reader})":
-                # a bare local/literal: re-reading it is free and observable
-                # only as the same value, so keep the plain spelling
-                return f"({rhs} if {reader} is None else {reader})"
-            # the walrus binds in the presence test, which a conditional
-            # expression evaluates FIRST, so the `then` branch reads a value
-            # the operand produced exactly once
-            return f"({reader} if {binder} is not None else {rhs})"
-        # Every annotated arithmetic node is rendered by the ONE function the
-        # component renderer calls too (`_annotated_bin`), so a `fn` body and a
-        # `provide`-method body cannot disagree about `+ - * / %` again
-        # (issue #2198).
-        annotated = _annotated_bin(node, _expr)
-        if annotated is not None:
-            return annotated
-        if node["op"] in ("&", "|", "^"):
-            # Int32 bitwise AND/OR/XOR (item 366). These are bit patterns, not
-            # arithmetic, so they never trap. python's ints are signed and, for
-            # two operands already in i32 range, `&`/`|`/`^` produce a result
-            # that is also in i32 range — the sign bit propagates consistently
-            # in python's two's-complement view — so no re-wrap is needed.
-            return (f"({_expr(node['left'])} {node['op']} "
-                    f"{_expr(node['right'])})")
-        if node["op"] == ">>":
-            # Arithmetic (sign-extending) right shift; the count is taken mod
-            # 32 (`& 31`), matching wasm/JS. python `>>` is arithmetic and the
-            # magnitude only shrinks, so the result stays in i32 range.
-            return (f"({_expr(node['left'])} >> "
-                    f"({_expr(node['right'])} & 31))")
-        if node["op"] == "<<":
-            # Left shift wraps into 32-bit two's complement (a bit op, no
-            # trap): the count is taken mod 32 and the result is re-wrapped.
-            return (f"_revl_i32_wrap({_expr(node['left'])} << "
-                    f"({_expr(node['right'])} & 31))")
-        op = _PY_BIN_OPS.get(node["op"])
-        if op is None:
-            raise EmitError(f"unsupported binary operator {node['op']!r}")
-        return f"({_expr(node['left'])} {op} {_expr(node['right'])})"
+        return _binop(node, _expr)
     if kind == "un":
         if node["op"] == "!":
             return f"(not {_expr(node['operand'])})"
@@ -5962,10 +6015,14 @@ def _assert_head(node: dict, expression: str) -> str:
     file = node.get("file") or ""
     line = node.get("line") or 0
     where = f"{file}:{line}" if file and line else (file or (f"line {line}" if line else ""))
-    return f"{where}: assert {expression}" if where else f"assert {expression}"
+    head = f"{where}: assert {expression}" if where else f"assert {expression}"
+    # issue #3513: a step split out of a `&&` chain names the one operand it
+    # checks under the chain, so the reader sees which half was false
+    operand = node.get("operand") or ""
+    return f"{head}\n  failed: {operand}" if operand else head
 
 
-def _emit_assert(node: dict, out: "_Lines", indent: int) -> None:
+def _emit_assert(node: dict, out: "_Lines", indent: int, prefix: str = "") -> None:
     """`assert a == b`, with both operand values in the failure message.
 
     A bare `assert` carries no message, so the runner has nothing to print but
@@ -5975,7 +6032,8 @@ def _emit_assert(node: dict, out: "_Lines", indent: int) -> None:
     always asserts a comparison, so that case binds each side to a temporary
     (evaluated exactly once, which a naive re-render would not guarantee) and
     reports both values alongside the expression as emitted. Anything else
-    keeps the plain form.
+    keeps the plain form. `prefix` goes before the head: the lifecycle driver
+    passes its `lifecycle test '<name>': `.
     """
     expr = node["expr"]
     if expr.get("kind") == "bin" and expr.get("op") in _ASSERT_COMPARISONS:
@@ -5987,13 +6045,14 @@ def _emit_assert(node: dict, out: "_Lines", indent: int) -> None:
         # the shown text is a repr, never an f-string, so quotes and braces in
         # the rendered source cannot break out of the literal
         source = node.get("source") or f"{left} {op} {right}"
-        shown = repr(_assert_head(node, source))
+        shown = repr(prefix + _assert_head(node, source))
         out.add(indent, f"assert _revl_lhs {op} _revl_rhs, {shown}"
                         " + '\\n  left  = ' + repr(_revl_lhs)"
                         " + '\\n  right = ' + repr(_revl_rhs)")
         return
     rendered = _expr(expr)
-    out.add(indent, f"assert {rendered}, {_assert_head(node, node.get('source') or rendered)!r}")
+    shown = repr(prefix + _assert_head(node, node.get("source") or rendered))
+    out.add(indent, f"assert {rendered}, {shown}")
 
 
 def _is_cache_pure(decl: dict) -> bool:
@@ -6769,8 +6828,9 @@ def _lifecycle_step(out: "_Lines", indent: int, step: dict, where: str) -> None:
     elif kind == "assert_no_residue":
         out.add(indent, f"_revl_no_residue(_revl_root, _revl_baseline, _revl_events, {where!r})")
     elif kind == "assert":
-        rendered = _expr(step["expr"])
-        out.add(indent, f"assert {rendered}, {where + ': assertion failed'!r}")
+        # the same rendering as a plain test's assert: source position, the
+        # failed `&&` operand and both values of a comparison
+        _emit_assert(step, out, indent, where + ": ")
     elif kind == "defer":
         out.add(indent, _defer_line(step))
     else:  # pragma: no cover — the lowerer emits nothing else
@@ -6855,6 +6915,29 @@ def _uses_builtin_result(ir: dict) -> bool:
            for ext in ir.get("externs") or []):
         return True
     return walk(ir.get("components")) or walk(ir.get("functions")) or walk(ir.get("tests"))
+
+
+def _codec_imports(ir: dict) -> "set[str]":
+    """The runtime codec names a document's `decode`/`encode` nodes call
+    (issue #3611), or the empty set."""
+    found: set = set()
+
+    def walk(node) -> None:
+        if isinstance(node, dict):
+            if node.get("kind") == "decode" and "schema" in node:
+                found.add("decode_value")
+            elif node.get("kind") == "encode" and "type" in node:
+                found.add("encode_value")
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    walk(ir.get("functions"))
+    walk(ir.get("tests"))
+    walk(ir.get("components"))
+    return found
 
 
 def _builtin_result_imports(ir: dict) -> "set[str]":
@@ -7785,6 +7868,9 @@ def emit(ir: dict) -> str:
         # document HAS a validated crossing, so a document without one is
         # byte-identical to one compiled before this slice.
         | ({"register_grammars"} if grammar_registry else set())
+        # issue #3611: `decode`/`encode` call the runtime codec; a document
+        # with neither imports neither.
+        | _codec_imports(ir)
         # issue #1932: the built-in `Result` cases come from the shared runtime,
         # so a module that uses `Result` imports them instead of defining its
         # own — one class object per process, which is what lets a `Result`
@@ -8023,6 +8109,16 @@ def emit(ir: dict) -> str:
         out.add(0, "    if isinstance(v, str):")
         out.add(0, "        return v.find(n)")
         out.add(0, "    return v.index(n) if n in v else -1")
+        out.add(0)
+    if "indexOf_from" in _scan.builtins:
+        out.add(0, "def _revl_index_from(v, n, f):")
+        out.add(0, '    """First index of `n` at or after `f`, -1 when absent. '
+                   '`f` clamps into [0, len(v)], so an empty needle answers '
+                   'the clamped index."""')
+        out.add(0, "    f = min(max(f, 0), len(v))")
+        out.add(0, "    if isinstance(v, str):")
+        out.add(0, "        return v.find(n, f)")
+        out.add(0, "    return next((i for i in range(f, len(v)) if v[i] == n), -1)")
         out.add(0)
     if "split" in _scan.builtins:
         out.add(0, "def _revl_split(v, s):")

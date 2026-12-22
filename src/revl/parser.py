@@ -340,6 +340,10 @@ class LetEffect:
     # refuses it anywhere else); absent, the source holds no backlog and every
     # `replay(…)` at a `subscribe` on it is the §4.5 undeclared-argument error.
     replay: object = None
+    # issue #3439: the type written on the binding (`let m: Map = effect …`),
+    # or None. The lowering compares it with what the acquisition makes
+    # (`lower._check_effect_annotation`); it never types the binding itself.
+    declared_type: str | None = None
 
 
 @dataclass
@@ -1967,6 +1971,27 @@ class ExprEndorse:
 
 
 @dataclass
+class ExprDecode:
+    """`decode <Type> from <value>` (issue #3611): read a parsed JSON value
+    (`Any`) as the declared `type`, as `Result[T, DecodeError]`. The
+    accepted shape is the `validated` boundary's (`type_schema.json_schema_for`
+    with `validated=True`); a type it cannot express is refused at lowering.
+    `decode` and `from` are contextual words, not keywords."""
+    type: str
+    value: object
+    line: int
+
+
+@dataclass
+class ExprEncode:
+    """`encode <value>` (issue #3611): write a value of a declared type as the
+    plain `Any` that `decode` of the same type accepts. The type is the
+    checker's static type of `value`, recorded on the IR node at lowering."""
+    value: object
+    line: int
+
+
+@dataclass
 class ExprBin:
     op: str
     left: object
@@ -2310,9 +2335,9 @@ class AssertStmt:
     #: The revl text between `assert` and the expression's last token (issue
     #: #3499), empty when the statement was synthesised rather than parsed.
     source: str = ""
-    #: For a top-level `&&` chain, each operand's (start line, span text), left
-    #: to right (issue #3513): a failed operand names itself, not the chain.
-    #: Empty otherwise.
+    #: For a top-level `&&` chain, each operand's span text, left to right
+    #: (issue #3513): the failure names the operand that was false beside the
+    #: whole chain. Empty otherwise.
     operands: list = field(default_factory=list)
 
 
@@ -2722,9 +2747,9 @@ def _and_cut(toks: list, lo: int, hi: int) -> int:
 
 def _and_operand_spans(expr, source: str, toks: list, start: int,
                        end: int) -> list:
-    """Each operand of a top-level `&&` chain as (start line, span text), in
-    the order the lowering's `_split_and_chain` flattens it (issue #3513), or
-    `[]` when `expr` is not one or its tokens do not line up with it."""
+    """Each operand of a top-level `&&` chain as its span text, in the order
+    the lowering's `_split_and_chain` flattens it (issue #3513), or `[]` when
+    `expr` is not one or its tokens do not line up with it."""
     if not (isinstance(expr, ExprBin) and expr.op == "&&"):
         return []
     out: list = []
@@ -2738,7 +2763,7 @@ def _and_operand_spans(expr, source: str, toks: list, start: int,
             return walk(node.left, lo, cut) and walk(node.right, cut + 1, hi)
         if hi <= lo:
             return False
-        out.append((toks[lo].line, _span_text(source, toks, lo, hi)))
+        out.append(_span_text(source, toks, lo, hi))
         return True
 
     return out if walk(expr, start, end) else []
@@ -6776,45 +6801,27 @@ class Parser:
                                         "round-trip testing: `let x = verified effect … undo …`")
                 verified_effect = True
             if not mutable and self.at("kw", "effect"):
-                if declared is not None:
-                    # an acquisition binds a *host-valued* object, which the
-                    # checker's frontier documents as untyped; accepting an
-                    # annotation here and then ignoring it would be a silent lie
-                    raise self.err(
-                        tok.line,
-                        f"`let {bind}: {declared} = effect …` — an acquisition "
-                        "binding cannot be annotated",
-                        hint="`effect` binds a host-valued object, whose type "
-                             "revl does not model (see the frontier in "
-                             "src/revl/typecheck.py); drop the annotation",
-                    )
                 acquire, undo, line, setup, is_async, mode, replay = \
                     self.effect_form(tok.line, bind=bind)
                 return LetEffect(bind, acquire, undo, line, setup, verified_effect,
-                                 is_async, mode=mode, replay=replay)
+                                 is_async, mode=mode, replay=replay,
+                                 declared_type=declared)
             # item 130: `let sub = subscribe <stream> undo sub.close()` — a
             # subscription bracket. It is deliberately the `effect … undo …`
             # shape (a subscription IS an acquisition), so the bracket
             # registration and the teardown-reachability argument fall out of the
-            # existing lowering (design §1). An acquisition binding is never
-            # annotated (it holds a host-valued subscription on the frontier).
+            # existing lowering (design §1). A type written on the binding is
+            # carried to the lowering, which holds it to the subscription
+            # (issue #3439).
             if not mutable and self.at("kw", "subscribe"):
-                if declared is not None:
-                    raise self.err(
-                        tok.line,
-                        f"`let {bind}: {declared} = subscribe …` — a subscription "
-                        "binding cannot be annotated",
-                        hint="`subscribe` binds a `Stream[T, Active]` subscription "
-                             "whose state index the checker tracks; drop the "
-                             "annotation (item 130)",
-                    )
                 (stream, stages, policy, buffer, drain_ms, replay, undo,
                  line) = self.subscribe_form(tok.line, bind)
                 return LetEffect(
                     bind,
                     SubscribeExpr(stream, policy, line, stages, buffer, drain_ms,
                                   replay),
-                    undo, line, subscribe=True)
+                    undo, line, subscribe=True,
+                    declared_type=declared)
             # item 246: `let a = await approval[C] { fields }` — an acquisition-
             # shaped suspension that yields an `Approval[C]`. Allowed in the
             # activation body exactly where `let x = effect …` is (both bind a
@@ -9656,6 +9663,20 @@ class Parser:
                  "`match` or `??` before the next access",
         )
 
+    def _decode_expr(self) -> ExprDecode:
+        """`decode <Type> from <value>` (issue #3611). The value is a full pure
+        expression, so `decode P from json_parse(text)` reads as written."""
+        line = self.next().line  # consume `decode`
+        type_name = self.type_()
+        if not self.at("ident", "from"):
+            raise self.err(
+                self.peek().line,
+                f"expected `from` after `decode {type_name}`",
+                hint="write `decode <Type> from <value>`, where the value is a "
+                     "parsed JSON value of type `Any` (docs/stdlib-json.md)")
+        self.next()  # `from`
+        return ExprDecode(type_name, self.pure_expr(), line)
+
     def _endorse_expr(self) -> ExprEndorse:
         """`endorse[<origin>](<value>, reason = "...")` [`with <appr>`] — the
         scoped, reasoned declassifier (item 249, Slice C).
@@ -9974,6 +9995,25 @@ class Parser:
                 and self.pos + 1 < len(self.toks)
                 and self.peek_ahead(1).kind in ("string", "template")):
             return self._asset_expr()
+        # issue #3611: `decode <Type> from <value>` and `encode <value>`. Both
+        # words are idents, intercepted only when an identifier (or, for
+        # `encode`, a literal or a record/list opener) is JUXTAPOSED after
+        # them, a shape no other expression has, so a value or function named
+        # `decode`/`encode` (`decode(x)`, `encode.f`) reads exactly as before.
+        if (tok.kind == "ident" and tok.value == "decode"
+                and self.pos + 1 < len(self.toks)
+                and self.peek_ahead(1).kind == "ident"):
+            return self._decode_expr()
+        if (tok.kind == "ident" and tok.value == "encode"
+                and self.pos + 1 < len(self.toks)
+                and (self.peek_ahead(1).kind in ("ident", "string", "template",
+                                                 "int", "float", "{")
+                     or (self.peek_ahead(1).kind == "kw"
+                         and self.peek_ahead(1).value in ("true", "false",
+                                                          "config")))):
+            # `config` so a component config read encodes (`encode config.x`)
+            line = self.next().line  # consume `encode`
+            return ExprEncode(self._unary(), line)
         if self._is_name_tok(tok):
             # item 158: a variable *reference* is a name position too — a param
             # (or record field) named with a contextual noun must be usable, and

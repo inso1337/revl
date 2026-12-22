@@ -1094,7 +1094,10 @@ fn ul_has_prefix(line: Str, prefixes: List[Str]) -> Bool {
 // #2308) is not read as a declaration.
 fn ul_foreign_decl(source: Str) -> Str {
   let externs = ["extern ", "pub extern "]
-  let allowed = ["use ", "service ", "pub service ", "component ", "pub component "]
+  // issue #3611: a module's record and variant types travel with its externs
+  // (stdlib/json.rvl declares `DecodeError`), so a `type` line is carried
+  let allowed = ["use ", "service ", "pub service ", "component ", "pub component ",
+    "type ", "pub type "]
   var i = 0
   let n = source.length()
   while (i < n) {
@@ -1191,16 +1194,17 @@ fn ul_dep_refusal(dep: Str, source: Str, ir: Str) -> Str {
   var i = 0
   while (i < keys.length()) {
     let k = keys[i]
-    if ((k != "ir_version") && (k != "services") && (k != "components") && (k != "externs")) {
+    if ((k != "ir_version") && (k != "services") && (k != "components") && (k != "externs")
+        && (k != "types")) {
       return "LINK|`".concat(dep).concat("` declares `").concat(k)
-        .concat("`, which the native link does not carry (only a used module's externs travel)")
+        .concat("`, which the native link does not carry (only a used module's externs and types travel)")
     }
     i += 1
   }
   let foreign = ul_foreign_decl(source)
   if (foreign != "") {
     return "LINK|`".concat(dep).concat("` declares `").concat(foreign)
-      .concat("`, which the native link does not carry (only a used module's externs travel)")
+      .concat("`, which the native link does not carry (only a used module's externs and types travel)")
   }
   if (ul_declares_extern(source) && (ul_array_items(ir, "externs") == "")) {
     return "LINK|the externs of `".concat(dep).concat("` did not lower natively")
@@ -1360,6 +1364,25 @@ fn ul_link_externs(ir: Str, source: Str, path: Str) -> UlLinked {
         .concat("` collides with a declaration of the same name, and the native link does not rename module-private declarations apart") }
     }
     out = ul_append_externs(out, items)
+    // issue #3611: and the module's whole `types` table, after the document's
+    // own, as `compile_files` merges it. The reference renames a PRIVATE
+    // document type apart from a carried one of the same name; this driver
+    // does not rename, so a collision is refused.
+    let tv = ul_key_value(closure.irs[i], "types")
+    if (tv.length() > 2) {
+      let own = ul_top_keys(ul_key_value(out, "types"))
+      let theirs = ul_top_keys(tv)
+      var j = 0
+      while (j < theirs.length()) {
+        if (ul_has(own, theirs[j])) {
+          return { ir: ir, refusal: "LINK|type `".concat(theirs[j]).concat("` of `")
+            .concat(closure.paths[i])
+            .concat("` collides with a declaration of the same name, and the native link does not rename module-private declarations apart") }
+        }
+        j += 1
+      }
+      out = ul_bump_v3(ul_append_types(out, tv.slice(1, tv.length() - 1)))
+    }
     i += 1
   }
   return { ir: out, refusal: "" }

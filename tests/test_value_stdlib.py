@@ -41,7 +41,7 @@ STDLIB = ROOT / "stdlib" / "value.rvl"
 #: proof that the `@py` bridge selfhost/emit_py.rvl carries is no longer needed.
 CONSUMER = """\
 use "stdlib/value.rvl" {
-  value_kind, value_is_null, value_field, value_opt, value_has,
+  value_kind, value_is_null, value_field, value_opt, value_has, value_has_key,
   value_list, value_at, value_children, value_len,
   value_str, value_int, value_bool, value_keys
 }
@@ -83,6 +83,9 @@ fn op_or_none(node: Value) -> Str {
 }
 
 fn has_op(node: Value) -> Bool { return value_has(node, "op") }
+
+// Key PRESENCE regardless of value (#3819): true for a present-null field.
+fn has_key_op(node: Value) -> Bool { return value_has_key(node, "op") }
 
 fn item_at(node: Value, i: Int) -> Str {
   return value_str(value_field(value_at(value_field(node, "items"), i), "text"))
@@ -155,6 +158,7 @@ def test_module_imports_and_externs_reach_the_ir(consumer_ir):
     names = {e["name"]: e for e in consumer_ir["externs"]}
     expected = {
         "value_kind", "value_is_null", "value_field", "value_opt", "value_has",
+        "value_has_key",
         "value_list", "value_at", "value_children", "value_len",
         "value_str", "value_int", "value_float", "value_bool", "value_keys",
     }
@@ -180,6 +184,7 @@ def test_module_file_is_the_documented_surface():
     text = STDLIB.read_text(encoding="utf-8")
     assert "pub extern pure fn value_kind(v: Value) -> Str" in text
     assert "pub extern pure fn value_field(v: Value, name: Str) -> Value" in text
+    assert "pub extern pure fn value_has_key(v: Value, name: Str) -> Bool" in text
     assert "pub extern pure fn value_list(v: Value) -> List[Value]" in text
     assert "pub extern pure fn value_keys(v: Value) -> List[Str]" in text
 
@@ -240,6 +245,11 @@ def test_py_tier_opt_distinguishes_absent_from_present(consumer_ir):
     assert ns["op_or_none"]({"kind": "lit", "text": "1"}) == "<none>"
     assert ns["has_op"](DOC) is True
     assert ns["has_op"]({"kind": "lit"}) is False
+    # #3819: key PRESENCE is independent of the value — a present-null field
+    # is a carried key even though `value_has` reads it back false
+    assert ns["has_key_op"]({"op": None}) is True
+    assert ns["has_key_op"]({"kind": "lit"}) is False
+    assert ns["has_key_op"]("scalar") is False
 
 
 def test_py_tier_accessors_are_total(consumer_ir):
@@ -368,18 +378,19 @@ def test_py_tier_value_keys_is_total(consumer_ir):
 # --------------------------------------- inherited-key read regression (ts)
 
 def test_ts_readers_consult_own_keys_only():
-    """`value_field` / `value_opt` / `value_has` must read OWN keys only on the
-    ts tier — `Object.prototype.hasOwnProperty.call(v, name)`, never a bare
-    `name in v` or a direct `v[name]`. The `in` operator (and an unguarded
-    read) walks the prototype chain, so `constructor` / `toString` / `__proto__`
-    would read back as members a parsed JSON object never carried, diverging
-    from the py `dict.get`. Sibling of the json_parse `__proto__` finding (#319).
+    """`value_field` / `value_opt` / `value_has` / `value_has_key` must read OWN
+    keys only on the ts tier — `Object.prototype.hasOwnProperty.call(v, name)`,
+    never a bare `name in v` or a direct `v[name]`. The `in` operator (and an
+    unguarded read) walks the prototype chain, so `constructor` / `toString` /
+    `__proto__` would read back as members a parsed JSON object never carried,
+    diverging from the py `dict.get`. Sibling of the json_parse `__proto__`
+    finding (#319).
 
     Pinned at the source level so node is not required; the read model is the
     py `dict.get`, already exercised by the py-tier suites above."""
     ir = compile_files([str(STDLIB)])
     bodies = {e["name"]: e["bodies"]["ts"] for e in ir["externs"]}
-    for name in ("value_field", "value_opt", "value_has"):
+    for name in ("value_field", "value_opt", "value_has", "value_has_key"):
         ts = bodies[name]
         assert "hasOwnProperty" in ts, \
             f"{name} @ts must read own keys only (hasOwnProperty), not the " \
@@ -456,6 +467,63 @@ def test_ts_tier_value_len_counts_code_points(codepoint_ir):
     # the same assertions under vitest when the toolchain is present; a missing
     # toolchain is a skip-with-reason, never a pass and never a fail (FR-5)
     verdict, detail = run_ts(codepoint_ir)
+    if verdict == "skip":
+        pytest.skip(detail)
+    assert verdict == "pass", detail
+
+
+# --------------------------- present-null vs absent key distinction (#3819)
+
+# The issue's exact scenario: a JSON object where `null` is a meaningful
+# value. `value_has_key` must answer "is the key there" for a present-null
+# field, which `value_has` / `value_opt` cannot (#3819).
+NULLKEY_CONSUMER = """\
+use "stdlib/json.rvl" { json_parse }
+use "stdlib/value.rvl" { value_has, value_has_key, value_opt, value_keys }
+
+test "present null is a carried key" {
+  let v = json_parse("{\\"a\\": null, \\"b\\": 1}")
+  assert value_has_key(v, "a")
+  assert value_has_key(v, "b")
+  assert !value_has_key(v, "c")
+  assert value_has(v, "b")
+  assert !value_has(v, "a")   // non-null semantics of value_has unchanged
+  assert value_opt(v, "a") == None   // value_opt still conflates, as documented
+}
+
+test "absent key is not carried" {
+  let v = json_parse("{\\"b\\": 1}")
+  assert !value_has_key(v, "a")
+  assert value_keys(v) == ["b"]
+}
+"""
+
+
+@pytest.fixture(scope="module")
+def nullkey_ir(tmp_path_factory):
+    # value.rvl (the accessor under test) + json.rvl (the only pure-revl way
+    # to build a present-null field) beside the consumer, as a real `use`
+    # resolves them
+    d = tmp_path_factory.mktemp("value_nullkey")
+    (d / "stdlib").mkdir()
+    for name in ("value.rvl", "json.rvl"):
+        (d / "stdlib" / name).write_text(
+            (ROOT / "stdlib" / name).read_text(encoding="utf-8"),
+            encoding="utf-8")
+    main = d / "main.rvl"
+    main.write_text(NULLKEY_CONSUMER, encoding="utf-8")
+    return compile_files([str(main)])
+
+
+def test_py_tier_value_has_key_distinguishes_present_null(nullkey_ir):
+    verdict, detail = run_py(nullkey_ir)
+    assert verdict == "pass", detail
+
+
+def test_ts_tier_value_has_key_distinguishes_present_null(nullkey_ir):
+    # same assertions under vitest when the toolchain is present; a missing
+    # toolchain is a skip-with-reason, never a pass and never a fail (FR-5)
+    verdict, detail = run_ts(nullkey_ir)
     if verdict == "skip":
         pytest.skip(detail)
     assert verdict == "pass", detail

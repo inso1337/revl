@@ -234,6 +234,19 @@ impl Engine {
         }))
     }
 
+    pub fn completions(
+        &mut self,
+        text: &str,
+        filename: &str,
+        line: i64,
+        character: i64,
+    ) -> Result<Value, String> {
+        self.request(json!({
+            "op": "completion", "text": text, "filename": filename,
+            "line": line, "character": character,
+        }))
+    }
+
     /// `{language, python}` of the reference this binary is analysing with —
     /// the skew surface, so a client can tell a stale pairing from a current
     /// one before trusting the binary's greens.
