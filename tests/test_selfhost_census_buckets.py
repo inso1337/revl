@@ -41,6 +41,8 @@ BUCKETS = {
     # level (bound 1024), so it declines the file before admission. The file is
     # 138 KB, under MAX_SOURCE_BYTES, so this is not a size-class move.
     "compile.rvl": ["frontier-declined"],
+    # #3611's `decode`/`encode` half, shared by the py and ts emitters.
+    "emit_codec.rvl": ["refuse-out-of-slice/BAD"],
     "emit_go.rvl": ["refuse-out-of-slice/BAD"],
     "emit_go_comp.rvl": ["refuse-out-of-slice/BAD"],
     "emit_go_core.rvl": ["refuse-out-of-slice/BAD"],
@@ -49,8 +51,7 @@ BUCKETS = {
     # emit_py.rvl was split (issue #3622): the entry is under the bound again
     # and is examined like the other emitters, so its record moved from
     # frontier-declined to refuse-out-of-slice/BAD; the new sibling records the
-    # same. emit_ts.rvl crossed the bound on main without a census re-run; its
-    # record now says frontier-declined (it still needs its own split).
+    # same.
     "emit_py.rvl": ["refuse-out-of-slice/BAD"],
     "emit_py_core.rvl": ["refuse-out-of-slice/BAD"],
     # emit_rust.rvl was split (issue #3621): the entry is under the bound
@@ -59,7 +60,16 @@ BUCKETS = {
     # the same.
     "emit_rust.rvl": ["refuse-out-of-slice/BAD"],
     "emit_rust_core.rvl": ["refuse-out-of-slice/BAD"],
-    "emit_ts.rvl": ["frontier-declined"],
+    # The helpers the go, py, rust and ts emitters share (#3825): no
+    # component, so the gate has nothing to object to.
+    "emit_shared.rvl": ["no-objection-out-of-slice"],
+    # emit_ts.rvl was split (#3897, then #4067 moved the temporal target out):
+    # the entry is under the bound again and examined like the other
+    # emitters, so its record moved from frontier-declined to
+    # refuse-out-of-slice/BAD; both new siblings record the same.
+    "emit_ts.rvl": ["refuse-out-of-slice/BAD"],
+    "emit_ts_core.rvl": ["refuse-out-of-slice/BAD"],
+    "emit_ts_temporal.rvl": ["refuse-out-of-slice/BAD"],
     "emit_wasm.rvl": ["refuse-out-of-slice/BAD"],
     "lexer.rvl": ["agree-admit"],
     "lower.rvl": ["frontier-declined"],
