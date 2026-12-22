@@ -229,6 +229,12 @@ class _OpenApiExporter:
             responses["200"] = {"description": "handler-owned response"}
             responses["default"] = self._error_response()
             return responses
+        if kind == "raw_response":
+            # `RawResponse` (issue #3540): bytes under a content type the
+            # handler picks at run time, so no media type is named here.
+            responses["200"] = {"description": "handler-owned bytes response"}
+            responses["default"] = self._error_response()
+            return responses
         ok_type = response.get("ok") if kind == "result" else response.get("type")
         if not ok_type or ok_type == "Unit":
             responses["204"] = {"description": "no content"}

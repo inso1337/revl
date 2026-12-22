@@ -24,27 +24,37 @@ Field groups:
              when no run carries it. A recorded empty list is a value: a run
              that made no call differs from one that made calls.
 
-A field empty or null in EVERY run is excluded rather than counted as matching.
-Two empty fields agree perfectly and measure nothing, so including them would
-inflate the apparent size of the field set and dilute any disagreement. If no
-outcome field is populated in any run, nothing was measured and the tool
-refuses (exit 2) rather than reporting a vacuous reproduction.
+A field absent (missing or null) or equally empty in EVERY run is excluded
+rather than counted as matching. Two empty fields agree perfectly and measure
+nothing, so including them would inflate the apparent size of the field set and
+dilute any disagreement. If no outcome field is populated in any run, nothing
+was measured and the tool refuses (exit 2) rather than reporting a vacuous
+reproduction.
 
 Freshness is checked, not asserted: the same file twice, two names for one
-byte-identical file, or the same recorded run stamp are all refused. The tool
-cannot prove two processes did not overlap, and says so.
+byte-identical file, the same recorded run stamp, or one proc_id shared by two
+runs, are all refused. The tool cannot prove two processes did not overlap, and
+says so.
 
-What the run stamp is. The withdraw driver that writes these records
-(withdraw_k8_xmodel_resume.py, which is not in this repository) sets
-`PROC_ID = f"{os.getpid()}_{int(_PROC_T0)}"` once per process at line 99 and,
-inside the per-rep loop, `res["proc_id"] = PROC_ID` at line 119 and
-`res["started_at"]` from that rep's own start time `t0` at lines 120-121,
-at one-second resolution. So `proc_id` is per process and `started_at` is per
-rep. Two records from different processes never share `proc_id`, so a shared
-(`proc_id`, `started_at`) pair across two run files is one run recorded twice.
-Two reps of ONE process share `proc_id` by design and can share `started_at`
-when a rep ends within the second it started, so stamps are never compared
-between records of the same file.
+What the run stamp is. The withdraw driver that writes these records is not
+part of this repository, so what follows describes the behaviour the tool relies
+on rather than citing its source. The driver sets `proc_id` once per process,
+from the process id and the process start time, and records it on every rep it
+writes. It records `started_at` per rep, from that rep's own start time, at
+one-second resolution. So `proc_id` is per process and `started_at` is per rep.
+Two records from different processes never share `proc_id`, so a `proc_id`
+shared across two run files means one process wrote both: that is one run
+recorded twice, whatever `started_at` says (a copy with `started_at` edited or
+removed is still the same process), and it is refused. Two reps of ONE process
+share `proc_id` by design and can share `started_at` when a rep ends within the
+second it started, so stamps are never compared between records of the same
+file.
+
+Equality is type-strict. `1` is not `true`, `0` is not `false` and `1` is not
+`1.0`: a field that changed type is a field that moved. A field recorded as
+empty (`[]`, `{}` or `""`) in one run and absent (missing or null) in another is
+a difference too, the same rule as `call_log`; only a field absent or equally
+empty in every run is excluded.
 
 Report form is "index N reproduced across M fresh runs on all K compared
 outcome fields", never "the determinism control passed": agreement here is
@@ -131,7 +141,7 @@ def pick(records, index, path):
                 % (path, len(records)))
             sys.exit(2)
         return records[0]
-    hits = [r for r in records if r.get("rep") == index]
+    hits = [r for r in records if same_value(r.get("rep"), index)]
     if not hits:
         seen = sorted({r.get("rep") for r in records}, key=str)
         sys.stderr.write("%s holds no record with rep=%r; reps present: %s\n"
@@ -148,6 +158,37 @@ def pick(records, index, path):
 
 def is_empty(value):
     return value is None or value == "" or value == [] or value == {}
+
+
+def same_value(first, second):
+    """Equality that does not let one JSON type pass for another.
+
+    Python says `1 == True`, `0 == False` and `1 == 1.0`; a run record that
+    changed type between two runs did change, so it must not compare equal.
+    """
+    if type(first) is not type(second):
+        return False
+    if isinstance(first, list):
+        return len(first) == len(second) and all(
+            same_value(x, y) for x, y in zip(first, second))
+    if isinstance(first, dict):
+        return first.keys() == second.keys() and all(
+            same_value(first[key], second[key]) for key in first)
+    return first == second
+
+
+def classify(values):
+    """One field across runs: "matched", "differed" or "skipped".
+
+    A field is skipped only when it is empty in every run AND the runs agree
+    on what the emptiness is. Absent (missing or null) in one run and a
+    recorded empty value in another is a difference, as it is for `call_log`:
+    one run recorded something the other did not.
+    """
+    agree = all(same_value(value, values[0]) for value in values[1:])
+    if all(is_empty(value) for value in values) and agree:
+        return "skipped"
+    return "matched" if agree else "differed"
 
 
 def has_sequence(record):
@@ -174,7 +215,8 @@ def compare_sequences(records, labels):
         return {"matched": False, "calls": None, "lacking": lacking}
     first_seq = records[0].get(CALL_SEQ)
     return {
-        "matched": all(r.get(CALL_SEQ) == first_seq for r in records[1:]),
+        "matched": all(same_value(r.get(CALL_SEQ), first_seq)
+                       for r in records[1:]),
         "calls": len(first_seq) if isinstance(first_seq, list) else None,
         "lacking": [],
     }
@@ -218,24 +260,33 @@ def distinct_files(paths):
 
 
 def stamp_refusal(records, labels):
-    """Refuse two records that carry the same recorded run stamp.
+    """Refuse two records that come from one process.
 
-    Checked pairwise among the records that carry both fields, so a mixed
-    generation where one record lacks the stamps still refuses a duplicate
-    among the ones that have them.
+    Different processes never share `proc_id`, so a shared one means one
+    process wrote both files, whatever `started_at` says or whether it is
+    recorded at all. Checked pairwise among the records that carry a
+    `proc_id`, so a mixed generation where one record lacks the stamps still
+    refuses a duplicate among the ones that have them.
     """
     stamped = [(record, label) for record, label in zip(records, labels)
-               if record.get("proc_id") not in (None, "")
-               and record.get("started_at") not in (None, "")]
+               if record.get("proc_id") not in (None, "")]
     for i, (first, first_label) in enumerate(stamped):
         for second, second_label in stamped[i + 1:]:
-            if (first.get("proc_id") == second.get("proc_id")
-                    and first.get("started_at") == second.get("started_at")):
+            if not same_value(first.get("proc_id"), second.get("proc_id")):
+                continue
+            if (first.get("started_at") not in (None, "")
+                    and same_value(first.get("started_at"),
+                                   second.get("started_at"))):
                 return ("%s and %s carry the same run stamp (proc_id %r, "
-                        "started_at %r). That is one run recorded twice, not a "
-                        "pair." % (first_label, second_label,
-                                   first.get("proc_id"),
-                                   first.get("started_at")))
+                        "started_at %r). That is one run recorded twice, not "
+                        "a pair." % (first_label, second_label,
+                                     first.get("proc_id"),
+                                     first.get("started_at")))
+            return ("%s and %s share proc_id %r. Different processes never "
+                    "share one, so one process wrote both and they are not "
+                    "two runs (started_at: %r and %r)."
+                    % (first_label, second_label, first.get("proc_id"),
+                       first.get("started_at"), second.get("started_at")))
     return None
 
 
@@ -258,12 +309,12 @@ def compare(records, fields, labels=None):
         values = [r.get(field) for r in records]
         if all(is_empty(value) for value in values):
             identity_bad.append((field, values))
-        elif any(value != values[0] for value in values[1:]):
+        elif any(not same_value(value, values[0]) for value in values[1:]):
             identity_bad.append((field, values))
     for field in ADVISORY:
         values = [r.get(field) for r in records]
         if all(value for value in values) and any(
-                value != values[0] for value in values[1:]):
+                not same_value(value, values[0]) for value in values[1:]):
             identity_bad.append((field, values))
     if identity_bad:
         return [], [], [], identity_bad, None
@@ -273,9 +324,10 @@ def compare(records, fields, labels=None):
     matched, differed, skipped = [], [], []
     for field in fields:
         values = [r.get(field) for r in records]
-        if all(is_empty(value) for value in values):
+        status = classify(values)
+        if status == "skipped":
             skipped.append(field)
-        elif all(value == values[0] for value in values[1:]):
+        elif status == "matched":
             matched.append(field)
         else:
             differed.append((field, values))
@@ -305,9 +357,9 @@ def print_token_movement(records, paths):
     moved = []
     for field in TOKENS:
         values = [r.get(field) for r in records]
-        if all(is_empty(value) for value in values):
+        if classify(values) == "skipped":
             continue
-        if any(value != values[0] for value in values[1:]):
+        if any(not same_value(value, values[0]) for value in values[1:]):
             moved.append((field, values))
     if not moved:
         present = [f for f in TOKENS

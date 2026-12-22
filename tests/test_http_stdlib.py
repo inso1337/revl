@@ -146,8 +146,11 @@ def consumer_ir(tmp_path_factory):
 def test_module_imports_and_types_reach_the_ir(consumer_ir):
     names = {f["name"] for f in consumer_ir["functions"]}
     assert {"route", "status_for", "handled_for"} <= names
-    # PURE revl: the module introduces no @py externs
-    assert consumer_ir.get("externs", []) == []
+    # PURE revl: the module's one extern is the empty Bytes `request` needs
+    # (revl has no Bytes literal), pure and bodied for all six tiers (#3540)
+    assert [(e["name"], e["class"], sorted(e["bodies"]))
+            for e in consumer_ir.get("externs", [])] == [
+        ("empty_body", "pure", ["go", "java", "py", "rs", "ts", "wasm"])]
 
 
 def test_module_file_is_the_documented_surface():

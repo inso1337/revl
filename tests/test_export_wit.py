@@ -87,8 +87,12 @@ def _shape(ir: dict) -> tuple:
                tuple((c["name"], c.get("payload")) for c in t.get("cases") or []))
         for name, t in (ir.get("types") or {}).items()
     }
+    # issue #3855: the resource set is the NOMINAL-handle acquires only - a
+    # Unit-returning acquire (a release / an imported destructor) is not one.
+    from revl.resources import acquire_return_is_nominal_handle  # noqa: PLC0415
     resources = {e["returns"] for e in ir.get("externs") or []
-                 if e.get("class") == "acquire"}
+                 if e.get("class") == "acquire"
+                 and acquire_return_is_nominal_handle(e.get("returns"))}
     return services, types, resources
 
 

@@ -103,6 +103,8 @@ variants and the base builtins, no per-tier work, exactly like
 - `pub type Body = Empty | Text(Str) | Json(Str)`: emptiness is the `Empty`
   variant, the typed replacement for `""` / `"::empty::"`.
 - `pub type Request = { method: Method, path, headers: List[Header], body: Body }`
+  (since issue #3540 the body is `Bytes`, the bytes the client sent; a handler
+  reads text with `req.body.text()`)
 - `pub type Response = { status: Int, status_text: Str, headers: List[Header],
   body: Body }`: `status_text` mirrors Cordis's `statusText`.
 - `pub type Outcome = Handled(Response) | NotHandled`: a mishandled route is a
