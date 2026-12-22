@@ -153,8 +153,80 @@ def test_where_and_unknown_backends(twin):
         "ts", body, "extern `f`")
     assert check("py", "}}}", "") == ""
     assert not twin["host_body_backend_known"]("cobol")
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError) as raised:
         reference.check_host_body("cobol", body)
+    # an unknown backend is refused, with the reference's error text
+    assert check("cobol", body, "") == str(raised.value)
+    assert check("", "", "") == "unknown host body backend ''"
+
+
+# ------------------------------------------------ regex-flag letters
+
+def _python_alpha_ranges() -> list[int]:
+    """The non-ASCII code points where `str.isalpha()` holds, as flat
+    inclusive [first, last] pairs: what the reference's `_skip_regex` reads
+    as flag letters after a regex literal."""
+    flat: list[int] = []
+    start = None
+    for code in range(128, sys.maxunicode + 2):
+        alpha = code <= sys.maxunicode and chr(code).isalpha()
+        if alpha and start is None:
+            start = code
+        elif not alpha and start is not None:
+            flat += [start, code - 1]
+            start = None
+    return flat
+
+
+def test_committed_alpha_table_matches_this_python(twin):
+    assert twin["alpha_ranges"]() == _python_alpha_ranges(), (
+        "selfhost/host_body.rvl alpha_ranges has drifted from this Python's "
+        "str.isalpha(); regenerate the table between its BEGIN/END markers")
+
+
+_FLAG_CHARS = ["\u00e9", "\u2460", "\u0301", "\U0001f600", "\u00b2",
+               "\u0661", "\u200b", "\u00aa", "\u2160", "\u00d7",
+               "\u203f", "\u4e2d", "\ufffd", "\u00ad", "g", "i", "z"]
+_FLAG_PRE = ["", "{", "x = ", "return ", "a\n", "(", "`${", "if (a) "]
+_FLAG_RE = ["/x/", "/}/", "/[/]/g", "/a/gi"]
+_FLAG_MID = ["", "g", "_", "$", "\\", "1", "1.", "0x1", "1n", "08.", ".",
+             " "]
+_FLAG_KW = ["return", "in", "typeof", "of", "yield", "x", "if", "new", ""]
+_FLAG_POST = [" /}/", " /{/", "/}/", " / 2", " /}/ }", "(a) /}/", "\n/}/",
+              "", " /`/"]
+_FLAG_SUF = ["", "}", "}`", ")"]
+
+
+def _flag_bodies(count: int, seed: int) -> list[str]:
+    import random
+    rnd = random.Random(seed)
+    out = []
+    for _ in range(count):
+        tail = "".join(rnd.choice(_FLAG_CHARS)
+                       for _ in range(rnd.randint(0, 3)))
+        out.append(rnd.choice(_FLAG_PRE) + rnd.choice(_FLAG_RE) + tail
+                   + rnd.choice(_FLAG_MID) + rnd.choice(_FLAG_KW)
+                   + rnd.choice(_FLAG_POST) + rnd.choice(_FLAG_SUF))
+    return out
+
+
+def test_regex_flag_letters_match_the_reference(twin):
+    check = twin["check_host_body"]
+    mismatches = []
+    for body in _flag_bodies(4000, 4089):
+        want = _reference_text("ts", body)
+        if check("ts", body, "") != want:
+            mismatches.append(body)
+    assert not mismatches, mismatches[:5]
+
+
+@pytest.mark.parametrize("letter", ["\u00e9", "\u2460", "\u00d7", "\u00ad",
+                                    "\u0661", "\ufffd", "\u4e2d", "\u00aa"])
+def test_one_regex_flag_letter_matches_the_reference(twin, letter):
+    for body in [f"x = /}}/{letter}in /}}/", f"x = /x/{letter}typeof /}}/ }}",
+                 f"return /x/{letter} /{{/"]:
+        assert twin["check_host_body"]("ts", body, "") == _reference_text(
+            "ts", body)
 
 
 # ------------------------------------------------- the reference's own pins
@@ -219,9 +291,10 @@ def test_every_pin_gives_the_reference_verdict(twin):
     check = twin["check_host_body"]
     mismatches = []
     for backend, body in PINS:
-        if not twin["host_body_backend_known"](backend):
-            continue
-        want = _reference_text(backend, body)
+        try:
+            want = _reference_text(backend, body)
+        except ValueError as exc:  # an unknown backend
+            want = str(exc)
         got = check(backend, body, "")
         if got != want:
             mismatches.append((backend, body[:80], want, got))
@@ -241,3 +314,12 @@ def test_unterminated_bodies_are_refused_by_both(twin, backend, body):
     want = _reference_text(backend, body)
     assert "ends inside a string, comment or template literal" in want
     assert twin["check_host_body"](backend, body, "") == want
+
+
+def test_a_long_java_body_with_escapes_is_scanned_quickly(twin):
+    import time
+    body = ("int a = 1; \\u0041 x;\n" * 2000)
+    started = time.monotonic()
+    got = twin["check_host_body"]("java", body, "")
+    assert got == _reference_text("java", body)
+    assert time.monotonic() - started < 30
