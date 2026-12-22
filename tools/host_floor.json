@@ -47,6 +47,8 @@
   ],
   "oracle": [
     "tests/test_selfhost_*.py",
+    "tests/test_selfhost_hostref.py",
+    "tests/test_selfhost_diagnostics.py",
     "tests/test_selfhost_gen_types.py",
     "tests/test_selfhost_py_text.py",
     "tests/test_selfhost_sourcemap.py",
@@ -60,7 +62,8 @@
     "tools/census_artifact.py",
     "tools/checker_reference_census.py",
     "tools/gate_reference_census.py",
-    "tools/build_gate_crate.py"
+    "tools/build_gate_crate.py",
+    "tests/test_selfhost_host_body.py"
   ],
   "reference": [
     "src/revl/lexer.py",
@@ -83,7 +86,8 @@
     "backends/go/scenarios/emitted/**",
     "bench/codegen/*/emitted/**",
     "tree-sitter-revl/src/parser.c",
-    "tree-sitter-revl/src/tree_sitter/*.h"
+    "tree-sitter-revl/src/tree_sitter/*.h",
+    "src/revl/_alpha_u15.py"
   ],
   "vendored": [
     "forks/**",

@@ -12,6 +12,9 @@
   "compile": [
    "tests/test_selfhost_compile.py"
   ],
+  "diagnostics": [
+   "tests/test_selfhost_diagnostics.py"
+  ],
   "emit_codec": [
    "tests/test_selfhost_emit_py.py",
    "tests/test_selfhost_emit_ts.py"
@@ -69,6 +72,12 @@
   ],
   "gen_types": [
    "tests/test_selfhost_gen_types.py"
+  ],
+  "host_body": [
+   "tests/test_selfhost_host_body.py"
+  ],
+  "hostref": [
+   "tests/test_selfhost_hostref.py"
   ],
   "lexer": [
    "tests/test_selfhost_lexer.py"

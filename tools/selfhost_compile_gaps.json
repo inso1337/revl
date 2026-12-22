@@ -46,6 +46,21 @@
    "issue": 3143
   },
   {
+   "cell": "diagnostics.rvl::go",
+   "reason": "extern `value_kind` has no @go body",
+   "issue": 3143
+  },
+  {
+   "cell": "diagnostics.rvl::java",
+   "reason": "extern `json_parse` has no @java body",
+   "issue": 3143
+  },
+  {
+   "cell": "diagnostics.rvl::wasm",
+   "reason": "null_value: return type 'Any' is not lowerable on wasm",
+   "out_of_scope": "#2899 records Any in the value representation as a design question, not a fix"
+  },
+  {
    "cell": "emit_codec.rvl::go",
    "reason": "extern `value_kind` has no @go body",
    "issue": 3143
@@ -354,6 +369,31 @@
    "cell": "gen_types.rvl::wasm",
    "reason": "check_object: parameter value: type 'Any' is not lowerable on wasm",
    "out_of_scope": "#2899 records Any in the value representation as a design question, not a fix"
+  },
+  {
+   "cell": "host_body.rvl::wasm",
+   "reason": "unsupported builtin method 'repeat' (and Map values are not lowered on wasm)",
+   "issue": 4133
+  },
+  {
+   "cell": "hostref.rvl::go",
+   "reason": "extern `sha256` has no @go body",
+   "issue": 3143
+  },
+  {
+   "cell": "hostref.rvl::java",
+   "reason": "extern `sha256` has no @java body",
+   "issue": 3143
+  },
+  {
+   "cell": "hostref.rvl::rust",
+   "reason": "extern `sha256` has no @rs body",
+   "issue": 3143
+  },
+  {
+   "cell": "hostref.rvl::wasm",
+   "reason": "the wasm value representation has no Map",
+   "out_of_scope": "#2899 records Map in the value representation as a design question, not a fix"
   },
   {
    "cell": "lower.rvl::go",
