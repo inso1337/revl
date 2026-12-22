@@ -1901,29 +1901,24 @@ def _compile_files(paths: list[str], manifest: dict | None = None,
             if declaration_key(module, "capability", index) not in emitted_keys:
                 merged.capability_decls.append(decl)
                 emitted_keys.add(declaration_key(module, "capability", index))
-        # issue #1904: a `lifecycle test` names the components it `load`s, and
-        # components are never imported (`merged.components` above is built from
-        # the root modules only). Collecting an imported module's lifecycle test
-        # therefore put a `load` of a component this program does not declare
-        # into the merged program, and the importer stopped compiling with
-        # `unknown component`. A test that names a component rides with the
-        # composition's own modules, exactly as a `fault test` does above; it
-        # belongs to that module's own `revl test <module>` run, and
-        # `revl test a.rvl b.rvl` still collects it, because then both files are
-        # roots. A plain `test` (and a `prop test`) needs only pure
-        # declarations, so it keeps riding this closure unchanged.
-        for index, decl in enumerate(module.program.tests):
-            if decl.lifecycle and id(module) not in root_ids:
-                continue
-            if declaration_key(module, "test", index) not in emitted_keys:
-                merged.tests.append(decl)
-                emitted_keys.add(declaration_key(module, "test", index))
-        # prop tests are pure-declaration tests like plain `test` blocks: they
-        # ride with the same closure (roadmap item 37)
-        for index, decl in enumerate(module.program.prop_tests):
-            if declaration_key(module, "prop_test", index) not in emitted_keys:
-                merged.prop_tests.append(decl)
-                emitted_keys.add(declaration_key(module, "prop_test", index))
+        # Test blocks belong to the module that declares them: a `use` carries a
+        # module's declarations into the importer, never its `test`, `prop test`
+        # or `lifecycle test` blocks, which run in that module's own
+        # `revl test <module>` (and in `revl test a.rvl b.rvl`, where both files
+        # are roots). Issue #1904 settled this for a `lifecycle test`, which
+        # names a component the importer does not declare; a `fault test` above
+        # already rode with the roots only. The plain and property forms follow
+        # the same rule, so an importer's checked document and emitted output
+        # hold only its own tests.
+        if id(module) in root_ids:
+            for index, decl in enumerate(module.program.tests):
+                if declaration_key(module, "test", index) not in emitted_keys:
+                    merged.tests.append(decl)
+                    emitted_keys.add(declaration_key(module, "test", index))
+            for index, decl in enumerate(module.program.prop_tests):
+                if declaration_key(module, "prop_test", index) not in emitted_keys:
+                    merged.prop_tests.append(decl)
+                    emitted_keys.add(declaration_key(module, "prop_test", index))
 
     for used, index in carried:
         key = declaration_key(used, "type", index)

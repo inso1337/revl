@@ -20,8 +20,8 @@ The rule these tests pin is "a test travels with the things it needs":
     the composition's own modules — `revl test a.rvl` collects it, `revl test
     b.rvl` does not, and `revl test a.rvl b.rvl` does, because both files are
     roots there (the issue's own workaround);
-  * a plain `test` needs only pure declarations, so it keeps crossing the `use`
-    edge exactly as it did before this fix;
+  * a plain `test` follows the same rule since the importer stopped collecting
+    an imported module's tests at all (tests/test_use_carries_no_tests.py);
   * a diagnostic raised inside an imported module's test names THAT module's
     file and line, never the importer's file with the imported file's line.
 """
@@ -179,15 +179,15 @@ def test_the_module_that_owns_the_component_still_runs_its_lifecycle_test(tmp_pa
     assert result.stdout.splitlines() == ["C answers", "1 test(s) collected"]
 
 
-def test_plain_test_blocks_keep_crossing_the_import_edge(tmp_path):
-    """The other half of the rule, unchanged by this fix: a plain `test` needs
-    only pure declarations, so an importer still collects it."""
+def test_plain_test_blocks_no_longer_cross_the_import_edge(tmp_path):
+    """A plain `test` now follows the lifecycle rule: it belongs to its own
+    module's run, so the importer collects only its own test."""
     _write(tmp_path, "a.rvl", A_PLAIN)
     _write(tmp_path, "b.rvl", B_IMPORTS_TWICE)
 
     result = _cli(tmp_path, "b.rvl", "--list")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert result.stdout.splitlines() == ["twice", "plain a test", "2 test(s) collected"]
+    assert result.stdout.splitlines() == ["twice", "1 test(s) collected"]
 
 
 def test_the_two_file_workaround_still_compiles_and_collects_both(tmp_path):
@@ -228,13 +228,13 @@ def test_diagnostic_in_an_imported_lifecycle_test_names_the_imported_file(tmp_pa
 
 
 def test_diagnostic_in_an_imported_plain_test_names_the_imported_file(tmp_path):
-    """Same rule for a plain test block, which IS collected across the edge: the
-    error lives at `a4.rvl:7` and the message names it. Pre-fix it was
+    """Same rule for a plain test block, collected here because both files are
+    roots: the error lives at `a4.rvl:7` and the message names it. Pre-fix it was
     `error: b4.rvl:7` — the importer's file with the imported file's line."""
     _write(tmp_path, "a4.rvl", A_PLAIN_BROKEN)
     _write(tmp_path, "b4.rvl", B4_IMPORTS_BROKEN)
 
-    result = _cli(tmp_path, "b4.rvl", "--list")
+    result = _cli(tmp_path, "b4.rvl", "a4.rvl", "--list")
     assert result.returncode == 1
     assert result.stderr.startswith(f"error: a4.rvl:{BROKEN_PLAIN_LINE}: "), result.stderr
     assert "is not declared in this function" in result.stderr, result.stderr
