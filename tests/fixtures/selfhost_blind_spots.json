@@ -112,10 +112,6 @@
         "case=Err",
         "case=Ok"
       ],
-      "Existing destructuring boundary: _v3_stmt/_emit_setup_stmt handle let_pattern record/list bindings; the port v3_stmt has no destructuring arm and setup is rejected by its component gate.": [
-        "pattern=record",
-        "step=let_pattern"
-      ],
       "Existing in-file/lifecycle-test boundary: _emit_v3_lifecycle_tests/_v3_lifecycle_step dispatch lifecycle, advance, assert_no_residue, call, load and unload. The port emits no tests; strict records.rvl retains the related in-file test divergence.": [
         "lifecycle=<true>",
         "step=advance",
@@ -123,9 +119,6 @@
         "step=call",
         "step=load",
         "step=unload"
-      ],
-      "Existing local-arrow/first-class-function boundary: _inline_arrow/_bind_local_arrow implement beta reduction/captures; port render_inner rejects arrows. Strict control.rvl reproduces this alongside stdlib demand.": [
-        "kind=arrow"
       ],
       "Existing spawn/instance boundary: _v3_instance_get emits provision lookup from a spawn handle; port render_inner has no instance-get arm. Strict instance_accessor.rvl reproduces the family.": [
         "kind=instance-get"

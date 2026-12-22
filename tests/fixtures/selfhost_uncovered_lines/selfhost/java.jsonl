@@ -8,19 +8,15 @@
 
 ["function", "issue-1512-the-port-of-the-reference-method-name-service-par", "service_param_type", 1, 1]
 
-["reason", "partially-exercised-the-corpus-does-call-this-function", "Issue #3144: `pin_record_targets` and its walk (`pin_expr`, `pin_stmt`, `pin_handed`), the port of the reference's `_pin_record_targets`. tests/fixtures/emit_java_corpus/record_targets*.rvl reach the returned, argument, pushed, nested-field, let-bound, assigned and sibling-block hand-ons, and identical literal text bound for different records. The statements left are the same arms the reference half records under this issue: a body whose hand-ons do not settle, a variant payload, `match` and arrow bodies, a list literal under a declared element type, a `let` pattern and a local handed on to two records."]
+["reason", "partially-exercised-the-corpus-does-call-this-function", "Issue #3144: `pin_record_targets` and its walk (`pin_expr`, `pin_stmt`, `pin_handed`), the port of the reference's `_pin_record_targets`. tests/fixtures/emit_java_corpus/record_targets*.rvl reach the returned, argument, pushed, nested-field, let-bound, assigned and sibling-block hand-ons, and identical literal text bound for different records; local_arrows.rvl and destructure.rvl reach the arrow-body and `let`-pattern arms. The statements left are the same arms the reference half records under this issue: a body whose hand-ons do not settle, a list literal under a declared element type and a local handed on to two records."]
 
 ["function", "partially-exercised-the-corpus-does-call-this-function", "pin_elem", 1, 1]
-
-["function", "partially-exercised-the-corpus-does-call-this-function", "pin_expr", 4, 4]
 
 ["function", "partially-exercised-the-corpus-does-call-this-function", "pin_handed", 1, 1]
 
 ["function", "partially-exercised-the-corpus-does-call-this-function", "pin_handed_as", 1, 1]
 
 ["function", "partially-exercised-the-corpus-does-call-this-function", "pin_record_targets", 1, 1]
-
-["function", "partially-exercised-the-corpus-does-call-this-function", "pin_stmt", 8, 8]
 
 ["reason", "selfhost-emit-java-rvl-bind-type-the-empty", "selfhost/emit_java.rvl::bind_type: The empty Map surface branch cannot occur: component_map_values always supplies at least Str. Remaining record/list/scalar inference requires nonhost let-effect, explicitly excluded by body_step_supported."]
 
@@ -144,7 +140,7 @@
 
 ["reason", "selfhost-emit-java-rvl-map-value-expr-type", "selfhost/emit_java.rvl::map_value_expr_type: An absent named function can be an extern (deferred). Compatibility callee.field req calls are not canonical target/method IR. Missing typed node/config/record/ctx data and null values cannot arise on valid admitted calls; supported host Map data cases are covered, the builtin arm included since item 429's java blind-spot closure (tests/fixtures/emit_java_corpus/map_inference_builtins.rvl)."]
 
-["function", "selfhost-emit-java-rvl-map-value-expr-type", "map_value_expr_type", 14, 14]
+["function", "selfhost-emit-java-rvl-map-value-expr-type", "map_value_expr_type", 11, 11]
 
 ["reason", "selfhost-emit-java-rvl-match-expr-only-nonexhaustive", "selfhost/emit_java.rvl::match_expr: Only nonexhaustive user-variant default generation remains. lower.py rejects nonexhaustive source matches; ignored binds, exhaustive cases and wildcard defaults are covered."]
 
@@ -186,9 +182,9 @@
 
 ["function", "selfhost-emit-java-rvl-render-bin-only-the", "render_bin", 1, 1]
 
-["reason", "selfhost-emit-java-rvl-render-call-residual-field", "selfhost/emit_java.rvl::render_call: Residual field/apply forms belong to the deferred first-class/local-arrow surface. Raw user-case/None/Ok/Err compatibility call forms are frontend-canonicalized to adt/var; unknown raw named calls are not the canonical kind=fn or target/method req calls."]
+["reason", "selfhost-emit-java-rvl-render-call-residual-field", "selfhost/emit_java.rvl::render_call: the inline-arrow dispatch is covered by tests/fixtures/emit_java_corpus/local_arrows.rvl. Residual field/apply forms belong to the deferred first-class function surface. Raw user-case/None/Ok/Err compatibility call forms are frontend-canonicalized to adt/var."]
 
-["function", "selfhost-emit-java-rvl-render-call-residual-field", "render_call", 15, 15]
+["function", "selfhost-emit-java-rvl-render-call-residual-field", "render_call", 12, 12]
 
 ["reason", "selfhost-emit-java-rvl-render-format-only-out", "selfhost/emit_java.rvl::render_format: Only out-of-range placeholder substitution remains. lower.py constructs each positional placeholder with the current len(args) while appending that argument, so valid source cannot reference a missing slot."]
 
@@ -205,10 +201,6 @@
 ["reason", "selfhost-emit-java-rvl-render-un-only-the", "selfhost/emit_java.rvl::render_un: Only the unsupported unary marker remains; frontend unary expressions are minus or logical-not, both covered, and rejects other operators."]
 
 ["function", "selfhost-emit-java-rvl-render-un-only-the", "render_un", 1, 1]
-
-["reason", "selfhost-emit-java-rvl-render-var-only-returning", "selfhost/emit_java.rvl::render_var: Only returning fn_name for a callable used as a value remains, part of the explicitly deferred first-class function/arrow boundary."]
-
-["function", "selfhost-emit-java-rvl-render-var-only-returning", "render_var", 1, 1]
 
 ["reason", "selfhost-emit-java-rvl-stdlib-block-header-stdlib", "selfhost/emit_java.rvl::stdlib_block_header, stdlib_group_names: constant-returning helpers with no remaining Name-call sites in the emitted Python. The backend folds each into its call site, so the `def` body does not run while its value is emitted by every document that reaches a stdlib helper group (tests/fixtures/emit_java_corpus/stdlib_builtins.rvl)."]
 

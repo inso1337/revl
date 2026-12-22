@@ -246,15 +246,15 @@
   "emit_java.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 190887
+    "bytes": 225473
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 212634
+    "bytes": 253611
    },
    "rust": {
     "kind": "ok",
-    "bytes": 252447
+    "bytes": 287200
    },
    "java": {
     "kind": "refused",

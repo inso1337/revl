@@ -105,10 +105,10 @@ Deliberately OUT (excluded from the corpus, deferred to Java Path B slice 6+):
     ``record_update`` — a structural exclusion);
   * externs / in-file ``test`` /
     lifecycle-test emission; the canonical Float->Str ``revlFtoa`` (float
-    interpolation excluded); the ``_reject_fn_type`` refusal; local ``let``-bound
-    arrows and their ``_inline_arrow`` beta-reduction; and ``let_pattern`` (its
-    temp name carries a per-``_V3Ctx`` emission-order index this port does not
-    thread yet).
+    interpolation excluded); the ``_reject_fn_type`` refusal; and an arrow or a
+    ``let_pattern`` bound inside a component method body. Local arrows and
+    ``let_pattern`` in a fn body are covered (``local_arrows.rvl``,
+    ``destructure.rvl``).
 """
 
 import importlib.util
@@ -187,7 +187,7 @@ CORPUS = [
     # method-body WITNESSED/`transactionalMethod` path the reference also carries
     # is not exercised by any corpus fixture — item 324 — and its per-body temp
     # name is a host identity no port can reproduce, so it stays out of the
-    # byte-checked surface, like `let_pattern`.)
+    # byte-checked surface, like a method-body `let_pattern`.)
     "comp_multi_effect.rvl",
     # slice 4 (item 235) — REALM placements (isolate/intercept) on the modern path
     "comp_realm_isolate.rvl",  # `isolate <provided-key> in realm("..")`: the modern path
@@ -310,6 +310,26 @@ CORPUS = [
     "record_targets_same_text_args.rvl",
     "record_targets_same_text_blocks.rvl",
     "record_targets_same_text_loop.rvl",
+    # local arrows: a `let` bound to an arrow emits only the snapshot of each
+    # captured `var`, and a call of it emits the body with the arguments
+    # substituted (`_bind_local_arrow`, `_inline_arrow`, `_arrow_repeatable`)
+    "local_arrows.rvl",
+    # `let` patterns: the `__revl_destructure_N` temporary, numbered in emission
+    # order across the document, and the field / position / rest reads
+    "destructure.rvl",
+    # Other tiers' fixtures that the local-arrow and `let`-pattern port brought
+    # into agreement: a sweep of every document in the tree that spells either
+    # moved these from diverging to byte-identical. They carry the two forms in
+    # bodies written for other tiers.
+    "../emit_py_corpus/control.rvl",       # an arrow bound and never called
+    "../emit_ts_corpus/control.rvl",
+    "../emit_go_corpus/arrow_captures.rvl",  # captured `var`s, several arrows
+    "../emit_go_corpus/inference.rvl",
+    "../emit_go_corpus/lists.rvl",
+    "../emit_rust_corpus/lists.rvl",
+    "../emit_rust_corpus/branch_edges.rvl",
+    "../emit_py_corpus/destructure.rvl",     # record and list patterns, a rest
+    "../emit_ts_corpus/destructuring.rvl",
 ]
 
 
@@ -496,8 +516,6 @@ public final class Harness {
          "class Pool", "<<UNSUPPORTED-host-stub:Pool>>"),
         ("backends/go/testdata/result_ctor_302.rvl",
          "new RevlResult.Ok<>", "<<UNSUPPORTED-result-ctor:Ok>>"),
-        ("tests/fixtures/emit_py_corpus/control.rvl",
-         "revlLength(", "<<UNSUPPORTED-EXPR:arrow>>"),
         # The stdlib half of this document now agrees byte-for-byte (see
         # emit_java_corpus/stdlib_builtins.rvl); what still diverges is its
         # `Pool` host runtime.
@@ -670,6 +688,35 @@ JAVA_NAMED_REFUSALS = [
 def test_a_java_reference_refusal_is_named_by_the_port(emitted, reference, rel, marker):
     ir = compile_files([str(ROOT / "tests" / "fixtures" / rel)])
     with pytest.raises(reference.EmitError):
+        reference.emit(ir)
+    assert marker in emitted["emit_java_src"](ir)
+
+
+# Local arrows. An arrow has no Java declaration, so it can only be bound with
+# `let` and called; an argument substituted for a parameter the body reads
+# twice must be safe to evaluate twice; and a parameter or a capture may not
+# spell a name the emitted module's scaffolding occupies. The reference refuses
+# each by name and the port names the same construct.
+JAVA_ARROW_REFUSALS = [
+    ("arrow_value.rvl", "an arrow value is not lowerable", "<<UNSUPPORTED-EXPR:arrow>>"),
+    ("arrow_value_name.rvl", "an arrow value is not lowerable", "<<UNSUPPORTED-EXPR:arrow>>"),
+    ("arrow_arg_kind.rvl", "arrow parameter 'n' is used more than once",
+     "<<UNSUPPORTED-arrow-arg:n>>"),
+    ("arrow_arg_call.rvl", "arrow parameter 'n' is used more than once",
+     "<<UNSUPPORTED-arrow-arg:n>>"),
+    ("arrow_param_reserved.rvl", "arrow parameter identifier collides",
+     "<<UNSUPPORTED-arrow-param:root>>"),
+    ("arrow_capture_reserved.rvl", "arrow capture identifier collides",
+     "<<UNSUPPORTED-arrow-capture:frame>>"),
+]
+
+
+@pytest.mark.parametrize("rel, refusal, marker", JAVA_ARROW_REFUSALS,
+                         ids=[rel for rel, _, _ in JAVA_ARROW_REFUSALS])
+def test_an_arrow_the_reference_refuses_is_named_by_the_port(
+        emitted, reference, rel, refusal, marker):
+    ir = compile_files([str(ROOT / "tests" / "fixtures" / "emit_java_refusals" / rel)])
+    with pytest.raises(reference.EmitError, match=refusal):
         reference.emit(ir)
     assert marker in emitted["emit_java_src"](ir)
 
