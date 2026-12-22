@@ -13,7 +13,9 @@
 //   REVL_BENCH_STAGES   comma list of stages (default: every stage below)
 //   REVL_BENCH_TIMEOUT  seconds one run may take before it is killed (default 900);
 //                       a cell that times out is not run again
-//   REVL_BENCH_REUSE    1: take the workers an earlier run built under REVL_BENCH_OUT
+//   REVL_BENCH_REUSE    1, or a comma list of configurations: take the workers an
+//                       earlier run built under REVL_BENCH_OUT instead of building
+//   REVL_BENCH_CARGO_TIMEOUT  seconds the rust worker's cargo build may take (default 3600)
 //
 // The configurations:
 //   ref   the reference compiler (src/revl, backends/*/emit.py) on CPython
@@ -30,15 +32,21 @@
 // interleaved (every configuration once, then again) so a change in the host's
 // load lands on all of them alike.
 //
-// Host work is in the externs: build a worker, spawn one timed process, compare
-// two outputs, name the machine. The schedule, the statistics, the identity
-// verdicts and the report are revl.
+// Host work is in the externs, one host call each: the file system, the
+// reference compiler, cargo, one timed process, a byte compare. Which worker
+// to build and how, the schedule, the statistics, the identity verdicts and
+// the report are revl.
 
 use "../stdlib/json.rvl" { json_parse }
 use "../stdlib/str.rvl" { str_newline }
-use "../stdlib/value.rvl" { value_field, value_str, value_int, value_bool, value_list }
+use "../stdlib/value.rvl" { value_field, value_int }
 
 // ------------------------------------------------------------------ the externs
+//
+// Each extern is one host call: print, read the environment, a file system
+// operation, the reference compiler, cargo, or one timed process. Which worker
+// to build, with what text around it and what counts as a failed build, is
+// decided in revl below (`prepare`).
 
 extern pure fn say(text: Str) -> Bool = @py {
     print(text, flush=True)
@@ -50,6 +58,11 @@ extern pure fn env_or(name: Str, fallback: Str) -> Str = @py {
     return os.environ.get(name) or fallback
 }
 
+extern pure fn now_ms() -> Int = @py {
+    import time
+    return int(time.monotonic() * 1000)
+}
+
 extern pure fn write_text(path: Str, text: Str) -> Bool = @py {
     import os
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
@@ -58,158 +71,114 @@ extern pure fn write_text(path: Str, text: Str) -> Bool = @py {
     return True
 }
 
-// The machine, the toolchains and the commit, one `key: value` per line.
-extern pure fn machine() -> Str = @py {
-    import os, platform, subprocess, shutil, sys
-    def out(argv):
-        try:
-            r = subprocess.run(argv, capture_output=True, text=True, timeout=60)
-            return (r.stdout.strip() or r.stderr.strip()).splitlines()[0]
-        except Exception as exc:
-            return "absent (" + type(exc).__name__ + ")"
-    node = "/opt/homebrew/bin/node" if os.path.exists("/opt/homebrew/bin/node") else (shutil.which("node") or "node")
-    lines = [
-        "machine: " + platform.platform() + ", " + str(os.cpu_count()) + " cpus",
-        "python: " + sys.version.split()[0],
-        "node: " + out([node, "--version"]),
-        "rustc: " + out(["rustc", "--version"]),
-        "go: " + out(["go", "version"]),
-        "java: " + out(["java", "-version"]) if shutil.which("java") else "java: absent",
-        "commit: " + out(["git", "rev-parse", "--short", "HEAD"]),
-        "load average at start: " + " ".join("%.0f" % x for x in os.getloadavg()),
-    ]
-    return "\n".join(lines)
+extern pure fn exists(path: Str) -> Bool = @py {
+    import os
+    return os.path.exists(path)
 }
 
-// Build the worker of one configuration under `out`. JSON:
-// {"ok": bool, "argv": [...], "why": str, "build_ms": int}. A configuration
-// that does not emit or build answers ok=false with the first line of why.
-extern pure fn prepare(cfg: Str, out: Str) -> Str = @py {
-    import importlib.util, json, os, shutil, subprocess, sys, time
-    root = os.getcwd()
-    t0 = time.perf_counter()
-    def done(ok, argv=(), why=""):
-        return json.dumps({"ok": ok, "argv": list(argv), "why": why,
-                           "build_ms": int((time.perf_counter() - t0) * 1000)})
-    def load(rel, name):
-        spec = importlib.util.spec_from_file_location(name, os.path.join(root, rel))
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        return mod
-    def first(exc):
-        text = str(exc).strip().splitlines()
-        return type(exc).__name__ + ": " + (text[0] if text else "")
-    if cfg == "ref":
-        # The reference worker, the same CLI as the self-host workers. Its
-        # check and lower are one call: the reference checks while it lowers.
-        ref = "\n".join([
-            "import importlib.util, json, sys",
-            "from revl import compile_files",
-            "from revl.lexer import lex",
-            "stage, path, rel = sys.argv[1:4]",
-            "src = open(path, encoding='utf-8').read()",
-            "def emitter(t):",
-            "    sub = {'py': 'python', 'rust': 'rust', 'ts': 'typescript'}[t]",
-            "    spec = importlib.util.spec_from_file_location('e_' + t, 'backends/' + sub + '/emit.py')",
-            "    mod = importlib.util.module_from_spec(spec)",
-            "    spec.loader.exec_module(mod)",
-            "    return mod.emit",
-            "out = ''",
-            "if stage == 'lex':",
-            "    out = str(len(lex(src, rel)))",
-            "elif stage == 'check':",
-            "    try:",
-            "        compile_files([rel])",
-            "    except Exception as exc:",
-            "        out = 'REFUSED|' + (str(exc).splitlines() or [''])[0]",
-            "elif stage == 'lower':",
-            "    out = json.dumps(compile_files([rel]))",
-            "elif stage.startswith('emit_'):",
-            "    out = emitter(stage[5:])(json.loads(src))",
-            "elif stage.startswith('e2e_'):",
-            "    out = emitter(stage[4:])(compile_files([rel]))",
-            "sys.stdout.write(out)",
-        ])
-        return done(True, [sys.executable, "-c", ref])
-    sub = {"py": "python", "ts": "typescript", "rust": "rust", "go": "go",
-           "java": "java", "wasm": "wasm"}.get(cfg)
-    if sub is None:
-        return done(False, why="unknown configuration")
-    # REVL_BENCH_REUSE=1 takes a worker an earlier run built under `out` as it
-    # is: building the py and rust workers takes minutes to an hour on a busy host.
-    d = os.path.join(out, "build-" + cfg)
-    if os.environ.get("REVL_BENCH_REUSE") == "1":
-        node = "/opt/homebrew/bin/node" if os.path.exists("/opt/homebrew/bin/node") else shutil.which("node")
-        prebuilt = {"py": [sys.executable, os.path.join(d, "worker.py")],
-                    "ts": [node, os.path.join(d, "pkg", "worker.ts")],
-                    "rust": [os.path.join(d, "target", "release", "revl_bench_compilers")]}.get(cfg)
-        if prebuilt and os.path.exists(prebuilt[-1]):
-            return done(True, prebuilt, why="reused the worker built by an earlier run")
-    native = cfg not in ("py", "ts")
-    worker = "bench/compilers/worker_native.rvl" if native else "bench/compilers/worker.rvl"
-    sys.path.insert(0, os.path.join(root, "src"))
+extern pure fn remove_tree(path: Str) -> Bool = @py {
+    import shutil
+    shutil.rmtree(path, ignore_errors=True)
+    return True
+}
+
+// The absolute path of a program on PATH, "" when it is not there.
+extern pure fn which(name: Str) -> Str = @py {
+    import shutil
+    return shutil.which(name) or ""
+}
+
+// The interpreter running this file, which also runs the reference and the py worker.
+extern pure fn python_exe() -> Str = @py {
+    import sys
+    return sys.executable
+}
+
+// The first line `argv` prints (stdout, else stderr), "absent" when it cannot run.
+extern pure fn first_line(argv: List[Str]) -> Str = @py {
+    import subprocess
+    try:
+        r = subprocess.run(list(argv), capture_output=True, text=True, timeout=60)
+        return ((r.stdout.strip() or r.stderr.strip()).splitlines() or ["absent"])[0]
+    except Exception:
+        return "absent"
+}
+
+extern pure fn platform_line() -> Str = @py {
+    import os, platform
+    la = " ".join("%.0f" % x for x in os.getloadavg())
+    return platform.platform() + ", " + str(os.cpu_count()) + " cpus, load average at start " + la
+}
+
+// Compile `worker` with the reference compiler and emit it with
+// backends/<sub>/emit.py into `path`. "" on success, else the first line of
+// the error.
+extern pure fn emit_ref_to(worker: Str, sub: Str, path: Str) -> Str = @py {
+    import importlib.util, os, sys
+    sys.path.insert(0, os.path.join(os.getcwd(), "src"))
     from revl import compile_files
     try:
-        ir = compile_files([worker])
-        code = load("backends/" + sub + "/emit.py", "bench_emit_" + cfg).emit(ir)
+        spec = importlib.util.spec_from_file_location("bench_emit_" + sub, os.path.join("backends", sub, "emit.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        code = mod.emit(compile_files([worker]))
     except Exception as exc:
-        return done(False, why="the reference does not emit the worker to " + cfg + ": " + first(exc))
-    def put(path, text):
-        # Unchanged files keep their mtime, so a second run reuses a cargo build.
-        if os.path.exists(path) and open(path, encoding="utf-8").read() == text:
-            return
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(text)
-    if cfg != "rust":
-        shutil.rmtree(d, ignore_errors=True)
-    os.makedirs(d, exist_ok=True)
-    if cfg == "py":
-        with open(os.path.join(d, "runtime.py"), "w") as f:
-            f.write("def __getattr__(n):\n    return lambda *a, **k: None\n")
-        with open(os.path.join(d, "worker.py"), "w") as f:
-            f.write(code + "\n\nif __name__ == '__main__':\n    import sys as _s\n    _a = _s.argv[1:4]\n"
-                    "    _s.stdout.write(drive(_a[0], open(_a[1], encoding='utf-8').read(), _a[2]))\n")
-        return done(True, [sys.executable, os.path.join(d, "worker.py")])
-    if cfg == "ts":
-        node = "/opt/homebrew/bin/node" if os.path.exists("/opt/homebrew/bin/node") else shutil.which("node")
-        if not node:
-            return done(False, why="node is not on PATH")
-        os.makedirs(os.path.join(d, "pkg"))
-        with open(os.path.join(d, "runtime.ts"), "w") as f:
-            f.write("export const host = {};\n")
-        # Two edits so node can load the module, both named in the report:
-        # a local named `public` (a reserved word in a module) is renamed where
-        # it is an identifier, and the test-block import of vitest is stubbed.
-        import re
-        patched = re.sub(r"(?<![\x22\x27\\])\bpublic\b(?![\x22\x27\\])(?! [a-zA-Z$])", "public_", code)
-        patched = re.sub(r"(?m)^import \{ expect, it \} from 'vitest'$",
-                         "const it = (..._a: any[]) => {}; const expect: any = () => ({});", patched)
-        code = patched
-        with open(os.path.join(d, "pkg", "worker.ts"), "w") as f:
-            f.write("import { readFileSync as __rf } from 'node:fs';\n" + code +
-                    "\nconst __a = process.argv.slice(2);\nprocess.stdout.write(drive(__a[0], __rf(__a[1], 'utf8'), __a[2]));\n")
-        return done(True, [node, os.path.join(d, "pkg", "worker.ts")],
-                    why="built with two edits to the emitted module: a local named `public` renamed, the vitest import stubbed")
-    if cfg == "rust":
-        bsr = load("tools/bench_selfhost_rust.py", "bench_selfhost_rust_for_compilers")
-        em = load("backends/rust/emit.py", "bench_emit_rust_toml")
-        os.makedirs(os.path.join(d, "src"), exist_ok=True)
-        put(os.path.join(d, "src", "main.rs"),
-            code + "\nfn main() {\n    let a: Vec<String> = std::env::args().collect();\n"
-            "    let src = std::fs::read_to_string(&a[2]).expect(\"read input\");\n"
-            "    print!(\"{}\", drive(a[1].clone(), src, a[3].clone()));\n}\n")
-        put(os.path.join(d, "Cargo.toml"), em.cargo_toml("revl_bench_compilers"))
-        from pathlib import Path
+        text = str(exc).strip().splitlines()
+        return type(exc).__name__ + ": " + (text[0] if text else "")
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(code)
+    return ""
+}
+
+// Replace every match of the regular expression `pattern` in the file; the count.
+extern pure fn replace_in_file(path: Str, pattern: Str, repl: Str) -> Int = @py {
+    import re
+    text = open(path, encoding="utf-8").read()
+    out, n = re.subn(pattern, lambda _m: repl, text)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(out)
+    return n
+}
+
+// Write `head + <src> + tail` to `dest`, leaving `dest` untouched when that
+// is what it holds already (so cargo sees no change on a rerun).
+extern pure fn wrap_file(src: Str, dest: Str, head: Str, tail: Str) -> Bool = @py {
+    import os
+    text = head + open(src, encoding="utf-8").read() + tail
+    if os.path.exists(dest) and open(dest, encoding="utf-8").read() == text:
+        return True
+    os.makedirs(os.path.dirname(os.path.abspath(dest)), exist_ok=True)
+    with open(dest, "w", encoding="utf-8") as f:
+        f.write(text)
+    return True
+}
+
+// The Cargo.toml the rust backend writes for a binary crate named `name`.
+extern pure fn rust_cargo_toml(name: Str) -> Str = @py {
+    import importlib.util, os
+    spec = importlib.util.spec_from_file_location("bench_rust_toml", os.path.join("backends", "rust", "emit.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.cargo_toml(name)
+}
+
+// `cargo build --release` in `dir` (offline first, as tools/bench_selfhost_rust.py
+// does). "" on success, else the first error line or the timeout.
+extern pure fn cargo_build(dir: Str, timeout_s: Int) -> Str = @py {
+    import subprocess
+    for extra in (["--offline"], []):
         try:
-            r = bsr._cargo("build", Path(d), "--release")
+            r = subprocess.run(["cargo", "build", "--release"] + extra, cwd=dir,
+                               capture_output=True, text=True, timeout=int(timeout_s))
         except subprocess.TimeoutExpired:
-            return done(False, why="cargo build did not finish in 20 minutes; build it once by hand in " + d + " and rerun")
-        binary = os.path.join(d, "target", "release", "revl_bench_compilers")
-        if r.returncode != 0 or not os.path.exists(binary):
-            tail = [l for l in (r.stderr or r.stdout or "").splitlines() if l.startswith("error")]
-            return done(False, why="cargo build failed: " + (tail[0] if tail else "no binary"))
-        return done(True, [binary])
-    return done(False, why="the worker emits to " + cfg + " but this driver has no build for it yet")
+            return "cargo build did not finish in " + str(int(timeout_s)) + " s"
+        if r.returncode == 0:
+            return ""
+        lines = [l for l in (r.stderr or r.stdout or "").splitlines() if l.startswith("error")]
+        if not any("offline" in l or "registry index" in l for l in lines):
+            return lines[0] if lines else "cargo build failed"
+    return lines[0] if lines else "cargo build failed"
 }
 
 // Run `argv + [stage, input, rel]` once from the repository root, its stdout
@@ -235,8 +204,8 @@ extern pure fn measure(argv: List[Str], stage: Str, input: Str, rel: Str, out_pa
 }
 
 // Does `got` hold what `want` holds? "same" byte for byte; for `lower`, "json"
-// when the two IR documents are equal as JSON but not as bytes; otherwise
-// "differs", or "failed" when the run left a nonzero exit.
+// when the two IR documents are equal as JSON but not as bytes; "unsupported"
+// or "refused" when the worker answered so; otherwise "differs".
 extern pure fn compare(stage: Str, want: Str, got: Str) -> Str = @py {
     import json
     a = open(want, "rb").read()
@@ -254,6 +223,171 @@ extern pure fn compare(stage: Str, want: Str, got: Str) -> Str = @py {
         except ValueError:
             pass
     return "differs"
+}
+
+// ------------------------------------------------------------- the workers
+
+pub type Built = { cfg: Str, ok: Bool, argv: List[Str], why: Str, build_ms: Int }
+
+pub fn built(cfg: Str, ok: Bool, argv: List[Str], why: Str, t0: Int) -> Built {
+  return { cfg: cfg, ok: ok, argv: argv, why: why, build_ms: now_ms() - t0 }
+}
+
+// The backends/<dir> of a tier, "" for an unknown configuration.
+pub fn tier_dir(cfg: Str) -> Str {
+  if (cfg == "py") { return "python" }
+  if (cfg == "ts") { return "typescript" }
+  if (cfg == "rust" || cfg == "go" || cfg == "java" || cfg == "wasm") { return cfg }
+  return ""
+}
+
+// selfhost/compile.rvl emits to py and ts only; the other tiers get the
+// worker made of the stages that emit to rust.
+pub fn worker_of(cfg: Str) -> Str {
+  if (cfg == "py" || cfg == "ts") { return "bench/compilers/worker.rvl" }
+  return "bench/compilers/worker_native.rvl"
+}
+
+// The reference worker: the same command line as the self-host workers. Its
+// check and lower are one call: the reference checks while it lowers.
+pub fn ref_worker() -> Str {
+  return [
+    "import importlib.util, json, sys",
+    "from revl import compile_files",
+    "from revl.lexer import lex",
+    "stage, path, rel = sys.argv[1:4]",
+    "src = open(path, encoding='utf-8').read()",
+    "def emitter(t):",
+    "    sub = {'py': 'python', 'rust': 'rust', 'ts': 'typescript'}[t]",
+    "    spec = importlib.util.spec_from_file_location('e_' + t, 'backends/' + sub + '/emit.py')",
+    "    mod = importlib.util.module_from_spec(spec)",
+    "    spec.loader.exec_module(mod)",
+    "    return mod.emit",
+    "out = ''",
+    "if stage == 'lex':",
+    "    out = str(len(lex(src, rel)))",
+    "elif stage == 'check':",
+    "    try:",
+    "        compile_files([rel])",
+    "    except Exception as exc:",
+    "        out = 'REFUSED|' + (str(exc).splitlines() or [''])[0]",
+    "elif stage == 'lower':",
+    "    out = json.dumps(compile_files([rel]))",
+    "elif stage.startswith('emit_'):",
+    "    out = emitter(stage[5:])(json.loads(src))",
+    "elif stage.startswith('e2e_'):",
+    "    out = emitter(stage[4:])(compile_files([rel]))",
+    "sys.stdout.write(out)",
+  ].join(nl())
+}
+
+// The entry point each tier's worker gets after the emitted module.
+pub fn py_main() -> Str {
+  return [
+    "", "", "if __name__ == '__main__':",
+    "    import sys as _s",
+    "    _a = _s.argv[1:4]",
+    "    _s.stdout.write(drive(_a[0], open(_a[1], encoding='utf-8').read(), _a[2]))", "",
+  ].join(nl())
+}
+
+pub fn ts_main() -> Str {
+  return [
+    "", "const __a = process.argv.slice(2);",
+    "process.stdout.write(drive(__a[0], __rf(__a[1], 'utf8'), __a[2]));", "",
+  ].join(nl())
+}
+
+pub fn rust_main() -> Str {
+  return [
+    "", "fn main() {",
+    "    let a: Vec<String> = std::env::args().collect();",
+    `    let src = std::fs::read_to_string(&a[2]).expect("read input");`,
+    `    print!("{}", drive(a[1].clone(), src, a[3].clone()));`,
+    "}", "",
+  ].join(nl())
+}
+
+// The edits the ts worker needs before node loads it, each with the most
+// matches it may find. A count of 0, or above `most`, fails the build: the
+// emitter changed, and the edit (or its issue, #4085) is stale.
+pub type Edit = { what: Str, pattern: Str, repl: Str, most: Int }
+
+// The patterns hold no backslash: the shapes are plain enough to spell with
+// character classes, and a pattern then reads the same in revl and in Python.
+pub fn ts_edits() -> List[Edit] {
+  return [
+    { what: "rename the local `public`, a reserved word in a module (#4085)",
+      pattern: `(?<![A-Za-z0-9_$"'])public(?![A-Za-z0-9_$"'])(?! [a-zA-Z$])`, repl: "public_", most: 40 },
+    { what: "stub the vitest import that test blocks bring",
+      pattern: "(?m)^import [{] expect, it [}] from 'vitest'$",
+      repl: "const it = (..._a: any[]) => {}; const expect: any = () => ({});", most: 1 },
+  ]
+}
+
+// The command line of an already built worker of `cfg` under `d`.
+pub fn prebuilt(cfg: Str, d: Str) -> List[Str] {
+  if (cfg == "py") { return [python_exe(), `${d}/worker.py`] }
+  if (cfg == "ts") { return [which("node"), `${d}/pkg/worker.ts`] }
+  if (cfg == "rust") { return [`${d}/target/release/revl_bench_compilers`] }
+  return []
+}
+
+// REVL_BENCH_REUSE: "1" reuses every worker an earlier run built, or a comma
+// list of the configurations to reuse.
+pub fn reuses(cfg: Str) -> Bool {
+  let r = env_or("REVL_BENCH_REUSE", "")
+  if (r == "1") { return true }
+  for (c of split_list(r)) { if (c == cfg) { return true } }
+  return false
+}
+
+// Build the worker of one configuration under `out`.
+pub fn prepare(cfg: Str, out: Str) -> Built {
+  let t0 = now_ms()
+  if (cfg == "ref") { return built(cfg, true, [python_exe(), "-c", ref_worker()], "", t0) }
+  let sub = tier_dir(cfg)
+  if (sub == "") { return built(cfg, false, [], "unknown configuration", t0) }
+  let d = `${out}/build-${cfg}`
+  let pre = prebuilt(cfg, d)
+  if (reuses(cfg) && pre.length() > 0 && exists(pre[pre.length() - 1])) {
+    return built(cfg, true, pre, "reused the worker built by an earlier run", t0)
+  }
+  if (cfg == "ts" && which("node") == "") { return built(cfg, false, [], "node is not on PATH", t0) }
+  let emitted = `${out}/emitted-${cfg}.txt`
+  let err = emit_ref_to(worker_of(cfg), sub, emitted)
+  if (err != "") {
+    return built(cfg, false, [], `the reference does not emit the worker to ${cfg}: ${err}`, t0)
+  }
+  if (cfg == "py") {
+    remove_tree(d)
+    write_text(`${d}/runtime.py`, ["def __getattr__(n):", "    return lambda *a, **k: None", ""].join(nl()))
+    wrap_file(emitted, `${d}/worker.py`, "", py_main())
+    return built(cfg, true, pre, "", t0)
+  }
+  if (cfg == "ts") {
+    var notes: List[Str] = []
+    for (e of ts_edits()) {
+      let n = replace_in_file(emitted, e.pattern, e.repl)
+      if (n == 0 || n > e.most) {
+        return built(cfg, false, [], `the edit "${e.what}" matched ${n} times, expected 1 to ${e.most}; the emitter changed`, t0)
+      }
+      notes = notes.push(`${e.what}: ${n} matches`)
+    }
+    remove_tree(d)
+    write_text(`${d}/runtime.ts`, `export const host = {};${nl()}`)
+    wrap_file(emitted, `${d}/pkg/worker.ts`, `import { readFileSync as __rf } from 'node:fs';${nl()}`, ts_main())
+    return built(cfg, true, pre, `built with edits to the emitted module: ${notes.join("; ")}`, t0)
+  }
+  if (cfg == "rust") {
+    wrap_file(emitted, `${d}/src/main.rs`, "", rust_main())
+    write_text(`${d}/Cargo.toml`, rust_cargo_toml("revl_bench_compilers"))
+    let timeout_s = env_or("REVL_BENCH_CARGO_TIMEOUT", "3600").to_int() ?? 3600
+    let cargo = cargo_build(d, timeout_s)
+    if (cargo != "") { return built(cfg, false, [], `cargo build: ${cargo}`, t0) }
+    return built(cfg, true, pre, "", t0)
+  }
+  return built(cfg, false, [], `the worker emits to ${cfg} but this driver has no build for it yet`, t0)
 }
 
 // -------------------------------------------------------------- the workloads
@@ -388,24 +522,30 @@ pub fn sample_of(text: Str) -> Sample {
 }
 
 // -------------------------------------------------------------- the report
+//
+// Every derived number is CPU time: on a shared host the wall time of one cell
+// spreads several times between runs, the CPU time much less. A configuration's
+// start is the median CPU of its `none` runs over every workload; a stage's own
+// cost is its median CPU less that start, and 0 when the difference is negative.
 
-pub type Built = { cfg: Str, ok: Bool, argv: List[Str], why: Str, build_ms: Int }
-
-pub fn built_of(cfg: Str, text: Str) -> Built {
-  let v = json_parse(text)
-  var argv: List[Str] = []
-  for (a of value_list(value_field(v, "argv"))) { argv = argv.push(value_str(a)) }
-  return { cfg: cfg, ok: value_bool(value_field(v, "ok")), argv: argv,
-           why: value_str(value_field(v, "why")), build_ms: value_int(value_field(v, "build_ms")) }
-}
-
-// The median start (stage `none`) of a configuration over every workload.
-pub fn startup(m: Map[Str, List[Sample]], cfg: Str) -> Int {
+pub fn start_cpu(m: Map[Str, List[Sample]], cfg: Str) -> Int {
   var all: List[Int] = []
   for (w of workloads()) {
-    for (x of walls(samples_at(m, key(cfg, "none", w.name)))) { all = all.push(x) }
+    for (x of cpus(samples_at(m, key(cfg, "none", w.name)))) { all = all.push(x) }
   }
   return median(all)
+}
+
+// `cpu` less `start`, floored at 0; -1 (printed "-") when either is missing.
+pub fn less_start(cpu: Int, start: Int) -> Int {
+  if (cpu < 0 || start < 0) { return -1 }
+  if (cpu < start) { return 0 }
+  return cpu - start
+}
+
+// The median CPU of a cell less its configuration's start.
+pub fn net_cpu(m: Map[Str, List[Sample]], cfg: Str, stage: Str, w: Str) -> Int {
+  return less_start(median(cpus(samples_at(m, key(cfg, stage, w)))), start_cpu(m, cfg))
 }
 
 pub fn identity_at(ids: Map[Str, Str], k: Str) -> Str {
@@ -415,28 +555,33 @@ pub fn identity_at(ids: Map[Str, Str], k: Str) -> Str {
   }
 }
 
-// One row per (stage, workload, configuration) that ran: wall median and
-// range, the wall less the configuration's start, CPU, peak RSS, the factor
-// against the reference, and the identity verdict against the reference.
-pub fn table(m: Map[Str, List[Sample]], ids: Map[Str, Str], configs: List[Str], stages: List[Str]) -> Str {
-  var out = `| stage | workload | compiler | wall ms (median) | min..max | less start | cpu ms | peak RSS MB | vs ref (less start) | output vs ref |${nl()}`
-  out = out.concat(`|---|---|---|---:|---|---:|---:|---:|---:|---|${nl()}`)
+// A cell of the CPU matrix: the net CPU, or why there is none.
+pub fn cpu_cell(m: Map[Str, List[Sample]], ids: Map[Str, Str], cfg: Str, stage: Str, w: Str) -> Str {
+  let v = identity_at(ids, key(cfg, stage, w))
+  if (v == "timed out" || v == "failed") { return v }
+  let n = net_cpu(m, cfg, stage, w)
+  if (n < 0) { return "-" }
+  return ms(n)
+}
+
+// The headline: stage by compiler, one column per workload, the median CPU
+// less the start, in ms. Stages without a cell for a compiler are left out.
+pub fn cpu_matrix(m: Map[Str, List[Sample]], ids: Map[Str, Str], configs: List[Str], stages: List[Str]) -> Str {
+  var out = "| stage | compiler |"
+  var rule = "|---|---|"
+  for (w of workloads()) {
+    out = out.concat(` ${w.name} |`)
+    rule = rule.concat("---:|")
+  }
+  out = out.concat(nl()).concat(rule).concat(nl())
   for (stage of stages) {
-    for (w of workloads()) {
-      let ref_wall = median(walls(samples_at(m, key("ref", stage, w.name))))
-      let ref_net = ref_wall - startup(m, "ref")
+    if (stage != "none") {
       for (c of configs) {
-        let xs = samples_at(m, key(c, stage, w.name))
-        if (xs.length() > 0) {
-          let ws = walls(xs)
-          let med = median(ws)
-          let net = if (med < 0) { -1 } else { med - startup(m, c) }
-          let fails = failures(xs)
-          let note = if (fails > 0) { ` (${fails} failed)` } else { "" }
-          let rss = median(rsss(xs))
-          let rss_mb = if (rss < 0) { "-" } else { `${rss.div_floor(1024)}` }
-          let vs = if (stage == "none") { factor(med, ref_wall) } else { factor(net, ref_net) }
-          out = out.concat(`| ${stage} | ${w.name} | ${c} | ${ms(med)}${note} | ${ms(min_of(ws))}..${ms(max_of(ws))} | ${ms(net)} | ${ms(median(cpus(xs)))} | ${rss_mb} | ${vs} | ${identity_at(ids, key(c, stage, w.name))} |${nl()}`)
+        if (samples_at(m, key(c, stage, workloads()[0].name)).length() > 0
+            || identity_at(ids, key(c, stage, workloads()[0].name)) != "-") {
+          var row = `| ${stage} | ${c} |`
+          for (w of workloads()) { row = row.concat(` ${cpu_cell(m, ids, c, stage, w.name)} |`) }
+          out = out.concat(row).concat(nl())
         }
       }
     }
@@ -444,55 +589,122 @@ pub fn table(m: Map[Str, List[Sample]], ids: Map[Str, Str], configs: List[Str], 
   return out
 }
 
-// The end-to-end summary: per configuration, the sum over workloads of the
-// median wall of `e2e_<tier>` and of the stage `none`.
+// One row per (stage, workload, configuration) that ran: wall median and
+// range, CPU, CPU less start, peak RSS, the factor against the reference on
+// CPU less start, and the identity verdict against the reference.
+pub fn table(m: Map[Str, List[Sample]], ids: Map[Str, Str], configs: List[Str], stages: List[Str]) -> Str {
+  var out = `| stage | workload | compiler | wall ms (median) | wall min..max | cpu ms | cpu less start | peak RSS MB | vs ref (cpu less start) | output vs ref |${nl()}`
+  out = out.concat(`|---|---|---|---:|---|---:|---:|---:|---:|---|${nl()}`)
+  for (stage of stages) {
+    for (w of workloads()) {
+      let ref_net = net_cpu(m, "ref", stage, w.name)
+      let ref_cpu = median(cpus(samples_at(m, key("ref", stage, w.name))))
+      for (c of configs) {
+        let xs = samples_at(m, key(c, stage, w.name))
+        if (xs.length() > 0) {
+          let ws = walls(xs)
+          let cpu = median(cpus(xs))
+          let net = net_cpu(m, c, stage, w.name)
+          let fails = failures(xs)
+          let note = if (fails > 0) { ` (${fails} failed)` } else { "" }
+          let rss = median(rsss(xs))
+          let rss_mb = if (rss < 0) { "-" } else { `${rss.div_floor(1024)}` }
+          let vs = if (stage == "none") { factor(cpu, ref_cpu) } else { factor(net, ref_net) }
+          out = out.concat(`| ${stage} | ${w.name} | ${c} | ${ms(median(ws))}${note} | ${ms(min_of(ws))}..${ms(max_of(ws))} | ${ms(cpu)} | ${ms(net)} | ${rss_mb} | ${vs} | ${identity_at(ids, key(c, stage, w.name))} |${nl()}`)
+        }
+      }
+    }
+  }
+  return out
+}
+
+// The end-to-end summary: per configuration, its start (median CPU of `none`)
+// and, per `e2e_<tier>`, the sum over workloads of the CPU less start; "-"
+// when a workload has no number for it.
 pub fn summary(m: Map[Str, List[Sample]], configs: List[Str], stages: List[Str]) -> Str {
-  var out = "| compiler | start ms | "
+  var out = "| compiler | start cpu ms | "
   var e2e: List[Str] = []
   for (s of stages) { if (s.startsWith("e2e_")) { e2e = e2e.push(s) } }
-  for (s of e2e) { out = out.concat(`${s} total ms | `) }
-  out = out.concat(`${nl()}|---|---:|`)
+  for (s of e2e) { out = out.concat(`${s} cpu less start, total ms | `) }
+  out = out.concat(nl()).concat("|---|---:|")
   for (s of e2e) { out = out.concat("---:|") }
-  out = out.concat(`${nl()}`)
+  out = out.concat(nl())
   for (c of configs) {
-    var row = `| ${c} | ${ms(startup(m, c))} | `
+    var row = `| ${c} | ${ms(start_cpu(m, c))} | `
     for (s of e2e) {
       var total = 0
       var complete = true
       for (w of workloads()) {
-        let med = median(walls(samples_at(m, key(c, s, w.name))))
-        if (med < 0) { complete = false } else { total += med }
+        let n = net_cpu(m, c, s, w.name)
+        if (n < 0) { complete = false } else { total += n }
       }
       row = row.concat(if (complete) { `${ms(total)} | ` } else { "- | " })
     }
-    out = out.concat(row).concat(`${nl()}`)
+    out = out.concat(row).concat(nl())
   }
   return out
+}
+
+// The self-host's IR leaves out keys the reference's carries, so `lower` is
+// also compared between the self-host tiers: each against the first self-host
+// configuration that lowered the workload.
+pub fn lower_across(out: Str, ids: Map[Str, Str], configs: List[Str]) -> Str {
+  var text = `| workload | compared | result |${nl()}|---|---|---|${nl()}`
+  for (w of workloads()) {
+    var base = ""
+    for (c of configs) {
+      let v = identity_at(ids, key(c, "lower", w.name))
+      if (c != "ref" && v != "failed" && v != "timed out" && v != "unsupported" && v != "-") {
+        if (base == "") {
+          base = c
+        } else {
+          let r = compare("lower", `${out}/out-${base}-lower-${w.name}.txt`, `${out}/out-${c}-lower-${w.name}.txt`)
+          text = text.concat(`| ${w.name} | ${c} vs ${base} | ${r} |${nl()}`)
+        }
+      }
+    }
+  }
+  return text
 }
 
 // ------------------------------------------------------------------ the run
 
 // The identity verdict of a configuration's first run against the reference.
 pub fn verdict_of(code: Int, cfg: Str, stage: Str, want: Str, got: Str) -> Str {
+  if (code == -9) { return "timed out" }
   if (code != 0) { return "failed" }
   if (cfg == "ref") { return "reference" }
   return compare(stage, want, got)
+}
+
+// The configurations to run, the reference first and always: every other
+// verdict compares against the reference's output of the same cell.
+pub fn ordered(wanted: List[Str]) -> List[Str] {
+  var out = ["ref"]
+  for (c of wanted) { if (c != "ref") { out = out.push(c) } }
+  return out
 }
 
 pub fn run_bench() -> Bool {
   let out = env_or("REVL_BENCH_OUT", "build/bench-compilers")
   let runs = env_or("REVL_BENCH_RUNS", "5").to_int() ?? 5
   let timeout_s = env_or("REVL_BENCH_TIMEOUT", "900").to_int() ?? 900
-  let wanted = split_list(env_or("REVL_BENCH_CONFIGS", "ref,py,ts,rust,go,java,wasm"))
+  let wanted = ordered(split_list(env_or("REVL_BENCH_CONFIGS", "ref,py,ts,rust,go,java,wasm")))
   let stages = split_list(env_or("REVL_BENCH_STAGES", all_stages().join(",")))
-  let host = machine()
+  let node = which("node")
+  let host = [
+    `machine: ${platform_line()}`,
+    `python: ${first_line([python_exe(), "--version"])}`,
+    `node: ${if (node == "") { "absent" } else { first_line([node, "--version"]) }}`,
+    `rustc: ${first_line(["rustc", "--version"])}`,
+    `commit: ${first_line(["git", "rev-parse", "--short", "HEAD"])}`,
+  ].join(nl())
   say(host)
 
-  // Build every configuration; the reference must build, it is the oracle.
   var configs: List[Built] = []
   var notes = ""
   for (c of wanted) {
-    let b = built_of(c, prepare(c, out))
+    let b = prepare(c, out)
     if (b.ok) {
       configs = configs.push(b)
       say(`built ${c} in ${b.build_ms} ms`)
@@ -502,12 +714,7 @@ pub fn run_bench() -> Bool {
       say(`not measured: ${c}: ${b.why}`)
     }
   }
-  var ref_argv: List[Str] = []
-  for (b of configs) { if (b.cfg == "ref") { ref_argv = b.argv } }
-  if (ref_argv.length() == 0) {
-    say("the reference did not build; nothing to compare against")
-    return false
-  }
+  let ref_argv = configs[0].argv
 
   // The reference IR of every workload, the input of the emit stages.
   for (w of workloads()) {
@@ -516,7 +723,8 @@ pub fn run_bench() -> Bool {
   }
 
   // A stage a native worker lacks answers UNSUPPORTED_STAGE on the first run;
-  // that cell is left out of every later run and of the table.
+  // that cell is left out of every later run and of the tables. A run killed
+  // at the timeout is kept, and its cell is not run again.
   var m: Map[Str, List[Sample]] = Map.empty()
   var ids: Map[Str, Str] = Map.empty()
   var run = 0
@@ -527,18 +735,13 @@ pub fn run_bench() -> Bool {
         let input = if (reads_ir(stage)) { `${out}/ir-${w.name}.json` } else { w.path }
         for (b of configs) {
           let k = key(b.cfg, stage, w.name)
-          let skip = match ids.lookup(k) {
-            Some(v) => v == "unsupported" || v == "timed out",
-            None => false,
-          }
-          if (!skip) {
+          let v = identity_at(ids, k)
+          if (v != "unsupported" && v != "timed out") {
             let dest = `${out}/out-${b.cfg}-${stage}-${w.name}.txt`
             let s = sample_of(measure(b.argv, stage, input, w.path, dest, timeout_s))
             if (run == 0) {
-              let want = `${out}/out-ref-${stage}-${w.name}.txt`
-              ids = ids.set(k, verdict_of(s.code, b.cfg, stage, want, dest))
+              ids = ids.set(k, verdict_of(s.code, b.cfg, stage, `${out}/out-ref-${stage}-${w.name}.txt`, dest))
             }
-            // A run killed at the timeout is kept, and the cell is not run again.
             if (s.code == -9) { ids = ids.set(k, "timed out") }
             if (identity_at(ids, k) != "unsupported") {
               m = m.set(k, samples_at(m, k).push(s))
@@ -554,10 +757,12 @@ pub fn run_bench() -> Bool {
   for (b of configs) { names = names.push(b.cfg) }
   let fence = "```"
   let report = `# Compiler benchmark results${nl()}${nl()}${fence}${nl()}`.concat(host).concat(`${nl()}${fence}${nl()}${nl()}`)
-    .concat(`Runs per cell: ${runs}, interleaved. Times in ms.${nl()}${nl()}`)
+    .concat(`Runs per cell: ${runs}, interleaved, timeout ${timeout_s} s. Times in ms of CPU unless named wall.${nl()}${nl()}`)
     .concat(`## End to end${nl()}${nl()}`).concat(summary(m, names, stages))
+    .concat(`${nl()}## CPU less start, per stage${nl()}${nl()}`).concat(cpu_matrix(m, ids, names, stages))
+    .concat(`${nl()}## lower across the self-host tiers${nl()}${nl()}`).concat(lower_across(out, ids, names))
     .concat(`${nl()}## Not measured, or measured with an edit${nl()}${nl()}`).concat(if (notes == "") { `- none${nl()}` } else { notes })
-    .concat(`${nl()}## Per stage${nl()}${nl()}`).concat(table(m, ids, names, stages))
+    .concat(`${nl()}## Every cell${nl()}${nl()}`).concat(table(m, ids, names, stages))
   write_text(`${out}/results.md`, report)
   say(report)
   return true
@@ -582,6 +787,24 @@ test "the report is lines, not one line with escapes in it" {
   var m: Map[Str, List[Sample]] = Map.empty()
   let text = summary(m, ["ref"], ["e2e_py"])
   assert text.split(nl()).length() == 4
+}
+
+test "a stage's CPU less start is floored at 0, and missing reads as -1" {
+  assert less_start(900, 750) == 150
+  assert less_start(700, 750) == 0
+  assert less_start(-1, 750) == -1
+}
+
+test "the reference runs first whatever order the configurations are named in" {
+  assert ordered(["py", "ref", "rust"]) == ["ref", "py", "rust"]
+  assert ordered(["ts"]) == ["ref", "ts"]
+}
+
+test "the ts edits bound their match counts" {
+  assert ts_edits().length() == 2
+  for (e of ts_edits()) {
+    assert e.most >= 1
+  }
 }
 
 test "a configuration list splits on commas and drops blanks" {

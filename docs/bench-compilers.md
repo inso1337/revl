@@ -8,73 +8,96 @@ The driver is `bench/compilers.rvl`.
 
 ## The answer
 
-Measured 2026-12-22 on commit 72070fec9, macOS 26.2 arm64 (10 cpus),
-CPython 3.12.12, node 25.6.1, rustc 1.85.1, host load average 300 to 450.
+Measured 2026-12-22 on commit 434df1295 (the driver's own commit, compiler
+unchanged from 72070fec9), 5 interleaved runs per cell, at a host load
+average of 9 to 55. Every table in this section is pasted from the driver's
+report (`results.md`), not worked out by hand.
 
-**The reference compiler is the fastest end to end on every input except the
-smallest, and it is the only one whose output is the oracle.** For the rest:
+**The reference compiler is the fastest end to end on every input except
+the smallest ones, and it is the only one whose output is the oracle.** The
+other three:
 
-- **Self-host on CPython (py):** correct but 5 to 20 times slower. Its py
-  output is byte-identical to the reference on all six inputs. It costs 0.7 to
-  4.0 s of CPU per compile, against 0.1 to 0.2 s for the reference, plus 0.4 s
-  more start.
-- **Self-host on node (ts):** 2 to 10 times slower than the reference, and its
+- **Self-host on CPython (py):** correct, and 5 to 12 times slower. Its py
+  output is byte-identical to the reference on all six inputs. It costs 0.47 to
+  2.9 s of CPU per compile, against 0.07 to 0.24 s for the reference, and
+  starts 0.3 s slower.
+- **Self-host on node (ts):** 1 to 6 times slower than the reference, and its
   py output is not byte-identical on any input (#4113), so it does not count.
-- **Self-host in rust:** starts in 4 ms against 0.76 s for the reference. Its
-  front end grows far faster than linearly with input size, because the token
-  list is copied on every call (#2907):
-  - On the two smallest inputs (11 and 17 lines) a whole compile to rust takes
-    50 to 80 ms of CPU, 2 to 3 times faster than the reference's compile alone
-    and 15 times faster counting start.
-  - On 31 to 210 lines it is 4 to 13 times slower than the reference.
-  - On selfhost/lexer.rvl (877 lines), `check` takes 68 s of CPU, `lower`
-    106 s, and the whole compile did not finish in 10 minutes (one run, earlier,
-    did not finish in 8 hours).
+- **Self-host in rust:** starts in 3 ms against 475 ms for the reference.
+  - Its front end grows much faster than linearly with input size, because
+    the token list is copied on every call (#2907).
+  - On the 17-line input a whole compile to rust takes 33 ms of CPU, 3.6
+    times faster than the reference's 118 ms, and more again counting start.
+  - On 31 to 210 lines it is 5 to 15 times slower than the reference.
+  - On selfhost/lexer.rvl (877 lines) it takes 111 s against 0.25 s.
   - Its rust output matches the reference on 1 of the 5 inputs the reference
-    compiles to rust.
+    emits to rust. The same 4 inputs differ on every tier, so that gap is in
+    selfhost/emit_rust.rvl (#4092).
 - **go, java, wasm:** not built (see Caveats).
 
-By stage, the rust self-host is fastest at `lex` (0 to 14 ms) and at
-`emit_rust` (1 to 24 ms on the small and mid inputs, 0.56 s on the big one,
-against 0.13 to 0.18 s of CPU for the reference). The reference is fastest at
-`check` and `lower` on everything past the smallest inputs.
+By stage, the rust self-host is the fastest at `lex` (0.2 to 11 ms) and at
+`emit_rust` (1 to 15 ms on the small and mid inputs, against 93 to 114 ms for
+the reference). The reference is the fastest at `check` and `lower` on
+everything past the smallest inputs.
 
 For the rewrite: rust is the right seed tier for start time and for the
-emitter, but not as the default compile path until #2907 is fixed. Today the
-py tier is the only self-host path that is both correct and finishes on a real
-source file.
+emitter, but not the default compile path until #2907 is fixed. Today the py
+tier is the only self-host path that is both correct and fast enough on a
+real source file.
 
-### CPU per compile, start excluded (median of 5, ms)
+### End to end
 
-CPU time is the reliable number here: under a load of 300+ the wall times
-spread up to 10 times between runs. Start is the median CPU of the `none`
-stage: ref 757, py 1174, ts 1473, rust 4.
+CPU less start, summed over the six workloads (ms). The reference refuses to
+emit records.rvl to rust, so no compiler has an `e2e_rust` total.
+
+| compiler | start cpu ms | e2e_py cpu less start, total ms | e2e_rust cpu less start, total ms | 
+|---|---:|---:|---:|
+| ref | 475.2 | 666.1 | - | 
+| py | 769.9 | 5677.0 | 5339.0 | 
+| ts | 728.1 | 2333.3 | 2357.4 | 
+| rust | 2.6 | - | 114285.5 |
+
+### CPU less start, per stage (median of 5, ms)
+
+A configuration's start is the median CPU of its `none` runs. A stage's
+number is its median CPU less that start, floored at 0, so the small inputs of
+the reference and of the py tier often read 0. "failed" is a run with a
+nonzero exit. The reference cannot emit records.rvl to rust.
 
 | stage | compiler | arith | records | services_body | retention | model_store | selfhost_lexer |
 |---|---|---:|---:|---:|---:|---:|---:|
-| check | ref | 0 | 0 | 0 | 40 | 11 | 128 |
-| check | py | 42 | 0 | 80 | 124 | 75 | 1325 |
-| check | ts | 179 | 110 | 112 | 272 | 304 | 1215 |
-| check | rust | 379 | 30 | 24 | 1227 | 767 | 68138 |
-| lower | ref | 10 | 0 | 0 | 51 | 44 | 97 |
-| lower | py | 61 | 0 | 29 | 66 | 54 | 1517 |
-| lower | ts | 152 | 99 | 90 | 151 | 196 | 817 |
-| lower | rust | 502 | 42 | 26 | 1654 | 952 | 106121 |
-| emit_rust | ref | 180 | failed | 166 | 176 | 135 | 166 |
-| emit_rust | rust | 16 | 2 | 1 | 24 | 15 | 559 |
-| e2e_py | ref | 145 | 96 | 102 | 170 | 146 | 197 |
-| e2e_py | py | 868 | 724 | 781 | 1042 | 934 | 4017 |
-| e2e_py | ts | 354 | 177 | 179 | 468 | 635 | 2068 |
-| e2e_rust | ref | 206 | failed | 160 | 219 | 180 | 295 |
-| e2e_rust | py | 920 | 765 | 798 | 925 | 862 | 3774 |
-| e2e_rust | ts | 358 | 180 | 186 | 458 | 536 | 2112 |
-| e2e_rust | rust | 909 | 73 | 50 | 2859 | 1692 | timed out |
-
-The reference's `check` and `lower` include its start, and its small inputs
-round to 0. The reference refuses to emit records.rvl to rust, so that row is
-"failed" for every compiler that compares against it.
+| lex | ref | 10.5 | 0.0 | 2.0 | 0.0 | 52.0 | 23.0 |
+| lex | py | 22.8 | 21.2 | 4.8 | 0.0 | 15.1 | 60.1 |
+| lex | ts | 8.0 | 0.0 | 0.0 | 42.3 | 10.2 | 99.0 |
+| lex | rust | 0.9 | 0.3 | 0.2 | 1.1 | 1.7 | 10.7 |
+| check | ref | 0.0 | 17.4 | 0.0 | 3.1 | 12.6 | 127.7 |
+| check | py | 42.3 | 22.4 | 0.0 | 46.6 | 44.5 | 986.2 |
+| check | ts | 84.2 | 36.0 | 29.5 | 129.9 | 168.2 | 877.4 |
+| check | rust | 224.0 | 20.1 | 14.3 | 784.2 | 509.7 | 45788.7 |
+| lower | ref | 36.1 | 25.5 | 0.0 | 28.8 | 26.2 | 54.8 |
+| lower | py | 69.9 | 2.7 | 0.0 | 62.0 | 55.8 | 904.9 |
+| lower | ts | 158.0 | 36.7 | 14.0 | 79.0 | 103.2 | 472.0 |
+| lower | rust | 328.7 | 25.7 | 17.5 | 1067.0 | 596.6 | 72011.8 |
+| emit_py | ref | 129.1 | 80.5 | 57.9 | 82.6 | 58.4 | 116.3 |
+| emit_py | py | 86.7 | 4.0 | 0.0 | 0.0 | 24.8 | 408.0 |
+| emit_py | ts | 65.1 | 16.8 | 0.0 | 0.0 | 31.9 | 16.0 |
+| emit_py | rust | - | - | - | - | - | - |
+| emit_rust | ref | 114.2 | failed | 92.8 | 109.2 | 98.0 | 158.5 |
+| emit_rust | py | 21.9 | 19.5 | 0.0 | 3.8 | 5.7 | 83.8 |
+| emit_rust | ts | 8.5 | 0.0 | 16.4 | 78.4 | 6.0 | 90.0 |
+| emit_rust | rust | 10.4 | 1.8 | 0.8 | 15.3 | 9.4 | 392.3 |
+| e2e_py | ref | 103.7 | 71.6 | 69.7 | 98.9 | 86.8 | 235.3 |
+| e2e_py | py | 564.0 | 472.4 | 470.9 | 612.0 | 669.1 | 2888.6 |
+| e2e_py | ts | 153.9 | 77.8 | 69.7 | 249.5 | 373.3 | 1409.0 |
+| e2e_py | rust | - | - | - | - | - | - |
+| e2e_rust | ref | 121.4 | failed | 117.7 | 124.4 | 114.4 | 250.4 |
+| e2e_rust | py | 564.0 | 496.0 | 478.4 | 604.7 | 609.6 | 2586.3 |
+| e2e_rust | ts | 159.5 | 79.7 | 85.6 | 238.6 | 358.1 | 1436.0 |
+| e2e_rust | rust | 578.2 | 47.5 | 32.8 | 1835.3 | 1168.6 | 110623.1 |
 
 ### Output identity against the reference
+
+From the "output vs ref" column of the full table below.
 
 | stage | py | ts | rust |
 |---|---|---|---|
@@ -86,12 +109,24 @@ round to 0. The reference refuses to emit records.rvl to rust, so that row is
 | e2e_py | same on 6 | differs on 6 | - |
 | e2e_rust | same on 1 of 5 | same on 1 of 5 | same on 1 of 5 |
 
-`lower` is the self-host's IR, which leaves out keys the reference document
-carries, so it never equals the reference's IR. It is the same bytes on py,
-ts and rust for all six inputs, and the py tier's emitters turn it into the
-reference's py output byte for byte. The rust emitter's own divergence from
-the reference shows on the same 4 of 5 inputs on every tier, so it is in
-`selfhost/emit_rust.rvl`, not in a tier.
+The self-host's IR leaves out keys that the reference's IR document carries,
+so `lower` never equals the reference's bytes. The driver therefore also
+compares `lower` across the self-host tiers:
+
+| workload | compared | result |
+|---|---|---|
+| arith | ts vs py | same |
+| arith | rust vs py | same |
+| records | ts vs py | same |
+| records | rust vs py | same |
+| services_body | ts vs py | same |
+| services_body | rust vs py | same |
+| retention | ts vs py | same |
+| retention | rust vs py | same |
+| model_store | ts vs py | same |
+| model_store | rust vs py | same |
+| selfhost_lexer | ts vs py | same |
+| selfhost_lexer | rust vs py | same |
 
 ## How to rerun
 
@@ -102,9 +137,13 @@ From the repository root, with node on PATH and cargo for the rust worker:
 It builds every worker, runs every cell, prints the report and writes it to
 `build/bench-compilers/results.md`. The numbers in this page came from:
 
-    REVL_BENCH=1 REVL_BENCH_TIMEOUT=600 \
+    REVL_BENCH=1 REVL_BENCH_TIMEOUT=600 REVL_BENCH_REUSE=rust \
     REVL_BENCH_STAGES=none,lex,check,lower,emit_py,emit_rust,e2e_py,e2e_rust \
     revl test bench/compilers.rvl
+
+`REVL_BENCH_REUSE=rust` took the rust worker an earlier run had built from
+the same sources: its cargo build takes 20 minutes or more on a loaded host.
+The py and ts workers were built in this run.
 
 `REVL_BENCH_RUNS`, `REVL_BENCH_CONFIGS`, `REVL_BENCH_STAGES`,
 `REVL_BENCH_TIMEOUT`, `REVL_BENCH_OUT` and `REVL_BENCH_REUSE` are described at
@@ -165,31 +204,48 @@ with functions or types yet):
   1-minute load average just before the run.
 - Interleaved: for each run, each workload, each stage, every configuration
   runs once before any runs again, so load drift falls on all of them alike.
-- 5 runs per cell; the table gives the median and the min..max.
+- 5 runs per cell; the tables give the median, and the full table the wall
+  min..max.
+- The derived numbers are CPU: a configuration's start is the median CPU of
+  its `none` runs over every workload, and a stage's cost is its median CPU
+  less that start, floored at 0.
 - A run over the timeout is killed and its cell is not run again.
 - Output identity is judged on the first run, against the reference's output
   for the same cell. A fast compiler with a different output does not count.
 
 ## Caveats
 
-- The host was shared and loaded (load average 300 to 450). Wall times
-  spread up to 10 times within a cell, so the conclusions above are drawn from
-  CPU time and from ratios; the wall medians are in the full table below.
-
-- The ts worker is built with two edits to the emitted module, both because
-  of one emitter gap: a local named `public` in selfhost/compile.rvl is not
-  renamed by the ts emitter, and node refuses the module (#4085); the edit
-  renames it where it is an identifier. The import of vitest that test blocks
-  bring is replaced by a stub. Neither edit changes what a stage computes.
+- The host is shared. This run started at a load average of 9 to 55 (the
+  driver records the load before every run). The derived numbers are CPU time
+  because wall time spreads several times within a cell on a busy host. At a
+  load of 300 or more the rust compile of selfhost/lexer.rvl ran for more than
+  8 hours without finishing, in a run outside the driver (recorded on #2907:
+  https://github.com/inso1337/revl/issues/2907#issuecomment-7950630180).
+- The ts worker is built with two edits to the emitted module: the local
+  `public` in selfhost/compile.rvl is renamed (the ts emitter does not escape
+  it, #4085), and the vitest import that test blocks bring is stubbed. Each
+  edit has a bound on its match count, and the build fails when an edit
+  matches nothing or more than its bound, so a change in the emitter cannot
+  turn it into a silent no-op. The counts in this run are listed below.
 - go, java and wasm are not measured: the reference does not emit the worker
-  to them (go and java: the extern `sc_sha256` has no body for the tier, #4103; wasm:
-  `json_parse` has none). The compile matrix says the same for lower.rvl.
-- Building the workers is not in the table: py and ts take minutes to emit,
-  rust about 20 minutes of cargo on this host.
+  to them (go and java: the extern `sc_sha256` has no body for the tier, #4103;
+  wasm: `json_parse` has none).
+- Building the workers is not in the tables: py and ts take about 20 s to
+  emit at a low load and minutes at a high one; rust takes 20 minutes or more
+  of cargo.
+
+The driver's own notes for this run:
+
+- ts: built with edits to the emitted module: rename the local `public`, a reserved word in a module (#4085): 20 matches; stub the vitest import that test blocks bring: 1 matches
+- rust: reused the worker built by an earlier run
+- go: not measured. the reference does not emit the worker to go: EmitError: extern `sc_sha256` has no @go body — not portable to this backend (available: py, rs, ts)
+- java: not measured. the reference does not emit the worker to java: EmitError: extern `sc_sha256` has no @java body — not portable to this backend (available: py, rs, ts)
+- wasm: not measured. the reference does not emit the worker to wasm: EmitError: drive: extern `json_parse` has no @wasm body — not portable to this backend (available: go, py, rs, ts)
 
 ## Where the rust worker spends its time
 
-A 60 s `sample` of the rust worker compiling selfhost/lexer.rvl to rust: self
+A 60 s `sample` of the rust worker compiling selfhost/lexer.rvl to rust (taken
+by hand with macOS `sample`; the attribution is on #2907, linked above): self
 time is almost all malloc, free, `String::clone`, `Vec::to_vec` and dropping
 `Token`, attributed to:
 
@@ -208,188 +264,195 @@ list as a slice, or share one list and pass an index) are on that issue.
 
 ## Full results
 
-### Every cell
+The driver's report, as written:
 
-| stage | workload | compiler | wall ms (median) | min..max | less start | cpu ms | peak RSS MB | vs ref (less start) | output vs ref |
+```
+machine: macOS-26.2-arm64-arm-64bit, 10 cpus, load average at start 9 12 55
+python: Python 3.12.12
+node: v26.7.0
+rustc: rustc 1.85.1 (4eb161250 2025-03-15) (Homebrew)
+commit: 434df1295
+```
+
+| stage | workload | compiler | wall ms (median) | wall min..max | cpu ms | cpu less start | peak RSS MB | vs ref (cpu less start) | output vs ref |
 |---|---|---|---:|---|---:|---:|---:|---:|---|
-| none | arith | ref | 2157.3 | 656.8..8102.8 | 875.1 | 767.5 | 80 | 1.0x | reference |
-| none | arith | py | 2947.5 | 1198.7..12829.1 | 634.7 | 1186.9 | 451 | 1.4x | same |
-| none | arith | ts | 2695.9 | 1301.6..13707.7 | 774.0 | 1478.6 | 218 | 1.2x | same |
-| none | arith | rust | 12.0 | 7.5..22.8 | - | 4.2 | 1 | 0.0x | same |
-| none | records | ref | 1723.3 | 713.8..9089.2 | 441.1 | 799.4 | 82 | 1.0x | reference |
-| none | records | py | 2727.5 | 1173.0..15332.4 | 414.8 | 1232.4 | 450 | 1.6x | same |
-| none | records | ts | 2658.5 | 1103.1..16112.1 | 736.6 | 1502.5 | 218 | 1.5x | same |
-| none | records | rust | 16.2 | 7.9..20.3 | 4.0 | 4.6 | 1 | 0.0x | same |
-| none | services_body | ref | 1645.2 | 722.9..10886.4 | 363.0 | 778.6 | 81 | 1.0x | reference |
-| none | services_body | py | 2332.1 | 1089.0..15942.9 | 19.3 | 1143.8 | 451 | 1.4x | same |
-| none | services_body | ts | 2322.0 | 1046.6..15779.1 | 400.1 | 1477.0 | 218 | 1.4x | same |
-| none | services_body | rust | 12.2 | 7.4..13.9 | 0.0 | 4.4 | 1 | 0.0x | same |
-| none | retention | ref | 1282.2 | 693.8..9546.5 | 0.0 | 725.5 | 81 | 1.0x | reference |
-| none | retention | py | 2312.8 | 1119.9..14517.4 | 0.0 | 1180.0 | 451 | 1.8x | same |
-| none | retention | ts | 1921.9 | 1042.2..12018.9 | 0.0 | 1472.5 | 218 | 1.5x | same |
-| none | retention | rust | 10.6 | 9.5..19.1 | - | 3.5 | 1 | 0.0x | same |
-| none | model_store | ref | 1188.5 | 651.5..8551.8 | - | 742.0 | 82 | 1.0x | reference |
-| none | model_store | py | 1946.3 | 1012.4..13889.1 | - | 1203.3 | 451 | 1.6x | same |
-| none | model_store | ts | 1830.8 | 949.2..12661.9 | - | 1486.5 | 219 | 1.5x | same |
-| none | model_store | rust | 12.1 | 6.8..20.6 | - | 3.9 | 1 | 0.0x | same |
-| none | selfhost_lexer | ref | 991.6 | 652.7..9324.8 | - | 729.5 | 80 | 1.0x | reference |
-| none | selfhost_lexer | py | 1514.1 | 1073.3..12157.3 | - | 1099.5 | 451 | 1.5x | same |
-| none | selfhost_lexer | ts | 1656.2 | 992.6..11177.1 | - | 1421.0 | 221 | 1.7x | same |
-| none | selfhost_lexer | rust | 17.5 | 8.5..18.0 | 5.3 | 4.1 | 1 | 0.0x | same |
-| lex | arith | ref | 1796.1 | 856.5..8417.4 | 513.9 | 736.1 | 82 | 1.0x | reference |
-| lex | arith | py | 2913.7 | 1151.8..13527.1 | 601.0 | 1203.4 | 451 | 1.2x | same |
-| lex | arith | ts | 2327.7 | 1189.2..10214.7 | 405.8 | 1489.2 | 218 | 0.8x | same |
-| lex | arith | rust | 15.7 | 12.1..26.3 | 3.5 | 5.6 | 2 | 0.0x | same |
-| lex | records | ref | 1550.3 | 743.6..10730.2 | 268.2 | 756.1 | 81 | 1.0x | reference |
-| lex | records | py | 2535.4 | 1221.3..16115.4 | 222.6 | 1204.3 | 450 | 0.8x | same |
-| lex | records | ts | 2479.7 | 1145.3..15241.6 | 557.8 | 1473.6 | 218 | 2.1x | same |
-| lex | records | rust | 11.7 | 8.0..40.8 | - | 4.4 | 1 | - | same |
-| lex | services_body | ref | 1567.9 | 669.2..11500.4 | 285.8 | 765.0 | 83 | 1.0x | reference |
-| lex | services_body | py | 2330.8 | 1072.8..16561.9 | 18.0 | 1197.2 | 450 | 0.1x | same |
-| lex | services_body | ts | 2371.0 | 1092.5..15776.1 | 449.1 | 1511.5 | 218 | 1.6x | same |
-| lex | services_body | rust | 12.9 | 8.4..19.9 | 0.7 | 4.9 | 1 | 0.0x | same |
-| lex | retention | ref | 1305.6 | 673.5..8733.1 | 23.5 | 762.8 | 81 | 1.0x | reference |
-| lex | retention | py | 2016.5 | 1138.2..14962.2 | - | 1185.2 | 451 | - | same |
-| lex | retention | ts | 1826.1 | 1062.2..13444.4 | - | 1474.0 | 219 | - | same |
-| lex | retention | rust | 19.0 | 9.2..24.1 | 6.9 | 5.4 | 2 | 0.3x | same |
-| lex | model_store | ref | 1317.8 | 665.0..10187.4 | 35.6 | 755.5 | 80 | 1.0x | reference |
-| lex | model_store | py | 2168.0 | 1038.4..14746.4 | - | 1180.5 | 451 | - | same |
-| lex | model_store | ts | 1990.3 | 984.9..12732.7 | 68.4 | 1481.3 | 219 | 1.9x | same |
-| lex | model_store | rust | 17.0 | 10.5..21.3 | 4.8 | 6.3 | 2 | 0.1x | same |
-| lex | selfhost_lexer | ref | 1252.7 | 687.2..7277.0 | - | 726.0 | 82 | - | reference |
-| lex | selfhost_lexer | py | 1896.5 | 1093.1..11005.0 | - | 1143.7 | 451 | - | same |
-| lex | selfhost_lexer | ts | 1923.8 | 1018.1..9911.7 | 1.9 | 1412.9 | 231 | - | same |
-| lex | selfhost_lexer | rust | 25.6 | 20.8..37.7 | 13.4 | 18.2 | 3 | - | same |
-| check | arith | ref | 1732.8 | 755.1..7559.5 | 450.6 | 752.1 | 82 | 1.0x | reference |
-| check | arith | py | 2809.1 | 1318.6..15213.0 | 496.3 | 1228.8 | 450 | 1.1x | same |
-| check | arith | ts | 2699.3 | 1230.0..12812.1 | 777.4 | 1657.3 | 234 | 1.7x | same |
-| check | arith | rust | 877.4 | 341.2..4596.7 | 865.2 | 382.8 | 8 | 1.9x | same |
-| check | records | ref | 1736.6 | 741.3..11485.1 | 454.4 | 777.4 | 81 | 1.0x | reference |
-| check | records | py | 2502.6 | 1193.8..16736.3 | 189.8 | 1177.6 | 451 | 0.4x | same |
-| check | records | ts | 2805.9 | 1044.1..16280.3 | 884.0 | 1612.6 | 220 | 1.9x | same |
-| check | records | rust | 41.8 | 40.9..296.9 | 29.6 | 34.9 | 4 | 0.1x | same |
-| check | services_body | ref | 1474.9 | 688.3..10090.8 | 192.7 | 767.3 | 81 | 1.0x | reference |
-| check | services_body | py | 2547.4 | 1087.9..16016.8 | 234.6 | 1223.4 | 451 | 1.2x | same |
-| check | services_body | ts | 2409.9 | 1094.3..18103.1 | 488.0 | 1588.7 | 218 | 2.5x | same |
-| check | services_body | rust | 35.8 | 28.8..163.6 | 23.6 | 28.8 | 4 | 0.1x | same |
-| check | retention | ref | 1358.1 | 695.6..12479.1 | 75.9 | 765.7 | 80 | 1.0x | reference |
-| check | retention | py | 2591.7 | 1198.1..22232.3 | 278.9 | 1303.8 | 451 | 3.7x | same |
-| check | retention | ts | 1985.1 | 1072.0..14687.3 | 63.2 | 1744.5 | 248 | 0.8x | same |
-| check | retention | rust | 1889.4 | 1119.5..14131.2 | 1877.2 | 1230.2 | 12 | 24.7x | same |
-| check | model_store | ref | 1105.5 | 667.9..9000.8 | - | 753.3 | 82 | - | reference |
-| check | model_store | py | 2057.2 | 1198.7..15827.9 | - | 1278.6 | 451 | - | same |
-| check | model_store | ts | 2205.8 | 1131.7..13356.9 | 283.9 | 1790.1 | 240 | - | same |
-| check | model_store | rust | 1148.5 | 695.6..8597.4 | 1136.3 | 770.7 | 24 | - | same |
-| check | selfhost_lexer | ref | 1261.3 | 796.3..7744.4 | - | 857.7 | 82 | - | reference |
-| check | selfhost_lexer | py | 3598.7 | 2311.4..24056.9 | 1285.9 | 2424.1 | 451 | - | same |
-| check | selfhost_lexer | ts | 2424.6 | 1445.6..15402.9 | 502.7 | 2635.9 | 257 | - | same |
-| check | selfhost_lexer | rust | 88752.2 | 59624.4..521386.0 | 88740.0 | 68141.9 | 147 | - | same |
-| lower | arith | ref | 1685.1 | 732.7..10563.0 | 402.9 | 778.0 | 80 | 1.0x | reference |
-| lower | arith | py | 2819.8 | 1246.4..13855.6 | 507.0 | 1248.3 | 451 | 1.3x | differs |
-| lower | arith | ts | 2586.7 | 1242.6..14408.1 | 664.8 | 1630.1 | 231 | 1.7x | differs |
-| lower | arith | rust | 930.6 | 448.0..6018.5 | 918.4 | 506.0 | 8 | 2.3x | differs |
-| lower | records | ref | 1746.3 | 709.8..10634.5 | 464.1 | 766.9 | 81 | 1.0x | reference |
-| lower | records | py | 2521.6 | 1082.7..17404.7 | 208.8 | 1206.5 | 451 | 0.4x | differs |
-| lower | records | ts | 2187.5 | 1052.3..15532.1 | 265.6 | 1601.7 | 220 | 0.6x | differs |
-| lower | records | rust | 65.8 | 46.1..393.2 | 53.6 | 46.9 | 4 | 0.1x | differs |
-| lower | services_body | ref | 1601.6 | 690.4..11418.6 | 319.4 | 768.1 | 82 | 1.0x | reference |
-| lower | services_body | py | 2229.7 | 1077.1..17861.6 | - | 1173.1 | 451 | - | differs |
-| lower | services_body | ts | 2465.2 | 999.0..17208.1 | 543.3 | 1566.6 | 219 | 1.7x | differs |
-| lower | services_body | rust | 51.2 | 42.1..155.6 | 39.0 | 30.6 | 3 | 0.1x | differs |
-| lower | retention | ref | 1220.4 | 757.5..9873.2 | - | 776.3 | 81 | - | reference |
-| lower | retention | py | 2079.9 | 1159.4..15742.0 | - | 1245.8 | 450 | - | differs |
-| lower | retention | ts | 2027.4 | 1105.2..16509.8 | 105.5 | 1623.1 | 240 | - | differs |
-| lower | retention | rust | 2709.8 | 1623.0..21856.4 | 2697.6 | 1657.1 | 12 | - | differs |
-| lower | model_store | ref | 1172.2 | 675.4..8855.1 | - | 785.9 | 81 | - | reference |
-| lower | model_store | py | 1940.0 | 1112.6..15174.4 | - | 1257.5 | 450 | - | differs |
-| lower | model_store | ts | 1795.6 | 1080.9..14895.2 | - | 1682.3 | 239 | - | differs |
-| lower | model_store | rust | 1476.2 | 822.1..10939.2 | 1464.0 | 955.8 | 21 | - | differs |
-| lower | selfhost_lexer | ref | 864.5 | 719.0..6686.4 | - | 826.2 | 80 | - | reference |
-| lower | selfhost_lexer | py | 2864.7 | 2336.0..18772.6 | 551.9 | 2616.3 | 450 | - | differs |
-| lower | selfhost_lexer | ts | 1564.3 | 1274.6..9613.0 | - | 2237.6 | 253 | - | differs |
-| lower | selfhost_lexer | rust | 156258.0 | 96433.8..429917.5 | 156245.9 | 106125.3 | 185 | - | differs |
-| emit_py | arith | ref | 1761.7 | 835.4..9500.4 | 479.6 | 883.1 | 82 | 1.0x | reference |
-| emit_py | arith | py | 2706.4 | 1346.8..13910.6 | 393.6 | 1240.2 | 451 | 0.8x | same |
-| emit_py | arith | ts | 2296.9 | 1106.9..12299.7 | 375.0 | 1495.6 | 218 | 0.8x | differs |
-| emit_py | records | ref | 1740.0 | 779.4..11943.3 | 457.9 | 867.5 | 81 | 1.0x | reference |
-| emit_py | records | py | 2242.1 | 1067.6..14378.6 | - | 1181.7 | 450 | - | same |
-| emit_py | records | ts | 2535.4 | 1017.6..13083.4 | 613.5 | 1567.7 | 219 | 1.3x | differs |
-| emit_py | services_body | ref | 2347.1 | 780.9..12954.1 | 1064.9 | 888.5 | 82 | 1.0x | reference |
-| emit_py | services_body | py | 2444.5 | 1046.4..17500.2 | 131.8 | 1246.3 | 451 | 0.1x | same |
-| emit_py | services_body | ts | 2349.7 | 981.6..15996.9 | 427.8 | 1487.7 | 219 | 0.4x | differs |
-| emit_py | retention | ref | 1318.7 | 765.4..10385.0 | 36.5 | 866.8 | 82 | 1.0x | reference |
-| emit_py | retention | py | 2251.9 | 1114.8..14485.8 | - | 1197.9 | 451 | - | same |
-| emit_py | retention | ts | 1938.3 | 1084.8..14333.7 | 16.4 | 1447.7 | 219 | 0.5x | differs |
-| emit_py | model_store | ref | 1221.9 | 758.0..10826.2 | - | 863.0 | 83 | - | reference |
-| emit_py | model_store | py | 1908.5 | 1078.5..17699.6 | - | 1168.1 | 451 | - | same |
-| emit_py | model_store | ts | 1802.2 | 997.6..16563.0 | - | 1513.3 | 224 | - | differs |
-| emit_py | selfhost_lexer | ref | 1194.3 | 728.8..5150.7 | - | 807.9 | 82 | - | reference |
-| emit_py | selfhost_lexer | py | 2124.9 | 1351.0..10133.2 | - | 1630.0 | 451 | - | same |
-| emit_py | selfhost_lexer | ts | 1239.7 | 834.5..6309.0 | - | 1394.9 | 223 | - | differs |
-| emit_rust | arith | ref | 1828.7 | 968.4..9030.5 | 546.6 | 948.0 | 83 | 1.0x | reference |
-| emit_rust | arith | py | 2623.5 | 1168.5..12672.1 | 310.7 | 1204.3 | 451 | 0.6x | differs |
-| emit_rust | arith | ts | 2515.9 | 1195.4..11201.5 | 594.0 | 1517.2 | 218 | 1.1x | differs |
-| emit_rust | arith | rust | 29.8 | 24.2..33.8 | 17.6 | 20.7 | 3 | 0.0x | differs |
+| none | arith | ref | 475.9 | 395.6..520.4 | 470.9 | 0.0 | 79 | 1.0x | reference |
+| none | arith | py | 781.1 | 665.4..848.2 | 769.9 | 0.0 | 451 | 1.6x | same |
+| none | arith | ts | 561.2 | 460.2..600.0 | 726.6 | 0.0 | 245 | 1.5x | same |
+| none | arith | rust | 5.9 | 5.3..6.3 | 2.5 | 0.0 | 1 | 0.0x | same |
+| none | records | ref | 482.6 | 405.3..557.1 | 477.0 | 1.8 | 79 | 1.0x | reference |
+| none | records | py | 776.0 | 660.8..846.6 | 771.6 | 1.7 | 451 | 1.6x | same |
+| none | records | ts | 591.8 | 452.9..623.1 | 770.1 | 42.1 | 245 | 1.6x | same |
+| none | records | rust | 6.0 | 5.4..6.7 | 2.6 | 0.1 | 1 | 0.0x | same |
+| none | services_body | ref | 488.7 | 407.1..548.7 | 483.7 | 8.5 | 79 | 1.0x | reference |
+| none | services_body | py | 763.2 | 670.2..834.9 | 758.3 | 0.0 | 451 | 1.6x | same |
+| none | services_body | ts | 553.5 | 456.6..646.8 | 716.3 | 0.0 | 245 | 1.5x | same |
+| none | services_body | rust | 5.7 | 5.2..7.2 | 2.4 | 0.0 | 1 | 0.0x | same |
+| none | retention | ref | 473.7 | 388.5..585.5 | 469.2 | 0.0 | 81 | 1.0x | reference |
+| none | retention | py | 763.3 | 661.9..915.0 | 759.4 | 0.0 | 451 | 1.6x | same |
+| none | retention | ts | 565.3 | 455.0..681.9 | 730.8 | 2.7 | 246 | 1.6x | same |
+| none | retention | rust | 5.9 | 5.1..9.1 | 2.6 | 0.0 | 1 | 0.0x | same |
+| none | model_store | ref | 515.0 | 428.9..565.9 | 509.6 | 34.4 | 80 | 1.0x | reference |
+| none | model_store | py | 830.6 | 711.5..920.2 | 821.9 | 52.1 | 450 | 1.6x | same |
+| none | model_store | ts | 556.0 | 509.7..667.5 | 730.9 | 2.9 | 244 | 1.4x | same |
+| none | model_store | rust | 5.8 | 5.4..6.5 | 2.6 | 0.0 | 1 | 0.0x | same |
+| none | selfhost_lexer | ref | 499.5 | 392.6..617.0 | 493.6 | 18.4 | 81 | 1.0x | reference |
+| none | selfhost_lexer | py | 814.3 | 672.0..978.9 | 808.6 | 38.8 | 451 | 1.6x | same |
+| none | selfhost_lexer | ts | 601.4 | 453.0..695.5 | 789.5 | 61.5 | 245 | 1.6x | same |
+| none | selfhost_lexer | rust | 6.1 | 5.3..6.9 | 2.6 | 0.1 | 1 | 0.0x | same |
+| lex | arith | ref | 490.1 | 386.6..527.6 | 485.7 | 10.5 | 80 | 1.0x | reference |
+| lex | arith | py | 799.9 | 711.3..869.0 | 792.7 | 22.8 | 451 | 2.2x | same |
+| lex | arith | ts | 564.2 | 503.3..642.4 | 736.1 | 8.0 | 246 | 0.8x | same |
+| lex | arith | rust | 6.8 | 6.2..7.4 | 3.4 | 0.9 | 2 | 0.1x | same |
+| lex | records | ref | 469.8 | 390.1..541.6 | 465.5 | 0.0 | 82 | - | reference |
+| lex | records | py | 799.8 | 672.1..854.5 | 791.1 | 21.2 | 451 | - | same |
+| lex | records | ts | 563.7 | 512.4..594.0 | 726.7 | 0.0 | 244 | - | same |
+| lex | records | rust | 6.3 | 5.7..6.7 | 2.9 | 0.3 | 1 | - | same |
+| lex | services_body | ref | 481.5 | 403.1..573.8 | 477.3 | 2.0 | 80 | 1.0x | reference |
+| lex | services_body | py | 782.5 | 668.9..894.4 | 774.6 | 4.8 | 451 | 2.3x | same |
+| lex | services_body | ts | 558.2 | 457.5..635.5 | 722.7 | 0.0 | 245 | - | same |
+| lex | services_body | rust | 6.1 | 5.2..6.4 | 2.8 | 0.2 | 1 | 0.1x | same |
+| lex | retention | ref | 476.9 | 390.2..598.4 | 472.3 | 0.0 | 80 | - | reference |
+| lex | retention | py | 769.5 | 694.3..910.5 | 763.6 | 0.0 | 451 | - | same |
+| lex | retention | ts | 579.3 | 503.4..649.9 | 770.3 | 42.3 | 248 | - | same |
+| lex | retention | rust | 6.9 | 6.5..9.3 | 3.7 | 1.1 | 2 | - | same |
+| lex | model_store | ref | 533.4 | 422.3..575.4 | 527.2 | 52.0 | 80 | 1.0x | reference |
+| lex | model_store | py | 796.1 | 720.7..933.2 | 784.9 | 15.1 | 451 | 0.3x | same |
+| lex | model_store | ts | 560.7 | 510.1..683.9 | 738.3 | 10.2 | 251 | 0.2x | same |
+| lex | model_store | rust | 7.6 | 6.6..8.5 | 4.3 | 1.7 | 2 | 0.0x | same |
+| lex | selfhost_lexer | ref | 502.8 | 396.7..620.9 | 498.2 | 23.0 | 80 | 1.0x | reference |
+| lex | selfhost_lexer | py | 837.9 | 684.2..1020.8 | 830.0 | 60.1 | 451 | 2.6x | same |
+| lex | selfhost_lexer | ts | 616.6 | 471.5..747.8 | 827.1 | 99.0 | 264 | 4.3x | same |
+| lex | selfhost_lexer | rust | 16.8 | 13.2..19.0 | 13.3 | 10.7 | 3 | 0.5x | same |
+| check | arith | ref | 470.9 | 432.0..548.1 | 464.3 | 0.0 | 81 | - | reference |
+| check | arith | py | 823.0 | 707.6..900.9 | 812.1 | 42.3 | 451 | - | same |
+| check | arith | ts | 602.6 | 524.9..683.3 | 812.3 | 84.2 | 265 | - | same |
+| check | arith | rust | 230.6 | 211.7..280.4 | 226.5 | 224.0 | 8 | - | same |
+| check | records | ref | 498.6 | 398.3..537.2 | 492.7 | 17.4 | 81 | 1.0x | reference |
+| check | records | py | 797.1 | 675.0..847.0 | 792.3 | 22.4 | 451 | 1.3x | same |
+| check | records | ts | 586.4 | 516.4..641.8 | 764.1 | 36.0 | 254 | 2.1x | same |
+| check | records | rust | 25.9 | 22.3..28.8 | 22.7 | 20.1 | 4 | 1.2x | same |
+| check | services_body | ref | 478.0 | 415.5..548.9 | 474.0 | 0.0 | 81 | - | reference |
+| check | services_body | py | 756.3 | 672.1..866.9 | 750.1 | 0.0 | 451 | - | same |
+| check | services_body | ts | 586.5 | 488.6..669.0 | 757.5 | 29.5 | 248 | - | same |
+| check | services_body | rust | 20.2 | 16.7..23.4 | 16.9 | 14.3 | 4 | - | same |
+| check | retention | ref | 481.7 | 435.1..600.0 | 478.4 | 3.1 | 81 | 1.0x | reference |
+| check | retention | py | 821.0 | 779.5..1015.1 | 816.5 | 46.6 | 451 | 14.9x | same |
+| check | retention | ts | 631.2 | 570.0..779.5 | 858.0 | 129.9 | 267 | 41.4x | same |
+| check | retention | rust | 790.8 | 708.0..977.6 | 786.8 | 784.2 | 10 | 250.1x | same |
+| check | model_store | ref | 491.5 | 458.8..593.7 | 487.8 | 12.6 | 80 | 1.0x | reference |
+| check | model_store | py | 820.3 | 774.5..1003.6 | 814.4 | 44.5 | 451 | 3.5x | same |
+| check | model_store | ts | 638.5 | 588.3..727.0 | 896.2 | 168.2 | 266 | 13.4x | same |
+| check | model_store | rust | 516.4 | 459.7..572.3 | 512.3 | 509.7 | 22 | 40.6x | same |
+| check | selfhost_lexer | ref | 612.2 | 466.2..735.3 | 602.9 | 127.7 | 80 | 1.0x | reference |
+| check | selfhost_lexer | py | 1764.1 | 1384.3..2183.4 | 1756.0 | 986.2 | 451 | 7.7x | same |
+| check | selfhost_lexer | ts | 887.3 | 676.2..1139.0 | 1605.5 | 877.4 | 267 | 6.9x | same |
+| check | selfhost_lexer | rust | 45855.7 | 41733.4..57427.2 | 45791.3 | 45788.7 | 126 | 358.6x | same |
+| lower | arith | ref | 529.9 | 441.6..550.4 | 511.3 | 36.1 | 82 | 1.0x | reference |
+| lower | arith | py | 856.7 | 743.7..900.9 | 839.8 | 69.9 | 451 | 1.9x | differs |
+| lower | arith | ts | 654.4 | 560.3..688.9 | 886.1 | 158.0 | 263 | 4.4x | differs |
+| lower | arith | rust | 338.8 | 298.3..378.9 | 331.2 | 328.7 | 7 | 9.1x | differs |
+| lower | records | ref | 505.5 | 422.6..549.2 | 500.7 | 25.5 | 79 | 1.0x | reference |
+| lower | records | py | 777.1 | 670.5..877.6 | 772.6 | 2.7 | 451 | 0.1x | differs |
+| lower | records | ts | 585.7 | 477.3..635.7 | 764.7 | 36.7 | 252 | 1.4x | differs |
+| lower | records | rust | 31.8 | 26.1..35.2 | 28.3 | 25.7 | 4 | 1.0x | differs |
+| lower | services_body | ref | 468.8 | 403.4..549.0 | 464.0 | 0.0 | 79 | - | reference |
+| lower | services_body | py | 759.9 | 665.2..860.1 | 749.7 | 0.0 | 451 | - | differs |
+| lower | services_body | ts | 572.9 | 473.9..650.2 | 742.0 | 14.0 | 249 | - | differs |
+| lower | services_body | rust | 23.4 | 19.4..25.6 | 20.0 | 17.5 | 3 | - | differs |
+| lower | retention | ref | 509.1 | 441.6..602.5 | 504.0 | 28.8 | 81 | 1.0x | reference |
+| lower | retention | py | 839.4 | 781.7..993.2 | 831.9 | 62.0 | 451 | 2.2x | differs |
+| lower | retention | ts | 601.7 | 588.0..736.5 | 807.1 | 79.0 | 267 | 2.7x | differs |
+| lower | retention | rust | 1073.7 | 905.9..1303.0 | 1069.6 | 1067.0 | 11 | 37.1x | differs |
+| lower | model_store | ref | 507.5 | 453.2..556.9 | 501.5 | 26.2 | 81 | 1.0x | reference |
+| lower | model_store | py | 831.7 | 760.8..930.1 | 825.7 | 55.8 | 451 | 2.1x | differs |
+| lower | model_store | ts | 602.5 | 557.8..697.5 | 831.3 | 103.2 | 265 | 3.9x | differs |
+| lower | model_store | rust | 603.5 | 564.7..707.1 | 599.2 | 596.6 | 21 | 22.7x | differs |
+| lower | selfhost_lexer | ref | 534.7 | 505.6..730.6 | 530.0 | 54.8 | 81 | 1.0x | reference |
+| lower | selfhost_lexer | py | 1685.7 | 1579.1..2109.4 | 1674.7 | 904.9 | 451 | 16.5x | differs |
+| lower | selfhost_lexer | ts | 752.1 | 712.8..952.0 | 1200.0 | 472.0 | 269 | 8.6x | differs |
+| lower | selfhost_lexer | rust | 72074.6 | 66365.9..80069.8 | 72014.3 | 72011.8 | 176 | 1314.8x | differs |
+| emit_py | arith | ref | 617.6 | 552.6..630.4 | 604.4 | 129.1 | 82 | 1.0x | reference |
+| emit_py | arith | py | 863.6 | 781.7..914.9 | 856.6 | 86.7 | 451 | 0.7x | same |
+| emit_py | arith | ts | 610.9 | 544.6..640.9 | 793.2 | 65.1 | 245 | 0.5x | differs |
+| emit_py | records | ref | 560.1 | 456.6..593.2 | 555.8 | 80.5 | 79 | 1.0x | reference |
+| emit_py | records | py | 778.9 | 669.0..822.3 | 773.9 | 4.0 | 451 | 0.1x | same |
+| emit_py | records | ts | 575.0 | 463.7..628.5 | 744.8 | 16.8 | 247 | 0.2x | differs |
+| emit_py | services_body | ref | 536.3 | 454.3..621.9 | 533.1 | 57.9 | 80 | 1.0x | reference |
+| emit_py | services_body | py | 767.8 | 674.4..859.0 | 761.4 | 0.0 | 451 | - | same |
+| emit_py | services_body | ts | 552.7 | 466.8..667.8 | 724.3 | 0.0 | 246 | - | differs |
+| emit_py | retention | ref | 562.7 | 459.8..680.2 | 557.8 | 82.6 | 80 | 1.0x | reference |
+| emit_py | retention | py | 777.6 | 683.4..943.3 | 767.7 | 0.0 | 451 | - | same |
+| emit_py | retention | ts | 553.1 | 493.7..635.6 | 716.0 | 0.0 | 244 | - | differs |
+| emit_py | model_store | ref | 538.6 | 507.1..670.3 | 533.6 | 58.4 | 79 | 1.0x | reference |
+| emit_py | model_store | py | 799.9 | 728.8..923.9 | 794.6 | 24.8 | 451 | 0.4x | same |
+| emit_py | model_store | ts | 573.8 | 526.7..716.4 | 760.0 | 31.9 | 257 | 0.5x | differs |
+| emit_py | selfhost_lexer | ref | 596.7 | 539.2..681.6 | 591.5 | 116.3 | 82 | 1.0x | reference |
+| emit_py | selfhost_lexer | py | 1186.9 | 1054.8..1340.5 | 1177.8 | 408.0 | 451 | 3.5x | same |
+| emit_py | selfhost_lexer | ts | 569.1 | 507.1..687.3 | 744.1 | 16.0 | 257 | 0.1x | differs |
+| emit_rust | arith | ref | 596.6 | 568.0..659.7 | 589.4 | 114.2 | 80 | 1.0x | reference |
+| emit_rust | arith | py | 795.7 | 686.1..878.9 | 791.8 | 21.9 | 450 | 0.2x | differs |
+| emit_rust | arith | ts | 565.4 | 485.6..622.7 | 736.6 | 8.5 | 247 | 0.1x | differs |
+| emit_rust | arith | rust | 16.2 | 14.0..18.0 | 12.9 | 10.4 | 3 | 0.1x | differs |
 | emit_rust | records | ref | - (5 failed) | -..- | - | - | - | - | failed |
-| emit_rust | records | py | 2471.1 | 1080.1..14745.7 | 158.3 | 1183.5 | 450 | - | differs |
-| emit_rust | records | ts | 2199.6 | 1138.2..14852.3 | 277.7 | 1546.9 | 219 | - | differs |
-| emit_rust | records | rust | 15.5 | 10.9..46.0 | 3.3 | 6.2 | 2 | - | differs |
-| emit_rust | services_body | ref | 1905.4 | 799.8..12952.8 | 623.3 | 944.1 | 82 | 1.0x | reference |
-| emit_rust | services_body | py | 2418.6 | 993.4..15930.0 | 105.8 | 1210.8 | 450 | 0.2x | same |
-| emit_rust | services_body | ts | 2054.2 | 964.1..12759.9 | 132.3 | 1505.8 | 217 | 0.2x | same |
-| emit_rust | services_body | rust | 14.4 | 7.8..34.4 | 2.2 | 5.5 | 2 | 0.0x | same |
-| emit_rust | retention | ref | 1383.2 | 864.2..11380.1 | 101.0 | 901.6 | 83 | 1.0x | reference |
-| emit_rust | retention | py | 1682.2 | 1079.2..14764.9 | - | 1173.9 | 451 | - | differs |
-| emit_rust | retention | ts | 1672.5 | 1000.3..14420.4 | - | 1510.6 | 220 | - | differs |
-| emit_rust | retention | rust | 36.5 | 32.2..58.9 | 24.4 | 27.7 | 3 | 0.2x | differs |
-| emit_rust | model_store | ref | 1335.9 | 755.8..12972.9 | 53.7 | 877.3 | 83 | 1.0x | reference |
-| emit_rust | model_store | py | 1629.7 | 1058.1..13789.4 | - | 1151.1 | 451 | - | differs |
-| emit_rust | model_store | ts | 1635.7 | 959.9..11339.6 | - | 1477.2 | 220 | - | differs |
-| emit_rust | model_store | rust | 27.3 | 21.1..34.1 | 15.1 | 18.9 | 4 | 0.3x | differs |
-| emit_rust | selfhost_lexer | ref | 1082.0 | 726.9..5337.8 | - | 895.6 | 81 | - | reference |
-| emit_rust | selfhost_lexer | py | 1578.3 | 1015.1..6725.2 | - | 1239.3 | 452 | - | differs |
-| emit_rust | selfhost_lexer | ts | 1299.4 | 1028.8..5712.1 | - | 1519.5 | 245 | - | differs |
-| emit_rust | selfhost_lexer | rust | 608.5 | 556.8..3213.8 | 596.3 | 562.8 | 13 | - | differs |
-| e2e_py | arith | ref | 1716.9 | 915.2..9148.3 | 434.7 | 912.7 | 80 | 1.0x | reference |
-| e2e_py | arith | py | 4981.9 | 2203.5..22787.4 | 2669.1 | 2054.5 | 478 | 6.1x | same |
-| e2e_py | arith | ts | 3742.1 | 1436.6..14572.5 | 1820.2 | 1832.1 | 236 | 4.2x | differs |
-| e2e_py | records | ref | 1692.9 | 779.0..11271.5 | 410.7 | 895.5 | 82 | 1.0x | reference |
-| e2e_py | records | py | 4003.7 | 1734.1..25614.7 | 1690.9 | 1956.8 | 478 | 4.1x | same |
-| e2e_py | records | ts | 2651.4 | 1093.0..15193.6 | 729.5 | 1679.8 | 223 | 1.8x | differs |
-| e2e_py | services_body | ref | 1851.1 | 803.5..12219.9 | 568.9 | 880.4 | 81 | 1.0x | reference |
-| e2e_py | services_body | py | 3615.5 | 1653.7..23861.1 | 1302.7 | 1925.1 | 479 | 2.3x | same |
-| e2e_py | services_body | ts | 2410.7 | 1051.7..14639.3 | 488.8 | 1655.7 | 225 | 0.9x | differs |
-| e2e_py | retention | ref | 1405.1 | 833.5..10234.5 | 122.9 | 895.8 | 81 | 1.0x | reference |
-| e2e_py | retention | py | 3505.5 | 1956.7..24037.3 | 1192.7 | 2222.4 | 480 | 9.7x | same |
-| e2e_py | retention | ts | 2236.5 | 1240.7..14162.6 | 314.6 | 1940.1 | 251 | 2.6x | differs |
-| e2e_py | model_store | ref | 1261.4 | 806.2..13147.2 | - | 888.5 | 82 | - | reference |
-| e2e_py | model_store | py | 4244.9 | 1961.6..34725.0 | 1932.1 | 2137.4 | 478 | - | same |
-| e2e_py | model_store | ts | 2428.4 | 1273.1..18417.2 | 506.5 | 2121.1 | 252 | - | differs |
-| e2e_py | selfhost_lexer | ref | 1072.6 | 960.2..5271.4 | - | 926.9 | 81 | - | reference |
-| e2e_py | selfhost_lexer | py | 6647.5 | 4892.1..29375.7 | 4334.7 | 5116.7 | 479 | - | same |
-| e2e_py | selfhost_lexer | ts | 2752.8 | 1927.3..13947.1 | 830.9 | 3489.4 | 265 | - | differs |
-| e2e_rust | arith | ref | 2334.1 | 918.2..11989.9 | 1051.9 | 973.6 | 81 | 1.0x | reference |
-| e2e_rust | arith | py | 4878.3 | 2113.9..25471.6 | 2565.5 | 2106.7 | 479 | 2.4x | differs |
-| e2e_rust | arith | ts | 3022.4 | 1235.7..16271.6 | 1100.5 | 1836.8 | 235 | 1.0x | differs |
-| e2e_rust | arith | rust | 1953.4 | 835.9..11556.2 | 1941.2 | 913.3 | 11 | 1.8x | differs |
+| emit_rust | records | py | 796.4 | 670.6..823.7 | 789.4 | 19.5 | 451 | - | differs |
+| emit_rust | records | ts | 559.0 | 485.1..576.4 | 722.4 | 0.0 | 248 | - | differs |
+| emit_rust | records | rust | 7.6 | 6.9..7.8 | 4.4 | 1.8 | 2 | - | differs |
+| emit_rust | services_body | ref | 573.1 | 491.4..695.6 | 568.0 | 92.8 | 81 | 1.0x | reference |
+| emit_rust | services_body | py | 766.1 | 660.0..911.3 | 762.1 | 0.0 | 451 | - | same |
+| emit_rust | services_body | ts | 578.4 | 460.6..692.4 | 744.5 | 16.4 | 248 | 0.2x | same |
+| emit_rust | services_body | rust | 6.5 | 5.9..7.2 | 3.3 | 0.8 | 2 | 0.0x | same |
+| emit_rust | retention | ref | 589.5 | 499.9..658.6 | 584.4 | 109.2 | 80 | 1.0x | reference |
+| emit_rust | retention | py | 779.1 | 676.1..902.6 | 773.7 | 3.8 | 452 | 0.0x | differs |
+| emit_rust | retention | ts | 601.3 | 464.5..646.3 | 806.5 | 78.4 | 249 | 0.7x | differs |
+| emit_rust | retention | rust | 21.3 | 17.7..23.5 | 17.9 | 15.3 | 3 | 0.1x | differs |
+| emit_rust | model_store | ref | 578.6 | 576.1..701.4 | 573.2 | 98.0 | 83 | 1.0x | reference |
+| emit_rust | model_store | py | 790.3 | 722.3..964.0 | 775.6 | 5.7 | 451 | 0.1x | differs |
+| emit_rust | model_store | ts | 567.5 | 526.2..729.9 | 734.1 | 6.0 | 247 | 0.1x | differs |
+| emit_rust | model_store | rust | 15.3 | 15.0..19.2 | 11.9 | 9.4 | 4 | 0.1x | differs |
+| emit_rust | selfhost_lexer | ref | 639.3 | 581.3..744.5 | 633.8 | 158.5 | 79 | 1.0x | reference |
+| emit_rust | selfhost_lexer | py | 864.9 | 796.3..1027.9 | 853.7 | 83.8 | 451 | 0.5x | differs |
+| emit_rust | selfhost_lexer | ts | 601.4 | 547.2..715.4 | 818.1 | 90.0 | 266 | 0.6x | differs |
+| emit_rust | selfhost_lexer | rust | 399.1 | 363.7..483.9 | 394.8 | 392.3 | 13 | 2.5x | differs |
+| e2e_py | arith | ref | 583.4 | 498.2..654.8 | 579.0 | 103.7 | 81 | 1.0x | reference |
+| e2e_py | arith | py | 1347.9 | 1220.7..1505.5 | 1333.9 | 564.0 | 479 | 5.4x | same |
+| e2e_py | arith | ts | 643.5 | 568.6..724.7 | 882.0 | 153.9 | 268 | 1.5x | differs |
+| e2e_py | records | ref | 552.2 | 462.3..590.2 | 546.9 | 71.6 | 80 | 1.0x | reference |
+| e2e_py | records | py | 1250.8 | 1083.6..1331.2 | 1242.3 | 472.4 | 477 | 6.6x | same |
+| e2e_py | records | ts | 614.3 | 523.5..675.4 | 805.9 | 77.8 | 262 | 1.1x | differs |
+| e2e_py | services_body | ref | 553.2 | 460.2..669.1 | 544.9 | 69.7 | 80 | 1.0x | reference |
+| e2e_py | services_body | py | 1260.1 | 1056.3..1531.7 | 1240.7 | 470.9 | 477 | 6.8x | same |
+| e2e_py | services_body | ts | 612.4 | 543.5..745.9 | 797.8 | 69.7 | 259 | 1.0x | differs |
+| e2e_py | retention | ref | 578.5 | 467.0..639.3 | 574.1 | 98.9 | 79 | 1.0x | reference |
+| e2e_py | retention | py | 1387.4 | 1205.5..1571.6 | 1381.8 | 612.0 | 478 | 6.2x | same |
+| e2e_py | retention | ts | 697.1 | 595.1..766.9 | 977.6 | 249.5 | 267 | 2.5x | differs |
+| e2e_py | model_store | ref | 566.6 | 530.4..743.8 | 562.0 | 86.8 | 80 | 1.0x | reference |
+| e2e_py | model_store | py | 1456.9 | 1297.8..1849.2 | 1439.0 | 669.1 | 476 | 7.7x | same |
+| e2e_py | model_store | ts | 727.5 | 641.6..897.9 | 1101.4 | 373.3 | 268 | 4.3x | differs |
+| e2e_py | selfhost_lexer | ref | 721.5 | 608.5..798.9 | 710.5 | 235.3 | 79 | 1.0x | reference |
+| e2e_py | selfhost_lexer | py | 3667.7 | 3365.0..4410.3 | 3658.4 | 2888.6 | 479 | 12.3x | same |
+| e2e_py | selfhost_lexer | ts | 1141.9 | 1105.6..1343.4 | 2137.1 | 1409.0 | 282 | 6.0x | differs |
+| e2e_rust | arith | ref | 601.6 | 526.7..660.1 | 596.6 | 121.4 | 79 | 1.0x | reference |
+| e2e_rust | arith | py | 1340.0 | 1126.3..1432.3 | 1333.8 | 564.0 | 478 | 4.6x | differs |
+| e2e_rust | arith | ts | 645.5 | 560.9..717.1 | 887.6 | 159.5 | 268 | 1.3x | differs |
+| e2e_rust | arith | rust | 585.6 | 482.5..647.7 | 580.8 | 578.2 | 10 | 4.8x | differs |
 | e2e_rust | records | ref | - (5 failed) | -..- | - | - | - | - | failed |
-| e2e_rust | records | py | 4018.6 | 1735.0..29549.4 | 1705.9 | 1997.1 | 479 | - | differs |
-| e2e_rust | records | ts | 2342.0 | 1125.2..18468.8 | 420.1 | 1682.0 | 228 | - | differs |
-| e2e_rust | records | rust | 87.5 | 74.9..735.9 | 75.3 | 78.0 | 5 | - | differs |
-| e2e_rust | services_body | ref | 1664.6 | 788.6..12572.0 | 382.4 | 938.7 | 83 | 1.0x | reference |
-| e2e_rust | services_body | py | 3493.7 | 1717.8..24725.8 | 1180.9 | 1941.8 | 479 | 3.1x | same |
-| e2e_rust | services_body | ts | 2221.6 | 1172.6..15547.5 | 299.7 | 1663.0 | 224 | 0.8x | same |
-| e2e_rust | services_body | rust | 72.1 | 51.0..416.2 | 60.0 | 54.7 | 5 | 0.2x | same |
-| e2e_rust | retention | ref | 1612.9 | 881.2..11405.8 | 330.7 | 944.8 | 81 | 1.0x | reference |
-| e2e_rust | retention | py | 3856.5 | 1929.7..23399.9 | 1543.7 | 2104.8 | 479 | 4.7x | differs |
-| e2e_rust | retention | ts | 2270.1 | 1147.7..13644.7 | 348.2 | 1930.5 | 250 | 1.1x | differs |
-| e2e_rust | retention | rust | 5231.0 | 2589.6..37117.6 | 5218.8 | 2862.6 | 15 | 15.8x | differs |
-| e2e_rust | model_store | ref | 1254.0 | 858.8..10256.6 | - | 922.0 | 82 | - | reference |
-| e2e_rust | model_store | py | 3061.0 | 2068.6..22111.1 | 748.2 | 2065.7 | 478 | - | differs |
-| e2e_rust | model_store | ts | 2048.5 | 1351.3..13608.2 | 126.6 | 2022.6 | 252 | - | differs |
-| e2e_rust | model_store | rust | 2512.4 | 1625.9..18867.7 | 2500.3 | 1695.4 | 29 | - | differs |
-| e2e_rust | selfhost_lexer | ref | 1261.2 | 937.2..6374.4 | - | 1024.3 | 83 | - | reference |
-| e2e_rust | selfhost_lexer | py | 5797.1 | 4483.4..26414.6 | 3484.3 | 4873.8 | 479 | - | differs |
-| e2e_rust | selfhost_lexer | ts | 2534.0 | 2050.1..10658.5 | 612.1 | 3532.7 | 264 | - | differs |
-| e2e_rust | selfhost_lexer | rust | - (1 failed) | -..- | - | - | - | - | timed out |
-
+| e2e_rust | records | py | 1276.2 | 1068.9..1351.1 | 1265.9 | 496.0 | 476 | - | differs |
+| e2e_rust | records | ts | 618.4 | 543.5..736.3 | 807.7 | 79.7 | 261 | - | differs |
+| e2e_rust | records | rust | 53.3 | 45.2..61.4 | 50.0 | 47.5 | 5 | - | differs |
+| e2e_rust | services_body | ref | 596.8 | 500.3..726.4 | 592.9 | 117.7 | 82 | 1.0x | reference |
+| e2e_rust | services_body | py | 1257.8 | 1052.6..1482.4 | 1248.2 | 478.4 | 476 | 4.1x | same |
+| e2e_rust | services_body | ts | 622.2 | 512.2..754.8 | 813.6 | 85.6 | 257 | 0.7x | same |
+| e2e_rust | services_body | rust | 38.8 | 31.9..44.9 | 35.4 | 32.8 | 5 | 0.3x | same |
+| e2e_rust | retention | ref | 604.7 | 497.9..671.3 | 599.7 | 124.4 | 80 | 1.0x | reference |
+| e2e_rust | retention | py | 1380.9 | 1196.8..1559.2 | 1374.6 | 604.7 | 476 | 4.9x | differs |
+| e2e_rust | retention | ts | 679.2 | 591.6..764.3 | 966.6 | 238.6 | 268 | 1.9x | differs |
+| e2e_rust | retention | rust | 1842.2 | 1683.1..2177.6 | 1837.9 | 1835.3 | 14 | 14.7x | differs |
+| e2e_rust | model_store | ref | 593.6 | 555.9..769.6 | 589.6 | 114.4 | 80 | 1.0x | reference |
+| e2e_rust | model_store | py | 1388.2 | 1274.7..1739.9 | 1379.4 | 609.6 | 477 | 5.3x | differs |
+| e2e_rust | model_store | ts | 722.6 | 643.1..951.5 | 1086.1 | 358.1 | 267 | 3.1x | differs |
+| e2e_rust | model_store | rust | 1176.9 | 916.6..1468.1 | 1171.2 | 1168.6 | 26 | 10.2x | differs |
+| e2e_rust | selfhost_lexer | ref | 731.4 | 694.4..871.1 | 725.6 | 250.4 | 82 | 1.0x | reference |
+| e2e_rust | selfhost_lexer | py | 3367.8 | 3093.5..3913.9 | 3356.2 | 2586.3 | 477 | 10.3x | differs |
+| e2e_rust | selfhost_lexer | ts | 1165.6 | 1081.0..1362.5 | 2164.1 | 1436.0 | 282 | 5.7x | differs |
+| e2e_rust | selfhost_lexer | rust | 110713.0 | 107834.0..138798.8 | 110625.6 | 110623.1 | 189 | 441.8x | differs |
