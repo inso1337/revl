@@ -1,0 +1,533 @@
+// Self-hosted unit cache keys, digests, entry records and the hit/miss
+// decision (issue #3429, wave 2 of the self-host rewrite, #84).
+//
+// The twin of src/revl/unit_cache.py for every part that is a function of
+// data: the entry key, its JSON spelling, the entry file name, the compiler
+// digest over a given list of package sources, the serialized entry record,
+// and the decision whether an entry read back is exactly one this compiler
+// would have written (a hit) or not (a miss, the unit is rebuilt).
+//
+// What stays on the host: reading and writing the directory (no symlink
+// following, the size cap read from fstat, the atomic rename), walking the
+// package for its sources, and the encoder over the Python parser's objects.
+// The reference stays until the reference wave; tests/test_selfhost_unit_cache.py
+// holds this file byte-equal to it.
+//
+// Strings carry no escapes in revl, so every quote, backslash and control
+// character is spelled through `str_char`.
+
+use "../stdlib/json.rvl" { json_try_parse }
+use "../stdlib/crypto.rvl" { sha256 }
+use "../stdlib/str.rvl" { str_char }
+use "../stdlib/list.rvl" { list_contains }
+use "../stdlib/value.rvl" {
+  value_field, value_float, value_int, value_keys, value_kind,
+  value_has_key, value_len, value_list, value_str, value_bool
+}
+
+// Bumped whenever the entry layout changes (unit_cache.FORMAT).
+pub fn unit_format() -> Int { return 1 }
+
+// The largest entry read back; a larger one is a miss.
+pub fn unit_max_entry_bytes() -> Int { return 64 * 1024 * 1024 }
+
+// ------------------------------------------------------------------ JSON text
+
+fn hex4(code: Int) -> Str {
+  let digits = "0123456789abcdef"
+  var out = ""
+  var n = code
+  var i = 0
+  while (i < 4) {
+    let d = n.mod(16)
+    out = digits.slice(d, d + 1) + out
+    n = n.div_floor(16)
+    i += 1
+  }
+  return out
+}
+
+fn esc_u(code: Int) -> Str { return str_char(92) + "u" + hex4(code) }
+
+// Python's `json.dumps` string spelling with `ensure_ascii=True`: quote and
+// backslash escaped, the five short escapes, every other code point outside
+// U+0020..U+007E as `\uXXXX` (a surrogate pair above U+FFFF).
+pub fn json_quote(s: Str) -> Str {
+  let bs = str_char(92)
+  let q = str_char(34)
+  var parts: List[Str] = [q]
+  var start = 0
+  var i = 0
+  let n = s.length()
+  while (i < n) {
+    let c = s.charCodeAt(i)
+    if (c < 32 || c > 126 || c == 34 || c == 92) {
+      if (start < i) { parts = parts.push(s.slice(start, i)) }
+      if (c == 34) { parts = parts.push(bs + q) }
+      else if (c == 92) { parts = parts.push(bs + bs) }
+      else if (c == 10) { parts = parts.push(bs + "n") }
+      else if (c == 13) { parts = parts.push(bs + "r") }
+      else if (c == 9) { parts = parts.push(bs + "t") }
+      else if (c == 8) { parts = parts.push(bs + "b") }
+      else if (c == 12) { parts = parts.push(bs + "f") }
+      else if (c > 65535) {
+        let v = c - 65536
+        parts = parts.push(esc_u(55296 + v.div_floor(1024)) + esc_u(56320 + v.mod(1024)))
+      } else { parts = parts.push(esc_u(c)) }
+      start = i + 1
+    }
+    i += 1
+  }
+  if (start < n) { parts = parts.push(s.slice(start, n)) }
+  parts = parts.push(q)
+  return parts.join("")
+}
+
+// A parsed JSON value written back compactly (`separators=(",", ":")`,
+// `ensure_ascii=True`), object members in their own order.
+pub fn json_compact(v: Any) -> Str {
+  let k = value_kind(v)
+  if (k == "str") { return json_quote(value_str(v)) }
+  if (k == "int") { return value_int(v).to_str() }
+  if (k == "float") { return value_float(v).to_str() }
+  if (k == "bool") { if (value_bool(v)) { return "true" } return "false" }
+  if (k == "list") {
+    var parts: List[Str] = []
+    for (item of value_list(v)) { parts = parts.push(json_compact(item)) }
+    return "[" + parts.join(",") + "]"
+  }
+  if (k == "record") {
+    var parts: List[Str] = []
+    for (name of value_keys(v)) {
+      parts = parts.push(json_quote(name) + ":" + json_compact(value_field(v, name)))
+    }
+    return "{" + parts.join(",") + "}"
+  }
+  return "null"
+}
+
+// ------------------------------------------------------------------ paths
+
+fn split_parts(p: Str) -> List[Str] {
+  var out: List[Str] = []
+  var start = 0
+  var i = 0
+  let n = p.length()
+  while (i <= n) {
+    if (i == n || p.charCodeAt(i) == 47) {
+      out = out.push(p.slice(start, i))
+      start = i + 1
+    }
+    i += 1
+  }
+  return out
+}
+
+// `posixpath.normpath`: no empty or `.` segment, `..` folded where it can be.
+// Two leading slashes stay two (POSIX leaves `//` implementation-defined).
+pub fn norm_path(p: Str) -> Str {
+  if (p == "") { return "." }
+  var initial = 0
+  if (p.startsWith("/")) {
+    initial = 1
+    if (p.startsWith("//") && !p.startsWith("///")) { initial = 2 }
+  }
+  var comps: List[Str] = []
+  for (comp of split_parts(p)) {
+    if (comp == "" || comp == ".") { continue }
+    let n = comps.length()
+    if (comp != ".." || (initial == 0 && n == 0) || (n > 0 && comps[n - 1] == "..")) {
+      comps = comps.push(comp)
+    } else if (n > 0) {
+      comps = comps.slice(0, n - 1)
+    }
+  }
+  var lead = ""
+  if (initial == 1) { lead = "/" }
+  if (initial == 2) { lead = "//" }
+  let out = lead + comps.join("/")
+  if (out == "") { return "." }
+  return out
+}
+
+// `posixpath.abspath` with the working directory given.
+pub fn abs_path(p: Str, cwd: Str) -> Str {
+  if (p.startsWith("/")) { return norm_path(p) }
+  return norm_path(cwd + "/" + p)
+}
+
+fn path_segments(p: Str) -> List[Str] {
+  var out: List[Str] = []
+  for (x of split_parts(p)) { if (x != "") { out = out.push(x) } }
+  return out
+}
+
+// `posixpath.relpath(path, start)` with the working directory given.
+pub fn rel_path(path: Str, start: Str, cwd: Str) -> Str {
+  let a = path_segments(abs_path(start, cwd))
+  let b = path_segments(abs_path(path, cwd))
+  var i = 0
+  while (i < a.length() && i < b.length() && a[i] == b[i]) { i += 1 }
+  var parts: List[Str] = []
+  var j = i
+  while (j < a.length()) { parts = parts.push(".."); j += 1 }
+  var k = i
+  while (k < b.length()) { parts = parts.push(b[k]); k += 1 }
+  if (parts.length() == 0) { return "." }
+  return parts.join("/")
+}
+
+// ------------------------------------------------------------------ keys
+
+pub type UnitKey = {
+  format: Int,
+  compiler: Str,
+  path: Str,
+  source: Str,
+  text_sha256: Str
+}
+
+// `unit_key(text, abs_path)`: everything the parse of `text` at `path`
+// depends on. `source` is the path relative to the invocation directory.
+pub fn unit_key(text: Str, path: Str, compiler: Str, cwd: Str) -> UnitKey {
+  return {
+    format: unit_format(),
+    compiler: compiler,
+    path: path,
+    source: rel_path(path, cwd, cwd),
+    text_sha256: sha256(text)
+  }
+}
+
+// `json.dumps(key, sort_keys=True)`: default separators, sorted members.
+pub fn unit_key_json(key: UnitKey) -> Str {
+  return "{" + json_quote("compiler") + ": " + json_quote(key.compiler)
+    + ", " + json_quote("format") + ": " + key.format.to_str()
+    + ", " + json_quote("path") + ": " + json_quote(key.path)
+    + ", " + json_quote("source") + ": " + json_quote(key.source)
+    + ", " + json_quote("text_sha256") + ": " + json_quote(key.text_sha256) + "}"
+}
+
+// The key as the entry record holds it: compact, in insertion order.
+pub fn unit_key_compact(key: UnitKey) -> Str {
+  return "{" + json_quote("format") + ":" + key.format.to_str()
+    + "," + json_quote("compiler") + ":" + json_quote(key.compiler)
+    + "," + json_quote("path") + ":" + json_quote(key.path)
+    + "," + json_quote("source") + ":" + json_quote(key.source)
+    + "," + json_quote("text_sha256") + ":" + json_quote(key.text_sha256) + "}"
+}
+
+// `_entry_name(key)`: the entry's file name in the cache directory.
+pub fn entry_name(key: UnitKey) -> Str {
+  return "parse-" + sha256(unit_key_json(key)) + ".json"
+}
+
+// The entry record `_write_entry` writes: the key and the encoded program,
+// given as the parsed JSON the encoder produced.
+pub fn entry_record(key: UnitKey, program: Any) -> Str {
+  return "{" + json_quote("key") + ":" + unit_key_compact(key)
+    + "," + json_quote("program") + ":" + json_compact(program) + "}"
+}
+
+// ------------------------------------------------------------------ digest
+
+pub type SourceFile = { path: Str, text: Str }
+
+// `compiler_digest()` over the given package sources (already in the walk's
+// order: sorted directories, sorted files, `.py` only): sha256 over the
+// format, the revl version, the Python version, then each file's path
+// relative to the package directory and its text, NUL-separated.
+pub fn compiler_digest(revl_version: Str, python_version: Str, package_dir: Str,
+                       files: List[SourceFile], cwd: Str) -> Str {
+  let nul = (0).to_char()
+  var parts: List[Str] = [
+    "format=" + unit_format().to_str() + nul + "revl=" + revl_version + nul
+      + "python=" + python_version + nul
+  ]
+  for (f of files) {
+    parts = parts.push(rel_path(f.path, package_dir, cwd) + nul)
+    parts = parts.push(f.text)
+    parts = parts.push(nul)
+  }
+  return sha256(parts.join(""))
+}
+
+// ------------------------------------------------------------------ decision
+
+// Python equality of a JSON value against an Int: `1 == 1.0 == True`.
+fn equals_int(v: Any, n: Int) -> Bool {
+  let k = value_kind(v)
+  if (k == "int") { return value_int(v) == n }
+  if (k == "float") { return value_float(v) == value_float(n) }
+  if (k == "bool") {
+    if (value_bool(v)) { return n == 1 }
+    return n == 0
+  }
+  return false
+}
+
+fn equals_str(v: Any, s: Str) -> Bool {
+  return value_kind(v) == "str" && value_str(v) == s
+}
+
+// `entry.get("key") == key`: the same five members, each equal.
+pub fn key_matches(found: Any, key: UnitKey) -> Bool {
+  if (value_kind(found) != "record") { return false }
+  let names = value_keys(found)
+  if (names.length() != 5) { return false }
+  for (name of ["format", "compiler", "path", "source", "text_sha256"]) {
+    if (!value_has_key(found, name)) { return false }
+  }
+  return equals_int(value_field(found, "format"), key.format)
+    && equals_str(value_field(found, "compiler"), key.compiler)
+    && equals_str(value_field(found, "path"), key.path)
+    && equals_str(value_field(found, "source"), key.source)
+    && equals_str(value_field(found, "text_sha256"), key.text_sha256)
+}
+
+fn one_member(v: Any) -> Str {
+  let names = value_keys(v)
+  if (names.length() != 1) { return "" }
+  return names[0]
+}
+
+// The structural walk of `_Decoder`, in its own order: every mutable object
+// (list, set, dict, node) is numbered when it is met, depth first, and a
+// reference may only name one already met. Answers the count of objects met
+// after `v`, or -1 when the decoder would refuse.
+fn walk(v: Any, count: Int, classes: Any) -> Int {
+  let k = value_kind(v)
+  if (k == "list") {
+    var c = count + 1
+    for (item of value_list(v)) {
+      c = walk(item, c, classes)
+      if (c < 0) { return -1 }
+    }
+    return c
+  }
+  if (k != "record") { return count }
+  let tag = one_member(v)
+  if (tag == "") { return -1 }
+  let body = value_field(v, tag)
+  if (tag == "n") { return walk_node(body, count, classes) }
+  if (tag == "r") {
+    if (value_kind(body) != "int") { return -1 }
+    let i = value_int(body)
+    if (i < 0 || i >= count) { return -1 }
+    return count
+  }
+  if (value_kind(body) != "list") { return -1 }
+  if (tag == "t" || tag == "f" || tag == "s") {
+    var c = count
+    if (tag == "s") { c = count + 1 }
+    for (item of value_list(body)) {
+      c = walk(item, c, classes)
+      if (c < 0) { return -1 }
+    }
+    return c
+  }
+  if (tag == "d") {
+    var c = count + 1
+    for (pair of value_list(body)) {
+      if (value_kind(pair) != "list" || value_len(pair) != 2) { return -1 }
+      let kv = value_list(pair)
+      c = walk(kv[0], c, classes)
+      if (c < 0) { return -1 }
+      c = walk(kv[1], c, classes)
+      if (c < 0) { return -1 }
+    }
+    return c
+  }
+  return -1
+}
+
+fn walk_node(body: Any, count: Int, classes: Any) -> Int {
+  if (value_kind(body) != "list" || value_len(body) != 2) { return -1 }
+  let pair = value_list(body)
+  let name = pair[0]
+  let attrs = pair[1]
+  if (value_kind(name) != "str" || !value_has_key(classes, value_str(name))) { return -1 }
+  if (value_kind(attrs) != "record") { return -1 }
+  var c = count + 1
+  for (attr of value_keys(attrs)) {
+    c = walk(value_field(attrs, attr), c, classes)
+    if (c < 0) { return -1 }
+  }
+  for (field of value_list(value_field(classes, value_str(name)))) {
+    if (!value_has_key(attrs, value_str(field))) { return -1 }
+  }
+  return c
+}
+
+// The object numbered `target` under `v` (the first one is `start`), as the
+// JSON that built it; null when `v` holds no such object. Answers the count
+// met so far in `count` when not found.
+type Found = { count: Int, found: Bool, value: Any }
+
+fn find_object(v: Any, count: Int, target: Int) -> Found {
+  let k = value_kind(v)
+  if (k == "list") {
+    if (count == target) { return { count: count + 1, found: true, value: v } }
+    var c = count + 1
+    for (item of value_list(v)) {
+      let r = find_object(item, c, target)
+      if (r.found) { return r }
+      c = r.count
+    }
+    return { count: c, found: false, value: v }
+  }
+  if (k != "record") { return { count: count, found: false, value: v } }
+  let tag = one_member(v)
+  let body = value_field(v, tag)
+  if (tag == "r") { return { count: count, found: false, value: v } }
+  var c = count
+  var items: List[Any] = []
+  if (tag == "n") {
+    if (count == target) { return { count: count + 1, found: true, value: v } }
+    c = count + 1
+    let attrs = value_list(body)[1]
+    for (attr of value_keys(attrs)) { items = items.push(value_field(attrs, attr)) }
+  } else if (tag == "d") {
+    if (count == target) { return { count: count + 1, found: true, value: v } }
+    c = count + 1
+    for (pair of value_list(body)) {
+      for (x of value_list(pair)) { items = items.push(x) }
+    }
+  } else {
+    if (tag == "s") {
+      if (count == target) { return { count: count + 1, found: true, value: v } }
+      c = count + 1
+    }
+    items = value_list(body)
+  }
+  for (item of items) {
+    let r = find_object(item, c, target)
+    if (r.found) { return r }
+    c = r.count
+  }
+  return { count: c, found: false, value: v }
+}
+
+fn resolve(root: Any, v: Any) -> Any {
+  if (value_kind(v) == "record" && one_member(v) == "r") {
+    return find_object(root, 0, value_int(value_field(v, "r"))).value
+  }
+  return v
+}
+
+// Whether the decoded value of `v` can be hashed (a frozenset or set member,
+// a dict key). Lists, sets, dicts and plain parser nodes cannot; a frozen
+// node hashes its declared fields; a reference to a frozen node is taken as
+// hashable.
+fn hashable(root: Any, v: Any, classes: Any, frozen: List[Str]) -> Bool {
+  let k = value_kind(v)
+  if (k == "list") { return false }
+  if (k != "record") { return true }
+  let tag = one_member(v)
+  let body = value_field(v, tag)
+  if (tag == "t") {
+    for (item of value_list(body)) {
+      if (!hashable(root, item, classes, frozen)) { return false }
+    }
+    return true
+  }
+  if (tag == "f") { return true }
+  if (tag == "s" || tag == "d") { return false }
+  if (tag == "n") {
+    let pair = value_list(body)
+    let name = value_str(pair[0])
+    if (!list_contains(frozen, name)) { return false }
+    let attrs = pair[1]
+    for (field of value_list(value_field(classes, name))) {
+      if (!hashable(root, value_field(attrs, value_str(field)), classes, frozen)) { return false }
+    }
+    return true
+  }
+  let target = resolve(root, v)
+  if (value_kind(target) == "list") { return false }
+  let ttag = one_member(target)
+  if (ttag == "n") { return list_contains(frozen, value_str(value_list(value_field(target, "n"))[0])) }
+  return false
+}
+
+// Every frozenset and set member and every dict key under `v` hashes.
+fn members_hash(root: Any, v: Any, classes: Any, frozen: List[Str]) -> Bool {
+  let k = value_kind(v)
+  if (k == "list") {
+    for (item of value_list(v)) {
+      if (!members_hash(root, item, classes, frozen)) { return false }
+    }
+    return true
+  }
+  if (k != "record") { return true }
+  let tag = one_member(v)
+  let body = value_field(v, tag)
+  if (tag == "r") { return true }
+  if (tag == "n") {
+    let attrs = value_list(body)[1]
+    for (attr of value_keys(attrs)) {
+      if (!members_hash(root, value_field(attrs, attr), classes, frozen)) { return false }
+    }
+    return true
+  }
+  if (tag == "d") {
+    for (pair of value_list(body)) {
+      let kv = value_list(pair)
+      if (!hashable(root, kv[0], classes, frozen)) { return false }
+      if (!members_hash(root, kv[0], classes, frozen)) { return false }
+      if (!members_hash(root, kv[1], classes, frozen)) { return false }
+    }
+    return true
+  }
+  for (item of value_list(body)) {
+    if ((tag == "f" || tag == "s") && !hashable(root, item, classes, frozen)) { return false }
+    if (!members_hash(root, item, classes, frozen)) { return false }
+  }
+  return true
+}
+
+// Python truthiness of a decoded attribute value.
+fn truthy(root: Any, v: Any) -> Bool {
+  let k = value_kind(v)
+  if (k == "str" || k == "list") { return value_len(v) > 0 }
+  if (k == "int") { return value_int(v) != 0 }
+  if (k == "float") { return value_float(v) != 0.0 }
+  if (k == "bool") { return value_bool(v) }
+  if (k != "record") { return false }
+  let tag = one_member(v)
+  if (tag == "n") { return true }
+  if (tag == "r") { return truthy(root, resolve(root, v)) }
+  return value_len(value_field(v, tag)) > 0
+}
+
+// The identity-keyed tables a written unit never carries.
+fn identity_tables() -> List[Str] { return ["decl_files", "fn_scopes", "fn_alias_scopes"] }
+
+// `_read_entry` as a decision: true when the entry text (of `size` bytes on
+// disk) decodes exactly under `key` into a freshly parsed program, so the
+// unit is read back; false for every miss. `classes` maps each parser node
+// class to its declared fields; `frozen` names the classes that hash.
+pub fn entry_hit(text: Str, size: Int, key: UnitKey, classes: Any, frozen: List[Str]) -> Bool {
+  if (size > unit_max_entry_bytes()) { return false }
+  return match json_try_parse(text) {
+    Ok(entry) => entry_decodes(entry, key, classes, frozen),
+    Err(_) => false
+  }
+}
+
+fn entry_decodes(entry: Any, key: UnitKey, classes: Any, frozen: List[Str]) -> Bool {
+  if (value_kind(entry) != "record" || !value_has_key(entry, "key")) { return false }
+  if (!key_matches(value_field(entry, "key"), key)) { return false }
+  if (!value_has_key(entry, "program")) { return false }
+  let program = value_field(entry, "program")
+  if (walk(program, 0, classes) < 0) { return false }
+  if (!members_hash(program, program, classes, frozen)) { return false }
+  if (value_kind(program) != "record" || one_member(program) != "n") { return false }
+  let pair = value_list(value_field(program, "n"))
+  if (value_str(pair[0]) != "Program") { return false }
+  let attrs = pair[1]
+  for (name of identity_tables()) {
+    if (truthy(program, value_field(attrs, name))) { return false }
+  }
+  return true
+}

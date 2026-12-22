@@ -297,6 +297,7 @@ SELFHOST_ORACLE_TESTS = {
               "tests/test_oracle_construct_reach.py"),
     "parser": ("tests/test_selfhost_parser.py",),
     "types": ("tests/test_selfhost_types.py",),
+    "unit_cache": ("tests/test_selfhost_unit_cache.py",),
 }
 
 # The item-429 line-coverage gate re-runs on ANY self-host source change (it
