@@ -210,6 +210,19 @@ def test_revl_act_calls_on_the_main_thread(tmp_path):
 
 
 @needs_cordis
+def test_revl_call_activates_calls_and_undoes_on_the_main_thread(tmp_path):
+    done = subprocess.run(
+        [sys.executable, "-m", "revl", "call", str(_source(tmp_path)),
+         "probe.where", "--quiet"],
+        cwd=str(tmp_path), env=_env(tmp_path), capture_output=True, text=True,
+        timeout=300)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout == '"call:main:MainThread"\n', done.stdout
+    assert _sink(tmp_path) == ["activation:main:MainThread",
+                               "call:main:MainThread", "undo:1"]
+
+
+@needs_cordis
 def test_serve_http_runs_a_routed_call_on_the_main_thread(tmp_path):
     process, port = _serve(tmp_path)
     try:

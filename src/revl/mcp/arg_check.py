@@ -249,3 +249,136 @@ def _payload_error(payload, case, types, path, seen) -> str | None:
     if not ptype or payload is _MISSING:
         return None
     return _type_error(payload, ptype, types, f"{path}.{case.get('name')}", seen)
+
+
+class CliArgError(ValueError):
+    """An argument given on a command line that cannot be the declared type,
+    or may not be given there at all (a secret). `param` names the parameter,
+    `secret` is true for the second case."""
+
+    def __init__(self, message: str, param: str | None = None, *,
+                 secret: bool = False) -> None:
+        super().__init__(message)
+        self.param = param
+        self.secret = secret
+
+
+_SCALAR_PARSERS = {"Int", "Float", "Bool", "Str", "Bytes"}
+
+
+def _is_secret(param, types=None) -> bool:
+    """Does a `Secret` reach this parameter anywhere in its type: the type
+    itself, or a record field, list or map element, `Opt`, variant payload or
+    type argument, through every declared type it names?"""
+    if not isinstance(param, dict):
+        return False
+    return bool(param.get("secret")) or reaches_secret(
+        str(param.get("type") or ""), types or {})
+
+
+def reaches_secret(type_name: str, types: dict, seen=None) -> bool:
+    """True when a value of `type_name` can hold a `Secret`.
+
+    A `Secret` is found in the type itself or in a type argument. Otherwise a
+    declared type is walked as declared, with its parameters left unbound: an
+    argument that holds no secret cannot put one there, so binding them would
+    add nothing, and a polymorphically recursive type (`Lst[T]` naming
+    `Lst[List[T]]`) would grow without end. `seen` holds the declared names
+    already walked, so every recursive type is walked once."""
+    if not type_name:
+        return False
+    seen = set() if seen is None else seen
+    head, targs = _parse_type(type_name)
+    if head == "Secret":
+        return True
+    if any(reaches_secret(a, types, seen) for a in targs):
+        return True
+    if head in seen:
+        return False
+    seen.add(head)
+    spec = types.get(head)
+    if not spec:
+        return False
+    if spec.get("kind") == "record":
+        return any(reaches_secret(t, types, seen)
+                   for t in (spec.get("fields") or {}).values())
+    if spec.get("kind") == "variant":
+        return any(reaches_secret(c.get("payload") or "", types, seen)
+                   for c in spec.get("cases") or [])
+    return False
+
+
+def _from_text(text: str, type_name: str | None, pname: str):
+    """`text` as a value of `type_name`: a scalar is parsed from its spelling,
+    an `Opt` of one takes `null` for none, and anything else is JSON."""
+    import json  # noqa: PLC0415
+
+    if not type_name or type_name in ("Str", "Bytes"):
+        return text
+    if type_name == "Int":
+        try:
+            return int(text, 10)
+        except ValueError:
+            raise CliArgError(f"{pname} expected Int", pname) from None
+    if type_name == "Float":
+        try:
+            return float(text)
+        except ValueError:
+            raise CliArgError(f"{pname} expected Float", pname) from None
+    if type_name == "Bool":
+        if text in ("true", "false"):
+            return text == "true"
+        raise CliArgError(f"{pname} expected Bool (true or false)", pname)
+    head, targs = _parse_type(type_name)
+    if head == "Opt" and targs and targs[0] in _SCALAR_PARSERS:
+        return None if text == "null" else _from_text(text, targs[0], pname)
+    try:
+        return json.loads(text)
+    except ValueError:
+        raise CliArgError(f"{pname} expected {type_name} written as JSON",
+                          pname) from None
+
+
+def parse_cli_args(params, positional, named=None, types=None) -> list:
+    """The values the text arguments of a command line give the declared
+    `params` (each a `{"name", "type"}` row): positional ones in order, then
+    `name=value` ones by name. Each text is parsed against its parameter's
+    type. A parameter whose type can hold a `Secret` (`types` are the IR's
+    declared types) is refused, since the command line is readable by every
+    process of the account. No message quotes the text of an argument. Raises `CliArgError`; a
+    parameter left unbound is not refused here (`args_error` names it)."""
+    rows = [p if isinstance(p, dict) else {"name": p} for p in (params or [])]
+    names = [r.get("name") for r in rows]
+    if len(positional) > len(rows):
+        raise CliArgError(f"takes {len(rows)} argument(s), got {len(positional)}")
+    bound: dict[int, str] = dict(enumerate(positional))
+    for item in named or []:
+        name, eq, text = item.partition("=")
+        if not eq:
+            raise CliArgError("--arg expects NAME=VALUE")
+        if name not in names:
+            # the given name is never printed: a mistyped `--arg` may be a
+            # value, and a value is never echoed
+            raise CliArgError(f"no such parameter (parameters: "
+                              f"{', '.join(map(str, names)) or 'none'})")
+        index = names.index(name)
+        if index in bound:
+            raise CliArgError(f"parameter {name} is given twice", name)
+        bound[index] = text
+    for index in bound:
+        if _is_secret(rows[index], types):
+            pname = names[index]
+            raise CliArgError(
+                f"parameter {pname} is or holds a secret, and a secret cannot be passed "
+                "on the command line; use `--args-json -` on stdin", pname,
+                secret=True)
+    out = []
+    for index in range(len(rows)):
+        if index not in bound:
+            break
+        out.append(_from_text(bound[index], rows[index].get("type"),
+                              names[index]))
+    if len(out) < len(bound):
+        missing = names[len(out)]
+        raise CliArgError(f"argument {missing} is missing", missing)
+    return out

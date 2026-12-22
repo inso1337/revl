@@ -218,6 +218,16 @@ OTHER_CODES = {
         "fix": "read the message: the tier names the construct it cannot lower; "
                "target a tier that carries it, or rewrite the construct",
     },
+    "UNKNOWN_OPERATION": {
+        "category": "entry",
+        "guarantee": "a one-shot call names an operation the composition "
+                     "serves, or nothing boots",
+        "meaning": "`revl call` named a key the composition does not provide, "
+                   "or an operation the key's service does not declare; it is "
+                   "refused before boot with exit status 2",
+        "fix": "call one of the keys and operations the message lists "
+               "(`revl run FILE` then `:keys` lists them too)",
+    },
     "HALTED": {
         "category": "gate",
         "guarantee": "a halted instance dispatches nothing",
