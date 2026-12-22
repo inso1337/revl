@@ -95,6 +95,9 @@
   "parser": [
    "tests/test_selfhost_parser.py"
   ],
+  "policy": [
+   "tests/test_selfhost_policy.py"
+  ],
   "py_text": [
    "tests/test_selfhost_py_text.py"
   ],
