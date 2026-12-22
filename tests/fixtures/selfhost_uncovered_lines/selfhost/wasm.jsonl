@@ -60,10 +60,6 @@
 
 ["function", "remaining-fallbacks-reject-unsupported-operators-types-integ", "bin_instr", 2, 2]
 
-["reason", "remaining-false-return-is-a-missing-declared-type", "Remaining false return is a missing declared type lookup; valid record allocations have a declaration or hit the separately deferred anonymous-record path."]
-
-["function", "remaining-false-return-is-a-missing-declared-type", "is_record_type", 1, 1]
-
 ["reason", "remaining-false-returns-handle-empty-bodies-if-without", "Remaining false returns handle empty bodies, if without else and nondiverging final statements. Only non-Unit result functions invoke this query; frontend return checking rejects such fall-through typed bodies."]
 
 ["function", "remaining-false-returns-handle-empty-bodies-if-without", "diverges", 3, 3]

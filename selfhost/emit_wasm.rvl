@@ -832,6 +832,39 @@ fn tagged_layout(rectypes: Any, ty: Str) -> List[TagCase] {
 
 fn is_tagged(rectypes: Any, ty: Str) -> Bool { return tagged_layout(rectypes, ty).length() > 0 }
 
+// `_check_type`: "" when `ty` lowers on this tier, else the marker that names
+// the type inside it that has no representation. The scalars, Str, Bytes and
+// Float lower; a List by its element; a record unless a field is function-typed
+// (only those fields are inspected, as in the reference); a tagged union by
+// each payload. A function type, `Any`, a Map and any other name do not. The
+// reference raises "is not lowerable" where it checks a parameter, a result, a
+// `match` result, a list element, a record field value and a cell payload, and
+// each of those sites emits this marker. An `Ok(..)`/`Err(..)` bound to an
+// annotated local is the case a frontend-valid program reaches: the local
+// takes the constructor's own type (`Result[Any, Any]`), not the annotation.
+fn type_refusal(rectypes: Any, ty: Str) -> Str {
+  var bad = `<<UNSUPPORTED-TYPE:${ty}>>`
+  if (ty == "" || ty == "Unit" || ty == "Int" || ty == "Int32" || ty == "Bool" || ty == "Str" || ty == "Bytes" || ty == "Float") {
+    bad = ""
+  } else if (ty.startsWith("(")) {
+    bad = "<<UNSUPPORTED-fn-type>>"
+  } else if (is_list_type(ty)) {
+    bad = type_refusal(rectypes, list_elem(ty))
+  } else if (is_record_type(rectypes, ty)) {
+    bad = ""
+    let fields = value_field(value_field(rectypes, ty), "fields")
+    for (fname of value_keys(fields)) {
+      bad = value_str(value_field(fields, fname)).startsWith("(") ? "<<UNSUPPORTED-fn-type>>" : bad
+    }
+  } else if (is_tagged(rectypes, ty)) {
+    bad = ""
+    for (c of tagged_layout(rectypes, ty)) {
+      bad = bad == "" ? type_refusal(rectypes, c.payload) : bad
+    }
+  }
+  return bad
+}
+
 // `_tag_of`: the discriminant of `case` — its index in the tag-ordered layout.
 fn tag_of(layout: List[TagCase], case: Str) -> Int {
   var i = 0
@@ -857,10 +890,12 @@ fn list_type_of(node: Any, s: Scope, expected: Str) -> Str {
   if (items.length() == 0) { return "" }
   // the element type is the first item's; every item is inferred, so a total
   // form in any of them is the refusal (`!infer:<method>`), not a List type
+  // ("all list elements must have the same type on this tier", which the
+  // frontend lets through for an Int beside an Int32)
   var elem = infer_val_ty(items[0], s)
   for (item of items) {
     let t = infer_val_ty(item, s)
-    elem = (t.startsWith("!infer:") && !elem.startsWith("!infer:")) ? t : elem
+    elem = elem.startsWith("!infer:") ? elem : (t.startsWith("!infer:") ? t : (t != elem ? "!infer:list-elements" : elem))
   }
   return elem.startsWith("!infer:") ? elem : "List[".concat(elem).concat("]")
 }
@@ -945,9 +980,11 @@ fn infer_val_ty(node: Any, s: Scope) -> Str {
   if (value_str(value_field(node, "widen")) == "Float") { return "Float" }
   let k = node_kind(node)
   if (k == "if") {
+    // a refusal inside either branch first (an empty list nothing pins is one),
+    // then "if branches must have the same type on this tier"
+    let refused = value_poison(node, s, "")
     let tt = infer_val_ty(value_field(node, "then"), s)
-    let et = infer_val_ty(value_field(node, "else"), s)
-    return (et.startsWith("!infer:") && !tt.startsWith("!infer:")) ? et : tt
+    return refused != "" ? refused : (tt != infer_val_ty(value_field(node, "else"), s) ? "!infer:if-branches" : tt)
   }
   // a match is typed by its first arm, inferred where the arm's payload binding
   // is bound (`_infer_type`'s match arm)
@@ -1036,6 +1073,8 @@ fn render_list(node: Any, s: Scope, expected: Str, depth: Int) -> WExpr {
   if (elem == "") {
     return { wat: "<<UNSUPPORTED-EMPTY-LIST-TYPE>>", ty: "" }
   }
+  let badElem = type_refusal(s.rectypes, elem)
+  if (badElem != "") { return { wat: badElem, ty: "" } }
   let items = value_list(value_field(node, "items"))
   let tmp = tmp_name(s.tmp, depth)
   let n = items.length()
@@ -1048,7 +1087,8 @@ fn render_list(node: Any, s: Scope, expected: Str, depth: Int) -> WExpr {
   for (it of items) {
     let ev = render_expr(it, scope_item(s, node, "items", i), elem, depth + 1)
     let addr = `(i32.add (local.get $${tmp}) (i32.const ${num_str(8 + 8 * i)}))`
-    lines = lines.push(slot_store(addr, ev.wat, ev.ty))
+    // "list element is void"
+    lines = lines.push((ev.ty == "" || ev.ty == "Unit") ? "<<UNSUPPORTED-VOID-ELEMENT>>".concat(ev.wat) : slot_store(addr, ev.wat, ev.ty))
     i = i + 1
   }
   lines = lines.push(`(local.get $${tmp})`)
@@ -1073,7 +1113,9 @@ fn render_record(node: Any, s: Scope, expected: Str, depth: Int) -> WExpr {
     let ev = render_expr(rec_lit_value(node, fname), scope_rec_field(s, node, fname), ftype, depth + 1)
     var addr = `(local.get $${tmp})`
     if (i > 0) { addr = `(i32.add (local.get $${tmp}) (i32.const ${num_str(8 * i)}))` }
-    lines = lines.push(slot_store(addr, ev.wat, ev.ty))
+    // "record field .. is void", then `_check_type` on the value
+    let badField = (ev.ty == "" || ev.ty == "Unit") ? `<<UNSUPPORTED-VOID-FIELD:${fname}>>` : type_refusal(s.rectypes, ev.ty)
+    lines = lines.push(badField != "" ? badField.concat(ev.wat) : slot_store(addr, ev.wat, ev.ty))
     i = i + 1
   }
   lines = lines.push(`(local.get $${tmp})`)
@@ -1107,6 +1149,10 @@ fn record_poison(node: Any, s: Scope, expected: Str) -> Str {
 fn value_poison(node: Any, s: Scope, expected: Str) -> Str {
   let k = node_kind(node)
   if (k == "adt" || (k == "list" && is_list_type(expected))) { return "" }
+  // `_list_type`: an empty list no expected type and no annotation pins
+  if (k == "list" && value_list(value_field(node, "items")).length() == 0 && !is_list_type(value_str(value_field(node, "expected")))) {
+    return "!infer:empty-list"
+  }
   if (k == "record") { return record_poison(node, s, expected) }
   if (k == "if") {
     let p = value_poison(value_field(node, "then"), s, expected)
@@ -1174,7 +1220,9 @@ fn render_record_update(node: Any, s: Scope, expected: Str, depth: Int) -> WExpr
     }
     var addr = `(local.get $${tmp})`
     if (pos > 0) { addr = `(i32.add (local.get $${tmp}) (i32.const ${num_str(8 * pos)}))` }
-    lines = lines.push(slot_store(addr, ev.wat, ev.ty))
+    // "record field .. is void", then `_check_type` on the value
+    let badField = (ev.ty == "" || ev.ty == "Unit") ? `<<UNSUPPORTED-VOID-FIELD:${fname}>>` : type_refusal(s.rectypes, ev.ty)
+    lines = lines.push(badField != "" ? badField.concat(ev.wat) : slot_store(addr, ev.wat, ev.ty))
     i = i + 1
   }
   lines = lines.push(`(local.get $${tmp})`)
@@ -1495,18 +1543,29 @@ fn render_bin(node: Any, s: Scope, depth: Int) -> WExpr {
       (i32.const 0)
       (i32.${cmp_suffix(op)})`, ty: "Bool" }
   }
-  if ((is_cmp(op) || op == "+" || op == "-" || op == "*" || op == "/" || op == "%") &&
-      (op == "/" || node_operands(node) == "Float" || lty == "Float" || rty == "Float")) {
+  // The operand types the reference lowers, and refuses by name otherwise
+  // ("relational operator .. is only lowerable for", "equality on this tier is
+  // lowerable for", "cannot compare", "arithmetic operator .. is only lowerable
+  // for", "logical operator .. is only lowerable for"): a Float site takes
+  // numeric operands; ordering and arithmetic take two Ints or two Int32s;
+  // `&&`/`||` two Bools; equality two Ints, two Int32s or two Bools. The frontend
+  // accepts equality over records, lists and variants, a Str ordered against a
+  // number and an Int ordered against an Int32, so these are reachable.
+  let rel = op == "<" || op == ">" || op == "<=" || op == ">="
+  let arith = op == "+" || op == "-" || op == "*" || op == "/" || op == "%"
+  let floatSite = (is_cmp(op) || arith) && (op == "/" || node_operands(node) == "Float" || lty == "Float" || rty == "Float")
+  let sameInt = lty == rty && (lty == "Int" || lty == "Int32")
+  let numeric = (lty == "Int" || lty == "Int32" || lty == "Float") && (rty == "Int" || rty == "Int32" || rty == "Float")
+  let lowers = floatSite ? numeric : ((rel || arith) ? sameInt : (is_bool_op(op) ? (lty == "Bool" && rty == "Bool") : (is_cmp(op) ? (sameInt || (lty == "Bool" && rty == "Bool")) : true)))
+  if (!lowers) {
+    return { wat: `<<UNSUPPORTED-${rel ? "RELATIONAL" : (is_cmp(op) ? "EQUALITY" : "OPERANDS")}:${lty}:${rty}>>`, ty: "" }
+  }
+  if (floatSite) {
     let left = to_f64(render_expr(ln, scope_at(s, node, "left"), "", depth))
     let right = to_f64(render_expr(rn, scope_at(s, node, "right"), "", depth))
     return { wat: `${left.wat}
       ${right.wat}
       (${float_instr(op)})`, ty: is_cmp(op) ? "Bool" : "Float" }
-  }
-  // a Str ordered against anything but a Str has no lowering (the reference:
-  // "relational operator .. is only lowerable for Int/Int32/Float/Str")
-  if ((lty == "Str" || rty == "Str") && (op == "<" || op == ">" || op == "<=" || op == ">=")) {
-    return { wat: `<<UNSUPPORTED-RELATIONAL:${lty}:${rty}>>`, ty: "" }
   }
   if (is_bool_op(op) && !trap_free_operand(rn, s)) {
     // item 458. `&&`/`||` SHORT-CIRCUIT: the right operand runs only when the
@@ -1551,7 +1610,9 @@ fn render_bin(node: Any, s: Scope, depth: Int) -> WExpr {
   if (is_comparison(op)) { result_ty = "Bool" }
   let folded = fold_const(op, opnd, left.wat, right.wat)
   if (folded != "") { return { wat: folded, ty: result_ty } }
-  let wat = `${left.wat}
+  // no single instruction for `op` at this width (a bitwise operator over Int,
+  // `%` over Int32): the reference's "is not lowerable over"
+  let wat = instr == "" ? `<<UNSUPPORTED-OPERANDS:${lty}:${rty}>>` : `${left.wat}
       ${right.wat}
       (${instr})`
   return { wat: wat, ty: result_ty }
@@ -1561,6 +1622,8 @@ fn render_un(node: Any, s: Scope, depth: Int) -> WExpr {
   let op = node_op(node)
   // a `!` operand is expected Bool, so a `match` under it infers nothing
   let operand = render_expr(value_field(node, "operand"), scope_at(s, node, "operand"), op == "!" ? "Bool" : "", depth)
+  // "void operand in unary expression"
+  if (operand.ty == "" || operand.ty == "Unit") { return { wat: "<<UNSUPPORTED-VOID-OPERAND>>".concat(operand.wat), ty: "" } }
   if (op == "!") {
     return { wat: `${operand.wat}
       (i32.eqz)`, ty: "Bool" }
@@ -1597,6 +1660,11 @@ fn render_field(node: Any, s: Scope, depth: Int) -> WExpr {
   let fields = value_field(value_field(s.rectypes, tty), "fields")
   let fname = value_str(value_field(node, "name"))
   let field_ty = value_str(value_field(fields, fname))
+  // "field access on non-record type" / "has no field": the frontend lets a
+  // field be read off a `Result`, and the reference refuses it here
+  if (!is_record_type(s.rectypes, tty) || field_ty == "" || field_ty == "Unit") {
+    return { wat: `<<UNSUPPORTED-FIELD:${tty}.${fname}>>`, ty: "" }
+  }
   let target = render_expr(value_field(node, "target"), scope_at(s, node, "target"), tty, depth)
   var pos = 0
   var i = 0
@@ -1836,7 +1904,8 @@ fn tagged_cell(ty: Str, case: Str, wat: Str, wty: Str, s: Scope, depth: Int) -> 
   ]
   let addr = `(i32.add (local.get $${tmp}) (i32.const 8))`
   if (wat != "") {
-    lines = lines.push(slot_store(addr, wat, wty))
+    let badPayload = type_refusal(s.rectypes, wty)
+    lines = lines.push(badPayload != "" ? badPayload : slot_store(addr, wat, wty))
   } else {
     lines = lines.push(`(i64.store ${addr} (i64.const 0))`)
   }
@@ -1878,7 +1947,9 @@ fn render_direct_call(node: Any, s: Scope, depth: Int) -> WExpr {
   var parts = []
   var i = 0
   while (i < args.length()) {
-    parts = parts.push(render_expr(args[i], scope_item(s, node, "args", i), value_str(value_field(params[i], "type")), depth).wat)
+    // "void expression used as an argument"
+    let av = render_expr(args[i], scope_item(s, node, "args", i), value_str(value_field(params[i], "type")), depth)
+    parts = parts.push((av.ty == "" || av.ty == "Unit") ? `<<UNSUPPORTED-VOID-ARGUMENT:${name}>>${newline()}      ${av.wat}` : av.wat)
     i = i + 1
   }
   // A user `fn` is `$fn.<name>` (issue #1756): a revl name has no `.`, and none
@@ -2012,6 +2083,9 @@ fn render_match(node: Any, s: Scope, expected: Str, depth: Int) -> WExpr {
   // no expected type: the result type is inferred from the first arm, and a
   // total form there is the reference's refusal (see `lowering_poison`)
   if (rty.startsWith("!infer:")) { return { wat: `<<UNSUPPORTED-BUILTIN-TYPE:${rty.slice(7, rty.length())}>>`, ty: "" } }
+  // `_check_type(result_ty, "match result")`
+  let badResult = type_refusal(s.rectypes, rty)
+  if (badResult != "") { return { wat: badResult, ty: "" } }
   let nl = newline()
   var chain = "(unreachable)"
   var i = arms.length() - 1
@@ -2210,7 +2284,10 @@ fn emit_stmt(node: Any, s: Scope, widths: Map[Str, Str], rty: Str, loopc: Int,
     // list/record literal (the reference passes `value_ty` as `expected`).
     let value = render_expr(valnode, scope_at(s, node, "value"), value_ty, 0)
     let nw = width_set(widths, `l_${name}`, wty(value_ty))
-    var out = [value.wat, `(local.set $l_${name})`]
+    // "cannot bind a void expression": a value with no type here is a call to a
+    // function with no result (alone, or as an `if`/`match` result), or a
+    // literal this port could not type; neither is bound without a name
+    var out = [(value.ty == "" || value.ty == "Unit") ? `<<UNSUPPORTED-BIND-TYPE:${name}>>${newline()}      ${value.wat}` : value.wat, `(local.set $l_${name})`]
     let ns = scope_bind(s, name, `(local.get $l_${name})`, value_ty)
     return { lines: out, scope: ns, widths: nw, loop: loopc, brk: brkc }
   }
@@ -2465,7 +2542,8 @@ fn emit_function(fnode: Any, strs: Map[Str, Str], rectypes: Any, functions: List
     // `<<UNSUPPORTED-fn-type>>` marker. `.map`/`.filter`/`.reduce` reach here through
     // their `list_map`/`list_filter`/`list_reduce` function-value parameters.
     if (ptype != "Unit") {
-      let pw = ptype.startsWith("(") ? "<<UNSUPPORTED-fn-type>>" : wty(ptype)
+      let pbad = type_refusal(rectypes, ptype)
+      let pw = pbad != "" ? pbad : wty(ptype)
       sig = sig.push(`(param $p_${pname} ${pw})`)
     }
     slots = slots.set(pname, `(local.get $p_${pname})`)
@@ -2473,7 +2551,8 @@ fn emit_function(fnode: Any, strs: Map[Str, Str], rectypes: Any, functions: List
   }
   let return_ty = value_str(value_field(fnode, "returns"))
   if (return_ty != "Unit" && return_ty != "") {
-    let rw = return_ty.startsWith("(") ? "<<UNSUPPORTED-fn-type>>" : wty(return_ty)
+    let rbad = type_refusal(rectypes, return_ty)
+    let rw = rbad != "" ? rbad : wty(return_ty)
     sig = sig.push(`(result ${rw})`)
   }
 
@@ -3926,6 +4005,12 @@ fn deferred_test_markers(ir: Any) -> List[Str] {
 
 pub fn emit_wasm_src(ir: Any) -> Str {
   let functions = value_list(value_field(ir, "functions"))
+  // `_emit_v1` / `_emit_v3`: a document with nothing to lower is refused ("IR
+  // document has no components"). A v3 document needs a component, a type, a
+  // function, an extern or a test; an older one needs a component.
+  let lowerable = value_list(value_field(ir, "components")).length() + (value_int(value_field(ir, "ir_version")) != 3 ? 0 :
+    functions.length() + value_keys(value_field(ir, "types")).length() + value_list(value_field(ir, "externs")).length() + value_list(value_field(ir, "tests")).length())
+  if (lowerable == 0) { return `<<UNSUPPORTED-EMPTY-DOCUMENT>>${newline()}` }
   // Issue #1756: a `fn` is exported under its own name, and this module always
   // exports its `memory`, so a `fn memory` would export one name twice. The
   // reference refuses that by name (`refuse_duplicate_exports`); the port names

@@ -528,6 +528,29 @@ def test_reader_and_total_division_refusals_are_named(emitted, reference, name, 
     assert "(func $list_index_" not in got and "(func $str_cmp" not in got
 
 
+def _fixture_functions(name):
+    path = ROOT / "tests" / "fixtures" / "emit_wasm_refusals" / name
+    return path.read_text(encoding="utf-8").split("\nfn ")[1:]
+
+
+def _refused_sites(emitted, name, tmp_path):
+    """A refusal fixture with one refused site per function. The reference
+    stops at the first function; the port lowers every one. Yields each
+    function's name, the port's block for it, and the function alone in a
+    document (with the fixture's types), which is what the reference is asked."""
+    path = ROOT / "tests" / "fixtures" / "emit_wasm_refusals" / name
+    source = path.read_text(encoding="utf-8")
+    got = emitted["emit_wasm_src"](compile_files([str(path)]))
+    blocks = {b.split(" ", 1)[0]: b for b in got.split("  (func $fn.")[1:]}
+    head, *functions = source.split("\nfn ")
+    assert sorted(blocks) == sorted(body.split("(", 1)[0] for body in functions)
+    for body in functions:
+        fn_name = body.split("(", 1)[0]
+        alone = tmp_path / f"{fn_name}.rvl"
+        alone.write_text(head + "\nfn " + body, encoding="utf-8")
+        yield fn_name, blocks[fn_name], alone
+
+
 @pytest.mark.parametrize("name, sites", [
     ("total_form_record_field.rvl", {
         "direct": "checked_div_trunc", "payload": "checked_div_floor",
@@ -541,26 +564,117 @@ def test_reader_and_total_division_refusals_are_named(emitted, reference, name, 
         "bare_some": "checked_mul", "first_arm": "checked_mod"}),
 ])
 def test_every_inferred_total_form_site_is_named(emitted, reference, tmp_path, name, sites):
-    """The reference stops at the first function of a refusal fixture; the port
-    lowers every function. Each function is one refused site: alone in a
-    document the reference refuses it by the method's name, and in the fixture
-    the port names that method in that function's body."""
-    path = ROOT / "tests" / "fixtures" / "emit_wasm_refusals" / name
-    source = path.read_text(encoding="utf-8")
-    got = emitted["emit_wasm_src"](compile_files([str(path)]))
-    blocks = {b.split(" ", 1)[0]: b for b in got.split("  (func $fn.")[1:]}
-    assert sorted(blocks) == sorted(sites)
-    head, *functions = source.split("\nfn ")
-    assert len(functions) == len(sites)
-    for body in functions:
-        fn_name = body.split("(", 1)[0]
+    """Each function is one refused site: alone in a document the reference
+    refuses it by the method's name, and in the fixture the port names that
+    method in that function's body."""
+    seen = []
+    for fn_name, block, alone in _refused_sites(emitted, name, tmp_path):
         method = sites[fn_name]
-        assert f"<<UNSUPPORTED-BUILTIN-TYPE:{method}>>" in blocks[fn_name], fn_name
-        alone = tmp_path / f"{fn_name}.rvl"
-        alone.write_text(head + "\nfn " + body, encoding="utf-8")
+        assert f"<<UNSUPPORTED-BUILTIN-TYPE:{method}>>" in block, fn_name
         with pytest.raises(reference.EmitError,
                            match=f"unsupported builtin method '{method}'"):
             reference.emit(compile_files([str(alone)]))
+        seen.append(fn_name)
+    assert sorted(seen) == sorted(sites)
+
+
+NOT_LOWERABLE = ".*is not lowerable"
+ANY = "<<UNSUPPORTED-TYPE:Any>>"
+EQUALITY = "equality on this tier is lowerable for Int, Int32, Bool, Float, and Str"
+EMPTY_LIST = "an untyped empty list literal needs an expected List type"
+
+
+@pytest.mark.parametrize("name, sites", [
+    # `_check_type`: a parameter, a result, a `match` result, a list element, a
+    # record field value and a cell payload. The first five functions need
+    # nothing unusual: a local annotated `Result[Int, Str]` and bound to
+    # `Ok(..)` carries the constructor's `Result[Any, Any]`.
+    ("unlowerable_type_sites.rvl", {
+        "assigned_match": ("match result: payload of 'Result\\[Any, Any\\]'" + NOT_LOWERABLE, ANY),
+        "listed": ("list element: payload of 'Result\\[Any, Any\\]'" + NOT_LOWERABLE, ANY),
+        "field_value": ("field 'q': payload of 'Result\\[Any, Any\\]'" + NOT_LOWERABLE, ANY),
+        "updated_field": ("field 'q': payload of 'Result\\[Any, Any\\]'" + NOT_LOWERABLE, ANY),
+        "payload": ("payload of 'Opt\\[Result\\[Any, Any\\]\\]' case 'Some'" + NOT_LOWERABLE, ANY),
+        "any_param": ("parameter x: type 'Any'" + NOT_LOWERABLE, ANY),
+        "any_result": ("return: payload of 'Opt\\[Any\\]'" + NOT_LOWERABLE, ANY),
+        "map_element": ("parameter xs: list element: type 'Map\\[Str, Int\\]'" + NOT_LOWERABLE,
+                        "<<UNSUPPORTED-TYPE:Map[Str, Int]>>"),
+        "fn_field": ("parameter h: field 'run' of 'Hook': a declared function type" + NOT_LOWERABLE,
+                     "<<UNSUPPORTED-fn-type>>"),
+        "fn_param": ("parameter step: a declared function type" + NOT_LOWERABLE,
+                     "<<UNSUPPORTED-fn-type>>"),
+    }),
+    # `_bin_expr`: operand types with no instruction on this tier.
+    ("operand_type_sites.rvl", {
+        "record_equality": (EQUALITY, "<<UNSUPPORTED-EQUALITY:Point:Point>>"),
+        "list_equality": (EQUALITY, "<<UNSUPPORTED-EQUALITY:List[Int]:List[Int]>>"),
+        "opt_equality": (EQUALITY, "<<UNSUPPORTED-EQUALITY:Opt[Int]:"),
+        "variant_inequality": (EQUALITY, "<<UNSUPPORTED-EQUALITY:Shape:Shape>>"),
+        "mixed_width_order": ("relational operator '<' is only lowerable for Int/Int32/Float/Str",
+                              "<<UNSUPPORTED-RELATIONAL:Int:Int32>>"),
+    }),
+    # `_list_type` under `_infer_type`: a literal whose type has to be inferred.
+    ("inferred_literal_sites.rvl", {
+        "empty_field": (EMPTY_LIST, "<<UNSUPPORTED-BUILTIN-TYPE:empty-list>>"),
+        "empty_branch": (EMPTY_LIST, "<<UNSUPPORTED-BUILTIN-TYPE:empty-list>>"),
+        "mixed_items": ("all list elements must have the same type on this tier",
+                        "<<UNSUPPORTED-BUILTIN-TYPE:list-elements>>"),
+        "branch_types": ("if branches must have the same type on this tier",
+                         "<<UNSUPPORTED-BUILTIN-TYPE:if-branches>>"),
+    }),
+    # A call to a function with no result, used as a value. `note` and `take`
+    # are the helpers the sites call, and lower.
+    ("void_value_sites.rvl", {
+        "note": None, "take": None,
+        "bound": ("cannot bind a void expression", "<<UNSUPPORTED-BIND-TYPE:u>>"),
+        "bound_match": ("cannot bind a void expression", "<<UNSUPPORTED-BIND-TYPE:u>>"),
+        "argument": ("void expression used as an argument", "<<UNSUPPORTED-VOID-ARGUMENT:take>>"),
+        "field": ("record field 'x' (is void|has void type)", "<<UNSUPPORTED-VOID-FIELD:x>>"),
+        "updated": ("record field 'x' is void", "<<UNSUPPORTED-VOID-FIELD:x>>"),
+        "element": ("list element is void", "<<UNSUPPORTED-VOID-ELEMENT>>"),
+        "negated": ("void operand in unary expression", "<<UNSUPPORTED-VOID-OPERAND>>"),
+    }),
+])
+def test_every_refused_site_is_named(emitted, reference, tmp_path, name, sites):
+    """Programs the frontend accepts, the reference refuses, and the port
+    emitted as a module with no marker. Each function is one such site: alone
+    in a document the reference refuses it with the stated reason, and in the
+    fixture the port names it in that function's block."""
+    helpers = "".join(f"\nfn {body}" for body in _fixture_functions(name)
+                      if sites[body.split("(", 1)[0]] is None)
+    seen = []
+    for fn_name, block, alone in _refused_sites(emitted, name, tmp_path):
+        seen.append(fn_name)
+        if sites[fn_name] is None:
+            assert "<<UNSUPPORTED" not in block, fn_name
+            continue
+        reason, marker = sites[fn_name]
+        assert marker in block, fn_name
+        alone.write_text(alone.read_text(encoding="utf-8") + helpers, encoding="utf-8")
+        with pytest.raises(reference.EmitError, match=reason):
+            reference.emit(compile_files([str(alone)]))
+    assert sorted(seen) == sorted(sites)
+
+
+def test_a_document_with_nothing_to_lower_is_named(emitted, reference):
+    """A service declaration and no component: the reference refuses the
+    document; the port answered with an empty module."""
+    ir = compile_files([str(ROOT / "tests" / "fixtures" / "emit_wasm_refusals"
+                            / "no_components.rvl")])
+    with pytest.raises(reference.EmitError, match="IR document has no components"):
+        reference.emit(ir)
+    assert emitted["emit_wasm_src"](ir) == "<<UNSUPPORTED-EMPTY-DOCUMENT>>\n"
+
+
+def test_a_field_read_on_a_result_is_named(emitted, reference):
+    """The frontend accepts `r.n` on a `Result`; the reference refuses it and
+    the port emitted a slot read. It is named now."""
+    ir = compile_files([str(ROOT / "tests" / "fixtures" / "emit_wasm_refusals"
+                            / "field_read_on_result.rvl")])
+    with pytest.raises(reference.EmitError,
+                       match="field access on non-record type 'Result\\[Int, Str\\]'"):
+        reference.emit(ir)
+    assert "<<UNSUPPORTED-FIELD:Result[Int, Str].n>>" in emitted["emit_wasm_src"](ir)
 
 
 def test_an_inferred_total_division_is_named(emitted, reference, tmp_path):

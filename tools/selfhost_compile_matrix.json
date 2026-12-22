@@ -480,15 +480,15 @@
   "emit_wasm.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 220979
+    "bytes": 226405
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 207085
+    "bytes": 211732
    },
    "rust": {
     "kind": "ok",
-    "bytes": 222162
+    "bytes": 227362
    },
    "java": {
     "kind": "refused",
