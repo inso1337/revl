@@ -112,6 +112,21 @@ def _damaged(blob: str) -> dict[str, str]:
         "filename", {"f": [json.loads(json.dumps(e["program"]))]}))
     edit("bad pair", lambda e: e["program"]["n"][1].__setitem__(
         "filename", {"d": [[1]]}))
+    # record_provenance runs on every decoded program; a raise there is a miss
+    edit("decl_files null", lambda e: e["program"]["n"][1].__setitem__("decl_files", None))
+    edit("decl_files list", lambda e: e["program"]["n"][1].__setitem__("decl_files", []))
+    edit("components int", lambda e: e["program"]["n"][1].__setitem__("components", 5))
+    edit("components of int", lambda e: e["program"]["n"][1].__setitem__("components", [1]))
+    edit("fn_decls of str", lambda e: e["program"]["n"][1].__setitem__("fn_decls", ["x"]))
+    # a frozen node whose field does not hash, met again by reference in a
+    # frozenset: the Program is object 0, `filename` (its first attribute)
+    # the list numbered 1, the node 2
+    assert next(iter(entry["program"]["n"][1])) == "filename"
+    derivation = {"n": ["Derivation", {"kind": "a", "source": "b", "line": [1]}]}
+    edit("frozen node by reference", lambda e: e["program"]["n"][1].__setitem__(
+        "filename", [derivation, {"f": [{"r": 2}]}]))
+    edit("frozen node inline", lambda e: e["program"]["n"][1].__setitem__(
+        "filename", {"f": [derivation]}))
     del entry
     return out
 
@@ -173,6 +188,26 @@ def test_a_written_entry_is_a_hit(emitted, tmp_path, monkeypatch):
     assert emitted["entry_hit"](blob, len(blob.encode()), got, CLASSES, FROZEN)
     too_big = unit_cache.MAX_ENTRY_BYTES + 1
     assert not emitted["entry_hit"](blob, too_big, got, CLASSES, FROZEN)
+
+
+def test_a_nesting_past_the_depth_cap_is_a_port_only_miss(emitted, tmp_path, monkeypatch):
+    """Past the port's depth cap the decision is a miss (the unit is rebuilt)
+    where the reference, under its raised recursion limit, reads it back. A
+    miss costs a parse; a hit would risk a stale unit, so the port never
+    answers one it cannot vouch for."""
+    monkeypatch.chdir(ROOT)
+    unit = ROOT / "examples" / sorted(p.name for p in (ROOT / "examples").glob("*.rvl"))[0]
+    text = unit.read_text(encoding="utf-8")
+    key = unit_cache.unit_key(text, str(unit))
+    got = emitted["unit_key"](text, str(unit), unit_cache.compiler_digest(), os.getcwd())
+    program = unit_cache._Encoder().value(revl_parser.Parser(text, str(unit)).parse())
+    deep: object = 1
+    for _ in range(2000):
+        deep = [deep]
+    program["n"][1]["filename"] = deep
+    blob = json.dumps({"key": key, "program": program}, separators=(",", ":"))
+    assert _reference_hit(tmp_path, blob, key)
+    assert emitted["entry_hit"](blob, len(blob.encode()), got, CLASSES, FROZEN) is False
 
 
 def test_the_compiler_digest_matches_over_the_package(emitted):

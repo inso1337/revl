@@ -291,16 +291,22 @@ fn one_member(v: Any) -> Str {
   return names[0]
 }
 
+// How deep the port follows nested JSON. The reference decoder runs with a
+// raised recursion limit; past this depth the port answers a miss (the unit
+// is rebuilt), never a hit.
+fn max_depth() -> Int { return 400 }
+
 // The structural walk of `_Decoder`, in its own order: every mutable object
 // (list, set, dict, node) is numbered when it is met, depth first, and a
 // reference may only name one already met. Answers the count of objects met
-// after `v`, or -1 when the decoder would refuse.
-fn walk(v: Any, count: Int, classes: Any) -> Int {
+// after `v`, or -1 when the decoder would refuse (or the depth cap is hit).
+fn walk(v: Any, count: Int, classes: Any, depth: Int) -> Int {
+  if (depth > max_depth()) { return -1 }
   let k = value_kind(v)
   if (k == "list") {
     var c = count + 1
     for (item of value_list(v)) {
-      c = walk(item, c, classes)
+      c = walk(item, c, classes, depth + 1)
       if (c < 0) { return -1 }
     }
     return c
@@ -309,7 +315,7 @@ fn walk(v: Any, count: Int, classes: Any) -> Int {
   let tag = one_member(v)
   if (tag == "") { return -1 }
   let body = value_field(v, tag)
-  if (tag == "n") { return walk_node(body, count, classes) }
+  if (tag == "n") { return walk_node(body, count, classes, depth) }
   if (tag == "r") {
     if (value_kind(body) != "int") { return -1 }
     let i = value_int(body)
@@ -321,7 +327,7 @@ fn walk(v: Any, count: Int, classes: Any) -> Int {
     var c = count
     if (tag == "s") { c = count + 1 }
     for (item of value_list(body)) {
-      c = walk(item, c, classes)
+      c = walk(item, c, classes, depth + 1)
       if (c < 0) { return -1 }
     }
     return c
@@ -331,9 +337,9 @@ fn walk(v: Any, count: Int, classes: Any) -> Int {
     for (pair of value_list(body)) {
       if (value_kind(pair) != "list" || value_len(pair) != 2) { return -1 }
       let kv = value_list(pair)
-      c = walk(kv[0], c, classes)
+      c = walk(kv[0], c, classes, depth + 1)
       if (c < 0) { return -1 }
-      c = walk(kv[1], c, classes)
+      c = walk(kv[1], c, classes, depth + 1)
       if (c < 0) { return -1 }
     }
     return c
@@ -341,7 +347,7 @@ fn walk(v: Any, count: Int, classes: Any) -> Int {
   return -1
 }
 
-fn walk_node(body: Any, count: Int, classes: Any) -> Int {
+fn walk_node(body: Any, count: Int, classes: Any, depth: Int) -> Int {
   if (value_kind(body) != "list" || value_len(body) != 2) { return -1 }
   let pair = value_list(body)
   let name = pair[0]
@@ -350,7 +356,7 @@ fn walk_node(body: Any, count: Int, classes: Any) -> Int {
   if (value_kind(attrs) != "record") { return -1 }
   var c = count + 1
   for (attr of value_keys(attrs)) {
-    c = walk(value_field(attrs, attr), c, classes)
+    c = walk(value_field(attrs, attr), c, classes, depth + 1)
     if (c < 0) { return -1 }
   }
   for (field of value_list(value_field(classes, value_str(name)))) {
@@ -359,19 +365,20 @@ fn walk_node(body: Any, count: Int, classes: Any) -> Int {
   return c
 }
 
-// The object numbered `target` under `v` (the first one is `start`), as the
-// JSON that built it; null when `v` holds no such object. Answers the count
-// met so far in `count` when not found.
+// The object numbered `target` under `v` (the first one is `count`), as the
+// JSON that built it. `found` is false when `v` holds no such object or the
+// depth cap is hit; `count` is the count met so far.
 type Found = { count: Int, found: Bool, value: Any }
 
-fn find_object(v: Any, count: Int, target: Int) -> Found {
+fn find_object(v: Any, count: Int, target: Int, depth: Int) -> Found {
+  if (depth > max_depth()) { return { count: -1, found: false, value: v } }
   let k = value_kind(v)
   if (k == "list") {
     if (count == target) { return { count: count + 1, found: true, value: v } }
     var c = count + 1
     for (item of value_list(v)) {
-      let r = find_object(item, c, target)
-      if (r.found) { return r }
+      let r = find_object(item, c, target, depth + 1)
+      if (r.found || r.count < 0) { return r }
       c = r.count
     }
     return { count: c, found: false, value: v }
@@ -401,25 +408,35 @@ fn find_object(v: Any, count: Int, target: Int) -> Found {
     items = value_list(body)
   }
   for (item of items) {
-    let r = find_object(item, c, target)
-    if (r.found) { return r }
+    let r = find_object(item, c, target, depth + 1)
+    if (r.found || r.count < 0) { return r }
     c = r.count
   }
   return { count: c, found: false, value: v }
 }
 
-fn resolve(root: Any, v: Any) -> Any {
-  if (value_kind(v) == "record" && one_member(v) == "r") {
-    return find_object(root, 0, value_int(value_field(v, "r"))).value
-  }
-  return v
+fn is_ref(v: Any) -> Bool {
+  return value_kind(v) == "record" && one_member(v) == "r"
+}
+
+// The object a reference names, found from the root.
+fn resolve(root: Any, v: Any) -> Found {
+  return find_object(root, 0, value_int(value_field(v, "r")), 0)
+}
+
+// The class of a node's JSON, or "" when it is not a node.
+fn node_class(v: Any) -> Str {
+  if (value_kind(v) != "record" || one_member(v) != "n") { return "" }
+  return value_str(value_list(value_field(v, "n"))[0])
 }
 
 // Whether the decoded value of `v` can be hashed (a frozenset or set member,
-// a dict key). Lists, sets, dicts and plain parser nodes cannot; a frozen
-// node hashes its declared fields; a reference to a frozen node is taken as
-// hashable.
-fn hashable(root: Any, v: Any, classes: Any, frozen: List[Str]) -> Bool {
+// a dict key). Lists, sets, dicts and plain parser nodes cannot; an inline
+// frozen node hashes its declared fields. A reference to a frozen node is a
+// miss: the node it names may still be under construction (an ancestor) when
+// the reference decoder hashes it, so the port never claims it hashes.
+fn hashable(root: Any, v: Any, classes: Any, frozen: List[Str], depth: Int) -> Bool {
+  if (depth > max_depth()) { return false }
   let k = value_kind(v)
   if (k == "list") { return false }
   if (k != "record") { return true }
@@ -427,35 +444,31 @@ fn hashable(root: Any, v: Any, classes: Any, frozen: List[Str]) -> Bool {
   let body = value_field(v, tag)
   if (tag == "t") {
     for (item of value_list(body)) {
-      if (!hashable(root, item, classes, frozen)) { return false }
+      if (!hashable(root, item, classes, frozen, depth + 1)) { return false }
     }
     return true
   }
   if (tag == "f") { return true }
-  if (tag == "s" || tag == "d") { return false }
   if (tag == "n") {
     let pair = value_list(body)
     let name = value_str(pair[0])
     if (!list_contains(frozen, name)) { return false }
     let attrs = pair[1]
     for (field of value_list(value_field(classes, name))) {
-      if (!hashable(root, value_field(attrs, value_str(field)), classes, frozen)) { return false }
+      if (!hashable(root, value_field(attrs, value_str(field)), classes, frozen, depth + 1)) { return false }
     }
     return true
   }
-  let target = resolve(root, v)
-  if (value_kind(target) == "list") { return false }
-  let ttag = one_member(target)
-  if (ttag == "n") { return list_contains(frozen, value_str(value_list(value_field(target, "n"))[0])) }
   return false
 }
 
 // Every frozenset and set member and every dict key under `v` hashes.
-fn members_hash(root: Any, v: Any, classes: Any, frozen: List[Str]) -> Bool {
+fn members_hash(root: Any, v: Any, classes: Any, frozen: List[Str], depth: Int) -> Bool {
+  if (depth > max_depth()) { return false }
   let k = value_kind(v)
   if (k == "list") {
     for (item of value_list(v)) {
-      if (!members_hash(root, item, classes, frozen)) { return false }
+      if (!members_hash(root, item, classes, frozen, depth + 1)) { return false }
     }
     return true
   }
@@ -466,27 +479,28 @@ fn members_hash(root: Any, v: Any, classes: Any, frozen: List[Str]) -> Bool {
   if (tag == "n") {
     let attrs = value_list(body)[1]
     for (attr of value_keys(attrs)) {
-      if (!members_hash(root, value_field(attrs, attr), classes, frozen)) { return false }
+      if (!members_hash(root, value_field(attrs, attr), classes, frozen, depth + 1)) { return false }
     }
     return true
   }
   if (tag == "d") {
     for (pair of value_list(body)) {
       let kv = value_list(pair)
-      if (!hashable(root, kv[0], classes, frozen)) { return false }
-      if (!members_hash(root, kv[0], classes, frozen)) { return false }
-      if (!members_hash(root, kv[1], classes, frozen)) { return false }
+      if (!hashable(root, kv[0], classes, frozen, depth + 1)) { return false }
+      if (!members_hash(root, kv[0], classes, frozen, depth + 1)) { return false }
+      if (!members_hash(root, kv[1], classes, frozen, depth + 1)) { return false }
     }
     return true
   }
   for (item of value_list(body)) {
-    if ((tag == "f" || tag == "s") && !hashable(root, item, classes, frozen)) { return false }
-    if (!members_hash(root, item, classes, frozen)) { return false }
+    if ((tag == "f" || tag == "s") && !hashable(root, item, classes, frozen, depth + 1)) { return false }
+    if (!members_hash(root, item, classes, frozen, depth + 1)) { return false }
   }
   return true
 }
 
-// Python truthiness of a decoded attribute value.
+// Python truthiness of a decoded attribute value. A reference that cannot be
+// resolved reads as true, so the identity-table check misses.
 fn truthy(root: Any, v: Any) -> Bool {
   let k = value_kind(v)
   if (k == "str" || k == "list") { return value_len(v) > 0 }
@@ -496,17 +510,79 @@ fn truthy(root: Any, v: Any) -> Bool {
   if (k != "record") { return false }
   let tag = one_member(v)
   if (tag == "n") { return true }
-  if (tag == "r") { return truthy(root, resolve(root, v)) }
+  if (tag == "r") {
+    let r = resolve(root, v)
+    if (!r.found || is_ref(r.value)) { return true }
+    return truthy(root, r.value)
+  }
   return value_len(value_field(v, tag)) > 0
 }
 
 // The identity-keyed tables a written unit never carries.
 fn identity_tables() -> List[Str] { return ["decl_files", "fn_scopes", "fn_alias_scopes"] }
 
+// The fields `record_provenance` sets `.source` on, and those whose members
+// it records in `decl_files`.
+fn stamped_fields() -> List[Str] { return ["components", "compositions", "layers", "fn_decls"] }
+fn declared_fields() -> List[Str] {
+  return ["fn_decls", "externs", "services", "type_decls", "tests", "prop_tests", "fault_tests"]
+}
+
+// The members of a field `record_provenance` iterates, when the port can
+// vouch for the iteration: an inline list or tuple. Anything else answers
+// `ok: false` and is a miss.
+type Members = { ok: Bool, items: List[Any] }
+
+fn field_members(v: Any) -> Members {
+  let k = value_kind(v)
+  if (k == "list") { return { ok: true, items: value_list(v) } }
+  if (k == "record" && one_member(v) == "t") {
+    return { ok: true, items: value_list(value_field(v, "t")) }
+  }
+  return { ok: false, items: [] }
+}
+
+// A member `record_provenance` can stamp: a node of a class that is not
+// frozen, inline or by reference.
+fn stampable(root: Any, v: Any, frozen: List[Str]) -> Bool {
+  var target = v
+  if (is_ref(v)) {
+    let r = resolve(root, v)
+    if (!r.found) { return false }
+    target = r.value
+  }
+  let name = node_class(target)
+  return name != "" && !list_contains(frozen, name)
+}
+
+// `record_provenance(program, path)` runs on every decoded program; any
+// raise is a miss. True when the port can vouch that it does not raise.
+fn provenance_ok(root: Any, attrs: Any, frozen: List[Str]) -> Bool {
+  var any_decl = false
+  var names: List[Str] = []
+  for (f of stamped_fields()) { names = names.push(f) }
+  for (f of declared_fields()) { if (!list_contains(names, f)) { names = names.push(f) } }
+  for (name of names) {
+    let m = field_members(value_field(attrs, name))
+    if (!m.ok) { return false }
+    for (item of m.items) { if (!stampable(root, item, frozen)) { return false } }
+    if (list_contains(declared_fields(), name) && m.items.length() > 0) { any_decl = true }
+  }
+  if (!any_decl) { return true }
+  var table = value_field(attrs, "decl_files")
+  if (is_ref(table)) {
+    let r = resolve(root, table)
+    if (!r.found) { return false }
+    table = r.value
+  }
+  return value_kind(table) == "record" && one_member(table) == "d"
+}
+
 // `_read_entry` as a decision: true when the entry text (of `size` bytes on
 // disk) decodes exactly under `key` into a freshly parsed program, so the
-// unit is read back; false for every miss. `classes` maps each parser node
-// class to its declared fields; `frozen` names the classes that hash.
+// unit is read back; false for every miss, and for every entry the port
+// cannot vouch for. `classes` maps each parser node class to its declared
+// fields; `frozen` names the classes that hash.
 pub fn entry_hit(text: Str, size: Int, key: UnitKey, classes: Any, frozen: List[Str]) -> Bool {
   if (size > unit_max_entry_bytes()) { return false }
   return match json_try_parse(text) {
@@ -520,14 +596,12 @@ fn entry_decodes(entry: Any, key: UnitKey, classes: Any, frozen: List[Str]) -> B
   if (!key_matches(value_field(entry, "key"), key)) { return false }
   if (!value_has_key(entry, "program")) { return false }
   let program = value_field(entry, "program")
-  if (walk(program, 0, classes) < 0) { return false }
-  if (!members_hash(program, program, classes, frozen)) { return false }
-  if (value_kind(program) != "record" || one_member(program) != "n") { return false }
-  let pair = value_list(value_field(program, "n"))
-  if (value_str(pair[0]) != "Program") { return false }
-  let attrs = pair[1]
+  if (walk(program, 0, classes, 0) < 0) { return false }
+  if (!members_hash(program, program, classes, frozen, 0)) { return false }
+  if (node_class(program) != "Program") { return false }
+  let attrs = value_list(value_field(program, "n"))[1]
   for (name of identity_tables()) {
     if (truthy(program, value_field(attrs, name))) { return false }
   }
-  return true
+  return provenance_ok(program, attrs, frozen)
 }
