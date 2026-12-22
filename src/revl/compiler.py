@@ -36,7 +36,7 @@ from .lower import IR_SCHEMA_REVISIONS, IR_TOPLEVEL_FIELDS, check_and_lower
 from .lower import _same_file_two_copies
 from .parser import ExternDecl, FnDecl, Parser, Program, ServiceDecl, TypeDecl, parse_text
 from .type_arity import check_declared_type_arity as _check_declared_type_arity
-from .typecheck import _BUILTIN_TYPE_NAMES, format_type, parse_type
+from .typecheck import FN_HEAD, _BUILTIN_TYPE_NAMES, format_type, parse_type
 
 
 # issue #2547: the rule for files under `.revl/export/`, an
@@ -2458,13 +2458,13 @@ class _TypeRefs(dict):
         return default
 
     def read(self, t: str) -> None:
+        # the head of an application is a name too: `Box[Int]` names `Box`
         head, args = parse_type(t)
-        if args:
-            for arg in args:
-                if arg:
-                    self.read(arg)
-        elif head is not None:
+        if head is not None and head != FN_HEAD:
             self.seen.append((head, self.line))
+        for arg in args:
+            if arg:
+                self.read(arg)
 
 
 _TYPE_NAMING_DECLS = ("type_decls", "fn_decls", "externs", "services",
@@ -2674,6 +2674,12 @@ def _rewrite_module(program: Program, val_renames: dict[str, str],
             fld.type = subst(fld.type)
         for case in td.cases:
             case.payload = subst(case.payload)
+            # issue #3987: an alias right-hand side (`type Rows = List[Row]`)
+            # is carried as the sole case's name, a spelling no case can have,
+            # so it is a type position for the privacy check to read
+            if (isinstance(type_renames, _TypeRefs) and case.payload is None
+                    and parse_type(case.name)[1]):
+                type_renames.read(case.name)
     # item 130 Slice 5: an event decl names its RECORD, so a renamed private
     # record must carry its contract along. Left behind, the event would keep a
     # bare name that now resolves to whichever same-named record survived the
@@ -2707,6 +2713,9 @@ def _rewrite_module(program: Program, val_renames: dict[str, str],
     for test in program.tests:
         _rewrite_body(test.body, val_renames, type_renames, set())
     for ptest in program.prop_tests:
+        # issue #3987: a generated input's declared type is a type position
+        for p in ptest.params:
+            p.type = subst(p.type)
         _rewrite_body(ptest.body, val_renames, type_renames,
                       {p.name for p in ptest.params})
     # an extern's undo/compensate expressions can call renamed helpers

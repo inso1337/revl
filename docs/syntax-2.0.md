@@ -118,8 +118,14 @@ fn helper() -> Int { ... }                        // default: module-private
   refused with the same G1 message the named import earns
   (`` `raw` is module-private in `m.rvl` and cannot be imported (G1) ``). A
   type position that names a non-`pub` `type` of a `use`d module is refused
-  the same way (issue #3987); a value of that type still crosses files through
-  a `pub fn`, only its name stays in the module. The
+  the same way (issue #3987): a `fn`, `extern` or service operation signature,
+  a record field or case payload, an alias right-hand side
+  (`type Rows = List[Row]`), a component config field or provide method, a
+  `let` or arrow annotation, a `prop test` parameter and a `decode` target,
+  whether the type is named alone, as an argument (`List[Row]`) or as the
+  head of an application (`Box[Int]`). A value of that
+  type still crosses files through a `pub fn`; only its name stays in the
+  module. The
   files compiled together as roots (a composition's rows and the files it
   `use`s) keep one shared namespace.
 - **A name a `use` list imports may not also be declared in the importing

@@ -24,6 +24,8 @@ from revl import RevlError, compile_files  # noqa: E402
 MODULE = (
     "type Hidden = { n: Int }\n"
     "pub type Shown = { n: Int }\n"
+    "type Box[T] = { v: T }\n"
+    "pub type Crate[T] = { v: T }\n"
     "pub fn make() -> Int {\n"
     "  return 1\n"
     "}\n"
@@ -134,11 +136,122 @@ def test_bare_private_type_in_a_file_with_no_use_is_module_private(tmp_path):
     "  let g = (h: Hidden) => h.n\n"
     "  return make()\n"
     "}\n",
-], ids=["fn_param", "fn_return", "type_field", "let_in_fn", "service_op", "arrow_param"])
+    # an extern signature
+    'use "./m.rvl" { make }\n'
+    "pub extern pure fn e(h: Hidden) -> Int = @py { return 1 }\n",
+    # a case payload
+    'use "./m.rvl" { make }\n'
+    "pub type W = A(Hidden) | B\n",
+    # a `decode` target
+    'use "./m.rvl" { make }\n'
+    "pub fn f(v: Value) -> Int {\n"
+    "  let h = decode Hidden from v\n"
+    "  return make()\n"
+    "}\n",
+    # a component config field
+    'use "./m.rvl" { make }\n'
+    "service S {\n"
+    "  fn get() -> Int\n"
+    "}\n"
+    "component C provides s: S {\n"
+    "  config { h: Hidden }\n"
+    "  provide s {\n"
+    "    fn get() = make()\n"
+    "  }\n"
+    "}\n",
+    # a provide method's body
+    'use "./m.rvl" { make }\n'
+    "service S {\n"
+    "  fn get(n: Int) -> Int\n"
+    "}\n"
+    "component C provides s: S {\n"
+    "  provide s {\n"
+    "    fn get(n: Int) -> Int {\n"
+    "      let h: Hidden = { n: n }\n"
+    "      return h.n\n"
+    "    }\n"
+    "  }\n"
+    "}\n",
+], ids=["fn_param", "fn_return", "type_field", "let_in_fn", "service_op", "arrow_param",
+        "extern_sig", "case_payload", "decode", "component_config", "provide_method"])
 def test_bare_private_type_in_every_type_position(tmp_path, consumer):
     err = _refused(tmp_path, {"main.rvl": consumer})
     assert PRIVATE in str(err), str(err)
     assert err.code == "G1"
+
+
+BOX_PRIVATE = "`Box` is module-private in `m.rvl` and cannot be imported (G1)"
+
+
+@pytest.mark.parametrize("consumer", [
+    'use "./m.rvl" { make }\n'
+    "pub fn f(b: Box[Int]) -> Int { return make() }\n",
+    'use "./m.rvl" { make }\n'
+    "pub fn f(bs: List[Box[Int]]) -> Int { return make() }\n",
+    'use "./m.rvl" { make }\n'
+    "pub type Al = Box[Int]\n",
+], ids=["fn_param", "nested", "alias"])
+def test_bare_private_generic_type_is_module_private(tmp_path, consumer):
+    """A private type that takes arguments is named by its head: `Box[Int]`
+    names `Box` whatever it is applied to."""
+    err = _refused(tmp_path, {"main.rvl": consumer})
+    assert BOX_PRIVATE in str(err), str(err)
+    assert err.code == "G1"
+    assert "pub type Box" in (err.hint or ""), err.hint
+
+
+def test_bare_private_type_in_a_prop_test_parameter_is_module_private(tmp_path):
+    """A generated input's declared type is a type position."""
+    err = _refused(tmp_path, {"main.rvl": (
+        'use "./m.rvl" { make }\n'
+        'prop test "p" (h: Hidden) {\n'
+        "  assert h.n == h.n\n"
+        "}\n"
+    )})
+    assert PRIVATE in str(err), str(err)
+    assert err.code == "G1"
+    assert err.line == 2
+
+
+@pytest.mark.parametrize("rhs", [
+    "List[Hidden]", "Opt[Hidden]", "Hidden?", "(Hidden) -> Int",
+    "Map[Str, List[Hidden]]",
+], ids=["list", "opt", "question", "fn_type", "nested"])
+def test_bare_private_type_in_an_alias_is_module_private(tmp_path, rhs):
+    """`type Al = List[Hidden]` is an alias: its right-hand side is a type
+    position, so the consumer cannot rename the private type into reach."""
+    err = _refused(tmp_path, {"main.rvl": (
+        'use "./m.rvl" { make }\n'
+        f"pub type Al = {rhs}\n"
+        "pub fn f() -> Int { return make() }\n"
+    )})
+    assert PRIVATE in str(err), str(err)
+    assert err.code == "G1"
+    assert err.line == 2
+
+
+def test_generic_controls_keep_their_verdict(tmp_path):
+    """Control: an un-imported `pub` generic still resolves, the consumer's
+    own generic of the private one's name is its own, and an alias of a `pub`
+    type and a one-case variant are not touched."""
+    _compile(tmp_path, {"main.rvl": (
+        'use "./m.rvl" { make }\n'
+        "pub fn f(c: Crate[Int]) -> Int { return c.v + make() }\n"
+    )})
+    _compile(tmp_path, {"main.rvl": (
+        'use "./m.rvl" { make }\n'
+        "type Box[T] = { w: T }\n"
+        "pub fn f(b: Box[Int]) -> Int { return b.w + make() }\n"
+    )})
+    _compile(tmp_path, {"main.rvl": (
+        'use "./m.rvl" { make, Shown }\n'
+        "pub type Shows = List[Shown]\n"
+        "pub type Unit = Done\n"
+        "pub fn f(xs: Shows) -> Unit { return Done }\n"
+        'prop test "p" (s: Shown, n: Int) {\n'
+        "  assert s.n + n == n + s.n\n"
+        "}\n"
+    )})
 
 
 def test_private_type_two_uses_away_is_module_private(tmp_path):
