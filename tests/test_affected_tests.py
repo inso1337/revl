@@ -2060,4 +2060,6 @@ def test_a_change_to_the_oracle_data_file_selects_only_the_selector_test(tmp_pat
     root = Path(__file__).resolve().parent.parent
     plan = select(["tools/selfhost_oracle_tests.json"], root)
     assert not plan.get("full"), plan
-    assert plan["pytest"] == ["tests/test_affected_tests.py"], plan
+    assert "tests/" not in plan["pytest"], plan
+    assert set(plan["pytest"]) == {"tests/test_affected_tests.py",
+                                   "tests/test_mcp_affected_tests_2799.py"}, plan
