@@ -43,6 +43,7 @@ def _teardown_driver(trace_path, *, inverse_residue=(), registry_size=0,
     driver.wal_path = None
     driver._baseline_disposables = 0
     driver._baseline_hooks = ()
+    driver._baseline_signals = None  # #3445: not the main thread, nothing to restore
     driver._compensation_residue = list(inverse_residue)
     driver._hooks = lambda: ()
     driver._log = lambda *a, **k: None

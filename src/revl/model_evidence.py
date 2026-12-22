@@ -611,9 +611,16 @@ def reasoning_span(*, tokens: Optional[int] = None,
     is ``none-reported``. A reported count of zero with no text is also
     ``none-reported``: a model that did not reason reports 0, and that is a
     report of no span, not of a hidden one. The member then carries no count,
-    because ``none-reported`` carries neither a size nor a digest. A host that returned a SUMMARY says so by passing
-    ``visibility="summary"`` because only it knows the text was a summary, not
-    the span.
+    because ``none-reported`` carries neither a size nor a digest. A host that
+    returned a SUMMARY says so by passing ``visibility="summary"`` because only
+    it knows the text was a summary, not the span.
+
+    A reported count of zero with no text means the same under an EXPLICIT
+    ``visibility``: ``"none-reported"`` folds it to no count, exactly as the
+    derived case does, so a reported zero and no report give the same record,
+    and ``"hidden"`` is REFUSED, because a host that reported no reasoning
+    tokens did not report a hidden span. A count of zero beside returned text,
+    or with ``"full"`` or ``"summary"``, is kept as given.
 
     ``tokens`` is the host's reasoning token count, tagged in the member with
     :data:`REASONING_TOKEN_PROVENANCE`. ``text`` is used ONLY to compute the
@@ -644,6 +651,14 @@ def reasoning_span(*, tokens: Optional[int] = None,
         raise ValueError(
             f"visibility {visibility!r} says no reasoning text was returned, "
             "and a text was given")
+    if tokens == 0 and not returned:
+        if visibility == "none-reported":
+            tokens = None
+        elif visibility == "hidden":
+            raise ValueError(
+                "visibility 'hidden' says the host reported a span, and the "
+                "token count given is 0; a reported count of zero is no span "
+                "(use 'none-reported')")
     if visibility == "none-reported" and tokens is not None:
         raise ValueError(
             "visibility 'none-reported' says the host reported no span, and "

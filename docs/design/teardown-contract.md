@@ -58,6 +58,17 @@ distinction lives in the entry, not in a separate structure).
 | registration | at acquisition | on the `Ok` branch only (243) | at the `emit` |
 | args/witness | captured at acquisition | witness captured at `Ok`, WAL-serializable | args captured at registration, WAL-serializable |
 
+A step that registers a bracket or a witnessed or result-guarded acquisition
+may sit under `if` in a provide-method body (issue #3339;
+`docs/design/3339-registration-under-control-flow.md`). It registers each time
+it executes, in execution order, on this stack; an untaken arm registers
+nothing. No branch scope exists on the frame: `break`, `continue` and the end
+of an arm run no teardown (`379-break-continue.md`, Decision 1), and the drain
+stays `reverse(stack)`. A `while` or `for` body still refuses a registering
+step until its slice lands, and `verified effect`, `await`, timer and approval
+stay refused under control flow. A compensated `emit` under control flow waits
+for #3340.
+
 ## The teardown algorithm
 
 Abort-vs-commit discrimination is the tier's own concern; the py reference

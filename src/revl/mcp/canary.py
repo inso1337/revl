@@ -223,6 +223,13 @@ def _walk_steps(nodes, timeline, replay, origin: str, slot=None) -> None:
         elif step == "await":
             timeline._add(replay.KIND_BOUNDARY, "await", None,
                           detail={"origin": origin, "slot": slot})
+        elif step == "if":
+            # issue #3339: a bracket registers under an `if` arm, so the arms'
+            # steps are part of what a generation records. They are read in
+            # source order, so a bracket that moves into or out of an arm
+            # still shows as a step that appeared or went away.
+            _walk_steps(node.get("then"), timeline, replay, origin, slot)
+            _walk_steps(node.get("else"), timeline, replay, origin, slot)
         elif step == "provide":
             key = node.get("name")
             timeline._add(replay.KIND_PROVISION, f"provide {key}: {node.get('service')}",
@@ -360,6 +367,7 @@ _BUCKET_AXIS = {
     "host_added": "capability",
     "scope_widened": "capability",
     "backends_added": "capability",
+    "bodies_replaced": "capability",
     "secret_added": "capability",
     "env_added": "capability",
     "emit_added": "taint",
@@ -577,8 +585,8 @@ def authority_diff(running_ir: dict, candidate_ir: dict) -> dict:
     came back empty, and keeping those two apart is what the barrier is for.
     """
     from ..audit_diff import (  # noqa: PLC0415 - read-only reuse
-        audit_report, diff_backends, diff_capability_scopes, diff_cardinality,
-        diff_crossings)
+        audit_report, diff_backends, diff_bodies, diff_capability_scopes,
+        diff_cardinality, diff_crossings)
 
     prev, new = audit_report(running_ir), audit_report(candidate_ir)
     delta = diff_crossings(prev, new)
@@ -588,6 +596,7 @@ def authority_diff(running_ir: dict, candidate_ir: dict) -> dict:
         "reach_weakened": list(delta["reach_weakened"]),
         "scope_widened": list(diff_capability_scopes(prev, new)["scope_widened"]),
         "backends_added": list(diff_backends(prev, new)["backends_added"]),
+        "bodies_replaced": list(diff_bodies(prev, new)["bodies_replaced"]),
         "cardinality_widened": list(
             diff_cardinality(prev, new)["cardinality_widened"]),
         "retention_added": _retention_added(prev, new),

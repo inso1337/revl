@@ -21,12 +21,15 @@ Ok-branch push is emitted for it.
 """
 
 import importlib.util
+import re
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 TS_DIR = ROOT / "backends" / "typescript"
 sys.path.insert(0, str(ROOT / "src"))
+
+import pytest  # noqa: E402
 
 from revl.compiler import compile_source  # noqa: E402
 
@@ -91,6 +94,19 @@ def test_witnessed_declared_inverse_is_pushed_on_the_ok_branch():
     assert "if (wit1.kind === 'Ok') {" in out
     assert ('saga.push({ name: "zqWrite.undo", run: async () => { await zqChk(wit1.value) }, '
             'args: () => [wit1.value] })') in out
+
+
+@pytest.mark.parametrize("name", ["fetch", "Date", "class", "new", "fetch_", "class_", "ok"])
+def test_renamed_witnessed_binding_is_read_by_its_declared_spelling(name):
+    """Issue #3391: a bound witnessed result whose name the emitter renames is
+    declared once under the renamed spelling; the `Ok` test, the inverse's
+    argument and the recorded args must all read that same spelling."""
+    src = WITNESSED.replace("effect zqWrite", f"let {name} = effect zqWrite")
+    out = _render(src, "w.rvl")
+    declared = re.search(r"const (\w+) = await zqWrite\(\"a\"\)", out).group(1)
+    assert f"if ({declared}.kind === 'Ok') {{" in out
+    assert (f'run: async () => {{ await zqChk({declared}.value) }}, '
+            f'args: () => [{declared}.value] }})') in out
 
 
 def test_acquire_externs_are_bound_and_the_inverse_is_awaited():
