@@ -109,7 +109,8 @@ def _refusal(text):
 def test_wit_is_byte_identical(emitted, reference, path, service):
     ir = compile_files([str(path)])
     want = reference.emit_component(ir, service=service)["wit"]
-    assert emitted["canonical_wit"](ir, service, PACKAGE) == want
+    core = _core_input(reference, ir, emitted["canonical_core_module"](ir, service))
+    assert emitted["canonical_wit"](ir, service, PACKAGE, core) == want
 
 
 @pytest.mark.parametrize("path,service", CORPUS, ids=IDS)
@@ -143,7 +144,7 @@ def test_a_custom_package_reaches_wit_and_exports(emitted, reference):
     core = _core_input(reference, ir, "functions")
     got = emitted["canonical_core"](ir, "Registry", "acme:kit", core)
     assert reference._emit_mod.prune_unreachable_funcs(got) == want["core_wat"]
-    assert emitted["canonical_wit"](ir, "Registry", "acme:kit") == want["wit"]
+    assert emitted["canonical_wit"](ir, "Registry", "acme:kit", core) == want["wit"]
 
 
 def test_an_arena_unsafe_core_keeps_the_heap(emitted, reference, monkeypatch):
@@ -175,7 +176,7 @@ def _raises(reference, fn):
 def test_no_lowerable_function_is_refused_by_name(emitted, reference):
     ir = compile_source("fn half(x: Float) -> Float { return x / 2.0 }\n")
     want = _raises(reference, lambda: reference.emit_component(ir, service="Half"))
-    assert _refusal(emitted["canonical_wit"](ir, "Half", PACKAGE)) == want
+    assert _refusal(emitted["canonical_wit"](ir, "Half", PACKAGE, "")) == want
     assert _refusal(emitted["canonical_core"](ir, "Half", PACKAGE, "")) == want
 
 
@@ -186,7 +187,7 @@ def test_a_service_with_no_lowerable_method_is_refused_by_name(emitted, referenc
         "    fn half(x) = x / 2.0\n  }\n}\n")
     want = _raises(reference, lambda: reference.emit_component(ir, service="Calc"))
     assert "presents no canonical-ABI-emittable method" in want
-    assert _refusal(emitted["canonical_wit"](ir, "Calc", PACKAGE)) == want
+    assert _refusal(emitted["canonical_wit"](ir, "Calc", PACKAGE, "")) == want
 
 
 def test_too_many_flat_params_is_refused_by_name(emitted, reference):
@@ -195,6 +196,20 @@ def test_too_many_flat_params_is_refused_by_name(emitted, reference):
     want = _raises(reference, lambda: reference.emit_component(ir, service="Wide"))
     core = _core_input(reference, ir, "functions")
     assert _refusal(emitted["canonical_core"](ir, "Wide", PACKAGE, core)) == want
+    assert _refusal(emitted["canonical_wit"](ir, "Wide", PACKAGE, core)) == want
+
+
+def test_a_method_provided_under_two_keys_is_refused_by_name(emitted, reference):
+    ir = compile_source(
+        "service Calc {\n  fn dbl(n: Int) -> Int\n}\n"
+        "component Box provides a: Calc, b: Calc {\n"
+        "  provide a {\n    fn dbl(n) = n + n\n  }\n"
+        "  provide b {\n    fn dbl(n) = n * 2\n  }\n}\n")
+    want = _raises(reference, lambda: reference.emit_component(ir, service="Calc"))
+    assert "provided under more than one key" in want
+    core = _core_input(reference, ir, emitted["canonical_core_module"](ir, "Calc"))
+    assert _refusal(emitted["canonical_core"](ir, "Calc", PACKAGE, core)) == want
+    assert _refusal(emitted["canonical_wit"](ir, "Calc", PACKAGE, core)) == want
 
 
 def test_a_core_without_a_heap_global_is_refused_by_name(emitted, reference,
@@ -205,6 +220,50 @@ def test_a_core_without_a_heap_global_is_refused_by_name(emitted, reference,
         m.setattr(reference, "_emit_core", lambda doc, prune=True: {"functions": bare})
         want = _raises(reference, lambda: reference.emit_component(ir, service="Echoer"))
     assert _refusal(emitted["canonical_core"](ir, "Echoer", PACKAGE, bare)) == want
+    assert _refusal(emitted["canonical_wit"](ir, "Echoer", PACKAGE, bare)) == want
+
+
+def _with_global_write(core, write):
+    marker = "(global $__hp (mut i32)"
+    return core.replace(
+        marker,
+        "(global $kept (mut i32) (i32.const 0))\n"
+        f"  (func $park {write})\n  " + marker, 1)
+
+
+@pytest.mark.parametrize("write", [
+    "(global.set $kept\u00a0(local.get 0))",          # NBSP: Python's \s
+    "(global.set $kept (i32.const\u00e91))",          # e-acute: Python's \b
+], ids=["nbsp-after-name", "word-char-after-const"])
+def test_a_non_ascii_scan_position_is_refused_by_name(emitted, reference, write):
+    """The reference reads these with Unicode classes (each makes the arena
+    unsafe); the port reads ASCII, so it refuses by name instead of guessing."""
+    ir = compile_files([str(GOLDEN / "canonical_aggregates.revl")])
+    core = _with_global_write(_core_input(reference, ir, "functions"), write)
+    assert reference._arena_safe(core)[0] is False
+    got = _refusal(emitted["canonical_core"](ir, "Registry", PACKAGE, core))
+    assert got.startswith("unported: a non-ASCII character")
+    assert _refusal(emitted["canonical_wit"](ir, "Registry", PACKAGE, core)) == got
+
+
+def test_direct_result_of_a_wrapped_record_or_enum_is_pinned(emitted, reference,
+                                                              monkeypatch):
+    """Issue #4074: the reference returns the inner cell's POINTER as the direct
+    result of a single-field record wrapping a record (an i32 under an i64
+    result) or an enum. Both sides agree byte for byte; this pins the current
+    output so the fix moves the reference and the port together."""
+    ir = compile_source(
+        "type Color = Red | Green | Blue\ntype WI = { n: Int }\n"
+        "type WW = { w: WI }\ntype WC = { c: Color }\n"
+        "fn ww(n: Int) -> WW { return { w: { n: n } } }\n"
+        "fn wc(n: Int) -> WC { return { c: Red } }\n")
+    want = _unswept(reference, monkeypatch, ir, "Direct")["core_wat"]
+    core = _core_input(reference, ir, "functions")
+    got = emitted["canonical_core"](ir, "Direct", PACKAGE, core)
+    assert got == want
+    ww = got[got.index('#ww")'):]
+    assert ww.split("\n", 1)[0].endswith("(result i64)")
+    assert "(i32.wrap_i64 (i64.load (local.get $rv))))" in ww.split(";;", 1)[0]
 
 
 def test_in_file_tests_pass(emitted):

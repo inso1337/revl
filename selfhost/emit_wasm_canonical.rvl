@@ -883,13 +883,13 @@ fn base_helpers(alloc_floor: Int) -> Str {
 // ---------------------------------------------------------------- reading the core text
 fn is_ws(c: Int) -> Bool { return c == 32 || c == 9 || c == 10 || c == 13 || c == 11 || c == 12 }
 
-// `[^\s()]+` from `i`: the end index of the run (== i when empty).
+// `[^\s()]+` from `i`, stopping early at a non-ASCII character: the end index of the run (== i when empty).
 fn id_end(s: Str, i: Int) -> Int {
   var j = i
   var go = true
   while (go && j < s.length()) {
     let c = s.charCodeAt(j)
-    if (is_ws(c) || c == 40 || c == 41) { go = false } else { j = j + 1 }
+    if (is_ws(c) || c == 40 || c == 41 || c > 127) { go = false } else { j = j + 1 }
   }
   return j
 }
@@ -898,6 +898,15 @@ fn find_from(s: Str, sub: Str, from: Int) -> Int {
   let r = s.slice(from, s.length()).indexOf(sub)
   if (r < 0) { return -1 }
   return r + from
+}
+
+// Python's `\s`, `\d` and `\b` are Unicode classes; these scans read
+// ASCII. A non-ASCII character at a position where the class decides the
+// match is refused by name instead of being guessed.
+fn non_ascii_at(s: Str, i: Int) -> Bool { return i < s.length() && s.charCodeAt(i) > 127 }
+
+fn unicode_refusal(what: Str, at: Int) -> Str {
+  return refusal(`unported: a non-ASCII character at offset ${at} of the core module decides ${what}, and this port reads the reference's Unicode whitespace, digit and word classes as ASCII only`)
 }
 
 fn digit_run_end(s: Str, i: Int) -> Int {
@@ -914,22 +923,25 @@ fn parse_digits(d: Str) -> Int {
 }
 
 // `_HEAP_GLOBAL`: the first `(global $__hp (mut i32) (i32.const <digits>))`.
-type HeapGlobal = { at: Int, text: Str, start: Int }
+type HeapGlobal = { at: Int, text: Str, start: Int, err: Str }
 
 fn heap_global(core: Str) -> HeapGlobal {
   let head = "(global $__hp (mut i32) (i32.const "
   var from = 0
   while (true) {
     let at = find_from(core, head, from)
-    if (at < 0) { return { at: -1, text: "", start: 0 } }
+    if (at < 0) { return { at: -1, text: "", start: 0, err: "" } }
     let ds = at + head.length()
     let de = digit_run_end(core, ds)
+    if (non_ascii_at(core, de)) {
+      return { at: -1, text: "", start: 0, err: unicode_refusal("the `$__hp` heap global's digits", de) }
+    }
     if (de > ds && core.slice(de, de + 2) == "))") {
-      return { at: at, text: core.slice(at, de + 2), start: parse_digits(core.slice(ds, de)) }
+      return { at: at, text: core.slice(at, de + 2), start: parse_digits(core.slice(ds, de)), err: "" }
     }
     from = at + 1
   }
-  return { at: -1, text: "", start: 0 }
+  return { at: -1, text: "", start: 0, err: "" }
 }
 
 // `str.replace(old, new, 1)` at a known first occurrence.
@@ -939,33 +951,40 @@ fn replace_at(s: Str, at: Int, old: Str, new_text: Str) -> Str {
 
 // `_arena_safe`: every canonical export may rewind the bump heap iff there is
 // no start function and every mutable i32 global other than `$__hp` that is
-// written at all is only ever written an `i32.const`.
-fn arena_safe(core: Str) -> Bool {
-  if (core.indexOf("(start ") >= 0) { return false }
+// written at all is only ever written an `i32.const`. The verdict is "safe",
+// "unsafe", or a refusal.
+fn arena_safe(core: Str) -> Str {
+  if (core.indexOf("(start ") >= 0) { return "unsafe" }
   let head = "(global "
   var from = 0
   while (true) {
     let at = find_from(core, head, from)
-    if (at < 0) { return true }
+    if (at < 0) { return "safe" }
     from = at + 1
     let ns = at + head.length()
     if (core.slice(ns, ns + 1) == "$") {
       let ne = id_end(core, ns + 1)
+      if (non_ascii_at(core, ne)) { return unicode_refusal("where a global's name ends", ne) }
       if (ne > ns + 1 && core.slice(ne, ne + 10) == " (mut i32)") {
         let g = core.slice(ns, ne)
-        if (g != "$__hp" && global_has_computed_write(core, g)) { return false }
+        if (g != "$__hp") {
+          let w = global_write_verdict(core, g)
+          if (w != "safe") { return w }
+        }
       }
     }
   }
-  return true
+  return "safe"
 }
 
-fn global_has_computed_write(core: Str, g: Str) -> Bool {
+// "unsafe" when some write to `g` is not an `i32.const`, else "safe"; a
+// refusal when a non-ASCII character decides it.
+fn global_write_verdict(core: Str, g: Str) -> Str {
   let head = "(global.set "
   var from = 0
   while (true) {
     let at = find_from(core, head, from)
-    if (at < 0) { return false }
+    if (at < 0) { return "safe" }
     from = at + 1
     let ns = at + head.length()
     if (core.slice(ns, ns + 1) == "$") {
@@ -973,12 +992,16 @@ fn global_has_computed_write(core: Str, g: Str) -> Bool {
       if (ne > ns + 1 && core.slice(ns, ne) == g) {
         var j = ne
         while (j < core.length() && is_ws(core.charCodeAt(j))) { j = j + 1 }
+        if (non_ascii_at(core, j)) { return unicode_refusal("what follows a `global.set` name", j) }
+        if (core.slice(j, j + 10) == "(i32.const" && non_ascii_at(core, j + 10)) {
+          return unicode_refusal("the word boundary after `(i32.const`", j + 10)
+        }
         let is_const = core.slice(j, j + 10) == "(i32.const" && !word_char_at(core, j + 10)
-        if (!is_const) { return true }
+        if (!is_const) { return "unsafe" }
       }
     }
   }
-  return false
+  return "safe"
 }
 
 fn word_char_at(s: Str, i: Int) -> Bool {
@@ -1000,6 +1023,7 @@ fn splice_canonical(core: Str, additions: List[Str]) -> Str {
 // base library, the helpers in registration order and the wrappers spliced in.
 fn canonical_module(core0: Str, c: Canon, exports: List[Str], arena: Bool) -> Str {
   let hg = heap_global(core0)
+  if (hg.err != "") { return hg.err }
   if (hg.at < 0) {
     return refusal("core module has no `$__hp` heap global; the canonical boundary anchors its return area and its lift bounds check against it")
   }
@@ -1318,9 +1342,13 @@ fn wit_document(types: Any, svc_name: Str, package: Str, sigs: List[Sig]) -> Str
 
 // ---------------------------------------------------------------- public surface
 // The WIT document `emit_component(ir, service=…, package=…)["wit"]` returns.
-pub fn canonical_wit(ir: Any, svc_name: Str, package: Str) -> Str {
+// It takes the same core as `canonical_core`: the reference assembles the core
+// first, so a refusal there (a param count, a provide symbol, the heap global)
+// refuses the WIT too.
+pub fn canonical_wit(ir: Any, svc_name: Str, package: Str, core: Str) -> Str {
+  let module = canonical_core(ir, svc_name, package, core)
+  if (canonical_refused(module)) { return module }
   let b = boundary_of(ir, svc_name)
-  if (b.err != "") { return b.err }
   return wit_document(types_of(ir), svc_name, package, b.sigs)
 }
 
@@ -1354,7 +1382,9 @@ pub fn canonical_core(ir: Any, svc_name: Str, package: Str, core: Str) -> Str {
   if (b.service_path) {
     let named = name_provide_funcs(core)
     let provided = provide_exports(core)
-    let arena = arena_safe(named)
+    let verdict = arena_safe(named)
+    if (canonical_refused(verdict)) { return verdict }
+    let arena = verdict == "safe"
     for (s of b.sigs) {
       let sym = resolve_provide_symbol(provided, s.name)
       if (canonical_refused(sym)) { return sym }
@@ -1365,7 +1395,9 @@ pub fn canonical_core(ir: Any, svc_name: Str, package: Str, core: Str) -> Str {
     }
     return canonical_module(named, c, exports, arena)
   }
-  let arena = arena_safe(core)
+  let verdict = arena_safe(core)
+  if (canonical_refused(verdict)) { return verdict }
+  let arena = verdict == "safe"
   for (s of b.sigs) {
     let e = canon_export(c, s, package, iface, "", arena)
     if (canonical_refused(e.s)) { return e.s }
