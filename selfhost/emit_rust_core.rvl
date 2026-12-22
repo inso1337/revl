@@ -1536,6 +1536,29 @@ fn render_record(node: Any, ctx: RsCtx) -> Str {
   return `${tn} { ${body.join(", ")} }`
 }
 
+// `_render_expr`'s `record_update` arm: functional record update
+// (docs/records.md section 6) as Rust's struct-update syntax
+// `Foo { f: e, ..base }` - a fresh value either way. The base's declared
+// record names the struct (issue #3830 rust tier; compile.rvl reaches this
+// through emit_ts.rvl - issue #3904).
+fn render_record_update(node: Any, ctx: RsCtx) -> Str {
+  let base_node = value_field(node, "base")
+  let base_ty = v3_infer_type(base_node, ctx)
+  if (base_ty == "") { return "<<UNSUPPORTED-record_update>>" }
+  let tn = type_ident(base_ty)
+  let base = by_value_reuse(base_node, render_expr(base_node, ctx), ctx)
+  var parts = []
+  for (u of value_list(value_field(node, "updates"))) {
+    let k = value_str(value_at(u, 0))
+    let vnode = value_at(u, 1)
+    let r = by_value_arg(vnode, render_expr(vnode, ctx), ctx)
+    parts = parts.push(`${rs_mangle(k)}: ${r}`)
+  }
+  let overrides = parts.join(", ")
+  let tail = overrides == "" ? `..${base}` : `${overrides}, ..${base}`
+  return `${tn} { ${tail} }`
+}
+
 // `_v3_match_expr`: a `match` as Rust. Arms carry a literal FOUR-space indent
 // (not the surrounding statement's pad — the reference builds the arm lines with
 // a fixed `    ` prefix and the enclosing `_v3_stmt` only pads the first line);
@@ -1650,6 +1673,7 @@ pub fn render_inner(node: Any, ctx: RsCtx) -> Str {
   if (kind == "call") { return render_call(node, ctx) }
   if (kind == "field") { return render_field(node, ctx) }
   if (kind == "record") { return render_record(node, ctx) }
+  if (kind == "record_update") { return render_record_update(node, ctx) }
   if (kind == "match") { return render_match(node, ctx) }
   if (kind == "index") { return render_index(node, ctx) }
   if (kind == "if") {

@@ -64,9 +64,9 @@
 //     `format` component-dialect kinds, and the non-scalar bridge marshalling
 //     (Result/serde/`Vec<Value>`/opaque-`Value`). These stay ENTANGLED with the
 //     erasure surface below;
-//   * functional record-update `{r | f = e}` — the RUST reference itself RAISES
-//     on `record_update` (only python/typescript emit it today), so it is a
-//     structural exclusion, not merely un-ported;
+//   * functional record-update `{r | f = e}` — ported with the reference's
+//     rust tier (struct-update syntax `Foo { f: e, ..base }`, issues #3830/#3904),
+//     so no longer an exclusion;
 //   * `let_pattern` (record/list destructuring) — see the structural note below;
 //   * the STDLIB surface beyond length, the checked arithmetic and division
 //     forms, `to_str`, and the six

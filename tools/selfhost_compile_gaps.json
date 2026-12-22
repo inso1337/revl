@@ -21,11 +21,6 @@
    "issue": 3143
   },
   {
-   "cell": "compile.rvl::rust",
-   "reason": "record literal with fields ['expr', 'kind'] matches no declared record on the rust tier's anonymous-record resolution",
-   "issue": 3904
-  },
-  {
    "cell": "compile.rvl::wasm",
    "reason": "extern `display_path` has no @wasm body",
    "issue": 3143
@@ -56,11 +51,6 @@
    "issue": 3143
   },
   {
-   "cell": "emit_go.rvl::rust",
-   "reason": "functional record update `{r | f = e}` is not emitted by the rust backend yet",
-   "issue": 3830
-  },
-  {
    "cell": "emit_go.rvl::wasm",
    "reason": "EmitGo.render param 'ir': type 'Any' is not lowerable on wasm",
    "out_of_scope": "#2899 records Any in the value representation as a design question, not a fix"
@@ -73,11 +63,6 @@
   {
    "cell": "emit_go_comp.rvl::java",
    "reason": "extern `tab` has no @java body",
-   "issue": 3143
-  },
-  {
-   "cell": "emit_go_comp.rvl::rust",
-   "reason": "extern `tab` has no @rs body",
    "issue": 3143
   },
   {
@@ -96,11 +81,6 @@
    "issue": 3143
   },
   {
-   "cell": "emit_go_core.rvl::rust",
-   "reason": "extern `tab` has no @rs body",
-   "issue": 3143
-  },
-  {
    "cell": "emit_go_core.rvl::wasm",
    "reason": "extern `stdlib_mark` has no @wasm body",
    "issue": 3143
@@ -113,11 +93,6 @@
   {
    "cell": "emit_go_module.rvl::java",
    "reason": "extern `tab` has no @java body",
-   "issue": 3143
-  },
-  {
-   "cell": "emit_go_module.rvl::rust",
-   "reason": "extern `tab` has no @rs body",
    "issue": 3143
   },
   {
@@ -148,11 +123,6 @@
   {
    "cell": "emit_py.rvl::java",
    "reason": "extern `py_repr` has no @java body",
-   "issue": 3143
-  },
-  {
-   "cell": "emit_py.rvl::rust",
-   "reason": "extern `py_repr` has no @rs body",
    "issue": 3143
   },
   {
@@ -231,11 +201,6 @@
    "issue": 3143
   },
   {
-   "cell": "emit_ts.rvl::rust",
-   "reason": "extern `json_dumps` has no @rs body",
-   "issue": 3143
-  },
-  {
    "cell": "emit_ts.rvl::wasm",
    "reason": "the wasm value representation has no Any",
    "out_of_scope": "#2899 records Any in the value representation as a design question, not a fix"
@@ -249,11 +214,6 @@
    "cell": "emit_ts_core.rvl::java",
    "reason": "extern `ts_json_dumps` has no @java body",
    "issue": 3143
-  },
-  {
-   "cell": "emit_ts_core.rvl::rust",
-   "reason": "functional record update `{r | f = e}` is not emitted by the rust backend yet",
-   "issue": 3830
   },
   {
    "cell": "emit_ts_core.rvl::wasm",
