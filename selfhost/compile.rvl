@@ -271,11 +271,27 @@ extern pure fn module_path(base: Str, target: Str) -> Str = @py {
         entry = entry.strip()
         if entry:
             roots.append(entry)
-    try:
-        from revl._paths import stdlib_root
-        roots.append(str(stdlib_root().parent))
-    except ImportError:
-        pass
+    # The toolchain's `stdlib/` parent, from `revl._paths.stdlib_root()`. The
+    # file is found and run on its own, so the `revl` package itself is not
+    # imported: that would load the whole reference compiler (issue #4139).
+    import sys
+    paths = sys.modules.get("revl._paths") or sys.modules.get("_revl_selfhost_paths")
+    if paths is None:
+        try:
+            import importlib.util
+            spec = importlib.util.find_spec("revl")
+            for loc in (spec.submodule_search_locations or []) if spec else []:
+                found = os.path.join(loc, "_paths.py")
+                if os.path.isfile(found):
+                    one = importlib.util.spec_from_file_location("_revl_selfhost_paths", found)
+                    paths = importlib.util.module_from_spec(one)
+                    one.loader.exec_module(paths)
+                    sys.modules["_revl_selfhost_paths"] = paths
+                    break
+        except (ImportError, ValueError):
+            paths = None
+    if paths is not None:
+        roots.append(str(paths.stdlib_root().parent))
     for root in roots:
         cand = os.path.join(root, target)
         if os.path.exists(cand):

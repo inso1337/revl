@@ -1731,6 +1731,89 @@ def test_native_driver_resolves_a_use_on_the_import_path(
     assert got == want
 
 
+# Issue #4139: the emitted py driver, run in a process of its own. It prints
+# the py output of the document, the `revl` modules loaded afterwards, and
+# where `module_path` resolves `stdlib/json.rvl` from that document.
+_FRESH_PROBE = """\
+import json, sys
+import selfhost_compile as m
+doc = sys.argv[1]
+out = m.compile_to_at(open(doc, encoding="utf-8").read(), "py", doc) if sys.argv[2] == "compile" else ""
+print(json.dumps({
+    "out": out,
+    "loaded": sorted(k for k in sys.modules if k == "revl" or k.startswith("revl.")),
+    "json": m.module_path(doc, "stdlib/json.rvl"),
+}))
+"""
+
+
+@pytest.fixture(scope="module")
+def fresh_py_driver(tmp_path_factory):
+    """selfhost/compile.rvl emitted to py and written beside a `runtime` stub,
+    the way bench/compilers.rvl builds its py worker, plus a document that
+    `use`s the stdlib from outside the checkout. `run(pythonpath, mode)` runs
+    the probe on it in a fresh interpreter."""
+    d = tmp_path_factory.mktemp("fresh_py_driver")
+    (d / "selfhost_compile.py").write_text(
+        _load_reference_emit("py")(compile_files([str(ROOT / "selfhost" / "compile.rvl")])),
+        encoding="utf-8")
+    (d / "runtime.py").write_text(
+        "def __getattr__(n):\n    return lambda *a, **k: None\n", encoding="utf-8")
+    (d / "probe.py").write_text(_FRESH_PROBE, encoding="utf-8")
+    (d / "app").mkdir()
+    doc = d / "app" / "doc.rvl"
+    doc.write_text('use "stdlib/json.rvl" { json_parse }\n\n'
+                   "fn f(s: Str) -> Any { return json_parse(s) }\n", encoding="utf-8")
+
+    def run(site: str = "", mode: str = "compile") -> dict:
+        # This tree's src/ (tests/conftest.py), after `site` when one is given.
+        env = {k: v for k, v in os.environ.items() if k != "REVL_IMPORT_PATH"}
+        env["PYTHONPATH"] = os.pathsep.join(
+            p for p in (site, str(ROOT / "src")) if p)
+        r = subprocess.run([sys.executable, str(d / "probe.py"), str(doc), mode],
+                           cwd=d, env=env, capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr[-2000:]
+        return json.loads(r.stdout)
+
+    return doc, run
+
+
+def test_native_py_driver_compiles_without_the_reference_package_4139(
+        fresh_py_driver, reference_emit):
+    """Issue #4139: finding the stdlib root imported `revl._paths`, which runs
+    `revl/__init__.py` and loads the whole reference compiler into the
+    self-host's process on its first compile. The driver still resolves a
+    stdlib `use` from outside the checkout, byte-exact, and no `revl` module
+    is loaded afterwards."""
+    doc, run = fresh_py_driver
+    got = run()
+    assert got["loaded"] == []
+    assert got["out"] == reference_emit["py"](compile_files([str(doc)]))
+
+
+def test_native_stdlib_root_is_the_reference_s_stdlib_root_4139(
+        fresh_py_driver, tmp_path):
+    """Issue #4139: the driver's stdlib root is `revl._paths.stdlib_root()`,
+    in the source checkout and in the installed layout (`stdlib/` inside the
+    package). The installed package here is a copy of `_paths.py` under an
+    `__init__.py` that refuses to run, so the root is read without importing
+    the package."""
+    from revl._paths import stdlib_root  # noqa: PLC0415
+
+    doc, run = fresh_py_driver
+    assert run(mode="root")["json"] == str(stdlib_root() / "json.rvl")
+
+    pkg = tmp_path / "site" / "revl"
+    (pkg / "stdlib").mkdir(parents=True)
+    (pkg / "__init__.py").write_text(
+        'raise RuntimeError("the revl package was imported")\n', encoding="utf-8")
+    shutil.copy(ROOT / "src" / "revl" / "_paths.py", pkg / "_paths.py")
+    (pkg / "stdlib" / "json.rvl").write_text("", encoding="utf-8")
+    installed = run(str(tmp_path / "site"), mode="root")
+    assert installed["loaded"] == []
+    assert installed["json"] == str(pkg.resolve() / "stdlib" / "json.rvl")
+
+
 def test_native_driver_refuses_a_bare_private_call_3004_3544(
         compile_rvl, tmp_path, monkeypatch):
     """Issues #3004/#3544: the reference refuses a BARE call to another
