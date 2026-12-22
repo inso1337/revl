@@ -74,8 +74,13 @@ Float.to_str and interpolation with demand-pulled helpers (float_format.rvl
 and wasm_true_division_port_gap.rvl), and UTF-8 literal pooling. This mirrors
 the reference's formatting fence rather than implementing a new converter.
 
-Still OUT: READING a tagged cell — ``match`` and ``??`` (their scrutinee/arm-bind
-locals and payload branches carry their own header ordering); the demand-pulled
+``tagged_reads.rvl`` adds READING a tagged cell: ``match`` (``_match_expr``,
+the ``msc_<id>`` scrutinee locals numbered in the same pre-order as the total
+forms, the sorted ``l_<bind>`` payload locals at their payload width, the
+wildcard tail) and ``??`` (``_nullish_expr``, the Opt cell held in the
+depth-indexed scratch).
+
+Still OUT: the demand-pulled
 reader helpers ``indexOf``/``split``/``join``; the checked-division total forms (their per-node
 ``cdiv_*`` Int scratch locals); the ``Map`` value type (a named refusal);
 components/services; arrow values; ``@wasm`` externs; anonymous records reached
@@ -165,6 +170,10 @@ CORPUS = [
     "recupdate.rvl", # issue #3830: functional record update `{r | f = e}`:
                     # $record_clone of the base, then source-order slot stores
                     # on the same depth-indexed scratch a record literal uses
+    "tagged_reads.rvl",  # tagged-cell READS: `match` over Opt/Result/user
+                    # variants (msc_<id> scrutinee locals, l_<bind> payload
+                    # locals, nested and wildcard arms, eleven matches so the
+                    # msc names sort as text) and `??` over Opt at depth > 0
 ]
 
 
@@ -252,6 +261,7 @@ def test_selfhosted_emitter_output_scaffold(emitted):
     "widening.rvl", "folding.rvl", "variants.rvl", "scratch_names.rvl", "residuals.rvl",
     "shortcircuit.rvl", "helper_named_fns.rvl", "float_scalar.rvl", "float_slots.rvl",
     "float_format.rvl", "../wasm_true_division_port_gap.rvl", "recupdate.rvl",
+    "tagged_reads.rvl",
 ])
 def test_supported_corpus_compiles_as_wasm(emitted, reference, tmp_path, rel):
     compiler = shutil.which("wat2wasm")
@@ -366,11 +376,22 @@ def test_an_untyped_empty_list_is_named(emitted, reference):
         assert "<<UNSUPPORTED-EMPTY-LIST-TYPE>>" in emitted["emit_wasm_src"](ir)
 
 
+@pytest.mark.parametrize("name, reason, marker", [
+    ("match_arm_width.rvl", "match arm has value type 'Int32'",
+     "<<UNSUPPORTED-MATCH-ARM-WIDTH:Int32>>"),
+    ("coalesce_default_width.rvl", "the `??` default is 'Int32'",
+     "<<UNSUPPORTED-coalesce:Opt[Int]:Int32>>"),
+])
+def test_tagged_read_width_refusals_are_named(emitted, reference, name, reason, marker):
+    """A tagged read whose value widths disagree (a match arm, a `??` default)
+    is a reference REFUSAL with no bytes to agree with; the port names it."""
+    ir = compile_files([str(ROOT / "tests" / "fixtures" / "emit_wasm_refusals" / name)])
+    with pytest.raises(reference.EmitError, match=reason.replace("?", r"\?")):
+        reference.emit(ir)
+    assert marker in emitted["emit_wasm_src"](ir)
+
+
 @pytest.mark.parametrize("source, reference_token, port_token", [
-    pytest.param("fn f(x: Opt[Int]) -> Int { return x ?? 0 }",
-                 "i64.load", "<<UNSUPPORTED-coalesce>>", id="tagged-coalesce"),
-    pytest.param("fn f(x: Result[Int, Str]) -> Int { return match x { Ok(v) => v, Err(e) => 0 } }",
-                 "i64.load", "<<UNSUPPORTED-EXPR:match>>", id="tagged-match"),
     pytest.param('fn f(s: Str) -> Int { return s.indexOf("x") }',
                  "(func $str_index_of", "<<UNSUPPORTED-BUILTIN:indexOf>>", id="demand-index-of"),
     pytest.param('fn f(s: Str) -> List[Str] { return s.split(",") }',
