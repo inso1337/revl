@@ -47,6 +47,7 @@ from dataclasses import dataclass
 
 from .errors import RevlError
 from .parser import Program
+from .plain import PLAIN as _DOOR_PLAIN
 
 
 # ---------------------------------------------------- item 274: navigable map
@@ -97,6 +98,9 @@ PLAIN: dict[str, dict[str, str]] = {
                    "the `{name}` call and use a check you have been given, or "
                    "ask a person to approve it.",
     },
+    # the per-turn admit door's own sentence (`revl.plain`), held once: the
+    # compile and that door refuse a replacement in the same words
+    "G2": {"replace": _DOOR_PLAIN["G2"]["replace"]},
     "R2": {
         "ungranted": "This change may only use what it has been given, and "
                      "`{name}` is not among it: remove that use, or ask for "
@@ -1346,6 +1350,144 @@ def enforce_source(root_programs: list[Program],
     # `self_extension` does — item 330's per-turn admit is byte-identical.
     if profile.no_realm_placement:
         check_no_realm_placement(root_programs, profile)
+
+
+def _entry_realm(entry: dict, key: str) -> str:
+    isolate = entry.get("isolate") or {}
+    return isolate.get(key, _SHARED_REALM) if isinstance(isolate, dict) \
+        else _SHARED_REALM
+
+
+def _string_leaves(node, out: set) -> None:
+    if isinstance(node, str):
+        out.add(node)
+    elif isinstance(node, dict):
+        for value in node.values():
+            _string_leaves(value, out)
+    elif isinstance(node, list):
+        for value in node:
+            _string_leaves(value, out)
+
+
+def _referenced(document: dict, name: str) -> set:
+    """`name` plus every component and function of `document` its declaration
+    names, transitively: a helper `fn` it calls, a template it spawns, and
+    whatever those name in turn. Read off every string in the lowered
+    declaration, so it can only name too much, which here refuses too much."""
+    functions = document.get("functions") or []
+    if isinstance(functions, dict):
+        functions = list(functions.values())
+    decls: dict = {}
+    for decl in list(functions) + list(document.get("components") or []):
+        if isinstance(decl, dict) and isinstance(decl.get("name"), str):
+            decls.setdefault(decl["name"], decl)
+    seen: set = set()
+    todo = [name]
+    while todo:
+        current = todo.pop()
+        if current in seen or current not in decls:
+            continue
+        seen.add(current)
+        leaves: set = set()
+        _string_leaves(decls[current], leaves)
+        todo.extend(leaf for leaf in leaves if leaf in decls and leaf not in seen)
+    return seen
+
+
+def _runs_host_code(running: dict, name: str, surfaces: dict) -> bool:
+    """Whether the running component `name` reaches host code, itself or
+    through a component it names (a spawned template), read off the running
+    document's own G8 boundary surface (computed once per check, into
+    `surfaces`). Fails CLOSED: a running document that does not carry the
+    component's body (a bare manifest projection) cannot show that it reaches
+    none, so the answer is yes."""
+    from .boundary import _boundary  # noqa: PLC0415 - lazy, off the hot path
+    if not any(isinstance(comp, dict) and comp.get("name") == name
+               and "body" in comp for comp in running.get("components") or []):
+        return True
+    if "report" not in surfaces:
+        try:
+            surfaces["report"] = _boundary(running)
+        except Exception:  # noqa: BLE001 - an unreadable surface is not "no host code"
+            surfaces["report"] = None
+    report = surfaces["report"]
+    if report is None or name not in report:
+        return True
+    return any(report[other].get("externs")
+               for other in _referenced(running, name) if other in report)
+
+
+def check_running_owner(document: dict, withdrawn: list, running: dict,
+                        owners: dict, authored: frozenset = frozenset(),
+                        if_authored: dict | None = None) -> None:
+    """Refuse a candidate whose author is not trusted when it takes the place
+    of a running provider that is not the author's to replace.
+
+    A candidate component whose name matches a running one replaces it, and
+    `replacing=` withdraws further running components in the same admission.
+    Either way the candidate's own provision of a key then stands where the
+    running provider stood, and `check_allowlist` reads a requirement bound to
+    it as the candidate's internal wiring. Whether the author may stand there
+    is decided here, against the RUNNING owner of the key:
+
+      - an author who may declare no host code (`no_extern`) may not replace a
+        running provider that reaches host code;
+      - an author bounded by a granted allowlist (`granted` is a set) composes
+        the running providers and replaces none of them.
+
+    `owners` maps each candidate component to the profile of the author who
+    wrote it (`None` for a trusted author or the operator's own unchanged
+    text), so a trusted replacement by name is untouched. `withdrawn` is the
+    manifest entries this admission takes out of the running composition. The
+    refusal is the one the per-turn admit door gives: G2, kind `replace`.
+
+    Under the diff rule a component can be the operator's unchanged text and
+    still run the author's: it calls a `fn`, or spawns a template, that the
+    author rewrote. `authored` names every declaration the author wrote, and
+    such a component is decided under `if_authored[name]`, the profile it
+    would carry had the author written it.
+    """
+    taken = {entry.get("name"): entry for entry in withdrawn or ()
+             if isinstance(entry, dict) and entry.get("provides")}
+    if not taken:
+        return
+    clash: dict = {}
+    surfaces: dict = {}
+    for comp in document.get("components") or []:
+        name = comp.get("name")
+        profile = owners.get(name)
+        if profile is None and authored and name in taken \
+                and _referenced(document, name) & authored:
+            profile = (if_authored or {}).get(name)
+        if profile is None or not (profile.no_extern
+                                   or profile.granted is not None):
+            continue
+        hits = [name] if name in taken else []
+        for key in comp.get("provides") or ():
+            realm = _entry_realm(comp, key)
+            hits += [other for other, entry in taken.items()
+                     if other != name and key in entry["provides"]
+                     and _entry_realm(entry, key) == realm]
+        for hit in hits:
+            if profile.granted is not None \
+                    or _runs_host_code(running, hit, surfaces):
+                clash.setdefault(hit, comp)
+    if not clash:
+        return
+    names = sorted(clash)
+    comp = clash[names[0]]
+    raise RevlError(
+        comp.get("source") or document.get("filename") or "<candidate>", 0,
+        f"admission refused: the candidate would replace running "
+        f"component(s) {', '.join(names)}, whose provision is not this "
+        f"author's to replace",
+        hint="source admitted under the untrusted-author profile composes the "
+             "running providers; it does not take the place of one that "
+             "reaches host code, or of any provider when a granted set bounds "
+             "the author. Declare the component under a new name and a new "
+             "key, or have the operator make the replacement.",
+        code="G2", category="admission",
+        plain=_plain("G2", "replace", names[0]))
 
 
 def enforce_document(document: dict, profile: AdmissionProfile | None) -> None:

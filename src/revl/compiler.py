@@ -18,6 +18,7 @@ from .admit_profile import check_no_extern as _check_no_extern
 from .admit_profile import check_no_host_extern_reach as _check_no_host_extern_reach
 from .admit_profile import enforce_document as _enforce_document
 from .admit_profile import enforce_document_per_root as _enforce_document_per_root
+from .admit_profile import check_running_owner as _check_running_owner
 from .admit_profile import enforce_source as _enforce_source
 from .realm_placeholders import bind as _bind_realm_placeholders
 from . import operator_text as _operator_text
@@ -2108,8 +2109,35 @@ def _compile_files(paths: list[str], manifest: dict | None = None,
     # reach (fail closed). A single-profile compile takes the unchanged whole-doc
     # path so it stays byte-identical.
     if loader.diffs_operator_text:
-        _enforce_document_per_root(document, _authored_owners(
-            loader, root_modules, seen_components, per_root_profiles, profile))
+        _owners = _authored_owners(
+            loader, root_modules, seen_components, per_root_profiles, profile)
+    elif profiles is None:
+        _owners = None
+    else:
+        _owners = {name: (os.path.abspath(path),
+                          per_root_profiles.get(os.path.abspath(path), profile))
+                   for name, path in seen_components.items()}
+    if ambient is not None and ambient["withdrawn"]:
+        # the running owner of a provision is decided before the allowlist
+        # reads the candidate's provision of that key as its own wiring
+        if _owners is None:
+            _check_running_owner(
+                document, ambient["withdrawn"], manifest,
+                {comp.get("name"): profile
+                 for comp in document.get("components") or []})
+        elif loader.diffs_operator_text:
+            _check_running_owner(
+                document, ambient["withdrawn"], manifest,
+                {name: owner[1] for name, owner in _owners.items()},
+                _authored_names(loader, list(root_modules) + list(included)),
+                {name: per_root_profiles.get(os.path.abspath(path), profile)
+                 for name, path in seen_components.items()})
+        else:
+            _check_running_owner(
+                document, ambient["withdrawn"], manifest,
+                {name: owner[1] for name, owner in _owners.items()})
+    if loader.diffs_operator_text:
+        _enforce_document_per_root(document, _owners)
     elif profiles is None:
         _enforce_document(document, profile)
     else:
@@ -2120,10 +2148,7 @@ def _compile_files(paths: list[str], manifest: dict | None = None,
         # count as internal ("own") wiring. `seen_components[name]` is the path
         # of the root module that declared the component (components are never
         # imported), so its abspath is the canonical source-root owner.
-        _enforce_document_per_root(document, {
-            name: (os.path.abspath(path),
-                   per_root_profiles.get(os.path.abspath(path), profile))
-            for name, path in seen_components.items()})
+        _enforce_document_per_root(document, _owners)
     # roadmap 422 F7: which file each `use "stdlib/..."` actually got. ADDITIVE
     # and present only when one of them did not come from this compiler's own
     # stdlib, so a composition that imports the shipped modules carries no new
@@ -2889,6 +2914,17 @@ def _enforce_authored_imports(loader: _ModuleLoader, included: list,
         _check_no_extern([authored], profile)
         _check_no_host_extern_reach([authored], merged.fn_decls, included_host,
                                     profile)
+
+
+def _authored_names(loader: _ModuleLoader, modules: list) -> frozenset:
+    """Every component and `fn` the author wrote or changed under the diff
+    rule, across the roots and the in-memory modules they import."""
+    names: set[str] = set()
+    for module in modules:
+        delta = loader.delta_for(os.path.abspath(module.path), module.program)
+        names.update(comp.name for comp in delta.components)
+        names.update(fn.name for fn in delta.fn_decls)
+    return frozenset(names)
 
 
 def _authored_owners(loader: _ModuleLoader, root_modules: list,
