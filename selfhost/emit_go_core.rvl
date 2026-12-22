@@ -601,6 +601,23 @@ fn prim_go(t: Str) -> Str {
   return ""
 }
 
+// `_go_v3_is_unit_fn_call` (issue #3982): a call to a module fn declared with
+// no result, which Go only admits as a bare statement. A local of the same
+// name shadows it; an extern (no body) is not a module fn.
+fn is_unit_fn_call(ex: Any, ctx: GoCtx) -> Bool {
+  if (node_kind(ex) != "call") { return false }
+  let callee = value_field(ex, "callee")
+  if (node_kind(callee) != "var") { return false }
+  let nm = value_str(value_field(callee, "name"))
+  if (ctx.vt.has(nm)) { return false }
+  for (sig of ctx.signatures) {
+    if (value_str(value_field(sig, "name")) == nm && !value_is_null(value_field(sig, "body"))) {
+      return go_type(value_field(sig, "returns"), ctx.gv) == ""
+    }
+  }
+  return false
+}
+
 // `_go_v3_type`: a surface type -> its Go spelling. "" for None/""/Unit.
 pub fn go_type(tv: Any, gv: Map[Str, Str]) -> Str {
   let raw = value_str(tv)
@@ -3164,7 +3181,12 @@ fn v3_stmt(node: Any, ctx: GoCtx, indent: Int, preceding: List[Any]) -> Sout {
     return { lines: out.concat(closed.lines), ctx: closed.ctx }
   }
   if (step == "expr") {
-    return { lines: [go_line(indent, `_ = ${render_expr(value_field(node, "expr"), ctx, "")}`)], ctx: ctx }
+    let ex = value_field(node, "expr")
+    // issue #3982: a call to a fn with no result is a bare statement
+    if (is_unit_fn_call(ex, ctx)) {
+      return { lines: [go_line(indent, render_expr(ex, ctx, ""))], ctx: ctx }
+    }
+    return { lines: [go_line(indent, `_ = ${render_expr(ex, ctx, "")}`)], ctx: ctx }
   }
   if (step == "assert") {
     let expr = render_expr(value_field(node, "expr"), ctx, "")
