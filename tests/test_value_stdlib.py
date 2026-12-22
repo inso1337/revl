@@ -173,10 +173,11 @@ def test_module_imports_and_externs_reach_the_ir(consumer_ir):
     # ts, the wire tiers), and item 391 / #106 added the rs tier — every accessor
     # walks a `serde_json::Value` boxed in `cordis::Value` (as stdlib/json.rvl
     # boxes) so a self-hosted emitter reads a json_parse'd backend-IR document in
-    # pure revl when COMPILED TO RUST (native `compile_to`, #98 Stage 4). go/java/
-    # wasm stay the documented follow-up (docs/stdlib-value.md).
+    # pure revl when COMPILED TO RUST (native `compile_to`, #98 Stage 4). go and
+    # java carry bodies too (#3143); wasm stays the documented follow-up
+    # (docs/stdlib-value.md).
     for e in consumer_ir["externs"]:
-        assert set(e["bodies"]) == {"py", "ts", "rs"}, e["name"]
+        assert set(e["bodies"]) == {"py", "ts", "rs", "go", "java"}, e["name"]
     assert consumer_ir["ir_version"] == 3
 
 

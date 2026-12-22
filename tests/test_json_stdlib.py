@@ -287,7 +287,9 @@ def test_go_tier_emits_json_bodies_and_hoists_encoding_json(consumer_ir):
     out = _emit_with("go", consumer_ir)
     assert "func json_parse(s string) any" in out
     assert "func json_stringify(v any) string" in out
-    assert "json.Unmarshal([]byte(s), &v)" in out
+    # #3143: decoded with UseNumber, so an integral number stays an Int (py's
+    # int/float split) instead of every number becoming a float64
+    assert "dec.UseNumber()" in out
     # item 385 canonical form: json_stringify encodes with SetEscapeHTML(false)
     # (so `<`, `>`, `&` stay raw, matching py/ts) instead of the default
     # json.Marshal, which HTML-escapes them.
