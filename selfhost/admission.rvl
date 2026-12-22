@@ -1,0 +1,1718 @@
+// The admission gate's decision logic, ported from the reference module
+// src/revl/admission.py (self-host rewrite, wave 2, #84): the service
+// compatibility relation and its drift refusal, the state hand-off relation and
+// its refusal, and the withdrawn-provision refusal.
+//
+// Every entry point reads its documents (an IR `services` entry, the running
+// manifest, the lowered component list, a declared-type table) as a `Value`
+// and answers text: "" when the admission passes, else the refusal as the
+// python `json.dumps` text of the record the reference raises (file, line,
+// message, hint, code, category and the why-trace), so the differential oracle
+// (tests/test_selfhost_admission.py) compares bytes. The reference stays until
+// the reference wave deletes it.
+//
+// What stays on the host: the `Program` object (the caller hands over its
+// file name and its components' lines), `RevlError` itself (the module-suffix
+// rewrite of the message and the code and category a drift refusal is
+// classified into), and the boundary-policy leg, `admit_under_policy`, which
+// only forwards to the policy engine.
+//
+// Input domain. A refusal is the safe answer, so a document this file cannot
+// read the way the reference does is refused, never admitted: a field of the
+// wrong shape (where the reference would fault), and a type spelling that is
+// not ASCII (revl identifiers are ASCII, so no compiled program spells one;
+// the reference's name scan there depends on the host's Unicode tables). Such
+// a refusal is the one-member record `{"input": "<what>"}`.
+//
+// The type relation here is `typecheck.compatible` with no declared-type
+// table, which is the reading admission.py asks for, kept literal: `None` and
+// the empty spelling are different things, and a spelling is split, stripped
+// and compared exactly as the reference does it.
+
+use "../stdlib/value.rvl" {
+  value_kind, value_field, value_keys, value_list, value_str, value_bool,
+  value_int, value_float, value_has_key
+}
+use "../stdlib/list.rvl" { list_sort, list_contains }
+
+// ------------------------------------------------------------ host values
+
+fn fld(v: Any, k: Str) -> Any { return value_field(v, k) }
+
+fn is_rec(v: Any) -> Bool { return value_kind(v) == "record" }
+
+// Python truthiness of a JSON value.
+fn truthy(v: Any) -> Bool {
+  let k = value_kind(v)
+  if (k == "null") { return false }
+  if (k == "bool") { return value_bool(v) }
+  if (k == "str") { return value_str(v) != "" }
+  if (k == "int") { return value_int(v) != 0 }
+  if (k == "float") { return value_float(v) != 0.0 }
+  if (k == "record") { return value_keys(v).length() > 0 }
+  if (k == "list") { return value_list(v).length() > 0 }
+  return true
+}
+
+// `x or []`, once the shape check has passed.
+fn items(v: Any) -> List[Any] {
+  if (value_kind(v) == "list") { return value_list(v) }
+  return []
+}
+
+// A python `str | None`: `nil` is None, and an empty `s` is the empty string.
+type Ty = { nil: Bool, s: Str }
+
+fn ty_none() -> Ty { return { nil: true, s: "" } }
+
+fn ty_of(s: Str) -> Ty { return { nil: false, s: s } }
+
+fn ty_eq(a: Ty, b: Ty) -> Bool { return a.nil == b.nil && a.s == b.s }
+
+// How an f-string renders it.
+fn ty_text(t: Ty) -> Str {
+  if (t.nil) { return "None" }
+  return t.s
+}
+
+// A string-or-null member (the shape check has refused everything else).
+fn ty_read(v: Any) -> Ty {
+  if (value_kind(v) == "str") { return ty_of(value_str(v)) }
+  return ty_none()
+}
+
+// `x or default` over a string-or-null member.
+fn str_or(v: Any, default: Str) -> Str {
+  if (value_kind(v) == "str" && value_str(v) != "") { return value_str(v) }
+  return default
+}
+
+fn str_list(v: Any) -> List[Str] {
+  var out: List[Str] = []
+  for (x of items(v)) { out = out.push(value_str(x)) }
+  return out
+}
+
+// The keys a component lists (`inject`, `provides`): the members of a list,
+// or the keys of a record, which is how a lowered component spells them.
+fn key_strs(v: Any) -> List[Str] {
+  if (value_kind(v) == "record") { return value_keys(v) }
+  return str_list(v)
+}
+
+fn same_strs(a: List[Str], b: List[Str]) -> Bool {
+  if (a.length() != b.length()) { return false }
+  var i = 0
+  while (i < a.length()) {
+    if (a[i] != b[i]) { return false }
+    i += 1
+  }
+  return true
+}
+
+fn subset(xs: List[Str], ys: List[Str]) -> Bool {
+  for (x of xs) { if (!list_contains(ys, x)) { return false } }
+  return true
+}
+
+fn bt(s: Str) -> Str { return "`" + s + "`" }
+
+// ------------------------------------------------------------ json text
+
+fn hex4(n: Int) -> Str {
+  let digits = "0123456789abcdef"
+  var out = ""
+  var shift = 4096
+  while (shift >= 1) {
+    let d = n.div_floor(shift).mod(16)
+    out = out + digits.slice(d, d + 1)
+    shift = shift.div_floor(16)
+  }
+  return out
+}
+
+// python `json.dumps` of one string (ensure_ascii).
+fn jstr(s: Str) -> Str {
+  var parts: List[Str] = ["\""]
+  var start = 0
+  var i = 0
+  let n = s.length()
+  while (i < n) {
+    let cp = s.charCodeAt(i)
+    if (cp < 32 || cp > 126 || cp == 34 || cp == 92) {
+      if (start < i) { parts = parts.push(s.slice(start, i)) }
+      if (cp == 92) { parts = parts.push("\\\\") }
+      else if (cp == 34) { parts = parts.push("\\\"") }
+      else if (cp == 8) { parts = parts.push("\\b") }
+      else if (cp == 12) { parts = parts.push("\\f") }
+      else if (cp == 10) { parts = parts.push("\\n") }
+      else if (cp == 13) { parts = parts.push("\\r") }
+      else if (cp == 9) { parts = parts.push("\\t") }
+      else if (cp < 65536) { parts = parts.push("\\u" + hex4(cp)) }
+      else {
+        let rest = cp - 65536
+        parts = parts.push("\\u" + hex4(55296 + rest.div_floor(1024))
+                           + "\\u" + hex4(56320 + rest.mod(1024)))
+      }
+      start = i + 1
+    }
+    i += 1
+  }
+  if (start < n) { parts = parts.push(s.slice(start, n)) }
+  return parts.push("\"").join("")
+}
+
+fn jty(t: Ty) -> Str {
+  if (t.nil) { return "null" }
+  return jstr(t.s)
+}
+
+fn jbool(b: Bool) -> Str {
+  if (b) { return "true" }
+  return "false"
+}
+
+fn jobj(pairs: List[Str]) -> Str { return "{" + pairs.join(", ") + "}" }
+
+fn jarr(xs: List[Str]) -> Str { return "[" + xs.join(", ") + "]" }
+
+fn jkv(k: Str, v: Str) -> Str { return jstr(k) + ": " + v }
+
+// One why-trace step (`why.TraceStep`): `has_place` is false for a running
+// component, which has no source position in the text under admission.
+fn jstep(name: Ty, role: Str, has_place: Bool, file: Str, line: Int,
+         detail: Str) -> Str {
+  return jobj([
+    jkv("name", jty(name)), jkv("kind", jstr(role)),
+    jkv("file", has_place ? jstr(file) : "null"),
+    jkv("line", has_place ? line.to_str() : "null"),
+    jkv("detail", jstr(detail))
+  ])
+}
+
+// The refusal record: the arguments the reference hands `RevlError`.
+fn jrefusal(filename: Str, line: Int, message: Str, hint: Str, code: Ty,
+            category: Ty, why_kind: Str, subject: Str, shape: Str,
+            steps: List[Str]) -> Str {
+  return jobj([
+    jkv("filename", jstr(filename)), jkv("line", line.to_str()),
+    jkv("message", jstr(message)), jkv("hint", jstr(hint)),
+    jkv("code", jty(code)), jkv("category", jty(category)),
+    jkv("why", jobj([
+      jkv("kind", jstr(why_kind)), jkv("subject", jstr(subject)),
+      jkv("shape", jstr(shape)), jkv("steps", jarr(steps))
+    ]))
+  ])
+}
+
+// A document outside the input domain: refused, and named.
+fn refuse_input(what: Str) -> Str { return jobj([jkv("input", jstr(what))]) }
+
+// ------------------------------------------------------------ input domain
+//
+// Each check answers "" for a shape this file reads the way the reference
+// does, else what is wrong.
+
+fn is_ascii(s: Str) -> Bool {
+  var i = 0
+  let n = s.length()
+  while (i < n) {
+    if (s.charCodeAt(i) > 127) { return false }
+    i += 1
+  }
+  return true
+}
+
+// A type spelling: null or an ASCII string.
+fn check_spelling(v: Any, what: Str) -> Str {
+  let k = value_kind(v)
+  if (k == "null") { return "" }
+  if (k != "str") { return what + " is not a string" }
+  if (!is_ascii(value_str(v))) { return what + " is not ASCII" }
+  return ""
+}
+
+// A name: null or a string.
+fn check_name(v: Any, what: Str) -> Str {
+  let k = value_kind(v)
+  if (k == "null" || k == "str") { return "" }
+  return what + " is not a string"
+}
+
+// `x or []`: falsy, or a list.
+fn check_listish(v: Any, what: Str) -> Str {
+  if (!truthy(v) || value_kind(v) == "list") { return "" }
+  return what + " is not a list"
+}
+
+// `x or {}`: falsy, or a record.
+fn check_recordish(v: Any, what: Str) -> Str {
+  if (!truthy(v) || value_kind(v) == "record") { return "" }
+  return what + " is not a record"
+}
+
+// A list of strings (`null_ok`: or null; otherwise or anything falsy).
+fn check_strs(v: Any, null_ok: Bool, what: Str) -> Str {
+  let k = value_kind(v)
+  if (k == "null") { return "" }
+  if (k != "list") {
+    if (!null_ok && !truthy(v)) { return "" }
+    return what + " are not a list"
+  }
+  for (x of value_list(v)) {
+    if (value_kind(x) != "str") { return what + " holds a non-string" }
+  }
+  return ""
+}
+
+// A key list: falsy, a record (its keys), or a list of keys. `strict` wants
+// every key a string; otherwise any scalar is a key.
+fn check_keys(v: Any, strict: Bool, what: Str) -> Str {
+  if (!truthy(v) || value_kind(v) == "record") { return "" }
+  if (value_kind(v) != "list") { return what + " is not a list" }
+  for (x of value_list(v)) {
+    let k = value_kind(x)
+    if (k == "list" || k == "record") { return what + " holds a non-key" }
+    if (strict && k != "str") { return what + " holds a non-string" }
+  }
+  return ""
+}
+
+// A list of records, or falsy.
+fn check_records(v: Any, what: Str) -> Str {
+  let bad = check_listish(v, what)
+  if (bad != "") { return bad }
+  for (x of items(v)) {
+    if (value_kind(x) != "record") { return what + " holds a non-record" }
+  }
+  return ""
+}
+
+fn check_service(spec: Any, what: Str) -> Str {
+  if (!is_rec(spec)) { return what + " is not a record" }
+  let methods = fld(spec, "methods")
+  var bad = check_recordish(methods, what + " methods")
+  if (bad != "") { return bad }
+  for (m of value_keys(methods)) {
+    let ms = fld(methods, m)
+    let at = what + " method " + m
+    if (!is_rec(ms)) { return at + " is not a record" }
+    bad = check_records(fld(ms, "params"), at + " params")
+    if (bad != "") { return bad }
+    for (p of items(fld(ms, "params"))) {
+      bad = check_name(fld(p, "name"), at + " parameter name")
+      if (bad != "") { return bad }
+      bad = check_spelling(fld(p, "type"), at + " parameter type")
+      if (bad != "") { return bad }
+    }
+    bad = check_spelling(fld(ms, "returns"), at + " return type")
+    if (bad != "") { return bad }
+    bad = check_strs(fld(ms, "capabilities"), true, at + " capabilities")
+    if (bad != "") { return bad }
+    bad = check_strs(fld(ms, "witnessed"), true, at + " witnessed")
+    if (bad != "") { return bad }
+  }
+  return ""
+}
+
+// The members `service_touchers` reads off the running manifest.
+fn check_touch(ambient: Any) -> Str {
+  if (!is_rec(ambient)) { return "the running manifest is not a record" }
+  var bad = check_recordish(fld(ambient, "provision_services"),
+                            "provision_services")
+  if (bad != "") { return bad }
+  bad = check_records(fld(ambient, "components"), "components")
+  if (bad != "") { return bad }
+  for (entry of items(fld(ambient, "components"))) {
+    bad = check_name(fld(entry, "name"), "a running component's name")
+    if (bad != "") { return bad }
+    for (side of ["inject", "provides"]) {
+      bad = check_keys(fld(entry, side), false, "a running component's " + side)
+      if (bad != "") { return bad }
+    }
+  }
+  return ""
+}
+
+// One entry of a declared-type table (`types`, `handoff_types`): absent, or a
+// record whose members read as a declaration.
+fn check_decl(spec: Any, at: Str) -> Str {
+  if (value_kind(spec) == "null") { return "" }
+  if (!is_rec(spec)) { return at + " is not a record" }
+  var bad = check_strs(fld(spec, "params"), false, at + " params")
+  if (bad != "") { return bad }
+  if (decl_variant(spec)) {
+    bad = check_records(fld(spec, "cases"), at + " cases")
+    if (bad != "") { return bad }
+    for (c of items(fld(spec, "cases"))) {
+      if (value_kind(fld(c, "name")) != "str") {
+        return at + " case name is not a string"
+      }
+      bad = check_spelling(fld(c, "payload"), at + " case payload")
+      if (bad != "") { return bad }
+    }
+    return ""
+  }
+  let fields = fld(spec, "fields")
+  bad = check_recordish(fields, at + " fields")
+  if (bad != "") { return bad }
+  for (f of value_keys(fields)) {
+    bad = check_spelling(fld(fields, f), at + " field " + f)
+    if (bad != "") { return bad }
+  }
+  return ""
+}
+
+// The caller's `{name, line}` rows for the program's components.
+fn check_lines(lines: Any) -> Str {
+  if (value_kind(lines) != "list") { return "the component lines are not a list" }
+  for (row of value_list(lines)) {
+    if (value_kind(fld(row, "name")) != "str" || value_kind(fld(row, "line")) != "int") {
+      return "a component line row is not {name, line}"
+    }
+  }
+  return ""
+}
+
+// ------------------------------------------------------------ type spellings
+//
+// `typecheck.compatible(expected, actual)` with no declared-type table.
+
+// `str.strip()` whitespace, on ASCII text.
+fn is_py_space(c: Int) -> Bool { return (c >= 9 && c <= 13) || (c >= 28 && c <= 32) }
+
+fn py_lstrip(s: Str) -> Str {
+  var i = 0
+  let n = s.length()
+  while (i < n && is_py_space(s.charCodeAt(i))) { i += 1 }
+  return s.slice(i, n)
+}
+
+fn py_strip(s: Str) -> Str {
+  var i = 0
+  var n = s.length()
+  while (i < n && is_py_space(s.charCodeAt(i))) { i += 1 }
+  while (n > i && is_py_space(s.charCodeAt(n - 1))) { n -= 1 }
+  return s.slice(i, n)
+}
+
+fn starts(s: Str, p: Str) -> Bool {
+  return s.length() >= p.length() && s.slice(0, p.length()) == p
+}
+
+fn ends(s: Str, p: Str) -> Bool {
+  let n = s.length()
+  return n >= p.length() && s.slice(n - p.length(), n) == p
+}
+
+// `typecheck._split_top_level`: commas outside `[...]`, `(...)` and `{...}`.
+fn split_top_level(text: Str) -> List[Str] {
+  var parts: List[Str] = []
+  var depth = 0
+  var start = 0
+  var i = 0
+  let n = text.length()
+  while (i < n) {
+    let c = text.charCodeAt(i)
+    if (c == 91 || c == 40 || c == 123) { depth += 1 }
+    else if (c == 93 || c == 41 || c == 125) { depth -= 1 }
+    else if (c == 44 && depth == 0) {
+      parts = parts.push(py_strip(text.slice(start, i)))
+      start = i + 1
+    }
+    i += 1
+  }
+  return parts.push(py_strip(text.slice(start, n)))
+}
+
+type FnParts = { ok: Bool, params: List[Str], result: Str }
+
+// `typecheck._split_fn_type`: a leading parenthesised list followed by `->`.
+fn split_fn_type(name: Str) -> FnParts {
+  let no: FnParts = { ok: false, params: [], result: "" }
+  if (!starts(name, "(")) { return no }
+  var depth = 0
+  var i = 0
+  let n = name.length()
+  while (i < n) {
+    let c = name.charCodeAt(i)
+    if (c == 91 || c == 40) { depth += 1 }
+    else if (c == 93 || c == 41) {
+      depth -= 1
+      if (depth == 0) {
+        let rest = py_lstrip(name.slice(i + 1, n))
+        if (!starts(rest, "->")) { return no }
+        let inner = py_strip(name.slice(1, i))
+        var params: List[Str] = []
+        if (inner != "") { params = split_top_level(inner) }
+        return { ok: true, params: params,
+                 result: py_strip(rest.slice(2, rest.length())) }
+      }
+    }
+    i += 1
+  }
+  return no
+}
+
+type Parsed = { head: Ty, args: List[Str] }
+
+// `typecheck.parse_type`. The function-type test reads the stripped spelling
+// and everything after it the spelling as written, as the reference does.
+fn parse_type(t: Ty) -> Parsed {
+  if (t.nil || t.s == "") { return { head: ty_none(), args: [] } }
+  let name = t.s
+  let ft = split_fn_type(py_strip(name))
+  if (ft.ok) { return { head: ty_of("->"), args: ft.params.push(ft.result) } }
+  let b = name.indexOf("[")
+  if (b < 0 || !ends(name, "]")) { return { head: ty_of(name), args: [] } }
+  return { head: ty_of(name.slice(0, b)),
+           args: split_top_level(name.slice(b + 1, name.length() - 1)) }
+}
+
+fn head_is(p: Parsed, name: Str) -> Bool { return !p.head.nil && p.head.s == name }
+
+fn fn_head(p: Parsed) -> Bool { return head_is(p, "->") || head_is(p, "Fn") }
+
+// `eargs[0] if eargs else None`.
+fn first_arg(p: Parsed) -> Ty {
+  if (p.args.length() > 0) { return ty_of(p.args[0]) }
+  return ty_none()
+}
+
+// `typecheck.structural_fields`: `ok` is false for the reference's None. A
+// field spelled twice keeps its first position and its last type, as a dict
+// does.
+type Fields = { ok: Bool, names: List[Str], types: List[Ty] }
+
+fn structural_fields(t: Ty) -> Fields {
+  let no: Fields = { ok: false, names: [], types: [] }
+  if (t.nil || t.s == "") { return no }
+  let name = py_strip(t.s)
+  if (!(starts(name, "{") && ends(name, "}"))) { return no }
+  let inner = py_strip(name.slice(1, name.length() - 1))
+  var names: List[Str] = []
+  var types: List[Ty] = []
+  if (inner == "") { return { ok: true, names: names, types: types } }
+  for (part of split_top_level(inner)) {
+    let c = part.indexOf(":")
+    if (c >= 0) {
+      let key = py_strip(part.slice(0, c))
+      let val = py_strip(part.slice(c + 1, part.length()))
+      let ty = val == "" ? ty_none() : ty_of(val)
+      let at = index_of_str(names, key)
+      if (at < 0) {
+        names = names.push(key)
+        types = types.push(ty)
+      } else {
+        var next: List[Ty] = []
+        var i = 0
+        while (i < types.length()) {
+          next = next.push(i == at ? ty : types[i])
+          i += 1
+        }
+        types = next
+      }
+    }
+  }
+  return { ok: true, names: names, types: types }
+}
+
+fn index_of_str(xs: List[Str], x: Str) -> Int {
+  var i = 0
+  while (i < xs.length()) {
+    if (xs[i] == x) { return i }
+    i += 1
+  }
+  return 0 - 1
+}
+
+// `typecheck._is_wildcard`.
+fn is_wildcard(t: Ty) -> Bool {
+  if (t.nil) { return true }
+  return t.s == "Any" || t.s == "Never" || t.s == "!poison" || starts(t.s, "?")
+}
+
+// May a value of type `actual` flow into a position typed `expected`?
+fn compat(expected: Ty, actual: Ty) -> Bool {
+  let ep = parse_type(expected)
+  if (head_is(ep, "Never") && !is_wildcard(actual)) { return false }
+  if (is_wildcard(expected) || is_wildcard(actual)) { return true }
+  let ap = parse_type(actual)
+  if (head_is(ep, "Value") || head_is(ap, "Value")) { return true }
+  if (expected.s == actual.s) { return true }
+  let es = structural_fields(expected)
+  let fs = structural_fields(actual)
+  if (es.ok && fs.ok) {
+    if (!subset(es.names, fs.names) || !subset(fs.names, es.names)) { return false }
+    var i = 0
+    while (i < es.names.length()) {
+      let at = index_of_str(fs.names, es.names[i])
+      if (!compat(es.types[i], fs.types[at])) { return false }
+      i += 1
+    }
+    return true
+  }
+  if (head_is(ep, "Float") && head_is(ap, "Int")) { return true }
+  if ((head_is(ep, "Int") || head_is(ep, "Float")) && head_is(ap, "Int32")) {
+    return true
+  }
+  if (head_is(ep, "Async") && !head_is(ap, "Async")) {
+    return compat(first_arg(ep), actual)
+  }
+  if (fn_head(ep) && fn_head(ap)) {
+    let n = ep.args.length()
+    if (n != ap.args.length()) { return false }
+    // A function head with no argument list has no return position: the
+    // reference faults there, and a fault is not an admission.
+    if (n == 0) { return false }
+    var i = 0
+    while (i < n - 1) {
+      // parameters meet contravariantly
+      if (!compat(ty_of(ap.args[i]), ty_of(ep.args[i]))) { return false }
+      i += 1
+    }
+    return compat(ty_of(ep.args[n - 1]), ty_of(ap.args[n - 1]))
+  }
+  if (head_is(ep, "Opt")) {
+    if (head_is(ap, "Opt")) { return compat(first_arg(ep), first_arg(ap)) }
+    return compat(first_arg(ep), actual)
+  }
+  if (ty_eq(ep.head, ap.head) && ep.args.length() == ap.args.length()) {
+    var i = 0
+    while (i < ep.args.length()) {
+      if (!compat(ty_of(ep.args[i]), ty_of(ap.args[i]))) { return false }
+      i += 1
+    }
+    return true
+  }
+  return false
+}
+
+// `typecheck.compatible(expected, actual)` over two spellings, as text:
+// "true", "false", or the input refusal.
+pub fn type_compatible(expected: Any, actual: Any) -> Str {
+  var bad = check_spelling(expected, "the expected type")
+  if (bad != "") { return refuse_input(bad) }
+  bad = check_spelling(actual, "the actual type")
+  if (bad != "") { return refuse_input(bad) }
+  return jbool(compat(ty_read(expected), ty_read(actual)))
+}
+
+// ------------------------------------------------------------ services
+
+type Param = { name: Ty, ty: Ty }
+
+// `open` is a bare `emission` (any capability); `wit` is a `witnessed`
+// declaration, whose empty `wcaps` is the bare one.
+type Method = {
+  name: Str, params: List[Param], result: Ty, emits: Bool, asyn: Bool,
+  comm: Bool, open: Bool, caps: List[Str], wit: Bool, wcaps: List[Str]
+}
+
+type Service = { comm: Bool, methods: List[Method] }
+
+// `_service_from_ir`: the interface an IR `services` entry declares.
+fn service_from_ir(spec: Any) -> Service {
+  var methods: List[Method] = []
+  let table = fld(spec, "methods")
+  for (mname of value_keys(table)) {
+    let ms = fld(table, mname)
+    var params: List[Param] = []
+    for (p of items(fld(ms, "params"))) {
+      params = params.push({ name: ty_read(fld(p, "name")), ty: ty_read(fld(p, "type")) })
+    }
+    let caps = fld(ms, "capabilities")
+    let wit = fld(ms, "witnessed")
+    methods = methods.push({
+      name: mname, params: params, result: ty_read(fld(ms, "returns")),
+      emits: truthy(fld(ms, "emission")), asyn: truthy(fld(ms, "async")),
+      comm: truthy(fld(ms, "commutative")),
+      open: value_kind(caps) == "null", caps: str_list(caps),
+      wit: value_kind(wit) != "null", wcaps: str_list(wit)
+    })
+  }
+  return { comm: truthy(fld(spec, "commutative")), methods: methods }
+}
+
+fn find_method(svc: Service, name: Str) -> Int {
+  var i = 0
+  while (i < svc.methods.length()) {
+    if (svc.methods[i].name == name) { return i }
+    i += 1
+  }
+  return 0 - 1
+}
+
+fn method_equal(a: Method, b: Method) -> Bool {
+  if (a.params.length() != b.params.length()) { return false }
+  var i = 0
+  while (i < a.params.length()) {
+    if (!ty_eq(a.params[i].name, b.params[i].name)) { return false }
+    if (!ty_eq(a.params[i].ty, b.params[i].ty)) { return false }
+    i += 1
+  }
+  if (!ty_eq(a.result, b.result)) { return false }
+  if (a.emits != b.emits || a.asyn != b.asyn || a.comm != b.comm) { return false }
+  if (a.open != b.open || !same_strs(a.caps, b.caps)) { return false }
+  return a.wit == b.wit && same_strs(a.wcaps, b.wcaps)
+}
+
+// `_service_equal`: the same promise and the same methods, in any order.
+fn service_equal(a: Service, b: Service) -> Bool {
+  if (a.comm != b.comm) { return false }
+  if (a.methods.length() != b.methods.length()) { return false }
+  for (m of a.methods) {
+    let at = find_method(b, m.name)
+    if (at < 0) { return false }
+    if (!method_equal(m, b.methods[at])) { return false }
+  }
+  return true
+}
+
+type Caps = { open: Bool, names: List[Str] }
+
+// `_caps_widen`: does the new scope touch more than the old one?
+fn caps_widen(old: Caps, new: Caps) -> Bool {
+  if (old.open) { return false }
+  if (new.open) { return true }
+  return !subset(new.names, old.names)
+}
+
+fn caps_str(c: Caps) -> Str {
+  if (c.open) { return "any" }
+  return "[" + c.names.join(", ") + "]"
+}
+
+fn emission_caps(m: Method) -> Caps { return { open: m.open, names: m.caps } }
+
+// `_witnessed_caps`: a bare `witnessed` is any capability, as a bare
+// `emission` is; so is a method that is not witnessed at all.
+fn witnessed_caps(m: Method) -> Caps {
+  if (!m.wit || m.wcaps.length() == 0) { return { open: true, names: [] } }
+  return { open: false, names: m.wcaps }
+}
+
+// One reason a replacement interface is not compatible (`_Drift`); `found`
+// is false for a compatible one, `whole` marks a service-wide clash.
+type Drift = { found: Bool, whole: Bool, method: Str, what: Str, reason: Str }
+
+fn no_drift() -> Drift {
+  return { found: false, whole: false, method: "", what: "", reason: "" }
+}
+
+fn drift(method: Str, what: Str, reason: Str) -> Drift {
+  return { found: true, whole: false, method: method, what: what, reason: reason }
+}
+
+// `_service_compatible`: is `new` an admissible replacement for the running
+// `old`? `strict` is the regime with a retained provider, where the only
+// admissible replacement is identity; otherwise only running consumers
+// constrain the change (a method may be added, a parameter may widen, a
+// return may narrow, an emission may be dropped).
+fn service_compatible(new: Service, old: Service, strict: Bool) -> Drift {
+  if (service_equal(new, old)) { return no_drift() }
+  if (old.comm != new.comm) {
+    let verb = old.comm ? "drops" : "adds"
+    return { found: true, whole: true, method: "", what: "commutative",
+             reason: "the service " + verb + " its `commutative` promise, which "
+                     + "reorders every provider's calls" }
+  }
+  if (strict) {
+    for (m of new.methods) {
+      if (find_method(old, m.name) < 0) {
+        return drift(m.name, "added",
+                     "method " + bt(m.name) + " is added, but the running "
+                     + "provider does not implement it (A6 completeness)")
+      }
+    }
+  }
+  for (om of old.methods) {
+    let mname = om.name
+    let q = bt(mname)
+    let at = find_method(new, mname)
+    if (at < 0) {
+      return drift(mname, "removed",
+                   "method " + q + " is removed, but a running consumer "
+                   + "may still call it")
+    }
+    let nm = new.methods[at]
+    if (nm.params.length() != om.params.length()) {
+      let was = om.params.length().to_str()
+      return drift(mname, "signature",
+                   q + " now takes " + nm.params.length().to_str()
+                   + " parameter(s), was " + was + " — existing call sites pass "
+                   + was)
+    }
+    var i = 0
+    while (i < om.params.length()) {
+      let opt = om.params[i].ty
+      let npt = nm.params[i].ty
+      let npn = bt(ty_text(nm.params[i].name))
+      if (!ty_eq(opt, npt)) {
+        if (strict) {
+          return drift(mname, "signature",
+                       q + " parameter " + npn + " changes from "
+                       + bt(ty_text(opt)) + " to " + bt(ty_text(npt))
+                       + ", but a running provider implements it at "
+                       + bt(ty_text(opt)) + " (A6)")
+        }
+        if (opt.nil) {
+          return drift(mname, "signature",
+                       q + " parameter " + npn + " is now " + bt(ty_text(npt))
+                       + ", was untyped — it may reject a value a consumer passes")
+        }
+        if (!npt.nil && !compat(npt, opt)) {
+          return drift(mname, "signature",
+                       q + " parameter " + npn + " narrows from " + bt(ty_text(opt))
+                       + " to " + bt(ty_text(npt)) + " — a value a consumer passes "
+                       + "no longer fits")
+        }
+      }
+      i += 1
+    }
+    if (!ty_eq(om.result, nm.result)) {
+      let was = bt(ty_text(om.result))
+      let now = bt(ty_text(nm.result))
+      if (strict) {
+        return drift(mname, "signature",
+                     q + " return changes from " + was + " to " + now
+                     + ", but a running provider implements it at " + was + " (A6)")
+      }
+      if (!om.result.nil) {
+        if (nm.result.nil) {
+          return drift(mname, "signature",
+                       q + " no longer returns a value (was " + was
+                       + "), but a consumer uses the result")
+        }
+        if (!compat(om.result, nm.result)) {
+          return drift(mname, "signature",
+                       q + " return widens from " + was + " to " + now
+                       + " — a consumer uses the result as " + was)
+        }
+      }
+    }
+    if (nm.emits && !om.emits) {
+      return drift(mname, "emission",
+                   q + " becomes an `emission` — a running consumer's call site "
+                   + "is unmarked and would silently cross the boundary (G4/G8)")
+    }
+    if (om.emits && !nm.emits && strict) {
+      return drift(mname, "emission",
+                   q + " is no longer an `emission`, but a running provider "
+                   + "implements it as one (A6)")
+    }
+    if (nm.wit && !om.wit) {
+      return drift(mname, "witnessed",
+                   q + " becomes a `witnessed` operation — a running provider "
+                   + "of it was admitted as a plain `fn` and may not perform "
+                   + "the witnessed class")
+    }
+    if (om.wit && !nm.wit && strict) {
+      return drift(mname, "witnessed",
+                   q + " is no longer `witnessed`, but a running provider "
+                   + "implements it under that bound (A6)")
+    }
+    let oc = emission_caps(om)
+    let nc = emission_caps(nm)
+    let ow = witnessed_caps(om)
+    let nw = witnessed_caps(nm)
+    if (nm.emits && om.emits && caps_widen(oc, nc)) {
+      return drift(mname, "emission",
+                   q + " widens its emission capabilities from " + caps_str(oc)
+                   + " to " + caps_str(nc))
+    }
+    if (caps_widen(ow, nw)) {
+      return drift(mname, "witnessed",
+                   q + " widens its witnessed capabilities from " + caps_str(ow)
+                   + " to " + caps_str(nw))
+    }
+    if (strict && caps_widen(nw, ow)) {
+      return drift(mname, "witnessed",
+                   q + " narrows its witnessed capabilities from " + caps_str(ow)
+                   + " to " + caps_str(nw) + ", but a running provider performs "
+                   + "the witnessed class under the old scope (G4)")
+    }
+    if (nm.emits && om.emits && strict && caps_widen(nc, oc)) {
+      return drift(mname, "emission",
+                   q + " narrows its emission capabilities from " + caps_str(oc)
+                   + " to " + caps_str(nc) + ", but a running provider emits "
+                   + "under the old scope (G4)")
+    }
+    if (nm.asyn != om.asyn) {
+      let verb = nm.asyn ? "becomes" : "is no longer"
+      return drift(mname, "signature",
+                   q + " " + verb + " `async` — a consumer's call site awaits "
+                   + "it differently")
+    }
+    if (nm.comm != om.comm) {
+      let verb = nm.comm ? "adds" : "drops"
+      return drift(mname, "commutative",
+                   q + " " + verb + " its `commutative` promise")
+    }
+  }
+  return no_drift()
+}
+
+fn jdrift(d: Drift) -> Str {
+  if (!d.found) { return "null" }
+  return jobj([
+    jkv("method", d.whole ? "null" : jstr(d.method)),
+    jkv("kind", jstr(d.what)), jkv("reason", jstr(d.reason))
+  ])
+}
+
+// `_service_compatible` over two IR `services` entries, as text: "null" for
+// a compatible replacement, else the drift `{method, kind, reason}`.
+pub fn service_drift(new: Any, old: Any, providers_retained: Bool) -> Str {
+  var bad = check_service(new, "the new service")
+  if (bad != "") { return refuse_input(bad) }
+  bad = check_service(old, "the running service")
+  if (bad != "") { return refuse_input(bad) }
+  return jdrift(service_compatible(service_from_ir(new), service_from_ir(old),
+                                   providers_retained))
+}
+
+// `_service_equal` over two IR `services` entries: "true", "false", or the
+// input refusal.
+pub fn service_same(a: Any, b: Any) -> Str {
+  var bad = check_service(a, "the first service")
+  if (bad != "") { return refuse_input(bad) }
+  bad = check_service(b, "the second service")
+  if (bad != "") { return refuse_input(bad) }
+  return jbool(service_equal(service_from_ir(a), service_from_ir(b)))
+}
+
+// Which running components touch a service (`_Touchers`). A component's name
+// is whatever its manifest entry says, absent included.
+type Touch = { consumers: List[Ty], providers: List[Ty], unresolved: Bool }
+
+fn has_name(xs: List[Ty], x: Ty) -> Bool {
+  for (e of xs) { if (ty_eq(e, x)) { return true } }
+  return false
+}
+
+fn add_name(xs: List[Ty], x: Ty) -> List[Ty] {
+  if (has_name(xs, x)) { return xs }
+  return xs.push(x)
+}
+
+// `_service_touchers`: the running consumers and providers of a service, read
+// off the manifest's `inject` and `provides` key lists through its key to
+// service map. `unresolved` is set when a touched key maps to no service: it
+// cannot then be ruled out that the component touches this one.
+fn touchers(service_name: Str, ambient: Any) -> Touch {
+  let key_service = fld(ambient, "provision_services")
+  var consumers: List[Ty] = []
+  var providers: List[Ty] = []
+  var unresolved = false
+  for (entry of items(fld(ambient, "components"))) {
+    let name = ty_read(fld(entry, "name"))
+    for (svc of key_targets(key_service, fld(entry, "inject"))) {
+      if (!svc.nil && svc.s == service_name) { consumers = add_name(consumers, name) }
+      else if (svc.nil && svc.s == "") { unresolved = true }
+    }
+    for (svc of key_targets(key_service, fld(entry, "provides"))) {
+      if (!svc.nil && svc.s == service_name) { providers = add_name(providers, name) }
+      else if (svc.nil && svc.s == "") { unresolved = true }
+    }
+  }
+  return { consumers: consumers, providers: providers, unresolved: unresolved }
+}
+
+// `key_service.get(key)` for each key of a key list: the service name, None
+// (`nil` with an empty `s`), or some other value, which names no service and
+// is not None either (`nil` with `s` set). A key that is not a string maps to
+// nothing.
+fn key_targets(key_service: Any, keys: Any) -> List[Ty] {
+  var out: List[Ty] = []
+  if (value_kind(keys) == "record") {
+    for (k of value_keys(keys)) { out = out.push(key_target(key_service, k)) }
+    return out
+  }
+  for (key of items(keys)) {
+    if (value_kind(key) == "str") {
+      out = out.push(key_target(key_service, value_str(key)))
+    } else {
+      out = out.push(ty_none())
+    }
+  }
+  return out
+}
+
+fn key_target(key_service: Any, key: Str) -> Ty {
+  let svc = fld(key_service, key)
+  let k = value_kind(svc)
+  if (k == "str") { return ty_of(value_str(svc)) }
+  if (k == "null") { return ty_none() }
+  return { nil: true, s: "other" }
+}
+
+fn jnames(xs: List[Ty]) -> Str {
+  var out: List[Str] = []
+  for (x of xs) { out = out.push(jty(x)) }
+  return jarr(out)
+}
+
+// `_service_touchers` as text: `{consumers, providers, unresolved}`.
+pub fn service_touchers(service_name: Str, ambient: Any) -> Str {
+  let bad = check_touch(ambient)
+  if (bad != "") { return refuse_input(bad) }
+  let t = touchers(service_name, ambient)
+  return jobj([
+    jkv("consumers", jnames(t.consumers)), jkv("providers", jnames(t.providers)),
+    jkv("unresolved", jbool(t.unresolved))
+  ])
+}
+
+// `_drift_error`: the refusal names every running component that touches the
+// interface. The phrase "differs from the running manifest" is what the
+// diagnostics table classifies as an admission refusal, so it is kept whole.
+fn drift_refusal(filename: Str, line: Int, name: Str, d: Drift, t: Touch) -> Str {
+  var affected: List[Ty] = []
+  for (n of t.consumers) { affected = add_name(affected, n) }
+  for (n of t.providers) { affected = add_name(affected, n) }
+  var who = "a running consumer"
+  if (affected.length() > 0) {
+    var quoted: List[Str] = []
+    for (n of affected) { quoted = quoted.push(bt(ty_text(n))) }
+    who = quoted.join(", ")
+  }
+  let message = "service " + bt(name) + " differs from the running manifest in a "
+    + "way that breaks " + who + ": " + d.reason
+  let hint = "an admitted component may add methods and widen an interface, but "
+    + "it may not break a running consumer's or provider's use of it "
+    + "(interface drift, DESIGN §6.6)"
+  var steps: List[Str] = [
+    jstep(ty_of(name), "service", true, filename, line, d.what + ": " + d.reason)
+  ]
+  for (n of affected) {
+    let role = has_name(t.consumers, n) ? "consumer" : "provider"
+    steps = steps.push(jstep(n, role, false, "", 0,
+                             "running " + role + " of " + bt(name)))
+  }
+  return jrefusal(filename, line, message, hint, ty_none(), ty_none(),
+                  "interface-drift", name, "set", steps)
+}
+
+// `_admit_service_replacement`: gate a service redeclared against the running
+// manifest. `new` and `old` are the IR `services` entries of the service
+// `name`, declared at `line` of `filename`. Admits the replacement when it is
+// compatible with every running component that touches the interface, or
+// when nothing running touches it at all.
+pub fn admit_service_replacement(filename: Str, line: Int, name: Str, new: Any,
+                                 old: Any, ambient: Any) -> Str {
+  var bad = check_service(new, "the new service")
+  if (bad != "") { return refuse_input(bad) }
+  bad = check_service(old, "the running service")
+  if (bad != "") { return refuse_input(bad) }
+  bad = check_touch(ambient)
+  if (bad != "") { return refuse_input(bad) }
+  let t = touchers(name, ambient)
+  // a retained provider, or an unresolved key that might be one, pins the
+  // interface to the old one
+  let retained = t.providers.length() > 0 || t.unresolved
+  let d = service_compatible(service_from_ir(new), service_from_ir(old), retained)
+  if (!d.found) { return "" }
+  // nothing running touches the service and every key resolved: the change
+  // breaks no one
+  if (t.consumers.length() == 0 && t.providers.length() == 0 && !t.unresolved) {
+    return ""
+  }
+  return drift_refusal(filename, line, name, d, t)
+}
+
+// ------------------------------------------------------------ state hand-off
+
+fn is_word(c: Int) -> Bool {
+  return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+    || c == 95
+}
+
+fn is_ident_start(c: Int) -> Bool {
+  return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
+}
+
+// `\s` of the reference's pattern, on ASCII text.
+fn is_re_space(c: Int) -> Bool { return (c >= 9 && c <= 13) || (c >= 28 && c <= 32) }
+
+// The end of the name starting at `i`, or `i` when no name starts there. The
+// reference's pattern `\b[A-Za-z_][A-Za-z0-9_]*\b(?!\s*:)` on ASCII text: a
+// whole run of word characters that does not start with a digit and is not
+// followed, after any white space, by a colon (that one is a field label).
+// `i` is the start of a run.
+fn name_end(s: Str, i: Int, run_end: Int) -> Int {
+  if (!is_ident_start(s.charCodeAt(i))) { return i }
+  let n = s.length()
+  var k = run_end
+  while (k < n && is_re_space(s.charCodeAt(k))) { k += 1 }
+  if (k < n && s.charCodeAt(k) == 58) { return i }
+  return run_end
+}
+
+fn run_end(s: Str, i: Int) -> Int {
+  var j = i
+  let n = s.length()
+  while (j < n && is_word(s.charCodeAt(j))) { j += 1 }
+  return j
+}
+
+// `_spelling_names`: every name a written type spells, once each.
+fn spelling_names(spelling: Ty) -> List[Str] {
+  var out: List[Str] = []
+  let s = spelling.s
+  let n = s.length()
+  var i = 0
+  while (i < n) {
+    if (is_word(s.charCodeAt(i))) {
+      let j = run_end(s, i)
+      if (name_end(s, i, j) > i) {
+        let name = s.slice(i, j)
+        if (!list_contains(out, name)) { out = out.push(name) }
+      }
+      i = j
+    } else {
+      i += 1
+    }
+  }
+  return out
+}
+
+// `_tag_names`: the spelling with `tag` appended to each of `names`.
+fn tag_names(spelling: Ty, names: List[Str], tag: Str) -> Ty {
+  if (spelling.nil) { return spelling }
+  let s = spelling.s
+  let n = s.length()
+  var parts: List[Str] = []
+  var start = 0
+  var i = 0
+  while (i < n) {
+    if (is_word(s.charCodeAt(i))) {
+      let j = run_end(s, i)
+      if (name_end(s, i, j) > i && list_contains(names, s.slice(i, j))) {
+        parts = parts.push(s.slice(start, j)).push(tag)
+        start = j
+      }
+      i = j
+    } else {
+      i += 1
+    }
+  }
+  return ty_of(parts.push(s.slice(start, n)).join(""))
+}
+
+fn decl_variant(spec: Any) -> Bool {
+  let k = fld(spec, "kind")
+  return value_kind(k) == "str" && value_str(k) == "variant"
+}
+
+fn decl_params(spec: Any) -> List[Str] { return str_list(fld(spec, "params")) }
+
+// `_decl_refs`: the type spellings one declaration is written in terms of.
+fn decl_refs(spec: Any) -> List[Str] {
+  var out: List[Str] = []
+  if (decl_variant(spec)) {
+    for (c of items(fld(spec, "cases"))) {
+      let p = fld(c, "payload")
+      if (truthy(p)) { out = out.push(value_str(p)) }
+    }
+    return out
+  }
+  let fields = fld(spec, "fields")
+  for (f of value_keys(fields)) {
+    let t = fld(fields, f)
+    if (truthy(t)) { out = out.push(value_str(t)) }
+  }
+  return out
+}
+
+// Are the two declarations the same content (`_decl_key`): the same kind and
+// parameters, and the same cases in order or the same field set?
+fn decl_same(a: Any, b: Any) -> Bool {
+  if (!is_rec(a) || !is_rec(b)) { return !is_rec(a) && !is_rec(b) }
+  if (decl_variant(a) != decl_variant(b)) { return false }
+  if (!same_strs(decl_params(a), decl_params(b))) { return false }
+  if (decl_variant(a)) {
+    let ca = items(fld(a, "cases"))
+    let cb = items(fld(b, "cases"))
+    if (ca.length() != cb.length()) { return false }
+    var i = 0
+    while (i < ca.length()) {
+      if (!ty_eq(ty_read(fld(ca[i], "name")), ty_read(fld(cb[i], "name")))) { return false }
+      if (!ty_eq(ty_read(fld(ca[i], "payload")), ty_read(fld(cb[i], "payload")))) {
+        return false
+      }
+      i += 1
+    }
+    return true
+  }
+  let fa = fld(a, "fields")
+  let fb = fld(b, "fields")
+  let ka = value_keys(fa)
+  if (ka.length() != value_keys(fb).length()) { return false }
+  for (k of ka) {
+    if (!value_has_key(fb, k)) { return false }
+    if (!ty_eq(ty_read(fld(fa, k)), ty_read(fld(fb, k)))) { return false }
+  }
+  return true
+}
+
+type Walk = { hit: Bool, seen: List[Str] }
+
+// `_decl_differs`: does `name` mean something different on the two sides:
+// declared on one only, declared differently, or declared alike over a
+// declaration it uses that differs? A name declared on neither side is an
+// opaque nominal and means itself. `seen` makes a recursive type terminate.
+fn decl_differs(name: Str, mine: Any, theirs: Any, seen: List[Str]) -> Walk {
+  if (list_contains(seen, name)) { return { hit: false, seen: seen } }
+  var visited = seen.push(name)
+  let a = fld(mine, name)
+  let b = fld(theirs, name)
+  if (!is_rec(a) && !is_rec(b)) { return { hit: false, seen: visited } }
+  if (!decl_same(a, b)) { return { hit: true, seen: visited } }
+  let params = decl_params(a)
+  for (t of decl_refs(a)) {
+    for (ref of spelling_names(ty_of(t))) {
+      if (!list_contains(params, ref)) {
+        let w = decl_differs(ref, mine, theirs, visited)
+        visited = w.seen
+        if (w.hit) { return { hit: true, seen: visited } }
+      }
+    }
+  }
+  return { hit: false, seen: visited }
+}
+
+// `_changed_names`: the names both spellings mention whose meaning differs
+// between the successor's declarations and the predecessor's, sorted.
+fn changed_names(accepted: Ty, exported: Ty, mine: Any, theirs: Any) -> List[Str] {
+  let theirs_names = spelling_names(exported)
+  var out: List[Str] = []
+  for (n of spelling_names(accepted)) {
+    if (list_contains(theirs_names, n) && decl_differs(n, mine, theirs, []).hit) {
+      out = out.push(n)
+    }
+  }
+  return list_sort(out)
+}
+
+// `_own_differences`: the declarations, among `names` and everything they
+// reach, that differ on their own, sorted.
+fn own_differences(names: List[Str], mine: Any, theirs: Any) -> List[Str] {
+  var out: List[Str] = []
+  var todo = names
+  var seen: List[Str] = []
+  var i = 0
+  while (i < todo.length()) {
+    let n = todo[i]
+    i += 1
+    if (list_contains(seen, n)) { continue }
+    if (!value_has_key(mine, n) && !value_has_key(theirs, n)) { continue }
+    seen = seen.push(n)
+    if (!decl_same(fld(mine, n), fld(theirs, n))) { out = out.push(n) }
+    for (side of [mine, theirs]) {
+      let spec = fld(side, n)
+      if (truthy(spec)) {
+        let params = decl_params(spec)
+        for (t of decl_refs(spec)) {
+          for (r of spelling_names(ty_of(t))) {
+            if (!list_contains(params, r)) { todo = todo.push(r) }
+          }
+        }
+      }
+    }
+  }
+  return list_sort(out)
+}
+
+// `_render_decl`: one declaration as backticked text, or the fact that it
+// has none.
+fn render_decl(name: Str, spec: Any) -> Str {
+  if (!is_rec(spec)) { return bt(name) + " is not declared" }
+  let params = decl_params(spec)
+  var head = name
+  if (params.length() > 0) { head = name + "[" + params.join(", ") + "]" }
+  if (decl_variant(spec)) {
+    var cases: List[Str] = []
+    for (c of items(fld(spec, "cases"))) {
+      let p = fld(c, "payload")
+      let cname = value_str(fld(c, "name"))
+      cases = cases.push(truthy(p) ? cname + "(" + value_str(p) + ")" : cname)
+    }
+    return bt(head + " = " + cases.join(" | "))
+  }
+  let fields = fld(spec, "fields")
+  var shown: List[Str] = []
+  for (k of value_keys(fields)) {
+    shown = shown.push(k + ": " + ty_text(ty_read(fld(fields, k))))
+  }
+  return bt(head + " = {" + shown.join(", ") + "}")
+}
+
+type Detail = { accepted_at: Str, exported_at: Str }
+
+// `_handoff_detail`: what each spelling means where the two versions disagree
+// about it, as a suffix for the refusal text ("" when the spellings carry the
+// whole difference).
+fn handoff_detail(accepted: Ty, exported: Ty, mine: Any, theirs: Any) -> Detail {
+  let shown = own_differences(changed_names(accepted, exported, mine, theirs),
+                              mine, theirs)
+  if (shown.length() == 0) { return { accepted_at: "", exported_at: "" } }
+  var a: List[Str] = []
+  var b: List[Str] = []
+  for (n of shown) {
+    a = a.push(render_decl(n, fld(mine, n)))
+    b = b.push(render_decl(n, fld(theirs, n)))
+  }
+  return { accepted_at: " (" + a.join("; ") + ")",
+           exported_at: " (" + b.join("; ") + ")" }
+}
+
+// `_handoff_compatible`: may the predecessor's exported state be accepted at
+// the successor's accepted shape? The value flows old to new, so the accepted
+// type must admit everything the exported type produces. A nominal name is
+// only a name: one both spellings mention whose declaration (or anything it
+// reaches) differs between the two versions is renamed per side first, so the
+// two then differ as opaque nominals, which the relation refuses.
+fn handoff_compatible(accepted: Ty, exported: Ty, mine: Any, theirs: Any) -> Bool {
+  let changed = changed_names(accepted, exported, mine, theirs)
+  if (changed.length() > 0) {
+    return compat(tag_names(accepted, changed, "@successor"),
+                  tag_names(exported, changed, "@predecessor"))
+  }
+  return compat(accepted, exported)
+}
+
+// The two spellings, the two tables, and every declaration the names both
+// spellings mention reach on either side. A table also carries entries that
+// are no declaration; one that no spelling reaches is never read.
+fn check_handoff_pair(accepted: Any, exported: Any, mine: Any, theirs: Any) -> Str {
+  var bad = check_spelling(accepted, "the accepted type")
+  if (bad != "") { return bad }
+  bad = check_spelling(exported, "the exported type")
+  if (bad != "") { return bad }
+  bad = check_recordish(mine, "the declared types")
+  if (bad != "") { return bad }
+  bad = check_recordish(theirs, "the running declared types")
+  if (bad != "") { return bad }
+  let theirs_names = spelling_names(ty_read(exported))
+  var todo: List[Str] = []
+  for (n of spelling_names(ty_read(accepted))) {
+    if (list_contains(theirs_names, n)) { todo = todo.push(n) }
+  }
+  var seen: List[Str] = []
+  var i = 0
+  while (i < todo.length()) {
+    let n = todo[i]
+    i += 1
+    if (list_contains(seen, n)) { continue }
+    seen = seen.push(n)
+    for (side of [mine, theirs]) {
+      let spec = fld(side, n)
+      bad = check_decl(spec, "the declaration of " + n)
+      if (bad != "") { return bad }
+      if (is_rec(spec)) {
+        let params = decl_params(spec)
+        for (t of decl_refs(spec)) {
+          for (r of spelling_names(ty_of(t))) {
+            if (!list_contains(params, r)) { todo = todo.push(r) }
+          }
+        }
+      }
+    }
+  }
+  return ""
+}
+
+// `_handoff_compatible` as text: "true", "false", or the input refusal.
+pub fn handoff_verdict(accepted: Any, exported: Any, accepted_types: Any,
+                       exported_types: Any) -> Str {
+  let bad = check_handoff_pair(accepted, exported, accepted_types, exported_types)
+  if (bad != "") { return refuse_input(bad) }
+  return jbool(handoff_compatible(ty_read(accepted), ty_read(exported),
+                                  accepted_types, exported_types))
+}
+
+// `_handoff_detail` as text: the two suffixes, as a JSON list.
+pub fn handoff_detail_text(accepted: Any, exported: Any, accepted_types: Any,
+                           exported_types: Any) -> Str {
+  let bad = check_handoff_pair(accepted, exported, accepted_types, exported_types)
+  if (bad != "") { return refuse_input(bad) }
+  let d = handoff_detail(ty_read(accepted), ty_read(exported), accepted_types,
+                         exported_types)
+  return jarr([jstr(d.accepted_at), jstr(d.exported_at)])
+}
+
+// `_spelling_names` as text: the sorted names, as a JSON list.
+pub fn spelling_names_text(spelling: Any) -> Str {
+  let bad = check_spelling(spelling, "the type")
+  if (bad != "") { return refuse_input(bad) }
+  var out: List[Str] = []
+  for (n of list_sort(spelling_names(ty_read(spelling)))) { out = out.push(jstr(n)) }
+  return jarr(out)
+}
+
+// The line of the first program component called `name`, 0 when there is none.
+fn line_of(lines: Any, name: Ty) -> Int {
+  if (name.nil) { return 0 }
+  for (row of items(lines)) {
+    if (value_str(fld(row, "name")) == name.s) { return value_int(fld(row, "line")) }
+  }
+  return 0
+}
+
+fn check_handoffs(lines: Any, components: Any, ambient: Any, types: Any) -> Str {
+  var bad = check_lines(lines)
+  if (bad != "") { return bad }
+  let running = fld(ambient, "handoffs")
+  if (!is_rec(running)) { return "handoffs is not a record" }
+  if (value_kind(components) != "list") { return "the components are not a list" }
+  for (comp of value_list(components)) {
+    if (!is_rec(comp)) { return "a component is not a record" }
+    bad = check_name(fld(comp, "name"), "a component's name")
+    if (bad != "") { return bad }
+    let h = fld(comp, "handoff")
+    if (is_rec(h)) {
+      let key = fld(h, "key")
+      let k = value_kind(key)
+      if (k == "list" || k == "record") { return "a hand-off key is not a key" }
+      bad = check_spelling(fld(h, "type"), "an accepted hand-off type")
+      if (bad != "") { return bad }
+      if (k == "str") {
+        let old = fld(running, value_str(key))
+        if (value_kind(old) != "null") {
+          if (!is_rec(old)) { return "a running hand-off is not a record" }
+          bad = check_handoff_pair(fld(h, "type"), fld(old, "type"), types,
+                                   fld(ambient, "handoff_types"))
+          if (bad != "") { return bad }
+          bad = check_name(fld(old, "component"), "a running hand-off's component")
+          if (bad != "") { return bad }
+        }
+      }
+    }
+  }
+  return ""
+}
+
+// `_admit_handoff_replacement`: gate every state hand-off a candidate
+// provider accepts against the predecessor it replaces. `lines` is the
+// `{name, line}` row of each component of the program under admission,
+// `components` its lowered components, `types` its declared-type table; the
+// running version's hand-offs and declared types are in `ambient`. A key the
+// successor accepts but nothing running exported starts cold, and a running
+// export the successor does not accept is not inherited: neither is a
+// conflict. Only a key on both sides is compared, and the first that does not
+// fit is the refusal.
+pub fn admit_handoff_replacement(filename: Str, lines: Any, components: Any,
+                                 ambient: Any, types: Any) -> Str {
+  if (!is_rec(ambient)) { return refuse_input("the running manifest is not a record") }
+  let running = fld(ambient, "handoffs")
+  if (!truthy(running)) { return "" }
+  let bad = check_handoffs(lines, components, ambient, types)
+  if (bad != "") { return refuse_input(bad) }
+  let running_types = fld(ambient, "handoff_types")
+  for (comp of value_list(components)) {
+    let h = fld(comp, "handoff")
+    if (!is_rec(h)) { continue }
+    let keyv = fld(h, "key")
+    if (value_kind(keyv) != "str") { continue }
+    let key = value_str(keyv)
+    let old = fld(running, key)
+    if (!is_rec(old)) { continue }
+    let accepted = ty_read(fld(h, "type"))
+    let exported = ty_read(fld(old, "type"))
+    if (handoff_compatible(accepted, exported, types, running_types)) { continue }
+    let line = line_of(lines, ty_read(fld(comp, "name")))
+    let d = handoff_detail(accepted, exported, types, running_types)
+    let old_name = str_or(fld(old, "component"), "the running provider")
+    let new_name = str_or(fld(comp, "name"), "the replacement")
+    let acc = bt(ty_text(accepted)) + d.accepted_at
+    let exp = bt(ty_text(exported)) + d.exported_at
+    let message = "state hand-off on " + bt(key) + " differs from the running "
+      + "manifest: " + bt(new_name) + " accepts " + acc + ", but " + bt(old_name)
+      + " exports " + exp + " — the successor cannot hold the predecessor's "
+      + "state, and dropping it on the swap would be residue"
+    let hint = "a successor's `handoff` type must accept everything the running "
+      + "provider's `handoff` exports (state compatibility, the §5 relation "
+      + "pointed at state — docs/state-handoff.md); widen the accepted type "
+      + "or migrate the shape explicitly"
+    return jrefusal(filename, line, message, hint, ty_none(), ty_none(),
+                    "state-handoff-drift", key, "set", [
+      jstep(ty_of(new_name + "." + key), "accept", true, filename, line,
+            "accepts state " + acc),
+      jstep(ty_of(old_name + "." + key), "export", false, "", 0,
+            "running provider exports state " + exp)
+    ])
+  }
+  return ""
+}
+
+// ------------------------------------------------------------ withdrawn provisions
+
+// A provision: a key in the realm its component isolates it into ("" is the
+// shared realm), and for a lost one the withdrawn component that provided it.
+type Prov = { key: Str, rlm: Str, by: Str }
+
+fn find_prov(ps: List[Prov], key: Str, rlm: Str) -> Int {
+  var i = 0
+  while (i < ps.length()) {
+    if (ps[i].key == key && ps[i].rlm == rlm) { return i }
+    i += 1
+  }
+  return 0 - 1
+}
+
+// `_realm_of`: the realm `entry` isolates `key` into, shared when it isolates
+// nothing.
+fn realm_of(entry: Any, key: Str) -> Str {
+  let iso = fld(entry, "isolate")
+  if (value_has_key(iso, key)) { return value_str(fld(iso, key)) }
+  return ""
+}
+
+fn check_entry(entry: Any, what: Str) -> Str {
+  if (!is_rec(entry)) { return what + " is not a record" }
+  var bad = check_name(fld(entry, "name"), what + "'s name")
+  if (bad != "") { return bad }
+  bad = check_keys(fld(entry, "provides"), true, what + "'s provides")
+  if (bad != "") { return bad }
+  let iso = fld(entry, "isolate")
+  bad = check_recordish(iso, what + "'s isolate")
+  if (bad != "") { return bad }
+  for (k of value_keys(iso)) {
+    if (value_kind(fld(iso, k)) != "str") { return what + " isolates into a non-string realm" }
+  }
+  return ""
+}
+
+fn check_withdrawal(lines: Any, components: Any, ambient: Any, templates: Any) -> Str {
+  var bad = check_lines(lines)
+  if (bad != "") { return bad }
+  if (value_kind(fld(ambient, "withdrawn")) != "list") { return "withdrawn is not a list" }
+  for (entry of value_list(fld(ambient, "withdrawn"))) {
+    bad = check_entry(entry, "a withdrawn component")
+    if (bad != "") { return bad }
+  }
+  bad = check_listish(fld(ambient, "components"), "components")
+  if (bad != "") { return bad }
+  for (entry of items(fld(ambient, "components"))) {
+    bad = check_entry(entry, "a running component")
+    if (bad != "") { return bad }
+    bad = check_keys(fld(entry, "inject"), true, "a running component's inject")
+    if (bad != "") { return bad }
+    bad = check_recordish(fld(entry, "routes"), "a running component's routes")
+    if (bad != "") { return bad }
+  }
+  if (value_kind(components) != "list") { return "the components are not a list" }
+  for (comp of value_list(components)) {
+    bad = check_entry(comp, "a component")
+    if (bad != "") { return bad }
+  }
+  return check_strs(templates, false, "the templates")
+}
+
+// `_admit_provision_withdrawal`: refuse an admission that withdraws a
+// provision a retained running component still requires.
+// `ambient.withdrawn` is what this admission drops from the running manifest
+// and `ambient.components` what it retains. A key the withdrawn set provided,
+// that neither the retained set nor a candidate (a spawn template apart)
+// provides again in the same realm, is lost, and the first retained component
+// that requires a lost key is refused by name. A routed key is left to the
+// per-realm provider check. Only the transition met to unmet refuses: a
+// requirement already unmet before the admission stays admissible.
+pub fn admit_provision_withdrawal(filename: Str, lines: Any, components: Any,
+                                  ambient: Any, templates: Any) -> Str {
+  if (!is_rec(ambient)) { return refuse_input("the running manifest is not a record") }
+  let withdrawn = fld(ambient, "withdrawn")
+  if (!truthy(withdrawn)) { return "" }
+  let bad = check_withdrawal(lines, components, ambient, templates)
+  if (bad != "") { return refuse_input(bad) }
+  let spawned = str_list(templates)
+  let retained = items(fld(ambient, "components"))
+  var kept: List[Prov] = []
+  for (entry of retained) {
+    for (key of key_strs(fld(entry, "provides"))) {
+      kept = kept.push({ key: key, rlm: realm_of(entry, key), by: "" })
+    }
+  }
+  for (comp of value_list(components)) {
+    let name = ty_read(fld(comp, "name"))
+    if (!name.nil && list_contains(spawned, name.s)) { continue }
+    for (key of key_strs(fld(comp, "provides"))) {
+      kept = kept.push({ key: key, rlm: realm_of(comp, key), by: "" })
+    }
+  }
+  var lost: List[Prov] = []
+  for (entry of value_list(withdrawn)) {
+    for (key of key_strs(fld(entry, "provides"))) {
+      let rlm = realm_of(entry, key)
+      if (find_prov(kept, key, rlm) < 0 && find_prov(lost, key, rlm) < 0) {
+        lost = lost.push({ key: key, rlm: rlm, by: str_or(fld(entry, "name"), "") })
+      }
+    }
+  }
+  if (lost.length() == 0) { return "" }
+  for (entry of retained) {
+    let routed = fld(entry, "routes")
+    for (key of key_strs(fld(entry, "inject"))) {
+      if (value_has_key(routed, key)) { continue }
+      let rlm = realm_of(entry, key)
+      let at = find_prov(lost, key, rlm)
+      if (at >= 0) {
+        return withdrawal_refusal(filename, lines,
+                                  str_or(fld(entry, "name"), "a running component"),
+                                  key, rlm, lost[at].by)
+      }
+    }
+  }
+  return ""
+}
+
+// `_withdrawal_error`. The candidate that replaced the withdrawn provider
+// carries the line; a withdrawal with no component of that name in this text
+// reports line 0.
+fn withdrawal_refusal(filename: Str, lines: Any, consumer: Str, key: Str,
+                      rlm: Str, provider: Str) -> Str {
+  let line = line_of(lines, ty_of(provider))
+  var where = ""
+  if (rlm != "") { where = " in realm " + bt(rlm) }
+  let k = bt(key) + where
+  let message = "this admission withdraws the running provider of " + k + " ("
+    + bt(provider) + ") and nothing provides it again, but the running "
+    + "component " + bt(consumer) + " still requires it (G2)"
+  let hint = "a replacement must keep every provision a retained running component "
+    + "consumes: provide " + k + " in this admission, or unload "
+    + bt(consumer) + " first. Admitting it would deactivate " + bt(consumer)
+    + " into PENDING with its resources still held — a refusal with the running "
+    + "composition intact is the better outcome (docs/design/"
+    + "186-ambient-admission-guarantees.md)"
+  return jrefusal(filename, line, message, hint, ty_of("G2"), ty_of("admission"),
+                  "unmet-requirement", key, "chain", [
+    jstep(ty_of(provider), "provider", false, "", 0,
+          "running provider of " + k + ", withdrawn by this admission"),
+    jstep(ty_of(consumer), "consumer", false, "", 0,
+          "retained running component, requires " + k)
+  ])
+}
+
+// ------------------------------------------------------------ tests
+
+fn t(s: Str) -> Ty { return ty_of(s) }
+
+test "a value flows where its type, or a wider one, is expected" {
+  assert compat(t("Int"), t("Int"))
+  assert compat(t("Float"), t("Int"))
+  assert !compat(t("Int"), t("Float"))
+  assert compat(t("Int"), t("Int32"))
+  assert !compat(t("Int32"), t("Int"))
+  assert compat(t("Opt[Int]"), t("Int"))
+  assert !compat(t("Int"), t("Opt[Int]"))
+  assert compat(t("List[Float]"), t("List[Int]"))
+  assert !compat(t("List[Int]"), t("Map[Str, Int]"))
+}
+
+test "nothing flows into a bottom, and a bottom flows out" {
+  assert !compat(t("Never"), t("Int"))
+  assert compat(t("Int"), t("Never"))
+  assert !compat(t("List[Never]"), t("List[Int]"))
+}
+
+test "function parameters meet contravariantly" {
+  assert compat(t("(Int) -> Str"), t("(Float) -> Str"))
+  assert !compat(t("(Float) -> Str"), t("(Int) -> Str"))
+  assert compat(t("Fn[Int, Str]"), t("(Int) -> Str"))
+  assert !compat(t("(Int) -> Str"), t("(Int, Int) -> Str"))
+  assert !compat(t("->"), t("Fn"))
+}
+
+test "an empty spelling is not the absent one" {
+  assert compat(ty_none(), t("Int"))
+  assert !compat(t(""), t("Int"))
+  assert !compat(t("Opt[]"), t("Int"))
+  assert compat(t("Opt"), t("Int"))
+}
+
+test "a record type meets another field by field" {
+  assert compat(t("{a: Int, b: Str}"), t("{b: Str, a: Int}"))
+  assert !compat(t("{a: Int}"), t("{a: Int, b: Str}"))
+  assert !compat(t("{a: Int, a: Int}"), t("{a: Int, b: Int}"))
+  assert !compat(t("{a: Int}"), t("St"))
+}
+
+test "a name before a colon is a field label, not a type" {
+  assert spelling_names(t("Map[Str, St]")) == ["Map", "Str", "St"]
+  assert spelling_names(t("{a: Int, b : St}")) == ["Int", "St"]
+  assert spelling_names(t("x9 9x _a")) == ["x9", "_a"]
+  assert spelling_names(ty_none()) == []
+}
+
+test "only the named types are tagged" {
+  assert tag_names(t("Map[Str, St]"), ["St"], "@s").s == "Map[Str, St@s]"
+  assert tag_names(t("{St: St}"), ["St"], "@s").s == "{St: St@s}"
+  assert tag_names(t("Sta[St]"), ["St"], "@s").s == "Sta[St@s]"
+  assert tag_names(ty_none(), ["St"], "@s").nil
+}
+
+test "a capability scope widens only past the old one" {
+  let any_cap: Caps = { open: true, names: [] }
+  let net: Caps = { open: false, names: ["net"] }
+  let both: Caps = { open: false, names: ["net", "fs"] }
+  assert !caps_widen(any_cap, net)
+  assert caps_widen(net, any_cap)
+  assert caps_widen(net, both)
+  assert !caps_widen(both, net)
+  assert caps_str(any_cap) == "any"
+  assert caps_str(both) == "[net, fs]"
+}
+
+// A plain method `name(x: pty) -> rty`.
+fn plain(name: Str, pty: Str, rty: Str) -> Method {
+  return { name: name, params: [{ name: t("x"), ty: t(pty) }], result: t(rty),
+           emits: false, asyn: false, comm: false, open: true, caps: [],
+           wit: false, wcaps: [] }
+}
+
+// The same method as an `emission`, bare (`open`) or scoped to `caps`. Spelled
+// out field by field: a record update is not emitted on every tier yet.
+fn emitting(m: Method, open: Bool, caps: List[Str]) -> Method {
+  return { name: m.name, params: m.params, result: m.result, emits: true,
+           asyn: m.asyn, comm: m.comm, open: open, caps: caps, wit: m.wit,
+           wcaps: m.wcaps }
+}
+
+fn svc(methods: List[Method]) -> Service { return { comm: false, methods: methods } }
+
+test "a consumer keeps its call sites: widen a parameter, narrow a return" {
+  let old = svc([plain("get", "Int", "Float")])
+  assert !service_compatible(svc([plain("get", "Float", "Int")]), old, false).found
+  assert service_compatible(svc([plain("get", "Int32", "Float")]), old, false).what == "signature"
+  assert service_compatible(svc([plain("get", "Int", "Str")]), old, false).what == "signature"
+  assert service_compatible(svc([]), old, false).what == "removed"
+  assert !service_compatible(svc([plain("get", "Int", "Float"), plain("put", "Int", "Int")]),
+                             old, false).found
+}
+
+test "a retained provider admits only the identical interface" {
+  let old = svc([plain("get", "Int", "Float")])
+  assert !service_compatible(old, old, true).found
+  assert service_compatible(svc([plain("get", "Float", "Float")]), old, true).what == "signature"
+  assert service_compatible(svc([plain("get", "Int", "Float"), plain("put", "Int", "Int")]),
+                            old, true).what == "added"
+}
+
+test "an emission is never introduced" {
+  let old = plain("get", "Int", "Int")
+  let loud = emitting(old, true, [])
+  assert service_compatible(svc([loud]), svc([old]), false).what == "emission"
+  assert !service_compatible(svc([old]), svc([loud]), false).found
+  assert service_compatible(svc([old]), svc([loud]), true).what == "emission"
+  let scoped = emitting(old, false, ["net"])
+  assert service_compatible(svc([loud]), svc([scoped]), false).what == "emission"
+  assert !service_compatible(svc([scoped]), svc([loud]), false).found
+}
+
+test "json text is escaped as python writes it" {
+  assert jstr("a`b") == "\"a`b\""
+  assert jstr("§") == "\"\\u00a7\""
+  assert jstr("—") == "\"\\u2014\""
+  assert refuse_input("x") == "{\"input\": \"x\"}"
+}

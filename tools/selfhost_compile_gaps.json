@@ -1,6 +1,21 @@
 {
  "gaps": [
   {
+   "cell": "admission.rvl::go",
+   "reason": "extern `value_kind` has no @go body",
+   "issue": 3143
+  },
+  {
+   "cell": "admission.rvl::java",
+   "reason": "extern `value_kind` has no @java body",
+   "issue": 3143
+  },
+  {
+   "cell": "admission.rvl::wasm",
+   "reason": "fld: parameter v: type 'Any' is not lowerable on wasm",
+   "out_of_scope": "#2899 records Any in the value representation as a design question, not a fix"
+  },
+  {
    "cell": "audit_bounds.rvl::go",
    "reason": "extern `value_kind` has no @go body",
    "issue": 3143
