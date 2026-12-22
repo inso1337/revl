@@ -285,6 +285,7 @@ SELFHOST_ORACLE_TESTS = {
     "emit_ts_core": ("tests/test_selfhost_emit_ts.py",),
     "emit_wasm": ("tests/test_selfhost_emit_wasm.py",),
     "lexer": ("tests/test_selfhost_lexer.py",),
+    "link": ("tests/test_selfhost_link.py",),
     # tests/test_oracle_construct_reach.py rides with lower.rvl because the
     # `gate_census` row of tools/oracle_construct_reach.py RUNS `admit_src`
     # over the census corpus and reports the guarantee families no document

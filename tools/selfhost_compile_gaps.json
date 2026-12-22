@@ -276,6 +276,11 @@
    "out_of_scope": "#2899 records Any in the value representation as a design question, not a fix"
   },
   {
+   "cell": "link.rvl::wasm",
+   "reason": "the wasm value representation has no Map",
+   "out_of_scope": "#2899 records Map in the value representation as a design question, not a fix"
+  },
+  {
    "cell": "lower.rvl::go",
    "reason": "extern `sc_sha256` has no @go body",
    "issue": 3143
