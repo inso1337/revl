@@ -1,0 +1,1402 @@
+// The canonical-ABI component target of the WASM tier, in revl. Mirrors
+// backends/wasm/canonical.py's `emit_component()`: it reads the interchange IR
+// (docs/backend-ir.md) and produces the two texts a standard component host
+// (wasmtime, jco, Spin, wasmCloud) needs, the WIT document and the core module
+// with the canonical boundary spliced in.
+//
+// It is one half of a differential BYTE oracle: this file and canonical.py are
+// two implementations of the same lowering, forced to produce byte-identical
+// WIT and core text (tests/test_selfhost_emit_wasm_canonical.py). canonical.py
+// stays the reference until the reference is deleted.
+//
+// ============================================================ WHAT IT COVERS
+//   * the boundary gates: which pure `fn`s (or which methods of the service a
+//     component provides) cross, by `can_lower_param` / `can_lower_result`;
+//   * the canonical type views: flatten / size / align / field and payload
+//     offsets for Int, Bool, Str, records, lists, variants, Opt and Result;
+//   * the memoized lift/lower helper library (`$__canon_lift_*` /
+//     `$__canon_lower_*`, the item-432(c) bulk-copy list form included) in the
+//     reference's registration order, `cabi_realloc` and the Str pair;
+//   * one canonical export wrapper per boundary function: flattened params, the
+//     variant join, direct and indirect results, the item-432(f) shared return
+//     area and the item-432(e) per-call arena, with `_arena_safe` decided from
+//     the core text;
+//   * the module splice: the return-area and arena globals, the provide-method
+//     naming of a service component, and the closing-paren splice;
+//   * the WIT document: the `revl export wit` interface for the presented
+//     methods (header, package, referenced record/variant/enum declarations,
+//     `/// @revl:pure` docs) plus the world that exports it.
+//
+// ============================================================ WHAT IT TAKES IN
+// The CORE module is an input, not an output: canonical.py gets it from the
+// core emitter (backends/wasm/emit.py `emit(..., prune=False)`), whose revl
+// twin is selfhost/emit_wasm.rvl. `canonical_core_module` names which core
+// module this target consumes. The two emit.py passes canonical.py runs on the
+// assembled module (`prune_unreachable_funcs`, `refuse_duplicate_exports`)
+// belong to the core emitter and are not part of this port: `canonical_core`
+// returns the assembled module before that sweep.
+//
+// Refusals: every EmitError the reference raises on this path comes back as
+// one line `<<REFUSED canonical: <the reference's message>>>`; a pure revl fn
+// cannot fail, so the refusal is a value the caller checks with
+// `canonical_refused`.
+use "../stdlib/value.rvl" {
+  value_kind, value_is_null, value_field, value_has_key,
+  value_list, value_str, value_keys
+}
+use "../stdlib/str.rvl" { str_newline, str_char, lower, trim, rstrip }
+
+// ---------------------------------------------------------------- basics
+fn nl() -> Str { return str_newline() }
+// U+2014, spelled by code point: the reference's messages and WIT header use it.
+fn dash() -> Str { return str_char(8212) }
+
+fn refusal(msg: Str) -> Str { return "<<REFUSED canonical: ".concat(msg).concat(">>") }
+
+pub fn canonical_refused(s: Str) -> Bool { return s.startsWith("<<REFUSED canonical: ") }
+
+// `ir.get(k)` read as a Str, "" when absent or null.
+fn sget(v: Any, k: Str) -> Str {
+  if (value_kind(v) != "record") { return "" }
+  if (!value_has_key(v, k)) { return "" }
+  let f = value_field(v, k)
+  if (value_is_null(f)) { return "" }
+  return value_str(f)
+}
+
+// `ir.get(k) or {}`-style read: the field when present and not null.
+fn oget(v: Any, k: Str) -> Opt[Any] {
+  if (value_kind(v) != "record") { return None }
+  if (!value_has_key(v, k)) { return None }
+  let f = value_field(v, k)
+  if (value_is_null(f)) { return None }
+  return Some(f)
+}
+
+fn olist(v: Any, k: Str) -> List[Any] {
+  return match oget(v, k) { Some(f) => value_list(f), None => [] }
+}
+
+fn okeys(v: Any, k: Str) -> List[Str] {
+  return match oget(v, k) { Some(f) => value_keys(f), None => [] }
+}
+
+fn align_to(off: Int, a: Int) -> Int { return ((off + a - 1).div_trunc(a)) * a }
+
+fn max_int(a: Int, b: Int) -> Int { if (a > b) { return a } return b }
+
+fn is_ascii_alnum(c: Int) -> Bool {
+  return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+}
+
+fn hex_str(n: Int) -> Str {
+  let digits = "0123456789abcdef"
+  if (n == 0) { return "0" }
+  var out = ""
+  var v = n
+  while (v > 0) {
+    let d = v % 16
+    out = digits.slice(d, d + 1).concat(out)
+    v = v.div_trunc(16)
+  }
+  return out
+}
+
+// `_san`: a type string as a wat-identifier-safe helper suffix (issue #1756).
+fn san(ty: Str) -> Str {
+  var out = ""
+  var i = 0
+  while (i < ty.length()) {
+    let c = ty.charCodeAt(i)
+    let ch = ty.slice(i, i + 1)
+    if (is_ascii_alnum(c) || c == 95) { out = out.concat(ch) }
+    else if (c == 91) { out = out.concat("<") }
+    else if (c == 93) { out = out.concat(">") }
+    else if (c == 44) { out = out.concat("|") }
+    else if (c == 32) { out = out }
+    else { out = out.concat(".").concat(hex_str(c)).concat(".") }
+    i = i + 1
+  }
+  return out
+}
+
+// `_kebab_type`: PascalCase -> kebab-case (`InStock` -> `in-stock`).
+fn is_upper(c: Int) -> Bool { return c >= 65 && c <= 90 }
+fn is_lower_or_digit(c: Int) -> Bool { return (c >= 97 && c <= 122) || (c >= 48 && c <= 57) }
+
+fn kebab_type(name: Str) -> Str {
+  var out = ""
+  var i = 0
+  let n = name.length()
+  while (i < n) {
+    let c = name.charCodeAt(i)
+    if (i > 0 && is_upper(c)) {
+      let p = name.charCodeAt(i - 1)
+      let next_lower = i + 1 < n && name.charCodeAt(i + 1) >= 97 && name.charCodeAt(i + 1) <= 122
+      if (is_lower_or_digit(p) || (is_upper(p) && next_lower)) { out = out.concat("-") }
+    }
+    out = out.concat(name.slice(i, i + 1))
+    i = i + 1
+  }
+  return lower(out)
+}
+
+// `_kebab_name`: snake_case -> kebab-case.
+fn kebab_name(name: Str) -> Str { return name.split("_").join("-") }
+
+type Generic = { head: Str, args: List[Str] }
+
+// `_split_generic`: `Result[Item, Str]` -> (`Result`, [`Item`, `Str`]).
+fn split_generic(t: Str) -> Generic {
+  let open = t.indexOf("[")
+  if (open < 0 || !t.endsWith("]")) { return { head: t, args: [] } }
+  let inner = t.slice(open + 1, t.length() - 1)
+  var args: List[Str] = []
+  var depth = 0
+  var start = 0
+  var i = 0
+  while (i < inner.length()) {
+    let c = inner.charCodeAt(i)
+    if (c == 91) { depth = depth + 1 }
+    else if (c == 93) { depth = depth - 1 }
+    else if (c == 44 && depth == 0) {
+      args = args.push(trim(inner.slice(start, i)))
+      start = i + 1
+    }
+    i = i + 1
+  }
+  args = args.push(trim(inner.slice(start, inner.length())))
+  var kept: List[Str] = []
+  for (a of args) { if (a != "") { kept = kept.push(a) } }
+  return { head: t.slice(0, open), args: kept }
+}
+
+fn internal_wasm(ty: Str) -> Str { if (ty == "Int") { return "i64" } return "i32" }
+
+fn slot_load(address: Str, ty: Str) -> Str {
+  let load = `(i64.load ${address})`
+  if (ty == "Int") { return load }
+  return `(i32.wrap_i64 ${load})`
+}
+
+fn slot_store(address: Str, value: Str, ty: Str) -> Str {
+  var v = value
+  if (ty != "Int") { v = `(i64.extend_i32_u ${value})` }
+  return `(i64.store ${address} ${v})`
+}
+
+// `_join`: the canonical join of two flattened core types.
+fn join_ct(a: Str, b: Str) -> Str {
+  if (a == b) { return a }
+  if ((a == "i32" && b == "f32") || (a == "f32" && b == "i32")) { return "i32" }
+  return "i64"
+}
+
+// ---------------------------------------------------------------- type views
+type Field = { name: Str, ty: Str }
+type Case = { name: Str, payload: Str }
+
+fn type_spec(types: Any, ty: Str) -> Opt[Any] {
+  if (ty == "") { return None }
+  return oget(types, ty)
+}
+
+fn is_record(types: Any, ty: Str) -> Bool {
+  return match type_spec(types, ty) { Some(s) => sget(s, "kind") == "record", None => false }
+}
+
+fn record_fields(types: Any, ty: Str) -> List[Field] {
+  return match type_spec(types, ty) {
+    Some(s) => fields_of(s),
+    None => []
+  }
+}
+
+fn fields_of(spec: Any) -> List[Field] {
+  var out: List[Field] = []
+  let fs = value_field(spec, "fields")
+  for (k of value_keys(fs)) { out = out.push({ name: k, ty: sget(fs, k) }) }
+  return out
+}
+
+fn is_variant_spec(types: Any, ty: Str) -> Bool {
+  return match type_spec(types, ty) { Some(s) => sget(s, "kind") == "variant", None => false }
+}
+
+fn is_tagged(types: Any, ty: Str) -> Bool {
+  if (ty == "") { return false }
+  if (is_variant_spec(types, ty)) { return true }
+  let g = split_generic(ty)
+  return (g.head == "Opt" && g.args.length() == 1) || (g.head == "Result" && g.args.length() == 2)
+}
+
+fn tagged_layout(types: Any, ty: Str) -> List[Case] {
+  var out: List[Case] = []
+  if (is_variant_spec(types, ty)) {
+    for (c of olist(value_field(types, ty), "cases")) {
+      out = out.push({ name: sget(c, "name"), payload: sget(c, "payload") })
+    }
+    return out
+  }
+  let g = split_generic(ty)
+  if (g.head == "Opt" && g.args.length() == 1) {
+    return [{ name: "None", payload: "" }, { name: "Some", payload: g.args[0] }]
+  }
+  if (g.head == "Result" && g.args.length() == 2) {
+    return [{ name: "Ok", payload: g.args[0] }, { name: "Err", payload: g.args[1] }]
+  }
+  return out
+}
+
+fn list_elem(ty: Str) -> Str {
+  let g = split_generic(ty)
+  if (g.head == "List" && g.args.length() == 1) { return g.args[0] }
+  return ""
+}
+
+fn is_list(ty: Str) -> Bool { return list_elem(ty) != "" }
+
+// ---------------------------------------------------------------- flatten / size / align
+fn flatten(types: Any, ty: Str) -> List[Str] {
+  if (ty == "Bool") { return ["i32"] }
+  if (ty == "Int") { return ["i64"] }
+  if (ty == "Str") { return ["i32", "i32"] }
+  if (is_list(ty)) { return ["i32", "i32"] }
+  if (is_record(types, ty)) {
+    var out: List[Str] = []
+    for (f of record_fields(types, ty)) { out = out.concat(flatten(types, f.ty)) }
+    return out
+  }
+  if (is_tagged(types, ty)) {
+    var joined: List[Str] = []
+    for (c of tagged_layout(types, ty)) {
+      if (c.payload != "") {
+        let flat = flatten(types, c.payload)
+        var i = 0
+        var next: List[Str] = []
+        while (i < flat.length() || i < joined.length()) {
+          if (i < flat.length() && i < joined.length()) { next = next.push(join_ct(joined[i], flat[i])) }
+          else if (i < joined.length()) { next = next.push(joined[i]) }
+          else { next = next.push(flat[i]) }
+          i = i + 1
+        }
+        joined = next
+      }
+    }
+    return ["i32"].concat(joined)
+  }
+  return []
+}
+
+// -1 marks a type the reference cannot align/size (its EmitError).
+fn align_of(types: Any, ty: Str) -> Int {
+  if (ty == "Bool") { return 1 }
+  if (ty == "Int") { return 8 }
+  if (ty == "Str") { return 4 }
+  if (is_list(ty)) { return 4 }
+  if (is_record(types, ty)) {
+    var m = 1
+    for (f of record_fields(types, ty)) { m = max_int(m, align_of(types, f.ty)) }
+    return m
+  }
+  if (is_tagged(types, ty)) {
+    var m = 1
+    for (c of tagged_layout(types, ty)) { if (c.payload != "") { m = max_int(m, align_of(types, c.payload)) } }
+    return m
+  }
+  return -1
+}
+
+fn size_of(types: Any, ty: Str) -> Int {
+  if (ty == "Bool") { return 1 }
+  if (ty == "Int") { return 8 }
+  if (ty == "Str") { return 8 }
+  if (is_list(ty)) { return 8 }
+  if (is_record(types, ty)) {
+    let fields = record_fields(types, ty)
+    if (fields.length() == 0) { return 0 }
+    var off = 0
+    for (f of fields) { off = align_to(off, align_of(types, f.ty)) + size_of(types, f.ty) }
+    return align_to(off, align_of(types, ty))
+  }
+  if (is_tagged(types, ty)) {
+    var max_pa = 1
+    var max_ps = 0
+    for (c of tagged_layout(types, ty)) {
+      if (c.payload != "") {
+        max_pa = max_int(max_pa, align_of(types, c.payload))
+        max_ps = max_int(max_ps, size_of(types, c.payload))
+      }
+    }
+    return align_to(align_to(1, max_pa) + max_ps, align_of(types, ty))
+  }
+  return -1
+}
+
+type Offset = { name: Str, ty: Str, off: Int }
+
+fn field_offsets(types: Any, ty: Str) -> List[Offset] {
+  var out: List[Offset] = []
+  var off = 0
+  for (f of record_fields(types, ty)) {
+    off = align_to(off, align_of(types, f.ty))
+    out = out.push({ name: f.name, ty: f.ty, off: off })
+    off = off + size_of(types, f.ty)
+  }
+  return out
+}
+
+fn payload_offset(types: Any, ty: Str) -> Int {
+  var max_pa = 1
+  for (c of tagged_layout(types, ty)) { if (c.payload != "") { max_pa = max_int(max_pa, align_of(types, c.payload)) } }
+  return align_to(1, max_pa)
+}
+
+// ---------------------------------------------------------------- lowerability gates
+fn is_scalar(ty: Str) -> Bool { return ty == "Bool" || ty == "Int" || ty == "Str" }
+
+fn can_lower_result(types: Any, ty: Str) -> Bool {
+  if (is_scalar(ty)) { return true }
+  if (is_list(ty)) { return can_lower_result(types, list_elem(ty)) }
+  if (is_record(types, ty)) {
+    for (f of record_fields(types, ty)) { if (!can_lower_result(types, f.ty)) { return false } }
+    return true
+  }
+  if (is_tagged(types, ty)) {
+    for (c of tagged_layout(types, ty)) {
+      if (c.payload != "" && !can_lower_result(types, c.payload)) { return false }
+    }
+    return true
+  }
+  return false
+}
+
+fn can_lower_param(types: Any, ty: Str) -> Bool {
+  if (is_scalar(ty)) { return true }
+  if (is_list(ty)) { return can_lower_param(types, list_elem(ty)) }
+  if (is_record(types, ty)) {
+    for (f of record_fields(types, ty)) { if (!can_lower_param(types, f.ty)) { return false } }
+    return true
+  }
+  if (is_tagged(types, ty)) {
+    // a variant PARAM is rebuilt from flattened+joined core values: only
+    // scalar / Str / empty payloads; an aggregate payload is the remaining gap.
+    for (c of tagged_layout(types, ty)) {
+      if (c.payload != "" && !is_scalar(c.payload)) { return false }
+    }
+    return true
+  }
+  return false
+}
+
+// ---------------------------------------------------------------- the helper registry
+// The reference's `_Canon` instance state, threaded by value: helper names in
+// registration order (a name is reserved before its body is built, so an
+// outer helper precedes the inner ones its body registers), their bodies, the
+// fresh-local counter and the widest indirect return area.
+type Canon = { types: Any, order: List[Str], bodies: Map[Str, Str], fresh: Int, ret_area: Int }
+
+// A rendered piece of text together with the registry after rendering it.
+type CS = { s: Str, c: Canon }
+
+fn new_canon(types: Any) -> Canon {
+  return { types: types, order: [], bodies: Map.empty(), fresh: 0, ret_area: 0 }
+}
+
+fn reserve(c: Canon, name: Str) -> Canon {
+  return { c | order = c.order.push(name), bodies = c.bodies.set(name, "") }
+}
+
+fn settle(c: Canon, name: Str, body: Str) -> Canon {
+  return { c | bodies = c.bodies.set(name, body) }
+}
+
+fn body_of(c: Canon, name: Str) -> Str {
+  return match c.bodies.lookup(name) { Some(b) => b, None => "" }
+}
+
+// ---------------------------------------------------------------- load_canon / store_canon
+fn load_canon(c: Canon, ty: Str, addr: Str) -> CS {
+  if (ty == "Bool") { return { s: `(i32.load8_u ${addr})`, c: c } }
+  if (ty == "Int") { return { s: `(i64.load ${addr})`, c: c } }
+  if (ty == "Str") {
+    return { s: `(call $__canon_lift_str (i32.load ${addr}) (i32.load offset=4 ${addr}))`, c: c }
+  }
+  if (is_list(ty)) {
+    let h = lift_list(c, list_elem(ty))
+    return { s: `(call $${h.s} (i32.load ${addr}) (i32.load offset=4 ${addr}))`, c: h.c }
+  }
+  if (is_record(c.types, ty)) {
+    let h = lift_rec(c, ty)
+    return { s: `(call $${h.s} ${addr})`, c: h.c }
+  }
+  if (is_tagged(c.types, ty)) {
+    let h = lift_var(c, ty)
+    return { s: `(call $${h.s} ${addr})`, c: h.c }
+  }
+  return { s: refusal(`cannot load canonical type '${ty}'`), c: c }
+}
+
+fn store_canon(c: Canon, ty: Str, val: Str, addr: Str) -> CS {
+  if (ty == "Bool") { return { s: `(i32.store8 ${addr} ${val})`, c: c } }
+  if (ty == "Int") { return { s: `(i64.store ${addr} ${val})`, c: c } }
+  if (ty == "Str") { return { s: `(call $__canon_lower_str ${val} ${addr})`, c: c } }
+  if (is_list(ty)) {
+    let h = lower_list(c, list_elem(ty))
+    return { s: `(call $${h.s} ${val} ${addr})`, c: h.c }
+  }
+  if (is_record(c.types, ty)) {
+    let h = lower_rec(c, ty)
+    return { s: `(call $${h.s} ${val} ${addr})`, c: h.c }
+  }
+  if (is_tagged(c.types, ty)) {
+    let h = lower_var(c, ty)
+    return { s: `(call $${h.s} ${val} ${addr})`, c: h.c }
+  }
+  return { s: refusal(`cannot store canonical type '${ty}'`), c: c }
+}
+
+fn off_addr(base: Str, off: Int) -> Str {
+  if (off == 0) { return `(local.get ${base})` }
+  return `(i32.add (local.get ${base}) (i32.const ${off}))`
+}
+
+// ---------------------------------------------------------------- per-type helpers
+fn lift_rec(c0: Canon, ty: Str) -> CS {
+  let name = "__canon_lift_rec_".concat(san(ty))
+  if (c0.bodies.has(name)) { return { s: name, c: c0 } }
+  var c = reserve(c0, name)
+  let fields = field_offsets(c.types, ty)
+  var lines: List[Str] = [
+    `  (func $${name} (param $c i32) (result i32)`,
+    "    (local $r i32)",
+    `    (local.set $r (call $alloc (i32.const ${8 * fields.length()})))`
+  ]
+  var i = 0
+  for (f of fields) {
+    let ld = load_canon(c, f.ty, off_addr("$c", f.off))
+    c = ld.c
+    lines = lines.push("    ".concat(slot_store(off_addr("$r", 8 * i), ld.s, f.ty)))
+    i = i + 1
+  }
+  lines = lines.push("    (local.get $r))")
+  return { s: name, c: settle(c, name, lines.join(nl())) }
+}
+
+fn lower_rec(c0: Canon, ty: Str) -> CS {
+  let name = "__canon_lower_rec_".concat(san(ty))
+  if (c0.bodies.has(name)) { return { s: name, c: c0 } }
+  var c = reserve(c0, name)
+  var lines: List[Str] = [`  (func $${name} (param $r i32) (param $c i32)`]
+  var i = 0
+  for (f of field_offsets(c.types, ty)) {
+    let st = store_canon(c, f.ty, slot_load(off_addr("$r", 8 * i), f.ty), off_addr("$c", f.off))
+    c = st.c
+    lines = lines.push("    ".concat(st.s))
+    i = i + 1
+  }
+  return { s: name, c: settle(c, name, close_last(lines).join(nl())) }
+}
+
+// `lines[-1] += ")"`.
+fn close_last(lines: List[Str]) -> List[Str] {
+  var out: List[Str] = []
+  var i = 0
+  for (l of lines) {
+    if (i == lines.length() - 1) { out = out.push(l.concat(")")) } else { out = out.push(l) }
+    i = i + 1
+  }
+  return out
+}
+
+// `bulk_copyable` (item 432c): a `List[elem]` body is byte-identical canonical
+// and internal, decided from the layout: not an aggregate, an 8-byte stride at
+// 8-byte alignment, and a bare 64-bit move each way.
+fn bulk_copyable(c: Canon, elem: Str) -> Bool {
+  if (is_list(elem) || is_record(c.types, elem) || is_tagged(c.types, elem)) { return false }
+  if (size_of(c.types, elem) != 8 || align_of(c.types, elem) != 8) { return false }
+  let ld = load_canon(c, elem, "$SRC")
+  let st = store_canon(c, elem, slot_load("$DST", elem), "$SRC")
+  if (canonical_refused(ld.s) || canonical_refused(st.s)) { return false }
+  let lift = slot_store("$DST", ld.s, elem)
+  return lift == "(i64.store $DST (i64.load $SRC))" && st.s == "(i64.store $SRC (i64.load $DST))"
+}
+
+fn lift_list(c0: Canon, elem: Str) -> CS {
+  let name = "__canon_lift_list_".concat(san(elem))
+  if (c0.bodies.has(name)) { return { s: name, c: c0 } }
+  var c = reserve(c0, name)
+  if (bulk_copyable(c, elem)) {
+    let body = [
+      `  ;; item 432(c): \`${elem}\` lays out identically canonical and internal, so the`,
+      "  ;; whole body crosses in one bulk copy, not a load/store per element.",
+      `  (func $${name} (param $p i32) (param $len i32) (result i32)`,
+      "    (local $r i32)",
+      "    (local.set $r (call $alloc (i32.add (i32.const 8) (i32.mul (local.get $len) (i32.const 8)))))",
+      "    (i32.store (local.get $r) (local.get $len))",
+      "    (memory.copy (i32.add (local.get $r) (i32.const 8)) (local.get $p) (i32.mul (local.get $len) (i32.const 8)))",
+      "    (local.get $r))"
+    ].join(nl())
+    return { s: name, c: settle(c, name, body) }
+  }
+  let esz = size_of(c.types, elem)
+  let caddr = `(i32.add (local.get $p) (i32.mul (local.get $i) (i32.const ${esz})))`
+  let iaddr = "(i32.add (local.get $r) (i32.add (i32.const 8) (i32.mul (local.get $i) (i32.const 8))))"
+  let ld = load_canon(c, elem, caddr)
+  c = ld.c
+  let body = [
+    `  (func $${name} (param $p i32) (param $len i32) (result i32)`,
+    "    (local $r i32) (local $i i32)",
+    "    (local.set $r (call $alloc (i32.add (i32.const 8) (i32.mul (local.get $len) (i32.const 8)))))",
+    "    (i32.store (local.get $r) (local.get $len))",
+    "    (block (loop",
+    "      (br_if 1 (i32.ge_u (local.get $i) (local.get $len)))",
+    "      ".concat(slot_store(iaddr, ld.s, elem)),
+    "      (local.set $i (i32.add (local.get $i) (i32.const 1)))",
+    "      (br 0)))",
+    "    (local.get $r))"
+  ].join(nl())
+  return { s: name, c: settle(c, name, body) }
+}
+
+fn lower_list(c0: Canon, elem: Str) -> CS {
+  let name = "__canon_lower_list_".concat(san(elem))
+  if (c0.bodies.has(name)) { return { s: name, c: c0 } }
+  var c = reserve(c0, name)
+  if (bulk_copyable(c, elem)) {
+    let body = [
+      `  ;; item 432(c): \`${elem}\` lays out identically canonical and internal, so the`,
+      "  ;; internal body IS the canonical array: point at it, copy nothing.",
+      `  (func $${name} (param $r i32) (param $dst i32)`,
+      "    (i32.store (local.get $dst) (i32.add (local.get $r) (i32.const 8)))",
+      "    (i32.store offset=4 (local.get $dst) (i32.load (local.get $r))))"
+    ].join(nl())
+    return { s: name, c: settle(c, name, body) }
+  }
+  let esz = size_of(c.types, elem)
+  let caddr = `(i32.add (local.get $buf) (i32.mul (local.get $i) (i32.const ${esz})))`
+  let iaddr = "(i32.add (local.get $r) (i32.add (i32.const 8) (i32.mul (local.get $i) (i32.const 8))))"
+  let st = store_canon(c, elem, slot_load(iaddr, elem), caddr)
+  c = st.c
+  let body = [
+    `  (func $${name} (param $r i32) (param $dst i32)`,
+    "    (local $count i32) (local $i i32) (local $buf i32)",
+    "    (local.set $count (i32.load (local.get $r)))",
+    `    (local.set $buf (call $alloc (i32.mul (local.get $count) (i32.const ${esz}))))`,
+    "    (block (loop",
+    "      (br_if 1 (i32.ge_u (local.get $i) (local.get $count)))",
+    "      ".concat(st.s),
+    "      (local.set $i (i32.add (local.get $i) (i32.const 1)))",
+    "      (br 0)))",
+    "    (i32.store (local.get $dst) (local.get $buf))",
+    "    (i32.store offset=4 (local.get $dst) (local.get $count)))"
+  ].join(nl())
+  return { s: name, c: settle(c, name, body) }
+}
+
+fn lift_var(c0: Canon, ty: Str) -> CS {
+  let name = "__canon_lift_var_".concat(san(ty))
+  if (c0.bodies.has(name)) { return { s: name, c: c0 } }
+  var c = reserve(c0, name)
+  let caddr = off_addr("$c", payload_offset(c.types, ty))
+  let iaddr = "(i32.add (local.get $r) (i32.const 8))"
+  var lines: List[Str] = [
+    `  (func $${name} (param $c i32) (result i32)`,
+    "    (local $r i32)",
+    "    (local.set $r (call $alloc (i32.const 16)))",
+    "    (i32.store (local.get $r) (i32.load8_u (local.get $c)))",
+    "    (i64.store offset=8 (local.get $r) (i64.const 0))"
+  ]
+  var k = 0
+  for (cs of tagged_layout(c.types, ty)) {
+    if (cs.payload != "") {
+      let ld = load_canon(c, cs.payload, caddr)
+      c = ld.c
+      let store = slot_store(iaddr, ld.s, cs.payload)
+      lines = lines.push(`    (if (i32.eq (i32.load (local.get $r)) (i32.const ${k})) (then ${store}))`)
+    }
+    k = k + 1
+  }
+  lines = lines.push("    (local.get $r))")
+  return { s: name, c: settle(c, name, lines.join(nl())) }
+}
+
+fn lower_var(c0: Canon, ty: Str) -> CS {
+  let name = "__canon_lower_var_".concat(san(ty))
+  if (c0.bodies.has(name)) { return { s: name, c: c0 } }
+  var c = reserve(c0, name)
+  let caddr = off_addr("$c", payload_offset(c.types, ty))
+  let iaddr = "(i32.add (local.get $r) (i32.const 8))"
+  var lines: List[Str] = [
+    `  (func $${name} (param $r i32) (param $c i32)`,
+    "    (i32.store8 (local.get $c) (i32.load (local.get $r)))"
+  ]
+  var k = 0
+  for (cs of tagged_layout(c.types, ty)) {
+    if (cs.payload != "") {
+      let st = store_canon(c, cs.payload, slot_load(iaddr, cs.payload), caddr)
+      c = st.c
+      lines = lines.push(`    (if (i32.eq (i32.load (local.get $r)) (i32.const ${k})) (then ${st.s}))`)
+    }
+    k = k + 1
+  }
+  return { s: name, c: settle(c, name, close_last(lines).join(nl())) }
+}
+
+// ---------------------------------------------------------------- flattened-param lift
+// The `lift_flat` state: the registry, the cursor into this param's flattened
+// core params, the construction statements and the scratch local declarations.
+type Lift = { c: Canon, cur: Int, stmts: List[Str], locals: List[Str], s: Str }
+
+fn lift_flat(st: Lift, ty: Str, names: List[Str], cts: List[Str]) -> Lift {
+  if (ty == "Bool" || ty == "Int") {
+    return { st | cur = st.cur + 1, s = `(local.get ${names[st.cur]})` }
+  }
+  if (ty == "Str") {
+    let p = names[st.cur]
+    let ln = names[st.cur + 1]
+    return { st | cur = st.cur + 2, s = `(call $__canon_lift_str (local.get ${p}) (local.get ${ln}))` }
+  }
+  if (is_list(ty)) {
+    let p = names[st.cur]
+    let ln = names[st.cur + 1]
+    let h = lift_list(st.c, list_elem(ty))
+    return { st | c = h.c, cur = st.cur + 2, s = `(call $${h.s} (local.get ${p}) (local.get ${ln}))` }
+  }
+  if (is_record(st.c.types, ty)) {
+    let fields = record_fields(st.c.types, ty)
+    let fresh = st.c.fresh + 1
+    let t = `$t${fresh}`
+    var s: Lift = { st | c = { st.c | fresh = fresh },
+                         locals = st.locals.push(`(local ${t} i32)`),
+                         stmts = st.stmts.push(`(local.set ${t} (call $alloc (i32.const ${8 * fields.length()})))`) }
+    var i = 0
+    for (f of fields) {
+      s = lift_flat(s, f.ty, names, cts)
+      let iaddr = off_addr(t, 8 * i)
+      s = { s | stmts = s.stmts.push(slot_store(iaddr, s.s, f.ty)) }
+      i = i + 1
+    }
+    return { s | s = `(local.get ${t})` }
+  }
+  if (is_tagged(st.c.types, ty)) {
+    let disc = names[st.cur]
+    let width = flatten(st.c.types, ty).length() - 1
+    var jn: List[Str] = []
+    var jt: List[Str] = []
+    var j = 0
+    while (j < width) {
+      jn = jn.push(names[st.cur + 1 + j])
+      jt = jt.push(cts[st.cur + 1 + j])
+      j = j + 1
+    }
+    let fresh = st.c.fresh + 1
+    let t = `$t${fresh}`
+    var stmts = st.stmts
+      .push(`(local.set ${t} (call $alloc (i32.const 16)))`)
+      .push(`(i32.store (local.get ${t}) (local.get ${disc}))`)
+      .push(`(i64.store offset=8 (local.get ${t}) (i64.const 0))`)
+    let iaddr = `(i32.add (local.get ${t}) (i32.const 8))`
+    var k = 0
+    for (cs of tagged_layout(st.c.types, ty)) {
+      if (cs.payload != "") {
+        let val = reinterpret(st.c.types, cs.payload, jn, jt)
+        let store = slot_store(iaddr, val, cs.payload)
+        stmts = stmts.push(`(if (i32.eq (local.get ${disc}) (i32.const ${k})) (then ${store}))`)
+      }
+      k = k + 1
+    }
+    return { st | c = { st.c | fresh = fresh }, cur = st.cur + 1 + width,
+                  locals = st.locals.push(`(local ${t} i32)`), stmts = stmts, s = `(local.get ${t})` }
+  }
+  return { st | s = refusal(`cannot lift canonical param type '${ty}'`) }
+}
+
+// `_reinterpret`: a scalar/Str payload rebuilt from the variant's joined slots,
+// narrowing a slot the join widened to i64 back to i32.
+fn reinterpret(types: Any, payload: Str, jn: List[Str], jt: List[Str]) -> Str {
+  let flat = flatten(types, payload)
+  if (payload == "Int" || payload == "Bool") { return joined_slot(flat, jn, jt, 0) }
+  if (payload == "Str") {
+    return `(call $__canon_lift_str ${joined_slot(flat, jn, jt, 0)} ${joined_slot(flat, jn, jt, 1)})`
+  }
+  return refusal(`cannot reinterpret variant payload '${payload}'`)
+}
+
+fn joined_slot(flat: List[Str], jn: List[Str], jt: List[Str], i: Int) -> Str {
+  if (flat[i] == "i32" && jt[i] == "i64") { return `(i32.wrap_i64 (local.get ${jn[i]}))` }
+  return `(local.get ${jn[i]})`
+}
+
+// ---------------------------------------------------------------- the canonical export wrapper
+type Sig = { name: Str, params: List[Field], returns: Str }
+
+fn sig_of(name: Str, spec: Any) -> Sig {
+  var params: List[Field] = []
+  for (p of olist(spec, "params")) { params = params.push({ name: sget(p, "name"), ty: sget(p, "type") }) }
+  return { name: name, params: params, returns: sget(spec, "returns") }
+}
+
+fn has_result(ret: Str) -> Bool { return ret != "" && ret != "Unit" }
+
+// `canon_export`: one wrapper per boundary function or service method.
+fn canon_export(c0: Canon, fnsig: Sig, package: Str, iface: Str, call_symbol: Str, arena: Bool) -> CS {
+  let name = fnsig.name
+  var callee = call_symbol
+  if (callee == "") { callee = "$fn.".concat(name) }
+  let export_name = `${package}/${iface}#${kebab_name(name)}`
+  var idx = 0
+  var decls: List[Str] = []
+  var group_names: List[List[Str]] = []
+  var group_cts: List[List[Str]] = []
+  for (p of fnsig.params) {
+    var ns: List[Str] = []
+    var ts: List[Str] = []
+    for (ct of flatten(c0.types, p.ty)) {
+      ns = ns.push(`$c${idx}`)
+      ts = ts.push(ct)
+      decls = decls.push(`(param $c${idx} ${ct})`)
+      idx = idx + 1
+    }
+    group_names = group_names.push(ns)
+    group_cts = group_cts.push(ts)
+  }
+  if (idx > 16) {
+    return { s: refusal(`${name}: ${idx} flattened params exceed the canonical MAX_FLAT_PARAMS (16); indirect params are a remaining gap`), c: c0 }
+  }
+  let param_decl = decls.join(" ")
+  var st: Lift = { c: c0, cur: 0, stmts: [], locals: [], s: "" }
+  var arg_gets: List[Str] = []
+  var i = 0
+  for (p of fnsig.params) {
+    st = lift_flat({ st | cur = 0 }, p.ty, group_names[i], group_cts[i])
+    if (canonical_refused(st.s)) { return { s: st.s, c: st.c } }
+    let a = `$a${i}`
+    st = { st | locals = st.locals.push(`(local ${a} ${internal_wasm(p.ty)})`),
+                stmts = st.stmts.push(`(local.set ${a} ${st.s})`) }
+    arg_gets = arg_gets.push(`(local.get ${a})`)
+    i = i + 1
+  }
+  let call = replace_double_spaces(`(call ${callee} ${arg_gets.join(" ")})`)
+  let ret = fnsig.returns
+  var flat: List[Str] = []
+  if (has_result(ret)) { flat = flatten(st.c.types, ret) }
+  var result_decl = ""
+  var ret_expr = ""
+  var c = st.c
+  var stmts = st.stmts
+  var locals = st.locals
+  if (flat.length() == 0) {
+    stmts = stmts.push(`(drop ${call})`)
+  } else if (flat.length() <= 1) {
+    result_decl = ` (result ${flat[0]})`
+    locals = locals.push(`(local $rv ${internal_wasm(ret)})`)
+    stmts = stmts.push(`(local.set $rv ${call})`)
+    ret_expr = direct_result(c.types, ret, "(local.get $rv)")
+    if (canonical_refused(ret_expr)) { return { s: ret_expr, c: c } }
+  } else {
+    result_decl = " (result i32)"
+    locals = locals.push(`(local $rv ${internal_wasm(ret)})`).push("(local $area i32)")
+    stmts = stmts.push(`(local.set $rv ${call})`)
+    c = { c | ret_area = max_int(c.ret_area, size_of(c.types, ret)) }
+    stmts = stmts.push("(local.set $area (global.get $__canon_ret_area))")
+    let sc = store_canon(c, ret, "(local.get $rv)", "(local.get $area)")
+    c = sc.c
+    stmts = stmts.push(sc.s)
+    ret_expr = "(local.get $area)"
+  }
+  if (arena) { stmts = stmts.push("(global.set $__hp (global.get $__canon_arena_base))") }
+  let indent = nl().concat("    ")
+  var tail = ""
+  if (ret_expr != "") { tail = indent.concat(ret_expr) }
+  let text = [
+    `  ;; canonical export of \`${name}\` -> WIT \`${iface}#${kebab_name(name)}\``,
+    `  (func (export "${export_name}") ${param_decl}${result_decl}`,
+    `    ${locals.join(" ")}`,
+    `    ${stmts.join(indent)}${tail})`
+  ].join(nl())
+  return { s: text, c: c }
+}
+
+// Python's `str.replace("  ", " ")`: one left-to-right pass.
+fn replace_double_spaces(s: Str) -> Str {
+  var out = ""
+  var i = 0
+  while (i < s.length()) {
+    if (s.slice(i, i + 2) == "  ") { out = out.concat(" "); i = i + 2 }
+    else { out = out.concat(s.slice(i, i + 1)); i = i + 1 }
+  }
+  return out
+}
+
+fn direct_result(types: Any, ret: Str, rv: Str) -> Str {
+  if (ret == "Int" || ret == "Bool") { return rv }
+  if (is_record(types, ret)) {
+    let fields = record_fields(types, ret)
+    if (fields.length() == 1) { return slot_load(rv, fields[0].ty) }
+  }
+  if (!is_record(types, ret) && is_tagged(types, ret)) { return `(i32.load ${rv})` }
+  return refusal(`cannot direct-return canonical type '${ret}'`)
+}
+
+// `base_helpers`: the always-emitted canonical library. `alloc_floor` is the
+// lowest address `$alloc` can hand out; the item-432(a) zero-copy Str lift is
+// gated on the pointer lying at or above it plus the 8 bytes of headroom.
+fn base_helpers(alloc_floor: Int) -> Str {
+  return [
+    "  ;; --- canonical ABI boundary (item 41) ---",
+    "  ;; cabi_realloc: the standard allocator a component host calls to",
+    "  ;; place an incoming string/list into this module's memory. Backed",
+    "  ;; by the same bump heap ($__hp / $alloc); old/align are unused (a",
+    "  ;; bump allocator never frees, and $alloc already 8-aligns).",
+    "  ;; item 432(a): every buffer is handed out with 8 bytes of headroom",
+    "  ;; below it, so lifting a canonical string into the internal",
+    "  ;; [u32 len][bytes] layout is one store instead of a copy.",
+    "  (func (export \"cabi_realloc\")",
+    "      (param $old i32) (param $old_size i32) (param $align i32) (param $new_size i32)",
+    "      (result i32)",
+    "    (i32.add",
+    "      (call $alloc (i32.add (local.get $new_size) (i32.const 8)))",
+    "      (i32.const 8)))",
+    "  ;; bare (ptr,len) canonical string <-> internal [u32 len][bytes].",
+    "  ;; The lift is zero-copy for a buffer that came from the",
+    "  ;; cabi_realloc above (every conforming host's string param), and",
+    "  ;; falls back to a bulk copy for any pointer outside this heap.",
+    "  (func $__canon_lift_str (param $ptr i32) (param $len i32) (result i32)",
+    "    (local $s i32)",
+    `    (if (i32.ge_u (local.get $ptr) (i32.const ${alloc_floor + 8}))`,
+    "      (then",
+    "        (i32.store (i32.sub (local.get $ptr) (i32.const 4)) (local.get $len))",
+    "        (return (i32.sub (local.get $ptr) (i32.const 4)))))",
+    "    (local.set $s (call $alloc_str (local.get $len)))",
+    "    (memory.copy",
+    "      (i32.add (local.get $s) (i32.const 4))",
+    "      (local.get $ptr)",
+    "      (local.get $len))",
+    "    (local.get $s))",
+    "  (func $__canon_lower_str (param $s i32) (param $dst i32)",
+    "    (i32.store (local.get $dst) (i32.add (local.get $s) (i32.const 4)))",
+    "    (i32.store offset=4 (local.get $dst) (i32.load (local.get $s))))"
+  ].join(nl())
+}
+
+// ---------------------------------------------------------------- reading the core text
+fn is_ws(c: Int) -> Bool { return c == 32 || c == 9 || c == 10 || c == 13 || c == 11 || c == 12 }
+
+// `[^\s()]+` from `i`: the end index of the run (== i when empty).
+fn id_end(s: Str, i: Int) -> Int {
+  var j = i
+  var go = true
+  while (go && j < s.length()) {
+    let c = s.charCodeAt(j)
+    if (is_ws(c) || c == 40 || c == 41) { go = false } else { j = j + 1 }
+  }
+  return j
+}
+
+fn find_from(s: Str, sub: Str, from: Int) -> Int {
+  let r = s.slice(from, s.length()).indexOf(sub)
+  if (r < 0) { return -1 }
+  return r + from
+}
+
+fn digit_run_end(s: Str, i: Int) -> Int {
+  var j = i
+  while (j < s.length() && s.charCodeAt(j) >= 48 && s.charCodeAt(j) <= 57) { j = j + 1 }
+  return j
+}
+
+fn parse_digits(d: Str) -> Int {
+  var n = 0
+  var i = 0
+  while (i < d.length()) { n = n * 10 + (d.charCodeAt(i) - 48); i = i + 1 }
+  return n
+}
+
+// `_HEAP_GLOBAL`: the first `(global $__hp (mut i32) (i32.const <digits>))`.
+type HeapGlobal = { at: Int, text: Str, start: Int }
+
+fn heap_global(core: Str) -> HeapGlobal {
+  let head = "(global $__hp (mut i32) (i32.const "
+  var from = 0
+  while (true) {
+    let at = find_from(core, head, from)
+    if (at < 0) { return { at: -1, text: "", start: 0 } }
+    let ds = at + head.length()
+    let de = digit_run_end(core, ds)
+    if (de > ds && core.slice(de, de + 2) == "))") {
+      return { at: at, text: core.slice(at, de + 2), start: parse_digits(core.slice(ds, de)) }
+    }
+    from = at + 1
+  }
+  return { at: -1, text: "", start: 0 }
+}
+
+// `str.replace(old, new, 1)` at a known first occurrence.
+fn replace_at(s: Str, at: Int, old: Str, new_text: Str) -> Str {
+  return s.slice(0, at).concat(new_text).concat(s.slice(at + old.length(), s.length()))
+}
+
+// `_arena_safe`: every canonical export may rewind the bump heap iff there is
+// no start function and every mutable i32 global other than `$__hp` that is
+// written at all is only ever written an `i32.const`.
+fn arena_safe(core: Str) -> Bool {
+  if (core.indexOf("(start ") >= 0) { return false }
+  let head = "(global "
+  var from = 0
+  while (true) {
+    let at = find_from(core, head, from)
+    if (at < 0) { return true }
+    from = at + 1
+    let ns = at + head.length()
+    if (core.slice(ns, ns + 1) == "$") {
+      let ne = id_end(core, ns + 1)
+      if (ne > ns + 1 && core.slice(ne, ne + 10) == " (mut i32)") {
+        let g = core.slice(ns, ne)
+        if (g != "$__hp" && global_has_computed_write(core, g)) { return false }
+      }
+    }
+  }
+  return true
+}
+
+fn global_has_computed_write(core: Str, g: Str) -> Bool {
+  let head = "(global.set "
+  var from = 0
+  while (true) {
+    let at = find_from(core, head, from)
+    if (at < 0) { return false }
+    from = at + 1
+    let ns = at + head.length()
+    if (core.slice(ns, ns + 1) == "$") {
+      let ne = id_end(core, ns + 1)
+      if (ne > ns + 1 && core.slice(ns, ne) == g) {
+        var j = ne
+        while (j < core.length() && is_ws(core.charCodeAt(j))) { j = j + 1 }
+        let is_const = core.slice(j, j + 10) == "(i32.const" && !word_char_at(core, j + 10)
+        if (!is_const) { return true }
+      }
+    }
+  }
+  return false
+}
+
+fn word_char_at(s: Str, i: Int) -> Bool {
+  if (i >= s.length()) { return false }
+  let c = s.charCodeAt(i)
+  return is_ascii_alnum(c) || c == 95
+}
+
+// `_splice_canonical`: `additions` just before the module's closing paren.
+fn splice_canonical(core: Str, additions: List[Str]) -> Str {
+  let body = rstrip(core)
+  if (!body.endsWith(")")) { return refusal("unexpected core module shape (no closing paren to splice into)") }
+  var trunk = body.slice(0, body.length() - 1)
+  while (trunk.endsWith(nl())) { trunk = trunk.slice(0, trunk.length() - 1) }
+  return trunk.concat(nl()).concat(additions.join(nl())).concat(nl()).concat(")").concat(nl())
+}
+
+// `_canonical_module`: the core with the return area, the arena floor, the
+// base library, the helpers in registration order and the wrappers spliced in.
+fn canonical_module(core0: Str, c: Canon, exports: List[Str], arena: Bool) -> Str {
+  let hg = heap_global(core0)
+  if (hg.at < 0) {
+    return refusal("core module has no `$__hp` heap global; the canonical boundary anchors its return area and its lift bounds check against it")
+  }
+  var core = core0
+  let area = align_to(c.ret_area, 8)
+  if (area > 0) {
+    let repl = [
+      `(global $__hp (mut i32) (i32.const ${hg.start + area}))`,
+      "  ;; item 432(f): the canonical return area is constant for the",
+      "  ;; module (the host reads it before it can re-enter), so one",
+      "  ;; cell serves every call instead of one bump allocation each.",
+      `  (global $__canon_ret_area i32 (i32.const ${hg.start}))`
+    ].join(nl())
+    core = replace_at(core, hg.at, hg.text, repl)
+  }
+  let floor = hg.start + area
+  if (arena) {
+    let hp = heap_global(core)
+    let repl = [
+      hp.text,
+      "  ;; item 432(e): the per-call arena floor. Every canonical export",
+      "  ;; rewinds $__hp here on the way out, so nothing a call allocates",
+      "  ;; survives it (see `_arena_safe` for why that is sound here).",
+      `  (global $__canon_arena_base i32 (i32.const ${floor}))`
+    ].join(nl())
+    core = replace_at(core, hp.at, hp.text, repl)
+  }
+  var additions: List[Str] = [base_helpers(floor)]
+  for (n of c.order) { additions = additions.push(body_of(c, n)) }
+  return splice_canonical(core, additions.concat(exports))
+}
+
+// `_name_provide_funcs`: every `(func (export "provide:…")` gets a callable
+// `$__prov:…` symbol. Returns the rewritten module; `provide_exports` lists
+// the export names in first-seen order.
+fn name_provide_funcs(core: Str) -> Str {
+  let head = "(func (export \"provide:"
+  var out = ""
+  var from = 0
+  while (true) {
+    let at = find_from(core, head, from)
+    if (at < 0) { return out.concat(core.slice(from, core.length())) }
+    let ns = at + head.length()
+    let q = find_from(core, "\"", ns)
+    if (q > ns && core.slice(q, q + 2) == "\")") {
+      let export_name = "provide:".concat(core.slice(ns, q))
+      out = out.concat(core.slice(from, at))
+        .concat(`(func $__prov:${core.slice(ns, q)} (export "${export_name}")`)
+      from = q + 2
+    } else {
+      out = out.concat(core.slice(from, at + 1))
+      from = at + 1
+    }
+  }
+  return out
+}
+
+fn provide_exports(core: Str) -> List[Str] {
+  let head = "(func (export \"provide:"
+  var out: List[Str] = []
+  var from = 0
+  while (true) {
+    let at = find_from(core, head, from)
+    if (at < 0) { return out }
+    let ns = at + head.length()
+    let q = find_from(core, "\"", ns)
+    if (q > ns && core.slice(q, q + 2) == "\")") {
+      let e = "provide:".concat(core.slice(ns, q))
+      var seen = false
+      for (x of out) { if (x == e) { seen = true } }
+      if (!seen) { out = out.push(e) }
+      from = q + 2
+    } else {
+      from = at + 1
+    }
+  }
+  return out
+}
+
+fn resolve_provide_symbol(exports: List[Str], method: Str) -> Str {
+  var matches: List[Str] = []
+  for (e of exports) { if (e.endsWith(".".concat(method))) { matches = matches.push(e) } }
+  if (matches.length() == 0) {
+    return refusal(`no \`provide:\` export found for method '${method}' in the component module (the provider must actually provide the presented method)`)
+  }
+  if (matches.length() > 1) {
+    return refusal(`method '${method}' is provided under more than one key; name the single provided service to present it unambiguously`)
+  }
+  return "$__prov:".concat(matches[0].slice(8, matches[0].length()))
+}
+
+// ---------------------------------------------------------------- the boundary
+// Which IR shape crosses: the methods of a service a component provides, or
+// the top-level pure fns grouped under `service` as the interface name.
+type Boundary = { service_path: Bool, component: Str, sigs: List[Sig], err: Str }
+
+fn provider_component(ir: Any, svc_name: Str) -> Str {
+  if (!value_has_key(value_field(ir, "services"), svc_name)) { return "" }
+  for (comp of olist(ir, "components")) {
+    let pv = value_field(comp, "provides")
+    for (k of value_keys(pv)) { if (sget(pv, k) == svc_name) { return sget(comp, "name") } }
+  }
+  return ""
+}
+
+fn crosses(types: Any, s: Sig) -> Bool {
+  if (has_result(s.returns) && !can_lower_result(types, s.returns)) { return false }
+  for (p of s.params) { if (!can_lower_param(types, p.ty)) { return false } }
+  return true
+}
+
+// The type table; a missing one reads as null, which every accessor treats
+// as a table with no entries.
+fn types_of(ir: Any) -> Any { return value_field(ir, "types") }
+
+fn boundary_of(ir: Any, svc_name: Str) -> Boundary {
+  let types = types_of(ir)
+  let comp = provider_component(ir, svc_name)
+  let tail = `is canonically lowerable ${dash()} scalars (Int/Bool/Str), records, lists and variants/Opt/Result. This `
+  let gap = `has none (a Float/Map/resource/function-typed signature, or a variant PARAM with an aggregate payload, stays off the interface).`
+  var sigs: List[Sig] = []
+  if (comp != "") {
+    let svc = value_field(value_field(ir, "services"), svc_name)
+    let ms = value_field(svc, "methods")
+    for (m of value_keys(ms)) {
+      let s = sig_of(m, value_field(ms, m))
+      if (crosses(types, s)) { sigs = sigs.push(s) }
+    }
+    if (sigs.length() == 0) {
+      return { service_path: true, component: comp, sigs: sigs,
+               err: refusal(`service '${svc_name}' presents no canonical-ABI-emittable method: a method crosses when its whole signature (params + result) ${tail}service ${gap}`) }
+    }
+    return { service_path: true, component: comp, sigs: sigs, err: "" }
+  }
+  for (f of olist(ir, "functions")) {
+    let s = sig_of(sget(f, "name"), f)
+    if (crosses(types, s)) { sigs = sigs.push(s) }
+  }
+  if (sigs.length() == 0) {
+    return { service_path: false, component: "", sigs: sigs,
+             err: refusal(`no canonical-ABI-emittable function: this component presents the pure functions whose whole signature (params + result) ${tail}IR ${gap}`) }
+  }
+  return { service_path: false, component: "", sigs: sigs, err: "" }
+}
+
+// ---------------------------------------------------------------- WIT (`revl export wit`, the canonical subset)
+// The synthetic document `_assemble` hands the exporter has one service, the
+// presented methods (params and returns only, so every method is `@revl:pure`)
+// and no externs (so no resources).
+type WitTy = { s: Str, refs: List[Str], err: Str }
+
+fn wit_type(t: Str) -> WitTy {
+  if (t == "") { return { s: "", refs: [], err: "cannot render an empty type to WIT" } }
+  if (t == "Str") { return { s: "string", refs: [], err: "" } }
+  if (t == "Bool") { return { s: "bool", refs: [], err: "" } }
+  if (t == "Int") { return { s: "s64", refs: [], err: "" } }
+  if (t == "Float") { return { s: "f64", refs: [], err: "" } }
+  if (t == "Bytes") { return { s: "list<u8>", refs: [], err: "" } }
+  let g = split_generic(t)
+  if (g.head == "List" && g.args.length() == 1) {
+    let a = wit_type(g.args[0])
+    return { a | s = `list<${a.s}>` }
+  }
+  if (g.head == "Opt" && g.args.length() == 1) {
+    let a = wit_type(g.args[0])
+    return { a | s = `option<${a.s}>` }
+  }
+  if (g.head == "Result" && g.args.length() == 2) {
+    let ok = g.args[0]
+    let er = g.args[1]
+    if (ok == "Unit" && er == "Unit") { return { s: "result", refs: [], err: "" } }
+    var ok_w: WitTy = { s: "_", refs: [], err: "" }
+    if (ok != "Unit") { ok_w = wit_type(ok) }
+    if (er == "Unit") { return { ok_w | s = `result<${ok_w.s}>` } }
+    let er_w = wit_type(er)
+    var err = ok_w.err
+    if (err == "") { err = er_w.err }
+    return { s: `result<${ok_w.s}, ${er_w.s}>`, refs: ok_w.refs.concat(er_w.refs), err: err }
+  }
+  if (g.head == "Map") { return { s: "", refs: [], err: `WIT has no map type, so \`${t}\` cannot be exported` } }
+  if (g.head == "List" || g.head == "Opt" || g.head == "Result") {
+    return { s: "", refs: [], err: `malformed generic type \`${t}\` in the IR` }
+  }
+  return { s: kebab_type(g.head), refs: [g.head], err: "" }
+}
+
+fn nominal_refs(t: Str) -> List[Str] {
+  if (t == "") { return [] }
+  let g = split_generic(t)
+  let h = g.head
+  if (h == "Str" || h == "Bool" || h == "Int" || h == "Float" || h == "Bytes"
+      || h == "List" || h == "Opt" || h == "Result" || h == "Map" || h == "Unit") {
+    var refs: List[Str] = []
+    for (a of g.args) { refs = refs.concat(nominal_refs(a)) }
+    return refs
+  }
+  return [h]
+}
+
+fn contains_str(xs: List[Str], x: Str) -> Bool {
+  for (y of xs) { if (y == x) { return true } }
+  return false
+}
+
+fn type_closure(types: Any, seeds: List[Str]) -> List[Str] {
+  var out: List[Str] = []
+  var stack = seeds
+  while (stack.length() > 0) {
+    let name = stack[stack.length() - 1]
+    stack = stack.slice(0, stack.length() - 1)
+    if (!contains_str(out, name) && value_has_key(types, name)) {
+      out = out.push(name)
+      let spec = value_field(types, name)
+      for (f of fields_of(spec)) { stack = stack.concat(nominal_refs(f.ty)) }
+      for (c of olist(spec, "cases")) { stack = stack.concat(nominal_refs(sget(c, "payload"))) }
+    }
+  }
+  return out
+}
+
+fn type_decl(types: Any, name: Str) -> WitTy {
+  let spec = value_field(types, name)
+  let wit = kebab_type(name)
+  if (sget(spec, "kind") == "record") {
+    var parts: List[Str] = []
+    for (f of fields_of(spec)) {
+      let w = wit_type(f.ty)
+      if (w.err != "") { return w }
+      parts = parts.push(`${kebab_name(f.name)}: ${w.s}`)
+    }
+    return { s: `record ${wit} { ${parts.join(", ")} }`, refs: [], err: "" }
+  }
+  let cases = olist(spec, "cases")
+  var all_empty = true
+  for (c of cases) { if (sget(c, "payload") != "") { all_empty = false } }
+  var parts: List[Str] = []
+  for (c of cases) {
+    var p = kebab_type(sget(c, "name"))
+    if (!all_empty && sget(c, "payload") != "") {
+      let w = wit_type(sget(c, "payload"))
+      if (w.err != "") { return w }
+      p = `${p}(${w.s})`
+    }
+    parts = parts.push(p)
+  }
+  if (all_empty) { return { s: `enum ${wit} { ${parts.join(", ")} }`, refs: [], err: "" } }
+  return { s: `variant ${wit} { ${parts.join(", ")} }`, refs: [], err: "" }
+}
+
+fn wit_header(svc_name: Str) -> Str {
+  let d = dash()
+  return [
+    `// Generated by \`revl export wit\` ${d} the standard WIT shape of a revl`,
+    "// service/composition (docs/wit-bridge.md). Pure codegen from the IR:",
+    "// the `revl import wit` type mapping, run backwards.",
+    `// Services exported: ${svc_name}`,
+    "//",
+    `// WIT DESCRIBES SHAPE, NOT EFFECTS. revl's verified lifecycle ${d}`,
+    "// `emission`, capability scopes, `async`, `commutative`, an `acquire`'s",
+    "// `undo` inverse, an `emission`'s `compensate` ".concat(d).concat(" has no place in a WIT"),
+    "// type. It rides ALONGSIDE, in the `/// @revl:*` doc comments below: a",
+    "// standard WIT toolchain reads them as prose; a revl-aware one recovers",
+    "// them. Only `/// @revl:pure` round-trips back into a classification.",
+    "//",
+    "// Number widths are lossy the other way: revl `Int` became WIT `s64`",
+    "// (import had collapsed every integer width to `Int`).",
+    "//",
+    "// Slice 3 (horizon, not built): a canonical-ABI WASI Preview 2 binary is",
+    `// gated on the wasm tier's Str/records lowering ${d} this is interface text`,
+    "// only, no emitter touched."
+  ].join(nl())
+}
+
+fn wit_document(types: Any, svc_name: Str, package: Str, sigs: List[Sig]) -> Str {
+  let iface = kebab_type(svc_name)
+  var fn_lines: List[Str] = []
+  var direct: List[Str] = []
+  for (s of sigs) {
+    var parts: List[Str] = []
+    for (p of s.params) {
+      let w = wit_type(p.ty)
+      if (w.err != "") { return refusal(w.err) }
+      direct = direct.concat(w.refs)
+      parts = parts.push(`${kebab_name(p.name)}: ${w.s}`)
+    }
+    var arrow = ""
+    if (has_result(s.returns)) {
+      let w = wit_type(s.returns)
+      if (w.err != "") { return refusal(w.err) }
+      direct = direct.concat(w.refs)
+      arrow = ` -> ${w.s}`
+    }
+    fn_lines = fn_lines.push("  /// @revl:pure")
+    fn_lines = fn_lines.push(`  ${kebab_name(s.name)}: func(${parts.join(", ")})${arrow};`)
+  }
+  let closure = type_closure(types, direct)
+  var type_lines: List[Str] = []
+  for (name of value_keys(types)) {
+    if (contains_str(closure, name)) {
+      let d = type_decl(types, name)
+      if (d.err != "") { return refusal(d.err) }
+      type_lines = type_lines.push(`  ${d.s}`)
+    }
+  }
+  let block = `/// revl service \`${svc_name}\` as a WIT interface.`.concat(nl())
+    .concat(`interface ${iface} {`).concat(nl())
+    .concat(type_lines.concat(fn_lines).join(nl())).concat(nl()).concat("}")
+  let interface_wit = [wit_header(svc_name), `package ${package};`, block].join(nl().concat(nl())).concat(nl())
+  return rstrip(interface_wit).concat(nl()).concat(nl())
+    .concat("/// The world wit-component wraps the core module against: it exports").concat(nl())
+    .concat(`/// the \`${iface}\` interface above over the canonical ABI (item 41).`).concat(nl())
+    .concat(`world ${iface}-component {`).concat(nl())
+    .concat(`  export ${iface};`).concat(nl())
+    .concat("}").concat(nl())
+}
+
+// ---------------------------------------------------------------- public surface
+// The WIT document `emit_component(ir, service=…, package=…)["wit"]` returns.
+pub fn canonical_wit(ir: Any, svc_name: Str, package: Str) -> Str {
+  let b = boundary_of(ir, svc_name)
+  if (b.err != "") { return b.err }
+  return wit_document(types_of(ir), svc_name, package, b.sigs)
+}
+
+// The presented function or method names (`["functions"]`).
+pub fn canonical_functions(ir: Any, svc_name: Str) -> List[Str] {
+  var out: List[Str] = []
+  for (s of boundary_of(ir, svc_name).sigs) { out = out.push(s.name) }
+  return out
+}
+
+// The WIT interface and world names (`["interface"]`, `["world"]`).
+pub fn canonical_interface(svc_name: Str) -> Str { return kebab_type(svc_name) }
+pub fn canonical_world(svc_name: Str) -> Str { return kebab_type(svc_name).concat("-component") }
+
+// Which core module this target consumes: `functions` (the pure-fn path) or
+// the name of the component that provides `service`.
+pub fn canonical_core_module(ir: Any, svc_name: Str) -> Str {
+  let comp = provider_component(ir, svc_name)
+  if (comp != "") { return comp }
+  return "functions"
+}
+
+// The assembled canonical module for `core` (the unpruned core module named by
+// `canonical_core_module`), before the core emitter's reachability sweep.
+pub fn canonical_core(ir: Any, svc_name: Str, package: Str, core: Str) -> Str {
+  let b = boundary_of(ir, svc_name)
+  if (b.err != "") { return b.err }
+  let iface = kebab_type(svc_name)
+  var c = new_canon(types_of(ir))
+  var exports: List[Str] = []
+  if (b.service_path) {
+    let named = name_provide_funcs(core)
+    let provided = provide_exports(core)
+    let arena = arena_safe(named)
+    for (s of b.sigs) {
+      let sym = resolve_provide_symbol(provided, s.name)
+      if (canonical_refused(sym)) { return sym }
+      let e = canon_export(c, s, package, iface, sym, arena)
+      if (canonical_refused(e.s)) { return e.s }
+      c = e.c
+      exports = exports.push(e.s)
+    }
+    return canonical_module(named, c, exports, arena)
+  }
+  let arena = arena_safe(core)
+  for (s of b.sigs) {
+    let e = canon_export(c, s, package, iface, "", arena)
+    if (canonical_refused(e.s)) { return e.s }
+    c = e.c
+    exports = exports.push(e.s)
+  }
+  return canonical_module(core, c, exports, arena)
+}
+
+// ---------------------------------------------------------------- tests
+test "kebab_type splits PascalCase like the reference" {
+  assert kebab_type("InStock") == "in-stock"
+  assert kebab_type("HTTPServer") == "http-server"
+  assert kebab_type("Registry") == "registry"
+  assert kebab_name("get_item") == "get-item"
+}
+
+test "san spells type punctuation injectively" {
+  assert san("List[Person]") == "List<Person>"
+  assert san("Result[Int, Str]") == "Result<Int|Str>"
+}
+
+test "canonical size and alignment of scalars and lists" {
+  let t = value_field("", "types")
+  assert size_of(t, "Str") == 8
+  assert align_of(t, "Str") == 4
+  assert size_of(t, "Opt[Int]") == 16
+  assert flatten(t, "Opt[Str]").join(",") == "i32,i32,i32"
+  assert flatten(t, "Result[Int, Bool]").join(",") == "i32,i64"
+}
+
+test "the Str pair helper never splices without a heap global" {
+  assert canonical_refused(canonical_module("(module)", new_canon(value_field("", "types")), [], false))
+}
