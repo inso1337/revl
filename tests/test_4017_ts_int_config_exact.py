@@ -27,6 +27,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(ROOT / "tests"))
 
 from revl import compile_source  # noqa: E402
 
@@ -140,3 +141,70 @@ def test_int_config_values_boot_exact_at_every_depth(tier, tmp_path):
     assert proc.returncode == 0, out
     assert "is not" not in out, out
     assert "load error" not in out, out
+
+
+def test_a_set_of_int_is_not_a_config_type():
+    """`Set[Int]` cannot reach the walk: the checker refuses a `Set` config
+    field on every tier, so no `Set` value is ever carried."""
+    from revl.errors import RevlError
+    source = APP.replace("xs: List[Int],", "xs: List[Int], ss: Set[Int],")
+    with pytest.raises(RevlError) as err:
+        compile_source(source, "set_4017.rvl")
+    assert "config field `ss`" in str(err.value)
+    assert "Set" in str(err.value)
+
+
+# --- placement: the node process spec and the swap successor ----------------
+
+_PLACED = """\
+service Cache { async fn get(k: Str) -> Int }
+
+component MemCache provides cache: Cache {
+  config { n: Int, ns: List[Int] }
+  provide cache { async fn get(k) = config.n }
+}
+"""
+
+_PLACED_TOML = """\
+[processes.provider]
+components = ["MemCache"]
+
+[config.MemCache]
+n = 9007199254740993
+ns = [5, 9007199254740993]
+"""
+
+
+def test_swap_successor_on_node_carries_the_int_config(tmp_path, monkeypatch):
+    """A `revl swap` onto the ts tier builds its successor spec on its own;
+    it carries `intConfig` as the boot path does, so the successor's `Int`
+    config arrives exact rather than rounded."""
+    from revl import placement as _placement
+    from test_swap import _wire_conductor, _write
+    app = _write(tmp_path, "app.rvl", _PLACED)
+    plc = _write(tmp_path, "app.toml", _PLACED_TOML)
+    procs = _wire_conductor(tmp_path, monkeypatch, ["swap MemCache --to ts", ":q"])
+    # the successor's process is scripted, so its module is never built
+    monkeypatch.setattr(_placement, "_emit_ts_module",
+                        lambda ir, tmp: str(tmp / "mod.ts"))
+    assert _placement.run_placement([app], plc, once=False) == 0
+    succ = [n for n in procs if n.startswith("MemCache__t")]
+    assert succ, list(procs)
+    big = str(2 ** 53 + 1)
+    assert procs[succ[0]].spec.get("intConfig") == {
+        "MemCache": [[["n"], big], [["ns", 0], "5"], [["ns", 1], big]]}
+
+
+def test_placement_refuses_an_int_variant_on_a_node_process(tmp_path, capsys):
+    """The boot path refuses, naming the field, with the same exit as
+    `revl run --backend ts`, instead of a traceback."""
+    from revl import placement as _placement
+    from test_swap import _write
+    app = _write(tmp_path, "app.rvl", SHAPE)
+    plc = _write(tmp_path, "app.toml",
+                 '[processes.p]\nbackend = "ts"\ncomponents = ["C"]\n\n'
+                 '[config.C]\ns = { "$kind" = "Point", "$value" = 3 }\n')
+    assert _placement.run_placement([app], plc, once=True) == 2
+    err = capsys.readouterr().err
+    assert 'config field "s" of C' in err
+    assert "ts tier" in err

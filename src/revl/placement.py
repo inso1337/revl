@@ -5146,7 +5146,10 @@ def run_placement(files, placement_path: str, once: bool = False,
             key_services = dict(provides[pname])
             key_services.update({k: e["service"] for k, e in proxies.items()})
             spec["typing"] = seam_typing(ir, key_services)
-            spec["intConfig"] = int_config_text(ir, own_config)
+            try:
+                spec["intConfig"] = int_config_text(ir, own_config)
+            except IntConfigRefusal as exc:
+                return abort(str(exc), 2)
         if pname in model_handoffs:
             # item 515: this host's model schedule, re-derived and installed
             # by the child before any component activates. Absent for a host
@@ -6082,6 +6085,13 @@ def run_placement(files, placement_path: str, once: bool = False,
             key_services.update({k: e.get("service") for k, e in succ_spec["proxies"].items()
                                  if e.get("service")})
             succ_spec["typing"] = seam_typing(ir, key_services)
+            # issue #4017: the successor's `Int` config arrives exact too.
+            try:
+                succ_spec["intConfig"] = int_config_text(ir, succ_spec["config"])
+            except IntConfigRefusal as exc:
+                print(f"swap refused: {exc}", flush=True)
+                print("  running composition untouched.", flush=True)
+                return
         # roadmap 421 F8: carry the predecessor's correlation guard onto the
         # successor. Without this a swap SILENTLY DISARMS the seam, because the
         # successor's serve spec is built fresh from socket/keys/methods and a
