@@ -184,6 +184,10 @@
 
 ["function", "selfhost-emit-java-rvl-render-format-only-out", "render_format", 1, 1]
 
+["reason", "selfhost-emit-java-rvl-render-inner-only-the", "selfhost/emit_java.rvl::render_inner: Only the final unsupported-expression marker remains. Explicitly deferred arrow/builtin/len/spawn/instance/extern forms reach it in strict boundary tests; malformed kinds are not a supported source branch."]
+
+["function", "selfhost-emit-java-rvl-render-inner-only-the", "render_inner", 1, 1]
+
 ["reason", "selfhost-emit-java-rvl-render-interp-only-revlftoa", "selfhost/emit_java.rvl::render_interp: Only revlFtoa insertion remains, the explicitly deferred Float-to-Str boundary retained by floats.rvl. Empty segment-list interpolation is now covered."]
 
 ["function", "selfhost-emit-java-rvl-render-interp-only-revlftoa", "render_interp", 1, 1]
@@ -214,7 +218,7 @@
 
 ["reason", "selfhost-emit-java-rvl-uses-builtin-result-short-circuit", "selfhost/emit_java.rvl::uses_builtin_result: the witnessed-extern, Result adt, Ok/Err arm and checked-division answers are short-circuited in the corpus: every document that builds or matches a Result also names it in a signature, so the signature scan (issue #2325) answers first, and no java corpus document holds a witnessed extern or a checked division."]
 
-["function", "selfhost-emit-java-rvl-uses-builtin-result-short-circuit", "uses_builtin_result", 3, 4]
+["function", "selfhost-emit-java-rvl-uses-builtin-result-short-circuit", "uses_builtin_result", 4, 4]
 
 ["reason", "selfhost-emit-java-rvl-uses-revl-frame-only", "selfhost/emit_java.rvl::uses_revl_frame: Only the missing-components early return remains. lower.py always materializes components, even when empty, in every versioned document (6637)."]
 

@@ -34,7 +34,7 @@
 
 ["reason", "only-unsupported-literal-kind-markers-and-the-unknown", "Only unsupported literal/kind markers, the direct-IR non-finite Float literal marker (tested separately), and the unknown Some-payload default Int remain. Supported payloads have an inferable type."]
 
-["function", "only-unsupported-literal-kind-markers-and-the-unknown", "render_inner", 3, 4]
+["function", "only-unsupported-literal-kind-markers-and-the-unknown", "render_inner", 4, 4]
 
 ["reason", "partially-exercised-the-corpus-does-call-this-function", "The remaining to_f64 branch names an unsupported nonnumeric operand. Valid source Float arithmetic and widening cannot supply one."]
 
@@ -47,6 +47,9 @@
 ["reason", "remaining-aliases-are-frontend-normalized-to-before-canonica", "Remaining ===/!== aliases are frontend-normalized to ==/!= before canonical typed IR reaches the emitters."]
 
 ["function", "remaining-aliases-are-frontend-normalized-to-before-canonica", "cmp_suffix", 2, 2]
+
+
+
 
 ["reason", "remaining-empty-name-fallback-finds-no-matching-declared", "Remaining empty-name fallback finds no matching declared record layout; anonymous record fallback is explicitly deferred by the WASM oracle."]
 

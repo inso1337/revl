@@ -991,6 +991,21 @@ def test_ts_type_matches_reference_on_structural_types_2297(emitted, reference, 
     assert emitted["ts_type"](surface) == reference._ts_v3_type(surface)
 
 
+@pytest.mark.parametrize("surface, want", [
+    ("List[Result[Int, Str]]",
+     '({ kind: "Ok"; value: bigint } | { kind: "Err"; value: string })[]'),
+    ("List[Opt[Str]]", "(string | undefined)[]"),
+    ("List[Str]", "string[]"),
+])
+def test_v1_ts_type_parenthesises_a_union_list_element(emitted, reference, surface, want):
+    """The service-signature path (`_ts_type`) wrote `List[Result[T, E]]` as
+    `{...} | {...}[]`, an Ok or an array of Err, which `tsc` refuses against the
+    array the method returns. It now parenthesises the element as the v3 path
+    does, and the port agrees."""
+    assert reference._ts_type(surface) == want
+    assert emitted["ts_type_v1"](surface, []) == want
+
+
 #: issue #3053: the lifecycle driver calls `plug`, `snapshotRuntime`,
 #: `assertNoResidue` and `frameForCtx` on its own behalf, so the reference
 #: imports them under the `$revl_` sigil the driver's locals already carry.

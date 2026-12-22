@@ -144,7 +144,7 @@
 
 ["reason", "backends-java-emit-py-emit-v3-externs-extern", "backends/java/emit.py::_emit_v3_externs: Extern method wrappers, witnessed signatures and config-schema bindings require extern declarations, explicitly deferred; strict extern_config and method_witnessed cases retain reproductions. Plus the item-421-F6 `Secret[T]` registry emission behind `_SECRET_MODE`, which no corpus document reaches and selfhost/emit_java.rvl does not port (item-429(d)). Plus, issue #2345: the record-mode statements that journal an emission (an `extern emission fn` wrapper, a service emission or compensation site, or the WAL sink they need), which run only under `emit(ir, record=True)`; the oracle drives the default `emit(ir)` and the self-host port carries no WAL sink. Two more statements join the deferred region with the host-body containment fix (#3162, #3166): the check that refuses an @java body which leaves its function. No corpus or refusal document on this tier carries an @java-bodied extern, so those two cannot run."]
 
-["function", "backends-java-emit-py-emit-v3-externs-extern", "_emit_v3_externs", 29, 28]
+["function", "backends-java-emit-py-emit-v3-externs-extern", "_emit_v3_externs", 28, 28]
 
 ["reason", "backends-java-emit-py-emit-v3-lifecycle-tests", "backends/java/emit.py::_emit_v3_lifecycle_tests: Lifecycle test method assembly, load/unload state and conditional REVL_TESTS invocation require in-file lifecycle tests, explicitly deferred. Issue #2009 adds one statement: the generated lifecycle harness arms the provider's `RevlJournal` before each bracketed host-Map write and closes it at the frame's disposer."]
 
@@ -176,7 +176,7 @@
 
 ["reason", "backends-java-emit-py-expr-residual-successful-arms", "backends/java/emit.py::_expr: Residual successful arms are Result constructors, arrows, Float interpolation, spawn/instance access. Each is explicitly deferred. Other residual arms reject malformed/unknown expressions, bad operators, absent record fields, record_update, optional chain and Stream nodes. Opt constructors/coalesce and ordinary/empty interpolation are covered, and so, since item 429's java blind-spot closure, are the builtin/len and sized-length arms (tests/fixtures/emit_java_corpus/stdlib_builtins.rvl). Issue #957's `Map` subscript arm adds one statement: no corpus document indexes a `Map`, and one that did would flip the byte-agreement oracle RED rather than close the gap, because selfhost/emit_java.rvl has no map-subscript arm (item-429(d)); the reference half is pinned by tests/test_cross_tier_execution.py. Item 130 §4.5 adds one statement: the `replay(…)` refusal on a `Stream.source()` declaration this tier does not lower. Issue #1511 (declared compensations, java tier) adds one: the branch that sends a component crossing an extern that declares `compensate` through `RevlDeclared` from the `fn` arm. selfhost/emit_java.rvl does not port that registration and no emit_java corpus document declares an extern `compensate`, so a corpus document would make the byte-agreement oracle diverge."]
 
-["function", "backends-java-emit-py-expr-residual-successful-arms", "_expr", 34, 35]
+["function", "backends-java-emit-py-expr-residual-successful-arms", "_expr", 35, 35]
 
 ["reason", "backends-java-emit-py-finite-float-the-only", "backends/java/emit.py::_finite_float: The only missing branch raises for a non-finite literal; successful Java output cannot contain this value."]
 
@@ -498,10 +498,6 @@
 
 ["function", "map-subscript-lowering-issue-957-uses-map-index", "_uses_map_index.walk", 1, 1]
 
-["reason", "never-entered-no-corpus-document-calls-this-function", "NEVER ENTERED - no corpus document calls this function at all. Not on any declared exclusion list either, so this is an untriaged hole: someone has to decide whether it needs a corpus document or an exclusion."]
-
-["function", "never-entered-no-corpus-document-calls-this-function", "_java_extern_param", 8, null]
-
 ["reason", "partially-exercised-the-corpus-does-call-this-function", "Java reference emitter only, not yet ported to selfhost/emit_java.rvl (issue #3144): the `_pin_record_targets` pass that names a record literal several records share the fields of from the declared type it flows into. The byte-agreement corpus holds only documents the self-host emitter reproduces byte for byte, so a corpus document reaching these lines waits on that port. Shape-checked by tests/test_char_class_record_target_go_java_3144.py and executed on the JVM by backends/java/test_char_class_record_target_java_3144.py."]
 
 ["function", "partially-exercised-the-corpus-does-call-this-function", "_pin_record_targets", 1, 1]
@@ -511,10 +507,6 @@
 ["function", "partially-exercised-the-corpus-does-call-this-function", "_pin_record_targets.handed", 1, 1]
 
 ["function", "partially-exercised-the-corpus-does-call-this-function", "_pin_record_targets.stmt", 6, 6]
-
-["reason", "partially-exercised-the-corpus-does-call-this-function-2", "PARTIALLY EXERCISED - the corpus DOES call this function and leaves these statements unexecuted. This is the bucket a construct table cannot see: the dispatch arm is reached, so the construct counts as covered, while the branch, error arm or fallback below it never runs."]
-
-["function", "partially-exercised-the-corpus-does-call-this-function-2", "_binop", 1, null]
 
 ["reason", "refuse-deferred-emissions-and-refuse-validated-emissions-in", "`_refuse_deferred_emissions` and `_refuse_validated_emissions` in backends/java/emit.py are the same wrapper around a shared refusal in `revl.session_commit` and `revl.validated_boundary`. The 8 statements left in each are the `except ModuleNotFoundError` standalone-import bootstrap, which puts src/ on sys.path and imports `revl` again. It runs only when emit.py is executed as a script with `revl` not importable. That is an invocation mode, not an input, so no corpus document and no refusal document can reach it, and these 16 statements stay recorded by design rather than as backlog. The RevlError-to-EmitError translation in both wrappers used to be recorded here too and is reached now, by tests/fixtures/emit_java_refusals/deferred_emission_call.rvl and validated_emission_operation.rvl (issue #1431). Measured 10 -> 8 in each wrapper."]
 

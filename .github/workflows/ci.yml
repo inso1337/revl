@@ -2518,6 +2518,7 @@ jobs:
       # is a python process on the cordis-py runtime, so build both halves;
       # the demo exits non-zero on a failed check. Held by
       # tests/test_demos_run_in_ci.py.
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78  # v7 (v7.6.0)
       - run: sh backends/python/setup.sh
       - run: cargo build --manifest-path backends/rust/bridge_client/Cargo.toml
       - run: backends/python/.venv/bin/python demo/bridge_pyrust.py
