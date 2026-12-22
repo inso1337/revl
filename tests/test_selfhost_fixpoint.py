@@ -1,0 +1,539 @@
+"""The self-host fixpoint, measured file by file against a forward-only ledger.
+
+A compiler that is its own seed has to reproduce itself: built from its own
+output, it must write that same output again. This file measures how far each
+self-host source is from that, on the two seed tiers (py and rust), and holds
+the answer in `tests/fixtures/selfhost_fixpoint.json`.
+
+The stages:
+
+    stage 0   the reference compiles `selfhost/compile.rvl` (the driver) to
+              python. That build is the stage-0 compiler. It is the only
+              reference-built piece, and the only host the whole driver builds
+              on today (the reference refuses the driver on rust).
+    stage 1   the stage-0 compiler compiles every `selfhost/*.rvl` to tier T
+              through `compile_to_at`.
+    stage 2   the stage-1 output of the driver on T, built, compiles every
+              `selfhost/*.rvl` to T again.
+
+Per file and tier the measured state is one of, in order:
+
+    unmeasured                no measurement of the cell has completed yet
+    refused:<TAG>             stage 1 refused the file (`REFUSED|<TAG>|...`)
+    stage1-differs            stage 1 emitted bytes the reference does not emit
+                              (other bytes, or the reference refuses the file)
+    stage1-equals-reference   stage 1 emitted the reference's bytes
+    fixpoint                  and stage 2 emitted those same bytes again
+
+`fixpoint` needs a stage-1 compiler, so no cell can reach it before the driver's
+own cell on that tier leaves `refused`. On rust the stage-1 compiler would be a
+cargo build; that runner is not written, and `_require_stage2_runner` fails by
+name the day the driver's rust cell emits, rather than leaving the column
+capped.
+
+The ledger is forward-only: a recomputed state has to equal the recorded one,
+and a recorded state may not move to an earlier one than the base branch holds.
+
+One command runs every stage over the whole tree, one worker process per cpu,
+and prints the wall and cpu time of each stage:
+
+    python3 tests/test_selfhost_fixpoint.py            # measure and compare
+    python3 tests/test_selfhost_fixpoint.py --write    # measure and record
+    python3 tests/test_selfhost_fixpoint.py --write lexer.rvl   # some rows
+
+That walk is cpu-hours today (a refused cell lowers its whole `use` closure
+before it refuses), so the suite does not repeat all of it:
+`test_the_emitting_rows_recompute_to_the_ledger` runs the same stages over the
+rows that hold a state past `refused`, the ones a regression could move back,
+and carries the slow marker. The other tests here are cheap: the ledger covers
+every source, no state moved backward, and the classification itself is
+exercised over constructed compilers.
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import types
+from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT / "src") not in sys.path:
+    sys.path.insert(0, str(ROOT / "src"))
+
+LEDGER = ROOT / "tests" / "fixtures" / "selfhost_fixpoint.json"
+SCHEMA = 1
+DRIVER = "compile.rvl"
+TIERS = ("py", "rust")
+TIER_SUBDIR = {"py": "python", "rust": "rust"}
+
+UNMEASURED = "unmeasured"
+REFUSED = "refused:"
+DIFFERS = "stage1-differs"
+EQUALS = "stage1-equals-reference"
+FIXPOINT = "fixpoint"
+_ORDER = (DIFFERS, EQUALS, FIXPOINT)
+
+
+# ------------------------------------------------------------ the pure half
+
+def rank(state: str) -> int:
+    """Where a state sits in the forward order; every refusal is rank 0, and
+    any measured state is forward of `unmeasured`."""
+    if state == UNMEASURED:
+        return -1
+    if state.startswith(REFUSED) and len(state) > len(REFUSED):
+        return 0
+    if state in _ORDER:
+        return _ORDER.index(state) + 1
+    raise ValueError(f"not a fixpoint state: {state!r}")
+
+
+def refusal_state(out: str) -> str | None:
+    """The `refused:<TAG>` state of a driver verdict, or None for emitted source."""
+    if out.startswith("UNKNOWN_TIER|"):
+        return REFUSED + "UNKNOWN_TIER"
+    if out.startswith("REFUSED|"):
+        return REFUSED + out.split("|", 2)[1]
+    return None
+
+
+def backward_moves(before: dict, after: dict) -> list[str]:
+    """Every cell of `before` that `after` dropped or holds at an earlier state."""
+    moved = []
+    for name in sorted(before):
+        for tier in sorted(before[name]):
+            was = before[name][tier]
+            now = after.get(name, {}).get(tier)
+            if now is None:
+                moved.append(f"{name}::{tier}: {was} -> (no longer recorded)")
+            elif rank(now) < rank(was):
+                moved.append(f"{name}::{tier}: {was} -> {now}")
+    return moved
+
+
+def measure(names, tiers, stage0, reference, build):
+    """`{name: {tier: state}}` for the given compilers.
+
+    `stage0(name, tier)` is the stage-0 compiler's verdict for a source;
+    `reference(name, tier)` the reference's bytes, or None where it refuses;
+    `build(tier, source)` turns the driver's stage-1 output into the stage-1
+    compiler, a callable with stage0's signature.
+    """
+    states: dict = {name: {} for name in names}
+    for tier in tiers:
+        stage1 = {name: stage0(name, tier) for name in names}
+        driver = stage1.get(DRIVER)
+        again = None
+        if driver is not None and refusal_state(driver) is None:
+            again = build(tier, driver)
+        for name in names:
+            out = stage1[name]
+            state = refusal_state(out)
+            if state is None:
+                if out != reference(name, tier):
+                    state = DIFFERS
+                elif again is None or again(name, tier) != out:
+                    state = EQUALS
+                else:
+                    state = FIXPOINT
+            states[name][tier] = state
+    return states
+
+
+# ------------------------------------------------------- the measured tree
+
+def sources() -> list[str]:
+    return sorted(p.name for p in (ROOT / "selfhost").glob("*.rvl"))
+
+
+def load(path: Path = LEDGER) -> dict:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def render(states: dict) -> str:
+    data = {"schema": SCHEMA, "driver": DRIVER, "tiers": list(TIERS),
+            "states": {name: states[name] for name in sorted(states)}}
+    return json.dumps(data, indent=1) + "\n"
+
+
+class _Clock:
+    """Wall and cpu seconds per named stage, summed over its calls."""
+
+    def __init__(self):
+        self.spent: dict = {}
+
+    def add(self, stage, wall, cpu):
+        took = self.spent.setdefault(stage, [0.0, 0.0])
+        took[0] += wall
+        took[1] += cpu
+
+    def run(self, stage, fn, *args):
+        wall, cpu = time.perf_counter(), time.process_time()
+        try:
+            return fn(*args)
+        finally:
+            self.add(stage, time.perf_counter() - wall,
+                     time.process_time() - cpu)
+
+    def lines(self) -> list[str]:
+        return [f"{stage:<22}"
+                + (f" wall {wall:8.1f}s" if wall else " " * 15)
+                + (f"  cpu {cpu:8.1f}s" if cpu else "")
+                for stage, (wall, cpu) in self.spent.items()]
+
+
+def _emitter(tier: str):
+    spec = importlib.util.spec_from_file_location(
+        "fixpoint_ref_emit_" + tier,
+        ROOT / "backends" / TIER_SUBDIR[tier] / "emit.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.emit
+
+
+def _exec_driver(source: str, label: str):
+    """Build a py emission of the driver: exec it under the lazy `runtime` stub
+    every self-host harness uses (the pure driver functions never touch it) and
+    return its `compile_to_at` as a `(name, tier)` compiler."""
+    stub = types.ModuleType("runtime")
+    stub.__getattr__ = lambda name: (lambda *a, **k: None)  # PEP 562
+    had = "runtime" in sys.modules
+    previous = sys.modules.get("runtime")
+    sys.modules["runtime"] = stub
+    try:
+        namespace: dict = {}
+        exec(compile(source, label, "exec"), namespace)  # noqa: S102
+    finally:
+        if had:
+            sys.modules["runtime"] = previous
+        else:
+            del sys.modules["runtime"]
+    compile_to_at = namespace["compile_to_at"]
+
+    def compiler(name: str, tier: str) -> str:
+        path = ROOT / "selfhost" / name
+        # The cwd-relative spelling, as the reference stamps a document's name.
+        return compile_to_at(path.read_text(encoding="utf-8"), tier,
+                             os.path.relpath(path))
+    return compiler
+
+
+_WORKER: dict = {}
+_DEEP_FRAMES = 1_000_000
+_DEEP_STACK = 512 * 1024 * 1024
+
+
+def _worker_build(source_file: str, label: str) -> None:
+    _WORKER["compiler"] = _exec_driver(
+        Path(source_file).read_text(encoding="utf-8"), label)
+
+
+def _deep(fn, *args):
+    """`fn(*args)` on a thread with a large stack and python's recursion limit
+    raised. The py build of the driver descends with the size of its input: at
+    the default limit it raises RecursionError on its own source."""
+    box: dict = {}
+
+    def run():
+        try:
+            box["value"] = fn(*args)
+        except BaseException as exc:  # noqa: BLE001, re-raised on the caller
+            box["error"] = exc
+
+    previous = sys.getrecursionlimit()
+    stack = threading.stack_size(_DEEP_STACK)
+    sys.setrecursionlimit(max(previous, _DEEP_FRAMES))
+    try:
+        thread = threading.Thread(target=run)
+        thread.start()
+        thread.join()
+    finally:
+        sys.setrecursionlimit(previous)
+        threading.stack_size(stack)
+    if "error" in box:
+        raise box["error"]
+    return box["value"]
+
+
+def _worker_cell(cell):
+    name, tier = cell
+    cpu = time.process_time()
+    out = _deep(_WORKER["compiler"], name, tier)
+    return name, tier, out, time.process_time() - cpu
+
+
+def _verdicts(driver_source: str, label: str, cells, jobs: int, clock, stage):
+    """`{(name, tier): verdict}` from one built driver, over a process pool:
+    a cell lowers its whole `use` closure before it answers, which is minutes
+    of cpu for the larger sources, and the cells are independent."""
+    out: dict = {}
+    wall = time.perf_counter()
+    with tempfile.TemporaryDirectory() as scratch:
+        built = Path(scratch) / label
+        built.write_text(driver_source, encoding="utf-8")
+        with ProcessPoolExecutor(max_workers=max(1, min(jobs, len(cells))),
+                                 initializer=_worker_build,
+                                 initargs=(str(built), label)) as pool:
+            # Largest sources first, so the long cells start at once.
+            order = sorted(cells, reverse=True, key=lambda cell: (
+                (ROOT / "selfhost" / cell[0]).stat().st_size, cell))
+            for name, tier, verdict, cpu in pool.map(_worker_cell, order):
+                out[(name, tier)] = verdict
+                clock.add(f"{stage} {tier}", 0.0, cpu)
+    clock.add(f"{stage} (all tiers)", time.perf_counter() - wall, 0.0)
+    return out
+
+
+def _require_stage2_runner(tier: str) -> None:
+    """Stage 2 builds the driver's stage-1 output. On py that is an exec; any
+    other tier fails here by name, so its column cannot sit capped unnoticed."""
+    if tier != "py":
+        raise AssertionError(
+            f"the driver's stage-1 output now emits on {tier}, and stage 2 on "
+            "that tier needs a runner this test does not have yet: build the "
+            "emitted crate with cargo, run it over each selfhost source, and "
+            "compare")
+
+
+def _reference_driver() -> str:
+    """Stage 0: the reference's py emission of the driver."""
+    from revl import compile_files  # noqa: PLC0415
+
+    return _emitter("py")(compile_files([str(ROOT / "selfhost" / DRIVER)]))
+
+
+def measure_tree(names=None, jobs: int = 1, report=print) -> dict:
+    """Run stage 0, 1 and 2 over `names` (every source by default) on both
+    tiers; `report` gets the per-stage timing lines."""
+    from revl import compile_files  # noqa: PLC0415
+
+    names = sources() if names is None else sorted(names)
+    clock = _Clock()
+    emit = {tier: _emitter(tier) for tier in TIERS}
+    irs: dict = {}
+
+    def reference(name: str, tier: str):
+        try:
+            if name not in irs:
+                irs[name] = compile_files([str(ROOT / "selfhost" / name)])
+            return emit[tier](irs[name])
+        except Exception:  # noqa: BLE001, a reference refusal is the datum
+            return None
+
+    stage0 = clock.run("stage0 build", _reference_driver)
+    stage1 = _verdicts(stage0, "selfhost_stage0_compile.py",
+                       [(name, tier) for name in names for tier in TIERS],
+                       jobs, clock, "stage1")
+
+    def build(tier: str, source: str):
+        _require_stage2_runner(tier)
+        stage2 = _verdicts(source, "selfhost_stage1_compile.py",
+                           [(name, tier) for name in names], jobs, clock,
+                           "stage2")
+        return lambda name, t: stage2[(name, t)]
+
+    states = measure(
+        names, TIERS, lambda name, tier: stage1[(name, tier)],
+        lambda name, tier: clock.run("reference", reference, name, tier),
+        build)
+    for line in clock.lines():
+        report(line)
+    return states
+
+
+def _base_ledger() -> tuple[dict | None, str]:
+    """The ledger at the merge base with origin/main, or (None, why not)."""
+    def git(*args):
+        done = subprocess.run(["git", "-C", str(ROOT), *args],
+                              capture_output=True, text=True, check=False)
+        return done.stdout.strip() if done.returncode == 0 else ""
+    base = git("merge-base", "origin/main", "HEAD") or git(
+        "rev-parse", "--verify", "origin/main^{commit}")
+    if not base:
+        return None, "origin/main does not resolve in this checkout"
+    text = git("show", f"{base}:{LEDGER.relative_to(ROOT).as_posix()}")
+    if not text:
+        return None, f"no ledger at the base {base[:12]}"
+    return json.loads(text)["states"], base
+
+
+# ------------------------------------------------------------------- tests
+
+def _fake(table):
+    return lambda name, tier: table[name]
+
+
+def test_a_refusal_is_named_by_its_tag():
+    assert refusal_state("REFUSED|LINK|`m.rvl` declares `functions`") == "refused:LINK"
+    assert refusal_state("REFUSED|BAD|expected a top-level declaration") == "refused:BAD"
+    assert refusal_state("UNKNOWN_TIER|dotnet") == "refused:UNKNOWN_TIER"
+    assert refusal_state('"""Generated by the revl cordis-py backend') is None
+
+
+def test_the_states_are_ordered_and_nothing_else_is_a_state():
+    assert rank(UNMEASURED) < rank("refused:LINK") == rank("refused:BAD") == 0
+    assert rank(DIFFERS) < rank(EQUALS) < rank(FIXPOINT)
+    for bad in ("", "refused:", "ok", "Fixpoint"):
+        with pytest.raises(ValueError):
+            rank(bad)
+
+
+def test_a_compiler_that_reproduces_itself_is_a_fixpoint():
+    out = {DRIVER: "driver bytes", "a.rvl": "a bytes"}
+    built = []
+
+    def build(tier, source):
+        built.append((tier, source))
+        return _fake(out)
+
+    states = measure([DRIVER, "a.rvl"], ["py"], _fake(out), _fake(out), build)
+    assert states == {DRIVER: {"py": FIXPOINT}, "a.rvl": {"py": FIXPOINT}}
+    # The stage-1 compiler is built from the driver's own stage-1 output.
+    assert built == [("py", "driver bytes")]
+
+
+def test_a_second_stage_that_writes_other_bytes_is_not_a_fixpoint():
+    out = {DRIVER: "driver bytes", "a.rvl": "a bytes"}
+    drifted = {DRIVER: "driver bytes", "a.rvl": "a bytes, reordered"}
+    states = measure([DRIVER, "a.rvl"], ["py"], _fake(out), _fake(out),
+                     lambda tier, source: _fake(drifted))
+    assert states == {DRIVER: {"py": FIXPOINT}, "a.rvl": {"py": EQUALS}}
+
+
+def test_a_refused_driver_leaves_no_second_stage_to_run():
+    out = {DRIVER: "REFUSED|LINK|no", "a.rvl": "a bytes", "b.rvl": "b bytes",
+           "c.rvl": "REFUSED|BAD|no"}
+    reference = {DRIVER: "driver bytes", "a.rvl": "a bytes", "b.rvl": None,
+                 "c.rvl": "c bytes"}
+
+    def build(tier, source):
+        raise AssertionError("no driver was emitted, so nothing can be built")
+
+    states = measure(sorted(out), ["py"], _fake(out), _fake(reference), build)
+    assert states == {DRIVER: {"py": "refused:LINK"}, "a.rvl": {"py": EQUALS},
+                      "b.rvl": {"py": DIFFERS}, "c.rvl": {"py": "refused:BAD"}}
+
+
+def test_a_second_stage_refusal_is_not_a_fixpoint():
+    out = {DRIVER: "driver bytes", "a.rvl": "a bytes"}
+    refuses = {DRIVER: "driver bytes", "a.rvl": "REFUSED|LINK|no"}
+    states = measure([DRIVER, "a.rvl"], ["py"], _fake(out), _fake(out),
+                     lambda tier, source: _fake(refuses))
+    assert states["a.rvl"] == {"py": EQUALS}
+
+
+def test_a_tier_without_a_second_stage_runner_fails_by_name():
+    with pytest.raises(AssertionError, match="needs a runner"):
+        _require_stage2_runner("rust")
+    _require_stage2_runner("py")
+
+
+def test_backward_moves_are_found_and_forward_ones_are_not():
+    before = {"a.rvl": {"py": EQUALS, "rust": "refused:LINK"},
+              "b.rvl": {"py": FIXPOINT}}
+    assert backward_moves(before, before) == []
+    forward = {"a.rvl": {"py": FIXPOINT, "rust": "refused:BAD"},
+               "b.rvl": {"py": FIXPOINT}, "new.rvl": {"py": "refused:LINK"}}
+    assert backward_moves(before, forward) == []
+    back = {"a.rvl": {"py": DIFFERS, "rust": "refused:LINK"}}
+    assert backward_moves(before, back) == [
+        "a.rvl::py: stage1-equals-reference -> stage1-differs",
+        "b.rvl::py: fixpoint -> (no longer recorded)"]
+
+
+def test_the_ledger_records_every_source_on_both_tiers():
+    ledger = load()
+    assert ledger["schema"] == SCHEMA
+    assert ledger["driver"] == DRIVER
+    assert ledger["tiers"] == list(TIERS)
+    assert sorted(ledger["states"]) == sources(), (
+        "the ledger and selfhost/*.rvl name different files; re-measure with "
+        "`python3 tests/test_selfhost_fixpoint.py --write`")
+    for name, row in ledger["states"].items():
+        assert sorted(row) == sorted(TIERS), name
+        for tier, state in row.items():
+            rank(state)
+            # Stage 2 is run by the driver's own stage-1 output on that tier.
+            if state == FIXPOINT:
+                assert rank(ledger["states"][DRIVER][tier]) > 0, (name, tier)
+    assert render(ledger["states"]) == LEDGER.read_text(encoding="utf-8")
+
+
+def test_no_recorded_state_moved_backward_from_the_base():
+    before, base = _base_ledger()
+    if before is None:
+        pytest.skip(base)
+    moved = backward_moves(before, load()["states"])
+    assert not moved, (
+        f"the fixpoint ledger is forward-only, and against {base[:12]} these "
+        "cells moved backward:\n  " + "\n  ".join(moved))
+
+
+def _emitting(states: dict) -> list[str]:
+    """The sources with a cell past `refused`: the rows whose bytes are compared."""
+    return sorted(name for name, row in states.items()
+                  if any(rank(state) > 0 for state in row.values()))
+
+
+@pytest.mark.slow
+def test_the_emitting_rows_recompute_to_the_ledger():
+    """Stage 0, 1 and 2 again, over every row that holds a state past
+    `refused`: the cells a regression could move backward. The refused rows
+    are re-measured by the whole-tree command in this file's header, which is
+    cpu-hours rather than minutes while a refusal costs a full lowering of the
+    source's `use` closure."""
+    recorded = load()["states"]
+    names = _emitting(recorded)
+    measured = measure_tree(names, jobs=os.cpu_count() or 1)
+    drift = [f"{name}::{tier}: recorded {recorded[name][tier]}, "
+             f"measured {measured[name][tier]}"
+             for name in names for tier in TIERS
+             if recorded[name][tier] != measured[name][tier]]
+    assert not drift, (
+        "the self-host fixpoint ledger is stale. A forward move is recorded "
+        "with `python3 tests/test_selfhost_fixpoint.py --write`; a backward "
+        "one is a regression to fix:\n  " + "\n  ".join(drift))
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--write", action="store_true",
+                        help="record the measured states in the ledger")
+    parser.add_argument("--jobs", type=int, default=os.cpu_count() or 1,
+                        help="worker processes (default: one per cpu)")
+    parser.add_argument("names", nargs="*", metavar="SOURCE",
+                        help="measure only these selfhost sources (default: "
+                             "every one); stage 2 runs when the driver, "
+                             f"{DRIVER}, is among them")
+    args = parser.parse_args(argv)
+    unknown = sorted(set(args.names) - set(sources()))
+    if unknown:
+        parser.error("not a selfhost source: " + ", ".join(unknown))
+    states = measure_tree(args.names or None, jobs=args.jobs)
+    for name in sorted(states):
+        print(f"{name:<22}" + "".join(f" {t}={states[name][t]:<26}" for t in TIERS))
+    recorded = load()["states"] if LEDGER.exists() else {}
+    if args.write:
+        LEDGER.write_text(render({**recorded, **states}), encoding="utf-8")
+        print(f"wrote {LEDGER.relative_to(ROOT)}")
+        return 0
+    if any(recorded.get(name) != row for name, row in states.items()):
+        print("the measured states differ from the ledger; see --write")
+        return 1
+    print("the measured states equal the ledger")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
