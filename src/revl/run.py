@@ -2955,7 +2955,7 @@ class _Driver:
         # service manager, a container runtime or a closed terminal stops it.
         # Armed before the banner: whatever signals on seeing it is heard.
         stop = asyncio.Event()
-        restore = _stop_on_signals(loop, stop, self._signal_prior)
+        restore = _stop_on_signals(loop, stop, self._signal_prior, self._signal_own)
         print("\n== live — call provided services (`:keys` to list, `:q` or Ctrl-D to quit) ==")
         if self.recorder is not None:
             print("   recording — `:timeline`, `:inspect k`, `:back k [!]`, "
@@ -3039,7 +3039,7 @@ class _Driver:
         # issue #3445: the handlers found in place when the runtime's own stop
         # handlers go in are kept, so the teardown residue check still sees a
         # handler a host body installed at load
-        restore = _stop_on_signals(loop, stop, self._signal_prior)
+        restore = _stop_on_signals(loop, stop, self._signal_prior, self._signal_own)
         print(f"\n== watching {', '.join(p.name for p in paths)} — edit a source; Ctrl-C to quit ==")
         seen = {p: p.stat().st_mtime_ns for p in paths if p.exists()}
         # issue #3440: the watched composition is held live, so the timer
@@ -3117,8 +3117,10 @@ class _Driver:
         as residue at teardown.
         """
         self._baseline_signals = _signal_handlers()
-        # the handlers `_stop_on_signals` found in place and will put back
+        # the handlers `_stop_on_signals` found in place and will put back,
+        # and the handlers it installed itself
         self._signal_prior = {}
+        self._signal_own: dict[int, list] = {}
 
     def _restore_signal_handlers(self) -> dict[int, object]:
         """Restore the process signal handlers a host body replaced (#3445).
@@ -3135,10 +3137,18 @@ class _Driver:
         if baseline is None:  # not the main thread: nothing to restore
             return {}
         prior = getattr(self, "_signal_prior", None) or {}
+        own = getattr(self, "_signal_own", None) or {}
         changed: dict[int, object] = {}
         for sig, handler in baseline.items():
             if sig in prior:
-                if prior[sig] != handler:
+                # a host body's handler from before the hold (the one found in
+                # place) or from during it (anything now in place that is not
+                # one of the runtime's own) is residue
+                try:
+                    now = signal.getsignal(sig)
+                except (ValueError, OSError, RuntimeError):
+                    now = None
+                if prior[sig] != handler or not any(now == h for h in own.get(sig, ())):
                     prior[sig] = handler
                     changed[sig] = handler
                 continue
@@ -3249,7 +3259,8 @@ _STOP_SIGNALS = tuple(
     getattr(signal, name) for name in ("SIGINT", "SIGTERM") if hasattr(signal, name))
 
 
-def _stop_on_signals(loop, stop: asyncio.Event, prior: dict | None = None):
+def _stop_on_signals(loop, stop: asyncio.Event, prior: dict | None = None,
+                     own: dict | None = None):
     """Set `stop` on the first SIGINT or SIGTERM; a second one while the
     teardown is still running forces the exit (128 + the signal), so a
     teardown that hangs cannot make the process unstoppable. The forcing
@@ -3260,7 +3271,9 @@ def _stop_on_signals(loop, stop: asyncio.Event, prior: dict | None = None):
     nothing is installed and the run is stopped by `:q` or end of input as
     before. *prior*, when given, is filled with the handlers found in place
     (and later put back), so the teardown residue check (issue #3445) can judge
-    them and replace a host body's leftover with the baseline."""
+    them and replace a host body's leftover with the baseline. *own*, when
+    given, is filled with the handlers installed here, so that check can tell
+    them from a host body's."""
     previous = prior if prior is not None else {}
 
     def force_exit(signum, _frame) -> None:
@@ -3276,6 +3289,8 @@ def _stop_on_signals(loop, stop: asyncio.Event, prior: dict | None = None):
         stop.set()
         for signum in previous:
             signal.signal(signum, force_exit)
+            if own is not None:
+                own.setdefault(signum, []).append(force_exit)
 
     for signum in _STOP_SIGNALS:
         try:
@@ -3284,6 +3299,8 @@ def _stop_on_signals(loop, stop: asyncio.Event, prior: dict | None = None):
         except (NotImplementedError, RuntimeError, ValueError):  # pragma: no cover
             continue
         previous[signum] = before
+        if own is not None:
+            own.setdefault(signum, []).append(signal.getsignal(signum))
 
     def restore() -> None:
         for signum, before in previous.items():

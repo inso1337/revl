@@ -354,3 +354,31 @@ def test_prompt_reader_takes_no_input_past_the_line(monkeypatch):
         assert os.read(r, 4096) == b"for the host body\n"
     finally:
         os.close(r)
+
+
+#: an op that installs a SIGTERM handler, called from the prompt while the run
+#: is held (after the stop handlers are in place)
+SIGNAL_ARM = """extern pure fn arm_term() -> Int = @py {
+    import signal
+    def h(signum, frame):
+        pass
+    signal.signal(signal.SIGTERM, h)
+    return 1
+}
+service Arm {
+  fn arm() -> Int
+}
+component A provides arm: Arm {
+  provide arm {
+    fn arm() = arm_term()
+  }
+}
+"""
+
+
+def test_held_run_reports_a_handler_installed_during_the_hold(tmp_path):
+    result = _held_run(tmp_path, SIGNAL_ARM, "arm.arm()\n:q\n")
+    out = result.stdout + result.stderr
+    assert "=>                | 1" in out, out
+    assert "SIGTERM handler left installed" in out, out
+    assert "RESIDUE LEFT" in out, out
