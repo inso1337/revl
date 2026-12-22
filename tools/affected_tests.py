@@ -306,9 +306,7 @@ SELFHOST_ORACLE_TESTS = {
     "lower": ("tests/test_selfhost_lower_ir.py",
               "tests/test_oracle_construct_reach.py"),
     "parser": ("tests/test_selfhost_parser.py",),
-    # The text helpers sourcemap.rvl and gen_types.rvl share; both oracles too.
-    "py_text": ("tests/test_selfhost_py_text.py", "tests/test_selfhost_sourcemap.py",
-                "tests/test_selfhost_gen_types.py"),
+    "py_text": ("tests/test_selfhost_py_text.py",),
     "schema": ("tests/test_selfhost_schema.py",),
     "sourcemap": ("tests/test_selfhost_sourcemap.py",),
     "types": ("tests/test_selfhost_types.py",),

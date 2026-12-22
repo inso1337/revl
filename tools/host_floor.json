@@ -47,6 +47,9 @@
   ],
   "oracle": [
     "tests/test_selfhost_*.py",
+    "tests/test_selfhost_gen_types.py",
+    "tests/test_selfhost_py_text.py",
+    "tests/test_selfhost_sourcemap.py",
     "tests/test_gate_*census*.py",
     "tests/test_census_artifact.py",
     "tests/test_checker_reference_census.py",
