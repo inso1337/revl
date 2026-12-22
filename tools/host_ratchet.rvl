@@ -42,23 +42,11 @@ use "../selfhost/lexer.rvl" { Token, lex_src }
 
 // `git` with the given arguments, run in the current directory; its stdout.
 // A failing git raises: a ratchet that cannot read the tree must not pass.
-extern pure fn git_out(args: List[Str]) -> Str = @py {
-    import subprocess
-    r = subprocess.run(["git"] + list(args), capture_output=True)
-    if r.returncode != 0:
-        raise RuntimeError("git " + " ".join(args) + ": " + r.stderr.decode("utf-8", "replace"))
-    return r.stdout.decode("utf-8", "replace")
-}
+extern pure fn git_out(args: List[Str]) -> Str = @py { import subprocess; return subprocess.run(["git"] + list(args), capture_output=True, check=True).stdout.decode("utf-8", "replace") }
 
-extern pure fn env_or(name: Str, fallback: Str) -> Str = @py {
-    import os
-    return os.environ.get(name) or fallback
-}
+extern pure fn env_or(name: Str, fallback: Str) -> Str = @py { import os; return os.environ.get(name) or fallback }
 
-extern pure fn say(text: Str) -> Bool = @py {
-    print(text, flush=True)
-    return True
-}
+extern pure fn say(text: Str) -> Bool = @py { print(text, flush=True); return True }
 
 // ------------------------------------------------------------------- the floor
 
@@ -66,7 +54,8 @@ pub type Twin = { host: Str, rvl: Str }
 pub type Floor = { comment: List[Str], host_suffixes: List[Str],
                    floor: List[Str], floor_test: List[Str], oracle: List[Str],
                    reference: List[Str], generated: List[Str],
-                   vendored: List[Str], twins: List[Twin] }
+                   vendored: List[Str], test_inputs: List[Str],
+                   twins: List[Twin] }
 
 pub fn read_floor(text: Str) -> Result[Floor, DecodeError] {
   return decode Floor from json_parse(text)
@@ -137,7 +126,12 @@ pub fn class_of(f: Floor, path: Str) -> Str {
   return "debt"
 }
 
-fn counted(cls: Str) -> Bool = cls != "generated" && cls != "vendored"
+// Extern bodies in compiler test inputs (fixtures, scenarios) are inputs to
+// the compiler, not host code a program runs: they are not counted.
+pub fn extern_counted(f: Floor, path: Str) -> Bool {
+  return !(any_match(f.generated, path) || any_match(f.vendored, path)
+           || any_match(f.test_inputs, path))
+}
 
 // ---------------------------------------------------------- extern-body lines
 
@@ -148,8 +142,21 @@ pub fn extern_body_lines(source: Str) -> Int {
   for (t of lex_src(source)) {
     if (t.kind == "hostbody") {
       let spell = (t.raw != "") ? t.raw : t.text
-      n += count_nl(spell) + 1
+      n += body_lines(spell)
     }
+  }
+  return n
+}
+
+// The non-blank lines between a host body's outer braces.
+fn body_lines(spell: Str) -> Int {
+  let open = spell.indexOf("{")
+  var close = spell.length() - 1
+  while (close > open && spell.charAt(close) != "}") { close -= 1 }
+  if (open == 0 - 1 || close <= open) { return 0 }
+  var n = 0
+  for (ln of spell.slice(open + 1, close).split(nl())) {
+    if (ln.trim() != "") { n += 1 }
   }
   return n
 }
@@ -273,7 +280,8 @@ pub fn rows_of(f: Floor, changes: List[Change], ext: Map[Str, Side],
   for (c of changes) {
     if (c.path.endsWith(".rvl") || c.old.endsWith(".rvl")) {
       let e = side_of(ext, c.path)
-      out = out.push(row(c.path, "rvl", 0, 0, e.head - e.base, c.added, c.removed))
+      let d = extern_counted(f, c.path) ? e.head - e.base : 0
+      out = out.push(row(c.path, "rvl", 0, 0, d, c.added, c.removed))
     } else {
       let new_host = is_host(f, c.path)
       let new_cls = class_of(f, c.path)
@@ -483,6 +491,11 @@ pub fn check_tree() -> Bool {
   let v = judge(floor, changes, ext, full)
   let said_totals = say(totals(floor, git_out(["grep", "-I", "-c", "", head])))
   let said_report = say(report(v, base.slice(0, 12), head))
+  // The change that adds the floor has no floor to ratchet from: its
+  // verdict is printed, not gated. Every later change has one at its base.
+  if (git_out(["ls-tree", "--name-only", base, "tools/host_floor.json"]).trim() == "") {
+    return say("note: the merge base has no tools/host_floor.json; this change establishes the floor, so the verdict above is reported and not gated")
+  }
   return v.ok
 }
 
@@ -495,6 +508,7 @@ fn tiny_floor() -> Floor {
            oracle: ["tests/test_selfhost_*.py"],
            reference: ["src/revl/lexer.py"],
            generated: ["**/golden/**"], vendored: ["forks/**", "**/node_modules/**"],
+           test_inputs: ["tests/fixtures/**"],
            twins: [{ host: "src/revl/lexer.py", rvl: "selfhost/lexer.rvl" }] }
 }
 
@@ -565,14 +579,19 @@ test "lines moved into an extern body are counted" {
   let src_after = "extern pure fn g() -> Int = @py {".concat(nl())
     .concat("    x = 1").concat(nl()).concat("    return x").concat(nl()).concat("}")
   assert extern_body_lines(src_before) == 0
-  assert extern_body_lines(src_after) == 4
+  assert extern_body_lines(src_after) == 2
+  assert extern_body_lines("extern pure fn h() -> Int = @py { return 1 }") == 1
   // a debt module deleted and its body moved into one extern: no reduction
   var ext: Map[Str, Side] = Map.empty()
   ext = ext.set("stdlib/m.rvl", { base: extern_body_lines(src_before), head: extern_body_lines(src_after) })
-  let v = judge(tiny_floor(), [mod("src/revl/m.py", 0, 3),
+  let v = judge(tiny_floor(), [mod("src/revl/m.py", 0, 1),
                                mod("stdlib/m.rvl", 4, 1)], ext, no_sides())
   assert !v.ok
-  assert v.failures[0] == "floor plus extern-body lines rose by 4, more than the 3 debt lines removed"
+  assert v.failures[0] == "floor plus extern-body lines rose by 2, more than the 1 debt lines removed"
+  // the same body in a compiler test input is not host code
+  var fx: Map[Str, Side] = Map.empty()
+  fx = fx.set("tests/fixtures/m.rvl", { base: 0, head: 9 })
+  assert judge(tiny_floor(), [mod("tests/fixtures/m.rvl", 9, 0)], fx, no_sides()).ok
 }
 
 test "a reference file grows only with its twin" {

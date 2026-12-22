@@ -11,6 +11,7 @@
     "oracle: differential oracles and their tools; deleted with the reference.",
     "reference: the Python compiler pipeline with a revl twin in selfhost/;",
     "a file grows only when the same change edits its twin (twins below).",
+    "test_inputs: .rvl compiler inputs whose extern bodies are not counted.",
     "See docs/host-ratchet.md."
   ],
   "host_suffixes": [".py", ".ts", ".mjs", ".js", ".go", ".rs", ".java", ".sh"],
@@ -72,6 +73,12 @@
   "vendored": [
     "forks/**",
     "**/node_modules/**"
+  ],
+  "test_inputs": [
+    "tests/**",
+    "**/tests/**",
+    "**/scenarios/**",
+    "**/testdata/**"
   ],
   "twins": [
     { "host": "src/revl/lexer.py", "rvl": "selfhost/lexer.rvl" },

@@ -40,7 +40,12 @@ Host code inside a `.rvl` extern body (`= @py { ... }`, `@ts`, `@rs`, `@go`,
 `@java`, `@wasm`) is host code. The check lexes each changed `.rvl` file at
 both commits with the self-host lexer and adds the change in body lines to the
 floor side, so moving a module into one extern body does not read as a
-reduction.
+reduction. Bodies in compiler test inputs (the `test_inputs` globs:
+fixtures, scenarios, testdata) are inputs to the compiler and are not counted.
+The measure is the non-blank lines between a body's braces.
+
+The change that adds `tools/host_floor.json` has no floor at its merge base: its
+verdict is printed and not gated. Every later change is gated.
 
 ## When the check fails
 
