@@ -1145,8 +1145,8 @@ compile error, not a runtime surprise.
 - **`let why = load C with { field: expr, … } refused`** asserts that `C`'s
   activation is *refused* and binds the refusal text to `why` (a `Str`),
   instead of failing the test. The `with` clause is checked exactly as for a
-  plain `load`. If the activation is refused, `why` is the refusal message —
-  so a test can assert it names the offending path and not the content —
+  plain `load`. If the activation is refused, `why` is the refusal message:
+  so a test can assert it names the offending path and not the content,
   and the refused fiber is torn down with the load, so `assert no_residue`
   still holds afterwards. If the activation unexpectedly succeeds, the test
   fails. A refused load leaves nothing loaded: a later `call` through `C`'s

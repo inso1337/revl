@@ -8703,7 +8703,7 @@ class Parser:
 
         issue #3787: with a binding (`let why = load C with { ... } refused`)
         a trailing `refused` marks the load as expected-to-refuse, binding the
-        refusal text to `why`. A bare `load` may not carry `refused` — without
+        refusal text to `why`. A bare `load` may not carry `refused`: without
         a binding the refusal text would be discarded, and asserting the
         refusal without observing its text is the form this issue replaces.
         """

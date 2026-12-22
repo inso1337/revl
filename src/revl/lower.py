@@ -7229,7 +7229,7 @@ def _lower_lifecycle_body(decl: TestDecl, program: Program, services: dict, file
                 if stmt.bind in scope:
                     raise RevlError(filename, stmt.line,
                                     f"`{stmt.bind}` is already declared in this lifecycle test",
-                                    hint="bindings are test-scoped, not block-scoped — "
+                                    hint="bindings are test-scoped, not block-scoped: "
                                          "sibling branches share one namespace; rename "
                                          "or reuse the existing binding")
                 scope[stmt.bind] = False

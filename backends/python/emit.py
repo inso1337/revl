@@ -6734,7 +6734,7 @@ def _lifecycle_step(out: "_Lines", indent: int, step: dict, where: str) -> None:
             out.add(indent, "except AssertionError as _revl_refusal:")
             out.add(indent + 1, f"{bind} = str(_revl_refusal)")
             # a refused activation never landed, so its fiber is torn down
-            # here exactly as an `unload` tears a live one down — leaving it
+            # here exactly as an `unload` tears a live one down, leaving it
             # attached would read as residue at `assert no_residue` (R4).
             out.add(indent + 1, f"_revl_fiber = _revl_fibers.pop({component!r})")
             out.add(indent + 1, "try:")

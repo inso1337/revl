@@ -1,11 +1,11 @@
-"""`let why = load C with { ... } refused` — a lifecycle test asserts a load
+"""`let why = load C with { ... } refused`: a lifecycle test asserts a load
 was refused and binds the refusal text (issue #3787).
 
 On base there is no such form: the syntax is a parse error, and a plain
 `load` of a refusing component fails the test outright (the runner reports
 the failed activation as the test's failure). With the form, the refusal is
 the expected outcome, its text binds to `why` (a Str), and `assert
-no_residue` still runs afterwards — the refused fiber is torn down with the
+no_residue` still runs afterwards: the refused fiber is torn down with the
 load, so it leaves no residue.
 
 Execution runs through `revl test --backend py` (the reference tier); the
@@ -157,4 +157,5 @@ def test_a_refusal_text_that_misses_the_substring_fails_the_assert(tmp_path):
     result = _revl_test(path)
     out = result.stdout + result.stderr
     assert result.returncode == 1, out
-    assert "assertion failed" in out
+    assert 'why.indexOf("/tmp/other") >= 0' in out, out
+    assert "left  = -1" in out, out
