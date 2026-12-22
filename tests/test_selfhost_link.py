@@ -106,6 +106,8 @@ REFERENCE_REFUSED = {
     "examples/rejections/v2_use_private.rvl": "`helper` is module-private in ",
 }
 
+_SELFHOST_DIR = "selfhost/"
+
 # Documents the reference compiles and the link refuses: the name two modules of
 # the merge both declare (the reference renames the private one apart), or the
 # name one module calls without importing it.
@@ -114,7 +116,7 @@ COLLISIONS: dict[str, str] = {
     "bench/compilers/worker_native.rvl": "is_space",
     "selfhost/checker.rvl": "starts_with",
     "selfhost/compile.rvl": "newline",
-    "selfhost/emit_go.rvl": "is_go_language_keyword",
+    _SELFHOST_DIR + "emit_go.rvl": "is_go_language_keyword",
     "selfhost/emit_go_comp.rvl": "is_go_language_keyword",
     "selfhost/emit_go_module.rvl": "is_go_language_keyword",
     "selfhost/emit_py.rvl": "newline",
