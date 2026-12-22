@@ -80,6 +80,30 @@ test "after failure" {
 }
 """
 
+# a bare `return` ends the body early: the deferred calls still run, last first
+EARLY_RETURN = """\
+extern pure fn one() -> Int = @py { return 1 } = @ts { return 1n }
+extern pure fn say(s: Str) -> Int = @py { print("said", s); return 0 } = @ts { console.log("said", s); return 0n }
+test "early" {
+  defer say("a")
+  defer say("b")
+  if (one() == 1) { return }
+  assert 1 == 2
+}
+"""
+
+# the same early `return`, with deferred calls that raise, so a tier whose
+# passing output carries no console text still shows that they ran
+EARLY_RETURN_RAISING = BOOM + """\
+extern pure fn one() -> Int = @py { return 1 } = @ts { return 1n }
+test "early" {
+  defer boom("a")
+  defer boom("b")
+  if (one() == 1) { return }
+  assert 1 == 2
+}
+"""
+
 UNREACHED = """\
 extern pure fn say(s: Str) -> Int = @py { print(s); return 0 } = @ts { console.log(s); return 0n }
 test "unreached" {
@@ -195,6 +219,13 @@ def test_a_defer_the_body_did_not_reach_does_not_run(capsys):
     assert "never printed" not in out, out
 
 
+def test_a_return_in_the_body_still_runs_the_deferred_calls(capsys):
+    verdict, out = _py(EARLY_RETURN, capsys)
+    assert verdict == "pass", out
+    assert "said b" in out and "said a" in out, out
+    assert out.index("said b") < out.index("said a"), out
+
+
 def test_defer_stays_a_contextual_word(capsys):
     """`defer` heads a statement only before an operand on the same line; as a
     name it keeps working, here as the argument of the deferred call."""
@@ -289,6 +320,13 @@ def test_defers_run_last_first_on_ts(capsys):
     assert verdict == "fail"
     second = out.index("deferred `boom(\"second\")` raised Error: second")
     assert out.index("deferred `boom(\"first\")` raised Error: first") > second, out
+
+
+def test_a_return_in_the_body_still_runs_the_deferred_calls_on_ts(capsys):
+    verdict, out = _ts(EARLY_RETURN_RAISING, capsys)
+    assert verdict == "fail", out
+    second = out.index("deferred `boom(\"b\")` raised Error: b")
+    assert out.index("deferred `boom(\"a\")` raised Error: a") > second, out
 
 
 def test_a_deferred_call_that_raises_after_a_failure_follows_it_on_ts(capsys):
@@ -391,6 +429,7 @@ def test_a_tier_that_does_not_lower_defer_says_so_by_name(tier):
         emitter.emit(compile_source(REPRO, "f.rvl"))
     text = str(excinfo.value)
     assert "TIER_REFUSED" in text and f"not available on the `{tier}` tier" in text, text
+    assert getattr(excinfo.value, "code", None) == "TIER_REFUSED"
 
 
 def test_the_wasm_lifecycle_driver_says_so_by_name():
@@ -476,7 +515,7 @@ def test_the_selfhost_lowers_the_same_defer_steps(lower_ns):
 def test_the_selfhost_emitters_render_defer_byte_for_byte(rel, entry, backend):
     emitted = _selfhost(rel)[entry]
     reference = backend_emitter(backend)
-    for src in (REPRO, LIFO, LIFECYCLE, SELFHOST_DOC):
+    for src in (REPRO, LIFO, LIFECYCLE, SELFHOST_DOC, EARLY_RETURN):
         ir = compile_source(src, "f.rvl")
         want = reference.emit(ir)
         assert "deferred" in want

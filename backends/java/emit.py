@@ -10786,10 +10786,13 @@ def _refuse_test_defer(ir: dict) -> None:
     tier says so by name (TIER_REFUSED) rather than dropping the call."""
     for test in ir.get("tests") or []:
         if any(step.get("step") == "defer" for step in test.get("body") or []):
-            raise EmitError(
+            error = EmitError(
                 f"test {test.get('name')!r}: `defer` is not lowered on the java "
                 f"tier (TIER_REFUSED). This check is not available on the `java` "
                 f"tier yet: run it on py or ts, or drop the form for this tier.")
+            # coded, so a caller reads the refusal without parsing its text
+            error.code = "TIER_REFUSED"
+            raise error
 
 
 def _refuse_codec(ir: dict) -> None:

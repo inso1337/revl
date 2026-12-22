@@ -1234,11 +1234,13 @@ pub fn defer_harness() -> List[Str] {
 // level in from `pad` (the body's own indent), so the `defer` calls it reached
 // run when it ends.
 pub fn defer_wrap(body: List[Str], pad: Str) -> List[Str] {
-  return [pad.concat("_revl_deferred = []"), pad.concat("try:")].concat(body)
-    .concat([pad.concat("except BaseException as _revl_failure:"),
-             pad.concat("    _revl_run_deferred(_revl_deferred, _revl_failure)"),
+  return [pad.concat("_revl_deferred = []"), pad.concat("_revl_failure = None"),
+          pad.concat("try:")].concat(body)
+    .concat([pad.concat("except BaseException as _revl_raised:"),
+             pad.concat("    _revl_failure = _revl_raised"),
              pad.concat("    raise"),
-             pad.concat("_revl_run_deferred(_revl_deferred, None)")])
+             pad.concat("finally:"),
+             pad.concat("    _revl_run_deferred(_revl_deferred, _revl_failure)")])
 }
 
 // `_defer_line`: register one `defer` step's call (`call` already rendered).

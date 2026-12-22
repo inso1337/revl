@@ -6476,13 +6476,17 @@ def _emit_deferring_body(out: "_Lines", indent: int, steps, render) -> None:
     if not any(step.get("step") == "defer" for step in steps or ()):
         _emit_block(out, indent, steps, lambda step: render(step, indent))
         return
+    # `finally`, so a `return` in the body still runs the deferred calls;
+    # the failure, if any, is kept for the report
     out.add(indent, "_revl_deferred = []")
+    out.add(indent, "_revl_failure = None")
     out.add(indent, "try:")
     _emit_block(out, indent + 1, steps, lambda step: render(step, indent + 1))
-    out.add(indent, "except BaseException as _revl_failure:")
-    out.add(indent + 1, "_revl_run_deferred(_revl_deferred, _revl_failure)")
+    out.add(indent, "except BaseException as _revl_raised:")
+    out.add(indent + 1, "_revl_failure = _revl_raised")
     out.add(indent + 1, "raise")
-    out.add(indent, "_revl_run_deferred(_revl_deferred, None)")
+    out.add(indent, "finally:")
+    out.add(indent + 1, "_revl_run_deferred(_revl_deferred, _revl_failure)")
 
 
 def _emit_tests(tests: list) -> "_Lines":

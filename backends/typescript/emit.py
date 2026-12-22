@@ -6266,14 +6266,20 @@ def _ts_defer_line(step: dict, ctx) -> str:
 def _ts_deferring(lines: list[str], pad: str) -> list[str]:
     """`lines` (a test body whose statements start with `pad`) wrapped so the
     deferred calls it reached run when it ends (issue #3461)."""
+    # `finally`, so a `return` in the body still runs the deferred calls;
+    # the failure, if any, is kept for the report
     return ([f"{pad}const $revl_deferred: Array<[string, () => unknown]> = []",
+             f"{pad}let $revl_failed = false",
+             f"{pad}let $revl_failure: unknown = undefined",
              f"{pad}try {{"]
             + [("  " + line if line else line) for line in lines]
-            + [f"{pad}}} catch ($revl_failure) {{",
-               f"{pad}  $revl_runDeferred($revl_deferred, true, $revl_failure)",
-               f"{pad}  throw $revl_failure",
-               f"{pad}}}",
-               f"{pad}$revl_runDeferred($revl_deferred, false, undefined)"])
+            + [f"{pad}}} catch ($revl_caught) {{",
+               f"{pad}  $revl_failed = true",
+               f"{pad}  $revl_failure = $revl_caught",
+               f"{pad}  throw $revl_caught",
+               f"{pad}}} finally {{",
+               f"{pad}  $revl_runDeferred($revl_deferred, $revl_failed, $revl_failure)",
+               f"{pad}}}"])
 
 
 def _emit_ts_tests(tests: list, types: dict, functions: list, externs: list) -> list[str]:

@@ -2157,13 +2157,17 @@ fn ts_defer_line(st: Any, pad: Str, counter: Int, acx: ACx) -> StmtOut {
 // deferred calls the body reached run when it ends.
 fn ts_defer_wrap(lines: List[Str], pad: Str) -> List[Str] {
   var out = [pad.concat("const $revl_deferred: Array<[string, () => unknown]> = []"),
+             pad.concat("let $revl_failed = false"),
+             pad.concat("let $revl_failure: unknown = undefined"),
              pad.concat("try {")]
   for (ln of lines) { out = out.push(ln == "" ? ln : "  ".concat(ln)) }
-  return out.concat([pad.concat("} catch ($revl_failure) {"),
-    pad.concat("  $revl_runDeferred($revl_deferred, true, $revl_failure)"),
-    pad.concat("  throw $revl_failure"),
-    pad.concat("}"),
-    pad.concat("$revl_runDeferred($revl_deferred, false, undefined)")])
+  return out.concat([pad.concat("} catch ($revl_caught) {"),
+    pad.concat("  $revl_failed = true"),
+    pad.concat("  $revl_failure = $revl_caught"),
+    pad.concat("  throw $revl_caught"),
+    pad.concat("} finally {"),
+    pad.concat("  $revl_runDeferred($revl_deferred, $revl_failed, $revl_failure)"),
+    pad.concat("}")])
 }
 
 fn pure_test_lines(tests: List[Any], module: Map[Str, Str]) -> List[Str] {
