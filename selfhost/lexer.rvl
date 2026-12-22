@@ -636,7 +636,7 @@ fn count_nl(s: Str) -> Int {
 // Braces are counted outside the backend's strings, char literals and block
 // comments (reference `_match_brace` with `_HOST_TRIVIA`), so a `}` in a host
 // string or comment (`@py { s = "}" }`, a rust `'"'`) does not close early.
-// The whole `@backend { … }` becomes ONE token — the body is host text, not
+// The whole `@backend { … }` becomes ONE token: the body is host text, not
 // revl, so it is never tokenized as revl.
 fn scan_host_body(source: Str, k: Int, backend: Str) -> Scan {
   var j = k + 1
