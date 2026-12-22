@@ -294,6 +294,7 @@ SELFHOST_ORACLE_TESTS = {
     "emit_wasm": ("tests/test_selfhost_emit_wasm.py",),
     # The canonical-ABI component target (backends/wasm/canonical.py's twin).
     "emit_wasm_canonical": ("tests/test_selfhost_emit_wasm_canonical.py",),
+    "kernel_boundary": ("tests/test_selfhost_kernel_boundary.py",),
     "lexer": ("tests/test_selfhost_lexer.py",),
     # tests/test_oracle_construct_reach.py rides with lower.rvl because the
     # `gate_census` row of tools/oracle_construct_reach.py RUNS `admit_src`

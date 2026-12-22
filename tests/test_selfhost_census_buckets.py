@@ -69,6 +69,7 @@ BUCKETS = {
     "emit_ts_core.rvl": ["refuse-out-of-slice/BAD"],
     "emit_ts_temporal.rvl": ["refuse-out-of-slice/BAD"],
     "emit_wasm.rvl": ["refuse-out-of-slice/BAD"],
+    "kernel_boundary.rvl": ["agree-admit"],
     "lexer.rvl": ["agree-admit"],
     "lower.rvl": ["frontier-declined"],
     "parser.rvl": ["no-objection-out-of-slice"],

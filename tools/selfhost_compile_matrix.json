@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "digest": "dc49247539d0ab189074319b43053c0e7caa1e8585043777394cab2c8af9bef8",
+ "digest": "1636120e918fc4755c478a8be810d09f0a93eb510d1e57e2f7144abe3f2c8ddc",
  "tiers": [
   "python",
   "typescript",
@@ -28,6 +28,7 @@
   "emit_ts_core.rvl",
   "emit_ts_temporal.rvl",
   "emit_wasm.rvl",
+  "kernel_boundary.rvl",
   "lexer.rvl",
   "lower.rvl",
   "parser.rvl",
@@ -501,6 +502,32 @@
    "go": {
     "kind": "refused",
     "message": "extern `num_str` has no @go body \u2014 not portable to this backend (available: py, rs, ts)"
+   }
+  },
+  "kernel_boundary.rvl": {
+   "python": {
+    "kind": "ok",
+    "bytes": 44470
+   },
+   "typescript": {
+    "kind": "ok",
+    "bytes": 45789
+   },
+   "rust": {
+    "kind": "ok",
+    "bytes": 36743
+   },
+   "java": {
+    "kind": "ok",
+    "bytes": 48212
+   },
+   "wasm": {
+    "kind": "ok",
+    "bytes": 1
+   },
+   "go": {
+    "kind": "ok",
+    "bytes": 40322
    }
   },
   "lexer.rvl": {
