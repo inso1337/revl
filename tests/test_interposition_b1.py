@@ -77,7 +77,8 @@ def test_the_observation_is_really_checked(tmp_path):
     result = _revl_test(str(path))
     assert result.returncode == 1
     assert "FAIL a distinct-key wrapper observes the call" in result.stdout
-    assert "assertion failed" in result.stdout
+    # the failure names the assert as written and what each side was
+    assert "inert.rvl:69: assert n == 0\n  left  = 1\n  right = 0" in result.stdout
 
 
 # ==========================================================================

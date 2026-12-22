@@ -20,6 +20,7 @@ a 17 digit float one ulp off.
 from __future__ import annotations
 
 import json
+import keyword
 import os
 import re
 import shutil
@@ -111,6 +112,13 @@ MANGLE = ["lambda", "lambda_", "len", "len_", "foo", "None", "match", "match__",
           "_effect_2", "_timer_3_h", "_timer_3x", "_timer_3", "_timer_3_inflight",
           "_FOO_CONFIG", "__CONFIG", "_CONFIG", "_revl", "_REVLx", "__Revl_a",
           "revl", "_bi", "_bi_", "x_", "print", "Self", "self_", "ctx", "plugin__"]
+# `type` is a soft keyword from Python 3.12 on. The `@py` bodies ask the running
+# interpreter (`keyword.issoftkeyword`), as the reference emitter does, while the
+# `@ts` / `@rs` bodies spell the 3.12 list; on 3.11 the tiers do not agree on it
+# by construction, so it is probed without builtins only where the interpreter
+# knows it. With builtins the tiers agree: `type` is in all three builtin lists.
+_SOFT_TYPE = keyword.issoftkeyword("type")
+_MANGLE_SOFT = MANGLE if _SOFT_TYPE else [n for n in MANGLE if n != "type"]
 SPACE = ["  a  ", "\t\nx\r\n", "\x1c\x1dz\x1e\x1f", "\u00a0a\u00a0", "\u3000b\u2003",
          "\ufeffc\ufeff", "\x85d\x85", "", "   ", "a b", "\u200bz\u200b"]
 LINES = ["", "a", "a\n", "a\n\n", "a\nb", "a\r\nb", "a\rb",
@@ -129,7 +137,7 @@ PATHS = [os.path.join(_CWD, "selfhost", "compile.rvl"), "selfhost/compile.rvl",
          os.path.join(os.path.dirname(_CWD), "x.rvl"), _CWD, ".", "", "a/", "/",
          "/tmp/x.rvl", "../.."]
 # plain parameter names beside the keyword, soft-keyword and scaffolding ones
-PARAMS = MANGLE + ["case", "_revl_ctx", "__revlx", "_REVL", "revl_x", "_x", "x", "async", "await"]
+PARAMS = _MANGLE_SOFT + ["case", "_revl_ctx", "__revlx", "_REVL", "revl_x", "_x", "x", "async", "await"]
 
 
 def _samples(name: str, params: list, tier: str) -> list[list]:
@@ -163,10 +171,11 @@ def _samples(name: str, params: list, tier: str) -> list[list]:
         extra = {"snake": ["ÀB"], "camel": ["Éa_b", "é_ü"]}.get(name, ["Éa_b", "é_ü", "ß", "ÀB"])
         return [[s] for s in IDENTS + extra]
     if name == "mangle":
-        return [[n] for n in MANGLE]
+        return [[n] for n in _MANGLE_SOFT]
     if name == "mangle_with":
         return [[n, b, t, tm] for n in MANGLE for b in (False, True)
-                for t in (False, True) for tm in (False, True)]
+                for t in (False, True) for tm in (False, True)
+                if b or n in _MANGLE_SOFT]
     if name in ("py_rstrip", "py_strip"):
         return [[s] for s in SPACE]
     if name == "py_strip_nl":

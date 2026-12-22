@@ -436,7 +436,7 @@ def test_no_new_flags_keeps_the_aggregate_output_and_exit_codes(tmp_path):
     result = _cli(tmp_path, str(passing))
     assert result.returncode == 0
     assert result.stdout.splitlines()[:2] == ["PASS passes",
-                                             "[py] pass: 1 test(s) passed"]
+                                             "[py] pass: 1 test(s) passed; 1 collected"]
 
 
 _PROP_AND_TEST = ('prop test "identity holds" (a: Int) { assert a + 0 == a }\n'
@@ -585,7 +585,7 @@ def test_unfiltered_output_is_unchanged(tmp_path):
         "  left  = 1\n"
         "  right = 2\n"
     )
-    assert result.stderr == "[py] fail: 3 of 4 test(s) passed\n"
+    assert result.stderr == "[py] fail: 3 of 4 test(s) passed; 4 collected\n"
 
 
 def test_verbose_prints_per_test_duration(tmp_path):
@@ -642,6 +642,38 @@ def test_report_tap_emits_tap_lines(tmp_path):
     assert lines[1] == "1..2"
     assert lines[2].startswith("ok 1 - a ")
     assert lines[3].startswith("ok 2 - b ")
+
+
+def test_human_summary_states_collected_beside_passed(tmp_path):
+    # issue #3508: a runner without `--report json` gets the same liveness check
+    source = _write_rvl(tmp_path, "passing.rvl",
+                        'test "a" { assert true }\ntest "b" { assert true }\n')
+    result = _cli(tmp_path, str(source))
+    assert result.returncode == 0, result.stderr
+    assert "2 test(s) passed; 2 collected" in result.stdout
+
+
+def test_human_summary_collected_follows_filter_and_failures(tmp_path):
+    source = _write_rvl(tmp_path, "mixed.rvl", _MIXED)
+    failing = _cli(tmp_path, str(source))
+    assert failing.returncode == 1
+    assert "3 of 4 test(s) passed; 4 collected" in failing.stderr
+    filtered = _cli(tmp_path, str(source), "--filter", "is")
+    assert "2 test(s) passed; 2 collected" in filtered.stdout
+
+
+def test_summary_of_a_backend_that_emitted_nothing_still_states_collected(
+        tmp_path, monkeypatch):
+    # issue #3508: the "no tests emitted" line is the case where the count
+    # matters most: tests were collected and none ran
+    source = _write_rvl(tmp_path, "two.rvl",
+                        'test "a" { assert true }\ntest "b" { assert true }\n')
+    ir = compile_source(source.read_text(), str(source))
+    monkeypatch.setattr(test_module._emitter("python"), "emit",
+                        lambda _ir: "REVL_TESTS = []\n")
+    verdict, line = test_module.run_py(ir)
+    assert verdict == "pass"
+    assert line == "0 test(s) passed; no tests emitted by the backend; 2 collected"
 
 
 # --------------------------------------------------------------------------- #
