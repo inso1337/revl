@@ -130,6 +130,25 @@ def test_a_pure_binding_and_a_call_binding_share_one_namespace():
     assert "`a` is already declared in this lifecycle test" in refused.message
 
 
+def test_a_static_list_index_out_of_range_is_refused_as_in_a_plain_test():
+    plain = _refusal(PAIR + 'test "p" {\n  let xs = [1, 2]\n  assert xs[5] == 1\n}\n')
+    lifecycle = _refusal(_lifecycle("""  load Box
+  let xs = [1, 2]
+  let v = xs[5]
+  unload Box"""))
+    assert plain.code == lifecycle.code == "T1", (plain, lifecycle)
+    assert "index 5 is out of range for a 2-element `List`" in str(lifecycle)
+
+
+def test_a_local_named_call_is_a_pure_let_not_a_call_step():
+    steps = _steps(_lifecycle("""  load Box
+  let call = 1
+  let z = call + 1
+  assert z == 2
+  unload Box"""))
+    assert [s["step"] for s in steps].count("call") == 0, steps
+
+
 def test_var_bound_to_a_call_keeps_its_refusal():
     refused = _refusal(_lifecycle("""  load Box
   var a = call counter.bump(1)"""))
@@ -205,8 +224,8 @@ def test_the_py_driver_renders_a_pure_step_between_two_awaited_calls():
     pure = source.index("            y = (_bi if _REVL_I64_MIN <= (_bi := twice(x) + 1)")
     # the assert is anchored on its source text, not on its full rendering,
     # which carries positions and operand values
-    check = source.index("assert y == 5", pure)
-    assert call < pure < check
+    assert call < pure
+    source.index("assert y == 5", pure)   # the assert follows the pure step
 
 
 def test_the_ts_driver_renders_a_pure_step_at_the_driver_depth():
@@ -410,7 +429,9 @@ def test_the_selfhost_gate_refuses_a_pure_statement_the_reference_refuses(selfho
     "  load Box\n  let k = 2\n  let f = (v: Int) => v + k\n  assert f(1) == 3",
     "  load Box\n  if (true) { let q = 1 }\n  let q = 2\n  assert q == 2",
     "  load Box\n  let y = 2\n  let x = call counter.bump(y + 1)\n  assert x == 4",
-], ids=["call-binding-read", "closure", "sibling-block-name", "argument-reads-let"])
+    "  load Box\n  let call = 1\n  let z = call + 1\n  assert z == 2",
+], ids=["call-binding-read", "closure", "sibling-block-name", "argument-reads-let",
+        "local-named-call"])
 def test_the_selfhost_gate_admits_what_the_reference_admits(selfhost, body):
     src = _lifecycle(body)
     compile_source(src, "t.rvl")

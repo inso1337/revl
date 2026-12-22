@@ -38472,7 +38472,7 @@ fn life_head_at(ts: &[Token], i: i64) -> bool {
         return true;
     }
     if (atw(ts, i, "let") || atw(ts, i, "var")) {
-        return ((atk(ts, (i).checked_add(1i64).expect("revl: Int overflow"), "ident") && atk(ts, (i).checked_add(2i64).expect("revl: Int overflow"), "=")) && ati(ts, (i).checked_add(3i64).expect("revl: Int overflow"), "call"));
+        return (((atk(ts, (i).checked_add(1i64).expect("revl: Int overflow"), "ident") && atk(ts, (i).checked_add(2i64).expect("revl: Int overflow"), "=")) && ati(ts, (i).checked_add(3i64).expect("revl: Int overflow"), "call")) && atk(ts, (i).checked_add(4i64).expect("revl: Int overflow"), "ident"));
     }
     return false;
 }

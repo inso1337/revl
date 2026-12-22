@@ -7202,6 +7202,9 @@ def _lower_lifecycle_body(decl: TestDecl, program: Program, services: dict, file
     def _known() -> str:
         return ", ".join(f"`{name}`" for name in sorted(components)) or "<none>"
 
+    # issue #3450: the pure statements of a lifecycle body get the same static
+    # `List` index check as a plain test body
+    check_list_index_bounds(decl.body, filename)
     for stmt in decl.body:
         if isinstance(stmt, LoadStmt):
             comp = components.get(stmt.component)
@@ -7579,6 +7582,13 @@ def _scan_index_bounds_body(stmts: list, lens: dict, filename: str) -> None:
             lens.pop(stmt.name, None)
         elif isinstance(stmt, (ExprStmt, AssertStmt, AwaitStmt)):
             _scan_index_bounds(stmt.expr, lens, filename)
+        elif isinstance(stmt, CallStmt):
+            # a lifecycle `let x = call key.op(...)` (issue #3450): its
+            # arguments are read, and its binding is never a list literal
+            for arg in stmt.args:
+                _scan_index_bounds(arg, lens, filename)
+            if stmt.bind:
+                lens.pop(stmt.bind, None)
         elif isinstance(stmt, FailStmt):
             _scan_index_bounds(stmt.message, lens, filename)
         elif isinstance(stmt, ReturnStmt):

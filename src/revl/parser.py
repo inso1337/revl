@@ -8629,8 +8629,11 @@ class Parser:
             return True
         if tok.kind == "kw" and tok.value in ("let", "var"):
             name, eq, rhs = (self.peek_ahead(1), self.peek_ahead(2), self.peek_ahead(3))
+            # `call` must head `call key.op(...)`: `let z = call + 1` reads a
+            # local named `call`, as the nested check does
             return (name.kind == "ident" and eq.kind == "="
-                    and rhs.kind == "ident" and rhs.value == "call")
+                    and rhs.kind == "ident" and rhs.value == "call"
+                    and self.peek_ahead(4).kind == "ident")
         return False
 
     def _reject_lifecycle_stmt_here(self) -> None:

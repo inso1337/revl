@@ -38368,7 +38368,8 @@ fn lir_life_step(ts: List[Token], i: Int, hi: Int, env: List[Bind],
 // Whether the statement at `i`, at the top level of a lifecycle body, is a
 // lifecycle statement (`parser.py::_at_lifecycle_stmt`, issue #3450): a
 // lifecycle word, any `assert`, or a binding whose right side begins with
-// `call`. Anything else is a pure statement.
+// `call key.op(...)`. Anything else is a pure statement, `let z = call + 1`
+// (a local named `call`) included.
 fn life_head_at(ts: List[Token], i: Int) -> Bool {
   let t = tkc(ts, i)
   if (t.kind == "ident" && contains(["load", "unload", "call", "advance", "abort", "swap"], t.text)) {
@@ -38377,6 +38378,7 @@ fn life_head_at(ts: List[Token], i: Int) -> Bool {
   if (atw(ts, i, "assert")) { return true }
   if (atw(ts, i, "let") || atw(ts, i, "var")) {
     return atk(ts, i + 1, "ident") && atk(ts, i + 2, "=") && ati(ts, i + 3, "call")
+      && atk(ts, i + 4, "ident")
   }
   return false
 }
