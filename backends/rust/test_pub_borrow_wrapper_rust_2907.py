@@ -26,6 +26,9 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from revl.compiler import compile_files, compile_source  # noqa: E402
 
+sys.path.insert(0, str(BACKEND))
+import test_emit_rust as rust_tests  # noqa: E402
+
 _spec = importlib.util.spec_from_file_location("revl_rust_emit_2907", BACKEND / "emit.py")
 emit = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(emit)
@@ -145,3 +148,46 @@ def test_a_test_named_like_a_borrowing_fn_does_not_redefine_it(rust):
 def test_a_pub_fn_passed_as_a_value_in_the_fixture_is_the_wrapper(rust):
     # `ts` goes on owned to the callback, so this one has nothing to lend
     assert "return wrap_apply(wrap_count_all, ts);" in _body(rust, "wrap_count_via_value")
+
+
+# A lifecycle test is named `revl_lifecycle_<slug>`, the same namespace as the
+# borrowing function of a `pub fn lifecycle_<x>`.
+_LIFECYCLE_RVL = """
+service Counter {
+  idempotent emission fn bump(by: Int) -> Int
+  fn total() -> Int
+}
+
+component Tally provides counter: Counter {
+  config { start: Int = 0 }
+  let cells = effect Map.new() undo cells.drop()
+  provide counter {
+    fn bump(by) {
+      effect cells.insert("n", by) undo cells.remove("n")
+      return by
+    }
+    fn total() = 0
+  }
+}
+
+test "nothing to check" {
+}
+
+pub fn lifecycle_x(s: Str) -> Int { return s.length() }
+lifecycle test "x borrowed" {
+}
+"""
+
+
+def test_a_lifecycle_test_named_like_a_borrowing_fn_does_not_redefine_it():
+    src = emit.emit(compile_source(_LIFECYCLE_RVL))
+    assert src.count("fn revl_lifecycle_x_borrowed(") == 1, src
+    assert "fn revl_lifecycle_x_borrowed_1() {" in src, src
+
+
+@rust_tests.needs_cargo
+def test_a_lifecycle_test_named_like_a_borrowing_fn_builds_and_runs(tmp_path):
+    src = emit.emit(compile_source(_LIFECYCLE_RVL))
+    result = rust_tests._cargo_test(tmp_path, src, "")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "revl_lifecycle_x_borrowed_1 ... ok" in result.stdout, result.stdout

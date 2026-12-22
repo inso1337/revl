@@ -1488,7 +1488,8 @@ def _pub_inner_ident(name: str) -> str:
     #2907). `_ident` appends `_` to every user value name in the `revl_`
     namespace, so a `revl_..` name that does not end in `_` is the emitter's
     alone: this one cannot capture a user function, parameter or local, and
-    `_emit_v3_tests` takes it before naming a `#[test] fn`. It is built from
+    `_emit_v3_tests` and `_emit_v3_lifecycle_tests` take it before naming a
+    `#[test] fn`. It is built from
     the source name, which is injective, not from the mangled one."""
     _ident(name, "function name")
     return f"revl_{name}_borrowed"
@@ -10300,7 +10301,10 @@ def _emit_v3_lifecycle_tests(tests: list, types: dict, functions: list,
     }
     ctx = _V3Ctx(types, functions, externs, components, analyses=analyses)
     out: list[str] = []
-    used: set[str] = set()
+    # issue #2907: a lifecycle test's `revl_lifecycle_<slug>` is in the `revl_`
+    # namespace the borrowing function behind a `pub` wrapper also uses
+    # (`pub fn lifecycle_x` -> `revl_lifecycle_x_borrowed`), so those are taken
+    used: set[str] = set(ctx.fn_pub_inner.values())
     for test in tests:
         if not test.get("lifecycle"):
             continue
