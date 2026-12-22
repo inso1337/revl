@@ -1,0 +1,3 @@
+// A `??` default whose type is not the Opt's payload type: an Int32 default for
+// an Opt[Int]. The reference refuses it by name; the port names it.
+fn pick(o: Opt[Int], n: Int32) -> Int { return o ?? n }
