@@ -301,6 +301,10 @@ CORPUS = [
     # the document would make this oracle red, so the UI transaction unit stays
     # unported on this tier and `class=emission` stays a recorded unported gap.
     "to_char.rvl",  # Int.to_char, the primitive behind str_char (issue #2285)
+    "char_class.rvl",  # Str.is_digit/is_alpha/is_alnum/is_space (issue #3144)
+    # a record literal several records share the fields of, named by where it
+    # flows (issue #3144, `pin_record_targets`)
+    "record_targets.rvl",
 ]
 
 
