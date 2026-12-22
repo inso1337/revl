@@ -30,12 +30,74 @@ use "../stdlib/value.rvl" {
   value_field, value_has, value_has_key, value_is_null, value_list, value_str,
   value_int, value_is_list, value_keys
 }
-use "../stdlib/str.rvl" { str_char, str_newline, rstrip, upper }
+use "../stdlib/str.rvl" { str_char, str_newline, upper }
 use "../stdlib/json.rvl" { json_parse }
 
 fn dq() -> Str { return str_char(34) }
 fn nl() -> Str { return str_newline() }
 fn null_value() -> Any { return json_parse("null") }
+
+// ---------------------------------------------------------------- code points
+
+// The code points Python's `re` `\d` matches (category Nd) and the ones
+// `str.isspace()` accepts (what `strip()` and `rstrip()` remove), as
+// inclusive `[lo, hi]` pairs. Unicode 15.0.0, the
+// version of the reference's Python. tests/test_selfhost_diagnostics.py
+// regenerates both from the running Python and holds them equal.
+pub fn nd_digit_ranges() -> List[Int] {
+  return [
+    48, 57, 1632, 1641, 1776, 1785, 1984, 1993, 2406, 2415, 2534, 2543, 2662,
+    2671, 2790, 2799, 2918, 2927, 3046, 3055, 3174, 3183, 3302, 3311, 3430,
+    3439, 3558, 3567, 3664, 3673, 3792, 3801, 3872, 3881, 4160, 4169, 4240,
+    4249, 6112, 6121, 6160, 6169, 6470, 6479, 6608, 6617, 6784, 6793, 6800,
+    6809, 6992, 7001, 7088, 7097, 7232, 7241, 7248, 7257, 42528, 42537, 43216,
+    43225, 43264, 43273, 43472, 43481, 43504, 43513, 43600, 43609, 44016, 44025,
+    65296, 65305, 66720, 66729, 68912, 68921, 69734, 69743, 69872, 69881, 69942,
+    69951, 70096, 70105, 70384, 70393, 70736, 70745, 70864, 70873, 71248, 71257,
+    71360, 71369, 71472, 71481, 71904, 71913, 72016, 72025, 72784, 72793, 73040,
+    73049, 73120, 73129, 73552, 73561, 92768, 92777, 92864, 92873, 93008, 93017,
+    120782, 120831, 123200, 123209, 123632, 123641, 124144, 124153, 125264,
+    125273, 130032, 130041
+  ]
+}
+
+pub fn py_space_ranges() -> List[Int] {
+  return [
+    9, 13, 28, 32, 133, 133, 160, 160, 5760, 5760, 8192, 8202, 8232, 8233, 8239,
+    8239, 8287, 8287, 12288, 12288
+  ]
+}
+
+fn in_ranges(c: Str, table: List[Int]) -> Bool {
+  if (c.length() != 1) { return false }
+  let cp = c.codepoint_at(0)
+  var i = 0
+  while (i + 1 < table.length()) {
+    if (cp < table[i]) { return false }
+    if (cp <= table[i + 1]) { return true }
+    i = i + 2
+  }
+  return false
+}
+
+// Python's `\d` on one character.
+pub fn is_nd_digit(c: Str) -> Bool { return in_ranges(c, nd_digit_ranges()) }
+
+// Python's `str.isspace()` on one character.
+pub fn is_py_space(c: Str) -> Bool { return in_ranges(c, py_space_ranges()) }
+
+// Python's `str.strip()` and `str.rstrip()` with no argument.
+pub fn py_strip(s: Str) -> Str {
+  var a = 0
+  while (a < s.length() && is_py_space(s.charAt(a))) { a = a + 1 }
+  return py_rstrip(s.slice(a, s.length()))
+}
+
+pub fn py_rstrip(s: Str) -> Str {
+  var b = s.length()
+  while (b > 0 && is_py_space(s.charAt(b - 1))) { b = b - 1 }
+  return s.slice(0, b)
+}
 
 // diagnostics.GUARANTEES: what each guarantee is about.
 pub fn diag_guarantees() -> Map[Str, Str] {
@@ -720,7 +782,7 @@ fn catalogue_code(name: Str) -> Str {
 
 // diagnostics.explain: the `revl explain <code>` payload.
 pub fn diag_explain(code: Str) -> Map[Str, Any] {
-  let normalized = code.trim()
+  let normalized = py_strip(code)
   let known = catalogue_code(normalized)
   var r: Map[Str, Any] = Map.empty()
   if (known == "") {
@@ -822,7 +884,7 @@ fn takes_args(s: Str) -> Bool {
   var i = s.indexOf("takes ")
   while (i >= 0) {
     var j = i + 6
-    while (j < s.length() && s.charAt(j).is_digit()) { j = j + 1 }
+    while (j < s.length() && is_nd_digit(s.charAt(j))) { j = j + 1 }
     if (j > i + 6) {
       let rest = s.slice(j, s.length())
       if (rest.startsWith(" argument") || rest.startsWith(" type argument")) { return true }
@@ -1005,7 +1067,7 @@ pub fn source_spelling(text: Str) -> Str {
   while (i < n) {
     if (i > 0 && text.slice(i, i + 3) == "__m" && is_word(text.charAt(i - 1))) {
       var j = i + 3
-      while (j < n && text.charAt(j).is_digit()) { j = j + 1 }
+      while (j < n && is_nd_digit(text.charAt(j))) { j = j + 1 }
       if (j > i + 3 && (j == n || !is_word(text.charAt(j)))) {
         i = j
       } else {
@@ -1161,7 +1223,7 @@ pub fn why_render(trace: Any, indent: Str) -> Str {
     var parts: List[Str] = [name + " ".repeat(width - name.length())]
     if (step_location(s) != "") { parts = parts.push(step_location(s)) }
     if (step_label(s) != "") { parts = parts.push(step_label(s)) }
-    lines = lines.push(rstrip(body + parts.join("  ")))
+    lines = lines.push(py_rstrip(body + parts.join("  ")))
   }
   return lines.join(nl())
 }
@@ -1169,9 +1231,17 @@ pub fn why_render(trace: Any, indent: Str) -> Str {
 // ---------------------------------------------------------------- plain
 
 // plain.plain: `PLAIN[code][kind]` with `{name}` and the further facts in
-// `more` filled in, in one left-to-right pass as `str.format` does.
-pub fn plain(code: Str, kind: Str, name: Str, more: Map[Str, Str]) -> Str {
-  let template = plain_table()[code][kind]
+// `more` filled in, in one left-to-right pass as `str.format` does. Where the
+// reference raises KeyError (no such code or kind, or a sentence naming a
+// fact `more` does not carry) this refuses with `Err`, naming what is missing.
+pub fn plain(code: Str, kind: Str, name: Str, more: Map[Str, Str]) -> Result[Str, Str] {
+  let table = plain_table()
+  if (!table.has(code)) { return Err("no plain sentence for code `" + code + "`") }
+  let rows = table[code]
+  if (!rows.has(kind)) {
+    return Err("no plain sentence for `" + code + "` kind `" + kind + "`")
+  }
+  let template = rows[kind]
   let facts = more.set("name", name)
   var out = ""
   var i = 0
@@ -1180,19 +1250,18 @@ pub fn plain(code: Str, kind: Str, name: Str, more: Map[Str, Str]) -> Str {
     let close = template.indexOf("}", i)
     if (c == "{" && close > i) {
       let field = template.slice(i + 1, close)
-      if (facts.has(field)) {
-        out = out + facts[field]
-        i = close + 1
-      } else {
-        out = out + c
-        i = i + 1
+      if (!facts.has(field)) {
+        return Err("the sentence `" + code + "` `" + kind + "` names `{" + field +
+                   "}`, which was not given")
       }
+      out = out + facts[field]
+      i = close + 1
     } else {
       out = out + c
       i = i + 1
     }
   }
-  return out
+  return Ok(out)
 }
 
 // ---------------------------------------------------------------- navigate

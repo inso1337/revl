@@ -19,6 +19,7 @@ import io
 import json
 import sys
 import types
+import unicodedata
 from argparse import Namespace
 from pathlib import Path
 
@@ -42,6 +43,25 @@ def _j(value) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
+class _Result:
+    """The shape of the runtime's `Ok`/`Err` (backends/python/runtime.py):
+    one `value` field. The pure module imports them from the runtime, which
+    this test stands in for."""
+
+    __slots__ = ("value",)
+
+    def __init__(self, value=None):
+        self.value = value
+
+
+class _Ok(_Result):
+    pass
+
+
+class _Err(_Result):
+    pass
+
+
 @pytest.fixture(scope="module")
 def rv():
     ir = compile_files([str(ROOT / "selfhost" / "diagnostics.rvl")])
@@ -51,6 +71,7 @@ def rv():
     spec.loader.exec_module(module)
     stub = types.ModuleType("runtime")
     stub.__getattr__ = lambda name: (lambda *a, **k: None)  # PEP 562
+    stub.Ok, stub.Err = _Ok, _Err
     previous = sys.modules.get("runtime")
     sys.modules["runtime"] = stub
     try:
@@ -92,6 +113,24 @@ def test_roster_and_repair_tables_are_byte_equal(rv):
     assert rv.diag_unclassified() == ref.UNCLASSIFIED
 
 
+def _ranges(pred) -> list:
+    out, start = [], None
+    for cp in range(sys.maxunicode + 2):
+        ok = cp <= sys.maxunicode and pred(chr(cp))
+        if ok and start is None:
+            start = cp
+        if not ok and start is not None:
+            out += [start, cp - 1]
+            start = None
+    return out
+
+
+def test_code_point_tables_match_the_running_python(rv):
+    # `re`'s `\d` is exactly category Nd; `strip()` removes `isspace()`
+    assert rv.nd_digit_ranges() == _ranges(lambda c: unicodedata.category(c) == "Nd")
+    assert rv.py_space_ranges() == _ranges(str.isspace)
+
+
 def test_plain_and_navigate_tables_are_byte_equal(rv):
     assert _j(rv.plain_table()) == _j(plain_ref.PLAIN)
     assert _j(rv.nav_b1_escape_text()) == _j(nav._B1_ESCAPE_TEXT)
@@ -102,7 +141,8 @@ def test_plain_and_navigate_tables_are_byte_equal(rv):
 # ---------------------------------------------------------------- explain
 
 _EXPLAIN_INPUTS = (list(ref.ALL_CODES) + [c.lower() for c in ref.ALL_CODES]
-                   + ["  g4 ", "", "ZZZ", "g99", "halted", "HALTED", "t-unresolved"])
+                   + ["  g4 ", "", "ZZZ", "g99", "halted", "HALTED", "t-unresolved",
+                      "\u00a0G4", "\u3000g4\u2028", "\x0bG4\x1c", "G\u00a04"])
 
 
 def _cli_text(code: str) -> str:
@@ -201,6 +241,9 @@ _MESSAGES = [
     "unexpected character `#`", "unterminated string", "nothing matches this",
     "a rule (G4) here", "an (R6) is not a tag but (R5) is", "(T0) (A9)",
     "(G-SECRET) is not a tag",
+    # `\d` is every Unicode Nd digit, not only ASCII
+    "takes \u0663 argument", "takes \uff11 argument", "takes \u00b2 argument",
+    "takes 1\u00a0argument", "takes 1 type  argument",
 ]
 
 
@@ -261,6 +304,7 @@ def test_obligations_byte_equal(rv):
     "`dice__m0` takes 1 argument(s)", "`Ctx__m12` and `h__m1`", "`a__mx` stays",
     "`a__m1x` stays", "__m0 alone stays", "(Item__m3) -> Item__m3", "no suffix",
     "a___m1 b", "x__m", "x__m12", "x__m1__m2", "é__m1", "_x__m9_", "",
+    "a__m\u0663", "a__m1\u0663", "a__m\u00b2", "a__m\uff11x",
 ])
 def test_source_spelling_byte_equal(rv, raw):
     assert rv.source_spelling(raw) == source_spelling(raw)
@@ -291,6 +335,7 @@ _TRACES = [
         TraceStep("B", "provider", "b.rvl")), shape="set"),
     WhyTrace("other", "x", (TraceStep("only", capabilities=("c",)),)),
     WhyTrace("other", "x", ()),
+    WhyTrace("other", "x", (TraceStep("a", detail="d\u00a0\u2003"), TraceStep("bb"))),
 ]
 
 
@@ -311,7 +356,22 @@ def test_every_plain_sentence_renders_byte_equal(rv):
         for kind in rows:
             for name in ("x", "{source} literal"):
                 want = plain_ref.plain(code, kind, name, **facts)
-                assert rv.plain(code, kind, name, facts) == want, (code, kind)
+                got = rv.plain(code, kind, name, facts)
+                assert isinstance(got, _Ok) and got.value == want, (code, kind)
+
+
+def test_plain_refuses_where_the_reference_raises(rv):
+    code, rows = next((c, r) for c, r in plain_ref.PLAIN.items()
+                      if any("{source}" in v for v in r.values()))
+    kind = next(k for k, v in rows.items() if "{source}" in v)
+    with pytest.raises(KeyError):
+        plain_ref.plain(code, kind, "x")
+    got = rv.plain(code, kind, "x", {})
+    assert isinstance(got, _Err) and "{source}" in got.value
+    for c, k in ((code, "no-such-kind"), ("NO-SUCH-CODE", kind)):
+        with pytest.raises(KeyError):
+            plain_ref.plain(c, k, "x")
+        assert isinstance(rv.plain(c, k, "x", {}), _Err)
 
 
 # ---------------------------------------------------------------- navigate
