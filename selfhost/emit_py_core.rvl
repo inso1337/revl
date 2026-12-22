@@ -1207,17 +1207,16 @@ pub fn is_checked_form(m: Str) -> Bool {
       || is_checked_div(m)
 }
 
-// ---------------------------------------------------------------- shared line kit
-// Moved here from emit_py.rvl so the extern `Int` boundary helpers below can
-// use them; emit_py.rvl imports them back.
-pub fn ind(n: Int) -> Str { return "    ".repeat(n) }
-
-pub fn line(indent: Int, text: Str) -> Str {
+// ---------------------------------------------------------------- extern Int kit
+// Private copies of emit_py.rvl's `line` and `split_types` for the extern
+// `Int` boundary helpers below (issue #3441), named apart because linked
+// modules cannot share a function name.
+fn int_line(indent: Int, text: Str) -> Str {
   if (text == "") { return "" }
-  return ind(indent).concat(text)
+  return "    ".repeat(indent).concat(text)
 }
 
-pub fn split_types(inner: Str) -> List[Str] {
+fn int_split_types(inner: Str) -> List[Str] {
   var parts = []
   var depth = 0
   var cur = ""
@@ -1250,7 +1249,7 @@ fn py_ty_parts(raw: Str) -> PyTyParts {
   if (name.indexOf("[") < 0 || name.slice(name.length() - 1, name.length()) != "]") { return { head: name, args: [] } }
   let bi = name.indexOf("[")
   let close = last_index_of(name, "]")
-  return { head: name.slice(0, bi), args: split_types(name.slice(bi + 1, close)) }
+  return { head: name.slice(0, bi), args: int_split_types(name.slice(bi + 1, close)) }
 }
 
 fn int_ident_char(ch: Str) -> Bool {
@@ -1385,33 +1384,33 @@ pub fn extern_int_helpers(table: Str, sync: Bool, is_async: Bool) -> List[Str] {
   o = o.push(`_REVL_EXTERN_INT_RECORDS = ${table}`)
   o = o.push("")
   o = o.push("def _revl_extern_int_walk(_name, _v, _s):")
-  o = o.push(line(1, "if _v is None:"))
-  o = o.push(line(2, "return"))
-  o = o.push(line(1, "_k = _s[0]"))
-  o = o.push(line(1, "if _k == 'i':"))
-  o = o.push(line(2, "if (isinstance(_v, int) and not isinstance(_v, bool)"))
-  o = o.push(line(2, "        and not -(2 ** 63) <= _v <= 2 ** 63 - 1):"))
-  o = o.push(line(3, "raise OverflowError("))
-  o = o.push(line(4, "'revl: extern `' + _name + '` returned an Int outside the '"))
-  o = o.push(line(4, "'64-bit range')"))
-  o = o.push(line(1, "elif _k == 'l':"))
-  o = o.push(line(2, "if isinstance(_v, (list, tuple)):"))
-  o = o.push(line(3, "for _e in _v:"))
-  o = o.push(line(4, "_revl_extern_int_walk(_name, _e, _s[1])"))
-  o = o.push(line(1, "elif _k == 'm':"))
-  o = o.push(line(2, "if isinstance(_v, dict):"))
-  o = o.push(line(3, "for _key, _e in _v.items():"))
-  o = o.push(line(4, "if _s[1] is not None:"))
-  o = o.push(line(5, "_revl_extern_int_walk(_name, _key, _s[1])"))
-  o = o.push(line(4, "if _s[2] is not None:"))
-  o = o.push(line(5, "_revl_extern_int_walk(_name, _e, _s[2])"))
-  o = o.push(line(1, "else:"))
-  o = o.push(line(2, "for _f, _fs in _REVL_EXTERN_INT_RECORDS[_s[1]].items():"))
-  o = o.push(line(3, "if isinstance(_v, dict):"))
-  o = o.push(line(4, "_e = _v.get(_f)"))
-  o = o.push(line(3, "else:"))
-  o = o.push(line(4, "_e = getattr(_v, _f, None)"))
-  o = o.push(line(3, "_revl_extern_int_walk(_name, _e, _fs)"))
+  o = o.push(int_line(1, "if _v is None:"))
+  o = o.push(int_line(2, "return"))
+  o = o.push(int_line(1, "_k = _s[0]"))
+  o = o.push(int_line(1, "if _k == 'i':"))
+  o = o.push(int_line(2, "if (isinstance(_v, int) and not isinstance(_v, bool)"))
+  o = o.push(int_line(2, "        and not -(2 ** 63) <= _v <= 2 ** 63 - 1):"))
+  o = o.push(int_line(3, "raise OverflowError("))
+  o = o.push(int_line(4, "'revl: extern `' + _name + '` returned an Int outside the '"))
+  o = o.push(int_line(4, "'64-bit range')"))
+  o = o.push(int_line(1, "elif _k == 'l':"))
+  o = o.push(int_line(2, "if isinstance(_v, (list, tuple)):"))
+  o = o.push(int_line(3, "for _e in _v:"))
+  o = o.push(int_line(4, "_revl_extern_int_walk(_name, _e, _s[1])"))
+  o = o.push(int_line(1, "elif _k == 'm':"))
+  o = o.push(int_line(2, "if isinstance(_v, dict):"))
+  o = o.push(int_line(3, "for _key, _e in _v.items():"))
+  o = o.push(int_line(4, "if _s[1] is not None:"))
+  o = o.push(int_line(5, "_revl_extern_int_walk(_name, _key, _s[1])"))
+  o = o.push(int_line(4, "if _s[2] is not None:"))
+  o = o.push(int_line(5, "_revl_extern_int_walk(_name, _e, _s[2])"))
+  o = o.push(int_line(1, "else:"))
+  o = o.push(int_line(2, "for _f, _fs in _REVL_EXTERN_INT_RECORDS[_s[1]].items():"))
+  o = o.push(int_line(3, "if isinstance(_v, dict):"))
+  o = o.push(int_line(4, "_e = _v.get(_f)"))
+  o = o.push(int_line(3, "else:"))
+  o = o.push(int_line(4, "_e = getattr(_v, _f, None)"))
+  o = o.push(int_line(3, "_revl_extern_int_walk(_name, _e, _fs)"))
   o = o.push("")
   if (sync) { o = o.concat(extern_int_decorator("_revl_extern_int", "def", "")) }
   if (is_async) { o = o.concat(extern_int_decorator("_revl_extern_int_async", "async def", "await ")) }
@@ -1421,16 +1420,16 @@ pub fn extern_int_helpers(table: Str, sync: Bool, is_async: Bool) -> List[Str] {
 fn extern_int_decorator(deco: Str, kw: Str, aw: Str) -> List[Str] {
   var o = []
   o = o.push(`def ${deco}(_name, _s):`)
-  o = o.push(line(1, "def _wrap(_fn):"))
-  o = o.push(line(2, `${kw} _checked(*_a, **_k):`))
-  o = o.push(line(3, `_v = ${aw}_fn(*_a, **_k)`))
-  o = o.push(line(3, "_revl_extern_int_walk(_name, _v, _s)"))
-  o = o.push(line(3, "return _v"))
-  o = o.push(line(2, "_checked.__name__ = _fn.__name__"))
-  o = o.push(line(2, "_checked.__qualname__ = _fn.__qualname__"))
-  o = o.push(line(2, "_checked.__doc__ = _fn.__doc__"))
-  o = o.push(line(2, "return _checked"))
-  o = o.push(line(1, "return _wrap"))
+  o = o.push(int_line(1, "def _wrap(_fn):"))
+  o = o.push(int_line(2, `${kw} _checked(*_a, **_k):`))
+  o = o.push(int_line(3, `_v = ${aw}_fn(*_a, **_k)`))
+  o = o.push(int_line(3, "_revl_extern_int_walk(_name, _v, _s)"))
+  o = o.push(int_line(3, "return _v"))
+  o = o.push(int_line(2, "_checked.__name__ = _fn.__name__"))
+  o = o.push(int_line(2, "_checked.__qualname__ = _fn.__qualname__"))
+  o = o.push(int_line(2, "_checked.__doc__ = _fn.__doc__"))
+  o = o.push(int_line(2, "return _checked"))
+  o = o.push(int_line(1, "return _wrap"))
   o = o.push("")
   return o
 }

@@ -147,7 +147,7 @@ use "./emit_py_core.rvl" {
   is_checked_form, is_some_var, is_trivial_node, list_index, mangle_with,
   match_expr, match_folds, opt_binder, opt_reader, opt_temp, py_bin_op,
   py_mangle, py_render_builtin, py_repr, py_codec_call,
-  ind, line, split_types, int_shape, int_record_keys, int_row, extern_int_helpers
+  int_shape, int_record_keys, int_row, extern_int_helpers
 }
 use "./emit_shared.rvl" { is_addsubmul, node_kind, node_op, node_operands }
 use "./emit_codec.rvl" { codec_order, codec_stamp, codec_types_in, codec_uses }
@@ -460,7 +460,12 @@ extern pure fn upper(s: Str) -> Str = @py { return s.upper() }
     s.to_uppercase()
   }
 
+fn ind(n: Int) -> Str { return "    ".repeat(n) }
 
+fn line(indent: Int, text: Str) -> Str {
+  if (text == "") { return "" }
+  return ind(indent).concat(text)
+}
 
 // `_Lines.close_block` (issue #2284): Python has no empty block, so every block
 // body rendered from the author's steps closes here. When none of its lines is
@@ -4074,6 +4079,29 @@ fn emit_services_table(services: Any) -> List[Str] {
 // comma-split whose per-part `trim` is now str.rvl's) stays local.
 
 // `_split_types`: comma-split a bracket inner at depth zero, each part stripped.
+fn split_types(inner: Str) -> List[Str] {
+  var parts = []
+  var depth = 0
+  var cur = ""
+  var i = 0
+  let n = inner.length()
+  while (i < n) {
+    let ch = inner.slice(i, i + 1)
+    if (ch == "[" || ch == "(") { depth += 1 }
+    else {
+      if (ch == "]" || ch == ")") { depth -= 1 }
+    }
+    if (ch == "," && depth == 0) {
+      parts = parts.push(trim(cur))
+      cur = ""
+    } else {
+      cur = cur.concat(ch)
+    }
+    i += 1
+  }
+  if (cur != "") { parts = parts.push(trim(cur)) }
+  return parts
+}
 
 // `_split_fn_type`: `"(Int, Str) -> Bool"` -> params + return, else `ok=false`.
 type FnType = { ok: Bool, params: List[Str], ret: Str }
