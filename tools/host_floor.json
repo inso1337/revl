@@ -1,0 +1,121 @@
+{
+  "comment": [
+    "Classes for the host-line ratchet, tools/host_ratchet.rvl. Globs only: no",
+    "counts are recorded here, the check compares HEAD with its merge base.",
+    "A host file matches the first class in this order: generated, vendored,",
+    "floor_test, floor, oracle, reference; anything else is debt.",
+    "floor: what emitted programs import at run time and the engines behind",
+    "stdlib extern bodies. It may not grow unless the same change removes at",
+    "least as many debt lines. A NEW generated, floor or oracle file must be listed here",
+    "by its exact path; a glob only classes files that already exist. Each",
+    "tier glob names that tier's suffix. Adding an entry is a design change:",
+    "state why the file cannot be revl in the PR body.",
+    "oracle: differential oracles and their tools; deleted with the reference.",
+    "reference: the Python compiler pipeline with a revl twin in selfhost/;",
+    "a file grows only when the same change edits its twin (twins below).",
+    "test_inputs: .rvl compiler inputs whose extern bodies are not counted.",
+    "hand_written: exact paths inside generated or vendored globs that are",
+    "written by hand; they take their real class (usually debt).",
+    "See docs/host-ratchet.md."
+  ],
+  "host_suffixes": [".py", ".pyi", ".pyx", ".ts", ".tsx", ".mts", ".cts", ".mjs", ".cjs",
+                    ".js", ".jsx", ".go", ".rs", ".java", ".kt", ".sh", ".bash", ".zsh",
+                    ".rb", ".pl", ".c", ".h", ".cc", ".cpp"],
+  "floor": [
+    "backends/python/runtime.py",
+    "backends/python/replay.py",
+    "backends/python/bridge.py",
+    "backends/python/confidential.py",
+    "backends/python/loader.py",
+    "backends/python/revl_*.py",
+    "backends/typescript/runtime.ts",
+    "backends/typescript/bridge.ts",
+    "backends/typescript/bridge_node.ts",
+    "backends/typescript/estop.ts",
+    "backends/typescript/placement_runner.ts",
+    "backends/typescript/revl_*.ts",
+    "backends/go/placement_runner/**/*.go",
+    "backends/rust/placement_runner/**/*.rs",
+    "backends/rust/bridge_client/**/*.rs",
+    "backends/java/placement/**/*.java",
+    "backends/java/stubs/**/*.java",
+    "backends/wasm/host/cordis-host.mjs"
+  ],
+  "floor_test": [
+    "backends/go/placement_runner/**/*_test.go",
+    "backends/wasm/host/test_*.mjs"
+  ],
+  "oracle": [
+    "tests/test_selfhost_*.py",
+    "tests/test_selfhost_diagnostics.py",
+    "tests/test_gate_*census*.py",
+    "tests/test_census_artifact.py",
+    "tests/test_checker_reference_census.py",
+    "tools/selfhost_coverage.py",
+    "tools/selfhost_differential_survey.py",
+    "tools/selfhost_line_coverage.py",
+    "tools/selfhost_matrix.py",
+    "tools/census_artifact.py",
+    "tools/checker_reference_census.py",
+    "tools/gate_reference_census.py",
+    "tools/build_gate_crate.py"
+  ],
+  "reference": [
+    "src/revl/lexer.py",
+    "src/revl/parser.py",
+    "src/revl/lower.py",
+    "src/revl/compiler.py",
+    "src/revl/host_body.py",
+    "backends/python/emit.py",
+    "backends/typescript/emit.py",
+    "backends/typescript/emit_temporal.py",
+    "backends/rust/emit.py",
+    "backends/go/emit.py",
+    "backends/java/emit.py",
+    "backends/wasm/emit.py",
+    "backends/wasm/canonical.py"
+  ],
+  "generated": [
+    "crates/revl-gate/src/selfhost.rs",
+    "backends/*/golden/**",
+    "backends/go/scenarios/emitted/**",
+    "bench/codegen/*/emitted/**",
+    "tree-sitter-revl/src/parser.c",
+    "tree-sitter-revl/src/tree_sitter/*.h"
+  ],
+  "vendored": [
+    "forks/**",
+    "**/node_modules/**"
+  ],
+  "test_inputs": [
+    "tests/fixtures/**",
+    "**/testdata/**",
+    "backends/*/scenarios/**"
+  ],
+  "hand_written": [
+    "backends/wasm/golden/regen_canonical.py",
+    "backends/go/scenarios/emitted/ui_transaction/_gen_ui_transaction.py",
+    "backends/go/scenarios/emitted/extern_compensate/exec_test.go",
+    "backends/go/scenarios/emitted/method_compensate/exec_test.go",
+    "backends/go/scenarios/emitted/provide_method_witnessed/exec_test.go",
+    "backends/go/scenarios/emitted/secret_trace/exec_test.go",
+    "backends/go/scenarios/emitted/ui_transaction/exec_test.go",
+    "backends/go/scenarios/emitted/witnessed_teardown/exec_test.go",
+    "backends/go/scenarios/emitted/witnessed_teardown/panic_guard_test.go"
+  ],
+  "twins": [
+    { "host": "src/revl/lexer.py", "rvl": "selfhost/lexer.rvl" },
+    { "host": "src/revl/parser.py", "rvl": "selfhost/parser.rvl" },
+    { "host": "src/revl/lower.py", "rvl": "selfhost/lower.rvl" },
+    { "host": "src/revl/compiler.py", "rvl": "selfhost/compile.rvl" },
+    { "host": "src/revl/host_body.py", "rvl": "selfhost/host_body.rvl" },
+    { "host": "backends/python/emit.py", "rvl": "selfhost/emit_py.rvl" },
+    { "host": "backends/typescript/emit.py", "rvl": "selfhost/emit_ts.rvl" },
+    { "host": "backends/typescript/emit_temporal.py", "rvl": "selfhost/emit_ts_temporal.rvl" },
+    { "host": "backends/rust/emit.py", "rvl": "selfhost/emit_rust.rvl" },
+    { "host": "backends/go/emit.py", "rvl": "selfhost/emit_go.rvl" },
+    { "host": "backends/java/emit.py", "rvl": "selfhost/emit_java.rvl" },
+    { "host": "backends/wasm/emit.py", "rvl": "selfhost/emit_wasm.rvl" },
+    { "host": "backends/wasm/canonical.py", "rvl": "selfhost/emit_wasm_canonical.rvl" }
+  ]
+}
