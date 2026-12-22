@@ -50,10 +50,6 @@
 
 ["function", "item-459-f6-refuse-bodyless-extern-states-by", "_V3Emitter._refuse_bodyless_extern", 3, 3]
 
-["reason", "partially-exercised-the-corpus-does-call-this-function", "PARTIALLY EXERCISED - the corpus DOES call this function and leaves these statements unexecuted. This is the bucket a construct table cannot see: the dispatch arm is reached, so the construct counts as covered, while the branch, error arm or fallback below it never runs."]
-
-["function", "partially-exercised-the-corpus-does-call-this-function", "_method_body_steps", 2, null]
-
 ["reason", "port-gap-issue-3145-wasm-lowers-list-indexof-str", "Issue #3145: the WASM reference types an untyped empty list from its block's later uses (`_flow_empty_list`), and selfhost/emit_wasm.rvl does not carry that yet (the port names it with the empty-list marker), so no byte-agreement corpus document can reach it. This is a named port gap, not a reference refusal; the lowering is executed on wasmtime in backends/wasm/test_list_index_str_cmp_empty_3145.py. The other two halves of that issue, List.indexOf and Str ordering (`$str_cmp`), are ported and reached by readers.rvl."]
 
 ["function", "port-gap-issue-3145-wasm-lowers-list-indexof-str", "_V3Emitter._flow_empty_list.infer", 2, 2]
@@ -300,7 +296,7 @@
 
 ["function", "the-entire-componentemitter-is-instantiated-only-for-live-2", "_ComponentEmitter._statement", 2, 2]
 
-["function", "the-entire-componentemitter-is-instantiated-only-for-live-2", "_ComponentEmitter._tail", 11, 10]
+["function", "the-entire-componentemitter-is-instantiated-only-for-live-2", "_ComponentEmitter._tail", 10, 10]
 
 ["function", "the-entire-componentemitter-is-instantiated-only-for-live-2", "_ComponentEmitter._teardown_section", 4, 4]
 
