@@ -98,7 +98,6 @@ def test_issue_repro_compiles_emits_and_runs(tmp_path):
     assert ns["revalue"]({"v": 1, "n": 1}) == {"v": 42, "n": 1}
     # the update lowers to a spread, on the py tier and the ts tier alike
     assert "{**b, 'n':" in code
-    ir_spec = compile_files  # keep the linter quiet about the import above
     main = tmp_path / "m.rvl"
     ir = compile_files([str(main)])
     ts = backend_emit_module("typescript").emit(ir)

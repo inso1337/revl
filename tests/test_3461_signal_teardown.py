@@ -79,7 +79,7 @@ lifecycle test "second" {
 
 
 def _lines(mark: Path) -> list:
-    return mark.read_text().split() if mark.exists() else []
+    return mark.read_text(encoding="utf-8").split() if mark.exists() else []
 
 
 def _wait_for(mark: Path, line: str, process: subprocess.Popen, count: int = 1) -> None:
@@ -197,7 +197,7 @@ def _run_ts_child(tmp_path: Path, mark: Path, mode: str,
 def _reap_group(pidfile: Path) -> None:
     """Take the child group down if the runner left it running."""
     try:
-        os.killpg(int(pidfile.read_text().strip()), signal.SIGKILL)
+        os.killpg(int(pidfile.read_text(encoding="utf-8").strip()), signal.SIGKILL)
     except (OSError, ValueError):
         pass
 
@@ -238,7 +238,7 @@ def test_ts_sends_sigkill_after_the_grace_period(tmp_path):
         process.send_signal(signal.SIGTERM)
         out, err = _finish(process)
         waited = time.monotonic() - started
-        assert not _group_alive(int(pidfile.read_text().strip())), "the group survived"
+        assert not _group_alive(int(pidfile.read_text(encoding="utf-8").strip())), "the group survived"
     finally:
         _reap_group(pidfile)
     assert process.returncode == 143, (out, err)
@@ -258,7 +258,7 @@ def test_ts_sigterm_during_the_timeout_grace_still_kills_the_group(tmp_path):
         _wait_for(mark, "term", process)
         process.send_signal(signal.SIGTERM)
         out, err = _finish(process)
-        assert not _group_alive(int(pidfile.read_text().strip())), "the group survived"
+        assert not _group_alive(int(pidfile.read_text(encoding="utf-8").strip())), "the group survived"
     finally:
         _reap_group(pidfile)
     assert process.returncode == 143, (out, err)

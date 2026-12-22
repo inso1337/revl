@@ -109,6 +109,34 @@
 //     and lists; the record `{}` behavior is pinned by
 //     test_go_record_is_the_known_separate_defect until the go emitter is
 //     taught to export + tag record fields (its own roadmap item).
+//
+// ── DECODE AND ENCODE: a parsed value and a declared type (issue #3611) ──
+//
+// `decode T from v` reads a parsed value (`Any`) as a declared type and
+// returns `Result[T, DecodeError]`; `encode v` writes a value of a declared
+// type as a plain `Any` that `json_stringify` renders on every tier. Both are
+// language forms (docs/syntax-2.0.md), not functions of this module; the
+// module carries the error type they return, so import it beside the parse:
+//
+//     use "stdlib/json.rvl" { json_parse, json_stringify, DecodeError }
+//
+//     fn read(text: Str) -> Result[Assessment, DecodeError] {
+//       return decode Assessment from json_parse(text)
+//     }
+//     fn write(a: Assessment) -> Str { return json_stringify(encode a) }
+//
+// The shape is the `validated` boundary's: records are closed and every member
+// is required, an `Opt` member is present and may be `null`, a variant is
+// `{"tag": "Case", "value": payload}` (`{"tag": "Case"}` for a case with no
+// payload), a `Map[Str, V]` is an object and `Bytes` is base64 text. A type
+// that shape cannot express is refused at compile time, as a `Secret` member
+// is. See docs/stdlib-json.md.
+
+// Why `decode` refused a value: `path` is the JSON path of the first member
+// that does not fit (`$.notes`, `$.tags[1]`), `expected` the declared type at
+// that path, and `found` the KIND of JSON value there (`string`, `integer`,
+// `missing`, ...). It never carries the value itself.
+pub type DecodeError = { path: Str, expected: Str, found: Str }
 
 pub extern pure fn json_parse(s: Str) -> Any
   = @py {

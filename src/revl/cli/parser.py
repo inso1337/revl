@@ -291,6 +291,26 @@ def build_parser() -> argparse.ArgumentParser:
                           "from the last service backwards")
     ctx.add_argument("--json", action="store_true", help="machine-readable output")
 
+    split_cmd = sub.add_parser(
+        "split",
+        help="report a module split (issue #3899): given the program's files, "
+             "the file to split and a set of declarations, print the closure "
+             "that must move together, the `use` imports the new module "
+             "takes, and any name the move would collide with in the merged "
+             "program. Read-only: nothing is written")
+    split_cmd.add_argument("files", nargs="+",
+                           help="the whole program's .rvl files (the merged "
+                                "namespace collisions are read against)")
+    split_cmd.add_argument("--from", dest="from_file", required=True,
+                           metavar="FILE",
+                           help="the file to split; must be one of FILES")
+    split_cmd.add_argument("--decls", action="append", required=True,
+                           metavar="A,B,C",
+                           help="comma-separated declaration names to move; "
+                                "repeatable")
+    split_cmd.add_argument("--json", action="store_true",
+                           help="machine-readable report")
+
     grammar = sub.add_parser(
         "grammar",
         help="the revl surface syntax, small enough to keep in a prompt")
@@ -2904,9 +2924,12 @@ def build_parser() -> argparse.ArgumentParser:
     attest_cmd.add_argument(
         "target", metavar="TARGET", nargs="?",
         help="what to attest: a composition (a `.rvl` source, a compiled IR, "
-             "or an `audit --json` document). With --verify, the attestation "
-             "JSON to check instead. With --anchor, optional: when given, its "
-             "canonical composition hash is added under the name 'composition'")
+             "or an `audit --json` document), or a `.revlbundle` directory, "
+             "which is signed as a bundle and gets its `attestation.json` "
+             "written for `revl deploy --bundle` (issue #3852). With "
+             "--verify, the attestation JSON to check instead. With "
+             "--anchor, optional: when given, its canonical composition hash "
+             "is added under the name 'composition'")
     attest_cmd.add_argument(
         "--verify", action="store_true",
         help="verify mode: TARGET is an attestation JSON — check its signature "
@@ -3174,6 +3197,12 @@ def build_parser() -> argparse.ArgumentParser:
                             help="the deploy/placement map (TOML or JSON): "
                                  "[processes.<p>] with an optional "
                                  "[processes.<p>.deploy] table per process")
+    deploy_cmd.add_argument(
+        "sources", nargs="*", metavar="SOURCE",
+        help="optional .rvl sources compiled for the admission check: with "
+             "--dry-run and no --bundle, the map's component names are resolved "
+             "against them, so an unknown name is refused at plan time "
+             "(issue #3857)")
     deploy_cmd.add_argument(
         "--dry-run", action="store_true",
         help="run the admission plan and stop before any COMMIT (design §1.1): "

@@ -520,7 +520,8 @@ def _run_py(ir: dict, verbose: bool, report: "str | None",
     if not entries and not fault_entries and not roundtrip_entries and not prop_entries:
         if report is not None:
             print(_render_report([], report, collected=len(collected_tests(ir)), ran=0))
-        return ("pass", _passed(0) + "; no tests emitted by the backend")
+        return ("pass", _passed(0) + "; no tests emitted by the backend"
+                f"; {len(collected_tests(ir))} collected")
 
     failures = 0
     results = []  # per-test {"name", "status", "duration_ms"} for --report
@@ -626,8 +627,11 @@ def _run_py(ir: dict, verbose: bool, report: "str | None",
                              function_specs=function_specs or None,
                              collected=len(collected_tests(ir)),
                              ran=ran_total))
+    # issue #3508: the summary states how many tests were collected beside how
+    # many ran, so a runner without `--report json` has the same liveness check
     summary[0] = (f"{ran_total - failures} of {ran_total} test(s) passed"
                   if failures else _passed(ran_total))
+    summary.append(f"{len(collected_tests(ir))} collected")
     if failures:
         return ("fail", "; ".join(summary))
     return ("pass", "; ".join(summary))
@@ -896,8 +900,13 @@ def run_ts(ir: dict) -> tuple[str, str]:
         return ("fail", str(error))
     note = _fault_note(ir, "ts")
     try:
-        source = _emitter("typescript").emit(_without_fault_tests(ir),
-                                             runtime_import="../../runtime.ts")
+        # issue #3454: the test tier tolerates an extern with no `@ts` body
+        # that no selected test reaches — the py tier runs the same selection
+        # — so the emitter stubs those instead of refusing the whole module;
+        # an extern a selected test DOES reach still refuses at emit time.
+        source = _emitter("typescript").emit(
+            _without_fault_tests(ir), runtime_import="../../runtime.ts",
+            tolerate_unreached_externs=True)
     except Exception as error:  # noqa: BLE001 — an emit refusal is a tier failure
         return ("fail", f"emitter refused: {error}")
     generated = BACKENDS / "typescript" / "tests" / "generated"

@@ -103,6 +103,15 @@ fn helper() -> Int { ... }                        // default: module-private
   renamed apart. Importing two same-named `pub` declarations into ONE file is a
   genuine clash and is refused with a `duplicate function` diagnostic naming
   both modules; so is one document whose two root files each declare the name.
+- **A name in a `use` list can be aliased (issue #3455):**
+  `use "./http.rvl" { Header as HttpHeader }` binds http.rvl's `Header` under
+  the local name `HttpHeader`, so two modules that both export `Header` can be
+  imported together when at least one of them is aliased:
+  `use "./a.rvl" { Header }` and `use "./b.rvl" { Header as BHeader }` give the
+  file both `Header` (a.rvl's) and `BHeader` (b.rvl's). Without the alias the
+  duplicate refusal above stays. An alias must be unique within its `use` list,
+  and a service import cannot be aliased (a service is referred to by its
+  interface name).
 - **Another module's non-`pub` declarations are not reachable by bare name
   either (issue #3004).** A `fn`, `test` or `prop test` body, or a component,
   that names a non-`pub` `fn` or `extern` of a `use`d module unqualified is
@@ -364,6 +373,32 @@ which case `try_0` holds. The locals are fresh: `try_<k>` skips any `k` whose
 names the fn already spells, so the desugar never reads or shadows an author's
 binding.
 
+### 3.7 `decode` and `encode`: JSON in and out of a declared type (issue #3611)
+
+`decode T from e` checks an `Any` (a parsed JSON document) against the
+declared type `T` and returns `Result[T, DecodeError]`; `encode e` turns a
+value of a declared type back into the `Any` that `json_stringify` writes.
+Both are keyword forms, like `spawn`; `decode` and `encode` stay ordinary
+names everywhere else (`decode(x)`, `encode.f`).
+
+```revl
+// `DecodeError` comes from stdlib/json.rvl via `use`
+type DecodeError = { path: Str, expected: Str, found: Str }
+
+type Point = { x: Int, y: Int, label: Opt[Str] }
+
+fn read(doc: Any) -> Result[Point, DecodeError] {
+  return decode Point from doc
+}
+
+fn write(p: Point) -> Any {
+  return encode p
+}
+```
+
+The JSON shape, the `DecodeError` fields and what is refused are in
+docs/stdlib-json.md.
+
 ## 4. Components and effects (unchanged core, new block forms)
 
 Stratum 3 is revl 1.x, deliberately untouched. These keywords are the
@@ -409,6 +444,18 @@ let conn = effect {
   The block body is stratum-1 pure code plus the final acquisition; `undo`
   is unchanged. G5 still holds by construction: `undo` has no statement
   position.
+
+- **A written type on an acquisition binding** must name what the
+  acquisition makes, and changes nothing else: `let store: Map = effect
+  Map.new() undo store.drop()` lowers exactly as the line without `: Map`.
+  The type to write is the host family (`Map`, `Pool`, `Job`, `Stream`), the
+  component a `spawn` instantiates (`let w: Worker = effect spawn Worker
+  with { } undo w.dispose()`), or the type any other acquisition returns. A
+  `subscribe` binding is a `Stream[T, Active]`: write `Stream`, or the full
+  type when the stream is a required `Stream[T]` read directly or through
+  `filter`/`take` (`let sub: Stream[Order, Active] = subscribe orders.take(10)
+  undo sub.close()`). Anything else is refused with `EFFECT_ANNOTATION`; so is
+  `Map[Str, Int]` on `Map.new()`, because a host map carries no element types.
 
 - **`fail` statement** for deliberate L-Raise from an activation body:
   `if (config.replicas < 1) fail "at least one replica required"`, lowering
@@ -1291,8 +1338,9 @@ stdlib/http.rvl's `Method` variant, so the derived route table and the typed
 the grammar one production and no new keyword outside that position. The compiler
 resolves it to a bind table (path scalars by name, a `Bearer` header credential,
 a `Request` escape hatch, query parameters on safe verbs, one record body on
-unsafe verbs) and a return classification (`T`, `Result[T, ApiError]`, or a
-handler-owned `Response`), refusing anything ambiguous while naming the operation
+unsafe verbs) and a return classification (`T`, `Result[T, ApiError]`, a
+handler-owned `Response`, or a `RawResponse` whose `Bytes` body is written
+under the handler's own content type, issue #3540), refusing anything ambiguous while naming the operation
 and the parameter. A `route get` or `route head` on an operation whose reach is
 an emission is refused too (issue #3186): a browser sends no `Origin` on the
 cross-site GET a page can fire at any address, so a state-changing route must use

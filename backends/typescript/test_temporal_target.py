@@ -96,6 +96,68 @@ def test_mappable_component_emits_temporal_workflow_golden():
     assert "export interface RevlActivities {" in got
 
 
+# ------------------------------------------- shared operator semantics (#3874)
+
+# One workflow body exercising every operator the old sink got wrong: an Int
+# `+` one past 2^63 (must trap, not grow a 65-bit BigInt), unary `-` on an Int
+# (same bound at Int.MIN), `==`/`!=` (were refused) and `/` (was refused; true
+# division yielding Float). Every name starts with `zq` so the reserved-name
+# probes above stay unaffected.
+_ARITH_SRC = (
+    "service ZqPay { emission fn zqCharge(zqCard: Str, zqTotal: Int) -> Str\n"
+    "                emission fn zqRefund(zqCard: Str, zqTotal: Int) -> Str }\n"
+    "extern pure fn zqKeep(zqB: Bool) = @ts { return }\n"
+    "extern pure fn zqDrop(zqN: Float) = @ts { return }\n"
+    "extern pure fn zqNeg(zqN: Int) = @ts { return }\n"
+    "component ZqArith requires zqPay: ZqPay {\n"
+    "  config { zqCount: Int = 2 }\n"
+    '  emit zqPay.zqCharge("visa", 9223372036854775807 + 1)'
+    ' compensate zqPay.zqRefund("visa", 1)\n'
+    "  effect zqNeg(-config.zqCount) undo zqNeg(0)\n"
+    "  effect zqKeep(config.zqCount == 3) undo zqKeep(true)\n"
+    "  effect zqKeep(config.zqCount != 3) undo zqKeep(false)\n"
+    "  effect zqDrop(config.zqCount / 2) undo zqDrop(0.0)\n"
+    "}\n"
+)
+
+
+def test_int_overflow_in_workflow_body_traps_like_main_typescript_tier():
+    """Issue #3874: a `bin` in a workflow body renders through the cordis
+    tier's own `_binop`, so an Int `+ - *` (and unary `-`) past 2^63 is wrapped
+    in `revlI64` — the same RangeError('revl: Int overflow') fault the main
+    typescript tier gives — instead of the bare BigInt operator, and the helper
+    ships in the emitted module."""
+    ir = compile_source(_ARITH_SRC, "zq_arith.revl")
+    temporal = EMIT.emit(ir, target="temporal")
+    main = EMIT.emit(ir)
+    # the Int `+` one past Int.MAX lowers identically on both targets
+    assert "revlI64(9223372036854775807n + 1n)" in temporal
+    assert "revlI64(9223372036854775807n + 1n)" in main
+    # unary minus on an Int re-imposes the same bound on both targets
+    assert "await zqNeg(revlI64(-input.zqCount))" in temporal
+    assert "zqNeg(revlI64(-config.zqCount))" in main
+    # the trap itself is the module's own revlI64, with every tier's text
+    assert "function revlI64(v: bigint): bigint {" in temporal
+    assert "throw new RangeError('revl: Int overflow')" in temporal
+
+
+def test_eq_ne_and_div_admitted_on_temporal_target():
+    """Issue #3874: `==`, `!=` and `/` on Int are no longer refused under
+    --target temporal; they lower through the same `_binop` as the main tier
+    (`revlEq`, negated `revlEq`, true division through `Number(...)`), with
+    only the operand shapes differing (`input.<field>` for a config read)."""
+    ir = compile_source(_ARITH_SRC, "zq_arith.revl")
+    temporal = EMIT.emit(ir, target="temporal")
+    main = EMIT.emit(ir)
+    assert "await zqKeep(revlEq(input.zqCount, 3n))" in temporal
+    assert "revlEq(config.zqCount, 3n)" in main
+    assert "await zqKeep((!revlEq(input.zqCount, 3n)))" in temporal
+    assert "(!revlEq(config.zqCount, 3n))" in main
+    assert "await zqDrop((Number(input.zqCount) / 2))" in temporal
+    assert "(Number(config.zqCount) / 2)" in main
+    assert "function revlEq(a: unknown, b: unknown): boolean {" in temporal
+
+
 # --------------------------------------------------------------- write-ahead (CRITICAL 1)
 
 def test_compensation_registered_write_ahead_before_forward_await():
@@ -418,11 +480,15 @@ def test_renamed_binding_is_read_by_its_declared_spelling_in_the_undo(name):
 # global it does not read is not shadowed by anything.
 _JS_GLOBALS_AT_MODULE_SCOPE = [
     "Date", "String", "Set", "Promise", "Object", "Array",
+    # read by the shared binary-operator helpers (issue #3874): `Map` in
+    # `revlEq`, `BigInt`/`RangeError` in `revlI64`, `Math` in `revlStrCmp`,
+    # `Number` in a true-division operand.
+    "Map", "BigInt", "RangeError", "Math", "Number",
 ]
 
 # Host globals the emitted workflow module never reads: an activity or a
 # component may take these spellings on this target, as on the main TS target.
-_JS_GLOBALS_THE_MODULE_NEVER_READS = ["fetch", "console", "setTimeout", "Map"]
+_JS_GLOBALS_THE_MODULE_NEVER_READS = ["fetch", "console", "setTimeout"]
 
 
 @pytest.mark.parametrize("name", _JS_GLOBALS_AT_MODULE_SCOPE)
@@ -665,8 +731,29 @@ def _brace_span(code: str, start: int) -> tuple[int, int]:
     raise AssertionError("unbalanced braces in the emitted module")
 
 
+def _split_top_level_commas(declarators: str) -> list:
+    """Split a `const` declarator list on its top-level commas, so
+    `const A = f(a), B = g(b)` yields both `A` and `B` (commas inside
+    brackets/parens stay inside their declarator)."""
+    parts, depth, start = [], 0, 0
+    for i, ch in enumerate(declarators):
+        depth += {"(": 1, "[": 1, "{": 1, ")": -1, "]": -1, "}": -1}.get(ch, 0)
+        if ch == "," and depth == 0:
+            parts.append(declarators[start:i])
+            start = i + 1
+    parts.append(declarators[start:])
+    return parts
+
+
 def _declared_in(text: str) -> set:
     names = set(re.findall(rf"\b(?:const|let|var)\s+({_TS_IDENT})", text))
+    # comma-separated declarators of one const/let/var statement (the shared
+    # helpers spell `const A = ..., B = ...` inside their sealed function body)
+    for m in re.finditer(r"\b(?:const|let|var)\s+([^\n;]+)", text):
+        for part in _split_top_level_commas(m.group(1)):
+            dm = re.match(rf"\s*({_TS_IDENT})", part)
+            if dm:
+                names.add(dm.group(1))
     names |= set(re.findall(rf"\bcatch\s*\(\s*({_TS_IDENT})", text))
     params = (re.findall(rf"\bfunction\s+{_TS_IDENT}\s*\(([^()]*)\)", text)
               + re.findall(r"\(([^()]*)\)\s*=>", text))

@@ -143,6 +143,13 @@
 //        whatever provider store the host happens to offer, with no qualifier
 //        surviving the store boundary. It landed claiming 14, which
 //        `stdlib/wire.rvl` already held, so it takes the next free number.
+//  18 -> `stdlib/net.rvl` gains the streamed outbound variant (issue #3920):
+//        `NetStreamOptions`, `NetStreamCall`, `NetStreamReply`, `NetStream`,
+//        `NetStreamError`, the `host_request_streamed` crossing, the
+//        `call_*_streamed` builders, `stream_reply_to_result`, `get_streamed`
+//        and `post_json_streamed`. A vendored copy under the old stamp cannot
+//        read a server-sent-events reply as it arrives, so its author is still
+//        writing the request as a host `@py` body.
 pub fn stdlib_version() -> Str {
-  return "17"
+  return "18"
 }
