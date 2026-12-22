@@ -26,6 +26,7 @@ import itertools
 import subprocess
 import sys
 import types
+import unicodedata
 from pathlib import Path
 
 import pytest
@@ -163,9 +164,8 @@ def test_where_and_unknown_backends(twin):
 # ------------------------------------------------ regex-flag letters
 
 def _python_alpha_ranges() -> list[int]:
-    """The non-ASCII code points where `str.isalpha()` holds, as flat
-    inclusive [first, last] pairs: what the reference's `_skip_regex` reads
-    as flag letters after a regex literal."""
+    """The non-ASCII code points where `str.isalpha()` holds under the
+    running Python's Unicode data, as flat inclusive [first, last] pairs."""
     flat: list[int] = []
     start = None
     for code in range(128, sys.maxunicode + 2):
@@ -178,10 +178,28 @@ def _python_alpha_ranges() -> list[int]:
     return flat
 
 
-def test_committed_alpha_table_matches_this_python(twin):
-    assert twin["alpha_ranges"]() == _python_alpha_ranges(), (
-        "selfhost/host_body.rvl alpha_ranges has drifted from this Python's "
-        "str.isalpha(); regenerate the table between its BEGIN/END markers")
+def _pinned_alpha_ranges() -> list[int]:
+    from revl._alpha_u15 import ALPHA_RANGES
+    return [code for pair in ALPHA_RANGES for code in pair]
+
+
+def test_twin_and_reference_read_the_same_letter_table(twin):
+    """Regex-flag letters are pinned to one Unicode 15.0.0 table that the
+    reference (`revl._alpha_u15`) and the twin (`alpha_ranges`) both read,
+    so the verdict does not follow the running Python's Unicode version."""
+    from revl import _alpha_u15
+    assert _alpha_u15.UNICODE_VERSION == "15.0.0"
+    assert twin["alpha_ranges"]() == _pinned_alpha_ranges()
+
+
+@pytest.mark.skipif(unicodedata.unidata_version != "15.0.0",
+                    reason="the pinned letter table is Unicode 15.0.0; this "
+                           f"Python has {unicodedata.unidata_version}")
+def test_pinned_letter_table_is_unicode_15_letters():
+    assert _pinned_alpha_ranges() == _python_alpha_ranges(), (
+        "src/revl/_alpha_u15.py has drifted from Unicode 15.0.0 "
+        "str.isalpha(); regenerate it and the alpha_ranges table in "
+        "selfhost/host_body.rvl")
 
 
 _FLAG_CHARS = ["\u00e9", "\u2460", "\u0301", "\U0001f600", "\u00b2",

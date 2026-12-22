@@ -362,8 +362,8 @@ fn skip_regex(s: Str, n: Int, i: Int) -> Int {
   return -1
 }
 
-// A regex flag is a letter in the reference's sense (Python `str.isalpha`):
-// an ASCII letter, or a non-ASCII code point inside `alpha_ranges`.
+// A regex flag is a letter: an ASCII letter, or a non-ASCII code point
+// inside `alpha_ranges` (the reference's pinned Unicode 15.0.0 table).
 fn flag_char(c: Str) -> Bool {
   if (c.is_alpha()) { return true }
   if (c == "") { return false }
@@ -382,10 +382,10 @@ fn flag_char(c: Str) -> Bool {
   return false
 }
 
-// The non-ASCII code points where Python's `str.isalpha()` is true, as
-// inclusive [first, last] pairs in ascending order. Data generated from the
-// Python the reference runs on; tests/test_selfhost_host_body.py regenerates
-// it and fails when it drifts.
+// The non-ASCII letters of Unicode 15.0.0 (where `str.isalpha()` holds), as
+// inclusive [first, last] pairs in ascending order. Generated data: the same
+// pairs as src/revl/_alpha_u15.py, which the reference reads;
+// tests/test_selfhost_host_body.py checks that the two are identical.
 // BEGIN alpha_ranges
 pub fn alpha_ranges() -> List[Int] {
   return [
