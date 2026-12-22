@@ -263,6 +263,27 @@ For a value `v` with taint `t(v)`, a set of origin labels:
   along the call graph, via inferred per-callable signatures (below). The
   call in an `emit` step's `compensate` slot is checked like the forward
   call: same sinks, same crossing rules, same reach edges (issue #3180);
+- **branch conditions** (implicit flow, issue #3840): a value a branch
+  condition CHOSE carries the taint of what the condition read, whether or
+  not any of that data is in the value. `if (c) { "release" } else { "all" }`
+  has taint `t(c)`, and so does a binding assigned under `if (c)`, a value
+  returned under it, a value returned after a conditional `return` (it is
+  reached only when the condition went the other way; a `try` is such a
+  `return`), a write into a component state world made under it, and
+  everything assigned or returned in a loop whose condition, iterable,
+  `break` or `continue` read it. A binding assigned AFTER a conditional
+  `return` does not take that `return`'s condition: it can leave the body
+  only through a later `return` or a state write, and those take it. So
+  `var a = "x"  if (c) { a = a + "y" }` after an untrusted early return is
+  judged like `let a = if (c) { "xy" } else { "x" }`, on `c` alone. The rule
+  crosses calls through the same signatures as a data flow: a parameter a
+  branch condition reads is in
+  `flows_to_return` when the body returns under that condition, so a helper
+  fn that only returns literals hands its caller a value its untrusted
+  argument chose. Where the choice is written is not a trust boundary. What
+  the rule does not track is whether a statement RUNS: a sink call with clean
+  arguments inside a tainted branch, an emission there, and a `fail` or
+  `assert` there are not refused by it;
 - **boundary returns**: an `Untrusted[T]`-declared return mints its origin
   (landed); Slice D adds derived minting. The qualifier is read wherever it
   sits in a container, so `Result[Untrusted[T], E]` and `Opt[Secret[T]]` mint

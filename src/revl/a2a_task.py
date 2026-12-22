@@ -277,13 +277,11 @@ def push_notify_body() -> str:
             _tok.encode("utf-8") if isinstance(_tok, str) else b"",
             _entry["token"].encode("utf-8")):
         return _reply(401, "a2a push: unknown task or token mismatch")
+    # `Request.body` is the bytes the peer sent (issue #3540)
     _carrier = (_req.get("body") if isinstance(_req, dict)
                 else getattr(_req, "body", None))
-    if isinstance(_carrier, dict):
-        _raw = _carrier.get("$value") if _carrier.get("$kind") == "Text" else None
-    else:
-        _raw = (getattr(_carrier, "value", None)
-                if type(_carrier).__name__ == "Text" else None)
+    _raw = (_carrier.decode("utf-8", "replace")
+            if isinstance(_carrier, bytes) else None)
     if not isinstance(_raw, str) or not _raw.strip():
         return _reply(400, "a2a push: missing or non-text body")
     try:

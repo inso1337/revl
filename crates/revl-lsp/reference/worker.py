@@ -26,6 +26,8 @@ order:
     {"op": "references", "text": ..., "filename": ..., "uri": ..., "line": N,
      "character": N, "includeDeclaration": B}
       -> {"ok": true, "result": [Location, ...]}
+    {"op": "completion", "text": ..., "filename": ..., "line": N, "character": N}
+      -> {"ok": true, "result": [CompletionItem, ...]}
     {"op": "version"}
       -> {"ok": true, "result": {"language": ..., "python": ...}}
 
@@ -63,6 +65,7 @@ import json
 def _dispatch(request: dict):
     from revl.lsp.analysis import (
         compute_code_actions,
+        compute_completions,
         compute_definition,
         compute_diagnostics,
         compute_document_symbols,
@@ -94,6 +97,9 @@ def _dispatch(request: dict):
         position = Position(request.get("line", 0), request.get("character", 0))
         return compute_references(text, request.get("uri"), position,
                                   request.get("includeDeclaration", True), filename)
+    if op == "completion":
+        position = Position(request.get("line", 0), request.get("character", 0))
+        return compute_completions(text, position, filename)
     if op == "version":
         return {"language": _language_version(), "python": sys.version.split()[0]}
     raise ValueError(f"unknown op: {op!r}")

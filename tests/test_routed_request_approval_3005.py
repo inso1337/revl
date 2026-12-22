@@ -2,11 +2,12 @@
 approved (issue #3005).
 
 Routed dispatch binds a `Request` parameter as a record holding NATIVE variant
-cases (`method` as `Method.Get`, `body` as `Empty`). Under an approval policy the
-class-(c) ticket's `argsDigest` canonicalised the argument list with a bare
-`json.dumps`, which raised on the native case, so the face answered 500 and the
-crossing could never be approved. The digest now canonicalises a native value
-through the face's canonical wire encoding (`{"$kind": ..., "$value": ...}`), so
+cases (`method` as `Method.Get`; `body` is `Bytes` since #3540). Under an
+approval policy the class-(c) ticket's `argsDigest` canonicalised the argument
+list with a bare `json.dumps`, which raised on the native case, so the face
+answered 500 and the crossing could never be approved. The digest now
+canonicalises a native value through the face's canonical wire encoding
+(`{"$kind": ..., "$value": ...}`), and a `Bytes` as `{"$bytes": <base64>}`, so
 the routed request gets its 403 ticket and the identical re-issue fires once an
 operator approves it. JSON-able arguments digest byte for byte as before.
 
@@ -246,7 +247,6 @@ def test_the_session_refuses_an_unencodable_argument_as_a_session_error():
 # encode as a constant `{"$kind": "<type>"}` that ignores the value: two
 # different values of the type would digest equal. Each must be refused.
 _BUILTIN_PAIRS = [
-    (b"aaa", b"bbb"),
     (bytearray(b"a"), bytearray(b"b")),
     ({1}, {2}),
     (frozenset({1}), frozenset({2})),
@@ -269,6 +269,27 @@ def test_a_builtin_without_a_canonical_form_is_refused_not_digested(pair):
         # nested inside a case payload or a record, too
         with pytest.raises(UnencodableTicketArgs):
             _args_digest([_req(Get(), Text(value))])
+
+
+def test_a_bytes_value_digests_by_its_content():
+    """A revl `Bytes` is python `bytes`, and a routed `Request.body` is one
+    (issue #3540), so it has a canonical form of its own rather than a
+    refusal: distinct contents digest apart, equal contents alike, and a
+    `Bytes` nested in a record or a case payload digests the same way."""
+    digests = {
+        _args_digest([b""]),
+        _args_digest([b"aaa"]),
+        _args_digest([b"bbb"]),
+        _args_digest([b"\xff\x00"]),
+        _args_digest([_req(Post(), b"aaa")]),
+        _args_digest([_req(Post(), b"bbb")]),
+        _args_digest([Text(b"aaa")]),
+        _args_digest([Text(b"bbb")]),
+        _args_digest(["aaa"]),
+    }
+    assert len(digests) == 9
+    assert _args_digest([_req(Post(), b"aaa")]) == _args_digest(
+        [_req(Post(), b"aaa")])
 
 
 def test_a_native_case_as_a_map_key_is_refused_not_a_crash():

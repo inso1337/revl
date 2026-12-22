@@ -217,6 +217,11 @@ def _classify(e: RevlError) -> str:
     # reference's sentence byte for byte (selfhost/lower.rvl's `fb_dropped`).
     if e.code == "DROPPED_VALUE":
         return e.code
+    # issue #3439: a type written on an acquisition binding that does not name
+    # what the acquisition makes. The gate spells every sentence byte for byte
+    # (`ea_verdict` in selfhost/lower.rvl), so the code is a claim of agreement.
+    if e.code == "EFFECT_ANNOTATION":
+        return e.code
     m = e.message
     # ---- issues #2224, #2275, #2309, #2334: folded names ------------------
     # Two component names, or two service names, that differ only in letter
@@ -8084,6 +8089,33 @@ def test_the_call_and_signature_layer_reaches_a_module_fn_body(admit):
         assert admit(src) == expected, src
 
 
+def test_index_of_takes_an_optional_start_index(admit):
+    """Issue #3512: `indexOf(v, from)` is the one builtin row with an optional
+    trailing argument. The twin admits it on a Str and on a List receiver,
+    refuses a non-Int start index, a Bytes receiver and a third argument, each
+    with the reference's text."""
+    for ok in ('fn f(s: Str, i: Int) -> Int { return s.indexOf(".", i + 1) }\n',
+               "fn f(xs: List[Int], i: Int) -> Int { return xs.indexOf(1, i) }\n",
+               'fn f(s: Str) -> Int { return s.indexOf(".") }\n'):
+        assert _ref(ok) == ("", ""), ok
+        assert admit(ok) == "", ok
+    cases = [
+        ('fn f(s: Str) -> Int { return s.indexOf("a", "b") }\n',
+         "T1|builtin `indexOf` argument expects `Int`, got `Str`"),
+        ("fn f(b: Bytes) -> Int { return b.indexOf(1, 0) }\n",
+         "T1|builtin `indexOf` takes a start index only on a Str or List "
+         "receiver, got `Bytes`"),
+        ('fn f(s: Str) -> Int { return s.indexOf("a", 1, 2) }\n',
+         "TYPE|builtin `indexOf` takes 1 or 2 argument(s), 3 given"),
+        ("fn f(s: Str) -> Int { return s.indexOf() }\n",
+         "TYPE|builtin `indexOf` takes 1 or 2 argument(s), 0 given"),
+    ]
+    for src, expected in cases:
+        ref_tag, ref_msg = _ref(src)
+        assert f"{ref_tag}|{ref_msg}" == expected, f"the probe drifted:\n{src}"
+        assert admit(src) == expected, src
+
+
 def test_a_defaulted_parameter_list_is_marked_sigd_so_its_arity_is_not_counted(admit):
     """A signature carrying a DEFAULT (item 187) builds a `sigd` row and its
     arity window is never counted: a call omitting the default must not be
@@ -9667,6 +9699,153 @@ def test_an_annotated_provide_method_let_is_checked_as_the_reference_checks_it(
 @pytest.mark.parametrize("case", _HANDOFF_MAP_3342,
                          ids=[n for n, _, _ in _HANDOFF_MAP_3342])
 def test_handoff_typed_map_agrees_3342(admit, case):
+    name, src, tag = case
+    assert _ref(src)[0] == tag, f"corpus bug: {name}"
+    _agree(admit, src)
+
+
+# ---------------------------------------------------------------- issue #3439
+#
+# A type written on an acquisition binding is held to what the acquisition
+# makes (`lower._check_effect_annotation`, `ea_verdict` in the gate). Before
+# the change the reference refused every annotation at parse while the gate
+# typed the binding by it: `: Map` was admitted by the gate and refused by the
+# reference, `: Str` drew a gate T1 on `m.drop()`.
+
+def _ea_counter(bind: str) -> str:
+    return ("service Counter { fn value() -> Int }\n"
+            "component Worker provides counter: Counter {\n"
+            f"  {bind}\n"
+            "  provide counter { fn value() -> Int { return 0 } }\n"
+            "}\n")
+
+
+_EA_SPAWN = ("service Task { fn go() -> Int }\n"
+             "service Sup { fn run() -> Int }\n"
+             "component Worker provides task: Task "
+             "{ provide task { fn go() { return 0 } } }\n")
+_EA_SPAWN_ACT = _EA_SPAWN + (
+    "component Supervisor provides sup: Sup {\n"
+    "  let wANN = effect spawn Worker with { } undo w.dispose()\n"
+    "  provide sup { fn run() { return 0 } }\n"
+    "}\n")
+_EA_SPAWN_METHOD = _EA_SPAWN + (
+    "component Supervisor provides sup: Sup {\n"
+    "  provide sup { fn run() { let wANN = effect spawn Worker with { } "
+    "undo w.dispose()\n"
+    "                           return 0 } }\n"
+    "}\n")
+_EA_SUBSCRIBE = (
+    "service Sink { emission fn write(v: Str) -> Int }\n"
+    "component C requires sink: Sink {\n"
+    "  let src = effect Stream.source() undo src.close()\n"
+    "  let subANN = subscribe src undo sub.close()\n"
+    "  every o in sub { emit sink.write(o) }\n"
+    "}\n")
+_EA_SUBSCRIBE_REQ = (
+    "event Ord(key: id) { id: Str, n: Int }\n"
+    "service Sink { emission fn write(v: Str) -> Int }\n"
+    "component C requires feed: Stream[Ord], other: Stream[Ord], sink: Sink {\n"
+    "  let subANN = subscribe HEAD undo sub.close()\n"
+    "  every o in sub { emit sink.write(o.id) }\n"
+    "}\n")
+_EA_CAS = (
+    "service Shelf { fn put(k: Str, v: Str) -> Bool }\n"
+    "component Store provides sh: Shelf {\n"
+    "  let m = effect Map.new() undo m.drop()\n"
+    "  provide sh { fn put(k, v) {\n"
+    "    let okANN = effect m.insert_if_absent(k, v) undo m.remove(k)\n"
+    "    return ok\n"
+    "  } }\n"
+    "}\n")
+
+_EA_EXTERN = (
+    "type Handle = { fd: Int }\n"
+    "extern acquire fn open_h(n: Int) -> Handle undo release_h(result) "
+    "= @py { return {\"fd\": n} }\n"
+    "extern local fn release_h(h: Handle) -> Unit = @py { return None }\n"
+    "service Counter { fn value() -> Int }\n"
+    "component Worker provides counter: Counter {\n"
+    "  let hANN = effect open_h(1) undo release_h(h)\n"
+    "  provide counter { fn value() -> Int { return 0 } }\n"
+    "}\n")
+
+
+_EA_REQ = (
+    "type S = Str\n"
+    "service Kv { fn get(k: Str) -> RET }\n"
+    "service Counter { fn value() -> Int }\n"
+    "component Worker requires kv: Kv provides counter: Counter {\n"
+    "  let rANN = effect kv.get(\"a\") undo kv.get(\"b\")\n"
+    "  provide counter { fn value() -> Int { return 0 } }\n"
+    "}\n")
+
+
+def _ea(template: str, ann: str) -> str:
+    return template.replace("ANN", ann)
+
+
+_EA = "EFFECT_ANNOTATION"
+_EFFECT_ANNOTATION_3439 = [
+    ("map family", _ea_counter("let m: Map = effect Map.new() undo m.drop()"), ""),
+    ("pool family",
+     _ea_counter('let p: Pool = effect Pool.open("db", 4) undo p.close()'), ""),
+    ("wrong family", _ea_counter("let m: Str = effect Map.new() undo m.drop()"), _EA),
+    ("another host family",
+     _ea_counter('let p: Job = effect Pool.open("db", 4) undo p.close()'), _EA),
+    ("type arguments on a host map",
+     _ea_counter("let m: Map[Str, Int] = effect Map.new() undo m.drop()"), _EA),
+    ("the block form",
+     _ea_counter("let m: Str = effect {\n    let n = 1\n    Map.new()\n"
+                 "  } undo m.drop()"), _EA),
+    ("spawn names the component", _ea(_EA_SPAWN_ACT, ": Worker"), ""),
+    ("spawn wrong family", _ea(_EA_SPAWN_ACT, ": Task"), _EA),
+    ("spawn with type arguments", _ea(_EA_SPAWN_ACT, ": Worker[Int]"), _EA),
+    ("method spawn names the component", _ea(_EA_SPAWN_METHOD, ": Worker"), ""),
+    ("method spawn wrong family", _ea(_EA_SPAWN_METHOD, ": Task"), _EA),
+    ("subscription as a stream", _ea(_EA_SUBSCRIBE, ": Stream"), ""),
+    ("subscription as its internal family", _ea(_EA_SUBSCRIBE, ": Subscription"),
+     _EA),
+    ("subscription with an unknown element",
+     _ea(_EA_SUBSCRIBE, ": Stream[Str, Active]"), _EA),
+    ("required stream, its element",
+     _ea(_EA_SUBSCRIBE_REQ, ": Stream[Ord, Active]").replace("HEAD", "feed.take(5)"), ""),
+    ("required stream through filter, its element",
+     _ea(_EA_SUBSCRIBE_REQ, ": Stream[Ord, Active]")
+     .replace("HEAD", "feed.filter(o => o.n > 1)"), ""),
+    ("required stream, written without spaces",
+     _ea(_EA_SUBSCRIBE_REQ, ": Stream[Ord,Active]").replace("HEAD", "feed.take(5)"), ""),
+    ("required stream, another element",
+     _ea(_EA_SUBSCRIBE_REQ, ": Stream[Str, Active]").replace("HEAD", "feed.take(5)"), _EA),
+    ("required stream, no state index",
+     _ea(_EA_SUBSCRIBE_REQ, ": Stream[Ord]").replace("HEAD", "feed.take(5)"), _EA),
+    ("required stream, internal family",
+     _ea(_EA_SUBSCRIBE_REQ, ": Subscription").replace("HEAD", "feed.take(5)"), _EA),
+    ("required stream through map, element unknown",
+     _ea(_EA_SUBSCRIBE_REQ, ": Stream[Ord, Active]").replace("HEAD", "feed.map(o => o.id)"),
+     _EA),
+    ("compare-and-set result", _ea(_EA_CAS, ": Bool"), ""),
+    ("compare-and-set wrong result", _ea(_EA_CAS, ": Int"), _EA),
+    ("an extern's declared return", _ea(_EA_EXTERN, ": Handle"), ""),
+    ("not an extern's declared return", _ea(_EA_EXTERN, ": Str"), _EA),
+    # the reference compares the annotation with its aliases erased
+    ("an alias of an extern's return",
+     "type H = Handle\n" + _ea(_EA_EXTERN, ": H"), ""),
+    ("an alias of a requirement's return",
+     _ea(_EA_REQ, ": S").replace("RET", "Str"), ""),
+    ("a requirement returning an alias",
+     _ea(_EA_REQ, ": Str").replace("RET", "S"), ""),
+    ("a requirement returning an alias, another type",
+     _ea(_EA_REQ, ": Int").replace("RET", "S"), _EA),
+    # the family is the call's head, whatever the verb
+    ("a job started with a verb off its surface",
+     _ea_counter('let j: Job = effect Job.start("x") undo j.run("y")'), ""),
+]
+
+
+@pytest.mark.parametrize("case", _EFFECT_ANNOTATION_3439,
+                         ids=[n for n, _, _ in _EFFECT_ANNOTATION_3439])
+def test_effect_annotation_agrees_3439(admit, case):
     name, src, tag = case
     assert _ref(src)[0] == tag, f"corpus bug: {name}"
     _agree(admit, src)
