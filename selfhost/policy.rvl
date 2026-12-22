@@ -19,19 +19,21 @@
 // would fault on a document of the wrong shape, or would read a token that is
 // not a string, the readers here answer `Err` with a reason: a reach that
 // cannot be read is never an empty reach. They are stricter than the reference
-// in one place, always toward `Err`: a capability or realm list must be a list
-// of strings (the reference also walks a string as its characters and a record
-// as its keys).
+// in two places, always toward `Err`: a capability or realm list must be a
+// list of strings (the reference also walks a string as its characters and a
+// record as its keys), and unknown host values are refused. The evaluation
+// part of the port turns a reader's `Err` into a refusal.
 //
 // Not here yet (later parts of the port): the DSL and JSON parsers, the
 // evaluation that builds violations and their traces, the evidence, register,
-// teardown and approval legs, `explain` and the renderers. `NeverStandingRule`
-// has no `covers` here: it reads a stored capability spelling through
+// teardown and approval legs, `explain` and the renderers.
+// `NeverStandingRule.covers`, `Policy.never_standing_for` and `_cap_token`
+// come with the DSL parser: they read a stored capability spelling through
 // cap_order, which is not ported in this file.
 
 use "../stdlib/value.rvl" {
-  value_kind, value_field, value_keys, value_list, value_str, value_bool,
-  value_int, value_float
+  value_kind, value_is_null, value_field, value_keys, value_list, value_str,
+  value_bool, value_int, value_float
 }
 use "../stdlib/list.rvl" { list_sort, list_contains }
 use "./types.rvl" { int_str }
@@ -496,10 +498,11 @@ pub fn reissue_strength(p: Policy) -> Opt[Str] {
 pub type Reach = { token: Str, via: Str, kind: Str }
 
 // Python truthiness of a document value: `x or {}` takes the default when
-// this is false.
+// this is false. Only a null is absent: unknown host values are truthy, so
+// the shape check that follows refuses them.
 fn truthy(v: Any) -> Bool {
   let k = value_kind(v)
-  if (k == "null") { return false }
+  if (k == "null") { return !value_is_null(v) }
   if (k == "bool") { return value_bool(v) }
   if (k == "str") { return value_str(v) != "" }
   if (k == "int") { return value_int(v) != 0 }

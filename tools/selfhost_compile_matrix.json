@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "digest": "c0f2f0684637ba9c3318452bcc98a68ace6212532f314bc5c2875523bc968330",
+ "digest": "f1613ed9d09bf9042d43b17112b81dd3e09bc99e8c1ac997fe9feb5a4ce68c37",
  "tiers": [
   "python",
   "typescript",
@@ -585,15 +585,15 @@
   "policy.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 90814
+    "bytes": 90831
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 103432
+    "bytes": 103446
    },
    "rust": {
     "kind": "ok",
-    "bytes": 106200
+    "bytes": 106214
    },
    "java": {
     "kind": "refused",

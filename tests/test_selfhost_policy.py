@@ -450,18 +450,36 @@ def test_model_predicates_on_built_rules(sh):
                                 "x", None, require)
         assert sh["unrooted_facets"](_evidence(rule)) == sorted(rule.unrooted_facets()), rule
     blank = ref.Policy()
-    for field in dataclasses.fields(ref.Policy):
-        if field.name == "source":
-            continue
-        value = {bool: True, }.get(type(getattr(blank, field.name)))
-        if value is None:
-            value = () if field.name == "mcp_allow" else 1
-            if isinstance(getattr(blank, field.name), tuple):
-                continue
-        one = dataclasses.replace(blank, **{field.name: value})
-        port = dict(_policy(blank), **{field.name: [] if value == () else value})
-        assert one.is_empty() is False, field.name
-        assert sh["policy_is_empty"](port) is False, field.name
+    alone = {
+        "rules": (ref.Rule("component", "A", True, ("x",)),),
+        "tenants_isolated": True,
+        "mcp_allow": (),
+        "leases_enforced": True,
+        "quarantine_required": True,
+        "approval_rules": (ref.ApprovalRule("x"),),
+        "declassify_rules": (ref.Rule("component", "A", False, ("web",)),),
+        "taint_flow_rules": (ref.TaintFlowRule("web", ("x",)),),
+        "evidence_rules": (ref.EvidenceRule("mcp", "", None, (("gauntlet", "present"),)),),
+        "register_rules": (ref.RegisterRule("x", "keyed"),),
+        "teardown_rules": (ref.TeardownRule("declared"),),
+        "reissue_rules": (ref.ReissueRule("keyed"),),
+        "evidence_root_local": True,
+        "auto_approve_rules": (ref.AutoApproveRule("A", ("x",)),),
+        "approvals_bounded": True,
+        "never_standing_rules": (ref.NeverStandingRule("x"),),
+        "wasm_confined": True,
+        "wasm_fuel": 0,
+        "wasm_memory_bytes": 0,
+        "wasm_wall_seconds": 0.0,
+        "pair_rules": (ref.PairRule("*", "a", "b"),),
+        "composition_pair_rules": (ref.CompositionPairRule("a", "b"),),
+        "only_rules": (ref.OnlyRule("A", ("x",)),),
+    }
+    assert set(alone) == {f.name for f in dataclasses.fields(ref.Policy)} - {"source"}
+    for name, value in alone.items():
+        one = dataclasses.replace(blank, **{name: value})
+        assert one.is_empty() is False, name
+        assert sh["policy_is_empty"](_policy(one)) is False, name
     assert sh["policy_is_empty"](dict(_policy(blank), source="p.policy")) is True
     assert dataclasses.replace(blank, source="p.policy").is_empty() is True
 
@@ -621,7 +639,7 @@ _AUDITS = (
     ("stricter: emission is a record", _stats(capabilities={"a": {"db": 1}})),
     ("stricter: extern capabilities is a string", _stats(externs=[{"name": "e", "capabilities": "db"}])),
     ("stricter: extern capabilities is a record", _stats(externs=[{"name": "e", "capabilities": {"db": 1}}])),
-    ("stricter: externs is a string", _stats(externs="e")),
+    ("externs is a string", _stats(externs="e")),
 )
 
 
@@ -631,8 +649,7 @@ def test_reach_graph_matches_reference_on_built_audits(sh):
         want = _reach_answer(audit, "C")
         got = _port_answer(sh["component_reach"](audit, "C"))
         if label.startswith("stricter: "):
-            assert got == ("refuse", None), label
-            assert want[0] == "ok" or label == "stricter: externs is a string", label
+            assert (got, want[0]) == (("refuse", None), "ok"), label
         else:
             assert got == want, label
         refused += got[0] == "refuse"
@@ -647,6 +664,54 @@ def test_reach_graph_matches_reference_on_built_audits(sh):
 
 def _manifest(*entries) -> dict:
     return {"components": list(entries)}
+
+
+# Every place a reader takes a default for an absent value (`x or {}`), as a
+# document builder: (reader, name, builder).
+_OR_AUDIT = (
+    ("boundary", lambda v: {"boundary": v}),
+    ("entry", lambda v: {"boundary": {"C": v}}),
+    ("capabilities", lambda v: _stats(capabilities=v)),
+    ("externs", lambda v: _stats(externs=v)),
+    ("extern capabilities", lambda v: _stats(externs=[{"name": "e", "capabilities": v}])),
+)
+_OR_MANIFEST = (
+    ("components", lambda v: {"components": v}),
+    ("isolate", lambda v: _manifest({"name": "C", "isolate": v})),
+    ("routes", lambda v: _manifest({"name": "C", "routes": v})),
+    ("route realms", lambda v: _manifest({"name": "C", "routes": {"ops": {"realms": v}}})),
+)
+
+
+def test_only_an_absent_value_takes_the_default(sh):
+    """At each `x or default` of the readers: a false value is absent on both
+    sides, a true value of the wrong kind is refused on both sides, and
+    unknown host values are refused."""
+    def answers(value):
+        out = []
+        for place, build in _OR_AUDIT:
+            doc = build(value)
+            out.append((place, _reach_answer(doc, "C"),
+                        _port_answer(sh["component_reach"](doc, "C"))))
+        for place, build in _OR_MANIFEST:
+            doc = build(value)
+            out.append((place, _realms_answer(doc, "C"),
+                        _port_answer(sh["component_realms"](doc, "C"))))
+        return out
+
+    for value in (None, False, 0, 0.0, "", [], {}):
+        for place, want, got in answers(value):
+            assert want[0] == "ok" and got == want, (place, value)
+    for value in (True, 1, 1.5, float("nan"), float("inf")):
+        for place, want, got in answers(value):
+            assert want == ("refuse", None) and got == want, (place, value)
+    read = 0
+    for value in (frozenset({"db"}), frozenset(), {"db"}, set(), b"db", b"", object()):
+        for place, want, got in answers(value):
+            assert got == ("refuse", None), (place, value)
+            read += want[0] == "ok" and bool(want[1])
+    # the reference does read some of them: a set of names where a list belongs
+    assert read >= 4, read
 
 
 _MANIFESTS = (
