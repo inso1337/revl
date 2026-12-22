@@ -536,6 +536,10 @@ pub fn py_render_builtin(method: Str, target: Str, args: List[Str], recv: Str) -
   if (method == "concat") { return `_revl_concat(${target}, ${args[0]})` }
   // A preamble helper, not a lambda built and applied at every evaluation
   // (item 436 F6): one frame, no function-object allocation.
+  // `indexOf(v, from)` (issue #3512): `from` clamps inside the helper.
+  if (method == "indexOf" && args.length() == 2) {
+    return `_revl_index_from(${target}, ${args[0]}, ${args[1]})`
+  }
   if (method == "indexOf") { return `_revl_index_of(${target}, ${args[0]})` }
   if (method == "split") { return `_revl_split(${target}, ${args[0]})` }
   // `join` builds a text out of the list, `repeat` a longer text out of the
@@ -566,6 +570,12 @@ pub fn py_render_builtin(method: Str, target: Str, args: List[Str], recv: Str) -
   // trim (issue #3361): both ends, over exactly the is_space set; an explicit
   // `strip` argument, never python's wider default set.
   if (method == "trim") { return `(${target}).strip(" \t\n\r")` }
+  // The UTF-8 pair (issue #3540): decode with "replace" as the ts tier's
+  // TextDecoder does; encode through UTF-16 so a lone surrogate is U+FFFD.
+  if (method == "text") { return `(${target}).decode("utf-8", "replace")` }
+  if (method == "bytes") {
+    return `(${target}).encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace").encode("utf-8")`
+  }
   if (method == "set") { return `({**${target}, ${args[0]}: ${args[1]}})` }
   if (method == "lookup") { return `${target}.get(${args[0]})` }
   if (method == "has") { return `(${args[0]} in ${target})` }
@@ -1105,6 +1115,10 @@ pub fn expr_inner(node: Any) -> Str {
   if (kind == "adt") {
     return `${value_str(value_field(node, "case"))}(${commajoin(value_list(value_field(node, "args")))})`
   }
+  // issue #3611: `_codec_call`, its argument text stamped by `emit_py_src`
+  if (kind == "decode" || kind == "encode") {
+    return py_codec_call(kind, expr(value_field(node, "value")), node)
+  }
   if (kind == "maplit") { return "{}" }
   if (kind == "arrow") { return render_arrow(node) }
   if (kind == "match") {
@@ -1136,6 +1150,13 @@ pub fn expr_inner(node: Any) -> Str {
 
 // The implicit Int -> Float coercion marker (docs/arithmetic.md): render the
 // conversion the reference makes visible, then dispatch the un-widened node.
+// issue #3611: `_codec_call`'s text, with the type, table and constructor
+// arguments `emit_py_src` stamped on the node as `__codec__`.
+pub fn py_codec_call(kind: Str, value: Str, node: Any) -> Str {
+  let fn_name = kind == "decode" ? "_revl_decode_value" : "_revl_encode_value"
+  return `${fn_name}(${value}, ${value_str(value_field(node, "__codec__"))})`
+}
+
 pub fn expr(node: Any) -> Str {
   // An awaited call (see `colour`): the reference widens the SETTLED value,
   // so a Float widen on the call wraps the whole `(await ...)`.

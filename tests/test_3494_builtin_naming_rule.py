@@ -130,7 +130,7 @@ def test_last_index_of_names_the_free_function_in_the_first_line():
                  '  assert "a/b/c".lastIndexOf("/") == 3\n}\n')
     assert e.message == ("no builtin method `lastIndexOf` on values; use "
                          "`last_index_of(s, x)` from stdlib/str.rvl")
-    assert (e.hint or "").startswith("the stdlib surface is charAt")
+    assert (e.hint or "").startswith("the stdlib surface is bytes, charAt")
     assert e.plain == ("`lastIndexOf` is not a method here: write "
                        "`last_index_of(s, x)` instead.")
 

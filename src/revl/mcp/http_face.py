@@ -195,12 +195,18 @@ class HttpReply:
     byte-identical to before. The phrase is the one part of the head the handler
     owns, so it is validated like a field value (`_response_refusal`) rather
     than trusted: it is written into the status line, and a CR or LF in it would
-    end that line early."""
+    end that line early.
+
+    `close` marks a reply that refuses a handler's own reply framing before the
+    socket writer sees it (a `RawResponse` naming two content types, #3540): it
+    is written with `Connection: close`, exactly as a refusal `_response_refusal`
+    substitutes is."""
     status: int
     body: bytes
     content_type: str = "application/json"
     headers: tuple = ()
     status_text: str = ""
+    close: bool = False
 
     @classmethod
     def json(cls, status: int, payload) -> "HttpReply":
@@ -865,25 +871,30 @@ class HttpComposedServer:
 
     def _build_request(self, route, match, query, body, headers) -> dict:
         """Construct the typed `Request` escape-hatch value (a record dict). The
-        `method`/`body` variants are rebuilt through the live module's decoder so
-        a handler that `match`es on `req.method` sees native cases."""
+        `method` variant is rebuilt through the live module's decoder so a
+        handler that `match`es on `req.method` sees native cases.
+
+        `body` is the request's bytes exactly as they arrived (issue #3540): it
+        used to be decoded here with U+FFFD replacement, so a binary upload
+        reached the handler with every byte that is not UTF-8 gone. The handler
+        reads text with `req.body.text()`, which does that same decoding where
+        the program asks for it."""
         verb = route.method.capitalize()
-        raw_body = body.decode("utf-8", "replace") if body else ""
-        body_val = ({"$kind": "Text", "$value": raw_body} if raw_body
-                    else {"$kind": "Empty"})
         header_list = [{"name": k, "value": v}
                        for k, v in (headers.items() if headers else [])]
         return {
             "method": self._decode({"$kind": verb}),
             "path": match.string,
             "headers": header_list,
-            "body": self._decode(body_val),
+            "body": bytes(body or b""),
         }
 
     def _encode_return(self, response: dict, value) -> HttpReply:
         kind = response.get("kind")
         if kind == "response":
             return self._encode_response_value(value)
+        if kind == "raw_response":
+            return self._encode_raw_response(value)
         if kind == "result":
             tag = type(value).__name__ if value is not None else None
             if tag == "Err":
@@ -961,6 +972,76 @@ class HttpComposedServer:
         return HttpReply(status, _text_body_bytes(text),
                          "text/plain; charset=utf-8", extra_headers,
                          status_text)
+
+    def _encode_raw_response(self, value) -> HttpReply:
+        """A handler-owned `RawResponse` (stdlib/http.rvl, issue #3540): the body
+        is written byte for byte and the handler's `content-type` header is the
+        reply's content type (`application/octet-stream` when it names none).
+        Unlike a `Response`, whose body kind decides the content type, only the
+        handler knows what these bytes are. The content type is checked like
+        every other handler header before anything is written
+        (`_response_refusal`), and a handler that names two is refused rather
+        than having one of them picked for it. The reply always carries
+        `X-Content-Type-Options: nosniff`, so a browser renders the bytes as the
+        type the handler named and never as one it guessed from the content;
+        the face owns that header, and a handler's own spelling of it is
+        replaced."""
+        fields = _record_fields(value)
+        body = fields.get("body") if isinstance(fields, dict) else None
+        try:
+            status = int(fields.get("status", _OK)) \
+                if isinstance(fields, dict) else None
+        except (TypeError, ValueError):
+            status = None
+        if status is None or not isinstance(body, (bytes, bytearray)):
+            return HttpReply.json(_SERVER_ERROR, {
+                "code": "internal_error",
+                "message": "handler returned a malformed RawResponse"})
+        content_types = []
+        extra = []
+        for h in fields.get("headers") or []:
+            h = _record_fields(h) or {}
+            name = h.get("name")
+            if not name:
+                continue
+            if not isinstance(name, str):
+                extra.append((name, h.get("value")))
+            elif name.lower() == "content-type":
+                content_types.append(h.get("value"))
+            elif name.lower() != _NOSNIFF[0].lower():
+                extra.append((name, h.get("value")))
+        if len(content_types) > 1:
+            refused = HttpReply.json(_SERVER_ERROR, _err(
+                _TWO_CONTENT_TYPES.message, code=_TWO_CONTENT_TYPES.reason))
+            return dataclasses.replace(refused, close=True)
+        content_type = (content_types[0] if content_types
+                        else _RAW_DEFAULT_CONTENT_TYPE)
+        extra.append(_NOSNIFF)
+        return HttpReply(status, bytes(body), content_type, tuple(extra),
+                         fields.get("status_text") or "")
+
+
+def _record_fields(value) -> dict | None:
+    """A record's fields by name, one level deep, whether the tier hands it over
+    as a dict or a `@dataclass`; None for anything else. `_encode_value` is not
+    used for a `RawResponse` because its body is `bytes`, which the canonical
+    JSON encoding does not carry."""
+    if isinstance(value, dict):
+        return value
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return {f.name: getattr(value, f.name)
+                for f in dataclasses.fields(value)}
+    return None
+
+
+#: The content type of a `RawResponse` whose handler named none: bytes the face
+#: knows nothing about (RFC 9110 8.3).
+_RAW_DEFAULT_CONTENT_TYPE = "application/octet-stream"
+
+#: Sent with every `RawResponse`: the browser takes the handler's content type
+#: as given instead of sniffing the bytes for one (a handler answering a user's
+#: upload as `text/plain` must not have it rendered as HTML).
+_NOSNIFF = ("X-Content-Type-Options", "nosniff")
 
 
 def _clean_path(path: str) -> str:
@@ -1165,6 +1246,15 @@ _UNSAFE_RESPONSE_HEADER = _FramingRefusal(
     "the rest of the value write further fields, a body, or a whole second "
     "reply (RFC 9110 5.1, 5.5)")
 
+# A `RawResponse` naming two content types (issue #3540): the face would have
+# to pick one, and which one the client sees is the handler's decision. The
+# code is the header refusal's, since it is a handler header the face will not
+# write.
+_TWO_CONTENT_TYPES = _FramingRefusal(
+    _SERVER_ERROR, "unsafe_response_header",
+    "the handler named more than one content-type for a RawResponse; a reply "
+    "has one content type, and the face does not pick between them")
+
 _INVALID_STATUS = _FramingRefusal(
     _SERVER_ERROR, "invalid_status",
     "the handler chose a status that is not the three digits an HTTP status "
@@ -1274,6 +1364,12 @@ def _response_refusal(reply: HttpReply) -> "_FramingRefusal | None":
         return _INVALID_STATUS
     if not _is_field_value(reply.status_text):
         return _UNSAFE_STATUS_TEXT
+    # A `RawResponse` carries the handler's own content type (issue #3540), so
+    # it goes on the wire verbatim and is checked like any handler header; the
+    # face's own content types pass trivially.
+    if not isinstance(reply.content_type, str) or not reply.content_type \
+            or not _is_field_value(reply.content_type):
+        return _UNSAFE_RESPONSE_HEADER
     for name, value in reply.headers:
         if not name or (isinstance(name, str)
                         and name.lower() == "content-type"):
@@ -1378,6 +1474,7 @@ def _make_handler(server: HttpComposedServer, exposure=None):
                 reply = HttpReply.json(refusal.status, _err(
                     refusal.message, code=refusal.reason))
                 close = True
+            close = close or reply.close
             # `message=None` (not `""`) when the handler expressed no phrase, so
             # the table fallback in `send_response_only` still runs and every
             # reply that is not a routed `Response` keeps its old status line.
