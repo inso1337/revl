@@ -241,6 +241,7 @@ CORPUS = [
     # diverge on silently. Each document below failed against the previous
     # port (a named `<<UNSUPPORTED-...>>` marker, or different bytes with none).
     # A `Map` subscript (#957): `revlMapIndex`, not the List guard `revlIndex`.
+    "../emit_py_corpus/extern_int_boundary.rvl",  # the declared-`Int` range check of an extern result (issue #3441)
     "../emit_py_corpus/maps.rvl",
     # A routed require (item 167) on the v2 path: the verbatim router helper,
     # the `realmLabel` import, the inject gate less the routed key, and the

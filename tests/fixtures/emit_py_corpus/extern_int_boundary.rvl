@@ -1,0 +1,41 @@
+// An extern whose declared return can hold an `Int` is range-checked where it
+// enters (issue #3441): a bare `Int`, a `List`/`Map`/`Opt`, a record (generic
+// and recursive ones included), each by the reference and the self-hosted
+// emitter alike. `plain` holds no `Int`, so it carries no check.
+type Pt = { x: Int, y: Str }
+type Box[T] = { v: T, n: Int }
+type Tree = { kids: List[Tree], w: Int }
+
+extern pure fn host_big() -> Int
+  = @py { return 2 ** 63 }
+  = @ts { return 2n ** 63n }
+
+extern pure fn host_list() -> List[Int]
+  = @py { return [1, 2] }
+  = @ts { return [1n, 2n] }
+
+extern pure fn host_map() -> Map[Str, Int]
+  = @py { return {"a": 1} }
+  = @ts { return new Map([["a", 1n]]) }
+
+extern pure fn host_opt() -> Opt[Int]
+  = @py { return None }
+  = @ts { return undefined }
+
+extern pure fn host_pt() -> Pt
+  = @py { return {"x": 1, "y": "a"} }
+  = @ts { return { x: 1n, y: "a" } }
+
+extern pure fn host_box() -> Box[Int]
+  = @py { return {"v": 1, "n": 2} }
+  = @ts { return { v: 1n, n: 2n } }
+
+extern pure fn host_tree() -> Tree
+  = @py { return {"kids": [], "w": 1} }
+  = @ts { return { kids: [], w: 1n } }
+
+extern pure fn plain() -> Str
+  = @py { return "x" }
+  = @ts { return "x" }
+
+pub fn f() -> Int { return host_big() }

@@ -22,6 +22,8 @@ use "../stdlib/value.rvl" {
   value_keys
 }
 use "./emit_shared.rvl" { is_addsubmul, node_kind, node_op, node_operands }
+use "../stdlib/str.rvl" { trim, last_index_of }
+use "../stdlib/list.rvl" { list_contains }
 
 
 // ------------------------------------------- NAVIGATION GAP CLOSED (item 188)
@@ -1204,3 +1206,231 @@ pub fn is_checked_form(m: Str) -> Bool {
   return m == "checked_add" || m == "checked_sub" || m == "checked_mul"
       || is_checked_div(m)
 }
+
+// ---------------------------------------------------------------- extern Int kit
+// Private copies of emit_py.rvl's `line` and `split_types` for the extern
+// `Int` boundary helpers below (issue #3441), named apart because linked
+// modules cannot share a function name.
+fn int_line(indent: Int, text: Str) -> Str {
+  if (text == "") { return "" }
+  return "    ".repeat(indent).concat(text)
+}
+
+fn int_split_types(inner: Str) -> List[Str] {
+  var parts = []
+  var depth = 0
+  var cur = ""
+  var i = 0
+  let n = inner.length()
+  while (i < n) {
+    let ch = inner.slice(i, i + 1)
+    if (ch == "[" || ch == "(") { depth += 1 }
+    else {
+      if (ch == "]" || ch == ")") { depth -= 1 }
+    }
+    if (ch == "," && depth == 0) {
+      parts = parts.push(trim(cur))
+      cur = ""
+    } else {
+      cur = cur.concat(ch)
+    }
+    i += 1
+  }
+  if (cur != "") { parts = parts.push(trim(cur)) }
+  return parts
+}
+
+// issue #3441: the declared-`Int` check at the extern boundary. The mirror of
+// `_extern_int_shape` and its helpers in backends/python/emit.py; shapes are
+// python source text, "" standing for the reference's None.
+type PyTyParts = { head: Str, args: List[Str] }
+fn py_ty_parts(raw: Str) -> PyTyParts {
+  let name = trim(raw)
+  if (name.indexOf("[") < 0 || name.slice(name.length() - 1, name.length()) != "]") { return { head: name, args: [] } }
+  let bi = name.indexOf("[")
+  let close = last_index_of(name, "]")
+  return { head: name.slice(0, bi), args: int_split_types(name.slice(bi + 1, close)) }
+}
+
+fn int_ident_char(ch: Str) -> Bool {
+  return "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_".indexOf(ch) >= 0
+}
+
+// A record field's declared type with the record's parameters bound to the
+// arguments it was spelled with (every whole identifier token naming one).
+fn int_subst(ftype: Str, params: List[Str], args: List[Str]) -> Str {
+  if (params.length() == 0) { return ftype }
+  var out = ""
+  var tok = ""
+  var i = 0
+  let n = ftype.length()
+  while (i <= n) {
+    var ch = ""
+    if (i < n) { ch = ftype.slice(i, i + 1) }
+    if (ch != "" && int_ident_char(ch)) {
+      tok = tok.concat(ch)
+    } else {
+      if (tok != "") {
+        var bound = tok
+        var j = 0
+        while (j < params.length() && j < args.length()) {
+          if (params[j] == tok) { bound = args[j] }
+          j += 1
+        }
+        out = out.concat(bound)
+        tok = ""
+      }
+      out = out.concat(ch)
+    }
+    i += 1
+  }
+  return out
+}
+
+// `_record_fields`: `key` is the type's own spelling; `names`/`ftypes` are the
+// fields in declaration order with the parameters bound. `ok` is false when
+// `head` is not a record.
+type PyIntRec = { ok: Bool, key: Str, names: List[Str], ftypes: List[Str] }
+fn int_record_fields(head: Str, args: List[Str], types: Any) -> PyIntRec {
+  let none = { ok: false, key: "", names: [], ftypes: [] }
+  let spec = value_field(types, head)
+  if (value_is_null(spec)) { return none }
+  let fields = value_field(spec, "fields")
+  if (value_is_null(fields)) { return none }
+  var params: List[Str] = []
+  for (pn of value_list(value_field(spec, "params"))) { params = params.push(value_str(pn)) }
+  var names: List[Str] = []
+  var ftypes: List[Str] = []
+  for (fname of value_keys(fields)) {
+    names = names.push(fname)
+    ftypes = ftypes.push(int_subst(value_str(value_field(fields, fname)), params, args))
+  }
+  var key = head
+  if (args.length() > 0) { key = `${head}[${args.join(", ")}]` }
+  return { ok: true, key: key, names: names, ftypes: ftypes }
+}
+
+fn int_reaches(raw: Str, types: Any, seen: List[Str]) -> Bool {
+  let parts = py_ty_parts(raw)
+  let head = parts.head
+  if (head == "Int" && parts.args.length() == 0) { return true }
+  if ((head == "Opt" || head == "List" || head == "Map") && parts.args.length() > 0) {
+    for (a of parts.args) {
+      if (int_reaches(a, types, seen)) { return true }
+    }
+    return false
+  }
+  let rec = int_record_fields(head, parts.args, types)
+  if (!rec.ok) { return false }
+  if (list_contains(seen, rec.key)) { return false }
+  let seen2 = seen.push(rec.key)
+  for (ft of rec.ftypes) {
+    if (int_reaches(ft, types, seen2)) { return true }
+  }
+  return false
+}
+
+pub fn int_shape(raw: Str, types: Any) -> Str {
+  if (!int_reaches(raw, types, [])) { return "" }
+  let parts = py_ty_parts(raw)
+  let head = parts.head
+  if (head == "Int") { return "('i',)" }
+  if (head == "Opt") { return int_shape(parts.args[0], types) }
+  if (head == "List") { return `('l', ${int_shape(parts.args[0], types)})` }
+  if (head == "Map") {
+    var ks = int_shape(parts.args[0], types)
+    var vs = int_shape(parts.args[1], types)
+    if (ks == "") { ks = "None" }
+    if (vs == "") { vs = "None" }
+    return `('m', ${ks}, ${vs})`
+  }
+  let rec = int_record_fields(head, parts.args, types)
+  return `('r', ${py_repr(rec.key)})`
+}
+
+pub fn int_record_keys(raw: Str, types: Any, keys: List[Str]) -> List[Str] {
+  if (!int_reaches(raw, types, [])) { return keys }
+  let parts = py_ty_parts(raw)
+  let head = parts.head
+  if (head == "Opt" || head == "List" || head == "Map") {
+    var acc = keys
+    for (a of parts.args) { acc = int_record_keys(a, types, acc) }
+    return acc
+  }
+  let rec = int_record_fields(head, parts.args, types)
+  if (!rec.ok) { return keys }
+  if (list_contains(keys, rec.key)) { return keys }
+  var acc = keys.push(rec.key)
+  for (ft of rec.ftypes) { acc = int_record_keys(ft, types, acc) }
+  return acc
+}
+
+pub fn int_row(key: Str, types: Any) -> Str {
+  let parts = py_ty_parts(key)
+  let rec = int_record_fields(parts.head, parts.args, types)
+  var out = []
+  var i = 0
+  while (i < rec.names.length()) {
+    let shape = int_shape(rec.ftypes[i], types)
+    if (shape != "") { out = out.push(`${py_repr(rec.names[i])}: ${shape}`) }
+    i += 1
+  }
+  return "{".concat(out.join(", ")).concat("}")
+}
+
+// `_extern_int_helpers`: the module-level helpers of the check (#3441).
+pub fn extern_int_helpers(table: Str, sync: Bool, is_async: Bool) -> List[Str] {
+  var o = []
+  o = o.push(`_REVL_EXTERN_INT_RECORDS = ${table}`)
+  o = o.push("")
+  o = o.push("def _revl_extern_int_walk(_name, _v, _s):")
+  o = o.push(int_line(1, "if _v is None:"))
+  o = o.push(int_line(2, "return"))
+  o = o.push(int_line(1, "_k = _s[0]"))
+  o = o.push(int_line(1, "if _k == 'i':"))
+  o = o.push(int_line(2, "if (isinstance(_v, int) and not isinstance(_v, bool)"))
+  o = o.push(int_line(2, "        and not -(2 ** 63) <= _v <= 2 ** 63 - 1):"))
+  o = o.push(int_line(3, "raise OverflowError("))
+  o = o.push(int_line(4, "'revl: extern `' + _name + '` returned an Int outside the '"))
+  o = o.push(int_line(4, "'64-bit range')"))
+  o = o.push(int_line(1, "elif _k == 'l':"))
+  o = o.push(int_line(2, "if isinstance(_v, (list, tuple)):"))
+  o = o.push(int_line(3, "for _e in _v:"))
+  o = o.push(int_line(4, "_revl_extern_int_walk(_name, _e, _s[1])"))
+  o = o.push(int_line(1, "elif _k == 'm':"))
+  o = o.push(int_line(2, "if isinstance(_v, dict):"))
+  o = o.push(int_line(3, "for _key, _e in _v.items():"))
+  o = o.push(int_line(4, "if _s[1] is not None:"))
+  o = o.push(int_line(5, "_revl_extern_int_walk(_name, _key, _s[1])"))
+  o = o.push(int_line(4, "if _s[2] is not None:"))
+  o = o.push(int_line(5, "_revl_extern_int_walk(_name, _e, _s[2])"))
+  o = o.push(int_line(1, "else:"))
+  o = o.push(int_line(2, "for _f, _fs in _REVL_EXTERN_INT_RECORDS[_s[1]].items():"))
+  o = o.push(int_line(3, "if isinstance(_v, dict):"))
+  o = o.push(int_line(4, "_e = _v.get(_f)"))
+  o = o.push(int_line(3, "else:"))
+  o = o.push(int_line(4, "_e = getattr(_v, _f, None)"))
+  o = o.push(int_line(3, "_revl_extern_int_walk(_name, _e, _fs)"))
+  o = o.push("")
+  if (sync) { o = o.concat(extern_int_decorator("_revl_extern_int", "def", "")) }
+  if (is_async) { o = o.concat(extern_int_decorator("_revl_extern_int_async", "async def", "await ")) }
+  return o
+}
+
+fn extern_int_decorator(deco: Str, kw: Str, aw: Str) -> List[Str] {
+  var o = []
+  o = o.push(`def ${deco}(_name, _s):`)
+  o = o.push(int_line(1, "def _wrap(_fn):"))
+  o = o.push(int_line(2, `${kw} _checked(*_a, **_k):`))
+  o = o.push(int_line(3, `_v = ${aw}_fn(*_a, **_k)`))
+  o = o.push(int_line(3, "_revl_extern_int_walk(_name, _v, _s)"))
+  o = o.push(int_line(3, "return _v"))
+  o = o.push(int_line(2, "_checked.__name__ = _fn.__name__"))
+  o = o.push(int_line(2, "_checked.__qualname__ = _fn.__qualname__"))
+  o = o.push(int_line(2, "_checked.__doc__ = _fn.__doc__"))
+  o = o.push(int_line(2, "return _checked"))
+  o = o.push(int_line(1, "return _wrap"))
+  o = o.push("")
+  return o
+}
+

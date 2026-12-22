@@ -76,18 +76,18 @@ def test_an_int_declared_extern_body_is_coerced_on_the_way_out():
     assert "export function day_number_now(): bigint {" in out
     # ... and now it is one. The body keeps its shape and its own return.
     assert ("export function day_number_now(): bigint {\n"
-            "  return revlToBigInt((() => {\n"
+            "  return revlExternInts(\"day_number_now\", revlToBigInt((() => {\n"
             "    const now = new globalThis.Date(0)\n") in out
     assert ("    return Math.floor(globalThis.Date.UTC(\n"
             "      now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())"
             " / 86400000)\n"
-            "  })())\n"
+            "  })()))\n"
             "}") in out
     # the same for the above-2^53 body, whose literal is a JS `number`
     assert ("export function big_day_number(): bigint {\n"
-            "  return revlToBigInt((() => {\n"
+            "  return revlExternInts(\"big_day_number\", revlToBigInt((() => {\n"
             "    return 9007199254740994\n"
-            "  })())\n"
+            "  })()))\n"
             "}") in out
 
 

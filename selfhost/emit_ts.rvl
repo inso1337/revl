@@ -199,7 +199,7 @@ fn ts_codec_doc(ir: Any) -> Any {
 use "./emit_ts_core.rvl" {
   ACx, StmtOut, asi_safe, async_op_key, compensated_extern_index,
   emit_compensated, empty_list_types, extern_is_computer_use,
-  extern_needs_int_coercion, fn_type_arrow_index, ident, ind, ir_nodes,
+  extern_checks_int, extern_needs_int_coercion, fn_type_arrow_index, ident, ind, ir_nodes,
   is_js_global, is_js_reserved, literal_of, local_ident, mangle, mangle_module,
   member, method_body, module_reserved, node_method, prop_key, py_strip,
   register_compensation, render_lit, revl_helpers, split_type_args, ts_bin_op,
@@ -674,7 +674,7 @@ fn ref_runtime_lines() -> List[Str] {
 // loads through `createRequire` and refuses, at first call, a resolved symbol
 // that is an async function; async loads through a dynamic `import()`. A
 // declared `Secret[T]` return is marked where the value enters (item 421 F6).
-fn ref_thunk(ext: Any, name: Str, params: Str, arg_list: Str, returns: Str, ref: Any) -> List[Str] {
+fn ref_thunk(ext: Any, name: Str, params: Str, arg_list: Str, returns: Str, ref: Any, int_check: Bool) -> List[Str] {
   let rel = value_str(value_field(ref, "path"))
   let symbol = ident(value_str(value_field(ref, "symbol")))
   let where = rel.concat("#").concat(symbol)
@@ -682,6 +682,14 @@ fn ref_thunk(ext: Any, name: Str, params: Str, arg_list: Str, returns: Str, ref:
   if (value_str(value_field(ref, "root")) == "stdlib") { path_fn = "_revl_ref_path_stdlib" }
   var call = `_f(${arg_list})`
   if (value_bool(value_field(ext, "secret_return"))) { call = `host.secretResult(${call})` }
+  // issue #3441: the declared `Int`s of the result are range-checked, naming the
+  // extern, on the way out (after an async result is awaited).
+  var check_open = ""
+  var check_close = ""
+  if (int_check) {
+    check_open = `revlExternInts(${ts_json_dumps(name)}, `
+    check_close = ")"
+  }
   let not_fn = ts_json_dumps("revl extern `".concat(name).concat("`: ").concat(where).concat(" is not a function"))
   var out = []
   if (value_bool(value_field(ext, "async"))) {
@@ -693,7 +701,7 @@ fn ref_thunk(ext: Any, name: Str, params: Str, arg_list: Str, returns: Str, ref:
     out = out.push(`    if (typeof _f !== 'function') throw new Error(${not_fn})`)
     out = out.push(`    _REVL_REFS.set(${ts_json_dumps(name)}, _f)`)
     out = out.push("  }")
-    out = out.push(`  return await ${call}`)
+    out = out.push(`  return ${check_open}await ${call}${check_close}`)
     out = out.push("}")
   } else {
     let colour = ts_json_dumps("revl extern `".concat(name).concat("` is declared sync but ").concat(where).concat(" is an async function; declare the extern async or ref a sync symbol"))
@@ -707,7 +715,7 @@ fn ref_thunk(ext: Any, name: Str, params: Str, arg_list: Str, returns: Str, ref:
     out = out.push(`      throw new Error(${colour})`)
     out = out.push(`    _REVL_REFS.set(${ts_json_dumps(name)}, _f)`)
     out = out.push("  }")
-    out = out.push(`  return ${call}`)
+    out = out.push(`  return ${check_open}${call}${check_close}`)
     out = out.push("}")
   }
   out = out.push("")
@@ -835,21 +843,30 @@ fn ui_crossing_wrapper(ext: Any, name: Str, impl: Str, params: Str, arg_list: St
 // on the async extern path, where the body may `await`; the `await` that
 // follows resolves it before the coercion.
 // Mirrors `_ts_extern_body_lines` in backends/typescript/emit.py.
-fn extern_body_lines(body: Str, coerce_int: Bool, is_async: Bool) -> List[Str] {
+fn extern_body_lines(body: Str, coerce_int: Bool, is_async: Bool, int_check: Str) -> List[Str] {
   var out = []
   let lines = py_splitlines(body)
-  if (!coerce_int) {
+  if (!coerce_int && int_check == "") {
     for (line of lines) { out = out.push("  ".concat(line)) }
     return out
   }
-  var head = "  return revlToBigInt("
+  // issue #3441: `int_check` names the extern whose result is range-checked on
+  // the way out, outside the #2147 coercion when there is one.
+  var head = "  return "
+  var close = "  })()"
+  if (int_check != "") { head = head.concat("revlExternInts(").concat(ts_json_dumps(int_check)).concat(", ") }
+  if (coerce_int) {
+    head = head.concat("revlToBigInt(")
+    close = close.concat(")")
+  }
+  if (int_check != "") { close = close.concat(")") }
   if (is_async) { head = head.concat("await ") }
   head = head.concat("(")
   if (is_async) { head = head.concat("async ") }
   head = head.concat("() => {")
   out = out.push(head)
   for (line of lines) { out = out.push("    ".concat(line)) }
-  out = out.push("  })())")
+  out = out.push(close)
   return out
 }
 
@@ -859,7 +876,7 @@ fn extern_body_lines(body: Str, coerce_int: Bool, is_async: Bool) -> List[Str] {
 // `await`, and every admitted call site awaits it (see `render_call`). A missing
 // `@ts` body is refused, matching the reference; VARIANT/non-ts externs are not
 // in the covered corpus.
-fn emit_externs(externs: List[Any], ui_externs: List[Str], module: Map[Str, Str]) -> List[Str] {
+fn emit_externs(externs: List[Any], ui_externs: List[Str], module: Map[Str, Str], types: Any) -> List[Str] {
   var out = []
   // item 378 Stage 5: the plug-time config seam, once, before the externs,
   // when any extern carries a config schema (byte-identical when none do).
@@ -902,6 +919,10 @@ fn emit_externs(externs: List[Any], ui_externs: List[Str], module: Map[Str, Str]
     // `extern_needs_int_coercion`). False for every extern whose declared
     // return is not `Int`, so those modules stay byte-identical.
     let coerce_int = extern_needs_int_coercion(ext)
+    // issue #3441: whether the result's `Int`s are range-checked, naming this
+    // extern ("" when not).
+    var int_check = ""
+    if (extern_checks_int(ext, types)) { int_check = value_str(value_field(ext, "name")) }
     // issue #1369: a computer-use extern's EXPORTED name is its `uiCrossing`
     // wrapper; everything below renders the implementation that wrapper wraps,
     // and that implementation is not exported (the wrapper is).
@@ -921,7 +942,7 @@ fn emit_externs(externs: List[Any], ui_externs: List[Str], module: Map[Str, Str]
     // emits a lazy import thunk that resolves the ref'd module at CALL time.
     let ts_ref = value_field(value_field(ext, "refs"), "ts")
     if (!value_is_null(ts_ref) && !value_has(bodies, "ts")) {
-      out = out.concat(ref_thunk(ext, name, params, arg_list, returns, ts_ref))
+      out = out.concat(ref_thunk(ext, name, params, arg_list, returns, ts_ref, extern_checks_int(ext, types)))
       continue
     }
     if (!value_has(bodies, "ts")) {
@@ -960,7 +981,7 @@ fn emit_externs(externs: List[Any], ui_externs: List[Str], module: Map[Str, Str]
       if (body == "") {
         out = out.push("  // (empty @ts body)")
       } else {
-        for (line of extern_body_lines(body, coerce_int, value_bool(value_field(ext, "async")))) {
+        for (line of extern_body_lines(body, coerce_int, value_bool(value_field(ext, "async")), int_check)) {
           out = out.push(line)
         }
       }
@@ -2501,7 +2522,7 @@ pub fn emit_ts_src(source_ir: Any) -> Str {
   }
   // Externs emit before functions (mirroring `_emit_v3`) so a colored fn's
   // awaited callee is already declared above it.
-  if (externs.length() > 0) { out = out.concat(emit_externs(externs, ui_extern_names(externs), module)) }
+  if (externs.length() > 0) { out = out.concat(emit_externs(externs, ui_extern_names(externs), module, types)) }
   if (functions.length() > 0) { out = out.concat(emit_functions(functions, async_names, module)) }
   // The in-file test section: plain tests, then lifecycle drivers. A `fault
   // test` keeps its named marker (issue #1123).

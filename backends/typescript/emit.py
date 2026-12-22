@@ -4651,6 +4651,88 @@ _REVL_TO_BIGINT_HELPER = """function revlToBigInt(v: unknown): bigint {
   return v as bigint // not an integer: leave it for the caller to refuse loudly
 }"""
 
+# issue #3441: the declared return type of an extern is the contract at the host
+# boundary, and `Int` is 64-bit. A `bigint` has no width, so a host body can hand
+# back `2n ** 255n` and nothing refuses it where it enters. A `bigint` is only
+# ever an `Int` on this tier (`Float`/`Int32` are `number`), so the walk needs no
+# declared shape: it checks every `bigint` in what came back, through arrays,
+# `Map`s and plain objects (a record). The error names the extern.
+_REVL_EXTERN_INTS_HELPER = """function revlExternInts<T>(name: string, v: T): T {
+  const seen = new Set<unknown>()
+  const walk = (x: unknown): void => {
+    if (typeof x === 'bigint') {
+      if (BigInt.asIntN(64, x) !== x) {
+        throw new RangeError('revl: extern `' + name + '` returned an Int outside the 64-bit range')
+      }
+    } else if (typeof x === 'object' && x !== null && !seen.has(x)) {
+      seen.add(x)
+      if (Array.isArray(x)) {
+        for (const e of x) walk(e)
+      } else if (x instanceof Map) {
+        for (const [k, e] of x) { walk(k); walk(e) }
+      } else {
+        const proto = Object.getPrototypeOf(x)
+        if (proto === Object.prototype || proto === null) {
+          for (const e of Object.values(x)) walk(e)
+        }
+      }
+    }
+  }
+  walk(v)
+  return v
+}"""
+
+
+def _ts_type_reaches_int(type_name: object, types: dict, _seen: "set | None" = None) -> bool:
+    """Whether a value of this declared type can hold an `Int` the extern
+    boundary walk reaches: `Int` itself, through `Opt`/`List`/`Map` and through
+    the fields of a record (a variant or `Result` payload is not walked)."""
+    if not isinstance(type_name, str):
+        return False
+    name = type_name.strip()
+    if "[" in name and name.endswith("]"):
+        head = name[: name.index("[")]
+        args = _split_v3_types(name[name.index("[") + 1: name.rindex("]")])
+    else:
+        head, args = name, []
+    if head == "Int" and not args:
+        return True
+    if head in ("Opt", "List", "Map") and args:
+        return any(_ts_type_reaches_int(a, types, _seen) for a in args)
+    spec = types.get(head) if head else None
+    fields = spec.get("fields") if isinstance(spec, dict) else None
+    if not isinstance(fields, dict):
+        return False
+    params = [p if isinstance(p, str) else (p or {}).get("name")
+              for p in (spec.get("params") or [])]
+    bound = {k: v for k, v in zip(params, args) if isinstance(k, str)}
+    seen = _seen if _seen is not None else set()
+    key = head if not args else f"{head}[{', '.join(args)}]"
+    if key in seen:
+        return False
+    seen.add(key)
+    for ftype in fields.values():
+        if isinstance(ftype, str) and bound:
+            ftype = re.sub(r"[A-Za-z0-9_]+", lambda m: bound.get(m.group(0), m.group(0)), ftype)
+        if _ts_type_reaches_int(ftype, types, seen):
+            return True
+    return False
+
+
+def _ts_extern_checks_int(ext: dict, types: dict) -> bool:
+    """Does this extern's result go through the `Int` boundary check (#3441)?
+    One predicate, shared by the wrapper and by the helper's emission gate, so
+    the two cannot disagree (an unused helper is a `noUnusedLocals` error)."""
+    bodies = ext.get("bodies") or {}
+    refs = ext.get("refs") or {}
+    if "ts" in bodies:
+        if not (bodies.get("ts") or "").strip():
+            return False
+    elif "ts" not in refs:
+        return False
+    return _ts_type_reaches_int(ext.get("returns"), types)
+
+
 # Int32 is a `number`; the bound is imposed the same way, at 32 bits. The
 # double holds every i32 sum/product exactly, so only the range check is needed
 # (docs/arithmetic.md).
@@ -4890,7 +4972,7 @@ def _ts_extern_needs_int_coercion(ext: dict) -> bool:
 
 
 def _ts_extern_body_lines(body: str, coerce_int: bool, is_async: bool,
-                          where: str = "") -> list[str]:
+                          where: str = "", int_check: "str | None" = None) -> list[str]:
     """The verbatim `@ts` body, spliced at the extern's own indentation.
 
     `body` is already dedented and its own `return` statements are its own —
@@ -4909,11 +4991,23 @@ def _ts_extern_body_lines(body: str, coerce_int: bool, is_async: bool,
     body_lines, check_host_body = _host_body_scanner()
     check_host_body("ts", body, where=where, error=EmitError)
     lines = body_lines(body)
-    if not coerce_int:
+    if not coerce_int and int_check is None:
         return ["  " + line for line in lines]
     kw = "async " if is_async else ""
-    head = "  return revlToBigInt(" + ("await " if is_async else "") + f"({kw}() => {{"
-    return [head, *["    " + line for line in lines], "  })())"]
+    # issue #3441: `int_check` names the extern whose result is range-checked
+    # on the way out, outside the #2147 coercion when there is one.
+    open_ = "  return "
+    close = "  })()"
+    if int_check is not None:
+        open_ += f"revlExternInts({_string(int_check)}, "
+        close_tail = ")"
+    else:
+        close_tail = ""
+    if coerce_int:
+        open_ += "revlToBigInt("
+        close += ")"
+    head = open_ + ("await " if is_async else "") + f"({kw}() => {{"
+    return [head, *["    " + line for line in lines], close + close_tail]
 
 
 def _revl_helpers(ir: dict) -> list[str]:
@@ -4944,6 +5038,10 @@ def _revl_helpers(ir: dict) -> list[str]:
     # `Int`. Gated by the same predicate the wrapper itself uses.
     if any(_ts_extern_needs_int_coercion(e) for e in ir.get("externs") or []):
         out.extend([_REVL_TO_BIGINT_HELPER, ""])
+    # issue #3441: the range check of an extern's returned `Int`s.
+    if any(_ts_extern_checks_int(e, ir.get("types") or {})
+           for e in ir.get("externs") or []):
+        out.extend([_REVL_EXTERN_INTS_HELPER, ""])
     if _uses_bounded_int32(ir):
         out.extend([_REVL_I32_HELPER, ""])
     if _uses_int_arith(ir):
@@ -5647,7 +5745,8 @@ def _emit_ts_ref_runtime() -> list[str]:
 
 
 def _emit_ts_ref_thunk(name: str, params_decl: str, arg_names: str,
-                       returns: str, ext: dict, ref: dict) -> list[str]:
+                       returns: str, ext: dict, ref: dict,
+                       int_check: bool = False) -> list[str]:
     """The lazy import thunk for a `@ts ref` extern. Sync goes through
     `createRequire` (a synchronous ESM load); async through a dynamic `import()`.
     The colour assertion mirrors py's where the tier allows: a declared-SYNC ref
@@ -5670,6 +5769,11 @@ def _emit_ts_ref_thunk(name: str, params_decl: str, arg_names: str,
     def _mark(expr: str) -> str:
         return f"host.secretResult({expr})" if ext.get("secret_return") else expr
 
+    # issue #3441: the declared `Int`s of the result are range-checked, naming
+    # the extern, on the way out (after an async result is awaited).
+    def _check(expr: str) -> str:
+        return f"revlExternInts({_string(name)}, {expr})" if int_check else expr
+
     # item 410: a stdlib-origin ref (`"root": "stdlib"`) resolves against the
     # install root (`_revl_ref_path_stdlib`); a user ref against the user root
     # (`_revl_ref_path`, unchanged). Kind-dispatched, no cross-domain fallback.
@@ -5688,7 +5792,7 @@ def _emit_ts_ref_thunk(name: str, params_decl: str, arg_names: str,
                      f"{_string(f'revl extern `{name}`: {where} is not a function')})")
         lines.append(f"    _REVL_REFS.set({_string(name)}, _f)")
         lines.append("  }")
-        lines.append(f"  return await {_mark(f'_f({arg_names})')}")
+        lines.append(f"  return {_check('await ' + _mark(f'_f({arg_names})'))}")
         lines.append("}")
     else:
         lines.append(f"export function {name}({params_decl}): {returns} {{")
@@ -5702,7 +5806,7 @@ def _emit_ts_ref_thunk(name: str, params_decl: str, arg_names: str,
         lines.append(f"      throw new Error({_string(f'revl extern `{name}` is declared sync but {where} is an async function; declare the extern async or ref a sync symbol')})")
         lines.append(f"    _REVL_REFS.set({_string(name)}, _f)")
         lines.append("  }")
-        lines.append(f"  return {_mark(f'_f({arg_names})')}")
+        lines.append(f"  return {_check(_mark(f'_f({arg_names})'))}")
         lines.append("}")
     lines.append("")
     return lines
@@ -6100,11 +6204,13 @@ def _ui_crossing_wrapper(ext: dict, name: str, impl: str, params: str,
 
 
 def _emit_ts_externs(externs: list, ui_externs: Optional[set] = None,
-                     reached: Optional[set] = None) -> list[str]:
+                     reached: Optional[set] = None,
+                     types: Optional[dict] = None) -> list[str]:
     """Emit the externs. *reached* is the set of extern names the document's
     selected tests can reach (issue #3454); when it is given, an extern with no
     `@ts` body outside that set emits a throwing stub instead of refusing the
-    module. ``None`` (every non-test caller) keeps the strict refusal."""
+    module. ``None`` (every non-test caller) keeps the strict refusal. *types*
+    is the document's types table, read by the #3441 `Int` boundary check."""
     lines: list[str] = []
     # item 378 Stage 5: emit the config seam once, before the externs, when any
     # extern carries a config schema (byte-identical when none do).
@@ -6130,8 +6236,9 @@ def _emit_ts_externs(externs: list, ui_externs: Optional[set] = None,
             arg_names = ", ".join(
                 _ident(p.get("name"), "extern parameter name")
                 for p in ext.get("params") or [])
-            lines.extend(_emit_ts_ref_thunk(name, params, arg_names, returns,
-                                            ext, refs["ts"]))
+            lines.extend(_emit_ts_ref_thunk(
+                name, params, arg_names, returns, ext, refs["ts"],
+                int_check=_ts_extern_checks_int(ext, types or {})))
             continue
         if "ts" not in bodies:
             if reached is not None and name not in reached:
@@ -6172,6 +6279,9 @@ def _emit_ts_externs(externs: list, ui_externs: Optional[set] = None,
         # `_ts_extern_needs_int_coercion`). False for every extern whose
         # declared return is not `Int`, so those modules stay byte-identical.
         coerce_int = _ts_extern_needs_int_coercion(ext)
+        # issue #3441: whether the result's `Int`s are range-checked, naming
+        # this extern.
+        int_check = ext.get("name") if _ts_extern_checks_int(ext, types or {}) else None
         # issue #1369: a computer-use extern's exported name is its
         # `uiCrossing` wrapper; everything below renders the implementation it
         # wraps, unexported
@@ -6198,7 +6308,8 @@ def _emit_ts_externs(externs: list, ui_externs: Optional[set] = None,
             body = textwrap.dedent(bodies["ts"].strip("\n"))
             if body:
                 lines.extend(_ts_extern_body_lines(
-                    body, coerce_int, True, f"extern `{ext.get('name')}`"))
+                    body, coerce_int, True, f"extern `{ext.get('name')}`",
+                    int_check))
             else:
                 lines.append("  // (empty @ts body)")
             lines.append("}")
@@ -6217,7 +6328,8 @@ def _emit_ts_externs(externs: list, ui_externs: Optional[set] = None,
         body = textwrap.dedent(bodies["ts"].strip("\n"))
         if body:
             lines.extend(_ts_extern_body_lines(
-                body, coerce_int, False, f"extern `{ext.get('name')}`"))
+                body, coerce_int, False, f"extern `{ext.get('name')}`",
+                int_check))
         else:
             lines.append("  // (empty @ts body)")
         lines.append("}")
@@ -6791,7 +6903,8 @@ def _emit_v3(ir: dict, *, runtime_import: str,
     if externs:
         out.extend(_emit_ts_externs(
             externs, doc_ctx.ui_externs,
-            _reached_extern_names(ir) if tolerate_unreached_externs else None))
+            _reached_extern_names(ir) if tolerate_unreached_externs else None,
+            types))
     if functions:
         out.extend(_emit_ts_functions(functions, types, externs))
     if tests:

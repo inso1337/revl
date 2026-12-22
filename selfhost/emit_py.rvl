@@ -146,7 +146,8 @@ use "./emit_py_core.rvl" {
   chain_text, dr_word_char, expr, field_read, interp_is_float, is_checked_div,
   is_checked_form, is_some_var, is_trivial_node, list_index, mangle_with,
   match_expr, match_folds, opt_binder, opt_reader, opt_temp, py_bin_op,
-  py_mangle, py_render_builtin, py_repr, py_codec_call
+  py_mangle, py_render_builtin, py_repr, py_codec_call,
+  int_shape, int_record_keys, int_row, extern_int_helpers
 }
 use "./emit_shared.rvl" { is_addsubmul, node_kind, node_op, node_operands }
 use "./emit_codec.rvl" { codec_order, codec_stamp, codec_types_in, codec_uses }
@@ -1746,7 +1747,7 @@ fn reaches_computer_use(node: Any, names: List[Str]) -> Bool {
   return false
 }
 
-fn emit_externs(externs: List[Any], gated: Bool) -> List[Str] {
+fn emit_externs(externs: List[Any], gated: Bool, types: Any) -> List[Str] {
   var out = []
   var any_secret = false
   var any_config = false
@@ -1757,6 +1758,34 @@ fn emit_externs(externs: List[Any], gated: Bool) -> List[Str] {
   }
   if (any_secret) { out = out.concat(secrets_block()) }
   if (any_config) { out = out.concat(extern_config_block()) }
+  // issue #3441: the declared-`Int` check at the extern boundary; only an extern
+  // whose declared return can hold an `Int` is wrapped, so every other module is
+  // byte-identical.
+  var int_keys: List[Str] = []
+  var int_names: List[Str] = []
+  var int_shapes: List[Str] = []
+  var int_sync = false
+  var int_async = false
+  for (ext of externs) {
+    if (!value_is_null(value_field(value_field(ext, "bodies"), "py")) || !value_is_null(value_field(value_field(ext, "refs"), "py"))) {
+      let rv = value_field(ext, "returns")
+      if (!value_is_null(rv)) {
+        let shape = int_shape(value_str(rv), types)
+        if (shape != "") {
+          let en = value_str(value_field(ext, "name"))
+          int_names = int_names.push(en)
+          int_shapes = int_shapes.push(shape)
+          int_keys = int_record_keys(value_str(rv), types, int_keys)
+          if (value_bool(value_field(ext, "async"))) { int_async = true } else { int_sync = true }
+        }
+      }
+    }
+  }
+  if (int_names.length() > 0) {
+    var rows = []
+    for (k of int_keys) { rows = rows.push(`${py_repr(k)}: ${int_row(k, types)}`) }
+    out = out.concat(extern_int_helpers("{".concat(rows.join(", ")).concat("}"), int_sync, int_async))
+  }
   for (ext of externs) {
     let name = py_mangle(value_str(value_field(ext, "name")))
     var ps = []
@@ -1802,6 +1831,19 @@ fn emit_externs(externs: List[Any], gated: Bool) -> List[Str] {
       out = out.push(`@${runtime_ref("declared_crossing")}(${py_repr(value_str(value_field(ext, "name")))}, ${thunk}, ui=True${call})`)
     }
     let py_body = value_field(value_field(ext, "bodies"), "py")
+    // issue #3441: the innermost decorator, so it sees what the host body
+    // returned before any wrapper above it does.
+    var int_at = -1
+    var ii = 0
+    while (ii < int_names.length()) {
+      if (int_names[ii] == value_str(value_field(ext, "name"))) { int_at = ii }
+      ii += 1
+    }
+    if (int_at >= 0) {
+      var deco = "_revl_extern_int"
+      if (value_bool(value_field(ext, "async"))) { deco = "_revl_extern_int_async" }
+      out = out.push(`@${deco}(${py_repr(value_str(value_field(ext, "name")))}, ${int_shapes[int_at]})`)
+    }
     // item 396 option B: a `@py ref` extern with no inline body is a lazy import
     // THUNK in the reference (host symbol imported at first call, colour
     // asserted through `inspect`). This port does not carry the thunk, and an
@@ -5293,7 +5335,7 @@ pub fn emit_py_src(source_ir: Any) -> Str {
   // Externs (slice 4): `def <name>(...)` + dedented verbatim body, gated on a
   // non-empty extern list, between the functions and the SERVICES table.
   let externs = value_list(value_field(ir, "externs"))
-  if (externs.length() > 0) { out = out.concat(emit_externs(externs, components.length() > 0)) }
+  if (externs.length() > 0) { out = out.concat(emit_externs(externs, components.length() > 0, types)) }
   let tests = value_list(value_field(ir, "tests"))
   if (tests.length() > 0) { out = out.concat(emit_tests(ir, tests)) }
   let fault_tests = value_list(value_field(ir, "fault_tests"))
