@@ -1,0 +1,1445 @@
+// The diagnostics text layer, in revl: the code catalogue and `revl explain`,
+// the structured refusal record, the human rendering of a refusal and its why
+// trace, the author-facing plain sentence, and the navigate records.
+//
+// Reference twins (kept until the reference is deleted):
+//   src/revl/diagnostics.py  the code tables, `explain`, `classify`,
+//                            `obligations`, `report` (no fixgen repairs)
+//   src/revl/errors.py       `source_spelling`, `RevlError.__str__`,
+//                            `RevlErrors.__str__`, `capped`,
+//                            `foreign_increment_refusal`
+//   src/revl/why.py          `WhyTrace.headline`, `render`
+//   src/revl/plain.py        `PLAIN`, `plain`
+//   src/revl/navigate.py     every record builder
+//   cli/observe.py           the `revl explain` text
+// tests/test_selfhost_diagnostics.py holds every table entry and rendered
+// text here byte-equal to the reference, so a copy that drifts fails there.
+//
+// Shapes. A refusal is a JSON-shaped record with the reference `RevlError`'s
+// attribute names (`filename`, `line`, `message`, `hint`, `code`, ...), plus
+// `file`: the path as the record shows it. Relativizing a path against the
+// working directory is host work, so the caller hands it in. A `why` trace is
+// its `to_json()` shape. An optional `Str` argument is "" for the reference's
+// `None`; an optional `Int` is -1.
+//
+// Not ported: `report`'s verified repairs (`_attach_repair_fixes`), which run
+// the fixgen engine and a compile; and `emitted_codes`, which scans the
+// reference's Python source with `ast`.
+
+use "../stdlib/value.rvl" {
+  value_field, value_has, value_has_key, value_is_null, value_list, value_str,
+  value_int, value_is_list, value_keys
+}
+use "../stdlib/str.rvl" { str_char, str_newline, rstrip, upper }
+use "../stdlib/json.rvl" { json_parse }
+
+fn dq() -> Str { return str_char(34) }
+fn nl() -> Str { return str_newline() }
+fn null_value() -> Any { return json_parse("null") }
+
+// diagnostics.GUARANTEES: what each guarantee is about.
+pub fn diag_guarantees() -> Map[Str, Str] {
+  var m: Map[Str, Str] = Map.empty()
+  m = m.set("G1",
+        "declared access: a component reads only what it requires")
+  m = m.set("G2",
+        "provision disjointness: one provider per key (per realm)")
+  m = m.set("G3",
+        "acyclic dependencies: a cycle can never activate")
+  m = m.set("G4",
+        "every mutation carries an inverse, or admits irreversibility " +
+        "with `emit`")
+  m = m.set("G5",
+        "teardown cannot register effects")
+  m = m.set("G6",
+        "purity outside effect forms")
+  m = m.set("G7",
+        "derived LIFO teardown")
+  m = m.set("G8",
+        "the boundary surface is enumerable")
+  m = m.set("G9",
+        "untrusted data cannot create authority without a declared " +
+        "declassification")
+  m = m.set("G-SECRET",
+        "a capability-bound secret never leaves its capability's own " +
+        "extern bodies through any revl construct or declared crossing")
+  m = m.set("G-SECRET-FLOW",
+        "a Secret[T] value never reaches a disclosure sink (a log, a " +
+        "serialization, an LLM prompt, an MCP return, an unapproved realm" +
+        " or an undeclared receiver); it crosses only at a declared " +
+        "Secret[T] receiver and downgrades only at a declared " +
+        "endorse[confidential]")
+  m = m.set("G-RETAIN",
+        "a Retained[T, P] value past P's retention deadline never reaches" +
+        " a persistence sink (a " +
+        "db/fs/store/kv/blob/archive/index/cache/queue/wal crossing), " +
+        "unless P declares a legal hold, which overrides the deadline")
+  m = m.set("G-MODEL-PLACE",
+        "a model role declared `off_device` never receives a " +
+        "confidentiality origin, an action reaches only the roles its " +
+        "`route model` block names, and a role reaches no capability the " +
+        "component routing through it holds")
+  m = m.set("G-COUNCIL-SPLIT",
+        "a model council never resolves disagreement toward allow: its " +
+        "aggregation is written down, is total over the DECLARED members," +
+        " and names no value rather than admitting when the members " +
+        "disagree or one of them is silent")
+  m = m.set("A1",
+        "iteration boundaries exist only during activation")
+  m = m.set("A2",
+        "no acquisition after a provision")
+  m = m.set("A3",
+        "host-safe identifiers")
+  m = m.set("A5",
+        "compensation accompanies an emission")
+  m = m.set("A6",
+        "provide-methods match the service signature")
+  m = m.set("A8",
+        "mid-body failure reverts and contains (L-Raise)")
+  m = m.set("A9",
+        "a provide key is declared in the component's `provides` clause")
+  m = m.set("T1",
+        "declared types are checked")
+  m = m.set("T2",
+        "absence is Opt[T]; `null` has no type")
+  m = m.set("T3",
+        "a hole is an obligation: it checks, but it never runs " +
+        "(docs/holes.md)")
+  m = m.set("T-UNRESOLVED",
+        "a type this compilation does not declare is refused as " +
+        "unresolved, never reported as a mismatch it cannot check")
+  return m
+}
+
+// diagnostics.FIXES: how to satisfy a guarantee.
+pub fn diag_fixes() -> Map[Str, Str] {
+  var m: Map[Str, Str] = Map.empty()
+  m = m.set("G1",
+        "add the key to the component's `requires` clause, or drop the " +
+        "access")
+  m = m.set("G2",
+        "one provider per key per realm — withdraw one component, or " +
+        "`isolate` them into different realms")
+  m = m.set("G3",
+        "break the cycle: split the interface, or move the shared state " +
+        "into a third component both depend on")
+  m = m.set("G4",
+        "give the mutation an `undo`, or admit it is irreversible — " +
+        "`emit` at the call site and `emission fn` on the service " +
+        "operation")
+  m = m.set("G5",
+        "teardown may not register new effects; acquire during activation" +
+        " instead")
+  m = m.set("G6",
+        "outside an effect form every statement is pure — bind the value " +
+        "with `let`, or wrap the call in `effect ... undo ...`")
+  m = m.set("G7",
+        "teardown is derived and LIFO; a `verified fn` must be total, so " +
+        "make every recursive call structurally smaller")
+  m = m.set("G8",
+        "keep the boundary enumerable — declare host code as an `extern` " +
+        "with a `pure`/`acquire`/`emission` classification")
+  m = m.set("G9",
+        "an untrusted value cannot directly create authority — declassify" +
+        " it first: parse it with a `verified fn` that returns " +
+        "`Trusted[T]`, endorse it at a declared point " +
+        "(`endorse[<origin>](v, reason = " + dq() + "..." + dq() + ")`), or gate it on a human " +
+        "approval")
+  m = m.set("G-SECRET",
+        "a bound provider key has no declassifier and no allowed sink " +
+        "except a re-emission through its own bound capability - stop " +
+        "reflecting it into a revl value; a `secret NAME for CAP` value " +
+        "is a host-scope local handed straight to CAP's provider call")
+  m = m.set("G-SECRET-FLOW",
+        "a Secret[T] value crosses a boundary only where the receiving " +
+        "side declares a `Secret[T]` parameter (the dual of a " +
+        "`Trusted[T]` sink), and downgrades only at a declared, audited " +
+        "`endorse[confidential](v, reason = " + dq() + "..." + dq() + ")` - route it through a " +
+        "declared receiver, or endorse it there")
+  m = m.set("G-RETAIN",
+        "the data is past the deadline its `retention` policy declares, " +
+        "so it may not be written to durable storage - erase it (`revl " +
+        "erase-report`, and a signed receipt over what was reached), " +
+        "extend `until` if the retention basis really has changed, or " +
+        "declare the `hold` that keeps it")
+  m = m.set("G-MODEL-PLACE",
+        "a model placement is a declared permission, not a hint - route " +
+        "the origin to a role declared `on_device`, declare the role the " +
+        "arm names, or drop the arm (`*` never covers a confidentiality " +
+        "origin, so an unrouted confidential input is not placed at all)." +
+        " Where the refusal is about REACH, narrow the role's `reaches " +
+        "[...]` to what the component holds, or hold what the model can " +
+        "reach: an omitted clause leaves the reach undeclared, which is " +
+        "the unnameable `*` and not an empty set")
+  m = m.set("G-COUNCIL-SPLIT",
+        "write the aggregation down and let it name no value: a rule from" +
+        " `unanimous`, `majority` or `veto`, a floor counted over the " +
+        "declared members (`quorum declared`, the default), and `on_tie " +
+        "split` or `on_tie deny` - there is no admitting tie outcome, a " +
+        "rule that picks one member's answer is not an aggregation, and a" +
+        " member that cannot answer abstains rather than shrinking the " +
+        "council into a quorum")
+  m = m.set("A1",
+        "`await` is an iteration boundary and exists only during " +
+        "activation — move it into the component body")
+  m = m.set("A2",
+        "acquire everything before the first `provide`")
+  m = m.set("A3",
+        "identifiers are rewritten to host-safe names automatically; " +
+        "rename the source binding if the collision was deliberate")
+  m = m.set("A5",
+        "an emission takes `compensate <expr>` — best-effort cleanup for " +
+        "what cannot be undone")
+  m = m.set("A6",
+        "a provide-method must match the service declaration: name, " +
+        "arity, parameter types, `async`")
+  m = m.set("A8",
+        "a mid-body failure reverts and contains; `fail` belongs in a " +
+        "component activation body")
+  m = m.set("A9",
+        "the provide block's key must appear in the `provides` clause — " +
+        "rename the block to a declared key, or add the key (with its " +
+        "service) to the clause")
+  m = m.set("T1",
+        "make the types agree at the call site, or change the declaration")
+  m = m.set("T2",
+        "revl has no `null` — model absence as `Opt[T]` and unwrap with " +
+        "`??`, `?.` or `match`")
+  m = m.set("T3",
+        "fill the hole in — a draft compiles, but it cannot be admitted " +
+        "into a running composition; `revl compile` lists every open " +
+        "obligation")
+  m = m.set("T-UNRESOLVED",
+        "declare the type in this compilation, or pass the file that " +
+        "declares it in the same `revl compile` invocation")
+  return m
+}
+
+// diagnostics.FIXES_BY_CATEGORY, keyed `code|category`.
+pub fn diag_fixes_by_category() -> Map[Str, Str] {
+  var m: Map[Str, Str] = Map.empty()
+  m = m.set("G1|requirement",
+        "add the key to the component's `requires` clause, or drop the " +
+        "access")
+  m = m.set("G1|binding",
+        "declare it with `let` (single-assignment) or `var` (mutable), or" +
+        " add it as a parameter")
+  m = m.set("G1|delegation",
+        "name a `service` this composition declares: write `Delegate[S]` " +
+        "where `S` is a `service` declaration")
+  m = m.set("G1|wiring",
+        "rename the key: a requirement key may not spell a builtin type " +
+        "or a host root")
+  return m
+}
+
+// diagnostics.GUARANTEES_BY_CATEGORY, keyed `code|category`.
+pub fn diag_guarantees_by_category() -> Map[Str, Str] {
+  var m: Map[Str, Str] = Map.empty()
+  m = m.set("G1|binding",
+        "declared names: a body reads only the names it declares or " +
+        "receives as parameters")
+  m = m.set("G1|delegation",
+        "declared delegation: a `Delegate[X]` names a service this " +
+        "composition declares")
+  m = m.set("G1|wiring",
+        "unshadowed requirement keys: a requirement key may not spell a " +
+        "builtin type or a host root")
+  return m
+}
+
+// diagnostics.OTHER_CODES: one row per code outside the guarantee catalogue.
+// A `None` guarantee or fix is "" here.
+fn other_row(category: Str, guarantee: Str, meaning: Str, fix: Str) -> Map[Str, Str] {
+  var r: Map[Str, Str] = Map.empty()
+  r = r.set("category", category)
+  r = r.set("guarantee", guarantee)
+  r = r.set("meaning", meaning)
+  r = r.set("fix", fix)
+  return r
+}
+
+pub fn diag_other_codes() -> Map[Str, Map[Str, Str]] {
+  var m: Map[Str, Map[Str, Str]] = Map.empty()
+  m = m.set("R1", other_row(
+      "runtime",
+      "LIFO recovery: a teardown runs the accumulated undos in reverse " +
+      "order of their effects (docs/backend-ir.md)",
+      "the fault sweep found residue — a host resource acquired during " +
+      "the activation and never released by its inverses, or an inverse" +
+      " that raised. The runtime's own counters returned to baseline, " +
+      "which is exactly why the trace is read",
+      "give the acquisition an `undo` that releases it (G4), so the " +
+      "derived LIFO teardown reaches the host resource"))
+  m = m.set("R5", other_row(
+      "runtime",
+      "the conductor verifies the far host's signed receipts against a " +
+      "key it holds (docs/design/118-revl-deploy.md)",
+      "a cross-machine deploy names no receipt-signing key, so the " +
+      "conductor cannot verify the far host's signed admission and " +
+      "COMMIT receipts",
+      "set `[processes.<p>.deploy].host_key` to a copy of the far " +
+      "host's receipt-signing key"))
+  m = m.set("COMPILER_FAULT", other_row(
+      "gate",
+      "the compiler decides every source it is given, or the run is " +
+      "refused",
+      "the compiler itself raised — a revl bug, not a fault in the " +
+      "author's source — so the gate refuses rather than reporting a " +
+      "verdict it never reached",
+      "not the author's to fix: re-run, and if it recurs the compiler " +
+      "fault is the bug (the message names the exception)"))
+  m = m.set("UNKNOWN_TIER", other_row(
+      "gate",
+      "a tier is one of the reference backends",
+      "`--tier` names a backend this build does not carry",
+      "name one of the tiers the message lists (`py`, `ts`, `rust`, " +
+      "`java`, `wasm`, `go`)"))
+  m = m.set("TIER_REFUSED", other_row(
+      "gate",
+      "a tier lowers the document or says by name that it cannot",
+      "the backend said, by name, that it cannot lower this document " +
+      "(issue #1406) — distinct from a compile refusal",
+      "read the message: the tier names the construct it cannot lower; " +
+      "target a tier that carries it, or rewrite the construct"))
+  m = m.set("HALTED", other_row(
+      "gate",
+      "a halted instance dispatches nothing",
+      "the session was halted by an operator's E-Stop (item 443) and no" +
+      " crossing was dispatched",
+      "the instance is dead and there is no resume: reconcile with " +
+      "`revl recover --wal <file>`, or `unload` and start a fresh " +
+      "session"))
+  m = m.set("FORBIDDEN_GRANT", other_row(
+      "gate",
+      "a candidate may not grant itself a gate or session service",
+      "the granted set names a gate/session/decider service, refused " +
+      "before any compile and independent of the operator",
+      "drop the decider service from the granted set — authority over " +
+      "the gate is the operator's, never the candidate's"))
+  m = m.set("STATE_UNDISCLOSED", other_row(
+      "gate",
+      "operator state crosses to a successor only over a declared §5 " +
+      "hand-off",
+      "the successor re-declares a template with live instance state, " +
+      "or its `handoff` accept type is not §5-compatible with the " +
+      "running provider's export — the item-53 gate the successor's " +
+      "standalone compile never ran",
+      "quiesce the live instances (or use a trusted operator swap), or " +
+      "make the successor's `handoff` accept the exported type"))
+  m = m.set("SWAP_REVERTED", other_row(
+      "gate",
+      "a reverted swap leaves generation N serving",
+      "the post-activation health gate (or a migration reject) rolled " +
+      "the swap back, so nothing of generation N+1 is live",
+      "read the message for the gate's own diagnostic, fix the " +
+      "candidate and propose again — generation N is intact"))
+  m = m.set("APPROVAL_REFUSED", other_row(
+      "session",
+      "an operator's refusal is final for that ticket",
+      "an operator revoked the pending approval ticket for this call, " +
+      "and nothing fired",
+      "asking again opens a NEW question — change the request, or get " +
+      "the operator to approve it"))
+  m = m.set("STALE_HANDLE", other_row(
+      "session",
+      "a handle names the turn it was minted for",
+      "the handle names a turn a swap has since disposed; dispatching " +
+      "it would hand the successor a call addressed to the old turn " +
+      "(item 334)",
+      "admit the turn again against the live generation to get a handle" +
+      " onto it"))
+  m = m.set("SESSION_BUSY", other_row(
+      "session",
+      "one session runs at a time per process",
+      "another session's step held the process's session turn: on " +
+      "another thread for longer than the wait (30 s), or on this same " +
+      "thread, where waiting would never end (issue #3380)",
+      "drive each session's steps one at a time, and keep a session " +
+      "step out of another session's method body"))
+  m = m.set("ARGS", other_row(
+      "session",
+      "a call's arguments have the parameter types the service declares",
+      "an argument of `Session.call` does not have the declared " +
+      "parameter type (a record missing a field, a value of the wrong " +
+      "kind, too many or too few arguments), so the call was refused " +
+      "before the method ran (issue #3345)",
+      "pass a value of the declared type: the message names the method," +
+      " the parameter and the path of the first mismatch; a caller " +
+      "whose arguments came from the session itself can pass " +
+      "`check=False`"))
+  m = m.set("STALE_ARTIFACT", other_row(
+      "session",
+      "a content handle names text minted in the current unit of work",
+      "the handle was minted before a load, swap, rollback or undo " +
+      "moved the session's unit, so the text it names no longer belongs" +
+      " to this one",
+      "re-run the producer (`revl_fmt` with `handle: true`) to mint a " +
+      "handle for the current unit, or pass the text as `source`"))
+  m = m.set("UNKNOWN_ARTIFACT", other_row(
+      "session",
+      "a content handle names text the session actually holds",
+      "the id names no text this session holds: it was never minted " +
+      "here, or it has been dropped to keep the store bounded",
+      "re-run the producer (`revl_fmt` with `handle: true`) to mint " +
+      "one, or pass the text as `source`"))
+  m = m.set("STALE_REPAIR", other_row(
+      "session",
+      "a repair id names a repair minted in the current unit of work",
+      "the id was minted before a load, swap, rollback or undo moved " +
+      "the session's unit, so the candidate it repairs no longer " +
+      "belongs to this one",
+      "re-run `revl_check` to mint a repair for the current unit"))
+  m = m.set("UNKNOWN_REPAIR", other_row(
+      "usage",
+      "a repair id names a repair the session actually holds",
+      "the id names no repair this session minted: no refusing " +
+      "`revl_check` issued it, or it has been dropped to keep the store" +
+      " bounded",
+      "re-run `revl_check` and pass the `repairId` its refusal returns"))
+  m = m.set("MCP-IDENTITY", other_row(
+      "identity",
+      "every answer comes from the revision the client pinned",
+      "the server's own tree is not the revision the client pinned, so " +
+      "its answers are answers about a different compiler",
+      "point the client at the pinned checkout, or re-pin to the " +
+      "revision the message names"))
+  m = m.set("MCP-ATTESTATION", other_row(
+      "identity",
+      "every MCP answer comes from the server identity the client " +
+      "pinned, over the tool manifest that identity signed",
+      "the upstream presented no signed record, signed with another " +
+      "key, named another server or session, was outside its validity " +
+      "window, or served a tool list that is not the manifest its " +
+      "record signed, so the proxy cannot tie the answer to the " +
+      "identity the operator pinned",
+      "pin the server's current public key and tool manifest " +
+      "(regenerate the pin with `revl mcp serve " +
+      "--attestation-pin-out`), or restart and reconnect the upstream " +
+      "so it attests again"))
+  m = m.set("REVL", other_row(
+      "unclassified",
+      "unclassified",
+      "the total fallback: a refusal no code and no message pattern " +
+      "matched, so the message and hint are the whole answer " +
+      "(docs/evolve-loop.md)",
+      ""))
+  m = m.set("REVL-INTERNAL", other_row(
+      "lsp",
+      "a compiler crash is reported as a diagnostic, not as a dead " +
+      "editor",
+      "the language server's own internal error, standing in for a " +
+      "crash so the document still gets a diagnostic (anchored at the " +
+      "start, because a crash has no line)",
+      "a language-server bug, not the source's — the message names the " +
+      "exception"))
+  m = m.set("EFFECT_CLASS_ROSE", other_row(
+      "effect-class",
+      "an admitted change does not silently widen what an operation can" +
+      " reach",
+      "the successor raised `key.method`'s effect class: more " +
+      "crossings, and a wider posture than generation N",
+      "read `crossings`: either the widening is intended (accept it as " +
+      "the recorded change) or the candidate reaches further than it " +
+      "should"))
+  m = m.set("SERVED_SURFACE_CHANGED", other_row(
+      "session",
+      "a served composition is swapped only into a successor its face " +
+      "can serve",
+      "the successor adds, drops or moves a route of `revl serve " +
+      "--http`, or changes a served operation's signature or a type it " +
+      "names; the face binds them at boot, so the swap was refused and " +
+      "the running generation is untouched (issue #3430)",
+      "swap a successor that keeps the served surface (operation bodies" +
+      " may change), or restart `revl serve` to serve the new surface"))
+  m = m.set("EFFECT_ANNOTATION", other_row(
+      "annotation",
+      "a type written on a name is checked, never taken on trust",
+      "a type was written on a name bound by `effect` or `subscribe`, " +
+      "and it does not name what the acquisition makes: a host family " +
+      "(`Map`, `Pool`, `Job`, `Stream`), `Stream` or `Stream[T, " +
+      "Active]` for a `subscribe`, or the component a `spawn` " +
+      "instantiates. A host family carries no type arguments, so " +
+      "`Map[Str, Int]` on `Map.new()` is refused rather than read as a " +
+      "typed map (issue #3439)",
+      "write the type the message names (`let m: Map = effect Map.new()" +
+      " undo m.drop()`), or leave the type off: the name takes its type" +
+      " from what the acquisition makes"))
+  m = m.set("method", other_row(
+      "http",
+      "a route is called with the method it declares",
+      "the request used a method this face does not allow for the path " +
+      "(`GET /` is the manifest; an operation is `POST`)",
+      "send the method the message names"))
+  m = m.set("route", other_row(
+      "http",
+      "a face serves only the operations on its public surface",
+      "no operation is published at that path",
+      "`GET /` lists the operations this face serves"))
+  m = m.set("request", other_row(
+      "http",
+      "every argument a route binds is decoded and schema-checked " +
+      "before the call",
+      "a path/query/body argument failed to decode or failed its " +
+      "declared schema, so nothing ran",
+      "read the message — it names the parameter and the schema it " +
+      "missed"))
+  m = m.set("session", other_row(
+      "http",
+      "a session refusal is reported as data, not as a transport error",
+      "the call reached the session and the session refused; the " +
+      "message is the session's own diagnostic",
+      "read the message — it is the refusal `revl_check`/`revl_call` " +
+      "would give, with its code beside it"))
+  m = m.set("authority", other_row(
+      "http",
+      "a path withheld by policy answers 403, not 404",
+      "the path exists but the face's exposure rules withhold it — a " +
+      "policy decision, not a missing route",
+      "read the message for the rule that withholds it; `GET /` lists " +
+      "what this face does publish"))
+  m = m.set("forbidden-origin", other_row(
+      "http",
+      "a listener answers only requests whose `Host`/`Origin` it " +
+      "recognises (issue #1463)",
+      "the shared `http_guard` refused the request before its body was " +
+      "read — a DNS-rebinding page and a browser page on another origin" +
+      " both look like this",
+      "call the listener by the name and origin its exposure declares"))
+  m = m.set("internal_error", other_row(
+      "http",
+      "a callee's exception is a result, not a crash",
+      "the operation raised, so the face reports a server error and the" +
+      " listener stays up",
+      "the exception type and message are the operation's own — fix the" +
+      " operation, not the transport"))
+  m = m.set("approval_refused", other_row(
+      "http",
+      "an operator's refusal runs nothing",
+      "the call was refused at the approval gate, and nothing ran",
+      "sending the identical request again asks again"))
+  m = m.set("pending_approval", other_row(
+      "http",
+      "a class-(c) crossing does not fire without a human yes",
+      "the request waits on an operator's approval, and nothing ran",
+      "send the identical request again once the operator has answered " +
+      "— the ticket hash identifies the question"))
+  m = m.set("halted", other_row(
+      "http",
+      "a halted instance dispatches nothing",
+      "the service was halted by its operator (E-Stop) and the request " +
+      "was not run",
+      "reconcile with `revl recover --wal <file>`; the instance does " +
+      "not resume"))
+  m = m.set("ungated_emission", other_row(
+      "http",
+      "an irreversible crossing fires only where an approval policy can" +
+      " hold it",
+      "the operation reaches an irreversible emission with no checked " +
+      "inverse, and this server refuses such a crossing when no " +
+      "approval policy can hold it",
+      "bind an approval policy to the session (`revl approve`), or give" +
+      " the emission a `compensate`"))
+  return m
+}
+
+// plain.PLAIN: the author-facing sentence, by code then kind.
+pub fn plain_table() -> Map[Str, Map[Str, Str]] {
+  var m: Map[Str, Map[Str, Str]] = Map.empty()
+  var r: Map[Str, Str] = Map.empty()
+  r = r.set("codec_operand",
+        "`{name}` is written here as a name, not as the JSON form: bind " +
+        "the value to a name first, then write `{name}` and that name " +
+        "with a space between.")
+  m = m.set("G1", r)
+  r = Map.empty()
+  r = r.set("unbound",
+        "This change names a place `{name}` that has not been chosen yet:" +
+        " ask the operator to choose it, or write a fixed `realm(" + dq() + "..." + dq() + ")` " +
+        "instead.")
+  r = r.set("unbound_route",
+        "This change routes through a place `{name}` that has not been " +
+        "chosen yet: ask the operator to choose it, or write a fixed " +
+        "`realm(" + dq() + "..." + dq() + ")` in the list instead.")
+  r = r.set("twice",
+        "This change sends `{name}` to the same place twice: ask the " +
+        "operator for a different place for each entry, or drop the " +
+        "repeated one.")
+  r = r.set("replace",
+        "This change would replace `{name}`, which is already running: " +
+        "give your component a new name.")
+  m = m.set("G2", r)
+  r = Map.empty()
+  r = r.set("codec_error",
+        "`{name}` gives back a `DecodeError` when the value does not fit," +
+        " and that type is not imported here: add `DecodeError` to the " +
+        "`use` of `stdlib/json.rvl`.")
+  m = m.set("T1", r)
+  r = Map.empty()
+  r = r.set("codec",
+        "`{name}` is a `{type}`, which plain JSON cannot hold exactly: " +
+        "{fix}.")
+  m = m.set("G4", r)
+  r = Map.empty()
+  r = r.set("hole",
+        "This change is not finished: `{name}` on line {line} still has " +
+        "to be written, so fill in every `hole` before sending it.")
+  m = m.set("T3", r)
+  r = Map.empty()
+  r = r.set("use",
+        "This change may only import files kept beside it: `{name}` " +
+        "reaches outside, so send that file with the change, or use an " +
+        "installed module by its usual name.")
+  m = m.set("G8", r)
+  r = Map.empty()
+  r = r.set("flow",
+        "`{name}` would act on input nobody has checked yet: check it " +
+        "first with a check you have been given, then pass on the checked" +
+        " value.")
+  r = r.set("branch",
+        "`{name}` would act on a choice that input nobody has checked yet" +
+        " made: check that input first with a check you have been given, " +
+        "then choose from the checked value.")
+  r = r.set("undeclared_endorse",
+        "`{name}` marks input as safe, but the function it is in does not" +
+        " say it may: add `{name}` to that function's own declaration, or" +
+        " remove it.")
+  m = m.set("G9", r)
+  r = Map.empty()
+  r = r.set("flow",
+        "A secret key reaches `{name}`, and a key may never leave the " +
+        "code it was given to: stop passing it on.")
+  r = r.set("endorse",
+        "`{name}` cannot be written: a secret key can never be marked as " +
+        "safe to share, so remove it.")
+  r = r.set("codec",
+        "`{name}` holds a secret, and a secret is never read from or " +
+        "written to plain JSON: leave it out of the type, and carry it " +
+        "beside the value.")
+  m = m.set("G-SECRET", r)
+  r = Map.empty()
+  r = r.set("flow",
+        "A private value reaches `{name}`, which could show it to others:" +
+        " pass it only where the receiver is marked `Secret[T]`.")
+  m = m.set("G-SECRET-FLOW", r)
+  r = Map.empty()
+  r = r.set("ceiling",
+        "`{name}` would send private data to a model it may not reach: " +
+        "send it to a model kept on this machine, or leave the private " +
+        "data out.")
+  r = r.set("reach",
+        "`{name}` uses a model this action does not list: add that model " +
+        "to the action's `route model` list, or use one it lists.")
+  m = m.set("G-MODEL-PLACE", r)
+  r = Map.empty()
+  r = r.set("past_deadline",
+        "`{name}` would store data past the date it may be kept: remove " +
+        "that write, or store the data somewhere that does not keep it.")
+  r = r.set("no_policy",
+        "`{name}` marks data as kept without saying under which rule: " +
+        "write `Retained[T, <rule>]` naming a `retention` rule that " +
+        "already exists.")
+  r = r.set("unknown_policy",
+        "`{name}` names a rule for keeping data, `{policy}`, that does " +
+        "not exist here: name one that does.")
+  r = r.set("derives_kind",
+        "`{name}` says it makes a `{kind}` copy, and that is not a kind " +
+        "of copy that can be tracked: name a kind that can.")
+  r = r.set("derives_input",
+        "`{name}` says it is made from `{source}`, but it has no input " +
+        "called `{source}`: name one of its own inputs.")
+  r = r.set("derives_unkept",
+        "`{name}` says it is made from `{source}`, but `{source}` is not " +
+        "marked as kept data: write it as `{source}: Retained[T, " +
+        "<rule>]`.")
+  r = r.set("derives_uncovered",
+        "`{name}` makes a `{kind}` copy that the rule `{policy}` does not" +
+        " track: make a kind of copy that rule tracks.")
+  r = r.set("derives_twice",
+        "`{name}` says twice how its result is kept: keep either the " +
+        "`Retained` result or the `derives` clause, not both.")
+  m = m.set("G-RETAIN", r)
+  return m
+}
+
+// navigate._B1_ESCAPE_TEXT: how a borrow escaped, by clause.
+pub fn nav_b1_escape_text() -> Map[Str, Str] {
+  var m: Map[Str, Str] = Map.empty()
+  m = m.set("state",
+        "parked in activation state")
+  m = m.set("capture",
+        "captured by a closure")
+  m = m.set("return",
+        "returned across a signature")
+  m = m.set("carrier",
+        "placed in an escaping carrier")
+  m = m.set("undo",
+        "placed in an `undo` expression")
+  m = m.set("witnessed",
+        "passed to a witnessed effect")
+  m = m.set("spawn",
+        "seated in a `spawn` config")
+  m = m.set("handoff",
+        "carried by a `handoff`")
+  return m
+}
+
+// ---------------------------------------------------------------- catalogue
+
+// diagnostics.REPAIR_KINDS: the candidate-repair kinds a refusal can carry.
+pub fn diag_repair_kinds() -> Map[Str, List[Str]] {
+  var m: Map[Str, List[Str]] = Map.empty()
+  m = m.set("G1", ["add-requires", "remove-call"])
+  m = m.set("G2", ["rename-key"])
+  m = m.set("R2", ["route-via-granted-service"])
+  return m
+}
+
+// diagnostics.REPAIR_COMPILE_BUDGET and UNCLASSIFIED.
+pub fn diag_repair_compile_budget() -> Int { return 8 }
+pub fn diag_unclassified() -> Str { return "unclassified" }
+
+// diagnostics.ALL_CODES: the guarantee catalogue and OTHER_CODES, sorted.
+// `keys()` is the canonical ascending order, which is Python's `sorted`.
+pub fn diag_all_codes() -> List[Str] {
+  var m: Map[Str, Bool] = Map.empty()
+  for (k of diag_guarantees().keys()) { m = m.set(k, true) }
+  for (k of diag_other_codes().keys()) { m = m.set(k, true) }
+  return m.keys()
+}
+
+// diagnostics._catalogue_code: exact, then case-folded; "" when unknown.
+fn catalogue_code(name: Str) -> Str {
+  if (diag_guarantees().has(name) || diag_other_codes().has(name)) { return name }
+  let folded = upper(name)
+  for (known of diag_all_codes()) {
+    if (upper(known) == folded) { return known }
+  }
+  return ""
+}
+
+// diagnostics.explain: the `revl explain <code>` payload.
+pub fn diag_explain(code: Str) -> Map[Str, Any] {
+  let normalized = code.trim()
+  let known = catalogue_code(normalized)
+  var r: Map[Str, Any] = Map.empty()
+  if (known == "") {
+    r = r.set("ok", false)
+    r = r.set("code", upper(normalized))
+    r = r.set("message", "no diagnostic code `" + upper(normalized) + "`")
+    r = r.set("known", diag_all_codes())
+    return r
+  }
+  let repairs = diag_repair_kinds()
+  let guarantees = diag_guarantees()
+  r = r.set("ok", true)
+  r = r.set("code", known)
+  if (guarantees.has(known)) {
+    r = r.set("guarantee", guarantees[known])
+    let fixes = diag_fixes()
+    if (fixes.has(known)) { r = r.set("fix", fixes[known]) }
+    if (repairs.has(known)) { r = r.set("repairs", repairs[known]) }
+    return r
+  }
+  let entry = diag_other_codes()[known]
+  r = r.set("category", entry["category"])
+  r = r.set("meaning", entry["meaning"])
+  if (entry["guarantee"] != "") { r = r.set("guarantee", entry["guarantee"]) }
+  if (entry["fix"] != "") { r = r.set("fix", entry["fix"]) }
+  if (repairs.has(known)) { r = r.set("repairs", repairs[known]) }
+  return r
+}
+
+fn rec_str(r: Any, key: Str) -> Str {
+  if (value_has(r, key)) { return value_str(value_field(r, key)) }
+  return ""
+}
+
+// The text `revl explain <code>` prints (cli/observe._run_explain), every
+// line newline-terminated. An unknown code renders the two lines the command
+// writes to stderr.
+pub fn diag_explain_text(code: Str) -> Str {
+  let r = diag_explain(code)
+  if (!r.has("guarantee") && !r.has("meaning")) {
+    let known: List[Str] = r["known"]
+    return "error: " + rec_str(r, "message") + nl() +
+           "known codes: " + known.join(", ") + nl()
+  }
+  var headline = rec_str(r, "guarantee")
+  if (headline == "") { headline = rec_str(r, "meaning") }
+  var out = rec_str(r, "code") + "  " + headline + nl()
+  if (rec_str(r, "category") != "") {
+    out = out + "  category: " + rec_str(r, "category") + nl()
+  }
+  if (rec_str(r, "guarantee") != "" && rec_str(r, "meaning") != "") {
+    out = out + "  " + rec_str(r, "meaning") + nl()
+  }
+  if (rec_str(r, "fix") != "") { out = out + "  fix: " + rec_str(r, "fix") + nl() }
+  if (r.has("repairs")) {
+    let kinds: List[Str] = r["repairs"]
+    if (kinds.length() > 0) { out = out + "  repairs: " + kinds.join(", ") + nl() }
+  }
+  return out
+}
+
+// ---------------------------------------------------------------- classify
+
+// The guarantee tag `(G4)` in `s`: diagnostics._TAG, first match; "" if none.
+fn tag_in(s: Str) -> Str {
+  var i = 0
+  while (i + 3 < s.length()) {
+    if (s.charAt(i) == "(" && s.charAt(i + 3) == ")") {
+      let letter = s.charAt(i + 1)
+      let d = s.charAt(i + 2)
+      if (d.is_digit() && d != "0") {
+        if (letter == "G" || letter == "A" || letter == "T") { return letter + d }
+        if (letter == "R" && d <= "5") { return letter + d }
+      }
+    }
+    i = i + 1
+  }
+  return ""
+}
+
+// `a.*b` with Python's `.`: an `a`, then a `b` starting at or after its end,
+// with no newline between them.
+fn seq2(s: Str, a: Str, b: Str) -> Bool {
+  var i = s.indexOf(a)
+  while (i >= 0) {
+    let from = i + a.length()
+    let j = s.indexOf(b, from)
+    if (j < 0) { return false }
+    if (s.slice(from, j).indexOf(nl()) < 0) { return true }
+    i = s.indexOf(a, i + 1)
+  }
+  return false
+}
+
+fn has(s: Str, sub: Str) -> Bool { return s.indexOf(sub) >= 0 }
+
+// `takes \d+ (type )?argument`
+fn takes_args(s: Str) -> Bool {
+  var i = s.indexOf("takes ")
+  while (i >= 0) {
+    var j = i + 6
+    while (j < s.length() && s.charAt(j).is_digit()) { j = j + 1 }
+    if (j > i + 6) {
+      let rest = s.slice(j, s.length())
+      if (rest.startsWith(" argument") || rest.startsWith(" type argument")) { return true }
+    }
+    i = s.indexOf("takes ", i + 1)
+  }
+  return false
+}
+
+// diagnostics._PATTERNS, in order: [code, category], or [] for no match.
+fn pattern_match(m: Str) -> List[Str] {
+  if (m.startsWith("`null` has no type")) { return ["T2", "null-safety"] }
+  if (seq2(m, "expects `", "`, got `")) { return ["T1", "type-mismatch"] }
+  if (has(m, "non-exhaustive match")) { return ["T1", "exhaustiveness"] }
+  if (has(m, "has no field ") || has(m, "record literal for ")) { return ["T1", "type-mismatch"] }
+  if (takes_args(m) || has(m, "arity does not match")) { return ["T1", "arity"] }
+  if (has(m, "is not a method of service") || has(m, "is not declared by service")) {
+    return ["A6", "interface"]
+  }
+  if (has(m, "differs from the running manifest")) { return ["G2", "admission"] }
+  if (has(m, "provision conflict")) { return ["G2", "linking"] }
+  if (has(m, "dependency cycle") || has(m, "import cycle")) { return ["G3", "linking"] }
+  if (has(m, "cannot reassign") || has(m, "already declared") || has(m, "already bound")) {
+    return ["G6", "binding"]
+  }
+  if (has(m, "is not declared in this function") || has(m, "is not declared in this component")) {
+    return ["G1", "binding"]
+  }
+  if (has(m, "is not a declared requirement")) { return ["G1", "requirement"] }
+  if (has(m, "acquisition after `provide`")) { return ["A2", "ordering"] }
+  if (has(m, "no builtin method")) { return ["T1", "stdlib"] }
+  if (seq2(m, "verified fn ", " is not total")) { return ["G7", "totality"] }
+  if (seq2(m, "witnessed extern ", " cannot be called in ")) { return ["G4", "witnessed"] }
+  if (has(m, "inverse of witnessed extern") || seq2(m, "witnessed extern ", " must return")
+      || seq2(m, "witnessed extern ", " must declare") || seq2(m, "witness ", " is a host object")) {
+    return ["G4", "witnessed"]
+  }
+  if (seq2(m, "`acquire` extern ", " cannot be called in ")) { return ["G4", "acquire"] }
+  if (seq2(m, "`deferred` emission extern ", " cannot be called in ")) { return ["G4", "deferred"] }
+  if (has(m, "unclassified extern")) { return ["G8", "boundary"] }
+  if (seq2(m, "expected ", ", found ")) { return ["SYNTAX", "parse"] }
+  if (has(m, "unexpected character") || has(m, "unterminated string")) { return ["SYNTAX", "lex"] }
+  return []
+}
+
+fn field_or_null(r: Any, key: Str) -> Any {
+  if (value_has_key(r, key)) { return value_field(r, key) }
+  return null_value()
+}
+
+// diagnostics.classify: one refusal as a structured record.
+pub fn diag_classify(err: Any) -> Map[Str, Any] {
+  var code = rec_str(err, "code")
+  var category = rec_str(err, "category")
+  let message = rec_str(err, "message")
+  if (!value_has(err, "code")) {
+    var tag = tag_in(message)
+    if (tag == "") { tag = tag_in(rec_str(err, "hint")) }
+    if (tag != "") {
+      code = tag
+      if (category == "") { category = "guarantee" }
+    } else {
+      let hit = pattern_match(message)
+      if (hit.length() == 2) {
+        code = hit[0]
+        category = hit[1]
+      }
+    }
+  }
+  var effective = code
+  if (effective == "") { effective = "REVL" }
+  if (category == "") { category = "check" }
+  var r: Map[Str, Any] = Map.empty()
+  r = r.set("severity", "error")
+  r = r.set("code", effective)
+  r = r.set("category", category)
+  r = r.set("file", field_or_null(err, "file"))
+  r = r.set("line", field_or_null(err, "line"))
+  r = r.set("message", message)
+  if (rec_str(err, "hint") != "") { r = r.set("hint", rec_str(err, "hint")) }
+  if (rec_str(err, "plain") != "") { r = r.set("plain", rec_str(err, "plain")) }
+  if (value_has(err, "expected") || value_has(err, "actual")) {
+    r = r.set("expected", field_or_null(err, "expected"))
+    r = r.set("actual", field_or_null(err, "actual"))
+  }
+  let guarantees = diag_guarantees()
+  let others = diag_other_codes()
+  let mode = code + "|" + category
+  if (code != "" && guarantees.has(code)) {
+    let by_mode = diag_guarantees_by_category()
+    if (by_mode.has(mode)) { r = r.set("guarantee", by_mode[mode]) }
+    else { r = r.set("guarantee", guarantees[code]) }
+  } else {
+    if (others.has(effective) && others[effective]["guarantee"] != "") {
+      r = r.set("guarantee", others[effective]["guarantee"])
+    }
+  }
+  let fixes = diag_fixes()
+  let fixes_by_mode = diag_fixes_by_category()
+  if (rec_str(err, "fix") != "") { r = r.set("fix", rec_str(err, "fix")) }
+  else {
+    if (code != "" && fixes_by_mode.has(mode)) { r = r.set("fix", fixes_by_mode[mode]) }
+    else {
+      if (code != "" && fixes.has(code)) { r = r.set("fix", fixes[code]) }
+      else {
+        if (others.has(effective) && others[effective]["fix"] != "") {
+          r = r.set("fix", others[effective]["fix"])
+        }
+      }
+    }
+  }
+  if (value_has(err, "acquire")) {
+    let acq = value_field(err, "acquire")
+    var a: Map[Str, Any] = Map.empty()
+    a = a.set("file", field_or_null(err, "file"))
+    a = a.set("line", field_or_null(err, "line"))
+    a = a.set("extern", field_or_null(acq, "extern"))
+    a = a.set("method", field_or_null(acq, "method"))
+    r = r.set("acquire", a)
+  }
+  if (value_has(err, "declared_class")) { r = r.set("declaredClass", value_field(err, "declared_class")) }
+  if (value_has(err, "repairs")) { r = r.set("repairs", value_field(err, "repairs")) }
+  if (value_has(err, "why")) { r = r.set("why", value_field(err, "why")) }
+  if (value_has(err, "navigate")) { r = r.set("navigate", value_field(err, "navigate")) }
+  return r
+}
+
+// diagnostics.obligations: open typed holes as obligations, not errors.
+pub fn diag_obligations(holes: List[Any]) -> Map[Str, Any] {
+  var out: List[Any] = []
+  for (hd of holes) {
+    var h: Map[Str, Any] = Map.empty()
+    h = h.set("severity", "obligation")
+    h = h.set("code", "T3")
+    h = h.set("category", "hole")
+    h = h.set("file", field_or_null(hd, "file"))
+    h = h.set("line", field_or_null(hd, "line"))
+    h = h.set("expected", field_or_null(hd, "type"))
+    h = h.set("message", field_or_null(hd, "message"))
+    h = h.set("guarantee", diag_guarantees()["T3"])
+    out = out.push(h)
+  }
+  var r: Map[Str, Any] = Map.empty()
+  r = r.set("ok", true)
+  r = r.set("holes", out)
+  return r
+}
+
+// errors.ERROR_CAP.
+pub fn error_cap() -> Int { return 20 }
+
+// diagnostics.report without the verified repairs: every refusal classified,
+// capped, and the first refusal's own `repair`.
+pub fn diag_report(errors: List[Any]) -> Map[Str, Any] {
+  var shown: List[Any] = []
+  for (e of errors) {
+    if (shown.length() < error_cap()) { shown = shown.push(diag_classify(e)) }
+  }
+  var r: Map[Str, Any] = Map.empty()
+  r = r.set("ok", false)
+  r = r.set("diagnostics", shown)
+  if (errors.length() > error_cap()) { r = r.set("more", errors.length() - error_cap()) }
+  for (e of errors) {
+    if (!r.has("repair") && value_has(e, "repair")) { r = r.set("repair", value_field(e, "repair")) }
+  }
+  return r
+}
+
+// ---------------------------------------------------------------- errors
+
+fn is_word(c: Str) -> Bool { return c.is_alnum() || c == "_" }
+
+// errors.source_spelling: every `__m<N>` module suffix removed from the
+// names in `text` (a suffix glued to a name and not followed by one).
+pub fn source_spelling(text: Str) -> Str {
+  if (text.indexOf("__m") < 0) { return text }
+  var out = ""
+  var i = 0
+  let n = text.length()
+  while (i < n) {
+    if (i > 0 && text.slice(i, i + 3) == "__m" && is_word(text.charAt(i - 1))) {
+      var j = i + 3
+      while (j < n && text.charAt(j).is_digit()) { j = j + 1 }
+      if (j > i + 3 && (j == n || !is_word(text.charAt(j)))) {
+        i = j
+      } else {
+        out = out + text.charAt(i)
+        i = i + 1
+      }
+    } else {
+      out = out + text.charAt(i)
+      i = i + 1
+    }
+  }
+  return out
+}
+
+fn line_text(v: Any) -> Str {
+  if (value_is_null(v)) { return "None" }
+  return value_int(v).to_str()
+}
+
+fn name_text(v: Any) -> Str {
+  if (value_is_null(v)) { return "None" }
+  return value_str(v)
+}
+
+// str(RevlError): `file:line: message`, the hint, then the why trace.
+pub fn error_text(err: Any) -> Str {
+  var out = name_text(field_or_null(err, "filename")) + ":" +
+            line_text(field_or_null(err, "line")) + ": " + rec_str(err, "message")
+  if (rec_str(err, "hint") != "") { out = out + nl() + "  " + rec_str(err, "hint") }
+  let trace = why_render(field_or_null(err, "why"), "  ")
+  if (trace != "") { out = out + nl() + trace }
+  return source_spelling(out)
+}
+
+// str(RevlErrors): every shown refusal, the cut count, then the census.
+pub fn errors_text(errors: List[Any]) -> Str {
+  if (errors.length() == 1) { return error_text(errors[0]) }
+  var files: Map[Str, Bool] = Map.empty()
+  var lines: List[Str] = []
+  for (e of errors) {
+    let f = field_or_null(e, "filename")
+    if (value_is_null(f)) { files = files.set("n", true) }
+    else { files = files.set("s" + value_str(f), true) }
+    if (lines.length() < error_cap()) { lines = lines.push(error_text(e)) }
+  }
+  if (errors.length() > error_cap()) {
+    lines = lines.push("and " + (errors.length() - error_cap()).to_str() + " more errors")
+  }
+  let m = files.size()
+  var noun = "files"
+  if (m == 1) { noun = "file" }
+  lines = lines.push(errors.length().to_str() + " refusals across " + m.to_str() + " " + noun)
+  return lines.join(nl())
+}
+
+// errors.foreign_increment_refusal: the refusal for `++` / `--`, as
+// `{message, hint}`. `left`/`right` are the operand types, "" when unknown.
+pub fn foreign_increment_refusal(op: Str, left: Str, right: Str) -> Map[Str, Str] {
+  var r: Map[Str, Str] = Map.empty()
+  if (op == "++" && (left == "Str" || right == "Str")) {
+    var hint = ""
+    if (left == "Str" && right == "Str") {
+      hint = "both operands are `Str`: `a + b` joins two strings and " +
+             "`a.concat(b)` is the method form (docs/stdlib-2.0.md); " +
+             "`revl_idiom` serves the `str-concat` example"
+    } else {
+      var other = left
+      if (left == "Str") { other = right }
+      var whose = "the other operand is not a `Str`"
+      if (other != "") { whose = "the other operand is `" + other + "`" }
+      hint = "`+` joins `Str` to `Str`; " + whose + ", so convert it with " +
+             "`.to_str()` or interpolate it — write `` `n=$" + "{n}` `` " +
+             "(docs/stdlib-2.0.md); `revl_idiom` serves the " +
+             "`str-format` example"
+    }
+    r = r.set("message", "`++` is not an operator in revl — string concatenation is `+` " +
+                         "(`a + b`) or `a.concat(b)`")
+    r = r.set("hint", hint)
+    return r
+  }
+  let sign = op.slice(0, 1)
+  var word = "decrement"
+  if (sign == "+") { word = "increment" }
+  r = r.set("message", "revl has no `" + sign + sign + "` " + word +
+                       " operator — expressions are pure (syntax-2.0 §3.3)")
+  r = r.set("hint", "mutate a `var` with `" + sign + "= 1` (write `i " + sign +
+                    "= 1`), inside a `while`/`for` loop body")
+  return r
+}
+
+// ---------------------------------------------------------------- why
+
+// why.WhyTrace.headline, over the trace's `to_json()` shape.
+pub fn why_headline(trace: Any) -> Str {
+  let kind = rec_str(trace, "kind")
+  let subject = "`" + rec_str(trace, "subject") + "`"
+  if (kind == "emission-propagation") { return "why " + subject + " is emission" }
+  if (kind == "dependency-cycle") { return "why " + subject + " is in a dependency cycle" }
+  if (kind == "provision-conflict") { return "why " + subject + " has more than one provider" }
+  return "why " + subject + " was rejected"
+}
+
+fn step_location(step: Any) -> Str {
+  if (!value_has(step, "file")) { return "" }
+  if (value_has(step, "line")) {
+    return rec_str(step, "file") + ":" + value_int(value_field(step, "line")).to_str()
+  }
+  return rec_str(step, "file")
+}
+
+fn step_label(step: Any) -> Str {
+  var caps: List[Str] = []
+  if (value_has(step, "capabilities")) {
+    for (c of value_list(value_field(step, "capabilities"))) { caps = caps.push(value_str(c)) }
+  }
+  let detail = rec_str(step, "detail")
+  if (caps.length() == 0) { return detail }
+  let shown = "[" + caps.join(", ") + "]"
+  if (detail != "") { return detail + " " + shown }
+  return shown
+}
+
+// why.render: the headline, the chain, then one located line per step;
+// "" for no trace.
+pub fn why_render(trace: Any, indent: Str) -> Str {
+  if (value_is_null(trace) || !value_has(trace, "steps")) { return "" }
+  let steps = value_list(value_field(trace, "steps"))
+  if (steps.length() == 0) { return "" }
+  var lines: List[Str] = [indent + why_headline(trace) + ":"]
+  var body = indent + "  "
+  var shape = rec_str(trace, "shape")
+  if (shape == "") { shape = "chain" }
+  if (shape == "chain" && steps.length() > 1) {
+    var names: List[Str] = []
+    var located = false
+    for (s of steps) {
+      names = names.push(rec_str(s, "name"))
+      if (step_location(s) != "") { located = true }
+    }
+    let tail = step_label(steps[steps.length() - 1])
+    var chain = body + names.join(" -> ")
+    if (tail != "") { chain = chain + "   (" + tail + ")" }
+    lines = lines.push(chain)
+    body = body + "  "
+    if (!located) { return lines.join(nl()) }
+  }
+  var width = 0
+  for (s of steps) {
+    if (rec_str(s, "name").length() > width) { width = rec_str(s, "name").length() }
+  }
+  for (s of steps) {
+    let name = rec_str(s, "name")
+    var parts: List[Str] = [name + " ".repeat(width - name.length())]
+    if (step_location(s) != "") { parts = parts.push(step_location(s)) }
+    if (step_label(s) != "") { parts = parts.push(step_label(s)) }
+    lines = lines.push(rstrip(body + parts.join("  ")))
+  }
+  return lines.join(nl())
+}
+
+// ---------------------------------------------------------------- plain
+
+// plain.plain: `PLAIN[code][kind]` with `{name}` and the further facts in
+// `more` filled in, in one left-to-right pass as `str.format` does.
+pub fn plain(code: Str, kind: Str, name: Str, more: Map[Str, Str]) -> Str {
+  let template = plain_table()[code][kind]
+  let facts = more.set("name", name)
+  var out = ""
+  var i = 0
+  while (i < template.length()) {
+    let c = template.charAt(i)
+    let close = template.indexOf("}", i)
+    if (c == "{" && close > i) {
+      let field = template.slice(i + 1, close)
+      if (facts.has(field)) {
+        out = out + facts[field]
+        i = close + 1
+      } else {
+        out = out + c
+        i = i + 1
+      }
+    } else {
+      out = out + c
+      i = i + 1
+    }
+  }
+  return out
+}
+
+// ---------------------------------------------------------------- navigate
+
+// navigate.FAMILIES, sorted.
+pub fn nav_families() -> List[Str] {
+  return ["adapter", "admit-profile", "approval", "cache", "ceiling", "evidence",
+          "mcp-sandbox", "ownership", "policy-capability", "policy-deny",
+          "policy-only", "policy-tenant", "taint-declassify", "taint-flow",
+          "taint-sink"]
+}
+
+fn enacts_rank(enacts: Str) -> Int {
+  if (enacts == "author") { return 0 }
+  if (enacts == "operator") { return 1 }
+  if (enacts == "runtime-approval") { return 2 }
+  return 99
+}
+
+// navigate.alternative. `ref` is "" for none.
+pub fn nav_alternative(enacts: Str, action: Str, ref: Str, clears: Bool,
+                       mutable_operand: Bool) -> Map[Str, Any] {
+  var proof = "candidate"
+  if (clears && enacts == "author" && !mutable_operand) { proof = "clears-this-gate" }
+  var alt: Map[Str, Any] = Map.empty()
+  alt = alt.set("enacts", enacts)
+  alt = alt.set("proof", proof)
+  alt = alt.set("action", action)
+  if (ref != "") { alt = alt.set("ref", ref) }
+  if (mutable_operand) { alt = alt.set("live", true) }
+  return alt
+}
+
+// navigate._order_key as a strict less-than.
+fn alt_before(a: Any, b: Any) -> Bool {
+  let ra = enacts_rank(rec_str(a, "enacts"))
+  let rb = enacts_rank(rec_str(b, "enacts"))
+  if (ra != rb) { return ra < rb }
+  if (rec_str(a, "action") != rec_str(b, "action")) { return rec_str(a, "action") < rec_str(b, "action") }
+  return rec_str(a, "ref") < rec_str(b, "ref")
+}
+
+// A stable insertion sort by the order key.
+fn sort_alts(alts: List[Any]) -> List[Any] {
+  var out: List[Any] = []
+  for (a of alts) {
+    var placed: List[Any] = []
+    var done = false
+    for (b of out) {
+      if (!done && alt_before(a, b)) {
+        placed = placed.push(a)
+        done = true
+      }
+      placed = placed.push(b)
+    }
+    if (!done) { placed = placed.push(a) }
+    out = placed
+  }
+  return out
+}
+
+// navigate.collapsed: the untrusted-author view of every policy family.
+pub fn nav_collapsed() -> Map[Str, Any] {
+  var r: Map[Str, Any] = Map.empty()
+  let none: List[Any] = []
+  r = r.set("family", "unavailable")
+  r = r.set("blocked", true)
+  r = r.set("reason", "this operation is not available to this profile from here")
+  r = r.set("alternatives", none)
+  return r
+}
+
+// navigate.record. `refused` is null for none, `reason` "" for none.
+pub fn nav_record(family: Str, refused: Any, blocked: Bool, reason: Str,
+                  alternatives: List[Any], untrusted: Bool) -> Map[Str, Any] {
+  if (untrusted) { return nav_collapsed() }
+  var r: Map[Str, Any] = Map.empty()
+  r = r.set("family", family)
+  r = r.set("blocked", blocked)
+  r = r.set("alternatives", sort_alts(alternatives))
+  if (!value_is_null(refused)) { r = r.set("refused", refused) }
+  if (reason != "") { r = r.set("reason", reason) }
+  return r
+}
+
+// navigate.blocked_record.
+pub fn nav_blocked_record(family: Str, reason: Str, refused: Any,
+                          untrusted: Bool) -> Map[Str, Any] {
+  let none: List[Any] = []
+  return nav_record(family, refused, true, reason, none, untrusted)
+}
+
+fn str_or_null(s: Str) -> Any {
+  if (s == "") { return null_value() }
+  return s
+}
+
+// navigate.approval_navigate. `ttl_ms` is -1 and `standing_grant` "" for none.
+pub fn nav_approval(token: Str, ttl_ms: Int, standing_grant: Str,
+                    untrusted: Bool) -> Map[Str, Any] {
+  var alts: List[Any] = [nav_alternative("runtime-approval",
+      "acquire an approval and thread it: `let a = await approval[" + token +
+      "] { ... }` then `emit … with a`", token, false, false)]
+  if (standing_grant != "") {
+    alts = alts.push(nav_alternative("runtime-approval",
+        "a standing grant covering `" + token + "` is on the ledger; " +
+        "thread it instead of minting a fresh prompt (it is a live " +
+        "value that may be revoked or expire before the retry)",
+        standing_grant, true, true))
+  }
+  var refused: Map[Str, Any] = Map.empty()
+  refused = refused.set("token", token)
+  if (ttl_ms >= 0) { refused = refused.set("ttl_ms", ttl_ms) }
+  return nav_record("approval", refused, false, "", alts, untrusted)
+}
+
+// navigate.ceiling_navigate.
+pub fn nav_ceiling(param: Str, child_value: Str, parent_bound: Str, bound_site: Str,
+                   is_budget: Bool, untrusted: Bool) -> Map[Str, Any] {
+  var narrow = nav_alternative("author",
+      "narrow the child's `" + param + "` to the parent's bound `" + parent_bound +
+      "` (the largest in-bounds value)", param, true, false)
+  if (is_budget) {
+    narrow = nav_alternative("author",
+        "narrow `" + param + "` on the child to the parent's bound " + parent_bound +
+        " (the largest in-bounds value; " + parent_bound +
+        " is a live budget counter that may already be spent at the retry)",
+        param, true, true)
+  }
+  let raise_bound = nav_alternative("operator",
+      "raise the bound at its declaration site (" + bound_site + ") so the " +
+      "parent holds what it grants (a child can never mint the widening itself)",
+      bound_site, false, false)
+  var refused: Map[Str, Any] = Map.empty()
+  refused = refused.set("param", param)
+  refused = refused.set("child", child_value)
+  refused = refused.set("parent", parent_bound)
+  refused = refused.set("budget", is_budget)
+  return nav_record("ceiling", refused, false, "", [narrow, raise_bound], untrusted)
+}
+
+fn or_else(a: Str, b: Str) -> Str {
+  if (a != "") { return a }
+  return b
+}
+
+// navigate.ownership_navigate; `kind` is o1, b1, f9 or r0.
+pub fn nav_ownership(kind: Str, resource: Str, mode: Str, clause: Str, binding: Str,
+                     returns: Str, handle_name: Str, seam: Bool,
+                     untrusted: Bool) -> Map[Str, Any] {
+  var alts: List[Any] = []
+  if (kind == "o1") {
+    var action = "let teardown run the inverse; the only legal explicit close " +
+                 "is the acquiring binding's own `undo`"
+    if (seam) {
+      action = "declare the extern `witnessed` and drop the site `undo`, so " +
+               "its declared inverse replays with `result` bound to the " +
+               "acquired handle; a provide-method body has no acquiring " +
+               "binding to carry an own-`undo`"
+    }
+    alts = alts.push(nav_alternative("author", action, or_else(binding, resource), false, false))
+  }
+  if (kind == "b1") {
+    if (clause == "compensate") {
+      alts = alts.push(nav_alternative("author",
+          "carry the data out as a value, not the resource handle `" + resource +
+          "`; a compensate runs after every bracket closed", "compensate", false, false))
+    } else {
+      let escapes = nav_b1_escape_text()
+      var how = "escaped"
+      if (escapes.has(clause)) { how = escapes[clause] }
+      alts = alts.push(nav_alternative("author",
+          "pass `" + resource + "` down as a call argument instead (the " +
+          "owner lends it per call); a borrow may not be " + how, clause, false, false))
+    }
+  }
+  if (kind == "f9") {
+    alts = alts.push(nav_alternative("author",
+        "hand out a VALUE read off the instance instead of the " +
+        "handle; the instance is reclaimed when the request ends",
+        or_else(binding, "instance"), false, false))
+    alts = alts.push(nav_alternative("author",
+        "spawn at ACTIVATION scope and lend the instance per call " +
+        "(the owner pool pattern), if it must outlive one request",
+        "activation-scope", false, false))
+  }
+  if (kind == "r0") {
+    alts = alts.push(nav_alternative("author",
+        "declare a nominal opaque handle type (e.g. `type " + or_else(handle_name, "Log") +
+        "Handle`) and return it, not `" + returns + "`", "handle-type", false, false))
+  }
+  var refused: Map[Str, Any] = Map.empty()
+  refused = refused.set("kind", kind)
+  refused = refused.set("resource", str_or_null(resource))
+  refused = refused.set("mode", str_or_null(mode))
+  refused = refused.set("clause", str_or_null(clause))
+  return nav_record("ownership", refused, false, "", alts, untrusted)
+}
+
+// navigate.evidence_navigate. `rule_line` is "" for none.
+pub fn nav_evidence(facet: Str, threshold: Str, fact: Str, producer: Str,
+                    rule_line: Str, untrusted: Bool) -> Map[Str, Any] {
+  var refused: Map[Str, Any] = Map.empty()
+  refused = refused.set("facet", facet)
+  refused = refused.set("threshold", threshold)
+  refused = refused.set("fact", fact)
+  if (!fact.startsWith("unavailable")) {
+    var rule = ""
+    if (rule_line != "") { rule = " (" + rule_line + ")" }
+    let reason = "`" + facet + "` is recorded as `" + fact + "`, below the required `" +
+                 facet + " " + threshold + "`; no command manufactures confidence - " +
+                 "the operator may lower the rule" + rule +
+                 ", or the component must earn the facet via " + producer
+    return nav_blocked_record("evidence", reason, refused, untrusted)
+  }
+  let alts: List[Any] = [
+    nav_alternative("author",
+        "produce the `" + facet + "` facet: run " + producer + " so the fact is " +
+        "recorded, then re-admit", facet, false, false),
+    nav_alternative("operator",
+        "acknowledge the unrooted `" + facet + "` threshold at the operator " +
+        "surface (an acknowledged PolicyError)", facet, false, false)
+  ]
+  return nav_record("evidence", refused, false, "", alts, untrusted)
+}
+
+// navigate.cache_navigate; `kind` is add, drop or blocked.
+pub fn nav_cache(kind: Str, what: Str, clause: Str, category: Str,
+                 untrusted: Bool) -> Map[Str, Any] {
+  var refused: Map[Str, Any] = Map.empty()
+  refused = refused.set("what", what)
+  if (kind == "add") {
+    let alt = nav_alternative("author",
+        "add a freshness bound to " + what + ": `cache external " +
+        "invalidated_by <token> ttl 5m` (an emission token some " +
+        "crossing fires, and/or a ttl)", "freshness", true, false)
+    return nav_record("cache", refused, false, "", [alt], untrusted)
+  }
+  if (kind == "drop") {
+    refused = refused.set("clause", str_or_null(clause))
+    let alt = nav_alternative("author", "drop the `" + clause + "` clause on " + what,
+                              clause, true, false)
+    return nav_record("cache", refused, false, "", [alt], untrusted)
+  }
+  refused = refused.set("category", str_or_null(category))
+  let reason = "cache on " + what + " is uncacheable (" + category + "); there is no " +
+               "freshness spelling that admits it - do not reclassify the " +
+               "extern to force a hit"
+  return nav_blocked_record("cache", reason, refused, untrusted)
+}
