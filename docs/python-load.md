@@ -1,17 +1,20 @@
-# Loading a composition from Python: `revl.load`
+# Loading a composition from Python: `revl.host.load`
 
 A host program written in Python (a CLI command, a console route, a test
 driver) that wants a composition's functions as Python objects calls one
 function:
 
 ```python
-import revl
+from revl.host import load
 
-mod = revl.load("src/manifest.rvl")            # compile, emit for py, exec
-mod.mf_files()                                 # each top-level `fn` is callable
+mod = load("src/manifest.rvl")   # compile, emit for py, exec
+mod.mf_files()                   # each top-level `fn` is callable
 ```
 
-`revl.load(path, tier="py", *, name=None, cache_dir=None) -> module`
+`load(path, tier="py", *, name=None, cache_dir=None) -> module`, in the
+public module `revl.host`. It is a module of its own rather than an attribute of
+`revl` because it executes emitted code, which imports the runtime; `import
+revl` stays the compile path only.
 
 - `path`: one `.rvl` file, or a list of files compiled together as one
   composition (the same list `revl.compile_files` takes).
@@ -36,13 +39,15 @@ value is a `dict`).
 ## Errors
 
 A composition that does not compile raises `revl.RevlError` (a multi-refusal
-compile raises its subclass `revl.RevlErrors`) carrying the compiler's own
+compile raises its subclass `revl.errors.RevlErrors`) carrying the compiler's own
 message, file and line, the same text `revl check` prints. A document the py
 emitter refuses also raises `revl.RevlError`, with the emitter's message.
 
 ```python
+import revl
+
 try:
-    mod = revl.load("src/manifest.rvl")
+    mod = load("src/manifest.rvl")
 except revl.RevlError as error:
     print(f"error: {error}")
 ```
@@ -52,4 +57,4 @@ except revl.RevlError as error:
 Before this call, loaders compiled with `revl.compile_files`, emitted with the
 private `revl.test._emitter("python")`, and executed the source into a
 `types.ModuleType` by hand. That private helper stays private and may change;
-`revl.load` is the supported entry point.
+`revl.host.load` is the supported entry point.

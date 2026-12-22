@@ -1,11 +1,16 @@
-"""`revl.load`: compile a composition, emit it for the Python tier and execute
+"""`revl.host.load`: compile a composition, emit it for the Python tier and execute
 the result as a module object (issue #3998).
 
 A host program (a CLI command, a console route, a test driver) that wants the
 functions and components of a `.rvl` composition as Python objects calls this
 one function instead of repeating compile, emit and exec itself. The backend
 emitter it uses is the one every in-process runner of the py tier shares
-(`placement.backend_emit_module`); its loader stays private.
+(`placement.backend_emit_module`).
+
+This module is not imported by `revl/__init__.py` on purpose: it executes
+emitted code, which imports the runtime, and `import revl` (the compile path)
+must not reach the runtime (issue #1780; `tools/affected_tests.py` holds the
+layering). Import it as `from revl.host import load`.
 
 Only the py tier yields a module object in this process. The other tiers
 (ts, rust, go, wasm, ...) run in their own toolchain, so `tier` names any of
@@ -20,16 +25,21 @@ import sys
 import types
 from typing import Iterable, Union
 
+from ._paths import python_backend_first
+from .compiler import compile_files
 from .errors import RevlError
+from .placement import backend_emit_module
+from .refusal import refusals
 
 PathArg = Union[str, "os.PathLike[str]"]
+
 
 def _paths(path) -> list[str]:
     if isinstance(path, (str, os.PathLike)):
         return [os.fspath(path)]
     paths = [os.fspath(p) for p in path]
     if not paths:
-        raise ValueError("revl.load needs at least one .rvl file")
+        raise ValueError("revl.host.load needs at least one .rvl file")
     return paths
 
 
@@ -59,19 +69,16 @@ def load(path: "PathArg | Iterable[PathArg]", tier: str = "py", *,
     """
     if tier != "py":
         raise ValueError(
-            f"revl.load cannot load the {tier!r} tier: only the py tier "
+            f"revl.host.load cannot load the {tier!r} tier: only the py tier "
             "yields a module object in this Python process; the other tiers "
             "run in their own toolchain (`revl run --backend <tier>`)")
     paths = _paths(path)
 
-    from .compiler import compile_files  # noqa: PLC0415 - keep `import revl` light
-    from .placement import backend_emit_module  # noqa: PLC0415 - off the compile graph
-    from .refusal import refusals  # noqa: PLC0415
-    from ._paths import python_backend_first  # noqa: PLC0415
-
     ir = compile_files(paths, cache_dir=None if cache_dir is None
                        else os.fspath(cache_dir))
 
+    # The one py emitter module every in-process runner of the tier shares,
+    # bound under its own name so no other backend's `emit` can answer.
     emit = backend_emit_module("python")
     try:
         source = emit.emit(ir)
