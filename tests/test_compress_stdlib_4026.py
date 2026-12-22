@@ -221,6 +221,25 @@ def test_inflate_raw_is_bounded(ns):
     assert _ok(ns["t_inflate"](ns["t_deflate"](b"", 6), 0)) == b""
     assert "max_out" in _err(ns["t_inflate"](ns["t_deflate"](b"a", 6), 0))
     assert len(_ok(ns["t_inflate"](comp, 2 ** 70))) == 100000
+    assert "negative" in _err(ns["t_inflate"](comp, -1))
+    # the malformed text carries zlib's reason only, the same as the ts tier's
+    assert _err(ns["t_inflate"](b"\xff\xff\xff", 100)) == (
+        "inflate_raw: malformed deflate stream: invalid block type")
+
+
+@pytest.mark.parametrize("size", [65535, 65536])
+def test_level0_block_boundary(ns, size):
+    data = bytes(i % 251 for i in range(size))
+    comp = ns["t_deflate"](data, 0)
+    if size == 65535:
+        # exactly one full block, final
+        assert comp[:5] == b"\x01\xff\xff\x00\x00" and len(comp) == 5 + 65535
+    else:
+        # a full non-final block, then a final block of one byte
+        assert comp[:5] == b"\x00\xff\xff\x00\x00"
+        assert comp[5 + 65535:5 + 65540] == b"\x01\x01\x00\xfe\xff"
+    assert _raw_inflate(comp) == data
+    assert _ok(ns["t_inflate"](comp, size)) == data
 
 
 def test_zip_built_in_revl_reads_back(ns):
@@ -269,15 +288,35 @@ import('./app.ts').then(m => {
     const r = m.t_inflate(h(v), BigInt(h(inp[k]).length));
     out.pyinflate[k] = r.kind === 'Ok' ? x(r.value) : 'ERR ' + r.value;
   }
+  out.boundary = {};
+  for (const n of [65535, 65536]) {
+    const d = new Uint8Array(n); for (let i = 0; i < n; i++) d[i] = i % 251;
+    out.boundary[n] = x(m.t_deflate(d, 0n));
+  }
   const z = m.t_deflate(new Uint8Array(100000), 9n);
   out.bound = [m.t_inflate(z, 99999n), m.t_inflate(z.subarray(0, z.length - 1), 100000n),
                m.t_inflate(h('ffffff'), 100n),
-               m.t_inflate(Uint8Array.from([...m.t_deflate(h('616263'), 6n), 1, 2, 3]), 3n)].map(r => r.kind + ' ' + (r.kind === 'Err' ? r.value : ''));
+               m.t_inflate(Uint8Array.from([...m.t_deflate(h('616263'), 6n), 1, 2, 3]), 3n),
+               m.t_inflate(z, -1n),
+               m.t_inflate(m.t_deflate(h('61'), 6n), 0n),
+               m.t_inflate(m.t_deflate(new Uint8Array(0), 6n), 0n),
+               m.t_inflate(z, 2n ** 70n)].map(r => r.kind + ' ' + (r.kind === 'Err' ? r.value : ''));
   try { m.t_deflate(h('00'), 10n); out.badlevel = 'NO-ERROR' } catch (e) { out.badlevel = e.message }
   const zip = m.t_zip2(new TextEncoder().encode('a.xml'), new TextEncoder().encode('<a/>'.repeat(40)),
                        new TextEncoder().encode('b.txt'), h(inp.small));
   out.zip = x(zip);
   out.zipsha = m.t_sha(zip);
+  // no process.getBuiltinModule (a page): each host-reaching fn names itself
+  const saved = process.getBuiltinModule;
+  process.getBuiltinModule = undefined;
+  out.nohost = {};
+  try { m.t_deflate(h('00'), 6n); out.nohost.deflate = 'NO-ERROR' } catch (e) { out.nohost.deflate = e.message }
+  try { m.t_sha(h('00')); out.nohost.sha = 'NO-ERROR' } catch (e) { out.nohost.sha = e.message }
+  try { const r = m.t_inflate(h('0300'), 10n); out.nohost.inflate = r.kind + ' ' + r.value }
+  catch (e) { out.nohost.inflate = 'THREW ' + e.message }
+  out.nohost.crc = String(m.t_crc(h('00')));
+  out.nohost.level0 = x(m.t_deflate(h('00'), 0n));
+  process.getBuiltinModule = saved;
   console.log('JSON|' + JSON.stringify(out));
 });
 """
@@ -286,6 +325,8 @@ import('./app.ts').then(m => {
 @pytest.fixture(scope="module")
 def ts_out(tmp_path_factory, ns):
     if NODE is None:
+        if "ts" in os.environ.get("REVL_REQUIRE_TIERS", "").split(","):
+            pytest.fail("REVL_REQUIRE_TIERS names ts but node >= 22 is not on PATH")
         pytest.skip("node >= 22 is not on PATH")
     d = tmp_path_factory.mktemp("compress_ts")
     main = _tree(d)
@@ -337,8 +378,13 @@ def test_py_output_inflates_on_ts(ns, ts_out):
 
 
 def test_ts_inflate_bound_and_level(ts_out):
-    over, early, bad, trailing = ts_out["bound"]
+    over, early, bad, trailing, neg, zero_over, zero_empty, huge = ts_out["bound"]
     assert trailing.startswith("Ok"), trailing
+    assert neg.startswith("Err") and "negative" in neg
+    assert zero_over.startswith("Err") and "max_out" in zero_over
+    assert zero_empty.startswith("Ok"), zero_empty
+    assert huge.startswith("Ok"), huge
+    assert bad == "Err inflate_raw: malformed deflate stream: invalid block type"
     assert over.startswith("Err") and "max_out" in over
     assert early.startswith("Err") and "ends early" in early
     assert bad.startswith("Err") and "malformed" in bad
@@ -352,3 +398,20 @@ def test_ts_zip_reads_back(ts_out):
     assert zf.read("a.xml") == b"<a/>" * 40
     assert zf.read("b.txt") == SMALL
     assert ts_out["zipsha"] == hashlib.sha256(blob).hexdigest()
+
+
+def test_ts_level0_boundary_matches_py(ns, ts_out):
+    for n in (65535, 65536):
+        data = bytes(i % 251 for i in range(n))
+        assert bytes.fromhex(ts_out["boundary"][str(n)]) == ns["t_deflate"](data, 0), n
+
+
+def test_ts_without_host_builtin_names_the_function(ts_out):
+    nohost = ts_out["nohost"]
+    assert nohost["deflate"].startswith("deflate_raw: "), nohost
+    assert nohost["sha"].startswith("sha256_bytes: "), nohost
+    # inflate_raw returns Err rather than throwing
+    assert nohost["inflate"].startswith("Err inflate_raw: "), nohost
+    # crc32 and level 0 need no host module
+    assert int(nohost["crc"]) == zlib.crc32(b"\x00")
+    assert bytes.fromhex(nohost["level0"]) == b"\x01\x01\x00\xfe\xff\x00"

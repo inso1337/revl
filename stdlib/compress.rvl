@@ -36,8 +36,13 @@
 // 0 or hashes the uncompressed members.
 //
 // Cost: level 0 goes through List[Int] and appends one block at a time, so it
-// is quadratic in the number of 64 KB blocks; fine for document parts, slow
-// past a few MB.
+// is quadratic in the number of 64 KB blocks: about 1 to 2 s per MB measured
+// on py and ts on a loaded host, fine for document parts, slow past a few MB.
+//
+// Host: the ts bodies of levels 1..9 and `inflate_raw` reach `node:zlib`
+// through `process.getBuiltinModule`. Where there is no such builtin (a page),
+// `deflate_raw` throws an error naming itself and `inflate_raw` returns Err
+// naming itself; `crc32` needs no host module.
 
 // stdlib/bytes.rvl is the Bytes <-> List[Int] pair; level 0 is built over it.
 use "stdlib/bytes.rvl" { bytes_from_list, bytes_to_list }
@@ -93,7 +98,10 @@ extern pure fn deflate_host(data: Bytes, level: Int) -> Bytes =
   = @ts {
     if (typeof level !== "bigint" || level < 0n || level > 9n)
       throw new RangeError("deflate_raw: level outside 0..9: " + level)
-    const zlib = (process as any).getBuiltinModule("node:zlib");
+    const gbm = (globalThis as any).process?.getBuiltinModule;
+    if (typeof gbm !== "function")
+      throw new Error("deflate_raw: levels 1..9 need node:zlib (process.getBuiltinModule), absent on this host");
+    const zlib = gbm("node:zlib");
     return new Uint8Array(zlib.deflateRawSync(data, { level: Number(level) }))
   }
 
@@ -111,7 +119,12 @@ pub extern pure fn inflate_raw(data: Bytes, max_out: Int) -> Result[Bytes, Str] 
     try:
       out = d.decompress(bytes(data), min(max_out, sys.maxsize - 1) + 1)
     except zlib.error as e:
-      return Err("inflate_raw: malformed deflate stream: %s" % e)
+      # zlib's own reason, without py's "Error -3 while decompressing data: "
+      # prefix, so the text matches the ts tier's
+      why = str(e)
+      if "data: " in why:
+        why = why.split("data: ", 1)[1]
+      return Err("inflate_raw: malformed deflate stream: %s" % why)
     if len(out) > max_out:
       return Err("inflate_raw: output exceeds max_out (%d bytes)" % max_out)
     if not d.eof:
@@ -123,8 +136,11 @@ pub extern pure fn inflate_raw(data: Bytes, max_out: Int) -> Result[Bytes, Str] 
   = @ts {
     if (max_out < 0n)
       return { kind: "Err", value: "inflate_raw: max_out is negative: " + max_out };
-    const zlib = (process as any).getBuiltinModule("node:zlib");
-    const cap = (process as any).getBuiltinModule("node:buffer").constants.MAX_LENGTH;
+    const gbm = (globalThis as any).process?.getBuiltinModule;
+    if (typeof gbm !== "function")
+      return { kind: "Err", value: "inflate_raw: needs node:zlib (process.getBuiltinModule), absent on this host" };
+    const zlib = gbm("node:zlib");
+    const cap = gbm("node:buffer").constants.MAX_LENGTH;
     try {
       const out = zlib.inflateRawSync(data, { maxOutputLength: Math.min(cap, Math.max(1, Number(max_out))) });
       if (out.length > Number(max_out))

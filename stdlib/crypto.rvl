@@ -94,8 +94,11 @@
 // ----------------------------------------------------------------- tier status
 // py + ts are the exit bar (item 272); other tiers land as they come.
 //   * py  — hashlib / hmac / secrets (the reference); executed by the test suite.
-//   * ts  — a self-contained pure-JS SHA-256 core (no host import, exactly as
-//           stdlib/json.rvl ships a pure-JS parser), `globalThis.crypto.
+//   * ts  — a self-contained pure-JS SHA-256 core for `sha256`/`hmac_sha256`
+//           (no host import, exactly as stdlib/json.rvl ships a pure-JS
+//           parser); `sha256_bytes` alone uses node:crypto through
+//           `process.getBuiltinModule` and throws naming itself where that
+//           builtin is absent (a page); `globalThis.crypto.
 //           getRandomValues` for the entropy draw (a WHATWG global, synchronous,
 //           no import), drawn in 65536-byte windows because one call is capped
 //           at that size. Verified against Node's own `crypto` and RFC 4231.
@@ -192,8 +195,10 @@ pub extern pure fn sha256_bytes(data: Bytes) -> Str
     return hashlib.sha256(bytes(data)).hexdigest()
   }
   = @ts {
-    const nodeCrypto = (process as any).getBuiltinModule("node:crypto");
-    return nodeCrypto.createHash("sha256").update(data).digest("hex");
+    const gbm = (globalThis as any).process?.getBuiltinModule;
+    if (typeof gbm !== "function")
+      throw new Error("sha256_bytes: needs node:crypto (process.getBuiltinModule), absent on this host");
+    return gbm("node:crypto").createHash("sha256").update(data).digest("hex");
   }
 
 // ---------------------------------------------------------------- hmac_sha256
