@@ -1999,6 +1999,52 @@ component Supervisor requires net: Kv provides sup: Sup {
     ("item 309: the checked-in deferred idempotent fixture",
      (ROOT / "tests" / "fixtures" /
       "extern_idempotent_deferred.rvl").read_text(encoding="utf-8")),
+    # issue #4002: scripts the lifecycle model must NOT refuse. A defaulted
+    # config field left out, a reload after `unload` and after `abort`, and a
+    # key called while its provider is loaded, across two tests.
+    ("issue 4002: a lifecycle script that reloads a component", """
+service Counter { emission[mem] fn bump(by: Int) -> Int }
+component Box provides counter: Counter {
+  config { start: Int = 3, label: Str = "a" }
+  provide counter { fn bump(by) { return by } }
+}
+lifecycle test "t" {
+  load Box
+  unload Box
+  load Box with { label: "b" }
+  let x = call counter.bump(1)
+  assert x == 1
+  abort
+  load Box with { start: 2, label: "c" }
+  call counter.bump(2)
+  unload Box
+  assert no_residue
+}
+"""),
+    ("issue 4002: two lifecycle scripts over two components", """
+service Kv { fn get(k: Str) -> Str }
+service Front { fn ask(k: Str) -> Str }
+component Store provides kv: Kv {
+  provide kv { fn get(k) { return k } }
+}
+component Face requires kv: Kv provides front: Front {
+  provide front { fn ask(k) { return kv.get(k) } }
+}
+lifecycle test "a" {
+  load Store
+  load Face
+  let r = call front.ask("x")
+  let s = call kv.get("y")
+  assert r == "x" && s == "y"
+  unload Face
+  unload Store
+}
+lifecycle test "b" {
+  load Store
+  advance 5s
+  call kv.get("z")
+}
+"""),
     # issue #4000: what the acquire-call rule must NOT refuse. The value read
     # in a test body (tests keep no value rule), and a parameter that shadows
     # the extern in a fn body.
@@ -2144,6 +2190,17 @@ extern emission deferred fn deliver(sink: Str, msg: Str) = @py { return }
 test "one" { assert 1 == 1 }
 test "two" { deliver("a", "b") }
 """, "G4"),
+    # ---- issue #4002: the type of a lifecycle `load` config value ------------
+    ("issue 4002: a config value of the wrong type in a lifecycle load", """
+service Counter { emission[mem] fn bump(by: Int) -> Int }
+component Box provides counter: Counter {
+  config { start: Int }
+  provide counter { fn bump(by) { return by } }
+}
+lifecycle test "t" {
+  load Box with { start: "s" }
+}
+""", "T1"),
     # ---- issue #1728: an unbound realm placeholder ---------------------------
     # The reference binds `realm(?<name>)` before lowering and refuses an
     # unbound one by name; the gate takes no bindings, so it refuses every one,
@@ -4845,6 +4902,16 @@ PARSE_REFUSED_PROGRAMS = [
     ("issue 2396: a return arrow with no type", "fn f() -> { }"),
     ("issue 2469: a config field type that is a structural record",
      "component C { config { h: { a: List[{ c: Int, b: (Str) -> Str }] } } }"),
+    ("issue 4002: a var binding in a lifecycle test", """
+service Counter { emission[mem] fn bump(by: Int) -> Int }
+component Box provides counter: Counter {
+  provide counter { fn bump(by) { return by } }
+}
+lifecycle test "t" {
+  load Box
+  var x = call counter.bump(1)
+}
+"""),
 ]
 
 
@@ -4882,6 +4949,79 @@ def test_parse_refused_programs_agree(admit, case):
         f"corpus bug: the reference does not refuse {name} at parse time"
     with _bounded(20):
         assert admit(src) == "BAD|" + ref_msg
+
+# Issue #4002: the lifecycle script model. A `lifecycle test` body is a
+# straight-line script, so the reference tracks which components are loaded and
+# which keys are provided at each step, and checks `load C with { ... }` against
+# C's `config`. The gate stepped over the body whole and admitted every row
+# below. The reference's sentences carry no code (`_classify` files them as
+# "OUT:<message>"), and the gate tags them TEST, the tag its duplicate-test
+# refusal uses, so the message is what is compared. The one coded row, the type
+# of a config value (T1), is in REJECTED_PROGRAMS.
+_LC_4002 = """service Counter {{ emission[mem] fn bump(by: Int) -> Int }}
+component Box provides counter: Counter {{
+  config {{ start: Int }}
+  provide counter {{ fn bump(by) {{ return by }} }}
+}}
+lifecycle test "t" {{
+{body}
+}}
+"""
+
+_LC_4002_LOAD = "  load Box with { start: 1 }\n"
+
+_LIFECYCLE_MODEL_CASES = [
+    ("load of an unknown component", "  load Nope"),
+    ("load of a loaded component", _LC_4002_LOAD + _LC_4002_LOAD),
+    ("unload with nothing loaded", "  unload Box"),
+    ("unload of an unknown component", "  unload Nope"),
+    ("unload twice", _LC_4002_LOAD + "  unload Box\n  unload Box"),
+    ("call before its provider is loaded",
+     "  call counter.bump(1)\n" + _LC_4002_LOAD),
+    ("call after its provider is unloaded",
+     _LC_4002_LOAD + "  unload Box\n  call counter.bump(1)"),
+    ("call through an unknown key", _LC_4002_LOAD + "  call nokey.bump(1)"),
+    ("abort with nothing loaded", "  abort"),
+    ("abort twice", _LC_4002_LOAD + "  abort\n  abort"),
+    ("call after an abort", _LC_4002_LOAD + "  abort\n  call counter.bump(1)"),
+    ("a config field the component does not declare",
+     "  load Box with { start: 1, zz: 2 }"),
+    ("a config field given twice", "  load Box with { start: 1, start: 2 }"),
+    ("load without a required config field", "  load Box"),
+    ("call of an operation the service does not declare",
+     _LC_4002_LOAD + "  call counter.nope(1)"),
+    ("call with the wrong argument count",
+     _LC_4002_LOAD + "  call counter.bump(1, 2)"),
+    ("a call binding declared twice",
+     _LC_4002_LOAD + "  let x = call counter.bump(1)\n"
+     "  let x = call counter.bump(2)"),
+    ("an assertion that names nothing in the test", _LC_4002_LOAD + "  assert zz"),
+]
+
+
+@pytest.mark.parametrize("oneline", [False, True], ids=["multiline", "oneline"])
+@pytest.mark.parametrize("case", _LIFECYCLE_MODEL_CASES,
+                         ids=[n for n, _ in _LIFECYCLE_MODEL_CASES])
+def test_lifecycle_script_refusals_agree(admit, case, oneline):
+    name, body = case
+    src = _LC_4002.format(body=body)
+    if oneline:
+        src = _oneline(src)
+    ref_tag, ref_msg = _ref(src)
+    assert ref_tag == "OUT:" + ref_msg, \
+        f"corpus bug: the reference verdict for {name} is {ref_tag!r}"
+    assert admit(src) == "TEST|" + ref_msg
+
+
+def test_lifecycle_script_model_decides_nothing_under_a_use_declaration(admit):
+    """A `use` can import the component a script loads, so a text carrying one
+    has no knowable component set and the model raises no objection (the same
+    boundary the service-existence rule keeps)."""
+    src = 'use "./box.rvl" { Box }\nlifecycle test "t" {\n  load Box\n}\n'
+    ref_tag, ref_msg = _ref(src)
+    assert ref_tag.startswith("OUT:") and "`modules=`" in ref_msg
+    assert admit(src) == ""
+
 
 # #3401, #3446: the reference has no `_lower_pure_expr` arm for an `emit`, so a
 # module fn holding one in a brace body is refused. The gate used to read the

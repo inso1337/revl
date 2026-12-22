@@ -20848,6 +20848,317 @@ fn tb_extern_end(ts: List[Token], i: Int) -> Int {
 }
 
 // Both passes, in the reference's order: the plain tests, then the prop tests.
+// ------------------------------------ the lifecycle script model (issue #4002)
+//
+// `_lower_lifecycle_body`: a `lifecycle test` body is a straight-line script,
+// so the reference tracks which components are loaded and which keys are
+// provided at every step, and checks a `load C with { … }` block against C's
+// `config`. Each sentence below is the reference's. They carry no code there,
+// so they ride the `TEST` tag the duplicate-name refusal uses; the type of a
+// config value is the one coded row (T1).
+//
+// One refusal per test, the first in step order, which is what the reference's
+// per-test recovery records (issue #3969). A step this reader cannot read ends
+// the walk of that test with no verdict, and a text with a `use` declaration is
+// not walked at all: its components and keys may come from a module. The pure
+// expressions of a step (a `call` argument, an `assert` condition) are not
+// judged here.
+type LcyCfg = { fields: List[Bind], required: List[Str] }
+type LcyGiven = { v: Verd, given: List[Str], ok: Bool }
+
+fn lcy_verd(msg: Str, line: Int) -> Verd { return mk_verd(tagged("TEST", msg), line) }
+
+fn lcy_has(xs: List[Bind], n: Str, i: Int) -> Bool {
+  if (i >= xs.length()) { return false }
+  if (xs[i].name == n) { return true }
+  return lcy_has(xs, n, i + 1)
+}
+
+fn lcy_without(xs: List[Str], n: Str) -> List[Str] {
+  var out: List[Str] = []
+  var i = 0
+  while (i < xs.length()) {
+    if (xs[i] != n) { out = out.push(xs[i]) }
+    i += 1
+  }
+  return out
+}
+
+fn lcy_ticked(xs: List[Str], i: Int, acc: Str) -> Str {
+  if (i >= xs.length()) { return acc }
+  let one = "`".concat(xs[i]).concat("`")
+  return lcy_ticked(xs, i + 1, acc == "" ? one : acc.concat(", ").concat(one))
+}
+
+// The `config { name: Type [= default] }` rows of the component declared at
+// `i`, and the names that carry no default. A type this reader cannot read, or
+// one under a taint wrapper, is left "" and its value is not typed.
+fn lcy_config_of(ts: List[Token], i: Int, al: Map[Str, Str]) -> LcyCfg {
+  var b = i
+  while (b < ts.length() && !atk(ts, b, "{") && !atk(ts, b, "eof")) { b += 1 }
+  if (!atk(ts, b, "{")) { return { fields: [], required: [] } }
+  let end = close_brace(ts, b)
+  if (end == 0 - 1) { return { fields: [], required: [] } }
+  var j = b
+  while (j < end && !(atw(ts, j, "config") && atk(ts, j + 1, "{"))) { j += 1 }
+  if (j >= end) { return { fields: [], required: [] } }
+  let ce = close_brace(ts, j + 1)
+  let cend = ce == 0 - 1 ? end : ce - 1
+  var k = j + 2
+  var fields: List[Bind] = []
+  var req: List[Str] = []
+  while (k < cend) {
+    if (atk(ts, k, "ident") && atk(ts, k + 1, ":")) {
+      let nm = tkc(ts, k).text
+      let tr = type_at(ts, k + 2)
+      let ty = tr.ok ? alias_subst(tr.ty, al) : ""
+      fields = fields.push({ name: nm, ty: taint_strip(ty) == ty ? ty : "" })
+      if (tr.ok && !atk(ts, tr.i, "=")) { req = req.push(nm) }
+      k = cfg_field_next(k, ir_config_default(ts, tr.i).i)
+    } else { k += 1 }
+  }
+  return { fields: fields, required: req }
+}
+
+// `_lower_lifecycle_config`, field by field in source order: a name the
+// component does not declare, a name given twice, then the value's type.
+fn lcy_load_config(ts: List[Token], lo: Int, hi: Int, comp: Str, cfg: LcyCfg,
+                   env: List[Bind]) -> LcyGiven {
+  var i = lo
+  var given: List[Str] = []
+  while (i < hi) {
+    if (atk(ts, i, ",")) { i += 1 }
+    else {
+      if (!atk(ts, i, "ident") || !atk(ts, i + 1, ":")) {
+        return { v: no_verd(), given: given, ok: false }
+      }
+      let nm = tkc(ts, i).text
+      let ln = tkc(ts, i).line
+      let r = expr_at(ts, i + 2)
+      if (is_bad(r.e) || r.i <= i + 2) { return { v: no_verd(), given: given, ok: false } }
+      if (!lcy_has(cfg.fields, nm, 0)) {
+        return { v: lcy_verd("`".concat(nm).concat("` is not a config field of ").concat(comp), ln),
+                 given: given, ok: true }
+      }
+      if (contains(given, nm)) {
+        return { v: lcy_verd("duplicate config field `".concat(nm).concat("`"), ln),
+                 given: given, ok: true }
+      }
+      let fty = bind_lookup(cfg.fields, nm, 0)
+      let tv = fty == "" ? tk_ok("")
+        : tk_check(r.e, fty, env, "config field `".concat(nm).concat("` of ").concat(comp))
+      if (starts_with(tv.v, "T1|")) { return { v: mk_verd(tv.v, ln), given: given, ok: true } }
+      given = given.push(nm)
+      i = r.i
+    }
+  }
+  return { v: no_verd(), given: given, ok: true }
+}
+
+fn lcy_missing(req: List[Str], given: List[Str], i: Int, acc: List[Str]) -> List[Str] {
+  if (i >= req.length()) { return acc }
+  return lcy_missing(req, given, i + 1, contains(given, req[i]) ? acc : acc.push(req[i]))
+}
+
+// The loaded component that provides `key` ("" when none does): the
+// reference's `provided` map, read off the header of each loaded component.
+fn lcy_owner(ts: List[Token], loaded: List[Str], key: Str, i: Int, acc: Str) -> Str {
+  if (i >= loaded.length()) { return acc }
+  let hit = lcy_has(comp_header_provs(ts, comp_decl_index(ts, loaded[i])), key, 0)
+  return lcy_owner(ts, loaded, key, i + 1, hit ? loaded[i] : acc)
+}
+
+fn lcy_key_known(ts: List[Token], comps: List[CompD], key: Str, i: Int) -> Bool {
+  if (i >= comps.length()) { return false }
+  if (lcy_has(comp_header_provs(ts, comp_decl_index(ts, comps[i].name)), key, 0)) {
+    return true
+  }
+  return lcy_key_known(ts, comps, key, i + 1)
+}
+
+fn lcy_svc(svcs: List[SvcD], name: Str, i: Int) -> SvcD {
+  if (i >= svcs.length()) { return { name: "", methods: [] } }
+  if (svcs[i].name == name) { return svcs[i] }
+  return lcy_svc(svcs, name, i + 1)
+}
+
+// The number of comma-separated arguments in `(lo .. hi)`, or -1 when one of
+// them is not an expression this reader reads.
+fn lcy_arg_count(ts: List[Token], lo: Int, hi: Int) -> Int {
+  var i = lo
+  var n = 0
+  while (i < hi) {
+    if (atk(ts, i, ",")) { i += 1 }
+    else {
+      let r = expr_at(ts, i)
+      if (is_bad(r.e) || r.i <= i) { return 0 - 1 }
+      n += 1
+      i = r.i
+    }
+  }
+  return n
+}
+
+type LcyCall = { v: Verd, i: Int, ret: Str }
+
+// `call key.op(args)` at `i` (`_lower_lifecycle_call`): the key has a loaded
+// provider, the operation is one of its service's, and the argument count is
+// the operation's. `i` is -1 when the step is not in that shape.
+fn lcy_call(ts: List[Token], i: Int, loaded: List[Str], pg: Prog) -> LcyCall {
+  let ln = tkc(ts, i).line
+  if (!ati(ts, i, "call") || !atk(ts, i + 1, "ident")) {
+    return { v: no_verd(), i: 0 - 1, ret: "" }
+  }
+  var k = i + 2
+  var key = tkc(ts, i + 1).text
+  if (atk(ts, k, ":") && atk(ts, k + 1, ":") && atk(ts, k + 2, "ident")) {
+    key = key.concat("::").concat(tkc(ts, k + 2).text)
+    k += 3
+  }
+  if (!atk(ts, k, ".") || !atk(ts, k + 1, "ident") || !atk(ts, k + 2, "(")) {
+    return { v: no_verd(), i: 0 - 1, ret: "" }
+  }
+  let method = tkc(ts, k + 1).text
+  let pe = close_paren(ts, k + 2)
+  if (pe == 0 - 1) { return { v: no_verd(), i: 0 - 1, ret: "" } }
+  let owner = lcy_owner(ts, loaded, key, 0, "")
+  if (owner == "") {
+    let msg = lcy_key_known(ts, pg.comps, key, 0)
+      ? "no provider for key `".concat(key).concat("` at this point")
+      : "unknown provision key `".concat(key).concat("`")
+    return { v: lcy_verd(msg, ln), i: pe, ret: "" }
+  }
+  let svcName = bind_lookup(comp_header_provs(ts, comp_decl_index(ts, owner)), key, 0)
+  let svc = lcy_svc(pg.svcs, svcName, 0)
+  if (svc.name == "") { return { v: no_verd(), i: pe, ret: "" } }
+  let m = find_msig(svc, method, 0)
+  let op = "`".concat(key).concat(".").concat(method).concat("`")
+  if (m.name == "") {
+    return { v: lcy_verd(op.concat(" is not an operation of service ").concat(svcName), ln),
+             i: pe, ret: "" }
+  }
+  let n = lcy_arg_count(ts, k + 3, pe - 1)
+  if (n == 0 - 1) { return { v: no_verd(), i: 0 - 1, ret: "" } }
+  if (n != m.ps.length()) {
+    return { v: lcy_verd(op.concat(" takes ").concat(m.ps.length().to_str())
+                           .concat(" argument(s), ").concat(n.to_str()).concat(" given"), ln),
+             i: pe, ret: "" }
+  }
+  return { v: no_verd(), i: pe, ret: m.ret }
+}
+
+fn lcy_body(ts: List[Token], lo: Int, hi: Int, pg: Prog, al: Map[Str, Str],
+            env: List[Bind]) -> Verd {
+  var loaded: List[Str] = []
+  var binds: List[Str] = []
+  var i = lo
+  while (i < hi) {
+    let t = tkc(ts, i)
+    let ln = t.line
+    var nx = 0 - 1
+    if (ati(ts, i, "load") && atk(ts, i + 1, "ident")) {
+      let cn = tkc(ts, i + 1).text
+      let di = comp_decl_index(ts, cn)
+      if (di == 0 - 1) { return lcy_verd("unknown component `".concat(cn).concat("`"), ln) }
+      if (contains(loaded, cn)) {
+        return lcy_verd("`".concat(cn).concat("` is already loaded"), ln)
+      }
+      let cfg = lcy_config_of(ts, di, al)
+      var given: List[Str] = []
+      nx = i + 2
+      if (atw(ts, nx, "with")) {
+        let ce = atk(ts, nx + 1, "{") ? close_brace(ts, nx + 1) : 0 - 1
+        if (ce == 0 - 1) { return no_verd() }
+        let g = lcy_load_config(ts, nx + 2, ce - 1, cn, cfg, env)
+        if (g.v.v != "") { return g.v }
+        if (!g.ok) { return no_verd() }
+        given = g.given
+        nx = ce
+      }
+      let missing = lcy_missing(cfg.required, given, 0, [])
+      if (missing.length() > 0) {
+        return lcy_verd("`load ".concat(cn).concat("` is missing required config ")
+                          .concat(lcy_ticked(missing, 0, "")), ln)
+      }
+      loaded = loaded.push(cn)
+    }
+    if (nx == 0 - 1 && ati(ts, i, "unload") && atk(ts, i + 1, "ident")) {
+      let cn = tkc(ts, i + 1).text
+      if (!contains(loaded, cn)) {
+        if (comp_decl_index(ts, cn) == 0 - 1) {
+          return lcy_verd("unknown component `".concat(cn).concat("`"), ln)
+        }
+        return lcy_verd("`".concat(cn).concat("` is not loaded at this point"), ln)
+      }
+      loaded = lcy_without(loaded, cn)
+      nx = i + 2
+    }
+    if (nx == 0 - 1 && ati(ts, i, "advance") && atk(ts, i + 1, "int")
+        && atk(ts, i + 2, "ident")) { nx = i + 3 }
+    if (nx == 0 - 1 && ati(ts, i, "abort")) {
+      if (loaded.length() == 0) {
+        return lcy_verd("`abort` has nothing to abort — no component is loaded at this point", ln)
+      }
+      loaded = []
+      nx = i + 1
+    }
+    if (nx == 0 - 1 && ati(ts, i, "call")) {
+      let c = lcy_call(ts, i, loaded, pg)
+      if (c.v.v != "") { return c.v }
+      nx = c.i
+    }
+    if (nx == 0 - 1 && t.kind == "kw" && t.text == "let" && atk(ts, i + 1, "ident")
+        && atk(ts, i + 2, "=")) {
+      let c = lcy_call(ts, i + 3, loaded, pg)
+      if (c.v.v != "") { return mk_verd(c.v.v, ln) }
+      let nm = tkc(ts, i + 1).text
+      if (c.i != 0 - 1 && contains(binds, nm)) {
+        return lcy_verd("`".concat(nm).concat("` is already declared in this lifecycle test"), ln)
+      }
+      binds = binds.push(nm)
+      nx = c.i
+    }
+    if (nx == 0 - 1 && t.kind == "kw" && t.text == "assert") {
+      if (ati(ts, i + 1, "no_residue")) { nx = i + 2 }
+      else {
+        let r = expr_at(ts, i + 1)
+        if (is_bad(r.e) || r.i <= i + 1) { return no_verd() }
+        let bare = match r.e { Var(n) => n, _ => "", }
+        if (bare != "" && !contains(binds, bare)) {
+          return lcy_verd("unknown lifecycle assertion `".concat(bare).concat("`"), ln)
+        }
+        nx = r.i
+      }
+    }
+    if (nx == 0 - 1) { return no_verd() }
+    i = nx
+  }
+  return no_verd()
+}
+
+fn lcy_refusals(ts: List[Token], pg: Prog, gtys: List[Bind],
+                al: Map[Str, Str]) -> List[Verd] {
+  var out: List[Verd] = []
+  if (has_use_decl(ts)) { return out }
+  let env = tenv_put(gtys, ba_ctx_test(), "1")
+  var depth = 0
+  var i = 0
+  while (i < ts.length() && !atk(ts, i, "eof")) {
+    let b = depth == 0 ? lifecycle_body_i(ts, i) : 0 - 1
+    let e = b == 0 - 1 ? 0 - 1 : close_brace(ts, b)
+    if (e != 0 - 1) {
+      let v = lcy_body(ts, b + 1, e - 1, pg, al, env)
+      if (v.v != "") { out = out.push(v) }
+      i = e
+    } else {
+      if (atk(ts, i, "{")) { depth += 1 }
+      if (atk(ts, i, "}")) { depth -= 1 }
+      i += 1
+    }
+  }
+  return out
+}
+
 fn test_refusals(ts: List[Token], gtys: List[Bind], al: Map[Str, Str]) -> List[Verd] {
   var out: List[Verd] = []
   let tv = tb_refusal_at(ts, 0, gtys, al, false, [])
@@ -23316,6 +23627,9 @@ fn collect_nonlink(ts: List[Token], pg: Prog, hands: List[MHand],
   // collects after the link. A test refusal never shares a line with a link
   // one, so collecting it here, ahead of the link rows, orders the same.
   refs = append_verds(refs, test_refusals(ts, nr_binds(ts, gtys), al))
+  // issue #4002: the lifecycle script model, one refusal per `lifecycle test`,
+  // collected with the test passes (`_lower_tests` lowers both in one loop).
+  refs = append_verds(refs, lcy_refusals(ts, pg, nr_binds(ts, gtys), al))
   return { done: false, refs: refs }
 }
 
@@ -25206,6 +25520,11 @@ fn stmt_parse_scan(ts: List[Token]) -> Verd {
     }
     if (head && (top == "ltest") && at_word(ts, i, "swap")) {
       return mk_verd(tagged("BAD", "there is no `swap` statement"), ln)
+    }
+    // issue #4002: parser.py `lifecycle_stmt` refuses a `var` binding by name
+    if (head && (top == "ltest") && atw(ts, i, "var")) {
+      return mk_verd(tagged("BAD",
+        "`var` has no meaning in a lifecycle test — bindings name the result of a `call` and are single-assignment"), ln)
     }
     if (head && (top == "comp")) {
       if (atw(ts, i, "requires") || atw(ts, i, "provides")) {
