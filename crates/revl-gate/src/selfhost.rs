@@ -1915,6 +1915,13 @@ fn value_has(v: Value, name: String) -> bool {
         }
 }
 
+fn value_has_key(v: Value, name: String) -> bool {
+    match v.downcast::<serde_json::Value>() {
+            Ok(j) => j.get(name.as_str()).is_some(),
+            Err(_) => false,
+        }
+}
+
 fn value_keys(v: Value) -> Vec<String> {
     // Field names in the host map's INSERTION order — exactly `list(d.keys())`
         // on the @py side. serde_json preserves insertion order ONLY with its

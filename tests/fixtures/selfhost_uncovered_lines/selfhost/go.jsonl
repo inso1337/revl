@@ -1,6 +1,6 @@
 ["reason", "a-wildcard-arm-that-binds-the-scrutinee-is", "A wildcard arm that binds the scrutinee is compatibility IR (the parser's `_` pattern takes no binder), so `wild_arm_lines` and `render_match` never take their bind arms. `render_match` also keeps the `any` result type for arms whose type cannot be inferred and the case lookup for a scrutinee of unknown type. The Opt/Result two-value matches and the user-variant type switch are in the corpus."]
 
-["function", "a-wildcard-arm-that-binds-the-scrutinee-is", "render_match", 5, 5]
+["function", "a-wildcard-arm-that-binds-the-scrutinee-is", "render_match", 4, 5]
 
 ["function", "a-wildcard-arm-that-binds-the-scrutinee-is", "wild_arm_lines", 3, 3]
 
@@ -16,8 +16,6 @@
 
 ["function", "generated-python-inlines-these-tiny-rvl-helpers-into", "has_bind", 1, 1]
 
-["function", "generated-python-inlines-these-tiny-rvl-helpers-into", "is_addsubmul", 1, 1]
-
 ["function", "generated-python-inlines-these-tiny-rvl-helpers-into", "is_builtin_ctor", 1, 1]
 
 ["function", "generated-python-inlines-these-tiny-rvl-helpers-into", "is_checked_arith", 1, 1]
@@ -31,10 +29,6 @@
 ["function", "generated-python-inlines-these-tiny-rvl-helpers-into", "is_scalar", 1, 1]
 
 ["function", "generated-python-inlines-these-tiny-rvl-helpers-into", "json_tag", 1, 1]
-
-["reason", "has-any-word-tests-the-neighbours-of-an", "`has_any_word` tests the neighbours of an `any` only when the left one is not a word character; an erased `any` is always inside brackets and a user type name that contains the letters starts with a capital, so the empty neighbour and a digit right after a non-word left neighbour do not occur."]
-
-["function", "has-any-word-tests-the-neighbours-of-an", "is_word_char", 1, 1]
 
 ["reason", "ir-text-has-key-arm-no-ir-key-spells-a-probe", "`ir_text_has`'s key arm: the reference probes `json.dumps` of the IR, keys included, so a key that contains a probe (`Opt[`, `Result[`) has to count. No IR key spells one: they are field names and declared identifiers, which hold no `[`. The arm is kept for agreement with the reference's blob probe. It used to be reached by the `checked_div_` / `checked_mod` probes, which matched the record field `checked_mod` as a key under `types` (emit_go_corpus/blob_probes.rvl) where the reference matches only `\"method\": \"<form>\"`; those probes moved to `ir_has_method`."]
 
@@ -70,8 +64,6 @@
 
 ["function", "issue-2495-generic-call-residuals", "go_generic_call", 1, 1]
 
-["function", "issue-2495-generic-call-residuals", "v3_subst", 1, 1]
-
 ["reason", "issue-2545-type-parameter-residuals", "issue #2545: an explicit type-parameter list (`type_params` in the IR fn) and a type parameter only the return mentions, bound from the type the call flows into, are held by the corpus document generic_fn.rvl. What remains: the explicit-list branch for a callee or function the corpus reaches through the other path, a listed name no signature mentions, and the bail-outs that leave a call alone (no return-only parameter, a parameter still unbound, an argument that is not such a call, a slot spelled with the outer callee's own type parameter)."]
 
 ["function", "issue-2545-type-parameter-residuals", "callee_tparams", 1, 1]
@@ -91,7 +83,6 @@
 ["function", "item-130-issue-81-issue-1321-the-marker", "uncarried_components", 1, 1]
 
 ["reason", "named-marker-fallbacks-and-guards-of-the-pure", "Named-marker fallbacks and guards of the pure-path port that the frontend never feeds (issue #106), each the mirror of a reference refusal or fallback recorded on the reference half: the unknown builtin (`builtin_call`, `builtin_text_tail`, which also keeps the `to_str` row for an Int32 receiver the checker rejects), a `lookup` on a receiver that is not a Map (`builtin_ret_type`), a config default that is not a scalar literal (`go_literal`), an optional-chaining receiver that is not an Opt (`render_optchain`), an unpinned `Map.empty()` (`render_maplit`), a field call that is not on a host root (`host_constructor`), `.length` with arguments (`len_receiver`), a `body` list on a statement that is not a loop (`own_continue`), the three guards of the item 445 destructive rebind (`self_rebind`), a constructor with the wrong arity, an ambiguous or unknown constructor and the `any` fallbacks for a type argument that renders empty (`render_construct`), a scrutinee typed exactly `any` (`is_interface`), and the non-exhaustive panics the checker keeps out of an admitted document (`match_two_value`)."]
-
 
 ["function", "named-marker-fallbacks-and-guards-of-the-pure", "builtin_ret_type", 1, 1]
 
@@ -133,9 +124,21 @@
 
 ["function", "only-the-unknown-operator-marker-remains-and-structural", "render_bin", 1, 1]
 
-["reason", "remaining-assignments-mark-duplicate-record-field-sets-or", "Remaining assignments mark duplicate record field sets or duplicate variant case names as ambiguous; accepted oracle records/constructors resolve uniquely."]
+["reason", "partially-exercised-the-corpus-does-call-this-function", "PARTIALLY EXERCISED - the corpus DOES call this function and leaves these statements unexecuted. This is the bucket a construct table cannot see: the dispatch arm is reached, so the construct counts as covered, while the branch, error arm or fallback below it never runs."]
 
-["function", "remaining-assignments-mark-duplicate-record-field-sets-or", "build_type_tables", 2, 2]
+["function", "partially-exercised-the-corpus-does-call-this-function", "comp_infer", 1, null]
+
+["function", "partially-exercised-the-corpus-does-call-this-function", "go_build_type_tables", 2, null]
+
+["function", "partially-exercised-the-corpus-does-call-this-function", "go_extern_param_refusal", 3, null]
+
+["function", "partially-exercised-the-corpus-does-call-this-function", "go_is_word_char", 1, null]
+
+["function", "partially-exercised-the-corpus-does-call-this-function", "go_record_type_for_fields", 1, null]
+
+["function", "partially-exercised-the-corpus-does-call-this-function", "go_v3_subst", 1, null]
+
+["function", "partially-exercised-the-corpus-does-call-this-function", "render_record_update", 2, null]
 
 ["reason", "remaining-branches-handle-null-malformed-unresolved-inferenc", "Remaining branches handle null/malformed/unresolved inference, missing List element/index type, nonreference callees, an unknown left + operand, unknown operators/conditional branches, ambiguous records and unresolved constructors. The late Float % fallback is frontend-rejected; supported Int32 complement and Float arithmetic are covered."]
 
@@ -148,10 +151,6 @@
 ["reason", "remaining-branches-mark-null-and-unsupported-literal-value", "Remaining branches mark null and unsupported literal-value IR; accepted scalar source literals use the covered paths."]
 
 ["function", "remaining-branches-mark-null-and-unsupported-literal-value", "go_v3_lit", 2, 2]
-
-["reason", "remaining-defer-marker-reports-a-record-field-set", "Remaining defer marker reports a record field set without a unique declared layout; successful typed record corpus cases have one."]
-
-["function", "remaining-defer-marker-reports-a-record-field-set", "record_type_for_fields", 1, 1]
 
 ["reason", "remaining-equality-aliases-are-normalized-by-the-frontend", "Remaining equality aliases ===/!== are normalized by the frontend to ==/!=; final empty return is the unknown-operator fallback, not missing ordinary equality."]
 
@@ -167,7 +166,7 @@
 
 ["reason", "remaining-guards-mark-a-missing-go-body-the", "Remaining guards mark a missing @go body (the reference raises) and a body whose line separators Python `splitlines()` reads differently from a plain LF split. Config externs and the `//revl:import` hoist are ported and in the corpus (issue #106)."]
 
-["function", "remaining-guards-mark-a-missing-go-body-the", "emit_externs", 4, 4]
+["function", "remaining-guards-mark-a-missing-go-body-the", "emit_externs", 7, 4]
 
 ["function", "remaining-guards-mark-a-missing-go-body-the", "has_extra_linebreak", 1, 1]
 

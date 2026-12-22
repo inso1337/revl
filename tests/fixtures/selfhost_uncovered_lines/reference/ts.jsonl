@@ -46,7 +46,7 @@
 
 ["reason", "expression-residuals-expr-rejects-a-malformed-node-async", "Expression residuals: `_expr` rejects a malformed node, async callable in sync context, component-only node without component scope, unbound component name, undeclared config/requirement, invalid host name, unknown unary/binary/kind, malformed spawn target/instance key, and out-of-range or non-string legacy format. Its positive residuals are a non-atomic legacy component call target, legacy-format `$$`, and the top-level `stream-merge` arm: the frontend produces a `stream-merge` only as a `subscribe`'s stream, which `_stream_head` renders directly. `_fn_call` rejects unknown functions or async calls in sync context; `_ts_builtin` rejects an unknown method. The routed requirement proxy, the `Map` subscript, the `do` block and the `subscribe` lowering are covered (issue #106)"]
 
-["function", "expression-residuals-expr-rejects-a-malformed-node-async", "_expr", 19, 19]
+["function", "expression-residuals-expr-rejects-a-malformed-node-async", "_expr", 18, 19]
 
 ["function", "expression-residuals-expr-rejects-a-malformed-node-async", "_fn_call", 2, 2]
 
@@ -64,7 +64,7 @@
 
 ["reason", "extern-residuals-emit-ts-externs-rejects-an-extern", "Extern residuals: `_emit_ts_externs` rejects an extern with neither a @ts body nor a @ts ref, and writes the empty-body comment for an async extern whose @ts body is empty. Verbatim bodies, `@ts ref` thunks, config scaffolding and binding, and Secret result marking are covered (issue #106) Issue #1936 (c) adds three: the statement that emits the bound-secret seam and the two that append a secret's first local (sync and async), reached only by an extern bound with `secret NAME for CAP`. tests/noncensus_corpus/emit_ts_bound_secret.rvl reaches all three (issue #1954 ported the injection into selfhost/emit_ts.rvl, so the byte-agreement oracle covers them), which is why this budget fell from 7 to 4. Issue #1972 ported the UI transaction unit into selfhost/emit_ts.rvl and added tests/fixtures/emit_py_corpus/ui_transaction_unit.rvl (joined to the ts oracle), whose computer-use externs the `uiCrossing` wrapper now renders on both sides, which is why this budget fell 4 to 2."]
 
-["function", "extern-residuals-emit-ts-externs-rejects-an-extern", "_emit_ts_externs", 2, 2]
+["function", "extern-residuals-emit-ts-externs-rejects-an-extern", "_emit_ts_externs", 5, 2]
 
 ["reason", "frame-allocation-invariants-and-declared-transaction-paths-b", "Frame allocation invariants and declared transaction paths: `_bracket_yield`'s bare-arrow branch requires a bracket while `_has_bracket` reported false, which cannot occur for lowered activation effects; `_guard_frame_neutral_loop` rejects frame-owning loop steps, but G6 keeps activation effects out of source loop bodies. `_has_bracket.walk`'s recursive true return requires an effect or timer inside a component guard, which G6 rejects. `_needs_frame.walk`'s remaining true returns require a witnessed acquisition or compensation nested in such a guard; `_method_body_needs_frame`'s remaining true return requires a witnessed method acquisition. Witnessed transactions are explicitly refused by the port"]
 
@@ -118,9 +118,21 @@
 
 ["function", "module-v3-residuals-emit-v3-rejects-an-empty", "_emit_v3", 2, 2]
 
+["reason", "never-entered-no-corpus-document-calls-this-function", "NEVER ENTERED - no corpus document calls this function at all. Not on any declared exclusion list either, so this is an untriaged hole: someone has to decide whether it needs a corpus document or an exclusion."]
+
+["function", "never-entered-no-corpus-document-calls-this-function", "_called_names", 12, null]
+
+["function", "never-entered-no-corpus-document-calls-this-function", "_reached_extern_names", 24, null]
+
+["function", "never-entered-no-corpus-document-calls-this-function", "_ts_unreached_extern_stub", 8, null]
+
 ["reason", "owned-write-malformed-shape-returns-ts-inplace-write", "Owned-write malformed-shape returns: `_ts_inplace_write` declines assignment nodes without a supported owned list/map operation or valid target/value dictionaries. The corpus covers admitted unique list/map set/remove/push updates; these None returns preserve fallback to ordinary assignment"]
 
 ["function", "owned-write-malformed-shape-returns-ts-inplace-write", "_ts_inplace_write", 3, 3]
+
+["reason", "partially-exercised-the-corpus-does-call-this-function", "PARTIALLY EXERCISED - the corpus DOES call this function and leaves these statements unexecuted. This is the bucket a construct table cannot see: the dispatch arm is reached, so the construct counts as covered, while the branch, error arm or fallback below it never runs."]
+
+["function", "partially-exercised-the-corpus-does-call-this-function", "_binop", 1, null]
 
 ["reason", "provide-method-residuals-method-body-retains-witnessed-acqui", "Provide-method residuals: `_method_body` retains witnessed acquisition, generic non-call compensation snapshots, empty-list `any[]` fallback, nested-provide rejection and unknown-step rejection. Mutable/immutable locals, returns, await, Map CAS and call compensation are covered; witnessed transactions remain the named boundary"]
 

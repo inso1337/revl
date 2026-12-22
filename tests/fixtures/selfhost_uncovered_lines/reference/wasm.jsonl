@@ -58,6 +58,10 @@
 
 ["function", "only-the-negative-lookup-for-a-nonvariant-non", "_V3Emitter._tagged_layout", 1, 1]
 
+["reason", "partially-exercised-the-corpus-does-call-this-function", "PARTIALLY EXERCISED - the corpus DOES call this function and leaves these statements unexecuted. This is the bucket a construct table cannot see: the dispatch arm is reached, so the construct counts as covered, while the branch, error arm or fallback below it never runs."]
+
+["function", "partially-exercised-the-corpus-does-call-this-function", "_method_body_steps", 2, null]
+
 ["reason", "port-gap-issue-3145-wasm-lowers-list-indexof-str", "Issue #3145: the WASM reference lowers List.indexOf (Str/Int/Int32/Bool elements), Str relational operators (`$str_cmp`) and untyped empty lists typed from their block's later uses, and selfhost/emit_wasm.rvl does not carry them yet (the port names them as `<<UNSUPPORTED-BUILTIN:indexOf>>` or the empty-list marker), so no byte-agreement corpus document can reach the new code. These are a named port gap, not a reference refusal; the lowering is executed on wasmtime in backends/wasm/test_list_index_str_cmp_empty_3145.py. The same code adds statements, counted under the existing reasons, to the function that dispatches to it."]
 
 ["function", "port-gap-issue-3145-wasm-lowers-list-indexof-str", "_V3Emitter._flow_empty_list.infer", 2, 2]
@@ -86,11 +90,11 @@
 
 ["reason", "remaining-assembly-paths-detect-in-file-test-name", "Remaining assembly paths detect in-file test name collisions, emit tests/externs/missing-body comments, and append other demand-driven helpers such as indexOf/split/join. Float formatting and k-ary concatenation are now covered."]
 
-["function", "remaining-assembly-paths-detect-in-file-test-name", "_V3Emitter.emit", 15, 15]
+["function", "remaining-assembly-paths-detect-in-file-test-name", "_V3Emitter.emit", 16, 15]
 
 ["reason", "remaining-branches-are-checked-division-indexof-split-join", "Remaining branches are checked division, indexOf/split/join/to_char helper demand, Map operations rejected by this backend, and wrong/void receiver or unsupported-method refusals. Covered length/concat/push and arithmetic conversions must not be conflated with these precise deferred families. Item 458 adds four: the `Int.MIN / -1` arm of checked division, which answers Err(\"revl: Int overflow\") as a value where `i64.div_s` used to trap. Same deferred family as the rest of the arm; the reference half is executed on all six tiers by tests/test_int_min_edges_cross_tier.py."]
 
-["function", "remaining-branches-are-checked-division-indexof-split-join", "_V3Emitter._builtin_expr", 59, 59]
+["function", "remaining-branches-are-checked-division-indexof-split-join", "_V3Emitter._builtin_expr", 60, 59]
 
 ["function", "remaining-branches-are-checked-division-indexof-split-join", "_V3Emitter._builtin_type", 27, 27]
 
@@ -206,13 +210,13 @@
 
 ["function", "remaining-raises-reject-an-absent-tagged-layout-or", "_V3Emitter._tag_of", 1, 1]
 
-["reason", "remaining-raises-reject-declared-function-value-types-includ", "Remaining raises reject declared function-value types (including fields recursively containing one) or other nonlowerable types. The reference itself refuses closure-valued module signatures."]
-
-["function", "remaining-raises-reject-declared-function-value-types-includ", "_V3Emitter._check_type", 3, 3]
-
 ["reason", "remaining-raises-reject-an-unknown-base-type-field", "Remaining raises reject an unknown base type, field or void replacement in a record update; frontend record-update checking (docs/records.md section 3) refuses all three before emit."]
 
 ["function", "remaining-raises-reject-an-unknown-base-type-field", "_V3Emitter._record_update_expr", 3, 3]
+
+["reason", "remaining-raises-reject-declared-function-value-types-includ", "Remaining raises reject declared function-value types (including fields recursively containing one) or other nonlowerable types. The reference itself refuses closure-valued module signatures."]
+
+["function", "remaining-raises-reject-declared-function-value-types-includ", "_V3Emitter._check_type", 3, 3]
 
 ["reason", "remaining-raises-reject-missing-or-void-valued-record", "Remaining raises reject missing or void-valued record fields; frontend record checking supplies all declared nonvoid fields."]
 
@@ -274,6 +278,10 @@
 
 ["function", "tagged-value-reads-match-scrutinee-payload-temporaries-per", "_V3Emitter._opt_payload", 4, 4]
 
+["reason", "the-demand-pulled-helper-preambles-emitted-only-for", "the demand-pulled helper preambles: emitted only for a document that reaches them, and the corpus reaches few."]
+
+["function", "the-demand-pulled-helper-preambles-emitted-only-for", "_V3Emitter._helper_str_char_class", 1, null]
+
 ["reason", "the-entire-componentemitter-is-instantiated-only-for-live-2", "The entire _ComponentEmitter is instantiated only for live components: it plans activation/provide calls, coeffect imports, spawn/instance handles, realm routing and witnessed undo/WAL custom sections. emit_wasm.rvl implements the separate pure _V3Emitter module ABI, not activation/deactivation or component service exports; even _delegate/_tail belong to that unentered component caller. The one statement item 130 adds here is the `_refuse_required_stream` call guarding the required-`Stream[T]` coeffect, on this same unentered live-component path. Issue #1601's refusal document, tests/fixtures/emit_wasm_refusals/compound_required_call.rvl, now emits a provider component and enters the consumer as far as the required call's refusal in `_op_spec`. Issue #1979 raises three counts on this same unentered path, `_module` 64 -> 71, `_provide` 158 -> 161 and `emit` 39 -> 41: the `$__mc_*` accumulator globals, the `mc_live`/`abort` exports and the drain call the aborted `deactivate` walks are component-path code, and the `_provide`/`emit` statements register a declared `compensate` for a method step. No corpus document on this tier declares one, because the port refuses the whole component rather than registering it, so the bytes could not agree; see `extern-declared-compensate-item-254-issue-1979-declared`."]
 
 ["function", "the-entire-componentemitter-is-instantiated-only-for-live-2", "_ComponentEmitter.__init__", 21, 21]
@@ -322,7 +330,7 @@
 
 ["function", "the-entire-componentemitter-is-instantiated-only-for-live-2", "_ComponentEmitter._statement", 2, 2]
 
-["function", "the-entire-componentemitter-is-instantiated-only-for-live-2", "_ComponentEmitter._tail", 10, 10]
+["function", "the-entire-componentemitter-is-instantiated-only-for-live-2", "_ComponentEmitter._tail", 11, 10]
 
 ["function", "the-entire-componentemitter-is-instantiated-only-for-live-2", "_ComponentEmitter._teardown_section", 4, 4]
 

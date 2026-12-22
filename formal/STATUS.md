@@ -74,7 +74,7 @@ no oracle row is checked against the *paper*, not against `src/revl`.
 Three summary readings of that map:
 
 <!-- BEGIN GENERATED oracle-summary: regenerate with `python3 formal/scripts/oracle_summary.py --write` -->
-**The oracle reaches 23 of the 28 rows in the table above in full: G1, G2, G1, G1, G2, G3, G4, G5, G6, G7, G8, G9, G-MODEL-PLACE, G-COUNCIL-SPLIT, G-RETAIN, A1, A2, A5, A8, A9, R4, items 66/294/260 capability ceilings and item 260 emission cardinality.**
+**The oracle reaches 20 of the 25 rows in the table above in full: G1, G2, G3, G4, G5, G6, G7, G8, G9, G-MODEL-PLACE, G-COUNCIL-SPLIT, G-RETAIN, A1, A2, A5, A8, A9, R4, items 66/294/260 capability ceilings and item 260 emission cardinality.**
 
 G-SECRET / G-SECRET-FLOW and A6 carry a **partial** oracle row: the row's entry in the table says which half is decided on the corpus and which half is not.
 
@@ -2019,7 +2019,7 @@ and the census total are built on.
 | `missed-G1-coverage` | 0 | **FATAL** |
 | `missed-G1-coverage-observation` | 0 | **FATAL** |
 | `missed-G2` | 0 | **FATAL** |
-| `missed-G4` | 0 | **FATAL** |
+| `missed-G4` | 1 | **FATAL** |
 | `missed-G5` | 0 | **FATAL** |
 | `missed-G6` | 0 | **FATAL** |
 | `missed-G9` | 0 | **FATAL** |
@@ -2040,6 +2040,11 @@ holds equal to its bucket in both directions; `python3
 formal/harness/diff_corpus.py --show-ledger` prints them, sorted,
 without running the corpus. A list here put two pull requests that each
 added a name next to the other's in conflict (issue #1768).
+
+The files in a FATAL bucket, which is empty on every run that passes the
+gate:
+
+- `missed-G4`: `tests/fixtures/effect_statement_rules/g4_witnessed_site_undo_in_arm.rvl`
 
 `agree-G5` says which row saw the crossing: the `U5` registration count,
 or the `G` row refusing the component through the marker rule.
