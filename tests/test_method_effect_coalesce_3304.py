@@ -293,8 +293,10 @@ def _method_source(source: str) -> str:
 
 
 def test_the_emitter_marks_only_absolute_table_brackets():
-    assert "_revl_frame.adopt_bracket(_revl_ctx.effect(" in _method_source(GAME)
+    # a restore hands over the value it read, which may be out of date
+    assert "_revl_frame.adopt_restore(was, _revl_ctx.effect(" in _method_source(GAME)
     assert "_revl_frame.adopt_bracket(_revl_ctx.effect(" in _method_source(KEYS)
     appended = _method_source(APPEND)
     assert "_revl_frame.adopt_bracket(" not in appended
+    assert "_revl_frame.adopt_restore(" not in appended
     assert "_revl_frame.adopt(_revl_ctx.effect(" in appended

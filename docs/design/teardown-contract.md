@@ -523,14 +523,14 @@ word.
 ### Records a frame does not keep (issue #3304, python)
 
 A provide method's bracket on the component's own host `Map` leaves one record
-on the frame. The python tier lets go of three kinds without running them. In
-each, running them would leave every key as it is without them:
+on the frame. The python tier lets go of three kinds without running them:
 
 - **A later write to a key the frame already holds a record for.** Inverses
   replay last in, first out, so the older record has the last word on the key.
 - **An `insert` and the `remove` that takes the key out again**, when the key was
   absent just before that `insert`. The two would take the key from absent to
-  absent. Neither a record, a journal entry nor the removed value is kept.
+  absent. Neither a record, a journal entry nor the removed value is kept, and
+  from then on the frame behaves as if the two had never run.
 - **A `remove` that found the key absent.** It wrote nothing. Running its `undo`
   would put a value where there was none, which was reported as `NotReversed`
   when nothing older reset the key.
@@ -541,13 +541,26 @@ undone by `insert(k, v)`, where the key is a literal or a name and `v` is a
 literal, a name, or `a ?? b` over those. Any other method-body effect adopted
 between two such records may read the map when it replays. It has to find what it
 registered against, so nothing older than it is let go, and both records stay.
-A key that held a value before the `insert` keeps the record that restores it.
-Nothing is let go while a timeline is recorded, because stepping back replays
+A key that held a value before the `insert` keeps the record that restores it;
+only the `remove`'s own record is let go. Nothing is let go while a timeline is recorded, because stepping back replays
 every step.
 
-A key written without a bracket after such an `insert` and `remove` keeps that
-value through the frame's undos, as it would had the two never run. Under an
-E-Stop a released record is not listed as owed.
+"As if the two had never run" also covers a key written without a bracket after
+them. The frame's undos leave that value alone, where the `insert`'s `undo` used
+to remove it. A later bracketed `insert` over it whose `undo` is a plain
+`remove` does lose the value, and is reported as `NotReversed`, as it is without
+the two. Under an E-Stop a released record is not listed as owed.
+
+Two writes are recorded more exactly because an older record may be gone:
+
+- **A `match prev` restore whose read is out of date.** The method read a value,
+  and the key was taken out before the `insert` ran: the method awaited in
+  between, or removed the key under another name. The `insert` found the key
+  absent, so its `undo` removes the key instead of putting the old value back.
+- **An `insert_if_absent`.** The claim is journaled, so a later bracket on the
+  key is judged against the key being absent. Before, a claim and the `remove`
+  that released it were reported as `NotReversed`. Its record is adopted
+  plainly, and a `remove` does not let go of it.
 
 The typescript tier keeps every record: one per `insert` and one per `remove`,
 until the component unloads.

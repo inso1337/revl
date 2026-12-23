@@ -632,7 +632,8 @@ but not seen. Every instance was closed. Representative fixes:
   it no longer keeps an undo record for each, nor the removed value, until it
   unloads (part of #3304). Both stay when another kind of method-body effect ran
   between the two. A `remove` that found no value is no longer undone, so it no
-  longer reports `NotReversed`. Typescript still keeps both records.
+  longer reports `NotReversed`, and neither does removing a key that
+  `insert_if_absent` claimed. Typescript still keeps both records.
 
 ### Live systems
 

@@ -4788,6 +4788,33 @@ class Frame:
         self._coalesce[slot] = (effect, self._adopted.append(effect), write)
         return effect
 
+    def adopt_restore(self, was: Any, effect: Any) -> Any:
+        """`adopt_bracket` for the #1980 restore, whose undo puts back *was*, the
+        value the method read before its `insert`.
+
+        That read can be out of date by the time of the write: the method
+        awaited in between, or it removed the key under another name. When the
+        write found the key absent, putting *was* back is not its inverse. The
+        frame may have withdrawn the older record that used to reset the key
+        afterwards (`adopt_remove`), so the record is replaced by one that takes
+        the key out again."""
+        slots = self._bracket_slots or {}
+        write = next(iter(slots.values())) if len(slots) == 1 else None
+        if was is None or write is None or not write.absent \
+                or next(iter(slots)) in self._coalesce \
+                or getattr(self.ctx, "_revl_timeline", None) is not None \
+                or not _release_unrun(effect):
+            return self.adopt_bracket(effect)
+        store, (_store_id, key) = write.store, next(iter(slots))
+
+        def _setup():
+            self._journal_begin()      # the undo runs journaled, as it did
+            yield self._guard(lambda: store.remove(key))
+
+        effect = self.ctx.effect(_setup, effect._meta.get("label"))
+        self._bracket_slots = slots
+        return self.adopt_bracket(effect)
+
     def adopt_remove(self, store: Any, effect: Any) -> Any:
         """`adopt_bracket` for `effect m.remove(k) undo m.insert(k, v)` on the
         frame's own host `Map` *store*, with a literal or named key and a `v`
@@ -4819,13 +4846,13 @@ class Frame:
         if not _release_unrun(effect):
             return self.adopt(effect)
         if kept is None:
-            self._forget(store, slot, write)
+            self._forget(slot, write)
             return effect
         insert, place, write = kept
         if write.absent and slot[1] not in store.data and _release_unrun(insert):
             self._adopted.discard(place)
             del self._coalesce[slot]
-            self._forget(store, slot, write)
+            self._forget(slot, write)
         return effect
 
     def _sole_write(self) -> tuple:
@@ -4837,18 +4864,26 @@ class Frame:
             return None, None
         return next(iter(slots.items()))
 
-    def _forget(self, store: Any, slot: tuple, write: Any) -> None:
-        """Drop the journal entries *write* opened for a key that is absent
-        again and that no record of this frame touches. Entries another write
-        opened stay: a record that is still held is judged against them."""
+    def _forget(self, slot: tuple, write: Any) -> None:
+        """Drop the journal entries *write* opened, once the key is back to what
+        it was then and this frame holds no record for it. Entries an earlier
+        write opened stay: a record that is still held is judged against them.
+        Another frame whose bracket ran around the write keeps its own entry."""
         if write.opened:
             self._journal.pop(slot, None)
         if write.opened_on_map:
-            store._journaled.pop(slot[1], None)
+            write.store._journaled.pop(slot[1], None)
 
-    def acquire(self, label: str, get: Callable[[], Any], undo: Callable[[Any], Any]) -> Any:
+    def acquire(self, label: str, get: Callable[[], Any], undo: Callable[[Any], Any],
+                store: Any = None) -> Any:
         """A ``let-effect`` step inside a provide-method body: run the
-        acquisition through the effect protocol, adopt it, return the value."""
+        acquisition through the effect protocol, adopt it, return the value.
+
+        *store* is the host `Map` an `insert_if_absent` claims a key in. The
+        claim is journaled as any other bracketed write is (issue #1945), so a
+        later bracket on the key is judged against the key being absent, not
+        against the claimed value. A claim that lost wrote nothing and leaves no
+        entry."""
         _estop_check(f"{self.name}.{label}")   # item 443
         _read_only_check(f"{self.name}.{label}")   # issue #2758
         holder: list = []
@@ -4856,7 +4891,12 @@ class Frame:
         frame = self
 
         def _setup():
+            if isinstance(store, Map):
+                frame._journal_begin()
             holder.append(get())
+            if isinstance(store, Map) and holder[0] is False:
+                for slot, write in frame._bracket_slots.items():
+                    frame._forget(slot, write)
 
             def _inverse():
                 return undo(holder[0])
@@ -8705,18 +8745,19 @@ def _journal_note(store: Any, key: Any, verb: str) -> None:
         # `undo` replaying under the journal has no bracket open)
         if frame._open_journal is not None and frame._bracket_slots is not None:
             frame._bracket_slots.setdefault(slot, _Write(
-                prior is _ABSENT, slot not in frame._journal,
-                key not in store._journaled and stack == (frame,)))
+                store, prior is _ABSENT, slot not in frame._journal,
+                key not in store._journaled))
         frame._journal.setdefault(slot, (store, key, prior, verb))
     if key not in store._journaled:
         store._journaled[key] = (prior, stack[0], verb)
 
 
 class _Write(NamedTuple):
-    """What one key was when a bracket first wrote it (issue #3304): absent or
-    not, and whether that write opened the key's entry in the frame's journal
-    and, with no other frame's bracket running, in the map's."""
+    """What one key of *store* was when a bracket first wrote it (issue #3304):
+    absent or not, and whether that write opened the key's entry in the frame's
+    journal and in the map's."""
 
+    store: Any
     absent: bool
     opened: bool
     opened_on_map: bool

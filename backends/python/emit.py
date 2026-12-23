@@ -686,10 +686,8 @@ def _coalescable_bracket(step: dict) -> bool:
 def _names_a_value(node: Any) -> bool:
     """Whether evaluating *node* only reads a value the body already holds: a
     literal, a name, or `a ?? b` over those."""
-    if not isinstance(node, dict):
-        return False
     if node.get("kind") == "bin" and node.get("op") == "??":
-        return _names_a_value(node.get("left")) and _names_a_value(node.get("right"))
+        return _names_a_value(node["left"]) and _names_a_value(node["right"])
     return node.get("kind") in ("lit", "name")
 
 
@@ -714,10 +712,22 @@ def _withdrawable_remove(step: dict) -> bool:
 def _adopt_head(step: dict, expr) -> str:
     """The head of the frame call that adopts a provide-method bracket's effect
     (issue #3304): an absolute table inverse may be coalesced with the frame's
-    older record for the same key, and a `remove` may withdraw both."""
+    older record for the same key, a restore hands over the value it read, and a
+    `remove` may withdraw both."""
     if _withdrawable_remove(step):
         return f"adopt_remove({expr(step['acquire']['target'])}, "
-    return "adopt_bracket(" if _coalescable_bracket(step) else "adopt("
+    if not _coalescable_bracket(step):
+        return "adopt("
+    if step["undo"].get("kind") == "match":
+        return f"adopt_restore({expr(step['undo']['scrutinee'])}, "
+    return "adopt_bracket("
+
+
+def _claimed_store(acquire: dict, expr) -> str:
+    """The argument that hands `Frame.acquire` the handle an `insert_if_absent`
+    claims a key in, so the claim is journaled (issue #3304)."""
+    claims = _is_map_cas(acquire) and acquire["target"].get("kind") == "name"
+    return f", {expr(acquire['target'])}" if claims else ""
 
 
 def _inverse_lambda(step: dict, slot: str, params: str = "") -> str:
@@ -4712,7 +4722,8 @@ class _ComponentEmitter:
                 out.add(
                     indent,
                     f"{bind} = _revl_frame.acquire({self._label(label)!r}, "
-                    f"lambda: {acquire}, {undo_fn})",
+                    f"lambda: {acquire}, {undo_fn}"
+                    f"{_claimed_store(acquire_node, lambda n: self._expr(n, where))})",
                 )
         elif kind == "emit":
             deferred = self._deferred_extern(step.get("expr"))
