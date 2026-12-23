@@ -286,7 +286,6 @@ _IN_TEST_BODY: contextvars.ContextVar[bool] = contextvars.ContextVar(
 _PRINT_IN_TEST_HINT = ("in a test, `note(\"label\", value)` records a value shown "
                        "with the failure and under `revl test -v` (syntax-2.0 §7)")
 
-
 def _reject_foreign_name(name, filename, line):
     """If `name` is a known foreign idiom that lexes as an identifier, raise
     the specific redirect instead of the generic, misleading G1 (item 384).
@@ -305,7 +304,6 @@ def _is_note_call(expr, scope, callables) -> bool:
     return (isinstance(expr, ExprCall) and isinstance(expr.callee, ExprVar)
             and expr.callee.name == "note"
             and "note" not in scope and "note" not in callables)
-
 
 # finding 6: the specified stdlib surface (docs/stdlib-2.0.md). Method calls
 # on values must name one of these (arity-checked); everything else is a
@@ -6976,7 +6974,6 @@ def _lower_tests(program: Program, filename: str, types: dict,
         _IN_TEST_BODY.reset(in_test)
     return tests
 
-
 def _lower_test_decls(program, filename, types, services, errors,
                       merged_callables, tests, seen, scoped) -> None:
     """The per-block loop of `_lower_tests`, run with `_IN_TEST_BODY` set."""
@@ -7846,7 +7843,6 @@ def _note_label_text(expr) -> str:
         return f"{target}.{expr.name}" if target != "value" else "value"
     return "value"
 
-
 def _note_step(stmt, lower, filename: str, type_env: dict, types: dict) -> dict:
     """Lower `note(value)` / `note(label, value)` to a `note` step (issue
     #3504). Admitted only in a `test` or `lifecycle test` body; the label is a
@@ -7881,7 +7877,6 @@ def _note_step(stmt, lower, filename: str, type_env: dict, types: dict) -> dict:
     infer_ast(value_expr, type_env, types, filename)
     return {"step": "note", "label": label, "value": lower(value_expr),
             "file": filename or "", "line": getattr(stmt, "line", 0) or 0}
-
 
 def _sink(errors: list | None, error: RevlError) -> None:
     """Record `error` in the collect-all sink, or raise it when there is none
