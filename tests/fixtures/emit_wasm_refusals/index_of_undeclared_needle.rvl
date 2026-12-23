@@ -1,0 +1,5 @@
+// A needle whose type the document does not write: `d` declares no return
+// type. The reference refuses a needle that is not the List's element type,
+// and the port names the call.
+fn where_is(xs: List[Int], n: Int) -> Int { return xs.indexOf(d(n)) }
+fn d(n: Int) { return n }

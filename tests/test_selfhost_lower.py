@@ -9914,6 +9914,105 @@ def test_effect_annotation_agrees_3439(admit, case):
     _agree(admit, src)
 
 
+# ---------------------------------------------------------------- issue #4161
+#
+# Three ill-typed forms both checkers admitted: a needle of another integer
+# width than the list's elements, a `Str` ordered against a number, and a field
+# read on a `Result`. Each is one refusal, at one line, in a module `fn` and in
+# a provide method. The admitted rows are the neighbours: the operand's type is
+# unknown to the reference, or the form is well typed.
+
+_IT_PARAMS = ("n: Int, w: Int32, s: Str, x: Float, b: Bool, xs: List[Int], "
+              "ws: List[Int32], r: Result[Int, Str], o: Opt[Int], va: V, gr: G[Result[Int, Str]], wo: Opt[Int32]")
+_IT_DECLS = ("type V = Va(Int) | Vb\ntype G[T] = { g: T }\n"
+             "fn mk(n: Int) -> Result[Int, Str] { return Ok(n) }\n"
+             "fn app[T](g: (Int) -> T, n: Int) -> T { return g(n) }\n")
+
+
+def _it_fn(body: str, ret: str) -> str:
+    return _IT_DECLS + f"fn f({_IT_PARAMS}) -> {ret} {{\n{body}\n}}\n"
+
+
+def _it_method(body: str, ret: str) -> str:
+    names = ", ".join(re.findall(r"(\w+): ", _IT_PARAMS))
+    return _IT_DECLS + (f"service S {{ fn m({_IT_PARAMS}) -> {ret} }}\n"
+                        "component C provides s: S {\n"
+                        f"  provide s {{ fn m({names}) {{\n{body}\n  }} }}\n}}\n")
+
+
+_IT_WIDTH = "builtin `indexOf` argument expects `Int`, got `Int32`"
+
+
+def _it_field(name: str) -> str:
+    return (f"field access `.{name}` expects a record, got `Result[Int, Str]`: "
+            "a `Result` has no fields")
+
+
+_ILL_TYPED_REFUSED_4161 = [
+    ("a narrow needle", "return xs.indexOf(w)", "Int", _IT_WIDTH),
+    ("a narrow needle in a literal", "let i = [n].indexOf(w)\nreturn i", "Int", _IT_WIDTH),
+    ("a Str below an Int", "return s < n", "Bool", "`<` cannot order `Str` against `Int`"),
+    ("an Int below a Str", "return n <= s", "Bool", "`<=` cannot order `Int` against `Str`"),
+    ("a Str above an Int32", "return s > w", "Bool", "`>` cannot order `Str` against `Int32`"),
+    ("a Float above a Str", "let c = x >= s\nreturn c", "Bool",
+     "`>=` cannot order `Float` against `Str`"),
+    ("a field of a Result", "return r.n", "Int", _it_field("n")),
+    ("a field of a call's Result", "let v = mk(n).value\nreturn n", "Int", _it_field("value")),
+    ("a Result's length", "return n + r.length", "Int", _it_field("length")),
+]
+
+
+@pytest.mark.parametrize("wrap", [_it_fn, _it_method], ids=["fn", "method"])
+@pytest.mark.parametrize("case", _ILL_TYPED_REFUSED_4161,
+                         ids=[c[0] for c in _ILL_TYPED_REFUSED_4161])
+def test_an_ill_typed_form_is_refused_alike_4161(admit_all, case, wrap):
+    _, body, ret, message = case
+    src = wrap(body, ret)
+    with pytest.raises(RevlError) as caught:
+        compile_source(src, "diff.rvl")
+    assert (caught.value.code, caught.value.message) == ("T1", message)
+    assert admit_all(src) == f"{caught.value.line}|T1|{message}"
+
+
+_IT_RECORD = "type Result[T, E] = { n: T, e: E }\nfn f(r: Result[Int, Str]) -> Int { return r.n }\n"
+_IT_UNIT = ("type U = { u: Unit }\nfn note(n: Int) { }\n"
+            "fn f(n: Int) -> Opt[U] { return Some({ u: note(n) }) }\n")
+
+_ILL_TYPED_ADMITTED_4161 = [
+    ("a wide needle over a wide list", _it_fn("return xs.indexOf(n)", "Int")),
+    ("a narrow needle over a narrow list", _it_fn("return ws.indexOf(w)", "Int")),
+    ("a needle that falls back to the wide width", _it_fn("return xs.indexOf(wo ?? n)", "Int")),
+    ("an Int below a Float", _it_fn("return n < x", "Bool")),
+    ("an Int below an Int32", _it_fn("return n < w", "Bool")),
+    ("a record declared as Result", _IT_RECORD),
+    ("a ternary in a lambda given to a generic function",
+     _it_fn("return app((h: Int) => b ? h : n, n)", "Int")),
+    ("a call with no result in a record field", _IT_UNIT),
+    # the reference raises nothing in an arrow or a condition of a method
+    ("an arrow in a method", _it_method("let g = (h: Int) => r.n\nreturn n", "Int")),
+    ("a ternary condition in a method", _it_method("let z = (s < n) ? n : n\nreturn z", "Int")),
+    ("a block arm in an arrow in a method",
+     _it_method("let g = (h: Int) => match r { Ok(v) => b, Err(e) => { let k = (s < n)\n k } }\n"
+                "return n", "Int")),
+    # an arm with no known type leaves the match without one
+    ("a match with an arm of unknown type",
+     _it_fn("let q = (match va { Va(v) => mk(n), Vb => gr.g }).value\nreturn n", "Int")),
+    ("a name bound to a ternary with a branch of unknown type",
+     _it_method("let t = b ? gr.g : mk(n)\nlet q = t.value\nreturn n", "Int")),
+    # a block arm's name is not the body's
+    ("a name an arm binds again",
+     _it_method("let q = match r { Ok(v) => { let s = n\n s }, Err(e) => n }\n"
+                "return s < \"a\"", "Bool")),
+]
+
+
+@pytest.mark.parametrize("name, src", _ILL_TYPED_ADMITTED_4161,
+                         ids=[c[0] for c in _ILL_TYPED_ADMITTED_4161])
+def test_the_neighbour_of_an_ill_typed_form_is_admitted_4161(admit, name, src):
+    assert _ref(src) == ("", ""), f"the reference refuses this now:\n{src}"
+    assert admit(src) == "", src
+
+
 # ---------------------------------------------------------------- issue #3406
 #
 # Two parse-stage gaps between the gate and the reference. A spec scan over a

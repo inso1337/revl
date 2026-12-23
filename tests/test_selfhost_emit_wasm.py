@@ -507,10 +507,12 @@ def test_a_reader_helper_is_pulled_alone(emitted, reference, tmp_path, source, h
     ("index_of_no_equality_inferred.rvl",
      "indexOf is not lowerable on this tier yet for List .* 'List\\[Point\\]'",
      "<<UNSUPPORTED-BUILTIN:indexOf>>"),
-    ("index_of_needle_width.rvl", "indexOf needle is 'Int32' but the List carries 'Int'",
+    ("field_read_on_int.rvl", "field access on non-record type 'Int'",
+     "<<UNSUPPORTED-FIELD:Int.x>>"),
+    ("index_of_undeclared_needle.rvl", "indexOf needle is None but the List carries 'Int'",
      "<<UNSUPPORTED-BUILTIN:indexOf>>"),
-    ("str_ordering_mixed.rvl", "relational operator '<' is only lowerable",
-     "<<UNSUPPORTED-RELATIONAL:Str:Int>>"),
+    ("order_undeclared_operand.rvl", "relational operator '<' is only lowerable",
+     "<<UNSUPPORTED-RELATIONAL:Int:>>"),
     ("total_form_record_field.rvl", "unsupported builtin method 'checked_div_trunc'",
      "<<UNSUPPORTED-BUILTIN-TYPE:checked_div_trunc>>"),
     ("total_form_inferred_nested.rvl", "unsupported builtin method 'checked_div_trunc'",
@@ -520,9 +522,10 @@ def test_reader_and_total_division_refusals_are_named(emitted, reference, name, 
     """What the reference REFUSES in the reader and total-form families has no
     bytes to agree with; the port names each one and pulls in no index helper:
     `indexOf` over a List whose element has no equality on this tier (lowered,
-    and inferred at a `let`), a needle narrower than the List's element, a Str
-    ordered against a non-Str, and a total form where lowering the value around
-    it infers a type (a record literal field, and the nested sites)."""
+    and inferred at a `let`) or whose needle has no written type, a field read
+    on a scalar, an order over an operand of unwritten type, and a total form
+    where lowering the value around it infers a type (a record literal field,
+    and the nested sites)."""
     ir = compile_files([str(ROOT / "tests" / "fixtures" / "emit_wasm_refusals" / name)])
     with pytest.raises(reference.EmitError, match=reason):
         reference.emit(ir)
@@ -717,15 +720,28 @@ def test_a_document_with_nothing_to_lower_is_named(emitted, reference):
     assert emitted["emit_wasm_src"](ir) == "<<UNSUPPORTED-EMPTY-DOCUMENT>>\n"
 
 
-def test_a_field_read_on_a_result_is_named(emitted, reference):
-    """The frontend accepts `r.n` on a `Result`; the reference refuses it and
-    the port emitted a slot read. It is named now."""
-    ir = compile_files([str(ROOT / "tests" / "fixtures" / "emit_wasm_refusals"
-                            / "field_read_on_result.rvl")])
-    with pytest.raises(reference.EmitError,
-                       match="field access on non-record type 'Result\\[Int, Str\\]'"):
+@pytest.mark.parametrize("source, param, ty, reason, marker", [
+    ("type R = { n: Int }\nfn f(r: R) -> Int { return r.n }", 0, "Result[Int, Str]",
+     "field access on non-record type 'Result\\[Int, Str\\]'",
+     "<<UNSUPPORTED-FIELD:Result[Int, Str].n>>"),
+    ("fn f(xs: List[Int], x: Int) -> Int { return xs.indexOf(x) }", 1, "Int32",
+     "indexOf needle is 'Int32' but the List carries 'Int'",
+     "<<UNSUPPORTED-BUILTIN:indexOf>>"),
+    ("fn f(a: Str, b: Str) -> Bool { return a < b }", 1, "Int",
+     "relational operator '<' is only lowerable", "<<UNSUPPORTED-RELATIONAL:Str:Int>>"),
+])
+def test_an_ill_typed_document_is_still_named(emitted, reference, tmp_path, source,
+                                              param, ty, reason, marker):
+    """The frontend refuses each of these since issue #4161, so no source
+    reaches the emitters with one. The document is the well-typed program with
+    one parameter retyped, and both emitters still refuse it by name."""
+    path = tmp_path / "typed.rvl"
+    path.write_text(source, encoding="utf-8")
+    ir = compile_files([str(path)])
+    ir["functions"][0]["params"][param]["type"] = ty
+    with pytest.raises(reference.EmitError, match=reason):
         reference.emit(ir)
-    assert "<<UNSUPPORTED-FIELD:Result[Int, Str].n>>" in emitted["emit_wasm_src"](ir)
+    assert marker in emitted["emit_wasm_src"](ir)
 
 
 def test_an_inferred_total_division_is_named(emitted, reference, tmp_path):

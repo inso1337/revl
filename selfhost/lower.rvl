@@ -9555,9 +9555,9 @@ fn mth_type_verdict(body: List[Stmt], i: Int, env: List[Bind], cx: Ctx,
     if (bound == "") { bound = tk_solid(ct_stmt_req_ret(s.e, cx), env) }
     if (bound == "" && !ct_crossing(s)) { bound = r.ty }
     if (bound != "") { next = tenv_put(env, s.bind, bound) }
-    next = hv_bind(next, s)
+    next = hv_bind(guess_bind(next, s.bind, s.e, bound), s)
   }
-  return mth_type_verdict(body, i + 1, next, cx, ret, mname, fallback)
+  return mth_type_verdict(body, i + 1, ir_arm_env(next, s.kind), cx, ret, mname, fallback)
 }
 
 // Issue #3439 (`lower._check_effect_annotation`): a type written on an
@@ -9801,13 +9801,14 @@ fn mth_body_tys(body: List[Stmt], i: Int, env: List[Bind], cx: Ctx) -> List[Bind
   if (i >= body.length()) { return env }
   let s = body[i]
   if (s.kind == "skip" || s.spawnTarget != "" || s.bind == "") {
-    return mth_body_tys(body, i + 1, env, cx)
+    return mth_body_tys(body, i + 1, ir_arm_env(env, s.kind), cx)
   }
   var bound = ct_crossing(s) ? "" : tk_solid(s.bindTy, env)
   if (bound == "") { bound = tk_solid(ct_stmt_req_ret(s.e, cx), env) }
   if (bound == "" && ct_swept(s)) { bound = tk_infer(s.e, env).ty }
   return mth_body_tys(body, i + 1,
-                      hv_bind(bound == "" ? env : tenv_put(env, s.bind, bound), s), cx)
+                      hv_bind(guess_bind(bound == "" ? env : tenv_put(env, s.bind, bound),
+                                         s.bind, s.e, bound), s), cx)
 }
 
 // ------------------------- the component binders item 445 owns (G6, #2544)
@@ -16574,7 +16575,77 @@ fn ir_unread_env(env: List[Bind]) -> List[Bind] {
 }
 
 fn ir_unread(env: List[Bind]) -> Bool {
-  return tenv_get(env, "!unread ir") != ""
+  return tenv_get(env, "!unread ir") != "" || tenv_get(env, "!arm") != ""
+}
+
+// A component body reads a block arm's statements ahead of the statement that
+// holds the arm (`arm_scoped_tail`), so where the arm stood is not known here.
+fn ir_arm_env(env: List[Bind], kind: Str) -> List[Bind] {
+  let d = tenv_get(env, "!arm")
+  if (kind == "arm_open") { return tenv_put(env, "!arm", d.concat("1")) }
+  return kind == "arm_close" && d != "" ? tenv_put(env, "!arm", d.slice(1, d.length())) : env
+}
+
+// Issue #4161: a type this walk gave where the reference may have none. A join
+// with an unknown side answers the other side here and unknown there, so a
+// refusal that is new to such a type is not made. `guess <name>` carries the
+// reading through a binding.
+fn guess_bind(env: List[Bind], name: Str, e: Expr, ty: Str) -> List[Bind] {
+  return tenv_put(env, "guess ".concat(name),
+                  ty == "" || tenv_get(env, "!arm") != "" || tk_guess(e, env) ? "1" : "")
+}
+
+fn tk_guess(e: Expr, env: List[Bind]) -> Bool {
+  return match e {
+    Var(n)    => tenv_get(env, "guess ".concat(n)) == "1",
+    Bin(b)    => tk_guess_side(b.l, env) || tk_guess_side(b.r, env)
+                   || (b.op == "??" && tk_arg1(tk_infer(b.l, env).ty) != tk_infer(b.r, env).ty),
+    Un(u)     => tk_guess(u.e, env),
+    Emit(u)   => tk_guess(u.e, env),
+    Call(c)   => tk_guess(c.target, env) || tk_guess_sides(c.args, 0, env),
+    Field(f)  => tk_guess(f.target, env),
+    Index(x)  => tk_guess(x.target, env),
+    If(f)     => tk_guess_items([f.then_, f.els], 0, "", env),
+    Rec(r)    => tk_guess_inits(r.fields, 0, env),
+    RecUpd(r) => tk_guess(r.base, env),
+    Lst(l)    => tk_guess_items(l.items, 0, "", env),
+    Arrow(a)  => tk_guess(a.body, tk_arrow_env(a.params, 0, env)),
+    Match(m)  => tk_guess_arms(m, 0, "", tk_infer(m.scrut, env).ty, env),
+    _         => false,
+  }
+}
+
+fn tk_guess_side(e: Expr, env: List[Bind]) -> Bool {
+  return tk_infer(e, env).ty == "" || tk_guess(e, env)
+}
+
+fn tk_guess_sides(xs: List[Expr], i: Int, env: List[Bind]) -> Bool {
+  return i < xs.length() && (tk_guess_side(xs[i], env) || tk_guess_sides(xs, i + 1, env))
+}
+
+fn tk_guess_inits(xs: List[InitN], i: Int, env: List[Bind]) -> Bool {
+  return i < xs.length() && (tk_guess(xs[i].value, env) || tk_guess_inits(xs, i + 1, env))
+}
+
+// The items of a list, or the branches of a ternary, join to a type.
+fn tk_guess_items(xs: List[Expr], i: Int, held: Str, env: List[Bind]) -> Bool {
+  if (i >= xs.length()) { return false }
+  let t = tk_infer(xs[i], env).ty
+  let j = i == 0 ? t : vcase_join_fill(held, t, env)
+  return j == "" || t == "" || tk_guess(xs[i], env) || tk_guess_items(xs, i + 1, j, env)
+}
+
+// A `match` has the type its arms join to, each of them known.
+fn tk_guess_arms(m: MatchN, i: Int, held: Str, scrutTy: Str, env: List[Bind]) -> Bool {
+  if (i >= m.arms.length()) { return tk_guess(m.scrut, env) }
+  let a = m.arms[i]
+  if (a.isBlk) { return true }
+  let inner = a.bind == "" ? env
+    : tenv_put(env, a.bind, match_arm_payload_ty(scrutTy, a.pat, env))
+  let t = tk_infer(a.body, inner).ty
+  let j = i == 0 ? t : vcase_join_fill(held, t, env)
+  return j == "" || t == "" || tk_guess(a.body, inner)
+    || tk_guess_arms(m, i + 1, j, scrutTy, env)
 }
 
 // ------------------------------------------ the OPAQUE nominal, and why it
@@ -17115,7 +17186,13 @@ fn tk_bin(b: BinN, env: List[Bind]) -> TInf {
   if (l.v != "") { return l }
   let r = tk_infer(b.r, env)
   if (r.v != "") { return r }
-  return tk_binop(b.op, l.ty, r.ty, env)
+  let o = tk_binop(b.op, l.ty, r.ty, env)
+  return tk_order(b.op) && o.v != "" && (tk_guess(b.l, env) || tk_guess(b.r, env))
+    ? tk_ok("Bool") : o
+}
+
+fn tk_order(op: Str) -> Bool {
+  return op == "<" || op == "<=" || op == ">" || op == ">="
 }
 
 // Port of `_binop_type`'s REFUSING arms. Every operator this slice does not
@@ -17157,7 +17234,7 @@ fn tk_binop(op: Str, lt: Str, rt: Str, env: List[Bind]) -> TInf {
   // vocabulary, so spelling it here would trade a no-objection for a tag
   // mismatch. It stays silent until the classifier names it. A `Str` against a
   // number carries a code (issue #4161).
-  if (op == "<" || op == "<=" || op == ">" || op == ">=") {
+  if (tk_order(op)) {
     if (((lt == "Str" && is_numeric(rt)) || (is_numeric(lt) && rt == "Str"))
         && !ir_unread(env)) {
       return tk_no("T1", "`".concat(op).concat("` cannot order `").concat(lt)
@@ -17268,7 +17345,8 @@ fn tk_field(f: FieldN, env: List[Bind]) -> TInf {
       .concat("` — an erased value has no known fields"))
   }
   // issue #4161: the builtin `Result`, not a type declared under that name
-  if (h == "Result" && tenv_get(env, "decl Result") == "" && !ir_unread(env)) {
+  if (h == "Result" && tenv_get(env, "decl Result") == "" && !ir_unread(env)
+      && !tk_guess(f.target, env)) {
     return tk_no("T1", "field access `.".concat(f.name)
       .concat("` expects a record, got `").concat(tk_render(t))
       .concat("`: a `Result` has no fields"))
@@ -18711,7 +18789,10 @@ fn tk_method(c: CallN, env: List[Bind], argTys: List[Str],
     if (ir_stratum(env)) { return tk_miss() }
     return tk_unknown_recv_check(f.name, argTys, env)
   }
-  return tk_hit(tk_builtin_check(f.name, recv, argTys, env))
+  let r = tk_builtin_check(f.name, recv, argTys, env)
+  return tk_hit(r.v != "" && (tk_guess(f.target, env) || tk_guess_sides(c.args, 0, env))
+                  ? tk_builtin_check(f.name, recv, argTys, tenv_put(env, "!unread ir", "1"))
+                  : r)
 }
 
 // `builtin_check` with target_type None. The reference skips exactly the rules
@@ -20015,7 +20096,8 @@ fn fb_walk(steps: List[FbStep], i: Int, scope: List[Bind], tys: List[Bind],
     // lowers the initialiser, so `let x = x` resolves and an annotated
     // `let g: (Int) -> Int = ...` lowers under its own declared type. The
     // lowering walk therefore runs on the POST-binding environment.
-    let tysL = tenv_put(tys3, nr_bnd(s.name), "1")
+    let tysG = s.declTy == "" ? guess_bind(tys3, s.name, s.value, bound) : tys3
+    let tysL = tenv_put(tysG, nr_bnd(s.name), "1")
     let lo = tk_low(s.value, tysL)
     if (lo != "") { return fb_type_refuse(lo, s.line, scope, tys) }
     return fb_walk(steps, i + 1, tenv_put(scope, s.name, birth), tysL, ret)
@@ -20128,8 +20210,8 @@ fn fb_walk(steps: List[FbStep], i: Int, scope: List[Bind], tys: List[Bind],
     let ilo = tk_low(s.value, tys)
     if (ilo != "") { return fb_type_refuse(ilo, s.line, scope, tys) }
     let elem = parse_head(it.ty) == "List" ? type_arg1(it.ty) : ""
-    let tysB = tenv_put(elem == "" ? tys : tenv_put(tys, s.name, elem),
-                        nr_bnd(s.name), "1")
+    let tysE = elem == "" ? tys : tenv_put(tys, s.name, elem)
+    let tysB = tenv_put(guess_bind(tysE, s.name, s.value, elem), nr_bnd(s.name), "1")
     let a = fb_walk(s.body, 0, tenv_put(scope, s.name, "let"), tysB, ret)
     if (a.v.v != "") { return a }
     return fb_walk(steps, i + 1, scope, tys, ret)

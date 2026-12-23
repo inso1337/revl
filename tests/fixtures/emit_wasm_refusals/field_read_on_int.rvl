@@ -1,0 +1,3 @@
+// A field read off an Int. The frontend accepts it; the reference refuses it
+// ("field access on non-record type"), and the port names it.
+fn f(n: Int) -> Int { return n.x }
