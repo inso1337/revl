@@ -23924,11 +23924,33 @@ fn sp_ui_teardown(ts: List[Token], i: Int) -> Str {
 // refusal `sg_arrow_body` words, so the single-token statement rules do not
 // read what it holds. `inner` says a `(` or `[` is open inside the enclosing
 // brace: there a name after a `,` is a bare arrow parameter, elsewhere it is a
-// match arm's pattern, which keeps its block.
+// match arm's pattern, which keeps its block. A name that opens an `if` branch
+// is a bare arrow parameter too. This picks a message, never a verdict:
+// `stmt_parse_scan` reads the block again when nothing else refuses.
 fn sp_arrow_block(ts: List[Token], i: Int, inner: Bool) -> Bool {
   if (!atk(ts, i - 1, "=>") || !arrow_block_ahead(ts, i)) { return false }
   if (atk(ts, i - 2, ")")) { return fb_arrow_head(ts, i - 2) }
+  if (atk(ts, i - 3, "{") && sp_if_branch(ts, i - 3)) { return true }
   return inner || !(atk(ts, i - 3, "{") || atk(ts, i - 3, ","))
+}
+
+// Whether the `{` at `i` opens an `if` or `else` branch.
+fn sp_if_branch(ts: List[Token], i: Int) -> Bool {
+  if (atw(ts, i - 1, "else")) { return true }
+  if (!atk(ts, i - 1, ")")) { return false }
+  let open = fb_open_paren(ts, i - 1)
+  return open > 0 && atw(ts, open - 1, "if")
+}
+
+// Whether a statement block may stand after some `=>`: an arrow's, or a match
+// arm's.
+fn sp_any_arrow_block(ts: List[Token]) -> Bool {
+  var i = 0
+  while (i < ts.length()) {
+    if (atk(ts, i, "=>") && arrow_block_ahead(ts, i + 1)) { return true }
+    i += 1
+  }
+  return false
 }
 
 // What the brace opened at `i` holds, given the kind of the frame around it
@@ -25329,8 +25351,20 @@ fn config_type_parse_scan(ts: List[Token]) -> Verd {
 }
 
 // The first statement-level parse error of `ts` the reference parser raises
-// and `parse_prog` does not, as a verdict.
+// and `parse_prog` does not, as a verdict. An arrow's statement block is left
+// to `sg_scan`, which words its refusal; where `sg_scan` leaves the
+// declaration unread, the token rules read inside the block after all.
 fn stmt_parse_scan(ts: List[Token]) -> Verd {
+  let v = stmt_token_scan(ts, true)
+  if (v.v != "") { return v }
+  let sg = sg_scan(ts)
+  if (sg.v != "" || !sp_any_arrow_block(ts)) { return sg }
+  return stmt_token_scan(ts, false)
+}
+
+// The rules read from single tokens. `skip_arrows` leaves what an arrow's
+// statement block holds unread.
+fn stmt_token_scan(ts: List[Token], skip_arrows: Bool) -> Verd {
   let tv = first_parse_verd(config_type_parse_scan(ts), pt_types_scan(ts))
   if (tv.v != "") { return tv }
   var kinds: List[Str] = []
@@ -25363,7 +25397,7 @@ fn stmt_parse_scan(ts: List[Token]) -> Verd {
     }
     if (k == "{") {
       let inner = (pds.length() > 0) && (pd > pds[pds.length() - 1])
-      kinds = kinds.push(sp_arrow_block(ts, i, inner) ? "arrow" : sp_frame_kind(ts, i, top, decl, async_fn))
+      kinds = kinds.push((skip_arrows && sp_arrow_block(ts, i, inner)) ? "arrow" : sp_frame_kind(ts, i, top, decl, async_fn))
       pds = pds.push(pd)
       if (top == "") { decl = "other" }
     }
@@ -25450,7 +25484,7 @@ fn stmt_parse_scan(ts: List[Token]) -> Verd {
     }
     i += 1
   }
-  return sg_scan(ts)
+  return no_verd()
 }
 
 // The whole PARSE stage of the native gate over `src`, the refusals the

@@ -133,6 +133,46 @@ def test_every_host_body_names_the_arrow_body(admit, host, body):
     _assert_both_refuse(admit, host.replace("ARROW", f"y => {{ {body} }}"), 4)
 
 
+# Surroundings of an arrow whose block is still refused, whatever the message.
+SURROUNDINGS = {
+    "record update": "{ r | a = ARROW }",
+    "nested update": "{ r | a = { s | b = ARROW } }",
+    "endorse argument": "endorse[web](ARROW)",
+    "after an endorse": "h(endorse[web](r), ARROW)",
+    "endorsed update": "endorse[web]({ r | a = ARROW })",
+    "decode": "h(decode T from r, ARROW)",
+    "encode": "h(encode r, ARROW)",
+    "match arm": "match o { None => ARROW, _ => 2 }",
+    "nested arrow": "{ r | a = (z) => ARROW }",
+}
+# A body, and the hosts whose statement rules read its keyword.
+REFUSED_IN = [
+    ("fail \"no\"", "fn"), ("fail \"no\"", "provide method"),
+    ("fail \"no\"", "test"), ("await h(x)", "provide method"),
+    ("let y = await h(x) y", "provide method"), ("emit h(x)", "test"),
+    ("if (x > 0) { fail \"no\" }", "fn"),
+]
+
+
+@pytest.mark.parametrize("head", ["x", "(x: Int)"])
+@pytest.mark.parametrize("around", SURROUNDINGS.values(), ids=SURROUNDINGS.keys())
+@pytest.mark.parametrize("body,host", REFUSED_IN)
+def test_an_arrow_block_is_still_refused_in_any_surrounding(
+        admit, body, host, around, head):
+    src = HOSTS.get(host, _program("ARROW")).replace("ARROW", around)
+    src = src.replace("ARROW", f"{head} => {{ {body} }}")
+    with pytest.raises(RevlError):
+        compile_source(src)
+    assert admit(src).startswith(("BAD|", "A1|"))
+
+
+def test_a_bare_arrow_in_an_if_branch_names_the_arrow_body(admit):
+    _assert_both_refuse(
+        admit, _program('if (c) { x => { fail "no" } } else { h }'), 2)
+    _assert_both_refuse(
+        admit, _program('if (c) { h } else { x => { fail "no" } }'), 2)
+
+
 @pytest.mark.parametrize("arm", ["Some(v)", "None", "_"])
 def test_fail_in_a_match_block_arm_keeps_its_message(admit, arm):
     src = ("fn f(o: Opt[Int]) -> Int {\n  return match o {\n    Zero => 0,\n"
