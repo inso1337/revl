@@ -48511,13 +48511,13 @@ fn isolate_on_an_undeclared_key_is_refused__g1_() {
 
 #[test]
 fn issue__4161__a_branch_with_no_result_is_held_where_its_value_is_read() {
-    let fns = String::from("fn note(n: Int) { }\\ntype G[T] = { g: T }\\n");
+    let fns = String::from("fn note(n: Int) { }\ntype G[T] = { g: T }\n");
     let head = fns.revl_concat("service S { fn go(n: Int) -> Int } component C provides s: S { provide s { fn go(n) { ");
     let none = String::from(": `note(...)` returns no result");
     assert!((admit_src(fns.revl_concat("fn f(n: Int) -> G[Unit] { return { g: note(n) } }")) == ""));
     assert!((admit_src(fns.revl_concat("fn f(n: Int, b: Bool) { if (b ? n : note(n)) { } }")) == String::from("T1|`if` condition expects a value, got `Unit`").revl_concat(&none)));
-    assert!((admit_src(head.revl_concat("let _: Unit = note(n)\\n var o: Opt[Unit] = None\\n o = Some(note(n))\\n return n } } }")) == ""));
-    assert!((admit_src(head.revl_concat("var y = n\\n y += true ? n : note(n)\\n return y } } }")) == String::from("T1|operand of `+` expects a value, got `Unit`").revl_concat(&none)));
+    assert!((admit_src(head.revl_concat("let _: Unit = note(n)\nvar o: Opt[Unit] = None\no = Some(note(n))\nreturn n } } }")) == ""));
+    assert!((admit_src(head.revl_concat("var y = n\ny += true ? n : note(n)\nreturn y } } }")) == String::from("T1|operand of `+` expects a value, got `Unit`").revl_concat(&none)));
     assert!(admit_src(head.revl_concat("return (true ? n : note(n)).length() } } }")).revl_starts_with("HOST-METHOD|"));
 }
 

@@ -42384,14 +42384,21 @@ component C requires kv: Kv {
 }
 
 test "issue #4161: a branch with no result is held where its value is read" {
-  let fns = "fn note(n: Int) { }\ntype G[T] = { g: T }\n"
+  let fns = """fn note(n: Int) { }
+type G[T] = { g: T }
+"""
   let head = fns.concat("service S { fn go(n: Int) -> Int } component C provides s: S { provide s { fn go(n) { ")
   let none = ": `note(...)` returns no result"
   assert admit_src(fns.concat("fn f(n: Int) -> G[Unit] { return { g: note(n) } }")) == ""
   assert admit_src(fns.concat("fn f(n: Int, b: Bool) { if (b ? n : note(n)) { } }"))
     == "T1|`if` condition expects a value, got `Unit`".concat(none)
-  assert admit_src(head.concat("let _: Unit = note(n)\n var o: Opt[Unit] = None\n o = Some(note(n))\n return n } } }")) == ""
-  assert admit_src(head.concat("var y = n\n y += true ? n : note(n)\n return y } } }"))
+  assert admit_src(head.concat("""let _: Unit = note(n)
+var o: Opt[Unit] = None
+o = Some(note(n))
+return n } } }""")) == ""
+  assert admit_src(head.concat("""var y = n
+y += true ? n : note(n)
+return y } } }"""))
     == "T1|operand of `+` expects a value, got `Unit`".concat(none)
   assert admit_src(head.concat("return (true ? n : note(n)).length() } } }")).startsWith("HOST-METHOD|")
 }
