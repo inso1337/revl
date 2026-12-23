@@ -3621,7 +3621,12 @@ def _emit_ts_module(ir: dict, tmp: Path) -> str:
     runnable = dict(ts_safe_ir(ir))
     runnable.pop("tests", None)
     ir_json.write_text(json.dumps(runnable), encoding="utf-8")
-    result = _childproc.run([sys.executable, str(_TS_DIR / "emit.py"), str(ir_json)],
+    # REVL_WAL record mode (docs/crash-recovery.md): when the caller set
+    # REVL_WAL, journal every `extern emission fn` to that durable WAL, as the
+    # go, rust, java and wasm tiers do. Unset, the module is byte-identical.
+    record = ["--record"] if os.environ.get("REVL_WAL") is not None else []
+    result = _childproc.run([sys.executable, str(_TS_DIR / "emit.py"), *record,
+                             str(ir_json)],
                             capture_output=True)
     if result.returncode != 0:
         raise RuntimeError(f"TS emit failed:\n{result.stderr.strip()}")
