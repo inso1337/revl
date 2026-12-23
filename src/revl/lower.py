@@ -8798,8 +8798,7 @@ def _lower_pure_expr_node(expr, scope: dict, callables: set, alias_fns: dict,
                                         callables, alias_fns, filename,
                                         type_env, types)
             recv_t = _expr_static_type(expr.callee.target, type_env, types)
-            arity = (_BUILTIN_METHODS.get(method)
-                     if _takes_builtin_row(method, recv_t) else None)
+            arity = _BUILTIN_METHODS.get(method) if _takes_builtin_row(method, recv_t) else None
             if arity is None:
                 hint = ("records carry data, not methods; call functions as `f(x)`, "
                         "and call arrows through a `let` binding")
