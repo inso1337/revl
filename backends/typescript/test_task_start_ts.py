@@ -228,6 +228,52 @@ def test_unload_cancels_the_tasks_before_it_drops_the_components_map():
     assert cancelled < out.index("TRACE map#1.drop"), out
 
 
+def test_a_started_calls_arguments_are_evaluated_by_the_body():
+    """A fault in an argument is the body's, as on py, not the task's."""
+    src = _LIFECYCLE_ARGS
+    text = _emit(src, "args.rvl")
+    assert ('(($revl_a0: any) => $revl_frame.start(() => ctx.w.long($revl_a0), '
+            '"w.long"))(') in text
+    assert "start(() => ctx.w.long(\"a" not in text
+
+
+def test_a_handle_parameter_is_typed_as_the_runtime_handle():
+    text = _emit(_LIFECYCLE_ARGS + "fn ready(t: Task[Str]) -> Bool = t.done()\n",
+                 "typed.rvl")
+    assert "t: RevlTask<string>" in text
+    assert "type RevlTask" in text
+
+
+_LIFECYCLE_ARGS = """
+service Worker { async fn long(name: Str) -> Str }
+component W provides w: Worker { provide w { async fn long(name) { await Job.run(name)  return name } } }
+service Host { async fn tick(n: Int) -> Bool }
+component H requires w: Worker provides h: Host {
+  provide h { async fn tick(n) { let t = start w.long(`a${7.div_trunc(n)}`)  await t  return t.done() } }
+}
+"""
+
+
+_LATE = """
+let made = 0
+const late = () => { made += 1; return forever() }
+if (STARTED) await frame.start(one, "first")
+for (const dispose of disposers) dispose()
+frame.drain()
+const task = frame.start(late, "late")
+await turn()
+check(task.done() && made === 0, "never made")
+check(frame.trackedTasks().length === 0, "not tracked")
+check(hostLog.includes("task late cancelled on unload"), "recorded")
+"""
+
+
+@needs_toolchain
+@pytest.mark.parametrize("started_before", ["true", "false"])
+def test_nothing_starts_after_the_activation_is_torn_down(started_before):
+    _run_frame(_LATE.replace("STARTED", started_before), f"late_{started_before}")
+
+
 _FRAME_SCRIPT = """
 import { Frame, hostLog } from "../../runtime.ts"
 

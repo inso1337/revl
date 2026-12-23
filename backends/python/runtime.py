@@ -974,6 +974,29 @@ def validate_retry(make_call, budget: int, schema, where: str = "",
         return validated if served is None else served
 
 
+class validate_started:  # noqa: N801: called like the other validate seams
+    """The validate seam of a started completion (`let t = start …`, issue
+    #3968): the task awaits the response and checks it, as the awaited call
+    does in the body. Cancelling before the first tick closes the call's own
+    coroutine, which nothing else would."""
+
+    def __init__(self, awaitable, schema, where: str = "",
+                 constructors=None, grammar=None) -> None:
+        self._awaitable = awaitable
+        self._check = (schema, where, constructors, grammar)
+
+    async def _run(self):
+        return validate_response(await self._awaitable, *self._check)
+
+    def __await__(self):
+        return self._run().__await__()
+
+    def cancel(self) -> None:
+        if inspect.iscoroutine(self._awaitable) \
+                and inspect.getcoroutinestate(self._awaitable) == inspect.CORO_CREATED:
+            self._awaitable.close()
+
+
 async def validate_retry_async(make_call, budget: int, schema, where: str = "",
                                constructors=None, site: "Optional[str]" = None,
                                grammar=None):
@@ -4173,6 +4196,8 @@ class Frame:
         # A dict as an insertion-ordered set: a settled task removes itself.
         self._tasks: dict = {}
         self._tasks_adopted: bool = False
+        # set once this activation is being torn down: nothing starts after
+        self._closed: bool = False
         self.task_residue: list = []
         # item 243 (docs/design/243-witnessed-externs.md): the transactional
         # entries this activation registered, in registration order. A witnessed
@@ -4834,10 +4859,13 @@ class Frame:
         abort or swap the running ones are cancelled and each cancellation is
         recorded. A task that failed and was never read (`result()`, `await`)
         is recorded then too and joins `task_residue`, which the lifecycle
-        harness reports under `assert no_residue`."""
+        harness reports under `assert no_residue`.
+
+        A method still running after its activation was torn down gets a handle
+        that is already cancelled: an async body never runs, and a job or a
+        recorded crossing the call expression had opened is cancelled."""
         _estop_check(f"{self.name}.{label}")   # item 443
-        if not self._tasks_adopted:
-            self._tasks_adopted = True
+        if not self._tasks_adopted and not self._closed:
             frame = self
 
             def _setup():
@@ -4847,13 +4875,19 @@ class Frame:
                 yield frame._guard(_inverse)
 
             self.adopt(self.ctx.effect(_setup, "tasks"))
+            self._tasks_adopted = True
         task = Task(awaitable, label, self)
+        if self._closed:
+            task.cancel()
+            _record(f"task {label} cancelled on unload")
+            return task
         self._tasks[task] = None
         return task
 
     def _cancel_tasks(self) -> None:
         """The tasks disposer: cancel what still runs, report what failed
         unread. Runs once, on the activation's teardown."""
+        self._closed = True
         for task in list(self._tasks):
             if task._state == "running":
                 task.cancel()
@@ -5514,6 +5548,7 @@ class Frame:
         same durable discharge record — a compensation is never owed on a
         clean unload (teardown-contract.md's "Commit path"), so its seq joins
         the transactional seqs in the one discharge record written here."""
+        self._closed = True   # issue #3968: no task starts from here on
         _estop_poll()   # issue #1504: an armed latch halts this frame first
         # item 443: under an E-Stop, `drain` does NOTHING. It does not flip
         # `_committed` (the halt is a third verdict, not a commit), it writes no

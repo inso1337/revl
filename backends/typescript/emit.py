@@ -291,6 +291,8 @@ def _ts_type(name: object, known_types: "frozenset[str]" = frozenset()) -> str:
             # A union element (`Opt`, `Result`) is parenthesised: `[]` binds
             # tighter than `|` (issue #2297, the v3 path's `_ts_v3_list_type`).
             return _ts_v3_list_type(_ts_type(inner, known_types))
+        if head == "Task":
+            return f"RevlTask<{_ts_type(inner, known_types)}>"
         if head == "Opt":
             return f"{_ts_type(inner, known_types)} | undefined"
         if head == "Map":
@@ -1325,12 +1327,12 @@ def _expr(node: object, ctx: "_Ctx") -> str:
         view = ctx.with_scope(scope)
         view.start_node = call
         # The frame makes the call itself (a thunk), inside the task's own
-        # async context. An argument that awaits cannot sit in that thunk, so
-        # then every argument is evaluated by the body first, left to right,
-        # and handed in.
+        # async context. The arguments are the body's: unless they are all
+        # literals, the body evaluates them first, left to right (they may
+        # await, or fault, as on the py tier), and hands them in.
         args = call.get("args") or []
         rendered = [_expr(arg, view) for arg in args]
-        hoist = any("await " in text for text in rendered)
+        hoist = any(arg.get("kind") != "lit" for arg in args)
         if hoist:
             names = [f"$revl_a{index}" for index in range(len(args))]
             view.hoisted = {id(arg): name for arg, name in zip(args, names)}
@@ -3538,6 +3540,9 @@ def _ts_v3_type(type_name: object) -> str:
             return _ts_v3_list_type(_ts_v3_type(args[0]))
         if base == "Map":
             return f"Map<{_ts_v3_type(args[0])}, {_ts_v3_type(args[1])}>"
+        if base == "Task":
+            # issue #3968: a started call's handle, the runtime's class
+            return f"RevlTask<{_ts_v3_type(args[0])}>"
         if base == "Result":
             # tagged, matching the `adt`-node runtime shape `{ kind, value }`
             return (f'{{ kind: "Ok"; value: {_ts_v3_type(args[0])} }}'
@@ -6673,6 +6678,8 @@ def _runtime_imports(ir: dict, runtime_import: str, doc_ctx: "_Ctx") -> str:
         names.append("spawn")
     # issue #3611: `decode`/`encode` call the runtime codec
     names += _codec_imports(ir)
+    if "Task[" in json.dumps(ir):
+        names.append("type RevlTask")
     if _uses_lifecycle_tests(ir):
         # issue #3053: the lifecycle driver is the only code that calls these
         # runtime helpers, and it calls them on ITS OWN behalf, so each is

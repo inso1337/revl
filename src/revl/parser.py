@@ -9913,7 +9913,8 @@ class Parser:
             # binding to be read or cancelled through
             raise self.err(
                 tok.line,
-                "`start` must head a `let` initializer: `let t = start …`",
+                "`start` must head a `let` initializer in a provide method: "
+                "`let t = start …`",
                 hint="bind the handle first, then pass `t` where the value is needed",
             )
         if tok.kind in ("int", "float"):

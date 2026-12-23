@@ -83,6 +83,7 @@ _IMPORT_ALIAS = {
     "register_grammars": "_revl_register_grammars",
     "validate_retry": "_revl_validate_retry",
     "validate_retry_async": "_revl_validate_retry_async",
+    "validate_started": "_revl_validate_started",
     "produced_emit": "_revl_produced_emit",
     "extern_emit": "_revl_extern_emit",
     "Clock": "_revl_Clock",
@@ -2874,6 +2875,24 @@ class _ComponentEmitter:
             return f"Stream.merge({args})"
         return self._expr(node, where)
 
+    def _started_call(self, call: dict, where: str) -> str:
+        """The call a `start` hands to the frame (issue #3968). A `validated`
+        completion with `retry` re-fires its call from a lambda that first runs
+        on the task's own tick, after the body has moved on; so its arguments
+        are evaluated here, in the body, and the lambda reads them bound."""
+        args = call.get("args") or []
+        validated = self._validated_call(call)
+        if validated is None or not validated[2] or not args:
+            return self._expr(call, where)
+        values = [self._expr(arg, where) for arg in args]
+        names = [f"_revl_a{index}" for index in range(len(args))]
+        call["args"] = [{"kind": "__rendered__", "text": name} for name in names]
+        try:
+            text = self._expr(call, where)
+        finally:
+            call["args"] = args
+        return f"(lambda {', '.join(names)}: {text})({', '.join(values)})"
+
     def _expr(self, expr: Any, where: str) -> str:
         if not isinstance(expr, dict) or "kind" not in expr:
             raise EmitError(f"{where}: malformed expression {expr!r}")
@@ -2903,7 +2922,7 @@ class _ComponentEmitter:
             prev_head = self._start_head
             self._start_head = expr.get("inner")
             try:
-                inner = self._expr(expr.get("inner"), where)
+                inner = self._started_call(expr.get("inner"), where)
             finally:
                 self._start_head = prev_head
             return f"_revl_frame.start({inner}, {expr.get('label')!r})"
@@ -3027,6 +3046,13 @@ class _ComponentEmitter:
                     # the text is already in the module's one registry, and
                     # inlining it at every call site would put a multi-kilobyte
                     # literal in the middle of an expression for no gain.
+                    if expr is self._start_head:
+                        # issue #3968: the task awaits and validates; the
+                        # body only hands the coroutine to the frame
+                        self.uses.add("validate_retry_async")
+                        return (f"_revl_validate_retry_async("
+                                f"lambda: {rendered}, {retry}, {schema!r}, "
+                                f"{where!r}, {ctors}{tail}, grammar={gkey!r})")
                     if awaited:
                         self.uses.add("validate_retry_async")
                         return (f"(await _revl_validate_retry_async("
@@ -3036,6 +3062,10 @@ class _ComponentEmitter:
                     return (f"_revl_validate_retry(lambda: {rendered}, {retry}, "
                             f"{schema!r}, {where!r}, {ctors}{tail}, "
                             f"grammar={gkey!r})")
+                if expr is self._start_head:
+                    self.uses.add("validate_started")
+                    return (f"_revl_validate_started({rendered}, {schema!r}, "
+                            f"{where!r}, {ctors}, {gkey!r})")
                 self.uses.add("validate_response")
                 return (f"_revl_validate({settled}, {schema!r}, {where!r}, "
                         f"{ctors}, {gkey!r})")

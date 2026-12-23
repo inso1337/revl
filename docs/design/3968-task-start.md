@@ -61,8 +61,10 @@ fn tick() {
   (starting is not a suspension; awaiting the handle is).
 - py emitter: one branch renders `_revl_frame.start(<inner>, label)` with
   the await seed suppressed under it; runtime adds `Task` and `Frame.start`.
-- ts emitter: same branch with an `in_start` flag consulted at the three
-  await-seed sites; runtime adds `RevlTask` and `Frame.start`.
+- ts emitter: the same branch renders `_revl_frame.start(() => <inner>, label)`:
+  the frame makes the call, inside the task's own async context. Arguments that
+  are not literals are evaluated by the body first and handed in; runtime adds
+  `RevlTask` and `Frame.start`.
 - Cost: about 30 lines across parser and lowering, one anchor to rename.
 
 ### B. `async` as the prefix

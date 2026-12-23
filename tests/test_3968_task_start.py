@@ -7,8 +7,9 @@ tier's execution half on cordis: two started calls overlap, `result()` walks
 its three states, `cancel()` stops a task, disposing the component cancels
 the running ones and reports them, and a failure nobody read is residue.
 
-Every test here fails on the base tree: the probe from the issue is refused
-there with "expected a statement (...), found 'w'".
+The probe from the issue is refused on the base tree with "expected a statement
+(...), found 'w'"; the tests that start a task fail there. A few others are
+controls: a user's own `Task` or `start` names keep their meaning.
 """
 
 from __future__ import annotations
@@ -722,6 +723,45 @@ lifecycle test "unload with a task running" {
 """
 
 
+# A `validated` completion, started: the task awaits it and checks the response.
+_VALIDATED = r"""
+type Out = { a: Str }
+service M {
+  emission[m] validatedEXTRA async fn complete(p: Str) -> Out
+  async fn key(k: Str) -> Str
+}
+extern emission[m] async fn raw(p: Str) -> Out
+  = @py { return {"a": p} }
+  = @ts { return {a: p} }
+component P provides m: M {
+  provide m {
+    async fn complete(p) { return emit raw(p) }
+    async fn key(k) = k
+  }
+}
+service Host { emission[m] async fn tick() -> Bool }
+component H requires m: M provides h: Host { provide h { async fn tick() {
+  var p = "one"
+  let t = start emit m.complete(p)
+  p = "two"
+  let u = start emit m.complete(m.key("k"))
+  await t
+  await u
+  let r = t.result()
+  let s = u.result()
+  return r == Some(Ok({ a: "one" })) && s == Some(Ok({ a: "k" }))
+} } }
+lifecycle test "a validated completion, started" {
+  load P
+  load H
+  let ok = call h.tick()
+  assert ok
+  unload H
+  unload P
+}
+"""
+
+
 # -- the frontend --------------------------------------------------------------
 
 def test_the_issue_probe_is_accepted():
@@ -1403,3 +1443,48 @@ def test_unload_cancels_the_tasks_before_it_drops_the_components_map(tmp_path):
     trace = _green(_UNLOAD_ORDER, "order.rvl", tmp_path)
     cancelled = trace.index("TRACE task child cancelled on unload")
     assert cancelled < trace.index("TRACE map#1.drop"), trace
+
+
+def test_a_validated_completion_can_be_started(tmp_path):
+    for extra in ("", " retry 2"):
+        _green(_VALIDATED.replace("EXTRA", extra), "validated.rvl", tmp_path)
+
+
+def test_nothing_starts_after_the_activation_is_torn_down(monkeypatch):
+    runtime = _runtime_module(monkeypatch)
+    trace: list = []
+    runtime.add_trace(trace.append)
+    ran: list = []
+
+    async def scenario():
+        async def late():
+            ran.append("late")
+
+        for started_before in (True, False):
+            frame = runtime.Frame(_FrameCtx(), "H")
+            if started_before:
+                first = frame.start(asyncio.sleep(0), "first")
+                await first
+            pending = frame.drain()
+            if pending is not None:
+                await pending
+            task = frame.start(late(), "late")
+            for _ in range(3):
+                await asyncio.sleep(0)
+            assert task.done() and frame.tracked_tasks() == []
+        assert ran == []
+        assert trace.count("task late cancelled on unload") == 2
+
+    asyncio.run(scenario())
+
+
+def test_cancelling_a_started_validated_completion_leaves_no_warning(tmp_path):
+    """Cancelled before its first tick, the completion's coroutine is closed."""
+    src = _VALIDATED.replace("EXTRA", "").replace(
+        "  await t\n  await u\n", "  let c = t.cancel()\n  let d = u.cancel()\n")
+    src = src.replace(
+        'return r == Some(Ok({ a: "one" })) && s == Some(Ok({ a: "k" }))',
+        "return c && d")
+    result = _run_emitted_lifecycle(src, "cancelled.rvl", tmp_path)
+    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+    assert "never awaited" not in result.stderr, result.stderr

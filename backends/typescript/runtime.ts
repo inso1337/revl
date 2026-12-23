@@ -1517,6 +1517,8 @@ export class Frame {
   // insertion-ordered; a settled task removes itself
   private tasks = new Set<RevlTask<any>>()
   private tasksAdopted = false
+  // set once this activation is being torn down: nothing starts after
+  private closed = false
 
   constructor(ctx: Context, name: string) {
     this.ctx = ctx
@@ -1536,12 +1538,20 @@ export class Frame {
    * or swap the running ones are cancelled and each cancellation is recorded.
    * A task that failed and was never read (`result()`, `await`) is recorded
    * then too and joins `taskResidue`, which `assertNoResidue` compares.
+   * A method still running after its activation was torn down gets a handle
+   * that is already cancelled, and `call` is never made.
    * Mirrors backends/python/runtime.py `Frame.start`. */
   start<T>(call: () => PromiseLike<T>, label: string): RevlTask<T> {
+    if (this.closed) {
+      const late = new RevlTask<T>(() => new Promise<T>(() => {}), label, () => {})
+      late.cancel()
+      record(`task ${label} cancelled on unload`)
+      return late
+    }
     if (!this.tasksAdopted) {
-      this.tasksAdopted = true
       const frame = this
       this.ctx.effect(() => () => frame.cancelTasks())
+      this.tasksAdopted = true
     }
     const create = () => new RevlTask<T>(call, label, (done) => { this.tasks.delete(done) })
     // The call gets its own async context, a copy of the starter's: what it
@@ -1557,6 +1567,7 @@ export class Frame {
   }
 
   private cancelTasks(): void {
+    this.closed = true
     for (const task of this.tasks) {
       if (task.state() === 'running') {
         task.cancel()
@@ -2096,6 +2107,7 @@ export class Frame {
    * discriminator). Flips `committed` before any earlier-registered entry's
    * own disposer runs, later in this same `.then()` chain. */
   drain = (): void => {
+    this.closed = true   // issue #3968: no task starts from here on
     // item 318: `aborting` is the reject signal for an already-activated
     // component (a session-level abort of per-tool-call work). When set,
     // `drain` runs but does NOT commit: `committed` stays false, so every

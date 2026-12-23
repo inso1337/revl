@@ -721,6 +721,12 @@ Ownership and reporting, on both tiers:
   effect at the first `start`; the disposer cancels every task still running
   on unload, abort or swap and records `task <label> cancelled on unload`,
   so a task started in a provide method cannot outlive its component;
+- a method still running after its activation was torn down gets a handle that
+  is already cancelled. On ts the call is not made. On python the call
+  expression has already been evaluated, so an async body never runs, but a job
+  or a recorded crossing it opened is opened and then cancelled;
+- under an E-Stop (python) teardown runs nothing, so running tasks are not
+  cancelled by it, like the inverses it leaves owed;
 - a failure is recorded when it happens (`task <label> failed: <cause>`).
   Reading `result()` or awaiting the handle marks it read; a failure nobody
   read is recorded again at disposal (`task <label> failed unread: <cause>`)
@@ -769,6 +775,9 @@ process gone has to end it itself. The method's `effect .. undo` and
   drops what the call settles to, but the method keeps running: its `finally`
   and every step after the `await`, emissions and state writes included, happen
   when the host call returns.
+
+On ts a call through a spawned instance is not awaited where it is written,
+with or without `start`, so do not pass one as an argument of another call.
 
 The `cause` of a failure is the host error's text, which on python starts with
 the exception type (`RuntimeError: boom`) and on ts is the message (`boom`).
