@@ -20855,11 +20855,14 @@ fn test_refusals(ts: List[Token], gtys: List[Bind], al: Map[Str, Str]) -> List[V
 // this scan could OVER-approximate `called` and refuse a program the reference
 // admits, which is the direction the gate may not err in.
 //
-// Components, `test` blocks and prop tests are out of this slice and are not
-// walked. The reference checks them only after every module `fn`, so leaving
-// them undecided cannot move the anchor of a `fn` refusal, and a program whose
-// only ambiguity is in a component is admitted here rather than reported
-// against the wrong declaration.
+// Components, `test` blocks and prop tests are checked by the reference after
+// every module `fn`, in that order, and are decided below (`csh_component`,
+// `csh_test`) under the same two fences plus one of their own: a declaration
+// this reader cannot decide ends the walk with no verdict. One gap remains: a
+// call inside a template interpolation (`${...}`) is not seen, because the
+// template is one token here. A declaration whose only call is there reads as
+// clean, so the walk goes on and the refusal may then name a later declaration
+// than the reference does. Both still refuse with G6; only the line differs.
 
 type CshBind = { name: Str, line: Int }
 // The binders of one declaration in source order, and whether they are ALL of
@@ -20867,8 +20870,19 @@ type CshBind = { name: Str, line: Int }
 type CshBs = { bs: List[CshBind], ok: Bool }
 // The module callable universe: every name, the `extern` half (the diagnostic
 // spells the two differently), and the token index of every judgeable module
-// `fn` head, collected in one top-level walk.
-type CshU = { all: List[Str], exts: List[Str], heads: List[Int] }
+// `fn` head, collected in one top-level walk. `comps` holds every component,
+// `tests` every `test` and `lifecycle test` block and `props` every `prop test`,
+// each as its token span in source order (the order the reference walks them
+// in). `open` is set by a module `fn` whose span this reader could not read.
+type CshSp = { lo: Int, hi: Int }
+type CshU = { all: List[Str], exts: List[Str], heads: List[Int],
+              comps: List[CshSp], tests: List[CshSp], props: List[CshSp],
+              open: Bool }
+// One declaration's answer: a refusal, a clean pass (`v` empty), or `stop`
+// when the declaration may be refused by the reference and cannot be decided
+// here.
+type CshD = { v: Verd, stop: Bool }
+type CshBodies = { sps: List[CshSp], ok: Bool }
 
 fn csh_word(isExt: Bool) -> Str { return isExt ? "extern" : "function" }
 
@@ -20898,6 +20912,10 @@ fn csh_universe(ts: List[Token]) -> CshU {
   var all: List[Str] = []
   var exts: List[Str] = []
   var heads: List[Int] = []
+  var comps: List[CshSp] = []
+  var tests: List[CshSp] = []
+  var props: List[CshSp] = []
+  var open = false
   var i = 0
   while (i < ts.length() && !atk(ts, i, "eof")) {
     let t = tkc(ts, i)
@@ -20906,6 +20924,13 @@ fn csh_universe(ts: List[Token]) -> CshU {
       nx = i + 1
     } else if (at_event(ts, i)) {
       nx = event_decl_end(ts, i)
+    } else if (at_qual_test(ts, i)) {
+      let e = qual_test_end(ts, i)
+      if (e != 0 - 1) {
+        if (t.text == "lifecycle") { tests = tests.push({ lo: i, hi: e }) }
+        if (t.text == "prop") { props = props.push({ lo: i, hi: e }) }
+        nx = e
+      }
     } else if (t.kind != "kw") {
       nx = skip_line(ts, i)
     } else if (at_pub_prefix(ts, i)) {
@@ -20916,9 +20941,14 @@ fn csh_universe(ts: List[Token]) -> CshU {
       nx = skip_line(ts, i)
     } else if (t.text == "test") {
       let e = test_block_end(ts, i)
+      if (e != 0 - 1 && atk(ts, i + 1, "string")) {
+        tests = tests.push({ lo: i, hi: e })
+      }
       nx = e != 0 - 1 ? e : skip_line(ts, i)
     } else if (t.text == "extern") {
-      let e = p_extern(ts, i, empty_prog()).i
+      // `tb_extern_end`, not `p_extern`'s own end: that one steps over a test
+      // written right after the extern, and the test is a declaration here.
+      let e = tb_extern_end(ts, i)
       let n = csh_extern_name(ts, i, e)
       if (n != "") {
         all = union_into(all, [n])
@@ -20929,6 +20959,7 @@ fn csh_universe(ts: List[Token]) -> CshU {
       nx = p_service(ts, i, empty_prog()).i
     } else if (t.text == "component") {
       nx = p_component(ts, i, empty_prog()).i
+      if (nx > i) { comps = comps.push({ lo: i, hi: nx }) }
     } else if (t.text == "fn") {
       if (tkc(ts, i + 1).kind == "ident") {
         all = union_into(all, [tkc(ts, i + 1).text])
@@ -20938,24 +20969,27 @@ fn csh_universe(ts: List[Token]) -> CshU {
         heads = heads.push(i)
         nx = sp.next
       } else {
+        open = true
         nx = skip_line(ts, i)
       }
     }
     if (nx <= i) { i = i + 1 } else { i = nx }
   }
-  return { all: all, exts: exts, heads: heads }
+  return { all: all, exts: exts, heads: heads, comps: comps, tests: tests,
+           props: props, open: open }
 }
 
 // Every name in CALL position inside `[lo, hi)`: an identifier immediately
 // followed by `(` that is not the tail of a field access. A method call
-// (`x.m()`), a module-alias call (`m.f()`) and an immediately applied arrow all
-// name something other than a bare identifier, so none of them can be ambiguous.
+// (`x.m()`, `x?.m()`), a module-alias call (`m.f()`) and an immediately applied
+// arrow all name something other than a bare identifier, so none of them can
+// be ambiguous.
 fn csh_called(ts: List[Token], lo: Int, hi: Int) -> List[Str] {
   var out: List[Str] = []
   var j = lo
   while (j < hi) {
     if (tkc(ts, j).kind == "ident" && atk(ts, j + 1, "(")
-        && !atk(ts, j - 1, ".")) {
+        && !atk(ts, j - 1, ".") && !atk(ts, j - 1, "?.")) {
       out = union_into(out, [tkc(ts, j).text])
     }
     j += 1
@@ -21063,10 +21097,215 @@ fn csh_walk(ts: List[Token], u: CshU, i: Int) -> Verd {
   return csh_walk(ts, u, i + 1)
 }
 
+// ---- components, `test` blocks and prop tests
+//
+// The reference's walk over a component is the WHOLE declaration: a call
+// anywhere in it makes a name ambiguous and a binder anywhere in it is a
+// candidate, in source order. What is decided here is the part of that a
+// token reader can enumerate, the provide-method bodies, and three conditions
+// keep the rest from mattering:
+//   * no `=>` anywhere in the declaration (the two reasons given above);
+//   * every occurrence of a candidate name lies inside a brace-bodied provide
+//     method, so no setup binder, config field, method parameter or header
+//     form of that name exists outside the bodies read here;
+//   * `fb_scan` models every statement of every method body.
+// A method's own parameters are not binders to the reference's scan (its
+// parameter list is names, not nodes), and the second condition leaves a
+// candidate named like one undecided rather than guessing.
+//
+// A `test` body is one statement list read the way a module `fn` body is; a
+// prop test adds its generated parameters ahead of the body. A `lifecycle
+// test` body has statement forms `fb_scan` does not spell and is never
+// decided.
+
+fn csh_clean() -> CshD { return { v: no_verd(), stop: false } }
+fn csh_stop() -> CshD { return { v: no_verd(), stop: true } }
+
+// `csh_called` over a declaration that holds method heads: `fn name(` declares
+// `name`, it does not call it.
+fn csh_called_decl(ts: List[Token], lo: Int, hi: Int) -> List[Str] {
+  var out: List[Str] = []
+  var j = lo
+  while (j < hi) {
+    if (tkc(ts, j).kind == "ident" && atk(ts, j + 1, "(")
+        && !atk(ts, j - 1, ".") && !atk(ts, j - 1, "?.")
+        && !atw(ts, j - 1, "fn")) {
+      out = union_into(out, [tkc(ts, j).text])
+    }
+    j += 1
+  }
+  return out
+}
+
+// The names of `amb` that MAY be bound in `[lo, hi)`: a binder is an
+// identifier that is neither a callee (`name(`) nor a field (`.name`), so a
+// name with no other occurrence is bound nowhere in the span and the
+// reference has nothing to refuse for it.
+fn csh_live(ts: List[Token], lo: Int, hi: Int, amb: List[Str]) -> List[Str] {
+  var out: List[Str] = []
+  var j = lo
+  while (j < hi) {
+    let t = tkc(ts, j)
+    if (t.kind == "ident" && !atk(ts, j + 1, "(") && !atk(ts, j - 1, ".")
+        && !atk(ts, j - 1, "?.") && contains(amb, t.text)) {
+      out = union_into(out, [t.text])
+    }
+    j += 1
+  }
+  return out
+}
+
+// The body spans of a provide block's methods, read as `p_prov_methods` reads
+// them. The `fn m(p) = expr` shorthand has no statement span and clears `ok`.
+fn csh_method_bodies(ts: List[Token], i: Int, end: Int,
+                     acc: List[CshSp]) -> CshBodies {
+  var sps = acc
+  var k = i
+  while (k < end && !atk(ts, k, "}")) {
+    let h = atw(ts, k, "async") ? k + 1 : k
+    if (!atw(ts, h, "fn") || !atk(ts, h + 2, "(")) { return { sps: sps, ok: false } }
+    let si = ret_at(ts, params_at(ts, h + 3).i)
+    if (!atk(ts, si, "{")) { return { sps: sps, ok: false } }
+    let bend = close_brace(ts, si)
+    if (bend == 0 - 1 || bend <= k) { return { sps: sps, ok: false } }
+    sps = sps.push({ lo: si + 1, hi: bend - 1 })
+    k = bend
+  }
+  return { sps: sps, ok: true }
+}
+
+// Every provide-method body of the component whose `{` is at `ob`, in source
+// order. A `provide` is read only as a direct member of the component body.
+fn csh_comp_bodies(ts: List[Token], ob: Int, cend: Int) -> CshBodies {
+  var sps: List[CshSp] = []
+  var depth = 0
+  var j = ob + 1
+  while (j < cend - 1) {
+    if (depth == 0 && atw(ts, j, "provide")) {
+      let b = j + 1 + qkey_len(ts, j + 1)
+      if (!atk(ts, b, "{")) { return { sps: sps, ok: false } }
+      let pend = close_brace(ts, b)
+      if (pend == 0 - 1 || pend > cend - 1) { return { sps: sps, ok: false } }
+      let ms = csh_method_bodies(ts, b + 1, pend - 1, sps)
+      if (!ms.ok) { return ms }
+      sps = ms.sps
+      j = pend
+    } else {
+      if (atk(ts, j, "{")) { depth += 1 }
+      if (atk(ts, j, "}")) { depth -= 1 }
+      j += 1
+    }
+  }
+  return { sps: sps, ok: true }
+}
+
+// Whether every occurrence of a name of `names` in `[lo, hi)` lies inside one
+// of the body spans (which are in source order and disjoint).
+fn csh_inside(ts: List[Token], lo: Int, hi: Int, names: List[Str],
+              sps: List[CshSp]) -> Bool {
+  var k = 0
+  var j = lo
+  while (j < hi) {
+    while (k < sps.length() && j >= sps[k].hi) { k += 1 }
+    let within = k < sps.length() && j >= sps[k].lo
+    let t = tkc(ts, j)
+    if (!within && t.kind == "ident" && contains(names, t.text)) { return false }
+    j += 1
+  }
+  return true
+}
+
+fn csh_component(ts: List[Token], sp: CshSp, u: CshU) -> CshD {
+  let amb = csh_inter(csh_called_decl(ts, sp.lo, sp.hi), u.all)
+  if (amb.length() == 0) { return csh_clean() }
+  let live = csh_live(ts, sp.lo, sp.hi, amb)
+  if (live.length() == 0) { return csh_clean() }
+  if (!csh_arrow_free(ts, sp.lo, sp.hi)) { return csh_stop() }
+  var ob = sp.lo
+  while (ob < sp.hi && !atk(ts, ob, "{")) { ob += 1 }
+  if (ob >= sp.hi || close_brace(ts, ob) != sp.hi) { return csh_stop() }
+  let bodies = csh_comp_bodies(ts, ob, sp.hi)
+  if (!bodies.ok) { return csh_stop() }
+  if (!csh_inside(ts, sp.lo, sp.hi, live, bodies.sps)) { return csh_stop() }
+  var bs: CshBs = { bs: [], ok: true }
+  var k = 0
+  while (k < bodies.sps.length()) {
+    let b = bodies.sps[k]
+    bs = csh_binders(fb_scan(ts, b.lo, b.hi, Map.empty()), 0, bs)
+    k += 1
+  }
+  if (!bs.ok) { return csh_stop() }
+  return { v: csh_first(bs.bs, 0, live, u), stop: false }
+}
+
+// One `test "name" { … }`, `lifecycle test "name" { … }` or
+// `prop test "name" (params) { … }`, located from its first token.
+fn csh_test(ts: List[Token], sp: CshSp, u: CshU) -> CshD {
+  let t = tkc(ts, sp.lo)
+  let plain = t.kind == "kw"
+  let prop = !plain && t.text == "prop"
+  let nm = plain ? sp.lo + 1 : sp.lo + 2
+  let lo = prop ? close_paren(ts, nm + 1) + 1 : nm + 2
+  let hi = sp.hi - 1
+  if (lo > hi) { return csh_clean() }
+  let amb = csh_inter(csh_called(ts, lo, hi), u.all)
+  if (amb.length() == 0) { return csh_clean() }
+  let live = csh_live(ts, nm, hi, amb)
+  if (live.length() == 0) { return csh_clean() }
+  if (!plain && !prop) { return csh_stop() }
+  if (!csh_arrow_free(ts, nm, hi)) { return csh_stop() }
+  var seed: CshBs = { bs: [], ok: true }
+  if (prop) {
+    seed = csh_params(ts, nm + 2, lo - 1, params_at(ts, nm + 2).ps, 0, t.line, seed)
+  }
+  let bs = csh_binders(fb_scan(ts, lo, hi, Map.empty()), 0, seed)
+  if (!bs.ok) { return csh_stop() }
+  return { v: csh_first(bs.bs, 0, live, u), stop: false }
+}
+
+// The first answer that is not a clean pass, over one kind in source order.
+fn csh_decls(ts: List[Token], u: CshU, sps: List[CshSp], comp: Bool) -> CshD {
+  var k = 0
+  while (k < sps.length()) {
+    let d = comp ? csh_component(ts, sps[k], u) : csh_test(ts, sps[k], u)
+    if (d.stop || d.v.v != "") { return d }
+    k += 1
+  }
+  return csh_clean()
+}
+
+// Whether `csh_walk`'s silence means no module `fn` is refused by the
+// reference: every `fn` was read, and each one that may bind a name it calls
+// was decided rather than passed over at a fence.
+fn csh_fns_settled(ts: List[Token], u: CshU) -> Bool {
+  if (u.open) { return false }
+  var k = 0
+  while (k < u.heads.length()) {
+    let h = u.heads[k]
+    let sp = fb_span(ts, h)
+    if (!sp.ok) { return false }
+    let amb = csh_inter(csh_called(ts, sp.lo, sp.hi), u.all)
+    if (amb.length() > 0 && csh_live(ts, h, sp.hi, amb).length() > 0) {
+      if (!csh_arrow_free(ts, h, sp.hi)) { return false }
+      let bs = csh_binders(fb_scan(ts, sp.lo, sp.hi, Map.empty()), 0,
+                           { bs: [], ok: true })
+      if (!bs.ok) { return false }
+    }
+    k += 1
+  }
+  return true
+}
+
 fn csh_refusal(ts: List[Token]) -> Verd {
   let u = csh_universe(ts)
   if (u.all.length() == 0) { return no_verd() }
-  return csh_walk(ts, u, 0)
+  let fv = csh_walk(ts, u, 0)
+  if (fv.v != "") { return fv }
+  var d = csh_decls(ts, u, u.comps, true)
+  if (!d.stop && d.v.v == "") { d = csh_decls(ts, u, u.tests, false) }
+  if (!d.stop && d.v.v == "") { d = csh_decls(ts, u, u.props, false) }
+  if (d.stop || d.v.v == "") { return no_verd() }
+  return csh_fns_settled(ts, u) ? d.v : no_verd()
 }
 
 // ------------------------------------------------ the arrow-body write form (G6)

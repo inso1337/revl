@@ -296,7 +296,7 @@
 
 ["function", "the-entire-componentemitter-is-instantiated-only-for-live-2", "_ComponentEmitter._statement", 2, 2]
 
-["function", "the-entire-componentemitter-is-instantiated-only-for-live-2", "_ComponentEmitter._tail", 10, 10]
+["function", "the-entire-componentemitter-is-instantiated-only-for-live-2", "_ComponentEmitter._tail", 11, 11]
 
 ["function", "the-entire-componentemitter-is-instantiated-only-for-live-2", "_ComponentEmitter._teardown_section", 4, 4]
 
@@ -321,3 +321,7 @@
 ["reason", "the-remaining-call-paths-inline-a-deferred-arrow", "The remaining call paths inline a deferred arrow or raise for an indirect callee, wrong Some arity, unknown named function, wrong declared-function arity, or void argument. Expected-free Some payload inference is covered by the bare expression statement. Item 459 F6 adds one statement here: before raising the generic unknown-callee error, the arm asks `_refuse_bodyless_extern` whether the name is a DECLARED extern with no `@wasm` body, so a portability limit is no longer spelled as a typo. It is on the same refusal path as the rest of this entry and is uncovered for the same reason."]
 
 ["function", "the-remaining-call-paths-inline-a-deferred-arrow", "_V3Emitter._call_expr", 7, 7]
+
+["reason", "wasm-bracket-under-if-arm-in-method-body", "#3339 slice 1 lets a provide method register a bracket under an `if` arm, and `_method_body_steps` walks both arms for it. No wasm corpus document puts a bracket under an `if` in a method body."]
+
+["function", "wasm-bracket-under-if-arm-in-method-body", "_method_body_steps", 2, 2]
