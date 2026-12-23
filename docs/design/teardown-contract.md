@@ -558,12 +558,17 @@ Two writes are recorded more exactly because an older record may be gone:
   and the key was taken out before the `insert` ran: the method awaited in
   between, or removed the key under another name. The `insert` found the key
   absent, so its `undo` removes the key instead of putting the old value back.
-  When the `insert` found a different value instead, the `undo` still puts back
-  what the method read, and that is reported as `NotReversed`.
 - **An `insert_if_absent`.** The claim is journaled, so a later bracket on the
   key is judged against the key being absent. Before, a claim and the `remove`
   that released it were reported as `NotReversed`. Its record is adopted
   plainly, and a `remove` does not let go of it.
+
+Other out of date reads are not corrected. When a method awaits between its read
+and its write, and the key changed in between, the `undo` still works from what
+the method read: a restore over a different value, a `remove` of a different
+value, and the undo of a list append. The older record that used to reset the
+key may be gone, so the key can keep a wrong value. That is reported as
+`NotReversed`.
 
 The typescript tier keeps every record: one per `insert` and one per `remove`,
 until the component unloads.
