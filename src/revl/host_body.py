@@ -28,9 +28,12 @@ are unchanged.
 
 from __future__ import annotations
 
+import bisect
 import heapq
 import re
 import unicodedata
+
+from ._alpha_u15 import ALPHA_RANGES
 
 __all__ = ["HostBodyError", "body_lines", "check_host_body"]
 
@@ -610,7 +613,7 @@ class _Scan:
                 in_class = False
             elif c == "/" and not in_class:
                 i += 1
-                while i < n and s[i].isalpha():
+                while i < n and _flag_letter(s[i]):
                     i += 1
                 return i
             i += 1
@@ -674,6 +677,21 @@ _STEPS_FLOOR = 4096
 #: Open template literals or parentheses one reading may nest; past it the
 #: body is refused, so a state's key stays small.
 _MAX_NESTING = 64
+
+
+#: The first code point of each pair in `ALPHA_RANGES`, for bisection.
+_ALPHA_STARTS = tuple(lo for lo, _ in ALPHA_RANGES)
+
+
+def _flag_letter(c: str) -> bool:
+    """A regex flag letter: an ASCII letter, or a non-ASCII letter of the
+    pinned Unicode 15.0.0 table (`revl._alpha_u15`), so the verdict does not
+    follow the Unicode version of the running Python."""
+    k = ord(c)
+    if k < 128:
+        return c.isalpha()
+    at = bisect.bisect_right(_ALPHA_STARTS, k) - 1
+    return at >= 0 and k <= ALPHA_RANGES[at][1]
 
 
 def _has_line_end(s: str, start: int, end: int) -> bool:

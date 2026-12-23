@@ -283,7 +283,7 @@ def test_selfhost_oracle_map_covers_the_tree():
         f"  unmapped self-host files (would fall back to FULL): "
         f"{sorted(on_disk - mapped)}\n"
         f"  stale keys (no such selfhost file): {sorted(mapped - on_disk)}\n"
-        "Update tools/affected_tests.py::SELFHOST_ORACLE_TESTS."
+        "Update tools/selfhost_oracle_tests.json (selfhost_oracle_tests)."
     )
     for stem, tests in SELFHOST_ORACLE_TESTS.items():
         for t in tuple(tests) + tuple(SELFHOST_ALWAYS):
@@ -537,7 +537,7 @@ def test_bench_dependent_tests_is_the_actual_set_of_bench_readers():
         f"  missing from the tuple (a bench change would NOT select these): "
         f"{sorted(actual - declared)}\n"
         f"  stale entries (no longer mention bench/): {sorted(declared - actual)}\n"
-        "Update tools/affected_tests.py::BENCH_DEPENDENT_TESTS."
+        "Update tools/selfhost_oracle_tests.json (bench_dependent_tests)."
     )
 
 
@@ -1372,6 +1372,9 @@ def test_the_unreachable_arm_check_reds_on_a_shadowed_arm(tmp_path):
 
     copy = tmp_path / "affected_tests_shadowed.py"
     copy.write_text(shadowed, encoding="utf-8")
+    (tmp_path / "selfhost_oracle_tests.json").write_text(
+        (ROOT / "tools" / "selfhost_oracle_tests.json").read_text(encoding="utf-8"),
+        encoding="utf-8")
     spec = importlib.util.spec_from_file_location("at_shadowed", copy)
     mutant = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mutant)
@@ -2046,3 +2049,17 @@ def test_the_corpus_inputs_are_empty_without_a_workflow_and_keep_a_deleted_test(
         "      - run: pytest tests/test_gone.py\n", encoding="utf-8")
     assert at.ci_backend_corpus_inputs(tmp_path) == frozenset(
         {"tests/test_gone.py"})
+
+
+def test_a_change_to_the_oracle_data_file_selects_only_the_selector_test(tmp_path):
+    """A new self-host row edits tools/selfhost_oracle_tests.json; that must not
+    cost the full gate (it used to select only this test, as an edit to
+    tools/affected_tests.py does)."""
+    from tools.affected_tests import select
+
+    root = Path(__file__).resolve().parent.parent
+    plan = select(["tools/selfhost_oracle_tests.json"], root)
+    assert not plan.get("full"), plan
+    assert "tests/" not in plan["pytest"], plan
+    assert set(plan["pytest"]) == {"tests/test_affected_tests.py",
+                                   "tests/test_mcp_affected_tests_2799.py"}, plan
