@@ -127,6 +127,7 @@ from .parser import (
     acquire_without_undo_fields,
     AbortStmt,
     AdvanceStmt,
+    AssertFailsStmt,
     AssertStmt,
     AssignStmt,
     AwaitStmt,
@@ -8082,6 +8083,22 @@ def _lower_pure_stmt(stmt, scope: dict, callables: set, alias_fns: dict, body: l
             lambda operand: _lower_pure_expr(operand, scope, callables, alias_fns,
                                              filename, type_env, types),
             filename))
+    elif isinstance(stmt, AssertFailsStmt):
+        # `assert_fails <call> [with <Str>]`: a plain-test-only check that the
+        # call raises (the parser refuses it outside a `test` body). The call is
+        # type-checked like any expression; the message operand must be a Str.
+        infer_ast(stmt.expr, type_env, types, filename)
+        message = None
+        if stmt.message is not None:
+            check_ast(stmt.message, "Str", type_env, types, filename,
+                      "the `with` message of `assert_fails`")
+            message = _lower_pure_expr(stmt.message, scope, callables, alias_fns,
+                                       filename, type_env, types)
+        body.append({"step": "assert_fails",
+                     "expr": _lower_pure_expr(stmt.expr, scope, callables, alias_fns,
+                                               filename, type_env, types),
+                     "message": message, "file": filename or "",
+                     "line": stmt.line, "source": stmt.source})
     elif isinstance(stmt, BreakStmt):
         # item 379: additive step kind, no payload. The parser already refused a
         # `break` outside a loop, so lowering only records it; teardown is
