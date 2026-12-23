@@ -12697,9 +12697,9 @@ fn mth_type_verdict(body: &[Stmt], i: i64, env: Vec<Bind>, cx: Ctx, ret: String,
         if (bound != "") {
             next = tenv_put(&env, s.bind.clone(), bound.clone());
         }
-        next = hv_bind(next.clone(), s.clone());
+        next = hv_bind(guess_bind(next.clone(), &s.bind, s.e.clone(), &bound), s.clone());
     }
-    return mth_type_verdict(body, (i).checked_add(1i64).expect("revl: Int overflow"), next, cx, ret, mname, fallback);
+    return mth_type_verdict(body, (i).checked_add(1i64).expect("revl: Int overflow"), ir_arm_env(next, &s.kind), cx, ret, mname, fallback);
 }
 
 fn ea_verdict(s: Stmt, env: Vec<Bind>, cx: Ctx) -> String {
@@ -12896,7 +12896,7 @@ fn mth_body_tys(body: &[Stmt], i: i64, env: Vec<Bind>, cx: Ctx) -> Vec<Bind> {
     }
     let s = (body)[(i) as usize].clone();
     if (((s.kind == "skip") || (s.spawnTarget != "")) || (s.bind == "")) {
-        return mth_body_tys(body, (i).checked_add(1i64).expect("revl: Int overflow"), env, cx);
+        return mth_body_tys(body, (i).checked_add(1i64).expect("revl: Int overflow"), ir_arm_env(env, &s.kind), cx);
     }
     let mut bound = if ct_crossing(s.clone()) { String::from("") } else { tk_solid(s.bindTy.clone(), &env) };
     if (bound == "") {
@@ -12905,7 +12905,7 @@ fn mth_body_tys(body: &[Stmt], i: i64, env: Vec<Bind>, cx: Ctx) -> Vec<Bind> {
     if ((bound == "") && ct_swept(s.clone())) {
         bound = tk_infer(s.e.clone(), env.clone()).ty;
     }
-    return mth_body_tys(body, (i).checked_add(1i64).expect("revl: Int overflow"), hv_bind(if (bound == "") { env.clone() } else { tenv_put(&env, s.bind.clone(), bound.clone()) }, s.clone()), cx);
+    return mth_body_tys(body, (i).checked_add(1i64).expect("revl: Int overflow"), hv_bind(guess_bind(if (bound == "") { env.clone() } else { tenv_put(&env, s.bind.clone(), bound.clone()) }, &s.bind, s.e.clone(), &bound), s.clone()), cx);
 }
 
 fn g6_expr_binds(e: Expr, acc: Vec<String>) -> Vec<String> {
@@ -18675,6 +18675,80 @@ fn ir_stratum_env(env: &[Bind]) -> Vec<Bind> {
     return tenv_put(env, ir_stratum_key(), String::from("1"));
 }
 
+fn ir_unread_env(env: Vec<Bind>) -> Vec<Bind> {
+    return if ir_stratum(&env) { tenv_put(&env, String::from("!unread ir"), String::from("1")) } else { env.clone() };
+}
+
+fn ir_unread(env: &[Bind]) -> bool {
+    return ((tenv_get(env, "!unread ir") != "") || (tenv_get(env, "!arm") != ""));
+}
+
+fn ir_arm_env(env: Vec<Bind>, kind: &str) -> Vec<Bind> {
+    let d = tenv_get(&env, "!arm");
+    if (kind == "arm_open") {
+        return tenv_put(&env, String::from("!arm"), d.revl_concat("1"));
+    }
+    return if ((kind == "arm_close") && (d != "")) { tenv_put(&env, String::from("!arm"), d.revl_slice(1i64, d.revl_length())) } else { env.clone() };
+}
+
+fn guess_bind(env: Vec<Bind>, name: &str, e: Expr, ty: &str) -> Vec<Bind> {
+    return tenv_put(&env, String::from("guess ").revl_concat(&name), if (((ty == "") || (tenv_get(&env, "!arm") != "")) || tk_guess(e, env.clone())) { String::from("1") } else { String::from("") });
+}
+
+fn tk_guess(e: Expr, env: Vec<Bind>) -> bool {
+    return match e {
+    Expr::Var(n) => (tenv_get(&env, &(String::from("guess ").revl_concat(&n))) == "1"),
+    Expr::Bin(b) => { let b = *b; ((tk_guess_side(b.l.clone(), env.clone()) || tk_guess_side(b.r.clone(), env.clone())) || ((b.op == "??") && (tk_arg1(&tk_infer(b.l.clone(), env.clone()).ty) != tk_infer(b.r.clone(), env.clone()).ty))) },
+    Expr::Un(u) => { let u = *u; tk_guess(u.e.clone(), env.clone()) },
+    Expr::Emit(u) => { let u = *u; tk_guess(u.e.clone(), env.clone()) },
+    Expr::Call(c) => { let c = *c; (tk_guess(c.target.clone(), env.clone()) || tk_guess_sides(&c.args, 0i64, env.clone())) },
+    Expr::Field(f) => { let f = *f; tk_guess(f.target.clone(), env.clone()) },
+    Expr::Index(x) => { let x = *x; tk_guess(x.target, env.clone()) },
+    Expr::If(f) => { let f = *f; tk_guess_items(&(vec![f.then_.clone(), f.els.clone()]), 0i64, String::from(""), env.clone()) },
+    Expr::Rec(r) => tk_guess_inits(&r.fields, 0i64, env.clone()),
+    Expr::RecUpd(r) => { let r = *r; tk_guess(r.base.clone(), env.clone()) },
+    Expr::Lst(l) => tk_guess_items(&l.items, 0i64, String::from(""), env.clone()),
+    Expr::Arrow(a) => { let a = *a; tk_guess(a.body.clone(), tk_arrow_env(&a.params, 0i64, env.clone())) },
+    Expr::Match(m) => { let m = *m; tk_guess_arms(m.clone(), 0i64, String::from(""), tk_infer(m.scrut.clone(), env.clone()).ty, env.clone()) },
+    _ => false,
+};
+}
+
+fn tk_guess_side(e: Expr, env: Vec<Bind>) -> bool {
+    return ((tk_infer(e.clone(), env.clone()).ty == "") || tk_guess(e.clone(), env.clone()));
+}
+
+fn tk_guess_sides(xs: &[Expr], i: i64, env: Vec<Bind>) -> bool {
+    return ((i < xs.revl_length()) && (tk_guess_side((xs)[(i) as usize].clone(), env.clone()) || tk_guess_sides(xs, (i).checked_add(1i64).expect("revl: Int overflow"), env.clone())));
+}
+
+fn tk_guess_inits(xs: &[InitN], i: i64, env: Vec<Bind>) -> bool {
+    return ((i < xs.revl_length()) && (tk_guess((xs)[(i) as usize].value.clone(), env.clone()) || tk_guess_inits(xs, (i).checked_add(1i64).expect("revl: Int overflow"), env.clone())));
+}
+
+fn tk_guess_items(xs: &[Expr], i: i64, held: String, env: Vec<Bind>) -> bool {
+    if (i >= xs.revl_length()) {
+        return false;
+    }
+    let t = tk_infer((xs)[(i) as usize].clone(), env.clone()).ty;
+    let j = if (i == 0i64) { t.clone() } else { vcase_join_fill(held.clone(), t.clone(), &env) };
+    return ((((j == "") || (t == "")) || tk_guess((xs)[(i) as usize].clone(), env.clone())) || tk_guess_items(xs, (i).checked_add(1i64).expect("revl: Int overflow"), j.clone(), env.clone()));
+}
+
+fn tk_guess_arms(m: MatchN, i: i64, held: String, scrutTy: String, env: Vec<Bind>) -> bool {
+    if (i >= m.arms.revl_length()) {
+        return tk_guess(m.scrut.clone(), env);
+    }
+    let a = (m.arms)[(i) as usize].clone();
+    if a.isBlk {
+        return true;
+    }
+    let inner = if (a.bind == "") { env.clone() } else { tenv_put(&env, a.bind.clone(), match_arm_payload_ty(scrutTy.clone(), &a.pat, &env)) };
+    let t = tk_infer(a.body.clone(), inner.clone()).ty;
+    let j = if (i == 0i64) { t.clone() } else { vcase_join_fill(held.clone(), t.clone(), &env) };
+    return ((((j == "") || (t == "")) || tk_guess(a.body.clone(), inner.clone())) || tk_guess_arms(m, (i).checked_add(1i64).expect("revl: Int overflow"), j.clone(), scrutTy, env));
+}
+
 fn ty_has_opaque(t: String, env: &[Bind]) -> bool {
     if (((t == "") || (t.revl_slice(0i64, 1i64) == "?")) || tk_builtin_head(&t)) {
         return false;
@@ -19113,7 +19187,12 @@ fn tk_bin(b: BinN, env: Vec<Bind>) -> TInf {
     if (r.v != "") {
         return r;
     }
-    return tk_binop(&b.op, l.ty.clone(), r.ty.clone(), &env);
+    let o = tk_binop(&b.op, l.ty.clone(), r.ty.clone(), &env);
+    return if ((tk_order(&b.op) && (o.v != "")) && (tk_guess(b.l.clone(), env.clone()) || tk_guess(b.r.clone(), env.clone()))) { tk_ok(String::from("Bool")) } else { o.clone() };
+}
+
+fn tk_order(op: &str) -> bool {
+    return ((((op == "<") || (op == "<=")) || (op == ">")) || (op == ">="));
 }
 
 fn tk_binop(op: &str, lt: String, rt: String, env: &[Bind]) -> TInf {
@@ -19137,6 +19216,12 @@ fn tk_binop(op: &str, lt: String, rt: String, env: &[Bind]) -> TInf {
             return tk_no("T1", &((String::from("`??` needs an optional on the left, got `").revl_concat(&tk_render(lt))).revl_concat("`")));
         }
         return tk_ok(binop_ty(op, lt, rt));
+    }
+    if tk_order(op) {
+        if ((((lt == "Str") && is_numeric(&rt)) || (is_numeric(&lt) && (rt == "Str"))) && (!ir_unread(env))) {
+            return tk_no("T1", &((((((String::from("`").revl_concat(&op)).revl_concat("` cannot order `")).revl_concat(&lt)).revl_concat("` against `")).revl_concat(&rt)).revl_concat("`")));
+        }
+        return tk_ok(String::from("Bool"));
     }
     if (((((op == "&") || (op == "|")) || (op == "^")) || (op == "<<")) || (op == ">>")) {
         if ((lt != "") && (parse_head(lt.clone()) != "Int32")) {
@@ -19236,6 +19321,9 @@ fn tk_field(f: FieldN, env: Vec<Bind>) -> TInf {
     }
     if ((h == "Any") || (h == "Value")) {
         return tk_no("T1", &((((String::from("field read `.").revl_concat(&f.name)).revl_concat("` on a value of type `")).revl_concat(&tk_render(t))).revl_concat("` — an erased value has no known fields")));
+    }
+    if ((((h == "Result") && (tenv_get(&env, "decl Result") == "")) && (!ir_unread(&env))) && (!tk_guess(f.target.clone(), env.clone()))) {
+        return tk_no("T1", &((((String::from("field access `.").revl_concat(&f.name)).revl_concat("` expects a record, got `")).revl_concat(&tk_render(t))).revl_concat("`: a `Result` has no fields")));
     }
     return tk_ok(infer_field(t, &f.name, &env));
 }
@@ -19495,7 +19583,7 @@ fn tk_call(c: CallN, env: Vec<Bind>) -> TInf {
     if fv.hit {
         return fv.r;
     }
-    let mth = tk_method(c.clone(), &env, &a.tys, tv.ty.clone());
+    let mth = tk_method(c.clone(), env.clone(), &a.tys, tv.ty.clone());
     if mth.hit {
         return mth.r;
     }
@@ -19607,7 +19695,7 @@ fn tk_upd_values(upds: &[InitN], i: i64, env: Vec<Bind>) -> TInf {
 }
 
 fn tk_if(cond: Expr, then_: Expr, els: Expr, env: Vec<Bind>) -> TInf {
-    let c = tk_infer(cond.clone(), env.clone());
+    let c = tk_infer(cond.clone(), ir_unread_env(env.clone()));
     if (c.v != "") {
         return c;
     }
@@ -20353,7 +20441,8 @@ fn tk_bargs(specs: &[String], argTys: &[String], i: i64, elem: String, th: &str,
         return tk_ok(String::from(""));
     }
     let want = tk_spec_expect((specs)[(i) as usize].clone(), elem.clone(), th, self__.clone());
-    if (((want != "") && ((argTys)[(i) as usize] != "")) && (!tk_compat_env(want.clone(), (argTys)[(i) as usize].clone(), env))) {
+    let width = (((((specs)[(i) as usize] == "@member") && (want == "Int")) && ((argTys)[(i) as usize] == "Int32")) && (!ir_unread(env)));
+    if (((want != "") && ((argTys)[(i) as usize] != "")) && (width || (!tk_compat_env(want.clone(), (argTys)[(i) as usize].clone(), env)))) {
         return tk_mismatch(&((String::from("builtin `").revl_concat(&method)).revl_concat("` argument")), want, (argTys)[(i) as usize].clone());
     }
     return tk_bargs(specs, argTys, (i).checked_add(1i64).expect("revl: Int overflow"), elem, th, self__, method, env);
@@ -20474,7 +20563,7 @@ fn tk_generic_args(ps: &[String], argTys: &[String], i: i64, sub: Vec<Bind>, n: 
     return tk_generic_args(ps, argTys, (i).checked_add(1i64).expect("revl: Int overflow"), r.sub.clone(), n, ret, env);
 }
 
-fn tk_method(c: CallN, env: &[Bind], argTys: &[String], recv: String) -> TCall {
+fn tk_method(c: CallN, env: Vec<Bind>, argTys: &[String], recv: String) -> TCall {
     let f = match c.target.clone() {
     Expr::Field(fd) => { let fd = *fd; fd },
     _ => tk_no_field(),
@@ -20486,25 +20575,26 @@ fn tk_method(c: CallN, env: &[Bind], argTys: &[String], recv: String) -> TCall {
     Expr::Var(v) => v,
     _ => String::from(""),
 };
-    if (((root_ == "Map") && (f.name == "empty")) && (tenv_get(env, "Map") == "")) {
+    if (((root_ == "Map") && (f.name == "empty")) && (tenv_get(&env, "Map") == "")) {
         if (c.args.revl_length() > 0i64) {
             return tk_hit(tk_no("TYPE", &((String::from("`Map.empty()` takes no arguments, ").revl_concat(&((c.args.revl_length())).to_string())).revl_concat(" given"))));
         }
         return tk_hit(tk_ok(String::from("Map[Str, Never]")));
     }
-    if ((tk_is_host_family(&root_) && contains__m2(&tk_host_verbs(&root_), &f.name)) && (tenv_get(env, &root_) == "")) {
+    if ((tk_is_host_family(&root_) && contains__m2(&tk_host_verbs(&root_), &f.name)) && (tenv_get(&env, &root_) == "")) {
         return tk_hit(tk_host_ctor_check(root_, &f.name, argTys));
     }
     if ((list_transform_free(&f.name) != "") && (!tk_is_host_family(&recv))) {
         return tk_miss();
     }
     if ((recv == "") || tk_wild(&recv)) {
-        if ir_stratum(env) {
+        if ir_stratum(&env) {
             return tk_miss();
         }
-        return tk_unknown_recv_check(&f.name, argTys, env);
+        return tk_unknown_recv_check(&f.name, argTys, &env);
     }
-    return tk_hit(tk_builtin_check(&f.name, recv, argTys, env));
+    let r = tk_builtin_check(&f.name, recv.clone(), argTys, &env);
+    return tk_hit(if ((r.v != "") && (tk_guess(f.target.clone(), env.clone()) || tk_guess_sides(&c.args, 0i64, env.clone()))) { tk_builtin_check(&f.name, recv, argTys, &tenv_put(&env, String::from("!unread ir"), String::from("1"))) } else { r.clone() });
 }
 
 fn tk_unknown_recv_check(method: &str, argTys: &[String], env: &[Bind]) -> TCall {
@@ -20526,7 +20616,7 @@ fn tk_no_field() -> FieldN {
 }
 
 fn tk_arrow(a: ArrowN, env: Vec<Bind>) -> TInf {
-    let inner = tk_arrow_env(&a.params, 0i64, env.clone());
+    let inner = tk_arrow_env(&a.params, 0i64, ir_unread_env(env.clone()));
     let indep = (!tk_arrow_dependent(&a.params, 0i64, a.body.clone()));
     let ret = tk_solid(tk_arrow_ann(taint_strip(a.ret.clone()), &env), &env);
     if (ty_mentions_async(&a.ret) || ty_mentions_async(&ret)) {
@@ -21667,7 +21757,8 @@ fn fb_walk(steps: &[FbStep], i: i64, scope: Vec<Bind>, tys: Vec<Bind>, ret: Stri
         let bound = if (s.declTy == "") { r.ty.clone() } else { s.declTy.clone() };
         let tys2 = if (bound == "") { tys0.clone() } else { tenv_put(&tys0, s.name.clone(), bound.clone()) };
         let tys3 = if ((bound == "") && tk_def_unknown(s.value.clone(), &tys)) { tenv_put(&tys2, String::from("unk ").revl_concat(&s.name), String::from("1")) } else { tys2.clone() };
-        let tysL = tenv_put(&tys3, nr_bnd(&s.name), String::from("1"));
+        let tysG = if (s.declTy == "") { guess_bind(tys3.clone(), &s.name, s.value.clone(), &bound) } else { tys3.clone() };
+        let tysL = tenv_put(&tysG, nr_bnd(&s.name), String::from("1"));
         let lo = tk_low(s.value.clone(), tysL.clone());
         if (lo != "") {
             return fb_type_refuse(lo, s.line, scope, tys);
@@ -21794,7 +21885,8 @@ fn fb_walk(steps: &[FbStep], i: i64, scope: Vec<Bind>, tys: Vec<Bind>, ret: Stri
             return fb_type_refuse(ilo, s.line, scope, tys);
         }
         let elem = if (parse_head(it.ty.clone()) == "List") { type_arg1(&it.ty) } else { String::from("") };
-        let tysB = tenv_put(&(if (elem == "") { tys.clone() } else { tenv_put(&tys, s.name.clone(), elem.clone()) }), nr_bnd(&s.name), String::from("1"));
+        let tysE = if (elem == "") { tys.clone() } else { tenv_put(&tys, s.name.clone(), elem.clone()) };
+        let tysB = tenv_put(&guess_bind(tysE, &s.name, s.value.clone(), &elem), nr_bnd(&s.name), String::from("1"));
         let a = fb_walk(&s.body, 0i64, tenv_put(&scope, s.name.clone(), String::from("let")), tysB.clone(), ret.clone());
         if (a.v.v != "") {
             return a;
