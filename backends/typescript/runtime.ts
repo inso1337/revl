@@ -709,13 +709,25 @@ export class RevlTask<T> implements PromiseLike<T> {
   private read = false
   private readonly settled: Promise<void>
   private settle!: () => void
-  private readonly inner: PromiseLike<T>
+  private inner: PromiseLike<T> | undefined
+  private readonly release: () => void
 
-  constructor(awaitable: PromiseLike<T>, label: string) {
+  constructor(call: () => PromiseLike<T>, label: string, release: (task: RevlTask<T>) => void) {
     this.label = label
-    this.inner = awaitable
+    // leave the frame's bookkeeping once nothing is left to cancel or to
+    // report: the task is settled, and a failure has been read
+    this.release = () => {
+      if (this.status !== 'running' && (this.status !== 'failed' || this.read)) release(this)
+    }
     this.settled = new Promise<void>((resolve) => { this.settle = resolve })
     record(`task ${label} start`)
+    let awaitable: PromiseLike<T>
+    try {
+      awaitable = call()
+    } catch (err) {
+      awaitable = Promise.reject(err)
+    }
+    this.inner = awaitable
     Promise.resolve(awaitable).then(
       (value) => this.finish('done', value, undefined),
       (err) => this.finish('failed', undefined, describeError(err)),
@@ -729,6 +741,7 @@ export class RevlTask<T> implements PromiseLike<T> {
     this.error = error
     record(`task ${this.label} ${state}` + (state === 'failed' ? `: ${error}` : ''))
     this.settle()
+    this.release()
   }
 
   state(): TaskState {
@@ -750,6 +763,7 @@ export class RevlTask<T> implements PromiseLike<T> {
   result(): { kind: 'Ok'; value: T } | { kind: 'Err'; value: string } | undefined {
     if (this.status === 'running') return undefined
     this.read = true
+    this.release()
     if (this.status === 'done') return { kind: 'Ok', value: this.value as T }
     return { kind: 'Err', value: this.error ?? this.status }
   }
@@ -770,6 +784,7 @@ export class RevlTask<T> implements PromiseLike<T> {
     this.read = true
     return this.settled
       .then(() => {
+        this.release()
         if (this.status === 'done') return this.value as T
         throw new TaskFailedError(`task ${this.label} ${this.status}: ${this.error}`)
       })
@@ -1499,7 +1514,8 @@ export class Frame {
   /** issue #3968: the tasks this activation's provide methods started
    * (`let t = start …`), in start order. The cancel-all disposer is adopted
    * at the first start, so a task-free program registers nothing new. */
-  private tasks: RevlTask<any>[] = []
+  // insertion-ordered; a settled task removes itself
+  private tasks = new Set<RevlTask<any>>()
   private tasksAdopted = false
 
   constructor(ctx: Context, name: string) {
@@ -1514,21 +1530,29 @@ export class Frame {
   }
 
   /** `let t = start <call>` inside a provide-method body (issue #3968): run
-   * `awaitable` as a task owned by this activation and return its handle. The
+   * `call()` as a task owned by this activation and return its handle. The
    * first start adopts one `ctx.effect` whose disposer cancels every task
    * still running, so a task cannot outlive its component: on unload, abort
    * or swap the running ones are cancelled and each cancellation is recorded.
    * A task that failed and was never read (`result()`, `await`) is recorded
    * then too and joins `taskResidue`, which `assertNoResidue` compares.
    * Mirrors backends/python/runtime.py `Frame.start`. */
-  start<T>(awaitable: PromiseLike<T>, label: string): RevlTask<T> {
+  start<T>(call: () => PromiseLike<T>, label: string): RevlTask<T> {
     if (!this.tasksAdopted) {
       this.tasksAdopted = true
       const frame = this
       this.ctx.effect(() => () => frame.cancelTasks())
     }
-    const task = new RevlTask<T>(awaitable, label)
-    this.tasks.push(task)
+    const create = () => new RevlTask<T>(call, label, (done) => { this.tasks.delete(done) })
+    // The call gets its own async context, a copy of the starter's: what it
+    // sets in an AsyncLocalStorage, even before its first `await`, stays in
+    // the task (python's asyncio task does the same with its contextvars).
+    const hooks = (globalThis as any).process?.getBuiltinModule?.('node:async_hooks')
+    const task: RevlTask<T> = hooks?.AsyncResource
+      ? new hooks.AsyncResource('revl.task').runInAsyncScope(create)
+      : create()
+    // a call that threw at once settles a tick later, so this never re-adds
+    this.tasks.add(task)
     return task
   }
 
@@ -1542,12 +1566,18 @@ export class Frame {
         taskResidue.push(`${this.name}.${task.label}: ${task.cause()}`)
       }
     }
-    this.tasks = []
+    this.tasks.clear()
+  }
+
+  /** The tasks the frame still holds: the running ones and the failures
+   * nobody has read (introspection for tests). */
+  trackedTasks(): RevlTask<any>[] {
+    return [...this.tasks]
   }
 
   /** The started tasks still running (introspection for tests). */
   runningTasks(): RevlTask<any>[] {
-    return this.tasks.filter((task) => task.state() === 'running')
+    return this.trackedTasks().filter((task) => task.state() === 'running')
   }
 
   /** item 53: attribute a freshly-acquired stateful host resource to this

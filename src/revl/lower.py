@@ -1737,7 +1737,8 @@ def _validate_delegate_service(filename: str, line: int, ptype: str | None,
 
 def _refuse_task_crossing(filename: str, line: int, type_name, where: str) -> None:
     """A `Task[T]` handle (issue #3968) is owned by the activation frame that
-    started it; it does not cross a service boundary or persist as state.
+    started it; it does not cross a service boundary or a handoff. (The
+    component's own `Map` can hold it between calls: same activation.)
     Through a signature another component could cancel the task, and the
     tiers disagree on what a returned handle is (ts unwraps a thenable, py
     hands over the handle)."""
@@ -1754,7 +1755,7 @@ def _refuse_task_crossing(filename: str, line: int, type_name, where: str) -> No
         raise RevlError(
             filename, line,
             f"`{render_type(type_name)}` in {where}: a started task's handle "
-            "stays in the method that started it",
+            "does not cross a service boundary",
             hint="await the handle or read `result()` there and pass the value; "
                  "the task is cancelled with its frame (docs/stdlib-2.0.md §Task)",
         )

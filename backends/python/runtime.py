@@ -4170,7 +4170,8 @@ class Frame:
         # nobody reading the failure, collected when the frame is disposed.
         # The cancel-all disposer is adopted lazily, at the first `start`, so
         # a task-free program adopts nothing new.
-        self._tasks: list = []
+        # A dict as an insertion-ordered set: a settled task removes itself.
+        self._tasks: dict = {}
         self._tasks_adopted: bool = False
         self.task_residue: list = []
         # item 243 (docs/design/243-witnessed-externs.md): the transactional
@@ -4847,13 +4848,13 @@ class Frame:
 
             self.adopt(self.ctx.effect(_setup, "tasks"))
         task = Task(awaitable, label, self)
-        self._tasks.append(task)
+        self._tasks[task] = None
         return task
 
     def _cancel_tasks(self) -> None:
         """The tasks disposer: cancel what still runs, report what failed
         unread. Runs once, on the activation's teardown."""
-        for task in self._tasks:
+        for task in list(self._tasks):
             if task._state == "running":
                 task.cancel()
                 _record(f"task {task.label} cancelled on unload")
@@ -4864,7 +4865,12 @@ class Frame:
                     "method": task.label,
                     "error": {"type": "TaskFailed", "message": task._error},
                 })
-        self._tasks = []
+        self._tasks = {}
+
+    def tracked_tasks(self) -> list:
+        """The tasks the frame still holds: the running ones and the failures
+        nobody has read (introspection for tests)."""
+        return list(self._tasks)
 
     def running_tasks(self) -> list:
         """The started tasks still running: introspection for tests."""
@@ -7334,6 +7340,14 @@ class Task:
         self._settled = asyncio.Event()
         _record(f"task {label} start")
         self._future = asyncio.ensure_future(self._drive(awaitable))
+        self._future.add_done_callback(lambda _: self._release())
+
+    def _release(self) -> None:
+        """Leave the frame's bookkeeping once nothing is left to cancel or to
+        report: the call is over, and a failure has been read. A long-running
+        component starts tasks for as long as it lives."""
+        if self._future.done() and (self._state != "failed" or self._read):
+            self._frame._tasks.pop(self, None)
 
     async def _drive(self, awaitable: Any) -> None:
         import asyncio  # noqa: PLC0415
@@ -7369,6 +7383,7 @@ class Task:
         if self._state == "running":
             return None
         self._read = True
+        self._release()
         if self._state == "done":
             return Ok(self._value)
         return Err(self._error)
@@ -7398,6 +7413,7 @@ class Task:
     async def _wait(self) -> Any:
         self._read = True
         await self._settled.wait()
+        self._release()
         if self._state == "done":
             return self._value
         raise TaskFailed(f"task {self.label} {self._state}: {self._error}")

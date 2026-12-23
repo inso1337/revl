@@ -34,7 +34,9 @@ if str(_ROOT / "tests") not in sys.path:
 from revl import compile_source                             # noqa: E402
 from revl.test import _node_can_run_emitted, _node_version   # noqa: E402
 from test_3968_task_start import (                          # noqa: E402
-    _FAIL_READ, _FAIL_UNREAD, _ISSUE_PROBE, _LIFECYCLE)
+    _AMBIENT, _CANCEL_CLEANUP, _CANCEL_STATES, _CHURN, _CONCURRENT,
+    _FAIL_READ, _FAIL_UNREAD, _FAILED, _ISSUE_PROBE, _LIFECYCLE,
+    _SAME_METHOD, _SWAP, _TIMER, _UNLOAD_ORDER)
 
 _RUNNER = _HERE / "scripts" / "node-tier-runner.mjs"
 _GENERATED = _HERE / "tests" / "generated"
@@ -51,8 +53,13 @@ needs_toolchain = pytest.mark.skipif(
 # trace through `runtime.add_trace`).
 _TRACE_DUMP = """
 const $revl_trace = await import("../../runtime.ts")
+const $revl_fs = await import("node:fs")
 process.on("exit", () => {
-  for (const line of $revl_trace.hostLog) console.log("TRACE " + line)
+  // synchronous writes: a piped `console.log` is cut short at exit
+  const out = Buffer.from($revl_trace.hostLog.map((line) => "TRACE " + line + "\\n").join(""))
+  for (let at = 0; at < out.length;) {
+    try { at += $revl_fs.writeSync(1, out, at) } catch { /* pipe full: retry */ }
+  }
 })
 """
 
@@ -86,8 +93,8 @@ def _run(source: str, filename: str) -> tuple[int, str]:
 def test_the_emission_hands_the_call_to_the_frame():
     text = _emit(_ISSUE_PROBE + _LIFECYCLE, "probe.rvl")
     # the started call renders without an await seed, inside `Frame.start`
-    assert '$revl_frame.start(ctx.w.long("a"), "w.long")' in text
-    assert '$revl_frame.start(ctx.w.short("b"), "w.short")' in text
+    assert '$revl_frame.start(() => ctx.w.long("a"), "w.long")' in text
+    assert '$revl_frame.start(() => ctx.w.short("b"), "w.short")' in text
     assert "await ctx.w.long" not in text
     # the handle's verbs, and `await` of the handle
     assert "(a).done()" in text and "(a).result()" in text and "(t).cancel()" in text
@@ -145,4 +152,141 @@ component H requires w: Worker provides h: Host {
 }
 """
     text = _emit(src, "arg.rvl")
-    assert '$revl_frame.start(ctx.w.long((await ctx.w.get("k"))), "w.long")' in text
+    assert ('(($revl_a0: any) => $revl_frame.start(() => ctx.w.long($revl_a0), '
+            '"w.long"))((await ctx.w.get("k")))') in text
+
+
+# -- the host loop (the documents of tests/test_3968_task_start.py) -----------
+
+
+def _green(src: str, name: str) -> str:
+    code, out = _run(src, name)
+    assert code == 0, out
+    assert "1 emitted test(s) passed" in out, out
+    return out
+
+
+@needs_toolchain
+def test_started_turns_run_at_once_while_the_component_serves_calls():
+    _green(_CONCURRENT, "concurrent.rvl")
+
+
+@needs_toolchain
+def test_cancel_on_a_running_a_cancelled_and_a_finished_task():
+    out = _green(_CANCEL_STATES, "states.rvl")
+    assert out.count("TRACE task child cancelled") == 1, out
+
+
+@needs_toolchain
+def test_a_failed_task_leaves_the_component_and_the_others_running():
+    out = _green(_FAILED, "failed.rvl")
+    assert "TRACE task explode failed: " in out and "boom x" in out
+    assert "failed unread" not in out
+
+
+@needs_toolchain
+def test_a_ticks_task_outlives_the_tick_and_the_timer():
+    out = _green(_TIMER, "timer.rvl")
+    assert "cancelled" not in out, out
+
+
+@needs_toolchain
+def test_swapping_the_component_cancels_its_running_task():
+    # a Promise cannot be interrupted: the cancelled call has not cleaned up
+    out = _green(_SWAP.replace("CLEANED", "0"), "swap.rvl")
+    assert "TRACE task child cancelled on unload" in out
+
+
+@needs_toolchain
+def test_cancel_cleans_up_one_task_and_drops_the_threads_result():
+    # ts runs the host's `finally` only when the call ends by itself
+    _green(_CANCEL_CLEANUP.replace("CLEANED", "0"), "cleanup.rvl")
+
+
+@needs_toolchain
+def test_each_task_keeps_its_own_current_turn():
+    _green(_AMBIENT, "ambient.rvl")
+
+
+@needs_toolchain
+def test_three_thousand_tasks_from_one_activation():
+    out = _green(_CHURN, "churn.rvl")
+    assert out.count("TRACE task quick done") == 3000
+
+
+@needs_toolchain
+def test_two_started_calls_of_one_method_run_side_by_side():
+    # a Promise cannot be interrupted: the cancelled turn goes on once its
+    # host call returns, and runs what follows the await
+    _green(_SAME_METHOD.replace("WENT_ON", "1"), "same.rvl")
+
+
+@needs_toolchain
+def test_unload_cancels_the_tasks_before_it_drops_the_components_map():
+    out = _green(_UNLOAD_ORDER, "order.rvl")
+    cancelled = out.index("TRACE task child cancelled on unload")
+    assert cancelled < out.index("TRACE map#1.drop"), out
+
+
+_FRAME_SCRIPT = """
+import { Frame, hostLog } from "../../runtime.ts"
+
+const disposers: Array<() => void> = []
+const ctx: any = { effect: (setup: () => () => void) => { disposers.push(setup()) } }
+const frame = new Frame(ctx, "H")
+const forever = () => new Promise<number>(() => {})
+const one = () => Promise.resolve(1)
+const turn = () => new Promise((done) => setTimeout(done, 0))
+const check = (ok: boolean, what: string) => { if (!ok) throw new Error(what) }
+
+SCENARIO
+console.log("OK")
+"""
+
+_LEAK = """
+for (let i = 0; i < 2000; i++) await frame.start(one, "ok")
+const unawaited = Array.from({ length: 2000 }, () => frame.start(one, "ok"))
+const cancelled = Array.from({ length: 2000 }, () => frame.start(forever, "forever"))
+for (const task of cancelled) task.cancel()
+const unread = frame.start(() => Promise.reject(new Error("no")), "bad")
+const running = frame.start(forever, "forever")
+await turn()
+check(unawaited.every((task) => task.done()), "settled")
+let held = frame.trackedTasks()
+check(held.length === 2 && held[0] === unread && held[1] === running, `held ${held.length}`)
+unread.result()
+check(frame.trackedTasks().length === 1, "a read failure is released")
+running.cancel()
+check(frame.trackedTasks().length === 0, "nothing left")
+"""
+
+_ABORT = """
+const task = frame.start(forever, "forever")
+frame.abort()
+for (const dispose of disposers) dispose()
+check(task.done(), "cancelled")
+check(hostLog.includes("task forever cancelled on unload"), "recorded")
+"""
+
+
+def _run_frame(scenario: str, name: str) -> None:
+    _GENERATED.mkdir(parents=True, exist_ok=True)
+    path = _GENERATED / f"task_start_3968_{name}.ts"
+    path.write_text(_FRAME_SCRIPT.replace("SCENARIO", scenario), encoding="utf-8")
+    try:
+        result = subprocess.run(["node", str(path)], cwd=_HERE,
+                                capture_output=True, text=True, timeout=300)
+    finally:
+        path.unlink(missing_ok=True)
+    assert result.returncode == 0 and "OK" in result.stdout, \
+        result.stdout + result.stderr
+
+
+@needs_toolchain
+def test_settled_tasks_leave_the_frame():
+    _run_frame(_LEAK, "leak")
+
+
+@needs_toolchain
+def test_an_abort_cancels_the_running_tasks_and_records_it():
+    _run_frame(_ABORT, "abort")

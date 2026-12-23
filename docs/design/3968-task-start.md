@@ -1,6 +1,7 @@
 # 3968: start an async call without awaiting it
 
-Issue #3968. Status: syntax open, default built behind one parser branch.
+Issue #3968. Status: decided. The surface word is `start` (option A), chosen on
+2026-12-23.
 
 ## Does `spawn` already offer this?
 
@@ -28,7 +29,8 @@ runs meanwhile. A new surface is needed.
 - Ownership: the handle is adopted by the method's Frame. When the frame is
   disposed (clean unload, abort, swap) every running task of the component
   is cancelled and `task <label> cancelled on unload` is recorded.
-  A started task therefore cannot outlive its component.
+  A started task's handle therefore cannot outlive its component. What
+  cancelling reaches in the host differs by tier (docs/stdlib-2.0.md §Task).
 - Unread failure: when a task fails and nobody called `result()` or awaited
   it, the runtime records `task <label> failed unread: <cause>` and lists the
   task in the frame's task residue, so `assert no_residue` in a lifecycle
@@ -37,11 +39,11 @@ runs meanwhile. A new surface is needed.
   would be (same req-target, same grant lookup, same G4 emission reach), so
   a missing grant is refused at check time with the usual sentence.
 
-## Options
+## Options considered
 
-### A. `start` as a contextual word at the head of a `let` initializer (default)
+### A. `start` as a contextual word at the head of a `let` initializer (chosen)
 
-```revl
+```revl fragment
 fn tick() {
   let a = start w.turn("a", 3)
   let b = start w.turn("b", 1)
@@ -65,7 +67,7 @@ fn tick() {
 
 ### B. `async` as the prefix
 
-```revl
+```revl sketch
 fn tick() {
   let a = async w.turn("a", 3)
   let b = async w.turn("b", 1)
@@ -82,7 +84,7 @@ fn tick() {
 
 ### C. `spawn` overload
 
-```revl
+```revl sketch
 fn tick() {
   let a = spawn w.turn("a", 3)
   await a
@@ -99,15 +101,10 @@ fn tick() {
 - Cost: about 30 lines more than A, and one word for two unrelated
   ownership models (a realm instance with undo versus a running call).
 
-## Default
+## Decision
 
 A. One new contextual word whose meaning is only "run this and give me the
 handle". The parser reads it at four sites (the `let` initializer, and the
 three refusals: in an activation body, as a bare statement, nested in an
-argument), all through one helper (`_at_start_head`), so renaming it to B
-is a change to that helper and the refusal sentences. The lowering, the
-emitters, the runtime and the docs name the node `start` and the type
-`Task`; only the surface word is open.
-
-Question for Thomas: keep `start` (A), or prefer `async` (B) or `spawn`
-(C)? Default: A.
+argument), all through one helper (`_at_start_head`). The lowering, the
+emitters and the runtime name the node `start` and the type `Task`.

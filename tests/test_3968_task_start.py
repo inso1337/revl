@@ -13,6 +13,7 @@ there with "expected a statement (...), found 'w'".
 
 from __future__ import annotations
 
+import asyncio
 import importlib.util
 import subprocess
 import sys
@@ -191,6 +192,530 @@ lifecycle test "a failure nobody read is residue" {
   load H
   let ok = call h.ignore()
   assert ok
+  unload H
+  assert no_residue
+}
+"""
+
+
+# -- the host loop's documents (both tiers; the ts file imports them) ----------
+#
+# The externs keep their state in the emitted module (`_turn`, `_log`, `_gate`
+# on py; `globalThis.__revl3968` on ts), so every observation is asserted in
+# the language and the two tiers run one text.
+
+_HOST = r"""
+// the ambient "current turn": a ContextVar on py, an AsyncLocalStorage on ts
+extern emission fn set_turn(id: Str) -> Bool
+  = @py {
+    import contextvars
+    v = globals().setdefault("_turn", contextvars.ContextVar("turn", default="none"))
+    v.set(id)
+    return True
+  }
+  = @ts {
+    const g = ((globalThis as any).__revl3968 ??= { log: [], gate: [] })
+    g.als ??= new ((globalThis as any).process.getBuiltinModule('node:async_hooks').AsyncLocalStorage)()
+    g.als.enterWith(id)
+    return true
+  }
+
+extern emission fn current_turn() -> Str
+  = @py {
+    import contextvars
+    v = globals().setdefault("_turn", contextvars.ContextVar("turn", default="none"))
+    return v.get()
+  }
+  = @ts { return (globalThis as any).__revl3968?.als?.getStore() ?? "none" }
+
+// the current turn as seen by blocking work: a thread on py, a timer callback
+// on ts. What the work sets there must not come back.
+extern emission async fn turn_off_loop(tag: Str) -> Str
+  = @py {
+    import asyncio, contextvars
+    v = globals().setdefault("_turn", contextvars.ContextVar("turn", default="none"))
+    def work():
+        seen = v.get()
+        v.set("from-thread-" + tag)
+        return seen
+    return await asyncio.to_thread(work)
+  }
+  = @ts {
+    const g = (globalThis as any).__revl3968
+    return await new Promise<string>((done) => setTimeout(() => {
+      const seen = g.als.getStore() ?? "none"
+      g.als.enterWith("from-thread-" + tag)
+      done(seen)
+    }, 1))
+  }
+
+// a host call that only returns once `release` is called, the way a child
+// process waited on from a thread does: nothing interrupts it
+extern emission async fn child(tag: Str) -> Str
+  = @py {
+    import asyncio, threading
+    log = globals().setdefault("_log", [])
+    gate = globals().setdefault("_gate", threading.Event())
+    def work():
+        gate.wait(30)
+        log.append("returned:" + tag)
+        return tag
+    log.append("began:" + tag)
+    try:
+        return await asyncio.to_thread(work)
+    finally:
+        log.append("cleanup:" + tag)
+  }
+  = @ts {
+    const g = ((globalThis as any).__revl3968 ??= { log: [], gate: [] })
+    g.log.push("began:" + tag)
+    try {
+      return await new Promise<string>((done) => g.gate.push(() => {
+        g.log.push("returned:" + tag)
+        done(tag)
+      }))
+    } finally {
+      g.log.push("cleanup:" + tag)
+    }
+  }
+
+extern emission async fn open_gate(n: Int) -> Bool
+  = @py {
+    import asyncio, threading
+    log = globals().setdefault("_log", [])
+    gate = globals().setdefault("_gate", threading.Event())
+    gate.set()
+    for _ in range(3000):
+        if len([x for x in log if x.startswith("returned:")]) >= n:
+            break
+        await asyncio.sleep(0.01)
+    await asyncio.sleep(0.05)
+    return True
+  }
+  = @ts {
+    const g = ((globalThis as any).__revl3968 ??= { log: [], gate: [] })
+    for (const open of g.gate.splice(0)) open()
+    await new Promise((done) => setTimeout(done, 20))
+    return true
+  }
+
+// how many entries of one kind the host has logged, after the loop has run
+extern emission async fn logged(prefix: Str) -> Int
+  = @py {
+    import asyncio
+    await asyncio.sleep(0.02)
+    return len([x for x in globals().setdefault("_log", []) if x.startswith(prefix)])
+  }
+  = @ts {
+    await new Promise((done) => setTimeout(done, 5))
+    const g = ((globalThis as any).__revl3968 ??= { log: [], gate: [] })
+    return BigInt(g.log.filter((x: string) => x.startsWith(prefix)).length)
+  }
+
+extern emission async fn explode(x: Str) -> Str
+  = @py { raise RuntimeError("boom " + x) }
+  = @ts { throw new Error("boom " + x) }
+"""
+
+# The loop: a tick starts a turn and returns; later calls poll and cancel it.
+# The handles live in the component's own `Map` between calls.
+_PROBE = r"""
+service Probe {
+  emission async fn count(prefix: Str) -> Int
+  emission async fn release(n: Int) -> Bool
+}
+component P provides p: Probe {
+  provide p {
+    async fn count(prefix) {
+      let n = emit logged(prefix)
+      return n
+    }
+    async fn release(n) {
+      let r = emit open_gate(n)
+      return r
+    }
+  }
+}
+"""
+
+_LOOP = _HOST + _PROBE + r"""
+service Host {
+  emission fn begin(id: Str) -> Bool
+  emission fn boom(id: Str) -> Bool
+  emission fn poll(id: Str) -> Str
+  emission fn stop(id: Str) -> Bool
+  fn held() -> Int
+}
+
+component H provides h: Host {
+  let tasks = effect Map.new() undo tasks.drop()
+  provide h {
+    fn begin(id) {
+      let t = start emit child(id)
+      effect tasks.insert(id, t)
+      undo tasks.remove(id)
+      return true
+    }
+    fn boom(id) {
+      let t = start emit explode(id)
+      effect tasks.insert(id, t)
+      undo tasks.remove(id)
+      return true
+    }
+    fn poll(id) {
+      return match tasks.get(id) {
+        Some(t) => match t.result() {
+          Some(r) => match r { Ok(v) => `ok ${v}`, Err(e) => `err ${e}` },
+          None => "running"
+        },
+        None => "gone"
+      }
+    }
+    fn stop(id) {
+      return match tasks.get(id) { Some(t) => t.cancel(), None => false }
+    }
+    fn held() = tasks.size()
+  }
+}
+"""
+
+_CONCURRENT = _LOOP + r"""
+lifecycle test "three turns run at once while the component serves calls" {
+  load P
+  load H
+  let a = call h.begin("a")
+  let b = call h.begin("b")
+  let c = call h.begin("c")
+  let began = call p.count("began:")
+  assert began == 3
+  let returned = call p.count("returned:")
+  assert returned == 0
+  let pa = call h.poll("a")
+  let pc = call h.poll("c")
+  assert pa == "running" && pc == "running"
+  let held = call h.held()
+  assert held == 3
+  let released = call p.release(3)
+  let ra = call h.poll("a")
+  let rc = call h.poll("c")
+  assert ra == "ok a" && rc == "ok c"
+  unload H
+  unload P
+  assert no_residue
+}
+"""
+
+_CANCEL_STATES = _LOOP + r"""
+lifecycle test "cancel on a running, a cancelled and a finished task" {
+  load P
+  load H
+  let a = call h.begin("a")
+  let b = call h.begin("b")
+  let first = call h.stop("a")
+  assert first
+  let again = call h.stop("a")
+  assert !again
+  let pa = call h.poll("a")
+  assert pa == "err cancelled"
+  let pb = call h.poll("b")
+  assert pb == "running"
+  let released = call p.release(2)
+  let done = call h.poll("b")
+  assert done == "ok b"
+  let late = call h.stop("b")
+  assert !late
+  let still = call h.poll("b")
+  assert still == "ok b"
+  let dropped = call h.poll("a")
+  assert dropped == "err cancelled"
+  unload H
+  unload P
+  assert no_residue
+}
+"""
+
+_FAILED = _LOOP + r"""
+lifecycle test "a failed task leaves the component and the others running" {
+  load P
+  load H
+  let a = call h.begin("a")
+  let x = call h.boom("x")
+  let began = call p.count("began:")
+  let px = call h.poll("x")
+  // the cause is the host error's text: python's carries the type name
+  assert px == "err RuntimeError: boom x" || px == "err boom x"
+  let pa = call h.poll("a")
+  assert pa == "running"
+  let b = call h.begin("b")
+  let released = call p.release(2)
+  let ra = call h.poll("a")
+  let rb = call h.poll("b")
+  assert ra == "ok a" && rb == "ok b"
+  unload H
+  unload P
+  assert no_residue
+}
+"""
+
+# A tick is a timer body; it returns while the turn it started still runs.
+_TIMER = _LOOP + r"""
+component Loop requires h: Host {
+  every 10s { emit h.begin("t") }
+}
+
+lifecycle test "a tick's task outlives the tick and the timer" {
+  load P
+  load H
+  load Loop
+  advance 10s
+  let began = call p.count("began:")
+  assert began == 1
+  let p = call h.poll("t")
+  assert p == "running"
+  unload Loop
+  let still = call h.poll("t")
+  assert still == "running"
+  let released = call p.release(1)
+  let r = call h.poll("t")
+  assert r == "ok t"
+  unload H
+  unload P
+  assert no_residue
+}
+"""
+
+# Unload, then load again: what a swap of the component does to a running task.
+_SWAP = _LOOP + r"""
+lifecycle test "swapping the component cancels its running task" {
+  load P
+  load H
+  let a = call h.begin("a")
+  let began = call p.count("began:")
+  assert began == 1
+  unload H
+  load H
+  let gone = call h.poll("a")
+  assert gone == "gone"
+  let cleaned = call p.count("cleanup:")
+  assert cleaned == CLEANED
+  let b = call h.begin("b")
+  let released = call p.release(2)
+  let rb = call h.poll("b")
+  assert rb == "ok b"
+  unload H
+  unload P
+  assert no_residue
+}
+"""
+
+# What cancel reaches, per tier: py interrupts the await (the host's `finally`
+# runs at once), ts cannot (it runs when the call ends by itself). On both the
+# blocking work runs to its end and its value is dropped.
+_CANCEL_CLEANUP = _LOOP + r"""
+lifecycle test "cancel cleans up one task and leaves the other running" {
+  load P
+  load H
+  let a = call h.begin("a")
+  let b = call h.begin("b")
+  let began = call p.count("began:")
+  assert began == 2
+  let stopped = call h.stop("a")
+  assert stopped
+  let cleaned = call p.count("cleanup:a")
+  assert cleaned == CLEANED
+  let others = call p.count("cleanup:b")
+  assert others == 0
+  let pb = call h.poll("b")
+  assert pb == "running"
+  let released = call p.release(2)
+  let finished = call p.count("returned:a")
+  assert finished == 1
+  let cleaned_late = call p.count("cleanup:a")
+  assert cleaned_late == 1
+  let pa = call h.poll("a")
+  assert pa == "err cancelled"
+  let rb = call h.poll("b")
+  assert rb == "ok b"
+  unload H
+  unload P
+  assert no_residue
+}
+"""
+
+# Each turn and the call that started them keep their own current turn.
+_AMBIENT = _HOST + r"""
+service Worker { emission async fn turn(id: Str) -> Str }
+component W provides w: Worker {
+  provide w {
+    async fn turn(id) {
+      let inherited = emit current_turn()
+      let set = emit set_turn(id)
+      let early = emit current_turn()
+      let held = emit child(id)
+      let resumed = emit current_turn()
+      let off = emit turn_off_loop(id)
+      let last = emit current_turn()
+      return `${inherited} ${early} ${resumed} ${off} ${last}`
+    }
+  }
+}
+
+service Host { emission async fn drive() -> Bool }
+component H requires w: Worker provides h: Host {
+  provide h {
+    async fn drive() {
+      let mine = emit set_turn("starter")
+      let a = start emit w.turn("a")
+      let kept = emit current_turn()
+      let b = start emit w.turn("b")
+      let changed = emit set_turn("starter-later")
+      let released = emit open_gate(2)
+      await a
+      await b
+      let now = emit current_turn()
+      let ra = a.result() == Some(Ok("starter a a a a"))
+      let rb = b.result() == Some(Ok("starter b b b b"))
+      return kept == "starter" && now == "starter-later" && ra && rb
+    }
+  }
+}
+
+lifecycle test "each task keeps its own current turn" {
+  load W
+  load H
+  let ok = call h.drive()
+  assert ok
+  unload H
+  unload W
+  assert no_residue
+}
+"""
+
+# Thousands of turns from one activation.
+_CHURN = _HOST + _PROBE + r"""
+extern emission async fn quick(x: Int) -> Int
+  = @py { return x }
+  = @ts { return x }
+
+service Host { emission fn churn(n: Int) -> Int }
+component H provides h: Host {
+  provide h {
+    fn churn(n) {
+      var i = 0
+      while (i < n) {
+        let t = start emit quick(i)
+        i = i + 1
+      }
+      return i
+    }
+  }
+}
+
+lifecycle test "three thousand tasks from one activation" {
+  load P
+  load H
+  let n = call h.churn(3000)
+  assert n == 3000
+  let settled = call p.count("none")
+  unload H
+  unload P
+  assert no_residue
+}
+"""
+
+
+# Two started calls of one provide method. The method writes to its component's
+# own `Map` before it waits, and calls the host once more after.
+_SAME_METHOD = _HOST + _PROBE + r"""
+extern emission fn mark(tag: Str) -> Bool
+  = @py {
+    globals().setdefault("_log", []).append("went-on:" + tag)
+    return True
+  }
+  = @ts {
+    ((globalThis as any).__revl3968 ??= { log: [], gate: [] }).log.push("went-on:" + tag)
+    return true
+  }
+
+service Worker { emission async fn turn(id: Str) -> Str  fn noted(id: Str) -> Bool }
+component W provides w: Worker {
+  let seen = effect Map.new() undo seen.drop()
+  provide w {
+    async fn turn(id) {
+      effect seen.insert(id, id)
+      undo seen.remove(id)
+      let held = emit child(id)
+      let next = emit mark(id)
+      return held
+    }
+    fn noted(id) = match seen.get(id) { Some(v) => true, None => false }
+  }
+}
+
+service Host {
+  emission fn begin(id: Str) -> Bool
+  emission fn poll(id: Str) -> Str
+  emission fn stop(id: Str) -> Bool
+}
+component H requires w: Worker provides h: Host {
+  let tasks = effect Map.new() undo tasks.drop()
+  provide h {
+    fn begin(id) {
+      let t = start emit w.turn(id)
+      effect tasks.insert(id, t)
+      undo tasks.remove(id)
+      return true
+    }
+    fn poll(id) {
+      return match tasks.get(id) {
+        Some(t) => match t.result() {
+          Some(r) => match r { Ok(v) => `ok ${v}`, Err(e) => `err ${e}` },
+          None => "running"
+        },
+        None => "gone"
+      }
+    }
+    fn stop(id) {
+      return match tasks.get(id) { Some(t) => t.cancel(), None => false }
+    }
+  }
+}
+
+lifecycle test "two turns of one method, one of them cancelled" {
+  load P
+  load W
+  load H
+  let a = call h.begin("a")
+  let b = call h.begin("b")
+  let began = call p.count("began:")
+  assert began == 2
+  let returned = call p.count("returned:")
+  assert returned == 0
+  let stopped = call h.stop("a")
+  assert stopped
+  let released = call p.release(2)
+  let rb = call h.poll("b")
+  assert rb == "ok b"
+  let pa = call h.poll("a")
+  assert pa == "err cancelled"
+  let went_b = call p.count("went-on:b")
+  assert went_b == 1
+  let went_a = call p.count("went-on:a")
+  assert went_a == WENT_ON
+  let noted = call w.noted("a")
+  assert noted
+  unload H
+  unload W
+  unload P
+  assert no_residue
+}
+"""
+
+# A component that goes while its task waits: the order of what is torn down.
+_UNLOAD_ORDER = _LOOP + r"""
+lifecycle test "unload with a task running" {
+  load H
+  let a = call h.begin("a")
   unload H
   assert no_residue
 }
@@ -612,7 +1137,7 @@ component H requires w: Worker provides h: Host {
 
 
 def test_a_task_handle_does_not_cross_a_service_or_handoff_boundary():
-    """A `Task[T]` stays in the method that started it: a service signature
+    """A `Task[T]` does not cross a service boundary: a service signature
     naming it (another component could cancel the task, and the tiers
     disagree on what a returned handle is) and a hand-off state naming it
     are refused with a stated sentence."""
@@ -623,7 +1148,7 @@ component H requires w: Worker provides h: Host {
 }
 """
     msg = _refusal(escape, "escape.rvl")
-    assert "`Task[Str]` in the return of `Host.tick`: a started task's handle stays in the method that started it" in msg
+    assert "`Task[Str]` in the return of `Host.tick`: a started task's handle does not cross a service boundary" in msg
     param = "service Host { fn take(t: Task[Str]) -> Bool }\n"
     msg = _refusal(param, "param.rvl")
     assert "`Task[Str]` in a parameter of `Host.take`" in msg
@@ -728,7 +1253,7 @@ component H requires w: Worker provides h: Host {
 }
 """
     msg = _refusal(record, "box.rvl")
-    assert "`Task[Str]` in the field `Box.t`: a started task's handle stays in the method that started it" in msg
+    assert "`Task[Str]` in the field `Box.t`: a started task's handle does not cross a service boundary" in msg
     variant = """
 type Out = Some2(Task[Str]) | None2
 service S { fn go() -> Int }
@@ -736,3 +1261,145 @@ component C provides s: S { provide s { fn go() { return 1 } } }
 """
     msg = _refusal(variant, "variant.rvl")
     assert "`Task[Str]` in the payload of `Out.Some2`" in msg
+
+
+# -- the host loop (py) -------------------------------------------------------
+
+
+def _green(src: str, name: str, tmp_path) -> str:
+    result = _run_emitted_lifecycle(src, name, tmp_path)
+    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+    assert result.stdout.count("PASS") == 1, result.stdout
+    return result.stdout
+
+
+def test_started_turns_run_at_once_while_the_component_serves_calls(tmp_path):
+    _green(_CONCURRENT, "concurrent.rvl", tmp_path)
+
+
+def test_cancel_on_a_running_a_cancelled_and_a_finished_task(tmp_path):
+    trace = _green(_CANCEL_STATES, "states.rvl", tmp_path)
+    assert trace.count("TRACE task child cancelled") == 1, trace
+
+
+def test_a_failed_task_leaves_the_component_and_the_others_running(tmp_path):
+    trace = _green(_FAILED, "failed.rvl", tmp_path)
+    assert "TRACE task explode failed: RuntimeError: boom x" in trace
+    assert "failed unread" not in trace
+
+
+def test_a_ticks_task_outlives_the_tick_and_the_timer(tmp_path):
+    trace = _green(_TIMER, "timer.rvl", tmp_path)
+    assert "cancelled" not in trace, trace
+
+
+def test_swapping_the_component_cancels_its_running_task(tmp_path):
+    trace = _green(_SWAP.replace("CLEANED", "1"), "swap.rvl", tmp_path)
+    assert "TRACE task child cancelled on unload" in trace
+
+
+def test_cancel_cleans_up_one_task_and_drops_the_threads_result(tmp_path):
+    _green(_CANCEL_CLEANUP.replace("CLEANED", "1"), "cleanup.rvl", tmp_path)
+
+
+def test_each_task_keeps_its_own_current_turn(tmp_path):
+    _green(_AMBIENT, "ambient.rvl", tmp_path)
+
+
+def test_three_thousand_tasks_from_one_activation(tmp_path):
+    trace = _green(_CHURN, "churn.rvl", tmp_path)
+    assert trace.count("TRACE task quick done") == 3000
+    assert "cancelled" not in trace
+
+
+class _FrameCtx:
+    """What `Frame.start` needs of a cordis context: `effect` hands back a
+    disposer that runs what the setup generator yielded."""
+
+    def effect(self, setup, label=None):
+        inverse = next(setup())
+        return lambda: inverse()
+
+
+def _runtime_module(monkeypatch):
+    pytest.importorskip("cordis", reason="cordis-py runtime not installed")
+    monkeypatch.syspath_prepend(str(ROOT / "backends" / "python"))
+    spec = importlib.util.spec_from_file_location(
+        "revl_runtime_3968", ROOT / "backends" / "python" / "runtime.py")
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, module)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_settled_tasks_leave_the_frame(monkeypatch):
+    runtime = _runtime_module(monkeypatch)
+
+    async def scenario():
+        frame = runtime.Frame(_FrameCtx(), "H")
+
+        async def ok():
+            return 1
+
+        async def bad():
+            raise RuntimeError("no")
+
+        async def forever():
+            await asyncio.Event().wait()
+
+        for _ in range(2000):
+            await frame.start(ok(), "ok")
+        unawaited = [frame.start(ok(), "ok") for _ in range(2000)]
+        cancelled = [frame.start(forever(), "forever") for _ in range(2000)]
+        for task in cancelled:
+            task.cancel()
+        unread = frame.start(bad(), "bad")
+        running = frame.start(forever(), "forever")
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert all(task.done() for task in unawaited)
+        # what stays: the running one, and the failure nobody has read
+        assert frame.tracked_tasks() == [unread, running]
+        assert unread.result() is not None
+        assert frame.tracked_tasks() == [running]
+        running.cancel()
+        for _ in range(3):
+            await asyncio.sleep(0)
+        assert frame.tracked_tasks() == []
+
+    asyncio.run(scenario())
+
+
+def test_an_abort_cancels_the_running_tasks_and_records_it(monkeypatch):
+    runtime = _runtime_module(monkeypatch)
+    trace: list = []
+    runtime.add_trace(trace.append)
+
+    async def scenario():
+        frame = runtime.Frame(_FrameCtx(), "H")
+
+        async def forever():
+            await asyncio.Event().wait()
+
+        task = frame.start(forever(), "forever")
+        await asyncio.sleep(0)
+        frame.abort()
+        pending = frame.drain()
+        if pending is not None:
+            await pending
+        assert task.done()
+        assert "task forever cancelled on unload" in trace
+
+    asyncio.run(scenario())
+
+
+def test_two_started_calls_of_one_method_run_side_by_side(tmp_path):
+    # py stops the cancelled turn at its await: nothing after it runs. The
+    # turn's own `effect ... undo` is the component's, so it stays.
+    _green(_SAME_METHOD.replace("WENT_ON", "0"), "same.rvl", tmp_path)
+
+
+def test_unload_cancels_the_tasks_before_it_drops_the_components_map(tmp_path):
+    trace = _green(_UNLOAD_ORDER, "order.rvl", tmp_path)
+    cancelled = trace.index("TRACE task child cancelled on unload")
+    assert cancelled < trace.index("TRACE map#1.drop"), trace

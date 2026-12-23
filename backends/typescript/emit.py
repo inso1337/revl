@@ -1292,6 +1292,8 @@ def _expr(node: object, ctx: "_Ctx") -> str:
     kinds require it and refuse clearly when it is absent (a tier limit is an
     explicit refusal, not a silent fall-through).
     """
+    if ctx.hoisted and id(node) in ctx.hoisted:
+        return ctx.hoisted[id(node)]
     if not isinstance(node, dict) or "kind" not in node:
         raise EmitError(f"malformed expression: {node!r}")
     # An implicit Int -> Float coercion site (docs/arithmetic.md): Int is a
@@ -1319,10 +1321,25 @@ def _expr(node: object, ctx: "_Ctx") -> str:
         # `_method_body_needs_frame` guarantees the frame exists.
         if ctx.comp_frame is None:
             raise EmitError("a `start` node outside a provide-method body is not lowerable")
+        call = node.get("inner")
         view = ctx.with_scope(scope)
-        view.start_node = node.get("inner")
-        inner = _expr(node.get("inner"), view)
-        return f"{ctx.comp_frame}.start({inner}, {_string(node.get('label'))})"
+        view.start_node = call
+        # The frame makes the call itself (a thunk), inside the task's own
+        # async context. An argument that awaits cannot sit in that thunk, so
+        # then every argument is evaluated by the body first, left to right,
+        # and handed in.
+        args = call.get("args") or []
+        rendered = [_expr(arg, view) for arg in args]
+        hoist = any("await " in text for text in rendered)
+        if hoist:
+            names = [f"$revl_a{index}" for index in range(len(args))]
+            view.hoisted = {id(arg): name for arg, name in zip(args, names)}
+        thunk = f"() => {_expr(call, view)}"
+        start = f"{ctx.comp_frame}.start({thunk}, {_string(node.get('label'))})"
+        if not hoist:
+            return start
+        params = ", ".join(f"{name}: any" for name in names)
+        return f"(({params}) => {start})({', '.join(rendered)})"
 
     # ---- kinds shared by both dialects (rendered identically) ----
     if kind == "lit":
@@ -3673,6 +3690,9 @@ class _Ctx:
         # arguments are the body's own and keep their seeds), so the started
         # call's Promise reaches `Frame.start` unsettled.
         self.start_node = None
+        # argument nodes a hoisting `start` already rendered, by `id` -> the
+        # parameter that stands for each
+        self.hoisted: dict = {}
         # issue #2904: does the body being rendered declare the `$revl_i64`
         # temp, so an Int `+ - *` or unary `-` may test its bound inline? True
         # only in a module fn or test body (`_emit_ts_functions`,
@@ -3714,6 +3734,7 @@ class _Ctx:
         view.in_async = self.in_async if in_async is None else in_async
         view.in_arrow = self.in_arrow if in_arrow is None else in_arrow
         view.start_node = self.start_node
+        view.hoisted = self.hoisted
         view.i64_tmp = self.i64_tmp if i64_tmp is None else i64_tmp
         view.case_names = self.case_names
         view._counter = self._counter

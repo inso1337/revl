@@ -728,10 +728,10 @@ Ownership and reporting, on both tiers:
 - the call is checked as the awaited call would be: the same `emit` marker,
   the same G4 emission reach of the method that starts it, the same
   approvals.
-- the handle stays in the method that started it: a service parameter or
+- the handle does not cross a service boundary: a service parameter or
   return, a record field, a variant payload or a `handoff` state naming
-  `Task[T]` is refused ("a started task's handle stays in the method that
-  started it"); pass the value read through `result()` instead.
+  `Task[T]` is refused ("a started task's handle does not cross a
+  service boundary"); pass the value read through `result()` instead.
 - the started expression is the call itself: a value computed from a call
   (`start w.long("a").length()`) is refused, since the body would await the
   call and the frame would receive a plain value.
@@ -739,11 +739,39 @@ Ownership and reporting, on both tiers:
   only, so a service, record or alias a document names `Task` keeps its own
   methods, its own well-formedness and its place in a signature.
 
-Tier note: python cancels the underlying coroutine (`asyncio` task
-cancellation reaches an awaited `Job.run`); a JavaScript Promise cannot be
-interrupted, so on ts `cancel()` settles the handle, calls the awaitable's
-own `cancel()` when it has one (a `Job.run` handle does) and drops whatever
-the call later settles to.
+Keeping a handle between calls. A later call of the same component can read a
+handle the component put in one of its own `Map`s (alone or in a `List`):
+`done()`, `result()` and `cancel()` work there, and the task stays owned by the
+activation that started it. Unload and a swapped-in replacement cancel it; the
+replacement starts with its own empty state. As with any method-body step,
+each `effect tasks.insert(..) undo ..` keeps a teardown entry until the
+component unloads. The task list itself releases a task once it has settled; a
+failure nobody has read is kept until it is read or the component unloads.
+
+Ambient context. A task starts with a copy of the starter's context as it is at
+`start` (python `contextvars`, ts `AsyncLocalStorage`). What either side sets
+afterwards is not seen by the other, nor by another task, including across an
+`await`. `asyncio.to_thread` carries the task's context into the thread, and
+nothing the thread sets comes back.
+
+What `cancel()` reaches. The handle settles as cancelled at once; `cancel()`
+does not wait for the call to clean up, and neither does an unload. In both
+tiers a thread or a child process the call is waiting on is not interrupted:
+it runs to its end and its result is dropped, so a caller that needs the
+process gone has to end it itself. The method's `effect .. undo` and
+`compensate` steps belong to the component's activation and are not run by
+`cancel()`.
+
+- python cancels the `asyncio` task: the host body's `finally` runs on a later
+  turn of the event loop and nothing after the cancelled `await` runs.
+- A JavaScript Promise cannot be interrupted. On ts `cancel()` calls the
+  awaitable's own `cancel()` when it has one (a `Job.run` handle does) and
+  drops what the call settles to, but the method keeps running: its `finally`
+  and every step after the `await`, emissions and state writes included, happen
+  when the host call returns.
+
+The `cause` of a failure is the host error's text, which on python starts with
+the exception type (`RuntimeError: boom`) and on ts is the message (`boom`).
 
 ## Versioning
 
