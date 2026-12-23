@@ -194,23 +194,21 @@ const WORDS: Record<string, string> = {
   NaN: ` ${NAN_LITERAL} `, Infinity: ' 1e9999 ', '-Infinity': ' -1e9999 ',
 }
 
-/** `text` with its words, those outside a string, replaced: one pass, no
- *  backtracking, so its time and stack do not depend on what the text holds. */
+/** `text` with each word outside a string replaced, in one pass. */
 function replaceWords(text: string): string {
-  const parts: string[] = []
-  let from = 0
+  let [json, from] = ['', 0]
   for (let i = 0; i < text.length; i++) {
     if (text[i] === '"') {
       for (i++; i < text.length && text[i] !== '"'; i++) if (text[i] === '\\') i++
     } else if (text[i] === 'N' || text[i] === 'I' || text[i] === '-') {
       const word = Object.keys(WORDS).find((w) => text.startsWith(w, i))
       if (!word) continue
-      parts.push(text.slice(from, i), WORDS[word])
+      json += text.slice(from, i) + WORDS[word]
       from = i + word.length
       i = from - 1
     }
   }
-  return parts.join('') + text.slice(from)
+  return json + text.slice(from)
 }
 
 /** JSON.parse that reads the non-finite words and keeps an integer literal past
@@ -315,8 +313,7 @@ function crossUntyped(v: unknown, types: Record<string, any>, out: Out, at: stri
   throw new SeamTypeError(`${at}a host value has no wire form`)
 }
 
-/** `true` writes the wire text; `'print'` the same text of a value that stays in
- *  this process, so a type with no wire form is no refusal; `false` reads. */
+/** `true` writes, `false` reads, `'print'` writes what need not cross (`Bytes` too). */
 type Out = boolean | 'print'
 
 const BUILT_IN = /^(Opt|Unit|Str|Bool|Int|Int32|Float|Bytes|List|Map|Result|Any|Value)$/
@@ -363,9 +360,8 @@ function cross(v: unknown, type: string | null | undefined, types: Record<string
         .map((k) => [k, Object.hasOwn(fields, k) ? go(o[k], substitute(fields[k], env), k)
           : go(o[k], null, 'an undeclared field')]), out)
     } catch (refused) {
-      // A document may declare a built-in's name, `type Unit = { a: Int }`. The
-      // compiler then takes a value of either, so what the declaration refuses
-      // may still be the built-in's own.
+      // Under a declared built-in name (`type Unit = { a: Int }`) the compiler
+      // takes a value of either, so this may still be the built-in's own.
       if (!BUILT_IN.test(head) || (head === 'Unit' && v != null)) throw refused
     }
   }

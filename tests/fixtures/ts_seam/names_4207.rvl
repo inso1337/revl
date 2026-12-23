@@ -13,6 +13,8 @@
 //=py,ts ops.list_own(3) => 3
 //=py,ts ops.result_own(3) => 3
 //=py,ts ops.value_own(3) => 3
+// What neither takes is refused, by the declaration's own text:
+//=py,ts ops.wrong(3) => ERROR the reply of s.wrong: a: expected Int
 type Unit = { a: Int }
 type Bytes = { b: Int }
 type Int32 = { c: Int }
@@ -23,10 +25,12 @@ type List[T] = { e: T }
 type Result[T, E] = { f: T }
 type Opt[T] = Just(T) | Nothing
 type Value = { g: Int }
+extern pure fn odd() -> Unit = @py { return {"a": "odd text"} } = @ts { return { a: "odd text" } as any }
 type Held = { g: Int }
 fn held(r: Held) -> Int { return r.g }
 fn plain(r: Int) -> Int { return r }
 service S {
+  fn wrong(k: Int) -> Unit
   fn unit(k: Int) -> Unit
   fn unit_in(r: Unit) -> Int
   fn bytes(k: Int) -> Bytes
@@ -55,6 +59,7 @@ service S {
   fn value_own_in(r: Value) -> Int
 }
 service Ops {
+  fn wrong(k: Int) -> Int
   fn unit(k: Int) -> Int
   fn bytes(k: Int) -> Int
   fn int32(k: Int) -> Int
@@ -70,6 +75,7 @@ service Ops {
   fn value_own(k: Int) -> Int
 }
 component P provides s: S { provide s {
+  fn wrong(k) { return odd() }
   fn unit(k) { return { a: k } }
   fn unit_in(r) { return r.a }
   fn bytes(k) { return { b: k } }
@@ -98,6 +104,7 @@ component P provides s: S { provide s {
   fn value_own_in(r) { return plain(r) }
 } }
 component C requires s: S provides ops: Ops { provide ops {
+  fn wrong(k) { let got = s.wrong(k) return k }
   fn unit(k) { return s.unit_in(s.unit(k)) }
   fn bytes(k) { return s.bytes_in(s.bytes(k)) }
   fn int32(k) { return s.int32_in(s.int32(k)) }
