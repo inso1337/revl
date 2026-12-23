@@ -534,7 +534,7 @@ pub fn fn_type_arrow_index(name: Str) -> Int {
 
 // `_ts_v3_list_type`: `T[]`, with a top-level union element parenthesised, since
 // `[]` binds tighter than `|` (issue #2297). `=>` is not a closing `>`.
-fn ts_list_type(elem: Str) -> Str {
+pub fn ts_list_type(elem: Str) -> Str {
   var depth = 0
   var i = 0
   let n = elem.length()
