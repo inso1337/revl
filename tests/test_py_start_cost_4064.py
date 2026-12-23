@@ -142,9 +142,9 @@ def test_each_public_name_is_its_home_modules_object_when_asked_first(name):
         print(json.dumps([
             first is home.{name}, first is revl.{name},
             first is star[{name!r}], first is pickle.loads(pickle.dumps(first)),
-            {name!r} in vars(revl), {name!r} in dir(revl)]))
+            {name!r} in dir(revl)]))
         """, ROOT / "src")
-    assert got == [True] * 6
+    assert got == [True] * 5
 
 
 def test_an_error_is_caught_through_every_spelling():
@@ -158,6 +158,19 @@ def test_an_error_is_caught_through_every_spelling():
                               isinstance(error, revl.RevlError)]))
         """, ROOT / "src")
     assert got == [True, True]
+
+
+def test_a_patch_of_the_home_module_does_not_outlive_itself():
+    """First use of the public name while its home module is patched."""
+    got = _run("""
+        from unittest import mock
+        import revl, revl.compiler
+        real = revl.compiler.compile_files
+        with mock.patch("revl.compiler.compile_files"):
+            revl.compile_files
+        print(json.dumps(revl.compile_files is real))
+        """, ROOT / "src")
+    assert got is True
 
 
 def test_racing_threads_get_one_object():

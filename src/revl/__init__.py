@@ -4,10 +4,16 @@ Importing the package does not import the compiler (issue #4064). A process
 that only runs emitted code reaches the package for a path
 (`revl._paths.python_backend_first`) or for one small module, and the parser,
 the checker and the lowering would cost it most of its start. So the public
-names below are loaded on first use, by the module `__getattr__` (PEP 562), and
-are ordinary attributes from then on: every spelling (`revl.compile_files`,
-`from revl import compile_files`, `import *`) gives the one object its home
-module defines.
+names below are answered by the module `__getattr__` (PEP 562), which imports
+their home module on first use: every spelling (`revl.compile_files`,
+`from revl import compile_files`, `import *`) gives the one object that module
+holds. Nothing is copied into this namespace, so a patch of the home module
+that is later undone leaves nothing behind here.
+
+Not supported: a first use of one of these names in a forked child or a signal
+handler that was entered while another first use was still loading its module.
+A process that needs that imports `revl.compiler` before it forks or installs
+the handler.
 """
 
 import sys as _sys
@@ -41,29 +47,39 @@ _SUBMODULES = frozenset({
     "typecheck", "ui_family", "why",
 })
 
-#: Not `importlib.import_module`: `python -X importtime` lists only a module
-#: that comes in through the import statement's own entry point.
+#: Under a name of its own, and not `importlib.import_module`, for two reasons.
+#: The affected-tests selector reads a call spelled `import_module(` or
+#: `__import__(` as able to run any backend file, which would grow the compile
+#: graph from 70 to 231 modules; the names loaded here are the closed set above,
+#: and `tests/test_py_start_cost_4064.py` pins that the graph holds them all. And
+#: `python -X importtime` lists only a module that comes in through the import
+#: statement's own entry point.
 _import = __import__
 
 
 def __getattr__(name: str):
-    if name in ("compile_files", "compile_source"):
-        from .compiler import compile_files, compile_source
-    elif name == "RevlError":
+    if name == "compile_files":
+        from .compiler import compile_files
+        return compile_files
+    if name == "compile_source":
+        from .compiler import compile_source
+        return compile_source
+    if name == "RevlError":
         from .errors import RevlError
-    elif name == "migrate_source":
+        return RevlError
+    if name == "migrate_source":
         from .fmt import migrate_source
-    elif name == "AdmissionProfile":
+        return migrate_source
+    if name == "AdmissionProfile":
         from .admit_profile import AdmissionProfile
-    elif name == "manifest_wire":
+        return AdmissionProfile
+    if name == "manifest_wire":
         from .manifest import manifest_wire
-    elif name in _SUBMODULES:
+        return manifest_wire
+    if name in _SUBMODULES:
         _import(f"{__name__}.{name}")
         return _sys.modules[f"{__name__}.{name}"]
-    else:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    # `setdefault`: threads racing here all answer with one binding.
-    return globals().setdefault(name, locals()[name])
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def __dir__() -> list:
