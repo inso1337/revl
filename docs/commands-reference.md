@@ -972,9 +972,12 @@ itself is never written, only its visibility and the host-reported size.
 
 Which modes run and which only report readiness:
 
-- `exact` runs (the live half of Slice 3b, `revl.replay_branch.replay_exact`).
-  A recorded branch is re-run with every model crossing answered from its
-  recorded `model-decision` record, and no model is called. Only a completion
+- `exact` runs through the Python executor `revl.replay_branch.replay_exact`
+  (the live half of Slice 3b); `revl replay --mode exact` on the command line
+  still reports readiness only, and reports `exact` plannable when every
+  decision carries a verified, retained completion. A recorded branch is
+  re-run with every model crossing answered from its recorded
+  `model-decision` record, and no model is called. Only a completion
   retained in VERIFIED sealed evidence is served, so the run needs the
   evidence key. Exact replay rests on the recorded response, never on
   re-sampling with the recorded seed or temperature. A crossing with no
