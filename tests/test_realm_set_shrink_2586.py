@@ -261,7 +261,6 @@ def test_trusted_profile_is_never_refused():
     candidate = {"components": [_comp("A", {}, "kv2"), _comp("B", {"kv": "r"})]}
     check_no_realm_removal(admitted, candidate, None)
 
-
 @needs_cordis
 def test_withdraw_then_readd_outside_the_realm_is_refused(
         loaded):  # noqa: F811
@@ -284,7 +283,6 @@ def test_withdraw_then_readd_outside_the_realm_is_refused(
     running = {c["name"] for c in server_mod.SESSION.ir["components"]}
     assert "TenantAApp" not in running, running
 
-
 def test_readded_name_is_compared_with_its_former_realm_set():
     """The check on its own: A is withdrawn from the admitted generation, and
     `former` holds the realm set it was last admitted with, so a candidate that
@@ -299,13 +297,11 @@ def test_readded_name_is_compared_with_its_former_realm_set():
     assert "`A`" in refused.value.message, refused.value.message
     assert 'realm("r")' in refused.value.message, refused.value.message
 
-
 def test_readded_name_in_its_former_realm_is_admitted():
     admitted = {"components": [_comp("B", {"kv": "r"})]}
     candidate = {"components": [_comp("A", {"kv": "r"}), _comp("B", {"kv": "r"})]}
     check_no_realm_removal(admitted, candidate, _untrusted(), None,
                            {"A": frozenset({"r"})})
-
 
 def test_former_realms_never_refuse_a_trusted_author():
     admitted = {"components": [_comp("B", {"kv": "r"})]}
