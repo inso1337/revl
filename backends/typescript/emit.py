@@ -288,7 +288,9 @@ def _ts_type(name: object, known_types: "frozenset[str]" = frozenset()) -> str:
     if generic:
         head, inner = generic.group(1), generic.group(2)
         if head == "List":
-            return f"{_ts_type(inner, known_types)}[]"
+            # A union element (`Opt`, `Result`) is parenthesised: `[]` binds
+            # tighter than `|` (issue #2297, the v3 path's `_ts_v3_list_type`).
+            return _ts_v3_list_type(_ts_type(inner, known_types))
         if head == "Opt":
             return f"{_ts_type(inner, known_types)} | undefined"
         if head == "Map":
