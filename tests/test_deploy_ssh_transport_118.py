@@ -408,3 +408,19 @@ def test_an_unreachable_remote_host_stays_unresolved(bundle, keyfile, tmp_path):
     assert result['participants']['proc/a']['outcome'] == deploy.UNRESOLVED
     assert result['residue']['clean'] is False
     assert deploy.read_decision(str(decision))[0] == deploy.FEDERATION_ABORTED
+
+
+def test_remote_abort_is_idempotent(bundle, keyfile):
+    """Re-sending ABORT to a host that already settled (a conductor that retries
+    after a partial unwind) settles clean again and applies nothing twice: the
+    runner keeps no state past its COMMIT exchange, so each ABORT is a fresh,
+    signed and challenge-bound statement of the same settlement."""
+    p = _participant(bundle, _transport(keyfile), identity='proc/a')
+    first = p.abort()
+    second = p.abort()
+    for report in (first, second):
+        assert report['ok'] is True
+        assert report['residue']['clean'] is True
+        assert report['receipt']['verdict'] == deploy.ABORTED
+        assert report['receipt']['phase'] == deploy.ABORT_PHASE
+    assert first['receipt']['nonce'] != second['receipt']['nonce']
