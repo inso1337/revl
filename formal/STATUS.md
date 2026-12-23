@@ -74,7 +74,7 @@ no oracle row is checked against the *paper*, not against `src/revl`.
 Three summary readings of that map:
 
 <!-- BEGIN GENERATED oracle-summary: regenerate with `python3 formal/scripts/oracle_summary.py --write` -->
-**The oracle reaches 23 of the 28 rows in the table above in full: G1, G2, G1, G1, G2, G3, G4, G5, G6, G7, G8, G9, G-MODEL-PLACE, G-COUNCIL-SPLIT, G-RETAIN, A1, A2, A5, A8, A9, R4, items 66/294/260 capability ceilings and item 260 emission cardinality.**
+**The oracle reaches 20 of the 25 rows in the table above in full: G1, G2, G3, G4, G5, G6, G7, G8, G9, G-MODEL-PLACE, G-COUNCIL-SPLIT, G-RETAIN, A1, A2, A5, A8, A9, R4, items 66/294/260 capability ceilings and item 260 emission cardinality.**
 
 G-SECRET / G-SECRET-FLOW and A6 carry a **partial** oracle row: the row's entry in the table says which half is decided on the corpus and which half is not.
 
