@@ -54,6 +54,4 @@ def test_an_argument_crosses_as_its_declared_type(name, consumer, probe, want):
     if ABSENT["go"] or ABSENT[consumer]:
         pytest.skip(f"go or the {consumer} runtime is not installed")
     answers, out = _answers(name, consumer)
-    # before #4200 ts sends a variant in its own form: refused by name, not misread
-    untagged = consumer == "ts" and "a variant without its $kind" in answers[probe]
-    assert untagged or answers[probe] == want, out
+    assert answers[probe] == want, out
