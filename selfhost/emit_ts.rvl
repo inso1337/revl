@@ -393,6 +393,15 @@ fn async_ops_of(req_map: Any, services: Any) -> List[Str] {
   return ops
 }
 
+// An extern parameter: `ident` plus `_STRICT_UNBINDABLE`, the two names strict
+// mode refuses as a binding (issue #4085).
+fn extern_param_ident(name: Str) -> Str {
+  var root = name
+  while (root.endsWith("_")) { root = root.slice(0, root.length() - 1) }
+  if (root == "eval" || root == "arguments") { return name.concat("_") }
+  return ident(name)
+}
+
 // `_ident(name, role, JS_GLOBAL_RESERVED)`: the ADT case FACTORY is a
 // module-level binding, so a case named `Promise` or `undefined` must not
 // replace the global every emitted body reads bare. Only the BINDING moves;
@@ -879,8 +888,8 @@ fn emit_externs(externs: List[Any], ui_externs: List[Str], module: Map[Str, Str]
     var parts = []
     var args = []
     for (p of value_list(value_field(ext, "params"))) {
-      parts = parts.push(`${ident(value_str(value_field(p, "name")))}: ${ts_type(value_str(value_field(p, "type")))}`)
-      args = args.push(ident(value_str(value_field(p, "name"))))
+      parts = parts.push(`${extern_param_ident(value_str(value_field(p, "name")))}: ${ts_type(value_str(value_field(p, "type")))}`)
+      args = args.push(extern_param_ident(value_str(value_field(p, "name"))))
     }
     let params = parts.join(", ")
     let arg_list = args.join(", ")
@@ -994,7 +1003,7 @@ fn emit_ts_types(types: Any) -> List[Str] {
       out = out.push(`export type ${nm} =`)
       var index = 0
       for (case of cases) {
-        let cname = ident(value_str(value_field(case, "name")))
+        let cname = value_str(value_field(case, "name"))
         let payload = value_field(case, "payload")
         var member = `{ kind: ${ts_json_dumps(cname)} }`
         if (!value_is_null(payload)) {
@@ -1007,7 +1016,7 @@ fn emit_ts_types(types: Any) -> List[Str] {
       }
       out = out.push("")
       for (case of cases) {
-        let cname = ident(value_str(value_field(case, "name")))
+        let cname = value_str(value_field(case, "name"))
         let fname = mangle_js_global(value_str(value_field(case, "name")))
         let payload = value_field(case, "payload")
         if (value_is_null(payload)) {
@@ -2150,7 +2159,7 @@ fn lifecycle_step(step: Any, services: Any, provided: Any, counter: Int, acx: AC
     var c = counter
     for (field of value_keys(cfg)) {
       let r = ts_expr(value_field(cfg, field), c, acx)
-      items = items.push(`${ident(field)}: ${r.text}`)
+      items = items.push(`${prop_key(field)}: ${r.text}`)
       c = r.counter
     }
     return { lines: [
@@ -2187,7 +2196,7 @@ fn lifecycle_step(step: Any, services: Any, provided: Any, counter: Int, acx: AC
     }
     var await_kw = ""
     if (value_bool(value_field(method, "async"))) { await_kw = "await " }
-    let call = `$revl_root.${ident(ts_host_key(key))}.${mname}(${args.join(", ")})`
+    let call = `$revl_root.${ts_host_key(key)}.${mname}(${args.join(", ")})`
     let bind = value_field(step, "bind")
     var line = `  ${await_kw}${call}`
     if (!value_is_null(bind)) { line = `  const ${local_ident(value_str(bind), acx.module)} = ${await_kw}${call}` }

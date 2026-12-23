@@ -289,7 +289,9 @@ pub fn is_js_reserved(name: Str) -> Bool {
     "debugger", "default", "delete", "do", "else", "enum", "export", "extends",
     "false", "finally", "for", "function", "if", "import", "in", "instanceof",
     "let", "new", "null", "return", "static", "super", "switch", "this", "throw",
-    "true", "try", "typeof", "var", "void", "while", "with", "yield"]
+    "true", "try", "typeof", "var", "void", "while", "with", "yield",
+    // reserved in strict mode code, which every ES module is (issue #4085)
+    "implements", "interface", "package", "private", "protected", "public"]
   for (w of words) {
     if (w == name) { return true }
   }
@@ -971,8 +973,8 @@ fn match_expr(node: Any, counter: Int, outer: ACx) -> Rendered {
       wildcard = `      return (${body})`
       has_wild = true
     } else {
-      let cs = ident(pattern)
-      lines = lines.push(`    case ${ts_json_dumps(cs)}:`)
+      // the tag is raw, as the construction site writes it (issue #4085)
+      lines = lines.push(`    case ${ts_json_dumps(pattern)}:`)
       let bind = value_str(value_field(arm, "bind"))
       if (bind != "") {
         let b = local_ident(bind, acx.module)
@@ -1547,8 +1549,9 @@ fn expr_inner(node: Any, counter: Int, acx: ACx) -> Rendered {
     if (list_contains(acx.routes, rkey)) {
       return { text: "_revl_route_".concat(ident(ts_host_key(rkey))), counter: counter }
     }
-    // Committed-view access: resolved through the fiber's snapshot (R3).
-    return { text: "ctx.".concat(ident(ts_host_key(rkey))), counter: counter }
+    // Committed-view access: resolved through the fiber's snapshot (R3). The
+    // key is raw, as `ctx.provide` registers it (issue #4085).
+    return { text: "ctx.".concat(ts_host_key(rkey)), counter: counter }
   }
   // ---- slice-3 expr kinds ----
   // `fn` (`_fn_call`): a call to a top-level `fn`/`extern`, the component

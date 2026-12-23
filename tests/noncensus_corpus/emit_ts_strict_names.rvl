@@ -1,0 +1,57 @@
+// issue #4085: the words reserved only in strict mode code. A binding is
+// renamed (`public` -> `public_`). A record field, a config field, a service
+// key and an ADT tag are property names or strings, so they stay as written.
+// Outside the census walk only to keep the census baseline still.
+type Pkg = { package: Int, public: Int }
+type Access = private(Int) | protected | Open
+
+service Reader { fn get(x: Int) -> Int }
+service Writer { fn put(x: Int) -> Int }
+
+extern pure fn strict_param(public: Int, eval: Int, arguments: Int) -> Int = @ts { return public_ + eval_ + arguments_ }
+
+fn interface(x: Int) -> Int = x + 1
+
+fn maybe(x: Int) -> Opt[Int] { return Some(x) }
+
+pub fn bindings(public: Int, xs: List[Int]) -> Int {
+  let private = public + 1
+  var protected = private
+  for (package of xs) { protected = protected + package }
+  let add = (implements: Int) => implements + 1
+  let some = match maybe(protected) { Some(interface) => interface, None => 0 }
+  return add(some)
+}
+
+pub fn fields(package: Int) -> Int {
+  let p: Pkg = { package: package, public: 10 }
+  let { public } = p
+  return p.package + public
+}
+
+pub fn calls(x: Int) -> Int = interface(strict_param(x, x, x))
+
+// the wildcard arm: a renamed label would fall through to it without a fault
+pub fn tag(x: Int) -> Int {
+  let a: Access = private(x)
+  return match a { private(v) => v, _ => 0 - 1 }
+}
+
+component Source provides public: Reader {
+  config { private: Int = 1 }
+  provide public { fn get(x) = x + config.private }
+}
+
+component Relay requires public: Reader provides package: Writer {
+  provide package { fn put(x) = public.get(x) }
+}
+
+lifecycle test "keys and config fields keep their names" {
+  load Source with { private: 5 }
+  load Relay
+  let r = call package.put(1)
+  assert r == 6
+  unload Relay
+  unload Source
+  assert no_residue
+}
