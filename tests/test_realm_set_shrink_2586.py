@@ -260,3 +260,26 @@ def test_trusted_profile_is_never_refused():
     admitted = {"components": [_comp("A", {"kv": "r"}), _comp("B", {"kv": "r"})]}
     candidate = {"components": [_comp("A", {}, "kv2"), _comp("B", {"kv": "r"})]}
     check_no_realm_removal(admitted, candidate, None)
+
+
+@needs_cordis
+def test_withdraw_then_readd_outside_the_realm_is_refused(
+        loaded):  # noqa: F811
+    """Issue case 2: one commit withdraws TenantAApp, the next adds a
+    component of the same name with no clause. The second candidate's admitted
+    generation holds no TenantAApp, so no pair is compared, yet the name was
+    placed in tenant_a when it was last admitted."""
+    withdrawn = _call("revl_change", {"edit": _edit(
+        loaded, {"anchor": APP, "replacement": ""})})
+    assert withdrawn["ok"] is True, withdrawn
+    committed = _call("revl_change", {"commit": True})
+    assert committed.get("swapped") is True, committed
+    anchor = "component TenantBApp requires kv: Kv {"
+    proposed = _call("revl_change", {"edit": _edit(
+        loaded, {"anchor": anchor,
+                 "replacement": SHARED_KV2 + APP_KV2 + anchor})})
+    _assert_shrink_refused(proposed, loaded, "TenantAApp", pointed=False)
+    committed = _call("revl_change", {"commit": True})
+    assert not committed.get("swapped"), committed
+    running = {c["name"] for c in server_mod.SESSION.ir["components"]}
+    assert "TenantAApp" not in running, running
