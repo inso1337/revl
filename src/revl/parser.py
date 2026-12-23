@@ -2405,6 +2405,9 @@ class TestDecl:
     body: list
     line: int
     lifecycle: bool = False
+    # issue #3449: `skip "reason"` / `skip when <expr> "reason"` after the
+    # name: `(condition expression or None, reason)`, or None for no skip.
+    skip: tuple | None = None
 
 
 @dataclass
@@ -8595,12 +8598,36 @@ class Parser:
             hint="state the claim on a top-level `fn` and call that from here "
                  "(docs/function-specs.md)")
 
+    def _test_skip_modifier(self):
+        """issue #3449: the optional `skip "reason"` or `skip when <pure Bool
+        expr> "reason"` after a test's head, where `{` would follow. `skip`
+        and `when` are contextual words, ordinary identifiers elsewhere.
+        Returns `(condition or None, reason)`, or None when absent."""
+        if not (self.peek().kind == "ident" and self.peek().value == "skip"):
+            return None
+        skip_line = self.next().line
+        cond = None
+        if self.peek().kind == "ident" and self.peek().value == "when":
+            self.next()
+            cond = self.pure_expr()
+        if self.peek().kind != "string":
+            raise self.err(
+                self.peek().line,
+                "a `skip` modifier needs a reason string",
+                hint='write `skip "reason"` or `skip when <Bool expr> "reason"` '
+                     "before the test body")
+        reason = self.next().value
+        if not reason:
+            raise self.err(skip_line, "a `skip` reason cannot be empty")
+        return (cond, reason)
+
     def test_decl(self, lifecycle: bool = False) -> TestDecl:
         line = self.expect("kw", "test").line
         tok = self.expect("string")
         name = tok.value
         if not name:
             raise self.err(tok.line, "a test name cannot be empty")
+        skip = self._test_skip_modifier()
         self.expect("{")
         body = []
         if not lifecycle:
@@ -8619,7 +8646,7 @@ class Parser:
             if not lifecycle:
                 self._plain_test_depth -= 1
         self.expect("}")
-        return TestDecl(name, body, line, lifecycle)
+        return TestDecl(name, body, line, lifecycle, skip)
 
     # -- v2.0 §7.1: lifecycle test bodies -----------------------------------
 

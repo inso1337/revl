@@ -381,6 +381,11 @@ def _render_report(results: list, report: str, function_specs: list | None = Non
     if report == "tap":
         lines = ["TAP version 13", f"1..{len(results)}"]
         for index, result in enumerate(results, 1):
+            if result["status"] == "skip":
+                # issue #3449: TAP's own directive for a skipped test
+                lines.append(f"ok {index} - {result['name']} "
+                             f"# SKIP {result.get('reason', '')}")
+                continue
             mark = "ok" if result["status"] == "pass" else "not ok"
             lines.append(f"{mark} {index} - {result['name']} "
                          f"# time={result['duration_ms']:.2f}ms")
@@ -391,6 +396,11 @@ def _render_report(results: list, report: str, function_specs: list | None = Non
         "failed": sum(1 for r in results if r["status"] == "fail"),
         "total": len(results),
     }
+    skipped = sum(1 for r in results if r["status"] == "skip")
+    if skipped:
+        # issue #3449: present only when a test was skipped, so a skip-free
+        # payload stays byte-identical
+        payload["skipped"] = skipped
     if collected is not None:
         payload["collected"] = collected
     if ran is not None:
@@ -524,6 +534,7 @@ def _run_py(ir: dict, verbose: bool, report: "str | None",
                 f"; {len(collected_tests(ir))} collected")
 
     failures = 0
+    skipped = 0  # issue #3449: tests a `skip` modifier skipped, never passes
     results = []  # per-test {"name", "status", "duration_ms"} for --report
     function_specs = []  # issue #2705: per-fn `ensures` outcomes for --report
     for name, test_fn in entries:
@@ -535,19 +546,30 @@ def _run_py(ir: dict, verbose: bool, report: "str | None",
             detail = str(error).strip() or "assertion failed"
             status = "fail"
         except Exception as error:  # noqa: BLE001 — the runner reports every failure
-            failures += 1
-            detail = f"{type(error).__name__}: {error}"
-            status = "fail"
+            if getattr(error, "_revl_skip", False):
+                # issue #3449: a `skip` modifier fired before the body ran
+                detail = str(error)
+                status = "skip"
+            else:
+                failures += 1
+                detail = f"{type(error).__name__}: {error}"
+                status = "fail"
         else:
             detail = None
             status = "pass"
         duration_ms = round((time.perf_counter() - started) * 1000, 3)
-        results.append({"name": name, "status": status, "duration_ms": duration_ms})
+        row = {"name": name, "status": status, "duration_ms": duration_ms}
+        if status == "skip":
+            row["reason"] = detail
+            skipped += 1
+        results.append(row)
         finished.append(name)
         if report is None:
             suffix = f" ({duration_ms:.2f}ms)" if verbose else ""
             if status == "pass":
                 print(f"PASS {name}{suffix}")
+            elif status == "skip":
+                print(f"SKIP {name}: {detail}{suffix}")
             else:
                 print(f"FAIL {name}: {detail}{suffix}")
 
@@ -629,8 +651,13 @@ def _run_py(ir: dict, verbose: bool, report: "str | None",
                              ran=ran_total))
     # issue #3508: the summary states how many tests were collected beside how
     # many ran, so a runner without `--report json` has the same liveness check
+    # issue #3449: a skipped test ran no body, so it is counted apart from
+    # the passes and never inside the "of N" total
+    ran_total -= skipped
     summary[0] = (f"{ran_total - failures} of {ran_total} test(s) passed"
                   if failures else _passed(ran_total))
+    if skipped:
+        summary[0] += f", {skipped} skipped"
     summary.append(f"{len(collected_tests(ir))} collected")
     if failures:
         return ("fail", "; ".join(summary))

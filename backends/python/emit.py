@@ -6493,16 +6493,34 @@ def _emit_tests(tests: list, uses_tasks: bool = False) -> "_Lines":
     out.add(0)
     if any(test.get("lifecycle") for test in tests):
         out.extend(_emit_lifecycle_harness(uses_tasks))
+    if any(test.get("skip") for test in tests):
+        # issue #3449: the sentinel a skipped test raises before its body; the
+        # runner recognises it by its `_revl_skip` marker. Emitted only when a
+        # test is skipped, so a skip-free document is byte-identical.
+        out.add(0, "class _RevlSkip(Exception):")
+        out.add(1, "_revl_skip = True")
+        out.add(0)
     for index, test in enumerate(tests):
         fn_name = f"test_{index}"
+        skip = test.get("skip")
+        body_name = f"{fn_name}_body" if skip else fn_name
         if test.get("lifecycle"):
-            out.extend(_emit_lifecycle_test(test, fn_name))
-            out.add(0, f"REVL_TESTS.append(({test['name']!r}, {fn_name}))")
+            out.extend(_emit_lifecycle_test(test, body_name))
+        else:
+            out.add(0, f"def {body_name}():")
+            _fn_block(test.get("body"), out, 1)
             out.add(0)
-            continue
-        out.add(0, f"def {fn_name}():")
-        _fn_block(test.get("body"), out, 1)
-        out.add(0)
+        if skip:
+            # the skip is decided before the body (and before a lifecycle
+            # test creates its context), so a skipped body never runs
+            out.add(0, f"def {fn_name}():")
+            if "when" in skip:
+                out.add(1, f"if {_expr(skip['when'])}:")
+                out.add(2, f"raise _RevlSkip({skip['reason']!r})")
+            else:
+                out.add(1, f"raise _RevlSkip({skip['reason']!r})")
+            out.add(1, f"{body_name}()")
+            out.add(0)
         out.add(0, f"REVL_TESTS.append(({test['name']!r}, {fn_name}))")
         out.add(0)
     return out

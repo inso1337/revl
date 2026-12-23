@@ -6963,11 +6963,16 @@ def _lower_tests(program: Program, filename: str, types: dict,
             # recorded and the next test is still lowered.
             lifecycle_body = _recover(errors, _lower_lifecycle_body, decl, program,
                                       services or {}, decl_file, callables, types)
-            tests.append({
+            unit = {
                 "name": decl.name,
                 "lifecycle": True,
                 "body": [] if lifecycle_body is _REFUSED else lifecycle_body,
-            })
+            }
+            # issue #3449: a lifecycle test takes the same `skip` modifier
+            skip = _recover(errors, _lower_test_skip, decl, callables, decl_file, types)
+            if skip is not _REFUSED and skip is not None:
+                unit["skip"] = skip
+            tests.append(unit)
             continue
         scope: dict[str, bool] = {}
         type_env: dict[str, str] = {}
@@ -6975,8 +6980,30 @@ def _lower_tests(program: Program, filename: str, types: dict,
         if _recover(errors, check_list_index_bounds, decl.body, decl_file) is not _REFUSED:
             _lower_pure_body(decl.body, scope, callables, {}, body, decl_file,
                              type_env, types, errors=errors)
-        tests.append({"name": decl.name, "body": body})
+        unit = {"name": decl.name, "body": body}
+        skip = _recover(errors, _lower_test_skip, decl, callables, decl_file, types)
+        if skip is not _REFUSED and skip is not None:
+            unit["skip"] = skip
+        tests.append(unit)
     return tests
+
+
+def _lower_test_skip(decl, callables: set, filename: str, types: dict):
+    """issue #3449: a test's `skip "reason"` / `skip when <expr> "reason"`
+    modifier as the unit's `skip` member: `{"reason": str}` plus `"when"`, the
+    lowered pure `Bool` condition, when the skip is conditional. The condition
+    is checked in a fresh scope: it is evaluated before the body runs, so no
+    body binding is in scope for it."""
+    if getattr(decl, "skip", None) is None:
+        return None
+    cond, reason = decl.skip
+    skip: dict = {"reason": reason}
+    if cond is not None:
+        type_env: dict[str, str] = {}
+        _bool_cond(cond, type_env, types, filename, "skip when")
+        skip["when"] = _lower_pure_expr(cond, {}, callables, {}, filename,
+                                        type_env, types)
+    return skip
 
 
 # ---------------------------------------------------------------- prop tests
