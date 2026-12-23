@@ -34,16 +34,13 @@ _REQUIRE = os.environ.get("REVL_REQUIRE_WASMTIME", "").strip().lower() not in (
 
 _MAGIC = b"\0asm\x01\0\0\0"
 
-
 def _section(section_id: int, payload: bytes) -> bytes:
     assert len(payload) < 0x80
     return bytes((section_id, len(payload))) + payload
 
-
 def _memory(flags: int, minimum: int, maximum: int | None) -> bytes:
     limits = bytes((flags, minimum)) + (b"" if maximum is None else bytes((maximum,)))
     return _section(5, b"\x01" + limits)
-
 
 def _module(max_pages: int | None = 2, *, flags: int | None = None,
             imports: bytes = b"", table: bytes = b"") -> bytes:
@@ -62,12 +59,10 @@ def _module(max_pages: int | None = 2, *, flags: int | None = None,
     return (_MAGIC + types + imports + funcs + table
             + _memory(flags, 1, max_pages) + exports + code)
 
-
 def _pin(data: bytes, pages: int = 2) -> KernelPin:
     return KernelPin(path="score.wasm",
                      sha256=hashlib.sha256(data).hexdigest(),
                      memory_max_bytes=pages * WASM_PAGE_BYTES)
-
 
 def _refusal(data: bytes, pin: KernelPin) -> KernelRefused:
     with pytest.raises(KernelRefused) as caught:
@@ -75,12 +70,10 @@ def _refusal(data: bytes, pin: KernelPin) -> KernelRefused:
     assert caught.value.reason in REFUSAL_REASONS
     return caught.value
 
-
 def test_a_kernel_matching_its_pin_loads():
     data = _module()
     kernel = load_kernel(data, _pin(data))
     assert kernel.data == data
-
 
 def test_bytes_that_differ_from_the_pin_are_refused():
     reviewed = _module()
@@ -90,13 +83,11 @@ def test_bytes_that_differ_from_the_pin_are_refused():
     assert refusal.reason == "hash"
     assert hashlib.sha256(bytes(tampered)).hexdigest() in str(refusal)
 
-
 def test_the_hash_is_checked_before_anything_is_parsed():
     """Bytes that are not even wasm are refused as a hash mismatch, so the
     structure of an unreviewed artifact is never read."""
     pin = _pin(_module())
     assert _refusal(b"not wasm at all", pin).reason == "hash"
-
 
 @pytest.mark.parametrize("module, field, desc", [
     (b"wasi_snapshot_preview1", b"fd_write", b"\x00\x00"),   # a function
@@ -111,42 +102,34 @@ def test_a_kernel_that_declares_any_import_is_refused(module, field, desc):
     assert refusal.reason == "import"
     assert module.decode() in str(refusal)
 
-
 def test_an_empty_import_section_is_not_an_import():
     data = _module(imports=_section(2, b"\x00"))
     load_kernel(data, _pin(data))
-
 
 def test_a_memory_without_a_maximum_is_refused():
     data = _module(max_pages=None)
     assert _refusal(data, _pin(data)).reason == "memory-unbounded"
 
-
 def test_a_memory_maximum_over_the_pinned_ceiling_is_refused():
     data = _module(max_pages=3)
     assert _refusal(data, _pin(data, pages=2)).reason == "memory-over"
-
 
 @pytest.mark.parametrize("flags", [0x03, 0x05])  # shared, 64-bit
 def test_a_shared_or_64_bit_memory_is_refused(flags):
     data = _module(flags=flags)
     assert _refusal(data, _pin(data)).reason == "memory-shape"
 
-
 def test_a_table_without_a_maximum_is_refused():
     data = _module(table=_section(4, b"\x01\x70\x00\x01"))
     assert _refusal(data, _pin(data)).reason == "table-unbounded"
-
 
 def test_a_bounded_table_loads():
     data = _module(table=_section(4, b"\x01\x70\x01\x01\x01"))
     load_kernel(data, _pin(data))
 
-
 def test_a_truncated_module_is_refused_as_format():
     data = _module()[:-3]
     assert _refusal(data, _pin(data)).reason == "format"
-
 
 @pytest.mark.parametrize("bad", [
     {"sha256": "ABC"},
@@ -159,7 +142,6 @@ def test_a_malformed_pin_is_refused(bad):
     with pytest.raises(ValueError):
         KernelPin(**fields)
 
-
 def _wasmtime():
     try:
         import wasmtime  # noqa: PLC0415
@@ -168,7 +150,6 @@ def _wasmtime():
             pytest.fail("wasmtime is not installed and REVL_REQUIRE_WASMTIME is set")
         pytest.skip("wasmtime Python package not installed")
     return wasmtime
-
 
 def test_an_allocation_past_the_memory_maximum_faults_and_does_not_grow():
     wasmtime = _wasmtime()
@@ -183,7 +164,6 @@ def test_an_allocation_past_the_memory_maximum_faults_and_does_not_grow():
     with pytest.raises(wasmtime.Trap):
         poke(store, 2 * WASM_PAGE_BYTES)           # past it: faults
     assert grow(store, 0) == 2                     # still two pages
-
 
 def test_the_store_enforces_the_pinned_ceiling_on_its_own():
     """Defence in depth: even a module whose declared maximum is above the pin

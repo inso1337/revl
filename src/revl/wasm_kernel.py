@@ -52,7 +52,6 @@ REFUSAL_REASONS = (
     'table-unbounded',    # a table declares no maximum
 )
 
-
 class KernelRefused(RevlError):
     '''A kernel artifact was refused at load; `reason` is one of
     REFUSAL_REASONS, so a caller can tell a tampered artifact from one that
@@ -62,7 +61,6 @@ class KernelRefused(RevlError):
                  hint: Optional[str] = None) -> None:
         super().__init__('<kernel>', 0, message, hint=hint)
         self.reason = reason
-
 
 @dataclass(frozen=True)
 class KernelPin:
@@ -86,14 +84,12 @@ class KernelPin:
                 f'a kernel memory maximum is a positive whole number of '
                 f'64 KiB wasm pages, got {self.memory_max_bytes!r}')
 
-
 @dataclass(frozen=True)
 class Kernel:
     '''A kernel that passed every load check; only this is ever run.'''
 
     pin: KernelPin
     data: bytes
-
 
 def _uleb(data: bytes, pos: int, end: int) -> tuple[int, int]:
     value = shift = 0
@@ -110,13 +106,11 @@ def _uleb(data: bytes, pos: int, end: int) -> tuple[int, int]:
             raise KernelRefused(
                 'format', 'the kernel module has an over-long integer')
 
-
 def _name(data: bytes, pos: int, end: int) -> tuple[str, int]:
     length, pos = _uleb(data, pos, end)
     if pos + length > end:
         raise KernelRefused('format', 'the kernel module is truncated')
     return data[pos:pos + length].decode('utf-8', 'replace'), pos + length
-
 
 def _limits(data: bytes, pos: int, end: int) -> tuple[int, Optional[int], int]:
     flags, pos = _uleb(data, pos, end)
@@ -125,7 +119,6 @@ def _limits(data: bytes, pos: int, end: int) -> tuple[int, Optional[int], int]:
     if flags & 0x01:
         maximum, pos = _uleb(data, pos, end)
     return flags, maximum, pos
-
 
 def _check_imports(data: bytes, pos: int, end: int, pin: KernelPin) -> None:
     count, pos = _uleb(data, pos, end)
@@ -140,7 +133,6 @@ def _check_imports(data: bytes, pos: int, end: int, pin: KernelPin) -> None:
         f'section',
         hint='a kernel can reach nothing outside its own module: no effect, '
              'secret, network, clock or loader (docs/design/kernel-class.md)')
-
 
 def _check_tables(data: bytes, pos: int, end: int, pin: KernelPin) -> None:
     count, pos = _uleb(data, pos, end)
@@ -163,7 +155,6 @@ def _check_tables(data: bytes, pos: int, end: int, pin: KernelPin) -> None:
                 f'kernel {pin.path!r} declares table {index} with no maximum; '
                 f'every table of a kernel must be bounded')
 
-
 def _check_memories(data: bytes, pos: int, end: int, pin: KernelPin) -> None:
     count, pos = _uleb(data, pos, end)
     for index in range(count):
@@ -185,7 +176,6 @@ def _check_memories(data: bytes, pos: int, end: int, pin: KernelPin) -> None:
                 f'kernel {pin.path!r} declares memory {index} with a maximum '
                 f'of {maximum} page(s) ({maximum * WASM_PAGE_BYTES} bytes), '
                 f'over the pinned ceiling of {pin.memory_max_bytes} bytes')
-
 
 def load_kernel(data: bytes, pin: KernelPin) -> Kernel:
     '''Check `data` against `pin` and the kernel profile, or refuse it.
@@ -218,7 +208,6 @@ def load_kernel(data: bytes, pin: KernelPin) -> Kernel:
             _check_memories(data, start, end, pin)
         pos = end
     return Kernel(pin=pin, data=data)
-
 
 def instantiate_kernel(kernel: Kernel, *, fuel: int = DEFAULT_KERNEL_FUEL):
     '''Instantiate a loaded kernel under wasmtime, returning (store, instance).
