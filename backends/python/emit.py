@@ -3399,7 +3399,12 @@ class _ComponentEmitter:
                 out.add(indent, "else:")
                 _emit_block(out, indent + 1, step.get("else"), arm)
         elif kind == "assert":
-            out.add(indent, f"assert {self._expr(step.get('expr'), where)}")
+            # `assert cond, msg`: Python evaluates the message operand only on
+            # failure, so the author's `Str` is never computed on a passing check
+            message = step.get("message")
+            suffix = (f", 'assertion failed\\n  message: ' + ({self._expr(message, where)})"
+                      if message is not None else "")
+            out.add(indent, f"assert {self._expr(step.get('expr'), where)}{suffix}")
         else:
             raise EmitError(f"{where}: unknown setup step {kind!r}")
 
@@ -6101,14 +6106,26 @@ def _emit_assert(node: dict, out: "_Lines", indent: int, prefix: str = "") -> No
         # the shown text is a repr, never an f-string, so quotes and braces in
         # the rendered source cannot break out of the literal
         source = node.get("source") or f"{left} {op} {right}"
-        shown = repr(prefix + _assert_head(node, source))
+        shown = repr(prefix + _assert_head(node, source)) + _assert_message_suffix(node)
         out.add(indent, f"assert _revl_lhs {op} _revl_rhs, {shown}"
                         " + '\\n  left  = ' + repr(_revl_lhs)"
                         " + '\\n  right = ' + repr(_revl_rhs)")
         return
     rendered = _expr(expr)
     shown = repr(prefix + _assert_head(node, node.get("source") or rendered))
-    out.add(indent, f"assert {rendered}, {shown}")
+    out.add(indent, f"assert {rendered}, {shown}{_assert_message_suffix(node)}")
+
+
+def _assert_message_suffix(node: dict) -> str:
+    """`assert cond, msg`: the Python text appending the author's message to
+    the failure text, or empty when the step has none. It sits in the
+    `assert`'s message operand, which Python evaluates only when the
+    condition is false, so the message is never computed on a passing check.
+    """
+    message = node.get("message")
+    if message is None:
+        return ""
+    return f" + '\\n  message: ' + ({_expr(message)})"
 
 
 def _is_cache_pure(decl: dict) -> bool:

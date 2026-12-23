@@ -2321,6 +2321,10 @@ class AssertStmt:
     #: (issue #3513): the failure names the operand that was false beside the
     #: whole chain. Empty otherwise.
     operands: list = field(default_factory=list)
+    #: The optional second operand of `assert cond, msg`: a `Str` expression
+    #: evaluated only when the condition is false and printed with the
+    #: failure. None when the statement has no message.
+    message: object = None
 
 
 @dataclass
@@ -8726,10 +8730,12 @@ class Parser:
             # binding scope is known, and reported as an unknown assertion
             start = self.pos
             expr = self.pure_expr()
+            end = self.pos
             return AssertStmt(expr, tok.line,
-                              _span_text(self._source, self.toks, start, self.pos),
+                              _span_text(self._source, self.toks, start, end),
                               _and_operand_spans(expr, self._source, self.toks,
-                                                 start, self.pos))
+                                                 start, end),
+                              self._assert_message())
         if tok.kind == "ident" and tok.value == "swap":
             # `swap C -> C2` cannot exist: G2 forbids two components in one
             # document from providing the same key, so a replacement provider
@@ -9068,10 +9074,12 @@ class Parser:
             self.next()
             start = self.pos
             expr = self.pure_expr()
+            end = self.pos
             return AssertStmt(expr, tok.line,
-                              _span_text(self._source, self.toks, start, self.pos),
+                              _span_text(self._source, self.toks, start, end),
                               _and_operand_spans(expr, self._source, self.toks,
-                                                 start, self.pos))
+                                                 start, end),
+                              self._assert_message())
         if tok.kind == "kw" and tok.value in ("break", "continue"):
             return self._loop_control_stmt(tok)
         if tok.kind == "ident" and self._assign_ahead():
@@ -9084,6 +9092,15 @@ class Parser:
                 self.next()
             return AssignStmt(tok.value, self.pure_expr(), tok.line, op)
         return ExprStmt(self.pure_expr(), tok.line)
+
+    def _assert_message(self):
+        """The optional `, msg` after an asserted condition: a `Str`
+        expression evaluated only when the condition is false and printed
+        with the failure. None when no comma follows the condition."""
+        if self.at(","):
+            self.next()
+            return self.pure_expr()
+        return None
 
     def _loop_control_stmt(self, tok):
         """`break` / `continue` — bare loop control (item 379). Valid only

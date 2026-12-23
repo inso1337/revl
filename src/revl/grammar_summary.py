@@ -245,7 +245,7 @@ proptest  := 'prop' 'test' STRING '(' (IDENT ':' type)* ')' '{' stmt* '}'   -- d
 lcstmt    := 'load' IDENT ['with' '{' (IDENT ':' expr)* '}']
              | 'unload' IDENT
              | ['let' IDENT '='] 'call' IDENT '.' IDENT '(' expr* ')'
-             | 'assert' ('no_residue' | expr)
+             | 'assert' ('no_residue' | expr [',' expr])
 faulttest := 'fault' 'test' STRING 'for' IDENT ['with' '{' (IDENT ':' literal)* '}']
              '{' ('fail' 'at' ('step' INT | 'effect' (IDENT|STRING))
                   | 'assert' ('failed'|'no' 'residue'|'no' 'emissions'
