@@ -21,6 +21,8 @@ from pathlib import Path
 
 import pytest
 
+import revl
+from _load_by_path import load_by_path
 from revl import compile_source
 from revl._paths import python_backend_emitter
 
@@ -187,3 +189,12 @@ def test_the_submodules_import_revl_used_to_leave_still_resolve():
                           hasattr(revl, "mcp"), hasattr(revl, "no_such_name")]))
         """, ROOT / "src")
     assert got == [34, [], False, False]
+
+
+def test_the_lazy_submodules_are_on_the_static_compile_graph():
+    """The affected-tests selector reads import statements, and the package
+    loads these by name. One missing from the graph would be a change that runs
+    during a compile and selects too few tests."""
+    selector = load_by_path("revl_affected_tests_4064",
+                            ROOT / "tools" / "affected_tests.py")
+    assert sorted(revl._SUBMODULES - selector.compile_reachable(ROOT)) == []
