@@ -194,9 +194,9 @@ function ownSet(rec: Record<string, unknown>, k: string, v: unknown): void {
   })
 }
 
-/** Bigints in an outbound argument, and nothing else. The request path does
- *  not run the ADT codec below — changing that is a cross-language decision,
- *  not this tier's — so this only replaces a guaranteed throw. */
+/** Bigints in an outbound value, and nothing else: the shape crosses as it is.
+ *  `encodeAs` uses it where no declared type says that a `{ kind, value }`
+ *  object is a variant (an undeclared shape, the opaque host `Value`). */
 function encodeBigInts(v: unknown): unknown {
   if (typeof v === 'bigint') return bigintToWire(v)
   if (Array.isArray(v)) return v.map(encodeBigInts)
@@ -374,6 +374,46 @@ export function decodeAs(v: unknown, type: string | null | undefined,
   return decodeValue(v)
 }
 
+/** An outbound argument encoded as `type` declares, the inverse of `decodeAs`
+ *  (issue #4200). A variant and a `Result` cross as `{ $kind, $value? }`, the
+ *  documented wire form (docs/interop-bridge.md, "Canonical value encoding").
+ *  The declared type decides, not the object's shape: a record whose fields are
+ *  `kind` and `value` looks exactly like this tier's native variant, and it
+ *  crosses as the record it is. Anything the types do not model only has its
+ *  bigints converted. */
+export function encodeAs(v: unknown, type: string | null | undefined,
+  types: Record<string, any> = {}): unknown {
+  if (type == null) return encodeBigInts(v)
+  const { head, args } = typeHead(type)
+  if (head === 'Opt') return v === null || v === undefined ? null : encodeAs(v, args[0], types)
+  if (head === 'List' && Array.isArray(v)) return v.map((x) => encodeAs(x, args[0], types))
+  if (!v || typeof v !== 'object' || Array.isArray(v) || v instanceof Map) return encodeBigInts(v)
+  const o = v as Record<string, unknown>
+  const tag = (payload: string | null | undefined): unknown => {
+    const out: Record<string, unknown> = { $kind: o.kind }
+    if ('value' in o) out.$value = encodeAs(o.value, payload, types)
+    return out
+  }
+  if (head === 'Result' && isNativeAdt(o)) return tag(o.kind === 'Ok' ? args[0] : args[1])
+  const decl = Object.hasOwn(types, head) ? types[head] : null
+  if (!decl || typeof decl !== 'object') return encodeBigInts(v)
+  const env: Record<string, string> = {}
+  ;(decl.params ?? []).forEach((p: string, i: number) => { if (args[i]) ownSet(env, p, args[i]) })
+  if (decl.kind === 'variant' && isNativeAdt(o)) {
+    const arm = (decl.cases ?? []).find((c: any) => c && c.name === o.kind)
+    return tag(arm?.payload != null ? substitute(arm.payload, env) : null)
+  }
+  if (decl.kind === 'record') {
+    const fields = (decl.fields ?? {}) as Record<string, string>
+    const rec: Record<string, unknown> = {}
+    for (const k of Object.keys(o)) {
+      ownSet(rec, k, encodeAs(o[k], Object.hasOwn(fields, k) ? substitute(fields[k], env) : null, types))
+    }
+    return rec
+  }
+  return encodeBigInts(v)
+}
+
 /** The declared signature of `key.method`, when the spec carried one. */
 export function signatureOf(typing: SeamTyping | null | undefined, key: string,
   method: string): SeamSignature | null {
@@ -493,7 +533,10 @@ function seamCall(
   typing: SeamTyping | null = null,
 ): unknown {
   const envelope = correlationFor(correlation, key, method)
-  const body: Record<string, unknown> = { key, method, args: args.map(encodeBigInts) }
+  const sig = signatureOf(typing, key, method)
+  const body: Record<string, unknown> = {
+    key, method, args: args.map((a, i) => encodeAs(a, sig?.params[i], typing?.types)),
+  }
   // Absent a correlation the request line is byte-identical to the pre-118
   // wire, so an unguarded seam is untouched by this.
   if (envelope) body.correlation = envelope
@@ -528,7 +571,6 @@ function seamCall(
   // logs the thrown error. Same `seamFailure`, same two markers, so a consumer
   // cannot tell which side redacted, and does not need to.
   if (!reply.ok) throw new Error(seamFailure(reply.error, args))
-  const sig = signatureOf(typing, key, method)
   return sig ? decodeAs(reply.value, sig.returns, typing?.types) : decodeValue(reply.value)
 }
 
