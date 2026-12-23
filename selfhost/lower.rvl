@@ -30197,8 +30197,7 @@ fn cir_field(f: FieldN, sc: List[Bind], hostSc: List[Str], cx: CCtx) -> IrRes {
   // (`_field_is_opt`). Gated exactly as the reference gates it: `sized_length`
   // is the `if` and this is the `elif`, and a receiver whose type the scope
   // cannot answer carries neither.
-  let opt = !sized
-    && parse_head(infer_field(infer(f.target, tty), f.name, tty)) == "Opt"
+  let opt = !sized && field_decl_opt(infer(f.target, tty), f.name, tty)
   return mk_irres(true, "{\"kind\": \"field\", \"target\": ".concat(t.js)
     .concat(", \"name\": ").concat(jstr(f.name))
     .concat(sized ? ", \"sized_length\": true" : "")
@@ -32429,7 +32428,41 @@ fn infer_field(t: Str, name: Str, env: List[Bind]) -> Str {
     if (h == "Str" || h == "Bytes" || h == "List") { return "Int" }
   }
   let structural = struct_field(t, name)
-  return structural != "" ? structural : tenv_get(env, "field ".concat(t).concat(".").concat(name))
+  if (structural != "") { return structural }
+  let nominal = tenv_get(env, "field ".concat(t).concat(".").concat(name))
+  return nominal != "" ? nominal : infer_applied_field(t, name, env)
+}
+
+// Issue #4060: a field of an APPLIED generic record (`Box[Int]`) reads at the
+// instantiation, `nominal_record_fields(t)[name]`. One field at a time, so a
+// function-typed sibling (which `grec_shape` cannot render) hides nothing.
+// "" for any other type, a wrong arity or an undeclared field.
+fn infer_applied_field(t: Str, name: Str, env: List[Bind]) -> Str {
+  if (!tk_generic_record(t, env)) { return "" }
+  let nm = parse_head(t)
+  let ft = tenv_get(env, "gfld ".concat(nm).concat(".").concat(name))
+  let pr = tenv_get(env, "gpar ".concat(nm))
+  if (ft == "" || pr == "") { return "" }
+  let ps = pr.split(",")
+  let args = tkp_args(t)
+  if (args.length() != ps.length()) { return "" }
+  var sub: List[Bind] = []
+  var i = 0
+  while (i < ps.length()) {
+    sub = sub.push({ name: ps[i], ty: args[i] })
+    i += 1
+  }
+  return tk_subst(ft, sub)
+}
+
+// `_field_is_opt`: whether the field is DECLARED `Opt[...]`. The reference
+// reads the record by its head, so an applied generic answers the declared
+// spelling (`Opt[T]`), never the substituted one (`T` read at `Opt[Int]`).
+fn field_decl_opt(t: Str, name: Str, env: List[Bind]) -> Bool {
+  let declared = tk_generic_record(t, env)
+    ? tenv_get(env, "gfld ".concat(parse_head(t)).concat(".").concat(name))
+    : infer_field(t, name, env)
+  return parse_head(declared) == "Opt"
 }
 
 fn infer_index(t: Str) -> Str {
@@ -33371,7 +33404,7 @@ fn lir_field(f: FieldN, env: List[Bind], al: Map[Str, Str]) -> Str {
       return "{\"kind\":\"len\",\"target\":".concat(lir_expr(f.target, env, al)).concat("}")
     }
   }
-  let opt = parse_head(infer_field(infer(f.target, env), f.name, env)) == "Opt"
+  let opt = field_decl_opt(infer(f.target, env), f.name, env)
   return "{\"kind\":\"field\",\"target\":".concat(lir_expr(f.target, env, al))
     .concat(",\"name\":").concat(jstr(f.name)).concat(opt ? ",\"opt\":true" : "").concat("}")
 }

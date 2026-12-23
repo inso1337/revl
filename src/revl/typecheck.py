@@ -2687,7 +2687,9 @@ def _infer_ast(expr, tenv: dict, types: dict, filename: str | None = None) -> st
                                 f"`{render_type(target)}` has no field `{expr.name}` "
                                 f"(fields: {', '.join(sorted(fields)) or 'none'})")
             return fields.get(expr.name)
-        return None
+        # issue #4060: the table is keyed by head, so an applied generic
+        # (`Box[Int]`) misses above; its field reads at the instantiation.
+        return (nominal_record_fields(target, types) or {}).get(expr.name)
     if isinstance(expr, (ExprOptField, ExprOptCall)):
         # `a?.b` short-circuits on absence, so it *requires* an optional on the
         # left and always yields an optional on the right. On a non-optional it
@@ -4359,7 +4361,8 @@ def _infer_ir(node, tenv: dict, types: dict, services: dict,
                                 f"`{render_type(target)}` has no field `{name}` "
                                 f"(fields: {', '.join(sorted(fields)) or 'none'})")
             return fields.get(name)
-        return None
+        # issue #4060: an applied generic, the `infer_ast` twin
+        return (nominal_record_fields(target, types) or {}).get(name)
     if kind in ("optfield", "optcall"):
         # item 405: the provide-method (stratum 3) twin of `infer_ast`'s
         # `ExprOptField`/`ExprOptCall`. `a?.b` short-circuits on absence, so it
