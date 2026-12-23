@@ -336,3 +336,31 @@ def test_settled_tasks_leave_the_frame():
 @needs_toolchain
 def test_an_abort_cancels_the_running_tasks_and_records_it():
     _run_frame(_ABORT, "abort")
+
+
+@needs_toolchain
+@pytest.mark.parametrize("keys, remove, entries", [
+    (["a", "b", "c", "d"], False, 4),
+    (["a", "b", "c", "d"], True, 8),  # removing releases nothing
+    (["a", "a", "a", "a"], True, 8),
+    (["a", "a", "a", "a"], False, 4),  # no coalescing on ts
+])
+def test_teardown_entries_a_stored_handle_keeps(keys, remove, entries):
+    """Counted as the undos that run at unload."""
+    from test_3968_task_start import _kept  # noqa: PLC0415
+    text = _emit(_kept(keys, remove), "kept.rvl")
+    for undo in ("tasks.remove(k)", "tasks.insert(k, prev)"):
+        seam = f"guard(() => {undo})"
+        assert text.count(seam) == 1, text
+        text = text.replace(
+            seam, f"guard(() => {{ console.log('UNDO'); return {undo} }})")
+    _GENERATED.mkdir(parents=True, exist_ok=True)
+    path = _GENERATED / "task_start_3968_kept.ts"
+    path.write_text(text, encoding="utf-8")
+    try:
+        result = subprocess.run(["node", str(_RUNNER), str(path)], cwd=_HERE,
+                                capture_output=True, text=True, timeout=300)
+    finally:
+        path.unlink(missing_ok=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.count("UNDO\n") == entries, result.stdout

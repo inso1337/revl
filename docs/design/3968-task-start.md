@@ -31,6 +31,9 @@ runs meanwhile. A new surface is needed.
   is cancelled and `task <label> cancelled on unload` is recorded.
   A started task's handle therefore cannot outlive its component. What
   cancelling reaches in the host differs by tier (docs/stdlib-2.0.md §Task).
+- Keeping a handle (decided): a component may keep the handles of its running
+  tasks in its own `Map` and read or cancel them from a later method call. A
+  handle still does not cross a service boundary.
 - Unread failure: when a task fails and nobody called `result()` or awaited
   it, the runtime records `task <label> failed unread: <cause>` and lists the
   task in the frame's task residue, so `assert no_residue` in a lifecycle

@@ -1488,3 +1488,70 @@ def test_cancelling_a_started_validated_completion_leaves_no_warning(tmp_path):
     result = _run_emitted_lifecycle(src, "cancelled.rvl", tmp_path)
     assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
     assert "never awaited" not in result.stderr, result.stderr
+
+
+# What a method-body `effect` on the component's Map keeps until unload
+# (docs/stdlib-2.0.md §Task): `held` calls under distinct or one reused key.
+_KEPT = r"""
+service P { emission async fn work(k: Str) -> Str }
+component W provides p: P { provide p { async fn work(k) = k } }
+service Host { emission fn begin(k: Str) -> Bool  emission fn end(k: Str) -> Bool }
+component H requires p: P provides h: Host {
+  let tasks = effect Map.new() undo tasks.drop()
+  provide h {
+    fn begin(k) {
+      let t = start emit p.work(k)
+      effect tasks.insert(k, t) undo tasks.remove(k)
+      return true
+    }
+    fn end(k) {
+      let prev = tasks.get(k)
+      effect tasks.remove(k) undo tasks.insert(k, prev)
+      return true
+    }
+  }
+}
+lifecycle test "kept" {
+  load W
+  load H
+CALLS
+  unload H
+  unload W
+  assert no_residue
+}
+"""
+
+
+def _kept(keys: list, remove: bool) -> str:
+    calls = []
+    for i, key in enumerate(keys):
+        calls.append(f'  let a{i} = call h.begin("{key}")')
+        if remove:
+            calls.append(f'  let b{i} = call h.end("{key}")')
+    return _KEPT.replace("CALLS", "\n".join(calls))
+
+
+@pytest.mark.parametrize("keys, remove, entries", [
+    (["a", "b", "c", "d"], False, 4),
+    (["a", "b", "c", "d"], True, 8),  # removing releases nothing
+    (["a", "a", "a", "a"], True, 8),
+    (["a", "a", "a", "a"], False, 1),  # python coalesces an overwritten key
+])
+def test_teardown_entries_a_stored_handle_keeps(tmp_path, keys, remove, entries):
+    src = _kept(keys, remove)
+    _run_emitted_lifecycle(src, "kept.rvl", tmp_path)
+    driver = (tmp_path / "driver.py").read_text(encoding="utf-8")
+    (tmp_path / "driver.py").write_text(driver.replace(
+        "import app\n",
+        "import app\n"
+        "_drain = runtime.Frame.drain\n"
+        "def _count(self):\n"
+        "    if self.name == 'H':\n"
+        "        print('ENTRIES', len(self._adopted))\n"
+        "    return _drain(self)\n"
+        "runtime.Frame.drain = _count\n"), encoding="utf-8")
+    result = subprocess.run([sys.executable, "driver.py"], cwd=tmp_path,
+                            capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+    # one entry is the frame's own, for the tasks
+    assert f"ENTRIES {entries + 1}\n" in result.stdout, result.stdout

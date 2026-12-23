@@ -640,9 +640,12 @@ pub service Database {
   and `t.cancel()` observe and stop it. The handle does not cross a service
   boundary: a service signature, a record field, a variant payload or a
   hand-off state naming `Task[T]` is refused (a user type named `Task` is
-  not). The component's own `Map` can keep it for a later call. The handle is owned by the activation: on unload, abort or swap
-  every task still running is cancelled and the cancellation recorded, and a
-  task that failed with nobody reading it is reported as residue.
+  not). The component may keep it in its own `Map`, and a later method call
+  may read or cancel it (each insert or remove keeps a teardown entry until unload,
+  docs/stdlib-2.0.md §Task). The handle is owned by the activation: on unload,
+  abort or swap every task still running is cancelled and the cancellation
+  recorded, and a task that failed with nobody reading it is reported as
+  residue.
 - `commutative` on a service (or a single operation) declares Def. 39
   order-independence, discharged under §7. It is the opt-in that upgrades a key
   from LIFO-only to reorderable recovery.

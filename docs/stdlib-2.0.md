@@ -745,14 +745,27 @@ Ownership and reporting, on both tiers:
   only, so a service, record or alias a document names `Task` keeps its own
   methods, its own well-formedness and its place in a signature.
 
-Keeping a handle between calls. A later call of the same component can read a
-handle the component put in one of its own `Map`s (alone or in a `List`):
-`done()`, `result()` and `cancel()` work there, and the task stays owned by the
-activation that started it. Unload and a swapped-in replacement cancel it; the
-replacement starts with its own empty state. As with any method-body step,
-each `effect tasks.insert(..) undo ..` keeps a teardown entry until the
-component unloads. The task list itself releases a task once it has settled; a
-failure nobody has read is kept until it is read or the component unloads.
+Keeping a handle between calls. A component may keep the handles of its
+running tasks in its own `Map`, and a later method call of the same component
+may read one (`done()`, `result()`) or cancel it (`cancel()`). The component's
+own `Map` is the one supported home: this adds no other, and a handle still
+does not cross a service boundary. The task stays owned by the activation that
+started it. On unload every task still running is cancelled before the `Map`
+is dropped (the call's own cleanup runs later, see below), and a swapped-in
+replacement starts with its own empty `Map`.
+
+Each `effect` on the `Map` keeps a teardown entry until the component unloads,
+as any method-body step does. Removing the handle releases nothing: the
+`effect tasks.remove(..)` adds an entry of its own, and the handle stays
+reachable from it. A long-lived component that stores one handle per piece of
+work therefore grows for as long as it stays loaded, by up to about ten
+kilobytes per piece of work plus whatever its result holds. On ts that is so
+for every insert and remove. Python has one exception: inserting again under
+the same literal or variable key, with nothing but other such inserts in
+between, keeps one entry per key and drops the overwritten handle. The frame's
+own list of tasks does not grow this way: it releases a task once it has
+settled, except that a failure nobody has read is kept until it is read or the
+component unloads.
 
 Ambient context. A task starts with a copy of the starter's context as it is at
 `start` (python `contextvars`, ts `AsyncLocalStorage`). What either side sets

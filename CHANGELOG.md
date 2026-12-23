@@ -19,8 +19,8 @@ also folds in the full agent story and the standing correctness debt.
   `Some(Ok(v))` or `Some(Err(cause))`), `cancel()`, and `await t`. The call is
   checked as the awaited call would be; the activation owns the task and
   cancels it on unload, abort or swap, recording the cancellation; a failure
-  nobody reads is reported as residue. The component's own `Map` can keep a
-  handle for a later call. On ts a cancelled call cannot be interrupted and
+  nobody reads is reported as residue. A component may keep its handles in its
+  own `Map` and read or cancel them from a later call. On ts a cancelled call cannot be interrupted and
   runs on; its result is dropped. py and ts; the self-host front end refuses
   the form with a stated sentence (docs/stdlib-2.0.md, `Task[T]`).
 - Self-hosted front end. `selfhost/lexer.rvl` and `selfhost/parser.rvl` compile
