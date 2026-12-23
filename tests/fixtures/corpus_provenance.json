@@ -1562,7 +1562,6 @@
    "tests/fixtures/emit_wasm_corpus/readers.rvl",
    "tests/fixtures/emit_wasm_corpus/recupdate.rvl",
    "tests/fixtures/emit_wasm_corpus/tagged_reads.rvl",
-   "tests/fixtures/emit_wasm_corpus/void_assign.rvl",
    "tests/fixtures/emit_wasm_refusals/bind_width_conflict.rvl",
    "tests/fixtures/emit_wasm_refusals/bool_interpolation.rvl",
    "tests/fixtures/emit_wasm_refusals/coalesce_default_width.rvl",
