@@ -300,14 +300,11 @@ EXPR_DISPATCHERS: dict[str, frozenset[str]] = {
     "renderer": frozenset({
         "adt", "arrow", "bin", "builtin", "call", "config", "field", "fn",
         "format", "host", "if", "index", "instance-get", "interp", "len",
-        "list", "lit", "maplit", "match", "name", "record", "req", "spawn",
-        "un", "var",
+        "list", "lit", "maplit", "match", "name", "record", "record_update",
+        "req", "spawn", "un", "var",
     }),
 }
 EXPR_REFUSED: frozenset[str] = frozenset({
-    # functional record update (docs/records.md §6): refused with a named
-    # error — "lift it into a helper fn instead"
-    "record_update",
     # optional chaining (docs/syntax-2.0.md §3.2): refused with a named
     # error — "unwrap with `match` or `??` for now"
     "optfield", "optcall",
@@ -363,6 +360,14 @@ def _arg_ref_name(arg_node: object) -> str | None:
     if kind == "req":
         return arg_node.get("name")
     return None
+
+
+def _ref_root(node: object) -> str | None:
+    """The binding a bare reference or a field chain `root.f1.f2` reads, else
+    None (a call, literal or constructor owns its value)."""
+    while isinstance(node, dict) and node.get("kind") == "field":
+        node = node.get("target")
+    return _arg_ref_name(node)
 
 
 def _body_multi_use(body: object, counts: dict[str, int]) -> None:
@@ -878,6 +883,40 @@ def _borrow_list_arg(arg_node: object, rendered: str, ctx: "_V3Ctx") -> str:
     if isinstance(arg_node, dict) and arg_node.get("kind") in _ATOMIC_KINDS:
         return f"&{rendered}"
     return f"&({rendered})"
+
+
+def _record_field_value(k: str, v: object, type_name: str | None,
+                        field_types: dict, ctx: "_V3Ctx",
+                        rename: dict[str, str] | None) -> str:
+    """A field VALUE flowing into field `k` of the record struct `type_name`
+    (its emitted ident, None when unknown), for a record literal and for a
+    record update alike.
+
+    A record construction moves each field value into the struct. A non-Copy
+    bare variable used as a field value would therefore be consumed here (E0382)
+    if the caller still needs it afterward, e.g. `sessions.append(id, Msg {
+    content: answer })` then `return answer` (roadmap item 101). `_by_value_arg`
+    clones the reused non-Copy value (sound: revl values are immutable), leaving
+    Copy scalars and fresh temporaries untouched. A fn-typed field is impossible
+    here: it is an escaping position the type layer already refuses
+    (`_FN_TYPE_REFUSAL`).
+    """
+    rendered = _by_value_arg(
+        v, _render_expr(v, ctx, rename, field_types.get(k)), ctx)
+    # A concrete value flowing INTO an erased `Any`/`Value` FIELD is the same
+    # coercion a call argument gets: the field holds `cordis::Value` and an
+    # `i64`/`String` does not implement `Into<Value>`, so `{ v: 1 }` against a
+    # `v: Value` field was E0308 (issue #3019). A generic record's field typed
+    # as its own parameter (`Cell[T].v`) is a parameter, not the erased value,
+    # and must not be boxed.
+    declared = field_types.get(k)
+    if declared not in ctx.declaration_params(type_name):
+        rendered = _coerce_any_arg(v, rendered, declared, ctx)
+    if ctx.field_is_boxed(type_name, _ident(k, "record field")):
+        # recursive struct field -> the struct holds `Box<T>` (E0072); move the
+        # field value onto the heap to match.
+        rendered = f"Box::new({rendered})"
+    return rendered
 
 
 def _by_value_tail(node: object, rendered: str, ctx: "_V3Ctx") -> str:
@@ -7305,6 +7344,9 @@ def _v3_infer_type(node: object, ctx: "_V3Ctx") -> str | None:
             # field-set, so it is the unambiguous-only signal.
             key = tuple(sorted(k for k, _ in node.get("fields") or []))
             return ctx.record_by_fields.get(key)
+        if kind == "record_update":
+            # the update's type IS its base's (docs/records.md §3)
+            return _v3_infer_type(node.get("base"), ctx)
         if kind == "match":
             # Every arm yields the same type, so the first arm body the emitter
             # can type names the `match`'s type. This lets a `let x = match ..`
@@ -8152,10 +8194,33 @@ def _render_expr(node: dict, ctx: _V3Ctx, rename: dict[str, str] | None = None,
         return f"if {_render_expr(node['cond'], ctx, rename)} {{ {then_v} }} else {{ {else_v} }}"
 
     if kind == "record_update":
-        raise EmitError(
-            "functional record update `{r | f = e}` is not emitted by the rust "
-            "backend yet (implemented tiers: python, typescript) — see "
-            "docs/records.md §6; lift it into a helper fn instead")
+        # Functional record update (docs/records.md §2): the base is evaluated
+        # first, then each replacement left to right, and the result is a fresh
+        # value the base never observes. The base is copied into a temp and the
+        # named fields are assigned on the copy, so several updates apply to
+        # the same base. A base whose binding a replacement reads (`{q | y =
+        # q.x}`) is cloned outright: the read follows the copy, and a provide
+        # method has no body-level reuse signal for its locals to say so.
+        # Otherwise the by-value rule decides (`_by_value_arg`: a clone of a
+        # reused non-Copy name, a move of a fresh temporary). The temp is in the
+        # emitter's `revl_` namespace, which no user identifier renders to.
+        base = node["base"]
+        updates = node.get("updates") or []
+        base_type = _v3_infer_type(base, ctx)
+        type_name = (_ident(str(base_type).split("[", 1)[0].strip(), "type name")
+                     if base_type else None)
+        field_types = ctx.record_field_types(type_name) if type_name else {}
+        rendered = _render_expr(base, ctx, rename)
+        root = _ref_root(base)
+        reads: dict[str, int] = {}
+        _body_multi_use([v for _, v in updates], reads)
+        copy = (f"{rendered}.clone()" if root is not None and root in reads
+                else _by_value_arg(base, rendered, ctx))
+        assigns = "".join(
+            f" revl_rec.{_ident(k, 'record field')} = "
+            f"{_record_field_value(k, v, type_name, field_types, ctx, rename)};"
+            for k, v in updates)
+        return f"{{ let mut revl_rec = {copy};{assigns} revl_rec }}"
 
     if kind == "record":
         fields = node.get("fields") or []
@@ -8165,34 +8230,9 @@ def _render_expr(node: dict, ctx: _V3Ctx, rename: dict[str, str] | None = None,
         # struct declares for it (`expected`), the same target-type context a
         # `return`/`let` supplies at the top level (item 268).
         field_types = ctx.record_field_types(type_name)
-        # A record construction moves each field value into the struct. A
-        # non-Copy bare variable used as a field value would therefore be
-        # consumed here (E0382) if the caller still needs it afterward — e.g.
-        # `sessions.append(id, Msg { content: answer })` then `return answer`
-        # (roadmap item 101). `_by_value_arg` clones the reused non-Copy value
-        # (sound: revl values are immutable), leaving Copy scalars and fresh
-        # temporaries untouched. A fn-typed field is impossible here — it is an
-        # escaping position the type layer already refuses (`_FN_TYPE_REFUSAL`).
-        def _field_value(k, v):
-            rendered = _by_value_arg(
-                v, _render_expr(v, ctx, rename, field_types.get(k)), ctx)
-            # A concrete value flowing INTO an erased `Any`/`Value` FIELD is the
-            # same coercion a call argument gets: the field holds `cordis::Value`
-            # and an `i64`/`String` does not implement `Into<Value>`, so
-            # `{ v: 1 }` against a `v: Value` field was E0308 (issue #3019). A
-            # generic record's field typed as its own parameter (`Cell[T].v`) is
-            # a parameter, not the erased value, and must not be boxed.
-            declared = field_types.get(k)
-            if declared not in ctx.declaration_params(type_name):
-                rendered = _coerce_any_arg(v, rendered, declared, ctx)
-            if ctx.field_is_boxed(type_name, _ident(k, "record field")):
-                # recursive struct field -> the struct holds `Box<T>` (E0072);
-                # move the field value onto the heap to match.
-                rendered = f"Box::new({rendered})"
-            return rendered
-
         body = ", ".join(
-            f"{_ident(k, 'record field')}: {_field_value(k, v)}"
+            f"{_ident(k, 'record field')}: "
+            f"{_record_field_value(k, v, type_name, field_types, ctx, rename)}"
             for k, v in fields
         )
         return f"{type_name} {{ {body} }}"

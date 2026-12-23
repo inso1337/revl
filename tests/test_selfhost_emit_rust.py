@@ -188,7 +188,10 @@ CORPUS = [
                         #   mirror it, so it cannot be a byte-agreement fixture).
     # slice 2 — the v3 typed-core:
     "records.rvl",   # record `type` -> `pub struct`, record literal + field clone,
-                     #   field access, a record-typed field, List[Point] lowering
+                     #   field access, a record-typed field, List[Point] lowering;
+                     #   issue #3830: functional record update `{r | f = e}` (a
+                     #   reused base cloned, a single-use base moved, a call-valued
+                     #   base, nested, `let`-bound, inside a provide method)
     "reserved_names.rvl",  # item 429(c): emitter-reserved names and underscore twins
     "variants.rvl",  # variant `type` -> serde-tagged `pub enum`, ADT construction
                      #   (nullary + payload), `match` (bind / nullary / `_` wildcard
@@ -680,6 +683,59 @@ fn main() {
     drop(cache);
     f.dispose().expect("unload Slots");
     assert_eq!(REVL_LIVE_HOST_RESOURCES.with(|c| c.get()), 0);
+}
+""", encoding="utf-8")
+    result = bench._cargo("run", tmp_path, "--quiet")
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.skipif(shutil.which("cargo") is None, reason="cargo not installed")
+@pytest.mark.parametrize("backend", ["reference", "selfhost"])
+def test_record_update_builds_and_runs(emitted, reference, tmp_path, backend):
+    """issue #3830: `{r | f = e}` yields a fresh value, leaves the base as it
+    was, and evaluates the base before the replacements, left to right
+    (docs/records.md §2). `traced()` reads that order back through `mark`."""
+    ir = compile_files([str(CORPUS_DIR / "records.rvl")])
+    src = (reference.emit(ir) if backend == "reference"
+           else emitted["emit_rust_src"](ir))
+    bench = _load_bench_rust()
+    reason = bench.rust_runtime_reason()
+    if reason is not None:
+        pytest.skip(f"cordis-rs runtime does not resolve here: {reason}")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "Cargo.toml").write_text(
+        reference.cargo_toml("revl_record_update"), encoding="utf-8")
+    (tmp_path / "src" / "main.rs").write_text(src + r"""
+fn main() {
+    let p = Point { x: 1, y: 2 };
+    let n = Named { label: String::from("n"), at: p.clone() };
+    assert_eq!(moved(p.clone(), 5), Point { x: 6, y: 2 });
+    assert_eq!(renamed(n.clone(), String::from("q")),
+               Named { label: String::from("q"), at: p.clone() });
+    assert_eq!(swapped(p.clone()), Point { x: 2, y: 1 });
+    assert_eq!(from_origin(3), Point { x: 3, y: 0 });
+    assert_eq!(moved_twice(p.clone(), 5), Point { x: 6, y: 7 });
+    assert_eq!(moved_label(n.clone(), String::from("m")), "m");
+    let kept = keep_base(p.clone());
+    assert_eq!(kept[0], p);
+    assert_eq!(kept[1], Point { x: 9, y: 2 });
+    let other = Point { x: 7, y: 8 };
+    assert_eq!(clash(p.clone(), other.clone()), Point { x: 8, y: 2 });
+    let t = traced();
+    assert_eq!(t.base, "base");
+    assert_eq!(t.first, "base,first");
+    assert_eq!(t.second, "base,first,second");
+    let root = cordis::Context::new();
+    let cfg = serde_json::json!({"Nudger": {}});
+    let f = _revl_load(&root, "nudger", &cfg).expect("load Nudger");
+    f.try_wait().expect("Nudger is ACTIVE");
+    let mover = root.require::<Box<dyn Mover>>("mover").expect("mover is ACTIVE");
+    assert_eq!(mover.nudge(p.clone()), Point { x: 1, y: 3 });
+    assert_eq!(mover.toward(p.clone(), other), Point { x: 7, y: 2 });
+    assert_eq!(mover.go(p.clone()), Point { x: 4, y: 6 });
+    assert_eq!(mover.alias(p.clone()), Point { x: 2, y: 2 });
+    drop(mover);
+    f.dispose().expect("unload Nudger");
 }
 """, encoding="utf-8")
     result = bench._cargo("run", tmp_path, "--quiet")
