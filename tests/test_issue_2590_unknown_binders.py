@@ -3,6 +3,9 @@
 Issue #2590: `types[FNS_KEY]` is project-wide, while function visibility is
 file-scoped. An untyped local or loop binder must therefore remain unknown
 when a different file declares a function with the same name.
+
+Each unknown here comes from a function that returns a value it does not declare.
+One that returns nothing has a type, `Unit`, and is refused as a value (#4161).
 """
 
 from pathlib import Path
@@ -26,7 +29,7 @@ def _compile_pair(tmp_path: Path, local_source: str) -> dict:
 
 def test_unknown_let_binding_stays_unknown_across_files(tmp_path):
     source = """\
-fn no_declared_return() {}
+fn no_declared_return() { return "x" }
 fn probe() -> Str {
   let shadow = no_declared_return()
   return shadow
@@ -37,7 +40,7 @@ fn probe() -> Str {
 
 def test_unknown_for_binding_stays_unknown_across_files(tmp_path):
     source = """\
-fn unknown_iterable() {}
+fn unknown_iterable() { return ["x"] }
 fn probe() -> Str {
   for (shadow of unknown_iterable()) {
     return shadow
@@ -58,7 +61,7 @@ def test_component_match_arm_unknown_payload_does_not_fall_through(tmp_path):
     """
     source = """\
 service S { fn get() -> Str }
-fn unknown_value() {}
+fn unknown_value() { return Some("x") }
 component C provides s: S {
   provide s { fn get() -> Str {
     return match unknown_value() {

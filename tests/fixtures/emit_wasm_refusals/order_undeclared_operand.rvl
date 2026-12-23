@@ -1,0 +1,5 @@
+// An order against a `fn` that states no result type and returns one. The
+// frontend has no type for it and accepts it; the reference orders two values
+// of one known type, and the port names the comparison.
+fn before(n: Int) -> Bool { return n < d(n) }
+fn d(n: Int) { return n }

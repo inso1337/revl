@@ -8039,18 +8039,14 @@ def test_the_host_stub_surface_the_gate_lists_is_the_references_own(ns):
                 f"{family}.{verb}"
 
 
-def test_a_fn_that_declares_no_return_types_its_call_unknown(admit):
-    """A FALSE REJECTION this slice closed, kept as its own case.
-
-    `case_binds` spells a module `fn`'s own name as a function type, and gives a
-    returnless `fn` the return `Unit` — which is the IR's spelling. The
-    reference's signature table records `None` there (no return type, not the
-    unit type), so `assert nores(1)` reads as an UNKNOWN condition and the
-    program is admitted. Reading `Unit` back off the function type refused it,
-    which is the one direction this gate may not err in. The signature table's
-    own `sigr` row is "" and the call types unknown."""
+def test_a_fn_that_declares_no_return_is_typed_by_whether_it_returns(admit):
+    """A `fn` with no declared result that returns nothing gives no value, and
+    `assert nores(1)` is refused (issue #4161). One that returns a value its
+    declaration does not state is of UNKNOWN type: the reference has no type
+    for it, so refusing it here would be a false rejection. `case_binds` spells
+    the return of both as `Unit`; the signature table's rows tell them apart."""
     src = """fn nores(a: Int) {
-  let z = a
+  %s
 }
 
 fn f() -> Int {
@@ -8058,8 +8054,13 @@ fn f() -> Int {
   return 1
 }
 """
-    assert _ref(src) == ("", "")
-    assert admit(src) == ""
+    refused = src % "let z = a"
+    assert _ref(refused) == (
+        "T1", "`assert` condition expects `Bool`, got `Unit`")
+    assert admit(refused) == "T1|`assert` condition expects `Bool`, got `Unit`"
+    undeclared = src % "return a > 1"
+    assert _ref(undeclared) == ("", "")
+    assert admit(undeclared) == ""
 
 
 def test_the_call_and_signature_layer_reaches_a_module_fn_body(admit):

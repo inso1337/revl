@@ -1,0 +1,4 @@
+// A field read on a value that has no fields. The frontend refuses it on a
+// `Result` and on a call with no result (issue #4161), and accepts it on a
+// scalar; both emitters name it.
+fn f(n: Int) -> Int { return n.x }

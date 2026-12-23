@@ -436,12 +436,15 @@ fn binop_type(op: Str, lt: Str, rt: Str, tt: Tt) -> Infer {
       let w = nested_widening(lt, rt, tt, 0)
       if (w.hit) { return nested_widening_refusal(op, lt, rt, w) }
     }
+    if (lt == "Unit" && rt == "Unit") {
+      return mismatch("operand of `".concat(op).concat("`"), "a value", lt)
+    }
     return ok_ty("Bool")
   }
   if (op == "<" || op == "<=" || op == ">" || op == ">=") {
     if (lt != "" && !orderable_head(lt)) { return cannot_order(op, lt) }
     if (rt != "" && !orderable_head(rt)) { return cannot_order(op, rt) }
-    return ok_ty("Bool")
+    return mixed_order(op, lt, rt)
   }
   if (op == "&&" || op == "||") {
     if (lt != "" && lt != "Bool") {
@@ -528,7 +531,30 @@ fn binop_type(op: Str, lt: Str, rt: Str, tt: Tt) -> Infer {
   return ok_ty("")
 }
 
+// typecheck._refuse_mixed_order (issue #4161): an order needs two values of one
+// kind. A `Str` has none with a number, and `Int32` beside `Int` or `Float` is
+// the pair arithmetic refuses to mix.
+fn mixed_order(op: Str, lt: Str, rt: Str) -> Infer {
+  if (lt == "" || rt == "") { return ok_ty("Bool") }
+  if ((lt == "Str") != (rt == "Str")) {
+    return refuse("T1", "`".concat(op).concat("` cannot order `")
+                    .concat(render_type(lt)).concat("` against `")
+                    .concat(render_type(rt)).concat("`"))
+  }
+  if ((lt == "Int32" || rt == "Int32") && lt != rt) {
+    return refuse("T1", "`".concat(op).concat("` does not mix `")
+                    .concat(render_type(lt)).concat("` and `")
+                    .concat(render_type(rt)).concat("`"))
+  }
+  return ok_ty("Bool")
+}
+
 fn cannot_order(op: Str, t: Str) -> Infer {
+  // an operand with no value at all is named by what the operator takes
+  if (t == "Unit") {
+    return mismatch("operand of `".concat(op).concat("`"),
+                    "Int, Float, Int32 or Str", t)
+  }
   return refuse("TYPE", "`".concat(op).concat("` cannot order `")
                   .concat(render_type(t)).concat("` values"))
 }
@@ -798,6 +824,13 @@ fn infer_field_t(f: FieldN, env: List[Bind], tt: Tt, ct: Ct) -> Infer {
                     .concat(render_type(tgt.ty))
                     .concat("` — an erased value has no known fields"))
   }
+  // typecheck._refuse_no_member (issue #4161): neither has fields
+  if (head == "Result" || head == "Unit") {
+    return refuse("T1", "field access `.".concat(f.name)
+                    .concat("` expects a record, got `")
+                    .concat(render_type(tgt.ty)).concat("`")
+                    .concat(head == "Result" ? ": a `Result` has no fields" : ""))
+  }
   let sp = structural_parse(tgt.ty)
   if (sp.is_rec) {
     var names: List[Str] = []
@@ -838,6 +871,8 @@ fn infer_index_t(target: Expr, index: Expr, env: List[Bind], tt: Tt,
   if (!tgt.ok) { return tgt }
   let idx = infer_t(index, env, tt, ct)
   if (!idx.ok) { return idx }
+  let mix = mixed_list(target, env, tt, ct)
+  if (!mix.ok) { return mix }
   let tp = parse_type(tgt.ty)
   if (tp.head == "Opt") { return opt_escape("index `[...]`", tgt.ty) }
   if (tp.head == "Str") {
@@ -915,6 +950,36 @@ fn infer_list_t(items: List[Expr], env: List[Bind], tt: Tt, ct: Ct) -> Infer {
   }
   if (item == "") { return ok_ty("List[Never]") }
   return ok_ty("List[".concat(item).concat("]"))
+}
+
+// typecheck.refuse_mixed_list (issue #4161): a list literal of `Int32` beside
+// another numeric type, in a position that declares no type for it. The one such
+// position this slice types is an indexed literal.
+fn mixed_list(e: Expr, env: List[Bind], tt: Tt, ct: Ct) -> Infer {
+  return match e {
+    Lst(l) => mixed_items(l.items, 0, "", env, tt, ct),
+    If(f)  => mixed_either(mixed_list(f.then_, env, tt, ct), f.els, env, tt, ct),
+    _      => ok_ty(""),
+  }
+}
+
+fn mixed_either(first: Infer, els: Expr, env: List[Bind], tt: Tt, ct: Ct) -> Infer {
+  return first.ok ? mixed_list(els, env, tt, ct) : first
+}
+
+fn mixed_items(xs: List[Expr], i: Int, first: Str, env: List[Bind], tt: Tt,
+               ct: Ct) -> Infer {
+  if (i >= xs.length()) { return ok_ty("") }
+  let inner = mixed_list(xs[i], env, tt, ct)
+  if (!inner.ok) { return inner }
+  let t = infer_t(xs[i], env, tt, ct).ty
+  if (is_numeric(first) && is_numeric(t) && t != first
+      && (t == "Int32" || first == "Int32")) {
+    return refuse("T1", "a list literal does not mix `".concat(first)
+                    .concat("` and `").concat(t).concat("`"))
+  }
+  return mixed_items(xs, i + 1, first == "" && is_numeric(t) ? t : first, env,
+                     tt, ct)
 }
 
 // Port of typecheck.infer_ast's ExprRecord arm (item 71): an anonymous literal

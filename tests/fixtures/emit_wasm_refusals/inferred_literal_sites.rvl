@@ -1,7 +1,6 @@
 // Literals the reference refuses while it infers their type: an empty list
 // nothing pins, as a field of a literal bound by `let`/`var` (the annotation on
-// the binding does not reach the field) and as an `if` branch; and a list whose
-// items are an Int and an Int32, which the frontend accepts without widening;
+// the binding does not reach the field) and as an `if` branch;
 // and an `if` whose branches infer to different types. The port names each one.
 type Cursor = { out: Str, segs: List[Int], n: Int }
 
@@ -13,11 +12,6 @@ fn empty_field(a: Int) -> Int {
 fn empty_branch(a: Int, c: Bool) -> Int {
   let m = if (c) { [] } else { [a] }
   return m.length()
-}
-
-fn mixed_items(a: Int, b: Int32) -> Int {
-  let xs = [a, b]
-  return xs.length()
 }
 
 fn branch_types(c: Bool) -> Int {

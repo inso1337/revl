@@ -1,0 +1,5 @@
+// An indexOf needle from a `fn` that states no result type and returns one. The
+// frontend has no type for it and accepts it; the reference refuses a needle
+// that is not of the List's element type, and the port names the call.
+fn where_is(xs: List[Int], n: Int) -> Int { return xs.indexOf(d(n)) }
+fn d(n: Int) { return n }

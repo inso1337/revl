@@ -1,5 +1,7 @@
-// An assignment whose value is a call to a function with no result. The
-// frontend accepts it. The reference takes the assigned local's declared type
+// An assignment whose value is a call to a function that declares no result.
+// The frontend refuses it when the function returns nothing (issue #4161); one
+// that returns a value it does not declare has an unknown type there, and is
+// accepted. This tier reads the declaration alone. The reference takes the assigned local's declared type
 // and emits the call followed by the `local.set`, for every local type; only a
 // `let` is refused ("cannot bind a void expression"). The port emits the same
 // bytes here and keeps its marker for the `let`.
@@ -7,7 +9,7 @@
 // neither module validates. That is the reference's to fix.
 type Point = { x: Int, y: Int }
 
-fn note(n: Int) { }
+fn note(n: Int) { return n }
 
 fn reassigned(n: Int) -> Int {
   var x = 1

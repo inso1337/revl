@@ -1842,6 +1842,14 @@ fn p_stmt_run(ts: List[Token], lo: Int, hi: Int) -> SRun {
     let e = Bin({ op: "=", l: Var(t.text), r: r.e, paren: false })
     return mk_srun([mkstmt("expr", e)], r.i)
   }
+  // `y += e` is `y = y + e` (issue #721), as the reference's parser reads it
+  if (t.kind == "ident" && is_compound_op(ts, tkc(ts, lo + 1).kind)
+      && atk(ts, lo + 2, "=")) {
+    let r = expr_at(ts, lo + 3)
+    if (is_bad(r.e)) { return mk_srun([mkstmt("skip", r.e)], hi) }
+    let v = Bin({ op: tkc(ts, lo + 1).kind, l: Var(t.text), r: r.e, paren: false })
+    return mk_srun([mkstmt("expr", Bin({ op: "=", l: Var(t.text), r: v, paren: false }))], r.i)
+  }
   if (t.kind == "kw" && t.text == "return") {
     // A BARE `return` writes no value, and the component-body twin of T2b's
     // rule applies: it is a `return` for a totality question and NOT an
@@ -2081,11 +2089,14 @@ fn p_block_arm(ts: List[Token], k: Int) -> StmtBlk {
 
 // `( <cond> )` at k: the condition, walked as an expression statement, because
 // the heads in it resolve exactly as the heads in the body do.
-fn p_block_cond(ts: List[Token], k: Int) -> StmtBlk {
+// Its `edge` names the statement it heads (`head:if`), which is what holds it to
+// a `Bool` in `mth_type_verdict` (issue #4161).
+fn p_block_cond(ts: List[Token], k: Int, word: Str) -> StmtBlk {
   if (!atk(ts, k, "(")) { return blk_no() }
   let c = expr_at(ts, k + 1)
   if (is_bad(c.e) || !atk(ts, c.i, ")")) { return blk_no() }
-  return { ss: stamp_lines([mkstmt("expr", c.e)], tkc(ts, k).line), i: c.i + 1,
+  let head = with_edge(mkstmt("expr", c.e), "head:".concat(word))
+  return { ss: stamp_lines([head], tkc(ts, k).line), i: c.i + 1,
            ok: true }
 }
 
@@ -2106,7 +2117,7 @@ fn p_else_tail(ts: List[Token], k: Int, acc: List[Stmt]) -> StmtBlk {
 
 fn p_block_stmt(ts: List[Token], lo: Int) -> StmtBlk {
   if (atw(ts, lo, "if") || atw(ts, lo, "while")) {
-    let c = p_block_cond(ts, lo + 1)
+    let c = p_block_cond(ts, lo + 1, tkc(ts, lo).text)
     if (!c.ok) { return blk_no() }
     let body = p_block_arm(ts, c.i)
     if (!body.ok) { return blk_no() }
@@ -2125,7 +2136,8 @@ fn p_block_stmt(ts: List[Token], lo: Int) -> StmtBlk {
     let ln = tkc(ts, lo).line
     let elem: List[Stmt] = stamp_lines(
       [mkstmtb("expr", expr_bind_only(), tkc(ts, lo + 2).text)], ln)
-    let head: List[Stmt] = stamp_lines([mkstmt("expr", it.e)], ln)
+    let head: List[Stmt] = stamp_lines(
+      [with_edge(mkstmt("expr", it.e), "head:for")], ln)
     return { ss: append_stmts(head, scoped(append_stmts(elem, body2.ss))),
              i: body2.i, ok: true }
   }
@@ -9446,6 +9458,40 @@ fn a6_annotation_verdict(pv: Provide, mi: Int, decl: MSig,
   return no_verd()
 }
 
+// Issue #4161: the positions of a component statement that need a value and bind
+// nothing: the head of an `if` or `while` (a `Bool`), the iterable of a `for`,
+// and the value of an assignment. "" or the refusal.
+fn mth_head_verdict(s: Stmt, env: List[Bind]) -> Str {
+  if (is_bad(s.e)) { return "" }
+  if (s.edge == "head:if" || s.edge == "head:while") {
+    return tk_cond(s.e, env, s.edge == "head:if" ? "if" : "while").v
+  }
+  if (s.edge == "head:for") {
+    let it = tk_infer(s.e, env)
+    if (it.v != "") { return it.v }
+    if (!tk_wild(it.ty) && parse_head(it.ty) != "List") {
+      return tagged("TYPE", "`for ... of` iterates a `List[...]`, got `"
+        .concat(tk_render(it.ty)).concat("`"))
+    }
+    let mix = tk_mixed_list(s.e, env)
+    if (mix != "") { return mix }
+    return tk_need_value(s.e, it.ty, env, "the iterable of `for`", "").v
+  }
+  if (s.kind != "expr") { return "" }
+  return match s.e {
+    Bin(b) => b.op == "=" ? mth_assign_verdict(b.l, b.r, env) : "",
+    _      => "",
+  }
+}
+
+fn mth_assign_verdict(l: Expr, v: Expr, env: List[Bind]) -> Str {
+  let name = match l { Var(n) => n, _ => "", }
+  let r = tk_infer(v, env)
+  if (r.v != "") { return r.v }
+  return tk_need_value(v, r.ty, env, "assignment to `".concat(name).concat("`"),
+                       tenv_get(env, name)).v
+}
+
 // The line for an inline body refusal, with the component line as the fallback
 // for a refusal that is not a plain statement walk (0 from `refusal_line`).
 // The type layer over one provide-method body (docs/design/457). The reference
@@ -9524,8 +9570,14 @@ fn mth_type_verdict(body: List[Stmt], i: Int, env: List[Bind], cx: Ctx,
   // `ct_scan` runs over all of them.
   let r = ct_swept(s) ? tk_infer(s.e, env) : tk_ok("")
   if (r.v != "") { return mk_verd(r.v, ln) }
+  if (s.bind != "" && s.bindTy == "" && !ct_crossing(s) && !is_bad(s.e)) {
+    let ul = tk_untyped_let(s.bind, s.e, r.ty, env)
+    if (ul != "") { return mk_verd(ul, ln) }
+  }
   let rq = s.edge == "subscribe" ? ct_sub_head(s.e, cx, env) : ct_scan(s.e, cx, env)
   if (rq != "") { return mk_verd(rq, ln) }
+  let hd = mth_head_verdict(s, env)
+  if (hd != "") { return mk_verd(hd, ln) }
   // issue #3439: a type written on an acquisition binding, held to what the
   // acquisition makes once the acquisition itself has been judged
   // A fan-in head leaves its other sources as the `subscribe`-edge
@@ -9555,6 +9607,8 @@ fn mth_type_verdict(body: List[Stmt], i: Int, env: List[Bind], cx: Ctx,
     if (bound == "") { bound = tk_solid(ct_stmt_req_ret(s.e, cx), env) }
     if (bound == "" && !ct_crossing(s)) { bound = r.ty }
     if (bound != "") { next = tenv_put(env, s.bind, bound) }
+    // an untyped binding hides the type of an earlier one that has left scope
+    else if (tenv_get(env, s.bind) != "") { next = tenv_put(env, s.bind, "") }
     next = hv_bind(next, s)
   }
   return mth_type_verdict(body, i + 1, next, cx, ret, mname, fallback)
@@ -16348,6 +16402,354 @@ fn tk_mismatch(where_: Str, expected: Str, actual: Str) -> TInf {
                  .concat("`, got `").concat(tk_render(actual)).concat("`"))
 }
 
+// ------------------------------------ issue #4161: a call with no result
+//
+// `typecheck.no_result_call` and its callers. A `fn` that declares no result
+// and returns none is typed `Unit` at the call (`sig_ret`), so every rule over a
+// known type decides it. The positions below take a value of ANY type, which no
+// such rule covers, and refuse the call by name there.
+
+// `typecheck._mentions_unit`: a type that asks for a `Unit` somewhere takes a
+// call with no result as the value it wants (`Ok(note(n))` as `Result[Unit, E]`).
+fn ty_mentions_unit(t: Str) -> Bool { return contains(ty_words(t), "Unit") }
+
+// The names in a type spelling, a marked type parameter with its `?`.
+fn ty_words(t: Str) -> List[Str] {
+  var out: List[Str] = []
+  var word = ""
+  var i = 0
+  while (i <= t.length()) {
+    let c = i < t.length() ? t.charAt(i) : ","
+    if (c == "?" || ty_word_char(c)) { word = word.concat(c) }
+    else {
+      if (word != "") { out = out.push(word) }
+      word = ""
+    }
+    i += 1
+  }
+  return out
+}
+
+// `typecheck._carries`: a type parameter of `param` is also in `ret`, so the
+// call's type says what the argument was.
+fn tk_carries(param: Str, ret: Str) -> Bool {
+  let rs = ty_words(ret)
+  let ps = ty_words(param)
+  var i = 0
+  while (i < ps.length()) {
+    if (ps[i].startsWith("?") && contains(rs, ps[i])) { return true }
+    i += 1
+  }
+  return false
+}
+
+// How a refusal names the call with no result `e` evaluates to, or "" when it
+// has a value (or an unknown one). `t` is the type `e` inferred to. The branches
+// of a conditional, the arms of a `match` and the payload of a constructor are
+// looked through, and so are the elements of a list literal and the fields of a
+// record literal: each hands the call's missing value on. A position whose
+// declared type `want` asks for a `Unit` takes the call.
+fn tk_no_result(e: Expr, t: Str, env: List[Bind], want: Str) -> Str {
+  if (ty_mentions_unit(want) || !tk_hands_on(e, env)) { return "" }
+  let plain = match e { Call(c) => tk_ctor_name(c, env) == "", _ => false, }
+  if (plain && t != "" && !ty_mentions_unit(t)) { return "" }
+  return match e {
+    Lst(l)   => tk_no_result_items(l.items, 0, env,
+                                   parse_head(want) == "List" ? type_arg1(want) : ""),
+    Rec(r)   => tk_no_result_fields(r.fields, 0, env, want),
+    Call(c)  => tk_no_result_call(c, t, env),
+    If(f)    => tk_no_result_if(f.then_, f.els, env),
+    Match(m) => tk_no_result_arms(m.arms, 0, env),
+    _        => "",
+  }
+}
+
+// Whether `e` can hand on the missing value of a call, read off the shape and
+// the declared results alone: what is not one of these needs no inference.
+fn tk_hands_on(e: Expr, env: List[Bind]) -> Bool {
+  return match e {
+    Lst(l)   => tk_any_hands_on(l.items, 0, env),
+    Rec(r)   => tk_field_hands_on(r.fields, 0, env),
+    Call(c)  => tk_call_hands_on(c, env),
+    If(f)    => tk_hands_on(f.then_, env) || tk_hands_on(f.els, env),
+    Match(m) => tk_arm_hands_on(m.arms, 0, env),
+    _        => false,
+  }
+}
+
+fn tk_any_hands_on(xs: List[Expr], i: Int, env: List[Bind]) -> Bool {
+  if (i >= xs.length()) { return false }
+  return tk_hands_on(xs[i], env) || tk_any_hands_on(xs, i + 1, env)
+}
+
+fn tk_field_hands_on(fs: List[InitN], i: Int, env: List[Bind]) -> Bool {
+  if (i >= fs.length()) { return false }
+  return tk_hands_on(fs[i].value, env) || tk_field_hands_on(fs, i + 1, env)
+}
+
+fn tk_arm_hands_on(arms: List[ArmN], i: Int, env: List[Bind]) -> Bool {
+  if (i >= arms.length()) { return false }
+  let a = arms[i]
+  return tk_hands_on(a.isBlk ? a.blkTail : a.body, env) || tk_arm_hands_on(arms, i + 1, env)
+}
+
+fn tk_call_hands_on(c: CallN, env: List[Bind]) -> Bool {
+  let method = match c.target { Field(_) => true, _ => false, }
+  if (method) { return false }
+  let n = match c.target { Var(v) => v, _ => "", }
+  if (tk_ctor_name(c, env) != "") { return tk_hands_on(c.args[0], env) }
+  // a function value: its type is the walk's to find
+  if (n == "" || !sig_declared(env, n)
+      || tenv_get(env, sig_key("sigv", n)) != tenv_get(env, n)) { return true }
+  return ty_mentions_unit(sig_ret(env, n))
+    || (tenv_get(env, sig_key("sigg", n)) == "1" && tk_any_hands_on(c.args, 0, env))
+}
+
+fn tk_no_result_in(e: Expr, env: List[Bind], want: Str) -> Str {
+  if (!tk_hands_on(e, env)) { return "" }
+  return tk_no_result(e, tk_infer(e, env).ty, env, want)
+}
+
+fn tk_no_result_items(xs: List[Expr], i: Int, env: List[Bind], want: Str) -> Str {
+  if (i >= xs.length()) { return "" }
+  let r = tk_no_result_in(xs[i], env, want)
+  return r != "" ? r : tk_no_result_items(xs, i + 1, env, want)
+}
+
+// A record literal held to a declared type: a field with no value is named
+// against that field's own type, as `check_ast` names it.
+fn tk_check_rec(e: Expr, r: RecN, expected: Str, env: List[Bind], where_: Str) -> TInf {
+  let c = tk_check_flat(e, expected, env, where_)
+  if (c.v != "") { return c }
+  let nv = tk_rec_need(r.fields, 0, expected, env)
+  return nv.v != "" ? nv : c
+}
+
+// The type field `name` of `owner` is held to: an applied generic record at its
+// instantiated field.
+fn tk_owner_field(owner: Str, name: Str, env: List[Bind]) -> Str {
+  let t = infer_field(owner, name, env)
+  return t != "" || owner == "" ? t : struct_field(grec_shape(owner, env), name)
+}
+
+fn tk_rec_need(fs: List[InitN], i: Int, owner: Str, env: List[Bind]) -> TInf {
+  if (i >= fs.length()) { return tk_ok("") }
+  let fty = tk_owner_field(owner, fs[i].name, env)
+  let where_ = "field `".concat(fs[i].name).concat("` of `")
+    .concat(tk_render(owner)).concat("`")
+  let r = match fs[i].value {
+    Rec(n) => tk_rec_need(n.fields, 0, fty, env),
+    _      => fty == "" ? tk_ok("")
+      : ty_mentions_unit(fty) ? tk_hold_items([fs[i].value], 0, env, where_, fty)
+      : tk_no_result_in(fs[i].value, env, fty) == "" ? tk_ok("")
+      : tk_mismatch(where_, fty, "Unit"),
+  }
+  if (r.v != "") { return r }
+  return tk_rec_need(fs, i + 1, owner, env)
+}
+
+fn tk_no_result_fields(fs: List[InitN], i: Int, env: List[Bind], want: Str) -> Str {
+  if (i >= fs.length()) { return "" }
+  let fty = tk_owner_field(want, fs[i].name, env)
+  let r = tk_no_result_in(fs[i].value, env, fty)
+  return r != "" ? r : tk_no_result_fields(fs, i + 1, env, want)
+}
+
+fn tk_no_result_call(c: CallN, t: Str, env: List[Bind]) -> Str {
+  let method = match c.target { Field(_) => true, _ => false, }
+  if (method) { return "" }
+  let n = match c.target { Var(v) => v, _ => "", }
+  if (tk_ctor_name(c, env) != "") {
+    return tk_no_result_in(c.args[0], env, tenv_get(env, "payload ".concat(n)))
+  }
+  if (t != "" && tenv_get(env, sig_key("sigg", n)) == "1"
+      && tenv_get(env, sig_key("sigv", n)) == tenv_get(env, n)) {
+    let h = tk_handed_on(c.args, 0, sig_params(env, n), sig_ret(env, n), env)
+    if (h != "") { return h }
+  }
+  if (t == "Unit") {
+    return n == "" ? "this call" : "`".concat(n).concat("(...)`")
+  }
+  return ""
+}
+
+// The constructor a call with a payload names, or "".
+fn tk_ctor_name(c: CallN, env: List[Bind]) -> Str {
+  let n = match c.target { Var(v) => v, _ => "", }
+  if (n == "" || c.args.length() == 0 || tenv_get(env, n) != "") { return "" }
+  return n == "Some" || n == "Ok" || n == "Err" || tagged_case_adt(env, n) != "" ? n : ""
+}
+
+// `typecheck._handed_on`: the arguments a generic call hands on in its result.
+fn tk_handed_on(args: List[Expr], i: Int, ps: List[Str], ret: Str,
+                env: List[Bind]) -> Str {
+  if (i >= args.length() || i >= ps.length()) { return "" }
+  let r = tk_carries(ps[i], ret) ? tk_no_result_in(args[i], env, "") : ""
+  return r != "" ? r : tk_handed_on(args, i + 1, ps, ret, env)
+}
+
+// `typecheck._states_no_result`: a call to a `fn` that declares no result, as
+// against one written `-> Unit`. A component body names neither here: its
+// position refuses the branch.
+fn tk_branch_no_result(e: Expr, t: Str, env: List[Bind]) -> Bool {
+  let call = tk_no_result(e, t, env, "")
+  if (call == "" || ir_stratum(env)) { return call != "" }
+  return tenv_get(env, sig_key("sign", call.slice(1, call.length() - 6))) == "1"
+}
+
+fn tk_no_result_if(then_: Expr, els: Expr, env: List[Bind]) -> Str {
+  let a = tk_no_result_in(then_, env, "")
+  if (a != "") { return a }
+  return tk_no_result_in(els, env, "")
+}
+
+fn tk_no_result_arms(arms: List[ArmN], i: Int, env: List[Bind]) -> Str {
+  if (i >= arms.length()) { return "" }
+  let a = arms[i]
+  var inner = a.bind == "" ? env : tenv_put(env, a.bind, "")
+  var k = 0
+  while (k < a.blk.length()) {
+    let l = a.blk[k]
+    inner = tenv_put(inner, l.name, l.ty == "" ? tk_infer(l.value, inner).ty : l.ty)
+    k += 1
+  }
+  let r = a.isBlk ? tk_no_result_in(a.blkTail, inner, "")
+    : tk_no_result_in(a.body, inner, "")
+  if (r != "") { return r }
+  return tk_no_result_arms(arms, i + 1, env)
+}
+
+// `typecheck.refuse_no_result`. A position whose declared type asks for a
+// `Unit` takes the call; when only some branches are such calls, each branch is
+// held to that type.
+fn tk_need_value(e: Expr, t: Str, env: List[Bind], where_: Str,
+                 expected: Str) -> TInf {
+  if (ty_mentions_unit(expected)) {
+    return tk_no_result(e, t, env, "") == "" ? tk_ok(t) : tk_hold(e, t, env, where_, expected)
+  }
+  let call = tk_no_result(e, t, env, expected)
+  if (call == "") { return tk_ok(t) }
+  return tk_no("T1", where_.concat(" expects a value, got `Unit`: ")
+    .concat(call).concat(" returns no result"))
+}
+
+// The branches, elements, fields or payload of `e`, each held to its own part of
+// `expected`, which mentions a `Unit`.
+fn tk_hold(e: Expr, t: Str, env: List[Bind], where_: Str, expected: Str) -> TInf {
+  return match e {
+    If(f)    => tk_check_if(f.cond, f.then_, f.els, expected, env, where_),
+    Match(m) => tk_check_match(m, expected, env, where_),
+    Lst(l)   => tk_hold_items(l.items, 0, env, "element of `".concat(tk_render(expected))
+                  .concat("`"), parse_head(expected) == "List" ? type_arg1(expected) : ""),
+    Rec(r)   => tk_hold_fields(r.fields, 0, env, expected),
+    Call(c)  => tk_ctor_name(c, env) == "" ? tk_ok(t)
+                  : tk_hold_items([c.args[0]], 0, env, "`".concat(tk_ctor_name(c, env))
+                      .concat("(...)` payload"), tk_payload_ty(tk_ctor_name(c, env), expected, env)),
+    _        => tk_ok(t),
+  }
+}
+
+fn tk_hold_items(xs: List[Expr], i: Int, env: List[Bind], where_: Str, want: Str) -> TInf {
+  if (want == "" || i >= xs.length()) { return tk_ok("") }
+  let r = tk_need_value(xs[i], tk_infer(xs[i], env).ty, env, where_, want)
+  return r.v != "" ? r : tk_hold_items(xs, i + 1, env, where_, want)
+}
+
+fn tk_hold_fields(fs: List[InitN], i: Int, env: List[Bind], owner: Str) -> TInf {
+  if (i >= fs.length()) { return tk_ok("") }
+  let r = tk_hold_items([fs[i].value], 0, env, "field `".concat(fs[i].name).concat("` of `")
+    .concat(tk_render(owner)).concat("`"), tk_owner_field(owner, fs[i].name, env))
+  return r.v != "" ? r : tk_hold_fields(fs, i + 1, env, owner)
+}
+
+// `typecheck._payload_type`: what `expected` holds the payload of `n` to.
+fn tk_payload_ty(n: Str, expected: Str, env: List[Bind]) -> Str {
+  let h = parse_head(expected)
+  if (n == "Some" && h == "Opt" || n == "Ok" && h == "Result") { return type_arg1(expected) }
+  if (n == "Err" && h == "Result") { return type_args(expected)[1] }
+  return vcase_held(n, expected, env)
+}
+
+// The arguments of a builtin method, after its own rules passed.
+fn tk_need_bargs(c: CallN, i: Int, argTys: List[Str], method: Str, recv: Str,
+                 env: List[Bind], ok: TInf) -> TInf {
+  if (ok.v != "" || i >= c.args.length() || i >= argTys.length()) { return ok }
+  let r = tk_need_value(c.args[i], argTys[i], env,
+                        "builtin `".concat(method).concat("` argument"), recv)
+  if (r.v != "") { return r }
+  return tk_need_bargs(c, i + 1, argTys, method, recv, env, ok)
+}
+
+// One operand, after the operator's own rules passed with `ok`.
+fn tk_need_operand(e: Expr, t: Str, env: List[Bind], where_: Str, peer: Str,
+                   ok: TInf) -> TInf {
+  if (ok.v != "") { return ok }
+  let r = tk_need_value(e, t, env, where_, peer)
+  return r.v != "" ? r : ok
+}
+
+// The arguments of one call, after each was held to its parameter's type.
+fn tk_need_args(args: List[Expr], ps: List[Str], argTys: List[Str], i: Int,
+                what: Str, ret: Str, env: List[Bind]) -> TInf {
+  if (i >= args.length() || i >= ps.length() || i >= argTys.length()) {
+    return tk_ok("")
+  }
+  let r = ty_mentions_unit(argTys[i]) && tk_carries(ps[i], ret) ? tk_ok("")
+    : tk_need_value(args[i], argTys[i], env, "argument "
+      .concat((i + 1).to_str()).concat(" of ").concat(what), ps[i])
+  if (r.v != "") { return r }
+  return tk_need_args(args, ps, argTys, i + 1, what, ret, env)
+}
+
+// `typecheck._mixed_numeric`: `Int32` beside another numeric type, the pair
+// arithmetic refuses to mix (docs/arithmetic.md, "Sized integers").
+fn tk_mixed_numeric(a: Str, b: Str) -> Bool {
+  return is_numeric(a) && is_numeric(b) && a != b && (a == "Int32" || b == "Int32")
+}
+
+// `typecheck.refuse_mixed_list`: a list literal of `Int32` beside another
+// numeric type where no type is declared for it. "" or the refusal.
+fn tk_mixed_list(e: Expr, env: List[Bind]) -> Str {
+  return match e {
+    Lst(l) => tk_mixed_items(l.items, 0, "", env),
+    If(f)  => ct_first(tk_mixed_list(f.then_, env), tk_mixed_list(f.els, env)),
+    _      => "",
+  }
+}
+
+fn tk_mixed_items(xs: List[Expr], i: Int, first: Str, env: List[Bind]) -> Str {
+  if (i >= xs.length()) { return "" }
+  let inner = tk_mixed_list(xs[i], env)
+  if (inner != "") { return inner }
+  let t = tk_infer(xs[i], env).ty
+  if (tk_mixed_numeric(first, t)) {
+    return tagged("T1", "a list literal does not mix `".concat(first)
+      .concat("` and `").concat(t).concat("`"))
+  }
+  return tk_mixed_items(xs, i + 1, first == "" && is_numeric(t) ? t : first, env)
+}
+
+// `lower._refuse_untyped_let`: the initialiser of a `let` with no annotation.
+fn tk_untyped_let(name: Str, e: Expr, t: Str, env: List[Bind]) -> Str {
+  let m = tk_mixed_list(e, env)
+  if (m != "") { return m }
+  return tk_need_value(e, t, env, "`let ".concat(name).concat("`"), "").v
+}
+
+// `typecheck._refuse_mixed_order`: an order needs two values of one kind.
+fn tk_mixed_order(op: Str, lt: Str, rt: Str) -> TInf {
+  if (lt == "" || rt == "") { return tk_ok("Bool") }
+  if ((lt == "Str") != (rt == "Str")) {
+    return tk_no("T1", "`".concat(op).concat("` cannot order `").concat(tk_render(lt))
+      .concat("` against `").concat(tk_render(rt)).concat("`"))
+  }
+  if (tk_mixed_numeric(lt, rt)) {
+    return tk_no("T1", "`".concat(op).concat("` does not mix `").concat(lt)
+      .concat("` and `").concat(rt).concat("`"))
+  }
+  return tk_ok("Bool")
+}
+
 // `typecheck.opt_escape_error`: an `Opt[T]` reached THROUGH as if it were `T`.
 fn tk_opt_escape(what: Str, target: Str) -> TInf {
   return tk_no("T1", what.concat(" on `").concat(tk_render(target))
@@ -16809,7 +17211,45 @@ fn tk_exhaustive(m: MatchN, env: List[Bind]) -> Str {
 fn tk_match(m: MatchN, env: List[Bind]) -> TInf {
   let v = tk_exhaustive(m, env)
   if (v != "") { return { ty: "", v: v } }
+  let st = tk_infer(m.scrut, env)
+  if (st.v != "") { return st }
+  let sty = st.ty
+  let nv = tk_need_value(m.scrut, sty, env, "the operand of `match`", "")
+  if (nv.v != "") { return nv }
+  var i = 0
+  while (i < m.arms.length()) {
+    let a = m.arms[i]
+    let inner = tk_arm_env(a, sty, env)
+    let lv = a.isBlk ? tk_arm_lets(a, inner) : ""
+    if (lv != "") { return { ty: "", v: lv } }
+    let av = a.isBlk ? tk_infer(a.blkTail, tk_arm_lets_unknown(a, inner)) : tk_infer(a.body, inner)
+    if (av.v != "") { return av }
+    i += 1
+  }
   return tk_ok(infer_match_ty(m, env))
+}
+
+// One arm's scope: its payload binder at the case's declared payload.
+fn tk_arm_env(a: ArmN, scrutTy: Str, env: List[Bind]) -> List[Bind] {
+  if (a.bind == "") { return env }
+  return tenv_put(env, a.bind, match_arm_payload_ty(scrutTy, a.pat, env))
+}
+
+// Issue #4161: a block arm's `let` with no annotation needs a value of one type,
+// as a `fn` body's does. "" or the refusal.
+fn tk_arm_lets(a: ArmN, inner: List[Bind]) -> Str {
+  var env = inner
+  var k = 0
+  while (k < a.blk.length()) {
+    let l = a.blk[k]
+    let r = l.ty == "" ? tk_infer(l.value, env) : tk_ok(l.ty)
+    let t = r.ty
+    let v = l.ty == "" && r.v == "" ? tk_untyped_let(l.name, l.value, t, env) : r.v
+    if (v != "") { return v }
+    env = tenv_put(env, l.name, t)
+    k += 1
+  }
+  return ""
 }
 
 // Walk a sub-expression for its refusal only; the result type is out of slice.
@@ -16850,6 +17290,7 @@ fn tk_check(e: Expr, expected: Str, env: List[Bind], where_: Str) -> TInf {
     // comparison, so a wrong payload is named at the payload and not at the
     // whole construction.
     Call(c)   => tk_check_call(e, c, expected, env, where_),
+    Rec(r)    => tk_check_rec(e, r, expected, env, where_),
     _         => tk_check_flat(e, expected, env, where_),
   }
 }
@@ -16876,13 +17317,11 @@ fn tk_check_call(e: Expr, c: CallN, expected: Str, env: List[Bind],
   }
   let adt = tagged_case_adt(env, n)
   let params = vpar_of(adt, env)
-  let eargs = type_args(expected)
   if (params.length() == 0 || adt != parse_head(expected)
-      || eargs.length() != params.length()) {
+      || type_args(expected).length() != params.length()) {
     return tk_check_flat(e, expected, env, where_)
   }
-  let bound = tk_subst(vcase_mark(adt, params, tenv_get(env, "payload ".concat(n))),
-                       vcase_subst(adt, params, eargs))
+  let bound = vcase_held(n, expected, env)
   var start = 0
   if (bound != "" && c.args.length() > 0) {
     let r = tk_check(c.args[0], bound, env,
@@ -16946,7 +17385,7 @@ fn tk_fn_ty_mismatch(expected: Str, actual: Str, env: List[Bind]) -> Bool {
 fn tk_check_flat(e: Expr, expected: Str, env: List[Bind], where_: Str) -> TInf {
   let r = tk_infer(e, env)
   if (r.v != "") { return r }
-  if (r.ty == "") { return r }
+  if (r.ty == "") { return tk_need_operand(e, "", env, where_, expected, r) }
   if (tk_fn_ty_mismatch(expected, r.ty, env)) {
     return tk_mismatch(where_, expected, r.ty)
   }
@@ -16968,7 +17407,10 @@ fn tk_check_flat(e: Expr, expected: Str, env: List[Bind], where_: Str) -> TInf {
   if (!tk_compat_env(expected, r.ty, env)) {
     return tk_mismatch(where_, expected, r.ty)
   }
-  return tk_ok(expected)
+  // a record literal's fields are named one by one (`tk_rec_need`)
+  let rec = match e { Rec(_) => true, _ => false, }
+  return rec ? tk_ok(expected)
+    : tk_need_operand(e, r.ty, env, where_, expected, tk_ok(expected))
 }
 
 // Issue #2403: `check_ast` checks each branch of an `if` and each arm of a
@@ -16978,7 +17420,7 @@ fn tk_check_flat(e: Expr, expected: Str, env: List[Bind], where_: Str) -> TInf {
 // was typed; an arm binder is left unknown, which is the silent direction.
 fn tk_check_if(cond: Expr, then_: Expr, els: Expr, expected: Str,
                env: List[Bind], where_: Str) -> TInf {
-  let c = tk_infer(cond, env)
+  let c = tk_branch_cond(cond, env)
   if (c.v != "") { return c }
   let a = tk_check(then_, expected, env, where_)
   if (a.v != "") { return a }
@@ -16987,11 +17429,19 @@ fn tk_check_if(cond: Expr, then_: Expr, els: Expr, expected: Str,
   return tk_ok(expected)
 }
 
+fn tk_branch_cond(cond: Expr, env: List[Bind]) -> TInf {
+  let c = tk_infer(cond, env)
+  if (c.v != "") { return c }
+  return tk_need_value(cond, c.ty, env, "the condition of `? :`", "")
+}
+
 fn tk_check_match(m: MatchN, expected: Str, env: List[Bind], where_: Str) -> TInf {
   let v = tk_exhaustive(m, env)
   if (v != "") { return { ty: "", v: v } }
   let s = tk_infer(m.scrut, env)
   if (s.v != "") { return s }
+  let nv = tk_need_value(m.scrut, s.ty, env, "the operand of `match`", "")
+  if (nv.v != "") { return nv }
   return tk_check_arms(m.arms, 0, expected, s.ty, env, where_)
 }
 
@@ -17003,8 +17453,9 @@ fn tk_check_arms(arms: List[ArmN], i: Int, expected: Str, scrutTy: Str,
                  env: List[Bind], where_: Str) -> TInf {
   if (i >= arms.length()) { return tk_ok(expected) }
   let a = arms[i]
-  let pay = match_arm_payload_ty(scrutTy, a.pat, env)
-  let inner = a.bind == "" ? env : tenv_put(env, a.bind, pay)
+  let inner = tk_arm_env(a, scrutTy, env)
+  let lv = a.isBlk ? tk_arm_lets(a, inner) : ""
+  if (lv != "") { return { ty: "", v: lv } }
   let r = a.isBlk ? tk_check(a.blkTail, expected, tk_arm_lets_unknown(a, inner), where_)
                   : tk_check(a.body, expected, inner, where_)
   if (r.v != "") { return r }
@@ -17093,7 +17544,8 @@ fn tk_cond(e: Expr, env: List[Bind], where_: Str) -> TInf {
   if (r.ty != "" && r.ty != "Bool") {
     return tk_mismatch("`".concat(where_).concat("` condition"), "Bool", r.ty)
   }
-  return tk_ok("Bool")
+  return tk_need_operand(e, r.ty, env, "`".concat(where_).concat("` condition"), "",
+                         tk_ok("Bool"))
 }
 
 fn tk_is_hole(e: Expr) -> Bool {
@@ -17105,7 +17557,18 @@ fn tk_bin(b: BinN, env: List[Bind]) -> TInf {
   if (l.v != "") { return l }
   let r = tk_infer(b.r, env)
   if (r.v != "") { return r }
-  return tk_binop(b.op, l.ty, r.ty, env)
+  if (b.op == "??") {
+    let nv = tk_need_value(b.r, r.ty, env, "the fallback of `??`",
+                           parse_head(l.ty) == "Opt" ? type_arg1(l.ty) : "")
+    if (nv.v != "") { return nv }
+  }
+  let where_ = "operand of `".concat(b.op).concat("`")
+  let dflt = b.op == "??"
+  // two calls with no result ask nothing of each other
+  let lp = tk_no_result(b.l, l.ty, env, "") == "" ? l.ty : ""
+  let rp = dflt || tk_no_result(b.r, r.ty, env, "") != "" ? "" : r.ty
+  let o = tk_need_operand(b.l, l.ty, env, where_, rp, tk_binop(b.op, l.ty, r.ty, env))
+  return dflt ? o : tk_need_operand(b.r, r.ty, env, where_, lp, o)
 }
 
 // Port of `_binop_type`'s REFUSING arms. Every operator this slice does not
@@ -17120,6 +17583,9 @@ fn tk_binop(op: Str, lt: Str, rt: Str, env: List[Bind]) -> TInf {
       return tk_no("T1", "`".concat(op).concat("` cannot compare `")
         .concat(tk_render(lt)).concat("` with `").concat(tk_render(rt))
         .concat("` — the operands have no type in common"))
+    }
+    if (lt == "Unit" && rt == "Unit") {
+      return tk_mismatch("operand of `".concat(op).concat("`"), "a value", lt)
     }
     return tk_ok("Bool")
   }
@@ -17142,10 +17608,20 @@ fn tk_binop(op: Str, lt: Str, rt: Str, env: List[Bind]) -> TInf {
     }
     return tk_ok(binop_ty(op, lt, rt))
   }
-  // The ORDERING family's refusal ("`<` cannot order `X` values") is code-less
-  // in the reference and classifies OUT of the gate's vocabulary, so spelling
-  // it here would trade a no-objection for a tag mismatch. It stays silent
-  // until the classifier names it.
+  // The ORDERING family's refusal of ONE operand ("`<` cannot order `X`
+  // values") is code-less in the reference and classifies OUT of the gate's
+  // vocabulary, so spelling it here would trade a no-objection for a tag
+  // mismatch. It stays silent until the classifier names it. An operand with no
+  // value and a pair of two kinds carry a code (issue #4161).
+  if (op == "<" || op == "<=" || op == ">" || op == ">=") {
+    if (tk_order_silent(lt)) { return tk_ok("Bool") }
+    if (lt == "Unit" || (rt == "Unit" && !tk_order_silent(lt))) {
+      return tk_mismatch("operand of `".concat(op).concat("`"),
+                         "Int, Float, Int32 or Str", "Unit")
+    }
+    if (tk_order_silent(rt)) { return tk_ok("Bool") }
+    return tk_mixed_order(op, lt, rt)
+  }
   if (op == "&" || op == "|" || op == "^" || op == "<<" || op == ">>") {
     // Bitwise operators are Int32-only (item 366, docs/arithmetic.md): a bit
     // pattern is a fixed-width object and Int/Float have no uniform bitwise
@@ -17191,6 +17667,11 @@ fn tk_binop(op: Str, lt: Str, rt: Str, env: List[Bind]) -> TInf {
   return tk_ok(binop_ty(op, lt, rt))
 }
 
+// An operand the reference refuses to order without a code.
+fn tk_order_silent(t: Str) -> Bool {
+  return t != "" && t != "Unit" && t != "Str" && !is_numeric(t)
+}
+
 fn tk_bitwise_no(op: Str, t: Str) -> TInf {
   return tk_no("T1", "`".concat(op).concat("` requires `Int32` operands, got `")
                  .concat(tk_render(t)).concat("`"))
@@ -17199,7 +17680,12 @@ fn tk_bitwise_no(op: Str, t: Str) -> TInf {
 fn tk_un(u: UnN, env: List[Bind]) -> TInf {
   let o = tk_infer(u.e, env)
   if (o.v != "") { return o }
-  let t = o.ty
+  let where_ = u.op == "try" ? "the operand of `try`"
+    : (u.op == "-" ? "operand of unary `-`" : "operand of `".concat(u.op).concat("`"))
+  return tk_need_operand(u.e, o.ty, env, where_, "", tk_unop(u, o.ty))
+}
+
+fn tk_unop(u: UnN, t: Str) -> TInf {
   // issue #1900: `try e` is the `Ok` payload of `e` (`infer_ast`); where it
   // may stand is `fb_try`'s and `tk_low`'s business
   if (u.op == "try") {
@@ -17248,7 +17734,16 @@ fn tk_field(f: FieldN, env: List[Bind]) -> TInf {
       .concat("` on a value of type `").concat(tk_render(t))
       .concat("` — an erased value has no known fields"))
   }
-  return tk_ok(infer_field(t, f.name, env))
+  // issue #4161: neither has fields (`typecheck._refuse_no_member`)
+  if (h == "Result" || h == "Unit") {
+    return tk_no("T1", "field access `.".concat(f.name)
+      .concat("` expects a record, got `").concat(tk_render(t)).concat("`")
+      .concat(h == "Result" ? ": a `Result` has no fields" : ""))
+  }
+  let ft = infer_field(t, f.name, env)
+  return ft != "" ? tk_ok(ft)
+    : tk_need_operand(f.target, t, env, "field access `.".concat(f.name).concat("`"),
+                      "", tk_ok(""))
 }
 
 fn tk_index(target: Expr, idx: Expr, env: List[Bind]) -> TInf {
@@ -17256,6 +17751,10 @@ fn tk_index(target: Expr, idx: Expr, env: List[Bind]) -> TInf {
   if (tgt.v != "") { return tgt }
   let ix = tk_infer(idx, env)
   if (ix.v != "") { return ix }
+  let nv = tk_need_value(target, tgt.ty, env, "index `[...]`", "")
+  if (nv.v != "") { return nv }
+  let mix = tk_mixed_list(target, env)
+  if (mix != "") { return { ty: "", v: mix } }
   let h = parse_head(tgt.ty)
   if (h == "Opt") { return tk_opt_escape("index `[...]`", tgt.ty) }
   // `[...]` indexes a `List`; the specified string surface is `charAt` /
@@ -17268,7 +17767,8 @@ fn tk_index(target: Expr, idx: Expr, env: List[Bind]) -> TInf {
   if (ix.ty != "" && (h == "List" || h == "Str") && ix.ty != "Int") {
     return tk_mismatch("index", "Int", ix.ty)
   }
-  return tk_ok(infer_index(tgt.ty))
+  return tk_need_operand(idx, ix.ty, env, "the index of `[...]`", "",
+                         tk_ok(infer_index(tgt.ty)))
 }
 
 // Issue #2448: the payload rule at a variant case constructor (the reference's
@@ -17297,7 +17797,10 @@ fn tk_case_payload(c: CallN, env: List[Bind], argTys: List[Str]) -> TInf {
     return tk_ok(vc.ty)
   }
   let pl = tenv_get(env, "payload ".concat(n))
-  if (pl == "" || argTys.length() == 0 || argTys[0] == "") { return tk_ok("") }
+  if (pl != "" && argTys.length() > 0 && argTys[0] == "") {
+    return tk_need_value(c.args[0], "", env, "`".concat(n).concat("(...)` payload"), pl)
+  }
+  if (pl == "" || argTys.length() == 0) { return tk_ok("") }
   // A case whose declared payload still mentions an UNSUBSTITUTED type
   // parameter of something this walk cannot instantiate (an undeclared
   // one-letter nominal, a fn's own `T`) is not a concrete type to compare
@@ -17373,6 +17876,18 @@ fn vcase_subst(adt: Str, params: List[Str], args: List[Str]) -> List[Bind] {
 }
 
 type VCase = { ty: Str, ok: Bool, bound: Str, params: List[Str] }
+
+// The payload of the case `n` at the arguments of `expected`, a type of its own
+// variant; its declared payload anywhere else.
+fn vcase_held(n: Str, expected: Str, env: List[Bind]) -> Str {
+  let adt = tagged_case_adt(env, n)
+  let params = vpar_of(adt, env)
+  let eargs = type_args(expected)
+  let pl = tenv_get(env, "payload ".concat(n))
+  if (params.length() == 0 || adt != parse_head(expected)
+      || eargs.length() != params.length()) { return pl }
+  return tk_subst(vcase_mark(adt, params, pl), vcase_subst(adt, params, eargs))
+}
 
 // The type a GENERIC case construction has, and whether its payload fits.
 // `Jj(1)` for `type Mb[T] = Jj(T) | Nn` is `Mb[Int]`: the declared payload
@@ -17533,6 +18048,19 @@ fn tk_non_function_call(c: CallN, env: List[Bind]) -> TInf {
 // A call: every argument is walked for the refusals inside it. Argument-vs-
 // signature checking is T2b's slice, so the call's own type comes from the
 // annotation engine.
+// `Some(e)`, `Ok(e)` and `Err(e)` at the type of `e`, `Any` where it has none
+// (`infer_ast`'s builtin cases).
+fn tk_builtin_ctor(c: CallN, env: List[Bind], tys: List[Str]) -> Str {
+  let n = tk_ctor_name(c, env)
+  if (n == "" || tys.length() == 0) { return "" }
+  let t = tys[0] == "" ? "Any" : tys[0]
+  let adt = tenv_get(env, "case ".concat(n))
+  if (n == "Some" && adt.startsWith("Opt")) { return "Opt[".concat(t).concat("]") }
+  if (!adt.startsWith("Result")) { return "" }
+  if (n == "Ok") { return "Result[".concat(t).concat(", Any]") }
+  return n == "Err" ? "Result[Any, ".concat(t).concat("]") : ""
+}
+
 fn tk_call(c: CallN, env: List[Bind]) -> TInf {
   // The RECEIVER and the ARGUMENTS are each walked exactly once here and their
   // types handed on: the resolution arms below need the types, and inferring a
@@ -17560,7 +18088,9 @@ fn tk_call(c: CallN, env: List[Bind]) -> TInf {
   // parameter type, exactly where `_component_req_call` does.
   let hg = hm_get_ty(c, env)
   if (hg != "") { return tk_ok(hg) }
-  if (ir_stratum(env) && ct_host_object_call(c.target, env)) { return tk_ok("") }
+  if (ir_stratum(env) && ct_host_object_call(c.target, env)) {
+    return { ty: "", v: tk_unpinned_branch(c.target, env) }
+  }
   let a = tk_arg_walk(c.args, 0, env, [])
   if (a.v != "") { return a.r }
   // issue #2544: the reference types the arguments, then decides a bare-name
@@ -17580,6 +18110,8 @@ fn tk_call(c: CallN, env: List[Bind]) -> TInf {
   // A refusal, or (issue #2472) the APPLIED type of a generic case
   // construction, which the annotation engine would answer as the bare head.
   if (cpl.v != "" || cpl.ty != "") { return cpl }
+  let bc = tk_builtin_ctor(c, env, a.tys)
+  if (bc != "") { return tk_ok(bc) }
   // docs/design/457 T2b: a bare-name callee against the signature table, and a
   // method callee against the host stub surface / `_BUILTIN_SIG`. Both MISS
   // rather than guess where the premise they need is not proven, and the
@@ -17734,7 +18266,7 @@ fn tk_upd_values(upds: List[InitN], i: Int, env: List[Bind]) -> TInf {
 }
 
 fn tk_if(cond: Expr, then_: Expr, els: Expr, env: List[Bind]) -> TInf {
-  let c = tk_infer(cond, env)
+  let c = tk_branch_cond(cond, env)
   if (c.v != "") { return c }
   let a = tk_infer(then_, env)
   if (a.v != "") { return a }
@@ -17756,9 +18288,15 @@ fn tk_if(cond: Expr, then_: Expr, els: Expr, env: List[Bind]) -> TInf {
   // issue #2405 (gap 2): two branches of known, unknown-free types that no
   // `join` meets draw the reference's refusal; the annotation engine's join
   // still types every other pair
-  if (tk_settled(a.ty) && tk_settled(b.ty) && tk_join(a.ty, b.ty, env) == "") {
+  // a branch calling a `fn` that states no result has nothing to disagree with:
+  // the position decides whether a value was needed (issue #4161)
+  if (tk_settled(a.ty) && tk_settled(b.ty) && tk_join(a.ty, b.ty, env) == ""
+      && !tk_branch_no_result(then_, a.ty, env)
+      && !tk_branch_no_result(els, b.ty, env)) {
     return tk_if_join(a.ty, b.ty, env)
   }
+  // `join` has no answer for a branch with no result beside any other
+  if ((a.ty == "Unit") != (b.ty == "Unit")) { return tk_ok("") }
   return tk_ok(join_ty(a.ty, b.ty))
 }
 
@@ -17808,6 +18346,8 @@ fn tk_parts(parts: List[PartN], i: Int, env: List[Bind]) -> TInf {
   if (parts[i].kind == "e") {
     let r = tk_infer(parts[i].e, env)
     if (r.v != "") { return r }
+    let nv = tk_need_value(parts[i].e, r.ty, env, "`${...}`", "")
+    if (nv.v != "") { return nv }
     if (!ir_stratum(env)) {
       let why = tk_interp_reason(r.ty, env)
       if (why != "") {
@@ -18100,6 +18640,29 @@ fn sig_declared(env: List[Bind], n: Str) -> Bool {
   return tenv_get(env, sig_key("sigp", n)) != ""
 }
 
+// The type of a call to a declared name (`typecheck.call_returns`): the declared
+// result, or `Unit` for a `fn` that declares none and returns none (issue #4161).
+// An `extern` with no declared result, and a `fn` that returns a value its
+// declaration does not state, answer "": the reference has no type for either.
+fn sig_ret(env: List[Bind], n: Str) -> Str {
+  let ret = tenv_get(env, sig_key("sigr", n))
+  if (ret == "" && tenv_get(env, sig_key("sign", n)) == "1") { return "Unit" }
+  return ret
+}
+
+// `lower._returns_a_value` over the tokens of a declaration, from the end of its
+// parameter list: a `= e` body, or a `return` that carries an expression.
+fn sig_gives_value(ts: List[Token], i: Int, hi: Int) -> Bool {
+  var j = i
+  while (j < hi && !atk(ts, j, "{") && !atk(ts, j, "=")) { j += 1 }
+  if (j < hi && atk(ts, j, "=")) { return true }
+  while (j < hi) {
+    if (atw(ts, j, "return") && !atk(ts, j + 1, "}")) { return true }
+    j += 1
+  }
+  return false
+}
+
 // The parameter list of a declared signature, in order.
 fn sig_params(env: List[Bind], n: Str) -> List[Str] {
   let raw = tenv_get(env, sig_key("sigp", n))
@@ -18194,8 +18757,10 @@ fn sig_walk(ts: List[Token], i: Int, decls: List[Bind],
     let tps = collect_tparams(ps.ps, ret, decls, explicit_tparams(ts, i))
     let sps = alias_subst_params(ps.ps, al)
     let sret = alias_subst(ret, al)
-    let rows = sig_put(acc, tkc(ts, i + 1).text, sps, sret, tps,
-                       sig_raw_fnty(sps, sret))
+    let put = sig_put(acc, tkc(ts, i + 1).text, sps, sret, tps,
+                      sig_raw_fnty(sps, sret))
+    let rows = sret == "" && !sig_gives_value(ts, ps.i, nx)
+      ? tenv_put(put, sig_key("sign", tkc(ts, i + 1).text), "1") : put
     let ds = param_defaults_at(ts, fn_params_i(ts, i))
     return sig_walk(ts, nx, decls,
                     dp_has_default(ds, 0)
@@ -18499,6 +19064,12 @@ fn tk_bargs(specs: List[Str], argTys: List[Str], i: Int, elem: Str, th: Str,
     return tk_mismatch("builtin `".concat(method).concat("` argument"),
                        want, argTys[i])
   }
+  // issue #4161 (`typecheck._refuse_needle_width`): a search compares its needle
+  // with each element, so a number of another width is not widened into it
+  if (specs[i] == "@member" && tk_mixed_numeric(want, argTys[i])) {
+    return tk_mismatch("builtin `".concat(method).concat("` argument"),
+                       want, argTys[i])
+  }
   return tk_bargs(specs, argTys, i + 1, elem, th, self_, method, env)
 }
 
@@ -18588,7 +19159,7 @@ fn tk_named(c: CallN, env: List[Bind], argTys: List[Str]) -> TCall {
   if (n == "Some" || n == "None" || n == "Ok" || n == "Err") { return tk_miss() }
   if (tenv_get(env, "case ".concat(n)) != "") { return tk_miss() }
   let ps = sig_params(env, n)
-  let ret = tenv_get(env, sig_key("sigr", n))
+  let ret = sig_ret(env, n)
   if (c.args.length() != ps.length() && tenv_get(env, sig_key("sigd", n)) == "1") {
     // issue #2397: the reference fills an omitted defaulted argument in at
     // the call site; that expansion is not mirrored
@@ -18604,9 +19175,14 @@ fn tk_named(c: CallN, env: List[Bind], argTys: List[Str]) -> TCall {
   if (tenv_get(env, sig_key("sigg", n)) != "1") {
     let m = tk_mono_args(ps, argTys, 0, n, env)
     if (m.v != "") { return tk_hit(m) }
+    let nv = tk_need_args(c.args, ps, argTys, 0, "`".concat(n).concat("(...)`"), ret, env)
+    if (nv.v != "") { return tk_hit(nv) }
     return tk_hit(tk_ok(tk_call_result(ret)))
   }
-  return tk_hit(tk_generic_args(ps, argTys, 0, [], n, ret, env))
+  let g = tk_generic_args(ps, argTys, 0, [], n, ret, env)
+  if (g.v != "") { return tk_hit(g) }
+  let gv = tk_need_args(c.args, ps, argTys, 0, "`".concat(n).concat("(...)`"), ret, env)
+  return tk_hit(gv.v != "" ? gv : g)
 }
 
 fn tk_mono_args(ps: List[Str], argTys: List[Str], i: Int, n: Str,
@@ -18678,10 +19254,21 @@ fn tk_method(c: CallN, env: List[Bind], argTys: List[Str],
   // Int, v: Int) }` as the `Map` builtin and refused it — a program the
   // reference admits.
   if (recv == "" || tk_wild(recv)) {
+    let uv = tk_need_value(f.target, recv, env,
+                           "the receiver of `".concat(f.name).concat("`"), "")
+    if (uv.v != "") { return tk_hit(uv) }
     if (ir_stratum(env)) { return tk_miss() }
-    return tk_unknown_recv_check(f.name, argTys, env)
+    let u = tk_unknown_recv_check(f.name, argTys, env)
+    let ur = tk_need_bargs(c, 0, argTys, f.name, "", env, u.r)
+    return ur.v != "" ? tk_hit(ur) : u
   }
-  return tk_hit(tk_builtin_check(f.name, recv, argTys, env))
+  let mix = tk_mixed_list(f.target, env)
+  if (mix != "") { return tk_hit({ ty: "", v: mix }) }
+  let nv = tk_need_value(f.target, recv, env,
+                         "the receiver of `".concat(f.name).concat("`"), "")
+  if (nv.v != "") { return tk_hit(nv) }
+  return tk_hit(tk_need_bargs(c, 0, argTys, f.name, recv, env,
+                              tk_builtin_check(f.name, recv, argTys, env)))
 }
 
 // `builtin_check` with target_type None. The reference skips exactly the rules
@@ -18974,6 +19561,8 @@ fn tk_fn_call(fnTy: Str, what: Str, args: List[Expr],
   }
   let m = tk_fn_args(parts, argTys, 0, nps, what, env)
   if (m.v != "") { return m }
+  let nv = tk_need_args(args, parts, argTys, 0, what, "", env)
+  if (nv.v != "") { return nv }
   let ret = parts[nps]
   // ELIMINATION (item 92 §2): calling an async-typed value yields the unwrapped
   // `T`. `Any` is the absence of a claim, not a type — unknown, not `Any`.
@@ -19079,6 +19668,23 @@ fn tk_is_zero_lit(e: Expr) -> Bool {
   return match e { IntLit(v) => v == "0", _ => false, }
 }
 
+fn tk_unpinned(m: Str) -> Str {
+  return tagged("HOST-METHOD", "stdlib method `".concat(m)
+    .concat("` on a value of unknown type — no constructor pins this ")
+    .concat("receiver as a Str/List/Int/Int32/Bytes/Map value, so the ")
+    .concat("checker ")
+    .concat("refuses to lower the call as the builtin"))
+}
+
+// The same refusal in a component body, where a receiver this walk has no type
+// for is mostly a host object: a branch with no result proves it is not one.
+fn tk_unpinned_branch(callee: Expr, env: List[Bind]) -> Str {
+  let f = match callee { Field(fd) => fd, _ => tk_no_field(), }
+  let branches = match f.target { If(_) => true, Match(_) => true, _ => false, }
+  return branches && is_builtin_method(f.name) && tk_hands_on(f.target, env)
+    ? tk_unpinned(f.name) : ""
+}
+
 fn tk_low_method(c: CallN, env: List[Bind]) -> Str {
   let f = match c.target { Field(fd) => fd, _ => tk_no_field(), }
   if (f.name == "") { return "" }
@@ -19108,13 +19714,7 @@ fn tk_low_method(c: CallN, env: List[Bind]) -> Str {
       .concat("` on values — the stdlib surface is ")
       .concat(tk_stdlib_surface()).concat(" (docs/stdlib-2.0.md)"))
   }
-  if (untyped) {
-    return tagged("HOST-METHOD", "stdlib method `".concat(f.name)
-      .concat("` on a value of unknown type — no constructor pins this ")
-      .concat("receiver as a Str/List/Int/Int32/Bytes/Map value, so the ")
-      .concat("checker ")
-      .concat("refuses to lower the call as the builtin"))
-  }
+  if (untyped) { return tk_unpinned(f.name) }
   if (!tk_low_stdlib_proven(recv)) { return "" }
   if (c.args.length() < tk_builtin_arity_min(f.name)
       || c.args.length() > tk_builtin_arity(f.name)) {
@@ -19971,6 +20571,8 @@ fn fb_walk(steps: List[FbStep], i: Int, scope: List[Bind], tys: List[Bind],
                                       "`let ".concat(s.name).concat(": ")
                                         .concat(tk_render(s.declTy)).concat("`"))
     if (r.v != "") { return fb_type_refuse(r.v, s.line, scope, tys) }
+    let ul = s.declTy == "" ? tk_untyped_let(s.name, s.value, r.ty, tys) : ""
+    if (ul != "") { return fb_type_refuse(ul, s.line, scope, tys) }
     // issue #2399: the written spelling, which a match on this name reads
     let tys0 = s.declTy == "" ? tys : tenv_put(tys, ba_dty(s.name), s.declTy)
     let bound = s.declTy == "" ? r.ty : s.declTy
@@ -20025,6 +20627,9 @@ fn fb_walk(steps: List[FbStep], i: Int, scope: List[Bind], tys: List[Bind],
         .concat("` (a `").concat(tk_render(held_ty)).concat("` variable)"),
         held_ty, r.ty).v, s.line, scope, tys)
     }
+    let nv = tk_need_value(val, r.ty, tys, "assignment to `".concat(s.name).concat("`"),
+                           held_ty)
+    if (nv.v != "") { return fb_type_refuse(nv.v, s.line, scope, tys) }
     let lo = tk_low(val, tys)
     if (lo != "") { return fb_type_refuse(lo, s.line, scope, tys) }
     return fb_walk(steps, i + 1, scope, tys, ret)
@@ -20095,6 +20700,14 @@ fn fb_walk(steps: List[FbStep], i: Int, scope: List[Bind], tys: List[Bind],
     }
     let it = tk_infer(s.value, tys)
     if (it.v != "") { return fb_type_refuse(it.v, s.line, scope, tys) }
+    if (it.ty == "Unit") {
+      return fb_type_refuse(tagged("TYPE",
+        "`for ... of` iterates a `List[...]`, got `Unit`"), s.line, scope, tys)
+    }
+    let mix = tk_mixed_list(s.value, tys)
+    if (mix != "") { return fb_type_refuse(mix, s.line, scope, tys) }
+    let nv = tk_need_value(s.value, it.ty, tys, "the iterable of `for`", "")
+    if (nv.v != "") { return fb_type_refuse(nv.v, s.line, scope, tys) }
     let ilo = tk_low(s.value, tys)
     if (ilo != "") { return fb_type_refuse(ilo, s.line, scope, tys) }
     let elem = parse_head(it.ty) == "List" ? type_arg1(it.ty) : ""
@@ -41768,6 +42381,26 @@ component C requires kv: Kv {
   let v = effect kv.get("x") undo kv.get("x")
 }""")
   assert v == "G1|`nope` is not a declared requirement or provision of C"
+}
+
+test "issue #4161: a branch with no result is held where its value is read" {
+  let fns = """fn note(n: Int) { }
+type G[T] = { g: T }
+"""
+  let head = fns.concat("service S { fn go(n: Int) -> Int } component C provides s: S { provide s { fn go(n) { ")
+  let none = ": `note(...)` returns no result"
+  assert admit_src(fns.concat("fn f(n: Int) -> G[Unit] { return { g: note(n) } }")) == ""
+  assert admit_src(fns.concat("fn f(n: Int, b: Bool) { if (b ? n : note(n)) { } }"))
+    == "T1|`if` condition expects a value, got `Unit`".concat(none)
+  assert admit_src(head.concat("""let _: Unit = note(n)
+var o: Opt[Unit] = None
+o = Some(note(n))
+return n } } }""")) == ""
+  assert admit_src(head.concat("""var y = n
+y += true ? n : note(n)
+return y } } }"""))
+    == "T1|operand of `+` expects a value, got `Unit`".concat(none)
+  assert admit_src(head.concat("return (true ? n : note(n)).length() } } }")).startsWith("HOST-METHOD|")
 }
 
 test "item 512's rules reach the TAIL of a set, not only its head" {

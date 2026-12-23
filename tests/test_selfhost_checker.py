@@ -1702,7 +1702,6 @@ ACCEPTED_PROG_EXPR = [
     ("type Row = { name: Str, age: Int }", "s.length"),
     ("type Row = { name: Str, age: Int }", "x.length"),
     ("type Row = { name: Str, age: Int }", "q.length"),
-    ("type Row = { name: Str, age: Int }", "Ok(1).name"),
     # equality and ordering over the new heads
     ("type Row = { name: Str, age: Int }", "Some(1) == Some(1)"),
     ("type Row = { name: Str, age: Int }", "Some(1) == 1"),
@@ -1753,6 +1752,13 @@ REJECTED_PROG_EXPR = [
     ("", "Some(1).foo"),
     ("", "None.foo"),
     ("type S = Idle | Busy", "Some(Idle).foo"),
+    # issue #4161: a `Result` has no fields, an order needs two values of one
+    # kind, and an indexed literal of two widths has no element type
+    ("type Row = { name: Str, age: Int }", "Ok(1).name"),
+    ("", "x < s"),
+    ("", "s >= 1.5"),
+    ("", "x < m"),
+    ("", "[x, m][0]"),
     # payload mismatch at a case call
     ("type Shape = Circle(Float) | Square", "Circle(\"a\")"),
     ("type W = Wrap(Int)", "Wrap(2.5)"),
