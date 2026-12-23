@@ -74,6 +74,8 @@ JS_RESERVED = {
     "instanceof", "let", "new", "null", "return", "static", "super",
     "switch", "this", "throw", "true", "try", "typeof", "var", "void",
     "while", "with", "yield",
+    # reserved in strict mode code, which every ES module is (issue #4085)
+    "implements", "interface", "package", "private", "protected", "public",
 }
 
 # The standard global object's VALUE properties (issue #1910). These are legal
@@ -512,13 +514,8 @@ def _mangle(name: str, extra: frozenset = frozenset()) -> str:
 #   "config field"    -> an object-literal key handed to `plug(root, C, {...})`
 #   "requirement"     -> `ctx.<field>` / `_revl_route_<field>`
 #   "provision key"   -> `root.<field>.<op>()`
-#   "case name"       -> the ADT tag. The declaration/factory/match sites do go
-#                        through `_ident`, but the CONSTRUCTION site emits the
-#                        tag raw (`{ kind: <case> }`, `_expr` kind "adt"), so a
-#                        rename here would not reach it. Measured: a case named
-#                        a JS keyword (`static`) is already broken on ts for
-#                        exactly that reason; a scaffolding-named case would join
-#                        it. Fixing the construction site is a separate change.
+#   "case name"       -> the ADT tag, a string every site writes raw (issue
+#                        #4085); only the factory function's name is escaped
 #   "type name", "service", "component", "secret name",
 #   "ref symbol"      -> a type/binding the emitter DERIVES from the name, or a
 #                        name it also emits as a string; a rename needs a
@@ -694,6 +691,12 @@ def _mangle_local(name: str, extra: frozenset) -> str:
     return name
 
 
+# Not reserved words, but strict mode refuses them as a binding (issue #4085).
+# The local and module families hold both already (`JS_GLOBAL_RESERVED`); an
+# extern parameter takes neither family, so it names them here.
+_STRICT_UNBINDABLE = frozenset({"eval", "arguments"})
+
+
 def _ident(name: object, role: str, extra: frozenset = frozenset()) -> str:
     if not isinstance(name, str) or not IDENT_RE.match(name):
         raise EmitError(f"invalid {role} identifier: {name!r}")
@@ -710,6 +713,8 @@ def _ident(name: object, role: str, extra: frozenset = frozenset()) -> str:
         # machinery keys on the declaration, not on the emitted spelling), so
         # it takes the module family like a fn (issue #3127).
         return _mangle_module(name)
+    if role == "extern parameter name":
+        extra = extra | _STRICT_UNBINDABLE
     if role in _SCAFFOLDING_RENAMABLE_ROLES:
         # `EMITTER_RESERVED` joins the ladder as a position-INDEPENDENT family:
         # it is passed at the declaration AND at every use, so the two agree by
@@ -750,6 +755,14 @@ def _method_ident(name: object) -> str:
     property key, so `host`/`ctx` are legal members (`{ host(x) { .. } }` and
     `s.host(x)` both resolve) and only `config field` still refuses."""
     return _raw_field(name, "method")
+
+
+def _service_key(key: str, role: str) -> str:
+    """The property a service key is read through (`ctx.<key>`). `ctx.provide`
+    registers the raw key, so the read is raw too (issue #4085): a reserved word
+    is a legal property name. `_ident` is called for its refusals only."""
+    _ident(_host_key(key), role)
+    return _host_key(key)
 
 
 def _raw_ident(name: object, role: str) -> str:
@@ -862,8 +875,8 @@ def _raw_field(name: object, role: str) -> str:
 
     `config field` is the exception and stays REFUSED. Unlike a record field,
     the ts config field's key is written by two different helpers: this one for
-    the declared interface (`<C>Config`) and `_ident` for the `load … with {…}`
-    literal key (`:5397`). Relaxing only the declaration would emit an interface
+    the declared interface (`<C>Config`) and `_prop_key` for the
+    `load … with {…}` literal key. Relaxing only the declaration would emit an interface
     whose key the literal never supplies, so the honest posture is the loud
     refusal it has always been — the same one java's config field keeps.
 
@@ -1461,7 +1474,7 @@ def _expr(node: object, ctx: "_Ctx") -> str:
                 return f"_revl_route_{_ident(_host_key(route), 'requirement')}"
             # Committed-view access: resolved through the fiber's snapshot, so
             # it stays readable during this component's own teardown (R3).
-            return (f"ctx.{_ident(_host_key(scope.req_keys.get(name, name)), 'requirement')}")
+            return (f"ctx.{_service_key(scope.req_keys.get(name, name), 'requirement')}")
         if kind == "host":
             fn = node.get("fn")
             if not isinstance(fn, str) or not all(IDENT_RE.match(p) for p in fn.split(".")):
@@ -3786,7 +3799,7 @@ def _ts_builtin(method, target: str, args: list, arg_nodes: list, ctx: "_Ctx",
     if method == "to_int32":
         return f"revlI32(Number({target}))"
     if method == "concat":
-        return f"{target}.concat({args[0]})"
+        return f"revlConcat({target}, {args[0]})"
     if method == "indexOf":
         if len(args) == 2:
             # `indexOf(v, from)` (issue #3512): `from` is a code-point (Str) or
@@ -4087,7 +4100,8 @@ def _v3_match_expr(node: dict, ctx: "_Ctx") -> str:
         if pattern == "_":
             wildcard = f"      return ({body})"
             continue
-        case = _ident(pattern, "case name")
+        # the construction site writes the tag raw, so the label is raw too
+        case = _raw_ident(pattern, "case name")
         lines.append(f"    case {_string(case)}:")
         bind = arm.get("bind")
         if bind:
@@ -4966,6 +4980,8 @@ def _revl_helpers(ir: dict) -> list[str]:
         out.extend([_REVL_INDEX_HELPER, ""])
     if _uses_map_index(ir):
         out.extend([_REVL_MAP_INDEX_HELPER, ""])
+    if _uses_concat(ir):
+        out.extend([_REVL_CONCAT_HELPER, ""])
     return out
 
 
@@ -5029,6 +5045,32 @@ def _uses_map_index(node) -> bool:
         return any(_uses_map_index(v) for v in node.values())
     if isinstance(node, list):
         return any(_uses_map_index(v) for v in node)
+    return False
+
+
+# `concat` is shared by Str, List and Bytes and its IR node carries no receiver
+# type, so the helper dispatches at run time (issue #4043): a `Uint8Array` has
+# no `concat` method. The element type comes from the receiver alone, as it did
+# for the method call, and an `any` receiver still answers `any`.
+_REVL_CONCAT_HELPER = """function revlConcat<T>(x: T, y: NoInfer<T extends string ? string : T>): T extends string ? string : T
+function revlConcat(x: any, y: any): any {
+  if (!(x instanceof Uint8Array)) return x.concat(y)
+  const r = new Uint8Array(x.length + y.length)
+  r.set(x)
+  r.set(y, x.length)
+  return r
+}"""
+
+
+def _uses_concat(node) -> bool:
+    """Does this IR call the `concat` builtin (issue #4043)?"""
+    if isinstance(node, dict):
+        if (node.get("kind") in ("builtin", "optcall")
+                and node.get("method") == "concat"):
+            return True
+        return any(_uses_concat(v) for v in node.values())
+    if isinstance(node, (list, tuple)):
+        return any(_uses_concat(v) for v in node)
     return False
 
 
@@ -5529,7 +5571,7 @@ def _emit_ts_types(types: dict) -> list[str]:
             cases = spec.get("cases") or []
             lines.append(f"export type {name} =")
             for index, case in enumerate(cases):
-                cname = _ident(case.get("name"), "case name")
+                cname = _raw_ident(case.get("name"), "case name")
                 if case.get("payload") is None:
                     member = f"{{ kind: {_string(cname)} }}"
                 else:
@@ -5537,7 +5579,7 @@ def _emit_ts_types(types: dict) -> list[str]:
                 lines.append(("  | " if index else "  ") + member)
             lines.append("")
             for case in cases:
-                cname = _ident(case.get("name"), "case name")
+                cname = _raw_ident(case.get("name"), "case name")
                 # issue #1910: the case name is also the name of a MODULE-SCOPE
                 # constructor binding, so a case named after a JS global
                 # (`Date`) would shadow that global in every `@ts` body of this
@@ -6313,14 +6355,15 @@ def _emit_ts_lifecycle_tests(tests: list, types: dict, functions: list,
                 component = step["component"]
                 cfg = step.get("config") or {}
                 cfg_items = ", ".join(
-                    f"{_ident(field, 'config field')}: {_expr(value, ctx)}"
+                    f"{_prop_key(field, 'config field')}: {_expr(value, ctx)}"
                     for field, value in cfg.items())
                 body.append("  {")
                 # issue #3053: the load block's own fiber handle carries the
                 # `$revl_` sigil too. A bare `_f` shadowed a lifecycle `let _f`
                 # for the whole block, so a config expression that read the
                 # binding (in the initializer's own TDZ) threw a ReferenceError.
-                body.append(f"    const $revl_f = $revl_plug($revl_root, {component}, {{{cfg_items}}})")
+                body.append(f"    const $revl_f = $revl_plug($revl_root, "
+                            f"{_ident(component, 'component')}, {{{cfg_items}}})")
                 body.append("    await $revl_f")
                 body.append(f"    $revl_fibers.set({_string(component)}, await $revl_f)")
                 body.append("    await _revl_settle()")
@@ -6340,7 +6383,7 @@ def _emit_ts_lifecycle_tests(tests: list, types: dict, functions: list,
                     raise EmitError(f"{where}: unknown method {step['method']!r}")
                 args = ", ".join(_expr(arg, ctx) for arg in step.get("args") or [])
                 await_ = "await " if method.get("async") else ""
-                call = (f"$revl_root.{_ident(_host_key(key), 'provision key')}."
+                call = (f"$revl_root.{_service_key(key, 'provision key')}."
                         f"{_method_ident(step['method'])}({args})")
                 bind = step.get("bind")
                 if bind is not None:

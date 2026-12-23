@@ -289,7 +289,9 @@ pub fn is_js_reserved(name: Str) -> Bool {
     "debugger", "default", "delete", "do", "else", "enum", "export", "extends",
     "false", "finally", "for", "function", "if", "import", "in", "instanceof",
     "let", "new", "null", "return", "static", "super", "switch", "this", "throw",
-    "true", "try", "typeof", "var", "void", "while", "with", "yield"]
+    "true", "try", "typeof", "var", "void", "while", "with", "yield",
+    // reserved in strict mode code, which every ES module is (issue #4085)
+    "implements", "interface", "package", "private", "protected", "public"]
   for (w of words) {
     if (w == name) { return true }
   }
@@ -790,7 +792,7 @@ fn render_builtin(method: Str, target: Str, args: List[Str], arg_nodes: List[Any
     return { text: `BigInt(${target})`, counter: counter }
   }
   if (method == "to_int32") { return { text: `revlI32(Number(${target}))`, counter: counter } }
-  if (method == "concat") { return { text: `${target}.concat(${args[0]})`, counter: counter } }
+  if (method == "concat") { return { text: `revlConcat(${target}, ${args[0]})`, counter: counter } }
   // `indexOf(v, from)` (issue #3512): `from` clamps inside the helper.
   if (method == "indexOf" && args.length() == 2) {
     return { text: `revlIndexFrom(${target}, ${args[0]}, ${args[1]})`, counter: counter }
@@ -971,8 +973,8 @@ fn match_expr(node: Any, counter: Int, outer: ACx) -> Rendered {
       wildcard = `      return (${body})`
       has_wild = true
     } else {
-      let cs = ident(pattern)
-      lines = lines.push(`    case ${ts_json_dumps(cs)}:`)
+      // the tag is raw, as the construction site writes it (issue #4085)
+      lines = lines.push(`    case ${ts_json_dumps(pattern)}:`)
       let bind = value_str(value_field(arm, "bind"))
       if (bind != "") {
         let b = local_ident(bind, acx.module)
@@ -1547,8 +1549,9 @@ fn expr_inner(node: Any, counter: Int, acx: ACx) -> Rendered {
     if (list_contains(acx.routes, rkey)) {
       return { text: "_revl_route_".concat(ident(ts_host_key(rkey))), counter: counter }
     }
-    // Committed-view access: resolved through the fiber's snapshot (R3).
-    return { text: "ctx.".concat(ident(ts_host_key(rkey))), counter: counter }
+    // Committed-view access: resolved through the fiber's snapshot (R3). The
+    // key is raw, as `ctx.provide` registers it (issue #4085).
+    return { text: "ctx.".concat(ts_host_key(rkey)), counter: counter }
   }
   // ---- slice-3 expr kinds ----
   // `fn` (`_fn_call`): a call to a top-level `fn`/`extern`, the component
@@ -2780,6 +2783,21 @@ fn revl_map_index_helper() -> Str {
   return o.join(newline())
 }
 
+// Str, List and Bytes share `concat`; a `Uint8Array` has no such method, so the
+// helper dispatches at run time (issue #4043).
+fn revl_concat_helper() -> Str {
+  var o = []
+  o = o.push("function revlConcat<T>(x: T, y: NoInfer<T extends string ? string : T>): T extends string ? string : T")
+  o = o.push("function revlConcat(x: any, y: any): any {")
+  o = o.push("  if (!(x instanceof Uint8Array)) return x.concat(y)")
+  o = o.push("  const r = new Uint8Array(x.length + y.length)")
+  o = o.push("  r.set(x)")
+  o = o.push("  r.set(y, x.length)")
+  o = o.push("  return r")
+  o = o.push("}")
+  return o.join(newline())
+}
+
 fn revl_opt_to_int_helper() -> Str {
   var o = []
   o = o.push("function revlOptToInt(v: string | number): bigint | undefined {")
@@ -3034,6 +3052,15 @@ fn uses_map_index(n: Any) -> Bool {
   return false
 }
 
+// `_uses_concat`: does this IR call the `concat` builtin (issue #4043)?
+fn uses_concat(n: Any) -> Bool {
+  if ((node_kind(n) == "builtin" || node_kind(n) == "optcall") && node_method(n) == "concat") { return true }
+  for (c of value_children(n)) {
+    if (uses_concat(c)) { return true }
+  }
+  return false
+}
+
 // `_uses_str_cmp`: does this IR order two `Str` values — a relational `bin`
 // the frontend marked `operands: "Str"`, or a `Map.keys()` (whose result is in
 // ascending canonical Str order)?
@@ -3076,6 +3103,7 @@ pub fn revl_helpers(ir: Any) -> List[Str] {
   if (uses_opt_to_int(ir)) { out = out.push(revl_opt_to_int_helper()); out = out.push("") }
   if (uses_index(ir)) { out = out.push(revl_index_helper()); out = out.push("") }
   if (uses_map_index(ir)) { out = out.push(revl_map_index_helper()); out = out.push("") }
+  if (uses_concat(ir)) { out = out.push(revl_concat_helper()); out = out.push("") }
   return out
 }
 

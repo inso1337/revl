@@ -85,13 +85,35 @@ fn is_emitter_scaffold(name: Str) -> Bool {
   return in_list(["ctx", "config", "rawConfig", "host", "Context"], name)
 }
 
-// `_ident` for a role outside the local and module families (component,
+// `_is_strict_word`: the words strict mode code reserves, or one with trailing
+// underscores (issue #4085). Only the binding escapes them; the older reserved
+// words keep the escaped external spelling they have always had.
+fn is_strict_word(name: Str) -> Bool {
+  var root = name
+  while (root.length() > 0 && root.charAt(root.length() - 1) == "_") {
+    root = root.slice(0, root.length() - 1)
+  }
+  return in_list(["implements", "interface", "package", "private", "protected", "public"], root)
+}
+
+// `_binding`: the identifier the module binds for an external name.
+fn binding_of(external: Str) -> Str {
+  if (is_strict_word(external)) { return mangle(external) }
+  return external
+}
+
+fn mangle_external(name: Str) -> Str {
+  if (is_strict_word(name)) { return name }
+  return mangle(name)
+}
+
+// `_external`, for a role outside the local and module families (component,
 // requirement, config field, field, method, emission extern).
 fn plain_ident(name: Str, role: Str) -> Str {
   if (is_emitter_scaffold(name)) {
     return refused(`${role} identifier collides with emitter scaffolding: ${q(name)}`)
   }
-  return mangle(name)
+  return mangle_external(name)
 }
 
 // `_ident` for the local roles (`local`, `binding`, `parameter`). The temporal
@@ -100,7 +122,10 @@ fn plain_ident(name: Str, role: Str) -> Str {
 fn local_ident(name: Str) -> Str { return mangle_module(name) }
 
 // `_mangle(_ident(name, "function"))`.
-fn fn_ident(name: Str) -> Str { return mangle(mangle_module(name)) }
+fn fn_ident(name: Str) -> Str {
+  if (is_strict_word(name)) { return binding_of(name) }
+  return mangle(mangle_module(name))
+}
 
 fn refuse_reserved(name: Str, role: Str) -> Str {
   return `--target temporal reserves the name ${q(name)}: the emitted workflow uses it for its own scaffolding, so ${role} with that spelling would shadow or collide with generated code. Rename it.`
@@ -146,7 +171,9 @@ fn check_temporal_names(ir: Any) -> Names {
     }
     if (in_list(reserved, name)) { return { err: refuse_reserved(name, "an extern"), scope: [] } }
   }
-  return { err: "", scope: reserved.concat(comp_names).concat(residues) }
+  var bound: List[Str] = []
+  for (n of comp_names) { bound = bound.push(binding_of(n)) }
+  return { err: "", scope: reserved.concat(bound).concat(residues) }
 }
 
 // ------------------------------------------------------------ closed allowlist
@@ -575,11 +602,11 @@ fn upper_first(s: Str) -> Str {
 // `_activity_name`
 fn activity_name(call: Any) -> Str {
   if (node_kind(call) == "fn") {
-    return mangle(plain_ident(value_str(value_field(call, "name")), "emission extern"))
+    return mangle_external(plain_ident(value_str(value_field(call, "name")), "emission extern"))
   }
   let key = plain_ident(value_str(value_field(value_field(call, "target"), "name")), "requirement")
   let method = plain_ident(value_str(value_field(call, "method")), "method")
-  return mangle(key.concat(upper_first(method)))
+  return mangle_external(key.concat(upper_first(method)))
 }
 
 fn crossing_label(call: Any) -> Str {
@@ -588,7 +615,7 @@ fn crossing_label(call: Any) -> Str {
 }
 
 fn activity_call(call: Any, holder: Str) -> Str {
-  return activity_name(call).concat("(").concat(t_args(value_field(call, "args"), holder)).concat(")")
+  return binding_of(activity_name(call)).concat("(").concat(t_args(value_field(call, "args"), holder)).concat(")")
 }
 
 // `_redaction_args`: a lazy thunk over the runtime values `node` touches.
@@ -699,7 +726,7 @@ fn register(st: St, cx: Cx, call: Any) -> St {
   let bad = first_refusal(name)
   if (bad != "") { return with_err(st, bad) }
   let retry = retry_class(cx, call)
-  if (in_list(cx.mscope, name)) { return with_err(st, refuse_reserved(name, "an activity name")) }
+  if (in_list(cx.mscope, binding_of(name))) { return with_err(st, refuse_reserved(name, "an activity name")) }
   if (!in_list(st.names, name)) {
     return { body: st.body, locals: st.locals, wit: st.wit, names: st.names.push(name), params: st.params.set(name, ps.join(", ")), returns: st.returns.set(name, `Promise<${returns}>`), retry: st.retry.set(name, retry), err: st.err }
   }
@@ -751,12 +778,12 @@ fn register_fn_name(st: St, cx: Cx, name: Str) -> St {
   }
   var returns = "void"
   if (truthy(value_field(ext, "returns"))) { returns = t_type(value_field(ext, "returns"), cx.known) }
-  let aname = mangle(plain_ident(name, "emission extern"))
+  let aname = mangle_external(plain_ident(name, "emission extern"))
   let bad = first_refusal(aname)
   if (bad != "") { return with_err(st, bad) }
   var retry = "at-most-once"
   if (!truthy(value_field(ext, "validated")) && value_has(ext, "idempotency_key")) { retry = "keyed" }
-  if (in_list(cx.mscope, aname)) { return with_err(st, refuse_reserved(aname, "an activity name")) }
+  if (in_list(cx.mscope, binding_of(aname))) { return with_err(st, refuse_reserved(aname, "an activity name")) }
   if (!in_list(st.names, aname)) {
     return { body: st.body, locals: st.locals, wit: st.wit, names: st.names.push(aname), params: st.params.set(aname, ps.join(", ")), returns: st.returns.set(aname, `Promise<${returns}>`), retry: st.retry.set(aname, retry), err: st.err }
   }
@@ -888,7 +915,10 @@ fn render_component(st0: St, ir: Any, comp: Any, mscope: List[Str]) -> Rendered 
   lines = lines.push(`// The residue envelope revl recover guarantees (outstanding/worldRemaining/proof), exposed for live inspection while an aborting ${name} run drains (attack 7).`)
   lines = lines.push(`export const ${name}Residue = defineQuery<Residue[]>(${ts_json_dumps(name.concat(".residue"))})`)
   lines = lines.push("")
-  lines = lines.push(`export async function ${name}(${signature}): Promise<void> {`)
+  let bound = binding_of(name)
+  var export_kw = ""
+  if (bound == name) { export_kw = "export " }
+  lines = lines.push(`${export_kw}async function ${bound}(${signature}): Promise<void> {`)
   lines = lines.push("  // The compensation stack IS the derived saga: pushed write-ahead,")
   lines = lines.push("  // drained LIFO in the G7 order recovery.py uses, not hand-authored.")
   lines = lines.push("  const saga: SagaStep[] = []")
@@ -921,6 +951,8 @@ fn render_component(st0: St, ir: Any, comp: Any, mscope: List[Str]) -> Rendered 
   lines = lines.push("    throw ApplicationFailure.create({ message: 'saga aborted', type: 'SagaAbort', nonRetryable: true, details: [report] })")
   lines = lines.push("  }")
   lines = lines.push("}")
+  // the workflow type is the EXPORT name (issue #4085)
+  if (bound != name) { lines = lines.push(`export { ${bound} as ${name} }`) }
   return { st: st, lines: lines }
 }
 
@@ -935,8 +967,12 @@ fn names_in(st: St, retry: Str) -> List[Str] {
 }
 
 fn proxy_group(names: List[Str], policy: Str) -> List[Str] {
+  var bound: List[Str] = []
+  for (n of names) {
+    if (binding_of(n) == n) { bound = bound.push(n) } else { bound = bound.push(`${n}: ${binding_of(n)}`) }
+  }
   var o: List[Str] = []
-  o = o.push(`const { ${names.join(", ")} } = proxyActivities<typeof activities>({`)
+  o = o.push(`const { ${bound.join(", ")} } = proxyActivities<typeof activities>({`)
   o = o.push(`  startToCloseTimeout: "1 minute",  // revl perCallMs `.concat(dash()).concat(" per-call, Temporal-honoured (HIGH 1)"))
   o = o.push(`  retry: ${policy},`)
   o = o.push("})")

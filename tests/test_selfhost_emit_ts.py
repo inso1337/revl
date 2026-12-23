@@ -344,6 +344,9 @@ CORPUS = [
     # issue #3611: `decode`/`encode` hand the runtime codec the record/variant
     # table their type reaches; an emitter oracle outside the census directories
     "../../noncensus_corpus/codec_decode_encode.rvl",
+    # Issue #4085: words reserved only in strict mode, at every binding place, and
+    # the property names and tags that keep their spelling.
+    "../../noncensus_corpus/emit_ts_strict_names.rvl",
 ]
 
 def _load_reference_emit():
