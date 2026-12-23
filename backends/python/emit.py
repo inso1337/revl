@@ -6092,7 +6092,6 @@ def _emit_assert_fails(node: dict, out: "_Lines", indent: int) -> None:
     out.add(indent + 1, f"raise AssertionError({shown} + {returned}"
                         " + repr(_revl_returned))")
 
-
 _ASSERT_COMPARISONS = ("==", "===", "!=", "!==", "<", ">", "<=", ">=")
 
 

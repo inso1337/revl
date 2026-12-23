@@ -2334,7 +2334,6 @@ class AssertFailsStmt:
     line: int
     source: str = ""
 
-
 @dataclass
 class BreakStmt:
     """`break` — leave the innermost enclosing `while`/`for` (item 379,
