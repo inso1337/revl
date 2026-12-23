@@ -140,7 +140,7 @@
 
 ["reason", "backends-java-emit-py-emit-v3-externs-extern", "backends/java/emit.py::_emit_v3_externs: Extern method wrappers, witnessed signatures and config-schema bindings require extern declarations, explicitly deferred; strict extern_config and method_witnessed cases retain reproductions. Plus the item-421-F6 `Secret[T]` registry emission behind `_SECRET_MODE`, which no corpus document reaches and selfhost/emit_java.rvl does not port (item-429(d)). Plus, issue #2345: the record-mode statements that journal an emission (an `extern emission fn` wrapper, a service emission or compensation site, or the WAL sink they need), which run only under `emit(ir, record=True)`; the oracle drives the default `emit(ir)` and the self-host port carries no WAL sink. Two more statements join the deferred region with the host-body containment fix (#3162, #3166): the check that refuses an @java body which leaves its function. No corpus or refusal document on this tier carries an @java-bodied extern, so those two cannot run."]
 
-["function", "backends-java-emit-py-emit-v3-externs-extern", "_emit_v3_externs", 28, 28]
+["function", "backends-java-emit-py-emit-v3-externs-extern", "_emit_v3_externs", 29, 29]
 
 ["reason", "backends-java-emit-py-emit-v3-lifecycle-tests", "backends/java/emit.py::_emit_v3_lifecycle_tests: Lifecycle test method assembly, load/unload state and conditional REVL_TESTS invocation require in-file lifecycle tests, explicitly deferred. Issue #2009 adds one statement: the generated lifecycle harness arms the provider's `RevlJournal` before each bracketed host-Map write and closes it at the frame's disposer."]
 
@@ -479,6 +479,14 @@
 ["function", "item-458-java-s-div-floor-div-euclid", "_emit_int_arith_helpers", 1, 1]
 
 ["function", "item-458-java-s-div-floor-div-euclid", "_uses_int_arith.walk", 1, 1]
+
+["reason", "java-binop-unknown-operator", "`_binop`, the bin arm moved out of `_expr`: its unknown-operator refusal is frontend-invariant, since the checker admits only known operators."]
+
+["function", "java-binop-unknown-operator", "_binop", 1, 1]
+
+["reason", "java-extern-param-name-refusal", "#3620 refuses an inline @java extern parameter named with a Java keyword or literal, or inside the emitter's helper namespace. No java corpus document declares a @java extern parameter, so no corpus run calls the function."]
+
+["function", "java-extern-param-name-refusal", "_java_extern_param", 8, 8]
 
 ["reason", "map-subscript-lowering-issue-957-uses-map-index", "`Map` subscript lowering (issue #957): `_uses_map_index.walk` answers whether the document reads a `Map` subscript and `_emit_map_index_helper` renders the static `revlMapIndex` it lowers to. emit_java_corpus/maps.rvl exercises the Map METHODS, not the subscript, and a document that added one would flip the byte-agreement oracle RED rather than close this gap, because selfhost/emit_java.rvl has no map-subscript arm (item-429(d)). The reference half is pinned by tests/test_cross_tier_execution.py. Porting the arm to selfhost/emit_java.rvl is the corpus work that retires this entry."]
 
