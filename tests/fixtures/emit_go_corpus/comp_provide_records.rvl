@@ -138,3 +138,25 @@ component Matching provides mt: Matcher {
     fn wf(n) = n
   }
 }
+
+// issue #4206: a method parameter spells an Opt `*T`, the fn it is handed to
+// `RevlOpt[T]`, so the call converts it: alone, and inside a List, a Map, a
+// Result and another Opt. A parameter with no Opt in it is handed over as it is.
+fn orZero(o: Opt[Int]) -> Int { return match o { Some(n) => n, None => 0 } }
+fn deep(xs: List[Opt[Int]], m: Map[Str, Opt[Opt[Int]]], r: Result[Opt[Int], Str]) -> Int {
+  return xs.length() + (match r { Ok(o) => orZero(o), Err(e) => 0 - 1 })
+}
+
+service Optional {
+  fn one(o: Opt[Int]) -> Int
+  fn all(xs: List[Opt[Int]], m: Map[Str, Opt[Opt[Int]]], r: Result[Opt[Int], Str]) -> Int
+  fn plain(xs: List[Int]) -> Int
+}
+
+component Optionals provides opt: Optional {
+  provide opt {
+    fn one(o) = orZero(o)
+    fn all(xs, m, r) = deep(xs, m, r)
+    fn plain(xs) = keepL(xs)
+  }
+}

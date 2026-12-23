@@ -819,10 +819,10 @@ def test_v3_typed_core_placement_emits_types_and_live_components():
     _has(gen, "case StepFinal:")
     # bridge: variant encode/decode helpers + wired proxy/dispatch
     _has(bridge, "func _revlEncodeStep(v Step) any {")
-    _has(bridge, 'map[string]any{"$kind": "Final", "$value": c.Value}')
-    _has(bridge, "func _revlDecodeStep(raw json.RawMessage) Step {")
+    _has(bridge, 'map[string]any{"$kind": "Final", "$value": _revlEncPlain[string](v.(StepFinal).Value)}')
+    _has(bridge, "func _revlDecodeStep(raw json.RawMessage) (v Step, err error) {")
     _has(bridge, "_revlEncodeStep(now)")
-    _has(bridge, "_r := _revlDecodeStep(_v)")
+    _has(bridge, "_r, _err := _revlDecodeStep(_v)")
 
 
 def test_v3_typed_core_placement_host_collision_is_resolved():
@@ -850,10 +850,10 @@ def test_v3_typed_core_placement_records_round_trip_through_the_bridge():
     _has(gen, "type Found interface { isFound() }")
     _has(gen, "type FoundHit struct { Value Row }")
     _has(bridge, "func _revlEncodeFound(v Found) any {")
-    _has(bridge, "func _revlDecodeFound(raw json.RawMessage) Found {")
+    _has(bridge, "func _revlDecodeFound(raw json.RawMessage) (v Found, err error) {")
     # Result[Row, Str] carries the record payload through $value (json tags)
-    _has(bridge, 'return map[string]any{"$kind": "Ok", "$value": _okv}, nil')
-    _has(bridge, "var _ok Row")
+    _has(bridge, "_revlEncTuple(_t, _e, _ok, _revlEncPlain[Row], _revlEncPlain[string]), nil")
+    _has(bridge, "_revlDecTuple(_v, _revlDecPlain[Row], _revlDecPlain[string])")
 
 
 _V3_RECORD_PROVIDE_SRC = """

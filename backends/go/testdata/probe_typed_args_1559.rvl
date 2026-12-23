@@ -1,0 +1,11 @@
+// issue #1559: a probe's Int argument reaches the go tier as an Int, on the
+// provider and across the seam. Run by test_probe_typed_args_go.py; each `//=`
+// line is a probe of the consumer process and what it answers.
+//= ops.run(41) => 420
+//= s.bump(41) => 42
+service S { fn bump(x: Int) -> Int }
+component P provides s: S { provide s { fn bump(x) { return x + 1 } } }
+service Ops { fn run(x: Int) -> Int }
+component C requires s: S provides ops: Ops {
+  provide ops { fn run(x) { return s.bump(x) * 10 } }
+}

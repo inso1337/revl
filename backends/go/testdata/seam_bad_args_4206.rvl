@@ -1,0 +1,42 @@
+// issue #4206: an argument the declared type cannot hold is an error that names
+// the parameter, never an `Err`, a `None` or a zero value. The externs hand the
+// py consumer values their types do not admit. Run as seam_args_4206.rvl is.
+//= ops.untagged(3) => ERROR RuntimeError: argument 0 of S.res (`r`): a variant without its $kind
+//= ops.no_case(3) => ERROR RuntimeError: argument 0 of S.res (`r`): "<redacted:arg>" is not a case of Result
+//= ops.no_payload(3) => ERROR RuntimeError: argument 0 of S.res (`r`): unexpected end of JSON input
+//= ops.null_int(3) => ERROR RuntimeError: argument 1 of S.add (`second`): null is not a int64
+//= ops.null_field(3) => ERROR RuntimeError: argument 0 of S.rec (`r`): k: null is not a int64
+type Rec = { n: Opt[Int], k: Int }
+extern pure fn untagged(k: Int) -> Result[Int, Str] = @py { return {"kind": "Ok", "value": k} }
+extern pure fn no_case(k: Int) -> Result[Int, Str] = @py { return {"$kind": "Maybe", "$value": k} }
+extern pure fn no_payload(k: Int) -> Result[Int, Str] = @py { return {"$kind": "Ok"} }
+extern pure fn null_int(k: Int) -> Int = @py { return None }
+fn pick(r: Result[Int, Str]) -> Int { return match r { Ok(v) => v, Err(e) => 0 - 5 } }
+service S {
+  fn res(r: Result[Int, Str]) -> Int
+  fn add(first: Int, second: Int) -> Int
+  fn rec(r: Rec) -> Int
+}
+component P provides s: S {
+  provide s {
+    fn res(r) { return pick(r) }
+    fn add(first, second) { return first + second }
+    fn rec(r) { return r.k }
+  }
+}
+service Ops {
+  fn untagged(k: Int) -> Int
+  fn no_case(k: Int) -> Int
+  fn no_payload(k: Int) -> Int
+  fn null_int(k: Int) -> Int
+  fn null_field(k: Int) -> Int
+}
+component C requires s: S provides ops: Ops {
+  provide ops {
+    fn untagged(k) { return s.res(untagged(k)) }
+    fn no_case(k) { return s.res(no_case(k)) }
+    fn no_payload(k) { return s.res(no_payload(k)) }
+    fn null_int(k) { return s.add(k, null_int(k)) }
+    fn null_field(k) { return s.rec({ n: None, k: null_int(k) }) }
+  }
+}
