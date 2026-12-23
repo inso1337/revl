@@ -6848,6 +6848,10 @@ class _V3Emitter:
                 if _is_unit_type(value_ty):
                     raise EmitError(f"{where}: cannot bind a void expression")
                 value = self._expr(stmt.get("value"), scope, where, value_ty)
+                # an assignment is typed by its local above, so a call with no
+                # result shows only on the lowered value
+                if _is_unit_type(value.ty):
+                    raise EmitError(f"{where}: cannot bind a void expression")
                 self._declare_local(f"l_{name}", value_ty, where)
                 out.append(value.wat)
                 out.append(f"(local.set $l_{name})")
@@ -6860,8 +6864,10 @@ class _V3Emitter:
                     out.append("return")
                 else:
                     value = self._expr(stmt.get("expr"), scope, where, expected_return)
-                    if not _is_unit_type(value.ty):
-                        out.append(value.wat)
+                    if _is_unit_type(value.ty) and not _is_unit_type(expected_return):
+                        raise EmitError(f"{where}: void expression returned from a typed function")
+                    # a call with no result still runs before the `return`
+                    out.append(value.wat)
                     out.append("return")
             elif step == "if":
                 cond = self._expr(stmt.get("cond"), scope, where, "Bool")

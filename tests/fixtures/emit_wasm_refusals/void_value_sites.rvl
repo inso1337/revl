@@ -1,12 +1,11 @@
 // A call to a function with no result, used as a value. The frontend accepts
 // each of these; the reference refuses them by name ("cannot bind a void
 // expression", "void expression used as an argument", "record field .. is
-// void", "list element is void", "void operand in unary expression"), and the
-// port names each site.
+// void", "list element is void", "void operand in unary expression", "void
+// expression returned from a typed function"), and the port names each site.
 //
-// The last two are different: for `return note(n)` the reference emits a bare
-// `return` and leaves the call out of the module. The port does not mirror
-// that; it names the site.
+// `returned_bare` is the one that lowers: its own function has no result
+// either, so the call is emitted and then `return`.
 type Point = { x: Int, y: Int }
 
 fn note(n: Int) { }
@@ -36,3 +35,45 @@ fn negated(n: Int) -> Int { return -note(n) }
 fn returned(n: Int) -> Int { return note(n) }
 
 fn returned_bare(n: Int) { return note(n) }
+
+fn assigned(n: Int) -> Int {
+  var x: Int = 1
+  x = note(n)
+  return n
+}
+
+fn assigned_record(n: Int) -> Int {
+  var x: Point = { x: n, y: 1 }
+  x = note(n)
+  return n
+}
+
+fn assigned_str(n: Int) -> Int {
+  var x = "a"
+  x = note(n)
+  return n
+}
+
+fn assigned_list(n: Int) -> Int {
+  var x = [n]
+  x = note(n)
+  return n
+}
+
+fn assigned_bool(n: Int) -> Int {
+  var x = true
+  x = note(n)
+  return n
+}
+
+fn assigned_float(n: Int) -> Int {
+  var x = 1.5
+  x = note(n)
+  return n
+}
+
+fn assigned_opt(n: Int) -> Int {
+  var x: Opt[Int] = None
+  x = note(n)
+  return n
+}

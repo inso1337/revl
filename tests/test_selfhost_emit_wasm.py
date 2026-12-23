@@ -191,9 +191,6 @@ CORPUS = [
                     # locals numbered with the arithmetic forms, the zero
                     # divisor and Int.MIN / -1 Err cells, checked_mod without
                     # the overflow arm
-    "void_assign.rvl",  # `x = g()` with a result-less `g`: the reference emits
-                    # the call and the `local.set` for every local type (only a
-                    # `let` is refused), and the port emits the same bytes
 ]
 
 
@@ -626,9 +623,10 @@ EMPTY_LIST = "an untyped empty list literal needs an expected List type"
                          "<<UNSUPPORTED-BUILTIN-TYPE:if-branches>>"),
     }),
     # A call to a function with no result, used as a value. `note` and `take`
-    # are the helpers the sites call, and lower.
+    # are the helpers the sites call, and lower. So does `returned_bare`: its
+    # own function has no result either, so the call is kept (issue #4165).
     ("void_value_sites.rvl", {
-        "note": None, "take": None,
+        "note": None, "take": None, "returned_bare": None,
         "bound": ("cannot bind a void expression", "<<UNSUPPORTED-BIND-TYPE:u>>"),
         "bound_match": ("cannot bind a void expression", "<<UNSUPPORTED-BIND-TYPE:u>>"),
         "argument": ("void expression used as an argument", "<<UNSUPPORTED-VOID-ARGUMENT:take>>"),
@@ -636,20 +634,18 @@ EMPTY_LIST = "an untyped empty list literal needs an expected List type"
         "updated": ("record field 'x' is void", "<<UNSUPPORTED-VOID-FIELD:x>>"),
         "element": ("list element is void", "<<UNSUPPORTED-VOID-ELEMENT>>"),
         "negated": ("void operand in unary expression", "<<UNSUPPORTED-VOID-OPERAND>>"),
-        # no reason: the reference emits these two, with the call left out
-        "returned": (None, "<<UNSUPPORTED-VOID-RETURN>>"),
-        "returned_bare": (None, "<<UNSUPPORTED-VOID-RETURN>>"),
+        "returned": ("void expression returned from a typed function",
+                     "<<UNSUPPORTED-VOID-RETURN>>"),
+        **{name: ("cannot bind a void expression", "<<UNSUPPORTED-BIND-TYPE:x>>")
+           for name in ("assigned", "assigned_record", "assigned_str", "assigned_list",
+                        "assigned_bool", "assigned_float", "assigned_opt")},
     }),
 ])
 def test_every_refused_site_is_named(emitted, reference, tmp_path, name, sites):
     """Programs the frontend accepts, the reference refuses, and the port
     emitted as a module with no marker. Each function is one such site: alone
     in a document the reference refuses it with the stated reason, and in the
-    fixture the port names it in that function's block.
-
-    A site with no reason is one the reference emits wrongly: for `return g()`
-    with a result-less `g` it writes a bare `return` and the call is gone. The
-    port keeps the call and names the site instead of mirroring that."""
+    fixture the port names it in that function's block."""
     helpers = "".join(f"\nfn {body}" for body in _fixture_functions(name)
                       if sites[body.split("(", 1)[0]] is None)
     seen = []
@@ -661,15 +657,60 @@ def test_every_refused_site_is_named(emitted, reference, tmp_path, name, sites):
         reason, marker = sites[fn_name]
         assert marker in block, fn_name
         alone.write_text(alone.read_text(encoding="utf-8") + helpers, encoding="utf-8")
-        if reason is None:
-            wat = reference.emit(compile_files([str(alone)]))["functions"]
-            dropped = wat.split(f"  (func $fn.{fn_name} ", 1)[1].split("\n\n", 1)[0]
-            assert dropped.endswith("\n    return)") and "(call " not in dropped, fn_name
-            assert "(call $fn.note)" in block, fn_name
-            continue
         with pytest.raises(reference.EmitError, match=reason):
             reference.emit(compile_files([str(alone)]))
     assert sorted(seen) == sorted(sites)
+
+
+VOID_RETURN = """
+fn guard(n: Int) {
+  let r = 100 % n
+}
+
+fn run(n: Int) {
+  return guard(n)
+}
+
+fn branch(n: Int, b: Bool) {
+  if (b) { return guard(n) }
+}
+"""
+
+
+def test_a_returned_call_with_no_result_is_kept(emitted, reference, tmp_path):
+    """`return g()` in a function with no result (issue #4165): the reference
+    wrote a bare `return` and left the call out, so `run(0)` returned where
+    `guard(0)` traps. Both sides now emit the call, then `return`."""
+    source = tmp_path / "void_return.rvl"
+    source.write_text(VOID_RETURN, encoding="utf-8")
+    ir = compile_files([str(source)])
+    wat = reference.emit(ir)["functions"]
+    assert emitted["emit_wasm_src"](ir) == wat
+    block = wat.split("(func $fn.run ", 1)[1].split("\n\n", 1)[0]
+    assert block.endswith("(local.get $p_n)\n      (call $fn.guard)\n    return)")
+
+
+def test_a_returned_call_with_no_result_runs(reference, tmp_path):
+    """The same module on wasmtime: `run(0)` traps as `guard(0)` does."""
+    if shutil.which("wasmtime") is None:
+        pytest.skip("wasmtime not installed")
+    source = tmp_path / "void_return.rvl"
+    source.write_text(VOID_RETURN, encoding="utf-8")
+    module = tmp_path / "void_return.wat"
+    module.write_text(reference.emit(compile_files([str(source)]))["functions"],
+                      encoding="utf-8")
+
+    def invoke(name, *args):
+        return subprocess.run(
+            ["wasmtime", "--invoke", name, str(module), *map(str, args)],
+            capture_output=True, text=True, timeout=60)
+
+    for name, args in (("guard", (0,)), ("run", (0,)), ("branch", (0, 1))):
+        result = invoke(name, *args)
+        assert result.returncode != 0 and "integer divide by zero" in result.stderr, name
+    for name, args in (("guard", (7,)), ("run", (7,)), ("branch", (0, 0))):
+        result = invoke(name, *args)
+        assert result.returncode == 0, result.stderr
 
 
 def test_a_for_over_a_call_with_no_result_is_named(emitted, reference):

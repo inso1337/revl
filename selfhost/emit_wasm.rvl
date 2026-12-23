@@ -2286,12 +2286,10 @@ fn emit_stmt(node: Any, s: Scope, widths: Map[Str, Str], rty: Str, loopc: Int,
     // list/record literal (the reference passes `value_ty` as `expected`).
     let value = render_expr(valnode, scope_at(s, node, "value"), value_ty, 0)
     let nw = width_set(widths, `l_${name}`, wty(value_ty))
-    // "cannot bind a void expression": a `let` value with no type is a call to a
-    // function with no result (alone, or as an `if`/`match` result), or a
-    // literal this port could not type; neither is bound without a name. An
-    // assignment is not checked: the reference takes the local's declared type
-    // there, so `x = g()` with a result-less `g` is emitted on both sides.
-    var out = [(step == "let" && (value.ty == "" || value.ty == "Unit")) ? `<<UNSUPPORTED-BIND-TYPE:${name}>>${newline()}      ${value.wat}` : value.wat, `(local.set $l_${name})`]
+    // "cannot bind a void expression": a `let` or assigned value with no type is
+    // a call to a function with no result (alone, or as an `if`/`match` result),
+    // or a literal this port could not type; neither is bound without a name.
+    var out = [(value.ty == "" || value.ty == "Unit") ? `<<UNSUPPORTED-BIND-TYPE:${name}>>${newline()}      ${value.wat}` : value.wat, `(local.set $l_${name})`]
     let ns = scope_bind(s, name, `(local.get $l_${name})`, value_ty)
     return { lines: out, scope: ns, widths: nw, loop: loopc, brk: brkc }
   }
@@ -2299,9 +2297,10 @@ fn emit_stmt(node: Any, s: Scope, widths: Map[Str, Str], rty: Str, loopc: Int,
     let e = value_field(node, "expr")
     if (value_is_null(e)) { return { lines: ["return"], scope: s, widths: widths, loop: loopc, brk: brkc } }
     let value = render_expr(e, scope_at(s, node, "expr"), rty, 0)
-    // `return g(..)` with a result-less `g`: the reference emits a bare
-    // `return` and drops the call. That is not mirrored; the site is named.
-    return { lines: [(value.ty == "" || value.ty == "Unit") ? `<<UNSUPPORTED-VOID-RETURN>>${newline()}      ${value.wat}` : value.wat, "return"], scope: s, widths: widths, loop: loopc, brk: brkc }
+    // `return g(..)` with a result-less `g`: the call is emitted, then `return`,
+    // when this function has no result either. In a function that declares one
+    // it is "void expression returned from a typed function".
+    return { lines: [((value.ty == "" || value.ty == "Unit") && rty != "" && rty != "Unit") ? `<<UNSUPPORTED-VOID-RETURN>>${newline()}      ${value.wat}` : value.wat, "return"], scope: s, widths: widths, loop: loopc, brk: brkc }
   }
   if (step == "if") {
     let cond = render_expr(value_field(node, "cond"), scope_at(s, node, "cond"), "Bool", 0)
