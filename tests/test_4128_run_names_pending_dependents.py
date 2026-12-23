@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import signal
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -19,7 +21,6 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from revl import compile_source  # noqa: E402
 from revl.fault import _classify_once  # noqa: E402
 from revl.run_java import java_runtime_reason  # noqa: E402
 from revl.run_ts import ts_runtime_reason  # noqa: E402
@@ -73,6 +74,16 @@ component Child {{
 component Parent {{
   let c = effect spawn Child with {{ tag: "a" }} undo c.dispose()
 }}
+"""
+
+#: a spawned component waits for a key nothing here provides; nothing FAILED.
+SPAWNED_UNMET = """service SA { fn a() -> Int }
+component Child requires ka: SA {
+  config { tag: Str }
+}
+component Parent {
+  let c = effect spawn Child with { tag: "a" } undo c.dispose()
+}
 """
 
 #: B waits for a key nothing here provides; nothing FAILED.
@@ -135,8 +146,9 @@ def test_a_healthy_chain_still_exits_zero(tmp_path, tier):
 
 
 @pytest.mark.parametrize("tier", TIERS)
-def test_pending_with_no_failed_provider_still_exits_zero(tmp_path, tier):
-    proc = _run(tmp_path, tier, UNMET, "--once")
+@pytest.mark.parametrize("source", [UNMET, SPAWNED_UNMET], ids=["loaded", "spawned"])
+def test_pending_with_no_failed_provider_still_exits_zero(tmp_path, tier, source):
+    proc = _run(tmp_path, tier, source, "--once")
     assert proc.returncode == 0, (proc.returncode, proc.stdout, proc.stderr)
     assert "error:" not in proc.stderr, proc.stderr
 
@@ -149,14 +161,44 @@ def test_the_other_py_modes_name_them_too(tmp_path, args):
     assert SENTENCE in proc.stderr, proc.stderr
 
 
-def test_split_down_reads_an_unmet_requirement_as_pending():
-    from revl import _run_outcome  # noqa: PLC0415
-
-    ir = compile_source(_source(CHAIN, "py", fails=True), "app.rvl")
-    assert _run_outcome.split_down(ir, ["A", "B", "C"]) == (["A"], ["B", "C"])
-    assert _run_outcome.split_down(ir, ["C"]) == (["C"], [])
-    assert _run_outcome.split_down(
-        compile_source(UNMET, "app.rvl"), ["B"]) == ([], ["B"])
+@pytest.mark.skipif(_PY_REASON is not None, reason=str(_PY_REASON))
+def test_a_reload_that_fixes_the_failure_stops_naming_the_dependents(tmp_path):
+    """`--watch`: A fails, an edit fixes it, B and C come up. The run did have
+    a failure, so it still exits 1, but nothing is left PENDING."""
+    rvl = tmp_path / "app.rvl"
+    rvl.write_text(_source(CHAIN, "py", fails=True), encoding="utf-8")
+    env = {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONPATH": os.pathsep.join(
+        p for p in (str(ROOT / "src"), os.environ.get("PYTHONPATH", "")) if p)}
+    with open(tmp_path / "err", "w+", encoding="utf-8") as err:
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "revl", "run", "--watch", str(rvl)],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=err,
+            text=True, cwd=str(tmp_path), env=env)
+        deadline = threading.Timer(120, proc.kill)
+        deadline.start()
+        try:
+            for line in proc.stdout:
+                if line.startswith("== watching"):
+                    break
+            # saved whole, so the watcher never reads a half-written file
+            fixed = tmp_path / "fixed"
+            fixed.write_text(_source(CHAIN, "py", fails=False), encoding="utf-8")
+            os.replace(fixed, rvl)
+            for line in proc.stdout:
+                if line.split() == ["fiber", "|", "C", "|", "LOADING", "->", "ACTIVE"]:
+                    break
+            proc.send_signal(signal.SIGINT)
+            rest = proc.stdout.read()
+            code = proc.wait()
+        finally:
+            deadline.cancel()
+            proc.kill()
+            proc.stdout.close()
+            proc.wait()
+        err.seek(0)
+        stderr = err.read()
+    assert code == 1, (code, rest, stderr)
+    assert stderr.splitlines()[-1] == "error: component(s) FAILED: A", stderr
 
 
 def test_the_fault_sweep_reads_a_failed_component_with_a_proof_as_clean():

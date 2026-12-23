@@ -29,19 +29,6 @@ def _required_providers(ir: dict) -> dict[str, list]:
     return out
 
 
-def split_down(ir: dict, down) -> tuple[list[str], list[str]]:
-    """Split the components that did not come up into ``(failed, pending)``,
-    for a runtime that has no PENDING state (cordis4j raises for an unmet
-    requirement as it does for a failed body). A component whose required
-    provider is absent or also down never had a chance to start: PENDING. The
-    others failed on their own."""
-    down = list(down)
-    needs = _required_providers(ir)
-    pending = [name for name in down
-               if any(p is None or p in down for p in needs.get(name, []))]
-    return [name for name in down if name not in pending], pending
-
-
 def waits_on_failed(ir: dict, failed, pending) -> dict[str, list[str]]:
     """Each PENDING component that waits, directly or through other PENDING
     components, on a FAILED one -> the failed components at the root."""
