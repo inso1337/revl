@@ -3,6 +3,9 @@
   "Committed data for tools/affected_tests.py. A new self-host file adds its row to selfhost_oracle_tests here; a test that reads bench/ adds itself to bench_dependent_tests. Data, not host code: new rows cost no host line. tests/test_affected_tests.py checks both against the tree."
  ],
  "selfhost_oracle_tests": {
+  "admission": [
+   "tests/test_selfhost_admission.py"
+  ],
   "audit_bounds": [
    "tests/test_selfhost_audit_bounds.py"
   ],
@@ -11,6 +14,9 @@
   ],
   "compile": [
    "tests/test_selfhost_compile.py"
+  ],
+  "diagnostics": [
+   "tests/test_selfhost_diagnostics.py"
   ],
   "emit_codec": [
    "tests/test_selfhost_emit_py.py",
@@ -67,6 +73,18 @@
   "export_area": [
    "tests/test_selfhost_export_area.py"
   ],
+  "gen_types": [
+   "tests/test_selfhost_gen_types.py"
+  ],
+  "host_body": [
+   "tests/test_selfhost_host_body.py"
+  ],
+  "hostref": [
+   "tests/test_selfhost_hostref.py"
+  ],
+  "kernel_boundary": [
+   "tests/test_selfhost_kernel_boundary.py"
+  ],
   "lexer": [
    "tests/test_selfhost_lexer.py"
   ],
@@ -77,8 +95,17 @@
   "parser": [
    "tests/test_selfhost_parser.py"
   ],
+  "policy": [
+   "tests/test_selfhost_policy.py"
+  ],
+  "py_text": [
+   "tests/test_selfhost_py_text.py"
+  ],
   "schema": [
    "tests/test_selfhost_schema.py"
+  ],
+  "sourcemap": [
+   "tests/test_selfhost_sourcemap.py"
   ],
   "types": [
    "tests/test_selfhost_types.py"
