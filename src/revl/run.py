@@ -2261,14 +2261,16 @@ class _Driver:
     def _note_blocked(self) -> None:
         """Issue #4128: remember the components PENDING behind a FAILED one.
         Read once a load has settled, because teardown (or a withdrawal)
-        disposes the waiting fibers and the state is gone."""
+        disposes the waiting fibers and the state is gone. Each load replaces
+        the last one's answer, so a reload that fixed it is not still named."""
+        self._blocked = {}
         states = {name: self.FiberState(fiber.state).name
                   for name, fiber in self.fibers.items()}
         failed = [name for name, state in states.items() if state == "FAILED"]
         if failed:
-            self._blocked.update(_run_outcome.waits_on_failed(
+            self._blocked = _run_outcome.waits_on_failed(
                 self.ir, failed,
-                [name for name, state in states.items() if state == "PENDING"]))
+                [name for name, state in states.items() if state == "PENDING"])
 
     def _arm_liveness_monitor(self) -> None:
         """Create and start the production silence observer for the generation

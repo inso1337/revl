@@ -63,6 +63,18 @@ component C requires kb: SB {{
 }}
 """
 
+#: the FAILED component is a spawned one, not a member of the load order.
+SPAWNED = """extern pure fn open() -> Int = @{tier} {{ {open} }}
+extern pure fn close() -> Int = @{tier} {{ {ok} }}
+component Child {{
+  config {{ tag: Str }}
+  let h = effect open() undo close()
+}}
+component Parent {{
+  let c = effect spawn Child with {{ tag: "a" }} undo c.dispose()
+}}
+"""
+
 #: B waits for a key nothing here provides; nothing FAILED.
 UNMET = """service SA { fn a() -> Int }
 component B requires ka: SA { }
@@ -102,6 +114,17 @@ def test_a_failed_component_alone_fails_the_run(tmp_path, tier):
     proc = _run(tmp_path, tier, _source(ALONE, tier, fails=True), "--once")
     assert proc.returncode == 1, (proc.returncode, proc.stdout, proc.stderr)
     assert proc.stderr.splitlines()[-1] == "error: component(s) FAILED: A", proc.stderr
+
+
+@pytest.mark.parametrize("tier", TIERS)
+def test_a_failed_spawned_component_fails_the_run(tmp_path, tier):
+    """java raises the child's failure through its spawner and names that one;
+    cordis keeps the spawner ACTIVE and names the child."""
+    proc = _run(tmp_path, tier, _source(SPAWNED, tier, fails=True), "--once")
+    assert proc.returncode == 1, (proc.returncode, proc.stdout, proc.stderr)
+    named = "Parent" if tier == "java" else "Child"
+    assert proc.stderr.splitlines()[-1] == f"error: component(s) FAILED: {named}", (
+        proc.stdout, proc.stderr)
 
 
 @pytest.mark.parametrize("tier", TIERS)
