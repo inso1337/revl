@@ -1,5 +1,5 @@
 """Issue #4128: a component left PENDING because one it depends on FAILED is
-named by `revl run`, and the run exits nonzero, on the py tier.
+named by `revl run`, and the run exits nonzero, on the py, ts and java tiers.
 
 The chain is A (its acquire raises), B requires A, C requires B: both B and C
 wait on A. A component that is PENDING with no failed component above it is
@@ -17,18 +17,32 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+
+from revl import compile_source  # noqa: E402
+from revl.fault import _classify_once  # noqa: E402
+from revl.run_java import java_runtime_reason  # noqa: E402
+from revl.run_ts import ts_runtime_reason  # noqa: E402
 
 _PY_REASON = (None if importlib.util.find_spec("cordis") is not None
               else "the py tier needs cordis-py (backends/python/setup.sh)")
+_TS_REASON = ts_runtime_reason()
+_JAVA_REASON = java_runtime_reason()
 
 TIERS = [
     pytest.param("py", marks=pytest.mark.skipif(
         _PY_REASON is not None, reason=str(_PY_REASON))),
+    pytest.param("ts", marks=pytest.mark.skipif(
+        _TS_REASON is not None, reason=f"needs node + cordis-ts: {_TS_REASON}")),
+    pytest.param("java", marks=pytest.mark.skipif(
+        _JAVA_REASON is not None, reason=f"needs a working JDK: {_JAVA_REASON}")),
 ]
 
 #: tier -> (a host body that raises, a host body that returns 1)
 HOST = {
     "py": ('raise RuntimeError("no store")', "return 1"),
+    "ts": ('throw new Error("no store")', "return 1"),
+    "java": ('throw new RuntimeException("no store");', "return 1L;"),
 }
 
 ALONE = """extern pure fn open() -> Int = @{tier} {{ {open} }}
@@ -110,3 +124,21 @@ def test_the_other_py_modes_name_them_too(tmp_path, args):
     proc = _run(tmp_path, "py", _source(CHAIN, "py", fails=True), *args)
     assert proc.returncode == 1, (proc.returncode, proc.stdout, proc.stderr)
     assert SENTENCE in proc.stderr, proc.stderr
+
+
+def test_split_down_reads_an_unmet_requirement_as_pending():
+    from revl import _run_outcome  # noqa: PLC0415
+
+    ir = compile_source(_source(CHAIN, "py", fails=True), "app.rvl")
+    assert _run_outcome.split_down(ir, ["A", "B", "C"]) == (["A"], ["B", "C"])
+    assert _run_outcome.split_down(ir, ["C"]) == (["C"], [])
+    assert _run_outcome.split_down(
+        compile_source(UNMET, "app.rvl"), ["B"]) == ([], ["B"])
+
+
+def test_the_fault_sweep_reads_a_failed_component_with_a_proof_as_clean():
+    """The sweep arms the failure itself: a run that is nonzero only for that
+    still proved no residue. Any other nonzero run stays a gap."""
+    proof = {"noResidue": True, "residueLeft": False}
+    assert _classify_once(1, "", None, {**proof, "componentsFailed": True})[0] == "clean"
+    assert _classify_once(1, "", None, proof)[0] == "gap"

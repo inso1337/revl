@@ -181,6 +181,14 @@ public final class RunOnce {
             log("provide", label(p), "live [" + simple(iface) + "]");
         }
 
+        // issue #4128: the `--once` driver fails the run on a component that did
+        // not come up, so it is told which. Component names are identifiers, so
+        // they need no JSON escaping.
+        if (Boolean.TRUE.equals(spec.get("proofOnStdin"))) {
+            System.out.println("[" + proofName + "] COMPONENTS {\"down\": ["
+                    + (faulted.isEmpty() ? "" : "\"" + String.join("\", \"", faulted) + "\"")
+                    + "]}");
+        }
         System.out.println("[" + proofName + "] UP");
         System.out.flush();
 

@@ -61,6 +61,7 @@ from pathlib import Path
 
 from . import _childproc
 from ._once_proof import SPEC_FLAG, OnceProof
+from ._run_outcome import child_exit_code, split_down
 from ._paths import backends_root
 from .errors import RevlError
 from .refusal import refusals
@@ -361,4 +362,9 @@ def run_java(ir: dict, config: dict, files, once: bool = False,
         print("error: the java composition left residue after teardown",
               file=sys.stderr)
         return 1
-    return 0
+    if proof.components is None:
+        print("error: the java composition did not report its component states",
+              file=sys.stderr)
+        return 1
+    return child_exit_code(ir, *split_down(ir, proof.components["down"]),
+                           proof_out)

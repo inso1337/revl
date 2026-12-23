@@ -528,6 +528,15 @@ async function teardown(): Promise<void> {
 process.on('SIGTERM', teardown)
 process.on('SIGINT', teardown)
 
+// issue #4128: the `--once` driver fails the run on a FAILED component and names
+// the ones left PENDING behind it, so it is told the states before teardown.
+if (once && spec.proofOnStdin === true) {
+  const inState = (state: string): string[] =>
+    fibers.filter(([, fiber]) => fiberStateName(fiber.state) === state).map(([label]) => label)
+  console.log(`[${proofName}] COMPONENTS ${JSON.stringify({
+    failed: inState('FAILED'), pending: inState('PENDING'),
+  })}`)
+}
 console.log(`[${proofName}] UP`)
 
 if (once) {
