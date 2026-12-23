@@ -8,6 +8,28 @@
 
 ["function", "issue-1512-the-port-of-the-reference-method-name-service-par", "service_param_type", 1, 1]
 
+["reason", "partially-exercised-the-corpus-does-call-this-function", "Issue #3144: `pin_record_targets` and its walk (`pin_expr`, `pin_stmt`, `pin_handed`), the port of the reference's `_pin_record_targets`. tests/fixtures/emit_java_corpus/record_targets*.rvl reach the returned, argument, pushed, nested-field, let-bound, assigned and sibling-block hand-ons, and identical literal text bound for different records; local_arrows.rvl reaches the arrow-body and `let`-pattern arms. The statements left are the same arms the reference half records under this issue: a body whose hand-ons do not settle, a list literal under a declared element type and a local handed on to two records."]
+
+["function", "partially-exercised-the-corpus-does-call-this-function", "pin_elem", 1, 1]
+
+["function", "partially-exercised-the-corpus-does-call-this-function", "pin_handed", 1, 1]
+
+["function", "partially-exercised-the-corpus-does-call-this-function", "pin_handed_as", 1, 1]
+
+["function", "partially-exercised-the-corpus-does-call-this-function", "pin_record_targets", 1, 1]
+
+["reason", "selfhost-emit-java-rvl-arrow-shapes-the-reference-emits-wrongly", "selfhost/emit_java.rvl: the refusals of the arrow shapes the reference emits as wrong Java (issue #4141): a `match` bind the rename map carries, a bound arrow reading a name the caller's rename map carries, and an argument that would be evaluated more than once or on some path not at all. `inline_arrow` returns the four markers; `shadowed_bind` and `scope_leak` return the offending name; `binds_param` and `evals` answer for an arrow applied on the spot whose parameter hides the outer one. Every statement here is reached only by a document the reference EMITS, so it can be neither a corpus document (the port's bytes differ on purpose) nor a refusal document (the reference does not refuse it). tests/fixtures/emit_java_reference_defects/ holds those documents and tests/test_selfhost_emit_java.py runs each (test_a_reference_defect_is_refused_by_the_port_and_not_mirrored). The walks' other paths are covered by tests/fixtures/emit_java_corpus/local_arrows.rvl (`paths`)."]
+
+["function", "selfhost-emit-java-rvl-arrow-shapes-the-reference-emits-wrongly", "binds_param", 1, 1]
+
+["function", "selfhost-emit-java-rvl-arrow-shapes-the-reference-emits-wrongly", "evals", 1, 1]
+
+["function", "selfhost-emit-java-rvl-arrow-shapes-the-reference-emits-wrongly", "inline_arrow", 4, 4]
+
+["function", "selfhost-emit-java-rvl-arrow-shapes-the-reference-emits-wrongly", "scope_leak", 3, 3]
+
+["function", "selfhost-emit-java-rvl-arrow-shapes-the-reference-emits-wrongly", "shadowed_bind", 2, 2]
+
 ["reason", "selfhost-emit-java-rvl-bind-type-the-empty", "selfhost/emit_java.rvl::bind_type: The empty Map surface branch cannot occur: component_map_values always supplies at least Str. Remaining record/list/scalar inference requires nonhost let-effect, explicitly excluded by body_step_supported."]
 
 ["function", "selfhost-emit-java-rvl-bind-type-the-empty", "bind_type", 27, 27]
@@ -130,7 +152,7 @@
 
 ["reason", "selfhost-emit-java-rvl-map-value-expr-type", "selfhost/emit_java.rvl::map_value_expr_type: An absent named function can be an extern (deferred). Compatibility callee.field req calls are not canonical target/method IR. Missing typed node/config/record/ctx data and null values cannot arise on valid admitted calls; supported host Map data cases are covered, the builtin arm included since item 429's java blind-spot closure (tests/fixtures/emit_java_corpus/map_inference_builtins.rvl)."]
 
-["function", "selfhost-emit-java-rvl-map-value-expr-type", "map_value_expr_type", 16, 16]
+["function", "selfhost-emit-java-rvl-map-value-expr-type", "map_value_expr_type", 11, 11]
 
 ["reason", "selfhost-emit-java-rvl-match-expr-only-nonexhaustive", "selfhost/emit_java.rvl::match_expr: Only nonexhaustive user-variant default generation remains. lower.py rejects nonexhaustive source matches; ignored binds, exhaustive cases and wildcard defaults are covered."]
 
@@ -156,10 +178,6 @@
 
 ["function", "selfhost-emit-java-rvl-newline-the-emitted-python", "newline", 1, 1]
 
-["reason", "selfhost-emit-java-rvl-node-ref-name-residual", "selfhost/emit_java.rvl::node_ref_name: Residual name-field fallback handles pure kind=var nodes. Host Map inference runs on component-lowered names with id fields; pure/value Map inference and arrow-local names are the explicitly deferred paths that would require the alternate name spelling."]
-
-["function", "selfhost-emit-java-rvl-node-ref-name-residual", "node_ref_name", 1, 1]
-
 ["reason", "selfhost-emit-java-rvl-opt-arm-body-only", "selfhost/emit_java.rvl::opt_arm_body: Only missing-arm empty text remains. Frontend exhaustiveness checks require Some/None or a wildcard, so valid Optional matches always supply the requested arm."]
 
 ["function", "selfhost-emit-java-rvl-opt-arm-body-only", "opt_arm_body", 1, 1]
@@ -176,17 +194,13 @@
 
 ["function", "selfhost-emit-java-rvl-render-bin-only-the", "render_bin", 1, 1]
 
-["reason", "selfhost-emit-java-rvl-render-call-residual-field", "selfhost/emit_java.rvl::render_call: Residual field/apply forms belong to the deferred first-class/local-arrow surface. Raw user-case/None/Ok/Err compatibility call forms are frontend-canonicalized to adt/var; unknown raw named calls are not the canonical kind=fn or target/method req calls."]
+["reason", "selfhost-emit-java-rvl-render-call-residual-field", "selfhost/emit_java.rvl::render_call: the inline-arrow dispatch is covered by tests/fixtures/emit_java_corpus/local_arrows.rvl. Residual field/apply forms belong to the deferred first-class function surface. Raw user-case/None/Ok/Err compatibility call forms are frontend-canonicalized to adt/var."]
 
-["function", "selfhost-emit-java-rvl-render-call-residual-field", "render_call", 15, 15]
+["function", "selfhost-emit-java-rvl-render-call-residual-field", "render_call", 12, 12]
 
 ["reason", "selfhost-emit-java-rvl-render-format-only-out", "selfhost/emit_java.rvl::render_format: Only out-of-range placeholder substitution remains. lower.py constructs each positional placeholder with the current len(args) while appending that argument, so valid source cannot reference a missing slot."]
 
 ["function", "selfhost-emit-java-rvl-render-format-only-out", "render_format", 1, 1]
-
-["reason", "selfhost-emit-java-rvl-render-inner-only-the", "selfhost/emit_java.rvl::render_inner: Only the final unsupported-expression marker remains. Explicitly deferred arrow/builtin/len/spawn/instance/extern forms reach it in strict boundary tests; malformed kinds are not a supported source branch."]
-
-["function", "selfhost-emit-java-rvl-render-inner-only-the", "render_inner", 1, 1]
 
 ["reason", "selfhost-emit-java-rvl-render-interp-only-revlftoa", "selfhost/emit_java.rvl::render_interp: Only revlFtoa insertion remains, the explicitly deferred Float-to-Str boundary retained by floats.rvl. Empty segment-list interpolation is now covered."]
 
@@ -196,15 +210,9 @@
 
 ["function", "selfhost-emit-java-rvl-render-un-only-the", "render_un", 1, 1]
 
-["reason", "selfhost-emit-java-rvl-render-var-only-returning", "selfhost/emit_java.rvl::render_var: Only returning fn_name for a callable used as a value remains, part of the explicitly deferred first-class function/arrow boundary."]
-
-["function", "selfhost-emit-java-rvl-render-var-only-returning", "render_var", 1, 1]
-
 ["reason", "selfhost-emit-java-rvl-stdlib-block-header-stdlib", "selfhost/emit_java.rvl::stdlib_block_header, stdlib_group_names: constant-returning helpers with no remaining Name-call sites in the emitted Python. The backend folds each into its call site, so the `def` body does not run while its value is emitted by every document that reaches a stdlib helper group (tests/fixtures/emit_java_corpus/stdlib_builtins.rvl)."]
 
 ["function", "selfhost-emit-java-rvl-stdlib-block-header-stdlib", "stdlib_block_header", 1, 1]
-
-["function", "selfhost-emit-java-rvl-stdlib-block-header-stdlib", "stdlib_group_names", 1, 1]
 
 ["reason", "selfhost-emit-java-rvl-stdlib-group-lines-the", "selfhost/emit_java.rvl::stdlib_group_lines: the residual statement is the trailing empty-list return, reached only by a helper name outside the seventeen groups. `stdlib_group_names` is the only source of that argument, so no caller can spell one."]
 
@@ -218,9 +226,9 @@
 
 ["function", "selfhost-emit-java-rvl-step-needs-frame-residual", "step_needs_frame", 3, 3]
 
-["reason", "selfhost-emit-java-rvl-uses-builtin-result-short-circuit", "selfhost/emit_java.rvl::uses_builtin_result: the witnessed-extern, Result adt, Ok/Err arm and checked-division answers are short-circuited in the corpus: every document that builds or matches a Result also names it in a signature, so the signature scan (issue #2325) answers first, and no java corpus document holds a witnessed extern or a checked division."]
+["reason", "selfhost-emit-java-rvl-uses-builtin-result-short-circuit", "selfhost/emit_java.rvl::uses_builtin_result: the witnessed-extern, Result adt and checked-division answers are not reached: every corpus document that builds a Result also names it in a signature, so the signature scan (issue #2325) answers first, and no java corpus document holds a witnessed extern or a checked division. The Ok/Err arm answer is reached."]
 
-["function", "selfhost-emit-java-rvl-uses-builtin-result-short-circuit", "uses_builtin_result", 4, 4]
+["function", "selfhost-emit-java-rvl-uses-builtin-result-short-circuit", "uses_builtin_result", 3, 3]
 
 ["reason", "selfhost-emit-java-rvl-uses-revl-frame-only", "selfhost/emit_java.rvl::uses_revl_frame: Only the missing-components early return remains. lower.py always materializes components, even when empty, in every versioned document (6637)."]
 
@@ -232,7 +240,7 @@
 
 ["reason", "selfhost-emit-java-rvl-v3-builtin-the-four", "selfhost/emit_java.rvl::v3_builtin: the four residual statements are the loud deferral markers for the families this port does not carry, each excluded from the corpus by tests/test_selfhost_emit_java.py: the Result-valued `checked_*` division forms, the `revlDivFloor`/`revlDivEuclid`/`revlMod` int-arith block, a Float `to_str` (the canonical `revlFtoa`), and the unknown-method fallback the reference spells as a raise. A document reaching one diverges from the reference by design; the covered dispatch is tests/fixtures/emit_java_corpus/stdlib_builtins.rvl."]
 
-["function", "selfhost-emit-java-rvl-v3-builtin-the-four", "v3_builtin", 4, 4]
+["function", "selfhost-emit-java-rvl-v3-builtin-the-four", "v3_builtin", 3, 3]
 
 ["reason", "selfhost-emit-java-rvl-v3-stmt-only-unsupported", "selfhost/emit_java.rvl::v3_stmt: Only unsupported-step output remains; local destructuring is explicitly deferred and unknown IR steps are invalid. Supported pure-function control flow is covered."]
 

@@ -387,24 +387,50 @@ pub fn mangle_module(name: Str) -> Str {
   return name
 }
 
-// The module half of `_mangle_local` (issue #3127): a local spelled exactly
-// like one of the document's module-level names takes the spelling that name's
-// own read takes, because a read cannot tell the two apart. The rest of the
-// reference's local family (the globals and helpers a local would shadow, and
-// the document's escape rung) is not ported yet (issue #3179), so any other
-// local keeps the keyword ladder.
+// The trailing `_` count of a spelling.
+fn underscore_tail(name: Str) -> Int {
+  var n = 0
+  while (n < name.length() && name.charAt(name.length() - 1 - n) == "_") { n = n + 1 }
+  return n
+}
+
+// `_module_scope`'s rung: one `_` more than any module name, or its emitted
+// spelling, ends with, so an escaped local never lands on a module binding
+// the same function may read. An ADT case's declaration spelling
+// (`_mangle(n, EMITTER_RESERVED | JS_GLOBAL_RESERVED)`) escapes over a subset
+// of the module family, so `mangle_module` already reaches its tail.
+fn local_rung(module: Map[Str, Str]) -> Int {
+  var tail = 0
+  for (n of module.keys()) {
+    let a = underscore_tail(n)
+    let b = underscore_tail(mangle_module(n))
+    if (a > tail) { tail = a }
+    if (b > tail) { tail = b }
+  }
+  return tail + 1
+}
+
+// `_reserved_for_locals` (issue #3179): a function-local binding spelled like
+// a JS global, an imported name or an emitted helper would shadow, inside that
+// function, the name the emitted code reads bare (a parameter `BigInt` hid the
+// `BigInt.asIntN` of checked Int arithmetic). The same family as the module one.
+fn reserved_for_locals(root: Str) -> Bool {
+  return module_reserved(root)
+}
+
+// `_mangle_local`: a local spelled exactly like one of the document's
+// module-level names takes the spelling that name's own read takes, because a
+// read cannot tell the two apart (issue #3127). Any other local whose root is
+// a JS keyword, the scaffolding (`EMITTER_RESERVED`, issue #3573: a capture
+// named `ctx` is bound by the frontend as `ctx_` and must ladder once more) or
+// the local family (issue #3179) gains the document's rung of `_`.
 pub fn local_ident(name: Str, module: Map[Str, Str]) -> Str {
   if (module.has(name)) { return mangle_module(name) }
-  // issue #3573: a local also takes the SCAFFOLDING ladder
-  // (`EMITTER_RESERVED`: `ctx`, `config`, `rawConfig`, `host`, `Context`),
-  // exactly as the reference's `_mangle_local` folds it for the binding and
-  // capture roles: a capture named `ctx` is bound by the frontend as `ctx_`
-  // and must ladder once more to `ctx__`, not stay one rung short at `ctx_`.
-  // (The rest of the reference's local family — the globals and helpers a
-  // local would shadow — stays unported, issue #3179.)
   var root = name
   while (root.length() > 0) {
-    if (is_js_reserved(root) || is_emitter_reserved(root)) { return name.concat("_") }
+    if (is_js_reserved(root) || is_emitter_reserved(root) || reserved_for_locals(root)) {
+      return name.concat("_".repeat(local_rung(module)))
+    }
     if (root.charAt(root.length() - 1) != "_") { return name }
     root = root.slice(0, root.length() - 1)
   }
@@ -508,7 +534,7 @@ pub fn fn_type_arrow_index(name: Str) -> Int {
 
 // `_ts_v3_list_type`: `T[]`, with a top-level union element parenthesised, since
 // `[]` binds tighter than `|` (issue #2297). `=>` is not a closing `>`.
-fn ts_list_type(elem: Str) -> Str {
+pub fn ts_list_type(elem: Str) -> Str {
   var depth = 0
   var i = 0
   let n = elem.length()
@@ -765,6 +791,10 @@ fn render_builtin(method: Str, target: Str, args: List[Str], arg_nodes: List[Any
   }
   if (method == "to_int32") { return { text: `revlI32(Number(${target}))`, counter: counter } }
   if (method == "concat") { return { text: `${target}.concat(${args[0]})`, counter: counter } }
+  // `indexOf(v, from)` (issue #3512): `from` clamps inside the helper.
+  if (method == "indexOf" && args.length() == 2) {
+    return { text: `revlIndexFrom(${target}, ${args[0]}, ${args[1]})`, counter: counter }
+  }
   if (method == "indexOf") { return { text: `revlIndexOf(${target}, ${args[0]})`, counter: counter } }
   // docs/stdlib-2.0.md §split: an empty separator splits by CODE POINT. Native
   // `String.prototype.split("")` walks UTF-16 code UNITS, so an astral scalar
@@ -809,6 +839,14 @@ fn render_builtin(method: Str, target: Str, args: List[Str], arg_nodes: List[Any
   // scan from each end, not a regex, which is quadratic on a long interior run.
   if (method == "trim") {
     return { text: `((_rc: string) => { let _a = 0; let _b = _rc.length; while (_a < _b) { const _c = _rc.charCodeAt(_a); if (_c !== 32 && _c !== 9 && _c !== 10 && _c !== 13) break; _a++ } while (_b > _a) { const _c = _rc.charCodeAt(_b - 1); if (_c !== 32 && _c !== 9 && _c !== 10 && _c !== 13) break; _b-- } return _rc.slice(_a, _b) })(${target})`, counter: counter }
+  }
+  // The UTF-8 pair (issue #3540): a Bytes is a Uint8Array on this tier, and a
+  // leading U+FEFF stays in the text (`ignoreBOM`), as it does on py.
+  if (method == "text") {
+    return { text: `new TextDecoder("utf-8", { ignoreBOM: true }).decode(${target})`, counter: counter }
+  }
+  if (method == "bytes") {
+    return { text: `new TextEncoder().encode(${target})`, counter: counter }
   }
   if (method == "set") {
     return { text: `(<K, V>(_m: Map<K, V>, _k: K, _v: V) => { const _c = new Map(_m); _c.set(_k, _v); return _c })(${target}, ${args[0]}, ${args[1]})`, counter: counter }
@@ -1421,6 +1459,13 @@ pub fn prop_key(name: Str) -> Str {
 fn expr_inner(node: Any, counter: Int, acx: ACx) -> Rendered {
   let kind = node_kind(node)
   if (kind == "lit") { return { text: render_lit(node), counter: counter } }
+  // issue #3611: the runtime codec, its type and table arguments stamped on
+  // the node by `emit_ts_src`
+  if (kind == "decode" || kind == "encode") {
+    let vr = ts_expr(value_field(node, "value"), counter, acx)
+    let fn_name = kind == "decode" ? "revlDecode" : "revlEncode"
+    return { text: `${fn_name}(${vr.text}, ${value_str(value_field(node, "__codec__"))})`, counter: vr.counter }
+  }
   if (kind == "var") { return { text: render_var(node, acx), counter: counter } }
   if (kind == "record") { return render_record(value_list(value_field(node, "fields")), counter, acx) }
   if (kind == "record_update") { return render_record_update(node, counter, acx) }
@@ -1940,8 +1985,11 @@ fn assert_head(node: Any, text: Str) -> Str {
   if (file != "" && line != 0) { where = `${file}:${line}` }
   else if (file != "") { where = file }
   else if (line != 0) { where = `line ${line}` }
-  if (where == "") { return `assert ${text}` }
-  return `${where}: assert ${text}`
+  // issue #3513: a step split out of a `&&` chain names its own operand
+  let operand = value_str(value_field(node, "operand"))
+  let tail = operand == "" ? "" : newline().concat("  failed: ").concat(operand)
+  if (where == "") { return `assert ${text}${tail}` }
+  return `${where}: assert ${text}${tail}`
 }
 
 pub fn v3_stmt(node: Any, indent: Int, counter: Int, acx: ACx) -> StmtOut {
@@ -2054,7 +2102,8 @@ pub fn v3_stmt(node: Any, indent: Int, counter: Int, acx: ACx) -> StmtOut {
   if (step == "assert") {
     let e = value_field(node, "expr")
     let op = value_str(value_field(e, "op"))
-    if (a.test_mode) { return test_assert(node, e, pad, counter, a) }
+    let equality = list_contains(["==", "===", "!=", "!=="], op)
+    if (a.test_mode && node_kind(e) == "bin" && equality) { return test_assert(node, e, pad, counter, a) }
     if (node_kind(e) == "bin" && list_contains(["==", "===", "!=", "!==", "<", ">", "<=", ">="], op)) {
       let left = ts_expr(value_field(e, "left"), counter, a)
       let right = ts_expr(value_field(e, "right"), left.counter, a)
@@ -2066,19 +2115,28 @@ pub fn v3_stmt(node: Any, indent: Int, counter: Int, acx: ACx) -> StmtOut {
       if (node_operands(e) == "Str" && is_relational(op)) {
         condition = `revlStrCmp($revl_l, $revl_r) ${tsop} 0`
       }
-      if (list_contains(["==", "===", "!=", "!=="], op)) {
+      if (equality) {
         condition = "revlEq($revl_l, $revl_r)"
         if (op == "!=" || op == "!==") { condition = `!${condition}` }
       }
+      let values = `"\n  left  = " + revlShow($revl_l) + "\n  right = " + revlShow($revl_r)`
+      // an ordering in a test body keeps the truthy matcher, with the source
+      // position, the failed `&&` operand and both values as its message
+      // (issue #3513)
+      let check = a.test_mode
+        ? `${pad}  expect(${condition}, ${shown} + ${values}).toBeTruthy() }`
+        : `${pad}  if (!(${condition})) throw new Error(${shown} + ${values}) }`
       return { lines: [
         `${pad}{ const $revl_l = ${left.text}, $revl_r = ${right.text};`,
-        `${pad}  if (!(${condition})) throw new Error(${shown} + "\n  left  = " + revlShow($revl_l) + "\n  right = " + revlShow($revl_r)) }`
+        check
       ], counter: right.counter }
     }
     let r = ts_expr(e, counter, a)
     var source = value_str(value_field(node, "source"))
     if (source == "") { source = r.text }
-    return { lines: [`${pad}if (!(${r.text})) throw new Error(${ts_json_dumps(assert_head(node, source))})`], counter: r.counter }
+    let shown = ts_json_dumps(assert_head(node, source))
+    if (a.test_mode) { return { lines: [`${pad}expect(${r.text}, ${shown}).toBeTruthy()`], counter: r.counter } }
+    return { lines: [`${pad}if (!(${r.text})) throw new Error(${shown})`], counter: r.counter }
   }
   // item 379 / 391: bare loop control -> the host keyword (frame-neutral).
   if (step == "break") { return { lines: [`${pad}break`], counter: counter } }
@@ -2086,27 +2144,24 @@ pub fn v3_stmt(node: Any, indent: Int, counter: Int, acx: ACx) -> StmtOut {
   return { lines: [`${pad}<<UNSUPPORTED-STEP:${step}>>`], counter: counter }
 }
 
-// An `assert` inside an in-file `test` body. Equality lowers through `revlEq`
-// (revl's `==` is IEEE on Float, which vitest's `toStrictEqual` is not) inside
-// vitest's `expect`, with the rendered source and both values in the message;
-// the message shows the SOURCE operator. Anything else is `toBeTruthy()`.
+// An equality `assert` inside an in-file `test` body. It lowers through
+// `revlEq` (revl's `==` is IEEE on Float, which vitest's `toStrictEqual` is
+// not) inside vitest's `expect`, with the rendered source and both values in
+// the message; the message shows the SOURCE operator. `v3_stmt` renders every
+// other test assert as `toBeTruthy()` with the same message.
 fn test_assert(node: Any, e: Any, pad: Str, counter: Int, a: ACx) -> StmtOut {
   let op = value_str(value_field(e, "op"))
-  if (node_kind(e) == "bin" && list_contains(["==", "===", "!=", "!=="], op)) {
-    let left = ts_expr(value_field(e, "left"), counter, a)
-    let right = ts_expr(value_field(e, "right"), left.counter, a)
-    var want = "true"
-    if (op == "!=" || op == "!==") { want = "false" }
-    var source = value_str(value_field(node, "source"))
-    if (source == "") { source = `${left.text} ${op} ${right.text}` }
-    let shown = ts_json_dumps(assert_head(node, source))
-    return { lines: [
-      `${pad}{ const $revl_l = ${left.text}, $revl_r = ${right.text};`,
-      `${pad}  expect(revlEq($revl_l, $revl_r), ${shown} + "\n  left  = " + revlShow($revl_l) + "\n  right = " + revlShow($revl_r)).toBe(${want}) }`
-    ], counter: right.counter }
-  }
-  let r = ts_expr(e, counter, a)
-  return { lines: [`${pad}expect(${r.text}).toBeTruthy()`], counter: r.counter }
+  let left = ts_expr(value_field(e, "left"), counter, a)
+  let right = ts_expr(value_field(e, "right"), left.counter, a)
+  var want = "true"
+  if (op == "!=" || op == "!==") { want = "false" }
+  var source = value_str(value_field(node, "source"))
+  if (source == "") { source = `${left.text} ${op} ${right.text}` }
+  let shown = ts_json_dumps(assert_head(node, source))
+  return { lines: [
+    `${pad}{ const $revl_l = ${left.text}, $revl_r = ${right.text};`,
+    `${pad}  expect(revlEq($revl_l, $revl_r), ${shown} + "\n  left  = " + revlShow($revl_l) + "\n  right = " + revlShow($revl_r)).toBe(${want}) }`
+  ], counter: right.counter }
 }
 
 // ============================================================== UI UNITS
@@ -2683,6 +2738,26 @@ fn revl_str_helper() -> Str {
   return o.join(newline())
 }
 
+// `indexOf(v, from)` (issue #3512), emitted only where the two-argument form
+// is called. Mirrors `_REVL_INDEX_FROM_HELPER`.
+fn revl_index_from_helper() -> Str {
+  var o = []
+  o = o.push("function revlIndexFrom(x: string | unknown[], v: unknown, from: bigint): bigint {")
+  o = o.push(`  if (typeof x !== "string") {`)
+  o = o.push("    const k = from < 0n ? 0 : from > BigInt(x.length) ? x.length : Number(from)")
+  o = o.push("    for (let i = k; i < x.length; i++) { if (revlEq(x[i], v)) return BigInt(i) }")
+  o = o.push("    return -1n")
+  o = o.push("  }")
+  o = o.push("  const c = revlCps(x)")
+  o = o.push("  const k = from < 0n ? 0 : from > BigInt(c.length) ? c.length : Number(from)")
+  o = o.push(`  if (typeof c === "string") return BigInt(x.indexOf(v as string, k))`)
+  o = o.push(`  const off = c.slice(0, k).join("").length`)
+  o = o.push("  const at = x.indexOf(v as string, off)")
+  o = o.push("  return BigInt(at < 0 ? -1 : k + Array.from(x.slice(off, at)).length)")
+  o = o.push("}")
+  return o.join(newline())
+}
+
 // A negative List index FAULTS on every tier (#549): `xs[-1]` reads
 // `undefined` in JS, so guard it here to throw the way go/rust/java panic and
 // python raises. Mirrors `_REVL_INDEX_HELPER`.
@@ -2911,6 +2986,17 @@ fn uses_opt_to_int(n: Any) -> Bool {
   return false
 }
 
+// `_uses_index_from`: does this IR call `indexOf(v, from)`, the two-argument
+// form routed through `revlIndexFrom` (issue #3512)?
+fn uses_index_from(n: Any) -> Bool {
+  if ((node_kind(n) == "builtin" || node_kind(n) == "optcall") && node_method(n) == "indexOf"
+      && value_list(value_field(n, "args")).length() == 2) { return true }
+  for (c of value_children(n)) {
+    if (uses_index_from(c)) { return true }
+  }
+  return false
+}
+
 // `_uses_split`: does this IR call `Str.split` — the only builtin routed
 // through `revlSplit` (the empty-separator code-point path, #549)?
 fn uses_split(n: Any) -> Bool {
@@ -2983,6 +3069,7 @@ pub fn revl_helpers(ir: Any) -> List[Str] {
   if (uses_int_arith(ir)) { out = out.push(revl_int_arith_helper()); out = out.push("") }
   if (uses_checked_arith(ir)) { out = out.push(revl_checked_arith_helper()); out = out.push("") }
   if (uses_str_methods(ir)) { out = out.push(revl_str_helper()); out = out.push("") }
+  if (uses_index_from(ir)) { out = out.push(revl_index_from_helper()); out = out.push("") }
   if (uses_split(ir)) { out = out.push(revl_split_helper()); out = out.push("") }
   if (uses_str_cmp(ir)) { out = out.push(revl_str_cmp_helper()); out = out.push("") }
   if (uses_parse_int(ir)) { out = out.push(revl_parse_int_helper()); out = out.push("") }

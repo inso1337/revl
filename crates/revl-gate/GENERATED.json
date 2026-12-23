@@ -83,6 +83,7 @@
     "ir_version",
     "manifest",
     "prop_tests",
+    "remote_rows",
     "rows",
     "secrets",
     "services",

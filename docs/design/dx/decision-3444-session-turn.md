@@ -89,7 +89,7 @@ a drive ends with the owner cleared and frames registered, not mid-mutation.
 
 With the prerequisite met, the fork works under both: the confirm coroutine
 holds the parent's turn and lends it to the branch's boot worker. They part
-afterwards. The face `_follow`s the branch (http_face.py:475-490), and the
+afterwards. The face `_follow`s the branch (src/revl/mcp/http_face.py:475-490), and the
 branch's next call enters the turn on the owner thread. Under A that is a
 fresh entry. Under B the holder record still names the parent, and the nested
 rule (:104-111) passes only the same session, so the branch is refused at
@@ -117,7 +117,7 @@ not fair, and the 50 ms poller (design :757-759) loses to a sibling blocked in
 served calls up to `_TURN_TIMEOUT`, after which the HTTP caller gets
 `SESSION_BUSY` naming the holder, once per call, same code and text as today.
 That is the documented trade ("one session's step can delay another's by up
-to its own length", mcp-reference.md:986-987). Keep the poller: a blocking
+to its own length", docs/mcp-reference.md:986-987). Keep the poller: a blocking
 acquire moved onto an executor thread leaks the lock when the awaiting task is
 cancelled before the thread acquires (nobody releases it, and every session
 then gets `SESSION_BUSY`), and the pending thread can hold shutdown for up to

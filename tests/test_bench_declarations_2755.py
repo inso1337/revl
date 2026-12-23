@@ -98,6 +98,15 @@ def test_g9_is_in_play_for_the_build_system():
     # declassified through a verified parser, the same program is admitted
     sound = spec["services"] + BUILDER.format(goal_fn=GOAL_FN, goal="make_goal(manifest)")
     compile_source(sound, "build_sound")
+    # the same choice in a plain helper fn is not a declassification: the
+    # manifest still decides the goal, so it is refused like the naive fill
+    # (issue #3840)
+    plain_fn = GOAL_FN.replace("verified fn", "fn").replace("Trusted[Str]", "Str")
+    assert plain_fn != GOAL_FN
+    helper = spec["services"] + BUILDER.format(goal_fn=plain_fn, goal="make_goal(manifest)")
+    with pytest.raises(RevlError, match="G9") as refused:
+        compile_source(helper, "build_plain_helper")
+    assert "`make_goal`" in refused.value.message
 
 
 def test_run_py_mock_runs_the_program_family_unchanged(tmp_path, monkeypatch):

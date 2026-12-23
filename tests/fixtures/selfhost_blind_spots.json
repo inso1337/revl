@@ -29,6 +29,10 @@
       "Issue #1369 (item 522 slice 3): the UI transaction unit. emit.py::_ui_transaction_facts groups a computer-use extern's crossings into per-method transaction units, skipping the activation-scoped plan (`key=<activation>`, which the activation frame settles itself), and each unit method opens a lexical scope (`uiScope`, `revlUiCross`). It is live stc-go component emission, which emit_go.rvl excludes, so no emit_go_corpus document can carry it; the runtime proof is backends/go/scenarios/emitted/ui_transaction/exec_test.go.": [
         "key=<activation>"
       ],
+      "Issue #3611: `decode T from v` and `encode v` run on the py and ts tiers only. backends/go/emit.py names `decode`/`encode` only to refuse a document that spells them (`_refuse_codec`, reported by the gate as TIER_REFUSED), so there are no bytes to agree with and no emit_go_corpus document can carry either. The refusal is recorded in tests/fixtures/emit_go_refusals/codec_decode_encode.rvl and proved by tests/test_3611_json_decode.py::test_the_other_tiers_refuse_by_name. A corpus case needs a codec runtime on this tier first.": [
+        "kind=decode",
+        "kind=encode"
+      ],
       "Issues #1511 and #1592: an extern of `class=emission` that declares `compensate` registers that compensation at every site it is emitted from: an activation `emit` (a `ctx.Effect` compensation entry), a provide-method `emit` and every value position of a provide method (`registerMethodCompensation`, through `revlDeclared` for a `let`, a `return`, an argument or a nested operand), and a timer firing. It is live stc-go component emission, which emit_go.rvl excludes, so no emit_go_corpus document can carry it; the runtime proof is backends/go/scenarios/emitted/extern_compensate/exec_test.go.": [
         "class=emission"
       ],
@@ -74,9 +78,6 @@
       "Surviving service/config/extern secret markings select runtime redaction through _declares_secret only after Go's pure-module early return. The corpus already covers a Secret extern return wrapper, but it does not establish parameter/call-descriptor or secret-witness WAL redaction parity (roadmap 421F6).": [
         "secret=<true>"
       ],
-      "The Go reference explicitly raises for v3 record_update; this is a backend refusal, not a missing supported port corpus family.": [
-        "kind=record_update"
-      ],
       "The dotted `fn` spelling of the component tier's host arm (`_expr`'s `host` node), which only a live stc-go component carries. issue #106 ported the stdlib builtins, `len`, `Map.empty()` and the total division forms, and the pure-fn host constructor (`Map.new()` as `MapNew[string]`) is ported in `host_constructor` and reached by emit_py_corpus/hostroots.rvl; the live-tier host arm stays with the component world this port does not emit.": [
         "fn=Map.new"
       ],
@@ -115,10 +116,6 @@
         "case=Err",
         "case=Ok"
       ],
-      "Existing destructuring boundary: _v3_stmt/_emit_setup_stmt handle let_pattern record/list bindings; the port v3_stmt has no destructuring arm and setup is rejected by its component gate.": [
-        "pattern=record",
-        "step=let_pattern"
-      ],
       "Existing in-file/lifecycle-test boundary: _emit_v3_lifecycle_tests/_v3_lifecycle_step dispatch lifecycle, advance, assert_no_residue, call, load and unload. The port emits no tests; strict records.rvl retains the related in-file test divergence.": [
         "lifecycle=<true>",
         "step=advance",
@@ -126,9 +123,6 @@
         "step=call",
         "step=load",
         "step=unload"
-      ],
-      "Existing local-arrow/first-class-function boundary: _inline_arrow/_bind_local_arrow implement beta reduction/captures; port render_inner rejects arrows. Strict control.rvl reproduces this alongside stdlib demand.": [
-        "kind=arrow"
       ],
       "Existing spawn/instance boundary: _v3_instance_get emits provision lookup from a spawn handle; port render_inner has no instance-get arm. Strict instance_accessor.rvl reproduces the family.": [
         "kind=instance-get"
@@ -141,6 +135,10 @@
       ],
       "Issue #1511: an extern of `class=emission` that declares `compensate` is registered at every crossing in a component through `RevlDeclared`. selfhost/emit_java.rvl does not port the registration, so a corpus document declaring one would make the byte-agreement oracle diverge; the runtime proof is backends/java/test_declared_compensate_java.py.": [
         "class=emission"
+      ],
+      "Issue #3611: `decode T from v` and `encode v` run on the py and ts tiers only. backends/java/emit.py names `decode`/`encode` only to refuse a document that spells them (`_refuse_codec`, reported by the gate as TIER_REFUSED), so there are no bytes to agree with and no emit_java_corpus document can carry either. The refusal is recorded in tests/fixtures/emit_java_refusals/codec_decode_encode.rvl and proved by tests/test_3611_json_decode.py::test_the_other_tiers_refuse_by_name. A corpus case needs a codec runtime on this tier first.": [
+        "kind=decode",
+        "kind=encode"
       ],
       "Item 421 F6 added the Secret[T] runtime registry to the reference java backend (backends/java/emit.py), but the item-199 Path B self-host java emitter (selfhost/emit_java.rvl) has not been extended to it yet; a corpus document reaching these markings would trigger the reference's _SECRET_MODE redaction while the port emits none, reddening the byte-agreement oracle, so they stay a named unported baseline until emit_java.rvl ports the registry.": [
         "secret=<true>",
@@ -236,6 +234,10 @@
       "Issue #1369 (item 522 slice 3): the UI transaction unit. emit.py::_ui_transaction_facts groups a computer-use extern's crossings into per-method transaction units, skipping the activation-scoped plan (`key=<activation>`, which the activation frame settles itself), and each unit method runs its body under `catch_unwind` in a `RevlUiScope`, each computer-use crossing through `revl_ui_cross`. emit_rust.rvl carries no UI transaction unit (the self-host gap of issue #1972). The corpus has no computer-use document with @rs bodies. The runtime proof is backends/rust/test_ui_transaction_rust_1369.py.": [
         "key=<activation>"
       ],
+      "Issue #3611: `decode T from v` and `encode v` run on the py and ts tiers only. backends/rust/emit.py names `decode`/`encode` only to refuse a document that spells them (`_refuse_codec`, reported by the gate as TIER_REFUSED), so there are no bytes to agree with and no emit_rust_corpus document can carry either. The refusal is recorded in tests/fixtures/emit_rust_refusals/codec_decode_encode.rvl and proved by tests/test_3611_json_decode.py::test_the_other_tiers_refuse_by_name. A corpus case needs a codec runtime on this tier first.": [
+        "kind=decode",
+        "kind=encode"
+      ],
       "Item 421 F6 (#392) added the declared-`Secret[T]` runtime registry to the reference rust backend (backends/rust/emit.py): a `secret` config field is registered at the head of the plugin closure, a `secret` provide-method parameter at the method head, and a `secret_return` extern is wrapped at its origin, with every emitted-runtime sink (the host trace `revl_stream_record` and the WAL descriptor args under `--record`) reading through `revl_redact_text`. The item-199 Path B self-host rust emitter (selfhost/emit_rust.rvl) has not been extended to it yet; a corpus document reaching these markings would trigger the reference's `_SECRET_MODE` redaction while the port emits none, reddening the byte-agreement oracle, so they stay a named unported baseline until emit_rust.rvl ports the registry (item-429(d)).": [
         "secret=<true>",
         "secret_return=<true>"
@@ -293,8 +295,8 @@
   },
   "wasm": {
     "blind": {
-      "Tagged reads are explicitly deferred: coalescing and match require tag/payload loads and arm binding. WASM tagged construction is covered; it does not implement the match wildcard/Any-payload inference paths.": [
-        "op=??"
+      "A match arm whose payload annotation is Any (an inferred Result[Any, Any]) reads at the scrutinee layout's payload type. Typed source arms carry their payload type, so no corpus document reaches the fallback.": [
+        "payload_type=Any"
       ],
       "parser._CANONICAL_OPS rewrites source ===/!== to ==/!= before typed IR. Compatibility aliases remain in cmp_suffix, but canonical source equality already exercises ==/!=.": [
         "op=!==",
@@ -311,6 +313,14 @@
       ],
       "Issue #1979 (with #1369 item 522 slice 3): `_refuse_ui_transaction_units` reads the computer-use transaction units the frontend computes and refuses the whole document by name \u2014 this tier's method-time compensation is component-instance state drained by `deactivate` (session granularity), never at the unit boundary the frontend computes \u2014 while skipping the activation-scoped plan (`key=<activation>`, which the activation frame settles itself). No wasm corpus document can carry it: a computer-use document is REFUSED rather than emitted, which is exactly what tests/fixtures/emit_wasm_refusals/ui_transaction_unit.rvl records. The runtime proof is tests/test_selfhost_emit_wasm.py::test_a_ui_transaction_unit_is_refused_by_name_on_both_sides.": [
         "key=<activation>"
+      ],
+      "Issue #3540: the UTF-8 pair `Bytes.text()` and `Str.bytes()` lowers on py and ts only. backends/wasm/emit.py names `text`/`bytes` only to refuse them by name (`_utf8_pair_refusal`), so no emit_wasm_corpus document can carry either. The refusals are recorded in tests/fixtures/emit_wasm_refusals/utf8_text_builtin.rvl and utf8_bytes_builtin.rvl and proved by tests/test_3540_route_bytes.py::test_the_tiers_without_the_utf8_pair_refuse_it_by_name.": [
+        "method=bytes",
+        "method=text"
+      ],
+      "Issue #3611: `decode T from v` and `encode v` run on the py and ts tiers only. backends/wasm/emit.py names `decode`/`encode` only to refuse a document that spells them (`_refuse_codec`, reported by the gate as TIER_REFUSED), so there are no bytes to agree with and no emit_wasm_corpus document can carry either. The refusal is recorded in tests/fixtures/emit_wasm_refusals/codec_decode_encode.rvl and proved by tests/test_3611_json_decode.py::test_the_other_tiers_refuse_by_name. A corpus case needs a codec runtime on this tier first.": [
+        "kind=decode",
+        "kind=encode"
       ],
       "Issues #1511, #1592 and #1979: an extern of `class=emission` that declares `compensate` registers that compensation at every site it is emitted from \u2014 an activation `emit` compiles it into the activation's static `entries` list, and a provide-method `emit` appends it to the RUNTIME `$__mc_*` accumulator (a method body runs once per request, so a fixed entry list cannot hold it), which `deactivate` drains newest-first on abort and never walks on commit. A declared `compensate` this tier still cannot register is refused by name. All of it is _ComponentEmitter (live component) emission, which the module-only selfhost port does not instantiate, so no emit_wasm_corpus document can carry it; the runtime proof is backends/wasm/test_declared_compensate_1979.py.": [
         "class=emission"
@@ -351,28 +361,15 @@
         "method=set",
         "method=size"
       ],
-      "Tagged reads are explicitly deferred: coalescing and match require tag/payload loads and arm binding. WASM tagged construction is covered; it does not implement the match wildcard/Any-payload inference paths.": [
-        "kind=match",
-        "pattern=_",
-        "payload_type=Any"
-      ],
-      "The WASM reference explicitly rejects record update and optional field/call chaining. Plain records/field reads and Opt construction are covered but do not provide these operations.": [
+      "The WASM reference explicitly rejects optional field/call chaining. Plain records/field reads and Opt construction are covered but do not provide these operations.": [
         "kind=optcall",
-        "kind=optfield",
-        "kind=record_update"
+        "kind=optfield"
       ],
-      "The indexOf/join/split/to_char demand helper bodies remain explicitly deferred. Component format is the older $0-template encoding; pure v3 interpolation is now covered.": [
-        "kind=format",
-        "method=indexOf",
-        "method=join",
-        "method=split",
-        "method=to_char"
+      "The component `format` node is the older $0-template encoding, read only by legacy component emission; pure v3 interpolation is covered.": [
+        "kind=format"
       ],
       "The reference's pre-emission _refuse_holes pass rejects unresolved holes; accepted source corpus documents contain no hole emission.": [
         "kind=hole"
-      ],
-      "The whole checked-division family is unported on this tier: selfhost/emit_wasm.rvl carries the $int_* arithmetic helper bodies but not the _builtin_expr arm that lowers checked_div_trunc/floor/euclid/mod into tagged Ok/Err cells, and no wasm corpus document spells a checked division call. (The total arithmetic forms checked_add/sub/mul ARE ported, through the same tagged-cell machinery, and emit_py_corpus/checked_arith.rvl reaches them on this tier.) Only `checked_mod` shows up as a construct here because it is the one member the reference names by itself \u2014 it is the exception to the Int.MIN/-1 overflow Err the other three answer, since its own answer at that divisor is 0. The rest of the family reaches the reference through `method in _CHECKED_DIVS`, which is not a discriminant this census reads. A corpus case would need the tagged-union port first.": [
-        "method=checked_mod"
       ]
     }
   }

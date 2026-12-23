@@ -7,24 +7,24 @@ Line numbers cited by the design were spot-checked and match unless noted.
 
 - #2854: PR #2881 merged 2026-10-23 as 9920d7eb0. It adds src/revl/mcp/brief.py
   (CAP = 1200 at :59, EMPTY at :62, observe :92, project :200),
-  tests/test_mcp_brief_2854.py, `revl_brief` at server.py:7483 and the observe
-  hook at server.py:8354-8360. Issue #2854 is still OPEN. Correct.
+  tests/test_mcp_brief_2854.py, `revl_brief` at src/revl/mcp/server.py:7483 and the observe
+  hook at src/revl/mcp/server.py:8354-8360. Issue #2854 is still OPEN. Correct.
 - #2730: PR #2786 (63cff9e2f, 2026-10-21) is slice 1. Its body says "#2730
   slices 2 and 3 ... stay open". PR #2955 (edbe1986d, 2026-10-25) is slice 2.
   Both test files exist. Correct.
-- #3477: compile_files(paths, ..., sources=) at compiler.py:1425 is real, and
-  _compile_candidate (server.py:1052, not :1037) builds a virtual map and
+- #3477: compile_files(paths, ..., sources=) at src/revl/compiler.py:1425 is real, and
+  _compile_candidate (src/revl/mcp/server.py:1052, not :1037) builds a virtual map and
   prepends <candidate>.rvl in its co-root branch (:1080-1092). Correct.
 - #3459: OperatorListener.__init__ takes face=None and start() raises on it
-  (operator_listener.py:108-109). operator.TOOL_VERB (operator.py:52) has no
+  (src/revl/mcp/operator_listener.py:108-109). operator.TOOL_VERB (src/revl/mcp/operator.py:52) has no
   entry for revl_check, revl_plan or revl_admit. Correct. _tool_admit
-  (server.py:5044) is a stateless compile against a manifest the caller
+  (src/revl/mcp/server.py:5044) is a stateless compile against a manifest the caller
   supplies, so leaving it ungated is defensible.
 - #2202: AST walk on main gives _lower_provide 1019, _check_and_lower 829,
   _lower_component 745, _lower_component_pure_expr_node 737,
   _lower_pure_expr_node 468, build_parser 3097, run_placement 1870,
-  Session.__init__ 459 at session.py:1385, _mint_grant 317, _run_audit 502 at
-  __main__.py:514, _dispatch 264, stmt 371, extern_decl 315. File line counts
+  Session.__init__ 459 at src/revl/mcp/session.py:1385, _mint_grant 317, _run_audit 502 at
+  src/revl/__main__.py:514, _dispatch 264, stmt 371, extern_decl 315. File line counts
   match. Branch counts depend on which nodes you count (mine: run_placement
   312, _run_audit 129). Commit counts match `git rev-list --count origin/main
   -- <path>` (lower.py 412, placement.py 107, cli/parser.py 144).
@@ -39,22 +39,22 @@ Claim: add "sources" to _SOURCE_MAP_ARGUMENTS so the walkers at :496, :535,
 
 Evidence: a revl_restore snapshot already has a `sources` key whose value is a
 dict of maps: `snap.get("sources")` then `sources.get(ORIGIN_DEPENDENCIES)`
-(server.py:4233-4234). persist.py:168 writes `"sources": _materialize(origin)`,
-which holds `files_content` and `dependencies` (persist.py:50, :57). The walkers
+(src/revl/mcp/server.py:4233-4234). src/revl/mcp/persist.py:168 writes `"sources": _materialize(origin)`,
+which holds `files_content` and `dependencies` (src/revl/mcp/persist.py:50, :57). The walkers
 match a key name at any depth, and they stop descending once they hit a
-source-map key. In _collect_sources (server.py:673-686) the branch is
+source-map key. In _collect_sources (src/revl/mcp/server.py:673-686) the branch is
 `elif key in _SOURCE_MAP_ARGUMENTS and isinstance(value, dict): out.extend(v
 for v in value.values() if isinstance(v, str))`. With `sources` in the set,
 a snapshot's `sources` dict gives no strings (its values are dicts) and the
 walk never reaches the `files_content` and `dependencies` texts inside it. So
 _authoring_refusal (the pre-dispatch extern and host-code check) and the
-_escaping_use scan (server.py:465-480) would silently skip every source a
+_escaping_use scan (src/revl/mcp/server.py:465-480) would silently skip every source a
 restore carries. _collect_module_keys (:491-502) would also record
 abspath("files_content") and abspath("dependencies") as module keys and miss
 the real ones.
 
 Fix: pick an argument name that is not used anywhere in a snapshot or WAL
-bundle. session.py:6506, :6850 and :11721 also write `"sources"` bundles. Use
+bundle. src/revl/mcp/session.py:6506, :6850 and :11721 also write `"sources"` bundles. Use
 something like `roots` or `co_sources`, or make the walkers depth-aware the
 way _collect_path_arguments is (#2033). Add a test: a revl_restore snapshot
 whose files_content declares an extern is still refused after the change.
@@ -85,12 +85,12 @@ Claim: the session's "admitting verbs" revl_admit, revl_swap and revl_load
 record admission events. revl_check is excluded because it is "a question,
 not a gate".
 
-Evidence: _tool_admit (server.py:5044-5075) compiles against a `manifest` the
+Evidence: _tool_admit (src/revl/mcp/server.py:5044-5075) compiles against a `manifest` the
 caller passes and changes no session state. Counting it would let any caller
 add rejection events to the running composition's trace by sending junk
 manifests, and the count would not describe that composition. Also, filtering
 on `category == "admission"` may miss G2/G3 link refusals on revl_swap, whose
-category the design does not check. diagnostics.py:638 maps only some G2 text
+category the design does not check. src/revl/diagnostics.py:638 maps only some G2 text
 to "admission".
 
 Fix: record from the verbs that change state (revl_swap, revl_load, and
@@ -104,7 +104,7 @@ Claim: resolving each lexer token with SymbolTable.resolve keeps a shadowing
 `let pick` out of `fn pick`'s references. Rename in slice 3 is built on the
 same references.
 
-Evidence: analysis.py:222-233. `resolve` picks a local when `scope.start <=
+Evidence: src/revl/lsp/analysis.py:222-233. `resolve` picks a local when `scope.start <=
 at_line < scope.end and name in scope.locals`. scope.start is the start of the
 fn or component, not the line of the `let`. So a call to the module `pick`
 earlier in the same component, before `let pick`, resolves to the local and
@@ -124,10 +124,10 @@ where the module call comes before the `let` in the same component. Add
 
 Claim: slice 1 refuses revl_fork_confirm with a `before=` refusal in as_caller.
 
-Evidence: http_transport.py:245-256. `before(session)` gets the session only,
+Evidence: src/revl/mcp/http_transport.py:245-256. `before(session)` gets the session only,
 not the tool name. Today it is used for _complete_halt, which is not
 per-verb. TOOL_VERB maps both revl_fork and revl_fork_confirm to "fork"
-(operator.py:181-182).
+(src/revl/mcp/operator.py:181-182).
 
 Fix: refuse in HostDispatcher.handle by looking at the tools/call name, or
 force-deny `fork` for every operator on a faceless listener. Test both
@@ -137,7 +137,7 @@ revl_fork and revl_fork_confirm.
 
 Claim: start() calls set_authoring_trust(**authoring) and stop() restores it.
 
-Evidence: AUTHORING is one module global (server.py:221). set_authoring_trust
+Evidence: AUTHORING is one module global (src/revl/mcp/server.py:221). set_authoring_trust
 replaces the whole AuthoringTrust (:224-230), so it cannot "restore" without
 writing the global directly. While the listener runs, the host's own
 _tool_check and _tool_admit calls (the harness bridge pattern) compile under
@@ -157,15 +157,15 @@ would deadlock.
 Claim: Size S. The origin record and revl_source, revl_export and brief.source
 learn the new key.
 
-Evidence: the origin feeds persist._materialize (persist.py:168) and the turn
-bundles (session.py:6506, :11483, :11721). A composition loaded from in-memory
+Evidence: the origin feeds persist._materialize (src/revl/mcp/persist.py:168) and the turn
+bundles (src/revl/mcp/session.py:6506, :11483, :11721). A composition loaded from in-memory
 roots has to round-trip through revl_snapshot, revl_restore and WAL recovery,
 or a restore rebuilds a different program. The two-compile shape (decision
 compile under `profile`, then composition compile with providers as co-roots,
-server.py:1111-1115) needs the new roots in both arms, and the co-root branch
+src/revl/mcp/server.py:1111-1115) needs the new roots in both arms, and the co-root branch
 today treats source and files as either-or (:1086-1091). The design also does
 not say whether the new branch passes operator_sources (#1715) or
-disk_relative_use=False (#3152, compiler.py:1436-1443) for keys the caller
+disk_relative_use=False (#3152, src/revl/compiler.py:1436-1443) for keys the caller
 wrote.
 
 Fix: size it M. Add a snapshot/restore round-trip test. State both choices

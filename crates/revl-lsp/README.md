@@ -27,14 +27,18 @@ Native rust, and the part item 336 is about:
 - **slice 2:** `definition` and the signature half of `hover`, answered from
   the self-host front end through `revl_gate::symbols` with no interpreter on
   the path (`native.rs`). The table is rebuilt once per document version and
-  held beside the text, so a navigation request costs a lookup.
+  held beside the text, so a navigation request costs a lookup. A name a
+  `for`, a match arm, an arrow or a `let` pattern also binds somewhere in the
+  document goes to the reference, since the table does not track those
+  binders.
 
-**Reference-only verbs.** `textDocument/documentSymbol` (the outline) and
-`textDocument/references` (find-references in one document, issue #2701) are
-always forwarded to the reference, with no native path: references resolve
-every token by the binding-line rule (`docs/lsp.md`), which only the
-reference's symbol table records, and an outline computed from a second table
-would be a second answer to compare. Completion and rename are not offered yet.
+**Reference-only verbs.** `textDocument/documentSymbol` (the outline),
+`textDocument/references` (find-references in one document) and
+`textDocument/completion` (issue #2701) are always forwarded to the
+reference, with no native path: references and completion depend on the
+binding-line rule (`docs/lsp.md`), which only the reference's symbol table
+records, and an outline computed from a second table would be a second answer
+to compare. Rename is not offered yet.
 
 **Not native: the checker.** Diagnostics, hover and definition are computed by
 the REFERENCE front end and forwarded verbatim. This is the design's CRITICAL

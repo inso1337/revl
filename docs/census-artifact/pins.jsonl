@@ -10,6 +10,8 @@
 
 ["reference", "src/revl/__init__.py"]
 
+["reference", "src/revl/_alpha_u15.py"]
+
 ["reference", "src/revl/_doc_text.py"]
 
 ["reference", "src/revl/_paths.py"]
@@ -77,6 +79,8 @@
 ["reference", "src/revl/parallel.py"]
 
 ["reference", "src/revl/parser.py"]
+
+["reference", "src/revl/plain.py"]
 
 ["reference", "src/revl/policy.py"]
 

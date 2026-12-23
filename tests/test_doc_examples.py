@@ -66,10 +66,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from revl import RevlError, compile_source  # noqa: E402
-from revl.compiler import _has_module_decls  # noqa: E402
 from revl.composition import sole_composition  # noqa: E402
 from revl.diagnostics import classify  # noqa: E402
-from revl.parser import Parser  # noqa: E402
+from revl.parser import Parser, Program  # noqa: E402
 
 # Files whose snippets are swept. README plus every doc; a new doc is covered
 # the moment it is added, which is the point — an opt-in list would rot the
@@ -216,6 +215,17 @@ def _without_spans(body: str, spans: list[tuple[int, int]]) -> str:
             if chars[i] != "\n":
                 chars[i] = " "
     return "".join(chars)
+
+
+def _has_module_decls(program: Program) -> bool:
+    # Was `revl.compiler._has_module_decls` until #3826 folded the prelinker
+    # refusal into `_refuse_composition_document`; the test still needs the
+    # predicate, so it lives here now.
+    return any((program.services, program.components, program.type_decls,
+                program.event_decls, program.fn_decls, program.externs,
+                program.secrets, program.retentions, program.model_roles,
+                program.model_councils, program.tests, program.fault_tests,
+                program.prop_tests, program.capability_decls))
 
 
 def _check_prelinker_document(body: str) -> str | None:

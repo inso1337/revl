@@ -46,3 +46,7 @@ fn skip_space(source: Str, from: Int) -> Int {
 // on a bare local and on a non-trivial receiver.
 fn trim_line(s: Str) -> Str { return s.trim() }
 fn trim_reason(line: Str) -> Str { return line.slice(7, line.length()).trim() }
+
+// issue #3540: `Bytes.text()` decodes UTF-8 and `Str.bytes()` encodes it.
+fn body_text(b: Bytes) -> Str { return b.text() }
+fn round_trip(s: Str) -> Str { return s.bytes().text() }

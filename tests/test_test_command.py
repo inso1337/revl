@@ -54,6 +54,40 @@ def test_default_backend_is_py(tmp_path):
     assert "FAIL fails" in result.stdout
 
 
+@pytest.mark.parametrize("body", [
+    "return false",
+    "return true",
+    "if (!chk(1, 2)) { return false }\n  return true",
+    "if (true) {\n    return false\n  }",
+])
+def test_test_body_returning_a_value_is_refused(tmp_path, body):
+    """A test fails only when an `assert` fails, so a value its body returned
+    was discarded and `return false` passed: such a body is refused, naming
+    `assert`."""
+    source = _write_rvl(
+        tmp_path, "x.rvl",
+        'fn chk(a: Int, b: Int) -> Bool { return a == b }\n'
+        'test "returns" {\n  ' + body + '\n}\n')
+    result = _cli(tmp_path, str(source))
+    assert result.returncode != 0, result.stdout
+    assert "PASS" not in result.stdout
+    assert "`assert`" in result.stdout + result.stderr, result.stdout + result.stderr
+
+def test_prop_test_body_returning_a_value_is_refused(tmp_path):
+    source = _write_rvl(
+        tmp_path, "x.rvl",
+        'prop test "p" (a: Int) {\n  assert a == a\n  return false\n}\n')
+    result = _cli(tmp_path, str(source))
+    assert result.returncode != 0, result.stdout
+    assert "`assert`" in result.stdout + result.stderr, result.stdout + result.stderr
+
+def test_test_body_bare_return_still_passes(tmp_path):
+    source = _write_rvl(
+        tmp_path, "x.rvl", 'test "early" {\n  assert true\n  return\n}\n')
+    result = _cli(tmp_path, str(source))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "[py] pass: 1 test(s) passed" in result.stdout
+
 @needs_wasmtime
 def test_backend_wasm_runs_tests(tmp_path):
     source = _write_rvl(
@@ -330,6 +364,64 @@ def test_filter_matching_nothing_is_a_usage_error_not_a_green(tmp_path):
             "unit(s); nothing ran") in result.stderr
 
 
+# --------------------------------------------------------------------------- #
+# issue #3454: a `@py`-only extern must not refuse the whole ts test module   #
+# when the selected tests never reach it.                                       #
+# --------------------------------------------------------------------------- #
+
+_PY_ONLY_EXTERN = ('extern pure fn host_ok(s: Str) -> Str = @py { return s }\n'
+          '\n'
+          'fn pure_add(a: Int, b: Int) -> Int { return a + b }\n'
+          '\n'
+          'test "pure one" { assert pure_add(1, 2) == 3 }\n'
+          'test "host path" { assert host_ok("x") == "x" }\n')
+
+
+def test_ts_tier_does_not_refuse_a_module_for_an_unreached_py_only_extern():
+    """The emitter-level half of #3454, no toolchain needed: with only the
+    pure test selected, the ts emitter stubs the `@py`-only extern instead of
+    refusing; with the host test selected, the same refusal as before fires."""
+    emitter = test_module._emitter("typescript")
+    ir = compile_source(_PY_ONLY_EXTERN)
+
+    pure = test_module.select_tests(ir, "pure one")
+    source = emitter.emit(test_module._without_fault_tests(pure),
+                          runtime_import="../../runtime.ts",
+                          tolerate_unreached_externs=True)
+    assert "host_ok" in source
+    assert "throw new Error" in source
+
+    reached = test_module.select_tests(ir, "host path")
+    with pytest.raises(Exception, match="extern `host_ok` has no @ts body"):
+        emitter.emit(test_module._without_fault_tests(reached),
+                     runtime_import="../../runtime.ts",
+                     tolerate_unreached_externs=True)
+
+    # the non-test emit path (revl run / compile) keeps the strict refusal
+    with pytest.raises(Exception, match="extern `host_ok` has no @ts body"):
+        emitter.emit(ir)
+
+
+@pytest.mark.skipif(not _VITEST.exists(), reason="vitest not installed in backends/typescript")
+def test_backend_ts_filter_runs_past_an_unreached_py_only_extern(tmp_path):
+    """The repro command of #3454: the same selection passes on py and now on
+    ts, while a selection that reaches the extern still refuses."""
+    source = _write_rvl(tmp_path, "m_tests.rvl", _PY_ONLY_EXTERN)
+
+    py = _cli(tmp_path, str(source), "--backend", "py", "--filter", "pure one")
+    assert py.returncode == 0, py.stdout + py.stderr
+    assert "[py] pass: 1 test(s) passed" in py.stdout
+
+    ts = _cli(tmp_path, str(source), "--backend", "ts", "--filter", "pure one")
+    assert ts.returncode == 0, ts.stdout + ts.stderr
+    assert "[ts] pass:" in ts.stdout
+
+    reaching = _cli(tmp_path, str(source), "--backend", "ts",
+                    "--filter", "host path")
+    assert reaching.returncode == 1
+    assert "extern `host_ok` has no @ts body" in reaching.stderr
+
+
 def test_list_of_a_compilation_with_no_tests_is_a_usage_error(tmp_path):
     """Zero collected tests reads the same however you asked for a selection;
     the flagless run keeps its old aggregate behaviour and its old exit code."""
@@ -378,7 +470,7 @@ def test_no_new_flags_keeps_the_aggregate_output_and_exit_codes(tmp_path):
     result = _cli(tmp_path, str(passing))
     assert result.returncode == 0
     assert result.stdout.splitlines()[:2] == ["PASS passes",
-                                             "[py] pass: 1 test(s) passed"]
+                                             "[py] pass: 1 test(s) passed; 1 collected"]
 
 
 _PROP_AND_TEST = ('prop test "identity holds" (a: Int) { assert a + 0 == a }\n'
@@ -527,7 +619,7 @@ def test_unfiltered_output_is_unchanged(tmp_path):
         "  left  = 1\n"
         "  right = 2\n"
     )
-    assert result.stderr == "[py] fail: 3 of 4 test(s) passed\n"
+    assert result.stderr == "[py] fail: 3 of 4 test(s) passed; 4 collected\n"
 
 
 def test_verbose_prints_per_test_duration(tmp_path):
@@ -584,6 +676,38 @@ def test_report_tap_emits_tap_lines(tmp_path):
     assert lines[1] == "1..2"
     assert lines[2].startswith("ok 1 - a ")
     assert lines[3].startswith("ok 2 - b ")
+
+
+def test_human_summary_states_collected_beside_passed(tmp_path):
+    # issue #3508: a runner without `--report json` gets the same liveness check
+    source = _write_rvl(tmp_path, "passing.rvl",
+                        'test "a" { assert true }\ntest "b" { assert true }\n')
+    result = _cli(tmp_path, str(source))
+    assert result.returncode == 0, result.stderr
+    assert "2 test(s) passed; 2 collected" in result.stdout
+
+
+def test_human_summary_collected_follows_filter_and_failures(tmp_path):
+    source = _write_rvl(tmp_path, "mixed.rvl", _MIXED)
+    failing = _cli(tmp_path, str(source))
+    assert failing.returncode == 1
+    assert "3 of 4 test(s) passed; 4 collected" in failing.stderr
+    filtered = _cli(tmp_path, str(source), "--filter", "is")
+    assert "2 test(s) passed; 2 collected" in filtered.stdout
+
+
+def test_summary_of_a_backend_that_emitted_nothing_still_states_collected(
+        tmp_path, monkeypatch):
+    # issue #3508: the "no tests emitted" line is the case where the count
+    # matters most: tests were collected and none ran
+    source = _write_rvl(tmp_path, "two.rvl",
+                        'test "a" { assert true }\ntest "b" { assert true }\n')
+    ir = compile_source(source.read_text(encoding="utf-8"), str(source))
+    monkeypatch.setattr(test_module._emitter("python"), "emit",
+                        lambda _ir: "REVL_TESTS = []\n")
+    verdict, line = test_module.run_py(ir)
+    assert verdict == "pass"
+    assert line == "0 test(s) passed; no tests emitted by the backend; 2 collected"
 
 
 # --------------------------------------------------------------------------- #

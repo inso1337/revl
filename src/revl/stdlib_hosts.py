@@ -62,3 +62,15 @@ def preload_stdlib_host_modules() -> list[str]:
         importlib.import_module(name)
         loaded.append(name)
     return loaded
+
+
+def take_child_residue() -> list[tuple[dict, str]]:
+    """The child process groups `stdlib/shell.rvl`'s table had to kill at a
+    close since the last call (issue #3511), each with the sentence a teardown
+    prints, and forget them. Empty when the shell host was never imported, so
+    a composition that runs no command is unchanged."""
+    host = sys.modules.get("revl_shell_host")
+    take = getattr(host, "take_residue", None)
+    if take is None:
+        return []
+    return [(record, host.residue_line(record)) for record in take()]

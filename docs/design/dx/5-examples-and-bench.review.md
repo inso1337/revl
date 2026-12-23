@@ -52,7 +52,7 @@ Claim: "The lease refusal from #3584 is the place in `_cut_over` to add it", and
 
 Evidence: #3584 is an issue. It was closed by PR #3698, merged 2026-11-27, which put the
 check in `_plan_swap` ("refuses up front, before any teardown").
-`session.py:2694` calls `_plan_swap` before `_cut_over` at :2700. A residue or
+`src/revl/mcp/session.py:2694` calls `_plan_swap` before `_cut_over` at :2700. A residue or
 boundary check has to run after `_dispose_all` (`_cut_over`, :2882), so the
 #3698 spot cannot hold it. The design also leaves out what a refusal does after the predecessor
 is already torn down. On main, `_cut_over` handles any post-teardown failure by
@@ -69,14 +69,14 @@ PR number and date.
 
 Claim: no residue verdict on the swap path.
 
-Evidence: `session.py:2704-2709` (issue #3381) sets `said["compensationResidue"] =
+Evidence: `src/revl/mcp/session.py:2704-2709` (issue #3381) sets `said["compensationResidue"] =
 _drain_driver_residue(driver)` after `_cut_over`, which reports the `NotReversed`
 records of disposed frames. This is not an R4 teardown report or a process proof, but it is
 a residue field at the swap boundary. The design and docs/swap.md text should
 say what it does and does not cover. Step 3's `boundary` object should sit
 next to it, not duplicate it. `_cut_over` itself (2861-3012) does contain no
 `_teardown_report`, and that part of the claim holds. Minor: `_emit_module` is at
-`run.py:1981`, not 1553.
+`src/revl/run.py:1981`, not 1553.
 
 ## 5. #2707 example layout contradicts its own drift test (medium)
 
@@ -109,7 +109,7 @@ compiled together with the first.
 ## 7. #2707 smaller factual errors (low)
 
 - Alternatives section: "parser.py 3213 lists the four classes". There are five
-  (`pure, acquire, emission, witnessed, local`), at `parser.py:3649` on main. A
+  (`pure, acquire, emission, witnessed, local`), at `src/revl/parser.py:3649` on main. A
   `local` destructor also compiles as the undo (tested). The design should say why
   `local` is wrong: per `docs/syntax-2.0.md:777-830` it means a durable write,
   "not pure".
@@ -122,7 +122,7 @@ compiled together with the first.
   inverse. I tested that one and it is refused with "must be the inverse
   `descriptor_new` declares" (issue #1859). Assert both.
 - Verified correct: importer emits `extern emission fn {snake}_drop` at
-  `import_wit.py:914`, docstring at 45-48, header note at 766; the G5
+  `src/revl/import_wit.py:914`, docstring at 45-48, header note at 766; the G5
   message text; the PR #2783 "not in this pass" note; export_wit does not read
   the destructor class, so exported WIT is identical before and after the flip (tested).
 

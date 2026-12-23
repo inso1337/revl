@@ -119,7 +119,6 @@ def _return_lines(code: str, marker: str) -> list[str]:
 
 def test_provide_method_emits_bitwise_ops_and_matches_the_fn_renderer(tmp_path):
     code = _emit(tmp_path, COMPONENT)
-    provide_lines = _return_lines(code, "(~x)")
     fn_lines = _return_lines(code, "fn_mask")  # fn body line has no marker; use (~x)
     # both renderers produced the SAME bitwise line
     assert _return_lines(code, "(~x)") == [

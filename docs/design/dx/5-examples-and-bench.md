@@ -143,7 +143,7 @@ provides the same `NoteStore` (and `OwnedNoteStore`) service bytes as the
 memory drivers; the composition picks the driver by which component it
 loads. Two sqlite components, `SqliteStore` providing `store: NoteStore` and
 `OwnedSqliteStore` providing `store: OwnedNoteStore`, since
-`private_notes.rvl:82` has its own memory provider `OwnedMemoryStore` and the
+`examples/app/private_notes.rvl:82` has its own memory provider `OwnedMemoryStore` and the
 authorized routes need a second driver too. `private_notes.rvl` is otherwise
 untouched; the test composes it with the sqlite file instead of relying on
 its in-file provider, which means the two memory providers and the two sqlite
@@ -200,12 +200,12 @@ affected-test selector sends any change under `examples/` to the FULL gate
 full"), so a change to the example never runs a narrowed selection.
 
 Review response (finding 9): every citation the review could not verify is now
-pinned above: the stub path (`test_app_notes_725.py:56` and `:346`), the route
+pinned above: the stub path (`tests/test_app_notes_725.py:56` and `:346`), the route
 table (IR service methods, not `revl audit --json`, which was wrong in the
 first draft), the drift gates (`ci.yml:876-888`), the selector rule
-(`affected_tests.py:1666`, FULL rather than "the tests that name it", also
+(`tools/affected_tests.py:1666`, FULL rather than "the tests that name it", also
 corrected), and the second sqlite provider for `OwnedNoteStore` that slice 2
-needs beside `private_notes.rvl:82`.
+needs beside `examples/app/private_notes.rvl:82`.
 
 ### Open questions and risks
 
@@ -259,7 +259,7 @@ recommended answer is option C of
 importer emits the destructor as an `acquire` extern with a terminal no-op
 undo, the stdlib's own spelling for a release that mutates host state
 (`stdlib/socket.rvl:118-123`, `stdlib/channel.rvl:100-104`, the `fs.rvl`
-restores at `:263-333`, with the reasoning at `fs.rvl:241-262`). For the
+restores at `:263-333`, with the reasoning at `stdlib/fs.rvl:241-262`). For the
 `resource.wit` fixture the importer's output becomes (shown with
 `--backend py`; the default backend is wasm and both bodies follow
 `self.backend`):
@@ -273,11 +273,11 @@ extern pure fn descriptor_settled() -> Unit = @py { return None }
 Why C, in the decision's terms. A destructor is not an operation a consumer
 calls at will; it is one half of the bracket the importer already builds, and
 the constructor is already emitted `acquire` without any assertion
-(`import_wit.py:907`). Classifying the release `acquire` claims no more about
+(`src/revl/import_wit.py:907`). Classifying the release `acquire` claims no more about
 foreign code than that, and strictly less than `pure` would. It also fences:
 with `pure` or `local`, a plain `fn leak(d: Descriptor) -> Unit =
 descriptor_drop(d)` compiles beside the acquiring component, because the O1
-double-close check (`lower.py:13854`) covers activation and provide bodies,
+double-close check (`src/revl/lower.py:13854`) covers activation and provide bodies,
 not plain `fn` bodies; with `acquire` that fn is refused ("`acquire` extern
 `descriptor_drop` cannot be called in the body of fn `leak`; its declared
 `undo` teardown would be dropped (G4)"), a bare `effect descriptor_drop(ctx)`
@@ -320,12 +320,12 @@ Changes (the decision file's list, pinned here):
 
 Alternatives considered. A new `release` extern class: more honest in name,
 but the parser already carries five classes (`pure`, `acquire`, `emission`,
-`witnessed`, `local`, `parser.py:3649`) and a sixth touches the lowerers, the
+`witnessed`, `local`, `src/revl/parser.py:3649`) and a sixth touches the lowerers, the
 self-host checker and every tier; not justified by one importer, and if one
 lands later C migrates to it by one word. Keeping `emission` and extending
 the `--pure` assertion to the destructor: the importer would claim nothing,
 but the claim the user is asked to make is the one the stdlib rejects for a
-release (`fs.rvl:241-262`), it opens the plain-fn drop, and every imported
+release (`stdlib/fs.rvl:241-262`), it opens the plain-fn drop, and every imported
 resource stays unusable until the author edits WIT they may not own. Default
 `pure`: unblocks everything but states "no observable effect" about code the
 importer has not read, and the plain-fn drop compiles. `local`: compiles as
@@ -502,9 +502,9 @@ declaration column; that is the acceptance check.
 What `run.py` reads from a spec, verified: `spec["id"]`, `spec["brief"]`,
 `spec["services"]` (`bench/run.py:506`, `:519`, `:524`, `:412-414`); extra
 keys are ignored. What it does not allow without a code change: a new
-variant. `load_variant_prompt` (`run.py:104-120`) is an if-chain over
+variant. `load_variant_prompt` (`bench/run.py:104-120`) is an if-chain over
 `raw-ts`, `mcp`, `v1`, `v2`, `v2host` that raises `SystemExit("unknown
-variant")` for anything else, and `run_mock` (`run.py:410-415`) has one fixed
+variant")` for anything else, and `run_mock` (`bench/run.py:410-415`) has one fixed
 broken shape. So the acceptance item "`run.py` runs them with no code change"
 holds only if the first slice adds specs and nothing else. The plan is cut
 along that line.
@@ -523,7 +523,7 @@ along that line.
    says. The scaffold is used, as the issue asks, by putting the
    `revl scaffold` skeleton for each program into the spec's `brief` text
    under a "Start from this skeleton" heading: the brief is already the
-   task text the reminder interpolates (`run.py:506`), so the model sees the
+   task text the reminder interpolates (`bench/run.py:506`), so the model sees the
    skeleton with no variant and no code change.
 2. **Declaration column (slice 2, `rescore.py` only).** In
    `bench/rescore.py::render` (173-210), add a family bucket beside the
@@ -533,7 +533,7 @@ along that line.
    admission rate, mean retries (the attempt count to the first green,
    derived from the attempt files `collect` already walks, 160-172), and
    the count of declaration refusals across attempts. Read the `autofixed`
-   marker `run.py` writes on the attempt row (`run.py:763`,
+   marker `run.py` writes on the attempt row (`bench/run.py:763`,
    `green_by_autofix` at `:787`) so a declaration fixed by the compiler's
    own edit is reported as such, not as a model success. The mapping is one
    constant in `bench/rescore.py` imported by `demand.py`, so the two cannot
@@ -638,7 +638,7 @@ the cross-process `revl swap` and lists its refusals; it does not mention
 evidence, so a downstream reader still finds an invitation and no answer.
 
 The soundness argument in the study holds: the emitted module is fresh per
-generation (`run.py:1981` `_emit_module`), but `backends/python/runtime.py`
+generation (`src/revl/run.py:1981` `_emit_module`), but `backends/python/runtime.py`
 holds process-global registers that the generation boundary does not reset,
 cordis caches are shared per driver, and any composition reaching the host
 through a bare `@py` body has an unenumerable footprint. The language can
@@ -762,7 +762,7 @@ refusal goes down the existing `_abort_swap` reboot, states the three-valued
 answer, and corrects #3584 (an issue) to PR #3698 merged 2026-11-27 with its
 check in `_plan_swap`. The answer section now describes `compensationResidue`
 (#3381, `:2704-2709`), what it covers and what it does not, and step 3's
-`boundary` object sits beside it. `_emit_module` is cited at `run.py:1981`.
+`boundary` object sits beside it. `_emit_module` is cited at `src/revl/run.py:1981`.
 
 ## 6. Suggested landing order
 

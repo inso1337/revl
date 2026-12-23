@@ -1322,9 +1322,14 @@ _UNLINKABLE = {
         "doc.rvl": 'use "a.rvl" { helper }\n\nfn f(x: Int) -> Int { return helper(x) }\n',
         "a.rvl": "pub fn helper(x: Int) -> Int { return x + 1 }\n",
     }),
-    "type": ("`types`", {
-        "doc.rvl": 'use "a.rvl" { Pt }\n\nfn f(p: Pt) -> Int { return p.x }\n',
-        "a.rvl": "pub type Pt = { x: Int }\n",
+    # issue #3611: a used module's types now travel (stdlib/json.rvl declares
+    # `DecodeError`), but the reference renames a document's private type
+    # apart from a carried one of the same name and this driver does not
+    "type_collision": ("collides", {
+        "doc.rvl": ('use "a.rvl" { g }\n\ntype Pt = { y: Str }\n\n'
+                    "fn f(p: Pt) -> Int { return g(1) }\n"),
+        "a.rvl": ("pub type Pt = { x: Int }\n"
+                  "pub extern pure fn g(x: Int) -> Int = @py { return x } = @ts { return x }\n"),
     }),
     "secret": ("`secrets`", {
         "doc.rvl": 'use "a.rvl" { post }\n\nfn f(x: Int) -> Int { return x }\n',
@@ -1435,6 +1440,23 @@ _UNLINKABLE = {
             "pub service Store { fn put(xs: List[Row]) -> Str }\n"),
     }),
 }
+
+
+@pytest.mark.parametrize("tier", ["py", "ts"])
+def test_native_driver_carries_a_used_module_s_types(compile_rvl, reference_emit,
+                                                     tmp_path, tier):
+    """Issue #3611: `compile_files` merges a used module's whole `types` table
+    after the document's own, so `use "stdlib/json.rvl" { json_parse }` carries
+    `DecodeError`. The native link carries it too, byte-exact, where it used to
+    refuse any dependency that declared a type."""
+    (tmp_path / "a.rvl").write_text(
+        "pub type Pt = { x: Int }\ntype Hidden = { h: Str }\n", encoding="utf-8")
+    doc = tmp_path / "doc.rvl"
+    doc.write_text('use "a.rvl" { Pt }\n\nfn f(p: Pt) -> Int { return p.x }\n',
+                   encoding="utf-8")
+    want = reference_emit[tier](compile_files([str(doc)]))
+    got = compile_rvl["compile_to_at"](doc.read_text(encoding="utf-8"), tier, str(doc))
+    assert got == want
 
 
 @pytest.mark.parametrize("case", sorted(_UNLINKABLE))
@@ -4086,10 +4108,14 @@ _ISSUE_2405_REMAINING_EXACT = {
     "nominal_generic_field": (
         "type Box[T] = { v: T }\ntype R = { b: Box[Int] }\nfn f() -> Int {\n"
         "  let r: R = { b: { v: \"s\" } }\n  return 1\n}\n"),
-    "record_update_on_generic": (
-        "type Box[T] = { v: T }\nfn f() -> Int {\n  let b: Box[Int] = { v: 1 }\n"
-        "  let c = { b | v = 2 }\n  return 1\n}\n"),
 }
+
+# `record_update_on_generic` moved OUT of the refusal list when issue #3844
+# landed record update on generic records: the reference now ADMITS it, and
+# the self-host chain must admit it too (pinned below).
+_RECORD_UPDATE_ON_GENERIC = (
+    "type Box[T] = { v: T }\nfn f() -> Int {\n  let b: Box[Int] = { v: 1 }\n"
+    "  let c = { b | v = 2 }\n  return 1\n}\n")
 
 # The fn-typed `let` position is a T1 mismatch in the gate's vocabulary, like
 # the reference's own message for it; the record field and update refusals are
@@ -4129,6 +4155,26 @@ def test_a_generic_record_mistype_draws_the_reference_refusal(
     assert want != ""
     got = compile_rvl["compile_to_at"](text, tier, "x.rvl")
     assert got == "REFUSED|TYPE|" + want, got[:160]
+
+
+# Cases the REFERENCE admits but the self-host chain still refuses: each is a
+# known selfhost gap with an issue, pinned so the gap is visible until ported.
+_REFERENCE_ADMITS_SELFHOST_REFUSES = {
+    # issue #3844 landed record update on generic records in the reference
+    # (nominal_record_fields substitution); selfhost/checker.rvl's rec_fields_of
+    # still does the whole-name lookup, so it refuses `Box[Int]`.
+    "record_update_on_generic": _RECORD_UPDATE_ON_GENERIC,
+}
+
+
+@pytest.mark.parametrize("tier", ["py", "go", "java", "rust"])
+@pytest.mark.parametrize("name", sorted(_REFERENCE_ADMITS_SELFHOST_REFUSES))
+def test_reference_admitted_selfhost_refusal_is_pinned_as_a_gap(
+        compile_rvl, name, tier):
+    text = _REFERENCE_ADMITS_SELFHOST_REFUSES[name]
+    assert _reference_refusal(text) == ""  # the reference admits it
+    got = compile_rvl["compile_to_at"](text, tier, "x.rvl")
+    assert got.startswith("REFUSED|"), got[:160]
 
 
 @pytest.mark.parametrize("tier", ["py", "go", "java", "rust"])

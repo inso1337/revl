@@ -401,6 +401,253 @@ _VALIDATE_MISSING = object()
 
 
 # ---------------------------------------------------------------------------
+# issue #3611: `decode T from v` and `encode v`
+#
+# The codec between a parsed JSON value and a declared type. It reads the
+# shape `type_schema.json_schema_for(T, validated=True)` describes, and so the
+# shape `_json_schema_error` above checks at a `validated` boundary: records
+# closed with every member required, an `Opt` member present and nullable, a
+# variant as `{"tag": ..., "value": ...}`, a `Map[Str, V]` as an object, and
+# `Bytes` as base64 text. Where that check only says yes or no, `decode` also
+# BUILDS the revl value (records as dicts, variant cases from `ctors`, `Bytes`
+# from base64) and, on a refusal, returns the first path that does not fit.
+#
+# `types` is the record/variant table for the nominal types `T` reaches, and
+# `ctors` maps each variant to its case classes. The emitter writes both at the
+# call site from the document's `types` section. The compiler has already
+# refused every type the gate cannot express (and every `Secret` member), so
+# the walk below never meets a `Result`, a non-`Str` map key, a null-ambiguous
+# `Opt` or a cycle.
+#
+# A `DecodeError` names the path, the declared type and the KIND of JSON value
+# found there (`_json_kind`), never the value: a refusal must not carry input
+# text into a log. A map key or an unexpected member name is part of the path,
+# and goes through the same secret scrub the `validated` check applies.
+
+_INT_MIN, _INT_MAX = -(2 ** 63), 2 ** 63 - 1
+_CODEC_SCALARS = frozenset(("Str", "Int", "Float", "Bool", "Bytes", "Unit"))
+
+
+class _DecodeRefusal(Exception):
+    def __init__(self, path: str, expected: str, found: str):
+        super().__init__(path)
+        self.path, self.expected, self.found = path, expected, found
+
+
+def _codec_type(name: str):
+    """`List[Str]` -> ("List", ["Str"]); a bare name -> (name, [])."""
+    if "[" not in name or not name.endswith("]"):
+        return name, []
+    head, _, rest = name.partition("[")
+    args, depth, start = [], 0, 0
+    inner = rest[:-1]
+    for i, ch in enumerate(inner):
+        if ch == "[":
+            depth += 1
+        elif ch == "]":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            args.append(inner[start:i].strip())
+            start = i + 1
+    args.append(inner[start:].strip())
+    return head, args
+
+
+def _json_kind(value) -> str:
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "boolean"
+    if isinstance(value, int):
+        return "integer"
+    if isinstance(value, float):
+        return "number"
+    if isinstance(value, str):
+        return "string"
+    if isinstance(value, list):
+        return "array"
+    if isinstance(value, dict):
+        return "object"
+    return "non-JSON value"
+
+
+def _variant_expected(name: str, spec: dict) -> str:
+    cases = " | ".join(c.get("name", "") for c in spec.get("cases") or [])
+    return f"{name} ({cases})"
+
+
+def _decode_at(value, type_name: str, types: dict, ctors: dict, path: str):
+    head, args = _codec_type(type_name)
+    if type_name == "Str":
+        if isinstance(value, str):
+            return value
+    elif type_name == "Int":
+        if isinstance(value, int) and not isinstance(value, bool):
+            if _INT_MIN <= value <= _INT_MAX:
+                return value
+            raise _DecodeRefusal(path, "Int", "integer out of range")
+    elif type_name == "Float":
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return float(value)
+    elif type_name == "Bool":
+        if isinstance(value, bool):
+            return value
+    elif type_name == "Unit":
+        if value is None:
+            return None
+    elif type_name == "Bytes":
+        if isinstance(value, str):
+            import base64
+            import binascii
+            try:
+                return base64.b64decode(value.encode("ascii"), validate=True)
+            except (binascii.Error, UnicodeEncodeError, ValueError):
+                raise _DecodeRefusal(path, "Bytes (base64)", "string") from None
+        raise _DecodeRefusal(path, "Bytes (base64)", _json_kind(value))
+    elif head == "Opt" and args:
+        if value is None:
+            return None
+        if value is _VALIDATE_MISSING:
+            raise _DecodeRefusal(path, f"{type_name} (null for None)", "missing")
+        try:
+            return _decode_at(value, args[0], types, ctors, path)
+        except _DecodeRefusal as refusal:
+            if refusal.path == path:
+                raise _DecodeRefusal(path, f"{type_name} (null for None)",
+                                     refusal.found) from None
+            raise
+    elif head == "List" and args:
+        if isinstance(value, list):
+            return [_decode_at(item, args[0], types, ctors, f"{path}[{i}]")
+                    for i, item in enumerate(value)]
+    elif head == "Map" and len(args) == 2:
+        if isinstance(value, dict):
+            # entries are checked in sorted key order, so the FIRST error is
+            # the same on every tier (a JS object lists integer-like keys
+            # first); the value keeps the document's order
+            decoded = {key: _decode_at(value[key], args[1], types, ctors,
+                                       f"{path}.{_json_schema_key(key)}")
+                       for key in sorted(value)}
+            return {key: decoded[key] for key in value}
+    else:
+        spec = types.get(type_name) or {}
+        if spec.get("kind") == "record":
+            if isinstance(value, dict):
+                fields = spec.get("fields") or {}
+                # an extra member is reported in sorted key order, then the
+                # declared members in declared order (the same on every tier)
+                for key in sorted(value):
+                    item = value[key]
+                    if key not in fields:
+                        raise _DecodeRefusal(
+                            f"{path}.{_json_schema_key(key)}",
+                            f"no such member ({type_name} is closed)",
+                            _json_kind(item))
+                out = {}
+                for field, ftype in fields.items():
+                    item = value.get(field, _VALIDATE_MISSING)
+                    if item is _VALIDATE_MISSING and _codec_type(ftype)[0] != "Opt":
+                        raise _DecodeRefusal(f"{path}.{field}", ftype, "missing")
+                    out[field] = _decode_at(item, ftype, types, ctors,
+                                            f"{path}.{field}")
+                return out
+        elif spec.get("kind") == "variant":
+            expected = _variant_expected(type_name, spec)
+            if isinstance(value, dict):
+                if "tag" not in value:
+                    raise _DecodeRefusal(f"{path}.tag", expected, "missing")
+                tag = value["tag"]
+                case = next((c for c in spec.get("cases") or []
+                             if c.get("name") == tag), None)
+                if case is None:
+                    raise _DecodeRefusal(
+                        f"{path}.tag", expected,
+                        "unknown case" if isinstance(tag, str) else _json_kind(tag))
+                payload = case.get("payload")
+                for key in sorted(value):
+                    item = value[key]
+                    if key == "tag" or (key == "value" and payload):
+                        continue
+                    raise _DecodeRefusal(
+                        f"{path}.{_json_schema_key(key)}",
+                        f"no such member ({type_name}.{tag} is closed)",
+                        _json_kind(item))
+                ctor = (ctors.get(type_name) or {}).get(tag)
+                if payload:
+                    if "value" not in value:
+                        raise _DecodeRefusal(f"{path}.value", payload, "missing")
+                    inner = _decode_at(value["value"], payload, types, ctors,
+                                       f"{path}.value")
+                    return ctor(inner)
+                return ctor()
+            raise _DecodeRefusal(path, expected, _json_kind(value))
+        if value is _VALIDATE_MISSING:
+            raise _DecodeRefusal(path, type_name, "missing")
+        raise _DecodeRefusal(path, type_name, _json_kind(value))
+    if value is _VALIDATE_MISSING:
+        raise _DecodeRefusal(path, type_name, "missing")
+    raise _DecodeRefusal(path, type_name, _json_kind(value))
+
+
+def decode_value(value, type_name: str, types: dict, ctors: dict):
+    """`decode T from v`: `Ok(<the revl value>)`, or `Err(<DecodeError>)` with
+    the first path that does not fit `type_name`."""
+    try:
+        return Ok(_decode_at(value, type_name, types or {}, ctors or {}, "$"))
+    except _DecodeRefusal as refusal:
+        return Err({"path": refusal.path, "expected": refusal.expected,
+                    "found": refusal.found})
+    except RecursionError:
+        return Err({"path": "$", "expected": type_name,
+                    "found": "value nested too deeply"})
+
+
+def _encode_at(value, type_name: str, types: dict, ctors: dict):
+    head, args = _codec_type(type_name)
+    if type_name in _CODEC_SCALARS:
+        if type_name == "Bytes":
+            import base64
+            return base64.b64encode(bytes(value)).decode("ascii")
+        if type_name == "Unit":
+            return None
+        if type_name == "Float":
+            return float(value)
+        return value
+    if head == "Opt" and args:
+        return None if value is None else _encode_at(value, args[0], types, ctors)
+    if head == "List" and args:
+        return [_encode_at(item, args[0], types, ctors) for item in value]
+    if head == "Map" and len(args) == 2:
+        return {key: _encode_at(item, args[1], types, ctors)
+                for key, item in value.items()}
+    spec = types.get(type_name) or {}
+    if spec.get("kind") == "record":
+        def field_of(name):
+            return value[name] if isinstance(value, dict) else getattr(value, name)
+        return {field: _encode_at(field_of(field), ftype, types, ctors)
+                for field, ftype in (spec.get("fields") or {}).items()}
+    if spec.get("kind") == "variant":
+        classes = ctors.get(type_name) or {}
+        for case in spec.get("cases") or []:
+            name = case.get("name")
+            cls = classes.get(name)
+            if cls is not None and isinstance(value, cls):
+                if case.get("payload"):
+                    return {"tag": name,
+                            "value": _encode_at(value.value, case["payload"],
+                                                types, ctors)}
+                return {"tag": name}
+        raise TypeError(f"encode: a value that is no case of {type_name}")
+    raise TypeError(f"encode: no JSON shape for {type_name}")
+
+
+def encode_value(value, type_name: str, types: dict, ctors: dict):
+    """`encode v`: the plain JSON value `decode` of `type_name` accepts, with
+    every record member present (`None` as `null`) in declaration order."""
+    return _encode_at(value, type_name, types or {}, ctors or {})
+
+
+# ---------------------------------------------------------------------------
 # item 513 slice 2: the provider seam
 # (docs/design/542-grammar-constrained-decoding.md, §9)
 #

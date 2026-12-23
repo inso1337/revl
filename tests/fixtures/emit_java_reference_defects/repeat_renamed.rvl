@@ -1,0 +1,8 @@
+// Issue #4141. `via` reads its parameter once and hands it to `twice`, which
+// reads its own twice. The argument that calls a fn reaches `twice` as a name.
+fn bump(a: Int) -> Int { return a + 1 }
+fn handed(a: Int) -> Int {
+  let twice = (n: Int) => n + n
+  let via = (x: Int) => twice(x)
+  return via(bump(a))
+}

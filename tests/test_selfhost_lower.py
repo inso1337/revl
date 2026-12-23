@@ -213,6 +213,11 @@ def _classify(e: RevlError) -> str:
     this function. Anything still unrecognised is OUT-OF-SLICE."""
     if e.code in ("G4", "A1"):
         return e.code
+    # issue #3439: a type written on an acquisition binding that does not name
+    # what the acquisition makes. The gate spells every sentence byte for byte
+    # (`ea_verdict` in selfhost/lower.rvl), so the code is a claim of agreement.
+    if e.code == "EFFECT_ANNOTATION":
+        return e.code
     m = e.message
     # ---- issues #2224, #2275, #2309, #2334: folded names ------------------
     # Two component names, or two service names, that differ only in letter
@@ -485,6 +490,14 @@ def _classify(e: RevlError) -> str:
             or "cannot call the extern itself" in m
             or ("acquire extern `" in m and "must declare `undo`" in m)
             or "cannot declare `undo`" in m):
+        return "G4"
+    # issue #2971 / #3613: a `reaches [...]` claim may not omit the extern's own
+    # declared `emission[X]`/`witnessed[X]` scope — the one fact the compiler
+    # holds about an opaque host body. Code-less in the reference
+    # (`_lower_externs`); the gate now spells the sentence byte for byte
+    # (selfhost/lower.rvl's `ext_reach_scope_verdict`), so naming it here turns
+    # a parked divergence into a measured agreement.
+    if "declares a `reaches [...]` that omits" in m:
         return "G4"
     # ---- the self-host TYPE LAYER (docs/design/457, slice T0; item 429) -----
     # The reference's type layer refuses a program the gate has no phase for, so
@@ -1609,6 +1622,84 @@ fn f(k: Str) -> Str {
     ("a callable called in a fn that binds nothing of that name", """
 fn helper(xs: List[Int]) -> Int { return xs.length() }
 fn f() -> Int { return helper([1, 2, 3]) }
+"""),
+    ("a bound name called only as an OPTIONAL method of a receiver", """
+fn length(s: Str) -> Int { return 1 }
+fn f(m: Opt[Str]) -> Int {
+  let length = 2
+  let n = m?.length()
+  return length
+}
+"""),
+    # the component and `test` halves of the same scan, same precision.
+    ("a method local sharing a callable's name that nothing calls", """
+service Labeler { fn label() -> Str }
+fn pick(fallback: Str) -> Str { return fallback }
+component Picker provides labeler: Labeler {
+  provide labeler {
+    fn label() -> Str {
+      let pick = "a"
+      return pick
+    }
+  }
+}
+"""),
+    ("a provide method named like a module fn beside a local of that name", """
+service Labeler {
+  fn pick() -> Str
+  fn other() -> Str
+}
+fn pick(fallback: Str) -> Str { return fallback }
+component Picker provides labeler: Labeler {
+  provide labeler {
+    fn pick() -> Str { return "a" }
+    fn other() -> Str {
+      let pick = "a"
+      return pick
+    }
+  }
+}
+"""),
+    ("a method parameter sharing a callable's name another method calls", """
+service Labeler {
+  fn label(pick: Str) -> Str
+  fn other() -> Str
+}
+fn pick(fallback: Str) -> Str { return fallback }
+component Picker provides labeler: Labeler {
+  provide labeler {
+    fn label(pick: Str) -> Str {
+      let first = pick
+      return first
+    }
+    fn other() -> Str { return pick("a") }
+  }
+}
+"""),
+    ("a test local sharing a callable's name that the test never calls", """
+fn pick(fallback: Str) -> Str { return fallback }
+test "pick" {
+  let pick = "b"
+  assert pick == "b"
+}
+"""),
+    ("a callable bound in one test and called in another", """
+extern pure fn parse_port(raw: Str) -> Int = @py { return int(raw) }
+test "port" {
+  let parse_port = 1
+  assert parse_port == 1
+}
+test "port call" {
+  assert parse_port("1") == 1
+}
+"""),
+    ("a record field named like a callable the test calls", """
+type Row = { pick: Str }
+fn pick(fallback: Str) -> Str { return fallback }
+test "pick" {
+  let r = { pick: pick("b") }
+  assert r.pick == "b"
+}
 """),
     # the `=>` fence: a match ARM head is an identifier followed by `(` and must
     # not read as a call, or a bound name colliding with a constructor-shaped
@@ -3364,6 +3455,103 @@ fn helper(n: Int) -> Int { return n }
 fn f(c: Bool, g: (Int) -> Int) -> Int {
   if (c) { let helper = g }
   return helper(1)
+}
+""", "G6"),
+    # the same scan over a COMPONENT, which the reference walks whole: a
+    # provide-method local that the method also calls (the shape of
+    # tests/fixtures/lsp/navigation.rvl).
+    ("a provide-method local that shadows a module fn the method calls", """
+service Labeler { fn label() -> Str }
+fn pick(fallback: Str) -> Str { return fallback }
+component Picker provides labeler: Labeler {
+  provide labeler {
+    fn label() -> Str {
+      let first = pick("b")
+      let pick = first
+      return pick
+    }
+  }
+}
+""", "G6"),
+    # whole-component granularity: the call in one method, the bind in another.
+    ("a method local that shadows a module fn another method calls", """
+service Labeler {
+  fn label() -> Str
+  fn other() -> Str
+}
+fn pick(fallback: Str) -> Str { return fallback }
+component Picker provides labeler: Labeler {
+  provide labeler {
+    fn label() -> Str { return pick("b") }
+    fn other() -> Str {
+      let pick = "a"
+      return pick
+    }
+  }
+}
+""", "G6"),
+    # a `for` element is a binder of the method body too.
+    ("a method for element that shadows a module fn another method calls", """
+service Labeler {
+  fn label(xs: List[Str]) -> Str
+  fn other() -> Str
+}
+fn pick(fallback: Str) -> Str { return fallback }
+component Picker provides labeler: Labeler {
+  provide labeler {
+    fn label(xs: List[Str]) -> Str {
+      var out = "a"
+      for (pick of xs) { out = pick }
+      return out
+    }
+    fn other() -> Str { return pick("b") }
+  }
+}
+""", "G6"),
+    # the same scan over a `test` body, the extern half first: a test written
+    # right after the extern it shadows.
+    ("a test local that shadows a module extern the test calls", """
+extern pure fn parse_port(raw: Str) -> Int = @py { return int(raw) }
+test "port" {
+  let n = parse_port("1")
+  let parse_port = n
+  assert parse_port == 1
+}
+""", "G6"),
+    ("a test local that shadows a module fn the test calls", """
+fn pick(fallback: Str) -> Str { return fallback }
+test "pick" {
+  let first = pick("b")
+  let pick = first
+  assert pick == "b"
+}
+""", "G6"),
+    # a prop test's generated parameter is a binder, reported on its own line.
+    ("a prop-test parameter that shadows a module fn the body calls", """
+fn pick(n: Int) -> Int { return n }
+prop test "p" (a: Int,
+               pick: Int) {
+  assert pick(a) == a
+}
+""", "G6"),
+    # a component is checked before a test, whichever is written first.
+    ("a shadowing component written after a shadowing test", """
+service Labeler { fn label() -> Str }
+fn pick(fallback: Str) -> Str { return fallback }
+fn other(fallback: Str) -> Str { return fallback }
+test "first in source" {
+  let a = other("b")
+  let other = a
+  assert other == "b"
+}
+component Picker provides labeler: Labeler {
+  provide labeler {
+    fn label() -> Str {
+      let first = pick("b")
+      let pick = first
+      return pick
+    }
+  }
 }
 """, "G6"),
     # ---- item 391 / issue #106: the provide-method rebind (G6) -------------
@@ -7933,6 +8121,33 @@ def test_the_call_and_signature_layer_reaches_a_module_fn_body(admit):
         assert admit(src) == expected, src
 
 
+def test_index_of_takes_an_optional_start_index(admit):
+    """Issue #3512: `indexOf(v, from)` is the one builtin row with an optional
+    trailing argument. The twin admits it on a Str and on a List receiver,
+    refuses a non-Int start index, a Bytes receiver and a third argument, each
+    with the reference's text."""
+    for ok in ('fn f(s: Str, i: Int) -> Int { return s.indexOf(".", i + 1) }\n',
+               "fn f(xs: List[Int], i: Int) -> Int { return xs.indexOf(1, i) }\n",
+               'fn f(s: Str) -> Int { return s.indexOf(".") }\n'):
+        assert _ref(ok) == ("", ""), ok
+        assert admit(ok) == "", ok
+    cases = [
+        ('fn f(s: Str) -> Int { return s.indexOf("a", "b") }\n',
+         "T1|builtin `indexOf` argument expects `Int`, got `Str`"),
+        ("fn f(b: Bytes) -> Int { return b.indexOf(1, 0) }\n",
+         "T1|builtin `indexOf` takes a start index only on a Str or List "
+         "receiver, got `Bytes`"),
+        ('fn f(s: Str) -> Int { return s.indexOf("a", 1, 2) }\n',
+         "TYPE|builtin `indexOf` takes 1 or 2 argument(s), 3 given"),
+        ("fn f(s: Str) -> Int { return s.indexOf() }\n",
+         "TYPE|builtin `indexOf` takes 1 or 2 argument(s), 0 given"),
+    ]
+    for src, expected in cases:
+        ref_tag, ref_msg = _ref(src)
+        assert f"{ref_tag}|{ref_msg}" == expected, f"the probe drifted:\n{src}"
+        assert admit(src) == expected, src
+
+
 def test_a_defaulted_parameter_list_is_marked_sigd_so_its_arity_is_not_counted(admit):
     """A signature carrying a DEFAULT (item 187) builds a `sigd` row and its
     arity window is never counted: a call omitting the default must not be
@@ -8655,8 +8870,9 @@ _2544_ADMITTED_PROGRAMS = [
 
 # The strata where item 445's G6 sentence is the reference's answer, so the
 # #2544 guard must not spell its T1 sentence there. The reference's scan is
-# complete; this gate's token scan bails on the `=>` and does not walk
-# component-method or test scopes, so its no-objection is the allowed direction.
+# complete; this gate's token scan bails on the `=>` and leaves a component
+# undecided when a candidate name occurs outside its brace-bodied provide
+# methods, so its no-objection is the allowed direction.
 _2544_G6_OWNED_PROGRAMS = [
     # a module `fn` body with an arrow: the `=>` fence stands the G6 scan down
     ("fn_arrow_fence", "fn tag(s: Str) -> Str { return s }\n"
@@ -8664,18 +8880,6 @@ _2544_G6_OWNED_PROGRAMS = [
                        "  let g: (Int) -> Int = (n: Int) => n\n"
                        '  return tag("x")\n'
                        "}\n"),
-    # a provide-method LOCAL: item 445 sees a method `let`, this gate's
-    # component scan does not reach one
-    ("method_let", "fn tag(s: Str) -> Str { return s }\n"
-                   "service Cache { fn f(key: Str) -> Str }\n"
-                   "component C provides cache: Cache {\n"
-                   "  provide cache {\n"
-                   "    fn f(key) {\n"
-                   '      let tag = "x"\n'
-                   "      return tag(key)\n"
-                   "    }\n"
-                   "  }\n"
-                   "}\n"),
     # a method PARAMETER whose name is also bound by a sibling method's `let`:
     # the reference's component-wide scan answers G6 at the `let`, so the guard
     # must stand down even though the parameter is the missed binder
@@ -8691,12 +8895,6 @@ _2544_G6_OWNED_PROGRAMS = [
      "    }\n"
      "  }\n"
      "}\n"),
-    # a test block's local
-    ("test_local", "fn tag(s: Str) -> Str { return s }\n"
-                   'test "t" {\n'
-                   '  let tag = "x"\n'
-                   '  assert tag("y") == "y"\n'
-                   "}\n"),
 ]
 
 # The G6-first strata this gate's token scan DOES cover: the guard must leave
@@ -8713,6 +8911,24 @@ _2544_G6_AGREED_PROGRAMS = [
                      '  let tag = "z"\n'
                      '  return tag("x")\n'
                      "}\n"),
+    # a provide-method LOCAL: every occurrence of the name is inside a
+    # brace-bodied provide method, so the component walk decides it
+    ("method_let", "fn tag(s: Str) -> Str { return s }\n"
+                   "service Cache { fn f(key: Str) -> Str }\n"
+                   "component C provides cache: Cache {\n"
+                   "  provide cache {\n"
+                   "    fn f(key) {\n"
+                   '      let tag = "x"\n'
+                   "      return tag(key)\n"
+                   "    }\n"
+                   "  }\n"
+                   "}\n"),
+    # a test block's local, read the way a module `fn` body is
+    ("test_local", "fn tag(s: Str) -> Str { return s }\n"
+                   'test "t" {\n'
+                   '  let tag = "x"\n'
+                   '  assert tag("y") == "y"\n'
+                   "}\n"),
 ]
 
 
@@ -8744,6 +8960,36 @@ def test_the_non_function_call_guard_stays_admitted_where_the_reference_does(
     _, src = case
     assert _ref(src) == ("", ""), src
     _agree(admit, src)
+
+
+# Known gap, G6: a call inside a template interpolation is one template token
+# to the gate's scan, so it is not seen. The reference names the first test's
+# `other` (line 5); the gate reads that test as clean and names the second
+# test's `pick` (line 10). Both refuse with G6; only the reported declaration
+# differs. The row pins the refusal on both sides and records the difference,
+# so a fix that closes the gap, or one that turns it into an admit, shows here.
+_G6_INTERPOLATED_CALL = """
+fn pick(fallback: Str) -> Str { return fallback }
+fn other(fallback: Str) -> Str { return fallback }
+test "first in source" {
+  let a = "b"
+  let other = a
+  assert `${other("b")}` == "b"
+}
+test "second in source" {
+  let first = pick("b")
+  let pick = first
+  assert pick == "b"
+}
+"""
+
+
+def test_a_call_inside_an_interpolation_is_a_known_g6_line_gap(admit):
+    tag, msg = _ref(_G6_INTERPOLATED_CALL)
+    assert tag == "G6" and msg.startswith("`other` is bound here"), (tag, msg)
+    got = admit(_G6_INTERPOLATED_CALL)
+    assert got.startswith("G6|`pick` is bound here"), (
+        f"gate {got!r}: the known gap names `pick`; both sides must refuse G6")
 
 
 @pytest.mark.parametrize("case", _2544_G6_OWNED_PROGRAMS,
@@ -9521,6 +9767,153 @@ def test_handoff_typed_map_agrees_3342(admit, case):
     _agree(admit, src)
 
 
+# ---------------------------------------------------------------- issue #3439
+#
+# A type written on an acquisition binding is held to what the acquisition
+# makes (`lower._check_effect_annotation`, `ea_verdict` in the gate). Before
+# the change the reference refused every annotation at parse while the gate
+# typed the binding by it: `: Map` was admitted by the gate and refused by the
+# reference, `: Str` drew a gate T1 on `m.drop()`.
+
+def _ea_counter(bind: str) -> str:
+    return ("service Counter { fn value() -> Int }\n"
+            "component Worker provides counter: Counter {\n"
+            f"  {bind}\n"
+            "  provide counter { fn value() -> Int { return 0 } }\n"
+            "}\n")
+
+
+_EA_SPAWN = ("service Task { fn go() -> Int }\n"
+             "service Sup { fn run() -> Int }\n"
+             "component Worker provides task: Task "
+             "{ provide task { fn go() { return 0 } } }\n")
+_EA_SPAWN_ACT = _EA_SPAWN + (
+    "component Supervisor provides sup: Sup {\n"
+    "  let wANN = effect spawn Worker with { } undo w.dispose()\n"
+    "  provide sup { fn run() { return 0 } }\n"
+    "}\n")
+_EA_SPAWN_METHOD = _EA_SPAWN + (
+    "component Supervisor provides sup: Sup {\n"
+    "  provide sup { fn run() { let wANN = effect spawn Worker with { } "
+    "undo w.dispose()\n"
+    "                           return 0 } }\n"
+    "}\n")
+_EA_SUBSCRIBE = (
+    "service Sink { emission fn write(v: Str) -> Int }\n"
+    "component C requires sink: Sink {\n"
+    "  let src = effect Stream.source() undo src.close()\n"
+    "  let subANN = subscribe src undo sub.close()\n"
+    "  every o in sub { emit sink.write(o) }\n"
+    "}\n")
+_EA_SUBSCRIBE_REQ = (
+    "event Ord(key: id) { id: Str, n: Int }\n"
+    "service Sink { emission fn write(v: Str) -> Int }\n"
+    "component C requires feed: Stream[Ord], other: Stream[Ord], sink: Sink {\n"
+    "  let subANN = subscribe HEAD undo sub.close()\n"
+    "  every o in sub { emit sink.write(o.id) }\n"
+    "}\n")
+_EA_CAS = (
+    "service Shelf { fn put(k: Str, v: Str) -> Bool }\n"
+    "component Store provides sh: Shelf {\n"
+    "  let m = effect Map.new() undo m.drop()\n"
+    "  provide sh { fn put(k, v) {\n"
+    "    let okANN = effect m.insert_if_absent(k, v) undo m.remove(k)\n"
+    "    return ok\n"
+    "  } }\n"
+    "}\n")
+
+_EA_EXTERN = (
+    "type Handle = { fd: Int }\n"
+    "extern acquire fn open_h(n: Int) -> Handle undo release_h(result) "
+    "= @py { return {\"fd\": n} }\n"
+    "extern local fn release_h(h: Handle) -> Unit = @py { return None }\n"
+    "service Counter { fn value() -> Int }\n"
+    "component Worker provides counter: Counter {\n"
+    "  let hANN = effect open_h(1) undo release_h(h)\n"
+    "  provide counter { fn value() -> Int { return 0 } }\n"
+    "}\n")
+
+
+_EA_REQ = (
+    "type S = Str\n"
+    "service Kv { fn get(k: Str) -> RET }\n"
+    "service Counter { fn value() -> Int }\n"
+    "component Worker requires kv: Kv provides counter: Counter {\n"
+    "  let rANN = effect kv.get(\"a\") undo kv.get(\"b\")\n"
+    "  provide counter { fn value() -> Int { return 0 } }\n"
+    "}\n")
+
+
+def _ea(template: str, ann: str) -> str:
+    return template.replace("ANN", ann)
+
+
+_EA = "EFFECT_ANNOTATION"
+_EFFECT_ANNOTATION_3439 = [
+    ("map family", _ea_counter("let m: Map = effect Map.new() undo m.drop()"), ""),
+    ("pool family",
+     _ea_counter('let p: Pool = effect Pool.open("db", 4) undo p.close()'), ""),
+    ("wrong family", _ea_counter("let m: Str = effect Map.new() undo m.drop()"), _EA),
+    ("another host family",
+     _ea_counter('let p: Job = effect Pool.open("db", 4) undo p.close()'), _EA),
+    ("type arguments on a host map",
+     _ea_counter("let m: Map[Str, Int] = effect Map.new() undo m.drop()"), _EA),
+    ("the block form",
+     _ea_counter("let m: Str = effect {\n    let n = 1\n    Map.new()\n"
+                 "  } undo m.drop()"), _EA),
+    ("spawn names the component", _ea(_EA_SPAWN_ACT, ": Worker"), ""),
+    ("spawn wrong family", _ea(_EA_SPAWN_ACT, ": Task"), _EA),
+    ("spawn with type arguments", _ea(_EA_SPAWN_ACT, ": Worker[Int]"), _EA),
+    ("method spawn names the component", _ea(_EA_SPAWN_METHOD, ": Worker"), ""),
+    ("method spawn wrong family", _ea(_EA_SPAWN_METHOD, ": Task"), _EA),
+    ("subscription as a stream", _ea(_EA_SUBSCRIBE, ": Stream"), ""),
+    ("subscription as its internal family", _ea(_EA_SUBSCRIBE, ": Subscription"),
+     _EA),
+    ("subscription with an unknown element",
+     _ea(_EA_SUBSCRIBE, ": Stream[Str, Active]"), _EA),
+    ("required stream, its element",
+     _ea(_EA_SUBSCRIBE_REQ, ": Stream[Ord, Active]").replace("HEAD", "feed.take(5)"), ""),
+    ("required stream through filter, its element",
+     _ea(_EA_SUBSCRIBE_REQ, ": Stream[Ord, Active]")
+     .replace("HEAD", "feed.filter(o => o.n > 1)"), ""),
+    ("required stream, written without spaces",
+     _ea(_EA_SUBSCRIBE_REQ, ": Stream[Ord,Active]").replace("HEAD", "feed.take(5)"), ""),
+    ("required stream, another element",
+     _ea(_EA_SUBSCRIBE_REQ, ": Stream[Str, Active]").replace("HEAD", "feed.take(5)"), _EA),
+    ("required stream, no state index",
+     _ea(_EA_SUBSCRIBE_REQ, ": Stream[Ord]").replace("HEAD", "feed.take(5)"), _EA),
+    ("required stream, internal family",
+     _ea(_EA_SUBSCRIBE_REQ, ": Subscription").replace("HEAD", "feed.take(5)"), _EA),
+    ("required stream through map, element unknown",
+     _ea(_EA_SUBSCRIBE_REQ, ": Stream[Ord, Active]").replace("HEAD", "feed.map(o => o.id)"),
+     _EA),
+    ("compare-and-set result", _ea(_EA_CAS, ": Bool"), ""),
+    ("compare-and-set wrong result", _ea(_EA_CAS, ": Int"), _EA),
+    ("an extern's declared return", _ea(_EA_EXTERN, ": Handle"), ""),
+    ("not an extern's declared return", _ea(_EA_EXTERN, ": Str"), _EA),
+    # the reference compares the annotation with its aliases erased
+    ("an alias of an extern's return",
+     "type H = Handle\n" + _ea(_EA_EXTERN, ": H"), ""),
+    ("an alias of a requirement's return",
+     _ea(_EA_REQ, ": S").replace("RET", "Str"), ""),
+    ("a requirement returning an alias",
+     _ea(_EA_REQ, ": Str").replace("RET", "S"), ""),
+    ("a requirement returning an alias, another type",
+     _ea(_EA_REQ, ": Int").replace("RET", "S"), _EA),
+    # the family is the call's head, whatever the verb
+    ("a job started with a verb off its surface",
+     _ea_counter('let j: Job = effect Job.start("x") undo j.run("y")'), ""),
+]
+
+
+@pytest.mark.parametrize("case", _EFFECT_ANNOTATION_3439,
+                         ids=[n for n, _, _ in _EFFECT_ANNOTATION_3439])
+def test_effect_annotation_agrees_3439(admit, case):
+    name, src, tag = case
+    assert _ref(src)[0] == tag, f"corpus bug: {name}"
+    _agree(admit, src)
+
+
 # ---------------------------------------------------------------- issue #3406
 #
 # Two parse-stage gaps between the gate and the reference. A spec scan over a
@@ -9676,3 +10069,30 @@ def test_a_local_extern_with_a_modifier_the_reference_refuses_stays_refused(admi
            " = @py { return None }\n")
     assert _ref(src)[0] != ""
     assert admit(src) != ""
+
+
+def test_a_reach_that_omits_the_scope_is_a_known_open_gate_gap(admit):
+    """Issue #3613 (the reference's #2971, PR #3329): a `reaches [...]` clause
+    that omits the extern's own declared `emission[X]`/`witnessed[X]` scope
+    narrows the declaration against itself — the unsound direction — and the
+    reference refuses it with `cap_order.covers_set` naming the omitted scope.
+    The gate now runs the same fold (`cap_covers_set`) and spells the same
+    sentence, so this formerly open gate gap agrees; the covering spellings
+    (`reaches [fs, net]`, `reaches [*]`, no clause at all) stay admitted on both
+    sides."""
+    refused = [
+        'extern emission[fs] fn w(p: Str) -> Int reaches [net] = @py { return 1 }\n',
+        'extern witnessed[fs] fn s(p: Str) -> Int reaches [net] = @py { return 1 }\n',
+        'extern emission[fs] fn w(p: Str) -> Int reaches [] = @py { return 1 }\n',
+    ]
+    for src in refused:
+        assert _ref(src)[0] == "G4", src
+        _agree(admit, src)
+    admitted = [
+        'extern emission[fs] fn w(p: Str) -> Int reaches [fs, net] = @py { return 1 }\n',
+        'extern emission[fs] fn w(p: Str) -> Int reaches [*] = @py { return 1 }\n',
+        'extern emission[fs] fn w(p: Str) -> Int = @py { return 1 }\n',
+    ]
+    for src in admitted:
+        assert _ref(src) == ("", ""), src
+        _agree(admit, src)

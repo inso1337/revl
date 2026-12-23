@@ -3593,3 +3593,299 @@ export function assertNoResidue(ctx: Context, baseline: RuntimeSnapshot): void {
     throw new Error(`residue detected (R4):\nbaseline ${before}\nafter ${after}`)
   }
 }
+
+// ---------------------------------------------------------------------------
+// issue #3611: `decode T from v` and `encode v`
+//
+// The codec between a parsed JSON value and a declared type, the same walk as
+// the py tier's `decode_value`/`encode_value`: it reads the shape
+// `type_schema.json_schema_for(T, validated=True)` describes (records closed,
+// every member required, an `Opt` member present and nullable, a variant as
+// `{"tag": ..., "value": ...}`, a `Map[Str, V]` as an object, `Bytes` as
+// base64) and builds the revl value this tier carries: a record as a plain
+// object, a variant as `{ kind, value }`, a `Map` as a JS `Map`, `Int` as a
+// bigint, `None` as `undefined`. `types` is the record/variant table `T`
+// reaches, written by the emitter at the call site. A `DecodeError` names the
+// path, the declared type and the KIND of JSON value found, never the value;
+// a map key or an unexpected member name in the path goes through the secret
+// scrub (`redactText`).
+
+export type CodecSpec =
+  | { kind: 'record'; fields: Record<string, string> }
+  | { kind: 'variant'; cases: { name: string; payload: string | null }[] }
+
+type DecodeErrorValue = { path: string; expected: string; found: string }
+
+const CODEC_MISSING: unique symbol = Symbol('codec missing')
+const CODEC_INT_MIN = -(2n ** 63n)
+const CODEC_INT_MAX = 2n ** 63n - 1n
+const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+
+class DecodeRefusal {
+  readonly path: string
+  readonly expected: string
+  readonly found: string
+  constructor(path: string, expected: string, found: string) {
+    this.path = path
+    this.expected = expected
+    this.found = found
+  }
+}
+
+function codecType(name: string): [string, string[]] {
+  if (!name.includes('[') || !name.endsWith(']')) return [name, []]
+  const open = name.indexOf('[')
+  const head = name.slice(0, open)
+  const inner = name.slice(open + 1, -1)
+  const args: string[] = []
+  let depth = 0
+  let start = 0
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i]
+    if (ch === '[') depth++
+    else if (ch === ']') depth--
+    else if (ch === ',' && depth === 0) {
+      args.push(inner.slice(start, i).trim())
+      start = i + 1
+    }
+  }
+  args.push(inner.slice(start).trim())
+  return [head, args]
+}
+
+function jsonKind(value: unknown): string {
+  if (value === null || value === undefined) return 'null'
+  if (typeof value === 'boolean') return 'boolean'
+  if (typeof value === 'bigint') return 'integer'
+  if (typeof value === 'number') return 'number'
+  if (typeof value === 'string') return 'string'
+  if (Array.isArray(value)) return 'array'
+  if (typeof value === 'object') return 'object'
+  return 'non-JSON value'
+}
+
+function isJsonObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    && !(value instanceof globalThis.Map) && !(value instanceof Uint8Array)
+}
+
+function pathKey(key: string): string {
+  return redactText(key)
+}
+
+function base64Decode(text: string): Uint8Array | undefined {
+  if (text.length % 4 !== 0) return undefined
+  const out: number[] = []
+  for (let i = 0; i < text.length; i += 4) {
+    const quad = text.slice(i, i + 4)
+    const vals: number[] = []
+    for (let j = 0; j < 4; j++) {
+      const ch = quad[j]
+      if (ch === '=') {
+        if (i + 4 !== text.length || j < 2) return undefined
+        vals.push(-1)
+      } else {
+        const v = B64.indexOf(ch)
+        if (v < 0 || (vals.length > 0 && vals[vals.length - 1] === -1)) return undefined
+        vals.push(v)
+      }
+    }
+    const n = (vals[0] << 18) | (vals[1] << 12) | ((vals[2] < 0 ? 0 : vals[2]) << 6) | (vals[3] < 0 ? 0 : vals[3])
+    out.push((n >> 16) & 255)
+    if (vals[2] >= 0) out.push((n >> 8) & 255)
+    if (vals[3] >= 0) out.push(n & 255)
+  }
+  return new Uint8Array(out)
+}
+
+function base64Encode(bytes: Uint8Array): string {
+  let out = ''
+  for (let i = 0; i < bytes.length; i += 3) {
+    const a = bytes[i]
+    const b = i + 1 < bytes.length ? bytes[i + 1] : -1
+    const c = i + 2 < bytes.length ? bytes[i + 2] : -1
+    const n = (a << 16) | ((b < 0 ? 0 : b) << 8) | (c < 0 ? 0 : c)
+    out += B64[(n >> 18) & 63] + B64[(n >> 12) & 63]
+    out += b < 0 ? '=' : B64[(n >> 6) & 63]
+    out += c < 0 ? '=' : B64[n & 63]
+  }
+  return out
+}
+
+// The keys of a JSON object in code-point order, the order Python's `sorted`
+// gives, so a decode reports the same FIRST error on every tier (a JS object
+// lists integer-like keys first, whatever the document's order).
+function sortedKeys(obj: Record<string, unknown>): string[] {
+  return Object.keys(obj).sort((a, b) => {
+    const x = Array.from(a)
+    const y = Array.from(b)
+    for (let i = 0; i < Math.min(x.length, y.length); i++) {
+      const d = (x[i].codePointAt(0) as number) - (y[i].codePointAt(0) as number)
+      if (d !== 0) return d
+    }
+    return x.length - y.length
+  })
+}
+
+function decodeAt(value: unknown, typeName: string, types: Record<string, CodecSpec>, path: string): unknown {
+  const [head, args] = codecType(typeName)
+  const missing = value === CODEC_MISSING
+  switch (typeName) {
+    case 'Str':
+      if (typeof value === 'string') return value
+      break
+    case 'Int':
+      if (typeof value === 'bigint') {
+        if (value >= CODEC_INT_MIN && value <= CODEC_INT_MAX) return value
+        throw new DecodeRefusal(path, 'Int', 'integer out of range')
+      }
+      break
+    case 'Float':
+      if (typeof value === 'bigint') return Number(value)
+      if (typeof value === 'number') return value
+      break
+    case 'Bool':
+      if (typeof value === 'boolean') return value
+      break
+    case 'Unit':
+      if (value === null) return undefined
+      break
+    case 'Bytes': {
+      if (typeof value === 'string') {
+        const bytes = base64Decode(value)
+        if (bytes !== undefined) return bytes
+        throw new DecodeRefusal(path, 'Bytes (base64)', 'string')
+      }
+      throw new DecodeRefusal(path, 'Bytes (base64)', missing ? 'missing' : jsonKind(value))
+    }
+    default: {
+      if (head === 'Opt' && args.length === 1) {
+        if (value === null) return undefined
+        if (missing) throw new DecodeRefusal(path, `${typeName} (null for None)`, 'missing')
+        try {
+          return decodeAt(value, args[0], types, path)
+        } catch (e) {
+          if (e instanceof DecodeRefusal && e.path === path) {
+            throw new DecodeRefusal(path, `${typeName} (null for None)`, e.found)
+          }
+          throw e
+        }
+      }
+      if (head === 'List' && args.length === 1) {
+        if (Array.isArray(value)) return value.map((item, i) => decodeAt(item, args[0], types, `${path}[${i}]`))
+        break
+      }
+      if (head === 'Map' && args.length === 2) {
+        if (isJsonObject(value)) {
+          const decoded = new globalThis.Map<string, unknown>()
+          for (const key of sortedKeys(value)) {
+            decoded.set(key, decodeAt(value[key], args[1], types, `${path}.${pathKey(key)}`))
+          }
+          const out = new globalThis.Map<string, unknown>()
+          for (const key of Object.keys(value)) out.set(key, decoded.get(key))
+          return out
+        }
+        break
+      }
+      const spec = types[typeName]
+      if (spec !== undefined && spec.kind === 'record') {
+        if (!isJsonObject(value)) break
+        const fields = spec.fields
+        for (const key of sortedKeys(value)) {
+          if (!Object.prototype.hasOwnProperty.call(fields, key)) {
+            throw new DecodeRefusal(`${path}.${pathKey(key)}`, `no such member (${typeName} is closed)`, jsonKind(value[key]))
+          }
+        }
+        const out: Record<string, unknown> = {}
+        for (const field of Object.keys(fields)) {
+          const has = Object.prototype.hasOwnProperty.call(value, field)
+          if (!has && codecType(fields[field])[0] !== 'Opt') {
+            throw new DecodeRefusal(`${path}.${field}`, fields[field], 'missing')
+          }
+          Object.defineProperty(out, field, {
+            value: decodeAt(has ? value[field] : CODEC_MISSING, fields[field], types, `${path}.${field}`),
+            writable: true, enumerable: true, configurable: true,
+          })
+        }
+        return out
+      }
+      if (spec !== undefined && spec.kind === 'variant') {
+        const expected = `${typeName} (${spec.cases.map((c) => c.name).join(' | ')})`
+        if (!isJsonObject(value)) throw new DecodeRefusal(path, expected, missing ? 'missing' : jsonKind(value))
+        if (!Object.prototype.hasOwnProperty.call(value, 'tag')) throw new DecodeRefusal(`${path}.tag`, expected, 'missing')
+        const tag = value.tag
+        const kase = spec.cases.find((c) => c.name === tag)
+        if (kase === undefined) {
+          throw new DecodeRefusal(`${path}.tag`, expected, typeof tag === 'string' ? 'unknown case' : jsonKind(tag))
+        }
+        for (const key of sortedKeys(value)) {
+          if (key === 'tag' || (key === 'value' && kase.payload)) continue
+          throw new DecodeRefusal(`${path}.${pathKey(key)}`, `no such member (${typeName}.${kase.name} is closed)`, jsonKind(value[key]))
+        }
+        if (kase.payload) {
+          if (!Object.prototype.hasOwnProperty.call(value, 'value')) throw new DecodeRefusal(`${path}.value`, kase.payload, 'missing')
+          return { kind: kase.name, value: decodeAt(value.value, kase.payload, types, `${path}.value`) }
+        }
+        return { kind: kase.name }
+      }
+    }
+  }
+  throw new DecodeRefusal(path, typeName, missing ? 'missing' : jsonKind(value))
+}
+
+/** `decode T from v`: `Ok(<the revl value>)`, or `Err(<DecodeError>)` with the
+ *  first path that does not fit `typeName`. */
+export function revlDecode(value: unknown, typeName: string, types: Record<string, CodecSpec>): { kind: 'Ok'; value: unknown } | { kind: 'Err'; value: DecodeErrorValue } {
+  try {
+    return { kind: 'Ok', value: decodeAt(value, typeName, types, '$') }
+  } catch (e) {
+    if (e instanceof DecodeRefusal) {
+      return { kind: 'Err', value: { path: e.path, expected: e.expected, found: e.found } }
+    }
+    if (e instanceof RangeError) {
+      return { kind: 'Err', value: { path: '$', expected: typeName, found: 'value nested too deeply' } }
+    }
+    throw e
+  }
+}
+
+function encodeAt(value: unknown, typeName: string, types: Record<string, CodecSpec>): unknown {
+  const [head, args] = codecType(typeName)
+  switch (typeName) {
+    case 'Str': case 'Int': case 'Bool': return value
+    case 'Float': return value
+    case 'Unit': return null
+    case 'Bytes': return base64Encode(value as Uint8Array)
+  }
+  if (head === 'Opt' && args.length === 1) return value === undefined || value === null ? null : encodeAt(value, args[0], types)
+  if (head === 'List' && args.length === 1) return (value as unknown[]).map((item) => encodeAt(item, args[0], types))
+  if (head === 'Map' && args.length === 2) {
+    const out: Record<string, unknown> = {}
+    for (const [key, item] of (value as globalThis.Map<string, unknown>).entries()) {
+      Object.defineProperty(out, key, { value: encodeAt(item, args[1], types), writable: true, enumerable: true, configurable: true })
+    }
+    return out
+  }
+  const spec = types[typeName]
+  if (spec !== undefined && spec.kind === 'record') {
+    const out: Record<string, unknown> = {}
+    const rec = value as Record<string, unknown>
+    for (const field of Object.keys(spec.fields)) {
+      Object.defineProperty(out, field, { value: encodeAt(rec[field], spec.fields[field], types), writable: true, enumerable: true, configurable: true })
+    }
+    return out
+  }
+  if (spec !== undefined && spec.kind === 'variant') {
+    const v = value as { kind: string; value?: unknown }
+    const kase = spec.cases.find((c) => c.name === v.kind)
+    if (kase === undefined) throw new TypeError(`encode: a value that is no case of ${typeName}`)
+    return kase.payload ? { tag: kase.name, value: encodeAt(v.value, kase.payload, types) } : { tag: kase.name }
+  }
+  throw new TypeError(`encode: no JSON shape for ${typeName}`)
+}
+
+/** `encode v`: the plain JSON value `decode` of `typeName` accepts, with every
+ *  record member present (`None` as `null`) in declaration order. */
+export function revlEncode(value: unknown, typeName: string, types: Record<string, CodecSpec>): unknown {
+  return encodeAt(value, typeName, types)
+}
