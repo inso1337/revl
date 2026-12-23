@@ -136,7 +136,8 @@ def test_a_swap_takes_the_render_another_session_made(counts, sessions):
     # document is a hit in the table of #3383
     reply = running.offer_render(
         compile_source(DOC), bundle["source"],
-        base64.b64decode(bundle["code"]), emitter=bundle["emitter"])
+        base64.b64decode(bundle["code"]), emitter=bundle["emitter"],
+        document=bundle["document"])
     assert reply["kept"] is True
     assert reply["renderOffered"] == _sha256_text(bundle["source"])
     _swap(running, DOC)
@@ -182,6 +183,11 @@ def test_a_render_from_another_emitter_is_refused_and_kept_nowhere(
         running.offer_render(compile_source(DOC), bundle["source"],
                              base64.b64decode(bundle["code"]),
                              emitter="ab" * 32)
+    with pytest.raises(SessionError, match="another document"):
+        running.offer_render(compile_source(_doc(2)), bundle["source"],
+                             base64.b64decode(bundle["code"]),
+                             emitter=bundle["emitter"],
+                             document=bundle["document"])
     assert len(running._renders) == 1  # the load's own entry, nothing added
     counts.render = 0
     _swap(running, DOC)
@@ -213,6 +219,9 @@ def test_an_offer_without_an_emitter_digest_is_trusted_as_the_hosts_own(
     assert running.call("counter", "next")["result"] == 7
 
 
+REPO = Path(__file__).resolve().parents[1]
+
+
 def _digest_in(root: Path, *flags: str) -> str:
     """The emitter digest a fresh process running the revl at `root` names."""
     return subprocess.check_output(
@@ -224,12 +233,11 @@ def _digest_in(root: Path, *flags: str) -> str:
 
 def test_the_emitter_digest_moves_with_an_indirect_import(tmp_path):
     """`cap_order` reaches the emitter only through `parallel`."""
-    repo = Path(__file__).resolve().parents[1]
-    own = _digest_in(repo)
-    shutil.copytree(repo / "src" / "revl", tmp_path / "src" / "revl",
+    own = _digest_in(REPO)
+    shutil.copytree(REPO / "src" / "revl", tmp_path / "src" / "revl",
                     ignore=shutil.ignore_patterns("__pycache__"))
     for name in ("backends", "stdlib", "pyproject.toml"):
-        (tmp_path / name).symlink_to(repo / name)
+        (tmp_path / name).symlink_to(REPO / name)
     assert _digest_in(tmp_path) == own  # another checkout of the same revl
     with open(tmp_path / "src/revl/cap_order.py", "a",
               encoding="utf-8") as handle:
@@ -239,17 +247,4 @@ def test_the_emitter_digest_moves_with_an_indirect_import(tmp_path):
 
 def test_the_emitter_digest_moves_with_the_optimize_flag():
     """Code compiled under `-O` has no asserts, an extern body's included."""
-    repo = Path(__file__).resolve().parents[1]
-    assert _digest_in(repo, "-O") != _digest_in(repo)
-
-
-def test_a_bundle_of_another_document_is_refused(sessions):
-    helper, running = sessions
-    helper.load(compile_source(DOC), origin={"source": DOC})
-    bundle = helper.export_render(compile_source(DOC))
-    with pytest.raises(SessionError, match="another document"):
-        running.offer_render(
-            compile_source(_doc(1)), bundle["source"],
-            base64.b64decode(bundle["code"]), emitter=bundle["emitter"],
-            document=bundle["document"])
-    assert len(running._renders) == 0
+    assert _digest_in(REPO, "-O") != _digest_in(REPO)
