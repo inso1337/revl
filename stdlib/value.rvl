@@ -171,12 +171,9 @@ pub extern pure fn value_field(v: Value, name: Str) -> Value =
     // the prototype chain, so `constructor`/`toString`/`__proto__` would read
     // back as inherited members of a plain object — a field the document never
     // carried. `dict.get` on the py tier sees own keys only; this matches it.
-    if (v instanceof Map) return v.has(name) ? v.get(name) : null;
-    if (v !== null && typeof v === "object" && !Array.isArray(v)
-        && Object.prototype.hasOwnProperty.call(v, name)) {
-      return (v as Record<string, unknown>)[name];
-    }
-    return null;
+    const own = v !== null && typeof v === "object" && !Array.isArray(v)
+      && Object.prototype.hasOwnProperty.call(v, name);
+    return v instanceof Map ? v.get(name) ?? null : own ? v[name] : null;
   }
   = @rs {
     // A record field as a fresh boxed child; a missing key, or a non-record
@@ -209,13 +206,9 @@ pub extern pure fn value_opt(v: Value, name: Str) -> Opt[Value] =
     // Opt's `None` (`undefined`), matching the @py `v.get(name)`.
     // OWN keys only — `hasOwnProperty`, so an inherited `toString`/`constructor`
     // is not read back as `Some(<function>)`; matches the py `v.get(name)`.
-    if (v instanceof Map) return v.get(name) ?? undefined;
-    if (v !== null && typeof v === "object" && !Array.isArray(v)
-        && Object.prototype.hasOwnProperty.call(v, name)) {
-      const r = (v as Record<string, unknown>)[name];
-      return (r === null || r === undefined) ? undefined : r;
-    }
-    return undefined;
+    const own = v !== null && typeof v === "object" && !Array.isArray(v)
+      && Object.prototype.hasOwnProperty.call(v, name);
+    return (v instanceof Map ? v.get(name) : own ? v[name] : undefined) ?? undefined;
   }
   = @rs {
     // `Opt[Value]` lowers to `Option<cordis::Value>`. `None` for a missing key,
@@ -254,13 +247,9 @@ pub extern pure fn value_has(v: Value, name: Str) -> Bool =
   = @ts {
     // OWN keys only — `hasOwnProperty`, so an inherited member is not reported
     // as a carried key; matches the py `v.get(name) is not None`.
-    if (v instanceof Map) return (v.get(name) ?? undefined) !== undefined;
-    if (v !== null && typeof v === "object" && !Array.isArray(v)
-        && Object.prototype.hasOwnProperty.call(v, name)) {
-      const r = (v as Record<string, unknown>)[name];
-      return r !== null && r !== undefined;
-    }
-    return false;
+    const own = v !== null && typeof v === "object" && !Array.isArray(v)
+      && Object.prototype.hasOwnProperty.call(v, name);
+    return ((v instanceof Map ? v.get(name) : own ? v[name] : undefined) ?? undefined) !== undefined;
   }
   = @rs {
     match v.downcast::<serde_json::Value>() {
@@ -286,9 +275,8 @@ pub extern pure fn value_has_key(v: Value, name: Str) -> Bool =
   = @ts {
     // OWN keys only — `hasOwnProperty`, never the prototype chain; matches
     // the py `name in v` on a dict (dict membership is own-keys only).
-    if (v instanceof Map) return v.has(name);
-    return v !== null && typeof v === "object" && !Array.isArray(v)
-      && Object.prototype.hasOwnProperty.call(v, name);
+    return v instanceof Map ? v.has(name) : v !== null && typeof v === "object"
+      && !Array.isArray(v) && Object.prototype.hasOwnProperty.call(v, name);
   }
   = @rs {
     match v.downcast::<serde_json::Value>() {
@@ -316,9 +304,8 @@ pub extern pure fn value_keys(v: Value) -> List[Str] =
     return list(v.keys()) if isinstance(v, dict) else []
   }
   = @ts {
-    if (v instanceof Map) return [...v.keys()];
-    return (v !== null && typeof v === "object" && !Array.isArray(v))
-      ? Object.keys(v) : [];
+    return v instanceof Map ? [...v.keys()]
+      : (v !== null && typeof v === "object" && !Array.isArray(v)) ? Object.keys(v) : [];
   }
   = @rs {
     // Field names in the host map's INSERTION order — exactly `list(d.keys())`

@@ -5,7 +5,7 @@
 //
 // CI runs it on py and ts in the `backend-typescript` job:
 //
-//     revl test tests/rvl/map_as_value.rvl --backend ts
+//     python -m revl test tests/rvl/map_as_value.rvl --backend ts
 use "../../stdlib/json.rvl" { json_parse }
 use "../../stdlib/value.rvl" {
   value_kind, value_field, value_field_or, value_opt, value_has, value_has_key,
