@@ -440,6 +440,9 @@ def revl_take_model_call(crossing=None):
 
 def revl_durable_inverse(disposer):
     pass
+
+def revl_replay_serve(component, index):
+    pass
 """
 
 _CLEAN_READS = """
@@ -454,6 +457,9 @@ def c(runtime):
 
 def d(runtime):
     return getattr(runtime, "revl_durable_inverse", None)
+
+def e(mod):
+    return getattr(mod, "revl_replay_serve", None)
 """
 
 
