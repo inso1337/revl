@@ -30,7 +30,3 @@ fn typed(n: Int, o: Opt[Int]) -> Str {
 fn typed_int(n: Int, o: Opt[Int]) -> Int {
   return match o { Some(v) => note(v), None => note(n) }
 }
-
-fn argument(n: Int, o: Opt[Int]) -> Int {
-  return count(match o { Some(v) => note(v), None => note(n) })
-}

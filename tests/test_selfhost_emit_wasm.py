@@ -648,8 +648,6 @@ EMPTY_LIST = "an untyped empty list literal needs an expected List type"
                   "<<UNSUPPORTED-VOID-ARM>>"),
         "typed_int": ("match arm is void but the match result is 'Int'",
                       "<<UNSUPPORTED-VOID-ARM>>"),
-        "argument": ("match arm is void but the match result is 'Int'",
-                     "<<UNSUPPORTED-VOID-ARM>>"),
     }),
     ("void_assign.rvl", {
         "note": None,
@@ -816,6 +814,23 @@ def test_a_match_with_a_void_arm_runs(emitted, reference, tmp_path, name):
                 assert "integer divide by zero" in result.stderr, call
             else:
                 assert result.returncode == 0, (call, result.stderr)
+
+
+def test_a_void_match_as_an_argument_is_named(emitted, reference, tmp_path):
+    """Inline, not a corpus document: the self-host gate already refuses this
+    program for the argument's type, and the reference frontend admits it."""
+    source = tmp_path / "void_argument.rvl"
+    source.write_text(VOID_MATCH_HEAD + """
+fn argument(n: Int, o: Opt[Int]) -> Int {
+  return other(match o { Some(v) => guard(v), None => guard(n) })
+}
+""", encoding="utf-8")
+    ir = compile_files([str(source)])
+    with pytest.raises(reference.EmitError,
+                       match="match arm is void but the match result is 'Int'"):
+        reference.emit(ir)
+    block = emitted["emit_wasm_src"](ir).split("(func $fn.argument ", 1)[1]
+    assert "<<UNSUPPORTED-VOID-ARM>>" in block
 
 
 def test_a_for_over_a_call_with_no_result_is_named(emitted, reference):

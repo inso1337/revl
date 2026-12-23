@@ -1,1 +1,1 @@
-{"case": "tests/fixtures/emit_wasm_refusals/void_match_arm.rvl", "buckets": ["false-reject/T1"]}
+{"case": "tests/fixtures/emit_wasm_refusals/void_match_arm.rvl", "buckets": ["agree-admit"]}
