@@ -46,8 +46,8 @@ MAX_ENTRY_BYTES = 64 * 1024 * 1024
 #: process that built it, so a unit carrying any of them is never written.
 _IDENTITY_TABLES = ("decl_files", "fn_scopes", "fn_alias_scopes")
 
-# Opening an entry never follows a symlink where the platform can say so.
-_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)  # open never follows a symlink, if it can
+_JSON_FRAMES = 4000  # 3.11's json recurses in C: this holds on a 512 KB stack
 
 
 class _Undecodable(Exception):
@@ -157,10 +157,10 @@ def _read_entry(entry_path: str, key: dict) -> _parser.Program | None:
     damaged entry can be nested deeply enough to exhaust the stack or large
     enough to exhaust memory, and neither may escape the compile."""
     try:
-        entry = json.loads(_entry_bytes(entry_path))
-        if not isinstance(entry, dict) or entry.get("key") != key:
-            return None
-        return _decode_program(entry.get("program"), key)
+        with _parser.recursion_headroom(_JSON_FRAMES):
+            entry = json.loads(_entry_bytes(entry_path))
+        stale = not isinstance(entry, dict) or entry.get("key") != key
+        return None if stale else _decode_program(entry.get("program"), key)
     except (_Undecodable, OSError, RecursionError, MemoryError, TypeError,
             ValueError, AttributeError, KeyError, IndexError):
         return None
@@ -189,14 +189,14 @@ def _write_entry(entry_path: str, key: dict, program: _parser.Program) -> None:
     through a symlink planted at the entry's name. A failure to write leaves
     the compile's result unchanged and no temporary file behind."""
     if _has_identity_tables(program):
-        # the parser leaves these empty; `record_provenance` and the merge in
-        # `compile_files` fill them in the process that uses them
+        # empty from the parser; `record_provenance` and `compile_files` fill them
         return
     tmp = None
     try:
-        encoded = _Encoder().value(program)
-        blob = json.dumps({"key": key, "program": encoded},
-                          separators=(",", ":"))
+        with _parser.recursion_headroom():
+            unit = {"key": key, "program": _Encoder().value(program)}
+        with _parser.recursion_headroom(_JSON_FRAMES):
+            blob = json.dumps(unit, separators=(",", ":"))
         directory = os.path.dirname(entry_path)
         os.makedirs(directory, mode=0o700, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=directory, suffix=".tmp")

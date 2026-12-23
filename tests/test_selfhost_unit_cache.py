@@ -20,6 +20,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -207,6 +208,27 @@ def test_a_nesting_past_the_depth_cap_is_a_port_only_miss(emitted, tmp_path, mon
     blob = blob.replace('"<deep>"', "[" * 2000 + "1" + "]" * 2000)
     assert _reference_hit(tmp_path, blob, key)
     assert emitted["entry_hit"](blob, len(blob.encode()), got, CLASSES, FROZEN) is False
+
+
+def test_a_long_chain_is_written_and_reused(tmp_path):
+    text = "fn main() -> Int {\n  return " + " + ".join(["1"] * 400) + "\n}\n"
+    cache = unit_cache.UnitCache(str(tmp_path / "cache"))
+    for _ in range(2):
+        cache.parse(text, str(tmp_path / "a.rvl"))
+    assert (len(cache.built), len(cache.reused)) == (1, 1)
+
+
+def test_a_very_deep_corrupt_entry_is_a_miss_not_a_crash(tmp_path):
+    entry = tmp_path / "entry.json"
+    entry.write_text('{"a":' * 1_000_000 + "1" + "}" * 1_000_000, encoding="utf-8")
+    # 3.12 bounds json's recursion itself, and only for stacks above 1 MB
+    stack = 512 * 1024 if sys.version_info < (3, 12) else 0
+    code = ("import sys, threading; from revl import unit_cache; out = []; "
+            f"threading.stack_size({stack}); t = threading.Thread(target=lambda: "
+            "out.append(unit_cache._read_entry(sys.argv[1], {}))); "
+            "t.start(); t.join(); sys.exit(out != [None])")
+    env = {**os.environ, "PYTHONPATH": str(ROOT / "src")}
+    assert subprocess.run([sys.executable, "-c", code, str(entry)], env=env).returncode == 0
 
 
 def test_the_compiler_digest_matches_over_the_package(emitted):
