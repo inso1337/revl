@@ -1505,6 +1505,8 @@
    "tests/fixtures/emit_wasm_refusals/nested_empty_list.rvl",
    "tests/fixtures/emit_wasm_refusals/ui_transaction_unit.rvl",
    "tests/fixtures/emit_wasm_refusals/untyped_empty_list.rvl",
+   "tests/fixtures/emit_wasm_refusals/void_assign.rvl",
+   "tests/fixtures/emit_wasm_refusals/void_return.rvl",
    "tests/fixtures/g1_coverage/provide_then_emit.rvl",
    "tests/fixtures/g4_method_append_inverse.rvl",
    "tests/fixtures/gate_used_module_service/ok_crossing_used_service_3640.rvl",

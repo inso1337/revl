@@ -623,10 +623,9 @@ EMPTY_LIST = "an untyped empty list literal needs an expected List type"
                          "<<UNSUPPORTED-BUILTIN-TYPE:if-branches>>"),
     }),
     # A call to a function with no result, used as a value. `note` and `take`
-    # are the helpers the sites call, and lower. So does `returned_bare`: its
-    # own function has no result either, so the call is kept (issue #4165).
+    # are the helpers the sites call, and lower.
     ("void_value_sites.rvl", {
-        "note": None, "take": None, "returned_bare": None,
+        "note": None, "take": None,
         "bound": ("cannot bind a void expression", "<<UNSUPPORTED-BIND-TYPE:u>>"),
         "bound_match": ("cannot bind a void expression", "<<UNSUPPORTED-BIND-TYPE:u>>"),
         "argument": ("void expression used as an argument", "<<UNSUPPORTED-VOID-ARGUMENT:take>>"),
@@ -634,8 +633,16 @@ EMPTY_LIST = "an untyped empty list literal needs an expected List type"
         "updated": ("record field 'x' is void", "<<UNSUPPORTED-VOID-FIELD:x>>"),
         "element": ("list element is void", "<<UNSUPPORTED-VOID-ELEMENT>>"),
         "negated": ("void operand in unary expression", "<<UNSUPPORTED-VOID-OPERAND>>"),
+    }),
+    # Issue #4165. `returned_bare` lowers: its own function has no result
+    # either, so the call is kept.
+    ("void_return.rvl", {
+        "note": None, "returned_bare": None,
         "returned": ("void expression returned from a typed function",
                      "<<UNSUPPORTED-VOID-RETURN>>"),
+    }),
+    ("void_assign.rvl", {
+        "note": None,
         **{name: ("cannot bind a void expression", "<<UNSUPPORTED-BIND-TYPE:x>>")
            for name in ("assigned", "assigned_record", "assigned_str", "assigned_list",
                         "assigned_bool", "assigned_float", "assigned_opt")},
