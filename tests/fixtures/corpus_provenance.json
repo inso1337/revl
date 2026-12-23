@@ -1387,6 +1387,7 @@
    "stdlib/net.rvl",
    "stdlib/result.rvl",
    "stdlib/socket.rvl",
+   "stdlib/url.rvl",
    "stdlib/wire.rvl",
    "tests/fixtures/emission_value/g4_arrow_in_fn_body.rvl",
    "tests/fixtures/emission_value/g4_value_in_component.rvl",
@@ -1515,6 +1516,7 @@
    "tests/fixtures/model_reach_spawn/ok_net_child_role_reach.rvl",
    "tests/fixtures/model_reach_spawn/ok_role_within_the_spawner.rvl",
    "tests/fixtures/model_reach_spawn/ok_spawner_holds_the_role_reach.rvl",
+   "tests/fixtures/stdlib_url_table.rvl",
    "tests/fixtures/wasm_true_division_port_gap.rvl"
   ]
  }

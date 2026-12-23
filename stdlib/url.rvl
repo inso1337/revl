@@ -1,0 +1,454 @@
+// The revl stdlib URL module: split a URL into its parts, for allow-list checks.
+//
+// ------------------------------------------------------------------ what this is
+// A program that checks an address against an allow-list has to cut the scheme,
+// userinfo, host and port out of the text. Cut by hand, the edge cases differ
+// each time: `http://evil.test@ok.example/` read as `evil.test`, or `:0` read as
+// "no port". `url_split` does the cut once, with one body for every tier.
+//
+//     use "stdlib/url.rvl" { url_split, Url }
+//
+//     match url_split(address) {
+//       Ok(u) => u.host == "ok.example" && u.userinfo == None,
+//       Err(_) => false,
+//     }
+//
+// ------------------------------------------------------------- the one guarantee
+// When `url_split` answers `Ok`, `host` is the host an HTTP client connects to.
+// Clients do not all read a URL the same way: some follow the WHATWG URL
+// Standard (browsers, node) and some RFC 3986 (Python's urllib). Where the two
+// readings name DIFFERENT hosts, `url_split` answers `Err`: a refusal is safe
+// for an allow-list, a guess is not. docs/stdlib-url.md lists every such case.
+//
+// -------------------------------------------------------------------- what it does
+//   * Leading control characters and spaces are dropped, and tab, CR and LF are
+//     dropped everywhere, as WHATWG does. Trailing ones are dropped after the
+//     authority only: `http://ok.example ` names two hosts, so it is refused.
+//   * `scheme` and `host` are lower-cased. A trailing dot on the host is kept, so
+//     `ok.example.` is not equal to `ok.example`.
+//   * An IPv6 host keeps its brackets and is written in the WHATWG short form, so
+//     `[0:0:0:0:0:0:0:1]` reads back as `[::1]`.
+//   * `path`, `query` and `fragment` are the text as written. Nothing is
+//     percent-decoded, no `..` is resolved, and an empty path stays "".
+//
+// The URL must have a scheme, `//` and a host. `file:` is refused, because its
+// host is not one a client connects to.
+//
+// An `Err` is one of the fixed texts below. It never holds any of the input, so
+// a password in the userinfo cannot reach a log through it.
+//
+// Every function is pure revl over the base `Str`/`Int`/`List` surface: no host
+// bodies, so every tier gives the same answer.
+
+// `userinfo` is everything before the last `@` of the authority: `Some("")` for
+// `http://@h/`, `None` without an `@`. `port` is the number as written: `None`
+// when it is absent or empty (`http://h:/`), `Some(0)` for `:0`, and `Some(80)`
+// for an explicit `:80`. `query` and `fragment` leave out their `?` and `#`.
+pub type Url = {
+  scheme: Str,
+  userinfo: Opt[Str],
+  host: Str,
+  port: Opt[Int],
+  path: Str,
+  query: Opt[Str],
+  fragment: Opt[Str],
+}
+
+// ------------------------------------------------------------------- characters
+fn is_digit_code(c: Int) -> Bool { return c >= 48 && c <= 57 }
+
+fn is_letter_code(c: Int) -> Bool {
+  return (c >= 97 && c <= 122) || (c >= 65 && c <= 90)
+}
+
+// The value of one lower-case hex digit, or -1.
+fn hex_value(c: Int) -> Int {
+  if (is_digit_code(c)) { return c - 48 }
+  if (c >= 97 && c <= 102) { return c - 87 }
+  return 0 - 1
+}
+
+// ASCII lower-casing only; every other character is copied.
+fn ascii_lower(s: Str) -> Str {
+  var out = ""
+  var i = 0
+  let n = s.length()
+  while (i < n) {
+    let c = s.charCodeAt(i)
+    if (c >= 65 && c <= 90) {
+      out = out.concat((c + 32).to_char())
+    } else {
+      out = out.concat(s.slice(i, i + 1))
+    }
+    i += 1
+  }
+  return out
+}
+
+fn has_control(s: Str) -> Bool {
+  var i = 0
+  let n = s.length()
+  while (i < n) {
+    let c = s.charCodeAt(i)
+    if (c < 32 || c == 127) { return true }
+    i += 1
+  }
+  return false
+}
+
+fn drop_leading(s: Str) -> Str {
+  var i = 0
+  let n = s.length()
+  while (i < n && s.charCodeAt(i) <= 32) { i += 1 }
+  return s.slice(i, n)
+}
+
+fn drop_trailing(s: Str) -> Str {
+  var n = s.length()
+  while (n > 0 && s.charCodeAt(n - 1) <= 32) { n -= 1 }
+  return s.slice(0, n)
+}
+
+// Tab, LF and CR. A revl string has no escape for them, so they are built.
+fn drop_line_breaks(s: Str) -> Str {
+  var out = s
+  for (code of [9, 10, 13]) { out = out.split(code.to_char()).join("") }
+  return out
+}
+
+// ------------------------------------------------------------------------- port
+// 0..65535, or -1 for anything else. Leading zeros are read as every client
+// reads them: `0080` is 80.
+fn port_number(s: Str) -> Int {
+  var v = 0
+  var i = 0
+  let n = s.length()
+  while (i < n) {
+    let c = s.charCodeAt(i)
+    if (!is_digit_code(c)) { return 0 - 1 }
+    v = v * 10 + (c - 48)
+    if (v > 65535) { return 0 - 1 }
+    i += 1
+  }
+  return v
+}
+
+// ------------------------------------------------------------------------- IPv4
+// One canonical decimal byte (`0`..`255`, no leading zero), or -1.
+fn ipv4_byte(s: Str) -> Int {
+  let n = s.length()
+  if (n == 0 || n > 3) { return 0 - 1 }
+  if (n > 1 && s.startsWith("0")) { return 0 - 1 }
+  let v = port_number(s)
+  if (v > 255) { return 0 - 1 }
+  return v
+}
+
+// The four bytes of a canonical dotted address, or [].
+fn ipv4_bytes(s: Str) -> List[Int] {
+  let parts = s.split(".")
+  if (parts.length() != 4) { return [] }
+  var out: List[Int] = []
+  for (p of parts) {
+    let v = ipv4_byte(p)
+    if (v < 0) { return [] }
+    out = out.push(v)
+  }
+  return out
+}
+
+// Whether a label is a number to an IPv4 reader: decimal digits, or `0x` and hex
+// digits (none at all counts: `0x` reads as zero).
+fn is_number_label(s: Str) -> Bool {
+  let n = s.length()
+  let hex = s.startsWith("0x")
+  var i = 0
+  if (hex) { i = 2 }
+  while (i < n) {
+    let c = s.charCodeAt(i)
+    if (hex && hex_value(c) < 0) { return false }
+    if (!hex && !is_digit_code(c)) { return false }
+    i += 1
+  }
+  return n > 0
+}
+
+// ------------------------------------------------------------------------- IPv6
+// One group of 1 to 4 lower-case hex digits, or -1.
+fn ipv6_group(s: Str) -> Int {
+  let n = s.length()
+  if (n == 0 || n > 4) { return 0 - 1 }
+  var v = 0
+  var i = 0
+  while (i < n) {
+    let d = hex_value(s.charCodeAt(i))
+    if (d < 0) { return 0 - 1 }
+    v = v * 16 + d
+    i += 1
+  }
+  return v
+}
+
+// The groups of one side of `::`. A bad group reads as [-1], which
+// `ipv6_groups` refuses. `last` is whether this side ends the address, where a
+// dotted IPv4 address may stand for the last two groups.
+fn ipv6_side(s: Str, last: Bool) -> List[Int] {
+  if (s == "") { return [] }
+  let parts = s.split(":")
+  let n = parts.length()
+  var out: List[Int] = []
+  var i = 0
+  for (p of parts) {
+    i += 1
+    let v4 = ipv4_bytes(p)
+    if (last && i == n && v4.length() == 4) {
+      out = out.push(v4[0] * 256 + v4[1])
+      out = out.push(v4[2] * 256 + v4[3])
+    } else {
+      let v = ipv6_group(p)
+      if (v < 0) { return [0 - 1] }
+      out = out.push(v)
+    }
+  }
+  return out
+}
+
+fn has_bad_group(xs: List[Int]) -> Bool {
+  for (x of xs) { if (x < 0) { return true } }
+  return false
+}
+
+// The eight groups of an address, or [].
+fn ipv6_groups(s: Str) -> List[Int] {
+  let gap = s.indexOf("::")
+  if (gap < 0) {
+    let all = ipv6_side(s, true)
+    if (all.length() != 8 || has_bad_group(all)) { return [] }
+    return all
+  }
+  var out = ipv6_side(s.slice(0, gap), false)
+  let right = ipv6_side(s.slice(gap + 2, s.length()), true)
+  if (has_bad_group(out) || has_bad_group(right)) { return [] }
+  var missing = 8 - out.length() - right.length()
+  if (missing < 1) { return [] }
+  while (missing > 0) {
+    out = out.push(0)
+    missing -= 1
+  }
+  return out.concat(right)
+}
+
+fn hex_text(v: Int) -> Str {
+  let digits = "0123456789abcdef"
+  var out = ""
+  var rest = v
+  while (rest > 0 || out == "") {
+    let d = rest.mod(16)
+    out = digits.slice(d, d + 1).concat(out)
+    rest = rest.div_floor(16)
+  }
+  return out
+}
+
+// The WHATWG (RFC 5952) short form: the first longest run of two or more zero
+// groups becomes `::`.
+fn ipv6_text(groups: List[Int]) -> Str {
+  var best = 0 - 1
+  var best_len = 1
+  var run = 0
+  var i = 0
+  for (g of groups) {
+    if (g == 0) { run += 1 } else { run = 0 }
+    if (run > best_len) {
+      best = i - run + 1
+      best_len = run
+    }
+    i += 1
+  }
+  var out = ""
+  i = 0
+  for (g of groups) {
+    if (best >= 0 && i >= best && i < best + best_len) {
+      if (i == best) { out = out.concat("::") }
+    } else {
+      if (i > 0 && !out.endsWith(":")) { out = out.concat(":") }
+      out = out.concat(hex_text(g))
+    }
+    i += 1
+  }
+  return out
+}
+
+// ------------------------------------------------------------------------- host
+// Check a lower-cased host name or IPv4 address and hand it back.
+fn name_host(h: Str) -> Result[Str, Str] {
+  if (h == "") { return Err("url: no host") }
+  var i = 0
+  let n = h.length()
+  while (i < n) {
+    let c = h.charCodeAt(i)
+    // `-`, `.` and `_`
+    if (!is_letter_code(c) && !is_digit_code(c) && c != 45 && c != 46 && c != 95) {
+      return Err("url: the host has a character other than a-z, 0-9, '-', '.' and '_'")
+    }
+    i += 1
+  }
+  var bare = h
+  if (h.endsWith(".")) { bare = h.slice(0, n - 1) }
+  var tail = ""
+  for (label of bare.split(".")) {
+    if (label == "") { return Err("url: the host has an empty label") }
+    tail = label
+  }
+  if (is_number_label(tail) && ipv4_bytes(h).length() != 4) {
+    return Err("url: the host is a number but not a plain a.b.c.d IPv4 address")
+  }
+  return Ok(h)
+}
+
+// `[...]`, brackets included.
+fn ipv6_host(h: Str) -> Result[Str, Str] {
+  let groups = ipv6_groups(h.slice(1, h.length() - 1))
+  if (groups.length() != 8) {
+    return Err("url: the host in brackets is not a plain IPv6 address")
+  }
+  return Ok("[".concat(ipv6_text(groups)).concat("]"))
+}
+
+fn read_host(h: Str) -> Result[Str, Str] {
+  if (h.startsWith("[")) { return ipv6_host(h) }
+  return name_host(h)
+}
+
+// ------------------------------------------------------------------------ split
+fn scheme_ok(s: Str) -> Bool {
+  if (s == "" || !is_letter_code(s.charCodeAt(0))) { return false }
+  var i = 0
+  let n = s.length()
+  while (i < n) {
+    let c = s.charCodeAt(i)
+    // `+`, `-` and `.`
+    if (!is_letter_code(c) && !is_digit_code(c) && c != 43 && c != 45 && c != 46) {
+      return false
+    }
+    i += 1
+  }
+  return true
+}
+
+// The first of `/`, `?` and `#`, or the length.
+fn authority_end(s: Str) -> Int {
+  var i = 0
+  let n = s.length()
+  while (i < n) {
+    let c = s.charCodeAt(i)
+    if (c == 47 || c == 63 || c == 35) { return i }
+    i += 1
+  }
+  return n
+}
+
+fn last_at(s: Str) -> Int {
+  var i = s.length() - 1
+  while (i >= 0) {
+    if (s.charCodeAt(i) == 64) { return i }
+    i -= 1
+  }
+  return 0 - 1
+}
+
+// `s` up to index `i`, and what follows the character at `i`. A negative `i`
+// means the separator is absent.
+fn text_before(s: Str, i: Int) -> Str {
+  if (i < 0) { return s }
+  return s.slice(0, i)
+}
+
+fn text_after(s: Str, i: Int) -> Opt[Str] {
+  if (i < 0) { return None }
+  return Some(s.slice(i + 1, s.length()))
+}
+
+fn userinfo_of(authority: Str, at: Int) -> Opt[Str] {
+  if (at < 0) { return None }
+  return Some(authority.slice(0, at))
+}
+
+fn stated_port(digits: Str, number: Int) -> Opt[Int] {
+  if (digits == "") { return None }
+  return Some(number)
+}
+
+// Split `u`. See the module header for what is refused and why.
+pub fn url_split(u: Str) -> Result[Url, Str] {
+  let text = drop_line_breaks(drop_leading(u))
+  let colon = text.indexOf(":")
+  if (colon < 0 || !scheme_ok(text.slice(0, colon))) {
+    return Err("url: no scheme")
+  }
+  let scheme = ascii_lower(text.slice(0, colon))
+  let tail = text.slice(colon + 1, text.length())
+  if (!tail.startsWith("//")) {
+    return Err("url: no // after the scheme")
+  }
+  if (scheme == "file") {
+    return Err("url: a file URL has no host to connect to")
+  }
+
+  let body = tail.slice(2, tail.length())
+  let end = authority_end(body)
+  let authority = body.slice(0, end)
+  let target = drop_trailing(body.slice(end, body.length()))
+  if (has_control(authority) || has_control(target)) {
+    return Err("url: a control character inside the URL")
+  }
+
+  let hash = target.indexOf("#")
+  let fragment = text_after(target, hash)
+  let path_query = text_before(target, hash)
+  let mark = path_query.indexOf("?")
+  let query = text_after(path_query, mark)
+  let path = text_before(path_query, mark)
+  if (authority.indexOf("\\") >= 0 || path.indexOf("\\") >= 0) {
+    return Err("url: a backslash before the query")
+  }
+
+  let at = last_at(authority)
+  let info = authority.slice(0, at + 1)
+  if (info.indexOf("[") >= 0 || info.indexOf("]") >= 0) {
+    return Err("url: a bracket in the userinfo")
+  }
+  let place = ascii_lower(authority.slice(at + 1, authority.length()))
+
+  // The host ends at the first `:`, or at the `]` of an IPv6 address.
+  var cut = place.indexOf(":")
+  if (place.startsWith("[")) {
+    cut = place.indexOf("]") + 1
+    if (cut == 0) { return Err("url: the host in brackets is not a plain IPv6 address") }
+  }
+  if (cut < 0) { cut = place.length() }
+  let rest = place.slice(cut, place.length())
+  if (rest != "" && !rest.startsWith(":")) {
+    return Err("url: text between the host and the port")
+  }
+
+  // "" (no `:`, or nothing after it) reads as 0 here and as `None` below.
+  let digits = rest.slice(1, rest.length())
+  let number = port_number(digits)
+  if (number < 0) {
+    return Err("url: the port is not a number from 0 to 65535")
+  }
+
+  return match read_host(place.slice(0, cut)) {
+    Ok(host) => Ok({
+      scheme: scheme,
+      userinfo: userinfo_of(authority, at),
+      host: host,
+      port: stated_port(digits, number),
+      path: path,
+      query: query,
+      fragment: fragment,
+    }),
+    Err(why) => Err(why),
+  }
+}
