@@ -2,10 +2,10 @@
 // the parameter, never an `Err`, a `None` or a zero value. The externs hand the
 // py consumer values their types do not admit. Run as seam_args_4206.rvl is.
 //= ops.untagged(3) => ERROR RuntimeError: argument 0 of S.res (`r`): a variant without its $kind
-//= ops.no_case(3) => ERROR RuntimeError: argument 0 of S.res (`r`): "<redacted:arg>" is not a case of Result
-//= ops.no_payload(3) => ERROR RuntimeError: argument 0 of S.res (`r`): unexpected end of JSON input
-//= ops.null_int(3) => ERROR RuntimeError: argument 1 of S.add (`second`): null is not a int64
-//= ops.null_field(3) => ERROR RuntimeError: argument 0 of S.rec (`r`): k: null is not a int64
+//= ops.no_case(3) => ERROR RuntimeError: argument 0 of S.res (`r`): the $kind is not a case of Result
+//= ops.no_payload(3) => ERROR RuntimeError: argument 0 of S.res (`r`): expected int64
+//= ops.null_int(3) => ERROR RuntimeError: argument 1 of S.add (`second`): expected int64
+//= ops.null_field(3) => ERROR RuntimeError: argument 0 of S.rec (`r`): k: expected int64
 type Rec = { n: Opt[Int], k: Int }
 extern pure fn untagged(k: Int) -> Result[Int, Str] = @py { return {"kind": "Ok", "value": k} }
 extern pure fn no_case(k: Int) -> Result[Int, Str] = @py { return {"$kind": "Maybe", "$value": k} }

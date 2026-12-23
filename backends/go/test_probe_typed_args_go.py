@@ -18,7 +18,8 @@ import pytest
 
 HERE = Path(__file__).resolve().parent
 RUNS = [("probe_typed_args_1559", "go"), ("seam_args_4206", "py"),
-        ("seam_args_4206", "ts"), ("seam_bad_args_4206", "py")]
+        ("seam_args_4206", "ts"), ("seam_bad_args_4206", "py"),
+        ("seam_error_text_4206", "py"), ("seam_reply_text_4206", "py")]
 ABSENT = {"go": shutil.which("go") is None, "py": importlib.util.find_spec("cordis") is None,
           "ts": not (HERE.parent / "typescript/node_modules/cordis").is_dir()}
 
@@ -31,9 +32,10 @@ def _expected(name, consumer):
 @functools.cache
 def _answers(name, consumer):
     probes = ", ".join(f'"{probe}"' for probe, _ in _expected(name, consumer))
+    raw = '[processes.raw]\nbackend = "py"\ncomponents = ["Raw"]\n' * ("reply" in name)
     with tempfile.TemporaryDirectory() as tmp:
         (Path(tmp) / "app.toml").write_text(
-            f'[processes.prov]\nbackend = "go"\ncomponents = ["P"]\n[processes.cons]\n'
+            f'{raw}[processes.prov]\nbackend = "go"\ncomponents = ["P"]\n[processes.cons]\n'
             f'backend = "{consumer}"\ncomponents = ["C"]\nprobe = [{probes}]\n', encoding="utf-8")
         ran = subprocess.run(
             [sys.executable, "-m", "revl", "run", str(HERE / "testdata" / f"{name}.rvl"),
@@ -42,6 +44,7 @@ def _answers(name, consumer):
     out = ran.stdout + ran.stderr
     answers = re.findall(r"\] probe \| \S+ *\| (?:=> )?(.*)$", out, re.M)
     assert ran.returncode == 0 and len(answers) == len(_expected(name, consumer)), out
+    assert "odd" not in out, out  # the received data of the two error text programs
     return dict(zip([probe for probe, _ in _expected(name, consumer)], answers)), out
 
 

@@ -23,9 +23,12 @@
 //= ops.colour(3) => 2
 // From py only: a ts consumer sends any Map as `{}` (issue #4207).
 //=py ops.mapped(3) => 6
+// `Unit`, alone and inside an Opt and a Result:
+//= ops.unit(3) => 3
 // The provider's replies of the same types:
 //= ops.replies(3) => 9
 
+extern pure fn nothing(k: Int) -> Unit = @py { return None } = @ts { return undefined }
 type Acc = Pro(Int) | Sta
 type Colour = Red | Green
 type Box[T] = Full(T) | Void
@@ -51,6 +54,9 @@ fn map_num(m: Map[Str, Opt[Int]], a: Map[Str, Acc]) -> Int {
   return opt_num(a.lookup("x")) + (match m.lookup("x") { Some(o) => opt_int(o), None => 0 - 9 })
 }
 fn colour_num(c: Colour) -> Int { return match c { Red => 1, Green => 2 } }
+fn unit_num(o: Opt[Unit], r: Result[Unit, Str]) -> Int {
+  return (match o { Some(u) => 9, None => 1 }) + (match r { Ok(u) => 2, Err(e) => 9 })
+}
 fn back(k: Int) -> Back { return { zed: Some(k), acc: Pro(k), tried: Ok(k) } }
 fn back_num(b: Back) -> Int { return opt_int(b.zed) + num(b.acc) + pick(b.tried) }
 fn opts(k: Int) -> Map[Str, Opt[Int]] { return Map.empty().set("x", Some(k)) }
@@ -69,6 +75,7 @@ service S {
   fn deep(d: Deep) -> Int
   fn boxed(b: Box[Acc]) -> Int
   fn colour(c: Colour) -> Int
+  fn unit(u: Unit, o: Opt[Unit], r: Result[Unit, Str]) -> Int
   fn back(k: Int) -> Back
 }
 component P provides s: S {
@@ -85,6 +92,7 @@ component P provides s: S {
     fn deep(d) { return deep_num(d) }
     fn boxed(b) { return box_num(b) }
     fn colour(c) { return colour_num(c) }
+    fn unit(u, o, r) { return unit_num(o, r) }
     fn back(k) { return back(k) }
   }
 }
@@ -106,6 +114,7 @@ service Ops {
   fn generic(k: Int) -> Int
   fn every_digit(k: Int) -> Int
   fn colour(k: Int) -> Int
+  fn unit(k: Int) -> Int
   fn replies(k: Int) -> Int
 }
 component C requires s: S provides ops: Ops {
@@ -126,6 +135,7 @@ component C requires s: S provides ops: Ops {
     fn generic(k) { return s.boxed(Full(Pro(k))) + s.deep(Boxed(Full(Pro(k)))) }
     fn every_digit(k) { return s.res(Ok(k)) }
     fn colour(k) { return s.colour(Green) }
+    fn unit(k) { return s.unit(nothing(k), None, Ok(nothing(k))) }
     fn replies(k) { return back_num(s.back(k)) }
   }
 }

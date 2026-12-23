@@ -1307,6 +1307,8 @@
    "backends/go/testdata/probe_typed_args_1559.rvl",
    "backends/go/testdata/seam_args_4206.rvl",
    "backends/go/testdata/seam_bad_args_4206.rvl",
+   "backends/go/testdata/seam_error_text_4206.rvl",
+   "backends/go/testdata/seam_reply_text_4206.rvl",
    "backends/wasm/host/demo.rvl",
    "demo/injection/pay_from_book.rvl",
    "demo/injection/pay_from_mail.rvl",

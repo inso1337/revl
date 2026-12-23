@@ -1,7 +1,7 @@
 // issue #4206: an Opt inside a generic variant has a different Go type in a
 // method signature (`Box[*int64]`) and in a fn (`Box[RevlOpt[int64]]`), and no
 // element-wise conversion reaches it, so the call is refused by name.
-type Box[T] = Full(T) | Void
-fn f(b: Box[Opt[Int]]) -> Int { return match b { Full(o) => 1, Void => 0 } }
+type Box[T] = Full(T) | Nothing
+fn f(b: Box[Opt[Int]]) -> Int { return match b { Full(o) => 1, Nothing => 0 } }
 service S { fn a(b: Box[Opt[Int]]) -> Int }
 component P provides s: S { provide s { fn a(b) = f(b) } }

@@ -319,7 +319,7 @@ def _go_type(t) -> str:
             return "int64"
         return _PRIM[t]
     if t.startswith("List[") and t.endswith("]"):
-        return "[]" + _go_type(t[5:-1])
+        return "[]" + _go_value_type(t[5:-1])
     if t == "Any":
         # issue #1892: revl's `Any` wildcard erases to Go's `any`, as it does
         # in `_go_v3_type`. It used to fall through to `_camel`, which printed
@@ -343,16 +343,16 @@ def _go_type(t) -> str:
         # build (`undefined: Result`). The rendered `RevlResult[` is what pulls
         # a Result preamble into the package.
         ok, err = _v3_split_generic(t[7:-1])
-        return "RevlResult[%s, %s]" % (_go_type(ok), _go_type(err))
+        return "RevlResult[%s, %s]" % (_go_value_type(ok), _go_value_type(err))
     if t.startswith("Opt[") and t.endswith("]"):
         # Value/parameter position: Opt lowers to a pointer `*T` (nil == None),
         # which carries the presence bit a bare `T` cannot. The (T, bool) tuple
         # form is return-position only (see _go_return); no scenario uses an
         # Opt value/param, so this pointer form is corpus-only.
-        return "*" + _go_type(t[4:-1])
+        return "*" + _go_value_type(t[4:-1])
     if t.startswith("Map[") and t.endswith("]"):
         k, v = _v3_split_generic(t[4:-1])
-        return "map[%s]%s" % (_go_type(k), _go_type(v))
+        return "map[%s]%s" % (_go_value_type(k), _go_value_type(v))
     if t == "Row":
         return "Row"
     fn = _v3_split_fn_type(t)
@@ -365,7 +365,7 @@ def _go_type(t) -> str:
         # before issue #1321 no document put a function-typed service method
         # beside the typed core.
         params, returns = fn
-        rendered = ", ".join(_go_type(p) for p in params)
+        rendered = ", ".join(_go_value_type(p) for p in params)
         return ("func(%s) %s" % (rendered, _go_return(_erase_async(returns)))).rstrip()
     # v3 typed-core: a declared user type (record/variant) renders with the
     # name `_emit_v3_go_types` gave it (_v3_ident, not _camel — snake_case
@@ -374,12 +374,18 @@ def _go_type(t) -> str:
     if generic is not None:
         # issue #2471: an applied generic variant is its Go instantiation
         head, _params, args = generic
-        rendered = ", ".join(_go_type(a) or "struct{}" for a in args)
+        rendered = ", ".join(_go_value_type(a) for a in args)
         return "%s[%s]" % (_v3_ident(head, "type name"), rendered)
     if _V3_MODE and t in _V3_TYPES:
         return _v3_ident(t, "type name")
     # Unknown / user type: pass through as an exported identifier.
     return _camel(t)
+
+
+def _go_value_type(t) -> str:
+    """`_go_type` where Go needs a type: a parameter, a field or a type
+    argument. `Unit`, which renders as nothing in a return, is `struct{}`."""
+    return _go_type(t) or "struct{}"
 
 
 def _go_return(t):
@@ -388,19 +394,19 @@ def _go_return(t):
         return ""
     t = str(t).strip()
     if t.startswith("Opt[") and t.endswith("]"):
-        return "(%s, bool)" % _go_type(t[4:-1])
+        return "(%s, bool)" % _go_value_type(t[4:-1])
     if t.startswith("Result[") and t.endswith("]"):
         # Result[T, E] -> (T, E, bool): the bool is the ok-flag. Ok(v) spreads
         # to `v, zeroE, true`; Err(e) to `zeroT, e, false`. No scenario returns
         # Result, so this branch is corpus-only (byte-identical preserved).
         ok, err = _v3_split_generic(t[7:-1])
-        return "(%s, %s, bool)" % (_go_type(ok), _go_type(err))
+        return "(%s, %s, bool)" % (_go_value_type(ok), _go_value_type(err))
     return _go_type(t)
 
 
 def _go_zero(surface) -> str:
     """A Go zero value for a surface type — used to pad Opt/Result spreads."""
-    gt = _go_type(surface)
+    gt = _go_value_type(surface)
     if gt in ("int", "int32", "int64", "float64"):
         return "0"
     if gt == "string":
@@ -2270,7 +2276,7 @@ def _emit_services(services: dict) -> list[str]:
         out.append("type %s interface {" % _camel(sname))
         for mname, m in sdef.get("methods", {}).items():
             params = ", ".join(
-                "%s %s" % (_safe_local(p["name"]), _go_type(p["type"]))
+                "%s %s" % (_safe_local(p["name"]), _go_value_type(p["type"]))
                 for p in m.get("params", [])
             )
             ret = _go_return(m.get("returns"))
@@ -2365,7 +2371,7 @@ def _emit_provide_impl(comp_name, prov_name, service_name, methods, services,
         # map param names to declared types
         ptypes = {p["name"]: p["type"] for p in params_decl}
         go_params = ", ".join(
-            "%s %s" % (_safe_local(pn), _go_type(ptypes.get(pn, "any")))
+            "%s %s" % (_safe_local(pn), _go_value_type(ptypes.get(pn, "any")))
             for pn in m.get("params", [])
         )
         sig = "func (%s *%s) %s(%s)" % (_METHOD_RECEIVER, struct,
@@ -2515,7 +2521,7 @@ def _emit_go_router_struct(cname, key, service_name, route, services, out):
     for mname, decl in methods.items():
         params_decl = decl.get("params", []) or []
         ret = _go_return(decl.get("returns"))
-        go_params = ", ".join("%s %s" % (_safe_local(p["name"]), _go_type(p["type"]))
+        go_params = ", ".join("%s %s" % (_safe_local(p["name"]), _go_value_type(p["type"]))
                               for p in params_decl)
         sig = "func (r *%s) %s(%s)" % (struct, _camel(mname), go_params)
         if ret:
@@ -6947,32 +6953,37 @@ def _go_v3_type(t, types: dict) -> str:
     fn = _v3_split_fn_type(t)
     if fn is not None:
         params, returns = fn
-        rendered = ", ".join(_go_v3_type(p, types) for p in params)
+        rendered = ", ".join(_go_v3_value_type(p, types) for p in params)
         ret = _go_v3_type(_erase_async(returns), types)
         return f"func({rendered}) {ret}".rstrip()
     if "[" in t and t.endswith("]"):
         head = t[: t.index("[")]
         inner = t[t.index("[") + 1: -1]
         if head == "List":
-            return "[]" + _go_v3_type(inner, types)
+            return "[]" + _go_v3_value_type(inner, types)
         if head == "Opt":
-            return f"RevlOpt[{_go_v3_type(inner, types)}]"
+            return f"RevlOpt[{_go_v3_value_type(inner, types)}]"
         if head == "Result":
             ok, err = _v3_split_generic(inner)
-            return f"RevlResult[{_go_v3_type(ok, types)}, {_go_v3_type(err, types)}]"
+            return f"RevlResult[{_go_v3_value_type(ok, types)}, {_go_v3_value_type(err, types)}]"
         if head == "Map":
             k, v = _v3_split_generic(inner)
-            return f"map[{_go_v3_type(k, types)}]{_go_v3_type(v, types)}"
+            return f"map[{_go_v3_value_type(k, types)}]{_go_v3_value_type(v, types)}"
     generic = _v3_generic_variant(t, types)
     if generic is not None:
         # issue #2471: `Mb[Int]` is the Go instantiation `Mb[int64]`
         head, _params, args = generic
-        rendered = ", ".join(_go_v3_type(a, types) or "struct{}" for a in args)
+        rendered = ", ".join(_go_v3_value_type(a, types) for a in args)
         return f"{_v3_ident(head, 'type name')}[{rendered}]"
     if isinstance(types, dict) and t in types:
         return _v3_ident(t, "type name")
     # Unknown named type: pass through as an identifier.
     return _v3_ident(t, "type name")
+
+
+def _go_v3_value_type(t, types: dict) -> str:
+    """`_go_v3_type` where Go needs a type (see `_go_value_type`)."""
+    return _go_v3_type(t, types) or "struct{}"
 
 
 def _go_v3_reserved_idents(node) -> set[str]:
@@ -8015,7 +8026,7 @@ def _go_v3_construct(ctx: _V3GoCtx, case: str, arg_renders: list, expected,
             inner = _go_v3_infer_type(arg_nodes[0], ctx) or "any"
         else:
             inner = "any"
-        got = _go_v3_type(inner, ctx.types) or "any"
+        got = _go_v3_value_type(inner, ctx.types)
         if case == "None":
             if arg_renders:
                 raise EmitError("`None` takes no arguments")
@@ -8032,8 +8043,8 @@ def _go_v3_construct(ctx: _V3GoCtx, case: str, arg_renders: list, expected,
             ok, err = (got_side, "any") if case == "Ok" else ("any", got_side)
         else:
             ok, err = "any", "any"
-        got_ok = _go_v3_type(ok, ctx.types) or "any"
-        got_err = _go_v3_type(err, ctx.types) or "any"
+        got_ok = _go_v3_value_type(ok, ctx.types)
+        got_err = _go_v3_value_type(err, ctx.types)
         payload = arg_renders[0] if arg_renders else ""
         # item 434 (d): the two-value struct. Ok sets OkV and the flag; Err
         # sets ErrV and leaves the flag false. Both type params stay pinned to
@@ -9744,7 +9755,7 @@ def _emit_v3_go_generic_variant(gname: str, spec: dict, types: dict) -> list[str
         if payload is None:
             out.append(f"type {cstruct}[{decl}] struct{{}}")
         else:
-            out.append(f"type {cstruct}[{decl}] struct {{ Value {_go_v3_type(payload, types)} }}")
+            out.append(f"type {cstruct}[{decl}] struct {{ Value {_go_v3_value_type(payload, types)} }}")
         out.append(f"func ({cstruct}[{use}]) {marker}({use}) {{}}")
     out.append("")
     return out
@@ -9773,7 +9784,7 @@ def _emit_v3_go_types(types: dict) -> list[str]:
                         f"both lower to the exported Go field {gfield!r}; rename "
                         "one so record fields stay distinct on the go tier")
                 seen[gfield] = field
-                out.append(f"\t{gfield} {_go_v3_type(ftype, types)}"
+                out.append(f"\t{gfield} {_go_v3_value_type(ftype, types)}"
                            f" `json:\"{field}\"`")
             out.append("}")
             out.append("")
@@ -9790,7 +9801,7 @@ def _emit_v3_go_types(types: dict) -> list[str]:
                 if payload is None:
                     out.append(f"type {cstruct} struct{{}}")
                 else:
-                    out.append(f"type {cstruct} struct {{ Value {_go_v3_type(payload, types)} }}")
+                    out.append(f"type {cstruct} struct {{ Value {_go_v3_value_type(payload, types)} }}")
                 out.append(f"func ({cstruct}) {marker}() {{}}")
             out.append("")
         else:
@@ -10018,7 +10029,7 @@ def _emit_v3_go_externs(externs: list, ctx: _V3GoCtx,
         # names, so both the signature and the forward list keep that spelling
         # (`_v3_extern_param` refuses a name Go cannot bind, by name).
         params = ", ".join(
-            f"{_v3_extern_param(ext.get('name'), p.get('name'))} {_go_v3_type(p.get('type'), ctx.types)}"
+            f"{_v3_extern_param(ext.get('name'), p.get('name'))} {_go_v3_value_type(p.get('type'), ctx.types)}"
             for p in ext.get("params") or []
         )
         # item 421 F6: an extern whose DECLARED return was `Secret[T]` is the
@@ -10169,7 +10180,7 @@ def _emit_v3_go_functions(functions: list, ctx: _V3GoCtx) -> list[str]:
         ctx.scan_cursors = {}
         ctx.scan_seq = 0
         params = ", ".join(
-            f"{_v3_ident(p.get('name'), 'parameter')} {_go_v3_type(p.get('type'), ctx.types)}"
+            f"{_v3_ident(p.get('name'), 'parameter')} {_go_v3_value_type(p.get('type'), ctx.types)}"
             for p in fn.get("params") or []
         )
         ret = _go_v3_type(fn.get("returns"), ctx.types)
@@ -13600,12 +13611,18 @@ def _emit(ir: dict, package: str = "emitted", package_name: str | None = None,
 #: type cannot hold never reaches a method as something else.
 _GO_BRIDGE_CODEC = """type _revlDecoder[T any] func(json.RawMessage) (T, error)
 
+// A decode error names what the declared type expects, never what arrived.
+func _revlExpected[T any]() error {
+	return fmt.Errorf("expected %s", fmt.Sprintf("%T", (*T)(nil))[1:])
+}
 func _revlDecPlain[T any](raw json.RawMessage) (v T, err error) {
-	err = json.Unmarshal(raw, &v)
+	if json.Unmarshal(raw, &v) != nil {
+		return v, _revlExpected[T]()
+	}
 	switch any(v).(type) {
 	case int, int32, int64, float64, bool, string:
-		if err == nil && string(raw) == "null" {
-			err = fmt.Errorf("null is not a %T", v)
+		if string(raw) == "null" {
+			err = _revlExpected[T]()
 		}
 	}
 	return v, err
@@ -13614,14 +13631,14 @@ func _revlDecPlain[T any](raw json.RawMessage) (v T, err error) {
 func _revlDecList[T any](d _revlDecoder[T]) _revlDecoder[[]T] {
 	return func(raw json.RawMessage) ([]T, error) {
 		var in []json.RawMessage
-		if err := json.Unmarshal(raw, &in); err != nil {
-			return nil, err
+		if json.Unmarshal(raw, &in) != nil {
+			return nil, _revlExpected[[]T]()
 		}
 		out := make([]T, len(in))
 		for i, item := range in {
 			v, err := d(item)
 			if err != nil {
-				return nil, fmt.Errorf("[%d]: %w", i, err)
+				return nil, fmt.Errorf("a list item: %w", err)
 			}
 			out[i] = v
 		}
@@ -13642,8 +13659,8 @@ func _revlEncList[T any](e func(T) any) func([]T) any {
 func _revlDecMap[K comparable, T any](d _revlDecoder[T]) _revlDecoder[map[K]T] {
 	return func(raw json.RawMessage) (map[K]T, error) {
 		var in map[K]json.RawMessage
-		if err := json.Unmarshal(raw, &in); err != nil {
-			return nil, err
+		if json.Unmarshal(raw, &in) != nil {
+			return nil, _revlExpected[map[K]T]()
 		}
 		out := make(map[K]T, len(in))
 		for k, item := range in {
@@ -13691,10 +13708,7 @@ func _revlTag(raw json.RawMessage) (string, json.RawMessage, error) {
 		Kind  *string         `json:"$kind"`
 		Value json.RawMessage `json:"$value"`
 	}
-	if err := json.Unmarshal(raw, &tag); err != nil {
-		return "", nil, err
-	}
-	if tag.Kind == nil {
+	if json.Unmarshal(raw, &tag) != nil || tag.Kind == nil {
 		return "", nil, fmt.Errorf("a variant without its $kind")
 	}
 	return *tag.Kind, tag.Value, nil
@@ -13710,7 +13724,7 @@ func _revlDecTuple[T, E any](raw json.RawMessage, dt _revlDecoder[T], de _revlDe
 	case kind == "Err":
 		e, err = de(value)
 	default:
-		err = fmt.Errorf("%q is not a case of Result", kind)
+		err = fmt.Errorf("the $kind is not a case of Result")
 	}
 	return t, e, ok, err
 }
@@ -13723,6 +13737,15 @@ func _revlEncTuple[T, E any](t T, e E, ok bool, et func(T) any, ee func(E) any) 
 }
 
 func _revlEncPlain[T any](v T) any { return v }
+func _revlDecUnit() _revlDecoder[struct{}] {
+	return func(raw json.RawMessage) (u struct{}, err error) {
+		if len(raw) != 0 && string(raw) != "null" {
+			err = fmt.Errorf("expected Unit")
+		}
+		return u, err
+	}
+}
+func _revlEncUnit() func(struct{}) any { return func(struct{}) any { return nil } }
 
 // _revlArg answers a missing positional argument as JSON null.
 func _revlArg(args []json.RawMessage, i int) json.RawMessage {
@@ -13774,7 +13797,7 @@ func _revlEncOpt[T any](e func(T) any) func(RevlOpt[T]) any {
 
 func _revlEncResult[T, E any](et func(T) any, ee func(E) any) func(RevlResult[T, E]) any {
 	return func(r RevlResult[T, E]) any {
-		t, e, ok := _revlResultParts(r)
+		t, e, ok := _revlResultParts[T, E](r)
 		return _revlEncTuple(t, e, ok, et, ee)
 	}
 }
@@ -13805,12 +13828,12 @@ def _bridge_head(surface) -> tuple[str, list[str]]:
 
 def _bridge_plain(surface, params=(), seen=()) -> bool:
     """Whether `encoding/json` alone reads and writes the canonical wire form of
-    `surface`: nothing in it is an `Opt`, a `Result` or a variant."""
+    `surface`: nothing in it is an `Opt`, a `Result`, a variant or a `Unit`."""
     head, args = _bridge_head(surface)
     if head in ("List", "Map") and args:
         return _bridge_plain(args[-1], params, seen)
     spec = _V3_TYPES.get(head) or {}
-    if head in ("Opt", "Result") or head in params or spec.get("kind") == "variant":
+    if head in ("Opt", "Result", "Unit") or head in params or spec.get("kind") == "variant":
         return False
     return head in seen or all(_bridge_plain(f, params, (*seen, head))
                                for f in (spec.get("fields") or {}).values())
@@ -13829,7 +13852,7 @@ def _bridge_codec(op: str, surface, params=(), value=False) -> str:
         return "_c" + head
     if _bridge_plain(surface, params):
         go = _go_v3_type(surface, _V3_TYPES) if value else _go_type(surface)
-        return "_revl%sPlain[%s]" % (op, go or "struct{}")
+        return "_revl%sPlain[%s]" % (op, go)
     generic = _v3_generic_variant(surface, _V3_TYPES)
     inner = ", ".join(_bridge_codec(op, a, params, value) for a in
                       (generic[2] if generic else args[-1:] if head == "Map" else args))
@@ -13848,7 +13871,7 @@ def _bridge_encode(surface, expr: str) -> str:
 
 def _emit_go_proxy_method(sname, struct, mname, params, ret_revl, out):
     go_params = ", ".join(
-        "%s %s" % (_safe_local(p["name"]), _go_type(p["type"])) for p in params)
+        "%s %s" % (_safe_local(p["name"]), _go_value_type(p["type"])) for p in params)
     out.append(("func (p *%s) %s(%s) %s" % (
         struct, _camel(mname), go_params, _go_return(ret_revl))).rstrip() + " {")
     argvec = ", ".join(_bridge_encode(p["type"], _safe_local(p["name"])) for p in params)
@@ -13867,7 +13890,7 @@ def _emit_go_proxy_method(sname, struct, mname, params, ret_revl, out):
     else:
         out.append("\t_r, _err := %s(_v)" % _bridge_codec("Dec", ret_revl))
         done = ["\treturn _r"] if head != "Opt" else [
-            "\tif _r == nil {", "\t\tvar _zero %s" % _go_type(args[0]),
+            "\tif _r == nil {", "\t\tvar _zero %s" % _go_value_type(args[0]),
             "\t\treturn _zero, false", "\t}", "\treturn *_r, true"]
     failed[1] = '\t\tpanic(fmt.Errorf("the reply of %s.%s: %%w", _err))' % (sname, mname)
     out.extend([*failed, *done, "}", ""])
@@ -13946,8 +13969,8 @@ def _emit_v3_bridge_helpers(types: dict, module: str) -> list[str]:
                 "%s(v.%s)" % (_bridge_codec("Enc", t, value=True), g) for g, _, t in fields))
             dec.append("\tvar in struct {")
             dec.extend('\t\t%s json.RawMessage `json:"%s"`' % (g, f) for g, f, _ in fields)
-            dec.extend(["\t}", "\tif err = json.Unmarshal(raw, &in); err != nil {",
-                        "\t\treturn v, err", "\t}"])
+            dec.extend(["\t}", "\tif json.Unmarshal(raw, &in) != nil {",
+                        "\t\treturn v, _revlExpected[%s]()" % go, "\t}"])
             for g, f, t in fields:
                 dec.append("\tif v.%s, err = %s(in.%s); err != nil {"
                            % (g, _bridge_codec("Dec", t, value=True), g))
@@ -13971,7 +13994,7 @@ def _emit_v3_bridge_helpers(types: dict, module: str) -> list[str]:
                 dec.append("\t\tp, err := %s(value)" % _bridge_codec("Dec", payload, params, True))
                 dec.append("\t\treturn %s{Value: p}, err" % struct)
             enc.extend(["\t}", '\tpanic("revl: unhandled %s case in bridge encode")' % go])
-            dec.extend(["\t}", '\treturn v, fmt.Errorf("%%q is not a case of %s", kind)' % go])
+            dec.extend(["\t}", '\treturn v, fmt.Errorf("the $kind is not a case of %s")' % go])
         out.extend([*enc, *closed, *dec, *closed])
     return out
 
