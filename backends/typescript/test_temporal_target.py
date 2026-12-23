@@ -1092,6 +1092,11 @@ _DETERMINISTIC_BUILTIN_ALLOWLIST = frozenset({
     # check against the REVL_I64_MIN/MAX constants, no clock, randomness or
     # host state.
     "checked_add", "checked_sub", "checked_mul",
+    # The UTF-8 pair (issue #3540, docs/stdlib-2.0.md §Bytes.text). The ts tier
+    # lowers `text` to a TextDecoder decode in replacement mode and `bytes` to
+    # a TextEncoder encode: a fixed function of the input, no clock,
+    # randomness or host state.
+    "text", "bytes",
 })
 
 
