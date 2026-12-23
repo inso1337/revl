@@ -320,7 +320,6 @@ def test_a_council_member_reaching_past_the_component_is_refused():
     assert "near" in text
     assert "shell.exec" in text
 
-
 # --------------------------------------------------------------------------
 # A fallback runs within what the primary has left (issue #1193, coverage)
 # --------------------------------------------------------------------------
@@ -329,7 +328,6 @@ def test_a_council_member_reaching_past_the_component_is_refused():
 # A fallback is the primary's substitute, so it may not run with a larger
 # `calls` budget or a later `time` deadline than the head, and may not drop a
 # ceiling the head declares.
-
 
 def test_a_fallback_with_a_larger_budget_than_the_primary_is_refused():
     src = PORTFOLIO_THAT_CONSULTS % ("model.complete(calls=3)",
@@ -341,7 +339,6 @@ def test_a_fallback_with_a_larger_budget_than_the_primary_is_refused():
     assert "calls" in text
     assert "10" in text and "3" in text      # both values named
 
-
 def test_a_fallback_with_a_later_deadline_than_the_primary_is_refused():
     src = PORTFOLIO_THAT_CONSULTS % ('model.complete(time="2s")',
                                      'model.complete(time="5s")')
@@ -351,7 +348,6 @@ def test_a_fallback_with_a_later_deadline_than_the_primary_is_refused():
     assert "time" in text
     assert "2000" in text and "5000" in text
 
-
 def test_a_fallback_that_drops_the_primarys_budget_is_refused():
     """A missing ceiling is unbounded, hence wider."""
     src = PORTFOLIO_THAT_CONSULTS % ("model.complete(calls=3)",
@@ -359,7 +355,6 @@ def test_a_fallback_that_drops_the_primarys_budget_is_refused():
     err = _refuses(src, "fallback_dropped.rvl")
     assert err.code == CODE
     assert "calls" in str(err)
-
 
 def test_a_fallback_within_the_primarys_budget_is_admitted():
     src = PORTFOLIO_THAT_CONSULTS % ('model.complete(calls=3, time="2s")',

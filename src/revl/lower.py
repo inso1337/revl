@@ -21179,7 +21179,6 @@ def _check_fallback_ceilings(comp: dict, actions: dict, roles: dict,
                     category="capability-attenuation",
                 )
 
-
 def _check_model_attenuation(components: list[dict], services: dict,
                              roles: dict, routes: dict,
                              filename: str,
