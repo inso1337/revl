@@ -121,3 +121,23 @@ def test_a_candidate_holding_the_admission_kernel_is_refused(tmp_path):
                                 INCUMBENT.replace("BODY", ONE) + kernel)
     assert code == 2
     assert stage(report, "admit")["code"] == "FORBIDDEN_GRANT"
+
+def test_evolve_decides_and_leaves_both_compositions_untouched(tmp_path):
+    incumbent = INCUMBENT.replace("BODY", TWO)
+    candidate = INCUMBENT.replace("BODY", ONE)
+    _code, out, report = evolve(tmp_path, incumbent, candidate)
+    assert (tmp_path / "incumbent.rvl").read_text(encoding="utf-8") == incumbent
+    assert (tmp_path / "candidate.rvl").read_text(encoding="utf-8") == candidate
+    assert report["verdict"]["decision"] != "PROMOTE"
+    written = {p.name for p in tmp_path.iterdir()}
+    assert written == {"incumbent.rvl", "candidate.rvl", "out"}
+
+def test_an_unknown_profile_is_refused_before_anything_runs(tmp_path):
+    import pytest  # noqa: PLC0415
+    out = tmp_path / "out"
+    with pytest.raises(SystemExit) as raised:
+        main(["evolve", write(tmp_path / "incumbent.rvl", INCUMBENT.replace("BODY", ONE)),
+              "--candidate", write(tmp_path / "candidate.rvl", INCUMBENT.replace("BODY", ONE)),
+              "--profile", "permissive", "--fault", "trace:1", "--out", str(out)])
+    assert raised.value.code == 2
+    assert not out.exists()
