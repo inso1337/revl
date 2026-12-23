@@ -2826,6 +2826,36 @@ fn coalescable_bracket(step: Any) -> Bool {
   return node_kind(inv) == "match"
 }
 
+// Whether evaluating the node only reads a value the body already holds: a
+// literal, a name, or `a ?? b` over those. Mirrors `_names_a_value`.
+fn names_a_value(node: Any) -> Bool {
+  let kind = node_kind(node)
+  if (kind == "bin" && value_str(value_field(node, "op")) == "??") {
+    return names_a_value(value_field(node, "left")) && names_a_value(value_field(node, "right"))
+  }
+  return kind == "lit" || kind == "name"
+}
+
+// issue #3304: whether a provide-method bracket is `effect m.remove(k) undo
+// m.insert(k, v)` on a literal or named key with a `v` that only names a value,
+// which `Frame.adopt_remove` may withdraw with the frame's `insert` record.
+// Mirrors the reference's `_withdrawable_remove`: the checker already holds a host
+// `remove` to an `insert` on the same handle and key.
+fn withdrawable_remove(step: Any) -> Bool {
+  let acq = value_field(step, "acquire")
+  let inv = value_field(step, "undo")
+  if (node_kind(acq) != "call" || value_str(value_field(acq, "method")) != "remove") { return false }
+  if (node_kind(inv) != "call" || value_str(value_field(inv, "method")) != "insert") { return false }
+  let target = value_field(acq, "target")
+  if (node_kind(target) != "name" || cexpr(value_field(inv, "target")) != cexpr(target)) { return false }
+  let args = value_list(value_field(acq, "args"))
+  let back = value_list(value_field(inv, "args"))
+  if (args.length() != 1 || back.length() != 2) { return false }
+  let key = node_kind(args[0])
+  if (key != "lit" && key != "name") { return false }
+  return node_kind(back[0]) == key && cexpr(back[0]) == cexpr(args[0]) && names_a_value(back[1])
+}
+
 fn method_step(step: Any, indent: Int, provide_name: Str, method_name: Str, comp_name: Str, counter: Int, externs: List[Any]) -> EmitLines {
   let kind = value_str(value_field(step, "step"))
   if (kind == "let" || kind == "assign") {
@@ -2852,9 +2882,12 @@ fn method_step(step: Any, indent: Int, provide_name: Str, method_name: Str, comp
     let c = counter + 1
     let label = `${comp_name}.${provide_name}.${method_name}#${c}`
     // issue #3304: an absolute table inverse may be coalesced with the frame's
-    // older record for the same key, as the reference's `_coalescable_bracket`
-    let adopt = coalescable_bracket(step) ? "adopt_bracket" : "adopt"
-    out = out.push(line(indent, `_revl_frame.${adopt}(_revl_ctx.effect(${fname}, ${py_repr(label)}))`))
+    // older record for the same key, as the reference's `_coalescable_bracket`,
+    // and a `remove` may withdraw both, as its `_withdrawable_remove`
+    let adopt = withdrawable_remove(step)
+      ? `adopt_remove(${cexpr(value_field(value_field(step, "acquire"), "target"))}, `
+      : (coalescable_bracket(step) ? "adopt_bracket(" : "adopt(")
+    out = out.push(line(indent, `_revl_frame.${adopt}_revl_ctx.effect(${fname}, ${py_repr(label)}))`))
     return { lines: out, counter: c }
   }
   if (kind == "let-effect") {

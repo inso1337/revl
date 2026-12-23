@@ -41,7 +41,7 @@ import time
 import types
 import weakref
 from collections import OrderedDict, deque
-from typing import Any, Callable, Optional
+from typing import Any, Callable, NamedTuple, Optional
 
 # The confidentiality choke point (item 256 Slice 3): `confidential.py`, the
 # sibling module this runtime and the recorder both read, so a `Secret[T]` value
@@ -4164,7 +4164,7 @@ class Frame:
         self._ceiling_calls: dict = {}
         self._ceiling_bytes: dict = {}
         self._ceiling_started: dict = {}
-        self._adopted: list = []
+        self._adopted: Any = _Adopted()
         # item 243 (docs/design/243-witnessed-externs.md): the transactional
         # entries this activation registered, in registration order. A witnessed
         # effect is NOT a bracket — its inverse replays on ABORT ONLY and is
@@ -4238,11 +4238,13 @@ class Frame:
         self._open_journal: Any = None
         self._journal: dict = {}
         # issue #3304: the (map, key) slots the open bracket's forward write
-        # journaled (None: no bracket opened since the last adopt), and the
-        # slots whose newest adopted record is an absolute table inverse with
-        # only such records adopted since (`adopt_bracket`)
-        self._bracket_slots: Optional[set] = None
-        self._coalesce: set = set()
+        # journaled, each with what the key was then (`_Write`; None: no
+        # bracket opened since the last adopt), and the slots whose newest
+        # adopted record is an absolute table inverse with only such records
+        # adopted since, each with that record: (effect, its place in
+        # `_adopted`, its `_Write`) (`adopt_bracket`, `adopt_remove`)
+        self._bracket_slots: Optional[dict] = None
+        self._coalesce: dict = {}
         # Phase-2 residue (teardown-contract.md's `compensation-residue`):
         # one record per compensation that raised or was skipped past the
         # budget. Best-effort introspection for this activation; the merged
@@ -4607,7 +4609,7 @@ class Frame:
             self._take_journal()      # a forward that raised left it open
         prev = _JOURNAL.get()
         self._open_journal = prev
-        self._bracket_slots = set()
+        self._bracket_slots = {}
         _JOURNAL.set(prev + (self,))
 
     def _take_journal(self) -> bool:
@@ -4778,16 +4780,71 @@ class Frame:
         per-step list, which may already have run the kept record), a forward
         that journaled more or fewer keys, and anything `adopt` adopted since
         the kept record."""
+        slot, write = self._sole_write()
+        if slot is None:
+            return self.adopt(effect)
+        if slot in self._coalesce:
+            return effect if _release_unrun(effect) else self.adopt(effect)
+        self._coalesce[slot] = (effect, self._adopted.append(effect), write)
+        return effect
+
+    def adopt_remove(self, store: Any, effect: Any) -> Any:
+        """`adopt_bracket` for `effect m.remove(k) undo m.insert(k, v)` on the
+        frame's own host `Map` *store*, with a literal or named key and a `v`
+        that only names a value (issue #3304). Its inverse is absolute too: it
+        sets the one key to one fixed value.
+
+        So it joins the run `adopt_bracket` keeps, and it can end a key's part
+        in it. When the key is absent again and was absent just before the
+        kept record's `insert`, replaying the two would take the key from
+        absent to absent, with only records on other keys between them. Both
+        are released WITHOUT RUNNING, and the frame holds nothing for the key:
+        not the removed value, not a record, and not a journal entry that the
+        `insert` opened. A key that held a value before the `insert` keeps its
+        record, which is what restores that value.
+
+        A `remove` that found the key absent wrote nothing, so there is
+        nothing to undo and its record is released as well. Running it would
+        put a value where there was none.
+
+        Anything `adopt` adopted between the two may read the map when it
+        replays, so it ends the run and both records stay."""
+        slot, write = self._sole_write()
+        if slot is None or not isinstance(store, Map) or slot[0] != id(store):
+            return self.adopt(effect)
+        kept = self._coalesce.get(slot)
+        if kept is None and not write.absent:
+            self._coalesce[slot] = (effect, self._adopted.append(effect), write)
+            return effect
+        if not _release_unrun(effect):
+            return self.adopt(effect)
+        if kept is None:
+            self._forget(store, slot, write)
+            return effect
+        insert, place, write = kept
+        if write.absent and slot[1] not in store.data and _release_unrun(insert):
+            self._adopted.discard(place)
+            del self._coalesce[slot]
+            self._forget(store, slot, write)
+        return effect
+
+    def _sole_write(self) -> tuple:
+        """`(slot, _Write)` of the one key the closing bracket's forward write
+        journaled, or `(None, None)` when its record must be adopted plainly."""
         slots, self._bracket_slots = self._bracket_slots, None
         if slots is None or len(slots) != 1 \
                 or getattr(self.ctx, "_revl_timeline", None) is not None:
-            return self.adopt(effect)
-        (slot,) = slots
-        if slot in self._coalesce and _release_unrun(effect):
-            return effect
-        self._adopted.append(effect)
-        self._coalesce.add(slot)
-        return effect
+            return None, None
+        return next(iter(slots.items()))
+
+    def _forget(self, store: Any, slot: tuple, write: Any) -> None:
+        """Drop the journal entries *write* opened for a key that is absent
+        again and that no record of this frame touches. Entries another write
+        opened stay: a record that is still held is judged against them."""
+        if write.opened:
+            self._journal.pop(slot, None)
+        if write.opened_on_map:
+            store._journaled.pop(slot[1], None)
 
     def acquire(self, label: str, get: Callable[[], Any], undo: Callable[[Any], Any]) -> Any:
         """A ``let-effect`` step inside a provide-method body: run the
@@ -5579,7 +5636,7 @@ class Frame:
         return self._dispose_adopted()
 
     def _dispose_adopted(self) -> Any:
-        adopted, self._adopted = self._adopted, []
+        adopted, self._adopted = self._adopted, _Adopted()
         self._coalesce.clear()
         if not adopted:
             return None
@@ -8644,13 +8701,52 @@ def _journal_note(store: Any, key: Any, verb: str) -> None:
     prior = store.data.get(key, _ABSENT)
     slot = (id(store), key)
     for frame in stack:
-        frame._journal.setdefault(slot, (store, key, prior, verb))
         # issue #3304: the keys an open bracket's forward write touched (an
         # `undo` replaying under the journal has no bracket open)
         if frame._open_journal is not None and frame._bracket_slots is not None:
-            frame._bracket_slots.add(slot)
+            frame._bracket_slots.setdefault(slot, _Write(
+                prior is _ABSENT, slot not in frame._journal,
+                key not in store._journaled and stack == (frame,)))
+        frame._journal.setdefault(slot, (store, key, prior, verb))
     if key not in store._journaled:
         store._journaled[key] = (prior, stack[0], verb)
+
+
+class _Write(NamedTuple):
+    """What one key was when a bracket first wrote it (issue #3304): absent or
+    not, and whether that write opened the key's entry in the frame's journal
+    and, with no other frame's bracket running, in the map's."""
+
+    absent: bool
+    opened: bool
+    opened_on_map: bool
+
+
+class _Adopted:
+    """A frame's adopted records, oldest first. `append` returns the record's
+    place, and `discard` takes it out by place without a search, so a record
+    withdrawn from among many costs what one among few does (issue #3304)."""
+
+    def __init__(self) -> None:
+        self._records: dict = {}
+        self._next = 0
+
+    def append(self, effect: Any) -> int:
+        place, self._next = self._next, self._next + 1
+        self._records[place] = effect
+        return place
+
+    def discard(self, place: int) -> None:
+        self._records.pop(place, None)
+
+    def __len__(self) -> int:
+        return len(self._records)
+
+    def __iter__(self) -> Any:
+        return iter(self._records.values())
+
+    def __reversed__(self) -> Any:
+        return reversed(self._records.values())
 
 
 def _release_unrun(effect: Any) -> bool:

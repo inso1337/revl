@@ -628,6 +628,11 @@ but not seen. Every instance was closed. Representative fixes:
   the outcome tells an exit code from a signal from the bound. Every child is
   its own process group; a timeout or the row's teardown kills the group, and
   a group still alive at teardown is reported as residue. `sh` is unchanged.
+- On python, a component that inserts a key into its own `Map` and later removes
+  it no longer keeps an undo record for each, nor the removed value, until it
+  unloads (part of #3304). Both stay when another kind of method-body effect ran
+  between the two. A `remove` that found no value is no longer undone, so it no
+  longer reports `NotReversed`. Typescript still keeps both records.
 
 ### Live systems
 

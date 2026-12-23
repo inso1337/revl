@@ -196,7 +196,13 @@ store.insert_if_absent(k, v) undo store.remove(k)`, and the undo is
 result-guarded (a `false` CAS registers no inverse). Per tier the test and the
 insert are one atomic step: a lock spanning both on go/rust, ConcurrentHashMap
 `putIfAbsent` on java, run-to-completion of a synchronous op on py/ts. See
-docs/design/397-insert-if-absent.md. The two
+docs/design/397-insert-if-absent.md. A provide method's
+`effect store.insert(k, v)` and `effect store.remove(k)` each register an undo.
+On py, removing a key that was absent before the `insert` lets go of both, so a
+component that files a value and takes it out again does not grow, unless another
+method-body effect that is not such a write runs between the two. On ts both stay
+until the component unloads. See docs/design/teardown-contract.md, "Records a
+frame does not keep". The two
 namespaces stay collision-free **by construction**: every new value-side
 name (`empty`, `set`, `lookup`, `has`) was chosen disjoint from the host
 verb set (`open/close/query/execute/new/get/insert/remove/drop/run`; `run`

@@ -683,6 +683,43 @@ def _coalescable_bracket(step: dict) -> bool:
     return undo.get("kind") == "match"
 
 
+def _names_a_value(node: Any) -> bool:
+    """Whether evaluating *node* only reads a value the body already holds: a
+    literal, a name, or `a ?? b` over those."""
+    if not isinstance(node, dict):
+        return False
+    if node.get("kind") == "bin" and node.get("op") == "??":
+        return _names_a_value(node.get("left")) and _names_a_value(node.get("right"))
+    return node.get("kind") in ("lit", "name")
+
+
+def _withdrawable_remove(step: dict) -> bool:
+    """Whether a provide-method bracket is `effect m.remove(k) undo
+    m.insert(k, v)` on a literal or named key whose `v` only names a value
+    (issue #3304, `Frame.adopt_remove`). The inverse sets the one key to one
+    fixed value, so it may join the frame's run for that key, and not running it
+    skips no code of the author's. The runtime checks that the handle is a host
+    `Map`."""
+    acquire, undo = step.get("acquire") or {}, step.get("undo") or {}
+    target = acquire.get("target") or {}
+    args, back = acquire.get("args") or [], undo.get("args") or []
+    return ((acquire.get("kind"), acquire.get("method")) == ("call", "remove")
+            and (undo.get("kind"), undo.get("method")) == ("call", "insert")
+            and target.get("kind") == "name" and undo.get("target") == target
+            and len(args) == 1 and len(back) == 2 and back[0] == args[0]
+            and args[0].get("kind") in ("lit", "name")
+            and _names_a_value(back[1]))
+
+
+def _adopt_head(step: dict, expr) -> str:
+    """The head of the frame call that adopts a provide-method bracket's effect
+    (issue #3304): an absolute table inverse may be coalesced with the frame's
+    older record for the same key, and a `remove` may withdraw both."""
+    if _withdrawable_remove(step):
+        return f"adopt_remove({expr(step['acquire']['target'])}, "
+    return "adopt_bracket(" if _coalescable_bracket(step) else "adopt("
+
+
 def _inverse_lambda(step: dict, slot: str, params: str = "") -> str:
     """`lambda …:`'s header for a derived inverse, with its by-value pins."""
     pins = _pins(step, slot)
@@ -4643,10 +4680,8 @@ class _ComponentEmitter:
                 out.add(indent + 1,
                         f"yield _revl_frame._guard({_inverse_lambda(step, 'undo')}: "
                         f"{self._inverse_expr(step.get('undo'), where)})")
-                # issue #3304: an absolute table inverse may be coalesced with
-                # the frame's older record for the same key
-                adopt = "adopt_bracket" if _coalescable_bracket(step) else "adopt"
-                out.add(indent, f"_revl_frame.{adopt}(_revl_ctx.effect({fn}, {self._label(label)!r}))")
+                adopt = _adopt_head(step, lambda node: self._expr(node, where))
+                out.add(indent, f"_revl_frame.{adopt}_revl_ctx.effect({fn}, {self._label(label)!r}))")
         elif kind == "let-effect":
             wit = self._witnessed_extern(step.get("acquire"))
             if wit is not None:

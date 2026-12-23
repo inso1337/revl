@@ -520,6 +520,38 @@ journal observes host Maps only; a service's own host state is observed when
 the service's provider writes a host Map, and otherwise stays the author's
 word.
 
+### Records a frame does not keep (issue #3304, python)
+
+A provide method's bracket on the component's own host `Map` leaves one record
+on the frame. The python tier lets go of three kinds without running them. In
+each, running them would leave every key as it is without them:
+
+- **A later write to a key the frame already holds a record for.** Inverses
+  replay last in, first out, so the older record has the last word on the key.
+- **An `insert` and the `remove` that takes the key out again**, when the key was
+  absent just before that `insert`. The two would take the key from absent to
+  absent. Neither a record, a journal entry nor the removed value is kept.
+- **A `remove` that found the key absent.** It wrote nothing. Running its `undo`
+  would put a value where there was none, which was reported as `NotReversed`
+  when nothing older reset the key.
+
+This applies only to records whose `undo` sets one key to one fixed value: an
+`insert` undone by `remove` or by the `match prev` restore, and a `remove`
+undone by `insert(k, v)`, where the key is a literal or a name and `v` is a
+literal, a name, or `a ?? b` over those. Any other method-body effect adopted
+between two such records may read the map when it replays. It has to find what it
+registered against, so nothing older than it is let go, and both records stay.
+A key that held a value before the `insert` keeps the record that restores it.
+Nothing is let go while a timeline is recorded, because stepping back replays
+every step.
+
+A key written without a bracket after such an `insert` and `remove` keeps that
+value through the frame's undos, as it would had the two never run. Under an
+E-Stop a released record is not listed as owed.
+
+The typescript tier keeps every record: one per `insert` and one per `remove`,
+until the component unloads.
+
 ## The merged residue schema (246 freezes this)
 
 One schema, one channel. 243 rule 6 (restore-residue feeds 246's prompt) and
