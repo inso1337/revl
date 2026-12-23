@@ -22,7 +22,6 @@ Checked here:
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import subprocess
 import sys
@@ -382,16 +381,14 @@ def test_the_other_tiers_refuse_by_name(tier):
 
 
 def _py_runtime():
-    spec = importlib.util.spec_from_file_location(
-        "revl_py_runtime_3611", ROOT / "backends" / "python" / "runtime.py")
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
+    from _load_by_path import load_by_path
+
     sys.path.insert(0, str(ROOT / "backends" / "python"))
     try:
-        spec.loader.exec_module(module)
+        return load_by_path("revl_py_runtime_3611",
+                            ROOT / "backends" / "python" / "runtime.py")
     finally:
         sys.path.remove(str(ROOT / "backends" / "python"))
-    return module
 
 
 AGREEMENT = [
