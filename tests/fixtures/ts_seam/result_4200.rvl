@@ -1,0 +1,23 @@
+// A Result as an argument (issue #4200).
+//=py,ts,rust ops.ok(3) => 3
+//=py,ts,rust ops.oknullary(3) => -2
+//=py,ts,rust ops.err(3) => -5
+type Acc = Pro(Int) | Sta
+fn num(a: Acc) -> Int { return match a { Pro(v) => v, Sta => 0 - 2 } }
+fn resnum(r: Result[Acc, Str]) -> Int { return match r { Ok(a) => num(a), Err(e) => 0 - 5 } }
+service S { fn res(r: Result[Acc, Str]) -> Int }
+component P provides s: S {
+  provide s { fn res(r) { return resnum(r) } }
+}
+service Ops {
+  fn ok(k: Int) -> Int
+  fn oknullary(k: Int) -> Int
+  fn err(k: Int) -> Int
+}
+component C requires s: S provides ops: Ops {
+  provide ops {
+    fn ok(k) { return s.res(Ok(Pro(k))) }
+    fn oknullary(k) { return s.res(Ok(Sta)) }
+    fn err(k) { return s.res(Err("refused")) }
+  }
+}

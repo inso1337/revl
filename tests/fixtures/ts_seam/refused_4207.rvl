@@ -1,0 +1,73 @@
+// What does not cross is refused by a text that names the parameter, the declared
+// names on the way and the expected type, and holds none of the data (`odd`), in
+// both directions (issue #4207). The externs give values their types do not admit.
+//=py,ts ops.arg_raw(3) => ERROR argument 1 of s.arg_raw (`data`): Bytes has no wire form
+//=py,ts ops.reply_raw(3) => ERROR the reply of s.reply_raw: raw: Bytes has no wire form
+//=py,ts ops.arg_secret(3) => ERROR argument 0 of s.arg_secret (`token`): expected Acc
+//=py,ts ops.arg_field(3) => ERROR argument 0 of s.arg_field (`h`): acc: expected Acc
+//=py,ts ops.arg_item(3) => ERROR argument 0 of s.arg_item (`xs`): a list item: expected Acc
+//=py,ts ops.arg_entry(3) => ERROR argument 0 of s.arg_entry (`m`): a map value: expected Acc
+//=py,ts ops.arg_case(3) => ERROR argument 0 of s.arg_case (`r`): Ok: expected Acc
+//=py,ts ops.reply_secret(3) => ERROR the reply of s.reply_secret: expected Acc
+//=py,ts ops.reply_field(3) => ERROR the reply of s.reply_field: acc: expected Acc
+// `Unit` does cross, alone and inside a Result:
+//=py,ts ops.unit(3) => 3
+type Acc = Pro(Int) | Sta
+type Held = { acc: Acc }
+type File = { raw: Bytes }
+extern pure fn odd() -> Acc = @py { return "odd secret" } = @ts { return "odd secret" as any }
+extern pure fn nothing(k: Int) -> Unit = @py { return None } = @ts { return undefined }
+fn unit_num(r: Result[Unit, Str]) -> Int { return match r { Ok(u) => 3, Err(e) => 0 } }
+fn entry(a: Acc) -> Map[Str, Acc] { return Map.empty().set("odd key", a) }
+service S {
+  fn arg_raw(k: Int, data: Bytes) -> Int
+  fn reply_raw(k: Int) -> File
+  fn arg_secret(token: Secret[Acc]) -> Int
+  fn arg_field(h: Secret[Held]) -> Int
+  fn arg_item(xs: Secret[List[Acc]]) -> Int
+  fn arg_entry(m: Secret[Map[Str, Acc]]) -> Int
+  fn arg_case(r: Secret[Result[Acc, Str]]) -> Int
+  fn reply_secret(k: Int) -> Secret[Acc]
+  fn reply_field(k: Int) -> Secret[Held]
+  fn unit(u: Unit, r: Result[Unit, Str]) -> Int
+}
+component P provides s: S {
+  provide s {
+    fn arg_raw(k, data) { return k }
+    fn reply_raw(k) { return { raw: "odd bytes".bytes() } }
+    fn arg_secret(token) { return 1 }
+    fn arg_field(h) { return 1 }
+    fn arg_item(xs) { return 1 }
+    fn arg_entry(m) { return 1 }
+    fn arg_case(r) { return 1 }
+    fn reply_secret(k) { return odd() }
+    fn reply_field(k) { return { acc: odd() } }
+    fn unit(u, r) { return unit_num(r) }
+  }
+}
+service Ops {
+  fn arg_raw(k: Int) -> Int
+  fn reply_raw(k: Int) -> Int
+  fn arg_secret(k: Int) -> Int
+  fn arg_field(k: Int) -> Int
+  fn arg_item(k: Int) -> Int
+  fn arg_entry(k: Int) -> Int
+  fn arg_case(k: Int) -> Int
+  fn reply_secret(k: Int) -> Int
+  fn reply_field(k: Int) -> Int
+  fn unit(k: Int) -> Int
+}
+component C requires s: S provides ops: Ops {
+  provide ops {
+    fn arg_raw(k) { return s.arg_raw(k, "odd bytes".bytes()) }
+    fn reply_raw(k) { let got = s.reply_raw(k) return k }
+    fn arg_secret(k) { return s.arg_secret(odd()) }
+    fn arg_field(k) { return s.arg_field({ acc: odd() }) }
+    fn arg_item(k) { return s.arg_item([odd()]) }
+    fn arg_entry(k) { return s.arg_entry(entry(odd())) }
+    fn arg_case(k) { return s.arg_case(Ok(odd())) }
+    fn reply_secret(k) { let got = s.reply_secret(k) return k }
+    fn reply_field(k) { let got = s.reply_field(k) return k }
+    fn unit(k) { return s.unit(nothing(k), Ok(nothing(k))) }
+  }
+}

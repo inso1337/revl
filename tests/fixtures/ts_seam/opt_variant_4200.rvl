@@ -1,0 +1,36 @@
+// An Opt of a variant as an argument, alone and in a record field (issue #4200).
+//=py,ts,rust ops.some(3) => 3
+//=py,ts,rust ops.nullary(3) => -2
+//=py,ts,rust ops.none(3) => -4
+//=py,ts,rust ops.fieldsome(3) => 3
+//=py,ts,rust ops.fieldnone(3) => -4
+type Acc = Pro(Int) | Sta
+type Maybe = { acc: Opt[Acc] }
+fn num(a: Acc) -> Int { return match a { Pro(v) => v, Sta => 0 - 2 } }
+fn optnum(o: Opt[Acc]) -> Int { return match o { Some(a) => num(a), None => 0 - 4 } }
+service S {
+  fn opted(o: Opt[Acc]) -> Int
+  fn maybe(m: Maybe) -> Int
+}
+component P provides s: S {
+  provide s {
+    fn opted(o) { return optnum(o) }
+    fn maybe(m) { return optnum(m.acc) }
+  }
+}
+service Ops {
+  fn some(k: Int) -> Int
+  fn nullary(k: Int) -> Int
+  fn none(k: Int) -> Int
+  fn fieldsome(k: Int) -> Int
+  fn fieldnone(k: Int) -> Int
+}
+component C requires s: S provides ops: Ops {
+  provide ops {
+    fn some(k) { return s.opted(Some(Pro(k))) }
+    fn nullary(k) { return s.opted(Some(Sta)) }
+    fn none(k) { return s.opted(None) }
+    fn fieldsome(k) { return s.maybe({ acc: Some(Pro(k)) }) }
+    fn fieldnone(k) { return s.maybe({ acc: None }) }
+  }
+}

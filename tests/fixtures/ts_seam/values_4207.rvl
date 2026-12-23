@@ -1,0 +1,437 @@
+// Every type a seam carries, as an argument and as a reply, with ts on either
+// side (issues #4207, #4208). Run by tests/test_ts_seam_variant_args_4200.py.
+// `mk_x` builds a value and `show_x` prints it on the other side; a `//=` line is
+// a probe of C and its answer, the same for every pair of tiers. A row that names
+// tiers runs where both processes are on one of them: a rust process has no wire
+// form for a Float that is not finite.
+//=py,ts,rust ops.arg_int(3) => 9007199254740993
+//=py,ts,rust ops.reply_int(3) => 9007199254740993
+//=py,ts,rust ops.arg_intmin(3) => -9223372036854775808
+//=py,ts,rust ops.reply_intmin(3) => -9223372036854775808
+//=py,ts ops.arg_nan(3) => nan
+//=py,ts ops.reply_nan(3) => nan
+//=py,ts ops.arg_inf(3) => inf
+//=py,ts ops.reply_inf(3) => inf
+//=py,ts ops.arg_neginf(3) => -inf
+//=py,ts ops.reply_neginf(3) => -inf
+//=py,ts,rust ops.arg_negzero(3) => -0
+//=py,ts,rust ops.reply_negzero(3) => -0
+//=py,ts,rust ops.arg_float(3) => 1.5
+//=py,ts,rust ops.reply_float(3) => 1.5
+//=py,ts,rust ops.arg_whole(3) => 3
+//=py,ts,rust ops.reply_whole(3) => 3
+//=py,ts,rust ops.arg_bool(3) => yes
+//=py,ts,rust ops.reply_bool(3) => yes
+//=py,ts,rust ops.arg_str(3) => same
+//=py,ts,rust ops.reply_str(3) => same
+//=py,ts ops.arg_floats(3) => nan1.5-0-inf
+//=py,ts ops.reply_floats(3) => nan1.5-0-inf
+//=py,ts,rust ops.arg_lists(3) => 0b
+//=py,ts,rust ops.reply_lists(3) => 0b
+//=py,ts,rust ops.arg_map(3) => 3345
+//=py,ts,rust ops.reply_map(3) => 3345
+//=py,ts,rust ops.arg_emptymap(3) => 0
+//=py,ts,rust ops.reply_emptymap(3) => 0
+//=py,ts ops.arg_mapfloat(3) => nan
+//=py,ts ops.reply_mapfloat(3) => nan
+//=py,ts,rust ops.arg_mapmap(3) => 3
+//=py,ts,rust ops.reply_mapmap(3) => 3
+//=py,ts,rust ops.arg_some(3) => some3
+//=py,ts,rust ops.reply_some(3) => some3
+//=py,ts,rust ops.arg_none(3) => none
+//=py,ts,rust ops.reply_none(3) => none
+//=py,ts,rust ops.arg_ok(3) => ok3
+//=py,ts,rust ops.reply_ok(3) => ok3
+//=py,ts,rust ops.arg_err(3) => errno
+//=py,ts,rust ops.reply_err(3) => errno
+//=py,ts,rust ops.arg_payload(3) => pro3
+//=py,ts,rust ops.reply_payload(3) => pro3
+//=py,ts,rust ops.arg_nullary(3) => sta
+//=py,ts,rust ops.reply_nullary(3) => sta
+//=py,ts ops.arg_record(3) => some3nanpro33
+//=py,ts ops.reply_record(3) => some3nanpro33
+//=py,ts,rust ops.arg_tag(3) => Pro3
+//=py,ts,rust ops.reply_tag(3) => Pro3
+//=py,ts,rust ops.arg_taglist(3) => Pro3
+//=py,ts,rust ops.reply_taglist(3) => Pro3
+//=py,ts,rust ops.arg_tagfield(3) => Sta3sta
+//=py,ts,rust ops.reply_tagfield(3) => Sta3sta
+//=py,ts,rust ops.arg_tagopt(3) => Pro3
+//=py,ts,rust ops.reply_tagopt(3) => Pro3
+//=py,ts,rust ops.arg_tagresult(3) => Ok3
+//=py,ts,rust ops.reply_tagresult(3) => Ok3
+//=py,ts,rust ops.arg_tagmap(3) => Pro3
+//=py,ts,rust ops.reply_tagmap(3) => Pro3
+//=py,ts,rust ops.arg_tagcase(3) => Pro3
+//=py,ts,rust ops.reply_tagcase(3) => Pro3
+//=py,ts,rust ops.arg_deepmap(3) => pro3sta
+//=py,ts,rust ops.reply_deepmap(3) => pro3sta
+//=py,ts,rust ops.arg_generic(3) => Pro3
+//=py,ts,rust ops.reply_generic(3) => Pro3
+type Acc = Pro(Int) | Sta
+type Tag = { kind: Str, value: Int }
+type Held = { tag: Tag, acc: Acc }
+type Rec = { n: Opt[Int], f: Float, acc: Acc, m: Map[Str, Int] }
+type Deep = Wrap(Tag) | Many(Map[Str, List[Acc]])
+type Box[T] = Full(T) | Void
+
+fn flt(which: Int) -> Float {
+  let zero = 0.0
+  let big = 1.0e308 * 10.0
+  if (which == 0) { return zero / zero }
+  if (which == 1) { return big }
+  if (which == 2) { return 0.0 - big }
+  return zero * (0.0 - 1.0)
+}
+fn ftext(x: Float) -> Str {
+  if (x != x) { return "nan" }
+  if (x > 1.0e308) { return "inf" }
+  if (x < 0.0 - 1.0e308) { return "-inf" }
+  if (x == 0.0) { if (1.0 / x < 0.0) { return "-0" } else { return "0" } }
+  return `${x}`
+}
+fn odd(k: Int) -> Str { return "é😀\"\\ NaN -Infinity \n$kind" }
+fn btext(b: Bool) -> Str { if (b) { return "yes" } else { return "no" } }
+fn ints(k: Int) -> Map[Str, Int] {
+  let empty: Map[Str, Int] = Map.empty()
+  return empty.set("a", k)
+}
+fn get(m: Map[Str, Int], key: Str) -> Str { return otext(m.lookup(key)).slice(4, 99) }
+fn otext(o: Opt[Int]) -> Str { return match o { Some(n) => "some" + n.to_str(), None => "none" } }
+fn rtext(r: Result[Int, Str]) -> Str { return match r { Ok(n) => "ok" + n.to_str(), Err(e) => "err" + e } }
+fn atext(a: Acc) -> Str { return match a { Pro(n) => "pro" + n.to_str(), Sta => "sta" } }
+fn ttext(t: Tag) -> Str { return t.kind + t.value.to_str() }
+fn dtext(d: Deep) -> Str { return match d { Wrap(t) => ttext(t), Many(m) => atext(m["a"][0]) + atext(m["a"][1]) } }
+
+fn mk_int(k: Int) -> Int { return k + 9007199254740990 }
+fn show_int(v: Int) -> Str { return v.to_str() }
+fn mk_intmin(k: Int) -> Int { return 0 - 9223372036854775807 - 1 }
+fn show_intmin(v: Int) -> Str { return v.to_str() }
+fn mk_nan(k: Int) -> Float { return flt(0) }
+fn show_nan(v: Float) -> Str { return ftext(v) }
+fn mk_inf(k: Int) -> Float { return flt(1) }
+fn show_inf(v: Float) -> Str { return ftext(v) }
+fn mk_neginf(k: Int) -> Float { return flt(2) }
+fn show_neginf(v: Float) -> Str { return ftext(v) }
+fn mk_negzero(k: Int) -> Float { return flt(3) }
+fn show_negzero(v: Float) -> Str { return ftext(v) }
+fn mk_float(k: Int) -> Float { return 1.5 }
+fn show_float(v: Float) -> Str { return ftext(v) }
+fn mk_whole(k: Int) -> Float { return 3.0 }
+fn show_whole(v: Float) -> Str { return ftext(v) }
+fn mk_bool(k: Int) -> Bool { return k == 3 }
+fn show_bool(v: Bool) -> Str { return btext(v) }
+fn mk_str(k: Int) -> Str { return odd(k) }
+fn show_str(v: Str) -> Str { if (v == odd(3)) { return "same" } else { return "lost" } }
+fn mk_floats(k: Int) -> List[Float] { return [flt(0), 1.5, flt(3), flt(2)] }
+fn show_floats(v: List[Float]) -> Str { return ftext(v[0]) + ftext(v[1]) + ftext(v[2]) + ftext(v[3]) }
+fn mk_lists(k: Int) -> List[List[Str]] { return [[], ["a", "b"]] }
+fn show_lists(v: List[List[Str]]) -> Str { return v[0].length().to_str() + v[1][1] }
+fn mk_map(k: Int) -> Map[Str, Int] { return ints(k).set("10", 4).set("__proto__", 5) }
+fn show_map(v: Map[Str, Int]) -> Str { return v.size().to_str() + get(v, "a") + get(v, "10") + get(v, "__proto__") }
+fn mk_emptymap(k: Int) -> Map[Str, Int] { return Map.empty() }
+fn show_emptymap(v: Map[Str, Int]) -> Str { return v.size().to_str() }
+fn mk_mapfloat(k: Int) -> Map[Str, Float] { return Map.empty().set("a", flt(0)) }
+fn show_mapfloat(v: Map[Str, Float]) -> Str { return ftext(v["a"]) }
+fn mk_mapmap(k: Int) -> Map[Str, Map[Str, Int]] { return Map.empty().set("m", ints(k)) }
+fn show_mapmap(v: Map[Str, Map[Str, Int]]) -> Str { return get(v["m"], "a") }
+fn mk_some(k: Int) -> Opt[Int] { return Some(k) }
+fn show_some(v: Opt[Int]) -> Str { return otext(v) }
+fn mk_none(k: Int) -> Opt[Int] { return None }
+fn show_none(v: Opt[Int]) -> Str { return otext(v) }
+fn mk_ok(k: Int) -> Result[Int, Str] { return Ok(k) }
+fn show_ok(v: Result[Int, Str]) -> Str { return rtext(v) }
+fn mk_err(k: Int) -> Result[Int, Str] { return Err("no") }
+fn show_err(v: Result[Int, Str]) -> Str { return rtext(v) }
+fn mk_payload(k: Int) -> Acc { return Pro(k) }
+fn show_payload(v: Acc) -> Str { return atext(v) }
+fn mk_nullary(k: Int) -> Acc { return Sta }
+fn show_nullary(v: Acc) -> Str { return atext(v) }
+fn mk_record(k: Int) -> Rec { return { n: Some(k), f: flt(0), acc: Pro(k), m: ints(k) } }
+fn show_record(v: Rec) -> Str { return otext(v.n) + ftext(v.f) + atext(v.acc) + get(v.m, "a") }
+fn mk_tag(k: Int) -> Tag { return { kind: "Pro", value: k } }
+fn show_tag(v: Tag) -> Str { return ttext(v) }
+fn mk_taglist(k: Int) -> List[Tag] { return [{ kind: "Pro", value: k }] }
+fn show_taglist(v: List[Tag]) -> Str { return ttext(v[0]) }
+fn mk_tagfield(k: Int) -> Held { return { tag: { kind: "Sta", value: k }, acc: Sta } }
+fn show_tagfield(v: Held) -> Str { return ttext(v.tag) + atext(v.acc) }
+fn mk_tagopt(k: Int) -> Opt[Tag] { return Some({ kind: "Pro", value: k }) }
+fn show_tagopt(v: Opt[Tag]) -> Str { return match v { Some(t) => ttext(t), None => "none" } }
+fn mk_tagresult(k: Int) -> Result[Tag, Tag] { return Err({ kind: "Ok", value: k }) }
+fn show_tagresult(v: Result[Tag, Tag]) -> Str { return match v { Ok(t) => "ok", Err(t) => ttext(t) } }
+fn mk_tagmap(k: Int) -> Map[Str, Tag] { return Map.empty().set("a", { kind: "Pro", value: k }) }
+fn show_tagmap(v: Map[Str, Tag]) -> Str { return ttext(v["a"]) }
+fn mk_tagcase(k: Int) -> Deep { return Wrap({ kind: "Pro", value: k }) }
+fn show_tagcase(v: Deep) -> Str { return dtext(v) }
+fn mk_deepmap(k: Int) -> Deep { return Many(Map.empty().set("a", [Pro(k), Sta])) }
+fn show_deepmap(v: Deep) -> Str { return dtext(v) }
+fn mk_generic(k: Int) -> Box[Tag] { return Full({ kind: "Pro", value: k }) }
+fn show_generic(v: Box[Tag]) -> Str { return match v { Full(t) => ttext(t), Void => "void" } }
+service S {
+  fn arg_int(v: Int) -> Str
+  fn reply_int(k: Int) -> Int
+  fn arg_intmin(v: Int) -> Str
+  fn reply_intmin(k: Int) -> Int
+  fn arg_nan(v: Float) -> Str
+  fn reply_nan(k: Int) -> Float
+  fn arg_inf(v: Float) -> Str
+  fn reply_inf(k: Int) -> Float
+  fn arg_neginf(v: Float) -> Str
+  fn reply_neginf(k: Int) -> Float
+  fn arg_negzero(v: Float) -> Str
+  fn reply_negzero(k: Int) -> Float
+  fn arg_float(v: Float) -> Str
+  fn reply_float(k: Int) -> Float
+  fn arg_whole(v: Float) -> Str
+  fn reply_whole(k: Int) -> Float
+  fn arg_bool(v: Bool) -> Str
+  fn reply_bool(k: Int) -> Bool
+  fn arg_str(v: Str) -> Str
+  fn reply_str(k: Int) -> Str
+  fn arg_floats(v: List[Float]) -> Str
+  fn reply_floats(k: Int) -> List[Float]
+  fn arg_lists(v: List[List[Str]]) -> Str
+  fn reply_lists(k: Int) -> List[List[Str]]
+  fn arg_map(v: Map[Str, Int]) -> Str
+  fn reply_map(k: Int) -> Map[Str, Int]
+  fn arg_emptymap(v: Map[Str, Int]) -> Str
+  fn reply_emptymap(k: Int) -> Map[Str, Int]
+  fn arg_mapfloat(v: Map[Str, Float]) -> Str
+  fn reply_mapfloat(k: Int) -> Map[Str, Float]
+  fn arg_mapmap(v: Map[Str, Map[Str, Int]]) -> Str
+  fn reply_mapmap(k: Int) -> Map[Str, Map[Str, Int]]
+  fn arg_some(v: Opt[Int]) -> Str
+  fn reply_some(k: Int) -> Opt[Int]
+  fn arg_none(v: Opt[Int]) -> Str
+  fn reply_none(k: Int) -> Opt[Int]
+  fn arg_ok(v: Result[Int, Str]) -> Str
+  fn reply_ok(k: Int) -> Result[Int, Str]
+  fn arg_err(v: Result[Int, Str]) -> Str
+  fn reply_err(k: Int) -> Result[Int, Str]
+  fn arg_payload(v: Acc) -> Str
+  fn reply_payload(k: Int) -> Acc
+  fn arg_nullary(v: Acc) -> Str
+  fn reply_nullary(k: Int) -> Acc
+  fn arg_record(v: Rec) -> Str
+  fn reply_record(k: Int) -> Rec
+  fn arg_tag(v: Tag) -> Str
+  fn reply_tag(k: Int) -> Tag
+  fn arg_taglist(v: List[Tag]) -> Str
+  fn reply_taglist(k: Int) -> List[Tag]
+  fn arg_tagfield(v: Held) -> Str
+  fn reply_tagfield(k: Int) -> Held
+  fn arg_tagopt(v: Opt[Tag]) -> Str
+  fn reply_tagopt(k: Int) -> Opt[Tag]
+  fn arg_tagresult(v: Result[Tag, Tag]) -> Str
+  fn reply_tagresult(k: Int) -> Result[Tag, Tag]
+  fn arg_tagmap(v: Map[Str, Tag]) -> Str
+  fn reply_tagmap(k: Int) -> Map[Str, Tag]
+  fn arg_tagcase(v: Deep) -> Str
+  fn reply_tagcase(k: Int) -> Deep
+  fn arg_deepmap(v: Deep) -> Str
+  fn reply_deepmap(k: Int) -> Deep
+  fn arg_generic(v: Box[Tag]) -> Str
+  fn reply_generic(k: Int) -> Box[Tag]
+}
+service Ops {
+  fn arg_int(k: Int) -> Str
+  fn reply_int(k: Int) -> Str
+  fn arg_intmin(k: Int) -> Str
+  fn reply_intmin(k: Int) -> Str
+  fn arg_nan(k: Int) -> Str
+  fn reply_nan(k: Int) -> Str
+  fn arg_inf(k: Int) -> Str
+  fn reply_inf(k: Int) -> Str
+  fn arg_neginf(k: Int) -> Str
+  fn reply_neginf(k: Int) -> Str
+  fn arg_negzero(k: Int) -> Str
+  fn reply_negzero(k: Int) -> Str
+  fn arg_float(k: Int) -> Str
+  fn reply_float(k: Int) -> Str
+  fn arg_whole(k: Int) -> Str
+  fn reply_whole(k: Int) -> Str
+  fn arg_bool(k: Int) -> Str
+  fn reply_bool(k: Int) -> Str
+  fn arg_str(k: Int) -> Str
+  fn reply_str(k: Int) -> Str
+  fn arg_floats(k: Int) -> Str
+  fn reply_floats(k: Int) -> Str
+  fn arg_lists(k: Int) -> Str
+  fn reply_lists(k: Int) -> Str
+  fn arg_map(k: Int) -> Str
+  fn reply_map(k: Int) -> Str
+  fn arg_emptymap(k: Int) -> Str
+  fn reply_emptymap(k: Int) -> Str
+  fn arg_mapfloat(k: Int) -> Str
+  fn reply_mapfloat(k: Int) -> Str
+  fn arg_mapmap(k: Int) -> Str
+  fn reply_mapmap(k: Int) -> Str
+  fn arg_some(k: Int) -> Str
+  fn reply_some(k: Int) -> Str
+  fn arg_none(k: Int) -> Str
+  fn reply_none(k: Int) -> Str
+  fn arg_ok(k: Int) -> Str
+  fn reply_ok(k: Int) -> Str
+  fn arg_err(k: Int) -> Str
+  fn reply_err(k: Int) -> Str
+  fn arg_payload(k: Int) -> Str
+  fn reply_payload(k: Int) -> Str
+  fn arg_nullary(k: Int) -> Str
+  fn reply_nullary(k: Int) -> Str
+  fn arg_record(k: Int) -> Str
+  fn reply_record(k: Int) -> Str
+  fn arg_tag(k: Int) -> Str
+  fn reply_tag(k: Int) -> Str
+  fn arg_taglist(k: Int) -> Str
+  fn reply_taglist(k: Int) -> Str
+  fn arg_tagfield(k: Int) -> Str
+  fn reply_tagfield(k: Int) -> Str
+  fn arg_tagopt(k: Int) -> Str
+  fn reply_tagopt(k: Int) -> Str
+  fn arg_tagresult(k: Int) -> Str
+  fn reply_tagresult(k: Int) -> Str
+  fn arg_tagmap(k: Int) -> Str
+  fn reply_tagmap(k: Int) -> Str
+  fn arg_tagcase(k: Int) -> Str
+  fn reply_tagcase(k: Int) -> Str
+  fn arg_deepmap(k: Int) -> Str
+  fn reply_deepmap(k: Int) -> Str
+  fn arg_generic(k: Int) -> Str
+  fn reply_generic(k: Int) -> Str
+}
+component P provides s: S {
+  provide s {
+    fn arg_int(v) { return show_int(v) }
+    fn reply_int(k) { return mk_int(k) }
+    fn arg_intmin(v) { return show_intmin(v) }
+    fn reply_intmin(k) { return mk_intmin(k) }
+    fn arg_nan(v) { return show_nan(v) }
+    fn reply_nan(k) { return mk_nan(k) }
+    fn arg_inf(v) { return show_inf(v) }
+    fn reply_inf(k) { return mk_inf(k) }
+    fn arg_neginf(v) { return show_neginf(v) }
+    fn reply_neginf(k) { return mk_neginf(k) }
+    fn arg_negzero(v) { return show_negzero(v) }
+    fn reply_negzero(k) { return mk_negzero(k) }
+    fn arg_float(v) { return show_float(v) }
+    fn reply_float(k) { return mk_float(k) }
+    fn arg_whole(v) { return show_whole(v) }
+    fn reply_whole(k) { return mk_whole(k) }
+    fn arg_bool(v) { return show_bool(v) }
+    fn reply_bool(k) { return mk_bool(k) }
+    fn arg_str(v) { return show_str(v) }
+    fn reply_str(k) { return mk_str(k) }
+    fn arg_floats(v) { return show_floats(v) }
+    fn reply_floats(k) { return mk_floats(k) }
+    fn arg_lists(v) { return show_lists(v) }
+    fn reply_lists(k) { return mk_lists(k) }
+    fn arg_map(v) { return show_map(v) }
+    fn reply_map(k) { return mk_map(k) }
+    fn arg_emptymap(v) { return show_emptymap(v) }
+    fn reply_emptymap(k) { return mk_emptymap(k) }
+    fn arg_mapfloat(v) { return show_mapfloat(v) }
+    fn reply_mapfloat(k) { return mk_mapfloat(k) }
+    fn arg_mapmap(v) { return show_mapmap(v) }
+    fn reply_mapmap(k) { return mk_mapmap(k) }
+    fn arg_some(v) { return show_some(v) }
+    fn reply_some(k) { return mk_some(k) }
+    fn arg_none(v) { return show_none(v) }
+    fn reply_none(k) { return mk_none(k) }
+    fn arg_ok(v) { return show_ok(v) }
+    fn reply_ok(k) { return mk_ok(k) }
+    fn arg_err(v) { return show_err(v) }
+    fn reply_err(k) { return mk_err(k) }
+    fn arg_payload(v) { return show_payload(v) }
+    fn reply_payload(k) { return mk_payload(k) }
+    fn arg_nullary(v) { return show_nullary(v) }
+    fn reply_nullary(k) { return mk_nullary(k) }
+    fn arg_record(v) { return show_record(v) }
+    fn reply_record(k) { return mk_record(k) }
+    fn arg_tag(v) { return show_tag(v) }
+    fn reply_tag(k) { return mk_tag(k) }
+    fn arg_taglist(v) { return show_taglist(v) }
+    fn reply_taglist(k) { return mk_taglist(k) }
+    fn arg_tagfield(v) { return show_tagfield(v) }
+    fn reply_tagfield(k) { return mk_tagfield(k) }
+    fn arg_tagopt(v) { return show_tagopt(v) }
+    fn reply_tagopt(k) { return mk_tagopt(k) }
+    fn arg_tagresult(v) { return show_tagresult(v) }
+    fn reply_tagresult(k) { return mk_tagresult(k) }
+    fn arg_tagmap(v) { return show_tagmap(v) }
+    fn reply_tagmap(k) { return mk_tagmap(k) }
+    fn arg_tagcase(v) { return show_tagcase(v) }
+    fn reply_tagcase(k) { return mk_tagcase(k) }
+    fn arg_deepmap(v) { return show_deepmap(v) }
+    fn reply_deepmap(k) { return mk_deepmap(k) }
+    fn arg_generic(v) { return show_generic(v) }
+    fn reply_generic(k) { return mk_generic(k) }
+  }
+}
+component C requires s: S provides ops: Ops {
+  provide ops {
+    fn arg_int(k) { return s.arg_int(mk_int(k)) }
+    fn reply_int(k) { return show_int(s.reply_int(k)) }
+    fn arg_intmin(k) { return s.arg_intmin(mk_intmin(k)) }
+    fn reply_intmin(k) { return show_intmin(s.reply_intmin(k)) }
+    fn arg_nan(k) { return s.arg_nan(mk_nan(k)) }
+    fn reply_nan(k) { return show_nan(s.reply_nan(k)) }
+    fn arg_inf(k) { return s.arg_inf(mk_inf(k)) }
+    fn reply_inf(k) { return show_inf(s.reply_inf(k)) }
+    fn arg_neginf(k) { return s.arg_neginf(mk_neginf(k)) }
+    fn reply_neginf(k) { return show_neginf(s.reply_neginf(k)) }
+    fn arg_negzero(k) { return s.arg_negzero(mk_negzero(k)) }
+    fn reply_negzero(k) { return show_negzero(s.reply_negzero(k)) }
+    fn arg_float(k) { return s.arg_float(mk_float(k)) }
+    fn reply_float(k) { return show_float(s.reply_float(k)) }
+    fn arg_whole(k) { return s.arg_whole(mk_whole(k)) }
+    fn reply_whole(k) { return show_whole(s.reply_whole(k)) }
+    fn arg_bool(k) { return s.arg_bool(mk_bool(k)) }
+    fn reply_bool(k) { return show_bool(s.reply_bool(k)) }
+    fn arg_str(k) { return s.arg_str(mk_str(k)) }
+    fn reply_str(k) { return show_str(s.reply_str(k)) }
+    fn arg_floats(k) { return s.arg_floats(mk_floats(k)) }
+    fn reply_floats(k) { return show_floats(s.reply_floats(k)) }
+    fn arg_lists(k) { return s.arg_lists(mk_lists(k)) }
+    fn reply_lists(k) { return show_lists(s.reply_lists(k)) }
+    fn arg_map(k) { return s.arg_map(mk_map(k)) }
+    fn reply_map(k) { return show_map(s.reply_map(k)) }
+    fn arg_emptymap(k) { return s.arg_emptymap(mk_emptymap(k)) }
+    fn reply_emptymap(k) { return show_emptymap(s.reply_emptymap(k)) }
+    fn arg_mapfloat(k) { return s.arg_mapfloat(mk_mapfloat(k)) }
+    fn reply_mapfloat(k) { return show_mapfloat(s.reply_mapfloat(k)) }
+    fn arg_mapmap(k) { return s.arg_mapmap(mk_mapmap(k)) }
+    fn reply_mapmap(k) { return show_mapmap(s.reply_mapmap(k)) }
+    fn arg_some(k) { return s.arg_some(mk_some(k)) }
+    fn reply_some(k) { return show_some(s.reply_some(k)) }
+    fn arg_none(k) { return s.arg_none(mk_none(k)) }
+    fn reply_none(k) { return show_none(s.reply_none(k)) }
+    fn arg_ok(k) { return s.arg_ok(mk_ok(k)) }
+    fn reply_ok(k) { return show_ok(s.reply_ok(k)) }
+    fn arg_err(k) { return s.arg_err(mk_err(k)) }
+    fn reply_err(k) { return show_err(s.reply_err(k)) }
+    fn arg_payload(k) { return s.arg_payload(mk_payload(k)) }
+    fn reply_payload(k) { return show_payload(s.reply_payload(k)) }
+    fn arg_nullary(k) { return s.arg_nullary(mk_nullary(k)) }
+    fn reply_nullary(k) { return show_nullary(s.reply_nullary(k)) }
+    fn arg_record(k) { return s.arg_record(mk_record(k)) }
+    fn reply_record(k) { return show_record(s.reply_record(k)) }
+    fn arg_tag(k) { return s.arg_tag(mk_tag(k)) }
+    fn reply_tag(k) { return show_tag(s.reply_tag(k)) }
+    fn arg_taglist(k) { return s.arg_taglist(mk_taglist(k)) }
+    fn reply_taglist(k) { return show_taglist(s.reply_taglist(k)) }
+    fn arg_tagfield(k) { return s.arg_tagfield(mk_tagfield(k)) }
+    fn reply_tagfield(k) { return show_tagfield(s.reply_tagfield(k)) }
+    fn arg_tagopt(k) { return s.arg_tagopt(mk_tagopt(k)) }
+    fn reply_tagopt(k) { return show_tagopt(s.reply_tagopt(k)) }
+    fn arg_tagresult(k) { return s.arg_tagresult(mk_tagresult(k)) }
+    fn reply_tagresult(k) { return show_tagresult(s.reply_tagresult(k)) }
+    fn arg_tagmap(k) { return s.arg_tagmap(mk_tagmap(k)) }
+    fn reply_tagmap(k) { return show_tagmap(s.reply_tagmap(k)) }
+    fn arg_tagcase(k) { return s.arg_tagcase(mk_tagcase(k)) }
+    fn reply_tagcase(k) { return show_tagcase(s.reply_tagcase(k)) }
+    fn arg_deepmap(k) { return s.arg_deepmap(mk_deepmap(k)) }
+    fn reply_deepmap(k) { return show_deepmap(s.reply_deepmap(k)) }
+    fn arg_generic(k) { return s.arg_generic(mk_generic(k)) }
+    fn reply_generic(k) { return show_generic(s.reply_generic(k)) }
+  }
+}

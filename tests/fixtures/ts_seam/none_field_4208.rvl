@@ -1,0 +1,8 @@
+// A None in a record that a ts provider replies with is a `null` on the wire; the
+// field was left out, and the record a py consumer read was not equal (issue #4208).
+//=py,ts,rust ops.go(3) => 1
+type Box = { name: Opt[Str], n: Int }
+service S { fn f(a: Int) -> Box }
+service Ops { fn go(k: Int) -> Int }
+component P provides s: S { provide s { fn f(a) { return { name: None, n: a } } } }
+component C requires s: S provides ops: Ops { provide ops { fn go(k) { if (s.f(k) == { name: None, n: k }) { return 1 } else { return 0 } } } }

@@ -100,6 +100,8 @@ net.createServer((conn) => {
     const nl = buf.indexOf('\\n')
     if (nl < 0) return
     const request = JSON.parse(buf.slice(0, nl))
+    // a caller that asks for it gets its own text back as the whole reply line
+    if (request.args[1]) return conn.write(request.args[1] + '\\n')
     const error = 'Error: no entry for ' + request.args[0] + ' (vault ' + held + ')'
     conn.write(JSON.stringify({ ok: false, error }) + '\\n')
   })
@@ -170,6 +172,25 @@ describe('the consumer side of a seam failure', () => {
     // pair is what keeps the test above from being "redact everything".
     expect(() => proxy.lookup('alice')).toThrow(/no entry for <redacted:arg>/)
     expect(() => proxy.lookup('alice')).toThrow(new RegExp(`vault ${HELD_CANARY}`))
+  })
+
+  it('names a damaged reply without its data', async () => {
+    const typing = { types: {}, signatures: { store: { lookup: { params: [], returns: 'Secret[Int]' } } } }
+    const handle = makeProxy('store', ['lookup'], await hostileSeam(), null, null, typing)
+    proxies.push(handle)
+    const json = 'the seam message is not readable JSON'
+    for (const [reply, text] of [[`{"ok":true,"value":"${HELD_CANARY}"}`, 'the reply of store.lookup: expected Secret[Int]'],
+      [`{"ok":true,"value":${HELD_CANARY}}`, json], ['null', 'the reply is not readable']]) {
+      let thrown = ''
+      try { handle.proxy.lookup('x', reply) } catch (error) { thrown = (error as Error).message }
+      expect(thrown).toBe(text)
+    }
+    expect(handle.proxy.lookup('x', '{"ok":true,"value":9007199254740993}')).toBe(9007199254740993n)
+  })
+
+  it('scrubs the keys and values of a Map argument', () => {
+    expect(seamFailure(`no ${ARG_CANARY} in ${HELD_CANARY}`, [new Map([[ARG_CANARY, HELD_CANARY]])]))
+      .toBe(`no ${REDACTED_ARG} in ${REDACTED_ARG}`)
   })
 
   it('is the identity over a reply the provider already scrubbed', () => {

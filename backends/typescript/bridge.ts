@@ -124,6 +124,7 @@ function dial() {
     s = net.connect(process.env.BRIDGE_SOCK)
     s.on('connect', () => s.write(process.env.BRIDGE_REQ + '\\n'))
   }
+  s.setEncoding('utf8')
   let buf = ''
   s.on('data', (d) => {
     buf += d
@@ -144,117 +145,20 @@ function dial() {
 dial()
 `
 
-// Canonical ADT/Result wire codec (docs/interop-bridge.md "Canonical value
-// encoding"). The TS runtime ADT form is `{ kind, value? }` (records are plain
-// objects, Opt is bare value | undefined). On the wire a tagged value is
-// `{ "$kind": Case, "$value"?: payload }`; the `$kind` marker is what separates
-// it from a record. So encode renames kind/value -> $kind/$value, decode the
-// reverse, both recursively; records/arrays/scalars/null pass through.
-
-function isNativeAdt(o: Record<string, unknown>): boolean {
-  return typeof o.kind === 'string' && Object.keys(o).every((k) => k === 'kind' || k === 'value')
-}
-
-/** `Int` is a `bigint` on this tier, and the wire says `Int` crosses as a JSON
- *  *number* (docs/interop-bridge.md, "Canonical value encoding"). JSON.stringify
- *  THROWS on a bigint, so it has to convert here — and it refuses rather than
- *  rounding when the value is outside the range a JSON number holds exactly.
- *  Rounding at a seam is the silent precision loss this tier's BigInt port
- *  exists to remove; a 64-bit `Int` that does not fit the wire is a limit of
- *  the wire, and it should say so rather than hand over a different number. */
-function bigintToWire(v: bigint): unknown {
-  if (v > BigInt(Number.MAX_SAFE_INTEGER) || v < BigInt(Number.MIN_SAFE_INTEGER)) {
-    // A JSON number has no size limit; only a JS `number` does. `JSON.rawJSON`
-    // writes the exact digits (issue #1566), so a 64-bit `Int` crosses whole.
-    const raw = (JSON as unknown as { rawJSON?: (text: string) => unknown }).rawJSON
-    if (typeof raw !== 'function') {
-      throw new RangeError(
-        `revl: Int ${v} is outside the range a JS number represents exactly, and ` +
-          `this node has no JSON.rawJSON to write its digits`,
-      )
-    }
-    return raw(v.toString())
-  }
-  return Number(v)
-}
-
-/** Set an OWN data property, never the inherited `__proto__` accessor.
- *
- *  `rec[k] = v` is not a plain write. For `k === "__proto__"` it invokes the
- *  inherited accessor, which REPLACES `rec`'s prototype with `v` and defines no
- *  own property at all — so a peer that sends `{"__proto__": {...}}` hands the
- *  decoded record attacker-chosen INHERITED properties while `Object.keys(rec)`
- *  stays empty, and the forgery is invisible to every structural check the
- *  value later passes (CodeQL `js/remote-property-injection`, alerts 94 and 95).
- *  `defineProperty` writes the own property the key names, which is what every
- *  caller here means; for any other key it is the assignment it replaces. */
-function ownSet(rec: Record<string, unknown>, k: string, v: unknown): void {
-  Object.defineProperty(rec, k, {
-    value: v, enumerable: true, writable: true, configurable: true,
-  })
-}
-
-/** Bigints in an outbound value, and nothing else: the shape crosses as it is.
- *  `encodeAs` uses it where no declared type says that a `{ kind, value }`
- *  object is a variant (an undeclared shape, the opaque host `Value`). */
-function encodeBigInts(v: unknown): unknown {
-  if (typeof v === 'bigint') return bigintToWire(v)
-  if (Array.isArray(v)) return v.map(encodeBigInts)
-  if (v && typeof v === 'object' && !(v instanceof Map)) {
-    const o = v as Record<string, unknown>
-    const rec: Record<string, unknown> = {}
-    for (const k of Object.keys(o)) ownSet(rec, k, encodeBigInts(o[k]))
-    return rec
-  }
-  return v
-}
-
-export function encodeValue(v: unknown): unknown {
-  if (typeof v === 'bigint') return bigintToWire(v)
-  if (Array.isArray(v)) return v.map(encodeValue)
-  if (v && typeof v === 'object' && !(v instanceof Map)) {
-    const o = v as Record<string, unknown>
-    if (isNativeAdt(o)) {
-      const out: Record<string, unknown> = { $kind: o.kind }
-      if ('value' in o) out.$value = encodeValue(o.value)
-      return out
-    }
-    const rec: Record<string, unknown> = {}
-    for (const k of Object.keys(o)) ownSet(rec, k, encodeValue(o[k]))
-    return rec
-  }
-  return v
-}
-
-export function decodeValue(v: unknown): unknown {
-  if (Array.isArray(v)) return v.map(decodeValue)
-  if (v && typeof v === 'object') {
-    const o = v as Record<string, unknown>
-    if (typeof o.$kind === 'string') {
-      const out: Record<string, unknown> = { kind: o.$kind }
-      if ('$value' in o) out.value = decodeValue(o.$value)
-      return out
-    }
-    const rec: Record<string, unknown> = {}
-    for (const k of Object.keys(o)) ownSet(rec, k, decodeValue(o[k]))
-    return rec
-  }
-  return v
-}
-
-// --- issue #1566: decode a seam value by its DECLARED type ---
+// The seam codec (docs/interop-bridge.md, "Canonical value encoding").
 //
-// `Int` crosses as a JSON number and JSON.parse makes that a JS `number`, but
-// the ts tier's `Int` is a `bigint`: a provider method doing `n + 1n` on it
-// threw `Cannot mix BigInt and other types`, and a value past 2^53 lost digits
-// before any code saw it. Nothing on the wire says which numbers are `Int`s, so
-// the conversion follows the IR's declared types, which the conductor hands a
-// node process in its spec (`src/revl/placement.py` `seam_typing`): each served
-// or proxied key's method parameter and return types, plus the type table for
-// nested record fields and variant payloads.
+// One walk, `cross`, codes a value by its DECLARED type, in both directions:
+// `encodeAs` writes the wire text of a native value, `decodeAs` reads a parsed
+// wire value back. The conductor puts the declared types in a node process's
+// spec (`src/revl/placement.py` `seam_typing`). The type decides and never the
+// shape: a record whose fields are named `kind` and `value` looks exactly like
+// this tier's native variant (issue #4208), a `Map` and a record are both JSON
+// objects (issue #4207), and nothing on the wire says which numbers are `Int`s,
+// a `bigint` here (issue #1566).
 
 /** One method's declared types, as IR type strings (`Int`, `List[Pair]`). */
 export interface SeamSignature {
+  names?: string[]
   params: Array<string | null>
   returns: string | null
 }
@@ -265,19 +169,48 @@ export interface SeamTyping {
   types: Record<string, any>
 }
 
-/** JSON.parse that keeps an integer literal past 2^53 exact, as a `bigint`
- *  (the reviver's `source` is the literal's own text, node 21+). A number
- *  within the safe range stays a `number`; `decodeAs` makes it a `bigint` when
- *  the declared type is `Int`. */
+/** A value that does not fit its declared type, or a type with no wire form.
+ *  The text is made of declared names only (parameter, field, case, type) and
+ *  never of the value. */
+export class SeamTypeError extends TypeError {
+  override name = 'SeamTypeError'
+}
+
+/** Set an OWN data property, never the inherited `__proto__` accessor: a plain
+ *  `rec['__proto__'] = v` REPLACES `rec`'s prototype, so a peer could hand the
+ *  decoded record inherited properties that no structural check sees (CodeQL
+ *  `js/remote-property-injection`, alerts 94 and 95). */
+function ownSet(rec: Record<string, unknown>, k: string, v: unknown): void {
+  Object.defineProperty(rec, k, {
+    value: v, enumerable: true, writable: true, configurable: true,
+  })
+}
+
+// A non-finite Float is a bare word on the wire, as py writes and reads it.
+// JSON.parse takes no such word, so each is read as a number literal: two that
+// overflow, and one no encoder writes, which the reviver turns into NaN.
+const NAN_LITERAL = '-0e9999'
+const WORDS: Record<string, string> = {
+  NaN: ` ${NAN_LITERAL} `, Infinity: ' 1e9999 ', '-Infinity': ' -1e9999 ',
+}
+
+/** JSON.parse that reads the non-finite words and keeps an integer literal past
+ *  2^53 exact, as a `bigint` (the reviver's `source` is the literal's own text).
+ *  The engine's own error quotes the text, so it is not passed on. */
 export function parseWire(text: string): any {
-  return JSON.parse(text, function (this: unknown, _key: string, value: unknown,
-    context?: { source?: string }) {
-    if (typeof value === 'number' && !Number.isSafeInteger(value)
-      && typeof context?.source === 'string' && /^-?\d+$/.test(context.source)) {
-      return BigInt(context.source)
-    }
-    return value
-  } as (this: unknown, key: string, value: unknown) => unknown)
+  const json = /NaN|Infinity/.test(text)
+    ? text.replace(/"(?:[^"\\]|\\.)*"|-?Infinity|NaN/g, (m) => WORDS[m] ?? m) : text
+  try {
+    return JSON.parse(json, function (this: unknown, _key: string, value: unknown,
+      context?: { source?: string }) {
+      if (typeof value !== 'number' || typeof context?.source !== 'string') return value
+      if (context.source === NAN_LITERAL) return NaN
+      return !Number.isSafeInteger(value) && /^-?\d+$/.test(context.source)
+        ? BigInt(context.source) : value
+    } as (this: unknown, key: string, value: unknown) => unknown)
+  } catch {
+    throw new SeamTypeError('the seam message is not readable JSON')
+  }
 }
 
 function splitTypeArgs(inner: string): string[] {
@@ -316,113 +249,174 @@ function substitute(type: string, env: Record<string, string>): string {
   return `${head}[${args.map((a) => substitute(a, env)).join(', ')}]`
 }
 
-function toBigInt(v: unknown): unknown {
-  if (typeof v === 'bigint') return v
-  if (typeof v === 'number' && Number.isInteger(v)) return BigInt(v)
-  return v // not an integer: leave it for the method to refuse loudly
+/** A Float's wire text: the non-finite words, and `-0.0` with its sign. */
+const floatText = (x: number): string => (Object.is(x, -0) ? '-0.0' : String(x))
+
+/** An object from its coded entries: the wire text, or an own-property record. */
+function objectOf(entries: Array<[string, unknown]>, out: boolean): unknown {
+  if (out) return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${v}`).join(',')}}`
+  const rec: Record<string, unknown> = {}
+  for (const [k, v] of entries) ownSet(rec, k, v)
+  return rec
 }
 
-/** A wire value decoded as `type` declares: `Int` becomes a `bigint`, and the
- *  containers, records, variants and Results it can nest in are walked. A type
- *  this does not model falls back to `decodeValue`, so an undeclared shape is
- *  handled exactly as before. */
-export function decodeAs(v: unknown, type: string | null | undefined,
-  types: Record<string, any> = {}): unknown {
-  if (type == null) return decodeValue(v)
-  const { head, args } = typeHead(type)
-  // issue #1619: this tier's `None` is `undefined` (the emitter's Opt checks
-  // test `=== undefined`), and the wire's is JSON `null`. A declared Opt reads
-  // a `null` as `None`, or a `match` takes the `Some` arm and binds `null`.
-  if (head === 'Opt') return v === null || v === undefined ? undefined : decodeAs(v, args[0], types)
-  if (head === 'Int') return toBigInt(v)
-  if (head === 'Float') return typeof v === 'bigint' ? Number(v) : v
-  if (v === null || v === undefined) return v
-  if (head === 'List' && Array.isArray(v)) return v.map((x) => decodeAs(x, args[0], types))
-  const tagged = typeof v === 'object' && !Array.isArray(v)
-    && typeof (v as Record<string, unknown>).$kind === 'string'
-    ? (v as Record<string, unknown>) : null
-  if (head === 'Result' && tagged) {
-    const out: Record<string, unknown> = { kind: tagged.$kind }
-    const payload = tagged.$kind === 'Ok' ? args[0] : args[1]
-    if ('$value' in tagged) out.value = decodeAs(tagged.$value, payload, types)
-    return out
-  }
-  const decl = types[head]
-  if (decl && typeof decl === 'object') {
-    const env: Record<string, string> = {}
-    ;(decl.params ?? []).forEach((p: string, i: number) => { if (args[i]) ownSet(env, p, args[i]) })
-    if (decl.kind === 'record' && typeof v === 'object' && !Array.isArray(v) && !tagged) {
-      const fields = (decl.fields ?? {}) as Record<string, string>
-      const o = v as Record<string, unknown>
-      const rec: Record<string, unknown> = {}
-      for (const k of Object.keys(o)) {
-        // `k in fields` is true for `k === "__proto__"` through
-        // `Object.prototype`, and `fields["__proto__"]` then reads the
-        // prototype OBJECT where a type name belongs. Only an OWN field name
-        // declares a type.
-        ownSet(rec, k, Object.hasOwn(fields, k)
-          ? decodeAs(o[k], substitute(fields[k], env), types) : decodeValue(o[k]))
-      }
-      return rec
+/** A value no declared type describes: an erased `Any` or `Value`, or a method
+ *  with no declared return. It crosses as it is, a variant by its tag: on the
+ *  wire nothing else holds `$kind`, and here one is known by a declared case
+ *  name. Where a declared record has the same fields, nothing tells them apart. */
+function crossUntyped(v: unknown, types: Record<string, any>, out: boolean, at: string): unknown {
+  const go = (x: unknown) => crossUntyped(x, types, out, at)
+  if (Array.isArray(v)) return out ? `[${Array.from(v, go).join(',')}]` : v.map(go)
+  if (v && typeof v === 'object' && !ArrayBuffer.isView(v)) {
+    const o = v as Record<string, unknown>
+    if (!out && typeof o.$kind === 'string') {
+      return '$value' in o ? { kind: o.$kind, value: go(o.$value) } : { kind: o.$kind }
     }
-    if (decl.kind === 'variant' && tagged) {
-      const arm = (decl.cases ?? []).find((c: any) => c && c.name === tagged.$kind)
-      const out: Record<string, unknown> = { kind: tagged.$kind }
-      if ('$value' in tagged) {
-        out.value = arm && arm.payload != null
-          ? decodeAs(tagged.$value, substitute(arm.payload, env), types)
-          : decodeValue(tagged.$value)
+    const keys = Object.keys(o).sort().join()
+    if (out && (keys === 'kind' || keys === 'kind,value')) {
+      const decls = Object.values(types)
+      const cases = [{ name: 'Ok' }, { name: 'Err' }, ...decls.flatMap((d) => d.cases ?? [])]
+      if (cases.some((c) => c.name === o.kind)) {
+        if (decls.some((d) => Object.keys(d.fields ?? {}).sort().join() === keys)) {
+          throw new SeamTypeError(`${at}a variant and a record look alike here: declare the type`)
+        }
+        return objectOf([['$kind', go(o.kind)], ...('value' in o ? [['$value', go(o.value)] as [string, unknown]] : [])], out)
       }
-      return out
     }
+    const entries: Array<[unknown, unknown]> = v instanceof Map ? [...v] : Object.entries(o)
+    return objectOf(entries.filter(([, x]) => x !== undefined).map(([k, x]) => [String(k), go(x)]), out)
   }
-  return decodeValue(v)
+  if (!out) return v
+  if (v === null || v === undefined) return 'null'
+  if (typeof v === 'number') return floatText(v)
+  if (typeof v === 'bigint') return v.toString()
+  if (typeof v === 'string' || typeof v === 'boolean') return JSON.stringify(v)
+  throw new SeamTypeError(`${at}a host value has no wire form`)
 }
 
-/** An outbound argument encoded as `type` declares, the inverse of `decodeAs`
- *  (issue #4200). A variant and a `Result` cross as `{ $kind, $value? }`, the
- *  documented wire form (docs/interop-bridge.md, "Canonical value encoding").
- *  The declared type decides, not the object's shape: a record whose fields are
- *  `kind` and `value` looks exactly like this tier's native variant, and it
- *  crosses as the record it is. Anything the types do not model only has its
- *  bigints converted. */
-export function encodeAs(v: unknown, type: string | null | undefined,
-  types: Record<string, any> = {}): unknown {
-  if (type == null) return encodeBigInts(v)
+/** `v` coded as `type` declares: its wire text when `out`, else its native
+ *  value from the parsed wire. `at` is the path of declared names so far. */
+function cross(v: unknown, type: string | null | undefined, types: Record<string, any>,
+  out: boolean, at: string): unknown {
+  if (type == null) return crossUntyped(v, types, out, at)
   const { head, args } = typeHead(type)
-  if (head === 'Opt') return v === null || v === undefined ? null : encodeAs(v, args[0], types)
-  if (head === 'List' && Array.isArray(v)) return v.map((x) => encodeAs(x, args[0], types))
-  if (!v || typeof v !== 'object' || Array.isArray(v) || v instanceof Map) return encodeBigInts(v)
+  const bad = () => new SeamTypeError(`${at}expected ${type}`)
+  const go = (x: unknown, t: string | null, step = '') =>
+    cross(x, t, types, out, step ? `${at}${step}: ` : at)
   const o = v as Record<string, unknown>
-  const tag = (payload: string | null | undefined): unknown => {
-    const out: Record<string, unknown> = { $kind: o.kind }
-    if ('value' in o) out.$value = encodeAs(o.value, payload, types)
-    return out
-  }
-  if (head === 'Result' && isNativeAdt(o)) return tag(o.kind === 'Ok' ? args[0] : args[1])
-  const decl = Object.hasOwn(types, head) ? types[head] : null
-  if (!decl || typeof decl !== 'object') return encodeBigInts(v)
-  const env: Record<string, string> = {}
-  ;(decl.params ?? []).forEach((p: string, i: number) => { if (args[i]) ownSet(env, p, args[i]) })
-  if (decl.kind === 'variant' && isNativeAdt(o)) {
-    const arm = (decl.cases ?? []).find((c: any) => c && c.name === o.kind)
-    return tag(arm?.payload != null ? substitute(arm.payload, env) : null)
-  }
-  if (decl.kind === 'record') {
-    const fields = (decl.fields ?? {}) as Record<string, string>
-    const rec: Record<string, unknown> = {}
-    for (const k of Object.keys(o)) {
-      ownSet(rec, k, encodeAs(o[k], Object.hasOwn(fields, k) ? substitute(fields[k], env) : null, types))
+  const isObject = v !== null && typeof v === 'object' && !Array.isArray(v) && !ArrayBuffer.isView(v)
+
+  // `$value` is written for every case that declares a payload, and only then.
+  const tagged = (cases: Array<{ name: string; payload?: string | null }>): unknown => {
+    const [kind, value] = out ? ['kind', 'value'] : ['$kind', '$value']
+    const arm = isObject ? cases.find((c) => c.name === o[kind]) : undefined
+    if (!arm || (arm.payload == null && o[value] != null)) throw bad()
+    const entries: Array<[string, unknown]> =
+      [[out ? '$kind' : 'kind', out ? JSON.stringify(arm.name) : arm.name]]
+    if (arm.payload != null) {
+      entries.push([out ? '$value' : 'value', go(o[value], arm.payload, arm.name)])
     }
-    return rec
+    return objectOf(entries, out)
   }
-  return encodeBigInts(v)
+
+  switch (head) {
+    // This tier's `None` is `undefined`, the wire's is `null` (issue #1619).
+    case 'Opt':
+      if (v === null || v === undefined) return out ? 'null' : undefined
+      return go(v, args[0])
+    case 'Unit':
+      return out ? 'null' : undefined
+    case 'Str':
+    case 'Bool':
+      if (typeof v !== (head === 'Str' ? 'string' : 'boolean')) throw bad()
+      return out ? JSON.stringify(v) : v
+    case 'Int':
+    case 'Int32': {
+      if (typeof v !== 'bigint' && !Number.isInteger(v)) throw bad()
+      const n = BigInt(v as bigint | number)
+      if (n !== BigInt.asIntN(head === 'Int' ? 64 : 32, n)) throw bad()
+      return out ? n.toString() : head === 'Int' ? n : Number(n)
+    }
+    case 'Float':
+      if (typeof v !== 'number' && typeof v !== 'bigint') throw bad()
+      return out ? floatText(Number(v)) : Number(v)
+    case 'Bytes':
+      throw new SeamTypeError(`${at}Bytes has no wire form`)
+    case 'List': {
+      if (!Array.isArray(v)) throw bad()
+      const items = Array.from(v, (x) => go(x, args[0], 'a list item'))
+      return out ? `[${items.join(',')}]` : items
+    }
+    case 'Map': {
+      if (!isObject) throw bad()
+      const key = typeHead(args[0]).head
+      const entries = (v instanceof Map ? [...v] : Object.entries(o)).map(([k, x]) => {
+        // An object key is text, so an `Int` key crosses as its digits. A tag
+        // is what `$kind` means on the wire, so no sent map may hold that key.
+        if (out ? k === '$kind' : key !== 'Str' && !/^(0|-?[1-9]\d*)$/.test(k)) throw bad()
+        const coded = go(key === 'Str' || out ? k : BigInt(k), args[0], 'a map key')
+        return [out ? String(k) : coded, go(x, args[1], 'a map value')] as [string, unknown]
+      })
+      return out ? objectOf(entries, out) : new Map(entries)
+    }
+    case 'Result':
+      return tagged([{ name: 'Ok', payload: args[0] }, { name: 'Err', payload: args[1] }])
+  }
+
+  // Only an OWN name declares a type: `types.constructor` is not a declaration.
+  const decl = Object.hasOwn(types, head) ? types[head] : null
+  const env: Record<string, string> = {}
+  ;(decl?.params ?? []).forEach((p: string, i: number) => { if (args[i]) ownSet(env, p, args[i]) })
+  if (decl?.kind === 'variant') {
+    return tagged((decl.cases ?? []).map((c: any) =>
+      ({ name: c.name, payload: c.payload == null ? null : substitute(c.payload, env) })))
+  }
+  if (decl?.kind === 'record') {
+    const fields = (decl.fields ?? {}) as Record<string, string>
+    if (!isObject || v instanceof Map || (!out && Object.hasOwn(o, '$kind'))) throw bad()
+    const names = new Set([...Object.keys(o), ...Object.keys(fields)])
+    return objectOf([...names].filter((k) => Object.hasOwn(fields, k) || o[k] !== undefined)
+      .map((k) => [k, Object.hasOwn(fields, k) ? go(o[k], substitute(fields[k], env), k)
+        : go(o[k], null, 'an undeclared field')]), out)
+  }
+  return crossUntyped(v, types, out, at)
+}
+
+/** `cross` from the top. `where` names the parameter or the reply. A failure
+ *  that is not the codec's own (a value nested past the stack) is renamed: the
+ *  engine's text may quote what it was given. */
+function crossAt(v: unknown, type: string | null | undefined, types: Record<string, any>,
+  out: boolean, where: string): unknown {
+  const at = where && `${where}: `
+  try {
+    return cross(v, type, types, out, at)
+  } catch (error) {
+    if (error instanceof SeamTypeError) throw error
+    throw new SeamTypeError(`${at}the value cannot be coded as ${type ?? 'JSON'}`)
+  }
+}
+
+/** The wire TEXT of a native value, as `type` declares. */
+export function encodeAs(v: unknown, type: string | null | undefined,
+  types: Record<string, any> = {}, where = ''): string {
+  return crossAt(v, type, types, true, where) as string
+}
+
+/** The native value of a parsed wire value (`parseWire`), as `type` declares. */
+export function decodeAs(v: unknown, type: string | null | undefined,
+  types: Record<string, any> = {}, where = ''): unknown {
+  return crossAt(v, type, types, false, where)
 }
 
 /** The declared signature of `key.method`, when the spec carried one. */
 export function signatureOf(typing: SeamTyping | null | undefined, key: string,
   method: string): SeamSignature | null {
   return typing?.signatures?.[key]?.[method] ?? null
+}
+
+/** How an error names argument `i`: its place, and its declared name. */
+export function argumentName(sig: SeamSignature | null, i: number, call: string): string {
+  return `argument ${i} of ${call}${sig?.names?.[i] ? ` (\`${sig.names[i]}\`)` : ''}`
 }
 
 // --- item 118: the correlation envelope this consumer stamps on every call ---
@@ -539,13 +533,13 @@ function seamCall(
 ): unknown {
   const envelope = correlationFor(correlation, key, method)
   const sig = signatureOf(typing, key, method)
-  const body: Record<string, unknown> = {
-    key, method, args: args.map((a, i) => encodeAs(a, sig?.params[i], typing?.types)),
-  }
+  const call = `${key}.${method}`
+  const sent = args.map((a, i) =>
+    encodeAs(a, sig?.params[i], typing?.types, argumentName(sig, i, call)))
   // Absent a correlation the request line is byte-identical to the pre-118
   // wire, so an unguarded seam is untouched by this.
-  if (envelope) body.correlation = envelope
-  const request = JSON.stringify(body)
+  const request = `{"key":${JSON.stringify(key)},"method":${JSON.stringify(method)},`
+    + `"args":[${sent.join(',')}]${envelope ? `,"correlation":${JSON.stringify(envelope)}` : ''}}`
   let out: string
   try {
     out = execFileSync(process.execPath, ['-e', CLIENT_SRC], {
@@ -563,7 +557,7 @@ function seamCall(
     throw error
   }
   const reply = parseWire(out)
-  if (reply.seamDeadline) throw new SeamDeadlineError(key, method, deadlineMs ?? 0)
+  if (reply?.seamDeadline) throw new SeamDeadlineError(key, method, deadlineMs ?? 0)
   // item 421 F5 — the consumer runs the same two-stage scrub the provider does,
   // rather than trusting that it already ran. `serve` funnels every dispatch
   // error through `seamFailure`, so a peer running THIS tier is already clean
@@ -575,8 +569,8 @@ function seamCall(
   // values and registered secrets would otherwise be handed to whatever handler
   // logs the thrown error. Same `seamFailure`, same two markers, so a consumer
   // cannot tell which side redacted, and does not need to.
-  if (!reply.ok) throw new Error(seamFailure(reply.error, args))
-  return sig ? decodeAs(reply.value, sig.returns, typing?.types) : decodeValue(reply.value)
+  if (!reply?.ok) throw new Error(seamFailure(reply?.error ?? 'the reply is not readable', args))
+  return decodeAs(reply.value, sig?.returns, typing?.types, `the reply of ${call}`)
 }
 
 /** Watch a provider for death: connect an idle monitor to `target` (UDS or
@@ -813,8 +807,10 @@ function argNeedles(value: unknown, into: Set<string>): void {
   }
   if (typeof value === 'object') {
     // Values only: a record's KEYS are field names the author wrote, not the
-    // caller's data, and erasing them would destroy the diagnostic's shape.
-    for (const item of Object.values(value as Record<string, unknown>)) argNeedles(item, into)
+    // caller's data, and erasing them would destroy the diagnostic's shape. A
+    // `Map`'s keys are data.
+    const items = value instanceof Map ? [...value].flat() : Object.values(value)
+    for (const item of items) argNeedles(item, into)
   }
 }
 
@@ -870,6 +866,7 @@ export async function serve(
   const table = exportTable(exports)
 
   const server = net.createServer((sock) => {
+    sock.setEncoding('utf8') // a character split between two chunks stays whole
     let buf = ''
     sock.on('data', async (chunk) => {
       buf += chunk
@@ -878,14 +875,14 @@ export async function serve(
         const line = buf.slice(0, nl)
         buf = buf.slice(nl + 1)
         if (!line) continue
-        let reply: unknown
+        let reply: Record<string, unknown> | string
         // Hoisted so the catch can scrub the failing call's own arguments out of
         // the host error text (item 421 F5). A line that fails to parse never
         // assigns it, and an empty needle set leaves the text alone.
         let callArgs: unknown[] = []
         try {
-          const req = parseWire(line)
-          callArgs = req.args ?? []
+          const req = parseWire(line) ?? {}
+          callArgs = Array.isArray(req.args) ? req.args : []
           if (estopEngaged()) {
             // The E-Stop verdict, not a fault: an armed latch means an operator
             // hit the button, so this crossing is REFUSED before the service
@@ -922,16 +919,21 @@ export async function serve(
               // registry clean (`estop.ts::endCrossing`).
               const seq = beginCrossing(req.key, req.method, 'accept')
               try {
-                // issue #1566: each argument decoded by its declared type,
-                // so an `Int` reaches the method as a `bigint`. Without a
-                // signature the arguments pass as they arrived, as before.
+                // Without a signature the arguments pass as they arrived. The
+                // needles are the decoded ones: a `Map`'s keys are data too.
                 const sig = signatureOf(typing, req.key, req.method)
-                const args: unknown[] = sig
-                  ? callArgs.map((a, i) => decodeAs(a, sig.params[i], typing?.types))
-                  : callArgs
-                let result = service[req.method](...args)
+                const call = `${req.key}.${req.method}`
+                if (sig) {
+                  if (callArgs.length !== sig.params.length) {
+                    throw new SeamTypeError(`${call} takes ${sig.params.length} argument(s)`)
+                  }
+                  callArgs = sig.params.map((type, i) =>
+                    decodeAs(callArgs[i], type, typing?.types, argumentName(sig, i, call)))
+                }
+                let result = service[req.method](...callArgs)
                 if (result && typeof result.then === 'function') result = await result
-                reply = { ok: true, value: encodeValue(result ?? null) }
+                reply = `{"ok":true,"value":${
+                  encodeAs(result, sig?.returns, typing?.types, `the reply of ${call}`)}}`
               } finally {
                 endCrossing(seq)
               }
@@ -940,7 +942,7 @@ export async function serve(
         } catch (error) {
           reply = { ok: false, error: seamFailure(error, callArgs) }
         }
-        sock.write(JSON.stringify(reply) + '\n')
+        sock.write((typeof reply === 'string' ? reply : JSON.stringify(reply)) + '\n')
       }
     })
     sock.on('error', () => {})

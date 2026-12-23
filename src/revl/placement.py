@@ -3063,6 +3063,7 @@ def seam_typing(ir: dict, key_services: dict) -> dict:
         for method, spec in ((services.get(service) or {}).get("methods") or {}).items():
             spec = spec or {}
             table[method] = {
+                "names": [(p or {}).get("name") for p in spec.get("params") or []],
                 "params": [(p or {}).get("type") for p in spec.get("params") or []],
                 "returns": spec.get("returns"),
             }
