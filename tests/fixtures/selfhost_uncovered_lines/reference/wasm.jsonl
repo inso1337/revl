@@ -6,7 +6,7 @@
 
 ["function", "component-only-entry-abi-helpers-legacy-component-emission", "_assert_imports_within_requires", 15, 15]
 
-["function", "component-only-entry-abi-helpers-legacy-component-emission", "_emit_v1", 14, 14]
+["function", "component-only-entry-abi-helpers-legacy-component-emission", "_emit_v1", 8, 8]
 
 ["function", "component-only-entry-abi-helpers-legacy-component-emission", "_format_parts", 20, 20]
 
@@ -50,21 +50,11 @@
 
 ["function", "item-459-f6-refuse-bodyless-extern-states-by", "_V3Emitter._refuse_bodyless_extern", 3, 3]
 
-["reason", "only-the-negative-lookup-for-a-nonvariant-non", "Only the negative lookup for a nonvariant, non-Opt/Result type remains. The no-expected-type lookup is covered by bare Some; typed tagged constructors supply a valid tagged layout."]
-
-["function", "only-the-negative-lookup-for-a-nonvariant-non", "_V3Emitter._tagged_layout", 1, 1]
-
-["reason", "port-gap-issue-3145-wasm-lowers-list-indexof-str", "Issue #3145: the WASM reference lowers List.indexOf (Str/Int/Int32/Bool elements), Str relational operators (`$str_cmp`) and untyped empty lists typed from their block's later uses, and selfhost/emit_wasm.rvl does not carry them yet (the port names them as `<<UNSUPPORTED-BUILTIN:indexOf>>` or the empty-list marker), so no byte-agreement corpus document can reach the new code. These are a named port gap, not a reference refusal; the lowering is executed on wasmtime in backends/wasm/test_list_index_str_cmp_empty_3145.py. The same code adds statements, counted under the existing reasons, to the function that dispatches to it."]
+["reason", "port-gap-issue-3145-wasm-lowers-list-indexof-str", "Issue #3145: the WASM reference types an untyped empty list from its block's later uses (`_flow_empty_list`), and selfhost/emit_wasm.rvl does not carry that yet (the port names it with the empty-list marker), so no byte-agreement corpus document can reach it. This is a named port gap, not a reference refusal; the lowering is executed on wasmtime in backends/wasm/test_list_index_str_cmp_empty_3145.py. The other two halves of that issue, List.indexOf and Str ordering (`$str_cmp`), are ported and reached by readers.rvl."]
 
 ["function", "port-gap-issue-3145-wasm-lowers-list-indexof-str", "_V3Emitter._flow_empty_list.infer", 2, 2]
 
 ["function", "port-gap-issue-3145-wasm-lowers-list-indexof-str", "_V3Emitter._flow_empty_list.walk", 21, 21]
-
-["function", "port-gap-issue-3145-wasm-lowers-list-indexof-str", "_V3Emitter._helper_list_index_of_slot", 1, 1]
-
-["function", "port-gap-issue-3145-wasm-lowers-list-indexof-str", "_V3Emitter._helper_list_index_of_str", 1, 1]
-
-["function", "port-gap-issue-3145-wasm-lowers-list-indexof-str", "_V3Emitter._helper_str_cmp", 1, 1]
 
 ["reason", "refuse-deferred-emissions-and-refuse-validated-emissions-in", "`_refuse_deferred_emissions` and `_refuse_validated_emissions` in backends/wasm/emit.py are the same wrapper around a shared refusal in `revl.session_commit` and `revl.validated_boundary`. The 8 statements left in each are the `except ModuleNotFoundError` standalone-import bootstrap, which puts src/ on sys.path and imports `revl` again. It runs only when emit.py is executed as a script with `revl` not importable. That is an invocation mode, not an input, so no corpus document and no refusal document can reach it, and these 16 statements stay recorded by design rather than as backlog. The RevlError-to-EmitError translation in both wrappers used to be recorded here too and is reached now, by tests/fixtures/emit_wasm_refusals/deferred_emission_call.rvl and validated_emission_operation.rvl (issue #1431). Measured 10 -> 8 in each wrapper."]
 
@@ -76,23 +66,23 @@
 
 ["function", "refuse-ui-transaction-units-fail-closed-frontend-absent", "_refuse_ui_transaction_units", 2, 2]
 
-["reason", "remaining-arms-cover-explicitly-deferred-coalescing-float-op", "Remaining arms cover deferred coalescing, invalid/void operand refusals, and legacy List +. Float numeric operations are now covered by float_scalar.rvl. The frontend rejects List + (only numeric or Str +). Item 458 short-circuit lowering is reached by shortcircuit.rvl and arith.rvl; its void-operand refusal stays unrun."]
+["reason", "remaining-arms-cover-explicitly-deferred-coalescing-float-op", "Remaining arms cover invalid/void operand refusals and legacy List +. Float numeric operations are covered by float_scalar.rvl and Str ordering by readers.rvl; a Str ordered against a non-Str is refused by emit_wasm_refusals/str_ordering_mixed.rvl, and equality over a record by emit_wasm_refusals/operand_type_sites.rvl. The frontend rejects List + (only numeric or Str +). Item 458 short-circuit lowering is reached by shortcircuit.rvl and arith.rvl; its void-operand refusal stays unrun."]
 
-["function", "remaining-arms-cover-explicitly-deferred-coalescing-float-op", "_V3Emitter._bin_expr", 18, 18]
+["function", "remaining-arms-cover-explicitly-deferred-coalescing-float-op", "_V3Emitter._bin_expr", 12, 12]
 
-["reason", "remaining-assembly-paths-detect-in-file-test-name", "Remaining assembly paths detect in-file test name collisions, emit tests/externs/missing-body comments, and append other demand-driven helpers such as indexOf/split/join. Float formatting and k-ary concatenation are now covered."]
+["reason", "remaining-assembly-paths-detect-in-file-test-name", "Remaining assembly paths detect in-file test name collisions and emit the test and `@wasm` extern function blocks, both deferred by the oracle. Every demand-driven helper is now appended by a corpus document: Float formatting, k-ary concatenation, and the readers (readers.rvl)."]
 
-["function", "remaining-assembly-paths-detect-in-file-test-name", "_V3Emitter.emit", 15, 15]
+["function", "remaining-assembly-paths-detect-in-file-test-name", "_V3Emitter.emit", 7, 7]
 
-["reason", "remaining-branches-are-checked-division-indexof-split-join", "Remaining branches are checked division, indexOf/split/join/to_char helper demand, Map operations rejected by this backend, and wrong/void receiver or unsupported-method refusals. Covered length/concat/push and arithmetic conversions must not be conflated with these precise deferred families. Item 458 adds four: the `Int.MIN / -1` arm of checked division, which answers Err(\"revl: Int overflow\") as a value where `i64.div_s` used to trap. Same deferred family as the rest of the arm; the reference half is executed on all six tiers by tests/test_int_min_edges_cross_tier.py."]
+["reason", "remaining-branches-are-checked-division-indexof-split-join", "Remaining branches are refusals only: a receiver type the frontend already rejects for the method (length/push/concat/slice/charAt/charCodeAt/codepoint_at/to_str/to_char/startsWith/split/join/the classifiers, and a start index on a Bytes indexOf), the Map operations this backend rejects, a total form whose expected type is not a tagged union, and the unknown-method fallback of the lowering (the inference one is reached by emit_wasm_refusals/total_form_*.rvl). The lowering arms are all reached: checked division by checked_div.rvl, indexOf/split/join/to_char and the classifiers by readers.rvl, and the frontend-accepted indexOf refusals by emit_wasm_refusals/index_of_*.rvl."]
 
-["function", "remaining-branches-are-checked-division-indexof-split-join", "_V3Emitter._builtin_expr", 59, 59]
+["function", "remaining-branches-are-checked-division-indexof-split-join", "_V3Emitter._builtin_expr", 17, 17]
 
-["function", "remaining-branches-are-checked-division-indexof-split-join", "_V3Emitter._builtin_type", 26, 26]
+["function", "remaining-branches-are-checked-division-indexof-split-join", "_V3Emitter._builtin_type", 13, 13]
 
-["reason", "remaining-branches-capture-deferred-arrow-valued-lets-or", "Remaining branches capture deferred arrow-valued lets or reject undeclared assignment, void binding, bare typed return, loop control outside a loop and unknown steps. Ordinary loops and scalar/local statements are covered."]
+["reason", "remaining-branches-capture-deferred-arrow-valued-lets-or", "Remaining branches capture deferred arrow-valued lets or reject undeclared assignment, bare typed return, loop control outside a loop and unknown steps. Ordinary loops and scalar/local statements are covered, and a void binding is refused by emit_wasm_refusals/void_value_sites.rvl."]
 
-["function", "remaining-branches-capture-deferred-arrow-valued-lets-or", "_V3Emitter._emit_stmts", 15, 15]
+["function", "remaining-branches-capture-deferred-arrow-valued-lets-or", "_V3Emitter._emit_stmts", 14, 14]
 
 ["reason", "remaining-branches-merge-equivalent-async-sync-polymorphic-e", "Remaining branches merge equivalent async/sync polymorphic externs and rewrite call names after colour erasure; extern emission is outside the WASM module corpus."]
 
@@ -112,9 +102,9 @@
 
 ["function", "remaining-continue-skips-an-arrow-valued-binding-because", "_V3Emitter._collect_locals", 1, 1]
 
-["reason", "remaining-dispatch-rejects-nondict-unknown-version-ir-or", "Remaining dispatch rejects nondict/unknown-version IR or routes legacy component versions to _emit_v1; the oracle uses canonical v3 pure-module documents."]
+["reason", "remaining-dispatch-rejects-nondict-unknown-version-ir-or", "Remaining dispatch rejects nondict/unknown-version IR. The oracle uses canonical v3 pure-module documents; the legacy route to _emit_v1 is taken by emit_wasm_refusals/no_components.rvl, which it refuses."]
 
-["function", "remaining-dispatch-rejects-nondict-unknown-version-ir-or", "emit", 3, 3]
+["function", "remaining-dispatch-rejects-nondict-unknown-version-ir-or", "emit", 2, 2]
 
 ["reason", "remaining-expression-paths-are-malformed-unbound-unsupported", "Remaining expression paths are malformed/unbound/unsupported literals, component-injected __wat, tagged reads, and explicit refusals of escaping arrow values, Map, optional chaining and record update."]
 
@@ -136,25 +126,21 @@
 
 ["function", "remaining-inference-includes-deferred-coalescing-interpolati", "_V3Emitter._infer_type", 22, 22]
 
-["reason", "remaining-literal-pool-branches-collect-checked-division-err", "Remaining literal-pool branches collect checked-division error text and legacy-format text. Interpolation segments and UTF-8 pool offsets are now covered; format is component vocabulary. Checked quotient forms carry two Err reasons."]
+["reason", "remaining-literal-pool-branches-collect-checked-division-err", "Remaining literal-pool branch collects legacy-format text; format is component vocabulary. Interpolation segments, UTF-8 pool offsets and both Err reasons of the checked quotient forms (checked_div.rvl) are covered."]
 
-["function", "remaining-literal-pool-branches-collect-checked-division-err", "_V3Emitter._collect_string_literals.walk", 4, 4]
+["function", "remaining-literal-pool-branches-collect-checked-division-err", "_V3Emitter._collect_string_literals.walk", 3, 3]
 
 ["reason", "remaining-loop-pools-extra-component-descriptor-strings-pass", "Remaining loop pools extra component descriptor strings passed by component planning; pure function literals use the covered tree traversal."]
 
 ["function", "remaining-loop-pools-extra-component-descriptor-strings-pass", "_V3Emitter._collect_string_literals", 1, 1]
 
-["reason", "remaining-negative-lookups-return-no-layout-for-nonrecord", "Remaining negative lookups return no layout for nonrecord/nonvariant type declarations; valid typed allocation callers provide the corresponding record/tagged type."]
-
-["function", "remaining-negative-lookups-return-no-layout-for-nonrecord", "_V3Emitter._record_fields", 1, 1]
-
 ["reason", "remaining-none-fallbacks-handle-unsupported-comparison-width", "Remaining None fallbacks handle unsupported comparison widths and non-Int arithmetic types; valid scalar operator combinations are covered."]
 
 ["function", "remaining-none-fallbacks-handle-unsupported-comparison-width", "_bin_instr", 2, 2]
 
-["reason", "remaining-paths-accept-legacy-length-ir-or-reject", "Remaining paths accept legacy .length IR or reject nonrecord, absent and void fields. Current source List/Str length calls lower through len/builtin, not this legacy field spelling."]
+["reason", "remaining-paths-accept-legacy-length-ir-or-reject", "Remaining paths accept legacy .length IR or reject absent and void fields. Current source List/Str length calls lower through len/builtin, not this legacy field spelling. A field read on a non-record is refused by emit_wasm_refusals/field_read_on_result.rvl."]
 
-["function", "remaining-paths-accept-legacy-length-ir-or-reject", "_V3Emitter._field_expr", 4, 4]
+["function", "remaining-paths-accept-legacy-length-ir-or-reject", "_V3Emitter._field_expr", 3, 3]
 
 ["reason", "remaining-paths-infer-an-anonymous-record-with-no", "Remaining paths infer an anonymous record with no matching/expected named declaration and construct its anonymous layout; this fallback is explicitly outside the selfhost record-layout subset."]
 
@@ -173,10 +159,6 @@
 ["function", "remaining-paths-resolve-arrow-valued-locals-collect-capture", "_V3Emitter._collect_arrow_locals", 7, 7]
 
 ["function", "remaining-paths-resolve-arrow-valued-locals-collect-capture", "_V3Emitter._inline_arrow", 17, 17]
-
-["reason", "remaining-raise-rejects-a-for-of-receiver-that", "Remaining raise rejects a for-of receiver that is not List; frontend typing enforces List iteration."]
-
-["function", "remaining-raise-rejects-a-for-of-receiver-that", "_V3Emitter._emit_for", 1, 1]
 
 ["reason", "remaining-raise-rejects-an-invalid-empty-emitted-identifier", "Remaining raise rejects an invalid/empty emitted identifier; accepted frontend names satisfy the identifier grammar."]
 
@@ -206,9 +188,9 @@
 
 ["function", "remaining-raises-reject-an-unknown-base-type-field", "_V3Emitter._record_update_expr", 3, 3]
 
-["reason", "remaining-raises-reject-declared-function-value-types-includ", "Remaining raises reject declared function-value types (including fields recursively containing one) or other nonlowerable types. The reference itself refuses closure-valued module signatures."]
+["reason", "remaining-raises-reject-declared-function-value-types-includ", "Remaining raises reject declared function-value types (including a record field that is one). The reference itself refuses closure-valued module signatures. Other nonlowerable types are refused by emit_wasm_refusals/unlowerable_type_sites.rvl, whose first function is the one the reference stops at."]
 
-["function", "remaining-raises-reject-declared-function-value-types-includ", "_V3Emitter._check_type", 3, 3]
+["function", "remaining-raises-reject-declared-function-value-types-includ", "_V3Emitter._check_type", 2, 2]
 
 ["reason", "remaining-raises-reject-missing-or-void-valued-record", "Remaining raises reject missing or void-valued record fields; frontend record checking supplies all declared nonvoid fields."]
 
@@ -314,7 +296,7 @@
 
 ["function", "the-entire-componentemitter-is-instantiated-only-for-live-2", "_ComponentEmitter._statement", 2, 2]
 
-["function", "the-entire-componentemitter-is-instantiated-only-for-live-2", "_ComponentEmitter._tail", 10, 10]
+["function", "the-entire-componentemitter-is-instantiated-only-for-live-2", "_ComponentEmitter._tail", 11, 11]
 
 ["function", "the-entire-componentemitter-is-instantiated-only-for-live-2", "_ComponentEmitter._teardown_section", 4, 4]
 
@@ -340,18 +322,6 @@
 
 ["function", "the-remaining-call-paths-inline-a-deferred-arrow", "_V3Emitter._call_expr", 7, 7]
 
-["reason", "these-helper-text-generators-are-demanded-only-by", "These helper text generators are demanded only by indexOf/join/split/to_char; the selfhost scaffold lacks those helpers and the oracle explicitly excludes those methods."]
+["reason", "wasm-bracket-under-if-arm-in-method-body", "#3339 slice 1 lets a provide method register a bracket under an `if` arm, and `_method_body_steps` walks both arms for it. No wasm corpus document puts a bracket under an `if` in a method body."]
 
-["function", "these-helper-text-generators-are-demanded-only-by", "_V3Emitter._helper_list_index_from_slot", 1, 1]
-
-["function", "these-helper-text-generators-are-demanded-only-by", "_V3Emitter._helper_list_index_from_str", 1, 1]
-
-["function", "these-helper-text-generators-are-demanded-only-by", "_V3Emitter._helper_str_index_from", 1, 1]
-
-["function", "these-helper-text-generators-are-demanded-only-by", "_V3Emitter._helper_str_index_of", 1, 1]
-
-["function", "these-helper-text-generators-are-demanded-only-by", "_V3Emitter._helper_str_join", 1, 1]
-
-["function", "these-helper-text-generators-are-demanded-only-by", "_V3Emitter._helper_str_of_code_point", 1, 1]
-
-["function", "these-helper-text-generators-are-demanded-only-by", "_V3Emitter._helper_str_split", 1, 1]
+["function", "wasm-bracket-under-if-arm-in-method-body", "_method_body_steps", 2, 2]

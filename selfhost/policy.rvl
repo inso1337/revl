@@ -1,0 +1,890 @@
+// The boundary policy, ported from the reference module src/revl/policy.py
+// (self-host rewrite, wave 2, #84). First part: the policy model, the glob
+// match every rule is read with, the reach graph of one component off the
+// audit document, and the capability verdict.
+//
+// A policy is a set of allow and deny rules over the capabilities a component
+// reaches. This file answers, for one component and one capability token,
+// `allow` or `deny`, from the same predicates the reference reads: every deny
+// rule first, then the owner-set rules, then the closed allow-list. The
+// reference stays the one that runs until the reference is deleted;
+// tests/test_selfhost_policy.py holds the two equal.
+//
+// Shapes. A rule is a record with the reference dataclass's fields; a python
+// tuple or frozenset of strings is a `List[Str]` (a set is kept sorted), and a
+// python `None` is an `Opt`. Two field names are reserved words here and are
+// renamed: `AutoApproveRule.component` is `subject` and `.realm` is `scope`.
+//
+// The audit and manifest documents are read as `Value`s. Where the reference
+// would fault on a document of the wrong shape, or would read a token that is
+// not a string, the readers here answer `Err` with a reason: a reach that
+// cannot be read is never an empty reach. They are stricter than the reference
+// in two places, always toward `Err`: a capability or realm list must be a
+// list of strings (the reference also walks a string as its characters and a
+// record as its keys), and unknown host values are refused. The evaluation
+// part of the port turns a reader's `Err` into a refusal.
+//
+// Not here yet (later parts of the port): the DSL and JSON parsers, the
+// evaluation that builds violations and their traces, the evidence, register,
+// teardown and approval legs, `explain` and the renderers.
+// `NeverStandingRule.covers`, `Policy.never_standing_for` and `_cap_token`
+// come with the DSL parser: they read a stored capability spelling through
+// cap_order, which is not ported in this file.
+
+use "../stdlib/value.rvl" {
+  value_kind, value_is_null, value_field, value_keys, value_list, value_str,
+  value_bool, value_int, value_float
+}
+use "../stdlib/list.rvl" { list_sort, list_contains }
+use "./types.rvl" { int_str }
+
+// ------------------------------------------------------------------ fnmatch
+//
+// `fnmatch.fnmatchcase(name, pat)`. The pattern is read the way
+// `fnmatch.translate` reads it and matched directly, with no regular
+// expression: `*` is any run, `?` any one character, `[...]` a character set.
+// Characters are compared by code point and nothing is case folded.
+
+// One item of a translated pattern. `kind`: 0 a `*`, 1 any one character,
+// 2 a set that matches nothing, 3 the literal `code`, 4 a character set.
+// `ranges` is a flat list of inclusive bounds: lo, hi, lo, hi.
+type GlobItem = { kind: Int, code: Int, neg: Bool, lits: List[Int], ranges: List[Int] }
+
+fn glob_item(kind: Int, code: Int) -> GlobItem {
+  return { kind: kind, code: code, neg: false, lits: [], ranges: [] }
+}
+
+// `text.find("-", from, to)`.
+fn find_hyphen(text: Str, from: Int, to: Int) -> Int {
+  var k = from
+  while (k < to) {
+    if (text.charCodeAt(k) == 45) { return k }
+    k += 1
+  }
+  return 0 - 1
+}
+
+// The chunks `translate` cuts the set body `pat[i:j]` into: the hyphens that
+// separate two chunks are range operators, every other hyphen is a literal. A
+// range whose low end is above its high end is removed with both its ends,
+// exactly as the reference removes it.
+fn set_chunks(pat: Str, start: Int, j: Int) -> List[Str] {
+  var i = start
+  if (find_hyphen(pat, i, j) < 0) { return [pat.slice(i, j)] }
+  var chunks: List[Str] = []
+  var k = i + 1
+  if (pat.charCodeAt(i) == 33) { k = i + 2 }
+  while (true) {
+    k = find_hyphen(pat, k, j)
+    if (k < 0) { break }
+    chunks = chunks.push(pat.slice(i, k))
+    i = k + 1
+    k = k + 3
+  }
+  let last = pat.slice(i, j)
+  if (last != "") {
+    chunks = chunks.push(last)
+  } else {
+    let m = chunks.length()
+    chunks = chunks.slice(0, m - 1).push(chunks[m - 1].concat("-"))
+  }
+  var at = chunks.length() - 1
+  while (at > 0) {
+    let left = chunks[at - 1]
+    let right = chunks[at]
+    if (left.charCodeAt(left.length() - 1) > right.charCodeAt(0)) {
+      let merged = left.slice(0, left.length() - 1).concat(right.slice(1, right.length()))
+      chunks = chunks.slice(0, at - 1).push(merged).concat(chunks.slice(at + 1, chunks.length()))
+    }
+    at -= 1
+  }
+  return chunks
+}
+
+// The set item for the body `pat[i:j]`. The chunks joined by range hyphens
+// are the body of the reference's character class: empty, it matches nothing;
+// a lone `!`, it matches any character; a leading `!` negates it.
+fn glob_set(pat: Str, i: Int, j: Int) -> GlobItem {
+  let chunks = set_chunks(pat, i, j)
+  let n = chunks.length()
+  if (n == 1 && chunks[0] == "") { return glob_item(2, 0) }
+  if (n == 1 && chunks[0] == "!") { return glob_item(1, 0) }
+  var neg = false
+  var lits: List[Int] = []
+  var ranges: List[Int] = []
+  var opened = false
+  var c = 0
+  while (c < n) {
+    let chunk = chunks[c]
+    let m = chunk.length()
+    var from = 0
+    var to = m
+    if (c == 0 && m > 0 && chunk.charCodeAt(0) == 33) {
+      neg = true
+      from = 1
+    }
+    // the first character of a chunk closes the range the chunk before it
+    // opened; the last character of a chunk that has a successor opens the
+    // next range. A hyphen with no character free on one side to bound a
+    // range is the literal hyphen, as a character class reads it.
+    if (opened) { from = 1 }
+    opened = false
+    if (c + 1 < n) {
+      if (m > from && chunks[c + 1].length() > 0) {
+        ranges = ranges.push(chunk.charCodeAt(m - 1)).push(chunks[c + 1].charCodeAt(0))
+        to = m - 1
+        opened = true
+      } else {
+        lits = lits.push(45)
+      }
+    }
+    var x = from
+    while (x < to) {
+      lits = lits.push(chunk.charCodeAt(x))
+      x += 1
+    }
+    c += 1
+  }
+  return { kind: 4, code: 0, neg: neg, lits: lits, ranges: ranges }
+}
+
+// `fnmatch.translate(pat)` as a list of items. A `[` with no closing `]` is
+// the literal character; consecutive `*` are one.
+fn glob_items(pat: Str) -> List[GlobItem] {
+  var res: List[GlobItem] = []
+  var i = 0
+  let n = pat.length()
+  while (i < n) {
+    let c = pat.charCodeAt(i)
+    i += 1
+    if (c == 42) {
+      let m = res.length()
+      if (m == 0 || res[m - 1].kind != 0) { res = res.push(glob_item(0, 0)) }
+    } else if (c == 63) {
+      res = res.push(glob_item(1, 0))
+    } else if (c == 91) {
+      var j = i
+      if (j < n && pat.charCodeAt(j) == 33) { j += 1 }
+      if (j < n && pat.charCodeAt(j) == 93) { j += 1 }
+      while (j < n && pat.charCodeAt(j) != 93) { j += 1 }
+      if (j >= n) {
+        res = res.push(glob_item(3, 91))
+      } else {
+        res = res.push(glob_set(pat, i, j))
+        i = j + 1
+      }
+    } else {
+      res = res.push(glob_item(3, c))
+    }
+  }
+  return res
+}
+
+// Whether one item (never a `*`) takes the character `code`.
+fn item_takes(item: GlobItem, code: Int) -> Bool {
+  if (item.kind == 1) { return true }
+  if (item.kind == 2) { return false }
+  if (item.kind == 3) { return item.code == code }
+  var hit = false
+  for (lit of item.lits) { if (lit == code) { hit = true } }
+  var r = 0
+  while (r + 1 < item.ranges.length()) {
+    if (item.ranges[r] <= code && code <= item.ranges[r + 1]) { hit = true }
+    r += 2
+  }
+  return hit != item.neg
+}
+
+// `fnmatch.fnmatchcase(name, pat)`: the whole of `name` matches `pat`.
+pub fn fnmatchcase(name: Str, pat: Str) -> Bool {
+  let items = glob_items(pat)
+  let m = items.length()
+  let n = name.length()
+  var i = 0
+  var p = 0
+  var star = 0 - 1
+  var mark = 0
+  while (i < n) {
+    if (p < m && items[p].kind == 0) {
+      star = p
+      mark = i
+      p += 1
+    } else if (p < m && item_takes(items[p], name.charCodeAt(i))) {
+      i += 1
+      p += 1
+    } else if (star >= 0) {
+      mark += 1
+      i = mark
+      p = star + 1
+    } else {
+      return false
+    }
+  }
+  while (p < m && items[p].kind == 0) { p += 1 }
+  return p == m
+}
+
+// -------------------------------------------------------------------- model
+
+// A reach of `*` is an unbounded emission or a first-class dispatch: a
+// boundary the analysis cannot name. No allow-list bounds it implicitly.
+pub fn unbounded() -> Str { return "*" }
+
+// One allow or deny rule, bound to a component glob or a realm. `scope` is
+// "component" or "realm"; `allow` is true for `may reach`.
+pub type Rule = { scope: Str, selector: Str, allow: Bool, patterns: List[Str] }
+
+// `component <glob> may not reach <cap> together with <cap>`.
+pub type PairRule = { selector: Str, first: Str, second: Str }
+
+// `composition may not reach <cap> together with <cap>`.
+pub type CompositionPairRule = { first: Str, second: Str }
+
+// `only component <glob> may reach <cap>[, ...]`: the owner-set rule.
+pub type OnlyRule = { selector: Str, patterns: List[Str] }
+
+// `capability C requires approval [ttl D] [require N of {a, b, c}]`.
+pub type ApprovalRule = { pattern: Str, ttl_ms: Opt[Int], require: Int, approvers: List[Str] }
+
+// `capability <glob> may never be granted standing`.
+pub type NeverStandingRule = { pattern: Str }
+
+// `<origin>-taint may not reach <cap>[, ...] [without approval]`.
+pub type TaintFlowRule = { origin: Str, patterns: List[Str], without_approval: Bool }
+
+// `component <glob> may auto-approve <cap>[, ...] [in realm <name>]
+// [admitting <origin>-taint, ...] [ttl <D>] [uses <N>]`. `subject` is the
+// component glob, `scope` the realm; `admitting` is kept sorted.
+pub type AutoApproveRule = {
+  subject: Str, caps: List[Str], scope: Opt[Str], admitting: List[Str],
+  ttl_ms: Opt[Int], uses: Opt[Int]
+}
+
+// One `<facet> <threshold>` clause of an evidence rule.
+pub type FacetClause = { facet: Str, threshold: Str }
+
+// `<subject> requires evidence [...]`, or the soft `<subject> <outcome> on
+// evidence [...]` when `outcome` is set.
+pub type EvidenceRule = {
+  scope: Str, selector: Str, origin: Opt[Str], require: List[FacetClause],
+  self_attested: Bool, outcome: Opt[Str]
+}
+
+// `capability <glob> requires register <level>`.
+pub type RegisterRule = { capability: Str, at_least: Str }
+
+// `requires idempotent-teardown[(strength: <level>)]`.
+pub type TeardownRule = { strength: Str }
+
+// `recovery may re-issue owed emissions [(strength: <level>)]`.
+pub type ReissueRule = { strength: Str }
+
+// A parsed boundary policy, field for field the reference's `Policy`.
+pub type Policy = {
+  rules: List[Rule],
+  tenants_isolated: Bool,
+  mcp_allow: Opt[List[Str]],
+  leases_enforced: Bool,
+  quarantine_required: Bool,
+  approval_rules: List[ApprovalRule],
+  declassify_rules: List[Rule],
+  taint_flow_rules: List[TaintFlowRule],
+  source: Opt[Str],
+  evidence_rules: List[EvidenceRule],
+  register_rules: List[RegisterRule],
+  teardown_rules: List[TeardownRule],
+  reissue_rules: List[ReissueRule],
+  evidence_root_local: Bool,
+  auto_approve_rules: List[AutoApproveRule],
+  approvals_bounded: Bool,
+  never_standing_rules: List[NeverStandingRule],
+  wasm_confined: Bool,
+  wasm_fuel: Opt[Int],
+  wasm_memory_bytes: Opt[Int],
+  wasm_wall_seconds: Opt[Float],
+  pair_rules: List[PairRule],
+  composition_pair_rules: List[CompositionPairRule],
+  only_rules: List[OnlyRule]
+}
+
+// A policy that holds these reach, owner-set and re-issue rules and is
+// otherwise at its defaults.
+fn reach_policy(rules: List[Rule], only_rules: List[OnlyRule],
+                reissue_rules: List[ReissueRule]) -> Policy {
+  return {
+    rules: rules, tenants_isolated: false, mcp_allow: None, leases_enforced: false,
+    quarantine_required: false, approval_rules: [], declassify_rules: [],
+    taint_flow_rules: [], source: None, evidence_rules: [], register_rules: [],
+    teardown_rules: [], reissue_rules: reissue_rules, evidence_root_local: false,
+    auto_approve_rules: [], approvals_bounded: false, never_standing_rules: [],
+    wasm_confined: false, wasm_fuel: None, wasm_memory_bytes: None,
+    wasm_wall_seconds: None, pair_rules: [], composition_pair_rules: [],
+    only_rules: only_rules
+  }
+}
+
+// `Policy()`: every field at its default.
+pub fn empty_policy() -> Policy { return reach_policy([], [], []) }
+
+fn no_list(x: Opt[List[Str]]) -> Bool { return match x { Some(_) => false, None => true } }
+fn no_int(x: Opt[Int]) -> Bool { return match x { Some(_) => false, None => true } }
+fn no_float(x: Opt[Float]) -> Bool { return match x { Some(_) => false, None => true } }
+
+// `Policy.is_empty()`.
+pub fn policy_is_empty(p: Policy) -> Bool {
+  return p.rules.length() == 0 && !p.tenants_isolated && no_list(p.mcp_allow)
+    && !p.leases_enforced && !p.quarantine_required
+    && p.approval_rules.length() == 0 && p.declassify_rules.length() == 0
+    && p.taint_flow_rules.length() == 0 && p.evidence_rules.length() == 0
+    && p.register_rules.length() == 0 && p.teardown_rules.length() == 0
+    && p.reissue_rules.length() == 0 && p.auto_approve_rules.length() == 0
+    && p.never_standing_rules.length() == 0 && p.pair_rules.length() == 0
+    && p.composition_pair_rules.length() == 0 && p.only_rules.length() == 0
+    && !p.approvals_bounded && !p.wasm_confined && no_int(p.wasm_fuel)
+    && no_int(p.wasm_memory_bytes) && no_float(p.wasm_wall_seconds)
+    && !p.evidence_root_local
+}
+
+// `Rule.selects(name, realms)`: a component rule by its glob, any other
+// scope by the realm it names.
+pub fn rule_selects(rule: Rule, name: Str, realms: List[Str]) -> Bool {
+  if (rule.scope == "component") { return fnmatchcase(name, rule.selector) }
+  return list_contains(realms, rule.selector)
+}
+
+// `PairRule.selects(name)`.
+pub fn pair_selects(rule: PairRule, name: Str) -> Bool {
+  return fnmatchcase(name, rule.selector)
+}
+
+// `OnlyRule.selects(name)`: whether `name` is an owner the rule names.
+pub fn only_selects(rule: OnlyRule, name: Str) -> Bool {
+  return fnmatchcase(name, rule.selector)
+}
+
+// `PairRule.to_dsl()`.
+pub fn pair_to_dsl(rule: PairRule) -> Str {
+  return "component ".concat(rule.selector).concat(" may not reach ")
+    .concat(rule.first).concat(" together with ").concat(rule.second)
+}
+
+// `CompositionPairRule.to_dsl()`.
+pub fn composition_pair_to_dsl(rule: CompositionPairRule) -> Str {
+  return "composition may not reach ".concat(rule.first)
+    .concat(" together with ").concat(rule.second)
+}
+
+// `OnlyRule.to_dsl()`.
+pub fn only_to_dsl(rule: OnlyRule) -> Str {
+  return "only component ".concat(rule.selector).concat(" may reach ")
+    .concat(rule.patterns.join(", "))
+}
+
+// `NeverStandingRule.to_dsl()`.
+pub fn never_standing_to_dsl(rule: NeverStandingRule) -> Str {
+  return "capability ".concat(rule.pattern).concat(" may never be granted standing")
+}
+
+// `ApprovalRule.covers(token)`.
+pub fn approval_covers(rule: ApprovalRule, token: Str) -> Bool {
+  return fnmatchcase(token, rule.pattern)
+}
+
+// `ApprovalRule.is_quorum()`: more than one distinct approver is demanded.
+pub fn approval_is_quorum(rule: ApprovalRule) -> Bool { return rule.require > 1 }
+
+// `ApprovalRule.names_approvers()`.
+pub fn approval_names_approvers(rule: ApprovalRule) -> Bool {
+  return rule.approvers.length() > 0
+}
+
+// `ApprovalRule.quorum_text()`.
+pub fn approval_quorum_text(rule: ApprovalRule) -> Str {
+  return "require ".concat(int_str(rule.require)).concat(" of {")
+    .concat(rule.approvers.join(", ")).concat("}")
+}
+
+// `TAINT_FOLD_ORIGINS`, sorted: the origins an auto-approve rule may admit.
+pub fn taint_fold_origins() -> List[Str] {
+  return ["fs", "input", "model", "net", "screen", "web"]
+}
+
+// `AutoApproveRule.negative_guarantee()`, sorted: the origins the rule can
+// never admit.
+pub fn negative_guarantee(rule: AutoApproveRule) -> List[Str] {
+  var out: List[Str] = []
+  for (origin of taint_fold_origins()) {
+    if (!list_contains(rule.admitting, origin)) { out = out.push(origin) }
+  }
+  return out
+}
+
+// `AutoApproveRule.to_dsl()`: the canonical line, the ttl in milliseconds.
+pub fn auto_approve_to_dsl(rule: AutoApproveRule) -> Str {
+  var out = ["component ".concat(rule.subject).concat(" may auto-approve ")
+    .concat(rule.caps.join(", "))]
+  let scoped = match rule.scope { Some(name) => "in realm ".concat(name), None => "" }
+  if (scoped != "") { out = out.push(scoped) }
+  if (rule.admitting.length() > 0) {
+    var origins: List[Str] = []
+    for (origin of list_sort(rule.admitting)) { origins = origins.push(origin.concat("-taint")) }
+    out = out.push("admitting ".concat(origins.join(", ")))
+  }
+  let ttl = match rule.ttl_ms { Some(ms) => "ttl ".concat(int_str(ms)).concat("ms"), None => "" }
+  if (ttl != "") { out = out.push(ttl) }
+  let uses = match rule.uses { Some(n) => "uses ".concat(int_str(n)), None => "" }
+  if (uses != "") { out = out.push(uses) }
+  return out.join(" ")
+}
+
+// `_SELF_ATTESTING_FACETS`: evidence the author produces, unrooted unless an
+// `attestation valid` clause of the same rule roots it.
+fn self_attesting(facet: Str) -> Bool {
+  return facet == "fault-sweep" || facet == "inverse-roundtrip"
+    || facet == "gauntlet" || facet == "strength"
+}
+
+// `EvidenceRule.unrooted_facets()`, sorted.
+pub fn unrooted_facets(rule: EvidenceRule) -> List[Str] {
+  var rooted = false
+  for (clause of rule.require) {
+    if (clause.facet == "attestation" && clause.threshold == "valid") { rooted = true }
+  }
+  var out: List[Str] = []
+  for (clause of rule.require) {
+    if (!self_attesting(clause.facet)) { continue }
+    if (clause.facet == "gauntlet" && rule.scope == "mcp") { continue }
+    if (rooted) { continue }
+    if (!list_contains(out, clause.facet)) { out = out.push(clause.facet) }
+  }
+  return list_sort(out)
+}
+
+// `Policy.requires_approval()`.
+pub fn requires_approval(p: Policy) -> Bool { return p.approval_rules.length() > 0 }
+
+// `Policy.approval_rule_for(token)`: the first approval rule whose glob
+// covers `token`.
+pub fn approval_rule_for(p: Policy, token: Str) -> Opt[ApprovalRule] {
+  for (rule of p.approval_rules) {
+    if (approval_covers(rule, token)) { return Some(rule) }
+  }
+  return None
+}
+
+// The register order `Policy.reissue_strength` ranks by; a level it does not
+// know ranks lowest.
+fn register_rank(level: Str) -> Int {
+  if (level == "keyed" || level == "strong") { return 1 }
+  if (level == "read") { return 2 }
+  return 0
+}
+
+// `Policy.reissue_strength()`: the weakest floor among the re-issue rules
+// (the first one on a tie), or None when no rule turns the seam on.
+pub fn reissue_strength(p: Policy) -> Opt[Str] {
+  if (p.reissue_rules.length() == 0) { return None }
+  var best = p.reissue_rules[0].strength
+  for (rule of p.reissue_rules) {
+    if (register_rank(rule.strength) < register_rank(best)) { best = rule.strength }
+  }
+  return Some(best)
+}
+
+// ---------------------------------------------------------- the audit graph
+
+// One boundary a component reaches. `kind` is "emission" or "host"; `via` is
+// the emission label or the extern it came through.
+pub type Reach = { token: Str, via: Str, kind: Str }
+
+// Python truthiness of a document value: `x or {}` takes the default when
+// this is false. Only a null is absent: unknown host values are truthy, so
+// the shape check that follows refuses them.
+fn truthy(v: Any) -> Bool {
+  let k = value_kind(v)
+  if (k == "null") { return !value_is_null(v) }
+  if (k == "bool") { return value_bool(v) }
+  if (k == "str") { return value_str(v) != "" }
+  if (k == "int") { return value_int(v) != 0 }
+  if (k == "float") { return value_float(v) != 0.0 }
+  if (k == "record") { return value_keys(v).length() > 0 }
+  if (k == "list") { return value_list(v).length() > 0 }
+  return true
+}
+
+type StrsR = { ok: Bool, xs: List[Str] }
+
+// A list of strings off a document value; not ok on any other shape.
+fn str_list(v: Any) -> StrsR {
+  if (value_kind(v) != "list") { return { ok: false, xs: [] } }
+  var out: List[Str] = []
+  for (item of value_list(v)) {
+    if (value_kind(item) != "str") { return { ok: false, xs: [] } }
+    out = out.push(value_str(item))
+  }
+  return { ok: true, xs: out }
+}
+
+fn has_reach(out: List[Reach], token: Str, kind: Str) -> Bool {
+  for (r of out) { if (r.token == token && r.kind == kind) { return true } }
+  return false
+}
+
+// `component_reach(audit, name)`: the boundaries a component reaches, off the
+// audit document. Emission capabilities first, in label order, then reached
+// host externs: an extern contributes its declared capability scope when it
+// has one and its own name when it does not. One entry per (token, kind).
+pub fn component_reach(audit: Any, name: Str) -> Result[List[Reach], Str] {
+  if (value_kind(audit) != "record") { return Err("the audit document is not a record") }
+  let boundary = value_field(audit, "boundary")
+  if (!truthy(boundary)) { return Ok([]) }
+  if (value_kind(boundary) != "record") { return Err("the audit `boundary` is not a record") }
+  let stats = value_field(boundary, name)
+  if (!truthy(stats)) { return Ok([]) }
+  if (value_kind(stats) != "record") {
+    return Err("the audit boundary entry of `".concat(name).concat("` is not a record"))
+  }
+  var out: List[Reach] = []
+  let caps = value_field(stats, "capabilities")
+  if (truthy(caps)) {
+    if (value_kind(caps) != "record") {
+      return Err("the `capabilities` of `".concat(name).concat("` is not a record"))
+    }
+    for (label of value_keys(caps)) {
+      let tokens = str_list(value_field(caps, label))
+      if (!tokens.ok) {
+        return Err("the capabilities of emission `".concat(label).concat("` in `")
+          .concat(name).concat("` are not a list of strings"))
+      }
+      for (token of tokens.xs) {
+        if (!has_reach(out, token, "emission")) {
+          out = out.push({ token: token, via: label, kind: "emission" })
+        }
+      }
+    }
+  }
+  let externs = value_field(stats, "externs")
+  if (truthy(externs)) {
+    if (value_kind(externs) != "list") {
+      return Err("the `externs` of `".concat(name).concat("` is not a list"))
+    }
+    for (ext of value_list(externs)) {
+      if (value_kind(ext) != "record") {
+        return Err("an extern entry of `".concat(name).concat("` is not a record"))
+      }
+      let ext_name = value_field(ext, "name")
+      if (value_kind(ext_name) != "str") {
+        return Err("an extern entry of `".concat(name).concat("` has no name"))
+      }
+      let via = value_str(ext_name)
+      var tokens = [via]
+      let ext_caps = value_field(ext, "capabilities")
+      if (truthy(ext_caps)) {
+        let listed = str_list(ext_caps)
+        if (!listed.ok) {
+          return Err("the capabilities of extern `".concat(via).concat("` in `")
+            .concat(name).concat("` are not a list of strings"))
+        }
+        tokens = listed.xs
+      }
+      for (token of tokens) {
+        if (!has_reach(out, token, "host")) {
+          out = out.push({ token: token, via: via, kind: "host" })
+        }
+      }
+    }
+  }
+  return Ok(out)
+}
+
+// `_components(audit)`: the component names of the audit boundary, in order.
+pub fn components(audit: Any) -> Result[List[Str], Str] {
+  if (value_kind(audit) != "record") { return Err("the audit document is not a record") }
+  let boundary = value_field(audit, "boundary")
+  if (!truthy(boundary)) { return Ok([]) }
+  if (value_kind(boundary) != "record") { return Err("the audit `boundary` is not a record") }
+  return Ok(value_keys(boundary))
+}
+
+// `_entry_realms(entry)`, sorted: every realm one component entry is placed
+// in, its `isolate` map values and its `routes` realm sets.
+pub fn entry_realms(entry: Any) -> Result[List[Str], Str] {
+  if (value_kind(entry) != "record") { return Err("a manifest component entry is not a record") }
+  var realms: List[Str] = []
+  let placed = value_field(entry, "isolate")
+  if (truthy(placed)) {
+    if (value_kind(placed) != "record") { return Err("a component `isolate` is not a record") }
+    for (key of value_keys(placed)) {
+      let target = value_field(placed, key)
+      if (value_kind(target) != "str") {
+        return Err("the realm of `".concat(key).concat("` is not a string"))
+      }
+      if (!list_contains(realms, value_str(target))) { realms = realms.push(value_str(target)) }
+    }
+  }
+  let routes = value_field(entry, "routes")
+  if (truthy(routes)) {
+    if (value_kind(routes) != "record") { return Err("a component `routes` is not a record") }
+    for (key of value_keys(routes)) {
+      let route = value_field(routes, key)
+      if (value_kind(route) != "record") {
+        return Err("the route of `".concat(key).concat("` is not a record"))
+      }
+      let listed = value_field(route, "realms")
+      if (truthy(listed)) {
+        let names = str_list(listed)
+        if (!names.ok) {
+          return Err("the realms of route `".concat(key).concat("` are not a list of strings"))
+        }
+        for (target of names.xs) {
+          if (!list_contains(realms, target)) { realms = realms.push(target) }
+        }
+      }
+    }
+  }
+  return Ok(list_sort(realms))
+}
+
+// `component_realms(manifest, name)`, sorted: the realms the first manifest
+// entry named `name` is placed in; none when no entry has the name.
+pub fn component_realms(manifest: Any, name: Str) -> Result[List[Str], Str] {
+  if (value_kind(manifest) != "record") { return Err("the manifest is not a record") }
+  let entries = value_field(manifest, "components")
+  if (!truthy(entries)) { return Ok([]) }
+  if (value_kind(entries) != "list") { return Err("the manifest `components` is not a list") }
+  for (entry of value_list(entries)) {
+    if (value_kind(entry) != "record") { return Err("a manifest component entry is not a record") }
+    let entry_name = value_field(entry, "name")
+    if (value_kind(entry_name) == "str" && value_str(entry_name) == name) {
+      return entry_realms(entry)
+    }
+  }
+  return Ok([])
+}
+
+// ----------------------------------------------------------- the evaluation
+
+// `_matches_any(token, patterns)`.
+pub fn matches_any(token: Str, patterns: List[Str]) -> Bool {
+  for (pat of patterns) { if (fnmatchcase(token, pat)) { return true } }
+  return false
+}
+
+// `_allowed(token, allow)`: whether `token` is inside a closed allow-list.
+// The unbounded reach is allowed only by a literal `*` in the list: a named
+// pattern never proves an unnameable reach in bounds.
+pub fn allowed(token: Str, allow: List[Str]) -> Bool {
+  if (token == unbounded()) { return list_contains(allow, unbounded()) }
+  return matches_any(token, allow)
+}
+
+// `_deny_matches(token, patterns)`: whether a deny rule's patterns refuse one
+// crossing.
+pub fn deny_matches(token: Str, patterns: List[Str]) -> Bool {
+  return matches_any(token, patterns)
+    || (token == unbounded() && list_contains(patterns, unbounded()))
+}
+
+// `_allow_for(policy, name, realms)`: the union of the allow patterns that
+// constrain a component, first occurrence kept, or None when no allow rule
+// selects it (it is then unconstrained by allow-lists).
+pub fn allow_for(p: Policy, name: Str, realms: List[Str]) -> Opt[List[Str]] {
+  var allow: List[Str] = []
+  var constrained = false
+  for (rule of p.rules) {
+    if (rule.allow && rule_selects(rule, name, realms)) {
+      constrained = true
+      for (pat of rule.patterns) {
+        if (!list_contains(allow, pat)) { allow = allow.push(pat) }
+      }
+    }
+  }
+  if (constrained) { return Some(allow) }
+  return None
+}
+
+// `_deny_for(policy, name, realms)`: the deny rules that select a component.
+pub fn deny_for(p: Policy, name: Str, realms: List[Str]) -> List[Rule] {
+  var out: List[Rule] = []
+  for (rule of p.rules) {
+    if (!rule.allow && rule_selects(rule, name, realms)) { out = out.push(rule) }
+  }
+  return out
+}
+
+// `capability_verdict(policy, name, realms, token)`: "allow" or "deny" for
+// one component reaching one capability token. Every deny rule first (deny
+// wins), then the owner-set rules, which refuse the capability to every
+// component outside the owner glob, then the closed allow-list a component or
+// realm rule opens. A component no allow rule selects is unconstrained.
+pub fn capability_verdict(p: Policy, name: Str, realms: List[Str], token: Str) -> Str {
+  for (rule of deny_for(p, name, realms)) {
+    if (deny_matches(token, rule.patterns)) { return "deny" }
+  }
+  for (rule of p.only_rules) {
+    if (!only_selects(rule, name) && deny_matches(token, rule.patterns)) { return "deny" }
+  }
+  return match allow_for(p, name, realms) {
+    Some(allow) => allowed(token, allow) ? "allow" : "deny",
+    None => "allow",
+  }
+}
+
+// The two reaches that make a pair rule fire.
+pub type ReachPair = { a: Reach, b: Reach }
+
+// `_pair_reach(rule, reach)`: the two distinct reaches one component holds
+// that make the rule fire. Both sides are gathered first, so a token matching
+// both patterns cannot hide a different token matching only one; one token
+// matching both patterns is one capability, not the pair.
+pub fn pair_reach(rule: PairRule, reach: List[Reach]) -> Opt[ReachPair] {
+  for (a of reach) {
+    if (!fnmatchcase(a.token, rule.first)) { continue }
+    for (b of reach) {
+      if (fnmatchcase(b.token, rule.second) && a.token != b.token) {
+        return Some({ a: a, b: b })
+      }
+    }
+  }
+  return None
+}
+
+// One component's reach, for the whole-composition pair rule.
+pub type ComponentReach = { name: Str, reach: List[Reach] }
+
+// The two reaches that make a composition pair rule fire, each with the
+// component that holds it.
+pub type HeldPair = { a_name: Str, a: Reach, b_name: Str, b: Reach }
+
+// `_composition_pair_reach(rule, reaches)`: the same pair over the union of
+// every component's reach, in the audit's component order, realm blind.
+pub fn composition_pair_reach(rule: CompositionPairRule,
+                              reaches: List[ComponentReach]) -> Opt[HeldPair] {
+  for (left of reaches) {
+    for (a of left.reach) {
+      if (!fnmatchcase(a.token, rule.first)) { continue }
+      for (right of reaches) {
+        for (b of right.reach) {
+          if (fnmatchcase(b.token, rule.second) && a.token != b.token) {
+            return Some({ a_name: left.name, a: a, b_name: right.name, b: b })
+          }
+        }
+      }
+    }
+  }
+  return None
+}
+
+// -------------------------------------------------------------------- tests
+
+fn component_rule(selector: Str, allow: Bool, patterns: List[Str]) -> Rule {
+  return { scope: "component", selector: selector, allow: allow, patterns: patterns }
+}
+
+fn pair_fires(rule: PairRule, reach: List[Reach]) -> Bool {
+  return match pair_reach(rule, reach) { Some(_) => true, None => false }
+}
+
+fn evidence_on(clauses: List[FacetClause]) -> EvidenceRule {
+  return { scope: "component", selector: "A*", origin: None, require: clauses,
+           self_attested: false, outcome: None }
+}
+
+test "a glob matches the whole name" {
+  assert fnmatchcase("AgentLeak", "Agent*")
+  assert !fnmatchcase("TheAgent", "Agent*")
+  assert fnmatchcase("mail.send", "*.send")
+  assert fnmatchcase("kv", "k?")
+  assert !fnmatchcase("kv2", "k?")
+  assert fnmatchcase("", "*")
+  assert !fnmatchcase("", "?")
+  assert !fnmatchcase("Kv", "kv")
+}
+
+test "a character set is read the way fnmatch reads it" {
+  assert fnmatchcase("fs.read", "fs.[a-w]*")
+  assert !fnmatchcase("fs.xattr", "fs.[a-w]*")
+  assert fnmatchcase("b", "[!a]")
+  assert !fnmatchcase("a", "[!a]")
+  assert fnmatchcase("]", "[]]")
+  assert fnmatchcase("-", "[a-]")
+  assert fnmatchcase("[", "[")
+  assert fnmatchcase("[]", "[]")
+  // a range written backwards is removed with both its ends
+  assert !fnmatchcase("a", "[b-a]")
+  assert !fnmatchcase("b", "[b-a]")
+  assert fnmatchcase("z", "[!b-a]")
+  assert fnmatchcase("d", "[b-ac-d]")
+  assert !fnmatchcase("b", "[b-ac-d]")
+}
+
+test "the empty policy is empty and constrains nothing" {
+  let p = empty_policy()
+  assert policy_is_empty(p)
+  assert !requires_approval(p)
+  assert capability_verdict(p, "Any", [], "net.send") == "allow"
+  assert capability_verdict(p, "Any", [], "*") == "allow"
+  assert !policy_is_empty(reach_policy([], [], [{ strength: "keyed" }]))
+}
+
+test "a deny wins over an allow" {
+  let p = reach_policy([
+    component_rule("Agent*", true, ["llm", "kv", "sendEmail"]),
+    component_rule("Agent*", false, ["sendEmail"]),
+  ], [], [])
+  assert capability_verdict(p, "AgentLeak", [], "llm") == "allow"
+  assert capability_verdict(p, "AgentLeak", [], "sendEmail") == "deny"
+  assert capability_verdict(p, "AgentLeak", [], "db") == "deny"
+  assert capability_verdict(p, "Other", [], "db") == "allow"
+}
+
+test "an unbounded reach is inside an allow-list only by a literal star" {
+  let named = reach_policy([component_rule("Wild", true, ["llm", "?", "l*"])], [], [])
+  assert capability_verdict(named, "Wild", [], "*") == "deny"
+  let open = reach_policy([component_rule("Wild", true, ["llm", "*"])], [], [])
+  assert capability_verdict(open, "Wild", [], "*") == "allow"
+  assert deny_matches("*", ["*"])
+  assert !deny_matches("*", ["llm"])
+}
+
+test "a realm rule selects by the realms a component is placed in" {
+  let p = reach_policy(
+    [{ scope: "realm", selector: "billing", allow: true, patterns: ["db"] }], [], [])
+  assert capability_verdict(p, "Ledger", ["billing"], "db") == "allow"
+  assert capability_verdict(p, "Ledger", ["billing"], "mail.send") == "deny"
+  assert capability_verdict(p, "Ledger", ["other"], "mail.send") == "allow"
+  assert capability_verdict(p, "billing", [], "mail.send") == "allow"
+}
+
+test "an owner-set rule refuses everyone but the owner" {
+  let p = reach_policy([], [{ selector: "Mailer*", patterns: ["mail.send"] }], [])
+  assert capability_verdict(p, "Mailer", [], "mail.send") == "allow"
+  assert capability_verdict(p, "MailerTwo", [], "mail.send") == "allow"
+  assert capability_verdict(p, "Agent", [], "mail.send") == "deny"
+  assert capability_verdict(p, "Agent", [], "mail.read") == "allow"
+}
+
+test "one token matching both patterns is not a pair" {
+  let rule = { selector: "*", first: "d*", second: "*b" }
+  let db = { token: "db", via: "pg", kind: "host" }
+  let web = { token: "web", via: "fetch", kind: "host" }
+  assert !pair_fires(rule, [db])
+  assert pair_fires(rule, [db, web])
+  assert !pair_fires(rule, [])
+}
+
+test "the weakest re-issue floor is the one a policy authorizes" {
+  assert (reissue_strength(empty_policy()) ?? "off") == "off"
+  let two = reach_policy([], [], [{ strength: "keyed" }, { strength: "declared" }])
+  assert (reissue_strength(two) ?? "") == "declared"
+  let tie = reach_policy([], [], [{ strength: "strong" }, { strength: "keyed" }])
+  assert (reissue_strength(tie) ?? "") == "strong"
+}
+
+test "an unrooted self-attested facet is named unless an attestation roots it" {
+  let clauses = [{ facet: "fault-sweep", threshold: "full" },
+                 { facet: "publisher", threshold: "trusted" }]
+  assert unrooted_facets(evidence_on(clauses)).join(",") == "fault-sweep"
+  let rooted = clauses.push({ facet: "attestation", threshold: "valid" })
+  assert unrooted_facets(evidence_on(rooted)).length() == 0
+}
