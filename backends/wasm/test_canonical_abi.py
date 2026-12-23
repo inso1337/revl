@@ -14,6 +14,7 @@ skip in local dev.
 import importlib.util
 import os
 import pathlib
+import subprocess
 import sys
 
 import pytest
@@ -438,3 +439,74 @@ def test_service_component_builds_validates_and_round_trips(tmp_path):
     assert call("maybe(-1)") == "none"
     assert call("checked(7)") == "ok(7)"
     assert call('checked(-2)') == 'err("nonpositive")'
+
+
+# Issue #4074: every shape that flattens to ONE core value and so is returned
+# directly: a scalar or an enum, bare or under one or more single-field records.
+# The functions are `mk_*` because WIT has one namespace for an interface's types
+# and functions, and `fn ww` beside `type WW` would claim `ww` twice.
+_DIRECT_SRC = """
+type Color = Red | Green | Blue
+type WI = { n: Int }
+type WB = { b: Bool }
+type WC = { c: Color }
+type WW = { w: WI }
+type WWB = { w: WB }
+type WWC = { w: WC }
+type WWW = { w: WW }
+fn hue(n: Int) -> Color { return n > 1 ? Blue : (n > 0 ? Green : Red) }
+fn mk_wi(n: Int) -> WI { return { n: n } }
+fn mk_wb(b: Bool) -> WB { return { b: b } }
+fn mk_wc(n: Int) -> WC { return { c: hue(n) } }
+fn mk_ww(n: Int) -> WW { return { w: { n: n } } }
+fn mk_wwb(b: Bool) -> WWB { return { w: { b: b } } }
+fn mk_wwc(n: Int) -> WWC { return { w: { c: hue(n) } } }
+fn mk_www(n: Int) -> WWW { return { w: { w: { n: n } } } }
+"""
+
+
+@pytest.mark.parametrize("fns,calls", [
+    (["mk_wi", "mk_wb"], [("mk-wi(7)", "{n: 7}"), ("mk-wb(true)", "{b: true}")]),
+    (["mk_ww"], [("mk-ww(7)", "{w: {n: 7}}"),
+                 ("mk-ww(-5000000000)", "{w: {n: -5000000000}}")]),
+    (["mk_wc"], [("mk-wc(0)", "{c: red}"), ("mk-wc(1)", "{c: green}"),
+                 ("mk-wc(2)", "{c: blue}")]),
+    (["mk_wwb"], [("mk-wwb(true)", "{w: {b: true}}"),
+                  ("mk-wwb(false)", "{w: {b: false}}")]),
+    (["mk_wwc"], [("mk-wwc(0)", "{w: {c: red}}"), ("mk-wwc(1)", "{w: {c: green}}"),
+                  ("mk-wwc(2)", "{w: {c: blue}}")]),
+    (["mk_www"], [("mk-www(-5000000000)", "{w: {w: {n: -5000000000}}}")]),
+], ids=["scalar", "record", "enum", "record-bool", "record-enum", "record-record"])
+def test_direct_result_of_a_nested_single_field_record_runs(tmp_path, fns, calls):
+    """The direct result is the value at the bottom of the nesting, never the
+    pointer to the inner cell. Each shape is its own module, so one that does
+    not validate cannot hide another."""
+    canonical = _canonical()
+    _toolchain_or_skip(canonical)
+    keep = "".join(
+        line + "\n" for line in _DIRECT_SRC.splitlines()
+        if not line.startswith("fn ") or line[3:].split("(")[0] in fns + ["hue"])
+    res = canonical.emit_component(compile_source(keep), service="Direct")
+    assert set(fns) <= set(res["functions"])
+    component = canonical.build_component(
+        res["core_wat"], res["wit"], tmp_path, res["world"], name="direct")
+    canonical.validate_component(component)
+    for invoke, want in calls:
+        assert canonical.run_component(component, invoke) == want
+
+
+def test_direct_result_modules_of_issue_4074_validate(tmp_path):
+    """The issue's own program, checked as a core module."""
+    canonical = _canonical()
+    _toolchain_or_skip(canonical)
+    res = canonical.emit_component(compile_source(
+        "type Color = Red | Green | Blue\n"
+        "type WI = { n: Int }\ntype WW = { w: WI }\ntype WC = { c: Color }\n"
+        "fn ww(n: Int) -> WW { return { w: { n: n } } }\n"
+        "fn wc(n: Int) -> WC { return { c: Red } }\n"), service="Direct")
+    wat = tmp_path / "direct.wat"
+    wat.write_text(res["core_wat"], encoding="utf-8")
+    checked = subprocess.run(
+        [canonical.wasm_tools_binary(), "validate", str(wat)],
+        capture_output=True, text=True, timeout=120)
+    assert checked.returncode == 0, checked.stderr

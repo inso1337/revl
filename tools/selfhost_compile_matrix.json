@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "digest": "bd4d93266b7429790b19e86d602df3d912c6bd0564ab821e99ea73dfd16458c7",
+ "digest": "f16c5a8698d56f3854aad40df8e0d99965ee3a4287c2c5744a0fbe7299e735ed",
  "tiers": [
   "python",
   "typescript",
@@ -570,11 +570,11 @@
   "emit_wasm_canonical.rvl": {
    "python": {
     "kind": "ok",
-    "bytes": 91037
+    "bytes": 91136
    },
    "typescript": {
     "kind": "ok",
-    "bytes": 96830
+    "bytes": 96877
    },
    "rust": {
     "kind": "refused",

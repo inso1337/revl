@@ -269,24 +269,40 @@ def test_python_ascii_whitespace_classes_match(emitted, reference, monkeypatch,
     assert emitted["canonical_core"](ir, "Registry", PACKAGE, core) == want
 
 
-def test_direct_result_of_a_wrapped_record_or_enum_is_pinned(emitted, reference,
+def test_direct_result_reads_through_a_wrapped_record_or_enum(emitted, reference,
                                                               monkeypatch):
-    """Issue #4074: the reference returns the inner cell's POINTER as the direct
-    result of a single-field record wrapping a record (an i32 under an i64
-    result) or an enum. Both sides agree byte for byte; this pins the current
-    output so the fix moves the reference and the port together."""
+    """Issue #4074: a single-field record wrapping a record or an enum returns
+    the value at the bottom (the scalar, the tag), not the inner cell's
+    pointer, at any depth. Both sides agree byte for byte."""
     ir = compile_source(
         "type Color = Red | Green | Blue\ntype WI = { n: Int }\n"
+        "type WB = { b: Bool }\ntype WWB = { w: WB }\n"
         "type WW = { w: WI }\ntype WC = { c: Color }\n"
+        "type WWW = { w: WW }\ntype WWC = { w: WC }\n"
         "fn ww(n: Int) -> WW { return { w: { n: n } } }\n"
-        "fn wc(n: Int) -> WC { return { c: Red } }\n")
+        "fn wc(n: Int) -> WC { return { c: Blue } }\n"
+        "fn wwb(b: Bool) -> WWB { return { w: { b: b } } }\n"
+        "fn www(n: Int) -> WWW { return { w: { w: { n: n } } } }\n"
+        "fn wwc(n: Int) -> WWC { return { w: { c: Blue } } }\n")
     want = _unswept(reference, monkeypatch, ir, "Direct")["core_wat"]
     core = _core_input(reference, ir, "functions")
     got = emitted["canonical_core"](ir, "Direct", PACKAGE, core)
     assert got == want
-    ww = got[got.index('#ww")'):]
-    assert ww.split("\n", 1)[0].endswith("(result i64)")
-    assert "(i32.wrap_i64 (i64.load (local.get $rv))))" in ww.split(";;", 1)[0]
+
+    def cell(address):
+        return f"(i32.wrap_i64 (i64.load {address}))"
+
+    rv = "(local.get $rv)"
+    for name, result, tail in [
+        ("ww", "i64", f"(i64.load {cell(rv)})"),
+        ("wc", "i32", f"(i32.load {cell(rv)})"),
+        ("wwb", "i32", cell(cell(rv))),
+        ("www", "i64", f"(i64.load {cell(cell(rv))})"),
+        ("wwc", "i32", f"(i32.load {cell(cell(rv))})"),
+    ]:
+        wrapper = got[got.index(f'#{name}")'):].split(";;", 1)[0]
+        assert wrapper.split("\n", 1)[0].endswith(f"(result {result})")
+        assert f"\n    {tail})\n" in wrapper, name
 
 
 def test_in_file_tests_pass(emitted):
