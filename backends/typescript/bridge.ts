@@ -196,7 +196,7 @@ const WORDS: Record<string, string> = {
 
 /** JSON.parse that reads the non-finite words and keeps an integer literal past
  *  2^53 exact, as a `bigint` (the reviver's `source` is the literal's own text).
- *  The engine's own error quotes the text, so it is not passed on. */
+ *  A text it cannot read is a `SeamTypeError` like every coding error. */
 export function parseWire(text: string): any {
   const json = /NaN|Infinity/.test(text)
     ? text.replace(/"(?:[^"\\]|\\.)*"|-?Infinity|NaN/g, (m) => WORDS[m] ?? m) : text
@@ -384,9 +384,8 @@ function cross(v: unknown, type: string | null | undefined, types: Record<string
   return crossUntyped(v, types, out, at)
 }
 
-/** `cross` from the top. `where` names the parameter or the reply. A failure
- *  that is not the codec's own (a value nested past the stack) is renamed: the
- *  engine's text may quote what it was given. */
+/** `cross` from the top. `where` names the parameter or the reply. Any
+ *  other failure (a value nested past the stack) becomes a coding error too. */
 function crossAt(v: unknown, type: string | null | undefined, types: Record<string, any>,
   out: boolean, where: string): unknown {
   const at = where && `${where}: `
