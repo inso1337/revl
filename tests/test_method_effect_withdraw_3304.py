@@ -42,7 +42,11 @@ needs_cordis = pytest.mark.skipif(
     reason="the records are cordis effects on a live composition; install "
            "the pinned fork with `sh backends/python/setup.sh`")
 
-WORK = """service Log { fn note(line: Str) }
+WORK = """extern pure fn boom(v: Str) -> Str = @py { raise RuntimeError("boom") }
+service Log {
+  fn note(line: Str)
+  fn fetch(k: Str) -> Str
+}
 service Work {
   fn begin(k: Str, v: Str)
   fn over(k: Str, v: Str)
@@ -52,6 +56,9 @@ service Work {
   fn plain(k: Str, v: Str)
   fn move(a: Str, b: Str)
   fn claim(k: Str, v: Str) -> Bool
+  fn alias(k: Str)
+  fn fetched(k: Str) -> Bool
+  fn broken(k: Str) -> Bool
   fn mark(k: Str)
   fn get(k: Str) -> Str
 }
@@ -89,13 +96,35 @@ component Desk provides work: Work requires log: Log {
       let ok = effect m.insert_if_absent(k, v) undo m.remove(k)
       return ok
     }
+    fn alias(k) {
+      let was = m.get(k.concat(""))
+      let from = was ?? ""
+      effect m.remove(k) undo m.insert(k, from)
+      effect m.insert(k.concat(""), from)
+      undo match was { Some(p) => m.insert(k.concat(""), p), None => m.remove(k.concat("")) }
+    }
+    fn broken(k) {
+      let ok = effect m.insert_if_absent(k, boom(k)) undo m.remove(k)
+      return ok
+    }
+    fn fetched(k) {
+      let ok = effect m.insert_if_absent(k, log.fetch(k)) undo m.remove(k)
+      return ok
+    }
     fn mark(k) { effect log.note("mark") undo log.note(m.get(k) ?? "absent") }
     fn get(k) = m.get(k) ?? "absent"
   }
 }
 component Lines provides log: Log {
   let lines = effect Map.new() undo lines.drop()
-  provide log { fn note(line) = lines.insert(line, "") }
+  let seen = effect Map.new() undo seen.drop()
+  provide log {
+    fn note(line) = lines.insert(line, "")
+    fn fetch(k) {
+      let x = seen.insert(k, "")
+      return k
+    }
+  }
 }
 """
 
@@ -235,7 +264,7 @@ def test_an_effect_between_the_two_keeps_both_and_replays_in_order(desk):
     d("end", "k")
     assert len(d.frame._adopted) == 3
     d.session.unload()
-    assert d.drops == [{}, {"mark": "", "v": ""}]
+    assert d.drops == [{}, {}, {"mark": "", "v": ""}]
 
 
 @needs_cordis
@@ -246,7 +275,7 @@ def test_an_effect_before_the_two_finds_what_it_registered_against(desk):
     d("end", "k")
     assert len(d.frame._adopted) == 1
     d.session.unload()
-    assert d.drops == [{}, {"mark": "", "absent": ""}]
+    assert d.drops == [{}, {}, {"mark": "", "absent": ""}]
 
 
 @needs_cordis
@@ -303,7 +332,8 @@ def test_a_restored_value_that_is_computed_is_adopted_plainly(desk):
 
 @needs_cordis
 @pytest.mark.parametrize("calls", [
-    ["end"], ["finish"], ["begin", "end", "end"], ["begin", "end", "finish"],
+    ["end"], ["finish"], ["computed"], ["begin", "end", "computed"],
+    ["begin", "end", "end"], ["begin", "end", "finish"],
 ], ids="-".join)
 def test_a_remove_that_found_nothing_is_not_undone(desk, calls):
     d = desk()
@@ -376,6 +406,17 @@ component Desk provides work: Work {
 
 
 @needs_cordis
+def test_a_restore_on_a_computed_key_read_before_the_remove_puts_nothing_back(desk):
+    d = desk()
+    d("begin", "k", "v")
+    d("alias", "k")
+    assert d.map.data == {"k": "v"}
+    report = d.session.unload()
+    assert d.drops[0] == {}
+    assert report["noResidue"] is True and _faults(report) == []
+
+
+@needs_cordis
 @pytest.mark.parametrize("ends", [0, 1])
 def test_a_restore_whose_key_went_while_it_awaited_puts_nothing_back(desk, ends):
     d = desk(SLOW)
@@ -432,6 +473,33 @@ def test_a_claim_that_lost_leaves_no_journal_entry(desk):
     report = d.session.unload()
     assert d.drops[0] == {"k": "kept"}
     assert report["noResidue"] is True and _faults(report) == []
+
+
+@needs_cordis
+def test_a_write_made_for_the_claimed_value_is_not_the_claims(desk):
+    """`fetch` files a value in another component's map. It ran before the claim,
+    so the claim does not answer for it."""
+    d = desk()
+    assert d("fetched", "k") is True
+    report = d.session.unload()
+    assert d.drops[0] == {}
+    assert report["noResidue"] is True and _faults(report) == []
+
+
+@needs_cordis
+def test_a_claim_that_raises_closes_its_journal(desk, monkeypatch):
+    d = desk()
+    m = d.map
+
+    def broken(key, value):
+        raise ValueError("no claim")
+
+    before = d.runtime._JOURNAL.get()
+    monkeypatch.setattr(m, "insert_if_absent", broken, raising=False)
+    with pytest.raises(ValueError, match="no claim"):
+        d.frame.claim(m, "k", "v")
+    assert d.frame._open_journal is None
+    assert d.runtime._JOURNAL.get() == before
 
 
 # -- abort, swap, undo, E-Stop, a recorded timeline ---------------------------
@@ -535,6 +603,17 @@ def test_a_plain_write_after_a_consumers_pair_is_left_alone(desk):
     assert report["noResidue"] is True and _faults(report) == []
 
 
+@needs_cordis
+def test_a_claim_whose_value_raises_leaves_the_next_bracket_alone(desk):
+    d = desk(CLIENT)
+    with pytest.raises(Exception, match="boom"):
+        d("broken", "z")
+    d("go", "k", key="job")
+    report = d.session.unload()
+    assert d.drops[0] == {}
+    assert report["noResidue"] is True and _faults(report) == []
+
+
 # -- the emitted form --------------------------------------------------------
 
 def _method_source(source: str, method: str) -> str:
@@ -547,9 +626,10 @@ def _method_source(source: str, method: str) -> str:
 
 
 @pytest.mark.parametrize("method, adopt", [
-    ("end", "adopt_remove(m, "), ("finish", "adopt_remove(m, "),
-    ("computed", "adopt("), ("mark", "adopt("), ("begin", "adopt_bracket("),
-    ("over", "adopt_restore(was, "),
+    ("end", "adopt_remove(m, True, "),
+    ("finish", "adopt_remove(m, True, "), ("computed", "adopt_remove(m, False, "), ("mark", "adopt("), ("begin", "adopt_bracket("),
+    ("over", "adopt_restore(was, True, "),
+    ("alias", "adopt_restore(was, False, "),
 ])
 def test_the_emitter_marks_only_a_remove_that_restores_a_named_value(method, adopt):
     assert f"_revl_frame.{adopt}_revl_ctx.effect(" in _method_source(WORK, method)
@@ -557,7 +637,7 @@ def test_the_emitter_marks_only_a_remove_that_restores_a_named_value(method, ado
 
 def test_the_emitter_hands_over_the_map_a_claim_writes():
     text = _method_source(WORK, "claim")
-    assert "(m.remove(k) if ok else None), m)" in text, text
+    assert "lambda: _revl_frame.claim(m, k, v), " in text, text
 
 
 def test_a_services_own_remove_is_adopted_plainly():

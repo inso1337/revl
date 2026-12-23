@@ -542,8 +542,9 @@ literal, a name, or `a ?? b` over those. Any other method-body effect adopted
 between two such records may read the map when it replays. It has to find what it
 registered against, so nothing older than it is let go, and both records stay.
 A key that held a value before the `insert` keeps the record that restores it;
-only the `remove`'s own record is let go. Nothing is let go while a timeline is recorded, because stepping back replays
-every step.
+only the `remove`'s own record is let go. Nothing is let go while a timeline is
+recorded, because stepping back replays every step. A `remove` that found the key
+absent is let go whatever its key and value are.
 
 "As if the two had never run" also covers a key written without a bracket after
 them. The frame's undos leave that value alone, where the `insert`'s `undo` used
@@ -557,6 +558,8 @@ Two writes are recorded more exactly because an older record may be gone:
   and the key was taken out before the `insert` ran: the method awaited in
   between, or removed the key under another name. The `insert` found the key
   absent, so its `undo` removes the key instead of putting the old value back.
+  When the `insert` found a different value instead, the `undo` still puts back
+  what the method read, and that is reported as `NotReversed`.
 - **An `insert_if_absent`.** The claim is journaled, so a later bracket on the
   key is judged against the key being absent. Before, a claim and the `remove`
   that released it were reported as `NotReversed`. Its record is adopted

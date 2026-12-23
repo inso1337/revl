@@ -667,24 +667,10 @@ def _pins(step: dict, slot: str) -> str:
     return ", ".join(f"{_mangle(n)}={_mangle(n)}" for n in names)
 
 
-def _coalescable_bracket(step: dict) -> bool:
-    """Whether a provide-method bracket's `undo` is an ABSOLUTE table inverse
-    on a literal or named key (issue #3304, `Frame.adopt_bracket`): `remove`
-    after `insert`, or the #1980 `match prev` restore. Both
-    set the key to a value fixed when the bracket registered, so a frame's
-    older record for the key does the newer one's work. The #2640 computed
-    list-append inverse is `table` too but drops one item from the list it
-    reads at undo time, so it is relative and never coalesced; so is a key the
-    undo would evaluate again (a call)."""
-    if step.get("inverse") != "table":
-        return False
-    acquire, undo = step.get("acquire") or {}, step.get("undo") or {}
-    key = (acquire.get("args") or [None])[0]
-    if not (isinstance(key, dict) and key.get("kind") in ("lit", "name")):
-        return False
-    if undo.get("kind") == "call":
-        return undo.get("method") == "remove"
-    return undo.get("kind") == "match"
+def _fixed_key(step: dict) -> bool:
+    """Whether a host write's key is a literal or a name. Any other key is
+    computed, and the `undo` would compute it again."""
+    return step["acquire"]["args"][0].get("kind") in ("lit", "name")
 
 
 def _names_a_value(node: Any) -> bool:
@@ -695,43 +681,54 @@ def _names_a_value(node: Any) -> bool:
     return node.get("kind") in ("lit", "name")
 
 
-def _withdrawable_remove(step: dict) -> bool:
+def _removes_from_a_handle(step: dict) -> bool:
     """Whether a provide-method bracket is `effect m.remove(k) undo
-    m.insert(k, v)` on a literal or named key whose `v` only names a value
-    (issue #3304, `Frame.adopt_remove`). The inverse sets the one key to one
-    fixed value, so it may join the frame's run for that key, and not running it
-    skips no code of the author's. The runtime checks that the handle is a host
-    `Map`."""
+    m.insert(k, v)` on a handle the component holds. A service's own `remove`
+    has a requirement as its target. The runtime checks that the handle is a
+    host `Map`."""
     acquire, undo = step.get("acquire") or {}, step.get("undo") or {}
     target = acquire.get("target") or {}
     args, back = acquire.get("args") or [], undo.get("args") or []
     return ((acquire.get("kind"), acquire.get("method")) == ("call", "remove")
             and (undo.get("kind"), undo.get("method")) == ("call", "insert")
             and target.get("kind") == "name" and undo.get("target") == target
-            and len(args) == 1 and len(back) == 2 and back[0] == args[0]
-            and args[0].get("kind") in ("lit", "name")
-            and _names_a_value(back[1]))
+            and len(args) == 1 and len(back) == 2 and back[0] == args[0])
 
 
 def _adopt_head(step: dict, expr) -> str:
     """The head of the frame call that adopts a provide-method bracket's effect
-    (issue #3304): an absolute table inverse may be coalesced with the frame's
-    older record for the same key, a restore hands over the value it read, and a
-    `remove` may withdraw both."""
-    if _withdrawable_remove(step):
-        return f"adopt_remove({expr(step['acquire']['target'])}, "
-    if not _coalescable_bracket(step):
+    (issue #3304).
+
+    An ABSOLUTE inverse sets the key to a value fixed when the bracket
+    registered, so a frame's older record for the key does the newer one's
+    work: `remove` after `insert`, or the #1980 `match prev` restore
+    (`Frame.adopt_bracket`, `Frame.adopt_restore`), and `insert` of a value the
+    body holds after `remove` (`Frame.adopt_remove`). It has to be on a literal
+    or named key: any other the undo would evaluate again. The restore and the
+    `remove` say whether they are, because one that finds its key absent is
+    handled in either case.
+
+    The #2640 computed list-append inverse is `table` too but drops one item
+    from the list it reads at undo time, so it is relative and adopted plainly."""
+    if _removes_from_a_handle(step):
+        fixed = _fixed_key(step) and _names_a_value(step["undo"]["args"][1])
+        return f"adopt_remove({expr(step['acquire']['target'])}, {fixed}, "
+    if step.get("inverse") != "table":
         return "adopt("
-    if step["undo"].get("kind") == "match":
-        return f"adopt_restore({expr(step['undo']['scrutinee'])}, "
-    return "adopt_bracket("
+    undo = step["undo"]
+    if undo.get("kind") == "match":
+        return f"adopt_restore({expr(undo['scrutinee'])}, {_fixed_key(step)}, "
+    absolute = _fixed_key(step) and undo.get("method") == "remove"
+    return "adopt_bracket(" if absolute else "adopt("
 
 
-def _claimed_store(acquire: dict, expr) -> str:
-    """The argument that hands `Frame.acquire` the handle an `insert_if_absent`
-    claims a key in, so the claim is journaled (issue #3304)."""
+def _claim(acquire: Any, expr) -> str:
+    """A provide method's let-effect acquisition. An `insert_if_absent` on a
+    handle the component holds goes through `Frame.claim`, which journals it
+    (issue #3304)."""
     claims = _is_map_cas(acquire) and acquire["target"].get("kind") == "name"
-    return f", {expr(acquire['target'])}" if claims else ""
+    parts = [acquire["target"], *acquire["args"]] if claims else [acquire]
+    return f"_revl_frame.claim({', '.join(map(expr, parts))})" if claims else expr(acquire)
 
 
 def _inverse_lambda(step: dict, slot: str, params: str = "") -> str:
@@ -4767,7 +4764,7 @@ class _ComponentEmitter:
                         f"Use a synchronous method instead, or perform the async operation "
                         f"outside the effect context.")
                 bind = _ident(step.get("bind"), f"{where}: bind")
-                acquire = self._expr(acquire_node, where)
+                acquire = _claim(acquire_node, lambda node: self._expr(node, where))
                 undo = self._inverse_expr(step.get("undo"), where)
                 head = _inverse_lambda(step, "undo", bind)
                 if _is_map_cas(step.get("acquire")):
@@ -4780,8 +4777,7 @@ class _ComponentEmitter:
                 out.add(
                     indent,
                     f"{bind} = _revl_frame.acquire({self._label(label)!r}, "
-                    f"lambda: {acquire}, {undo_fn}"
-                    f"{_claimed_store(acquire_node, lambda n: self._expr(n, where))})",
+                    f"lambda: {acquire}, {undo_fn})",
                 )
         elif kind == "emit":
             deferred = self._deferred_extern(step.get("expr"))

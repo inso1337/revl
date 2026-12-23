@@ -4822,7 +4822,7 @@ class Frame:
         self._coalesce[slot] = (effect, self._adopted.append(effect), write)
         return effect
 
-    def adopt_restore(self, was: Any, effect: Any) -> Any:
+    def adopt_restore(self, was: Any, fixed: bool, effect: Any) -> Any:
         """`adopt_bracket` for the #1980 restore, whose undo puts back *was*, the
         value the method read before its `insert`.
 
@@ -4831,14 +4831,16 @@ class Frame:
         write found the key absent, putting *was* back is not its inverse. The
         frame may have withdrawn the older record that used to reset the key
         afterwards (`adopt_remove`), so the record is replaced by one that takes
-        the key out again."""
+        the key out again. When the key is computed (not *fixed*), the record is
+        adopted plainly."""
+        adopt = self.adopt_bracket if fixed else self.adopt
         slots = self._bracket_slots or {}
         write = next(iter(slots.values())) if len(slots) == 1 else None
         if was is None or write is None or not write.absent \
                 or next(iter(slots)) in self._coalesce \
                 or getattr(self.ctx, "_revl_timeline", None) is not None \
                 or not _release_unrun(effect):
-            return self.adopt_bracket(effect)
+            return adopt(effect)
         store, (_store_id, key) = write.store, next(iter(slots))
 
         def _setup():
@@ -4847,13 +4849,14 @@ class Frame:
 
         effect = self.ctx.effect(_setup, effect._meta.get("label"))
         self._bracket_slots = slots
-        return self.adopt_bracket(effect)
+        return adopt(effect)
 
-    def adopt_remove(self, store: Any, effect: Any) -> Any:
+    def adopt_remove(self, store: Any, fixed: bool, effect: Any) -> Any:
         """`adopt_bracket` for `effect m.remove(k) undo m.insert(k, v)` on the
-        frame's own host `Map` *store*, with a literal or named key and a `v`
-        that only names a value (issue #3304). Its inverse is absolute too: it
-        sets the one key to one fixed value.
+        frame's own host `Map` *store* (issue #3304). When the key is a literal
+        or a name and `v` only names a value (*fixed*), its inverse is absolute
+        too: it sets the one key to one fixed value. Otherwise a `remove` that
+        took a value out is adopted plainly.
 
         So it joins the run `adopt_bracket` keeps, and it can end a key's part
         in it. When the key is absent again and was absent just before the
@@ -4871,7 +4874,8 @@ class Frame:
         Anything `adopt` adopted between the two may read the map when it
         replays, so it ends the run and both records stay."""
         slot, write = self._sole_write()
-        if slot is None or not isinstance(store, Map) or slot[0] != id(store):
+        if slot is None or not isinstance(store, Map) or slot[0] != id(store) \
+                or not (fixed or write.absent):
             return self.adopt(effect)
         kept = self._coalesce.get(slot)
         if kept is None and not write.absent:
@@ -4908,16 +4912,30 @@ class Frame:
         if write.opened_on_map:
             write.store._journaled.pop(slot[1], None)
 
-    def acquire(self, label: str, get: Callable[[], Any], undo: Callable[[Any], Any],
-                store: Any = None) -> Any:
-        """A ``let-effect`` step inside a provide-method body: run the
-        acquisition through the effect protocol, adopt it, return the value.
-
-        *store* is the host `Map` an `insert_if_absent` claims a key in. The
-        claim is journaled as any other bracketed write is (issue #1945), so a
-        later bracket on the key is judged against the key being absent, not
-        against the claimed value. A claim that lost wrote nothing and leaves no
+    def claim(self, store: Any, key: Any, value: Any) -> bool:
+        """`store.insert_if_absent(key, value)` as the forward write of the
+        bracket `acquire` is opening. On a host `Map` it is journaled as any
+        other bracketed write is (issue #1945), so a later bracket on the key is
+        judged against the key being absent, not against the claimed value
+        (issue #3304). `_guard` closes the journal. *key* and *value* are
+        evaluated before it opens. A claim that lost wrote nothing and leaves no
         entry."""
+        if not isinstance(store, Map):
+            return store.insert_if_absent(key, value)
+        self._journal_begin()
+        try:
+            won = store.insert_if_absent(key, value)
+        except BaseException:
+            self._take_journal()      # no `_guard` will run to close it
+            raise
+        if not won:
+            for slot, write in self._bracket_slots.items():
+                self._forget(slot, write)
+        return won
+
+    def acquire(self, label: str, get: Callable[[], Any], undo: Callable[[Any], Any]) -> Any:
+        """A ``let-effect`` step inside a provide-method body: run the
+        acquisition through the effect protocol, adopt it, return the value."""
         _estop_check(f"{self.name}.{label}")   # item 443
         _read_only_check(f"{self.name}.{label}")   # issue #2758
         holder: list = []
@@ -4925,12 +4943,7 @@ class Frame:
         frame = self
 
         def _setup():
-            if isinstance(store, Map):
-                frame._journal_begin()
             holder.append(get())
-            if isinstance(store, Map) and holder[0] is False:
-                for slot, write in frame._bracket_slots.items():
-                    frame._forget(slot, write)
 
             def _inverse():
                 return undo(holder[0])
