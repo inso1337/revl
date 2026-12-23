@@ -139,7 +139,7 @@ def test_module_imports_and_is_pure_revl(consumer_ir):
                 "last_index_of", "ident_tokens", "split_top", "dedent",
                 "str_utf8_bytes", "str_newline", "str_tab", "str_char",
                 "str_crlf", "lower", "upper", "lines", "slice_from",
-                "replace"):
+                "replace", "words"):
         assert pub in names, pub
     assert consumer_ir["ir_version"] == 3
 
@@ -168,6 +168,7 @@ def test_module_file_is_the_documented_surface():
         "pub fn lines(s: Str) -> List[Str]",
         "pub fn slice_from(s: Str, i: Int) -> Str",
         "pub fn replace(s: Str, old: Str, new: Str) -> Str",
+        "pub fn words(s: Str) -> List[Str]",
     ):
         assert sig in text, sig
     # no @py / per-tier extern bodies in CODE — the pure-revl guarantee. (The

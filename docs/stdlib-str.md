@@ -52,6 +52,7 @@ fault.
 | `replace(s, old, new)` | `(Str, Str, Str) -> Str` | every occurrence of `old` becomes `new`, scanning left to right without overlap and never rescanning inserted text; an empty `old` returns `s` unchanged |
 | `ident_tokens(s)` | `Str -> List[Str]` | maximal identifier runs, i.e. `re.findall(r"[A-Za-z_]\w*", s)` (ASCII `\w`) |
 | `split_top(s, sep)` | `(Str, Str) -> List[Str]` | split on single-char `sep` at bracket depth 0 (`[]` and `()`), each part trimmed; `""` → `[]` |
+| `words(s)` | `Str -> List[Str]` | split on every run of `is_space` whitespace, dropping empty parts; `""` and all-whitespace → `[]` |
 | `dedent(text)` | `Str -> Str` | **byte-exact** to Python `textwrap.dedent` |
 | `str_newline()` | `-> Str` | the portable newline, a one-char string `U+000A` |
 | `str_tab()` | `-> Str` | a one-char string `U+0009` (horizontal tab) |

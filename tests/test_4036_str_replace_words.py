@@ -1,4 +1,5 @@
-"""`replace` in stdlib/str.rvl (issue #4036, docs/stdlib-str.md).
+"""`replace` (issue #4036) and `words` (issue #4124) in stdlib/str.rvl
+(docs/stdlib-str.md).
 
 The same revl `test` blocks run on every tier this machine has, so a pass on
 two tiers is the same answer on both.
@@ -66,6 +67,48 @@ test "non-ASCII text" {
 }
 """
 
+WORDS_PROGRAM = """\
+use "stdlib/str.rvl" { words, trim, is_space, str_char, str_tab, str_newline, str_crlf }
+
+fn joined(s: Str) -> Str { return words(s).join("|") }
+
+test "runs of spaces split once" {
+  assert joined("a b  c") == "a|b|c"
+  assert words("a   b").length() == 2
+  assert joined("one") == "one"
+}
+
+test "leading and trailing whitespace gives no empty part" {
+  assert joined("  a b  ") == "a|b"
+  assert words("  a b  ").length() == 2
+}
+
+test "mixed whitespace is one run" {
+  let gap = " ".concat(str_tab()).concat(str_crlf()).concat(str_newline()).concat(" ")
+  assert joined(gap.concat("a").concat(gap).concat("b").concat(gap)) == "a|b"
+  assert joined("a".concat(str_char(13)).concat("b")) == "a|b"
+}
+
+test "empty and all-whitespace strings have no words" {
+  assert words("").length() == 0
+  assert words("   ").length() == 0
+  assert words(str_tab().concat(str_crlf())).length() == 0
+}
+
+test "whitespace is the set trim strips" {
+  let vt = "a".concat(str_char(11)).concat("b")
+  let nbsp = "a".concat(str_char(160)).concat("b")
+  assert joined(vt) == vt
+  assert joined(nbsp) == nbsp
+  assert joined(str_char(12)) == trim(str_char(12))
+  assert is_space(str_char(12)) == false
+}
+
+test "non-ASCII text" {
+  assert joined(" hé 日本  \U0001f600x ") == "hé|日本|\U0001f600x"
+}
+"""
+
 
 def _check(tier: str, program: str) -> None:
     ir = compile_source(program, "str_4036.rvl",
@@ -79,3 +122,8 @@ def _check(tier: str, program: str) -> None:
 @pytest.mark.parametrize("tier", TIERS)
 def test_replace_on_every_tier(tier: str):
     _check(tier, REPLACE_PROGRAM)
+
+
+@pytest.mark.parametrize("tier", TIERS)
+def test_words_on_every_tier(tier: str):
+    _check(tier, WORDS_PROGRAM)

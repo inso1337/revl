@@ -25,7 +25,7 @@
 //     use "stdlib/str.rvl" { trim, lstrip, rstrip, contains, index_of,
 //                            index_of_from, last_index_of, ident_tokens,
 //                            split_top, dedent, lower, upper, lines, slice_from,
-//                            str_newline, str_char, replace }
+//                            str_newline, str_char, replace, words }
 
 // ------------------------------------------------------------ character classes
 // ASCII whitespace, the same four characters as the `Str.is_space()` builtin
@@ -326,6 +326,25 @@ pub fn lines(s: Str) -> List[Str] {
       cur = cur.concat(s.slice(i, i + 1))
     }
     i += 1
+  }
+  if (cur != "") { out = out.push(cur) }
+  return out
+}
+
+// The words of `s`: split on every run of whitespace, with no empty parts
+// (issue #4124). Whitespace is `is_space`, the set `trim` strips, so VT, FF and
+// a no-break space stay inside a word. Empty or all-whitespace `s` yields [].
+// `split("")` walks the code points once, where `slice(i, i + 1)` would rescan.
+pub fn words(s: Str) -> List[Str] {
+  var out: List[Str] = []
+  var cur = ""
+  for (c of s.split("")) {
+    if (is_space(c)) {
+      if (cur != "") { out = out.push(cur) }
+      cur = ""
+    } else {
+      cur = cur.concat(c)
+    }
   }
   if (cur != "") { out = out.push(cur) }
   return out

@@ -58,7 +58,7 @@ def test_stamp_is_the_expected_bumped_counter():
     # (add/remove/signature). Pinning the literal here makes every future bump
     # DELIBERATE: a public addition that forgets to bump reds this test instead
     # of shipping a stale stamp. It is "19" as of `stdlib/str.rvl`'s
-    # `replace` (issue #4036); "18" was `stdlib/net.rvl`'s streamed
+    # `replace` (issue #4036) and `words` (issue #4124); "18" was `stdlib/net.rvl`'s streamed
     # outbound variant (issue #3920: `get_streamed`, `post_json_streamed`,
     # `host_request_streamed`, the `NetStream*` records); "17" was
     # `stdlib/memory.rvl` (issue
