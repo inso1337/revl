@@ -226,6 +226,10 @@ def _env_table(ir: dict) -> dict | list:
             # is exactly as wide as the pre-350 host-written config map. The
             # audit says so explicitly rather than leaving it unsaid.
             "bound": field.get("bound"),
+            # issue #3506: where the value is read from (`from env`/`from arg`),
+            # author source like the bound. Absent for a field filled from the
+            # --env file, so an audit with no declared source is unchanged.
+            **({"source": field["source"]} if field.get("source") else {}),
         })
     return {"component": boot["name"], "fields": rows}
 
@@ -619,8 +623,15 @@ def crossings(audit: dict) -> set[str]:
     #   * a bound LOOSENED             -> the fingerprint changes
     # Removing a field, or tightening a bound, drops the old token: a narrowing.
     # The token names the field and the author-written bound, never a value.
+    # Issue #3506: a field with a declared source carries it as a fourth part
+    # (`env:x:*:env=NAME`), so adding or moving a source moves a token; a field
+    # with none keeps the three-part spelling every earlier audit used.
     for row in (audit.get("env") or {}).get("fields") or []:
-        out.add(f"env:{row['name']}:{_bound_token(row.get('bound'))}")
+        token = f"env:{row['name']}:{_bound_token(row.get('bound'))}"
+        source = row.get("source")
+        if source:
+            token += f":{source.get('kind')}={source.get('name')}"
+        out.add(token)
     return out
 
 
@@ -629,17 +640,22 @@ def _bound_token(bound) -> str:
     `*` means UNBOUNDED — the host may inject any value of the declared type."""
     if not bound:
         return "*"
+    # issue #3506: a negated bound is a different authority, so it never shares
+    # a token with the bound it negates.
+    neg = "not-" if bound.get("negated") else ""
     if bound.get("kind") == "under":
-        return f"under={bound.get('prefix')}"
+        return f"{neg}under={bound.get('prefix')}"
     # `|` joins the values, so a value that itself holds `|` (or the `\` that
     # escapes it) is escaped: `in ["a","b"]` and `in ["a|b"]` must not share a
     # token, or a candidate swapping one for the other moves no authority in
     # the diff (issue #3236). A value with neither character is unchanged, so
     # every token (and every `--accept` ack) written before still matches.
     values = "|".join(
-        str(v).replace("\\", "\\\\").replace("|", "\\|")
+        f"{v.get('lo')}..{v.get('hi')}"
+        if isinstance(v, dict) and v.get("kind") == "range"
+        else str(v).replace("\\", "\\\\").replace("|", "\\|")
         for v in (bound.get("values") or []))
-    return f"in={values}"
+    return f"{neg}in={values}"
 
 
 def _reach_map(audit: dict) -> dict[str, dict | None]:

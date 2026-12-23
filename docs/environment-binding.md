@@ -54,9 +54,9 @@ port     = 9000
 unaffected, and the lexer's keyword table (and with it the generated
 `revl-gate` crate's frontier table) is untouched.
 
-## Four rules make the contract closed
+## Five rules make the contract closed
 
-All four are enforced at admission, before any runtime is imported. That is the
+All five are enforced at admission, before any runtime is imported. That is the
 same discipline the required-config preflight follows, so the diagnostic works on an
 interpreter with no cordis installed at all.
 
@@ -70,6 +70,70 @@ interpreter with no cordis installed at all.
    injected value refuses the boot, naming the field and the `--env` door.
 4. **Bounds.** A value outside a field's declared bound is refused, naming the
    field and the bound, never the value.
+5. **Declared sources.** A field may name the process environment variable it
+   is read from (`from env "NAME"`, see below). Only the declared names are
+   read; the field keeps its type, bound and default, and arrives through that
+   door alone.
+
+## Declared sources
+
+A service started by a process supervisor usually gets its settings as
+environment variables. A field can say so, after its type, bound and default:
+
+```revl
+service Env { fn port() -> Int }
+
+boot component CloudBoot provides env: Env {
+  config {
+    smtp_port: Int in [1..65535] = 587 from env "CLOUD_SMTP_PORT",
+    data_dir:  Str under "/var/lib/revl-sp" from env "CLOUD_DATA_DIR",
+    audience:  Str not under "revl-sp-admin" from env "CLOUD_AUDIENCE",
+    signing:   Secret[Str] from env "CLOUD_SIGNING_KEY",
+    mode:      Str in ["mock", "real"] = "mock",
+  }
+  provide env { fn port() = config.smtp_port }
+}
+```
+
+`revl run` and `revl serve` read each declared variable before any runtime is
+imported, as text. A `Str` field takes the text as it is; `Int`, `Float` and
+`Bool` fields parse it (`"587"`, `"1.5"`, `"true"`). A field of any other type
+cannot be read from a variable and is refused. Then:
+
+- an unset variable leaves the field at its default; unset with no default
+  refuses the boot, naming the field and the variable (rule 3);
+- text that does not parse as the field's type is refused, naming the field and
+  the variable, never the text;
+- the value read is held to the field's bound exactly as a file value is;
+- a `Secret[T]` field read this way is marked secret exactly as from the file.
+
+**One door per field.** A field declared `from env` may not also appear in the
+`--env` file: the refusal names both doors. `REVL_SECRET_<NAME>` is not a door
+into a config field: it seats only a `secret NAME for cap` binding, so a
+`Secret` field and a declared secret of the same name are filled independently.
+A precedence ("the file for defaults, variables for overrides") was
+considered and not taken: a reviewer reading the host invocation should see
+exactly one source per field.
+
+`from env` is legal only in a `boot` component, for the reason a bound is. The
+grammar also reserves `from arg "--flag"` for a program flag; `revl run` does
+not pass program flags yet, so such a field is unset there. A `Secret[T]` field
+may never be `from arg`: a command line is visible to every process of the
+account, so that spelling is refused when the file is compiled.
+
+Only the declared names are read: program code has no way to read the process
+environment. Host bodies are trusted code and can still read it themselves.
+
+## Negated bounds and ranges
+
+`not` before a bound admits the values the bound would refuse:
+
+- `not under "<prefix>"` refuses a value that starts with the prefix as text, or
+  that sits inside it as a path, and admits every other string;
+- `not in [lit, ...]` refuses the listed values and admits every other one.
+
+Inside `in [...]` an item may be a closed `Int` range, `lo..hi`, mixed freely
+with literals: `in [1..65535]` admits 587 and refuses 70000.
 
 ## Rule 4 is the authority rule
 
@@ -124,7 +188,13 @@ environment contract (boot component HarnessBoot):
 ```
 
 `revl audit --json` carries the same table under `env`, and the drift gate
-gains an `env:<name>:<bound>` crossing per field. Three distinct authority
+gains an `env:<name>:<bound>` crossing per field. A field with a declared
+source also carries it, in the text table (`from env "CLOUD_SMTP_PORT"`), as a
+`source` key in the JSON row, and as a fourth part of its token
+(`env:smtp_port:in=1..65535:env=CLOUD_SMTP_PORT`), so the set of variables a
+composition reads is part of the published contract and adding or moving a
+source moves a token. A field with no source keeps the three-part token. A
+negated bound's token starts with `not-` (`not-under=revl-sp-admin`). Three distinct authority
 changes therefore all land as a token *addition*, which the gate flags as a
 widening:
 
@@ -138,8 +208,8 @@ always safe. `*` in a token means **unbounded**: the host may inject any value
 of the declared type. The audit says so explicitly rather than leaving it
 unsaid, so an unbounded field is a visible choice rather than an omission.
 
-The table carries name, type, requiredness, the `Secret[T]` marking and the
-author-written bound. It never carries a value: values arrive at `revl run
+The table carries name, type, requiredness, the `Secret[T]` marking, the
+author-written bound and the declared source. It never carries a value: values arrive at `revl run
 --env` time, after the audit, and never enter the IR.
 
 ## The MCP load seam
@@ -149,7 +219,9 @@ author-written bound. It never carries a value: values arrive at `revl run
 supplied config map IS the environment injection. Everything that is a property
 of the *value* rather than of the channel still holds, checked before any
 runtime is touched: an undeclared key, a value of the wrong declared type, and a
-value outside its declared bound are each refused. Without that, the MCP surface
+value outside its declared bound (negated bounds and ranges included) are each
+refused. A declared `from env` source is not read there: there is no process
+environment to read at `revl_load`, so the caller supplies every value. Without that, the MCP surface
 would be a way to inject past the bounds the CLI enforces, which is the silent
 widening this contract exists to remove. The refusal travels back over the wire,
 so like the CLI's it names the field and the bound and never the value.

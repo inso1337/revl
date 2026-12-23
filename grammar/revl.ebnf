@@ -33,7 +33,7 @@ r__within_clause = "within" r__clause_record__within_fields r__interpret_within 
 r__doc_above = "" ;
 r__header_clause = ("requires" | "provides") { r__provision_key ":" r__capability_annotation [ "carrying" r__carry_tokens ] "," } r__provision_key ":" r__capability_annotation [ "carrying" r__carry_tokens ] ;
 r__duration_literal = int [ "ms" | "s" | "m" | "h" ] ;
-r_config_block = "config" "{" { r__name ":" r_type_ r__config_bound [ "=" r_literal ] [ "," ] } "}" ;
+r_config_block = "config" "{" { r__name ":" r_type_ r__config_bound [ "=" r_literal ] r__config_source [ "," ] } "}" ;
 r__misplaced_header_clause = "" ;
 r_stmt__in_method_off = ("let" | "var") ident [ ":" r_type_ ] "=" [ "verified" ] r_effect_form | ("let" | "var") ident [ ":" r_type_ ] "=" [ "verified" ] r_subscribe_form | ("let" | "var") ident [ ":" r_type_ ] "=" [ "verified" ] r__await_approval_expr | ("let" | "var") ident [ ":" r_type_ ] "=" [ "verified" ] r_pure_expr [ r__acting_clause ] | "verified" r_effect_form | r_effect_form | r_event_handler | r_stream_iter | r_timer | "fail" r_pure_expr | r_component_if | "emit" r__emit_stmt | "await" "emit" r__emit_stmt | "await" r_pure_expr | "return" | "return" r_pure_expr | "isolate" r__provision_key "in" r_realms_route | "isolate" r__provision_key "in" r_realm_placeholder | "isolate" r__provision_key "in" r_realm_label | r_model_route_stmt | "intercept" r__provision_key "with" r_record_literal | "handoff" r__provision_key ":" r_type_ | r_provide ;
 r__record_key_name = ident | "component" | "config" | "in" | "intercept" | "isolate" | "realm" | "requires" | "with" ;
@@ -76,7 +76,8 @@ r__interpret_within = "" ;
 r__provision_key = ident ":" ":" ident | ident ;
 r__capability_annotation = ident | "Stream" "[" r_type_ "]" [ r__parse_replay_qual ] ;
 r__carry_tokens = "(" { ident { "." ident } [ "," ] } ")" ;
-r__config_bound = [ ("under" | "in") string | ("under" | "in") "[" { r_literal [ "," ] } "]" ] ;
+r__config_bound = [ "not" | [ "not" ] ("under" | "in") string | [ "not" ] ("under" | "in") "[" { r_literal [ r__config_range ] [ "," ] } "]" ] ;
+r__config_source = [ "from" ("env" | "arg") string ] ;
 r_effect_form = "effect" [ "await" ] r_spawn_expr "undo" r_pure_expr | "effect" [ "await" ] "lease" r__lease_acquire "undo" r_pure_expr | "effect" [ "await" ] [ "shared" | "transfer" ] ("{" { r__skip_semis r_fn_stmt } r__skip_semis "}" | r_pure_expr) [ r__parse_replay_qual ] | "effect" [ "await" ] [ "shared" | "transfer" ] ("{" { r__skip_semis r_fn_stmt } r__skip_semis "}" | r_pure_expr) [ r__parse_replay_qual ] "undo" r_pure_expr ;
 r_subscribe_form = "subscribe" (r__stream_merge r__stream_chain | ident r__stream_chain | r_pure_expr) r__subscribe_quals "undo" r_pure_expr ;
 r__await_approval_expr = "await" "approval" "[" r__capability_token "]" [ "{" { r__record_key_name ":" r_pure_expr [ "," ] } "}" ] ;
@@ -107,6 +108,7 @@ r__slo_response = [ "on" "breach" ("divert" | "halt" | "pause") | "on" "breach" 
 r__layer_config_block = "{" { r__name ":" r_row_config_value [ "," ] } "}" ;
 r__clause_value = r__clause_capability | r__clause_capability_list | r__clause_verb_list | r__clause_verb | r__clause_tenant | r__clause_ceiling_map | r__clause_scope_map ;
 r__parse_replay_qual = ("replay" | "policy" | "buffer" | "drain") "(" (int | "from" ":" r_pure_expr) ")" ;
+r__config_range = "." "." r_literal ;
 r_spawn_expr = "spawn" ident [ "with" "{" { r__name ":" r_pure_expr [ "," ] } "}" ] [ "as" string ] ;
 r__lease_acquire = ident { "." ident } r__capability_params { ("ttl" | "uses") (r__duration_ms | int) } ;
 r__stream_merge = "merge" "(" r__stream_operand { "," r__stream_operand } ")" ;

@@ -398,6 +398,20 @@ OTHER_CODES = {
                "bodies may change), or restart `revl serve` to serve the new "
                "surface",
     },
+    # ---- the environment contract's declared sources
+    "CONFIG_SOURCE": {
+        "category": "environment",
+        "guarantee": "a boot contract field's value arrives through exactly one "
+                     "declared door, typed and bounded",
+        "meaning": "a config field's `from env`/`from arg` source or negated "
+                   "bound was refused: malformed, declared outside a `boot` "
+                   "component, unset with no default, not readable as the "
+                   "field's type, or arriving through the --env file as well "
+                   "(issue #3506)",
+        "fix": "move the field into the boot component, set the named variable "
+               "to a value of the declared type or give the field a default, "
+               "and keep one source per field",
+    },
     # ---- the compiler's verdicts about a written type
     "EFFECT_ANNOTATION": {
         "category": "annotation",

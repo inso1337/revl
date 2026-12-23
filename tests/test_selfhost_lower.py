@@ -1127,6 +1127,20 @@ boot component HarnessBoot provides env: Env {
   provide env { fn data_root() = config.data_dir }
 }
 """),
+    # issue #3506: a field's declared source, a negated bound and an Int range
+    # are config-block syntax the gate steps over like the bounds above.
+    ("boot component with declared sources and a negated bound", """
+service Env { fn port() -> Int }
+boot component CloudBoot provides env: Env {
+  config {
+    smtp_port: Int in [1..65535] = 587 from env "CLOUD_SMTP_PORT",
+    audience: Str not under "revl-sp-admin" from env "CLOUD_AUDIENCE",
+    mode: Str not in ["a", "b"] = "mock",
+    signing: Secret[Str] from env "CLOUD_SIGNING_KEY",
+  }
+  provide env { fn port() = config.smtp_port }
+}
+"""),
     # A `compensate` reversing an emission, and a timer body doing the same.
     # Both are statement forms whose operand the gate reads; both must stay
     # ADMITTED, because reading a statement is only an improvement if it does
@@ -4944,6 +4958,12 @@ PARSE_REFUSED_PROGRAMS = [
     ("issue 2396: a return arrow with no type", "fn f() -> { }"),
     ("issue 2469: a config field type that is a structural record",
      "component C { config { h: { a: List[{ c: Int, b: (Str) -> Str }] } } }"),
+    ("issue 3506: a declared source outside a boot component",
+     'component C { config { port: Int = 1 from env "PORT" } }'),
+    ("issue 3506: a secret read from a program flag",
+     'boot component B { config { k: Secret[Str] from arg "--k" } }'),
+    ("issue 3506: a from clause naming neither env nor arg",
+     'boot component B { config { k: Str from file "x" } }'),
 ]
 
 

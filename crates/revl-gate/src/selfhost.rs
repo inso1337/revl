@@ -17179,6 +17179,58 @@ fn cfg_config_type_verd(ts: Vec<Token>, lo: i64, hi: i64) -> Verd {
     return no_verd();
 }
 
+fn cfg_source_verd(ts: Vec<Token>, lo: i64, hi: i64, boot: bool) -> Verd {
+    let mut j = lo;
+    while ((j < hi) && (!(atw(&ts, j, "config") && atk(&ts, (j).checked_add(1i64).expect("revl: Int overflow"), "{")))) {
+        j = (j).checked_add(1i64).expect("revl: Int overflow");
+    }
+    if (j >= hi) {
+        return no_verd();
+    }
+    let ce = close_brace(&ts, (j).checked_add(1i64).expect("revl: Int overflow"));
+    let cend = if (ce == (0i64).checked_sub(1i64).expect("revl: Int overflow")) { hi } else { (ce).checked_sub(1i64).expect("revl: Int overflow") };
+    let mut k = (j).checked_add(2i64).expect("revl: Int overflow");
+    while (k < cend) {
+        if (atk(&ts, k.clone(), "ident") && atk(&ts, (k).checked_add(1i64).expect("revl: Int overflow"), ":")) {
+            let nm = tkc(&ts, k.clone()).text;
+            let secret = (ati(&ts, (k).checked_add(2i64).expect("revl: Int overflow"), "Secret") && atk(&ts, (k).checked_add(3i64).expect("revl: Int overflow"), "["));
+            let t = sg_type(ts.clone(), (k).checked_add(2i64).expect("revl: Int overflow"));
+            if (t.i == (0i64).checked_sub(1i64).expect("revl: Int overflow")) {
+                return no_verd();
+            }
+            let mut m = t.i;
+            let mut depth = 0i64;
+            while ((m < cend) && (!((depth == 0i64) && atk(&ts, m, ",")))) {
+                if atk(&ts, m, "[") {
+                    depth = (depth).checked_add(1i64).expect("revl: Int overflow");
+                }
+                if atk(&ts, m, "]") {
+                    depth = (depth).checked_sub(1i64).expect("revl: Int overflow");
+                }
+                if ((depth == 0i64) && ati(&ts, m, "from")) {
+                    let ln = tkc(&ts, m).line;
+                    let pre = (String::from("config field `").revl_concat(&nm)).revl_concat("`");
+                    if (!(ati(&ts, (m).checked_add(1i64).expect("revl: Int overflow"), "env") || ati(&ts, (m).checked_add(1i64).expect("revl: Int overflow"), "arg"))) {
+                        return mk_verd(tagged("BAD", &(pre.revl_concat(": expected `env` or `arg` after `from`"))), ln);
+                    }
+                    let kind = tkc(&ts, (m).checked_add(1i64).expect("revl: Int overflow")).text;
+                    if (!boot) {
+                        return mk_verd(tagged("BAD", &(((pre.revl_concat(" declares `from ")).revl_concat(&kind)).revl_concat("` outside a `boot` component"))), ln);
+                    }
+                    if ((kind == "arg") && secret) {
+                        return mk_verd(tagged("BAD", &(pre.revl_concat(" is a secret and cannot be read `from arg`"))), ln);
+                    }
+                }
+                m = (m).checked_add(1i64).expect("revl: Int overflow");
+            }
+            k = if (m > k) { m } else { (k).checked_add(1i64).expect("revl: Int overflow") };
+        } else {
+            k = (k).checked_add(1i64).expect("revl: Int overflow");
+        }
+    }
+    return no_verd();
+}
+
 fn cfg_comp_owner(ts: Vec<Token>, i: i64) -> CfgOwner {
     let nm = tkc(&ts, (i).checked_add(1i64).expect("revl: Int overflow")).text;
     let mut j = (i).checked_add(2i64).expect("revl: Int overflow");
@@ -26837,6 +26889,10 @@ fn config_type_parse_scan(ts: Vec<Token>) -> Verd {
                                 if (v.v != "") {
                                     best = first_parse_verd(best.clone(), v.clone());
                                 }
+                                let sv = cfg_source_verd(ts.clone(), (b).checked_add(1i64).expect("revl: Int overflow"), (stop).checked_sub(1i64).expect("revl: Int overflow"), ((j > 0i64) && at_boot(&ts, (j).checked_sub(1i64).expect("revl: Int overflow"))));
+                                if (sv.v != "") {
+                                    best = first_parse_verd(best.clone(), sv.clone());
+                                }
                                 j = stop.clone();
                             } else {
                                 j = (j).checked_add(1i64).expect("revl: Int overflow");
@@ -26847,6 +26903,10 @@ fn config_type_parse_scan(ts: Vec<Token>) -> Verd {
                                 let v = cfg_config_type_verd(ts.clone(), j, se.i);
                                 if (v.v != "") {
                                     best = first_parse_verd(best.clone(), v.clone());
+                                }
+                                let sv = cfg_source_verd(ts.clone(), j, se.i, false);
+                                if (sv.v != "") {
+                                    best = first_parse_verd(best.clone(), sv.clone());
                                 }
                                 j = if (se.i > j) { se.i } else { (j).checked_add(1i64).expect("revl: Int overflow") };
                             } else {
