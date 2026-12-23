@@ -103,6 +103,34 @@ from emit import (  # type: ignore[import-not-found]  # noqa: E402
     _REVL_STR_CMP_HELPER,
 )
 
+# The words strict mode code reserves, and the only ones this target escapes in
+# the binding alone (issue #4085). Workers, clients and running workflows refer
+# to an activity, a workflow, an input field or a record field by its name, so
+# `public` keeps the spelling it always had there. The older reserved words
+# (`delete`, ...) keep the escaped external spelling they have always had, for
+# the same reason.
+_STRICT_WORDS = frozenset({
+    "implements", "interface", "package", "private", "protected", "public",
+})
+
+
+def _is_strict_word(name: str) -> bool:
+    """`name` is one of those words, or one with trailing underscores (the
+    spellings `_mangle` shifts to stay injective)."""
+    return name.rstrip("_") in _STRICT_WORDS
+
+
+def _external(name: object, role: str) -> str:
+    """The spelling of `name` outside the module. `_ident` keeps its refusals."""
+    spelled = _ident(name, role)
+    return str(name) if _is_strict_word(str(name)) else spelled
+
+
+def _binding(external: str) -> str:
+    """The identifier the module binds for an external name."""
+    return _mangle(external) if _is_strict_word(external) else external
+
+
 # revl `budgetMs` default (runtime.ts:880): a SINGLE Phase-2 total budget,
 # checked workflow-side BETWEEN compensations. Never a per-activity timeout.
 _COMPENSATION_BUDGET_MS = 5000
@@ -284,11 +312,11 @@ def _check_temporal_names(ir: dict) -> frozenset:
     scaffolding never occupies."""
     reserved = set(TEMPORAL_MODULE_SCOPE) | set(TEMPORAL_BODY_RESERVED)
     components = ir.get("components") or []
-    component_names = [_ident(comp.get("name"), "component")
+    component_names = [_external(comp.get("name"), "component")
                        for comp in components]
     residue_names = {f"{name}Residue": name for name in component_names}
     for comp in components:
-        name = _ident(comp.get("name"), "component")
+        name = _external(comp.get("name"), "component")
         if name in TEMPORAL_MODULE_SCOPE:
             _refuse_reserved(name, "a component")
         residue = f"{name}Residue"
@@ -315,7 +343,8 @@ def _check_temporal_names(ir: dict) -> frozenset:
             _refuse_free_global(name, cls)
         if name in reserved:
             _refuse_reserved(name, "an extern")
-    return frozenset(reserved | set(component_names) | set(residue_names))
+    return frozenset(reserved | {_binding(name) for name in component_names}
+                     | set(residue_names))
 
 
 class TemporalRefusal(EmitError):
@@ -513,7 +542,7 @@ def _t_expr(node: Any, scope: "_Scope", ctx: "_Ctx") -> str:
     if kind == "lit":
         return _literal(node.get("value"))
     if kind == "config":
-        return f"input.{_ident(node.get('field'), 'config field')}"
+        return f"input.{_external(node.get('field'), 'config field')}"
     if kind in ("name", "var"):
         # A body read of a `let` binding. `_Scope.bind` declares the binding
         # through the "binding" role, which is the local family, so the read
@@ -523,7 +552,7 @@ def _t_expr(node: Any, scope: "_Scope", ctx: "_Ctx") -> str:
         # declaration (issue #3391: `fetch_` declared, `fetch` read).
         return _ident(node.get("id" if kind == "name" else "name"), "local")
     if kind == "field":
-        return f"{_t_expr(node.get('target'), scope, ctx)}.{_ident(node.get('name'), 'field')}"
+        return f"{_t_expr(node.get('target'), scope, ctx)}.{_external(node.get('name'), 'field')}"
     if kind == "un":
         op = node.get("op")
         if op == "!":
@@ -550,7 +579,10 @@ def _t_expr(node: Any, scope: "_Scope", ctx: "_Ctx") -> str:
         return _activity_call(node, scope, ctx)
     if kind == "fn":
         args = ", ".join(_t_expr(a, scope, ctx) for a in node.get("args") or [])
-        return f"{_mangle(_ident(node.get('name'), 'function'))}({args})"
+        name = _ident(node.get("name"), "function")
+        if _is_strict_word(name):
+            return f"{_binding(node['name'])}({args})"
+        return f"{_mangle(name)}({args})"
     raise EmitError(
         f"expression kind {kind!r} has no --target temporal rendering "
         f"(it should have been refused by the closed allowlist)")
@@ -565,10 +597,12 @@ def _activity_name(call: dict) -> str:
     Deterministic either way, so the workflow and its `activities.ts` agree
     without a table."""
     if call.get("kind") == "fn":
-        return _mangle(_ident(call.get("name"), "emission extern"))
-    key = _ident((call.get("target") or {}).get("name"), "requirement")
-    method = _ident(call.get("method"), "method")
-    return _mangle(key + method[:1].upper() + method[1:])
+        name = _external(call.get("name"), "emission extern")
+    else:
+        key = _external((call.get("target") or {}).get("name"), "requirement")
+        method = _external(call.get("method"), "method")
+        name = key + method[:1].upper() + method[1:]
+    return name if _is_strict_word(name) else _mangle(name)
 
 
 def _crossing_label(call: dict) -> str:
@@ -580,7 +614,7 @@ def _crossing_label(call: dict) -> str:
 
 def _activity_call(call: dict, scope: "_Scope", ctx: "_Ctx") -> str:
     args = ", ".join(_t_expr(a, scope, ctx) for a in call.get("args") or [])
-    return f"{_activity_name(call)}({args})"
+    return f"{_binding(_activity_name(call))}({args})"
 
 
 def _redaction_args(node: Any, scope: "_Scope", ctx: "_Ctx") -> str:
@@ -799,7 +833,7 @@ def _crossing_signature(call: dict, comp: dict, index: "_Index",
 
 def _render_component(comp: dict, ir: dict, ctx: "_Ctx", index: "_Index",
                       activities: dict, module_scope: frozenset) -> list[str]:
-    name = _ident(comp.get("name"), "component")
+    name = _external(comp.get("name"), "component")
     scope = _Scope(comp)
     for local in (comp.get("requires") or {}):
         _ident(local, "requirement")
@@ -813,7 +847,7 @@ def _render_component(comp: dict, ir: dict, ctx: "_Ctx", index: "_Index",
         # a name either scope already binds (the residue sink, the saga stack,
         # ...): the destructuring would redeclare it, or a local would shadow
         # it at the call site.
-        if act.name in module_scope:
+        if _binding(act.name) in module_scope:
             _refuse_reserved(act.name, "an activity name")
         seen = activities.get(act.name)
         if seen is None:
@@ -958,7 +992,7 @@ def _render_component(comp: dict, ir: dict, ctx: "_Ctx", index: "_Index",
         lines.append(f"export interface {name}Input {{")
         for field in config_fields:
             lines.append(
-                f"  {_ident(field['name'], 'config field')}: "
+                f"  {_external(field['name'], 'config field')}: "
                 f"{_ts_type(field.get('type'), known_types)}")
         lines.append("}")
         lines.append("")
@@ -968,7 +1002,9 @@ def _render_component(comp: dict, ir: dict, ctx: "_Ctx", index: "_Index",
         f"an aborting {name} run drains (attack 7).")
     lines.append(f"export const {name}Residue = defineQuery<Residue[]>({_string(name + '.residue')})")
     lines.append("")
-    lines.append(f"export async function {name}({signature}): Promise<void> {{")
+    bound = _binding(name)
+    export = "export " if bound == name else ""
+    lines.append(f"{export}async function {bound}({signature}): Promise<void> {{")
     lines.append("  // The compensation stack IS the derived saga: pushed write-ahead,")
     lines.append("  // drained LIFO in the G7 order recovery.py uses, not hand-authored.")
     lines.append("  const saga: SagaStep[] = []")
@@ -1005,6 +1041,9 @@ def _render_component(comp: dict, ir: dict, ctx: "_Ctx", index: "_Index",
                  "type: 'SagaAbort', nonRetryable: true, details: [report] })")
     lines.append("  }")
     lines.append("}")
+    if bound != name:
+        # the workflow type is the EXPORT name (issue #4085)
+        lines.append(f"export {{ {bound} as {name} }}")
     return lines
 
 
@@ -1062,8 +1101,10 @@ def _render_retry_policies(activities: dict) -> list[str]:
         names = groups.get(retry_class)
         if not names:
             continue
+        bound = [n if _binding(n) == n else f"{n}: {_binding(n)}"
+                 for n in sorted(names)]
         lines += [
-            f"const {{ {', '.join(sorted(names))} }} = "
+            f"const {{ {', '.join(bound)} }} = "
             f"proxyActivities<typeof activities>({{",
             f"  startToCloseTimeout: {_string(_START_TO_CLOSE_TIMEOUT)},  "
             f"// revl perCallMs — per-call, Temporal-honoured (HIGH 1)",

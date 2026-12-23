@@ -6362,7 +6362,8 @@ def _emit_ts_lifecycle_tests(tests: list, types: dict, functions: list,
                 # `$revl_` sigil too. A bare `_f` shadowed a lifecycle `let _f`
                 # for the whole block, so a config expression that read the
                 # binding (in the initializer's own TDZ) threw a ReferenceError.
-                body.append(f"    const $revl_f = $revl_plug($revl_root, {component}, {{{cfg_items}}})")
+                body.append(f"    const $revl_f = $revl_plug($revl_root, "
+                            f"{_ident(component, 'component')}, {{{cfg_items}}})")
                 body.append("    await $revl_f")
                 body.append(f"    $revl_fibers.set({_string(component)}, await $revl_f)")
                 body.append("    await _revl_settle()")

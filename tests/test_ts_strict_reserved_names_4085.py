@@ -118,6 +118,8 @@ def test_property_names_and_tags_keep_their_spelling():
     pytest.param({}, id="strict_words"),
     # words the emitter already renamed, whose key and config field it lost
     pytest.param({"public": "delete", "private": "static", "package": "new"}, id="keywords"),
+    # the component itself: `load` names the declared object
+    pytest.param({"Source": "protected", "Relay": "delete"}, id="components"),
 ])
 def test_keys_and_config_fields_reach_the_component(tmp_path, names):
     source = "service" + DOC.read_text(encoding="utf-8").split("\nservice", 1)[1]
